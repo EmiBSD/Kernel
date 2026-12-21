@@ -3706,7 +3706,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/audio.rs"
 lz = ["sys/dev/audio.rs"]
 status = "redesigned"
-notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9)"
+notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9); N8.8a: AUDIO_ROW, the kernel's AudioDev over BsdProcGlue, audio(4)'s native row of the device switch (sys::specdev::cdev_role_native for major 42, arm64's and the host's Conf::cdev_role); the six thunks serve cdevsw[42] alone"
 
 [[module]]
 rust = "sys/bsd/dev/bio.rs"
@@ -11246,7 +11246,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -16250,8 +16250,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs", "sys/bsd/dev/usb/ugen.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen)"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs", "sys/bsd/dev/usb/ugen.rs", "sys/kernel/dev/conf.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -16900,7 +16900,7 @@ rust = "sys/kernel/fs/spec.rs"
 crate = "kernel"
 lz = ["sys/sys/specdev.rs", "sys/kern/spec_vnops.rs"]
 status = "redesigned"
-notes = "N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys"
+notes = "N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys; N8.8a: Devsw's required methods are the tables (nchrdev, nblkdev, cdev(maj) and bdev(maj), rows of the roles CharDevice/BlockDevice of kernel::dev::conf, chrtoblk, iskmemdev, iszerodev, chr_major), its entries (cdev_open .. bdev_psize, cdev_type, cdev_flags, bdev_type) provided methods calling the row's; cdev_kqfilter answers Result (a NULL slot EOPNOTSUPP in the row); cdev_is/bdev_is (the row's TypeId, pledge(2)'s d_open compares) and chr_major_of (the C's locate-the-major loop by type); D_DISK/D_TTY/D_CLONE re-exported from kernel::dev::conf"
 [[module.fn]]
 lz = "sys/sys/specdev.rs::Vnodechain"
 native = ["BySpecnext"]
@@ -22429,7 +22429,7 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs"
+notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove"
 
 [[module.fn]]
 lz = "sys/kern/sys_generic.rs::iovec_free"
@@ -27456,6 +27456,13 @@ lz = "sys/uvm/uvm_vnode.rs::_"
 native = []
 kind = "dropped"
 reason = "the offset assertion of UvmVnode's #[repr(C)] first member: no cast, no layout to check"
+
+[[module]]
+rust = "sys/kernel/dev/conf.rs"
+crate = "kernel"
+lz = ["sys/sys/conf.rs"]
+status = "redesigned"
+notes = "N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId (CharDevice::driver), never a d_open address; d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors stay in sys/bsd/sys/conf.rs (inherited) for the machine's tables until N9"
 
 [[module]]
 rust = "sys/kernel/dev/cons.rs"

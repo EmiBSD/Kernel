@@ -199,6 +199,12 @@
 //!   array over a reply's or a request's mbufs, `nfsrv_read`, `nfsrv_write`): the uio borrows
 //!   every buffer, as [`Uio::kernel_read`] borrows its one, so each address it carries names
 //!   bytes that exist (and, for a read, that nothing else reaches) for as long as it lives.
+//! - N8.8a: a [`Uio`] is itself a [`UioMove`] (the copy through `FileGlue::uiomove`, the
+//!   bridge), so a driver's read or write entry of the device switch's role
+//!   (`kernel::dev::conf::CharDevice`) hands its uio straight to the kernel's driver, which
+//!   moves bytes through `dyn UioMove`; `bsd`'s per-driver wrappers (`TtyUio`) did the same
+//!   for each shim. `nonblock` is `false`, as theirs: a device entry reads `IO_NDELAY` from
+//!   its `ioflag`, never the file's flags.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -526,6 +532,31 @@ pub trait UioMove {
     /// copied in but did not queue (`uio_resid += cc`, "the uio structure inconsistent ... it
     /// doesn't matter"), and its `uio_resid = 0` under `FLUSHO`.
     fn set_resid(&mut self, resid: usize);
+}
+
+/// A uio moves its own bytes: `uiomove(9)` through the glue (`FileGlue::uiomove`), for a
+/// device's read or write entry that hands its uio to a driver written over [`UioMove`].
+impl<G: ProcGlue> UioMove for Uio<'_, G> {
+    fn resid(&self) -> usize {
+        self.uio_resid
+    }
+
+    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
+        <G::FileGlue as crate::file::FileGlue>::uiomove(buf, self)
+    }
+
+    /// A device entry reads `IO_NDELAY` from its `ioflag`, never the file's flags.
+    fn nonblock(&self) -> bool {
+        false
+    }
+
+    fn is_write(&self) -> bool {
+        self.uio_rw == UioRw::UIO_WRITE
+    }
+
+    fn set_resid(&mut self, resid: usize) {
+        self.uio_resid = resid;
+    }
 }
 
 /// `iovec_copyin(uiov, &iov, aiov, iovcnt, &resid)`: the `iovcnt` iovecs at `uiov` in

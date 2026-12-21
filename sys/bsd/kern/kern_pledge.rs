@@ -69,10 +69,10 @@ use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use crate::dev::audio::audioopen;
 use crate::dev::diskmap::diskmapioctl;
 use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, uprintf};
 use crate::kern::tty_pty::{ptcopen, ptmopen};
 use crate::machine::conf::{bdevsw, cdevsw};
@@ -154,6 +154,8 @@ use crate::sys::types::{Gid, Pid, Register, Uid, major};
 use crate::sys::vnode::VNOPS;
 use crate::sys::vnode::{VBAD, VBLK, VCHR, VDIR, VISTTY, Vnode};
 use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
+use kernel::dev::audio::AudioDev;
+use kernel::dev::conf::CharDevice;
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
     AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
@@ -1096,6 +1098,13 @@ fn cdev_is(vp: &Vnode, open: DevTypeOpen) -> bool {
     vp.vtype() == VCHR && ptr::fn_addr_eq(cdevsw(major(vp.rdev())).d_open, open)
 }
 
+/// Whether the character device of vnode `vp` is a row of the driver `D`, a native row of
+/// the kernel's switch (N8.8a): the C's `cdevsw[major(vp->v_rdev)].d_open == xxopen` made
+/// the type test `kernel::fs::spec::cdev_is`, the `VCHR` test kept beside it.
+fn cdev_role_is<D: CharDevice<BsdProcGlue>>(vp: &Vnode) -> bool {
+    vp.vtype() == VCHR && kernel::fs::spec::cdev_is::<BsdProcGlue, D>(major(vp.rdev()))
+}
+
 /// `pledge_ioctl`: the ioctls a pledged thread may issue on `fp`: `FIONREAD`, `FIONBIO`,
 /// `FIOCLEX` and `FIONCLEX` always, the others by promise class and descriptor kind.
 pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
@@ -1169,7 +1178,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
                 | AUDIO_MIXER_WRITE
         )
         && fp.f_type() == DTYPE_VNODE
-        && vchr.is_some_and(|vp| cdev_is(vp, audioopen as DevTypeOpen))
+        && vchr.is_some_and(cdev_role_is::<AudioDev<BsdProcGlue>>)
     {
         return Ok(());
     }
@@ -2035,6 +2044,53 @@ mod tests {
             pledge_ioctl(pledged(PLEDGE_STDIO), SIOCGIFAFLAG_IN6, sock),
             Err(Errno::ENOSYS)
         );
+    }
+
+    /// The audio arm (N8.8a: `d_open == audioopen` made the kernel switch's type test): the
+    /// audio ioctls are allowed with "audio" on audio(4)'s node only, never on `/dev/null`'s
+    /// (another row of the same switch), and never without the promise.
+    #[test]
+    fn the_audio_arm_allows_audio_s_node_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let vnode_file = |p: &'static Proc, dev| {
+            let vp = crate::sys::vnode::cdevvp(dev).unwrap().unwrap();
+            assert_eq!(vp.vtype(), VCHR);
+            let fp = crate::kern::kern_descrip::fnew(p).unwrap();
+            fp.install(
+                DTYPE_VNODE,
+                &VNOPS,
+                crate::kern::kern_descrip::BsdFileData::vnode(vp),
+            );
+            fp
+        };
+        let audio = pledged(PLEDGE_STDIO | PLEDGE_AUDIO);
+        drop(audio.set_cred(kernel::proc::cred::crget()));
+        let snd = vnode_file(audio, crate::sys::types::makedev(42, 0));
+        let null = vnode_file(audio, crate::machine::conf::getnulldev());
+        let stdio = pledged(PLEDGE_STDIO);
+        for com in [
+            AUDIO_GETDEV,
+            AUDIO_GETPOS,
+            AUDIO_GETPAR,
+            AUDIO_SETPAR,
+            AUDIO_START,
+            AUDIO_STOP,
+            AUDIO_MIXER_DEVINFO,
+            AUDIO_MIXER_READ,
+            AUDIO_MIXER_WRITE,
+        ] {
+            assert_eq!(pledge_ioctl(audio, com, &snd), Ok(()), "{com:#x}");
+            assert_eq!(
+                pledge_ioctl(audio, com, &null),
+                Err(Errno::ENOSYS),
+                "{com:#x}"
+            );
+            assert_eq!(
+                pledge_ioctl(stdio, com, &snd),
+                Err(Errno::ENOSYS),
+                "{com:#x}"
+            );
+        }
     }
 }
 /* </TESTS> */

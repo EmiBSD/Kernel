@@ -53,9 +53,14 @@
 //!   (`BsdProcGlue`), a read or a write lent as a `TtyUio`. The hardware drivers' side
 //!   (`audio_attach_mi`, `AudioHw`) is the kernel's `dev::audio_if`; `bsd`'s legacy edge
 //!   (`dev/audio_if.rs`) went with azalia at N7.12c.
+//! - N8.8a: [`AUDIO_ROW`] is audio(4)'s row of the device switch, the kernel's
+//!   `AudioDev` over `bsd`'s glue, which `sys::specdev::cdev_role_native` (arm64's and the
+//!   host's `Conf::cdev_role`) answers for major 42: the kernel's switch dispatches to it
+//!   directly. `cdevsw[42]` and the six thunks below stay
+//!   for what still reads `bsd`'s table (N8.8b).
 
 use kernel::dev::audio as kaudio;
-use kernel::dev::audio::Audio;
+use kernel::dev::audio::{Audio, AudioDev};
 use kernel::dev::device::Typed;
 
 use crate::kern::proc_glue::BsdProcGlue;
@@ -76,6 +81,10 @@ pub static AUDIO_CD: Cfdriver = Cfdriver::new(b"audio", DV_DULL, 0);
 
 /// audio(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.
 pub static AUDIO: Typed<Audio<BsdProcGlue>> = Typed::NEW;
+
+/// audio(4)'s row of the device switch over `bsd`'s glue (`cdev_audio_init(NAUDIO, audio)`),
+/// the role the machine's `cdev_role` answers for audio's major.
+pub static AUDIO_ROW: AudioDev<BsdProcGlue> = AudioDev::NEW;
 
 /// `audioopen`: open `/dev/audioN` or `/dev/audioctlN` (the kernel's).
 pub fn audioopen(dev: Dev, flags: i32, mode: i32, p: &Proc) -> Result<(), Errno> {

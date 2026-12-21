@@ -137,14 +137,29 @@
 //!   2026-10-29, beside D-N5.2-2's recycled mounts and D-N5.2-3's "clonemap" row; nothing
 //!   else userland sees changes.
 //! - The device switch (`cdevsw[]`, `bdevsw[]`, `machine::conf` in `bsd`) is the bridge
-//!   [`Devsw`] (decision 45, paid by N7's device switch); a buffer passes to the driver's
-//!   strategy as it came ([`IoBuf`]).
+//!   [`Devsw`] (decision 45; paid at N9 with the tables, U13); a buffer passes to the
+//!   driver's strategy as it came ([`IoBuf`]). N8.8a: its rows are values of the roles
+//!   `CharDevice<G>` and `BlockDevice<G>` (`kernel::dev::conf`), and every entry
+//!   (`cdev_open` .. `bdev_psize`, `d_type`, `d_flags`) is a provided method here that calls
+//!   the row's; the switch itself answers only the tables (`cdev(maj)`, `bdev(maj)`, the
+//!   lengths, `chrtoblk`, the memory device). A row's identity is its type: `cdev_is::<G,
+//!   D>(maj)` asks pledge(2)'s `cdevsw[maj].d_open == xxopen`, and `chr_major_of::<G, D>()`
+//!   is the C's "locate the major number" loop. Cost per entry against the C's one load of
+//!   `cdevsw[maj].d_x` and one indirect call: two indirect calls for a native row (the
+//!   `dyn Devsw`'s provided method, whose `cdev(maj)` is a direct call in the implementer's
+//!   instance, and the row's method through its vtable), as before the roles (the `dyn
+//!   Devsw` method and the row's `fn` pointer); three for a row whose driver is still
+//!   `bsd`'s (its adapter then calls the old `fn` pointer) until N8.8b converts it. The hop
+//!   over the C's is the `dyn Devsw`, there because `kernel` cannot name `bsd`'s table; it
+//!   goes when the table is the kernel's own static (N9). No lock or spl transition is added:
+//!   the C takes none around a dispatch.
 //! - `speclisth` is a leaf mutex at `IPL_NONE` the C does not have (it covers the chains
 //!   with the kernel lock, D-N5.2-13); each walk that sleeps (`checkalias`, `vcount`, the
 //!   revoke of an alias) finds under it, leaves it and restarts from the head after the
 //!   sleep, as the C's `goto loop`.
 
 use crate::file::LockOwner;
+use core::any::TypeId;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
@@ -174,6 +189,8 @@ use super::vops::{
     Cred, IoBuf, Vnops, vop_access, vop_getattr, vop_islocked, vop_setattr, vop_unlock,
 };
 use crate::assert::kpanic;
+use crate::dev::conf::{BlockDevice, CharDevice};
+pub use crate::dev::conf::{D_CLONE, D_DISK, D_TTY};
 use crate::file::FileGlue;
 use crate::file::event::{__EV_POLL, __EV_SELECT, Knote, seltrue_kqfilter};
 use crate::file::uio::{Uio, UioRw};
@@ -186,13 +203,6 @@ pub const CLONE_SHIFT: u32 = 8;
 pub const CLONE_MAPSZ: usize = 128;
 /// `SPECHSZ`: buckets of the special device hash.
 pub const SPECHSZ: usize = 64;
-
-/// `D_DISK` (`<sys/conf.h>`): a disk.
-pub const D_DISK: u32 = 1;
-/// `D_TTY`: a terminal.
-pub const D_TTY: u32 = 2;
-/// `D_CLONE`: clone upon open.
-pub const D_CLONE: u32 = 0x0001;
 
 /// `BLKDEV_IOSIZE`: I/O size for block devices (`<sys/param.h>`, `PAGE_SIZE`).
 pub(crate) const BLKDEV_IOSIZE: i32 = sysdefs::base::param::PAGE_SIZE as i32;
@@ -317,70 +327,24 @@ impl<G: ProcGlue> hal::ds::list::ListAdapter for BySpecnext<G> {
 }
 
 /// The device switch (`cdevsw[]`, `bdevsw[]`, `nchrdev`, `nblkdev`, `chrtoblk`,
-/// `iskmemdev`) as the special files call it: `bsd`'s `machine::conf` tables until the
-/// device switch moves (N7.2, decision 45; bridges.toml `Devsw`). A major past a table reads
-/// as an empty slot, as `machine::conf` answers.
+/// `iskmemdev`, `iszerodev`) as the special files call it. Its required methods are the
+/// machine's `conf.c` as data: the tables' lengths, the rows ([`Devsw::cdev`],
+/// [`Devsw::bdev`], values of the roles [`CharDevice`] and [`BlockDevice`]) and the memory
+/// device's rules; `bsd`'s `machine::conf` answers them until the tables are the kernel's
+/// (N9; bridges.toml `Devsw`). Every entry of a row is called through the provided methods
+/// here, the C's `(*cdevsw[major(dev)].d_x)(..)`.
 pub trait Devsw<G: ProcGlue>: Sync {
     /// `nchrdev`.
     fn nchrdev(&self) -> u32;
     /// `nblkdev`.
     fn nblkdev(&self) -> u32;
-    /// `cdevsw[maj].d_type`.
-    fn cdev_type(&self, maj: u32) -> u32;
-    /// `cdevsw[maj].d_flags`.
-    fn cdev_flags(&self, maj: u32) -> u32;
-    /// `bdevsw[maj].d_type`.
-    fn bdev_type(&self, maj: u32) -> u32;
-    /// `(*cdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
-    fn cdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno>;
-    /// `(*cdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
-    fn cdev_close(
-        &self,
-        dev: Dev,
-        fflag: i32,
-        devtype: i32,
-        p: Option<&Thread<G>>,
-    ) -> Result<(), Errno>;
-    /// `(*cdevsw[major(dev)].d_read)(dev, uio, ioflag)`.
-    fn cdev_read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno>;
-    /// `(*cdevsw[major(dev)].d_write)(dev, uio, ioflag)`.
-    fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno>;
-    /// `(*cdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
-    fn cdev_ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Thread<G>,
-    ) -> Result<(), Errno>;
-    /// `(*cdevsw[major(dev)].d_kqfilter)(dev, kn)`, `None` when the slot is NULL.
-    fn cdev_kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Option<Result<(), Errno>>;
-    /// `(*bdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
-    fn bdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno>;
-    /// `(*bdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
-    fn bdev_close(
-        &self,
-        dev: Dev,
-        fflag: i32,
-        devtype: i32,
-        p: Option<&Thread<G>>,
-    ) -> Result<(), Errno>;
-    /// `(*bdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
-    fn bdev_ioctl(
-        &self,
-        dev: Dev,
-        cmd: u64,
-        data: &mut [u8],
-        fflag: i32,
-        p: &Thread<G>,
-    ) -> Result<(), Errno>;
-    /// `(*bdevsw[major(bp->b_dev)].d_strategy)(bp)`.
-    fn bdev_strategy(&self, bp: IoBuf);
-    /// `(*bdevsw[major(dev)].d_psize)(dev)`: the partition's size in `DEV_BSIZE` blocks, -1
-    /// when it cannot be a dump area (not swap), 0 for a slot without the function (the C
-    /// calls only a disk's: `dumpconf`, `dumpsys`, N7.boot9).
-    fn bdev_psize(&self, dev: Dev) -> Daddr;
+    /// `cdevsw[maj]`: the character row of major `maj`. A major past the table answers an
+    /// empty row ([`NotDef`](crate::dev::conf::NotDef)'s entries; the C indexes the array without a check there, which
+    /// its callers rule out beforehand), as `bsd`'s `machine::conf` answers it.
+    fn cdev(&self, maj: u32) -> &dyn CharDevice<G>;
+    /// `bdevsw[maj]`: the block row of major `maj`; past the table, an empty row (see
+    /// [`Devsw::cdev`]).
+    fn bdev(&self, maj: u32) -> &dyn BlockDevice<G>;
     /// `chrtoblk(dev)`: the block device of a character device, `NODEV` for none.
     fn chrtoblk(&self, dev: Dev) -> Dev;
     /// `iskmemdev(dev)`: `/dev/mem` or `/dev/kmem`.
@@ -389,9 +353,97 @@ pub trait Devsw<G: ProcGlue>: Sync {
     fn iszerodev(&self, dev: Dev) -> bool;
     /// The character row whose open is the driver `name`'s (the C's "Locate the major
     /// number" loops, `for (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open ==
-    /// xxopen) break;`), `None` when no row is (the C's loop ends at `nchrdev`). N7.9b1, for
-    /// a console driver's attach (`pluart_attach_common`).
+    /// xxopen) break;`), `None` when no row is (the C's loop ends at `nchrdev`), for the
+    /// drivers whose row is not a role yet; a native row is found by its type
+    /// ([`chr_major_of`]). N7.9b1, for a console driver's attach (`pluart_attach_common`).
     fn chr_major(&self, name: &'static [u8]) -> Option<u32>;
+
+    /// `cdevsw[maj].d_type`.
+    fn cdev_type(&self, maj: u32) -> u32 {
+        self.cdev(maj).kind() as u32
+    }
+    /// `cdevsw[maj].d_flags`.
+    fn cdev_flags(&self, maj: u32) -> u32 {
+        self.cdev(maj).flags()
+    }
+    /// `bdevsw[maj].d_type`.
+    fn bdev_type(&self, maj: u32) -> u32 {
+        self.bdev(maj).kind() as u32
+    }
+    /// `(*cdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
+    fn cdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        self.cdev(major(dev)).open(dev, oflags, devtype, p)
+    }
+    /// `(*cdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
+    fn cdev_close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        self.cdev(major(dev)).close(dev, fflag, devtype, p)
+    }
+    /// `(*cdevsw[major(dev)].d_read)(dev, uio, ioflag)`.
+    fn cdev_read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.cdev(major(dev)).read(dev, uio, ioflag)
+    }
+    /// `(*cdevsw[major(dev)].d_write)(dev, uio, ioflag)`.
+    fn cdev_write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        self.cdev(major(dev)).write(dev, uio, ioflag)
+    }
+    /// `(*cdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
+    fn cdev_ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        self.cdev(major(dev)).ioctl(dev, cmd, data, fflag, p)
+    }
+    /// `(*cdevsw[major(dev)].d_kqfilter)(dev, kn)`; a row whose C slot is NULL answers
+    /// `EOPNOTSUPP` (`spec_kqfilter`'s and `cnkqfilter`'s answer for it).
+    fn cdev_kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        self.cdev(major(dev)).kqfilter(dev, kn)
+    }
+    /// `(*bdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
+    fn bdev_open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        self.bdev(major(dev)).open(dev, oflags, devtype, p)
+    }
+    /// `(*bdevsw[major(dev)].d_close)(dev, fflag, devtype, p)`.
+    fn bdev_close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        self.bdev(major(dev)).close(dev, fflag, devtype, p)
+    }
+    /// `(*bdevsw[major(dev)].d_ioctl)(dev, cmd, data, fflag, p)`.
+    fn bdev_ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        self.bdev(major(dev)).ioctl(dev, cmd, data, fflag, p)
+    }
+    /// `(*bdevsw[major(bp->b_dev)].d_strategy)(bp)`.
+    fn bdev_strategy(&self, bp: IoBuf) {
+        let maj = major(bp.buf().dev());
+        self.bdev(maj).strategy(bp);
+    }
+    /// `(*bdevsw[major(dev)].d_psize)(dev)`: the partition's size in `DEV_BSIZE` blocks, -1
+    /// when it cannot be a dump area (not swap), 0 for a slot without the function (the C
+    /// calls only a disk's: `dumpconf`, `dumpsys`, N7.boot9).
+    fn bdev_psize(&self, dev: Dev) -> Daddr {
+        self.bdev(major(dev)).psize(dev)
+    }
 }
 
 /// The device switch of `G`'s subsystem; `panic(9)` before it is registered (no device vnode
@@ -412,6 +464,31 @@ pub(crate) fn try_devsw<G: ProcGlue>() -> Option<&'static dyn Devsw<G>> {
 /// Registers `G`'s device switch, once (`bsd`'s `hal_bridges_register`); `false` when one was.
 pub fn register_devsw<G: ProcGlue>(d: &'static dyn Devsw<G>) -> bool {
     vfs::<G>().devsw.set(d).is_ok()
+}
+
+/// Whether the character row of major `maj` is the driver `D`'s: the C's
+/// `cdevsw[major(vp->v_rdev)].d_open == xxopen` (pledge(2)'s device checks), asked of the
+/// row's type ([`CharDevice::driver`]) instead of a function's address. One call and a
+/// compare, as the C's one load and compare. `false` before a switch is registered (no
+/// device vnode exists then) and for a row whose driver has no role yet (`bsd`'s legacy
+/// rows answer their adapter's type).
+pub fn cdev_is<G: ProcGlue, D: CharDevice<G>>(maj: u32) -> bool {
+    try_devsw::<G>().is_some_and(|sw| sw.cdev(maj).driver() == TypeId::of::<D>())
+}
+
+/// Whether the block row of major `maj` is the driver `D`'s (as [`cdev_is`]).
+pub fn bdev_is<G: ProcGlue, D: BlockDevice<G>>(maj: u32) -> bool {
+    try_devsw::<G>().is_some_and(|sw| sw.bdev(maj).driver() == TypeId::of::<D>())
+}
+
+/// The character major of the driver `D`: the C's "Locate the major number" loop, `for
+/// (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open == xxopen) break;`, one row and
+/// one compare a step, the first row that is `D`'s; `None` when the loop reaches `nchrdev`
+/// (or before a switch is registered: a driver's host test with no switch).
+pub fn chr_major_of<G: ProcGlue, D: CharDevice<G>>() -> Option<u32> {
+    let sw = try_devsw::<G>()?;
+    let want = TypeId::of::<D>();
+    (0..sw.nchrdev()).find(|&maj| sw.cdev(maj).driver() == want)
 }
 
 /// `spec_vops`: the operations of a special (device) vnode.
@@ -929,10 +1006,7 @@ pub fn spec_ioctl<G: ProcGlue>(
 pub fn spec_kqfilter<G: ProcGlue>(vp: &'static Vnode<G>, kn: &Knote<G>) -> Result<(), Errno> {
     let dev = vp.rdev();
     match vp.vtype() {
-        VCHR => match devsw::<G>().cdev_kqfilter(dev, kn) {
-            Some(r) => r,
-            None => Err(Errno::EOPNOTSUPP),
-        },
+        VCHR => devsw::<G>().cdev_kqfilter(dev, kn),
         _ if kn.has_flags(__EV_POLL | __EV_SELECT) => seltrue_kqfilter(kn),
         _ => Err(Errno::EOPNOTSUPP),
     }
@@ -1333,6 +1407,51 @@ mod tests {
         assert!(clone_restore(parent).is_some_and(|c| core::ptr::eq(c, clone)));
         assert_eq!(parent.flag() & VCLONED, 0);
         assert!(clone_restore(parent).is_none());
+    }
+
+    /// The provided entries call the row of the device's major: the test switch's tty, disk
+    /// and cloning rows answer their own `d_type`, `d_flags` and entries.
+    #[test]
+    fn the_switch_s_entries_call_the_major_s_row() {
+        use crate::fs::testfs::{CLOSES, OPENS, test_thread};
+        let (_g, p) = test_thread();
+        let sw = devsw::<TestGlue>();
+        assert_eq!(sw.cdev_type(1), D_TTY);
+        assert_eq!(sw.cdev_type(2), D_DISK);
+        assert_eq!(sw.bdev_type(2), D_DISK);
+        assert_eq!(sw.bdev_type(1), 0);
+        assert_eq!(sw.cdev_flags(3), D_CLONE);
+        assert_eq!(sw.cdev_flags(1), 0);
+        let opens = OPENS.load(Ordering::SeqCst);
+        assert_eq!(sw.cdev_open(makedev(1, 0), 0, 0, p), Ok(()));
+        assert!(OPENS.load(Ordering::SeqCst) > opens);
+        let closes = CLOSES.load(Ordering::SeqCst);
+        assert_eq!(sw.bdev_close(makedev(2, 0), 0, 0, None), Ok(()));
+        assert!(CLOSES.load(Ordering::SeqCst) > closes);
+        let mut data = [0u8; 4];
+        assert_eq!(
+            sw.cdev_ioctl(makedev(2, 0), 0, &mut data, 0, p),
+            Err(Errno::ENOTTY)
+        );
+        crate::fs::testfs::set_psize(77);
+        assert_eq!(sw.bdev_psize(makedev(2, 1)), 77);
+    }
+
+    /// A row's identity is its type: `cdev_is` true for the row's driver, false for another
+    /// and for the empty row; `chr_major_of` finds the first row of a driver, misses one no
+    /// row has.
+    #[test]
+    fn cdev_is_and_chr_major_of_ask_the_row_s_type() {
+        use crate::dev::conf::NotDef;
+        use crate::fs::testfs::{TestBdev, TestCdev, test_thread};
+        let (_g, _p) = test_thread();
+        assert!(cdev_is::<TestGlue, TestCdev>(1));
+        assert!(cdev_is::<TestGlue, TestCdev>(200));
+        assert!(!cdev_is::<TestGlue, NotDef>(1));
+        assert!(bdev_is::<TestGlue, TestBdev>(2));
+        assert!(!bdev_is::<TestGlue, NotDef>(2));
+        assert_eq!(chr_major_of::<TestGlue, TestCdev>(), Some(0));
+        assert_eq!(chr_major_of::<TestGlue, NotDef>(), None);
     }
 
     #[test]

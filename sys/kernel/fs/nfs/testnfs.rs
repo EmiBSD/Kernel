@@ -172,7 +172,8 @@ struct TestVops;
 
 impl Vnops<G> for TestVops {}
 
-/// The device switch of the glue (`vfs_getnewfsid` reads `nblkdev`): no device answers.
+/// The device switch of the glue (`vfs_getnewfsid` reads `nblkdev`): every row empty
+/// (`NotDef`), no device answers.
 struct NfsDevsw;
 
 impl crate::fs::spec::Devsw<G> for NfsDevsw {
@@ -182,73 +183,11 @@ impl crate::fs::spec::Devsw<G> for NfsDevsw {
     fn nblkdev(&self) -> u32 {
         8
     }
-    fn cdev_type(&self, _maj: u32) -> u32 {
-        0
+    fn cdev(&self, _maj: u32) -> &dyn crate::dev::conf::CharDevice<G> {
+        &crate::dev::conf::NotDef
     }
-    fn cdev_flags(&self, _maj: u32) -> u32 {
-        0
-    }
-    fn bdev_type(&self, _maj: u32) -> u32 {
-        0
-    }
-    fn cdev_open(&self, _dev: i32, _o: i32, _t: i32, _p: &Thread<G>) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn cdev_close(&self, _dev: i32, _f: i32, _t: i32, _p: Option<&Thread<G>>) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn cdev_read(
-        &self,
-        _dev: i32,
-        _uio: &mut crate::file::uio::Uio<'_, G>,
-        _i: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn cdev_write(
-        &self,
-        _dev: i32,
-        _uio: &mut crate::file::uio::Uio<'_, G>,
-        _i: i32,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn cdev_ioctl(
-        &self,
-        _dev: i32,
-        _cmd: u64,
-        _data: &mut [u8],
-        _fflag: i32,
-        _p: &Thread<G>,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn cdev_kqfilter(
-        &self,
-        _dev: i32,
-        _kn: &crate::file::event::Knote<G>,
-    ) -> Option<Result<(), Errno>> {
-        None
-    }
-    fn bdev_open(&self, _dev: i32, _o: i32, _t: i32, _p: &Thread<G>) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn bdev_close(&self, _dev: i32, _f: i32, _t: i32, _p: Option<&Thread<G>>) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn bdev_ioctl(
-        &self,
-        _dev: i32,
-        _cmd: u64,
-        _data: &mut [u8],
-        _fflag: i32,
-        _p: &Thread<G>,
-    ) -> Result<(), Errno> {
-        Err(Errno::ENXIO)
-    }
-    fn bdev_strategy(&self, _bp: crate::fs::vops::IoBuf) {}
-    fn bdev_psize(&self, _dev: i32) -> i64 {
-        0
+    fn bdev(&self, _maj: u32) -> &dyn crate::dev::conf::BlockDevice<G> {
+        &crate::dev::conf::NotDef
     }
     fn chrtoblk(&self, _dev: i32) -> i32 {
         crate::fs::bio::NODEV

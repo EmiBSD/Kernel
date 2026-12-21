@@ -21,7 +21,7 @@
 //! interface (`subr_autoconf.c`, `<sys/device.h>`, N7.1a); the interrupt handler and arm64's
 //! interrupt core (N7.2a1); the drivers follow from N7.2 (the device tree's `dev/fdt`: psci(4) and
 //! plrtc(4), N7.2b2a); the virtio core and its children (`dev/pv`, N7.3a); intrmap(9) and
-//! `bus_dma(9)`'s map half (N7.3b); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1); the raster fonts
+//! `bus_dma(9)`'s map half (N7.3b); the device switch's roles (`conf`, N8.8a); the console table (`cons`, N7.9b1) and wscons (`wscons`: its event queue, N7.9b1); the raster fonts
 //! (`wsfont`, N7.9a/c); the raster operations (`rasops`, N7.9a/c); the PCI bus (`pci`, N7.5); the SCSI
 //! wire formats (`scsi`, N7.4d); audio(4) (`audio`, N7.12a), its mu-law conversions (`mulaw`) and its hardware interface
 //! (`audio_if`); mii(4) and its PHYs (`mii`, N7.8a); bio(4) (`bio`) and softraid(4)'s metadata area and types (`softraidvar`), core (`softraid`) and its
@@ -40,6 +40,7 @@ pub mod autoconf;
 pub mod bio;
 pub mod bus_dma;
 pub mod clock_subr;
+pub mod conf;
 pub mod cons;
 pub mod device;
 pub mod disk;

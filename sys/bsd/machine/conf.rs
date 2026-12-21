@@ -30,9 +30,16 @@
 //! The entries are copied out (`Cdevsw` is a handful of function pointers), so a caller
 //! never holds a reference into a table that a console driver may rewrite at boot
 //! (`pluartcnattach`'s `cdevsw[maj] = pluartdev`, [`cdevsw_set`]).
+//!
+//! N8.8a: the kernel's switch calls a row through its role (`kernel::dev::conf`):
+//! [`cdev_role`] and [`bdev_role`] answer the machine's native row where its driver has one,
+//! else `bsd`'s legacy row over this table (`sys::specdev::LegacyCdev`).
 
 use core::cell::Cell;
 
+use kernel::dev::conf::{BlockDevice, CharDevice};
+
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::Machine;
 use crate::sys::conf::{Bdevsw, Cdevsw, bdev_notdef, cdev_notdef};
 use crate::sys::types::Dev;
@@ -103,6 +110,19 @@ pub trait Conf {
 
     /// `getnulldev()`: the device number of `/dev/null`.
     fn getnulldev() -> Dev;
+
+    /// `cdevsw[maj]` as a row of the kernel's switch (`kernel::dev::conf::CharDevice`): the
+    /// machine's native row where its driver has a role, else the legacy row over
+    /// [`Conf::cdevsw`]'s entry. The default answers the legacy row for every major, so a
+    /// machine that names no native row (amd64, frozen until N10) is unchanged.
+    fn cdev_role(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
+        crate::sys::specdev::legacy_cdev(maj)
+    }
+
+    /// `bdevsw[maj]` as a row of the kernel's switch (as [`Conf::cdev_role`]).
+    fn bdev_role(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
+        crate::sys::specdev::legacy_bdev(maj)
+    }
 }
 
 /// `nchrdev` on the selected machine.
@@ -131,6 +151,16 @@ pub fn nblkdev() -> u32 {
 /// `bdevsw[maj]` on the selected machine; past the table, an empty slot (see [`cdevsw`]).
 pub fn bdevsw(maj: u32) -> Bdevsw {
     Machine::bdevsw(maj).unwrap_or(bdev_notdef())
+}
+
+/// `cdevsw[maj]`'s row of the kernel's switch on the selected machine ([`Conf::cdev_role`]).
+pub fn cdev_role(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
+    Machine::cdev_role(maj)
+}
+
+/// `bdevsw[maj]`'s row of the kernel's switch on the selected machine ([`Conf::bdev_role`]).
+pub fn bdev_role(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
+    Machine::bdev_role(maj)
 }
 
 /// `chrtoblktbl[]` on the selected machine.

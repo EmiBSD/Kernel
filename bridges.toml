@@ -269,13 +269,20 @@ paid_by = "N10"
 # cdevsw[], whose entry names are bsd's shims over the kernel's drivers until the switch moves).
 # N7.10e: chr_major also for the kernel's ucom (its detach's vdevgone, ucom.c:271-280).
 # N7.10e: and for the kernel's ugen(4) (its detach revokes its endpoints' nodes).
-# The `for` list names the 17 non-test callers (`devsw`/`try_devsw`); the fs vfsops' and the test fixtures' uses are not listed.
+# N8.8a: the switch's rows are the roles CharDevice<G>/BlockDevice<G> (kernel::dev::conf); the
+# trait keeps only the tables (nchrdev, nblkdev, cdev(maj), bdev(maj), chrtoblk, iskmemdev,
+# iszerodev, chr_major for the rows still legacy) and every entry (cdev_open .. bdev_psize) is a
+# provided method of kernel::fs::spec; bsd's rows whose driver has no role are its LegacyCdev /
+# LegacyBdev (sys/sys/specdev.rs, docs/SCAFFOLDING.md); pledge(2)'s identity checks ask
+# spec::cdev_is (the row's type). No row opened or paid.
+# The `for` list names the 22 non-test callers (`devsw`/`try_devsw`, the five fs vfsops' among
+# them); the test fixtures' uses are not listed.
 # kernel::fs::spec::Devsw
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
 [[bridge]]
 trait = "Devsw"
-for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/fs/syscalls.rs"]
+for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/usb/ugen.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/disk.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/ufs/ffs/ffs_vfsops.rs", "sys/kernel/fs/ufs/ext2fs/ext2fs_vfsops.rs", "sys/kernel/fs/msdosfs/msdosfs_vfsops.rs", "sys/kernel/fs/isofs/cd9660/cd9660_vfsops.rs", "sys/kernel/fs/isofs/udf/udf_vfsops.rs"]
 paid_by = "N9"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
