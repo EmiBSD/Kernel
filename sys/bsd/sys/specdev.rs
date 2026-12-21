@@ -268,7 +268,9 @@ impl CharDevice<BsdProcGlue> for LegacyCdev {
     }
 
     /// `d_tty`: the legacy function's tty, counted (`PoolArc::from_ref` of the pool item the
-    /// tty lives in; a count the function leaked stays its own, docs/SCAFFOLDING.md).
+    /// tty lives in; a count the function leaked stays its own, docs/SCAFFOLDING.md). A tty
+    /// with no pool home answers `None` where the C returns it; no caller asks a row for its
+    /// tty yet (N8.8b gives this entry a caller, with such ttys handled, or removes it).
     fn tty(&self, dev: Dev) -> Option<TtyRef<BsdProcGlue>> {
         cdevsw(self.0)
             .d_tty
