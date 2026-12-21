@@ -15221,6 +15221,69 @@ lz = "sys/net/rtable.rs::sa_equal"
 native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
 [[module]]
+rust = "sys/kernel/net/pf/pfvar.rs"
+crate = "kernel"
+lz = ["sys/net/pfvar.rs"]
+status = "redesigned"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485)"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr"
+native = ["PfRuleRef"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAbi"
+native = []
+kind = "dropped"
+reason = "the ioctl objects are split into a kernel object and its wire image (sysdefs, abi_pod!), copied in and out as plain data; no unsafe marker trait is needed, userland sees the same bytes"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap"
+native = ["PfAddrHandle", "sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleAddr"
+native = ["PfRuleHandles", "sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPool"
+native = ["PfPool", "sys/lib/sysdefs/net/pfvar.rs::PfPoolWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule"
+native = ["PfRule", "sys/lib/sysdefs/net/pfvar.rs::PfRuleWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfSrcNode"
+native = ["PfSrcNode", "sys/lib/sysdefs/net/pfvar.rs::PfSrcNodeWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfiKif"
+native = ["PfiKif", "sys/lib/sysdefs/net/pfvar.rs::PfiKifWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfStatus"
+native = ["PfStatus", "sys/lib/sysdefs/net/pfvar.rs::PfStatusWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfQueuespec"
+native = ["PfQueuespec", "sys/lib/sysdefs/net/pfvar.rs::PfQueuespecWire"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfTagname"
+native = ["sys/kernel/net/pf/tag.rs::PfTagname"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/net/pf/pfvar_priv.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar_priv.rs"]
