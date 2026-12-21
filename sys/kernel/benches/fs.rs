@@ -61,6 +61,11 @@
 //!   above): `spec_read` of the device vnode in use, a one-byte kernel uio, through the device
 //!   switch to the test switch's `d_read`, which returns at once (`spec_read`'s unlock and
 //!   relock, nullops on a device vnode, and the dispatch: the switch's entry, the row's).
+//! - `spec.cdev-read-legacy` (N8.8a review, F4): the same read on major 7, whose row is
+//!   legacy-shaped as `bsd`'s `LegacyCdev` (`kernel::fs::testfs::TestLegacyCdev`): the
+//!   row's `d_read` copied out of a table, bounds-checked, at each call and called through
+//!   its `fn` pointer, one indirect call more than a native row. Every real device whose
+//!   driver has no role yet pays this until N8.8b.
 //!
 //! N5.3's rows (`kernel::fs::{lookup, cache, lockf, getcwd, vnops}`), the op names and the
 //! file system of `sys/benches/fs.rs` (`/a/b/c` and `/f`, `ufs_lookup`'s protocol over the
@@ -715,6 +720,9 @@ const VREF_SPREAD: &str = "vref.vrele.spread4";
 /// rows).
 const SPEC_CDEV_READ: &str = "spec.cdev-read";
 
+/// The device dispatch row through a legacy-shaped row (as [`SPEC_CDEV_READ`]).
+const SPEC_CDEV_READ_LEGACY: &str = "spec.cdev-read-legacy";
+
 /// `ROUNDS` batches of `BATCH` calls of `op`, each batch timed alone.
 fn rounds(mut op: impl FnMut()) -> Duration {
     let mut total = Duration::ZERO;
@@ -840,6 +848,7 @@ fn main() {
         }
         println!("{VREF_SPREAD}");
         println!("{SPEC_CDEV_READ}");
+        println!("{SPEC_CDEV_READ_LEGACY}");
         return;
     }
     let wanted = |n: &str| args.is_empty() || args.iter().any(|a| a == n);
@@ -856,6 +865,14 @@ fn main() {
     // A device vnode in use.
     let dev = makedev(5, 1);
     let dvp = match cdevvp::<TestGlue>(dev) {
+        Ok(Some(v)) => v,
+        _ => {
+            eprintln!("fs: cdevvp failed");
+            std::process::exit(1);
+        }
+    };
+    // A device vnode in use whose row is legacy-shaped (major 7).
+    let lvp = match cdevvp::<TestGlue>(makedev(7, 1)) {
         Ok(Some(v)) => v,
         _ => {
             eprintln!("fs: cdevvp failed");
@@ -1026,6 +1043,19 @@ fn main() {
                     let mut iov = [Iovec::default()];
                     let mut uio = Uio::kernel_read(&mut iov, &mut byte, None);
                     let _ = black_box(spec_read::<TestGlue>(black_box(dvp), &mut uio, 0));
+                })
+            }),
+        );
+    }
+    if wanted(SPEC_CDEV_READ_LEGACY) {
+        let mut byte = [0u8; 1];
+        report(
+            SPEC_CDEV_READ_LEGACY,
+            measure(|| {
+                rounds(|| {
+                    let mut iov = [Iovec::default()];
+                    let mut uio = Uio::kernel_read(&mut iov, &mut byte, None);
+                    let _ = black_box(spec_read::<TestGlue>(black_box(lvp), &mut uio, 0));
                 })
             }),
         );
