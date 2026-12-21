@@ -714,3 +714,5 @@ metadata:
 - `cargo xtask lz trace` takes `<lz path>:<item>` with ONE colon; `path::item` reports "not found" (N8.1).
 - The guard hook refuses `ln -s` of both reference trees in one compound command and any heredoc whose text names git in a reference tree: link each tree in its own command, write such notes with the Write tool (N8.8a).
 - arm64's `sys/bsd/arch/arm64/arm64/conf.rs` is not compiled on the host: a bsd host test over the device switch runs on `sys/bsd/arch/host/mod.rs`'s `HOST_CDEVSW` (amd64 numbering), which must carry the row under test and the same `Conf` overrides (N8.8a).
+- clippy's `unused_self` fires on a method whose `&self` only lends the lifetime of an unsafe deref: move the deref into a free fn `fn x_ref<T, C>(_by: &C, p: NonNull<T>) -> &T` (owned.rs's `owned_ref` pattern); the unsafe count stays.
+- `just cargo clippy -p hal --tests -- -D warnings` shows ~120 pre-existing pedantic errors in test code; the justfile's host form is without `--tests` (`-p hal -- -D warnings`, plus `--features diagnostic`): judge a slice by that one.
