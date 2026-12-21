@@ -78,7 +78,7 @@ use core::cell::Cell;
 
 use crate::arch::arm64::arm64::mem::{mmclose, mmioctl, mmmmap, mmopen, mmrw};
 use crate::dev::audio::{
-    AUDIO_ROW, NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
+    NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
 };
 use crate::dev::bio::{NBIO, bioclose, bioioctl, bioopen};
 use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
@@ -143,10 +143,8 @@ use crate::sys::conf::{
 };
 use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
-use crate::sys::specdev::legacy_cdev;
 use crate::sys::types::{Dev, major, makedev, minor};
 #[cfg(feature = "fuse")]
-use kernel::dev::conf::CharDevice;
 use kernel::fs::fuse::fuse_device::{
     NFUSE, fuseclose, fusekqfilter, fuseopen, fuseread, fusewrite,
 };
@@ -584,15 +582,5 @@ pub fn iszerodev(dev: Dev) -> bool {
 /// `getnulldev`: the device number of /dev/null.
 pub fn getnulldev() -> Dev {
     makedev(MEM_NO, 2)
-}
-
-/// The role of character major `maj`, the row the kernel's switch dispatches to (N8.8a):
-/// audio(4)'s (42, `cdev_audio_init(NAUDIO, audio)`) is the kernel's [`AUDIO_ROW`], every
-/// other the legacy row over [`CDEVSW`] (`legacy_cdev`). N8.8b adds the other shims' rows.
-pub fn cdev_role(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
-    match maj {
-        42 if NAUDIO > 0 => &AUDIO_ROW,
-        _ => legacy_cdev(maj),
-    }
 }
 /* </CODE> */

@@ -219,6 +219,22 @@ pub fn legacy_bdev(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
     }
 }
 
+/// audio(4)'s character major, `cdev_audio_init(NAUDIO,audio)`'s index in both machines'
+/// `conf.c` (arm64 and amd64: 42).
+pub const AUDIO_MAJOR: u32 = 42;
+
+/// The role of character major `maj` on a machine whose native rows are this tree's
+/// (N8.8a): audio(4)'s ([`AUDIO_MAJOR`], when `NAUDIO > 0`, the C's count) is the kernel's
+/// `AUDIO_ROW`, every other the legacy row. arm64's `Conf::cdev_role` and the host
+/// machine's call it, so the code the host tests prove is the code arm64 runs; amd64 keeps
+/// `Conf`'s default (every row legacy) until N10. N8.8b adds the other shims' rows.
+pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
+    match maj {
+        AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+        _ => legacy_cdev(maj),
+    }
+}
+
 impl CharDevice<BsdProcGlue> for LegacyCdev {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Proc) -> Result<(), Errno> {
         (cdevsw(self.0).d_open)(dev, oflags, devtype, p)
@@ -484,10 +500,10 @@ mod tests {
                 audio.push(maj);
             }
         }
-        assert_eq!(audio, [42]);
+        assert_eq!(audio, [AUDIO_MAJOR]);
         assert_eq!(
             spec::chr_major_of::<BsdProcGlue, AudioDev<BsdProcGlue>>(),
-            Some(42)
+            Some(AUDIO_MAJOR)
         );
         // the legacy rows are not audio(4)'s, even the table's own row 42
         assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));

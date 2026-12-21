@@ -54,8 +54,9 @@
 //!   (`audio_attach_mi`, `AudioHw`) is the kernel's `dev::audio_if`; `bsd`'s legacy edge
 //!   (`dev/audio_if.rs`) went with azalia at N7.12c.
 //! - N8.8a: [`AUDIO_ROW`] is audio(4)'s row of the device switch, the kernel's
-//!   `AudioDev` over `bsd`'s glue, which arm64's `cdev_role` answers for major 42: the
-//!   kernel's switch dispatches to it directly. `cdevsw[42]` and the six thunks below stay
+//!   `AudioDev` over `bsd`'s glue, which `sys::specdev::cdev_role_native` (arm64's and the
+//!   host's `Conf::cdev_role`) answers for major 42: the kernel's switch dispatches to it
+//!   directly. `cdevsw[42]` and the six thunks below stay
 //!   for what still reads `bsd`'s table (N8.8b).
 
 use kernel::dev::audio as kaudio;

@@ -825,15 +825,12 @@ impl crate::machine::conf::Conf for Machine {
         crate::sys::types::makedev(2, 2)
     }
 
-    /// arm64's routing (`arch/arm64/arm64/conf.rs`'s `cdev_role`): audio(4)'s row (42) is
-    /// the kernel's, every other the legacy one.
+    /// arm64's routing, the same function (`sys::specdev::cdev_role_native`): audio(4)'s
+    /// row (42) is the kernel's, every other the legacy one.
     fn cdev_role(
         maj: u32,
     ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
-        match maj {
-            42 if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
-            _ => crate::sys::specdev::legacy_cdev(maj),
-        }
+        crate::sys::specdev::cdev_role_native(maj)
     }
 }
 
