@@ -4292,6 +4292,7 @@ test:
     cargo test -p libkern -p libz -p sysdefs -p crypto -p bsd -p xtask
     cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     cargo test -p hal --features diagnostic
+    cargo test -p crypto --features diagnostic
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.
     cargo test -p bsd --features qemu --lib kern::selftest
     cargo test -p libsa -p loader -p efi
@@ -4313,6 +4314,7 @@ clippy:
     cargo clippy -p init --target {{arm64}} -- -D warnings
     cargo clippy -p libkern -p libz -p crypto -p hal -p bsd -p xtask -- -D warnings
     cargo clippy -p hal --features diagnostic -- -D warnings
+    cargo clippy -p crypto --features diagnostic -- -D warnings
     cargo clippy -p libsa -p loader -p efi -- -D warnings
     cargo clippy -p libsa -p loader -p efi --target {{arm64}} -- -D warnings
     {{no_amd64}}cargo clippy -p efiboot-amd64 --target {{amd64}} -- -D warnings
