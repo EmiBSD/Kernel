@@ -543,19 +543,19 @@ pub static SADB_EXTS_REQUIRED_OUT: [u64; SADB_MAX + 1] = [
 /// of `sadb_msg_len` and `sadb_ext_len`, so both fit 16 bits in any message); length 0 is an
 /// empty slot (every extension is at least 8 bytes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Span {
+pub(super) struct ExtSpan {
     off8: u16,
     len8: u16,
 }
 
-impl Span {
+impl ExtSpan {
     /// No extension.
-    pub(super) const NONE: Span = Span { off8: 0, len8: 0 };
+    pub(super) const NONE: ExtSpan = ExtSpan { off8: 0, len8: 0 };
 
     /// The extension of `len` bytes at byte `off`: both multiples of 8 and `off + len` at most
     /// [`PFKEYV2_MSG_MAXBYTES`] (the callers', who check both).
-    pub(super) const fn new(off: usize, len: usize) -> Span {
-        Span {
+    pub(super) const fn new(off: usize, len: usize) -> ExtSpan {
+        ExtSpan {
             off8: (off / size_of::<u64>()) as u16,
             len8: (len / size_of::<u64>()) as u16,
         }
@@ -586,7 +586,7 @@ impl Span {
 #[derive(Clone, Copy)]
 pub struct Headers<'m> {
     msg: &'m [u8],
-    ext: [Span; SADB_EXT_MAX + 1],
+    ext: [ExtSpan; SADB_EXT_MAX + 1],
     seen: u64,
 }
 
@@ -604,7 +604,7 @@ impl<'m> Headers<'m> {
     /// caller's).
     pub(super) const fn from_parts(
         msg: &'m [u8],
-        ext: [Span; SADB_EXT_MAX + 1],
+        ext: [ExtSpan; SADB_EXT_MAX + 1],
         seen: u64,
     ) -> Headers<'m> {
         Headers { msg, ext, seen }
@@ -1148,13 +1148,13 @@ pub fn pfkeyv2_check(p: &[u8], pid: Pid) -> Result<Headers<'_>, Refusal> {
     }
 
     let allow = SADB_EXTS_ALLOWED_IN[usize::from(msg.sadb_msg_type)];
-    let mut ext = [Span::NONE; SADB_EXT_MAX + 1];
-    ext[0] = Span::new(0, size_of::<SadbMsg>());
+    let mut ext = [ExtSpan::NONE; SADB_EXT_MAX + 1];
+    ext[0] = ExtSpan::new(0, size_of::<SadbMsg>());
     let mut seen = BITMAP_MSG;
     let mut off = size_of::<SadbMsg>();
 
     // `p.len()` is `sadb_msg_len * 8`, at most `PFKEYV2_MSG_MAXBYTES`, so every offset and
-    // length below fits a `Span`.
+    // length below fits a `ExtSpan`.
     while off < p.len() {
         let rest = &p[off..];
         let Some(e) = pod::at::<SadbExt>(rest, 0) else {
@@ -1181,7 +1181,7 @@ pub fn pfkeyv2_check(p: &[u8], pid: Pid) -> Result<Headers<'_>, Refusal> {
 
         parse_extension(&msg, t, &rest[..i])?;
 
-        ext[usize::from(t)] = Span::new(off, i);
+        ext[usize::from(t)] = ExtSpan::new(off, i);
         off += i;
     }
 
@@ -1450,7 +1450,11 @@ pub mod testmsg {
     use alloc::vec::Vec;
 
     use hal::user::bytes_of;
-    use sysdefs::net::pfkeyv2::{PF_KEY_V2, SADB_X_SATYPE_TCPSIGNATURE};
+    use sysdefs::net::pfkeyv2::{
+        PF_KEY_V2, SADB_ACQUIRE, SADB_DELETE, SADB_FLUSH, SADB_GETSPI, SADB_SASTATE_DYING,
+        SADB_SASTATE_LARVAL, SADB_SATYPE_ESP, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
+        SADB_X_SATYPE_TCPSIGNATURE,
+    };
 
     use super::*;
 
@@ -1935,51 +1939,33 @@ pub mod testmsg {
         }
     }
 
-    /// Where each extension of `h` lies: `(type, offset, length)` in ascending type, what the
-    /// differential test compares with `bsd`'s `headers[]`.
-    pub fn layout(h: &Headers<'_>) -> Vec<(u16, usize, usize)> {
-        (0..=SADB_EXT_MAX as u16)
-            .filter_map(|t| {
-                let s = h.ext[usize::from(t)];
-                (t == 0 || s.is_some()).then(|| {
-                    let r = s.range();
-                    (t, r.start, r.len())
-                })
-            })
-            .collect()
+    /// The sender's pid of the check table's messages; [`repid`] moves them to another.
+    pub const TABLE_PID: Pid = 4242;
+
+    /// `m`'s `sadb_msg_pid` moved from [`TABLE_PID`] to `pid`, an offset kept (the table's
+    /// wrong-pid message stays one off), for a parser that reads another sender's pid.
+    pub fn repid(m: &mut [u8], pid: Pid) {
+        if let Some(mut msg) = pod::at::<SadbMsg>(m, 0) {
+            msg.sadb_msg_pid = msg
+                .sadb_msg_pid
+                .wrapping_sub(TABLE_PID.cast_unsigned())
+                .wrapping_add(pid.cast_unsigned());
+            let _ = pod::put(m, 0, &msg);
+        }
     }
-}
-/* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use alloc::vec::Vec;
-
-    use sysdefs::net::pfkeyv2::{
-        SADB_ACQUIRE, SADB_DELETE, SADB_FLUSH, SADB_GETSPI, SADB_SASTATE_DYING,
-        SADB_SASTATE_LARVAL, SADB_SATYPE_ESP, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
-        SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_LOCAL_CREDENTIALS, SADB_X_EXT_REMOTE_AUTH,
-        SADB_X_EXT_REMOTE_CREDENTIALS, SADB_X_GRPSPIS, SADB_X_SPDDUMP,
-    };
-
-    use super::testmsg::{Builder, Rng, layout, message, pod_bytes, sin, sin6, valid};
-    use super::*;
-
-    const PID: Pid = 4242;
 
     /// A `sockaddr_in` of no port, as the address extensions want it.
-    fn v4() -> Vec<u8> {
+    pub fn v4() -> Vec<u8> {
         pod_bytes(&sin(&mut Rng(1), SADB_EXT_ADDRESS_SRC))
     }
 
     /// A `sockaddr_in6` of no port.
-    fn v6() -> Vec<u8> {
+    pub fn v6() -> Vec<u8> {
         pod_bytes(&sin6(&mut Rng(2), SADB_EXT_ADDRESS_SRC))
     }
 
     /// A valid SA of state `state`.
-    fn sa(state: u8) -> SadbSa {
+    pub fn sa_state(state: u8) -> SadbSa {
         SadbSa {
             sadb_sa_spi: 0x1000,
             sadb_sa_state: state,
@@ -1992,16 +1978,16 @@ mod tests {
 
     /// A `SADB_DELETE` message's start: an SA, then whatever the case adds, then the
     /// destination it requires.
-    fn delete(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
-        let b = Builder::new(SADB_DELETE, SADB_SATYPE_ESP, PID);
+    pub fn delete(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
+        let b = Builder::new(SADB_DELETE, SADB_SATYPE_ESP, TABLE_PID);
         f(b).ext(SADB_EXT_ADDRESS_DST, &SadbAddress::default(), &v4())
             .build()
     }
 
     /// A `SADB_UPDATE` message with an SA of `state`, both addresses, and what `f` adds.
-    fn update(state: u8, f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
-        let b = Builder::new(SADB_UPDATE, SADB_SATYPE_ESP, PID)
-            .ext(SADB_EXT_SA, &sa(state), &[])
+    pub fn update(state: u8, f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
+        let b = Builder::new(SADB_UPDATE, SADB_SATYPE_ESP, TABLE_PID)
+            .ext(SADB_EXT_SA, &sa_state(state), &[])
             .ext(SADB_EXT_ADDRESS_SRC, &SadbAddress::default(), &v4())
             .ext(SADB_EXT_ADDRESS_DST, &SadbAddress::default(), &v4());
         f(b).build()
@@ -2009,9 +1995,9 @@ mod tests {
 
     /// A `SADB_X_ADDFLOW` message with the four flow addresses (`AF_INET`) and what `f`
     /// adds; the flow type comes from `f` (it is required).
-    fn addflow(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
+    pub fn addflow(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
         let a = SadbAddress::default();
-        let b = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, PID)
+        let b = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, TABLE_PID)
             .ext(SADB_X_EXT_SRC_FLOW, &a, &v4())
             .ext(SADB_X_EXT_DST_FLOW, &a, &v4())
             .ext(SADB_X_EXT_SRC_MASK, &a, &v4())
@@ -2020,12 +2006,12 @@ mod tests {
     }
 
     /// A `SADB_ACQUIRE` message (nothing required) carrying what `f` adds.
-    fn acquire(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
-        f(Builder::new(SADB_ACQUIRE, SADB_SATYPE_ESP, PID)).build()
+    pub fn acquire(f: impl FnOnce(Builder) -> Builder) -> Vec<u8> {
+        f(Builder::new(SADB_ACQUIRE, SADB_SATYPE_ESP, TABLE_PID)).build()
     }
 
     /// An address extension of `sa_len` and `family` over `n` bytes of socket address.
-    fn addr(b: Builder, t: u16, sa_len: u8, family: u8, n: usize) -> Builder {
+    pub fn addr(b: Builder, t: u16, sa_len: u8, family: u8, n: usize) -> Builder {
         let mut tail = alloc::vec![0u8; n];
         tail[0] = sa_len;
         tail[1] = family;
@@ -2033,7 +2019,7 @@ mod tests {
     }
 
     /// A key extension of `bits` over `n` bytes of key.
-    fn key(b: Builder, bits: u16, reserved: u16, n: usize) -> Builder {
+    pub fn key(b: Builder, bits: u16, reserved: u16, n: usize) -> Builder {
         let k = SadbKey {
             sadb_key_bits: bits,
             sadb_key_reserved: reserved,
@@ -2043,7 +2029,7 @@ mod tests {
     }
 
     /// An identity extension of `ty`, `reserved` and `payload`.
-    fn ident(b: Builder, ty: u16, reserved: u16, payload: &[u8]) -> Builder {
+    pub fn ident(b: Builder, ty: u16, reserved: u16, payload: &[u8]) -> Builder {
         let id = SadbIdent {
             sadb_ident_type: ty,
             sadb_ident_reserved: reserved,
@@ -2053,7 +2039,7 @@ mod tests {
     }
 
     /// A proposal of `reserved` over `combs`.
-    fn prop(b: Builder, reserved: u16, combs: &[SadbComb]) -> Builder {
+    pub fn prop(b: Builder, reserved: u16, combs: &[SadbComb]) -> Builder {
         let p = SadbProp {
             sadb_prop_reserved: reserved,
             ..SadbProp::default()
@@ -2063,7 +2049,7 @@ mod tests {
     }
 
     /// A combination with the given algorithms and reserved field.
-    fn comb(auth: u8, encrypt: u8, reserved: u32) -> SadbComb {
+    pub fn comb(auth: u8, encrypt: u8, reserved: u32) -> SadbComb {
         SadbComb {
             sadb_comb_auth: auth,
             sadb_comb_encrypt: encrypt,
@@ -2074,16 +2060,16 @@ mod tests {
 
     /// `n` bytes (at least 4) of an extension body, for [`Builder::ext_as`], which writes its
     /// length and type.
-    fn body(n: usize) -> Vec<u8> {
+    pub fn body(n: usize) -> Vec<u8> {
         alloc::vec![0u8; n.max(4)]
     }
 
-    /// The check table: one message per check of `pfkeyv2_parsemessage.c`, each failing that
+    /// The check table: one message (from [`TABLE_PID`]) per check of `pfkeyv2_parsemessage.c`, each failing that
     /// check and no earlier one (the line in the C is the `Refusal`'s doc). U11: the C's
     /// `regress/` vectors are not in the reference tree, so these are derived from its checks.
-    fn check_table() -> Vec<(&'static str, Vec<u8>, Refusal)> {
+    pub fn check_table() -> Vec<(&'static str, Vec<u8>, Refusal)> {
         let a = SadbAddress::default();
-        let hdr = |ty: u8| Builder::new(ty, SADB_SATYPE_ESP, PID);
+        let hdr = |ty: u8| Builder::new(ty, SADB_SATYPE_ESP, TABLE_PID);
         let sin_with = |f: &dyn Fn(&mut SockaddrIn)| {
             let mut s = sin(&mut Rng(3), SADB_EXT_ADDRESS_SRC);
             f(&mut s);
@@ -2095,7 +2081,7 @@ mod tests {
             pod_bytes(&s)
         };
         let delete_sa = |f: &dyn Fn(&mut SadbSa)| {
-            let mut s = sa(SADB_SASTATE_MATURE);
+            let mut s = sa_state(SADB_SASTATE_MATURE);
             f(&mut s);
             delete(|b| b.ext(SADB_EXT_SA, &s, &[]))
         };
@@ -2125,7 +2111,7 @@ mod tests {
             ("type unset (:319)", hdr(0).build(), Refusal::MsgTypeUnset),
             (
                 "pid not the sender's (:324)",
-                Builder::new(SADB_FLUSH, 0, PID + 1).build(),
+                Builder::new(SADB_FLUSH, 0, TABLE_PID + 1).build(),
                 Refusal::MsgPid,
             ),
             (
@@ -2154,7 +2140,7 @@ mod tests {
             ),
             (
                 "extension not permitted on the message type (:360)",
-                hdr(SADB_GETSPI).ext(SADB_EXT_SA, &sa(1), &[]).build(),
+                hdr(SADB_GETSPI).ext(SADB_EXT_SA, &sa_state(1), &[]).build(),
                 Refusal::ExtNotPermitted,
             ),
             (
@@ -2172,7 +2158,7 @@ mod tests {
             ),
             (
                 "SA of the wrong length (:381)",
-                delete(|b| b.ext(SADB_EXT_SA, &sa(1), &[0; 8])),
+                delete(|b| b.ext(SADB_EXT_SA, &sa_state(1), &[0; 8])),
                 Refusal::SaLength,
             ),
             (
@@ -2465,7 +2451,7 @@ mod tests {
             ),
             (
                 "required extension missing (:917)",
-                hdr(SADB_DELETE).ext(SADB_EXT_SA, &sa(1), &[]).build(),
+                hdr(SADB_DELETE).ext(SADB_EXT_SA, &sa_state(1), &[]).build(),
                 Refusal::RequiredMissing,
             ),
             (
@@ -2475,14 +2461,46 @@ mod tests {
             ),
             (
                 "ADD of a DYING SA (:932)",
-                Builder::new(SADB_ADD, SADB_SATYPE_ESP, PID)
-                    .ext(SADB_EXT_SA, &sa(SADB_SASTATE_DYING), &[])
+                Builder::new(SADB_ADD, SADB_SATYPE_ESP, TABLE_PID)
+                    .ext(SADB_EXT_SA, &sa_state(SADB_SASTATE_DYING), &[])
                     .ext(SADB_EXT_ADDRESS_DST, &a, &v6())
                     .build(),
                 Refusal::AddNotMature,
             ),
         ]
     }
+
+    /// Where each extension of `h` lies: `(type, offset, length)` in ascending type, what the
+    /// differential test compares with `bsd`'s `headers[]`.
+    pub fn layout(h: &Headers<'_>) -> Vec<(u16, usize, usize)> {
+        (0..=SADB_EXT_MAX as u16)
+            .filter_map(|t| {
+                let s = h.ext[usize::from(t)];
+                (t == 0 || s.is_some()).then(|| {
+                    let r = s.range();
+                    (t, r.start, r.len())
+                })
+            })
+            .collect()
+    }
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use sysdefs::net::pfkeyv2::{
+        SADB_DELETE, SADB_FLUSH, SADB_SASTATE_LARVAL, SADB_SATYPE_ESP, SADB_X_ADDFLOW,
+        SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_LOCAL_CREDENTIALS, SADB_X_EXT_REMOTE_AUTH,
+        SADB_X_EXT_REMOTE_CREDENTIALS, SADB_X_GRPSPIS, SADB_X_SPDDUMP,
+    };
+
+    use super::testmsg::*;
+    use super::*;
+
+    const PID: Pid = TABLE_PID;
 
     /// Every check of the C refuses exactly the message built to fail it, with `EINVAL`.
     #[test]
@@ -2503,7 +2521,7 @@ mod tests {
     fn check_table_bases_are_accepted() {
         let a = SadbAddress::default();
         let ok = [
-            delete(|b| b.ext(SADB_EXT_SA, &sa(1), &[])),
+            delete(|b| b.ext(SADB_EXT_SA, &sa_state(1), &[])),
             update(1, |b| b),
             update(1, |b| key(b, 64, 0, 8)),
             update(1, |b| key(b, 1, 0, 8)),
@@ -2527,7 +2545,7 @@ mod tests {
                     .ext(SADB_X_EXT_PROTOCOL, &SadbProtocol::default(), &[])
             }),
             delete(|b| {
-                b.ext(SADB_EXT_SA, &sa(1), &[])
+                b.ext(SADB_EXT_SA, &sa_state(1), &[])
                     .ext(SADB_EXT_ADDRESS_SRC, &a, &v6())
             }),
         ];
@@ -2567,9 +2585,12 @@ mod tests {
         // A duplicate is refused before the second copy's contents are read.
         let bad = SadbSa {
             sadb_sa_state: SADB_SASTATE_DEAD,
-            ..sa(1)
+            ..sa_state(1)
         };
-        let m = delete(|b| b.ext(SADB_EXT_SA, &sa(1), &[]).ext(SADB_EXT_SA, &bad, &[]));
+        let m = delete(|b| {
+            b.ext(SADB_EXT_SA, &sa_state(1), &[])
+                .ext(SADB_EXT_SA, &bad, &[])
+        });
         assert_eq!(pfkeyv2_check(&m, PID).err(), Some(Refusal::ExtDuplicate));
         // Contents before the required set: a bad SA in a message missing its destination.
         let m = Builder::new(SADB_DELETE, SADB_SATYPE_ESP, PID)
@@ -2578,7 +2599,7 @@ mod tests {
         assert_eq!(pfkeyv2_check(&m, PID).err(), Some(Refusal::SaStateDead));
         // The required set before the SA state of UPDATE.
         let m = Builder::new(SADB_UPDATE, SADB_SATYPE_ESP, PID)
-            .ext(SADB_EXT_SA, &sa(SADB_SASTATE_LARVAL), &[])
+            .ext(SADB_EXT_SA, &sa_state(SADB_SASTATE_LARVAL), &[])
             .build();
         assert_eq!(pfkeyv2_check(&m, PID).err(), Some(Refusal::RequiredMissing));
     }
@@ -2590,7 +2611,7 @@ mod tests {
         let tcpsig = |sa_len: u8, n: usize| {
             let b = Builder::new(SADB_DELETE, SADB_X_SATYPE_TCPSIGNATURE, PID).ext(
                 SADB_EXT_SA,
-                &sa(1),
+                &sa_state(1),
                 &[],
             );
             addr(b, SADB_EXT_ADDRESS_DST, sa_len, 0, n).build()
@@ -2621,7 +2642,7 @@ mod tests {
         let src = v4();
         let dst = v6();
         let m = Builder::new(SADB_UPDATE, SADB_SATYPE_ESP, PID)
-            .ext(SADB_EXT_SA, &sa(1), &[])
+            .ext(SADB_EXT_SA, &sa_state(1), &[])
             .ext(SADB_EXT_ADDRESS_SRC, &a, &src)
             .ext(SADB_EXT_ADDRESS_DST, &a, &dst)
             .ext(

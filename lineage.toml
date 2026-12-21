@@ -12567,7 +12567,8 @@ kind = "merged"
 rust = "sys/bsd/net/pfkeyv2_parsemessage.rs"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/net/pfkeyv2_parsemessage.rs"]
+notes = "N8.6a: a <TESTS> zone of its own, the differential test against the kernel's parser (the same verdict and offsets over 10,000 generated messages and the check table, the same four tables); its code untouched; deleted with the file at N8.7"
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"

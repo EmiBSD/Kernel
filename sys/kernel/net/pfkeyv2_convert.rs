@@ -196,7 +196,7 @@ use sysdefs::netinet::ip_ipsp::{
 use sysdefs::netinet6::in6::SockaddrIn6;
 
 use super::pfkeyv2_parsemessage::{
-    AddrSlot, AddressExt, Headers, PFKEYV2_MSG_MAXBYTES, ProtocolSlot, Span, padup,
+    AddrSlot, AddressExt, ExtSpan, Headers, PFKEYV2_MSG_MAXBYTES, ProtocolSlot, padup,
 };
 use super::route::rt_maskedcopy;
 use crate::netinet6::in6_src::in6_embedscope;
@@ -264,7 +264,7 @@ impl Default for ExtSizer {
 pub struct ExtWriter<'b> {
     buf: &'b mut [u8],
     off: usize,
-    ext: [Span; SADB_EXT_MAX + 1],
+    ext: [ExtSpan; SADB_EXT_MAX + 1],
     seen: u64,
 }
 
@@ -278,8 +278,8 @@ impl<'b> ExtWriter<'b> {
         if buf.len() < size_of::<SadbMsg>() {
             return Err(Errno::ENOBUFS);
         }
-        let mut ext = [Span::NONE; SADB_EXT_MAX + 1];
-        ext[0] = Span::new(0, size_of::<SadbMsg>());
+        let mut ext = [ExtSpan::NONE; SADB_EXT_MAX + 1];
+        ext[0] = ExtSpan::new(0, size_of::<SadbMsg>());
         Ok(ExtWriter {
             buf,
             off: size_of::<SadbMsg>(),
@@ -398,7 +398,7 @@ impl ExtSink for ExtWriter<'_> {
             sadb_ext_type: t,
         };
         let _ = pod::put(dst, 0, &e);
-        self.ext[usize::from(t)] = Span::new(self.off, n);
+        self.ext[usize::from(t)] = ExtSpan::new(self.off, n);
         self.seen |= bit(t);
         self.off += n;
         Ok(())
@@ -839,8 +839,8 @@ mod tests {
     /// An [`ExtWriter`] over a plain slice, for P4's short buffer (a `PfkeyBuf` cannot be cut
     /// shorter than it was made): `ExtWriter::new`'s fields, its `ext` the same code.
     fn writer_over(buf: &mut [u8]) -> ExtWriter<'_> {
-        let mut ext = [Span::NONE; SADB_EXT_MAX + 1];
-        ext[0] = Span::new(0, size_of::<SadbMsg>());
+        let mut ext = [ExtSpan::NONE; SADB_EXT_MAX + 1];
+        ext[0] = ExtSpan::new(0, size_of::<SadbMsg>());
         ExtWriter {
             buf,
             off: size_of::<SadbMsg>(),
