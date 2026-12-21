@@ -716,3 +716,5 @@ metadata:
 - arm64's `sys/bsd/arch/arm64/arm64/conf.rs` is not compiled on the host: a bsd host test over the device switch runs on `sys/bsd/arch/host/mod.rs`'s `HOST_CDEVSW` (amd64 numbering), which must carry the row under test and the same `Conf` overrides (N8.8a).
 - clippy's `unused_self` fires on a method whose `&self` only lends the lifetime of an unsafe deref: move the deref into a free fn `fn x_ref<T, C>(_by: &C, p: NonNull<T>) -> &T` (owned.rs's `owned_ref` pattern); the unsafe count stays.
 - `just cargo clippy -p hal --tests -- -D warnings` shows ~120 pre-existing pedantic errors in test code; the justfile's host form is without `--tests` (`-p hal -- -D warnings`, plus `--features diagnostic`): judge a slice by that one.
+- A kernel module built unwired beside its bsd twin (N8's pf): its renamed/moved/split `[[module.fn]]` rows also name bsd's item (`sys/bsd/net/<f>.rs::<item>`), else `lz trace` answers the unwired copy alone; dropped rows cannot, and the flip removes the bsd targets.
+- `cargo xtask lz trace` resolves a row's bare native name in the row's module; `"sys/<path>.rs::item"` names any other file, including `sysdefs` and `bsd`.
