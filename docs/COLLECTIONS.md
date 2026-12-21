@@ -16,6 +16,7 @@ which lock guards the links (`docs/IDIOMS.md`: the rows on the `'static` TAILQ/R
 | `hal::list::List`, `hal::tree::Tree` | `&'static`, never freed (the page array, the pmemranges) | the caller's, unchecked | 2026-10-17 (N3) |
 | `hal::owned::OwnedTree`, `OwnedList` (+ `SecondaryTree`, `SecondaryList`, `Member`, `SecondaryRef`) | a `PoolBox` the container owns and gives back | `&mut self` | 2026-10-18 (N3) |
 | `hal::pinlist::PinList`, `PinRing` | pinned anywhere, a stack frame included | a witness of one lock, checked at every call | 2026-10-21 (N4) |
+| `hal::pinqueue::PinQueue` | pinned anywhere (pf's states: pool items), the same `PinEntry` | two: the ends' (a mutex) and the links' (a rwlock), both checked at every call | 2026-12-21 (N8.5a0) |
 
 Every method of these containers does, besides what the table says, a constant number of
 checks: `List`/`Tree` an atomic claim of the entry on insert; `PinList`/`PinRing` one atomic
@@ -76,6 +77,29 @@ one poison load and one identity compare. None of them walks to check.
 | `concat(w, other)` | `CIRCQ_CONCAT` | O(1): four pointer writes |
 | `bound(w)` | | O(1): the binding checked once for the view |
 | `BoundRing::{witness, data_mut, first, remove_first, move_first, concat}` | as above | O(1) each |
+
+## `hal::pinqueue::PinQueue` (`struct pf_state_list`: TAILQ, pinned elements, two locks)
+
+The C's protocol (`pfvar_priv.h`, the comment over `struct pf_state_list`): `pfs_mtx` keeps the
+head and tail, `pfs_rwl` the links. A walker takes a snapshot of the ends under the mutex and
+walks to the snapshot's tail under the rwlock shared, while inserts go on at the tail; a
+removal holds both. Each method does, besides the table, one atomic compare per lock it
+binds and, on a removal or a `span_from`, one of the element's queue identity, as `PinList`'s
+checks.
+
+| Method | C | Order |
+|---|---|---|
+| `new` | `TAILQ_HEAD_INITIALIZER` + `mtx_init` + `rw_init` | O(1) |
+| `is_empty(ends)` | `TAILQ_EMPTY` under `pfs_mtx` | O(1) |
+| `insert_tail(ends, e)` | `pf_state_list_insert`'s `TAILQ_INSERT_TAIL` under `pfs_mtx` | O(1): the C's pointer writes; no reference counted (the caller pairs it with its own, below) |
+| `span(links, ends)` | `mtx_enter`, `TAILQ_FIRST`, `TAILQ_LAST`, `mtx_leave` (`pf_purge_expired_states`' fresh snapshot, `pfsync_bulk_snd_start`) | O(1) to make: two loads |
+| `span_from(links, ends, cur)` | the purge's static `cur` and pfsync's `snd_next` resumed with a fresh tail | O(1): one identity compare, two loads |
+| `Span::next` | `TAILQ_NEXT` until `state == tail` | O(1) a step, one plain load, O(k) the walk; no count taken per step, as the C takes none under `pfs_rwl` |
+| `remove(links, ends, e)` | `pf_state_list_remove`'s `TAILQ_REMOVE` under `pfs_rwl` written and `pfs_mtx` | O(1): the C's pointer writes, plus the ends' fix when `e` is the head or the tail |
+
+The C's `pf_state_ref` at insert and `pf_state_unref` at removal are the caller's: N8.5a keeps
+the list's reference as a parked count of the state's `PoolArc` (`PoolArc::park` at insert,
+`PoolArc::drop_parked` at removal, one RMW each, the C's pair).
 
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 

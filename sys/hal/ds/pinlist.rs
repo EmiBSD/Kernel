@@ -155,6 +155,16 @@
 //! list and the witness: the element cannot be unlinked (a change needs the witness mutably)
 //! nor, linked, freed while it lives.
 //!
+//! **The two-lock queue.** [`crate::ds::pinqueue::PinQueue`] (`pf_state_list`) links the same
+//! [`PinEntry`] through the same adapters, and is the one other caller of this module's
+//! `pub(super)` items (the fields, [`entry_at`], [`elem_of`], [`pinned_of`], [`link`],
+//! [`bind`]): its elements keep I1 and I3 as stated here, and I2 becomes its Q2-Q5. An entry
+//! on a queue records the queue's identity, which has bit 2 set ([`LockId`]s never do: a
+//! lock's word is aligned to 8 and a mutex sets bit 0 alone), so no list or ring of this
+//! module accepts a queue's element and no queue accepts a list's.
+//!
+//! [`LockId`]: crate::sync::rwlock::LockId
+//!
 //! What stays a convention: an element is linked or unlinked by the owner of its memory
 //! before that memory goes, and a type whose values unlink themselves does it in its own
 //! `Drop` (which runs before its fields' drops) under the lock, as `kernel::time::timeout::Timeout`
@@ -282,13 +292,14 @@ macro_rules! pin_adapter {
 /// head. Not `Unpin`: the element that holds it is pinned while it is linked.
 pub struct PinEntry<T> {
     /// The next node (`None` past a tail queue's end, or in an empty ring's head).
-    next: Cell<Option<NonNull<PinEntry<T>>>>,
+    pub(super) next: Cell<Option<NonNull<PinEntry<T>>>>,
     /// The previous node.
-    prev: Cell<Option<NonNull<PinEntry<T>>>>,
+    pub(super) prev: Cell<Option<NonNull<PinEntry<T>>>>,
     /// The element this entry was linked for (`None` for a head, or unlinked).
-    this: Cell<Option<NonNull<T>>>,
-    /// The identity of the lock of the list the element is on; 0 when it is on none.
-    owner: AtomicUsize,
+    pub(super) this: Cell<Option<NonNull<T>>>,
+    /// The identity of the lock of the list the element is on (of the queue, for a
+    /// [`crate::ds::pinqueue::PinQueue`]); 0 when it is on none.
+    pub(super) owner: AtomicUsize,
     _pinned: PhantomPinned,
 }
 
@@ -311,13 +322,13 @@ impl<T> PinEntry<T> {
 
     /// The address of this entry, as the links name it.
     #[inline]
-    fn addr(&self) -> NonNull<PinEntry<T>> {
+    pub(super) fn addr(&self) -> NonNull<PinEntry<T>> {
         NonNull::from(self)
     }
 
     /// The links cleared and the entry given up (I2: the identity goes back to 0 last).
     #[inline]
-    fn release(&self) {
+    pub(super) fn release(&self) {
         self.next.set(None);
         self.prev.set(None);
         self.this.set(None);
@@ -342,9 +353,13 @@ impl<T> Drop for PinEntry<T> {
 
 // SAFETY: the cells of an entry are read and written only by holders of a witness of the lock
 // whose identity the entry records (an element's) or its list is bound to (a head's), I2, so
-// two CPUs never touch them at once but as readers; `this` names a `T` that other CPUs reach
-// only shared (`T: Sync`), and the identity is an atomic. Sharing `&PinEntry<T>` across CPUs
-// is therefore sound for `T: Sync`.
+// two CPUs never touch them at once but as readers; on a `PinQueue` (whose identity the entry
+// records instead) by its protocol, Q2-Q3 of `pinqueue.rs`: a cell written under one of its
+// two locks is read beside that write by no one (the tail's `next`, which a span never reads,
+// and the head's and the new element's cells, under the ends mutex every reader of them also
+// holds), and every other cell is written only under both locks exclusively. `this` names a
+// `T` that other CPUs reach only shared (`T: Sync`), and the identity is an atomic. Sharing
+// `&PinEntry<T>` across CPUs is therefore sound for `T: Sync`.
 unsafe impl<T: Sync> Sync for PinEntry<T> {}
 
 // SAFETY: moving an entry to another CPU moves its links and `this`, which name entries and an
@@ -356,24 +371,25 @@ unsafe impl<T: Sync> Send for PinEntry<T> {}
 /// The entry a link names, for as long as the caller's borrows of the list and the witness
 /// (I2, I3).
 #[inline]
-fn entry_at<'a, T>(p: NonNull<PinEntry<T>>) -> &'a PinEntry<T> {
+pub(super) fn entry_at<'a, T>(p: NonNull<PinEntry<T>>) -> &'a PinEntry<T> {
     // SAFETY: `p` was read from a link (a head's or a linked entry's) by a holder of the
-    // list's lock (I2), so it names a linked element's entry or a pinned ring head (I3), which
-    // is alive (I1) and, being pinned, still where the link was made. Only shared references
-    // to entries are ever made (their cells are `Cell`s and an atomic), so this one aliases no
-    // `&mut`. Every caller ties `'a` to its borrows of the list and of the witness: while they
-    // last no change can unlink the node (a change takes the witness mutably), so it stays
-    // linked, hence alive, for `'a`.
+    // list's lock (I2; on a `PinQueue`, under its Q2-Q3), so it names a linked element's entry
+    // or a pinned ring head (I3), which is alive (I1) and, being pinned, still where the link
+    // was made. Only shared references to entries are ever made (their cells are `Cell`s and
+    // an atomic), so this one aliases no `&mut`. Every caller ties `'a` to its borrows of the
+    // list and of the witness (of a queue, of its links witness, Q5): while they last no
+    // change can unlink the node (a change, a queue's `remove`, takes that witness mutably),
+    // so it stays linked, hence alive, for `'a`.
     unsafe { p.as_ref() }
 }
 
 /// The element of a linked entry, pinned: it was linked through `Pin<&T>` (I1).
 #[inline]
-fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
+pub(super) fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
     let t: &'a T = elem_of(n);
     // SAFETY: `Pin`'s contract for the element: it is not moved, nor its memory invalidated or
     // reused, before its drop runs. The element is linked (reached through a link under the
-    // lock, I2), and an element is linked only through a `Pin<&T>` of a type that is not
+    // lock, I2, or a queue's Q3), and an element is linked only through a `Pin<&T>` of a type that is not
     // `Unpin` (I1, `pin_adapter!`'s refusal), whose maker promised exactly that for the
     // element's whole life; this reference names the same element (`this`, I3), so the
     // promise covers it. Its lifetime is the caller's borrows, during which it stays linked.
@@ -383,7 +399,7 @@ fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
 /// The element a linked entry was linked for, for as long as the caller's borrows of the list
 /// and the witness.
 #[inline]
-fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
+pub(super) fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
     let Some(t) = n.this.get() else {
         hal_panic(format_args!(
             "PinList: a link names a head or an unlinked entry"
@@ -391,16 +407,21 @@ fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
     };
     // SAFETY: `this` was set by `link` from the `Pin<&T>` the element was linked through, with
     // its whole provenance (I3), and the entry is still linked (it was reached through a link
-    // under the lock, I2), so the element is alive and in place (I1). Only shared references
-    // to elements are made here; `'a` is tied by every caller to its borrows of the list and
-    // of the witness, during which the element stays linked.
+    // under the lock, I2, or a queue's Q3), so the element is alive and in place (I1). Only
+    // shared references to elements are made here; `'a` is tied by every caller to its
+    // borrows of the list and of the witness (a queue's links witness, Q5), during which the
+    // element stays linked.
     unsafe { t.as_ref() }
 }
 
 /// The element's entry claimed for the lock `id`, `this` set: panics when the adapter names an
 /// entry outside the element (I1) or the element is on a list already.
 #[inline]
-fn link<A: PinAdapter>(e: Pin<&A::Elem>, id: usize, what: &str) -> NonNull<PinEntry<A::Elem>> {
+pub(super) fn link<A: PinAdapter>(
+    e: Pin<&A::Elem>,
+    id: usize,
+    what: &str,
+) -> NonNull<PinEntry<A::Elem>> {
     match try_link::<A>(e, id, what) {
         Some(n) => n,
         None => hal_panic(format_args!("{what}: the element is on a list already")),
@@ -452,7 +473,7 @@ fn linked_entry<'e, A: PinAdapter>(e: &'e A::Elem, id: usize, what: &str) -> &'e
 
 /// Binds a list to the lock `id` on first use; panics when it is bound to another (I2).
 #[inline]
-fn bind(key: &AtomicUsize, id: usize, what: &str) {
+pub(super) fn bind(key: &AtomicUsize, id: usize, what: &str) {
     let k = key.load(Ordering::Relaxed);
     if k == id {
         return;
