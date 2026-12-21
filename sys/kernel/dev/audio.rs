@@ -4658,6 +4658,66 @@ mod tests {
         config_detach(u.dev, 0).unwrap();
     }
 
+    /// audio(4)'s row moves bytes through the uio the switch hands it (`Uio` as the
+    /// driver's `UioMove`, through the glue's `uiomove`): a write fills the play ring, a
+    /// read takes the recorded block, with `uio_resid` and `uio_offset` as the shim's
+    /// `TtyUio` over `bsd`'s `uiomove` left them; `kqfilter` is the driver's.
+    #[test]
+    fn the_audio_row_reads_and_writes_through_the_uio() {
+        use crate::dev::conf::CharDevice;
+        use crate::file::uio::Iovec;
+        let _m = machine();
+        crate::testutil::set_copy_kernel(true);
+        let fake = FakeState::new(caps());
+        let u = attach(0, fake, 1);
+        let t = thread_of_root();
+        let row = AudioDev::<Kg>::NEW;
+        row.open(u.dev_t(0), FREAD | FWRITE, 0, t).unwrap();
+
+        // less than the FIFO: every byte moved, not started
+        let src = std::vec![1u8; 3000];
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::kernel_write(&mut iov, &src, Some(t));
+        row.write(u.dev_t(0), &mut uio, IO_NDELAY).unwrap();
+        assert_eq!((uio.uio_resid, uio.uio_offset), (0, 3000));
+        assert_eq!(fake.count("start_output"), 0);
+        // the FIFO full (7680 bytes): 4680 moved, both directions started
+        let src = std::vec![2u8; 10000];
+        let mut uio = Uio::kernel_write(&mut iov, &src, Some(t));
+        row.write(u.dev_t(0), &mut uio, IO_NDELAY).unwrap();
+        assert_eq!((uio.uio_resid, uio.uio_offset), (10000 - 4680, 4680));
+        assert_eq!(fake.args("start_output"), [0]);
+        let mut uio = Uio::kernel_write(&mut iov, &src[..10], Some(t));
+        assert_eq!(
+            row.write(u.dev_t(0), &mut uio, IO_NDELAY),
+            Err(Errno::EWOULDBLOCK)
+        );
+        assert_eq!(uio.uio_resid, 10);
+
+        // a record block (recording disabled: silence) read through the row
+        u.rintr();
+        let mut dst = std::vec![7u8; 5000];
+        let mut uio = Uio::kernel_read(&mut iov, &mut dst, Some(t));
+        row.read(u.dev_t(0), &mut uio, IO_NDELAY).unwrap();
+        assert_eq!((uio.uio_resid, uio.uio_offset), (5000 - 3840, 3840));
+        assert!(dst[..3840].iter().all(|&b| b == 0));
+        assert!(dst[3840..].iter().all(|&b| b == 7));
+
+        // kqfilter through the row: the play ring's klist
+        let (_kfd, kq) = new_kqueue(t);
+        let h = test_knote(&kq, 30);
+        h.kn().kn_kevent.filter.set(EVFILT_WRITE);
+        row.kqfilter(u.dev_t(0), h.kn()).unwrap();
+        assert!(!u.sc().play_klist.is_empty());
+        (h.kn().fop().f_detach.unwrap())(h.kn());
+        test_knote_drop(&kq, h);
+
+        crate::testutil::set_copy_kernel(false);
+        stop(&u);
+        row.close(u.dev_t(0), FREAD | FWRITE, 0, None).unwrap();
+        config_detach(u.dev, 0).unwrap();
+    }
+
     /// The system queue's gate: [`blocker`] holds the queue's thread until it opens.
     static GATE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
     /// [`blocker`] runs.
