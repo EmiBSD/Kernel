@@ -12552,6 +12552,18 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/route.rs"]
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2_convert.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2_convert.rs"]
+status = "redesigned"
+notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); the SA-bound conversions are N8.6b's"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2_convert.rs::put_adv"
+native = ["ExtWriter::ext"]
+kind = "merged"
+
+[[module]]
 rust = "sys/bsd/net/pfkeyv2_parsemessage.rs"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "adapted"

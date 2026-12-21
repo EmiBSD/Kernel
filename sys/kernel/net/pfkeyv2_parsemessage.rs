@@ -600,6 +600,16 @@ impl core::fmt::Debug for Headers<'_> {
 }
 
 impl<'m> Headers<'m> {
+    /// The table of `msg` from its parts, for `ExtWriter::finish` (the invariant above is the
+    /// caller's).
+    pub(super) const fn from_parts(
+        msg: &'m [u8],
+        ext: [Span; SADB_EXT_MAX + 1],
+        seen: u64,
+    ) -> Headers<'m> {
+        Headers { msg, ext, seen }
+    }
+
     /// `headers[0]`: the message header, copied out.
     pub fn msg(&self) -> SadbMsg {
         pod::at(self.msg, 0).unwrap_or_default()
