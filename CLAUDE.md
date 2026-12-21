@@ -68,6 +68,7 @@ sys/                         seven purpose directories (the user's layout of 202
   abi/                       crate `abi`: OpenBSD's userland interface, linked into the kernel image, forbid, no logic
   entry/                     crate `entry`: classifies every trap from userland and calls down (abi, kernel::trap, hal); safe Rust, one exported symbol, no state, nothing registered (decisions 56, 58)
   lib/libkern/ lib/libz/     leaf crates, forbid(unsafe_code) at their roots (decision 55)
+  lib/crypto/                crate `crypto`: OpenBSD's cryptographic primitives, one copy for crypto(9), IPsec, WireGuard and softraid (decision 59, N8.1); forbid, no state, no allocation; of `hal` only the wipe (hal-check C1); groups base/ cipher/ hash/ mac/ aead/ dh/
   lib/sysdefs/               crate `sysdefs`: OpenBSD's basic types, constants and #[repr(C)] ABI structures, the data under every layer (decision 54); forbid, no logic
                              the three leaf crates are grouped by purpose, root = lib.rs only (hal-check L1): sysdefs base/proc/sig/time/vm/file/fs/dev/net/netinet/netinet6, libkern string/mem/hash/rand, libz base/deflate/inflate/check
   bsd/                       package `bsd`: the LZ tree, legacy, replaced subsystem by subsystem, deleted at N9; LZ's sys/<x> is sys/bsd/<x>
@@ -101,7 +102,7 @@ Two provenance rules:
 | `just check-lineage` | `cargo xtask lz check`: every module's provenance, blobs, rows and zones |
 | `just check-drift` | `cargo xtask lz drift --strict`: no LZ commit after the pin without a record |
 | `just check-unsafe` | `cargo xtask unsafe-report --check`: no subsystem over its budget |
-| `just check-hal` | `cargo xtask hal-check`: no `pub unsafe fn`, a `// SAFETY:` on every block, no `static mut`, `hal` under `hal_ceiling` |
+| `just check-hal` | `cargo xtask hal-check`: no `pub unsafe fn`, a `// SAFETY:` on every block, no `static mut`, `hal` under `hal_ceiling`; C1: `sys/lib/crypto/` names of `hal` only `hal::mem::explicit_bzero` and `explicit_bzero_pod`, and depends on `sysdefs`, `libkern` and `hal` alone |
 | `just check-abi` | `cargo xtask abi-check`: `sys/abi/` holds no logic (decision 25) and names `kernel` only through `kernel::api`, `hal` only through `hal::syscall`'s passive types (it registers nothing, decision 56), `sysdefs` freely (R6, decisions 47, 52 and 54) |
 | `just check-entry` | `cargo xtask entry-check`: `sys/entry/` holds no assembly, state, macro or registration, one allowed item (the export, pinned to `hal`'s `UserTrapFn`), the closed class list with each class's callee, and names only `abi`'s svc function, `kernel::trap`'s functions and `hal`'s trap tokens (decisions 56 and 58, `docs/ENTRY.md` section 5) |
 | `just check` | build (arm64), clippy, fmt, `lz check`, `unsafe-report --check`, `just test`: no QEMU; runs at the milestone close, not per commit (the user's decision of 2026-10-16: develop first, compile later) |
