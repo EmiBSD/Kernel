@@ -57,6 +57,10 @@
 //! - `vfinddev.hit`: `vfinddev` of a device vnode on its chain.
 //! - `prim.vnode-mtx`: `vnode_mtx` taken and left.
 //! - `prim.vnode-lists`: the free lists' lock taken and left.
+//! - `spec.cdev-read` (N8.8a, decision 43's device dispatch; not in `names`, run with the rows
+//!   above): `spec_read` of the device vnode in use, a one-byte kernel uio, through the device
+//!   switch to the test switch's `d_read`, which returns at once (`spec_read`'s unlock and
+//!   relock, nullops on a device vnode, and the dispatch: the switch's entry, the row's).
 //!
 //! N5.3's rows (`kernel::fs::{lookup, cache, lockf, getcwd, vnops}`), the op names and the
 //! file system of `sys/benches/fs.rs` (`/a/b/c` and `/f`, `ufs_lookup`'s protocol over the
@@ -257,6 +261,7 @@ use sysdefs::proc::unistd::SEEK_SET;
 
 use hal::sync::rwlock::RecursiveRwlock;
 use kernel::file::uio::{Iovec, Uio};
+use kernel::fs::spec::spec_read;
 use kernel::fs::subr::{cdevvp, getnewvnode, vdrop, vfinddev, vfs, vget, vhold, vput, vref, vrele};
 use kernel::fs::testfs::{TestGlue, setup_root};
 use kernel::fs::ufs::ufs::testufs;
@@ -706,6 +711,10 @@ fn measure_seq(mut f: impl FnMut() -> Duration) -> ((f64, f64, f64), Vec<f64>) {
 /// The control row printed with `vref.vrele` (not in `names`: it runs only beside it).
 const VREF_SPREAD: &str = "vref.vrele.spread4";
 
+/// The device dispatch row (not in `names`: printed by `list` after them, run with the first
+/// rows).
+const SPEC_CDEV_READ: &str = "spec.cdev-read";
+
 /// `ROUNDS` batches of `BATCH` calls of `op`, each batch timed alone.
 fn rounds(mut op: impl FnMut()) -> Duration {
     let mut total = Duration::ZERO;
@@ -830,6 +839,7 @@ fn main() {
             println!("{n}");
         }
         println!("{VREF_SPREAD}");
+        println!("{SPEC_CDEV_READ}");
         return;
     }
     let wanted = |n: &str| args.is_empty() || args.iter().any(|a| a == n);
@@ -1003,6 +1013,19 @@ fn main() {
                 rounds(|| {
                     let g = t.lists.lock();
                     black_box(&g);
+                })
+            }),
+        );
+    }
+    if wanted(SPEC_CDEV_READ) {
+        let mut byte = [0u8; 1];
+        report(
+            SPEC_CDEV_READ,
+            measure(|| {
+                rounds(|| {
+                    let mut iov = [Iovec::default()];
+                    let mut uio = Uio::kernel_read(&mut iov, &mut byte, None);
+                    let _ = black_box(spec_read::<TestGlue>(black_box(dvp), &mut uio, 0));
                 })
             }),
         );
