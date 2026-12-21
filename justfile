@@ -1462,6 +1462,7 @@ softraid_make := disk_login + " " + sr_pass + \
     "--send-after 'made-raid6-42' --send 'mk raid1c -c 1C -r 16 -p /etc/m10f.pass -l /dev/sd2e,/dev/sd3e\\n' " + \
     "--send-after 'made-raid1c-42' --send 'mk crypto -c C -r 16 -p /etc/m10f.pass -l /dev/sd3b\\n' " + \
     "--send-after 'made-crypto-42' --send 'bioctl softraid0; echo bioctl-$((40+2))\\n' " + \
+    sr_keydisk + \
     "--expect 'sd3 at scsibus3 targ 0 lun 0: <VirtIO, Block Device, >' --expect 'softraid0 at root' " + \
     "--expect 'pass-42' --expect 'labels-42' --expect '  a:            28672' --expect 'RAID' " + \
     "--expect 'softraid0: RAID 0 volume attached as sd' --expect 'softraid0: RAID 1 volume attached as sd' " + \
@@ -1471,6 +1472,21 @@ softraid_make := disk_login + " " + sr_pass + \
     "--expect 'made-raid0-42' --expect 'made-raid1-42' --expect 'made-raid5-42' --expect 'made-raid6-42' --expect 'made-concat-42' " + \
     "--expect 'made-raid1c-42' --expect 'made-crypto-42' --expect 'bioctl-42' " + \
     "--reject 'label-fail0ed-' --reject 'disklabels not read: '"
+# N8.0b: boot 1 ends with a CRYPTO volume keyed by a key disk (bioctl(8) `-k`, softraid(4)
+# "key disk"), on two vnd(4) disks over files in a tmpfs(5), so nothing of it survives into
+# boots 2 and 3: vnd0 (4 MB, one 1 MB RAID partition) is the key disk, vnd1 (20 MB, one 14 MB
+# RAID partition) the chunk. `mk keydisk` creates the volume (sr_crypto_create_key_disk) and
+# writes its file; the volume is detached (`bioctl -d`), attached again with the key disk
+# alone (sr_crypto_read_key_disk unmasks the key) and its file read back.
+sr_keydisk := "--send-after 'bioctl-42' --send 'mkdir /kd; mount_tmpfs tmpfs /kd\\n' " + \
+    "--send-after '# ' --send 'kv(){ dd if=/dev/zero of=/kd/$1 bs=1m count=$2 2>/dev/null && vnconfig $1 /kd/$1; }\\n' " + \
+    "--send-after '# ' --send 'kl(){ echo raid $2 >/tmp/k$1 && fdisk -iy -f /dev/r$1c $1 >/dev/null && disklabel -w -A -T /tmp/k$1 $1; }\\n' " + \
+    "--send-after '# ' --send 'kv vnd0 4 && kl vnd0 1M && kv vnd1 20 && kl vnd1 14M && echo kd-disks-$((40+2))\\n' " + \
+    "--send-after 'kd-disks-42' --send 'mk keydisk -c C -k /dev/vnd0a -l /dev/vnd1a\\n' " + \
+    "--send-after 'made-keydisk-42' --send 's=${o##* }; bioctl -d $s && echo kd-det-$((40+2))\\n' " + \
+    "--send-after 'kd-det-42' --send 'o=$(bioctl -c C -k /dev/vnd0a -l /dev/vnd1a softraid0) && echo \"$o\"; s=${o##* }\\n' " + \
+    "--send-after '# ' --send 'mount -r /dev/${s}a /mnt && echo \"kd: $(cat /mnt/m10f.txt)\" && umount /mnt\\n' " + \
+    "--expect 'kd-disks-42' --expect 'made-keydisk-42' --expect 'kd-det-42' --expect 'kd: m10f-keydisk-42' "
 softraid_check := disk_login + " " + sr_pass + sr_cat + \
     "--send-after '# ' --send 'bioctl softraid0; sr_cat\\n' " + \
     "--send-after 'cat-done-42' --send 'bioctl -c 1C -p /etc/m10f.pass -l /dev/sd2e,/dev/sd3e softraid0\\n' " + \
