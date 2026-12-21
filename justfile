@@ -1021,15 +1021,15 @@ ipcomp_sa := "--send-after '# ' --send 'c=\"ipcomp tunnel from 192.168.77.1 to 1
 # stdin's EOF) and retries every second until B's listener takes it (`-w 5` bounds a connect
 # that gets no answer while wg handshakes). B's nc prints the line and exits on A's FIN.
 # The markers are built with `$((3+4))`, so that the typed commands do not match them. First
-# B lists a listening TCP socket with fstat(1) (kern.file's tcbtable and tcpcb fields). Part
-# of `smoke`.
+# B lists a listening TCP socket with fstat(1) (kern.file's tcbtable and tcpcb fields). Last,
+# TCP MD5 signatures (N8.0b, `tcpmd5_sa`). Part of `smoke`.
 smoke-tcp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-tcp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 300 \
-        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}}
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --timeout 300 \
-        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 300 \
+        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}}
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 300 \
+        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}}
 
 # `smoke-tcp`'s sends after `esp_both` (the login and the ESP keys): each VM's vio1, wg0, lo1
 # and ipsec.conf (`esp_sa`), then the transfers.
@@ -1059,6 +1059,24 @@ tcp_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'nc -l 10.77.0.2 7002\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 10.77.2.1 7003\\n'"
 tcp_expect := "--b-expect 'internet stream tcp' --b-expect '192.168.77.2:7009' --b-expect 'tcp-direct-7' --b-expect 'tcp-wg-7' --b-expect 'tcp-esp-7' --a-expect 'tcp-sent-8'"
+
+# N8.0b: TCP MD5 signatures (tcp(4) TCP_MD5SIG, RFC 2385) after the three transfers. Each
+# VM loads a `tcpmd5` SA pair with ipsecctl(8) (SPI 0x1101 from 192.168.77.1 to .2, 0x1102
+# back, the key file ak). B then listens with `nc -S` on two ports, 7005 in the background
+# first, then 7004; A sends a line with `nc -S` to 7004 through `t` (tcp_output signs,
+# tcp_input checks the signature against the SA), then an unsigned connect to 7005, which
+# B's tcp_input drops (a signing listener takes only signed segments while an SA for the
+# peer exists), so A's connect times out (`-v` prints why) and the line never reaches B
+# (`--reject`).
+tcpmd5_sa := "--send-after '# ' --send 'a=\"tcpmd5 from 192.168.77.1 to 192.168.77.2 spi 0x1101:0x1102\"\\n' " + \
+    "--send-after '# ' --send 'echo $a authkey file ak:ak >md5.conf; ipsecctl -f md5.conf\\n'"
+tcpmd5_a := replace(replace(tcpmd5_sa, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
+    " --a-send-after '# ' --a-send 't md5 192.168.77.2 7004 -S\\n' " + \
+    "--a-send-after '# ' --a-send 'echo tcp-nosig-$((3+4)) | nc -vNw5 192.168.77.2 7005 || echo md5-unsigned-$((5+5))\\n'"
+tcpmd5_b := replace(replace(tcpmd5_sa, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
+    " --b-send-after '# ' --b-send 'nc -S -l 192.168.77.2 7005 </dev/null & nc -S -l 192.168.77.2 7004\\n'"
+tcpmd5_expect := "--b-expect 'tcp-md5-7' --a-expect 'port 7005 (tcp) failed: Operation timed out' " + \
+    "--a-expect 'md5-unsigned-10' --reject 'tcp-nosig-7'"
 
 # M11d: the network on the softnet task queues of the MULTIPROCESSOR kernel. Both VMs of
 # `smoke-link` boot the MP kernel with `-smp 4` (`smp4`, whatever `ncpu` says). softnet_init makes
