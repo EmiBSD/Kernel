@@ -1160,18 +1160,29 @@ tcpmd5_expect := "--b-expect 'tcp-md5-7' --a-expect 'port 7005 (tcp) failed: Ope
     "--a-expect 'md5-unsigned-10' --reject 'tcp-nosig-7'"
 
 # N8.0b: pf(4)'s `synproxy state` (pf_synproxy), which acts on inbound SYNs only, so it needs
-# a second host. After the MD5 steps B enables pf with `set skip on lo`, `pass` and a
-# synproxy rule for port 7006 on vio1, then listens there (pf first, so no connection reaches
-# the listener without the rule); A sends a line to 7006 through `u`, retried every second
-# for at most 30 tries (refused until B listens). pf completes A's handshake itself, then
-# replays it to B's listener; B prints the line and checks that pf's synproxy counter moved.
+# a second host. After the MD5 steps B enables pf with `set skip on lo`, `pass` and `block
+# return` for port 7006 on vio1, starts its listener on 7006 in the background, waits until
+# netstat shows it listening, and only then loads the same ruleset with the synproxy rule in
+# place of the block: so A, which sends a line to 7006 every second for at most 30 tries
+# (`rt N CMD...`: CMD retried until it succeeds, at most N times), is refused until pf can
+# hand the connection to a listener, and never completes a handshake with pf alone while no
+# one listens. pf completes A's handshake itself, then replays it to B's listener; B prints
+# the line, waits for the listener and checks that pf's synproxy counter moved. The
+# listener's pid is kept in `lp`: `rt` sets n and i, which ksh's functions share.
 # The skip is OpenBSD's default pf.conf's and is needed: the replayed SYN to a local listener
 # crosses lo0, and filtered there it comes in matching the synproxy state in that state's own
 # direction, where pf_synproxy's PROXY_DST case takes only an ACK and drops it.
-tcpsyn_a := "--a-send-after '# ' --a-send 'u(){ i=0; until echo pf-syn-$((7+7)) | nc -N -w 5 192.168.77.2 7006; do i=$((i+1)); [ $i -ge 30 ] && break; sleep 1; done; }\\n' " + \
-    "--a-send-after '# ' --a-send 'u\\n'"
-tcpsyn_b := "--b-send-after '# ' --b-send 'echo set skip on lo >/tmp/sp.conf; echo pass >>/tmp/sp.conf; echo pass in on vio1 proto tcp to port 7006 synproxy state >>/tmp/sp.conf\\n' " + \
-    "--b-send-after '# ' --b-send 'pfctl -e -f /tmp/sp.conf && nc -l 192.168.77.2 7006\\n' " + \
+tcpsyn_rt := "--send-after '# ' --send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n'"
+tcpsyn_a := replace(replace(tcpsyn_rt, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
+    " --a-send-after '# ' --a-send 'sy(){ echo pf-syn-$((7+7)) | nc -N -w 5 192.168.77.2 7006; }\\n' " + \
+    "--a-send-after '# ' --a-send 'rt 30 sy\\n'"
+tcpsyn_b := replace(replace(tcpsyn_rt, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
+    " --b-send-after '# ' --b-send 'cd /tmp; echo set skip on lo >sb.conf; echo pass >>sb.conf; cp sb.conf sp.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'r=\"proto tcp to port 7006\"; echo block return in on vio1 $r >>sb.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo pass in on vio1 $r synproxy state >>sp.conf; pfctl -e -f sb.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 192.168.77.2 7006 </dev/null & lp=$!\\n' " + \
+    "--b-send-after '# ' --b-send 'l(){ netstat -an | grep -q \"192.168.77.2.7006 .*LISTEN\"; }; rt 30 l\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -f sp.conf; wait $lp\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -ss; pfctl -si | grep -q \"synproxy  *[1-9]\" && echo synproxy-used-$((7+8))\\n' " + \
     "--b-expect 'pf-syn-14' --b-expect 'synproxy-used-15'"
 
