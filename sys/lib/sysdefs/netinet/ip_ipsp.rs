@@ -129,8 +129,11 @@
 //!   the C offsets (no `unsafe`; the offsets are checked below against the structures').
 //!   LZ's `copy_from_sa`, an `unsafe fn` copying a socket address from a raw pointer, had no
 //!   caller and is gone (`lineage.toml`); its safe equivalent is a slice copy into
-//!   [`SockaddrUnion::as_bytes_mut`]. The two raw-pointer views (`as_sockaddr_ptr`,
-//!   `as_sockaddr_mut_ptr`) stay for `bsd`'s routing calls until N8.7 (`docs/SCAFFOLDING.md`).
+//!   [`SockaddrUnion::as_bytes_mut`]. LZ's writable raw-pointer view, `as_sockaddr_mut_ptr`,
+//!   had no caller either and is gone (`lineage.toml`). The read-only one,
+//!   [`SockaddrUnion::as_sockaddr_ptr`], stays for `bsd`'s twelve calls (`PF_KEY`'s
+//!   `export_address` and IPsec's path MTU check in `ip6_output`) until N8.7
+//!   (`docs/SCAFFOLDING.md`).
 
 use core::mem::size_of;
 
@@ -339,11 +342,6 @@ impl SockaddrUnion {
     /// without `unsafe`; dereferencing it is the caller's).
     pub fn as_sockaddr_ptr(&self) -> *const Sockaddr {
         self.bytes.as_ptr().cast()
-    }
-
-    /// The union as a writable `struct sockaddr *` (`&su.sa`), as [`Self::as_sockaddr_ptr`].
-    pub fn as_sockaddr_mut_ptr(&mut self) -> *mut Sockaddr {
-        self.bytes.as_mut_ptr().cast()
     }
 }
 

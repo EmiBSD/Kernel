@@ -14388,6 +14388,12 @@ kind = "dropped"
 reason = "an unsafe fn copying a socket address from a raw pointer, with no caller in the tree; sysdefs holds no unsafe, and its safe equivalent is a slice copy into SockaddrUnion::as_bytes_mut (N8.6a)"
 
 [[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::as_sockaddr_mut_ptr"
+native = []
+kind = "dropped"
+reason = "the union as a writable raw struct sockaddr pointer, with no caller in LZ or here; a write into the union is a slice copy into SockaddrUnion::as_bytes_mut or one of its set_ views (N8.6a review)"
+
+[[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
 native = ["sys/kernel/net/ipsec_hooks.rs::IpsecLevel"]
 kind = "moved"
