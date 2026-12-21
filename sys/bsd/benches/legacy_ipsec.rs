@@ -55,9 +55,14 @@
 //!   cluster, no copy of the payload; `ipsp_process_packet`'s policy checks are not in the
 //!   op.
 //! - `esp.in`: `esp_input(&mut m, tdb, 20, 9, None)` of a packet `esp.out`'s SA encrypted,
-//!   as `ipsec_common_input` calls the transform once it found the SA (its lookup, kernel
-//!   lock and counters are not in the op): the replay check, the request, AES-GCM's
-//!   decryption and tag check, the replay window's commit, the trailer and header taken off.
+//!   as `ipsec_common_input` calls the transform once it found the SA: the replay check,
+//!   the request, AES-GCM's decryption and tag check, the replay window's commit, the trailer
+//!   and header taken off. Not in the op, what `ipsec_common_input` does before the transform
+//!   (`ipsec_input.c:208-362`): the input counters, the length check (at least two 32-bit
+//!   words past the IP header), reading the SPI and the destination, the SA lookup
+//!   (`gettdb`), the refusals of an SA marked `TDBF_INVALID`, of a UDP-encapsulation
+//!   mismatch either way and of an SA with no transform (`tdb_xform`), the kernel lock and
+//!   the first-use timeouts.
 //!   The replay window is never reset: before each repetition's timed loop, as many packets
 //!   as it has ops are encrypted by the outbound SA (captured by `bench0` instead of dropped),
 //!   so the sequence number advances by one per op, as on a live SA. The packet is made per
@@ -65,7 +70,10 @@
 //! - `crypto.getreq-2`: `crypto_getreq(2)` then `crypto_freereq` of the request, what ESP
 //!   asks per packet. The C: one `pool_get` and one `pool_put`, no `malloc`
 //!   (`crypto.c:460-481`); here the descriptors are a `Vec` (`crypto.rs`'s deviation), one
-//!   heap allocation and one free per op.
+//!   heap allocation and one free per op. On the host that `Vec` uses `std`'s allocator (the
+//!   kernel's `GlobalAlloc` over malloc(9) is built for the kernel image only,
+//!   `sys/bsd/kern/rust_alloc.rs:72-74`), so the row's allocation is the host's, not
+//!   malloc(9)'s.
 
 #![forbid(unsafe_code)]
 
