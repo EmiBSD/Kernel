@@ -807,10 +807,16 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # the translated reply as received on the wrong interface, ips_wrongif); on lo0, given
 # 127.0.0.1 first (the ramdisk's rc configures no interface), `rdr-to` from port 7011 to a
 # listening nc(1) on 7012, with lo0's output passed without state. `pfctl -e -f`, `pfctl
-# -sq`; a ping from 10.77.1.1 to 10.0.2.2 and `pfctl -ss` (the NAT state shows the original
-# address in brackets); then `u NAME PORT`, nc's line to a port, retried every second for at
-# most ten tries, through the rdr-to rule and read by a background `nc -l`; last `pfctl -sq
-# -v`, `-ss` and `-si` (the baseline). `synproxy state` acts on inbound SYNs only, which one
+# -sq`; a ping from 10.77.1.1 to 10.0.2.2 whose replies prove the reverse translation
+# (`nat-ok-6`) and `pfctl -ss` (the NAT state shows the original address in brackets). `rt N
+# CMD...` runs CMD every second until it succeeds, at most N times. `u NAME PORT` sends nc's
+# line to a port, through the rdr-to rule, read by a background `nc -l`. Then scrub's effect:
+# a background tcpdump(8) takes the first SYN to 192.0.2.1:7019 on vio0 (bpf sees it after
+# pf), `nc -z` is retried until tcpdump has it, and its MSS must be the clamped 1400
+# (pf_normalize_mss; `scrub-mss-13`). Last `pfctl -sq -v`, with a marker only if the fq_codel
+# class `fl` counted packets (`fl-queued-11`), `-ss` and `-si` (the baseline). The long
+# helpers are split over several sends: the arm64 console can drop characters of a long
+# line under load (see `esp_keys`). `synproxy state` acts on inbound SYNs only, which one
 # VM cannot send itself (on lo0 the passive end's SYN-ACK comes in on the same interface and
 # matches no state): `smoke-tcp` covers it between two VMs (`tcpsyn_a`, `tcpsyn_b`).
 pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $q on vio0 bandwidth 10M max 10M\" >$f\\n' " + \
@@ -823,13 +829,20 @@ pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $
     "--send-after '# ' --send 'echo \"pass in on lo0 proto tcp to port 7011 rdr-to 127.0.0.1 port 7012\" >>$f\\n' " + \
     "--send-after '# ' --send 'pfctl -e -f $f; pfctl -sq\\n' " + \
     "--send-after '# ' --send 'ifconfig lo0 inet 127.0.0.1/8 up; ifconfig vio0 inet 10.77.1.1/32 alias\\n' " + \
-    "--send-after '# ' --send 'ping -c 2 -I 10.77.1.1 10.0.2.2; pfctl -ss\\n' " + \
-    "--send-after '# ' --send 'u(){ i=0; until echo pf-$1-$((7+7)) | nc -N -w 5 127.0.0.1 $2; do i=$((i+1)); [ $i -ge 10 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'ping -c 2 -I 10.77.1.1 10.0.2.2 && echo nat-ok-$((3+3)); pfctl -ss\\n' " + \
+    "--send-after '# ' --send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 's7(){ echo pf-$1-$((7+7)) | nc -N -w 5 127.0.0.1 $2; }; u(){ rt 10 s7 $1 $2; }\\n' " + \
     "--send-after '# ' --send 'nc -l 127.0.0.1 7012 </dev/null & u rdr 7011\\n' " + \
-    "--send-after '# ' --send 'pfctl -sq -v; pfctl -ss; pfctl -si; echo pf2-done-$((2+2))\\n' " + \
+    "--send-after '# ' --send 'tcpdump -n -l -v -c 1 -i vio0 tcp and port 7019 >/tmp/td 2>&1 & t=$!\\n' " + \
+    "--send-after '# ' --send 'k(){ nc -z -w 1 192.0.2.1 7019; grep -q mss /tmp/td; }; rt 30 k\\n' " + \
+    "--send-after '# ' --send 'kill $t 2>/dev/null; wait $t; cat /tmp/td\\n' " + \
+    "--send-after '# ' --send 'grep -q \"mss 1400\" /tmp/td && echo scrub-mss-$((6+7))\\n' " + \
+    "--send-after '# ' --send 'pfctl -sq -v; pfctl -sq -v | grep -A1 \"^queue fl \" >/tmp/fq\\n' " + \
+    "--send-after '# ' --send 'grep -Eq \"pkts: *[1-9]\" /tmp/fq && echo fl-queued-$((5+6))\\n' " + \
+    "--send-after '# ' --send 'pfctl -ss; pfctl -si; echo pf2-done-$((2+2))\\n' " + \
     "--expect 'queue rootq on vio0 bandwidth 10M, max 10M' --expect 'queue std parent rootq bandwidth 8M default' " + \
-    "--expect 'queue fl parent rootq flows 64 bandwidth 1M' --expect ' (10.77.1.1:' " + \
-    "--expect 'pf-rdr-14' --expect 'pf2-done-4'"
+    "--expect 'queue fl parent rootq flows 64 bandwidth 1M' --expect 'nat-ok-6' --expect ' (10.77.1.1:' " + \
+    "--expect 'pf-rdr-14' --expect 'scrub-mss-13' --expect 'fl-queued-11' --expect 'pf2-done-4'"
 
 # M9c: OpenBSD's ipsecctl(8) loads a static ESP tunnel through PF_KEY and reads it back.
 # Logged in as root (`smoke-login`'s sends), the session writes the keys and an ipsec.conf(5)
