@@ -712,3 +712,5 @@ metadata:
 - A new no_std leaf crate whose tests use `std::` (Vec, format!) needs `#[cfg(test)] extern crate std;` in its lib.rs, or `cargo check --tests` fails "cannot find crate std" (N8.1 crypto).
 - A pure-move `lineage:` commit into a new crate must carry the `mod` declarations too: the hook's fmt resolves `mod` lines and fails on a moved file nothing declares (N8.1, precedent c9331b36).
 - `cargo xtask lz trace` takes `<lz path>:<item>` with ONE colon; `path::item` reports "not found" (N8.1).
+- The guard hook refuses `ln -s` of both reference trees in one compound command and any heredoc whose text names git in a reference tree: link each tree in its own command, write such notes with the Write tool (N8.8a).
+- arm64's `sys/bsd/arch/arm64/arm64/conf.rs` is not compiled on the host: a bsd host test over the device switch runs on `sys/bsd/arch/host/mod.rs`'s `HOST_CDEVSW` (amd64 numbering), which must carry the row under test and the same `Conf` overrides (N8.8a).

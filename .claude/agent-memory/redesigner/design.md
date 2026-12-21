@@ -540,3 +540,5 @@ metadata:
 - Two `cfattach` of one `cfdriver` are two typed `Driver`s with the same `NAME` and `units()`, never one `DriverOps` dispatching on the arguments' type (pluart, ipmi; N7.14b).
 - A softc's fixed array of set-once slots (one interrupt handle per `_CRS` interrupt) is `[const { OnceStatic::new() }; N]`, walked zipped with the bus's arrays and `.take(nirq)`, so no index can go past either bound (N7.14c acpige).
 - Rust has no packed-and-aligned type: a C `__packed __aligned(4)` struct is `repr(C, packed)` (align 1) with equal size and offsets; write it in `## Deviations` and leave the C-side align assert out of the clang check (pfsync_upd_req, N8.0d).
+- A role trait whose table accessor returns `&dyn Role` bound to `&self` (not `'static`) lets a test double of the table be its own row (`fn cdev(&self, _) -> &dyn CharDevice { self }`); identity by `TypeId::of::<Self>()` in a provided method, never `fn_addr_eq` across crates/generics (N8.8a).
+- A "type test must agree with the address compare" host test is proved able to fail by misrouting the row once (e.g. major 41) and seeing it go red before restoring (N8.8a).
