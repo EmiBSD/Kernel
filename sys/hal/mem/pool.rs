@@ -155,6 +155,10 @@
 //!   `hal::sync::slot`, because it keeps the handle as its item pointer and builds it back as
 //!   the module's own code does (no raw form crosses a module), so its one `unsafe` is `get`'s
 //!   deref.
+//! - N8.5a0: [`PoolArc::park`] and [`PoolArc::drop_parked`], an index's own reference in one
+//!   read-modify-write at each end (the C's `pf_state_ref`/`pf_state_unref` around the state
+//!   list and table), where [`PoolArc::forget`] of a clone and an [`PoolArc::adopt`] then a
+//!   drop cost two. The brief's "consuming `forget`" is [`PoolArc::forget`] itself.
 
 use core::any::TypeId;
 use core::cell::UnsafeCell;
@@ -841,6 +845,71 @@ impl<T: Send + Sync + 'static> PoolArc<T> {
         T: Homed,
     {
         Self::homed(value, Rebuild::Adopt)
+    }
+
+    /// One more reference, parked at once: [`PoolArc::forget`] of a clone in one atomic add.
+    /// An index's own reference to the item (pf's state list and state table: the C's
+    /// `pf_state_ref` before `TAILQ_INSERT_TAIL`, `pf_state_key_ref` before `RBT_INSERT`),
+    /// which the index lends by `&T` and gives up with [`PoolArc::drop_parked`]: the C's one
+    /// read-modify-write at each end, where a clone and a `forget` would be two.
+    pub fn park(this: &Self)
+    where
+        T: Homed,
+    {
+        // As a clone and a `forget` together: one reference and one parked one. Release, as
+        // `forget`'s: the parker's writes happen before an adopter's reads.
+        let old = this
+            .inner()
+            .refs
+            .fetch_add(1 + PARKED_ONE, Ordering::Release);
+        if old & REFS_MASK >= MAX_REFS {
+            hal_panic(format_args!("PoolArc: reference count overflow"));
+        }
+    }
+
+    /// Gives up one reference [`PoolArc::park`] (or [`PoolArc::forget`]) parked on the item
+    /// holding `value`, in one atomic read-modify-write: the C's `pf_state_unref` after
+    /// `TAILQ_REMOVE`, `pf_state_key_unref` after `RBT_REMOVE`. `None` when other references
+    /// remain; when the parked one was the last, it is handed back as the last handle
+    /// (adopted, the count unchanged), for the caller to drop once it no longer reads
+    /// `value`, as the C's last unref frees. `panic(9)` when no reference is parked there or
+    /// the value is of no recorded pool: an unref the C would make of a count it does not hold.
+    pub fn drop_parked(value: &T) -> Option<Self>
+    where
+        T: Homed,
+    {
+        let Some(view) = Self::homed_view(value) else {
+            hal_panic(format_args!(
+                "PoolArc::drop_parked: a value no recorded pool placed"
+            ));
+        };
+        // Release, as a handle's drop: what this holder wrote happens before the last
+        // reference's drop. A parked reference keeps the count above 0, so the item is live.
+        let r = view
+            .inner()
+            .refs
+            .try_update(Ordering::Release, Ordering::Relaxed, |c| {
+                if c >> PARK_SHIFT == 0 {
+                    None
+                } else if c & REFS_MASK > 1 {
+                    Some(c - PARKED_ONE - 1)
+                } else {
+                    Some(c - PARKED_ONE)
+                }
+            });
+        match r {
+            Err(_) => hal_panic(format_args!("PoolArc::drop_parked: no reference parked")),
+            Ok(c) if c & REFS_MASK > 1 => None,
+            Ok(_) => {
+                // The last reference, adopted: every other holder's writes (their drops'
+                // Release) happen before the caller's drop of it.
+                fence(Ordering::Acquire);
+                Some(PoolArc {
+                    inner: view.inner,
+                    _owns: PhantomData,
+                })
+            }
+        }
     }
 
     /// The references alive now on the item holding `value` (a snapshot, as
@@ -2978,6 +3047,113 @@ mod tests {
             drops: drops.clone(),
         })
         .unwrap()
+    }
+
+    /// An index's reference: `park` counts and parks it in one add, `drop_parked` gives it
+    /// up in one read-modify-write; the counts are exact, and a parked reference is one
+    /// `adopt` can take as it takes `forget`'s.
+    #[test]
+    fn park_and_drop_parked_count_an_indexs_reference() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parkidx"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 8, &drops);
+        let parked = |h: &PoolArc<Filey>| h.inner().refs.load(Ordering::Relaxed) >> PARK_SHIFT;
+        // Two indexes (the state list and the state table) park one each.
+        PoolArc::park(&h);
+        PoolArc::park(&h);
+        assert_eq!((PoolArc::count(&h), parked(&h)), (3, 2));
+        assert!(PoolArc::drop_parked(&*h).is_none());
+        assert_eq!((PoolArc::count(&h), parked(&h)), (2, 1));
+        // `park`'s reference adopted, `forget`'s given up by `drop_parked`.
+        let adopted = PoolArc::adopt(&*h).unwrap();
+        assert_eq!((PoolArc::count(&h), parked(&h)), (2, 0));
+        PoolArc::forget(adopted);
+        assert!(PoolArc::drop_parked(&*h).is_none());
+        assert_eq!((PoolArc::count(&h), parked(&h)), (1, 0));
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    /// The parked reference as the last one (the holders gone, the value reached as an index
+    /// lends it): `drop_parked` hands it back as the last handle, the count unchanged, and
+    /// the caller's drop frees the item once.
+    #[test]
+    fn drop_parked_of_the_last_reference_hands_it_back() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parklast"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 9, &drops);
+        let at: *const Filey = &raw const *h;
+        PoolArc::park(&h);
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        // SAFETY: the reference `park` parked keeps the item alive and its value in place
+        // (`PoolArc`'s invariant) until `drop_parked` hands it back; `lent` is not used after
+        // that handle's drop below.
+        let lent: &Filey = unsafe { &*at };
+        let last = PoolArc::drop_parked(lent).unwrap();
+        assert_eq!(PoolArc::count(&last), 1);
+        assert_eq!(last.v, 9);
+        drop(last);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    /// Indexes on several CPUs park and give up references at once (`pf_state_list_insert`
+    /// and `pf_state_list_remove` on other states' items, `RBT_INSERT`/`RBT_REMOVE`): the
+    /// count ends where it began.
+    #[test]
+    fn parks_and_drops_on_several_cpus_balance() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parkmp"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 2, &drops);
+        let ts: Vec<_> = (0..4)
+            .map(|_| {
+                let mine = h.clone();
+                thread::spawn(move || {
+                    for _ in 0..1000 {
+                        PoolArc::park(&mine);
+                        assert!(PoolArc::drop_parked(&*mine).is_none());
+                    }
+                })
+            })
+            .collect();
+        for t in ts {
+            t.join().unwrap();
+        }
+        assert_eq!(PoolArc::count(&h), 1);
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "no reference parked")]
+    fn drop_parked_without_a_parked_reference_stops_the_kernel() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parknone"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 1, &drops);
+        let _ = PoolArc::drop_parked(&*h);
+    }
+
+    #[test]
+    #[should_panic(expected = "a value no recorded pool placed")]
+    fn drop_parked_of_a_value_of_no_pool_stops_the_kernel() {
+        let drops = Arc::new(AtomicU32::new(0));
+        let local = Filey {
+            v: 0,
+            home: PoolHome::new(),
+            drops,
+        };
+        let _ = PoolArc::drop_parked(&local);
     }
 
     #[test]

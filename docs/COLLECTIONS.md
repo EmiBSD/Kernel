@@ -310,6 +310,8 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `TypedPool::set_hardlimit`, `BoxPool::set_hardlimit` (N6.6a0) | `pool_sethardlimit` | O(1): the pool's lock pair and one compare with `pr_nout` |
 | `PoolArc::from_ref`, `try_from_ref`, `clone`, `count`, `ptr_eq`, `try_last`, `get_mut`, `erase`, `leak`, `as_pin`, `as_ptr` | the refcount | O(1), one atomic |
 | `PoolBox::leak`, `as_pin`, `as_ptr`, `ptr_eq` | | O(1) |
+| `PoolArc::forget`, `adopt` | a reference parked in a word of legacy memory and taken back (`FREF`/`FRELE` across a unix-domain message) | O(1), one atomic each (`adopt` a compare-and-swap loop) |
+| `PoolArc::park(&h)`, `PoolArc::drop_parked(&v)` (N8.5a0) | an index's own reference: `pf_state_ref` + `TAILQ_INSERT_TAIL`, `TAILQ_REMOVE` + `pf_state_unref` (and the keys' `RBT_INSERT`/`RBT_REMOVE`) | O(1), one atomic each, the C's one read-modify-write at each end (`drop_parked` a compare-and-swap loop); a `forget` of a clone and an `adopt` then a drop would be two |
 | `StaticArena::extend`, `init_arena` | | O(N) once, at init |
 | `MBox::new`, `MArray::new` | `malloc(9)` | O(1) amortized: the bucket's free list; `km_alloc` when the bucket is empty (below) |
 | drop of an `MBox`/`MArray` | `free(9)` | O(1) |
