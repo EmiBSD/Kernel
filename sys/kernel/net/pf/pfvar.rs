@@ -1196,7 +1196,7 @@ pub fn pf_rule_unlink(
 }
 
 /// `EBUSY` from a pool made already is a second call's (a test's): the pool stays.
-fn made(r: Result<(), Errno>) -> Result<(), Errno> {
+pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
     match r {
         Ok(()) | Err(Errno::EBUSY) => Ok(()),
         Err(e) => Err(e),
@@ -1217,7 +1217,19 @@ pub fn pf_pools_init() -> Result<(), Errno> {
     made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
     made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
+    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
+    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PF_ANCHOR_PL);
     Ok(())
+}
+
+/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by the pool's owner (this
+/// file's, `pfvar_priv`'s, and the fragments', table entries' and delays' slices); a second
+/// call keeps the first.
+pub fn pf_pool_limit_set(i: usize, pp: &'static dyn PfLimitedPool) {
+    if PF_POOL_LIMITS[i].pp.set(pp).is_err() {
+        // Set already, by an earlier `pfattach` of the tests: the same pool.
+    }
 }
 /* </CODE> */
 
@@ -1228,32 +1240,7 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pfvar_priv::pf_lock;
-
-    fn setup() {
-        crate::testutil::install();
-        pf_pools_init().unwrap();
-    }
-
-    fn rule() -> PfRuleRef {
-        PF_RULE_PL
-            .get_homed(hal::mem::pool::PR_NOWAIT, || {
-                PfRule::new(
-                    PfRuleWire::zeroed(),
-                    PfRuleHandles {
-                        src: PfAddrHandle::None,
-                        dst: PfAddrHandle::None,
-                        nat: PfPool::new(PfAddrHandle::None, None),
-                        rdr: PfPool::new(PfAddrHandle::None, None),
-                        route: PfPool::new(PfAddrHandle::None, None),
-                        kif: None,
-                        rcv_kif: None,
-                        anchor: None,
-                        overload_tbl: None,
-                    },
-                )
-            })
-            .unwrap()
-    }
+    use crate::net::pf::pfvar_priv::testpf::{self, rule};
 
     #[test]
     fn the_limits_are_the_cs_defaults() {
@@ -1303,7 +1290,7 @@ mod tests {
 
     #[test]
     fn a_rule_expires_once() {
-        setup();
+        let _turn = testpf::setup();
         let r = rule();
         assert!(!r.is_expired());
         assert!(r.set_expired());
@@ -1313,7 +1300,7 @@ mod tests {
 
     #[test]
     fn unlinking_a_rule_clears_its_skip_steps() {
-        setup();
+        let _turn = testpf::setup();
         let rs = PfRuleset::new();
         let q = &rs.queues[0];
         let (a, b) = (rule(), rule());
@@ -1336,7 +1323,7 @@ mod tests {
 
     #[test]
     fn a_long_queue_torn_down_with_one_rule_held() {
-        setup();
+        let _turn = testpf::setup();
         let rs = PfRuleset::new();
         let q = &rs.queues[1];
         let rules: Vec<PfRuleRef> = (0..10_000).map(|_| rule()).collect();

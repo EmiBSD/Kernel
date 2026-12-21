@@ -48,8 +48,10 @@
  */
 /* </LICENSES> */
 /* <CODE> */
-//! `<net/pfvar_priv.h>`: pf's kernel-private objects. This part (N8.5a): the locks of pf's
-//! data and the witnesses that open it.
+//! `<net/pfvar_priv.h>`: pf's kernel-private objects (N8.5a): the locks of pf's data and the
+//! witnesses that open it; the state, its keys, its items and limiter links, the three
+//! indices of the state table (the keys' tree, `tree_id`, the state list), the limiters and
+//! their pools. `struct pf_pdesc` and the anchor stack are N8.5e's.
 //!
 //! Upstream: sys/net/pfvar_priv.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar_priv.rs@e8249449d905
@@ -62,7 +64,16 @@
 //!
 //! ## Deviations
 //! - The `kstat(4)` members of the limiters (`pfstlim_ks`, `pfsrlim_ks`) are left out: kstat is
-//!   not configured (`NKSTAT` 0), so they would always be NULL (LZ's deviation, kept).
+//!   not configured (`NKSTAT` 0), so they would always be NULL (LZ's deviation, kept). So is
+//!   their `pc_lock`, whose generation only `kstat`'s readers read: every writer of a
+//!   limiter's run state holds `PF_LOCK` (`pf.c:2122-2157, 4627-4747, 5304-5457`).
+//! - `pfstate` and `pfstkey` are made without the C's `CACHELINESIZE` alignment: a pool whose
+//!   values give back their handle (`init_recorded`) has no aligned form in `hal`. A cost of
+//!   false sharing, not of behaviour; measured at the close against `bsd`'s pf.
+//! - `sk_inp`'s half on the pcb (`inp->inp_pf_sk`, cleared with it under `pf_inp_mtx`) joins
+//!   it at N8.5g2, when the flip settles the pcb's handle type (decision 59's D3). Until then
+//!   nothing links a pcb (`pf_state_key_link_inpcb` is 5g2's), so the key's half is the
+//!   whole of what can be found.
 //!
 //! ## Redesign
 //! - `PF_LOCK()`/`PF_UNLOCK()` are [`pf_lock`], which returns the witness [`PfWrite`]; its drop
@@ -75,13 +86,74 @@
 //!   each of pf's statics is a cell on its lock (`hal`'s `Guarded`, `ExclGuarded`, `Mutexed`).
 //! - The state list's two locks are statics of their own here (LZ: members of `PfStateList`), so
 //!   the cells and the queue (`hal`'s `PinQueue`, bound to both at its first use) name them.
+//! - Every object a state can name is a counted pool item (`PoolArc`, `pool_home!`, a
+//!   `Pf*Ref` alias), and every index that names one holds a parked reference of it
+//!   (`PoolArc::park` at insert, `PoolArc::drop_parked` at removal): the C takes a key out of
+//!   its tree and marks it removed while packets and pcbs still hold it (`pf.c:1141-1146`),
+//!   and its memory goes at the last handle, as the C's at the last `pf_state_key_unref`.
+//!
+//! The legend (ST is [`PF_STATE_LOCK`], PF [`PF_LOCK`], "none" a member the C writes with no
+//! lock: a `Relaxed` load and store, the C's lost updates, never `fetch_add`):
+//! - `pf_state` ([`PfState`]): `id`, `creatorid` relaxed words (`pf_state_insert` assigns
+//!   them after allocation, `pf.c:1337-1340`, before `tree_id`; the tree's comparator reads
+//!   them); the C's other `[I]` members are `conf` ([`PfStateConf`], plain); `rule`,
+//!   `anchor`, `natrule`, `kif` handles and `match_rules`, `src_nodes` owned lists, all
+//!   given to the constructor (the C's creator sets them before the state is shared);
+//!   `entry_list` a `PinEntry` of [`PF_STATE_LIST`] (\[L\]), `gc_list` of the purge's list
+//!   (\[g\], [`PF_PURGE`]), `entry_id` a `PinTreeEntry` of [`TREE_ID`] (ST); `src`, `dst`
+//!   relaxed words (`pf_tcp_track` writes them under ST shared); `key[2]` set once each by
+//!   `pf_state_key_attach` (`OnceStatic`: one load-acquire a read where the C's is a plain
+//!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` relaxed words
+//!   whose setters take the guard of the state's `mtx` (the C writes them under it and reads
+//!   them with none: a lock on every read would be above the C); `refcnt` the handle's
+//!   count; `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
+//!   N8.5j's interior).
+//! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
+//!   the key is shared); `sk_entry` (ST); `sk_states` an owned list of [`PfStateItem`]s
+//!   (ST: changed exclusive, walked shared); `sk_reverse` `hal`'s `ArcSlot` (the C's
+//!   `atomic_cas_ptr` under ST shared; one handle per filled slot, where the C counts a
+//!   key linked to itself twice); `sk_inp` a cell of [`PF_INP`] with `sk_inp_set` for the
+//!   C's lock-free `READ_ONCE`; `sk_removed` a relaxed flag; `sk_refcnt` the handle's count.
+//! - `pf_state_item` ([`PfStateItem`]): a `PoolBox` its key's list owns; `si_st` a counted
+//!   handle, the C's `pf_state_ref`.
+//! - `pf_state_link` ([`PfStateLink`]): a `PoolBox` its state's `linkage` owns, a second
+//!   membership on its limiter's or source's `SecondaryList` (PF); `pfl_state` a counted
+//!   handle (one count pair the C does not take, so a limiter's walk can hold its states),
+//!   the cycle broken by `pf_remove_state`'s unwiring, which the C asserts before the last
+//!   unref (`pf.c:9104`).
+//! - The limiters ([`PfStatelim`], [`PfSourcelim`], [`PfSource`]): counted items in their
+//!   id, name and address trees and their lists (PF); the ids and a source's address `[I]`;
+//!   the names relaxed bytes (a merge rewrites an active limiter's name, never one on a name
+//!   tree, `pf_ioctl.c:1123`); the configuration and the run state one cell of PF each
+//!   (`run`), since a commit merges a new configuration into the active limiter in place.
 
+use core::cell::Cell;
+use core::cmp::Ordering as CmpOrdering;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::AtomicBool;
 
-use hal::cpu::intr::{IPL_NONE, IPL_SOFTNET};
-use hal::sync::mutex::Mutexed;
-use hal::sync::rwlock::{RawRwlock, ReadWitness, WriteWitness};
+use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
+use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
+use hal::ds::pinlist::{PinEntry, PinList};
+use hal::ds::pinqueue::PinQueue;
+use hal::ds::pintree::{PinTree, PinTreeEntry};
+use hal::mem::pool::{AnyArc, ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
+use hal::sync::mutex::{Mutexed, MutexedGuard};
+use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, Witness, WriteWitness};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::{SaFamily, Time};
+use sysdefs::net::pfvar::{
+    PF_LIMIT_STATES, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE, PfAddr,
+};
+
+use crate::assert::kassert;
+use crate::net::if_var::{AtomicBytes, AtomicCell};
+use crate::net::pf::pfvar::{
+    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfStatePeer, PfiKifRef, PfrKtableRef, cstr,
+    made, pf_addr_compare, pf_pool_limit_set,
+};
 
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
 /// [`pf_lock`]; its drop is `PF_UNLOCK()`. Opens the cells of every member the C guards with
@@ -146,6 +218,625 @@ impl Deref for StRead {
     }
 }
 
+/// `PF_STATE_LINK_TYPE_STATELIM`.
+pub const PF_STATE_LINK_TYPE_STATELIM: u32 = 1;
+/// `PF_STATE_LINK_TYPE_SOURCELIM`.
+pub const PF_STATE_LINK_TYPE_SOURCELIM: u32 = 2;
+
+/// `struct pf_state_link`: a state wired into a state or source limiter. Owned by its
+/// state's `linkage` list; the limiter's list (`pfl_link`) is a second membership of the
+/// same item.
+pub struct PfStateLink {
+    /// `pfl_linkage`: the state's list (PF).
+    pub pfl_linkage: OwnedEntry<PfStateLink>,
+    /// `pfl_link`: the limiter's list (PF).
+    pub pfl_link: SecondaryEntry<PfStateLink>,
+    /// `pfl_state`: a counted handle where the C keeps a pointer, so the limiter's walk can
+    /// hold its state; the cycle (the state owns the link) is broken when `pf_remove_state`
+    /// unwires the state, which the C asserts has happened before the last unref.
+    pub pfl_state: PfStateRef,
+    /// `pfl_type`: `PF_STATE_LINK_TYPE_*`.
+    pub pfl_type: u32,
+}
+
+hal::owned_adapter!(
+    /// `pf_state_linkage`: a state's links (a list: the order is unused).
+    pub PfStateLinkage: PfStateLink,
+    pfl_linkage,
+    |_a, _b| CmpOrdering::Equal
+);
+
+hal::secondary_adapter!(
+    /// `pf_state_link_list`: a limiter's or a source's links.
+    pub PfStateLinkList: PfStateLinkage,
+    pfl_link,
+    |_a, _b| CmpOrdering::Equal
+);
+
+/// `struct pf_state_item`: one state of a key, owned by the key's `sk_states`.
+pub struct PfStateItem {
+    /// `si_entry` (ST).
+    pub si_entry: OwnedEntry<PfStateItem>,
+    /// `si_st`: the C's `pf_state_ref`, the same count.
+    pub si_st: PfStateRef,
+}
+
+hal::owned_adapter!(
+    /// `pf_statelisthead`: a key's states, if-bound before floating (`pf_state_key_attach`).
+    pub PfStatelisthead: PfStateItem,
+    si_entry,
+    |_a, _b| CmpOrdering::Equal
+);
+
+/// A counted handle of a state key (`pf_state_key_ref`).
+pub type PfStateKeyRef = PoolArc<PfStateKey>;
+
+/// `struct pf_state_key`: the states of one address and port quadruple.
+pub struct PfStateKey {
+    home: PoolHome<PfStateKey>,
+    /// `addr[2]` (`[I]` while the key is shared: the tree's key).
+    pub addr: [PfAddr; 2],
+    /// `port[2]`.
+    pub port: [u16; 2],
+    /// `rdomain`.
+    pub rdomain: u16,
+    /// `hash`.
+    pub hash: u16,
+    /// `af`.
+    pub af: SaFamily,
+    /// `proto`.
+    pub proto: u8,
+    /// `sk_entry`: `pf_statetbl` (ST).
+    pub sk_entry: PinTreeEntry<PfStateKey>,
+    /// `sk_states` (ST: changed under the state lock exclusive, walked under it shared).
+    pub sk_states: Guarded<OwnedList<PfStatelisthead>>,
+    /// `sk_reverse`: linked by `atomic_cas_ptr` under the state lock shared, cleared under it
+    /// exclusive (bound to [`PF_STATE_LOCK`] at its first use).
+    pub sk_reverse: ArcSlot<PfStateKey>,
+    /// `sk_inp` (\[L\] [`PF_INP`]): the pcb, an erased counted handle until the flip settles
+    /// the pcb's type (decision 59's D3).
+    pub sk_inp: ExclGuarded<Option<AnyArc>>,
+    /// Whether `sk_inp` holds a pcb, written under [`PF_INP`]: the C's `READ_ONCE(sk->sk_inp)`
+    /// before it takes the mutex.
+    pub sk_inp_set: AtomicBool,
+    /// `sk_removed`: written under the state lock exclusive, read anywhere
+    /// (`pf_state_key_isvalid`).
+    pub sk_removed: AtomicBool,
+}
+
+hal::pool_home!(PfStateKey, home);
+
+impl PfStateKey {
+    /// `pf_alloc_state_key` with the lookup members set (`pf_state_key_setup`): no states,
+    /// `sk_removed` set, as the C's.
+    pub fn new(
+        addr: [PfAddr; 2],
+        port: [u16; 2],
+        rdomain: u16,
+        hash: u16,
+        af: SaFamily,
+        proto: u8,
+    ) -> Self {
+        Self {
+            home: PoolHome::new(),
+            addr,
+            port,
+            rdomain,
+            hash,
+            af,
+            proto,
+            sk_entry: PinTreeEntry::new(),
+            sk_states: Guarded::keyed(PF_STATE_LOCK.id(), 0, OwnedList::new()),
+            sk_reverse: ArcSlot::new(),
+            sk_inp: ExclGuarded::keyed(PF_INP.id(), 0, None),
+            sk_inp_set: AtomicBool::new(false),
+            sk_removed: AtomicBool::new(true),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_state_tree` (`sk_entry`), in `pf_state_compare_key`'s order.
+    pub PfStateTree: PfStateKey, sk_entry, pf_state_compare_key
+);
+
+/// pfsync's part of a state (`sync_list`, `sync_defer`, `pfsync_time`, `sync_state`,
+/// `sync_updates`, `[S]`): opaque to the core but for whether a deferral holds the state's
+/// first packet. Its interior is N8.5j's.
+#[derive(Default)]
+pub struct PfStateSync {
+    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`).
+    pub deferred: AtomicBool,
+}
+
+/// A state's members that are `[I]` once it is inserted: set by its creator before the
+/// state is shared (`pf_create_state`), plain.
+#[derive(Clone, Copy, Default)]
+pub struct PfStateConf {
+    /// `direction`.
+    pub direction: u8,
+    /// `rt_addr`.
+    pub rt_addr: PfAddr,
+    /// `creation`.
+    pub creation: i32,
+    /// `rtableid[2]`: stack and wire.
+    pub rtableid: [i32; 2],
+    /// `qid`.
+    pub qid: u16,
+    /// `pqid`.
+    pub pqid: u16,
+    /// `tag`.
+    pub tag: u16,
+    /// `log`.
+    pub log: u8,
+    /// `min_ttl`.
+    pub min_ttl: u8,
+    /// `set_tos`.
+    pub set_tos: u8,
+    /// `set_prio[2]`.
+    pub set_prio: [u8; 2],
+    /// `max_mss`.
+    pub max_mss: u16,
+    /// `if_index_in`.
+    pub if_index_in: u16,
+    /// `if_index_out`.
+    pub if_index_out: u16,
+    /// `delay`.
+    pub delay: u16,
+    /// `rt`.
+    pub rt: u8,
+    /// `statelim`.
+    pub statelim: u8,
+    /// `sourcelim`.
+    pub sourcelim: u8,
+}
+
+/// A state's handles, `[I]`: given to [`PfState::new`] whole, as the C's creator sets them
+/// before the state is shared.
+pub struct PfStateHandles {
+    /// `rule`.
+    pub rule: PfRuleRef,
+    /// `anchor`.
+    pub anchor: Option<PfRuleRef>,
+    /// `natrule`.
+    pub natrule: Option<PfRuleRef>,
+    /// `kif`: the interface the state is bound to (`pf_state_insert`'s `kif`).
+    pub kif: PfiKifRef,
+    /// `match_rules`.
+    pub match_rules: OwnedList<PfRuleSlist>,
+    /// `src_nodes`.
+    pub src_nodes: OwnedList<PfSnHead>,
+}
+
+/// A counted handle of a state (`pf_state_ref`).
+pub type PfStateRef = PoolArc<PfState>;
+
+/// `struct pf_state`. The legend of its members is the module's `## Redesign`.
+pub struct PfState {
+    home: PoolHome<PfState>,
+    /// `id`: assigned by `pf_state_insert` before `tree_id` (`[I]` after).
+    pub id: AtomicCell<u64>,
+    /// `creatorid`: as `id`.
+    pub creatorid: AtomicCell<u32>,
+    /// The `[I]` members.
+    pub conf: PfStateConf,
+    /// pfsync's members (`[S]`).
+    pub sync: PfStateSync,
+    /// `entry_list`: the state list (\[L\]).
+    pub entry_list: PinEntry<PfState>,
+    /// `gc_list`: the purge's collected states (\[g\] [`PF_PURGE`]).
+    pub gc_list: PinEntry<PfState>,
+    /// `entry_id`: `tree_id` (ST).
+    pub entry_id: PinTreeEntry<PfState>,
+    /// `src`: the packet path's relaxed words.
+    pub src: PfStatePeer,
+    /// `dst`.
+    pub dst: PfStatePeer,
+    /// `match_rules` (`[I]`).
+    pub match_rules: OwnedList<PfRuleSlist>,
+    /// `rule` (`[I]`).
+    pub rule: PfRuleRef,
+    /// `anchor` (`[I]`).
+    pub anchor: Option<PfRuleRef>,
+    /// `natrule` (`[I]`).
+    pub natrule: Option<PfRuleRef>,
+    /// `src_nodes` (`[I]`).
+    pub src_nodes: OwnedList<PfSnHead>,
+    /// `key[2]`: stack and wire, each set once by `pf_state_key_attach` (one load-acquire a
+    /// read, where the C's is a plain load).
+    pub key: [OnceStatic<PfStateKeyRef>; 2],
+    /// `kif` (`[I]`).
+    pub kif: PfiKifRef,
+    /// `mtx` (`IPL_NET`): `timeout` and `state_flags`' writers.
+    pub mtx: Mutexed<()>,
+    /// `packets[2]` (none: `pf_counters_inc`).
+    pub packets: [AtomicCell<u64>; 2],
+    /// `bytes[2]` (none).
+    pub bytes: [AtomicCell<u64>; 2],
+    /// `expire` (none).
+    pub expire: AtomicCell<i32>,
+    /// `timeout`: written under `mtx`, read with none ([`PfState::set_timeout`]).
+    pub timeout: AtomicCell<u8>,
+    /// `state_flags` (\[M\]): written under `mtx`, read with none
+    /// ([`PfState::set_state_flags`]).
+    pub state_flags: AtomicCell<u16>,
+    /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
+    /// `pf_remove_state`).
+    pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
+}
+
+hal::pool_home!(PfState, home);
+
+impl PfState {
+    /// A state of `conf` and `h`, linked nowhere, its counters zero, its `id` zero (for
+    /// `pf_state_insert` to assign) unless pfsync's import gives one.
+    pub fn new(conf: PfStateConf, h: PfStateHandles) -> Self {
+        Self {
+            home: PoolHome::new(),
+            id: AtomicCell::new(),
+            creatorid: AtomicCell::new(),
+            conf,
+            sync: PfStateSync::default(),
+            entry_list: PinEntry::new(),
+            gc_list: PinEntry::new(),
+            entry_id: PinTreeEntry::new(),
+            src: PfStatePeer::default(),
+            dst: PfStatePeer::default(),
+            match_rules: h.match_rules,
+            rule: h.rule,
+            anchor: h.anchor,
+            natrule: h.natrule,
+            src_nodes: h.src_nodes,
+            key: [OnceStatic::new(), OnceStatic::new()],
+            kif: h.kif,
+            mtx: Mutexed::new(IPL_NET, ()),
+            packets: Default::default(),
+            bytes: Default::default(),
+            expire: AtomicCell::new(),
+            timeout: AtomicCell::new(),
+            state_flags: AtomicCell::new(),
+            linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
+        }
+    }
+
+    /// `st->timeout = to`, for a holder of this state's `mtx` (`held`, its guard).
+    pub fn set_timeout(&self, held: &MutexedGuard<'_, ()>, to: u8) {
+        kassert!(Witness::lock_id(held) == self.mtx.id());
+        self.timeout.set(to);
+    }
+
+    /// `st->state_flags = f`, for a holder of this state's `mtx`.
+    pub fn set_state_flags(&self, held: &MutexedGuard<'_, ()>, f: u16) {
+        kassert!(Witness::lock_id(held) == self.mtx.id());
+        self.state_flags.set(f);
+    }
+}
+
+hal::pin_queue_adapter!(
+    /// `pf_state_queue` (`entry_list`): the state list.
+    pub PfStateQueue: PfState, entry_list
+);
+
+hal::pin_adapter!(
+    /// The purge's collected states (`gc_list`).
+    pub PfStateGcList: PfState, gc_list
+);
+
+hal::pin_tree_adapter!(
+    /// `pf_state_tree_id` (`entry_id`), by `id` then `creatorid`.
+    pub PfStateTreeId: PfState, entry_id, pf_state_compare_id
+);
+
+/// A limiter's `rate` configuration.
+#[derive(Default)]
+pub struct PfLimiterRate {
+    /// `limit`.
+    pub limit: Cell<u32>,
+    /// `seconds`.
+    pub seconds: Cell<u32>,
+}
+
+/// A limiter's or a source's `admitted`, `hardlimited` and `ratelimited` counters.
+#[derive(Default)]
+pub struct PfLimiterCounters {
+    /// `admitted`.
+    pub admitted: Cell<u64>,
+    /// `hardlimited`.
+    pub hardlimited: Cell<u64>,
+    /// `ratelimited`.
+    pub ratelimited: Cell<u64>,
+}
+
+/// A state limiter's `pfstlim_timestamps`.
+#[derive(Default)]
+pub struct PfStatelimTimestamps {
+    /// `created`.
+    pub created: Cell<Time>,
+    /// `updated`.
+    pub updated: Cell<Time>,
+    /// `cleared`.
+    pub cleared: Cell<Time>,
+}
+
+/// A state limiter's members `PF_LOCK` guards: the configuration (rewritten in place by a
+/// commit's merge, `pf_ioctl.c:1109-1124`) and the run state (the C's `pc_lock` generation
+/// serves `kstat` readers, absent: `NKSTAT` 0).
+#[derive(Default)]
+pub struct PfStatelimRun {
+    /// `pfstlim_limit`.
+    pub pfstlim_limit: Cell<u32>,
+    /// `pfstlim_rate`.
+    pub pfstlim_rate: PfLimiterRate,
+    /// `pfstlim_rate_ts`.
+    pub pfstlim_rate_ts: Cell<u64>,
+    /// `pfstlim_rate_token`.
+    pub pfstlim_rate_token: Cell<u64>,
+    /// `pfstlim_rate_bucket`.
+    pub pfstlim_rate_bucket: Cell<u64>,
+    /// `pfstlim_inuse`.
+    pub pfstlim_inuse: Cell<u32>,
+    /// `pfstlim_counters`.
+    pub pfstlim_counters: PfLimiterCounters,
+    /// `pfstlim_timestamps`.
+    pub pfstlim_timestamps: PfStatelimTimestamps,
+}
+
+/// A counted handle of a state limiter.
+pub type PfStatelimRef = PoolArc<PfStatelim>;
+
+/// `struct pf_statelim`: a state limiter (`state limiter` in pf.conf(5)).
+pub struct PfStatelim {
+    home: PoolHome<PfStatelim>,
+    /// `pfstlim_id_tree` (PF).
+    pub pfstlim_id_tree: PinTreeEntry<PfStatelim>,
+    /// `pfstlim_nm_tree` (PF).
+    pub pfstlim_nm_tree: PinTreeEntry<PfStatelim>,
+    /// `pfstlim_list` (PF).
+    pub pfstlim_list: PinEntry<PfStatelim>,
+    /// `pfstlim_id` (`[I]`: the id tree's key).
+    pub pfstlim_id: u32,
+    /// `pfstlim_nm`: the name tree's key, rewritten under PF by a merge only while the
+    /// limiter is on no name tree (relaxed bytes, which the comparator reads).
+    pub pfstlim_nm: AtomicBytes<PF_STATELIM_NAME_LEN>,
+    /// The configuration and the run state (PF).
+    pub run: ExclGuarded<PfStatelimRun>,
+    /// `pfstlim_states` (PF).
+    pub pfstlim_states: ExclGuarded<SecondaryList<PfStateLinkList>>,
+}
+
+hal::pool_home!(PfStatelim, home);
+
+impl PfStatelim {
+    /// A limiter of `id`, its members zero (`DIOCADDSTATELIM` fills them).
+    pub fn new(id: u32) -> Self {
+        let pf = PF_LOCK.id();
+        Self {
+            home: PoolHome::new(),
+            pfstlim_id_tree: PinTreeEntry::new(),
+            pfstlim_nm_tree: PinTreeEntry::new(),
+            pfstlim_list: PinEntry::new(),
+            pfstlim_id: id,
+            pfstlim_nm: AtomicBytes::new(),
+            run: ExclGuarded::keyed(pf, PF_PART_RUN, PfStatelimRun::default()),
+            pfstlim_states: ExclGuarded::keyed(pf, PF_PART_RUN, SecondaryList::new()),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_statelim_id_tree`.
+    pub PfStatelimIdTree: PfStatelim, pfstlim_id_tree, pf_statelim_id_cmp
+);
+
+hal::pin_tree_adapter!(
+    /// `pf_statelim_nm_tree`.
+    pub PfStatelimNmTree: PfStatelim, pfstlim_nm_tree, pf_statelim_nm_cmp
+);
+
+hal::pin_adapter!(
+    /// `pf_statelim_list`.
+    pub PfStatelimList: PfStatelim, pfstlim_list
+);
+
+/// A source's members `PF_LOCK` guards (its run state).
+#[derive(Default)]
+pub struct PfSourceRun {
+    /// `pfsr_inuse`.
+    pub pfsr_inuse: Cell<u32>,
+    /// `pfsr_intable`.
+    pub pfsr_intable: Cell<u32>,
+    /// `pfsr_empty_ts`.
+    pub pfsr_empty_ts: Cell<Time>,
+    /// `pfsr_rate_ts`.
+    pub pfsr_rate_ts: Cell<u64>,
+    /// `pfsr_counters`.
+    pub pfsr_counters: PfLimiterCounters,
+}
+
+/// A counted handle of a source.
+pub type PfSourceRef = PoolArc<PfSource>;
+
+/// `struct pf_source`: an address entry of a source limiter.
+pub struct PfSource {
+    home: PoolHome<PfSource>,
+    /// `pfsr_tree`: its limiter's `pfsrlim_sources` (PF).
+    pub pfsr_tree: PinTreeEntry<PfSource>,
+    /// `pfsr_ioc_tree`: its limiter's `pfsrlim_ioc_sources` (PF).
+    pub pfsr_ioc_tree: PinTreeEntry<PfSource>,
+    /// `pfsr_parent` (`[I]`).
+    pub pfsr_parent: PfSourcelimRef,
+    /// `pfsr_af` (`[I]`: the trees' key).
+    pub pfsr_af: SaFamily,
+    /// `pfsr_rdomain` (`[I]`).
+    pub pfsr_rdomain: u16,
+    /// `pfsr_addr` (`[I]`).
+    pub pfsr_addr: PfAddr,
+    /// The run state (PF).
+    pub run: ExclGuarded<PfSourceRun>,
+    /// `pfsr_states` (PF).
+    pub pfsr_states: ExclGuarded<SecondaryList<PfStateLinkList>>,
+    /// `pfsr_empty_gc`: [`PF_SOURCE_GC`] (PF).
+    pub pfsr_empty_gc: PinEntry<PfSource>,
+}
+
+hal::pool_home!(PfSource, home);
+
+impl PfSource {
+    /// A source of `parent` for `addr`, its run state zero.
+    pub fn new(parent: PfSourcelimRef, af: SaFamily, rdomain: u16, addr: PfAddr) -> Self {
+        let pf = PF_LOCK.id();
+        Self {
+            home: PoolHome::new(),
+            pfsr_tree: PinTreeEntry::new(),
+            pfsr_ioc_tree: PinTreeEntry::new(),
+            pfsr_parent: parent,
+            pfsr_af: af,
+            pfsr_rdomain: rdomain,
+            pfsr_addr: addr,
+            run: ExclGuarded::keyed(pf, PF_PART_RUN, PfSourceRun::default()),
+            pfsr_states: ExclGuarded::keyed(pf, PF_PART_RUN, SecondaryList::new()),
+            pfsr_empty_gc: PinEntry::new(),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_source_tree`.
+    pub PfSourceTree: PfSource, pfsr_tree, pf_source_cmp
+);
+
+hal::pin_tree_adapter!(
+    /// `pf_source_ioc_tree`.
+    pub PfSourceIocTree: PfSource, pfsr_ioc_tree, pf_source_ioc_cmp
+);
+
+hal::pin_adapter!(
+    /// `pf_source_list` (`pfsr_empty_gc`).
+    pub PfSourceList: PfSource, pfsr_empty_gc
+);
+
+/// A source limiter's `pfsrlim_overload`.
+#[derive(Default)]
+pub struct PfSourcelimOverload {
+    /// `name`.
+    pub name: Cell<[u8; PF_TABLE_NAME_SIZE]>,
+    /// `hwm`.
+    pub hwm: Cell<u32>,
+    /// `lwm`.
+    pub lwm: Cell<u32>,
+    /// `table`.
+    pub table: Cell<Option<PfrKtableRef>>,
+}
+
+/// A source limiter's `pfsrlim_counters`.
+#[derive(Default)]
+pub struct PfSourcelimCounters {
+    /// `addrallocs`: the sources allocated.
+    pub addrallocs: Cell<u64>,
+    /// `addrlimited`: states refused at the address limit.
+    pub addrlimited: Cell<u64>,
+    /// `addrnomem`: sources not allocated.
+    pub addrnomem: Cell<u64>,
+    /// `inuse`: the sum of the sources' `inuse`.
+    pub inuse: Cell<u64>,
+    /// `admitted`: the sum of the sources' `admitted`.
+    pub admitted: Cell<u64>,
+    /// `hardlimited`: the sum of the sources' `hardlimited`.
+    pub hardlimited: Cell<u64>,
+    /// `ratelimited`: the sum of the sources' `ratelimited`.
+    pub ratelimited: Cell<u64>,
+}
+
+/// A source limiter's members `PF_LOCK` guards: the configuration (merged in place by a
+/// commit) and the run state (the `pc_lock` generation serves `kstat`, absent).
+#[derive(Default)]
+pub struct PfSourcelimRun {
+    /// `pfsrlim_disabled`.
+    pub pfsrlim_disabled: Cell<u32>,
+    /// `pfsrlim_entries`.
+    pub pfsrlim_entries: Cell<u32>,
+    /// `pfsrlim_limit`.
+    pub pfsrlim_limit: Cell<u32>,
+    /// `pfsrlim_ipv4_prefix`.
+    pub pfsrlim_ipv4_prefix: Cell<u32>,
+    /// `pfsrlim_ipv6_prefix`.
+    pub pfsrlim_ipv6_prefix: Cell<u32>,
+    /// `pfsrlim_rate`.
+    pub pfsrlim_rate: PfLimiterRate,
+    /// `pfsrlim_overload`.
+    pub pfsrlim_overload: PfSourcelimOverload,
+    /// `pfsrlim_ipv4_mask`.
+    pub pfsrlim_ipv4_mask: Cell<PfAddr>,
+    /// `pfsrlim_ipv6_mask`.
+    pub pfsrlim_ipv6_mask: Cell<PfAddr>,
+    /// `pfsrlim_rate_token`.
+    pub pfsrlim_rate_token: Cell<u64>,
+    /// `pfsrlim_rate_bucket`.
+    pub pfsrlim_rate_bucket: Cell<u64>,
+    /// `pfsrlim_nsources`.
+    pub pfsrlim_nsources: Cell<u32>,
+    /// `pfsrlim_counters`.
+    pub pfsrlim_counters: PfSourcelimCounters,
+}
+
+/// A counted handle of a source limiter.
+pub type PfSourcelimRef = PoolArc<PfSourcelim>;
+
+/// `struct pf_sourcelim`: a source address limiter (`source limiter` in pf.conf(5)).
+pub struct PfSourcelim {
+    home: PoolHome<PfSourcelim>,
+    /// `pfsrlim_id_tree` (PF).
+    pub pfsrlim_id_tree: PinTreeEntry<PfSourcelim>,
+    /// `pfsrlim_nm_tree` (PF).
+    pub pfsrlim_nm_tree: PinTreeEntry<PfSourcelim>,
+    /// `pfsrlim_list` (PF).
+    pub pfsrlim_list: PinEntry<PfSourcelim>,
+    /// `pfsrlim_id` (`[I]`).
+    pub pfsrlim_id: u32,
+    /// `pfsrlim_nm`: as [`PfStatelim::pfstlim_nm`].
+    pub pfsrlim_nm: AtomicBytes<PF_SOURCELIM_NAME_LEN>,
+    /// The configuration and the run state (PF).
+    pub run: ExclGuarded<PfSourcelimRun>,
+    /// `pfsrlim_sources` (PF).
+    pub pfsrlim_sources: PinTree<PfSourceTree>,
+    /// `pfsrlim_ioc_sources` (PF).
+    pub pfsrlim_ioc_sources: PinTree<PfSourceIocTree>,
+}
+
+hal::pool_home!(PfSourcelim, home);
+
+impl PfSourcelim {
+    /// A source limiter of `id`, its members zero (`DIOCADDSOURCELIM` fills them).
+    pub fn new(id: u32) -> Self {
+        Self {
+            home: PoolHome::new(),
+            pfsrlim_id_tree: PinTreeEntry::new(),
+            pfsrlim_nm_tree: PinTreeEntry::new(),
+            pfsrlim_list: PinEntry::new(),
+            pfsrlim_id: id,
+            pfsrlim_nm: AtomicBytes::new(),
+            run: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, PfSourcelimRun::default()),
+            pfsrlim_sources: PinTree::new(),
+            pfsrlim_ioc_sources: PinTree::new(),
+        }
+    }
+}
+
+hal::pin_tree_adapter!(
+    /// `pf_sourcelim_id_tree`.
+    pub PfSourcelimIdTree: PfSourcelim, pfsrlim_id_tree, pf_sourcelim_id_cmp
+);
+
+hal::pin_tree_adapter!(
+    /// `pf_sourcelim_nm_tree`.
+    pub PfSourcelimNmTree: PfSourcelim, pfsrlim_nm_tree, pf_sourcelim_nm_cmp
+);
+
+hal::pin_adapter!(
+    /// `pf_sourcelim_list`.
+    pub PfSourcelimList: PfSourcelim, pfsrlim_list
+);
+
 /// `pf_lock`: the rule sets, the tables, the interfaces, the source nodes, the limiters and
 /// most of a rule's run state (`pf_ioctl.c`'s `RWLOCK_INITIALIZER("pf_lock")`).
 pub static PF_LOCK: RawRwlock = RawRwlock::new("pf_lock");
@@ -162,10 +853,62 @@ pub static PF_STATE_LIST_MTX: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 /// `pf_inp_mtx`: a state key's and a pcb's links to each other (`IPL_SOFTNET`, `pf.c:107`).
 pub static PF_INP: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 
-/// The purge's lock: the C's `static cur` of `pf_purge_expired_states` (`pf.c:2274`) has none,
-/// since one task runs the purge; here the cursor is a cell on it (one uncontended pair per
-/// purge call, not per state; `IPL_NONE`: taken in a task only).
-pub static PF_PURGE: Mutexed<()> = Mutexed::new(IPL_NONE, ());
+/// The purge's cursor and its lock: the C's `static cur` of `pf_purge_expired_states`
+/// (`pf.c:2274`), a state of the list the next call resumes from, has no lock since one task
+/// runs the purge; here the mutex owns it (one uncontended pair per purge call, not per
+/// state; `IPL_NONE`: taken in a task only). Its guard is also the witness of the purge's
+/// collected states (`gc_list`).
+pub static PF_PURGE: Mutexed<Option<PfStateRef>> = Mutexed::new(IPL_NONE, None);
+
+/// `pf_statetbl`: the state keys (ST, bound to [`PF_STATE_LOCK`] at its first use).
+pub static PF_STATETBL: PinTree<PfStateTree> = PinTree::new();
+
+/// `tree_id`: the states by id (ST).
+pub static TREE_ID: PinTree<PfStateTreeId> = PinTree::new();
+
+/// `pf_state_list.pfs_list`: every inserted state, in insertion order (links
+/// [`PF_STATE_LIST_RWL`], ends [`PF_STATE_LIST_MTX`]).
+pub static PF_STATE_LIST: PinQueue<PfStateQueue> = PinQueue::new();
+
+/// `pf_state_pl` (`"pfstate"`).
+pub static PF_STATE_PL: TypedPool<PfState> = TypedPool::new();
+/// `pf_state_key_pl` (`"pfstkey"`).
+pub static PF_STATE_KEY_PL: TypedPool<PfStateKey> = TypedPool::new();
+/// `pf_state_item_pl` (`"pfstitem"`).
+pub static PF_STATE_ITEM_PL: BoxPool<PfStateItem> = BoxPool::new();
+/// `pf_state_link_pl` (`"pfslink"`).
+pub static PF_STATE_LINK_PL: BoxPool<PfStateLink> = BoxPool::new();
+/// `pf_statelim_pl` (`"pfstlim"`).
+pub static PF_STATELIM_PL: TypedPool<PfStatelim> = TypedPool::new();
+/// `pf_sourcelim_pl` (`"pfsrclim"`).
+pub static PF_SOURCELIM_PL: TypedPool<PfSourcelim> = TypedPool::new();
+/// `pf_source_pl` (`"pfsrc"`).
+pub static PF_SOURCE_PL: TypedPool<PfSource> = TypedPool::new();
+
+/// `pf_statelim_id_tree_active` (PF).
+pub static PF_STATELIM_ID_TREE_ACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
+/// `pf_statelim_list_active` (PF).
+pub static PF_STATELIM_LIST_ACTIVE: PinList<PfStatelimList> = PinList::new();
+/// `pf_statelim_id_tree_inactive` (PF).
+pub static PF_STATELIM_ID_TREE_INACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
+/// `pf_statelim_nm_tree_inactive` (PF).
+pub static PF_STATELIM_NM_TREE_INACTIVE: PinTree<PfStatelimNmTree> = PinTree::new();
+/// `pf_statelim_list_inactive` (PF).
+pub static PF_STATELIM_LIST_INACTIVE: PinList<PfStatelimList> = PinList::new();
+
+/// `pf_sourcelim_id_tree_active` (PF).
+pub static PF_SOURCELIM_ID_TREE_ACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
+/// `pf_sourcelim_list_active` (PF).
+pub static PF_SOURCELIM_LIST_ACTIVE: PinList<PfSourcelimList> = PinList::new();
+/// `pf_sourcelim_id_tree_inactive` (PF).
+pub static PF_SOURCELIM_ID_TREE_INACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
+/// `pf_sourcelim_nm_tree_inactive` (PF).
+pub static PF_SOURCELIM_NM_TREE_INACTIVE: PinTree<PfSourcelimNmTree> = PinTree::new();
+/// `pf_sourcelim_list_inactive` (PF).
+pub static PF_SOURCELIM_LIST_INACTIVE: PinList<PfSourcelimList> = PinList::new();
+
+/// `pf_source_gc`: the sources with no state left, waiting out their rate window (PF).
+pub static PF_SOURCE_GC: PinList<PfSourceList> = PinList::new();
 
 /// `PF_LOCK()`.
 pub fn pf_lock() -> PfWrite<'static> {
@@ -176,11 +919,185 @@ pub fn pf_lock() -> PfWrite<'static> {
 pub fn pf_state_read() -> StRead {
     StRead(PF_STATE_LOCK.read())
 }
+
+/// `pf_state_compare_key`: the hash, the protocol, the family, the two addresses, the two
+/// ports, the routing domain.
+pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
+    a.hash
+        .cmp(&b.hash)
+        .then(a.proto.cmp(&b.proto))
+        .then(a.af.cmp(&b.af))
+        .then_with(|| pf_addr_compare(&a.addr[0], &b.addr[0], a.af))
+        .then_with(|| pf_addr_compare(&a.addr[1], &b.addr[1], a.af))
+        .then(a.port[0].cmp(&b.port[0]))
+        .then(a.port[1].cmp(&b.port[1]))
+        .then(a.rdomain.cmp(&b.rdomain))
+}
+
+/// `pf_state_compare_id`: the id, then the creator.
+pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
+    a.id.get()
+        .cmp(&b.id.get())
+        .then_with(|| a.creatorid.get().cmp(&b.creatorid.get()))
+}
+
+/// `pf_statelim_id_cmp`.
+pub fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+    a.pfstlim_id.cmp(&b.pfstlim_id)
+}
+
+/// `pf_statelim_nm_cmp`: `strncmp` of the names.
+pub fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+    let (x, y) = (a.pfstlim_nm.get(), b.pfstlim_nm.get());
+    cstr(&x).cmp(cstr(&y))
+}
+
+/// `pf_sourcelim_id_cmp`.
+pub fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+    a.pfsrlim_id.cmp(&b.pfsrlim_id)
+}
+
+/// `pf_sourcelim_nm_cmp`: `strncmp` of the names.
+pub fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+    let (x, y) = (a.pfsrlim_nm.get(), b.pfsrlim_nm.get());
+    cstr(&x).cmp(cstr(&y))
+}
+
+/// `pf_source_cmp`: the family, the routing domain, then the address
+/// (`pf_addr_compare`'s order).
+pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+    a.pfsr_af
+        .cmp(&b.pfsr_af)
+        .then(a.pfsr_rdomain.cmp(&b.pfsr_rdomain))
+        .then_with(|| pf_addr_compare(&a.pfsr_addr, &b.pfsr_addr, a.pfsr_af))
+}
+
+/// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
+/// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
+pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+    let words = |s: &PfSource| -> [u32; 4] {
+        core::array::from_fn(|i| u32::from_be(s.pfsr_addr.addr32(i)))
+    };
+    a.pfsr_af
+        .cmp(&b.pfsr_af)
+        .then(a.pfsr_rdomain.cmp(&b.pfsr_rdomain))
+        .then_with(|| words(a).cmp(&words(b)))
+}
+
+/// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
+/// the states' entry of `pf_pool_limits`. A second call leaves them as they are.
+pub fn pf_state_pools_init() -> Result<(), Errno> {
+    made(PF_STATE_PL.init_recorded(IPL_SOFTNET, 0, "pfstate"))?;
+    made(PF_STATE_KEY_PL.init_recorded(IPL_SOFTNET, 0, "pfstkey"))?;
+    made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
+    made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
+    made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
+    made(PF_SOURCELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfsrclim"))?;
+    made(PF_SOURCE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrc"))?;
+    pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
+    Ok(())
+}
+/// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
+#[cfg(test)]
+pub(crate) mod testpf {
+    use hal::cpu::intr::IPL_SOFTNET;
+    use hal::ds::owned::OwnedList;
+    use hal::mem::pool::PR_NOWAIT;
+    use sysdefs::net::if_::IFNAMSIZ;
+    use sysdefs::net::pfvar::{PfAddr, PfRuleWire};
+
+    use super::{
+        PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
+        PfStateKeyRef, PfStateRef, pf_state_pools_init,
+    };
+    use crate::net::pf::pfvar::{
+        PF_RULE_PL, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
+        PfiKifRef, made, pf_pools_init,
+    };
+
+    /// One pf test at a time: the tests count the pools' items (`nout`), which every test
+    /// that makes a rule or a state moves.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The host doubles and every pool the tests take items from (the kifs' too, which
+    /// N8.5c makes at boot), under the tests' turn.
+    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
+        let turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::testutil::install();
+        pf_pools_init().unwrap();
+        pf_state_pools_init().unwrap();
+        made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif")).unwrap();
+        turn
+    }
+
+    /// A rule of zero configuration.
+    pub(crate) fn rule() -> PfRuleRef {
+        let none = || PfPool::new(PfAddrHandle::None, None);
+        let h = PfRuleHandles {
+            src: PfAddrHandle::None,
+            dst: PfAddrHandle::None,
+            nat: none(),
+            rdr: none(),
+            route: none(),
+            kif: None,
+            rcv_kif: None,
+            anchor: None,
+            overload_tbl: None,
+        };
+        PF_RULE_PL
+            .get_homed(PR_NOWAIT, || PfRule::new(PfRuleWire::zeroed(), h))
+            .unwrap()
+    }
+
+    /// A kif named `name`.
+    pub(crate) fn kif(name: &str) -> PfiKifRef {
+        let mut n = [0u8; IFNAMSIZ];
+        n[..name.len()].copy_from_slice(name.as_bytes());
+        PFI_KIF_PL.get_homed(PR_NOWAIT, || PfiKif::new(n)).unwrap()
+    }
+
+    /// A state on `kif` of direction `dir`, id `id`.
+    pub(crate) fn state(kif: &PfiKifRef, dir: u8, id: u64) -> PfStateRef {
+        let conf = PfStateConf {
+            direction: dir,
+            ..PfStateConf::default()
+        };
+        let h = PfStateHandles {
+            rule: rule(),
+            anchor: None,
+            natrule: None,
+            kif: kif.clone(),
+            match_rules: OwnedList::new(),
+            src_nodes: OwnedList::new(),
+        };
+        let st = PF_STATE_PL
+            .get_homed(PR_NOWAIT, || PfState::new(conf, h))
+            .unwrap();
+        st.id.set(id);
+        st
+    }
+
+    /// A TCP key from `a`:`pa` to `b`:`pb` (IPv4, routing domain 0, hash `hash`).
+    pub(crate) fn key(a: u32, pa: u16, b: u32, pb: u16, hash: u16) -> PfStateKeyRef {
+        let mut x = PfAddr::default();
+        let mut y = PfAddr::default();
+        x.set_addr32(0, a);
+        y.set_addr32(0, b);
+        PF_STATE_KEY_PL
+            .get_homed(PR_NOWAIT, || {
+                PfStateKey::new([x, y], [pa, pb], 0, hash, sysdefs::net::socket::AF_INET, 6)
+            })
+            .unwrap()
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use hal::mem::pool::PR_NOWAIT;
     use hal::sync::rwlock::{ExclGuarded, Guarded, Witness};
 
     use super::*;
@@ -210,6 +1127,93 @@ mod tests {
         let cell = ExclGuarded::new_keyed(&PF_LOCK, 7u32);
         let st = pf.state_write();
         let _ = cell.get(&*st);
+    }
+    #[test]
+    fn the_keys_order_as_the_c() {
+        let _turn = testpf::setup();
+        let a = testpf::key(1, 80, 2, 1000, 5);
+        let b = testpf::key(1, 80, 2, 1000, 4);
+        assert_eq!(
+            pf_state_compare_key(&a, &b),
+            CmpOrdering::Greater,
+            "the hash first"
+        );
+        let c = testpf::key(1, 80, 2, 1001, 5);
+        assert_eq!(
+            pf_state_compare_key(&a, &c),
+            CmpOrdering::Less,
+            "then the ports"
+        );
+        let d = testpf::key(1, 80, 2, 1000, 5);
+        assert_eq!(pf_state_compare_key(&a, &d), CmpOrdering::Equal);
+        assert!(
+            a.sk_removed.load(core::sync::atomic::Ordering::Relaxed),
+            "as allocated"
+        );
+    }
+
+    #[test]
+    fn a_state_is_made_linked_nowhere_and_freed_at_its_last_handle() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let before = PF_STATE_PL.nout();
+        let st = testpf::state(&kif, 1, 42);
+        assert!(!st.entry_list.is_linked() && !st.entry_id.is_linked());
+        assert!(st.key[0].get().is_none() && st.key[1].get().is_none());
+        assert_eq!(PF_STATE_PL.nout(), before + 1);
+        {
+            let g = st.mtx.lock();
+            st.set_timeout(&g, 3);
+            st.set_state_flags(&g, 0x10);
+        }
+        assert_eq!((st.timeout.get(), st.state_flags.get()), (3, 0x10));
+        assert_eq!(PoolArc::count(&kif), 2, "the test's and the state's");
+        drop(st);
+        assert_eq!(PF_STATE_PL.nout(), before);
+        assert_eq!(PoolArc::count(&kif), 1);
+    }
+
+    #[test]
+    fn the_state_ids_order_by_id_then_creator() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let a = testpf::state(&kif, 1, 7);
+        let b = testpf::state(&kif, 1, 7);
+        b.creatorid.set(1);
+        assert_eq!(pf_state_compare_id(&a, &b), CmpOrdering::Less);
+        let c = testpf::state(&kif, 1, 6);
+        c.creatorid.set(9);
+        assert_eq!(pf_state_compare_id(&a, &c), CmpOrdering::Greater);
+    }
+
+    #[test]
+    fn the_source_trees_order_as_the_c() {
+        let _turn = testpf::setup();
+        let lim = PF_SOURCELIM_PL
+            .get_homed(PR_NOWAIT, || PfSourcelim::new(1))
+            .unwrap();
+        let src = |w: [u32; 4]| {
+            let mut a = PfAddr::default();
+            for (i, v) in w.iter().enumerate() {
+                a.set_addr32(i, v.to_be());
+            }
+            PfSource::new(lim.clone(), sysdefs::net::socket::AF_INET6, 0, a)
+        };
+        // pf_source_cmp: pf_addr_compare's order, the last word first; the ioctl's tree:
+        // the network order, the first word first.
+        let x = src([1, 0, 0, 9]);
+        let y = src([2, 0, 0, 1]);
+        assert_eq!(pf_source_cmp(&x, &y), CmpOrdering::Greater);
+        assert_eq!(pf_source_ioc_cmp(&x, &y), CmpOrdering::Less);
+        let mut n = [0u8; PF_STATELIM_NAME_LEN];
+        n[..3].copy_from_slice(b"abc");
+        let l1 = PfStatelim::new(1);
+        let l2 = PfStatelim::new(2);
+        l1.pfstlim_nm.set(n);
+        n[2] = b'd';
+        l2.pfstlim_nm.set(n);
+        assert_eq!(pf_statelim_nm_cmp(&l1, &l2), CmpOrdering::Less);
+        assert_eq!(pf_statelim_id_cmp(&l2, &l1), CmpOrdering::Greater);
     }
 }
 /* </TESTS> */
