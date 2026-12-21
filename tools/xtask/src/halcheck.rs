@@ -58,10 +58,12 @@
 //! `Pin<&T>` is not `Unpin`, so safe code cannot move it while a list names it), over every
 //! `.rs` under `sys/`, on the lexed tokens (a comment or a string never matches):
 //!
-//! 5. **`PinAdapter` is implemented only by `pin_adapter!`.** An `impl .. PinAdapter for`, or
-//!    any naming of the trait's hidden seal `PinSealed` (it has no use but an impl), outside
-//!    `sys/hal/ds/pinlist.rs` (the macro's body) is an error: every adapter then passes the
-//!    macro's compile-time refusal of an `Unpin` element.
+//! 5. **`PinAdapter` is implemented only by `pin_adapter!`, `PinTreeAdapter` only by
+//!    `pin_tree_adapter!`.** An `impl .. PinAdapter for` or `impl .. PinTreeAdapter for`, or
+//!    any naming of the traits' one hidden seal `PinSealed` (it has no use but an impl),
+//!    outside `sys/hal/ds/pinlist.rs` (both macros' bodies) is an error: every adapter then
+//!    passes its macro's compile-time refusals (an `Unpin` element, an entry that is not the
+//!    element's own field of the exact entry type).
 //! 6. **No `impl .. Unpin for` in `sys/kernel/` or `sys/abi/`.** A manual `Unpin` is the only
 //!    safe way to defeat `Pin` (a pinned value of an `Unpin` type may be moved); `hal`'s own
 //!    are allowed (it writes none for an element type). A rename (`Unpin as X`, which would
@@ -88,7 +90,8 @@ const HAL_DIR: &str = "sys/hal";
 /// Where rules 5 and 6 look: every `.rs` of the kernel's tree.
 const SYS_DIR: &str = "sys";
 
-/// The one file that may implement `PinAdapter` and name its seal: `pin_adapter!`'s.
+/// The one file that may implement `PinAdapter` and `PinTreeAdapter` and name their seal:
+/// `pin_adapter!`'s and `pin_tree_adapter!`'s.
 const PINLIST: &str = "sys/hal/ds/pinlist.rs";
 
 /// The crates where rule 6 refuses an `impl Unpin`.
@@ -208,7 +211,7 @@ pub(crate) fn hal_check(root: &Path) -> Result<()> {
         return Err(format!("hal-check: {} finding(s)", findings.len()).into());
     }
     println!(
-        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, no impl Unpin in kernel or abi; D1, D2, L1, C1, H7 and H8 hold (hal's assembly names entry_user_trap and pmap_setttb above it, nothing else)",
+        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, PinTreeAdapter only through pin_tree_adapter!, no impl Unpin in kernel or abi; D1, D2, L1, C1, H7 and H8 hold (hal's assembly names entry_user_trap and pmap_setttb above it, nothing else)",
         files.len(),
         ceiling.unwrap_or(0),
         all.len()
@@ -287,13 +290,17 @@ pub(crate) fn check_pin_premise(rel: &str, src: &str) -> Vec<Finding> {
         if w == "PinSealed" && !pinlist {
             add(
                 i,
-                "PinSealed named outside sys/hal/ds/pinlist.rs: PinAdapter is implemented by pin_adapter! alone (pinlist's I1)",
+                "PinSealed named outside sys/hal/ds/pinlist.rs: PinAdapter is implemented by pin_adapter! alone, PinTreeAdapter by pin_tree_adapter! alone (pinlist's I1)",
             );
         } else if w == "impl" {
             match impl_trait(toks, i).as_deref() {
                 Some("PinAdapter") if !pinlist => add(
                     i,
                     "impl PinAdapter by hand: write it with hal::pin_adapter!, which refuses an Unpin element (pinlist's I1)",
+                ),
+                Some("PinTreeAdapter") if !pinlist => add(
+                    i,
+                    "impl PinTreeAdapter by hand: write it with hal::pin_tree_adapter!, which refuses an Unpin element and an entry not the element's own field (pinlist's I1, pintree's T1)",
                 ),
                 Some("Unpin") if no_unpin => add(
                     i,
@@ -1001,6 +1008,24 @@ mod tests {
             assert_eq!(premise_lines("sys/kernel/x.rs", src).len(), 1, "{src}");
             assert_eq!(premise_lines("sys/net/if_x.rs", src).len(), 1, "{src}");
         }
+        // The tree's adapter, by hand: refused the same way (N8.5a0's review, F3).
+        for src in [
+            "impl PinTreeAdapter for A {}\n",
+            "impl hal::ds::pinlist::PinTreeAdapter for A {\n    type Elem = N;\n}\n",
+            "impl<T> ::hal::ds::pinlist::r#PinTreeAdapter for A<T> {}\n",
+        ] {
+            assert_eq!(premise_lines("sys/kernel/x.rs", src).len(), 1, "{src}");
+        }
+        assert!(
+            premise_lines("sys/hal/ds/pinlist.rs", "impl PinTreeAdapter for A {}\n").is_empty()
+        );
+        assert!(
+            premise_lines(
+                "sys/kernel/x.rs",
+                "fn f<A: PinTreeAdapter>(t: &PinTree<A>) {}\nhal::pin_tree_adapter!(ByKey: State, key, cmp);\n"
+            )
+            .is_empty()
+        );
         // The seal, named at all (an impl, a renaming use) outside pinlist.rs: refused.
         assert_eq!(
             premise_lines(
