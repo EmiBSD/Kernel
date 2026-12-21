@@ -925,20 +925,23 @@ pub struct PfStatus {
     pub pcounters: [[[AtomicCell<u64>; 3]; 2]; 2],
     /// `bcounters[2][2]`.
     pub bcounters: [[AtomicCell<u64>; 2]; 2],
-    /// `stateid`.
-    pub stateid: AtomicCell<u64>,
+    /// `stateid`: written under `PF_LOCK` ([`PfStatus::stateid_next`],
+    /// [`PfStatus::set_stateid`]), read with none.
+    stateid: AtomicCell<u64>,
     /// `syncookies_inflight[2]`.
     pub syncookies_inflight: [AtomicCell<u64>; 2],
     /// `since`.
     pub since: AtomicCell<i64>,
     /// `running`.
     pub running: AtomicCell<u32>,
-    /// `states`.
-    pub states: AtomicCell<u32>,
+    /// `states`: written under `PF_LOCK` ([`PfStatus::states_inc`], [`PfStatus::states_dec`]),
+    /// read with none (the purge's and the adaptive timeouts' loads, `pf.c:1914, 2029`).
+    states: AtomicCell<u32>,
     /// `states_halfopen`: the C's `atomic_inc_int`/`atomic_dec_int`.
     pub states_halfopen: AtomicU32,
-    /// `src_nodes`.
-    pub src_nodes: AtomicCell<u32>,
+    /// `src_nodes`: written under `PF_LOCK` ([`PfStatus::src_nodes_inc`],
+    /// [`PfStatus::src_nodes_dec`]), read with none.
+    src_nodes: AtomicCell<u32>,
     /// `fragments`.
     pub fragments: AtomicCell<u32>,
     /// `debug`.
@@ -984,6 +987,54 @@ impl PfStatus {
             ifname: AtomicBytes::new(),
             pf_chksum: AtomicBytes::new(),
         }
+    }
+
+    /// `pf_status.stateid`.
+    pub fn stateid(&self) -> u64 {
+        self.stateid.get()
+    }
+
+    /// `pf_status.stateid++` (`pf_state_insert`, `pf.c:1338`): the id handed out, the next
+    /// one kept, under `PF_LOCK`; 64 bits wrap as the C's.
+    pub fn stateid_next(&self, _pf: &PfWrite) -> u64 {
+        let id = self.stateid.get();
+        self.stateid.set(id.wrapping_add(1));
+        id
+    }
+
+    /// `DIOCSTART`'s seed of the ids (`pf_ioctl.c:2074-2077`), under `PF_LOCK`.
+    pub fn set_stateid(&self, _pf: &PfWrite, id: u64) {
+        self.stateid.set(id);
+    }
+
+    /// `pf_status.states`.
+    pub fn states(&self) -> u32 {
+        self.states.get()
+    }
+
+    /// `pf_status.states++` (`pf_state_insert`, `pf.c:1354`), under `PF_LOCK`.
+    pub fn states_inc(&self, _pf: &PfWrite) {
+        self.states.set(self.states.get().wrapping_add(1));
+    }
+
+    /// `pf_status.states--` (`pf_free_state`, `pf.c:2270`), under `PF_LOCK`.
+    pub fn states_dec(&self, _pf: &PfWrite) {
+        self.states.set(self.states.get().wrapping_sub(1));
+    }
+
+    /// `pf_status.src_nodes`.
+    pub fn src_nodes(&self) -> u32 {
+        self.src_nodes.get()
+    }
+
+    /// `pf_status.src_nodes++` (`pf_insert_src_node`, `pf.c:912`), under `PF_LOCK`.
+    pub fn src_nodes_inc(&self, _pf: &PfWrite) {
+        self.src_nodes.set(self.src_nodes.get().wrapping_add(1));
+    }
+
+    /// `pf_status.src_nodes--` (`pf_remove_src_node`, `pf.c:935`), under `PF_LOCK`.
+    pub fn src_nodes_dec(&self, _pf: &PfWrite) {
+        self.src_nodes.set(self.src_nodes.get().wrapping_sub(1));
     }
 }
 
@@ -1290,6 +1341,93 @@ mod tests {
                 .load(Ordering::Relaxed),
             PFR_KENTRY_HIWAT
         );
+    }
+
+    /// `pf_pool_limits`' defaults (`pf.c:271-279`) and indices, and the small-memory table
+    /// entries' limit (`pf_ioctl.c:246-248`), against `<net/pfvar.h>`. The fragments' is
+    /// `NMBCLUSTERS / 16`, the machine's, set by [`pf_pool_limits_init`].
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn pool_limit_defaults_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/pfvar.h");
+        let want = |name: &str| {
+            crate::reftest::int(&defs, name).unwrap_or_else(|| panic!("{name} not in pfvar.h"))
+        };
+        // The indices are an `enum` (`pfvar.h:136-138`), not `#define`s: their order.
+        let text =
+            std::fs::read_to_string(crate::reftest::openbsd_src().join("sys/net/pfvar.h")).unwrap();
+        let start = text.find("PF_LIMIT_STATES,").unwrap();
+        let end = start + text[start..].find('}').unwrap();
+        let order: Vec<&str> = text[start..end].split(',').map(str::trim).collect();
+        let want_idx = |name: &str| {
+            let i = order.iter().position(|n| *n == name);
+            i64::try_from(i.unwrap_or_else(|| panic!("{name} not in the enum"))).unwrap()
+        };
+        for (i, idx, name) in [
+            (PF_LIMIT_STATES, "PF_LIMIT_STATES", "PFSTATE_HIWAT"),
+            (PF_LIMIT_SRC_NODES, "PF_LIMIT_SRC_NODES", "PFSNODE_HIWAT"),
+            (PF_LIMIT_TABLES, "PF_LIMIT_TABLES", "PFR_KTABLE_HIWAT"),
+            (
+                PF_LIMIT_TABLE_ENTRIES,
+                "PF_LIMIT_TABLE_ENTRIES",
+                "PFR_KENTRY_HIWAT",
+            ),
+            (
+                PF_LIMIT_PKTDELAY_PKTS,
+                "PF_LIMIT_PKTDELAY_PKTS",
+                "PF_PKTDELAY_MAXPKTS",
+            ),
+            (PF_LIMIT_ANCHORS, "PF_LIMIT_ANCHORS", "PF_ANCHOR_HIWAT"),
+        ] {
+            assert_eq!(i64::try_from(i).unwrap(), want_idx(idx), "{idx}");
+            let l = &PF_POOL_LIMITS[i];
+            assert_eq!(
+                i64::from(l.limit_new.load(Ordering::Relaxed)),
+                want(name),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            i64::try_from(PF_LIMIT_FRAGS).unwrap(),
+            want_idx("PF_LIMIT_FRAGS")
+        );
+        assert_eq!(
+            i64::try_from(PF_LIMIT_MAX).unwrap(),
+            want_idx("PF_LIMIT_MAX")
+        );
+        assert_eq!(
+            i64::from(PFR_KENTRY_HIWAT_SMALL),
+            want("PFR_KENTRY_HIWAT_SMALL")
+        );
+    }
+
+    /// The status words pf writes under `PF_LOCK`: the ids handed out in order and wrapping
+    /// as the C's `u_int64_t`, the state and source node counts up and down.
+    #[test]
+    fn the_status_counts_change_under_pf_lock() {
+        let _turn = testpf::setup();
+        let pf = pf_lock();
+        let (id, states, nodes) = (
+            PF_STATUS.stateid(),
+            PF_STATUS.states(),
+            PF_STATUS.src_nodes(),
+        );
+        PF_STATUS.set_stateid(&pf, 5 << 32);
+        assert_eq!(PF_STATUS.stateid_next(&pf), 5 << 32);
+        assert_eq!(PF_STATUS.stateid_next(&pf), (5 << 32) + 1);
+        assert_eq!(PF_STATUS.stateid(), (5 << 32) + 2);
+        PF_STATUS.set_stateid(&pf, u64::MAX);
+        assert_eq!(PF_STATUS.stateid_next(&pf), u64::MAX);
+        assert_eq!(PF_STATUS.stateid(), 0);
+        PF_STATUS.set_stateid(&pf, id);
+        PF_STATUS.states_inc(&pf);
+        assert_eq!(PF_STATUS.states(), states.wrapping_add(1));
+        PF_STATUS.states_dec(&pf);
+        assert_eq!(PF_STATUS.states(), states);
+        PF_STATUS.src_nodes_inc(&pf);
+        assert_eq!(PF_STATUS.src_nodes(), nodes.wrapping_add(1));
+        PF_STATUS.src_nodes_dec(&pf);
+        assert_eq!(PF_STATUS.src_nodes(), nodes);
     }
 
     #[test]

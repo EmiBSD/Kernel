@@ -129,7 +129,10 @@
 //!   membership on its limiter's or source's `SecondaryList` (PF); `pfl_state` a counted
 //!   handle (one count pair the C does not take, so a limiter's walk can hold its states),
 //!   the cycle broken by `pf_remove_state`'s unwiring, which the C asserts before the last
-//!   unref (`pf.c:9104`).
+//!   unref (`pf.c:9104`). What N8.5e must keep, with no code here yet: `pf_free_state`
+//!   checks `linkage` empty, and `pf_create_state` unwires the links it made on every failure
+//!   path (`pf.c:5304-5471`); a link left is a cycle (the link's state handle, the state's
+//!   list owning the link) whose memory is never given back.
 //! - The limiters ([`PfStatelim`], [`PfSourcelim`], [`PfSource`]): counted items in their
 //!   id, name and address trees and their lists (PF); the ids and a source's address `[I]`;
 //!   the names relaxed bytes (a merge rewrites an active limiter's name, never one on a name
@@ -917,11 +920,14 @@ hal::pin_adapter!(
 );
 
 /// `pf_lock`: the rule sets, the tables, the interfaces, the source nodes, the limiters and
-/// most of a rule's run state (`pf_ioctl.c`'s `RWLOCK_INITIALIZER("pf_lock")`).
-pub static PF_LOCK: RawRwlock = RawRwlock::new("pf_lock");
+/// most of a rule's run state (`pf_ioctl.c`'s `RWLOCK_INITIALIZER("pf_lock")`). Named only
+/// inside pf, which keys its cells to it; every other user takes [`pf_lock`]'s witness
+/// (pfsync's `PF_LOCK()`, N8.5j).
+pub(in crate::net::pf) static PF_LOCK: RawRwlock = RawRwlock::new("pf_lock");
 
-/// `pf_state_lock`: the state table (the keys' tree, `tree_id`, every key's states).
-pub static PF_STATE_LOCK: RawRwlock = RawRwlock::new("pf_state_lock");
+/// `pf_state_lock`: the state table (the keys' tree, `tree_id`, every key's states). Named
+/// only inside pf; others take [`PfWrite::state_write`]'s or [`pf_state_read`]'s witness.
+pub(in crate::net::pf) static PF_STATE_LOCK: RawRwlock = RawRwlock::new("pf_state_lock");
 
 /// `pf_state_list.pfs_rwl`: the links between the states of the state list (`"pfstates"`).
 pub static PF_STATE_LIST_RWL: RawRwlock = RawRwlock::new("pfstates");
@@ -1015,9 +1021,17 @@ pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
 
 /// `pf_state_compare_id`: the id, then the creator.
 pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
-    a.id.get()
-        .cmp(&b.id.get())
-        .then_with(|| a.creatorid.get().cmp(&b.creatorid.get()))
+    pf_state_id_order(a.id.get(), a.creatorid.get(), b)
+}
+
+/// `pf_state_compare_id`'s order of the key `(id, creatorid)` against the state `e`, for a
+/// lookup in [`TREE_ID`] by a key that is not a state (`pf_find_state_byid`'s, whose C
+/// builds a `pf_state` on the stack): `TREE_ID.find_by(w, |e| pf_state_id_order(id,
+/// creatorid, e))`. The tree's own comparator is written through it, so the two cannot
+/// disagree (`PinTree::find_by`'s contract).
+pub fn pf_state_id_order(id: u64, creatorid: u32, e: &PfState) -> CmpOrdering {
+    id.cmp(&e.id.get())
+        .then_with(|| creatorid.cmp(&e.creatorid.get()))
 }
 
 /// `pf_statelim_id_cmp`.
@@ -1242,6 +1256,42 @@ mod tests {
         assert!(st.linkage.get_mut(&mut **pfw).pop().is_none());
         assert!(TREE_ID.is_empty(&*w));
         assert!(st.linkage.get(&**w.pf()).is_empty());
+    }
+
+    /// `pf_find_state_byid`'s lookup by an `(id, creatorid)` key with no state on the stack:
+    /// `PinTree::find_by` over [`pf_state_id_order`], the tree's own order.
+    #[test]
+    fn tree_id_is_searched_by_id_and_creator() {
+        let _turn = testpf::setup();
+        let kif = testpf::kif("em0");
+        let states: std::vec::Vec<PfStateRef> = [(1, 7), (2, 7), (2, 9)]
+            .into_iter()
+            .map(|(id, creator)| {
+                let st = testpf::state(&kif, sysdefs::net::pfvar::PF_IN, id);
+                st.creatorid.set(creator);
+                st
+            })
+            .collect();
+        let mut pf = pf_lock();
+        let mut w = pf.state_write();
+        for st in &states {
+            assert!(TREE_ID.insert(&mut *w, st.as_pin()).is_none());
+        }
+        for st in &states {
+            let (id, creator) = (st.id.get(), st.creatorid.get());
+            let found = TREE_ID.find_by(&*w, |e| pf_state_id_order(id, creator, e));
+            assert!(found.is_some_and(|f| core::ptr::eq(f, &**st)));
+        }
+        assert!(
+            TREE_ID
+                .find_by(&*w, |e| pf_state_id_order(2, 8, e))
+                .is_none()
+        );
+        let next = TREE_ID.nfind_by(&*w, |e| pf_state_id_order(2, 8, e));
+        assert!(next.is_some_and(|f| core::ptr::eq(f, &*states[2])));
+        for st in &states {
+            TREE_ID.remove(&mut *w, st);
+        }
     }
 
     #[test]

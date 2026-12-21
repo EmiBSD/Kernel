@@ -532,6 +532,9 @@ pf's data model is written in `kernel` while `bsd`'s pf runs; nothing outside
 |---|---|---|---|
 | The kernel's pf compiled beside `bsd`'s, unwired: the locks and witnesses, the tag and qid tables, `pfvar.h`'s objects, pools and limits, the state, its keys and indices, and the index primitives; their host tests are the only callers | `sys/kernel/net/pf/` | U8: pf and IPsec flip together from `bsd` to the kernel, with no temporary bridge, so no packet crosses two pf halves | N8.7 |
 | `bsd`'s layout tests of the wire images: each `sysdefs` image equal in size and offsets to `bsd`'s running type | `sys/bsd/net/pfvar.rs` (`<TESTS>`) | the two halves must speak one ABI until the flip | N8.7, with the file |
+| `bsd`'s `constants_match_sysdefs`: `<net/pfvar.h>`'s constants are written twice, `bsd`'s copies (checked against the C by `values_match_the_c_header`) and `sysdefs::net::pfvar`'s, the kernel's; the test keeps them equal | `sys/bsd/net/pfvar.rs:3595` | `bsd`'s pf reads its own copies until the flip | N8.7, with the file (the copies and the test) |
+| The partial compile-time checks of the five wire images (sizes, alignments, some offsets): the complete check is `bsd`'s layout test above, field by field against the running type | `sys/lib/sysdefs/net/pfvar.rs:3711` | the running type is the reference while it runs | N8.7: when the layout test goes with `bsd`'s file, these asserts become complete (every member's offset, the C header's literals) |
+| The `sys/bsd/net/<file>.rs::<item>` targets of pf's `[[module.fn]]` rows (28 rows, commit 734f82fb): `lz trace` names both running copies | `lineage.toml` (the rows of `sys/kernel/net/pf/`) | `bsd`'s pf runs the items until the flip | N8.7: the `bsd` targets come out of the rows with the files |
 
 ## The device switch's roles (N8.8a)
 

@@ -3703,8 +3703,11 @@ const _: () = {
     assert!(DIOCCLRSOURCE == 0xc030446d);
 };
 // The wire images of the five structures that are also kernel objects (N8.5a), against the C
-// header on LP64 (the literals of `bsd`'s `layout` test, which clang computed for the C; `bsd`'s
-// `<TESTS>` checks each image against its running type field by field until N8.7).
+// header on LP64 (the literals of `bsd`'s `layout` test, which clang computed for the C). They
+// are partial: sizes, alignments and the members a later one could shift. The complete check
+// is `bsd`'s `<TESTS>`, each image against its running type field by field, until N8.7; when
+// that test goes with `bsd`'s file, these asserts must become complete, every member's offset
+// (docs/SCAFFOLDING.md, N8.5a).
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
 

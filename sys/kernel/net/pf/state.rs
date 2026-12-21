@@ -630,12 +630,14 @@ mod tests {
         pf_state_read, testpf,
     };
 
-    /// The fixture, and the state table empty as every test leaves it.
+    /// The fixture, and the state table and list empty as every test leaves them.
     fn setup() -> std::sync::MutexGuard<'static, ()> {
         let turn = testpf::setup();
         pf_test_reset();
         let r = pf_state_read();
         assert!(PF_STATETBL.is_empty(&*r) && TREE_ID.is_empty(&*r));
+        drop(r);
+        assert!(walk().is_empty(), "the state list as every test leaves it");
         turn
     }
 

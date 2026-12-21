@@ -94,8 +94,10 @@ Four tiers. Every change lands with the tier it belongs to.
    tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
    (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
    never dropped), called by the state tests' `setup` after `pfvar_priv`'s `testpf::setup`
-   (which makes pf's pools afresh under the pf tests' lock, `testpf::TURN`); the state
-   tests leave the key tree, `tree_id` and the state list empty (the setup asserts the trees);
+   (which makes pf's pools once for the process under the pf tests' lock, `testpf::TURN`: a
+   later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
+   items by `nout` before and after, never absolutely); the state tests leave the key tree,
+   `tree_id` and the state list empty (the setup asserts all three);
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

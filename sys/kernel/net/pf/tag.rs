@@ -88,11 +88,11 @@ use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryRef};
 use hal::mem::pool::{BoxPool, PR_NOWAIT};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use libkern::string::strlcpy::strlcpy;
-use libkern::string::strnlen::strnlen;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 
 use crate::net::if_var::AtomicCell;
+use crate::net::pf::pfvar::cstr;
 
 /// `TAGID_MAX`: the highest id a table hands out.
 pub const TAGID_MAX: u16 = 50000;
@@ -215,6 +215,27 @@ impl PfTagTable {
         }
     }
 
+    /// Entries of ids `1..=n` appended in order, one reference each, named `q<id>`: a full
+    /// table in O(n), where `n` calls of `tagname2tag` would walk it O(n^2) (the tests').
+    #[cfg(test)]
+    fn fill(&mut self, n: u16) {
+        for tag in 1..=n {
+            let mut name = [0u8; PF_TAG_NAME_SIZE];
+            let s = std::format!("q{tag}");
+            name[..s.len()].copy_from_slice(s.as_bytes());
+            let Some(item) = PF_TAG_PL.get(PR_NOWAIT, || PfTagname {
+                entries: OwnedEntry::new(),
+                name,
+                tag,
+                refs: AtomicCell::new(),
+            }) else {
+                return;
+            };
+            item.refs.set(1);
+            self.list.push(item);
+        }
+    }
+
     /// The entries as `(id, references)`, in the list's order (the tests').
     #[cfg(test)]
     fn ids(&self) -> std::vec::Vec<(u16, i32)> {
@@ -236,11 +257,6 @@ pub static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::
 
 /// `pf_qids`: the queue ids (D5: behind its own mutex).
 pub static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
-
-/// The bytes of a NUL-terminated name, the whole array when it has no NUL.
-fn cstr(name: &[u8]) -> &[u8] {
-    &name[..strnlen(name, name.len())]
-}
 
 /// `pfattach`'s `pool_init(&pf_tag_pl, ..., IPL_SOFTNET, 0, "pftag", NULL)`. A second call
 /// (a test's) leaves the pool as it is.
@@ -385,10 +401,13 @@ mod tests {
     #[test]
     fn the_ids_stop_at_tagid_max() {
         let _g = setup();
-        for i in 1..=TAGID_MAX {
-            assert_eq!(pf_qname2qid(&name(&std::format!("q{i}")), true), i);
-        }
+        // All but the last id, in O(n); the boundary through the public functions.
+        qids().fill(TAGID_MAX - 1);
+        assert_eq!(qids().ids().len(), usize::from(TAGID_MAX - 1));
+        assert_eq!(pf_qname2qid(&name("q7"), false), 7);
+        assert_eq!(pf_qname2qid(&name("last"), true), TAGID_MAX);
         assert_eq!(pf_qname2qid(&name("one-too-many"), true), 0);
+        assert_eq!(pf_qname2qid(&name("one-too-many"), false), 0);
         pf_qid_unref(TAGID_MAX);
         assert_eq!(pf_qname2qid(&name("fits"), true), TAGID_MAX);
         // The packet tags are another table.
