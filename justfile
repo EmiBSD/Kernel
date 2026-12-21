@@ -1006,17 +1006,26 @@ esp_sa := "--send-after '# ' --send 'a=\"esp tunnel from 192.168.77.1 to 192.168
 # addresses, and an `esp` flow and SA pair with `udpencap port 4500` (0x1005:0x1006, ESP in
 # UDP: esp_output's encapsulation, udp_input's hand-off to ipsec_common_input) between the
 # second addresses, so that it is the only ESP SA towards its peer (gettdbbydst takes the
-# first SA of the destination and protocol). `w4` waits, at most a minute, until the other
-# VM has loaded its SAs (one ping gets an answer); `p` then pings twice from the inner
-# address. Each VM ends with `ipsecctl -sa -v` (the AH SAs, the udpencap extension).
+# first SA of the destination and protocol). `rt N CMD...` runs CMD every second until it
+# succeeds, at most N times; `w4` waits so, at most a minute, until the other VM has loaded
+# its SAs (one ping gets an answer); `p` then pings twice from the inner address. Each VM
+# ends with `ipsecctl -sa -v` (the AH SAs, the udpencap extension) and with a marker for each
+# of ESP's UDP encapsulation counters that is not zero (`netstat -s -p esp`: esps_udpencout,
+# counted by ipsec_output, and esps_udpencin, by udp_input's hand-off), since both ends
+# moving together could otherwise go back to plain ESP and still answer the pings.
 esp2_sa := "--send-after '# ' --send 'a=\"ah tunnel from 192.168.77.1 to 192.168.77.2 spi 0x1003:0x1004\"\\n' " + \
     "--send-after '# ' --send 'echo $a auth hmac-sha2-256 authkey file ak:ak >>ipsec2.conf\\n' " + \
     "--send-after '# ' --send 'a=\"esp tunnel from 192.168.77.11 to 192.168.77.12 spi 0x1005:0x1006\"\\n' " + \
     "--send-after '# ' --send 'b=\"auth hmac-sha2-256 enc aes authkey file ak:ak enckey file ek:ek\"\\n' " + \
     "--send-after '# ' --send 'echo $a udpencap port 4500 $b >>ipsec2.conf\\n' " + \
     "--send-after '# ' --send 'ipsecctl -f ipsec2.conf\\n' " + \
-    "--send-after '# ' --send 'w4(){ i=0; until ping -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 60 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'w4(){ rt 60 ping -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; }\\n' " + \
     "--send-after '# ' --send 'p(){ w4 $1 $2; ping -c 2 -I $1 $2; }\\n'"
+# The marker steps of `esp2_*`, the same on both VMs.
+esp2_count := "--send-after '# ' --send 'netstat -s -p esp >/tmp/es; grep UDP /tmp/es\\n' " + \
+    "--send-after '# ' --send 'grep -Eq \"[1-9][0-9]* output UDP encap\" /tmp/es && echo udpenc-out-$((4+5))\\n' " + \
+    "--send-after '# ' --send 'grep -Eq \"[1-9][0-9]* input UDP encap\" /tmp/es && echo udpenc-in-$((5+5))\\n'"
 esp2_a := "--a-send-after '# ' --a-send 'ifconfig lo2 create; ifconfig lo2 inet 10.78.1.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig lo3 create; ifconfig lo3 inet 10.79.1.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.11/32 alias\\n' " + \
@@ -1024,7 +1033,8 @@ esp2_a := "--a-send-after '# ' --a-send 'ifconfig lo2 create; ifconfig lo2 inet 
     "--a-send-after '# ' --a-send 'echo flow esp from 10.79.1.0/24 to 10.79.2.0/24 peer 192.168.77.12 >>ipsec2.conf\\n' " + \
     replace(replace(esp2_sa, "--send-after", "--a-send-after"), "--send ", "--a-send ") + \
     " --a-send-after '# ' --a-send 'p 10.78.1.1 10.78.2.1\\n' --a-send-after '# ' --a-send 'p 10.79.1.1 10.79.2.1\\n' " + \
-    "--a-send-after '# ' --a-send 'ipsecctl -sa -v\\n'"
+    "--a-send-after '# ' --a-send 'ipsecctl -sa -v\\n' " + \
+    replace(replace(esp2_count, "--send-after", "--a-send-after"), "--send ", "--a-send ")
 esp2_b := "--b-send-after '# ' --b-send 'ifconfig lo2 create; ifconfig lo2 inet 10.78.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo3 create; ifconfig lo3 inet 10.79.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.12/32 alias\\n' " + \
@@ -1032,13 +1042,14 @@ esp2_b := "--b-send-after '# ' --b-send 'ifconfig lo2 create; ifconfig lo2 inet 
     "--b-send-after '# ' --b-send 'echo flow esp from 10.79.2.0/24 to 10.79.1.0/24 peer 192.168.77.11 >>ipsec2.conf\\n' " + \
     replace(replace(esp2_sa, "--send-after", "--b-send-after"), "--send ", "--b-send ") + \
     " --b-send-after '# ' --b-send 'p 10.78.2.1 10.78.1.1\\n' --b-send-after '# ' --b-send 'p 10.79.2.1 10.79.1.1\\n' " + \
-    "--b-send-after '# ' --b-send 'ipsecctl -sa -v\\n'"
+    "--b-send-after '# ' --b-send 'ipsecctl -sa -v\\n' " + \
+    replace(replace(esp2_count, "--send-after", "--b-send-after"), "--send ", "--b-send ")
 esp2_expect := "--a-expect 'bytes from 10.78.2.1' --a-expect 'bytes from 10.79.2.1' " + \
     "--b-expect 'bytes from 10.78.1.1' --b-expect 'bytes from 10.79.1.1' " + \
     "--both-expect 'ah tunnel from 192.168.77.1 to 192.168.77.2 spi 0x00001003 auth hmac-sha2-256' " + \
     "--both-expect 'ah tunnel from 192.168.77.2 to 192.168.77.1 spi 0x00001004 auth hmac-sha2-256' " + \
     "--both-expect 'esp tunnel from 192.168.77.11 to 192.168.77.12 spi 0x00001005 auth hmac-sha2-256 enc aes' " + \
-    "--both-expect 'udpencap: udpencap port 4500'"
+    "--both-expect 'udpencap: udpencap port 4500' --both-expect 'udpenc-out-9' --both-expect 'udpenc-in-10'"
 
 # M9+: `smoke-esp` with IPComp. Each VM enables net.inet.ipcomp.enable and loads an `ipcomp`
 # flow between the inner networks with a bundle (ipsec.conf(5), `bundle`) of an IPComp SA in
