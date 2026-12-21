@@ -68,7 +68,8 @@
 //!   their `pc_lock`, whose generation only `kstat`'s readers read: every writer of a
 //!   limiter's run state holds `PF_LOCK` (`pf.c:2122-2157, 4627-4747, 5304-5457`).
 //! - `state_flags` is `[M]` in the C's legend (`pfvar_priv.h:174`), but its one writer after
-//!   the state is shared, `pf_state_key_detach`'s `PFSTATE_INP_UNLINKED` (`pf.c:2225`), holds
+//!   the state is shared, `pf_remove_divert_state`'s `PFSTATE_INP_UNLINKED` (`pf.c:2187-2228`,
+//!   the `|=` at `pf.c:2225`), holds
 //!   `PF_LOCK` and the state lock exclusive, not `mtx`: kept as the C's.
 //!   [`PfState::or_state_flags`] takes that hold's witness ([`StWrite`]); every other write
 //!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`), through
