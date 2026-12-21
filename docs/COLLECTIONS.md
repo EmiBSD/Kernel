@@ -133,6 +133,41 @@ Per new pf state (N8.5a's use of both containers): at most 4 identity compare-an
 trees when both keys are new; 3 when the wire and stack keys are one), and as many `Release`
 stores at its removal.
 
+## pf's walks and operations against the C (N8.5a)
+
+The containers above as pf's data model uses them (`sys/kernel/net/pf/`, unwired until
+N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf.rs`
+(`pf.purge.scan-1k`, `pf.test.state-hit`, `pf.test.rules-32`); a cost kept goes to N12.
+
+| Walk or lookup | C | Here | Order and extra |
+|---|---|---|---|
+| state list scan (purge, `DIOCGETSTATES`, `DIOCCLRSTATES`, pfsync's bulk) | `TAILQ_NEXT` to the snapshot's tail | `Span::next` (`PinQueue`) | O(1) a step, two loads; no count per state |
+| a key's states (`pf_find_state`, `pf_state_key_attach`'s collision test) | `TAILQ_FOREACH` | `OwnedList::iter` | O(1) a step, equal |
+| `pf_statetbl` lookup (N8.5e, N8.5g2) | `RBT_FIND` with a key on the stack | `PinTree::find` with a `PfStateKey` made as the key | O(log n); + one witness check, + the key's own words initialised (its entry, list, slot and flags: a few stores the C's stack key does not make) |
+| `tree_id` lookup (`pf_find_state_byid`, N8.5g2, N8.5h) | `RBT_FIND` with a `pf_state` on the stack holding only `id` and `creatorid` | not expressible yet: `find` takes a whole element, and a `PfState` needs its rule and kif handles | a `find_by(w, \|e\| cmp)` on `PinTree` (a `hal` piece, the user's decision) fixes this and the line above |
+| rule walk, skip jump (N8.5g1) | `TAILQ_NEXT`, `r = r->skip[i].ptr` | `PinList::next`, `ExclGuarded::get` of `skip[i]` | O(1); + one identity compare a step |
+| kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
+| tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
+
+| Operation | C | Here | Extra against the C |
+|---|---|---|---|
+| `pf_state_list_insert` | `pf_state_ref`, `pfs_mtx`, `TAILQ_INSERT_TAIL` | `PoolArc::park`, `PF_STATE_LIST_MTX`, `insert_tail` | the identity's compare-and-swap |
+| `pf_state_list_remove` | `rw_assert_wrlock`, `pfs_mtx`, `TAILQ_REMOVE`, `pf_state_unref` | the links' `&mut` witness (a type), `PF_STATE_LIST_MTX`, `remove`, `PoolArc::drop_parked` | the identity check and its `Release` store |
+| `pf_state_key_attach`, new key | `RBT_INSERT` (the caller's reference becomes the tree's), `pool_get` of the item, `TAILQ_INSERT_TAIL` or `_HEAD`, `st->key[idx]` | `PinTree::insert`, `PoolArc::park`, `BoxPool::get`, `OwnedList::push` or `insert_before`, `OnceStatic::set` | the identity's compare-and-swap; the slot's set; an if-bound state put at the head goes before the first through a `SecondaryRef` (one count pair: `OwnedList` has no `push_head`, which would be a `hal` piece) |
+| `pf_state_key_attach`, collision kept | `pf_state_key_ref(cur)` | `PoolArc::from_ref(cur)` while the tree lends it | none |
+| `pf_state_key_detach`, the state's item first on the key's list | `TAILQ_REMOVE`, `pool_put` | `OwnedList::pop`, the box dropped by the caller | none |
+| the same, its item not first | `TAILQ_REMOVE` | `SecondaryRef::set` then `OwnedList::take` | one count pair |
+| the same, the key's last item | `RBT_REMOVE`, the reverse and pcb unlinks (`pf_inp_mtx`), `pf_state_key_unref` | `PinTree::remove`, `ArcSlot::take`, `PF_INP`, `PoolArc::drop_parked` | the identity's `Release` store |
+| `st->key[i]` read | a plain load | `OnceStatic::get` | an acquire load (`ldar` for `ldr`) |
+| `sk_reverse` | a load; `atomic_cas_ptr` after a `pf_state_key_ref`, the loser's unref | `ArcSlot::get` (the binding's compare and an acquire load); `set_if_none` after a check of the slot, so a race seen lost costs no count | the binding's compare per access |
+| `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
+
+Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
+state lock shared once and one count pair, as the C; a new state `PF_LOCK` once, the state lock
+exclusively once and `pfs_mtx` once, its counts the C's (the trees' references are the caller's,
+parked); the purge's scan `pfs_rwl` shared and `pfs_mtx` once per call, plus `PF_PURGE`'s
+mutex and one count pair for its cursor per call, never per state.
+
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 
 | Method | C | Order |

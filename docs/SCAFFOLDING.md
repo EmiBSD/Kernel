@@ -523,6 +523,16 @@ names of them goes through these until its users move.
 | `kernel::crypto::wipe`, the best-effort wipe (`*x = T::default(); black_box(&*x)`), and `bsd`'s `pub use kernel::crypto::wipe` | `sys/kernel/crypto/mod.rs:36`, `sys/bsd/crypto/mod.rs:62` | kept only for `bsd`'s `xform`, `cryptosoft`, `if_wg`, `wg_noise` and `wg_cookie`; the kernel (`idgen`) and the leaf crate wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero` since N8.1 | N8.2 (`xform`, `cryptosoft`) and N8.4b (wg) |
 | `serial()`, the lock of the crypto framework's global tables (`crypto_drivers`, `swcr_sessions`) for the tests, in the leaf's test helpers | `sys/lib/crypto/base/testutil.rs:162` | the framework is still `bsd`'s (`crypto`, `cryptosoft`) and its tests, `softraid_crypto`'s, `ip_esp`'s and `pfkeyv2`'s take it through `bsd`'s `crypto::testutil` re-export; the leaf crate itself holds no state | N8.2 (the framework moves into `kernel`, and `serial()` into the kernel's testutil) |
 
+## pf's kernel half compiled beside `bsd`'s (N8.5a)
+
+pf's data model is written in `kernel` while `bsd`'s pf runs; nothing outside
+`sys/kernel/net/pf/` names it until the joint flip (U8, decision 59).
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The kernel's pf compiled beside `bsd`'s, unwired: the locks and witnesses, the tag and qid tables, `pfvar.h`'s objects, pools and limits, the state, its keys and indices, and the index primitives; their host tests are the only callers | `sys/kernel/net/pf/` | U8: pf and IPsec flip together from `bsd` to the kernel, with no temporary bridge, so no packet crosses two pf halves | N8.7 |
+| `bsd`'s layout tests of the wire images: each `sysdefs` image equal in size and offsets to `bsd`'s running type | `sys/bsd/net/pfvar.rs` (`<TESTS>`) | the two halves must speak one ABI until the flip | N8.7, with the file |
+
 ## The device switch's roles (N8.8a)
 
 The kernel dispatches every entry of the switch through a row of the roles `CharDevice<G>` and
@@ -539,4 +549,4 @@ What N8.8b inherits from this section's review (review 1 of N8.8a, F3): `CharDev
 
 ## Arriving
 
-Nothing announced.
+- N8.5g2: the seam through which the unwired pf reaches the mbuf's two pf cache words (`PkthdrPf`, `sys/kernel/net/mbuf.rs`, words `bsd`'s pf writes until the flip), with the mbuf's one-word pcb handle (decision 59's D3) at the flip.
