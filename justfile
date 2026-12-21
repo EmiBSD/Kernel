@@ -735,7 +735,8 @@ smoke-net: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # `-T delete` (DIOCRDELADDRS), the test missing and the ping through with the rule still
 # loaded; then `pfctl -d` (DIOCSTOP) and the ping through again. The echoes print computed
 # markers, and the rule names its table through a shell variable, so that the expected lines
-# are not matched by the typed commands. One of `smokes`, so `smoke` runs it.
+# are not matched by the typed commands. Then a second ruleset: queues, scrub, nat-to and
+# rdr-to (N8.0b, `pf2_steps`; synproxy is `smoke-tcp`'s). One of `smokes`, so `smoke` runs it.
 smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pf: no ramdisk image; run just userland first"; exit 1; }
@@ -766,7 +767,7 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
         --expect "block drop quick inet proto icmp from any to <smoke>" --expect "table-blocked-10" \
         --expect "1/1 addresses deleted." --expect "0/1 addresses match." --expect "table-miss-12" \
         --expect "table-pass-14" \
-        --expect "pf disabled" --expect "after-pfctl-d-6"
+        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
         --send-after "# " --send 'pfctl -si\n' \
@@ -794,7 +795,41 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
         --expect "block drop quick inet proto icmp from any to <smoke>" --expect "table-blocked-10" \
         --expect "1/1 addresses deleted." --expect "0/1 addresses match." --expect "table-miss-12" \
         --expect "table-pass-14" \
-        --expect "pf disabled" --expect "after-pfctl-d-6"
+        --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}}
+
+# N8.0b: `smoke-pf`'s second ruleset, after `pfctl -d`. The file is written one line at a time
+# through the variables q (the root queue's name) and f (the file), so that the typed lines
+# do not match pfctl's output: an HFSC root queue on vio0 with two children, `std` (the
+# default) and `fl` with `flows 64` (fq_codel inside an HFSC class), which ICMP out of vio0 is
+# put in (`set queue`); `scrub (no-df random-id max-mss 1400)` on vio0's output (pf_norm);
+# `nat-to (vio0:0)` (vio0's first address, 10.0.2.15) for 10.77.1.1, an alias of vio0 (an
+# address on another interface would not do: with forwarding off, ip_input's in_ouraddr drops
+# the translated reply as received on the wrong interface, ips_wrongif); on lo0, given
+# 127.0.0.1 first (the ramdisk's rc configures no interface), `rdr-to` from port 7011 to a
+# listening nc(1) on 7012, with lo0's output passed without state. `pfctl -e -f`, `pfctl
+# -sq`; a ping from 10.77.1.1 to 10.0.2.2 and `pfctl -ss` (the NAT state shows the original
+# address in brackets); then `u NAME PORT`, nc's line to a port, retried every second for at
+# most ten tries, through the rdr-to rule and read by a background `nc -l`; last `pfctl -sq
+# -v`, `-ss` and `-si` (the baseline). `synproxy state` acts on inbound SYNs only, which one
+# VM cannot send itself (on lo0 the passive end's SYN-ACK comes in on the same interface and
+# matches no state): `smoke-tcp` covers it between two VMs (`tcpsyn_a`, `tcpsyn_b`).
+pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $q on vio0 bandwidth 10M max 10M\" >$f\\n' " + \
+    "--send-after '# ' --send 'echo \"queue std parent $q bandwidth 8M default\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo \"queue fl parent $q bandwidth 1M flows 64\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo \"match out on vio0 scrub (no-df random-id max-mss 1400)\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo pass >>$f; echo \"match out on vio0 proto icmp set queue fl\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo \"pass out on vio0 from 10.77.1.1 nat-to (vio0:0)\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo \"pass out on lo0 no state\" >>$f\\n' " + \
+    "--send-after '# ' --send 'echo \"pass in on lo0 proto tcp to port 7011 rdr-to 127.0.0.1 port 7012\" >>$f\\n' " + \
+    "--send-after '# ' --send 'pfctl -e -f $f; pfctl -sq\\n' " + \
+    "--send-after '# ' --send 'ifconfig lo0 inet 127.0.0.1/8 up; ifconfig vio0 inet 10.77.1.1/32 alias\\n' " + \
+    "--send-after '# ' --send 'ping -c 2 -I 10.77.1.1 10.0.2.2; pfctl -ss\\n' " + \
+    "--send-after '# ' --send 'u(){ i=0; until echo pf-$1-$((7+7)) | nc -N -w 5 127.0.0.1 $2; do i=$((i+1)); [ $i -ge 10 ] && break; sleep 1; done; }\\n' " + \
+    "--send-after '# ' --send 'nc -l 127.0.0.1 7012 </dev/null & u rdr 7011\\n' " + \
+    "--send-after '# ' --send 'pfctl -sq -v; pfctl -ss; pfctl -si; echo pf2-done-$((2+2))\\n' " + \
+    "--expect 'queue rootq on vio0 bandwidth 10M, max 10M' --expect 'queue std parent rootq bandwidth 8M default' " + \
+    "--expect 'queue fl parent rootq flows 64 bandwidth 1M' --expect ' (10.77.1.1:' " + \
+    "--expect 'pf-rdr-14' --expect 'pf2-done-4'"
 
 # M9c: OpenBSD's ipsecctl(8) loads a static ESP tunnel through PF_KEY and reads it back.
 # Logged in as root (`smoke-login`'s sends), the session writes the keys and an ipsec.conf(5)
@@ -1049,9 +1084,9 @@ smoke-tcp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     @test {{ramdisks}} || \
         { echo "smoke-tcp: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 300 \
-        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}}
+        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}} {{tcpsyn_a}} {{tcpsyn_b}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 300 \
-        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}}
+        {{esp_both}} {{tcp_a}} {{tcp_b}} {{tcp_expect}} {{tcpmd5_a}} {{tcpmd5_b}} {{tcpmd5_expect}} {{tcpsyn_a}} {{tcpsyn_b}}
 
 # `smoke-tcp`'s sends after `esp_both` (the login and the ESP keys): each VM's vio1, wg0, lo1
 # and ipsec.conf (`esp_sa`), then the transfers.
@@ -1099,6 +1134,22 @@ tcpmd5_b := replace(replace(tcpmd5_sa, "--send-after", "--b-send-after"), "--sen
     " --b-send-after '# ' --b-send 'nc -S -l 192.168.77.2 7005 </dev/null & nc -S -l 192.168.77.2 7004\\n'"
 tcpmd5_expect := "--b-expect 'tcp-md5-7' --a-expect 'port 7005 (tcp) failed: Operation timed out' " + \
     "--a-expect 'md5-unsigned-10' --reject 'tcp-nosig-7'"
+
+# N8.0b: pf(4)'s `synproxy state` (pf_synproxy), which acts on inbound SYNs only, so it needs
+# a second host. After the MD5 steps B enables pf with `set skip on lo`, `pass` and a
+# synproxy rule for port 7006 on vio1, then listens there (pf first, so no connection reaches
+# the listener without the rule); A sends a line to 7006 through `u`, retried every second
+# for at most 30 tries (refused until B listens). pf completes A's handshake itself, then
+# replays it to B's listener; B prints the line and checks that pf's synproxy counter moved.
+# The skip is OpenBSD's default pf.conf's and is needed: the replayed SYN to a local listener
+# crosses lo0, and filtered there it comes in matching the synproxy state in that state's own
+# direction, where pf_synproxy's PROXY_DST case takes only an ACK and drops it.
+tcpsyn_a := "--a-send-after '# ' --a-send 'u(){ i=0; until echo pf-syn-$((7+7)) | nc -N -w 5 192.168.77.2 7006; do i=$((i+1)); [ $i -ge 30 ] && break; sleep 1; done; }\\n' " + \
+    "--a-send-after '# ' --a-send 'u\\n'"
+tcpsyn_b := "--b-send-after '# ' --b-send 'echo set skip on lo >/tmp/sp.conf; echo pass >>/tmp/sp.conf; echo pass in on vio1 proto tcp to port 7006 synproxy state >>/tmp/sp.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -e -f /tmp/sp.conf && nc -l 192.168.77.2 7006\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -ss; pfctl -si | grep -q \"synproxy  *[1-9]\" && echo synproxy-used-$((7+8))\\n' " + \
+    "--b-expect 'pf-syn-14' --b-expect 'synproxy-used-15'"
 
 # M11d: the network on the softnet task queues of the MULTIPROCESSOR kernel. Both VMs of
 # `smoke-link` boot the MP kernel with `-smp 4` (`smp4`, whatever `ncpu` says). softnet_init makes

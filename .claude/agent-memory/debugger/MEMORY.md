@@ -7,5 +7,5 @@ Read the topic of the failure first: it may already be known.
 - [Host benches, profiling, disassembly, dev-vs-release codegen](perf-and-profiling.md) — 15 lessons
 - [Host unit-test flakes, shared globals, reset rules, test-race tricks](host-tests.md) — 19 lessons
 - [ddb, arm64 MP/IPI/GIC, traps, CPU features (SVE, BTI)](ddb-arm64-mp.md) — 18 lessons
-- [Smokes, QEMU, diff-openbsd oracle, userland behaviour seen in smokes](smokes-and-oracle.md) — 28 lessons
+- [Smokes, QEMU, diff-openbsd oracle, userland behaviour seen in smokes](smokes-and-oracle.md) — 33 lessons
 - [Kernel diagnosis tricks (vm, proc), worktree guard, machine lock, macOS quirks](tooling-and-machine.md) — 10 lessons
