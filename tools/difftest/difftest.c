@@ -49,6 +49,9 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <net/if.h>
+#include <net/pfkeyv2.h>
+
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/ip_divert.h>
@@ -63,6 +66,10 @@
 #include <netinet/udp.h>
 #include <netinet/udp_var.h>
 #include <netinet6/raw_ip6.h>
+
+#include <net/pfvar.h>
+
+#include <arpa/inet.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -3092,6 +3099,468 @@ t_raw(void)
 	R("wait", waitpid(pid, &st, 0) == pid ? WEXITSTATUS(st) : -1);
 }
 
+/*
+ * pf(4)'s ioctl gate and a few of its answers (N8.0b, before pf moves): the
+ * device opened read-write and read-only, the status, a rule fetched with
+ * the ticket DIOCGETRULES gave and with a ticket no transaction has, a table
+ * request with the wrong element size, a command pf does not know, and what
+ * a read-only descriptor is refused (pfioctl's FWRITE switch). Run after
+ * pf.scn loaded its ruleset, so the rule count is the same on both systems.
+ */
+static void
+t_pfioc(void)
+{
+	struct pf_status st;
+	struct pfioc_rule pr;
+	struct pfioc_table io;
+	struct pfr_table tbl;
+	int fd, rfd, x = 0;
+
+	section("pfioc");
+	fd = open("/dev/pf", O_RDWR);
+	OK("open /dev/pf rw", fd >= 0);
+	memset(&st, 0, sizeof(st));
+	R("DIOCGETSTATUS", ioctl(fd, DIOCGETSTATUS, &st));
+	printf("status running: %u\n", st.running);
+	memset(&pr, 0, sizeof(pr));
+	R("DIOCGETRULES", ioctl(fd, DIOCGETRULES, &pr));
+	printf("rules: %u\n", pr.nr);
+	pr.nr = 0;
+	R("DIOCGETRULE first", ioctl(fd, DIOCGETRULE, &pr));
+	printf("first rule action: %u\n", pr.rule.action);
+	R("DIOCXEND", ioctl(fd, DIOCXEND, &pr.ticket));
+	pr.ticket = 0xd1ff7e57;
+	R("DIOCGETRULE bad ticket", ioctl(fd, DIOCGETRULE, &pr));
+	memset(&io, 0, sizeof(io));
+	memset(&tbl, 0, sizeof(tbl));
+	strlcpy(tbl.pfrt_name, "difftest", sizeof(tbl.pfrt_name));
+	io.pfrio_buffer = &tbl;
+	io.pfrio_size = 1;
+	io.pfrio_esize = sizeof(tbl) + 1;
+	R("DIOCRADDTABLES bad esize", ioctl(fd, DIOCRADDTABLES, &io));
+	R("unknown DIOC", ioctl(fd, _IOWR('D', 250, int), &x));
+	rfd = open("/dev/pf", O_RDONLY);
+	OK("open /dev/pf ro", rfd >= 0);
+	R("ro DIOCGETSTATUS", ioctl(rfd, DIOCGETSTATUS, &st));
+	R("ro DIOCSTART", ioctl(rfd, DIOCSTART));
+	R("ro unknown DIOC", ioctl(rfd, _IOWR('D', 250, int), &x));
+	memset(&pr, 0, sizeof(pr));
+	pr.action = PF_GET_CLR_CNTR;
+	R("ro DIOCGETRULE clear counters", ioctl(rfd, DIOCGETRULE, &pr));
+	io.pfrio_esize = sizeof(tbl);
+	R("ro DIOCRADDTABLES", ioctl(rfd, DIOCRADDTABLES, &io));
+	io.pfrio_flags = PFR_FLAG_DUMMY;
+	R("ro DIOCRADDTABLES dummy", ioctl(rfd, DIOCRADDTABLES, &io));
+	printf("dummy nadd: %d\n", io.pfrio_nadd);
+	close(rfd);
+	close(fd);
+}
+
+/* PF_KEY (pfkeyv2.c): one message under construction, 8-byte units. */
+static struct {
+	uint64_t b[64];
+	size_t len;
+} pk;
+static uint32_t pk_seq;
+
+static void *
+pk_add(size_t n)
+{
+	char *x = (char *)pk.b + pk.len;
+
+	memset(x, 0, (n + 7) & ~(size_t)7);
+	pk.len += (n + 7) & ~(size_t)7;
+	return x;
+}
+
+static void
+pk_begin(uint8_t type, uint8_t satype)
+{
+	struct sadb_msg *m;
+
+	pk.len = 0;
+	m = pk_add(sizeof(*m));
+	m->sadb_msg_version = PF_KEY_V2;
+	m->sadb_msg_type = type;
+	m->sadb_msg_satype = satype;
+	m->sadb_msg_seq = ++pk_seq;
+	m->sadb_msg_pid = getpid();
+}
+
+static void
+pk_addr(uint16_t exttype, const char *ip)
+{
+	struct sadb_address *a;
+	struct sockaddr_in *sin;
+
+	a = pk_add(sizeof(*a) + sizeof(*sin));
+	a->sadb_address_len = (sizeof(*a) + sizeof(*sin)) / 8;
+	a->sadb_address_exttype = exttype;
+	sin = (struct sockaddr_in *)(a + 1);
+	sin->sin_len = sizeof(*sin);
+	sin->sin_family = AF_INET;
+	inet_pton(AF_INET, ip, &sin->sin_addr);
+}
+
+static void
+pk_key(uint16_t exttype, int bytes, int fill)
+{
+	struct sadb_key *k;
+
+	k = pk_add(sizeof(*k) + bytes);
+	k->sadb_key_len = (sizeof(*k) + ((bytes + 7) & ~7)) / 8;
+	k->sadb_key_exttype = exttype;
+	k->sadb_key_bits = bytes * 8;
+	memset(k + 1, fill, bytes);
+}
+
+/*
+ * Reads PF_KEY messages for at most `ms` milliseconds until one of `type`
+ * (and of sequence `seq`, unless 0) arrives; its length, or 0 on timeout.
+ */
+static ssize_t
+pk_wait(int s, uint8_t type, uint32_t seq, char *buf, size_t size, int ms)
+{
+	struct pollfd pfd;
+	struct sadb_msg *m = (struct sadb_msg *)buf;
+	ssize_t n;
+
+	pfd.fd = s;
+	pfd.events = POLLIN;
+	while (poll(&pfd, 1, ms) == 1) {
+		if ((n = read(s, buf, size)) < (ssize_t)sizeof(*m))
+			return 0;
+		if (m->sadb_msg_type == type && (seq == 0 || m->sadb_msg_seq == seq))
+			return n;
+	}
+	return 0;
+}
+
+/*
+ * Sends the message being built; writes the write's error or the reply's
+ * errno, as pk_send prints it after the name, into `out`.
+ */
+static void
+pk_result(int s, char *out, size_t size)
+{
+	struct sadb_msg *m = (struct sadb_msg *)pk.b;
+	struct sadb_msg *r;
+	char buf[8192];
+
+	m->sadb_msg_len = pk.len / 8;
+	if (write(s, pk.b, pk.len) == -1) {
+		snprintf(out, size, "-1 %s", ename(errno));
+		return;
+	}
+	if (pk_wait(s, m->sadb_msg_type, m->sadb_msg_seq, buf, sizeof(buf),
+	    5000) == 0) {
+		snprintf(out, size, "no reply");
+		return;
+	}
+	r = (struct sadb_msg *)buf;
+	snprintf(out, size, "reply errno %s", r->sadb_msg_errno == 0 ? "0" :
+	    ename(r->sadb_msg_errno));
+}
+
+/* Sends the message being built; prints the write's error or the reply's errno. */
+static void
+pk_send(int s, const char *name)
+{
+	char out[64];
+
+	pk_result(s, out, sizeof(out));
+	printf("%s: %s\n", name, out);
+}
+
+/* Finds extension `type` in the message of `n` bytes at `buf`. */
+static struct sadb_ext *
+pk_ext(char *buf, ssize_t n, uint16_t type)
+{
+	char *p = buf + sizeof(struct sadb_msg);
+	struct sadb_ext *e;
+
+	while (p + sizeof(*e) <= buf + n) {
+		e = (struct sadb_ext *)p;
+		if (e->sadb_ext_len == 0)
+			break;
+		if (e->sadb_ext_type == type)
+			return e;
+		p += e->sadb_ext_len * 8;
+	}
+	return NULL;
+}
+
+/* An ESP SA from 192.0.2.1 to 192.0.2.2, aes and hmac-sha2-256, with SPI `spi`. */
+static void
+pk_esp_sa(uint8_t type, uint32_t spi, int hard)
+{
+	struct sadb_sa *sa;
+	struct sadb_lifetime *lt;
+
+	pk_begin(type, SADB_SATYPE_ESP);
+	sa = pk_add(sizeof(*sa));
+	sa->sadb_sa_len = sizeof(*sa) / 8;
+	sa->sadb_sa_exttype = SADB_EXT_SA;
+	sa->sadb_sa_spi = htonl(spi);
+	sa->sadb_sa_state = SADB_SASTATE_MATURE;
+	sa->sadb_sa_auth = SADB_X_AALG_SHA2_256;
+	sa->sadb_sa_encrypt = SADB_X_EALG_AES;
+	if (hard) {
+		lt = pk_add(sizeof(*lt));
+		lt->sadb_lifetime_len = sizeof(*lt) / 8;
+		lt->sadb_lifetime_exttype = SADB_EXT_LIFETIME_HARD;
+		lt->sadb_lifetime_addtime = hard;
+	}
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	pk_key(SADB_EXT_KEY_AUTH, 32, 0x5a);
+	pk_key(SADB_EXT_KEY_ENCRYPT, 16, 0xa5);
+}
+
+/*
+ * PF_KEY v2 (net/pfkeyv2.c, N8.0b, before IPsec moves): REGISTER for ESP,
+ * GETSPI in a fixed range (the SPI printed only as in range or not), ADD of
+ * an SA with a 2 s hard lifetime and the SADB_EXPIRE that follows, a second
+ * ADD of an SA already there (EEXIST in the reply), the two malformed writes
+ * pfkeyv2_parsemessage refuses (EINVAL from write(2)), and FLUSH. Only
+ * errnos, types and flags are printed. The duplicate ADD is made first, on
+ * an SA of its own without a lifetime (0x3002), and printed after the timed
+ * ADD: made after it, a vCPU stalled past the 2 s would find the timed SA
+ * gone and its SADB_EXPIRE read and skipped while waiting for that reply.
+ */
+static void
+t_pfkey(void)
+{
+	struct sadb_spirange *sr;
+	struct sadb_sa *sa;
+	struct sadb_msg *m;
+	char buf[8192], first[64], again[64];
+	ssize_t n;
+	uint32_t spi;
+	int s;
+
+	section("pfkey");
+	s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2);
+	OK("socket PF_KEY", s >= 0);
+	if (s == -1)
+		return;
+	pk_begin(SADB_REGISTER, SADB_SATYPE_ESP);
+	pk_send(s, "SADB_REGISTER esp");
+
+	pk_begin(SADB_GETSPI, SADB_SATYPE_ESP);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	sr = pk_add(sizeof(*sr));
+	sr->sadb_spirange_len = sizeof(*sr) / 8;
+	sr->sadb_spirange_exttype = SADB_EXT_SPIRANGE;
+	sr->sadb_spirange_min = 0x4000;
+	sr->sadb_spirange_max = 0x4fff;
+	m = (struct sadb_msg *)pk.b;
+	m->sadb_msg_len = pk.len / 8;
+	if (write(s, pk.b, pk.len) == -1)
+		printf("SADB_GETSPI: -1 %s\n", ename(errno));
+	else if ((n = pk_wait(s, SADB_GETSPI, m->sadb_msg_seq, buf,
+	    sizeof(buf), 5000)) == 0)
+		printf("SADB_GETSPI: no reply\n");
+	else {
+		sa = (struct sadb_sa *)pk_ext(buf, n, SADB_EXT_SA);
+		spi = sa == NULL ? 0 : ntohl(sa->sadb_sa_spi);
+		printf("SADB_GETSPI: reply errno %s spi %s\n",
+		    ((struct sadb_msg *)buf)->sadb_msg_errno == 0 ? "0" :
+		    ename(((struct sadb_msg *)buf)->sadb_msg_errno),
+		    spi >= 0x4000 && spi <= 0x4fff ? "in range" : "out of range");
+	}
+
+	pk_esp_sa(SADB_ADD, 0x3002, 0);
+	pk_result(s, first, sizeof(first));
+	pk_esp_sa(SADB_ADD, 0x3002, 0);
+	pk_result(s, again, sizeof(again));
+	pk_esp_sa(SADB_ADD, 0x3001, 2);
+	pk_send(s, "SADB_ADD hard 2s");
+	if (strcmp(first, "reply errno 0") != 0)
+		printf("SADB_ADD 0x3002: %s\n", first);
+	printf("SADB_ADD again: %s\n", again);
+	if ((n = pk_wait(s, SADB_EXPIRE, 0, buf, sizeof(buf), 10000)) == 0)
+		printf("SADB_EXPIRE: none in 10 s\n");
+	else {
+		sa = (struct sadb_sa *)pk_ext(buf, n, SADB_EXT_SA);
+		printf("SADB_EXPIRE: spi %s hard %s\n",
+		    sa != NULL && ntohl(sa->sadb_sa_spi) == 0x3001 ? "0x3001" : "other",
+		    pk_ext(buf, n, SADB_EXT_LIFETIME_HARD) != NULL ? "yes" : "no");
+	}
+
+	pk_begin(SADB_FLUSH, SADB_SATYPE_UNSPEC);
+	R("short message", write(s, pk.b, 8));
+	m = (struct sadb_msg *)pk.b;
+	m->sadb_msg_len = 3;
+	R("wrong sadb_msg_len", write(s, pk.b, pk.len));
+	pk_send(s, "SADB_FLUSH");
+	close(s);
+}
+
+/*
+ * The device arms of pledge(2)'s ioctl check (kern_pledge.c, pledge_ioctl;
+ * N8.0b, before pledge moves): each case in a child with no controlling
+ * terminal (the kill's uprintf goes nowhere), its descriptor opened before
+ * pledge, the end printed by entry_probe. PTMGET needs "tty" with "rpath"
+ * and "wpath"; "pf" allows its listed commands on /dev/pf only; "error"
+ * turns the kill into ENOSYS.
+ */
+static void
+pd_ptm(const char *promises, const char *path)
+{
+	struct ptmget pm;
+	int fd;
+
+	fd = open(path, O_RDWR);
+	R("pledge", pledge(promises, NULL));
+	fflush(stdout);
+	R("PTMGET", ioctl(fd, PTMGET, &pm));
+	fflush(stdout);
+}
+
+static void
+pd_tty_only(void)
+{
+	pd_ptm("stdio tty", PATH_PTMDEV);
+}
+
+static void
+pd_tty_rw(void)
+{
+	pd_ptm("stdio rpath wpath tty", PATH_PTMDEV);
+}
+
+static void
+pd_tty_null(void)
+{
+	pd_ptm("stdio rpath wpath tty", "/dev/null");
+}
+
+static void
+pd_pf(const char *promises, const char *path, unsigned long cmd)
+{
+	struct pfioc_rule pr;
+	struct pf_status st;
+	int fd;
+
+	fd = open(path, O_RDWR);
+	R("pledge", pledge(promises, NULL));
+	memset(&st, 0, sizeof(st));
+	fflush(stdout);
+	R("DIOCGETSTATUS", ioctl(fd, DIOCGETSTATUS, &st));
+	fflush(stdout);
+	if (cmd != 0) {
+		memset(&pr, 0, sizeof(pr));
+		R("second ioctl", ioctl(fd, cmd, &pr));
+		fflush(stdout);
+	}
+}
+
+static void
+pd_pf_status(void)
+{
+	pd_pf("stdio pf", "/dev/pf", 0);
+}
+
+static void
+pd_pf_getrules(void)
+{
+	pd_pf("stdio pf", "/dev/pf", DIOCGETRULES);
+}
+
+static void
+pd_pf_null(void)
+{
+	pd_pf("stdio pf", "/dev/null", 0);
+}
+
+static void
+pd_pf_error(void)
+{
+	pd_pf("stdio pf error", "/dev/pf", DIOCGETRULES);
+}
+
+static void
+pd_nopf(void)
+{
+	pd_pf("stdio", "/dev/pf", 0);
+}
+
+static void
+t_pledgedev(void)
+{
+	section("pledgedev");
+	entry_probe("tty without rpath wpath", pd_tty_only);
+	entry_probe("tty PTMGET", pd_tty_rw);
+	entry_probe("tty PTMGET on /dev/null", pd_tty_null);
+	entry_probe("pf DIOCGETSTATUS", pd_pf_status);
+	entry_probe("pf DIOCGETRULES", pd_pf_getrules);
+	entry_probe("pf on /dev/null", pd_pf_null);
+	entry_probe("pf error DIOCGETRULES", pd_pf_error);
+	entry_probe("stdio DIOCGETSTATUS", pd_nopf);
+}
+
+/*
+ * execve(2)'s limits (kern_exec.c, exec_script.c; N8.0b, before exec
+ * moves): argv and envp together may hold ARG_MAX bytes with their NULs
+ * (one more is E2BIG), an interpreter line must end within MAXINTERP bytes
+ * (ENOEXEC), and a script whose interpreter is a script fails (EXEC_INDIR:
+ * ENOEXEC). The two ARG_MAX cases run in a child each (the one that
+ * succeeds runs `sh -c :`, envp empty); the three script cases call execve
+ * in the process itself, since each fails and returns. In an empty,
+ * writable directory.
+ */
+static size_t el_fill;
+
+static void
+el_exec(void)
+{
+	char *argv[5], *envp[] = { NULL };
+	char *f;
+
+	if ((f = malloc(el_fill + 1)) == NULL)
+		_exit(9);
+	memset(f, 'a', el_fill);
+	f[el_fill] = '\0';
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = ":";
+	argv[3] = f;
+	argv[4] = NULL;
+	fflush(stdout);
+	execve("/bin/sh", argv, envp);
+	printf("execve: -1 %s\n", ename(errno));
+	fflush(stdout);
+	_exit(1);
+}
+
+static void
+t_execlim(void)
+{
+	char *argv[] = { "x", NULL };
+	char *envp[] = { NULL };
+	char line[300];
+
+	section("execlim");
+	/* "sh", "-c", ":" and the filler, each with its NUL: 9 bytes plus the filler's. */
+	el_fill = ARG_MAX - 9;
+	in_child("args of exactly ARG_MAX bytes", el_exec);
+	el_fill = ARG_MAX - 8;
+	in_child("args of ARG_MAX + 1 bytes", el_exec);
+	memset(line, 'x', sizeof(line));
+	memcpy(line, "#!/bin/", 7);
+	line[sizeof(line) - 2] = '\n';
+	line[sizeof(line) - 1] = '\0';
+	write_file("longinterp", 0755, line);
+	R("execve interpreter line past MAXINTERP", execve("longinterp", argv, envp));
+	write_file("self", 0755, "#!./self\n");
+	R("execve script naming itself", execve("self", argv, envp));
+	write_file("inner", 0755, "#!/bin/sh\necho inner\n");
+	write_file("outer", 0755, "#!./inner\n");
+	R("execve script through a script", execve("outer", argv, envp));
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -3118,6 +3587,10 @@ static const struct {
 	{ "traps", t_entry_traps },
 	{ "idregs", t_entry_idregs },
 	{ "regs", t_entry_regs },
+	{ "pfioc", t_pfioc },
+	{ "pfkey", t_pfkey },
+	{ "pledgedev", t_pledgedev },
+	{ "execlim", t_execlim },
 };
 
 /*

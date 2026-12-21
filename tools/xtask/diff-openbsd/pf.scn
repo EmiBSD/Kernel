@@ -1,0 +1,52 @@
+# diff-openbsd set `pf` (format: tools/xtask/src/diffopenbsd/scenario.rs; N8.0b): pf(4) as
+# pfctl(8) and the ioctls see it, recorded before N8 moves pf out of `bsd`. OpenBSD boots with
+# pf enabled and /etc/pf.conf loaded, EmiBSD with pf disabled: the set enables it on both
+# (`pfctl -e` says "already enabled" on OpenBSD, a setup step) and never prints the status,
+# the states or the counters, which depend on the boot. A ruleset with two tables, an HFSC
+# queue tree on vio0 with an fq_codel class (`flows`), scrub, a state limit, a synproxy rule
+# and an anchor, loaded and read back per kind (`-sr`, `-sq`, `-sT`, `-sA`, a table's
+# addresses, the default timeouts and memory limits); the anchor's own ruleset through `-a`;
+# a ruleset with a syntax error refused; then difftest's `pfioc`, the ioctls with their
+# errors (the FWRITE gate, an unknown ticket, a wrong element size, an unknown command, the
+# read-only dummy add). `-sm`'s table-entries limit is lowered by pfattach only with 100 MB of
+# memory or less (pf_ioctl.c), and both VMs have more. At the end /etc/pf.conf is loaded
+# again.
+
+## load
+! pfctl -e
+! echo 'table <tnet> const { 10.10.0.0/16, 192.0.2.1 }' >/tmp/dt.pf
+! echo 'table <tdyn> persist' >>/tmp/dt.pf
+! echo 'queue dtq on vio0 bandwidth 10M max 10M' >>/tmp/dt.pf
+! echo 'queue dstd parent dtq bandwidth 8M default' >>/tmp/dt.pf
+! echo 'queue dfl parent dtq bandwidth 1M flows 32' >>/tmp/dt.pf
+! echo 'set skip on lo' >>/tmp/dt.pf
+! echo 'match out on vio0 scrub (no-df random-id max-mss 1440)' >>/tmp/dt.pf
+! echo 'anchor "dta"' >>/tmp/dt.pf
+! echo 'pass' >>/tmp/dt.pf
+! echo 'block in quick proto tcp from <tnet> to any port 6000:6010' >>/tmp/dt.pf
+! echo 'pass out on vio0 proto udp to port 53 keep state (max 100)' >>/tmp/dt.pf
+! echo 'pass in on vio0 proto tcp to port 80 synproxy state' >>/tmp/dt.pf
+$ pfctl -f /tmp/dt.pf; echo rc=$?
+$ echo 'pass in proto tcp to port 22' | pfctl -a dta -f -; echo rc=$?
+
+## show
+$ pfctl -sr
+$ pfctl -sq
+$ pfctl -sT
+$ pfctl -sA
+$ pfctl -a dta -sr
+$ pfctl -t tnet -T show
+$ pfctl -t tdyn -T add 198.51.100.7; pfctl -t tdyn -T show
+$ pfctl -st
+$ pfctl -sm
+
+## errors
+$ echo 'pass in on vio0 proto tcp to port' | pfctl -nf -; echo rc=$?
+$ pfctl -t tnet -T add 10.11.0.1; echo rc=$?
+
+## ioctl
+$ difftest syscalls pfioc
+
+## restore
+! pfctl -f /etc/pf.conf
+! rm -f /tmp/dt.pf

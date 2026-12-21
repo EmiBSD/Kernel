@@ -78,3 +78,26 @@ $ difftest syscalls idregs
 # header names what each event may change (difftest.c cites the C lines); per case `ok` or the
 # first register that differs, never a value. arm64 only. After idregs: syscalls/entry#4.
 $ difftest syscalls regs
+
+## pledgedev
+# pledge(2)'s device arms (N8.0b), recorded before N8 moves kern_pledge: per case a child with
+# no controlling terminal (setsid, so pledge_fail's uprintf goes nowhere) that pledges and
+# makes one ioctl, its result or its signal printed: PTMGET on /dev/ptm under "stdio tty"
+# (refused: it needs rpath and wpath too) and under "stdio rpath wpath tty", DIOCGETSTATUS
+# (allowed) and DIOCGETRULES (not in pledge "pf"'s list) on /dev/pf under "stdio pf", the
+# refused one again under "stdio pf error" (ENOSYS instead of SIGABRT), DIOCGETSTATUS under
+# "stdio" alone, and each arm's ioctl on /dev/null instead of its device. A scenario of its
+# own at the end of the set, so no step id of expected.toml moves.
+$ difftest syscalls pledgedev
+
+## execlim
+# execve(2)'s limits (N8.0b), recorded before N8 moves exec: an argv (with an empty envp)
+# of exactly ARG_MAX bytes with their NULs, and one byte more (E2BIG); a `#!` line longer
+# than MAXINTERP (ENOEXEC); a script that names itself as its interpreter and a script whose
+# interpreter is a script (ENOEXEC: exec_script.c refuses an indirect interpreter). The
+# scripts are written in a directory of the scratch disk and removed.
+! mkdir /mnt/exec
+! cd /mnt/exec
+$ difftest syscalls execlim
+! cd /
+! rm -rf /mnt/exec

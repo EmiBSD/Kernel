@@ -1,0 +1,25 @@
+# diff-openbsd set `wg` (format: tools/xtask/src/diffopenbsd/scenario.rs; N8.0b): wg(4) as
+# ifconfig(8) configures and shows it, recorded before N8 moves WireGuard out of `bsd`. The
+# interface created, given a fixed private key (so its public key is the same on both
+# systems), a port and a peer with an allowed range and an endpoint, shown; the peer removed
+# and the interface shown again; then destroyed. No handshake: the endpoint is a port nothing
+# listens on, and nothing is sent. The `index` of an interface depends on how many the system
+# has, so it is normalized, as in `vlan`.
+
+## create
+$ ifconfig wg0 create; echo rc=$?
+$ ifconfig wg0 | sed -E 's/index [0-9]+/index N/'
+
+## configure
+$ ifconfig wg0 wgkey dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo= wgport 7111; echo rc=$?
+$ ifconfig wg0 wgpeer 3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08= wgaip 10.9.0.0/24 wgendpoint 127.0.0.1 7112; echo rc=$?
+$ ifconfig wg0 | sed -E 's/index [0-9]+/index N/'
+$ ifconfig wg0 wgkey notbase64; echo rc=$?
+
+## peers
+$ ifconfig wg0 -wgpeerall; echo rc=$?
+$ ifconfig wg0 | sed -E 's/index [0-9]+/index N/'
+
+## destroy
+$ ifconfig wg0 destroy; echo rc=$?
+$ ifconfig wg0; echo rc=$?
