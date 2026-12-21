@@ -149,6 +149,16 @@
 //!   `hal::sync::smr`'s counted words: a word that publishes a counted item to SMR readers holds
 //!   its reference as the bare value pointer (the C's `SMR_PTR` of a `refcnt`ed object:
 //!   `rt_next`, the ART's heap entries), and gives it back once, to its deferred release.
+//! - N8.5a0: [`ArcSlot`], one word holding a [`PoolArc`] or nothing (pf's `sk_reverse`,
+//!   `atomic_cas_ptr` under the state lock read-locked): set once under a shared witness, read
+//!   under any witness of its lock, taken back under the exclusive one. Here, not in
+//!   `hal::sync::slot`, because it keeps the handle as its item pointer and builds it back as
+//!   the module's own code does (no raw form crosses a module), so its one `unsafe` is `get`'s
+//!   deref.
+//! - N8.5a0: [`PoolArc::park`] and [`PoolArc::drop_parked`], an index's own reference in one
+//!   read-modify-write at each end (the C's `pf_state_ref`/`pf_state_unref` around the state
+//!   list and table), where [`PoolArc::forget`] of a clone and an [`PoolArc::adopt`] then a
+//!   drop cost two. The brief's "consuming `forget`" is [`PoolArc::forget`] itself.
 
 use core::any::TypeId;
 use core::cell::UnsafeCell;
@@ -157,7 +167,7 @@ use core::mem::{ManuallyDrop, MaybeUninit, offset_of};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::assert::hal_panic;
 use crate::bridges;
@@ -167,6 +177,7 @@ use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::mem::trust::check_block;
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
+use crate::sync::rwlock::{Divisible, LockId, Witness};
 use crate::sync::smr::sealed::CountedSealed;
 use crate::sync::smr::{CountedArc, Seal, SmrCounted};
 use sysdefs::base::errno::Errno;
@@ -836,6 +847,71 @@ impl<T: Send + Sync + 'static> PoolArc<T> {
         Self::homed(value, Rebuild::Adopt)
     }
 
+    /// One more reference, parked at once: [`PoolArc::forget`] of a clone in one atomic add.
+    /// An index's own reference to the item (pf's state list and state table: the C's
+    /// `pf_state_ref` before `TAILQ_INSERT_TAIL`, `pf_state_key_ref` before `RBT_INSERT`),
+    /// which the index lends by `&T` and gives up with [`PoolArc::drop_parked`]: the C's one
+    /// read-modify-write at each end, where a clone and a `forget` would be two.
+    pub fn park(this: &Self)
+    where
+        T: Homed,
+    {
+        // As a clone and a `forget` together: one reference and one parked one. Release, as
+        // `forget`'s: the parker's writes happen before an adopter's reads.
+        let old = this
+            .inner()
+            .refs
+            .fetch_add(1 + PARKED_ONE, Ordering::Release);
+        if old & REFS_MASK >= MAX_REFS {
+            hal_panic(format_args!("PoolArc: reference count overflow"));
+        }
+    }
+
+    /// Gives up one reference [`PoolArc::park`] (or [`PoolArc::forget`]) parked on the item
+    /// holding `value`, in one atomic read-modify-write: the C's `pf_state_unref` after
+    /// `TAILQ_REMOVE`, `pf_state_key_unref` after `RBT_REMOVE`. `None` when other references
+    /// remain; when the parked one was the last, it is handed back as the last handle
+    /// (adopted, the count unchanged), for the caller to drop once it no longer reads
+    /// `value`, as the C's last unref frees. `panic(9)` when no reference is parked there or
+    /// the value is of no recorded pool: an unref the C would make of a count it does not hold.
+    pub fn drop_parked(value: &T) -> Option<Self>
+    where
+        T: Homed,
+    {
+        let Some(view) = Self::homed_view(value) else {
+            hal_panic(format_args!(
+                "PoolArc::drop_parked: a value no recorded pool placed"
+            ));
+        };
+        // Release, as a handle's drop: what this holder wrote happens before the last
+        // reference's drop. A parked reference keeps the count above 0, so the item is live.
+        let r = view
+            .inner()
+            .refs
+            .try_update(Ordering::Release, Ordering::Relaxed, |c| {
+                if c >> PARK_SHIFT == 0 {
+                    None
+                } else if c & REFS_MASK > 1 {
+                    Some(c - PARKED_ONE - 1)
+                } else {
+                    Some(c - PARKED_ONE)
+                }
+            });
+        match r {
+            Err(_) => hal_panic(format_args!("PoolArc::drop_parked: no reference parked")),
+            Ok(c) if c & REFS_MASK > 1 => None,
+            Ok(_) => {
+                // The last reference, adopted: every other holder's writes (their drops'
+                // Release) happen before the caller's drop of it.
+                fence(Ordering::Acquire);
+                Some(PoolArc {
+                    inner: view.inner,
+                    _owns: PhantomData,
+                })
+            }
+        }
+    }
+
     /// The references alive now on the item holding `value` (a snapshot, as
     /// [`PoolArc::count`]), read without a handle: the C's `fp->f_count` read where taking
     /// a reference could make its holder the last one (`unp_gc` under `unp_gc_lock`, whose
@@ -1119,6 +1195,123 @@ unsafe impl<T: Send + Sync + 'static> Send for PoolArc<T> {}
 // SAFETY: `&PoolArc<T>` gives `&T` and clones (an atomic increment); with `T: Sync` sharing it
 // across CPUs is sound, and a clone moved elsewhere is covered by `Send` above.
 unsafe impl<T: Send + Sync + 'static> Sync for PoolArc<T> {}
+
+/// One word that holds a [`PoolArc`] or nothing, set once while a lock is held shared and
+/// cleared only while it is held exclusively: pf's `sk_reverse`, which `pf_state_key_link_reverse`
+/// sets with `atomic_cas_ptr` under the state lock read-locked (two packets of one connection
+/// may race to link the same pair, one wins) and `pf_state_key_unlink_reverse` clears under it
+/// write-locked. The slot holds the reference the C's `pf_state_key_ref` takes.
+///
+/// It binds, at first use, to the lock of the first witness it sees, and refuses any other:
+/// [`ArcSlot::get`] lends the value for as long as its witness of that lock is borrowed, and
+/// only [`ArcSlot::take`], which needs the lock's whole exclusive witness mutably, gives the
+/// reference up, so no lent value is released under its reader. The binding is a second word
+/// beside the pointer: without it a witness of another lock could take the value from under
+/// a reader of the first. In `pool.rs` because it holds the handle as its bare item pointer
+/// (the handle's private field): built back without a raw form, one deref (`get`).
+pub struct ArcSlot<T: Send + Sync + 'static> {
+    /// The item of the handle the slot holds (its reference kept), null when empty.
+    word: AtomicPtr<Inner<T>>,
+    /// The identity of the lock the slot is bound to, 0 before its first use.
+    key: AtomicUsize,
+    /// The slot owns a handle: `Send` and `Sync` as one.
+    _owns: PhantomData<PoolArc<T>>,
+}
+
+impl<T: Send + Sync + 'static> ArcSlot<T> {
+    /// An empty slot, bound to no lock yet.
+    pub const fn new() -> Self {
+        Self {
+            word: AtomicPtr::new(ptr::null_mut()),
+            key: AtomicUsize::new(0),
+            _owns: PhantomData,
+        }
+    }
+
+    /// Binds the slot to `w`'s lock at its first use; panics on a witness of another lock.
+    #[inline]
+    fn bind<W: Witness + ?Sized>(&self, w: &W) {
+        let id = w.lock_id().raw();
+        // Two first uses under one lock's shared witness may race (the C's `sk_reverse` race
+        // itself): the loser is bound too.
+        if !LockId::bind_key(&self.key, id) {
+            hal_panic(format_args!("ArcSlot: a witness of another lock"));
+        }
+    }
+
+    /// `atomic_cas_ptr(&sk->sk_reverse, NULL, skrev)`: puts `v` in the empty slot, under any
+    /// witness of its lock; `Err(v)` (the handle back, nothing changed) when a value is there,
+    /// as the C's loser drops the reference it took.
+    pub fn set_if_none<W: Witness + ?Sized>(&self, w: &W, v: PoolArc<T>) -> Result<(), PoolArc<T>> {
+        self.bind(w);
+        // Release: what was written into the value before it was set happens before a
+        // reader's `get` on another CPU (its Acquire), both under the shared lock, which
+        // orders neither.
+        match self.word.compare_exchange(
+            ptr::null_mut(),
+            v.inner.as_ptr(),
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => {
+                // The slot keeps the handle's reference.
+                core::mem::forget(v);
+                Ok(())
+            }
+            Err(_) => Err(v),
+        }
+    }
+
+    /// The value the slot holds, lent for as long as the slot and the witness are borrowed.
+    pub fn get<'a, W: Witness + ?Sized>(&'a self, w: &'a W) -> Option<&'a T> {
+        self.bind(w);
+        // Acquire: pairs with `set_if_none`'s Release.
+        let p = NonNull::new(self.word.load(Ordering::Acquire))?;
+        // SAFETY: a non-null word names the item of a handle `set_if_none` gave up into the
+        // slot, whose reference the slot keeps (the word goes back to null only by `take`,
+        // which hands the reference back as a handle, or by the drop), so the item is
+        // initialised and not put back (`PoolArc`'s invariant: an item outlives every
+        // reference). Only shared references to it are made while a reference lives (the
+        // invariant; `get_mut` needs the one counted handle borrowed mutably, and the slot's
+        // reference makes the count above 1 for every other handle). The reference borrows
+        // the slot and `w`, a witness of the lock the slot is bound to (checked above): the
+        // reference is given up only by `take`, which needs that lock's whole exclusive
+        // witness mutably, so it cannot run while `w` is borrowed (a reader's witness and a
+        // writer's never coexist, and a part of a split witness is not `Divisible`), and by
+        // the drop, which needs the slot mutably. So the value outlives the reference. The
+        // pointer is the handle's own, with the item's whole provenance.
+        Some(unsafe { &(*p.as_ptr()).value })
+    }
+
+    /// `pf_state_key_unlink_reverse`'s clear: the handle the slot held (its reference, for the
+    /// caller to drop: the C's unref), or `None`; under the lock's whole exclusive witness.
+    pub fn take<W: Divisible + ?Sized>(&self, w: &mut W) -> Option<PoolArc<T>> {
+        self.bind(&*w);
+        // Acquire: the setter's writes, as a handle's holder sees them.
+        NonNull::new(self.word.swap(ptr::null_mut(), Ordering::Acquire)).map(|inner| PoolArc {
+            inner,
+            _owns: PhantomData,
+        })
+    }
+}
+
+impl<T: Send + Sync + 'static> Default for ArcSlot<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Send + Sync + 'static> Drop for ArcSlot<T> {
+    /// The reference the slot holds, released.
+    fn drop(&mut self) {
+        if let Some(inner) = NonNull::new(*self.word.get_mut()) {
+            drop(PoolArc {
+                inner,
+                _owns: PhantomData,
+            });
+        }
+    }
+}
 
 /// A counted handle whose `T` is erased: a [`PoolArc<T>`] ([`PoolArc::erase`]) or a
 /// [`crate::mem::malloc::MArc<T>`] ([`crate::mem::malloc::MArc::erase`]). A callback's argument that the
@@ -2848,6 +3041,113 @@ mod tests {
         .unwrap()
     }
 
+    /// An index's reference: `park` counts and parks it in one add, `drop_parked` gives it
+    /// up in one read-modify-write; the counts are exact, and a parked reference is one
+    /// `adopt` can take as it takes `forget`'s.
+    #[test]
+    fn park_and_drop_parked_count_an_indexs_reference() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parkidx"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 8, &drops);
+        let parked = |h: &PoolArc<Filey>| h.inner().refs.load(Ordering::Relaxed) >> PARK_SHIFT;
+        // Two indexes (the state list and the state table) park one each.
+        PoolArc::park(&h);
+        PoolArc::park(&h);
+        assert_eq!((PoolArc::count(&h), parked(&h)), (3, 2));
+        assert!(PoolArc::drop_parked(&*h).is_none());
+        assert_eq!((PoolArc::count(&h), parked(&h)), (2, 1));
+        // `park`'s reference adopted, `forget`'s given up by `drop_parked`.
+        let adopted = PoolArc::adopt(&*h).unwrap();
+        assert_eq!((PoolArc::count(&h), parked(&h)), (2, 0));
+        PoolArc::forget(adopted);
+        assert!(PoolArc::drop_parked(&*h).is_none());
+        assert_eq!((PoolArc::count(&h), parked(&h)), (1, 0));
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    /// The parked reference as the last one (the holders gone, the value reached as an index
+    /// lends it): `drop_parked` hands it back as the last handle, the count unchanged, and
+    /// the caller's drop frees the item once.
+    #[test]
+    fn drop_parked_of_the_last_reference_hands_it_back() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parklast"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 9, &drops);
+        let at: *const Filey = &raw const *h;
+        PoolArc::park(&h);
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        // SAFETY: the reference `park` parked keeps the item alive and its value in place
+        // (`PoolArc`'s invariant) until `drop_parked` hands it back; `lent` is not used after
+        // that handle's drop below.
+        let lent: &Filey = unsafe { &*at };
+        let last = PoolArc::drop_parked(lent).unwrap();
+        assert_eq!(PoolArc::count(&last), 1);
+        assert_eq!(last.v, 9);
+        drop(last);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    /// Indexes on several CPUs park and give up references at once (`pf_state_list_insert`
+    /// and `pf_state_list_remove` on other states' items, `RBT_INSERT`/`RBT_REMOVE`): the
+    /// count ends where it began.
+    #[test]
+    fn parks_and_drops_on_several_cpus_balance() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parkmp"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 2, &drops);
+        let ts: Vec<_> = (0..4)
+            .map(|_| {
+                let mine = h.clone();
+                thread::spawn(move || {
+                    for _ in 0..1000 {
+                        PoolArc::park(&mine);
+                        assert!(PoolArc::drop_parked(&*mine).is_none());
+                    }
+                })
+            })
+            .collect();
+        for t in ts {
+            t.join().unwrap();
+        }
+        assert_eq!(PoolArc::count(&h), 1);
+        drop(h);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(P.nout(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "no reference parked")]
+    fn drop_parked_without_a_parked_reference_stops_the_kernel() {
+        testutil::install();
+        static P: TypedPool<Filey> = TypedPool::new();
+        assert_eq!(P.init_recorded(0, PR_WAITOK, "parknone"), Ok(()));
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = filey(&P, 1, &drops);
+        let _ = PoolArc::drop_parked(&*h);
+    }
+
+    #[test]
+    #[should_panic(expected = "a value no recorded pool placed")]
+    fn drop_parked_of_a_value_of_no_pool_stops_the_kernel() {
+        let drops = Arc::new(AtomicU32::new(0));
+        let local = Filey {
+            v: 0,
+            home: PoolHome::new(),
+            drops,
+        };
+        let _ = PoolArc::drop_parked(&local);
+    }
+
     #[test]
     fn the_last_release_hands_the_item_over_and_its_drop_frees_it() {
         testutil::install();
@@ -3263,6 +3563,165 @@ mod tests {
             std::panic::catch_unwind(|| PoolBox::unpark(leaked).is_some()).is_err(),
             "unpark checks the mark too"
         );
+    }
+
+    /// `pf_state_key_link_reverse`'s race: the first `set_if_none` wins, the second gets its
+    /// handle back; `get` lends the winner under a reader's witness; `take` gives the slot's
+    /// reference back exactly once and the counts end where they began.
+    #[test]
+    fn an_arc_slot_is_set_once_and_taken_back_exactly() {
+        static P: TypedPool<Pair> = TypedPool::new();
+        let pool = made(&P);
+        let rwl: &'static crate::sync::rwlock::RawRwlock = std::boxed::Box::leak(
+            std::boxed::Box::new(crate::sync::rwlock::RawRwlock::new("pfstate")),
+        );
+        let drops = Arc::new(AtomicU32::new(0));
+        let mk = |a| {
+            pool.get_shared(PR_WAITOK, || Pair {
+                a,
+                drops: drops.clone(),
+            })
+            .unwrap()
+        };
+        let (sk, other) = (mk(1), mk(2));
+        let slot: ArcSlot<Pair> = ArcSlot::new();
+        {
+            let r = rwl.read();
+            assert!(slot.get(&r).is_none());
+            assert!(slot.set_if_none(&r, sk.clone()).is_ok());
+            assert_eq!(PoolArc::count(&sk), 2, "the slot keeps one reference");
+            let back = slot.set_if_none(&r, other.clone()).unwrap_err();
+            assert!(
+                PoolArc::ptr_eq(&back, &other),
+                "the loser gets its own handle"
+            );
+            drop(back);
+            assert_eq!(PoolArc::count(&other), 1);
+            assert_eq!(slot.get(&r).map(|v| v.a), Some(1));
+            assert!(ptr::eq(slot.get(&r).unwrap(), &*sk));
+        }
+        let mut w = rwl.write();
+        let taken = slot.take(&mut w).unwrap();
+        assert!(PoolArc::ptr_eq(&taken, &sk));
+        assert!(slot.take(&mut w).is_none(), "taken once");
+        assert!(slot.get(&w).is_none());
+        drop(w);
+        drop(taken);
+        assert_eq!(PoolArc::count(&sk), 1);
+        drop((sk, other));
+        assert_eq!(drops.load(Ordering::Relaxed), 2, "no leak, no double drop");
+        assert_eq!(pool.nout(), 0);
+    }
+
+    /// A slot dropped full releases its reference: the item goes with its last handle.
+    #[test]
+    fn an_arc_slot_dropped_full_releases_its_reference() {
+        static P: TypedPool<Pair> = TypedPool::new();
+        let pool = made(&P);
+        let mtx: Mutexed<()> = Mutexed::new(IPL_VM, ());
+        let drops = Arc::new(AtomicU32::new(0));
+        let h = pool
+            .get_shared(PR_WAITOK, || Pair {
+                a: 5,
+                drops: drops.clone(),
+            })
+            .unwrap();
+        let slot: ArcSlot<Pair> = ArcSlot::new();
+        assert!(slot.set_if_none(&mtx.lock(), h).is_ok());
+        assert_eq!(pool.nout(), 1);
+        drop(slot);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.nout(), 0);
+    }
+
+    /// Two readers race to set one slot, as two packets of one connection race to link its
+    /// keys: exactly one wins, every loser's handle comes back, and nothing leaks.
+    #[test]
+    fn arc_slot_racers_one_wins() {
+        static P: TypedPool<Pair> = TypedPool::new();
+        let pool = made(&P);
+        let rwl: &'static crate::sync::rwlock::RawRwlock = std::boxed::Box::leak(
+            std::boxed::Box::new(crate::sync::rwlock::RawRwlock::new("pfstate")),
+        );
+        let slot: &'static ArcSlot<Pair> =
+            std::boxed::Box::leak(std::boxed::Box::new(ArcSlot::new()));
+        let drops = Arc::new(AtomicU32::new(0));
+        for round in 0..50u64 {
+            let racers: Vec<_> = (0..2u64)
+                .map(|i| {
+                    let h = pool
+                        .get_shared(PR_WAITOK, || Pair {
+                            a: round * 2 + i,
+                            drops: drops.clone(),
+                        })
+                        .unwrap();
+                    thread::spawn(move || {
+                        let r = rwl.read();
+                        slot.set_if_none(&r, h).is_ok()
+                    })
+                })
+                .collect();
+            let wins = racers
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .filter(|&won| won)
+                .count();
+            assert_eq!(wins, 1, "round {round}");
+            let taken = slot.take(&mut rwl.write()).unwrap();
+            assert_eq!(PoolArc::count(&taken), 1);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 100);
+        assert_eq!(pool.nout(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a witness of another lock")]
+    fn an_arc_slot_refuses_another_locks_witness() {
+        testutil::install();
+        let a: Mutexed<()> = Mutexed::new(IPL_VM, ());
+        let b: Mutexed<()> = Mutexed::new(IPL_VM, ());
+        let slot: ArcSlot<Pair> = ArcSlot::new();
+        assert!(slot.get(&a.lock()).is_none());
+        let _ = slot.take(&mut b.lock());
+    }
+
+    /// Two readers make the first use of a fresh slot at once, as two packets of one
+    /// connection race to link its keys (N8.5a0's review, F2): both bind it, one sets it,
+    /// neither is refused. Many rounds, each with a fresh slot.
+    #[test]
+    fn two_first_readers_bind_a_fresh_arc_slot_without_a_refusal() {
+        static P: TypedPool<Pair> = TypedPool::new();
+        let pool = made(&P);
+        let rwl: &'static crate::sync::rwlock::RawRwlock = std::boxed::Box::leak(
+            std::boxed::Box::new(crate::sync::rwlock::RawRwlock::new("pfstate")),
+        );
+        let drops = Arc::new(AtomicU32::new(0));
+        for round in 0..300u64 {
+            let slot: ArcSlot<Pair> = ArcSlot::new();
+            let gate = std::sync::Barrier::new(2);
+            let wins = AtomicU32::new(0);
+            thread::scope(|sc| {
+                for i in 0..2u64 {
+                    let h = pool
+                        .get_shared(PR_WAITOK, || Pair {
+                            a: round * 2 + i,
+                            drops: drops.clone(),
+                        })
+                        .unwrap();
+                    let (slot, gate, wins) = (&slot, &gate, &wins);
+                    sc.spawn(move || {
+                        let r = rwl.read();
+                        gate.wait();
+                        if slot.set_if_none(&r, h).is_ok() {
+                            wins.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+            assert_eq!(wins.load(Ordering::Relaxed), 1, "round {round}");
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 600);
+        assert_eq!(pool.nout(), 0);
     }
 }
 /* </TESTS> */

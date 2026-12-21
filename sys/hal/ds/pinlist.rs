@@ -116,12 +116,24 @@
 //! holds it) and the `Send`/`Sync` of [`PinEntry`] rest on these invariants, which every
 //! function here keeps:
 //! - I1, pinning: an element is linked only through `Pin<&T>`, its entry checked to lie within
-//!   the element's own bytes (so it is dropped with the element), and an element type is not
-//!   `Unpin` ([`pin_adapter!`] refuses one at compile time). By `Pin`'s drop guarantee the
+//!   the element's own bytes, the entry a field of the element's own whose type is exactly
+//!   [`PinEntry`] (so the element's drop runs the entry's), and an element type is not
+//!   `Unpin` ([`pin_adapter!`] refuses an `Unpin` element, a field reached through a `Deref`,
+//!   with `offset_of!`, and one that only derefs to the entry, with a raw pointer to it,
+//!   which no coercion changes, at compile time). The inside check alone did not make the
+//!   entry's drop run: a `ManuallyDrop<PinEntry>` field lies within the element and never
+//!   drops (N8.5a0's review, F1). By `Pin`'s drop guarantee the
 //!   element's memory is not invalidated or reused before its drop runs, and [`PinEntry`]'s
 //!   drop panics while the entry is linked (`panic(9)` in a kernel image, which never returns:
-//!   the memory is never given back), so a linked element is alive. A ring's head is pinned
-//!   likewise and its drop panics while the ring is not empty.
+//!   the memory is never given back), so a linked element is alive, provided the entry that
+//!   drops is the one that was linked. One more premise makes it so, and here it is a
+//!   convention, not a check: the element's own `Drop`, if it has one, gets `&mut` of the
+//!   entry and must not move it out (`mem::replace`, `swap`, `take` with a fresh entry, whose
+//!   drop does not panic, and the linked one forgotten). Nothing refuses that yet for
+//!   [`PinList`] and [`PinRing`] (N8.5a0's closing review, G1; `docs/ZERO_UNSAFE.md` 0.2
+//!   records the gap); [`PinQueueAdapter`] and [`PinTreeAdapter`] refuse an element with a
+//!   `Drop` impl at compile time. A ring's head is pinned likewise and its drop panics while
+//!   the ring is not empty.
 //!   The premise safe code could break is the element's `!Unpin`: an `Unpin` element pinned
 //!   with `Pin::new` and moved afterwards (`let m = n;`) would leave its list naming dead
 //!   memory. It holds by two means. [`PinAdapter`] is sealed behind a `#[doc(hidden)]`
@@ -155,10 +167,36 @@
 //! list and the witness: the element cannot be unlinked (a change needs the witness mutably)
 //! nor, linked, freed while it lives.
 //!
+//! **The two-lock queue.** [`crate::ds::pinqueue::PinQueue`] (`pf_state_list`) links the same
+//! [`PinEntry`] through the same adapters, and is the one other caller of this module's
+//! `pub(super)` items (the fields, [`entry_at`], [`elem_of`], [`pinned_of`], [`link`],
+//! [`bind`]; `pub(super)` makes them visible to all of `hal::ds`, and `pinqueue` is the only
+//! module there that uses them, `elem_of` through `pinned_of`): its elements keep I1 and I3
+//! as stated here, and I2 becomes its Q2-Q5. An entry
+//! on a queue records the queue's identity, which has bit 2 set ([`LockId`]s never do: a
+//! lock's word is aligned to 8 and a mutex sets bit 0 alone), so no list or ring of this
+//! module accepts a queue's element and no queue accepts a list's.
+//!
+//! **The tree's adapter.** [`PinTreeAdapter`] (`crate::ds::pintree::PinTree`'s) is sealed
+//! with this module's seal, of the kind `sealed::Tree`, and declared here with its macro
+//! [`crate::pin_tree_adapter!`], since this is the one file `cargo xtask hal-check` lets name
+//! the seal: the same rule then keeps a hand-written tree adapter out, and the macro makes
+//! the same refusals as [`pin_adapter!`] (an `Unpin` element, a field that is not the
+//! element's own of the exact entry type) plus the refusal of an element with a `Drop` impl
+//! of its own. [`PinQueueAdapter`], the queue's, is sealed the same way (kind
+//! `sealed::Queue`) and written by [`crate::pin_queue_adapter!`] alone: [`pin_adapter!`]'s
+//! simple form plus that `Drop` refusal.
+//!
 //! What stays a convention: an element is linked or unlinked by the owner of its memory
 //! before that memory goes, and a type whose values unlink themselves does it in its own
 //! `Drop` (which runs before its fields' drops) under the lock, as `kernel::time::timeout::Timeout`
-//! does; the panic of a forgotten unlink is the last line, not the protocol. A thread that
+//! does; the panic of a forgotten unlink is the last line, not the protocol. An element's own
+//! `Drop` must not move its entry out (replace, swap, take): nothing refuses it yet for a
+//! list or a ring (I1). The elements of lists with a `Drop` impl of their own were read at
+//! N8.5a0 and none moves its entry: `Timeout` (`del`, through the wheel's lock),
+//! `kernel::net::socket::Socket` (its buffers and klists, no entry touched),
+//! `kernel::net::bpf::BpfD` (`sigio_free`) and `kernel::base::extent::Extent`
+//! (`extent_unregister`, a `remove` through the list's lock). A thread that
 //! exits while a value pinned on its stack is linked breaks `Pin`'s guarantee in the exit
 //! primitive, not here: kernel code unlinks its stack nodes before calling it.
 //!
@@ -188,14 +226,24 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
-use crate::sync::rwlock::{Divisible, Witness};
+use crate::sync::rwlock::{Divisible, LockId, Witness};
 
 /// The seal of [`PinAdapter`] (the module's I1): implemented by [`pin_adapter!`]'s expansion
-/// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl.
+/// alone, through this hidden path; `cargo xtask hal-check` refuses any other impl. Its kind
+/// parameter seals two more traits with the same rule: `PinSealed<Tree>`, [`PinTreeAdapter`]'s,
+/// which [`crate::pin_tree_adapter!`] alone implements, and `PinSealed<Queue>`,
+/// [`PinQueueAdapter`]'s, which [`crate::pin_queue_adapter!`] alone implements (N8.5a0).
 #[doc(hidden)]
 pub mod sealed {
-    /// The supertrait only [`crate::pin_adapter!`] implements.
-    pub trait PinSealed {}
+    /// The supertrait only [`crate::pin_adapter!`] (kind `()`), [`crate::pin_tree_adapter!`]
+    /// (kind [`Tree`]) and [`crate::pin_queue_adapter!`] (kind [`Queue`]) implement.
+    pub trait PinSealed<K: ?Sized = ()> {}
+
+    /// The kind of [`super::PinTreeAdapter`]'s seal.
+    pub enum Tree {}
+
+    /// The kind of [`super::PinQueueAdapter`]'s seal.
+    pub enum Queue {}
 }
 
 /// Names the [`PinEntry`] of an element for one family of lists (`TAILQ_ENTRY(type) field`).
@@ -221,6 +269,73 @@ pub trait PinAdapter: sealed::PinSealed {
 /// conditional on a bound the list does not imply would pass that check: `cargo xtask
 /// hal-check` refuses every `impl .. Unpin for` in `sys/kernel/` and `sys/abi/` (rule 6),
 /// the crates whose elements use this form.
+///
+/// Both forms also refuse a `$field` that is not the element's own `PinEntry<$elem>`: one
+/// reached through the element's `Deref`, or one that only derefs to the entry (N8.5a0's
+/// review, F1: the entry's drop is the panic that keeps a linked element alive, I1). Both
+/// forms compile with the entry itself:
+///
+/// ```
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: PinEntry<Node>,
+/// }
+/// struct Gen<X: 'static> {
+///     entry: PinEntry<Gen<X>>,
+///     _x: core::marker::PhantomData<X>,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
+///
+/// A `ManuallyDrop` entry (its drop would never run):
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: ManuallyDrop<PinEntry<Node>>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pinlist::PinEntry;
+/// struct Gen<X: 'static> {
+///     entry: ManuallyDrop<PinEntry<Gen<X>>>,
+///     _x: core::marker::PhantomData<X>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
+///
+/// A reference to an entry elsewhere:
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct Node {
+///     entry: &'static PinEntry<Node>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(ToList: Node, entry);
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct Gen<X: 'static> {
+///     entry: &'static PinEntry<Gen<X>>,
+///     _x: core::marker::PhantomData<X>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_adapter!(impl[X: Sync + 'static] GenList<X>: Gen<X>, entry);
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! pin_adapter {
     (
@@ -250,6 +365,12 @@ macro_rules! pin_adapter {
             #[allow(dead_code, reason = "a compile-time check, never called")]
             fn check<$($gen)*>() {
                 <$elem as NotUnpin<_>>::not_unpin();
+                // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+                // `PinEntry<$elem>` itself: a raw pointer has no deref coercion, so a field
+                // that only derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
+                let _ = ::core::mem::offset_of!($elem, $field);
+                let _: fn(&$elem) -> *const $crate::ds::pinlist::PinEntry<$elem> =
+                    |e| &raw const e.$field;
             }
         };
     };
@@ -266,6 +387,13 @@ macro_rules! pin_adapter {
             }
         }
 
+        // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+        // `PinEntry<$elem>` itself: a raw pointer has no deref coercion, so a field that only
+        // derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
+        const _: usize = ::core::mem::offset_of!($elem, $field);
+        const _: fn(&$elem) -> *const $crate::ds::pinlist::PinEntry<$elem> =
+            |e| &raw const e.$field;
+
         // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
         const _: fn() = || {
             trait NotUnpin<M> {
@@ -278,17 +406,265 @@ macro_rules! pin_adapter {
     };
 }
 
+/// A [`PinAdapter`] whose element has no `Drop` impl of its own, for
+/// [`crate::ds::pinqueue::PinQueue`]: implemented by [`crate::pin_queue_adapter!`] alone
+/// (sealed with this module's seal, of the kind `sealed::Queue`), which refuses such an
+/// element at compile time. No code but the entry's own drop then runs with `&mut` of the
+/// entry once the element is pinned (`pinqueue`'s Q1).
+pub trait PinQueueAdapter: PinAdapter + sealed::PinSealed<sealed::Queue> {}
+
+/// Declares `$name`, the [`PinQueueAdapter`] (and so the [`PinAdapter`]) of `$elem`'s field
+/// `$field`: [`pin_adapter!`]'s simple form, with its refusals, plus the refusal of an
+/// `$elem` that implements `Drop` itself (its teardown goes in its fields' types, which cannot
+/// reach the entry). `pin_queue_adapter!(pub StateList: PfState, entry_list);`.
+///
+/// ```
+/// use hal::ds::pinlist::PinEntry;
+/// struct State {
+///     entry: PinEntry<State>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_queue_adapter!(StateList: State, entry);
+/// fn main() {}
+/// ```
+///
+/// An element with a `Drop` of its own (which could `mem::replace` the linked entry) is
+/// refused:
+///
+/// ```compile_fail
+/// use hal::ds::pinlist::PinEntry;
+/// struct State {
+///     entry: PinEntry<State>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl Drop for State {
+///     fn drop(&mut self) {}
+/// }
+/// hal::pin_queue_adapter!(StateList: State, entry);
+/// fn main() {}
+/// ```
+#[macro_export]
+macro_rules! pin_queue_adapter {
+    ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident) => {
+        $crate::pin_adapter!($(#[$meta])* $vis $name: $elem, $field);
+
+        impl $crate::ds::pinlist::sealed::PinSealed<$crate::ds::pinlist::sealed::Queue>
+            for $name
+        {
+        }
+
+        impl $crate::ds::pinlist::PinQueueAdapter for $name {}
+        // An element with a `Drop` impl of its own makes these two impls overlap: refused.
+        // Its `drop` would get `&mut` of the entry and could move it out of a linked element
+        // (`mem::replace`) before the element's memory goes (N8.5a0's review, G1).
+        const _: () = {
+            #[allow(dead_code, reason = "a compile-time check, never named")]
+            trait MustNotImplDrop {}
+            #[allow(drop_bounds, reason = "the bound is the check: an element with a Drop impl")]
+            impl<T: ::core::ops::Drop> MustNotImplDrop for T {}
+            impl MustNotImplDrop for $elem {}
+        };
+    };
+}
+
+/// Names the [`PinTreeEntry`] of an element for one family of trees and their order
+/// (`RBT_PROTOTYPE(name, type, field, cmp)`), for [`crate::ds::pintree::PinTree`].
+/// Implemented by [`crate::pin_tree_adapter!`] alone, which refuses an `Unpin` element, an
+/// entry that is not the element's own field and an element with a `Drop` impl of its own:
+/// sealed with [`PinAdapter`]'s seal, so the
+/// trait is declared here, in the one file `cargo xtask hal-check` lets name it (rule 5).
+///
+/// [`PinTreeEntry`]: crate::ds::pintree::PinTreeEntry
+pub trait PinTreeAdapter: sealed::PinSealed<sealed::Tree> {
+    /// The element type: shared between CPUs through the trees, so `Sync`.
+    type Elem: Sync + 'static;
+    /// The element's entry for this family of trees: the element's own field, the same one
+    /// at every call (the macro's field access, no `Deref` on the way).
+    fn entry(e: &Self::Elem) -> &crate::ds::pintree::PinTreeEntry<Self::Elem>;
+    /// The order of the trees (`cmp(a, b)`: `a` before, equal to or after `b`). It reads
+    /// only what does not change while the element is on a tree (`pintree`'s T4).
+    fn cmp(a: &Self::Elem, b: &Self::Elem) -> core::cmp::Ordering;
+}
+
+/// Declares `$name`, the [`PinTreeAdapter`] of `$elem`'s field `$field` ordered by `$cmp`
+/// (a function or closure of two `&$elem`), and refuses at compile time an `$elem` that is
+/// `Unpin` (`pintree`'s T1, as [`pin_adapter!`] for I1), whose `$field` is reached through a
+/// `Deref` rather than being its own (`offset_of!` names only a type's own fields), or that
+/// implements `Drop` itself: the entry is then the same bytes of the element at every call,
+/// and only its own drop gets `&mut` of it once the element is pinned. `$elem` is a type of
+/// the invoking crate (the `Drop` refusal's overlap check needs it local).
+/// `pin_tree_adapter!(pub StateKeyTree: PfStateKey, entry, pf_state_compare_key);`.
+///
+/// An element with its entry and an order:
+///
+/// ```
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// The same element made `Unpin` is refused (`Pin` would promise nothing for it):
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+/// }
+/// impl Unpin for Key {}
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// And so is an entry reached through a `Deref` rather than the element's own field:
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Inner {
+///     entry: PinTreeEntry<Outer>,
+/// }
+/// struct Outer {
+///     k: u32,
+///     inner: Inner,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl core::ops::Deref for Outer {
+///     type Target = Inner;
+///     fn deref(&self) -> &Inner {
+///         &self.inner
+///     }
+/// }
+/// hal::pin_tree_adapter!(ByK: Outer, entry, |a: &Outer, b: &Outer| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// And so is a field that only derefs to the entry: a `ManuallyDrop` one (whose drop, the
+/// panic of a linked entry, would never run)
+///
+/// ```compile_fail
+/// use core::mem::ManuallyDrop;
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: ManuallyDrop<PinTreeEntry<Key>>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// or a reference (an entry outside the element, which the element's drop does not reach):
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: &'static PinTreeEntry<Key>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// And so is an element with a `Drop` impl of its own, whose `drop` gets `&mut` of the entry
+/// and could move it out while it is linked (`mem::replace` with a fresh one, whose drop does
+/// not panic; N8.5a0's review, G1): its teardown goes in its fields' types.
+///
+/// ```compile_fail
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+///     _pin: core::marker::PhantomPinned,
+/// }
+/// impl Drop for Key {
+///     fn drop(&mut self) {
+///         core::mem::forget(core::mem::replace(&mut self.entry, PinTreeEntry::new()));
+///     }
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+///
+/// A field of the element with a `Drop` of its own is fine: it cannot reach the entry.
+///
+/// ```
+/// use hal::ds::pintree::PinTreeEntry;
+/// struct Teardown;
+/// impl Drop for Teardown {
+///     fn drop(&mut self) {}
+/// }
+/// struct Key {
+///     k: u32,
+///     entry: PinTreeEntry<Key>,
+///     _td: Teardown,
+/// }
+/// hal::pin_tree_adapter!(ByK: Key, entry, |a: &Key, b: &Key| a.k.cmp(&b.k));
+/// fn main() {}
+/// ```
+#[macro_export]
+macro_rules! pin_tree_adapter {
+    ($(#[$meta:meta])* $vis:vis $name:ident: $elem:ty, $field:ident, $cmp:expr) => {
+        $(#[$meta])*
+        $vis struct $name;
+
+        impl $crate::ds::pinlist::sealed::PinSealed<$crate::ds::pinlist::sealed::Tree> for $name {}
+
+        impl $crate::ds::pinlist::PinTreeAdapter for $name {
+            type Elem = $elem;
+            fn entry(e: &$elem) -> &$crate::ds::pintree::PinTreeEntry<$elem> {
+                &e.$field
+            }
+            fn cmp(a: &$elem, b: &$elem) -> ::core::cmp::Ordering {
+                ($cmp)(a, b)
+            }
+        }
+
+        // The field is `$elem`'s own (`offset_of!` goes through no `Deref`) and is a
+        // `PinTreeEntry<$elem>` itself: a raw pointer has no deref coercion, so a field that
+        // only derefs to the entry (`ManuallyDrop`, a reference, a box) is refused.
+        const _: usize = ::core::mem::offset_of!($elem, $field);
+        const _: fn(&$elem) -> *const $crate::ds::pintree::PinTreeEntry<$elem> =
+            |e| &raw const e.$field;
+
+        // An `Unpin` element makes the call below ambiguous (two impls apply): refused.
+        const _: fn() = || {
+            trait NotUnpin<M> {
+                fn not_unpin() {}
+            }
+            impl<T: ?Sized> NotUnpin<()> for T {}
+            impl<T: ?Sized + ::core::marker::Unpin> NotUnpin<u8> for T {}
+            <$elem as NotUnpin<_>>::not_unpin();
+        };
+        // An element with a `Drop` impl of its own makes these two impls overlap: refused.
+        // Its `drop` would get `&mut` of the entry and could move it out of a linked element
+        // (`mem::replace`) before the element's memory goes (N8.5a0's review, G1).
+        const _: () = {
+            #[allow(dead_code, reason = "a compile-time check, never named")]
+            trait MustNotImplDrop {}
+            #[allow(drop_bounds, reason = "the bound is the check: an element with a Drop impl")]
+            impl<T: ::core::ops::Drop> MustNotImplDrop for T {}
+            impl MustNotImplDrop for $elem {}
+        };
+    };
+}
+
 /// An element's links on one list of a family (`TAILQ_ENTRY`, `struct circq`); also a ring's
 /// head. Not `Unpin`: the element that holds it is pinned while it is linked.
 pub struct PinEntry<T> {
     /// The next node (`None` past a tail queue's end, or in an empty ring's head).
-    next: Cell<Option<NonNull<PinEntry<T>>>>,
+    pub(super) next: Cell<Option<NonNull<PinEntry<T>>>>,
     /// The previous node.
-    prev: Cell<Option<NonNull<PinEntry<T>>>>,
+    pub(super) prev: Cell<Option<NonNull<PinEntry<T>>>>,
     /// The element this entry was linked for (`None` for a head, or unlinked).
-    this: Cell<Option<NonNull<T>>>,
-    /// The identity of the lock of the list the element is on; 0 when it is on none.
-    owner: AtomicUsize,
+    pub(super) this: Cell<Option<NonNull<T>>>,
+    /// The identity of the lock of the list the element is on (of the queue, for a
+    /// [`crate::ds::pinqueue::PinQueue`]); 0 when it is on none.
+    pub(super) owner: AtomicUsize,
     _pinned: PhantomPinned,
 }
 
@@ -311,13 +687,13 @@ impl<T> PinEntry<T> {
 
     /// The address of this entry, as the links name it.
     #[inline]
-    fn addr(&self) -> NonNull<PinEntry<T>> {
+    pub(super) fn addr(&self) -> NonNull<PinEntry<T>> {
         NonNull::from(self)
     }
 
     /// The links cleared and the entry given up (I2: the identity goes back to 0 last).
     #[inline]
-    fn release(&self) {
+    pub(super) fn release(&self) {
         self.next.set(None);
         self.prev.set(None);
         self.this.set(None);
@@ -342,9 +718,13 @@ impl<T> Drop for PinEntry<T> {
 
 // SAFETY: the cells of an entry are read and written only by holders of a witness of the lock
 // whose identity the entry records (an element's) or its list is bound to (a head's), I2, so
-// two CPUs never touch them at once but as readers; `this` names a `T` that other CPUs reach
-// only shared (`T: Sync`), and the identity is an atomic. Sharing `&PinEntry<T>` across CPUs
-// is therefore sound for `T: Sync`.
+// two CPUs never touch them at once but as readers; on a `PinQueue` (whose identity the entry
+// records instead) by its protocol, Q2-Q3 of `pinqueue.rs`: a cell written under one of its
+// two locks is read beside that write by no one (the tail's `next`, which a span never reads,
+// and the head's and the new element's cells, under the ends mutex every reader of them also
+// holds), and every other cell is written only under both locks exclusively. `this` names a
+// `T` that other CPUs reach only shared (`T: Sync`), and the identity is an atomic. Sharing
+// `&PinEntry<T>` across CPUs is therefore sound for `T: Sync`.
 unsafe impl<T: Sync> Sync for PinEntry<T> {}
 
 // SAFETY: moving an entry to another CPU moves its links and `this`, which name entries and an
@@ -356,24 +736,25 @@ unsafe impl<T: Sync> Send for PinEntry<T> {}
 /// The entry a link names, for as long as the caller's borrows of the list and the witness
 /// (I2, I3).
 #[inline]
-fn entry_at<'a, T>(p: NonNull<PinEntry<T>>) -> &'a PinEntry<T> {
+pub(super) fn entry_at<'a, T>(p: NonNull<PinEntry<T>>) -> &'a PinEntry<T> {
     // SAFETY: `p` was read from a link (a head's or a linked entry's) by a holder of the
-    // list's lock (I2), so it names a linked element's entry or a pinned ring head (I3), which
-    // is alive (I1) and, being pinned, still where the link was made. Only shared references
-    // to entries are ever made (their cells are `Cell`s and an atomic), so this one aliases no
-    // `&mut`. Every caller ties `'a` to its borrows of the list and of the witness: while they
-    // last no change can unlink the node (a change takes the witness mutably), so it stays
-    // linked, hence alive, for `'a`.
+    // list's lock (I2; on a `PinQueue`, under its Q2-Q3), so it names a linked element's entry
+    // or a pinned ring head (I3), which is alive (I1) and, being pinned, still where the link
+    // was made. Only shared references to entries are ever made (their cells are `Cell`s and
+    // an atomic), so this one aliases no `&mut`. Every caller ties `'a` to its borrows of the
+    // list and of the witness (of a queue, of its links witness, Q5): while they last no
+    // change can unlink the node (a change, a queue's `remove`, takes that witness mutably),
+    // so it stays linked, hence alive, for `'a`.
     unsafe { p.as_ref() }
 }
 
 /// The element of a linked entry, pinned: it was linked through `Pin<&T>` (I1).
 #[inline]
-fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
+pub(super) fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
     let t: &'a T = elem_of(n);
     // SAFETY: `Pin`'s contract for the element: it is not moved, nor its memory invalidated or
     // reused, before its drop runs. The element is linked (reached through a link under the
-    // lock, I2), and an element is linked only through a `Pin<&T>` of a type that is not
+    // lock, I2, or a queue's Q3), and an element is linked only through a `Pin<&T>` of a type that is not
     // `Unpin` (I1, `pin_adapter!`'s refusal), whose maker promised exactly that for the
     // element's whole life; this reference names the same element (`this`, I3), so the
     // promise covers it. Its lifetime is the caller's borrows, during which it stays linked.
@@ -383,7 +764,7 @@ fn pinned_of<'a, T>(n: &PinEntry<T>) -> Pin<&'a T> {
 /// The element a linked entry was linked for, for as long as the caller's borrows of the list
 /// and the witness.
 #[inline]
-fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
+pub(super) fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
     let Some(t) = n.this.get() else {
         hal_panic(format_args!(
             "PinList: a link names a head or an unlinked entry"
@@ -391,16 +772,21 @@ fn elem_of<'a, T>(n: &PinEntry<T>) -> &'a T {
     };
     // SAFETY: `this` was set by `link` from the `Pin<&T>` the element was linked through, with
     // its whole provenance (I3), and the entry is still linked (it was reached through a link
-    // under the lock, I2), so the element is alive and in place (I1). Only shared references
-    // to elements are made here; `'a` is tied by every caller to its borrows of the list and
-    // of the witness, during which the element stays linked.
+    // under the lock, I2, or a queue's Q3), so the element is alive and in place (I1). Only
+    // shared references to elements are made here; `'a` is tied by every caller to its
+    // borrows of the list and of the witness (a queue's links witness, Q5), during which the
+    // element stays linked.
     unsafe { t.as_ref() }
 }
 
 /// The element's entry claimed for the lock `id`, `this` set: panics when the adapter names an
 /// entry outside the element (I1) or the element is on a list already.
 #[inline]
-fn link<A: PinAdapter>(e: Pin<&A::Elem>, id: usize, what: &str) -> NonNull<PinEntry<A::Elem>> {
+pub(super) fn link<A: PinAdapter>(
+    e: Pin<&A::Elem>,
+    id: usize,
+    what: &str,
+) -> NonNull<PinEntry<A::Elem>> {
     match try_link::<A>(e, id, what) {
         Some(n) => n,
         None => hal_panic(format_args!("{what}: the element is on a list already")),
@@ -452,19 +838,11 @@ fn linked_entry<'e, A: PinAdapter>(e: &'e A::Elem, id: usize, what: &str) -> &'e
 
 /// Binds a list to the lock `id` on first use; panics when it is bound to another (I2).
 #[inline]
-fn bind(key: &AtomicUsize, id: usize, what: &str) {
-    let k = key.load(Ordering::Relaxed);
-    if k == id {
-        return;
+pub(super) fn bind(key: &AtomicUsize, id: usize, what: &str) {
+    // Two first uses under one lock's shared witness may race: the loser is bound too.
+    if !LockId::bind_key(key, id) {
+        another_lock(what);
     }
-    if k == 0
-        && key
-            .compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        return;
-    }
-    another_lock(what);
 }
 
 /// [`bind`]'s refusal, out of the operations' line.
@@ -1860,6 +2238,29 @@ mod tests {
         words.remove(&mut w, &b);
         names.remove(&mut w, &c);
         assert!(words.is_empty(&w) && names.is_empty(&w));
+    }
+
+    /// Two readers make the first use of a fresh list at once under one lock's shared
+    /// witness (N8.5a0's review, F2): both bind it to that lock, neither is refused. Many
+    /// rounds, each with a fresh list.
+    #[test]
+    fn two_first_readers_bind_a_fresh_list_without_a_refusal() {
+        testutil::install();
+        let rwl: &'static crate::sync::rwlock::RawRwlock =
+            Box::leak(Box::new(crate::sync::rwlock::RawRwlock::new("pinlist")));
+        for _ in 0..300 {
+            let l: PinList<ByE> = PinList::new();
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|sc| {
+                for _ in 0..2 {
+                    sc.spawn(|| {
+                        let r = rwl.read();
+                        gate.wait();
+                        assert!(l.is_empty(&r));
+                    });
+                }
+            });
+        }
     }
 }
 /* </TESTS> */

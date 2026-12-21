@@ -16,6 +16,8 @@ which lock guards the links (`docs/IDIOMS.md`: the rows on the `'static` TAILQ/R
 | `hal::list::List`, `hal::tree::Tree` | `&'static`, never freed (the page array, the pmemranges) | the caller's, unchecked | 2026-10-17 (N3) |
 | `hal::owned::OwnedTree`, `OwnedList` (+ `SecondaryTree`, `SecondaryList`, `Member`, `SecondaryRef`) | a `PoolBox` the container owns and gives back | `&mut self` | 2026-10-18 (N3) |
 | `hal::pinlist::PinList`, `PinRing` | pinned anywhere, a stack frame included | a witness of one lock, checked at every call | 2026-10-21 (N4) |
+| `hal::pinqueue::PinQueue` | pinned anywhere (pf's states: pool items), the same `PinEntry` | two: the ends' (a mutex) and the links' (a rwlock), both checked at every call | 2026-12-21 (N8.5a0) |
+| `hal::pintree::PinTree` | pinned anywhere, lent not owned (pf's keys, states, kifs, anchors, tables, sources) | a witness of one lock, checked at every call | 2026-12-21 (N8.5a0) |
 
 Every method of these containers does, besides what the table says, a constant number of
 checks: `List`/`Tree` an atomic claim of the entry on insert; `PinList`/`PinRing` one atomic
@@ -76,6 +78,60 @@ one poison load and one identity compare. None of them walks to check.
 | `concat(w, other)` | `CIRCQ_CONCAT` | O(1): four pointer writes |
 | `bound(w)` | | O(1): the binding checked once for the view |
 | `BoundRing::{witness, data_mut, first, remove_first, move_first, concat}` | as above | O(1) each |
+
+## `hal::pinqueue::PinQueue` (`struct pf_state_list`: TAILQ, pinned elements, two locks)
+
+The C's protocol (`pfvar_priv.h`, the comment over `struct pf_state_list`): `pfs_mtx` keeps the
+head and tail, `pfs_rwl` the links. A walker takes a snapshot of the ends under the mutex and
+walks to the snapshot's tail under the rwlock shared, while inserts go on at the tail; a
+removal holds both. Each method does, besides the table, one atomic compare per lock it
+binds and, on a removal or a `span_from`, one of the element's queue identity, as `PinList`'s
+checks. Beyond the C's pointer writes, `insert_tail` claims the element's identity by one
+compare-and-swap (`Acquire`) and `remove` gives it back by one `Release` store, where the C's
+`TAILQ_INSERT_TAIL` and `TAILQ_REMOVE` do neither.
+
+| Method | C | Order |
+|---|---|---|
+| `new` | `TAILQ_HEAD_INITIALIZER` + `mtx_init` + `rw_init` | O(1) |
+| `is_empty(ends)` | `TAILQ_EMPTY` under `pfs_mtx` | O(1) |
+| `insert_tail(ends, e)` | `pf_state_list_insert`'s `TAILQ_INSERT_TAIL` under `pfs_mtx` | O(1): the C's pointer writes, plus the identity's compare-and-swap; no reference counted (the caller pairs it with its own, below) |
+| `span(links, ends)` | `mtx_enter`, `TAILQ_FIRST`, `TAILQ_LAST`, `mtx_leave` (`pf_purge_expired_states`' fresh snapshot, `pfsync_bulk_snd_start`) | O(1) to make: two loads |
+| `span_from(links, ends, cur)` | the purge's static `cur` and pfsync's `snd_next` resumed with a fresh tail | O(1): one identity compare, two loads |
+| `Span::next` | `TAILQ_NEXT` until `state == tail` | O(1) a step, two plain loads (the entry's `next`, and its `this`, the element it was linked for, checked non-null), where the C's macro is one load; O(k) the walk; no count taken per step, as the C takes none under `pfs_rwl` |
+| `remove(links, ends, e)` | `pf_state_list_remove`'s `TAILQ_REMOVE` under `pfs_rwl` written and `pfs_mtx` | O(1): the C's pointer writes, plus the ends' fix when `e` is the head or the tail, the identity check before and the identity's `Release` store after |
+
+The C's `pf_state_ref` at insert and `pf_state_unref` at removal are the caller's: N8.5a keeps
+the list's reference as a parked count of the state's `PoolArc` (`PoolArc::park` at insert,
+`PoolArc::drop_parked` at removal, one RMW each, the C's pair).
+
+## `hal::pintree::PinTree` (RBT, pinned elements the tree lends, one lock)
+
+On `hal::owned`'s red-black engine (the same `rb_link`, `rb_remove`, `rb_next` as
+`OwnedTree`). Each method does, besides the table, one load and compare of the lock's binding,
+and each node it visits two loads and a compare (the tree's identity and the entry's owner)
+before its links are read, where the C's `RBT_LEFT`/`RBT_RIGHT` read the link alone (as
+`OwnedTree`'s `view`).
+
+| Method | C | Order |
+|---|---|---|
+| `new` | `RBT_INITIALIZER` | O(1) |
+| `is_empty(w)` | `RBT_EMPTY` | O(1) |
+| `find(w, key)`, `nfind(w, key)` | `RBT_FIND`, `RBT_NFIND` (a key element on the stack, as `pf_find_state`'s) | O(log n) |
+| `min(w)` | `RBT_MIN` | O(log n) |
+| `next(w, e)` | `RBT_NEXT` | O(log n) worst, O(1) amortised over a walk; never a `find` per step |
+| `iter(w)` | `RBT_FOREACH` | O(log n) to make, O(1) amortised a step, O(n) the walk |
+| `insert(w, e)` | `RBT_INSERT`: `None`, or the collider lent with the witness shared | O(log n): the search, the C's link and rebalance writes; beyond the C, the entry's within check (address arithmetic and one compare) and one compare-and-swap of its identity (`Acquire`) |
+| `remove(w, e)` | `RBT_REMOVE` | O(log n): the C's unlink and rebalance writes, then the entry's clear; beyond the C, the identity check before and its `Release` store after |
+
+No reference is counted: the tree holds none, as the C's `tree_id` holds none; a tree that
+keeps its element alive (`pf_statetbl`'s key) parks one in the element's `PoolArc` beside it
+(`PoolArc::park` at insert, `PoolArc::drop_parked` at remove, one RMW each, the C's
+`pf_state_key_ref`/`unref` pair).
+
+Per new pf state (N8.5a's use of both containers): at most 4 identity compare-and-swaps where
+`pf_state_insert` writes plain links (the state list's, the `tree_id` tree's, and the two keys'
+trees when both keys are new; 3 when the wire and stack keys are one), and as many `Release`
+stores at its removal.
 
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 
@@ -262,6 +318,8 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `TypedPool::set_hardlimit`, `BoxPool::set_hardlimit` (N6.6a0) | `pool_sethardlimit` | O(1): the pool's lock pair and one compare with `pr_nout` |
 | `PoolArc::from_ref`, `try_from_ref`, `clone`, `count`, `ptr_eq`, `try_last`, `get_mut`, `erase`, `leak`, `as_pin`, `as_ptr` | the refcount | O(1), one atomic |
 | `PoolBox::leak`, `as_pin`, `as_ptr`, `ptr_eq` | | O(1) |
+| `PoolArc::forget`, `adopt` | a reference parked in a word of legacy memory and taken back (`FREF`/`FRELE` across a unix-domain message) | O(1), one atomic each (`adopt` a compare-and-swap loop) |
+| `PoolArc::park(&h)`, `PoolArc::drop_parked(&v)` (N8.5a0) | an index's own reference: `pf_state_ref` + `TAILQ_INSERT_TAIL`, `TAILQ_REMOVE` + `pf_state_unref` (and the keys' `RBT_INSERT`/`RBT_REMOVE`) | O(1). `park` is one atomic add, as the C's `refcnt_take`. `drop_parked` is the homed check (the value's `PoolHome` read and compared with its address, then the pool's flag) and a compare-and-swap loop, where the C's `refcnt_rele` is one atomic decrement; a `forget` of a clone and an `adopt` then a drop would be two read-modify-writes |
 | `StaticArena::extend`, `init_arena` | | O(N) once, at init |
 | `MBox::new`, `MArray::new` | `malloc(9)` | O(1) amortized: the bucket's free list; `km_alloc` when the bucket is empty (below) |
 | drop of an `MBox`/`MArray` | `free(9)` | O(1) |
@@ -290,6 +348,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `SaWords::read` (a record's own socket address copied, N6.5e) | O(1): at most four relaxed loads (`SA_READ_MAX` bytes) |
 | `Guarded::new_net` (a net cell, N6.5e), its `get`, `get_mut` | O(1): `const` to make; an access is one key compare, as every `Guarded`'s |
 | `LoanSlot::update`, `replace`, `take` (a value lent out and put back, never shared: `inp_options`, N6.6a0) | O(1): one compare-and-swap in and one store out (the `ReadMostly` writer's claim), spinning while another user holds it; no readers |
+| `ArcSlot::set_if_none`, `get`, `take` (one word holding a `PoolArc` or nothing: pf's `sk_reverse`, N8.5a0) | O(1), each besides one load and compare of the lock's binding: `set_if_none` one compare-and-swap (`Release`), as the C's `atomic_cas_ptr`, and the handle's reference moved in (no count); `get` one `Acquire` load (an `ldar` on arm64), where the C reads a plain pointer, no count; `take` one swap, the reference moved out as a handle. The slot is two words (the pointer and the binding): 8 bytes more per key than the C's `sk_reverse` pointer |
 | `ExclGuarded::get`, `get_mut` (a `Guarded` of a `Send`-only value, opened by exclusive witnesses only, N6.6a0) | O(1): the key compare of every `Guarded` |
 | `IfaList::first`, `IfaList::next`, `IfaList::iter` a step (an interface's addresses, N6.5e) | O(1): the cell's key compare, the handle's arm, one load |
 | `IfaList::insert_tail`, `IfaList::remove` (`ifa_add`, `ifa_del`) | O(n): a walk to the last address or to the predecessor, one handle clone and drop for that one's cell (the C's `TAILQ` is O(1); control paths only, D-4) |

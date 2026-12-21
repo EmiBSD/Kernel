@@ -267,9 +267,9 @@ use crate::ds::link::Link;
 use crate::mem::pool::{BoxPool, PoolBox, Pooled};
 
 /// `RB_BLACK`.
-const BLACK: u8 = 0;
+pub(super) const BLACK: u8 = 0;
 /// `RB_RED`.
-const RED: u8 = 1;
+pub(super) const RED: u8 = 1;
 /// The most counted links an element takes ([`OwnedEntry`]'s `indexed`): half the range, so
 /// a count never wraps to 0 (I4), even while panics unwind.
 const COUNT_LIMIT: u32 = u32::MAX / 2;
@@ -496,31 +496,48 @@ impl<T: 'static> Default for SecondaryEntry<T> {
 
 /// The links of one node as the red-black engine sees them.
 #[derive(Clone, Copy)]
-struct View<'a, T: 'static> {
+pub(super) struct View<'a, T: 'static> {
     left: &'a AtomicPtr<T>,
     right: &'a AtomicPtr<T>,
     parent: &'a AtomicPtr<T>,
     color: &'a AtomicU8,
 }
 
-impl<T: 'static> View<'_, T> {
+impl<'a, T: 'static> View<'a, T> {
+    /// The view of a node whose links are these cells: [`crate::ds::pintree`]'s entry, the
+    /// engine's one user outside this module.
     #[inline]
-    fn left(&self) -> Option<NonNull<T>> {
+    pub(super) const fn new(
+        left: &'a AtomicPtr<T>,
+        right: &'a AtomicPtr<T>,
+        parent: &'a AtomicPtr<T>,
+        color: &'a AtomicU8,
+    ) -> Self {
+        Self {
+            left,
+            right,
+            parent,
+            color,
+        }
+    }
+
+    #[inline]
+    pub(super) fn left(&self) -> Option<NonNull<T>> {
         get(self.left)
     }
 
     #[inline]
-    fn right(&self) -> Option<NonNull<T>> {
+    pub(super) fn right(&self) -> Option<NonNull<T>> {
         get(self.right)
     }
 
     #[inline]
-    fn parent(&self) -> Option<NonNull<T>> {
+    pub(super) fn parent(&self) -> Option<NonNull<T>> {
         get(self.parent)
     }
 
     #[inline]
-    fn color(&self) -> u8 {
+    pub(super) fn color(&self) -> u8 {
         self.color.load(Mem::Relaxed)
     }
 
@@ -2150,8 +2167,10 @@ pub fn pinned<A: OwnedAdapter>(e: &A::Elem) -> Option<Pin<&A::Elem>> {
 }
 
 /// What the red-black engine needs from a tree: its root, a node's links (checked to be
-/// this tree's, I2), and the augment of a node.
-trait Rb {
+/// this tree's, I2), and the augment of a node. `pub(super)` with the engine's functions
+/// for one other implementor, [`crate::ds::pintree::PinTree`] (N8.5a0): the engine is safe
+/// code over atomic cells, and each implementor proves its own `view`'s deref.
+pub(super) trait Rb {
     type T: 'static;
     /// Whether `augment_walk` does anything.
     const AUGMENTED: bool;
@@ -2206,18 +2225,18 @@ impl Drop for Mutating<'_> {
 
 /// A pointer read from a link.
 #[inline]
-fn get<T>(a: &AtomicPtr<T>) -> Option<NonNull<T>> {
+pub(super) fn get<T>(a: &AtomicPtr<T>) -> Option<NonNull<T>> {
     NonNull::new(a.load(Mem::Relaxed))
 }
 
 /// A link set (`None`: `NULL`).
 #[inline]
-fn put<T>(a: &AtomicPtr<T>, v: Option<NonNull<T>>) {
+pub(super) fn put<T>(a: &AtomicPtr<T>, v: Option<NonNull<T>>) {
     a.store(v.map_or(ptr::null_mut(), NonNull::as_ptr), Mem::Relaxed);
 }
 
 /// A fresh container identity (I2).
-fn fresh_id() -> usize {
+pub(super) fn fresh_id() -> usize {
     let id = NEXT_ID.fetch_add(1, Mem::Relaxed);
     if id == 0 || id == usize::MAX {
         hal_panic(format_args!("owned: container identities exhausted"));
@@ -2356,7 +2375,7 @@ fn reclaim<T: 'static>(p: NonNull<T>, pool: &'static BoxPool<T>) -> PoolBox<T> {
     clippy::unnecessary_wraps,
     reason = "shares the Option shape of rb_next_from and rb_prev_from, which return it from rb_min and rb_max and can end the walk"
 )]
-fn rb_min<R: Rb>(t: &R, x: NonNull<R::T>) -> Option<NonNull<R::T>> {
+pub(super) fn rb_min<R: Rb>(t: &R, x: NonNull<R::T>) -> Option<NonNull<R::T>> {
     let mut n = x;
     while let Some(l) = t.view(n).left() {
         n = l;
@@ -2380,7 +2399,7 @@ fn rb_max<R: Rb>(t: &R, x: NonNull<R::T>) -> Option<NonNull<R::T>> {
 
 /// `RBT_NEXT(x)`.
 #[inline]
-fn rb_next<R: Rb>(t: &R, x: NonNull<R::T>) -> Option<NonNull<R::T>> {
+pub(super) fn rb_next<R: Rb>(t: &R, x: NonNull<R::T>) -> Option<NonNull<R::T>> {
     rb_next_from(t, x, &t.view(x))
 }
 
@@ -2439,7 +2458,12 @@ fn rb_augment<R: Rb>(t: &R, x: NonNull<R::T>) {
 
 /// `_rb_insert` after the search: `x` (its entry carrying the tree's identity, links unset)
 /// linked as a red leaf under `parent` on the side `went` says, then `rbe_insert_color`.
-fn rb_link<R: Rb>(t: &R, x: NonNull<R::T>, parent: Option<NonNull<R::T>>, went: Ordering) {
+pub(super) fn rb_link<R: Rb>(
+    t: &R,
+    x: NonNull<R::T>,
+    parent: Option<NonNull<R::T>>,
+    went: Ordering,
+) {
     let xv = t.view(x);
     put(xv.parent, parent);
     put(xv.left, None);
@@ -2591,7 +2615,7 @@ fn rb_insert_color<R: Rb>(t: &R, x: NonNull<R::T>) {
 
 /// `rbe_remove(old)`: takes `old` out of the tree (its own links are left for the caller to
 /// clear), with the augment calls and `rbe_remove_color` of the C.
-fn rb_remove<R: Rb>(t: &R, old: NonNull<R::T>) {
+pub(super) fn rb_remove<R: Rb>(t: &R, old: NonNull<R::T>) {
     let ov = t.view(old);
     let (child, parent, color) = match (ov.left(), ov.right()) {
         (None, c) | (c, None) => {
