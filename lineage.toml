@@ -21600,7 +21600,7 @@ reason = "N2.4a (decision 22): the kernel side of KernelApi (the type is hal::ap
 [[extra]]
 rust = "sys/kernel/api/base.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs) and, since N8.8b, getentropy(2) (rnd.rs; the user's approval of 2026-12-21): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/event.rs"
@@ -21645,7 +21645,7 @@ reason = "N2.4a (decisions 21, 22): the ABI's system call table, one Native | Le
 [[extra]]
 rust = "sys/abi/base.rs"
 crate = "abi"
-reason = "N7 (decision 52's slice): the translations of sysctl(2), sendsyslog(2) and reboot(2), kernel::base, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+reason = "N7 (decision 52's slice): the translations of sysctl(2), sendsyslog(2), reboot(2) and (N8.8b) getentropy(2), kernel::base, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
 
 [[extra]]
 rust = "sys/abi/event.rs"
