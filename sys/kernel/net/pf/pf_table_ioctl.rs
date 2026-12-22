@@ -975,18 +975,15 @@ pub fn pfr_add_tables(tbl: &PfrBuf<'_, PfrTable>, size: i32, flags: i32) -> Resu
                             .find(|r| pfr_table_compare(&q.pfrkt_t, r).is_eq())
                             .and_then(PoolArc::from_ref)
                     });
-                    let root = match root {
-                        Some(r) => {
-                            spare.push(&mut own, &q);
-                            r
-                        }
-                        None => {
-                            // The main ruleset is there: `p` is on an anchor.
-                            let attached = pfr_ktable_attach_ruleset(w, &q);
-                            kassert!(attached);
-                            ready.push(&mut own, &q);
-                            q
-                        }
+                    let root = if let Some(r) = root {
+                        spare.push(&mut own, &q);
+                        r
+                    } else {
+                        // The main ruleset is there: `p` is on an anchor.
+                        let attached = pfr_ktable_attach_ruleset(w, &q);
+                        kassert!(attached);
+                        ready.push(&mut own, &q);
+                        q
                     };
                     pfr_set_root(&p, root);
                 }
@@ -1363,16 +1360,15 @@ fn pfr_define_ktable(
     let kt = pfr_create_ktable_attached(w, tbl, 0, wait).ok_or(Errno::ENOMEM)?;
     if !kt.anchor().is_empty() {
         let key = pfr_root_key(tbl);
-        let rt = match pfr_lookup_table(w, &key) {
-            Some(rt) => rt,
-            None => {
-                let Some(rt) = pfr_create_ktable_attached(w, &key, 0, wait) else {
-                    pfr_destroy_ktable(w, &kt, false);
-                    return Err(Errno::ENOMEM);
-                };
-                tableq.push(&mut **w, &rt);
-                rt
-            }
+        let rt = if let Some(rt) = pfr_lookup_table(w, &key) {
+            rt
+        } else {
+            let Some(rt) = pfr_create_ktable_attached(w, &key, 0, wait) else {
+                pfr_destroy_ktable(w, &kt, false);
+                return Err(Errno::ENOMEM);
+            };
+            tableq.push(&mut **w, &rt);
+            rt
         };
         pfr_set_root(&kt, rt);
     }
@@ -1694,15 +1690,14 @@ pub fn pfr_attach_table(
     // empty, nothing.
     tbl.pfrt_anchor = rs.path;
 
-    let kt = match pfr_lookup_table(w, &tbl) {
-        Some(kt) => kt,
-        None => {
-            // Holds `rs` on its trees while a table that may fail comes and goes.
-            hold_ruleset(w, rs, 1);
-            let kt = pfr_make_attached(w, &tbl, wait);
-            hold_ruleset(w, rs, -1);
-            kt?
-        }
+    let kt = if let Some(kt) = pfr_lookup_table(w, &tbl) {
+        kt
+    } else {
+        // Holds `rs` on its trees while a table that may fail comes and goes.
+        hold_ruleset(w, rs, 1);
+        let kt = pfr_make_attached(w, &tbl, wait);
+        hold_ruleset(w, rs, -1);
+        kt?
     };
     let refs = &kt.run.get(&**w).pfrkt_refcnt[PFR_REFCNT_RULE];
     let n = refs.get();
@@ -1724,16 +1719,15 @@ fn pfr_make_attached(w: &mut PfWrite, tbl: &PfrTable, wait: i32) -> Option<PfrKt
     let kt = pfr_create_ktable_attached(w, tbl, gettime(), wait)?;
     if !kt.anchor().is_empty() {
         let key = pfr_root_key(tbl);
-        let rt = match pfr_lookup_table(w, &key) {
-            Some(rt) => rt,
-            None => {
-                let Some(rt) = pfr_create_ktable_attached(w, &key, 0, wait) else {
-                    pfr_destroy_ktable(w, &kt, false);
-                    return None;
-                };
-                pfr_insert_ktable(w, &rt);
-                rt
-            }
+        let rt = if let Some(rt) = pfr_lookup_table(w, &key) {
+            rt
+        } else {
+            let Some(rt) = pfr_create_ktable_attached(w, &key, 0, wait) else {
+                pfr_destroy_ktable(w, &kt, false);
+                return None;
+            };
+            pfr_insert_ktable(w, &rt);
+            rt
         };
         pfr_set_root(&kt, rt);
     }

@@ -747,6 +747,7 @@ pub(super) fn pfr_destroy_kentry(w: &mut PfWrite, ke: PfrKentryRef) {
     {
         pfi_kif_unref(w, &kif, PFI_KIF_REF_ROUTE);
     }
+    drop(ke);
 }
 
 /// `pfr_insert_kentries`: the queue's entries into `kt`. When one cannot be put in the tree the
