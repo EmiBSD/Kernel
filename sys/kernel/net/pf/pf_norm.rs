@@ -1642,10 +1642,11 @@ fn tcp_stateful(
     kassert!(s.is_some() || d.is_some());
     keep_ttl(pd, s, reason)?;
     let got = modulate_timestamps(pd, reason, st, [s, d], writeback)?;
-    idle_out_of_paws(st, s, d);
+    let uptime = getmicrouptime();
+    idle_out_of_paws(st, s, d, uptime.tv_sec);
     if let (Some(s), Some(d)) = (with_flags(s, PFSS_PAWS), with_flags(d, PFSS_PAWS)) {
         match got {
-            Some(ts) => check_paws(pd, reason, st, [s, d], [src, dst], ts)?,
+            Some(ts) => check_paws(pd, reason, st, [s, d], [src, dst], ts, uptime)?,
             None => check_missing(pd, reason, st, s, [src, dst])?,
         }
     }
@@ -1750,15 +1751,14 @@ fn modulate_timestamps(
 
 /// Ends the PAWS checks of a peer idle for too long: the fastest clock allowed, 1 ms, wraps
 /// in 24 days; the lower bound of the echoed timestamp only holds for half of that, the first
-/// 12 days of the connection (XXX until there is a better one).
-fn idle_out_of_paws(st: &PfState, s: Option<&PfStateScrub>, d: Option<&PfStateScrub>) {
+/// 12 days of the connection (XXX until there is a better one). The time is `uptime`.
+fn idle_out_of_paws(st: &PfState, s: Option<&PfStateScrub>, d: Option<&PfStateScrub>, uptime: i64) {
     const TS_MAX_IDLE: i64 = 24 * 24 * 60 * 60;
     const TS_MAX_CONN: i64 = 12 * 24 * 60 * 60;
 
-    let now = getmicrouptime().tv_sec;
-    let idle = |s: &&PfStateScrub| now - s.pfss_last_sec.get() > TS_MAX_IDLE;
-    let old = getuptime() - i64::from(st.conf.creation) > TS_MAX_CONN;
-    let s = with_flags(s, PFSS_PAWS).filter(|s| old || idle(s));
+    let idle = |s: &&PfStateScrub| uptime - s.pfss_last_sec.get() > TS_MAX_IDLE;
+    let old = || getuptime() - i64::from(st.conf.creation) > TS_MAX_CONN;
+    let s = with_flags(s, PFSS_PAWS).filter(|s| idle(s) || old());
     let d = with_flags(d, PFSS_PAWS).filter(idle);
     for (s, name) in [(s, "src"), (d, "dst")] {
         if let Some(s) = s {
@@ -1771,9 +1771,9 @@ fn idle_out_of_paws(st: &PfState, s: Option<&PfStateScrub>, d: Option<&PfStateSc
     }
 }
 
-/// Validates that the timestamps `ts` of a packet, from the peer of `s` to that of `d`, are
-/// "in window", as sequence numbers are, against who inserts packets blindly. The bounds, by
-/// RFC 1323 and what follows from it:
+/// Validates that the timestamps of a packet, which came at `uptime` from the peer of `s` to
+/// that of `d`, are "in window", as sequence numbers are, against who inserts packets
+/// blindly. The bounds, by RFC 1323 and what follows from it:
 ///
 /// - the timestamp is not before the last one the other peer echoed: that packet was
 ///   acknowledged already;
@@ -1790,6 +1790,7 @@ fn check_paws(
     [s, d]: [&PfStateScrub; 2],
     states: [i32; 2],
     (tsval, tsecr): (u32, u32),
+    uptime: Timeval,
 ) -> Result<(), u8> {
     /// RFC max TS freq of 1Khz + 10% skew
     const TS_MAXFREQ: i64 = 1100;
@@ -1806,7 +1807,7 @@ fn check_paws(
         tv_sec: s.pfss_last_sec.get(),
         tv_usec: s.pfss_last_usec.get(),
     };
-    let idle = getmicrouptime().sub(last);
+    let idle = uptime.sub(last);
     let ticks = (idle.tv_sec.wrapping_add(i64::from(fudge as i32)))
         .wrapping_mul(TS_MAXFREQ)
         .wrapping_add(idle.tv_usec / (TS_MICROSECS / TS_MAXFREQ)) as u32;
