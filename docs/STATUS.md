@@ -11,10 +11,10 @@ Done (N7: docs/JOURNAL.md, tag `n7-devices`). N8, running the image: the coverag
 structures (0a-0e); the crypto crate (1) and crypto(9) (2); every device row, ptm(4) and getentropy(2)
 (8a, 8b); `/dev/tty` and doas's timeout (8c); PF_KEY's address checks (6a2); WireGuard's Noise and cookies (4a). In `sys/kernel/`, unwired
 until N8.7: pf's data model (5a0, 5a), anchors and tables (5b), queues (5d), packet handles (5g0), the
-normaliser (5f, all but its purge), states (5e), and the first runs of fingerprints (5c) and rules (5g1);
+normaliser (5f), states (5e), and the first runs of fingerprints (5c) and rules (5g1);
 PF_KEY's messages (6a) and conversions (6b3), IPsec's SAs (6b1) and policies (6b2), the transforms' ground (6c1a), enc(4)
 and ipip (6c2a). C bugs found: OPENBSD_BUGS 472-658.
-Next: under way 4b (wg(4)), 5c run B, 5f's purge, 5i (pflog, pflow), 6d run A (the PF_KEY socket),
+Next: under way 4b (wg(4)), 5c run B, 5i (pflog, pflow), 6c2c (IPsec's output), 6d run A (the PF_KEY socket),
 9b (exec), 1b (keys left on the stack); then 5g1 run 2, 5g2, 5h, 9a, 3; up
 to eight agents at once. Decisions 60 to 63 settle what the C's bugs asked.
 Owed at the N8 close: the IDIOMS line for the dev-only inline, the dev image size against N7,
