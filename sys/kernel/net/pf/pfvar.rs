@@ -95,8 +95,9 @@
 //!   Invariant: unlinking a rule clears its `skip[]` (a detached rule is never walked, and a
 //!   chain of dead rules held by one state would otherwise drop recursively).
 //! - `pf_pool` ([`PfPool`]): the configuration in the rule's `wire` (`nat`, `rdr`, `route`),
-//!   `addr`'s operand and `kif` handles `[I]`, `counter`, `tblidx`, `states`, `curweight` in
-//!   `run` (PF: `pf_map_addr`).
+//!   `addr`'s operand handle `[I]`; `counter`, `tblidx`, `states`, `curweight`, and `kif`
+//!   and `weight`, which a pool over a table takes from the entry it picks
+//!   (`pf_table.c:2738-2790`), in `run` (PF: `pf_map_addr`, `pfr_pool_get`).
 //! - `pf_addr_wrap`'s union `p` ([`PfAddrHandle`]): the dynamic address or the table the
 //!   operand names, `[I]`; the counts the C writes into the union on the way out are the
 //!   handle's to give.
@@ -119,10 +120,18 @@
 //! - `pf_src_node` ([`PfSrcNode`]): `entry` (PF), `addr`, `rule`, `kif`, `creation`, `af`,
 //!   `naf`, `type` `[I]`; `bytes`, `packets`, `conn_rate` (none) relaxed words; `conn` an
 //!   `AtomicU32` (the C's `atomic_inc_int_nv`); `raddr`, `states`, `expire` in `run` (PF).
-//! - `pfr_ktable` ([`PfrKtable`]): name, anchor `[I]` (the tree key), `pfrkt_flags`
-//!   (written under PF, read on the packet path) and the packet and byte counters (none) and
-//!   `match`/`nomatch` relaxed words; `pfrkt_shadow`, `pfrkt_root`, `pfrkt_rs`, the counts,
-//!   `larg`, `nflags`, `tzero` and the weights in `run` (PF).
+//! - `pfr_ktable` ([`PfrKtable`]): `pfrkt_t` the wire image it was made from, `[I]` (its
+//!   name and anchor are the tree's key; the flags in it are the ones received);
+//!   `pfrkt_flags` the live flags (written under PF, read by `pfr_update_stats` with no lock)
+//!   and `match`/`nomatch` (written under PF by the rule evaluation) relaxed words. What
+//!   several softnets change at once without `PF_LOCK` counts exactly, by `fetch_add`: the
+//!   packet and byte counters (`pfr_update_stats`, `pf.c:8273-8291`; the C's `++` loses updates,
+//!   `docs/OPENBSD_BUGS.md` 55), `pfrkt_cnt` and `pfrkt_refcntcost` (`pfr_insert_kentry` from
+//!   `pf_src_connlimit`, `pf.c:816`). `pfrkt_root` is set once, before the table is shared
+//!   (`pf_table.c:1670, 1964, 1974, 2604`); the weights are relaxed words. `pfrkt_shadow`,
+//!   `pfrkt_rs`, the references, `larg`, `nflags`, `tzero` and the links `pfr_add_tables`
+//!   needs for its list of new tables and their parked roots (`pf_table.c:1556-1670`) are in
+//!   `run` (PF).
 //! - `pf_queuespec` ([`PfQueuespec`]): `wire` `[I]`, `entries` a `PinEntry` (PF), `kif` `[I]`.
 //! - `pf_status` ([`PfStatus`], [`PF_STATUS`]): relaxed words (the C's counters race,
 //!   `REASON_SET`), `fcounters` per-CPU (`counters_alloc(FCNT_MAX)`), `ifname` and
@@ -138,7 +147,7 @@
 
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::owned::OwnedEntry;
@@ -191,7 +200,8 @@ pub enum PfAddrHandle {
     Tbl(PfrKtableRef),
 }
 
-/// The members of a `pf_pool` that `pf_map_addr` and the state counts change (PF).
+/// The members of a `pf_pool` that `pf_map_addr`, `pfr_pool_get` and the state counts change
+/// (PF).
 #[derive(Default)]
 pub struct PfPoolRun {
     /// `counter`.
@@ -202,25 +212,32 @@ pub struct PfPoolRun {
     pub states: Cell<u64>,
     /// `curweight`.
     pub curweight: Cell<u16>,
+    /// `kif`: the rule's, then the picked table entry's.
+    pub kif: Cell<Option<PfiKifRef>>,
+    /// `weight`: the rule's, then the picked table entry's.
+    pub weight: Cell<u16>,
 }
 
 /// `struct pf_pool` in the kernel: its configuration is in the rule's wire image.
 pub struct PfPool {
     /// `addr.p`.
     pub addr: PfAddrHandle,
-    /// `kif`.
-    pub kif: Option<PfiKifRef>,
-    /// `counter`, `tblidx`, `states`, `curweight` (PF, part 0).
+    /// `counter`, `tblidx`, `states`, `curweight`, `kif`, `weight` (PF, part 0).
     pub run: ExclGuarded<PfPoolRun>,
 }
 
 impl PfPool {
-    /// A pool naming `addr` and `kif`, its run state zero, its cells on `PF_LOCK`.
-    pub fn new(addr: PfAddrHandle, kif: Option<PfiKifRef>) -> Self {
+    /// A pool naming `addr`, starting on `kif` with `weight` (its wire image's), the rest of
+    /// its run state zero, its cells on `PF_LOCK`.
+    pub fn new(addr: PfAddrHandle, kif: Option<PfiKifRef>, weight: u16) -> Self {
+        let run = PfPoolRun {
+            kif: Cell::new(kif),
+            weight: Cell::new(weight),
+            ..PfPoolRun::default()
+        };
         Self {
             addr,
-            kif,
-            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfPoolRun::default()),
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, run),
         }
     }
 }
@@ -725,12 +742,8 @@ hal::pin_tree_adapter!(
 pub struct PfrKtableRun {
     /// `pfrkt_shadow`.
     pub pfrkt_shadow: Cell<Option<PfrKtableRef>>,
-    /// `pfrkt_root`.
-    pub pfrkt_root: Cell<Option<PfrKtableRef>>,
     /// `pfrkt_rs`: the anchor whose ruleset it belongs to.
     pub pfrkt_rs: Cell<Option<PfAnchorRef>>,
-    /// `pfrkt_cnt`.
-    pub pfrkt_cnt: Cell<i32>,
     /// `pfrkt_refcnt[PFR_REFCNT_MAX]`.
     pub pfrkt_refcnt: [Cell<i32>; PFR_REFCNT_MAX],
     /// `pfrkt_tzero`.
@@ -739,12 +752,12 @@ pub struct PfrKtableRun {
     pub pfrkt_larg: Cell<i64>,
     /// `pfrkt_nflags`.
     pub pfrkt_nflags: Cell<i32>,
-    /// `pfrkt_refcntcost`.
-    pub pfrkt_refcntcost: Cell<u64>,
-    /// `pfrkt_gcdweight`.
-    pub pfrkt_gcdweight: Cell<u16>,
-    /// `pfrkt_maxweight`.
-    pub pfrkt_maxweight: Cell<u16>,
+    /// The next table of `pfr_add_tables`' list of new ones (the C's `auxq`, linked through
+    /// `pfrkt_workq`). Its walk empties the list, so no chain is left to drop.
+    pub aux_next: Cell<Option<PfrKtableRef>>,
+    /// The root `pfr_add_tables` made beside this table, until it knows whether the anchor's
+    /// table exists already (the C parks it in `pfrkt_root`).
+    pub aux_root: Cell<Option<PfrKtableRef>>,
 }
 
 /// `struct pfr_ktable` (its radix pair and entries: N8.5b's).
@@ -754,19 +767,29 @@ pub struct PfrKtable {
     pub pfrkt_tree: PinTreeEntry<PfrKtable>,
     /// `pfrkt_workq`: a transaction's work list.
     pub pfrkt_workq: PinEntry<PfrKtable>,
-    /// `pfrkt_name`.
-    pub pfrkt_name: [u8; PF_TABLE_NAME_SIZE],
-    /// `pfrkt_anchor`.
-    pub pfrkt_anchor: [u8; PATH_MAX],
-    /// `pfrkt_flags`: written under PF, read on the packet path.
+    /// `pfrkt_t`: the image the table was made from ([`PfrKtable::name`],
+    /// [`PfrKtable::anchor`]); its `pfrt_flags` are the ones received, not the live ones.
+    pub pfrkt_t: PfrTable,
+    /// `pfrkt_root`: the main ruleset's table of this name, set once before the table is
+    /// shared.
+    pub pfrkt_root: OnceStatic<PfrKtableRef>,
+    /// `pfrkt_flags`: the live flags, written under PF, read on the packet path with none.
     pub pfrkt_flags: AtomicCell<u32>,
-    /// `pfrkt_packets[PFR_DIR_MAX][PFR_OP_TABLE_MAX]` (none).
-    pub pfrkt_packets: [[AtomicCell<u64>; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
-    /// `pfrkt_bytes[PFR_DIR_MAX][PFR_OP_TABLE_MAX]` (none).
-    pub pfrkt_bytes: [[AtomicCell<u64>; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
-    /// `pfrkt_match` (none).
+    /// `pfrkt_cnt`: the entries, counted by `fetch_add`/`fetch_sub` (none).
+    pub pfrkt_cnt: AtomicI32,
+    /// `pfrkt_refcntcost`: the entries of a cost, counted as `pfrkt_cnt`.
+    pub pfrkt_refcntcost: AtomicU64,
+    /// `pfrkt_gcdweight`.
+    pub pfrkt_gcdweight: AtomicCell<u16>,
+    /// `pfrkt_maxweight`.
+    pub pfrkt_maxweight: AtomicCell<u16>,
+    /// `pfrkt_packets[PFR_DIR_MAX][PFR_OP_TABLE_MAX]`: by `fetch_add` (none).
+    pub pfrkt_packets: [[AtomicU64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrkt_bytes[PFR_DIR_MAX][PFR_OP_TABLE_MAX]`: by `fetch_add` (none).
+    pub pfrkt_bytes: [[AtomicU64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrkt_match`: written under PF.
     pub pfrkt_match: AtomicCell<u64>,
-    /// `pfrkt_nomatch` (none).
+    /// `pfrkt_nomatch`: written under PF.
     pub pfrkt_nomatch: AtomicCell<u64>,
     /// The rest of the table's run state (PF).
     pub run: ExclGuarded<PfrKtableRun>,
@@ -775,21 +798,35 @@ pub struct PfrKtable {
 hal::pool_home!(PfrKtable, home);
 
 impl PfrKtable {
-    /// A table named `name` in `anchor`, empty, its cells on `PF_LOCK`.
-    pub fn new(name: [u8; PF_TABLE_NAME_SIZE], anchor: [u8; PATH_MAX]) -> Self {
+    /// The table `t` names, empty and with no live flag, its cells on `PF_LOCK`.
+    pub fn new(t: &PfrTable) -> Self {
         Self {
             home: PoolHome::new(),
             pfrkt_tree: PinTreeEntry::new(),
             pfrkt_workq: PinEntry::new(),
-            pfrkt_name: name,
-            pfrkt_anchor: anchor,
+            pfrkt_t: *t,
+            pfrkt_root: OnceStatic::new(),
             pfrkt_flags: AtomicCell::new(),
+            pfrkt_cnt: AtomicI32::new(0),
+            pfrkt_refcntcost: AtomicU64::new(0),
+            pfrkt_gcdweight: AtomicCell::new(),
+            pfrkt_maxweight: AtomicCell::new(),
             pfrkt_packets: Default::default(),
             pfrkt_bytes: Default::default(),
             pfrkt_match: AtomicCell::new(),
             pfrkt_nomatch: AtomicCell::new(),
             run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfrKtableRun::default()),
         }
+    }
+
+    /// `pfrkt_name`, up to its NUL.
+    pub fn name(&self) -> &[u8] {
+        cstr(&self.pfrkt_t.pfrt_name)
+    }
+
+    /// `pfrkt_anchor`, up to its NUL.
+    pub fn anchor(&self) -> &[u8] {
+        cstr(&self.pfrkt_t.pfrt_anchor)
     }
 }
 
@@ -1178,9 +1215,9 @@ pub fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
 
 /// `pfr_ktable_compare`: the names (`strncmp` over `PF_TABLE_NAME_SIZE`), then the anchors.
 pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
-    cstr(&a.pfrkt_name)
-        .cmp(cstr(&b.pfrkt_name))
-        .then_with(|| cstr(&a.pfrkt_anchor).cmp(cstr(&b.pfrkt_anchor)))
+    a.name()
+        .cmp(b.name())
+        .then_with(|| a.anchor().cmp(b.anchor()))
 }
 
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
@@ -1516,6 +1553,98 @@ mod tests {
         assert_eq!(pf_addr_compare(&a, &b, 0), CmpOrdering::Equal);
         assert_eq!(cstr(b"em0\0\0"), b"em0");
         assert_eq!(cstr(b"abc"), b"abc");
+    }
+
+    fn table(name: &[u8], anchor: &[u8]) -> PfrTable {
+        let mut t = PfrTable::zeroed();
+        t.pfrt_name[..name.len()].copy_from_slice(name);
+        t.pfrt_anchor[..anchor.len()].copy_from_slice(anchor);
+        t
+    }
+
+    fn ktable(t: &PfrTable) -> PfrKtableRef {
+        PFR_KTABLE_PL
+            .get_homed(hal::mem::pool::PR_NOWAIT, || PfrKtable::new(t))
+            .unwrap()
+    }
+
+    /// The tables' tree: the name first, then the anchor, each up to its NUL.
+    #[test]
+    fn tables_order_by_name_then_anchor() {
+        let _turn = testpf::setup();
+        let order = [
+            table(b"a", b"z"),
+            table(b"a1", b""),
+            table(b"b", b""),
+            table(b"b", b"x"),
+            table(b"b", b"x/y"),
+        ];
+        let kts: Vec<PfrKtableRef> = order.iter().map(ktable).collect();
+        for (i, a) in kts.iter().enumerate() {
+            for (j, b) in kts.iter().enumerate() {
+                assert_eq!(pfr_ktable_compare(a, b), i.cmp(&j), "{i} {j}");
+            }
+        }
+        assert_eq!((kts[4].name(), kts[4].anchor()), (&b"b"[..], &b"x/y"[..]));
+    }
+
+    /// What the packet path counts without `PF_LOCK` loses no update, and a table's root is
+    /// set once.
+    #[test]
+    fn a_tables_shared_counts_are_exact_and_its_root_is_set_once() {
+        const N: i32 = 20_000;
+        let _turn = testpf::setup();
+        let nout = PFR_KTABLE_PL.nout();
+        let (kt, root, other) = (
+            ktable(&table(b"t", b"a")),
+            ktable(&table(b"t", b"")),
+            ktable(&table(b"t", b"")),
+        );
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..N {
+                        kt.pfrkt_cnt.fetch_add(1, Ordering::Relaxed);
+                        kt.pfrkt_packets[1][2].fetch_add(1, Ordering::Relaxed);
+                        kt.pfrkt_bytes[0][3].fetch_add(3, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(kt.pfrkt_cnt.load(Ordering::Relaxed), 4 * N);
+        assert_eq!(kt.pfrkt_packets[1][2].load(Ordering::Relaxed), 80_000);
+        assert_eq!(kt.pfrkt_bytes[0][3].load(Ordering::Relaxed), 240_000);
+        assert_eq!(kt.pfrkt_packets[0][2].load(Ordering::Relaxed), 0);
+
+        assert!(kt.pfrkt_root.set(root.clone()).is_ok());
+        assert!(kt.pfrkt_root.set(other).is_err());
+        assert!(PoolArc::ptr_eq(kt.pfrkt_root.get().unwrap(), &root));
+        assert_eq!(PoolArc::count(&root), 2);
+        // The table's handle of its root goes with the table.
+        drop(kt);
+        assert_eq!(PoolArc::count(&root), 1);
+        drop(root);
+        assert_eq!(PFR_KTABLE_PL.nout(), nout);
+    }
+
+    /// A pool starts on its rule's interface and weight; `pfr_pool_get` changes both under
+    /// `PF_LOCK`.
+    #[test]
+    fn a_pools_kif_and_weight_change_under_pf_lock() {
+        let _turn = testpf::setup();
+        let (em0, em1) = (testpf::kif("em0"), testpf::kif("em1"));
+        let p = PfPool::new(PfAddrHandle::None, Some(em0.clone()), 7);
+        assert_eq!(PoolArc::count(&em0), 2);
+        let mut pf = pf_lock();
+        let run = p.run.get_mut(&mut *pf);
+        assert_eq!((run.weight.get(), run.curweight.get()), (7, 0));
+        assert!(PoolArc::ptr_eq(run.kif.get_mut().as_ref().unwrap(), &em0));
+        run.weight.set(3);
+        drop(run.kif.replace(Some(em1.clone())));
+        assert_eq!((PoolArc::count(&em0), PoolArc::count(&em1)), (1, 2));
+        drop(pf);
+        drop(p);
+        assert_eq!(PoolArc::count(&em1), 1);
     }
 }
 /* </TESTS> */
