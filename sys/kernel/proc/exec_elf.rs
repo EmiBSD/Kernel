@@ -2276,6 +2276,58 @@ mod tests {
         }
     }
 
+    /// Row 647: an interpreter whose first segment starts inside a page (`p_align` 1) and
+    /// whose size in the file wraps to nothing. Its command maps nothing, so nobody looks at
+    /// its address, and the bss that follows counts from it: `EINVAL`, not a mapping that
+    /// starts inside a page. The same file with a first segment of zeros alone, page
+    /// aligned, loads.
+    #[test]
+    fn an_interpreter_is_mapped_page_aligned_or_not_at_all() {
+        let fx = Fx::with_vm();
+        let mut image = ldso();
+        // the zeros right behind the base, before a command that would refuse the address
+        image.phdrs.swap(2, 3);
+        let load = |image: &Image| {
+            set_contents(F, &image.bytes());
+            let mut pack = ExecPackage::new(b"/a").unwrap();
+            assert_eq!(elf_load_file(fx.p, b"/f", &mut pack), Ok(()));
+            let c: Vec<_> = pack
+                .ep_vmcmds
+                .iter()
+                .map(|c| (c.ev_addr, c.ev_len))
+                .collect();
+            let error = exec_process_vmcmds(fx.p, &mut pack.ep_vmcmds);
+            let g = fx.vm().vm_map.lock_read();
+            let used = g.state().addr.iter().filter(|e| e.start() < e.end());
+            let used: Vec<_> = used.map(|e| (e.start(), e.end())).collect();
+            (pack.ep_interpaddr, c, error, used)
+        };
+
+        let base = &mut image.phdrs[1];
+        (base.p_vaddr, base.p_align) = (0x10, 1);
+        (base.p_filesz, base.p_memsz) = (0u64.wrapping_sub(0x20), 0u64.wrapping_sub(0x20));
+        let (pos, c, error, used) = load(&image);
+        assert_eq!(c[0], (pos - 0x10, 0));
+        assert_eq!(c[1], (0x1000, 0x3000));
+        assert_eq!(error, Err(Errno::EINVAL));
+        assert_eq!(used, []);
+
+        let base = &mut image.phdrs[1];
+        (base.p_vaddr, base.p_align) = (0, 0x1000);
+        (base.p_filesz, base.p_memsz) = (0, 0x800);
+        let (pos, c, error, used) = load(&image);
+        assert_eq!(c[0], (pos, 0));
+        assert_eq!(error, Ok(()));
+        assert_eq!(
+            used,
+            [
+                (pos, pos + 0x1000),
+                (pos + 0x1000, pos + 0x2000),
+                (pos + 0x2000, pos + 0x5000)
+            ]
+        );
+    }
+
     /// Phase II for both kinds of program: the auxiliary vector at `ep_auxinfo`, the kbind
     /// address no program has for a static one.
     #[test]

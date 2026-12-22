@@ -25112,7 +25112,7 @@ rust = "sys/kernel/proc/exec_subr.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_subr.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
+notes = "N8.9b review: vmcmd_map_zero answers EINVAL for an address inside a page, as its siblings, where the C asserts (docs/OPENBSD_BUGS.md 647); N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
 
 [[module.fn]]
 lz = "sys/sys/exec.rs::VmcmdProc"

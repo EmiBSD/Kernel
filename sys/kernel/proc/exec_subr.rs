@@ -100,6 +100,8 @@
 //! - `vmcmd_map_zero` makes the range immutable only when it was mapped; the C calls
 //!   `uvm_map_immutable` after a failed `uvm_map` too, on whatever was there
 //!   (docs/OPENBSD_BUGS.md 645: the exec has failed either way).
+//! - `vmcmd_map_zero` refuses an address inside a page with `EINVAL`, as its two siblings do;
+//!   the C asserts there is none, and the file can give one (docs/OPENBSD_BUGS.md 647).
 //! - A `VMCMD_RELATIVE` command with no `VMCMD_BASE` before it is `ENOEXEC`: the C reads
 //!   through a NULL `base_vc` (`DIAGNOSTIC` panics; docs/OPENBSD_BUGS.md 646).
 //! - A command's memory that rounds up past the end of the address space is `ENOMEM`; the
@@ -139,7 +141,6 @@ use sysdefs::vm::mman::{
     MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
 };
 
-use crate::assert::kassert;
 use crate::dev::rnd::{
     arc4random, arc4random_buf, arc4random_ctx_buf, arc4random_ctx_free, arc4random_ctx_new,
     arc4random_uniform,
@@ -409,6 +410,10 @@ fn run_vmcmds<P: ProcGlue>(p: &Thread<P>, evs: &mut VmcmdSet<P>) -> Result<(), E
             vcp.ev_addr = vcp.ev_addr.wrapping_add(base.ok_or(Errno::ENOEXEC)?);
         }
         exec_run_vmcmd(p, vm, vcp)?;
+        // A command of no length is a base as any other: a first segment that is all zeros
+        // has one of the file's before its zeros, and the C counts from it too. Nobody has
+        // looked at its address, which may lie inside a page; the procedures that map look
+        // at theirs, the sum.
         if vcp.ev_flags & VMCMD_BASE != 0 {
             base = Some(vcp.ev_addr);
         }
@@ -563,8 +568,10 @@ fn vmcmd_map_zero(vm: &Vmspace, addr: &mut usize, cmd: &Range) -> Result<(), Err
     if cmd.len == 0 {
         return Ok(());
     }
+    if *addr & PAGE_MASK != 0 {
+        return Err(Errno::EINVAL);
+    }
 
-    kassert!(*addr & PAGE_MASK == 0);
     let stack = if cmd.flags & VMCMD_STACK != 0 {
         UVM_FLAG_STACK
     } else {
@@ -859,6 +866,43 @@ mod tests {
             Err(Errno::ENOEXEC)
         );
         assert!(maps(&fx).is_empty());
+    }
+
+    /// Row 647: a base of no length places the commands that count from it, and one that lies
+    /// inside a page makes each of them `EINVAL`, the zero-filled one too.
+    #[test]
+    fn a_base_of_no_length_places_the_others() {
+        let fx = Fx::with_vm();
+        testfs::set_contents(F, &testelf::static_pie().bytes());
+        let mut pack = ExecPackage::new(b"/f").unwrap();
+        check_exec(fx.p, &mut pack, &mut nid(fx.p, b"/f")).unwrap();
+        let file = pack.file().unwrap();
+        pack.ep_vmcmds.kill();
+        let paged = |addr, len, flags| {
+            let mut c = cmd(Vmcmd::MapPagedvn(VmcmdFile::hold(file)), addr, len, flags);
+            c.ev_prot = PROT_READ;
+            c
+        };
+        let read = || {
+            let ev_proc = Vmcmd::MapReadvn(VmcmdFile::hold(file));
+            cmd(ev_proc, 0x1000, 0x10, VMCMD_RELATIVE)
+        };
+        let zero = || cmd(Vmcmd::MapZero, 0x1000, 0x1000, VMCMD_RELATIVE);
+        let base = 0x4000_0000;
+        for at in [base + 1, base + 0xff0] {
+            let first = || paged(at, 0, VMCMD_BASE);
+            assert_eq!(run(&fx, [first(), zero()]), Err(Errno::EINVAL));
+            assert_eq!(run(&fx, [first(), read()]), Err(Errno::EINVAL));
+            let second = paged(0x1000, 0x1000, VMCMD_RELATIVE);
+            assert_eq!(run(&fx, [first(), second]), Err(Errno::EINVAL));
+            assert_eq!(
+                run(&fx, [cmd(Vmcmd::MapZero, at, 0x1000, 0)]),
+                Err(Errno::EINVAL)
+            );
+        }
+        assert!(maps(&fx).is_empty());
+        assert_eq!(run(&fx, [paged(base, 0, VMCMD_BASE), zero()]), Ok(()));
+        assert_eq!(maps(&fx), [(base + 0x1000, base + 0x2000, RW, false)]);
     }
 
     /// Row 645: a zero-filled range that could not be mapped is an error and leaves what was
