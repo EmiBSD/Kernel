@@ -64,8 +64,9 @@
 //!
 //! ## Deviations
 //! - A header chain that ends past the packet is a malformed packet (-1): the C's
-//!   `m_copydata` is `panic(9)` there. No caller reaches it: `ip6_deliver` hands over an
-//!   offset inside the packet, which bounds the walk.
+//!   `m_copydata` is `panic(9)` there. No caller reaches it: `ip_deliver` drops a packet
+//!   shorter than its offset (ip_input.c:809), and every header the walk crosses to reach
+//!   that offset is 8 bytes at least, so each two-byte copy is inside the packet.
 //!
 //! ## Redesign
 //! - The C's `do` .. `while` over a `struct ip6_ext` copied out of the chain at each step ->

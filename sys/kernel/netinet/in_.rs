@@ -236,7 +236,7 @@ fn net_assert_locked() {
 
 /// The `sockaddr_in` image of `sin`, for the routes' requests.
 #[inline]
-fn sin_bytes(sin: &SockaddrIn) -> [u8; SIN_SIZE] {
+pub(crate) fn sin_bytes(sin: &SockaddrIn) -> [u8; SIN_SIZE] {
     let mut b = [0u8; SIN_SIZE];
     let _ = pod::put(&mut b, 0, sin);
     b
@@ -244,7 +244,7 @@ fn sin_bytes(sin: &SockaddrIn) -> [u8; SIN_SIZE] {
 
 /// The view of a `sockaddr_in` image (16 bytes: always a socket address).
 #[inline]
-fn sin_view(b: &[u8; SIN_SIZE]) -> SockaddrView<'_> {
+pub(crate) fn sin_view(b: &[u8; SIN_SIZE]) -> SockaddrView<'_> {
     match SockaddrView::new(b) {
         Some(v) => v,
         None => kpanic(format_args!("in: a sockaddr_in too short")),
@@ -253,7 +253,7 @@ fn sin_view(b: &[u8; SIN_SIZE]) -> SockaddrView<'_> {
 
 /// A `sockaddr_in` of `addr`, `sin_len` and family set.
 #[inline]
-fn sin_of(addr: InAddr) -> SockaddrIn {
+pub(crate) fn sin_of(addr: InAddr) -> SockaddrIn {
     SockaddrIn {
         sin_len: SIN_SIZE as u8,
         sin_family: AF_INET,

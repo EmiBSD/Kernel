@@ -108,6 +108,10 @@
 //!   counted in `ipips_hdrops` when the inner header's type of service must change: the C
 //!   writes into the shared data. No input path hands such a packet over (`ipv4_check` and
 //!   `ip6_input_if` give the packet a cluster of its own; IPsec decrypts into one).
+//! - Kept as the C, docs/OPENBSD_BUGS.md row 572: the mark of a verified outer IPv4 header
+//!   (`M_IPV4_CSUM_IN_OK`) stays on the packet, so the inner IPv4 header's checksum is not
+//!   verified. Row 573: the inner IPv6 header takes the outer's ECN field by the rule of a
+//!   plain tunnel (`ECN_ALLOWED`) after IPsec too.
 //! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC. `NGIF` is 0: the
 //!   `bpf_mtap_af` on a gif(4) interface is not here.
 //! - `unhandled_af` is `panic(9)` on an outer family that is neither `AF_INET` nor
@@ -118,9 +122,9 @@
 //!   taken out of `*mp` and owned (`MbufBox`) by [`decapsulate`], which hands it back stripped
 //!   to the inner packet or drops it: every refusal is its counter and `return None`, and no
 //!   path can leave a freed packet in `*mp`.
-//! - The `ip` and `ip6` pointers, one of them NULL -> [`Inner`], the inner source as the
-//!   socket address the spoofing check looks up; both headers are read and written as
-//!   copies (`ip_load`/`ip_store`, `ip6_load`/`ip6_store`), whatever their alignment.
+//! - The `ip` and `ip6` pointers, one of them NULL -> a function per inner family; the
+//!   headers are read and written as copies (`ip_load`/`ip_store`, `ip6_load`/`ip6_store`),
+//!   whatever their alignment, the inner source only when the spoofing check asks for it.
 //! - LZ's `IPIPCOUNTERS`, a static array of atomics -> [`IPIPSTAT`], per CPU as the C's
 //!   `cpumem`. `ipip_init` (its allocation) has nothing left to do.
 //! - The net lock is an argument (`NetHeld`), which the route lookup and the inner input
@@ -131,7 +135,6 @@
 use core::mem::size_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::mem::pod;
 use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use sysdefs::base::endian::{htonl, ntohl};
@@ -139,11 +142,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_LOOPBACK;
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPV4, IPPROTO_IPV6, SockaddrIn};
+use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPV4, IPPROTO_IPV6};
 use sysdefs::netinet::ip::Ip;
 use sysdefs::netinet::ip_ipip::{IPIPCTL_ALLOW, IPIPCTL_STATS, Ipipstat, IpipstatCounters};
 use sysdefs::netinet::ip6::Ip6Hdr;
-use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::assert::kassert;
 use crate::base::sysctl::{SysctlReq, int_bounded, rdstruct};
@@ -151,11 +153,12 @@ use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{M_AUTH, M_CONF, Mbuf, MbufBox, m_adj, m_pullup};
 use crate::net::pf_hooks::pf;
-use crate::net::proto::SockaddrView;
 use crate::net::route::rtalloc;
+use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
 use crate::netinet::ip_ecn::{ECN_ALLOWED, ECN_ALLOWED_IPSEC, ip_ecn_egress, ip_tos_patch};
 use crate::netinet::ip_input::ip_input_if;
 use crate::netinet::ip_output::{ip_load, ip_store};
+use crate::netinet6::in6::{sin6_bytes, sin6_of, sin6_view};
 use crate::netinet6::ip6_input::ip6_input_if;
 use crate::netinet6::ip6_output::{ip6_load, ip6_store};
 use crate::proc::ProcGlue;
@@ -167,15 +170,6 @@ pub const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;
 const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
 /// `sizeof(struct ip6_hdr)`.
 const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
-
-/// The inner header of a decapsulated packet, checked.
-struct Inner {
-    /// Its length: the IPv4 header's own (`ip_hl << 2`), `sizeof(struct ip6_hdr)`.
-    hlen: i32,
-    /// Its source as a socket address (the C's `struct sockaddr_storage`, whose bytes past
-    /// the address `rtalloc` never reads).
-    src: [u8; size_of::<SockaddrIn6>()],
-}
 
 /// `ipipcounters`: the IP-in-IP statistics, per CPU.
 pub static IPIPSTAT: Counters<IPIPS_NCOUNTERS> = Counters::new();
@@ -327,13 +321,13 @@ fn decapsulate(
     let mut m = pullup(m, hlen)?;
 
     // The inner header's own checks. Its TTL stays as it came (RFC 1853).
-    let inner = if proto == IPPROTO_IPV4 {
+    let hlen = if proto == IPPROTO_IPV4 {
         inner4(&mut m, otos)
     } else {
         inner6(&mut m, otos)
     };
-    let inner = match inner {
-        Ok(inner) => inner,
+    let hlen = match hlen {
+        Ok(hlen) => hlen,
         Err(why) => {
             ipipstat_inc(why);
             return None;
@@ -341,7 +335,7 @@ fn decapsulate(
     };
 
     // Check for local address spoofing.
-    if check_src && is_local(&inner.src, m.m_pkthdr().ph_rtableid.get(), net) {
+    if check_src && is_local(&m, proto, net) {
         ipipstat_inc(IpipstatCounters::IpipsSpoof);
         return None;
     }
@@ -349,7 +343,7 @@ fn decapsulate(
     // Statistics
     ipipstat_add(
         IpipstatCounters::IpipsIbytes,
-        (m.m_pkthdr().len.get() - inner.hlen) as u64,
+        (m.m_pkthdr().len.get() - hlen) as u64,
     );
 
     // NBPFILTER > 0 && NGIF > 0: bpf_mtap_af on a gif(4) interface; not configured.
@@ -379,8 +373,9 @@ fn traffic_class(ip6: &Ip6Hdr) -> u8 {
 }
 
 /// The inner IPv4 header at the start of `m`: inside the packet, its ECN field the outer's
-/// (`otos`) when congestion was met on the way. The counter of the refusal otherwise.
-fn inner4(m: &mut Mbuf, otos: u8) -> Result<Inner, IpipstatCounters> {
+/// (`otos`) when congestion was met on the way. Its length (`ip_hl << 2`), or the counter of
+/// the refusal.
+fn inner4(m: &mut Mbuf, otos: u8) -> Result<i32, IpipstatCounters> {
     let mut ip = ip_load(m);
     let hlen = i32::from(ip.ip_hl()) << 2;
     if m.m_pkthdr().len.get() < hlen {
@@ -403,23 +398,12 @@ fn inner4(m: &mut Mbuf, otos: u8) -> Result<Inner, IpipstatCounters> {
         }
     }
 
-    let mut src = [0; size_of::<SockaddrIn6>()];
-    pod::put(
-        &mut src,
-        0,
-        &SockaddrIn {
-            sin_len: size_of::<SockaddrIn>() as u8,
-            sin_family: AF_INET,
-            sin_addr: ip.ip_src,
-            ..SockaddrIn::default()
-        },
-    );
-    Ok(Inner { hlen, src })
+    Ok(hlen)
 }
 
 /// The inner IPv6 header at the start of `m`, as [`inner4`]. The C asks for `ECN_ALLOWED`
 /// here whether IPsec brought the packet or not (ip_ipip.c:264).
-fn inner6(m: &mut Mbuf, otos: u8) -> Result<Inner, IpipstatCounters> {
+fn inner6(m: &mut Mbuf, otos: u8) -> Result<i32, IpipstatCounters> {
     let mut ip6 = ip6_load(m);
     let old = traffic_class(&ip6);
     let mut itos = old;
@@ -435,29 +419,21 @@ fn inner6(m: &mut Mbuf, otos: u8) -> Result<Inner, IpipstatCounters> {
         }
     }
 
-    let mut src = [0; size_of::<SockaddrIn6>()];
-    pod::put(
-        &mut src,
-        0,
-        &SockaddrIn6 {
-            sin6_len: size_of::<SockaddrIn6>() as u8,
-            sin6_family: AF_INET6,
-            sin6_addr: ip6.ip6_src,
-            ..SockaddrIn6::default()
-        },
-    );
-    Ok(Inner {
-        hlen: IP6_HDR_LEN,
-        src,
-    })
+    Ok(IP6_HDR_LEN)
 }
 
-/// Whether the address `src` is one of ours in the table `rtableid` (an `RTF_LOCAL` route):
-/// a packet from outside that says it comes from here.
-fn is_local(src: &[u8], rtableid: u32, net: &NetHeld<'_>) -> bool {
-    SockaddrView::new(src)
-        .and_then(|sa| rtalloc(sa, 0, rtableid, net))
-        .is_some_and(|rt| rt.rt_flags.isset(RTF_LOCAL))
+/// Whether the inner source of `m`, a packet of `proto`, is one of our addresses in its
+/// routing table (an `RTF_LOCAL` route): a packet from outside that says it comes from here.
+fn is_local(m: &Mbuf, proto: i32, net: &NetHeld<'_>) -> bool {
+    let rtableid = m.m_pkthdr().ph_rtableid.get();
+    let rt = if proto == IPPROTO_IPV4 {
+        let src = sin_bytes(&sin_of(ip_load(m).ip_src));
+        rtalloc(sin_view(&src), 0, rtableid, net)
+    } else {
+        let src = sin6_bytes(&sin6_of(ip6_load(m).ip6_src));
+        rtalloc(sin6_view(&src), 0, rtableid, net)
+    };
+    rt.is_some_and(|rt| rt.rt_flags.isset(RTF_LOCAL))
 }
 
 /// `ipip_sysctl_ipipstat`: `struct ipipstat`, read only.
