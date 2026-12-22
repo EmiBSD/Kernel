@@ -77,6 +77,9 @@
 //!   later transfer of that key block fails until the volume is brought up again (row 830,
 //!   kept: no driver of this port loses a session). A block no key covers is an error
 //!   (`scr_sid[keyndx]` past the keys in use in the C).
+//! - The number of keys is counted in 64 bits from the volume's size, and a size that gives
+//!   more than there are, or fewer than none, is `EFBIG`; the C keeps the count in a `u_int`,
+//!   which only a corrupt volume's size can overflow.
 //! - A request that crosses a key boundary (a multiple of 2^30 blocks, 512 GiB) goes whole
 //!   through the session of its first block, as the C's `XXX` says it does: kept, since
 //!   splitting it would write other bytes to the disk than OpenBSD (row 816).
@@ -1376,6 +1379,14 @@ pub fn sr_crypto_free_sessions(sid: &mut [u64; SR_CRYPTO_MAXKEYS]) {
     }
 }
 
+/// The data keys a volume of `size` blocks uses, one per 2^`SR_CRYPTO_KEY_BLKSHIFT` blocks;
+/// `None` for more than there are, or for a size below zero that gives fewer than none
+/// (a corrupt volume's).
+fn sr_crypto_num_keys(size: i64) -> Option<usize> {
+    let n = (size.checked_sub(1)? >> SR_CRYPTO_KEY_BLKSHIFT) + 1;
+    usize::try_from(n).ok().filter(|&n| n <= SR_CRYPTO_MAXKEYS)
+}
+
 /// `sr_crypto_alloc_resources_internal`: the work units with their buffers and crypto
 /// requests, the ccbs, the data keys (decrypted with the mask key: `EPERM` when it is
 /// wrong) and one crypto(9) session per key in use.
@@ -1442,11 +1453,7 @@ pub fn sr_crypto_alloc_resources_internal(
     exts.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
 
     // Allocate a session for every 2^SR_CRYPTO_KEY_BLKSHIFT blocks.
-    let num_keys = ((size - 1) >> SR_CRYPTO_KEY_BLKSHIFT) + 1;
-    if num_keys > SR_CRYPTO_MAXKEYS as i64 {
-        return Err(Errno::EFBIG);
-    }
-    let num_keys = num_keys.max(0) as usize;
+    let num_keys = sr_crypto_num_keys(size).ok_or(Errno::EFBIG)?;
     let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
     let st = crypto.state.read();
     for (i, key) in st.key.iter().enumerate().take(num_keys) {
@@ -3285,6 +3292,49 @@ mod tests {
             st.key.as_flattened().iter().any(|&b| b != 0),
             st.maskkey.iter().any(|&b| b != 0),
         )
+    }
+
+    /// The keys a volume of each size uses. A size no volume has gives none: more keys than
+    /// there are, and what a corrupt chunk may say of itself, down to the least `i64`, whose
+    /// `size - 1` does not exist (the C's `u_int` makes a large number of a negative count).
+    #[test]
+    fn a_corrupt_size_has_no_number_of_keys() {
+        let block = 1i64 << SR_CRYPTO_KEY_BLKSHIFT;
+        for (size, keys) in [
+            (1, Some(1)),
+            (block, Some(1)),
+            (block + 1, Some(2)),
+            (32 * block, Some(SR_CRYPTO_MAXKEYS)),
+            (32 * block + 1, None),
+            (i64::MAX, None),
+            // as the C: a volume without a block has no key
+            (0, Some(0)),
+            (1 - block, Some(0)),
+            (-block, None),
+            (i64::MIN + 1, None),
+            (i64::MIN, None),
+        ] {
+            assert_eq!(sr_crypto_num_keys(size), keys, "{size} blocks");
+        }
+
+        // the volume is refused, and its keys go with it
+        let _g = setup();
+        with_crypto(|| {
+            for size in [i64::MIN, -2 * block, 32 * block + 1] {
+                let (sd, crypto, mut ss) = bare_volume();
+                let mut bc = createraid_passphrase(MASK_A);
+                sr_crypto_create::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, 1, 64).unwrap();
+                sd.meta.write().md.ssdi_mut().ssd_size = size;
+                assert_eq!(
+                    sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto),
+                    Err(Errno::EFBIG),
+                    "{size} blocks"
+                );
+                assert!(crypto.state.read().io.is_none(), "no session");
+                sr_crypto_free_resources_internal(&sd, &crypto);
+                assert_eq!(keys_held(&crypto), (false, false));
+            }
+        });
     }
 
     /// The keys through a volume's life: the mask key is gone as soon as the data keys are
