@@ -2346,10 +2346,59 @@ mod tests {
                 let m = chain(&[&ip, &hdr, &vec![0; len]]);
                 let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
                 assert!(got.is_none() && moved == [(BADILEN, 1)], "{len} bytes");
+                assert_eq!(rx.lock().tdb_rpl, 6, "{len} bytes: not received");
             }
             let m = chain(&[&ip, &SPI.to_be_bytes()]);
             let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
             assert!(got.is_none() && moved == [(BADILEN, 1)]);
+            all_back();
+        }
+
+        /// The header, the IV and the authenticator with no payload between them: refused for
+        /// its length, before anybody computes an authenticator.
+        #[test]
+        fn a_packet_without_a_payload_is_too_short() {
+            let _t = setup();
+            for s in [AES_SHA256, ONLY_SHA1, GCM, GMAC, CHACHA] {
+                let rx = esp(s, false);
+                let (iv, icv, _) = wire(s);
+                let hdr = [SPI.to_be_bytes(), 1u32.to_be_bytes()].concat();
+                let m = chain(&[&pattern(20), &hdr, &vec![0; iv + icv]]);
+                let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                assert!(got.is_none() && moved == [(BADILEN, 1)], "{s:?}: {moved:?}");
+            }
+            all_back();
+        }
+
+        /// A CBC cipher has a random IV for each packet: the same bytes sent again and again
+        /// show no IV and no block of ciphertext twice.
+        #[test]
+        fn the_same_packet_in_cbc_never_looks_the_same() {
+            let _t = setup();
+            let clear = pattern(20 + 64);
+            for enc in [
+                (SADB_EALG_3DESCBC, 24),
+                (SADB_X_EALG_AES, 16),
+                (SADB_X_EALG_BLF, 16),
+                (SADB_X_EALG_CAST, 16),
+            ] {
+                let s = Suite { enc, auth: NO };
+                let tdb = esp(s, false);
+                // The IV is as long as a block.
+                let (block, _, _) = wire(s);
+                let sent: Vec<Vec<u8>> = (0..16)
+                    .map(|_| contents(&send(&tdb, chain(&[&clear]), 20).expect("sent")))
+                    .collect();
+                let mut seen: Vec<&[u8]> = sent
+                    .iter()
+                    .flat_map(|p| p[28..].chunks_exact(block))
+                    .collect();
+                let n = seen.len();
+                assert!(n >= 16 * (1 + 64 / block));
+                seen.sort_unstable();
+                seen.dedup();
+                assert_eq!(seen.len(), n, "{s:?}: a block twice");
+            }
             all_back();
         }
 
