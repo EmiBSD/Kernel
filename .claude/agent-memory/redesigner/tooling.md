@@ -767,3 +767,6 @@ metadata:
 - `cargo xtask lz trace` takes one colon (`sys/net/pf.rs:pf_translate`); with `::` it answers "not found in native" for everything (N8.5g1).
 - Clippy does not see a `#[cfg(all(test, ..))] mod tests` as test code: `unwrap` in its helpers (not in its `#[test]` functions) is a finding; use an `Option` field as it is or `unwrap_or_default` (N8.5g1).
 - A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
+- `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
+- `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
+- Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
