@@ -14655,7 +14655,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; bsd's sys/exec.rs re-exports it"
+notes = "N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []

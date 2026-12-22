@@ -314,7 +314,7 @@ impl ExecFormat for Script {
             return Err(Errno::ENOEXEC);
         }
         let fa = FakeArgs::new(&exec_script_parse(epp.hdr())?);
-        // A test's image has no vnode to hand to an interpreter; check_exec always sets one.
+        // check_exec opened it before it asked the formats: there is always one
         let script = epp.ep_vp.take().ok_or(Errno::ENOEXEC)?;
 
         let error = run_shell(p, epp, ndp, script, fa);
@@ -436,6 +436,7 @@ mod tests {
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
     use crate::proc::exec::testexec::{Fx, nid};
     use crate::proc::exec_elf::testelf;
+    use crate::proc::resource::RLIMIT_DATA;
 
     fn parse(hdr: &[u8]) -> Result<(&[u8], Option<&[u8]>), Errno> {
         exec_script_parse(hdr).map(|l| (l.shellname, l.shellarg))
@@ -753,6 +754,47 @@ mod tests {
         let mut nd = nid(fx.p, b"/a/b");
         assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Err(Errno::EACCES));
         assert_eq!(pack.ep_flags & EXEC_DESTR, 0, "refused before the format");
+    }
+
+    /// `execsw`'s order (exec_conf.c), scripts and then ELF. No file has both magics, so the
+    /// order shows only in what is left on the package: nothing of a script's on an ELF file's,
+    /// and ELF never asked about what a script's failure leaves.
+    #[test]
+    fn scripts_come_before_elf_in_the_exec_switch() {
+        const SCRIPT: u32 = EXEC_INDIR | EXEC_DESTR;
+        /// What `check_exec` makes of `/a/b`: the answer, a script's flags and arguments, and
+        /// the number of commands.
+        fn checked(fx: &Fx) -> (Result<(), Errno>, u32, bool, usize) {
+            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut nd = nid(fx.p, b"/a/b");
+            let answer = check_exec(fx.p, &mut pack, &mut nd);
+            let commands = pack.ep_vmcmds.iter().count();
+            (
+                answer,
+                pack.ep_flags & SCRIPT,
+                pack.ep_fa.is_some(),
+                commands,
+            )
+        }
+
+        let fx = Fx::new();
+        let before = testfs::usecounts();
+        script(&fx, &testelf::static_pie().bytes());
+        let (answer, flags, args, commands) = checked(&fx);
+        assert_eq!((answer, flags, args), (Ok(()), 0, false));
+        assert!(commands > 0);
+        // a script of that program: its commands, with the script's flags and arguments
+        script(&fx, b"#!/f\n");
+        assert_eq!(checked(&fx), (Ok(()), SCRIPT, true, commands));
+        // a file of neither format
+        script(&fx, b"echo\n");
+        assert_eq!(checked(&fx), (Err(Errno::ENOEXEC), 0, false, 0));
+        // a script whose interpreter is refused once its commands are made: the header left on
+        // the package is a good ELF file's, and the script's error is the exec's
+        script(&fx, b"#!/f\n");
+        fx.limit(RLIMIT_DATA, 0);
+        assert_eq!(checked(&fx), (Err(Errno::ENOMEM), SCRIPT, false, 0));
+        assert_eq!(testfs::usecounts(), before);
     }
 }
 /* </TESTS> */

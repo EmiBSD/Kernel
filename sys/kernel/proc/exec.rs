@@ -1304,7 +1304,8 @@ fn sigobject(sz: usize) -> &'static ObjRef {
         kpanic(format_args!("can't map sigobject"));
     }
 
-    // Exec runs under the kernel lock: no other thread made one meanwhile.
+    // No other thread made one meanwhile, though the allocations above may sleep: the first
+    // exec is init's, and nothing else can exec before it.
     let _ = SIGOBJECT.set(ObjRef::Aobj(aobj.clone()));
     match SIGOBJECT.get() {
         Some(obj) => obj,
