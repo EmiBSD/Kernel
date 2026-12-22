@@ -160,36 +160,56 @@
 //!   descriptors' vector back at the lifetime the unit keeps) went when crypto(9)'s requests
 //!   stopped borrowing (N8.2): the unit owns its request, and the buffer and the key are lent
 //!   to the call.
+//! - N8.3: the discipline is generic over the process glue ([`Crypto`]`<G>`), as the
+//!   kernel's softraid is, and so are the functions that open, read or write a device: a
+//!   key disk is opened, labelled and closed through the kernel's `vop_open`, softraid's
+//!   `sr_getlabel` (the one `DIOCGDINFO` of `sr_hotspare` and the chunks' probe) and
+//!   `vop_close` with the thread `G` lends. The user's structures are copied in place
+//!   through `hal`'s `UserPtr`, never returned by value.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
+use core::marker::PhantomData;
 use core::mem::{self, offset_of};
 
 use hal::mem::explicit_bzero;
-use hal::mem::malloc::{MArc, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArc, MArray};
 use hal::mem::pod;
 use hal::mem::pool::PoolBox;
+use hal::random::arc4random_buf;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::Rwlocked;
-use hal::user::{AbiBytes, zeroed};
-use kernel::base::prf::Str;
+use hal::user::{AbiBytes, UserPtr, zeroed};
+use kernel::base::prf::{Str, printf};
+use kernel::crypto::criov::Ciov;
+use kernel::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
+use kernel::crypto::cryptodev::{
+    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CrpData,
+    CrpKey, CryptoBuf, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
+};
 use kernel::dev::disk::DiskRef;
 use kernel::dev::scsi::scsiconf::{
     SCSI_DATA_IN, SCSI_DATA_OUT, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR,
 };
 use kernel::dev::softraid::{
-    sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use, sr_error,
-    sr_hotplug_register, sr_hotplug_unregister, sr_meta_getdevname, sr_meta_native_read,
-    sr_meta_native_write, sr_meta_opt_load, sr_meta_save, sr_meta_save_chunks, sr_meta_validate,
-    sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io, sr_wu_alloc, sr_wu_enqueue_ccb,
-    sr_wu_free, sr_wu_set_ext,
+    DEV_BSHIFT, DEV_BSIZE, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use,
+    sr_error, sr_getlabel, sr_hotplug_register, sr_hotplug_unregister, sr_meta_getdevname,
+    sr_meta_native_read, sr_meta_native_write, sr_meta_opt_load, sr_meta_save, sr_meta_save_chunks,
+    sr_meta_validate, sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io, sr_wu_alloc,
+    sr_wu_enqueue_ccb, sr_wu_free, sr_wu_set_ext,
 };
 use kernel::dev::softraidvar::{
     CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
     SR_CAP_SYSTEM_DISK, SR_CRYPTO_NOWU, SR_MD_CRYPTO, SR_META_AREA, ScState, ScsiDoneFn, SdMeta,
     SdRef, SdState, SrDiscipline, SrMetaArea, WuId, WuXs, XferInfo,
 };
+use kernel::fs::bio::NODEV;
+use kernel::fs::buf::MAXPHYS;
+use kernel::fs::subr::{bdevvp, vput};
+use kernel::fs::vnode::Vnode;
+use kernel::fs::vops::{Cred, vop_close, vop_open};
+use kernel::proc::ProcGlue;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
@@ -197,6 +217,7 @@ use sysdefs::dev::biovar::{
     BIOC_SCNOAUTOASSEMBLE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SOIN,
     BIOC_SOINOUT_FAILED, BIOC_SOINOUT_OK, BIOC_SOOUT, BiocCreateraid, BiocDiscipline,
 };
+use sysdefs::dev::disklabel::{FS_RAID, diskpart};
 use sysdefs::dev::softraidvar::{
     SR_CRYPTO_KDFHINTBYTES, SR_CRYPTO_KEY_BLKSHIFT, SR_CRYPTO_KEYBYTES, SR_CRYPTO_MAXKEYBYTES,
     SR_CRYPTO_MAXKEYS, SR_CRYPTO_MAXSIZE, SR_CRYPTOA_AES_XTS_128, SR_CRYPTOA_AES_XTS_256,
@@ -204,31 +225,16 @@ use sysdefs::dev::softraidvar::{
     SR_CRYPTOM_AES_ECB_256, SR_IOCTL_CHANGE_PASSPHRASE, SR_IOCTL_GET_KDFHINT, SR_KEYDISK_LEVEL,
     SR_KEYDISK_VOLID, SR_MAGIC, SR_META_DIRTY, SR_META_VERSION, SR_OPT_CRYPTO, SR_OPT_KEYDISK,
     SrCryptoChkHmacSha1, SrCryptoKdfinfo, SrCryptoKdfpair, SrCryptoPbkdf, SrMetaCrypto,
-    SrMetaKeydisk, SrMetaOptHdr, SrMetadata,
+    SrMetaKeydisk, SrMetaOptHdr, SrMetadata, SrUuid,
 };
+use sysdefs::file::fcntl::{FREAD, FWRITE};
 
-use crate::crypto::criov::Ciov;
-use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
-use crate::crypto::cryptodev::{
-    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CrpData,
-    CrpKey, CryptoBuf, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
-};
-use crate::crypto::hmac::HmacSha1Ctx;
-use crate::crypto::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
-use crate::crypto::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
-use crate::dev::rnd::arc4random_buf;
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{printf, snprintf};
-use crate::kern::vfs_vops::{VOP_CLOSE, VOP_IOCTL, VOP_OPEN};
-use crate::machine::copy::{copyin, copyout};
-use crate::machine::cpu::curproc;
-use crate::sys::disklabel::{Disklabel, FS_RAID, diskpart};
-use crate::sys::dkio::DIOCGDINFO;
-use crate::sys::fcntl::{FREAD, FWRITE};
-use crate::sys::malloc::{M_CANFAIL, M_DEVBUF, M_WAITOK};
-use crate::sys::param::{DEV_BSHIFT, DEV_BSIZE, MAXPHYS, NODEV};
-use crate::sys::ucred::NOCRED;
-use crate::sys::vnode::{Vnode, bdevvp, vput};
+use ::crypto::cipher::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
+use ::crypto::hash::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
+use ::crypto::mac::hmac::HmacSha1Ctx;
+
+use crate::kern::subr_prf::snprintf;
+use crate::sys::malloc::M_DEVBUF;
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
 const SR_CRYPTO_NDESC: usize = MAXPHYS >> DEV_BSHIFT;
@@ -335,10 +341,14 @@ pub struct CryptoWu {
     blkno: Daddr,
 }
 
-/// The CRYPTO discipline (`mdd_crypto`).
-pub struct Crypto {
+/// The CRYPTO discipline (`mdd_crypto`), over the process glue `G` of the vnodes its key disk
+/// and its metadata's save go through (the trait's methods, called through `dyn`, cannot be
+/// generic).
+pub struct Crypto<G: ProcGlue> {
     /// `mdd_crypto`.
     crypto: SrCrypto,
+    /// `G`.
+    glue: PhantomData<fn() -> G>,
 }
 
 impl SrCrypto {
@@ -389,10 +399,11 @@ fn scr_meta_ref(m: &SdMeta) -> Option<&SrMetaCrypto> {
 }
 
 /// `sr_crypto_discipline_init`: CRYPTO's functions and words.
-pub fn sr_crypto_discipline_init() -> DisciplineKind {
+pub fn sr_crypto_discipline_init<G: ProcGlue>() -> DisciplineKind {
     DisciplineKind {
-        dis: Box::new(Crypto {
+        dis: Box::new(Crypto::<G> {
             crypto: SrCrypto::new(),
+            glue: PhantomData,
         }),
         name: "CRYPTO",
         r#type: SR_MD_CRYPTO,
@@ -403,7 +414,7 @@ pub fn sr_crypto_discipline_init() -> DisciplineKind {
 
 /// `sr_crypto_create`: sets up a new CRYPTO volume of exactly one chunk of `coerced_size`
 /// blocks, its crypto metadata and keys.
-pub fn sr_crypto_create(
+pub fn sr_crypto_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -418,7 +429,7 @@ pub fn sr_crypto_create(
 
     sd.meta.write().md.ssdi_mut().ssd_size = coerced_size;
 
-    sr_crypto_meta_create(sd, ss, crypto, bc)?;
+    sr_crypto_meta_create::<G>(sd, ss, crypto, bc)?;
 
     sd.set_max_ccb_per_wu(no_chunk as u32);
     Ok(())
@@ -426,7 +437,7 @@ pub fn sr_crypto_create(
 
 /// `sr_crypto_meta_create`: adds the crypto optional metadata to a new volume, gets the mask
 /// key (from userland, or a new key disk), and makes and masks the data keys.
-pub fn sr_crypto_meta_create(
+pub fn sr_crypto_meta_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -476,7 +487,7 @@ pub fn sr_crypto_meta_create(
             let mut st = crypto.state.write();
             sr_crypto_get_kdf(bc, &mut st, scr_meta(&mut m))?;
         }
-        let Some(key_disk) = sr_crypto_create_key_disk(sd, ss, crypto, bc.bc_key_disk) else {
+        let Some(key_disk) = sr_crypto_create_key_disk::<G>(sd, ss, crypto, bc.bc_key_disk) else {
             return Err(Errno::EINVAL);
         };
         crypto.state.write().key_disk = Some(key_disk);
@@ -507,7 +518,7 @@ pub fn sr_crypto_meta_create(
 
 /// `sr_crypto_set_key`: gets the mask key of an existing volume: the boot loader's `data`,
 /// the key disk, or userland (which first asks for the KDF hint: `EAGAIN`).
-pub fn sr_crypto_set_key(
+pub fn sr_crypto_set_key<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -529,7 +540,7 @@ pub fn sr_crypto_set_key(
         crypto.state.write().maskkey.copy_from_slice(key);
     } else if bc.bc_key_disk != NODEV {
         // Read the mask key from the key disk.
-        let Some(key_disk) = sr_crypto_read_key_disk(sd, ss, crypto, bc.bc_key_disk) else {
+        let Some(key_disk) = sr_crypto_read_key_disk::<G>(sd, ss, crypto, bc.bc_key_disk) else {
             return Err(Errno::EINVAL);
         };
         crypto.state.write().key_disk = Some(key_disk);
@@ -546,7 +557,10 @@ pub fn sr_crypto_set_key(
             return Err(Errno::EINVAL);
         };
 
-        if copyout(hint, bc.bc_opaque).is_err() {
+        if UserPtr::<u8>::new(bc.bc_opaque)
+            .copyout_slice(hint)
+            .is_err()
+        {
             return Err(Errno::EINVAL);
         }
 
@@ -566,14 +580,14 @@ pub fn sr_crypto_set_key(
 }
 
 /// `sr_crypto_assemble`: brings up an existing volume once its mask key is known.
-pub fn sr_crypto_assemble(
+pub fn sr_crypto_assemble<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
     bc: &mut BiocCreateraid,
     data: Option<&[u8]>,
 ) -> Result<(), Errno> {
-    sr_crypto_set_key(sd, ss, crypto, bc, data)?;
+    sr_crypto_set_key::<G>(sd, ss, crypto, bc, data)?;
 
     let chunk_no = sd.meta.read().md.ssdi().ssd_chunk_no;
     sd.set_max_ccb_per_wu(chunk_no);
@@ -727,7 +741,9 @@ pub fn sr_crypto_get_kdf(
 
     let mut kdfinfo: SrCryptoKdfinfo = zeroed();
     let rv = 'out: {
-        if copyin(bc.bc_opaque, kdfinfo.as_bytes_mut()).is_err() {
+        // In place: the mask key is never returned by value.
+        let uaddr = UserPtr::<u8>::new(bc.bc_opaque);
+        if uaddr.copyin_slice(kdfinfo.as_bytes_mut()).is_err() {
             break 'out Err(Errno::EINVAL);
         }
 
@@ -1025,7 +1041,7 @@ pub fn sr_crypto_change_maskkey(
 /// `sr_crypto_create_key_disk`: writes a key disk on `dev` (a `RAID` partition not in use):
 /// metadata of a one-chunk `KEYDISK` volume with the volume's UUID, whose optional metadata
 /// holds a new random mask key, also kept in `scr_maskkey`. Returns the key disk's chunk.
-pub fn sr_crypto_create_key_disk(
+pub fn sr_crypto_create_key_disk<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1044,7 +1060,7 @@ pub fn sr_crypto_create_key_disk(
     }
 
     // Open device.
-    let vn = key_disk_open(ss, dev, &devname, FREAD | FWRITE)?;
+    let vn = key_disk_open::<G>(ss, dev, &devname, FREAD | FWRITE)?;
 
     let key_disk = 'done: {
         // Get partition details.
@@ -1075,7 +1091,7 @@ pub fn sr_crypto_create_key_disk(
         key_disk.meta.scm_status = BIOC_SDONLINE as u32;
 
         // Create and populate our own discipline and metadata.
-        let (key_disk, saved) = key_disk_save(sd, crypto, key_disk, uuid);
+        let (key_disk, saved) = key_disk_save::<G>(sd, crypto, key_disk, uuid);
         if !saved {
             sr_error(
                 ss,
@@ -1097,11 +1113,11 @@ pub fn sr_crypto_create_key_disk(
 /// The part of `sr_crypto_create_key_disk` that builds the fake one-chunk `KEYDISK`
 /// volume (the volume's `uuid`), generates the mask key into its optional metadata and
 /// saves it: the chunk back, and whether the save succeeded.
-fn key_disk_save(
+fn key_disk_save<G: ProcGlue>(
     sd: &SdRef,
     crypto: &SrCrypto,
     key_disk: Chunk,
-    uuid: sysdefs::dev::softraidvar::SrUuid,
+    uuid: SrUuid,
 ) -> (Chunk, bool) {
     let mut m = SdMeta::new();
     {
@@ -1151,7 +1167,7 @@ fn key_disk_save(
             sc,
             &mut m,
             SR_META_DIRTY,
-            &mut |dev, area| sr_meta_native_write::<BsdProcGlue>(sc, dev, area),
+            &mut |dev, area| sr_meta_native_write::<G>(sc, dev, area),
             &mut |_| {},
         )
         .is_ok();
@@ -1168,18 +1184,19 @@ fn key_disk_save(
 }
 
 /// `bdevvp` and `VOP_OPEN` of a key disk; errors are reported as the C does.
-fn key_disk_open(ss: &mut ScState, dev: Dev, devname: &[u8], mode: i32) -> Option<&'static Vnode> {
-    let vn = match bdevvp(dev) {
-        Ok(Some(vn)) => vn,
-        _ => {
-            sr_error(ss, format_args!("cannot open key disk {}", Str(devname)));
-            return None;
-        }
+fn key_disk_open<G: ProcGlue>(
+    ss: &mut ScState,
+    dev: Dev,
+    devname: &[u8],
+    mode: i32,
+) -> Option<&'static Vnode<G>> {
+    let Ok(Some(vn)) = bdevvp::<G>(dev) else {
+        sr_error(ss, format_args!("cannot open key disk {}", Str(devname)));
+        return None;
     };
-    let opened = match curproc() {
-        Some(p) => VOP_OPEN(vn, mode, NOCRED, p).is_ok(),
-        None => false,
-    };
+    // Every caller runs in a thread (an ioctl's, or the boot assembly's).
+    let opened =
+        G::with_curproc(|p| p.is_some_and(|p| vop_open(vn, mode, Cred::NOCRED, p).is_ok()));
     if !opened {
         // DNPRINTF(SR_D_META, "%s: %s cannot open %s\n", DEVNAME(sc), devname)
         vput(vn);
@@ -1188,23 +1205,24 @@ fn key_disk_open(ss: &mut ScState, dev: Dev, devname: &[u8], mode: i32) -> Optio
     Some(vn)
 }
 
-/// `VOP_CLOSE` and `vput` of a key disk opened by [`key_disk_open`].
-fn key_disk_close(vn: &'static Vnode, mode: i32) {
-    let _ = VOP_CLOSE(vn, mode, NOCRED, curproc());
+/// `VOP_CLOSE` and `vput` of a key disk opened by [`key_disk_open`] with the same `mode`.
+fn key_disk_close<G: ProcGlue>(vn: &'static Vnode<G>, mode: i32) {
+    let _ = G::with_curproc(|p| vop_close(vn, mode, Cred::NOCRED, p));
     vput(vn);
 }
 
-/// Whether the key disk's partition is of type `RAID` (`DIOCGDINFO`).
-fn key_disk_is_raid(ss: &mut ScState, vn: &'static Vnode, dev: Dev, devname: &[u8]) -> bool {
-    let mut label = Disklabel::zeroed();
-    let part = diskpart(dev) as usize;
-    let Some(p) = curproc() else {
-        return false;
-    };
-    if VOP_IOCTL(vn, DIOCGDINFO, label.as_bytes_mut(), FREAD, NOCRED, p).is_err() {
+/// Whether the key disk's partition is of type `RAID` (its disklabel, `sr_getlabel`).
+fn key_disk_is_raid<G: ProcGlue>(
+    ss: &mut ScState,
+    vn: &'static Vnode<G>,
+    dev: Dev,
+    devname: &[u8],
+) -> bool {
+    let Some(label) = G::with_curproc(|p| p.and_then(|p| sr_getlabel(vn, p))) else {
         // DNPRINTF(SR_D_META, "%s: ioctl failed\n", DEVNAME(sc))
         return false;
-    }
+    };
+    let part = diskpart(dev) as usize;
     let fstype = label.d_partitions.get(part).map_or(0, |pp| pp.p_fstype);
     if fstype != FS_RAID {
         sr_error(
@@ -1223,7 +1241,7 @@ const OLD_KEYDISK_MASKKEY_OFFSET: usize = size_of::<SrMetaOptHdr>() * size_of::<
 
 /// `sr_crypto_read_key_disk`: reads the key disk on `dev` and loads its mask key into
 /// `scr_maskkey`. Returns the key disk's chunk.
-pub fn sr_crypto_read_key_disk(
+pub fn sr_crypto_read_key_disk<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1243,7 +1261,7 @@ pub fn sr_crypto_read_key_disk(
     }
 
     // Open device.
-    let vn = key_disk_open(ss, dev, &devname, FREAD)?;
+    let vn = key_disk_open::<G>(ss, dev, &devname, FREAD)?;
 
     let mut sm: Option<MArray<u8>> = None;
     let key_disk = 'done: {
@@ -1257,7 +1275,7 @@ pub fn sr_crypto_read_key_disk(
             break 'done None;
         };
         let area = sm.insert(area);
-        if sr_meta_native_read::<BsdProcGlue>(sd.sc(), dev, area).is_err() {
+        if sr_meta_native_read::<G>(sd.sc(), dev, area).is_err() {
             sr_error(
                 ss,
                 format_args!("native bootprobe could not read native metadata"),
@@ -1483,7 +1501,7 @@ pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
 /// # Errors
 ///
 /// `EPERM`, the C's `rv = 1`, for every failure, as bioctl(8) sees it from the C.
-pub fn sr_crypto_ioctl_internal(
+pub fn sr_crypto_ioctl_internal<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1498,7 +1516,7 @@ pub fn sr_crypto_ioctl_internal(
         }
 
         // Save metadata to disk.
-        sr_meta_save::<BsdProcGlue>(sd, &mut m, SR_META_DIRTY)
+        sr_meta_save::<G>(sd, &mut m, SR_META_DIRTY)
     })
 }
 
@@ -1530,7 +1548,8 @@ fn sr_crypto_ioctl_cmd(
                 if bd.bd_data == 0 || bd.bd_size as usize > size {
                     break 'bad Err(Errno::EPERM);
                 }
-                if copyout(&hint[..bd.bd_size as usize], bd.bd_data).is_err() {
+                let uaddr = UserPtr::<u8>::new(bd.bd_data);
+                if uaddr.copyout_slice(&hint[..bd.bd_size as usize]).is_err() {
                     break 'bad Err(Errno::EPERM);
                 }
 
@@ -1544,7 +1563,8 @@ fn sr_crypto_ioctl_cmd(
                 if bd.bd_data == 0 || bd.bd_size as usize > size {
                     break 'bad Err(Errno::EPERM);
                 }
-                if copyin(bd.bd_data, kdfpair.as_bytes_mut()).is_err() {
+                let uaddr = UserPtr::<u8>::new(bd.bd_data);
+                if uaddr.copyin_slice(kdfpair.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EPERM);
                 }
 
@@ -1552,14 +1572,16 @@ fn sr_crypto_ioctl_cmd(
                 if kdfpair.kdfinfo1 == 0 || kdfpair.kdfsize1 as usize > size {
                     break 'bad Err(Errno::EPERM);
                 }
-                if copyin(kdfpair.kdfinfo1, kdfinfo1.as_bytes_mut()).is_err() {
+                let uaddr = UserPtr::<u8>::new(kdfpair.kdfinfo1);
+                if uaddr.copyin_slice(kdfinfo1.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EPERM);
                 }
 
                 if kdfpair.kdfinfo2 == 0 || kdfpair.kdfsize2 as usize > size {
                     break 'bad Err(Errno::EPERM);
                 }
-                if copyin(kdfpair.kdfinfo2, kdfinfo2.as_bytes_mut()).is_err() {
+                let uaddr = UserPtr::<u8>::new(kdfpair.kdfinfo2);
+                if uaddr.copyin_slice(kdfinfo2.as_bytes_mut()).is_err() {
                     break 'bad Err(Errno::EPERM);
                 }
 
@@ -1750,7 +1772,7 @@ fn chunk_bzero(c: &mut Chunk) {
     c.secsize = 0;
 }
 
-impl SrDiscipline for Crypto {
+impl<G: ProcGlue> SrDiscipline for Crypto<G> {
     /// `sr_crypto_create`.
     fn create(
         &self,
@@ -1760,7 +1782,7 @@ impl SrDiscipline for Crypto {
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
-        sr_crypto_create(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
+        sr_crypto_create::<G>(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
     }
 
     /// `sr_crypto_assemble`.
@@ -1772,7 +1794,7 @@ impl SrDiscipline for Crypto {
         _no_chunk: usize,
         data: Option<&[u8]>,
     ) -> Result<(), Errno> {
-        sr_crypto_assemble(sd, ss, &self.crypto, bc, data)
+        sr_crypto_assemble::<G>(sd, ss, &self.crypto, bc, data)
     }
 
     /// `sr_crypto_alloc_resources`.
@@ -1792,7 +1814,7 @@ impl SrDiscipline for Crypto {
         ss: &mut ScState,
         bd: &mut BiocDiscipline,
     ) -> Result<(), Errno> {
-        sr_crypto_ioctl_internal(sd, ss, &self.crypto, bd)
+        sr_crypto_ioctl_internal::<G>(sd, ss, &self.crypto, bd)
     }
 
     /// `sr_crypto_meta_opt_handler`.
@@ -1856,7 +1878,9 @@ mod tests {
 
     use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
+    use crate::kern::proc_glue::BsdProcGlue;
     use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::sys::param::DEV_BSIZE;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     fn hex(s: &str) -> Vec<u8> {
@@ -2276,7 +2300,7 @@ mod tests {
 
     #[test]
     fn discipline_init_names_crypto() {
-        let k = sr_crypto_discipline_init();
+        let k = sr_crypto_discipline_init::<BsdProcGlue>();
         assert_eq!(k.r#type, SR_MD_CRYPTO);
         assert_eq!(k.name, "CRYPTO");
         assert_eq!(k.max_wu, SR_CRYPTO_NOWU);

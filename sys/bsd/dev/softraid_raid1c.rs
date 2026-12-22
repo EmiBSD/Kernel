@@ -89,12 +89,15 @@
 //!   functions; the read's chunk and the write's action per chunk are pure functions over
 //!   the states ([`raid1c_read_chunk`], [`raid1c_write_action`]). LZ's 7 `unsafe` are gone
 //!   and the module is `forbid`.
+//! - N8.3: the discipline is generic over the process glue ([`Raid1c`]`<G>`), which its
+//!   `create`, `assemble` and ioctl hand to CRYPTO's functions.
 
 use alloc::boxed::Box;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::sync::mutex::MutexedGuard;
-use kernel::base::prf::Str;
+use kernel::base::prf::{Str, printf};
 use kernel::dev::disk::DiskRef;
 use kernel::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
 use kernel::dev::softraid::{
@@ -109,6 +112,8 @@ use kernel::dev::softraidvar::{
     SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
     SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
 };
+use kernel::fs::bio::NODEV;
+use kernel::proc::ProcGlue;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
 use sysdefs::dev::biovar::{
@@ -122,8 +127,6 @@ use crate::dev::softraid_crypto::{
     sr_crypto_meta_create, sr_crypto_meta_opt_handler_internal, sr_crypto_read_prepare,
     sr_crypto_set_key, sr_crypto_write_prepare,
 };
-use crate::kern::subr_prf::printf;
-use crate::sys::param::NODEV;
 
 /// What a RAID 1C write does to a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,20 +139,23 @@ enum Raid1cWrite {
     Bad,
 }
 
-/// The RAID 1C discipline (`mdd_raid1c`).
-pub struct Raid1c {
+/// The RAID 1C discipline (`mdd_raid1c`), over the process glue `G` as CRYPTO's.
+pub struct Raid1c<G: ProcGlue> {
     /// `sr1c_raid1.sr1_counter`: the next read's chunk, interleaving the reads.
     counter: AtomicU32,
     /// `sr1c_crypto`.
     crypto: SrCrypto,
+    /// `G`.
+    glue: PhantomData<fn() -> G>,
 }
 
 /// `sr_raid1c_discipline_init`: RAID 1C's functions and words.
-pub fn sr_raid1c_discipline_init() -> DisciplineKind {
+pub fn sr_raid1c_discipline_init<G: ProcGlue>() -> DisciplineKind {
     DisciplineKind {
-        dis: Box::new(Raid1c {
+        dis: Box::new(Raid1c::<G> {
             counter: AtomicU32::new(0),
             crypto: SrCrypto::new(),
+            glue: PhantomData,
         }),
         name: "RAID 1C",
         r#type: SR_MD_RAID1C,
@@ -160,7 +166,7 @@ pub fn sr_raid1c_discipline_init() -> DisciplineKind {
 
 /// `sr_raid1c_create`: a new RAID 1C volume of `no_chunk` (two or more) chunks of
 /// `coerced_size` blocks, with CRYPTO's metadata and keys.
-pub fn sr_raid1c_create(
+pub fn sr_raid1c_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -182,7 +188,7 @@ pub fn sr_raid1c_create(
         sr_raid1_init(sd, &m.md)?;
     }
 
-    sr_crypto_meta_create(sd, ss, crypto, bc)
+    sr_crypto_meta_create::<G>(sd, ss, crypto, bc)
 }
 
 /// `sr_raid1c_add_offline_chunks`: grows the chunks of the volume's metadata `m` from the
@@ -209,7 +215,7 @@ pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(
 
 /// `sr_raid1c_assemble`: brings up an existing volume, with place-holders for the chunks
 /// that are missing, once its mask key is known.
-pub fn sr_raid1c_assemble(
+pub fn sr_raid1c_assemble<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -227,7 +233,7 @@ pub fn sr_raid1c_assemble(
 
     sr_raid1_assemble(sd)?;
 
-    sr_crypto_set_key(sd, ss, crypto, bc, data)
+    sr_crypto_set_key::<G>(sd, ss, crypto, bc, data)
 }
 
 /// The chunk a read goes to: the next of the interleave (`sr1_counter`, which wraps) that is
@@ -388,7 +394,7 @@ pub fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errn
     }
 }
 
-impl SrDiscipline for Raid1c {
+impl<G: ProcGlue> SrDiscipline for Raid1c<G> {
     /// `sr_raid1c_create`.
     fn create(
         &self,
@@ -398,7 +404,7 @@ impl SrDiscipline for Raid1c {
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
-        sr_raid1c_create(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
+        sr_raid1c_create::<G>(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
     }
 
     /// `sr_raid1c_assemble`.
@@ -410,7 +416,7 @@ impl SrDiscipline for Raid1c {
         no_chunk: usize,
         data: Option<&[u8]>,
     ) -> Result<(), Errno> {
-        sr_raid1c_assemble(sd, ss, &self.crypto, bc, no_chunk, data)
+        sr_raid1c_assemble::<G>(sd, ss, &self.crypto, bc, no_chunk, data)
     }
 
     /// `sr_raid1c_alloc_resources`.
@@ -430,7 +436,7 @@ impl SrDiscipline for Raid1c {
         ss: &mut ScState,
         bd: &mut BiocDiscipline,
     ) -> Result<(), Errno> {
-        sr_crypto_ioctl_internal(sd, ss, &self.crypto, bd)
+        sr_crypto_ioctl_internal::<G>(sd, ss, &self.crypto, bd)
     }
 
     /// `sr_raid1_set_chunk_state`.
@@ -493,6 +499,7 @@ mod tests {
 
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
 
+    use crate::kern::proc_glue::BsdProcGlue;
     use crate::kern::subr_pool::tests::setup_real_memory;
 
     const SD_STATES: [i32; 8] = [
@@ -600,7 +607,7 @@ mod tests {
 
     #[test]
     fn discipline_init_combines_raid1_and_crypto() {
-        let k = sr_raid1c_discipline_init();
+        let k = sr_raid1c_discipline_init::<BsdProcGlue>();
         assert_eq!(k.r#type, SR_MD_RAID1C);
         assert_eq!(k.name, "RAID 1C");
         assert_eq!(

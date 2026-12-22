@@ -2925,7 +2925,7 @@ fn sr_close<G: ProcGlue>(vn: &'static Vnode<G>, p: Option<&Thread<G>>) {
 
 /// `VOP_IOCTL(vn, DIOCGDINFO, label, FREAD, NOCRED, p)`: the disklabel of the opened
 /// partition `vn` (`None`: the ioctl failed).
-fn sr_getlabel<G: ProcGlue>(vn: &'static Vnode<G>, p: &Thread<G>) -> Option<MBox<Disklabel>> {
+pub fn sr_getlabel<G: ProcGlue>(vn: &'static Vnode<G>, p: &Thread<G>) -> Option<MBox<Disklabel>> {
     let mut label = MBox::new(M_DEVBUF, M_WAITOK, zeroed::<Disklabel>())?;
     vop_ioctl(
         vn,

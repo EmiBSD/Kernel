@@ -83,9 +83,9 @@ impl SrLegacyDisciplines for BsdSrDisciplines {
     /// `sr_crypto_discipline_init` for `'C'`, `sr_raid1c_discipline_init` for `0x1C`.
     fn make(&self, level: i32) -> Option<DisciplineKind> {
         if level == i32::from(b'C') {
-            Some(sr_crypto_discipline_init())
+            Some(sr_crypto_discipline_init::<BsdProcGlue>())
         } else if level == 0x1C {
-            Some(sr_raid1c_discipline_init())
+            Some(sr_raid1c_discipline_init::<BsdProcGlue>())
         } else {
             None
         }
