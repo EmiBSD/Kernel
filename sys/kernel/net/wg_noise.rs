@@ -1364,8 +1364,9 @@ pub(crate) mod tests {
     // `WGTEST`'s `noise_counter_test`, `noise_handshake_test` and `noise_speed_test` (two peers
     // in memory, Alice the initiator and Bob the responder, whose upcalls hand back each
     // other's remote), vectors for the protocol constants and the KDF computed with an
-    // independent BLAKE2s (Python's `hashlib` and `hmac`), and what the C does not test: the
-    // replay window against a model, the life of the session indices, the limits and the wipes.
+    // independent BLAKE2s (Python's `hashlib` and `hmac`), a whole handshake computed without
+    // this code (`a_whole_handshake_is_the_papers`), and what the C does not test: the replay
+    // window against a model, the life of the session indices, the limits and the wipes.
 
     use std::boxed::Box;
     use std::cell::{Cell, RefCell};
@@ -2396,6 +2397,211 @@ pub(crate) mod tests {
                 start.elapsed()
             );
         }
+    }
+
+    /// `N` bytes of a hexadecimal string.
+    fn arr<const N: usize>(s: &str) -> [u8; N] {
+        hex(s).try_into().expect("the length")
+    }
+
+    #[test]
+    fn a_whole_handshake_is_the_papers() {
+        // Nothing here was computed by this repository's code. A script of plain Python writes the
+        // protocol from the WireGuard paper (5.4.2, 5.4.3 and 5.4.5), X25519 from RFC 7748 and
+        // ChaCha20-Poly1305 from RFC 8439, takes BLAKE2s and HMAC from `hashlib` and `hmac`, and
+        // checks itself on the RFCs' vectors before it prints a number (7748: 5.2, iterated 1,000
+        // times too, and 6.1; 8439: 2.3.2, 2.5.2 and 2.8.2; 7693: appendix B). The static keys
+        // are those of RFC 7748, 6.1: Alice, `a`, initiates and Bob, `b`, responds.
+        //
+        // The messages are consumed, not created: a creator draws its ephemeral key, and
+        // `noise_handshake_test` shows that what the creators make these consumers take.
+        /// RFC 7748, 6.1: the private keys and the secret they share.
+        const ALICE: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+        const BOB: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
+        const SHARED: &str = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+        /// Alice's ephemeral private key.
+        const EI: &str = "e67f16f9a6c0d8fd7d1924217d875e35c6946ab2a93267d2fc34d9679a9d222c";
+        /// Its public key.
+        const EI_PUB: &str = "8e939430d23ef50013c58b1b456d414342386342228be2621c3a5bc39ef58b0f";
+        /// Bob's ephemeral public key.
+        const ER_PUB: &str = "3775a0d285e054f918fc561f439f157d0c840debf942a8097e673a4b92982c78";
+        /// The pre-shared key.
+        const PSK: &str = "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+        /// The timestamp: 2026-12-22 00:00 UTC and 0x12000000 ns.
+        const STAMP: &str = "400000006b29bd8a12000000";
+        /// The initiation's encrypted static key.
+        const ES: &str = "\
+            0c9383c9f50abffd27128f22ab6c853e74ee790bebc0017a175e065efd6dd93eb3c845b0db43944e2696\
+            f773fcd97b6b";
+        /// The encrypted timestamp.
+        const ETS: &str = "ab7403ec5ac8f6a019ed3b04fd3000a0869e9dc7b2ca717b9d1df07a";
+        /// The chaining key after the initiation.
+        const CK1: &str = "86e5041b996d4d89e653a2f71110574693ca52b1a78202458576d7f397dce247";
+        /// The hash after the initiation.
+        const HASH1: &str = "5993b891097162ffc6ce3445059e3f6bd02b68a32e256f553384967dfdd4b127";
+        /// The response's encrypted nothing.
+        const EN: &str = "6e834450a020f1ef37d6b0a26b3a1917";
+        /// The chaining key after the response.
+        const CK2: &str = "f58f0b41d2e17abd08ea41ae185559767c26302310248d96098588d537e1f1ce";
+        /// The hash after the response.
+        const HASH2: &str = "8b8f954fd0a17794f8a3d4872cd192df45f355201863399c2cf713d590e0fe7a";
+        /// What Alice sends with and Bob receives with.
+        const KEY_I: &str = "368a112aaadf2722b514f8dd054f18450f09f9433d7d987c000bd4bf71be5f0a";
+        /// What Bob sends with and Alice receives with.
+        const KEY_R: &str = "1df0ac5cddd0ac156cc639d7faa00f871df929d8313d08ba79760ba4cd85d47a";
+        /// [`message`] from Alice, its nonce [`COUNTER`].
+        const DATA_I: &str = "\
+            6b8ddca8b27b3edfc8353e712b0a70c4e26339b8ffdc0aefd895b8be37abc64fd410d294f79674ba6523\
+            0cf32677ee2fa86159a197db28fee92ee95e535be68572bad8551c144c8e202d4737cc953ba4";
+        /// The same sealed with the other direction's key.
+        const DATA_SWAPPED: &str = "\
+            3c0e47ba9c61000285e5bca0a63f8a6f400190daeb3a11016dc63a2bfdb1c43113b0a156e405c9183655\
+            30c000dcf03e08304f095bcbaac8136797d56627225584db4d144ff50037d5be10510b763671";
+        /// The nonce of the data packets.
+        const COUNTER: u64 = 0x0102_0304_0506_0708;
+        /// The session indices: Alice's and Bob's.
+        const A_IDX: u32 = 0x0a11_ce00;
+        const B_IDX: u32 = 0x0b0b_0000;
+        /// Initiations of the same script with one thing swapped, and their two parts.
+        const SWAPPED_INITIATIONS: [(&str, &str, &str); 4] = [
+            (
+                "the construction and the identifier",
+                "f217b514e66404303d80767366cc8bff1741b8b722a791a41ed1eaffb3fef881ee9fadb4faa872\
+                 73451e4a55f31f0677",
+                "435195d5626b34af594b7303c4e195d0d1934a4c61898cca10e664b0",
+            ),
+            (
+                "the responder's static key and the initiator's in the hash",
+                "0c9383c9f50abffd27128f22ab6c853e74ee790bebc0017a175e065efd6dd93e7cb7b8033a0398\
+                 0b81a8a1c1f52ff2de",
+                "ab7403ec5ac8f6a019ed3b0432c7cfd5e9316b271e26ab6133537b8f",
+            ),
+            (
+                "es and ss",
+                "718601c94a77c14c9faadbe5c75db43117b4ae10b6c1c1c2541bf664df219a9ad9e85994e7dd52\
+                 ca1f4c80b01cf57444",
+                "61fad9fa629e05c40b55420c551388fc754717aa5b2fe76cca665043",
+            ),
+            (
+                "the chaining key and the key",
+                "a8ad85ed249871db433ec22b3bfab1c43addf7e7375ef9c7d5e8c96afc860ceaf6634776b93bfe\
+                 8b98b96868b3e38b56",
+                "b8610c9d0763eabbaeb3f38dd772ac42bc9c4b9b0ef97faa2d540994",
+            ),
+        ];
+        /// Responses to the good initiation with one thing swapped.
+        const SWAPPED_RESPONSES: [(&str, &str); 3] = [
+            ("ee and se", "db98b3068c0f6840397e4d6a63517099"),
+            (
+                "the pre-shared key and none",
+                "98f30d7b44be139c7c3ff40e461a38a5",
+            ),
+            (
+                "the hashed output and the key",
+                "35fd8d1f4c5ec90d5e338de92eaee101",
+            ),
+        ];
+
+        let _g = setup();
+        let (al, bl) = (NoiseLocal::new(), NoiseLocal::new());
+        for (l, private) in [(&al, ALICE), (&bl, BOB)] {
+            noise_local_set_private(&mut noise_local_lock_identity(l), &arr(private)).expect("key");
+        }
+        let (ar, br) = (
+            NoiseRemote::new(&public(&bl)),
+            NoiseRemote::new(&public(&al)),
+        );
+        // Bob's upcall knows Alice by her static key, which only `es` carries.
+        let (au, bu) = (TestUpcall(&ar), Indices::new(&br, B_IDX));
+        noise_remote_init(&au, &ar, &al);
+        noise_remote_init(&bu, &br, &bl);
+        for r in [&ar, &br] {
+            assert_eq!(*r.hs.read().ss, arr(SHARED));
+            noise_remote_set_psk(r, &arr(PSK)).expect("psk");
+        }
+
+        // The initiation, at Bob.
+        let initiation = |es: &str, ets: &str| Initiation {
+            s_idx: A_IDX,
+            ue: arr(EI_PUB),
+            es: arr(es),
+            ets: arr(ets),
+        };
+        for (swapped, es, ets) in SWAPPED_INITIATIONS {
+            let r = initiation(es, ets).consume(&bu, &bl);
+            assert_eq!(r.err(), Some(Errno::EINVAL), "{swapped}");
+            let hs = br.hs.read();
+            assert_eq!(hs.handshake.state, NoiseStateHs::HsZeroed, "{swapped}");
+            assert_eq!(hs.timestamp, [0; NOISE_TIMESTAMP_LEN], "{swapped}");
+        }
+        initiation(ES, ETS).consume(&bu, &bl).expect("initiation");
+        {
+            let mut guard = br.hs.write();
+            assert_eq!(guard.timestamp, arr(STAMP));
+            let hs = &mut guard.handshake;
+            assert_eq!(hs.state, NoiseStateHs::ConsumedInitiation);
+            assert_eq!((hs.local_index, hs.remote_index), (B_IDX, A_IDX));
+            assert_eq!(*hs.e, arr(EI_PUB));
+            assert_eq!((*hs.ck, *hs.hash), (arr(CK1), arr(HASH1)));
+            // Bob as he is once he has answered.
+            hs.state = NoiseStateHs::CreatedResponse;
+            (*hs.ck, *hs.hash) = (arr(CK2), arr(HASH2));
+        }
+
+        // The response, at Alice as her initiation left her.
+        {
+            let hs = &mut ar.hs.write().handshake;
+            hs.state = NoiseStateHs::CreatedInitiation;
+            hs.local_index = A_IDX;
+            *hs.e = arr(EI);
+            (*hs.ck, *hs.hash) = (arr(CK1), arr(HASH1));
+        }
+        let response = |en: &str| Response {
+            s_idx: B_IDX,
+            r_idx: A_IDX,
+            ue: arr(ER_PUB),
+            en: arr(en),
+        };
+        for (swapped, en) in SWAPPED_RESPONSES {
+            let r = response(en).consume(&al, &ar);
+            assert_eq!(r, Err(Errno::EINVAL), "{swapped}");
+        }
+        response(EN).consume(&al, &ar).expect("response");
+        {
+            let hs = &ar.hs.read().handshake;
+            assert_eq!(hs.state, NoiseStateHs::ConsumedResponse);
+            assert_eq!((hs.local_index, hs.remote_index), (A_IDX, B_IDX));
+            assert_eq!((*hs.ck, *hs.hash), (arr(CK2), arr(HASH2)));
+        }
+
+        // The transport keys, both ways, and a packet from Alice.
+        noise_remote_begin_session(&au, &ar).expect("Alice's session");
+        noise_remote_begin_session(&bu, &br).expect("Bob's session");
+        {
+            let (a, b) = (ar.kp.lock(), br.kp.lock());
+            let akp = a.at(a.current.expect("Alice's current key pair"));
+            let bkp = b.at(b.next.expect("Bob's next key pair"));
+            assert_eq!((*akp.send, *akp.recv), (arr(KEY_I), arr(KEY_R)));
+            assert_eq!((*bkp.send, *bkp.recv), (arr(KEY_R), arr(KEY_I)));
+        }
+        set_counters(&ar, COUNTER, 0);
+        let mut data = message();
+        let sent = noise_remote_encrypt(&ar, &mut data, MESSAGE_LEN).expect("encrypt");
+        assert_eq!(
+            (sent.r_idx, sent.nonce, sent.rekey),
+            (B_IDX, COUNTER, false)
+        );
+        assert_eq!(data.to_vec(), hex(DATA_I));
+        assert_eq!(
+            noise_remote_decrypt(&bu, &br, B_IDX, COUNTER, &mut hex(DATA_SWAPPED)),
+            Err(Errno::EINVAL),
+            "the two directions' keys"
+        );
+        assert_eq!(
+            noise_remote_decrypt(&bu, &br, B_IDX, COUNTER, &mut data),
+            Ok(NoiseRecv::Confirmed)
+        );
+        assert_eq!(data[..MESSAGE_LEN], message()[..MESSAGE_LEN]);
     }
 
     #[test]
