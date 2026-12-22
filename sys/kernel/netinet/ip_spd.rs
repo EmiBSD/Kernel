@@ -262,7 +262,7 @@ impl<'a> Match<'a> {
     fn output(&self) -> Result<Option<PoolArc<Tdb>>, SpdError> {
         // If the packet is destined for the policy-specified gateway/endhost, and the socket
         // has the BYPASS option set, skip IPsec processing.
-        let bypass = self.seclevel.is_some_and(bypassed)
+        let bypass = self.seclevel.is_some_and(|sl| bypassed(*sl))
             && (self.dignore || su_matches(&self.n.ipo_dst, &self.flow.sdst));
 
         // Do we have a cached entry? If so, check if it's still valid.
@@ -568,7 +568,7 @@ pub fn ipsp_spd_lookup(
     }
 
     // If an input packet is destined to a BYPASS socket, just accept it.
-    if direction == IPSP_DIRECTION_IN && seclevel.is_some_and(bypassed) {
+    if direction == IPSP_DIRECTION_IN && seclevel.is_some_and(|sl| bypassed(*sl)) {
         return Ok(None);
     }
 
@@ -753,14 +753,14 @@ fn no_source(src: &SockaddrUnion) -> bool {
 }
 
 /// Whether the socket is at `level` for ESP in both modes and for AH.
-fn at_level(sl: &IpsecLevel, level: i32) -> bool {
+fn at_level(sl: IpsecLevel, level: i32) -> bool {
     [sl.sl_esp_trans, sl.sl_esp_network, sl.sl_auth]
         .into_iter()
         .all(|l| i32::from(l) == level)
 }
 
 /// Whether the socket has the `BYPASS` option set.
-fn bypassed(sl: &IpsecLevel) -> bool {
+fn bypassed(sl: IpsecLevel) -> bool {
     at_level(sl, IPSEC_LEVEL_BYPASS)
 }
 
@@ -990,7 +990,7 @@ fn ipsp_spd_inp(
     tdb: Option<&Tdb>,
     want_tdb: bool,
 ) -> Result<Option<PoolArc<Tdb>>, SpdError> {
-    if seclevel.is_some_and(|sl| !bypassed(sl) && !at_level(sl, IPSEC_LEVEL_AVAIL)) {
+    if seclevel.is_some_and(|sl| !bypassed(*sl) && !at_level(*sl, IPSEC_LEVEL_AVAIL)) {
         return Err(SpdError::Drop); // Silently drop packet.
     }
     Ok(tdb.filter(|_| want_tdb).and_then(PoolArc::from_ref))
@@ -1035,7 +1035,6 @@ pub(crate) fn spd_test_reset() {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::string::String;
     use std::sync::{MutexGuard, PoisonError};
     use std::vec;
     use std::vec::Vec;
@@ -1048,7 +1047,7 @@ mod tests {
     use sysdefs::netinet::ip_ipsp::{IPSP_IDENTITY_FQDN, XF_ESP};
 
     use super::*;
-    use crate::net::mbuf::{MbufBox, m_devget};
+    use crate::net::mbuf::{MBUFPL, MTAGPL, MbufBox, m_devget};
     use crate::netinet::ip_ipsp::testipsec::{self, acquired, on_acquire, put, sa, su};
     use crate::netinet::ip_ipsp::{
         IpsecId, IpsecIdsNew, IpsecInit, IpsecXform, TDB_POOL, TdbN, gettdb, ipsp_ids_insert,
@@ -1084,27 +1083,25 @@ mod tests {
     fn net<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
         let w = NETLOCK.write();
         let held = NetHeld::of(&w).unwrap();
-        let r = f(&mut held.writer());
-        drop(held);
-        r
+        f(&mut held.writer())
     }
 
     /// `f` with a shared holder's reader.
     fn shared<R>(f: impl FnOnce(&mut NetReader<'_>) -> R) -> R {
         let r = NETLOCK.read();
         let held = NetHeld::of(&r).unwrap();
-        let v = f(&mut held.reader());
-        drop(held);
-        v
+        f(&mut held.reader())
     }
 
-    /// The items out of the three pools; no mbuf is out of its own.
-    fn nout() -> [u64; 3] {
-        crate::net::mbuf::tests::all_back();
+    /// The SAs, policies, acquires, mbufs and packet tags out. A test compares them with
+    /// what was out before it: other modules' tests leave mbufs on queues of the process.
+    fn nout() -> [u64; 5] {
         [
             TDB_POOL.nout(),
             IPSEC_POLICY_POOL.nout(),
             IPSEC_ACQUIRE_POOL.nout(),
+            MBUFPL.nout(),
+            MTAGPL.nout(),
         ]
     }
 
@@ -1242,8 +1239,8 @@ mod tests {
         CacheHold::enter(ipo).tdb().and_then(PoolArc::from_ref)
     }
 
-    fn same(a: &Option<PoolArc<Tdb>>, b: &PoolArc<Tdb>) -> bool {
-        a.as_ref().is_some_and(|a| PoolArc::ptr_eq(a, b))
+    fn same(a: Option<&PoolArc<Tdb>>, b: &PoolArc<Tdb>) -> bool {
+        a.is_some_and(|a| PoolArc::ptr_eq(a, b))
     }
 
     /// The acquires of `ipo`.
@@ -1464,7 +1461,7 @@ mod tests {
                     let v = lookup(dir, tdbin.map(|t| &**t), sl, None);
                     assert_eq!(letter(&v), want, "{case}, {pass}");
                     if let Ok(Some(t)) = &v {
-                        assert!(same(&tdb, t), "{case}");
+                        assert!(same(tdb.as_ref(), t), "{case}");
                     }
                     let looked_for = matches!(
                         ty,
@@ -1594,7 +1591,7 @@ mod tests {
             });
             // Each packet is searched for, whatever is cached.
             for _ in 0..2 {
-                assert!(same(&lookup(OUT, None, None, None).unwrap(), &a));
+                assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &a));
                 assert_eq!(last_searched(&ipo), 0);
                 let m = packet(SRC, PEER, IPPROTO_ICMP, &[]);
                 let v =
@@ -1640,7 +1637,7 @@ mod tests {
         })
         .unwrap();
         for _ in 0..2 {
-            assert!(same(&lookup(OUT, None, None, None).unwrap(), &t));
+            assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
         }
         // An incoming one is refused whatever it came through.
         let ipo_in = net(|net| policy(net, IPSP_IPSEC_REQUIRE, IN));
@@ -1665,15 +1662,18 @@ mod tests {
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'd');
         assert!(cached(&ipo).is_none());
         IPSEC_LAST_ADDED.fetch_add(1, Ordering::Relaxed);
-        assert!(same(&lookup(OUT, None, None, None).unwrap(), &t));
+        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
 
         // One added in the second of the search or later is a reason to look again, though the
         // one that is cached serves.
         let newer = net(|net| sa_for(net, 2, OUT));
         searched(&ipo);
-        assert!(same(&lookup(OUT, None, None, None).unwrap(), &t));
+        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
         IPSEC_LAST_ADDED.fetch_add(1, Ordering::Relaxed);
-        assert!(same(&lookup(OUT, None, None, None).unwrap(), &newer));
+        assert!(same(
+            lookup(OUT, None, None, None).unwrap().as_ref(),
+            &newer
+        ));
 
         // A changed policy searches again too.
         searched(&ipo);
@@ -1688,10 +1688,10 @@ mod tests {
 
     #[test]
     fn a_cached_sa_that_does_not_serve_any_more_is_dropped() {
-        let _t = setup();
-        let before = nout();
         /// What makes the cached SA wrong.
         type Spoil = fn(&mut NetWriter<'_>, &PoolArc<IpsecPolicy>, &PoolArc<Tdb>);
+        let _t = setup();
+        let before = nout();
         let peer: Spoil = |net, ipo, _| change(net, ipo, |n| n.ipo_dst = su(DST));
         let sproto: Spoil = |net, ipo, _| change(net, ipo, |n| n.ipo_sproto = IPPROTO_AH as u8);
         let invalid: Spoil = |_, _, t| t.lock().set_flags(TDBF_INVALID);
@@ -1720,8 +1720,8 @@ mod tests {
             let v = lookup(dir, None, None, None);
             assert_eq!(letter(&v), if dir == OUT { 's' } else { 'd' }, "{what}");
             drop(v);
-            assert!(same(&cached(&ipo), &t), "{what}");
-            assert!(acquired().is_empty());
+            assert!(same(cached(&ipo).as_ref(), &t), "{what}");
+            assert_eq!(acquired(), []);
             // Its own handle, the tables', the policy's.
             assert_eq!(PoolArc::count(&t), 3);
 
@@ -1758,10 +1758,10 @@ mod tests {
         });
         let with = |ids| lookup(OUT, None, None, ids).unwrap();
         // The policy's, or the packet's before them; the cached one is no answer to others.
-        assert!(same(&with(None), &a));
-        assert!(same(&with(Some(&y)), &b));
-        assert!(same(&with(Some(&x)), &a));
-        assert!(same(&with(None), &a));
+        assert!(same(with(None).as_ref(), &a));
+        assert!(same(with(Some(&y)).as_ref(), &b));
+        assert!(same(with(Some(&x)).as_ref(), &a));
+        assert!(same(with(None).as_ref(), &a));
 
         // An incoming packet's SA must have the policy's.
         let ipo_in = net(|net| {
@@ -1775,7 +1775,7 @@ mod tests {
         assert_eq!(letter(&lookup(IN, Some(&b), None, None)), 'd');
         assert!(cached(&ipo_in).is_none());
         assert_eq!(letter(&lookup(IN, Some(&a), None, None)), 'n');
-        assert!(same(&cached(&ipo_in), &a));
+        assert!(same(cached(&ipo_in).as_ref(), &a));
         net(|net| {
             for t in [&a, &b] {
                 tdb_delete(net, t);
@@ -1798,22 +1798,25 @@ mod tests {
             (ipo, good, other, put(net, 3, SRC, HERE, IPPROTO_ESP))
         });
         assert_eq!(letter(&lookup(IN, Some(&good), None, None)), 'n');
-        assert!(same(&cached(&ipo), &good));
+        assert!(same(cached(&ipo).as_ref(), &good));
         assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'n');
-        assert!(same(&cached(&ipo), &other), "the last one that came");
+        assert!(
+            same(cached(&ipo).as_ref(), &other),
+            "the last one that came"
+        );
         assert_eq!(PoolArc::count(&good), 2);
 
         // In the clear, or through another's SA: dropped, and no SA is asked for, as there is
         // one.
         assert_eq!(letter(&lookup(IN, None, None, None)), 'd');
         assert_eq!(letter(&lookup(IN, Some(&spoofed), None, None)), 'd');
-        assert!(same(&cached(&ipo), &other));
-        assert!(acquired().is_empty());
+        assert!(same(cached(&ipo).as_ref(), &other));
+        assert_eq!(acquired(), []);
 
         // The caller may ask for it, though none does.
         let m = packet(SRC, DST, IPPROTO_ICMP, &[]);
         let v = shared(|net| ipsp_spd_lookup(net, &m, INET, 20, IN, Some(&good), None, true, None));
-        assert!(same(&v.unwrap(), &good));
+        assert!(same(v.unwrap().as_ref(), &good));
         drop(m);
         net(|net| {
             for t in [&good, &other, &spoofed] {
@@ -1838,11 +1841,11 @@ mod tests {
         assert_eq!(letter(&lookup(IN, Some(&esp), None, None)), 'd', "alone");
         net(|net| tdb_bundle(net, &comp, &esp)).unwrap();
         assert_eq!(letter(&lookup(IN, Some(&esp), None, None)), 'n');
-        assert!(same(&cached(&ipo), &comp));
+        assert!(same(cached(&ipo).as_ref(), &comp));
         // Only a flow of IPcomp looks behind the ESP SA.
         net(|net| change(net, &ipo, |n| n.ipo_sproto = IPPROTO_ESP as u8));
         assert_eq!(letter(&lookup(IN, Some(&esp), None, None)), 'n');
-        assert!(same(&cached(&ipo), &esp));
+        assert!(same(cached(&ipo).as_ref(), &esp));
         net(|net| {
             tdb_delete(net, &esp);
             tdb_delete(net, &comp);
@@ -1859,13 +1862,13 @@ mod tests {
             let ipo = policy(net, IPSP_IPSEC_REQUIRE, OUT);
             (ipo, sa_for(net, 1, OUT))
         });
-        assert!(same(&lookup(OUT, None, None, None).unwrap(), &t));
+        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
         net(|net| {
             change(net, &ipo, |n| n.ipo_type = IPSP_PERMIT);
             ipsec_policy_changed(net, &ipo);
         });
         // docs/OPENBSD_BUGS.md, 625: until the SA goes.
-        assert!(same(&lookup(OUT, None, None, None).unwrap(), &t));
+        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
         net(|net| tdb_delete(net, &t));
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
         net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
@@ -1902,7 +1905,7 @@ mod tests {
         let good = net(|net| sa_for(net, 2, IN));
         assert_eq!(letter(&lookup(IN, Some(&good), None, None)), 'n');
         assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'n');
-        assert!(same(&cached(&ipo), &good));
+        assert!(same(cached(&ipo).as_ref(), &good));
         // Its deletion empties the cache.
         shared(|net| tdb_delete(net, &good));
         assert!(cached(&ipo).is_none());
@@ -2035,7 +2038,7 @@ mod tests {
             only(&ipo, dir, 0);
             let _ = lookup(dir, Some(&t), None, None);
             assert_eq!(freed(), [false]);
-            assert!(same(&cached(&ipo), &t));
+            assert!(same(cached(&ipo).as_ref(), &t));
             // One of another peer.
             CacheHold::enter(&ipo).forget();
             only(&ipo, dir, 0);
@@ -2171,7 +2174,7 @@ mod tests {
         for (dir, want) in [(OUT, 'a'), (IN, 'm')] {
             fail_pool("ipsec acquire", 1);
             assert_eq!(letter(&lookup(dir, None, None, None)), want);
-            assert!(acquired().is_empty());
+            assert_eq!(acquired(), []);
         }
         assert!(pending(&out).is_empty() && pending(&inn).is_empty());
         // No message: the record waits for its timer, as in the C.
@@ -2472,15 +2475,15 @@ mod tests {
         let ipo = net(|net| policy(net, IPSP_DENY, IN));
         // The dump of net.key.spd_dump.
         let shown = shared(|net| {
-            let mut shown = String::new();
+            let mut shown = Vec::new();
             spd_table_walk(net, 0, |net, ipo| {
-                shown += &std::format!("{} ", ipo.n.get(net).ipo_type);
+                shown.push(ipo.n.get(net).ipo_type);
                 Ok(())
             })
             .unwrap();
             shown
         });
-        assert_eq!(shown, "4 ");
+        assert_eq!(shown, [IPSP_DENY]);
         net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
     }
 }
