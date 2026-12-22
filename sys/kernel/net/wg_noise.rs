@@ -450,7 +450,7 @@ impl NoiseRemote {
 }
 
 /// What a local's `l_identity_lock` guards: our static key pair.
-struct Identity {
+struct LocalKeys {
     /// `l_has_identity`.
     has_identity: bool,
     /// `l_public`.
@@ -462,7 +462,7 @@ struct Identity {
 /// `struct noise_local`: our static identity.
 pub struct NoiseLocal {
     /// `l_identity_lock` and what it guards.
-    id: Rwlocked<Identity>,
+    id: Rwlocked<LocalKeys>,
 }
 
 impl NoiseLocal {
@@ -472,7 +472,7 @@ impl NoiseLocal {
         Self {
             id: Rwlocked::new(
                 "noise_local_identity",
-                Identity {
+                LocalKeys {
                     has_identity: false,
                     public: [0; NOISE_PUBLIC_KEY_LEN],
                     private: Secret::zeroed(),
@@ -490,7 +490,7 @@ impl Default for NoiseLocal {
 
 /// The identity locked for writing, by [`noise_local_lock_identity`]; its drop is
 /// `noise_local_unlock_identity`.
-pub struct NoiseIdentity<'a>(WriteGuard<'a, Identity>);
+pub struct NoiseIdentity<'a>(WriteGuard<'a, LocalKeys>);
 
 /// What [`noise_remote_encrypt`] did with a packet it encrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1484,7 +1484,7 @@ pub(crate) mod tests {
         t(&mut ctr, 40, 0, EEXIST);
 
         ctr.reset();
-        for i in (0..COUNTER_WINDOW_SIZE + 1).rev() {
+        for i in (0..=COUNTER_WINDOW_SIZE).rev() {
             t(&mut ctr, 41, i, Ok(()));
         }
 
@@ -1495,14 +1495,14 @@ pub(crate) mod tests {
         t(&mut ctr, 43, 0, EEXIST);
 
         ctr.reset();
-        for i in (1..COUNTER_WINDOW_SIZE + 1).rev() {
+        for i in (1..=COUNTER_WINDOW_SIZE).rev() {
             t(&mut ctr, 44, i, Ok(()));
         }
         t(&mut ctr, 45, COUNTER_WINDOW_SIZE + 1, Ok(()));
         t(&mut ctr, 46, 0, EEXIST);
 
         ctr.reset();
-        for i in (1..COUNTER_WINDOW_SIZE + 1).rev() {
+        for i in (1..=COUNTER_WINDOW_SIZE).rev() {
             t(&mut ctr, 47, i, Ok(()));
         }
         t(&mut ctr, 48, 0, Ok(()));
@@ -1758,7 +1758,7 @@ pub(crate) mod tests {
 
         // Consume initiation properly
         let r = init.consume(&bu, &p.bl).expect("consume_initiation");
-        assert!(ptr::eq(r, &p.br), "remote_lookup");
+        assert!(ptr::eq(r, &raw const p.br), "remote_lookup");
 
         // Replay initiation
         assert_eq!(
