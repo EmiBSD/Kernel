@@ -11371,7 +11371,6 @@ mod tests {
         use crate::sys::socketvar::{SS_NOFDREF, as_static, soref};
         use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST;
-        use kernel::net::pf::pfvar_priv as kpriv;
         use kernel::net::pf::rule_aux as ka;
         use kernel::net::socket::{SoInit, soalloc};
         use kernel::netinet::{tcp_usrreq as tcp, udp_usrreq as udp};
@@ -11478,8 +11477,7 @@ mod tests {
                 pf_lock();
                 let lz = pf_socket_lookup(&mut pd);
                 pf_unlock();
-                let pf = kpriv::pf_lock();
-                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&pf, &net, &mut kd);
+                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&net, &mut kd);
                 assert_eq!(ours, lz, "{af} {proto} {dir}");
                 if lz {
                     let which = pd.lookup.uid as usize - 100;
