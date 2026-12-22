@@ -12948,15 +12948,14 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::keylock"
-native = []
-kind = "dropped"
-reason = "solock(&kp.kcb_socket) at its callers: the socket lock's guard"
+native = ["Pkpcb::keylock"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::keyunlock"
 native = []
 kind = "dropped"
-reason = "the drop of the guard solock returns"
+reason = "the drop of the guard Pkpcb::keylock returns (LockedPcb)"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"

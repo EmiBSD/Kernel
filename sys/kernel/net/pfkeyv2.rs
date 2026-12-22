@@ -164,10 +164,10 @@
 //! - `struct pkpcb` is [`Pkpcb`], an item of the pool `"pkpcb"` held by the socket's
 //!   protocol slot, the routing socket's shape (`rtsock.rs`): `sotokeycb` is a read of the
 //!   slot, `kcb_socket` a counted handle the detach breaks. `kcb_flags` and `kcb_reg` are
-//!   atomics that only a holder of the socket's lock writes (its witness is an argument),
-//!   since the senders read them without it, as the C's `READ_ONCE`. The item is larger than
-//!   the C's 40 bytes (the pinned list entry and the handle's home): `vmstat -m`'s `Size` of
-//!   the `pkpcb` row.
+//!   atomics, since the senders read them without the socket's lock, as the C's `READ_ONCE`;
+//!   their writers are methods of [`LockedPcb`], the control block with that lock held
+//!   (`keylock`, whose drop is `keyunlock`). The item is larger than the C's 40 bytes (the
+//!   pinned list entry and the handle's home): `vmstat -m`'s `Size` of the `pkpcb` row.
 //! - `struct pkptable` is [`PfkeyTables`] of the glue (`NetTables`); `pfkeyv2_seq`,
 //!   `nregistered` and `npromisc` are `Counts` inside the mutex that guards them.
 //! - `pfkeydomain`, `pfkeysw[]` and `pfkeyv2_usrreqs` are the types [`PfkeyDomain`],
@@ -186,8 +186,7 @@
 //! - `pfkeyv2_dosend`'s frame is one function and each message type it handles another, which
 //!   changes the [`Reply`] and says how it went; `goto ret` and `goto realret` are the one
 //!   `match` after them. `freeme`, `freeme2` and `freeme3` are one buffer, which the frame
-//!   owns and lends to the handler and the reply; `keylock`/`keyunlock` are the guard of the
-//!   socket's lock.
+//!   owns and lends to the handler and the reply.
 //!
 //! The locks an operation takes, against the C's (each a pair of `spl` changes where it is a
 //! mutex):
@@ -328,20 +327,37 @@ impl<G: ProcGlue> Pkpcb<G> {
         self.kcb_flags.load(Ordering::Relaxed) & bits != 0
     }
 
-    /// Sets or clears `bit` of `kcb_flags`, the socket locked; whether that changed it.
-    fn set_flag(&self, _w: &mut SoLocked<'_>, bit: u32, on: bool) -> bool {
-        if self.has_flags(bit) == on {
+    /// `keylock(kp)`: its socket locked, until the guard is dropped (`keyunlock(kp)`).
+    fn keylock(&self) -> LockedPcb<'_, G> {
+        LockedPcb {
+            kp: self,
+            _w: solock(&self.kcb_socket),
+        }
+    }
+}
+
+/// A control block whose own socket is locked ([`Pkpcb::keylock`]): what alone writes
+/// `kcb_flags` and `kcb_reg`.
+struct LockedPcb<'a, G: ProcGlue> {
+    kp: &'a Pkpcb<G>,
+    _w: SoLocked<'a>,
+}
+
+impl<G: ProcGlue> LockedPcb<'_, G> {
+    /// Sets or clears `bit` of `kcb_flags`; whether that changed it.
+    fn set_flag(&mut self, bit: u32, on: bool) -> bool {
+        if self.kp.has_flags(bit) == on {
             return false;
         }
-        let flags = self.kcb_flags.load(Ordering::Relaxed);
-        self.kcb_flags.store(flags ^ bit, Ordering::Relaxed);
+        let flags = self.kp.kcb_flags.load(Ordering::Relaxed);
+        self.kp.kcb_flags.store(flags ^ bit, Ordering::Relaxed);
         true
     }
 
-    /// Adds `satype` to the SA types of `kcb_reg`, the socket locked.
-    fn register_for(&self, _w: &mut SoLocked<'_>, satype: u8) {
-        let reg = self.kcb_reg.load(Ordering::Relaxed) | satype_bit(satype);
-        self.kcb_reg.store(reg, Ordering::Relaxed);
+    /// Adds `satype` to the SA types of `kcb_reg`.
+    fn register_for(&mut self, satype: u8) {
+        let reg = self.kp.kcb_reg.load(Ordering::Relaxed) | satype_bit(satype);
+        self.kp.kcb_reg.store(reg, Ordering::Relaxed);
     }
 }
 
@@ -865,18 +881,18 @@ fn pfkeyv2_register<'a, G: ProcGlue>(
     reply: &mut Reply<'a>,
     freeme: &'a mut Option<PfkeyBuf>,
 ) -> Result<(), Errno> {
-    let mut w = solock(&kp.kcb_socket);
-    if kp.set_flag(&mut w, PFKEYV2_SOCKETFLAGS_REGISTERED, true) {
+    let mut locked = kp.keylock();
+    if locked.set_flag(PFKEYV2_SOCKETFLAGS_REGISTERED, true) {
         PFKEYV2.lock().nregistered += 1;
     }
-    drop(w);
+    drop(locked);
 
     let mut size = ExtSizer::new();
     export_supported(&mut size)?;
     let buffer = freeme.insert(PfkeyBuf::new(size.total(), M_NOWAIT)?);
 
     // Keep track what this socket has registered for.
-    kp.register_for(&mut solock(&kp.kcb_socket), satype);
+    kp.keylock().register_for(satype);
 
     let mut out = ExtWriter::new(buffer)?;
     export_supported(&mut out)?;
@@ -907,8 +923,8 @@ fn pfkeyv2_promisc<G: ProcGlue>(
     }
 
     let on = smsg.sadb_msg_satype != 0;
-    let mut w = solock(&kp.kcb_socket);
-    if kp.set_flag(&mut w, PFKEYV2_SOCKETFLAGS_PROMISC, on) {
+    let mut locked = kp.keylock();
+    if locked.set_flag(PFKEYV2_SOCKETFLAGS_PROMISC, on) {
         let mut c = PFKEYV2.lock();
         if on {
             c.npromisc += 1;
