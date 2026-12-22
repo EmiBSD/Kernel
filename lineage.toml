@@ -28492,7 +28492,7 @@ rust = "sys/kernel/netinet/ip_ipip.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
-notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; ipip_output, ipe4_* and the XF_IP4 transform are bsd's until N8.6c2c, which writes them over the kernel's Tdb"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; N8.6c2c: ipip_output over the kernel's Tdb (a function per outer family, one refusal path) and XF_IP4's row of xformsw, Ipe4 (ipe4_init, ipe4_zeroize, ipe4_input as its methods; ipe4_attach has no successor), unwired too: bsd's copy serves the image, so the rows of the renamed items come with its deletion at N8.7"
 
 [[module]]
 rust = "sys/kernel/netinet/ipsec_input.rs"

@@ -229,6 +229,7 @@ use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::ip_ipip::IPE4;
 use crate::netinet::tcp_subr::TcpSignatureXform;
 use crate::netinet6::nd6::In6Ntop;
 use crate::time::tc::{gettime, getuptime};
@@ -1056,10 +1057,10 @@ static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
-/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s, `ip_ipcomp.c`'s and `ip_ipip.c`'s
-/// from N8.6c on.
+/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s and `ip_ipcomp.c`'s from N8.6c on.
 static XFORMSW: &[&dyn IpsecXform] = &[
-    // N8.6c: XF_IP4, XF_AH, XF_ESP, XF_IPCOMP.
+    &IPE4,
+    // N8.6c: XF_AH, XF_ESP, XF_IPCOMP.
     &TcpSignatureXform,
 ];
 
