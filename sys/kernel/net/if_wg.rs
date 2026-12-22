@@ -5851,8 +5851,10 @@ mod tests {
         );
         drop(sent);
 
-        // With one they go at once, nothing else sent on the interface.
+        // With one they go at once, nothing else sent on the interface. (Down but for the end of
+        // the sessions, which wg_down does.)
         stage();
+        wg_unbind(sc0);
         let flags = &sc0.sc_if.if_flags;
         flags.set(flags.get() & !IFF_RUNNING);
         assert_eq!(set_up(sc0, true), Ok(()));
