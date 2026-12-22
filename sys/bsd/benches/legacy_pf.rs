@@ -42,6 +42,9 @@
 //! - `pf.table.match`: `pfr_match_addr` of an IPv4 address inside one of the 1,000 /24
 //!   networks of an active table (the key built, the radix match, the negation test, the
 //!   match counter).
+//! - `pf.table.stats`: `pfr_update_stats` of a passed packet to the same address, the table
+//!   keeping counters and the entry's block installed (N8.5b: the kernel's `benches/pf.rs`
+//!   has the same row).
 //! - `pf.test.state-hit.in`: `pf_test(AF_INET, PF_IN, lo0, &mut m)` of a TCP ACK of an
 //!   established connection (10.0.0.2:40000 -> 10.0.0.1:22, the state made by its SYN under
 //!   `pass proto tcp keep state`, pfctl's default `flags S/SA`), the state table holding
@@ -90,13 +93,15 @@ use bsd::net::pf_ioctl::{PF_DEFAULT_RULE, pfattach, pfioctl};
 use bsd::net::pf_ruleset::pf_main_ruleset;
 use bsd::net::pf_table::{
     PFR_KTABLES, PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table, pfr_match_addr,
+    pfr_update_stats,
 };
 use bsd::net::pfvar::{
     DIOCADDRULE, DIOCGETRULE, DIOCGETRULES, DIOCSTART, DIOCXBEGIN, DIOCXCOMMIT, DIOCXEND,
     PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL,
-    PF_TRANS_RULESET, PfAddr, PfiocRule, PfiocTrans, PfiocTransE, PfrAddr, PfrTable, pf_abi_bytes,
-    pf_abi_read, pf_abi_zeroed,
+    PF_TRANS_RULESET, PFR_TFLAG_COUNTERS, PfAddr, PfiocRule, PfiocTrans, PfiocTransE, PfrAddr,
+    PfrTable, pf_abi_bytes, pf_abi_read, pf_abi_zeroed,
 };
+use bsd::net::pfvar_priv::PfPdesc;
 use bsd::net::rtable::rtable_init;
 use bsd::netinet::in_::InAddr;
 use bsd::sys::ioctl::ioctl_ret;
@@ -394,6 +399,7 @@ fn main() {
         "pf.test.state-hit.out",
         "pf.purge.scan-1k",
         "pf.test.rules-32",
+        "pf.table.stats",
     ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
@@ -409,6 +415,7 @@ fn main() {
 
     // One table of 1,000 /24s: 10.0.0.0/24 .. 10.3.231.0/24.
     let mut tables = std::vec![table("bench")];
+    tables[0].pfrt_flags.set(PFR_TFLAG_COUNTERS);
     let mut nadd = 0;
     let added = pfr_add_tables(&PfrBuf::Kernel(&mut tables), 1, Some(&mut nadd), 0);
     let mut addrs: Vec<PfrAddr> = (0..NETS)
@@ -514,6 +521,19 @@ fn main() {
             t.elapsed()
         });
         report(names[0], r);
+    }
+
+    if wanted(names[5]) {
+        let mut pd = PfPdesc::new();
+        (pd.af, pd.dir, pd.tot_len) = (AF_INET, PF_OUT, 1500);
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                pfr_update_stats(kt, black_box(&inside), black_box(&pd), PF_PASS, false);
+            }
+            t.elapsed()
+        });
+        report(names[5], r);
     }
 
     // Each pf_test op of the timed loops, counted on the rule that decided it: the warm-up

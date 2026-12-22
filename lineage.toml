@@ -22666,7 +22666,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
-reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; N8.5b: pfr_update_stats of a packet to that address, the entry's counter block installed (pf.table.stats), the before of the kernel's benches/pf.rs; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
@@ -22689,6 +22689,11 @@ reason = "decision 43, N5.2: host microbenchmarks of the vnode layer on the kern
 rust = "sys/kernel/benches/net.rs"
 crate = "kernel"
 reason = "decision 43 with U10, N6.0: host microbenchmarks of the network stack's runtime in hal (the net lock, smr(9)'s read section, load and deferral, pool items with and without a page source, park/unpark, a header copied or viewed in place, OwnedSlist against OwnedList), the op names of sys/benches/net.rs, over the doubles and a recycling pool backend (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/kernel/benches/pf.rs"
+crate = "kernel"
+reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape, unwired until N8.7 (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), the op names of sys/bsd/benches/legacy_pf.rs, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/bio.rs"

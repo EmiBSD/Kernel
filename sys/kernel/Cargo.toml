@@ -170,5 +170,14 @@ path = "benches/dev.rs"
 harness = false
 required-features = ["doubles"]
 
+# Host microbenchmarks of pf on the kernel's shape (N8.5b, decision 43; benches/pf.rs): a
+# table's lookup and its counters, over a recycling pool(9) and malloc(9), never a kernel image:
+# `cargo bench -p kernel --features doubles --bench pf [--profile dev]`.
+[[bench]]
+name = "pf"
+path = "benches/pf.rs"
+harness = false
+required-features = ["doubles"]
+
 [lints]
 workspace = true
