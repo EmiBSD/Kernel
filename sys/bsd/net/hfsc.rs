@@ -2156,7 +2156,8 @@ pub(crate) mod tests {
     use crate::kern::uipc_mbuf::m_freem;
     use crate::net::if_::tests::{setup_net, test_ifnet, test_packet, zeroed_static};
     use crate::net::ifq::{
-        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_len, ifq_purge,
+        IfqDeq, ifq_attach, ifq_attach_priq, ifq_deq_with, ifq_dequeue, ifq_enqueue, ifq_len,
+        ifq_purge,
     };
     use crate::net::pfvar::{PFQS_DEFAULT, PfiKif, pf_abi_zeroed};
     use crate::sys::mbuf::M_FLOWID;
@@ -2459,12 +2460,15 @@ pub(crate) mod tests {
         Enq(Result<(), Errno>),
         /// The packet of this number dequeued, or none to send yet.
         Deq(Option<u16>),
+        /// The packet of this number begun and left where it was, or none to send yet.
+        Back(Option<u16>),
         /// This many packets purged.
         Purge(u32),
     }
 
     /// `steps` operations on `ifq` drawn from `seed`: packets of any length for the pf queues
-    /// `qids` and 40 flows, dequeues and a rare purge, up to `gap` microseconds apart on a clock
+    /// `qids` and 40 flows, dequeues, dequeues
+    /// rolled back and a rare purge, up to `gap` microseconds apart on a clock
     /// that is brought to the same time, from the run's start, before each. `stats` gets the
     /// start of the run.
     pub(crate) fn run(
@@ -2493,6 +2497,15 @@ pub(crate) mod tests {
                         // CoDel writes the packet's time stamp; the tag is nobody's.
                         ph.ether_vtag.set(n as u16);
                         Did::Enq(ifq_enqueue(ifq, m))
+                    }
+                    521..=550 => {
+                        let mut seen = None;
+                        let m = ifq_deq_with(ifq, |m| {
+                            seen = Some(m.m_pkthdr().ether_vtag.get());
+                            IfqDeq::Rollback
+                        });
+                        assert!(m.is_none());
+                        Did::Back(seen)
                     }
                     _ => Did::Deq(ifq_dequeue(ifq).map(|m| {
                         let n = m.m_pkthdr().ether_vtag.get();
@@ -2553,8 +2566,16 @@ pub(crate) mod tests {
     }
 
     /// LZ's copy and the kernel's (`kernel::net::hfsc`, N8.5d) on one sequence of packets and
-    /// dequeues: the same packets at the same steps, the same drops and, byte for byte, the
-    /// same statistics of every class at every step.
+    /// dequeues, some rolled back: the same packets at the same steps, the same drops and, byte
+    /// for byte, the same statistics of every class at every step, the row of `qlimit 1`'s
+    /// (docs/OPENBSD_BUGS.md 521) among them.
+    ///
+    /// Not compared: `cur_time`, which counts the reads of the clock; the timeout, whose tick no
+    /// test drives in both; a class table that grows (these trees fit the first one); a queue
+    /// attached over one that holds packets; the copyout of the statistics (`bsd`'s writes to
+    /// the caller's address, the kernel's leaves that to its caller); and what the kernel's
+    /// fixes change (524), which `bsd`'s copy still has. The kernel's own tests have them
+    /// but the copyout.
     #[test]
     fn the_kernels_hfsc_does_the_same() {
         if !alone("net::hfsc::tests::the_kernels_hfsc_does_the_same") {
@@ -2609,10 +2630,23 @@ pub(crate) mod tests {
         a.qlimit = 60;
         let flows = std::vec![root(), a, plain(3, 1, 50_000_000)];
 
-        for (what, shape, gap) in [
-            ("shares", shares, 200),
-            ("curves", curves, 300),
-            ("flows", flows, 600),
+        // Queues of one packet: a flow queue that is activated at every drop, and a list.
+        let mut a = plain(2, 1, 60_000_000);
+        a.flags = crate::net::pfvar::PFQS_FLOWQUEUE;
+        a.flowqueue.flows = 8;
+        a.flowqueue.quantum = 600;
+        a.qlimit = 1;
+        let mut b = plain(3, 1, 30_000_000);
+        b.qlimit = 1;
+        let mut c = plain(4, 1, 10_000_000);
+        c.flags = PFQS_DEFAULT;
+        let ones = std::vec![root(), a, b, c];
+
+        for (what, shape, gap, least) in [
+            ("shares", shares, 200, 1000),
+            ("curves", curves, 300, 1000),
+            ("flows", flows, 600, 1000),
+            ("ones", ones, 300, 100),
         ] {
             let qids: Vec<u32> = shape.iter().map(|q| q.qid).chain([99]).collect();
             let shape: Vec<&'static PfQueuespec> =
@@ -2674,7 +2708,7 @@ pub(crate) mod tests {
                 // The run was one: packets went, some were dropped (a flow queue takes the new
                 // one and drops others) and some held back.
                 let sent = old.iter().filter(|s| matches!(s.0, Did::Deq(Some(_))));
-                assert!(sent.count() > 1000 && drops > 0, "{what}: {drops}");
+                assert!(sent.count() > least && drops > 0, "{what}: {drops}");
             }
         }
     }

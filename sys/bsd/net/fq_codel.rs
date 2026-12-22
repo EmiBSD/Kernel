@@ -1513,8 +1513,12 @@ mod tests {
     }
 
     /// LZ's copy and the kernel's (`kernel::net::fq_codel`, N8.5d) on one sequence of packets
-    /// and dequeues: the same packets at the same steps, the same drops and, byte for byte,
-    /// the same statistics at every step.
+    /// and dequeues, some rolled back: the same packets at the same steps, the same drops and,
+    /// byte for byte, the same statistics at every step, with `qlimit 1` among the shapes.
+    ///
+    /// Not compared: a queue attached over one that holds packets; the copyout of the
+    /// statistics; and what the kernel's fixes change (docs/OPENBSD_BUGS.md 520, 523, 525),
+    /// which `bsd`'s copy still has. The kernel's own tests have them but the copyout.
     #[test]
     fn the_kernels_fq_codel_does_the_same() {
         use crate::net::hfsc::tests::{Did, alone, run, same};
@@ -1532,6 +1536,7 @@ mod tests {
             (16, 600, 0, 0, 0, 1000),
             (1, 300, 0, 20_000_000, 200, 2000),
             (64, 0, 2_000_000, 150_000_000, 40, 500),
+            (8, 600, 0, 0, 1, 500),
         ];
         for (flows, quantum, target, interval, qlimit, gap) in shapes {
             for seed in [0x5d, 20_261_222] {
