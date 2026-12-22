@@ -18,11 +18,11 @@ pf's data model in `sys/kernel/net/pf/`, unwired until N8.7 (OPENBSD_BUGS 484-48
 message parser and reply writer in `sys/kernel/net/`, unwired (bsd 3303 -> 3295; OPENBSD_BUGS 487-490).
 
 Next: N8.2 crypto(9) and `xform` into `kernel` (with the regress vectors of AES-XTS, AES-CTR,
-gmac and chachapoly, once the user settles their licence form), then the lanes' next slices
+gmac and chachapoly, decision 60), then the lanes' next slices
 6b, 5b/5e, and 8b (the other rows, the guard on `driver()`), each after its planner's brief; up to four agents at once. Owed at the N8 close: the IDIOMS
 line for the dev-only inline, the dev image size against N7, `tcpbench` with pf enabled,
 `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe. Decision 60 (2026-12-21) settles OPENBSD_BUGS 490,
-getentropy, ctty (N8.8c) and N8's exit line. Open for the user: the licence form of the regress vectors; `PinList`'s Drop gap (ZERO_UNSAFE 0.2); DECISIONS-N7.md (a
+getentropy, ctty (N8.8c) and N8's exit line. Open for the user: `PinList`'s Drop gap (ZERO_UNSAFE 0.2); DECISIONS-N7.md (a
 lineage form for C-only files); acpibtn(4); 45 adapted network files in `bsd` until N9;
 `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->
