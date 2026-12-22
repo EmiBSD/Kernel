@@ -1345,10 +1345,22 @@ impl hal::sync::smr::CpuWalk for Alone {
 fn nothing(_arg: *mut core::ffi::c_void) {}
 
 /// `f` with an SMR thread and the softnets' workers running beside it (`if_remove`'s
-/// `smr_barrier` and `net_tq_barriers` wait for them), stopped after: a last empty SMR
-/// call wakes the first.
+/// `smr_barrier` and `net_tq_barriers` wait for them), stopped after, also when `f` panics: a
+/// thread left behind would run a later test's work.
 #[cfg(any(test, feature = "doubles"))]
 pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
+    with_softnets(|| {}, f)
+}
+
+/// [`with_smr_thread`] whose workers' thread calls `enter` first: a task that sends through a
+/// socket needs the `curproc` a softnet has.
+///
+/// A task that panics does not end the workers: a barrier would wait for them for ever, with
+/// the test's locks held. The panic goes on when `f` is done.
+#[cfg(any(test, feature = "doubles"))]
+pub fn with_softnets<R>(enter: impl FnOnce() + Send + 'static, f: impl FnOnce() -> R) -> R {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
     static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     STOP.store(false, Ordering::SeqCst);
     let th = std::thread::spawn(|| {
@@ -1360,21 +1372,28 @@ pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
             }
         }
     });
-    let workers = std::thread::spawn(|| {
+    let workers = std::thread::spawn(move || {
+        enter();
+        let mut failed = None;
         while !STOP.load(Ordering::SeqCst) {
-            for sn in &SOFTNETS {
-                if let Some(tq) = sn.taskq.get() {
-                    while !crate::base::task::worklist_is_empty(tq) {
-                        crate::base::task::run_next_by_hand(tq);
+            for tq in SOFTNETS.iter().filter_map(|sn| sn.taskq.get()) {
+                while !crate::base::task::worklist_is_empty(tq) {
+                    let run = AssertUnwindSafe(|| crate::base::task::run_next_by_hand(tq));
+                    if let Err(e) = catch_unwind(run) {
+                        failed.get_or_insert(e);
                     }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        if let Some(e) = failed {
+            resume_unwind(e);
+        }
     });
-    let r = f();
+    let r = catch_unwind(AssertUnwindSafe(f));
     STOP.store(true, Ordering::SeqCst);
-    workers.join().expect("the softnets' workers");
+    let w = workers.join();
+    // A last empty SMR call wakes the first thread.
     hal::sync::smr::defer_link(
         std::boxed::Box::leak(std::boxed::Box::new(hal::sync::smr::SmrLink::new())),
         nothing,
@@ -1382,7 +1401,10 @@ pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
     );
     hal::sync::smr::idle();
     th.join().expect("the SMR thread");
-    r
+    match (r, w) {
+        (Ok(r), Ok(())) => r,
+        (Err(e), _) | (_, Err(e)) => resume_unwind(e),
+    }
 }
 
 /// Forgets the interfaces and the groups of an earlier test (`ifnetlist` emptied, the groups'
@@ -4548,8 +4570,8 @@ pub(crate) mod tests {
     use std::sync::atomic::AtomicU32;
     use std::vec::Vec;
 
-    pub(crate) use super::with_smr_thread;
     use super::*;
+    pub(crate) use super::{with_smr_thread, with_softnets};
 
     fn proto_other(
         _ifp: &'static Ifnet,
@@ -5679,6 +5701,42 @@ pub(crate) mod tests {
         let h = v.downcast_ref::<SyncHook>().expect("a hook");
         h.ran.fetch_add(1, Ordering::Relaxed);
         assert_eq!(hal::sync::netlock::status(), RW_WRITE);
+    }
+
+    fn a_task_that_fails(_v: &'static (dyn Any + Send + Sync)) {
+        panic!("a task that fails");
+    }
+
+    /// [`a_task_that_fails`] on the first softnet's queue.
+    fn add_a_task_that_fails() -> (&'static Taskq, &'static Task) {
+        let t: &'static Task = Box::leak(Box::new(Task::unset()));
+        t.set_ref(a_task_that_fails, &());
+        let tq = net_tq(0).expect("a softnet");
+        assert!(task_add(tq, Pin::static_ref(t)));
+        (tq, t)
+    }
+
+    /// The fixture's workers outlive a task that panics: the barrier behind it ends, and the
+    /// panic is the test's.
+    #[test]
+    #[should_panic(expected = "a task that fails")]
+    fn a_softnet_task_that_fails_fails_its_test_and_hangs_no_barrier() {
+        let _g = setup();
+        let (tq, _t) = add_a_task_that_fails();
+        with_smr_thread(|| crate::base::task::taskq_barrier(tq));
+    }
+
+    /// A test that fails inside the fixture leaves no worker that would run a later test's
+    /// tasks.
+    #[test]
+    fn a_test_that_fails_leaves_no_softnet_running() {
+        let _g = setup();
+        let r = std::panic::catch_unwind(|| with_smr_thread(|| panic!("a test that fails")));
+        assert!(r.is_err());
+        let (tq, t) = add_a_task_that_fails();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(t.pending());
+        assert_eq!(crate::base::task::taskq_test_forget(tq), 1);
     }
 
     /// N8.5i: `if_deactivate` held the net lock by a witness, which `netlock::unlock` refuses

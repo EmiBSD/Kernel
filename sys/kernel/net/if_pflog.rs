@@ -457,6 +457,7 @@ mod tests {
     use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::IO_NDELAY;
+    use crate::net::bpf::tests::test_revoke_install;
     use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
     use crate::net::if_::tests::with_smr_thread;
     use crate::net::if_::{
@@ -489,18 +490,28 @@ mod tests {
         let (g, p) = testtcp::setup();
         udp_init::<G>();
         klocked(bpf_test_reset);
+        test_revoke_install();
         pflog_test_reset();
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| pflogattach(1));
         ((turn, g), p)
     }
 
+    /// Gives a lock back when it goes, also when a test fails under it: the next test's setup
+    /// would wait for it for ever.
+    struct Back(fn());
+
+    impl Drop for Back {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
     /// `f` under the kernel lock (the cloners' and the requests' context).
     fn klocked<R>(f: impl FnOnce() -> R) -> R {
         hal::sync::klock::kernel_lock();
-        let r = f();
-        hal::sync::klock::kernel_unlock();
-        r
+        let _back = Back(hal::sync::klock::kernel_unlock);
+        f()
     }
 
     /// The interface `pflog<unit>`, if it is attached.
@@ -1013,13 +1024,12 @@ mod tests {
         let mut ifr = Ifreq::zeroed();
         klocked(|| {
             hal::sync::netlock::lock();
-            let r = if_ioctl(
+            let _back = Back(hal::sync::netlock::unlock);
+            if_ioctl(
                 ifp,
                 cmd,
                 hal::user::bytes_of_mut(core::slice::from_mut(&mut ifr)),
-            );
-            hal::sync::netlock::unlock();
-            r
+            )
         })
     }
 

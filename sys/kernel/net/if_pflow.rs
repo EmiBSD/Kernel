@@ -1540,7 +1540,7 @@ mod tests {
     use sysdefs::netinet::in_::InAddr;
 
     use super::*;
-    use crate::net::if_::tests::{UBUF, as_user, with_smr_thread};
+    use crate::net::if_::tests::{UBUF, as_user, with_softnets};
     use crate::net::if_::{
         if_clone_destroy, if_getdata, if_ioctl, if_put, if_unit, test_ifnet, test_packet,
     };
@@ -1598,12 +1598,21 @@ mod tests {
         ([clock, wheel, turn, net], p)
     }
 
+    /// Gives a lock back when it goes, also when a test fails under it: the next test's setup
+    /// would wait for it for ever.
+    struct Back(fn());
+
+    impl Drop for Back {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
     /// `f` under the kernel lock (the cloners' and the requests' context).
     fn klocked<R>(f: impl FnOnce() -> R) -> R {
         hal::sync::klock::kernel_lock();
-        let r = f();
-        hal::sync::klock::kernel_unlock();
-        r
+        let _back = Back(hal::sync::klock::kernel_unlock);
+        f()
     }
 
     /// The interface `pflow<unit>`, if it is attached.
@@ -1619,23 +1628,24 @@ mod tests {
         attached(unit).expect("created")
     }
 
-    /// `ifconfig pflow<unit> destroy`.
-    fn destroy(unit: u32) -> Result<(), Errno> {
+    /// `ifconfig pflow<unit> destroy`, the softnets' `curproc` the thread `p`: their task may
+    /// send what waits first.
+    fn destroy(unit: u32, p: &'static Thread<G>) -> Result<(), Errno> {
         let name: Vec<u8> = clone_name(b"pflow", unit)
             .iter()
             .copied()
             .take_while(|c| *c != 0)
             .collect();
-        klocked(|| with_smr_thread(|| if_clone_destroy(&name)))
+        let enter = || G::set_curproc(Some(p));
+        klocked(|| with_softnets(enter, || if_clone_destroy(&name)))
     }
 
     /// The driver's answer to a request, as `if_ioctl` asks it, under both locks.
     fn req(ifp: &'static Ifnet, cmd: u64, ifr: &mut Ifreq) -> Result<(), Errno> {
         klocked(|| {
             netlock::lock();
-            let r = if_ioctl(ifp, cmd, bytes_of_mut(core::slice::from_mut(ifr)));
-            netlock::unlock();
-            r
+            let _back = Back(netlock::unlock);
+            if_ioctl(ifp, cmd, bytes_of_mut(core::slice::from_mut(ifr)))
         })
     }
 
@@ -1957,7 +1967,7 @@ mod tests {
     /// after it.
     #[test]
     fn the_requests_answer_as_the_regress_s_ifconfig() {
-        let (_g, _p) = setup();
+        let (_g, p) = setup();
         let _em = wire();
         let ifp = create(0);
         assert_eq!(ifp.if_type.get(), IFT_PFLOW);
@@ -2057,7 +2067,7 @@ mod tests {
         assert_eq!(req(ifp, SIOCSIFADDR, &mut Ifreq::zeroed()), Ok(()));
         assert_eq!(ifp.if_flags.get(), RUN);
 
-        assert_eq!(destroy(0), Ok(()));
+        assert_eq!(destroy(0, p), Ok(()));
         assert!(attached(0).is_none());
         // The unit may be made again, with nothing of the old one.
         let ifp = create(0);
@@ -2136,7 +2146,7 @@ mod tests {
 
     #[test]
     fn other_requests_and_packets_are_refused() {
-        let (_g, _p) = setup();
+        let (_g, p) = setup();
         let ifp = create(1);
         let sc = pflow_of(ifp);
         for cmd in [sysdefs::net::sockio::SIOCGIFMTU, 0] {
@@ -2159,7 +2169,7 @@ mod tests {
         }
         assert_eq!(req(ifp, 0, &mut Ifreq::zeroed()), Err(Errno::ENOTTY));
         sc.sc_lock.write().dying = false;
-        assert_eq!(destroy(1), Ok(()));
+        assert_eq!(destroy(1, p), Ok(()));
     }
 
     #[test]
@@ -2291,7 +2301,8 @@ mod tests {
         let _em = wire();
         let five = collector(5, 5);
         let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
-        let from = |n: u8| u32::from_be_bytes([10, 0, 0, n]);
+        // As a key has it: the network's order in memory.
+        let from = |n: u8| u32::from_ne_bytes([10, 0, 0, n]);
         for (n, flags, flows) in [(1, 0, 0), (2, PFSTATE_PFLOW, 1)] {
             let st = teststate::state(&kif, &rule, None, &[], 60);
             st.or_state_flags(&pf_lock().state_write(), flags);
@@ -2561,7 +2572,9 @@ mod tests {
     fn the_smallest_mtu_sends_each_flow_alone() {
         let (_g, _p) = setup();
         let _em = wire();
-        for (sc, hdr, size) in [(collector(5, 5), 24, 48), (collector(10, 10), 20, 54)] {
+        for (version, hdr, size) in [(5, 24, 48), (10, 20, 54)] {
+            // Made here: every interface that runs takes every flow.
+            let sc = collector(u32::from(version), version);
             assert_eq!(mtu(&sc.sc_if, PFLOW_MINMTU as i32), Ok(()));
             export_pflow(&Flow::default().state(Ends::LO4));
             let sent: Vec<_> = datagrams(sc).iter().map(Vec::len).collect();
@@ -2577,7 +2590,9 @@ mod tests {
         for version in [5, 10] {
             let sc = collector(u32::from(version), version);
             export_pflow(&Flow::default().state(Ends::LO4));
-            for ask in [1500, 2048, sc.sc_if.if_mtu.get() as i32, -1] {
+            // `None`: the one it has by then.
+            for ask in [Some(1500), Some(2048), None, Some(-1)] {
+                let ask = ask.unwrap_or_else(|| sc.sc_if.if_mtu.get() as i32);
                 assert_eq!(mtu(&sc.sc_if, ask), Ok(()));
                 assert!(datagrams(sc).is_empty(), "{ask}");
             }
@@ -2787,7 +2802,7 @@ mod tests {
 
     #[test]
     fn destroy_gives_back_what_waits() {
-        let (_g, _p) = setup();
+        let (_g, p) = setup();
         let _em = wire();
         let other = collector(1, 5);
         let out = || (MBUFPL.nout(), mcl_nout());
@@ -2805,10 +2820,15 @@ mod tests {
             let _ = flushed(other);
             assert!(sc.sc_tmo[0].pending() && out() != before);
             assert_eq!(sc.sc_tmo_tmpl.pending(), version == 10);
-            assert_eq!(destroy(0), Ok(()));
+            let entry = PFLOWIF_LIST.load(&smr::read()).map(SmrRef::arc);
+            let entry = entry.expect("the last one made");
+            assert!(ptr::eq(entry.sc, sc));
+            assert_eq!(MArc::count(&entry), 6, "the list, four timeouts, here");
+            assert_eq!(destroy(0, p), Ok(()));
             assert!(attached(0).is_none());
-            let timeouts = || sc.sc_tmo.iter().chain([&sc.sc_tmo_tmpl]);
-            assert!(!timeouts().any(|t| t.pending() || t.initialized()));
+            let mut timeouts = sc.sc_tmo.iter().chain([&sc.sc_tmo_tmpl]);
+            assert!(!timeouts.any(Timeout::pending));
+            assert_eq!(MArc::count(&entry), 1, "given back");
             let left: Vec<_> = {
                 let r = smr::read();
                 let e = PFLOWIF_LIST.load(&r).expect("the other one").get();
