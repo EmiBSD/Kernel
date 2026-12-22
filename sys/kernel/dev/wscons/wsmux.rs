@@ -123,6 +123,8 @@
 //! - `WSMUX_DEBUG`'s `DPRINTF`s are not carried.
 //!
 //! ## Redesign
+//! - N8.8b: [`WsmuxDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - `struct wssrcops` and the C's casts between `struct device *`, `struct wsevsrc *` and
 //!   the softcs -> [`WsevsrcRef`], a child as a value: a mux ([`WsevsrcRef::Mux`], a
 //!   `&'static` [`WsmuxSoftc`]: the C never frees one, and [`wsmux_create`] leaks its
@@ -164,6 +166,7 @@
 
 use alloc::vec::Vec;
 use core::any::Any;
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -189,12 +192,13 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 
 use crate::assert::kpanic;
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::wscons::wsevent::{Wseventvar, wsevent_kqfilter};
 use crate::dev::wscons::wskbd::wskbd_add_mux;
 use crate::dev::wscons::wsmouse::wsmouse_add_mux;
 use crate::file::event::Knote;
-use crate::file::uio::UioMove;
+use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
 use crate::time::tc::nanotime;
@@ -1184,6 +1188,49 @@ pub fn wsmux_depth<G: ProcGlue>(sc: &WsmuxSoftc<G>) -> i32 {
 pub fn wsmux_test_reset() {
     *WSMUXDEVS.lock() = [None; WSMUX_MAXDEV];
 }
+/// wsmux(4)'s row of the device switch, `cdev_mouse_init(NWSMUX,wsmux)`.
+pub struct WsmuxDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WsmuxDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for WsmuxDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        wsmuxopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        wsmuxclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        wsmuxread::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        wsmuxioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        wsmuxkqfilter::<G>(dev, kn)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */

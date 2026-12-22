@@ -886,6 +886,21 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
     };
     use crate::dev::vnd::{NVND, vndclose, vndioctl, vndopen, vndread, vndwrite};
+    use crate::dev::wscons::wsdisplay::{
+        wsdisplayclose, wsdisplayioctl, wsdisplaykqfilter, wsdisplaymmap, wsdisplayopen,
+        wsdisplayread, wsdisplaystop, wsdisplaytty, wsdisplaywrite,
+    };
+    use crate::dev::wscons::wskbd::{
+        NWSKBD, wskbdclose, wskbdioctl, wskbdkqfilter, wskbdopen, wskbdread,
+    };
+    use crate::dev::wscons::wsmouse::{
+        NWSMOUSE, wsmouseclose, wsmouseioctl, wsmousekqfilter, wsmouseopen, wsmouseread,
+    };
+    use crate::dev::wscons::wsmux::{
+        NWSMUX, wsmuxclose, wsmuxioctl, wsmuxkqfilter, wsmuxopen, wsmuxread,
+    };
+    /// `NWSDISPLAY`: arm64's count (its `conf.rs`).
+    const NWSDISPLAY: i32 = 1;
     use crate::kern::kern_descrip::filedescopen;
     use crate::kern::subr_log::{logclose, logioctl, logkqfilter, logopen, logread};
     use crate::kern::tty_pty::{
@@ -934,6 +949,18 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         logioctl,
         logkqfilter,
     ));
+    t[12] = Cell::new(cdev_wsdisplay_init(
+        NWSDISPLAY,
+        wsdisplayopen,
+        wsdisplayclose,
+        wsdisplayread,
+        wsdisplaywrite,
+        wsdisplayioctl,
+        wsdisplaystop,
+        wsdisplaytty,
+        wsdisplaymmap,
+        wsdisplaykqfilter,
+    ));
     t[13] = Cell::new(cdev_disk_init(
         NSD, sdopen, sdclose, sdread, sdwrite, sdioctl,
     ));
@@ -975,6 +1002,30 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
     ));
     t[47] = Cell::new(cdev_disk_init(
         NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
+    ));
+    t[67] = Cell::new(cdev_mouse_init(
+        NWSKBD,
+        wskbdopen,
+        wskbdclose,
+        wskbdread,
+        wskbdioctl,
+        wskbdkqfilter,
+    ));
+    t[68] = Cell::new(cdev_mouse_init(
+        NWSMOUSE,
+        wsmouseopen,
+        wsmouseclose,
+        wsmouseread,
+        wsmouseioctl,
+        wsmousekqfilter,
+    ));
+    t[69] = Cell::new(cdev_mouse_init(
+        NWSMUX,
+        wsmuxopen,
+        wsmuxclose,
+        wsmuxread,
+        wsmuxioctl,
+        wsmuxkqfilter,
     ));
     t[79] = Cell::new(cdev_bio_init(NBIO, bioopen, bioclose, bioioctl));
     t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));

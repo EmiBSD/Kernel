@@ -93,6 +93,10 @@ use kernel::dev::rnd::RandomDev;
 use kernel::dev::scsi::cd::CdDev;
 use kernel::dev::scsi::sd::SdDev;
 use kernel::dev::vnd::VndDev;
+use kernel::dev::wscons::wsdisplay::WsdisplayDev;
+use kernel::dev::wscons::wskbd::WskbdDev;
+use kernel::dev::wscons::wsmouse::WsmouseDev;
+use kernel::dev::wscons::wsmux::WsmuxDev;
 use kernel::file::descrip::FiledescDev;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::FuseDev;
@@ -288,6 +292,14 @@ static BIO_ROW: BioDev<BsdProcGlue> = BioDev::NEW;
 static FUSE_ROW: FuseDev<BsdProcGlue> = FuseDev::NEW;
 /// `/dev/ipmi`, `cdev_ipmi_init(NIPMI,ipmi)`.
 static IPMI_ROW: IpmiDev<BsdProcGlue> = IpmiDev::NEW;
+/// wsdisplay(4), `cdev_wsdisplay_init(NWSDISPLAY,wsdisplay)`.
+static WSDISPLAY_ROW: WsdisplayDev<BsdProcGlue> = WsdisplayDev::NEW;
+/// wskbd(4), `cdev_mouse_init(NWSKBD,wskbd)`.
+static WSKBD_ROW: WskbdDev<BsdProcGlue> = WskbdDev::NEW;
+/// wsmouse(4), `cdev_mouse_init(NWSMOUSE,wsmouse)`.
+static WSMOUSE_ROW: WsmouseDev<BsdProcGlue> = WsmouseDev::NEW;
+/// wsmux(4), `cdev_mouse_init(NWSMUX,wsmux)`.
+static WSMUX_ROW: WsmuxDev<BsdProcGlue> = WsmuxDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -305,6 +317,7 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
             Some(row) => *row,
             None => legacy_cdev(maj),
         },
+        12 => &WSDISPLAY_ROW,
         13 => &SD_ROW,
         15 => &CD_ROW,
         22 => &FILEDESC_ROW,
@@ -313,6 +326,9 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
         AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
         45 => &RANDOM_ROW,
         47 => &RD_ROW,
+        67 => &WSKBD_ROW,
+        68 => &WSMOUSE_ROW,
+        69 => &WSMUX_ROW,
         79 => &BIO_ROW,
         81 => &PTM_ROW,
         90 => &DISKMAP_ROW,
@@ -494,16 +510,12 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
 
     /// The row whose `d_open` is the driver's (by address, as the C's loops and LZ's
     /// `BsdCons::attached_unit` compared), for the drivers whose row is still legacy:
-    /// the wscons devices' rows (N7.9b5), which the
-    /// kernel's wsdisplay, wskbd and wsmouse name, uhid's (N7.10b), whose detach revokes its
-    /// nodes, and ucom's and ugen's (N7.10e), whose detaches revoke their nodes. audio(4)'s
-    /// row is native since N8.8a, and pluart(4)'s since N8.8b: a native row is found by its type
+    /// uhid's (N7.10b), whose detach revokes its nodes, and ucom's and ugen's (N7.10e), whose
+    /// detaches revoke their nodes. audio(4)'s row is native since N8.8a; pluart(4)'s and the
+    /// wscons devices' since N8.8b: a native row is found by its type
     /// (`kernel::fs::spec::chr_major_of`).
     fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
         let open: DevTypeOpen = match name {
-            b"wsdisplay" => crate::dev::wscons::wsdisplay::wsdisplayopen,
-            b"wskbd" => crate::dev::wscons::wskbd::wskbdopen,
-            b"wsmouse" => crate::dev::wscons::wsmouse::wsmouseopen,
             b"uhid" => crate::dev::usb::uhid::uhidopen,
             b"ucom" => crate::dev::usb::ucom::ucomopen,
             b"ugen" => crate::dev::usb::ugen::ugenopen,
@@ -669,6 +681,15 @@ mod tests {
         ("cdev_ipmi_init", "oci", "", DevKind::Other, 0, Kq::Seltrue),
         ("cdev_disk_init", "ocrwi", "", DevKind::Disk, 0, Kq::Seltrue),
         ("cdev_audio_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
+        (
+            "cdev_wsdisplay_init",
+            "ocrwistm",
+            "",
+            DevKind::Tty,
+            0,
+            Kq::Own,
+        ),
+        ("cdev_mouse_init", "ocri", "", DevKind::Other, 0, Kq::Own),
     ];
 
     /// One native row: its major in arm64's and amd64's `cdevsw[]`, its macro, the driver's
@@ -702,6 +723,7 @@ mod tests {
         native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
         native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
         native::<KlogDev<BsdProcGlue>>(7, "cdev_log_init", "log"),
+        native::<WsdisplayDev<BsdProcGlue>>(12, "cdev_wsdisplay_init", "wsdisplay"),
         native::<SdDev<BsdProcGlue>>(13, "cdev_disk_init", "sd"),
         native::<CdDev<BsdProcGlue>>(15, "cdev_disk_init", "cd"),
         native::<FiledescDev<BsdProcGlue>>(22, "cdev_fd_init", "filedesc"),
@@ -710,6 +732,9 @@ mod tests {
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
         native::<RandomDev<BsdProcGlue>>(45, "cdev_random_init", "random"),
         native::<RdDev<BsdProcGlue>>(47, "cdev_disk_init", "rd"),
+        native::<WskbdDev<BsdProcGlue>>(67, "cdev_mouse_init", "wskbd"),
+        native::<WsmouseDev<BsdProcGlue>>(68, "cdev_mouse_init", "wsmouse"),
+        native::<WsmuxDev<BsdProcGlue>>(69, "cdev_mouse_init", "wsmux"),
         native::<BioDev<BsdProcGlue>>(79, "cdev_bio_init", "bio"),
         native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
         native::<DiskmapDev<BsdProcGlue>>(90, "cdev_disk_init", "diskmap"),

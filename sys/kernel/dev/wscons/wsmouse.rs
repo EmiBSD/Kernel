@@ -205,6 +205,8 @@
 //!   gets).
 //!
 //! ## Redesign
+//! - N8.8b: [`WsmouseDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - `struct wsmouse_accessops` with its `accesscookie` -> the [`WsMouse`] trait, given as a
 //!   value: the parent's [`WsMouseArgs::ops`] makes it for the attaching child from the
 //!   parent's node, and the softc owns it (a `bsd` driver's table and cookie reach it through
@@ -297,6 +299,7 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{
     Aux, Bus, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UNCONF,
     UnitTable,
@@ -320,8 +323,8 @@ use crate::dev::wscons::wstpad::{
     wstpad_init_deceleration, wstpad_reset, wstpad_set_param, wstpad_stop,
 };
 use crate::file::event::Knote;
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread};
@@ -660,7 +663,7 @@ pub(crate) fn sat(value: i64) -> i32 {
 /// `nchrdev` when none is (as the C's loop leaves it), 0 before the switch is registered.
 fn wsmouse_major<G: ProcGlue>() -> u32 {
     try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"wsmouse").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, WsmouseDev<G>>().unwrap_or_else(|| sw.nchrdev())
     })
 }
 
@@ -2376,6 +2379,49 @@ pub fn wsmouse_test_reset() {
     let mut w = crate::dev::autoconf::TREE.lock();
     WSMOUSE_UNITS.forget(&mut w);
 }
+/// wsmouse(4)'s row of the device switch, `cdev_mouse_init(NWSMOUSE,wsmouse)`.
+pub struct WsmouseDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WsmouseDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for WsmouseDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        wsmouseopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        wsmouseclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        wsmouseread::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        wsmouseioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        wsmousekqfilter::<G>(dev, kn)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */
