@@ -73,8 +73,9 @@
 //!   index their interface's queues by it (OPENBSD_BUGS 658).
 //! - The log line of an unknown interface prints at most the 16 bytes of its name; the C's
 //!   `%s` reads on to a NUL (OPENBSD_BUGS 655).
-//! - The interface `pf_state_import` makes for a state it then skips or refuses stays, with
-//!   no count, as the C's (OPENBSD_BUGS 656).
+//! - `pf_state_import` lets go of the interface of a state it then skips or refuses when
+//!   nothing else needs it; the C leaves the one it made on the list, with no count, until
+//!   something counts on that name (OPENBSD_BUGS 656, fixed by the user's decision 63).
 //!
 //! ## Redesign
 //! - `pf_state_import` reads the image first and makes the state whole: what the C writes
@@ -93,9 +94,9 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
-    PF_SK_STACK, PF_SK_WIRE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSTATE_SETPRIO, PFSYNC_FLAG_SRCNODE,
-    PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX, PfsyncState,
-    PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
+    PF_SK_STACK, PF_SK_WIRE, PFI_KIF_REF_NONE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSTATE_SETPRIO,
+    PFSYNC_FLAG_SRCNODE, PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX,
+    PfsyncState, PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6};
@@ -106,10 +107,10 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pd::{pf_aneq, pf_pkt_hash};
-use crate::net::pf::pf_if::pfi_kif_get;
+use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_unref};
 use crate::net::pf::pf_ruleset::{dpfprintf, pf_main_ruleset};
 use crate::net::pf::pfvar::{
-    PF_STATE_SCRUB_PL, PF_STATUS, PfRuleRef, PfStatePeer, PfStateScrub, cstr,
+    PF_STATE_SCRUB_PL, PF_STATUS, PfRuleRef, PfStatePeer, PfStateScrub, PfiKifRef, cstr,
 };
 use crate::net::pf::pfvar_priv::{
     PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKeyRef, PfWrite,
@@ -341,8 +342,9 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
 ///
 /// An image of no family is skipped (`Ok`), as is, but for the ioctl, one of an interface there
 /// is no memory for. `EINVAL` for one of no creator, of a timeout that is none, that sets a
-/// priority there is no queue for, or with a key that is neither IPv4 nor IPv6; `ENOMEM` when the rule has all its states (`max`) or there is
-/// no memory; `EEXIST` when its place is taken.
+/// priority there is no queue for, or with a key that is neither IPv4 nor IPv6; `ENOMEM` when
+/// the rule has all its states (`max`) or there is no memory; `EEXIST` when its place is
+/// taken. Nothing is left of an image skipped or refused.
 pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
     if sp.creatorid == 0 {
         dpfprintf(
@@ -354,9 +356,8 @@ pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<
     if usize::from(sp.timeout) >= PFTM_MAX {
         return Err(Errno::EINVAL);
     }
-    let set_prio = sp.set_prio;
     if ntohs(sp.state_flags) & PFSTATE_SETPRIO != 0
-        && set_prio.iter().any(|&p| u32::from(p) > IFQ_MAXPRIO)
+        && sp.set_prio.iter().any(|&p| u32::from(p) > IFQ_MAXPRIO)
     {
         return Err(Errno::EINVAL);
     }
@@ -372,10 +373,24 @@ pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<
             Ok(())
         };
     };
-    if sp.af == 0 {
-        return Ok(());
-    }
+    let made = if sp.af == 0 {
+        Ok(())
+    } else {
+        state_of_image(w, sp, kif.clone(), flags)
+    };
+    // One made for this image goes with it, unless the state counts on it now.
+    pfi_kif_unref(w, &kif, PFI_KIF_REF_NONE);
+    made
+}
 
+/// The rest of [`pf_state_import`], past its door: the state of `sp` on `kif`, made whole and
+/// put into the table.
+fn state_of_image(
+    w: &mut PfWrite,
+    sp: &PfsyncState,
+    kif: PfiKifRef,
+    flags: i32,
+) -> Result<(), Errno> {
     let r = rule_of_image(w, sp, flags);
     if r.wire.max_states != 0 && r.states_cur() >= r.wire.max_states {
         return Err(Errno::ENOMEM);
@@ -391,7 +406,7 @@ pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<
         log: sp.log,
         min_ttl: sp.min_ttl,
         set_tos: sp.set_tos,
-        set_prio,
+        set_prio: sp.set_prio,
         max_mss: ntohs(sp.max_mss),
         rt: sp.rt,
         ..PfStateConf::default()
@@ -499,12 +514,12 @@ mod tests {
     use hal::ds::owned::OwnedList;
     use hal::user::bytes_of;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NONE, PFI_KIF_REF_STATE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE,
-        PFTM_UNLINKED, PfAddr, PfRuleWire,
+        PF_OUT, PF_SN_NONE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfAddr,
+        PfRuleWire,
     };
 
     use super::*;
-    use crate::net::pf::pf_if::{pfi_kif_find, pfi_kif_ref, pfi_kif_unref};
+    use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::{
         PF_SN_ITEM_PL, PF_SRC_TREE_PL, PFI_KIF_PL, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeKey,
@@ -951,19 +966,9 @@ mod tests {
         ]
     }
 
-    /// Takes the interface `name`, which has no count of any kind, off the tree; whether it
-    /// was there.
-    fn forget_kif(name: &[u8]) -> bool {
-        let mut w = pf_lock();
-        let kif = pfi_kif_find(&w, name).and_then(PoolArc::from_ref);
-        let Some(kif) = kif else {
-            return false;
-        };
-        assert_eq!(kif.run.get(&*w).pfik_states.get(), 0);
-        pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_STATE);
-        pfi_kif_unref(&mut w, &kif, PFI_KIF_REF_STATE);
-        assert!(pfi_kif_find(&w, name).is_none());
-        true
+    /// Whether pf has an interface or a name `name`.
+    fn has_kif(name: &[u8]) -> bool {
+        pfi_kif_find(&pf_lock(), name).is_some()
     }
 
     /// The image written by hand, the state it makes, and that state's image: the same bytes,
@@ -1127,9 +1132,10 @@ mod tests {
     }
 
     /// Every refusal and every skip: no item of any pool stays out, the rule and the system
-    /// count nothing; what stays is the interface, with no count, as the C's.
+    /// count nothing, and the interface made for the image is gone; one that something else
+    /// counts on stays as it was.
     #[test]
-    fn a_refused_image_leaves_nothing_but_its_interface() {
+    fn a_refused_image_leaves_nothing() {
         let _t = teststate::setup();
         pf_default_rule_init(&mut pf_lock()).unwrap();
         let mut w = PfRuleWire::zeroed();
@@ -1161,30 +1167,36 @@ mod tests {
             sp
         };
         let (inval, nomem) = (Err(Errno::EINVAL), Err(Errno::ENOMEM));
-        // The image, the ioctl's answer and a peer's, and whether the interface was asked for.
+        // The image and its answer, the ioctl's and a peer's.
         let refusals = [
-            (with(&|sp| sp.creatorid = 0), inval, inval, false),
-            (with(&|sp| sp.timeout = PFTM_MAX as u8), inval, inval, false),
-            (with(&|sp| sp.timeout = 255), inval, inval, false),
-            (with(&|sp| sp.set_prio = [8, 0]), inval, inval, false),
-            (with(&|sp| sp.set_prio = [0, 8]), inval, inval, false),
-            (with(&|sp| sp.set_prio = [255; 2]), inval, inval, false),
-            (with(&|sp| sp.af = 0), Ok(()), Ok(()), true),
-            (key(PF_SK_WIRE, 1), inval, inval, true),
-            (key(PF_SK_STACK, 255), inval, inval, true),
-            (both(1), inval, inval, true),
+            (with(&|sp| sp.creatorid = 0), inval),
+            (with(&|sp| sp.timeout = PFTM_MAX as u8), inval),
+            (with(&|sp| sp.timeout = 255), inval),
+            (with(&|sp| sp.set_prio = [8, 0]), inval),
+            (with(&|sp| sp.set_prio = [0, 8]), inval),
+            (with(&|sp| sp.set_prio = [255; 2]), inval),
+            (with(&|sp| sp.af = 0), Ok(())),
+            (key(PF_SK_WIRE, 1), inval),
+            (key(PF_SK_STACK, 255), inval),
+            (both(1), inval),
         ];
-        let refused = |sp: &PfsyncState, flags, want, asked, why: &str| {
+        let refused = |sp: &PfsyncState, flags, want, why: &str| {
             assert_eq!(import(sp, flags), want, "{why}");
             assert_eq!(nouts(), start, "{why}");
             assert_eq!(rules[1].states_cur(), 0, "{why}");
             teststate::none();
-            assert_eq!(forget_kif(b"em7"), asked, "{why}");
-            assert_eq!(PFI_KIF_PL.nout(), kifs, "{why}");
         };
-        for (i, (sp, ioctl, peer, asked)) in refusals.iter().enumerate() {
-            for (flags, want) in [(PFSYNC_SI_IOCTL, *ioctl), (PFSYNC_SI_CKSUM, *peer)] {
-                refused(sp, flags, want, *asked, &std::format!("refusal {i}"));
+        for (i, (sp, want)) in refusals.iter().enumerate() {
+            for flags in [PFSYNC_SI_IOCTL, PFSYNC_SI_CKSUM] {
+                let why = std::format!("refusal {i}, flags {flags}");
+                refused(sp, flags, *want, &why);
+                assert!(!has_kif(b"em7"), "{why}");
+                assert_eq!(PFI_KIF_PL.nout(), kifs, "{why}");
+                // A name of `set skip`, whose count is not the image's to take.
+                let skipped = testpf::TreeKif::new("em7");
+                refused(sp, flags, *want, &why);
+                assert!(has_kif(b"em7"), "{why}");
+                assert_eq!(skipped.run.get(&*pf_lock()).pfik_flagrefs.get(), 1);
             }
         }
 
@@ -1209,7 +1221,7 @@ mod tests {
                     assert_eq!(got, nomem, "pool {i}, room for {room}");
                     assert_eq!(nouts(), start, "pool {i}, room for {room}");
                     assert_eq!(rules[1].states_cur(), 0);
-                    assert!(forget_kif(b"em7"));
+                    assert!(!has_kif(b"em7"));
                 }
             }
             // The interface's own: only the ioctl hears of it.
@@ -1224,7 +1236,7 @@ mod tests {
                 Ok(())
             };
             assert_eq!((got, nouts()), (want, start));
-            assert!(!forget_kif(b"em7"));
+            assert!(!has_kif(b"em7"));
         }
 
         // The rule has its one state: `max` refuses the next, whatever its place.
@@ -1233,6 +1245,8 @@ mod tests {
         other.id = htonl(9).into();
         assert_eq!(import(&other, PFSYNC_SI_IOCTL), nomem);
         assert_eq!((rules[1].states_cur(), PF_STATUS.states()), (1, 1));
+        // The interface is the first state's.
+        assert!(has_kif(b"em7"));
         // Of the default rule, it has a place, and without the flag that sets them its
         // priorities are nobody's; the state's own image again has none, by its keys or, with
         // others, by its id.
