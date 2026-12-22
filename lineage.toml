@@ -15164,6 +15164,13 @@ native = ["EtherMultis::lookup_mut"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/if_enc.rs"
+crate = "kernel"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
+
+[[module]]
 rust = "sys/kernel/net/if_loop.rs"
 crate = "kernel"
 lz = ["sys/net/if_loop.rs"]

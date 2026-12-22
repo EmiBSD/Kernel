@@ -236,7 +236,7 @@ use core::sync::atomic::{
 };
 
 use hal::cpu::intr::IPL_NET;
-use hal::ds::link::{Link, PtrWord, SaBytes, SaLink};
+use hal::ds::link::{Link, PtrWord, SaBytes, SaLink, SaWords};
 use hal::ds::list::ListEntry;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{MArc, MArray, MBox};
@@ -1220,7 +1220,8 @@ impl Default for Ifaddr {
 /// references are counted in `ifa_refcnt`: the softc's own (`refcnt_init`) and one per
 /// [`LinkedIfa`]; `enc_clone_destroy` frees the softc only after its own release was the
 /// last (`panic(9)` otherwise), so no handle outlives it. Its addresses are `SaLink`s to
-/// `bsd`'s storage, published with the `SaToken`. Never on an interface's list (enc(4)'s is
+/// `bsd`'s storage, published with the `SaToken`; the kernel's enc(4) links none, and its
+/// `ifa_addr` is its interface's link-level name, as the C's points at `if_sadl`. Never on an interface's list (enc(4)'s is
 /// not, if_enc.c:103-106). Valid all zero: every member is a `hal` link, a count or an
 /// atomic.
 pub struct IfaddrLinked {
@@ -1247,6 +1248,18 @@ impl IfaddrLinked {
             ifa_dstaddr: SaLink::new(),
             ifa_netmask: SaLink::new(),
         }
+    }
+
+    /// `ifa_addr`: the storage its owner linked, or, with none, what enc(4)'s points at
+    /// (`sdltosa(ifp->if_sadl)`, if_enc.c:106): its interface's link-level name, `None` while
+    /// there is neither.
+    fn addr(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
+        self.ifa_addr.read(net).or_else(|| {
+            let sadl = self.ifa.ifa_ifp.get()?.sadl();
+            let words = SaWords::new();
+            words.set::<SockaddrDl>(sadl.as_deref()?);
+            Some(words.read(size_of::<SockaddrDl>()))
+        })
     }
 }
 
@@ -1343,7 +1356,7 @@ impl IfaddrRef {
         match self {
             IfaddrRef::In(ia) => Some(ia.ia_addr.read()),
             IfaddrRef::In6(ia6) => Some(ia6.ia_addr.read()),
-            IfaddrRef::Linked(l) => l.0.ifa_addr.read(net),
+            IfaddrRef::Linked(l) => l.0.addr(net),
         }
     }
 

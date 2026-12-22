@@ -4506,6 +4506,7 @@ pub(crate) mod tests {
         crate::netinet6::icmp6::icmp6_test_reset();
         crate::netinet6::ip6_input::ip6_test_reset();
         crate::net::if_vlan::vlan_test_reset();
+        crate::net::if_enc::enc_test_reset();
         g
     }
 
@@ -5417,6 +5418,7 @@ pub(crate) mod tests {
         crate::net::route::route_init();
         crate::net::rtable::rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
         crate::net::if_vlan::vlan_test_reset();
+        crate::net::if_enc::enc_test_reset();
         (g, p)
     }
 
