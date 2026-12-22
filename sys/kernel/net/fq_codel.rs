@@ -451,7 +451,7 @@ impl FlowQ {
     };
 
     /// `SIMPLEQ_EMPTY`.
-    fn is_empty(&self) -> bool {
+    fn is_empty(self) -> bool {
         self.head == NOFLOW
     }
 
@@ -1354,10 +1354,12 @@ mod tests {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tfqc1");
         let ifq = ifp.if_snd();
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqcodel(1, 1, 0)));
         for _ in 0..5 {
             assert_eq!(ifq_enqueue(ifq, packet(100, 0)), Ok(()));
         }
+        // The packets of the queue move to its new discipline.
+        ifq_attach_disc(ifq, Discipline::FqCodel(fqcodel(1, 1, 0)));
+        assert_eq!(ifq_len(ifq), 5);
         // An episode due since the start of time: every wait is too long.
         ifq_q_enter(ifq, |d| {
             let Discipline::FqCodel(fqc) = d else {

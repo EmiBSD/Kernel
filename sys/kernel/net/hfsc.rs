@@ -419,6 +419,10 @@ struct ClassList {
 }
 
 /// `struct hfsc_class`.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct hfsc_class's cl_* names so the C can be grepped"
+)]
 struct HfscClass {
     /// `cl_id`: a sequence number (just for debug).
     cl_id: u32,
@@ -657,17 +661,16 @@ impl ClassTbl {
     ) {
         let l = links(self.cl(ix));
         let (prev, next) = (l.prev.take(), l.next.take());
-        match prev {
-            Some(prev) => links(self.cl(prev)).next.set(next),
-            None => {
-                if list.first.get() != Some(ix) {
-                    kpanic(format_args!(
-                        "hfsc: class {} is on no list",
-                        self.cl(ix).cl_handle
-                    ));
-                }
-                list.first.set(next);
+        if let Some(prev) = prev {
+            links(self.cl(prev)).next.set(next);
+        } else {
+            if list.first.get() != Some(ix) {
+                kpanic(format_args!(
+                    "hfsc: class {} is on no list",
+                    self.cl(ix).cl_handle
+                ));
             }
+            list.first.set(next);
         }
         match next {
             Some(next) => links(self.cl(next)).prev.set(prev),
@@ -919,6 +922,10 @@ impl ClassTbl {
 }
 
 /// `struct hfsc_if` but its timeout: the tree of classes of one interface.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct hfsc_if's hif_* names so the C can be grepped"
+)]
 struct HfscTree {
     /// `hif_rootclass`: the hidden root, parent of pf's root queue.
     hif_rootclass: Option<ClassIx>,
@@ -1026,9 +1033,9 @@ impl HfscTree {
     ) -> Option<ClassIx> {
         self.grow_class_tbl()?;
 
-        let cl_rsc = internal_sc(&curves.rsc)?;
-        let cl_fsc = internal_sc(&curves.fsc)?;
-        let cl_usc = internal_sc(&curves.usc)?;
+        let cl_rsc = internal_sc(&curves.rsc).ok()?;
+        let cl_fsc = internal_sc(&curves.fsc).ok()?;
+        let cl_usc = internal_sc(&curves.usc).ok()?;
         let start = |isc: &Option<PoolBox<HfscInternalSc>>| {
             isc.as_ref()
                 .map_or_else(HfscRuntimeSc::default, |isc| HfscRuntimeSc::new(isc, 0, 0))
@@ -1512,15 +1519,16 @@ fn no_curve(sc: &HfscSc) -> bool {
     sc.m1 == 0 && sc.m2 == 0
 }
 
-/// The internal form of a curve, in its pool item; `None` inside for no curve, `None` when the
-/// pool has no item.
-fn internal_sc(sc: &HfscSc) -> Option<Option<PoolBox<HfscInternalSc>>> {
+/// The internal form of a curve, in its pool item; `None` for no curve, `ENOMEM` when the pool
+/// has no item.
+fn internal_sc(sc: &HfscSc) -> Result<Option<PoolBox<HfscInternalSc>>, Errno> {
     if no_curve(sc) {
-        return Some(None);
+        return Ok(None);
     }
     HFSC_INTERNAL_SC_PL
         .get(PR_WAITOK, || HfscInternalSc::new(sc))
         .map(Some)
+        .ok_or(Errno::ENOMEM)
 }
 
 /// `pf_queue_manager`'s flow queue for `q`.
