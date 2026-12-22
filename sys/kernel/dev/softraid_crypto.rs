@@ -68,8 +68,15 @@
 //! - `struct sr_crypto_wu` is the unit's extension [`CryptoWu`]: `cr_dmabuf` and the
 //!   request with its preallocated descriptors (`cr_crp`), kept from one I/O to the next, as
 //!   in the C. Its `struct uio` and `struct iovec` are what each call lends beside the
-//!   request ([`CrpData`]), with the request's key (`crd_key`, `scr_key[0]`); the key, the
-//!   algorithm and the sessions are the volume's [`CryptoIo`], which the units share.
+//!   request ([`CrpData`]), with the request's key (`crd_key`); the keys, the algorithm and
+//!   the sessions are the volume's [`CryptoIo`], which the units share.
+//! - `crd_key` is the data key of the request's own key block, the one its session was made
+//!   with; the C lends `scr_key[0]` whatever the block (`docs/OPENBSD_BUGS.md` row 817), so
+//!   that crypto(9) would make a lost session again with the wrong key. A block no key covers
+//!   is an error (`scr_sid[keyndx]` past the array in the C).
+//! - A request that crosses a key boundary (a multiple of 2^30 blocks, 512 GiB) goes whole
+//!   through the session of its first block, as the C's `XXX` says it does: kept, since
+//!   splitting it would write other bytes to the disk than OpenBSD (row 816).
 //! - A write's bytes are encrypted with the unit's transfer and extension taken out of the
 //!   unit (one section of the volume's state lock), no lock held, then put back (a second
 //!   section) before the ccb is queued: one section more than a read's, which takes one; the
@@ -141,8 +148,8 @@
 //! - Ownership: `struct sr_crypto` is [`SrCrypto`], whose keys, mask key, key disk and I/O
 //!   half are one [`CryptoState`] inside an `Rwlocked` taken after the volume's metadata
 //!   lock; the keys are wiped when the resources are freed ([`CryptoState::release`]) and
-//!   again by `Drop`. The I/O half ([`CryptoIo`]: algorithm, key length, sessions, the copy
-//!   of `scr_key[0]` the requests name) is made once by `alloc_resources` and shared by
+//!   again by `Drop`. The I/O half ([`CryptoIo`]: algorithm, key length, sessions, a copy of
+//!   the keys in use, which the requests name) is made once by `alloc_resources` and shared by
 //!   the units through a counted handle, so the I/O path takes no lock of its own. A work
 //!   unit's `struct sr_crypto_wu` is its extension ([`CryptoWu`]: buffer, request,
 //!   the handle, the read's block).
@@ -272,7 +279,7 @@ pub struct CryptoState {
     maskkey: [u8; SR_CRYPTO_MAXKEYBYTES],
     /// `key_disk`.
     key_disk: Option<Chunk>,
-    /// `scr_alg`, `scr_klen`, `scr_sid` and `scr_key[0]` as the I/O path reads them, from
+    /// `scr_alg`, `scr_klen`, `scr_sid` and `scr_key` as the I/O path reads them, from
     /// `sr_crypto_alloc_resources` to `sr_crypto_free_resources`.
     io: Option<MArc<CryptoIo>>,
 }
@@ -317,15 +324,25 @@ pub struct CryptoIo {
     klen: i32,
     /// `scr_sid`: one session per 2^`SR_CRYPTO_KEY_BLKSHIFT` blocks (`u64::MAX`: none).
     sid: [u64; SR_CRYPTO_MAXKEYS],
-    /// `scr_key[0]`, which every request names (`crd_key`; see `sr_crypto_prepare`'s
-    /// `XXX`).
-    key: MArray<u8>,
+    /// The keys in use of `scr_key`, `SR_CRYPTO_KEYBYTES` each, session `i`'s the `i`th: what
+    /// a request names (`crd_key`), for crypto(9) to make a lost session again.
+    keys: MArray<u8>,
+}
+
+impl CryptoIo {
+    /// The session and the key of the 2^`SR_CRYPTO_KEY_BLKSHIFT` blocks `blkno` is among;
+    /// `None` for a block no key covers.
+    fn session(&self, blkno: Daddr) -> Option<(u64, &[u8])> {
+        let keyndx = usize::try_from(blkno >> SR_CRYPTO_KEY_BLKSHIFT).ok()?;
+        let key = self.keys.chunks_exact(SR_CRYPTO_KEYBYTES).nth(keyndx)?;
+        Some((*self.sid.get(keyndx)?, key))
+    }
 }
 
 impl Drop for CryptoIo {
-    /// The key is zeroed before it is freed.
+    /// The keys are zeroed before they are freed.
     fn drop(&mut self) {
-        explicit_bzero(&mut self.key);
+        explicit_bzero(&mut self.keys);
     }
 }
 
@@ -338,7 +355,7 @@ pub struct CryptoWu {
     /// `cr_crp`: the unit's request, with a descriptor per sector of `MAXPHYS`
     /// (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`).
     crp: PoolBox<Cryptop>,
-    /// The volume's sessions and key.
+    /// The volume's sessions and keys.
     io: MArc<CryptoIo>,
     /// `swu_blk_start` of the unit's current I/O, for its decryption when done.
     blkno: Daddr,
@@ -600,8 +617,9 @@ pub fn sr_crypto_assemble<G: ProcGlue>(
 /// The request `sr_crypto_prepare` makes over `buf`, a run of whole sectors starting at
 /// sector `blkno`: one AES-XTS descriptor per sector, the sector number (in the machine's
 /// byte order, as the C's `memcpy` of a `daddr_t`) as its explicit IV, the session of the
-/// key that covers `blkno`. `invoke` is called on it (the caller's `crypto_invoke`).
-/// `ENOMEM` when the unit's descriptors are too few (none are allocated here).
+/// key that covers `blkno`, and that key. `invoke` is called on it (the caller's
+/// `crypto_invoke`). `ENOMEM` when the unit's descriptors are too few (none are allocated
+/// here), `EINVAL` when no key covers `blkno`.
 fn sr_crypto_request(
     io: &CryptoIo,
     crp: &mut Cryptop,
@@ -626,10 +644,11 @@ fn sr_crypto_request(
     // Select crypto session based on block number.
     //
     // XXX - this does not handle the case where the read/write spans across a different key
-    // blocks (e.g. 0.5TB boundary). Currently this is already broken by the use of scr_key[0]
-    // below.
-    let keyndx = (blkno >> SR_CRYPTO_KEY_BLKSHIFT) as usize;
-    crp.crp_sid = io.sid.get(keyndx).copied().unwrap_or(u64::MAX);
+    // blocks (e.g. 0.5TB boundary): see the deviations.
+    let Some((sid, key)) = io.session(blkno) else {
+        return Err(Errno::EINVAL);
+    };
+    crp.crp_sid = sid;
     crp.crp_ilen = datalen as i32;
     crp.crp_alloctype = M_DEVBUF;
     crp.crp_flags = CRYPTO_F_IOV;
@@ -650,7 +669,7 @@ fn sr_crypto_request(
     let mut d = CrpData {
         buf: CryptoBuf::Iov(Ciov::new(&mut iov)),
         mac: None,
-        keys: [&io.key, &[]],
+        keys: [key, &[]],
     };
     invoke(crp, &mut d)
 }
@@ -1415,15 +1434,18 @@ pub fn sr_crypto_alloc_resources_internal(
         };
         bufs.push((dmabuf, crp));
     }
+    let mut exts: Vec<Box<dyn Any + Send>> = Vec::new();
+    exts.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
 
     // Allocate a session for every 2^SR_CRYPTO_KEY_BLKSHIFT blocks.
     let num_keys = ((size - 1) >> SR_CRYPTO_KEY_BLKSHIFT) + 1;
     if num_keys > SR_CRYPTO_MAXKEYS as i64 {
         return Err(Errno::EFBIG);
     }
+    let num_keys = num_keys.max(0) as usize;
     let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
     let st = crypto.state.read();
-    for (i, key) in st.key.iter().enumerate().take(num_keys.max(0) as usize) {
+    for (i, key) in st.key.iter().enumerate().take(num_keys) {
         match crypto_newsession(&[Cryptoini::new(alg, klen, key)], 0) {
             Ok(s) => sid[i] = s,
             Err(_) => {
@@ -1433,9 +1455,11 @@ pub fn sr_crypto_alloc_resources_internal(
             }
         }
     }
-    let key = MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_KEYBYTES, |i| st.key[0][i]);
+    let plain = st.key.as_flattened();
+    let len = num_keys * SR_CRYPTO_KEYBYTES;
+    let keys = MArray::new(M_DEVBUF, M_WAITOK, len, |i| plain[i]);
     drop(st);
-    let io = key.and_then(|key| {
+    let io = keys.and_then(|keys| {
         MArc::new(
             M_DEVBUF,
             M_WAITOK,
@@ -1443,7 +1467,7 @@ pub fn sr_crypto_alloc_resources_internal(
                 alg,
                 klen,
                 sid,
-                key,
+                keys,
             },
         )
     });
@@ -1452,8 +1476,6 @@ pub fn sr_crypto_alloc_resources_internal(
         return Err(Errno::ENOMEM);
     };
 
-    let mut exts: Vec<Box<dyn Any + Send>> = Vec::new();
-    exts.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
     for (dmabuf, crp) in bufs {
         exts.push(Box::new(CryptoWu {
             dmabuf,
@@ -1883,6 +1905,7 @@ mod tests {
 
     use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
+    use crate::dev::softraid::testsr::Rng;
     use crate::fs::testfs::{TestGlue, setup};
     use crate::testutil::{USER_BASE, USER_LEN, crypto_serial, user_bytes};
 
@@ -2466,9 +2489,16 @@ mod tests {
 
     /// [`xts_unit`] with `key` as data key 0 (the data half, then the tweak half).
     fn xts_unit_with(key: &[u8; 64]) -> CryptoWu {
-        let cri = Cryptoini::new(CRYPTO_AES_XTS, 512, key);
+        xts_unit_keys(core::slice::from_ref(key))
+    }
+
+    /// [`xts_unit`] with `keys` as the first data keys, a session each.
+    fn xts_unit_keys(keys: &[[u8; 64]]) -> CryptoWu {
         let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
-        sid[0] = crypto_newsession(&[cri], 0).unwrap();
+        for (s, key) in sid.iter_mut().zip(keys) {
+            *s = crypto_newsession(&[Cryptoini::new(CRYPTO_AES_XTS, 512, key)], 0).unwrap();
+        }
+        let flat = keys.as_flattened();
         let io = MArc::new(
             M_DEVBUF,
             M_WAITOK,
@@ -2476,7 +2506,7 @@ mod tests {
                 alg: CRYPTO_AES_XTS,
                 klen: 512,
                 sid,
-                key: MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_KEYBYTES, |i| key[i]).unwrap(),
+                keys: MArray::new(M_DEVBUF, M_WAITOK, flat.len(), |i| flat[i]).unwrap(),
             },
         )
         .unwrap();
@@ -2532,23 +2562,22 @@ mod tests {
                     assert_eq!(d.crd_klen, 512);
                     assert_eq!(d.crd_key, CrpKey::First);
                 }
-                assert_eq!(data.keys[0], &io.key[..]);
+                assert_eq!(data.keys[0], &io.keys[..]);
                 Ok(())
             })
             .unwrap();
             assert_eq!(seen, vec![(2, 1024, CRYPTO_F_IOV, io.sid[0])]);
             assert_eq!(cw.crp.crp_ndescalloc(), SR_CRYPTO_NDESC);
 
-            // a block past the first 2^30 uses the next key's session (none here)
-            let r = sr_crypto_request(
-                &io,
-                &mut cw.crp,
-                &mut buf,
-                1 << SR_CRYPTO_KEY_BLKSHIFT,
-                true,
-                crypto_invoke,
-            );
-            assert!(r.is_err());
+            // a block past the first 2^30 is the next key's (none here): crypto(9) is not
+            // asked, and the bytes stay as they are
+            let past = 1 << SR_CRYPTO_KEY_BLKSHIFT;
+            for blkno in [past, past << 5, Daddr::MAX, -1] {
+                let r = sr_crypto_request(&io, &mut cw.crp, &mut buf, blkno, true, |_, _| {
+                    panic!("no session")
+                });
+                assert_eq!(r, Err(Errno::EINVAL), "block {blkno}");
+            }
 
             // a unit with fewer descriptors than the request's sectors cannot run it, and
             // allocates none
@@ -2560,6 +2589,117 @@ mod tests {
             );
             assert_eq!(few.crp_ndescalloc(), 2);
             assert!(three.iter().all(|&b| b == 0));
+        });
+    }
+
+    /// Key `i` of the tests of several keys.
+    fn data_key(i: usize) -> [u8; 64] {
+        core::array::from_fn(|b| (b * 5 + i * 41 + 9) as u8)
+    }
+
+    /// Each request names the session of its key block and that session's own key (the C's
+    /// `scr_key[0]` for every one, row 817), up to the last block of the last key; the one
+    /// that crosses into the next key block is its first block's (row 816).
+    #[test]
+    fn a_request_names_the_key_of_its_block() {
+        let _g = setup();
+        with_crypto(|| {
+            let keys: [[u8; 64]; 3] = core::array::from_fn(data_key);
+            let mut cw = xts_unit_keys(&keys);
+            let io = cw.io.clone();
+            let block = 1i64 << SR_CRYPTO_KEY_BLKSHIFT;
+            let mut buf = vec![0u8; 2 * SECTOR];
+            for (blkno, k) in [
+                (0, 0),
+                (block - 2, 0),
+                (block - 1, 0),
+                (block, 1),
+                (2 * block - 1, 1),
+                (2 * block, 2),
+                (3 * block - 2, 2),
+            ] {
+                let r = sr_crypto_request(&io, &mut cw.crp, &mut buf, blkno, true, |crp, d| {
+                    assert_eq!(crp.crp_sid, io.sid[k], "block {blkno}");
+                    assert_eq!(d.keys[0], &keys[k][..], "block {blkno}");
+                    Ok(())
+                });
+                assert_eq!(r, Ok(()));
+            }
+            let r = sr_crypto_request(&io, &mut cw.crp, &mut buf, 3 * block, true, |_, _| {
+                panic!("no fourth key")
+            });
+            assert_eq!(r, Err(Errno::EINVAL));
+
+            // The key named is the one a session made again needs: over a fresh crypto(9),
+            // whose driver has no session, `crypto_invoke` migrates (EAGAIN), and the
+            // request sent again to its new session gives the bytes the old one gave.
+            let plain = xts_plain();
+            let mut want = plain.clone();
+            sr_crypto_request(&io, &mut cw.crp, &mut want, 2 * block, true, crypto_invoke).unwrap();
+            let mut lost = CryptoIo {
+                alg: io.alg,
+                klen: io.klen,
+                sid: [u64::MAX; SR_CRYPTO_MAXKEYS],
+                keys: MArray::new(M_DEVBUF, M_WAITOK, io.keys.len(), |i| io.keys[i]).unwrap(),
+            };
+            let mut got = plain.clone();
+            let r = sr_crypto_request(&lost, &mut cw.crp, &mut got, 2 * block, true, crypto_invoke);
+            assert_eq!((r, got == plain), (Err(Errno::EAGAIN), true));
+            lost.sid[2] = cw.crp.crp_sid;
+            assert_ne!(lost.sid[2], u64::MAX, "a new session");
+            sr_crypto_request(&lost, &mut cw.crp, &mut got, 2 * block, true, crypto_invoke)
+                .unwrap();
+            assert_eq!(got, want);
+        });
+    }
+
+    /// The request over seeded random transfers (length, block, direction, key block): one
+    /// descriptor a sector, each sector's place and length, its block number as the explicit
+    /// IV, the session and the key of the first block.
+    #[test]
+    fn requests_over_random_transfers() {
+        let _g = setup();
+        with_crypto(|| {
+            let keys: [[u8; 64]; 4] = core::array::from_fn(data_key);
+            let mut cw = xts_unit_keys(&keys);
+            let io = cw.io.clone();
+            let mut rng = Rng(0x5eed_c0de_1234_5678);
+            let mut buf = vec![0u8; MAXPHYS];
+            for round in 0..2_000 {
+                let n = 1 + rng.below(SR_CRYPTO_NDESC as u64) as usize;
+                let k = rng.below(4) as usize;
+                let off = match rng.below(4) {
+                    // near the end of the key block, some across it
+                    0 => (1 << SR_CRYPTO_KEY_BLKSHIFT) - 1 - rng.below(200) as i64,
+                    _ => rng.below(1 << SR_CRYPTO_KEY_BLKSHIFT) as i64,
+                };
+                let blkno = ((k as i64) << SR_CRYPTO_KEY_BLKSHIFT) + off;
+                let encrypt = rng.below(2) == 1;
+                let len = n * SECTOR;
+                let r = sr_crypto_request(
+                    &io,
+                    &mut cw.crp,
+                    &mut buf[..len],
+                    blkno,
+                    encrypt,
+                    |crp, d| {
+                        assert_eq!((crp.crp_ndesc(), crp.crp_ilen as usize), (n, len));
+                        assert_eq!(crp.crp_sid, io.sid[k], "round {round}: block {blkno}");
+                        assert_eq!(d.keys[0], &keys[k][..]);
+                        let enc = if encrypt { CRD_F_ENCRYPT } else { 0 };
+                        for (i, c) in crp.desc().iter().enumerate() {
+                            assert_eq!(c.crd_skip as usize, i * SECTOR);
+                            assert_eq!(c.crd_len as usize, SECTOR);
+                            assert_eq!(c.crd_flags, enc | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT);
+                            let iv: [u8; 8] = c.crd_iv()[..8].try_into().unwrap();
+                            assert_eq!(Daddr::from_ne_bytes(iv), blkno + i as i64);
+                        }
+                        Ok(())
+                    },
+                );
+                assert_eq!(r, Ok(()));
+                assert_eq!(cw.crp.crp_ndescalloc(), SR_CRYPTO_NDESC);
+            }
         });
     }
 
