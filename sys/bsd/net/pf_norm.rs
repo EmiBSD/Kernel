@@ -2705,6 +2705,7 @@ mod tests {
             let (mut b, off) = if self.af == AF_INET {
                 let mut h = ip_header(1, 0, false, false, len);
                 (h[8], h[9]) = (self.ttl, IPPROTO_TCP as u8);
+                set_ip_sum(&mut h);
                 (h.to_vec(), 20)
             } else {
                 let mut h = std::vec![0; 40];
@@ -2747,10 +2748,17 @@ mod tests {
         }
     }
 
-    /// Both copies left the same packet and the same header; the packets are freed.
-    fn assert_same(mut lz: PfPdesc, pd: &kpd::PfPdesc<'_>, what: &str) {
+    /// Both copies left the same packet and the same header; the packets are freed. `raised`:
+    /// an IPv4 hop limit was, which only the kernel's copy fixes the checksum for (row 591).
+    fn assert_same(mut lz: PfPdesc, pd: &kpd::PfPdesc<'_>, raised: bool, what: &str) {
         let m = unpark(lz.m.take().unwrap());
-        assert_eq!(contents(pd.m.as_ref().unwrap()), contents(&m), "{what}");
+        let [ours, mut theirs] = [pd.m.as_ref().unwrap(), &m].map(|m| contents(m));
+        if raised {
+            assert_ne!(ip_sum(&theirs[..20]), 0xffff, "{what}");
+            theirs[10..12].copy_from_slice(&ours[10..12]);
+            assert_eq!(ip_sum(&theirs[..20]), 0xffff, "{what}");
+        }
+        assert_eq!(ours, theirs, "{what}");
         assert_eq!(*pd.hdr.bytes(), lz.hdr_bytes()[..20], "{what}");
     }
 
@@ -2768,7 +2776,7 @@ mod tests {
                 "{what}"
             );
             assert_counted(&was, &what);
-            assert_same(lz, &pd, &what);
+            assert_same(lz, &pd, false, &what);
         }
     }
 
@@ -2781,7 +2789,7 @@ mod tests {
             let maxmss = r.next() as u16 >> r.below(16);
             assert_eq!(pf_normalize_mss(&mut lz, maxmss), 0);
             kn::pf_normalize_mss(&mut pd, maxmss).unwrap();
-            assert_same(lz, &pd, &std::format!("round {round}"));
+            assert_same(lz, &pd, false, &std::format!("round {round}"));
         }
     }
 
@@ -2866,7 +2874,7 @@ mod tests {
         let _g = diff_setup();
         pf_pool_init::<PfState>(&crate::net::pf::PF_STATE_PL, IPL_SOFTNET, 0, "pfstate");
         let mut r = DiffRng(15);
-        let mut verdicts = [0; 2];
+        let (mut verdicts, mut raised) = ([0; 2], 0);
         for round in 0..1500 {
             let lz_st = pf_pool_get::<PfState>(&crate::net::pf::PF_STATE_PL, PR_NOWAIT).unwrap();
             lz_st.rule.set_ptr(Some(&PF_DEFAULT_RULE));
@@ -2956,7 +2964,11 @@ mod tests {
                 assert_eq!(i32::from(verdict), lz_verdict, "{what}");
                 assert_eq!((reason, i32::from(back)), (lz_reason, lz_back), "{what}");
                 assert_counted(&was, &what);
-                assert_same(lz_pd, &pd, &what);
+                // The highest hop limit its peer had shown, which it has now.
+                let ttl = peers[a].scrub.get().map_or(seg.ttl, |s| s.pfss_ttl.get());
+                let fixed = seg.af == AF_INET && ttl != seg.ttl;
+                assert_same(lz_pd, &pd, fixed, &what);
+                raised += u32::from(fixed);
                 same(0, false);
                 same(1, false);
                 verdicts[usize::from(verdict == PF_PASS)] += 1;
@@ -2965,6 +2977,7 @@ mod tests {
             pf_pool_put(&crate::net::pf::PF_STATE_PL, lz_st);
         }
         assert!(verdicts.iter().all(|n| *n > 1000), "{verdicts:?}");
+        assert!(raised > 1000, "{raised}");
     }
 }
 /* </TESTS> */

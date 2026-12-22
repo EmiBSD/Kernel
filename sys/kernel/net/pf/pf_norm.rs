@@ -77,8 +77,9 @@
 //!   a new one be queued out of order, for `pf_frent_insert`'s own KASSERTs to find; an empty
 //!   queue takes the new one as its first.
 //! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
-//!   472), and a fragment cut at its head is cut once it is queued (590). A raised IPv4 hop
-//!   limit leaves the header's checksum as it is, as the C (591).
+//!   472), a fragment cut at its head is cut once it is queued (590), and an IPv4 hop limit
+//!   raised to the peer's highest fixes the header's checksum (591). The headers of a
+//!   reassembled datagram and of `no-df` keep the wrong one, as in the C (592).
 //!
 //! ## Redesign
 //! - The records are items of recorded pools handled by counted handles. The two trees, the
@@ -1669,8 +1670,8 @@ fn tcp_stateful(
 
 /// Enforces the highest hop limit seen from the peer of `s`: a lower one that expires between
 /// here and the host is how a packet is shown to an intrusion detection system and not to its
-/// host. The IP checksum is not fixed, as in the C: every way out computes it again
-/// (docs/OPENBSD_BUGS.md 591).
+/// host. The checksum of an IPv4 header follows, which the C forgets (docs/OPENBSD_BUGS.md
+/// 591).
 fn keep_ttl(pd: &mut PfPdesc<'_>, s: Option<&PfStateScrub>, reason: &mut u16) -> Result<(), u8> {
     let loc = ttl_loc(pd.af);
     let Some(s) = s else {
@@ -1680,6 +1681,12 @@ fn keep_ttl(pd: &mut PfPdesc<'_>, s: Option<&PfStateScrub>, reason: &mut u16) ->
     if have > most {
         s.pfss_ttl.set(have);
     } else if have < most {
+        if pd.af == AF_INET
+            && let Some(mut h) = pd.m.as_deref().and_then(ip_of)
+        {
+            raise_ttl(&mut h, most);
+            return store_ip(pd, &h, reason);
+        }
         if pd.make_writable().is_err() {
             return Err(refuse(reason, PFRES_MEMORY));
         }
@@ -2013,6 +2020,16 @@ pub fn pf_scrub(m: &mut Mbuf, flags: u16, af: SaFamily, min_ttl: u8, tos: u8) ->
     if done { Ok(()) } else { Err(Errno::ENOBUFS) }
 }
 
+/// The hop limit of the IPv4 header `h` raised to `ttl`, and its checksum fixed.
+fn raise_ttl(h: &mut Ip, ttl: u8) {
+    if h.ip_ttl < ttl {
+        let word = |ttl| u16::from_ne_bytes([ttl, h.ip_p]);
+        let (old, new) = (word(h.ip_ttl), word(ttl));
+        h.ip_ttl = ttl;
+        pf_cksum_fixup(&mut h.ip_sum, old, new, 0);
+    }
+}
+
 /// [`pf_scrub`] of the IPv4 header `h`.
 fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
     if flags & PFSTATE_NODF != 0 && h.ip_off & htons(IP_DF) != 0 {
@@ -2020,14 +2037,9 @@ fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
         h.ip_off &= htons(!IP_DF);
         pf_cksum_fixup(&mut h.ip_sum, old, h.ip_off, 0);
     }
-    // A byte's change is its 16-bit word's: the hop limit's with the protocol, the type of
-    // service's with the version.
-    if h.ip_ttl < min_ttl {
-        let word = |ttl| u16::from_ne_bytes([ttl, h.ip_p]);
-        let (old, new) = (word(h.ip_ttl), word(min_ttl));
-        h.ip_ttl = min_ttl;
-        pf_cksum_fixup(&mut h.ip_sum, old, new, 0);
-    }
+    // A byte's change is its 16-bit word's: the hop limit's with the protocol (`raise_ttl`),
+    // the type of service's with the version.
+    raise_ttl(h, min_ttl);
     if flags & PFSTATE_SETTOS != 0 {
         let word = |tos| u16::from_ne_bytes([h.ip_vhl, tos]);
         let tos = tos | (h.ip_tos & IPTOS_ECN_MASK);
@@ -3215,10 +3227,16 @@ mod tests {
             for (ttl, want) in [(64, 64), (3, 64), (200, 200), (64, 200)] {
                 let mut b = segment(af, TH_ACK, &[], &[]);
                 b[at] = ttl;
+                if af == AF_INET {
+                    let sum = in_cksum(&mbuf(&b, false), 20);
+                    b[10..12].copy_from_slice(&sum.to_ne_bytes());
+                }
                 let mut pd = tcp(&b);
                 let copy = share(&mut pd);
                 assert_eq!(c.pass(true, &mut pd), Ok(false));
-                assert_eq!(contents(pd.m.as_ref().unwrap())[at], want);
+                let m = pd.m.as_ref().unwrap();
+                assert_eq!(contents(m)[at], want);
+                assert!(af == AF_INET6 || in_cksum(m, 20) == 0);
                 assert_eq!(contents(&copy), b);
             }
             let mut b = segment(af, TH_ACK, &[], &[]);
