@@ -89,18 +89,20 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The parts of ESP that read no security association (`netinet/ip_esp.c`, RFC 4303): the
-//! anti-replay window ([`checkreplaywindow`], AH's too), the padding of an outgoing packet
-//! ([`esp_padding`]) and the trailer of an incoming one ([`esp_trailer`]), the removal of a
-//! header from the middle of a packet ([`ipsec_strip_header`]) and the retry of a crypto
-//! request whose session moved ([`ipsec_crypto_invoke`]), both shared with AH and IPComp; and
-//! ESP's counters. The transform itself is N8.6c1b's.
+//! ESP (`netinet/ip_esp.c`, RFC 4303), and what the three transforms share, ESP's, AH's and
+//! IPComp's: the anti-replay window ([`checkreplaywindow`], [`ipsec_check_replay`]) and the
+//! number of an outgoing packet ([`ipsec_next_seq`]), the comparison of an authenticator
+//! ([`ipsec_icv_matches`]), a crypto request whose session moved ([`ipsec_crypto_invoke`]), the
+//! copy of a packet with a shared cluster ([`ipsec_unshare`]), the removal of a header from the
+//! middle of a packet ([`ipsec_strip_header`]) and enc(4)'s sight of an outgoing packet
+//! ([`ipsec_output_tap`]). Of ESP itself: the padding of an outgoing packet ([`esp_padding`]),
+//! the trailer of an incoming one ([`esp_trailer`]) and the counters.
 //!
 //! Upstream: sys/netinet/ip_esp.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1a): nothing calls it until
+//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
 //! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
 //! `sys/bsd/netinet/ip_esp.rs` hold the two windows and the two strips to the same results.
 //!
@@ -112,6 +114,8 @@
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
+//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, off until N8.5j
+//!   writes that device (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
@@ -138,32 +142,43 @@
 //!   chain to trim one mbuf's tail; here its length is set, so nothing is unlinked.
 //! - `espcounters` is the per-CPU [`ESPCOUNTERS`] (LZ: an array of atomics in
 //!   `ipsec_input.rs`), beside the functions that count in it.
-//! - No key passes here. The three bytes `esp_trailer` reads are decrypted plaintext, copied to
-//!   the caller's stack; a cluster that the strip replaces, and its copy, hold the plaintext of
-//!   the packet and are freed as any packet's (the C's rule: a packet is not wiped).
+//! - What the C writes out in each transform's input and output is one function here:
+//!   [`ipsec_check_replay`], [`ipsec_next_seq`] (each with the mutex and pfsync's call in it),
+//!   [`ipsec_icv_matches`], [`ipsec_unshare`], [`ipsec_output_tap`] and, in `ip_ipsp.rs`,
+//!   `tdb_account_bytes`.
+//! - The authenticator computed for a received packet is compared through a copy that is wiped
+//!   (the C leaves it on the stack): for a forged packet it is the right answer.
+//! - The three bytes `esp_trailer` reads are decrypted plaintext, copied to the caller's stack;
+//!   a cluster that the strip replaces, and its copy, hold the plaintext of the packet and are
+//!   freed as any packet's (the C's rule: a packet is not wiped).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use hal::sync::netlock::NetReader;
 use hal::sync::percpu::Counters;
-
+use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
+use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::bpf::BPF_DIRECTION_OUT;
+use sysdefs::net::if_enc::Enchdr;
 use sysdefs::netinet::ip_esp::{Espstat, EspstatCounters};
+use sysdefs::netinet::ip_ipsp::{
+    AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDB_REPLAYMAX, TDB_REPLAYWASTE, TDB_SEEN_WORDS,
+    TDBF_ESN,
+};
 
 use crate::crypto::crypto::crypto_invoke;
 use crate::crypto::cryptodev::{CrpData, Cryptop};
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_adj, m_getptr_mut, m_writable};
+use crate::dev::rnd::Wiped;
+use crate::net::bpf::bpf_mtap_hdr;
+use crate::net::if_enc::enc_getif;
+use crate::net::mbuf::{
+    M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copydata, m_dup_pkt, m_getptr_mut, m_writable,
+};
+use crate::netinet::ip_ipsp::Tdb;
 
 /// `ESPS_NCOUNTERS`: the number of ESP's counters.
 pub const ESPS_NCOUNTERS: usize = EspstatCounters::EspsNcounters as usize;
-
-/// `TDB_REPLAYMAX`: the numbers the anti-replay bitmap has room for (`ip_ipsp.h`).
-const TDB_REPLAYMAX: u32 = 2100 + TDB_REPLAYWASTE;
-/// `TDB_REPLAYWASTE`: a word of them, being cleared while the window enters it (`ip_ipsp.h`).
-const TDB_REPLAYWASTE: u32 = 32;
-/// `SEEN_SIZE`: the words of the anti-replay bitmap, `tdb_seen`.
-pub const SEEN_SIZE: usize = (TDB_REPLAYMAX as usize).div_ceil(32);
-/// `AH_HMAC_INITIAL_RPL`: the replay counter of a new SA (`ip_ipsp.h`).
-const AH_HMAC_INITIAL_RPL: u64 = 1;
 
 /// Why [`checkreplaywindow`] refuses a sequence number; the C's codes 1, 2 and 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +228,105 @@ pub fn ipsec_crypto_invoke(
     }
 }
 
+/// The anti-replay check of the received packet `m` against the window of its SA, `tdb`, under
+/// the SA's mutex: `off` is where the packet has its 32-bit sequence number, which the caller
+/// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
+/// after it with it.
+pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result<u32, Replay> {
+    let mut seq = [0u8; 4];
+    m_copydata(m, off, &mut seq);
+
+    let mut g = tdb.lock();
+    let esn = g.has_flags(TDBF_ESN);
+    let w = &mut *g;
+    let seqh = checkreplaywindow(
+        esn,
+        &mut w.tdb_rpl,
+        &mut w.tdb_seen,
+        u32::from_be_bytes(seq),
+        commit,
+    )?;
+    drop(g);
+
+    #[cfg(feature = "pfsync")]
+    if commit {
+        crate::net::if_pfsync::pfsync_update_tdb(tdb, false);
+    }
+    Ok(seqh)
+}
+
+/// The 64-bit sequence number of the next packet sent on the SA `tdb` (`tdb_rpl++` under its
+/// mutex): the header carries the low half, the authenticator covers the high one with ESN, and
+/// the counter-mode ciphers make their IV of the whole. No two packets of an SA have the same.
+pub fn ipsec_next_seq(tdb: &Tdb) -> u64 {
+    let mut g = tdb.lock();
+    let seq = g.tdb_rpl;
+    g.tdb_rpl = seq.wrapping_add(1);
+    drop(g);
+
+    #[cfg(feature = "pfsync")]
+    crate::net::if_pfsync::pfsync_update_tdb(tdb, true);
+    seq
+}
+
+/// Whether the authenticator the crypto framework computed, which it left at `off` of `m`, is
+/// `icv`, the one the packet came with: compared in constant time (`timingsafe_bcmp`), whole.
+/// Never for an empty `icv` or one longer than any authenticator. The copy of the one computed
+/// is wiped: for a packet that was forged it is the answer its sender looks for.
+pub fn ipsec_icv_matches(m: &Mbuf, off: i32, icv: &[u8]) -> bool {
+    let mut calc = Wiped([0u8; AH_HMAC_MAX_HASHLEN]);
+    match calc.get_mut(..icv.len()) {
+        Some(calc) if !calc.is_empty() => {
+            m_copydata(m, off, calc);
+            !timingsafe_bcmp(icv, calc)
+        }
+        _ => false,
+    }
+}
+
+/// The packet `m`, about to be encapsulated in place, with no mbuf that is read-only: itself,
+/// or a copy when a cluster of it is shared. `None` when there is no memory for the copy; the
+/// packet is freed then.
+pub fn ipsec_unshare(m: MbufBox) -> Option<MbufBox> {
+    let mut next = Some(&*m);
+    while let Some(mi) = next {
+        if mi.is_readonly() {
+            return m_dup_pkt(&m, 0, M_DONTWAIT);
+        }
+        next = mi.m_next().get();
+    }
+    Some(m)
+}
+
+/// Shows enc(4) the packet `m`, which the SA `tdb` is about to encapsulate: counted on the
+/// interface of the SA's routing domain, and tapped behind a `struct enchdr` with `flags`, the
+/// protection it gets (`M_CONF`, `M_AUTH`) in the byte order each caller's C has (ESP the
+/// host's, AH the network's: `docs/OPENBSD_BUGS.md` row 752).
+pub fn ipsec_output_tap(net: &NetReader<'_>, tdb: &Tdb, m: &Mbuf, flags: u32) {
+    let n = tdb.n.get(net);
+    let Some(encif) = enc_getif(net, tdb.tdb_rdomain, n.tdb_tap) else {
+        return;
+    };
+    let (packets, bytes) = (encif.if_opackets(), encif.if_obytes());
+    packets.set(packets.get().wrapping_add(1));
+    bytes.set(bytes.get().wrapping_add(plen(m) as u64));
+
+    if encif.if_bpf.is_set() {
+        let hdr = Enchdr {
+            af: htonl(u32::from(n.tdb_dst.sa_family())),
+            spi: n.tdb_spi,
+            flags,
+        };
+        // Whether a filter wants the packet dropped does not count here, as in the C.
+        let _ = bpf_mtap_hdr(&encif.if_bpf, &hdr.to_bytes(), m, BPF_DIRECTION_OUT);
+    }
+}
+
+/// `m->m_pkthdr.len`.
+fn plen(m: &Mbuf) -> i32 {
+    m.m_pkthdr().len.get()
+}
+
 /// Removes the `hlen` bytes at `skip` of the packet `m`: the header of ESP, AH or IPComp, once
 /// its transform is done with it. The bytes may start an mbuf, end one and go on in the next
 /// ones, or lie inside one, whose rest is then moved down over them.
@@ -220,7 +334,7 @@ pub fn ipsec_crypto_invoke(
 /// `EINVAL` when they are not inside the packet, `ENOBUFS` when the mbuf's cluster is shared
 /// and there is none for a copy; the packet is as it was then, and the caller drops it.
 pub fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errno> {
-    let plen = m.m_pkthdr().len.get();
+    let plen = plen(m);
     if skip < 0 || hlen < 0 || skip.checked_add(hlen).is_none_or(|end| end > plen) {
         return Err(Errno::EINVAL);
     }
@@ -291,7 +405,7 @@ pub const fn esp_padding(blks: usize, rlen: usize) -> usize {
 pub fn checkreplaywindow(
     esn: bool,
     rpl: &mut u64,
-    seen: &mut [u32; SEEN_SIZE],
+    seen: &mut [u32; TDB_SEEN_WORDS],
     seq: u32,
     commit: bool,
 ) -> Result<u32, Replay> {
@@ -351,7 +465,7 @@ pub fn checkreplaywindow(
             } else {
                 let mut i = word(last);
                 while i != idx {
-                    i = (i + 1) % SEEN_SIZE;
+                    i = (i + 1) % TDB_SEEN_WORDS;
                     seen[i] = 0;
                 }
             }
@@ -371,6 +485,163 @@ pub fn checkreplaywindow(
 
 // The counters are the structure's words, in its order.
 const _: () = assert!(size_of::<Espstat>() == ESPS_NCOUNTERS * size_of::<u64>());
+
+/// The transforms' tests' fixture, ESP's, IPComp's and AH's: the mbufs' memory, the software
+/// crypto driver, the SAs' tables, enc(4), and a bpf(4) descriptor that listens on it.
+#[cfg(test)]
+pub(crate) mod testxform {
+    use std::sync::{MutexGuard, PoisonError};
+    use std::vec;
+    use std::vec::Vec;
+
+    use hal::sync::klock;
+    use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+    use sysdefs::base::types::{Dev, makedev};
+    use sysdefs::net::bpf::{
+        BIOCGBLEN, BIOCIMMEDIATE, BIOCSBLEN, BIOCSETIF, BpfHdr, bpf_wordalign,
+    };
+
+    use crate::crypto::crypto::crypto_test_reset;
+    use crate::crypto::cryptosoft::swcr_init;
+    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::fs::spec::CLONE_SHIFT;
+    use crate::fs::vnode::IO_NDELAY;
+    use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
+    use crate::net::if_::tests::ioctl_setup;
+    use crate::net::if_enc::{enc_clone_create, enc_getif};
+    use crate::net::if_var::Ifnet;
+    use crate::net::unix::tests::G;
+    use crate::netinet::ip_ipsp::testipsec;
+    use crate::proc::Thread;
+    use crate::testutil::{USER_BASE, crypto_serial, user_bytes};
+    use crate::time::timeout;
+
+    /// The tests' turns, taken in the order every test takes them, and the kernel lock, under
+    /// which the framework calls a transform.
+    pub(crate) struct Turn {
+        p: &'static Thread<G>,
+        _turns: [MutexGuard<'static, ()>; 4],
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            klock::kernel_unlock();
+        }
+    }
+
+    /// Empty tables of SAs and of enc(4) interfaces, and a software driver without sessions.
+    pub(crate) fn setup() -> Turn {
+        let wheel = timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        timeout::startup(100, 10_000, 10_000_000);
+        let (memory, p) = ioctl_setup();
+        bpf_test_reset();
+        let sas = testipsec::setup();
+        let crypto = crypto_serial();
+        crypto_test_reset();
+        klock::kernel_lock();
+        swcr_init();
+        crate::net::mbuf::tests::count_from_here();
+        Turn {
+            p,
+            _turns: [crypto, sas, memory, wheel],
+        }
+    }
+
+    /// `f` with the exclusive net lock's writer, as PF_KEY has it.
+    pub(crate) fn net<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+        let w = NETLOCK.write();
+        let held = NetHeld::of(&w).expect("the net lock's witness");
+        f(&mut held.writer())
+    }
+
+    /// `f` with a shared holder's reader, as a packet has it.
+    pub(crate) fn shared<R>(f: impl FnOnce(&NetReader<'_>) -> R) -> R {
+        let r = NETLOCK.read();
+        let held = NetHeld::of(&r).expect("the net lock's witness");
+        f(&held.reader())
+    }
+
+    /// `enc<unit>`, made in routing domain 0, and a descriptor that listens on it.
+    pub(crate) fn enc_tapped(t: &Turn, unit: u8) -> (&'static Ifnet, Tap) {
+        enc_clone_create(i32::from(unit)).expect("enc(4)");
+        let ifp = shared(|net| enc_getif(net, 0, u32::from(unit))).expect("attached");
+        (ifp, Tap::on(t, &[b'e', b'n', b'c', b'0' + unit]))
+    }
+
+    /// A bpf(4) descriptor on an interface.
+    pub(crate) struct Tap {
+        d: Dev,
+        p: &'static Thread<G>,
+    }
+
+    impl Tap {
+        /// The descriptor's buffer, and where in the user double it is read to.
+        const BLEN: usize = 8192;
+        const UBUF: usize = USER_BASE + 0x2_9000;
+
+        fn on(t: &Turn, name: &[u8]) -> Self {
+            let tap = Self {
+                d: makedev(23, 9 << CLONE_SHIFT),
+                p: t.p,
+            };
+            bpfopen::<G>(tap.d, 0, 0, tap.p).expect("a descriptor");
+            tap.ioctl(BIOCSBLEN, &(Self::BLEN as u32).to_ne_bytes());
+            tap.ioctl(BIOCSETIF, name);
+            tap.ioctl(BIOCIMMEDIATE, &1u32.to_ne_bytes());
+            let mut blen = [0u8; 32];
+            bpfioctl::<G>(tap.d, BIOCGBLEN, &mut blen, 0, tap.p).expect("BIOCGBLEN");
+            assert_eq!(blen[..4], (Self::BLEN as u32).to_ne_bytes());
+            tap
+        }
+
+        fn ioctl(&self, cmd: u64, arg: &[u8]) {
+            let mut data = [0u8; 32];
+            data[..arg.len()].copy_from_slice(arg);
+            bpfioctl::<G>(self.d, cmd, &mut data, 0, self.p).expect("the request");
+        }
+
+        /// The packets captured since the last call, each behind its `struct enchdr`.
+        pub(crate) fn packets(&self) -> Vec<Vec<u8>> {
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(Self::UBUF),
+                iov_len: Self::BLEN,
+            }];
+            let mut u = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 0,
+                uio_resid: Self::BLEN,
+                uio_segflg: UioSeg::UIO_USERSPACE,
+                uio_rw: UioRw::UIO_READ,
+                uio_procp: Some(self.p),
+            };
+            bpfread::<G>(self.d, &mut u, IO_NDELAY).expect("bpfread");
+            let got = Self::BLEN - u.uio_resid;
+            let mut buf = vec![0u8; 0];
+            if got > 0 {
+                buf = user_bytes(Self::UBUF, got).expect("the buffer");
+            }
+
+            let mut packets = Vec::new();
+            let mut at = 0;
+            while at < buf.len() {
+                let bh: BpfHdr = hal::mem::pod::at(&buf, at).expect("a header");
+                assert_eq!(bh.bh_caplen, bh.bh_datalen, "whole");
+                let (hdr, len) = (usize::from(bh.bh_hdrlen), bh.bh_caplen as usize);
+                packets.push(buf[at + hdr..at + hdr + len].to_vec());
+                at += bpf_wordalign(hdr + len);
+            }
+            packets
+        }
+    }
+
+    impl Drop for Tap {
+        fn drop(&mut self) {
+            let _ = bpfclose::<G>(self.d, 0, 0, None);
+        }
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -388,9 +659,13 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::mem::pool::PoolBox;
+    use sysdefs::netinet::in_::IPPROTO_ESP;
+
     use super::*;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern, setup};
-    use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::net::mbuf::{M_COPYALL, m_copyback, m_copym};
+    use crate::netinet::ip_ipsp::testipsec::{sa, su};
     use crate::testutil::fail_pool;
 
     const WINDOW: u64 = 2100;
@@ -416,7 +691,7 @@ mod tests {
     struct Model {
         esn: bool,
         rpl: u64,
-        seen: [u32; SEEN_SIZE],
+        seen: [u32; TDB_SEEN_WORDS],
         got: BTreeSet<u64>,
     }
 
@@ -425,7 +700,7 @@ mod tests {
             Self {
                 esn,
                 rpl,
-                seen: [0; SEEN_SIZE],
+                seen: [0; TDB_SEEN_WORDS],
                 got: BTreeSet::new(),
             }
         }
@@ -856,8 +1131,136 @@ mod tests {
     }
 
     #[test]
+    fn the_window_of_an_sa_is_checked_and_committed_under_its_mutex() {
+        let _t = testxform::setup();
+        let tdb = testxform::net(|net| sa(net, 1, su(1), su(2), IPPROTO_ESP));
+        tdb.lock().tdb_rpl = AH_HMAC_INITIAL_RPL;
+        // The sequence number at 24, over the end of the first mbuf.
+        let with_seq = |seq: u32| {
+            let mut m = packet(&[26, 40]);
+            assert_eq!(
+                m_copyback(&mut m, 24, &seq.to_be_bytes(), M_DONTWAIT),
+                Ok(())
+            );
+            m
+        };
+        let m = with_seq(7);
+        assert_eq!(ipsec_check_replay(&tdb, &m, 24, false), Ok(0));
+        assert_eq!(tdb.lock().tdb_rpl, 1, "only looked at");
+        assert_eq!(ipsec_check_replay(&tdb, &m, 24, true), Ok(0));
+        assert_eq!(tdb.lock().tdb_rpl, 7);
+        for commit in [false, true] {
+            assert_eq!(
+                ipsec_check_replay(&tdb, &m, 24, commit),
+                Err(Replay::Duplicate)
+            );
+            assert_eq!(
+                ipsec_check_replay(&tdb, &with_seq(0), 24, commit),
+                Err(Replay::Wrapped)
+            );
+        }
+
+        // With ESN the answer is the high half the packet does not carry.
+        tdb.lock().set_flags(TDBF_ESN);
+        tdb.lock().tdb_rpl = 0x4_ffff_fff0;
+        assert_eq!(ipsec_check_replay(&tdb, &with_seq(3), 24, true), Ok(5));
+        assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0003);
+
+        // Sending: each number once, the counter one past it.
+        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0003);
+        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0004);
+        assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
+    }
+
+    #[test]
+    fn an_authenticator_matches_whole_or_not_at_all() {
+        let _g = setup();
+        let data = pattern(100);
+        for lens in [&[100usize][..], &[60, 40], &[50, 20, 5, 25]] {
+            let m = packet(lens);
+            for (off, len) in [(0usize, 12usize), (52, 16), (68, 32), (60, 24)] {
+                let icv = &data[off..off + len];
+                assert!(ipsec_icv_matches(&m, off as i32, icv));
+                for i in 0..len * 8 {
+                    let mut bad = icv.to_vec();
+                    bad[i / 8] ^= 1 << (i % 8);
+                    assert!(!ipsec_icv_matches(&m, off as i32, &bad), "bit {i}");
+                }
+            }
+            assert!(!ipsec_icv_matches(&m, 0, &[]), "nothing proves nothing");
+            assert!(
+                !ipsec_icv_matches(&m, 0, &data[..33]),
+                "no such authenticator"
+            );
+        }
+        all_back();
+    }
+
+    #[test]
+    fn a_packet_to_encapsulate_shares_no_cluster() {
+        let _g = setup();
+        // Nothing shared: the packet itself.
+        let m0 = packet(&[40, 1000, 30]);
+        let at = PoolBox::as_ptr(&m0);
+        let m0 = ipsec_unshare(m0).expect("the packet");
+        assert!(core::ptr::eq(PoolBox::as_ptr(&m0), at));
+
+        // A shared cluster anywhere in the chain: a copy, the other holder left alone.
+        for lens in [&[1000usize][..], &[40, 1000], &[40, 30, 1000, 20]] {
+            let mut m = packet(lens);
+            m.m_pkthdr().ph_ifidx.set(5);
+            let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+            let mut n = ipsec_unshare(m).expect("a copy of its own");
+            let total = lens.iter().sum();
+            assert_eq!(contents(&n), pattern(total));
+            assert_eq!(n.m_pkthdr().len.get() as usize, total);
+            assert_eq!(n.m_pkthdr().ph_ifidx.get(), 5, "the header came along");
+            for byte in 0..total as i32 {
+                assert_eq!(m_copyback(&mut n, byte, &[0], M_DONTWAIT), Ok(()));
+            }
+            assert_eq!(contents(&other), pattern(total));
+        }
+
+        // No memory: the packet is gone, and nothing with it.
+        let mut m = packet(&[1000]);
+        let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        fail_pool("mbufpl", 1);
+        assert!(ipsec_unshare(m).is_none());
+        fail_pool("mbufpl", 0);
+        assert_eq!(contents(&other), pattern(1000));
+        drop((m0, other));
+        all_back();
+    }
+
+    #[test]
+    fn enc_shows_an_outgoing_packet_behind_its_header() {
+        let t = testxform::setup();
+        let (enc0, tap) = testxform::enc_tapped(&t, 0);
+        let tdb = testxform::net(|net| sa(net, 0x1234_5678, su(1), su(2), IPPROTO_ESP));
+        let m = packet(&[20, 40]);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0x0c00));
+        assert_eq!((enc0.if_opackets().get(), enc0.if_obytes().get()), (1, 60));
+
+        let mut want = vec![0, 0, 0, 2, 0x12, 0x34, 0x56, 0x78];
+        want.extend_from_slice(&0x0c00u32.to_ne_bytes());
+        want.extend_from_slice(&pattern(60));
+        assert_eq!(tap.packets(), [want]);
+
+        // Another enc(4) interface than the SA's, and none at all.
+        testxform::net(|net| tdb.n.get_mut(net).tdb_tap = 3);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0));
+        assert_eq!(enc0.if_opackets().get(), 1);
+        assert!(tap.packets().is_empty());
+        // No listener: counted alone.
+        drop(tap);
+        testxform::net(|net| tdb.n.get_mut(net).tdb_tap = 0);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0));
+        assert_eq!((enc0.if_opackets().get(), enc0.if_obytes().get()), (2, 120));
+    }
+
+    #[test]
     fn the_counters_index_the_structure_in_the_c_order() {
-        assert_eq!((ESPS_NCOUNTERS, SEEN_SIZE), (24, 67));
+        assert_eq!((ESPS_NCOUNTERS, TDB_SEEN_WORDS), (24, 67));
         let before = ESPCOUNTERS.read();
         espstat_inc(EspstatCounters::EspsHdrops);
         espstat_add(EspstatCounters::EspsObytes, 1400);

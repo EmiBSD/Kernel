@@ -1697,7 +1697,7 @@ mod tests {
             for _ in 0..60 {
                 let t = window(esn, start);
                 let mut rpl = start;
-                let mut seen: [u32; kernel::netinet::ip_esp::SEEN_SIZE] = [0; SEEN_SIZE];
+                let mut seen = [0u32; TDB_SEEN_WORDS];
                 for _ in 0..400 {
                     let seq = match below(16) {
                         0..5 => rpl.wrapping_add(1 + below(4)),
