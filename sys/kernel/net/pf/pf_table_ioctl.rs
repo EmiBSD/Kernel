@@ -77,11 +77,12 @@
 //!   reads and writes it after its `pool_put` (`docs/OPENBSD_BUGS.md` 511).
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
 //!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
-//! - In a table with an entry of a cost, a replace or a commit turns the negation of the
-//!   entries the request changes, and of no other. The C's `pfr_remove_kentries` puts every
-//!   entry on the link the queue of changes still uses, so it turns entries the request did not
-//!   name and leaves some it did (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl
-//!   shows the difference).
+//! - A replace or a commit that changes the negation of some addresses turns those entries and
+//!   no other. In a table with an entry of a cost the C's `pfr_remove_kentries` first puts every
+//!   entry on the link the queue of changes still uses: the walk that follows turns the last
+//!   address found changed and every entry before it in the trees, changed or not, and none of
+//!   the changed ones after it (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl shows
+//!   the difference).
 //! - Kept as in the C: `pfr_set_addrs` and `pfr_ina_define` count a cost entry they make, and
 //!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); a table queued with its
 //!   anchored one (`pfr_clr_tables`, `pfr_del_tables`, `pfr_set_tflags`) and not destroyed with
@@ -1967,7 +1968,7 @@ mod tests {
     use crate::net::pf::pf_ruleset::pf_find_anchor;
     use crate::net::pf::pf_table::{
         PFR_KENTRY_PL, pfr_insert_kentry, pfr_kentry_byaddr, pfr_ktable_select_active,
-        pfr_match_addr, pfr_remove_kentry,
+        pfr_match_addr, pfr_remove_kentry, pfr_update_stats,
     };
     use crate::net::pf::pfvar::{PF_ANCHORS, PFI_IFS, PFR_KTABLE_PL};
     use crate::testutil::MEMORY;
@@ -3073,28 +3074,66 @@ mod tests {
         locked(|w| assert!(PFI_IFS.is_empty(&**w)));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 514: beside an entry of a cost, a replace turns the negation of
-    /// the entry it names and of no other.
+    /// `docs/OPENBSD_BUGS.md` 514: beside an entry of a cost, a replace and a commit turn the
+    /// entries whose negation changes, whatever the order of the request, and clear their
+    /// counters alone.
     #[test]
-    fn a_replace_turns_the_negation_it_names_beside_a_cost() {
+    fn the_negations_that_change_are_the_ones_turned_beside_a_cost() {
         let _g = setup();
-        let kt = made_table("neg", 0);
-        let mut t = table("neg", "", 0);
+        let kept = PFR_TFLAG_PERSIST | PFR_TFLAG_COUNTERS;
+        let t = table("neg", "", 0);
         let host = |i, not| addr4([10, 0, 0, i], 32, not);
         let cost = cost4([10, 0, 0, 9], "vio0", 2);
-        add_with(
-            &t,
-            &[host(1, false), host(2, false), host(3, false), cost],
-            0,
-        )
-        .unwrap();
-        let mut v = [host(1, false), host(2, true), host(3, false), cost];
-        let r = locked(|w| pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 4, &mut 0, 0, 0));
-        let r = r.unwrap().map(|d| (d.nadd, d.ndel, d.nchange));
-        assert_eq!(r, Some((0, 0, 1)));
-        let not: Vec<_> = entries(&kt).iter().map(|a| a.pfra_not).collect();
-        assert_eq!(not, [0, 1, 0, 0]);
-        assert_eq!(del_tables(&[t]), Ok(1));
+        let first = [host(1, false), host(2, false), host(3, false), cost];
+        let up = [host(1, false), host(2, true), host(3, false), cost];
+        let two = [host(3, true), host(1, false), host(2, true), cost];
+        // Without 10.0.0.1, so that something goes too.
+        let gone = [cost, host(2, true), host(3, false)];
+        for commit in [false, true] {
+            for (new, want) in [
+                (&up[..], &[0, 1, 0, 0][..]),
+                (&two[..], &[0, 1, 1, 0][..]),
+                (&gone[..], &[1, 0, 0][..]),
+            ] {
+                let kt = made_table("neg", kept);
+                add_with(&t, &first, 0).unwrap();
+                for a in &first {
+                    pfr_update_stats(&kt, &a.pfra_u, AF_INET, true, 40, PF_PASS, false);
+                }
+                let changed = want.iter().sum::<i32>();
+                locked(|w| {
+                    if commit {
+                        let trs = table("", "", 0);
+                        let ticket = pfr_ina_begin(w, &trs, 0).unwrap().0.unwrap();
+                        define(w, table("neg", "", kept), new, ticket, PFR_FLAG_ADDRSTOO).unwrap();
+                        assert_eq!(pfr_ina_commit(w, &trs, ticket, 0), Ok((0, 1)));
+                    } else {
+                        let mut v = new.to_vec();
+                        let n = v.len() as i32;
+                        let b = &mut PfrBuf::Kernel(&mut v);
+                        let r = pfr_set_addrs(w, &mut { t }, b, n, &mut 0, 0, 0).unwrap();
+                        assert_eq!(r.unwrap().nchange, changed);
+                    }
+                });
+                let not: Vec<i32> = entries(&kt).iter().map(|a| a.pfra_not.into()).collect();
+                assert_eq!(not, want, "commit {commit}");
+                let mut st = std::vec![PfrAstats::default(); want.len()];
+                let n = want.len() as i32;
+                let r =
+                    locked(|w| pfr_get_astats(w, &mut { t }, &mut PfrBuf::Kernel(&mut st), n, 0));
+                assert_eq!(r, Ok(n));
+                for (st, turned) in st.iter().zip(want) {
+                    let fb = if *turned == 1 {
+                        PFR_FB_NOCOUNT
+                    } else {
+                        PFR_FB_NONE
+                    };
+                    assert_eq!(st.pfras_a.pfra_fback, fb, "commit {commit}");
+                }
+                assert_eq!(del_tables(&[t]), Ok(1));
+            }
+        }
+        assert_eq!(PFR_KTABLE_CNT.get(), 0);
     }
 
     /// `pfr_set_addrs`' feedback: each element's code, then the addresses that went, when
@@ -3236,6 +3275,8 @@ mod tests {
     /// The plain entries out that are not `kt`'s.
     fn base_entries(kt: &PfrKtable) -> u64 {
         PFR_KENTRY_PL[0].nout() - entries(kt).len() as u64
+    }
+
     /// `docs/OPENBSD_BUGS.md` 551: pf puts sources in an overload table that `pfctl -F Tables`
     /// made inactive; the commit that brings the table back frees them.
     #[test]
@@ -3315,6 +3356,47 @@ mod tests {
             assert_eq!(pfr_ina_rollback(w, &trs, ticket, 0), Ok(1));
         });
         assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 511, the half kept as the C: a root queued with its anchored
+    /// table, that one first, keeps `PFR_TFLAG_REFDANCHOR` with no anchored table left; the
+    /// other way round it goes, as it is counted to.
+    #[test]
+    fn a_root_queued_behind_its_table_keeps_the_anchors_flag() {
+        let _g = setup();
+        let persist = PFR_TFLAG_PERSIST;
+        let (an, main) = (table("r", "an", 0), table("r", "", 0));
+        let pair = [table("r", "an", persist), table("r", "", persist)];
+        let unpersist = |v: &[PfrTable]| {
+            let mut v = v.to_vec();
+            locked(|w| pfr_set_tflags(w, &PfrBuf::Kernel(&mut v), 2, 0, persist, 0))
+        };
+        // The queue is taken from its end. Both go, says the count, either way.
+        assert_eq!(add_tables(&pair), 2);
+        assert_eq!(unpersist(&[an, main]), Ok((0, 2)));
+        assert_eq!(PFR_KTABLE_CNT.get(), 0, "the root first: both went");
+
+        type Request<'a> = &'a dyn Fn() -> i32;
+        let left = PFR_TFLAG_ACTIVE | PFR_TFLAG_REFDANCHOR;
+        let clear = || locked(|w| pfr_clr_tables(w, &mut table("", "", 0), PFR_FLAG_ALLRSETS));
+        let requests: [(Request<'_>, u32); 3] = [
+            (&|| unpersist(&[main, an]).unwrap().1, left),
+            (&|| del_tables(&[main, an]).unwrap(), PFR_TFLAG_REFDANCHOR),
+            (&|| clear().unwrap(), PFR_TFLAG_REFDANCHOR),
+        ];
+        for (i, (request, flags)) in requests.iter().enumerate() {
+            assert_eq!(add_tables(&pair), 2);
+            assert_eq!(request(), 2, "{i}");
+            assert!(lookup(&an).is_none(), "{i}");
+            let root = lookup(&main).unwrap();
+            assert_eq!(root.pfrkt_flags.get(), *flags, "{i}");
+            // Nothing a request says takes that flag off again.
+            assert_eq!(del_tables(&[main]), Ok(i32::from(i == 0)), "{i}");
+            assert_eq!(root.pfrkt_flags.get(), PFR_TFLAG_REFDANCHOR, "{i}");
+            locked(|w| pfr_setflags_ktable(w, &root, 0));
+        }
+        assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
+        locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
     }
 
     }

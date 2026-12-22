@@ -174,6 +174,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
 | a table's work queue, an element on and off (N8.5b) | `SLIST_INSERT_HEAD`, `SLIST_FOREACH` | `PfrQueue::push`, `pop` | a parked reference (one count pair), the identity's compare-and-swap and `Release` store; ioctl and commit paths only |
 | `pfr_insert_kentry`, `pfr_remove_kentry` (N8.5b) | `rn_lookup`, `pool_get`, `rn_addroute`; `rn_lookup`, the queue of one, `rn_delete`, `pool_put` | the same steps, the lookup and the insert under one exclusive hold of the tree; the removal's lookup under a shared one | the tree's lock: one exclusive pair for the insert, a shared and an exclusive one for the removal |
+| `pfr_clstats_kentries`, an entry (N8.5b) | `SLIST_FOREACH`, `pool_put` of its counters | `PfrQueue::pop`; its counters cleared in place under its tree's lock | the queue's, and one exclusive lock pair per entry that has counters (the packet path counts under the shared one); ioctl and commit paths only |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 
