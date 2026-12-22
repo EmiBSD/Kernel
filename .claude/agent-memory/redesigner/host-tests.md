@@ -549,3 +549,5 @@ metadata:
 - Two copies of a module compared before the old one goes: the old one's glue hooks call the new one behind a thread-local flag, and compare the answer, the side words and the whole table at each call; the property test against a model of the manual page is what stays afterwards (N8.9a).
 - A model test over many rounds: what the model starts afresh each round (the current directory) must start afresh in the kernel too, or stay in both (N8.9a: a false `ENOTDIR` in round 1).
 - A test for a race the C has: call the two halves by hand with the racing call in between, then once with the C's order to see the test fail (N8.9a, `EBUSY`).
+- `kernel::fs::testfs::vnode_of(i)` is the first vnode of node `i` in any mount: with a second mount (`mount_on`) use `vnode_in(mp, i)`, or a test reads the other file system's node (N8.9a).
+- A test that takes again a vnode it has given back (`node(i)`, `vput`) uses `vget(vp, 0)`: `vref` asserts a reference already there, and only the `diagnostic` selection shows it (N8.9a).
