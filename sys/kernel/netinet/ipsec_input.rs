@@ -383,15 +383,12 @@ pub fn ipsec_common_input(
     let opened = xf
         .input(m, &tdb, skip, protoff, &r)
         .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r));
-    let prot = match opened {
-        Some((m, prot)) => {
-            *mp = Some(m);
-            i32::from(prot)
-        }
-        None => {
-            ipsec_in_dropped(Some(&tdb));
-            IPPROTO_DONE
-        }
+    let prot = if let Some((m, prot)) = opened {
+        *mp = Some(m);
+        i32::from(prot)
+    } else {
+        ipsec_in_dropped(Some(&tdb));
+        IPPROTO_DONE
     };
     drop(tdb);
     kernel_unlock();
@@ -406,6 +403,9 @@ fn ipsec_in_dropped(tdb: Option<&Tdb>) {
     }
 }
 
+/// What opens a packet: its SA, with a reference, and the SA's transform.
+type Opening = (PoolArc<Tdb>, &'static dyn IpsecXform);
+
 /// The SA that the packet `m` names, with a reference, and its transform. `Err`: the packet is
 /// refused, the reason counted; with the SA, if it was that one's to refuse.
 fn inbound_sa(
@@ -415,7 +415,7 @@ fn inbound_sa(
     sproto: i32,
     udpencap: bool,
     r: &NetReader<'_>,
-) -> Result<(PoolArc<Tdb>, &'static dyn IpsecXform), Option<PoolArc<Tdb>>> {
+) -> Result<Opening, Option<PoolArc<Tdb>>> {
     let refuse = |stat| {
         ipsec_istat(sproto, stat);
         None
@@ -1075,20 +1075,24 @@ pub fn ipsec_local_check(
     af: i32,
     net: &NetHeld<'_>,
 ) -> Result<(), SpdError> {
-    match proto {
+    let later = match proto {
         // Still protected: what counts is the packet inside, whose turn comes once opened, not
         // the versions in between. That leaves room for nested tunnels in the policies.
-        IPPROTO_ESP | IPPROTO_AH | IPPROTO_IPCOMP => Ok(()),
+        IPPROTO_ESP | IPPROTO_AH | IPPROTO_IPCOMP
         // Tunneled: the policy is of the packet inside, not of the external headers, and the
         // record of its SAs goes with it to the encapsulation's input.
-        IPPROTO_IPV4 | IPPROTO_IPV6 => Ok(()),
-        // Not the end of the header chain: the delivery loop asks again for what is there.
-        IPPROTO_DSTOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT if af == INET6 => Ok(()),
+        | IPPROTO_IPV4 | IPPROTO_IPV6
         // Their own input asks, which knows the socket and whether it is a bypass one:
         // [`spd_check_in`], [`spd_check_in_flow`].
-        IPPROTO_TCP | IPPROTO_UDP => Ok(()),
-        _ => ipsec_in_check(m, hlen, af, None, &net.reader()).map(drop),
+        | IPPROTO_TCP | IPPROTO_UDP => true,
+        // Not the end of the header chain: the delivery loop asks again for what is there.
+        IPPROTO_DSTOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT => af == INET6,
+        _ => false,
+    };
+    if later {
+        return Ok(());
     }
+    ipsec_in_check(m, hlen, af, None, &net.reader()).map(drop)
 }
 
 /// `tcp_input`'s IPsec block: the policy check of a segment for the socket of levels
