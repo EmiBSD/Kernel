@@ -53,6 +53,7 @@
 /* <CODE> */
 //! What pf's rule evaluation asks of a packet beside the walk itself (`pf.c`, N8.5g1): the
 //! window scale and the segment size in a TCP segment's options, the segment size a route
+//! allows, the initial sequence number of a modulated connection,
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -64,10 +65,20 @@
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
 //!   bounds every read of them; LZ sliced one 40-byte array at each use.
+//! - `pf_tcp_secret_ctx`, `pf_tcp_secret_init` and `pf_tcp_iss_off` are one cell of `PF_LOCK`
+//!   ([`PfTcpIss`]), opened with the lock's exclusive witness: a set context is an initialised
+//!   one. `pf_tcp_secret` is gone: the C keeps the 16 bytes and never reads them again, the
+//!   context holds them absorbed. They are drawn into a local that is wiped.
 //! - `PF_ASSERT_LOCKED()` and `NET_ASSERT_LOCKED()` are parameters: the functions that need a
 //!   lock take its witness, and a caller without one does not compile.
 
+use core::sync::atomic::Ordering;
+
+use ::crypto::hash::sha2::Sha512Ctx;
+use hal::mem::explicit_bzero;
+use hal::random::arc4random_buf;
 use hal::sync::netlock::NetHeld;
+use hal::sync::rwlock::Guarded;
 use hal::user::bytes_of;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{PF_WSCALE_FLAG, PfAddr};
@@ -83,11 +94,38 @@ use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::net::if_::IfRef;
 use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_find_tcpopt, pf_pull_hdr};
+use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 use crate::net::proto::SockaddrView;
 use crate::net::route::rtalloc;
+use crate::netinet::tcp_subr::TCP_ISS;
 
 /// The TCP header without its options.
 const TH_LEN: usize = size_of::<Tcphdr>();
+/// `sizeof(pf_tcp_secret)`.
+const SECRET_LEN: usize = 16;
+
+/// `pf_tcp_secret_ctx`, `pf_tcp_secret_init` and `pf_tcp_iss_off`. Not `Debug`: the context
+/// is the secret.
+struct PfTcpIss {
+    /// The hash that has absorbed the secret; none before the first use.
+    ctx: Option<Sha512Ctx>,
+    /// What the calls so far have added: 4,096 each.
+    off: u32,
+}
+
+/// The secret and the offset of [`pf_tcp_iss`].
+static PF_TCP_ISS: Guarded<PfTcpIss> =
+    Guarded::new_static(&PF_LOCK, PfTcpIss { ctx: None, off: 0 });
+
+/// The ports of the packet's TCP or UDP header, in network order; zero for another header,
+/// what the C's `memset` leaves in its union.
+fn hdr_ports(pd: &PfPdesc<'_>) -> (u16, u16) {
+    match &pd.hdr {
+        PfPdescHdr::Tcp(th) => (th.th_sport, th.th_dport),
+        PfPdescHdr::Udp(uh) => (uh.uh_sport, uh.uh_dport),
+        _ => (0, 0),
+    }
+}
 
 /// The TCP options of the packet's segment, copied out of it into `buf`: none when the header
 /// has fewer than `min` bytes of them, or the packet ends before they do.
@@ -182,6 +220,51 @@ pub fn pf_calc_mss(
     mss.min(i32::from(offer)).max(64) as u16
 }
 
+/// The hash of [`pf_tcp_iss`]: `prefix`, which has absorbed the secret, over the packet's
+/// routing domain, ports and addresses; its first word as the machine reads it.
+pub fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
+    let (sport, dport) = hdr_ports(pd);
+    let mut ctx = prefix.clone();
+    ctx.update(&pd.rdomain.to_ne_bytes());
+    ctx.update(&sport.to_ne_bytes());
+    ctx.update(&dport.to_ne_bytes());
+    let alen = match pd.af {
+        AF_INET => 4,
+        AF_INET6 => 16,
+        _ => 0,
+    };
+    if alen != 0 {
+        ctx.update(&pd.ld_addr(pd.src).addr8[..alen]);
+        ctx.update(&pd.ld_addr(pd.dst).addr8[..alen]);
+    }
+    // `finalize` wipes the context, whose buffer still holds the secret.
+    let [a, b, c, d, ..] = ctx.finalize();
+    u32::from_ne_bytes([a, b, c, d])
+}
+
+/// `pf_tcp_iss`: the initial sequence number pf gives a connection whose numbers it
+/// modulates: a keyed hash of the connection, the host's own `tcp_iss` and 4,096 more at each
+/// call, so a peer that sees some cannot tell the next.
+pub fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
+    let iss = PF_TCP_ISS.get_mut(&mut **w);
+    let ctx = match &mut iss.ctx {
+        Some(ctx) => ctx,
+        none => {
+            // Keyed in its cell: no copy that holds the secret is left on the stack.
+            let ctx = none.insert(Sha512Ctx::new());
+            let mut secret = [0; SECRET_LEN];
+            arc4random_buf(&mut secret);
+            ctx.update(&secret);
+            explicit_bzero(&mut secret);
+            ctx
+        }
+    };
+    iss.off = iss.off.wrapping_add(4096);
+    pf_tcp_iss_hash(ctx, pd)
+        .wrapping_add(TCP_ISS.load(Ordering::Relaxed))
+        .wrapping_add(iss.off)
+}
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -195,6 +278,7 @@ mod tests {
     use super::*;
     use crate::net::mbuf::{M_DONTWAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
     use crate::net::pf::pd::testpd::{Rng, TCP, UDP, desc, ip, setup};
+    use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
 
     const A: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0xff, 0xfe];
@@ -514,6 +598,85 @@ mod tests {
         assert_eq!(calc(&a, AF_INET6, 0, 1000, 536), 1000);
         ifp.if_mtu.set(1500);
         assert_eq!(calc(&PfAddr { addr8: B }, AF_INET6, 0, 9000, 536), 536);
+    }
+
+    /// The bytes the C hashes, in its order: the secret, the routing domain, the ports, the
+    /// addresses of the family.
+    #[test]
+    fn an_initial_sequence_number_hashes_the_secret_and_the_connection() {
+        let _s = setup();
+        let secret = *b"pf's own secret!";
+        let mut prefix = Sha512Ctx::new();
+        prefix.update(&secret);
+        for (af, n) in [(AF_INET, 4), (AF_INET6, 16)] {
+            let mut pd = desc(&ip(af, TCP, &A, &B, &segment(0, &[])));
+            pd.rdomain = 0x0305;
+            let mut b = secret.to_vec();
+            b.extend(0x0305u16.to_ne_bytes());
+            b.extend([0x12, 0x34, 0x56, 0x78]);
+            b.extend(&A[..n]);
+            b.extend(&B[..n]);
+            let mut ctx = Sha512Ctx::new();
+            ctx.update(&b);
+            let d = ctx.finalize();
+            let want = u32::from_ne_bytes([d[0], d[1], d[2], d[3]]);
+            assert_eq!(pf_tcp_iss_hash(&prefix, &pd), want, "{af}");
+            assert_eq!(
+                pf_tcp_iss_hash(&prefix, &pd),
+                want,
+                "the prefix is not used up"
+            );
+
+            // Every member counts, and so does the secret.
+            assert_ne!(pf_tcp_iss_hash(&Sha512Ctx::new(), &pd), want);
+            pd.rdomain = 0x0306;
+            assert_ne!(pf_tcp_iss_hash(&prefix, &pd), want);
+            pd.rdomain = 0x0305;
+            for at in [0, 1, 2, 3] {
+                let mut pd = desc(&ip(af, TCP, &A, &B, &segment(0, &[])));
+                pd.rdomain = 0x0305;
+                pd.hdr.bytes_mut()[at] ^= 1;
+                assert_ne!(pf_tcp_iss_hash(&prefix, &pd), want, "port byte {at}");
+            }
+            let mut c = A;
+            c[n - 1] ^= 1;
+            let mut pd = desc(&ip(af, TCP, &c, &B, &segment(0, &[])));
+            pd.rdomain = 0x0305;
+            assert_ne!(pf_tcp_iss_hash(&prefix, &pd), want, "the source");
+            let mut pd = desc(&ip(af, TCP, &A, &c, &segment(0, &[])));
+            pd.rdomain = 0x0305;
+            assert_ne!(pf_tcp_iss_hash(&prefix, &pd), want, "the destination");
+        }
+    }
+
+    #[test]
+    fn each_initial_sequence_number_is_4096_after_the_last() {
+        let _s = setup();
+        let pd = desc(&ip(AF_INET, TCP, &A, &B, &segment(0, &[])));
+        let mut w = pf_lock();
+        pf_tcp_iss(&mut w, &pd);
+        // The key was drawn at the first use, and is kept.
+        let keyed = PF_TCP_ISS.get(&*w).ctx.clone();
+        assert!(keyed.is_some() && keyed != Some(Sha512Ctx::new()));
+        // Near the wrap of the offset.
+        PF_TCP_ISS.get_mut(&mut *w).off = u32::MAX - 4096;
+        let base = pf_tcp_iss(&mut w, &pd);
+        for i in 1..4u32 {
+            assert_eq!(pf_tcp_iss(&mut w, &pd), base.wrapping_add(4096 * i));
+        }
+        assert_eq!(PF_TCP_ISS.get(&*w).ctx, keyed);
+        let host = TCP_ISS.load(Ordering::Relaxed);
+        let key = keyed.unwrap();
+        assert_eq!(
+            base,
+            pf_tcp_iss_hash(&key, &pd)
+                .wrapping_add(host)
+                .wrapping_sub(1)
+        );
+        // Another connection starts elsewhere.
+        let other = desc(&ip(AF_INET, TCP, &B, &A, &segment(0, &[])));
+        let step = pf_tcp_iss(&mut w, &other).wrapping_sub(base);
+        assert_ne!(step, 4096 * 4);
     }
 }
 /* </TESTS> */

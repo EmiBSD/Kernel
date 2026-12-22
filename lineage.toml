@@ -16111,7 +16111,17 @@ rust = "sys/kernel/net/pf/rule_aux.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows"
+notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows; the secret's hash, its flag and the offset of pf_tcp_iss one cell of PF_LOCK (PfTcpIss), the secret itself not kept"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfTcpSecret"
+native = ["PfTcpIss", "sys/bsd/net/pf.rs::PfTcpSecret"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_TCP_SECRET"
+native = ["PF_TCP_ISS", "sys/bsd/net/pf.rs::PF_TCP_SECRET"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/route.rs"
