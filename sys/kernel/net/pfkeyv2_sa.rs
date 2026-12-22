@@ -826,6 +826,7 @@ pub(super) fn pfkeyv2_grpspis(request: &Headers<'_>, rdomain: u32) -> Result<(),
         tdb_bundle(net, &tdb1, &tdb2)
     })
 }
+
 /// What a `SADB_EXPIRE` tells of `tdb`: the SA, how much of it was used, the lifetime `which`
 /// that ran out, and its addresses.
 fn export_expired<S: ExtSink, W: Witness + ?Sized>(

@@ -4861,8 +4861,8 @@ mod tests {
         }
 
         impl Pair {
-            /// The fixture's network with a second routing domain, both sides' tables of SAs
-            /// and of `pf`'s tags empty, then the sockets.
+            /// The network with a second routing domain, the kernel's SA tables empty (this
+            /// side's are since [`both`], and after each [`Pair::close`]), then the sockets.
             fn open() -> Pair {
                 if !rtable_exists(1) {
                     hal::sync::klock::kernel_lock();
@@ -4870,12 +4870,6 @@ mod tests {
                     kernel::net::rtable::rtable_l2set(1, 1, 0);
                     hal::sync::klock::kernel_unlock();
                 }
-                PF_TAGS.init();
-                pf_pool_init::<PfTagname>(&PF_TAG_PL, IPL_SOFTNET, 0, "pftag");
-                ktag::pf_tag_init().expect("the kernel's tags");
-                ktag::pf_tag_test_reset();
-                // Made once for the process: a later call's EBUSY leaves the pool as it is.
-                let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
                 ki::tdb_test_reset();
                 native::pfkey_init::<G>();
                 native::pfkey_test_reset::<G>();
@@ -4954,6 +4948,19 @@ mod tests {
                 }
                 assert_eq!(native::pfkeyv2_next_seq().1, 0);
             }
+        }
+
+        /// The fixture with what the kernel's side and an SA's tag ask for: the kernel's pool
+        /// of SAs and both sides' tables of `pf`'s tags.
+        fn both() -> Guards {
+            let g = setup();
+            PF_TAGS.init();
+            pf_pool_init::<PfTagname>(&PF_TAG_PL, IPL_SOFTNET, 0, "pftag");
+            ktag::pf_tag_init().expect("the kernel's tags");
+            ktag::pf_tag_test_reset();
+            // Made once for the process: a later call's EBUSY leaves the pool as it is.
+            let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
+            g
         }
 
         /// `f` as a process of routing table `table`.
@@ -5255,7 +5262,7 @@ mod tests {
 
         #[test]
         fn the_same_answers_to_the_tables() {
-            let _g = setup();
+            let _g = both();
             let p = Pair::open();
             let new = |ty: u8, satype: u8| Builder::new(ty, satype, PID);
             let count = |o: &Outcome| o.1.each_ref().map(Vec::len);
@@ -5338,7 +5345,7 @@ mod tests {
         /// The life of a few SAs, request by request, with what each comes to on both sides.
         #[test]
         fn the_same_answers_about_sas() {
-            let _g = setup();
+            let _g = both();
             let p = Pair::open();
             let mut r = Rng(0x5a);
             const A: u32 = 0x0a00_0001;
@@ -5484,7 +5491,7 @@ mod tests {
 
         #[test]
         fn the_same_answers_to_generated_messages() {
-            let _g = setup();
+            let _g = both();
             for seed in [0x6d, 20_261_222] {
                 let p = Pair::open();
                 let mut r = Rng(seed);
