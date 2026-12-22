@@ -1077,5 +1077,166 @@ mod tests {
         assert_eq!(r, IPPROTO_DONE);
         assert_eq!(counter(IpipstatCounters::IpipsFamily), before + 1);
     }
+
+    /// The kernel's `ipip_input` and `ipip_input_if` (`kernel::netinet::ip_ipip`, unwired
+    /// until N8.7) against this file's, which run the image: the same random packets with
+    /// the same answers, inner packets, offsets and counters. Goes with this file's input.
+    #[test]
+    fn the_kernel_s_decapsulation_does_the_same() {
+        use crate::netinet::ip_var::{IPCOUNTERS, IPS_NCOUNTERS};
+        use crate::sys::mbuf::unpark;
+        use kernel::netinet::ip_ipip as native;
+
+        type G = crate::kern::proc_glue::BsdProcGlue;
+
+        let _g = setup();
+        let ifp = crate::netinet::ip_input::tests::test_ether();
+        crate::netinet::ip_input::tests::configure(ifp, [10, 0, 2, 15], [255, 255, 255, 0]);
+        let idx = ifp.if_index.get();
+
+        let mut x = 0x6c2a_u64;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) % n
+        };
+        let legacy_stats = || core::array::from_fn(|i| IPIPCOUNTERS[i].load(Ordering::Relaxed));
+        let gain = |a: [u64; IPIPS_NCOUNTERS], b: [u64; IPIPS_NCOUNTERS]| -> Vec<u64> {
+            b.iter().zip(a).map(|(b, a)| b - a).collect()
+        };
+        let ip_gain = |a: [u64; IPS_NCOUNTERS], b: [u64; IPS_NCOUNTERS]| -> Vec<u64> {
+            b.iter().zip(a).map(|(b, a)| b - a).collect()
+        };
+        let mut taken = [0u32; 4];
+        for n in 0..3000 {
+            let oaf = [AF_INET, AF_INET6][rnd(2) as usize];
+            let v6 = rnd(3) == 0;
+            let hdr = if oaf == AF_INET { 20 } else { 40 };
+            let tos = [0u8, 1, 2, 3][rnd(4) as usize];
+            let src = [[10, 0, 2, 15], [10, 0, 2, 2], [192, 168, 9, 9]][rnd(3) as usize];
+            let mut inner = if v6 {
+                let host = [1, 2][rnd(2) as usize];
+                ip6_packet(
+                    tos,
+                    a6([0x2001, 0xdb8, 0, 0, 0, 0, 0, host]),
+                    a6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 9]),
+                )
+            } else {
+                let mut p = ip4_packet(tos);
+                p[12..16].copy_from_slice(&src);
+                p[16..20].copy_from_slice(&[10, 0, 2, 15]);
+                let mut sum: u32 = p[..20]
+                    .chunks(2)
+                    .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+                    .sum();
+                while sum >> 16 != 0 {
+                    sum = (sum & 0xffff) + (sum >> 16);
+                }
+                p[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+                p
+            };
+            // A byte changed, or a packet cut short, in one of four.
+            match rnd(8) {
+                0 => {
+                    let at = rnd(inner.len() as u64) as usize;
+                    inner[at] ^= 1 << rnd(8);
+                }
+                1 => inner.truncate(rnd(inner.len() as u64) as usize),
+                _ => {}
+            }
+            let otos = [0u8, 1, 2, 3][rnd(4) as usize];
+            let mut p = if oaf == AF_INET {
+                let mut p = ip4_packet(otos);
+                p.truncate(20);
+                p
+            } else {
+                let mut p = ip6_packet(otos, In6Addr::default(), In6Addr::default());
+                p.truncate(40);
+                p
+            };
+            p.extend_from_slice(&inner);
+            let proto = match rnd(16) {
+                0 => IPPROTO_IPIP + 13,
+                _ if v6 => IPPROTO_IPV6,
+                _ => IPPROTO_IPV4,
+            };
+            let flags = [0, 0, M_AUTH, crate::sys::mbuf::M_CONF][rnd(4) as usize];
+            let allow = rnd(3) as i32;
+            let whole = rnd(2) == 0;
+            let lo = rnd(4) == 0;
+            let ifidx = if rnd(16) == 0 { idx + 99 } else { idx };
+            let old = ifp.if_flags.get();
+            ifp.if_flags.set(if lo {
+                old | IFF_LOOPBACK
+            } else {
+                old & !IFF_LOOPBACK
+            });
+            IPIP_ALLOW.store(allow, Ordering::Relaxed);
+            native::IPIP_ALLOW.store(allow, Ordering::Relaxed);
+            let packet = || {
+                let m = test_packet(&p);
+                m.m_flags().set(m.m_flags().get() | flags);
+                m.m_pkthdr().ph_ifidx.set(ifidx);
+                m
+            };
+
+            let (s0, i0) = (legacy_stats(), IPCOUNTERS.read());
+            let (mut mp, mut off) = (Some(packet()), hdr);
+            let nxt = locked(|| {
+                if whole {
+                    ipip_input(&mut mp, &mut off, proto, i32::from(oaf), None)
+                } else {
+                    ipip_input_if(&mut mp, &mut off, proto, i32::from(oaf), allow, ifp, None)
+                }
+            });
+            let a = (
+                nxt,
+                off,
+                mp.map(bytes),
+                gain(s0, legacy_stats()),
+                ip_gain(i0, IPCOUNTERS.read()),
+            );
+            m_freem(mp);
+
+            let (s0, i0) = (native::IPIPSTAT.read(), IPCOUNTERS.read());
+            let (mut mp, mut off) = (Some(unpark(packet())), hdr);
+            let nxt = locked(|| {
+                hal::sync::netlock::lend_detached(|net| {
+                    if whole {
+                        native::ipip_input::<G>(&mut mp, &mut off, proto, i32::from(oaf), None, net)
+                    } else {
+                        native::ipip_input_if::<G>(
+                            &mut mp,
+                            &mut off,
+                            proto,
+                            i32::from(oaf),
+                            allow,
+                            ifp,
+                            None,
+                            net,
+                        )
+                    }
+                })
+            });
+            let b = (
+                nxt,
+                off,
+                mp.as_deref().map(bytes),
+                gain(s0, native::IPIPSTAT.read()),
+                ip_gain(i0, IPCOUNTERS.read()),
+            );
+            ifp.if_flags.set(old);
+            assert_eq!(
+                a, b,
+                "packet {n}: {p:?} {proto} {flags:#x} {allow} {lo} {whole}"
+            );
+            taken[usize::from(v6) * 2 + usize::from(a.0 != IPPROTO_DONE)] += 1;
+        }
+        IPIP_ALLOW.store(0, Ordering::Relaxed);
+        native::IPIP_ALLOW.store(0, Ordering::Relaxed);
+        assert!(
+            taken[0] > 100 && taken[1] > 100 && taken[2] > 100,
+            "{taken:?}"
+        );
+    }
 }
 /* </TESTS> */

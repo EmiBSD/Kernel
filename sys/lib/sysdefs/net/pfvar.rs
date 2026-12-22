@@ -79,8 +79,9 @@
 //!   which carry a rule's number as the C writes it into the union, and an address operand's
 //!   `p`, which carries its count. The C leaves the high half of a `skip[i]` word as the
 //!   pointer's when it writes the 32-bit `nr`; the image writes the whole word (LZ's choice,
-//!   kept). [`PfiKifWire`]'s pointer words are zero where the C copies the kernel's addresses
-//!   out (decision 59, 5a-D4; `docs/OPENBSD_BUGS.md`).
+//!   kept). [`PfiKifWire`]'s pointer words carry no address where the C copies the kernel's
+//!   out (decision 59, 5a-D4; `docs/OPENBSD_BUGS.md`): zero, but `pfik_ifp`, 1 for a kif that
+//!   has an interface.
 //!
 //! ## Redesign
 //! - N8.0d: moved here from `bsd`'s `sys/bsd/net/pfvar.rs`, which re-exports them under LZ's
@@ -3049,8 +3050,8 @@ crate::abi_pod!(PfSrcNodeWire {
 /// `struct pfi_kif` as `DIOCIGETIFACES` copies it out (`pfi_get_ifaces`): the name, the
 /// counters and the counts. The C copies the kernel's object whole, its tree links, the
 /// interface, group and hook pointers and its list head included (`pf_if.c`'s
-/// `pfi_get_ifaces`); those words are zero here (decision 59, 5a-D4: no kernel address
-/// reaches user space; `docs/OPENBSD_BUGS.md`).
+/// `pfi_get_ifaces`); those words hold no address here (decision 59, 5a-D4: no kernel address
+/// reaches user space; `docs/OPENBSD_BUGS.md`): all zero but `pfik_ifp`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PfiKifWire {
@@ -3070,7 +3071,8 @@ pub struct PfiKifWire {
     pub pfik_flags_new: i32,
     /// `pfik_ah_cookie`, zero.
     pub pfik_ah_cookie: u64,
-    /// `pfik_ifp`, zero.
+    /// `pfik_ifp`: 1 when the kif has an interface, 0 when it has none (a group, a name
+    /// nothing has attached): `snmpd_metrics(8)` compares the word with NULL.
     pub pfik_ifp: u64,
     /// `pfik_group`, zero.
     pub pfik_group: u64,

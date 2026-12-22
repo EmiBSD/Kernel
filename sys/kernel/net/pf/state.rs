@@ -883,12 +883,8 @@ mod tests {
         turn
     }
 
-    /// The kif of `all`, set once for the process.
+    /// The kif of `all`, made by the fixture.
     fn all() -> PfiKifRef {
-        if let Some(k) = PFI_ALL.get() {
-            return k.clone();
-        }
-        let _ = PFI_ALL.set(testpf::kif("all"));
         PFI_ALL.get().unwrap().clone()
     }
 

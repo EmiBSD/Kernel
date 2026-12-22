@@ -17,8 +17,10 @@
 /* </LICENSES> */
 /* <CODE> */
 //! pf, the packet filter, as the kernel's own (N8.5): its data model first (N8.5a), the
-//! anchors and the interface records (N8.5b), compiled beside `bsd`'s running pf and reached
-//! by nothing outside this directory until N8.7's flip (docs/SCAFFOLDING.md).
+//! anchors and the interface records (N8.5b), the OS fingerprints (N8.5c), the packet
+//! descriptor, translation, rules, limiters, source nodes and state lookups (N8.5e), compiled
+//! beside `bsd`'s running pf and reached by nothing outside this directory until N8.7's flip
+//! (docs/SCAFFOLDING.md), but by the tests of `bsd`'s copies that compare the two.
 
 pub mod cksum;
 pub mod export;
@@ -26,10 +28,12 @@ pub mod limiter;
 pub mod link;
 pub mod pd;
 pub mod pf_if;
+pub mod pf_osfp;
 pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod rule;
+pub mod rule_aux;
 pub mod src_node;
 pub mod state;
 pub mod tag;

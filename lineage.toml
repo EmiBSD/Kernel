@@ -12664,7 +12664,7 @@ adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
 rust = "sys/bsd/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_enc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_ethersubr.rs"
@@ -12763,7 +12763,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
 lz = ["sys/net/pf_osfp.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/net/pf/pf_osfp.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ruleset.rs"
@@ -13001,6 +13002,168 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/lib/sysdefs/netinet/ip_ipip.rs"]
 
 [[module]]
+rust = "sys/kernel/netinet/ip_ipsp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipsp.rs"]
+status = "redesigned"
+notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
+native = ["IpsecIdsNew", "sys/bsd/netinet/ip_ipsp.rs::IpsecIds::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecPolicy::default"
+native = ["IpsecPolicy::new", "sys/bsd/netinet/ip_ipsp.rs::IpsecPolicy::default"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::set_flags"
+native = ["TdbGuard::set_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::set_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::clr_flags"
+native = ["TdbGuard::clr_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::clr_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"
+native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"
+native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::default"
+native = ["Tdb::new", "sys/bsd/netinet/ip_ipsp.rs::Tdb::default"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbCrypto"
+native = ["TdbN", "sys/bsd/netinet/ip_ipsp.rs::TdbCrypto"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfInitFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInitFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfInputFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInputFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfOutputFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfOutputFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Xformsw"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::Xformsw"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecFlows"
+native = ["IdsFlow", "sys/bsd/netinet/ip_ipsp.rs::IpsecFlows"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IPSEC_FLOWS"
+native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::IPSEC_FLOWS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::flows"
+native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::flows"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TDB_SADB_MTX"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_SADB_MTX"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TDB_TABLES"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_TABLES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tables"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::tables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::random_siphash_key"
+native = ["sys/kernel/fs/subr.rs::siphash_key", "sys/bsd/netinet/ip_ipsp.rs::random_siphash_key"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_hash"
+native = ["TdbTables::hash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_hash"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::sa_prefix_eq"
+native = ["su_matches", "sys/bsd/netinet/ip_ipsp.rs::sa_prefix_eq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_of"
+native = ["tdb_expired", "sys/bsd/netinet/ip_ipsp.rs::tdb_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"
+native = ["tdb_rehash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_unlink"
+native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_unlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_chain_unlink"
+native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_chain_unlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_free"
+native = ["TdbN::drop", "sys/bsd/netinet/ip_ipsp.rs::tdb_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_address"
+native = ["IpspAddress", "sys/bsd/netinet/ip_ipsp.rs::ipsp_address"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsec_id_size"
+native = ["IpsecId::new", "sys/bsd/netinet/ip_ipsp.rs::ipsec_id_size"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_ids_free"
+native = ["IdsRef::drop", "sys/bsd/netinet/ip_ipsp.rs::ipsp_ids_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_id_cmp"
+native = ["IpsecId::cmp", "sys/bsd/netinet/ip_ipsp.rs::ipsp_id_cmp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_reset"
+native = ["tdb_test_reset", "sys/bsd/netinet/ip_ipsp.rs::ipsp_reset"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/bsd/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "adapted"
@@ -13031,7 +13194,7 @@ notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the
 rust = "sys/bsd/netinet/ipsec_input.rs"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
+adapted_by = ["sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ipsec_output.rs"
@@ -14663,7 +14826,7 @@ reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the ker
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
@@ -14682,6 +14845,12 @@ lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
 native = ["sys/kernel/net/ipsec_hooks.rs::IpsecLevel"]
 kind = "moved"
 reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_enc.rs"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
@@ -15692,6 +15861,13 @@ native = ["EtherMultis::lookup_mut"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/if_enc.rs"
+crate = "kernel"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
+
+[[module]]
 rust = "sys/kernel/net/if_loop.rs"
 crate = "kernel"
 lz = ["sys/net/if_loop.rs"]
@@ -16142,7 +16318,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; the attach and detach and the dynamic addresses are run B's"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -16174,12 +16350,105 @@ lz = "sys/net/pf_if.rs::pfi_kif_key"
 native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_clear_counters"
+native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::kif_of"
+native = []
+kind = "dropped"
+reason = "the cast of the word if_pf_kif: the slot (Ifnet::if_pf_kif_n, IfgGroup::ifg_pf_kif_n) is typed and lends the kif under PF_LOCK"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isupper"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::islower"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isalpha"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_osfp.rs"
+crate = "kernel"
+lz = ["sys/net/pf_osfp.rs"]
+status = "redesigned"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
+native = ["PF_OSFP", "sys/bsd/net/pf_osfp.rs::PF_OSFP_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::InAddrFmt"
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt", "sys/bsd/net/pf_osfp.rs::InAddrFmt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::SrcName"
+native = ["pf_osfp_fingerprint_hdr", "sys/bsd/net/pf_osfp.rs::SrcName"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_pool_get"
+native = []
+kind = "dropped"
+reason = "BoxPool::get with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_copy"
+native = []
+kind = "dropped"
+reason = "a new fingerprint is made once from the PfOsfpKey the ioctl gave, which is plain data"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"
+native = ["PfOsfpEntry::of_ioctl", "sys/bsd/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_first_names"
+native = ["PfOsFingerprint::first_names", "sys/bsd/net/pf_osfp.rs::pf_osfp_first_names"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::mod_dc"
+native = ["mark", "sys/bsd/net/pf_osfp.rs::mod_dc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_insert"
+native = ["pf_osfp_add", "sys/bsd/net/pf_osfp.rs::pf_osfp_insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_find"
+native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window", "sys/bsd/net/pf_osfp.rs::pf_osfp_find"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"
+native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options", "sys/bsd/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]
 status = "redesigned"
-notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; pf_anchor_setup and pf_anchor_copyout are 5c's, pf_remove_anchor 5e's"
+notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; N8.5c: pf_anchor_setup answers the anchor a rule calls and how it was named (PfAnchorCall) for the rule's maker, pf_anchor_copyout writes the name into the ioctl's array, pf_remove_anchor counts a call down"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
@@ -16253,7 +16522,7 @@ rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -16320,6 +16589,26 @@ kind = "split"
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
 native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsfpEntry"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry", "sys/bsd/net/pfvar.rs::PfOsfpEntry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsFingerprint"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint", "sys/bsd/net/pfvar.rs::PfOsFingerprint"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_entry_eq"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq", "sys/bsd/net/pfvar.rs::pf_osfp_entry_eq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_unpack"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack", "sys/bsd/net/pfvar.rs::pf_osfp_unpack"]
 kind = "moved"
 
 [[module]]
@@ -16731,6 +17020,23 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/rule_aux.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs", "sys/net/pfvar.rs"]
+status = "redesigned"
+notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows; the secret's hash, its flag and the offset of pf_tcp_iss one cell of PF_LOCK (PfTcpIss), the secret itself not kept; the socket's lookup under the witnesses of pf's lock and the network's, over the glue's pcb tables; the tag's match, the rules' actions (pfvar.h's struct pf_rule_actions), the rewrite of a translated packet and the TCP checksum"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfTcpSecret"
+native = ["PfTcpIss", "sys/bsd/net/pf.rs::PfTcpSecret"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_TCP_SECRET"
+native = ["PF_TCP_ISS", "sys/bsd/net/pf.rs::PF_TCP_SECRET"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/route.rs"
@@ -25919,7 +26225,7 @@ notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cach
 [[extra]]
 rust = "sys/kernel/net/pf_hooks.rs"
 crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.5g0: the four mbuf legs serve the raw words of bsd's pf alone, which PfKey now writes too (PkthdrPf::set_raw_statekey, set_raw_inp)"
+reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it; N8.5g0: the four mbuf legs serve the raw words of bsd's pf alone, which PfKey now writes too (PkthdrPf::set_raw_statekey, set_raw_inp)"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
@@ -26195,6 +26501,26 @@ kind = "renamed"
 lz = "sys/netinet/tcp_subr.rs::TCPCB_POOL"
 native = ["sys/kernel/netinet/tcp_var.rs::TcpTables"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_init"
+native = ["TcpSignatureXform::init", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"
+native = ["TcpSignatureXform::zeroize", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_input"
+native = ["TcpSignatureXform::input", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_output"
+native = ["TcpSignatureXform::output", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_output"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/netinet/tcp_syncache.rs"
@@ -27356,6 +27682,35 @@ lz = "sys/netinet/ip_input.rs::pod_bytes"
 native = []
 kind = "dropped"
 reason = "ip_savecontrol hands sbcreatecontrol the values' bytes (to_ne_bytes, hal::user::bytes_of of the sockaddr_dl image): no unsafe byte view"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ipip.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipip.rs"]
+status = "redesigned"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; ipip_output, ipe4_* and the XF_IP4 transform are bsd's until N8.6c2c, which writes them over the kernel's Tdb"
+
+[[module]]
+rust = "sys/kernel/netinet/ipsec_input.rs"
+crate = "kernel"
+lz = ["sys/netinet/ipsec_input.rs"]
+status = "redesigned"
+notes = "N8.6c2a: ipsec_protoff alone (the walk over IPv6's extension headers, the bound checked before each copy), unwired until N8.7; the input of ESP, AH and IPComp and its sysctls are bsd's until N8.6c2b"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ESP_ENABLE"
+native = ["sys/kernel/net/ipsec_hooks.rs::ESP_ENABLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXPIRE_ACQUIRE"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXPIRE_ACQUIRE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_KEEP_INVALID"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_KEEP_INVALID"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_output.rs"
