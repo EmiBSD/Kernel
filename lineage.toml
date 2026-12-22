@@ -15679,6 +15679,20 @@ native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/pf/limiter.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/src_node.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), and pf_get_src_node; the insertion waits for N8.5b's interfaces, the removal comes with run 2"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
