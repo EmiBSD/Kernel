@@ -215,6 +215,8 @@
 //!   [`killjobc`]'s own work (the glue's `session_hangup` is gone).
 
 pub mod acct;
+pub mod coredump;
+mod coredump_elf;
 pub mod cred;
 pub mod exec;
 pub mod exec_elf;
