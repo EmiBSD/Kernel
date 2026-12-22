@@ -65,14 +65,15 @@
 //!   `filedesc` (22), `bpf` (23), `sd` (4 block, 13 character), `cd` (6 block, 15 character), `vnd` (14 block,
 //!   41 character), `rd` (17 block, 47 character), `audio` (42, M12), `usb` (61, M12), `uhid` (62, M16b), `ugen` (63, M16b), `ucom` (66, M16b), `pf` (73), `bio` (79), `ptm` (81), `diskmap` (90, M14), `fuse` (92, feature `fuse`; the kernel's `fs::fuse` since N5.9f2) and `ipmi` (96, M16e). `log` (7) waits for `subr_log.c`'s `logopen` ..
 //!   `logkqfilter`. M16d: `random` (45, `rnd.c`).
-//! - The tables are [`Devsw`]s of `Cell`s so that a console driver can take over a slot at
-//!   boot (`machine::conf::cdevsw_set`); `nblkdev`/`nchrdev` are their lengths.
+//! - The tables are [`Devsw`]s; `nblkdev`/`nchrdev` are their lengths. A native row of the
+//!   kernel's switch (`sys::specdev::cdev_role_native`) answers its major instead of this
+//!   table's entry (N8.8b).
 //! - `findblkmajor`/`dev_rawpart` (the boot disk heuristics) are not here: `dk_mountroot`
 //!   is not ported. `<machine/conf.h>`'s initialisers (`cdev_openprom_init`,
 //!   `cdev_acpiapm_init`) are for drivers that are not ported.
 //! - `com` (8) is configured (`com* at fdt?`), but no `com` attaches on QEMU's `virt`: the
 //!   PL011 console takes the slot over at boot, as the C's `pluartcnattach` does
-//!   (`cdevsw[maj] = pluartdev`, through `machine::conf::cdevsw_set`).
+//!   (`cdevsw[maj] = pluartdev`: the lookup's serial slot, `sys::specdev::serial_row_set`).
 
 use core::cell::Cell;
 

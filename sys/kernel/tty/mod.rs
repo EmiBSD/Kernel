@@ -262,6 +262,7 @@ use sysdefs::sig::signal::{
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
+use crate::dev::conf::CharDevice;
 use crate::file::event::{
     __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
     FILTEROP_ISFD, Filter, Filterops, Knote,
@@ -2570,6 +2571,18 @@ impl From<Timeval> for TstampTimeval {
             tv_usec: tv.tv_usec,
         }
     }
+}
+
+/// `ttkqfilter(dev, kn)` as a terminal's row calls it (`cdev_tty_init`'s `d_kqfilter`): the
+/// filter on the row's own tty of `dev`, where the C finds it as `(*cdevsw[major(dev)].d_tty)
+/// (dev)`. `ENXIO` when the row has none, as the C's.
+pub fn ttkqfilter_row<G: ProcGlue, D: CharDevice<G> + ?Sized>(
+    row: &D,
+    dev: Dev,
+    kn: &Knote<G>,
+) -> Result<(), Errno> {
+    let tp = row.tty(dev).ok_or(Errno::ENXIO)?;
+    ttkqfilter(&tp, kn)
 }
 
 /// `ttkqfilter`: attaches a kqueue filter to a tty: read and (poll's) except knotes on

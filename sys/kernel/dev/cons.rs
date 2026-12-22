@@ -109,7 +109,7 @@
 //!   glue's vnode handle in a mutex, with a flag for [`console_tty`]'s unlocked test.
 //! - `/dev/console`'s entry points are generic over the glue and reach the real device
 //!   through the device switch's bridge (`kernel::fs::spec::Devsw`, until N8), where LZ
-//!   indexed `cdevsw[]`; `bsd`'s row 0 names them through its shim (`sys/dev/cons.rs`).
+//!   indexed `cdevsw[]`; their row, `cdevsw[0]`, is [`CnDev`] since N8.8b.
 //! - The console as `hal::cons` sees it ([`CONSOLE`], `hal::cons::Console`) is this module's;
 //!   `bsd` registers it where its `BsdCons` was (until N9, `docs/SCAFFOLDING.md`), so the
 //!   `Console` bridge is paid. `kern.consdev` is [`ConsdevNode`].
@@ -117,6 +117,7 @@
 //!   [`console_tty`], [`cnwrite`] and [`cn_tab`]: the kernel's terminal and log call them
 //!   directly (U61).
 
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
@@ -127,6 +128,7 @@ use sysdefs::base::types::Dev;
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdstruct};
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::file::event::Knote;
 use crate::file::uio::Uio;
 use crate::fs::bio::NODEV;
@@ -157,6 +159,15 @@ pub const CONSMAJOR: u32 = 0;
 /// The entries of the table: one per console driver object (pluart, wsdisplay, com, the host
 /// double), more than any kernel registers.
 pub const NCONS: usize = 8;
+
+/// `/dev/console`'s row of the device switch, `cdev_cn_init(1,cn)`: a terminal whose entries
+/// are this module's `cnopen` .. `cnkqfilter`.
+pub struct CnDev<G>(PhantomData<fn() -> G>);
+
+impl<G> CnDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// An entry of the console table (`struct consdev`'s data): the driver's routines, the device
 /// they answer for and the entry's priority.
@@ -477,6 +488,53 @@ pub fn cnioctl<G: ProcGlue>(
 pub fn cnkqfilter<G: ProcGlue>(_dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
     let dev = redirect::<G>()?;
     devsw::<G>().cdev_kqfilter(dev, kn)
+}
+
+impl<G: ProcGlue> CharDevice<G> for CnDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        cnopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        cnclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        cnread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        cnwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        cnioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        cnstop(tp, rw)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        cnkqfilter(dev, kn)
+    }
 }
 
 /// `cngetc`: reads one character from the console, blocking; 0 when there is no console.
@@ -878,6 +936,12 @@ mod tests {
         assert_eq!(cnopen::<Kg>(makedev(CONSMAJOR, 0), 0, 0, p), Ok(()));
         assert_eq!(vp.usecount(), held);
         assert_eq!(calls.take(), [("open", dev), ("open", dev)]);
+        // The same open through /dev/console's row of the switch.
+        let row: &dyn CharDevice<Kg> = &CnDev::<Kg>::NEW;
+        assert_eq!(row.open(makedev(CONSMAJOR, 0), 0, 0, p), Ok(()));
+        assert_eq!(calls.take(), [("open", dev)]);
+        assert_eq!(row.stop(&crate::tty::ttymalloc::<Kg>(0), 0), Ok(()));
+        assert!(row.kind() == DevKind::Tty && row.tty(makedev(CONSMAJOR, 0)).is_none());
         // The close lets the reference go and, the vnode no longer in use, closes the device.
         assert_eq!(cnclose::<Kg>(makedev(CONSMAJOR, 0), 0, 0, Some(p)), Ok(()));
         assert!(t.cn_devvp.lock().is_none());

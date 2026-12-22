@@ -77,7 +77,7 @@ use crate::machine::bus::{
     bus_dmamap_load, bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
     bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_mmap,
 };
-use crate::machine::conf::cdevsw;
+use crate::machine::conf::cdev_role;
 use crate::machine::copy::copyin;
 #[cfg(feature = "multiprocessor")]
 use crate::machine::cpu::CpuInfo;
@@ -1076,8 +1076,8 @@ pub fn uart_echo() {
         kprintf!("selftest: uart echo FAILED: the console is not a tty\n");
         return;
     }
-    let cdev = cdevsw(major(dev));
-    if let Err(e) = (cdev.d_open)(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
+    let cdev = cdev_role(major(dev));
+    if let Err(e) = cdev.open(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
         kprintf!("selftest: uart echo FAILED: open: {:?}\n", e);
         return;
     }
@@ -1104,7 +1104,7 @@ pub fn uart_echo() {
             uio_procp: None,
         };
         let resid = uio.uio_resid;
-        match (cdev.d_read)(dev, &mut uio, IO_NDELAY) {
+        match cdev.read(dev, &mut uio, IO_NDELAY) {
             Ok(()) | Err(Errno::EWOULDBLOCK) => len += resid - uio.uio_resid,
             Err(e) => {
                 kprintf!("selftest: uart echo FAILED: read: {:?}\n", e);
