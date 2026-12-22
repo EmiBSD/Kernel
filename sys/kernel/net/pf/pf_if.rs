@@ -146,8 +146,8 @@ use sysdefs::net::pfvar::{
     PF_ADDR_DYNIFTL, PF_RESERVED_ANCHOR, PF_TABLE_NAME_SIZE, PFI_AFLAG_BROADCAST,
     PFI_AFLAG_NETWORK, PFI_AFLAG_NOALIAS, PFI_AFLAG_PEER, PFI_IFLAG_ANY, PFI_IFLAG_SKIP,
     PFI_KIF_REF_FLAG, PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PFI_KIF_REF_RULE, PFI_KIF_REF_SRCNODE,
-    PFI_KIF_REF_STATE, PFR_TFLAG_ACTIVE, PFR_TFLAG_ALLMASK, PfAddr, PfAddrWrapWire, PfStatusWire,
-    PfiKifRefs, PfiKifWire, PfrAddr,
+    PFI_KIF_REF_STATE, PFR_TFLAG_ACTIVE, PfAddr, PfAddrWrapWire, PfStatusWire, PfiKifRefs,
+    PfiKifWire, PfrAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
@@ -162,7 +162,9 @@ use crate::net::pf::pf_ruleset::{
     dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
 };
 use crate::net::pf::pf_table::{pfr_dynaddr_update, pfr_match_addr};
-use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_attach_table, pfr_detach_table, pfr_set_addrs};
+use crate::net::pf::pf_table_ioctl::{
+    PfrBuf, pfr_attach_table, pfr_detach_table, pfr_set_table_addrs,
+};
 use crate::net::pf::pfvar::{
     M_PF, PF_PART_RUN, PFI_ADDR_PL, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr,
     PfiDynaddrRef, PfiKif, PfiKifRef, PfiKifRun, PfrKtable, cstr, made, pf_match_addr,
@@ -717,11 +719,15 @@ pub fn pfi_table_update(
     }
 
     let n = buf.cnt;
-    // Nothing is changed in this copy: the name and the anchor were checked and put in form
-    // when the table was made.
-    let tbl = &mut { kt.pfrkt_t };
     let addrs = &mut PfrBuf::Kernel(&mut buf.addrs[..n]);
-    if let Err(e) = pfr_set_addrs(w, tbl, addrs, n as i32, &mut 0, 0, PFR_TFLAG_ALLMASK) {
+    // The table's own name, lent, in form since it was made: all that `pfr_validate_table`
+    // could refuse is one that is empty, which a raw ioctl's operand gives.
+    let set = if kt.name().is_empty() {
+        Err(Errno::EINVAL)
+    } else {
+        pfr_set_table_addrs(w, &kt.pfrkt_t, addrs, n as i32, &mut 0, 0)
+    };
+    if let Err(e) = set {
         dpfprintf(
             LOG_ERR,
             format_args!(
@@ -2477,6 +2483,33 @@ mod tests {
             let h = netted(|net| pfi_dynaddr_setup(&mut pf_lock(), net, &aw, AF_INET, PR_NOWAIT));
             assert!(matches!(h, Some(PfAddrHandle::None)), "{kind}");
         }
+        assert!(alone(&pf_lock()));
+        assert_eq!(out(), nout);
+    }
+
+    /// An operand with no name, which only a raw ioctl gives, has a table with none: pf refuses
+    /// to fill it, in a line, as `pfr_validate_table` refuses a request's, and it matches
+    /// nothing.
+    #[test]
+    fn a_table_with_no_name_is_not_filled() {
+        let _t = net_setup();
+        let nout = out();
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_ERR as u32);
+        let line = "<3>pf: pfi_table_update: cannot set 0 new addresses into table : 22\n";
+        let logged = printf_count_here(line);
+        let d = netted(|net| dynaddr(net, &operand(b"", 0, 32), AF_INET));
+        PF_STATUS.debug.set(debug);
+        assert_eq!(printf_count_here(line), logged + 1);
+        assert_eq!((d.pfid_kif.pfik_name[0], d.pfid_kt.name()), (0, &b""[..]));
+        assert_eq!(held_by(&d), []);
+        assert!(!pfi_match_addr(
+            &pf_lock(),
+            &d,
+            &pf4([10, 0, 0, 1]),
+            AF_INET
+        ));
+        end(d);
         assert!(alone(&pf_lock()));
         assert_eq!(out(), nout);
     }

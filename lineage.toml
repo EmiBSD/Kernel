@@ -16859,7 +16859,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_set_addrs"
-native = ["pfr_set_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
+native = ["pfr_set_addrs", "pfr_set_table_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
 kind = "split"
 
 [[module.fn]]
