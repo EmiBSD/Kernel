@@ -1540,8 +1540,6 @@ std::thread_local! {
     static FILE_LOG_ON: Cell<bool> = const { Cell::new(true) };
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
     static NAMEI_PLEDGE: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-    static UNVEIL_FINAL: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-    static UNVEIL_FINAL_MATCH: Cell<Option<u32>> = const { Cell::new(None) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
 }
@@ -1567,20 +1565,6 @@ pub fn namei_pledge(path: &[u8]) -> Result<(), sysdefs::base::errno::Errno> {
 std::thread_local! {
     static PLEDGE_FLOCK: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
     static PLEDGE_CHOWN: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-    static UNVEIL_ADD: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-    static UNVEIL_DONE: Cell<bool> = const { Cell::new(false) };
-    static UNVEIL_PATHS_PID: Cell<Option<sysdefs::base::types::Pid>> = const { Cell::new(None) };
-}
-
-/// The process whose unveil table the test proc glues' `unveil_state` says has paths
-/// (`ps_uvpaths != NULL`), on this thread from now on.
-pub fn set_unveil_paths_pid(pid: Option<sysdefs::base::types::Pid>) {
-    UNVEIL_PATHS_PID.with(|c| c.set(pid));
-}
-
-/// The process [`set_unveil_paths_pid`] named.
-pub fn unveil_paths_pid() -> Option<sysdefs::base::types::Pid> {
-    UNVEIL_PATHS_PID.with(Cell::get)
 }
 
 /// What the test file glues' `pledge_flock` answers on this thread from now on (`None`:
@@ -1611,78 +1595,10 @@ pub fn pledge_chown_answer(
     PLEDGE_CHOWN.with(Cell::get).map_or(Ok(()), Err)
 }
 
-/// What the test proc glues' `unveil_add` answers on this thread from now on.
-pub fn set_unveil_add(e: Option<sysdefs::base::errno::Errno>) {
-    UNVEIL_ADD.with(|c| c.set(e));
-}
-
-/// The test proc glues' `unveil_add`: the answer [`set_unveil_add`] set, the call logged with
-/// what the lookup left (`ni_vp`, `ni_dvp`) and the permissions (while [`file_log_on`]).
-pub fn unveil_add_answer(
-    vp: bool,
-    dvp: bool,
-    permissions: &[u8],
-) -> Result<(), sysdefs::base::errno::Errno> {
-    if file_log_on() {
-        file_log_push(std::format!(
-            "unveil_add vp={vp} dvp={dvp} {}",
-            std::string::String::from_utf8_lossy(permissions)
-        ));
-    }
-    UNVEIL_ADD.with(Cell::get).map_or(Ok(()), Err)
-}
-
-/// The test proc glues' `unveil_set_done`: this thread's process is done unveiling.
-pub fn unveil_done_set() {
-    hook_log("unveil_set_done");
-    UNVEIL_DONE.with(|c| c.set(true));
-}
-
-/// The test proc glues' `unveil_clear_done`: this thread's process may unveil again.
-pub fn unveil_done_clear() {
-    hook_log("unveil_clear_done");
-    UNVEIL_DONE.with(|c| c.set(false));
-}
-
-/// Whether this thread's process is done unveiling (`ps_uvdone`); [`unveil_done_reset`]
-/// starts again.
-pub fn unveil_done() -> bool {
-    UNVEIL_DONE.with(Cell::get)
-}
-
-/// This thread's process may unveil again, and the pledge and unveil answers allow.
-pub fn unveil_done_reset() {
-    UNVEIL_DONE.with(|c| c.set(false));
+/// The pledge answers allow again ([`set_pledge_flock`], [`set_pledge_chown`]).
+pub fn pledge_answers_reset() {
     PLEDGE_FLOCK.with(|c| c.set(None));
     PLEDGE_CHOWN.with(|c| c.set(None));
-    UNVEIL_ADD.with(|c| c.set(None));
-}
-
-/// What the test proc glues' `unveil_check_final` answers on this thread from now on.
-pub fn set_unveil_final(e: Option<sysdefs::base::errno::Errno>) {
-    UNVEIL_FINAL.with(|c| c.set(e));
-}
-
-/// The test proc glues' `unveil_check_final`: the answer [`set_unveil_final`] set, logged
-/// (while [`file_log_on`]).
-pub fn unveil_final() -> Result<(), sysdefs::base::errno::Errno> {
-    hook_log("unveil_check_final");
-    UNVEIL_FINAL.with(Cell::get).map_or(Ok(()), Err)
-}
-
-/// The test file glues' `ni_unveil_match`: a count of the `unveil_check_component` calls
-/// since the lookup started or the match was last cleared (the C's NULL), which the test
-/// proc glues' `unveil_check_final` records ([`unveil_final_match`]).
-pub type UnveilCount = u32;
-
-/// Records the match `unveil_check_final` saw.
-pub fn unveil_final_at(m: UnveilCount) {
-    UNVEIL_FINAL_MATCH.with(|c| c.set(Some(m)));
-}
-
-/// The match this thread's last `unveil_check_final` saw (taken).
-pub fn unveil_final_match() -> Option<UnveilCount> {
-    UNVEIL_FINAL_MATCH.with(Cell::take)
 }
 
 /// Makes the `n`th iovec leg the test glues' `uiomove` and `uiomove_out` move on this thread
@@ -1729,8 +1645,7 @@ fn kcopy_token() -> Option<&'static hal::user::KcopyToken> {
     *KCOPY.get_or_init(hal::user::KcopyToken::take)
 }
 
-/// Records the call of a hot hook of this thread's test glues (`namei`'s unveil hooks)
-/// while [`file_log_on`].
+/// Records the call of a hot hook of this thread's test glues while [`file_log_on`].
 pub fn hook_log(what: &str) {
     if file_log_on() {
         file_log_push(std::string::String::from(what));
@@ -1738,7 +1653,7 @@ pub fn hook_log(what: &str) {
 }
 
 /// Whether this thread's test glues record their hot hooks (`knote_fdclose`, `namei`'s
-/// pledge and unveil hooks): on for the tests, off for a bench that measures the descriptors
+/// pledge hook): on for the tests, off for a bench that measures the descriptors
 /// or the names and not the record.
 pub fn file_log_on() -> bool {
     FILE_LOG_ON.with(Cell::get)
@@ -2065,7 +1980,6 @@ macro_rules! test_file_glue {
             type Ops = dyn $crate::file::FileOps<$name>;
             type Data = $crate::testutil::TestFileData<$proc>;
             type FileList = FileListLink;
-            type UnveilMatch = $crate::testutil::UnveilCount;
             type InodeHash = InodeHashLink;
             type DqHash = DqHashLink;
             type DqFree = DqFreeLink;
@@ -2329,60 +2243,12 @@ macro_rules! test_proc_glue {
             fn checkzoneinfopath(path: &[u8]) -> bool {
                 path.starts_with(b"/usr/share/zoneinfo/")
             }
-            fn unveil_start_relative(
-                _p: &$crate::proc::Thread<Self>,
-                _ni: &mut $crate::fs::vops::Nd<'_, Self>,
-                _dp: &'static $crate::fs::vnode::Vnode<Self>,
-            ) {
-                $crate::testutil::hook_log("unveil_start_relative");
-            }
-            fn unveil_check_component(
-                _p: &$crate::proc::Thread<Self>,
-                ni: &mut $crate::fs::vops::Nd<'_, Self>,
-                _dp: &'static $crate::fs::vnode::Vnode<Self>,
-            ) {
-                ni.ni_unveil_match = ni.ni_unveil_match.wrapping_add(1);
-                $crate::testutil::hook_log("unveil_check_component");
-            }
-            fn unveil_check_final(
-                _p: &$crate::proc::Thread<Self>,
-                ni: &mut $crate::fs::vops::Nd<'_, Self>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::unveil_final_at(ni.ni_unveil_match);
-                $crate::testutil::unveil_final()
-            }
             fn pledge_chown(
                 _p: &$crate::proc::Thread<Self>,
                 uid: sysdefs::base::types::Uid,
                 gid: sysdefs::base::types::Gid,
             ) -> Result<(), sysdefs::base::errno::Errno> {
                 $crate::testutil::pledge_chown_answer(uid, gid)
-            }
-            fn unveil_add(
-                _p: &$crate::proc::Thread<Self>,
-                ni: &$crate::fs::vops::Nd<'_, Self>,
-                permissions: &[u8],
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::unveil_add_answer(
-                    ni.ni_vp.is_some(),
-                    ni.ni_dvp.is_some(),
-                    permissions,
-                )
-            }
-            fn unveil_removevnode(_vp: &'static $crate::fs::vnode::Vnode<Self>) {
-                $crate::testutil::hook_log("unveil_removevnode");
-            }
-            fn unveil_set_done(_pr: &$crate::proc::Process<Self>) {
-                $crate::testutil::unveil_done_set();
-            }
-            fn unveil_clear_done(_pr: &$crate::proc::Process<Self>) {
-                $crate::testutil::unveil_done_clear();
-            }
-            fn unveil_state(pr: &$crate::proc::Process<Self>) -> $crate::proc::UnveilState {
-                $crate::proc::UnveilState {
-                    paths: $crate::testutil::unveil_paths_pid() == Some(pr.ps_pid),
-                    done: $crate::testutil::unveil_done(),
-                }
             }
             /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
             fn setitimer(

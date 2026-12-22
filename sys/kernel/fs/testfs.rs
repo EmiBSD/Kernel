@@ -1637,7 +1637,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
-    crate::testutil::unveil_done_reset();
+    crate::testutil::pledge_answers_reset();
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);
@@ -1706,7 +1706,7 @@ pub fn test_thread_cached(
     thread_on(setup_root_cached(bytes, bufpages).0)
 }
 
-/// The test thread of [`test_thread`] over the tables of the guard `g`.
+/// The test thread of [`test_thread`] over the tables of the guard `g`, `curproc`.
 fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static Thread<TestGlue>) {
     std::thread_local! {
         static MADE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
@@ -1716,7 +1716,15 @@ fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static T
         let _ = crate::file::descrip::filedesc_init::<TestFiles>();
     }
     crate::testutil::set_test_maxfiles(4096);
-    let pr = crate::proc::process_alloc::<TestGlue>(1, ());
+    let p = another_thread(1);
+    TestGlue::set_curproc(Some(p));
+    (g, p)
+}
+
+/// A thread of a new process `pid`, made as [`test_thread`]'s (which must have run) and not
+/// `curproc`: another process of the same file systems.
+pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlue> {
+    let pr = crate::proc::process_alloc::<TestGlue>(pid, ());
     drop(pr.set_ucred(crate::proc::cred::CredRef::new(
         crate::proc::cred::Ucred::new(),
     )));
@@ -1737,8 +1745,27 @@ fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static T
         super::subr::vref(root);
         p.fd().set_cdir(Some(root));
     }
-    TestGlue::set_curproc(Some(p));
-    (g, p)
+    p
+}
+
+/// `unveil(path, permissions)` of the existing `path` (not the root) for `p`'s process, with
+/// no user memory: `sys_unveil`'s lookup and `unveil_add`.
+pub fn unveil(p: &Thread<TestGlue>, path: &[u8], permissions: &[u8]) {
+    use super::namei::{FOLLOW, LOOKUP, NiDirp, WANTPARENT};
+    let flags = FOLLOW | WANTPARENT | SAVENAME;
+    let mut nd = super::lookup::ndinit(LOOKUP, flags, NiDirp::Sys(path), p);
+    nd.ni_pledge = sysdefs::proc::pledge::PLEDGE_UNVEIL;
+    if super::lookup::namei(&mut nd).is_err()
+        || super::unveil::unveil_add(p, &nd, permissions).is_err()
+    {
+        std::panic!(
+            "testfs: unveil {}",
+            std::string::String::from_utf8_lossy(path)
+        );
+    }
+    for vp in [nd.ni_vp, nd.ni_dvp].into_iter().flatten() {
+        super::subr::vrele(vp);
+    }
 }
 
 /// The user memory of the kernel's file system tests over the system calls (ext2fs's

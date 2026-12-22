@@ -203,8 +203,6 @@ impl FileGlue for BsdFileGlue {
     type Ops = Fileops;
     type Data = BsdFileData;
     type FileList = FileListLink;
-    /// `ni_unveil_match`: a slot of the looking-up process's unveil table (`kern_unveil.rs`).
-    type UnveilMatch = crate::kern::kern_unveil::UnveilMatch;
     type InodeHash = InodeHashLink;
     type DqHash = DqHashLink;
     type DqFree = DqFreeLink;

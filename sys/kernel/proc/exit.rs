@@ -63,8 +63,7 @@
 //!
 //! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): `init`'s death
 //! (`init_exited`, the QEMU exit of the smokes), the interval timers (`cancel_all_itimers`,
-//! N4.8a), the unveils (`unveil_destroy`, N8), the
-//! machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
+//! N4.8a), the machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
 //!
 //! ## Deviations
 //! - `stopprofclock`/`prof_write` (`subr_prof.c`) are reported once.
@@ -284,7 +283,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
         let _ = crate::proc::acct::acct_process(p);
         // KTRACE: not configured.
 
-        G::unveil_destroy(&pr);
+        crate::fs::unveil::unveil_destroy(&pr);
 
         drop(pr.ps_pin.replace(crate::proc::PinTable::NONE));
         drop(pr.ps_libcpin.replace(crate::proc::PinTable::NONE));

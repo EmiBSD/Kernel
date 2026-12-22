@@ -798,3 +798,5 @@ metadata:
 - A cost is compared with the code before the slice, never with the slice's own earlier attempt: X25519 "costs nothing" was 2.5 times the old count, and only the table against the base image showed it. Count the instructions of every operation touched in both images (N8.1b's review).
 - The guard hook reads a whole command: `sed -i` on a scratch file beside a read of `reference/` in one command is refused as an edit there. Give each its own call (N8.5c run B).
 - `just cargo clippy -p kernel --tests --no-deps` lints the kernel's own tests when a dependency's (`crypto`'s test helpers) stop the build (N8.5c run B).
+- A `bsd` file deleted with its tests leaves constants of the shared fixtures unused (`vfs_subr.rs`'s node names): `cargo check -p bsd --tests` warns, and clippy fails at the close (N8.9a).
+- From an isolated worktree no git command may point at the LZ clone: read an LZ file as `bsd`'s copy at an older commit of this repository, `git show <commit>:sys/bsd/<path>` (N8.9a).

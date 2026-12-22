@@ -17,26 +17,22 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of pledge(2), unveil(2) and exec's argument copy (decision 43; U16,
-//! N8.0c): what `pledge_syscall`, the unveil checks of a path lookup and `copyargs` cost
-//! over bsd's `kern_pledge`, `kern_unveil` and `kern_exec`, the kernel's tmpfs as the root
-//! file system, on host memory and the kernel crate's doubles. Never part of a kernel image;
-//! it measures and changes nothing. These rows are N8's "before": the lane that moves each
-//! area out of `bsd` deletes its rows here and writes the same op names over the kernel's
-//! shape in `sys/kernel/benches/`.
+//! Host microbenchmark of pledge(2) (decision 43; U16, N8.0c): what `pledge_syscall` costs
+//! over bsd's `kern_pledge`, on host memory and the kernel crate's doubles. Never part of a
+//! kernel image; it measures and changes nothing. This row is N8's "before": the lane that
+//! moves pledge out of `bsd` deletes it here and writes the same op name over the kernel's
+//! shape in `sys/kernel/benches/`, as N8.9b did with exec's rows (`proc.rs`, `fs.rs`) and
+//! N8.9a with unveil's `namei.unveil-3` (`fs.rs`).
 //!
 //! `cargo bench -p bsd --bench legacy_sec` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
 //!
-//! The world, in the order of bsd's host tests of the three files: the page system,
-//! malloc(9), the lock objects (`rw_obj_init`) and the anonymous objects (`uao_init`), the
-//! kernel lock taken for the run (the VOPs run under it, as the system calls that reach them
-//! take it), `procinit`, `filedesc_init`, the device switch, `vfsinit`; two processes of
-//! their own (pid 1, root's credentials, `limit0` from `lim_startup`, a descriptor table,
-//! one thread), one for the unveil rows and one pledged, the first `curproc`; the kernel's
-//! tmpfs mounted and made the root as `main` mounts one (the mount list, the root vnode, the
-//! current directory). The system calls are called as the system call layer calls them,
-//! their strings in the host double's user memory.
+//! The world, in the order of bsd's host tests of the file: the page system, malloc(9), the
+//! lock objects (`rw_obj_init`) and the anonymous objects (`uao_init`), the kernel lock taken
+//! for the run, `procinit`, `filedesc_init`; a process of its own (pid 1, root's credentials,
+//! `limit0` from `lim_startup`, a descriptor table, one thread), `curproc`. The system calls
+//! are called as the system call layer calls them, their strings in the host double's user
+//! memory.
 //!
 //! What an op is, and its cost against the C:
 //! - `pledge.syscall-check`: `pledge_syscall(p, SYS_read, &mut tval)` for a process that
@@ -45,19 +41,6 @@
 //!   (`kern_pledge.c:537-554`): one array index into `pledge_syscalls[]`, one read of
 //!   `ps_pledge` into `p_pledge` and a mask. The op is about a nanosecond, so the rows print
 //!   three decimals and the close compares this row in absolute ns, not in per cent.
-//! - `namei.unveil-3`: for the relative path `a/b/c` from `/u` (`c` a regular file), with
-//!   four unveils (`/x` "rw", `/y` "rwc", `/z` "x" and `/u` "r", in that order, made by
-//!   `sys_unveil`), what `namei` asks of unveil for a read, in its order
-//!   (`vfs_lookup.c:221-222`, `:583`): `unveil_start_relative` at `/u` and the start
-//!   directory's `unveil_check_component` at `/u`, then one `unveil_check_component` per
-//!   component before its lookup (at `/u`, `/u/a` and `/u/a/b`: four checks in all, as the
-//!   kernel's lookup test counts three for `a/c`, `sys/kernel/fs/lookup.rs:1358-1367`; the
-//!   N8.0c brief's "three" missed the start's), then `unveil_check_final` with `c` and its
-//!   directory. The vnodes are looked up once, before the unveils, outside the
-//!   timed loop, and the `Nameidata` is made once (each op sets its match again). The C
-//!   (`kern_unveil.c`): `unveil_lookup` is a linear walk of the process's unveil array for a
-//!   vnode with unveils (`/u`, the fourth: four steps) and none for one without
-//!   (`v_uvcount == 0`), no allocation.
 
 #![forbid(unsafe_code)]
 
@@ -67,40 +50,26 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::kern_descrip::{filedesc_init, sys_close};
+use bsd::kern::kern_descrip::filedesc_init;
 use bsd::kern::kern_malloc::kmeminit;
 use bsd::kern::kern_pledge::{pledge_syscall, sys_pledge};
 use bsd::kern::kern_resource::lim_startup;
-use bsd::kern::kern_unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
 use bsd::kern::proc_glue::{BsdProcessG, BsdThreadG, procinit};
-use bsd::kern::vfs_init::{set_rootvnode, vfs_byname, vfsinit};
-use bsd::kern::vfs_syscalls::{sys_mkdir, sys_open, sys_unveil};
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::pmap::Pmap;
 use bsd::machine::{Cpu, Machine};
-use bsd::sys::namei::{LOOKUP, NiDirp, UNVEIL_READ, namei, ndinit};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process};
 use bsd::sys::resourcevar::{Plimit, PlimitRef};
 use bsd::sys::systm::{PHYSMEM, SysArgs, kernel_lock};
 use bsd::sys::types::{Register, Vaddr};
-use bsd::sys::vnode::Vnode;
 use hal::user::UserPtr;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
-use kernel::fs::mount::{mountlist_insert_tail, vfs_mount_alloc, vfs_unbusy};
-use kernel::fs::subr::vref;
-use kernel::fs::tmpfs::testtmpfs;
-use kernel::fs::tmpfs::tmpfs_vfsops::tmpfs_mount;
-use kernel::fs::vops::{VFS_ROOT, vop_unlock};
 use kernel::proc::cred::crget;
 use kernel::testutil::USER_BASE;
-use sysdefs::file::fcntl::{O_CREAT, O_RDWR};
 use sysdefs::proc::syscall::{SYS_read, SYS_socket};
-
-/// Ops per measurement.
-const OPS: usize = 1_000_000;
 
 /// Ops per measurement of `pledge.syscall-check` (a few nanoseconds each).
 const OPS_PLEDGE: usize = 10_000_000;
@@ -146,7 +115,7 @@ fn host_memory() {
     kmeminit();
     consinit();
     // The lock objects (`main`'s `rw_obj_init`) and the anonymous objects' pool
-    // (`uvm_km_init`'s `uao_init`): tmpfs keeps its files in anonymous objects.
+    // (`uvm_km_init`'s `uao_init`), as `main` makes them.
     if hal::sync::rwlock::init_shared().is_err() {
         fail("rw_obj_init");
     }
@@ -205,50 +174,12 @@ fn thread() -> &'static Proc {
     p
 }
 
-/// The kernel's tmpfs (1 MiB as the kernel's fixture, root's, mode 0755) mounted and made the
-/// root and `p`'s current directory, as `main` makes the root file system its own.
-fn tmpfs_root(p: &'static Proc) {
-    let Some(conf) = vfs_byname(b"tmpfs") else {
-        fail("no tmpfs in vfsconflist");
-    };
-    let mp = vfs_mount_alloc(None, conf);
-    let mut data = testtmpfs::args(1 << 20, 0, 0, 0o755);
-    let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(b"/"), p);
-    let r = tmpfs_mount(mp, b"/", &mut data, &mut nd, p);
-    vfs_unbusy(mp);
-    if let Err(e) = r {
-        fail(&std::format!("tmpfs_mount: {e:?}"));
-    }
-    mountlist_insert_tail(mp);
-    let vp = match VFS_ROOT(mp) {
-        Ok(vp) => vp,
-        Err(e) => fail(&std::format!("VFS_ROOT: {e:?}")),
-    };
-    set_rootvnode(Some(vp));
-    vref(vp);
-    // A fresh table has no current directory: nothing to release.
-    let _ = p.fd().replace_cdir(Some(vp));
-    let _ = vop_unlock(vp);
-}
-
-/// The vnode `path` names (`namei`, a reference kept for the run).
-fn lookup(p: &Proc, path: &'static [u8]) -> &'static Vnode {
-    let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(path), p);
-    if let Err(e) = namei(&mut nd) {
-        fail(&std::format!("namei: {e:?}"));
-    }
-    match nd.ni_vp {
-        Some(vp) => vp,
-        None => fail("namei: no vnode"),
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = ["pledge.syscall-check", "namei.unveil-3"];
+    let names = ["pledge.syscall-check"];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -261,52 +192,6 @@ fn main() {
     kernel_lock();
     procinit();
     filedesc_init();
-    let _ = kernel::fs::spec::register_devsw::<bsd::kern::proc_glue::BsdProcGlue>(
-        &bsd::sys::specdev::BSD_DEVSW,
-    );
-    vfsinit();
-    set_rootvnode(None);
-
-    // The unveil process: the tree /u/a/b/c and /x, /y, /z, the vnodes, then the unveils.
-    let up = thread();
-    tmpfs_root(up);
-    for (slot, dir) in [&b"/u"[..], b"/u/a", b"/u/a/b", b"/x", b"/y", b"/z"]
-        .iter()
-        .enumerate()
-    {
-        syscall("mkdir", sys_mkdir, up, &[user_str(slot, dir), 0o755]);
-    }
-    let fd = syscall(
-        "open",
-        sys_open,
-        up,
-        &[
-            user_str(6, b"/u/a/b/c"),
-            (O_CREAT | O_RDWR) as Register,
-            0o644,
-        ],
-    );
-    syscall("close", sys_close, up, &[fd]);
-    let u = lookup(up, b"/u");
-    let a = lookup(up, b"/u/a");
-    let b = lookup(up, b"/u/a/b");
-    let c = lookup(up, b"/u/a/b/c");
-    for (slot, (path, perms)) in [
-        (&b"/x"[..], &b"rw"[..]),
-        (b"/y", b"rwc"),
-        (b"/z", b"x"),
-        (b"/u", b"r"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        syscall(
-            "unveil",
-            sys_unveil,
-            up,
-            &[user_str(2 * slot, path), user_str(2 * slot + 1, perms)],
-        );
-    }
 
     // The pledged process: pledge("stdio rpath", NULL).
     let pp = thread();
@@ -320,26 +205,6 @@ fn main() {
         || tval == 0
     {
         fail("socket(2) allowed under stdio rpath");
-    }
-    Machine::set_curproc(Machine::curcpu(), Some(up));
-
-    // One lookup's checks first: a/b/c is readable under /u's unveil.
-    let mut ni = ndinit(LOOKUP, 0, NiDirp::Sys(b"a/b/c"), up);
-    ni.ni_unveil = UNVEIL_READ;
-    ni.ni_dvp = Some(b);
-    ni.ni_vp = Some(c);
-    let unveil_op = |ni: &mut bsd::sys::namei::Nameidata<'_>| {
-        // namei's order (`vfs_lookup.c:221-222`, `:583`): the start directory's component
-        // after the relative start, then one check per component before its VOP_LOOKUP.
-        unveil_start_relative(up, ni, u);
-        unveil_check_component(up, ni, u);
-        unveil_check_component(up, ni, u);
-        unveil_check_component(up, ni, a);
-        unveil_check_component(up, ni, b);
-        unveil_check_final(up, ni)
-    };
-    if let Err(e) = unveil_op(&mut ni) {
-        fail(&std::format!("a/b/c refused: {e:?}"));
     }
 
     println!("# bench min median max ns/op, spread (max-min)/median, reps {REPS}");
@@ -363,21 +228,6 @@ fn main() {
             t.elapsed()
         });
         report(names[0], r);
-    }
-
-    if wanted(names[1]) {
-        let mut failed = 0usize;
-        let r = measure(OPS, || {
-            let t = Instant::now();
-            for _ in 0..OPS {
-                failed += usize::from(unveil_op(black_box(&mut ni)).is_err());
-            }
-            t.elapsed()
-        });
-        if failed != 0 {
-            fail(&std::format!("{failed} unveil checks refused"));
-        }
-        report(names[1], r);
     }
 }
 /* </CODE> */

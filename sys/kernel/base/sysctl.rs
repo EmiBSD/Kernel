@@ -105,7 +105,7 @@
 //!   three battery setters are one [`BatteryCharge`] trait over
 //!   the knob (decision 46: the C's three entries one driver fills).
 //! - `fill_kproc` reads the kernel's process, thread, group, session and credentials; what
-//!   `bsd` still owns comes through the glue: its vnode, the unveil state and a CPU's unit
+//!   `bsd` still owns comes through the glue: its vnode and a CPU's unit
 //!   number. The terminal of a session is the kernel's (`s_ttyp`, `kernel::tty`, N4.7b),
 //!   read through [`ProcGlue::session_tty`](crate::proc::ProcGlue::session_tty)'s default
 //!   (a test glue stands in for a terminal it does not make). `ps_mainproc` is the
@@ -2012,11 +2012,10 @@ pub fn fill_kproc<G: ProcGlue>(
             ki.p_eflag |= EPROC_CTTY;
         }
     }
-    let uv = G::unveil_state(pr);
-    if uv.paths {
+    if pr.ps_uvactive.get() {
         ki.p_eflag |= EPROC_UNVEIL;
     }
-    if uv.done
+    if pr.ps_uvdone.get()
         || (flags & PS_PLEDGE != 0 && pr.ps_pledge.load(Ordering::Relaxed) & PLEDGE_UNVEIL == 0)
     {
         ki.p_eflag |= EPROC_LKUNVEIL;
@@ -3088,10 +3087,16 @@ mod tests {
         pr.ps_flags
             .fetch_and(!(PS_ZOMBIE | PS_EXITING), Ordering::Relaxed);
 
-        // The unveil state comes from the glue.
-        crate::testutil::set_unveil_paths_pid(Some(4343));
+        // The unveil state: whether it has unveiled, and whether it is done.
         let pr = listed(4343, 1000);
-        assert_eq!(kproc(pr, false, false).p_eflag & EPROC_UNVEIL, EPROC_UNVEIL);
+        let eflag = |pr| kproc(pr, false, false).p_eflag & (EPROC_UNVEIL | EPROC_LKUNVEIL);
+        assert_eq!(eflag(pr), 0);
+        pr.ps_uvactive.set(true);
+        assert_eq!(eflag(pr), EPROC_UNVEIL);
+        pr.ps_uvdone.set(true);
+        assert_eq!(eflag(pr), EPROC_UNVEIL | EPROC_LKUNVEIL);
+        pr.ps_uvactive.set(false);
+        assert_eq!(eflag(pr), EPROC_LKUNVEIL);
     }
 
     /// N4.7 decision 8 (the user's): `p_tsess` is a kernel address, given to root only, as

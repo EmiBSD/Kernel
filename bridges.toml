@@ -125,7 +125,7 @@ paid_by = "N9"
 # (pipe_of, N8 with Data: the pipe's kernel filters find the pair through it, with the
 # PipeGlue bridge's end) and a new pipe file's pipeops and object (pipe_file, N8 with Ops and
 # Data: kernel::file::pipe's dopipe installs them, with the PipeFiles bridge's end). N5.3:
-# UnveilMatch (the unveil node a lookup matched, kern_unveil's until N8) and vnode_of (a vnode
+# UnveilMatch (the unveil node a lookup matched; N8.9a: gone, the kernel's own index) and vnode_of (a vnode
 # file's kernel vnode, for namei's fd-relative start and the vnode files' operations) joined
 # it; the Stat and Vnode types and the vref, vrele, stat_hide_gen and stat_copyout legs left
 # it (hal's Stat, kernel::fs's vnodes), and with the switch to kernel::fs the names' types
@@ -321,7 +321,7 @@ for = ["sys/kernel/base/sysctl.rs"]
 paid_by = "N9"
 
 # bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,
-# the descriptor tables, the kqueues, the timeouts, the unveil table, the klist and its mutex,
+# the descriptor tables, the kqueues, the timeouts, the klist and its mutex,
 # the run-queue link), the tables' storage, and the hooks into kern_sig (pgsignal, prsignal),
 # tty (a group's terminal until N4.7b, when pgdelete calls kernel::tty::pgrp_gone and
 # s_ttyp became the kernel Session's; a session's hang-up and s_verauthto until N8.8c, which
@@ -341,12 +341,12 @@ paid_by = "N9"
 # PROC_STACK and TCB_GET (N4.8). N4.6a: exit1 and initprocess's address left the trait (the
 # kernel's own: kernel::proc::exit, ProcTables::initprocess); the process code's calls out joined
 # it: maxprocess and maxthread (conf/param), log(9), thread_placed (bsd's &'static of a new
-# thread, N4.8), process_initialized (ps_realit_to, N4.8a), process_forked and textvp_release
-# (the text vnode, N5; the unveils, N8), session_has_tty_vnode and session_ttydev (N4.7b),
+# thread, N4.8), process_initialized (ps_realit_to, N4.8a), process_forked (N8.9a: gone,
+# the unveils are kernel::fs::unveil's) and textvp_release (the text vnode, N5), session_has_tty_vnode and session_ttydev (N4.7b),
 # pmap_activate, pmap_deactivate, pmap_purge, tcb_invalid and tcb_set (the machine,
 # N4.8/N10; child_return left with decision 56's E1: the child's registers are written by
 # hal at cpu_fork, its first run is the kernel's own), start_init (N9.1), init_exited (the QEMU exit), cancel_all_itimers
-# (N4.8a), unveil_destroy (N8), rtable_exists (N6) and pgrp_ref. N4.8b: the system call
+# (N4.8a), unveil_destroy (N8.9a: gone), rtable_exists (N6) and pgrp_ref. N4.8b: the system call
 # prologue's calls out joined it (kernel::syscall): proc_pc and sigcode_svc_offset (the
 # machine; N8.9b: gone, the trampoline and its offsets are hal::cpu::sig's), user_vmspace
 # (the thread's word, until its [o] members are typed), pledge_syscall (kern_pledge, N8) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
@@ -357,23 +357,23 @@ paid_by = "N9"
 # tcb_get, tcb_set and tcb_invalid left it (hal::cpu::thread). Re-dated N8 (the user's
 # decision 11 of N4.6): its members reach N5 and N8. N4.6b: sysctl's calls out joined it:
 # pledge_sysctl (N8), session_tty (s_ttyp's t_dev, t_pgrp and t_session, N4.7b), unveil_state
-# (ps_uvpaths, ps_uvdone, N8) and cpu_unit (CPU_INFO_UNIT, the machine). N5.0: vm's calls
+# (N8.9a: gone) and cpu_unit (CPU_INFO_UNIT, the machine). N5.0: vm's calls
 # out joined it with the VmProc bridge's end: pledge_protexec (kern_pledge, N8, required as
 # the other pledge hooks) and textvp_wxallowed (ps_textvp's MNT_WXALLOWED, N5 with
 # textvp_release). N5.3: namei's hooks joined it (kernel::fs::lookup): pledge_namei,
-# unveil_start_relative, unveil_check_component and unveil_check_final (kern_pledge and
-# kern_unveil, N8, at the C's points) and checkzoneinfopath; session_has_tty_vnode left it
+# (kern_pledge, N8, at the C's points; the three unveil hooks beside it went with N8.9a, namei
+# calls kernel::fs::unveil) and checkzoneinfopath; session_has_tty_vnode left it
 # (the kernel's Session::ttyvp, which TIOCSCTTY sets, D-N5.2-9), and textvp_release and
 # textvp_wxallowed with it (the kernel's Process::textvp: process_new's vref, process_zap's
 # vrele and uvm_wxcheck's MNT_WXALLOWED read the member, D-N5.2-9). N5.4: the system calls'
-# hooks joined it (kernel::fs::syscalls): pledge_chown, unveil_add, unveil_removevnode and
-# unveil_set_done (kern_pledge and kern_unveil, N8, required as the other pledge hooks).
+# hooks joined it (kernel::fs::syscalls): pledge_chown (kern_pledge, N8, required as the other
+# pledge hooks), and unveil's three, gone with N8.9a.
 # N6.0: smr_idle left it (hal::sync::smr::idle, called by the scheduler itself). N6.2a: the UNIX
 # domain's descriptor passing joined it (kernel::net::unix): pledge_recvfd and pledge_sendfd
 # (kern_pledge, N8). N6.2b: the socket system calls' hooks joined it (kernel::net::syscalls):
 # pledge_socket, pledge_sendit and pledge_sockopt (kern_pledge, N8, at the C's points; a glue
-# without them panics, as pledge_namei's). N8.9b: unveil_clear_done (kernel::proc::exec's
-# ps_uvdone = 0 after the point of no return; kern_unveil, N8.9a).
+# without them panics, as pledge_namei's). N8.9b: unveil_clear_done, gone with
+# N8.9a: every unveil leg is a call of kernel::fs::unveil.
 # kernel::proc::ProcGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.
