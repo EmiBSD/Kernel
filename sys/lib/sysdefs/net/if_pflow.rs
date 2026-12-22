@@ -57,8 +57,8 @@
 //! they are exported to a collector, NetFlow version 5 (`struct pflow_header`, `struct
 //! pflow_flow`) and IPFIX (`struct pflow_v10_header`, the set header, the templates and their
 //! field specifiers, the IPv4, NAT and IPv6 flow records), the IPFIX information element
-//! numbers, the protocol and mask constants of `struct pflowreq`, and `struct pflowstats`, what
-//! `net.pflow.stats` returns to `netstat(1)`. Collectors parse the records off the wire, so they
+//! numbers, `struct pflowreq` with its protocol and mask constants, what `ifconfig(8)` asks of
+//! the interface, and `struct pflowstats`, what `net.pflow.stats` returns to `netstat(1)`. Collectors parse the records off the wire, so they
 //! keep the C layout to the byte.
 //!
 //! Upstream: sys/net/if_pflow.h @ 3ce1f3f79392
@@ -69,9 +69,11 @@
 //! - N8.0d: the records, headers, templates, `struct pflowstats` and their constants moved here
 //!   from `bsd`'s `sys/bsd/net/if_pflow.rs`, which re-exports them under LZ's path, so that the
 //!   kernel's pflow(4) (N8.5) and `bsd`'s write one format. Nothing was renamed and no size or
-//!   offset changed. `struct pflowreq` stays in `bsd`: its addresses are `bsd`'s
-//!   `SockaddrStorage`, which the driver lends to its own helpers; so do `struct pflow_protos`
-//!   (a string member) and the counters' indices (`_KERNEL`).
+//!   offset changed. `struct pflow_protos` (a string member) and the counters' indices
+//!   (`_KERNEL`) are each driver's.
+//! - N8.5i: `struct pflowreq` ([`Pflowreq`]), whose addresses are this crate's
+//!   [`SockaddrStorage`], and [`PFLOW_MINMTU`] moved here the same way. `PFLOW_MINMTU` is
+//!   `sizeof(struct pflow_header) + sizeof(struct pflow_flow)`, 72.
 //! - The eight `unsafe impl AbiPod` are `abi_pod!`, which proves at compile time that the
 //!   listed fields tile each structure; the template parts and `struct pflowstats` are
 //!   `abi_pod!` too. Compile-time checks of every structure's size, alignment and field
@@ -80,6 +82,7 @@
 
 use core::mem::size_of;
 
+use crate::net::socket::SockaddrStorage;
 use crate::netinet6::in6::In6Addr;
 
 /// `PFLOW_ID_LEN`.
@@ -731,6 +734,33 @@ pub const PFLOW_MASK_DSTIP: u16 = 0x02;
 /// `PFLOW_MASK_VERSION`.
 pub const PFLOW_MASK_VERSION: u16 = 0x04;
 
+/// `PFLOW_MINMTU`: the smallest MTU `SIOCSIFMTU` accepts, one NetFlow version 5 record.
+pub const PFLOW_MINMTU: usize = size_of::<PflowHeader>() + size_of::<PflowFlow>();
+
+/// `struct pflowreq`: the configuration `SIOCSETPFLOW` and `SIOCGETPFLOW` carry.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Pflowreq {
+    /// `flowsrc`: the address the datagrams come from.
+    pub flowsrc: SockaddrStorage,
+    /// `flowdst`: the collector's address and port.
+    pub flowdst: SockaddrStorage,
+    /// `addrmask`: which members a set changes, `PFLOW_MASK_*`.
+    pub addrmask: u16,
+    /// `version`: `PFLOW_PROTO_*`.
+    pub version: u8,
+    /// The tail padding the C compiler adds (to the 8-byte alignment).
+    pub _pad: [u8; 5],
+}
+
+crate::abi_pod!(Pflowreq {
+    flowsrc: SockaddrStorage,
+    flowdst: SockaddrStorage,
+    addrmask: u16,
+    version: u8,
+    _pad: [u8; 5],
+});
+
 const _: () = {
     use core::mem::{align_of, offset_of};
 
@@ -893,5 +923,13 @@ const _: () = {
     assert!(offset_of!(Pflowstats, pflow_packets) == 8);
     assert!(offset_of!(Pflowstats, pflow_onomem) == 16);
     assert!(offset_of!(Pflowstats, pflow_oerrors) == 24);
+
+    assert!(size_of::<Pflowreq>() == 520 && align_of::<Pflowreq>() == 8);
+    assert!(offset_of!(Pflowreq, flowsrc) == 0);
+    assert!(offset_of!(Pflowreq, flowdst) == 256);
+    assert!(offset_of!(Pflowreq, addrmask) == 512);
+    assert!(offset_of!(Pflowreq, version) == 514);
+
+    assert!(PFLOW_MINMTU == 72);
 };
 /* </CODE> */

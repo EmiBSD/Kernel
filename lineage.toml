@@ -14772,7 +14772,7 @@ notes = "N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstat
 rust = "sys/lib/sysdefs/net/if_pflow.rs"
 lz = ["sys/net/if_pflow.rs"]
 status = "redesigned"
-notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them"
+notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them; N8.5i: pflowreq and PFLOW_MINMTU too"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pflog.rs"
