@@ -541,3 +541,5 @@ metadata:
 - A test must not lean on a set-once hook another module's tests install (`BPF_REVOKE`, `BPF_MAJOR`): run each new test once alone, in its own process, besides the parallel run (N8.5i, `test_revoke_install`).
 - A failing test that hangs the run hides itself: libtest prints no failure until the end. `sample <pid>` names the waiting test, and the panic's line is in the log of a run with `--nocapture` (N8.5i).
 - `Timeout::clear` keeps the INITIALIZED flag: a test that asks whether a destroyed record's timeouts let go counts the record's handles (`MArc::count`), never `initialized()` (N8.5i).
+- A driver that keeps an mbuf while it is up (pflow's address and its waiting record) needs a fixture whose `Drop` destroys what a test left and asserts `MBUFPL.nout()` and `mcl_nout()` as at its start; run `net::mbuf::tests` in one process with the new module's before any whole run: `net::if_*` sorts before `net::mbuf` (N8.5i).
+- A bench row is run once, not only compiled (`just cargo bench -p kernel --features doubles --bench pf --profile dev -- <row>`): the cloner's kernel lock was missing and nothing but the run said so (N8.5i).
