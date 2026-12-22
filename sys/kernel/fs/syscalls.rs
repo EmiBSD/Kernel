@@ -3046,6 +3046,7 @@ mod tests {
     use super::*;
     use crate::file::FileOps;
     use crate::file::descrip::sys_close;
+    use crate::fs::subr::vget;
     use crate::fs::testfs::{
         self, A, ABS, B, C, D, DEV, DISK, F, LNK, ROOT, S, TEST_DATASIZE, TTY, TestFiles, TestGlue,
         test_thread, tree_find, usecounts, vnode_in,
@@ -3226,7 +3227,8 @@ mod tests {
         fp.f_flag.store(flag as u32, Ordering::SeqCst);
         match vp {
             Some(vp) => {
-                vref(vp);
+                // `node` gave its reference back, and vref takes one only beside another.
+                vget(vp, 0).unwrap();
                 if flag & FWRITE != 0 {
                     vp.set_writecount(vp.writecount() + 1);
                 }
