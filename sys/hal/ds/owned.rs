@@ -2868,7 +2868,7 @@ impl<T: Pooled> SlistLink<T> {
 
     /// Links `b` into this empty link through a shared borrow (the tail element of an
     /// [`OwnedSlist`], which no `&mut` must name: `bsd` may hold it by address on another CPU
-    /// meanwhile, wg's serial queue), O(1). `panic(9)` when the link holds an element (the
+    /// meanwhile, as wg's serial queue did until N8.4b), O(1). `panic(9)` when the link holds an element (the
     /// tail's premise broken) or `b` is of another pool than `T::POOL`.
     ///
     /// An atomic load of the word, a null test, then an atomic store of `b`'s pointer: no

@@ -581,17 +581,6 @@ trait = "Ipsec"
 for = ["sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs"]
 paid_by = "N8"
 
-# bsd: wg(4)'s inp_upcall: the hook the kernel's UDP calls before the socket buffer
-# (udp_sbappend), kernel::netinet::in_pcb::InpUpcall, one method whose receiver is in_pcb.h's
-# inp_upcall_arg (N8.4b; a safe fn type and an address from N6.6b0 on), implemented by bsd's
-# WgUpcall (sys/bsd/net/if_wg.rs), set on wg's socket by wg_bind (Inpcb::set_upcall). Paid
-# when wg moves (N8.4b).
-# kernel::netinet::in_pcb::InpUpcall
-[[bridge]]
-trait = "InpUpcall"
-for = ["sys/kernel/netinet/udp_usrreq.rs"]
-paid_by = "N8"
-
 # bsd: pf's traffic conditioners (hfsc, fq_codel: struct ifq_ops over their void *ifq_q),
 # implemented by bsd's IfqOps tables themselves (sys/net/ifq.rs: impl QueueDiscipline for
 # IfqOps, its deq the table's begin and commit of one packet) and attached by pf_ioctl's
@@ -606,11 +595,11 @@ paid_by = "N8"
 
 # bsd: a cloning interface (struct if_clone: ifc_name, ifc_create, ifc_destroy), implemented by
 # bsd's IfClone tables themselves (sys/net/if_var.rs: impl Cloner for IfClone over their two
-# functions; wg, pflog, pfsync, pflow, enc) and handed to the kernel by their
+# functions; pflog, pfsync, pflow, enc) and handed to the kernel by their
 # if_clone_attach at boot. A value the kernel receives (if_clone_attach's argument), a row
 # while bsd implements it (decision 39). lo left at N6.3c2 (kernel::net::if_loop's
-# LoopCloner, the first native implementer); wg, pflog, pfsync, pflow and enc stay with pf
-# and IPsec, so paid by N8.
+# LoopCloner, the first native implementer), wg at N8.4b (kernel::net::if_wg's
+# WgCloner); pflog, pfsync, pflow and enc stay with pf and IPsec, so paid by N8.
 # kernel::net::if_var::Cloner
 [[bridge]]
 trait = "Cloner"
@@ -721,14 +710,4 @@ paid_by = "N9"
 [[bridge]]
 trait = "SrLegacyDisciplines"
 for = ["sys/kernel/dev/softraid.rs"]
-paid_by = "N8"
-
-# if_wg.c's struct noise_upcall: what the kernel's Noise asks of the interface (the peer of a
-# public key, a session index for a peer, an index given back). Implemented by bsd's WgSoftc
-# (sys/bsd/net/if_wg.rs). A value the kernel receives per call and never stores, a row while bsd
-# implements it (decision 39). Paid when if_wg.c moves (N8.4b).
-# kernel::net::wg_noise::NoiseUpcall
-[[bridge]]
-trait = "NoiseUpcall"
-for = ["sys/kernel/net/wg_noise.rs"]
 paid_by = "N8"

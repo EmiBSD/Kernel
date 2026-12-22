@@ -403,19 +403,6 @@ pub fn cookie_maker_mac(cp: &CookieMaker, cm: &mut CookieMacs, buf: &[u8]) {
     }
 }
 
-/// `explicit_bzero` of `p_cookie` before `wg_peer_destroy` frees the peer: the keys, the cookie
-/// and the last `mac1`. `bsd`'s `pool_put` runs no drop; the kernel's `wg(4)` (N8.4b) drops the
-/// peer and has no use for this.
-pub fn cookie_maker_wipe(cp: &CookieMaker) {
-    let mut state = cp.state.write();
-    state.mac1_key.clear();
-    state.cookie_key.clear();
-    state.cookie.clear();
-    state.birthdate = Timespec::ZERO;
-    state.mac1_valid = false;
-    state.mac1_last = [0; COOKIE_MAC_SIZE];
-}
-
 /// `cookie_checker_validate_macs`: checks the MACs of a received handshake message from
 /// `src`. `EINVAL`: a bad `mac1` (drop it). Under load (`busy`): `EAGAIN` for a bad `mac2`
 /// (send a cookie), `ECONNREFUSED` when the source is over its rate, `EAFNOSUPPORT` for an
@@ -1076,25 +1063,6 @@ mod tests {
         );
         assert_ne!(secret(), first);
         assert_eq!(checker.secret.read().birthdate, getnanouptime());
-    }
-
-    #[test]
-    fn a_wiped_maker_keeps_nothing() {
-        let _g = setup();
-        let (maker, checker, _, cm) = mac_test();
-        assert_eq!(give_cookie(&checker, &maker, &cm, &v4(1, 51820)), Ok(()));
-        {
-            let state = maker.state.read();
-            assert_ne!(*state.mac1_key, [0; COOKIE_KEY_SIZE]);
-            assert_ne!(*state.cookie, [0; COOKIE_COOKIE_SIZE]);
-        }
-        cookie_maker_wipe(&maker);
-        let state = maker.state.read();
-        assert_eq!(*state.mac1_key, [0; COOKIE_KEY_SIZE]);
-        assert_eq!(*state.cookie_key, [0; COOKIE_KEY_SIZE]);
-        assert_eq!(*state.cookie, [0; COOKIE_COOKIE_SIZE]);
-        assert_eq!(state.mac1_last, [0; COOKIE_MAC_SIZE]);
-        assert!(!state.mac1_valid && !state.birthdate.is_set());
     }
 
     #[test]

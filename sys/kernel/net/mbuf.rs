@@ -4520,6 +4520,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_full_queue_drops_the_oldest_or_the_new_one() {
+        let _g = setup();
+        // A packet that says which one it is.
+        let tagged = |n: u32| {
+            let m = m_gethdr(M_DONTWAIT, MT_DATA).expect("a header mbuf");
+            m.m_len().set(n);
+            m
+        };
+        let queued = |mq: &MbufQueue| mq_dequeue(mq).map(|m| m.m_len().get());
+
+        let mq = MbufQueue::new(2, IPL_NET);
+        assert!(mq_empty(&mq) && !mq_full(&mq));
+        assert!(!mq_push(&mq, tagged(1)) && !mq_push(&mq, tagged(2)));
+        assert!(mq_full(&mq) && mq_drops(&mq) == 0);
+        // mq_push makes room: the first goes.
+        assert!(mq_push(&mq, tagged(3)));
+        assert_eq!((mq_len(&mq), mq_drops(&mq)), (2, 1));
+        // mq_enqueue does not: the new one goes.
+        assert!(mq_enqueue(&mq, tagged(4)));
+        assert_eq!((mq_len(&mq), mq_drops(&mq)), (2, 2));
+        assert_eq!(MBUFPL.nout(), OUT_AT_SETUP[0].load(Ordering::Relaxed) + 2);
+        assert_eq!(
+            [queued(&mq), queued(&mq), queued(&mq)],
+            [Some(2), Some(3), None]
+        );
+        all_back();
+    }
+
+    #[test]
     fn a_failed_copy_zeroes_every_mbuf_it_made() {
         let _g = setup();
 

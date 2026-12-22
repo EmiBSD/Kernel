@@ -50,7 +50,7 @@
 /* <CODE> */
 //! IPv4 input (`netinet/ip_input.c`), the kernel's since N6.4c2 (`kernel::netinet::ip_input`):
 //! the kernel's items under LZ's path for `bsd`'s importers, and LZ's signatures over parked
-//! mbufs (`&'static Mbuf`) for `bsd`'s callers (the transports, pf, wg, divert, IP-in-IP,
+//! mbufs (`&'static Mbuf`) for `bsd`'s callers (the transports, pf, divert, IP-in-IP,
 //! IPv6's `ip6_input` and the protocol table's entries), each unparking the packet, taking the
 //! net lock's proof through the `SaToken` (`bsd` holds the lock C-style) and calling the
 //! kernel's.
@@ -91,8 +91,9 @@ pub(crate) fn ipintr() {
     kernel::netinet::ip_input::ipintr::<G>(held("ipintr").net());
 }
 
-/// `ipv4_input(ifp, m, ns)` of a parked packet (wg(4), divert(4)).
-pub fn ipv4_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
+/// `ipv4_input(ifp, m, ns)` of a parked packet, for this file's tests.
+#[cfg(test)]
+fn ipv4_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
     kernel::netinet::ip_input::ipv4_input::<G>(ifp, unpark(m), ns, held("ipv4_input").net());
 }
 

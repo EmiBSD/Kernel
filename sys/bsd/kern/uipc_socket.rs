@@ -49,7 +49,7 @@
 
 /* <CODE> */
 //! Socket operations: `kern/uipc_socket.c`, the kernel's (`kernel::net::socket`) under LZ's
-//! names and signatures for `bsd`'s callers (nfs's kernel sockets, wg's and pflow's, the
+//! names and signatures for `bsd`'s callers (nfs's kernel sockets, pflow's, the
 //! system calls until N6.2b, `bsd`'s host tests).
 //!
 //! Upstream: sys/kern/uipc_socket.c @ 3ce1f3f79392

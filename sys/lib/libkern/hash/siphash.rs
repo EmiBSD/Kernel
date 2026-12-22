@@ -129,8 +129,8 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// Zeroes `x` in place, past the optimiser (bsd's `crypto::wipe`, which `kernel::crypto` keeps:
-/// this crate is a leaf and cannot name it).
+/// Zeroes `x` in place, past the optimiser (this crate is a leaf below `hal`, whose
+/// `hal::mem::explicit_bzero_pod` it cannot name).
 fn wipe<T: Default>(x: &mut T) {
     *x = T::default();
     core::hint::black_box(&*x);
