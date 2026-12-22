@@ -56,8 +56,8 @@
 //!   `chacha20poly1305_decrypt` returns `true` where the C returns 1 (authentic).
 //! - Secrets on the stack are wiped in place: the ChaCha and Poly1305 states by their own
 //!   `zeroize`, the first keystream bytes, the computed tag and the derived key with
-//!   `hal::mem::explicit_bzero`. What stays there is what `chacha_encrypt_bytes`,
-//!   `hchacha20` and the Poly1305 block function leave, as in the C (their modules say what).
+//!   `hal::mem::explicit_bzero`; what `chacha_encrypt_bytes` and `hchacha20` leave in the C is
+//!   wiped by them (`chacha_private.rs`).
 //!
 //! ## Redesign
 //! - The IPsec functions over a context are methods: `chacha20_setkey` is

@@ -48,12 +48,13 @@
 //! - The C's `len << 3` is 32-bit arithmetic (`unsigned int`) and wraps for a message of
 //!   512 MiB or more before it is added to the 64-bit count; here the shift is done in 64
 //!   bits.
-//! - `SHA1Transform` expands the message schedule into an 80-word array and runs the rounds
-//!   in a loop; the C expands in place in a 16-word window with the rounds unrolled by macro
-//!   (`SHA1HANDSOFF` is always on: the block is copied). Both compute FIPS 180-4's function.
-//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 664): the
-//!   schedule, in the C the last sixteen words of it, from which the block follows; for the
-//!   first block of an HMAC that is the key.
+//! - `SHA1Transform` runs the eighty steps in a loop; the C unrolls them by macro. The message
+//!   schedule is the C's 16-word window, expanded in place (N8.1b; LZ had all eighty words);
+//!   `SHA1HANDSOFF` is always on: the block is copied.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): that window
+//!   (`workspace`), which ends as the last sixteen words of the schedule, from which the block
+//!   follows; for the first block of an HMAC that is the padded key. It is one array for all
+//!   the blocks of an `update`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
@@ -158,13 +159,15 @@ impl Sha1Ctx {
 
         self.count = self.count.wrapping_add((data.len() as u64) << 3);
         if j + data.len() >= SHA1_BLOCK_LENGTH {
+            let mut w = [0u32; SHA1_BLOCK_LENGTH / 4];
             let (head, rest) = data.split_at(SHA1_BLOCK_LENGTH - j);
             self.buffer[j..].copy_from_slice(head);
-            SHA1Transform(&mut self.state, &self.buffer);
+            SHA1Transform(&mut self.state, &self.buffer, &mut w);
             let (blocks, tail) = rest.as_chunks::<SHA1_BLOCK_LENGTH>();
             for block in blocks {
-                SHA1Transform(&mut self.state, block);
+                SHA1Transform(&mut self.state, block, &mut w);
             }
+            explicit_bzero_pod(&mut w);
             data = tail;
             j = 0;
         }
@@ -190,23 +193,28 @@ impl Sha1Ctx {
     }
 }
 
-/// `SHA1Transform`: hash a single 512-bit block. This is the core of the algorithm.
+/// `SHA1Transform`: hash a single 512-bit block. This is the core of the algorithm. `w` is the
+/// window of the message schedule, the C's `workspace`: `update`'s, which wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn SHA1Transform(state: &mut [u32; 5], buffer: &[u8; SHA1_BLOCK_LENGTH]) {
-    let mut w = [0u32; 80];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn SHA1Transform(
+    state: &mut [u32; 5],
+    buffer: &[u8; SHA1_BLOCK_LENGTH],
+    w: &mut [u32; SHA1_BLOCK_LENGTH / 4],
+) {
     for (wi, word) in w.iter_mut().zip(buffer.as_chunks::<4>().0) {
         *wi = u32::from_be_bytes(*word);
-    }
-    for i in 16..80 {
-        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
     }
 
     // Copy context->state[] to working vars
     let [mut a, mut b, mut c, mut d, mut e] = *state;
 
     // 4 rounds of 20 operations each.
-    for (i, wi) in w.iter().enumerate() {
+    for i in 0..80 {
+        if i >= 16 {
+            w[i & 15] =
+                (w[(i + 13) & 15] ^ w[(i + 8) & 15] ^ w[(i + 2) & 15] ^ w[i & 15]).rotate_left(1);
+        }
         let (f, k) = match i {
             0..=19 => (((b & (c ^ d)) ^ d), 0x5A827999u32),
             20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
@@ -218,7 +226,7 @@ pub fn SHA1Transform(state: &mut [u32; 5], buffer: &[u8; SHA1_BLOCK_LENGTH]) {
             .wrapping_add(f)
             .wrapping_add(e)
             .wrapping_add(k)
-            .wrapping_add(*wi);
+            .wrapping_add(w[i & 15]);
         e = d;
         d = c;
         c = b.rotate_left(30);

@@ -53,8 +53,9 @@
 //!   `R(a, b, c, d, e, F, K, s, r)` lines of the C, and moves the five values along instead of
 //!   renaming the variables from step to step as the C does. The words are always read
 //!   little-endian.
-//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 664):
-//!   `RMD160Transform`'s copy of the block, which for the first block of an HMAC is the key.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//!   words (`RMD160Transform`'s `x`), which for the first block of an HMAC are the padded key.
+//!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
@@ -208,18 +209,21 @@ impl Rmd160Ctx {
         self.count = self.count.wrapping_add(8 * input.len() as u64);
 
         if input.len() >= need {
+            let mut x = [0u32; RMD160_BLOCK_LENGTH / 4];
+
             if have != 0 {
                 let (head, rest) = input.split_at(need);
                 self.buffer[have..].copy_from_slice(head);
-                RMD160Transform(&mut self.state, &self.buffer);
+                RMD160Transform(&mut self.state, &self.buffer, &mut x);
                 input = rest;
                 have = 0;
             }
             // now the buffer is empty
             let (blocks, rest) = input.as_chunks::<RMD160_BLOCK_LENGTH>();
             for block in blocks {
-                RMD160Transform(&mut self.state, block);
+                RMD160Transform(&mut self.state, block, &mut x);
             }
+            explicit_bzero_pod(&mut x);
             input = rest;
         }
         self.buffer[have..have + input.len()].copy_from_slice(input);
@@ -255,11 +259,15 @@ fn f(j: usize, x: u32, y: u32, z: u32) -> u32 {
     }
 }
 
-/// `RMD160Transform`: the compression function over one 64-byte block.
+/// `RMD160Transform`: the compression function over one 64-byte block. `x` is the place of its
+/// words: `update`'s, which wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn RMD160Transform(state: &mut [u32; 5], block: &[u8; RMD160_BLOCK_LENGTH]) {
-    let mut x = [0u32; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn RMD160Transform(
+    state: &mut [u32; 5],
+    block: &[u8; RMD160_BLOCK_LENGTH],
+    x: &mut [u32; RMD160_BLOCK_LENGTH / 4],
+) {
     for (i, w) in block.as_chunks::<4>().0.iter().enumerate() {
         x[i] = u32::from_le_bytes(*w);
     }

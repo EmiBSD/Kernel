@@ -45,9 +45,9 @@
 //!   [`HmacSha1Ctx`] and [`HmacSha256Ctx`].
 //! - The three families are one `macro_rules!` expansion each, so the three bodies, identical
 //!   but for the hash, are written once.
-//! - What the C leaves on the stack is left here too: the copy of the block that the transforms
-//!   of MD5 and SHA-1 work on, so the padded key and the inner digest (`md5.rs`, `sha1.rs`;
-//!   `docs/OPENBSD_BUGS.md` row 664). HMAC-SHA256 leaves nothing.
+//! - The C leaves the padded key and the inner digest on the stack once more, in the block's
+//!   words that every hash's transform works on; those are wiped here (`md5.rs`, `sha1.rs`,
+//!   `sha2.rs`; `docs/OPENBSD_BUGS.md` row 664).
 //!
 //! ## Redesign
 //! - Each context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
@@ -69,7 +69,7 @@
 //!   more than the C wipes, never less, and no output changes.
 //! - A context zeroes its key and inner hash when dropped (`docs/IDIOMS.md`, a key schedule
 //!   wiped on drop), so one that is freed without a `finalize` leaves no key either; the
-//!   contexts are therefore not `Copy`.
+//!   contexts are therefore not `Copy`, nor `Clone` (N8.1b: only a test copied one).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/mac/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::mac::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -94,7 +94,7 @@ macro_rules! hmac_family {
         ///
         /// `Default` is the wiped, all-zero context, not an HMAC under any key: `init` keys it
         /// where it lives.
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq)]
         pub struct $ctx_ty {
             /// `ctx`: the inner hash.
             ctx: $hash_ctx,
@@ -435,7 +435,9 @@ mod tests {
             ctx.init(&key);
             assert_eq!(ctx, keyed!(HmacSha256Ctx, &key), "key of {len}");
             ctx.update(b"data");
-            let mut whole = ctx.clone();
+            let mut whole = keyed!(HmacSha256Ctx, &key);
+            whole.update(b"data");
+            assert_eq!(ctx, whole, "key of {len}");
             assert_eq!(mac!(whole), hmac_sha256(&key, b"data"), "key of {len}");
         }
     }

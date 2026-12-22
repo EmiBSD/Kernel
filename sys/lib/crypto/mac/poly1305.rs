@@ -42,8 +42,9 @@
 //!   targets, and the code relies on that width (the sign test in
 //!   [`Poly1305State::finalize`] reads bit 63). Arithmetic that wraps in C (`g4 - (1 << 26)`)
 //!   is spelled `wrapping_*`.
-//! - Left on the stack, as the C leaves it: the limbs of `poly1305_blocks` and
-//!   `poly1305_finish` a compiler spills (`r0` to `r4`, `s1` to `s4`, the sums).
+//! - `poly1305_blocks` and `poly1305_finish` work in scalars (`r0` to `r4`, `s1` to `s4`, the
+//!   sums), as the C does, so there is no array to wipe: a word the compiler spills stays in
+//!   its slot, as in the C.
 //!
 //! ## Redesign
 //! - The functions over a `poly1305_state` are methods of [`Poly1305State`] (LZ: free

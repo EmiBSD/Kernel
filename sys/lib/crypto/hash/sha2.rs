@@ -102,6 +102,10 @@
 //!   the same function.
 //! - The `Final` functions write big-endian digests directly instead of swapping the state in
 //!   place first.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): `W256` and
+//!   `W512`, the window of the message schedule, which ends as its last sixteen words, from
+//!   which the block follows; for the first block of an HMAC that is the padded key. It is one
+//!   array for all the blocks of an `update` or a `finalize`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - `SHA2_CTX` is one struct for three hashes, its state a union of eight 32-bit words
@@ -360,6 +364,7 @@ impl Sha256Ctx {
             return;
         }
 
+        let mut w256 = [0u32; SHA256_BLOCK_LENGTH / 4];
         let usedspace = self.buffered();
         if usedspace > 0 {
             // Calculate how much free space is available in the buffer
@@ -371,7 +376,7 @@ impl Sha256Ctx {
                 self.buffer[usedspace..].copy_from_slice(head);
                 self.bitcount = self.bitcount.wrapping_add((freespace as u64) << 3);
                 data = rest;
-                SHA256Transform(&mut self.state, &self.buffer);
+                SHA256Transform(&mut self.state, &self.buffer, &mut w256);
             } else {
                 // The buffer is not yet full
                 self.buffer[usedspace..usedspace + data.len()].copy_from_slice(data);
@@ -382,10 +387,13 @@ impl Sha256Ctx {
         // Process as many complete blocks as we can
         let (blocks, rest) = data.as_chunks::<SHA256_BLOCK_LENGTH>();
         for block in blocks {
-            SHA256Transform(&mut self.state, block);
+            SHA256Transform(&mut self.state, block, &mut w256);
             self.bitcount = self
                 .bitcount
                 .wrapping_add((SHA256_BLOCK_LENGTH as u64) << 3);
+        }
+        if usedspace > 0 || !blocks.is_empty() {
+            explicit_bzero_pod(&mut w256);
         }
         if !rest.is_empty() {
             // There's left-overs, so save 'em
@@ -396,6 +404,7 @@ impl Sha256Ctx {
 
     /// `SHA256Final`: pads, writes the digest (big-endian) and wipes the context.
     pub fn finalize(&mut self, digest: &mut [u8; SHA256_DIGEST_LENGTH]) {
+        let mut w256 = [0u32; SHA256_BLOCK_LENGTH / 4];
         let mut usedspace = self.buffered();
         let bitcount = self.bitcount.to_be_bytes();
 
@@ -410,7 +419,7 @@ impl Sha256Ctx {
             } else {
                 self.buffer[usedspace..].fill(0);
                 // Do second-to-last transform:
-                SHA256Transform(&mut self.state, &self.buffer);
+                SHA256Transform(&mut self.state, &self.buffer, &mut w256);
 
                 // And set-up for the last transform:
                 self.buffer[..SHA256_SHORT_BLOCK_LENGTH].fill(0);
@@ -426,7 +435,8 @@ impl Sha256Ctx {
         self.buffer[SHA256_SHORT_BLOCK_LENGTH..].copy_from_slice(&bitcount);
 
         // Final transform:
-        SHA256Transform(&mut self.state, &self.buffer);
+        SHA256Transform(&mut self.state, &self.buffer, &mut w256);
+        explicit_bzero_pod(&mut w256);
 
         for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_be_bytes();
@@ -504,6 +514,7 @@ impl Sha512Core {
             return;
         }
 
+        let mut w512 = [0u64; SHA512_BLOCK_LENGTH / 8];
         let usedspace = self.buffered();
         if usedspace > 0 {
             // Calculate how much free space is available in the buffer
@@ -515,7 +526,7 @@ impl Sha512Core {
                 self.buffer[usedspace..].copy_from_slice(head);
                 addinc128(&mut self.bitcount, (freespace as u64) << 3);
                 data = rest;
-                SHA512Transform(&mut self.state, &self.buffer);
+                SHA512Transform(&mut self.state, &self.buffer, &mut w512);
             } else {
                 // The buffer is not yet full
                 self.buffer[usedspace..usedspace + data.len()].copy_from_slice(data);
@@ -526,8 +537,11 @@ impl Sha512Core {
         // Process as many complete blocks as we can
         let (blocks, rest) = data.as_chunks::<SHA512_BLOCK_LENGTH>();
         for block in blocks {
-            SHA512Transform(&mut self.state, block);
+            SHA512Transform(&mut self.state, block, &mut w512);
             addinc128(&mut self.bitcount, (SHA512_BLOCK_LENGTH as u64) << 3);
+        }
+        if usedspace > 0 || !blocks.is_empty() {
+            explicit_bzero_pod(&mut w512);
         }
         if !rest.is_empty() {
             // There's left-overs, so save 'em
@@ -538,6 +552,7 @@ impl Sha512Core {
 
     /// `SHA512Last`: pads the last block with the 128-bit length and runs the final transform.
     fn last(&mut self) {
+        let mut w512 = [0u64; SHA512_BLOCK_LENGTH / 8];
         let mut usedspace = self.buffered();
         let bitcount = self.bitcount;
 
@@ -552,7 +567,7 @@ impl Sha512Core {
             } else {
                 self.buffer[usedspace..].fill(0);
                 // Do second-to-last transform:
-                SHA512Transform(&mut self.state, &self.buffer);
+                SHA512Transform(&mut self.state, &self.buffer, &mut w512);
 
                 // And set-up for the last transform:
                 self.buffer[..SHA512_BLOCK_LENGTH - 2].fill(0);
@@ -570,7 +585,8 @@ impl Sha512Core {
         low.copy_from_slice(&bitcount[0].to_be_bytes());
 
         // Final transform:
-        SHA512Transform(&mut self.state, &self.buffer);
+        SHA512Transform(&mut self.state, &self.buffer, &mut w512);
+        explicit_bzero_pod(&mut w512);
     }
 
     /// Fills `digest` with the front of the big-endian state (48 or 64 bytes, whole words):
@@ -720,10 +736,14 @@ fn sigma1_512(x: u64) -> u64 {
 }
 
 /// `SHA256Transform`: the compression function over one 64-byte block.
+/// `w256` is the window of the message schedule: the caller's, who wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn SHA256Transform(state: &mut [u32; 8], data: &[u8; SHA256_BLOCK_LENGTH]) {
-    let mut w256 = [0u32; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn SHA256Transform(
+    state: &mut [u32; 8],
+    data: &[u8; SHA256_BLOCK_LENGTH],
+    w256: &mut [u32; SHA256_BLOCK_LENGTH / 4],
+) {
     // Initialize registers with the prev. intermediate value
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
 
@@ -773,10 +793,14 @@ pub fn SHA256Transform(state: &mut [u32; 8], data: &[u8; SHA256_BLOCK_LENGTH]) {
 }
 
 /// `SHA512Transform`: the compression function over one 128-byte block.
+/// `w512` is the window of the message schedule: the caller's, who wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn SHA512Transform(state: &mut [u64; 8], data: &[u8; SHA512_BLOCK_LENGTH]) {
-    let mut w512 = [0u64; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn SHA512Transform(
+    state: &mut [u64; 8],
+    data: &[u8; SHA512_BLOCK_LENGTH],
+    w512: &mut [u64; SHA512_BLOCK_LENGTH / 8],
+) {
     // Initialize registers with the prev. intermediate value
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
 
@@ -811,7 +835,9 @@ pub fn SHA512Transform(state: &mut [u64; 8], data: &[u8; SHA512_BLOCK_LENGTH]) {
         a = t1.wrapping_add(t2);
     }
 
-    // Compute the current intermediate hash value
+    // Compute the current intermediate hash value. The previous one is read again: kept from the
+    // start, the compiler spilled it (an HMAC's outer state among others) to slots nothing wipes.
+    let state = core::hint::black_box(state);
     state[0] = state[0].wrapping_add(a);
     state[1] = state[1].wrapping_add(b);
     state[2] = state[2].wrapping_add(c);

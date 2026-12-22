@@ -38,12 +38,11 @@ Public domain.
 //! - `encrypt_bytes` takes the message and the output as two slices of one length (the C takes
 //!   two pointers and a count, and allows them to be the same buffer);
 //!   [`ChachaCtx::encrypt_bytes_inplace`] is the `m == c` call.
-//! - Left on the stack, as the C leaves it (OPENBSD_BUGS 660): `chacha_encrypt_bytes`'s `j0` to
-//!   `j15` (the state, key words included) and `x0` to `x15` (the last block: here its
-//!   keystream, in the C its output), the arrays `j` and `x` here; and `hchacha20`'s `x`, the
-//!   derived key among it. The C also leaves `tmp`, the output of a run's last partial block
-//!   (the one-time Poly1305 key, for the 32 zero bytes an AEAD encrypts first): there is no
-//!   `tmp` here, that block is made in the caller's buffer. Nothing else is left.
+//! - What the C leaves on the stack is not left (OPENBSD_BUGS 660). `chacha_encrypt_bytes`'s
+//!   copy of the state, `j0` to `j15`, does not exist: the blocks are made from the context's
+//!   own words and its counter is stepped there. Nor does `tmp`: a run's last partial block is
+//!   made in the caller's buffer. `x`, whose last use is keystream here (the C's ends as the
+//!   output), and `hchacha20`'s `x` are wiped, once per call.
 //!
 //! ## Redesign
 //! - The functions over a `chacha_ctx` are methods of [`ChachaCtx`] (LZ: free functions with
@@ -166,25 +165,22 @@ impl ChachaCtx {
             return;
         }
 
-        let mut j = [0u32; 16];
         let mut x = [0u32; 16];
-        j.copy_from_slice(&self.input);
 
         let (whole, rest) = c.as_chunks_mut::<64>();
         for block in whole {
-            chacha_block(&mut x, &mut j);
+            chacha_block(&mut x, &mut self.input);
             for (d, k) in block.as_chunks_mut::<4>().0.iter_mut().zip(&x) {
                 *d = put(u32::from_le_bytes(*d), *k).to_le_bytes();
             }
         }
         if !rest.is_empty() {
-            chacha_block(&mut x, &mut j);
+            chacha_block(&mut x, &mut self.input);
             for (i, d) in rest.iter_mut().enumerate() {
                 [*d, ..] = put(u32::from(*d), x[i / 4] >> (8 * (i % 4))).to_le_bytes();
             }
         }
-        self.input[12] = j[12];
-        self.input[13] = j[13];
+        explicit_bzero_pod(&mut x);
     }
 }
 
@@ -239,10 +235,13 @@ pub fn hchacha20(derived_key: &mut [u8; 32], nonce: &[u8; 16], key: &[u8; 32]) {
     for (d, w) in derived_key.as_chunks_mut::<4>().0.iter_mut().zip(rows) {
         *d = w.to_le_bytes();
     }
+    explicit_bzero_pod(&mut x);
 }
 
 /// One block of keystream for the state in `j`, written to `x` where the caller keeps it, and
-/// `j`'s 64-bit counter (words 12, 13) advanced.
+/// `j`'s 64-bit counter (words 12, 13) advanced. Never inlined, so the block stays in the one
+/// place that the caller's wipe clears.
+#[inline(never)]
 fn chacha_block(x: &mut [u32; 16], j: &mut [u32; 16]) {
     x.copy_from_slice(j);
     chacha_rounds(x);

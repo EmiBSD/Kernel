@@ -55,9 +55,10 @@
 //! - `AES_GMAC_Setkey` returns `Result<(), Errno>` (`EINVAL` for an AES key of a size other
 //!   than 16, 24 or 32 bytes) where the C returns `void` and ignores `AES_Setkey`'s result.
 //!   The arguments are slices for pointer-and-length pairs.
-//! - What the C leaves on the stack is left here too: `ghash_gfmul`'s `v`, which ends as the
-//!   subkey `H` times a constant, and its `z`, the product, and what the AES block function
-//!   leaves (`aes.rs`); `docs/OPENBSD_BUGS.md` rows 662 and 663.
+//! - What the C leaves on the stack is wiped, once per `update` (`docs/OPENBSD_BUGS.md` row
+//!   663): `ghash_gfmul`'s `v`, which ends as the subkey `H` times a constant, and its `z`,
+//!   the product. They are the caller's, `update_mi`'s, so a message wipes them once and not
+//!   once per block; `aes.rs` wipes what the AES block function works on.
 //!
 //! ## Redesign
 //! - The functions over a context are methods: `ghash_update_mi` and `ghash_update` are
@@ -92,7 +93,7 @@
 //!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
 //!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
 use crate::base::clone::clone_in_place;
 use crate::cipher::aes::AesCtx;
@@ -145,12 +146,16 @@ impl GhashCtx {
         if !blocks.is_empty() {
             s.copy_from_slice(z);
         }
+        let mut v = [0u32; 4];
+        let mut product = [0u32; 4];
         for blk in blocks {
             for (s, b) in s.iter_mut().zip(blk) {
                 *s ^= b;
             }
-            ghash_gfmul(s, h);
+            ghash_gfmul(s, h, &mut v, &mut product);
         }
+        explicit_bzero_pod(&mut v);
+        explicit_bzero_pod(&mut product);
         z.copy_from_slice(s);
     }
 
@@ -253,11 +258,17 @@ impl AesGmacCtx {
     }
 }
 
-/// `ghash_gfmul`: multiplies `x` by `y` in GF(2^128), in place.
-pub fn ghash_gfmul(x: &mut [u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) {
-    let mut v = [0u32; 4];
-    let mut z = [0u32; 4];
-
+/// `ghash_gfmul`: multiplies `x` by `y` in GF(2^128), in place. `v` and `z` are the working
+/// words, the caller's, who wipes them once for all the blocks of a message. Never inlined, so
+/// they stay in the one place that wipe clears.
+#[inline(never)]
+fn ghash_gfmul(
+    x: &mut [u8; GMAC_BLOCK_LEN],
+    y: &[u8; GMAC_BLOCK_LEN],
+    v: &mut [u32; 4],
+    z: &mut [u32; 4],
+) {
+    z.fill(0);
     for (w, b) in v.iter_mut().zip(y.as_chunks::<4>().0) {
         *w = u32::from_be_bytes(*b);
     }
@@ -279,7 +290,7 @@ pub fn ghash_gfmul(x: &mut [u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) {
         v[0] = (v[0] >> 1) ^ (0xe1000000 & mask);
     }
 
-    for (b, w) in x.as_chunks_mut::<4>().0.iter_mut().zip(&z) {
+    for (b, w) in x.as_chunks_mut::<4>().0.iter_mut().zip(z) {
         *b = w.to_be_bytes();
     }
 }
@@ -311,7 +322,7 @@ mod tests {
     /// The product `ghash_gfmul` leaves in its first operand.
     fn gfmul(x: &[u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) -> [u8; GMAC_BLOCK_LEN] {
         let mut product = *x;
-        ghash_gfmul(&mut product, y);
+        ghash_gfmul(&mut product, y, &mut [1; 4], &mut [1; 4]);
         product
     }
 

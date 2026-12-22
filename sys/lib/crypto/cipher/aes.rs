@@ -84,11 +84,11 @@
 //!   `aes_ct_keysched`, `AES_KeySetup_Encrypt`, `AES_KeySetup_Decrypt`) return
 //!   `Result<usize, Errno>` (`EINVAL`). Key lengths are the key slice's length, in bytes, as in
 //!   the C.
-//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 662): the
-//!   bitsliced state `q` of a block, which ends as the output block (and, for a lone block, as
-//!   the encryption of zero beside it), `sub_word`'s, and the subkeys `AES_KeySetup_Encrypt`
-//!   and `AES_KeySetup_Decrypt` work on. `aes_ct_keysched` wipes its own, which the C leaves:
-//!   they begin with the key.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 662): the bitsliced
+//!   state `q`, which ends as the output block (and, for a lone block, as the encryption of
+//!   zero beside it), once per `encrypt_ecb` or `decrypt_ecb`; `sub_word`'s, once per key; and
+//!   the subkeys that `aes_ct_keysched`, `AES_KeySetup_Encrypt` and `AES_KeySetup_Decrypt`
+//!   work on, which begin with the key.
 //!
 //! ## Redesign
 //! - `AES_Setkey` is [`AesCtx::set_key`], which writes the schedule where the context lives, as
@@ -194,28 +194,36 @@ impl AesCtx {
         Ok(())
     }
 
-    /// `AES_Encrypt_ECB`: encrypts the blocks in place, two at a time.
+    /// `AES_Encrypt_ECB`: encrypts the blocks in place, two at a time. Never inlined, as
+    /// [`AesCtx::decrypt_ecb`]: a caller reads its block (a keystream, `H`) from the one place it
+    /// wipes, not from registers and spill slots.
+    #[inline(never)]
     pub fn encrypt_ecb(&self, blocks: &mut [[u8; 16]]) {
+        let mut q = [0u32; 8];
+
         for pair in blocks.chunks_mut(2) {
-            let mut q = [0u32; 8];
             load_blocks(&mut q, pair);
             aes_ct_ortho(&mut q);
             aes_ct_bitslice_encrypt(self.num_rounds, &self.sk_exp, &mut q);
             aes_ct_ortho(&mut q);
             store_blocks(pair, &q);
         }
+        explicit_bzero_pod(&mut q);
     }
 
     /// `AES_Decrypt_ECB`: decrypts the blocks in place, two at a time.
+    #[inline(never)]
     pub fn decrypt_ecb(&self, blocks: &mut [[u8; 16]]) {
+        let mut q = [0u32; 8];
+
         for pair in blocks.chunks_mut(2) {
-            let mut q = [0u32; 8];
             load_blocks(&mut q, pair);
             aes_ct_ortho(&mut q);
             aes_ct_bitslice_decrypt(self.num_rounds, &self.sk_exp, &mut q);
             aes_ct_ortho(&mut q);
             store_blocks(pair, &q);
         }
+        explicit_bzero_pod(&mut q);
     }
 
     /// `AES_Encrypt`: encrypts one block in place.
@@ -450,13 +458,14 @@ fn aes_ct_ortho(q: &mut [u32; 8]) {
     }
 }
 
-/// `sub_word`: the S-box on the four bytes of `x`.
-fn sub_word(x: u32) -> u32 {
-    let mut q = [x; 8];
+/// `sub_word`: the S-box on the four bytes of `x`. `q` is its working state, the caller's, who
+/// wipes it once for all the words of a key.
+fn sub_word(q: &mut [u32; 8], x: u32) -> u32 {
+    q.fill(x);
 
-    aes_ct_ortho(&mut q);
-    aes_ct_bitslice_Sbox(&mut q);
-    aes_ct_ortho(&mut q);
+    aes_ct_ortho(q);
+    aes_ct_bitslice_Sbox(q);
+    aes_ct_ortho(q);
     q[0]
 }
 
@@ -478,12 +487,13 @@ fn aes_keysched_base(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
     }
     let mut tmp = skey[nk - 1];
     let (mut j, mut k) = (0, 0);
+    let mut q = [0u32; 8];
     for i in nk..nkf {
         if j == 0 {
             tmp = tmp.rotate_right(8);
-            tmp = sub_word(tmp) ^ u32::from(RCON[k]);
+            tmp = sub_word(&mut q, tmp) ^ u32::from(RCON[k]);
         } else if nk > 6 && j == 4 {
-            tmp = sub_word(tmp);
+            tmp = sub_word(&mut q, tmp);
         }
         tmp ^= skey[i - nk];
         skey[i] = tmp;
@@ -493,6 +503,7 @@ fn aes_keysched_base(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
             k += 1;
         }
     }
+    explicit_bzero_pod(&mut q);
     Ok(num_rounds)
 }
 
@@ -502,6 +513,7 @@ fn aes_keysched_base(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
 /// subkeys it works on are wiped (the C leaves them on the stack).
 fn aes_ct_keysched(comp_skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
     let mut skey = [0u32; 60];
+    let mut q = [0u32; 8];
 
     let num_rounds = aes_keysched_base(&mut skey, key)?;
     let comp = comp_skey.as_chunks_mut::<4>().0;
@@ -510,14 +522,16 @@ fn aes_ct_keysched(comp_skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno
         .zip(skey.as_chunks::<4>().0)
         .take(num_rounds + 1)
     {
-        let mut q = [s[0], s[0], s[1], s[1], s[2], s[2], s[3], s[3]];
+        for (pair, w) in q.as_chunks_mut::<2>().0.iter_mut().zip(s) {
+            pair.fill(*w);
+        }
         aes_ct_ortho(&mut q);
         c[0] = (q[0] & 0x55555555) | (q[1] & 0xAAAAAAAA);
         c[1] = (q[2] & 0x55555555) | (q[3] & 0xAAAAAAAA);
         c[2] = (q[4] & 0x55555555) | (q[5] & 0xAAAAAAAA);
         c[3] = (q[6] & 0x55555555) | (q[7] & 0xAAAAAAAA);
-        explicit_bzero_pod(&mut q);
     }
+    explicit_bzero_pod(&mut q);
     explicit_bzero_pod(&mut skey);
     Ok(num_rounds)
 }
@@ -629,6 +643,7 @@ fn aes_ct_bitslice_encrypt(
 #[allow(non_snake_case)] // the C name
 fn aes_ct_bitslice_invSbox(q: &mut [u32; 8]) {
     // B() of the input, with the 0x63 added (x ^ 0x63 is the complement of bits 0, 1, 5, 6).
+    #[inline(never)] // see aes_ct_bitslice_decrypt
     fn b_transform(q: &mut [u32; 8]) {
         let q0 = !q[0];
         let q1 = !q[1];
@@ -653,7 +668,9 @@ fn aes_ct_bitslice_invSbox(q: &mut [u32; 8]) {
     b_transform(q);
 }
 
-/// `inv_shift_rows`.
+/// `inv_shift_rows`. Out of line, as `inv_mix_columns` and the S-box's `b_transform` are: see
+/// `aes_ct_bitslice_decrypt`.
+#[inline(never)]
 fn inv_shift_rows(q: &mut [u32; 8]) {
     for w in q.iter_mut() {
         let x = *w;
@@ -668,6 +685,7 @@ fn inv_shift_rows(q: &mut [u32; 8]) {
 }
 
 /// `inv_mix_columns`.
+#[inline(never)] // see aes_ct_bitslice_decrypt
 fn inv_mix_columns(q: &mut [u32; 8]) {
     let [q0, q1, q2, q3, q4, q5, q6, q7] = *q;
     let r0 = q0.rotate_right(8);
@@ -711,6 +729,10 @@ fn inv_mix_columns(q: &mut [u32; 8]) {
 
 /// `aes_ct_bitslice_decrypt`: compute AES decryption on bitsliced data. Since input is stored
 /// on eight 32-bit words, two block decryptions are actually performed in parallel.
+///
+/// The steps between two S-boxes are out of line: `aes_ct_bitslice_Sbox` saves its caller's
+/// registers on its stack, and inlined here those steps would leave the state in them. The last
+/// round's state gives a round key to whoever knows the plaintext.
 #[inline(never)]
 fn aes_ct_bitslice_decrypt(
     num_rounds: usize,
@@ -731,9 +753,10 @@ fn aes_ct_bitslice_decrypt(
     add_round_key(q, &skey[0]);
 }
 
-/// Loads one or two blocks into the zeroed bitsliced state: the first block in the even words,
-/// the second (zero when absent) in the odd ones.
+/// Loads one or two blocks into the bitsliced state, whatever it held: the first block in the
+/// even words, the second (zero when absent) in the odd ones.
 fn load_blocks(q: &mut [u32; 8], blocks: &[[u8; 16]]) {
+    q.fill(0);
     for (b, blk) in blocks.iter().take(2).enumerate() {
         for (i, w) in blk.as_chunks::<4>().0.iter().enumerate() {
             q[2 * i + b] = dec32le(w);
@@ -760,6 +783,7 @@ pub fn AES_KeySetup_Encrypt(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, E
     for (s, t) in skey.iter_mut().zip(&tkey).take((r + 1) << 2) {
         *s = t.swap_bytes();
     }
+    explicit_bzero_pod(&mut tkey);
     Ok(r)
 }
 
@@ -818,6 +842,7 @@ pub fn AES_KeySetup_Decrypt(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, E
         skey[((r - (u >> 2)) << 2) + (u & 3)] = tk;
     }
 
+    explicit_bzero_pod(&mut tkey);
     Ok(r)
 }
 /* </CODE> */

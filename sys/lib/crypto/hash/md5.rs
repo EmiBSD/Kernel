@@ -58,8 +58,9 @@
 //!   per-round constants and shifts as tables read by a loop, where the C writes sixty-four
 //!   `MD5STEP` lines. The words are always read little-endian (the C copies on little-endian
 //!   machines and assembles bytes otherwise).
-//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 664):
-//!   `MD5Transform`'s copy of the block, which for the first block of an HMAC is the key.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//!   words (`MD5Transform`'s `in`), which for the first block of an HMAC are the padded key.
+//!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
@@ -173,9 +174,11 @@ impl Md5Ctx {
         self.count = self.count.wrapping_add((input.len() as u64) << 3);
 
         if input.len() >= need {
+            let mut words = [0u32; MD5_BLOCK_LENGTH / 4];
+
             if have != 0 {
                 self.buffer[have..].copy_from_slice(&input[..need]);
-                MD5Transform(&mut self.state, &self.buffer);
+                MD5Transform(&mut self.state, &self.buffer, &mut words);
                 input = &input[need..];
                 have = 0;
             }
@@ -183,8 +186,9 @@ impl Md5Ctx {
             // Process data in MD5_BLOCK_LENGTH-byte chunks.
             let (blocks, rest) = input.as_chunks::<MD5_BLOCK_LENGTH>();
             for block in blocks {
-                MD5Transform(&mut self.state, block);
+                MD5Transform(&mut self.state, block, &mut words);
             }
+            explicit_bzero_pod(&mut words);
             input = rest;
         }
 
@@ -261,11 +265,14 @@ fn md5_g(i: usize) -> usize {
 
 /// `MD5Transform`: the core of the MD5 algorithm, this alters an existing MD5 hash to reflect
 /// the addition of 16 longwords of new data. [`Md5Ctx::update`] blocks the data and converts
-/// bytes into longwords for this routine.
+/// bytes into longwords for this routine: `input` is their place, `update`'s, which wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn MD5Transform(state: &mut [u32; 4], block: &[u8; MD5_BLOCK_LENGTH]) {
-    let mut input = [0u32; MD5_BLOCK_LENGTH / 4];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn MD5Transform(
+    state: &mut [u32; 4],
+    block: &[u8; MD5_BLOCK_LENGTH],
+    input: &mut [u32; MD5_BLOCK_LENGTH / 4],
+) {
     for (w, bytes) in input.iter_mut().zip(block.as_chunks::<4>().0) {
         *w = u32::from_le_bytes(*bytes);
     }
