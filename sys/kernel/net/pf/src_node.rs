@@ -316,7 +316,7 @@ fn overload(st: &PfState, sn: &PfSrcNode, kt: &PfrKtable) {
             .get()
             .is_some_and(|k| k.af == af && !pf_aneq(&sn.addr, &k.addr[src], af));
         if from_here && (global || PoolArc::ptr_eq(&st.rule, &other.rule)) {
-            kill(&other);
+            kill(other);
             killed += 1;
         }
     }
@@ -429,7 +429,7 @@ mod tests {
     use super::*;
     use crate::net::pf::pf_ruleset::pf_main_ruleset;
     use crate::net::pf::pf_table::pfr_kentry_byaddr;
-    use crate::net::pf::pf_table_ioctl::{pfr_attach_table, testtable};
+    use crate::net::pf::pf_table_ioctl::testtable;
     use crate::net::pf::pfvar::{PF_SN_ITEM_PL, PfSnItem};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKeyRef, PfStateRef, testpf,
@@ -563,7 +563,7 @@ mod tests {
         };
         let (search, inserted, nodes) = counted();
         let nout = PF_SRC_TREE_PL.nout();
-        let kif = testpf::kif("em0");
+        let kif = testpf::TreeKif::new("em0");
         let r = rule(0, 0);
         let mut w = pf_lock();
 
@@ -746,7 +746,7 @@ mod tests {
         let _t = testpf::setup();
         let removed = || PF_STATUS.scounters[SCNT_SRC_NODE_REMOVALS].get();
         let (out, nodes, gone) = (PF_SRC_TREE_PL.nout(), PF_STATUS.src_nodes(), removed());
-        let kif = testpf::kif("em0");
+        let kif = testpf::TreeKif::new("em0");
         let r = rule(0, 0);
         let mut w = pf_lock();
         let mut sn = None;
@@ -802,7 +802,8 @@ mod tests {
             let over = n % 7 < 3;
             run.expire.set(if over { now - 1 } else { now + 1000 });
             if n % 11 == 0 {
-                (run.states.set(1), run.expire.set(now - 1));
+                run.states.set(1);
+                run.expire.set(now - 1);
             }
             if n % 11 == 0 || !over {
                 kept.push(n);
@@ -989,8 +990,7 @@ mod tests {
                 (1 | PF_FLUSH_GLOBAL, [true, true]),
             ] {
                 let mut w = pf_lock();
-                let rs = pf_main_ruleset().unwrap();
-                let kt = pfr_attach_table(&mut w, rs, b"bad", PR_NOWAIT).unwrap();
+                let kt = testtable::attached(&mut w, b"bad");
                 let mut wire = PfRuleWire::zeroed();
                 (wire.max_src_conn, wire.flush) = (1, flush);
                 let r = testpf::rule_of(wire, |h| h.overload_tbl = Some(kt.clone()));

@@ -1145,13 +1145,13 @@ pub(crate) mod testpf {
     use hal::ds::owned::OwnedList;
     use hal::mem::pool::PR_NOWAIT;
     use sysdefs::net::if_::IFNAMSIZ;
-    use sysdefs::net::pfvar::{PfAddr, PfRuleWire};
+    use sysdefs::net::pfvar::{PFI_KIF_REF_FLAG, PfAddr, PfRuleWire};
 
     use super::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
-        PfStateKeyRef, PfStateRef, pf_state_pools_init,
+        PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
     };
-    use crate::net::pf::pf_if::pfi_initialize;
+    use crate::net::pf::pf_if::{pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref};
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
         PfiKifRef, pf_pools_init,
@@ -1204,6 +1204,36 @@ pub(crate) mod testpf {
         let mut n = [0u8; IFNAMSIZ];
         n[..name.len()].copy_from_slice(name.as_bytes());
         PFI_KIF_PL.get_homed(PR_NOWAIT, || PfiKif::new(n)).unwrap()
+    }
+
+    /// The kif `name` of the interfaces' tree, kept there by a count of its own: with its last
+    /// count a kif leaves the tree, and the states and nodes of a test come and go on it.
+    pub(crate) struct TreeKif(PfiKifRef);
+
+    impl TreeKif {
+        pub(crate) fn new(name: &str) -> Self {
+            let mut w = pf_lock();
+            let kif = pfi_kif_get(&mut w, name.as_bytes()).unwrap();
+            pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_FLAG);
+            Self(kif)
+        }
+    }
+
+    impl core::ops::Deref for TreeKif {
+        type Target = PfiKifRef;
+
+        fn deref(&self) -> &PfiKifRef {
+            &self.0
+        }
+    }
+
+    impl Drop for TreeKif {
+        fn drop(&mut self) {
+            // A test that failed may hold the lock.
+            if !std::thread::panicking() {
+                pfi_kif_unref(&mut pf_lock(), &self.0, PFI_KIF_REF_FLAG);
+            }
+        }
     }
 
     /// A state on `kif` of direction `dir`, id `id`.

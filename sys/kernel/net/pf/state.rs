@@ -1891,7 +1891,7 @@ mod tests {
             )
         };
         let start = nout();
-        let (kif, rule) = (testpf::kif("em0"), testpf::rule());
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
         let k = |n: u16| testpf::key(0x0a00_0001, n, 0x0a00_0002, 80, n);
         let first = state(&kif, &rule, None, &[], 100);
         for p in [&first.src, &first.dst] {
@@ -1915,7 +1915,8 @@ mod tests {
             ([3, 3], u32::MAX, id),
         ] {
             let st = state(&kif, &rule, None, &[], 100);
-            (st.id.set(asked.0), st.creatorid.set(asked.1));
+            st.id.set(asked.0);
+            st.creatorid.set(asked.1);
             let (skw, sks) = (k(keys[0]), k(keys[1]));
             let sks = if keys[0] == keys[1] { skw.clone() } else { sks };
             PF_STATE_ITEM_PL
@@ -1936,7 +1937,8 @@ mod tests {
         }
         // An id of another creator is another id.
         let st = state(&kif, &rule, None, &[], 100);
-        (st.id.set(id.0), st.creatorid.set(id.1 ^ 1));
+        st.id.set(id.0);
+        st.creatorid.set(id.1 ^ 1);
         insert(&st, k(5), k(6)).unwrap();
         assert_eq!(st.id.get(), id.0);
         end_all();

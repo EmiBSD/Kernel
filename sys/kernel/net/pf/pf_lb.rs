@@ -202,11 +202,10 @@ mod tests {
 
     /// A table that counts states, with every address of the test in it at 5 states.
     fn table(w: &PfWrite) -> PfrKtableRef {
-        let mut t = PfrTable::zeroed();
-        t.pfrt_flags = PFR_TFLAG_ACTIVE | PFR_TFLAG_COUNTERS;
         let kt = PFR_KTABLE_PL
-            .get_homed(PR_WAITOK, || PfrKtable::new(&t))
+            .get_homed(PR_WAITOK, || PfrKtable::new(&PfrTable::zeroed()))
             .unwrap();
+        kt.pfrkt_flags.set(PFR_TFLAG_ACTIVE | PFR_TFLAG_COUNTERS);
         for (net, n) in [(1, 1), (1, 2), (2, 1), (2, 2), RT] {
             pfr_insert_kentry(&kt, AF_INET, &addr(net, n), 32, 0).unwrap();
             for _ in 0..5 {

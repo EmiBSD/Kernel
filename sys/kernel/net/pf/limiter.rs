@@ -456,10 +456,9 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_ruleset::pf_main_ruleset;
     use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr};
+    use crate::net::pf::pf_table_ioctl::pfr_detach_table;
     use crate::net::pf::pf_table_ioctl::testtable::{self, pf4};
-    use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table};
     use crate::net::pf::pfvar::{PfiKifRef, PfrKtableRef};
     use crate::net::pf::pfvar_priv::{
         PF_SOURCE_PL, PF_SOURCELIM_PL, PF_STATE_LINK_PL, PF_STATE_PL, PF_STATELIM_PL,
@@ -577,8 +576,7 @@ mod tests {
 
     /// The overload table `over`, with entries.
     fn over(w: &mut PfWrite) -> PfrKtableRef {
-        let rs = pf_main_ruleset().unwrap();
-        pfr_attach_table(w, rs, b"over", PR_NOWAIT).unwrap()
+        testtable::attached(w, b"over")
     }
 
     /// A source of 10.0.0.0/24 in a limiter with `kt`, in from three states, out under two.

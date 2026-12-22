@@ -481,7 +481,7 @@ mod tests {
     use super::*;
     use crate::net::pf::pd::testpd::{self, Rng};
     use crate::net::pf::pf_ruleset::pf_main_ruleset;
-    use crate::net::pf::pfvar::{PF_RULE_ITEM_PL, PF_RULE_PL, PfiKifRef};
+    use crate::net::pf::pfvar::{PF_RULE_ITEM_PL, PF_RULE_PL};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_PL, PF_STATETBL, PfStateKeyRef, pf_state_read,
         testpf,
@@ -525,7 +525,7 @@ mod tests {
 
     /// `n` states of one rule, inserted, the `i`th due in `secs(i)` seconds.
     fn states(n: u16, secs: impl Fn(u16) -> i32) -> Vec<PfStateRef> {
-        let (kif, rule) = (testpf::kif("em0"), testpf::rule());
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
         (0..n)
             .map(|i| {
                 let st = state(&kif, &rule, None, &[], secs(i));
@@ -559,7 +559,7 @@ mod tests {
     fn a_state_is_removed_once_and_released_after() {
         let _t = setup();
         let nout = nouts();
-        let kif = testpf::kif("em0");
+        let kif = testpf::TreeKif::new("em0");
         let rules = [(); 3].map(|()| testpf::rule());
         let [rule, anchor, matched] = &rules;
         let cur = || rules.each_ref().map(|r| r.states_cur());
@@ -613,7 +613,7 @@ mod tests {
         let _t = testrule::setup();
         crate::net::pf::state::pf_test_reset();
         let rs = pf_main_ruleset().unwrap();
-        let kif = testpf::kif("em0");
+        let kif = testpf::TreeKif::new("em0");
         for part in 0..3 {
             let mut w = pf_lock();
             let (dead, held) = testrule::full(&mut w, rs, part == 1);
@@ -657,7 +657,7 @@ mod tests {
     fn a_proxied_connection_is_reset_towards_its_server() {
         let _s = testpd::setup();
         crate::net::pf::state::pf_test_reset();
-        let kif = testpf::kif("em0");
+        let kif = testpf::TreeKif::new("em0");
         drop(ip_send_test_take());
         for (proxied, want) in [(false, 0), (true, 1)] {
             let st = state(&kif, &testpf::rule(), None, &[], 1);
@@ -733,7 +733,7 @@ mod tests {
         // an ioctl (it stays on the list), and one is inserted.
         due(&sts[0], 0);
         remove(&sts[4]);
-        let more = state(&testpf::kif("em0"), &testpf::rule(), None, &[], 0);
+        let more = state(&testpf::TreeKif::new("em0"), &testpf::rule(), None, &[], 0);
         insert(&more, key(50), key(51)).unwrap();
         // From the fifth on: itself, unlinked, and the sixth.
         assert_eq!(purge(100, 2), 2);
@@ -795,7 +795,7 @@ mod tests {
         let _t = setup();
         let nout = nouts();
         let rem = PF_STATUS.fcounters.read()[FCNT_STATE_REMOVALS];
-        let (kif, rule) = (testpf::kif("em0"), testpf::rule());
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
         let mk = |n: u16, secs| {
             let st = state(&kif, &rule, None, &[], secs);
             let k = key(n);
@@ -840,7 +840,7 @@ mod tests {
         }
         let _t = setup();
         let nout = nouts();
-        let kifs: [PfiKifRef; 2] = ["em0", "em1"].map(testpf::kif);
+        let kifs = ["em0", "em1"].map(testpf::TreeKif::new);
         let rule = testpf::rule();
         let mut r = Rng(0x5e2);
         // By id, those a packet can find; every one on the list; how many met another.
@@ -941,7 +941,7 @@ mod tests {
                 }
             }
             let l = listed();
-            assert!(l.len() == list.len());
+            assert_eq!(l.len(), list.len());
             assert!(l.iter().zip(&list).all(|(a, b)| PoolArc::ptr_eq(a, b)));
             assert_eq!(PF_STATUS.states() as usize, list.len());
             assert_eq!(rule.states_cur() as usize, list.len());
