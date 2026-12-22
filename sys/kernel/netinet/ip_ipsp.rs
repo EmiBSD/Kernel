@@ -160,10 +160,16 @@
 //! - [`tdb_firstuse`](tdb_addtimeouts) tests `TDBF_FIRSTUSE`; the C tests
 //!   `TDBF_SOFT_FIRSTUSE` (`ip_ipsp.c:704`), which the soft handler clears, so a hard first-use
 //!   lifetime behind a soft one never ran out (decision 61; `docs/OPENBSD_BUGS.md`, 581).
+//!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
+//!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
+//!   two counted from the establishment, so an SA already in use is deleted at the lifetime it
+//!   had when it was first used, however long the update made it. N8.6d, which moves
+//!   `SADB_UPDATE`, decides whether the update arms the first-use timers again.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
 //! - A lifetime in seconds is cut to `int` as the C's call does, but one that comes out
-//!   negative waits for `INT_MAX` seconds instead of failing `timeout_add_sec`'s `KASSERT` (583).
+//!   negative waits for `INT_MAX` ticks, the longest a timeout waits (about 248 days at 100 Hz),
+//!   instead of failing `timeout_add_sec`'s `KASSERT` (583).
 //! - `tdb_counters` is an array of atomics in the TDB, not per-CPU memory: exact, and shared by
 //!   the CPUs (an N12 row).
 //! - The hash and the comparisons read at most the 28 bytes of the union, whatever `sa_len`
@@ -175,7 +181,11 @@
 //! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
 //!   where the C reads without them.
 //! - `NSEC` is not configured: `sec(4)`'s calls are named where the C makes them.
-//!   `pfsync_delete_tdb` and pfsync's members come with N8.5j.
+//! - `tdb_free` has no `pfsync_delete_tdb` (`net/if_pfsync.c:2527-2559`), which takes the SA
+//!   off pfsync's queue and may sleep while a slice is written. The last reference's drop can do
+//!   neither: a queued entry dropped stops the kernel. So pfsync's queue (N8.5j) owns a
+//!   counted handle of each SA on it, given back when the slice is written or at
+//!   [`tdb_delete`], so an SA that is freed is on no queue.
 
 use core::cmp::Ordering as CmpOrdering;
 use core::ffi::c_void;
@@ -657,8 +667,6 @@ impl Drop for TdbN {
             // The C ignores the answer too: there is nothing left to undo.
             let _ = xsp.zeroize(self);
         }
-
-        // N8.5j: pfsync_delete_tdb(tdbp), the pfsync references.
 
         drop(self.tdb_ids.take());
 
@@ -1995,7 +2003,8 @@ pub fn key_events() -> &'static dyn KeyEvents {
 /// arming and a handler that ends cannot take each other's handle.
 ///
 /// The C passes the `u_int64_t` lifetime where `timeout_add_sec` takes an `int`; one that
-/// comes out negative there fails its `KASSERT`, and here waits as long as an `int` can say.
+/// comes out negative there fails its `KASSERT`, and here waits as long as a timeout can: the
+/// seconds are cut to `INT_MAX` ticks (`timeout_add_ticks`), about 248 days at 100 Hz.
 fn tdb_arm(m: &mut TdbGuard<'_>, to: fn(&Tdb) -> &Timeout, func: SharedFn, secs: u64) {
     let Some(tdb) = PoolArc::from_ref(m.tdb) else {
         kpanic(format_args!("tdb_arm: a tdb of no pool"));
@@ -2085,8 +2094,9 @@ pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     }
 }
 
-/// The first use of the SA by a packet, received (`ipsec_input.c:343-355`) or sent
-/// (`ipsec_output.c:146-158`): the time is recorded and the lifetimes counted from it start.
+/// The first use of the SA by a packet, received (`ipsec_input.c:343-355`), sent
+/// (`ipsec_output.c:146-158`) or bridged (`net/if_bridge.c:1569-1582`): the time is recorded
+/// and the lifetimes counted from it start.
 /// Every later call is one load.
 pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     let first = &tdb.tdb_first_use;
@@ -2232,6 +2242,11 @@ pub fn tdb_unbundle(tdb: &Tdb) {
 /// `SADB_X_GRPSPIS`'s bundle (`pfkeyv2.c:1770-1794`): `first`'s output goes on to `second`, and
 /// back on input. Links either had on that side are undone. `ESRCH` when `first` comes after
 /// `second` already (or is it).
+///
+/// The caller looks both SAs up on the tables under the same exclusive hold of the net lock as
+/// this call (`pfkeyv2.c:1742-1793`). `TDBF_DELETED` is not tested here, as in the C: two SAs
+/// deleted before the call would get links that no [`tdb_delete`] takes off again, and hold
+/// each other for ever.
 pub fn tdb_bundle(
     net: &mut NetWriter<'_>,
     first: &PoolArc<Tdb>,
