@@ -1931,7 +1931,8 @@ pub(crate) mod tests {
     /// `req_state`, `req_tries`, `req_demoted`, and the seconds `req_tmo` has left.
     fn bulk(sc: &Pfsync) -> (S, u32, bool, Option<i32>) {
         let r = sc.sc_bulk_req.read();
-        let left = || (sc.req_tmo.time() - ticks()) / timeout::hz();
+        // `ticks` starts minutes before INT_MAX, and a bulk update may take longer.
+        let left = || sc.req_tmo.time().wrapping_sub(ticks()) / timeout::hz();
         let wait = sc.req_tmo.pending().then(left);
         (r.state, r.tries, r.demoted, wait)
     }
