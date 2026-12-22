@@ -346,8 +346,8 @@ paid_by = "N9"
 # hal at cpu_fork, its first run is the kernel's own), start_init (N9.1), init_exited (the QEMU exit), cancel_all_itimers
 # (N4.8a), unveil_destroy (N8), rtable_exists (N6) and pgrp_ref. N4.8b: the system call
 # prologue's calls out joined it (kernel::syscall): proc_pc and sigcode_svc_offset (the
-# machine, N4.8b's b3 or N10), user_vmspace (the thread's word, until its [o] members are
-# typed), pledge_syscall (kern_pledge, N8) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
+# machine; N8.9b: gone, the trampoline and its offsets are hal::cpu::sig's), user_vmspace
+# (the thread's word, until its [o] members are typed), pledge_syscall (kern_pledge, N8) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
 # kern_xxx); hal's trap handler, kernel::syscall's own (KernelTrap), had no row (since decision 56's
 # E2 it is KernelFault, a row of its own below). N4.8b b3:
 # sendsig, signotify, proc_stack and proc_pc left the trait (hal::cpu::sig's frame, kernel::sig's

@@ -575,12 +575,6 @@ impl ProcGlue for BsdProcGlue {
         crate::kern::kern_sig::coredump(p)
     }
 
-    /// `sigcoderet - sigcodecall` of the machine's signal trampoline (`locore.S`).
-    fn sigcode_svc_offset() -> usize {
-        use crate::machine::signal::MachineSignal;
-        <Machine as MachineSignal>::sigcoderet() - <Machine as MachineSignal>::sigcodecall()
-    }
-
     /// The thread's address space, through its word (`ProcExt::vmspace`); `None` once the
     /// reaper took it (no system call or fault runs then).
     fn user_vmspace(p: &Proc) -> Option<&kernel::vm::map::Vmspace> {

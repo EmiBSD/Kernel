@@ -960,19 +960,19 @@ impl MachineSignal for Machine {
     }
 
     fn sigcode() -> &'static [u8] {
-        arm64::locore::sigcode_bytes()
+        hal::cpu::sig::sigcode()
     }
 
     fn sigcoderet() -> usize {
-        arm64::locore::sigcoderet_offset()
+        hal::cpu::sig::sigcoderet_offset()
     }
 
     fn sigcodecall() -> usize {
-        arm64::locore::sigcodecall_offset()
+        hal::cpu::sig::sigcodecall_offset()
     }
 
     fn sigfill() -> &'static [u8] {
-        arm64::locore::sigfill_bytes()
+        hal::cpu::sig::sigfill()
     }
 }
 /* </CODE> */

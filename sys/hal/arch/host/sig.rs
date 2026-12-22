@@ -101,6 +101,21 @@ pub fn set_sigreturn(r: Result<Sigset, SigreturnError>) {
     SIGRETURN.with(|c| c.set(r));
 }
 
+/// `sigcoderet - sigcode`: no trampoline runs on the host.
+pub(crate) const SIGCODERET: usize = 0;
+/// `sigcodecall - sigcode`: as [`SIGCODERET`].
+pub(crate) const SIGCODECALL: usize = 0;
+
+/// `sigcode` .. `esigcode`: empty.
+pub(crate) fn sigcode() -> &'static [u8] {
+    &[]
+}
+
+/// `sigfill` .. `esigfill`: empty.
+pub(crate) fn sigfill() -> &'static [u8] {
+    &[]
+}
+
 /// `PROC_PC(p)`: what [`set_user_regs`] set for this test thread (0 before).
 pub(crate) fn proc_pc() -> usize {
     USER_REGS.with(Cell::get).0

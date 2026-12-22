@@ -921,11 +921,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
 
     // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
 
-    /// `sigcoderet - sigcodecall` of the machine's signal trampoline: how far past its system
-    /// call instruction a thread's `PROC_PC` lies during the call (`pin_check` points back).
-    fn sigcode_svc_offset() -> usize {
-        0
-    }
     /// `p->p_vmspace`: the address space of `p`, which `mi_syscall`'s `MAP_STACK` check and
     /// the trap handler's faults use; `None` for a thread without one, which fails the check
     /// (so a glue cannot skip it by forgetting this member).
