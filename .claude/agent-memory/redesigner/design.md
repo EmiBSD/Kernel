@@ -570,3 +570,5 @@ metadata:
 - A claim of the form "every X is wiped" or "no caller does Y" in a module's docs is what a review greps first: name the items it covers instead (N8.2's S3, S4).
 - A child that owns its parent's handle (pf's anchors) frees a detached chain nested on one drop, and a pinned element may have no `Drop` of its own: make the parent a cell of the lock and `take()` it at the removal, so an object off its index holds no other; a climb that is careful with its own handles does not cover the other holders (N8.5b).
 - A C "still alive" panic in a free function becomes a newtype of the not yet shared handle (`PfiKifNew`), taken by the insert and by the free (N8.5b).
+- A C member that only repeats another structure's address (enc(4)'s `sc_ifa.ifa_addr = sdltosa(ifp->if_sadl)`) is not stored: the handle's accessor reads the owner's, and the copy LZ kept goes (N8.6c2a).
+- When a C function gives something up and then allocates, make the room first and give up after: the failure needs no undo and the row in OPENBSD_BUGS is the C's order (enc(4)'s domain change, N8.6c2a).

@@ -733,3 +733,6 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- A `bsd` module that was `adapted` alone owes no `[[module.fn]]` rows, but the first kernel module that lists the same LZ file makes `lz check` ask for every item the `bsd` copy had already given away (a `pub use`d static is a `moved` row to the file that holds it) (N8.6c2a).
+- In a worktree with isolation the harness refuses `git -C reference/emibsd-lz show <pin>:<path>`: read `bsd`'s copy when it is `inherited` or `adapted` and say in the report that LZ was not read directly (N8.6c2a).
+- A `<TESTS>` zone's module is named `mod tests`, whatever it tests (`lz check`) (N8.6c2a).
