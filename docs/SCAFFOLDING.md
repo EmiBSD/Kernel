@@ -553,6 +553,17 @@ The kernel dispatches every entry of the switch through a row of the roles `Char
 
 What N8.8b inherits from this section's review (review 1 of N8.8a, F3): `CharDevice::driver()` and `BlockDevice::driver()` are provided methods nothing stops a row from overriding (`sys/kernel/dev/conf.rs:223`, `:286`); no row overrides them today, and N8.8b's forwarding row for `cdevsw_set`'s console is the one planned override, which brings the guard with it (an `lz check` rule naming the allowed overriders, or a sealed supertrait with a separate forwarding hook).
 
+## IPsec's kernel half compiled beside `bsd`'s (N8.6b)
+
+The SA database is written in `kernel` while `bsd`'s runs; nothing outside `sys/kernel/` names it
+until the joint flip (decision 59).
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The kernel's SA database compiled beside `bsd`'s, unwired | `sys/kernel/netinet/ip_ipsp.rs`, `TcpSignatureXform` in `sys/kernel/netinet/tcp_subr.rs` | `bsd`'s IPsec runs until pf, IPsec and PF_KEY change over together | N8.7, which wires it and deletes `sys/bsd/netinet/ip_ipsp.rs` |
+| `KeyEvents`, `KEY_EVENTS` and `key_events()`: `pfkeyv2_expire` and `pfkeyv2_acquire` through one registered object | `sys/kernel/netinet/ip_ipsp.rs` | the SA database is written before PF_KEY's socket layer, which the C calls directly | N8.6d, whose functions are called by name |
+| `ipsec_keep_invalid` and `ipsec_expire_acquire`, two sysctl words of `ipsec_input.c`, as atomics of the kernel that `bsd` re-exports | `sys/kernel/net/ipsec_hooks.rs`, `sys/bsd/netinet/ipsec_input.rs` | both halves read one word each, so the sysctl node writes one place | N8.7, with `bsd`'s file; the words go to the kernel's `ipsec_input` (N8.6c2) |
+
 ## Arriving
 
 - N8.5g2: the seam through which the unwired pf reaches the mbuf's two pf cache words (`PkthdrPf`, `sys/kernel/net/mbuf.rs`, words `bsd`'s pf writes until the flip), with the mbuf's one-word pcb handle (decision 59's D3) at the flip.

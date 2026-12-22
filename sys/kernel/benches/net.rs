@@ -293,6 +293,10 @@
 //!     op, through `ipv4_input`: the first queued (`IPQ`'s mutex, an `ipq` and an `ipqe` from
 //!     their pools), the second completing it (the chain joined, the header rewritten, the
 //!     records freed) and the datagram delivered, then freed.
+//! - IPsec's rows (N8.6b1), whose "before" are `sys/bsd/benches/legacy_ipsec.rs`'s:
+//!   - `ipsec.gettdb`: `gettdb` of one of 1,024 SAs between two hosts and its handle's drop,
+//!     under the shared net lock (its reader made once, as a packet's is): `tdb_sadb_mtx`,
+//!     the hash, the bucket's walk, the reference.
 //! - The IPv6 address rows (N6.5a; "before" = `bsd`'s `in6_ifawithscope` over LZ's records at
 //!   the slice's base, in a scratch test; written at N6.5a, run at the N6.5 close, decision
 //!   50): an Ethernet interface with a link-local and a global address (the kernel's records,
@@ -794,6 +798,7 @@ fn main() {
         .chain(INET6_OUTPUT_ROWS.iter())
         .chain(INET6_INPUT_ROWS.iter())
         .chain(RADIX_ROWS.iter())
+        .chain(IPSEC_ROWS.iter())
         .copied()
         .collect();
     if args.first().map(String::as_str) == Some("list") {
@@ -1075,6 +1080,7 @@ fn main() {
     inet6_output_rows(&wanted, &report);
     inet6_input_rows(&wanted, &report);
     radix_rows(&wanted, &report);
+    ipsec_rows(&wanted, &report);
 }
 
 /// The mbuf's rows (N6.1, decision 43), the same ops as the before rows on LZ's shape.
@@ -4986,5 +4992,68 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     if wanted(RADIX_ROWS[6]) {
         report(RADIX_ROWS[6], worst(65_536));
     }
+}
+
+/// IPsec's rows (the module's doc).
+const IPSEC_ROWS: [&str; 1] = ["ipsec.gettdb"];
+
+fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use hal::sync::netlock::NetHeld;
+    use kernel::netinet::ip_ipsp::{gettdb, ipsp_init, puttdb, tdb_alloc};
+    use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::in_::{IPPROTO_ESP, InAddr, SockaddrIn};
+    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+
+    /// The SAs on the tables.
+    const SAS: u32 = 1024;
+    /// `IPPROTO_ESP` as an SA names it.
+    const ESP: u8 = IPPROTO_ESP as u8;
+
+    if !wanted(IPSEC_ROWS[0]) {
+        return;
+    }
+    let su = |a: [u8; 4]| {
+        SockaddrUnion::from_sin(&SockaddrIn {
+            sin_len: size_of::<SockaddrIn>() as u8,
+            sin_family: AF_INET,
+            sin_addr: InAddr {
+                s_addr: u32::from_ne_bytes(a),
+            },
+            ..SockaddrIn::default()
+        })
+    };
+    let (src, dst) = (su([10, 0, 2, 1]), su([10, 0, 2, 15]));
+    ipsp_init();
+    {
+        let w = NETLOCK.write();
+        let held = need(NetHeld::of(&w), "the net lock");
+        let mut net = held.writer();
+        for i in 0..SAS {
+            let tdb = tdb_alloc(0);
+            let n = tdb.n.get_mut(&mut net);
+            n.tdb_spi = (0x1_0000 + i).to_be();
+            n.tdb_sproto = ESP;
+            n.tdb_src = src;
+            n.tdb_dst = dst;
+            puttdb(&mut net, &tdb);
+        }
+    }
+    let r = NETLOCK.read();
+    let held = need(NetHeld::of(&r), "the net lock");
+    let net = held.reader();
+    let mut found = 0usize;
+    let row = measure(OPS, || {
+        let t = Instant::now();
+        for i in 0..OPS as u32 {
+            let spi = (0x1_0000 + i % SAS).to_be();
+            found += usize::from(gettdb(&net, 0, black_box(spi), black_box(&dst), ESP).is_some());
+        }
+        t.elapsed()
+    });
+    if found != OPS * (REPS + 1) {
+        eprintln!("net: gettdb missed an SA");
+        std::process::exit(1);
+    }
+    report(IPSEC_ROWS[0], row);
 }
 /* </CODE> */

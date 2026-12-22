@@ -13079,6 +13079,61 @@ native = ["IpsecIdsNew", "sys/bsd/netinet/ip_ipsp.rs::IpsecIds::new"]
 kind = "merged"
 
 [[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecPolicy::default"
+native = ["IpsecPolicy::new", "sys/bsd/netinet/ip_ipsp.rs::IpsecPolicy::default"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::set_flags"
+native = ["TdbGuard::set_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::set_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::clr_flags"
+native = ["TdbGuard::clr_flags", "sys/bsd/netinet/ip_ipsp.rs::Tdb::clr_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"
+native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_amxkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"
+native = ["SaKey", "sys/bsd/netinet/ip_ipsp.rs::Tdb::tdb_emxkey"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Tdb::default"
+native = ["Tdb::new", "sys/bsd/netinet/ip_ipsp.rs::Tdb::default"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbCrypto"
+native = ["TdbN", "sys/bsd/netinet/ip_ipsp.rs::TdbCrypto"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfInitFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInitFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfInputFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfInputFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::XfOutputFn"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::XfOutputFn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::Xformsw"
+native = ["IpsecXform", "sys/bsd/netinet/ip_ipsp.rs::Xformsw"]
+kind = "renamed"
+
+[[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecFlows"
 native = ["IdsFlow", "sys/bsd/netinet/ip_ipsp.rs::IpsecFlows"]
 kind = "renamed"
@@ -13092,6 +13147,66 @@ kind = "merged"
 lz = "sys/netinet/ip_ipsp.rs::flows"
 native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::flows"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TDB_SADB_MTX"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_SADB_MTX"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TDB_TABLES"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::TDB_TABLES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tables"
+native = ["TDB_SADB", "sys/bsd/netinet/ip_ipsp.rs::tables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::random_siphash_key"
+native = ["sys/kernel/fs/subr.rs::siphash_key", "sys/bsd/netinet/ip_ipsp.rs::random_siphash_key"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_hash"
+native = ["TdbTables::hash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_hash"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::sa_prefix_eq"
+native = ["su_matches", "sys/bsd/netinet/ip_ipsp.rs::sa_prefix_eq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_of"
+native = ["tdb_expired", "sys/bsd/netinet/ip_ipsp.rs::tdb_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"
+native = ["tdb_rehash", "sys/bsd/netinet/ip_ipsp.rs::TdbTables::tdb_rehash"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_unlink"
+native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_unlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_chain_unlink"
+native = ["tdb_unlink_locked", "sys/bsd/netinet/ip_ipsp.rs::tdb_chain_unlink"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_free"
+native = ["TdbN::drop", "sys/bsd/netinet/ip_ipsp.rs::tdb_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_address"
+native = ["IpspAddress", "sys/bsd/netinet/ip_ipsp.rs::ipsp_address"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::ipsec_id_size"
@@ -13144,7 +13259,7 @@ notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the
 rust = "sys/bsd/netinet/ipsec_input.rs"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
+adapted_by = ["sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ipsec_output.rs"

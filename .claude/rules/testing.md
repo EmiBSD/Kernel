@@ -98,6 +98,11 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
+   identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
+   log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
+   tests' turn; a test that also takes a pf tag takes pf's turn after it
+   (`pf_tag_test_setup`);
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
