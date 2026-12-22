@@ -813,3 +813,4 @@ metadata:
 - Count the `#[test]`s before the commit message is used, not in the same call: a wrong count in a message can only be corrected in a later one (N8.5i).
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
+- A `pub(crate)` function called only under a feature that is off warns `dead_code` in the kernel that boots, and only there: before handing back, `just cargo check -p kernel` with no feature besides the tests' ones (N8.5j).
