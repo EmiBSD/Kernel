@@ -124,11 +124,11 @@ const ENC_MAX_UNITS: u32 = 4096;
 /// `struct enc_softc`: one enc interface, its driver and its fake interface address.
 pub struct Enc {
     /// `sc_if`: virtual interface.
-    sc_if: Ifnet,
+    netif: Ifnet,
     /// `sc_unit`.
-    sc_unit: u32,
+    unit: u32,
     /// `sc_ifa`: needed to attach rtentry; its address is the interface's link-level name.
-    sc_ifa: IfaddrLinked,
+    ifa: IfaddrLinked,
 }
 
 /// A table of softcs by a small number: `NULL` in the C until its first slot is needed.
@@ -164,7 +164,7 @@ impl EncTables {
         if self.default_of(rdomain).is_none() {
             put(&mut self.by_rdomain, rdomain, Some(sc));
             // Indicate that this interface is the rdomain default
-            sc.sc_if.if_link_state.set(LINK_STATE_UP);
+            sc.netif.if_link_state.set(LINK_STATE_UP);
         }
         Ok(())
     }
@@ -172,7 +172,7 @@ impl EncTables {
     /// `enc_unsetif(ifp)`: if `sc` is its routing domain's default, the next enc interface of
     /// the domain, in unit order, takes over.
     fn unset(&mut self, sc: &'static Enc) {
-        let rdomain = sc.sc_if.if_rdomain.get();
+        let rdomain = sc.netif.if_rdomain.get();
 
         if !self
             .default_of(rdomain)
@@ -181,7 +181,7 @@ impl EncTables {
             return;
         }
 
-        sc.sc_if.if_link_state.set(LINK_STATE_UNKNOWN);
+        sc.netif.if_link_state.set(LINK_STATE_UNKNOWN);
 
         let next = self
             .by_unit
@@ -189,9 +189,9 @@ impl EncTables {
             .flat_map(|t| t.iter())
             .flatten()
             .copied()
-            .find(|n| !core::ptr::eq(*n, sc) && n.sc_if.if_rdomain.get() == rdomain);
+            .find(|n| !core::ptr::eq(*n, sc) && n.netif.if_rdomain.get() == rdomain);
         if let Some(n) = next {
-            n.sc_if.if_link_state.set(LINK_STATE_UP);
+            n.netif.if_link_state.set(LINK_STATE_UP);
         }
         put(&mut self.by_rdomain, rdomain, next);
     }
@@ -320,14 +320,14 @@ pub fn enc_clone_create(unit: i32) -> Result<(), Errno> {
     }
 
     let sc = Enc {
-        sc_if: Ifnet::new(),
-        sc_unit: unit,
-        sc_ifa: IfaddrLinked::new(),
+        netif: Ifnet::new(),
+        unit,
+        ifa: IfaddrLinked::new(),
     };
     // Leaked: the deviation in the module's docs.
     let sc: &'static Enc = MBox::leak(MBox::new(M_DEVBUF, M_NOWAIT, sc).ok_or(Errno::ENOBUFS)?);
 
-    let ifp = &sc.sc_if;
+    let ifp = &sc.netif;
     ifp.if_type.set(IFT_ENC);
     ifp.if_xflags.set(IFXF_CLONED);
     // if_softc, if_output, if_ioctl: the driver's.
@@ -346,7 +346,7 @@ pub fn enc_clone_create(unit: i32) -> Result<(), Errno> {
     // A route needs an interface address (rtrequest) and enc(4) has none at the link level:
     // this empty AF_LINK one stands for it, reading the interface's link-level name.
     if_alloc_sadl(ifp);
-    sc.sc_ifa.ifa.ifa_ifp.set(Some(ifp));
+    sc.ifa.ifa.ifa_ifp.set(Some(ifp));
 
     bpfattach(&ifp.if_bpf, ifp, DLT_ENC, ENC_HDRLEN as u32);
 
@@ -371,22 +371,22 @@ pub fn enc_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
     let sc = enc_of(ifp);
 
     // Protect users from removing enc0
-    if sc.sc_unit == 0 {
+    if sc.unit == 0 {
         return Err(Errno::EPERM);
     }
 
     net_locked(|net| {
         let mut w = net.writer();
         let t = ENC_TABLES.get_mut(&mut w);
-        put(&mut t.by_unit, sc.sc_unit, None);
+        put(&mut t.by_unit, sc.unit, None);
         t.unset(sc);
     });
 
     if_detach(ifp);
-    if !sc.sc_ifa.ifa_refcnt.rele() {
+    if !sc.ifa.ifa_refcnt.rele() {
         kpanic(format_args!(
             "enc_clone_destroy: ifa refcnt has {} refs",
-            sc.sc_ifa.ifa_refcnt.read()
+            sc.ifa.ifa_refcnt.read()
         ));
     }
     // free(sc, M_DEVBUF, sizeof(*sc)): kept (the module's deviations).
@@ -397,7 +397,7 @@ pub fn enc_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
 /// interface between the domains' defaults and goes on (`ENOTTY`, which `if_setrdomain`
 /// takes for success); `ENOTTY` for the rest.
 fn enc_ioctl(sc: &'static Enc, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
-    let ifp = &sc.sc_if;
+    let ifp = &sc.netif;
 
     match cmd {
         SIOCSIFADDR | SIOCSIFDSTADDR | SIOCSIFFLAGS => {
@@ -431,7 +431,7 @@ fn enc_lookup(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static E
 
     // Check if the caller wants to get a non-default enc interface
     if unit > 0 {
-        return slot(&t.by_unit, unit).filter(|sc| sc.sc_if.if_rdomain.get() == rdomain);
+        return slot(&t.by_unit, unit).filter(|sc| sc.netif.if_rdomain.get() == rdomain);
     }
 
     // Otherwise return the default enc interface for this rdomain. A domain past
@@ -443,7 +443,7 @@ fn enc_lookup(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static E
 /// default one of `rdomain` for unit 0. One load a packet; the reader is the C's
 /// `NET_ASSERT_LOCKED()`.
 pub fn enc_getif(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static Ifnet> {
-    enc_lookup(net, rdomain, unit).map(|sc| &sc.sc_if)
+    enc_lookup(net, rdomain, unit).map(|sc| &sc.netif)
 }
 
 /// `enc_getifa(rdomain, unit)`: the fake link address of the interface [`enc_getif`] finds,
@@ -451,7 +451,7 @@ pub fn enc_getif(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'stati
 pub fn enc_getifa(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<IfaddrRef> {
     let sc = enc_lookup(net, rdomain, unit)?;
 
-    Some(IfaddrRef::Linked(LinkedIfa::new(&sc.sc_ifa)))
+    Some(IfaddrRef::Linked(LinkedIfa::new(&sc.ifa)))
 }
 
 /// The enc interfaces forgotten, the tables never freed: they live in an earlier test's
@@ -533,7 +533,7 @@ mod tests {
 
     /// The unit `enc_getif(rdomain, unit)` finds.
     fn getif(rdomain: u32, unit: u32) -> Option<u32> {
-        read(|net| enc_getif(net, rdomain, unit)).map(|ifp| enc_of(ifp).sc_unit)
+        read(|net| enc_getif(net, rdomain, unit)).map(|ifp| enc_of(ifp).unit)
     }
 
     /// `if_setrdomain`, as `ifioctl` calls it.
@@ -851,7 +851,7 @@ mod tests {
         assert!(read(|net| enc_getifa(net, 0, 2)).is_none());
         for unit in [0, 1] {
             let ifa = read(|net| enc_getifa(net, 0, unit)).expect("enc1's address");
-            assert!(ifa.is(&sc.sc_ifa.ifa));
+            assert!(ifa.is(&sc.ifa.ifa));
             assert_eq!(ifa.count(), 2);
             assert!(ifa.ifa_ifp.get().is_some_and(|i| core::ptr::eq(i, ifp)));
             let w = NETLOCK.read();
@@ -867,7 +867,7 @@ mod tests {
             assert_eq!(sa.family(), sysdefs::net::socket::AF_LINK);
             assert!(ifa.ifa_netmask(&net).is_none() && ifa.ifa_dstaddr(&net).is_none());
         }
-        assert_eq!(sc.sc_ifa.ifa_refcnt.read(), 1);
+        assert_eq!(sc.ifa.ifa_refcnt.read(), 1);
         assert_eq!(destroy(1), Ok(()));
     }
 
