@@ -1417,7 +1417,8 @@ mod tests {
         };
         use crate::net::pf_ioctl::{PF_TAG_PL, PF_TAGS};
         use crate::net::pfkeyv2::{
-            PFKEYV2_AUTHENTICATION_KEY, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT, SADB_EXT_SA,
+            PFKEYV2_AUTHENTICATION_KEY, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT,
+            SADB_EXT_LIFETIME_CURRENT, SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_EXT_SA,
             SADB_X_EXT_COUNTER, SADB_X_EXT_IFACE, SADB_X_EXT_MTU, SADB_X_EXT_RDOMAIN,
             SADB_X_EXT_REPLAY, SADB_X_EXT_SATYPE2, SADB_X_EXT_TAG, SADB_X_EXT_TAP,
             SADB_X_EXT_UDPENCAP, sadb_ext, sadb_headers_new,
@@ -1426,6 +1427,63 @@ mod tests {
         use crate::net::pfvar::{PfTagname, pf_pool_init};
         use crate::netinet::in_::IPPROTO_ESP;
         use crate::netinet::ip_ipsp::{ipsp_reset, tdb_alloc, tdb_unref};
+
+        /// The extensions an SA imports.
+        const IMPORTED: [u16; 13] = [
+            SADB_EXT_SA,
+            SADB_EXT_LIFETIME_CURRENT,
+            SADB_EXT_LIFETIME_HARD,
+            SADB_EXT_LIFETIME_SOFT,
+            SADB_EXT_KEY_AUTH,
+            SADB_EXT_KEY_ENCRYPT,
+            SADB_EXT_IDENTITY_SRC,
+            SADB_EXT_IDENTITY_DST,
+            SADB_X_EXT_UDPENCAP,
+            SADB_X_EXT_RDOMAIN,
+            SADB_X_EXT_TAG,
+            SADB_X_EXT_TAP,
+            SADB_X_EXT_IFACE,
+        ];
+        /// The flags of the bounds of a hard and a soft lifetime.
+        const BOUNDS: u32 = TDBF_ALLOCATIONS
+            | TDBF_BYTES
+            | TDBF_TIMER
+            | TDBF_FIRSTUSE
+            | TDBF_SOFT_ALLOCATIONS
+            | TDBF_SOFT_BYTES
+            | TDBF_SOFT_TIMER
+            | TDBF_SOFT_FIRSTUSE;
+        /// Every flag an import sets.
+        const SET: u32 = BOUNDS
+            | TDBF_INVALID
+            | TDBF_PFS
+            | TDBF_TUNNELING
+            | TDBF_UDPENCAP
+            | TDBF_ESN
+            | TDBF_IFACE;
+
+        /// Half of the bounds of `m`'s lifetimes made 0, which the generator never says.
+        fn unbound(r: &mut Rng, m: &mut [u8], pid: i32) {
+            let lifetimes: Vec<usize> = kp::pfkeyv2_parsemessage(m, pid).map_or_else(
+                |_| Vec::new(),
+                |h| {
+                    testmsg::layout(&h)
+                        .into_iter()
+                        .filter(|l| {
+                            (SADB_EXT_LIFETIME_CURRENT..=SADB_EXT_LIFETIME_SOFT).contains(&l.0)
+                        })
+                        .map(|l| l.1)
+                        .collect()
+                },
+            );
+            for off in lifetimes {
+                for (at, len) in [(4, 4), (8, 8), (16, 8), (24, 8)] {
+                    if r.one_in(2) {
+                        m[off + at..][..len].fill(0);
+                    }
+                }
+            }
+        }
 
         /// What this file's `f` writes in a zeroed buffer as extension `t`, whose type the C
         /// leaves to `pfkeyv2_sendmessage`.
@@ -1471,11 +1529,17 @@ mod tests {
         b.n.get_mut(net).tdb_sproto = IPPROTO_ESP as u8;
 
         let pid = crate::machine::cpu::curproc().map_or(0, |p| p.process().ps_pid);
-        let (mut messages, mut keys, mut pairs, mut tags) = (0, 0, 0, 0);
+        // What the messages had: each extension, the pairs of identities as they are and
+        // swapped; and the flags some message set and some message cleared.
+        let mut seen = [0; IMPORTED.len()];
+        let mut pairs = [0; 2];
+        let (mut set, mut cleared) = (0, 0);
         for seed in [0x6b3, 20_261_222] {
             let mut r = Rng(seed);
             for i in 0..2_000 {
-                let m = testmsg::message(&mut r, pid);
+                let mut m = testmsg::message(&mut r, pid);
+                unbound(&mut r, &mut m, pid);
+                let m = m;
                 let what = (seed, i);
                 let mut copy = m.clone();
                 let mut hdr = sadb_headers_new();
@@ -1485,11 +1549,16 @@ mod tests {
                     continue;
                 };
                 assert!(verdict, "{what:?}");
-                messages += 1;
+                for (n, t) in seen.iter_mut().zip(IMPORTED) {
+                    *n += u32::from(h.seen() & (1 << t) != 0);
+                }
 
-                // In.
+                // In, over no flag or over any: an import clears some too.
+                let before = if r.one_in(2) { 0 } else { r.next_u64() as u32 };
                 a.clr_flags(!0);
+                a.set_flags(before);
                 b.lock().clr_flags(!0);
+                b.lock().set_flags(before);
                 let mut ai = IpsecInit {
                     ii_enckey: &[],
                     ii_authkey: &[],
@@ -1553,6 +1622,8 @@ mod tests {
                 let kids = kc::import_identities(&h, swapped);
 
                 assert_eq!(a.tdb_flags.get(), b.tdb_flags(), "{what:?}");
+                set |= b.tdb_flags() & !before;
+                cleared |= before & !b.tdb_flags();
                 assert_eq!(
                     (ai.ii_encalg, ai.ii_authalg, ai.ii_compalg),
                     (bi.ii_encalg, bi.ii_authalg, bi.ii_compalg)
@@ -1564,19 +1635,24 @@ mod tests {
                 );
                 assert_eq!(ids.is_some(), kids.is_some(), "{what:?}");
                 if let (Some(x), Some(y)) = (ids, &kids) {
-                    pairs += 1;
-                    let mut table = sadb_headers_new();
-                    let got = ours(|s| kc::export_identities(s, y, swapped));
-                    // SAFETY: `lz` gives a zeroed buffer of 1024 bytes, and the two extensions
-                    // fit it: the kernel's, of the same identities, have just fitted the 1008
-                    // of its writer, which answers ENOBUFS (a panic here) for more.
-                    let mut want = lz(SADB_EXT_IDENTITY_SRC, |p| unsafe {
-                        export_identities(p, x, swapped, &mut table);
-                    });
-                    let dst = table[usize::from(IdentSlot::Dst as u16)].addr()
-                        - table[usize::from(IdentSlot::Src as u16)].addr();
-                    want[dst + 2..dst + 4].copy_from_slice(&SADB_EXT_IDENTITY_DST.to_ne_bytes());
-                    assert_eq!(got, want, "{what:?}");
+                    pairs[usize::from(swapped)] += 1;
+                    // On the side they came from, and on the other: which one is the local
+                    // one shows only there.
+                    for swapped in [swapped, !swapped] {
+                        let mut table = sadb_headers_new();
+                        let got = ours(|s| kc::export_identities(s, y, swapped));
+                        // SAFETY: `lz` gives a zeroed buffer of 1024 bytes, and the two extensions
+                        // fit it: the kernel's, of the same identities, have just fitted the 1008
+                        // of its writer, which answers ENOBUFS (a panic here) for more.
+                        let mut want = lz(SADB_EXT_IDENTITY_SRC, |p| unsafe {
+                            export_identities(p, x, swapped, &mut table);
+                        });
+                        let dst = table[usize::from(IdentSlot::Dst as u16)].addr()
+                            - table[usize::from(IdentSlot::Src as u16)].addr();
+                        want[dst + 2..dst + 4]
+                            .copy_from_slice(&SADB_EXT_IDENTITY_DST.to_ne_bytes());
+                        assert_eq!(got, want, "{what:?}");
+                    }
                 }
                 // Neither copy's reference is given back: its last starts a collector's timeout,
                 // which would free the pair into a later test's memory.
@@ -1684,7 +1760,6 @@ mod tests {
                             "{what:?} {slot:?}"
                         );
                     }
-                    keys += usize::from(!amx.is_empty()) + usize::from(!emx.is_empty());
                     assert_eq!(
                         ours(|s| kc::export_udpencap(s, net, &b)),
                         lz(SADB_X_EXT_UDPENCAP, |p| export_udpencap(p, a))
@@ -1701,9 +1776,11 @@ mod tests {
                         ours(|s| kc::export_rdomain(s, net, &b)),
                         lz(SADB_X_EXT_RDOMAIN, |p| export_rdomain(p, a))
                     );
-                    let tag = lz(SADB_X_EXT_TAG, |p| export_tag(p, a));
-                    assert_eq!(ours(|s| kc::export_tag(s, net, &b)), tag, "{what:?}");
-                    tags += usize::from(tag.len() > 16);
+                    assert_eq!(
+                        ours(|s| kc::export_tag(s, net, &b)),
+                        lz(SADB_X_EXT_TAG, |p| export_tag(p, a)),
+                        "{what:?}"
+                    );
                     assert_eq!(
                         ours(|s| kc::export_tap(s, net, &b)),
                         lz(SADB_X_EXT_TAP, |p| export_tap(p, a))
@@ -1727,13 +1804,14 @@ mod tests {
                 a.tdb_emxkey.set(ptr::null_mut());
             }
         }
-        // The answers were not all the empty ones.
-        assert!(messages > 800, "{messages} messages");
-        assert!(
-            keys > 100 && pairs > 50 && tags > 100,
-            "{keys} {pairs} {tags}"
-        );
+        // Every extension an SA imports was in many messages, identities went in on both
+        // sides, and the imports set each flag they may and cleared each bound's, no other.
+        assert!(seen.iter().all(|&n| n > 30), "{IMPORTED:?}: {seen:?}");
+        assert!(pairs.iter().all(|&n| n > 10), "{pairs:?}");
+        assert_eq!((set, cleared), (SET, BOUNDS));
 
+        a.clr_flags(!0);
+        b.lock().clr_flags(!0);
         tdb_unref(Some(a));
         drop(b);
         assert_eq!(ki::TDB_POOL.nout(), nout, "the kernel's SA went back");

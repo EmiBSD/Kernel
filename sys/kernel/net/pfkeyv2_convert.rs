@@ -164,7 +164,8 @@
 //!   past the message's block, and what they find there becomes the end of the tag's name,
 //!   which `SADB_GET` shows (`docs/OPENBSD_BUGS.md` row 631). Here the extension's bytes are
 //!   copied over a zeroed name: the same messages are accepted, a name with a NUL is the C's,
-//!   one without it ends with its extension.
+//!   one without it ends with its extension, and so can be the name a pf rule's `tagged`
+//!   says, which the C's longer one is not.
 //! - `import_iface` (`:945-953`) sets `TDBF_IFACE` in `tdb_flags`, which `tdb_mtx` guards,
 //!   without that mutex: against pfsync(4), which clears its own flag under it from a softnet
 //!   task, one of the two changes can be lost (`docs/OPENBSD_BUGS.md` row 630). Here the flags
@@ -202,7 +203,13 @@
 //! - Who may call is a witness: an import takes the exclusive net lock's ([`NetWriter`], the
 //!   lock of the members it writes), an export either holding's; the flags, the counters and
 //!   the replay counter have their own rules in the [`Tdb`]. `import_sa` and `import_lifetime`
-//!   take `tdb_mtx` once, as the C, and `export_replay` for its one read.
+//!   take `tdb_mtx` once, as the C.
+//! - A reply runs its exports twice, to size it and to write it, so that the two cannot
+//!   disagree (the C sizes it from a list of its own, `pfkeyv2.c:769-850`, that reads neither
+//!   the replay counter nor the tag's name). For each SA, then, [`export_replay`] takes
+//!   `tdb_mtx` twice, the C once; and [`export_tag`], of an SA with a tag, walks pf's list of
+//!   tags twice, under pf's tag mutex (row 484), the C once and with no mutex. That is
+//!   `SADB_GET`'s cost and the dumps', control paths both.
 //! - A key is never copied into a value of this module: [`import_key`] lends the message's
 //!   bytes to the [`IpsecInit`] (a pointer and a length in the C), and [`export_key`] lends the
 //!   SA's `SaKey` to the sink, which writes it once, into the [`PfkeyBuf`]. The sizing pass
@@ -2668,6 +2675,15 @@ mod tests {
             import_tag(net, tdb, &pfkeyv2_check(&m, PID).unwrap());
             pf_tag_unref(id);
             assert_eq!(pf_tagname2tag(&web, false), 0, "nobody holds it");
+
+            // Eight bytes and no NUL are the name a rule says (`tagged exactly8`).
+            let mut rule = [0; PF_TAG_NAME_SIZE];
+            rule[..8].copy_from_slice(b"exactly8");
+            let id = pf_tagname2tag(&rule, true);
+            let m = message(b"exactly8");
+            import_tag(net, tdb, &pfkeyv2_check(&m, PID).unwrap());
+            assert_eq!(tdb.n.get(net).tdb_tag(), id);
+            pf_tag_unref(id);
 
             // A tag that is not pf's any more has no name.
             tdb_set_tag(net, tdb, 0);
