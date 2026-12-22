@@ -1511,5 +1511,93 @@ mod tests {
         assert_eq!(core::mem::offset_of!(FqcodelStats, target), 48);
         assert_eq!(core::mem::offset_of!(FqcodelStats, delaysumsq), 64);
     }
+
+    /// LZ's copy and the kernel's (`kernel::net::fq_codel`, N8.5d) on one sequence of packets
+    /// and dequeues, some rolled back: the same packets at the same steps, the same drops and,
+    /// byte for byte, the same statistics at every step, with `qlimit 1` among the shapes.
+    ///
+    /// Not compared: a queue attached over one that holds packets; the copyout of the
+    /// statistics; and what the kernel's fixes change (docs/OPENBSD_BUGS.md 520, 523, 525),
+    /// which `bsd`'s copy still has. The kernel's own tests have them but the copyout.
+    #[test]
+    fn the_kernels_fq_codel_does_the_same() {
+        use crate::net::hfsc::tests::{Did, alone, run, same};
+        use crate::net::if_::tests::{test_ifnet, zeroed_static};
+        use crate::net::ifq::{ifq_attach, ifq_attach_priq, ifq_purge};
+        use crate::net::pfvar::PfiKif;
+
+        if !alone("net::fq_codel::tests::the_kernels_fq_codel_does_the_same") {
+            return;
+        }
+        let _g = setup_net();
+
+        // (flows, quantum, target, interval, qlimit, the longest gap between two steps)
+        let shapes = [
+            (16, 600, 0, 0, 0, 1000),
+            (1, 300, 0, 20_000_000, 200, 2000),
+            (64, 0, 2_000_000, 150_000_000, 40, 500),
+            (8, 600, 0, 0, 1, 500),
+        ];
+        for (flows, quantum, target, interval, qlimit, gap) in shapes {
+            for seed in [0x5d, 20_261_222] {
+                let how = (seed, 6000, gap);
+                let what = std::format!("{flows} flows");
+
+                let ifp = test_ifnet(b"tfqc1");
+                crate::net::if_::if_attach(ifp);
+                ifp.if_mtu.set(1500);
+                // SAFETY: the all-zero kif is valid (`PfAbi`).
+                let kif: &'static PfiKif = unsafe { zeroed_static() };
+                kif.set_pfik_ifp(Some(ifp));
+                let mut q = pf_abi_zeroed::<PfQueuespec>();
+                q.flags = PFQS_FLOWQUEUE;
+                q.flowqueue.flows = flows;
+                q.flowqueue.quantum = quantum;
+                q.flowqueue.target = target;
+                q.flowqueue.interval = interval;
+                q.qlimit = qlimit;
+                let bytes = crate::net::pfvar::pf_abi_bytes(&*q).to_vec();
+                let wire = hal::user::pod_from_bytes(&bytes).expect("a spec");
+                q.set_kif(Some(kif));
+                let q: &'static PfQueuespec = Box::leak(q);
+
+                let fqc = (PFQ_FQCODEL_OPS.pfq_alloc)(ifp);
+                assert_eq!((PFQ_FQCODEL_OPS.pfq_addqueue)(fqc, q), Ok(()));
+                ifq_attach(ifp.if_snd(), IFQ_FQCODEL_OPS, fqc);
+                let old = run(ifp.if_snd(), &[1], how, &|_| {
+                    let mut st = std::vec![0u8; 72];
+                    let mut n = 72;
+                    let ubuf = st.as_mut_ptr().expose_provenance();
+                    assert_eq!((PFQ_FQCODEL_OPS.pfq_qstats)(q, ubuf, &mut n), Ok(()));
+                    st
+                });
+                let drops = kernel::net::ifq::ifq_stats(ifp.if_snd()).2;
+                ifq_purge(ifp.if_snd());
+                ifq_attach_priq(ifp.if_snd());
+
+                let ifp = test_ifnet(b"tfqc2");
+                crate::net::if_::if_attach(ifp);
+                ifp.if_mtu.set(1500);
+                let mut fqc = kernel::net::fq_codel::Fqcodel::new();
+                assert_eq!(fqc.addqueue(&wire, Some(ifp)), Ok(()));
+                kernel::net::ifq::ifq_attach_disc(
+                    ifp.if_snd(),
+                    kernel::net::ifq::Discipline::FqCodel(fqc),
+                );
+                let new = run(ifp.if_snd(), &[1], how, &|_| {
+                    let st = kernel::net::fq_codel::fqcodel_pf_qstats(Some(ifp), 72);
+                    hal::user::bytes_of(&[st.expect("the statistics")]).to_vec()
+                });
+                assert_eq!(kernel::net::ifq::ifq_stats(ifp.if_snd()).2, drops);
+                ifq_purge(ifp.if_snd());
+                ifq_attach_priq(ifp.if_snd());
+
+                same(&what, &old, &new);
+                // The run was one: packets went, and some were dropped by CoDel or the limit.
+                let sent = old.iter().filter(|s| matches!(s.0, Did::Deq(Some(_))));
+                assert!(sent.count() > 1000 && drops > 0, "{what}: {drops}");
+            }
+        }
+    }
 }
 /* </TESTS> */

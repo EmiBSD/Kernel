@@ -12632,13 +12632,13 @@ notes = "N6.3c1: a re-export of hal::sys::net_ethertypes, where LZ's constants m
 rust = "sys/bsd/net/fq_codel.rs"
 lz = ["sys/net/fq_codel.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/fq_codel.rs"]
 
 [[module]]
 rust = "sys/bsd/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/hfsc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_.rs"
@@ -14642,6 +14642,24 @@ status = "redesigned"
 notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked; bsd's types of the same names, embedded in its pfr_ktable, stay until N8.7"
 
 [[module]]
+rust = "sys/lib/sysdefs/net/fq_codel.rs"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel; bsd's types of the same names stay with its fq_codel.rs until N8.7"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/hfsc.rs"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc; bsd's types of the same names stay with its hfsc.rs until N8.7"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::ifq_hif"
+native = []
+kind = "dropped"
+reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the kernel's ifq hands a discipline its own state, so bsd's hfsc takes it as an argument and the kernel's owns it inside the ifq's mutex"
+
+[[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
@@ -14756,11 +14774,605 @@ native = ["IfaddrRef::ifa_broadaddr"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/net/fq_codel.rs"
+crate = "kernel"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval table, the flow queues linked by index, begin and commit one call; an arm of ifq's Discipline and of hfsc's HfscClassQ, attached by tests only until N8.7, when bsd's copy (the second target of the rows) goes"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_initparams"
+native = ["CodelParams::init", "sys/bsd/net/fq_codel.rs::codel_initparams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_freeparams"
+native = ["CodelParams", "sys/bsd/net/fq_codel.rs::codel_freeparams"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_backlog"
+native = ["Codel", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::codel_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_qlength"
+native = ["Fqcodel::enq_at", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_delay"
+native = ["Codel", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_delay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_enqueue"
+native = ["Codel::enqueue", "sys/bsd/net/fq_codel.rs::codel_enqueue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::control_law"
+native = ["Codel::control_law", "CodelParams::next_interval", "sys/bsd/net/fq_codel.rs::control_law"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_next_packet"
+native = ["Codel::next_packet", "Verdict", "sys/bsd/net/fq_codel.rs::codel_next_packet"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_state_change"
+native = ["Codel::state_change", "sys/bsd/net/fq_codel.rs::codel_state_change"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_dequeue"
+native = ["Codel::dequeue", "Codel::drop_head", "sys/bsd/net/fq_codel.rs::codel_dequeue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_commit"
+native = ["Codel::commit", "sys/bsd/net/fq_codel.rs::codel_commit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_purge"
+native = ["Codel::purge", "sys/bsd/net/fq_codel.rs::codel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Codel::set_backlog"
+native = ["Codel::enqueue", "Codel::commit", "sys/bsd/net/fq_codel.rs::Codel::set_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FLOW_DEFICIT_BITS"
+native = ["Flow", "sys/bsd/net/fq_codel.rs::FLOW_DEFICIT_BITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Flow::set_deficit"
+native = ["Flow", "Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::Flow::set_deficit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCF_FIXED_QUANTUM"
+native = ["Fqcodel::addqueue", "sys/bsd/net/fq_codel.rs::FQCF_FIXED_QUANTUM"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Fqcodel::flows"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::Fqcodel::flows"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::FQCODEL_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::IFQ_FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/fq_codel.rs::IFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_PF_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::FQCODEL_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::PFQ_FQCODEL_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::PFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqc_of"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqc_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::classify_flow"
+native = ["Fqcodel::classify_flow", "sys/bsd/net/fq_codel.rs::classify_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_enq"
+native = ["Fqcodel::enq", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::select_queue"
+native = ["Fqcodel::select_queue", "Which", "sys/bsd/net/fq_codel.rs::select_queue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::first_flow"
+native = ["Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::first_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::next_flow"
+native = ["Fqcodel::next_flow", "sys/bsd/net/fq_codel.rs::next_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_enq"
+native = ["sys/kernel/net/ifq.rs::disc_enq", "sys/bsd/net/fq_codel.rs::fqcodel_if_enq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_begin"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_commit"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_purge"
+native = ["sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::fqcodel_if_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_alloc"
+native = ["Fqcodel::new", "sys/bsd/net/fq_codel.rs::fqcodel_pf_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_addqueue"
+native = ["Fqcodel::addqueue", "mtu_quantum", "sys/bsd/net/fq_codel.rs::fqcodel_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_free"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqcodel_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_qlength"
+native = ["Fqcodel::qlength", "sys/bsd/net/fq_codel.rs::fqcodel_pf_qlength"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_enqueue"
+native = ["Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/fq_codel.rs::fqcodel_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/fq_codel.rs::fqcodel_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_free"
+native = ["sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/fq_codel.rs::fqcodel_free"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/hfsc.rs"
+crate = "kernel"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of slots, the tree and the sorted lists linked by slot, begin and commit one call; an arm of ifq's Discipline, attached by tests only until N8.7, when bsd's copy (the last target of the rows) goes; the statistics image is sysdefs'"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::pktcntr_inc"
+native = ["count", "sys/bsd/net/hfsc.rs::pktcntr_inc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClassq"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::HfscClassq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClStats"
+native = ["HfscClass", "sys/bsd/net/hfsc.rs::HfscClStats"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscIf::class_tbl"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::HfscIf::class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clk_per_tick"
+native = ["ClassTbl::advance_vt", "sys/bsd/net/hfsc.rs::hfsc_clk_per_tick"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/hfsc.rs::HFSC_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::IFQ_HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/hfsc.rs::IFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_PF_OPS"
+native = ["HfscIf", "HfscClassQ", "sys/bsd/net/hfsc.rs::HFSC_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::PFQ_HFSC_OPS"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::PFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enabled"
+native = ["hfsc_deferred", "sys/bsd/net/hfsc.rs::hfsc_enabled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hif_of"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hif_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::classq_of"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::classq_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_class_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qops"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::hfsc_class_qops"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_class_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_class_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_more_slots"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_more_slots"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_alloc"
+native = ["class_slots", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_grow_class_tbl"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_grow_class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_alloc"
+native = ["HfscIf::new", "HfscTree::new", "sys/bsd/net/hfsc.rs::hfsc_pf_alloc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_addqueue"
+native = ["HfscIf::addqueue", "HfscTree::addqueue", "Curves", "flow_queue", "sys/bsd/net/hfsc.rs::hfsc_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_free"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hfsc_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_pf_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/hfsc.rs::hfsc_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/hfsc.rs::hfsc_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_free"
+native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/hfsc.rs::hfsc_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_purge"
+native = ["HfscIf::purge", "HfscTree::purge", "sys/bsd/net/hfsc.rs::hfsc_purge"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc_get"
+native = ["internal_sc", "no_curve", "sys/bsd/net/hfsc.rs::hfsc_isc_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_create"
+native = ["HfscTree::class_create", "sys/bsd/net/hfsc.rs::hfsc_class_create"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_destroy"
+native = ["HfscTree::class_destroy", "sys/bsd/net/hfsc.rs::hfsc_class_destroy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_nextclass"
+native = ["ClassTbl::next_class", "sys/bsd/net/hfsc.rs::hfsc_nextclass"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enq"
+native = ["HfscIf::enq", "HfscIf::enq_with", "HfscTree::enq", "sys/bsd/net/hfsc.rs::hfsc_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_begin"
+native = ["HfscIf::deq", "HfscTree::deq", "HfscTree::min_vt", "sys/bsd/net/hfsc.rs::hfsc_deq_begin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_commit"
+native = ["HfscTree::deq", "sys/bsd/net/hfsc.rs::hfsc_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_sc"
+native = ["HfscTree::update_sc", "sys/bsd/net/hfsc.rs::hfsc_update_sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_cl_purge"
+native = ["HfscTree::cl_purge", "sys/bsd/net/hfsc.rs::hfsc_cl_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_active"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_set_active"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_passive"
+native = ["HfscTree::set_passive", "sys/bsd/net/hfsc.rs::hfsc_set_passive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rsc"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_rsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_ed"
+native = ["HfscTree::init_ed", "HfscRuntimeSc::place_at", "sys/bsd/net/hfsc.rs::hfsc_init_ed"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_ed"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_ed"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_d"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_d"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_fsc"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_fsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_parent"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_parent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_vf"
+native = ["ClassTbl::init_vf", "ClassTbl::start_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_init_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_vf"
+native = ["ClassTbl::update_vf", "ClassTbl::advance_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_update_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_cfmin"
+native = ["ClassTbl::update_cfmin", "sys/bsd/net/hfsc.rs::hfsc_update_cfmin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_insert"
+native = ["ClassTbl::list_insert", "ellist", "by_e", "sys/bsd/net/hfsc.rs::hfsc_ellist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_ellist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_update"
+native = ["HfscTree::update_ed", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_ellist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_get_mindl"
+native = ["HfscTree::min_deadline", "sys/bsd/net/hfsc.rs::hfsc_ellist_get_mindl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_insert"
+native = ["ClassTbl::list_insert", "actlist", "by_vt", "sys/bsd/net/hfsc.rs::hfsc_actlist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_actlist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_update"
+native = ["ClassTbl::advance_vt", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_actlist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_firstfit"
+native = ["ClassTbl::first_fit", "sys/bsd/net/hfsc.rs::hfsc_actlist_firstfit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_sc2isc"
+native = ["HfscInternalSc::new", "sys/bsd/net/hfsc.rs::hfsc_sc2isc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_init"
+native = ["HfscRuntimeSc::new", "sys/bsd/net/hfsc.rs::hfsc_rtsc_init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_y2x"
+native = ["HfscRuntimeSc::y2x", "sys/bsd/net/hfsc.rs::hfsc_rtsc_y2x"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_x2y"
+native = ["HfscRuntimeSc::x2y", "sys/bsd/net/hfsc.rs::hfsc_rtsc_x2y"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_min"
+native = ["HfscRuntimeSc::min", "sys/bsd/net/hfsc.rs::hfsc_rtsc_min"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc2sc"
+native = ["HfscInternalSc::external", "sys/bsd/net/hfsc.rs::hfsc_isc2sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_getclstats"
+native = ["HfscClass::stats", "sys/bsd/net/hfsc.rs::hfsc_getclstats"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clh2cph"
+native = ["ClassTbl::find", "ClassTbl::home", "sys/bsd/net/hfsc.rs::hfsc_clh2cph"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/net/ifq.rs"
 crate = "kernel"
 lz = ["sys/net/ifq.rs"]
 status = "redesigned"
-notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test)"
+notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test); N8.5d: the kernel's own fq_codel and hfsc as arms of Discipline, ifq_attach_disc public for them, ifq_q_enter on the typed conditioner"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::PRIQ_OPS"
@@ -14834,12 +15446,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_enter"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_leave"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
@@ -22761,6 +23373,10 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
 reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_ifq.rs"
+reason = "decision 43, N8.5d: the host microbenchmarks of pf's send queue conditioners (ifq.hfsc.enq.deq: a packet through HFSC's root queue and two leaves; ifq.hfsc.fq.enq.deq: the leaf with a flow queue; ifq.fqcodel.enq.deq: FQ-CoDel alone) over bsd's hfsc.rs and fq_codel.rs on host memory and the kernel crate's doubles, the before of the kernel's rows of the same names; a harness = false bench target of bsd, never a kernel image; deleted with the two files at N8.7; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
