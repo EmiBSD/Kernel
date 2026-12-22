@@ -16612,6 +16612,90 @@ kind = "dropped"
 reason = "read l_upcall; the upcall is an argument of the calls that need it"
 
 [[module]]
+rust = "sys/kernel/net/wg_cookie.rs"
+crate = "kernel"
+lz = ["sys/net/wg_cookie.rs"]
+status = "redesigned"
+notes = "N8.4a: WireGuard's handshake MACs, cookies and initiation rate limiting for bsd's if_wg.rs (the kernel's from N8.4b): the maker, the checker's keys and secret and each limiter's table inside their locks, the table an MArray of owned chains of pool items (Bucket, for LZ's RatelimitEntries adapter), the pool this module's own (RATELIMIT_POOL and cookie_init, for LZ's rl_pool), a source a WgPeerEndpoint read through its views; two bugs of the C fixed (OPENBSD_BUGS 542, 543)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_maker_init"
+native = ["CookieMaker::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_checker_init"
+native = ["CookieChecker::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::ratelimit_entry_free"
+native = ["ratelimit_gc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::sin_of"
+native = []
+kind = "dropped"
+reason = "copied a sockaddr_in out of a sockaddr_storage; the source is a WgPeerEndpoint, whose sa_sin does it safely"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::sin6_of"
+native = []
+kind = "dropped"
+reason = "copied a sockaddr_in6 out of a sockaddr_storage; the source is a WgPeerEndpoint, whose sa_sin6 does it safely"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_update_in6"
+native = ["cookie_checker_make_cookie"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::ratelimit_key_in6"
+native = ["ratelimit_allow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::RatelimitEntry::new"
+native = ["ratelimit_allow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::RatelimitEntry::default"
+native = []
+kind = "dropped"
+reason = "an entry is made with its address where it is needed (ratelimit_allow)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::new"
+native = ["ratelimit_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::table"
+native = []
+kind = "dropped"
+reason = "read rl_table; the lock's guard lends the buckets"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::default"
+native = []
+kind = "dropped"
+reason = "a rate limiter is made whole by ratelimit_init"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::CookieMaker::default"
+native = []
+kind = "dropped"
+reason = "a maker is made from the peer's key (CookieMaker::new)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::CookieChecker::default"
+native = []
+kind = "dropped"
+reason = "a checker is made whole, tables included (CookieChecker::new)"
+
+[[module]]
 rust = "sys/kernel/net/bpf.rs"
 crate = "kernel"
 lz = ["sys/net/bpf.rs", "sys/net/bpfdesc.rs"]
