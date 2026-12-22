@@ -566,3 +566,5 @@ metadata:
 - A per-call parameter struct with `&'a mut [&'a mut [u8]]` inside is invariant in `'a`: every other borrow in it (a MAC buffer, keys) must share that lifetime, so helpers take the struct, not its parts (N8.2's `CrpData`).
 - A pool item that borrowed its buffer and key becomes storable (softraid's `cr_crp` per work unit) once the borrows move to a second argument lent per call: that removed the lifetime-laundering `Vec::from_raw_parts` (N8.2).
 - A `pub` struct with one private field cannot use `..Default::default()` from another module (E0451): give it a constructor from the start (N8.2's `Cryptoini::new`).
+- A secret built by value and moved into its place (`*ctx = Ctx::new(key)?`, a clone inside a tuple, `x = y.clone()`) may stay on the stack: a move never runs the source's `Drop`. Key it in place (`set_key(&mut self)`, wiping first so a refusal leaves it zeroed) and clone straight into a `let` (N8.2's review).
+- A claim of the form "every X is wiped" or "no caller does Y" in a module's docs is what a review greps first: name the items it covers instead (N8.2's S3, S4).
