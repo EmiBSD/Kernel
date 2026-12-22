@@ -112,6 +112,9 @@ Four tiers. Every change lands with the tier it belongs to.
    differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
    `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
+   (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
+   off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
+   `testtable::setup` after `testpf::setup` under `testpf::TURN`;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by

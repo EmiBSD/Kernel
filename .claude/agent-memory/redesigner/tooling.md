@@ -762,3 +762,5 @@ metadata:
 - `cargo xtask lz trace` takes one colon (`sys/net/pf.rs:pf_translate`); with `::` it answers "not found in native" for everything (N8.5g1).
 - Clippy does not see a `#[cfg(all(test, ..))] mod tests` as test code: `unwrap` in its helpers (not in its `#[test]` functions) is a finding; use an `Option` field as it is or `unwrap_or_default` (N8.5g1).
 - A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
+- An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
+- Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
