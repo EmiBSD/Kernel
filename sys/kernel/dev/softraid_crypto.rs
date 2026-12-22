@@ -274,14 +274,14 @@ const KDFHINT_UNION_SIZE: usize = size_of::<SrCryptoPbkdf>();
 const KDFPAIR_SIZE: usize = size_of::<SrCryptoKdfpair>();
 
 /// `struct sr_crypto`: a volume's keys. RAID 1C embeds one (`sr1c_crypto`).
-pub struct SrCrypto {
+pub(crate) struct SrCrypto {
     /// Everything but the I/O path's, read and written in thread context; taken after the
     /// volume's metadata lock when both are held.
     state: Rwlocked<CryptoState>,
 }
 
 /// What [`SrCrypto`]'s lock holds.
-pub struct CryptoState {
+pub(crate) struct CryptoState {
     /// `scr_key`: the data keys in the clear while the volume is up.
     key: [[u8; SR_CRYPTO_KEYBYTES]; SR_CRYPTO_MAXKEYS],
     /// `scr_maskkey`.
@@ -326,7 +326,7 @@ impl Drop for CryptoState {
 
 /// The volume's sessions as its requests name them: made once the sessions exist and
 /// shared by every work unit, never changed afterwards.
-pub struct CryptoIo {
+pub(crate) struct CryptoIo {
     /// `scr_alg`.
     alg: i32,
     /// `scr_klen`.
@@ -358,7 +358,7 @@ impl Drop for CryptoIo {
 
 /// `struct sr_crypto_wu` beyond the unit: a work unit's extension
 /// ([`crate::dev::softraidvar::Workunit::ext`]).
-pub struct CryptoWu {
+pub(crate) struct CryptoWu {
     /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write (and an
     /// address-only read's bounce, wiped after the copy back).
     dmabuf: MArray<u8>,
@@ -381,7 +381,7 @@ impl Drop for CryptoWu {
 /// The CRYPTO discipline (`mdd_crypto`), over the process glue `G` of the vnodes its key disk
 /// and its metadata's save go through (the trait's methods, called through `dyn`, cannot be
 /// generic).
-pub struct Crypto<G: ProcGlue> {
+pub(crate) struct Crypto<G: ProcGlue> {
     /// `mdd_crypto`.
     crypto: SrCrypto,
     /// `G`.
@@ -390,14 +390,14 @@ pub struct Crypto<G: ProcGlue> {
 
 impl SrCrypto {
     /// `M_ZERO`: no metadata item, no keys, no key disk, no sessions.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Rwlocked::new("srcrypto", CryptoState::new()),
         }
     }
 
     /// The key disk `sr_ioctl_vol` and `sr_ioctl_disk` report.
-    pub fn key_disk(&self) -> Option<KeyDisk> {
+    pub(crate) fn key_disk(&self) -> Option<KeyDisk> {
         self.state.read().key_disk.as_ref().map(|k| {
             let i = k.meta.scmi();
             KeyDisk {
@@ -436,7 +436,7 @@ fn scr_meta_ref(m: &SdMeta) -> Option<&SrMetaCrypto> {
 }
 
 /// `sr_crypto_discipline_init`: CRYPTO's functions and words.
-pub fn sr_crypto_discipline_init<G: ProcGlue>() -> DisciplineKind {
+pub(crate) fn sr_crypto_discipline_init<G: ProcGlue>() -> DisciplineKind {
     DisciplineKind {
         dis: Box::new(Crypto::<G> {
             crypto: SrCrypto::new(),
@@ -451,7 +451,7 @@ pub fn sr_crypto_discipline_init<G: ProcGlue>() -> DisciplineKind {
 
 /// `sr_crypto_create`: sets up a new CRYPTO volume of exactly one chunk of `coerced_size`
 /// blocks, its crypto metadata and keys.
-pub fn sr_crypto_create<G: ProcGlue>(
+pub(crate) fn sr_crypto_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -474,7 +474,7 @@ pub fn sr_crypto_create<G: ProcGlue>(
 
 /// `sr_crypto_meta_create`: adds the crypto optional metadata to a new volume, gets the mask
 /// key (from userland, or a new key disk), and makes and masks the data keys.
-pub fn sr_crypto_meta_create<G: ProcGlue>(
+pub(crate) fn sr_crypto_meta_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -555,7 +555,7 @@ pub fn sr_crypto_meta_create<G: ProcGlue>(
 
 /// `sr_crypto_set_key`: gets the mask key of an existing volume: the boot loader's `data`,
 /// the key disk, or userland (which first asks for the KDF hint: `EAGAIN`).
-pub fn sr_crypto_set_key<G: ProcGlue>(
+pub(crate) fn sr_crypto_set_key<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -617,7 +617,7 @@ pub fn sr_crypto_set_key<G: ProcGlue>(
 }
 
 /// `sr_crypto_assemble`: brings up an existing volume once its mask key is known.
-pub fn sr_crypto_assemble<G: ProcGlue>(
+pub(crate) fn sr_crypto_assemble<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -722,7 +722,7 @@ fn sr_crypto_encrypt_wu(
 /// copied into the unit's buffer and encrypted there with no lock held (crypto(9) may take
 /// long), and both put back in a second section, whose guard comes back with the encrypted
 /// buffer's address or the error.
-pub fn sr_crypto_write_prepare<'a>(
+pub(crate) fn sr_crypto_write_prepare<'a>(
     sd: &'a Discipline,
     mut st: MutexedGuard<'a, SdState>,
     w: WuId,
@@ -752,7 +752,7 @@ pub fn sr_crypto_write_prepare<'a>(
 
 /// A read's half of `sr_crypto_prepare`: the block its decryption starts at, kept in unit
 /// `w`'s extension for [`sr_crypto_done`] (in the caller's section of the state's lock).
-pub fn sr_crypto_read_prepare(st: &mut SdState, w: WuId, blkno: Daddr) {
+pub(crate) fn sr_crypto_read_prepare(st: &mut SdState, w: WuId, blkno: Daddr) {
     if let Some(cw) = st
         .unit(w)
         .ext
@@ -766,7 +766,7 @@ pub fn sr_crypto_read_prepare(st: &mut SdState, w: WuId, blkno: Daddr) {
 /// `sr_crypto_get_kdf`: copies in userland's `struct sr_crypto_kdfinfo` (`bc_opaque`): its
 /// KDF hint goes to the metadata `meta` (the volume's crypto item), its mask key to
 /// `scr_maskkey`. The caller holds the metadata's and the crypto state's locks.
-pub fn sr_crypto_get_kdf(
+pub(crate) fn sr_crypto_get_kdf(
     bc: &mut BiocCreateraid,
     st: &mut CryptoState,
     meta: Option<&mut SrMetaCrypto>,
@@ -835,7 +835,7 @@ fn ecb_blocks(src: &[u8], dst: &mut [u8], f: impl Fn(&mut [u8; RIJNDAEL128_BLOCK
 /// `sr_crypto_encrypt`: encrypts the plain text `p` into `c` (as long as `p`) under the
 /// 256-bit `key` with `alg` (`SR_CRYPTOM_AES_ECB_256`). `Err(EIO)` is the C's 1 (bad key),
 /// `Err(EINVAL)` its -1 (unknown algorithm). The key schedule is wiped when dropped.
-pub fn sr_crypto_encrypt(p: &[u8], c: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
+pub(crate) fn sr_crypto_encrypt(p: &[u8], c: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
     let mut ctx = RijndaelCtx::default();
 
     match alg {
@@ -857,7 +857,7 @@ pub fn sr_crypto_encrypt(p: &[u8], c: &mut [u8], key: &[u8], alg: u32) -> Result
 }
 
 /// `sr_crypto_decrypt`: decrypts `c` into `p`; see [`sr_crypto_encrypt`].
-pub fn sr_crypto_decrypt(c: &[u8], p: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
+pub(crate) fn sr_crypto_decrypt(c: &[u8], p: &mut [u8], key: &[u8], alg: u32) -> Result<(), Errno> {
     let mut ctx = RijndaelCtx::default();
 
     match alg {
@@ -881,7 +881,7 @@ pub fn sr_crypto_decrypt(c: &[u8], p: &mut [u8], key: &[u8], alg: u32) -> Result
 /// `sr_crypto_calculate_check_hmac_sha1`: `HMAC-SHA1_k(key)` with `k = SHA1(maskkey)`, the
 /// check that tells whether the data keys were decrypted with the right mask key. The
 /// contexts are wiped when dropped.
-pub fn sr_crypto_calculate_check_hmac_sha1(
+pub(crate) fn sr_crypto_calculate_check_hmac_sha1(
     maskkey: &[u8],
     key: &[u8],
     check_digest: &mut [u8; SHA1_DIGEST_LENGTH],
@@ -904,7 +904,7 @@ pub fn sr_crypto_calculate_check_hmac_sha1(
 
 /// `sr_crypto_decrypt_key`: decrypts the data keys from the metadata `meta` with the mask
 /// key and checks them against the stored HMAC; the mask key is forgotten either way.
-pub fn sr_crypto_decrypt_key(
+pub(crate) fn sr_crypto_decrypt_key(
     st: &mut CryptoState,
     meta: Option<&SrMetaCrypto>,
 ) -> Result<(), Errno> {
@@ -949,7 +949,10 @@ pub fn sr_crypto_decrypt_key(
 
 /// `sr_crypto_create_keys`: makes random data keys (AES-XTS-256), stores them masked with
 /// the mask key (AES-256 ECB) and their HMAC check in the metadata `meta`, and forgets them.
-pub fn sr_crypto_create_keys(st: &mut CryptoState, meta: &mut SrMetaCrypto) -> Result<(), Errno> {
+pub(crate) fn sr_crypto_create_keys(
+    st: &mut CryptoState,
+    meta: &mut SrMetaCrypto,
+) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_create_keys\n")
 
     if AES_MAXKEYBYTES < SR_CRYPTO_MAXKEYBYTES {
@@ -990,7 +993,7 @@ pub fn sr_crypto_create_keys(st: &mut CryptoState, meta: &mut SrMetaCrypto) -> R
 /// key of `kdfinfo2` once the one of `kdfinfo1` is shown right (`EPERM` otherwise), and
 /// stores the new KDF hint. Both mask keys are forgotten. The caller holds the metadata's
 /// lock and the crypto state's (`st`, whose plain keys the new check is made over).
-pub fn sr_crypto_change_maskkey(
+pub(crate) fn sr_crypto_change_maskkey(
     ss: &mut ScState,
     st: &CryptoState,
     meta: Option<&mut SrMetaCrypto>,
@@ -1083,7 +1086,7 @@ pub fn sr_crypto_change_maskkey(
 /// `sr_crypto_create_key_disk`: writes a key disk on `dev` (a `RAID` partition not in use):
 /// metadata of a one-chunk `KEYDISK` volume with the volume's UUID, whose optional metadata
 /// holds a new random mask key, also kept in `scr_maskkey`. Returns the key disk's chunk.
-pub fn sr_crypto_create_key_disk<G: ProcGlue>(
+pub(crate) fn sr_crypto_create_key_disk<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1283,7 +1286,7 @@ const OLD_KEYDISK_MASKKEY_OFFSET: usize = size_of::<SrMetaOptHdr>() * size_of::<
 
 /// `sr_crypto_read_key_disk`: reads the key disk on `dev` and loads its mask key into
 /// `scr_maskkey`. Returns the key disk's chunk.
-pub fn sr_crypto_read_key_disk<G: ProcGlue>(
+pub(crate) fn sr_crypto_read_key_disk<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1383,7 +1386,7 @@ pub fn sr_crypto_read_key_disk<G: ProcGlue>(
 }
 
 /// `sr_crypto_free_sessions`: frees the crypto(9) sessions `sid` names and forgets them.
-pub fn sr_crypto_free_sessions(sid: &mut [u64; SR_CRYPTO_MAXKEYS]) {
+pub(crate) fn sr_crypto_free_sessions(sid: &mut [u64; SR_CRYPTO_MAXKEYS]) {
     for s in sid {
         if *s != u64::MAX {
             let _ = crypto_freesession(*s);
@@ -1403,7 +1406,7 @@ fn sr_crypto_num_keys(size: i64) -> Option<usize> {
 /// `sr_crypto_alloc_resources_internal`: the work units with their buffers and crypto
 /// requests, the ccbs, the data keys (decrypted with the mask key: `EPERM` when it is
 /// wrong) and one crypto(9) session per key in use.
-pub fn sr_crypto_alloc_resources_internal(
+pub(crate) fn sr_crypto_alloc_resources_internal(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1521,7 +1524,7 @@ pub fn sr_crypto_alloc_resources_internal(
 
 /// `sr_crypto_free_resources_internal`: the key disk, the sessions, the work units with
 /// their buffers and requests, and the ccbs.
-pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
+pub(crate) fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_free_resources\n")
 
     let (key_disk, io) = crypto.state.write().release();
@@ -1548,7 +1551,7 @@ pub fn sr_crypto_free_resources_internal(sd: &SdRef, crypto: &SrCrypto) {
 /// # Errors
 ///
 /// `EPERM`, the C's `rv = 1`, for every failure, as bioctl(8) sees it from the C.
-pub fn sr_crypto_ioctl_internal<G: ProcGlue>(
+pub(crate) fn sr_crypto_ioctl_internal<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -1650,13 +1653,13 @@ fn sr_crypto_ioctl_cmd(
 /// `sr_crypto_meta_opt_handler_internal`: whether the optional item `om` is the volume's
 /// crypto metadata (`scr_meta`, an `SR_OPT_CRYPTO` item), which [`scr_meta`] finds again
 /// among the metadata's items; any other is left to the generic handler (`false`).
-pub fn sr_crypto_meta_opt_handler_internal(om: &[u8]) -> bool {
+pub(crate) fn sr_crypto_meta_opt_handler_internal(om: &[u8]) -> bool {
     is_crypto_item(om)
 }
 
 /// `sr_crypto_rw`: a write is encrypted into the work unit's buffer, which one ccb then
 /// writes; a read is one ccb into the transfer's buffer, decrypted by [`sr_crypto_done`].
-pub fn sr_crypto_rw(sd: &SdRef, w: WuId) -> Result<(), Errno> {
+pub(crate) fn sr_crypto_rw(sd: &SdRef, w: WuId) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_crypto_rw wu %p\n")
 
     let mut st = sd.state.lock();
@@ -1694,7 +1697,7 @@ pub fn sr_crypto_rw(sd: &SdRef, w: WuId) -> Result<(), Errno> {
 /// `sr_crypto_dev_rw`: the one ccb of the transfer `x` on chunk 0 from block `blkno`,
 /// moving the bytes at `data` (a read's transfer, a write's encrypted buffer); then the unit
 /// is scheduled, in the caller's section of the state's lock.
-pub fn sr_crypto_dev_rw(
+pub(crate) fn sr_crypto_dev_rw(
     sd: &SdRef,
     mut st: MutexedGuard<'_, SdState>,
     w: WuId,
@@ -1763,7 +1766,7 @@ fn sr_crypto_decrypt_xfer(cw: &mut CryptoWu, xs: &mut ScsiXfer) -> Result<(), Er
 /// in place; then the extension goes back into unit `w` and the transfer is completed (one
 /// section of the state's lock, the C's `splbio` around `sr_scsi_done`). A unit without the
 /// midlayer's transfer (RAID 1C's rebuild) is left to its owner.
-pub fn sr_crypto_done(sd: &SdRef, w: WuId, xs: WuXs, mut ext: Option<Box<dyn Any + Send>>) {
+pub(crate) fn sr_crypto_done(sd: &SdRef, w: WuId, xs: WuXs, mut ext: Option<Box<dyn Any + Send>>) {
     let WuXs::Scsi(mut xs) = xs else {
         // RAID 1C
         if ext.is_some() {
@@ -1793,7 +1796,7 @@ pub fn sr_crypto_done(sd: &SdRef, w: WuId, xs: WuXs, mut ext: Option<Box<dyn Any
 
 /// `sr_crypto_hotplug`: disk attach and detach while the volume is up; nothing to do but the
 /// debug print.
-pub fn sr_crypto_hotplug(_sd: &SdRef, _dk: &DiskRef, _action: i32) {
+pub(crate) fn sr_crypto_hotplug(_sd: &SdRef, _dk: &DiskRef, _action: i32) {
     // DNPRINTF(SR_D_MISC, "%s: sr_crypto_hotplug: %s %d\n", DEVNAME(sd->sd_sc),
     //     diskp->dk_name, action)
 }

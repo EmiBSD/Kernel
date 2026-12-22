@@ -142,7 +142,7 @@ enum Raid1cWrite {
 }
 
 /// The RAID 1C discipline (`mdd_raid1c`), over the process glue `G` as CRYPTO's.
-pub struct Raid1c<G: ProcGlue> {
+pub(crate) struct Raid1c<G: ProcGlue> {
     /// `sr1c_raid1.sr1_counter`: the next read's chunk, interleaving the reads.
     counter: AtomicU32,
     /// `sr1c_crypto`.
@@ -152,7 +152,7 @@ pub struct Raid1c<G: ProcGlue> {
 }
 
 /// `sr_raid1c_discipline_init`: RAID 1C's functions and words.
-pub fn sr_raid1c_discipline_init<G: ProcGlue>() -> DisciplineKind {
+pub(crate) fn sr_raid1c_discipline_init<G: ProcGlue>() -> DisciplineKind {
     DisciplineKind {
         dis: Box::new(Raid1c::<G> {
             counter: AtomicU32::new(0),
@@ -168,7 +168,7 @@ pub fn sr_raid1c_discipline_init<G: ProcGlue>() -> DisciplineKind {
 
 /// `sr_raid1c_create`: a new RAID 1C volume of `no_chunk` (two or more) chunks of
 /// `coerced_size` blocks, with CRYPTO's metadata and keys.
-pub fn sr_raid1c_create<G: ProcGlue>(
+pub(crate) fn sr_raid1c_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -196,7 +196,7 @@ pub fn sr_raid1c_create<G: ProcGlue>(
 /// `sr_raid1c_add_offline_chunks`: grows the chunks of the volume's metadata `m` from the
 /// `no_chunk` found to its `ssd_chunk_no`, the missing ones offline place-holders (`NODEV`)
 /// after the last chunk found.
-pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(), Errno> {
+pub(crate) fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(), Errno> {
     let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
     if no_chunk == 0 || no_chunk > chunk_no {
         return Err(Errno::EINVAL);
@@ -217,7 +217,7 @@ pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(
 
 /// `sr_raid1c_assemble`: brings up an existing volume, with place-holders for the chunks
 /// that are missing, once its mask key is known.
-pub fn sr_raid1c_assemble<G: ProcGlue>(
+pub(crate) fn sr_raid1c_assemble<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -284,7 +284,7 @@ fn raid1c_write_action(status: i32, rebuild: bool) -> Raid1cWrite {
 /// ccb on the next readable chunk, a write one ccb on every working chunk, all moving the
 /// bytes at `data` (a read's transfer; a write's encrypted buffer, or the data a rebuild
 /// read, as it is); unit `w` is then scheduled.
-pub fn sr_raid1c_dev_rw(
+pub(crate) fn sr_raid1c_dev_rw(
     sd: &SdRef,
     mut st: MutexedGuard<'_, SdState>,
     counter: &AtomicU32,
@@ -358,7 +358,7 @@ pub fn sr_raid1c_dev_rw(
 
 /// `sr_raid1c_rw`: a write (other than a rebuild's) is encrypted into the work unit's buffer
 /// first; see [`sr_raid1c_dev_rw`].
-pub fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errno> {
+pub(crate) fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_raid1c_rw wu %p\n")
 
     let mut st = sd.state.lock();

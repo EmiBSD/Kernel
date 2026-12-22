@@ -37927,7 +37927,7 @@ reason = "the discipline's own state is its implementer of SrDiscipline (Discipl
 lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_wu_size"
 native = []
 kind = "dropped"
-reason = "a unit's extension is a Box the discipline makes (SrDiscipline::wu_ext); no unit size"
+reason = "a unit's extension is a Box the discipline makes and sets (its alloc_resources); no unit size"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrDiscipline::set_wu_type"
 native = ["SrDiscipline"]
