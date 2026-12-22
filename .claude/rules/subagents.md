@@ -23,8 +23,9 @@ summarises stay authoritative in their own files (`re-engineering.md`, `large-ch
 | `image-worker` | sonnet | no | no | scratchpad | view, crop, resize images so the coordinator's context stays small |
 
 Mechanical vs delicate (the user's split, 2026-10-03): when unsure, it is delicate (opus).
-Concurrency: at most 4 agents run at the same time, and a milestone coordinator runs at most 2
-of its own. That is a ceiling on parallel runs, not on how they start: each agent is still
+Concurrency (the user, 2026-12-21; 4 before): at most 8 agents run at the same time, of which
+at most 4 write and compile (the machine lock and the Mac serve no more) and the rest only read
+(`planner`, `reviewer`, `surveyor`); a milestone coordinator runs at most 2 of its own. That is a ceiling on parallel runs, not on how they start: each agent is still
 launched individually with the Agent tool ("one by one", below), never by a script. There is no
 `external-bugs` role here: a slip found in OpenBSD's C, in QEMU, in EDK2 or in LZ goes to the
 user in the final report, with the evidence; no agent reports anything upstream or to LZ (LZ
