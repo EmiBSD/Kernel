@@ -3229,13 +3229,17 @@ mod tests {
         let _s = setup();
         let mut r = Rng(0x7c);
         let mut c = Conn::new(AF_INET, [true, true]);
+        // Made once: each mbuf and cluster of a test costs a walk of the free pages.
+        let base = segment(AF_INET, 0, &[0; 40], &[]);
         for round in 0..20_000 {
             let mut opts = r.bytes(40);
             for _ in 0..r.below(4) {
                 let at = r.below(40);
                 opts[at] = [0, 1, 2, 4, 8, 10][r.below(6)];
             }
-            let mut b = segment(AF_INET, r.next() as u8, &opts, &[]);
+            let mut b = base.clone();
+            b[33] = r.next() as u8;
+            b[40..].copy_from_slice(&opts);
             // The header may say less than there is, or more than the packet has.
             let hlen = 5 + r.below(11) as u8;
             b[32] = hlen << 4;
@@ -3243,21 +3247,20 @@ mod tests {
             let len = b.len() as u16;
             b[2..4].copy_from_slice(&len.to_be_bytes());
             b[36..38].fill(0);
-            let sum = testpd::cksum(&mbuf(&b, true), AF_INET, TCP, 20);
+            let sum = testpd::cksum(&mbuf(&b, false), AF_INET, TCP, 20);
             b[36..38].copy_from_slice(&sum.to_ne_bytes());
 
             let mut pd = tcp(&b);
-            match round % 40 {
-                // A new state each time, which is slow.
+            match round % 4 {
                 0 => {
                     let st = testpf::state(&testpf::kif("em0"), PF_IN, 2);
                     pf_normalize_tcp_init(&pd, &st.src).unwrap();
                 }
-                1..=13 => {
+                1 => {
                     pf_normalize_mss(&mut pd, 1000).unwrap();
                     sums_are_right(&mut pd);
                 }
-                n => _ = c.pass(n % 2 == 0, &mut pd),
+                _ => _ = c.pass(round % 4 == 2, &mut pd),
             }
             assert_eq!(contents(pd.m.as_ref().unwrap()).len(), b.len());
         }
