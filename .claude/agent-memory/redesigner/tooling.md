@@ -785,3 +785,7 @@ metadata:
 - `git archive <commit> | tar -xmf - -C <private clone>` moves a baseline clone to another commit without git there; the `m` gives every file today's time, or cargo takes the old build for fresh (N8.1b).
 - The guard hook refuses to compile OpenBSD's C from `reference/` into a scratch control: what the C leaves is read in its source, not measured (N8.1b).
 - Never put release bench builds in a hold of the machine lock (12 to 17 minutes each): decision 50 measures at the close; a single-target `just build-release-arm64` to read its disassembly takes 3 minutes and needs no lock (N8.1b).
+- Whether a secret stays on the stack is not settled by searching a painted stack for values one knows: a limb, a sum or a half-shuffled word is none of them. An interpreter of the image's A64 with a taint label per byte names every dead byte that depends on the key and the instruction that stored it; run it first over an image known to leak, or its "clean" means nothing (N8.1b's review).
+- A word a scan prints and cannot name is a finding until its slot is traced to its owner: calling it "the C's" hid X25519's shared secret in the release image (N8.1b's review).
+- `llvm-objdump -M no-aliases` prints a shift amount on a register-offset load whose S bit is clear: a program that reads its text takes the bit from the encoding (N8.1b).
+- The guard hook reads a whole command: the name of a file under `lz/` or `reference/` beside a redirection to a scratch file is refused; read those in a command of their own (N8.1b).
