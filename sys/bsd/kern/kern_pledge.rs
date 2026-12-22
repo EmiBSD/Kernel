@@ -76,7 +76,7 @@ use crate::kern::subr_prf::{Str, panic, uprintf};
 use crate::machine::conf::{bdev_role, cdev_role, cdevsw};
 use crate::machine::copy::copyinstr;
 use crate::machine::cpu::{CPU_CHR2BLK, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_SSE};
-use crate::net::bpf::{BIOCGSTATS, bpfopen};
+use crate::net::bpf::BIOCGSTATS;
 use crate::net::pf_ioctl::pfopen;
 use crate::net::pfvar::{
     DIOCADDRULE, DIOCGETSTATUS, DIOCKILLSRCNODES, DIOCNATLOOK, DIOCRADDTABLES, DIOCRCLRADDRS,
@@ -155,6 +155,7 @@ use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UV
 use kernel::dev::audio::AudioDev;
 use kernel::dev::conf::{CharDevice, DevKind};
 use kernel::dev::diskmap::DiskmapDev;
+use kernel::net::bpf::BpfDev;
 use kernel::tty::pty::{PtcDev, PtmDev};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -1146,7 +1147,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
             fp.ops().fo_ioctl,
             VNOPS.fo_ioctl,
         )
-        && vchr.is_some_and(|vp| cdev_is(vp, bpfopen as DevTypeOpen))
+        && vchr.is_some_and(cdev_role_is::<BpfDev<BsdProcGlue>>)
     {
         return Ok(());
     }
@@ -2081,6 +2082,27 @@ mod tests {
                 "{promises:#x}"
             );
         }
+    }
+
+    /// The bpf arm (N8.8b: `d_open == bpfopen` made the type test for `BpfDev`): tcpdump's
+    /// privsep asks `BIOCGSTATS` with "bpf" on `/dev/bpf`'s nodes only, and never without the
+    /// promise.
+    #[test]
+    fn the_bpf_arm_allows_dev_bpf_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let tcpdump = pledged(PLEDGE_STDIO | PLEDGE_BPF);
+        drop(tcpdump.set_cred(kernel::proc::cred::crget()));
+        let bpf = device_file(tcpdump, makedev(23, 0));
+        let pts = device_file(tcpdump, makedev(5, 0));
+        let null = device_file(tcpdump, crate::machine::conf::getnulldev());
+        assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, &bpf), Ok(()));
+        for other in [&pts, &null] {
+            assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), BIOCGSTATS, &bpf),
+            Err(Errno::ENOSYS)
+        );
     }
 
     /// The disklabel arms (N8.8b): `d_type == D_DISK` made the role's `kind()`, on a disk's

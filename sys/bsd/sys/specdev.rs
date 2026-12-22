@@ -82,15 +82,23 @@ use crate::sys::vnode::{
 };
 use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
+use kernel::base::log::KlogDev;
+use kernel::dev::bio::BioDev;
 use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef};
 use kernel::dev::cons::{CONSMAJOR, CnDev};
 use kernel::dev::diskmap::DiskmapDev;
+use kernel::dev::ipmi::IpmiDev;
 use kernel::dev::rd::RdDev;
+use kernel::dev::rnd::RandomDev;
 use kernel::dev::scsi::cd::CdDev;
 use kernel::dev::scsi::sd::SdDev;
 use kernel::dev::vnd::VndDev;
+use kernel::file::descrip::FiledescDev;
+#[cfg(feature = "fuse")]
+use kernel::fs::fuse::fuse_device::FuseDev;
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
+use kernel::net::bpf::BpfDev;
 use kernel::tty::TtyRef;
 use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
 
@@ -265,6 +273,21 @@ static VND_ROW: VndDev<BsdProcGlue> = VndDev::NEW;
 static RD_ROW: RdDev<BsdProcGlue> = RdDev::NEW;
 /// `/dev/diskmap`, `cdev_disk_init(1,diskmap)`.
 static DISKMAP_ROW: DiskmapDev<BsdProcGlue> = DiskmapDev::NEW;
+/// `/dev/klog`, `cdev_log_init(1,log)`.
+static KLOG_ROW: KlogDev<BsdProcGlue> = KlogDev::NEW;
+/// `/dev/fd/N`, `cdev_fd_init(1,filedesc)`.
+static FILEDESC_ROW: FiledescDev<BsdProcGlue> = FiledescDev::NEW;
+/// `/dev/bpf`, `cdev_bpf_init(NBPFILTER,bpf)`.
+static BPF_ROW: BpfDev<BsdProcGlue> = BpfDev::NEW;
+/// `/dev/random`, `cdev_random_init(1,random)`.
+static RANDOM_ROW: RandomDev<BsdProcGlue> = RandomDev::NEW;
+/// `/dev/bio`, `cdev_bio_init(NBIO,bio)`.
+static BIO_ROW: BioDev<BsdProcGlue> = BioDev::NEW;
+/// `/dev/fuse0`, `cdev_fuse_init(NFUSE,fuse)`.
+#[cfg(feature = "fuse")]
+static FUSE_ROW: FuseDev<BsdProcGlue> = FuseDev::NEW;
+/// `/dev/ipmi`, `cdev_ipmi_init(NIPMI,ipmi)`.
+static IPMI_ROW: IpmiDev<BsdProcGlue> = IpmiDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -277,17 +300,25 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
         CONSMAJOR => &CN_ROW,
         5 => &PTS_ROW,
         6 => &PTC_ROW,
+        7 => &KLOG_ROW,
         SERIAL_MAJOR => match SERIAL_ROW.get() {
             Some(row) => *row,
             None => legacy_cdev(maj),
         },
         13 => &SD_ROW,
         15 => &CD_ROW,
+        22 => &FILEDESC_ROW,
+        23 => &BPF_ROW,
         41 => &VND_ROW,
         AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+        45 => &RANDOM_ROW,
         47 => &RD_ROW,
+        79 => &BIO_ROW,
         81 => &PTM_ROW,
         90 => &DISKMAP_ROW,
+        #[cfg(feature = "fuse")]
+        92 => &FUSE_ROW,
+        96 => &IPMI_ROW,
         _ => legacy_cdev(maj),
     }
 }
@@ -496,6 +527,7 @@ mod tests {
     use crate::sys::types::makedev;
     use crate::sys::unistd::{_PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX};
     use crate::sys::vnode::{VCHR, VopsId, cdevvp, vrele};
+    use kernel::dev::conf::D_CLONE;
 
     #[test]
     fn the_device_switch_is_machine_conf_s() {
@@ -614,6 +646,27 @@ mod tests {
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
         ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
         ("cdev_ptm_init", "oci", "", DevKind::Other, 0, Kq::Null),
+        ("cdev_log_init", "ocri", "", DevKind::Other, 0, Kq::Own),
+        ("cdev_fd_init", "o", "", DevKind::Other, 0, Kq::Null),
+        (
+            "cdev_bpf_init",
+            "ocrwi",
+            "",
+            DevKind::Other,
+            D_CLONE,
+            Kq::Own,
+        ),
+        ("cdev_random_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
+        ("cdev_bio_init", "oci", "", DevKind::Other, 0, Kq::Null),
+        (
+            "cdev_fuse_init",
+            "ocrw",
+            "",
+            DevKind::Other,
+            D_CLONE,
+            Kq::Own,
+        ),
+        ("cdev_ipmi_init", "oci", "", DevKind::Other, 0, Kq::Seltrue),
         ("cdev_disk_init", "ocrwi", "", DevKind::Disk, 0, Kq::Seltrue),
         ("cdev_audio_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
     ];
@@ -648,13 +701,21 @@ mod tests {
         native::<CnDev<BsdProcGlue>>(0, "cdev_cn_init", "cn"),
         native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
         native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
+        native::<KlogDev<BsdProcGlue>>(7, "cdev_log_init", "log"),
         native::<SdDev<BsdProcGlue>>(13, "cdev_disk_init", "sd"),
         native::<CdDev<BsdProcGlue>>(15, "cdev_disk_init", "cd"),
+        native::<FiledescDev<BsdProcGlue>>(22, "cdev_fd_init", "filedesc"),
+        native::<BpfDev<BsdProcGlue>>(23, "cdev_bpf_init", "bpf"),
         native::<VndDev<BsdProcGlue>>(41, "cdev_disk_init", "vnd"),
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
+        native::<RandomDev<BsdProcGlue>>(45, "cdev_random_init", "random"),
         native::<RdDev<BsdProcGlue>>(47, "cdev_disk_init", "rd"),
+        native::<BioDev<BsdProcGlue>>(79, "cdev_bio_init", "bio"),
         native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
         native::<DiskmapDev<BsdProcGlue>>(90, "cdev_disk_init", "diskmap"),
+        #[cfg(feature = "fuse")]
+        native::<FuseDev<BsdProcGlue>>(92, "cdev_fuse_init", "fuse"),
+        native::<IpmiDev<BsdProcGlue>>(96, "cdev_ipmi_init", "ipmi"),
     ];
 
     fn macro_of(init: &str) -> &'static Macro {

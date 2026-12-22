@@ -876,17 +876,24 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
     use crate::dev::audio::{
         NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
     };
+    use crate::dev::bio::{NBIO, bioclose, bioioctl, bioopen};
     use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
     use crate::dev::diskmap::*;
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
+    use crate::dev::ipmi::{NIPMI, ipmiclose, ipmiioctl, ipmiopen};
     use crate::dev::rd::{NRD, rdclose, rdioctl, rdopen, rdread, rdwrite};
+    use crate::dev::rnd::{
+        randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
+    };
     use crate::dev::vnd::{NVND, vndclose, vndioctl, vndopen, vndread, vndwrite};
     use crate::kern::kern_descrip::filedescopen;
+    use crate::kern::subr_log::{logclose, logioctl, logkqfilter, logopen, logread};
     use crate::kern::tty_pty::{
         NPTY, ptcclose, ptckqfilter, ptcopen, ptcread, ptcwrite, ptmclose, ptmioctl, ptmopen,
         ptsclose, ptsopen, ptsread, ptsstop, ptswrite, ptyioctl, ptytty,
     };
     use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
+    use crate::net::bpf::{NBPFILTER, bpfclose, bpfioctl, bpfkqfilter, bpfopen, bpfread, bpfwrite};
     use crate::scsi::cd::{NCD, cdclose, cdioctl, cdopen, cdread, cdwrite};
     use crate::scsi::sd::{NSD, sdclose, sdioctl, sdopen, sdread, sdwrite};
     use crate::sys::conf::*;
@@ -919,6 +926,14 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
+    t[7] = Cell::new(cdev_log_init(
+        1,
+        logopen,
+        logclose,
+        logread,
+        logioctl,
+        logkqfilter,
+    ));
     t[13] = Cell::new(cdev_disk_init(
         NSD, sdopen, sdclose, sdread, sdwrite, sdioctl,
     ));
@@ -926,6 +941,15 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         NCD, cdopen, cdclose, cdread, cdwrite, cdioctl,
     ));
     t[22] = Cell::new(cdev_fd_init(1, filedescopen));
+    t[23] = Cell::new(cdev_bpf_init(
+        NBPFILTER,
+        bpfopen,
+        bpfclose,
+        bpfread,
+        bpfwrite,
+        bpfioctl,
+        bpfkqfilter,
+    ));
     t[41] = Cell::new(cdev_disk_init(
         NVND, vndopen, vndclose, vndread, vndwrite, vndioctl,
     ));
@@ -940,9 +964,19 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         audioioctl,
         audiokqfilter,
     ));
+    t[45] = Cell::new(cdev_random_init(
+        1,
+        randomopen,
+        randomclose,
+        randomread,
+        randomwrite,
+        randomioctl,
+        randomkqfilter,
+    ));
     t[47] = Cell::new(cdev_disk_init(
         NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
     ));
+    t[79] = Cell::new(cdev_bio_init(NBIO, bioopen, bioclose, bioioctl));
     t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));
     t[90] = Cell::new(cdev_disk_init(
         1,
@@ -952,6 +986,22 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         diskmapwrite,
         diskmapioctl,
     ));
+    #[cfg(feature = "fuse")]
+    {
+        use crate::kern::proc_glue::BsdProcGlue;
+        use kernel::fs::fuse::fuse_device::{
+            NFUSE, fuseclose, fusekqfilter, fuseopen, fuseread, fusewrite,
+        };
+        t[92] = Cell::new(cdev_fuse_init(
+            NFUSE,
+            fuseopen::<BsdProcGlue>,
+            fuseclose::<BsdProcGlue>,
+            fuseread::<BsdProcGlue>,
+            fusewrite::<BsdProcGlue>,
+            fusekqfilter::<BsdProcGlue>,
+        ));
+    }
+    t[96] = Cell::new(cdev_ipmi_init(NIPMI, ipmiopen, ipmiclose, ipmiioctl));
     crate::machine::conf::Devsw(t)
 };
 

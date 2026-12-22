@@ -93,20 +93,15 @@
 //! `sysdefs::net::bpf`'s and the device and the taps are the kernel's (`kernel::net::bpf`,
 //! N6.3c1); this module is their adapter, of no logic: the taps and the attach functions
 //! under LZ's names for the drivers, and the device's entry points as plain functions of
-//! `bsd`'s glue for the character device switch (major 23) and `pledge(2)`'s check, which
-//! compare `d_open` with `bpfopen` by address (a generic instantiation has no one address
-//! across codegen units).
+//! `bsd`'s glue for the legacy device switch table (major 23), which the kernel's switch does
+//! not call since N8.8b (`kernel::net::bpf::BpfDev` is the row).
 //!
 //! Upstream: sys/net/bpf.h @ 3ce1f3f79392
 //! Upstream: sys/net/bpf.c @ 3ce1f3f79392
 
-use core::ptr;
-
 use kernel::base::sysctl::SysctlReq;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::{cdevsw, nchrdev};
-use crate::sys::conf::DevTypeOpen;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
@@ -119,8 +114,7 @@ pub use kernel::net::bpf::{
 };
 pub use sysdefs::net::bpf::*;
 
-/// `bpfopen` (the device switch's and `pledge(2)`'s one address): the kernel's for `bsd`'s
-/// glue.
+/// `bpfopen`: the kernel's for `bsd`'s glue.
 pub fn bpfopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
     kernel::net::bpf::bpfopen::<BsdProcGlue>(dev, flag, mode, p)
 }
@@ -150,14 +144,9 @@ pub fn bpfkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
     kernel::net::bpf::bpfkqfilter::<BsdProcGlue>(dev, kn)
 }
 
-/// `bpfilterattach`: the major of `/dev/bpf` found by `bpfsdetach`'s scan of the device
-/// switch (the C makes it at each detach; the table is constant), handed to the kernel's
-/// attach with `bsd`'s glue.
+/// `bpfilterattach`: the kernel's, with `bsd`'s glue (`pdevinit[]`).
 pub fn bpfilterattach(n: i32) {
-    let maj = (0..nchrdev())
-        .find(|&maj| ptr::fn_addr_eq(cdevsw(maj).d_open, bpfopen as DevTypeOpen))
-        .unwrap_or(nchrdev());
-    kernel::net::bpf::bpfilterattach::<BsdProcGlue>(n, maj);
+    kernel::net::bpf::bpfilterattach::<BsdProcGlue>(n);
 }
 
 /// `bpf_sysctl`: `net.bpf.*`, from `net_sysctl`'s `PF_BPF` arm.

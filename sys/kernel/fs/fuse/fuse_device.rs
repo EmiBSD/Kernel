@@ -139,7 +139,10 @@
 //!   bytes, one copy more than the C's), the data into a fresh `M_FUSEFS` block (zeroed by
 //!   `MArray::new`, a pass over the bytes the C's `malloc(M_WAITOK)` does not make: N12's
 //!   row) installed after the copy.
+//! - N8.8b: [`FuseDev`] is fuse(4)'s row of the device switch, its entries the functions
+//!   below.
 
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
@@ -156,6 +159,7 @@ use sysdefs::base::types::{Dev, minor};
 use sysdefs::file::fcntl::O_EXCL;
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
     EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
@@ -265,6 +269,47 @@ fn adopt(f: &Fusebuf) -> FusebufRef {
     match PoolArc::adopt(f) {
         Some(q) => q,
         None => kpanic(format_args!("fuse: fusebuf {f:p} queued with no reference")),
+    }
+}
+
+/// `/dev/fuse0`'s row of the device switch, `cdev_fuse_init(NFUSE,fuse)` (`D_CLONE`: each open
+/// its own channel).
+pub struct FuseDev<G>(PhantomData<fn() -> G>);
+
+impl<G> FuseDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for FuseDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        fuseopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        fuseclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        fuseread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        fusewrite::<G>(dev, uio, ioflag)
+    }
+
+    fn flags(&self) -> u32 {
+        D_CLONE
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        fusekqfilter(dev, kn)
     }
 }
 
