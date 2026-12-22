@@ -1611,16 +1611,19 @@ fn if_watchdog_task(arg: *mut core::ffi::c_void) {
     hal::sync::klock::kernel_unlock();
 }
 
-/// `if_linkstate_task`: `if_linkstate` under the net and kernel locks.
+/// `if_linkstate_task`: `if_linkstate` under the net and kernel locks. The net lock is held
+/// detached: a link state hook gets no proof of it and borrows its own
+/// ([`hal::sync::netlock::lend_detached`]: pfsync(4)'s, which sends).
 fn if_linkstate_task(arg: *mut core::ffi::c_void) {
-    let net = NETLOCK.write();
-    hal::sync::klock::kernel_lock();
+    net_locked(|| {
+        hal::sync::klock::kernel_lock();
 
-    if let Some(ifp) = IfRef::get(timer_ifidx(arg)) {
-        if_linkstate(ifp.ifp(), &net_held(&net));
-    }
+        if let Some(ifp) = IfRef::get(timer_ifidx(arg)) {
+            hal::sync::netlock::lend_detached(|net| if_linkstate(ifp.ifp(), net));
+        }
 
-    hal::sync::klock::kernel_unlock();
+        hal::sync::klock::kernel_unlock();
+    });
 }
 
 /// `if_linkstate(ifp)`: the routing socket and the routes told of the link state (not after a
@@ -2419,14 +2422,14 @@ pub fn if_clone_destroy(name: &[u8]) -> Result<(), Errno> {
         return Err(Errno::ENXIO);
     };
 
-    {
-        let w = NETLOCK.write();
+    // Detached: the link state hooks run (as in `if_linkstate_task`).
+    net_locked(|| {
         if ifp.if_flags.get() & IFF_UP != 0 {
             let s = hal::cpu::intr::splraise(IPL_NET);
-            if_down(ifp, &net_held(&w));
+            hal::sync::netlock::lend_detached(|net| if_down(ifp, net));
             drop(s);
         }
-    }
+    });
 
     ifc.destroy(ifp)
 }
@@ -4988,6 +4991,52 @@ pub(crate) mod tests {
         assert_eq!(with_smr_thread(|| if_clone_destroy(b"tcl3")), Ok(()));
         assert!(if_unit(b"tcl3").is_none());
         assert_eq!(group(b"tcl"), None);
+        hal::sync::klock::kernel_unlock();
+    }
+
+    static HOOK_LINK: OnceStatic<&'static Task> = OnceStatic::new();
+    static LINK_RUNS: AtomicU32 = AtomicU32::new(0);
+
+    /// A link state hook that borrows the net lock's proof; the second run takes it off.
+    fn hook_link(t: &'static (dyn Any + Send + Sync)) {
+        let ifp = t.downcast_ref::<Ifnet>().expect("the interface");
+        hal::sync::netlock::lend_detached(|net| {
+            assert!(!ifp.if_addrlist().is_empty(&net.reader()));
+        });
+        if LINK_RUNS.fetch_add(1, Ordering::Relaxed) == 1
+            && let Some(&me) = HOOK_LINK.get()
+        {
+            if_linkstatehook_del(ifp, me);
+        }
+    }
+
+    /// The two places that run the link state hooks on their own hold the net lock detached,
+    /// as `ifioctl` does: pfsync(4)'s hook sends, so it needs the proof.
+    #[test]
+    fn a_link_state_hook_may_borrow_the_net_lock() {
+        let _g = setup();
+        test_cloner();
+        LINK_RUNS.store(0, Ordering::Relaxed);
+        hal::sync::klock::kernel_lock();
+        assert_eq!(if_clone_create(b"tcl5", 0), Ok(()));
+        let ifp = if_unit(b"tcl5").expect("created");
+        if_put(Some(ifp));
+        if_alloc_sadl(ifp);
+        ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+        let t: &'static Task = HOOK_LINK.get().copied().unwrap_or_else(|| {
+            let t: &'static Task = Box::leak(Box::new(Task::unset()));
+            let _ = HOOK_LINK.set(t);
+            t
+        });
+        t.set_ref(hook_link, ifp);
+        if_linkstatehook_add(ifp, Pin::static_ref(t));
+
+        if_linkstate_task(core::ptr::without_provenance_mut(
+            ifp.if_index.get() as usize
+        ));
+        assert_eq!(LINK_RUNS.load(Ordering::Relaxed), 1);
+        assert_eq!(with_smr_thread(|| if_clone_destroy(b"tcl5")), Ok(()));
+        assert_eq!(LINK_RUNS.load(Ordering::Relaxed), 2);
         hal::sync::klock::kernel_unlock();
     }
 
