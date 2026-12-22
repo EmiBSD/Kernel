@@ -551,3 +551,6 @@ metadata:
 - A test for a race the C has: call the two halves by hand with the racing call in between, then once with the C's order to see the test fail (N8.9a, `EBUSY`).
 - `kernel::fs::testfs::vnode_of(i)` is the first vnode of node `i` in any mount: with a second mount (`mount_on`) use `vnode_in(mp, i)`, or a test reads the other file system's node (N8.9a).
 - A test that takes again a vnode it has given back (`node(i)`, `vput`) uses `vget(vp, 0)`: `vref` asserts a reference already there, and only the `diagnostic` selection shows it (N8.9a).
+- Published packets for a transform (draft-mcgrew-gcm-test, RFC 7634, RFC 3602) are typed from memory at one's peril: decrypt each with `openssl` on the host first, and only then put it in the table; a wrong vector and a wrong transform look the same (N8.6c1b).
+- Per-CPU counters in a test: `testxform::counted(&COUNTERS, f)` gives what `f` moved as (index, by) pairs, so a refusal is checked to count its own counter and no other; comparing the one expected counter would pass with a second one moved (N8.6c1b).
+- A differential test of an output with a random IV can compare only lengths and the decrypted payload: the suites whose IV is the sequence number (CTR, GCM, GMAC, ChaCha20) and NULL give the same bytes on both sides, the CBC ones are proved by each side reading the other's packets (N8.6c1b).
