@@ -85,8 +85,9 @@
 //!   word; the C reads the first, so an AH SA never learns the MTU of its path.
 //! - Kept as the C, row 714: a message about a UDP datagram lowers the MTU of every SA with
 //!   UDP encapsulation between its two addresses, whatever its ports.
-//! - Kept as the C, row 716: `udp_input` hands [`udpencap_input`] the offset of the IPv6
-//!   header's own protocol byte, extension headers or not, and the inner protocol goes there.
+//! - Fixed, row 716 (decision 67): the protocol of ESP in UDP is written where the header chain
+//!   names ESP, as for the other three entries. The C writes it in the IPv6 header itself, over
+//!   the number of its first extension header, and pf then reads the ports from that header.
 //! - An ICMP message cut before the bytes read from it changes nothing: the C reads on.
 //!   `icmp_input` hands over none.
 //! - Four refusals the C does not write, of packets no caller hands over: an IP header not
@@ -821,6 +822,26 @@ fn ipsec_input_disabled<G: ProcGlue>(
     }
 }
 
+/// [`ipsec_common_input`] of the packet `*mp`, whose header chain says where its protocol
+/// `sproto`, at `skip`, is named.
+fn input_named(
+    mp: &mut Option<MbufBox>,
+    skip: i32,
+    af: i32,
+    sproto: i32,
+    udpencap: bool,
+    net: &NetHeld<'_>,
+) -> i32 {
+    let protoff = mp.as_deref().map_or(-1, |m| ipsec_protoff(m, skip, af));
+    if protoff < 0 {
+        // bad packet header chain
+        ipsec_istat(sproto, Stat::Hdrops);
+        drop(mp.take());
+        return IPPROTO_DONE;
+    }
+    ipsec_common_input(mp, skip, protoff, af, sproto, udpencap, net)
+}
+
 /// The three `*46_input`s: a packet of `proto` whose header is at `*offp`, opened, or the raw
 /// sockets' when the protocol is not enabled (`enable`) or pf diverted it to them.
 fn ipsec46_input<G: ProcGlue>(
@@ -838,15 +859,7 @@ fn ipsec46_input<G: ProcGlue>(
         return ipsec_input_disabled::<G>(mp, offp, proto, af, ns, net);
     }
 
-    let protoff = ipsec_protoff(m, *offp, af);
-    if protoff < 0 {
-        // bad packet header chain
-        ipsec_istat(proto, Stat::Hdrops);
-        drop(mp.take());
-        return IPPROTO_DONE;
-    }
-
-    ipsec_common_input(mp, *offp, protoff, af, proto, false, net)
+    input_named(mp, *offp, af, proto, false, net)
 }
 
 /// `ah46_input`: AH's `pr_input`, over IPv4 and IPv6.
@@ -885,17 +898,14 @@ pub fn ipcomp46_input<G: ProcGlue>(
     ipsec46_input::<G>(mp, offp, (IPPROTO_IPCOMP, &IPCOMP_ENABLE), af, ns, net)
 }
 
-/// The end of `udp_input`'s decapsulation of ESP: the datagram `*mp`, whose UDP header is gone,
-/// counted and opened. The arguments and the answer are [`ipsec_common_input`]'s.
-pub fn udpencap_input(
-    mp: &mut Option<MbufBox>,
-    skip: i32,
-    protoff: i32,
-    af: i32,
-    net: &NetHeld<'_>,
-) -> i32 {
+/// The end of `udp_input`'s decapsulation of ESP: the datagram `*mp`, whose UDP header is gone
+/// (the headers before it, whole in the first mbuf, moved over it) and whose ESP is at `skip`,
+/// counted and opened. The answer is [`ipsec_common_input`]'s.
+///
+/// Where ESP is named is looked for here, not told: `udp_input` knows only the IP header.
+pub fn udpencap_input(mp: &mut Option<MbufBox>, skip: i32, af: i32, net: &NetHeld<'_>) -> i32 {
     espstat_inc(EspstatCounters::EspsUdpencin);
-    ipsec_common_input(mp, skip, protoff, af, IPPROTO_ESP, true, net)
+    input_named(mp, skip, af, IPPROTO_ESP, true, net)
 }
 
 /// `ipsec_set_mtu(tdbp, mtu)`: `mtu` is the largest packet that `tdb` made and the path takes:
@@ -2699,46 +2709,105 @@ mod tests {
         let _g = setup();
         for af in FAMILIES {
             let tdb = sa_flags(af, ESP, 0xb1, TDBF_UDPENCAP | TDBF_TUNNELING);
-            let (b, skip, protoff) = sealed(af, None, &[], (ESP, 0xb1, OTHER), &[1; 16]);
+            let (b, skip, _) = sealed(af, None, &[], (ESP, 0xb1, OTHER), &[1; 16]);
             let lock = NETLOCK.read();
             let net = NetHeld::of(&lock).expect("the net lock's witness");
             let mut mp = Some(packet(&b));
-            let (r, moved) = counted(|| udpencap_input(&mut mp, skip, protoff, af.into(), &net));
+            let (r, moved) = counted(|| udpencap_input(&mut mp, skip, af.into(), &net));
             assert_eq!((r, mp.is_some()), (OTHER.into(), true));
             assert!(moved.contains(&("esp", EspstatCounters::EspsUdpencin as usize, 1)));
             assert_eq!(sa_counts(&tdb)[0], 1);
         }
     }
 
-    // Row 716, kept as the C: `udp_input` names the fixed header's protocol byte whatever
-    // comes between that header and UDP. The inner protocol is written over the first
-    // extension header's number, and that header goes on announcing UDP.
+    /// What a reader of the packet `b` finds by its headers alone, as pf and bpf(4) do: the
+    /// transport protocol and its destination port (RFC 8200, 4).
+    fn by_its_headers(b: &[u8]) -> (i32, u16) {
+        let (mut nxt, mut off) = (i32::from(b[6]), 40);
+        while [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, IPPROTO_ROUTING].contains(&nxt) {
+            nxt = b[off].into();
+            off += 8 * (usize::from(b[off + 1]) + 1);
+        }
+        (nxt, u16::from_be_bytes([b[off + 2], b[off + 3]]))
+    }
+
+    // Row 716 (decision 67): the C names the IPv6 header's own protocol byte whatever comes
+    // between that header and UDP.
     #[test]
-    fn the_protocol_of_esp_in_udp_goes_in_the_fixed_header() {
+    fn esp_in_udp_behind_extension_headers_is_read_at_its_ports() {
         let _g = setup();
-        const FIXED: i32 = offset_of!(Ip6Hdr, ip6_nxt) as i32;
-        let udp = IPPROTO_UDP as u8;
-        let tdb = sa_flags(AF_INET6, ESP, 0xb2, TDBF_UDPENCAP | TDBF_TUNNELING);
-        let opts = ext(IPPROTO_UDP, 8, false);
+        enc(0);
+        let udp = IPPROTO_UDP;
+        let hop = Some(IPPROTO_HOPOPTS as u8);
         let dst = Some(IPPROTO_DSTOPTS as u8);
-        let (b, skip, last) = sealed(AF_INET6, dst, &opts, (ESP, 0xb2, OTHER), &[1; 16]);
-        assert_eq!((skip, last), (48, 40));
-        // The offset `udp_input` gives, and the one the header chain has.
-        for (protoff, want) in [
-            (FIXED, (OTHER, udp)),
-            (last, (IPPROTO_DSTOPTS as u8, OTHER)),
-        ] {
+        // The extension headers before UDP, whose bytes the sender chooses.
+        let chains = [
+            (None, std::vec![]),
+            (hop, ext(udp, 8, false)),
+            (dst, ext(udp, 24, false)),
+            (
+                hop,
+                [ext(IPPROTO_DSTOPTS, 16, false), ext(udp, 8, false)].concat(),
+            ),
+        ];
+        let tcp = |port: u16| {
+            let mut t = [0; 20];
+            t[2..4].copy_from_slice(&port.to_be_bytes());
+            t[12] = 0x50;
+            t
+        };
+        for (i, (first, opts)) in (0u32..).zip(chains) {
+            let spi = 0xb20 + i;
+            let tdb = sa_flags(AF_INET6, ESP, spi, TDBF_UDPENCAP);
+            let what = (ESP, spi, IPPROTO_TCP as u8);
+            // As `udp_input` leaves the packet: ESP where UDP was, still named UDP.
+            let (mut b, skip, protoff) = sealed(AF_INET6, first, &opts, what, &tcp(22));
+            b[protoff as usize] = udp as u8;
+            assert_eq!(protoff == 6, opts.is_empty());
+
+            // What pf gets on enc(4), before the packet goes on.
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let saw = Rc::clone(&seen);
+            testpf::answer(Some(Box::new(move |_, _, _, m| {
+                saw.borrow_mut().push(by_its_headers(&whole(&m)));
+                (PF_PASS, Some(m))
+            })));
             let lock = NETLOCK.read();
             let net = NetHeld::of(&lock).expect("the net lock's witness");
             let mut mp = Some(packet(&b));
-            let r = udpencap_input(&mut mp, skip, protoff, V6, &net);
-            // Delivery follows the byte at `protoff`: the right protocol both times.
-            assert_eq!(r, i32::from(OTHER));
-            let mut got = [0; 41];
-            m_copydata(mp.as_ref().expect("the opened packet"), 0, &mut got);
-            assert_eq!((got[FIXED as usize], got[40]), want);
+            let r = udpencap_input(&mut mp, skip, V6, &net);
+            testpf::answer(None);
+            assert_eq!(r, IPPROTO_TCP);
+            assert_eq!(seen.borrow()[..], [(IPPROTO_TCP, 22)]);
+
+            // Of the headers, that byte and the length changed.
+            let got = whole(&mp.expect("the opened packet"));
+            let mut want = b[..skip as usize].to_vec();
+            want[protoff as usize] = IPPROTO_TCP as u8;
+            want[4..6].copy_from_slice(&(got.len() as u16 - 40).to_be_bytes());
+            assert_eq!(got[..skip as usize], want);
+            assert_eq!(sa_counts(&tdb)[0], 1);
         }
-        assert_eq!(sa_counts(&tdb)[0], 2);
+
+        // A chain that does not lead to ESP: refused, before any SA is looked for.
+        let opts = ext(udp, 16, false);
+        let (b, skip, _) = sealed(AF_INET6, hop, &opts, (ESP, 0xb20, OTHER), &[1; 16]);
+        let lock = NETLOCK.read();
+        let net = NetHeld::of(&lock).expect("the net lock's witness");
+        for skip in [skip - 8, skip + 8] {
+            let mut mp = Some(packet(&b));
+            let (r, moved) = counted(|| udpencap_input(&mut mp, skip, V6, &net));
+            assert_eq!((r, mp.is_none()), (IPPROTO_DONE, true));
+            let of = |c: EspstatCounters| ("esp", c as usize, 1);
+            let want = [
+                of(EspstatCounters::EspsHdrops),
+                of(EspstatCounters::EspsUdpencin),
+            ];
+            assert!(
+                moved.len() == 2 && want.iter().all(|w| moved.contains(w)),
+                "{moved:?}"
+            );
+        }
     }
 
     const US: [u8; 4] = [10, 0, 2, 15];
