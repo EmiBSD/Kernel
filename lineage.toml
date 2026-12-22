@@ -15867,6 +15867,33 @@ status = "redesigned"
 notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
 
 [[module]]
+rust = "sys/kernel/net/if_pflog.rs"
+crate = "kernel"
+lz = ["sys/net/if_pflog.rs"]
+status = "redesigned"
+notes = "N8.5i: pflog(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflogattach and its pf's pflog_packet are this module's callers then): Pflog, the softc, is the interface's NetDriver, found by its driver's downcast; pflog_ifs and its size one net cell of 256 slots, one per unit a rule can name (PFLOG_IFS); pflog_packet takes the net lock's proof and works with pf's lock or without it (OPENBSD_BUGS 600), its counters atomic (690)"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::PflogSoftc"
+native = ["Pflog", "sys/bsd/net/if_pflog.rs::PflogSoftc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflogoutput"
+native = ["Pflog::output", "sys/bsd/net/if_pflog.rs::pflogoutput"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflogioctl"
+native = ["Pflog::ioctl", "sys/bsd/net/if_pflog.rs::pflogioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflog_getif"
+native = ["PFLOG_IFS", "sys/bsd/net/if_pflog.rs::pflog_getif"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/if_loop.rs"
 crate = "kernel"
 lz = ["sys/net/if_loop.rs"]

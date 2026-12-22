@@ -32,6 +32,7 @@ pub mod if_enc;
 pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
+pub mod if_pflog;
 pub mod if_var;
 pub mod if_vlan;
 pub mod ifq;
