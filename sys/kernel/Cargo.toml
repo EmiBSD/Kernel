@@ -34,6 +34,12 @@ wsdisplay_compat_rawkbd = []    # `option WSDISPLAY_COMPAT_RAWKBD` -> dev::wscon
 wsdisplay_compat_usl = []       # `option WSDISPLAY_COMPAT_USL` -> dev::wscons::wsdisplay_compat_usl, the VT_*/KD* ioctls and process-controlled screen switching (N7.9b3)
 wsemul_no_vt100 = []            # `option WSEMUL_NO_VT100` -> dev::wscons::wsemul's table does not offer the vt100 emulation (N7.9b2)
 scsiterse = []                  # `option SCSITERSE` -> dev::scsi::scsi_base prints sense codes as numbers, without the adesc[] table (N7.4a1)
+# pf's three devices, `NPFSYNC`, `NPFLOW` and `NPFLOG` in the C: each gates its device's calls in
+# net::pf until the slice that writes the device turns it on (docs/SCAFFOLDING.md); N8.7's flip
+# needs the three.
+pfsync = []                     # `pseudo-device pfsync` -> net::pf's calls into pfsync(4) (N8.5j)
+pflow = []                      # `pseudo-device pflow` -> net::pf's export of a removed state (N8.5i, N8.5j)
+pflog = []                      # `pseudo-device pflog` -> net::pf's logged flags in a state's image, and the log (N8.5i)
 # No `multiprocessor`: the kernel crate is MULTIPROCESSOR code only (decision 40,
 # 2026-10-17): vm::pmemrange always has its per-CPU page caches.
 # Host tests only, never a kernel image: `kernel::testutil`, the safe doubles of hal's bridges,

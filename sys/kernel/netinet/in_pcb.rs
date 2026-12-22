@@ -3747,7 +3747,7 @@ mod tests {
         // NSTOEPLITZ: the flow id of the accepted connection, the system hash of its four
         // members (the test starts from another value, so a missing store cannot pass).
         let (_g, _p) = testinet::setup();
-        crate::net::toeplitz::stoeplitz_init();
+        crate::testutil::stoeplitz_key();
         let t = testinet::table(16);
         let (so, inp) = testinet::pcb(t);
         let (l, f) = (a([10, 0, 0, 1]), a([10, 0, 0, 2]));

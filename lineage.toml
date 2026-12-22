@@ -15884,6 +15884,17 @@ status = "redesigned"
 notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
+lz = "sys/net/pfvar.rs::PfStateKeyCmp"
+native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp", "sys/bsd/net/pfvar.rs::PfStateKeyCmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfStateCmp"
+native = []
+kind = "dropped"
+reason = "pf_find_state_byid takes the id and its creator, the only members a lookup sets"
+
+[[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"
 native = ["PfRuleRef", "sys/bsd/net/pfvar.rs::PfRulePtr"]
 kind = "renamed"
@@ -16044,7 +16055,18 @@ rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); pf_remove_state, pf_state_insert, pf_state_key_setup and pf_print_state are 5e's"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); pf_state_insert and pf_remove_state come with run 2"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_PURGE_CUR"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_PURGE", "sys/bsd/net/pf.rs::PF_PURGE_CUR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_PURGE_GCL"
+native = []
+kind = "dropped"
+reason = "the states a purge call collects (at most pf_purge_states_collect, 64) are a local array of counted handles (N8.5e, D3): no list, no link in every state, no lock to guard it"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addr_compare"
@@ -16171,6 +16193,165 @@ kind = "renamed"
 lz = "sys/net/pf_ioctl.rs::tag_unref"
 native = ["PfTagTable::tag_unref", "sys/bsd/net/pf_ioctl.rs::tag_unref"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/pd.rs"
+crate = "kernel"
+lz = ["sys/net/pfvar_priv.rs", "sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): struct pf_pdesc with its pointers as locations (PfLoc: the header copy, the packet, the quoted IP header's copy inside the descriptor), its header union an enum read through bytes, m owned, kif borrowed and optional (pflog describes a packet with none); pf_pull_hdr, pf_find_tcpopt and pf_pkt_hash over slices; reason_set and pf_aneq, the C's REASON_SET and PF_ANEQ"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_ptr"
+native = ["PfPdesc::at", "PfPdesc::at_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::loc_ptr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_aligned"
+native = []
+kind = "dropped"
+reason = "a location resolves to bytes, which have no alignment; the unaligned patches choose their path by the offset's parity alone (cksum.rs, Deviations)"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::ld_addr_n"
+native = []
+kind = "dropped"
+reason = "ld_addr reads the bytes of the descriptor's family, which every caller asked for"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::hdr_bytes"
+native = ["PfPdescHdr::bytes_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::hdr_bytes"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdescHdr::zeroed"
+native = []
+kind = "dropped"
+reason = "PfPdescHdr's Default is the header not pulled yet"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::new"
+native = []
+kind = "dropped"
+reason = "PfPdesc's Default is the C's memset"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::udp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::udp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::mld"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::mld"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::nd_ns"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::nd_ns"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/pf/cksum.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the one's complement fixups and the patches of a field with its checksum; a field is a PfLoc or, in the _at forms, bytes the caller holds; the unaligned patches choose the word or the byte path by the offset's parity"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_cksum_fixup_pd"
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_pd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_cksum_fixup_a_pd"
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_a_pd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::neg"
+native = []
+kind = "dropped"
+reason = "Rust's ! on a u16"
+
+[[module]]
+rust = "sys/kernel/net/pf/translate.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the ICMP query mapping (PfIcmpMapping), the translation of addresses, ports and address families over the packet's and the quoted packet's descriptors, the SACK option's sequence numbers, and the segments and errors pf sends (PfTcpSeg, the fifteen arguments); pf_build_tcp pads its options to whole words (OPENBSD_BUGS)"
+
+[[module]]
+rust = "sys/kernel/net/pf/rule.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs", "sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_print_flags"
+native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/limiter.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/src_node.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); the removal comes with run 2"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_rm_src_node"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PfState::rm_src_node", "sys/bsd/net/pf.rs::pf_state_rm_src_node"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/export.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
 
 [[module]]
 rust = "sys/kernel/net/route.rs"

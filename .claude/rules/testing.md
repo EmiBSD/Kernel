@@ -108,6 +108,10 @@ Four tiers. Every change lands with the tier it belongs to.
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
    `bsd`'s `ip_esp`, `pfkeyv2` and `softraid_crypto` tests, which then hold the kernel lock
    around `swcr_init` and the transforms, as their real callers do;
+   (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item
+   of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
+   and only writes the default timeouts back at a later one, so a test that changes a timeout
+   calls it again;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

@@ -151,6 +151,11 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | anchor by path (`pf_find_anchor`, N8.5b) | `RB_FIND` with a `malloc`ed `struct pf_anchor` as the key (a `strlcpy` of the path) | `PF_ANCHORS.find_by` over the path itself | O(log n); no allocation nor copy; `pf_get_leaf_ruleset` one descent per component missing, as the C |
 | kif by name (`pfi_kif_find`, N8.5b) | `RB_FIND` with a key on the stack | `PFI_IFS.find_by` over the name itself | O(log n); no key |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
+| `pf_find_state_byid`, `pf_find_state_all` (N8.5e) | `RBT_FIND`, then `TAILQ_FOREACH` of the key's states | `PinTree::find_by` over a plain key, `OwnedList::iter` | equal; + one witness check |
+| `pf_statelim_find`, `pf_sourcelim_find`, `pf_source_find` (N8.5e) | `RBT_FIND` with a whole limiter or source on the stack | `PinTree::find_by` over the id or a `PfSourceKey` | O(log n), equal; + one witness check, without the C's stack object |
+| `pf_get_src_node`, `PfState::rm_src_node` (N8.5e) | `SLIST_FOREACH` of the state's nodes | `OwnedList::iter` | equal (at most one node of each kind); + one relaxed load a node, its mark |
+| `pf_insert_src_node` (N8.5e, a new state of a tracked source) | `RB_FIND` with a node on the stack; new: `RB_INSERT` | `TREE_SRC_TRACKING.find_by` over the rule, kind, family and address; new: `insert`, `park` | O(log n), equal; one count pair for the caller's handle, which the state's item then keeps |
+| `pf_calc_skip_steps` (N8.5e, a ruleset's commit) | one `TAILQ` pass, each field's head moved up to the rule that differs | the same pass over `PinList::next` | O(rules) per field, equal; + one count pair per step written (the step keeps its rule) |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -170,6 +175,9 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
+| `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
+| `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
+| a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
 state lock shared once and one count pair, as the C; a new state `PF_LOCK` once, the state lock
