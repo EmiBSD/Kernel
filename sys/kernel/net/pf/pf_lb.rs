@@ -1114,6 +1114,7 @@ mod tests {
     };
     use crate::net::pf::purge::teststate;
     use crate::net::pf::state::pf_test_reset;
+    use crate::time::tc::TIME_UPTIME;
 
     /// The wire key's addresses (1.0.0.1, 1.0.0.2) and the stack key's (2.0.0.1, 2.0.0.2).
     fn addr(net: u8, n: u8) -> PfAddr {
@@ -1400,7 +1401,7 @@ mod tests {
         };
         let st = teststate::state(kif, &testpf::rule(), None, &[], 1000);
         // Another client's, whose stack key is its own.
-        let client = pf4([192, 168, (port >> 8) as u8, port as u8]);
+        let client = pf4([192, n, (port >> 8) as u8, port as u8]);
         teststate::insert(&st, key(pf4([10, 0, 0, n])), key(client)).unwrap();
     }
 
@@ -1841,6 +1842,8 @@ mod tests {
             );
         });
         assert_eq!(st.src_nodes().count(), 1);
+        // The node's end is at second 1: a clock no test has started is at 0.
+        TIME_UPTIME.fetch_max(1, Ordering::Relaxed);
         let (a, new) = one(5);
         assert_eq!(a, 2);
         assert!(!PoolArc::ptr_eq(&new, &sn) && !sn.entry.is_linked());
@@ -1906,11 +1909,12 @@ mod tests {
             assert!((a.min(b)..=a.max(b)).contains(&port), "{port} of {a}-{b}");
             assert!(!in_baddynamic(port, IPPROTO_UDP as u16));
         }
-        // 2049 is NFS's: the range around it leaves it out, but alone it is what the rule says.
-        assert!(in_baddynamic(2049, IPPROTO_UDP as u16));
-        let near = nat([2048, 2050]);
-        assert!((0..50).all(|_| sport(&near).unwrap().1 != 2049));
-        assert_eq!(sport(&nat([2049, 2049])).unwrap().1, 2049);
+        // 4500 is IPsec's over UDP: the range around it leaves it out, but alone it is what the
+        // rule says.
+        assert!(in_baddynamic(4500, IPPROTO_UDP as u16));
+        let near = nat([4499, 4501]);
+        assert!((0..50).all(|_| sport(&near).unwrap().1 != 4500));
+        assert_eq!(sport(&nat([4500, 4500])).unwrap().1, 4500);
         assert_eq!(sport(&nat([0, 0])).unwrap().1, 1234);
 
         let of = |proto: i32, ndport: u16, af| {
@@ -1981,14 +1985,14 @@ mod tests {
         let host = || net4([10, 0, 0, 4], 32);
         let nat = |of, opts| pool_rule(PfPoolSel::Nat, of, opts, [4000, 4002], |_| {});
         let types = [PF_POOL_RANDOM, PF_POOL_ROUNDROBIN, PF_POOL_LEASTSTATES];
-        for opts in types {
+        for opts in &types[..2] {
             for _ in 0..20 {
-                assert_eq!(sport(&nat(tbl(&kt), opts)), Ok(([10, 0, 0, 6], 4001)));
+                assert_eq!(sport(&nat(tbl(&kt), *opts)), Ok(([10, 0, 0, 6], 4001)));
+                assert_eq!(sport(&nat(net(), *opts)), Ok(([10, 0, 0, 6], 4001)));
             }
         }
-        for opts in &types[..2] {
-            assert_eq!(sport(&nat(net(), *opts)), Ok(([10, 0, 0, 6], 4001)));
-        }
+        let least = nat(tbl(&kt), PF_POOL_LEASTSTATES);
+        assert_eq!(sport(&least), Ok(([10, 0, 0, 6], 4001)));
         take(&kif, 6, 4001);
         for opts in types {
             assert_eq!(sport(&nat(tbl(&kt), opts)), Err(PfNoAddr));
@@ -1997,11 +2001,12 @@ mod tests {
             assert_eq!(sport(&nat(net(), *opts)), Err(PfNoAddr));
             assert_eq!(sport(&nat(host(), *opts)), Err(PfNoAddr));
         }
-        // `docs/OPENBSD_BUGS.md` 738: each address given up counts a state that is not there.
+        // `docs/OPENBSD_BUGS.md` 738: each address given up counts a state that is not there. The
+        // first search went to 4, 5 and 6; the second to 7 twice, and to 4, where it had begun.
         let left = locked(|w| {
-            [4, 5, 6, 7].map(|n| pfr_states_decrease(w, &kt, &pf4([10, 0, 0, n]), AF_INET).unwrap())
+            [4, 5, 6, 7].map(|n| pfr_states_increase(w, &kt, &pf4([10, 0, 0, n]), AF_INET))
         });
-        assert!(left.iter().sum::<u64>() > 20);
+        assert_eq!(left, [3, 2, 2, 3].map(Some));
         teststate::end_all();
         assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
     }

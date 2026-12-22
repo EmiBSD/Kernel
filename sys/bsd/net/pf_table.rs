@@ -5225,6 +5225,8 @@ mod tests {
         /// The addresses pools over the table give, by each type that draws none at random,
         /// with the pool's place after each: `pf_map_addr` of both (`net/pf_lb.rs`).
         fn picks(r: &mut Rng, bt: &'static PfrKtable, kt_: &kv::PfrKtableRef) {
+            // The requests after it are those there would be without it.
+            let s = r.s;
             let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
             for opts in [PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_LEASTSTATES] {
                 for af in [AF_INET, AF_INET6] {
@@ -5280,6 +5282,7 @@ mod tests {
                     }
                 }
             }
+            r.s = s;
         }
 
         /// What an interface's operand (`(vio0)`) takes from its table.

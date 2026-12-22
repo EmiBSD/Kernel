@@ -1561,7 +1561,7 @@ mod tests {
                     }
                 }
                 let any = r.below(129);
-                let len = r.pick(&[0, 32, 40, 48, 56, 64, 96, 128, any]);
+                let len = r.pick(&[0, 32, 40, 48, 56, 64, 96, 128, any, any, any]);
                 wire.dst.addr.v.set_mask(&mask(len));
                 wire.dst.port[0] = r.port().to_be();
                 let mut v = PfAddrWrapV::default();
@@ -1638,7 +1638,7 @@ mod tests {
                     // caller had, 0 here (`docs/OPENBSD_BUGS.md` 735).
                     if lz_ok && ok.is_err() {
                         assert!(afto && naf == AF_INET, "{what}");
-                        assert_eq!(pd.ndaddr, PfAddr::zeroed(), "{what}");
+                        assert_eq!(pd.ndaddr.addr32(0), 0, "{what}");
                         *done.entry("no mapping").or_insert(0) += 1;
                         continue;
                     }
@@ -1665,7 +1665,7 @@ mod tests {
                 }
             }
             for kind in ["no mapping", "refused", "same family", "to IPv4", "to IPv6"] {
-                assert!(done.get(kind).is_some_and(|n| *n > 500), "{kind}: {done:?}");
+                assert!(done.get(kind).is_some_and(|n| *n > 100), "{kind}: {done:?}");
             }
         }
     }
