@@ -53,8 +53,8 @@
 
 /* <CODE> */
 //! A state as pfsync(4), pflow(4) and pfctl(8) see it (`pf.c`, N8.5e): the wire image of a
-//! state and of its peers, both ways, and the time a state has left. A state made from its
-//! image (`pf_state_import`) comes with the state's removal.
+//! state and of its peers, both ways, a state made from its image, and the time a state has
+//! left.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -63,31 +63,61 @@
 //! - Behind the kernel's `pflog` feature (off until N8.5i turns it on; the flip of N8.7 needs
 //!   it), as the C's `#if NPFLOG > 0`: `pf_state_export`'s copy of the state's `log`.
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
+//! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
+//!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (off
+//!   until N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
+//! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
+//!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
+//! - The log line of an unknown interface prints at most the 16 bytes of its name; the C's
+//!   `%s` reads on to a NUL (OPENBSD_BUGS 655).
+//! - The interface `pf_state_import` makes for a state it then skips or refuses stays, with
+//!   no count, as the C's (OPENBSD_BUGS 656).
 //!
 //! ## Redesign
+//! - `pf_state_import` reads the image first and makes the state whole: what the C writes
+//!   into a zeroed state before it is shared is [`PfStateConf`]'s and the keys' plain values.
+//!   The pools are still asked in the C's order, before the check of the families, and what
+//!   was taken goes back by its handle's drop.
 //! - `pf_state_alloc_scrub_memory` gives the peer its record itself: `pf_normalize_tcp_alloc`
 //!   is one pool item (`pf_norm.c:1118`, N8.5f's).
 //! - The state is read with no lock, relaxed words, as the C reads it; what does not change
 //!   once it is shared is plain.
 
-use hal::mem::pool::PR_NOWAIT;
+use hal::ds::owned::OwnedList;
+use hal::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, PoolArc};
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     PF_SK_STACK, PF_SK_WIRE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_FLAG_SRCNODE,
     PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX, PfsyncState,
     PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
 };
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6};
 
 use core::sync::atomic::Ordering;
 
 use crate::assert::kpanic;
+use crate::base::log::LOG_NOTICE;
+use crate::base::prf::Str;
+use crate::net::pf::pd::{pf_aneq, pf_pkt_hash};
+use crate::net::pf::pf_if::pfi_kif_get;
+use crate::net::pf::pf_ruleset::{dpfprintf, pf_main_ruleset};
 use crate::net::pf::pfvar::{
     PF_STATE_SCRUB_PL, PF_STATUS, PfRuleRef, PfStatePeer, PfStateScrub, cstr,
 };
-use crate::net::pf::pfvar_priv::PfState;
-use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, pf_rule_timeout};
+use crate::net::pf::pfvar_priv::{
+    PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKeyRef, PfWrite,
+};
+use crate::net::pf::rule::{PF_DEFAULT_RULE, PF_DEFAULT_TIMEOUT, pf_rule_timeout};
+use crate::net::pf::state::{PfStateKeyCmp, pf_alloc_state_key, pf_state_insert};
 use crate::time::tc::getuptime;
+
+/// `PFSYNC_SI_IOCTL`: [`pf_state_import`]'s image is `DIOCADDSTATE`'s.
+pub const PFSYNC_SI_IOCTL: i32 = 0x01;
+/// `PFSYNC_SI_CKSUM`: it is of a pfsync(4) peer whose ruleset has this one's checksum.
+pub const PFSYNC_SI_CKSUM: i32 = 0x02;
 
 /// `pf_state_peer_hton`: a state's peer into its wire image.
 pub fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
@@ -234,6 +264,189 @@ pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Resu
     Ok(())
 }
 
+/// The rule a state's image names by its number, for an image that comes from the ioctl or
+/// from a peer of the same rules (`flags`); the default one for any other.
+fn rule_of_image(w: &PfWrite, sp: &PfsyncState, flags: i32) -> PfRuleRef {
+    let nr = ntohl(sp.rule);
+    if nr != u32::MAX
+        && sp.anchor == htonl(u32::MAX)
+        && flags & (PFSYNC_SI_IOCTL | PFSYNC_SI_CKSUM) != 0
+        && let Some(main) = pf_main_ruleset()
+    {
+        let active = &main.ruleset.rules.get(&**w).active;
+        let q = &main.ruleset.queues[usize::from(active.ptr.get())];
+        if nr < active.rcount.get()
+            && let Some(r) = q.iter(&**w).nth(nr as usize)
+        {
+            // Every rule of a queue is an item of `PF_RULE_PL`, which is recorded.
+            return match PoolArc::from_ref(r) {
+                Some(r) => r,
+                None => kpanic(format_args!("pf: a rule not in its pool")),
+            };
+        }
+    }
+    match PF_DEFAULT_RULE.get() {
+        Some(r) => r.clone(),
+        None => kpanic(format_args!("pf_state_import: before pfattach")),
+    }
+}
+
+/// The two keys of a state's image, stack and wire: one key twice when the sides differ in
+/// nothing. `ENOMEM` when there is no memory for them.
+fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2], Errno> {
+    let keys = sp.key;
+    let (wire, stack) = (&keys[PF_SK_WIRE], &keys[PF_SK_STACK]);
+    let af_of = |k: &PfsyncStateKey| if k.af == 0 { sp.af } else { k.af };
+    let key = |k: &PfsyncStateKey, proto: u8| {
+        let af = af_of(k);
+        let cmp = PfStateKeyCmp {
+            addr: k.addr,
+            port: k.port,
+            rdomain: ntohs(k.rdomain),
+            hash: pf_pkt_hash(af, proto, &k.addr[0], &k.addr[1], k.port[0], k.port[1]),
+            af,
+            proto,
+        };
+        pf_alloc_state_key(pool_flags, &cmp).ok_or(Errno::ENOMEM)
+    };
+
+    let skw = key(wire, sp.proto)?;
+    let two = (wire.af != 0 && wire.af != stack.af)
+        || pf_aneq(&wire.addr[0], &stack.addr[0], sp.af)
+        || pf_aneq(&wire.addr[1], &stack.addr[1], sp.af)
+        || wire.port != stack.port
+        || wire.rdomain != stack.rdomain;
+    let sks = if two {
+        // A state translated between the families has each one's ICMP on its side.
+        let proto = match i32::from(sp.proto) {
+            IPPROTO_ICMP if af_of(stack) != skw.af => IPPROTO_ICMPV6 as u8,
+            IPPROTO_ICMPV6 if af_of(stack) != skw.af => IPPROTO_ICMP as u8,
+            _ => sp.proto,
+        };
+        key(stack, proto)?
+    } else {
+        skw.clone()
+    };
+    Ok([skw, sks])
+}
+
+/// `pf_state_import`: a state as its image `sp` has it, into the state table: a pfsync(4)
+/// peer's, or `DIOCADDSTATE`'s with `PFSYNC_SI_IOCTL` in `flags` (which may then sleep). The
+/// state belongs to the main ruleset's rule of the image's number when the rules are known to
+/// be the same, to the default one otherwise, and to no anchor.
+///
+/// An image of no family is skipped (`Ok`), as is, but for the ioctl, one of an interface there
+/// is no memory for. `EINVAL` for one of no creator, of a timeout that is none, or with a key
+/// that is neither IPv4 nor IPv6; `ENOMEM` when the rule has all its states (`max`) or there is
+/// no memory; `EEXIST` when its place is taken.
+pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
+    if sp.creatorid == 0 {
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!("pf_state_import: invalid creator id: 00000000"),
+        );
+        return Err(Errno::EINVAL);
+    }
+    if usize::from(sp.timeout) >= PFTM_MAX {
+        return Err(Errno::EINVAL);
+    }
+    let ifname = sp.ifname;
+    let Some(kif) = pfi_kif_get(w, &ifname) else {
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!("pf_state_import: unknown interface: {}", Str(&ifname)),
+        );
+        return if flags & PFSYNC_SI_IOCTL != 0 {
+            Err(Errno::EINVAL)
+        } else {
+            Ok(())
+        };
+    };
+    if sp.af == 0 {
+        return Ok(());
+    }
+
+    let r = rule_of_image(w, sp, flags);
+    if r.wire.max_states != 0 && r.states_cur() >= r.wire.max_states {
+        return Err(Errno::ENOMEM);
+    }
+
+    let now = getuptime();
+    let rtableid = sp.rtableid;
+    let conf = PfStateConf {
+        direction: sp.direction,
+        rt_addr: sp.rt_addr,
+        creation: (now - i64::from(ntohl(sp.creation))) as i32,
+        rtableid: rtableid.map(i32::from_be),
+        log: sp.log,
+        min_ttl: sp.min_ttl,
+        set_tos: sp.set_tos,
+        set_prio: sp.set_prio,
+        max_mss: ntohs(sp.max_mss),
+        rt: sp.rt,
+        ..PfStateConf::default()
+    };
+    let h = PfStateHandles {
+        rule: r,
+        anchor: None,
+        natrule: None,
+        kif,
+        match_rules: OwnedList::new(),
+        src_nodes: OwnedList::new(),
+    };
+    let pool_flags = PR_LIMITFAIL
+        | if flags & PFSYNC_SI_IOCTL != 0 {
+            PR_WAITOK
+        } else {
+            PR_NOWAIT
+        };
+    let st = PF_STATE_PL
+        .get_homed(pool_flags, || {
+            PfState::new(conf, h, sp.timeout, ntohs(sp.state_flags))
+        })
+        .ok_or(Errno::ENOMEM)?;
+    let [skw, sks] = keys_of_image(sp, pool_flags)?;
+    let (src, dst) = (sp.src, sp.dst);
+    pf_state_alloc_scrub_memory(&src, &st.src)?;
+    pf_state_alloc_scrub_memory(&dst, &st.dst)?;
+    let known = |af: SaFamily| af == AF_INET || af == AF_INET6;
+    if !known(skw.af) || !known(sks.af) {
+        return Err(Errno::EINVAL);
+    }
+
+    let mut expire = now as u32;
+    let left = ntohl(sp.expire);
+    if left != 0 {
+        let i = usize::from(sp.timeout);
+        let timeout = match pf_rule_timeout(&st.rule, i) {
+            0 => PF_DEFAULT_TIMEOUT[i].get(),
+            t => t,
+        };
+        // The export may have scaled it: more than the timeout is a time to come.
+        expire = expire.wrapping_sub(timeout.wrapping_sub(left));
+    }
+    st.expire.set(expire as i32);
+    // In network order, as they stay.
+    st.id.set(sp.id);
+    st.creatorid.set(sp.creatorid);
+    pf_state_peer_ntoh(&src, &st.src);
+    pf_state_peer_ntoh(&dst, &st.dst);
+
+    // STATE_INC_COUNTERS counts anchors too: an imported state has none.
+    st.rule.states_inc(w);
+    let tot = &st.rule.run.get(&**w).states_tot;
+    tot.set(tot.get().wrapping_add(1));
+
+    #[cfg(feature = "pfsync")]
+    crate::net::if_pfsync::pfsync_init_state(&st, &skw, &sks, flags);
+
+    let inserted = pf_state_insert(w, skw, sks, &st);
+    if inserted.is_err() {
+        st.rule.states_dec(w);
+    }
+    inserted
+}
+
 /// `pf_state_expires`: when `st` expires under the timeout `stimeout` (`PFTM_*`), scaled down
 /// when there are many states (`adaptive.start`, `adaptive.end`); 0 for at once.
 ///
@@ -276,17 +489,23 @@ mod tests {
     use hal::ds::owned::OwnedList;
     use hal::user::bytes_of;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NONE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfAddr,
-        PfRuleWire,
+        PF_OUT, PF_SN_NONE, PFI_KIF_REF_STATE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE,
+        PFTM_UNLINKED, PfAddr, PfRuleWire,
     };
-    use sysdefs::net::socket::AF_INET;
 
     use super::*;
+    use crate::net::pf::pf_if::{pfi_kif_find, pfi_kif_ref, pfi_kif_unref};
+    use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::{
-        PF_SN_ITEM_PL, PF_SRC_TREE_PL, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeKey,
+        PF_SN_ITEM_PL, PF_SRC_TREE_PL, PFI_KIF_PL, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeKey,
+        pf_rule_link, pf_rule_unlink,
     };
-    use crate::net::pf::pfvar_priv::{PfStateRef, pf_lock, testpf};
-    use crate::net::pf::rule::{PF_DEFAULT_RULE, pf_default_rule_init, pf_default_timeout_set};
+    use crate::net::pf::pfvar_priv::{
+        PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PfStateRef, pf_lock, pf_state_read, testpf,
+    };
+    use crate::net::pf::purge::teststate;
+    use crate::net::pf::rule::{pf_default_rule_init, pf_default_timeout_set};
+    use crate::net::pf::state::pf_find_state_byid;
 
     /// A state of the rule `r`, out of `em0`, its members told apart by value.
     fn state(r: &PfRuleRef) -> PfStateRef {
@@ -609,6 +828,416 @@ mod tests {
         let st = state(r);
         st.expire.set(expire);
         st
+    }
+
+    /// The main ruleset's active rules are `rules`, in their order.
+    fn main_rules(rules: &[PfRuleRef]) {
+        pf_init_ruleset().unwrap();
+        let rs = &pf_main_ruleset().unwrap().ruleset;
+        let mut w = pf_lock();
+        let active = &rs.rules.get(&*w).active;
+        let q = &rs.queues[usize::from(active.ptr.get())];
+        active.rcount.set(rules.len() as u32);
+        while let Some(r) = q.first(&*w).and_then(PoolArc::from_ref) {
+            drop(pf_rule_unlink(&mut w, q, &r));
+        }
+        for r in rules {
+            pf_rule_link(&mut w, q, r);
+        }
+    }
+
+    /// Three rules of the main ruleset, `established` 1,000, 2,000 and 3,000 seconds.
+    fn three_rules() -> [PfRuleRef; 3] {
+        let rules = [0, 1, 2].map(|nr| {
+            let mut w = PfRuleWire::zeroed();
+            w.nr = nr;
+            w.timeout[PFTM_TCP_ESTABLISHED] = 1000 * (nr + 1);
+            testpf::rule_of(w, |_| {})
+        });
+        main_rules(&rules);
+        rules
+    }
+
+    fn wire_key(af: SaFamily, host: u8, rdomain: u16) -> PfsyncStateKey {
+        let mut k = PfsyncStateKey {
+            port: [htons(1000 + u16::from(host)), htons(80)],
+            rdomain: htons(rdomain),
+            af,
+            ..Default::default()
+        };
+        let n = if af == AF_INET { 4 } else { 16 };
+        for (i, a) in k.addr.iter_mut().enumerate() {
+            a.addr8[..n].fill(0x20 + i as u8);
+            a.addr8[n - 1] = host;
+        }
+        k
+    }
+
+    /// An established connection's image, every member of it that an import takes set, of the
+    /// main ruleset's rule 1 on `em7`.
+    fn image(stack: PfsyncStateKey, wire: PfsyncStateKey, proto: i32) -> PfsyncState {
+        let mut keys = [PfsyncStateKey::default(); 2];
+        (keys[PF_SK_STACK], keys[PF_SK_WIRE]) = (stack, wire);
+        let peer = |b: u32, scrub: PfsyncStateScrub| PfsyncStatePeer {
+            scrub,
+            seqlo: htonl(b + 1),
+            seqhi: htonl(b + 2),
+            seqdiff: htonl(b + 3),
+            max_win: htons(b as u16 + 4),
+            mss: htons(b as u16 + 5),
+            state: 4,
+            wscale: b as u8 + 6,
+            pad: [0; 6],
+        };
+        let scrub = PfsyncStateScrub {
+            pfss_flags: htons(PFSS_TIMESTAMP),
+            pfss_ttl: 61,
+            scrub_flag: PFSYNC_SCRUB_FLAG_VALID,
+            pfss_ts_mod: htonl(0x0102_0304),
+        };
+        let mut rt_addr = PfAddr::zeroed();
+        rt_addr.addr8 = core::array::from_fn(|i| 0xa0 + i as u8);
+        let mut ifname = [0; 16];
+        ifname[..3].copy_from_slice(b"em7");
+        PfsyncState {
+            id: u64::from_ne_bytes([1, 2, 3, 4, 5, 6, 7, 8]),
+            ifname,
+            key: keys,
+            src: peer(0x10, PfsyncStateScrub::default()),
+            dst: peer(0x20, scrub),
+            rt_addr,
+            rule: htonl(1),
+            anchor: htonl(u32::MAX),
+            nat_rule: htonl(u32::MAX),
+            creation: htonl(55),
+            expire: htonl(77),
+            creatorid: htonl(0xc0de),
+            rtableid: [3i32.to_be(), (-1i32).to_be()],
+            max_mss: htons(1400),
+            af: wire.af,
+            proto: proto as u8,
+            direction: PF_OUT,
+            rt: 2,
+            timeout: PFTM_TCP_ESTABLISHED as u8,
+            min_ttl: 9,
+            set_tos: 10,
+            set_prio: [11, 12],
+            state_flags: htons(0x0208),
+            ..Default::default()
+        }
+    }
+
+    fn import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
+        pf_state_import(&mut pf_lock(), sp, flags)
+    }
+
+    /// How many items the pools an import takes from have out.
+    fn nouts() -> [u64; 4] {
+        [
+            PF_STATE_PL.nout(),
+            PF_STATE_KEY_PL.nout(),
+            PF_STATE_ITEM_PL.nout(),
+            PF_STATE_SCRUB_PL.nout(),
+        ]
+    }
+
+    /// Takes the interface `name`, which has no count of any kind, off the tree; whether it
+    /// was there.
+    fn forget_kif(name: &[u8]) -> bool {
+        let mut w = pf_lock();
+        let kif = pfi_kif_find(&w, name).and_then(PoolArc::from_ref);
+        let Some(kif) = kif else {
+            return false;
+        };
+        assert_eq!(kif.run.get(&*w).pfik_states.get(), 0);
+        pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_STATE);
+        pfi_kif_unref(&mut w, &kif, PFI_KIF_REF_STATE);
+        assert!(pfi_kif_find(&w, name).is_none());
+        true
+    }
+
+    /// The image written by hand, the state it makes, and that state's image: the same bytes,
+    /// for one key and for two, of one family and across the two.
+    #[test]
+    fn a_state_comes_back_from_its_image() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let rules = three_rules();
+        let start = (nouts(), PFI_KIF_PL.nout());
+        let k4 = |host| wire_key(AF_INET, host, 0);
+        let k6 = |host| wire_key(AF_INET6, host, 7);
+        for (stack, wire, proto, keys, protos) in [
+            (k4(1), k4(1), 6, 1, [6, 6]),
+            (k4(1), k4(2), 6, 2, [6, 6]),
+            (k6(1), k6(1), 17, 1, [17, 17]),
+            (k6(3), k6(1), IPPROTO_ICMPV6, 2, [58, 58]),
+            (k4(1), k6(1), IPPROTO_ICMPV6, 2, [1, 58]),
+            (k6(1), k4(1), IPPROTO_ICMP, 2, [58, 1]),
+            (k6(1), k4(1), 6, 2, [6, 6]),
+            (k4(1), wire_key(AF_INET, 1, 5), 6, 2, [6, 6]),
+        ] {
+            let mut sp = image(stack, wire, proto);
+            sp.log = 3;
+            let tot = rules[1].run.get(&*pf_lock()).states_tot.get();
+            let before = getuptime();
+            import(&sp, PFSYNC_SI_IOCTL).unwrap();
+            assert_eq!(nouts()[1], start.0[1] + keys);
+            assert_eq!(rules.each_ref().map(|r| r.states_cur()), [0, 1, 0]);
+            assert_eq!(rules[1].run.get(&*pf_lock()).states_tot.get(), tot + 1);
+
+            let st = teststate::listed().pop().unwrap();
+            {
+                let r = pf_state_read();
+                let found = pf_find_state_byid(&*r, sp.id, sp.creatorid).unwrap();
+                assert!(core::ptr::eq(found, &*st));
+            }
+            assert!(PoolArc::ptr_eq(&st.rule, &rules[1]) && st.anchor.is_none());
+            assert_eq!((st.conf.log, st.conf.rtableid), (3, [3, -1]));
+            let side = |i: usize| st.key[i].get().unwrap();
+            assert_eq!([side(PF_SK_STACK).proto, side(PF_SK_WIRE).proto], protos);
+            assert!(st.dst.scrub.is_set() && !st.src.scrub.is_set());
+            for (i, k) in [(PF_SK_STACK, stack), (PF_SK_WIRE, wire)] {
+                let s = side(i);
+                assert_eq!((s.addr, s.port, s.af), (k.addr, k.port, k.af));
+                let hash = pf_pkt_hash(s.af, s.proto, &s.addr[0], &s.addr[1], s.port[0], s.port[1]);
+                assert_eq!((s.hash, s.rdomain), (hash, ntohs(k.rdomain)));
+            }
+
+            let mut back = PfsyncState::default();
+            pf_state_export(&mut back, &st);
+            // The clock may have ticked between.
+            let slack = (getuptime() - before) as u32;
+            let (creation, expire) = (ntohl(back.creation), ntohl(back.expire));
+            assert!((55..=55 + slack).contains(&creation), "{creation}");
+            assert!((77 - slack..=77).contains(&expire), "{expire}");
+            (back.creation, back.expire) = (sp.creation, sp.expire);
+            back.log = sp.log;
+            assert_eq!(
+                bytes_of(core::slice::from_ref(&back)),
+                bytes_of(core::slice::from_ref(&sp))
+            );
+            drop(st);
+            teststate::end_all();
+            assert_eq!(rules[1].states_cur(), 0);
+        }
+        assert_eq!((nouts(), PFI_KIF_PL.nout()), start);
+        main_rules(&[]);
+    }
+
+    /// The rule of the image's number is the state's only for the same rules' states, and only
+    /// when there is one of that number outside the anchors.
+    #[test]
+    fn an_image_names_its_rule_only_among_the_same_rules() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let rules = three_rules();
+        let dflt = PF_DEFAULT_RULE.get().unwrap();
+        let none = u32::MAX;
+        for (rule, anchor, flags, want) in [
+            (0, none, PFSYNC_SI_IOCTL, Some(0)),
+            (2, none, PFSYNC_SI_IOCTL, Some(2)),
+            (2, none, PFSYNC_SI_CKSUM, Some(2)),
+            (2, none, 0, None),
+            (3, none, PFSYNC_SI_IOCTL, None),
+            (none - 1, none, PFSYNC_SI_IOCTL, None),
+            (none, none, PFSYNC_SI_IOCTL, None),
+            (1, 0, PFSYNC_SI_IOCTL, None),
+            (1, 0, PFSYNC_SI_CKSUM, None),
+        ] {
+            let k = wire_key(AF_INET, 1, 0);
+            let mut sp = image(k, k, 6);
+            (sp.rule, sp.anchor) = (htonl(rule), htonl(anchor));
+            let cur = dflt.states_cur();
+            import(&sp, flags).unwrap();
+            let st = teststate::listed().pop().unwrap();
+            let r = want.map_or(dflt, |i: usize| &rules[i]);
+            assert!(PoolArc::ptr_eq(&st.rule, r), "{rule} {anchor} {flags}");
+            assert_eq!(dflt.states_cur(), cur + u32::from(want.is_none()));
+            drop(st);
+            teststate::end_all();
+            assert_eq!(dflt.states_cur(), cur);
+        }
+        main_rules(&[]);
+    }
+
+    /// The time left is the image's, also when it is more than the timeout; an image with none
+    /// left has the whole timeout again. The rule's timeout, or the default one.
+    #[test]
+    fn an_image_s_time_left_is_the_state_s() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let rules = three_rules();
+        for (rule, left, want) in [
+            (0, 1, 1),
+            (0, 999, 999),
+            (0, 1000, 1000),
+            (0, 5000, 5000),
+            (0, 0, 1000),
+            (2, 0, 3000),
+            (u32::MAX, 7, 7),
+            (u32::MAX, 0, 86400),
+            (0, 1000 | 1 << 31, 1000 - (1i64 << 31)),
+        ] {
+            let k = wire_key(AF_INET, 1, 0);
+            let mut sp = image(k, k, 6);
+            (sp.rule, sp.expire) = (htonl(rule), htonl(left));
+            let before = getuptime();
+            import(&sp, PFSYNC_SI_IOCTL).unwrap();
+            let slack = getuptime() - before;
+            let st = teststate::listed().pop().unwrap();
+            // The sum wraps as the C's `int32_t`.
+            let got = pf_state_expires(&st, st.timeout()).wrapping_sub(before as i32);
+            let got = i64::from(got);
+            assert!((want..=want + slack).contains(&got), "{rule} {left}: {got}");
+            drop(st);
+            teststate::end_all();
+        }
+        drop(rules);
+        main_rules(&[]);
+    }
+
+    /// Sixteen bytes with no NUL are a name of fifteen: nothing past the image is read.
+    #[test]
+    fn an_image_s_interface_name_need_not_end() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let k = wire_key(AF_INET, 1, 0);
+        let mut sp = image(k, k, 6);
+        sp.ifname = *b"abcdefghijklmnop";
+        import(&sp, PFSYNC_SI_IOCTL).unwrap();
+        let st = teststate::listed().pop().unwrap();
+        assert_eq!(&st.kif.pfik_name, b"abcdefghijklmno\0");
+        assert!(core::ptr::eq(
+            pfi_kif_find(&pf_lock(), b"abcdefghijklmno").unwrap(),
+            &*st.kif
+        ));
+        drop(st);
+        teststate::end_all();
+        assert!(pfi_kif_find(&pf_lock(), b"abcdefghijklmno").is_none());
+    }
+
+    /// Every refusal and every skip: no item of any pool stays out, the rule and the system
+    /// count nothing; what stays is the interface, with no count, as the C's.
+    #[test]
+    fn a_refused_image_leaves_nothing_but_its_interface() {
+        let _t = teststate::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let mut w = PfRuleWire::zeroed();
+        w.nr = 1;
+        w.max_states = 1;
+        let rules = [testpf::rule(), testpf::rule_of(w, |_| {})];
+        main_rules(&rules);
+        let kifs = PFI_KIF_PL.nout();
+        let start = nouts();
+        let (a, b) = (wire_key(AF_INET, 1, 0), wire_key(AF_INET, 2, 0));
+        let good = image(a, b, 6);
+        let with = |f: &dyn Fn(&mut PfsyncState)| {
+            let mut sp = good;
+            f(&mut sp);
+            sp
+        };
+        let key = |i: usize, af| {
+            let mut sp = good;
+            let mut keys = sp.key;
+            keys[i].af = af;
+            sp.key = keys;
+            sp
+        };
+        let both = |af| {
+            let mut sp = image(a, a, 6);
+            let mut keys = sp.key;
+            (keys[0].af, keys[1].af) = (af, af);
+            sp.key = keys;
+            sp
+        };
+        let (inval, nomem) = (Err(Errno::EINVAL), Err(Errno::ENOMEM));
+        // The image, the ioctl's answer and a peer's, and whether the interface was asked for.
+        let refusals = [
+            (with(&|sp| sp.creatorid = 0), inval, inval, false),
+            (with(&|sp| sp.timeout = PFTM_MAX as u8), inval, inval, false),
+            (with(&|sp| sp.timeout = 255), inval, inval, false),
+            (with(&|sp| sp.af = 0), Ok(()), Ok(()), true),
+            (key(PF_SK_WIRE, 1), inval, inval, true),
+            (key(PF_SK_STACK, 255), inval, inval, true),
+            (both(1), inval, inval, true),
+        ];
+        let refused = |sp: &PfsyncState, flags, want, asked, why: &str| {
+            assert_eq!(import(sp, flags), want, "{why}");
+            assert_eq!(nouts(), start, "{why}");
+            assert_eq!(rules[1].states_cur(), 0, "{why}");
+            teststate::none();
+            assert_eq!(forget_kif(b"em7"), asked, "{why}");
+            assert_eq!(PFI_KIF_PL.nout(), kifs, "{why}");
+        };
+        for (i, (sp, ioctl, peer, asked)) in refusals.iter().enumerate() {
+            for (flags, want) in [(PFSYNC_SI_IOCTL, *ioctl), (PFSYNC_SI_CKSUM, *peer)] {
+                refused(sp, flags, want, *asked, &std::format!("refusal {i}"));
+            }
+        }
+
+        // No memory, at each of the C's allocations: how many more items there are to have.
+        let mut two = good;
+        two.src.scrub = two.dst.scrub;
+        for flags in [PFSYNC_SI_IOCTL, PFSYNC_SI_CKSUM] {
+            let pools: [(&dyn Fn(u32), u64, u32); 3] = [
+                (&|n| PF_STATE_PL.set_hardlimit(n).unwrap(), start[0], 1),
+                (&|n| PF_STATE_KEY_PL.set_hardlimit(n).unwrap(), start[1], 2),
+                (
+                    &|n| PF_STATE_SCRUB_PL.set_hardlimit(n).unwrap(),
+                    start[3],
+                    2,
+                ),
+            ];
+            for (i, (limit, out, items)) in pools.iter().enumerate() {
+                for room in 0..*items {
+                    limit(u32::try_from(*out).unwrap() + room);
+                    let got = import(&two, flags);
+                    limit(u32::MAX);
+                    assert_eq!(got, nomem, "pool {i}, room for {room}");
+                    assert_eq!(nouts(), start, "pool {i}, room for {room}");
+                    assert_eq!(rules[1].states_cur(), 0);
+                    assert!(forget_kif(b"em7"));
+                }
+            }
+            // The interface's own: only the ioctl hears of it.
+            PFI_KIF_PL
+                .set_hardlimit(u32::try_from(kifs).unwrap())
+                .unwrap();
+            let got = import(&good, flags);
+            PFI_KIF_PL.set_hardlimit(u32::MAX).unwrap();
+            let want = if flags == PFSYNC_SI_IOCTL {
+                inval
+            } else {
+                Ok(())
+            };
+            assert_eq!((got, nouts()), (want, start));
+            assert!(!forget_kif(b"em7"));
+        }
+
+        // The rule has its one state: `max` refuses the next, whatever its place.
+        import(&good, PFSYNC_SI_IOCTL).unwrap();
+        let mut other = image(wire_key(AF_INET, 3, 0), wire_key(AF_INET, 4, 0), 6);
+        other.id = htonl(9).into();
+        assert_eq!(import(&other, PFSYNC_SI_IOCTL), nomem);
+        assert_eq!((rules[1].states_cur(), PF_STATUS.states()), (1, 1));
+        // Of the default rule, it has a place; the state's own image again has none, by its
+        // keys or, with others, by its id.
+        other.rule = htonl(u32::MAX);
+        import(&other, PFSYNC_SI_IOCTL).unwrap();
+        let dflt = PF_DEFAULT_RULE.get().unwrap();
+        let (cur, out) = (dflt.states_cur(), nouts());
+        let mut same_keys = good;
+        (same_keys.rule, same_keys.id) = (htonl(u32::MAX), 10);
+        let mut same_id = image(wire_key(AF_INET, 5, 0), wire_key(AF_INET, 6, 0), 6);
+        same_id.rule = htonl(u32::MAX);
+        for sp in [&same_keys, &same_id] {
+            assert_eq!(import(sp, PFSYNC_SI_IOCTL), Err(Errno::EEXIST));
+            assert_eq!((dflt.states_cur(), nouts()), (cur, out));
+            assert_eq!((rules[1].states_cur(), PF_STATUS.states()), (1, 2));
+        }
+        teststate::end_all();
+        assert_eq!((nouts(), PFI_KIF_PL.nout()), (start, kifs));
+        main_rules(&[]);
     }
 }
 /* </TESTS> */

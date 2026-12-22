@@ -17389,7 +17389,7 @@ rust = "sys/kernel/net/pf/export.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; run 2: pf_state_import, the state made whole from its image, with pfsync(4) or without (its call into pfsync behind the feature), the image it makes the same bytes again in its tests (OPENBSD_BUGS 654-656)"
 
 [[module]]
 rust = "sys/kernel/net/pf/rule_aux.rs"
