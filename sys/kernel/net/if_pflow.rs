@@ -2275,6 +2275,44 @@ mod tests {
         assert_eq!(stats()[2..], flows[2..]);
     }
 
+    /// pf's removal of a state (`pf_remove_state`) hands its flow over when its rule says
+    /// `pflow`, once, and not otherwise.
+    #[cfg(feature = "pflow")]
+    #[test]
+    fn a_state_pf_removes_is_exported_if_its_rule_says_pflow() {
+        use sysdefs::net::pfvar::PFSTATE_PFLOW;
+
+        use crate::net::pf::pfvar_priv::pf_lock;
+        use crate::net::pf::purge::teststate;
+
+        let (_g, _p) = setup();
+        crate::net::pf::state::pf_test_reset();
+        teststate::none();
+        let _em = wire();
+        let five = collector(5, 5);
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let from = |n: u8| u32::from_be_bytes([10, 0, 0, n]);
+        for (n, flags, flows) in [(1, 0, 0), (2, PFSTATE_PFLOW, 1)] {
+            let st = teststate::state(&kif, &rule, None, &[], 60);
+            st.or_state_flags(&pf_lock().state_write(), flags);
+            st.packets[0].set(1);
+            st.bytes[0].set(60);
+            let k = testpf::key(from(n), 40_000, from(9), 22, n.into());
+            assert_eq!(teststate::insert(&st, k.clone(), k), Ok(()));
+            let before = stats()[0];
+            teststate::remove(&st);
+            assert_eq!(stats()[0] - before, flows, "state {n}");
+            // It is unlinked: a second removal does nothing.
+            teststate::remove(&st);
+            assert_eq!(stats()[0] - before, flows, "state {n}, again");
+        }
+        let sent = flushed(five);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].len(), 24 + 48);
+        assert_eq!(sent[0][24..32], [10, 0, 0, 2, 10, 0, 0, 9]);
+        teststate::end_all();
+    }
+
     /// `flow.10_6`; version 5 has no such flow.
     #[test]
     fn an_ipv6_flow_is_exported_in_version_10_alone() {
