@@ -774,3 +774,6 @@ metadata:
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
+- `git archive <commit> | tar -xmf - -C <private clone>` moves a baseline clone to another commit without git there; the `m` gives every file today's time, or cargo takes the old build for fresh (N8.1b).
+- The guard hook refuses to compile OpenBSD's C from `reference/` into a scratch control: what the C leaves is read in its source, not measured (N8.1b).
+- Never put release bench builds in a hold of the machine lock (12 to 17 minutes each): decision 50 measures at the close; a single-target `just build-release-arm64` to read its disassembly takes 3 minutes and needs no lock (N8.1b).
