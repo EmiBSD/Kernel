@@ -363,10 +363,11 @@ use hal::sync::smr::{self, CpuWalk, SmrLink, SmrLinked, SmrPtr};
 use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use kernel::net::domain::Domain;
 use kernel::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, MT_DATA, MbufBox, PACKET_TAG_DLT, PACKET_TAG_GRE, m_adj, m_copydata,
-    m_copym, m_get, m_gethdr, m_pullup, mbinit, mclget, mclgetl,
+    M_COPYALL, M_DONTWAIT, MT_DATA, MbufBox, PACKET_TAG_DLT, PACKET_TAG_GRE, PkthdrPf, m_adj,
+    m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_pullup, mbinit, mclget, mclgetl,
 };
 use kernel::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
+use kernel::net::pf_hooks::{Pf, register_pf};
 use kernel::net::unix::Unix;
 use kernel::testutil;
 
@@ -1080,6 +1081,8 @@ fn main() {
     inet6_output_rows(&wanted, &report);
     inet6_input_rows(&wanted, &report);
     radix_rows(&wanted, &report);
+    // Last: it registers a pf, which stays for the process.
+    mbuf_pf_rows(&wanted, &report);
 }
 
 /// The mbuf's rows (N6.1, decision 43), the same ops as the before rows on LZ's shape.
@@ -5085,6 +5088,120 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     }
     if wanted(RADIX_ROWS[6]) {
         report(RADIX_ROWS[6], worst(65_536));
+    }
+}
+/// The packet header with a pf registered (N8.5g0): what every packet pays for the header's
+/// two pf words, over [`BenchPf`], whose legs do what `bsd`'s do. The last group of the run,
+/// since a registered pf stays for the process:
+/// - `mbuf.pf.gethdr.free`: `m_gethdr` and its free, no reference of pf's in the header.
+/// - `mbuf.pf.dup`: an mbuf got, `m_dup_pkthdr` of such a header into it, and its free.
+/// - `mbuf.pf.dup.refs`: the same of a header that names a state key and a pcb by the raw
+///   words of `bsd`'s pf: two references counted and dropped.
+const MBUF_PF_ROWS: [&str; 3] = ["mbuf.pf.gethdr.free", "mbuf.pf.dup", "mbuf.pf.dup.refs"];
+
+/// The references [`BenchPf`]'s headers hold, one counter for each word (a `refcnt`).
+static BENCH_PF_REFS: [core::sync::atomic::AtomicU32; 2] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 2];
+
+/// A pf whose mbuf legs do what `bsd`'s do: the word tested, and a word that names an object
+/// counted.
+struct BenchPf;
+
+/// The words a header of the rows holds (addresses to nothing: no leg reads through them).
+const BENCH_PF_WORDS: [usize; 2] = [0x1000, 0x2000];
+
+impl Pf for BenchPf {
+    fn mbuf_link_state_key(&self, to: &PkthdrPf, from: &PkthdrPf) {
+        let w = from.statekey.get();
+        if w != 0 {
+            BENCH_PF_REFS[0].fetch_add(1, Ordering::Relaxed);
+            to.statekey.set(w);
+        }
+    }
+    fn mbuf_link_inpcb(&self, to: &PkthdrPf, from: &PkthdrPf) {
+        let w = from.inp.get();
+        if w != 0 {
+            BENCH_PF_REFS[1].fetch_add(1, Ordering::Relaxed);
+        }
+        to.inp.set(w);
+    }
+    fn mbuf_unlink_state_key(&self, pf: &PkthdrPf) {
+        if pf.statekey.get() != 0 {
+            pf.statekey.set(0);
+            BENCH_PF_REFS[0].fetch_sub(1, Ordering::Release);
+        }
+    }
+    fn mbuf_unlink_inpcb(&self, pf: &PkthdrPf) {
+        if pf.inp.get() != 0 {
+            pf.inp.set(0);
+            BENCH_PF_REFS[1].fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+
+/// `m_dup_pkthdr` of `from` into an mbuf of its own, freed.
+fn dup_pkthdr(from: &MbufBox) {
+    let mut to = need(m_get(M_DONTWAIT, MT_DATA), "no mbuf");
+    if m_dup_pkthdr(&mut to, black_box(from), M_DONTWAIT).is_err() {
+        eprintln!("net: no header copy");
+        std::process::exit(1);
+    }
+    drop(black_box(to));
+}
+
+fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    if !MBUF_PF_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+    mbinit(&BENCH_NMBCLUST);
+    if register_pf(&BenchPf).is_err() {
+        eprintln!("net: a pf was registered already");
+        std::process::exit(1);
+    }
+
+    if wanted(MBUF_PF_ROWS[0]) {
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let m = need(m_gethdr(M_DONTWAIT, MT_DATA), "no mbuf");
+                drop(black_box(m));
+            }
+            t.elapsed()
+        });
+        report(MBUF_PF_ROWS[0], r);
+    }
+    let from = need(m_gethdr(M_DONTWAIT, MT_DATA), "no mbuf");
+    if wanted(MBUF_PF_ROWS[1]) {
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                dup_pkthdr(&from);
+            }
+            t.elapsed()
+        });
+        report(MBUF_PF_ROWS[1], r);
+    }
+    if wanted(MBUF_PF_ROWS[2]) {
+        from.m_pkthdr().pf.statekey.set(BENCH_PF_WORDS[0]);
+        from.m_pkthdr().pf.inp.set(BENCH_PF_WORDS[1]);
+        for r in &BENCH_PF_REFS {
+            r.store(1, Ordering::Relaxed);
+        }
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                dup_pkthdr(&from);
+            }
+            t.elapsed()
+        });
+        report(MBUF_PF_ROWS[2], r);
+    }
+    drop(from);
+    if BENCH_PF_REFS.iter().any(|r| r.load(Ordering::Relaxed) != 0) {
+        eprintln!("net: the pf rows' references do not balance");
+        std::process::exit(1);
     }
 }
 /* </CODE> */
