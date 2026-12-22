@@ -1069,7 +1069,7 @@ mod tests {
     };
     use crate::netinet::ip_ipsp::{
         IpsecId, IpsecIdsNew, IpsecInit, IpsecXform, TDB_POOL, TdbN, gettdb, ipsp_ids_insert,
-        tdb_bundle, tdb_delete,
+        puttdb, tdb_alloc, tdb_bundle, tdb_delete,
     };
     use crate::testutil::{self, fail_pool, malloc_out};
     use crate::time::timeout;
@@ -1171,6 +1171,16 @@ mod tests {
 
     /// A policy of `flow` for ESP to `gw`, on no tree.
     fn policy_of(
+        flow: (SockaddrEncap, SockaddrEncap),
+        ty: u8,
+        gw: SockaddrUnion,
+    ) -> PoolArc<IpsecPolicy> {
+        policy_in(0, flow, ty, gw)
+    }
+
+    /// As [`policy_of`], of routing domain `rdomain`.
+    fn policy_in(
+        rdomain: u32,
         (addr, mask): (SockaddrEncap, SockaddrEncap),
         ty: u8,
         gw: SockaddrUnion,
@@ -1184,7 +1194,7 @@ mod tests {
             ipo_ids: None,
         };
         IPSEC_POLICY_POOL
-            .get_homed(PR_WAITOK, || IpsecPolicy::new(addr, mask, 0, n))
+            .get_homed(PR_WAITOK, || IpsecPolicy::new(addr, mask, rdomain, n))
             .unwrap()
     }
 
@@ -1209,6 +1219,11 @@ mod tests {
     fn searched(ipo: &PoolArc<IpsecPolicy>) {
         let after = IPSEC_LAST_ADDED.load(Ordering::Relaxed) + 1;
         CacheHold::enter(ipo).set_last_searched(after);
+    }
+
+    /// Takes the SA out of `ipo`, as a packet through another one does.
+    fn uncache(ipo: &PoolArc<IpsecPolicy>) {
+        CacheHold::enter(ipo).forget();
     }
 
     fn last_searched(ipo: &PoolArc<IpsecPolicy>) -> i64 {
@@ -1282,6 +1297,59 @@ mod tests {
             id_remote: IpsecId::new(IPSP_IDENTITY_FQDN, remote, M_WAITOK).unwrap(),
         };
         ipsp_ids_insert(pair, M_WAITOK).unwrap()
+    }
+
+    /// The IPv6 address 2001:db8:`net`::`host`.
+    fn a6(net: u8, host: u8) -> [u8; 16] {
+        let mut a = [0; 16];
+        a[..6].copy_from_slice(&[0x20, 1, 0xd, 0xb8, 0, net]);
+        a[15] = host;
+        a
+    }
+
+    /// The address `a` as a `sockaddr_in6`.
+    fn su6(a: [u8; 16]) -> SockaddrUnion {
+        SockaddrUnion::from_sin6(&SockaddrIn6 {
+            sin6_len: 28,
+            sin6_family: AF_INET6,
+            sin6_addr: In6Addr::new(a),
+            ..SockaddrIn6::default()
+        })
+    }
+
+    /// The flow of any protocol from the /48 of `a6(1, _)` to the one of `a6(2, _)`.
+    fn flow6(dir: u8) -> (SockaddrEncap, SockaddrEncap) {
+        let mut slash48 = [0; 16];
+        slash48[..6].fill(0xff);
+        let mut sen = [SockaddrEncap::new(); 2];
+        let parts = [(dir, a6(1, 0), a6(2, 0)), (0xff, slash48, slash48)];
+        for (sen, (dir, src, dst)) in sen.iter_mut().zip(parts) {
+            sen.set_sen_len(SENT_LEN as u8);
+            sen.set_sen_family(PF_KEY);
+            sen.set_sen_type(SENT_IP6);
+            sen.set_sen_ip6_direction(dir);
+            sen.set_sen_ip6_src(In6Addr::new(src));
+            sen.set_sen_ip6_dst(In6Addr::new(dst));
+        }
+        (sen[0], sen[1])
+    }
+
+    /// An ESP SA of IPv6 on the tables.
+    fn put6(net: &mut NetWriter<'_>, spi: u32, src: [u8; 16], dst: [u8; 16]) -> PoolArc<Tdb> {
+        let t = sa(net, spi, su6(src), su6(dst), IPPROTO_ESP);
+        puttdb(net, &t);
+        t
+    }
+
+    /// The lookup of `m`, whose header has `hlen` bytes.
+    fn lookup_of(
+        m: &MbufBox,
+        (af, hlen): (i32, i32),
+        dir: u8,
+        tdbin: Option<&Tdb>,
+        sl: Option<IpsecLevel>,
+    ) -> Verdict {
+        shared(|net| ipsp_spd_lookup(net, m, af, hlen, dir, tdbin, sl.as_ref(), dir == OUT, None))
     }
 
     /// Writes a policy's configuration.
@@ -1626,6 +1694,302 @@ mod tests {
             net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
         }
         assert_eq!(nout(), before);
+    }
+
+    #[test]
+    fn a_policy_without_a_peer_takes_a_packet_from_its_own_source() {
+        let _t = setup();
+        let before = nout();
+        for gw in [0, u32::MAX] {
+            let (ipo, own, other) = net(|net| {
+                let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, su(gw));
+                ipsec_policy_insert(net, ipo.clone()).unwrap();
+                // From the packet's own source, and from 192.0.2.9.
+                let own = put(net, 1, SRC, HERE, IPPROTO_ESP);
+                (ipo, own, put(net, 2, 0xc000_0209, HERE, IPPROTO_ESP))
+            });
+            for _ in 0..2 {
+                assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'd', "{gw:x}");
+                assert!(same(cached(&ipo).as_ref(), &own), "found for its source");
+                assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n', "{gw:x}");
+                assert!(same(cached(&ipo).as_ref(), &own));
+                assert_eq!(letter(&lookup(IN, None, None, None)), 'd', "in the clear");
+                assert_eq!(last_searched(&ipo), 0);
+            }
+            assert_eq!(acquired(), []);
+
+            // The next host of the flow, through the SA of the first one, which is not cached
+            // now: it is not its own, and one from it is asked for.
+            uncache(&ipo);
+            let m = packet(SRC + 1, DST, IPPROTO_ICMP, &[]);
+            let v = lookup_of(&m, (INET, 20), IN, Some(&own), None);
+            assert_eq!(letter(&v), 'd', "{gw:x}");
+            assert!(cached(&ipo).is_none());
+            let asked = acquired();
+            assert_eq!((asked.len(), asked[0].gw), (1, su(SRC + 1)));
+            drop(m);
+
+            net(|net| {
+                for t in [&own, &other] {
+                    tdb_delete(net, t);
+                }
+                ipsec_delete_policy(net, &ipo).unwrap();
+            });
+        }
+        assert_eq!(nout(), before);
+    }
+
+    #[test]
+    fn an_ipv6_policy_names_a_peer_or_serves_each_host() {
+        const V6: (i32, i32) = (INET6, 40);
+        let _t = setup();
+        let before = nout();
+        let (src, dst, here, peer) = (a6(1, 1), a6(2, 1), a6(3, 1), a6(3, 2));
+        let bypass = Some(level(IPSEC_LEVEL_BYPASS));
+        let m = packet6(src, dst, IPPROTO_ICMP, &[]);
+        for (gw, named) in [(peer, true), ([0; 16], false), ([0xff; 16], false)] {
+            let (out, inn, to_peer, to_dst, from_peer, from_src) = net(|net| {
+                let [out, inn] = [OUT, IN].map(|dir| {
+                    let ipo = policy_of(flow6(dir), IPSP_IPSEC_REQUIRE, su6(gw));
+                    ipsec_policy_insert(net, ipo.clone()).unwrap();
+                    ipo
+                });
+                (
+                    out,
+                    inn,
+                    put6(net, 1, here, peer),
+                    put6(net, 2, here, dst),
+                    put6(net, 3, peer, here),
+                    put6(net, 4, src, here),
+                )
+            });
+            // Out, to the peer the policy names or to the packet's destination; a BYPASS
+            // socket's packet is in the clear only when it goes to the gateway itself.
+            let want = if named { &to_peer } else { &to_dst };
+            for _ in 0..2 {
+                let v = lookup_of(&m, V6, OUT, None, None);
+                assert!(same(v.unwrap().as_ref(), want), "{gw:x?}");
+            }
+            let v = lookup_of(&m, V6, OUT, None, bypass);
+            assert_eq!(letter(&v), if named { 's' } else { 'n' }, "{gw:x?}");
+            drop(v);
+
+            // In, from the peer or from the packet's source.
+            let (good, bad) = if named {
+                (&from_peer, &from_src)
+            } else {
+                (&from_src, &from_peer)
+            };
+            for _ in 0..2 {
+                assert_eq!(
+                    letter(&lookup_of(&m, V6, IN, Some(bad), None)),
+                    'd',
+                    "{gw:x?}"
+                );
+                assert!(same(cached(&inn).as_ref(), good), "{gw:x?}");
+                assert_eq!(
+                    letter(&lookup_of(&m, V6, IN, Some(good), None)),
+                    'n',
+                    "{gw:x?}"
+                );
+            }
+            assert_eq!(acquired(), []);
+
+            // Without them, an SA to the same far end is asked for in either direction.
+            net(|net| {
+                for t in [&to_peer, &to_dst, &from_peer, &from_src] {
+                    tdb_delete(net, t);
+                }
+            });
+            for (dir, far) in [(OUT, dst), (IN, src)] {
+                assert_eq!(letter(&lookup_of(&m, V6, dir, None, None)), 'd');
+                let gw = su6(if named { peer } else { far });
+                assert_eq!(acquired()[0].gw, gw, "{dir}");
+            }
+            // The flow is IPv6's alone.
+            assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
+            net(|net| {
+                for ipo in [&out, &inn] {
+                    ipsec_delete_policy(net, ipo).unwrap();
+                }
+            });
+        }
+        drop(m);
+        assert_eq!(nout(), before);
+    }
+
+    #[test]
+    fn what_is_asked_names_the_policy_s_local_address() {
+        let _t = setup();
+        let before = nout();
+        let none = SockaddrUnion::new();
+        assert_eq!((none.sa_family(), none.sa_len()), (0, 0));
+        // A flow added without `local` has an address of no family: the C hands that one over
+        // (pfkeyv2.c:1945-1949, ip_spd.c:350-363); only 0.0.0.0 and :: are "any".
+        for (src, want) in [
+            (su(HERE), Some(su(HERE))),
+            (su(u32::MAX), Some(su(u32::MAX))),
+            (su(0), None),
+            (none, Some(none)),
+            (su6(a6(3, 1)), Some(su6(a6(3, 1)))),
+            (su6([0xff; 16]), Some(su6([0xff; 16]))),
+            (su6([0; 16]), None),
+        ] {
+            for dir in [OUT, IN] {
+                let ipo = net(|net| {
+                    let ipo = policy(net, IPSP_IPSEC_REQUIRE, dir);
+                    change(net, &ipo, |n| n.ipo_src = src);
+                    ipo
+                });
+                assert_eq!(letter(&lookup(dir, None, None, None)), 'd');
+                let asked = acquired();
+                assert_eq!((asked.len(), asked[0].laddr), (1, want));
+                net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
+            }
+        }
+        assert_eq!(nout(), before);
+    }
+
+    #[test]
+    fn a_policy_is_of_the_ports_and_the_protocol_it_names() {
+        let _t = setup();
+        let before = nout();
+        let to_80 = |(mut addr, mut mask): (SockaddrEncap, SockaddrEncap), v6: bool| {
+            if v6 {
+                addr.set_sen_ip6_proto(IPPROTO_TCP as u8);
+                mask.set_sen_ip6_proto(0xff);
+                addr.set_sen_ip6_dport(htons(80));
+                mask.set_sen_ip6_dport(0xffff);
+            } else {
+                addr.set_sen_proto(IPPROTO_TCP as u8);
+                mask.set_sen_proto(0xff);
+                addr.set_sen_dport(htons(80));
+                mask.set_sen_dport(0xffff);
+            }
+            (addr, mask)
+        };
+        for (v6, at) in [(false, (INET, 20)), (true, (INET6, 40))] {
+            // `deny proto tcp to port 80`, alone and inside a flow of every packet (of an
+            // unknown type, to tell it).
+            let wide = if v6 { flow6(OUT) } else { flow(OUT) };
+            let (deny, all) = net(|net| {
+                let deny = policy_of(to_80(wide, v6), IPSP_DENY, su(PEER));
+                ipsec_policy_insert(net, deny.clone()).unwrap();
+                (deny, policy_of(wide, 9, su(PEER)))
+            });
+            for others in ['n', 'i'] {
+                for (proto, sport, dport, hit) in [
+                    (IPPROTO_TCP, 1000_u16, 80_u16, true),
+                    (IPPROTO_TCP, 80, 80, true),
+                    (IPPROTO_TCP, 1000, 81, false),
+                    (IPPROTO_TCP, 80, 1000, false),
+                    (IPPROTO_TCP, 1000, 80 << 8, false),
+                    (IPPROTO_UDP, 1000, 80, false),
+                    (IPPROTO_ICMP, 1000, 80, false),
+                ] {
+                    let mut ports = [0; 4];
+                    ports[..2].copy_from_slice(&sport.to_be_bytes());
+                    ports[2..].copy_from_slice(&dport.to_be_bytes());
+                    let m = if v6 {
+                        packet6(a6(1, 1), a6(2, 1), proto, &ports)
+                    } else {
+                        packet(SRC, DST, proto, &ports)
+                    };
+                    let v = letter(&lookup_of(&m, at, OUT, None, None));
+                    let want = if hit { 'h' } else { others };
+                    assert_eq!(v, want, "{proto} {sport} -> {dport}, IPv6 {v6}");
+                }
+                if others == 'n' {
+                    net(|net| ipsec_policy_insert(net, all.clone())).unwrap();
+                }
+            }
+            net(|net| {
+                for ipo in [&deny, &all] {
+                    ipsec_delete_policy(net, ipo).unwrap();
+                }
+            });
+        }
+        assert_eq!(nout(), before);
+    }
+
+    /// Routing domain 1 with table 1, and table 2 in domain 0.
+    fn domains() {
+        crate::net::rtable::rtable_test_reset();
+        crate::net::rtable::rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
+        hal::sync::klock::kernel_lock();
+        for id in [1, 2] {
+            crate::net::rtable::rtable_add(id).unwrap();
+        }
+        crate::net::rtable::rtable_l2set(1, 1, 0);
+        hal::sync::klock::kernel_unlock();
+        assert_eq!([0, 1, 2].map(rtable_l2), [0, 1, 0]);
+    }
+
+    #[test]
+    fn a_policy_and_its_sas_are_of_one_routing_domain() {
+        let _t = setup();
+        domains();
+        let before = nout();
+        let of = |table: u32| {
+            let m = packet(SRC, DST, IPPROTO_ICMP, &[]);
+            m.m_pkthdr().ph_rtableid.set(table);
+            lookup_of(&m, (INET, 20), OUT, None, None)
+        };
+        let add = |net: &mut NetWriter<'_>, rdomain, ty| {
+            let ipo = policy_in(rdomain, flow(OUT), ty, su(PEER));
+            ipsec_policy_insert(net, ipo.clone()).unwrap();
+            ipo
+        };
+        // The packets of tables 0, 1 and 2, where one domain denies them.
+        for (rdomain, want) in [(1, ['n', 'h', 'n']), (0, ['h', 'n', 'h'])] {
+            let ipo = net(|net| add(net, rdomain, IPSP_DENY));
+            assert_eq!([0, 1, 2].map(|t| letter(&of(t))), want, "domain {rdomain}");
+            // A walk is of one domain too.
+            for (table, letter) in want.into_iter().enumerate() {
+                let mut n = 0;
+                net(|net| {
+                    spd_table_walk(net, table as u32, |_, _| {
+                        n += 1;
+                        Ok(())
+                    })
+                })
+                .unwrap();
+                assert_eq!(n, usize::from(letter == 'h'), "table {table}");
+            }
+            net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
+            assert_eq!([0, 1, 2].map(|t| letter(&of(t))), ['n'; 3]);
+        }
+
+        // The same flow in both, each with the SA of its own domain, to the same peer.
+        let (ipo, sas) = net(|net| {
+            let ipo = [0, 1].map(|d| add(net, d, IPSP_IPSEC_REQUIRE));
+            let sas = [0, 1].map(|d| {
+                let t = tdb_alloc(d);
+                let n = t.n.get_mut(net);
+                n.tdb_spi = (0x100 + d).to_be();
+                (n.tdb_src, n.tdb_dst) = (su(HERE), su(PEER));
+                n.tdb_sproto = IPPROTO_ESP as u8;
+                puttdb(net, &t);
+                t
+            });
+            (ipo, sas)
+        });
+        for (table, d) in [(0, 0), (1, 1), (2, 0)] {
+            assert!(same(of(table).unwrap().as_ref(), &sas[d]), "table {table}");
+        }
+        // Without its own, a domain does not take the other's.
+        net(|net| tdb_delete(net, &sas[1]));
+        assert_eq!([0, 1, 2].map(|t| letter(&of(t))), ['s', 'd', 's']);
+        assert_eq!(acquired().len(), 1);
+        net(|net| {
+            tdb_delete(net, &sas[0]);
+            for ipo in &ipo {
+                ipsec_delete_policy(net, ipo).unwrap();
+            }
+        });
+        drop((ipo, sas));
+        assert_eq!(nout(), before);
+        crate::net::rtable::rtable_test_reset();
     }
 
     #[test]
