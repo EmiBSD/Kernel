@@ -195,7 +195,7 @@ close.
 |---|---|---|---|
 | `gettdb_dir`, `gettdbbysrcdst_dir`, `gettdbbydst`, `gettdbbysrc` | `tdb_sadb_mtx`, one hash, the chain, `tdb_ref` | the same, `PinList::next` a step, `PoolArc::from_ref` before the mutex is left | O(1) a step, equal; + one identity compare a step |
 | `tdb_walk` | the tables bucket by bucket onto one list with a reference each, then the callback unlocked | the handles into one array sized by `TDB_COUNT`, then the callback unlocked | O(n), one allocation (the C's list is linked through the TDB) |
-| `tdb_walk_srcdst` (`udpencap_ctlinput`, `ipsec_input.c:1012-1023`) | `tdb_snext` under `tdb_sadb_mtx` | `PinList::next` under it | O(1) a step, equal |
+| `tdb_walk_srcdst` (`udpencap_ctlinput`, `ipsec_input.c:1012-1023`) | `tdb_snext` under `tdb_sadb_mtx`; `tdb_inext` in it | `PinList::next` under it; `TdbWalk::tdb_inext` in it | O(1) a step, equal; a step of a bundle takes that TDB's mutex, which the C, reading the link bare, does not |
 | `ipsp_ids_insert`, `ipsp_ids_lookup` | `RBT_INSERT`, `RBT_FIND` | `PinTree::insert`, `find_by` | O(log n), equal |
 | `ipsp_ids_gc` | `LIST_FOREACH_SAFE` in one hold of `ipsec_flows_mtx` | the same, the next taken before the removal | O(n), equal; + one count pair a step |
 

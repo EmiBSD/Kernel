@@ -194,6 +194,7 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
+use hal::cpu::past_caring;
 use hal::ds::pin::{pin_static, project};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pintree::{PinTree, PinTreeEntry};
@@ -661,8 +662,9 @@ impl TdbN {
 
 impl Drop for TdbN {
     /// `tdb_free`: the transform ends its session, then the identities, the tag and the keys
-    /// go.
+    /// go. Not under `tdb_sadb_mtx` or `ipo_tdb_mtx`.
     fn drop(&mut self) {
+        tdb_assert_may_free();
         if let Some(xsp) = self.tdb_xform.take() {
             // The C ignores the answer too: there is nothing left to undo.
             let _ = xsp.zeroize(self);
@@ -1524,22 +1526,45 @@ pub fn gettdbbysrcdst_rev<W: Witness + ?Sized>(
     gettdbbysrcdst_dir(net, rdomain, spi, src, dst, proto, true)
 }
 
+/// The SA database, held by [`tdb_walk_srcdst`] for its `f`.
+pub struct TdbWalk<'g, 'm>(&'g SadbGuard<'m>);
+
+impl TdbWalk<'_, '_> {
+    /// `tdb->tdb_inext` for an `f` of the walk: a handle that cannot be the SA's last one while
+    /// the walk goes on, so dropping it there never runs `tdb_free` under `tdb_sadb_mtx` (a
+    /// transform's end takes the kernel lock, `ip_esp.c:333`, whose holder may be waiting for
+    /// this mutex in [`gettdb`]).
+    ///
+    /// Why: only an SA that is on the tables is given, and the tables' own reference goes in
+    /// [`tdb_delete`] after it took the SA off them, which needs the mutex held here. An SA
+    /// already off them is being deleted and its links are about to go: the chain ends there.
+    pub fn tdb_inext(&self, tdb: &Tdb) -> Option<PoolArc<Tdb>> {
+        if !tdb.bundled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let m = tdb.lock();
+        let next = m.tdb_inext.as_ref()?;
+        next.slots.get(self.0).h.is_some().then(|| next.clone())
+    }
+}
+
 /// `udpencap_ctlinput`'s walk (`ipsec_input.c:1012-1023`): `f` with every SA of `sproto`
 /// between `src` and `dst`, from the one [`gettdbbysrcdst_rev`] finds for them in `rdomain` to
 /// the end of its `tdbsrc` chain. The flags are `f`'s to test.
 ///
 /// The C drops the mutex between the lookup and the walk; here both are one hold. `f` runs
-/// under `tdb_sadb_mtx`, so it may take a TDB's mutex ([`tdb_inext`]) but neither look an SA up
-/// nor delete one.
+/// under `tdb_sadb_mtx`, so it may take a TDB's mutex, but neither look an SA up nor delete
+/// one, and it follows a bundle with the [`TdbWalk`] it is given, never with [`tdb_inext`].
 pub fn tdb_walk_srcdst<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     src: &SockaddrUnion,
     dst: &SockaddrUnion,
     sproto: u8,
-    mut f: impl FnMut(&Tdb),
+    mut f: impl FnMut(&TdbWalk<'_, '_>, &Tdb),
 ) {
     let g = TDB_SADB.lock();
+    let walk = TdbWalk(&g);
     let first = find_srcdst(&g, net, rdomain, 0, (src, dst), sproto, true);
     let Some((chains, bucket)) = first.and_then(|t| Some((g.chains.as_ref()?, t.slots.get(&g).s?)))
     else {
@@ -1549,7 +1574,7 @@ pub fn tdb_walk_srcdst<W: Witness + ?Sized>(
     while let Some(tdb) = cur {
         let n = tdb.n.get(net);
         if n.tdb_sproto == sproto && su_matches(&n.tdb_dst, dst) && su_matches(&n.tdb_src, src) {
-            f(tdb);
+            f(&walk, tdb);
         }
         cur = chains.s[bucket].next(&g, tdb);
     }
@@ -2179,20 +2204,29 @@ fn tdb_cleanspd(tdb: &Tdb) {
     }
 }
 
+/// Neither `tdb_sadb_mtx` nor `ipo_tdb_mtx` is this CPU's: an SA may be freed here. Its
+/// transform's end takes the kernel lock, whose holder may be waiting for either.
+fn tdb_assert_may_free() {
+    kassert!(past_caring() || !(TDB_SADB.owned() || IPO_TDB_MTX.owned()));
+}
+
 /// `tdb->tdb_onext`: the SA to apply after `tdb` on output, with a reference. An SA out of any
 /// bundle costs one load.
 pub fn tdb_onext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
     if !tdb.bundled.load(Ordering::Relaxed) {
         return None;
     }
+    tdb_assert_may_free();
     tdb.lock().tdb_onext.clone()
 }
 
-/// `tdb->tdb_inext`: as [`tdb_onext`], the SA of the bundle before `tdb`.
+/// `tdb->tdb_inext`: as [`tdb_onext`], the SA of the bundle before `tdb`. Not under
+/// `tdb_sadb_mtx`, where the handle may turn out to be the last: [`TdbWalk::tdb_inext`].
 pub fn tdb_inext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
     if !tdb.bundled.load(Ordering::Relaxed) {
         return None;
     }
+    tdb_assert_may_free();
     tdb.lock().tdb_inext.clone()
 }
 
@@ -3525,10 +3559,10 @@ mod tests {
             .collect();
             let seen = |net: &NetWriter<'_>, rdomain| {
                 let mut v = Vec::new();
-                tdb_walk_srcdst(net, rdomain, &su(A), &su(B), ESP, |t| {
+                tdb_walk_srcdst(net, rdomain, &su(A), &su(B), ESP, |w, t| {
                     v.push(ntohl(t.n.get(net).tdb_spi));
                     // The TDB's mutex under the tables': the order ipsec_set_mtu needs.
-                    assert!(tdb_inext(t).is_none());
+                    assert!(w.tdb_inext(t).is_none());
                     drop(t.lock());
                 });
                 v
@@ -3546,6 +3580,42 @@ mod tests {
                 tdb_delete(net, t);
             }
             assert_eq!(seen(net, 0), []);
+        });
+    }
+
+    #[test]
+    fn a_walk_follows_a_bundle_to_what_the_tables_hold() {
+        let _t = setup();
+        net(|net| {
+            let [a, b, c] = [(1, C), (2, C), (3, A)].map(|(s, src)| put(net, s, src, B, 50));
+            tdb_bundle(net, &a, &b).unwrap();
+            tdb_bundle(net, &b, &c).unwrap();
+            // ipsec_set_mtu's walk, from the bundle's last SA to its first.
+            let chain = |net: &NetWriter<'_>| {
+                let mut v = Vec::new();
+                tdb_walk_srcdst(net, 0, &su(A), &su(B), ESP, |w, t| {
+                    v.push(ntohl(t.n.get(net).tdb_spi));
+                    let mut cur = w.tdb_inext(t);
+                    while let Some(t) = cur {
+                        assert!(PoolArc::count(&t) >= 2, "never the last");
+                        v.push(ntohl(t.n.get(net).tdb_spi));
+                        cur = w.tdb_inext(&t);
+                    }
+                });
+                v
+            };
+            assert_eq!(chain(net), [3, 2, 1]);
+            // Another CPU is half way through tdb_delete(b): off the tables, its links not
+            // undone yet.
+            assert!(tdb_unlink_locked(&mut TDB_SADB.lock(), &b));
+            assert_eq!(chain(net), [3]);
+            assert!(tdb_inext(&c).is_some(), "the link is there");
+            puttdb_locked(&mut TDB_SADB.lock(), net, &b);
+            assert_eq!(chain(net), [3, 2, 1]);
+            for t in [&b, &a, &c] {
+                tdb_delete(net, t);
+                assert_eq!(PoolArc::count(t), 1);
+            }
         });
     }
 
