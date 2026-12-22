@@ -15519,6 +15519,26 @@ native = []
 kind = "dropped"
 reason = "the radix tree copies the key's 28 bytes (PfrKey) into its own slot: no pointer to the entry's address is kept"
 
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_MASK"
+native = ["pfr_mask", "sys/bsd/net/pf_table.rs::PFR_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_table"
+native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_table"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_settle"
+native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_settle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_get"
+native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/bsd/net/pf_table.rs::pfr_pool_get"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_table_ioctl.rs"
 crate = "kernel"
@@ -15673,7 +15693,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_walktree"
-native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/bsd/net/pf_table.rs::pfr_walktree"]
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/kernel/net/pf/pf_table.rs::pfr_kentry_byidx", "sys/kernel/net/pf/pf_table.rs::pfr_dynaddr_update", "sys/bsd/net/pf_table.rs::pfr_walktree"]
 kind = "split"
 
 [[module]]
