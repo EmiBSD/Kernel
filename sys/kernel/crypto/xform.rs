@@ -261,6 +261,11 @@ impl AuthCtx {
         fn out<const N: usize>(digest: &mut [u8; AALG_MAX_RESULT_LEN], d: [u8; N]) {
             digest[..N].copy_from_slice(&d);
         }
+        /// The front of `digest` as the place a `Final` writes to.
+        fn front<const N: usize>(digest: &mut [u8; AALG_MAX_RESULT_LEN]) -> &mut [u8; N] {
+            const { assert!(N <= AALG_MAX_RESULT_LEN) };
+            &mut digest.as_chunks_mut().0[0]
+        }
         match self {
             AuthCtx::Md5(x) => out(digest, x.finalize()),
             AuthCtx::Sha1(x) => out(digest, x.finalize()),
@@ -269,7 +274,7 @@ impl AuthCtx {
             AuthCtx::Sha384(x) => out(digest, x.finalize()),
             AuthCtx::Sha512(x) => out(digest, x.finalize()),
             AuthCtx::AesGmac(x) => out(digest, x.finalize()),
-            AuthCtx::Chacha20Poly1305(x) => out(digest, x.finalize()),
+            AuthCtx::Chacha20Poly1305(x) => x.finalize(front(digest)),
         }
     }
 }

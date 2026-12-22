@@ -2713,7 +2713,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chacha_private.rs::chacha_keysetup"
-native = ["ChachaCtx::keysetup", "ChachaCtx::new", "ChachaCtx::new_128"]
+native = ["ChachaCtx::keysetup", "ChachaCtx::keysetup_128"]
 kind = "split"
 
 [[module.fn]]
@@ -2748,8 +2748,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_setkey"
-native = ["Chacha20Ctx::new", "Chacha20Ctx::set_key"]
-kind = "split"
+native = ["Chacha20Ctx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_reinit"
@@ -3115,12 +3115,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/poly1305.rs::poly1305_init"
-native = ["Poly1305State::new", "Poly1305State::init"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/crypto/poly1305.rs::poly1305_blocks"
-native = ["Poly1305State::blocks"]
+native = ["Poly1305State::init"]
 kind = "renamed"
 
 [[module.fn]]

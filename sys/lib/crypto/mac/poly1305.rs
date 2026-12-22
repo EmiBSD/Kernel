@@ -42,16 +42,20 @@
 //!   targets, and the code relies on that width (the sign test in
 //!   [`Poly1305State::finalize`] reads bit 63). Arithmetic that wraps in C (`g4 - (1 << 26)`)
 //!   is spelled `wrapping_*`.
+//! - Left on the stack, as the C leaves it: the limbs of `poly1305_blocks` and
+//!   `poly1305_finish` a compiler spills (`r0` to `r4`, `s1` to `s4`, the sums).
 //!
 //! ## Redesign
 //! - The functions over a `poly1305_state` are methods of [`Poly1305State`] (LZ: free
 //!   functions with the state first): `poly1305_init` is
-//!   [`Poly1305State::init`], which starts the MAC where it lives, as the C does (one built
-//!   elsewhere and moved in would leave a copy of the key on the stack that no `Drop` wipes),
-//!   and [`Poly1305State::new`] the same as a constructor;
-//!   `poly1305_update` is [`Poly1305State::update`], `poly1305_blocks` the private `blocks`,
-//!   and `poly1305_finish` is [`Poly1305State::finalize`], which returns the tag (LZ: an
-//!   `&mut [u8; 16]` out parameter).
+//!   [`Poly1305State::init`], `poly1305_update` is [`Poly1305State::update`],
+//!   `poly1305_blocks` the private function `poly1305_blocks`, and `poly1305_finish` is
+//!   [`Poly1305State::finalize`].
+//! - A state is started where it lives and the tag is written where the caller keeps it, as
+//!   the C does (N8.1b): returned by value, each left a first copy on the stack that no wipe
+//!   covered, so there is no keyed constructor. The partial block is absorbed from the state's
+//!   own `buffer` (the block function borrows `h` and `r`, not the whole state, where a copy
+//!   of the buffer went on the stack).
 //! - The C clears `h`, `r` and `pad` at the end of `poly1305_finish` with plain stores; here
 //!   `finalize` zeroes the whole state in place (the partial block included) with stores the
 //!   compiler keeps, and so does dropping it (`docs/IDIOMS.md`). [`Poly1305State`] is
@@ -116,14 +120,6 @@ impl Poly1305State {
         self.final_ = false;
     }
 
-    /// A MAC started under `key`. Moving it leaves a copy of the key behind: a state that has
-    /// its place is started there, with [`Poly1305State::init`].
-    pub fn new(key: &[u8; 32]) -> Self {
-        let mut st = Self::default();
-        st.init(key);
-        st
-    }
-
     /// `poly1305_init`: starts a MAC under `key` where the state lives (`r` clamped, the pad
     /// saved).
     pub fn init(&mut self, key: &[u8; 32]) {
@@ -147,56 +143,6 @@ impl Poly1305State {
         self.final_ = false;
     }
 
-    /// `poly1305_blocks`: absorbs `m`, a whole number of 16-byte blocks (a trailing partial
-    /// block is ignored, as the C's loop does).
-    fn blocks(&mut self, m: &[u8]) {
-        let hibit: u64 = if self.final_ { 0 } else { 1 << 24 }; // 1 << 128
-        let [r0, r1, r2, r3, r4] = self.r;
-        let s1 = r1 * 5;
-        let s2 = r2 * 5;
-        let s3 = r3 * 5;
-        let s4 = r4 * 5;
-        let [mut h0, mut h1, mut h2, mut h3, mut h4] = self.h;
-
-        for blk in m.as_chunks::<poly1305_block_size>().0 {
-            // h += m[i]
-            h0 += u8to32(&blk[0..]) & 0x3ffffff;
-            h1 += (u8to32(&blk[3..]) >> 2) & 0x3ffffff;
-            h2 += (u8to32(&blk[6..]) >> 4) & 0x3ffffff;
-            h3 += (u8to32(&blk[9..]) >> 6) & 0x3ffffff;
-            h4 += (u8to32(&blk[12..]) >> 8) | hibit;
-
-            // h *= r
-            let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
-            let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
-            let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
-            let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
-            let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
-
-            // (partial) h %= p
-            let mut c = d0 >> 26;
-            h0 = d0 & 0x3ffffff;
-            d1 += c;
-            c = d1 >> 26;
-            h1 = d1 & 0x3ffffff;
-            d2 += c;
-            c = d2 >> 26;
-            h2 = d2 & 0x3ffffff;
-            d3 += c;
-            c = d3 >> 26;
-            h3 = d3 & 0x3ffffff;
-            d4 += c;
-            c = d4 >> 26;
-            h4 = d4 & 0x3ffffff;
-            h0 += c * 5;
-            c = h0 >> 26;
-            h0 &= 0x3ffffff;
-            h1 += c;
-        }
-
-        self.h = [h0, h1, h2, h3, h4];
-    }
-
     /// `poly1305_update`: adds `m` to the message.
     pub fn update(&mut self, m: &[u8]) {
         let mut m = m;
@@ -210,15 +156,14 @@ impl Poly1305State {
             if self.leftover < poly1305_block_size {
                 return;
             }
-            let buffer = self.buffer;
-            self.blocks(&buffer);
+            poly1305_blocks(&mut self.h, &self.r, self.final_, &self.buffer);
             self.leftover = 0;
         }
 
         // process full blocks
         if m.len() >= poly1305_block_size {
             let want = m.len() & !(poly1305_block_size - 1);
-            self.blocks(&m[..want]);
+            poly1305_blocks(&mut self.h, &self.r, self.final_, &m[..want]);
             m = &m[want..];
         }
 
@@ -229,17 +174,16 @@ impl Poly1305State {
         }
     }
 
-    /// `poly1305_finish`: pads and absorbs the last block and returns the 16-byte tag; the
-    /// state, key included, is wiped in place.
-    pub fn finalize(&mut self) -> [u8; 16] {
+    /// `poly1305_finish`: pads and absorbs the last block and writes the 16-byte tag to `mac`;
+    /// the state, key included, is wiped in place.
+    pub fn finalize(&mut self, mac: &mut [u8; 16]) {
         // process the remaining block
         if self.leftover != 0 {
             let i = self.leftover;
             self.buffer[i] = 1;
             self.buffer[i + 1..].fill(0);
             self.final_ = true;
-            let buffer = self.buffer;
-            self.blocks(&buffer);
+            poly1305_blocks(&mut self.h, &self.r, self.final_, &self.buffer);
         }
 
         // fully carry h
@@ -306,15 +250,63 @@ impl Poly1305State {
         f = h3 + self.pad[3] + (f >> 32);
         h3 = f & 0xffffffff;
 
-        let mut mac = [0u8; 16];
         for (out, h) in mac.as_chunks_mut::<4>().0.iter_mut().zip([h0, h1, h2, h3]) {
             out.copy_from_slice(&h.to_le_bytes()[..4]);
         }
 
         // zero out the state
         self.zeroize();
-        mac
     }
+}
+
+/// `poly1305_blocks`: absorbs `m`, a whole number of 16-byte blocks (a trailing partial
+/// block is ignored, as the C's loop does), into `h` under the key `r`.
+fn poly1305_blocks(h: &mut [u64; 5], r: &[u64; 5], final_: bool, m: &[u8]) {
+    let hibit: u64 = if final_ { 0 } else { 1 << 24 }; // 1 << 128
+    let [r0, r1, r2, r3, r4] = *r;
+    let s1 = r1 * 5;
+    let s2 = r2 * 5;
+    let s3 = r3 * 5;
+    let s4 = r4 * 5;
+    let [mut h0, mut h1, mut h2, mut h3, mut h4] = *h;
+
+    for blk in m.as_chunks::<poly1305_block_size>().0 {
+        // h += m[i]
+        h0 += u8to32(&blk[0..]) & 0x3ffffff;
+        h1 += (u8to32(&blk[3..]) >> 2) & 0x3ffffff;
+        h2 += (u8to32(&blk[6..]) >> 4) & 0x3ffffff;
+        h3 += (u8to32(&blk[9..]) >> 6) & 0x3ffffff;
+        h4 += (u8to32(&blk[12..]) >> 8) | hibit;
+
+        // h *= r
+        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+        let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+        let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+        let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+        let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+
+        // (partial) h %= p
+        let mut c = d0 >> 26;
+        h0 = d0 & 0x3ffffff;
+        d1 += c;
+        c = d1 >> 26;
+        h1 = d1 & 0x3ffffff;
+        d2 += c;
+        c = d2 >> 26;
+        h2 = d2 & 0x3ffffff;
+        d3 += c;
+        c = d3 >> 26;
+        h3 = d3 & 0x3ffffff;
+        d4 += c;
+        c = d4 >> 26;
+        h4 = d4 & 0x3ffffff;
+        h0 += c * 5;
+        c = h0 >> 26;
+        h0 &= 0x3ffffff;
+        h1 += c;
+    }
+
+    *h = [h0, h1, h2, h3, h4];
 }
 
 /// `U8TO32`: the little-endian 32-bit word at the start of `p`.
@@ -335,10 +327,24 @@ mod tests {
 
     extern crate std;
 
+    /// A MAC started under `key`.
+    fn started(key: &[u8; 32]) -> Poly1305State {
+        let mut st = Poly1305State::default();
+        st.init(key);
+        st
+    }
+
     fn mac(key: &[u8; 32], msg: &[u8]) -> [u8; 16] {
-        let mut st = Poly1305State::new(key);
+        let mut st = started(key);
         st.update(msg);
-        st.finalize()
+        tag(&mut st)
+    }
+
+    /// The tag of `st`, over whatever the place held.
+    fn tag(st: &mut Poly1305State) -> [u8; 16] {
+        let mut mac = [0xa5u8; 16];
+        st.finalize(&mut mac);
+        mac
     }
 
     #[test]
@@ -408,12 +414,15 @@ mod tests {
         let d = data();
         for (n, want) in CASES {
             for chunk in [1usize, 3, 7, 15, 16, 17, 31, 64] {
-                let mut st = Poly1305State::new(&key());
+                let mut st = started(&key());
                 for piece in d[..*n].chunks(chunk) {
                     st.update(piece);
                 }
-                let tag = st.finalize();
-                assert_eq!(tag.to_vec(), hex(want), "length {n} in chunks of {chunk}");
+                assert_eq!(
+                    tag(&mut st).to_vec(),
+                    hex(want),
+                    "length {n} in chunks of {chunk}"
+                );
             }
         }
     }
@@ -421,9 +430,9 @@ mod tests {
     #[test]
     fn finalize_clears_the_key_material() {
         // In place, as the C clears r, h and pad (and what `Drop` runs).
-        let mut st = Poly1305State::new(&key());
+        let mut st = started(&key());
         st.update(b"abc");
-        assert_eq!(st.finalize(), mac(&key(), b"abc"));
+        assert_eq!(tag(&mut st), mac(&key(), b"abc"));
         assert_eq!((st.r, st.h, st.pad), ([0; 5], [0; 5], [0; 4]));
         assert_eq!((st.buffer, st.leftover, st.final_), ([0; 16], 0, false));
     }
@@ -448,14 +457,14 @@ mod tests {
             let msg: std::vec::Vec<u8> = (0..len).map(|_| next(&mut st) as u8).collect();
             let whole = mac(&k, &msg);
 
-            let mut s = Poly1305State::new(&k);
+            let mut s = started(&k);
             let mut rest = &msg[..];
             while !rest.is_empty() {
                 let n = 1 + (next(&mut st) as usize % rest.len());
                 s.update(&rest[..n]);
                 rest = &rest[n..];
             }
-            assert_eq!(s.finalize(), whole);
+            assert_eq!(tag(&mut s), whole);
 
             let bit = next(&mut st) as usize;
             if len > 0 {

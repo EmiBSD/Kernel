@@ -84,14 +84,22 @@
 //!   nonzero (the result is not the all-zero point); keys are `[u8; 32]`.
 //! - `explicit_bzero` of the field-element temporaries is `hal::mem::explicit_bzero_pod` of
 //!   their limbs (`v`).
+//! - Left on the stack, as the C leaves it (OPENBSD_BUGS 661): `fe_freeze`'s limbs, which are
+//!   the shared secret; the last ladder step's `tmp0`, `tmp1`, `tmp0l` and `tmp1l`, from which
+//!   it can be computed; and the sums of the last multiplication (the C's `x1`, `x2`, ... of
+//!   `fe_mul_impl`; the arrays `c` and `d` here). Nothing the C wipes is.
 //!
 //! ## Redesign
 //! - The field helpers that filled an out parameter return their value: `fe_frombytes` and
-//!   `fe_frombytes_impl` the element, `fe_freeze` the limbs, `fe_tobytes` the 32 bytes,
-//!   `addcarryx`/`subborrow` the pair (limb, carry) (LZ: `&mut` outputs, as the C's
-//!   pointers). The truncations to a limb or a byte take the low bytes of the wider value
-//!   ([`low32`], `to_le_bytes`) instead of `as` casts; all of them follow a mask or a shift
-//!   that leaves nothing above, so the values are the same.
+//!   `fe_frombytes_impl` the element, `fe_freeze` the limbs, `addcarryx`/`subborrow` the pair
+//!   (limb, carry) (LZ: `&mut` outputs, as the C's pointers). `fe_tobytes` writes its 32
+//!   bytes to the caller's `s`, as the C does (N8.1b): returned, the shared secret was built
+//!   in a frame of its own and copied out, and the first copy stayed on the kernel stack. The
+//!   field operations still return their element: neither the dev nor the release image leaves
+//!   a copy of it (read on a painted stack against a model of the ladder). The truncations to
+//!   a limb or a byte take the low bytes of the wider value ([`low32`], `to_le_bytes`) instead
+//!   of `as` casts; all of them follow a mask or a shift that leaves nothing above, so the
+//!   values are the same.
 //! - The public functions keep their shape: `curve25519` and `curve25519_generate_public`
 //!   still write the point through `out`/`pub_` and return `bool`, because WireGuard keeps the
 //!   output whatever the result (the C stores `l_public` from `curve25519_generate_public`
@@ -261,9 +269,8 @@ fn fe_freeze(in1: &[u32; 10]) -> [u32; 10] {
     out
 }
 
-/// `fe_tobytes`: the canonical 32-byte little-endian encoding.
-fn fe_tobytes(f: &Fe) -> [u8; 32] {
-    let mut s = [0u8; 32];
+/// `fe_tobytes`: `s` gets the canonical 32-byte little-endian encoding.
+fn fe_tobytes(s: &mut [u8; 32], f: &Fe) {
     let mut acc = 0u64;
     let mut bits = 0u32;
     let mut idx = 0usize;
@@ -281,7 +288,6 @@ fn fe_tobytes(f: &Fe) -> [u8; 32] {
     }
     // 255 bits: seven are left for the last byte.
     s[idx] = acc.to_le_bytes()[0];
-    s
 }
 
 /// `fe_0`: h = 0.
@@ -515,8 +521,9 @@ pub fn curve25519(
     point: &[u8; CURVE25519_KEY_SIZE],
 ) -> bool {
     let mut swap = 0u32;
-    let mut e = *scalar;
+    let mut e = [0u8; CURVE25519_KEY_SIZE];
 
+    e.copy_from_slice(scalar);
     curve25519_clamp_secret(&mut e);
 
     // The C's comment: this implementation was transcribed to Coq and proven to correspond to
@@ -572,7 +579,7 @@ pub fn curve25519(
 
     z2 = fe_invert(&z2);
     x2 = fe_mul_ttt(&x2, &z2);
-    *out = fe_tobytes(&x2);
+    fe_tobytes(out, &x2);
 
     explicit_bzero_pod(&mut x1.v);
     explicit_bzero_pod(&mut x2.v);
@@ -596,6 +603,13 @@ mod tests {
 
     use super::*;
     use crate::base::testutil::{hex, hexn};
+
+    /// `fe_tobytes` over whatever the place held.
+    fn tobytes(f: &Fe) -> [u8; 32] {
+        let mut s = [0xa5u8; 32];
+        fe_tobytes(&mut s, f);
+        s
+    }
 
     fn x25519(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
         let mut out = [0u8; 32];
@@ -730,17 +744,17 @@ mod tests {
         let mut pm1 = [0xffu8; 32];
         pm1[0] = 0xec;
         pm1[31] = 0x7f;
-        assert_eq!(fe_tobytes(&fe_frombytes(&pm1)), pm1);
+        assert_eq!(tobytes(&fe_frombytes(&pm1)), pm1);
 
         let mut p = pm1;
         p[0] = 0xed; // p itself is 0
-        assert_eq!(fe_tobytes(&fe_frombytes(&p)), [0; 32]);
+        assert_eq!(tobytes(&fe_frombytes(&p)), [0; 32]);
 
         let mut pp1 = pm1;
         pp1[0] = 0xee; // p + 1 is 1
         let mut one = [0u8; 32];
         one[0] = 1;
-        assert_eq!(fe_tobytes(&fe_frombytes(&pp1)), one);
+        assert_eq!(tobytes(&fe_frombytes(&pp1)), one);
     }
 
     #[test]
@@ -752,9 +766,9 @@ mod tests {
         let prod = fe_mul_ttt(&x, &inv);
         let mut one = [0u8; 32];
         one[0] = 1;
-        assert_eq!(fe_tobytes(&prod), one);
+        assert_eq!(tobytes(&prod), one);
         // fe_invert(0) = 0, which the ladder relies on.
-        assert_eq!(fe_tobytes(&fe_invert(&fe_0())), [0; 32]);
+        assert_eq!(tobytes(&fe_invert(&fe_0())), [0; 32]);
     }
 
     #[test]
@@ -765,10 +779,7 @@ mod tests {
         let loose = FeLoose { v: x.v };
         let mut c = Fe::default();
         c.v[0] = 121666;
-        assert_eq!(
-            fe_tobytes(&fe_mul121666(&loose)),
-            fe_tobytes(&fe_mul_ttt(&x, &c))
-        );
+        assert_eq!(tobytes(&fe_mul121666(&loose)), tobytes(&fe_mul_ttt(&x, &c)));
     }
 
     /// xorshift64: the property tests' generator.
