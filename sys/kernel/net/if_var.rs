@@ -94,8 +94,9 @@
 //!   list unlinked under the net lock, the index map's `smr::barrier`, the softnet barriers,
 //!   the reference count finalized; docs/SCAFFOLDING.md, removed by N7's `NetDevice`). Every
 //!   member outside [`Ifnet::rt`] is valid all zero, each by the `hal` test that proves its
-//!   type so (`hal::ds::link`, `hal::ds::list`, `hal::sync::once`, `hal::sync::mutex`'s `an_all_zero_*`) or as an
-//!   atomic; what is not (the queues' mutexes and tasks, the reference count's protocol, the
+//!   type so (`hal::ds::link`, `hal::ds::list`, `hal::sync::once`, `hal::sync::mutex`'s `an_all_zero_*`), as an
+//!   atomic, or, for `ArcSlot`, which has no such test, as the two atomics it is made of;
+//!   what is not (the queues' mutexes and tasks, the reference count's protocol, the
 //!   timeout, the hooks' lists, the driver's table) is built by `if_attach_common` into the
 //!   set-once [`IfRt`] (D-N6.3a-1). The zero-validity of the members:
 //!
