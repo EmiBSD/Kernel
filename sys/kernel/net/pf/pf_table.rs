@@ -1772,7 +1772,8 @@ mod tests {
         );
         // Per round: the blocks out after the counts, the entries' packets and bytes, the
         // entries cleared, the blocks and counts then, and the blocks out once the entries are
-        // made again. Checked once the threads are done, so a wrong count fails the test instead of leaving them at the barrier.
+        // made again. Checked once the threads are done, so a wrong count fails the test instead
+        // of leaving them at the barrier.
         let mut rounds = Vec::new();
         std::thread::scope(|sc| {
             for me in 0..THREADS {

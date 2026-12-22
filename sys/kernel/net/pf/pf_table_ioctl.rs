@@ -77,6 +77,11 @@
 //!   reads and writes it after its `pool_put` (`docs/OPENBSD_BUGS.md` 511).
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
 //!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
+//! - In a table with an entry of a cost, a replace or a commit turns the negation of the
+//!   entries the request changes, and of no other. The C's `pfr_remove_kentries` puts every
+//!   entry on the link the queue of changes still uses, so it turns entries the request did not
+//!   name and leaves some it did (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl
+//!   shows the difference).
 //! - Kept as in the C: `pfr_set_addrs` and `pfr_ina_define` count a cost entry they make, and
 //!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); a table queued with its
 //!   anchored one and not destroyed with it gets flags read before it lost its last anchor
@@ -3060,6 +3065,30 @@ mod tests {
         drop(kt);
         assert_eq!((out(), PFR_KTABLE_PL.nout()), (before, tables));
         locked(|w| assert!(PFI_IFS.is_empty(&**w)));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 514: beside an entry of a cost, a replace turns the negation of
+    /// the entry it names and of no other.
+    #[test]
+    fn a_replace_turns_the_negation_it_names_beside_a_cost() {
+        let _g = setup();
+        let kt = made_table("neg", 0);
+        let mut t = table("neg", "", 0);
+        let host = |i, not| addr4([10, 0, 0, i], 32, not);
+        let cost = cost4([10, 0, 0, 9], "vio0", 2);
+        add_with(
+            &t,
+            &[host(1, false), host(2, false), host(3, false), cost],
+            0,
+        )
+        .unwrap();
+        let mut v = [host(1, false), host(2, true), host(3, false), cost];
+        let r = locked(|w| pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 4, &mut 0, 0, 0));
+        let r = r.unwrap().map(|d| (d.nadd, d.ndel, d.nchange));
+        assert_eq!(r, Some((0, 0, 1)));
+        let not: Vec<_> = entries(&kt).iter().map(|a| a.pfra_not).collect();
+        assert_eq!(not, [0, 1, 0, 0]);
+        assert_eq!(del_tables(&[t]), Ok(1));
     }
 
     /// `pfr_set_addrs`' feedback: each element's code, then the addresses that went, when
