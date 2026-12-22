@@ -115,14 +115,13 @@
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
-//! - Kept as the C, `docs/OPENBSD_BUGS.md` row 564: while fewer than 2100 numbers went by, an
-//!   advance of more numbers than that forgets every number received, though they are still
-//!   inside the window (after packet 1 alone, packet 3 makes 1 acceptable again).
-//! - Kept as the C, row 563: with ESN, for the first packets after the
-//!   low half of the sequence number wraps, the window forgets up to three of its oldest
-//!   numbers, and an advance of 2097 to 2100 numbers over the wrap clears nothing. The word of
-//!   a number is found from its low 32 bits, and 2^32 is no multiple of the window's
-//!   [`TDB_REPLAYMAX`] numbers.
+//! - The window forgets no number that is still inside it, here and in `bsd`'s copy. The C
+//!   clears it whole when it advances by more numbers than went by on a young SA (after packet
+//!   1 alone, packet 3 makes 1 acceptable again; `docs/OPENBSD_BUGS.md` row 564); here only
+//!   when it advances by more than its full 2100. And the C finds the word of a number from its
+//!   low 32 bits, but 2^32 is no multiple of its [`TDB_REPLAYMAX`] numbers, so with ESN the
+//!   bitmap shifts at each wrap: it forgets up to three numbers, or takes numbers never
+//!   received for duplicates (row 563); here the word comes from the 64-bit number.
 //!
 //! ## Redesign
 //! - `checkreplaywindow` takes the two fields of the TDB it works on as `&mut`, which only the
@@ -297,9 +296,18 @@ pub fn checkreplaywindow(
     commit: bool,
 ) -> Result<u32, Replay> {
     const WINDOW: u64 = (TDB_REPLAYMAX - TDB_REPLAYWASTE) as u64;
-    /// The word of `seen` that holds a number; its bit there is the number's low five bits.
-    const fn word(seq: u32) -> usize {
-        (seq % TDB_REPLAYMAX) as usize / 32
+    /// The word of `seen` that holds the 64-bit number `num`; its bit there is the number's
+    /// low five bits, which differ among the 32 consecutive numbers of a word.
+    ///
+    /// Two numbers that share a word in different passes over the bitmap are `k * TDB_REPLAYMAX`
+    /// apart (`k >= 1`) but for their places in the word, which differ by 31 at most: at least
+    /// 2132 - 31 = 2101. So a word that the window enters holds nothing of the `WINDOW`
+    /// numbers up to the one that enters it, and can be cleared; and an advance of `WINDOW` or
+    /// less that ends in the word it left never went round, so there is nothing to clear. Both
+    /// need the whole number: 2^32 is no multiple of `TDB_REPLAYMAX`, and places taken from
+    /// the low half alone come closer than that over its wrap (row 563).
+    const fn word(num: u64) -> usize {
+        (num % TDB_REPLAYMAX as u64) as usize / 32
     }
 
     let last = *rpl;
@@ -331,17 +339,17 @@ pub fn checkreplaywindow(
         return Err(Replay::Old);
     }
 
-    let idx = word(seq);
+    let idx = word(num);
     let packet = 1u32 << (31 - (seq & 31));
 
     if num > last {
         if commit {
-            // The numbers the window enters were not received. A short window is outrun by a
-            // short advance (row 564, as the C).
-            if num - last > window {
+            // The numbers the window enters were not received. Only an advance of more than
+            // the full window leaves behind all that was, however short the window still is.
+            if num - last > WINDOW {
                 seen.fill(0);
             } else {
-                let mut i = word(last as u32);
+                let mut i = word(last);
                 while i != idx {
                     i = (i + 1) % SEEN_SIZE;
                     seen[i] = 0;
@@ -401,9 +409,8 @@ mod tests {
         }
     }
 
-    /// The window under test beside the model: every number received, and the last one. The
-    /// model forgets them all where the C does (row 564 of `docs/OPENBSD_BUGS.md`): when a
-    /// window shorter than 2100 advances by more than its length.
+    /// The window under test beside the model: every number received, none ever forgotten, and
+    /// the last one.
     struct Model {
         esn: bool,
         rpl: u64,
@@ -464,9 +471,6 @@ mod tests {
             assert_eq!(self.check(seq, true), got);
             match want {
                 Ok(num) => {
-                    if num.saturating_sub(before.0) > before.0.min(WINDOW) {
-                        self.got.clear();
-                    }
                     self.got.insert(num);
                     assert_eq!(self.rpl, before.0.max(num));
                 }
@@ -555,6 +559,9 @@ mod tests {
             (2, true, AH_HMAC_INITIAL_RPL),
             (3, false, 0xffff_0000),
             (4, true, 0x7_0000_4000),
+            // Over the wrap of the low half, the first and a later one.
+            (5, true, (1 << 32) - 3000),
+            (6, true, (8 << 32) - 3000),
         ] {
             let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
             let mut w = Model::new(esn, start);
@@ -576,29 +583,46 @@ mod tests {
                 }
                 let _ = w.receive(seq as u32);
             }
+            if start & u64::from(u32::MAX) == (1 << 32) - 3000 {
+                assert!(w.rpl >> 32 > start >> 32, "the low half wrapped");
+            }
         }
     }
 
-    /// Row 564 of `docs/OPENBSD_BUGS.md`, kept as the C: a young window forgets what it
-    /// received when it advances by more than its length.
+    /// Row 564 of `docs/OPENBSD_BUGS.md`: a young window keeps what it received when it
+    /// advances by more numbers than went by. The C forgets it all and accepts 1 again.
     #[test]
-    fn what_a_young_window_loses() {
-        for (first, next, forgotten) in [(1u32, 2u32, false), (1, 3, true), (50, 100, false)]
-            .into_iter()
-            .chain([(50, 101, true), (2099, 4198, false), (2100, 4199, false)])
-        {
-            let mut w = Model::new(false, AH_HMAC_INITIAL_RPL);
-            for seq in 1..=first {
-                assert_eq!(w.receive(seq), Ok(0));
+    fn a_young_window_refuses_a_replay_after_a_gap() {
+        for esn in [false, true] {
+            let mut w = Model::new(esn, AH_HMAC_INITIAL_RPL);
+            assert_eq!(w.receive(1), Ok(0));
+            assert_eq!(w.receive(3), Ok(0));
+            assert_eq!(w.receive(1), Err(Replay::Duplicate));
+            // The one the gap left out is still welcome, once.
+            assert_eq!(w.receive(2), Ok(0));
+            assert_eq!(w.receive(2), Err(Replay::Duplicate));
+
+            // From every age, by every kind of gap that keeps the last number in the window.
+            for first in [1u32, 2, 31, 50, 1000, 2099, 2100, 2101] {
+                for gap in [first, first + 1, 2068, 2098, 2099]
+                    .into_iter()
+                    .filter(|g| *g < 2100)
+                {
+                    let mut w = Model::new(esn, AH_HMAC_INITIAL_RPL);
+                    for seq in 1..=first {
+                        assert_eq!(w.receive(seq), Ok(0));
+                    }
+                    assert_eq!(w.receive(first + gap), Ok(0));
+                    let oldest = (first + gap).saturating_sub(2099).max(1);
+                    for seq in oldest..=first {
+                        assert_eq!(
+                            w.receive(seq),
+                            Err(Replay::Duplicate),
+                            "{seq} after {first} and a gap of {gap}"
+                        );
+                    }
+                }
             }
-            assert_eq!(w.receive(next), Ok(0));
-            let again = w.check(first, false);
-            let want = if forgotten {
-                Ok(0)
-            } else {
-                Err(Replay::Duplicate)
-            };
-            assert_eq!(again, want, "{first} after {next}");
         }
     }
 
@@ -636,10 +660,11 @@ mod tests {
         }
     }
 
-    /// Row 563 of `docs/OPENBSD_BUGS.md`, kept as the C: over the wrap of the low half, exactly
-    /// which numbers the window forgets, and which advance leaves it uncleared.
+    /// Row 563 of `docs/OPENBSD_BUGS.md`: over the wrap of the low half the window forgets
+    /// nothing it received and refuses nothing new. The C accepts the three replays below, and
+    /// after an advance of 2097 to 2100 over the wrap may refuse numbers never received.
     #[test]
-    fn what_the_window_loses_over_the_wrap() {
+    fn the_window_keeps_its_numbers_over_the_wrap() {
         const WRAP: u64 = 1 << 32;
         let filled = |last: u64| {
             let mut w = Model::new(true, last - 3000);
@@ -649,44 +674,45 @@ mod tests {
             w
         };
 
-        // One by one over the wrap: only numbers 2097 to 2099 behind are ever forgotten.
+        // Everything received up to 0xffffffff, then the first of the next subspace.
         let mut w = filled(WRAP - 1);
-        let mut lost = BTreeSet::new();
-        for num in WRAP..WRAP + 5000 {
+        assert_eq!(w.receive(0), Ok(1));
+        for replay in [0xffff_f7cf, 0xffff_f7ce, 0xffff_f7cd] {
+            assert_eq!(w.receive(replay), Err(Replay::Duplicate), "{replay:#x}");
+        }
+
+        // One by one from there on, the whole window checked after each.
+        for num in WRAP + 1..WRAP + 5000 {
             assert_eq!(w.check(num as u32, true), Ok(1));
-            w.got.insert(num);
             for old in num - (WINDOW - 1)..=num {
-                match w.check(old as u32, false) {
-                    Err(Replay::Duplicate) => {}
-                    Ok(_) => {
-                        assert!(old < WRAP && num - old >= 2097, "{old:#x} at {num:#x}");
-                        lost.insert(num - old);
-                    }
-                    Err(e) => panic!("{old:#x} at {num:#x}: {e:?}"),
-                }
+                assert_eq!(
+                    w.check(old as u32, false),
+                    Err(Replay::Duplicate),
+                    "{old:#x} at {num:#x}"
+                );
             }
         }
-        assert_eq!(lost, BTreeSet::from([2097, 2098, 2099]));
 
-        // Advances: one that lands in the word it left clears nothing, so numbers never
-        // received read as duplicates; no other does.
-        let mut stale = BTreeSet::new();
-        for last in WRAP - 200..WRAP {
+        // Advances over the wrap, the ones that end near the word they left among them: what
+        // was received reads as received, and what was not as new.
+        for last in WRAP - 70..WRAP {
             let from = filled(last);
-            for dist in 2080..=2110 {
+            for dist in 2080..=2140 {
                 let mut w = Model {
                     got: from.got.clone(),
                     ..from
                 };
-                assert_eq!(w.check((last + dist) as u32, true), Ok(1));
-                if (last + 1..last + dist).any(|n| {
-                    n + WINDOW > last + dist && w.check(n as u32, false) == Err(Replay::Duplicate)
-                }) {
-                    stale.insert(dist);
+                let to = last + dist;
+                assert_eq!(w.check(to as u32, true), Ok(1));
+                for num in to - (WINDOW - 1)..to {
+                    assert_eq!(
+                        w.check(num as u32, false).is_err(),
+                        num <= last,
+                        "{num:#x} after {last:#x} and an advance of {dist}"
+                    );
                 }
             }
         }
-        assert_eq!(stale, BTreeSet::from([2097, 2098, 2099, 2100]));
     }
 
     #[test]
