@@ -1364,6 +1364,8 @@ mod tests {
         Aux, Bus, ConfigRow, DV_TTY, DevRef, Devclass, Driver, DriverOps, Ident, Match, Typed,
     };
     use crate::file::event::tests::{Kg, T, setup, thread_of};
+    use crate::file::uio::Iovec;
+    use crate::fs::vnode::IO_NDELAY;
     use crate::testutil;
     use crate::tty::termios::{B115200, TTYDEF_CFLAG};
 
@@ -1820,6 +1822,19 @@ mod tests {
         drop(row.tty(cua_dev(30)).unwrap());
         assert_eq!(PoolArc::count(&tp), count);
         assert_eq!(row.stop(&tp, 0), Ok(()));
+        // `d_ioctl`, `d_read` and `d_write` of an open port are the driver's, not the
+        // default's ENODEV.
+        let mut lines = [0u8; 4];
+        assert_eq!(row.ioctl(tty_dev(30), TIOCMGET, &mut lines, 0, p), Ok(()));
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<Kg>::kernel_read(&mut iov, &mut [], None);
+        assert_eq!(
+            row.read(tty_dev(30), &mut uio, IO_NDELAY),
+            Err(Errno::EAGAIN)
+        );
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<Kg>::kernel_write(&mut iov, &[], None);
+        assert_eq!(row.write(tty_dev(30), &mut uio, IO_NDELAY), Ok(()));
         assert_eq!(row.close(tty_dev(30), 0, 0, Some(p)), Ok(()));
 
         let id = crate::dev::cons::cn_register(&PLUARTCN, &PLUARTCONS, 0);

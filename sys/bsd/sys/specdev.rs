@@ -776,8 +776,8 @@ mod tests {
 
     /// `row` against its macro: `d_type`, `d_flags`, every entry the macro leaves out
     /// (`ENODEV`, no tty, no mapping), every `nullop` (`Ok`) and the kinds of `d_kqfilter` that
-    /// need no driver (a tty's: `ENXIO` for a unit without one). An entry the macro names is
-    /// the driver's own tests' business, except that it is there: test (b) below.
+    /// need no driver (a tty's: `ENXIO` for a unit without one). The entries the macro names
+    /// are `every_named_entry_is_the_drivers`'s.
     fn row_is_its_macro_s(row: &dyn CharDevice<BsdProcGlue>, maj: u32, m: &Macro, p: &Proc) {
         use crate::sys::uio::UioRw;
         let &(init, members, nullop, kind, flags, kq) = m;
@@ -840,6 +840,343 @@ mod tests {
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
         for n in NATIVE {
             row_is_its_macro_s(cdev_role(n.maj), n.maj, macro_of(n.init), p);
+        }
+    }
+
+    /// What a named entry answers for a unit that is not there.
+    #[derive(Clone, Copy)]
+    enum Want {
+        /// The C driver's literal answer.
+        Is(Result<(), Errno>),
+        /// The C indexes its softcs unchecked, or the answer depends on the host's state:
+        /// not the default's (`ENODEV`; for `d_kqfilter`, `seltrue_kqfilter`'s 0).
+        Own,
+        /// `filedescopen`: `ENODEV`, the default's answer, with the descriptor left in
+        /// `p_dupfd`.
+        Dupfd,
+        /// `randomkqfilter`: 0 as `seltrue_kqfilter`, with other filter operations.
+        OtherFilter,
+    }
+
+    /// The current thread while it lives (physio(9) asks for one), none after.
+    struct Curproc;
+
+    impl Curproc {
+        fn set(p: &'static Proc) -> Curproc {
+            use crate::machine::{Machine, cpu::Cpu};
+            Machine::set_curproc(Machine::curcpu(), Some(p));
+            Curproc
+        }
+    }
+
+    impl Drop for Curproc {
+        fn drop(&mut self) {
+            use crate::machine::{Machine, cpu::Cpu};
+            Machine::set_curproc(Machine::curcpu(), None);
+        }
+    }
+
+    /// The console forwarding to `dev` while it lives.
+    struct Console(Dev);
+
+    impl Console {
+        fn forward_to(dev: Dev) -> Console {
+            let cons = kernel::dev::cons::cn_tab().unwrap();
+            let old = cons.cn_dev.get();
+            cons.cn_dev.set(dev);
+            Console(old)
+        }
+    }
+
+    impl Drop for Console {
+        fn drop(&mut self) {
+            kernel::dev::cons::cn_tab().unwrap().cn_dev.set(self.0);
+        }
+    }
+
+    /// `d_kqfilter` of `row` for `filter`: the answer and the filter operations the knote
+    /// was given (their address).
+    fn filter_of(
+        row: &dyn CharDevice<BsdProcGlue>,
+        dev: Dev,
+        filter: i16,
+        p: &Proc,
+    ) -> (Result<(), Errno>, usize) {
+        use crate::kern::kern_event::tests::{owned_knote, owned_knote_drop};
+        let (kq, h) = owned_knote(p);
+        h.kn().kn_filter().set(filter);
+        let r = row.kqfilter(dev, h.kn());
+        let mut fop = 0;
+        if r.is_ok() {
+            let ops = h.kn().fop();
+            fop = ptr::from_ref(ops) as usize;
+            if let Some(detach) = ops.f_detach {
+                detach(h.kn());
+            }
+        }
+        owned_knote_drop(p, kq, h);
+        (r, fop)
+    }
+
+    const ENXIO: Want = Want::Is(Err(Errno::ENXIO));
+    const OK: Want = Want::Is(Ok(()));
+    const EIO: Want = Want::Is(Err(Errno::EIO));
+    const EINVAL: Want = Want::Is(Err(Errno::EINVAL));
+    const ENOTTY: Want = Want::Is(Err(Errno::ENOTTY));
+    const OWN: Want = Want::Own;
+
+    /// Every entry conf.h's macro names, by row: the major, the member (`o`pen, `c`lose,
+    /// `r`ead, `w`rite, `i`octl, `s`top, `k`qfilter), the open or close flags and the answer.
+    /// The unit is 1000, which no driver has; each row's entries are asked in this order.
+    /// The comments are lines of `sys/` in the C tree.
+    #[rustfmt::skip]
+    const NAMED: &[(u32, char, i32, Want)] = &[
+        // cn forwards to the console device, here a pts that is not there (dev/cons.c).
+        (0, 'o', 1, ENXIO),  // 55-79, then tty_pty.c:205-208
+        (0, 'r', 0, ENXIO),  // 106-123
+        (0, 'w', 0, ENXIO),  // 126-140
+        (0, 'i', 0, ENXIO),  // 149-178
+        (0, 's', 0, OK),     // 143-146
+        (0, 'k', 0, ENXIO),  // 182-198
+        (0, 'c', 1, ENXIO),  // 82-103
+        // pts (kern/tty_pty.c); past `npty` only the open checks.
+        (5, 'o', 1, ENXIO),  // 230-237, check_pty 205-208
+        (5, 'r', 0, OWN),    // 281, unchecked
+        (5, 'w', 0, OWN),    // 333
+        (5, 'i', 0, OWN),    // ptyioctl, unchecked
+        (5, 's', 0, OK),     // 362-381
+        (5, 'c', 1, OWN),    // 268
+        // ptc (kern/tty_pty.c); `s` is nullop, asked by the test above.
+        (6, 'o', 1, ENXIO),  // 402-409
+        (6, 'r', 0, OWN),    // 437
+        (6, 'w', 0, OWN),    // 504
+        (6, 'i', 0, OWN),    // ptyioctl
+        (6, 'k', 0, OWN),    // 745
+        (6, 'c', 1, OWN),    // 425
+        // log (kern/subr_log.c).
+        (7, 'o', 1, OK),     // 209-218
+        (7, 'r', 0, OWN),    // 245-255: EWOULDBLOCK when the buffer is empty
+        (7, 'i', 0, ENOTTY), // 472-473
+        (7, 'k', 0, EINVAL), // 312-328, asked with EVFILT_WRITE
+        (7, 'c', 1, OK),     // 222-241
+        // wsdisplay (dev/wscons/wsdisplay.c).
+        (12, 'o', 1, ENXIO), // 852-855
+        (12, 'r', 0, OWN),   // 965-973, unchecked
+        (12, 'w', 0, OWN),   // 989
+        (12, 'i', 0, OWN),   // 1032
+        (12, 's', 0, OK),    // 1532-1542
+        (12, 'k', 0, OWN),   // 1430
+        (12, 'c', 1, OWN),   // 902-910
+        // sd (scsi/sd.c): physio(9) of no bytes is 0.
+        (13, 'o', 1, ENXIO), // 318-320
+        (13, 'r', 0, OK),    // 818-820
+        (13, 'w', 0, OK),    // 824-826
+        (13, 'i', 0, ENXIO), // 842-844
+        (13, 'c', 1, ENXIO), // 468-470
+        // cd (scsi/cd.c).
+        (15, 'o', 1, ENXIO), // 281-283
+        (15, 'r', 0, OK),    // 701-703
+        (15, 'w', 0, OK),    // 707-709
+        (15, 'i', 0, ENXIO), // 724-726
+        (15, 'c', 1, ENXIO), // 391-393
+        // filedesc (kern/kern_descrip.c).
+        (22, 'o', 1, Want::Dupfd), // 1356-1369
+        // bpf (net/bpf.c).
+        (23, 'o', 1, ENXIO), // 371-377
+        (23, 'r', 0, OWN),   // 444-455
+        (23, 'w', 0, OWN),   // 629-641
+        (23, 'i', 0, OWN),   // 775-781, unchecked
+        (23, 'k', 0, ENXIO), // 1235-1237
+        (23, 'c', 1, OWN),   // 410-415
+        // vnd (dev/vnd.c).
+        (41, 'o', 1, ENXIO), // 183-184
+        (41, 'r', 0, OK),    // 364-366
+        (41, 'w', 0, OK),    // 370-372
+        (41, 'i', 0, ENXIO), // 411-412
+        (41, 'c', 1, ENXIO), // 250-251
+        // audio (dev/audio.c).
+        (42, 'o', 1, ENXIO), // 2026-2028
+        (42, 'r', 0, ENXIO), // 2076-2078
+        (42, 'w', 0, ENXIO), // 2099-2101
+        (42, 'i', 0, ENXIO), // 2122-2124
+        (42, 'k', 0, ENXIO), // 2159-2161
+        (42, 'c', 1, ENXIO), // 2053-2055
+        // random (dev/rnd.c).
+        (45, 'o', 1, OK),    // 675-677
+        (45, 'r', 0, OK),    // 701-702: nothing asked
+        (45, 'w', 0, OK),    // 732-733
+        (45, 'i', 0, ENOTTY), // 796-803
+        (45, 'k', 0, Want::OtherFilter), // 760-773
+        (45, 'c', 1, OK),    // 681-683
+        // rd (dev/rd.c).
+        (47, 'o', 1, ENXIO), // 158-160
+        (47, 'r', 0, OK),    // 343-345
+        (47, 'w', 0, OK),    // 349-351
+        (47, 'i', 0, ENXIO), // 259-261
+        (47, 'c', 1, ENXIO), // 190-192
+        // usb (dev/usb/usb.c).
+        (61, 'o', 1, ENXIO), // 488-492
+        (61, 'i', 0, OWN),   // 558-566, unchecked
+        (61, 'c', 1, OK),    // 501-503
+        // uhid (dev/usb/uhid.c).
+        (62, 'o', 1, ENXIO), // 204-206
+        (62, 'r', 0, ENXIO), // 309-310
+        (62, 'w', 0, ENXIO), // 355-356
+        (62, 'i', 0, ENXIO), // 405-406
+        (62, 'k', 0, ENXIO), // 453-454
+        (62, 'c', 1, ENXIO), // 244-245
+        // ugen (dev/usb/ugen.c).
+        (63, 'o', 1, ENXIO), // 270-271
+        (63, 'r', 0, OWN),   // 643, unchecked
+        (63, 'w', 0, OWN),   // 749
+        (63, 'i', 0, OWN),   // 1237
+        (63, 'k', 0, OWN),   // 1310
+        (63, 'c', 1, EIO),   // 409-414
+        // ucom (dev/usb/ucom.c).
+        (66, 'o', 1, ENXIO), // 321-325
+        (66, 'r', 0, EIO),   // 625-626
+        (66, 'w', 0, EIO),   // 646-647
+        (66, 'i', 0, EIO),   // 678-679
+        (66, 's', 0, OK),    // 1059-1075
+        (66, 'c', 1, EIO),   // 575-579
+        // wskbd (dev/wscons/wskbd.c).
+        (67, 'o', 1, ENXIO), // 839-842
+        (67, 'r', 0, OWN),   // 946, unchecked
+        (67, 'i', 0, OWN),   // 971
+        (67, 'k', 0, OWN),   // 1290
+        (67, 'c', 2, OWN),   // 897
+        // wsmouse (dev/wscons/wsmouse.c).
+        (68, 'o', 1, ENXIO), // 299-302
+        (68, 'r', 0, OWN),   // 390, unchecked
+        (68, 'i', 0, OWN),   // 415
+        (68, 'k', 0, OWN),   // 534
+        (68, 'c', 2, OWN),   // 338
+        // wsmux (dev/wscons/wsmux.c).
+        (69, 'o', 1, ENXIO), // 140-147, 188-191
+        (69, 'r', 0, OWN),   // 346, unchecked
+        (69, 'i', 0, OWN),   // 373
+        (69, 'k', 0, OWN),   // 561
+        (69, 'c', 2, OWN),   // 288
+        // bio (dev/bio.c).
+        (79, 'o', 1, OK),    // 77-79
+        (79, 'i', 0, ENOTTY), // 124-125
+        (79, 'c', 1, OK),    // 83-85
+        // ptm (kern/tty_pty.c).
+        (81, 'o', 1, OK),    // 1065-1067
+        (81, 'i', 0, EINVAL), // 1200-1202
+        (81, 'c', 1, OK),    // 1072-1074
+        // diskmap (dev/diskmap.c).
+        (90, 'o', 1, OK),    // 42-44
+        (90, 'r', 0, ENXIO), // 150-152
+        (90, 'w', 0, ENXIO), // 156-158
+        (90, 'i', 0, ENOTTY), // 54-65
+        (90, 'c', 1, OK),    // 48-50
+        // fuse (miscfs/fuse/fuse_device.c); `r` and `w` answer `ENODEV` (261-263, 346-348).
+        (92, 'o', 0x800, Want::Is(Err(Errno::EBUSY))), // 203-204, O_EXCL
+        (92, 'k', 0, EINVAL), // 499-501
+        (92, 'c', 1, Want::Is(Err(Errno::EBADF))), // 230-232
+        // ipmi (dev/ipmi.c).
+        (96, 'o', 1, ENXIO), // 1624-1627
+        (96, 'i', 0, ENXIO), // 1653-1654
+        (96, 'c', 1, ENXIO), // 1634-1637
+        // The serial slot's pluart (dev/ic/pluart.c); `r`, `w` and `i` answer `ENODEV` for a
+        // unit without a tty (721-749).
+        (8, 'o', 1, ENXIO),  // 563-567
+        (8, 's', 0, OK),     // 795-797
+        (8, 'c', 1, OWN),    // 686-689, unchecked
+    ];
+
+    /// Members whose answer for a missing unit is the default's, so only a present unit
+    /// tells them apart; `t` (`d_tty`) and `m` (`d_mmap`) of every row are such members.
+    /// Each is asked through the driver's row by the test named:
+    ///
+    /// - fuse `r`, `w`: `kernel::fs::fuse::fuse_device` (feature `fuse`),
+    ///   `read_needs_a_mount_and_honours_ndelay`;
+    /// - pluart `r`, `w`, `i`, `t`: `kernel::dev::ic::pluart`,
+    ///   `the_row_answers_a_counted_tty_and_the_console_finds_its_major`;
+    /// - pts and ptc `t`: `kernel::tty::pty`, `each_side_s_row_names_its_side`;
+    /// - ucom `t`: `kernel::dev::usb::ucom`, `the_row_answers_the_ports_tty`;
+    /// - wsdisplay `t`, `m`: `kernel::dev::wscons::wsdisplay`,
+    ///   `the_row_answers_the_screens_tty_and_maps`.
+    const ASKED_ELSEWHERE: &[(u32, char)] = &[(92, 'r'), (92, 'w'), (8, 'r'), (8, 'w'), (8, 'i')];
+
+    /// (b) Every entry a row's macro names is the driver's and not the trait's default.
+    #[test]
+    fn every_named_entry_is_the_drivers() {
+        use crate::sys::event::{EVFILT_READ, EVFILT_WRITE};
+        use crate::sys::uio::UioRw;
+        use kernel::dev::ic::pluart::PluartRow;
+        static ROW: PluartRow<BsdProcGlue> = PluartRow::NEW;
+        let (_g, p) = crate::kern::vfs_subr::tests::setup();
+        let _user = Curproc::set(p);
+        let _console = Console::forward_to(makedev(5, 1000));
+        // The disks' physio(9) takes a buffer header: a cache of this test's memory.
+        kernel::fs::bio::bio_test_reset();
+        kernel::fs::bufq::bufq_test_reset();
+        crate::sys::buf::bufinit();
+
+        // The table is complete: every member of every row, `t` and `m` apart.
+        let rows = NATIVE
+            .iter()
+            .map(|n| (n.maj, macro_of(n.init)))
+            .chain([(SERIAL_MAJOR, macro_of("cdev_tty_init"))]);
+        for (maj, &(init, members, _, _, _, kq)) in rows {
+            let own_filter = matches!(kq, Kq::Own).then_some('k');
+            for c in members.chars().chain(own_filter) {
+                if c != 't' && c != 'm' {
+                    assert!(
+                        NAMED.iter().any(|e| (e.0, e.1) == (maj, c))
+                            || ASKED_ELSEWHERE.contains(&(maj, c)),
+                        "{init} {maj}: {c} is not asked"
+                    );
+                }
+            }
+        }
+
+        // What `seltrue_kqfilter` gives a knote (sd's is the default).
+        let (_, seltrue) = filter_of(cdev_role(13), makedev(13, 1000), EVFILT_READ, p);
+        let tp = crate::kern::tty::ttymalloc(0);
+        for &(maj, c, flag, want) in NAMED {
+            if maj == 92 && !cfg!(feature = "fuse") {
+                continue;
+            }
+            let row: &dyn CharDevice<BsdProcGlue> = if maj == SERIAL_MAJOR {
+                &ROW
+            } else {
+                cdev_role(maj)
+            };
+            let dev = makedev(maj, 1000);
+            let mode = crate::sys::stat::S_IFCHR as i32;
+            // log's filter says which way it was asked; the others are asked to read.
+            let filter = if maj == 7 { EVFILT_WRITE } else { EVFILT_READ };
+            let mut fop = 0;
+            let got = match c {
+                'o' => row.open(dev, flag, mode, p),
+                'c' => row.close(dev, flag, mode, Some(p)),
+                'r' => rw_of(row, dev, UioRw::UIO_READ),
+                'w' => rw_of(row, dev, UioRw::UIO_WRITE),
+                'i' => row.ioctl(dev, 0, &mut [0u8; 256], 0, p),
+                's' => row.stop(tp, 0),
+                'k' => {
+                    let (r, ops) = filter_of(row, dev, filter, p);
+                    fop = ops;
+                    r
+                }
+                _ => std::panic!("{maj}: no member {c}"),
+            };
+            match want {
+                Want::Is(want) => assert_eq!(got, want, "{maj} {c}"),
+                Want::Own if c == 'k' => assert_ne!(got, Ok(()), "{maj} {c}"),
+                Want::Own => assert_ne!(got, Err(Errno::ENODEV), "{maj} {c}"),
+                Want::Dupfd => {
+                    assert_eq!(got, Err(Errno::ENODEV), "{maj} {c}");
+                    assert_eq!(p.p_dupfd.get(), 1000, "{maj} {c}");
+                }
+                Want::OtherFilter => {
+                    assert_eq!(got, Ok(()), "{maj} {c}");
+                    assert_ne!(fop, seltrue, "{maj} {c}");
+                }
+            }
         }
     }
 

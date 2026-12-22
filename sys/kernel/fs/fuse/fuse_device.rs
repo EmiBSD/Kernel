@@ -879,6 +879,7 @@ mod tests {
     use crate::file::event::{
         EVFILT_VNODE, kqueue_alloc, kqueue_init, test_knote, test_knote_drop,
     };
+    use crate::file::uio::Iovec;
     use crate::fs::fuse::fuse_vfsops::PENDING;
     use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
     use crate::fs::fuse::fusebuf_h::{
@@ -942,6 +943,16 @@ mod tests {
         assert_eq!(dev_read(dev, &mut buf, IO_NDELAY), Err(Errno::ENODEV));
         let fmp = mount_fmp(dev, FUSEBUFMAXSIZE as i32);
         assert_eq!(dev_read(dev, &mut buf, IO_NDELAY), Err(Errno::EAGAIN));
+        // The same through the switch's row, whose `d_read` and `d_write` a mounted device
+        // tells from the default's ENODEV.
+        static ROW: FuseDev<G> = FuseDev::NEW;
+        let row: &dyn CharDevice<G> = &ROW;
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<G>::kernel_read(&mut iov, &mut buf, None);
+        assert_eq!(row.read(dev, &mut uio, IO_NDELAY), Err(Errno::EAGAIN));
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<G>::kernel_write(&mut iov, &[], None);
+        assert_eq!(row.write(dev, &mut uio, 0), Err(Errno::EINVAL));
         fuseclose::<G>(dev, 0, 0, Some(p)).expect("close");
         assert_eq!(
             fmp.sess_init.get(),

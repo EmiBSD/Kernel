@@ -1967,6 +1967,19 @@ mod tests {
         assert_eq!(ucomread::<Kg>(tty, &mut NoUio, 0), Err(Errno::EIO));
     }
 
+    /// `d_tty` of the switch's row is the open port's tty.
+    #[test]
+    fn the_row_answers_the_ports_tty() {
+        static ROW: UcomDev<Kg> = UcomDev::NEW;
+        let d = Port::make(64, 0);
+        let p = setup(8719);
+        let row: &dyn CharDevice<Kg> = &ROW;
+        assert_eq!(ucomopen::<Kg>(d.tty_dev(), 0, 0, p), Ok(()));
+        let tp = row.tty(d.tty_dev()).expect("the port's tty");
+        assert!(core::ptr::eq(&*tp, d.tp()));
+        assert_eq!(ucomclose::<Kg>(d.tty_dev(), 0, 0, Some(p)), Ok(()));
+    }
+
     /// A uio that moves nothing (`ucomread`'s refusal comes first).
     struct NoUio;
 

@@ -4849,8 +4849,8 @@ pub(crate) mod tests {
             Ok(false)
         }
 
-        fn mmap(&self, _off: i64, _prot: i32) -> Option<u64> {
-            None
+        fn mmap(&self, off: i64, _prot: i32) -> Option<u64> {
+            u64::try_from(off).ok().map(|off| 0x4000_0000 + off)
         }
 
         fn alloc_screen(&self, _type_: &'static WsscreenDescr) -> Result<NewScreen, Errno> {
@@ -5040,6 +5040,22 @@ pub(crate) mod tests {
         want.extend_from_slice(&tail);
         assert_eq!(seen, want);
         q.clfree();
+    }
+
+    /// `d_tty` and `d_mmap` of the switch's row are the screen's tty and, in graphics mode,
+    /// the display's mapping.
+    #[test]
+    fn the_row_answers_the_screens_tty_and_maps() {
+        static ROW: WsdisplayDev<Kg> = WsdisplayDev::NEW;
+        let f = Fixture::new(20, 1);
+        let row: &dyn CharDevice<Kg> = &ROW;
+        let dev = makedev(12, wsdisplayminor(20, 0));
+        let scr = f.scr(0);
+        let tp = row.tty(dev).expect("the screen's tty");
+        assert!(core::ptr::eq(&*tp, &*scr.tty));
+        assert_eq!(row.mmap(dev, 0x1000, 0), None, "a text screen");
+        scr.flags_set(SCR_GRAPHICS);
+        assert_eq!(row.mmap(dev, 0x1000, 0), Some(Paddr::new(0x4000_1000)));
     }
 
     #[test]
