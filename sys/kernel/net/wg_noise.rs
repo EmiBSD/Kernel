@@ -1179,21 +1179,6 @@ fn noise_counter_recv(ctr: &mut NoiseCounter, recv: u64) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `blake2s_final(state, out)`: the hash written to `out`, no copy of it left on the stack (the
-/// crate's `finalize` answers a value, which here has a name to be wiped by).
-pub(super) fn blake2s_final<const N: usize>(state: &mut Blake2sState<N>, out: &mut [u8; N]) {
-    let mut digest = state.finalize();
-    out.copy_from_slice(&digest);
-    explicit_bzero(&mut digest);
-}
-
-/// `out = HMAC-BLAKE2s(key, input)`, no copy of it left on the stack.
-fn hmac_into(out: &mut [u8; NOISE_HASH_LEN], input: &[u8], key: &[u8; NOISE_HASH_LEN]) {
-    let mut mac: [u8; NOISE_HASH_LEN] = blake2s_hmac(input, key);
-    out.copy_from_slice(&mac);
-    explicit_bzero(&mut mac);
-}
-
 /// `noise_kdf`: HKDF over HMAC-BLAKE2s: extracts a secret from `x` under the chaining key `ck`,
 /// then expands it into `a` and, after it, the outputs of `more` in order. `ck` is `None` when
 /// `a` holds it: it is read before `a` is written, as the C's callers that pass it as both
@@ -1208,17 +1193,17 @@ fn noise_kdf(
     let mut out = Secret::<{ NOISE_HASH_LEN + 1 }>::zeroed();
 
     // Extract entropy from "x" into sec
-    hmac_into(&mut sec, x, ck.unwrap_or(a));
+    blake2s_hmac(&mut *sec, x, ck.unwrap_or(a));
 
     // Expand first key: key = sec, data = 0x1
     out[0] = 1;
-    hmac_into(a, &out[..1], &sec);
+    blake2s_hmac(a, &out[..1], &*sec);
     out[..NOISE_HASH_LEN].copy_from_slice(a);
 
     // Expand the others: key = sec, data = the one before || its number
     for (number, next) in (2u8..).zip(more) {
         out[NOISE_HASH_LEN] = number;
-        hmac_into(next, &*out, &sec);
+        blake2s_hmac(*next, &*out, &*sec);
         out[..NOISE_HASH_LEN].copy_from_slice(&**next);
     }
 }
@@ -1265,7 +1250,7 @@ fn noise_mix_hash(hash: &mut [u8; NOISE_HASH_LEN], src: &[u8]) {
 
     blake.update(hash);
     blake.update(src);
-    blake2s_final(&mut blake, hash);
+    blake.finalize(hash);
 }
 
 /// `noise_mix_psk`: mixes the pre-shared key into the chaining key, the hash and `key`.
@@ -1287,7 +1272,7 @@ fn noise_param_init(
     hash: &mut [u8; NOISE_HASH_LEN],
     s: &[u8; NOISE_PUBLIC_KEY_LEN],
 ) {
-    *ck = blake2s(NOISE_HANDSHAKE_NAME, &[]);
+    blake2s(ck, NOISE_HANDSHAKE_NAME, &[]);
     *hash = *ck;
     noise_mix_hash(hash, NOISE_IDENTIFIER_NAME);
     noise_mix_hash(hash, s);

@@ -2588,12 +2588,12 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/blake2s.rs::blake2s_init"
-native = ["Blake2sState::new"]
-kind = "renamed"
+native = ["Blake2sState::new", "Blake2sState::init"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/blake2s.rs::blake2s_init_key"
-native = ["Blake2sState::new_keyed"]
+native = ["Blake2sState::init_key"]
 kind = "renamed"
 
 [[module.fn]]
