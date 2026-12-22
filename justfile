@@ -929,7 +929,8 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # N8.0b2: what of pf(4) needs a peer and a second interface, recorded on `bsd`'s pf before
 # N8.7's flip. VM A (192.168.77.1) is the client, VM B (192.168.77.2) the pf box, with its
 # inner addresses on lo1. Phase 1: B's ruleset has `set syncookies always`; A sends a line to
-# B's port 7075 and B shows it, the SYN pf rebuilt from the cookie on pflog0 and `-si -v`.
+# B's port 7075 and B shows it, the SYN pf rebuilt from the cookie on pflog0 and `-si -v`,
+# whose "syncookies validated" counter is not 0 (`cookie-ok-9`).
 # Phase 2: B loads one ruleset with a state and a source limiter, max-src-states,
 # max-src-conn with its overload table, a round-robin rdr-to with sticky-address, reply-to,
 # max-pkt-rate, IP options (blocked without `allow-opts`, passed by a second address whose
@@ -984,7 +985,7 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'pfctl -e -f /tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -v -c 2 -i pflog0 tcp and port 7075 >/tmp/pl 2>&1 & t=$!\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; nc -l 7998 </dev/null >/dev/null & wait $l\\n' " + \
-    "--b-send-after '# ' --b-send 'cat /tmp/ck; cat /tmp/pl; kill $t 2>/dev/null; pfctl -si -v | grep -i -A3 syncook\\n' " + \
+    "--b-send-after '# ' --b-send 'cat /tmp/ck; cat /tmp/pl; kill $t 2>/dev/null; pfctl -si -v | grep -i -A3 syncook; pfctl -si -v | grep -q \"syncookies validated  *[1-9]\" && echo cookie-ok-$((6+3))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"table <bad> persist\" >/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"state limiter \\\"t\\\" id 1 limit 1\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"source limiter \\\"s\\\" id 1 entries 10 limit 1\" >>/tmp/b.pf\\n' " + \
@@ -1015,7 +1016,7 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
     "--a-expect 'cn7051-0' --a-expect 'cn7051-1' --a-expect 'cn7052-0' --a-expect 'cn7052-1' " + \
     "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
     "--a-expect 'st1-0' --a-expect 'st2-0' " + \
-    "--b-expect 'sync-cookie-2' --b-expect 'Adaptive Syncookies Watermarks' " + \
+    "--b-expect 'sync-cookie-2' --b-expect 'cookie-ok-9' " + \
     "--b-expect '192.168.77.1 rdr-to 10.90.0.' --b-expect '192.168.77.1' --b-expect 'a-done-8'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
