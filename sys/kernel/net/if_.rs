@@ -4997,11 +4997,13 @@ pub(crate) mod tests {
     static HOOK_LINK: OnceStatic<&'static Task> = OnceStatic::new();
     static LINK_RUNS: AtomicU32 = AtomicU32::new(0);
 
-    /// A link state hook that borrows the net lock's proof; the second run takes it off.
+    /// A link state hook that borrows the net lock's proof, the exclusive one; the second run
+    /// takes it off.
     fn hook_link(t: &'static (dyn Any + Send + Sync)) {
         let ifp = t.downcast_ref::<Ifnet>().expect("the interface");
         hal::sync::netlock::lend_detached(|net| {
-            assert!(!ifp.if_addrlist().is_empty(&net.reader()));
+            // The test gave the interface no address.
+            assert!(ifp.if_addrlist().is_empty(&net.writer()));
         });
         if LINK_RUNS.fetch_add(1, Ordering::Relaxed) == 1
             && let Some(&me) = HOOK_LINK.get()

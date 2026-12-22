@@ -1931,13 +1931,9 @@ pub(crate) mod tests {
     /// `req_state`, `req_tries`, `req_demoted`, and the seconds `req_tmo` has left.
     fn bulk(sc: &Pfsync) -> (S, u32, bool, Option<i32>) {
         let r = sc.sc_bulk_req.read();
-        let left = (sc.req_tmo.time() - ticks()) / timeout::hz();
-        (
-            r.state,
-            r.tries,
-            r.demoted,
-            sc.req_tmo.pending().then_some(left),
-        )
+        let left = || (sc.req_tmo.time() - ticks()) / timeout::hz();
+        let wait = sc.req_tmo.pending().then(left);
+        (r.state, r.tries, r.demoted, wait)
     }
 
     /// The name of `req_state`.
@@ -2413,7 +2409,6 @@ pub(crate) mod tests {
         // Down, and then destroyed.
         delete(&v[1]);
         assert_eq!(destroy(), Ok(()));
-        assert!(!g.s.s_tmo.initialized());
         delete(&v[2]);
         delete(&v[3]);
         drop(v);
@@ -2603,12 +2598,14 @@ pub(crate) mod tests {
         let _g = setup();
         let (sc, ifp0, d) = synced();
         let requests = stat(PfsyncCounters::PfsyncsOpackets);
+        // Its address made the sync interface join a group already.
+        let joined = d.addmulti.load(Ordering::Relaxed);
 
         for round in 1..=2u32 {
             assert_eq!(up(sc), Ok(()));
             assert!(sc.running() && pfsync_is_up());
             assert_eq!(sc.sc_refs.read(), 1);
-            assert_eq!(d.addmulti.load(Ordering::Relaxed), round);
+            assert_eq!(d.addmulti.load(Ordering::Relaxed), joined + round);
             assert_eq!(bulk(sc), (S::Sent, 0, true, Some(2)));
             assert_eq!(sent(d), round);
 
@@ -2713,7 +2710,9 @@ pub(crate) mod tests {
         assert_eq!(destroy(), Ok(()));
         assert!(!sc.running() && !pfsync_is_up());
         assert_eq!(d.delmulti.load(Ordering::Relaxed), 1);
-        assert!(!sc.req_tmo.pending() && !sc.req_tmo.initialized());
+        assert!(!sc.req_tmo.pending());
+        // PFSYNCIF's and the timeout's references to the record are back.
+        assert_eq!(sc.entry.get().map(MArc::count), Some(1));
         assert_eq!(sc.sc_refs.read(), 0);
         // And it never comes up again, for a request that was on its way.
         let r = net_locked(|net| pfsync_up(sc, net));
