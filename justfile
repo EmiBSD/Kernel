@@ -929,9 +929,9 @@ smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
     @test {{ramdisks}} || \
         { echo "smoke-pfsync: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
 
 # `smoke-pfsync`'s sends and expectations.
 pfsync_both := "--both-send-after 'login:' --both-send 'root\\n' --both-send-after 'Password:' --both-send 'emibsd\\n'"
@@ -977,6 +977,16 @@ tdbsync_b := "--b-send-after '# ' --b-send 'v(){ until case $(ipsecctl -sa -v) i
     "--b-send-after '# ' --b-send 'v; ipsecctl -sa -v; echo tdb-synced-$((9+9))\\n' " + \
     "--b-expect 'esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x00001003 auth hmac-sha2-256 enc aes' " + \
     "--b-expect 'tdb-synced-18'"
+
+# N8.5i: pfsync(4)'s sync interface destroyed while pfsync0 runs. Last on B, once it has all it
+# waits for: pfsync0 moves to vlan7 on vio1, vlan7 is destroyed, and its detach hook
+# (pfsync_syncif_detach) takes pfsync0 down, letting the net lock go to wait for the softnets
+# (`panic(9)` while `if_deactivate` held it by a witness). pfsync0 is left neither up nor
+# running, with no syncdev, and the shell answers.
+syncgone_b := "--b-send-after '# ' --b-send 'ifconfig vlan7 create parent vio1 vnetid 7 up; ifconfig pfsync0 down\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig pfsync0 syncdev vlan7 up; ifconfig pfsync0\\n' --b-expect 'pfsync: syncdev: vlan7' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vlan7 destroy; ifconfig pfsync0; echo sync-gone-$((20+2))\\n' " + \
+    "--b-expect 'pfsync0: flags=0<>' --b-expect 'sync-gone-22'"
 
 # `smoke-esp`'s sends: the login and the keys on both VMs, then each VM's ipsec.conf (its
 # flow, the SA pair), ipsecctl -f, a ping across the link, the ping through the tunnel and
@@ -2542,7 +2552,7 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect "BlkSiz" \
         --expect "booting hd0a:/bsd: " --expect "]=0x" --expect "entry point at 0x1000000" \
         --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
-        --expect "abi: 331 syscalls, 191 native" \
+        --expect "abi: 331 syscalls, 192 native" \
         --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
@@ -2564,7 +2574,7 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect ">> EmiBSD/arm64 BOOTAA64 1.26" --expect "efiboot: boot.conf read" --expect "boot> " \
         --expect "-r-xr-xr-x 0,0" --expect "booting sd0a:/bsd: " --expect "]=0x" \
         --expect "bsd: booted on arm64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
-        --expect "abi: 331 syscalls, 191 native" \
+        --expect "abi: 331 syscalls, 192 native" \
         --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" --expect "Arica" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0 mpidr 0: ARM Cortex-A72" --expect "cpu{{aps}} at mainbus0 mpidr {{aps}}: ARM Cortex-A72" \
@@ -2801,7 +2811,7 @@ smoke-abi: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{abi_steps}}
 
 # `smoke-abi`'s expectations and session.
-abi_steps := "--expect 'abi: 331 syscalls, 191 native' " + \
+abi_steps := "--expect 'abi: 331 syscalls, 192 native' " + \
     "--send-after 'RETURN for sh:' --send '\\n' " + \
     "--send-after '# ' --send 'ls / >/dev/null && echo abi-ok-$((40+2))\\n' " + \
     "--expect 'abi-ok-42' " + \
@@ -4290,7 +4300,7 @@ cc_script := disk_login + " " + \
 # features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:
     cargo test -p libkern -p libz -p sysdefs -p crypto -p bsd -p xtask
-    cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
+    cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl,kernel/pflog,kernel/pflow
     cargo test -p hal --features diagnostic
     cargo test -p crypto --features diagnostic
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.
@@ -4568,7 +4578,7 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     rm -rf target/smoke/dist
     mkdir -p target/smoke/dist
     EMIBSD_RUN_DIR=target/smoke/dist {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/release/bsd --root init --expect-root --until-seen \
-        --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 191 native" --expect "EmiBSD 8.0 (GENERIC) #" \
+        --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 192 native" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "Arica" --expect "init: hello from user mode" --expect "init: EmiBSD 8.0" --expect "init: processes ok" \
         --expect "init: unveil ok" --expect "panic: init died (signal 0, exit " | tee target/smoke/dist/boot.log
     rdsize=$({{xtask}} rdsetroot -s target/bsdrd/{{arm64}}/release/bsd)

@@ -78,6 +78,10 @@
 //!   lock: the C's plain `++`, which may lose counts. They stay `Cell`s here (an open
 //!   deviation of the MP audit, M11e): making them atomics is a change of every counter's
 //!   type, and losing a count is what the C accepts.
+//! - `pf_state_import` refuses (`EINVAL`) an image that sets a priority past `IFQ_MAXPRIO`, as
+//!   `pf_rule_copyin` refuses such a rule, and as the kernel's copy does
+//!   (`kernel::net::pf::export`); the C takes it, and the state's packets then index their
+//!   interface's queues by it (`docs/OPENBSD_BUGS.md` 658).
 //! - `pf_test`'s `struct mbuf **m0` is `&mut Option<&'static Mbuf>`, as `ip_input_if` passes
 //!   its packet; the action is returned as `u8` (`PF_PASS`, `PF_DROP`, ...).
 //! - The `STATE_INC_COUNTERS`, `BOUND_IFACE` and `REASON_SET` macros are functions.
@@ -105,7 +109,7 @@ use crate::kern::kern_synch::{refcnt_init, refcnt_rele, refcnt_take};
 use crate::kern::kern_tc::{gettime, getuptime};
 use crate::kern::subr_prf::{addlog, log, panic};
 use crate::machine::intr::{IPL_NET, IPL_SOFTNET};
-use crate::net::if_::{IFF_LOOPBACK, if_get, if_get_smr, if_put, unhandled_af};
+use crate::net::if_::{IFF_LOOPBACK, IFQ_MAXPRIO, if_get, if_get_smr, if_put, unhandled_af};
 use crate::net::if_var::Ifnet;
 use crate::net::pf_if::{pfi_all, pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf_table::{pfr_insert_kentry, pfr_remove_kentry};
@@ -1805,7 +1809,8 @@ pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Resu
 
 /// `pf_state_import`: recreates a state from a `struct pfsync_state` that came from a pfsync(4)
 /// peer (`PFSYNC_SI_PFSYNC`) or `DIOCADDSTATE` (`PFSYNC_SI_IOCTL`). A state of an unknown
-/// interface or without a family is skipped (`Ok`), unless the ioctl asked.
+/// interface or without a family is skipped (`Ok`), unless the ioctl asked. One that sets a
+/// priority there is no queue for is refused (Deviations).
 pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
     use crate::net::if_pfsync::{
         PFSYNC_S_NONE, PFSYNC_SI_CKSUM, PFSYNC_SI_IOCTL, pfsync_init_state,
@@ -1826,6 +1831,13 @@ pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
             "pf_state_import: invalid creator id: {:08x}",
             u32::from_be(sp.creatorid)
         );
+        return Err(Errno::EINVAL);
+    }
+
+    let set_prio = sp.set_prio;
+    if u16::from_be(sp.state_flags) & PFSTATE_SETPRIO != 0
+        && set_prio.iter().any(|&p| u32::from(p) > IFQ_MAXPRIO)
+    {
         return Err(Errno::EINVAL);
     }
 
@@ -1998,8 +2010,8 @@ pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
             s.max_mss.set(u16::from_be(sp.max_mss));
             s.min_ttl.set(sp.min_ttl);
             s.set_tos.set(sp.set_tos);
-            s.set_prio[0].set(sp.set_prio[0]);
-            s.set_prio[1].set(sp.set_prio[1]);
+            s.set_prio[0].set(set_prio[0]);
+            s.set_prio[1].set(set_prio[1]);
 
             s.id.set(sp.id);
             s.creatorid.set(sp.creatorid);
@@ -4583,21 +4595,21 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
 
     let sec = &*PF_TCP_SECRET;
     // `ctx = pf_tcp_secret_ctx`: the keyed prefix is made once, in its cell, and each call
-    // hashes a clone of it, which `finalize` wipes. Nothing is moved out of the cell and back,
-    // so no stale copy of the prefix (whose buffer holds the secret bytes) is left on the
-    // stack, and the prefix is never absent while a call runs.
-    let mut ctx = sec
-        .ctx
-        .get_or_init(|| {
-            let mut s = [0u8; 16];
-            arc4random_buf(&mut s);
-            sec.secret.set(s);
-            let mut c = Sha512Ctx::new();
-            c.update(&s);
-            explicit_bzero(&mut s);
-            c
-        })
-        .clone();
+    // copies it into its own `ctx`, in place (`clone_from`), which `finalize` wipes, and the
+    // prefix is never absent while a call runs. The first call of a boot leaves copies of the
+    // prefix (whose buffer holds the secret bytes) on the stack, since `get_or_init` takes it
+    // by value; the C keys it in place. The kernel's copy (`rule_aux.rs`) does too, and this
+    // one goes at N8.7.
+    let mut ctx = Sha512Ctx::default();
+    ctx.clone_from(sec.ctx.get_or_init(|| {
+        let mut s = [0u8; 16];
+        arc4random_buf(&mut s);
+        sec.secret.set(s);
+        let mut c = Sha512Ctx::new();
+        c.update(&s);
+        explicit_bzero(&mut s);
+        c
+    }));
 
     let th = *pd.tcp();
     ctx.update(&pd.rdomain.to_ne_bytes());
@@ -4616,7 +4628,8 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
         ctx.update(&s.addr8);
         ctx.update(&d.addr8);
     }
-    let digest: [u8; SHA512_DIGEST_LENGTH] = ctx.finalize();
+    let mut digest = [0u8; SHA512_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
     let off = sec.iss_off.get().wrapping_add(4096);
     sec.iss_off.set(off);
     u32::from_ne_bytes([digest[0], digest[1], digest[2], digest[3]])
@@ -10762,7 +10775,8 @@ mod tests {
             c.update(&443u16.to_be().to_ne_bytes());
             c.update(&[192, 0, 2, 1]);
             c.update(&[198, 51, 100, 2]);
-            let d = c.finalize();
+            let mut d = [0u8; crate::crypto::sha2::SHA512_DIGEST_LENGTH];
+            c.finalize(&mut d);
             let want = u32::from_ne_bytes([d[0], d[1], d[2], d[3]])
                 .wrapping_add(tcp_iss)
                 .wrapping_add(off);
@@ -11371,7 +11385,6 @@ mod tests {
         use crate::sys::socketvar::{SS_NOFDREF, as_static, soref};
         use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST;
-        use kernel::net::pf::pfvar_priv as kpriv;
         use kernel::net::pf::rule_aux as ka;
         use kernel::net::socket::{SoInit, soalloc};
         use kernel::netinet::{tcp_usrreq as tcp, udp_usrreq as udp};
@@ -11478,8 +11491,7 @@ mod tests {
                 pf_lock();
                 let lz = pf_socket_lookup(&mut pd);
                 pf_unlock();
-                let pf = kpriv::pf_lock();
-                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&pf, &net, &mut kd);
+                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&net, &mut kd);
                 assert_eq!(ours, lz, "{af} {proto} {dir}");
                 if lz {
                     let which = pd.lookup.uid as usize - 100;
@@ -11566,8 +11578,8 @@ mod tests {
                 (a.delay, a.set_tos, a.min_ttl, a.set_prio)
             );
             // The C has `log` with pflog(4) only (`NPFLOG > 0`): this copy always has it, the
-            // kernel's from N8.5i, which turns its feature on and makes this `a.log`.
-            assert_eq!(ours.log, 0);
+            // kernel's with the feature, one of the defaults.
+            assert_eq!(ours.log, if cfg!(feature = "pflog") { a.log } else { 0 });
 
             let m = test_packet(&[0; 20]);
             m.m_pkthdr().pf.tag.set((r.next() % 4) as u16);

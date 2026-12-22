@@ -1718,6 +1718,38 @@ impl PageMemory for KmPageMemory {
 
 static KM_PAGE_MEMORY: KmPageMemory = KmPageMemory;
 
+/// `kv_exec` (`kern_exec.c`): exec's argument buffers, from `exec_map`, waiting for space.
+static KV_EXEC: KmemVaMode = KmemVaMode {
+    kv_map: KvMap::Exec,
+    kv_align: 0,
+    kv_wait: true,
+    kv_singlepage: false,
+};
+
+/// `hal::mem::kmbuf::KmBuf`'s pages from `exec_map`: `km_alloc`/`km_free` with `&kv_exec`.
+struct KmExecMemory;
+
+// The provider's contract (`hal::mem::kmbuf::PageMemory`), as `KmPageMemory`'s: a block is fresh,
+// zeroed, page-aligned kernel memory of a submap nothing else references until `free`.
+impl PageMemory for KmExecMemory {
+    fn alloc(&self, len: usize, kind: PageKind, wait: bool) -> Option<(NonNull<u8>, usize)> {
+        let kd = if wait { &KD_WAITOK } else { &KD_NOWAIT };
+        let va = km_alloc(len, &KV_EXEC, kp_of(kind), kd)?;
+        let p = NonNull::new(core::ptr::with_exposed_provenance_mut::<u8>(va.as_usize()))?;
+        Some((p, len))
+    }
+
+    fn free(&self, ptr: NonNull<u8>, len: usize, kind: PageKind) {
+        km_free(Vaddr::new(ptr.as_ptr().addr()), len, &KV_EXEC, kp_of(kind));
+    }
+
+    fn page_size(&self) -> usize {
+        PAGE_SIZE
+    }
+}
+
+static KM_EXEC_MEMORY: KmExecMemory = KmExecMemory;
+
 /// `hal::mem::kmbuf::KmBuf`'s wired pages within the machine's DMA range (`dma_constraint`, the
 /// `kp_dma_zero` mode): `uvm_vslock_device`'s bounce buffer.
 struct KmDmaMemory;
@@ -2023,6 +2055,12 @@ pub const fn dma_memory() -> &'static dyn PageMemory {
 /// or &kp_zero, &kd_waitok or &kd_nowait)`, a provider passed as a value.
 pub const fn page_memory() -> &'static dyn PageMemory {
     &KM_PAGE_MEMORY
+}
+
+/// `exec_map`'s pages as `KmBuf` takes them: `execve(2)`'s argument buffer
+/// (`km_alloc(NCARGS, &kv_exec, &kp_pageable, &kd_waitok)`), a provider passed as a value.
+pub const fn exec_memory() -> &'static dyn PageMemory {
+    &KM_EXEC_MEMORY
 }
 
 /// `pmap_extract(pmap_kernel(), va)` for a device service that hands its device the physical

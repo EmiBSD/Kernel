@@ -236,6 +236,7 @@
 pub mod clist;
 pub mod pty;
 pub mod termios;
+pub mod tty_tty;
 
 use core::fmt;
 use core::marker::PhantomData;
@@ -2353,7 +2354,7 @@ pub fn ttioctl<G: ProcGlue>(
             // Session ctty vnode pointer set in vnode layer.
             let sess = {
                 let r = klock::reader();
-                match pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone()) {
+                match pr.session_ref(&r) {
                     Some(s) if s.led_by(pr) => s,
                     _ => return Err(Errno::EPERM),
                 }
@@ -4611,7 +4612,7 @@ mod tests {
         enternewpgrp(
             p.process_ref(),
             pgrp_alloc::<Kg>(()),
-            Some(session_alloc::<Kg>(())),
+            Some(session_alloc::<Kg>()),
         );
     }
 
@@ -5436,15 +5437,11 @@ mod tests {
         let _ = testutil::file_log();
         assert_eq!(cons(&a, 1), Ok(true));
         assert!(holds(&a));
-        // namei asked pledge for the path first and unveil for the result last
+        // namei asked pledge for the path first
         let log = testutil::file_log();
         assert_eq!(
             log.first().map(std::string::String::as_str),
             Some("pledge_namei /dev/console")
-        );
-        assert_eq!(
-            log.last().map(std::string::String::as_str),
-            Some("unveil_check_final")
         );
         testutil::set_file_log(false);
         // the vnode the lookup gave is released: every node's use count as it was
@@ -5459,9 +5456,11 @@ mod tests {
         testutil::set_namei_pledge(Some(Errno::EPERM));
         assert_eq!(cons(&b, 1), Err(Errno::EPERM));
         testutil::set_namei_pledge(None);
-        testutil::set_unveil_final(Some(Errno::ENOENT));
+        testfs::unveil(p, b"/a", b"rw");
         assert_eq!(cons(&b, 1), Err(Errno::ENOENT));
-        testutil::set_unveil_final(None);
+        testfs::unveil(p, b"/dev/console", b"r");
+        assert_eq!(cons(&b, 1), Err(Errno::EACCES));
+        crate::fs::unveil::unveil_destroy(p.process());
         assert!(holds(&a), "every refusal left a's");
         assert_eq!(testfs::usecounts()[CONSOLE], uses[CONSOLE]);
         assert_eq!(cons(&b, 1), Ok(true));

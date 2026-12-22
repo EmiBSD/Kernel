@@ -37,6 +37,7 @@
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/queue.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -1528,6 +1529,171 @@ child_tty_not_leader(void)
 	R("child TIOCSCTTY not a session leader", ioctl(tty_pm.sfd, TIOCSCTTY));
 }
 
+/* poll(2) and kevent(2) of an open /dev/tty. */
+static void
+tty_ready(const char *name, int fd)
+{
+	struct pollfd pfd;
+	struct timespec ts = { 0, 0 };
+	struct kevent kev;
+	int kq;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN | POLLOUT;
+	pfd.revents = 0;
+	R(name, poll(&pfd, 1, 0));
+	printf("%s: revents 0x%x\n", name, pfd.revents);
+	if ((kq = kqueue()) == -1)
+		return;
+	EV_SET(&kev, fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	R("kevent on it", kevent(kq, &kev, 1, NULL, 0, &ts));
+	close(kq);
+}
+
+/*
+ * A member of the session that is not its leader: the verified authentication is root's to
+ * set, and TIOCNOTTY leaves the process without the terminal (its open /dev/tty too).
+ */
+static int tty_ctty;
+
+static void
+child_tty_member(void)
+{
+	char c;
+	int v;
+
+	alarm(10);
+	R("member setresuid", setresuid(32767, 32767, 0));
+	v = 0;
+	R("member TIOCSETVERAUTH 0 not root", ioctl(tty_ctty, TIOCSETVERAUTH, &v));
+	v = 60;
+	R("member TIOCSETVERAUTH 60 not root", ioctl(tty_ctty, TIOCSETVERAUTH, &v));
+	R("member setresuid back", setresuid(-1, 0, -1));
+	R("member TIOCSCTTY", ioctl(tty_ctty, TIOCSCTTY));
+	R("member TIOCNOTTY", ioctl(tty_ctty, TIOCNOTTY));
+	R("member open /dev/tty after TIOCNOTTY", open("/dev/tty", O_RDWR));
+	fflush(stdout);
+	R("member read after TIOCNOTTY", read(tty_ctty, &c, 1));
+	R("member write after TIOCNOTTY", write(tty_ctty, "x", 1));
+	R("member TIOCNOTTY again", ioctl(tty_ctty, TIOCNOTTY));
+	R("member TIOCSCTTY after TIOCNOTTY", ioctl(tty_ctty, TIOCSCTTY));
+	R("member TIOCCHKVERAUTH after TIOCNOTTY", ioctl(tty_ctty, TIOCCHKVERAUTH));
+	tty_ready("member poll after TIOCNOTTY", tty_ctty);
+}
+
+/* The verified authentication of the session (doas.conf(5)'s persist), by its leader. */
+static void
+tty_verauth(int fd)
+{
+	int v;
+
+	R("child TIOCCHKVERAUTH never set", ioctl(fd, TIOCCHKVERAUTH));
+	v = 0;
+	R("child TIOCSETVERAUTH 0", ioctl(fd, TIOCSETVERAUTH, &v));
+	v = -1;
+	R("child TIOCSETVERAUTH -1", ioctl(fd, TIOCSETVERAUTH, &v));
+	v = 3601;
+	R("child TIOCSETVERAUTH 3601", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH after the refusals", ioctl(fd, TIOCCHKVERAUTH));
+	v = 3600;
+	R("child TIOCSETVERAUTH 3600", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH", ioctl(fd, TIOCCHKVERAUTH));
+	v = 1;
+	R("child TIOCSETVERAUTH 1", ioctl(fd, TIOCSETVERAUTH, &v));
+	sleep(2);
+	R("child TIOCCHKVERAUTH after 2 seconds", ioctl(fd, TIOCCHKVERAUTH));
+	v = 60;
+	R("child TIOCSETVERAUTH 60", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH set again", ioctl(fd, TIOCCHKVERAUTH));
+	R("child TIOCCLRVERAUTH", ioctl(fd, TIOCCLRVERAUTH));
+	R("child TIOCCHKVERAUTH after TIOCCLRVERAUTH", ioctl(fd, TIOCCHKVERAUTH));
+	R("child TIOCCLRVERAUTH again", ioctl(fd, TIOCCLRVERAUTH));
+}
+
+/*
+ * The leader closes the terminal's last descriptor while another process of its session reads
+ * /dev/tty: the terminal closes, and the reader wakes without one.
+ */
+static void
+child_tty_last_close(void)
+{
+	pid_t pid;
+	char c;
+	int s, status, t;
+
+	OK("child setsid", setsid() != -1);
+	OK("child open the slave", (s = open(tty_pm.sn, O_RDWR | O_NOCTTY)) != -1);
+	R("child TIOCSCTTY", ioctl(s, TIOCSCTTY));
+	OK("child open /dev/tty", (t = open("/dev/tty", O_RDWR)) != -1);
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		close(s);
+		alarm(10);
+		errno = 0;
+		R("read of /dev/tty over the last close", read(t, &c, 1));
+		fflush(stdout);
+		_exit(0);
+	}
+	sleep(1);
+	R("child close the last slave", close(s));
+	if (pid == -1 || waitpid(pid, &status, 0) != pid)
+		printf("waitpid: -1 %s\n", ename(errno));
+	else
+		printf("reader: exit %d sig %d\n", WIFEXITED(status) ?
+		    WEXITSTATUS(status) : -1, WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+	R("child open /dev/tty after the last close", open("/dev/tty", O_RDWR));
+	OK("child open the slave again", (s = open(tty_pm.sn, O_RDWR | O_NOCTTY)) != -1);
+	R("child TIOCSCTTY again", ioctl(s, TIOCSCTTY));
+	OK("child open /dev/tty again", open("/dev/tty", O_RDWR) != -1);
+}
+
+/*
+ * The session's leader exits while another process of the session reads /dev/tty. That one
+ * says what it saw only when the parent has reaped the leader and closed `tty_go`; the parent
+ * reads `tty_done` until it has gone.
+ */
+static int tty_go[2], tty_done[2];
+
+static void
+child_tty_leader_exits(void)
+{
+	struct sigaction sa;
+	char c;
+	int e, n, t;
+
+	OK("child setsid", setsid() != -1);
+	R("child TIOCSCTTY", ioctl(tty_pm.sfd, TIOCSCTTY));
+	OK("child open /dev/tty", (t = open("/dev/tty", O_RDWR)) != -1);
+	fflush(stdout);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_IGN;
+	sigaction(SIGHUP, &sa, NULL);
+	if (fork() == 0) {
+		close(tty_go[1]);
+		close(tty_done[0]);
+		alarm(10);
+		errno = 0;
+		n = read(t, &c, 1);
+		e = errno;
+		(void)read(tty_go[0], &c, 1);
+		alarm(10);
+		errno = e;
+		report("read of /dev/tty over the leader's exit", n);
+		fflush(stdout);
+		R("read after the leader's exit", read(t, &c, 1));
+		R("write after the leader's exit", write(t, "x", 1));
+		R("TIOCCHKVERAUTH after the leader's exit", ioctl(t, TIOCCHKVERAUTH));
+		R("TIOCNOTTY after the leader's exit", ioctl(t, TIOCNOTTY));
+		R("open /dev/tty after the leader's exit", open("/dev/tty", O_RDWR));
+		tty_ready("poll after the leader's exit", t);
+		R("slave read after the leader's exit", read(tty_pm.sfd, &c, 1));
+		R("slave write after the leader's exit", write(tty_pm.sfd, "x", 1));
+		fflush(stdout);
+		_exit(0);
+	}
+	sleep(1);
+}
+
 /* A session leader without a terminal, then with the pty's slave as its terminal. */
 static void
 child_tty_session(void)
@@ -1550,6 +1716,16 @@ child_tty_session(void)
 	fd = open("/dev/tty", O_RDWR);
 	OK("child open /dev/tty", fd >= 0);
 	R("child TIOCNOTTY by the leader", ioctl(fd, TIOCNOTTY));
+	R("child TIOCSCTTY on /dev/tty", ioctl(fd, TIOCSCTTY));
+	pg = -1;
+	R("child TIOCGPGRP on /dev/tty", ioctl(fd, TIOCGPGRP, &pg));
+	printf("/dev/tty's group is its own: %d\n", pg == getpgrp());
+	printf("isatty /dev/tty: %d\n", isatty(fd));
+	tty_ready("child poll /dev/tty", fd);
+	tty_verauth(fd);
+	tty_ctty = fd;
+	in_child("session member", child_tty_member);
+	R("child TIOCCHKVERAUTH at the end", ioctl(fd, TIOCCHKVERAUTH));
 	close(fd);
 }
 
@@ -1659,6 +1835,30 @@ t_tty(void)
 	if (one == 0) {
 		in_child("session leader", child_tty_session);
 		tty_read("slave read after the leader exited", tty_pm.sfd, 64);
+		tty_close_pair();
+	}
+
+	/* The last descriptor of a session's terminal closed under a reader of /dev/tty. */
+	OK("PTMGET for the last close", (one = tty_pair()) == 0);
+	if (one == 0) {
+		close(tty_pm.sfd);
+		in_child("last close", child_tty_last_close);
+		close(tty_pm.cfd);
+	}
+
+	/* The leader's exit under a reader of /dev/tty. */
+	OK("PTMGET for the leader's exit", (one = tty_pair()) == 0);
+	if (one == 0 && pipe(tty_go) == 0 && pipe(tty_done) == 0) {
+		char c;
+
+		in_child("leader exits", child_tty_leader_exits);
+		fflush(stdout);
+		close(tty_go[0]);
+		close(tty_go[1]);
+		close(tty_done[1]);
+		while (read(tty_done[0], &c, 1) > 0)
+			continue;
+		close(tty_done[0]);
 		tty_close_pair();
 	}
 
@@ -3561,6 +3761,337 @@ t_execlim(void)
 	R("execve script through a script", execve("outer", argv, envp));
 }
 
+/*
+ * unveil(2) (kern_unveil.c and its hooks in vfs_lookup.c; N8.9a, before the
+ * code moves). Every case runs in a child, so its unveils end with it. In an
+ * empty, writable directory, as root:
+ *
+ *	d1/ f g sub/ sub/s out -> ../d2/f	d2/ f in -> ../d1/f
+ *
+ * uv_try prints the four ways of asking for a path: open(2) for reading and
+ * for writing, stat(2) and access(2) with X_OK (root's own checks pass, the
+ * files being 0755), so EACCES and ENOENT below are unveil's alone.
+ */
+static void
+uv_ok(const char *what, int r)
+{
+	if (r == -1)
+		printf(" %s=%s", what, ename(errno));
+	else
+		printf(" %s=ok", what);
+}
+
+static void
+uv_try(const char *path)
+{
+	struct stat st;
+	int fd;
+
+	printf("%s:", path);
+	fd = open(path, O_RDONLY);
+	uv_ok("r", fd);
+	if (fd != -1)
+		close(fd);
+	fd = open(path, O_WRONLY);
+	uv_ok("w", fd);
+	if (fd != -1)
+		close(fd);
+	uv_ok("stat", stat(path, &st));
+	uv_ok("x", access(path, X_OK));
+	printf("\n");
+}
+
+/* The regress's access.c: each permission string against each access(2) mode. */
+static void
+uv_access(void)
+{
+	static const char *const perms[] = { "", "r", "w", "x", "c", "rw", "rx",
+	    "rc", "wx", "wc", "xc", "rwx", "rwc", "rxc", "wxc", "rwxc" };
+	char name[16];
+	size_t i;
+
+	R("unveil / rwxc", unveil("/", "rwxc"));
+	for (i = 0; i < sizeof(perms) / sizeof(perms[0]); i++) {
+		snprintf(name, sizeof(name), "p%s", perms[i]);
+		write_file(name, 0755, "");
+		if (unveil(name, perms[i]) == -1)
+			printf("unveil %s: -1 %s\n", name, ename(errno));
+		printf("%s:%s%s%s%s\n", perms[i],
+		    access(name, R_OK) == 0 ? "R" : "",
+		    access(name, W_OK) == 0 ? "W" : "",
+		    access(name, X_OK) == 0 ? "X" : "",
+		    access(name, F_OK) == 0 ? "F" : "");
+	}
+}
+
+/* A directory: what is in it, what is not, and the way up. */
+static void
+uv_dir(void)
+{
+	struct statfs sf;
+
+	R("unveil d1 r", unveil("d1", "r"));
+	uv_try("d1");
+	uv_try("d1/f");
+	uv_try("d1/sub/s");
+	uv_try("d1/none");
+	uv_try("d2");
+	uv_try("d2/f");
+	uv_try("d2/none");
+	uv_try(".");
+	uv_try("/");
+	uv_try("/etc/passwd");
+	uv_try("d1/..");
+	uv_try("d1/../d1/f");
+	uv_try("d1/../d2/f");
+	uv_try("d1/sub/..");
+	uv_try("d1/sub/../../d1/g");
+	uv_try("d1/f/");
+	uv_try("d1//sub/./s");
+	uv_try("d1/out");
+	uv_try("d2/in");
+	R("open O_CREAT in d1", open("d1/new", O_CREAT | O_WRONLY, 0644));
+	R("open O_CREAT in d2", open("d2/new", O_CREAT | O_WRONLY, 0644));
+	R("mkdir in d1", mkdir("d1/nd", 0755));
+	R("unlink in d1", unlink("d1/g"));
+	R("unlink in d2", unlink("d2/f"));
+	R("rename out of d1", rename("d1/g", "d2/g"));
+	R("chdir d2", chdir("d2"));
+	R("chdir d1/sub", chdir("d1/sub"));
+	uv_try("s");
+	uv_try("../f");
+	uv_try("../../d2/f");
+	uv_try("../..");
+	R("statfs of a hidden directory", statfs("/etc", &sf));
+}
+
+/* Names: the directory itself stays hidden, a name has its own permissions. */
+static void
+uv_names(void)
+{
+	R("unveil d1/f r", unveil("d1/f", "r"));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	uv_try("d2/in");
+	R("unveil d1/f x", unveil("d1/f", "x"));
+	uv_try("d1/f");
+	R("unveil d1/f rw", unveil("d1/f", "rw"));
+	uv_try("d1/f");
+	R("unlink without c", unlink("d1/f"));
+	R("unveil d1/new c", unveil("d1/new", "c"));
+	R("create with c alone", open("d1/new", O_CREAT | O_WRONLY, 0644));
+	R("unveil d1/new wc", unveil("d1/new", "wc"));
+	OK("create with wc", open("d1/new", O_CREAT | O_WRONLY, 0644) != -1);
+	R("read it with wc", open("d1/new", O_RDONLY));
+	R("unlink with wc", unlink("d1/new"));
+	/* The directory after its name: the name keeps its own permissions. */
+	R("unveil d1 r", unveil("d1", "r"));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	R("unveil d1 empty", unveil("d1", ""));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	uv_try("d1/sub/s");
+}
+
+/* Covers: a directory interposed between two others, and one hidden again. */
+static void
+uv_covers(void)
+{
+	R("unveil . r", unveil(".", "r"));
+	R("unveil d1/sub/s rw", unveil("d1/sub/s", "rw"));
+	uv_try("d1/sub");
+	uv_try("d1/sub/s");
+	R("unveil d1 rx", unveil("d1", "rx"));
+	uv_try("d1/sub");
+	uv_try("d1/sub/..");
+	uv_try("d1/sub/../..");
+	uv_try("d2/f");
+	R("unveil d1 empty", unveil("d1", ""));
+	uv_try("d1/sub");
+	uv_try("d1/sub/s");
+	uv_try("d1/g");
+	uv_try("d1/..");
+}
+
+static void
+uv_flags(const char *what)
+{
+	int mib[6] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid(),
+	    sizeof(struct kinfo_proc), 1 };
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+
+	if (sysctl(mib, 6, &kp, &len, NULL, 0) == -1)
+		printf("%s: -1 %s\n", what, ename(errno));
+	else
+		printf("%s:%s%s\n", what,
+		    kp.p_eflag & EPROC_UNVEIL ? " unveiled" : "",
+		    kp.p_eflag & EPROC_LKUNVEIL ? " locked" : "");
+}
+
+/* The arguments, the limits and the lock. */
+static void
+uv_limits(void)
+{
+	char name[32];
+	int i, r;
+
+	uv_flags("kern.proc before");
+	R("unveil bad permission", unveil("d1", "rq"));
+	R("unveil five permissions", unveil("d1", "rwxcr"));
+	R("unveil empty path", unveil("", "r"));
+	R("unveil NULL path", unveil(NULL, "r"));
+	R("unveil NULL permissions", unveil("d1", NULL));
+	R("unveil in a missing directory", unveil("none/x", "r"));
+	R("unveil under a file", unveil("d1/f/x", "r"));
+	uv_flags("kern.proc after the errors");
+	for (i = 0, r = 0; i < 128 && r == 0; i++) {
+		snprintf(name, sizeof(name), "d1/n%03d", i);
+		r = unveil(name, "rwc");
+	}
+	printf("names unveiled: %d\n", r == 0 ? i : i - 1);
+	R("unveil a 129th name", unveil("d1/n128", "r"));
+	R("unveil the first name again", unveil("d1/n000", "r"));
+	R("unveil a directory after 128 names", unveil("d2", "r"));
+	uv_flags("kern.proc unveiled");
+	R("unveil NULL NULL", unveil(NULL, NULL));
+	R("unveil after the lock", unveil("d1", "r"));
+	R("unveil bad permission after the lock", unveil("d1", "rq"));
+	R("unveil NULL NULL again", unveil(NULL, NULL));
+	uv_flags("kern.proc locked");
+}
+
+static void
+uv_grandchild(void)
+{
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d2/f");
+	R("unveil in the child", unveil("d2", "r"));
+	uv_try("d2/f");
+	uv_flags("kern.proc of the child");
+}
+
+/* fork(2): the child has the parent's unveils, and its lock; its own are its own. */
+static void
+uv_fork(void)
+{
+	R("unveil d1/f r", unveil("d1/f", "r"));
+	R("unveil d1/sub r", unveil("d1/sub", "r"));
+	in_child("child of an unveiled process", uv_grandchild);
+	uv_try("d2/f");
+	R("unveil NULL NULL", unveil(NULL, NULL));
+	in_child("child of a locked process", uv_grandchild);
+}
+
+static void
+uv_exec(const char *execpromises, const char *perm, const char *file)
+{
+	char *argv[] = { "cat", (char *)file, NULL };
+	char *envp[] = { NULL };
+
+	R("unveil /bin/cat", unveil("/bin/cat", perm));
+	R("unveil d1 r", unveil("d1", "r"));
+	if (execpromises != NULL)
+		R("pledge", pledge("stdio rpath exec", execpromises));
+	/* cat(1)'s own message would go to the same place: only its result is printed. */
+	close(STDERR_FILENO);
+	fflush(stdout);
+	execve("/bin/cat", argv, envp);
+	printf("execve: -1 %s\n", ename(errno));
+	fflush(stdout);
+	_exit(9);
+}
+
+static void
+uv_exec_plain(void)
+{
+	uv_exec(NULL, "x", "d2/f");
+}
+
+static void
+uv_exec_rw(void)
+{
+	uv_exec(NULL, "rw", "d1/f");
+}
+
+static void
+uv_exec_hidden(void)
+{
+	uv_exec("stdio rpath", "x", "d2/f");
+}
+
+static void
+uv_exec_shown(void)
+{
+	uv_exec("stdio rpath", "x", "d1/f");
+}
+
+static void
+uv_realpath(void)
+{
+	char buf[PATH_MAX], *p;
+
+	R("unveil d1 r", unveil("d1", "r"));
+	p = realpath("d1/sub/../f", buf);
+	printf("realpath d1/sub/../f: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+	p = realpath("d2/f", buf);
+	printf("realpath d2/f: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+	p = realpath("d2/in", buf);
+	printf("realpath d2/in: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+}
+
+/* A chroot(2)ed process: its root is where the walks up stop. */
+static void
+uv_chroot(void)
+{
+	R("chroot d1", chroot("d1"));
+	R("chdir /", chdir("/"));
+	R("unveil /sub r", unveil("/sub", "r"));
+	uv_try("/sub/s");
+	uv_try("/sub/..");
+	uv_try("/f");
+	uv_try("/");
+	R("unveil / empty", unveil("/", ""));
+	uv_try("/f");
+	uv_try("/sub/s");
+	uv_try("/..");
+}
+
+static void
+t_unveil(void)
+{
+	section("unveil");
+	mkdir("d1", 0755);
+	mkdir("d1/sub", 0755);
+	mkdir("d2", 0755);
+	write_file("d1/f", 0755, "d1/f\n");
+	write_file("d1/g", 0755, "d1/g\n");
+	write_file("d1/sub/s", 0755, "d1/sub/s\n");
+	write_file("d2/f", 0755, "d2/f\n");
+	symlink("../d2/f", "d1/out");
+	symlink("../d1/f", "d2/in");
+	in_child("unveil access", uv_access);
+	in_child("unveil directory", uv_dir);
+	in_child("unveil names", uv_names);
+	in_child("unveil covers", uv_covers);
+	in_child("unveil limits", uv_limits);
+	in_child("unveil fork", uv_fork);
+	in_child("unveil exec", uv_exec_plain);
+	in_child("unveil exec without x", uv_exec_rw);
+	in_child("unveil exec with promises, hidden", uv_exec_hidden);
+	in_child("unveil exec with promises, shown", uv_exec_shown);
+	in_child("unveil realpath", uv_realpath);
+	in_child("unveil chroot", uv_chroot);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -3591,6 +4122,7 @@ static const struct {
 	{ "pfkey", t_pfkey },
 	{ "pledgedev", t_pledgedev },
 	{ "execlim", t_execlim },
+	{ "unveil", t_unveil },
 };
 
 /*

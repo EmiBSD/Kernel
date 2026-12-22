@@ -4161,7 +4161,9 @@ pub fn sr_checksum_print(md5: &[u8; MD5_DIGEST_LENGTH]) {
 pub fn sr_checksum(src: &[u8]) -> [u8; MD5_DIGEST_LENGTH] {
     let mut ctx = Md5Ctx::new();
     ctx.update(src);
-    ctx.finalize()
+    let mut digest = [0; MD5_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
+    digest
 }
 
 /// `sr_uuid_generate`: a random (version 4, RFC 4122 variant) uuid.
@@ -4764,7 +4766,7 @@ pub fn sr_set_bootuuid(uuid: &[u8; SR_UUID_MAX]) {
 /// `memcpy(&sr_bootkey, prop, sizeof(sr_bootkey))`: machdep's copy of the boot volume's
 /// mask key (machdep wipes its own).
 pub fn sr_set_bootkey(key: &[u8; SR_CRYPTO_MAXKEYBYTES]) {
-    SR_BOOT.lock().key = *key;
+    SR_BOOT.lock().key.copy_from_slice(key);
 }
 
 /// `sr_bootuuid`, read.

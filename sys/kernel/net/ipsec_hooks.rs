@@ -297,6 +297,14 @@ pub static UDPENCAP_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::
 /// N6.6b0, as [`UDPENCAP_ENABLE`]).
 pub static ESP_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(1);
 
+/// \[a\] `ah_enable`: AH allowed (`ipsec_input.c`'s global, `net.inet.ah.enable`'s; N8.6c2c, as
+/// [`IPSEC_KEEP_INVALID`], for the kernel's `ipsp_process_packet`).
+pub static AH_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(1);
+
+/// \[a\] `ipcomp_enable`: IPComp allowed, not by default (`ipsec_input.c`'s global,
+/// `net.inet.ipcomp.enable`'s; N8.6c2c, as [`AH_ENABLE`]).
+pub static IPCOMP_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
 /// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds (`ipsec_input.c`'s global,
 /// `net.inet.ip.ipsec-invalid-life`'s; N8.6b1: here since the kernel's `reserve_spi` reads it,
 /// `bsd`'s IPsec re-exports it until N8.7).

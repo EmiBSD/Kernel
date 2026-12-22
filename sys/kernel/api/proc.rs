@@ -17,7 +17,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The process system calls (`kernel::proc`: fork, exit, wait, the limits, the ids and
+//! The process system calls (`kernel::proc`: fork, exec, exit, wait, the limits, the ids and
 //! credentials, accounting, the TCB, the thread names, the routing table), futex(2)
 //! (`kernel::sched::futex`) and sigreturn(2) (`kernel::sig`).
 //!
@@ -31,14 +31,14 @@
 use hal::syscall::{Register, Rval, SysResult};
 
 use sysdefs::proc::syscall::{
-    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS_acct, SYS_exit, SYS_fork,
-    SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r, SYS_getpgid,
-    SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid, SYS_getresuid,
-    SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid, SYS_getthrname,
-    SYS_getuid, SYS_issetugid, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups, SYS_setlogin,
-    SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid, SYS_setreuid,
-    SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid, SYS_sigreturn, SYS_vfork,
-    SYS_wait4, SYS_waitid,
+    SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS_acct, SYS_execve, SYS_exit,
+    SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r,
+    SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid,
+    SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid,
+    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups,
+    SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid,
+    SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid,
+    SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
 };
 
 use super::native;
@@ -59,6 +59,24 @@ pub fn tfork(nr: Register, param: usize, psize: usize, rval: &mut Rval) -> SysRe
         nr,
         SYS___tfork,
         [param as Register, psize as Register, 0, 0, 0, 0],
+        rval,
+    )
+}
+
+/// `execve(const char *path, char *const *argp, char *const *envp)`: `EJUSTRETURN` once the
+/// new program's registers are set (N8.9b).
+pub fn execve(nr: Register, path: usize, argp: usize, envp: usize, rval: &mut Rval) -> SysResult {
+    native(
+        nr,
+        SYS_execve,
+        [
+            path as Register,
+            argp as Register,
+            envp as Register,
+            0,
+            0,
+            0,
+        ],
         rval,
     )
 }

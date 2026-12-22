@@ -123,6 +123,10 @@
 //!   `nout`, which `DIOCGETLIMIT`'s caller and `vmstat -m` see, counts one more than the C's,
 //!   and the hard limit of `PF_LIMIT_ANCHORS` leaves one anchor less. N8.5h, which wires the
 //!   limits, answers for it before N8.7's flip.
+//! - `pf_remove_if_empty_ruleset` of an anchor that is off the trees does nothing. The end of a
+//!   rule's call of an anchor under the rule's own ruleset can take that ruleset away while
+//!   `DIOCCHANGERULE` still holds it, and it goes on to call this; the C has freed it by then
+//!   (`docs/OPENBSD_BUGS.md` 657).
 //! - `pf_find_or_create_ruleset` keeps the anchors it made before the component that failed,
 //!   as the C does (`docs/OPENBSD_BUGS.md`).
 
@@ -317,9 +321,10 @@ pub fn pf_find_or_create_ruleset(w: &mut PfWrite, path: &[u8]) -> Option<PfAncho
 }
 
 /// `pf_remove_if_empty_ruleset`: takes the anchor off the trees when nothing uses its
-/// ruleset, then its parent when that left it unused, and so on up. The main ruleset stays.
+/// ruleset, then its parent when that left it unused, and so on up. The main ruleset stays, and
+/// one that is off the trees already is left as it is (Deviations).
 pub fn pf_remove_if_empty_ruleset(w: &mut PfWrite, mut rs: PfAnchorRef) {
-    while !is_main(&rs) && !pf_anchor_in_use(w, &rs) {
+    while !is_main(&rs) && rs.entry_global.is_linked() && !pf_anchor_in_use(w, &rs) {
         PF_ANCHORS.remove(&mut **w, &rs);
         // The trees' reference: never the last, `rs` is held.
         drop(PoolArc::drop_parked(&*rs));

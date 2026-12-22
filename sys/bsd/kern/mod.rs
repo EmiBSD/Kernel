@@ -32,10 +32,6 @@ pub mod abi_module;
 pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
 pub mod dma_alloc;
-pub mod exec_elf;
-#[forbid(unsafe_code)]
-pub mod exec_script;
-pub mod exec_subr;
 #[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
@@ -48,7 +44,6 @@ pub mod kern_clockintr;
 pub mod kern_descrip;
 #[forbid(unsafe_code)]
 pub mod kern_event;
-pub mod kern_exec;
 #[forbid(unsafe_code)]
 pub mod kern_kthread;
 #[forbid(unsafe_code)]
@@ -84,7 +79,6 @@ pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
 pub use crate::sys::timeout as kern_timeout;
-pub mod kern_unveil;
 pub mod kern_xxx;
 #[forbid(unsafe_code)]
 pub mod pipe_glue;
@@ -123,7 +117,6 @@ pub mod tty;
 pub mod tty_conf;
 #[forbid(unsafe_code)]
 pub mod tty_subr;
-pub mod tty_tty;
 pub mod uipc_domain;
 pub mod uipc_mbuf;
 pub mod uipc_mbuf2;

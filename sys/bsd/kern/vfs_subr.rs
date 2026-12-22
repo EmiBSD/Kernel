@@ -162,8 +162,6 @@ pub(crate) mod tests {
         pub(crate) const ABS: usize = 5;
         /// `/loop -> loop`.
         pub(crate) const LOOP: usize = 6;
-        /// `/a/xxx...x` (40 bytes, longer than `NAMECACHE_MAXLEN`).
-        pub(crate) const LONG: usize = 7;
         /// `/usr/share/zoneinfo`.
         pub(crate) const ZONEINFO: usize = 10;
         /// `/usr/share/zoneinfo/UTC`, a file.
@@ -220,6 +218,7 @@ pub(crate) mod tests {
                 parent: ROOT,
                 kind: Kind::Lnk(b"loop"),
             },
+            // 7: 40 bytes, longer than `NAMECACHE_MAXLEN`.
             Node {
                 name: b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                 parent: A,

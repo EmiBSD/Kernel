@@ -141,7 +141,8 @@ pub fn sys_obreak<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, nsize: usize) -> Res
         return Err(Errno::ENOMEM);
     }
 
-    let mut old = round_page(base + ptoa(vm.vm_dsize.load(Ordering::Relaxed) as usize));
+    let dsize = ptoa(vm.vm_dsize.load(Ordering::Relaxed) as usize);
+    let mut old = round_page(base.wrapping_add(dsize));
 
     if new == old {
         return Ok(());

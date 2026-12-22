@@ -77,6 +77,10 @@
 //! - `ipsec.gettdb` (N8.6b1): `gettdb` of one of 1,024 SAs between two hosts, and `tdb_unref`,
 //!   under the shared net lock: the hash, the bucket's walk, the reference. The kernel's row
 //!   of the same name is `sys/kernel/benches/net.rs`'s.
+//! - `ipsec.spd-lookup` (N8.6b2): `ipsp_spd_lookup` of an outgoing 28-byte IPv4 packet of UDP
+//!   whose flow, of type require and one of 64 on the SPD, has its SA cached, and `tdb_unref`,
+//!   under the shared net lock: the headers read, the tree's match, `ipo_tdb_mtx` twice, the
+//!   cached SA's checks, the reference. The kernel's row has the same name.
 
 #![forbid(unsafe_code)]
 
@@ -101,12 +105,16 @@ use bsd::net::if_::{ifinit, softnet_init};
 use bsd::net::rtable::rtable_init;
 use bsd::netinet::ip_esp::{esp_input, esp_output};
 use bsd::netinet::ip_ipsp::{
-    IpsecInit, SockaddrUnion, Tdb, XF_ESP, gettdb, puttdb, tdb_alloc, tdb_init, tdb_unref,
+    IPSEC_IN_USE, IpsecInit, IpsecPolicy, SockaddrUnion, Tdb, XF_ESP, gettdb, puttdb, tdb_alloc,
+    tdb_init, tdb_unref,
 };
+use bsd::netinet::ip_spd::{ipsp_spd_lookup, spd_table_add, spd_table_mut};
 use bsd::sys::ioctl::ioctl_ret;
 use bsd::sys::mbuf::M_DONTWAIT;
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
-use bsd::sys::systm::{PHYSMEM, kernel_lock, kernel_unlock, net_lock_shared, net_unlock_shared};
+use bsd::sys::systm::{
+    PHYSMEM, kernel_lock, kernel_unlock, net_lock, net_lock_shared, net_unlock, net_unlock_shared,
+};
 use bsd::sys::types::Vaddr;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
@@ -120,11 +128,15 @@ use kernel::netinet::in_::in_ioctl;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFF_RUNNING, IFF_UP, IFNAMSIZ, IFT_OTHER};
 use sysdefs::net::pfkeyv2::SADB_X_EALG_AESGCM16;
+use sysdefs::net::socket::PF_KEY;
 use sysdefs::net::sockio::SIOCAIFADDR;
 use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_UDP, InAddr, SockaddrIn};
 use sysdefs::netinet::in_var::InAliasreq;
+use sysdefs::netinet::ip_ipsp::{
+    IPSP_DIRECTION_OUT, IPSP_IPSEC_REQUIRE, SENT_IP4, SENT_LEN, SockaddrEncap,
+};
 
-/// Ops per measurement of `crypto.getreq-2`.
+/// Ops per measurement of the rows but ESP's.
 const OPS: usize = 1_000_000;
 
 /// Ops per measurement of the ESP rows (each a few microseconds), and the packets encrypted
@@ -366,7 +378,13 @@ fn main() {
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = ["esp.out", "esp.in", "crypto.getreq-2", "ipsec.gettdb"];
+    let names = [
+        "esp.out",
+        "esp.in",
+        "crypto.getreq-2",
+        "ipsec.gettdb",
+        "ipsec.spd-lookup",
+    ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -517,6 +535,78 @@ fn main() {
             fail("gettdb missed an SA");
         }
         report(names[3], r);
+    }
+
+    if wanted(names[4]) {
+        const FLOWS: u8 = 64;
+        net_lock();
+        if spd_table_add(0).is_none() {
+            fail("no SPD");
+        }
+        // 10.1.<i>.0/24 to 10.2.<i>.0/24, through `out`.
+        for i in 0..FLOWS {
+            let sen = |direction, src: [u8; 4], dst: [u8; 4]| {
+                let mut sen = SockaddrEncap::new();
+                sen.set_sen_len(SENT_LEN as u8);
+                sen.set_sen_family(PF_KEY);
+                sen.set_sen_type(SENT_IP4);
+                sen.set_sen_direction(direction);
+                sen.set_sen_ip_src(sin(src).sin_addr);
+                sen.set_sen_ip_dst(sin(dst).sin_addr);
+                sen
+            };
+            let ipo: &'static IpsecPolicy = Box::leak(Box::new(IpsecPolicy::new()));
+            ipo.ipo_addr
+                .set(sen(IPSP_DIRECTION_OUT, [10, 1, i, 0], [10, 2, i, 0]));
+            ipo.ipo_mask
+                .set(sen(0xff, [255, 255, 255, 0], [255, 255, 255, 0]));
+            ipo.ipo_dst.set(SockaddrUnion::from_sin(&sin(PEER)));
+            ipo.ipo_type.set(IPSP_IPSEC_REQUIRE);
+            ipo.ipo_sproto.set(IPPROTO_ESP as u8);
+            let added = spd_table_mut(0).is_some_and(|rnh| {
+                rnh.add(&ipo.ipo_addr_key(), Some(&ipo.ipo_mask_key()), ipo)
+                    .is_ok()
+            });
+            if !added {
+                fail("no flow");
+            }
+            IPSEC_IN_USE.fetch_add(1, Ordering::Relaxed);
+        }
+        net_unlock();
+        let mut ip = [0u8; 28];
+        (ip[0], ip[3], ip[8], ip[9]) = (0x45, 28, 64, IPPROTO_UDP as u8);
+        ip[12..16].copy_from_slice(&[10, 1, 7, 1]);
+        ip[16..20].copy_from_slice(&[10, 2, 7, 1]);
+        let m = packet(&ip);
+        // The last SA was added a second ago (the host's uptime does not pass by itself): the
+        // search the first packet makes is good for the others.
+        kernel::time::tc::TIME_UPTIME.fetch_add(1, Ordering::Relaxed);
+        let mut found = 0usize;
+        net_lock_shared();
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let mut tdb = None;
+                let v = ipsp_spd_lookup(
+                    black_box(m),
+                    i32::from(bsd::sys::socket::AF_INET),
+                    20,
+                    IPSP_DIRECTION_OUT,
+                    None,
+                    None,
+                    Some(&mut tdb),
+                    None,
+                );
+                found += usize::from(v.is_ok() && tdb.is_some());
+                tdb_unref(tdb);
+            }
+            t.elapsed()
+        });
+        net_unlock_shared();
+        if found != OPS * (REPS + 1) {
+            fail("ipsp_spd_lookup found no SA");
+        }
+        report(names[4], r);
     }
 }
 /* </CODE> */

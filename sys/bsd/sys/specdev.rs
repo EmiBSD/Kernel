@@ -66,7 +66,7 @@ use core::any::TypeId;
 use crate::dev::cfdrivers::NAUDIO;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::{
-    bdev_role, bdevsw, cdev_role, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev,
+    bdev_role, bdevsw, cdev_role, cdevsw, getnulldev, iskmemdev, iszerodev, nblkdev, nchrdev,
 };
 use crate::sys::buf::lend;
 use crate::sys::conf::DevTypeOpen;
@@ -109,6 +109,7 @@ use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::net::bpf::BpfDev;
 use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
+use kernel::tty::tty_tty::CttyDev;
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
 
@@ -267,6 +268,8 @@ pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
 static AUDIO_ROW: AudioDev<BsdProcGlue> = AudioDev::NEW;
 /// `/dev/console`'s row, `cdev_cn_init(1,cn)`.
 static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
+/// The controlling terminal, `cdev_ctty_init(1,ctty)`.
+static CTTY_ROW: CttyDev<BsdProcGlue> = CttyDev::NEW;
 /// The pseudo-terminals' slaves, `cdev_tty_init(NPTY,pts)`.
 static PTS_ROW: PtsDev<BsdProcGlue> = PtsDev::NEW;
 /// The pseudo-terminals' masters, `cdev_ptc_init(NPTY,ptc)`.
@@ -324,6 +327,7 @@ static UCOM_ROW: UcomDev<BsdProcGlue> = UcomDev::NEW;
 pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
     match maj {
         CONSMAJOR => &CN_ROW,
+        1 => &CTTY_ROW,
         5 => &PTS_ROW,
         6 => &PTC_ROW,
         7 => &KLOG_ROW,
@@ -514,6 +518,10 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
     fn iszerodev(&self, dev: Dev) -> bool {
         iszerodev(dev)
     }
+
+    fn getnulldev(&self) -> Dev {
+        getnulldev()
+    }
 }
 /* </CODE> */
 
@@ -625,6 +633,7 @@ mod tests {
     type Macro = (&'static str, &'static str, &'static str, DevKind, u32, Kq);
     const MACROS: &[Macro] = &[
         ("cdev_cn_init", "ocrwis", "", DevKind::Tty, 0, Kq::Own),
+        ("cdev_ctty_init", "orwi", "cs", DevKind::Tty, 0, Kq::Own),
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
         ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
         ("cdev_ptm_init", "oci", "", DevKind::Other, 0, Kq::Null),
@@ -692,6 +701,7 @@ mod tests {
     /// Every native character row but the serial slot's, in the order of `conf.c`.
     const NATIVE: &[Native] = &[
         native::<CnDev<BsdProcGlue>>(0, "cdev_cn_init", "cn"),
+        native::<CttyDev<BsdProcGlue>>(1, "cdev_ctty_init", "ctty"),
         native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
         native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
         native::<KlogDev<BsdProcGlue>>(7, "cdev_log_init", "log"),
@@ -779,6 +789,12 @@ mod tests {
         }
         if out('c') {
             assert_eq!(row.close(dev, 0, 0, Some(p)), no, "{init} {maj}: d_close");
+        } else if nullop.contains('c') {
+            assert_eq!(
+                row.close(dev, 0, 0, Some(p)),
+                Ok(()),
+                "{init} {maj}: d_close"
+            );
         }
         if out('r') {
             assert_eq!(rw_of(row, dev, UioRw::UIO_READ), no, "{init} {maj}: d_read");
@@ -926,6 +942,13 @@ mod tests {
         (0, 's', 0, OK),     // 143-146
         (0, 'k', 0, ENXIO),  // 182-198
         (0, 'c', 1, ENXIO),  // 82-103
+        // ctty (kern/tty_tty.c): the test's process has no controlling terminal; `c` and `s`
+        // are nullop, asked by the test above.
+        (1, 'o', 1, ENXIO),  // 57-58
+        (1, 'r', 0, EIO),    // 71-72
+        (1, 'w', 0, EIO),    // 85-86
+        (1, 'i', 0, EIO),    // 100-101
+        (1, 'k', 0, ENXIO),  // 149-152
         // pts (kern/tty_pty.c); past `npty` only the open checks.
         (5, 'o', 1, ENXIO),  // 230-237, check_pty 205-208
         (5, 'r', 0, OWN),    // 281, unchecked

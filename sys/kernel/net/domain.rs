@@ -191,6 +191,8 @@ pub struct NetTables<G: ProcGlue> {
     pub(crate) unix: crate::net::unix::UnixTables<G>,
     /// The route domain's globals (`rtsock.c`'s: `rtpcb_pool`, `rtptable`).
     pub(crate) rtsock: crate::net::rtsock::RtsockTables<G>,
+    /// The key management domain's globals (`pfkeyv2.c`'s `pkpcb_pool`, `pkptable`; N8.6d).
+    pub(crate) pfkey: crate::net::pfkeyv2::PfkeyTables<G>,
     /// The Internet protocols' control blocks (`in_pcb.c`'s `inpcb_pool`).
     pub(crate) inpcb: crate::netinet::in_pcb::InpcbTables<G>,
     /// The internet protocol switch (`in_proto.c`'s `inetsw[]` and `ip_protox[]`).
@@ -239,6 +241,7 @@ impl<G: ProcGlue> NetTables<G> {
             upcall: OnceStatic::new(),
             unix: crate::net::unix::UnixTables::new(),
             rtsock: crate::net::rtsock::RtsockTables::new(),
+            pfkey: crate::net::pfkeyv2::PfkeyTables::new(),
             inpcb: crate::netinet::in_pcb::InpcbTables::new(),
             inet: crate::netinet::in_proto::InetTables::new(),
             tcp: crate::netinet::tcp_var::TcpTables::new(),

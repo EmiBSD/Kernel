@@ -24,8 +24,8 @@
 //! Grouped by purpose, the root holds this file only (hal-check L1): `cipher` (AES and
 //! Rijndael, Blowfish, CAST-128, ChaCha20, DES and its tables), `hash` (MD5, SHA-1, SHA-2,
 //! RIPEMD-160, BLAKE2s), `mac` (HMAC, Poly1305, GMAC), `aead` (ChaCha20-Poly1305 and
-//! XChaCha20-Poly1305), `dh` (Curve25519), and `base` (the crate's `KASSERT(9)` and its host
-//! test helpers). A primitive's module keeps its C file's name (`sha2.c` is `hash::sha2`).
+//! XChaCha20-Poly1305), `dh` (Curve25519), and `base` (the crate's `KASSERT(9)`, the in-place
+//! `Clone` of its contexts and its host test helpers). A primitive's module keeps its C file's name (`sha2.c` is `hash::sha2`).
 //!
 //! The crate holds no state and allocates nothing: a context is the caller's value, and the
 //! framework that owns sessions, drivers and the `enc_xform`/`auth_hash` tables (crypto(9),

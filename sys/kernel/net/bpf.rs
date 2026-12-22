@@ -2438,7 +2438,7 @@ const _: () = {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of the device and the taps (LZ's re-expressed, over the kernel's interface
     // doubles and the user-copy double): the loads over a packet's segments, the names, a
     // capture through a descriptor (open, attach, the ioctls, the tap, the read, the filters,
@@ -2491,9 +2491,15 @@ mod tests {
         if_test_reset();
         hal::sync::klock::kernel_lock();
         bpf_test_reset();
+        test_revoke_install();
+        (g, p)
+    }
+
+    /// The revoke above, for every host test that destroys an interface with a listener:
+    /// what `bpfilterattach` sets once, the same whichever test comes first.
+    pub(crate) fn test_revoke_install() {
         let _ = BPF_MAJOR.set(23);
         let _ = BPF_REVOKE.set(test_revoke);
-        (g, p)
     }
 
     /// The clone `n` of `/dev/bpf`.

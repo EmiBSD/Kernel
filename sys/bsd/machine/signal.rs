@@ -19,15 +19,13 @@
 /* <CODE> */
 //! `<machine/signal.h>` and the machine-dependent half of signal delivery as a trait: the
 //! `struct sigcontext` a handler sees, `sendsig` (`<sys/signalvar.h>`'s machine-dependent
-//! function), `sys_sigreturn` and the signal trampoline (`sigcode`) that `exec` maps into
-//! every process.
+//! function) and `sys_sigreturn`.
 //!
 //! `kern_sig.c` calls `sendsig` to build the handler's frame on the user stack; the handler
 //! returns into the trampoline, which calls `sigreturn(2)`, whose machine-dependent body
-//! restores the registers saved in the `struct sigcontext`. `kern_exec.c`'s
-//! `exec_sigcode_map` copies the trampoline (`sigcode` to `esigcode`, `sigfill` after it)
-//! into a shared object and records where `sigcoderet` is, the only place `sigreturn(2)`
-//! may be called from.
+//! restores the registers saved in the `struct sigcontext`. The trampoline
+//! (`sigcode`) is `hal`'s (`hal::cpu::sig`, N8.9b), and exec maps it into every process
+//! (`kernel::proc::exec`).
 
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
@@ -60,22 +58,6 @@ pub trait MachineSignal {
     /// taken: reset signal mask and stack state from the context left by `sendsig`.
     /// `Err(EJUSTRETURN)` is success.
     fn sys_sigreturn(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno>;
-
-    /// `sigcode` .. `esigcode`: the signal trampoline's instructions.
-    fn sigcode() -> &'static [u8];
-
-    /// `sigcoderet - sigcode`: the offset of the instruction after the `sigreturn` system
-    /// call in the trampoline (`PROC_PC(p)` during that call).
-    fn sigcoderet() -> usize;
-
-    /// `sigcodecall - sigcode`: the offset of the system call instruction itself;
-    /// `sigcoderet - sigcodecall` is how far `PROC_PC(p)` is past any system call
-    /// instruction during the call (`pin_check`).
-    fn sigcodecall() -> usize;
-
-    /// `sigfill` .. `esigfill`: the trap instruction(s) the rest of the trampoline's page is
-    /// filled with (`sigfillsiz` is the slice's length).
-    fn sigfill() -> &'static [u8];
 }
 
 /// `struct sigcontext` on the selected machine.

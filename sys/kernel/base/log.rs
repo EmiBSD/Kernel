@@ -1961,6 +1961,9 @@ mod tests {
         fn iszerodev(&self, _dev: Dev) -> bool {
             false
         }
+        fn getnulldev(&self) -> Dev {
+            crate::fs::bio::NODEV
+        }
     }
 
     fn put_user(addr: usize, s: &[u8]) {

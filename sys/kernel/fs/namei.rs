@@ -61,7 +61,7 @@
 //!   [`super::lookup::ndinitat`]/[`super::lookup::ndinit`], which return the structure
 //!   instead of filling one (LZ's).
 //! - The prototypes are their functions in `fs::lookup`, `fs::cache` and (the `unveil_*`
-//!   ones) the glue's hooks (`kern_unveil.c` is `bsd`'s until N8).
+//!   ones) `fs::unveil`.
 //!
 //! ## Redesign
 //! - LZ's `cn_pnbuf`, `cn_rpbuf`, `cn_nameptr` and `ni_next` as raw pointers walked with
@@ -76,8 +76,8 @@
 //! - `cn_proc` is `&'a Thread<G>` (the C's contract that the thread outlives its lookup, as a
 //!   lifetime), `cn_cred` the opaque [`Cred`] the vnode operations take (`namei` sets it from
 //!   the thread, as the C).
-//! - `ni_unveil_match` is the glue's typed slot ([`FileGlue::UnveilMatch`]): the unveil table
-//!   is `bsd`'s until N8; the kernel writes its `Default` where the C writes NULL.
+//! - `ni_unveil_match` is the index of a slot of the process's unveil table ([`UvIdx`]),
+//!   where the C has a pointer into it: `None` is NULL.
 //! - `struct namecache` and `struct nchstats` are `fs::cache`'s (the name cache's own types).
 //! - A pathname buffer is initialised when the pool hands it out (1 KiB of zeroes: a Rust
 //!   value has no uninitialised bytes), where the C's `pool_get` leaves it as it was; the
@@ -87,6 +87,7 @@ use hal::mem::pool::{PR_WAITOK, PoolBox};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
 
+use super::unveil::UvIdx;
 use super::vnode::Vnode;
 use super::vops::Cred;
 use crate::assert::{kassert, kpanic};
@@ -353,8 +354,8 @@ pub struct Nameidata<'a, G: ProcGlue> {
     pub ni_next: usize,
     /// `ni_loopcnt`: count of symlinks encountered.
     pub ni_loopcnt: u64,
-    /// `ni_unveil_match`: last matching unveil component (the glue's; `Default` is NULL).
-    pub ni_unveil_match: <G::FileGlue as FileGlue>::UnveilMatch,
+    /// `ni_unveil_match`: last matching unveil component.
+    pub ni_unveil_match: UvIdx,
     /// `ni_cnd`: lookup parameters.
     pub ni_cnd: Componentname<'a, G>,
 }

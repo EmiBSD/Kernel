@@ -270,7 +270,9 @@ fn pfr_active_table(w: &PfWrite, tbl: &PfrTable, change: bool) -> Result<PfrKtab
 /// `pfr_create_ktable(&pfr_nulltable, 0, 0, ..)`: the table of no name a request keeps its new
 /// entries in, to find an address given twice.
 fn pfr_scratch_ktable(flags: i32) -> Result<PfrKtableRef, Errno> {
-    pfr_create_ktable(&PfrTable::zeroed(), 0, None, pfr_wait(flags)).ok_or(Errno::ENOMEM)
+    /// `pfr_nulltable`.
+    static NULLTABLE: PfrTable = PfrTable::zeroed();
+    pfr_create_ktable(&NULLTABLE, 0, None, pfr_wait(flags)).ok_or(Errno::ENOMEM)
 }
 
 /// `pfr_clr_addrs`: every address of `tbl` out; how many.
@@ -541,9 +543,22 @@ pub fn pfr_set_addrs(
     flags: i32,
     ignore_pfrt_flags: u32,
 ) -> Result<Option<PfrSetAddrs>, Errno> {
-    let tzero = gettime();
     accept_flags(flags, PFR_FLAG_DUMMY | PFR_FLAG_FEEDBACK)?;
     pfr_validate_table(tbl, ignore_pfrt_flags, user(flags))?;
+    pfr_set_table_addrs(w, tbl, addr, size, size2, flags)
+}
+
+/// [`pfr_set_addrs`] of a table whose description `tbl` is in form already: a request's that
+/// [`pfr_validate_table`] took, or the one a table was made from, lent.
+pub(super) fn pfr_set_table_addrs(
+    w: &mut PfWrite,
+    tbl: &PfrTable,
+    addr: &mut PfrBuf<'_, PfrAddr>,
+    size: i32,
+    size2: &mut i32,
+    flags: i32,
+) -> Result<Option<PfrSetAddrs>, Errno> {
+    let tzero = gettime();
     let kt = pfr_active_table(w, tbl, true)?;
     let tmpkt = pfr_scratch_ktable(flags)?;
     pfr_mark_addrs(w, &kt);
@@ -1713,7 +1728,7 @@ pub fn pfr_attach_table(
     } else {
         // Holds `rs` on its trees while a table that may fail comes and goes.
         hold_ruleset(w, rs, 1);
-        let kt = pfr_make_attached(w, &tbl, wait);
+        let kt = pfr_make_attached(w, &mut tbl, wait);
         hold_ruleset(w, rs, -1);
         kt?
     };
@@ -1732,15 +1747,16 @@ fn hold_ruleset(w: &PfWrite, rs: &PfAnchorRef, n: i32) {
     tables.set(tables.get() + n);
 }
 
-/// [`pfr_attach_table`]'s new table, in the tree, its root there too when it is of an anchor.
-fn pfr_make_attached(w: &mut PfWrite, tbl: &PfrTable, wait: i32) -> Option<PfrKtableRef> {
+/// [`pfr_attach_table`]'s new table, in the tree, its root there too when it is of an anchor:
+/// `tbl`, its name and anchor with nothing after their NULs, is then left naming the root.
+fn pfr_make_attached(w: &mut PfWrite, tbl: &mut PfrTable, wait: i32) -> Option<PfrKtableRef> {
     let kt = pfr_create_ktable_attached(w, tbl, gettime(), wait)?;
     if !kt.anchor().is_empty() {
-        let key = pfr_root_key(tbl);
-        let rt = if let Some(rt) = pfr_lookup_table(w, &key) {
+        tbl.pfrt_anchor.fill(0);
+        let rt = if let Some(rt) = pfr_lookup_table(w, tbl) {
             rt
         } else {
-            let Some(rt) = pfr_create_ktable_attached(w, &key, 0, wait) else {
+            let Some(rt) = pfr_create_ktable_attached(w, tbl, 0, wait) else {
                 pfr_destroy_ktable(w, &kt, false);
                 return None;
             };
@@ -1790,6 +1806,8 @@ pub(super) mod testtable {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use hal::mem::pool::PR_NOWAIT;
+
     use super::*;
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pf_table::pfr_initialize;
@@ -1823,6 +1841,16 @@ pub(super) mod testtable {
             let rules = pf_main_ruleset().unwrap().ruleset.rules.get(&**w);
             rules.tables.get()
         })
+    }
+
+    /// The table `name` of the main ruleset with a rule's count, and active, as one a
+    /// `table <name>` defines is.
+    pub(crate) fn attached(w: &mut PfWrite, name: &[u8]) -> PfrKtableRef {
+        let rs = pf_main_ruleset().unwrap();
+        let kt = pfr_attach_table(w, rs, name, PR_NOWAIT).unwrap();
+        let flags = kt.pfrkt_flags.get() | PFR_TFLAG_ACTIVE;
+        pfr_setflags_ktable(w, &kt, flags);
+        kt
     }
 
     /// A table description `name` in `anchor`, with `flags`.

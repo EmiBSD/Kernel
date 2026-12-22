@@ -56,7 +56,6 @@ use crate::machine::{
 
 use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
-use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
@@ -366,9 +365,6 @@ impl Cpu for Machine {
         _arg: *mut core::ffi::c_void,
     ) {
     }
-
-    /// No user mode to return to.
-    fn setregs(_p: &Proc, _pack: &ExecPackage<'_>, _stack: Vaddr, _arginfo: &PsStrings) {}
 
     /// No user mode, hence no AST to post.
     fn signotify(_p: &Proc) {}
@@ -848,22 +844,13 @@ static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = 
     crate::machine::conf::Devsw([const { Cell::new(bdev_notdef()) }; 18])
 };
 
-/// The host's `cdevsw[]`, amd64's numbering: the rows still legacy that the tests use (ctty
-/// and com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
+/// The host's `cdevsw[]`, amd64's numbering: the row still legacy that the tests use
+/// (com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
 static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-    use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
     use crate::sys::conf::*;
 
     let mut t = [const { Cell::new(cdev_notdef()) }; 101];
-    t[1] = Cell::new(cdev_ctty_init(
-        1,
-        cttyopen,
-        cttyread,
-        cttywrite,
-        cttyioctl,
-        cttykqfilter,
-    ));
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
@@ -978,7 +965,7 @@ impl crate::machine::fdt::Fdt for Machine {
     }
 }
 
-/// The host has no user mode: no handler is ever entered and there is no trampoline.
+/// The host has no user mode: no handler is ever entered.
 impl MachineSignal for Machine {
     type Sigcontext = HostSigcontext;
 
@@ -995,22 +982,6 @@ impl MachineSignal for Machine {
 
     fn sys_sigreturn(_p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
-    }
-
-    fn sigcode() -> &'static [u8] {
-        &[]
-    }
-
-    fn sigcoderet() -> usize {
-        0
-    }
-
-    fn sigcodecall() -> usize {
-        0
-    }
-
-    fn sigfill() -> &'static [u8] {
-        &[]
     }
 }
 

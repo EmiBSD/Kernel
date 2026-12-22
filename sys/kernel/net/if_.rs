@@ -268,7 +268,13 @@
 //!   call through `if_ioctl` let it go and take it back (wg(4)'s `wg_up`/`wg_down`,
 //!   pflow(4)'s `pflowioctl`, pfsync(4)'s `pfsync_up`/`pfsync_down`), which only a detached
 //!   holding allows. `ifioctl`'s read-only paths take witnesses (`NETLOCK.read()`), which
-//!   they hold across no driver call.
+//!   they hold across no driver call. So does `if_deactivate` (N8.5i): of the two detach
+//!   hooks there are, vlan(4)'s (`vlan_ifdetach`) keeps the lock, but for what its parent's
+//!   driver does in the requests it makes of it, and pfsync(4)'s (`pfsync_syncif_detach`)
+//!   lets it go in `pfsync_down`, to wait for the softnets. The walk allows it: the hooks'
+//!   mutex is free while a hook runs, and the cursor, linked after the hook running, is
+//!   what the walk goes on from, whoever leaves or joins the list meanwhile. A link state
+//!   hook runs under a witness (`if_linkstate_task`), and none lets the lock go.
 //! - `SIOCSIFXFLAGS`'s `goto forceup` into `SIOCSIFFLAGS` is a call of the one `forceup`
 //!   function from both, inside the same net lock section.
 //! - `ifconf` keeps the C's temporary lists (`if_tmplist`, `ifa_tmplist`, references taken)
@@ -1339,10 +1345,22 @@ impl hal::sync::smr::CpuWalk for Alone {
 fn nothing(_arg: *mut core::ffi::c_void) {}
 
 /// `f` with an SMR thread and the softnets' workers running beside it (`if_remove`'s
-/// `smr_barrier` and `net_tq_barriers` wait for them), stopped after: a last empty SMR
-/// call wakes the first.
+/// `smr_barrier` and `net_tq_barriers` wait for them), stopped after, also when `f` panics: a
+/// thread left behind would run a later test's work.
 #[cfg(any(test, feature = "doubles"))]
 pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
+    with_softnets(|| {}, f)
+}
+
+/// [`with_smr_thread`] whose workers' thread calls `enter` first: a task that sends through a
+/// socket needs the `curproc` a softnet has.
+///
+/// A task that panics does not end the workers: a barrier would wait for them for ever, with
+/// the test's locks held. The panic goes on when `f` is done.
+#[cfg(any(test, feature = "doubles"))]
+pub fn with_softnets<R>(enter: impl FnOnce() + Send + 'static, f: impl FnOnce() -> R) -> R {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
     static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     STOP.store(false, Ordering::SeqCst);
     let th = std::thread::spawn(|| {
@@ -1357,21 +1375,28 @@ pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
             }
         }
     });
-    let workers = std::thread::spawn(|| {
+    let workers = std::thread::spawn(move || {
+        enter();
+        let mut failed = None;
         while !STOP.load(Ordering::SeqCst) {
-            for sn in &SOFTNETS {
-                if let Some(tq) = sn.taskq.get() {
-                    while !crate::base::task::worklist_is_empty(tq) {
-                        crate::base::task::run_next_by_hand(tq);
+            for tq in SOFTNETS.iter().filter_map(|sn| sn.taskq.get()) {
+                while !crate::base::task::worklist_is_empty(tq) {
+                    let run = AssertUnwindSafe(|| crate::base::task::run_next_by_hand(tq));
+                    if let Err(e) = catch_unwind(run) {
+                        failed.get_or_insert(e);
                     }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        if let Some(e) = failed {
+            resume_unwind(e);
+        }
     });
-    let r = f();
+    let r = catch_unwind(AssertUnwindSafe(f));
     STOP.store(true, Ordering::SeqCst);
-    workers.join().expect("the softnets' workers");
+    let w = workers.join();
+    // A last empty SMR call wakes the first thread.
     hal::sync::smr::defer_link(
         std::boxed::Box::leak(std::boxed::Box::new(hal::sync::smr::SmrLink::new())),
         nothing,
@@ -1379,7 +1404,10 @@ pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
     );
     hal::sync::smr::idle();
     th.join().expect("the SMR thread");
-    r
+    match (r, w) {
+        (Ok(r), Ok(())) => r,
+        (Err(e), _) | (_, Err(e)) => resume_unwind(e),
+    }
 }
 
 /// Forgets the interfaces and the groups of an earlier test (`ifnetlist` emptied, the groups'
@@ -1724,10 +1752,10 @@ pub fn if_detachhook_del(ifp: &Ifnet, t: &Task) {
 }
 
 /// `if_deactivate(ifp)`: the detach hooks run under the net lock (pseudo-drivers undo their
-/// changes).
+/// changes), a detached holding, not a witness: a hook may let it go and take it back
+/// (pfsync(4)'s waits for the softnets with it free: the module's redesign).
 pub fn if_deactivate(ifp: &Ifnet) {
-    let _net = NETLOCK.write();
-    if_hooks_run(ifp, &ifp.rt().if_detachhooks);
+    net_locked(|| if_hooks_run(ifp, &ifp.rt().if_detachhooks));
 }
 
 /// `if_input(ifp, ml)`: a driver's received packets, onto its first input queue.
@@ -2998,7 +3026,8 @@ fn req_arg(req: &mut [u8], cmd: u64) -> &mut [u8] {
 
 /// `NET_LOCK()` around `f`, as the detached holding `hal::sync::netlock::lock` takes: the drivers
 /// `f` reaches through `if_ioctl` may let it go and take it back (wg(4)'s `wg_up` and
-/// `wg_down`, pflow(4)'s `pflowioctl`), which a witness would refuse (the module's redesign).
+/// `wg_down`, pflow(4)'s `pflowioctl`), and so may a detach hook (pfsync(4)'s), which a
+/// witness would refuse (the module's redesign).
 fn net_locked<R>(f: impl FnOnce() -> R) -> R {
     hal::sync::netlock::lock();
     let r = f();
@@ -4544,8 +4573,8 @@ pub(crate) mod tests {
     use std::sync::atomic::AtomicU32;
     use std::vec::Vec;
 
-    pub(crate) use super::with_smr_thread;
     use super::*;
+    pub(crate) use super::{with_smr_thread, with_softnets};
 
     fn proto_other(
         _ifp: &'static Ifnet,
@@ -5624,6 +5653,118 @@ pub(crate) mod tests {
         assert_ne!(gone.if_flags.get() & IFF_UP, 0);
         assert_eq!(last.if_flags.get() & IFF_UP, 0);
         assert_eq!(hal::sync::netlock::status(), 0);
+    }
+
+    /// A detach hook's argument: the interface it hangs on, its task, the hook after it, and
+    /// how often it ran.
+    struct SyncHook {
+        ifp: &'static Ifnet,
+        dtask: Task,
+        next: Option<&'static SyncHook>,
+        ran: AtomicU32,
+    }
+
+    /// `if_detachhook_add` of a new hook running `f`.
+    fn sync_hook(
+        ifp: &'static Ifnet,
+        f: crate::base::task::RefTaskFn,
+        next: Option<&'static SyncHook>,
+    ) -> &'static SyncHook {
+        let h: &'static SyncHook = Box::leak(Box::new(SyncHook {
+            ifp,
+            dtask: Task::unset(),
+            next,
+            ran: AtomicU32::new(0),
+        }));
+        h.dtask.set_ref(f, h);
+        if_detachhook_add(ifp, Pin::static_ref(&h.dtask));
+        h
+    }
+
+    /// As pfsync(4)'s `pfsync_syncif_detach`: off the list, then the net lock let go for a
+    /// wait and taken back. Meanwhile another holder of the lock takes the next hook off
+    /// the list too.
+    fn hook_lets_the_lock_go(v: &'static (dyn Any + Send + Sync)) {
+        let h = v.downcast_ref::<SyncHook>().expect("a hook");
+        h.ran.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(hal::sync::netlock::status(), RW_WRITE);
+        if_detachhook_del(h.ifp, &h.dtask);
+        hal::sync::netlock::unlock();
+        {
+            let _net = NETLOCK.write();
+            if let Some(n) = h.next {
+                if_detachhook_del(h.ifp, &n.dtask);
+            }
+        }
+        hal::sync::netlock::lock();
+    }
+
+    /// A hook that keeps the lock and stays on the list.
+    fn hook_keeps_the_lock(v: &'static (dyn Any + Send + Sync)) {
+        let h = v.downcast_ref::<SyncHook>().expect("a hook");
+        h.ran.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(hal::sync::netlock::status(), RW_WRITE);
+    }
+
+    fn a_task_that_fails(_v: &'static (dyn Any + Send + Sync)) {
+        panic!("a task that fails");
+    }
+
+    /// [`a_task_that_fails`] on the first softnet's queue.
+    fn add_a_task_that_fails() -> (&'static Taskq, &'static Task) {
+        let t: &'static Task = Box::leak(Box::new(Task::unset()));
+        t.set_ref(a_task_that_fails, &());
+        let tq = net_tq(0).expect("a softnet");
+        assert!(task_add(tq, Pin::static_ref(t)));
+        (tq, t)
+    }
+
+    /// The fixture's workers outlive a task that panics: the barrier behind it ends, and the
+    /// panic is the test's.
+    #[test]
+    #[should_panic(expected = "a task that fails")]
+    fn a_softnet_task_that_fails_fails_its_test_and_hangs_no_barrier() {
+        let _g = setup();
+        let (tq, _t) = add_a_task_that_fails();
+        with_smr_thread(|| crate::base::task::taskq_barrier(tq));
+    }
+
+    /// A test that fails inside the fixture leaves no worker that would run a later test's
+    /// tasks.
+    #[test]
+    fn a_test_that_fails_leaves_no_softnet_running() {
+        let _g = setup();
+        let r = std::panic::catch_unwind(|| with_smr_thread(|| panic!("a test that fails")));
+        assert!(r.is_err());
+        let (tq, t) = add_a_task_that_fails();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(t.pending());
+        assert_eq!(crate::base::task::taskq_test_forget(tq), 1);
+    }
+
+    /// N8.5i: `if_deactivate` held the net lock by a witness, which `netlock::unlock` refuses
+    /// (`panic(9)`): the sync interface of a running pfsync(4) could not be destroyed. The
+    /// walk goes on from its cursor past a hook another took off meanwhile.
+    #[test]
+    fn a_detach_hook_may_let_the_net_lock_go() {
+        let _g = setup();
+        let (ifp, _) = test_ifnet(b"tdh0");
+        // At the head each: the walk's order is `lets`, `gone`, `last`.
+        let last = sync_hook(ifp, hook_keeps_the_lock, None);
+        let gone = sync_hook(ifp, hook_keeps_the_lock, None);
+        let lets = sync_hook(ifp, hook_lets_the_lock_go, Some(gone));
+        let ran = || [lets, gone, last].map(|h| h.ran.load(Ordering::Relaxed));
+
+        if_deactivate(ifp);
+        assert_eq!(ran(), [1, 0, 1]);
+        assert_eq!(hal::sync::netlock::status(), 0);
+        assert!(!lets.dtask.pending() && !gone.dtask.pending() && last.dtask.pending());
+
+        // The one left runs again; the cursor is off the list.
+        if_deactivate(ifp);
+        assert_eq!(ran(), [1, 0, 2]);
+        if_detachhook_del(ifp, &last.dtask);
+        assert!(ifp.rt().if_detachhooks.is_empty(&ifp.rt().hooks_mtx.lock()));
     }
 
     #[test]

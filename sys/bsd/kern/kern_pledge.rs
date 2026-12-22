@@ -614,7 +614,7 @@ pub fn sys_pledge(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
         // may be in a system call sleeping in namei().
         let _ = single_thread_set(p, SINGLE_UNWIND);
         kernel_lock();
-        crate::kern::kern_unveil::unveil_destroy(pr);
+        kernel::fs::unveil::unveil_destroy(pr);
         kernel_unlock();
         single_thread_clear(p);
     }

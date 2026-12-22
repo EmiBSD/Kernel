@@ -112,6 +112,9 @@
 //!   kernel buffer for it is N7's (the device switch's move), so it stays a visible gap
 //!   (`unported!`) for a configured major and the size is `BLKDEV_IOSIZE`, as when the C's
 //!   ioctl fails.
+//! - `spec_close` counts a terminal's references without those of the `/dev/tty` calls at work
+//!   on it (`vcount_less_ctty`, N8.8c): the C's calls hold none (OPENBSD_BUGS 610), and what
+//!   the close does is what the C's does.
 //!
 //! ## Redesign
 //! - `struct specinfo`, `malloc(M_VNODE)`ed by `checkalias` and freed by `vgonel`, reached
@@ -180,7 +183,9 @@ use super::bio::{self, DirtyPick, DirtyScan, NODEV};
 use super::buf::{B_BUSY, B_DELWRI, Buf};
 use super::default;
 use super::mount::Mount;
-use super::subr::{cdevvp, vcount, vfinddev, vfs, vfs_mountedon, vinvalbuf, vput, vrele};
+use super::subr::{
+    cdevvp, vcount, vcount_less_ctty, vfinddev, vfs, vfs_mountedon, vinvalbuf, vput, vrele,
+};
 use super::vnode::{
     LK_EXCLUSIVE, LK_RETRY, V_SAVE, VBAD, VBLK, VCHR, VCLONE, VCLONED, VDIR, VFIFO, VISTTY, VLNK,
     VNODE_MTX, VNON, VREG, VSOCK, VXLOCK, Vattr, Vnode, stat, vn_lock,
@@ -351,6 +356,8 @@ pub trait Devsw<G: ProcGlue>: Sync {
     fn iskmemdev(&self, dev: Dev) -> bool;
     /// `iszerodev(dev)`: `/dev/zero` (`mmap(2)`'s private mapping of it).
     fn iszerodev(&self, dev: Dev) -> bool;
+    /// `getnulldev()`: `/dev/null`'s device number on this machine.
+    fn getnulldev(&self) -> Dev;
     /// `cdevsw[maj].d_type`.
     fn cdev_type(&self, maj: u32) -> u32 {
         self.cdev(maj).kind() as u32
@@ -528,6 +535,9 @@ impl<G: ProcGlue> Devsw<G> for RowSwitch<G> {
     }
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
+    }
+    fn getnulldev(&self) -> Dev {
+        crate::fs::bio::NODEV
     }
 }
 
@@ -1117,7 +1127,10 @@ pub fn spec_close<G: ProcGlue>(
             // controlling terminal, unless it is the closing process' controlling terminal.
             // In that case, if the reference count is 2 (this last descriptor plus the
             // session), release the reference from the session.
-            if vcount(vp) == 2
+            //
+            // The /dev/tty calls at work on it count one each, which the C's do not: they are
+            // left out here and below, so the last descriptor's close is still the last.
+            if vcount_less_ctty(vp) == 2
                 && let Some(p) = p
                 && session_ttyvp_take(p, vp)
             {
@@ -1128,7 +1141,7 @@ pub fn spec_close<G: ProcGlue>(
             } else {
                 // If the vnode is locked, then we are in the midst of forcibly closing the
                 // device, otherwise we only close on last reference.
-                if vcount(vp) > 1 && !xlocked {
+                if vcount_less_ctty(vp) > 1 && !xlocked {
                     return Ok(());
                 }
             }

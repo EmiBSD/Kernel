@@ -53,22 +53,28 @@
 //!   `R(a, b, c, d, e, F, K, s, r)` lines of the C, and moves the five values along instead of
 //!   renaming the variables from step to step as the C does. The words are always read
 //!   little-endian.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//!   words (`RMD160Transform`'s `x`), which for the first block of an HMAC are the padded key.
+//!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
 //!   context"): `RMD160Init` is [`Rmd160Ctx::new`], `RMD160Update` is [`Rmd160Ctx::update`]
-//!   over a slice, and `RMD160Final(digest, ctx)` is [`Rmd160Ctx::finalize`], which returns
-//!   the digest and wipes the context in place (the C's `explicit_bzero(ctx, ..)`).
+//!   over a slice, and `RMD160Final(digest, ctx)` is [`Rmd160Ctx::finalize`], which writes
+//!   the digest where the caller wants it, as the C does (N8.1b; it returned the digest
+//!   before: `md5.rs` says why), and wipes the context in place (the C's `explicit_bzero(ctx,
+//!   ..)`).
 //! - The C's `RMD160Final(NULL, ctx)`, which pads and wipes without writing a digest (LZ's
-//!   `Option` digest), has no caller; `finalize` always returns the digest, and a caller that
-//!   wants only the wipe drops it: the context ends wiped either way.
+//!   `Option` digest), has no caller; `finalize` always writes the digest, and a caller that
+//!   wants only the wipe drops the context: it ends wiped either way.
 //! - The fields are private. The whole-block loop of `update` walks `as_chunks` and
 //!   transforms the buffer in place instead of copying each block to the stack first.
 //! - `RMD160Transform` takes the state words and one block, not the context, and keeps its
 //!   name.
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
-//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
+//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash, by
+//!   `clone_from` when the prefix is a secret: it copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -80,6 +86,8 @@
 //!   before. No context is made `Copy` to be wiped whole.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
+
+use crate::base::clone::clone_in_place;
 
 /// `RMD160_BLOCK_LENGTH`.
 pub const RMD160_BLOCK_LENGTH: usize = 64;
@@ -137,7 +145,7 @@ static PADDING: [u8; 64] = {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Rmd160Ctx {
     /// `state`: the five chaining words.
     state: [u32; 5],
@@ -146,6 +154,12 @@ pub struct Rmd160Ctx {
     /// `buffer`: input buffer.
     buffer: [u8; RMD160_BLOCK_LENGTH],
 }
+
+clone_in_place!(Rmd160Ctx {
+    state,
+    count,
+    buffer
+});
 
 impl Default for Rmd160Ctx {
     fn default() -> Self {
@@ -195,25 +209,28 @@ impl Rmd160Ctx {
         self.count = self.count.wrapping_add(8 * input.len() as u64);
 
         if input.len() >= need {
+            let mut x = [0u32; RMD160_BLOCK_LENGTH / 4];
+
             if have != 0 {
                 let (head, rest) = input.split_at(need);
                 self.buffer[have..].copy_from_slice(head);
-                RMD160Transform(&mut self.state, &self.buffer);
+                RMD160Transform(&mut self.state, &self.buffer, &mut x);
                 input = rest;
                 have = 0;
             }
             // now the buffer is empty
             let (blocks, rest) = input.as_chunks::<RMD160_BLOCK_LENGTH>();
             for block in blocks {
-                RMD160Transform(&mut self.state, block);
+                RMD160Transform(&mut self.state, block, &mut x);
             }
+            explicit_bzero_pod(&mut x);
             input = rest;
         }
         self.buffer[have..have + input.len()].copy_from_slice(input);
     }
 
-    /// `RMD160Final`: pads, returns the digest and wipes the context.
-    pub fn finalize(&mut self) -> [u8; RMD160_DIGEST_LENGTH] {
+    /// `RMD160Final`: pads, writes the digest and wipes the context.
+    pub fn finalize(&mut self, digest: &mut [u8; RMD160_DIGEST_LENGTH]) {
         let size = self.count.to_le_bytes();
 
         // pad to 64 byte blocks, at least one byte from PADDING plus 8 bytes for the size
@@ -224,12 +241,10 @@ impl Rmd160Ctx {
         self.update(&PADDING[..padlen - 8]); // padlen - 8 <= 64
         self.update(&size);
 
-        let mut digest = [0u8; RMD160_DIGEST_LENGTH];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_le_bytes();
         }
         self.zeroize();
-        digest
     }
 }
 
@@ -244,11 +259,15 @@ fn f(j: usize, x: u32, y: u32, z: u32) -> u32 {
     }
 }
 
-/// `RMD160Transform`: the compression function over one 64-byte block.
+/// `RMD160Transform`: the compression function over one 64-byte block. `x` is the place of its
+/// words: `update`'s, which wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn RMD160Transform(state: &mut [u32; 5], block: &[u8; RMD160_BLOCK_LENGTH]) {
-    let mut x = [0u32; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn RMD160Transform(
+    state: &mut [u32; 5],
+    block: &[u8; RMD160_BLOCK_LENGTH],
+    x: &mut [u32; RMD160_BLOCK_LENGTH / 4],
+) {
     for (i, w) in block.as_chunks::<4>().0.iter().enumerate() {
         x[i] = u32::from_le_bytes(*w);
     }
@@ -304,10 +323,17 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// The digest `finalize` writes.
+    fn fin(ctx: &mut Rmd160Ctx) -> [u8; RMD160_DIGEST_LENGTH] {
+        let mut digest = [0; RMD160_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
     fn digest(data: &[u8]) -> [u8; RMD160_DIGEST_LENGTH] {
         let mut ctx = Rmd160Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin(&mut ctx)
     }
 
     #[test]
@@ -349,7 +375,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex("52783243c1697bdbe16d37f97f68f08325dc1528")
@@ -365,7 +391,7 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let out = ctx.finalize();
+            let out = fin(&mut ctx);
             assert_eq!(out, whole, "chunks of {chunk}");
             // Final wipes the context.
             assert_eq!(ctx, Rmd160Ctx::default());
@@ -378,7 +404,7 @@ mod tests {
         // whether or not the caller keeps the digest.
         let mut ctx = Rmd160Ctx::new();
         ctx.update(b"secret");
-        let _ = ctx.finalize();
+        let _ = fin(&mut ctx);
         assert_eq!(ctx, Rmd160Ctx::default());
     }
 
@@ -393,7 +419,7 @@ mod tests {
             for piece in rng.split(&msg) {
                 ctx.update(piece);
             }
-            assert_eq!(ctx.finalize(), whole, "{len} bytes");
+            assert_eq!(fin(&mut ctx), whole, "{len} bytes");
         }
     }
 
@@ -420,10 +446,10 @@ mod tests {
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), digest(b"abcdef"));
+        assert_eq!(fin(&mut fork), digest(b"abcdef"));
         assert_eq!(fork, Rmd160Ctx::default());
         assert_ne!(ctx, Rmd160Ctx::default());
-        assert_eq!(ctx.finalize(), digest(b"abc"));
+        assert_eq!(fin(&mut ctx), digest(b"abc"));
     }
 }
 /* </TESTS> */

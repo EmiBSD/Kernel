@@ -139,6 +139,10 @@
 //!   defaults and names, `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the
 //!   anti-replay window's sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No
 //!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
+//! - N8.6c2c: [`TdbIdent`], the data of an `IPSEC_IN_DONE` or `IPSEC_OUT_DONE` packet tag, for
+//!   the kernel's IPsec input and output. LZ's three methods, two of them raw pointer copies
+//!   (`unsafe`), stay with `bsd`'s own copy, which N8.7 deletes: a tag's bytes are read and
+//!   written here with `hal::mem::pod`.
 
 use core::mem::size_of;
 
@@ -934,6 +938,31 @@ pub const IPSEC_COMP_DEFLATE: i32 = 0;
 
 // Packet processing
 
+/// `struct tdb_ident`: the data of a `PACKET_TAG_IPSEC_IN_DONE` or `_OUT_DONE` tag, which names
+/// the SA the packet went through.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TdbIdent {
+    /// `spi`: network order.
+    pub spi: u32,
+    /// `dst`.
+    pub dst: SockaddrUnion,
+    /// `proto`.
+    pub proto: u8,
+    /// The C compiler's padding after `proto`, named so that a tag has no byte unset.
+    pub _pad: [u8; 3],
+    /// `rdomain`.
+    pub rdomain: u32,
+}
+
+crate::abi_pod!(TdbIdent {
+    spi: u32,
+    dst: SockaddrUnion,
+    proto: u8,
+    _pad: [u8; 3],
+    rdomain: u32,
+});
+
 /// `IPSP_DF_INHERIT`.
 pub const IPSP_DF_INHERIT: i32 = -1;
 /// `IPSP_DF_OFF`.
@@ -982,6 +1011,17 @@ const _: () = {
     assert!(offset_of!(SockaddrIn6, sin6_addr) == su_off::SIN6_ADDR);
     assert!(offset_of!(SockaddrIn6, sin6_scope_id) == su_off::SIN6_SCOPE_ID);
     assert!(size_of::<SockaddrEncap>() == SENT_LEN && align_of::<SockaddrEncap>() == 4);
+};
+
+// The layout of `struct tdb_ident` on LP64.
+const _: () = {
+    use core::mem::{align_of, offset_of};
+
+    assert!(size_of::<TdbIdent>() == 40 && align_of::<TdbIdent>() == 4);
+    assert!(offset_of!(TdbIdent, spi) == 0);
+    assert!(offset_of!(TdbIdent, dst) == 4);
+    assert!(offset_of!(TdbIdent, proto) == 32);
+    assert!(offset_of!(TdbIdent, rdomain) == 36);
 };
 /* </CODE> */
 

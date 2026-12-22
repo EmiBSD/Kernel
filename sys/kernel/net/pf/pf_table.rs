@@ -110,7 +110,8 @@
 //! - A socket address on the stack or in the entry is a [`PfrKey`], the 28 bytes the radix code
 //!   compares.
 //! - `pfr_pool_get` answers the block it picked by value ([`PfrPoolGet`]), not by pointers into
-//!   an entry and a global mask, and the pool counts the interface it takes from an entry.
+//!   an entry and a global mask, and the pool keeps a handle, no count, of the interface it
+//!   takes from an entry ([`PfPool::chosen_kif`]).
 //! - The interface a route entry names is counted (`PFI_KIF_REF_ROUTE`) only while the entry is
 //!   in a table or on its way into one.
 
@@ -143,7 +144,7 @@ use crate::net::pf::pf_ruleset::{
 };
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PFR_KTABLE_PL, PfAddrHandle, PfPool, PfiDynaddr, PfiKifRef, PfrKtable,
-    PfrKtableRef, cstr, made, pf_addr_inc, pf_addrcpy, pf_lock_id, pf_match_addr,
+    PfrKtableRef, PfrKtableRun, cstr, made, pf_addr_inc, pf_addrcpy, pf_lock_id, pf_match_addr,
     pf_pool_limit_set, pf_poolmask,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
@@ -915,14 +916,16 @@ pub(super) fn pfr_create_ktable(
 ) -> Option<PfrKtableRef> {
     let mut heads = true;
     let kt = PFR_KTABLE_PL.get_homed(wait | PR_LIMITFAIL, || {
-        let mut kt = PfrKtable::new(tbl);
-        kt.pfrkt_flags.set(tbl.pfrt_flags);
-        let run = kt.run.get_mut_owned();
-        run.pfrkt_tzero.set(tzero);
-        run.aux_root.set(aux_root);
-        heads = kt.pfrkt_ip4.get_mut().inithead() && kt.pfrkt_ip6.get_mut().inithead();
-        kt
+        let (mut ip4, mut ip6) = (pfr_radix(AF_INET), pfr_radix(AF_INET6));
+        heads = ip4.inithead() && ip6.inithead();
+        let run = PfrKtableRun {
+            pfrkt_tzero: Cell::new(tzero),
+            aux_root: Cell::new(aux_root),
+            ..PfrKtableRun::default()
+        };
+        PfrKtable::with_trees(tbl, ip4, ip6, run)
     })?;
+    kt.pfrkt_flags.set(tbl.pfrt_flags);
     heads.then_some(kt)
 }
 
@@ -990,10 +993,10 @@ pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
 }
 
 /// `pfr_insert_kentry`: the address `a` of `af` with a prefix of `net` bits into `kt`, unless
-/// it is there. It needs no `PF_LOCK`: `pf_src_connlimit` adds to an overload table under the
-/// state lock alone. Its entry is a plain one, which names no interface: both callers ask for
-/// nothing else. `EINVAL` without memory for the entry and the C's -1 (`ERESTART`'s number)
-/// when the tree has none; no caller looks.
+/// it is there. It needs no `PF_LOCK` for itself, the tree's own lock guards what it writes;
+/// both callers hold it (`pf_src_connlimit`, `pf_source_used`). Its entry is a plain one, which
+/// names no interface: they ask for nothing else. `EINVAL` without memory for the entry and the
+/// C's -1 (`ERESTART`'s number) when the tree has none.
 pub fn pfr_insert_kentry(
     kt: &PfrKtable,
     af: u8,
@@ -1353,7 +1356,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use std::vec::Vec;
 
-    use sysdefs::net::pfvar::{PFR_FB_NOCOUNT, PfrAstats, PfrTable};
+    use sysdefs::net::pfvar::{PF_SN_ROUTE, PFR_FB_NOCOUNT, PfrAstats, PfrTable};
 
     use super::*;
     use crate::net::pf::pf_table_ioctl::testtable::*;
@@ -1362,6 +1365,7 @@ mod tests {
     };
     use crate::net::pf::pfvar::{PFI_ADDR_PL, PFR_KTABLE_PL, PfrKtableRef};
     use crate::net::pf::pfvar_priv::testpf;
+    use crate::net::pf::src_node::{pf_insert_src_node, pf_remove_src_node};
 
     /// `pfr_get_astats` of `t`, whose entries are `n`.
     fn astats(t: &PfrTable, n: usize) -> Vec<PfrAstats> {
@@ -1629,6 +1633,57 @@ mod tests {
         );
         drop(p);
         assert_eq!(del_tables(&[table("w", "", 0)]), Ok(1));
+    }
+
+    /// The interface of a picked entry is counted by the entry, and by a source node that takes
+    /// it: the pool's pick keeps neither. The node's count outlives the entry; once both are
+    /// gone so is the interface, and the pool no longer answers it.
+    #[test]
+    fn a_pick_has_no_count_and_a_source_node_has_its_own() {
+        let _g = setup();
+        let kt = filled("w", &[cost4([10, 0, 0, 1], "vio7", 2)]);
+        let own = testpf::TreeKif::new("vio8");
+        let r = testpf::rule();
+        let p = PfPool::new(PfAddrHandle::Tbl(kt.clone()), Some(own.clone()), 0);
+        assert_eq!(turns4(&p, 1), [1]);
+        let (kif, sn) = locked(|w| {
+            let kif = p.chosen_kif(w).unwrap();
+            assert_eq!(&kif.pfik_name[..5], b"vio7\0");
+            let counts = || {
+                let n = kif.run.get(&**w);
+                (
+                    n.pfik_rules.get(),
+                    n.pfik_routes.get(),
+                    n.pfik_srcnodes.get(),
+                )
+            };
+            assert_eq!(counts(), (0, 1, 0));
+            let (mut sn, from) = (None, pf4([1, 2, 3, 4]));
+            let af = AF_INET;
+            assert!(pf_insert_src_node(
+                w,
+                &mut sn,
+                &r,
+                PF_SN_ROUTE,
+                af,
+                &from,
+                None,
+                Some(&kif)
+            ));
+            (kif, sn.unwrap())
+        });
+        assert_eq!(del_tables(&[table("w", "", 0)]), Ok(1));
+        locked(|w| {
+            let n = kif.run.get(&**w);
+            assert_eq!((n.pfik_routes.get(), n.pfik_srcnodes.get()), (0, 1));
+            assert!(PoolArc::ptr_eq(&p.chosen_kif(w).unwrap(), &kif));
+            pf_remove_src_node(w, &sn);
+            assert!(!kif.pfik_tree.is_linked());
+            assert!(PoolArc::ptr_eq(&p.chosen_kif(w).unwrap(), &own));
+        });
+        drop(sn);
+        // This one alone.
+        assert_eq!(PoolArc::count(&kif), 1);
     }
 
     /// An interface's table: its link-local addresses are not given (a table's are), and

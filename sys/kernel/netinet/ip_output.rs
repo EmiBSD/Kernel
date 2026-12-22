@@ -62,12 +62,15 @@
 //! fields and multicast options in its control block (`kernel::netinet::in_pcb::Inpcb`).
 //!
 //! ## Deviations
-//! - IPsec (`#ifdef IPSEC`, configured): the C's `ip_output_ipsec_lookup` and
-//!   `ip_output_ipsec_send` (with `ip_output_ipsec_pmtu_update`) are `bsd`'s, reached through
-//!   the `Ipsec` bridge (`kernel::net::ipsec_hooks`) at the C's points, with `ipsec_in_use`,
-//!   `tdb_unref` and `ipsec_adjust_mtu`: they read the SA's members and call TCP's software
-//!   TSO and ICMP's route cloning, all `bsd`'s until N8 (the module's redesign, N6.4a's R10).
-//!   Before the bridge is registered `ip_output` runs as the C without `IPSEC`.
+//! - IPsec (`#ifdef IPSEC`, configured): until N8.7 `ip_output` calls `bsd`'s copies of the
+//!   C's `ip_output_ipsec_lookup` and `ip_output_ipsec_send`, reached through the `Ipsec`
+//!   bridge (`kernel::net::ipsec_hooks`) at the C's points, with `ipsec_in_use`, `tdb_unref`
+//!   and `ipsec_adjust_mtu`: they read `bsd`'s SAs (the module's redesign, N6.4a's R10).
+//!   Before the bridge is registered `ip_output` runs as the C without `IPSEC`. The kernel's
+//!   own two, over its SAs, are here since N8.6c2c and nothing calls them yet.
+//! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and an SA is told the
+//!   interface's MTU where the route's was too small (docs/OPENBSD_BUGS.md, rows 706 and
+//!   708).
 //! - `NPF` (pf(4)) is configured: `pf_test` through the `Pf` bridge's `test`, which passes
 //!   every packet before registration (`NPF == 0`); a packet pf tagged `PF_TAG_REROUTE`
 //!   reruns the route lookup (the C's `goto reroute` is a labelled loop).
@@ -116,6 +119,12 @@
 //!   the kernel's Ethernet layer (`ether_offload_ifcap`) and `if_output_tso` call them
 //!   directly, so the `Inet` legs of the same names go; `bsd`'s callers reach them through
 //!   the wrappers of `sys/netinet/ip_output.rs`.
+//! - N8.6c2c, `ip_output_ipsec_lookup` and `ip_output_ipsec_send`: what they have line for
+//!   line with `ip6_output.c`'s (the loop detection, pf on the enc(4) interface, the chop, the
+//!   loop under the kernel lock, the route that learns the MTU) is written once, in
+//!   `kernel::netinet::ipsec_output` (`ipsec_out_*`). The SA is a counted handle that the
+//!   lookup answers; `ro` is never `NULL`, as no caller passes that. Against the C: the same
+//!   lookups and allocations, one reader of the net cells more, no lock more.
 //! - The packet filter's verdict: `pf_test(af, dir, ifp, &m)` -> `Pf::test`, the verdict and
 //!   the packet as pf left it.
 //! - N6.4c1, the socket options: LZ's `ip_ctloutput(op, so, level, optname, m)` read the
@@ -156,11 +165,13 @@
 //! C's `KERNEL_LOCK()` around `ipsp_process_packet` inside `bsd`. The multicast loopback
 //! takes `if_maddrlock` for reading once, as `in_hasmulti`. No spl change: the C has none.
 
+use core::convert::Infallible;
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
+use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
@@ -186,6 +197,7 @@ use sysdefs::netinet::ip::{
     IP_DF, IP_MAXPACKET, IP_MF, IPOPT_EOL, IPOPT_LSRR, IPOPT_MINOFF, IPOPT_NOP, IPOPT_OFFSET,
     IPOPT_OLEN, IPOPT_OPTVAL, IPOPT_SSRR, IPVERSION, Ip, MAXTTL, ipopt_copied,
 };
+use sysdefs::netinet::ip_ipsp::IPSP_DIRECTION_OUT;
 use sysdefs::netinet::ip_var::{Ipoption, MAX_IPOPTLEN};
 use sysdefs::netinet::tcp::Tcphdr;
 use sysdefs::netinet::udp::Udphdr;
@@ -195,8 +207,8 @@ use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso, ifa_if
 use crate::net::if_var::Ifnet;
 use crate::net::ipsec_hooks::{IpsecLevel, SpdError, TdbHold, ipsec};
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_ICMP_CSUM_OUT, M_IPV4_CSUM_OUT, M_MCAST, M_TCP_CSUM_OUT, M_TCP_TSO,
-    M_UDP_CSUM_OUT, MAX_LINKHDR, MT_HEADER, MT_SOOPTS, Mbuf, MbufBox, MbufList,
+    M_BCAST, M_DONTWAIT, M_ICMP_CSUM_OUT, M_IPV4_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
+    M_TCP_TSO, M_UDP_CSUM_OUT, MAX_LINKHDR, MT_HEADER, MT_SOOPTS, Mbuf, MbufBox, MbufList,
     PACKET_TAG_IPSEC_IN_DONE, PF_TAG_GENERATED, PF_TAG_REROUTE, m_adj, m_copyback, m_copym,
     m_dup_pkt, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr, ml_enlist, ml_enqueue, ml_init, ml_len,
 };
@@ -212,10 +224,17 @@ use crate::netinet::in_pcb::{
 };
 use crate::netinet::in_var::{InIfaddr, ifatoia};
 use crate::netinet::in4_cksum::in4_cksum;
+use crate::netinet::ip_icmp::icmp_mtudisc_clone;
 use crate::netinet::ip_id::ip_randomid;
+use crate::netinet::ip_ipsp::{Tdb, ipsp_ids_lookup};
+use crate::netinet::ip_spd::ipsp_spd_lookup;
 use crate::netinet::ip_var::{
     IP_ALLOWBROADCAST, IP_DEFTTL, IP_FORWARDING, IP_FORWARDING_IPSEC, IP_MTUDISC, IP_RAWOUTPUT,
     IpMoptions, IpstatCounters, ip_mtudisc, ipstat_add, ipstat_inc,
+};
+use crate::netinet::ipsec_output::{
+    ipsec_adjust_mtu, ipsec_out_apply, ipsec_out_done, ipsec_out_exceeds, ipsec_out_filter,
+    ipsec_out_mss, ipsec_out_pmtu,
 };
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 use crate::netinet::udp_var::{UdpstatCounters, udpstat_inc};
@@ -668,6 +687,100 @@ pub fn ip_output(
         ipstat_inc(IpstatCounters::IpsFragmented);
         return Ok(());
     }
+}
+
+/// `ip_output_ipsec_lookup(m, hlen, seclevel, &tdb, ipsecflowinfo)`: the SA the policy wants
+/// applied to `m`, whose header is `hlen` bytes long, for a socket of the levels `seclevel` and
+/// the identities of the flow `ipsecflowinfo` (0: any). `None`: no IPsec needed, as when the
+/// packet went through this SA already.
+pub fn ip_output_ipsec_lookup(
+    m: &Mbuf,
+    hlen: i32,
+    seclevel: Option<&IpsecLevel>,
+    ipsecflowinfo: u32,
+    net: &NetHeld<'_>,
+) -> Result<Option<PoolArc<Tdb>>, SpdError> {
+    let r = net.reader();
+
+    // Do we have any pending SAs to apply ?
+    let ids = match ipsecflowinfo {
+        0 => None,
+        flow => ipsp_ids_lookup(flow),
+    };
+    let tdb = ipsp_spd_lookup(
+        &r,
+        m,
+        i32::from(AF_INET),
+        hlen,
+        IPSP_DIRECTION_OUT,
+        None,
+        seclevel,
+        true,
+        ids.as_ref(),
+    )?;
+    Ok(tdb.filter(|tdb| !ipsec_out_done(m, tdb, &r)))
+}
+
+/// `ip_output_ipsec_pmtu_update(tdb, ro, dst, rtableid)`: the MTU `tdb` learnt stored in a host
+/// route to `dst` ([`ipsec_out_pmtu`]), but not for an SA in transport mode, whose far end `dst`
+/// is itself.
+fn ip_output_ipsec_pmtu_update(
+    tdb: &Tdb,
+    ro: &mut Route,
+    dst: InAddr,
+    rtableid: u32,
+    net: &NetHeld<'_>,
+) {
+    let end = tdb.n.get(&net.reader()).tdb_dst;
+    if end.sa_family() == AF_INET && end.sin_addr().s_addr == dst.s_addr {
+        return;
+    }
+    let Ok(()) = ipsec_out_pmtu(tdb, ro, rtableid, net, || {
+        Ok::<_, Infallible>(icmp_mtudisc_clone(dst, rtableid, true, net))
+    });
+}
+
+/// `ip_output_ipsec_send(tdb, m, ro, rtableid, fwd)`: `m`, complete but for its checksums,
+/// given to the SA `tdb`: pf on the SA's enc(4) interface, the path's MTU, the chop of a TSO
+/// packet, then [`crate::netinet::ipsec_output::ipsp_process_packet`]. `ro` is the packet's
+/// route, `rtableid` the table a learnt MTU goes to.
+pub fn ip_output_ipsec_send(
+    tdb: &Tdb,
+    m: MbufBox,
+    ro: &mut Route,
+    rtableid: u32,
+    fwd: bool,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
+    let mtudisc = ip_mtudisc.load(Ordering::Relaxed) != 0;
+
+    let Some((m, encif)) = ipsec_out_filter(m, tdb, AF_INET, fwd, net)? else {
+        return Ok(());
+    };
+
+    // Check if we can chop the TCP packet
+    let ip = ip_load(&m);
+    let mss = ipsec_out_mss(&m, tdb);
+    let len = mss.unwrap_or_else(|| u32::from(ntohs(ip.ip_len)));
+
+    // Check if we are allowed to fragment
+    let dst = ip.ip_dst;
+    if mtudisc && ip.ip_off & htons(IP_DF) != 0 {
+        if ipsec_out_exceeds(tdb, len) {
+            ip_output_ipsec_pmtu_update(tdb, ro, dst, rtableid, net);
+            ipsec_adjust_mtu(&m, tdb.tdb_mtu.load(Ordering::Relaxed), net);
+            return Err(Errno::EMSGSIZE);
+        }
+        // propagate IP_DF for v4-over-v6
+        let flags = &m.m_pkthdr().csum_flags;
+        flags.set(flags.get() | M_IPV6_DF_OUT);
+    }
+
+    let done = ipsec_out_apply(m, tdb, AF_INET, encif, mss, net);
+    if mtudisc && done == Err(Errno::EMSGSIZE) {
+        ip_output_ipsec_pmtu_update(tdb, ro, dst, rtableid, net);
+    }
+    done
 }
 
 /// `ip_fragment(m0, ml, ifp, mtu)`: `m0` split into fragments for `mtu` on `ml`, the first
