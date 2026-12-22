@@ -944,8 +944,9 @@ pub unsafe fn pfkeyv2_sendmessage(
                             let _ = pfkey_sendup(kp, packet, true);
                         } else {
                             let kcb_reg = kp.kcb_reg.load(Ordering::Relaxed);
-                            // Check for specified satype
-                            if (1u32 << satype) & kcb_reg != 0 {
+                            // Check for specified satype, modulo 32 as the machines shift
+                            // (OPENBSD_BUGS row 618)
+                            if 1u32.wrapping_shl(u32::from(satype)) & kcb_reg != 0 {
                                 let _ = pfkey_sendup(kp, packet, true);
                             }
                         }
@@ -2068,10 +2069,13 @@ pub fn pfkeyv2_dosend(so: &'static Socket, mut message: Vec<u8>) -> Result<(), E
                         Err(e) => break 'c Err(e),
                     };
 
-                    // Keep track what this socket has registered for
+                    // Keep track what this socket has registered for (the SA type modulo 32,
+                    // OPENBSD_BUGS row 618)
                     keylock(kp);
-                    kp.kcb_reg
-                        .fetch_or(1u32 << u32::from(smsg.sadb_msg_satype), Ordering::Relaxed);
+                    kp.kcb_reg.fetch_or(
+                        1u32.wrapping_shl(u32::from(smsg.sadb_msg_satype)),
+                        Ordering::Relaxed,
+                    );
                     keyunlock(kp);
 
                     headers[usize::from(SADB_EXT_SUPPORTED_AUTH)] = freeme2.as_mut_ptr();
@@ -3585,7 +3589,7 @@ mod tests {
     }
 
     /// `sosend` of `bytes` from kernel space.
-    fn send(so: &'static Socket, bytes: &[u8]) -> Result<(), Errno> {
+    fn send(so: &Socket, bytes: &[u8]) -> Result<(), Errno> {
         let mut iov = [Iovec {
             iov_base: bytes.as_ptr().cast_mut().cast(),
             iov_len: bytes.len(),
@@ -3602,8 +3606,8 @@ mod tests {
     }
 
     /// One message read without waiting, `EWOULDBLOCK` when there is none.
-    fn recv(so: &'static Socket) -> Result<Vec<u8>, Errno> {
-        let mut buf = vec![0u8; 4096];
+    fn recv(so: &Socket) -> Result<Vec<u8>, Errno> {
+        let mut buf = vec![0u8; 8192];
         let len = buf.len();
         let mut iov = [Iovec {
             iov_base: buf.as_mut_ptr().cast(),
@@ -3712,6 +3716,20 @@ mod tests {
         let r = recv(so).expect("the reply");
         assert_eq!(header(&r).sadb_msg_errno, 0);
         assert_eq!(IPSEC_IN_USE.load(Ordering::Relaxed), 1);
+        // The policy has the peer's address alone, nothing of the extension after it in the
+        // message (OPENBSD_BUGS row 619).
+        let mut peers = Vec::new();
+        net_lock();
+        let walked = spd_table_walk(0, |ipo, _| {
+            peers.push(ipo.ipo_dst.get());
+            Ok(())
+        });
+        net_unlock();
+        assert_eq!((walked, peers.len()), (Ok(()), 1));
+        let gateway = peers[0].as_bytes();
+        assert_eq!(gateway[..2], [16, AF_INET]);
+        assert_eq!(gateway[4..8], PEER);
+        assert_eq!(gateway[8..], [0; 20]);
 
         let m = udp_packet([10, 77, 1, 5], [10, 77, 2, 9]);
         let mut tdb = None;
@@ -4775,6 +4793,281 @@ mod tests {
 
         soclose(so, 0).expect("close");
         teardown();
+    }
+
+    /// N8.6d's differential test: this socket (LZ's port, the running one until N8.7) and the
+    /// kernel's (`kernel::net::pfkeyv2`) given the same messages, four sockets a side: the same
+    /// answer of `write(2)` and the same bytes on every socket. A difference is the C's to
+    /// decide. The messages that N8.6d's runs B and C handle are compared when they are refused
+    /// before their handler; those runs add them. Deleted with this file at N8.7.
+    mod pfkey_diff {
+        use kernel::net::domain::Domain as _;
+        use kernel::net::pfkeyv2 as native;
+        use kernel::net::pfkeyv2_parsemessage as parser;
+        use kernel::net::pfkeyv2_parsemessage::testmsg::{self, Builder, Rng};
+        use kernel::net::socket as nsock;
+        use sysdefs::net::pfkeyv2::{SADB_X_EXT_RDOMAIN, SADB_X_SPDDUMP, SadbXRdomain};
+
+        use super::*;
+        use crate::kern::proc_glue::BsdProcGlue as G;
+
+        /// The routing table of each of a side's sockets, each table its own domain.
+        const TABLES: [u32; 4] = [0, 0, 0, 1];
+
+        /// What a message comes to: `write(2)`'s answer and what each socket then holds.
+        type Outcome = (Result<(), Errno>, [Vec<Vec<u8>>; 4]);
+
+        /// The two sides, their sockets opened by the same process.
+        struct Pair {
+            bsd: [&'static Socket; 4],
+            kernel: [nsock::SocketRef<G>; 4],
+        }
+
+        impl Pair {
+            /// The fixture's network with a second routing domain, then the sockets.
+            fn open() -> Pair {
+                if !rtable_exists(1) {
+                    hal::sync::klock::kernel_lock();
+                    kernel::net::rtable::rtable_add(1).expect("a routing table");
+                    kernel::net::rtable::rtable_l2set(1, 1, 0);
+                    hal::sync::klock::kernel_unlock();
+                }
+                native::pfkey_init::<G>();
+                native::pfkey_test_reset::<G>();
+                Pair {
+                    bsd: TABLES.map(|t| {
+                        in_table(t, || {
+                            socreate(i32::from(PF_KEY), SOCK_RAW, i32::from(PF_KEY_V2))
+                                .expect("bsd's socket")
+                        })
+                    }),
+                    kernel: TABLES.map(|t| in_table(t, native_socket)),
+                }
+            }
+
+            /// `m` written on socket `i` of each side: the same outcome, which it returns.
+            fn send(&self, i: usize, m: &[u8], what: &str) -> Outcome {
+                let b = (send(self.bsd[i], m), self.bsd.map(drain));
+                let k = (
+                    send(&self.kernel[i], m),
+                    self.kernel.each_ref().map(|so| drain(so)),
+                );
+                assert_eq!(b, k, "{what}: {m:02x?} from socket {i}");
+                b
+            }
+
+            /// The sockets closed, the registered ones of both sides counted alike before it.
+            fn close(self) {
+                let (_, registered) = native::pfkeyv2_next_seq();
+                let bsd = NREGISTERED.load(Ordering::Relaxed);
+                assert_eq!(i64::from(registered), i64::from(bsd));
+                for so in self.bsd {
+                    assert_eq!(soclose(so, 0), Ok(()));
+                }
+                for so in &self.kernel {
+                    assert_eq!(nsock::soclose(so, 0), Ok(()));
+                }
+                assert_eq!(native::pfkeyv2_next_seq().1, 0);
+            }
+        }
+
+        /// `f` as a process of routing table `table`.
+        fn in_table<R>(table: u32, f: impl FnOnce() -> R) -> R {
+            let p = curproc().expect("the fixture's thread").process();
+            let own = p.ps_rtableid.swap(table, Ordering::Relaxed);
+            let r = f();
+            p.ps_rtableid.store(own, Ordering::Relaxed);
+            r
+        }
+
+        /// What `socreate` makes of the kernel's protocol, which no domain table names yet.
+        fn native_socket() -> nsock::SocketRef<G> {
+            let so = nsock::soalloc(
+                native::PfkeyDomain::<G>::NEW.protocols()[0],
+                M_WAIT,
+                nsock::SoInit {
+                    so_type: SOCK_RAW,
+                    state: SS_PRIV,
+                    options: 0,
+                    linger: 0,
+                    timeo: 0,
+                    euid: 0,
+                    ruid: 0,
+                    egid: 0,
+                    rgid: 0,
+                    cpid: PID,
+                },
+            )
+            .expect("a socket");
+            let mut w = nsock::solock(&so);
+            let r = so
+                .usrreqs()
+                .attach(&so, &mut w, i32::from(PF_KEY_V2), M_WAIT);
+            drop(w);
+            r.expect("the kernel's socket");
+            so
+        }
+
+        /// Every message queued on `so`.
+        fn drain(so: &Socket) -> Vec<Vec<u8>> {
+            let mut v = Vec::new();
+            loop {
+                match recv(so) {
+                    Ok(m) => v.push(m),
+                    Err(e) => {
+                        assert_eq!(e, Errno::EAGAIN);
+                        return v;
+                    }
+                }
+            }
+        }
+
+        /// Whether the kernel's copy handles `m` as far as this one: not when a handler of
+        /// runs B and C would, which here changes the SAs and there answers `ENOSYS`.
+        fn comparable(m: &[u8]) -> bool {
+            parser::pfkeyv2_parsemessage(m, PID).map_or(true, |h| {
+                let no_table = |t: u16| !rtable_exists(t.into());
+                matches!(
+                    h.msg().sadb_msg_type,
+                    SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
+                ) || h.rdomain().is_some_and(|r| {
+                    no_table(r.sadb_x_rdomain_dom1) || no_table(r.sadb_x_rdomain_dom2)
+                })
+            })
+        }
+
+        /// A valid message of a type the kernel's copy handles, of any SA type and number:
+        /// the extensions it must have and some that it may.
+        fn handled(r: &mut Rng) -> Vec<u8> {
+            let types = [SADB_REGISTER, SADB_ACQUIRE, SADB_EXPIRE, SADB_X_PROMISC];
+            let ty = types[r.below(4) as usize];
+            let satype = r.byte();
+            let seq = r.next_u64() as u32;
+            let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
+            for t in 1..=SADB_EXT_MAX as u16 {
+                let has = |of: &[u64]| of[usize::from(ty)] >> t & 1 != 0;
+                if has(&parser::SADB_EXTS_REQUIRED_IN)
+                    || has(&parser::SADB_EXTS_ALLOWED_IN) && r.one_in(2)
+                {
+                    b = testmsg::valid_ext(r, b, t, ty, satype);
+                }
+            }
+            b.build()
+        }
+
+        #[test]
+        fn the_same_answers_to_the_tables() {
+            let _g = setup();
+            let p = Pair::open();
+            let new = |ty: u8, satype: u8| Builder::new(ty, satype, PID);
+            let count = |o: &Outcome| o.1.each_ref().map(Vec::len);
+
+            // Every SA type a socket may register for, the promiscuous flag on and off, from
+            // each socket in turn.
+            for satype in 0..=u8::MAX {
+                let i = usize::from(satype) % 4;
+                let o = p.send(i, &new(SADB_REGISTER, satype).build(), "register");
+                assert_eq!(o.0, Ok(()));
+                assert_eq!(count(&o), if i == 3 { [0, 0, 0, 1] } else { [1, 1, 1, 0] });
+            }
+            // This copy keeps the types modulo 32 (OPENBSD_BUGS row 618); the kernel's bits
+            // are its own test's.
+            for (i, so) in p.bsd.iter().enumerate() {
+                let kp = sotokeycb(so).expect("a control block");
+                assert_eq!(kp.kcb_reg.load(Ordering::Relaxed), 0x1111_1111 << i);
+            }
+            for (i, satype) in [(2, 1), (3, 9), (2, 1), (0, 1), (0, 0), (0, 0), (1, 0)] {
+                let o = p.send(i, &new(SADB_X_PROMISC, satype).build(), "promisc");
+                assert_eq!(o.0, Ok(()));
+            }
+
+            // Sockets 2 and 3 are promiscuous from here on.
+            let o = p.send(0, &new(SADB_ACQUIRE, SADB_SATYPE_ESP).build(), "acquire");
+            assert_eq!((o.0, count(&o)), (Ok(()), [1, 1, 2, 0]));
+            let o = p.send(3, &new(SADB_ACQUIRE, 0).build(), "acquire");
+            assert_eq!((o.0, count(&o)), (Ok(()), [0, 0, 0, 2]));
+            let o = p.send(0, &new(SADB_X_SPDDUMP, 0).build(), "spddump");
+            assert_eq!((o.0, count(&o)), (Err(Errno::EINVAL), [0, 0, 1, 0]));
+            let inner = new(SADB_ACQUIRE, 0).build();
+            let o = p.send(0, &new(SADB_X_PROMISC, 0).raw(&inner).build(), "relay");
+            assert_eq!((o.0, count(&o)), (Err(Errno::EINVAL), [0; 4]));
+
+            // A routing table that does not exist, in every message that may name one.
+            let mut r = Rng(0x6d);
+            for ty in 1..=SADB_X_SPDDUMP {
+                let bits = |t: u16, of: &[u64]| of[usize::from(ty)] >> t & 1 != 0;
+                if !bits(SADB_X_EXT_RDOMAIN, &parser::SADB_EXTS_ALLOWED_IN) {
+                    continue;
+                }
+                for (dom1, dom2) in [(2, 0), (0, 2), (1, u16::MAX)] {
+                    let mut b = new(ty, SADB_SATYPE_ESP);
+                    for t in (1..=SADB_EXT_MAX as u16)
+                        .filter(|&t| bits(t, &parser::SADB_EXTS_REQUIRED_IN))
+                    {
+                        b = testmsg::valid_ext(&mut r, b, t, ty, SADB_SATYPE_ESP);
+                    }
+                    let x = SadbXRdomain {
+                        sadb_x_rdomain_dom1: dom1,
+                        sadb_x_rdomain_dom2: dom2,
+                        ..SadbXRdomain::default()
+                    };
+                    let m = b.ext(SADB_X_EXT_RDOMAIN, &x, &[]).build();
+                    let o = p.send(1, &m, "no such table");
+                    assert_eq!((o.0, count(&o)), (Err(Errno::EINVAL), [0, 0, 1, 0]), "{ty}");
+                }
+            }
+
+            // The parser's refusals, and the lengths before it.
+            for (name, mut m, _) in testmsg::check_table() {
+                testmsg::repid(&mut m, PID);
+                let o = p.send(0, &m, name);
+                assert_eq!((o.0, count(&o)), (Err(Errno::EINVAL), [0; 4]), "{name}");
+            }
+            for (len, e) in [
+                (0, Errno::EINVAL),
+                (4096, Errno::EINVAL),
+                (4097, Errno::EMSGSIZE),
+                (8192, Errno::EMSGSIZE),
+                (8193, Errno::EMSGSIZE),
+            ] {
+                let o = p.send(0, &vec![0; len], "a length");
+                assert_eq!((o.0, count(&o)), (Err(e), [0; 4]), "{len}");
+            }
+            p.close();
+            teardown();
+        }
+
+        #[test]
+        fn the_same_answers_to_generated_messages() {
+            let _g = setup();
+            for seed in [0x6d, 20_261_222] {
+                let p = Pair::open();
+                let mut r = Rng(seed);
+                let (mut answered, mut refused, mut n) = (0, 0, 0);
+                while n < 2_000 {
+                    let m = if r.one_in(2) {
+                        handled(&mut r)
+                    } else {
+                        testmsg::message(&mut r, PID)
+                    };
+                    if !comparable(&m) {
+                        continue;
+                    }
+                    n += 1;
+                    let i = r.below(4) as usize;
+                    match p.send(i, &m, "a generated message").0 {
+                        Ok(()) => answered += 1,
+                        Err(_) => refused += 1,
+                    }
+                }
+                assert!(
+                    answered > 500 && refused > 500,
+                    "{answered} answered, {refused} refused"
+                );
+                p.close();
+            }
+            teardown();
+        }
     }
 }
 /* </TESTS> */

@@ -2827,10 +2827,14 @@ pub(crate) mod tests {
     pub(crate) type G = TestGlue;
     pub(crate) type So = SocketRef<G>;
 
-    /// The glue's domains: UNIX, and the Internet test domain with UDP (`testinet`'s, for the
-    /// kernel's own sockets of the diskless boot's tests, N6.7a4).
-    static DOMS: [&dyn Domain<G>; 2] =
-        [&Unix::<G>::NEW, &crate::netinet::in_pcb::testinet::InetDom];
+    /// The glue's domains: UNIX, the Internet test domain with UDP (`testinet`'s, for the
+    /// kernel's own sockets of the diskless boot's tests, N6.7a4), and key management
+    /// (`pfkeyv2`'s tests, N8.6d).
+    static DOMS: [&dyn Domain<G>; 3] = [
+        &Unix::<G>::NEW,
+        &crate::netinet::in_pcb::testinet::InetDom,
+        &crate::net::pfkeyv2::PfkeyDomain::<G>::NEW,
+    ];
 
     /// Where the tests' sends copy from and receives copy to, in the user-copy double.
     const USEND: usize = USER_BASE + 0x2_0000;
