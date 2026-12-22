@@ -165,6 +165,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_get_src_node`, `PfState::rm_src_node` (N8.5e) | `SLIST_FOREACH` of the state's nodes | `OwnedList::iter` | equal (at most one node of each kind); + one relaxed load a node, its mark |
 | `pf_insert_src_node` (N8.5e, a new state of a tracked source) | `RB_FIND` with a node on the stack; new: `RB_INSERT` | `TREE_SRC_TRACKING.find_by` over the rule, kind, family and address; new: `insert`, `park` | O(log n), equal; one count pair for the caller's handle, which the state's item then keeps |
 | `pf_calc_skip_steps` (N8.5e, a ruleset's commit) | one `TAILQ` pass, each field's head moved up to the rule that differs | the same pass over `PinList::next` | O(rules) per field, equal; + one count pair per step written (the step keeps its rule) |
+| the purge's scan (`pf_purge_expired_states`, N8.5e) | from `pf_purge_states_cur`, `TAILQ_NEXT` a state, the expired ones on a list through a member of every state | `PinQueue::span_from` the cursor (or `span`), `Span::next`, the expired ones' handles in a local array of 64 | O(1) a step, equal; no count for a live state, one per state that ends; + two `PF_PURGE` mutex pairs a call (the cursor taken, and left) |
+| the purge of source nodes and of sources (`pf_purge_expired_src_nodes`, `pf_source_purge`, N8.5e) | `RB_NEXT` and `TAILQ_FOREACH_SAFE`, the next one taken before the removal | `PinTree::next`, `PinList::next` through a handle to the next one that goes | equal; + one count pair per one removed, none per one kept |
+| the states of a source over its limit (`pf_src_connlimit` with `flush`, N8.5e) | `RBT_FOREACH` of `tree_id`, no lock (OPENBSD_BUGS 651) | `TREE_ID.iter` under `PF_LOCK` and the state lock shared | O(n), equal; + the two locks, once, only for a source over its limit |
+| the rule of an image's number (`pf_state_import`, N8.5e) | `TAILQ_FOREACH` to the number | `PinList::iter`, `nth` | O(n), equal; the state's own handle of its rule |
 | a fragment's datagram (`pf_find_fragment`, N8.5f) | `RB_FIND` of a node on the stack, `RB_FIND` of a datagram on the stack | `PF_FRNODE_TREE.find_by` over a plain key, `fn_tree.find_by` over the id | O(log n) twice, equal; + two witness checks |
 | `pf_frent_previous` (N8.5f) | `TAILQ_LAST`, up to 16 entry points, then `TAILQ_NEXT` within one | `PinList::last`, the same entry points, `PinList::next` | O(1) a step, equal: 16 and 64 at most; + one identity compare a step |
 | the overlaps of a new fragment, `pf_join_fragment`, `pf_free_fragment` (N8.5f) | `TAILQ_NEXT`, `TAILQ_FIRST`, `TAILQ_REMOVE` | `PinList::next`, `first`, `remove` | O(1) a step, equal; + the entry's parked reference given back |
@@ -199,13 +203,17 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 | `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
 | `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
+| `pf_remove_state`, `pf_free_state` (N8.5e) | `RBT_REMOVE` twice, `TAILQ_REMOVE`, `pf_state_unref` | `pf_detach_state`, `TREE_ID.remove`, `pf_state_list_remove` | the rows above; `tree_id` holds no reference on either side |
+| a state off its source limiter (`pf_unwire_limiters`, N8.5e) | `RBT_FIND` of the limiter and of the source, `TAILQ_REMOVE` | the same two searches (the source under a handle), `OwnedList::remove` | one count pair for the source's handle |
+| `pf_source_used`, `pf_source_rele` at a mark (N8.5e) | `pfr_insert_kentry`, `pfr_remove_kentry` | the same, the limiter's handle of its table out of its cell meanwhile and back | none but the table's locks above |
 | a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
 state lock shared once and one count pair, as the C; a new state `PF_LOCK` once, the state lock
 exclusively once and `pfs_mtx` once, its counts the C's (the trees' references are the caller's,
 parked); the purge's scan `pfs_rwl` shared and `pfs_mtx` once per call, plus `PF_PURGE`'s
-mutex and one count pair for its cursor per call, never per state.
+mutex twice and one count pair for its cursor per call, never per state; the states it ends
+under one hold of the three locks a call, as the C.
 
 ## IPsec's walks and operations against the C (N8.6b1)
 
@@ -220,6 +228,9 @@ close.
 | `tdb_walk_srcdst` (`udpencap_ctlinput`, `ipsec_input.c:1012-1023`) | `tdb_snext` under `tdb_sadb_mtx`; `tdb_inext` in it | `PinList::next` under it; `TdbWalk::tdb_inext` in it | O(1) a step, equal; a step of a bundle takes that TDB's mutex, which the C, reading the link bare, does not |
 | `ipsp_ids_insert`, `ipsp_ids_lookup` | `RBT_INSERT`, `RBT_FIND` | `PinTree::insert`, `find_by` | O(log n), equal |
 | `ipsp_ids_gc` | `LIST_FOREACH_SAFE` in one hold of `ipsec_flows_mtx` | the same, the next taken before the removal | O(n), equal; + one count pair a step |
+| `ipsp_spd_lookup`, the policy (N8.6b2) | `rn_match` | `RadixTree::matches`, the policy borrowed from its tree | O(W), W the key's bits, equal; no count |
+| `spd_table_walk` (N8.6b2) | `rn_walktree`, the next leaf before the call | `RadixTree::first`, `next`, the next before the call | O(n) the walk, equal; + one count pair a step, the policy the walker may delete |
+| `ipsp_pending_acquire`, `ipsec_get_acquire` (N8.6b2) | `TAILQ_FOREACH` under `ipsec_acquire_mtx` | `PinList::iter` under it | O(n), equal |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -229,6 +240,22 @@ close.
 | arming a timeout | `timeout_add_sec` (the wheel's lock once), `tdb_ref` | `set_shared`, `add_sec` (the wheel's lock twice), the handle | one lock pair of the wheel, when an SA is added or first used only |
 | `tdb_firstuse`'s arming (`ipsec_input.c:343-355`) | a test of `tdb_first_use`, then `tdb_mtx` once | a relaxed load, then one compare-and-swap and `tdb_mtx` once | none after the first packet |
 | the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
+
+The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7) against
+`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same two files.
+
+| Operation | C | Here | Extra against the C |
+|---|---|---|---|
+| `ipsp_spd_lookup`, out, a good SA cached | `rn_match`, `ipo_tdb_mtx` twice, `tdb_ref` | the match, `ipo_tdb_mtx` once, `PoolArc::from_ref` | none; one lock pair less |
+| the same, no good SA cached | `ipo_tdb_mtx` three times (twice when nothing was added since), `gettdbbydst` | twice (once), the search | none; one lock pair less. An SA taken out of the cache is given back after the mutex, not in it |
+| `ipsp_spd_lookup`, in, through the cached SA | `ipo_tdb_mtx` twice | once | none; one lock pair less |
+| the same, through another good SA | three times | once | none; two lock pairs less. A test of the deleted flag |
+| the same, in the clear or through an SA that does not serve | twice or three times (one more with a search), `gettdbbysrc` | once (twice), the search | none; one or two lock pairs less |
+| `ipsp_spd_lookup`, out, a `BYPASS` socket's packet to the gateway itself | once | once | none, and none less |
+| `ipsp_spd_lookup`, a flow of type bypass that still caches an SA (row 625 of `OPENBSD_BUGS.md`) | `ipo_tdb` read without the mutex | once | one lock pair, until N8.6d's run C (decision 62); a flow that caches none, the common one, takes none in either |
+| `ipsp_acquire_sa` | `ipsec_acquire_mtx` twice, the wheel's lock once | twice (the search and the insertion in one hold, the number's store in another), the wheel's twice | one lock pair of the wheel an acquire, as an SA's timeouts |
+| `ipsec_delete_policy` | `rn_delete`, both mutexes once | the same | none |
+| `spd_table_add`, a longer table | one allocation, the pointers copied | one allocation, the trees moved | none |
 
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 

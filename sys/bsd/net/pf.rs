@@ -78,6 +78,10 @@
 //!   lock: the C's plain `++`, which may lose counts. They stay `Cell`s here (an open
 //!   deviation of the MP audit, M11e): making them atomics is a change of every counter's
 //!   type, and losing a count is what the C accepts.
+//! - `pf_state_import` refuses (`EINVAL`) an image that sets a priority past `IFQ_MAXPRIO`, as
+//!   `pf_rule_copyin` refuses such a rule, and as the kernel's copy does
+//!   (`kernel::net::pf::export`); the C takes it, and the state's packets then index their
+//!   interface's queues by it (`docs/OPENBSD_BUGS.md` 658).
 //! - `pf_test`'s `struct mbuf **m0` is `&mut Option<&'static Mbuf>`, as `ip_input_if` passes
 //!   its packet; the action is returned as `u8` (`PF_PASS`, `PF_DROP`, ...).
 //! - The `STATE_INC_COUNTERS`, `BOUND_IFACE` and `REASON_SET` macros are functions.
@@ -105,7 +109,7 @@ use crate::kern::kern_synch::{refcnt_init, refcnt_rele, refcnt_take};
 use crate::kern::kern_tc::{gettime, getuptime};
 use crate::kern::subr_prf::{addlog, log, panic};
 use crate::machine::intr::{IPL_NET, IPL_SOFTNET};
-use crate::net::if_::{IFF_LOOPBACK, if_get, if_get_smr, if_put, unhandled_af};
+use crate::net::if_::{IFF_LOOPBACK, IFQ_MAXPRIO, if_get, if_get_smr, if_put, unhandled_af};
 use crate::net::if_var::Ifnet;
 use crate::net::pf_if::{pfi_all, pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf_table::{pfr_insert_kentry, pfr_remove_kentry};
@@ -1805,7 +1809,8 @@ pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Resu
 
 /// `pf_state_import`: recreates a state from a `struct pfsync_state` that came from a pfsync(4)
 /// peer (`PFSYNC_SI_PFSYNC`) or `DIOCADDSTATE` (`PFSYNC_SI_IOCTL`). A state of an unknown
-/// interface or without a family is skipped (`Ok`), unless the ioctl asked.
+/// interface or without a family is skipped (`Ok`), unless the ioctl asked. One that sets a
+/// priority there is no queue for is refused (Deviations).
 pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
     use crate::net::if_pfsync::{
         PFSYNC_S_NONE, PFSYNC_SI_CKSUM, PFSYNC_SI_IOCTL, pfsync_init_state,
@@ -1826,6 +1831,13 @@ pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
             "pf_state_import: invalid creator id: {:08x}",
             u32::from_be(sp.creatorid)
         );
+        return Err(Errno::EINVAL);
+    }
+
+    let set_prio = sp.set_prio;
+    if u16::from_be(sp.state_flags) & PFSTATE_SETPRIO != 0
+        && set_prio.iter().any(|&p| u32::from(p) > IFQ_MAXPRIO)
+    {
         return Err(Errno::EINVAL);
     }
 
@@ -1998,8 +2010,8 @@ pub fn pf_state_import(sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
             s.max_mss.set(u16::from_be(sp.max_mss));
             s.min_ttl.set(sp.min_ttl);
             s.set_tos.set(sp.set_tos);
-            s.set_prio[0].set(sp.set_prio[0]);
-            s.set_prio[1].set(sp.set_prio[1]);
+            s.set_prio[0].set(set_prio[0]);
+            s.set_prio[1].set(set_prio[1]);
 
             s.id.set(sp.id);
             s.creatorid.set(sp.creatorid);
