@@ -1740,7 +1740,9 @@ pub fn pfsync_test_reset() {
 #[cfg(test)]
 pub(crate) mod tests {
     use core::ptr;
+    use core::sync::atomic::AtomicBool;
     use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::Instant;
     use std::vec;
     use std::vec::Vec;
 
@@ -2700,6 +2702,45 @@ pub(crate) mod tests {
         assert_eq!(sc.sc_sync_ifidx.get(), 0);
         assert_eq!(bulk(sc), (S::None, 0, false, None));
         // No reference is left: the destroy does not wait.
+        assert_eq!(destroy(), Ok(()));
+    }
+
+    /// The detach hook sleeps in `pfsync_down` with `IFF_RUNNING` off already: a destroy of
+    /// `pfsync0` that finds it so waits for the hook's reference (OPENBSD_BUGS row 744).
+    #[test]
+    fn the_sync_interface_s_detach_holds_pfsync0() {
+        let _g = setup();
+        let (sc, _, _) = synced();
+        assert_eq!(up(sc), Ok(()));
+        let ifp = &sc.sc_if;
+        let before = ifp.rt().if_refcnt.read();
+
+        let done = AtomicBool::new(false);
+        let least = std::thread::scope(|s| {
+            // Another CPU, which looks while the hook sleeps; it gives up after ten seconds.
+            let other = s.spawn(|| {
+                let (start, mut least) = (Instant::now(), None);
+                while !done.load(Ordering::SeqCst) && start.elapsed().as_secs() < 10 {
+                    if ifp.if_flags.get() & (IFF_UP | IFF_RUNNING) == IFF_UP {
+                        let n = ifp.rt().if_refcnt.read();
+                        least = Some(least.map_or(n, |l: u32| l.min(n)));
+                    }
+                    std::thread::yield_now();
+                }
+                least
+            });
+            klocked(|| {
+                with_smr_thread(|| {
+                    netlock::lock();
+                    pfsync_syncif_detach(sc);
+                    netlock::unlock();
+                });
+            });
+            done.store(true, Ordering::SeqCst);
+            other.join().expect("the other CPU")
+        });
+        assert_eq!(least, Some(before + 1));
+        assert_eq!(ifp.rt().if_refcnt.read(), before);
         assert_eq!(destroy(), Ok(()));
     }
 
