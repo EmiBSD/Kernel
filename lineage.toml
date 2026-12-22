@@ -16429,7 +16429,7 @@ rust = "sys/kernel/net/pf/pf_osfp.rs"
 crate = "kernel"
 lz = ["sys/net/pf_osfp.rs"]
 status = "redesigned"
-notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint reads the header of a packet descriptor's mbuf again, options and all"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"

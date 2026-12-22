@@ -43,15 +43,13 @@
 //! A fingerprint is what a SYN shows of its sender: window, TTL, DF, packet size, the order
 //! of the TCP options, MSS, window scale, a zero timestamp ([`PfOsfpKey`]). The list
 //! (`PF_OSFP`, `pf_osfp_list`) keeps them in the order they were added, each with the
-//! operating systems it identifies, the last added first. [`pf_osfp_fingerprint_hdr`] answers
-//! the systems of the first fingerprint a SYN matches, its TTL allowed to have dropped by
+//! operating systems it identifies, the last added first. [`pf_osfp_fingerprint`] answers the
+//! systems of the first fingerprint a packet's SYN matches, its TTL allowed to have dropped by
 //! `PF_OSFP_MAXTTL_OFFSET` hops, and [`pf_osfp_match`] compares a rule's packed OS id with
 //! them. All of it is under `PF_LOCK`; the three functions of the ioctls take it themselves.
 //!
 //! The C file is also compiled into `tcpdump(8)`: what it has outside `_KERNEL` (its pools
-//! over `malloc`, `getnameinfo`) is userland's. `pf_osfp_fingerprint(pd)`, which pulls the
-//! TCP header of a packet descriptor and calls [`pf_osfp_fingerprint_hdr`], comes with the
-//! descriptor (N8.5e, N8.5g). Until N8.7 `bsd`'s file runs.
+//! over `malloc`, `getnameinfo`) is userland's. Until N8.7 `bsd`'s file runs.
 //!
 //! ## Redesign
 //! - The members a lookup compares are one value, [`PfOsfpKey`]: a SYN's, an ioctl's and a
@@ -73,6 +71,8 @@
 //!   address of the next entry to userland (`docs/OPENBSD_BUGS.md`).
 //! - A header shorter than `th_off` says has no fingerprint; the C's caller always copies
 //!   `th_off << 2` bytes.
+//! - When `th_off` is under 4 the C reads the flags from bytes of its stack that it never
+//!   copied (`docs/OPENBSD_BUGS.md` 680): here they are 0, no SYN.
 //! - `PFDEBUG` is not configured, so nothing calls [`pf_osfp_validate`], as in the C.
 
 use core::fmt;
@@ -92,6 +92,8 @@ use sysdefs::net::pfvar::{
     PF_OSFP_WSCALE_DC, PF_OSFP_WSCALE_MOD, PF_OSFP_WSIZE_DC, PF_OSFP_WSIZE_MOD, PF_OSFP_WSIZE_MSS,
     PF_OSFP_WSIZE_MTU, PfOsfp, PfOsfpIoctl, PfOsfpIoctlEntry, PfTcpopts,
 };
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::ip::{IP_DF, IP_OFFMASK, Ip};
 use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet::tcp::{
@@ -101,6 +103,7 @@ use sysdefs::netinet::tcp::{
 
 use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE};
 use crate::base::prf::Str;
+use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_pull_hdr};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::made;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite, pf_lock};
@@ -437,6 +440,33 @@ impl fmt::Display for Tail<'_> {
     }
 }
 
+/// `pf_osfp_fingerprint`: the systems whose fingerprint the TCP SYN of `pd` matches, its header
+/// read again from the packet, options and all. `None` for any other packet, and for one that
+/// ends before its options do.
+pub fn pf_osfp_fingerprint<'a>(w: &'a PfWrite, pd: &PfPdesc<'_>) -> Option<PfOsfpEnlist<'a>> {
+    if i32::from(pd.proto) != IPPROTO_TCP {
+        return None;
+    }
+    let (PfPdescHdr::Tcp(th), Some(m)) = (&pd.hdr, &pd.m) else {
+        return None;
+    };
+    let (mut ip, mut ip6) = (None, None);
+    match pd.af {
+        AF_INET => ip = Some(pod::at::<Ip>(m.data(), 0)?),
+        AF_INET6 => ip6 = Some(pod::at::<Ip6Hdr>(m.data(), 0)?),
+        _ => {}
+    }
+
+    // The longest header, and at least a header without options, its missing bytes 0.
+    let mut hdr = [0; 60];
+    let hlen = usize::from(th.th_off()) << 2;
+    if !pf_pull_hdr(m, pd.off as i32, &mut hdr[..hlen], None, pd.af) {
+        return None;
+    }
+    let tcp = &hdr[..hlen.max(size_of::<Tcphdr>())];
+    pf_osfp_fingerprint_hdr(w, ip.as_ref(), ip6.as_ref(), tcp)
+}
+
 /// `pf_osfp_fingerprint_hdr`: the systems whose fingerprint the SYN matches, sent in the
 /// packet of `ip` or, without one, of `ip6`; `tcp` is its TCP header, options included
 /// (`th_off << 2` bytes). `None` for a segment that is no plain SYN and for one that matches
@@ -713,9 +743,10 @@ pub fn pf_osfp_test_reset() {
 #[cfg(test)]
 mod tests {
     // Carried from `bsd`'s pf_osfp.rs (`syns_match_the_fingerprints_added`,
-    // `fingerprints_are_read_back_by_number_and_flushed`; the one over a packet descriptor
-    // comes with `pf_osfp_fingerprint`), and lines of `etc/pf.os` loaded as `pfctl` loads
-    // them, the bounds of each comparison, the options against a plain model, and the lines.
+    // `a_packet_descriptor_is_fingerprinted_from_its_mbuf`,
+    // `fingerprints_are_read_back_by_number_and_flushed`), and lines of `etc/pf.os` loaded as
+    // `pfctl` loads them, the bounds of each comparison, the options against a plain model, and
+    // the lines.
 
     use std::string::String;
     use std::sync::MutexGuard;
@@ -725,6 +756,8 @@ mod tests {
     use sysdefs::netinet::in_::InAddr;
 
     use super::*;
+    use crate::net::mbuf::{M_DONTWAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
+    use crate::net::pf::pd::testpd;
     use crate::net::pf::pfvar::{PF_STATUS, cstr};
     use crate::net::pf::pfvar_priv::testpf;
 
@@ -1105,6 +1138,116 @@ mod tests {
         assert_eq!((key.fp_psize, key.fp_ttl), (80, 60));
         assert_eq!(key.fp_flags, PF_OSFP_DF | PF_OSFP_INET6);
         drop(w);
+        pf_osfp_flush();
+    }
+
+    /// The packet `b` in a chain cut at `cuts`, the first one past its IP header.
+    fn chain(b: &[u8], cuts: &[usize]) -> MbufBox {
+        let mut c = MChainBuilder::new();
+        let mut at = 0;
+        for &end in cuts.iter().chain([&b.len()]) {
+            let mut m = if at == 0 {
+                m_gethdr(M_DONTWAIT, MT_DATA).unwrap()
+            } else {
+                m_get(M_DONTWAIT, MT_DATA).unwrap()
+            };
+            m.m_len().set((end - at) as u32);
+            m.data_mut().unwrap().copy_from_slice(&b[at..end]);
+            if at == 0 {
+                m.m_pkthdr().len.set(b.len() as i32);
+            }
+            c.push(m);
+            at = end;
+        }
+        c.into_head().unwrap()
+    }
+
+    /// The SYN is the one in the packet, its options wherever the chain has them, behind either
+    /// IP header; what the descriptor says is no TCP, what is no SYN and a packet that ends
+    /// before its header does have no fingerprint.
+    #[test]
+    fn a_packet_descriptor_is_fingerprinted_from_its_mbuf() {
+        const LINUX4: PfOsfp = 1 << 20;
+        const LINUX6: PfOsfp = 2 << 20;
+        const BARE: PfOsfp = 3 << 20;
+
+        let _turn = testpd::setup();
+        pf_osfp_initialize().unwrap();
+        pf_osfp_test_reset();
+        add("65535:64:0:60:M1460,S,T,N,W7:Linux:2.6:", LINUX4);
+        add("65535:64:1:80:M1460,S,T,N,W7:Linux:3.0:", LINUX6);
+        // The header alone, as a data offset of 4 or 5 words leaves it.
+        add("65535:64:0:60:.:Bare:1:", BARE);
+        // The systems a rule with `os` says yes to, as the evaluation asks.
+        let of = |pd: &PfPdesc<'_>| -> Vec<PfOsfp> {
+            let w = pf_lock();
+            let is = |os: PfOsfp| pf_osfp_match(pf_osfp_fingerprint(&w, pd), os);
+            let os: Vec<_> = [LINUX4, LINUX6, BARE]
+                .into_iter()
+                .filter(|&o| is(o))
+                .collect();
+            assert_eq!(is(PF_OSFP_UNKNOWN), os.is_empty());
+            os
+        };
+        let packet = |af: u8, th: &[u8]| testpd::ip(af, testpd::TCP, &[10; 16], &[11; 16], th);
+
+        let syn = tcp(65535, TH_SYN, &LINUX);
+        for (af, os) in [(AF_INET, LINUX4), (AF_INET6, LINUX6)] {
+            let b = packet(af, &syn);
+            let off = b.len() - syn.len();
+            let mut pd = testpd::desc(&b);
+            assert_eq!(of(&pd), [os]);
+            // In more than one mbuf: a cut in the header, one in the options, both.
+            for cuts in [
+                &[off][..],
+                &[off + 7],
+                &[off + 25],
+                &[off, off + 13, off + 39],
+            ] {
+                pd.m = Some(chain(&b, cuts));
+                assert_eq!(of(&pd), [os], "{cuts:?}");
+            }
+            // The packet is read, not the descriptor's copy, but for the length to read.
+            let PfPdescHdr::Tcp(th) = &mut pd.hdr else {
+                unreachable!()
+            };
+            (th.th_win, th.th_flags) = (1, TH_ACK);
+            assert_eq!(of(&pd), [os]);
+
+            pd.proto = testpd::UDP;
+            assert_eq!(of(&pd), []);
+            pd.proto = testpd::TCP;
+            pd.hdr = PfPdescHdr::None;
+            assert_eq!(of(&pd), []);
+            let mut pd = testpd::desc(&b);
+            pd.m = None;
+            assert_eq!(of(&pd), []);
+            assert_eq!(
+                of(&testpd::desc(&packet(af, &tcp(65535, TH_ACK, &LINUX)))),
+                []
+            );
+        }
+
+        // The packet, or its IP header's length, ends inside the options.
+        let whole = packet(AF_INET, &syn);
+        for n in 40..60 {
+            assert_eq!(of(&testpd::desc(&whole[..n])), [], "{n} bytes");
+            let mut b = whole.clone();
+            b[2..4].copy_from_slice(&(n as u16).to_be_bytes());
+            assert_eq!(of(&testpd::desc(&b)), [], "a length of {n}");
+        }
+
+        // A data offset too small for a header: at 4 words the flags are still copied, as in
+        // the C, and there are no options; under that there is nothing to read.
+        for (words, want) in [(5, &[BARE][..]), (4, &[BARE]), (3, &[]), (1, &[]), (0, &[])] {
+            let mut th = syn.clone();
+            th[12] = words << 4;
+            assert_eq!(
+                of(&testpd::desc(&packet(AF_INET, &th))),
+                want,
+                "{words} words"
+            );
+        }
         pf_osfp_flush();
     }
 
