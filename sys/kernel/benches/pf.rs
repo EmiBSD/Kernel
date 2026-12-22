@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use hal::mem::pool::{PageSource, PoolBackend, RawPool};
+use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use kernel::net::if_::{if_test_reset, test_packet};
 use kernel::net::if_pflog::{PFLOG_CLONER, pflog_packet};
@@ -369,7 +370,11 @@ fn pflog_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
     testutil::kernel_maps_install();
     mbinit(&NMBCLUST);
     if_test_reset();
-    if PFLOG_CLONER.create(0).is_err() || pf_default_rule_init(&mut pf_lock()).is_err() {
+    // The cloners' context; a packet is logged without it.
+    kernel_lock();
+    let made = PFLOG_CLONER.create(0);
+    kernel_unlock();
+    if made.is_err() || pf_default_rule_init(&mut pf_lock()).is_err() {
         fail("no pflog0 or no rule");
     }
     let Some(rule) = PF_DEFAULT_RULE.get() else {
