@@ -494,12 +494,12 @@ fn tables<G: ProcGlue>() -> &'static RtsockTables<G> {
 }
 
 /// `curproc->p_p->ps_pid` (0 without a process).
-fn curpid<G: ProcGlue>() -> Pid {
+pub(super) fn curpid<G: ProcGlue>() -> Pid {
     G::with_curproc(|p| p.map_or(0, |p| p.process().ps_pid))
 }
 
 /// `curproc->p_p->ps_rtableid` (0 without a process).
-fn currtable<G: ProcGlue>() -> u32 {
+pub(super) fn currtable<G: ProcGlue>() -> u32 {
     G::with_curproc(|p| p.map_or(0, |p| p.process().ps_rtableid.load(Ordering::Relaxed)))
 }
 

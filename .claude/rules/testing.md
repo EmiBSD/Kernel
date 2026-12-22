@@ -133,6 +133,10 @@ Four tiers. Every change lands with the tier it belongs to.
    earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
    their pools are the process's), called by its tests' `setup` under the pf tests' lock and
    by `bsd`'s `net::pf_norm` tests that compare the two copies;
+   (N8.6d) the kernel's `pfkey_test_reset` (`kernel::net::pfkeyv2`: the `PF_KEY` sockets a
+   test that panicked left open off the list, forgotten, not freed, and the registered and
+   promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new` and
+   by `bsd`'s `pfkey_diff`, both under `testutil::MEMORY`;
    (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
    has no reset: it is made once for the process (`cookie_init`, whose later calls answer
    `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it

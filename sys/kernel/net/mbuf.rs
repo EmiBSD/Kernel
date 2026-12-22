@@ -4509,7 +4509,7 @@ pub(crate) mod tests {
     }
 
     /// Whether `m`'s shared cluster was asked to be zeroed (`mrefs->zero`).
-    fn shared_zero(m: &Mbuf) -> bool {
+    pub(crate) fn shared_zero(m: &Mbuf) -> bool {
         match m.ext() {
             Some(Ext {
                 kind: ExtKind::Shared(r),
