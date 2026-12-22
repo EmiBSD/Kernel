@@ -25246,6 +25246,13 @@ native = ["ipsec_strip_header", "sys/bsd/netinet/ip_esp.rs::esp_strip_header"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/netinet/ip_ipcomp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipcomp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header, the transform N8.6c1b's"
+
+[[module]]
 rust = "sys/kernel/netinet/ip_id.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_id.rs"]
