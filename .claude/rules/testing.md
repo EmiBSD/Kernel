@@ -113,7 +113,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
-   tests' turn; a test that also takes a pf tag takes pf's turn after it
+   tests' turn, and (N8.6c2b) by `bsd`'s `ipsec_diff` of `ipsec_input.rs` under
+   `testutil::MEMORY`; a test that also takes a pf tag takes pf's turn after it
    (`pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
