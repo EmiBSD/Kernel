@@ -167,6 +167,10 @@
 //! - A thread's registers are read only once it left its CPU (`hal::cpu::thread::read_regs`),
 //!   which the C trusts a comment for: a thread is counted as stopped a few instructions
 //!   before it stops, and the dump waits for those ([`thread_notes`]).
+//! - The cost of that: the C reads the registers with no lock; here all of them are copied
+//!   into the buffer under one hold of `ps_mtx`, which is at `IPL_HIGH`, and each sibling's
+//!   under the scheduler's lock after a look at every CPU. A process of thousands of threads
+//!   keeps interrupts out of that CPU for as long; not measured (docs/ROADMAP.md, N12).
 //! - The signal trampoline, which the process may only execute, is written from the kernel's
 //!   own code and fill ([`sigcode_image`]), not through a mapping of the object.
 
@@ -180,10 +184,10 @@ use hal::user::{bytes_of, zeroed};
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::exec_elf::{
     EI_ABIVERSION, EI_CLASS, EI_DATA, EI_NIDENT, EI_OSABI, EI_VERSION, ELF_AUX_WORDS, ELF_SHSTRTAB,
-    ELFCORE_PROCINFO_VERSION, ELFMAG, ELFOSABI_SYSV, ET_CORE, EV_CURRENT, ElfEhdr, ElfNote,
-    ElfPhdr, ElfShdr, ElfcoreProcinfo, NT_OPENBSD_AUXV, NT_OPENBSD_FPREGS, NT_OPENBSD_PACMASK,
-    NT_OPENBSD_PROCINFO, NT_OPENBSD_REGS, PF_ISVNODE, PF_R, PF_W, PF_X, PN_XNUM, PT_LOAD, PT_NOTE,
-    SHT_STRTAB,
+    ELFCORE_PROCINFO_VERSION, ELFMAG, ELFOSABI_SYSV, ELFROUNDSIZE, ET_CORE, EV_CURRENT, ElfEhdr,
+    ElfNote, ElfPhdr, ElfShdr, ElfcoreProcinfo, NT_OPENBSD_AUXV, NT_OPENBSD_FPREGS,
+    NT_OPENBSD_PACMASK, NT_OPENBSD_PROCINFO, NT_OPENBSD_REGS, PF_ISVNODE, PF_R, PF_W, PF_X,
+    PN_XNUM, PT_LOAD, PT_NOTE, SHT_STRTAB, elfround,
 };
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -198,8 +202,6 @@ use crate::base::log::snprintf;
 use crate::vm::types::CoredumpSeg;
 use crate::vm::unix::uvm_coredump_walkmap;
 
-/// `ELFROUNDSIZE`: the notes' padding.
-const ELFROUNDSIZE: usize = 4;
 /// `"OpenBSD"`, with its NUL.
 const NOTE_NAME: &[u8] = b"OpenBSD\0";
 /// The longest name of a thread's notes, padded: `OpenBSD@<tid>` of a 32-bit id.
@@ -363,11 +365,6 @@ impl Notes {
     fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
-}
-
-/// `elfround(x)`.
-const fn elfround(n: usize) -> usize {
-    n.next_multiple_of(ELFROUNDSIZE)
 }
 
 /// `coredump_elf`: writes the process of `p` as an ELF core file into `io`, then gives back
@@ -603,7 +600,8 @@ fn procinfo<G: ProcGlue>(p: &Thread<G>) -> ElfcoreProcinfo {
 /// process in their order. Since we're dumping core, they have been stopped and the list can't
 /// change; but a thread says that it stops before it leaves its CPU, and until it did its
 /// registers are not in memory (`read` answers `None`): then all of this is done again after
-/// letting others run. A thread that is not on its way there is `EIO`.
+/// letting others run. A thread that is not on its way there is `EIO`, and so is `p` itself,
+/// which runs this.
 fn thread_notes<G: ProcGlue>(
     p: &Thread<G>,
     notes: &mut Notes,
@@ -617,7 +615,7 @@ fn thread_notes<G: ProcGlue>(
         let mut running = false;
         for q in core::iter::once(p).chain(others) {
             let Some(regs) = read(q) else {
-                if q.machine().ctx() != CTX_LIVE {
+                if core::ptr::eq(q, p) || q.machine().ctx() != CTX_LIVE {
                     return Err(Errno::EIO);
                 }
                 running = true;
@@ -1241,6 +1239,16 @@ mod tests {
         assert_eq!(running.get(), 0);
         let want: Vec<Note> = [7, 9].into_iter().flat_map(notes_of).collect();
         assert_eq!(read_notes(notes.as_slice()), want);
+
+        // the thread that dumps is on no such way: no wait, whatever its context says
+        assert_eq!(p.machine().ctx(), CTX_LIVE);
+        let reads = Cell::new(0);
+        let mut notes = Notes::new(2).expect("room");
+        let r = thread_notes(p, &mut notes, |_| {
+            reads.set(reads.get() + 1);
+            None
+        });
+        assert_eq!((r, reads.get()), (Err(Errno::EIO), 1));
 
         // never at rest
         on_yield(|| {

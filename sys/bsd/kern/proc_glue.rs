@@ -139,8 +139,8 @@
 //!   atomic words with LZ's `get()`/`set()` ([`ItimerWord`]), so every value is `Send` and
 //!   `Sync` without a premise, as a pooled kernel object requires.
 //! - N4.5b: `ps_sigacts`, `p_sigstk` and `p_sigval` are `kernel::proc`'s own members
-//!   (`kernel::sig`); the glue gives the signals `exit1`, the core dump and the machine's
-//!   `sendsig`, `signotify`, `PROC_STACK` and `TCB_GET`.
+//!   (`kernel::sig`); the glue gives the signals `exit1` and the machine's `sendsig`,
+//!   `signotify`, `PROC_STACK` and `TCB_GET`.
 //! - `allprocess`, `zombprocess`, `allproc` and the hash tables are a
 //!   `kernel::proc::ProcTables` (one `static`; each host test thread its own,
 //!   [`proc_test_reset`]).
