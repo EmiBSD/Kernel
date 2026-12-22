@@ -356,7 +356,9 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use hal::ds::owned::{OwnedEntry, OwnedList, OwnedSlist, SlistLink};
-use hal::mem::pool::{BoxPool, PR_WAITOK, PageSource, PoolBackend, PoolBox, RawPool};
+use hal::mem::pool::{
+    BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, PoolBackend, PoolBox, RawPool, ThinArc,
+};
 use hal::sync::netlock::{self, NETLOCK};
 use hal::sync::rwlock::RawRwlock;
 use hal::sync::smr::{self, CpuWalk, SmrLink, SmrLinked, SmrPtr};
@@ -367,7 +369,11 @@ use kernel::net::mbuf::{
     m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_pullup, mbinit, mclget, mclgetl,
 };
 use kernel::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use kernel::net::pf_hooks::{Pf, register_pf};
+use kernel::net::pf::link::{pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
+use kernel::net::pf::pfvar_priv::{
+    PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef, pf_state_pools_init,
+};
+use kernel::net::pf_hooks::{Pf, PfKey, register_pf};
 use kernel::net::unix::Unix;
 use kernel::testutil;
 
@@ -5097,7 +5103,15 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
 /// - `mbuf.pf.dup`: an mbuf got, `m_dup_pkthdr` of such a header into it, and its free.
 /// - `mbuf.pf.dup.refs`: the same of a header that names a state key and a pcb by the raw
 ///   words of `bsd`'s pf: two references counted and dropped.
-const MBUF_PF_ROWS: [&str; 3] = ["mbuf.pf.gethdr.free", "mbuf.pf.dup", "mbuf.pf.dup.refs"];
+/// - `mbuf.pf.dup.typed`: the same of a header that names a state key and a pcb by the
+///   kernel's handles (the pcb's place taken by a second key: any pool item is the same
+///   work). Its "before" is `mbuf.pf.dup.refs`'s.
+const MBUF_PF_ROWS: [&str; 4] = [
+    "mbuf.pf.gethdr.free",
+    "mbuf.pf.dup",
+    "mbuf.pf.dup.refs",
+    "mbuf.pf.dup.typed",
+];
 
 /// The references [`BenchPf`]'s headers hold, one counter for each word (a `refcnt`).
 static BENCH_PF_REFS: [core::sync::atomic::AtomicU32; 2] =
@@ -5107,33 +5121,41 @@ static BENCH_PF_REFS: [core::sync::atomic::AtomicU32; 2] =
 /// counted.
 struct BenchPf;
 
+/// The key that registering [`BenchPf`] gave.
+static BENCH_PF_KEY: std::sync::OnceLock<&'static PfKey> = std::sync::OnceLock::new();
+
+/// [`BENCH_PF_KEY`], as `bsd`'s legs read theirs.
+fn bench_pf_key() -> &'static PfKey {
+    need(BENCH_PF_KEY.get().copied(), "no pf key")
+}
+
 /// The words a header of the rows holds (addresses to nothing: no leg reads through them).
 const BENCH_PF_WORDS: [usize; 2] = [0x1000, 0x2000];
 
 impl Pf for BenchPf {
     fn mbuf_link_state_key(&self, to: &PkthdrPf, from: &PkthdrPf) {
-        let w = from.statekey.get();
+        let w = from.raw_statekey();
         if w != 0 {
             BENCH_PF_REFS[0].fetch_add(1, Ordering::Relaxed);
-            to.statekey.set(w);
+            to.set_raw_statekey(bench_pf_key(), w);
         }
     }
     fn mbuf_link_inpcb(&self, to: &PkthdrPf, from: &PkthdrPf) {
-        let w = from.inp.get();
+        let w = from.raw_inp();
         if w != 0 {
             BENCH_PF_REFS[1].fetch_add(1, Ordering::Relaxed);
         }
-        to.inp.set(w);
+        to.set_raw_inp(bench_pf_key(), w);
     }
     fn mbuf_unlink_state_key(&self, pf: &PkthdrPf) {
-        if pf.statekey.get() != 0 {
-            pf.statekey.set(0);
+        if pf.raw_statekey() != 0 {
+            pf.set_raw_statekey(bench_pf_key(), 0);
             BENCH_PF_REFS[0].fetch_sub(1, Ordering::Release);
         }
     }
     fn mbuf_unlink_inpcb(&self, pf: &PkthdrPf) {
-        if pf.inp.get() != 0 {
-            pf.inp.set(0);
+        if pf.raw_inp() != 0 {
+            pf.set_raw_inp(bench_pf_key(), 0);
             BENCH_PF_REFS[1].fetch_sub(1, Ordering::Release);
         }
     }
@@ -5156,10 +5178,8 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     mbinit(&BENCH_NMBCLUST);
-    if register_pf(&BenchPf).is_err() {
-        eprintln!("net: a pf was registered already");
-        std::process::exit(1);
-    }
+    let key = need(register_pf(&BenchPf).ok(), "a pf was registered already");
+    BENCH_PF_KEY.get_or_init(|| key);
 
     if wanted(MBUF_PF_ROWS[0]) {
         let r = measure(OPS, || {
@@ -5184,8 +5204,8 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
         report(MBUF_PF_ROWS[1], r);
     }
     if wanted(MBUF_PF_ROWS[2]) {
-        from.m_pkthdr().pf.statekey.set(BENCH_PF_WORDS[0]);
-        from.m_pkthdr().pf.inp.set(BENCH_PF_WORDS[1]);
+        from.m_pkthdr().pf.set_raw_statekey(key, BENCH_PF_WORDS[0]);
+        from.m_pkthdr().pf.set_raw_inp(key, BENCH_PF_WORDS[1]);
         for r in &BENCH_PF_REFS {
             r.store(1, Ordering::Relaxed);
         }
@@ -5203,5 +5223,35 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
         eprintln!("net: the pf rows' references do not balance");
         std::process::exit(1);
     }
+    if wanted(MBUF_PF_ROWS[3]) {
+        need(pf_state_pools_init().ok(), "no state key pool");
+        let from = need(m_gethdr(M_DONTWAIT, MT_DATA), "no mbuf");
+        pf_mbuf_link_state_key(&from.m_pkthdr().pf, bench_state_key());
+        pf_mbuf_link_inpcb(&from.m_pkthdr().pf, ThinArc::new(bench_state_key()));
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                dup_pkthdr(&from);
+            }
+            t.elapsed()
+        });
+        report(MBUF_PF_ROWS[3], r);
+        drop(from);
+        if PF_STATE_KEY_PL.nout() != 0 {
+            eprintln!("net: the typed row's references do not balance");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// A state key of its own.
+fn bench_state_key() -> PfStateKeyRef {
+    need(
+        PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+            let af = sysdefs::net::socket::AF_INET;
+            PfStateKey::new(Default::default(), [1, 2], 0, 0, af, 6)
+        }),
+        "no state key",
+    )
 }
 /* </CODE> */

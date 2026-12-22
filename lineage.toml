@@ -12938,7 +12938,7 @@ notes = "M7b: module in_ (in is a Rust keyword), with in.c; every constant, the 
 rust = "sys/bsd/netinet/in_pcb.rs"
 lz = ["sys/netinet/in_pcb.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/in_proto.rs"
@@ -16705,6 +16705,13 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/link.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
 
 [[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
@@ -25654,7 +25661,7 @@ rust = "sys/kernel/net/mbuf.rs"
 crate = "kernel"
 lz = ["sys/kern/uipc_mbuf.rs", "sys/sys/mbuf.rs"]
 status = "redesigned"
-notes = "N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge; m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
+notes = "N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge (N8.5g0: the header's two pf words are hal's HandleWords, counted handles of the kernel's pf dropped with the header, or bsd's raw words, which alone the legs serve until N8.7); m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
 
 [[module.fn]]
 lz = "sys/sys/mbuf.rs::MEXTFREE_POOL"
@@ -25912,7 +25919,7 @@ notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cach
 [[extra]]
 rust = "sys/kernel/net/pf_hooks.rs"
 crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP"
+reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.5g0: the four mbuf legs serve the raw words of bsd's pf alone, which PfKey now writes too (PkthdrPf::set_raw_statekey, set_raw_inp)"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"

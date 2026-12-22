@@ -10150,14 +10150,15 @@ pub fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
 
 /// The state key a packet header's pf part names (`pkthdr_pf.statekey`).
 fn pf_statekey_of(pf: &PkthdrPf) -> Option<&'static PfStateKey> {
-    statekey_at(pf.statekey.get())
+    statekey_at(pf.raw_statekey())
 }
 
 /// The state key a word of pf's names: a packet header's `pkthdr_pf.statekey`, or a pcb's
 /// `inp_pf_sk` (the kernel's `PfSlot`).
 fn statekey_at(word: usize) -> Option<&'static PfStateKey> {
     let p = ptr::with_exposed_provenance::<PfStateKey>(word);
-    // SAFETY: only pf stores into these words: `pf_link_state_key` into a header's (here and
+    // SAFETY: only pf stores into these words, whose setters take the `PfKey` that
+    // `register_pf` gave this module alone: `pf_link_state_key` into a header's (here and
     // through the kernel's `Pf` legs, `BsdPf`), `inpcb_set_pf_sk` into a pcb's, under
     // `pf_inp_mtx`. Each stores the exposed address of a key it holds a reference to, which
     // stays allocated until the matching unlink drops the reference and clears the word
@@ -10169,10 +10170,10 @@ fn statekey_at(word: usize) -> Option<&'static PfStateKey> {
 
 /// The pcb a packet header's pf part names (`pkthdr_pf.inp`).
 fn pf_inp_of(pf: &PkthdrPf) -> Option<&'static Inpcb> {
-    let p = ptr::with_exposed_provenance::<Inpcb>(pf.inp.get());
-    // SAFETY: only `pf_link_inpcb` stores into the word: the exposed address of a referenced
-    // control block, which stays allocated until `pf_unlink_inpcb` drops the reference; 0 is
-    // NULL.
+    let p = ptr::with_exposed_provenance::<Inpcb>(pf.raw_inp());
+    // SAFETY: only `pf_link_inpcb` stores into the word (its setter takes the `PfKey` that
+    // `register_pf` gave this module alone): the exposed address of a referenced control
+    // block, which stays allocated until `pf_unlink_inpcb` drops the reference; 0 is NULL.
     unsafe { p.as_ref() }
 }
 
@@ -10188,9 +10189,11 @@ pub fn pf_mbuf_inp(m: &Mbuf) -> Option<&'static Inpcb> {
 
 /// `pf_mbuf_link_state_key` over a header's pf part.
 fn pf_link_state_key(pf: &PkthdrPf, sk: &'static PfStateKey) {
-    kassert!(pf.statekey.get() == 0);
-    pf.statekey
-        .set(ptr::from_ref(pf_state_key_ref(sk)).expose_provenance());
+    kassert!(pf.raw_statekey() == 0);
+    pf.set_raw_statekey(
+        pf_key(),
+        ptr::from_ref(pf_state_key_ref(sk)).expose_provenance(),
+    );
 }
 
 /// `pf_mbuf_link_state_key`.
@@ -10201,7 +10204,7 @@ pub fn pf_mbuf_link_state_key(m: &Mbuf, sk: &'static PfStateKey) {
 /// `pf_mbuf_unlink_state_key` over a header's pf part.
 fn pf_unlink_state_key(pf: &PkthdrPf) {
     if let Some(sk) = pf_statekey_of(pf) {
-        pf.statekey.set(0);
+        pf.set_raw_statekey(pf_key(), 0);
         pf_state_key_unref(Some(sk));
     }
 }
@@ -10213,10 +10216,12 @@ pub fn pf_mbuf_unlink_state_key(m: &Mbuf) {
 
 /// `pf_mbuf_link_inpcb` over a header's pf part.
 fn pf_link_inpcb(pf: &PkthdrPf, inp: Option<&'static Inpcb>) {
-    kassert!(pf.inp.get() == 0);
+    kassert!(pf.raw_inp() == 0);
     let r = crate::netinet::in_pcb::in_pcbref(inp);
-    pf.inp
-        .set(r.map_or(0, |i| ptr::from_ref(i).expose_provenance()));
+    pf.set_raw_inp(
+        pf_key(),
+        r.map_or(0, |i| ptr::from_ref(i).expose_provenance()),
+    );
 }
 
 /// `pf_mbuf_link_inpcb`.
@@ -10227,7 +10232,7 @@ pub fn pf_mbuf_link_inpcb(m: &Mbuf, inp: Option<&'static Inpcb>) {
 /// `pf_mbuf_unlink_inpcb` over a header's pf part.
 fn pf_unlink_inpcb(pf: &PkthdrPf) {
     if let Some(inp) = pf_inp_of(pf) {
-        pf.inp.set(0);
+        pf.set_raw_inp(pf_key(), 0);
         crate::netinet::in_pcb::in_pcbunref(Some(inp));
     }
 }
@@ -10403,17 +10408,17 @@ fn inpcb_set_pf_sk(inp: &Inpcb, sk: Option<&'static PfStateKey>) {
     );
 }
 
-/// The key `mbinit`'s `register_pf` gave pf, the only writer of the pcbs' pf words.
+/// The key `mbinit`'s `register_pf` gave pf, the only writer of the pcbs' and of the packet
+/// headers' pf words.
 pub(crate) static PF_KEY: hal::sync::once::OnceStatic<&'static kernel::net::pf_hooks::PfKey> =
     hal::sync::once::OnceStatic::new();
 
-/// [`PF_KEY`]: `panic(9)` before pf registered (no pcb is linked before the first packet).
+/// [`PF_KEY`]: `panic(9)` before pf registered (no pcb and no header is linked before the first
+/// packet).
 fn pf_key() -> &'static kernel::net::pf_hooks::PfKey {
     match PF_KEY.get() {
         Some(k) => k,
-        None => panic(format_args!(
-            "pf: a pcb's pf word written before registration"
-        )),
+        None => panic(format_args!("pf: a pf word written before registration")),
     }
 }
 
