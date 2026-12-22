@@ -163,8 +163,12 @@
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
 //!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
 //!   two counted from the establishment, so an SA already in use is deleted at the lifetime it
-//!   had when it was first used, however long the update made it. N8.6d, which moves
-//!   `SADB_UPDATE`, decides whether the update arms the first-use timers again.
+//!   had when it was first used, however long the update made it. PF_KEY's `SADB_UPDATE`
+//!   (`net/pfkeyv2_sa.rs`) does as the C until the user settles whether it arms them again.
+//! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
+//!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
+//!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
+//!   tables' mutex: it says so.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
 //! - A lifetime in seconds is cut to `int` as the C's call does, but one that comes out
@@ -1723,10 +1727,54 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
     r.map_or(core::ptr::null(), |r| core::ptr::from_ref(r).cast())
 }
 
+/// ddb's `show tdb[/f] addr` (`at`) and `show all tdbs[/f]` (`None`): the SA at the address
+/// `at`, or every one, looked for on the tables and printed as [`tdb_printit`] does.
+///
+/// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
+/// compared, never followed.
+pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+    let w = NETLOCK.try_read();
+    let Some(net) = w.as_ref().and_then(NetHeld::of) else {
+        return pr.write_str("net lock held\n");
+    };
+    let net = net.reader();
+    let Some(g) = db_try_lock(&TDB_SADB) else {
+        return pr.write_str("tdb hash table locked\n");
+    };
+    let mut found = false;
+    for tdb in g
+        .chains
+        .iter()
+        .flat_map(|c| c.h.iter())
+        .flat_map(|b| b.iter(&g))
+    {
+        if at.is_none_or(|at| core::ptr::from_ref(tdb).addr() == at) {
+            tdb_print(&net, tdb, Some(*tdb.slots.get(&g)), full, pr)?;
+            found = true;
+        }
+    }
+    if at.is_some() && !found {
+        pr.write_str("not found\n")?;
+    }
+    Ok(())
+}
+
 /// `tdb_printit`: the SA for ddb, all of it (`full`) or one line. No key byte is printed.
 pub fn tdb_printit<W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
+    full: bool,
+    pr: &mut dyn fmt::Write,
+) -> fmt::Result {
+    let slots = db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g));
+    tdb_print(net, tdb, slots, full, pr)
+}
+
+/// [`tdb_printit`] with the buckets of `tdb`, `None` when another holds the tables' mutex.
+fn tdb_print<W: Witness + ?Sized>(
+    net: &W,
+    tdb: &Tdb,
+    slots: Option<TdbSlots>,
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
@@ -1757,7 +1805,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     let relaxed = Ordering::Relaxed;
 
     writeln!(pr, "tdb at {tdb:p}")?;
-    match db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g)) {
+    match slots {
         Some(s) => {
             for (name, slot) in [("hnext", s.h), ("dnext", s.d), ("snext", s.s)] {
                 match slot {
@@ -3835,6 +3883,44 @@ mod tests {
             tdb_delete(net, &t);
             assert_eq!(PoolArc::count(&t), 1);
         });
+    }
+
+    #[test]
+    fn ddb_finds_an_sa_on_the_tables_and_follows_no_address() {
+        let _t = setup();
+        let show = |at: Option<usize>, full: bool| {
+            let mut s = String::new();
+            db_show_tdb(at, full, &mut s).unwrap();
+            s
+        };
+        assert_eq!(show(None, false), "");
+        let sas = net(|net| [0xa1, 0xa2].map(|spi| put(net, spi, A, B, IPPROTO_ESP)));
+        let at = |t: &Tdb| core::ptr::from_ref(t).addr();
+
+        let all = show(None, false);
+        assert_eq!(all.lines().count(), 2);
+        assert!(all.contains(": 000000a1 10.0.0.1->") && all.contains(": 000000a2 10.0.0.1->"));
+        let one = show(Some(at(&sas[1])), false);
+        assert!(
+            one.contains(": 000000a2 ") && one.lines().count() == 1,
+            "{one}"
+        );
+        // All of it, its buckets too, though the tables are held for the walk.
+        let full = show(Some(at(&sas[0])), true);
+        assert!(full.contains("           tdb_spi: 000000a1\n"), "{full}");
+        assert!(full.contains("             hnext: bucket "), "{full}");
+        for wrong in [0, 1, at(&sas[0]) + 8, usize::MAX] {
+            assert_eq!(show(Some(wrong), true), "not found\n");
+        }
+
+        // A lock that somebody has is said, not waited for, and one that was had is let go.
+        net(|_| assert_eq!(show(None, false), "net lock held\n"));
+        let g = TDB_SADB.lock();
+        assert_eq!(show(None, false), "tdb hash table locked\n");
+        drop(g);
+        net(|net| sas.iter().for_each(|t| tdb_delete(net, t)));
+        assert_eq!(show(Some(at(&sas[0])), false), "not found\n");
+        assert_eq!(show(None, false), "");
     }
 
     #[test]
