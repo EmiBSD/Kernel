@@ -78,16 +78,16 @@
 //!   (docs/SCAFFOLDING.md). Its socket, its packets, its timeouts and its place on the list go
 //!   back as in the C. Only `vmstat -m`'s `devbuf` shows it.
 //! - The list of interfaces is walked inside an SMR read section; the C walks it outside one
-//!   (if_pflow.c:962), so that the `smr_barrier` of a destroy waits for nobody
+//!   (if_pflow.c:951), so that the `smr_barrier` of a destroy waits for nobody
 //!   (docs/OPENBSD_BUGS.md row 691).
 //! - A change of version sends what is waiting and switches in one hold of `sc_mtx`; in the C a
 //!   state exported between the two leaves records of the old version in a packet that is sent
 //!   as the new one (row 692). `SIOCSIFMTU` sends and sets the MTU in one hold too.
 //! - The templates' timer is set before their packet is built; in the C a failed allocation
 //!   returns first, and no template is sent again until the next request (row 694).
-//! - The templates' timeout sends nothing on an interface that has gone back to version 5; in
-//!   the C one that was already running then sends them, and sets itself again: a version 5
-//!   collector gets them every 30 seconds until the next request (row 692).
+//! - The templates' timeout asks for the version before it sends. In the C the kernel lock,
+//!   which the request and its timeouts both hold, keeps one from waiting while the version
+//!   goes back to 5; here the timeouts need `sc_mtx` alone.
 //! - A record for which the packet cannot grow (no mbuf) is taken off, counted in
 //!   `pflow_onomem` and not in `pflow_flows`; the C ignores the failure of `m_copyback`, counts
 //!   the record and sends a packet that is shorter than its headers say. Only an IPv6
@@ -134,7 +134,7 @@
 //! **Cost against the C**, an exported state: one record built per direction that is sent
 //! instead of two always; one SMR section more for the walk; the same one `sc_mtx` per
 //! interface. A datagram: the C's (one header mbuf prepended for IPFIX). **Lock and spl
-//! transitions**: the C's, less the second hold of `sc_mtx` in `pflow_set` and `SIOCSIFMTU`.
+//! transitions**: the C's, less the second hold of `sc_mtx` in `SIOCSIFMTU`.
 
 use core::any::Any;
 use core::marker::PhantomData;
@@ -189,7 +189,7 @@ use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
 
 use crate::assert::kpanic;
 use crate::base::prf::Str;
-use crate::base::sysctl::{SysctlReq, rdstruct};
+use crate::base::sysctl::{SysctlReq, structure};
 use crate::base::task::{Task, task_add, taskq_del_barrier};
 use crate::net::if_::{
     M_DEVBUF, clone_name, if_alloc_sadl, if_attach, if_clone_attach, if_counters_alloc, if_detach,
@@ -1513,7 +1513,9 @@ pub fn pflow_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
                 pflow_onomem: c[C::PflowOnomem as usize],
                 pflow_oerrors: c[C::PflowOerrors as usize],
             };
-            rdstruct(req, bytes_of(core::slice::from_ref(&pflowstats)))
+            let mut sp = [0u8; size_of::<Pflowstats>()];
+            sp.copy_from_slice(bytes_of(core::slice::from_ref(&pflowstats)));
+            structure(req, &mut sp)
         }
         _ => Err(Errno::EOPNOTSUPP),
     }
@@ -2947,6 +2949,16 @@ mod tests {
             c
         );
         assert!(c[0] >= 2 && c[1] >= 1 && c[3] == 0);
+        // Without a buffer sysctl_struct() leaves the length alone.
+        let mut none = 0;
+        let mut r = SysctlReq {
+            oldp: 0,
+            oldlenp: &mut none,
+            newp: 0,
+            newlen: 0,
+        };
+        assert_eq!(pflow_sysctl(&[NET_PFLOW_STATS], &mut r), Ok(()));
+        assert_eq!(none, 0);
         assert_eq!(ask(&[NET_PFLOW_STATS], UBUF, &mut len), Err(Errno::EPERM));
         assert_eq!(ask(&[99], 0, &mut len), Err(Errno::EOPNOTSUPP));
         assert_eq!(ask(&[], 0, &mut len), Err(Errno::ENOTDIR));

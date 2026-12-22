@@ -58,8 +58,8 @@
 //! pflow_flow`) and IPFIX (`struct pflow_v10_header`, the set header, the templates and their
 //! field specifiers, the IPv4, NAT and IPv6 flow records), the IPFIX information element
 //! numbers, `struct pflowreq` with its protocol and mask constants, what `ifconfig(8)` asks of
-//! the interface, and `struct pflowstats`, what `net.pflow.stats` returns to `netstat(1)`. Collectors parse the records off the wire, so they
-//! keep the C layout to the byte.
+//! the interface, and `struct pflowstats`, what `net.pflow.stats` returns to `netstat(1)`.
+//! Collectors parse the records off the wire, so they keep the C layout to the byte.
 //!
 //! Upstream: sys/net/if_pflow.h @ 3ce1f3f79392
 //! Upstream: sys/net/if_pflow.c @ 3ce1f3f79392
