@@ -17072,7 +17072,7 @@ rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); pf_state_insert and pf_remove_state come with run 2"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); run 2: pf_state_insert, which removes a reused state between the two attaches"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_PURGE_CUR"
@@ -17364,6 +17364,13 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
+
+[[module]]
+rust = "sys/kernel/net/pf/purge.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 2 (unwired until N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features that are off; pf_purge and pf_purge_tick are N8.5f's"
 
 [[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
