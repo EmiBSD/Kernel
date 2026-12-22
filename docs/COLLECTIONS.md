@@ -503,5 +503,5 @@ costs what the C's pointer does and one bounds and `None` check of the slot.
 | `init_vf`, `update_vf` | `hfsc_init_vf`, `hfsc_update_vf` | O(depth), and at each level the list steps above and `update_cfmin`'s O(active children) |
 
 fq_codel's flows (`sys/kernel/net/fq_codel.rs`) are the same shape: an `MArray` of flows with
-two queues of them threaded by index (`FlowQ`: `newq`, `oldq`, the C's `SIMPLEQ`s), `push` and
-`pop` O(1); an enqueue past the limit looks at every flow for the longest, O(flows), as the C.
+two queues of them threaded by index (`FlowQ`: `newq`, `oldq`, the C's `SIMPLEQ`s), `insert_tail`
+and `remove_head` O(1); an enqueue past the limit looks at every flow for the longest, O(flows), as the C.

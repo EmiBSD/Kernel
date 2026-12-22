@@ -60,14 +60,17 @@
 //!   `DIAGNOSTIC` kernel. The wrap is kept (the interval stays at the table's last entry, the
 //!   index the C computes without `DIAGNOSTIC`) and the assertion is gone
 //!   (docs/OPENBSD_BUGS.md 520).
-//! - The C keeps a flow's deficit in 31 bits: a quantum of 2^30 or more, which `pfctl` refuses
-//!   and `DIOCADDQUEUE` does not, is negative or never adds up to a positive deficit there, and
-//!   `first_flow` spins with `ifq_mtx` held; so does a quantum taken from an interface whose
-//!   MTU is negative (`ifconfig lo0 mtu -1000`). The deficit has the full `int` here and a
-//!   quantum from the MTU is at least 1 (docs/OPENBSD_BUGS.md 525).
+//! - The C keeps a flow's deficit in 31 bits and `first_flow` adds the quantum until it is
+//!   positive, with `ifq_mtx` held. That never ends when the quantum is 2^30 or 0 modulo 2^31,
+//!   and takes up to 2^30 steps when it is negative in 31 bits. `pfctl` refuses such a quantum
+//!   and `DIOCADDQUEUE` does not; one taken from the MTU needs no more than `ifconfig gre0 mtu
+//!   1073741760`. The deficit has the full `int` here and a quantum from the MTU is at least 1
+//!   (docs/OPENBSD_BUGS.md 525).
 //! - A second [`Fqcodel::addqueue`] on one state frees the first one's flows, with their
 //!   packets, and its table of intervals; the C leaks them. A state never configured refuses
-//!   every packet; the C takes the flow id modulo 0 (docs/OPENBSD_BUGS.md 523).
+//!   every packet; the C takes the flow id modulo 0 and uses an array it does not have. Two
+//!   root flow queues on one interface make one of each, by `DIOCADDQUEUE` alone: `pfctl`
+//!   refuses the second (docs/OPENBSD_BUGS.md 523).
 //! - [`Fqcodel::addqueue`] answers `EINVAL` for a queue that takes its quantum from an interface
 //!   it does not have (docs/OPENBSD_BUGS.md 482, `bsd`'s copy the same).
 //! - `FQCODEL_DEBUG` (its `DPRINTF`s and `flow.id`) is not defined in the C and is left out.
@@ -435,6 +438,11 @@ impl Flow {
 
 /// `SIMPLEQ_HEAD(flowq, flow)` by index: a queue of flows linked through [`Flow::next`], every
 /// index below the length of the one array of flows the state owns.
+///
+/// Not `kernel::base::idxq::IdxQueue`, which is the C's `TAILQ`: a flow only ever leaves at the
+/// head, on the path of every packet, where a double link costs writes to the neighbour, the
+/// element's link and a count nobody reads, and 12 bytes a flow (of up to 65,535) instead of
+/// 2. Whether a flow is on a queue is [`Flow::active`], as in the C.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct FlowQ {
     /// The first flow, or [`NOFLOW`].
@@ -1227,7 +1235,8 @@ mod tests {
 
     #[test]
     fn a_huge_quantum_or_a_negative_mtu_does_not_spin() {
-        // OPENBSD_BUGS 525: with a deficit of 31 bits these dequeues never end.
+        // OPENBSD_BUGS 525. With the C's deficit of 31 bits a quantum of 2^30 never ends,
+        // i32::MAX (-1 there) takes 2^30 steps; 2^30 + 1 is right by luck, after one.
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tfqc0");
         for quantum in [0x4000_0000, 0x4000_0001, i32::MAX as u32] {
@@ -1237,7 +1246,13 @@ mod tests {
             }
             assert_eq!(drain(&mut fqc, 0), [0, 0, 1], "{quantum:#x}");
         }
-        for mtu in [-1000i32, i32::MIN, 0] {
+        // The quantum an MTU gives, the link header added: the first three never end in the C
+        // (`ifconfig gre0 mtu 1073741760` and `2147483584` are the first two, 64 bytes of
+        // header; -64 the third), i32::MAX and -1 take 2^30 steps, -936 a million, and
+        // i32::MIN + 63 (`mtu 2147483647`) is 63.
+        let linkhdr = MAX_LINKHDR.load(Ordering::Relaxed);
+        for quantum in [0x4000_0000, i32::MIN, 0, i32::MAX, -1, -936, i32::MIN + 63] {
+            let mtu = quantum.wrapping_sub(linkhdr);
             ifp.if_mtu.set(mtu as u32);
             let mut fqc = Fqcodel::new();
             assert_eq!(fqc.addqueue(&spec(2, 0, 0), Some(ifp)), Ok(()));

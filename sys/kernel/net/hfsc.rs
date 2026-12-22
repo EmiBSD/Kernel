@@ -77,15 +77,17 @@
 //! once attached. It is freed with the kernel lock, under which its timeout runs.
 //!
 //! ## Deviations
-//! - A class without a link-share curve may have children (`pf.conf`'s `queue b parent a flows
-//!   100`, then `queue c parent b bandwidth 1M`), and the first packet of such a child makes the
+//! - A class without a link-share curve may have children (by `DIOCADDQUEUE`, root's; `pfctl`
+//!   refuses a child queue without a bandwidth), and the first packet of such a child makes the
 //!   C's `hfsc_init_vf` read the curve its parent does not have, through a NULL pointer. Here the
 //!   activation stops at that parent: the child waits as any class no curve serves
 //!   (docs/OPENBSD_BUGS.md 524).
 //! - Kept as the C has them, with their rows in docs/OPENBSD_BUGS.md: a flow queue of `qlimit 1`
-//!   counts itself active twice (521); a negative size passes [`hfsc_pf_qstats`]' test (522); a
-//!   class without a link-share curve that empties counts itself out of its ancestors' active
-//!   children, where it was never counted in (526); a class that joins siblings held back by
+//!   counts itself active once more at every packet it drops for a new one, and when it is
+//!   empty each of those costs a dequeue that sends nothing, before its siblings' packets
+//!   (521); a negative size passes [`hfsc_pf_qstats`]' test (522); a class without a link-share
+//!   curve (again by `DIOCADDQUEUE` alone) that empties counts itself out of its ancestors'
+//!   active children, where it was never counted in (526); a class that joins siblings held back by
 //!   their upper limits waits with them for the first fit time, for its parent is not told that it
 //!   fits already (527).
 //! - [`HfscIf::addqueue`] answers `EINVAL` for a flow queue on no interface (482), and the image of
@@ -1186,8 +1188,9 @@ impl HfscTree {
         let cl = tbl.cl_mut(ix);
         let dm = cl.cl_q.enq(cl.cl_qlimit, clock, m);
 
-        // Queued, whatever was dropped for it, on a class of one packet: it was empty (or is a
-        // flow queue of one packet: OPENBSD_BUGS 521).
+        // Queued, whatever was dropped for it, on a class of one packet: it was empty. Or it is
+        // a flow queue of `qlimit 1` that dropped the packet it had, active already: kept, with
+        // the fix in OPENBSD_BUGS 521 (ask for the length before `enq` instead).
         let refused = dm
             .as_ref()
             .is_some_and(|dm| core::ptr::from_ref::<Mbuf>(dm).addr() == addr);
@@ -2357,7 +2360,7 @@ mod tests {
         assert_eq!(t.cl(2).cl_drop_cnt.get(), cnt(1, 100));
         assert_eq!(t.active(1), [2]);
 
-        // Empty, and still active: the next dequeue asks it in vain, and that heals it.
+        // Empty, and still active: one dequeue asks it in vain for the one packet dropped.
         assert_eq!(t.deq(), Some(2));
         assert_eq!((t.cl(2).cl_nactive.get(), t.active(1).len()), (1, 1));
         assert_eq!(t.deq(), None);
@@ -2365,6 +2368,47 @@ mod tests {
         assert_eq!(t.cl(1).cl_nactive.get(), 0);
         assert!(!t.enq(2));
         assert_eq!((t.deq(), t.deq()), (Some(2), None));
+    }
+
+    #[test]
+    fn a_flow_queue_of_one_packet_holds_its_siblings_back() {
+        // OPENBSD_BUGS 521, kept: every packet dropped for a new one counts the class active
+        // once more, and once it is empty each takes a dequeue that sends nothing, though the
+        // sibling has packets. With the row's fix: `nactive` and `period` 1 and no vain dequeue.
+        const DROPS: i32 = 1000;
+        let _g = setup();
+        let mut t = Tree::new(&[
+            queue(1, 0, 100_000_000),
+            flows(queue(2, 1, 90_000_000), 10, 1),
+            default_queue(queue(3, 1, 10_000_000)),
+        ]);
+        for n in 0..=DROPS {
+            assert_eq!(t.enq(2), n > 0);
+        }
+        for _ in 0..3 {
+            assert!(!t.enq(3));
+        }
+        assert_eq!(t.cl(2).cl_nactive.get(), 1 + DROPS);
+        assert_eq!(t.cl(2).cl_period.get(), 1 + DROPS as u32);
+        assert_eq!(t.cl(2).cl_drop_cnt.get().packets, DROPS as u64);
+
+        let mut sent = std::vec![];
+        let mut vain = 0;
+        while sent.len() < 4 {
+            let (first, left) = (t.active(1)[0], t.cl(2).cl_q.qlength());
+            match t.deq() {
+                Some(q) => sent.push(q),
+                None => {
+                    assert_eq!((first, left), (2, 0));
+                    assert!(t.cl(3).cl_q.qlength() > 0);
+                    vain += 1;
+                }
+            }
+            assert!(vain <= DROPS);
+        }
+        sent.sort_unstable();
+        assert_eq!((sent, vain), (std::vec![2, 3, 3, 3], DROPS));
+        assert_eq!((t.cl(2).cl_nactive.get(), t.active(1).len()), (0, 0));
     }
 
     #[test]
