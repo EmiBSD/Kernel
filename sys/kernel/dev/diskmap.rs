@@ -40,8 +40,8 @@
 //! Upstream: sys/dev/diskmap.c @ 3ce1f3f79392
 //! LZ: sys/dev/diskmap.rs@e8249449d905
 //!
-//! `cdevsw[90]` of amd64 and arm64 (`cdev_disk_init(1,diskmap)`): the entry points are the
-//! cdevsw signatures over the glue, as fuse(4)'s. The DUID lookup is `disk_map`
+//! `cdevsw[90]` of amd64 and arm64 (`cdev_disk_init(1,diskmap)`, [`DiskmapDev`]): the entry
+//! points are the cdevsw signatures over the glue. The DUID lookup is `disk_map`
 //! (`dev::disk`), which `mount(2)` uses too.
 //!
 //! ## Deviations
@@ -56,7 +56,10 @@
 //!   `AbiPod` read (`sysdefs::dev::dkio::DkDiskmap`), the user's name through `UserPtr`'s
 //!   `copyinstr`/`copyoutstr`. `ni_pledge = PLEDGE_RPATH` and `ni_unveil = UNVEIL_READ` are
 //!   kept: the device node is opened as a path the caller may read.
+//! - N8.8b: [`DiskmapDev`] is its row of the device switch, whose type is what pledge(2)'s
+//!   `DIOCMAP` arm asks for (the C compares `d_ioctl` with `diskmapioctl`).
 
+use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_WAITOK, MArray};
@@ -67,6 +70,7 @@ use sysdefs::dev::dkio::{DIOCMAP, DkDiskmap};
 use sysdefs::proc::pledge::PLEDGE_RPATH;
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::disk::disk_map;
 use crate::file::descrip::{closef, fdinsert, fdplock, fdpunlock};
 use crate::file::uio::Uio;
@@ -81,6 +85,15 @@ use sysdefs::base::errno::Errno;
 
 /// `M_DEVBUF` (`<sys/malloc.h>`): the device name buffers.
 const M_DEVBUF: i32 = 2;
+
+/// diskmap(4)'s row of the device switch, `cdev_disk_init(1,diskmap)`: the character row alone
+/// (`/dev/diskmap` has no block side).
+pub struct DiskmapDev<G>(PhantomData<fn() -> G>);
+
+impl<G> DiskmapDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `*(struct dk_diskmap *)addr`, read from the ioctl's argument buffer (zeros past a short
 /// one).
@@ -220,6 +233,45 @@ pub fn diskmapwrite<G: ProcGlue>(
     _flag: i32,
 ) -> Result<(), Errno> {
     Err(Errno::ENXIO)
+}
+
+impl<G: ProcGlue<FileGlue = F>, F: FileGlue<Proc = G>> CharDevice<G> for DiskmapDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        diskmapopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        diskmapclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        diskmapread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        diskmapwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        diskmapioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
 }
 /* </CODE> */
 

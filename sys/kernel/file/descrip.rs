@@ -194,7 +194,10 @@
 //!   drop. `sys_ioctl`'s `M_IOCTLOPS` buffer is an `MArray<u8>`, freed by its drop.
 //! - `fdalloc` takes the limit (`lim_cur(RLIMIT_NOFILE)`, `maxfiles`) once per call; the C
 //!   re-reads it when it restarts the search, with nothing in between that could change it.
+//! - N8.8b: `filedescopen` is here, beside the `dupfdopen` that completes it, with its row
+//!   of the device switch, [`FiledescDev`].
 
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::ds::link::SyncLink;
@@ -208,7 +211,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::{IOC_IN, IOC_OUT, IOC_VOID, IOCPARM_MAX, iocparm_len};
 use sysdefs::base::limits::SSIZE_MAX;
 use sysdefs::base::syslimits::PIPE_BUF;
-use sysdefs::base::types::{Off, Register};
+use sysdefs::base::types::{Dev, Off, Register, minor};
 use sysdefs::file::fcntl::{
     F_DUPFD, F_DUPFD_CLOEXEC, F_DUPFD_CLOFORK, F_FLOCK, F_GETFD, F_GETFL, F_GETLK, F_GETOWN,
     F_ISATTY, F_POSIX, F_RDLCK, F_SETFD, F_SETFL, F_SETLK, F_SETLKW, F_SETOWN, F_UNLCK, F_WAIT,
@@ -220,6 +223,8 @@ use sysdefs::file::stat::Stat;
 use sysdefs::proc::unistd::{_PC_PIPE_BUF, SEEK_CUR, SEEK_SET};
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::conf::CharDevice;
+use crate::file::event::Knote;
 use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_copyin};
 use crate::file::{
     DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, FDUP_MAX_COUNT, FIF_HASLOCK, FIF_INSERTED,
@@ -666,6 +671,15 @@ impl<'a, G: FileGlue> FdGuard<'a, G> {
     pub fn fd_unused(&mut self, fd: i32) {
         self.st.fd_unused(fd, &self.fdp.fd_openfd);
     }
+}
+
+/// `/dev/fd/N`'s row of the device switch, `cdev_fd_init(1,filedesc)`: an open alone
+/// ([`filedescopen`]).
+pub struct FiledescDev<G>(PhantomData<fn() -> G>);
+
+impl<G> FiledescDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
 }
 
 /// `fdplock(fdp)`: takes the table's lock for writing (`NET_ASSERT_UNLOCKED()`: the network
@@ -1771,6 +1785,31 @@ pub fn sys_flock<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     };
     let _ = fp.frele(Some(p));
     error
+}
+
+/// `filedescopen`: the open of `/dev/fd/N` (`cdevsw[22].d_open`). It opens nothing: it leaves
+/// N in the thread's `p_dupfd` and fails with `ENODEV`, which makes `vn_open` release the
+/// device's vnode and `open(2)` call [`dupfdopen`]; any other caller of `vn_open` or
+/// `VOP_OPEN` just reports the error.
+pub fn filedescopen<G: ProcGlue>(
+    dev: Dev,
+    _mode: i32,
+    _type: i32,
+    p: &Thread<G>,
+) -> Result<(), Errno> {
+    p.p_dupfd.set(minor(dev) as i32);
+    Err(Errno::ENODEV)
+}
+
+impl<G: ProcGlue> CharDevice<G> for FiledescDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        filedescopen(dev, oflags, devtype, p)
+    }
+
+    /// NULL in the C's row: what `spec_kqfilter` answers for it.
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
 }
 
 /// Duplicate the descriptor `p_dupfd` names into the free descriptor `indx` (an open of

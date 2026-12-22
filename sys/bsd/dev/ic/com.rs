@@ -98,7 +98,7 @@
 //! - The input ring is an index and a fill count (`comvar.rs`); `comintr` stores the data and
 //!   line status bytes in pairs, as the C.
 //! - The major number lookups (`cdevsw[maj].d_open == comopen`) compare function addresses
-//!   with `ptr::fn_addr_eq` (`docs/C_TO_RUST.md`).
+//!   with `ptr::fn_addr_eq` (`docs/C_TO_RUST.md`; `sys::specdev::legacy_major_of`).
 //! - `com_detach` retires the tty with `ttyfree` after `vdevgone` revoked every vnode of
 //!   the port, as the C; the tty itself is never freed (`ttymalloc` leaks its counted
 //!   handle until N7), so the raw `sc_tty` the softc keeps never dangles.
@@ -133,11 +133,10 @@ use crate::machine::bus::{
     bus_space_barrier, bus_space_map, bus_space_read_1, bus_space_read_4, bus_space_unmap,
     bus_space_write_1, bus_space_write_4,
 };
-use crate::machine::conf::{cdevsw, nchrdev};
+use crate::machine::conf::nchrdev;
 use crate::machine::cpu::delay;
 use crate::machine::db_machdep::db_enter;
 use crate::machine::intr::{IPL_TTY, splhigh, spltty, splx};
-use crate::sys::conf::DevTypeOpen;
 use crate::sys::device::{
     CD_COCOVM, Cfdriver, DV_TTY, DVACT_DEACTIVATE, DVACT_RESUME, DVACT_SUSPEND, Device,
 };
@@ -146,6 +145,7 @@ use crate::sys::fcntl::O_NONBLOCK;
 use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::param::PCATCH;
 use crate::sys::proc::Proc;
+use crate::sys::specdev::legacy_major_of;
 use crate::sys::syslog::LOG_WARNING;
 use crate::sys::termios::{
     CLOCAL, CRTSCTS, CS5, CS6, CS7, CS8, CSIZE, CSTOPB, HUPCL, MDMBUF, PARENB, PARODD, Tcflag,
@@ -253,12 +253,10 @@ fn com_sc_tty(dev: Dev) -> Result<(&'static ComSoftc, &'static Tty), Errno> {
     Ok((sc, tp))
 }
 
-/// The major number of `com` (`cdevsw[maj].d_open == comopen`), `nchrdev` if none.
+/// The major number of `com` (`cdevsw[maj].d_open == comopen`), `nchrdev` if none: also when
+/// a console driver has com's slot (pluart(4)'s KLUDGE).
 fn com_major() -> u32 {
-    let n = nchrdev();
-    (0..n)
-        .find(|&maj| ptr::fn_addr_eq(cdevsw(maj).d_open, comopen as DevTypeOpen))
-        .unwrap_or(n)
+    legacy_major_of(comopen).unwrap_or_else(nchrdev)
 }
 
 /// The console's tag and handle, once an attach set them.

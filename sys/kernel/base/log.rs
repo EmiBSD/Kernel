@@ -177,15 +177,17 @@
 //!   for its direct `sosend`); a stashed message goes as a `UIO_SYSSPACE` uio borrowed from
 //!   the stash ([`Uio::kernel_write`]).
 //! - The console leg is the C's again: `cnwrite` when `constty` or `cn_devvp` is set (the
-//!   kernel's console table, `kernel::dev::cons`, since N7.9b1; the `kernel::tty::TtyDevsw`
-//!   bridge from N4.7a), else `cnputc` (LZ always took the second, "`constty` and
+//!   kernel's console table, `kernel::dev::cons`, since N7.9b1; a bridge from N4.7a), else `cnputc` (LZ always took the second, "`constty` and
 //!   `cn_devvp` are NULL without the tty layer").
 //! - The stash's messages are `MArray`s of `M_LOG` (LZ: raw `malloc` blocks in
 //!   `Cell<Option<NonNull<u8>>>`s under an `unsafe impl Sync`), owned by the stash inside
 //!   `logstash_rwlock`; freeing one is dropping it.
+//! - N8.8b: [`KlogDev`] is `/dev/klog`'s row of the device switch, its entries the functions
+//!   below; the device number, which the C's do not read, stops there.
 
 use core::ffi::c_void;
 use core::fmt::{self, Write as _};
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering, fence};
 
@@ -198,10 +200,11 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::_iow;
-use sysdefs::base::types::Pid;
+use sysdefs::base::types::{Dev, Pid};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::sig::signal::SIGIO;
 
+use crate::dev::conf::CharDevice;
 use crate::file::event::{
     EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
     knote_modify, knote_process,
@@ -711,6 +714,14 @@ pub(crate) fn snprintf(buf: &mut [u8], args: fmt::Arguments<'_>) -> usize {
     let mut w = Snprintf { buf, len: 0 };
     let _ = w.write_fmt(args);
     w.len
+}
+
+/// `/dev/klog`'s row of the device switch, `cdev_log_init(1,log)`.
+pub struct KlogDev<G>(PhantomData<fn() -> G>);
+
+impl<G> KlogDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
 }
 
 /// `log_mtx` and the buffers it owns (`msgbufp`, `consbufp`): a leaf at `IPL_HIGH`, so
@@ -1374,6 +1385,41 @@ pub fn log_test_reset<G: ProcGlue>() {
     st.error = 0;
     st.pid = 0;
 }
+
+impl<G: ProcGlue> CharDevice<G> for KlogDev<G> {
+    fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        logopen::<G>()
+    }
+
+    fn close(
+        &self,
+        _dev: Dev,
+        _fflag: i32,
+        _devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        logclose(p)
+    }
+
+    fn read(&self, _dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        logread::<G>(uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        _dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        _fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        logioctl(cmd, data, p)
+    }
+
+    fn kqfilter(&self, _dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        logkqfilter(kn)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1914,9 +1960,6 @@ mod tests {
         }
         fn iszerodev(&self, _dev: Dev) -> bool {
             false
-        }
-        fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-            None
         }
     }
 

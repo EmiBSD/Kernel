@@ -178,8 +178,11 @@
 //! - `/dev/ipmi`'s ioctl takes the request's argument bytes (`ipmiioctl(dev, cmd, data)`,
 //!   decoded with `pod_from_bytes` and written back with `pod_to_bytes`) and returns
 //!   `Result<(), Errno>`; the C's `goto reset` is the switch's second result.
+//! - N8.8b: [`IpmiDev`] is `/dev/ipmi`'s row of the device switch, its entries the functions
+//!   below.
 
 use alloc::vec::Vec;
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
@@ -216,6 +219,7 @@ use crate::assert::kassert;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, TASKQ_MPSAFE, Task, TaskqRef, task_add, task_del, taskq_create};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{DVACT_POWERDOWN, M_DEVBUF, UnitTable};
 use crate::dev::sensors::{
     Ksensor, Ksensordev, SENSOR_AMPS, SENSOR_FANRPM, SENSOR_FINVALID, SENSOR_INDICATOR,
@@ -224,6 +228,7 @@ use crate::dev::sensors::{
 };
 use crate::dev::watchdog::{wdog_register, wdog_shutdown};
 use crate::proc::thread::{self, Start};
+use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::{delay, sec_to_nsec};
 
 /// `SENSOR_REFRESH_RATE`: seconds between two sensor reads.
@@ -571,6 +576,14 @@ pub struct Kcs;
 pub struct Smic;
 /// `bt_if`: the BT interface.
 pub struct Bt;
+
+/// ipmi(4)'s row of the device switch, `cdev_ipmi_init(NIPMI,ipmi)`.
+pub struct IpmiDev<G>(PhantomData<fn() -> G>);
+
+impl<G> IpmiDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `kcs_if`.
 pub static KCS_IF: Kcs = Kcs;
@@ -2342,6 +2355,33 @@ pub fn ipmi_test_reset() {
     let old = core::mem::take(&mut *IPMI_UNITS.lock());
     core::mem::forget(old);
     IPMI_ENABLED.store(0, Ordering::Relaxed);
+}
+
+impl<G: ProcGlue> CharDevice<G> for IpmiDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        ipmiopen(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ipmiclose(dev, fflag, devtype)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ipmiioctl(dev, cmd, data, fflag)
+    }
 }
 /* </CODE> */
 

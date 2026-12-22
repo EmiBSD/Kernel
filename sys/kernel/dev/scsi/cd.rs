@@ -151,10 +151,12 @@
 //!   (scaffolding: docs/SCAFFOLDING.md); `cdstrategy` takes the buffer's token; `cdread` and
 //!   `cdwrite` take the thread physio(9) runs for (the C's `curproc`); `cdopen` and
 //!   `cdclose` drop the unused thread. `cddetach`'s `disk_gone(cdopen, unit)` is `vdevgone`
-//!   over `findblkmajor` and the switch's `chr_major(b"cd")`, the two rows the C's loops
+//!   over `findblkmajor` and `chr_major_of` of [`CdDev`], the two rows the C's loops
 //!   find, and gives back the handler's hold on the softc (`scsi_xsh_clear`). `cdminphys`
 //!   calls the adapter's `dev_minphys`, or `minphys` when the adapter has none (the trait
 //!   method's answer), as sd's.
+//! - N8.8b: [`CdDev`] is cd(4)'s row in both tables of the device switch, its entries the
+//!   functions below; its read and write name the current thread for physio(9).
 //! - The ioctls read and write the kernel's copy of the argument with `hal::mem::pod`; the
 //!   DVD structure is filled in place in the ioctl buffer (`DVD_READ_STRUCT`'s 2056 bytes are
 //!   never copied out to the stack), the authentication union is a 16-byte copy.
@@ -207,6 +209,7 @@ use sysdefs::file::stat::S_IFCHR;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::dev::autoconf::device_lookup;
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{
     CD_COCOVM, DV_DISK, DVACT_DEACTIVATE, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF,
     Match, UnitTable,
@@ -250,9 +253,10 @@ use crate::fs::bufq::{
     BufqRef, bufq_dequeue, bufq_destroy, bufq_drain, bufq_init, bufq_peek, bufq_queue,
 };
 use crate::fs::physio::{minphys, physio};
-use crate::fs::spec::try_devsw;
+use crate::fs::spec::chr_major_of;
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::Vtype;
+use crate::fs::vops::IoBuf;
 use crate::proc::{ProcGlue, Thread};
 
 /// `CD_RELADDR`: two bits always in the same place in byte 2 (flag byte).
@@ -1042,6 +1046,15 @@ impl CdSoftc {
 /// docs/SCAFFOLDING.md). `bsd`'s glue names `Typed<CdDriver<BsdProcGlue>>` (N7.4f).
 pub struct CdDriver<G: ProcGlue>(PhantomData<fn() -> G>);
 
+/// cd(4)'s two rows of the device switch, `cdev_disk_init(NCD,cd)` and
+/// `bdev_disk_init(NCD,cd)`: one driver, one type, both roles.
+pub struct CdDev<G>(PhantomData<fn() -> G>);
+
+impl<G> CdDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `cd_cd.cd_devs`, `cd_ndevs`.
 static CD_UNITS: UnitTable = UnitTable::new();
 
@@ -1174,7 +1187,7 @@ pub fn cddetach<G: ProcGlue>(dev: &DevRef, sc: &CdSoftc) -> Result<(), Errno> {
     if let Ok(bmaj) = u32::try_from(findblkmajor(dev)) {
         vdevgone::<G>(bmaj, mn, mx, Vtype::VBLK);
     }
-    if let Some(cmaj) = try_devsw::<G>().and_then(|sw| sw.chr_major(b"cd")) {
+    if let Some(cmaj) = chr_major_of::<G, CdDev<G>>() {
         vdevgone::<G>(cmaj, mn, mx, Vtype::VCHR);
     }
 
@@ -2987,6 +3000,96 @@ pub fn cd_eject() -> Result<(), Errno> {
     drop(lock);
 
     Ok(())
+}
+
+/// `f` of the current thread, the C's `curproc` of `physio`.
+fn cd_curproc<G: ProcGlue, R>(f: impl FnOnce(&Thread<G>) -> R) -> R {
+    G::with_curproc(|p| match p {
+        Some(p) => f(p),
+        None => kpanic(format_args!("physio: no curproc")),
+    })
+}
+
+impl<G: ProcGlue> CharDevice<G> for CdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        cdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        cdclose(dev, fflag, devtype)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        cd_curproc::<G, _>(|p| cdread(dev, uio, ioflag, p))
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        cd_curproc::<G, _>(|p| cdwrite(dev, uio, ioflag, p))
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        cdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
+}
+
+impl<G: ProcGlue> BlockDevice<G> for CdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        cdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        cdclose(dev, fflag, devtype)
+    }
+
+    fn strategy(&self, bp: IoBuf) {
+        cdstrategy(bp.into_owned())
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        cdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
+        cddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    }
+
+    fn psize(&self, dev: Dev) -> Daddr {
+        cdsize(dev)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
 }
 /* </CODE> */
 

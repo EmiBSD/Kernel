@@ -173,6 +173,8 @@
 //! - `KernelRandom` implements `hal::random::Random` over this module: the slot
 //!   `hal::bridges::RANDOM` that `hal`'s ASID allocator and the kernel's modules draw from
 //!   (`bsd`'s boot glue registers [`RANDOM`] there until N9).
+//! - N8.8b: [`RandomDev`] is `/dev/random`'s row of the device switch, its entries the
+//!   functions below.
 
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -199,9 +201,10 @@ use crate::base::log::{Buf, msgbuf_header, msgbuf_read};
 use crate::base::prf::printf;
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add};
+use crate::dev::conf::CharDevice;
 use crate::file::event::{EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote};
-use crate::file::uio::UioMove;
-use crate::proc::ProcGlue;
+use crate::file::uio::{Uio, UioMove};
+use crate::proc::{ProcGlue, Thread};
 use crate::sched::r#yield;
 use crate::time::clock::Timespec;
 use crate::time::tc::{getnanotime, nanotime};
@@ -578,6 +581,14 @@ struct RandomWrite;
 
 /// The kernel's generator behind `hal::random`'s slot (`hal::bridges::RANDOM`).
 pub struct KernelRandom;
+
+/// rnd(4)'s row of the device switch, `cdev_random_init(1,random)`.
+pub struct RandomDev<G>(PhantomData<fn() -> G>);
+
+impl<G> RandomDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `rnd_event_space[]`, `rnd_event_prod`, `rnd_event_cons`: the entropy input ring.
 static RING: Ring = Ring::new();
@@ -1100,6 +1111,45 @@ pub fn randomioctl(_dev: Dev, cmd: u64, _data: &mut [u8], _flag: i32) -> Result<
     match cmd {
         FIOASYNC => Ok(()),
         _ => Err(Errno::ENOTTY),
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for RandomDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        randomopen(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        randomclose(dev, fflag, devtype)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        randomread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        randomwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        randomioctl(dev, cmd, data, fflag)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        randomkqfilter(dev, kn)
     }
 }
 

@@ -46,7 +46,7 @@
 //! `IPL_TTY` with the port's counted handle, its `default` pin state applied, and the
 //! common attach ([`Pluart::attach_common`]), as the console when it is the node
 //! `pluartcnattach` was given. `pluart_init_cons` is `bsd`'s (`fdt_find_cons`, the console
-//! table: `sys/bsd/dev/ic/pluart.rs`).
+//! table: `sys/bsd/dev/cfdrivers.rs`).
 //!
 //! The clock is read and enabled through the kernel's `ofw_clock(9)`
 //! ([`crate::dev::ofw::ofw_clock`]: `clock_enable_all`, `clock_get_frequency`). On QEMU's
@@ -98,7 +98,7 @@ use hal::sync::once::OnceStatic;
 
 /// `pluart_fdt_ca` with `pluart_cd`: pluart(4) on the device tree, over `G`'s processes (the
 /// tty's). `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartFdt<..>>`
-/// (`sys/bsd/dev/ic/pluart.rs`'s `PLUART_FDT`).
+/// (`sys/bsd/dev/cfdrivers.rs`'s `PLUART_FDT`).
 pub struct PluartFdt<G>(PhantomData<fn() -> G>);
 
 /// `pluart_fdt_match`: a node compatible with `arm,pl011`.

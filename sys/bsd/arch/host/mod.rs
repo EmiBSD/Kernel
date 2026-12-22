@@ -825,38 +825,37 @@ impl crate::machine::conf::Conf for Machine {
         crate::sys::types::makedev(2, 2)
     }
 
-    /// arm64's routing, the same function (`sys::specdev::cdev_role_native`): audio(4)'s
-    /// row (42) is the kernel's, every other the legacy one.
+    /// arm64's routing, the same function (`sys::specdev::cdev_role_native`).
     fn cdev_role(
         maj: u32,
     ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
         crate::sys::specdev::cdev_role_native(maj)
     }
+
+    /// arm64's routing, the same function (`sys::specdev::bdev_role_native`).
+    fn bdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::BlockDevice<crate::kern::proc_glue::BsdProcGlue> {
+        crate::sys::specdev::bdev_role_native(maj)
+    }
 }
 
-/// The host's `bdevsw[]`: empty slots.
-static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 4> =
-    crate::machine::conf::Devsw([const { Cell::new(crate::sys::conf::bdev_notdef()) }; 4]);
+/// The host's `bdevsw[]`: every slot empty (the disks' rows are the kernel's,
+/// `sys::specdev::bdev_role_native`).
+static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = {
+    use crate::sys::conf::bdev_notdef;
 
-/// The host's `cdevsw[]`, amd64's numbering for the generic drivers.
-static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = {
-    use crate::dev::audio::{
-        NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
-    };
-    use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
+    crate::machine::conf::Devsw([const { Cell::new(bdev_notdef()) }; 18])
+};
+
+/// The host's `cdevsw[]`, amd64's numbering: the rows still legacy that the tests use (ctty
+/// and com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
+static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-    use crate::kern::kern_descrip::filedescopen;
-    use crate::kern::tty_pty::{
-        NPTY, ptcclose, ptckqfilter, ptcopen, ptcread, ptcwrite, ptmclose, ptmioctl, ptmopen,
-        ptsclose, ptsopen, ptsread, ptsstop, ptswrite, ptyioctl, ptytty,
-    };
     use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
     use crate::sys::conf::*;
 
-    let mut t = [const { Cell::new(cdev_notdef()) }; 82];
-    t[0] = Cell::new(cdev_cn_init(
-        1, cnopen, cnclose, cnread, cnwrite, cnioctl, cnstop, cnkqfilter,
-    ));
+    let mut t = [const { Cell::new(cdev_notdef()) }; 101];
     t[1] = Cell::new(cdev_ctty_init(
         1,
         cttyopen,
@@ -865,35 +864,9 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = 
         cttyioctl,
         cttykqfilter,
     ));
-    t[5] = Cell::new(cdev_tty_init(
-        NPTY, ptsopen, ptsclose, ptsread, ptswrite, ptyioctl, ptsstop, ptytty,
-    ));
-    t[6] = Cell::new(cdev_ptc_init(
-        NPTY,
-        ptcopen,
-        ptcclose,
-        ptcread,
-        ptcwrite,
-        ptyioctl,
-        ptytty,
-        ptckqfilter,
-    ));
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
-    t[22] = Cell::new(cdev_fd_init(1, filedescopen));
-    // 42: generic audio I/O, both machines' index (N8.8a: the row whose role is the
-    // kernel's, so the host's switch routes as arm64's)
-    t[42] = Cell::new(cdev_audio_init(
-        NAUDIO,
-        audioopen,
-        audioclose,
-        audioread,
-        audiowrite,
-        audioioctl,
-        audiokqfilter,
-    ));
-    t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));
     crate::machine::conf::Devsw(t)
 };
 

@@ -203,7 +203,7 @@
 //!   counted handles (`SESSHOLD`/`SESSRELE` are the session handle's clone and drop; the
 //!   group's is cleared by `pgdelete` through [`pgrp_gone`]); the list is a `PinList` under
 //!   `ttylist_lock` in the glue's tables ([`TtyTables`], with `tty_count`, `constty`, the
-//!   console's device and the device switch's bridge); `t_rstrt_to` holds the tty as an
+//!   console's device); `t_rstrt_to` holds the tty as an
 //!   erased handle (`Timeout::set_shared`), and a knote holds it through its counted hook
 //!   (`Knote::set_hook_shared`, [`ttkqfilter`]).
 //! - `struct linesw` is the [`LineDiscipline`] trait (decision 46): the termios discipline
@@ -227,8 +227,8 @@
 //!   read through a copy of the queue's header over the live ring (LZ's `copy_header`).
 //! - A section lets the state's lock go around `wakeup` too ([`Sect::out`]), so no CPU waits
 //!   for `SCHED_LOCK` while holding a tty's state.
-//! - `d_stop` (`cdevsw[major(t_dev)].d_stop`) is reached through the [`TtyDevsw`] bridge
-//!   (bridges.toml, paid at N8 with the device switch); `/dev/console`'s write and `cn_dev`
+//! - `d_stop` (`cdevsw[major(t_dev)].d_stop`) is the `stop` of the tty's row in the kernel's
+//!   device switch (`kernel::fs::spec::Devsw`; N8.8b, a bridge of its own until then); `/dev/console`'s write and `cn_dev`
 //!   are the kernel's console table's (`kernel::dev::cons`, N7.9b1); `enqueue_randomness`
 //!   through hal's `Random` bridge.
 //! - The `t_sc` member (`net/if_sl.c`'s softc, no user) is gone, with SLIP.
@@ -248,12 +248,11 @@ use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::pool::{AnyArc, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::sync::klock;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::RawRwlock;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Dev, Pid};
+use sysdefs::base::types::{Dev, Pid, major};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
@@ -263,6 +262,7 @@ use sysdefs::sig::signal::{
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
+use crate::dev::conf::CharDevice;
 use crate::file::event::{
     __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
     FILTEROP_ISFD, Filter, Filterops, Knote,
@@ -271,6 +271,7 @@ use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::UioMove;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp, UNVEIL_READ, UNVEIL_WRITE};
+use crate::fs::spec::try_devsw;
 use crate::fs::subr::vrele;
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, vn_lock};
 use crate::fs::vops::{Cred, vop_access, vop_unlock};
@@ -1211,8 +1212,7 @@ impl<G: ProcGlue> Default for Tty<G> {
 }
 
 /// The ttys of one glue: `ttypl`, `ttylist` under `ttylist_lock`, `tty_count`, `constty`,
-/// the console's device and the device switch's bridge (the C's globals of `tty.c`,
-/// `cons.c`'s `constty`).
+/// the console's device (the C's globals of `tty.c`, `cons.c`'s `constty`).
 pub struct TtyTables<G: ProcGlue> {
     /// `ttypl`: the ttys (recorded: a `&Tty` a driver lends can be counted again).
     pub ttypl: TypedPool<Tty<G>>,
@@ -1226,8 +1226,6 @@ pub struct TtyTables<G: ProcGlue> {
     constty: Mutexed<Option<TtyRef<G>>>,
     /// `constty != NULL`, written under `constty`'s lock, read without it.
     constty_set: core::sync::atomic::AtomicBool,
-    /// The device switch's bridge ([`register_ttydevsw`]).
-    devsw: OnceStatic<&'static dyn TtyDevsw<G>>,
 }
 
 impl<G: ProcGlue> TtyTables<G> {
@@ -1240,7 +1238,6 @@ impl<G: ProcGlue> TtyTables<G> {
             tty_count: AtomicI32::new(0),
             constty: Mutexed::new(hal::cpu::intr::IPL_HIGH, None),
             constty_set: core::sync::atomic::AtomicBool::new(false),
-            devsw: OnceStatic::new(),
         }
     }
 }
@@ -1350,12 +1347,13 @@ impl<'a, G: ProcGlue> Sect<'a, G> {
         });
     }
 
-    /// `d_stop(tp, rw)`: the device switch's stop of the tty's device.
+    /// `(*cdevsw[major(tp->t_dev)].d_stop)(tp, rw)`, its answer ignored as the C's; nothing
+    /// before a device switch is registered (no tty is open then).
     fn d_stop(&mut self, rw: i32) {
         let tp = self.tp;
         self.out(|| {
-            if let Some(d) = devsw::<G>() {
-                d.stop(tp, rw);
+            if let Some(sw) = try_devsw::<G>() {
+                let _ = sw.cdev(major(tp.t_dev.get())).stop(tp, rw);
             }
         });
     }
@@ -1417,29 +1415,9 @@ pub trait TtyDriver<G: ProcGlue>: Sync + 'static {
     }
 }
 
-/// What the terminal needs of the device switch, which stays `bsd`'s until N8 (`cdevsw`'s
-/// `d_stop`): a bridge of `bridges.toml`, implemented by `bsd` and registered once
-/// ([`register_ttydevsw`]). The console's half (N7.3c's `console_tty`, `console_write`,
-/// `console_dev`) is the kernel's console table since N7.9b1 (`kernel::dev::cons`).
-pub trait TtyDevsw<G: ProcGlue>: Sync {
-    /// `(*cdevsw[major(tp->t_dev)].d_stop)(tp, rw)`.
-    fn stop(&self, tp: &Tty<G>, rw: i32);
-}
-
 /// The glue's tty tables.
 fn tables<G: ProcGlue>() -> &'static TtyTables<G> {
     &G::tables().tty
-}
-
-/// The registered device switch's bridge, if any yet.
-fn devsw<G: ProcGlue>() -> Option<&'static dyn TtyDevsw<G>> {
-    tables::<G>().devsw.get().copied()
-}
-
-/// Registers the device switch's bridge ([`TtyDevsw`]), once (a second registration is
-/// ignored).
-pub fn register_ttydevsw<G: ProcGlue>(d: &'static dyn TtyDevsw<G>) {
-    let _ = tables::<G>().devsw.set(d);
 }
 
 /// `constty`: the tty `TIOCCONS` made the console's, counted.
@@ -2593,6 +2571,18 @@ impl From<Timeval> for TstampTimeval {
             tv_usec: tv.tv_usec,
         }
     }
+}
+
+/// `ttkqfilter(dev, kn)` as a terminal's row calls it (`cdev_tty_init`'s `d_kqfilter`): the
+/// filter on the row's own tty of `dev`, where the C finds it as `(*cdevsw[major(dev)].d_tty)
+/// (dev)`. `ENXIO` when the row has none, as the C's.
+pub fn ttkqfilter_row<G: ProcGlue, D: CharDevice<G> + ?Sized>(
+    row: &D,
+    dev: Dev,
+    kn: &Knote<G>,
+) -> Result<(), Errno> {
+    let tp = row.tty(dev).ok_or(Errno::ENXIO)?;
+    ttkqfilter(&tp, kn)
 }
 
 /// `ttkqfilter`: attaches a kqueue filter to a tty: read and (poll's) except knotes on
@@ -4466,26 +4456,41 @@ mod tests {
     use sysdefs::sig::signal::sigmask;
 
     use super::*;
+    use crate::dev::conf::CharDevice;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup, thread_of};
     use crate::file::event::{test_knote, test_knote_drop};
+    use crate::fs::spec::RowSwitch;
     use crate::proc::{Pgrp, enternewpgrp, enterthispgrp, pgrp_alloc, session_alloc};
     use crate::testutil;
     use crate::tty::termios::{TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
 
-    /// What the device switch saw: the `d_stop` calls.
-    struct Devsw {
-        stops: Mutex<Vec<i32>>,
+    /// The major of the tests' ttys.
+    const TTY_MAJOR: u32 = 12;
+
+    /// The ttys' row of the device switch: the `d_stop` calls it saw.
+    struct StopRow {
+        stops: Mutex<Vec<(Dev, i32)>>,
     }
 
-    impl TtyDevsw<Kg> for Devsw {
-        fn stop(&self, _tp: &Tty<Kg>, rw: i32) {
-            self.stops.lock().unwrap().push(rw);
+    impl StopRow {
+        /// Whether `d_stop(tp, rw)` came for a tty of the tests.
+        fn saw(&self, rw: i32) -> bool {
+            let dev = sysdefs::base::types::makedev(TTY_MAJOR, 0);
+            self.stops.lock().unwrap().contains(&(dev, rw))
+        }
+    }
+
+    impl CharDevice<Kg> for StopRow {
+        fn stop(&self, tp: &Tty<Kg>, rw: i32) -> Result<(), Errno> {
+            self.stops.lock().unwrap().push((tp.t_dev.get(), rw));
+            // Ignored, as the C ignores the int.
+            Err(Errno::ENODEV)
         }
     }
 
     /// The test thread's world: a process `pid` (its thread the `curproc`), the device
     /// switch double registered.
-    fn world(pid: i32) -> (T, &'static Devsw) {
+    fn world(pid: i32) -> (T, &'static StopRow) {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         crate::sig::siginit(p.process());
@@ -4498,17 +4503,17 @@ mod tests {
         }
         p.process().ps_threadcnt.set(1);
         Kg::set_curproc(Some(p));
-        let d: &'static Devsw = Box::leak(Box::new(Devsw {
+        let d: &'static StopRow = Box::leak(Box::new(StopRow {
             stops: Mutex::new(Vec::new()),
         }));
-        register_ttydevsw::<Kg>(d);
+        RowSwitch::register(&[(TTY_MAJOR, d)]);
         (p, d)
     }
 
     /// A tty set up as a driver's open would: default termios, open, carrier on.
     fn test_tty() -> TtyRef<Kg> {
         let tp = ttymalloc::<Kg>(9600);
-        tp.t_dev.set(sysdefs::base::types::makedev(12, 0));
+        tp.t_dev.set(sysdefs::base::types::makedev(TTY_MAJOR, 0));
         ttychars(&tp);
         tp.set_t_iflag(TTYDEF_IFLAG);
         tp.set_t_oflag(TTYDEF_OFLAG);
@@ -4915,7 +4920,7 @@ mod tests {
         tp.set_t_iflag(tp.t_iflag() | IXON);
         ttyinput(i32::from(tp.t_cc(VSTOP)), &tp);
         assert!(tp.t_state_isset(TS_TTSTOP));
-        assert!(d.stops.lock().unwrap().contains(&0));
+        assert!(d.saw(0));
         // An inherited driver's function table.
         tp.clear_driver();
         tp.set_oproc(Some(oproc_table));

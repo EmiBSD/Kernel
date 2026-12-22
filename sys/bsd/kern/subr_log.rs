@@ -49,10 +49,9 @@
 
 /* <CODE> */
 //! `bsd`'s side of the message buffer and `/dev/klog` (`kern/subr_log.c`), which are the
-//! kernel crate's (`kernel::base::log`): the names `bsd`'s callers and the frozen machine code use,
-//! the device switch's entry points of `/dev/klog` (character major 7), `sendsyslog(2)`'s
-//! `sysent[]` row, and the console's half of the device switch the kernel writes through
-//! (`kernel::tty::TtyDevsw`, implemented by `kern/tty.rs` since N4.7b).
+//! kernel crate's (`kernel::base::log`): the names `bsd`'s callers and the frozen machine code
+//! use, and `sendsyslog(2)`'s `sysent[]` row. `/dev/klog`'s row of the device switch (character
+//! major 7) is the kernel's `KlogDev` (N8.8b).
 //!
 //! Upstream: sys/kern/subr_log.c @ 3ce1f3f79392
 //! LZ: sys/kern/subr_log.rs@3c62ede68802
@@ -63,12 +62,9 @@
 //!   `Msgbuf` overlay, the `StaticCell`s, the stash's raw blocks, `syslogf`'s pointer) are
 //!   gone with them. This module keeps the names its callers know (`init_static_msgbuf`,
 //!   called by both machines' early init, amd64's frozen; `initconsbuf`, `logwakeup`,
-//!   `msgbufmapped`, `sys_sendsyslog`) over the kernel's functions bound to `bsd`'s glue,
-//!   and adds what `/dev/klog` needs from `bsd` now that it is live: the five `cdevsw`
-//!   entry points (`logopen` .. `logkqfilter`, arm64's `cdevsw[7]`), and the console's
-//!   `cnwrite` and `constty || cn_devvp` for the kernel's `TtyDevsw` bridge, registered by
-//!   `initconsbuf` (N4.7b: the bridge is the terminal's, `kernel::tty::TtyDevsw`, and its
-//!   implementation `bsd`'s `kern/tty.rs`).
+//!   `msgbufmapped`, `sys_sendsyslog`) over the kernel's functions bound to `bsd`'s glue.
+//!   The five `cdevsw` entry points of `/dev/klog` and the terminal's bridge that
+//!   `initconsbuf` registered went with N8.8b.
 //! - `log_open` is [`log_open`], a function (LZ: the `LOG_OPEN` static): the flag is the
 //!   kernel's, in the glue's tables.
 //! - `msgbufp()`/`consbufp()` and `msgbuf_putchar(mbp, c)` are `kernel::base::log`'s
@@ -76,55 +72,22 @@
 //!   to a buffer leaves `log_mtx`.
 
 pub use kernel::base::log::{Buf, msgbuf_putchar, msgbufmapped};
-use kernel::file::uio::UioMove;
 
-use crate::kern::kern_subr::uiomove;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::SysSendsyslogArgs;
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Register};
-use crate::sys::uio::{Uio, UioRw};
-
-/// A device read's uio, as the kernel's log device moves bytes into it (`uiomove(9)`).
-struct LogUio<'a, 'b> {
-    uio: &'a mut Uio<'b>,
-}
-
-impl UioMove for LogUio<'_, '_> {
-    fn resid(&self) -> usize {
-        self.uio.uio_resid
-    }
-
-    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
-        uiomove(buf, self.uio)
-    }
-
-    fn nonblock(&self) -> bool {
-        false
-    }
-
-    fn is_write(&self) -> bool {
-        self.uio.uio_rw == UioRw::UIO_WRITE
-    }
-
-    fn set_resid(&mut self, resid: usize) {
-        self.uio.uio_resid = resid;
-    }
-}
+use crate::sys::types::Register;
 
 /// Hands the machine's static buffer to `initmsgbuf` (both machines' early init).
 pub fn init_static_msgbuf() {
     kernel::base::log::initmsgbuf();
 }
 
-/// `initconsbuf`: sets up the buffer that collects `/dev/console` output (`main`), and
-/// registers the console the kernel's `sendsyslog(2)` writes through.
+/// `initconsbuf`: sets up the buffer that collects `/dev/console` output (`main`).
 pub fn initconsbuf() {
     kernel::base::log::initconsbuf();
-    crate::kern::tty::register_devsw();
 }
 
 /// `log_open`: whether `/dev/klog` is open (`log()` also prints to the console when not).
@@ -135,31 +98,6 @@ pub fn log_open() -> bool {
 /// `logwakeup`: asks for the `/dev/klog` readers to be woken at the next tick.
 pub fn logwakeup() {
     kernel::base::log::logwakeup::<BsdProcGlue>();
-}
-
-/// `logopen` (`cdevsw[7].d_open`).
-pub fn logopen(_dev: Dev, _flags: i32, _mode: i32, _p: &Proc) -> Result<(), Errno> {
-    kernel::base::log::logopen::<BsdProcGlue>()
-}
-
-/// `logclose` (`cdevsw[7].d_close`).
-pub fn logclose(_dev: Dev, _flag: i32, _mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::base::log::logclose::<BsdProcGlue>(p)
-}
-
-/// `logread` (`cdevsw[7].d_read`).
-pub fn logread(_dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::base::log::logread::<BsdProcGlue>(&mut LogUio { uio }, flag)
-}
-
-/// `logioctl` (`cdevsw[7].d_ioctl`).
-pub fn logioctl(_dev: Dev, com: u64, data: &mut [u8], _flag: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::base::log::logioctl::<BsdProcGlue>(com, data, p)
-}
-
-/// `logkqfilter` (`cdevsw[7].d_kqfilter`).
-pub fn logkqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::base::log::logkqfilter::<BsdProcGlue>(kn)
 }
 
 /// `sendsyslog(2)` (`sysent[112]`, `NOLOCK`): the kernel's, for the calling thread.

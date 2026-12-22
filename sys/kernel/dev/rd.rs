@@ -87,6 +87,10 @@
 //!   nothing, as the C's clamp.
 //! - `rdlookup`'s reference is a counted handle ([`DevRef`]) dropped after `biodone`, as
 //!   the C's `device_unref`; the disk lock is a guard dropped on every path.
+//! - N8.8b: [`RdDev`] is rd(4)'s row in both tables of the device switch, its entries the
+//!   functions below. `disk_gone`'s walk of `cdevsw` finds it by its type
+//!   (`chr_major_of`), so a detach revokes the character nodes too, as the C's (the switch
+//!   named no `rd` before).
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -108,6 +112,7 @@ use sysdefs::file::fcntl::FWRITE;
 
 use crate::assert::kpanic;
 use crate::dev::autoconf::device_lookup;
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{Bus, DV_DISK, DevRef, Devclass, Device, Driver, Ident, Match, UnitTable};
 use crate::dev::disk::{
     Disk, DiskRef, LabelGeom, bounds_check_with_label, disk_attach, disk_closepart, disk_detach,
@@ -118,10 +123,11 @@ use crate::file::uio::Uio;
 use crate::fs::bio::{biodone, biowait};
 use crate::fs::buf::{B_ERROR, B_READ, B_WRITE, BufRef};
 use crate::fs::physio::{minphys, physio};
-use crate::fs::spec::try_devsw;
+use crate::fs::spec::chr_major_of;
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{VBLK, VCHR};
-use crate::proc::ProcGlue;
+use crate::fs::vops::IoBuf;
+use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSIZE`, `DEV_BSHIFT`.
 const DEV_BSIZE: usize = 512;
@@ -215,6 +221,15 @@ pub struct ByHand;
 /// `Typed` static and the fake `cfdata` that names it.
 pub struct RdDriver<G>(PhantomData<fn() -> G>);
 
+/// rd(4)'s two rows of the device switch, `cdev_disk_init(NRD,rd)` and
+/// `bdev_disk_init(NRD,rd)`: one driver, one type, both roles.
+pub struct RdDev<G>(PhantomData<fn() -> G>);
+
+impl<G> RdDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// The image lent by [`rd_root_image_set`], copied into the softc at attach.
 static RD_IMAGE: Mutexed<Image> = Mutexed::new(IPL_NONE, Image::EMPTY);
 
@@ -285,7 +300,7 @@ fn disk_gone<G: ProcGlue>(dv: &Device) {
     if let Ok(bmaj) = u32::try_from(findblkmajor(dv)) {
         vdevgone::<G>(bmaj, mn, mx, VBLK);
     }
-    if let Some(cmaj) = try_devsw::<G>().and_then(|sw| sw.chr_major(b"rd")) {
+    if let Some(cmaj) = chr_major_of::<G, RdDev<G>>() {
         vdevgone::<G>(cmaj, mn, mx, VCHR);
     }
 }
@@ -586,6 +601,88 @@ pub fn rddump(_dev: Dev, _blkno: Daddr, _va: usize, _size: usize) -> Result<(), 
 /// `rdsize`: rd is no swap device.
 pub fn rdsize(_dev: Dev) -> Daddr {
     -1
+}
+
+impl<G: ProcGlue> CharDevice<G> for RdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        rdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        rdclose(dev, fflag, devtype)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        rdread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        rdwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        rdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
+}
+
+impl<G: ProcGlue> BlockDevice<G> for RdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        rdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        rdclose(dev, fflag, devtype)
+    }
+
+    fn strategy(&self, bp: IoBuf) {
+        rdstrategy(bp.into_owned())
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        rdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
+        rddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    }
+
+    fn psize(&self, dev: Dev) -> Daddr {
+        rdsize(dev)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
 }
 
 /// Host tests: the unit table forgotten (its node is an earlier test's memory, leaked with

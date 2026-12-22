@@ -70,6 +70,8 @@
 //! - A device whose header is not set yet (an attach that found no memory) counts as dying.
 //!
 //! ## Redesign
+//! - N8.8b: [`UhidDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - N7.10b: uhid(4) is the kernel's, generic over the process glue (`UhidDriver<G>`; the
 //!   select record and the sleeps are `<G>`); `bsd` keeps the driver's static and the device
 //!   switch's six entry points over its glue until the switch moves (N8). LZ's softc was a
@@ -103,6 +105,7 @@ use sysdefs::file::filio::FIOASYNC;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, UnitTable};
 use crate::dev::usb::uhidev::{
     Uhidbus, Uhidev, UhidevAttachArg, UhidevChild, uhidev_close, uhidev_ioctl, uhidev_open,
@@ -116,8 +119,8 @@ use crate::file::event::{
     EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter,
 };
 use crate::file::select::{Selinfo, selwakeup};
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
@@ -134,6 +137,14 @@ pub const UHID_BSIZE: i32 = 1020;
 
 /// `NUHID`: `uhid* at uhidev?` is configured (`needs-count`; GENERIC has it).
 pub const NUHID: i32 = 1;
+
+/// uhid(4)'s row of the device switch, `cdev_usbdev_init(NUHID,uhid)`.
+pub struct UhidDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UhidDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `struct uhid_softc`.
 pub struct UhidSoftc<G: ProcGlue> {
@@ -275,7 +286,7 @@ pub fn uhid_detach<G: ProcGlue>(dev: &DevRef, sc: &UhidSoftc<G>, _flags: i32) ->
 
     // locate the major number
     let maj = try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"uhid").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, UhidDev<G>>().unwrap_or_else(|| sw.nchrdev())
     });
 
     // Nuke the vnodes for any open instances (calls close).
@@ -563,6 +574,46 @@ pub fn uhidkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
 
     Ok(())
 }
+
+impl<G: ProcGlue> CharDevice<G> for UhidDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        uhidopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        uhidclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        uhidread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        uhidwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        uhidioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        uhidkqfilter::<G>(dev, kn)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */
