@@ -375,7 +375,9 @@ fn copy_names<G: ProcGlue>(from: &Unveil<G>, to: &Unveil<G>) -> u32 {
 
 /// Walks up from the directory `dp` to the nearest one `p`'s process has unveiled: its slot,
 /// `None` when there is none up to the root or when `dp` is the root. `dp` itself does not
-/// count. It sleeps.
+/// count, but for the system's root in a process with a root of its own (`chroot(2)`): its `..`
+/// is itself, so a slot for it covers itself, and the walk of [`unveil_check_final`] ends
+/// there. It sleeps.
 fn unveil_find_cover<G: ProcGlue>(dp: &'static Vnode<G>, p: &Thread<G>) -> UvIdx {
     let root = proc_root(p);
     let is_root = |vp: &Vnode<G>| root.is_some_and(|r| ptr::eq(r, vp));
@@ -463,6 +465,8 @@ fn unveil_add_vnode<'a, G: ProcGlue>(p: &'a Thread<G>, vp: &'static Vnode<G>) ->
     kassert!((n as usize) < UNVEIL_MAX_VNODES);
 
     let uv = &table[n as usize];
+    // A slot nothing uses has no names: a new table's, or one `unveil_destroy` emptied.
+    kassert!(uv.uv_names.read().is_none());
     uv.uv_flags.set(0);
     uv.uv_vp.set(Some(vp));
     pr.ps_uvvcount.set(n + 1);
@@ -724,7 +728,10 @@ pub fn unveil_removevnode<G: ProcGlue>(vp: &'static Vnode<G>) {
             uv.uv_flags.set(0);
 
             if vp.uvcount() == 0 {
-                kpanic(format_args!("vp {vp:p}, v_uvcount of 0 with an unveil"));
+                kpanic(format_args!(
+                    "vp {vp:p}, v_uvcount of {} should be 0",
+                    vp.uvcount()
+                ));
             }
             vrele(vp);
             vp.set_uvcount(vp.uvcount() - 1);
@@ -838,7 +845,8 @@ mod tests {
 
     /// The slot of node `i` of the root's mount in the process's table.
     fn slot_of(pr: &Process<G>, i: usize) -> Option<&Unveil<G>> {
-        slot(pr, unveil_lookup(vnode_of(i)?, pr))
+        let mp = rootvnode::<G>()?.mount()?;
+        slot(pr, unveil_lookup(vnode_in(mp, i)?, pr))
     }
 
     /// Whether the process's accounting has a violation of unveil, which it then forgets.
@@ -1078,6 +1086,77 @@ mod tests {
         assert_eq!(sys_chdir(p, up(0, b"..")), Err(Errno::ENOENT));
         crate::testutil::set_copy_kernel(false);
         unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// A mount point between a directory and what is unveiled above it: the walk for a cover
+    /// and a lookup's `..` go from the root of the mounted file system to the directory above
+    /// the one it covers.
+    #[test]
+    fn covers_and_dotdot_cross_a_mount_point() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let root = rootvnode::<G>().unwrap();
+        let dev = testfs::vget_node(root.mount().unwrap(), DEV).unwrap();
+        let _ = crate::fs::vops::vop_unlock(dev);
+        let mp = mount_on(dev);
+        let slot_in = |i| unveil_lookup(vnode_in(mp, i).unwrap(), pr);
+
+        assert_eq!(unveil(p, b"/", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/dev/a/c", b"rw"), Ok(()));
+        assert!(slots(pr)[0].is_of(Some(root)));
+        assert_eq!(slot_in(C), Some(1));
+        // The slot is the mounted file system's directory, not /a/c.
+        assert_eq!(access(p, b"/a/c", R), Ok(()));
+        assert!(vnode_in(root.mount().unwrap(), C).is_some());
+        assert!(slot_of(pr, C).is_none());
+        assert_eq!(slots(pr)[1].cover(), Some(0));
+
+        // From inside, and from a directory only the cover shows.
+        let table: [(&[u8], &[u8], Result<(), Errno>); 12] = [
+            (b"/dev/a/c", b".", Ok(())),
+            (b"/dev/a/c", b"d", Ok(())),
+            (b"/dev/a/c", b"..", Err(Errno::EACCES)),
+            (b"/dev/a/c", b"../c/d", Ok(())),
+            (b"/dev/a/c", b"../../..", Err(Errno::EACCES)),
+            (b"/dev/a/c", b"../../../f", Err(Errno::EACCES)),
+            (b"/dev/a/c", b"../../../dev/a/c/d", Ok(())),
+            (b"/dev/a", b".", Err(Errno::EACCES)),
+            (b"/dev/a", b"c/d", Ok(())),
+            (b"/dev/a", b"../..", Err(Errno::EACCES)),
+            (b"/dev", b"..", Err(Errno::EACCES)),
+            (b"/", b"dev/..", Err(Errno::EACCES)),
+        ];
+        for (cwd, path, write) in table {
+            assert_eq!(sys_chdir(p, up(0, cwd)), Ok(()));
+            let at = std::string::String::from_utf8_lossy(path);
+            assert_eq!(access(p, path, R), Ok(()), "{at} from {cwd:?}");
+            assert_eq!(access(p, path, W), write, "{at} from {cwd:?}");
+        }
+        assert_eq!(look(p, b"/dev/..", LOOKUP, FOLLOW, R), Ok(Some(ROOT)));
+        assert_eq!(access(p, b"/dev/..", W), Err(Errno::EACCES));
+        assert_eq!(sys_chdir(p, up(0, b"/")), Ok(()));
+        unveil_destroy(pr);
+
+        // The mounted root alone: what is above it, and the way back into it.
+        assert_eq!(unveil(p, b"/dev", b"r"), Ok(()));
+        assert_eq!(slot_in(ROOT), Some(0));
+        assert_eq!(slots(pr)[0].cover(), None);
+        assert_eq!(access(p, b"/dev/a/b", R), Ok(()));
+        for hidden in [&b"/a"[..], b"/a/b", b"/", b"/dev/..", b"/dev/../a", b"."] {
+            assert_eq!(access(p, hidden, R), Err(Errno::ENOENT), "{hidden:?}");
+        }
+        assert_eq!(sys_chdir(p, up(0, b"/dev/a")), Ok(()));
+        assert_eq!(access(p, b"b", R), Ok(()));
+        assert_eq!(access(p, b"..", R), Ok(()));
+        for hidden in [&b"../.."[..], b"../../a", b"../../a/b"] {
+            assert_eq!(access(p, hidden, R), Err(Errno::ENOENT), "{hidden:?}");
+        }
+        assert_eq!(access(p, b"../../dev/a/b", R), Ok(()));
+        unveil_destroy(pr);
+
+        assert_eq!(sys_chdir(p, up(0, b"/")), Ok(()));
+        assert_eq!(sys_unmount(another_thread(2), up(2, b"/dev"), 0), Ok(()));
         assert_eq!(uvcounts(), [0; N]);
     }
 
@@ -1626,6 +1705,15 @@ mod tests {
         assert_eq!(access(p, b"/console", R), Ok(()));
         assert_eq!(access(p, b"/../console", R), Ok(()));
         assert_eq!(access(p, b"../b", R), Err(Errno::ENOENT));
+        unveil_destroy(pr);
+
+        // A name in the system's root: its directory's `..` is itself, so the slot covers
+        // itself, and the walk over the covers ends there.
+        assert_eq!(unveil(p, b"../../f", b"r"), Ok(()));
+        assert_eq!(slots(pr)[0].cover(), Some(0));
+        assert_eq!(access(p, b"../../f", R), Ok(()));
+        assert_eq!(access(p, b"../../a", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"d", R), Err(Errno::ENOENT));
         unveil_destroy(pr);
         assert_eq!(uvcounts(), [0; N]);
         vrele(p.fd().rdir().unwrap());

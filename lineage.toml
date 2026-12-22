@@ -29174,7 +29174,7 @@ notes = "N8.9a: unveil(2)'s table (an owned array per process, OnceStatic<MArray
 lz = "sys/kern/kern_unveil.rs::Unveil::default"
 native = []
 kind = "dropped"
-reason = "table() makes a process's array of empty slots itself (MArray::try_from_fn over Unveil::new); nothing else needs a default slot"
+reason = "table() makes a process's array of empty slots itself (MArray::new over Unveil::new); nothing else needs a default slot"
 
 [[module.fn]]
 lz = "sys/kern/kern_unveil.rs::uvpaths"
@@ -29198,9 +29198,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/kern_unveil.rs::nameptr_str"
-native = []
-kind = "dropped"
-reason = "the kernel's Componentname lends its name as a slice (Componentname::name)"
+native = ["sys/kernel/fs/namei.rs::Componentname::name_rest"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/kern_unveil.rs::unvname_new"
