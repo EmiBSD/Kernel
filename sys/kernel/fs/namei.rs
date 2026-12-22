@@ -87,6 +87,7 @@ use hal::mem::pool::{PR_WAITOK, PoolBox};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
 
+use super::unveil::UvIdx;
 use super::vnode::Vnode;
 use super::vops::Cred;
 use crate::assert::{kassert, kpanic};
@@ -355,6 +356,9 @@ pub struct Nameidata<'a, G: ProcGlue> {
     pub ni_loopcnt: u64,
     /// `ni_unveil_match`: last matching unveil component (the glue's; `Default` is NULL).
     pub ni_unveil_match: <G::FileGlue as FileGlue>::UnveilMatch,
+    /// `ni_unveil_match` of the kernel's own table (`fs::unveil`), which takes its name when
+    /// the glue's goes.
+    pub ni_uv: UvIdx,
     /// `ni_cnd`: lookup parameters.
     pub ni_cnd: Componentname<'a, G>,
 }

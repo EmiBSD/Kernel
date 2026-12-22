@@ -215,6 +215,7 @@ pub fn ndinitat<'a, G: ProcGlue>(
         ni_next: 0,
         ni_loopcnt: 0,
         ni_unveil_match: Default::default(),
+        ni_uv: None,
         // memset(0): no credentials until namei sets them.
         ni_cnd: Componentname::new(op, flags, p, Cred::NULL),
     }
@@ -499,6 +500,7 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
             dp = rootdir;
             vref(dp);
             ndp.ni_unveil_match = Default::default();
+            ndp.ni_uv = None;
             G::unveil_check_component(p, ndp, dp);
             if ndp.ni_cnd.cn_flags & (REALPATH | EXECPATH) != 0 {
                 rp_root(&mut ndp.ni_cnd);
@@ -771,6 +773,7 @@ fn lookup_walk<G: ProcGlue>(
                             ndp.ni_vp = Some(st.dp);
                             vref(st.dp);
                             ndp.ni_unveil_match = Default::default();
+                            ndp.ni_uv = None;
                             break 'nextname;
                         }
                         if st.dp.flag() & VROOT == 0 || ndp.ni_cnd.cn_flags & NOCROSSMOUNT != 0 {

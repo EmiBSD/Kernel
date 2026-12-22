@@ -231,8 +231,8 @@ use core::ops::Deref;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize,
-    Ordering,
+    AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64,
+    AtomicUsize, Ordering,
 };
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
@@ -557,6 +557,12 @@ word!(
     I64Word,
     AtomicI64,
     i64
+);
+word!(
+    /// An `int` member that is only zero or not.
+    BoolWord,
+    AtomicBool,
+    bool
 );
 word!(
     /// A `vaddr_t`/`size_t` member, or an address kept as a number.
@@ -1898,6 +1904,18 @@ pub struct Process<G: ProcGlue> {
     pub ps_pledge: AtomicU64,
     /// \[m\] `ps_execpledge`.
     pub ps_execpledge: U64Word,
+    /// \[K\] `ps_uvpaths`: the unveils (`kernel::fs::unveil`), a table made by the first
+    /// `unveil(2)` or by `fork1` for an unveiled parent's child, and the process's until it
+    /// goes; `unveil_destroy` empties it.
+    pub ps_uvpaths: OnceStatic<MArray<crate::fs::unveil::Unveil<G>>>,
+    /// \[K\] The C's `ps_uvpaths != NULL`: the process has unveiled, its paths are checked.
+    pub ps_uvactive: BoolWord,
+    /// \[K\] `ps_uvvcount`: the slots of `ps_uvpaths` in use.
+    pub ps_uvvcount: U32Word,
+    /// \[K\] `ps_uvncount`: the names unveiled in all of them.
+    pub ps_uvncount: U32Word,
+    /// \[K\] `ps_uvdone`: no more `unveil(2)`.
+    pub ps_uvdone: BoolWord,
     /// \[m\] `ps_kbind_cookie`.
     pub ps_kbind_cookie: I64Word,
     /// \[m\] `ps_kbind_addr`.
@@ -1984,6 +2002,11 @@ impl<G: ProcGlue> Process<G> {
             ps_acflag: U32Word::new(0),
             ps_pledge: AtomicU64::new(0),
             ps_execpledge: U64Word::new(0),
+            ps_uvpaths: OnceStatic::new(),
+            ps_uvactive: BoolWord::new(false),
+            ps_uvvcount: U32Word::new(0),
+            ps_uvncount: U32Word::new(0),
+            ps_uvdone: BoolWord::new(false),
             ps_kbind_cookie: I64Word::new(0),
             ps_kbind_addr: UsizeWord::new(0),
             ps_start: TimespecWord::new(),

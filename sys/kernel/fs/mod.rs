@@ -60,6 +60,7 @@ pub mod testfs;
 #[cfg(feature = "tmpfs")]
 pub mod tmpfs;
 pub mod ufs;
+pub mod unveil;
 pub mod vnode;
 pub mod vnops;
 pub mod vops;

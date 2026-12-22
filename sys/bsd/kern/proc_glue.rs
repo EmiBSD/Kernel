@@ -580,6 +580,11 @@ impl ProcGlue for BsdProcGlue {
 
     /// The unveils copied.
     fn process_forked(parent: &Process, child: &Process) {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            crate::kern::kern_unveil::tests::both_copy(parent, child);
+            return;
+        }
         crate::kern::kern_unveil::unveil_copy(parent, child);
     }
 
@@ -620,6 +625,11 @@ impl ProcGlue for BsdProcGlue {
         ni: &mut crate::sys::namei::Nameidata<'_>,
         dp: &'static crate::sys::vnode::Vnode,
     ) {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            crate::kern::kern_unveil::tests::both_start(p, ni, dp);
+            return;
+        }
         crate::kern::kern_unveil::unveil_start_relative(p, ni, dp);
     }
 
@@ -628,6 +638,11 @@ impl ProcGlue for BsdProcGlue {
         ni: &mut crate::sys::namei::Nameidata<'_>,
         dp: &'static crate::sys::vnode::Vnode,
     ) {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            crate::kern::kern_unveil::tests::both_component(p, ni, dp);
+            return;
+        }
         crate::kern::kern_unveil::unveil_check_component(p, ni, dp);
     }
 
@@ -635,13 +650,17 @@ impl ProcGlue for BsdProcGlue {
         p: &Proc,
         ni: &mut crate::sys::namei::Nameidata<'_>,
     ) -> Result<(), Errno> {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            return crate::kern::kern_unveil::tests::both_final(p, ni);
+        }
         crate::kern::kern_unveil::unveil_check_final(p, ni)
     }
 
     fn unveil_state(pr: &Process) -> kernel::proc::UnveilState {
         kernel::proc::UnveilState {
-            paths: !pr.ps_uvpaths.get().is_null(),
-            done: pr.ps_uvdone.get() != 0,
+            paths: !pr.g.ps_uvpaths.get().is_null(),
+            done: pr.g.ps_uvdone.get() != 0,
         }
     }
 
@@ -676,19 +695,28 @@ impl ProcGlue for BsdProcGlue {
         ni: &crate::sys::namei::Nameidata<'_>,
         permissions: &[u8],
     ) -> Result<(), Errno> {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            return crate::kern::kern_unveil::tests::both_add(p, ni, permissions);
+        }
         crate::kern::kern_unveil::unveil_add(p, ni, permissions)
     }
 
     fn unveil_removevnode(vp: &'static crate::sys::vnode::Vnode) {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            crate::kern::kern_unveil::tests::both_remove(vp);
+            return;
+        }
         crate::kern::kern_unveil::unveil_removevnode(vp);
     }
 
     fn unveil_set_done(pr: &Process) {
-        pr.ps_uvdone.set(1);
+        pr.g.ps_uvdone.set(1);
     }
 
     fn unveil_clear_done(pr: &Process) {
-        pr.ps_uvdone.set(0);
+        pr.g.ps_uvdone.set(0);
     }
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
@@ -770,6 +798,11 @@ impl ProcGlue for BsdProcGlue {
     }
 
     fn unveil_destroy(pr: &Process) {
+        #[cfg(test)]
+        if crate::kern::kern_unveil::tests::shadowed() {
+            crate::kern::kern_unveil::tests::both_destroy(pr);
+            return;
+        }
         crate::kern::kern_unveil::unveil_destroy(pr);
     }
 }

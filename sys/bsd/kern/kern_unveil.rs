@@ -169,7 +169,7 @@ impl Default for Unveil {
 
 /// `pr->ps_uvpaths` as the slice of its `UNVEIL_MAX_VNODES` slots, or `None` while NULL.
 fn uvpaths(pr: &Process) -> Option<&[Unveil]> {
-    let paths = pr.ps_uvpaths.get();
+    let paths = pr.g.ps_uvpaths.get();
     if paths.is_null() {
         return None;
     }
@@ -359,47 +359,47 @@ pub fn unveil_namelookup<'a>(uv: &'a Unveil, name: &[u8]) -> Option<&'a Unvname>
 /// the names, and frees the table.
 pub fn unveil_destroy(ps: &Process) {
     if let Some(paths) = uvpaths(ps) {
-        let count = ps.ps_uvvcount.get().max(0) as usize;
+        let count = ps.g.ps_uvvcount.get().max(0) as usize;
         for uv in &paths[..count] {
             // skip any vnodes zapped by unveil_removevnode
             if let Some(vp) = uv.uv_vp.get() {
                 vp.set_uvcount(vp.uvcount() - 1);
                 vrele(vp);
             }
-            ps.ps_uvncount
-                .set(ps.ps_uvncount.get() - unveil_delete_names(uv));
+            ps.g.ps_uvncount
+                .set(ps.g.ps_uvncount.get() - unveil_delete_names(uv));
             uv.uv_vp.set(None);
             uv.uv_flags.set(0);
         }
     }
 
-    kassert!(ps.ps_uvncount.get() == 0);
-    if let Some(paths) = NonNull::new(ps.ps_uvpaths.get_mut()) {
+    kassert!(ps.g.ps_uvncount.get() == 0);
+    if let Some(paths) = NonNull::new(ps.g.ps_uvpaths.get_mut()) {
         free(
             paths.cast::<u8>(),
             M_PROC,
             UNVEIL_MAX_VNODES * size_of::<Unveil>(),
         );
     }
-    ps.ps_uvvcount.set(0);
-    ps.ps_uvpaths.set(ptr::null_mut());
+    ps.g.ps_uvvcount.set(0);
+    ps.g.ps_uvpaths.set(ptr::null_mut());
 }
 
 /// `unveil_copy(parent, child)`: gives a new process its parent's unveils (`fork1`).
 pub fn unveil_copy(parent: &Process, child: &Process) {
-    child.ps_uvdone.set(parent.ps_uvdone.get());
-    if parent.ps_uvvcount.get() == 0 {
+    child.g.ps_uvdone.set(parent.g.ps_uvdone.get());
+    if parent.g.ps_uvvcount.get() == 0 {
         return;
     }
 
-    child.ps_uvpaths.set(unveil_alloc());
+    child.g.ps_uvpaths.set(unveil_alloc());
     let Some(to_paths) = uvpaths(child) else {
         return;
     };
 
-    child.ps_uvncount.set(0);
+    child.g.ps_uvncount.set(0);
     if let Some(from_paths) = uvpaths(parent) {
-        let count = parent.ps_uvvcount.get().max(0) as usize;
+        let count = parent.g.ps_uvvcount.get().max(0) as usize;
         for (from, to) in from_paths[..count].iter().zip(to_paths) {
             to.uv_vp.set(from.uv_vp.get());
             if let Some(vp) = to.uv_vp.get() {
@@ -411,7 +411,7 @@ pub fn unveil_copy(parent: &Process, child: &Process) {
             rw_enter_read(&from.uv_lock);
             for unvn in from.uv_names.iter() {
                 if unveil_add_name_unlocked(to, unvn.name(), unvn.un_flags.get()) {
-                    child.ps_uvncount.set(child.ps_uvncount.get() + 1);
+                    child.g.ps_uvncount.set(child.g.ps_uvncount.get() + 1);
                 }
             }
             rw_exit_read(&from.uv_lock);
@@ -419,7 +419,7 @@ pub fn unveil_copy(parent: &Process, child: &Process) {
             to.uv_cover.set(from.uv_cover.get());
         }
     }
-    child.ps_uvvcount.set(parent.ps_uvvcount.get());
+    child.g.ps_uvvcount.set(parent.g.ps_uvvcount.get());
 }
 
 /// Walk up from vnode `dp`, until we find a matching unveil, or the root vnode. Returns -1 if
@@ -500,7 +500,7 @@ pub fn unveil_lookup<'a>(
     }
 
     let uv = uvpaths(pr)?;
-    let count = pr.ps_uvvcount.get().max(0) as usize;
+    let count = pr.g.ps_uvvcount.get().max(0) as usize;
     for (i, u) in uv[..count].iter().enumerate() {
         if vp_eq(Some(vp), u.uv_vp.get()) {
             kassert!(vp.uvcount() > 0);
@@ -539,10 +539,10 @@ pub fn unveil_add_vnode<'a>(p: &'a Proc, vp: &'static Vnode) -> &'a Unveil {
         panic(format_args!("unveil_add_vnode: no unveil table"));
     };
 
-    kassert!(pr.ps_uvvcount.get() < UNVEIL_MAX_VNODES as isize);
+    kassert!(pr.g.ps_uvvcount.get() < UNVEIL_MAX_VNODES as isize);
 
-    let idx = pr.ps_uvvcount.get() as usize;
-    pr.ps_uvvcount.set(pr.ps_uvvcount.get() + 1);
+    let idx = pr.g.ps_uvvcount.get() as usize;
+    pr.g.ps_uvvcount.set(pr.g.ps_uvvcount.get() + 1);
     let uv = &paths[idx];
     rw_init(&uv.uv_lock, "unveil");
     uv.uv_names.init();
@@ -577,12 +577,12 @@ pub fn unveil_add(p: &Proc, ndp: &Nameidata<'_>, permissions: &[u8]) -> Result<(
 
     let flags = unveil_parsepermissions(permissions)?;
 
-    if pr.ps_uvpaths.get().is_null() {
-        pr.ps_uvpaths.set(unveil_alloc());
+    if pr.g.ps_uvpaths.get().is_null() {
+        pr.g.ps_uvpaths.set(unveil_alloc());
     }
 
-    if pr.ps_uvvcount.get() >= UNVEIL_MAX_VNODES as isize
-        || pr.ps_uvncount.get() >= UNVEIL_MAX_NAMES
+    if pr.g.ps_uvvcount.get() >= UNVEIL_MAX_VNODES as isize
+        || pr.g.ps_uvncount.get() >= UNVEIL_MAX_NAMES
     {
         return Err(Errno::E2BIG);
     }
@@ -633,7 +633,7 @@ pub fn unveil_add(p: &Proc, ndp: &Nameidata<'_>, permissions: &[u8]) -> Result<(
     }
 
     if unveil_add_name(uv, name, flags) {
-        pr.ps_uvncount.set(pr.ps_uvncount.get() + 1);
+        pr.g.ps_uvncount.set(pr.g.ps_uvncount.get() + 1);
     }
 
     Ok(())
@@ -667,7 +667,7 @@ pub fn unveil_covered<'a>(
         let cover = u.uv_cover.get();
         if cover >= 0 {
             let pr = p.process();
-            kassert!(cover < pr.ps_uvvcount.get());
+            kassert!(cover < pr.g.ps_uvvcount.get());
             return uvpaths(pr).map(|paths| &paths[cover as usize]);
         }
         return None;
@@ -681,7 +681,7 @@ pub fn unveil_covered<'a>(
 pub fn unveil_start_relative(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnode) {
     let pr = p.process();
 
-    if pr.ps_uvpaths.get().is_null() {
+    if pr.g.ps_uvpaths.get().is_null() {
         return;
     }
 
@@ -689,7 +689,7 @@ pub fn unveil_start_relative(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnod
     if uv.is_none() {
         let uvi = unveil_find_cover(dp, p);
         if uvi >= 0 {
-            kassert!(uvi < pr.ps_uvvcount.get());
+            kassert!(uvi < pr.g.ps_uvvcount.get());
             uv = uvpaths(pr).map(|paths| &paths[uvi as usize]);
         }
     }
@@ -704,7 +704,7 @@ pub fn unveil_start_relative(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnod
 pub fn unveil_check_component(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnode) {
     let pr = p.process();
 
-    if ni.ni_pledge == PLEDGE_UNVEIL || pr.ps_uvpaths.get().is_null() {
+    if ni.ni_pledge == PLEDGE_UNVEIL || pr.g.ps_uvpaths.get().is_null() {
         return;
     }
     if ni.ni_cnd.cn_flags & BYPASSUNVEIL != 0 {
@@ -747,7 +747,7 @@ fn unveil_refuse(pr: &Process, flags: u8) -> Errno {
 pub fn unveil_check_final(p: &Proc, ni: &mut Nameidata<'_>) -> Result<(), Errno> {
     let pr = p.process();
 
-    if ni.ni_pledge == PLEDGE_UNVEIL || pr.ps_uvpaths.get().is_null() {
+    if ni.ni_pledge == PLEDGE_UNVEIL || pr.g.ps_uvpaths.get().is_null() {
         return Ok(());
     }
 
@@ -864,7 +864,7 @@ pub fn unveil_removevnode(vp: &'static Vnode) {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for `kern_unveil.c`: the permission strings, the flag matching, the name tree,
     // and `unveil(2)` end to end over `testfs` (`vfs_subr.rs`): `sys_unveil` adds
     // directories and names, and `namei` then allows, refuses (`EACCES`) or hides (`ENOENT`)
@@ -875,12 +875,17 @@ mod tests {
     use std::{assert, assert_eq, boxed::Box, vec::Vec};
 
     use super::*;
-    use crate::kern::proc_glue::{proc_tables, test_pooled_process, test_process, test_thread};
+    use kernel::fs::namei::{LOCKLEAF, LOCKPARENT};
+    use kernel::proc::ProcGlue;
+
+    use crate::kern::proc_glue::{
+        BsdProcGlue, proc_tables, test_pooled_process, test_process, test_thread,
+    };
     use crate::kern::vfs_subr::tests::testfs::{self, A, C, LONG, N, ROOT, any_locked, usecounts};
     use crate::kern::vfs_syscalls::sys_unveil;
     use crate::machine::Machine;
     use crate::machine::cpu::Cpu;
-    use crate::sys::namei::LOOKUP;
+    use crate::sys::namei::{CREATE, LOOKUP};
     use crate::sys::namei::{FOLLOW, NiDirp};
     use crate::sys::namei::{namei, ndinit};
     use crate::sys::systm::SysArgs;
@@ -1025,8 +1030,8 @@ mod tests {
         assert_eq!(access(p, b"/a/b", UNVEIL_READ | UNVEIL_WRITE), Ok(()));
 
         assert_eq!(unveil(p, Some(b"/a/c"), Some(b"r")), Ok(()));
-        assert!(!pr.ps_uvpaths.get().is_null());
-        assert_eq!(pr.ps_uvvcount.get(), 1);
+        assert!(!pr.g.ps_uvpaths.get().is_null());
+        assert_eq!(pr.g.ps_uvvcount.get(), 1);
         assert_eq!(uvcounts()[C], 1);
 
         assert_eq!(access(p, b"/a/c", UNVEIL_READ), Ok(()));
@@ -1048,8 +1053,8 @@ mod tests {
 
         // Exec (no execpromises) and exit drop the table and every reference.
         unveil_destroy(pr);
-        assert!(pr.ps_uvpaths.get().is_null());
-        assert_eq!(pr.ps_uvvcount.get(), 0);
+        assert!(pr.g.ps_uvpaths.get().is_null());
+        assert_eq!(pr.g.ps_uvvcount.get(), 0);
         assert_eq!(uvcounts(), [0; N]);
         assert_eq!(usecounts(), before);
         assert_eq!(access(p, b"/a/b", UNVEIL_READ), Ok(()));
@@ -1063,8 +1068,8 @@ mod tests {
 
         // A file: its directory gets a slot with flags 0, the name its own flags.
         assert_eq!(unveil(p, Some(b"/a/b"), Some(b"rw")), Ok(()));
-        assert_eq!(pr.ps_uvvcount.get(), 1);
-        assert_eq!(pr.ps_uvncount.get(), 1);
+        assert_eq!(pr.g.ps_uvvcount.get(), 1);
+        assert_eq!(pr.g.ps_uvncount.get(), 1);
         assert_eq!(uvcounts()[A], 1);
         assert_eq!(access(p, b"/a/b", UNVEIL_READ | UNVEIL_WRITE), Ok(()));
         assert_eq!(access(p, b"/a/b", UNVEIL_EXEC), Err(Errno::EACCES));
@@ -1075,18 +1080,18 @@ mod tests {
 
         // Re-unveiling the name replaces its flags; no new name.
         assert_eq!(unveil(p, Some(b"/a/b"), Some(b"x")), Ok(()));
-        assert_eq!(pr.ps_uvncount.get(), 1);
+        assert_eq!(pr.g.ps_uvncount.get(), 1);
         assert_eq!(access(p, b"/a/b", UNVEIL_EXEC), Ok(()));
         assert_eq!(access(p, b"/a/b", UNVEIL_READ), Err(Errno::EACCES));
 
         // A name that does not exist yet can be unveiled for creation.
         assert_eq!(unveil(p, Some(b"/a/new"), Some(b"c")), Ok(()));
-        assert_eq!(pr.ps_uvncount.get(), 2);
+        assert_eq!(pr.g.ps_uvncount.get(), 2);
         assert_eq!(uvcounts()[A], 1);
 
         // Unveiling the root read-only covers /a: its other names become readable, not writable.
         assert_eq!(unveil(p, Some(b"/"), Some(b"r")), Ok(()));
-        assert_eq!(pr.ps_uvvcount.get(), 2);
+        assert_eq!(pr.g.ps_uvvcount.get(), 2);
         assert_eq!(uvcounts()[ROOT], 1);
         assert_eq!(access(p, &long, UNVEIL_READ), Ok(()));
         assert_eq!(access(p, &long, UNVEIL_WRITE), Err(Errno::EACCES));
@@ -1097,7 +1102,7 @@ mod tests {
 
         // Unveiling /a itself (a directory already in the table) sets its flags in place.
         assert_eq!(unveil(p, Some(b"/a"), Some(b"rwc")), Ok(()));
-        assert_eq!(pr.ps_uvvcount.get(), 2);
+        assert_eq!(pr.g.ps_uvvcount.get(), 2);
         assert_eq!(uvcounts()[A], 1);
         assert_eq!(access(p, &long, UNVEIL_WRITE), Ok(()));
         // ... and "" hides it: ENOENT, not EACCES.
@@ -1106,7 +1111,7 @@ mod tests {
         assert!(!any_locked());
 
         unveil_destroy(pr);
-        assert_eq!(pr.ps_uvncount.get(), 0);
+        assert_eq!(pr.g.ps_uvncount.get(), 0);
         assert_eq!(uvcounts(), [0; N]);
         assert_eq!(usecounts(), before);
     }
@@ -1150,13 +1155,13 @@ mod tests {
         assert_eq!(pr.ps_single.get(), ptr::null());
 
         // E2BIG once the names are used up.
-        pr.ps_uvncount.set(UNVEIL_MAX_NAMES);
+        pr.g.ps_uvncount.set(UNVEIL_MAX_NAMES);
         assert_eq!(unveil(p, Some(b"/a/b"), Some(b"r")), Err(Errno::E2BIG));
-        pr.ps_uvncount.set(0);
+        pr.g.ps_uvncount.set(0);
 
         // unveil(NULL, NULL) locks the table.
         assert_eq!(unveil(p, None, None), Ok(()));
-        assert_eq!(pr.ps_uvdone.get(), 1);
+        assert_eq!(pr.g.ps_uvdone.get(), 1);
         assert_eq!(unveil(p, Some(b"/"), Some(b"r")), Err(Errno::EPERM));
         unveil_destroy(pr);
         assert_eq!(uvcounts(), [0; N]);
@@ -1170,13 +1175,13 @@ mod tests {
 
         assert_eq!(unveil(p, Some(b"/a/c"), Some(b"r")), Ok(()));
         assert_eq!(unveil(p, Some(b"/a/b"), Some(b"w")), Ok(()));
-        pr.ps_uvdone.set(1);
+        pr.g.ps_uvdone.set(1);
 
         let child = test_pooled_process(2);
         unveil_copy(pr, child);
-        assert_eq!(child.ps_uvdone.get(), 1);
-        assert_eq!(child.ps_uvvcount.get(), 2);
-        assert_eq!(child.ps_uvncount.get(), 1);
+        assert_eq!(child.g.ps_uvdone.get(), 1);
+        assert_eq!(child.g.ps_uvvcount.get(), 2);
+        assert_eq!(child.g.ps_uvncount.get(), 1);
         assert_eq!(uvcounts()[C], 2);
         assert_eq!(uvcounts()[A], 2);
         let cuv = unveil_lookup(testfs::vnode_of(A).unwrap(), child, None).unwrap();
@@ -1189,7 +1194,7 @@ mod tests {
         let empty = test_process(3);
         let grandchild = test_process(4);
         unveil_copy(empty, grandchild);
-        assert!(grandchild.ps_uvpaths.get().is_null());
+        assert!(grandchild.g.ps_uvpaths.get().is_null());
 
         // Both processes on allprocess: unmount drops their unveils of /a/c.
         // Two leaked processes in no list, taken off again below; the lists and the walk
@@ -1207,7 +1212,7 @@ mod tests {
         let mut pos = 0;
         assert!(unveil_lookup(cvp, pr, Some(&mut pos)).is_none());
         assert_eq!(pos, -1);
-        assert_eq!(pr.ps_uvvcount.get(), 2); // the slot stays, zapped
+        assert_eq!(pr.g.ps_uvvcount.get(), 2); // the slot stays, zapped
         {
             let mut w = hal::sync::klock::witness();
             let all = &proc_tables().allprocess;
@@ -1241,6 +1246,271 @@ mod tests {
         assert!(!any_locked());
         unveil_destroy(pr);
         assert_eq!(uvcounts(), [0; N]);
+    }
+
+    // The two copies side by side (N8.9a): while a test turns the shadow on, the glue's hooks
+    // run the kernel's `fs::unveil` after this file's on the same lookup and the same process,
+    // each with a table of its own, and any difference ends the test.
+
+    std::thread_local! {
+        static SHADOW: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the hooks run both copies.
+    pub(crate) fn shadowed() -> bool {
+        SHADOW.with(Cell::get)
+    }
+
+    /// This file's table as `kernel::fs::unveil::unveil_rows` gives the kernel's.
+    fn rows(pr: &Process) -> Vec<kernel::fs::unveil::UnveilRow> {
+        let n = usize::try_from(pr.g.ps_uvvcount.get()).unwrap();
+        uvpaths(pr).map_or_else(Vec::new, |t| {
+            t[..n]
+                .iter()
+                .map(|uv| {
+                    (
+                        uv.uv_vp.get().map_or(0, |vp| ptr::from_ref(vp).addr()),
+                        i16::try_from(uv.uv_cover.get()).unwrap(),
+                        uv.uv_flags.get(),
+                        uv.uv_names
+                            .iter()
+                            .map(|n| (n.name().to_vec(), n.un_flags.get()))
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The two tables are one and the same.
+    fn same_table(pr: &Process) {
+        assert_eq!(rows(pr), kernel::fs::unveil::unveil_rows(pr));
+        assert_eq!(pr.g.ps_uvpaths.get().is_null(), !pr.ps_uvactive.get());
+        assert_eq!(pr.g.ps_uvncount.get(), pr.ps_uvncount.get() as usize);
+        assert_eq!(pr.g.ps_uvdone.get() != 0, pr.ps_uvdone.get());
+    }
+
+    /// The two lookups have the same match.
+    fn same_match(p: &Proc, ni: &Nameidata<'_>) {
+        let at = unveil_match(ni, p.process()).map(|m| {
+            let t = uvpaths(p.process()).unwrap();
+            t.iter().position(|uv| ptr::eq(uv, m)).unwrap()
+        });
+        assert_eq!(at, ni.ni_uv.map(usize::from));
+    }
+
+    pub(crate) fn both_copy(parent: &Process, child: &Process) {
+        unveil_copy(parent, child);
+        kernel::fs::unveil::unveil_copy(parent, child);
+        same_table(child);
+    }
+
+    pub(crate) fn both_destroy(pr: &Process) {
+        unveil_destroy(pr);
+        kernel::fs::unveil::unveil_destroy(pr);
+        same_table(pr);
+    }
+
+    pub(crate) fn both_remove(vp: &'static Vnode) {
+        unveil_removevnode(vp);
+        kernel::fs::unveil::unveil_removevnode(vp);
+        assert_eq!(vp.uvcount(), 0);
+    }
+
+    pub(crate) fn both_start(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnode) {
+        unveil_start_relative(p, ni, dp);
+        kernel::fs::unveil::unveil_start_relative(p, ni, dp);
+        same_match(p, ni);
+    }
+
+    pub(crate) fn both_component(p: &Proc, ni: &mut Nameidata<'_>, dp: &'static Vnode) {
+        unveil_check_component(p, ni, dp);
+        kernel::fs::unveil::unveil_check_component(p, ni, dp);
+        same_match(p, ni);
+    }
+
+    pub(crate) fn both_final(p: &Proc, ni: &mut Nameidata<'_>) -> Result<(), Errno> {
+        let acflag = &p.process().ps_acflag;
+        acflag.set(0);
+        let r = unveil_check_final(p, ni);
+        let flag = acflag.get();
+        acflag.set(0);
+        assert_eq!(kernel::fs::unveil::unveil_check_final(p, ni), r);
+        assert_eq!(acflag.get(), flag);
+        same_match(p, ni);
+        r
+    }
+
+    pub(crate) fn both_add(p: &Proc, ndp: &Nameidata<'_>, permissions: &[u8]) -> Result<(), Errno> {
+        let r = unveil_add(p, ndp, permissions);
+        assert_eq!(kernel::fs::unveil::unveil_add(p, ndp, permissions), r);
+        same_table(p.process());
+        r
+    }
+
+    /// Marsaglia's xorshift64.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[self.below(from.len())]
+        }
+    }
+
+    /// A lookup of `path` with everything it returned given back.
+    fn lookup(p: &Proc, path: &'static [u8], op: u64, flags: u64, want: u8) -> Result<(), Errno> {
+        let mut nd = ndinit(op, flags, NiDirp::Sys(path), p);
+        nd.ni_unveil = want;
+        namei(&mut nd)?;
+        if flags & LOCKPARENT == 0 {
+            if let Some(vp) = nd.ni_vp {
+                vrele(vp);
+            }
+            return Ok(());
+        }
+        let (vp, dvp) = (nd.ni_vp, nd.ni_dvp.unwrap());
+        if vp_eq(vp, Some(dvp)) {
+            vrele(dvp);
+        } else {
+            vput(dvp);
+        }
+        if let Some(vp) = vp {
+            vput(vp);
+        }
+        Ok(())
+    }
+
+    /// Random unveils, lookups, `chdir`s, `chroot`s, forks and unmounts over testfs's tree: at
+    /// every hook the two copies give the same answer and have the same match, and after
+    /// every change the same table.
+    #[test]
+    fn the_kernels_copy_answers_as_this_one() {
+        const PATHS: &[&[u8]] = &[
+            b"/",
+            b"//",
+            b"/a",
+            b"/a/",
+            b"/a/b",
+            b"/a/c",
+            b"/a/c/.",
+            b"/a/c/..",
+            b"/a/c/../b",
+            b"/a/c/../../a/c",
+            b"/a/c/../../usr/share",
+            b"/a/new",
+            b"/a/c/new",
+            b"/l",
+            b"/l/../b",
+            b"/abs",
+            b"/usr",
+            b"/usr/share",
+            b"/usr/share/zoneinfo",
+            b"/usr/share/zoneinfo/UTC",
+            b"/usr/share/zoneinfo/link",
+            b"/usr/share/zoneinfo/../zoneinfo/UTC",
+            b"/usr/share/zoneinfo/Etc",
+            b"/nope/x",
+            b"/a/b/x",
+            b".",
+            b"..",
+            b"b",
+            b"c",
+            b"../b",
+            b"../c",
+            b"../../l",
+        ];
+        const PERMS: &[&[u8]] = &[
+            b"", b"r", b"w", b"x", b"c", b"rw", b"rx", b"wc", b"rwx", b"rwxc", b"q",
+        ];
+        const DIRS: &[usize] = &[ROOT, A, C, testfs::ZONEINFO, testfs::ETCZ];
+
+        let (_g, p, mp) = setup_unveil();
+        let pr = p.process();
+        SHADOW.with(|s| s.set(true));
+        crate::sys::systm::kernel_lock();
+        let node = |i: usize| {
+            let vp = testfs::vget_node(mp, i).unwrap();
+            let _ = crate::kern::vfs_vops::VOP_UNLOCK(vp);
+            vp
+        };
+        let mut answers = [0u32; 4];
+        let mut rng = Rng(0x9a_5eed);
+        for _ in 0..400 {
+            let mut children: Vec<&'static Process> = Vec::new();
+            for _ in 0..48 {
+                match rng.below(32) {
+                    0..=7 => {
+                        let _ = unveil(p, Some(rng.pick(PATHS)), Some(rng.pick(PERMS)));
+                    }
+                    8 => {
+                        let cdir = node(rng.pick(DIRS));
+                        if let Some(old) = p.fd().replace_cdir(Some(cdir)) {
+                            vrele(old);
+                        }
+                    }
+                    9 => {
+                        let rdir = (rng.below(3) > 0).then(|| node(rng.pick(DIRS)));
+                        let old = p.fd().rdir();
+                        p.fd().set_rdir(rdir);
+                        if let Some(old) = old {
+                            vrele(old);
+                        }
+                    }
+                    10 if children.len() < 3 => {
+                        let child = test_pooled_process(2 + children.len() as i32);
+                        BsdProcGlue::process_forked(pr, child);
+                        children.push(child);
+                    }
+                    11 => {
+                        // An unmount's part, with everybody on the list.
+                        let all = &proc_tables().allprocess;
+                        for &pr in children.iter().chain([&pr]) {
+                            let mut w = hal::sync::klock::witness();
+                            all.insert_head(&mut w, core::pin::Pin::static_ref(pr));
+                        }
+                        let vp = node(rng.pick(DIRS));
+                        BsdProcGlue::unveil_removevnode(vp);
+                        vrele(vp);
+                        for &pr in children.iter().chain([&pr]) {
+                            same_table(pr);
+                            let mut w = hal::sync::klock::witness();
+                            all.remove(&mut w, pr);
+                        }
+                    }
+                    n => {
+                        let (op, flags) = match n % 4 {
+                            0 => (LOOKUP, 0),
+                            1 => (CREATE, FOLLOW | LOCKPARENT | LOCKLEAF),
+                            _ => (LOOKUP, FOLLOW),
+                        };
+                        let want = rng.below(16) as u8;
+                        let r = lookup(p, rng.pick(PATHS), op, flags, want);
+                        answers[match r {
+                            Ok(()) => 0,
+                            Err(Errno::EACCES) => 1,
+                            Err(Errno::ENOENT) => 2,
+                            Err(_) => 3,
+                        }] += 1;
+                    }
+                }
+                assert!(!any_locked());
+            }
+            for &pr in children.iter().chain([&pr]) {
+                BsdProcGlue::unveil_destroy(pr);
+            }
+            assert_eq!(uvcounts(), [0; N]);
+        }
+        // Every kind of answer came up often enough to mean something.
+        assert!(answers.iter().all(|&n| n > 300), "{answers:?}");
+        crate::sys::systm::kernel_unlock();
+        SHADOW.with(|s| s.set(false));
     }
 }
 /* </TESTS> */
