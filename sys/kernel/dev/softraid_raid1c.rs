@@ -41,8 +41,8 @@
 //! discipline's encryption: every chunk holds the same AES-XTS encrypted data. Writes are
 //! encrypted once into the work unit's buffer, which is written to every working chunk;
 //! reads are interleaved over the chunks and decrypted when done. The chunk and volume
-//! state machines and the completion of work units are RAID 1's (the kernel's
-//! `softraid_raid1.rs`); the keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`),
+//! state machines and the completion of work units are RAID 1's
+//! (`softraid_raid1.rs`); the keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`),
 //! on the `sr1c_crypto` half of the discipline.
 //!
 //! Upstream: sys/dev/softraid_raid1c.c @ 3ce1f3f79392
@@ -51,9 +51,9 @@
 //! A rebuild (`SR_WUF_REBUILD`) copies the encrypted sectors from a working chunk to the
 //! one being rebuilt: its writes are not encrypted again and its reads not decrypted.
 //!
-//! Since N7.7f part D the discipline is an implementer of the kernel's
-//! [`kernel::dev::softraidvar::SrDiscipline`] ([`Raid1c`], `mdd_raid1c`), made by `bsd`'s
-//! factory (`softraid.rs`, the `SrLegacyDisciplines` bridge) until crypto(9) moves (N8).
+//! The discipline is an implementer of [`crate::dev::softraidvar::SrDiscipline`]
+//! ([`Raid1c`], `mdd_raid1c`), which `sr_discipline_init` (`softraid.rs`) makes for level
+//! `0x1C`.
 //!
 //! ## Deviations
 //! - The work units' extensions are `softraid_crypto.rs`'s (`struct sr_crypto_wu`, see that
@@ -89,31 +89,16 @@
 //!   functions; the read's chunk and the write's action per chunk are pure functions over
 //!   the states ([`raid1c_read_chunk`], [`raid1c_write_action`]). LZ's 7 `unsafe` are gone
 //!   and the module is `forbid`.
-//! - N8.3: the discipline is generic over the process glue ([`Raid1c`]`<G>`), which its
-//!   `create`, `assemble` and ioctl hand to CRYPTO's functions.
+//! - N8.3: the module is the kernel's, made by `sr_discipline_init` by name (the factory
+//!   `bsd` registered, with its bridge, is gone), and generic over the
+//!   process glue ([`Raid1c`]`<G>`), which its `create`, `assemble` and ioctl hand to
+//!   CRYPTO's functions.
 
 use alloc::boxed::Box;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::sync::mutex::MutexedGuard;
-use kernel::base::prf::{Str, printf};
-use kernel::dev::disk::DiskRef;
-use kernel::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
-use kernel::dev::softraid::{
-    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
-};
-use kernel::dev::softraid_raid1::{
-    sr_raid1_assemble, sr_raid1_init, sr_raid1_set_chunk_state, sr_raid1_set_vol_state,
-    sr_raid1_wu_done,
-};
-use kernel::dev::softraidvar::{
-    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
-    SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
-    SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
-};
-use kernel::fs::bio::NODEV;
-use kernel::proc::ProcGlue;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
 use sysdefs::dev::biovar::{
@@ -121,12 +106,29 @@ use sysdefs::dev::biovar::{
     BiocDiscipline,
 };
 
+use crate::base::prf::{Str, printf};
+use crate::dev::disk::DiskRef;
+use crate::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
+use crate::dev::softraid::{
+    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
+};
 use crate::dev::softraid_crypto::{
     SrCrypto, sr_crypto_alloc_resources_internal, sr_crypto_done,
     sr_crypto_free_resources_internal, sr_crypto_hotplug, sr_crypto_ioctl_internal,
     sr_crypto_meta_create, sr_crypto_meta_opt_handler_internal, sr_crypto_read_prepare,
     sr_crypto_set_key, sr_crypto_write_prepare,
 };
+use crate::dev::softraid_raid1::{
+    sr_raid1_assemble, sr_raid1_init, sr_raid1_set_chunk_state, sr_raid1_set_vol_state,
+    sr_raid1_wu_done,
+};
+use crate::dev::softraidvar::{
+    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
+    SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
+    SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
+};
+use crate::fs::bio::NODEV;
+use crate::proc::ProcGlue;
 
 /// What a RAID 1C write does to a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,8 +501,7 @@ mod tests {
 
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
 
-    use crate::kern::proc_glue::BsdProcGlue;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::fs::testfs::{TestGlue, setup};
 
     const SD_STATES: [i32; 8] = [
         BIOC_SDONLINE,
@@ -583,7 +584,7 @@ mod tests {
 
     #[test]
     fn missing_chunks_become_offline_place_holders() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut m = volume(3, 1);
         sr_raid1c_add_offline_chunks(&mut m, 1).unwrap();
 
@@ -607,7 +608,7 @@ mod tests {
 
     #[test]
     fn discipline_init_combines_raid1_and_crypto() {
-        let k = sr_raid1c_discipline_init::<BsdProcGlue>();
+        let k = sr_raid1c_discipline_init::<TestGlue>();
         assert_eq!(k.r#type, SR_MD_RAID1C);
         assert_eq!(k.name, "RAID 1C");
         assert_eq!(

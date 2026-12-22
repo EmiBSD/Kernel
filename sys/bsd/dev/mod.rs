@@ -66,9 +66,5 @@ pub mod rd;
 pub mod rnd;
 #[forbid(unsafe_code)]
 pub mod softraid;
-#[forbid(unsafe_code)]
-pub mod softraid_crypto;
-#[forbid(unsafe_code)]
-pub mod softraid_raid1c;
 pub mod usb;
 /* </CODE> */

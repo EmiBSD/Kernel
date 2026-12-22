@@ -7235,13 +7235,14 @@ notes = "N7.13 (the flip): the generator, /dev/random and getentropy are the ker
 rust = "sys/bsd/dev/softraid.rs"
 lz = ["sys/dev/softraid.rs"]
 status = "redesigned"
-notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::softraid): the stub name SOFTRAID_CD, SOFTRAID (the Typed<SoftraidDriver<BsdProcGlue>> cfdata[] names), and the factory BsdSrDisciplines (SrLegacyDisciplines, bridges.toml) of CRYPTO and RAID 1C that softraid_init registers before config_rootfound(\"softraid\"); no logic of its own; forbid; docs/SCAFFOLDING.md (N8, N9)"
+notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::softraid): the stub name SOFTRAID_CD, SOFTRAID (the Typed<SoftraidDriver<BsdProcGlue>> cfdata[] names); N8.3: the factory of CRYPTO and RAID 1C (BsdSrDisciplines, softraid_init) gone with its bridge; no logic of its own; forbid; docs/SCAFFOLDING.md (N8, N9)"
 
 [[module]]
-rust = "sys/bsd/dev/softraid_crypto.rs"
+rust = "sys/kernel/dev/softraid_crypto.rs"
+crate = "kernel"
 lz = ["sys/dev/softraid_crypto.rs"]
 status = "redesigned"
-notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts); N8.2: 1 -> 0, the work unit owns crypto(9)'s request (PoolBox<Cryptop>, cr_crp) and lends it the buffer and the key per call (CrpData), so descs_put is gone"
+notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts); N8.2: 1 -> 0, the work unit owns crypto(9)'s request (PoolBox<Cryptop>, cr_crp) and lends it the buffer and the key per call (CrpData), so descs_put is gone; N8.3: moved into the kernel, generic over the process glue (Crypto<G>), made by sr_discipline_init by name (bsd's factory and its bridge gone)"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq"
 native = ["CryptoWu"]
@@ -7333,10 +7334,11 @@ kind = "dropped"
 reason = "struct sr_crypto_kdfpair is sysdefs's SrCryptoKdfpair, an AbiPod copied in whole through as_bytes_mut"
 
 [[module]]
-rust = "sys/bsd/dev/softraid_raid1c.rs"
+rust = "sys/kernel/dev/softraid_raid1c.rs"
+crate = "kernel"
 lz = ["sys/dev/softraid_raid1c.rs"]
 status = "redesigned"
-notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid; N7 close (C1): the file is the device switch's shim and goes with CRYPTO at N8 (ROADMAP N8's scope cell)"
+notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid; N8.3: moved into the kernel, generic over the process glue (Raid1c<G>), made by sr_discipline_init by name"
 [[module.fn]]
 lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_ioctl"
 native = ["Raid1c::ioctl_handler"]
@@ -7355,7 +7357,7 @@ native = ["Raid1c::meta_opt_handler"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_done"
-native = ["Raid1c::scsi_done", "sys/bsd/dev/softraid_crypto.rs::sr_crypto_done"]
+native = ["Raid1c::scsi_done", "sys/kernel/dev/softraid_crypto.rs::sr_crypto_done"]
 kind = "merged"
 
 [[module]]
@@ -37776,19 +37778,19 @@ native = ["sys/kernel/dev/softraid_raid6.rs::Raid6"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCryptoWu"
-native = ["sys/bsd/dev/softraid_crypto.rs::CryptoWu"]
+native = ["sys/kernel/dev/softraid_crypto.rs::CryptoWu"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SR_CRYPTO_DMABUF_SIZE"
-native = ["sys/bsd/dev/softraid_crypto.rs::SR_CRYPTO_DMABUF_SIZE"]
+native = ["sys/kernel/dev/softraid_crypto.rs::SR_CRYPTO_DMABUF_SIZE"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCrypto"
-native = ["sys/bsd/dev/softraid_crypto.rs::SrCrypto"]
+native = ["sys/kernel/dev/softraid_crypto.rs::SrCrypto"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCrypto::scr_meta"
-native = ["sys/bsd/dev/softraid_crypto.rs::scr_meta"]
+native = ["sys/kernel/dev/softraid_crypto.rs::scr_meta"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrConcat"
@@ -37796,7 +37798,7 @@ native = ["sys/kernel/dev/softraid_concat.rs::Concat"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrRaid1c"
-native = ["sys/bsd/dev/softraid_raid1c.rs::Raid1c"]
+native = ["sys/kernel/dev/softraid_raid1c.rs::Raid1c"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SdDisSpecific"

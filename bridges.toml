@@ -714,19 +714,6 @@ trait = "KernelFault"
 for = ["sys/hal/arch/arm64/trap.rs"]
 paid_by = "N9"
 
-# bsd: the factory of the softraid(4) disciplines that are still bsd's, CRYPTO ('C') and
-# RAID 1C (0x1C), whose sr_crypto_discipline_init and sr_raid1c_discipline_init make
-# implementers of the kernel's SrDiscipline (N7.7f): sr_discipline_init's arms for those
-# levels call it, unset or None being the C's `goto bad`. Implemented by sys/bsd/dev/softraid.rs
-# (bsd's glue, BsdSrDisciplines over softraid_crypto.rs and softraid_raid1c.rs) and
-# registered by its softraid_init before autoconfiguration. Paid when crypto(9) and the two
-# disciplines move into the kernel (N8).
-# kernel::dev::softraid::SrLegacyDisciplines
-[[bridge]]
-trait = "SrLegacyDisciplines"
-for = ["sys/kernel/dev/softraid.rs"]
-paid_by = "N8"
-
 # if_wg.c's struct noise_upcall: what the kernel's Noise asks of the interface (the peer of a
 # public key, a session index for a peer, an index given back). Implemented by bsd's WgSoftc
 # (sys/bsd/net/if_wg.rs). A value the kernel receives per call and never stores, a row while bsd

@@ -49,9 +49,8 @@
 //! Upstream: sys/dev/softraid_crypto.c @ 3ce1f3f79392
 //! LZ: sys/dev/softraid_crypto.rs@e8249449d905
 //!
-//! Since N7.7f part D the discipline is an implementer of the kernel's
-//! [`kernel::dev::softraidvar::SrDiscipline`] (crypto(9) is `bsd`'s until N8), made by
-//! `bsd`'s factory (`softraid.rs`, the `SrLegacyDisciplines` bridge). Its `struct sr_crypto`
+//! The discipline is an implementer of [`crate::dev::softraidvar::SrDiscipline`], which
+//! `sr_discipline_init` (`softraid.rs`) makes for level `'C'`. Its `struct sr_crypto`
 //! is [`SrCrypto`]: the keys, the mask key and the key disk behind a sleeping lock taken
 //! after the volume's metadata's (whose optional items hold `scr_meta`), and
 //! the sessions with the key the requests name ([`CryptoIo`]) made once by
@@ -61,8 +60,8 @@
 //!
 //! Writes are encrypted from the transfer's bytes into the unit's `MAXPHYS` buffer, which
 //! the ccb then writes; reads are decrypted in place when the unit is done
-//! ([`sr_crypto_done`], the discipline's `sd_scsi_done`). RAID 1C (`softraid_raid1.rs`'s
-//! sibling `softraid_raid1c.rs`) reuses the functions that take a `struct sr_crypto`
+//! ([`sr_crypto_done`], the discipline's `sd_scsi_done`). RAID 1C (`softraid_raid1c.rs`)
+//! reuses the functions that take a `struct sr_crypto`
 //! (`*_internal`, [`sr_crypto_write_prepare`], ...).
 //!
 //! ## Deviations
@@ -95,7 +94,7 @@
 //! - `sr_crypto_set_key`'s boot key (`data`) is a slice; one shorter than the mask key is
 //!   `EINVAL` (the C copies 32 bytes from the pointer).
 //! - `sr_crypto_create_key_disk` saves the key disk's metadata as a volume of its own (an
-//!   `SdMeta` of one chunk, the kernel's `sr_meta_save_chunks`, whose fake discipline has no
+//!   `SdMeta` of one chunk, `softraid.rs`'s `sr_meta_save_chunks`, whose fake discipline has no
 //!   sync, as the C's zeroed `fakesd`), and zeroes the optional item that holds the mask key,
 //!   then frees it (the C frees the item's header and leaks the buffer with the key:
 //!   `docs/OPENBSD_BUGS.md` row 397). The mask key it makes is this volume's (`mdd_crypto`,
@@ -160,12 +159,14 @@
 //!   descriptors' vector back at the lifetime the unit keeps) went when crypto(9)'s requests
 //!   stopped borrowing (N8.2): the unit owns its request, and the buffer and the key are lent
 //!   to the call.
-//! - N8.3: the discipline is generic over the process glue ([`Crypto`]`<G>`), as the
-//!   kernel's softraid is, and so are the functions that open, read or write a device: a
-//!   key disk is opened, labelled and closed through the kernel's `vop_open`, softraid's
-//!   `sr_getlabel` (the one `DIOCGDINFO` of `sr_hotspare` and the chunks' probe) and
-//!   `vop_close` with the thread `G` lends. The user's structures are copied in place
-//!   through `hal`'s `UserPtr`, never returned by value.
+//! - N8.3: the module is the kernel's, beside the other disciplines: `sr_discipline_init`
+//!   makes it by name, and the factory `bsd` registered for it, with its bridge,
+//!   is gone. It is generic over the process glue ([`Crypto`]`<G>`), as softraid's
+//!   core is, and so are the functions that open, read or write a device: a key disk is
+//!   opened, labelled and closed through `vop_open`, softraid's `sr_getlabel` (the one
+//!   `DIOCGDINFO` of `sr_hotspare` and the chunks' probe) and `vop_close` with the thread
+//!   `G` lends. The user's structures are copied in place through `hal`'s `UserPtr`, never
+//!   returned by value.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -181,35 +182,6 @@ use hal::random::arc4random_buf;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::Rwlocked;
 use hal::user::{AbiBytes, UserPtr, zeroed};
-use kernel::base::prf::{Str, printf};
-use kernel::crypto::criov::Ciov;
-use kernel::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
-use kernel::crypto::cryptodev::{
-    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CrpData,
-    CrpKey, CryptoBuf, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
-};
-use kernel::dev::disk::DiskRef;
-use kernel::dev::scsi::scsiconf::{
-    SCSI_DATA_IN, SCSI_DATA_OUT, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR,
-};
-use kernel::dev::softraid::{
-    DEV_BSHIFT, DEV_BSIZE, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use,
-    sr_error, sr_getlabel, sr_hotplug_register, sr_hotplug_unregister, sr_meta_getdevname,
-    sr_meta_native_read, sr_meta_native_write, sr_meta_opt_load, sr_meta_save, sr_meta_save_chunks,
-    sr_meta_validate, sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io, sr_wu_alloc,
-    sr_wu_enqueue_ccb, sr_wu_free, sr_wu_set_ext,
-};
-use kernel::dev::softraidvar::{
-    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
-    SR_CAP_SYSTEM_DISK, SR_CRYPTO_NOWU, SR_MD_CRYPTO, SR_META_AREA, ScState, ScsiDoneFn, SdMeta,
-    SdRef, SdState, SrDiscipline, SrMetaArea, WuId, WuXs, XferInfo,
-};
-use kernel::fs::bio::NODEV;
-use kernel::fs::buf::MAXPHYS;
-use kernel::fs::subr::{bdevvp, vput};
-use kernel::fs::vnode::Vnode;
-use kernel::fs::vops::{Cred, vop_close, vop_open};
-use kernel::proc::ProcGlue;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
@@ -229,12 +201,39 @@ use sysdefs::dev::softraidvar::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
+use crate::base::log::snprintf;
+use crate::base::prf::{Str, printf};
+use crate::crypto::criov::Ciov;
+use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
+use crate::crypto::cryptodev::{
+    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CrpData,
+    CrpKey, CryptoBuf, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
+};
+use crate::dev::disk::DiskRef;
+use crate::dev::scsi::scsiconf::{
+    SCSI_DATA_IN, SCSI_DATA_OUT, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR,
+};
+use crate::dev::softraid::{
+    DEV_BSHIFT, DEV_BSIZE, M_DEVBUF, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum,
+    sr_chunk_in_use, sr_error, sr_getlabel, sr_hotplug_register, sr_hotplug_unregister,
+    sr_meta_getdevname, sr_meta_native_read, sr_meta_native_write, sr_meta_opt_load, sr_meta_save,
+    sr_meta_save_chunks, sr_meta_validate, sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io,
+    sr_wu_alloc, sr_wu_enqueue_ccb, sr_wu_free, sr_wu_set_ext,
+};
+use crate::dev::softraidvar::{
+    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
+    SR_CAP_SYSTEM_DISK, SR_CRYPTO_NOWU, SR_MD_CRYPTO, SR_META_AREA, ScState, ScsiDoneFn, SdMeta,
+    SdRef, SdState, SrDiscipline, SrMetaArea, WuId, WuXs, XferInfo,
+};
+use crate::fs::bio::NODEV;
+use crate::fs::buf::MAXPHYS;
+use crate::fs::subr::{bdevvp, vput};
+use crate::fs::vnode::Vnode;
+use crate::fs::vops::{Cred, vop_close, vop_open};
+use crate::proc::ProcGlue;
 use ::crypto::cipher::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
 use ::crypto::hash::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
 use ::crypto::mac::hmac::HmacSha1Ctx;
-
-use crate::kern::subr_prf::snprintf;
-use crate::sys::malloc::M_DEVBUF;
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
 const SR_CRYPTO_NDESC: usize = MAXPHYS >> DEV_BSHIFT;
@@ -327,7 +326,7 @@ impl Drop for CryptoIo {
 }
 
 /// `struct sr_crypto_wu` beyond the unit: a work unit's extension
-/// ([`kernel::dev::softraidvar::Workunit::ext`]).
+/// ([`crate::dev::softraidvar::Workunit::ext`]).
 pub struct CryptoWu {
     /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write (and an
     /// address-only read's bounce, wiped after the copy back).
@@ -1866,7 +1865,7 @@ mod tests {
     // crypto(9) and the software driver, against references computed outside this tree
     // (FIPS-197, Python's `hmac`, an IEEE 1619 XTS built on openssl(1)'s AES). They run on
     // the free functions over the state they take (`CryptoState`, a `struct sr_meta_crypto`,
-    // the sessions): a volume of the kernel's softraid is not made from `bsd`'s tests.
+    // the sessions).
 
     use super::*;
 
@@ -1876,14 +1875,15 @@ mod tests {
 
     use sysdefs::dev::softraidvar::{SR_CRYPTOKDFT_BCRYPT_PBKDF, SR_CRYPTOKDFT_KEYDISK};
 
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+
     use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
-    use kernel::testutil::{USER_BASE, USER_LEN, user_bytes};
+    use crate::fs::testfs::{TestGlue, setup};
+    use crate::testutil::{USER_BASE, USER_LEN, crypto_serial, user_bytes};
 
-    use crate::kern::proc_glue::BsdProcGlue;
-    use crate::kern::subr_pool::tests::setup_real_memory;
-    use crate::sys::param::DEV_BSIZE;
-    use crate::sys::systm::{kernel_lock, kernel_unlock};
+    /// A sector's bytes (`DEV_BSIZE`).
+    const SECTOR: usize = DEV_BSIZE as usize;
 
     /// Where these tests lay the ioctls' user structures out, a range of the test process's
     /// user memory no other test writes (each of them holds the memory lock): two
@@ -1974,7 +1974,7 @@ mod tests {
 
     #[test]
     fn created_keys_unlock_with_the_mask_key_only() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut st = CryptoState::new();
         let mut meta = meta();
 
@@ -2019,7 +2019,7 @@ mod tests {
 
     #[test]
     fn change_maskkey_rewraps_the_same_keys() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut ss = ScState::new();
         let mut st = CryptoState::new();
         let mut meta = meta();
@@ -2132,7 +2132,7 @@ mod tests {
 
     #[test]
     fn get_kdf_takes_the_hint_and_the_mask_key() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut st = CryptoState::new();
         let mut m = meta();
 
@@ -2191,7 +2191,7 @@ mod tests {
     /// a re-keying that fails (a wrong old passphrase, a save that fails).
     #[test]
     fn a_failed_discipline_ioctl_is_eperm() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let never = |_: &mut SrCryptoKdfinfo, _: &mut SrCryptoKdfinfo| -> Result<(), Errno> {
             panic!("no re-keying for this command")
         };
@@ -2295,7 +2295,7 @@ mod tests {
 
     #[test]
     fn meta_opt_handler_takes_only_a_whole_crypto_item() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let kd = item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>());
         assert!(!sr_crypto_meta_opt_handler_internal(&kd));
         // too short to be one
@@ -2307,7 +2307,7 @@ mod tests {
 
     #[test]
     fn the_crypto_item_is_found_among_the_items() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut m = SdMeta::new();
         assert!(scr_meta_ref(&m).is_none());
         m.opt.push(item(SR_OPT_KEYDISK, size_of::<SrMetaCrypto>()));
@@ -2329,7 +2329,7 @@ mod tests {
 
     #[test]
     fn discipline_init_names_crypto() {
-        let k = sr_crypto_discipline_init::<BsdProcGlue>();
+        let k = sr_crypto_discipline_init::<TestGlue>();
         assert_eq!(k.r#type, SR_MD_CRYPTO);
         assert_eq!(k.name, "CRYPTO");
         assert_eq!(k.max_wu, SR_CRYPTO_NOWU);
@@ -2342,7 +2342,7 @@ mod tests {
 
     #[test]
     fn a_key_disk_is_reported_from_its_chunk() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let crypto = SrCrypto::new();
         let mut c = Chunk::new(0x0402);
         c.meta.scm_status = BIOC_SDONLINE as u32;
@@ -2366,7 +2366,7 @@ mod tests {
     /// teardown keeps none in the clear (the C's `sr_discipline_free` bzeroes them next).
     #[test]
     fn free_resources_wipes_the_keys_while_the_volume_is_held() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let crypto = SrCrypto::new();
         {
             let mut st = crypto.state.write();
@@ -2399,7 +2399,7 @@ mod tests {
     /// `f` over crypto(9) with the software driver as its one driver, under the kernel lock,
     /// as softraid reaches it (`scsi_xs_exec`, the volume's task queue).
     fn with_crypto<R>(f: impl FnOnce() -> R) -> R {
-        let _s = kernel::testutil::crypto_serial();
+        let _s = crypto_serial();
         crypto_test_reset();
         kernel_lock();
         swcr_init();
@@ -2440,7 +2440,7 @@ mod tests {
 
     #[test]
     fn sectors_are_aes_xts_with_the_block_number_as_tweak() {
-        let _g = setup_real_memory();
+        let _g = setup();
         with_crypto(|| {
             let mut cw = xts_unit();
             let io = cw.io.clone();
@@ -2472,7 +2472,7 @@ mod tests {
                     let mut iv = [0u8; 8];
                     iv.copy_from_slice(&d.crd_iv()[..8]);
                     assert_eq!(Daddr::from_ne_bytes(iv), 0x1234 + i as Daddr);
-                    assert_eq!(d.crd_skip, (i * DEV_BSIZE) as i32);
+                    assert_eq!(d.crd_skip, (i * SECTOR) as i32);
                     assert_eq!(d.crd_len, DEV_BSIZE as i32);
                     assert_eq!(
                         d.crd_flags,
@@ -2503,7 +2503,7 @@ mod tests {
             // a unit with fewer descriptors than the request's sectors cannot run it, and
             // allocates none
             let mut few = crypto_getreq(1).unwrap();
-            let mut three = vec![0u8; 3 * DEV_BSIZE];
+            let mut three = vec![0u8; 3 * SECTOR];
             assert_eq!(
                 sr_crypto_request(&io, &mut few, &mut three, 5, true, crypto_invoke),
                 Err(Errno::ENOMEM)
@@ -2543,13 +2543,13 @@ mod tests {
     /// tweak, little-endian, as `aes_xts_reinit` takes the IV.
     #[test]
     fn a_sector_is_ieee_1619_vector_10() {
-        let _g = setup_real_memory();
+        let _g = setup();
         with_crypto(|| {
             let key: [u8; 64] = hex(XTS_V10_KEY).try_into().unwrap();
             let mut cw = xts_unit_with(&key);
             let io = cw.io.clone();
 
-            let plain: Vec<u8> = (0..DEV_BSIZE).map(|i| i as u8).collect();
+            let plain: Vec<u8> = (0..SECTOR).map(|i| i as u8).collect();
             let mut buf = plain.clone();
             sr_crypto_request(&io, &mut cw.crp, &mut buf, 0xff, true, crypto_invoke).unwrap();
             assert_eq!(buf, hex(XTS_V10_CTX));
@@ -2560,7 +2560,7 @@ mod tests {
 
     #[test]
     fn a_write_is_encrypted_into_the_units_buffer() {
-        let _g = setup_real_memory();
+        let _g = setup();
         with_crypto(|| {
             let mut cw = xts_unit();
 
@@ -2596,7 +2596,7 @@ mod tests {
 
     #[test]
     fn free_sessions_forgets_them() {
-        let _g = setup_real_memory();
+        let _g = setup();
         with_crypto(|| {
             let cw = xts_unit();
             let mut sid = cw.io.sid;
