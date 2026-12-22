@@ -90,6 +90,9 @@
 //!   address (not a slice) is decrypted through the unit's buffer and copied back, and the
 //!   buffer is wiped at once (one `explicit_bzero` of the transfer's length the C does not
 //!   do, since it decrypts in place): no plain text stays in it.
+//! - A write that cannot be encrypted wipes the unit's buffer, which holds its plain text (the
+//!   C leaves it there until the unit's next write), and every unit's buffer is wiped before
+//!   it is freed (the C frees it as it is).
 //! - `sr_crypto_rw` and `sr_raid1c_rw`: when encrypting a write fails, the C completes the
 //!   transfer (`sr_scsi_done`), still queues the write of the buffer, and returns the error,
 //!   so that `sr_scsi_cmd` completes the transfer a second time. Here the error return
@@ -366,6 +369,13 @@ pub struct CryptoWu {
     io: MArc<CryptoIo>,
     /// `swu_blk_start` of the unit's current I/O, for its decryption when done.
     blkno: Daddr,
+}
+
+impl Drop for CryptoWu {
+    /// The buffer is zeroed before it is freed.
+    fn drop(&mut self) {
+        explicit_bzero(&mut self.dmabuf);
+    }
 }
 
 /// The CRYPTO discipline (`mdd_crypto`), over the process glue `G` of the vnodes its key disk
@@ -683,7 +693,8 @@ fn sr_crypto_request(
 
 /// A write's `sr_crypto_prepare` and `crypto_invoke`: `datalen` bytes of the transfer
 /// (`read`, the transfer's `data_read`) copied into the unit's buffer and encrypted there
-/// from block `blkno`; the buffer's address (the ccbs' data).
+/// from block `blkno`; the buffer's address (the ccbs' data). A failure leaves no plain text
+/// in the buffer.
 fn sr_crypto_encrypt_wu(
     cw: &mut CryptoWu,
     datalen: usize,
@@ -698,9 +709,11 @@ fn sr_crypto_encrypt_wu(
     let Some(buf) = dmabuf.get_mut(..datalen) else {
         return Err(Errno::ENOMEM);
     };
-    read(buf)?;
-    sr_crypto_request(io, crp, buf, blkno, true, invoke)?;
-    Ok(dmabuf.as_ptr().addr())
+    let rv = read(buf).and_then(|()| sr_crypto_request(io, crp, buf, blkno, true, invoke));
+    if rv.is_err() {
+        explicit_bzero(buf);
+    }
+    rv.map(|()| dmabuf.as_ptr().addr())
 }
 
 /// `sr_crypto_prepare` and `crypto_invoke` of a write, for CRYPTO's and RAID 1C's
@@ -3088,16 +3101,47 @@ mod tests {
             assert_eq!(cw.blkno, 5);
             assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
 
-            // a transfer larger than the buffer, or one that cannot be read, is not encrypted
+            // a transfer larger than the buffer is not even read
             assert_eq!(
                 sr_crypto_encrypt_wu(&mut cw, MAXPHYS + 1, 5, |_| Ok(()), crypto_invoke),
                 Err(Errno::ENOMEM)
             );
-            assert_eq!(
-                sr_crypto_encrypt_wu(&mut cw, 512, 5, |_| Err(Errno::EFAULT), crypto_invoke),
-                Err(Errno::EFAULT)
-            );
             assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
+        });
+    }
+
+    /// A write that fails before it is encrypted (its bytes read only in part, no key for its
+    /// block, a request crypto(9) refuses) leaves none of its plain text in the unit's buffer.
+    #[test]
+    fn a_write_that_fails_leaves_no_plain_text() {
+        let _g = setup();
+        with_crypto(|| {
+            let mut cw = xts_unit();
+            let clear = |cw: &CryptoWu| cw.dmabuf[..1024].iter().all(|&b| b == 0);
+            let read = |b: &mut [u8]| {
+                b.copy_from_slice(&xts_plain());
+                Ok(())
+            };
+
+            let r = sr_crypto_encrypt_wu(
+                &mut cw,
+                1024,
+                5,
+                |b| {
+                    b[..512].copy_from_slice(&xts_plain()[..512]);
+                    Err(Errno::EFAULT)
+                },
+                |_, _| panic!("nothing to encrypt"),
+            );
+            assert_eq!((r, clear(&cw)), (Err(Errno::EFAULT), true));
+
+            let past = 1 << SR_CRYPTO_KEY_BLKSHIFT;
+            let r = sr_crypto_encrypt_wu(&mut cw, 1024, past, read, crypto_invoke);
+            assert_eq!((r, clear(&cw)), (Err(Errno::EINVAL), true));
+
+            crypto_freesession(cw.io.sid[0]).unwrap();
+            let r = sr_crypto_encrypt_wu(&mut cw, 1024, 5, read, crypto_invoke);
+            assert!(r.is_err() && clear(&cw), "{r:?}");
         });
     }
 
@@ -3279,6 +3323,10 @@ mod tests {
                 let st = v.sd.state.lock();
                 assert_eq!((st.wu_pending, st.wu_freeq.len()), (0, st.wu.len()));
                 assert!(st.wu.iter().all(|u| u.ext.is_some()));
+                for u in st.wu.iter() {
+                    let cw = u.ext.as_ref().unwrap().downcast_ref::<CryptoWu>().unwrap();
+                    assert!(cw.dmabuf.iter().all(|&b| b == 0), "no plain text left");
+                }
             }
             let (e, _) = v.io(true, 0, &[0; SECTOR]).unwrap();
             assert_eq!(e, XS_DRIVER_STUFFUP);
