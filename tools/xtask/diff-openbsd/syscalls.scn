@@ -123,5 +123,7 @@ $ difftest syscalls unveil
 $ echo to-fd1 > /dev/fd/1
 $ sh -c 'echo to-fd2 > /dev/fd/2' 2>&1
 $ sh -c 'exec 3</etc/protocols; echo y > /dev/fd/3' >/dev/null 2>&1; echo rc=$?
-$ sh -c 'exec 3</etc/shells; cat /dev/fd/3' 2>&1; echo rc=$?
+! echo read-through-fd3 >/tmp/dfd
+$ sh -c 'exec 3</tmp/dfd; cat /dev/fd/3' 2>&1; echo rc=$?
+! rm -f /tmp/dfd
 $ sh -c 'exec 3>&-; cat /dev/fd/3' >/dev/null 2>&1; echo rc=$?

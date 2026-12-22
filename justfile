@@ -936,7 +936,7 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # rule has it) and af-to; A loads route-to, dup-to and nat-to, then pings, traceroutes (the
 # ICMP errors come back through the nat), pings IPv4 through af-to from IPv6 and connects
 # twice to each limited port (`cnPORT-0`, then `cnPORT-1`). The two VMs wait for each other
-# with one-shot listeners on B (7998, 7999) and A's last line to 7997. B ends with `-sS`,
+# with one-shot listeners on B (7998, 7999) and A's last line to 7997. B ends with `-s Sources`,
 # the overload table, `-si -v` and `-ss`. Part of `smoke`.
 smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
@@ -1006,7 +1006,7 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; nc -l 7999 </dev/null >/dev/null & wait $l\\n' " + \
-    "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -sS\\n' " + \
+    "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -s Sources\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss\\n'"
 pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
     "--a-expect 'duplicates' --a-expect ' 1  192.168.77.2' --a-expect ' 2  10.90.0.1' " + \
