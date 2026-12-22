@@ -1496,7 +1496,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   arch) and runs one private buffer through the strategy routine. `phys_map`, like
   `exec_map`, is a static in `uvm_extern.rs` (`PHYS_MAP`) that each machine's `cpu_startup`
   sets (`VM_PHYS_SIZE` = `USRIOSIZE` pages).
-- Exec (M8): `kern_exec.c`, `exec_elf.c` and `exec_subr.c` are OpenBSD's. `sys_execve`
+- Exec (M8; the kernel's since N8.9b, `sys/kernel/proc/exec.rs`, `exec_elf.rs`,
+  `exec_script.rs` and `exec_subr.rs`). `sys_execve`
   finds the file with `namei` (`EXECPATH`: the realpath becomes `AUX_openbsd_execpath`),
   checks it (`VOP_GETATTR`, `VOP_ACCESS`, `VOP_OPEN`), reads the header with `vn_rdwr`,
   copies `argv`/`envp` into an `NCARGS` buffer of `exec_map` (a submap every machine's
@@ -1511,15 +1512,14 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `exec_timekeep_map` maps the shared timekeep page (wired in `kernel_map`, written by
   `tc_update_timekeep`); where the timecounter has no user-mode reader (`tk_user` 0, the
   i8254 on amd64) libc falls back to `clock_gettime(2)`; amd64's TSC has one
-  (`TC_TSC_LFENCE`/`TC_TSC_RDTSCP`). Until a root file system exists, `start_init`
-  tries `initpaths[]` through `sys_execve` (each `ENOENT`) and then execs the `init` boot
-  module with the same arguments through `exec_image`, the same body with `ep_image` set
-  (`docs/C_TO_RUST.md`). What a file system must give `execve`: `namei` of the path, a
+  (`TC_TSC_LFENCE`/`TC_TSC_RDTSCP`). The exec has three
+  parts: `prepare`, whose errors go back to the old image; `commit`, whose only error is
+  `Dead`, a type without an errno, since the old image is gone; and the two guards around
+  them (`ExecTurn`, `PS_INEXEC` and the single thread; `ExecPackage`, the file, the vmcmds
+  and the arguments). `start_init` tries `initpaths[]` through the same `sys_execve`. What a file system must give `execve`: `namei` of the path, a
   regular-file vnode whose `VOP_GETATTR`, `VOP_ACCESS`, `VOP_OPEN`/`VOP_CLOSE` and
   `VOP_READ` work, and pages through the vnode pager (`uvn_attach`, `uvn_get` over
-  `VOP_READ`). Reported: the profiling reset, `cancel_all_itimers` until `kern_time.c`, the
-  `NOTE_EXEC` knote and the `/dev/null` fix-up of a set[ug]id exec with a closed standard
-  descriptor (the device switch).
+  `VOP_READ`). Reported: the profiling reset (profil(2) is not ported).
 - Process system calls (M8): `fork`, `vfork`, `__tfork` (`kern_fork.c`, the child returning
   with the return registers `hal` wrote while `cpu_fork` built its frame, decision 56), `wait4`, `waitid`, `__threxit` (`kern_exit.c`),
   `futex` (`sys_futex.c`), `sched_yield`, `getentropy` (`dev/rnd.c`; the syscall generator

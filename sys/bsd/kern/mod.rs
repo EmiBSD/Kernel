@@ -32,10 +32,6 @@ pub mod abi_module;
 pub use kernel::dev::clock_subr;
 #[forbid(unsafe_code)]
 pub mod dma_alloc;
-pub mod exec_elf;
-#[forbid(unsafe_code)]
-pub mod exec_script;
-pub mod exec_subr;
 #[forbid(unsafe_code)]
 pub mod hal_bridges;
 pub mod init_main;
@@ -48,7 +44,6 @@ pub mod kern_clockintr;
 pub mod kern_descrip;
 #[forbid(unsafe_code)]
 pub mod kern_event;
-pub mod kern_exec;
 #[forbid(unsafe_code)]
 pub mod kern_kthread;
 #[forbid(unsafe_code)]

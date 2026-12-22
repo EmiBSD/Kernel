@@ -1237,7 +1237,7 @@ fn open_null<P: ProcGlue>(p: &Thread<P>, flags: i32, fp: &File<P::FileGlue>) -> 
 /// Copies `argc`, the argument and environment pointers and strings (from the kernel buffer
 /// `argp`) to the new stack at `stack`, and records where they are in `arginfo`, whose counts
 /// say how many there are. Where the auxiliary vector goes.
-fn copyargs(arginfo: &mut PsStrings, stack: usize, argp: &[u8]) -> Result<usize, Errno> {
+pub fn copyargs(arginfo: &mut PsStrings, stack: usize, argp: &[u8]) -> Result<usize, Errno> {
     const PTR: usize = size_of::<usize>();
     let argc = usize::try_from(arginfo.ps_nargvstr).unwrap_or(0);
     let envc = usize::try_from(arginfo.ps_nenvstr).unwrap_or(0);

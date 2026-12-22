@@ -137,7 +137,8 @@
 //!   the raw `pcb_tf` (an `unsafe` block outside every borrow of the frame) are
 //!   `hal::cpu::trap::set_exec_regs`, one borrow of `hal`'s `UserFrame`: the frame's
 //!   uniqueness no longer rests on `bsd`'s call graph. N8.9b (U7b): the pmap's guard bit and
-//!   the FP state's reset (this file's `write_bytes` of the pcb's block) are that call's too.
+//!   the FP state's reset (this file's `write_bytes` of the pcb's block) are that call's too,
+//!   and `setregs` is gone: exec (`kernel::proc::exec`) makes the call.
 //! - N7.2b2a: the boot protocol's start asked the kernel's psci(4) for the conduit and the
 //!   `CPU_ON` id and made the call with `cpufunc.rs`'s own firmware instructions. N7.2c c1:
 //!   the secondary CPUs start through `hal::cpu::start` (the kernel's `cpu(4)`, `kernel::dev::arm64::cpu::cpu_start_secondary`),
@@ -211,7 +212,6 @@ use crate::machine::db_machdep::{db_enter, db_machine_init};
 use crate::netinet::if_ether::ETHER_ADDR_LEN;
 use crate::sys::buf::bufinit;
 use crate::sys::errno::Errno;
-use crate::sys::exec::{EXEC_NOBTCFI, ExecPackage, PsStrings};
 use crate::sys::param::{NCARGS, roundup};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
@@ -1131,22 +1131,6 @@ fn memreg_remove(m: &mut Memreg, reg: &FdtReg) {
             m.n -= 1;
         }
     }
-}
-
-/// `setregs`: clear registers on exec: `p` returns to EL0 at the entry point with the stack
-/// at `stack`.
-pub fn setregs(p: &Proc, pack: &ExecPackage<'_>, stack: Vaddr, _arginfo: &PsStrings) {
-    // The guard of the process's executable mappings unless the binary opted out, the FP state
-    // forgotten, and the frame cleared, sp, lr and elr the entry point, EL0 with DIT: `hal`'s,
-    // on the running thread, which is `p`: every caller execs the running thread
-    // (`kern_exec`'s `sys_execve`).
-    crate::kassert!(ptr::from_ref(p).addr() == hal::cpu::thread::current_addr());
-    hal::cpu::trap::set_exec_regs(
-        p.vmspace().vm_map.pmap(),
-        stack.as_usize(),
-        pack.ep_entry,
-        pack.ep_flags & EXEC_NOBTCFI == 0,
-    );
 }
 
 /// `cpu_startup`: machine-dependent startup code (see the module's deviations).

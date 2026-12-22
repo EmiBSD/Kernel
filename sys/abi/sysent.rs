@@ -48,6 +48,7 @@
 //! `recvmmsg(2)`, ..., `ypconnect(2)`; `setrtable(2)` and `getrtable(2)` are `kernel::api::proc`'s).
 //! N6.7b4: the NFS server's `nfssvc(2)` (`kernel::api::fs::nfssvc`, `sys/kernel/fs/nfs/nfssvc.rs`).
 //! N8.8b: `getentropy(2)` (`kernel::api::base::getentropy`, `sys/kernel/dev/rnd.rs`).
+//! N8.9b: `execve(2)` (`kernel::api::proc::execve`, `sys/kernel/proc/exec.rs`).
 //!
 //! Translation only (decision 21; `cargo xtask abi-check`, decision 25): no loop, a
 //! `match` only on the number's conversion and on `Some`/`None`, one kernel call per
@@ -94,8 +95,8 @@ use crate::net::{
     sys_sendto, sys_setsockopt, sys_shutdown, sys_socket, sys_socketpair, sys_ypconnect,
 };
 use crate::proc::{
-    sys_acct, sys_exit, sys_fork, sys_futex, sys_get_tcb, sys_getegid, sys_geteuid, sys_getgid,
-    sys_getgroups, sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid,
+    sys_acct, sys_execve, sys_exit, sys_fork, sys_futex, sys_get_tcb, sys_getegid, sys_geteuid,
+    sys_getgid, sys_getgroups, sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid,
     sys_getpriority, sys_getresgid, sys_getresuid, sys_getrlimit, sys_getrtable, sys_getrusage,
     sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid, sys_set_tcb, sys_setegid,
     sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid, sys_setpriority,
@@ -116,19 +117,20 @@ use hal::syscall::{Register, Rval, SysArgs, SysResult};
 
 use sysdefs::proc::syscall::{
     SYS___get_tcb, SYS___set_tcb, SYS___tfork, SYS___threxit, SYS_MAXSYSCALL, SYS_acct, SYS_break,
-    SYS_close, SYS_closefrom, SYS_dup, SYS_dup2, SYS_dup3, SYS_exit, SYS_fcntl, SYS_flock,
-    SYS_fork, SYS_fpathconf, SYS_fstat, SYS_futex, SYS_getdtablecount, SYS_getegid, SYS_getentropy,
-    SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r, SYS_getpgid, SYS_getpgrp, SYS_getpid,
-    SYS_getppid, SYS_getpriority, SYS_getresgid, SYS_getresuid, SYS_getrlimit, SYS_getrtable,
-    SYS_getrusage, SYS_getsid, SYS_getthrid, SYS_getthrname, SYS_getuid, SYS_ioctl, SYS_issetugid,
-    SYS_kbind, SYS_kevent, SYS_kqueue, SYS_kqueue1, SYS_madvise, SYS_mimmutable, SYS_minherit,
-    SYS_mlock, SYS_mlockall, SYS_mmap, SYS_mprotect, SYS_mquery, SYS_msync, SYS_munlock,
-    SYS_munlockall, SYS_munmap, SYS_nfssvc, SYS_pinsyscalls, SYS_pipe, SYS_pipe2, SYS_poll,
-    SYS_ppoll, SYS_pread, SYS_preadv, SYS_pselect, SYS_pwrite, SYS_pwritev, SYS_read, SYS_readv,
-    SYS_select, SYS_sendsyslog, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups, SYS_setlogin,
-    SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid, SYS_setreuid,
-    SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid, SYS_sigreturn,
-    SYS_sysctl, SYS_utrace, SYS_vfork, SYS_wait4, SYS_waitid, SYS_write, SYS_writev,
+    SYS_close, SYS_closefrom, SYS_dup, SYS_dup2, SYS_dup3, SYS_execve, SYS_exit, SYS_fcntl,
+    SYS_flock, SYS_fork, SYS_fpathconf, SYS_fstat, SYS_futex, SYS_getdtablecount, SYS_getegid,
+    SYS_getentropy, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r, SYS_getpgid,
+    SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid, SYS_getresuid,
+    SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid, SYS_getthrname,
+    SYS_getuid, SYS_ioctl, SYS_issetugid, SYS_kbind, SYS_kevent, SYS_kqueue, SYS_kqueue1,
+    SYS_madvise, SYS_mimmutable, SYS_minherit, SYS_mlock, SYS_mlockall, SYS_mmap, SYS_mprotect,
+    SYS_mquery, SYS_msync, SYS_munlock, SYS_munlockall, SYS_munmap, SYS_nfssvc, SYS_pinsyscalls,
+    SYS_pipe, SYS_pipe2, SYS_poll, SYS_ppoll, SYS_pread, SYS_preadv, SYS_pselect, SYS_pwrite,
+    SYS_pwritev, SYS_read, SYS_readv, SYS_select, SYS_sendsyslog, SYS_setegid, SYS_seteuid,
+    SYS_setgid, SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid,
+    SYS_setresgid, SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid,
+    SYS_setthrname, SYS_setuid, SYS_sigreturn, SYS_sysctl, SYS_utrace, SYS_vfork, SYS_wait4,
+    SYS_waitid, SYS_write, SYS_writev,
 };
 use sysdefs::proc::syscall::{
     SYS___getcwd, SYS___pledge_open, SYS___realpath, SYS_access, SYS_chdir, SYS_chflags,
@@ -165,7 +167,7 @@ pub enum Sysent {
 }
 
 /// How many entries of [`SYSENT`] are `Native` (a test counts them).
-pub const NATIVE: u32 = 191;
+pub const NATIVE: u32 = 192;
 
 /// What the ABI's table holds, for the boot line the image's boot glue prints
 /// (`abi: N syscalls, M native`).
@@ -241,6 +243,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = {
     table[SYS_vfork as usize] = Sysent::Native(sys_vfork);
     table[SYS___tfork as usize] = Sysent::Native(sys_tfork);
     table[SYS_exit as usize] = Sysent::Native(sys_exit);
+    table[SYS_execve as usize] = Sysent::Native(sys_execve);
     table[SYS___threxit as usize] = Sysent::Native(sys_threxit);
     table[SYS_wait4 as usize] = Sysent::Native(sys_wait4);
     table[SYS_waitid as usize] = Sysent::Native(sys_waitid);
@@ -469,10 +472,11 @@ mod tests {
     }
 
     /// The process system calls N4.6a made `Native` (`kernel::api::proc`).
-    const PROC_CALLS: [i32; 46] = [
+    const PROC_CALLS: [i32; 47] = [
         SYS_fork,
         SYS_vfork,
         SYS___tfork,
+        SYS_execve,
         SYS_exit,
         SYS___threxit,
         SYS_wait4,

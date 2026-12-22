@@ -58,19 +58,6 @@
 //!   (`kern_unveil.c`): `unveil_lookup` is a linear walk of the process's unveil array for a
 //!   vnode with unveils (`/u`, the fourth: four steps) and none for one without
 //!   (`v_uvcount == 0`), no allocation.
-//! - `exec.args-64`: `copyargs` of 64 arguments and 16 environment strings (8 bytes each and
-//!   their NULs, already in the kernel buffer, as `copy_strings` leaves them) onto a stack in
-//!   the host double's user memory: `argc`, the two vectors with their NULL ends, the
-//!   strings, each through `copyout` and `copyoutstr`. The C (`kern_exec.c`, `copyargs`):
-//!   one `copyout` per pointer and one `copyoutstr` per string, no allocation. It is not
-//!   `execve`'s copy in of the vectors from the caller (`copy_strings`, private to
-//!   `kern_exec.rs`).
-//! - `exec.elf-makecmds` (N8.9b): a package for the kernel's small static PIE
-//!   (`kernel::proc::exec_elf::testelf::static_pie`, 11 program headers), its header copied
-//!   in, `exec_elf_makecmds` over the image, the package given back: what `check_exec` does
-//!   for a program between the open and the limits. The C (`exec_elf.c`): the program headers
-//!   read twice (the loader's and the notes'), a note, a dynamic section and a pin table read
-//!   once, seven allocations and nine vmcmds in the package's own array.
 
 #![forbid(unsafe_code)]
 
@@ -80,9 +67,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::exec_elf::exec_elf_makecmds;
 use bsd::kern::kern_descrip::{filedesc_init, sys_close};
-use bsd::kern::kern_exec::copyargs;
 use bsd::kern::kern_malloc::kmeminit;
 use bsd::kern::kern_pledge::{pledge_syscall, sys_pledge};
 use bsd::kern::kern_resource::lim_startup;
@@ -90,11 +75,10 @@ use bsd::kern::kern_unveil::{unveil_check_component, unveil_check_final, unveil_
 use bsd::kern::proc_glue::{BsdProcessG, BsdThreadG, procinit};
 use bsd::kern::vfs_init::{set_rootvnode, vfs_byname, vfsinit};
 use bsd::kern::vfs_syscalls::{sys_mkdir, sys_open, sys_unveil};
-use bsd::kern::vm_bsd::{uvm_init_limits, uvm_page_init, uvm_page_physload};
+use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::pmap::Pmap;
 use bsd::machine::{Cpu, Machine};
-use bsd::sys::exec::{ExecPackage, PsStrings};
 use bsd::sys::namei::{LOOKUP, NiDirp, UNVEIL_READ, namei, ndinit};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process};
@@ -111,7 +95,6 @@ use kernel::fs::tmpfs::testtmpfs;
 use kernel::fs::tmpfs::tmpfs_vfsops::tmpfs_mount;
 use kernel::fs::vops::{VFS_ROOT, vop_unlock};
 use kernel::proc::cred::crget;
-use kernel::proc::exec_elf::testelf;
 use kernel::testutil::USER_BASE;
 use sysdefs::file::fcntl::{O_CREAT, O_RDWR};
 use sysdefs::proc::syscall::{SYS_read, SYS_socket};
@@ -122,21 +105,11 @@ const OPS: usize = 1_000_000;
 /// Ops per measurement of `pledge.syscall-check` (a few nanoseconds each).
 const OPS_PLEDGE: usize = 10_000_000;
 
-/// Ops per measurement of the two rows of exec (about a microsecond or more each).
-const OPS_EXEC: usize = 100_000;
-
 /// Repetitions per bench.
 const REPS: usize = 7;
 
 /// The host memory loaded as the physical memory.
 const BLOCK_BYTES: usize = 32 << 20;
-
-/// The arguments and environment strings of `exec.args-64`.
-const ARGS: usize = 64;
-const ENVS: usize = 16;
-
-/// The new stack of `exec.args-64` in the host double's user memory.
-const STACK: usize = USER_BASE + 0x1_0000;
 
 /// ns per op of `REPS` repetitions of `f` (which returns the time of `ops` ops): min, median,
 /// max.
@@ -222,11 +195,9 @@ fn thread() -> &'static Proc {
     drop(p.set_cred(crget()));
     drop(pr.set_ucred(crget()));
     pr.set_fd(kernel::file::descrip::fdinit());
-    // `limit0`, as `main` gives process 0 (`lim_startup`, `uvm_init_limits`): `fdalloc` reads
-    // `RLIMIT_NOFILE`, the loader `RLIMIT_STACK`.
+    // `limit0`, as `main` gives process 0 (`lim_startup`): `fdalloc` reads `RLIMIT_NOFILE`.
     let mut limit0 = Plimit::new();
     lim_startup(&mut limit0);
-    uvm_init_limits(&mut limit0);
     let _ = pr.set_limit(PlimitRef::new(limit0));
     p.p_limit.clear();
     pr.ps_threadcnt.set(1);
@@ -277,12 +248,7 @@ fn main() {
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = [
-        "pledge.syscall-check",
-        "namei.unveil-3",
-        "exec.args-64",
-        "exec.elf-makecmds",
-    ];
+    let names = ["pledge.syscall-check", "namei.unveil-3"];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -376,37 +342,6 @@ fn main() {
         fail(&std::format!("a/b/c refused: {e:?}"));
     }
 
-    // The kernel buffer of exec.args-64: 80 strings of 8 bytes and their NULs.
-    let mut argbuf = Vec::new();
-    for i in 0..ARGS + ENVS {
-        argbuf.extend_from_slice(std::format!("arg{i:05}").as_bytes());
-        argbuf.push(0);
-    }
-    let mut pack = ExecPackage::new(b"bench");
-    let mut arginfo = PsStrings {
-        ps_nargvstr: ARGS as i32,
-        ps_nenvstr: ENVS as i32,
-        ..PsStrings::default()
-    };
-    if !copyargs(&mut pack, &mut arginfo, STACK, &argbuf) {
-        fail("copyargs failed");
-    }
-
-    // The program of exec.elf-makecmds.
-    let image = testelf::static_pie().bytes();
-    let makecmds = || {
-        let mut pack = ExecPackage::new(b"bench");
-        pack.ep_image = Some(&image);
-        pack.ep_hdrvalid = pack.ep_hdr.len().min(image.len());
-        pack.ep_hdr[..pack.ep_hdrvalid].copy_from_slice(&image[..pack.ep_hdrvalid]);
-        let error = exec_elf_makecmds(up, &mut pack, None);
-        black_box(&pack);
-        error
-    };
-    if let Err(e) = makecmds() {
-        fail(&std::format!("the static PIE refused: {e:?}"));
-    }
-
     println!("# bench min median max ns/op, spread (max-min)/median, reps {REPS}");
     let report = |name: &str, (min, med, max): (f64, f64, f64)| {
         println!(
@@ -443,41 +378,6 @@ fn main() {
             fail(&std::format!("{failed} unveil checks refused"));
         }
         report(names[1], r);
-    }
-
-    if wanted(names[2]) {
-        let mut failed = 0usize;
-        let r = measure(OPS_EXEC, || {
-            let t = Instant::now();
-            for _ in 0..OPS_EXEC {
-                failed += usize::from(!copyargs(
-                    &mut pack,
-                    &mut arginfo,
-                    STACK,
-                    black_box(&argbuf),
-                ));
-            }
-            t.elapsed()
-        });
-        if failed != 0 {
-            fail(&std::format!("{failed} copyargs failed"));
-        }
-        report(names[2], r);
-    }
-
-    if wanted(names[3]) {
-        let mut failed = 0usize;
-        let r = measure(OPS_EXEC, || {
-            let t = Instant::now();
-            for _ in 0..OPS_EXEC {
-                failed += usize::from(makecmds().is_err());
-            }
-            t.elapsed()
-        });
-        if failed != 0 {
-            fail(&std::format!("{failed} programs refused"));
-        }
-        report(names[3], r);
     }
 }
 /* </CODE> */

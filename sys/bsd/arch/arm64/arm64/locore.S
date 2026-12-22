@@ -29,7 +29,7 @@
 /*
  * The ported part of locore.S (see locore.rs): what locore0.S's boot(8) entry uses
  * (get_virt_delta, the boot page tables, initstack, esym, abort). The signal trampoline is
- * hal's (sys/hal/arch/arm64/sigcode.S, N8.9b).
+ * hal's (hal::cpu::sig, N8.9b).
  * drop_to_el1, start_mmu and the secondary CPUs' entry (cpu_hatch_secondary) are hal's
  * (sys/hal/arch/arm64/start.S, N7.2c c1), which locore0.S calls. The symbols written as
  * NAME between braces are filled in by locore.rs from the Rust definitions (assym.h,

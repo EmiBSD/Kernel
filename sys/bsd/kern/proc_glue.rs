@@ -172,7 +172,8 @@ use crate::sys::_time::Itimerspec;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
-    SysAcctArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args, SysWaitidArgs,
+    SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
+    SysWaitidArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::Timespec;
@@ -1032,6 +1033,17 @@ pub fn sys_waitid(q: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(
     )?;
     retval[0] = 0;
     Ok(())
+}
+
+/// `execve(2)`: the kernel's (`kernel::proc::exec`, N8.9b), over the row's arguments.
+pub fn sys_execve(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysExecveArgs = sysargs(v);
+    kernel::proc::exec::sys_execve(
+        p,
+        hal::user::UserPtr::new(uap.path.get().addr()),
+        hal::user::UserPtr::new(uap.argp.get().addr()),
+        hal::user::UserPtr::new(uap.envp.get().addr()),
+    )
 }
 
 /// `acct(2)`.

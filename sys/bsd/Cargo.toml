@@ -70,10 +70,11 @@ name = "legacy_wg"
 path = "benches/legacy_wg.rs"
 harness = false
 
-# Host microbenchmarks of pledge(2)'s system call check, unveil(2)'s checks of a lookup and
-# exec's copyargs (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge,
-# kern_unveil and kern_exec on the kernel's tmpfs, host memory and the kernel crate's doubles,
-# never a kernel image: `cargo bench -p bsd --bench legacy_sec [--profile dev]`.
+# Host microbenchmarks of pledge(2)'s system call check and unveil(2)'s checks of a lookup
+# (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge and kern_unveil on
+# the kernel's tmpfs, host memory and the kernel crate's doubles, never a kernel image (exec's
+# rows are the kernel's `proc` bench's since N8.9b): `cargo bench -p bsd --bench legacy_sec
+# [--profile dev]`.
 [[bench]]
 name = "legacy_sec"
 path = "benches/legacy_sec.rs"
