@@ -77,13 +77,16 @@
 //!   out, `len - skip`. The largest packet accepted follows: one whose payload does not fit
 //!   the 16 bits is counted in `*_toobig`.
 //! - Fixed, row 712: a transport checksum that cannot be written drops the packet
-//!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input would refuse.
+//!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input refuses unless
+//!   the network card's mark for the outer UDP header is still on the packet (row 572).
 //! - Kept as the C, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0,
 //!   which `udp_input` takes for none and refuses.
 //! - Fixed, row 711: an ICMP message about an AH packet names the SA by AH's SPI, its second
 //!   word; the C reads the first, so an AH SA never learns the MTU of its path.
 //! - Kept as the C, row 714: a message about a UDP datagram lowers the MTU of every SA with
 //!   UDP encapsulation between its two addresses, whatever its ports.
+//! - Kept as the C, row 716: `udp_input` hands [`udpencap_input`] the offset of the IPv6
+//!   header's own protocol byte, extension headers or not, and the inner protocol goes there.
 //! - An ICMP message cut before the bytes read from it changes nothing: the C reads on.
 //!   `icmp_input` hands over none.
 //! - Four refusals the C does not write, of packets no caller hands over: an IP header not
@@ -2705,6 +2708,37 @@ mod tests {
             assert!(moved.contains(&("esp", EspstatCounters::EspsUdpencin as usize, 1)));
             assert_eq!(sa_counts(&tdb)[0], 1);
         }
+    }
+
+    // Row 716, kept as the C: `udp_input` names the fixed header's protocol byte whatever
+    // comes between that header and UDP. The inner protocol is written over the first
+    // extension header's number, and that header goes on announcing UDP.
+    #[test]
+    fn the_protocol_of_esp_in_udp_goes_in_the_fixed_header() {
+        let _g = setup();
+        const FIXED: i32 = offset_of!(Ip6Hdr, ip6_nxt) as i32;
+        let udp = IPPROTO_UDP as u8;
+        let tdb = sa_flags(AF_INET6, ESP, 0xb2, TDBF_UDPENCAP | TDBF_TUNNELING);
+        let opts = ext(IPPROTO_UDP, 8, false);
+        let dst = Some(IPPROTO_DSTOPTS as u8);
+        let (b, skip, last) = sealed(AF_INET6, dst, &opts, (ESP, 0xb2, OTHER), &[1; 16]);
+        assert_eq!((skip, last), (48, 40));
+        // The offset `udp_input` gives, and the one the header chain has.
+        for (protoff, want) in [
+            (FIXED, (OTHER, udp)),
+            (last, (IPPROTO_DSTOPTS as u8, OTHER)),
+        ] {
+            let lock = NETLOCK.read();
+            let net = NetHeld::of(&lock).expect("the net lock's witness");
+            let mut mp = Some(packet(&b));
+            let r = udpencap_input(&mut mp, skip, protoff, V6, &net);
+            // Delivery follows the byte at `protoff`: the right protocol both times.
+            assert_eq!(r, i32::from(OTHER));
+            let mut got = [0; 41];
+            m_copydata(mp.as_ref().expect("the opened packet"), 0, &mut got);
+            assert_eq!((got[FIXED as usize], got[40]), want);
+        }
+        assert_eq!(sa_counts(&tdb)[0], 2);
     }
 
     const US: [u8; 4] = [10, 0, 2, 15];
