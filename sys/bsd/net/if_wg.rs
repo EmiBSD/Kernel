@@ -2804,13 +2804,17 @@ pub fn wg_remote_get(sc: &WgSoftc, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Optio
 /// `wg_index_set`: the `u_index_set` upcall: a random index, unique in the interface, for the
 /// peer.
 pub fn wg_index_set(sc: &WgSoftc, peer: &'static WgPeer) -> u32 {
-    // We can modify this without a lock as wg_index_set, wg_index_drop are guaranteed to be
-    // serialised (per remote).
+    // The C: "We can modify this without a lock as wg_index_set, wg_index_drop are guaranteed to
+    // be serialised (per remote)". They are not (below).
     let Some(index) = peer.p_unused_index.first() else {
         panic(format_args!("wg_index_set: no free index"));
     };
-    // SAFETY: the list is not empty (its first element was just read); the remote's
-    // handshake lock serialises this with `wg_index_drop`.
+    // SAFETY: the list is not empty (its first element was just read) and its elements are
+    // `peer`'s own, which live as long as it. What does NOT hold is that nobody else changes
+    // the list meanwhile: this runs under the remote's handshake lock, `wg_index_drop` also
+    // under its key pairs' mutex alone (`noise_remote_clear` on the other thread of
+    // `wg_handshake`, `noise_remote_decrypt` on `wg_crypt`). That is the C's own race
+    // (docs/OPENBSD_BUGS.md 544, open); N8.4b owes the lock.
     unsafe { peer.p_unused_index.remove_head() };
 
     index.i_value.set(Some(peer));
@@ -2880,7 +2884,8 @@ pub fn wg_index_drop(sc: &WgSoftc, key0: u32) {
     let Some(peer) = iter.i_value.get() else {
         panic(format_args!("wg_index_drop: index {key0:#x} without peer"));
     };
-    // SAFETY: the index left the table above and is on no unused list (it was in use).
+    // SAFETY: the index left the table above and is on no unused list (it was in use). That
+    // nobody else changes the list meanwhile does NOT hold: see `wg_index_set` (row 544).
     unsafe { peer.p_unused_index.insert_head(iter) };
 }
 

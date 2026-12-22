@@ -121,6 +121,11 @@ Four tiers. Every change lands with the tier it belongs to.
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout
    calls it again;
+   (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
+   has no reset: it is made once for the process (`cookie_init`, whose later calls answer
+   `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it
+   back when it is dropped or by `cookie_checker_deinit`, and a test counts its own by `nout`
+   before and after;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

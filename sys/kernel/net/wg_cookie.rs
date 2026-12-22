@@ -269,9 +269,12 @@ pub struct CookieChecker {
 }
 
 impl CookieChecker {
-    /// `cookie_checker_init`: a checker without keys (it accepts no `mac1` until
-    /// [`cookie_checker_update`] gives it one); `ENOBUFS` when a rate limiter's table cannot be
-    /// allocated.
+    /// `cookie_checker_init`: a checker without keys; `ENOBUFS` when a rate limiter's table
+    /// cannot be allocated. Without keys is not closed: until [`cookie_checker_update`] gives it
+    /// one, and again after an update with none, its `mac1` key is 32 zero bytes, as the C's,
+    /// with which anyone can make a `mac1` it takes. What refuses the message then is Noise, on
+    /// a local without identity (`EINVAL` of [`super::wg_noise::noise_consume_initiation`] and
+    /// [`super::wg_noise::noise_consume_response`]).
     pub fn new() -> Result<Self, Errno> {
         Ok(Self {
             ratelimit_v4: ratelimit_init()?,
@@ -309,7 +312,7 @@ pub fn cookie_init() -> Result<(), Errno> {
 }
 
 /// `cookie_checker_update`: the MAC and cookie keys for our public key `key`, or none (no
-/// identity).
+/// identity: the keys are zero, as in a new checker, [`CookieChecker::new`]).
 pub fn cookie_checker_update(cc: &CookieChecker, key: Option<&[u8; COOKIE_INPUT_SIZE]>) {
     let mut keys = cc.keys.write();
     if let Some(key) = key {
@@ -1122,6 +1125,13 @@ mod tests {
         assert_eq!(validate(), Ok(()));
         cookie_checker_update(&checker, None);
         assert_eq!(validate(), Err(Errno::EINVAL));
+        // No keys is a key of zeros, which anyone can use: Noise is what refuses then.
+        let mut anyones = CookieMacs::default();
+        cookie_macs_mac1(&mut anyones, &message, &[0; COOKIE_KEY_SIZE]);
+        assert_eq!(
+            cookie_checker_validate_macs(&checker, &anyones, &message, false, &src),
+            Ok(())
+        );
         let keys = checker.keys.read();
         assert_eq!((*keys.mac1, *keys.cookie), ([0; 32], [0; 32]), "wiped");
     }
