@@ -609,3 +609,4 @@ metadata:
 - A wrapper whose `Drop` wipes does not cover its moves: `*a = *b` and `*a = f()` go through a compiler temporary nobody wipes; copy secrets with `copy_from_slice` and produce them into the caller's place (N8.4a review).
 - `fn f() -> [u8; N]` or `-> State` is built in the callee's frame and copied out at opt-level 1: a primitive that handles a secret takes `out: &mut [u8; N]` or `&mut self`, the C's own shape (`Blake2sState::finalize`) (N8.4a review).
 - Release splits a wiped local array into one-byte slots (SROA) and an inlined `timingsafe_bcmp` spills the secret's bytes to slots no wipe reaches: where the C's call keeps a secret at one address, check the release image, not only the dev one (N8.4a review).
+- Where `Ok(None)` or `None` means "allowed" (no IPsec needed, no rule), never let a conversion that can fail end in it: `found.and_then(PoolArc::from_ref)` fails open; `let Some(..) else` with `kpanic` or the refusal (N8.6b2 review).
