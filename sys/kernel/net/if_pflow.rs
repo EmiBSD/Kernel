@@ -1560,9 +1560,32 @@ mod tests {
 
     type G = testinet::G;
 
-    /// The clock's lock, the timeout wheel's, pf's turn and the network fixture's, in the
-    /// order they are taken.
-    type Held = [MutexGuard<'static, ()>; 4];
+    /// What a test holds until it ends: the clock's lock, the timeout wheel's, pf's turn and the
+    /// network fixture's, in the order they are taken.
+    struct Held {
+        p: &'static Thread<G>,
+        /// The mbufs and clusters out when the test began.
+        out: (u64, u64),
+        _locks: [MutexGuard<'static, ()>; 4],
+    }
+
+    /// The interfaces a test leaves are destroyed, what they have waiting dropped, and every
+    /// packet of the test is back: the pools' counts are the whole process's.
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            for unit in 0..=10 {
+                if let Some(ifp) = attached(unit) {
+                    let _ = flushed(pflow_of(ifp));
+                    assert_eq!(destroy(unit, self.p), Ok(()));
+                }
+            }
+            assert!(PFLOWIF_LIST.load(&smr::read()).is_none(), "a unit over 10");
+            assert_eq!((MBUFPL.nout(), mcl_nout()), self.out, "all given back");
+        }
+    }
 
     /// The address of the tests' interface, for the regress's 127.0.0.1.
     const SRC: [u8; 4] = [10, 0, 2, 15];
@@ -1595,7 +1618,12 @@ mod tests {
         pflow_test_reset();
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| pflowattach::<G>(1));
-        ([clock, wheel, turn, net], p)
+        let held = Held {
+            p,
+            out: (MBUFPL.nout(), mcl_nout()),
+            _locks: [clock, wheel, turn, net],
+        };
+        (held, p)
     }
 
     /// Gives a lock back when it goes, also when a test fails under it: the next test's setup
