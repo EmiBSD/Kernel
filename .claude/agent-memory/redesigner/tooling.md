@@ -772,6 +772,7 @@ metadata:
 - `cargo xtask lz trace` takes one colon (`sys/net/pf.rs:pf_translate`); with `::` it answers "not found in native" for everything (N8.5g1).
 - Clippy does not see a `#[cfg(all(test, ..))] mod tests` as test code: `unwrap` in its helpers (not in its `#[test]` functions) is a finding; use an `Option` field as it is or `unwrap_or_default` (N8.5g1).
 - A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
+- With eight agents on one machine lock a waiter's hold comes about every 20 to 40 minutes: put the first test run and the end runs in one hold (a script that takes the lock once, runs each command to its own log and writes `rc` and seconds), not one hold per try; a test's wrong literal can be corrected while the later steps of the batch still run (N8.6b3).
 - An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
 - Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
