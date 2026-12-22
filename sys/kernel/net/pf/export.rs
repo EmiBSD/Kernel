@@ -273,19 +273,33 @@ pub fn pf_state_expires(st: &PfState, stimeout: u8) -> i32 {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use hal::ds::owned::OwnedList;
     use hal::user::bytes_of;
     use sysdefs::net::pfvar::{
-        PF_OUT, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfRuleWire,
+        PF_OUT, PF_SN_NONE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfAddr,
+        PfRuleWire,
     };
+    use sysdefs::net::socket::AF_INET;
 
     use super::*;
+    use crate::net::pf::pfvar::{
+        PF_SN_ITEM_PL, PF_SRC_TREE_PL, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeKey,
+    };
     use crate::net::pf::pfvar_priv::{PfStateRef, pf_lock, testpf};
     use crate::net::pf::rule::{PF_DEFAULT_RULE, pf_default_rule_init, pf_default_timeout_set};
 
     /// A state of the rule `r`, out of `em0`, its members told apart by value.
     fn state(r: &PfRuleRef) -> PfStateRef {
+        state_with(r, None, OwnedList::new())
+    }
+
+    /// [`state`] in the anchor `anchor` names, with the source nodes `src_nodes`.
+    fn state_with(
+        r: &PfRuleRef,
+        anchor: Option<PfRuleRef>,
+        src_nodes: OwnedList<PfSnHead>,
+    ) -> PfStateRef {
         use crate::net::pf::pfvar_priv::{PF_STATE_PL, PfStateConf, PfStateHandles};
-        use hal::ds::owned::OwnedList;
         let mut rt_addr = sysdefs::net::pfvar::PfAddr::zeroed();
         rt_addr.addr8 = core::array::from_fn(|i| 0xa0 + i as u8);
         let conf = PfStateConf {
@@ -303,11 +317,11 @@ mod tests {
         };
         let h = PfStateHandles {
             rule: r.clone(),
-            anchor: None,
+            anchor,
             natrule: None,
             kif: testpf::kif("em0"),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
+            src_nodes,
         };
         PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 2, 0x0208))
@@ -421,10 +435,64 @@ mod tests {
         b.extend([0x02, 0x08, 0x71, 0x72]); // state_flags, set_prio
         assert_eq!(bytes_of(core::slice::from_ref(&sp)), &b[..]);
 
-        // A deferred first packet, and the anchor's number.
+        // A deferred first packet.
         st.sync.deferred.store(true, Ordering::Relaxed);
         pf_state_export(&mut sp, &st);
         assert_eq!({ sp.state_flags }, htons(0x0208 | PFSTATE_ACK));
+    }
+
+    /// The anchor's number, and the flag of a state that tracks its source, gone with the
+    /// node (`pf.c:1643-1656`).
+    #[test]
+    fn an_image_has_the_anchor_s_number_and_tells_of_a_source_node() {
+        let _t = testpf::setup();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        let numbered = |nr| {
+            let mut w = PfRuleWire::zeroed();
+            w.nr = nr;
+            testpf::rule_of(w, |_| {})
+        };
+        let (r, anchor) = (numbered(0x0a0b), numbered(0x0001_0203));
+        let node = PF_SRC_TREE_PL
+            .get_homed(PR_NOWAIT, || {
+                PfSrcNode::new(PfSrcNodeKey {
+                    addr: PfAddr::zeroed(),
+                    rule: r.clone(),
+                    kif: None,
+                    creation: 0,
+                    af: AF_INET,
+                    naf: 0,
+                    type_: PF_SN_NONE as u8,
+                })
+            })
+            .unwrap();
+        let mut src_nodes = OwnedList::new();
+        let item = PF_SN_ITEM_PL.get(PR_NOWAIT, || PfSnItem::new(node.clone()));
+        src_nodes.push(item.unwrap());
+        let st = state_with(&r, Some(anchor), src_nodes);
+        for i in [PF_SK_WIRE, PF_SK_STACK] {
+            assert!(st.key[i].set(testpf::key(1, 2, 3, 4, 0)).is_ok());
+        }
+        // Each time an image of its own: the flag is or-ed in, as the C's.
+        let export = || {
+            let mut sp = PfsyncState::default();
+            pf_state_export(&mut sp, &st);
+            sp
+        };
+        let sp = export();
+        assert_eq!({ sp.rule }.to_ne_bytes(), [0, 0, 0x0a, 0x0b]);
+        assert_eq!({ sp.anchor }.to_ne_bytes(), [0, 1, 2, 3]);
+        assert_eq!({ sp.nat_rule }, u32::MAX);
+        assert_eq!(sp.sync_flags, PFSYNC_FLAG_SRCNODE);
+
+        let w = pf_lock();
+        node.run.get(&*w).states.set(1);
+        st.rm_src_node(&w, &node);
+        assert_eq!(node.run.get(&*w).states.get(), 0);
+        drop(w);
+        let sp = export();
+        assert_eq!(sp.sync_flags, 0);
+        assert_eq!({ sp.anchor }.to_ne_bytes(), [0, 1, 2, 3]);
     }
 
     /// A peer's image back into a peer, with and without a scrub record.
