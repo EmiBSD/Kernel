@@ -47,9 +47,14 @@
 //! ## Redesign
 //! - Tests only: every length 0..=40, a single flipped bit at every position (the result must be
 //!   `true` wherever it lands), equal buffers, and mismatched lengths in both argument orders.
+//! - Never inlined (N8.1b), as the C's, which is another object file: inlined and unrolled into
+//!   its caller it loads a key or a tag into registers byte by byte, and the ones that do not
+//!   fit are spilled to stack slots that no wipe of the array reaches (N8.4a read 22 of a
+//!   preshared key's 32 bytes there in a release image).
 
 /// Compares `b1` and `b2` in time that depends only on their lengths, never on their contents.
 /// Returns `true` if they differ (C returns 1), `false` if they are identical (C returns 0).
+#[inline(never)]
 pub fn timingsafe_bcmp(b1: &[u8], b2: &[u8]) -> bool {
     let n = b1.len().min(b2.len());
     let mut ret: u8 = 0;

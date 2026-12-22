@@ -126,7 +126,7 @@
 
 use core::sync::atomic::Ordering;
 
-use ::crypto::hash::sha2::Sha512Ctx;
+use ::crypto::hash::sha2::{SHA512_DIGEST_LENGTH, Sha512Ctx};
 use hal::mem::explicit_bzero;
 use hal::random::arc4random_buf;
 use hal::sync::netlock::NetHeld;
@@ -384,7 +384,9 @@ pub fn pf_calc_mss(
 /// routing domain, ports and addresses; its first word as the machine reads it.
 pub fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
     let (sport, dport) = hdr_ports(pd);
-    let mut ctx = prefix.clone();
+    // The C's struct copy: `prefix` holds the secret, so it is copied in place.
+    let mut ctx = Sha512Ctx::default();
+    ctx.clone_from(prefix);
     ctx.update(&pd.rdomain.to_ne_bytes());
     ctx.update(&sport.to_ne_bytes());
     ctx.update(&dport.to_ne_bytes());
@@ -398,7 +400,9 @@ pub fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
         ctx.update(&pd.ld_addr(pd.dst).addr8[..alen]);
     }
     // `finalize` wipes the context, whose buffer still holds the secret.
-    let [a, b, c, d, ..] = ctx.finalize();
+    let mut digest = [0u8; SHA512_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
+    let [a, b, c, d, ..] = digest;
     u32::from_ne_bytes([a, b, c, d])
 }
 
@@ -946,7 +950,8 @@ mod tests {
             b.extend(&B[..n]);
             let mut ctx = Sha512Ctx::new();
             ctx.update(&b);
-            let d = ctx.finalize();
+            let mut d = [0u8; SHA512_DIGEST_LENGTH];
+            ctx.finalize(&mut d);
             let want = u32::from_ne_bytes([d[0], d[1], d[2], d[3]]);
             assert_eq!(pf_tcp_iss_hash(&prefix, &pd), want, "{af}");
             assert_eq!(

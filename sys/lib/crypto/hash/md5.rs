@@ -58,20 +58,29 @@
 //!   per-round constants and shifts as tables read by a loop, where the C writes sixty-four
 //!   `MD5STEP` lines. The words are always read little-endian (the C copies on little-endian
 //!   machines and assembles bytes otherwise).
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//!   words (`MD5Transform`'s `in`), which for the first block of an HMAC are the padded key.
+//!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
 //!   context"): `MD5Init(&mut ctx)` is [`Md5Ctx::new`], `MD5Update(ctx, buf, len)` is
 //!   [`Md5Ctx::update`] over a slice, and `MD5Final(digest, ctx)` is [`Md5Ctx::finalize`],
-//!   which returns the digest instead of filling an out parameter. `finalize` takes
-//!   `&mut self` and wipes the context where it lives (the C's `explicit_bzero(ctx, ..)`), so
-//!   the caller's context holds no message state after it.
+//!   which writes the digest where the caller wants it, as the C does (N8.1b; it returned the
+//!   digest before): a digest of a key, or an HMAC's inner one, is a secret, and a returned
+//!   array would leave a second copy in `finalize`'s own frame that nobody wipes. `finalize`
+//!   takes `&mut self` and wipes the context where it lives (the C's `explicit_bzero(ctx,
+//!   ..)`), so the caller's context holds no message state after it.
 //! - The fields are private: the chaining words and the partial block change only through
 //!   the methods.
 //! - `MD5Transform` takes the state words and one block, not the context, and keeps its name.
+//!   It adds the working variables back one by one, as the C's four lines do (N8.1b): as an
+//!   array beside the state (LZ's loop) they stayed on the stack, and after the first block of
+//!   an HMAC they are its keyed state less the public initial one.
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
-//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
+//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash, by
+//!   `clone_from` when the prefix is a secret: it copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -84,6 +93,8 @@
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
+use crate::base::clone::clone_in_place;
+
 /// `MD5_BLOCK_LENGTH`.
 pub const MD5_BLOCK_LENGTH: usize = 64;
 /// `MD5_DIGEST_LENGTH`.
@@ -93,7 +104,7 @@ pub const MD5_DIGEST_LENGTH: usize = 16;
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Md5Ctx {
     /// `state`: the four chaining words.
     state: [u32; 4],
@@ -102,6 +113,12 @@ pub struct Md5Ctx {
     /// `buffer`: input buffer.
     buffer: [u8; MD5_BLOCK_LENGTH],
 }
+
+clone_in_place!(Md5Ctx {
+    state,
+    count,
+    buffer
+});
 
 impl Default for Md5Ctx {
     fn default() -> Self {
@@ -157,9 +174,11 @@ impl Md5Ctx {
         self.count = self.count.wrapping_add((input.len() as u64) << 3);
 
         if input.len() >= need {
+            let mut words = [0u32; MD5_BLOCK_LENGTH / 4];
+
             if have != 0 {
                 self.buffer[have..].copy_from_slice(&input[..need]);
-                MD5Transform(&mut self.state, &self.buffer);
+                MD5Transform(&mut self.state, &self.buffer, &mut words);
                 input = &input[need..];
                 have = 0;
             }
@@ -167,8 +186,9 @@ impl Md5Ctx {
             // Process data in MD5_BLOCK_LENGTH-byte chunks.
             let (blocks, rest) = input.as_chunks::<MD5_BLOCK_LENGTH>();
             for block in blocks {
-                MD5Transform(&mut self.state, block);
+                MD5Transform(&mut self.state, block, &mut words);
             }
+            explicit_bzero_pod(&mut words);
             input = rest;
         }
 
@@ -177,8 +197,8 @@ impl Md5Ctx {
     }
 
     /// `MD5Final`: final wrapup - pad to 64-byte boundary with the bit pattern 1 0* (64-bit
-    /// count of bits processed, LSB-first) and return the digest; the context is wiped.
-    pub fn finalize(&mut self) -> [u8; MD5_DIGEST_LENGTH] {
+    /// count of bits processed, LSB-first) and write `digest`; the context is wiped.
+    pub fn finalize(&mut self, digest: &mut [u8; MD5_DIGEST_LENGTH]) {
         // Convert count to 8 bytes in little endian order.
         let count = self.count.to_le_bytes();
 
@@ -190,12 +210,10 @@ impl Md5Ctx {
         self.update(&PADDING[..padlen - 8]); // padlen - 8 <= 64
         self.update(&count);
 
-        let mut digest = [0u8; MD5_DIGEST_LENGTH];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_le_bytes();
         }
         self.zeroize(); // in case it's sensitive
-        digest
     }
 }
 
@@ -247,11 +265,14 @@ fn md5_g(i: usize) -> usize {
 
 /// `MD5Transform`: the core of the MD5 algorithm, this alters an existing MD5 hash to reflect
 /// the addition of 16 longwords of new data. [`Md5Ctx::update`] blocks the data and converts
-/// bytes into longwords for this routine.
+/// bytes into longwords for this routine: `input` is their place, `update`'s, which wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn MD5Transform(state: &mut [u32; 4], block: &[u8; MD5_BLOCK_LENGTH]) {
-    let mut input = [0u32; MD5_BLOCK_LENGTH / 4];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn MD5Transform(
+    state: &mut [u32; 4],
+    block: &[u8; MD5_BLOCK_LENGTH],
+    input: &mut [u32; MD5_BLOCK_LENGTH / 4],
+) {
     for (w, bytes) in input.iter_mut().zip(block.as_chunks::<4>().0) {
         *w = u32::from_le_bytes(*bytes);
     }
@@ -271,9 +292,10 @@ pub fn MD5Transform(state: &mut [u32; 4], block: &[u8; MD5_BLOCK_LENGTH]) {
         b = b.wrapping_add(f.rotate_left(MD5_S[i]));
     }
 
-    for (s, v) in state.iter_mut().zip([a, b, c, d]) {
-        *s = s.wrapping_add(v);
-    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
 }
 /* </CODE> */
 
@@ -290,10 +312,17 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// The digest `finalize` writes.
+    fn fin(ctx: &mut Md5Ctx) -> [u8; MD5_DIGEST_LENGTH] {
+        let mut digest = [0; MD5_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
     fn digest(data: &[u8]) -> [u8; MD5_DIGEST_LENGTH] {
         let mut ctx = Md5Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin(&mut ctx)
     }
 
     #[test]
@@ -337,7 +366,7 @@ mod tests {
             ctx.update(&chunk);
         }
         assert_eq!(
-            ctx.finalize().to_vec(),
+            fin(&mut ctx).to_vec(),
             hex("7707d6ae4e027c70eea2a935c2296f21")
         );
     }
@@ -364,7 +393,7 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            assert_eq!(ctx.finalize(), whole, "chunks of {chunk}");
+            assert_eq!(fin(&mut ctx), whole, "chunks of {chunk}");
             // finalize wipes the context where it lives.
             assert_eq!(ctx, Md5Ctx::default());
         }
@@ -381,7 +410,7 @@ mod tests {
             for piece in rng.split(&msg) {
                 ctx.update(piece);
             }
-            assert_eq!(ctx.finalize(), whole, "{} bytes", msg.len());
+            assert_eq!(fin(&mut ctx), whole, "{} bytes", msg.len());
         }
     }
 
@@ -408,10 +437,10 @@ mod tests {
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), digest(b"abcdef"));
+        assert_eq!(fin(&mut fork), digest(b"abcdef"));
         assert_eq!(fork, Md5Ctx::default());
         assert_ne!(ctx, Md5Ctx::default());
-        assert_eq!(ctx.finalize(), digest(b"abc"));
+        assert_eq!(fin(&mut ctx), digest(b"abc"));
     }
 }
 /* </TESTS> */

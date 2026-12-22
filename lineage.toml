@@ -2571,8 +2571,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Setkey"
-native = ["AesCtx::new", "AesCtx::set_key"]
-kind = "split"
+native = ["AesCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Encrypt_ECB"
@@ -2721,8 +2721,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_setkey"
-native = ["CastKey::new", "CastKey::set_key"]
-kind = "split"
+native = ["CastKey::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_encrypt"
@@ -2741,7 +2741,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chacha_private.rs::chacha_keysetup"
-native = ["ChachaCtx::keysetup", "ChachaCtx::new", "ChachaCtx::new_128"]
+native = ["ChachaCtx::keysetup", "ChachaCtx::keysetup_128"]
 kind = "split"
 
 [[module.fn]]
@@ -2776,8 +2776,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_setkey"
-native = ["Chacha20Ctx::new", "Chacha20Ctx::set_key"]
-kind = "split"
+native = ["Chacha20Ctx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_reinit"
@@ -3143,12 +3143,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/poly1305.rs::poly1305_init"
-native = ["Poly1305State::new", "Poly1305State::init"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/crypto/poly1305.rs::poly1305_blocks"
-native = ["Poly1305State::blocks"]
+native = ["Poly1305State::init"]
 kind = "renamed"
 
 [[module.fn]]
@@ -3173,13 +3168,13 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key_enc_only"
-native = ["RijndaelCtx::new_enc_only", "RijndaelCtx::set_key_enc_only"]
-kind = "split"
+native = ["RijndaelCtx::set_key_enc_only"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key"
-native = ["RijndaelCtx::new", "RijndaelCtx::set_key"]
-kind = "split"
+native = ["RijndaelCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_decrypt"
@@ -3218,8 +3213,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/set_key.rs::des_set_key"
-native = ["DesKeySchedule::new", "DesKeySchedule::set_key"]
-kind = "split"
+native = ["DesKeySchedule::set_key"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/lib/crypto/hash/sha1.rs"
@@ -38370,6 +38365,10 @@ upstream = ["regress/sys/crypto/gmac/gmac_test.c"]
 rust = "sys/lib/crypto/aead/chachapoly_vectors.rs"
 reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test chachapoly/chachapoly_test.c, which LZ never ported, as hex strings: 7 ChaCha20 and ChaCha20-Poly1305 vectors of RFC 7539, RFC 7634 and libcrypto's aeadtests.txt (ChachaPolyVector), run by aead/chachapoly.rs's tests and kernel::crypto's cryptosoft.rs; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
 upstream = ["regress/sys/crypto/chachapoly/chachapoly_test.c"]
+
+[[extra]]
+rust = "sys/lib/crypto/base/clone.rs"
+reason = "N8.1b: clone_in_place!, the Clone of the crypto leaf crate's contexts whose clone_from copies field by field into the caller's place, as the C's bcopy of a context does (cryptosoft's sw_ictx, pf's pf_tcp_secret_ctx); a derived one leaves a copy of a keyed state on the stack; no C or LZ file"
 
 [[extra]]
 rust = "sys/lib/crypto/base/assert.rs"

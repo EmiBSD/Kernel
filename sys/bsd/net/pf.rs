@@ -4595,21 +4595,21 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
 
     let sec = &*PF_TCP_SECRET;
     // `ctx = pf_tcp_secret_ctx`: the keyed prefix is made once, in its cell, and each call
-    // hashes a clone of it, which `finalize` wipes. Nothing is moved out of the cell and back,
-    // so no stale copy of the prefix (whose buffer holds the secret bytes) is left on the
-    // stack, and the prefix is never absent while a call runs.
-    let mut ctx = sec
-        .ctx
-        .get_or_init(|| {
-            let mut s = [0u8; 16];
-            arc4random_buf(&mut s);
-            sec.secret.set(s);
-            let mut c = Sha512Ctx::new();
-            c.update(&s);
-            explicit_bzero(&mut s);
-            c
-        })
-        .clone();
+    // copies it into its own `ctx`, in place (`clone_from`), which `finalize` wipes, and the
+    // prefix is never absent while a call runs. The first call of a boot leaves copies of the
+    // prefix (whose buffer holds the secret bytes) on the stack, since `get_or_init` takes it
+    // by value; the C keys it in place. The kernel's copy (`rule_aux.rs`) does too, and this
+    // one goes at N8.7.
+    let mut ctx = Sha512Ctx::default();
+    ctx.clone_from(sec.ctx.get_or_init(|| {
+        let mut s = [0u8; 16];
+        arc4random_buf(&mut s);
+        sec.secret.set(s);
+        let mut c = Sha512Ctx::new();
+        c.update(&s);
+        explicit_bzero(&mut s);
+        c
+    }));
 
     let th = *pd.tcp();
     ctx.update(&pd.rdomain.to_ne_bytes());
@@ -4628,7 +4628,8 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
         ctx.update(&s.addr8);
         ctx.update(&d.addr8);
     }
-    let digest: [u8; SHA512_DIGEST_LENGTH] = ctx.finalize();
+    let mut digest = [0u8; SHA512_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
     let off = sec.iss_off.get().wrapping_add(4096);
     sec.iss_off.set(off);
     u32::from_ne_bytes([digest[0], digest[1], digest[2], digest[3]])
@@ -10774,7 +10775,8 @@ mod tests {
             c.update(&443u16.to_be().to_ne_bytes());
             c.update(&[192, 0, 2, 1]);
             c.update(&[198, 51, 100, 2]);
-            let d = c.finalize();
+            let mut d = [0u8; crate::crypto::sha2::SHA512_DIGEST_LENGTH];
+            c.finalize(&mut d);
             let want = u32::from_ne_bytes([d[0], d[1], d[2], d[3]])
                 .wrapping_add(tcp_iss)
                 .wrapping_add(off);
