@@ -17,10 +17,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The kernel's part of `sys/crypto`: `idgen` (the IDGEN32 generators, state and clock) and
-//! `xform_ipcomp` (deflate over `libz`). The primitives (ciphers, hashes, MACs, the AEAD and
-//! Curve25519) are the leaf crate `crypto` since N8.1 (decision 59), which every file of the
-//! kernel names directly (`::crypto::hash::sha2::..`): nothing of it is re-exported here.
+//! The kernel's part of `sys/crypto`: crypto(9) (`crypto`, `cryptodev`, `criov`), its software
+//! driver (`cryptosoft`), the transform tables (`xform`, with `xform_ipcomp`, deflate over
+//! `libz`) and `idgen` (the IDGEN32 generators, state and clock). The primitives (ciphers,
+//! hashes, MACs, the AEAD and Curve25519) are the leaf crate `crypto` since N8.1 (decision 59),
+//! which every file of the kernel names directly (`::crypto::hash::sha2::..`): nothing of it is
+//! re-exported here.
 
 pub mod criov;
 #[allow(clippy::module_inception)] // crypto.c, the file, in the crypto directory
@@ -36,8 +38,7 @@ pub mod xform_ipcomp;
 /// does not outlive the call. The byte buffers use `hal::mem::explicit_bzero`.
 ///
 /// Best effort (`core::hint::black_box` promises nothing); scaffolding (docs/SCAFFOLDING.md):
-/// kept only for `bsd`'s `xform`, `cryptosoft`, `if_wg`, `wg_noise` and `wg_cookie` until they
-/// move (N8.2, N8.4b). The kernel and the `crypto` leaf crate wipe with
+/// kept only for `bsd`'s `if_wg`, `wg_noise` and `wg_cookie` until they move (N8.4b). The kernel and the `crypto` leaf crate wipe with
 /// `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero`.
 pub fn wipe<T: Default>(x: &mut T) {
     *x = T::default();

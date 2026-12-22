@@ -29,7 +29,6 @@
 
 extern crate std;
 
-use std::sync::{Mutex, MutexGuard};
 use std::vec::Vec;
 
 /// The bytes of a hex string; spaces and line breaks are ignored.
@@ -153,15 +152,6 @@ pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
             .unwrap_or_else(|_| panic!("{name}: cannot parse `{t}`"))
         })
         .collect()
-}
-
-/// The crypto framework's tables (`crypto_drivers`, `swcr_sessions`) are global: the tests that
-/// touch them hold this lock, one at a time.
-// Scaffolding: those tables are bsd's framework; this goes to the kernel's testutil when N8.2
-// moves the framework (docs/SCAFFOLDING.md, N8.1).
-pub fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Fails to compile when one of the types is `Copy`: a hash or keyed context wipes itself when

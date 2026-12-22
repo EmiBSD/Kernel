@@ -1701,7 +1701,6 @@ lz = ["sys/arch/arm64/arm64/cpufunc.rs"]
 status = "redesigned"
 notes = "N4.8b: the cache, TLB and idle instructions for the code outside the pmap, safe for any argument: cpu_wfi (its own asm), the four TLB flushes and cpu_dcache_wb_range, cpu_dcache_wbinv_range, cpu_icache_sync_range, cpu_idcache_wbinv_range over the pmap's copies (pmap/cpufunc.rs); bsd's duplicates deleted (its cpufunc.rs kept them until N4); N7.0: cpu_dcache_inv_dma, dc ivac over a hal::dev::dma::DmaBuf's own bytes (the range checked inside the buffer, whose mapping is page-aligned whole pages, so every line discarded is its own): 1 unsafe; bsd's cpu_dcache_inv_range stays for its bus_dma; N7.11c: membar_sync, <machine/atomic.h>'s dmb sy (one asm!, +1 unsafe), for hal::dev::dma::membar_sync"
 
-
 [[module]]
 rust = "sys/hal/cpu/ident.rs"
 crate = "hal"
@@ -2788,11 +2787,6 @@ native = ["Chacha20Poly1305Ctx::finalize"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/bsd/crypto/criov.rs"
-lz = ["sys/crypto/criov.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/crypto/criov.rs"
 crate = "kernel"
 lz = ["sys/crypto/criov.rs"]
@@ -2847,23 +2841,6 @@ kind = "merged"
 lz = "sys/crypto/cryptodev.rs::Cryptoini::set_cri_esn"
 native = ["Cryptodesc::set_crd_esn"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/crypto/crypto.rs"
-lz = ["sys/crypto/crypto.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/staticcell.rs"]
-
-[[module]]
-rust = "sys/bsd/crypto/cryptodev.rs"
-lz = ["sys/crypto/cryptodev.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/bsd/crypto/cryptosoft.rs"
-lz = ["sys/crypto/cryptosoft.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/cipher/aes.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
 rust = "sys/lib/crypto/dh/curve25519.rs"
@@ -2983,6 +2960,11 @@ crate = "kernel"
 lz = ["sys/crypto/cryptosoft.rs"]
 status = "redesigned"
 notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494)"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::SwcrData::drop"
+native = ["sys/kernel/crypto/xform.rs::AuthCtx", "sys/kernel/crypto/xform.rs::Kschedule"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/crypto/cryptosoft.rs::hmac_ipad_buffer"
@@ -3391,11 +3373,6 @@ status = "inherited"
 rust = "sys/lib/crypto/cipher/spr.rs"
 lz = ["sys/crypto/spr.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/bsd/crypto/xform.rs"
-lz = ["sys/crypto/xform.rs"]
-status = "redesigned"
 
 [[module]]
 rust = "sys/kernel/crypto/xform.rs"
@@ -7256,8 +7233,7 @@ notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::soft
 rust = "sys/bsd/dev/softraid_crypto.rs"
 lz = ["sys/dev/softraid_crypto.rs"]
 status = "redesigned"
-unsafe_left = [{ item = "descs_put", paid_by = "N8" }]
-notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts)"
+notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts); N8.2: 1 -> 0, the work unit owns crypto(9)'s request (PoolBox<Cryptop>, cr_crp) and lends it the buffer and the key per call (CrpData), so descs_put is gone"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq"
 native = ["CryptoWu"]
@@ -7272,13 +7248,14 @@ native = ["sr_crypto_request"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::crp_put"
-native = ["descs_put"]
-kind = "renamed"
+native = []
+kind = "dropped"
+reason = "the unit owns its request (CryptoWu's PoolBox<Cryptop>, cr_crp) and lends it to sr_crypto_request: nothing is taken out or put back (N8.2; descs_put, its N7.7f name, went with it)"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq::crp_free"
 native = []
 kind = "dropped"
-reason = "the descriptors are a Vec of the unit's extension (CryptoWu), freed with it when the units go (sr_wu_free); no pointer and capacity are parked in cells"
+reason = "the request, with its descriptors, is the unit's extension's (CryptoWu), freed with it when the units go (sr_wu_free); no pointer and capacity are parked in cells"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::KdfPair"
 native = ["sys/lib/sysdefs/dev/softraidvar.rs::SrCryptoKdfpair"]
@@ -8626,7 +8603,6 @@ lz = "sys/dev/usb/umass.rs::umass_cbwcdb_ptr"
 native = []
 kind = "dropped"
 reason = "the command block reaches the ADSC request as a slice of the state's copy (umass_cbi_adsc), copied into the transfer's buffer when it is set up; no pointer into the softc is handed out"
-
 
 [[module]]
 rust = "sys/kernel/dev/usb/umass_quirks.rs"
@@ -11522,7 +11498,7 @@ adapted_by = ["sys/kernel/vm/object.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm
 rust = "sys/bsd/kern/init_main.rs"
 lz = ["sys/kern/init_main.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs"]
+adapted_by = ["sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs"]
 notes = "M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
@@ -12884,13 +12860,13 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/route.rs"]
+adapted_by = ["sys/kernel/net/route.rs", "sys/kernel/crypto/cryptodev.rs"]
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_convert.rs"
@@ -13031,13 +13007,13 @@ status = "inherited"
 rust = "sys/bsd/netinet/ip_ah.rs"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ah.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ah.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
@@ -13055,7 +13031,7 @@ adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel
 rust = "sys/bsd/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ipcomp.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_ipcomp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ip_ipip.rs"
@@ -13067,7 +13043,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs", "sys/kernel/crypto/xform.rs"]
 notes = "N6.7b1: ipo_nodes went with the SPD's move onto the kernel's radix tree; ipo_addr_key and ipo_mask_key give the key's and the mask's bytes (copied into the tree) instead of pointers the tree kept"
 
 [[module]]
@@ -13100,7 +13076,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/netinet/ipsec_output.rs"
 lz = ["sys/netinet/ipsec_output.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/crypto/xform.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/tcp_subr.rs"
@@ -21931,7 +21907,6 @@ reason = "host test helper of sys/crypto (LZ's sys/crypto/testutil.rs, a project
 rust = "sys/kernel/dev/rasops/fbtest.rs"
 crate = "kernel"
 reason = "the frame buffer self-test of sys/bsd/kern/selftest.rs, moved at N7.9a/c (U80): project helper under feature qemu (and the host tests), no LZ source; fb_attached records the first kernel display's device and its &'static RasopsInfo (simplefb, viogpu), fb_check draws EmiBSD M13 on a new screen of it through rasops_alloc_screen, rasops_show_screen and the screen's mapchar, pack_attr and putchar and prints selftest: fb text at ... and selftest: fb drew ... (bsd's lines, byte for byte) for xtask's --screenshot-after, wscons_grid prints selftest: wscons grid ... for --screen-text; the drawing (fb_draw) is split from its printing so a host test checks the box and the ink count against the pixels"
-
 
 [[extra]]
 rust = "sys/kernel/api.rs"
@@ -32916,7 +32891,6 @@ kind = "renamed"
 lz = "sys/dev/fdt/psci.rs::psci_cpu_on"
 native = ["psci_cpu_on_call"]
 kind = "renamed"
-
 
 [[module]]
 rust = "sys/kernel/dev/arm64/cpu.rs"

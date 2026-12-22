@@ -61,8 +61,9 @@
 //! - `ipcompcounters` (`struct cpumem *`) is the static array of atomics `IPCOMPCOUNTERS` in
 //!   `netinet/ipsec_input.rs`, which defines the C's pointer; `ipcomp_enable` is
 //!   `IPCOMP_ENABLE` there too (`net.inet.ipcomp.enable`, 0 by default as in the C).
-//! - The crypto request is the framework's [`Cryptop`] value, as in `ip_esp.rs`; the `EAGAIN`
-//!   retry loop is `ipsec_crypto_invoke`.
+//! - The crypto request is the framework's `Cryptop` pool item, the packet lent to the call
+//!   beside it ([`CrpData`]), as in `ip_esp.rs`; the `EAGAIN` retry loop is
+//!   `ipsec_crypto_invoke`.
 //! - The IPComp header removal of `ipcomp_input` is `esp_strip_header` of `ip_esp.rs`, the
 //!   same three cases (header at the start of an mbuf, straddling two, in the middle) as the
 //!   C's copy of that code. The next-protocol byte is read with `m_copydata` after the
@@ -78,7 +79,7 @@ use core::ptr;
 use core::sync::atomic::Ordering;
 
 use crate::crypto::crypto::{crypto_freereq, crypto_freesession, crypto_getreq, crypto_newsession};
-use crate::crypto::cryptodev::{CRD_F_COMP, CRYPTO_F_IMBUF, CryptoBuf, Cryptoini, Cryptop};
+use crate::crypto::cryptodev::{CRD_F_COMP, CRYPTO_F_IMBUF, CrpData, CryptoBuf, Cryptoini};
 use crate::crypto::xform::{CompAlgo, comp_algo_deflate};
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::uipc_mbuf::{
@@ -107,7 +108,7 @@ use crate::netinet6::ip6_var::{mtod_ip6, mtod_ip6_store};
 use crate::sys::endian::{htons, ntohl};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_NOWAIT;
-use crate::sys::mbuf::{M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod};
+use crate::sys::mbuf::{M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod, mut_of};
 use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
@@ -175,13 +176,10 @@ pub fn ipcomp_init(tdbp: &Tdb, xsp: &'static Xformsw, ii: &mut IpsecInit<'_>) ->
     tdbp.tdb_xform.set(Some(xsp));
 
     // Initialize crypto session
-    let cric = Cryptoini {
-        cri_alg: tcomp.type_,
-        ..Cryptoini::default()
-    };
+    let cric = Cryptoini::new(tcomp.type_, 0, &[]);
 
     kernel_lock();
-    let sid = crypto_newsession(&cric, 0);
+    let sid = crypto_newsession(&[cric], 0);
     kernel_unlock();
     tdbp.tdb_cryptoid.set(sid?);
     Ok(())
@@ -222,22 +220,26 @@ pub fn ipcomp_input(
             ipcompstat_inc(IpcompCounters::IpcompsCrypto);
             break 'drop;
         };
-        let crdc = &mut crp.crp_desc[0];
+        let crdc = &mut crp.desc_mut()[0];
 
         crdc.crd_skip = skip + hlen;
         crdc.crd_len = m.m_pkthdr().len.get() - (skip + hlen);
         crdc.crd_inject = skip;
 
         // Decompression operation
-        crdc.CRD_INI.cri_alg = ipcompx.type_;
+        crdc.crd_alg = ipcompx.type_;
 
         // Crypto operation descriptor
         crp.crp_ilen = m.m_pkthdr().len.get() - (skip + hlen);
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys: [&[], &[]],
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             crate::ipsec_dprintf!("ipcomp_input", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
             crypto_freereq(Some(crp));
@@ -445,12 +447,12 @@ pub fn ipcomp_output(
         // Ok now, we can pass to the crypto processing
 
         // Get crypto descriptors
-        let Some(mut crp): Option<Cryptop<'_>> = crypto_getreq(1) else {
+        let Some(mut crp) = crypto_getreq(1) else {
             crate::ipsec_dprintf!("ipcomp_output", "failed to acquire crypto descriptors");
             ipcompstat_inc(IpcompCounters::IpcompsCrypto);
             break 'drop Errno::ENOBUFS;
         };
-        let crdc = &mut crp.crp_desc[0];
+        let crdc = &mut crp.desc_mut()[0];
 
         // Compression descriptor
         crdc.crd_skip = skip;
@@ -459,15 +461,19 @@ pub fn ipcomp_output(
         crdc.crd_inject = skip;
 
         // Compression operation
-        crdc.CRD_INI.cri_alg = ipcompx.type_;
+        crdc.crd_alg = ipcompx.type_;
 
         // Crypto operation descriptor
         crp.crp_ilen = m.m_pkthdr().len.get(); // Total input length
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys: [&[], &[]],
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             crate::ipsec_dprintf!("ipcomp_output", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
             crypto_freereq(Some(crp));

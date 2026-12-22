@@ -106,10 +106,11 @@
 //! - `espcounters` (`struct cpumem *`) is the static array of atomics `ESPCOUNTERS` in
 //!   `netinet/ipsec_input.rs`, which defines the C's pointer; `esp_enable` is `ESP_ENABLE`
 //!   there, `udpencap_enable`/`udpencap_port` are in `netinet/ipsec_output.rs`.
-//! - The crypto request is the framework's [`Cryptop`] value (`crypto_getreq` returns it,
+//! - The crypto request is the framework's [`Cryptop`] pool item (`crypto_getreq` returns it,
 //!   `crypto_freereq` takes it back); the descriptors are indexed instead of being two
-//!   pointers into the request. The keys handed to the descriptors are the TDB's raw keys,
-//!   borrowed while the TDB is held.
+//!   pointers into the request. The packet and the TDB's raw keys are lent to the call beside
+//!   it ([`CrpData`]), while the TDB is held; a descriptor names its key (`CrpKey`: the
+//!   encryption key first, then the authentication key).
 //! - `checkreplaywindow` returns the C's codes (0..3) as an `i32` and the high half of the
 //!   sequence number through `&mut u32`, as the C does: the callers switch on the code.
 //! - The ESP header removal of `esp_input` moves bytes inside an mbuf with `ptr::copy` (the
@@ -126,8 +127,8 @@ use crate::crypto::crypto::{
 };
 use crate::crypto::cryptodev::{
     CRD_F_ENCRYPT, CRD_F_ESN, CRD_F_IV_EXPLICIT, CRYPTO_AES_CTR, CRYPTO_AES_GCM_16,
-    CRYPTO_AES_GMAC, CRYPTO_CHACHA20_POLY1305, CRYPTO_ESN, CRYPTO_F_IMBUF, CryptoBuf, Cryptoini,
-    Cryptop,
+    CRYPTO_AES_GMAC, CRYPTO_CHACHA20_POLY1305, CRYPTO_ESN, CRYPTO_F_IMBUF, CrpData, CrpKey,
+    CryptoBuf, Cryptoini, Cryptop,
 };
 use crate::crypto::xform::{
     AuthHash, EncXform, auth_hash_chacha20_poly1305, auth_hash_gmac_aes_128,
@@ -171,7 +172,7 @@ use crate::sys::errno::Errno;
 use crate::sys::malloc::M_NOWAIT;
 use crate::sys::malloc::{M_WAITOK, M_XDATA};
 use crate::sys::mbuf::m_set_next;
-use crate::sys::mbuf::{M_AUTH, M_CONF, M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod};
+use crate::sys::mbuf::{M_AUTH, M_CONF, M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod, mut_of};
 use crate::sys::mutex::mutex_assert_locked;
 use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
@@ -334,10 +335,9 @@ pub fn esp_init(tdbp: &Tdb, xsp: &'static Xformsw, ii: &mut IpsecInit<'_>) -> Re
     tdbp.tdb_xform.set(Some(xsp));
     tdbp.tdb_rpl.set(AH_HMAC_INITIAL_RPL);
 
-    // Initialize crypto session: the descriptions are chained last first (crin, cria, crie).
-    let mut crin = Cryptoini::default();
-    let mut cria = Cryptoini::default();
-    let mut crie = Cryptoini::default();
+    // Initialize crypto session: the C's chain (crie, cria, crin) is a run of this array.
+    let mut cri: [Cryptoini<'_>; 3] = core::array::from_fn(|_| Cryptoini::default());
+    let [crie, cria, crin] = &mut cri;
 
     if thash.is_some() {
         // Save the raw keys
@@ -349,11 +349,9 @@ pub fn esp_init(tdbp: &Tdb, xsp: &'static Xformsw, ii: &mut IpsecInit<'_>) -> Re
             crin.cri_alg = CRYPTO_ESN;
         }
     }
-    let crin_ref = (crin.cri_alg != 0).then_some(&crin);
 
     if let Some(h) = thash {
         cria.cri_alg = h.type_;
-        cria.cri_next = crin_ref;
         cria.cri_klen = i32::from(ii.ii_authkeylen) * 8;
         cria.cri_key = ii.ii_authkey;
     }
@@ -365,14 +363,24 @@ pub fn esp_init(tdbp: &Tdb, xsp: &'static Xformsw, ii: &mut IpsecInit<'_>) -> Re
         tdbp.tdb_emxkey.set(esp_savekey(enckey));
 
         crie.cri_alg = t.type_;
-        crie.cri_next = if thash.is_some() { Some(&cria) } else { None };
         crie.cri_klen = i32::from(ii.ii_enckeylen) * 8;
         crie.cri_key = ii.ii_enckey;
         // XXX Rounds ?
     }
 
+    // From crie, or from cria without a cipher; up to crin with ESN, to cria without, to
+    // crie when there is no authenticator.
+    let from = usize::from(txform.is_none());
+    let to = if cri[2].cri_alg != 0 {
+        3
+    } else if thash.is_some() || txform.is_none() {
+        2
+    } else {
+        1
+    };
+
     kernel_lock();
-    let r = crypto_newsession(if txform.is_some() { &crie } else { &cria }, 0);
+    let r = crypto_newsession(&cri[from..to], 0);
     kernel_unlock();
     match r {
         Ok(sid) => {
@@ -405,10 +413,14 @@ pub fn esp_zeroize(tdbp: &Tdb) -> Result<(), Errno> {
     error
 }
 
-/// Runs `crp`, making the session again when the framework migrated it (`EAGAIN`).
-pub(crate) fn ipsec_crypto_invoke(tdb: &Tdb, crp: &mut Cryptop<'_>) -> Result<(), Errno> {
+/// Runs `crp` over `d`, making the session again when the framework migrated it (`EAGAIN`).
+pub(crate) fn ipsec_crypto_invoke(
+    tdb: &Tdb,
+    crp: &mut Cryptop,
+    d: &mut CrpData<'_>,
+) -> Result<(), Errno> {
     loop {
-        match crypto_invoke(crp) {
+        match crypto_invoke(crp, d) {
             Err(Errno::EAGAIN) => {
                 // Reset the session ID
                 if tdb.tdb_cryptoid.get() != 0 {
@@ -564,16 +576,15 @@ pub fn esp_input(
         };
 
         let crde = if let Some(esph) = esph {
-            let crda = &mut crp.crp_desc[0];
+            let crda = &mut crp.desc_mut()[0];
 
             // Authentication descriptor
             crda.crd_skip = skip;
             crda.crd_inject = m.m_pkthdr().len.get() - alen;
 
-            crda.CRD_INI.cri_alg = esph.type_;
-            // SAFETY: the TDB is held for the whole call; its keys live until `xf_zeroize`.
-            crda.CRD_INI.cri_key = unsafe { tdb.tdb_amxkey() };
-            crda.CRD_INI.cri_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
+            crda.crd_alg = esph.type_;
+            crda.crd_key = CrpKey::Second;
+            crda.crd_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
 
             if tdb.tdb_wnd.get() > 0 && tdb.has_flags(TDBF_ESN) {
                 esn = htonl(esn);
@@ -599,28 +610,33 @@ pub fn esp_input(
         // Crypto operation descriptor
         crp.crp_ilen = m.m_pkthdr().len.get(); // Total input length
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
         // Decryption descriptor
         if let Some(espx) = espx {
-            let crde = &mut crp.crp_desc[crde];
+            let crde = &mut crp.desc_mut()[crde];
             crde.crd_skip = skip + hlen;
             crde.crd_inject = skip + hlen - i32::from(tdb.tdb_ivlen.get());
-            crde.CRD_INI.cri_alg = espx.type_;
-            // SAFETY: as for the authentication key.
-            crde.CRD_INI.cri_key = unsafe { tdb.tdb_emxkey() };
-            crde.CRD_INI.cri_klen = i32::from(tdb.tdb_emxkeylen.get()) * 8;
+            crde.crd_alg = espx.type_;
+            crde.crd_key = CrpKey::First;
+            crde.crd_klen = i32::from(tdb.tdb_emxkeylen.get()) * 8;
             // XXX Rounds ?
 
-            if crde.CRD_INI.cri_alg == CRYPTO_AES_GMAC {
+            if crde.crd_alg == CRYPTO_AES_GMAC {
                 crde.crd_len = 0;
             } else {
                 crde.crd_len = plen;
             }
         }
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        // SAFETY: the TDB is held for the whole call; its keys live until `xf_zeroize`.
+        let keys = unsafe { [tdb.tdb_emxkey(), tdb.tdb_amxkey()] };
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys,
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             let _ = error;
             crate::ipsec_dprintf!("esp_input", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
@@ -1006,7 +1022,7 @@ pub fn esp_output(
         };
 
         let crda = if let Some(espx) = espx {
-            let crde = &mut crp.crp_desc[0];
+            let crde = &mut crp.desc_mut()[0];
 
             // Encryption descriptor.
             crde.crd_skip = skip + hlen;
@@ -1014,13 +1030,12 @@ pub fn esp_output(
             crde.crd_inject = skip + hlen - i32::from(tdb.tdb_ivlen.get());
 
             // Encryption operation.
-            crde.CRD_INI.cri_alg = espx.type_;
-            // SAFETY: the TDB is held for the whole call; its keys live until `xf_zeroize`.
-            crde.CRD_INI.cri_key = unsafe { tdb.tdb_emxkey() };
-            crde.CRD_INI.cri_klen = i32::from(tdb.tdb_emxkeylen.get()) * 8;
+            crde.crd_alg = espx.type_;
+            crde.crd_key = CrpKey::First;
+            crde.crd_klen = i32::from(tdb.tdb_emxkeylen.get()) * 8;
             // XXX Rounds ?
 
-            if crde.CRD_INI.cri_alg == CRYPTO_AES_GMAC {
+            if crde.crd_alg == CRYPTO_AES_GMAC {
                 crde.crd_len = 0;
             } else {
                 crde.crd_len = m.m_pkthdr().len.get() - (skip + hlen + alen);
@@ -1044,20 +1059,18 @@ pub fn esp_output(
         // Crypto operation descriptor.
         crp.crp_ilen = m.m_pkthdr().len.get(); // Total input length.
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
         if let Some(esph) = esph {
-            let crda = &mut crp.crp_desc[crda];
+            let crda = &mut crp.desc_mut()[crda];
             // Authentication descriptor.
             crda.crd_skip = skip;
             crda.crd_inject = m.m_pkthdr().len.get() - alen;
 
             // Authentication operation.
-            crda.CRD_INI.cri_alg = esph.type_;
-            // SAFETY: as for the encryption key.
-            crda.CRD_INI.cri_key = unsafe { tdb.tdb_amxkey() };
-            crda.CRD_INI.cri_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
+            crda.crd_alg = esph.type_;
+            crda.crd_key = CrpKey::Second;
+            crda.crd_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
 
             if tdb.tdb_wnd.get() > 0 && tdb.has_flags(TDBF_ESN) {
                 let esn = htonl((replay64 >> 32) as u32);
@@ -1074,7 +1087,14 @@ pub fn esp_output(
             }
         }
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        // SAFETY: the TDB is held for the whole call; its keys live until `xf_zeroize`.
+        let keys = unsafe { [tdb.tdb_emxkey(), tdb.tdb_amxkey()] };
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys,
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             crate::ipsec_dprintf!("esp_output", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
             crypto_freereq(Some(crp));
@@ -1222,7 +1242,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::crypto::crypto::crypto_reset;
+    use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
     use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
     use crate::net::if_::tests::test_packet;
@@ -1335,9 +1355,11 @@ mod tests {
         &'static crate::net::if_var::Ifnet,
     ) {
         let g = crate::netinet::ip_input::tests::setup();
-        let s = crate::crypto::testutil::serial();
-        crypto_reset();
+        let s = kernel::testutil::crypto_serial();
+        crypto_test_reset();
+        kernel_lock();
         swcr_init();
+        kernel_unlock();
         ipsp_reset();
         ESP_ENABLE.store(1, core::sync::atomic::Ordering::Relaxed);
         let ifp = test_ether();
@@ -1467,8 +1489,14 @@ mod tests {
 
         let out = esp_sa(suite, tunnel);
         let m = test_packet(inner);
-        locked(|| ipsp_process_packet(m, out, i32::from(AF_INET), false, IPSP_DF_INHERIT))
-            .expect("sent");
+        // Under both locks, as `ip_output_ipsec_send` calls it (crypto(9) asserts the kernel's).
+        locked(|| {
+            kernel_lock();
+            let r = ipsp_process_packet(m, out, i32::from(AF_INET), false, IPSP_DF_INHERIT);
+            kernel_unlock();
+            r
+        })
+        .expect("sent");
         assert_eq!(
             out.tdb_rpl.get(),
             AH_HMAC_INITIAL_RPL + 1,
