@@ -715,9 +715,9 @@ pub(crate) mod tests {
         let m = crate::net::if_::tests::test_packet(&[0x45, 0, 0, 20]);
         let legs = &crate::net::pf::BSD_PF;
         legs.mbuf_link_inpcb_of(m, inp);
-        let linked = (m.m_pkthdr().pf.inp.get(), inp.legacy_count());
+        let linked = (m.m_pkthdr().pf.raw_inp(), inp.legacy_count());
         legs.mbuf_unlink_inpcb(&m.m_pkthdr().pf);
-        let unlinked = (m.m_pkthdr().pf.inp.get(), inp.legacy_count());
+        let unlinked = (m.m_pkthdr().pf.raw_inp(), inp.legacy_count());
         let found = legs.inp_lookup(m).is_none();
         legs.inp_link(m, inp);
         let after_link = inp.legacy_count();

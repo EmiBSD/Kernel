@@ -12939,7 +12939,7 @@ notes = "M7b: module in_ (in is a Rust keyword), with in.c; every constant, the 
 rust = "sys/bsd/netinet/in_pcb.rs"
 lz = ["sys/netinet/in_pcb.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/in_proto.rs"
@@ -16518,11 +16518,337 @@ kind = "dropped"
 reason = "PfAnchorRef's drop (PoolArc): the last handle puts the anchor back; the main anchor's is held by PF_MAIN_ANCHOR for ever"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_table.rs"
+crate = "kernel"
+lz = ["sys/net/pf_table.rs"]
+status = "redesigned"
+notes = "N8.5b: pf's address tables for the kernel's pf, unwired until N8.7 (bsd's file runs until then): an entry is one counted item with an ext enum where the C casts three structures by type, its tree owns one handle of it, and a request's queue is a pinned list with a parked reference per element (PfrQueue), which refuses an element queued already; an address from userland is a PfrValidAddr; the walk's operation codes are loops over the tree's cursor; a counter block is zeroed in place, never freed under its readers"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_KTABLE_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLE_PL", "sys/bsd/net/pf_table.rs::PFR_KTABLE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_KTABLES"
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLES", "sys/bsd/net/pf_table.rs::PFR_KTABLES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrwOp"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrwOp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::Pfrw1"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::Pfrw1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrWalktree"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrWalktree::new"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"
+native = ["pfr_enqueue_addrs", "sys/bsd/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::INVERT_NEG_FLAG"
+native = ["pfr_clstats_kentries", "sys/bsd/net/pf_table.rs::INVERT_NEG_FLAG"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::fillin_sin"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::fillin_sin6"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_sin_key"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin_key"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_sin6_key"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin6_key"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sunion2pf"
+native = ["PfrKey::addr", "sys/bsd/net/pf_table.rs::sunion2pf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_prepare_network"
+native = ["PfrKey::mask", "pfr_mask", "sys/bsd/net/pf_table.rs::pfr_prepare_network"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::addr_network"
+native = ["PfrValidAddr::is_network", "sys/bsd/net/pf_table.rs::addr_network"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::kentry_network"
+native = ["PfrKentry::is_network", "sys/bsd/net/pf_table.rs::kentry_network"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sl_first"
+native = ["PfrQueue::pop", "sys/bsd/net/pf_table.rs::sl_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sl_iter"
+native = ["PfrQueue::iter", "sys/bsd/net/pf_table.rs::sl_iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_route"
+native = ["PfrKentry::route", "sys/bsd/net/pf_table.rs::pfr_kentry_route"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_cost"
+native = ["PfrKentry::weight", "sys/bsd/net/pf_table.rs::pfr_kentry_cost"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_rnh"
+native = ["pfr_tree", "sys/bsd/net/pf_table.rs::pfr_rnh"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_get"
+native = ["pfr_make_kentry", "sys/bsd/net/pf_table.rs::pfr_kentry_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_walk"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::pfr_walk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_create_ktable"
+native = ["pfr_create_ktable", "pfr_create_ktable_attached", "pfr_ktable_attach_ruleset", "sys/bsd/net/pf_table.rs::pfr_create_ktable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_table_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_table_compare", "sys/bsd/net/pf_table.rs::pfr_table_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ktable_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_ktable_compare", "sys/bsd/net/pf_table.rs::pfr_ktable_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::rn2ke"
+native = []
+kind = "dropped"
+reason = "the tree's value is the entry's handle: no leaf is cast back to its entry"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::ke_key"
+native = []
+kind = "dropped"
+reason = "the radix tree copies the key's 28 bytes (PfrKey) into its own slot: no pointer to the entry's address is kept"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_MASK"
+native = ["pfr_mask", "sys/bsd/net/pf_table.rs::PFR_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_table"
+native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_table"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_settle"
+native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_settle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_pool_get"
+native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/bsd/net/pf_table.rs::pfr_pool_get"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_table_ioctl.rs"
+crate = "kernel"
+lz = ["sys/net/pf_table.rs"]
+status = "redesigned"
+notes = "N8.5b: the DIOCR* requests of pf's address tables, their transactions and the tables rules name, unwired until N8.7: a request's array is a PfrBuf (a user address or a kernel slice), results are returned, pfr_add_tables makes its tables on queues of its own before the locks, and a table that went with an earlier one of the same request is passed over where the C uses it after its pool_put"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrIo"
+native = ["PfrBuf", "sys/bsd/net/pf_table.rs::PfrIo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_bytes"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_bytes_mut"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_uaddr"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_uaddr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_copyin"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::pfr_copyin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_copyout"
+native = ["PfrBuf::put", "sys/bsd/net/pf_table.rs::pfr_copyout"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_insert_ktables"
+native = ["pfr_insert_ktable", "sys/bsd/net/pf_table.rs::pfr_insert_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clstats_ktables"
+native = ["pfr_clstats_ktable", "sys/bsd/net/pf_table.rs::pfr_clstats_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_tables"
+native = ["pfr_clr_tables", "pfr_queue_ktables", "sys/bsd/net/pf_table.rs::pfr_clr_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_add_tables"
+native = ["pfr_add_tables", "pfr_new_ktable", "sys/bsd/net/pf_table.rs::pfr_add_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_del_tables"
+native = ["pfr_del_tables", "pfr_change_ktables", "pfr_collect_ktables", "sys/bsd/net/pf_table.rs::pfr_del_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_tables"
+native = ["pfr_get_tables", "pfr_copy_ktables", "pfr_ktable_image", "sys/bsd/net/pf_table.rs::pfr_get_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_tstats"
+native = ["pfr_get_tstats", "pfr_copy_ktables", "pfr_tstats_image", "sys/bsd/net/pf_table.rs::pfr_get_tstats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_begin"
+native = ["pfr_ina_begin", "pfr_queue_inactive", "sys/bsd/net/pf_table.rs::pfr_ina_begin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_define"
+native = ["pfr_ina_define", "pfr_define_ktable", "pfr_define_addrs", "sys/bsd/net/pf_table.rs::pfr_ina_define"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_rollback"
+native = ["pfr_ina_rollback", "pfr_open_ruleset", "pfr_close_ruleset", "sys/bsd/net/pf_table.rs::pfr_ina_rollback"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_commit_ktable"
+native = ["pfr_commit_ktable", "pfr_merge_ktable", "sys/bsd/net/pf_table.rs::pfr_commit_ktable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_attach_table"
+native = ["pfr_attach_table", "pfr_make_attached", "sys/bsd/net/pf_table.rs::pfr_attach_table"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ktables"
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_destroy_ktable", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ktables_aux"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrQueue::clear", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables_aux"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ioq"
+native = ["pfr_add_addrs", "sys/bsd/net/pf_table.rs::pfr_destroy_ioq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_NULLTABLE"
+native = ["pfr_scratch_ktable", "sys/bsd/net/pf_table.rs::PFR_NULLTABLE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_addrs"
+native = ["pfr_clr_addrs", "pfr_active_table", "sys/bsd/net/pf_table.rs::pfr_clr_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_add_addrs"
+native = ["pfr_add_addrs", "pfr_make_kentries", "pfr_add_kentries", "pfr_add_feedback", "sys/bsd/net/pf_table.rs::pfr_add_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_del_addrs"
+native = ["pfr_del_addrs", "pfr_del_step", "sys/bsd/net/pf_table.rs::pfr_del_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_set_addrs"
+native = ["pfr_set_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_addrs"
+native = ["pfr_get_addrs", "pfr_copy_kentries", "sys/bsd/net/pf_table.rs::pfr_get_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_astats"
+native = ["pfr_get_astats", "pfr_copy_kentries", "pfr_astats_image", "sys/bsd/net/pf_table.rs::pfr_get_astats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_astats"
+native = ["pfr_clr_astats", "pfr_clr_step", "sys/bsd/net/pf_table.rs::pfr_clr_astats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_walktree"
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/kernel/net/pf/pf_table.rs::pfr_kentry_byidx", "sys/kernel/net/pf/pf_table.rs::pfr_dynaddr_update", "sys/bsd/net/pf_table.rs::pfr_walktree"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the kif pool's making is 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -16534,6 +16860,36 @@ lz = "sys/net/pfvar.rs::PfStateCmp"
 native = []
 kind = "dropped"
 reason = "pf_find_state_byid takes the id and its creator, the only members a lookup sets"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/bsd/net/pfvar.rs::PfsockaddrUnion"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKcounters"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKcounters", "sys/bsd/net/pfvar.rs::PfrKcounters"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentry"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentry", "sys/bsd/net/pfvar.rs::PfrKentry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryRoute"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryIf", "sys/bsd/net/pfvar.rs::PfrKentryRoute"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryAll"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryAll"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryCost"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryCost"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"
@@ -16994,6 +17350,13 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/link.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
 
 [[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
@@ -22969,7 +23332,7 @@ reason = "hal runtime, written new: KmBuf, an owned run of kernel pages (km_allo
 [[extra]]
 rust = "sys/hal/mem/pool.rs"
 crate = "hal"
-reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles over the PoolBackend bridge; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe); N8.5a0: ArcSlot<T>, one word holding a PoolArc or nothing (pf's sk_reverse, atomic_cas_ptr): set_if_none under any witness, get lent for the witness's borrow, take under the whole exclusive one, bound to its first lock (1 unsafe, get's deref); PoolArc::park and drop_parked, an index's own reference in one atomic at each end (0 unsafe)"
+reason = "hal runtime, written new: TypedPool<T> and PoolArc<T>, pool(9) items as owned counted handles over the PoolBackend bridge; BoxPool<T> and PoolBox<T> (N3.1, D18), the uncounted owned item, exactly a T, for the pmaps' pv entries and pteds, and SharedBox<T> (BoxPool::get_linked, its raw form into_raw/from_raw for arm64's level-3 slots); N3.4a: PoolArc::get_mut and leak, TypedPool::init_recorded (from_value's pools), set_hiwat/cache_init over RawPool (pool_sethiwat, pool_cache_init); N3.5 S0: PoolBox::into_raw/from_raw (crate-private, the owning containers of owned.rs), StaticArena<T, N> behind BoxPool::init_arena (N static slots and leaked pages carved into slots, never freed, no pool(9) row: uvm_map.c's kernel_map_entry[MAX_KMAPENT], uvm.kentry_free and the kmapent pages); docs/ZERO_UNSAFE.md 0.1, decision 10; N5.1: RawPool::get_idle and BoxPool::get_idle, a get from the items the pool holds that never grows it, sleeps or counts a failure (buf_get's try under the cache's lock), the item's one write shared with get (boxed), and PoolYield with RawPool::yield_now (pool_get's kern.pool_debug 2 yield, made by the caller once it holds no lock); N5.3: PR_RWLOCK (lockf's pools); N5.5b0: AnyArc erases an MArc too (its vtable gives the offsets of the count and the value and the kind of handle); N5.9f2: RawPool::npages and TypedPool::npages (pr_npages, 0 unsafe; the default 0 for a backend with no pages of its own), for vfs.fuse.fusefs_pool_pages; N6.0: PageSource (pool_allocator's pa_alloc/pa_free/pa_pagesz as a safe trait the kernel implements) and PoolBackend::create_with (no default pool: a backend that cannot take a source makes none), TypedPool::init_with_source and BoxPool::init_with_source; PoolBox::pool (crate-private) for hal::sync::smr's pool check; N6.0: Parkable (const POOL and a ParkWord mark within the item), PoolBox::park (the handle given up for the item's pointer, never a reference) and PoolBox::unpark (the handle back once, by a compare-and-swap of the mark); N6.1: Pooled (a type's one pool, split out of Parkable, Send only), RawPool::wakeup (pool_wakeup, a default method) and BoxPool::wakeup; BoxPool<Bytes<N>>::get_bytes, a cluster's item unwritten (a 64 KiB value cannot be built on the stack first); N6.3c: PoolArc's into_raw/from_raw became its hal::sync::smr::CountedArc impl (the counted words' handle, beside MArc's); N6.4b: PoolBox::unpark's doc says hal::ds::link::TaggedLink does not park its items (no new unsafe); N6.6a0: RawPool::set_hardlimit (pool_sethardlimit: EINVAL below the items out; the default refuses with EOPNOTSUPP, a backend that cannot keep a limit never accepts one) forwarded by TypedPool::set_hardlimit and BoxPool::set_hardlimit (EINVAL before init), for TCP's tcpqe and sackhl pools (0 unsafe); N6.7b4: AnyArc::addr (the erased value's address, for ddb's so_print of so_upcallarg; 0 unsafe); N7.4h: RawPool::set_lowat and RawPool::prime (pool_setlowat, pool_prime; defaults that do nothing, for backends with no vmstat -m row) forwarded by TypedPool and BoxPool (nothing before init), for scsi_base's scxspl pool (0 unsafe); N8.5a0: ArcSlot<T>, one word holding a PoolArc or nothing (pf's sk_reverse, atomic_cas_ptr): set_if_none under any witness, get lent for the witness's borrow, take under the whole exclusive one, bound to its first lock (1 unsafe, get's deref); PoolArc::park and drop_parked, an index's own reference in one atomic at each end (0 unsafe); N8.5g0: HandleWord<H>, one word of a structure with one owner holding a PoolArc, a ThinArc or nothing, or until N8.7 a raw word of bsd's pf (the packet header's statekey and inp): put, take, clone_out, dropped with the structure (4 unsafe: the sealed trait's from_word, declared once and written twice, and its one call); ThinArc, an AnyArc of a pool item in one word, its type an entry of a table of four vtables (1 unsafe, view), until Inpcb<G> loses its parameter (N9)"
 
 [[extra]]
 rust = "sys/hal/mem/malloc.rs"
@@ -23678,7 +24041,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
-reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; N8.5b: pfr_update_stats of a packet to that address, the entry's counter block installed (pf.table.stats), the before of the kernel's benches/pf.rs; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_ifq.rs"
@@ -23705,6 +24068,11 @@ reason = "decision 43, N5.2: host microbenchmarks of the vnode layer on the kern
 rust = "sys/kernel/benches/net.rs"
 crate = "kernel"
 reason = "decision 43 with U10, N6.0: host microbenchmarks of the network stack's runtime in hal (the net lock, smr(9)'s read section, load and deferral, pool items with and without a page source, park/unpark, a header copied or viewed in place, OwnedSlist against OwnedList), the op names of sys/benches/net.rs, over the doubles and a recycling pool backend (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/kernel/benches/pf.rs"
+crate = "kernel"
+reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape, unwired until N8.7 (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), the op names of sys/bsd/benches/legacy_pf.rs, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/bio.rs"
@@ -25960,7 +26328,7 @@ rust = "sys/kernel/net/mbuf.rs"
 crate = "kernel"
 lz = ["sys/kern/uipc_mbuf.rs", "sys/sys/mbuf.rs"]
 status = "redesigned"
-notes = "N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge; m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
+notes = "N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge (N8.5g0: the header's two pf words are hal's HandleWords, counted handles of the kernel's pf dropped with the header, or bsd's raw words, which alone the legs serve until N8.7); m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
 
 [[module.fn]]
 lz = "sys/sys/mbuf.rs::MEXTFREE_POOL"
@@ -26218,7 +26586,7 @@ notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cach
 [[extra]]
 rust = "sys/kernel/net/pf_hooks.rs"
 crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it"
+reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it; N8.5g0: the four mbuf legs serve the raw words of bsd's pf alone, which PfKey now writes too (PkthdrPf::set_raw_statekey, set_raw_inp)"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
