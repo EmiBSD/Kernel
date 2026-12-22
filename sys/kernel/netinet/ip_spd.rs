@@ -1034,9 +1034,10 @@ pub fn ipsec_get_acquire<W: Witness + ?Sized>(
 }
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
-/// the acquires an earlier test left are unlinked and forgotten, never freed.
-#[cfg(test)]
-pub(crate) fn spd_test_reset() {
+/// the acquires an earlier test left are unlinked and forgotten, never freed. `bsd`'s
+/// differential tests call it too.
+#[cfg(any(test, feature = "doubles"))]
+pub fn spd_test_reset() {
     let mut a = IPSEC_ACQUIRE_MTX.lock();
     while let Some(ipa) = IPSEC_ACQUIRE_HEAD.first(&a).and_then(PoolArc::from_ref) {
         core::mem::forget(ipsp_unlink_acquire(&mut a, &ipa));

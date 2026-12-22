@@ -120,7 +120,8 @@ Four tiers. Every change lands with the tier it belongs to.
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
    `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
-   tests assert that the wheel is empty;
+   tests assert that the wheel is empty; and (N8.6c2b) by `bsd`'s `ipsec_diff` of
+   `ipsec_input.rs`, whose policies ask for no SA, before and after its own;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
    called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
