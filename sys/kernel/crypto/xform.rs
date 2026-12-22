@@ -121,7 +121,8 @@
 //!   tweak of AES-XTS is encrypted where it stays, and `Final` writes at the front of the
 //!   caller's buffer. The one secret block with a place of its own is AES-CTR's keystream,
 //!   wiped as the C wipes it; AES-XTS xors the tweak into the data itself, so there is no
-//!   second copy of it to wipe (the C's `block`).
+//!   second copy of it to wipe (the C's `block`), and out of line, since a release that
+//!   inlined the two loops kept half of the tweak in the frame while the cipher ran.
 //!
 //! ## Deviations
 //! - The header and the file share this module.
@@ -988,11 +989,18 @@ fn aes_xts_reinit(ctx: &mut AesXtsCtx, iv: &[u8; AES_XTS_IVSIZE]) {
 
 /// `aes_xts_crypt`.
 fn aes_xts_crypt(ctx: &mut AesXtsCtx, data: &mut [u8], do_encrypt: bool) {
+    /// `data ^= tweak`. Out of line: the tweak is read where it lives before the cipher and
+    /// again after it, as the C's loops do, and no byte of it waits in this frame meanwhile.
+    #[inline(never)]
+    fn whiten(data: &mut [u8; AES_XTS_BLOCKSIZE], tweak: &[u8; AES_XTS_BLOCKSIZE]) {
+        for (d, t) in data.iter_mut().zip(tweak) {
+            *d ^= t;
+        }
+    }
+
     let data: &mut [u8; AES_XTS_BLOCKSIZE] = block(data);
 
-    for (d, t) in data.iter_mut().zip(&ctx.tweak) {
-        *d ^= t;
-    }
+    whiten(data, &ctx.tweak);
 
     if do_encrypt {
         ctx.key1.encrypt(data);
@@ -1000,9 +1008,7 @@ fn aes_xts_crypt(ctx: &mut AesXtsCtx, data: &mut [u8], do_encrypt: bool) {
         ctx.key1.decrypt(data);
     }
 
-    for (d, t) in data.iter_mut().zip(&ctx.tweak) {
-        *d ^= t;
-    }
+    whiten(data, &ctx.tweak);
 
     // Exponentiate tweak: no branch on its bits, which are secret.
     let mut carry_in = 0u8;
