@@ -15434,6 +15434,26 @@ native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare", "sys/bsd/net/pf.rs::pf_
 kind = "moved"
 
 [[module.fn]]
+lz = "sys/net/pf.rs::pf_match_addr"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_match_addr", "sys/bsd/net/pf.rs::pf_match_addr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_addrcpy"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addrcpy", "sys/bsd/net/pf.rs::pf_addrcpy"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_poolmask"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_poolmask", "sys/bsd/net/pf.rs::pf_poolmask"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_addr_inc"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_inc", "sys/bsd/net/pf.rs::pf_addr_inc"]
+kind = "moved"
+
+[[module.fn]]
 lz = "sys/net/pf.rs::pf_src_compare"
 native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare", "sys/bsd/net/pf.rs::pf_src_compare"]
 kind = "moved"

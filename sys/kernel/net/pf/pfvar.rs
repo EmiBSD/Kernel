@@ -51,7 +51,8 @@
 //! address operands, the anchor and its ruleset, the interface (`pfi_kif`) and its dynamic
 //! addresses, the source node, the table, the queue, the status counters, the items that link
 //! a state to its rules and source nodes, the state's peers and scrub records, and the pools
-//! with their limits.
+//! with their limits; and the helpers of `pf.c` over one address (`pf_addr_compare`,
+//! `pf_match_addr`, `pf_addrcpy`, `pf_poolmask`, `pf_addr_inc`), which every file of pf calls.
 //!
 //! Upstream: sys/net/pfvar.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar.rs@e8249449d905
@@ -165,6 +166,7 @@ use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
 use crate::base::task::Task;
+use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 
@@ -1248,6 +1250,62 @@ pub fn pf_addr_compare(a: &PfAddr, b: &PfAddr, af: u8) -> CmpOrdering {
     CmpOrdering::Equal
 }
 
+/// The 32-bit words of an address of `af`: the first for IPv4, all four for IPv6, none for a
+/// family pf does not know.
+fn pf_addr_words(af: u8) -> core::ops::Range<usize> {
+    match af {
+        AF_INET => 0..1,
+        AF_INET6 => 0..4,
+        _ => 0..0,
+    }
+}
+
+/// `pf_addr_words` where the C panics on another family.
+fn pf_addr_words_or_panic(af: u8) -> core::ops::Range<usize> {
+    let words = pf_addr_words(af);
+    if words.is_empty() {
+        unhandled_af(i32::from(af));
+    }
+    words
+}
+
+/// `pf_match_addr`: whether `a` and `b` are the same address under the mask `m`, or, with
+/// `neg`, whether they differ. Addresses of a family pf does not know always differ.
+pub fn pf_match_addr(neg: bool, a: &PfAddr, m: &PfAddr, b: &PfAddr, af: u8) -> bool {
+    let mut words = pf_addr_words(af);
+    let same = !words.is_empty() && words.all(|i| (a.addr32(i) ^ b.addr32(i)) & m.addr32(i) == 0);
+    same != neg
+}
+
+/// `pf_addrcpy`: an address of `af` from `src`. An IPv4 address is one word: the rest of
+/// `dst` stays as it was, as in the C, whose callers clear what they compare or hash whole.
+pub fn pf_addrcpy(dst: &mut PfAddr, src: &PfAddr, af: u8) {
+    for i in pf_addr_words_or_panic(af) {
+        dst.set_addr32(i, src.addr32(i));
+    }
+}
+
+/// `pf_poolmask`: `naddr` takes the network bits (`rmask`) of `raddr` and the host bits of
+/// `saddr`.
+pub fn pf_poolmask(naddr: &mut PfAddr, raddr: &PfAddr, rmask: &PfAddr, saddr: &PfAddr, af: u8) {
+    for i in pf_addr_words_or_panic(af) {
+        let m = rmask.addr32(i);
+        naddr.set_addr32(i, (raddr.addr32(i) & m) | (saddr.addr32(i) & !m));
+    }
+}
+
+/// `pf_addr_inc`: the next address, from the last word up while it carries; the address
+/// after the last is the first.
+pub fn pf_addr_inc(addr: &mut PfAddr, af: u8) {
+    for i in pf_addr_words_or_panic(af).rev() {
+        let (v, carry) = u32::from_be(addr.addr32(i)).overflowing_add(1);
+        addr.set_addr32(i, v.to_be());
+        if !carry {
+            break;
+        }
+    }
+}
+
 /// `pfattach`'s part of the limits: the fragments' from the cluster count
 /// (`PFFRAG_FRENT_HIWAT`, `NMBCLUSTERS / 16`), and the table entries' lowered on a machine
 /// of 100 MB or less (`PFR_KENTRY_HIWAT_SMALL`).
@@ -1553,6 +1611,126 @@ mod tests {
         assert_eq!(pf_addr_compare(&a, &b, 0), CmpOrdering::Equal);
         assert_eq!(cstr(b"em0\0\0"), b"em0");
         assert_eq!(cstr(b"abc"), b"abc");
+    }
+
+    fn v4(a: [u8; 4]) -> PfAddr {
+        let mut x = PfAddr::default();
+        x.addr8[..4].copy_from_slice(&a);
+        x
+    }
+
+    fn v6(w: [u16; 8]) -> PfAddr {
+        let mut x = PfAddr::default();
+        for (i, v) in w.iter().enumerate() {
+            x.addr8[2 * i..2 * i + 2].copy_from_slice(&v.to_be_bytes());
+        }
+        x
+    }
+
+    /// `pf_match_addr` over both families, the mask and the negation; a family pf does not
+    /// know matches only negated.
+    #[test]
+    fn addresses_match_under_a_mask() {
+        let m24 = v4([255, 255, 255, 0]);
+        let m0 = v4([0, 0, 0, 0]);
+        let m32 = v4([255, 255, 255, 255]);
+        let a = v4([10, 1, 2, 3]);
+        for (b, m, want) in [
+            (v4([10, 1, 2, 200]), m24, true),
+            (v4([10, 1, 3, 3]), m24, false),
+            (v4([10, 1, 2, 3]), m32, true),
+            (v4([10, 1, 2, 4]), m32, false),
+            (v4([192, 168, 0, 1]), m0, true),
+        ] {
+            assert_eq!(pf_match_addr(false, &a, &m, &b, AF_INET), want);
+            assert_eq!(pf_match_addr(true, &a, &m, &b, AF_INET), !want);
+        }
+        // IPv4 reads the first word only.
+        let mut junk = v4([10, 1, 2, 3]);
+        junk.set_addr32(3, 77);
+        let ones = v6([0xffff; 8]);
+        assert!(pf_match_addr(false, &a, &ones, &junk, AF_INET));
+        assert!(!pf_match_addr(false, &a, &ones, &junk, AF_INET6));
+
+        let base = [0x2001, 0xdb8, 1, 2, 3, 4, 5, 6];
+        let a = v6(base);
+        for i in 0..8 {
+            let mut w = base;
+            w[i] ^= 1;
+            let b = v6(w);
+            assert!(!pf_match_addr(false, &a, &ones, &b, AF_INET6), "word {i}");
+            let m64 = v6([0xffff, 0xffff, 0xffff, 0xffff, 0, 0, 0, 0]);
+            assert_eq!(pf_match_addr(false, &a, &m64, &b, AF_INET6), i >= 4);
+        }
+        assert!(!pf_match_addr(false, &a, &m0, &a, 0));
+        assert!(pf_match_addr(true, &a, &m0, &a, 0));
+    }
+
+    /// `pf_addrcpy` and `pf_poolmask` write the family's words and no other.
+    #[test]
+    fn copies_and_pool_masks_write_the_familys_words() {
+        let src = v6([1, 2, 3, 4, 5, 6, 7, 8]);
+        let old = v6([0xa; 8]);
+        let mut d = old;
+        pf_addrcpy(&mut d, &src, AF_INET);
+        assert_eq!(d, v6([1, 2, 0xa, 0xa, 0xa, 0xa, 0xa, 0xa]));
+        pf_addrcpy(&mut d, &src, AF_INET6);
+        assert_eq!(d, src);
+
+        let mut n = old;
+        pf_poolmask(
+            &mut n,
+            &v4([192, 0, 2, 0]),
+            &v4([255, 255, 255, 240]),
+            &v4([10, 9, 8, 0x77]),
+            AF_INET,
+        );
+        assert_eq!(n.addr8[..4], [192, 0, 2, 7]);
+        assert_eq!(n.addr8[4..], old.addr8[4..]);
+        pf_poolmask(
+            &mut n,
+            &v6([0x2001, 0xdb8, 0xffff, 0xffff, 0, 0, 0, 0]),
+            &v6([0xffff, 0xffff, 0xff00, 0, 0, 0, 0, 0]),
+            &v6([9, 9, 0x1234, 4, 5, 6, 7, 8]),
+            AF_INET6,
+        );
+        assert_eq!(n, v6([0x2001, 0xdb8, 0xff34, 4, 5, 6, 7, 8]));
+    }
+
+    /// `pf_addr_inc` in host order, the carry through every word, the last address back to
+    /// the first.
+    #[test]
+    fn the_next_address_carries() {
+        for (a, want) in [
+            ([10, 0, 0, 1], [10, 0, 0, 2]),
+            ([10, 0, 0, 255], [10, 0, 1, 0]),
+            ([10, 255, 255, 255], [11, 0, 0, 0]),
+            ([255, 255, 255, 255], [0, 0, 0, 0]),
+        ] {
+            let mut x = v4(a);
+            x.set_addr32(1, 5);
+            pf_addr_inc(&mut x, AF_INET);
+            assert_eq!((x.addr8[..4].to_vec(), x.addr32(1)), (want.to_vec(), 5));
+        }
+        const F: u16 = 0xffff;
+        for (a, want) in [
+            ([1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 9]),
+            ([1, 2, 3, 4, 5, 6, 7, F], [1, 2, 3, 4, 5, 6, 8, 0]),
+            ([1, 2, 3, 4, 5, 6, F, F], [1, 2, 3, 4, 5, 7, 0, 0]),
+            ([1, 2, 3, 4, F, F, F, F], [1, 2, 3, 5, 0, 0, 0, 0]),
+            ([1, 2, F, F, F, F, F, F], [1, 3, 0, 0, 0, 0, 0, 0]),
+            ([F; 8], [0; 8]),
+        ] {
+            let mut x = v6(a);
+            pf_addr_inc(&mut x, AF_INET6);
+            assert_eq!(x, v6(want), "{a:x?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unhandled af 0")]
+    fn a_copy_of_an_unknown_family_panics() {
+        pf_addrcpy(&mut PfAddr::default(), &PfAddr::default(), 0);
     }
 
     fn table(name: &[u8], anchor: &[u8]) -> PfrTable {
