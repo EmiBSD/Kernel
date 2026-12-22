@@ -68,6 +68,9 @@
 //!   until N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
 //! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
 //!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
+//! - `pf_state_import` refuses an image that sets a priority past `IFQ_MAXPRIO`, as
+//!   `pf_rule_copyin` refuses such a rule; the C takes it, and the packets of the state then
+//!   index their interface's queues by it (OPENBSD_BUGS 658).
 //! - The log line of an unknown interface prints at most the 16 bytes of its name; the C's
 //!   `%s` reads on to a NUL (OPENBSD_BUGS 655).
 //! - The interface `pf_state_import` makes for a state it then skips or refuses stays, with
@@ -88,8 +91,9 @@ use hal::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, PoolArc};
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
-    PF_SK_STACK, PF_SK_WIRE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_FLAG_SRCNODE,
+    PF_SK_STACK, PF_SK_WIRE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSTATE_SETPRIO, PFSYNC_FLAG_SRCNODE,
     PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX, PfsyncState,
     PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
 };
@@ -336,8 +340,8 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
 /// be the same, to the default one otherwise, and to no anchor.
 ///
 /// An image of no family is skipped (`Ok`), as is, but for the ioctl, one of an interface there
-/// is no memory for. `EINVAL` for one of no creator, of a timeout that is none, or with a key
-/// that is neither IPv4 nor IPv6; `ENOMEM` when the rule has all its states (`max`) or there is
+/// is no memory for. `EINVAL` for one of no creator, of a timeout that is none, that sets a
+/// priority there is no queue for, or with a key that is neither IPv4 nor IPv6; `ENOMEM` when the rule has all its states (`max`) or there is
 /// no memory; `EEXIST` when its place is taken.
 pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
     if sp.creatorid == 0 {
@@ -348,6 +352,12 @@ pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<
         return Err(Errno::EINVAL);
     }
     if usize::from(sp.timeout) >= PFTM_MAX {
+        return Err(Errno::EINVAL);
+    }
+    let set_prio = sp.set_prio;
+    if ntohs(sp.state_flags) & PFSTATE_SETPRIO != 0
+        && set_prio.iter().any(|&p| u32::from(p) > IFQ_MAXPRIO)
+    {
         return Err(Errno::EINVAL);
     }
     let ifname = sp.ifname;
@@ -381,7 +391,7 @@ pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<
         log: sp.log,
         min_ttl: sp.min_ttl,
         set_tos: sp.set_tos,
-        set_prio: sp.set_prio,
+        set_prio,
         max_mss: ntohs(sp.max_mss),
         rt: sp.rt,
         ..PfStateConf::default()
@@ -921,8 +931,8 @@ mod tests {
             timeout: PFTM_TCP_ESTABLISHED as u8,
             min_ttl: 9,
             set_tos: 10,
-            set_prio: [11, 12],
-            state_flags: htons(0x0208),
+            set_prio: [7, 6],
+            state_flags: htons(PFSTATE_SETPRIO | 0x0008),
             ..Default::default()
         }
     }
@@ -1156,6 +1166,9 @@ mod tests {
             (with(&|sp| sp.creatorid = 0), inval, inval, false),
             (with(&|sp| sp.timeout = PFTM_MAX as u8), inval, inval, false),
             (with(&|sp| sp.timeout = 255), inval, inval, false),
+            (with(&|sp| sp.set_prio = [8, 0]), inval, inval, false),
+            (with(&|sp| sp.set_prio = [0, 8]), inval, inval, false),
+            (with(&|sp| sp.set_prio = [255; 2]), inval, inval, false),
             (with(&|sp| sp.af = 0), Ok(()), Ok(()), true),
             (key(PF_SK_WIRE, 1), inval, inval, true),
             (key(PF_SK_STACK, 255), inval, inval, true),
@@ -1220,9 +1233,11 @@ mod tests {
         other.id = htonl(9).into();
         assert_eq!(import(&other, PFSYNC_SI_IOCTL), nomem);
         assert_eq!((rules[1].states_cur(), PF_STATUS.states()), (1, 1));
-        // Of the default rule, it has a place; the state's own image again has none, by its
-        // keys or, with others, by its id.
+        // Of the default rule, it has a place, and without the flag that sets them its
+        // priorities are nobody's; the state's own image again has none, by its keys or, with
+        // others, by its id.
         other.rule = htonl(u32::MAX);
+        (other.state_flags, other.set_prio) = (htons(0x0008), [255, 8]);
         import(&other, PFSYNC_SI_IOCTL).unwrap();
         let dflt = PF_DEFAULT_RULE.get().unwrap();
         let (cur, out) = (dflt.states_cur(), nouts());
