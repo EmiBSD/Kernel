@@ -15,7 +15,7 @@ normaliser (5f), states (5e), interfaces and fingerprints (5c), and the first ru
 PF_KEY's messages (6a) and conversions (6b3), IPsec's SAs (6b1) and policies (6b2), the transforms' ground (6c1a), enc(4)
 and ipip (6c2a). C bugs found: OPENBSD_BUGS 472-722.
 Next: under way 4b (wg(4)), 5g1 run 2 (NAT addresses), 5i (pflog, pflow), 6c2c (IPsec's output), 6d run A (the PF_KEY socket),
-5j (pfsync), 9c (pledge), 0b2 (coverage before the flip); then 5g2, 5h, 3; up
+5j (pfsync), 6c1b (ESP, IPComp), 0b2 (coverage before the flip); then 5g2, 5h, 3, and 9c after the flip; up
 to eight agents at once. Decisions 60 to 64 settle what the C's bugs asked.
 Owed at the N8 close: the IDIOMS line for the dev-only inline, the dev image size against N7,
 `tcpbench` with pf enabled, `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe, clippy's
