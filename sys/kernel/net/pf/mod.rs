@@ -20,11 +20,18 @@
 //! anchors and the interface records (N8.5b), compiled beside `bsd`'s running pf and reached
 //! by nothing outside this directory until N8.7's flip (docs/SCAFFOLDING.md).
 
+pub mod cksum;
+pub mod export;
+pub mod limiter;
+pub mod pd;
 pub mod pf_if;
 pub mod pf_osfp;
 pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;
+pub mod rule;
+pub mod src_node;
 pub mod state;
 pub mod tag;
+pub mod translate;
 /* </CODE> */

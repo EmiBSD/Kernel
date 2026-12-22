@@ -51,7 +51,8 @@
 //! `<net/pfvar_priv.h>`: pf's kernel-private objects (N8.5a): the locks of pf's data and the
 //! witnesses that open it; the state, its keys, its items and limiter links, the three
 //! indices of the state table (the keys' tree, `tree_id`, the state list), the limiters and
-//! their pools. `struct pf_pdesc` and the anchor stack are N8.5e's.
+//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack goes with its only
+//! users, the rule walk (N8.5g1).
 //!
 //! Upstream: sys/net/pfvar_priv.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar_priv.rs@e8249449d905
@@ -106,9 +107,10 @@
 //!   them); the C's other `[I]` members are `conf` ([`PfStateConf`], plain); `rule`,
 //!   `anchor`, `natrule`, `kif` handles and `match_rules`, `src_nodes` owned lists, all
 //!   given to the constructor (the C's creator sets them before the state is shared);
-//!   `entry_list` a `PinEntry` of [`PF_STATE_LIST`] (\[L\]), `gc_list` of the purge's list
-//!   (\[g\], [`PF_PURGE`]), `entry_id` a `PinTreeEntry` of [`TREE_ID`] (ST); `src`, `dst`
-//!   relaxed words (`pf_tcp_track` writes them under ST shared); `key[2]` set once each by
+//!   `entry_list` a `PinEntry` of [`PF_STATE_LIST`] (\[L\]), `entry_id` a
+//!   `PinTreeEntry` of [`TREE_ID`] (ST), the C's `gc_list` (\[g\]) no member: the purge's
+//!   collected states, at most 64, are a local array of handles; `src`, `dst` relaxed words
+//!   (`pf_tcp_track` writes them under ST shared); `key[2]` set once each by
 //!   `pf_state_key_attach` (`OnceStatic`: one load-acquire a read where the C's is a plain
 //!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` private relaxed
 //!   words read with no lock (a lock on every read would be above the C), given their first
@@ -166,8 +168,8 @@ use sysdefs::net::pfvar::{
 
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
-    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfStatePeer, PfiKifRef, PfrKtableRef, cstr,
-    made, pf_addr_compare, pf_pool_limit_set,
+    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
+    PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
 };
 
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
@@ -477,8 +479,6 @@ pub struct PfState {
     pub sync: PfStateSync,
     /// `entry_list`: the state list (\[L\]).
     pub entry_list: PinEntry<PfState>,
-    /// `gc_list`: the purge's collected states (\[g\] [`PF_PURGE`]).
-    pub gc_list: PinEntry<PfState>,
     /// `entry_id`: `tree_id` (ST).
     pub entry_id: PinTreeEntry<PfState>,
     /// `src`: the packet path's relaxed words.
@@ -493,8 +493,9 @@ pub struct PfState {
     pub anchor: Option<PfRuleRef>,
     /// `natrule` (`[I]`).
     pub natrule: Option<PfRuleRef>,
-    /// `src_nodes` (`[I]`).
-    pub src_nodes: OwnedList<PfSnHead>,
+    /// `src_nodes` (`[I]`; read through [`PfState::src_nodes`], which leaves out the items
+    /// whose node was taken).
+    src_nodes: OwnedList<PfSnHead>,
     /// `key[2]`: stack and wire, each set once by `pf_state_key_attach` (one load-acquire a
     /// read, where the C's is a plain load).
     pub key: [OnceStatic<PfStateKeyRef>; 2],
@@ -534,7 +535,6 @@ impl PfState {
             conf,
             sync: PfStateSync::default(),
             entry_list: PinEntry::new(),
-            gc_list: PinEntry::new(),
             entry_id: PinTreeEntry::new(),
             src: PfStatePeer::default(),
             dst: PfStatePeer::default(),
@@ -556,6 +556,28 @@ impl PfState {
         st.timeout.set(timeout);
         st.state_flags.set(state_flags);
         st
+    }
+
+    /// The state's source nodes (`SLIST_FOREACH(sni, &st->src_nodes, next)`, `sni->sn`), but
+    /// for those [`PfState::rm_src_node`] took.
+    pub fn src_nodes(&self) -> impl Iterator<Item = &PfSrcNodeRef> {
+        self.src_nodes.iter().filter_map(PfSnItem::live)
+    }
+
+    /// `pf_state_rm_src_node`: the state no longer has the source node `sn`, if it had it,
+    /// and the node counts one state less. The state's list is this module's own, so that no
+    /// reader of it can miss the mark.
+    pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
+        for sni in &self.src_nodes {
+            if sni
+                .live()
+                .is_some_and(|have| core::ptr::eq(&raw const **have, sn))
+            {
+                sni.set_gone(pf);
+                let states = &sn.run.get(&**pf).states;
+                states.set(states.get().wrapping_sub(1));
+            }
+        }
     }
 
     /// `st->timeout`, read with no lock (the C's plain load).
@@ -616,11 +638,6 @@ impl PfStateMtx<'_> {
 hal::pin_queue_adapter!(
     /// `pf_state_queue` (`entry_list`): the state list.
     pub PfStateQueue: PfState, entry_list
-);
-
-hal::pin_adapter!(
-    /// The purge's collected states (`gc_list`).
-    pub PfStateGcList: PfState, gc_list
 );
 
 hal::pin_tree_adapter!(
@@ -959,9 +976,11 @@ pub static PF_INP: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 
 /// The purge's cursor and its lock: the C's `static cur` of `pf_purge_expired_states`
 /// (`pf.c:2274`), a state of the list the next call resumes from, has no lock since one task
-/// runs the purge; here the mutex owns it (one uncontended pair per purge call, not per
-/// state; `IPL_NONE`: taken in a task only). Its guard is also the witness of the purge's
-/// collected states (`gc_list`).
+/// runs the purge; here the mutex owns it. A call takes the cursor out, releases the mutex,
+/// scans, and puts the next cursor back (two uncontended pairs per purge call, none per
+/// state; `IPL_NONE`: taken in a task only), so the mutex is never held across the sleeping
+/// locks of the scan, and a second caller finds no cursor and starts at the head. It
+/// witnesses nothing else: the states a call collects are its own local handles.
 pub static PF_PURGE: Mutexed<Option<PfStateRef>> = Mutexed::new(IPL_NONE, None);
 
 /// `pf_statetbl`: the state keys (ST, bound to [`PF_STATE_LOCK`] at its first use).
@@ -1147,8 +1166,13 @@ pub(crate) mod testpf {
 
     /// A rule of zero configuration.
     pub(crate) fn rule() -> PfRuleRef {
+        rule_of(PfRuleWire::zeroed(), |_| {})
+    }
+
+    /// A rule of the configuration `wire`, naming what `f` gives it (no object otherwise).
+    pub(crate) fn rule_of(wire: PfRuleWire, f: impl FnOnce(&mut PfRuleHandles)) -> PfRuleRef {
         let none = || PfPool::new(PfAddrHandle::None, None, 0);
-        let h = PfRuleHandles {
+        let mut h = PfRuleHandles {
             src: PfAddrHandle::None,
             dst: PfAddrHandle::None,
             nat: none(),
@@ -1159,8 +1183,9 @@ pub(crate) mod testpf {
             anchor: None,
             overload_tbl: None,
         };
+        f(&mut h);
         PF_RULE_PL
-            .get_homed(PR_NOWAIT, || PfRule::new(PfRuleWire::zeroed(), h))
+            .get_homed(PR_NOWAIT, || PfRule::new(wire, h))
             .unwrap()
     }
 

@@ -156,6 +156,11 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | every kif, some freed (`pfi_clear_flags`, N8.5c) | `RB_FOREACH_SAFE` | `PinTree::next` through a handle to the next | O(1) amortised a step; + one count pair a kif, ioctl path only |
 | an interface's groups (`pfi_kif_match` of a rule on a group, N8.5c) | `TAILQ_FOREACH` of `if_groups` | `Ifnet::groups().iter()` | O(1) a step; + two atomic operations a rule that names a group, on the packet path (the snapshot's reader count; N12) |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
+| `pf_find_state_byid`, `pf_find_state_all` (N8.5e) | `RBT_FIND`, then `TAILQ_FOREACH` of the key's states | `PinTree::find_by` over a plain key, `OwnedList::iter` | equal; + one witness check |
+| `pf_statelim_find`, `pf_sourcelim_find`, `pf_source_find` (N8.5e) | `RBT_FIND` with a whole limiter or source on the stack | `PinTree::find_by` over the id or a `PfSourceKey` | O(log n), equal; + one witness check, without the C's stack object |
+| `pf_get_src_node`, `PfState::rm_src_node` (N8.5e) | `SLIST_FOREACH` of the state's nodes | `OwnedList::iter` | equal (at most one node of each kind); + one relaxed load a node, its mark |
+| `pf_insert_src_node` (N8.5e, a new state of a tracked source) | `RB_FIND` with a node on the stack; new: `RB_INSERT` | `TREE_SRC_TRACKING.find_by` over the rule, kind, family and address; new: `insert`, `park` | O(log n), equal; one count pair for the caller's handle, which the state's item then keeps |
+| `pf_calc_skip_steps` (N8.5e, a ruleset's commit) | one `TAILQ` pass, each field's head moved up to the rule that differs | the same pass over `PinList::next` | O(rules) per field, equal; + one count pair per step written (the step keeps its rule) |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -179,6 +184,9 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_anchor_setup`, `pf_remove_anchor` (N8.5c) | `malloc` of `MAXPATHLEN`, `refcnt++`; `--refcnt` | slices, a `malloc` only for a relative name under a path; the same count, on a cell of `PF_LOCK` | the handle the rule holds: one count pair, ioctl path only |
 | `ifp->if_pf_kif` (N8.5c) | a load | `ArcSlot::get` | the binding's compare and an acquire load |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
+| `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
+| `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
+| a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
 state lock shared once and one count pair, as the C; a new state `PF_LOCK` once, the state lock

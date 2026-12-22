@@ -89,9 +89,11 @@
 //!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
 //!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
 //!   `kif`, `rcv_kif`, `anchor`, `overload_tbl` and the operands' `p` (`PfAddrHandle`) are
-//!   typed handles `[I]`; `evaluations`, `states_cur`, `states_tot`, `src_nodes` and
-//!   `pktrate`'s count are `run`, cells of `PF_LOCK`'s part 0; `nr` (written under PF, read
-//!   by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
+//!   typed handles `[I]`; `evaluations`, `states_tot`, `src_nodes` and `pktrate`'s count are
+//!   `run`, cells of `PF_LOCK`'s part 0; `states_cur` a private relaxed word written under PF
+//!   ([`PfRule::states_inc`], [`PfRule::states_dec`]) and read by `pf_state_expires` with no
+//!   pf lock (`pf.c:2025`: the purge's scan holds `pfs_rwl` alone); `nr` (written under PF,
+//!   read by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
 //!   words; `rule_flag` an `AtomicU32` (the C's `atomic_cas_uint` on `PFRULE_EXPIRED`).
 //!   Invariant: unlinking a rule clears its `skip[]` (a detached rule is never walked, and a
 //!   chain of dead rules held by one state would otherwise drop recursively).
@@ -143,14 +145,16 @@
 //!   [`PfLimitedPool`], the pools being of different types), `limit` and `limit_new` relaxed
 //!   words (`if_pfsync.c:940` reads `limit` with no lock).
 //! - `pf_rule_item`, `pf_sn_item`: `PoolBox`es owned by their state's lists (`[I]`, built
-//!   before the state is inserted), each holding its rule's or source node's handle.
+//!   before the state is inserted), each holding its rule's or source node's handle; a source
+//!   node taken from a state that lives on (`pf_state_rm_src_node`) leaves its item on the
+//!   list, marked, since packets read the list with no lock ([`PfSnItem::live`]).
 //! - `pf_state_peer` ([`PfStatePeer`]): written on the packet path under the state lock
 //!   shared (`pf_tcp_track`), so relaxed words (the C's races); `scrub` set once
 //!   (`pf_normalize_tcp_init`, before the state is shared), its members relaxed words too.
 
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::owned::OwnedEntry;
@@ -251,8 +255,6 @@ impl PfPool {
 pub struct PfRuleRun {
     /// `evaluations`.
     pub evaluations: Cell<u64>,
-    /// `states_cur`.
-    pub states_cur: Cell<u32>,
     /// `states_tot`.
     pub states_tot: Cell<u32>,
     /// `src_nodes`.
@@ -290,8 +292,10 @@ pub struct PfRule {
     pub anchor: Option<PfAnchorRef>,
     /// `overload_tbl`.
     pub overload_tbl: Option<PfrKtableRef>,
-    /// `evaluations`, `states_cur`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
+    /// `evaluations`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
     pub run: ExclGuarded<PfRuleRun>,
+    /// `states_cur`: written under PF, read with none ([`PfRule::states_cur`]).
+    states_cur: AtomicCell<u32>,
     /// `nr`: written under PF, read by the state export without it.
     pub nr: AtomicCell<u32>,
     /// `packets[2]` (none).
@@ -349,6 +353,7 @@ impl PfRule {
             anchor: h.anchor,
             overload_tbl: h.overload_tbl,
             run: ExclGuarded::keyed(id, PF_PART_RUN, PfRuleRun::default()),
+            states_cur: AtomicCell::new(),
             nr: AtomicCell::new(),
             packets: [AtomicCell::new(), AtomicCell::new()],
             bytes: [AtomicCell::new(), AtomicCell::new()],
@@ -357,6 +362,21 @@ impl PfRule {
         };
         r.nr.set(r.wire.nr);
         r
+    }
+
+    /// `states_cur`, read with no lock (`pf_state_expires`'s adaptive scaling).
+    pub fn states_cur(&self) -> u32 {
+        self.states_cur.get()
+    }
+
+    /// `states_cur++` (`STATE_INC_COUNTERS`), under `PF_LOCK`.
+    pub fn states_inc(&self, _pf: &PfWrite) {
+        self.states_cur.set(self.states_cur.get().wrapping_add(1));
+    }
+
+    /// `states_cur--` (`STATE_DEC_COUNTERS`, `pf_free_state`), under `PF_LOCK`.
+    pub fn states_dec(&self, _pf: &PfWrite) {
+        self.states_cur.set(self.states_cur.get().wrapping_sub(1));
     }
 
     /// `atomic_cas_uint(&r->rule_flag, flag, flag | PFRULE_EXPIRED)` (`pf.c:4779`): whether
@@ -899,9 +919,37 @@ hal::owned_adapter!(
 /// `struct pf_sn_item`: one of a state's source nodes, owned by its list.
 pub struct PfSnItem {
     /// `next`.
-    pub next: OwnedEntry<PfSnItem>,
+    next: OwnedEntry<PfSnItem>,
     /// `sn`.
-    pub sn: PfSrcNodeRef,
+    sn: PfSrcNodeRef,
+    /// The node was taken from the state (`pf_state_rm_src_node`), written under PF, read
+    /// with none. The C unlinks and frees the item, which a packet with a reference of the
+    /// state may be reading (`docs/OPENBSD_BUGS.md` 500): here the item stays, marked, and
+    /// its handle keeps the node's memory until the state's goes.
+    gone: AtomicBool,
+}
+
+impl PfSnItem {
+    /// An item naming `sn`, for a state's list.
+    pub fn new(sn: PfSrcNodeRef) -> Self {
+        Self {
+            next: OwnedEntry::new(),
+            sn,
+            gone: AtomicBool::new(false),
+        }
+    }
+
+    /// The node, unless it was taken from the state.
+    pub fn live(&self) -> Option<&PfSrcNodeRef> {
+        (!self.gone.load(Ordering::Relaxed)).then_some(&self.sn)
+    }
+
+    /// Takes the node from the state, under `PF_LOCK`.
+    pub fn set_gone(&self, _pf: &PfWrite) {
+        // Relaxed: what the mark guards against is counting, not memory; the handle keeps
+        // that.
+        self.gone.store(true, Ordering::Relaxed);
+    }
 }
 
 hal::owned_adapter!(
@@ -1234,12 +1282,23 @@ pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
 /// family, then the address.
 pub fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
-    PoolArc::as_ptr(&a.rule)
+    pf_src_order(&a.rule, a.type_, a.af, &a.addr, b)
+}
+
+/// The same order for a node that is only looked for, against the node `b`.
+pub fn pf_src_order(
+    rule: &PfRuleRef,
+    type_: u8,
+    af: u8,
+    addr: &PfAddr,
+    b: &PfSrcNode,
+) -> CmpOrdering {
+    PoolArc::as_ptr(rule)
         .addr()
         .cmp(&PoolArc::as_ptr(&b.rule).addr())
-        .then(a.type_.cmp(&b.type_))
-        .then(a.af.cmp(&b.af))
-        .then_with(|| pf_addr_compare(&a.addr, &b.addr, a.af))
+        .then(type_.cmp(&b.type_))
+        .then(af.cmp(&b.af))
+        .then_with(|| pf_addr_compare(addr, &b.addr, af))
 }
 
 /// `pf_addr_compare`: IPv4 by its word, IPv6 by its four words from the last, each an
@@ -1532,6 +1591,21 @@ mod tests {
         assert_eq!(PF_STATUS.src_nodes(), nodes.wrapping_add(1));
         PF_STATUS.src_nodes_dec(&pf);
         assert_eq!(PF_STATUS.src_nodes(), nodes);
+    }
+
+    /// A rule's `states_cur` is written under `PF_LOCK` and read with no witness, as the
+    /// purge's scan reads it (`pf_state_expires`, `pf.c:2025`).
+    #[test]
+    fn a_rule_s_states_are_counted_under_pf_lock_and_read_without_it() {
+        let _turn = testpf::setup();
+        let r = testpf::rule();
+        assert_eq!(r.states_cur(), 0);
+        let pf = pf_lock();
+        r.states_inc(&pf);
+        r.states_inc(&pf);
+        r.states_dec(&pf);
+        drop(pf);
+        assert_eq!(r.states_cur(), 1);
     }
 
     #[test]

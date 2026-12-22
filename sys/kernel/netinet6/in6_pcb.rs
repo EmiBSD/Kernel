@@ -989,7 +989,7 @@ mod tests {
         let (sb, b) = pcb6(table);
         // NSTOEPLITZ: the flow id set from the four members (from another value first, so a
         // missing store cannot pass).
-        crate::net::toeplitz::stoeplitz_init();
+        crate::testutil::stoeplitz_key();
         let want = crate::net::toeplitz::stoeplitz_ip6port(
             &f.s6_addr,
             &l.s6_addr,
