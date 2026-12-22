@@ -944,8 +944,9 @@ pub unsafe fn pfkeyv2_sendmessage(
                             let _ = pfkey_sendup(kp, packet, true);
                         } else {
                             let kcb_reg = kp.kcb_reg.load(Ordering::Relaxed);
-                            // Check for specified satype
-                            if (1u32 << satype) & kcb_reg != 0 {
+                            // Check for specified satype, modulo 32 as the machines shift
+                            // (OPENBSD_BUGS row 618)
+                            if 1u32.wrapping_shl(u32::from(satype)) & kcb_reg != 0 {
                                 let _ = pfkey_sendup(kp, packet, true);
                             }
                         }
@@ -2068,10 +2069,13 @@ pub fn pfkeyv2_dosend(so: &'static Socket, mut message: Vec<u8>) -> Result<(), E
                         Err(e) => break 'c Err(e),
                     };
 
-                    // Keep track what this socket has registered for
+                    // Keep track what this socket has registered for (the SA type modulo 32,
+                    // OPENBSD_BUGS row 618)
                     keylock(kp);
-                    kp.kcb_reg
-                        .fetch_or(1u32 << u32::from(smsg.sadb_msg_satype), Ordering::Relaxed);
+                    kp.kcb_reg.fetch_or(
+                        1u32.wrapping_shl(u32::from(smsg.sadb_msg_satype)),
+                        Ordering::Relaxed,
+                    );
                     keyunlock(kp);
 
                     headers[usize::from(SADB_EXT_SUPPORTED_AUTH)] = freeme2.as_mut_ptr();
@@ -4931,14 +4935,6 @@ mod tests {
             })
         }
 
-        /// A `SADB_REGISTER` of an SA type below 32: this copy's shift by more panics where
-        /// overflow is checked (OPENBSD_BUGS row 618).
-        fn small_satype(m: &mut [u8]) {
-            if let Some([_, SADB_REGISTER, _, satype]) = m.first_chunk_mut::<4>() {
-                *satype &= 31;
-            }
-        }
-
         /// A valid message of a type the kernel's copy handles, of any SA type and number:
         /// the extensions it must have and some that it may.
         fn handled(r: &mut Rng) -> Vec<u8> {
@@ -4967,11 +4963,17 @@ mod tests {
 
             // Every SA type a socket may register for, the promiscuous flag on and off, from
             // each socket in turn.
-            for satype in 0..32 {
+            for satype in 0..=u8::MAX {
                 let i = usize::from(satype) % 4;
                 let o = p.send(i, &new(SADB_REGISTER, satype).build(), "register");
                 assert_eq!(o.0, Ok(()));
                 assert_eq!(count(&o), if i == 3 { [0, 0, 0, 1] } else { [1, 1, 1, 0] });
+            }
+            // This copy keeps the types modulo 32 (OPENBSD_BUGS row 618); the kernel's bits
+            // are its own test's.
+            for (i, so) in p.bsd.iter().enumerate() {
+                let kp = sotokeycb(so).expect("a control block");
+                assert_eq!(kp.kcb_reg.load(Ordering::Relaxed), 0x1111_1111 << i);
             }
             for (i, satype) in [(2, 1), (3, 9), (2, 1), (0, 1), (0, 0), (0, 0), (1, 0)] {
                 let o = p.send(i, &new(SADB_X_PROMISC, satype).build(), "promisc");
@@ -5042,12 +5044,11 @@ mod tests {
                 let mut r = Rng(seed);
                 let (mut answered, mut refused, mut n) = (0, 0, 0);
                 while n < 2_000 {
-                    let mut m = if r.one_in(2) {
+                    let m = if r.one_in(2) {
                         handled(&mut r)
                     } else {
                         testmsg::message(&mut r, PID)
                     };
-                    small_satype(&mut m);
                     if !comparable(&m) {
                         continue;
                     }
