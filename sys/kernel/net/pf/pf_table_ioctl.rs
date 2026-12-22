@@ -82,8 +82,8 @@
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
 //!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
 //! - A replace or a commit that changes the negation of some addresses turns those entries and
-//!   no other. In a table with an entry of a cost the C's `pfr_remove_kentries` first puts every
-//!   entry on the link the queue of changes still uses: the walk that follows turns the last
+//!   no other. In a table that has or had an entry of a cost the C's `pfr_remove_kentries` first
+//!   puts every entry on the link the queue of changes still uses: the walk then turns the last
 //!   address found changed and every entry before it in the trees, changed or not, and none of
 //!   the changed ones after it (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl shows
 //!   the difference).

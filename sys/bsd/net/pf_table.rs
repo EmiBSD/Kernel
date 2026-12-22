@@ -4721,29 +4721,180 @@ mod tests {
     /// `0/0` (512).
     mod differential {
         use hal::arch::host::copy::USER_BASE;
-        use hal::user::{UserPtr, bytes_of};
+        use hal::user::{UserPtr, bytes_of, pod_from_bytes};
+        use kernel::net::pf::pf_if as kif;
         use kernel::net::pf::pf_ruleset as kr;
         use kernel::net::pf::pf_table as kt;
         use kernel::net::pf::pf_table_ioctl as ki;
         use kernel::net::pf::pfvar as kv;
         use kernel::net::pf::pfvar_priv::{PfWrite, pf_lock as k_lock};
+        use sysdefs::base::pod::AbiPod;
         use sysdefs::net::pfvar as w;
 
+        use std::collections::BTreeMap;
+
         use super::*;
-        use crate::net::pfvar::{pf_abi_bytes, pf_abi_read};
+        use crate::net::pf_if::PFI_ADDR_PL;
+        use crate::net::pf_ruleset::pf_find_or_create_ruleset;
+        use crate::net::pfvar::{
+            PF_IN, PfAbi, pf_abi_bytes, pf_abi_read, pf_pool_get, pf_pool_put,
+        };
 
         /// xorshift64*, from its seed, and whether the addresses may have a cost.
         ///
-        /// With one in the table, this file's replace and commit turn the negation of the wrong
-        /// entries (`docs/OPENBSD_BUGS.md` 514). So half of the seeds have no cost and negate at
-        /// random; the others have costs, and an address is always given with one negation, so
-        /// no request changes any.
+        /// With one in the table, or once there, this file's replace and commit turn the
+        /// negation of the wrong entries (`docs/OPENBSD_BUGS.md` 514, 505). So the first seeds
+        /// have no cost and negate at random; the others have costs, and an address is always
+        /// given with one negation, so no request changes any.
+        ///
+        /// `done` counts, over every seed, the requests of each kind that did something: a
+        /// comparison of two refusals proves little.
         struct Rng {
             s: u64,
             cost: bool,
+            done: BTreeMap<&'static str, u32>,
+            /// The tables a rule has, attached in both.
+            held: Vec<(&'static PfrKtable, kv::PfrKtableRef)>,
+        }
+
+        /// What must have been done, each at least once.
+        const DONE: [&str; 40] = [
+            "add_tables",
+            "add_tables, a process's",
+            "del_tables",
+            "del_tables, a process's",
+            "del_tables of several anchors",
+            "set_tflags",
+            "set_tflags that deletes",
+            "set_tflags, a process's",
+            "clr_tstats",
+            "clr_tstats, a process's",
+            "clr_tables",
+            "clr_tables of every anchor",
+            "ina_begin over tables",
+            "ina_define",
+            "ina_define, a process's",
+            "ina_commit",
+            "ina_rollback",
+            "add_addrs",
+            "add_addrs, a process's",
+            "del_addrs",
+            "del_addrs, a process's",
+            "set_addrs",
+            "set_addrs, a process's",
+            "set_addrs that negates",
+            "set_addrs with the deleted",
+            "tst_addrs",
+            "tst_addrs, a process's",
+            "clr_astats",
+            "clr_astats, a process's",
+            "clr_addrs",
+            "get_astats, cleared",
+            "insert_kentry",
+            "remove_kentry",
+            "attach_table",
+            "detach_table",
+            "match_addr",
+            "pool_get",
+            "states_increase",
+            "states_decrease",
+            "dynaddr_update",
+        ];
+
+        /// An entry's or a table's time that is this test's own; the clock's, which another
+        /// test may move between the two implementations, are told from it by their size.
+        const TZERO: i64 = 1 << 40;
+
+        fn own_tzero(t: &mut i64) {
+            if *t < TZERO {
+                *t = 0;
+            }
+        }
+
+        /// Where a process has the array of a request: 16 KiB.
+        const USER: usize = USER_BASE + 0x2_8000;
+
+        fn to_user<T: AbiPod>(v: &[T]) {
+            assert!(size_of_val(v) <= 0x4000);
+            let p = UserPtr::<T>::new(USER);
+            for (i, x) in v.iter().enumerate() {
+                p.checked_add(i).unwrap().copyout(x).unwrap();
+            }
+        }
+
+        fn from_user<T: AbiPod>(v: &mut [T]) {
+            let p = UserPtr::<T>::new(USER);
+            for (i, x) in v.iter_mut().enumerate() {
+                *x = p.checked_add(i).unwrap().copyin().unwrap();
+            }
+        }
+
+        fn in_process(flags: i32) -> bool {
+            flags & PFR_FLAG_USERIOCTL != 0
+        }
+
+        /// This file's `f` over `v`, in a process when `flags` say so.
+        fn on_b<T: AbiPod, R>(
+            flags: i32,
+            v: &mut [T],
+            f: impl FnOnce(&mut PfrBuf<'_, T>) -> R,
+        ) -> R {
+            if !in_process(flags) {
+                return f(&mut PfrBuf::Kernel(v));
+            }
+            to_user(v);
+            let r = f(&mut PfrBuf::User(USER));
+            from_user(v);
+            r
+        }
+
+        /// [`on_b`] for an array this file has a type `T` of its own for.
+        fn on_bt<T: PfAbi, W: AbiPod, R>(
+            flags: i32,
+            v: &mut [W],
+            f: impl FnOnce(&mut PfrBuf<'_, T>) -> R,
+        ) -> R {
+            if in_process(flags) {
+                to_user(v);
+                let r = f(&mut PfrBuf::User(USER));
+                from_user(v);
+                return r;
+            }
+            let image = |x: &W| *pf_abi_read::<T>(bytes_of(core::slice::from_ref(x)));
+            let mut own: Vec<T> = v.iter().map(image).collect();
+            let r = f(&mut PfrBuf::Kernel(&mut own));
+            for (x, t) in v.iter_mut().zip(&own) {
+                *x = pod_from_bytes(pf_abi_bytes(t)).unwrap();
+            }
+            r
+        }
+
+        /// The kernel's `f` over `v`, as [`on_b`].
+        fn on_k<T: AbiPod, R>(
+            flags: i32,
+            v: &mut [T],
+            f: impl FnOnce(&mut ki::PfrBuf<'_, T>) -> R,
+        ) -> R {
+            if !in_process(flags) {
+                return f(&mut ki::PfrBuf::Kernel(v));
+            }
+            to_user(v);
+            let r = f(&mut ki::PfrBuf::User(UserPtr::new(USER)));
+            from_user(v);
+            r
         }
 
         impl Rng {
+            fn did(&mut self, what: &'static str, effect: bool) {
+                *self.done.entry(what).or_default() += u32::from(effect);
+            }
+
+            /// [`did`](Self::did), and apart when a process asked.
+            fn asked(&mut self, what: &'static str, users: &'static str, f: i32, effect: bool) {
+                self.did(what, effect);
+                self.did(users, effect && in_process(f));
+            }
+
             fn below(&mut self, n: usize) -> usize {
                 self.s ^= self.s >> 12;
                 self.s ^= self.s << 25;
@@ -4784,6 +4935,7 @@ mod tests {
                 let (af, mut a) = self.host();
                 let (bits, base) = if af == AF_INET { (32, 0) } else { (128, 96) };
                 let net = base + self.pick(&[8, 9, 16, 17, 24, 30, 31, 32, 32, 32, 32]);
+                let net = if self.one_in(30) { 0 } else { net };
                 if !self.one_in(40) {
                     for b in net..bits {
                         a.addr8[b / 8] &= !(0x80 >> (b % 8));
@@ -4822,13 +4974,18 @@ mod tests {
                 self.pick(&[0, f])
             }
 
-            /// A table of three names in an anchor.
+            /// A table of three names in an anchor, now and then with something after the
+            /// name's NUL and in the feedback byte: `DIOCRGETTABLES` gives them back.
             fn table(&mut self, anchor: &str, flags: u32) -> w::PfrTable {
                 let name: &[u8] = self.pick(&[b"t0", b"t1", b"t2"]);
                 let mut t = w::PfrTable::zeroed();
                 t.pfrt_name[..2].copy_from_slice(name);
                 t.pfrt_anchor[..anchor.len()].copy_from_slice(anchor.as_bytes());
                 t.pfrt_flags = flags;
+                if self.one_in(3) {
+                    t.pfrt_name[3 + self.below(20)] = b'x';
+                    t.pfrt_fback = self.below(4) as u8;
+                }
                 t
             }
 
@@ -4840,17 +4997,6 @@ mod tests {
         /// This file's image of `t`.
         fn b(t: &w::PfrTable) -> PfrTable {
             *pf_abi_read(bytes_of(core::slice::from_ref(t)))
-        }
-
-        fn bv(t: &[w::PfrTable]) -> Vec<PfrTable> {
-            t.iter().map(b).collect()
-        }
-
-        /// The bytes of this file's images.
-        fn bytes<T: crate::net::pfvar::PfAbi>(v: &[T]) -> Vec<u8> {
-            v.iter()
-                .flat_map(|t| pf_abi_bytes(t).iter().copied())
-                .collect()
         }
 
         /// `f` on the kernel's tables.
@@ -4872,90 +5018,126 @@ mod tests {
         fn tables(what: &str) {
             let all = PFR_FLAG_ALLRSETS;
             let mut size = 32;
-            let mut bt: Vec<PfrTstats> = (0..32).map(|_| *pf_abi_zeroed::<PfrTstats>()).collect();
+            let mut bt = std::vec![w::PfrTstats::zeroed(); 32];
             let none = w::PfrTable::zeroed();
-            pfr_get_tstats(&mut b(&none), &mut PfrBuf::Kernel(&mut bt), &mut size, all).unwrap();
-            bt.iter().for_each(|t| t.pfrts_tzero.set(0));
+            on_bt(0, &mut bt, |v| {
+                pfr_get_tstats(&mut b(&none), v, &mut size, all)
+            })
+            .unwrap();
             let mut kts = std::vec![w::PfrTstats::zeroed(); 32];
             let n = k(|l| {
                 let buf = &mut ki::PfrBuf::Kernel(&mut kts);
                 ki::pfr_get_tstats(l, &mut { none }, buf, 32, all)
             });
             assert_eq!(n, Ok(size), "{what}");
-            kts.iter_mut().for_each(|t| t.pfrts_tzero = 0);
-            if bytes(&bt) != bytes_of(&kts) {
+            for t in bt.iter_mut().chain(&mut kts) {
+                own_tzero(&mut t.pfrts_tzero);
+            }
+            if bytes_of(&bt) != bytes_of(&kts) {
                 let show = |t: &w::PfrTstats| {
                     let name =
                         |b: &[u8]| std::string::String::from_utf8_lossy(pf_cstr(b)).into_owned();
                     std::format!(
-                        "{}:{} {:#x} {} {:?} {:?}",
+                        "{}:{} {:#x} {:?} {} {:?} {:?}",
                         name(&t.pfrts_t.pfrt_anchor),
                         name(&t.pfrts_t.pfrt_name),
                         t.pfrts_t.pfrt_flags,
+                        (t.pfrts_t.pfrt_fback, t.pfrts_tzero),
                         t.pfrts_cnt,
                         t.pfrts_refcnt,
                         t.pfrts_packets
                     )
                 };
-                let bsd = bt
-                    .iter()
-                    .map(|t| hal::user::pod_from_bytes::<w::PfrTstats>(pf_abi_bytes(t)).unwrap());
                 let n = size as usize;
-                let bsd: Vec<_> = bsd.take(n).map(|t| show(&t)).collect();
+                let bsd: Vec<_> = bt[..n].iter().map(show).collect();
                 let kernel: Vec<_> = kts[..n].iter().map(show).collect();
                 panic!("{what}: the tables differ\n{bsd:#?}\n{kernel:#?}");
             }
-            // `pfr_get_tables`, with an anchor's filter.
-            for anchor in ["", "a", "/a/b", "c"] {
-                let mut f = none;
-                f.pfrt_anchor[..anchor.len()].copy_from_slice(anchor.as_bytes());
-                let mut bt = bv(&[none; 4]);
-                let mut size = 4;
-                let r = pfr_get_tables(&mut b(&f), &mut PfrBuf::Kernel(&mut bt), &mut size, 0);
-                let mut kts = [none; 4];
-                let n = k(|l| {
-                    let buf = &mut ki::PfrBuf::Kernel(&mut kts);
-                    ki::pfr_get_tables(l, &mut { f }, buf, 4, 0)
+            // `pfr_get_tables`, with an anchor's filter, and a process's few.
+            for (anchor, f) in [("", 0), ("a", 0), ("/a/b", 0), ("c", 0)]
+                .into_iter()
+                .chain([("", PFR_FLAG_USERIOCTL), ("a", PFR_FLAG_USERIOCTL)])
+            {
+                let mut filter = none;
+                filter.pfrt_anchor[..anchor.len()].copy_from_slice(anchor.as_bytes());
+                let (mut bt, mut kts, mut size) = ([none; 4], [none; 4], 4);
+                let r = on_bt(f, &mut bt, |v| {
+                    pfr_get_tables(&mut b(&filter), v, &mut size, f)
+                });
+                let n = on_k(f, &mut kts, |v| {
+                    k(|l| ki::pfr_get_tables(l, &mut { filter }, v, 4, f))
                 });
                 assert_eq!(r.map(|()| size), n, "{what} {anchor}");
-                assert_eq!(bytes(&bt), bytes_of(&kts), "{what} {anchor}");
+                assert_eq!(bytes_of(&bt), bytes_of(&kts), "{what} {anchor}");
+                let (mut bt, mut kts, mut size) =
+                    ([w::PfrTstats::zeroed(); 4], [w::PfrTstats::zeroed(); 4], 4);
+                let r = on_bt(f, &mut bt, |v| {
+                    pfr_get_tstats(&mut b(&filter), v, &mut size, f)
+                });
+                let n = on_k(f, &mut kts, |v| {
+                    k(|l| ki::pfr_get_tstats(l, &mut { filter }, v, 4, f))
+                });
+                assert_eq!(r.map(|()| size), n, "{what} {anchor}");
+                for t in bt.iter_mut().chain(&mut kts) {
+                    own_tzero(&mut t.pfrts_tzero);
+                }
+                assert_eq!(bytes_of(&bt), bytes_of(&kts), "{what} {anchor}");
             }
         }
 
         /// The entries of `t` with their counters, of both; how many.
         fn astats(t: &w::PfrTable, flags: i32, what: &str) -> i32 {
-            let mut bs = std::vec![PfrAstats::default(); 256];
-            let mut size = 256;
-            let r = pfr_get_astats(&mut b(t), &mut PfrBuf::Kernel(&mut bs), &mut size, flags);
-            let mut ks = std::vec![PfrAstats::default(); 256];
-            let n = k(|l| {
-                let buf = &mut ki::PfrBuf::Kernel(&mut ks);
-                ki::pfr_get_astats(l, &mut { *t }, buf, 256, flags)
+            // A process's array is of 96: a fuller table answers its count alone.
+            let room = if in_process(flags) { 96 } else { 256 };
+            let mut bs = std::vec![PfrAstats::default(); room as usize];
+            let mut size = room;
+            let r = on_b(flags, &mut bs, |v| {
+                pfr_get_astats(&mut b(t), v, &mut size, flags)
+            });
+            let mut ks = std::vec![PfrAstats::default(); room as usize];
+            let n = on_k(flags, &mut ks, |v| {
+                k(|l| ki::pfr_get_astats(l, &mut { *t }, v, room, flags))
             });
             assert_eq!(r.map(|()| size), n, "{what}");
-            bs.iter_mut().chain(&mut ks).for_each(|a| a.pfras_tzero = 0);
+            for a in bs.iter_mut().chain(&mut ks) {
+                own_tzero(&mut a.pfras_tzero);
+            }
             for (x, y) in bs.iter().zip(&ks) {
                 let same = bytes_of(&[*x]) == bytes_of(&[*y]);
                 assert!(same, "{what}: the entries differ\n{x:?}\n{y:?}");
             }
             // `pfr_get_addrs`, which writes to a process alone, with room and one short.
             for room in [256, n.unwrap_or(1) - 1] {
-                let user = USER_BASE + 0x2_8000;
                 let read = |n: i32| -> Vec<PfrAddr> {
-                    let p = UserPtr::<PfrAddr>::new(user);
-                    (0..n.clamp(0, 256) as usize)
-                        .map(|i| p.checked_add(i).unwrap().copyin().unwrap())
-                        .collect()
+                    let mut v = std::vec![PfrAddr::default(); n.clamp(0, 256) as usize];
+                    from_user(&mut v);
+                    v
                 };
                 let f = PFR_FLAG_USERIOCTL;
                 let mut size = room;
-                let r = pfr_get_addrs(&mut b(t), &mut PfrBuf::User(user), &mut size, f);
+                let r = pfr_get_addrs(&mut b(t), &mut PfrBuf::User(USER), &mut size, f);
                 let bsd = read(n.unwrap_or(0));
-                let got = k(|l| ki::pfr_get_addrs(l, &mut { *t }, UserPtr::new(user), room, f));
+                let got = k(|l| ki::pfr_get_addrs(l, &mut { *t }, UserPtr::new(USER), room, f));
                 assert_eq!(r.map(|()| size), got, "{what}");
                 same(&bsd, &read(n.unwrap_or(0)), what);
             }
             n.unwrap_or(0)
+        }
+
+        /// The addresses of `t`, if it is active.
+        fn there(t: &w::PfrTable) -> Vec<PfrAddr> {
+            let mut v = std::vec![PfrAstats::default(); 256];
+            let n = k(|l| {
+                let buf = &mut ki::PfrBuf::Kernel(&mut v);
+                ki::pfr_get_astats(l, &mut { *t }, buf, 256, 0)
+            });
+            v.truncate(n.unwrap_or(0) as usize);
+            v.iter()
+                .map(|a| PfrAddr {
+                    pfra_fback: 0,
+                    ..a.pfras_a
+                })
+                .collect()
         }
 
         /// The kernel's table and this file's.
@@ -4969,23 +5151,42 @@ mod tests {
         /// Packets to and from `t`, and a round robin over it.
         fn packets(r: &mut Rng, t: &w::PfrTable) {
             let Some((bt, kt_)) = pair(t) else { return };
+            let there = there(t);
             for _ in 0..6 {
-                let (af, a) = r.host();
+                let (mut af, mut a) = r.host();
+                if !there.is_empty() && r.one_in(2) {
+                    let e = r.pick(&there);
+                    (af, a) = (e.pfra_af, e.pfra_u);
+                }
                 let hit = pfr_match_addr(bt, &a, af);
                 assert_eq!(hit, kt::pfr_match_addr(&kt_, &a, af), "{a:?}");
+                r.did("match_addr", hit);
                 let exact = r.one_in(2);
                 let there = pfr_kentry_byaddr(bt, &a, af, exact).is_some();
                 assert_eq!(there, kt::pfr_kentry_byaddr(&kt_, &a, af, exact), "{a:?}");
                 let mut pd = PfPdesc::new();
                 pd.af = af;
                 pd.tot_len = 40 + r.below(1_460) as u64;
-                pd.dir = r.pick(&[PF_OUT, crate::net::pfvar::PF_IN]);
+                pd.dir = r.pick(&[PF_OUT, PF_IN]);
                 let op = r.pick(&[PF_PASS, PF_DROP, PF_MATCH]);
                 let notrule = r.one_in(5);
                 pfr_update_stats(bt, &a, &pd, op, notrule);
                 let out = pd.dir == PF_OUT;
                 kt::pfr_update_stats(&kt_, &a, af, out, pd.tot_len, op, notrule);
+                // A state of a least-states pool, and the end of one.
+                let bsd = pfr_states_increase(bt, &a, af);
+                let kernel = k(|l| kt::pfr_states_increase(l, &kt_, &a, af));
+                assert_eq!(u64::try_from(bsd).ok(), kernel, "states_increase {a:?}");
+                r.did("states_increase", bsd > 0);
+                for _ in 0..r.below(3) {
+                    let had = bsd > 0;
+                    let bsd = pfr_states_decrease(bt, &a, af);
+                    let kernel = k(|l| kt::pfr_states_decrease(l, &kt_, &a, af));
+                    assert_eq!(u64::try_from(bsd).ok(), kernel, "states_decrease {a:?}");
+                    r.did("states_decrease", had);
+                }
             }
+            dynaddrs(r, bt, &kt_);
             for af in [AF_INET, AF_INET6] {
                 let bp = rr_pool(bt);
                 let kp = kv::PfPool::new(kv::PfAddrHandle::Tbl(kt_.clone()), None, 0);
@@ -5002,6 +5203,7 @@ mod tests {
                         (got, weights, run.counter.get())
                     });
                     assert_eq!(bsd, kernel, "turn {turn} of {af}");
+                    r.did("pool_get", bsd.is_ok());
                     if bsd.is_err() {
                         break;
                     }
@@ -5013,6 +5215,151 @@ mod tests {
                     k(|l| kp.run.get(&**l).counter.set(c));
                 }
             }
+        }
+
+        /// What an interface's operand (`(vio0)`) takes from its table.
+        fn dynaddrs(r: &mut Rng, bt: &'static PfrKtable, kt_: &kv::PfrKtableRef) {
+            for af in [AF_UNSPEC, AF_INET, AF_INET6] {
+                let bd = pf_pool_get::<PfiDynaddr>(&PFI_ADDR_PL, PR_NOWAIT).unwrap();
+                bd.pfid_af.set(af);
+                pfr_dynaddr_update(bt, bd);
+                let ifp = k(|l| kif::pfi_kif_get(l, b"vio0")).unwrap();
+                let kd = kv::PFI_ADDR_PL
+                    .get_homed(PR_NOWAIT, || {
+                        kv::PfiDynaddr::new(kt_.clone(), ifp, 128, af, 0)
+                    })
+                    .unwrap();
+                k(|l| {
+                    kt::pfr_dynaddr_update(l, kt_, &kd);
+                    let run = kd.run.get(&**l);
+                    let n = (run.pfid_acnt4.get(), run.pfid_acnt6.get());
+                    assert_eq!((bd.pfid_acnt4.get(), bd.pfid_acnt6.get()), n, "{af}");
+                    assert_eq!(
+                        [
+                            &bd.pfid_addr4,
+                            &bd.pfid_mask4,
+                            &bd.pfid_addr6,
+                            &bd.pfid_mask6
+                        ]
+                        .map(|a| a.get()),
+                        [
+                            &run.pfid_addr4,
+                            &run.pfid_mask4,
+                            &run.pfid_addr6,
+                            &run.pfid_mask6
+                        ]
+                        .map(|a| a.get()),
+                        "{af}"
+                    );
+                    r.did("dynaddr_update", n.0 + n.1 > 0);
+                });
+                pf_pool_put(&PFI_ADDR_PL, bd);
+            }
+        }
+
+        /// A rule that names a table comes, or goes.
+        fn attachments(r: &mut Rng) {
+            if r.held.len() == 4 || !r.held.is_empty() && r.one_in(2) {
+                let i = r.below(r.held.len());
+                detach(r, i);
+                return;
+            }
+            let anchor = r.anchor();
+            let name: &[u8] = r.pick(&[b"t0", b"t1", b"t2"]);
+            let rs = pf_find_or_create_ruleset(anchor.as_bytes()).unwrap();
+            let bsd = pfr_attach_table(rs, name, PR_NOWAIT).unwrap();
+            let kernel = k(|l| {
+                let rs = kr::pf_find_or_create_ruleset(l, anchor.as_bytes()).unwrap();
+                ki::pfr_attach_table(l, &rs, name, PR_NOWAIT).unwrap()
+            });
+            r.held.push((bsd, kernel));
+            r.did("attach_table", true);
+        }
+
+        fn detach(r: &mut Rng, i: usize) {
+            let (bsd, kernel) = r.held.swap_remove(i);
+            pfr_detach_table(bsd);
+            k(|l| ki::pfr_detach_table(l, &kernel));
+            r.did("detach_table", true);
+        }
+
+        /// `t` without its anchored tables when it activates a table that is there: this file's
+        /// anchored one could then outlive its root and free it twice
+        /// (`docs/OPENBSD_BUGS.md` 552).
+        fn no_root_loses_its_flag(t: Vec<w::PfrTable>) -> Vec<w::PfrTable> {
+            let main = |t: &w::PfrTable| t.pfrt_anchor[0] == 0;
+            let wakes = t.iter().filter(|t| main(t)).any(|t| {
+                pair(t).is_some_and(|(kt, _)| kt.pfrkt_flags().get() & PFR_TFLAG_ACTIVE == 0)
+            });
+            if !wakes {
+                return t;
+            }
+            t.into_iter().filter(main).collect()
+        }
+
+        /// No rule, no transaction and no address left, in both: one anchor at a time, for
+        /// [`root_may_go_twice`].
+        fn start_again(r: &mut Rng) {
+            while !r.held.is_empty() {
+                detach(r, 0);
+            }
+            for anchor in ["a/b", "a", ""] {
+                let mut t = w::PfrTable::zeroed();
+                t.pfrt_anchor[..anchor.len()].copy_from_slice(anchor.as_bytes());
+                let mut ticket = 0;
+                pfr_ina_begin(&b(&t), Some(&mut ticket), None, 0).unwrap();
+                pfr_ina_rollback(&b(&t), ticket, None, 0).unwrap();
+                let bsd = pfr_clr_tables(&mut b(&t), None, 0);
+                let kernel = k(|l| {
+                    let ticket = ki::pfr_ina_begin(l, &t, 0).unwrap().0.unwrap();
+                    ki::pfr_ina_rollback(l, &t, ticket, 0).unwrap();
+                    ki::pfr_clr_tables(l, &mut { t }, 0)
+                });
+                // `ENOENT` for an anchor that went with its last table.
+                assert_eq!(bsd, kernel.map(|_| ()), "{anchor}");
+            }
+            // A root left inactive keeps what was put in it since: awake, it is cleared.
+            let mut asleep = holding();
+            let n = asleep.len() as i32;
+            on_bt(0, &mut asleep, |v| pfr_add_tables(v, n, None, 0)).unwrap();
+            on_k(0, &mut asleep, |v| ki::pfr_add_tables(v, n, 0)).unwrap();
+            let main = w::PfrTable::zeroed();
+            pfr_clr_tables(&mut b(&main), None, 0).unwrap();
+            k(|l| ki::pfr_clr_tables(l, &mut { main }, 0)).unwrap();
+            assert!(holding().is_empty());
+        }
+
+        /// The tables that have an address, active or not.
+        fn holding() -> Vec<w::PfrTable> {
+            let mut all = std::vec![w::PfrTstats::zeroed(); 32];
+            k(|l| {
+                let buf = &mut ki::PfrBuf::Kernel(&mut all);
+                ki::pfr_get_tstats(l, &mut w::PfrTable::zeroed(), buf, 32, PFR_FLAG_ALLRSETS)
+            })
+            .unwrap();
+            all.retain(|t| t.pfrts_cnt != 0);
+            all.iter()
+                .map(|t| w::PfrTable {
+                    pfrt_flags: 0,
+                    ..t.pfrts_t
+                })
+                .collect()
+        }
+
+        /// Whether a request that takes a root and its anchored table may free this file's root
+        /// twice (`docs/OPENBSD_BUGS.md` 511): an active one that nothing but its anchored
+        /// tables holds.
+        fn root_may_go_twice() -> bool {
+            let mut all = std::vec![w::PfrTable::zeroed(); 32];
+            let mut none = w::PfrTable::zeroed();
+            k(|l| {
+                let buf = &mut ki::PfrBuf::Kernel(&mut all);
+                ki::pfr_get_tables(l, &mut none, buf, 32, PFR_FLAG_ALLRSETS).unwrap();
+            });
+            let holds = PFR_TFLAG_PERSIST | PFR_TFLAG_REFERENCED | PFR_TFLAG_INACTIVE;
+            let root = PFR_TFLAG_ACTIVE | PFR_TFLAG_REFDANCHOR;
+            all.iter()
+                .any(|t| t.pfrt_flags & root == root && t.pfrt_flags & holds == 0)
         }
 
         /// An address as a failure shows it: its bytes, prefix, negation, type and weight.
@@ -5032,79 +5379,104 @@ mod tests {
                 PFR_TFLAG_PERSIST | PFR_TFLAG_CONST,
             ];
             let dummy = if r.one_in(5) { PFR_FLAG_DUMMY } else { 0 };
-            let list = |r: &mut Rng, anchor| -> Vec<w::PfrTable> {
-                (0..r.below(4)).map(|_| r.table(anchor, 0)).collect()
+            let f = dummy | r.flag(PFR_FLAG_USERIOCTL);
+            let every = dummy != 0 || !root_may_go_twice();
+            // Of one anchor, or of several when that may be asked of this file.
+            let list = |r: &mut Rng| -> Vec<w::PfrTable> {
+                let mixed = every && r.one_in(2);
+                (0..r.below(4))
+                    .map(|_| {
+                        let a = if mixed { r.anchor() } else { anchor };
+                        r.table(a, 0)
+                    })
+                    .collect()
             };
-            match r.below(8) {
+            let anchors = |t: &[w::PfrTable]| t.iter().any(|x| x.pfrt_anchor != t[0].pfrt_anchor);
+            match r.below(9) {
                 0 | 1 => {
-                    let t: Vec<_> = (0..1 + r.below(4))
+                    let mut t: Vec<_> = (0..1 + r.below(4))
                         .map(|_| {
                             let (a, f) = (r.anchor(), r.pick(&user));
                             r.table(a, f)
                         })
                         .collect();
+                    t = no_root_loses_its_flag(t);
                     let (n, mut nadd) = (t.len() as i32, -1);
-                    let e = pfr_add_tables(&PfrBuf::Kernel(&mut bv(&t)), n, Some(&mut nadd), dummy);
-                    let got = ki::pfr_add_tables(&ki::PfrBuf::Kernel(&mut t.clone()), n, dummy);
+                    let e = on_bt(f, &mut t, |v| pfr_add_tables(v, n, Some(&mut nadd), f));
+                    let got = on_k(f, &mut t, |v| ki::pfr_add_tables(v, n, f));
                     assert_eq!(e.map(|()| nadd), got, "add_tables");
+                    r.asked("add_tables", "add_tables, a process's", f, nadd > 0);
                 }
                 2 => {
-                    let mut t = list(r, anchor);
+                    let mut t = list(r);
                     let (n, mut ndel) = (t.len() as i32, -1);
-                    let e = pfr_del_tables(&PfrBuf::Kernel(&mut bv(&t)), n, Some(&mut ndel), dummy);
-                    let got = k(|l| ki::pfr_del_tables(l, &ki::PfrBuf::Kernel(&mut t), n, dummy));
+                    let e = on_bt(f, &mut t, |v| pfr_del_tables(v, n, Some(&mut ndel), f));
+                    let got = on_k(f, &mut t, |v| k(|l| ki::pfr_del_tables(l, v, n, f)));
                     assert_eq!(e.map(|()| ndel), got, "del_tables");
+                    let did = ndel > 0 && dummy == 0;
+                    r.asked("del_tables", "del_tables, a process's", f, did);
+                    r.did(
+                        "del_tables of several anchors",
+                        ndel > 1 && did && anchors(&t),
+                    );
                 }
                 3 => {
-                    let mut t = list(r, anchor);
+                    let mut t = list(r);
                     let (set, clr) = (r.pick(&user), r.pick(&user));
                     let (n, mut nch, mut ndel) = (t.len() as i32, -1, -1);
-                    let e = pfr_set_tflags(
-                        &PfrBuf::Kernel(&mut bv(&t)),
-                        n,
-                        set as i32,
-                        clr as i32,
-                        Some(&mut nch),
-                        Some(&mut ndel),
-                        dummy,
-                    );
-                    let got = k(|l| {
-                        let buf = &ki::PfrBuf::Kernel(&mut t);
-                        ki::pfr_set_tflags(l, buf, n, set, clr, dummy)
+                    let e = on_bt(f, &mut t, |v| {
+                        let (nch, ndel) = (Some(&mut nch), Some(&mut ndel));
+                        pfr_set_tflags(v, n, set as i32, clr as i32, nch, ndel, f)
+                    });
+                    let got = on_k(f, &mut t, |v| {
+                        k(|l| ki::pfr_set_tflags(l, v, n, set, clr, f))
                     });
                     assert_eq!(e.map(|()| (nch, ndel)), got, "set_tflags");
+                    r.asked("set_tflags", "set_tflags, a process's", f, nch > 0);
+                    r.did("set_tflags that deletes", ndel > 0 && dummy == 0);
                 }
                 4 => {
+                    // One table once: twice, this file never ends (`docs/OPENBSD_BUGS.md` 509).
                     let mut t: Vec<w::PfrTable> = Vec::new();
-                    for x in list(r, anchor) {
-                        if !t.iter().any(|y| y.pfrt_name == x.pfrt_name) {
+                    for x in list(r) {
+                        let key = |t: &w::PfrTable| (t.pfrt_name[..2].to_vec(), t.pfrt_anchor);
+                        if !t.iter().any(|y| key(y) == key(&x)) {
                             t.push(x);
                         }
                     }
-                    let f = dummy | r.flag(PFR_FLAG_ADDRSTOO);
+                    let f = f | r.flag(PFR_FLAG_ADDRSTOO);
                     let (n, mut nz) = (t.len() as i32, -1);
-                    let e = pfr_clr_tstats(&PfrBuf::Kernel(&mut bv(&t)), n, Some(&mut nz), f);
-                    let got = k(|l| ki::pfr_clr_tstats(l, &ki::PfrBuf::Kernel(&mut t), n, f));
+                    let e = on_bt(f, &mut t, |v| pfr_clr_tstats(v, n, Some(&mut nz), f));
+                    let got = on_k(f, &mut t, |v| k(|l| ki::pfr_clr_tstats(l, v, n, f)));
                     assert_eq!(e.map(|()| nz), got, "clr_tstats");
+                    let did = nz > 0 && dummy == 0;
+                    r.asked("clr_tstats", "clr_tstats, a process's", f, did);
                 }
                 5 if r.one_in(4) => {
                     let t = r.table(anchor, 0);
-                    let f = if dummy != 0 {
+                    let f = if every {
                         dummy | r.flag(PFR_FLAG_ALLRSETS)
                     } else {
-                        0
+                        dummy
                     };
                     let mut ndel = -1;
                     let e = pfr_clr_tables(&mut b(&t), Some(&mut ndel), f);
                     let got = k(|l| ki::pfr_clr_tables(l, &mut { t }, f));
                     assert_eq!(e.map(|()| ndel), got, "clr_tables");
+                    let did = ndel > 0 && dummy == 0;
+                    r.did("clr_tables", did);
+                    let all = f & PFR_FLAG_ALLRSETS != 0;
+                    r.did("clr_tables of every anchor", did && all);
                 }
-                _ => transaction(r, open, dummy),
+                6 => attachments(r),
+                _ => transaction(r, open, f),
             }
         }
 
         /// One step of one of the two transactions `open` (anchor and ticket).
-        fn transaction(r: &mut Rng, open: &mut [Option<(&'static str, u32)>; 2], dummy: i32) {
+        fn transaction(r: &mut Rng, open: &mut [Option<(&'static str, u32)>; 2], f: i32) {
+            // Begin, commit and roll back take no array.
+            let dummy = f & PFR_FLAG_DUMMY;
             let slot = r.below(2);
             let mut trs = w::PfrTable::zeroed();
             let Some((anchor, ticket)) = open[slot] else {
@@ -5116,6 +5488,7 @@ mod tests {
                 let ticket_of = (dummy == 0).then_some(ticket);
                 assert_eq!(e.map(|()| (ticket_of, ndel)), got, "ina_begin");
                 open[slot] = ticket_of.map(|t| (anchor, t));
+                r.did("ina_begin over tables", ndel > 0 && dummy == 0);
                 return;
             };
             trs.pfrt_anchor[..anchor.len()].copy_from_slice(anchor.as_bytes());
@@ -5127,6 +5500,7 @@ mod tests {
                         pfr_ina_commit(&b(&trs), ticket, Some(&mut nadd), Some(&mut nch), dummy);
                     let got = k(|l| ki::pfr_ina_commit(l, &trs, ticket, dummy));
                     assert_eq!(e.map(|()| (nadd, nch)), got, "ina_commit");
+                    r.did("ina_commit", nadd + nch > 0 && dummy == 0);
                     if dummy == 0 {
                         open[slot] = None;
                     }
@@ -5137,6 +5511,7 @@ mod tests {
                     let got = k(|l| ki::pfr_ina_rollback(l, &trs, ticket, dummy));
                     // A stale ticket leaves this file's count alone and is 0 there.
                     assert_eq!(e.map(|()| ndel.max(0)), got, "ina_rollback");
+                    r.did("ina_rollback", ndel > 0 && dummy == 0);
                     if dummy == 0 {
                         open[slot] = None;
                     }
@@ -5145,28 +5520,24 @@ mod tests {
                     let flags = r.pick(&[0, PFR_TFLAG_PERSIST, PFR_TFLAG_COUNTERS]);
                     let mut t = r.table(anchor, flags);
                     let mut v = r.addrs(8);
-                    let f = dummy | r.pick(&[0, PFR_FLAG_ADDRSTOO, PFR_FLAG_ADDRSTOO]);
+                    let f = f | r.pick(&[0, PFR_FLAG_ADDRSTOO, PFR_FLAG_ADDRSTOO]);
                     if f & PFR_FLAG_ADDRSTOO == 0 && !r.one_in(6) {
                         v.clear();
                     }
                     let n = v.len() as i32;
                     let (mut nadd, mut naddr) = (-1, -1);
                     let mut bt = b(&t);
-                    let e = pfr_ina_define(
-                        &mut bt,
-                        &PfrBuf::Kernel(&mut v.clone()),
-                        n,
-                        Some(&mut nadd),
-                        Some(&mut naddr),
-                        ticket,
-                        f,
-                    );
-                    let got = k(|l| {
-                        let buf = &ki::PfrBuf::Kernel(&mut v);
-                        ki::pfr_ina_define(l, &mut t, buf, n, ticket, f)
+                    let e = on_b(f, &mut v, |v| {
+                        let (nadd, naddr) = (Some(&mut nadd), Some(&mut naddr));
+                        pfr_ina_define(&mut bt, v, n, nadd, naddr, ticket, f)
+                    });
+                    let got = on_k(f, &mut v, |v| {
+                        k(|l| ki::pfr_ina_define(l, &mut t, v, n, ticket, f))
                     });
                     assert_eq!(e.map(|()| (nadd, naddr)), got, "ina_define");
                     assert_eq!(pf_abi_bytes(&bt), bytes_of(&[t]), "ina_define's table");
+                    let did = e.is_ok() && dummy == 0;
+                    r.asked("ina_define", "ina_define, a process's", f, did && naddr > 0);
                 }
             }
         }
@@ -5174,8 +5545,19 @@ mod tests {
         /// One request on the addresses of `t`.
         fn address_request(r: &mut Rng, t: &w::PfrTable) -> std::string::String {
             let dummy = if r.one_in(5) { PFR_FLAG_DUMMY } else { 0 };
-            let f = dummy | r.flag(PFR_FLAG_FEEDBACK);
+            let f = dummy | r.flag(PFR_FLAG_FEEDBACK) | r.flag(PFR_FLAG_USERIOCTL);
             let mut v = r.addrs(12);
+            // One in two is an address the table has, now and then with the other negation.
+            let there = there(t);
+            for a in &mut v {
+                if there.is_empty() || r.one_in(2) {
+                    continue;
+                }
+                *a = r.pick(&there);
+                if !r.cost && r.one_in(4) {
+                    a.pfra_not ^= 1;
+                }
+            }
             let op = r.pick(&[0, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 7]);
             if op == 0 && f & PFR_FLAG_FEEDBACK != 0 {
                 let w = 1 + r.below(4) as u16;
@@ -5203,18 +5585,24 @@ mod tests {
             let mut count = -1;
             match op {
                 0 => {
-                    let e =
-                        pfr_add_addrs(&mut bt, &mut PfrBuf::Kernel(&mut v), n, Some(&mut count), f);
-                    let got = ki::pfr_add_addrs(&mut kt_, &mut ki::PfrBuf::Kernel(&mut kv_), n, f);
+                    let e = on_b(f, &mut v, |v| {
+                        pfr_add_addrs(&mut bt, v, n, Some(&mut count), f)
+                    });
+                    let got = on_k(f, &mut kv_, |v| ki::pfr_add_addrs(&mut kt_, v, n, f));
                     assert_eq!(e.map(|()| count), got, "add_addrs");
+                    let did = count > 0 && dummy == 0;
+                    r.asked("add_addrs", "add_addrs, a process's", f, did);
                 }
                 1 => {
-                    let e =
-                        pfr_del_addrs(&mut bt, &mut PfrBuf::Kernel(&mut v), n, Some(&mut count), f);
-                    let got = k(|l| {
-                        ki::pfr_del_addrs(l, &mut kt_, &mut ki::PfrBuf::Kernel(&mut kv_), n, f)
+                    let e = on_b(f, &mut v, |v| {
+                        pfr_del_addrs(&mut bt, v, n, Some(&mut count), f)
+                    });
+                    let got = on_k(f, &mut kv_, |v| {
+                        k(|l| ki::pfr_del_addrs(l, &mut kt_, v, n, f))
                     });
                     assert_eq!(e.map(|()| count), got, "del_addrs");
+                    let did = count > 0 && dummy == 0;
+                    r.asked("del_addrs", "del_addrs, a process's", f, did);
                 }
                 2 => {
                     // Room for what goes, or not.
@@ -5224,61 +5612,70 @@ mod tests {
                     let size2 = r.pick(&[room as i32, 0]);
                     let (mut b2, mut k2) = (size2, size2);
                     let (mut nadd, mut ndel, mut nch) = (-1, -1, -1);
-                    let e = pfr_set_addrs(
-                        &mut bt,
-                        &mut PfrBuf::Kernel(&mut v),
-                        n,
-                        Some(&mut b2),
-                        Some(&mut nadd),
-                        Some(&mut ndel),
-                        Some(&mut nch),
-                        f,
-                        0,
-                    );
-                    let got = k(|l| {
-                        let buf = &mut ki::PfrBuf::Kernel(&mut kv_);
-                        ki::pfr_set_addrs(l, &mut kt_, buf, n, &mut k2, f, 0)
+                    let e = on_b(f, &mut v, |v| {
+                        pfr_set_addrs(
+                            &mut bt,
+                            v,
+                            n,
+                            Some(&mut b2),
+                            Some(&mut nadd),
+                            Some(&mut ndel),
+                            Some(&mut nch),
+                            f,
+                            0,
+                        )
+                    });
+                    let got = on_k(f, &mut kv_, |v| {
+                        k(|l| ki::pfr_set_addrs(l, &mut kt_, v, n, &mut k2, f, 0))
                     });
                     let got = got.map(|d| d.map_or((-1, -1, -1), |d| (d.nadd, d.ndel, d.nchange)));
                     assert_eq!(e.map(|()| (nadd, ndel, nch)), got, "set_addrs");
                     assert_eq!(b2, k2, "set_addrs' size2");
+                    let did = nadd + ndel + nch > 0 && dummy == 0;
+                    r.asked("set_addrs", "set_addrs, a process's", f, did);
+                    r.did("set_addrs that negates", did && nch > 0);
+                    let told = f & PFR_FLAG_FEEDBACK != 0 && size2 != 0;
+                    r.did("set_addrs with the deleted", did && ndel > 0 && told);
                 }
                 3 => {
-                    let f = r.flag(PFR_FLAG_REPLACE);
-                    let e =
-                        pfr_tst_addrs(&mut bt, &mut PfrBuf::Kernel(&mut v), n, Some(&mut count), f);
-                    let got = k(|l| {
-                        ki::pfr_tst_addrs(l, &mut kt_, &mut ki::PfrBuf::Kernel(&mut kv_), n, f)
+                    let f = r.flag(PFR_FLAG_REPLACE) | f & PFR_FLAG_USERIOCTL;
+                    let e = on_b(f, &mut v, |v| {
+                        pfr_tst_addrs(&mut bt, v, n, Some(&mut count), f)
+                    });
+                    let got = on_k(f, &mut kv_, |v| {
+                        k(|l| ki::pfr_tst_addrs(l, &mut kt_, v, n, f))
                     });
                     assert_eq!(e.map(|()| count), got, "tst_addrs");
+                    r.asked("tst_addrs", "tst_addrs, a process's", f, count > 0);
                 }
                 4 => {
-                    let e = pfr_clr_astats(
-                        &mut bt,
-                        &mut PfrBuf::Kernel(&mut v),
-                        n,
-                        Some(&mut count),
-                        f,
-                    );
-                    let got = k(|l| {
-                        ki::pfr_clr_astats(l, &mut kt_, &mut ki::PfrBuf::Kernel(&mut kv_), n, f)
+                    let e = on_b(f, &mut v, |v| {
+                        pfr_clr_astats(&mut bt, v, n, Some(&mut count), f)
+                    });
+                    let got = on_k(f, &mut kv_, |v| {
+                        k(|l| ki::pfr_clr_astats(l, &mut kt_, v, n, f))
                     });
                     assert_eq!(e.map(|()| count), got, "clr_astats");
+                    let did = count > 0 && dummy == 0;
+                    r.asked("clr_astats", "clr_astats, a process's", f, did);
                 }
                 5 if r.one_in(3) => {
                     let e = pfr_clr_addrs(&mut bt, Some(&mut count), dummy);
                     let got = k(|l| ki::pfr_clr_addrs(l, &mut kt_, dummy));
                     assert_eq!(e.map(|()| count), got, "clr_addrs");
+                    r.did("clr_addrs", count > 0 && dummy == 0);
                 }
                 6 => {
-                    astats(t, PFR_FLAG_CLSTATS, "get_astats, cleared");
+                    let f = PFR_FLAG_CLSTATS | f & PFR_FLAG_USERIOCTL;
+                    let n = astats(t, f, "get_astats, cleared");
+                    r.did("get_astats, cleared", n > 0);
                 }
                 _ => {
                     // pf's own, as its overload tables: an address that is one.
                     let Some((bt, kt_)) = pair(t) else {
                         return what;
                     };
-                    let a = r.addr();
+                    let a = v.first().copied().unwrap_or_else(|| r.addr());
                     if r.cost && a.pfra_not != 0 {
                         return what;
                     }
@@ -5292,13 +5689,20 @@ mod tests {
                     if kt::pfr_validate_addr(a).is_none() {
                         return what;
                     }
-                    if r.one_in(2) {
-                        let e = pfr_insert_kentry(bt, &a, 0);
-                        assert_eq!(e, kt::pfr_insert_kentry(&kt_, af, u, net, 0));
+                    let before = bt.pfrkt_cnt().load(AtomicOrdering::Relaxed);
+                    let what = if r.one_in(2) {
+                        // Its own time, so that the one it keeps is compared.
+                        let at = TZERO + r.below(1_000) as i64;
+                        let e = pfr_insert_kentry(bt, &a, at);
+                        assert_eq!(e, kt::pfr_insert_kentry(&kt_, af, u, net, at));
+                        "insert_kentry"
                     } else {
                         let e = pfr_remove_kentry(bt, &a);
                         assert_eq!(e, k(|l| kt::pfr_remove_kentry(l, &kt_, af, u, net)));
-                    }
+                        "remove_kentry"
+                    };
+                    let after = bt.pfrkt_cnt().load(AtomicOrdering::Relaxed);
+                    r.did(what, before != after);
                 }
             }
             same(&v, &kv_, "the array");
@@ -5319,11 +5723,16 @@ mod tests {
             kt::pfr_initialize().unwrap();
 
             let (mut entries, mut requests) = (0, 0);
+            let r = &mut Rng {
+                s: 0,
+                cost: false,
+                done: DONE.map(|what| (what, 0)).into(),
+                held: Vec::new(),
+            };
             for seed in 1..=12u64 {
-                let r = &mut Rng {
-                    s: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
-                    cost: seed % 2 == 0,
-                };
+                r.s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                r.cost = seed > 6;
+                start_again(r);
                 let mut open = [None; 2];
                 for step in 0..400 {
                     let anchor = r.anchor();
@@ -5360,13 +5769,30 @@ mod tests {
                 entries > 5_000,
                 "{entries} entries over {requests} requests"
             );
+            start_again(r);
+            tables("with no rule");
+            assert_eq!(r.done.len(), DONE.len(), "{:?}", r.done);
+            let missing: Vec<_> = r.done.iter().filter(|(_, n)| **n == 0).collect();
+            assert!(missing.is_empty(), "never done: {missing:?}\n{:?}", r.done);
+            std::println!("{entries} entries, {requests} requests: {:?}", r.done);
 
             // What the two answer apart: row 501, the weights of a request with feedback.
-            let t = Rng { s: 1, cost: false }.table("diff", PFR_TFLAG_PERSIST);
-            assert!(pair(&t).is_none());
-            pfr_add_tables(&PfrBuf::Kernel(&mut bv(&[t])), 1, None, 0).unwrap();
-            ki::pfr_add_tables(&ki::PfrBuf::Kernel(&mut [t]), 1, 0).unwrap();
-            let t = w::PfrTable { pfrt_flags: 0, ..t };
+            let mut t = w::PfrTable::zeroed();
+            t.pfrt_name[..4].copy_from_slice(b"diff");
+            let make = || {
+                let mut v = [w::PfrTable {
+                    pfrt_flags: PFR_TFLAG_PERSIST,
+                    ..t
+                }];
+                assert!(pair(&t).is_none());
+                on_bt(0, &mut v, |v| pfr_add_tables(v, 1, None, 0)).unwrap();
+                ki::pfr_add_tables(&ki::PfrBuf::Kernel(&mut v), 1, 0).unwrap();
+            };
+            let unmake = || {
+                on_bt(0, &mut [t], |v| pfr_del_tables(v, 1, None, 0)).unwrap();
+                k(|l| ki::pfr_del_tables(l, &ki::PfrBuf::Kernel(&mut [t]), 1, 0)).unwrap();
+            };
+            make();
             let mut v = [1, 2, 3].map(|i| PfrAddr {
                 pfra_type: PFRKE_COST,
                 pfra_weight: u16::from(i),
@@ -5378,31 +5804,72 @@ mod tests {
             assert_eq!(bv_.map(|a| a.pfra_weight), [3; 3], "the last one's");
             assert_eq!(v.map(|a| a.pfra_weight), [3, 2, 1], "each its own");
 
-            // And row 514: a replace that negates 10.0.0.2 alone, beside entries of a cost.
-            let mut v = [1, 2, 3].map(|i| PfrAddr {
+            // And row 514: of four hosts with a cost, the second and the fourth are negated.
+            // Here the walk starts at the last one the request names, or at a commit at the
+            // first of the tree, and turns what is before it as well.
+            unmake();
+            let host = |i, not| PfrAddr {
                 pfra_type: PFRKE_COST,
                 pfra_weight: 3,
-                ..addr4([10, 0, 0, i], 32, i == 2)
-            });
-            let mut bv_ = v;
-            let buf = &mut PfrBuf::Kernel(&mut bv_);
-            pfr_set_addrs(&mut b(&t), buf, 3, None, None, None, None, 0, 0).unwrap();
-            let not = k(|l| {
-                let buf = &mut ki::PfrBuf::Kernel(&mut v);
-                ki::pfr_set_addrs(l, &mut { t }, buf, 3, &mut 0, 0, 0).unwrap();
-                let mut ks = [PfrAstats::default(); 3];
-                let n = ki::pfr_get_astats(l, &mut { t }, &mut ki::PfrBuf::Kernel(&mut ks), 3, 0);
-                assert_eq!(n, Ok(3));
-                ks.map(|a| a.pfras_a.pfra_not)
-            });
-            assert_eq!(not, [0, 1, 0], "the one named");
-            let mut bs = [PfrAstats::default(); 3];
-            pfr_get_astats(&mut b(&t), &mut PfrBuf::Kernel(&mut bs), &mut 3, 0).unwrap();
-            assert_eq!(
-                bs.map(|a| a.pfras_a.pfra_not),
-                [1, 1, 0],
-                "its neighbour too"
-            );
+                ..addr4([10, 0, 0, i], 32, not)
+            };
+            let first = [1, 2, 3, 4].map(|i| host(i, false));
+            let up = [1, 2, 3, 4].map(|i| host(i, i % 2 == 0));
+            let down = [4, 3, 2, 1].map(|i| host(i, i % 2 == 0));
+            for (commit, new, bsd) in [
+                (false, up, [1, 1, 1, 1]),
+                (false, down, [1, 1, 0, 0]),
+                (true, up, [1, 1, 0, 0]),
+            ] {
+                make();
+                on_b(0, &mut { first }, |v| {
+                    pfr_add_addrs(&mut b(&t), v, 4, None, 0)
+                })
+                .unwrap();
+                on_k(0, &mut { first }, |v| {
+                    ki::pfr_add_addrs(&mut { t }, v, 4, 0)
+                })
+                .unwrap();
+                if commit {
+                    let (trs, f) = (w::PfrTable::zeroed(), PFR_FLAG_ADDRSTOO);
+                    let def = w::PfrTable {
+                        pfrt_flags: PFR_TFLAG_PERSIST,
+                        ..t
+                    };
+                    let mut ticket = 0;
+                    pfr_ina_begin(&b(&trs), Some(&mut ticket), None, 0).unwrap();
+                    on_b(0, &mut { new }, |v| {
+                        pfr_ina_define(&mut b(&def), v, 4, None, None, ticket, f)
+                    })
+                    .unwrap();
+                    pfr_ina_commit(&b(&trs), ticket, None, None, 0).unwrap();
+                    k(|l| {
+                        let ticket = ki::pfr_ina_begin(l, &trs, 0).unwrap().0.unwrap();
+                        let v = &ki::PfrBuf::Kernel(&mut { new });
+                        ki::pfr_ina_define(l, &mut { def }, v, 4, ticket, f).unwrap();
+                        assert_eq!(ki::pfr_ina_commit(l, &trs, ticket, 0), Ok((0, 1)));
+                    });
+                } else {
+                    on_b(0, &mut { new }, |v| {
+                        pfr_set_addrs(&mut b(&t), v, 4, None, None, None, None, 0, 0)
+                    })
+                    .unwrap();
+                    on_k(0, &mut { new }, |v| {
+                        k(|l| ki::pfr_set_addrs(l, &mut { t }, v, 4, &mut 0, 0, 0))
+                    })
+                    .unwrap();
+                }
+                let (mut bs, mut ks) = ([PfrAstats::default(); 4], [PfrAstats::default(); 4]);
+                on_b(0, &mut bs, |v| pfr_get_astats(&mut b(&t), v, &mut 4, 0)).unwrap();
+                let n = on_k(0, &mut ks, |v| {
+                    k(|l| ki::pfr_get_astats(l, &mut { t }, v, 4, 0))
+                });
+                assert_eq!(n, Ok(4));
+                let not = |v: [PfrAstats; 4]| v.map(|a| a.pfras_a.pfra_not);
+                assert_eq!(not(ks), [0, 1, 0, 1], "commit {commit}");
+                assert_eq!(not(bs), bsd, "commit {commit}");
+                unmake();
+            }
         }
     }
 }
