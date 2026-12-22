@@ -177,8 +177,7 @@
 //!   for its direct `sosend`); a stashed message goes as a `UIO_SYSSPACE` uio borrowed from
 //!   the stash ([`Uio::kernel_write`]).
 //! - The console leg is the C's again: `cnwrite` when `constty` or `cn_devvp` is set (the
-//!   kernel's console table, `kernel::dev::cons`, since N7.9b1; the `kernel::tty::TtyDevsw`
-//!   bridge from N4.7a), else `cnputc` (LZ always took the second, "`constty` and
+//!   kernel's console table, `kernel::dev::cons`, since N7.9b1; a bridge from N4.7a), else `cnputc` (LZ always took the second, "`constty` and
 //!   `cn_devvp` are NULL without the tty layer").
 //! - The stash's messages are `MArray`s of `M_LOG` (LZ: raw `malloc` blocks in
 //!   `Cell<Option<NonNull<u8>>>`s under an `unsafe impl Sync`), owned by the stash inside

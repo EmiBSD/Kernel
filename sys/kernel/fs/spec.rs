@@ -491,6 +491,56 @@ pub fn chr_major_of<G: ProcGlue, D: CharDevice<G>>() -> Option<u32> {
     (0..sw.nchrdev()).find(|&maj| sw.cdev(maj).row_type() == want)
 }
 
+/// A device switch of the host tests: the given character rows by major, every other row
+/// empty. Shared by the tests that need a driver's row in the switch.
+#[cfg(test)]
+pub(crate) struct RowSwitch<G: ProcGlue> {
+    /// The rows, by major.
+    rows: std::vec::Vec<(u32, &'static dyn CharDevice<G>)>,
+}
+
+#[cfg(test)]
+impl<G: ProcGlue> RowSwitch<G> {
+    /// Registers a switch of `rows` for `G` (the first one of a test thread's glue stays).
+    pub(crate) fn register(rows: &[(u32, &'static dyn CharDevice<G>)]) {
+        let sw: &'static Self = std::boxed::Box::leak(std::boxed::Box::new(Self {
+            rows: rows.to_vec(),
+        }));
+        let _ = register_devsw::<G>(sw);
+    }
+}
+
+#[cfg(test)]
+impl<G: ProcGlue> Devsw<G> for RowSwitch<G> {
+    fn nchrdev(&self) -> u32 {
+        101
+    }
+    fn nblkdev(&self) -> u32 {
+        0
+    }
+    fn cdev(&self, maj: u32) -> &dyn CharDevice<G> {
+        match self.rows.iter().find(|(m, _)| *m == maj) {
+            Some((_, row)) => *row,
+            None => &crate::dev::conf::NotDef,
+        }
+    }
+    fn bdev(&self, _maj: u32) -> &dyn BlockDevice<G> {
+        &crate::dev::conf::NotDef
+    }
+    fn chrtoblk(&self, _dev: Dev) -> Dev {
+        crate::fs::bio::NODEV
+    }
+    fn iskmemdev(&self, _dev: Dev) -> bool {
+        false
+    }
+    fn iszerodev(&self, _dev: Dev) -> bool {
+        false
+    }
+    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
+        None
+    }
+}
+
 /// `spec_vops`: the operations of a special (device) vnode.
 pub struct SpecVops<G: ProcGlue>(PhantomData<G>);
 

@@ -113,7 +113,7 @@
 //! - The console as `hal::cons` sees it ([`CONSOLE`], `hal::cons::Console`) is this module's;
 //!   `bsd` registers it where its `BsdCons` was (until N9, `docs/SCAFFOLDING.md`), so the
 //!   `Console` bridge is paid. `kern.consdev` is [`ConsdevNode`].
-//! - `TtyDevsw`'s `console_tty`, `console_write` and `console_dev` (N7.3c) are this module's
+//! - `console_tty`, `console_write` and `console_dev`, a bridge's until N7.9b1, are this module's
 //!   [`console_tty`], [`cnwrite`] and [`cn_tab`]: the kernel's terminal and log call them
 //!   directly (U61).
 

@@ -11725,7 +11725,7 @@ notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's prese
 rust = "sys/bsd/kern/subr_log.rs"
 lz = ["sys/kern/subr_log.rs"]
 status = "redesigned"
-notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static_msgbuf, initconsbuf (which registers the TtyDevsw bridge over dev/cons.rs's cnwrite, constty and cn_devvp), log_open, logwakeup, msgbufmapped and msgbuf_putchar(which, c) re-exported, sendsyslog's sysent row, /dev/klog's five cdevsw entry points (arm64 cdevsw[7]); LZ's 12 unsafe went with the buffers into kernel::base::log"
+notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static_msgbuf, initconsbuf, log_open, logwakeup, msgbufmapped and msgbuf_putchar(which, c) re-exported, sendsyslog's sysent row, /dev/klog's five cdevsw entry points (arm64 cdevsw[7]); LZ's 12 unsafe went with the buffers into kernel::base::log"
 
 [[module]]
 rust = "sys/bsd/kern/subr_percpu.rs"
@@ -11874,7 +11874,7 @@ license = "none"
 rust = "sys/bsd/kern/tty.rs"
 lz = ["sys/kern/tty.rs"]
 status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), the TtyDevsw bridge's bsd half (d_stop, cnwrite, /dev/console access, s_ttyvp, cn_dev); LZ's eleven unsafe went into the kernel's types; N5.3: the /dev/console access check and s_ttyvp left the bridge (kernel::tty's own namei and VOP_ACCESS, the kernel Session's ttyvp)"
+notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
 
 [[module]]
 rust = "sys/bsd/kern/tty_conf.rs"
@@ -23307,7 +23307,7 @@ rust = "sys/kernel/base/log.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_log.rs", "sys/sys/msgbuf.rs", "sys/sys/syslog.rs"]
 status = "redesigned"
-notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg through the TtyDevsw bridge (cnwrite when constty or cn_devvp) else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants"
+notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants"
 [[module.fn]]
 lz = "sys/kern/subr_log.rs::MsgbufArea"
 native = ["Msgbuf"]
@@ -23468,7 +23468,7 @@ rust = "sys/kernel/tty/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/tty.rs", "sys/sys/tty.rs", "sys/kern/tty_conf.rs"]
 status = "redesigned"
-notes = "N4.7b: struct tty an item of the recorded pool ttypl (TtyRef = PoolArc), its multi-word state (c_cc, winsize, column, rocount, rocol, the counted foreground group and session, the driver) a TtyState inside a Mutexed at IPL_TTY, the words the drivers RMW unlocked (t_state, the termios flag words, speeds, t_dev, water marks, t_gen) atomics; every C section a Sect (spltty for its life, the state lock let go around every call out of the module); struct linesw the LineDiscipline trait (TermiosDisc, Defunct, Discipline::TABLE), t_oproc/t_param/t_hwiflow the TtyDriver trait plus a function table for the inherited drivers; the three filterops Filter impls with the tty held by the knote's counted hook; kern.tty a SysctlNode; ttypend requeues in place; ttyfree retires (the item stays for the drivers' &'static, until N7); constty, the console dev, tty_count and ttylist in TtyTables; d_stop, cnwrite, the console access check and s_ttyvp through the TtyDevsw bridge"
+notes = "N4.7b: struct tty an item of the recorded pool ttypl (TtyRef = PoolArc), its multi-word state (c_cc, winsize, column, rocount, rocol, the counted foreground group and session, the driver) a TtyState inside a Mutexed at IPL_TTY, the words the drivers RMW unlocked (t_state, the termios flag words, speeds, t_dev, water marks, t_gen) atomics; every C section a Sect (spltty for its life, the state lock let go around every call out of the module); struct linesw the LineDiscipline trait (TermiosDisc, Defunct, Discipline::TABLE), t_oproc/t_param/t_hwiflow the TtyDriver trait plus a function table for the inherited drivers; the three filterops Filter impls with the tty held by the knote's counted hook; kern.tty a SysctlNode; ttypend requeues in place; ttyfree retires (the item stays for the drivers' &'static, until N7); constty, the console dev, tty_count and ttylist in TtyTables; d_stop through the kernel's device switch (the row's stop, N8.8b; the TtyDevsw bridge of N4.7a is paid)"
 [[module.fn]]
 lz = "sys/kern/tty.rs::parity"
 native = []

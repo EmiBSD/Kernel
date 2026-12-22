@@ -51,8 +51,7 @@
 //! `bsd`'s side of the message buffer and `/dev/klog` (`kern/subr_log.c`), which are the
 //! kernel crate's (`kernel::base::log`): the names `bsd`'s callers and the frozen machine code use,
 //! the device switch's entry points of `/dev/klog` (character major 7), `sendsyslog(2)`'s
-//! `sysent[]` row, and the console's half of the device switch the kernel writes through
-//! (`kernel::tty::TtyDevsw`, implemented by `kern/tty.rs` since N4.7b).
+//! `sysent[]` row.
 //!
 //! Upstream: sys/kern/subr_log.c @ 3ce1f3f79392
 //! LZ: sys/kern/subr_log.rs@3c62ede68802
@@ -65,10 +64,8 @@
 //!   called by both machines' early init, amd64's frozen; `initconsbuf`, `logwakeup`,
 //!   `msgbufmapped`, `sys_sendsyslog`) over the kernel's functions bound to `bsd`'s glue,
 //!   and adds what `/dev/klog` needs from `bsd` now that it is live: the five `cdevsw`
-//!   entry points (`logopen` .. `logkqfilter`, arm64's `cdevsw[7]`), and the console's
-//!   `cnwrite` and `constty || cn_devvp` for the kernel's `TtyDevsw` bridge, registered by
-//!   `initconsbuf` (N4.7b: the bridge is the terminal's, `kernel::tty::TtyDevsw`, and its
-//!   implementation `bsd`'s `kern/tty.rs`).
+//!   entry points (`logopen` .. `logkqfilter`, arm64's `cdevsw[7]`). The terminal's bridge
+//!   that `initconsbuf` registered went with N8.8b.
 //! - `log_open` is [`log_open`], a function (LZ: the `LOG_OPEN` static): the flag is the
 //!   kernel's, in the glue's tables.
 //! - `msgbufp()`/`consbufp()` and `msgbuf_putchar(mbp, c)` are `kernel::base::log`'s
@@ -120,11 +117,9 @@ pub fn init_static_msgbuf() {
     kernel::base::log::initmsgbuf();
 }
 
-/// `initconsbuf`: sets up the buffer that collects `/dev/console` output (`main`), and
-/// registers the console the kernel's `sendsyslog(2)` writes through.
+/// `initconsbuf`: sets up the buffer that collects `/dev/console` output (`main`).
 pub fn initconsbuf() {
     kernel::base::log::initconsbuf();
-    crate::kern::tty::register_devsw();
 }
 
 /// `log_open`: whether `/dev/klog` is open (`log()` also prints to the console when not).

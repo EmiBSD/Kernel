@@ -1193,28 +1193,27 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use crate::dev::conf::CharDevice;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup};
     use crate::file::event::{test_knote, test_knote_drop};
+    use crate::fs::spec::RowSwitch;
 
     use crate::tty::termios::{TIOCGETA, TIOCSTART, TIOCSTOP};
-    use crate::tty::{TtyDevsw, register_ttydevsw};
 
-    /// `cdevsw[5].d_stop` of the tests: the pty's own `ptsstop`.
-    struct Devsw;
+    /// `cdevsw[5]` of the tests: its `d_stop` the pty's own `ptsstop`.
+    struct PtsRow;
 
-    impl TtyDevsw<Kg> for Devsw {
-        fn stop(&self, tp: &Tty<Kg>, rw: i32) {
-            let _ = ptsstop(tp, rw);
+    impl CharDevice<Kg> for PtsRow {
+        fn stop(&self, tp: &Tty<Kg>, rw: i32) -> Result<(), Errno> {
+            ptsstop(tp, rw)
         }
     }
-
-    static DEVSW: Devsw = Devsw;
 
     fn world(pid: i32) -> T {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         Kg::set_curproc(Some(p));
-        register_ttydevsw::<Kg>(&DEVSW);
+        RowSwitch::register(&[(5, &PtsRow)]);
         ptyattach::<Kg>(1);
         set_pts_major::<Kg>(5);
         p
