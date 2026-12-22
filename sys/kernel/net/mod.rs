@@ -41,6 +41,7 @@ pub mod mbuf2;
 pub mod netisr;
 pub mod pf;
 pub mod pf_hooks;
+pub mod pfkeyv2;
 pub mod pfkeyv2_convert;
 pub mod pfkeyv2_parsemessage;
 pub mod proto;

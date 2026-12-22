@@ -12791,6 +12791,78 @@ status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs"]
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); the SAs (run B) and the policies, ACQUIRE and the sysctl (run C) are visible unported! arms"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::Pkptable"
+native = ["PfkeyTables"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PKPTABLE"
+native = ["PfkeyTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PKPCB_POOL"
+native = ["PfkeyTables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_MTX"
+native = ["PFKEYV2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::NREGISTERED"
+native = ["Counts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::NPROMISC"
+native = ["Counts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_USRREQS"
+native = ["PfkeyUsrreqs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYSW"
+native = ["PfkeyProto"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYDOMAIN"
+native = ["PfkeyDomain"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_disconnect"
+native = ["PfkeyUsrreqs::disconnect"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_shutdown"
+native = ["PfkeyUsrreqs::shutdown"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_sockaddr"
+native = ["PfkeyUsrreqs::sockaddr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::curproc_or_panic"
+native = ["sys/kernel/net/rtsock.rs::curpid", "sys/kernel/net/rtsock.rs::currtable"]
+kind = "split"
+
+[[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
