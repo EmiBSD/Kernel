@@ -541,9 +541,10 @@ pub trait InpUpcall: Send + Sync {
     /// `(*inp->inp_upcall)(inp->inp_upcall_arg, m, ip, ip6, uh, hlen, ns)`: the packet `m`,
     /// given over; copies of its IP or IPv6 header and of its UDP header; the length of both
     /// headers, still in front of `m`'s data; the softnet's stack. Answers the packet for the
-    /// socket buffer, or `None` once it took it.
+    /// socket buffer, or `None` once it took it. The receiver lives for ever
+    /// ([`Inpcb::set_upcall`]): what it queues may name it.
     fn upcall(
-        &self,
+        &'static self,
         m: MbufBox,
         ip: Option<&Ip>,
         ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,
@@ -3200,7 +3201,37 @@ pub(crate) mod testinet {
     /// The domain's protocols, what `socreate(AF_INET, SOCK_DGRAM)` finds (the UNIX domain
     /// tests' table lists the domain): UDP with its user requests (N6.7a4, the diskless
     /// boot's kernel sockets).
-    static PROTOS: [&dyn Protocol<G>; 1] = [&crate::netinet::udp_usrreq::testudp::UdpProto];
+    static PROTOS: [&dyn Protocol<G>; 2] = [
+        &FirstProto(&InetDom, 0),
+        &crate::netinet::udp_usrreq::testudp::UdpProto,
+    ];
+    /// The IPv6 domain's.
+    static PROTOS6: [&dyn Protocol<G>; 2] = [
+        &FirstProto(&Inet6Dom, sysdefs::netinet::in_::IPPROTO_IPV6 as i16),
+        &crate::netinet::udp_usrreq::testudp::Udp6Proto,
+    ];
+
+    /// The first entry of a domain, IP's own: no socket is of it, and its number is the level
+    /// `SO_RTABLE` goes to.
+    struct FirstProto(&'static dyn Domain<G>, i16);
+
+    impl Protocol<G> for FirstProto {
+        fn domain(&self) -> &'static dyn Domain<G> {
+            self.0
+        }
+        fn ty(&self) -> i16 {
+            0
+        }
+        fn protocol(&self) -> i16 {
+            self.1
+        }
+        fn flags(&self) -> i16 {
+            0
+        }
+        fn usrreqs(&self) -> Option<&'static dyn Usrreqs<G>> {
+            None
+        }
+    }
 
     impl Domain<G> for InetDom {
         fn family(&self) -> i32 {
@@ -3214,8 +3245,9 @@ pub(crate) mod testinet {
         }
     }
 
-    /// The IPv6 test domain (`AF_INET6`), for the sockets of the IPv6 tests' protocols
-    /// (the TCP tests' listeners): its family is what `dom_family` reads.
+    /// The IPv6 test domain (`AF_INET6`), for the sockets of the IPv6 tests' protocols (the
+    /// TCP tests' listeners, by its family) and, among its protocols, UDP for the kernel's own
+    /// (wg(4)'s).
     pub(crate) struct Inet6Dom;
 
     impl Domain<G> for Inet6Dom {
@@ -3226,7 +3258,7 @@ pub(crate) mod testinet {
             "inet6"
         }
         fn protocols(&self) -> &'static [&'static dyn Protocol<G>] {
-            &[]
+            &PROTOS6
         }
     }
 

@@ -3501,7 +3501,7 @@ pub(crate) mod tests {
     static OUT_AT_SETUP: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 
     /// The items out: mbufs, tags, shared clusters, then each cluster pool's.
-    fn items_out() -> [u64; 11] {
+    pub(crate) fn items_out() -> [u64; 11] {
         let mut out = [
             MBUFPL.nout(),
             MTAGPL.nout(),

@@ -324,10 +324,13 @@ pub fn cookie_checker_update(cc: &CookieChecker, key: Option<&[u8; COOKIE_INPUT_
     }
 }
 
-/// `cookie_checker_deinit`: frees the rate limiters' entries and tables.
+/// `cookie_checker_deinit`: frees the rate limiters' entries and tables, and wipes the keys and
+/// the cookies' secret, which the C leaves in the memory it frees.
 pub fn cookie_checker_deinit(cc: &CookieChecker) {
     ratelimit_deinit(&cc.ratelimit_v4);
     ratelimit_deinit(&cc.ratelimit_v6);
+    cookie_checker_update(cc, None);
+    cc.secret.write().secret.clear();
 }
 
 /// `cookie_checker_create_payload`: the body of a cookie message for the sender at `src`: a
@@ -664,6 +667,12 @@ const _: () = {
     assert!(align_of::<CookieMacs>() == 1);
     assert!(RATELIMIT_SIZE.is_power_of_two());
 };
+
+/// The rate limiters' entries out, for wg(4)'s tests.
+#[cfg(test)]
+pub(super) fn ratelimit_nout() -> u64 {
+    RATELIMIT_POOL.nout()
+}
 /* </CODE> */
 
 /* <TESTS> */

@@ -17853,6 +17853,272 @@ crate = "kernel"
 reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP"
 
 [[module]]
+rust = "sys/kernel/net/if_wg.rs"
+crate = "kernel"
+lz = ["sys/net/if_wg.rs"]
+status = "redesigned"
+notes = "N8.4b: wg(4). A peer is a counted item (PeerRef) that wg_peer_destroy takes back from every table, timeout, task and session index; the C's mbuf on two queues with a done flag is one queue per peer and direction with one drainer (CryptQueue); no peer in the packet's tag, wg_qstart looks the allowed IP up again; each lock owns what it guards; secrets written in place and wiped by their drop. Twelve bugs of the C fixed (OPENBSD_BUGS 544, 545, 670-679)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::IN6_ADDR_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; nothing copies an address by hand"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::SOCKADDR_IN6_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; the endpoint's own setters fill sin6_len"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::IN6_PKTINFO_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; size_of where WgLocal::l_pktinfo6 needs it"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::MAX_QUEUED_PKT_MASK"
+native = []
+kind = "dropped"
+reason = "the ring's index mask; the crypt queues are lists (CryptQueue)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_KEY_SIZE"
+native = []
+kind = "dropped"
+reason = "a second name of sysdefs::net::if_wg::WG_KEY_LEN"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPkt"
+native = []
+kind = "dropped"
+reason = "the unsafe marker of a wire structure; hal's AbiPod (abi_pod!) is that promise, checked by the compiler"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::pkt_bytes"
+native = []
+kind = "dropped"
+reason = "the bytes of a wire structure; hal::mem::pod::bytes_of"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPktInitiation::zeroed"
+native = []
+kind = "dropped"
+reason = "a zero message to fill in; hal::mem::pod::zeroed makes any AbiPod"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPktData"
+native = []
+kind = "dropped"
+reason = "struct wg_pkt_data over the mbuf; the header's fields are read and written by offset (WG_PKT_DATA_IDX, WG_PKT_DATA_NONCE, WG_PKT_DATA_LEN)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::set_l_in"
+native = ["WgLocal::of_in"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::l_in6"
+native = ["WgLocal::l_pktinfo6"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::set_l_in6"
+native = ["WgLocal::of_in6"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::as_bytes"
+native = ["WgLocal::l_in", "WgLocal::l_pktinfo6"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgTag"
+native = ["WgEndpoint", "CryptQueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgAip::of_node"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from the ART's node; the table is typed by its item (Art<WgAip>), which it answers"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgQueue"
+native = ["CryptQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgRing"
+native = ["CryptQueue", "WgSoftc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::of_timers"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from a peer's timers; the timeouts and the functions of the timers take the peer"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::sc"
+native = []
+kind = "dropped"
+reason = "read p_sc's raw word; the field is a &'static WgSoftc"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::of_ifp"
+native = ["wg_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::aip4"
+native = ["wg_aip_root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::aip6"
+native = ["wg_aip_root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::SaNtop::of"
+native = []
+kind = "dropped"
+reason = "made the text of an endpoint; WgPeer::ntop does it from the peer"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_COUNTER"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_HANDSHAKE_TASKQ"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_CRYPT_TASKQ"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_LAST_UNDERLOAD_MTX"
+native = ["WG_LAST_UNDERLOAD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::cstr"
+native = []
+kind = "dropped"
+reason = "a C string's bytes up to its NUL, for strlcpy; libkern's strlcpy takes the array and stops at its end (row 678)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::taskq"
+native = []
+kind = "dropped"
+reason = "read a task queue's raw word; a peer, an interface and its handshake queue hold a counted handle of each queue they use (WgTaskqs)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_handshake_taskq"
+native = ["WgTaskqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_crypt_taskq"
+native = ["WgTaskqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::counters_add"
+native = ["wg_peer_counters_add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::ifp_counters_inc"
+native = ["wg_count"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::in_bytes"
+native = []
+kind = "dropped"
+reason = "the bytes of an in_addr for the hash and the trees; to_ne_bytes where it is used"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::m_arg"
+native = ["wg_sockarg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_hostnam_in6"
+native = ["wg_socket_open"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_tag_get"
+native = ["wg_tag_set", "wg_tag_endpoint"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_timers_init"
+native = ["WgTimers::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::timers_of"
+native = []
+kind = "dropped"
+reason = "a timeout's argument as its timers; the argument is the peer's handle (peer_of)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::pkt_read"
+native = []
+kind = "dropped"
+reason = "an unaligned read of a wire structure from an mbuf; hal::mem::pod::at reads an AbiPod from the packet's bytes"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_decap_ip6"
+native = ["wg_inner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::sc_of"
+native = []
+kind = "dropped"
+reason = "a task's argument as its softc; the tasks and the upcall hold the softc itself (SharedTaskFn, InpUpcall for WgSoftc)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_ring_enqueue"
+native = ["CryptQueue::push"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_ring_dequeue"
+native = ["CryptQueue::take"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_queue_dequeue"
+native = ["wg_deliver_out", "wg_deliver_in"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_remote_get"
+native = ["WgSoftc::remote_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_input_ip6"
+native = ["wg_input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_output_ip6"
+native = ["wg_output_check"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/wg_noise.rs"
 crate = "kernel"
 lz = ["sys/net/wg_noise.rs"]

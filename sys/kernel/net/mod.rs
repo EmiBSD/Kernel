@@ -34,6 +34,7 @@ pub mod if_loop;
 pub mod if_media;
 pub mod if_var;
 pub mod if_vlan;
+pub mod if_wg;
 pub mod ifq;
 pub mod ipsec_hooks;
 pub mod mbuf;

@@ -2917,7 +2917,7 @@ impl NoiseUpcall for WgSoftc {
 /// `InpUpcall` row).
 impl InpUpcall for WgUpcall {
     fn upcall(
-        &self,
+        &'static self,
         m: kernel::net::mbuf::MbufBox,
         ip: Option<&Ip>,
         ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,

@@ -2911,7 +2911,7 @@ mod tests {
 
     impl InpUpcall for TestUpcall {
         fn upcall(
-            &self,
+            &'static self,
             m: MbufBox,
             ip: Option<&Ip>,
             _ip6: Option<&Ip6Hdr>,

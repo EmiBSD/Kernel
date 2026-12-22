@@ -406,6 +406,21 @@ pub fn m_tag_find<'a>(m: &'a Mbuf, type_: u16, t: Option<&'a MTag>) -> Option<&'
     None
 }
 
+/// `m_tag_find(m, type, NULL)` to write the tag's data in place (wg(4)'s endpoint, on a datagram
+/// that has the tag of another wg interface).
+pub(crate) fn m_tag_find_mut(m: &mut Mbuf, type_: u16) -> Option<&mut MTag> {
+    let h = m.pkthdr_mut()?;
+    if h.ph_tagsset.get() & type_ == 0 {
+        return None;
+    }
+
+    let mut t = h.ph_tags.get_mut()?;
+    while t.m_tag_id.get() != type_ {
+        t = t.link.get_mut()?;
+    }
+    Some(t)
+}
+
 /// `m_tag_copy`: copy a single tag.
 pub fn m_tag_copy(t: &MTag, wait: i32) -> Option<MTagBox> {
     let mut p = m_tag_get(t.m_tag_id.get(), i32::from(t.m_tag_len.get()), wait)?;
