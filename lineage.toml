@@ -17486,7 +17486,7 @@ rust = "sys/kernel/net/pf/pf_lb.rs"
 crate = "kernel"
 lz = ["sys/net/pf_lb.rs", "sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least)"
+notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739, 771, 773, 774); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least)"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_pool_weighted"
