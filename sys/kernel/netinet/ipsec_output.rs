@@ -1193,6 +1193,7 @@ mod tests {
     use crate::netinet::ip_var::ip_mtudisc;
     use crate::netinet::tcp_var::TCPCOUNTERS;
     use crate::netinet6::in6::tests::a6;
+    use crate::netinet6::ip6_output::{ip6_output_ipsec_lookup, ip6_output_ipsec_send};
     use crate::testutil::fail_pool;
 
     const INET6: i32 = AF_INET6 as i32;
@@ -2126,6 +2127,19 @@ mod tests {
         }
     }
 
+    fn inet6() -> Side {
+        Side {
+            af: AF_INET6,
+            us: su6("2001:db8::1"),
+            gw: su6("2001:db8::2"),
+            far: su6("2001:db8:9::9"),
+            plen: 48,
+            hlen: 40,
+            send: ip6_output_ipsec_send,
+            lookup: ip6_output_ipsec_lookup,
+        }
+    }
+
     impl Side {
         /// A TCP packet from us to `dst` with `len` bytes of payload and, for IPv4, `IP_DF` if
         /// `df`; its checksum is still to be done.
@@ -2582,8 +2596,24 @@ mod tests {
         core::mem::forget(pairs);
     }
 
-    fn sides() -> [Side; 1] {
-        [inet()]
+    #[test]
+    fn a_scope_that_is_gone_is_an_error_and_a_drop() {
+        let side = inet6();
+        let _g = setup();
+        let (_, d) = wire(1500);
+        enc(0);
+        let tdb = side.sa(1, &side.gw);
+        learns(&tdb, 900, 60);
+        let before = dropped(&tdb);
+        let m = side.tcp(&su6("fe80::9"), 1000, true);
+        m.m_pkthdr().ph_ifidx.set(250);
+        assert_eq!(side.send(&tdb, m, &mut Route::new()), Err(Errno::ENXIO));
+        assert_eq!(dropped(&tdb), (before.0 + 1, before.1 + 1));
+        assert!(d.take().is_empty());
+    }
+
+    fn sides() -> [Side; 2] {
+        [inet(), inet6()]
     }
 
     #[test]
