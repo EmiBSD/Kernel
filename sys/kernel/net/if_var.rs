@@ -1221,9 +1221,9 @@ impl Default for Ifaddr {
 /// [`LinkedIfa`]; `enc_clone_destroy` frees the softc only after its own release was the
 /// last (`panic(9)` otherwise), so no handle outlives it. Its addresses are `SaLink`s to
 /// `bsd`'s storage, published with the `SaToken`; the kernel's enc(4) links none, and its
-/// `ifa_addr` is its interface's link-level name, as the C's points at `if_sadl`. Never on an interface's list (enc(4)'s is
-/// not, if_enc.c:103-106). Valid all zero: every member is a `hal` link, a count or an
-/// atomic.
+/// `ifa_addr` is its interface's link-level name, as the C's points at `if_sadl`. Never on
+/// an interface's list (enc(4)'s is not, if_enc.c:103-106). Valid all zero: every member is
+/// a `hal` link, a count or an atomic.
 pub struct IfaddrLinked {
     /// The generic part.
     pub ifa: Ifaddr,
@@ -1251,7 +1251,7 @@ impl IfaddrLinked {
     }
 
     /// `ifa_addr`: the storage its owner linked, or, with none, what enc(4)'s points at
-    /// (`sdltosa(ifp->if_sadl)`, if_enc.c:106): its interface's link-level name, `None` while
+    /// (`sdltosa(ifp->if_sadl)`, if_enc.c:105): its interface's link-level name, `None` while
     /// there is neither.
     fn addr(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
         self.ifa_addr.read(net).or_else(|| {

@@ -64,16 +64,18 @@
 //! (`struct enchdr`, `ENC_HDRLEN`) is `sysdefs::net::if_enc`'s.
 //!
 //! ## Deviations
-//! - A destroyed interface's softc is not freed (the C frees it, if_enc.c:174), nor is one
-//!   whose creation failed after `if_attach` (if_enc.c:124): the interface list, the index
+//! - A destroyed interface's softc is not freed (the C frees it, if_enc.c:160), nor is one
+//!   whose creation failed after `if_attach` (if_enc.c:116): the interface list, the index
 //!   map and the address's handles lend it as `&'static`, as lo(4)'s and vlan(4)'s
 //!   (docs/SCAFFOLDING.md). Only `vmstat -m`'s `devbuf` shows it.
 //! - `enc_clone_create` undoes itself when the unit table cannot grow: the C returns
 //!   `ENOBUFS` with the interface attached and missing from that table, past whose end its
-//!   destroy then writes (if_enc.c:128-133, :149; docs/OPENBSD_BUGS.md row 570).
+//!   destroy then writes (if_enc.c:120-125, :151; docs/OPENBSD_BUGS.md row 570).
 //! - `enc_setif` makes room in the new domain's table before the interface gives its old
-//!   domain up: the C fails with `ENOBUFS` after it did (if_enc.c:260-284), so the
+//!   domain up: the C fails with `ENOBUFS` after it did (if_enc.c:247-264), so the
 //!   interface stays in the old domain, which lost its default or changed it (row 571).
+//! - A domain past `RT_TABLEID_MAX` is refused before the old one is left; the C refuses it
+//!   after (if_enc.c:247, :258). Unreachable: `if_setrdomain` refuses it first (if.c:2074).
 //!
 //! ## Redesign
 //! - `struct enc_softc` cast from `if_softc` -> [`Enc`], the interface's [`NetDriver`]
@@ -615,7 +617,7 @@ mod tests {
         assert_eq!(
             klocked(|| ENC_CLONER.create(4097)),
             Err(Errno::EINVAL),
-            "if_enc.c:85"
+            "if_enc.c:75"
         );
         assert!(attached(4097).is_none());
         let ifp = create(4096);
@@ -689,7 +691,7 @@ mod tests {
         // The unit table's growth is the creation's last request (domain 0 has its slot).
         let n = requests() - before;
         let state = lens();
-        let blocks = malloc_out(M_DEVBUF);
+        let bytes = malloc_out(M_DEVBUF);
         fail_pages(n as u32 - 1, 1);
         let r = klocked(|| with_smr_thread(|| ENC_CLONER.create(3)));
         fail_pages(0, 0);
@@ -697,7 +699,11 @@ mod tests {
         assert!(attached(3).is_none(), "the C leaves it attached (row 570)");
         assert_eq!(lens(), state);
         assert_eq!(getif(0, 3), None);
-        assert!(malloc_out(M_DEVBUF) >= blocks);
+        assert_eq!(
+            malloc_out(M_DEVBUF),
+            bytes + size_of::<Enc>() as i64,
+            "the leaked softc alone"
+        );
         // And the same unit is made the next time.
         create(3);
         assert_eq!((getif(0, 0), getif(0, 3)), (Some(0), Some(3)));

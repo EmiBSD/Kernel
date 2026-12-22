@@ -651,9 +651,10 @@ pub(crate) fn enc_reset() {
 #[cfg(test)]
 mod tests {
     // The kernel's enc(4) (`kernel::net::if_enc`, unwired until N8.7) against this one, which
-    // runs the image: the same random creations, routing domain moves and requests on each,
-    // with the same answers, the same tables and the same interfaces after every step. One
-    // after the other, since an interface's name is the layer's. Goes with this file.
+    // runs the image: the same random creations, destroys, routing domain moves and requests
+    // on each, with the same answers, the same tables and the same interfaces after every
+    // step. One after the other, since an interface's name is the layer's. Goes with this
+    // file.
 
     use std::format;
     use std::string::String;
@@ -725,8 +726,10 @@ mod tests {
         s
     }
 
-    /// 300 random steps on `side`: each one's answer and the state after it.
-    fn script(side: &Side, seed: u64) -> Vec<String> {
+    /// 300 random steps on `side`: each one's answer and the state after it. `destroys` lets
+    /// a few of them destroy another interface than enc0, about 0.3 s each (`if_detach`'s
+    /// barriers wait for the SMR thread's pauses).
+    fn script(side: &Side, seed: u64, destroys: bool) -> Vec<String> {
         let mut x = seed;
         let mut rnd = |n: u64| {
             x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
@@ -755,11 +758,20 @@ mod tests {
                 }
                 _ if made.is_empty() => continue,
                 2 => {
-                    let ifp = made[pick % made.len()];
-                    if units[pick % made.len()] != 0 {
+                    let i = pick % made.len();
+                    let (ifp, unit) = (made[i], units[i]);
+                    if unit != 0 && !(destroys && rnd(4) == 0) {
                         continue;
                     }
-                    format!("destroy enc0: {:?}", (side.destroy)(ifp))
+                    // `if_detach` waits for the SMR thread and the softnets.
+                    let r = kernel::net::if_::with_smr_thread(|| (side.destroy)(ifp));
+                    assert_eq!(r.is_ok(), unit != 0, "enc0 stays");
+                    if r.is_ok() {
+                        // Its softc is gone: the legacy destroy frees it.
+                        made.remove(i);
+                        units.remove(i);
+                    }
+                    format!("destroy {unit}: {r:?}")
                 }
                 3 => {
                     let ifp = made[pick % made.len()];
@@ -797,12 +809,13 @@ mod tests {
             assert_eq!(kernel::net::rtable::rtable_add(d), Ok(()));
             kernel::net::rtable::rtable_l2set(d, d, 0);
         }
-        for seed in 1..=6 {
+        let mut handed_on = 0;
+        for seed in 1..=8 {
             let mut logs = [&LEGACY, &NATIVE].map(|side| {
                 kernel::net::if_::if_test_reset();
                 enc_reset();
                 kernel::net::if_enc::enc_test_reset();
-                script(side, seed)
+                script(side, seed, seed > 6)
             });
             let native = core::mem::take(&mut logs[1]);
             assert_eq!(logs[0].len(), native.len());
@@ -810,8 +823,22 @@ mod tests {
             for (a, b) in logs[0].iter().zip(&native) {
                 assert_eq!(a, b);
             }
+            // The destroys of a domain's default that another interface took over.
+            for w in native.windows(2) {
+                let Some((unit, _)) = w[1]
+                    .strip_prefix("destroy ")
+                    .and_then(|l| l.split_once(": Ok"))
+                else {
+                    continue;
+                };
+                handed_on += (0..4)
+                    .filter(|r| w[0].contains(&format!(" {r}/0=enc{unit} ")))
+                    .filter(|r| w[1].contains(&format!(" {r}/0=enc")))
+                    .count();
+            }
         }
         hal::sync::klock::kernel_unlock();
+        assert!(handed_on > 0, "a destroyed default handed its domain on");
     }
 }
 /* </TESTS> */

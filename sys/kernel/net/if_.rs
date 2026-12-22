@@ -1320,6 +1320,65 @@ pub fn softnet_test_install() {
     }
 }
 
+/// No CPU but the caller's (the SMR thread's walk over the CPUs, on the host).
+#[cfg(any(test, feature = "doubles"))]
+struct Alone;
+
+#[cfg(any(test, feature = "doubles"))]
+impl hal::sync::smr::CpuWalk for Alone {
+    fn running(&self, _n: usize) -> bool {
+        false
+    }
+    fn peg(&self, n: usize) {
+        panic!("peg({n}) with no other CPU");
+    }
+    fn unpeg(&self) {}
+}
+
+#[cfg(any(test, feature = "doubles"))]
+fn nothing(_arg: *mut core::ffi::c_void) {}
+
+/// `f` with an SMR thread and the softnets' workers running beside it (`if_remove`'s
+/// `smr_barrier` and `net_tq_barriers` wait for them), stopped after: a last empty SMR
+/// call wakes the first.
+#[cfg(any(test, feature = "doubles"))]
+pub fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
+    static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    STOP.store(false, Ordering::SeqCst);
+    let th = std::thread::spawn(|| {
+        loop {
+            hal::sync::smr::wait();
+            let _ = hal::sync::smr::collect().run(&Alone);
+            if STOP.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+    let workers = std::thread::spawn(|| {
+        while !STOP.load(Ordering::SeqCst) {
+            for sn in &SOFTNETS {
+                if let Some(tq) = sn.taskq.get() {
+                    while !crate::base::task::worklist_is_empty(tq) {
+                        crate::base::task::run_next_by_hand(tq);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    let r = f();
+    STOP.store(true, Ordering::SeqCst);
+    workers.join().expect("the softnets' workers");
+    hal::sync::smr::defer_link(
+        std::boxed::Box::leak(std::boxed::Box::new(hal::sync::smr::SmrLink::new())),
+        nothing,
+        core::ptr::null_mut(),
+    );
+    hal::sync::smr::idle();
+    th.join().expect("the SMR thread");
+    r
+}
+
 /// Forgets the interfaces and the groups of an earlier test (`ifnetlist` emptied, the groups'
 /// array forgotten, not freed: it lives in that test's memory).
 #[cfg(any(test, feature = "doubles"))]
@@ -4481,6 +4540,7 @@ pub(crate) mod tests {
     use std::sync::atomic::AtomicU32;
     use std::vec::Vec;
 
+    pub(crate) use super::with_smr_thread;
     use super::*;
 
     fn proto_other(
@@ -4718,61 +4778,6 @@ pub(crate) mod tests {
         assert!(ifp.if_counters.get().is_some());
         if_counters_free(ifp);
         assert!(ifp.if_counters.get().is_none());
-    }
-
-    /// No CPU but the caller's (the SMR thread's walk over the CPUs, on the host).
-    struct Alone;
-
-    impl hal::sync::smr::CpuWalk for Alone {
-        fn running(&self, _n: usize) -> bool {
-            false
-        }
-        fn peg(&self, n: usize) {
-            panic!("peg({n}) with no other CPU");
-        }
-        fn unpeg(&self) {}
-    }
-
-    fn nothing(_arg: *mut core::ffi::c_void) {}
-
-    /// `f` with an SMR thread and the softnets' workers running beside it (`if_remove`'s
-    /// `smr_barrier` and `net_tq_barriers` wait for them), stopped after: a last empty SMR
-    /// call wakes the first.
-    pub(crate) fn with_smr_thread<R>(f: impl FnOnce() -> R) -> R {
-        static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        STOP.store(false, Ordering::SeqCst);
-        let th = std::thread::spawn(|| {
-            loop {
-                hal::sync::smr::wait();
-                let _ = hal::sync::smr::collect().run(&Alone);
-                if STOP.load(Ordering::SeqCst) {
-                    break;
-                }
-            }
-        });
-        let workers = std::thread::spawn(|| {
-            while !STOP.load(Ordering::SeqCst) {
-                for sn in &SOFTNETS {
-                    if let Some(tq) = sn.taskq.get() {
-                        while !crate::base::task::worklist_is_empty(tq) {
-                            crate::base::task::run_next_by_hand(tq);
-                        }
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        });
-        let r = f();
-        STOP.store(true, Ordering::SeqCst);
-        workers.join().expect("the softnets' workers");
-        hal::sync::smr::defer_link(
-            Box::leak(Box::new(hal::sync::smr::SmrLink::new())),
-            nothing,
-            core::ptr::null_mut(),
-        );
-        hal::sync::smr::idle();
-        th.join().expect("the SMR thread");
-        r
     }
 
     /// A fresh interface named `name` with a [`TestDriver`], not attached, its softc leaked.
