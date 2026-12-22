@@ -799,7 +799,7 @@ fn pfr_copy_kentries<T>(
             }
         }
     }
-    if free > 0 {
+    if free != 0 {
         dpfprintf(LOG_ERR, format_args!("{who}: corruption detected ({free})"));
         return Err(Errno::ENOTTY);
     }
@@ -3224,6 +3224,27 @@ mod tests {
     /// The plain entries out that are not `kt`'s.
     fn base_entries(kt: &PfrKtable) -> u64 {
         PFR_KENTRY_PL[0].nout() - entries(kt).len() as u64
+    /// A table whose count and entries differ, by one either way, is `ENOTTY`, and a process's
+    /// array gets no more than the count says.
+    #[test]
+    fn a_miscounted_table_is_told() {
+        let _g = setup();
+        let kt = made_table("m", 0);
+        let mut t = table("m", "", 0);
+        let v = [1, 2].map(|i| addr4([10, 0, 0, i], 32, false));
+        add_with(&t, &v, 0).unwrap();
+        for (count, filled) in [(1, 1), (3, 2)] {
+            kt.pfrkt_cnt.store(count, Ordering::Relaxed);
+            let mut st = [PfrAstats::default(); 4];
+            let r = locked(|w| pfr_get_astats(w, &mut t, &mut PfrBuf::Kernel(&mut st), 4, 0));
+            assert_eq!(r, Err(Errno::ENOTTY), "{count}");
+            let got = st.iter().filter(|a| a.pfras_a.pfra_af != 0).count();
+            assert_eq!(got, filled, "{count}");
+        }
+        kt.pfrkt_cnt.store(2, Ordering::Relaxed);
+        assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
     }
 
     /// The weights of a table with costs: the greatest and the common one follow what is in
