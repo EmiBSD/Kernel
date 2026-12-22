@@ -274,9 +274,7 @@ impl SockaddrUnion {
             sin_addr: InAddr {
                 s_addr: self.u32_at(su_off::SIN_ADDR),
             },
-            sin_zero: self
-                .array_at::<8>(su_off::SIN_ZERO)
-                .map(|b| b.cast_signed()),
+            sin_zero: self.array_at::<8>(su_off::SIN_ZERO).map(u8::cast_signed),
         }
     }
 
