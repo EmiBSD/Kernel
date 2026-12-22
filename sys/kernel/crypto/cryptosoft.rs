@@ -85,20 +85,20 @@
 //!   them is copied out and back.
 //! - The IV, the block copied out of the buffer, the padded HMAC key and the digest are each a
 //!   [`Scratch`], and a packet's copy of an authenticator's context drops wiped, on every way
-//!   out (the C wipes none of them, LZ on the last one only). Not everything a cipher puts on
-//!   the stack is: CBC decryption's copy of the ciphertext block, and the blocks and digests
-//!   that `xform.rs`'s wrappers take and return by value (plaintext among them), are plain
-//!   arrays, not wiped, as the C wipes none of its own.
+//!   out (the C wipes none of them, LZ on the last one only). CBC decryption's copy of the
+//!   ciphertext block, which is public, is a plain array.
+//! - N8.1b: a packet's context is started by its row and then made a copy of the session's
+//!   where it lies ([`AuthCtx::copy_from`]), the outer one in the place of the inner one that
+//!   `finalize` wiped, as the C's two `bcopy`s. A `clone`, as it was, builds the copy, keyed,
+//!   in a frame of its own and moves it out.
 //!
 //! ## Deviations
 //! - The header and the file share this module.
 //! - A read-only mbuf (a cluster other mbufs share) gets storage of its own before its data is
 //!   ciphered in place; the C writes the shared bytes (`docs/OPENBSD_BUGS.md` row 493). No
 //!   cluster to be had for it is `ENOBUFS`.
-//! - A packet's copy of an authenticator's context is a `clone` made in its own variable, which
-//!   wipes itself; Rust does not promise that the pieces of a clone pass through no temporary of
-//!   the compiler's, which nothing wipes. The C's copy (`bcopy` into a `union authctx`) is not
-//!   wiped at all, but for what the combined modes' `Final` clears.
+//! - A packet's copy of an authenticator's context, made in its own variable as the C's `bcopy`
+//!   into a `union authctx`, wipes itself on every path; the C's is wiped by its `Final` alone.
 //! - The `m_copyback` of a block, of the IV and of the authentication tag report their error
 //!   where the C ignores it.
 //! - `swcr_newsession` does not modify the caller's key: the C XORs `cri_key` with the pads in
@@ -491,7 +491,8 @@ pub fn swcr_authcompute(crd: &Cryptodesc, sw: &SwcrData, d: &mut CrpData<'_>) ->
     };
     crd_len(crd)?;
     let mut aalg = Scratch::<AALG_MAX_RESULT_LEN>::new();
-    let mut ctx: AuthCtx = (**ictx).clone();
+    let mut ctx = (axf.ctx)();
+    ctx.copy_from(ictx);
     let update = |b: &[u8]| {
         ctx.update(b);
         Ok(())
@@ -507,8 +508,7 @@ pub fn swcr_authcompute(crd: &Cryptodesc, sw: &SwcrData, d: &mut CrpData<'_>) ->
     }
 
     ctx.finalize(&mut aalg);
-    // A variable of its own: an assignment would move the clone, and leave it behind.
-    let mut ctx = (**octx).clone();
+    ctx.copy_from(octx);
     ctx.update(&aalg[..usize::from(axf.hashsize)]);
     ctx.finalize(&mut aalg);
 
@@ -545,7 +545,8 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
     let SwcrUn::Mac { ictx, .. } = &session[swa].un else {
         return Err(Errno::EINVAL);
     };
-    let mut ctx: AuthCtx = (**ictx).clone();
+    let mut ctx = (axf.ctx)();
+    ctx.copy_from(ictx);
     let SwcrUn::Enc { kschedule: ks, .. } = &mut session[swe].un else {
         return Err(Errno::EINVAL);
     };

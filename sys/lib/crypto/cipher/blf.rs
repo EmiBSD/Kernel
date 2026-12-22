@@ -101,6 +101,9 @@
 //!   for fewer than 8 bytes (the C's `len - 8` underflows).
 //! - The rounds are loops over the sixteen steps with the halves swapped, where the C unrolls
 //!   `BLFRND` sixteen times with the roles of `Xl` and `Xr` exchanged by hand.
+//! - Left on the stack, as the C leaves it: `d`, the last block a helper made (ciphertext, or on
+//!   decryption 8 bytes of plaintext), and `data`, the last two words of the last S-box. Neither
+//!   is a key or gives one.
 //!
 //! ## Redesign
 //! - The functions over a `blf_ctx` are methods of [`BlfCtx`]: `blf_key` is
@@ -108,13 +111,15 @@
 //!   and `_decipher` drop their prefix, and `blf_enc`, `blf_dec`, `blf_ecb_*` and `blf_cbc_*`
 //!   drop theirs (LZ: free functions with the context first). Keying stays in place
 //!   (`&mut self`): a context is 4 KiB, too big to return by value on a kernel stack.
-//! - `encipher` and `decipher` take the two words by value and return them (LZ: `&mut [u32;
-//!   2]`); `enc` and `dec` take the blocks as `&mut [[u32; 2]]`, which carries the count the C
-//!   (and LZ) passed next to the words; the CBC IVs are `&[u8; 8]` (LZ: a slice of which the
-//!   first 8 bytes were read).
-//! - [`BlfCtx`] is no longer `Copy` or `PartialEq`: it zeroes its words when dropped
+//! - `enc` and `dec` take the blocks as `&mut [[u32; 2]]`, which carries the count the C (and
+//!   LZ) passed next to the words; the CBC IVs are `&[u8; 8]` (LZ: a slice of which the first
+//!   8 bytes were read).
+//! - No block is passed or returned by value (N8.1b; N1 had `encipher` and `decipher` take and
+//!   return the two words): they work in the caller's words, as the C's do, and the ECB and CBC
+//!   helpers in one `d` a call, which the C has a block.
+//! - [`BlfCtx`] is not `Copy`, `Clone` or `PartialEq`: it zeroes its words when dropped
 //!   (`docs/IDIOMS.md`), so a context freed by the crypto framework or `vnd(4)` does not leave
-//!   its key schedule behind.
+//!   its key schedule behind, and nothing copies one.
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -136,7 +141,7 @@ pub const BLF_MAXUTILIZED: usize = (BLF_N + 2) * 4;
 
 /// `blf_ctx`: the Blowfish context. Keyed in place by [`BlfCtx::set_key`]; zeroed when
 /// dropped.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct BlfCtx {
     /// `S`: S-boxes.
     pub s: [[u32; 256]; 4],
@@ -168,9 +173,9 @@ impl BlfCtx {
         explicit_bzero_pod(&mut self.p);
     }
 
-    /// `Blowfish_encipher`: the encipherment of the two words `x`.
-    pub fn encipher(&self, x: [u32; 2]) -> [u32; 2] {
-        let [mut xl, mut xr] = x;
+    /// `Blowfish_encipher`: enciphers the two words `x` in place.
+    pub fn encipher(&self, x: &mut [u32; 2]) {
+        let [mut xl, mut xr] = *x;
 
         xl ^= self.p[0];
         // BLFRND(s, p, Xr, Xl, 1); BLFRND(s, p, Xl, Xr, 2); ...
@@ -182,12 +187,13 @@ impl BlfCtx {
             }
         }
 
-        [xr ^ self.p[17], xl]
+        x[0] = xr ^ self.p[17];
+        x[1] = xl;
     }
 
-    /// `Blowfish_decipher`: the decipherment of the two words `x`.
-    pub fn decipher(&self, x: [u32; 2]) -> [u32; 2] {
-        let [mut xl, mut xr] = x;
+    /// `Blowfish_decipher`: deciphers the two words `x` in place.
+    pub fn decipher(&self, x: &mut [u32; 2]) {
+        let [mut xl, mut xr] = *x;
 
         xl ^= self.p[17];
         for n in (1..=BLF_N).rev() {
@@ -198,7 +204,8 @@ impl BlfCtx {
             }
         }
 
-        [xr ^ self.p[0], xl]
+        x[0] = xr ^ self.p[0];
+        x[1] = xl;
     }
 
     /// `Blowfish_initstate`: the S-boxes and subkeys from the digits of Pi.
@@ -218,13 +225,13 @@ impl BlfCtx {
 
         let mut data = [0u32; 2];
         for i in (0..BLF_N + 2).step_by(2) {
-            data = self.encipher(data);
+            self.encipher(&mut data);
             self.p[i..i + 2].copy_from_slice(&data);
         }
 
         for i in 0..4 {
             for k in (0..256).step_by(2) {
-                data = self.encipher(data);
+                self.encipher(&mut data);
                 self.s[i][k..k + 2].copy_from_slice(&data);
             }
         }
@@ -244,7 +251,7 @@ impl BlfCtx {
         for i in (0..BLF_N + 2).step_by(2) {
             d[0] ^= Blowfish_stream2word(data, &mut j);
             d[1] ^= Blowfish_stream2word(data, &mut j);
-            d = self.encipher(d);
+            self.encipher(&mut d);
             self.p[i..i + 2].copy_from_slice(&d);
         }
 
@@ -252,7 +259,7 @@ impl BlfCtx {
             for k in (0..256).step_by(2) {
                 d[0] ^= Blowfish_stream2word(data, &mut j);
                 d[1] ^= Blowfish_stream2word(data, &mut j);
-                d = self.encipher(d);
+                self.encipher(&mut d);
                 self.s[i][k..k + 2].copy_from_slice(&d);
             }
         }
@@ -269,37 +276,47 @@ impl BlfCtx {
     /// `blf_enc`: enciphers the blocks of two words each.
     pub fn enc(&self, data: &mut [[u32; 2]]) {
         for d in data {
-            *d = self.encipher(*d);
+            self.encipher(d);
         }
     }
 
     /// `blf_dec`: deciphers the blocks of two words each.
     pub fn dec(&self, data: &mut [[u32; 2]]) {
         for d in data {
-            *d = self.decipher(*d);
+            self.decipher(d);
         }
     }
 
     /// `blf_ecb_encrypt`: encrypts the whole 8-byte blocks of `data`.
     pub fn ecb_encrypt(&self, data: &mut [u8]) {
+        let mut d = [0u32; 2];
         for blk in data.as_chunks_mut::<8>().0 {
-            *blk = store_block(self.encipher(load_block(*blk)));
+            load_block(&mut d, blk);
+            self.encipher(&mut d);
+            store_block(blk, &d);
         }
     }
 
     /// `blf_ecb_decrypt`: decrypts the whole 8-byte blocks of `data`.
     pub fn ecb_decrypt(&self, data: &mut [u8]) {
+        let mut d = [0u32; 2];
         for blk in data.as_chunks_mut::<8>().0 {
-            *blk = store_block(self.decipher(load_block(*blk)));
+            load_block(&mut d, blk);
+            self.decipher(&mut d);
+            store_block(blk, &d);
         }
     }
 
     /// `blf_cbc_encrypt`: CBC encryption of the whole 8-byte blocks of `data` under `iv`.
     pub fn cbc_encrypt(&self, iv: &[u8; 8], data: &mut [u8]) {
+        let mut d = [0u32; 2];
+        // The IV, then the last block of ciphertext: public both.
         let mut prev = *iv;
         for blk in data.as_chunks_mut::<8>().0 {
             blk.iter_mut().zip(prev).for_each(|(b, v)| *b ^= v);
-            *blk = store_block(self.encipher(load_block(*blk)));
+            load_block(&mut d, blk);
+            self.encipher(&mut d);
+            store_block(blk, &d);
             prev = *blk;
         }
     }
@@ -307,6 +324,7 @@ impl BlfCtx {
     /// `blf_cbc_decrypt`: CBC decryption of the whole 8-byte blocks of `data` under `iva`, from
     /// the last block to the first.
     pub fn cbc_decrypt(&self, iva: &[u8; 8], data: &mut [u8]) {
+        let mut d = [0u32; 2];
         let blocks = data.as_chunks_mut::<8>().0;
         // Each block is decrypted, then xored with the ciphertext before it (still intact,
         // since the walk goes backwards), the first one with the IV.
@@ -316,7 +334,9 @@ impl BlfCtx {
                 None => *iva,
             };
             let blk = &mut blocks[b];
-            *blk = store_block(self.decipher(load_block(*blk)));
+            load_block(&mut d, blk);
+            self.decipher(&mut d);
+            store_block(blk, &d);
             blk.iter_mut().zip(iv).for_each(|(x, v)| *x ^= v);
         }
     }
@@ -515,20 +535,18 @@ pub fn Blowfish_stream2word(data: &[u8], current: &mut u16) -> u32 {
     temp
 }
 
-/// The big-endian halves of the block `data`.
-fn load_block(data: [u8; 8]) -> [u32; 2] {
-    let [a, b, c, d, e, f, g, h] = data;
-    [
-        u32::from_be_bytes([a, b, c, d]),
-        u32::from_be_bytes([e, f, g, h]),
-    ]
+/// `d` gets the big-endian halves of the block `data`.
+fn load_block(d: &mut [u32; 2], data: &[u8; 8]) {
+    for (w, bytes) in d.iter_mut().zip(data.as_chunks::<4>().0) {
+        *w = u32::from_be_bytes(*bytes);
+    }
 }
 
-/// The block whose big-endian halves are `d`.
-fn store_block(d: [u32; 2]) -> [u8; 8] {
-    let [a, b, c, e] = d[0].to_be_bytes();
-    let [f, g, h, i] = d[1].to_be_bytes();
-    [a, b, c, e, f, g, h, i]
+/// `data` gets the block whose big-endian halves are `d`.
+fn store_block(data: &mut [u8; 8], d: &[u32; 2]) {
+    for (bytes, w) in data.as_chunks_mut::<4>().0.iter_mut().zip(d) {
+        bytes.copy_from_slice(&w.to_be_bytes());
+    }
 }
 /* </CODE> */
 
@@ -591,11 +609,13 @@ mod tests {
         let mut d = orig;
         c.enc(&mut d);
         assert_ne!(d, orig);
-        let one = c.encipher(orig[0]);
+        let mut one = orig[0];
+        c.encipher(&mut one);
         assert_eq!(d[0], one);
         c.dec(&mut d);
         assert_eq!(d, orig);
-        assert_eq!(c.decipher(one), orig[0]);
+        c.decipher(&mut one);
+        assert_eq!(one, orig[0]);
     }
 
     #[test]
@@ -716,7 +736,11 @@ mod tests {
                 for i in 0..8 {
                     x[i] = pb[i] ^ prev[i];
                 }
-                assert_eq!(store_block(c.encipher(load_block(x))), cb);
+                let mut d = [0u32; 2];
+                load_block(&mut d, &x);
+                c.encipher(&mut d);
+                store_block(&mut x, &d);
+                assert_eq!(x, cb);
                 prev.copy_from_slice(cb);
             }
             assert_eq!(buf[whole..], data[whole..]);

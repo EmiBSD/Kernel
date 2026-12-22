@@ -89,8 +89,8 @@
 //! ## Redesign
 //! - `des_set_key` is [`DesKeySchedule::set_key`], which writes the subkeys where they live, as
 //!   the C does: a schedule built elsewhere and moved in would leave a copy of the key on the
-//!   stack that no `Drop` wipes. The schedule is wiped first, so a refused key leaves it
-//!   zeroed. [`DesKeySchedule::new`] is the same as a constructor.
+//!   stack that no `Drop` wipes, so there is no constructor (N8.1b removed it). The schedule is
+//!   wiped first, so a refused key leaves it zeroed.
 //! - `des_check_key` is the constant [`DES_CHECK_KEY`], `false` (LZ: an `AtomicI32` read as a
 //!   flag; an `AtomicBool` until N8.1): nothing in the C writes it, and the leaf crate holds no
 //!   state. The branch on it stays, as the C's.
@@ -167,14 +167,6 @@ fn hperm_op(a: u32, n: i32, m: u32) -> u32 {
 }
 
 impl DesKeySchedule {
-    /// The key schedule of the 8-byte `key`. Moving it leaves a copy behind: a schedule that
-    /// has its place is set there, with [`DesKeySchedule::set_key`].
-    pub fn new(key: &DesCblock) -> Result<Self, Errno> {
-        let mut schedule = Self::default();
-        schedule.set_key(key)?;
-        Ok(schedule)
-    }
-
     /// `des_set_key`: sets the key schedule of the 8-byte `key`, writing the subkeys where they
     /// live. When `des_check_key` is set, an error for a key with a parity error (-1 in the C)
     /// or a weak key (-2), the schedule left zeroed.
@@ -247,6 +239,13 @@ mod tests {
     use super::*;
     use crate::base::testutil::hexn;
 
+    /// The schedule of `key`.
+    fn keyed(key: &DesCblock) -> DesKeySchedule {
+        let mut ks = DesKeySchedule::default();
+        assert_eq!(ks.set_key(key), Ok(()));
+        ks
+    }
+
     #[test]
     fn odd_parity_table_and_check() {
         for x in 0..=255u8 {
@@ -286,8 +285,8 @@ mod tests {
         // exercised through `set_key_checked`, so no test flips the global under concurrent
         // 3DES tests.
         assert!(!DES_CHECK_KEY);
-        assert!(DesKeySchedule::new(&weak).is_ok());
-        assert!(DesKeySchedule::new(&bad_parity).is_ok());
+        assert_eq!(DesKeySchedule::default().set_key(&weak), Ok(()));
+        assert_eq!(DesKeySchedule::default().set_key(&bad_parity), Ok(()));
         let good = [0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1];
         let mut ks = DesKeySchedule::default();
         assert_eq!(ks.set_key_checked(&weak, false), Ok(()));
@@ -297,9 +296,9 @@ mod tests {
             assert_eq!(ks.set_key_checked(&bad, true), Err(Errno::EINVAL));
             assert!(ks.ks.iter().flatten().all(|w| *w == 0));
         }
-        // A good key passes the checks, with the same schedule, in place or built.
+        // A good key passes the checks, with the same schedule as over fresh storage.
         assert_eq!(ks.set_key_checked(&good, true), Ok(()));
-        assert_eq!(ks.ks, DesKeySchedule::new(&good).expect("unchecked").ks);
+        assert_eq!(ks.ks, keyed(&good).ks);
     }
 
     #[test]
@@ -310,8 +309,8 @@ mod tests {
         // cipher in `ecb3_enc`'s tests; here, that the schedule is deterministic and fills
         // every word.
         let k = [0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1];
-        let a = DesKeySchedule::new(&k).expect("unchecked key");
-        let b = DesKeySchedule::new(&k).expect("unchecked key");
+        let a = keyed(&k);
+        let b = keyed(&k);
         assert_eq!(a.ks, b.ks);
         assert!(a.ks.iter().flatten().any(|w| *w != 0));
     }
@@ -328,7 +327,7 @@ mod tests {
     #[test]
     fn zeroize_clears_the_subkeys() {
         // What `Drop` runs.
-        let mut ks = DesKeySchedule::new(&hexn("0123456789abcdef")).expect("unchecked key");
+        let mut ks = keyed(&hexn("0123456789abcdef"));
         assert!(ks.ks.iter().flatten().any(|w| *w != 0));
         ks.zeroize();
         assert!(ks.ks.iter().flatten().all(|w| *w == 0));

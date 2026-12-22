@@ -1868,7 +1868,8 @@ mod tests {
         ctx.update(&tcph);
         ctx.update(&payload);
         ctx.update(SIG_KEY);
-        let digest: [u8; MD5_DIGEST_LENGTH] = ctx.finalize();
+        let mut digest = [0; MD5_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
         assert_eq!(&raw[42..58], &digest, "the digest at sigoff");
         assert_eq!(&opts[2..18], &digest);
         testtcp::close(so, inp);

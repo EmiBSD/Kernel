@@ -178,7 +178,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
-use crate::net::pf::pf_table::{PfrRadix, pfr_radix};
+use crate::net::pf::pf_table::PfrRadix;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 
 /// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
@@ -853,16 +853,18 @@ pub struct PfrKtable {
 hal::pool_home!(PfrKtable, home);
 
 impl PfrKtable {
-    /// The table `t` names, empty, with no live flag and a greatest weight of 1, its cells on
-    /// `PF_LOCK`.
-    pub fn new(t: &PfrTable) -> Self {
+    /// The table `t` names with the trees `ip4` and `ip6` and the run state `run`, no live flag
+    /// and a greatest weight of 1, its cells on `PF_LOCK`. The trees come in with their roots
+    /// made: a pool's `init` that made them in the table would keep a second one, 2,328 bytes,
+    /// on its stack.
+    pub fn with_trees(t: &PfrTable, ip4: PfrRadix, ip6: PfrRadix, run: PfrKtableRun) -> Self {
         let kt = Self {
             home: PoolHome::new(),
             pfrkt_tree: PinTreeEntry::new(),
             pfrkt_workq: PinEntry::new(),
             pfrkt_t: *t,
-            pfrkt_ip4: Rwlocked::new("pfrktip4", pfr_radix(AF_INET)),
-            pfrkt_ip6: Rwlocked::new("pfrktip6", pfr_radix(AF_INET6)),
+            pfrkt_ip4: Rwlocked::new("pfrktip4", ip4),
+            pfrkt_ip6: Rwlocked::new("pfrktip6", ip6),
             pfrkt_root: OnceStatic::new(),
             pfrkt_flags: AtomicCell::new(),
             pfrkt_cnt: AtomicI32::new(0),
@@ -873,11 +875,19 @@ impl PfrKtable {
             pfrkt_bytes: Default::default(),
             pfrkt_match: AtomicCell::new(),
             pfrkt_nomatch: AtomicCell::new(),
-            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfrKtableRun::default()),
+            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, run),
         };
         // As `pfr_create_ktable` sets it: `pfr_pool_get` starts a round at it.
         kt.pfrkt_maxweight.set(1);
         kt
+    }
+
+    /// The table `t` names, empty, its trees with no roots yet, for the tests' fixtures.
+    #[cfg(test)]
+    pub fn new(t: &PfrTable) -> Self {
+        use crate::net::pf::pf_table::pfr_radix;
+        let (ip4, ip6) = (pfr_radix(AF_INET), pfr_radix(AF_INET6));
+        Self::with_trees(t, ip4, ip6, PfrKtableRun::default())
     }
 
     /// `pfrkt_name`, up to its NUL.
@@ -1205,7 +1215,7 @@ pub static PF_RULE_ITEM_PL: BoxPool<PfRuleItem> = BoxPool::new();
 pub static PF_QUEUE_PL: TypedPool<PfQueuespec> = TypedPool::new();
 /// `pf_anchor_pl`.
 pub static PF_ANCHOR_PL: TypedPool<PfAnchor> = TypedPool::new();
-/// The kifs' pool (the C `malloc`s them; N8.5c initialises it).
+/// The kifs' pool (the C `malloc`s them), made by `pfi_initialize`.
 pub static PFI_KIF_PL: TypedPool<PfiKif> = TypedPool::new();
 /// `pfi_addr_pl`.
 pub static PFI_ADDR_PL: TypedPool<PfiDynaddr> = TypedPool::new();
@@ -1226,7 +1236,7 @@ pub static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
 /// `pfi_ifs`: the interfaces pf knows, by name (PF).
 pub static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
 
-/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by N8.5c's
+/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by
 /// `pfi_initialize`.
 pub static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
 

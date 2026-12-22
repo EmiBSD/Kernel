@@ -2571,8 +2571,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Setkey"
-native = ["AesCtx::new", "AesCtx::set_key"]
-kind = "split"
+native = ["AesCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Encrypt_ECB"
@@ -2721,8 +2721,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_setkey"
-native = ["CastKey::new", "CastKey::set_key"]
-kind = "split"
+native = ["CastKey::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_encrypt"
@@ -2741,7 +2741,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chacha_private.rs::chacha_keysetup"
-native = ["ChachaCtx::keysetup", "ChachaCtx::new", "ChachaCtx::new_128"]
+native = ["ChachaCtx::keysetup", "ChachaCtx::keysetup_128"]
 kind = "split"
 
 [[module.fn]]
@@ -2776,8 +2776,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_setkey"
-native = ["Chacha20Ctx::new", "Chacha20Ctx::set_key"]
-kind = "split"
+native = ["Chacha20Ctx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_reinit"
@@ -3143,12 +3143,7 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/poly1305.rs::poly1305_init"
-native = ["Poly1305State::new", "Poly1305State::init"]
-kind = "split"
-
-[[module.fn]]
-lz = "sys/crypto/poly1305.rs::poly1305_blocks"
-native = ["Poly1305State::blocks"]
+native = ["Poly1305State::init"]
 kind = "renamed"
 
 [[module.fn]]
@@ -3173,13 +3168,13 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key_enc_only"
-native = ["RijndaelCtx::new_enc_only", "RijndaelCtx::set_key_enc_only"]
-kind = "split"
+native = ["RijndaelCtx::set_key_enc_only"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key"
-native = ["RijndaelCtx::new", "RijndaelCtx::set_key"]
-kind = "split"
+native = ["RijndaelCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_decrypt"
@@ -3218,8 +3213,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/set_key.rs::des_set_key"
-native = ["DesKeySchedule::new", "DesKeySchedule::set_key"]
-kind = "split"
+native = ["DesKeySchedule::set_key"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/lib/crypto/hash/sha1.rs"
@@ -12730,7 +12725,7 @@ adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/
 rust = "sys/bsd/net/pf_if.rs"
 lz = ["sys/net/pf_if.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/pf/pf_if.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ioctl.rs"
@@ -16409,7 +16404,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; N8.5e run 2: pfi_dynaddr_remove; the attach and detach and the rest of the dynamic addresses are N8.5c run B's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; N8.5e run 2: pfi_dynaddr_remove"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -16447,6 +16442,46 @@ native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_update_inc"
+native = ["pfi_changed", "sys/bsd/net/pf_if.rs::pfi_update_inc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_all"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL", "sys/bsd/net/pf_if.rs::pfi_all"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::sin6_addr"
+native = ["pfi_instance_add", "sys/bsd/net/pf_if.rs::sin6_addr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::sin_pfaddr"
+native = ["pfi_instance_add", "sys/bsd/net/pf_if.rs::sin_pfaddr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_MTYPE"
+native = ["sys/kernel/net/pf/pfvar.rs::M_PF", "sys/bsd/net/pf_if.rs::PFI_MTYPE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_update"
+native = ["pfi_kif_update", "pfi_update_dynaddrs", "sys/bsd/net/pf_if.rs::pfi_kif_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_address_add"
+native = ["pfi_address_add", "PfiBuffer::grow", "sys/bsd/net/pf_if.rs::pfi_address_add"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_dynaddr_setup"
+native = ["pfi_dynaddr_setup", "pfi_dynaddr_make", "pfi_dynaddr_tblname", "sys/bsd/net/pf_if.rs::pfi_dynaddr_setup"]
+kind = "split"
+
+[[module.fn]]
 lz = "sys/net/pf_if.rs::kif_of"
 native = []
 kind = "dropped"
@@ -16475,7 +16510,7 @@ rust = "sys/kernel/net/pf/pf_osfp.rs"
 crate = "kernel"
 lz = ["sys/net/pf_osfp.rs"]
 status = "redesigned"
-notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint reads the header of a packet descriptor's mbuf again, options and all"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
@@ -16911,7 +16946,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_set_addrs"
-native = ["pfr_set_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
+native = ["pfr_set_addrs", "pfr_set_table_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
 kind = "split"
 
 [[module.fn]]
@@ -38384,6 +38419,10 @@ upstream = ["regress/sys/crypto/gmac/gmac_test.c"]
 rust = "sys/lib/crypto/aead/chachapoly_vectors.rs"
 reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test chachapoly/chachapoly_test.c, which LZ never ported, as hex strings: 7 ChaCha20 and ChaCha20-Poly1305 vectors of RFC 7539, RFC 7634 and libcrypto's aeadtests.txt (ChachaPolyVector), run by aead/chachapoly.rs's tests and kernel::crypto's cryptosoft.rs; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
 upstream = ["regress/sys/crypto/chachapoly/chachapoly_test.c"]
+
+[[extra]]
+rust = "sys/lib/crypto/base/clone.rs"
+reason = "N8.1b: clone_in_place!, the Clone of the crypto leaf crate's contexts whose clone_from copies field by field into the caller's place, as the C's bcopy of a context does (cryptosoft's sw_ictx, pf's pf_tcp_secret_ctx); a derived one leaves a copy of a keyed state on the stack; no C or LZ file"
 
 [[extra]]
 rust = "sys/lib/crypto/base/assert.rs"
