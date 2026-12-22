@@ -130,11 +130,14 @@
 //!   sequence run through [`ExtSizer`], so for a well-formed reply the bytes are the C's.
 //!
 //! - `import_flow` (`pfkeyv2_convert.c:421-513`) reads `ddst`, `ssrcmask` and `ddstmask`
-//!   whenever `ssrc` is there, and `ftype` for `AF_INET` and `AF_INET6`: `pfkeyv2_parsemessage`
-//!   lets `SADB_ADD` and `SADB_UPDATE` carry `SADB_X_EXT_SRC_FLOW` without the others, and the C
-//!   dereferences the missing ones' `NULL` (a kernel crash from any process that may open a
-//!   `PF_KEY` socket). Here such a message answers `EINVAL`; every message the C survives gets
-//!   the C's answer (`docs/OPENBSD_BUGS.md` row 489).
+//!   whenever `ssrc` is there, and `ftype` for `AF_INET` and `AF_INET6`, with no `NULL` test:
+//!   its callers see to it. `SADB_UPDATE` and `SADB_ADD` answer `EINVAL` first unless all or
+//!   none of the six flow extensions are there (`pfkeyv2.c:1246-1261`, `:1421-1436`), and the
+//!   parser requires the addresses and the flow type of `SADB_X_ADDFLOW` and `SADB_X_DELFLOW`.
+//!   Here a missing piece answers `EINVAL` in the function too: no message's answer changes,
+//!   and it makes the function total over any parsed message. It does not replace the callers'
+//!   check, which also refuses a message with, say, only a flow type (`docs/OPENBSD_BUGS.md`
+//!   row 489, withdrawn).
 //! - `import_address` (`:644-674`) copies `sa_len` bytes, up to 255 for a family-0 address of a
 //!   `SADB_X_SATYPE_TCPSIGNATURE` message, into a `union sockaddr_union` of 28: a heap overflow
 //!   of the TDB, which `export_address` (`:679-690`) then copies back out to the process, the
@@ -460,8 +463,8 @@ fn embed_scope(sa: &mut SockaddrUnion) {
 /// `import_flow(flow, flowmask, ssrc, ssrcmask, ddst, ddstmask, sab, ftype)` over the six
 /// extensions of `h`: `Ok(None)` without `SADB_X_EXT_SRC_FLOW` (the C's "no information",
 /// its outputs untouched), `EINVAL` when the four addresses' families differ, and (where
-/// the C dereferences `NULL`, a deviation) when one of the other three addresses is missing,
-/// or the flow type for `AF_INET` and `AF_INET6`.
+/// the C relies on its callers) when one of the other three addresses is missing, or the flow
+/// type for `AF_INET` and `AF_INET6`.
 pub fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
     let Some(ssrc) = h.address(AddrSlot::SrcFlow) else {
         return Ok(None);
@@ -1064,9 +1067,10 @@ mod tests {
         );
     }
 
-    /// Where the C dereferences `NULL` (OPENBSD_BUGS row 489): a source flow without the
-    /// other three addresses, or an `AF_INET` flow without a flow type, in a message the
-    /// parser accepts, answers `EINVAL`; a family-0 flow without a flow type is the C's.
+    /// Total over any message the parser accepts: a source flow without the other three
+    /// addresses, or an `AF_INET` flow without a flow type, answers `EINVAL`, though the C's
+    /// callers refuse such a message before this call (OPENBSD_BUGS row 489, withdrawn); a
+    /// family-0 flow needs no flow type here.
     #[test]
     fn import_flow_missing_pieces() {
         let a = SadbAddress::default();
