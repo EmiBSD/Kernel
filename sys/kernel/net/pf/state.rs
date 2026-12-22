@@ -1917,8 +1917,12 @@ mod tests {
             let st = state(&kif, &rule, None, &[], 100);
             st.id.set(asked.0);
             st.creatorid.set(asked.1);
-            let (skw, sks) = (k(keys[0]), k(keys[1]));
-            let sks = if keys[0] == keys[1] { skw.clone() } else { sks };
+            let skw = k(keys[0]);
+            let sks = if keys[0] == keys[1] {
+                skw.clone()
+            } else {
+                k(keys[1])
+            };
             PF_STATE_ITEM_PL
                 .set_hardlimit(out.saturating_add(room))
                 .unwrap();
