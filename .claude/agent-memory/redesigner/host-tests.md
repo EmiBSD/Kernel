@@ -463,3 +463,5 @@ metadata:
 - A pool item counted by `nout` survives a failed test of the same process: read the first failure, the next tests' counts and leftover kifs may be its fallout (N8.5b).
 - A differential test against `bsd` runs as one `#[test]`: the kernel's recorded pools are made once a process, and `setup_real_memory` gives each `bsd` test another memory (N8.5b).
 - The user range `USER_BASE + 0x2_8000` is free for a kernel test that holds `testutil::MEMORY`, taken before its own turn lock (N8.5b).
+- A differential test of random requests needs a counter per kind of request that had an effect, each asserted above 0: the first run had two kinds at 0 and several under 10 while thousands of entries compared equal. Draw half of the addresses from what the table holds (N8.5b).
+- Widening the random mix (attachments, several anchors in one request) found a panic(9) that a review and 97 direct tests had not: a handle that keeps an object alive does not make its second removal from a `PinTree` legal; test `is_linked()` where the C would touch what it freed (N8.5b).
