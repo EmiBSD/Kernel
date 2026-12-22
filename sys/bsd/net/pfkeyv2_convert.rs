@@ -115,8 +115,10 @@
 //! as extensions at a cursor in a message buffer.
 //!
 //! Upstream: sys/net/pfkeyv2_convert.c @ 3ce1f3f79392
+//! LZ: sys/net/pfkeyv2_convert.rs@e8249449d905
 //!
-//! Status: `ported` (M9c).
+//! `PF_KEY`'s running conversions until N8.7, when the kernel's
+//! (`kernel::net::pfkeyv2_convert`) replace them.
 //!
 //! ## Deviations
 //! - Extensions the C passes as typed pointers that it only reads (`struct sadb_sa *`,
@@ -127,7 +129,15 @@
 //!   caller sized. The buffer is zeroed, as the C's `malloc(M_ZERO)`, so fields the C leaves
 //!   alone stay zero.
 //! - `import_address` writes into a [`SockaddrUnion`] (its callers' `&tdb->tdb_src.sa`), at
-//!   most the union's size.
+//!   most the union's size, and `export_address` copies at most the union's 28 bytes back out,
+//!   zeros after them, where the C copies `sa_len` bytes both ways: over and out of the TDB's
+//!   next fields for a family-0 address longer than the union (`docs/OPENBSD_BUGS.md` row
+//!   490). No such address reaches either any more: `pfkeyv2_parsemessage` refuses it (the
+//!   user's decision 60). For every address it accepts the bytes are the C's.
+//! - `export_address` of an `sa_len` of 0 writes nothing after its header; the C's `sa_family`
+//!   store lands one byte into whatever follows (the next extension, or past the buffer when
+//!   the address is the last, as in `pfkeyv2_expire`). That byte is a 0 the next extension
+//!   writes over, so no reply differs.
 //! - `import_identities` returns the shared identities (the C writes `*ids`); the identity
 //!   allocations are `malloc(M_CREDENTIALS)` as in C, with `M_WAITOK` failures a panic.
 //! - `import_flow` masks the flow's addresses in place in the message (`rt_maskedcopy`), as
@@ -137,6 +147,14 @@
 //! - `INET6` is configured (feature `inet6`): the `AF_INET6` flows (`SENT_IP6`) of
 //!   `import_flow`, `export_encap` and `export_flow`, `in6_embedscope`, and the
 //!   `sockaddr_in6` size of `import_address`.
+//!
+//! ## Redesign
+//! - LZ's shape but for `export_address` (N8.6a2): LZ took a `*const Sockaddr` whose contract
+//!   was "`sa_len` readable bytes", which its callers' 28-byte unions did not give for a longer
+//!   `sa_len`. It borrows the [`SockaddrUnion`] now, so the source of the copy is a slice of
+//!   the union and the contract left is the room at the cursor.
+//! - Not `forbid` (U34): `lineage.toml` lists the functions that still hold `unsafe` (the
+//!   message's raw extensions and the exports' cursor), until the file goes at N8.7.
 
 use core::mem::size_of;
 use core::ptr::{self, NonNull};
@@ -798,29 +816,41 @@ pub unsafe fn import_address(sa: &mut SockaddrUnion, sadb_address: *const u8) {
 }
 
 /// `export_address`: export a `struct sockaddr` as an `SADB_ADDRESS` payload.
+/// The slot after the header is `PADUP(sa_len)` bytes, the size the callers gave it: the
+/// address, never a byte past the union, then zeros.
 ///
 /// # Safety
 ///
-/// `sa` points at a socket address of its `sa_len`; `*p` points at
-/// `size_of::<SadbAddress>() + PADUP(sa_len)` writable (zeroed) bytes; it is advanced past
-/// them.
-pub unsafe fn export_address(p: &mut *mut u8, sa: *const Sockaddr) {
-    // SAFETY: (for the function) the caller's contract.
+/// `*p` points at `size_of::<SadbAddress>() + PADUP(sa_len)` writable bytes, none of them
+/// `sa`'s; it is advanced past them.
+pub unsafe fn export_address(p: &mut *mut u8, sa: &SockaddrUnion) {
+    let sa_len = usize::from(sa.sa_len());
+    let slot = padup(sa_len);
+    // The C stores `sa_family` after the copy: only for an `sa_len` of 1 is it not among the
+    // bytes copied (and for 0 the C's store lands past the slot).
+    let bytes = if sa_len == 1 {
+        &sa.as_bytes()[..2]
+    } else {
+        sa.sa_bytes()
+    };
+    // SAFETY: the caller's contract: the header, then `slot` bytes, are writable. `bytes` is a
+    // borrowed slice of the union, at most `slot` long (2 for an `sa_len` of 1, whose slot is
+    // 8; otherwise at most `sa_len`), so the copy reads the union only and the two writes
+    // cover the slot exactly. The slot is not the union's memory (the contract), so the copy
+    // does not overlap.
     unsafe {
-        let sa_len = usize::from((*sa).sa_len);
         sadb_put(
             *p,
             SadbAddress {
-                sadb_address_len: ((size_of::<SadbAddress>() + padup(sa_len)) / size_of::<u64>())
-                    as u16,
+                sadb_address_len: ((size_of::<SadbAddress>() + slot) / size_of::<u64>()) as u16,
                 ..SadbAddress::default()
             },
         );
 
         *p = p.add(size_of::<SadbAddress>());
-        ptr::copy_nonoverlapping(sa.cast::<u8>(), *p, sa_len);
-        *p.add(1) = (*sa).sa_family;
-        *p = p.add(padup(sa_len));
+        ptr::copy_nonoverlapping(bytes.as_ptr(), *p, bytes.len());
+        ptr::write_bytes(p.add(bytes.len()), 0, slot - bytes.len());
+        *p = p.add(slot);
     }
 }
 
@@ -1298,3 +1328,67 @@ pub unsafe fn export_counter(p: &mut *mut u8, tdb: &Tdb) {
     unsafe { put_adv(p, scnt) };
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `export_address` of `su` over a buffer of 0xee, at offset 0: the bytes it wrote (up to
+    /// the advanced cursor) and those after them.
+    fn export(su: &SockaddrUnion) -> ([u8; 320], usize) {
+        let mut buf = [0xee; 320];
+        let base = buf.as_mut_ptr();
+        let mut p = base;
+        // SAFETY: 320 writable bytes, more than the header and the largest slot (8 + 256).
+        unsafe { export_address(&mut p, su) };
+        let n = p.addr() - base.addr();
+        (buf, n)
+    }
+
+    /// OPENBSD_BUGS row 490: at most the union's 28 bytes are written, zeros after them to the
+    /// end of the slot its `sa_len` sizes, and nothing past the slot, whatever the `sa_len`
+    /// says (the parser accepts none above 28).
+    #[test]
+    fn export_address_never_leaves_the_union() {
+        for sa_len in [2u8, 16, 28, 29, 56, 200, u8::MAX] {
+            let mut su = SockaddrUnion::new();
+            su.as_bytes_mut().fill(0x77);
+            su.set_sa_len(sa_len);
+            su.set_sa_family(0);
+            let (buf, n) = export(&su);
+            let len = usize::from(sa_len);
+            assert_eq!(n, 8 + padup(len), "sa_len {sa_len}");
+            // SAFETY: the buffer holds the header.
+            let hdr: SadbAddress = unsafe { sadb_get(buf.as_ptr()) };
+            assert_eq!(usize::from(hdr.sadb_address_len) * 8, n, "sa_len {sa_len}");
+            let copied = len.min(28);
+            assert_eq!(buf[8..8 + copied], su.as_bytes()[..copied]);
+            assert!(
+                buf[8 + copied..n].iter().all(|&b| b == 0),
+                "sa_len {sa_len}: zeros to the end of the slot"
+            );
+            assert!(
+                buf[n..].iter().all(|&b| b == 0xee),
+                "sa_len {sa_len}: nothing past the slot"
+            );
+        }
+    }
+
+    /// An `sa_len` of 0 has no slot and nothing after the header is written; for 1 the family
+    /// lands in the padding, as the C's store.
+    #[test]
+    fn export_address_of_the_shortest_addresses() {
+        let mut su = SockaddrUnion::new();
+        let (buf, n) = export(&su);
+        assert_eq!(n, 8);
+        assert!(buf[8..].iter().all(|&b| b == 0xee));
+
+        su.set_sa_len(1);
+        su.set_sa_family(AF_INET);
+        let (buf, n) = export(&su);
+        assert_eq!(n, 16);
+        assert_eq!(buf[8..16], [1, AF_INET, 0, 0, 0, 0, 0, 0]);
+    }
+}
+/* </TESTS> */

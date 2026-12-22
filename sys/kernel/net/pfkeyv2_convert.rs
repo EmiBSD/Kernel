@@ -136,24 +136,13 @@
 //!   `PF_KEY` socket). Here such a message answers `EINVAL`; every message the C survives gets
 //!   the C's answer (`docs/OPENBSD_BUGS.md` row 489).
 //! - `import_address` (`:644-674`) copies `sa_len` bytes, up to 255 for a family-0 address of a
-//!   `SADB_X_SATYPE_TCPSIGNATURE` message (the parser's `default` case accepts any length that
-//!   fills the extension), into a `union sockaddr_union` of 28: a heap overflow of the TDB.
-//!   `struct tdb` holds `tdb_dst`, then `tdb_src`, then `tdb_amxkey`, `tdb_emxkey`, `tdb_rpl`
-//!   and `tdb_seen` (`netinet/ip_ipsp.h:419-429`), and `pfkeyv2.c` imports the source before
-//!   the destination (`:1304-1307`, `:1484-1487`). So in the C an overlong destination
-//!   (`sa_len` 29 to 56) writes its bytes from 28 on over the source already imported, and
-//!   `pfkeyv2_get` then sizes and writes the source from them (`:783`, `:887`); an `sa_len`
-//!   past the union makes `export_address` copy the fields that follow it out to the process:
-//!   for the source, `tdb_amxkey` (after `tcp_signature_tdb_init`, the heap address of the
-//!   TCP-MD5 key), `tdb_emxkey`, `tdb_rpl` and the first bytes of `tdb_seen`; for the
-//!   destination, `tdb_src` first. Here the copy stops at the union and `sa_len` is kept as the
-//!   C sets it, and `export_address` writes the union's bytes and zeros up to `sa_len`. With
-//!   both addresses at most 28 bytes nothing differs. With only the source longer, the reply
-//!   has the C's length and layout, its bytes past the union zero instead of the TDB's fields.
-//!   With the destination longer, the destination keeps the C's length (zeros past the union
-//!   instead of `tdb_src` and what follows), and the source is reported as the process sent
-//!   it, where the C reports one made of the destination's tail, of another length when that
-//!   tail's first byte says so (`docs/OPENBSD_BUGS.md` row 490; the design is the user's).
+//!   `SADB_X_SATYPE_TCPSIGNATURE` message, into a `union sockaddr_union` of 28: a heap overflow
+//!   of the TDB, which `export_address` (`:679-690`) then copies back out to the process, the
+//!   fields after the union included (`docs/OPENBSD_BUGS.md` row 490 has the layout and what
+//!   leaks). Here the parser refuses such an address with `EINVAL` (the user's decision 60;
+//!   `Refusal::FamilyZeroSaLen`), so no address longer than the union reaches these two. Both
+//!   are bounded by the union all the same, as slices of its 28 bytes: every address the
+//!   parser accepts is imported and exported as the C does.
 //! - `export_address` of an `sa_len` of 0 writes no byte past its 8-byte header, where the
 //!   C's `sa_family` store lands one byte into whatever follows (the next extension's length,
 //!   written over by it, or one byte past the buffer). Such an address is one never imported
@@ -214,9 +203,6 @@ use crate::netinet6::in6_src::in6_embedscope;
 
 /// `M_PFKEY`: the malloc type of `PF_KEY`'s buffers (`sys/malloc.h`).
 const M_PFKEY: i32 = 74;
-
-/// Zeros for [`export_address`]'s bytes past the union, up to the largest `sa_len`.
-static ZEROS: [u8; 256] = [0; 256];
 
 /// The bit of extension type `t` in a seen bitmap.
 const fn bit(t: u16) -> u64 {
@@ -653,33 +639,32 @@ pub fn export_flow<S: ExtSink>(
 
 /// `import_address(sa, sadb_address)`: the extension's socket address copied over `sa`,
 /// `sa_len` bytes (or, for an `sa_len` of 0, the family's size), and `sa_len` set to that
-/// count; `sa` untouched for an `sa_len` of 0 and another family. The copy stops at the
-/// union's 28 bytes where the C's runs on (a deviation).
+/// count; `sa` untouched for an `sa_len` of 0 and another family. The parser accepts no
+/// `sa_len` above the union's 28 bytes (`Refusal::FamilyZeroSaLen`, the deviations); the
+/// count is held to them here too, so the union's `sa_len` never says more than it holds.
 pub fn import_address(sa: &mut SockaddrUnion, addr: &AddressExt<'_>) {
     let salen = match (addr.sa_len(), addr.sa_family()) {
         (0, AF_INET) => size_of::<SockaddrIn>() as u8,
         (0, AF_INET6) => size_of::<SockaddrIn6>() as u8,
         (0, _) => return,
-        (len, _) => len,
+        (len, _) => len.min(SIZEOF_SOCKADDR_IN6 as u8),
     };
     let src = addr.sockaddr();
-    let n = usize::from(salen).min(src.len()).min(SIZEOF_SOCKADDR_IN6);
+    let n = usize::from(salen).min(src.len());
     sa.as_bytes_mut()[..n].copy_from_slice(&src[..n]);
     sa.set_sa_len(salen);
 }
 
-/// `export_address(p, sa)`: address extension `t` holding `sa`'s `sa_len` bytes, padded; the
-/// bytes past the union (an `sa_len` above 28, see [`import_address`]) are zeros.
+/// `export_address(p, sa)`: address extension `t` holding `sa`'s `sa_len` bytes, padded, and
+/// never a byte past the union ([`SockaddrUnion::sa_bytes`]).
 pub fn export_address<S: ExtSink>(s: &mut S, t: u16, sa: &SockaddrUnion) -> Result<(), Errno> {
-    let len = usize::from(sa.sa_len());
     // The C stores `sa_family` after the copy: for an `sa_len` of 1 it lands in the padding.
-    let bytes = if len == 1 {
+    let bytes = if sa.sa_len() == 1 {
         &sa.as_bytes()[..2]
     } else {
         sa.sa_bytes()
     };
-    let past = len.saturating_sub(bytes.len());
-    put(s, t, &SadbAddress::default(), &[bytes, &ZEROS[..past]])
+    put(s, t, &SadbAddress::default(), &[bytes])
 }
 
 /// `hdr` as extension `t`'s fixed header and `tail` after it: what each `export_*` writes.
@@ -707,8 +692,8 @@ mod tests {
     };
     use sysdefs::netinet::ip_ipsp::{IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT};
 
-    use super::super::pfkeyv2_parsemessage::pfkeyv2_check;
     use super::super::pfkeyv2_parsemessage::testmsg::{Builder, Rng, layout, pod_bytes, valid};
+    use super::super::pfkeyv2_parsemessage::{Refusal, pfkeyv2_check};
     use super::*;
     use crate::testutil;
 
@@ -1211,8 +1196,9 @@ mod tests {
         assert_eq!((g.src, g.dst), (f.src, f.dst));
     }
 
-    /// `import_address`: the copy, the family fallback for `sa_len` 0 and its no-op, and the
-    /// union's bound (OPENBSD_BUGS row 490); `export_address` writes it back.
+    /// `import_address`: the copy, the family fallback for `sa_len` 0 and its no-op, the
+    /// longest family-0 address and the refusal of a longer one (OPENBSD_BUGS row 490);
+    /// `export_address` writes it back.
     #[test]
     fn address_import_and_export() {
         let a = SadbAddress::default();
@@ -1243,23 +1229,43 @@ mod tests {
         let u = dst(&tcpsig(&[0u8; 16]));
         assert!(u.as_bytes().iter().all(|&b| b == 0xee));
 
-        // Family 0, sa_len 200: 28 bytes copied, sa_len kept.
-        let mut long: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
-        long[0] = 200;
-        long[1] = 0;
-        let u = dst(&tcpsig(&long));
-        assert_eq!(u.sa_len(), 200);
-        assert_eq!(u.as_bytes()[1..], long[1..28]);
+        // Family 0, the whole union: its 28 bytes and no padding byte after them.
+        let zero = |sa_len: u8, n: usize| {
+            let mut a: Vec<u8> = (0..n).map(|i| 0x40 + i as u8).collect();
+            a[0] = sa_len;
+            a[1] = 0;
+            a
+        };
+        let whole = zero(28, 32);
+        let u = dst(&tcpsig(&whole));
+        assert_eq!(u.as_bytes()[..], whole[..28]);
 
-        // Exported: the C's length, the union's bytes, then zeros up to sa_len.
-        let mut b = buf(512);
+        // Exported: the 28 bytes, then zeros to the extension's end.
+        let mut b = buf(64);
         let mut w = ExtWriter::new(&mut b).unwrap();
         export_address(&mut w, SADB_EXT_ADDRESS_DST, &u).unwrap();
         let h = w.finish(&SadbMsg::default());
         let raw = h.raw(SADB_EXT_ADDRESS_DST).unwrap();
-        assert_eq!(raw.len(), 8 + 200);
+        assert_eq!(raw.len(), 8 + 32);
         assert_eq!(raw[8..36], u.as_bytes()[..]);
-        assert!(raw[36..].iter().all(|&b| b == 0));
+        assert_eq!(raw[36..], [0; 4]);
+
+        // One byte more never reaches the conversion.
+        assert_eq!(
+            pfkeyv2_check(&tcpsig(&zero(29, 32)), PID).err(),
+            Some(Refusal::FamilyZeroSaLen)
+        );
+
+        // A union whose sa_len lies is still exported within its 28 bytes.
+        let mut lies = u;
+        lies.set_sa_len(200);
+        let mut b = buf(64);
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_address(&mut w, SADB_EXT_ADDRESS_DST, &lies).unwrap();
+        let h = w.finish(&SadbMsg::default());
+        let raw = h.raw(SADB_EXT_ADDRESS_DST).unwrap();
+        assert_eq!(raw.len(), 8 + 32);
+        assert_eq!(raw[8..36], lies.as_bytes()[..]);
 
         // sa_len 1: the family lands in the padding, as the C's store.
         let mut one = SockaddrUnion::new();

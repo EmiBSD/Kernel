@@ -131,8 +131,8 @@
 //!   caller and is gone (`lineage.toml`); its safe equivalent is a slice copy into
 //!   [`SockaddrUnion::as_bytes_mut`]. LZ's writable raw-pointer view, `as_sockaddr_mut_ptr`,
 //!   had no caller either and is gone (`lineage.toml`). The read-only one,
-//!   [`SockaddrUnion::as_sockaddr_ptr`], stays for `bsd`'s twelve calls (`PF_KEY`'s
-//!   `export_address` and IPsec's path MTU check in `ip6_output`) until N8.7
+//!   [`SockaddrUnion::as_sockaddr_ptr`], stays for `bsd`'s one call (IPsec's path MTU check
+//!   in `ip6_output`; `PF_KEY`'s `export_address` borrows the union since N8.6a2) until N8.7
 //!   (`docs/SCAFFOLDING.md`).
 
 use core::mem::size_of;
