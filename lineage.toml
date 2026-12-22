@@ -15626,6 +15626,56 @@ lz = "sys/net/pf_table.rs::pfr_destroy_ktables_aux"
 native = ["sys/kernel/net/pf/pf_table.rs::PfrQueue::clear", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables_aux"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ioq"
+native = ["pfr_add_addrs", "sys/bsd/net/pf_table.rs::pfr_destroy_ioq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_NULLTABLE"
+native = ["pfr_scratch_ktable", "sys/bsd/net/pf_table.rs::PFR_NULLTABLE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_addrs"
+native = ["pfr_clr_addrs", "pfr_active_table", "sys/bsd/net/pf_table.rs::pfr_clr_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_add_addrs"
+native = ["pfr_add_addrs", "pfr_make_kentries", "pfr_add_kentries", "pfr_add_feedback", "sys/bsd/net/pf_table.rs::pfr_add_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_del_addrs"
+native = ["pfr_del_addrs", "pfr_del_step", "sys/bsd/net/pf_table.rs::pfr_del_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_set_addrs"
+native = ["pfr_set_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_addrs"
+native = ["pfr_get_addrs", "pfr_copy_kentries", "sys/bsd/net/pf_table.rs::pfr_get_addrs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_astats"
+native = ["pfr_get_astats", "pfr_copy_kentries", "pfr_astats_image", "sys/bsd/net/pf_table.rs::pfr_get_astats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_astats"
+native = ["pfr_clr_astats", "pfr_clr_step", "sys/bsd/net/pf_table.rs::pfr_clr_astats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_walktree"
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/bsd/net/pf_table.rs::pfr_walktree"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"

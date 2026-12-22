@@ -150,6 +150,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
 | anchor by path (`pf_find_anchor`, N8.5b) | `RB_FIND` with a `malloc`ed `struct pf_anchor` as the key (a `strlcpy` of the path) | `PF_ANCHORS.find_by` over the path itself | O(log n); no allocation nor copy; `pf_get_leaf_ruleset` one descent per component missing, as the C |
 | kif by name (`pfi_kif_find`, N8.5b) | `RB_FIND` with a key on the stack | `PFI_IFS.find_by` over the name itself | O(log n); no key |
+| table by name (`pfr_lookup_table`, N8.5b) | `RB_FIND` with a `struct pfr_table` cast to a table | `PFR_KTABLES.find_by` over the request's table itself | O(log n); the caller's handle, one count pair, ioctl paths only |
+| address in a table (`pfr_match_addr`, `pfr_kentry_byaddr`, `pfr_update_stats`, N8.5b) | `rn_match` with a key on the stack, no lock | `RadixTree::matches` with a `PfrKey` on the stack under the tree's `Rwlocked`, the entry lent | O(prefix length); + the tree's lock, one shared pair a lookup (the user's decision of 2026-11-24); no count, no allocation |
+| entries of a table (`pfr_walktree`: get, mark, enqueue, sweep, `pfr_dynaddr_update`, N8.5b) | `rn_walktree` with a callback | `pfr_entries`, an iterator over `RadixTree::first` and `next` | O(1) amortised a step, O(n) the walk |
+| entry by its number (`pfr_kentry_byidx`, each step of `pfr_pool_get` from entry to entry, N8.5b) | `rn_walktree` from the first entry, stopped at the number | the same walk, `nth` | O(n) a step, the C's; under the one shared hold of the call |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
 
 | Operation | C | Here | Extra against the C |
@@ -168,6 +172,8 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, `parent.take()` | the anchor's handle of its parent, given back (one count) |
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
+| a table's work queue, an element on and off (N8.5b) | `SLIST_INSERT_HEAD`, `SLIST_FOREACH` | `PfrQueue::push`, `pop` | a parked reference (one count pair), the identity's compare-and-swap and `Release` store; ioctl and commit paths only |
+| `pfr_insert_kentry`, `pfr_remove_kentry` (N8.5b) | `rn_lookup`, `pool_get`, `rn_addroute`; `rn_lookup`, the queue of one, `rn_delete`, `pool_put` | the same steps, the lookup and the insert under one exclusive hold of the tree; the removal's lookup under a shared one | the tree's lock: one exclusive pair for the insert, a shared and an exclusive one for the removal |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 
