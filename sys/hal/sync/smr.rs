@@ -193,9 +193,9 @@
 //!   lifetime ([`SmrPtr::load`]) or under the writer's lock, which the pointer is keyed to as
 //!   a `Guarded` cell is ([`SmrPtr::load_locked`]); a store gives the old target back as an
 //!   [`SmrRetired`], whose only way out is the deferred release (its drop defers it), so an
-//!   object can be neither freed early nor leaked by accident. `bsd`'s `SmrPtr`,
-//!   `SmrSlistHead` and `SmrSlistEntry` (`sys/sys/smr.rs`) stay for their users until those
-//!   move (N6.3, N8).
+//!   object can be neither freed early nor leaked by accident. `bsd`'s `SmrSlistHead` and
+//!   `SmrSlistEntry` (`sys/sys/smr.rs`) stay for their user, pflow(4), until it moves (N8.7);
+//!   its `SmrPtr` went with its last, `bsd`'s art (N8.4b).
 //! - N6.3b: `SMR_PTR_GET`/`SMR_PTR_SET_LOCKED` over a pointer to a *counted* object that
 //!   several words name at once (`rt_next` and `an_value` of the routing table's `rtentry`,
 //!   whose `rt_refcnt` the table holds; the ART's heap entries, one node named by every

@@ -2055,7 +2055,7 @@ pub(crate) mod tests {
 
     /// ND's fixture with an interface whose addresses are all preferred (every DAD run), and
     /// ICMPv6's state fresh.
-    pub(crate) fn net6() -> (MutexGuard<'static, ()>, &'static Ifnet) {
+    pub(crate) fn net6() -> ([MutexGuard<'static, ()>; 2], &'static Ifnet) {
         let g = setup();
         icmp6_init();
         icmp6_test_reset();

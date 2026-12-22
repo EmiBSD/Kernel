@@ -2251,9 +2251,10 @@ mod tests {
         assert_eq!(set(ifp, &r), Ok(()));
         assert!(sc.running() && sc.sc_lock.read().so.is_some());
 
-        // socreate: the tests' IPv6 domain has no protocol.
+        // socreate: no control block for the new family's socket.
         let six = to(ss6([0xfd; 16], PORT));
-        assert_eq!(set(ifp, &six), Err(Errno::EPROTONOSUPPORT));
+        fail_pool("inpcb", 1);
+        assert_eq!(set(ifp, &six), Err(Errno::ENOBUFS));
         assert!(sc.sc_lock.read().so.is_none());
         assert_eq!(ifp.if_flags.get(), IFF_UP);
         assert_eq!(get(ifp).flowdst, six.flowdst);

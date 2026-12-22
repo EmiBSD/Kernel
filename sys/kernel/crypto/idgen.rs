@@ -60,8 +60,8 @@
 //!   accident, and `init` wipes the old key as it replaces the context. The generators live
 //!   in `static`s, which are never dropped, as the C's never freed `static` contexts.
 //! - N8.1 (decision 59): the context's words are wiped with `hal::mem::explicit_bzero_pod`
-//!   (volatile stores) where `kernel::crypto::wipe` (`*x = T::default()` and `black_box`, best
-//!   effort) did it; the key stays `hal::mem::explicit_bzero`. The module stays in the kernel
+//!   (volatile stores) where an assignment and `black_box` (`*x = T::default()`, best effort)
+//!   did it; the key stays `hal::mem::explicit_bzero`. The module stays in the kernel
 //!   (it holds the generators' state and reads the clock), out of the `crypto` leaf crate.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
