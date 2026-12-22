@@ -4818,18 +4818,33 @@ mod tests {
     /// N8.6d's differential test: this socket (LZ's port, the running one until N8.7) and the
     /// kernel's (`kernel::net::pfkeyv2`) given the same messages, four sockets a side: the same
     /// answer of `write(2)` and the same bytes on every socket. A difference is the C's to
-    /// decide. The messages that N8.6d's runs B and C handle are compared when they are refused
-    /// before their handler; those runs add them. Deleted with this file at N8.7.
+    /// decide. Not compared, each until its slice is in: the messages about policies and a flush
+    /// of every type (N8.6d's run C), and a new SA of type ESP or AH (N8.6c1, whose transforms
+    /// the kernel's `tdb_init` does not have). Deleted with this file at N8.7.
     mod pfkey_diff {
+        use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::domain::Domain as _;
+        use kernel::net::pf::tag as ktag;
         use kernel::net::pfkeyv2 as native;
         use kernel::net::pfkeyv2_parsemessage as parser;
         use kernel::net::pfkeyv2_parsemessage::testmsg::{self, Builder, Rng};
         use kernel::net::socket as nsock;
-        use sysdefs::net::pfkeyv2::{SADB_X_EXT_RDOMAIN, SADB_X_SPDDUMP, SadbXRdomain};
+        use kernel::netinet::ip_ipsp as ki;
+        use kernel::netinet::ip_ipsp::TDB_POOL;
+        use sysdefs::net::pfkeyv2::{
+            SADB_X_EXT_COUNTER, SADB_X_EXT_DST2, SADB_X_EXT_LIFETIME_LASTUSE, SADB_X_EXT_RDOMAIN,
+            SADB_X_EXT_REPLAY, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_TAG,
+            SADB_X_EXT_UDPENCAP, SADB_X_SPDDUMP, SadbXRdomain, SadbXReplay, SadbXTag,
+        };
 
         use super::*;
         use crate::kern::proc_glue::BsdProcGlue as G;
+        use crate::net::pf_ioctl::{PF_TAG_PL, PF_TAGS};
+        use crate::net::pfvar::{PfTagname, pf_pool_init};
+        use crate::netinet::ip_ipsp::{tdb_delete, tdb_walk};
+
+        const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
+        const IPIP: u8 = SADB_X_SATYPE_IPIP;
 
         /// The routing table of each of a side's sockets, each table its own domain.
         const TABLES: [u32; 4] = [0, 0, 0, 1];
@@ -4837,14 +4852,17 @@ mod tests {
         /// What a message comes to: `write(2)`'s answer and what each socket then holds.
         type Outcome = (Result<(), Errno>, [Vec<Vec<u8>>; 4]);
 
-        /// The two sides, their sockets opened by the same process.
+        /// The two sides, their sockets opened by the same process, and the SAs the kernel's
+        /// pool lent before.
         struct Pair {
             bsd: [&'static Socket; 4],
             kernel: [nsock::SocketRef<G>; 4],
+            nout: u64,
         }
 
         impl Pair {
-            /// The fixture's network with a second routing domain, then the sockets.
+            /// The fixture's network with a second routing domain, both sides' tables of SAs
+            /// and of `pf`'s tags empty, then the sockets.
             fn open() -> Pair {
                 if !rtable_exists(1) {
                     hal::sync::klock::kernel_lock();
@@ -4852,9 +4870,17 @@ mod tests {
                     kernel::net::rtable::rtable_l2set(1, 1, 0);
                     hal::sync::klock::kernel_unlock();
                 }
+                PF_TAGS.init();
+                pf_pool_init::<PfTagname>(&PF_TAG_PL, IPL_SOFTNET, 0, "pftag");
+                ktag::pf_tag_init().expect("the kernel's tags");
+                ktag::pf_tag_test_reset();
+                // Made once for the process: a later call's EBUSY leaves the pool as it is.
+                let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
+                ki::tdb_test_reset();
                 native::pfkey_init::<G>();
                 native::pfkey_test_reset::<G>();
                 Pair {
+                    nout: TDB_POOL.nout(),
                     bsd: TABLES.map(|t| {
                         in_table(t, || {
                             socreate(i32::from(PF_KEY), SOCK_RAW, i32::from(PF_KEY_V2))
@@ -4865,19 +4891,58 @@ mod tests {
                 }
             }
 
-            /// `m` written on socket `i` of each side: the same outcome, which it returns.
+            /// `m` written on socket `i` of each side: the same outcome, which it returns as
+            /// this side's messages say it.
+            #[track_caller]
             fn send(&self, i: usize, m: &[u8], what: &str) -> Outcome {
                 let b = (send(self.bsd[i], m), self.bsd.map(drain));
                 let k = (
                     send(&self.kernel[i], m),
                     self.kernel.each_ref().map(|so| drain(so)),
                 );
-                assert_eq!(b, k, "{what}: {m:02x?} from socket {i}");
-                b
+                // A dump of every type ends with the message numbered 0 on both sides. That of
+                // one type ends so only when the walk does, which is each side's own order
+                // (OPENBSD_BUGS row 783).
+                if m.len() >= 16 && m[1] == SADB_DUMP && m[3] == SADB_SATYPE_UNSPEC {
+                    assert_eq!(b.1.each_ref().map(ends), k.1.each_ref().map(ends));
+                }
+                let said = b.clone();
+                assert_eq!(
+                    (b.0, b.1.map(settled)),
+                    (k.0, k.1.map(settled)),
+                    "{what}: {m:02x?} from socket {i}"
+                );
+                said
             }
 
-            /// The sockets closed, the registered ones of both sides counted alike before it.
+            /// The SAs of both sides deleted, larval ones too, which no flush of a type finds;
+            /// the kernel's pool has every one of its own back.
+            fn empty(&self) {
+                for rdomain in [0, 1] {
+                    net_lock();
+                    let r = tdb_walk(rdomain, |tdb, _| {
+                        tdb_delete(tdb);
+                        Ok(())
+                    });
+                    net_unlock();
+                    assert_eq!(r, Ok(()));
+                    let w = NETLOCK.write();
+                    let held = NetHeld::of(&w).expect("the net lock");
+                    let r = ki::tdb_walk(&mut held.writer(), rdomain, |net, tdb, _| {
+                        ki::tdb_delete(net, tdb);
+                        Ok(())
+                    });
+                    assert_eq!(r, Ok(()));
+                }
+                assert_eq!(TDB_POOL.nout(), self.nout, "an SA is still held");
+            }
+
+            /// The SAs deleted and the sockets closed, the registered ones of both sides
+            /// counted alike before it. The kernel's collector of identities, a timeout, goes
+            /// with its tables.
             fn close(self) {
+                self.empty();
+                ki::tdb_test_reset();
                 let (_, registered) = native::pfkeyv2_next_seq();
                 let bsd = NREGISTERED.load(Ordering::Relaxed);
                 assert_eq!(i64::from(registered), i64::from(bsd));
@@ -4942,22 +5007,88 @@ mod tests {
             }
         }
 
-        /// Whether the kernel's copy handles `m` as far as this one: not when a handler of
-        /// runs B and C would, which here changes the SAs and there answers `ENOSYS`.
-        fn comparable(m: &[u8]) -> bool {
-            parser::pfkeyv2_parsemessage(m, PID).map_or(true, |h| {
-                let no_table = |t: u16| !rtable_exists(t.into());
-                matches!(
-                    h.msg().sadb_msg_type,
-                    SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
-                ) || h.rdomain().is_some_and(|r| {
-                    no_table(r.sadb_x_rdomain_dom1) || no_table(r.sadb_x_rdomain_dom2)
-                })
-            })
+        /// How many of a socket's messages end a dump: the answers numbered 0.
+        fn ends(v: &Vec<Vec<u8>>) -> usize {
+            v.iter()
+                .filter(|m| m[1] == SADB_DUMP && m[8..12] == [0; 4])
+                .count()
         }
 
-        /// A valid message of a type the kernel's copy handles, of any SA type and number:
-        /// the extensions it must have and some that it may.
+        /// The messages of a socket without what is each side's own: when an SA was made, read
+        /// from the clock twice, and the order of a dump, the hash key's, with the number that
+        /// its last message has.
+        fn settled(mut v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+            const HEADER: usize = size_of::<SadbMsg>();
+            let mut dump = false;
+            for m in &mut v {
+                // A promiscuous socket's copy is the message after a header of its own.
+                let start = if m[1] == SADB_X_PROMISC { HEADER } else { 0 };
+                let Some(m) = m.get_mut(start..).filter(|m| m.len() >= HEADER) else {
+                    continue;
+                };
+                if m[1] != SADB_GET && m[1] != SADB_DUMP {
+                    continue;
+                }
+                if m[1] == SADB_DUMP {
+                    dump = true;
+                    m[8..12].fill(0);
+                }
+                let mut at = HEADER;
+                while let Some(e) = m.get(at..at + 4) {
+                    let len = usize::from(u16::from_ne_bytes([e[0], e[1]])) * 8;
+                    if u16::from_ne_bytes([e[2], e[3]]) == SADB_EXT_LIFETIME_CURRENT {
+                        let made = at + offset_of!(SadbLifetime, sadb_lifetime_addtime);
+                        m[made..made + 8].fill(0);
+                    }
+                    assert_ne!(len, 0, "an extension of no length");
+                    at += len;
+                }
+            }
+            if dump {
+                v.sort_unstable();
+            }
+            v
+        }
+
+        /// Whether the two copies should answer `m` alike: not when run C's part would, when
+        /// the kernel has no transform for the SA yet, when the SPI is drawn at random, or when
+        /// the C's bug is mended here (OPENBSD_BUGS rows 583, a lifetime that stops the kernel,
+        /// and 631, a tag's name without its end).
+        fn comparable(m: &[u8]) -> bool {
+            let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
+                return true;
+            };
+            let no_table = |t: u16| !rtable_exists(t.into());
+            if h.rdomain()
+                .is_some_and(|r| no_table(r.sadb_x_rdomain_dom1) || no_table(r.sadb_x_rdomain_dom2))
+            {
+                return true;
+            }
+            let satype = h.msg().sadb_msg_satype;
+            match h.msg().sadb_msg_type {
+                SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
+                | SADB_DELETE | SADB_GET | SADB_DUMP | SADB_X_GRPSPIS => true,
+                SADB_FLUSH => satype != SADB_SATYPE_UNSPEC,
+                SADB_GETSPI => h.spirange().is_some_and(|s| {
+                    let (min, max) = (s.sadb_spirange_min, s.sadb_spirange_max);
+                    min > max || min.max(256) >= max
+                }),
+                SADB_ADD | SADB_UPDATE => {
+                    let bounds = [parser::LifetimeSlot::Hard, parser::LifetimeSlot::Soft];
+                    satype != SADB_SATYPE_ESP
+                        && satype != SADB_SATYPE_AH
+                        && h.tag().is_none_or(|name| name.contains(&0))
+                        && bounds.iter().all(|&l| {
+                            h.lifetime(l)
+                                .is_none_or(|l| l.sadb_lifetime_addtime as i32 >= 0)
+                        })
+                }
+                _ => false,
+            }
+        }
+
+        /// A valid message that is about no SA and no policy, of any SA type and number: the
+        /// extensions it must have and some that it may.
         fn handled(r: &mut Rng) -> Vec<u8> {
             let types = [SADB_REGISTER, SADB_ACQUIRE, SADB_EXPIRE, SADB_X_PROMISC];
             let ty = types[r.below(4) as usize];
@@ -4971,6 +5102,153 @@ mod tests {
                 {
                     b = testmsg::valid_ext(r, b, t, ty, satype);
                 }
+            }
+            b.build()
+        }
+
+        /// Address extension `t` of one of three addresses, an IPv6 one among them.
+        fn addressed(r: &mut Rng, b: Builder, t: u16) -> Builder {
+            let hdr = SadbAddress::default();
+            match r.below(3) as u32 {
+                0 => {
+                    let mut a = testmsg::sin6(r, t);
+                    a.sin6_addr.s6_addr = [0xfd; 16];
+                    a.sin6_scope_id = 0;
+                    b.ext(t, &hdr, &testmsg::pod_bytes(&a))
+                }
+                n => {
+                    let mut a = testmsg::sin(r, t);
+                    a.sin_addr.s_addr = htonl(0x0a00_0000 + n);
+                    b.ext(t, &hdr, &testmsg::pod_bytes(&a))
+                }
+            }
+        }
+
+        /// A request about one of a few SAs, so that those of a run meet the SAs of the ones
+        /// before: two numbers, three addresses, the routing domains 0 and 1.
+        fn about_an_sa(r: &mut Rng) -> Vec<u8> {
+            const REQUESTS: [u8; 16] = [
+                SADB_GETSPI,
+                SADB_GETSPI,
+                SADB_ADD,
+                SADB_ADD,
+                SADB_ADD,
+                SADB_ADD,
+                SADB_UPDATE,
+                SADB_UPDATE,
+                SADB_UPDATE,
+                SADB_DELETE,
+                SADB_GET,
+                SADB_GET,
+                SADB_FLUSH,
+                SADB_DUMP,
+                SADB_X_GRPSPIS,
+                SADB_X_GRPSPIS,
+            ];
+            const SATYPES: [u8; 8] = [TCP, TCP, TCP, TCP, IPIP, IPIP, IPIP, 3];
+            const ANY: [u8; 4] = [SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_X_SATYPE_IPCOMP, 0];
+            let ty = REQUESTS[r.below(16) as usize];
+            let satype = if r.one_in(16) {
+                ANY[r.below(4) as usize]
+            } else {
+                SATYPES[r.below(8) as usize]
+            };
+            let seq = r.next_u64() as u32;
+            let has = |of: &[u64], t: u16| of[usize::from(ty)] >> t & 1 != 0;
+            let (flow, flow6) = (r.one_in(4), r.one_in(4));
+            let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
+            for t in 1..=SADB_EXT_MAX as u16 {
+                let odds = match t {
+                    // Most of a flow, or none of it.
+                    SADB_X_EXT_SRC_MASK..=SADB_X_EXT_DST_FLOW if flow => 1,
+                    SADB_X_EXT_SRC_MASK..=SADB_X_EXT_DST_FLOW => 0,
+                    SADB_EXT_KEY_AUTH if ty == SADB_ADD => 1,
+                    // What refuses the request, or its answer (OPENBSD_BUGS row 781).
+                    SADB_X_EXT_LIFETIME_LASTUSE
+                    | SADB_X_EXT_REPLAY
+                    | SADB_X_EXT_COUNTER
+                    | SADB_X_EXT_UDPENCAP => 24,
+                    SADB_EXT_IDENTITY_SRC | SADB_EXT_IDENTITY_DST => 6,
+                    _ => 3,
+                };
+                let may = has(&parser::SADB_EXTS_ALLOWED_IN, t);
+                if !(has(&parser::SADB_EXTS_REQUIRED_IN, t) || may && odds != 0 && r.one_in(odds)) {
+                    continue;
+                }
+                b = match t {
+                    SADB_EXT_SA | SADB_X_EXT_SA2 => {
+                        let mut sa = testmsg::sa(r, ty);
+                        sa.sadb_sa_spi = htonl(0x1000 + r.below(2) as u32);
+                        b.ext(t, &sa, &[])
+                    }
+                    SADB_EXT_ADDRESS_SRC
+                    | SADB_EXT_ADDRESS_DST
+                    | SADB_EXT_ADDRESS_PROXY
+                    | SADB_X_EXT_DST2 => addressed(r, b, t),
+                    SADB_X_EXT_SRC_MASK | SADB_X_EXT_DST_MASK | SADB_X_EXT_SRC_FLOW
+                    | SADB_X_EXT_DST_FLOW => {
+                        let a = if flow6 {
+                            testmsg::pod_bytes(&testmsg::sin6(r, t))
+                        } else {
+                            testmsg::pod_bytes(&testmsg::sin(r, t))
+                        };
+                        b.ext(t, &SadbAddress::default(), &a)
+                    }
+                    SADB_EXT_LIFETIME_CURRENT | SADB_EXT_LIFETIME_HARD | SADB_EXT_LIFETIME_SOFT => {
+                        let mut some = || if r.one_in(2) { 0 } else { r.below(1 << 31) };
+                        let l = SadbLifetime {
+                            sadb_lifetime_allocations: some() as u32,
+                            sadb_lifetime_bytes: some() << 8,
+                            sadb_lifetime_addtime: some(),
+                            sadb_lifetime_usetime: some(),
+                            ..SadbLifetime::default()
+                        };
+                        b.ext(t, &l, &[])
+                    }
+                    SADB_EXT_KEY_AUTH if !r.one_in(8) => {
+                        let key = SadbKey {
+                            sadb_key_bits: 128,
+                            ..SadbKey::default()
+                        };
+                        b.ext(t, &key, &r.bytes(16))
+                    }
+                    SADB_EXT_SPIRANGE => {
+                        let spi = 0x1000 + r.below(2) as u32;
+                        let (min, max) =
+                            [(spi, spi), (spi, spi), (spi, 1), (0, 255)][r.below(4) as usize];
+                        let s = SadbSpirange {
+                            sadb_spirange_min: min,
+                            sadb_spirange_max: max,
+                            ..SadbSpirange::default()
+                        };
+                        b.ext(t, &s, &[])
+                    }
+                    SADB_X_EXT_SATYPE2 => {
+                        let p = SadbProtocol {
+                            sadb_protocol_proto: SATYPES[r.below(8) as usize],
+                            ..SadbProtocol::default()
+                        };
+                        b.ext(t, &p, &[])
+                    }
+                    SADB_X_EXT_RDOMAIN => {
+                        let d = SadbXRdomain {
+                            sadb_x_rdomain_dom1: r.below(2) as u16,
+                            sadb_x_rdomain_dom2: r.below(2) as u16,
+                            ..SadbXRdomain::default()
+                        };
+                        b.ext(t, &d, &[])
+                    }
+                    SADB_X_EXT_TAG => {
+                        let name = [&b"in\0\0\0\0\0\0"[..], b"\0nothing", b"a longer name\0\0\0"]
+                            [r.below(3) as usize];
+                        let tag = SadbXTag {
+                            sadb_x_tag_taglen: name.len() as u32,
+                            ..SadbXTag::default()
+                        };
+                        b.ext(t, &tag, name)
+                    }
+                    _ => testmsg::valid_ext(r, b, t, ty, satype),
+                };
             }
             b.build()
         }
@@ -5057,6 +5335,153 @@ mod tests {
             teardown();
         }
 
+        /// The life of a few SAs, request by request, with what each comes to on both sides.
+        #[test]
+        fn the_same_answers_about_sas() {
+            let _g = setup();
+            let p = Pair::open();
+            let mut r = Rng(0x5a);
+            const A: u32 = 0x0a00_0001;
+            const B: u32 = 0x0a00_0002;
+            let new = |ty: u8, satype: u8| Builder::new(ty, satype, PID);
+            let addr = |r: &mut Rng, b: Builder, t: u16, a: u32| {
+                let mut sin = testmsg::sin(r, t);
+                sin.sin_addr.s_addr = htonl(a);
+                b.ext(t, &SadbAddress::default(), &testmsg::pod_bytes(&sin))
+            };
+            let sa = |b: Builder, t: u16, spi: u32| {
+                let sa = SadbSa {
+                    sadb_sa_spi: htonl(spi),
+                    sadb_sa_state: SADB_SASTATE_MATURE,
+                    sadb_sa_replay: 64,
+                    ..SadbSa::default()
+                };
+                b.ext(t, &sa, &[])
+            };
+            let key = |b: Builder| {
+                let k = SadbKey {
+                    sadb_key_bits: 128,
+                    ..SadbKey::default()
+                };
+                b.ext(SADB_EXT_KEY_AUTH, &k, &[0x5c; 16])
+            };
+            let spi = |b: Builder, min: u32, max: u32| {
+                let s = SadbSpirange {
+                    sadb_spirange_min: min,
+                    sadb_spirange_max: max,
+                    ..SadbSpirange::default()
+                };
+                b.ext(SADB_EXT_SPIRANGE, &s, &[])
+            };
+            // A request from socket 0: what `write(2)` says, then the error in the answer, or
+            // how many messages the socket got.
+            let ask = |b: Builder, what: &str| {
+                let m = b.build();
+                let o = p.send(0, &m, what);
+                o.0?;
+                match o.1[0].iter().find(|a| a[1] == m[1] && a[2] != 0) {
+                    Some(a) => Ok((i32::from(a[2]), 0)),
+                    None => Ok((0, o.1[0].len())),
+                }
+            };
+            let of = |r: &mut Rng, ty: u8, satype: u8, n: u32| {
+                addr(
+                    r,
+                    sa(new(ty, satype), SADB_EXT_SA, n),
+                    SADB_EXT_ADDRESS_DST,
+                    B,
+                )
+            };
+            let done = Ok((0, 1));
+            let says = |e: Errno| Ok((e as i32, 0));
+
+            for satype in [
+                TCP,
+                IPIP,
+                SADB_SATYPE_ESP,
+                SADB_SATYPE_AH,
+                SADB_X_SATYPE_IPCOMP,
+                3,
+            ] {
+                let mut reserve = |min: u32, max: u32| {
+                    let b = addr(&mut r, new(SADB_GETSPI, satype), SADB_EXT_ADDRESS_SRC, A);
+                    let b = addr(&mut r, b, SADB_EXT_ADDRESS_DST, B);
+                    ask(spi(b, min, max), "an SPI")
+                };
+                // IPComp is off as the kernel boots, and type 3 has no SAs.
+                if satype == 3 || satype == SADB_X_SATYPE_IPCOMP {
+                    assert_eq!(reserve(0x1000, 0x1000), says(Errno::EOPNOTSUPP));
+                    continue;
+                }
+                assert_eq!(reserve(0x1000, 0x1000), done);
+                assert_eq!(reserve(0x1000, 0x1000), says(Errno::EEXIST));
+                assert_eq!(reserve(0x1000, 1), Err(Errno::EINVAL));
+                assert_eq!(reserve(0, 255), Err(Errno::EINVAL));
+            }
+            // A larval SA filled in, changed, read, and refused another key.
+            for satype in [TCP, IPIP] {
+                let b = of(&mut r, SADB_UPDATE, satype, 0x1000);
+                let b = key(addr(&mut r, b, SADB_EXT_ADDRESS_SRC, A));
+                assert_eq!(ask(b, "a reserved SA's update"), done);
+                assert_eq!(ask(of(&mut r, SADB_GET, satype, 0x1000), "a get"), done);
+                let l = SadbLifetime {
+                    sadb_lifetime_addtime: 3600,
+                    ..SadbLifetime::default()
+                };
+                let b = of(&mut r, SADB_UPDATE, satype, 0x1000);
+                let b = b.ext(SADB_EXT_LIFETIME_HARD, &l, &[]);
+                assert_eq!(ask(b, "a mature SA's update"), done);
+                let b = key(of(&mut r, SADB_UPDATE, satype, 0x1000));
+                assert_eq!(ask(b, "another key"), Err(Errno::EINVAL));
+                assert_eq!(ask(of(&mut r, SADB_GET, satype, 0x1000), "a get"), done);
+
+                let b = key(of(&mut r, SADB_ADD, satype, 0x1000));
+                assert_eq!(ask(b, "an SA there is"), says(Errno::EEXIST));
+                let b = key(of(&mut r, SADB_ADD, satype, 0x1001));
+                assert_eq!(ask(b, "a new SA"), done);
+            }
+            // Installed, though the write says it is not allowed (OPENBSD_BUGS row 781).
+            let b = key(of(&mut r, SADB_ADD, TCP, 0x1002));
+            let b = b.ext(SADB_X_EXT_REPLAY, &SadbXReplay::default(), &[]);
+            assert_eq!(ask(b, "an SA with a counter"), Err(Errno::EPERM));
+            assert_eq!(ask(of(&mut r, SADB_GET, TCP, 0x1002), "a get"), done);
+
+            // Bundled, once more, in a circle; a bundled SA is not read (row 780).
+            let mut bundle = |n: u32, m: u32| {
+                let b = sa(of(&mut r, SADB_X_GRPSPIS, IPIP, n), SADB_X_EXT_SA2, m);
+                let b = addr(&mut r, b, SADB_X_EXT_DST2, B);
+                let p = SadbProtocol {
+                    sadb_protocol_proto: TCP,
+                    ..SadbProtocol::default()
+                };
+                ask(b.ext(SADB_X_EXT_SATYPE2, &p, &[]), "a bundle")
+            };
+            assert_eq!(bundle(0x1000, 0x1000), done);
+            assert_eq!(bundle(0x1000, 0x1001), done);
+            assert_eq!(bundle(0x1001, 0x1001), done);
+            assert_eq!(bundle(0x1003, 0x1001), says(Errno::ESRCH));
+            assert_eq!(bundle(0x1000, 0x1003), says(Errno::ESRCH));
+            let b = of(&mut r, SADB_GET, IPIP, 0x1001);
+            assert_eq!(ask(b, "a bundled SA"), Err(Errno::EPERM));
+
+            // Seven SAs, a message each and the last numbered 0; then those of a type alone.
+            let o = p.send(0, &new(SADB_DUMP, 0).build(), "a dump");
+            assert_eq!((o.0, o.1[0].len(), ends(&o.1[0])), (Ok(()), 7, 1));
+            assert_eq!(o.1[1..].iter().map(Vec::len).sum::<usize>(), 0);
+            assert_eq!(ask(new(SADB_DUMP, TCP), "the TCP signatures"), Ok((0, 3)));
+            assert_eq!(ask(new(SADB_FLUSH, IPIP), "a flush"), done);
+            assert_eq!(ask(new(SADB_DUMP, IPIP), "nothing left"), Ok((0, 0)));
+            assert_eq!(ask(of(&mut r, SADB_GET, TCP, 0x1001), "a get"), done);
+            for e in [done, says(Errno::ESRCH)] {
+                assert_eq!(ask(of(&mut r, SADB_DELETE, TCP, 0x1001), "a delete"), e);
+            }
+            // Another domain's requests do not find them.
+            let o = p.send(3, &of(&mut r, SADB_GET, TCP, 0x1000).build(), "a get");
+            assert_eq!((o.0, o.1[3][0][2]), (Ok(()), Errno::ESRCH as u8));
+            p.close();
+            teardown();
+        }
+
         #[test]
         fn the_same_answers_to_generated_messages() {
             let _g = setup();
@@ -5064,26 +5489,44 @@ mod tests {
                 let p = Pair::open();
                 let mut r = Rng(seed);
                 let (mut answered, mut refused, mut n) = (0, 0, 0);
-                while n < 2_000 {
-                    let m = if r.one_in(2) {
-                        handled(&mut r)
-                    } else {
-                        testmsg::message(&mut r, PID)
+                let mut done = [0; SADB_MAX as usize + 1];
+                while n < 6_000 {
+                    let m = match r.below(8) {
+                        0 => handled(&mut r),
+                        1 | 2 => testmsg::message(&mut r, PID),
+                        _ => about_an_sa(&mut r),
                     };
                     if !comparable(&m) {
                         continue;
                     }
                     n += 1;
                     let i = r.below(4) as usize;
-                    match p.send(i, &m, "a generated message").0 {
+                    let o = p.send(i, &m, "a generated message");
+                    match o.0 {
                         Ok(()) => answered += 1,
                         Err(_) => refused += 1,
+                    }
+                    if o.0.is_ok() && !o.1[i].iter().any(|a| a[1] == m[1] && a[2] != 0) {
+                        done[usize::from(m[1])] += 1;
                     }
                 }
                 assert!(
                     answered > 500 && refused > 500,
                     "{answered} answered, {refused} refused"
                 );
+                // Not only errors: every request about an SA was carried out, many times.
+                for ty in [
+                    SADB_GETSPI,
+                    SADB_UPDATE,
+                    SADB_ADD,
+                    SADB_DELETE,
+                    SADB_GET,
+                    SADB_FLUSH,
+                    SADB_DUMP,
+                    SADB_X_GRPSPIS,
+                ] {
+                    assert!(done[usize::from(ty)] >= 40, "type {ty}: {done:?}");
+                }
                 p.close();
             }
             teardown();
