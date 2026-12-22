@@ -145,6 +145,7 @@ use sysdefs::net::pfvar::{
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::tcp::{TH_ACK, TH_CWR, TH_ECE, TH_FIN, TH_PUSH, TH_RST, TH_SYN, TH_URG};
 
+use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pd::pf_aneq;
@@ -349,8 +350,13 @@ fn set_skip_steps<'a>(
     while let Some(h) = *head
         && !cur.is_some_and(|c| core::ptr::eq(c, h))
     {
-        // Every rule of a queue is an item of `PF_RULE_PL`, which is recorded.
-        *h.skip[i].get_mut(steps) = cur.and_then(PoolArc::from_ref);
+        // Every rule of a queue is an item of `PF_RULE_PL`, which is recorded. One that were
+        // not has no handle, and none would mean the end: the rules after it never matched.
+        let step = cur.map(|c| match PoolArc::from_ref(c) {
+            Some(c) => c,
+            None => kpanic(format_args!("pf_calc_skip_steps: a rule not in its pool")),
+        });
+        *h.skip[i].get_mut(steps) = step;
         *head = rules.next(walk, h);
     }
 }
