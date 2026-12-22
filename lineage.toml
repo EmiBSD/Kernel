@@ -15667,6 +15667,18 @@ status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): the ICMP query mapping (PfIcmpMapping), the translation of addresses, ports and address families over the packet's and the quoted packet's descriptors, the SACK option's sequence numbers, and the segments and errors pf sends (PfTcpSeg, the fifteen arguments); pf_build_tcp pads its options to whole words (OPENBSD_BUGS)"
 
 [[module]]
+rust = "sys/kernel/net/pf/rule.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs", "sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_print_flags"
+native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]

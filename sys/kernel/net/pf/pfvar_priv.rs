@@ -1143,8 +1143,13 @@ pub(crate) mod testpf {
 
     /// A rule of zero configuration.
     pub(crate) fn rule() -> PfRuleRef {
+        rule_of(PfRuleWire::zeroed(), |_| {})
+    }
+
+    /// A rule of the configuration `wire`, naming what `f` gives it (no object otherwise).
+    pub(crate) fn rule_of(wire: PfRuleWire, f: impl FnOnce(&mut PfRuleHandles)) -> PfRuleRef {
         let none = || PfPool::new(PfAddrHandle::None, None);
-        let h = PfRuleHandles {
+        let mut h = PfRuleHandles {
             src: PfAddrHandle::None,
             dst: PfAddrHandle::None,
             nat: none(),
@@ -1155,8 +1160,9 @@ pub(crate) mod testpf {
             anchor: None,
             overload_tbl: None,
         };
+        f(&mut h);
         PF_RULE_PL
-            .get_homed(PR_NOWAIT, || PfRule::new(PfRuleWire::zeroed(), h))
+            .get_homed(PR_NOWAIT, || PfRule::new(wire, h))
             .unwrap()
     }
 

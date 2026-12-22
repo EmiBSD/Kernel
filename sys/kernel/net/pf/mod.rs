@@ -24,6 +24,7 @@ pub mod cksum;
 pub mod pd;
 pub mod pfvar;
 pub mod pfvar_priv;
+pub mod rule;
 pub mod state;
 pub mod tag;
 pub mod translate;
