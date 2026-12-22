@@ -61,10 +61,10 @@
 //!
 //! ## Deviations
 //! - A threshold's decay is computed in 64 bits. The C's `count * diff / seconds`
-//!   (`pf.c:702`) is 32 bits: a rate over a long window (`max-src-conn-rate 100/86400`, whose
-//!   count reaches 100,000) wraps the product after half a day and keeps events that should
-//!   be gone, so a source is held over its limit (`docs/OPENBSD_BUGS.md`; `bsd`'s copy has
-//!   the same 64 bits).
+//!   (`pf.c:702`, and `pf_ioctl.c:3805`, what `DIOCGETSRCNODES` shows of it) is 32 bits: a
+//!   rate over a long window (`max-src-conn-rate 100/86400`, whose count reaches 100,000)
+//!   wraps the product after half a day and keeps events that should be gone, so a source is
+//!   held over its limit (`docs/OPENBSD_BUGS.md` 499; `bsd`'s copy has the same 64 bits).
 //! - A node taken from a state that lives on stays on the state's list, marked
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that
@@ -75,8 +75,9 @@
 //!   found none, under the same `PF_LOCK`.
 //!
 //! ## Redesign
-//! - A threshold's arithmetic is one function of its values ([`pf_threshold_count`]), since a
-//!   source node's `conn_rate` (words written with no lock, [`PfThresholdCell`]) and a rule's
+//! - A threshold's decay is one function of its values ([`pf_threshold_decayed`], what the
+//!   ioctl shows) and the event added to it another ([`pf_threshold_count`]), since a source
+//!   node's `conn_rate` (words written with no lock, [`PfThresholdCell`]) and a rule's
 //!   `pktrate` (its configuration in the rule's wire image, its count under `PF_LOCK`) are
 //!   kept apart here.
 //! - A node is made whole, its key and its interface set before it is on the tree. The lookup
@@ -109,17 +110,20 @@ pub fn pf_init_threshold(t: &PfThresholdCell, limit: u32, seconds: u32) {
     t.last.set(getuptime() as u32);
 }
 
-/// `pf_add_threshold`'s arithmetic: the count after one event more at `now`, the one of the
-/// event before at `last` decayed by the time between over `seconds` (gone after them).
-pub fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
+/// What is left at `now` of the `count` a threshold of `seconds` had at its last event,
+/// `last`: gone after its window (`pf_add_threshold`'s arithmetic, and `DIOCGETSRCNODES`').
+pub fn pf_threshold_decayed(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
     let diff = now.wrapping_sub(last);
-    let kept = if diff >= seconds {
-        0
-    } else {
-        // Below `count`: it fits.
-        count - (u64::from(count) * u64::from(diff) / u64::from(seconds)) as u32
-    };
-    kept.wrapping_add(PF_THRESHOLD_MULT)
+    if diff >= seconds {
+        return 0;
+    }
+    // Below `count`: it fits.
+    count - (u64::from(count) * u64::from(diff) / u64::from(seconds)) as u32
+}
+
+/// `pf_add_threshold`'s arithmetic: the count after one event more at `now`.
+pub fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
+    pf_threshold_decayed(seconds, count, last, now).wrapping_add(PF_THRESHOLD_MULT)
 }
 
 /// `pf_add_threshold`: one event more, now.
@@ -271,6 +275,9 @@ mod tests {
             (86_400, 100_000, 0, 43_200, 51_000),
         ] {
             assert_eq!(pf_threshold_count(seconds, count, last, now), want);
+            // The same without the event, which is what `DIOCGETSRCNODES` shows.
+            let kept = pf_threshold_decayed(seconds, count, last, now);
+            assert_eq!(kept, want - PF_THRESHOLD_MULT);
         }
     }
 
