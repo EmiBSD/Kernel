@@ -1787,6 +1787,14 @@ pub(crate) mod tests {
 
     impl Drop for Held {
         fn drop(&mut self) {
+            // A test that fails under the net lock or the kernel lock lets them go: no guard
+            // holds them, and the next test would wait for a thread that is gone.
+            if std::thread::panicking() {
+                if netlock::held_detached() {
+                    netlock::unlock();
+                }
+                hal::sync::klock::release_all();
+            }
             timeout::timeout_test_reset();
             pfsync_test_reset();
         }
@@ -2873,6 +2881,21 @@ pub(crate) mod tests {
         let (sc, _, _) = synced();
         assert_eq!(up(sc), Ok(()));
         evt(sc, E::Up);
+    }
+
+    /// The fixture lets go what a test that fails holds: the test above panics under the net
+    /// lock, as others would that fail there.
+    #[test]
+    fn a_test_that_fails_leaves_no_lock() {
+        let r = std::panic::catch_unwind(|| {
+            let _g = setup();
+            hal::sync::klock::kernel_lock();
+            netlock::lock();
+            panic!("a test that fails");
+        });
+        assert!(r.is_err());
+        assert!(!netlock::held_detached());
+        assert_eq!(hal::sync::klock::depth(), 0);
     }
 
     /// Four times the seconds the states need, whatever the MTU (OPENBSD_BUGS row 741: the C
