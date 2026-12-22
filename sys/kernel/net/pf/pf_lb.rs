@@ -147,7 +147,8 @@
 //!   port among the states of the untranslated destination (737); a `least-states` pool keeps
 //!   the state it counted for an address a search for a port left, for the redirect of an
 //!   earlier `match` rule when the later one has both pools, and for the state of a `pass` rule
-//!   with `af-to` (738); a redirect to a range gives a port under it for one under the rule's (739).
+//!   with `af-to` (738); a redirect to a range gives a port under it for one under the rule's
+//!   (739).
 //!
 //! ## Redesign
 //! - `pf_postprocess_addr` and `pf_pool_states_decrease_addr` answer nothing: the C's 0 or 1
@@ -566,8 +567,8 @@ fn weighted_next(
 ) -> Result<PfAddr, PfNoAddr> {
     let run = pool.run.get(&**w);
     let index = run.tblidx.get();
-    // The place after 1, 2, 4, ... steps: one of them is in the loop, if there is one, and is no
-    // further from its next time than the steps already made.
+    // The place is noted after 1, 2, 4, ... steps. Of a walk that goes round, one of these is on
+    // the round with at least a whole one before the next note, so it is met again.
     let (mut seen, mut steps, mut next) = (None, 0u64, 1u64);
     loop {
         let (addr, _) = table_next(w, pool, af)?;
