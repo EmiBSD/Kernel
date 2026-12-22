@@ -70,6 +70,12 @@
 //! - A header that is not in the packet's first mbuf, or shorter than the offsets the
 //!   descriptor gives, is a drop counted as `short` (an `ENOBUFS` of `pf_scrub`); the C
 //!   relies on `pf_setup_pdesc`.
+//! - The KASSERTs of `pf_frent_remove` (`pf_norm.c:438-454`, all but `fr_entries`'), of
+//!   `pf_frent_previous` (`:475-502`) and `:604`, `:633`, that a queue has fragments and
+//!   agrees with its entry points, are not repeated. An entry point that names a fragment no
+//!   longer queued is the list's `panic(9)` at its next use; one that misses a fragment lets
+//!   a new one be queued out of order, for `pf_frent_insert`'s own KASSERTs to find; an empty
+//!   queue takes the new one as its first.
 //! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
 //!   472), and a fragment cut at its head is cut once it is queued (590). A raised IPv4 hop
 //!   limit leaves the header's checksum as it is, as the C (591).
@@ -108,7 +114,7 @@ use hal::mem::pod;
 use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::NetHeld;
-use hal::sync::rwlock::ExclGuarded;
+use hal::sync::rwlock::{ExclGuarded, RW_WRITE};
 use hal::user::bytes_of_mut;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
@@ -155,7 +161,7 @@ use crate::net::pf::pfvar::{
     PF_STATE_SCRUB_PL, PF_STATUS, PfStatePeer, PfStateScrub, made, pf_addr_compare,
     pf_pool_limit_set,
 };
-use crate::net::pf::pfvar_priv::PfState;
+use crate::net::pf::pfvar_priv::{PF_LOCK, PfState};
 use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, PfTcpFlags, pf_rule_timeout};
 use crate::net::pf::state::pf_print_state;
 use crate::net::proto::SockaddrView;
@@ -525,6 +531,7 @@ fn get_or_flush<T>(g: &mut FragHeld<'_>, mut get: impl FnMut() -> Option<T>) -> 
 /// `pf_purge_expired_fragments`: frees the datagrams whose first fragment came more than the
 /// `frag` timeout ago.
 pub fn pf_purge_expired_fragments() {
+    kassert!(PF_LOCK.status() != RW_WRITE); // PF_ASSERT_UNLOCKED()
     let now = getuptime();
     pf_purge_expired_fragments_at(&mut pf_frag_lock(), now);
 }
