@@ -459,3 +459,7 @@ metadata:
 - Test data shared by the kernel's tests and `bsd`'s (a message generator, a check table) lives in the kernel file's CODE as `#[cfg(any(test, feature = "doubles"))] pub mod`; `bsd`'s tests see it through the kernel's `doubles` dev-dependency (N8.6a's differential test).
 - A seeded xorshift `Rng` method named `next` trips clippy's `should_implement_trait`: call it `next_u64` (N8.6a).
 - macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).
+- `gettime()` is 0 in the kernel's host tests: assert a `tzero` against the value it was made from, never `!= 0` (N8.5b).
+- A pool item counted by `nout` survives a failed test of the same process: read the first failure, the next tests' counts and leftover kifs may be its fallout (N8.5b).
+- A differential test against `bsd` runs as one `#[test]`: the kernel's recorded pools are made once a process, and `setup_real_memory` gives each `bsd` test another memory (N8.5b).
+- The user range `USER_BASE + 0x2_8000` is free for a kernel test that holds `testutil::MEMORY`, taken before its own turn lock (N8.5b).

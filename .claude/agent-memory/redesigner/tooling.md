@@ -727,3 +727,5 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
+- Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
