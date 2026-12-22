@@ -15258,6 +15258,81 @@ kind = "renamed"
 lz = "sys/net/rtable.rs::sa_equal"
 native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_ruleset.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ruleset.rs"]
+status = "redesigned"
+notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; pf_anchor_setup and pf_anchor_copyout are 5c's, pf_remove_anchor 5e's"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
+native = ["pf_init_ruleset", "sys/kernel/net/pf/pfvar.rs::PfRuleset::new", "sys/bsd/net/pf_ruleset.rs::pf_init_ruleset"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_ANCHOR_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHOR_PL", "sys/bsd/net/pf_ruleset.rs::PF_ANCHOR_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_ANCHORS"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHORS", "sys/bsd/net/pf_ruleset.rs::PF_ANCHORS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_MAIN_ANCHOR"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_MAIN_ANCHOR", "sys/bsd/net/pf_ruleset.rs::PF_MAIN_ANCHOR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::strrchr_slash"
+native = ["pf_get_leaf_ruleset", "sys/bsd/net/pf_ruleset.rs::strrchr_slash"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf"
+native = []
+kind = "dropped"
+reason = "the malloc'd copies of a path (rs_malloc, rs_free): the kernel's functions cut the caller's path by slices, so there is no buffer to free or to fail"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_malloc"
+native = []
+kind = "dropped"
+reason = "no path is copied (RsBuf)"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_free"
+native = []
+kind = "dropped"
+reason = "no path is copied (RsBuf)"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_pool_get_anchor"
+native = []
+kind = "dropped"
+reason = "PF_ANCHOR_PL.get_homed with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place of PR_ZERO"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_pool_put_anchor"
+native = []
+kind = "dropped"
+reason = "the drop of the last PfAnchorRef puts the item back"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_anchor_take"
+native = []
+kind = "dropped"
+reason = "PfAnchorRef's clone (PoolArc): the count the C's refcnt_take raises"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_anchor_rele"
+native = []
+kind = "dropped"
+reason = "PfAnchorRef's drop (PoolArc): the last handle puts the anchor back; the main anchor's is held by PF_MAIN_ANCHOR for ever"
+
 [[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
