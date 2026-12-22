@@ -25227,6 +25227,13 @@ status = "redesigned"
 notes = "N6.4a: ip_ecn.h and ip_ecn.c moved whole into the kernel over hal::sys::netinet_ip's image, with LZ's two tests (the header's bytes through bytes_of, not a transmute); the tunnels reach it through sys/netinet/mod.rs's re-export"
 
 [[module]]
+rust = "sys/kernel/netinet/ip_ah.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ah.rs"]
+status = "redesigned"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); the transform is N8.6c1c's; a differential test in bsd's <TESTS>"
+
+[[module]]
 rust = "sys/kernel/netinet/ip_esp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_esp.rs"]
