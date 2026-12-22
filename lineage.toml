@@ -12860,20 +12860,47 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/route.rs", "sys/kernel/crypto/cryptodev.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "export_sa", paid_by = "N8" },
+    { item = "export_lifetime", paid_by = "N8" },
+    { item = "import_flow", paid_by = "N8" },
+    { item = "export_encap", paid_by = "N8" },
+    { item = "export_flow", paid_by = "N8" },
+    { item = "import_address", paid_by = "N8" },
+    { item = "export_address", paid_by = "N8" },
+    { item = "import_identity", paid_by = "N8" },
+    { item = "id_size", paid_by = "N8" },
+    { item = "import_identities", paid_by = "N8" },
+    { item = "export_identity", paid_by = "N8" },
+    { item = "export_identities", paid_by = "N8" },
+    { item = "import_key", paid_by = "N8" },
+    { item = "export_key", paid_by = "N8" },
+    { item = "put_adv", paid_by = "N8" },
+    { item = "export_udpencap", paid_by = "N8" },
+    { item = "export_replay", paid_by = "N8" },
+    { item = "export_mtu", paid_by = "N8" },
+    { item = "export_rdomain", paid_by = "N8" },
+    { item = "import_tag", paid_by = "N8" },
+    { item = "export_tag", paid_by = "N8" },
+    { item = "export_tap", paid_by = "N8" },
+    { item = "export_iface", paid_by = "N8" },
+    { item = "export_satype", paid_by = "N8" },
+    { item = "export_counter", paid_by = "N8" },
+]
+notes = "N8.6a2 (the user's decision 60 of 2026-12-21, OPENBSD_BUGS 490): export_address borrows the SockaddrUnion (LZ: a *const Sockaddr of sa_len readable bytes, an over-read of the 28-byte union for a longer sa_len) and writes at most its 28 bytes, zeros to the end of the slot; redesigned under U34, not forbid, its remaining unsafe listed; before it was adapted (route, cryptodev); deleted at N8.7"
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_convert.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL where the C dereferences NULL, OPENBSD_BUGS 489), export_flow and export_encap through the sink, import_address bounded by the union and export_address zero past it (OPENBSD_BUGS 490); the SA-bound conversions are N8.6b's"
+notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2); the SA-bound conversions are N8.6b's"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_convert.rs::put_adv"
@@ -12883,16 +12910,16 @@ kind = "merged"
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_parsemessage.rs"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/net/pfkeyv2_parsemessage.rs"]
-notes = "N8.6a: a <TESTS> zone of its own, the differential test against the kernel's parser (the same verdict and offsets over 10,000 generated messages and the check table, the same four tables); its code untouched; deleted with the file at N8.7"
+status = "redesigned"
+unsafe_left = [{ item = "get", paid_by = "N8" }]
+notes = "N8.6a: a <TESTS> zone of its own, the differential test against the kernel's parser (the same verdict and offsets over 10,000 generated messages and the check table, the same four tables); N8.6a2 (the user's decision 60 of 2026-12-21, OPENBSD_BUGS 490): a family-0 address whose sa_len is above sizeof(union sockaddr_union) is EINVAL, as in the kernel's parser; redesigned under U34, not forbid, its remaining unsafe listed; before it was adapted (proc, proc_glue, the kernel's parser); deleted at N8.7"
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); a seeded message generator (testmsg) shared with bsd's differential test"
+notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); N8.6a2: one refusal not the C's, FamilyZeroSaLen, a family-0 address longer than the union (OPENBSD_BUGS 490, decision 60); a seeded message generator (testmsg) shared with bsd's differential test"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_parsemessage.rs::get"

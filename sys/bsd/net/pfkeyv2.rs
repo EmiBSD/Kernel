@@ -1097,19 +1097,19 @@ pub unsafe fn pfkeyv2_policy(
     unsafe {
         headers[usize::from(a)] = p;
         let su = policy_sunion(&ipa.ipa_info, v6, true);
-        export_address(&mut p, su.as_sockaddr_ptr());
+        export_address(&mut p, &su);
 
         headers[usize::from(am)] = p;
         let su = policy_sunion(&ipa.ipa_mask, v6, true);
-        export_address(&mut p, su.as_sockaddr_ptr());
+        export_address(&mut p, &su);
 
         headers[usize::from(b)] = p;
         let su = policy_sunion(&ipa.ipa_info, v6, false);
-        export_address(&mut p, su.as_sockaddr_ptr());
+        export_address(&mut p, &su);
 
         headers[usize::from(bm)] = p;
         let su = policy_sunion(&ipa.ipa_mask, v6, false);
-        export_address(&mut p, su.as_sockaddr_ptr());
+        export_address(&mut p, &su);
 
         headers[usize::from(SADB_X_EXT_FLOW_TYPE)] = p;
         let mut sp = SadbProtocol {
@@ -1294,11 +1294,11 @@ pub unsafe fn pfkeyv2_get(
 
         // Export TDB source address
         headers[usize::from(SADB_EXT_ADDRESS_SRC)] = p;
-        export_address(&mut p, tdb.tdb_src.get().as_sockaddr_ptr());
+        export_address(&mut p, &tdb.tdb_src.get());
 
         // Export TDB destination address
         headers[usize::from(SADB_EXT_ADDRESS_DST)] = p;
-        export_address(&mut p, tdb.tdb_dst.get().as_sockaddr_ptr());
+        export_address(&mut p, &tdb.tdb_dst.get());
 
         // Export source/destination identities, if present
         if let Some(ids) = tdb.tdb_ids.get() {
@@ -1332,7 +1332,7 @@ pub unsafe fn pfkeyv2_get(
             headers[usize::from(SADB_X_EXT_SA2)] = p;
             export_sa(&mut p, onext);
             headers[usize::from(SADB_X_EXT_DST2)] = p;
-            export_address(&mut p, onext.tdb_dst.get().as_sockaddr_ptr());
+            export_address(&mut p, &onext.tdb_dst.get());
             headers[usize::from(SADB_X_EXT_SATYPE2)] = p;
             export_satype(&mut p, onext);
         }
@@ -2796,10 +2796,10 @@ pub fn pfkeyv2_expire(tdb: &Tdb, type_: u16) -> Result<(), Errno> {
         );
 
         headers[usize::from(SADB_EXT_ADDRESS_SRC)] = p;
-        export_address(&mut p, tdb.tdb_src.get().as_sockaddr_ptr());
+        export_address(&mut p, &tdb.tdb_src.get());
 
         headers[usize::from(SADB_EXT_ADDRESS_DST)] = p;
-        export_address(&mut p, tdb.tdb_dst.get().as_sockaddr_ptr());
+        export_address(&mut p, &tdb.tdb_dst.get());
 
         let mut r = pfkeyv2_sendmessage(
             &headers,
@@ -3011,13 +3011,13 @@ pub unsafe fn pfkeyv2_dump_policy(
         // Local address.
         if ipo.ipo_src.get().sa_family() != 0 {
             headers[usize::from(SADB_EXT_ADDRESS_SRC)] = p;
-            export_address(&mut p, ipo.ipo_src.get().as_sockaddr_ptr());
+            export_address(&mut p, &ipo.ipo_src.get());
         }
 
         // Remote address.
         if ipo.ipo_dst.get().sa_family() != 0 {
             headers[usize::from(SADB_EXT_ADDRESS_DST)] = p;
-            export_address(&mut p, ipo.ipo_dst.get().as_sockaddr_ptr());
+            export_address(&mut p, &ipo.ipo_dst.get());
         }
 
         // Get actual flow.
@@ -3793,6 +3793,83 @@ mod tests {
 
         soclose(so, 0).expect("close");
         assert_eq!(NREGISTERED.load(Ordering::Relaxed), 0);
+        teardown();
+    }
+
+    /// OPENBSD_BUGS row 490 through a socket: a TCP signature's family-0 addresses of the
+    /// union's 28 bytes reach a TDB through `SADB_GETSPI` and come back from `SADB_GET` as they
+    /// were sent; one byte more, in either address, is `EINVAL` and reserves nothing.
+    #[test]
+    fn family_zero_addresses_are_held_to_the_union() {
+        let _g = setup();
+        let so =
+            socreate(i32::from(PF_KEY), SOCK_RAW, i32::from(PF_KEY_V2)).expect("socket(PF_KEY)");
+        let zero = |fill: u8, sa_len: u8| {
+            let mut a = vec![fill; usize::from(sa_len)];
+            a[0] = sa_len;
+            a[1] = 0;
+            a
+        };
+        let getspi = |src: &[u8], dst: &[u8]| {
+            let range = SadbSpirange {
+                sadb_spirange_min: SPI,
+                sadb_spirange_max: SPI,
+                ..SadbSpirange::default()
+            };
+            Msg::new(SADB_GETSPI, SADB_X_SATYPE_TCPSIGNATURE, 1)
+                .ext(SADB_EXT_ADDRESS_SRC, SadbAddress::default(), src)
+                .ext(SADB_EXT_ADDRESS_DST, SadbAddress::default(), dst)
+                .ext(SADB_EXT_SPIRANGE, range, &[])
+                .done()
+        };
+        let (src, dst) = (zero(0x51, 28), zero(0xd5, 28));
+        for long in [29, 56, 200, u8::MAX] {
+            let bad = zero(0x99, long);
+            assert_eq!(send(so, &getspi(&bad, &dst)), Err(Errno::EINVAL), "{long}");
+            assert_eq!(send(so, &getspi(&src, &bad)), Err(Errno::EINVAL), "{long}");
+        }
+
+        // The SPI asked for is still free, so the refused messages reserved nothing.
+        send(so, &getspi(&src, &dst)).expect("getspi");
+        assert_eq!(header(&recv(so).expect("the reply")).sadb_msg_errno, 0);
+
+        let sa = SadbSa {
+            sadb_sa_spi: htonl(SPI),
+            ..SadbSa::default()
+        };
+        let one = |type_: u8, seq: u32| {
+            Msg::new(type_, SADB_X_SATYPE_TCPSIGNATURE, seq)
+                .ext(SADB_EXT_SA, sa, &[])
+                .ext(SADB_EXT_ADDRESS_DST, SadbAddress::default(), &dst)
+                .done()
+        };
+        send(so, &one(SADB_GET, 2)).expect("get");
+        let r = recv(so).expect("the reply");
+        assert_eq!(header(&r).sadb_msg_errno, 0);
+        let mut off = size_of::<SadbMsg>();
+        let mut seen = 0;
+        while off < r.len() {
+            // SAFETY: inside the message.
+            let e: SadbExt = unsafe { sadb_get(r.as_ptr().add(off)) };
+            let len = usize::from(e.sadb_ext_len) * 8;
+            let want = match e.sadb_ext_type {
+                SADB_EXT_ADDRESS_SRC => Some(&src),
+                SADB_EXT_ADDRESS_DST => Some(&dst),
+                _ => None,
+            };
+            if let Some(want) = want {
+                assert_eq!(len, 8 + 32);
+                assert_eq!(r[off + 8..off + 36], want[..]);
+                assert_eq!(r[off + 36..off + 40], [0; 4]);
+                seen += 1;
+            }
+            off += len;
+        }
+        assert_eq!(seen, 2, "both addresses");
+
+        send(so, &one(SADB_DELETE, 3)).expect("delete");
+        assert_eq!(header(&recv(so).expect("the reply")).sadb_msg_errno, 0);
+        soclose(so, 0).expect("close");
         teardown();
     }
 

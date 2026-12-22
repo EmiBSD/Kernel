@@ -91,10 +91,17 @@
 //! extensions a reply may and must carry.
 //!
 //! Upstream: sys/net/pfkeyv2_parsemessage.c @ 3ce1f3f79392
+//! LZ: sys/net/pfkeyv2_parsemessage.rs@e8249449d905
 //!
-//! Status: `ported` (M9c).
+//! `PF_KEY`'s running parser until N8.7, when the kernel's (`kernel::net::pfkeyv2_parsemessage`)
+//! replaces it; the differential test below holds the two to the same verdicts.
 //!
 //! ## Deviations
+//! - One refusal is not the C's (the user's decision 60, `docs/OPENBSD_BUGS.md` row 490): a
+//!   family-0 address, which only a `SADB_X_SATYPE_TCPSIGNATURE` message may carry, is refused
+//!   with `EINVAL` when its `sa_len` is above `sizeof(union sockaddr_union)`, 28. The C
+//!   (`:592-595`) accepts any `sa_len` that fills the extension, and its importers then copy
+//!   up to 255 bytes over the 28 of the TDB's union. The kernel's parser refuses the same.
 //! - The message is a byte slice: every extension is read with a bounds-checked unaligned
 //!   copy at its offset, and the pointers stored in `headers[]` point into the slice (the C
 //!   casts `void *` cursors).
@@ -106,6 +113,13 @@
 //! - `NPF` (pf(4)) is configured: the `SADB_X_EXT_TAG` and `SADB_X_EXT_TAP` checks.
 //! - `INET6` is configured (feature `inet6`): the `AF_INET6` address checks of the ADDRESS
 //!   extensions.
+//!
+//! ## Redesign
+//! - LZ's shape, with one check added (N8.6a2, the first deviation above): every address an
+//!   accepted message carries fits a [`SockaddrUnion`], so the `sa_len` that the TDB and the
+//!   policies store, size replies by and compare over is at most 28 by construction.
+//! - Not `forbid` (U34): `lineage.toml` lists what still holds `unsafe`, `get`, until the file
+//!   goes at N8.7.
 
 use core::mem::{offset_of, size_of};
 
@@ -129,6 +143,7 @@ use crate::net::pfkeyv2::{
 };
 use crate::net::pfvar::PF_TAG_NAME_SIZE;
 use crate::netinet::in_::SockaddrIn;
+use crate::netinet::ip_ipsp::SockaddrUnion;
 #[cfg(feature = "inet6")]
 use crate::netinet6::in6::SockaddrIn6;
 use crate::sys::errno::Errno;
@@ -849,6 +864,16 @@ fn parse_extension(sadb_msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Errno> 
                         );
                         return Err(Errno::EINVAL);
                     }
+                    // Not in the C (the deviations): the union every importer copies
+                    // `sa_len` bytes into.
+                    if usize::from(sa.sa_len) > size_of::<SockaddrUnion>() {
+                        dprintf!(
+                            "sockaddr of family 0 longer than a sockaddr_union in ADDRESS \
+                             extension header {}",
+                            t
+                        );
+                        return Err(Errno::EINVAL);
+                    }
                 }
             }
         }
@@ -1179,6 +1204,22 @@ mod tests {
             testmsg::repid(&mut m, pid);
             assert_eq!(bsd(&m), kernel(&m, pid), "{name}");
             assert_eq!(bsd(&m), Err(Errno::EINVAL as i32), "{name}");
+        }
+    }
+
+    /// The limit of OPENBSD_BUGS row 490 in every address extension of every message type that
+    /// allows one: both parsers accept a family-0 address of up to 28 bytes and refuse a
+    /// longer one with `EINVAL`.
+    #[test]
+    fn same_verdicts_on_family_zero_addresses() {
+        let pid = pid();
+        for mut c in testmsg::family_zero_table() {
+            testmsg::repid(&mut c.msg, pid);
+            let name = (c.ty, c.slot, c.sa_len);
+            let b = bsd(&c.msg);
+            assert_eq!(b, kernel(&c.msg, pid), "{name:?}");
+            let want = (!c.accepted).then_some(Errno::EINVAL as i32);
+            assert_eq!(b.err(), want, "{name:?}");
         }
     }
 

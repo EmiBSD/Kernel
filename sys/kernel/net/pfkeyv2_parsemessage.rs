@@ -98,6 +98,13 @@
 //! `sys/bsd/net/pfkeyv2_parsemessage.rs` holds the two parsers to the same verdicts.
 //!
 //! ## Deviations
+//! - One refusal is not the C's (the user's decision 60, `docs/OPENBSD_BUGS.md` row 490): a
+//!   family-0 address, which only a `SADB_X_SATYPE_TCPSIGNATURE` message may carry, is refused
+//!   with `EINVAL` when its `sa_len` is above `sizeof(union sockaddr_union)`, 28
+//!   ([`Refusal::FamilyZeroSaLen`]). The C (`:592-595`) accepts any `sa_len` that fills the
+//!   extension, and its importers then copy up to 255 bytes over the 28 of the TDB's union.
+//!   `AF_INET` and `AF_INET6` addresses are held to their exact sizes by the C's own checks,
+//!   so no address of an accepted message is longer than the union.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here: every refusal is a
 //!   [`Refusal`] naming the C's check, which [`pfkeyv2_parsemessage`] answers as the C's
 //!   `EINVAL`; printing them under `net.inet.ip.encdebug` comes with the socket side (N8.6d).
@@ -168,6 +175,7 @@ use sysdefs::net::pfkeyv2::{
 use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::net::socket::{AF_INET, AF_INET6, Sockaddr};
 use sysdefs::netinet::in_::SockaddrIn;
+use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 use sysdefs::netinet6::in6::SockaddrIn6;
 
 /// `PADUP(x)`: `x` rounded up to a multiple of 8 bytes, the unit of every `PF_KEY` length.
@@ -977,7 +985,8 @@ impl<'m> SupportedExt<'m> {
 
 /// Why a message was refused: one variant per check of `pfkeyv2_parsemessage`, in the C's
 /// order, each naming the line of `net/pfkeyv2_parsemessage.c` that makes it (`DPRINTF`'s
-/// message in the C). Every one is the C's `EINVAL`. `pub` because `testmsg::check_table`,
+/// message in the C); [`Refusal::FamilyZeroSaLen`] alone is not the C's. Every one is
+/// `EINVAL`. `pub` because `testmsg::check_table`,
 /// which `bsd`'s differential test shares, names it; its producer, `pfkeyv2_check`, is
 /// `pub(crate)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1050,6 +1059,9 @@ pub enum Refusal {
     Inet6Port,
     /// `:591` unknown address family (family 0 is accepted for `SADB_X_SATYPE_TCPSIGNATURE`).
     AddressFamily,
+    /// Not the C's (OPENBSD_BUGS row 490): a family-0 address whose `sa_len` is above
+    /// `sizeof(union sockaddr_union)`, where the C's `:592` breaks out and accepts it.
+    FamilyZeroSaLen,
     /// `:607` key extension shorter than its header.
     KeyLength,
     /// `:614` key length unset.
@@ -1445,7 +1457,13 @@ fn parse_address(msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Refusal> {
                 return Err(Refusal::Inet6Port);
             }
         }
-        0 if msg.sadb_msg_satype == SADB_X_SATYPE_TCPSIGNATURE => {}
+        0 if msg.sadb_msg_satype == SADB_X_SATYPE_TCPSIGNATURE => {
+            // The union every importer copies `sa_len` bytes into; the C has no bound here
+            // (a deviation).
+            if usize::from(sa.sa_len) > size_of::<SockaddrUnion>() {
+                return Err(Refusal::FamilyZeroSaLen);
+            }
+        }
         _ => return Err(Refusal::AddressFamily),
     }
     Ok(())
@@ -1659,22 +1677,14 @@ pub mod testmsg {
             | SADB_X_EXT_DST2 => {
                 let hdr = SadbAddress::default();
                 if satype == SADB_X_SATYPE_TCPSIGNATURE && r.one_in(4) {
-                    // Family 0, accepted for TCP signatures at any `sa_len` that fills the
-                    // extension (0, or 9 and up).
+                    // Family 0, accepted for TCP signatures at an `sa_len` that fills the
+                    // extension (0, or 9 and up) and fits the union.
                     let sa_len = if r.one_in(3) {
                         0
                     } else {
-                        9 + r.below(52) as u8
+                        9 + r.below(FAMILY_ZERO_MAX as u64 - 8) as u8
                     };
-                    let n = if sa_len == 0 {
-                        16 + 8 * r.below(3) as usize
-                    } else {
-                        padup(usize::from(sa_len))
-                    };
-                    let mut tail = r.bytes(n);
-                    tail[0] = sa_len;
-                    tail[1] = 0;
-                    b.ext(t, &hdr, &tail)
+                    family_zero(r, b, t, sa_len)
                 } else if r.one_in(2) {
                     b.ext(t, &hdr, &pod_bytes(&sin(r, t)))
                 } else {
@@ -1813,6 +1823,136 @@ pub mod testmsg {
         }
     }
 
+    /// The largest `sa_len` of a family-0 address the parser accepts, `sizeof(union
+    /// sockaddr_union)` (OPENBSD_BUGS row 490).
+    pub const FAMILY_ZERO_MAX: usize = 28;
+
+    /// The eight address extension types.
+    pub const ADDRESS_TYPES: [u16; 8] = [
+        SADB_EXT_ADDRESS_SRC,
+        SADB_EXT_ADDRESS_DST,
+        SADB_EXT_ADDRESS_PROXY,
+        SADB_X_EXT_SRC_MASK,
+        SADB_X_EXT_DST_MASK,
+        SADB_X_EXT_SRC_FLOW,
+        SADB_X_EXT_DST_FLOW,
+        SADB_X_EXT_DST2,
+    ];
+
+    /// Address extension `t` of family 0 and `sa_len`, its other bytes random; for an `sa_len`
+    /// of 0, 16 to 32 bytes of socket address.
+    pub fn family_zero(r: &mut Rng, b: Builder, t: u16, sa_len: u8) -> Builder {
+        let n = if sa_len == 0 {
+            16 + 8 * r.below(3) as usize
+        } else {
+            padup(usize::from(sa_len))
+        };
+        let mut tail = r.bytes(n);
+        tail[0] = sa_len;
+        tail[1] = 0;
+        b.ext(t, &SadbAddress::default(), &tail)
+    }
+
+    /// A random set of extension types for a message of type `ty`, in a random order: the
+    /// required ones and about half of the others it allows.
+    fn random_types(r: &mut Rng, ty: u8) -> Vec<u16> {
+        let allowed = SADB_EXTS_ALLOWED_IN[usize::from(ty)];
+        let required = SADB_EXTS_REQUIRED_IN[usize::from(ty)];
+        let mut types: Vec<u16> = (1..=SADB_EXT_MAX as u16)
+            .filter(|&t| required & bit(t) != 0 || (allowed & bit(t) != 0 && r.one_in(2)))
+            .collect();
+        for i in (1..types.len()).rev() {
+            types.swap(i, r.below(i as u64 + 1) as usize);
+        }
+        types
+    }
+
+    /// A TCP signature's message, valid but for one address of family 0 whose `sa_len` (29 to
+    /// 255) is above the union's size: refused with [`Refusal::FamilyZeroSaLen`].
+    pub fn overlong(r: &mut Rng, pid: Pid) -> Vec<u8> {
+        loop {
+            let ty = 1 + r.below(SADB_MAX as u64) as u8;
+            let types = random_types(r, ty);
+            let addrs: Vec<u16> = types
+                .iter()
+                .copied()
+                .filter(|t| ADDRESS_TYPES.contains(t))
+                .collect();
+            let Some(&long) = addrs.get(r.below(addrs.len() as u64) as usize) else {
+                continue;
+            };
+            let satype = SADB_X_SATYPE_TCPSIGNATURE;
+            let mut b = Builder::new(ty, satype, pid);
+            for t in types {
+                b = if t == long {
+                    let over = r.below(u64::from(u8::MAX) - FAMILY_ZERO_MAX as u64) as u8;
+                    family_zero(r, b, t, FAMILY_ZERO_MAX as u8 + 1 + over)
+                } else {
+                    valid_ext(r, b, t, ty, satype)
+                };
+            }
+            return b.build();
+        }
+    }
+
+    /// One case of [`family_zero_table`].
+    pub struct FamilyZero {
+        /// The message's type.
+        pub ty: u8,
+        /// The address extension that holds the family-0 address.
+        pub slot: u16,
+        /// The address's `sa_len`.
+        pub sa_len: u8,
+        /// The message, from [`TABLE_PID`].
+        pub msg: Vec<u8>,
+        /// Whether the parser accepts it: an `sa_len` of at most [`FAMILY_ZERO_MAX`].
+        pub accepted: bool,
+    }
+
+    /// Family-0 addresses at both sides of the union's size, in every address extension of
+    /// every message type that allows it: a TCP signature's message with its required
+    /// extensions, each other address `AF_INET` or `AF_INET6`.
+    pub fn family_zero_table() -> Vec<FamilyZero> {
+        let mut r = Rng(490);
+        let mut v = Vec::new();
+        for ty in 1..=SADB_MAX as u8 {
+            let allowed = SADB_EXTS_ALLOWED_IN[usize::from(ty)];
+            let required = SADB_EXTS_REQUIRED_IN[usize::from(ty)];
+            for slot in ADDRESS_TYPES {
+                if allowed & bit(slot) == 0 {
+                    continue;
+                }
+                for (sa_len, accepted) in [
+                    (0, true),
+                    (16, true),
+                    (28, true),
+                    (29, false),
+                    (56, false),
+                    (200, false),
+                    (u8::MAX, false),
+                ] {
+                    let mut b = Builder::new(ty, SADB_X_SATYPE_TCPSIGNATURE, TABLE_PID);
+                    for t in 1..=SADB_EXT_MAX as u16 {
+                        if t == slot {
+                            b = family_zero(&mut r, b, t, sa_len);
+                        } else if required & bit(t) != 0 {
+                            // Another SA type's: no second address of family 0.
+                            b = valid_ext(&mut r, b, t, ty, SADB_SATYPE_ESP);
+                        }
+                    }
+                    v.push(FamilyZero {
+                        ty,
+                        slot,
+                        sa_len,
+                        msg: b.build(),
+                        accepted,
+                    });
+                }
+            }
+        }
+        v
+    }
+
     /// A valid message of a random type from process `pid`: its required extensions and a
     /// random part of the allowed ones, in a random order.
     pub fn valid(r: &mut Rng, pid: Pid) -> Vec<u8> {
@@ -1822,14 +1962,7 @@ pub mod testmsg {
         } else {
             r.below(10) as u8
         };
-        let allowed = SADB_EXTS_ALLOWED_IN[usize::from(ty)];
-        let required = SADB_EXTS_REQUIRED_IN[usize::from(ty)];
-        let mut types: Vec<u16> = (1..=SADB_EXT_MAX as u16)
-            .filter(|&t| required & bit(t) != 0 || (allowed & bit(t) != 0 && r.one_in(2)))
-            .collect();
-        for i in (1..types.len()).rev() {
-            types.swap(i, r.below(i as u64 + 1) as usize);
-        }
+        let types = random_types(r, ty);
         let mut b = Builder::new(ty, satype, pid);
         for t in types {
             b = valid_ext(r, b, t, ty, satype);
@@ -1933,11 +2066,13 @@ pub mod testmsg {
             .build()
     }
 
-    /// The generators' mix: a quarter random, three eighths valid, three eighths mutated.
+    /// The generators' mix: a quarter random, three eighths valid, an eighth with an overlong
+    /// address of family 0, a quarter mutated.
     pub fn message(r: &mut Rng, pid: Pid) -> Vec<u8> {
         match r.below(8) {
             0 | 1 => random(r, pid),
             2..=4 => valid(r, pid),
+            5 => overlong(r, pid),
             _ => {
                 let mut m = valid(r, pid);
                 for _ in 0..1 + r.below(3) {
@@ -2074,7 +2209,8 @@ pub mod testmsg {
     }
 
     /// The check table: one message (from [`TABLE_PID`]) per check of `pfkeyv2_parsemessage.c`, each failing that
-    /// check and no earlier one (the line in the C is the `Refusal`'s doc). U11: the C's
+    /// check and no earlier one (the line in the C is the `Refusal`'s doc), and one for the
+    /// check that is not the C's (OPENBSD_BUGS row 490). U11: the C's
     /// `regress/` vectors are not in the reference tree, so these are derived from its checks.
     pub fn check_table() -> Vec<(&'static str, Vec<u8>, Refusal)> {
         let a = SadbAddress::default();
@@ -2304,6 +2440,18 @@ pub mod testmsg {
                 Refusal::AddressFamily,
             ),
             (
+                "family 0 longer than the union (OPENBSD_BUGS row 490)",
+                addr(
+                    Builder::new(SADB_DELETE, SADB_X_SATYPE_TCPSIGNATURE, TABLE_PID),
+                    SADB_EXT_ADDRESS_SRC,
+                    29,
+                    0,
+                    32,
+                )
+                .build(),
+                Refusal::FamilyZeroSaLen,
+            ),
+            (
                 "key shorter than sadb_key (:607)",
                 update(1, |b| b.ext_as(SADB_EXT_KEY_AUTH, 0, &body(8))),
                 Refusal::KeyLength,
@@ -2501,7 +2649,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use sysdefs::net::pfkeyv2::{
-        SADB_DELETE, SADB_FLUSH, SADB_SASTATE_LARVAL, SADB_SATYPE_ESP, SADB_X_ADDFLOW,
+        SADB_DELETE, SADB_FLUSH, SADB_GETSPI, SADB_SASTATE_LARVAL, SADB_SATYPE_ESP, SADB_X_ADDFLOW,
         SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_LOCAL_CREDENTIALS, SADB_X_EXT_REMOTE_AUTH,
         SADB_X_EXT_REMOTE_CREDENTIALS, SADB_X_GRPSPIS, SADB_X_SPDDUMP,
     };
@@ -2613,25 +2761,73 @@ mod tests {
         assert_eq!(pfkeyv2_check(&m, PID).err(), Some(Refusal::RequiredMissing));
     }
 
-    /// Family 0 is accepted for TCP signatures at any `sa_len` that fills the extension (the
-    /// C's `default:` case), and refused otherwise.
+    /// Family 0 is accepted for TCP signatures alone (the C's `default:` case), at an `sa_len`
+    /// that fills the extension and fits the union (the bound is not the C's: OPENBSD_BUGS
+    /// row 490).
     #[test]
     fn family_zero_only_for_tcp_signatures() {
-        let tcpsig = |sa_len: u8, n: usize| {
-            let b = Builder::new(SADB_DELETE, SADB_X_SATYPE_TCPSIGNATURE, PID).ext(
-                SADB_EXT_SA,
-                &sa_state(1),
-                &[],
-            );
-            addr(b, SADB_EXT_ADDRESS_DST, sa_len, 0, n).build()
+        let del = |satype: u8, sa_len: u8, n: usize| {
+            let b = Builder::new(SADB_DELETE, satype, PID).ext(SADB_EXT_SA, &sa_state(1), &[]);
+            let m = addr(b, SADB_EXT_ADDRESS_DST, sa_len, 0, n).build();
+            pfkeyv2_check(&m, PID).err()
         };
-        assert!(pfkeyv2_check(&tcpsig(0, 16), PID).is_ok());
-        assert!(pfkeyv2_check(&tcpsig(0, 40), PID).is_ok());
-        assert!(pfkeyv2_check(&tcpsig(200, padup(200)), PID).is_ok());
-        assert_eq!(
-            pfkeyv2_check(&tcpsig(200, 16), PID).err(),
-            Some(Refusal::AddressSaLen)
-        );
+        let tcpsig = |sa_len, n| del(SADB_X_SATYPE_TCPSIGNATURE, sa_len, n);
+        assert_eq!(tcpsig(0, 16), None);
+        assert_eq!(tcpsig(0, 40), None);
+        // The `sa_len` that does not fill its extension is the C's earlier check.
+        assert_eq!(tcpsig(200, 16), Some(Refusal::AddressSaLen));
+        assert_eq!(tcpsig(200, padup(200)), Some(Refusal::FamilyZeroSaLen));
+        // 28 and 29 fill the same 32 bytes: the `sa_len` decides, not the extension's length.
+        assert_eq!(tcpsig(28, 32), None);
+        assert_eq!(tcpsig(29, 32), Some(Refusal::FamilyZeroSaLen));
+        // Another SA type is the C's refusal at any length.
+        for (sa_len, n) in [(0, 16), (16, 16), (28, 32), (29, 32), (200, 200)] {
+            assert_eq!(
+                del(SADB_SATYPE_ESP, sa_len, n),
+                Some(Refusal::AddressFamily),
+                "{sa_len}"
+            );
+        }
+    }
+
+    /// The limit in every address extension of every message type that allows one, `SADB_GETSPI`'s
+    /// two among them: a family-0 address of up to the union's 28 bytes is accepted, a longer
+    /// one refused with `EINVAL`.
+    #[test]
+    fn family_zero_is_bounded_by_the_union_in_every_slot() {
+        assert_eq!(FAMILY_ZERO_MAX, size_of::<SockaddrUnion>());
+        let table = family_zero_table();
+        for c in &table {
+            let want = (!c.accepted).then_some(Refusal::FamilyZeroSaLen);
+            let name = (c.ty, c.slot, c.sa_len);
+            assert_eq!(pfkeyv2_check(&c.msg, PID).err(), want, "{name:?}");
+            assert_eq!(
+                pfkeyv2_parsemessage(&c.msg, PID).err(),
+                want.map(|_| Errno::EINVAL),
+                "{name:?}"
+            );
+        }
+        let covers = |ty: u8, slot: u16| table.iter().any(|c| c.ty == ty && c.slot == slot);
+        assert!(covers(SADB_GETSPI, SADB_EXT_ADDRESS_SRC));
+        assert!(covers(SADB_GETSPI, SADB_EXT_ADDRESS_DST));
+        for slot in ADDRESS_TYPES {
+            assert!(table.iter().any(|c| c.slot == slot), "slot {slot}");
+        }
+        // `ADDRESS_TYPES` is every type whose check is an address's: a family-0 one of 29 bytes
+        // is refused by no other type's check as an address.
+        let m = SadbMsg {
+            sadb_msg_satype: SADB_X_SATYPE_TCPSIGNATURE,
+            ..SadbMsg::default()
+        };
+        let mut ext = [0u8; 40];
+        ext[8] = 29;
+        for t in 0..=SADB_EXT_MAX as u16 {
+            assert_eq!(
+                parse_extension(&m, t, &ext) == Err(Refusal::FamilyZeroSaLen),
+                ADDRESS_TYPES.contains(&t),
+                "type {t}"
+            );
+        }
     }
 
     /// Kept as the C: only the proposal's first combination is checked (`docs/OPENBSD_BUGS.md`).
@@ -3011,6 +3207,33 @@ mod tests {
             oks > 5_000 && refusals > 5_000,
             "{oks} accepted, {refusals} refused"
         );
+    }
+
+    /// Every message the generator marks overlong is refused for that address, and an accepted
+    /// message holds no address longer than the union.
+    #[test]
+    fn overlong_addresses_never_pass() {
+        for seed in SEEDS {
+            let mut r = Rng(seed);
+            for n in 0..2_000 {
+                let m = overlong(&mut r, PID);
+                assert_eq!(
+                    pfkeyv2_check(&m, PID).err(),
+                    Some(Refusal::FamilyZeroSaLen),
+                    "seed {seed} message {n}"
+                );
+                let m = message(&mut r, PID);
+                let Ok(h) = pfkeyv2_check(&m, PID) else {
+                    continue;
+                };
+                for (t, raw) in h.iter() {
+                    assert!(
+                        !ADDRESS_TYPES.contains(&t) || usize::from(raw[8]) <= FAMILY_ZERO_MAX,
+                        "seed {seed} message {n} type {t}"
+                    );
+                }
+            }
+        }
     }
 
     /// Every valid message the generator makes is accepted (the generator's own check).
