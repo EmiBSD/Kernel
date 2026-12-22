@@ -802,3 +802,5 @@ metadata:
 - `just cargo clippy -p kernel --tests --no-deps` lints the kernel's own tests when a dependency's (`crypto`'s test helpers) stop the build (N8.5c run B).
 - A `bsd` file deleted with its tests leaves constants of the shared fixtures unused (`vfs_subr.rs`'s node names): `cargo check -p bsd --tests` warns, and clippy fails at the close (N8.9a).
 - From an isolated worktree no git command may point at the LZ clone: read an LZ file as `bsd`'s copy at an older commit of this repository, `git show <commit>:sys/bsd/<path>` (N8.9a).
+- The guard hook reads the whole command: one Bash call that has a `reference/` path and also `sed -i`, `cp` or a formatter is refused though neither writes there; reads of `reference/` go in a call of their own (N8.6c2c).
+- A waiter for the machine lock started with `nohup ... &` from zsh runs niced (`ps` STAT `SN`, zsh's `BG_NICE`) and macOS stretches its `sleep 1`: it lost the lock to every other waiter for three hours; started as the Bash tool's own background task (STAT `Ss`) it had it in two minutes (N8.6c2c).

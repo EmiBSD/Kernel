@@ -89,19 +89,19 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! IP-inside-IP processing, the input side: `netinet/ip_ipip.h` and `netinet/ip_ipip.c`. Not
-//! quite all the functionality of RFC 1853, but the main idea is there. Tunnel mode IPsec
-//! decapsulates through here (ESP or AH hands the inner packet back as protocol
-//! `IPPROTO_IPV4` or `IPPROTO_IPV6`), and gif(4) and a plain IP-in-IP packet do, when
-//! `net.inet.ipip.allow` lets them.
+//! IP-inside-IP processing: `netinet/ip_ipip.h` and `netinet/ip_ipip.c`. Not quite all the
+//! functionality of RFC 1853, but the main idea is there. Tunnel mode IPsec decapsulates
+//! through here (ESP or AH hands the inner packet back as protocol `IPPROTO_IPV4` or
+//! `IPPROTO_IPV6`), and gif(4) and a plain IP-in-IP packet do, when `net.inet.ipip.allow`
+//! lets them; on output it puts the outer header in front of what the SA then protects
+//! ([`ipip_output`]), or of what an SA of IP-in-IP alone sends ([`IPE4`], `XF_IP4`).
 //!
 //! Upstream: sys/netinet/ip_ipip.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_ipip.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ipip.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy serves the image's
-//! `inetsw[]`, and `ipip_output` and the `XF_IP4` transform stay there until N8.6c2c, which
-//! writes them over the kernel's `Tdb`.
+//! Status: unwired until N8.7 (decision 59): `bsd`'s copy serves the image's `inetsw[]`,
+//! its IPsec output and its `xformsw`.
 //!
 //! ## Deviations
 //! - A packet whose outer mbuf is a shared cluster that cannot be copied is dropped and
@@ -111,7 +111,13 @@
 //! - Kept as the C, docs/OPENBSD_BUGS.md row 572: the mark of a verified outer IPv4 header
 //!   (`M_IPV4_CSUM_IN_OK`) stays on the packet, so the inner IPv4 header's checksum is not
 //!   verified. Row 573: the inner IPv6 header takes the outer's ECN field by the rule of a
-//!   plain tunnel (`ECN_ALLOWED`) after IPsec too.
+//!   plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701: the embedded scope of an inner
+//!   IPv6 header's addresses is cleared under an outer IPv6 header, not under an IPv4 one.
+//! - Fixed, docs/OPENBSD_BUGS.md row 700: the inner IPv6 header's scopes are cleared through
+//!   the mbuf chain (`m_copydata`, `m_copyback`), not through `mtod`, whatever the first mbuf
+//!   holds and whoever shares its cluster. So two refusals the C does not have, both counted
+//!   in `ipips_hdrops`: a packet of version 6 shorter than that header, which no caller makes
+//!   (`EINVAL`), and addresses in a shared cluster that cannot be copied (`ENOBUFS`).
 //! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC. `NGIF` is 0: the
 //!   `bpf_mtap_af` on a gif(4) interface is not here.
 //! - `unhandled_af` is `panic(9)` on an outer family that is neither `AF_INET` nor
@@ -128,39 +134,58 @@
 //! - LZ's `IPIPCOUNTERS`, a static array of atomics -> [`IPIPSTAT`], per CPU as the C's
 //!   `cpumem`. `ipip_init` (its allocation) has nothing left to do.
 //! - The net lock is an argument (`NetHeld`), which the route lookup and the inner input
-//!   read their cells with.
+//!   read their cells with; the output's is the caller's reader, for the SA's.
+//! - `ipip_output`'s one `switch` with its `goto drop`s -> a function per outer family that
+//!   answers the packet with its new header, or the counter and the error, counted once by
+//!   [`ipip_output`]; what both take from the inner header (its protocol, its type of
+//!   service, the reserved bit of its `ip_off`) is read once, in one place (`Inner`).
+//! - The `xformsw` row of `XF_IP4` -> [`Ipe4`], an `IpsecXform`; its `NULL` `xf_output`
+//!   answers `EINVAL` (`ipsp_process_packet` never calls it, as the C never does).
+//!   `ipe4_attach`, which returned 0, is gone with `xf_attach`.
 //!
 //! **Lock and spl transitions** against the C: the same (`if_get`'s SMR section, `rtalloc`'s).
 
 use core::mem::size_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::sync::netlock::NetHeld;
+use hal::sync::netlock::{NetHeld, NetReader, NetWriter};
 use hal::sync::percpu::Counters;
-use sysdefs::base::endian::{htonl, ntohl};
+use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_LOOPBACK;
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPV4, IPPROTO_IPV6};
-use sysdefs::netinet::ip::Ip;
+use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPIP, IPPROTO_IPV4, IPPROTO_IPV6, in_nullhost};
+use sysdefs::netinet::ip::{IP_DF, IP_MF, IP_OFFMASK, IPVERSION, Ip};
 use sysdefs::netinet::ip_ipip::{IPIPCTL_ALLOW, IPIPCTL_STATS, Ipipstat, IpipstatCounters};
-use sysdefs::netinet::ip6::Ip6Hdr;
+use sysdefs::netinet::ip_ipsp::XF_IP4;
+use sysdefs::netinet::ip6::{IPV6_VERSION, Ip6Hdr};
+use sysdefs::netinet6::in6::{In6Addr, in6_is_addr_unspecified, in6_is_scope_embed};
 
 use crate::assert::kassert;
+use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, int_bounded, rdstruct};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::mbuf::{M_AUTH, M_CONF, Mbuf, MbufBox, m_adj, m_pullup};
+use crate::net::mbuf::{
+    M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
+};
 use crate::net::pf_hooks::pf;
 use crate::net::route::rtalloc;
 use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
-use crate::netinet::ip_ecn::{ECN_ALLOWED, ECN_ALLOWED_IPSEC, ip_ecn_egress, ip_tos_patch};
+use crate::netinet::ip_ecn::{
+    ECN_ALLOWED, ECN_ALLOWED_IPSEC, ip_ecn_egress, ip_ecn_ingress, ip_tos_patch,
+};
+use crate::netinet::ip_id::ip_randomid;
 use crate::netinet::ip_input::ip_input_if;
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN};
 use crate::netinet::ip_output::{ip_load, ip_store};
+use crate::netinet::ip_var::IP_DEFTTL;
 use crate::netinet6::in6::{sin6_bytes, sin6_of, sin6_view};
+use crate::netinet6::in6_src::in6_embedscope;
 use crate::netinet6::ip6_input::ip6_input_if;
 use crate::netinet6::ip6_output::{ip6_load, ip6_store};
+use crate::netinet6::ip6_var::IP6_DEFHLIM;
 use crate::proc::ProcGlue;
 
 /// `ipips_ncounters`.
@@ -189,6 +214,12 @@ pub fn ipipstat_inc(c: IpipstatCounters) {
 #[inline]
 pub fn ipipstat_add(c: IpipstatCounters, v: u64) {
     IPIPSTAT.add(c as usize, v);
+}
+
+/// `ipipstat_pkt(pcounter, bcounter, v)`: a packet of `v` bytes.
+#[inline]
+pub fn ipipstat_pkt(p: IpipstatCounters, b: IpipstatCounters, v: u64) {
+    IPIPSTAT.pkt(p as usize, b as usize, v);
 }
 
 /// Whether IPsec processed the packet (`m_flags & (M_AUTH|M_CONF)`).
@@ -436,6 +467,232 @@ fn is_local(m: &Mbuf, proto: i32, net: &NetHeld<'_>) -> bool {
     rt.is_some_and(|rt| rt.rt_flags.isset(RTF_LOCAL))
 }
 
+/// `ipip_output(mp, tdb)`: `m` behind an outer header from the SA's source to its
+/// destination, of their family, the inner type of service copied out with the ECN field as a
+/// tunnel's ingress has it. The caller sets the outer IPv4 header's checksum, once it has
+/// decided on `IP_DF`.
+///
+/// `EINVAL` when the SA has no source or no destination to put there, `EAFNOSUPPORT` for a
+/// packet that is neither IPv4 nor IPv6, `EPFNOSUPPORT` for an SA of another family,
+/// `ENOBUFS` without an mbuf for the header: the packet freed and counted.
+pub fn ipip_output(m: MbufBox, tdb: &Tdb, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
+    let n = tdb.n.get(net);
+    let done = match n.tdb_dst.sa_family() {
+        AF_INET => outer4(m, n).map(|m| (m, IP_HDR_LEN)),
+        AF_INET6 => outer6(m, n).map(|m| (m, IP6_HDR_LEN)),
+        _ => Err((IpipstatCounters::IpipsFamily, Errno::EPFNOSUPPORT)),
+    };
+    let (m, hlen) = match done {
+        Ok(done) => done,
+        Err((why, error)) => {
+            ipipstat_inc(why);
+            return Err(error);
+        }
+    };
+
+    let obytes = (m.m_pkthdr().len.get() - hlen) as u64;
+    if n.tdb_xform.is_some_and(|x| x.xf_type() == XF_IP4) {
+        tdb.tdb_cur_bytes.fetch_add(obytes, Ordering::Relaxed);
+    }
+    ipipstat_pkt(
+        IpipstatCounters::IpipsOpackets,
+        IpipstatCounters::IpipsObytes,
+        obytes,
+    );
+    Ok(m)
+}
+
+/// Why [`ipip_output`] refuses a packet: the counter and the error.
+type Refused = (IpipstatCounters, Errno);
+
+/// No room for a header.
+const NOBUFS: Refused = (IpipstatCounters::IpipsHdrops, Errno::ENOBUFS);
+/// An SA without a source or a destination of the outer family.
+const UNSPEC: Refused = (IpipstatCounters::IpipsUnspec, Errno::EINVAL);
+/// Neither an IPv4 nor an IPv6 packet to encapsulate.
+const FAMILY: Refused = (IpipstatCounters::IpipsFamily, Errno::EAFNOSUPPORT);
+
+/// `m` behind an IPv4 header.
+fn outer4(m: MbufBox, n: &TdbN) -> Result<MbufBox, Refused> {
+    let (src, dst) = (n.tdb_src.sin_addr(), n.tdb_dst.sin_addr());
+    if n.tdb_src.sa_family() != AF_INET || in_nullhost(src) || in_nullhost(dst) {
+        return Err(UNSPEC);
+    }
+
+    let inner = Inner::of(&m);
+    let mut m = m_prepend(m, IP_HDR_LEN, M_DONTWAIT).ok_or(NOBUFS)?;
+    let inner = inner.ok_or(FAMILY)?;
+
+    let mut ip = Ip {
+        ip_vhl: 0,
+        ip_tos: inner.otos(),
+        ip_len: htons(m.m_pkthdr().len.get() as u16),
+        // In network order, to keep a snooper from learning our endianness.
+        ip_id: htons(ip_randomid()),
+        ip_off: htons(inner.off),
+        ip_ttl: IP_DEFTTL.load(Ordering::Relaxed) as u8,
+        ip_p: inner.proto as u8,
+        ip_sum: 0,
+        ip_src: src,
+        ip_dst: dst,
+    };
+    ip.set_ip_v(IPVERSION);
+    ip.set_ip_hl((IP_HDR_LEN >> 2) as u8);
+    if !ip_store(&mut m, &ip) {
+        return Err(NOBUFS);
+    }
+    Ok(m)
+}
+
+/// `m` behind an IPv6 header.
+fn outer6(mut m: MbufBox, n: &TdbN) -> Result<MbufBox, Refused> {
+    let (src, dst) = (n.tdb_src.sin6(), n.tdb_dst.sin6());
+    if in6_is_addr_unspecified(&dst.sin6_addr)
+        || src.sin6_family != AF_INET6
+        || in6_is_addr_unspecified(&src.sin6_addr)
+    {
+        return Err(UNSPEC);
+    }
+
+    let inner = Inner::of(&m);
+    if inner.as_ref().is_some_and(|i| i.proto == IPPROTO_IPV6) {
+        clear_scopes(&mut m)?;
+    }
+    let mut m = m_prepend(m, IP6_HDR_LEN, M_DONTWAIT).ok_or(NOBUFS)?;
+    let inner = inner.ok_or(FAMILY)?;
+
+    let mut ip6 = Ip6Hdr::zeroed();
+    ip6.ip6_flow = htonl((u32::from(IPV6_VERSION) << 24) | (u32::from(inner.otos()) << 20));
+    ip6.ip6_plen = htons((m.m_pkthdr().len.get() - IP6_HDR_LEN) as u16);
+    ip6.ip6_nxt = inner.proto as u8;
+    ip6.ip6_hlim = IP6_DEFHLIM.load(Ordering::Relaxed) as u8;
+    // An address of a zone whose interface is gone goes out without its scope, as the C's.
+    let _ = in6_embedscope(&mut ip6.ip6_src, &src, 0, 0);
+    let _ = in6_embedscope(&mut ip6.ip6_dst, &dst, 0, 0);
+    if !ip6_store(&mut m, &ip6) {
+        return Err(NOBUFS);
+    }
+    Ok(m)
+}
+
+/// What the outer header takes from the packet it carries.
+struct Inner {
+    /// `IPPROTO_IPIP` or `IPPROTO_IPV6`.
+    proto: i32,
+    /// The type of service or the traffic class, with its ECN field.
+    tos: u8,
+    /// `ip_off` for an outer IPv4 header, in host order: the inner IPv4 one without its
+    /// flags and offset (the reserved bit is what is left).
+    off: u16,
+}
+
+impl Inner {
+    /// The packet's, by the version of its first header; `None` for another protocol than IP.
+    fn of(m: &Mbuf) -> Option<Self> {
+        let mut b = [0u8; 8];
+        let have = b.len().min(m.m_pkthdr().len.get().max(0) as usize);
+        m_copydata(m, 0, &mut b[..have]);
+        if b[0] >> 4 == IPVERSION {
+            Some(Self {
+                proto: IPPROTO_IPIP,
+                tos: b[1],
+                off: u16::from_be_bytes([b[6], b[7]]) & !(IP_DF | IP_MF | IP_OFFMASK),
+            })
+        } else if b[0] >> 4 == IPV6_VERSION >> 4 {
+            Some(Self {
+                proto: IPPROTO_IPV6,
+                tos: (b[0] << 4) | (b[1] >> 4),
+                off: 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// The outer type of service.
+    fn otos(&self) -> u8 {
+        let mut otos = 0;
+        ip_ecn_ingress(ECN_ALLOWED, &mut otos, &self.tos);
+        otos
+    }
+}
+
+/// The link-local scopes embedded in the addresses of `m`, an IPv6 packet about to be
+/// encapsulated, cleared: they mean nothing to another host.
+fn clear_scopes(m: &mut Mbuf) -> Result<(), Refused> {
+    /// `offsetof(struct ip6_hdr, ip6_src)`; `ip6_dst` follows it.
+    const SRC: i32 = core::mem::offset_of!(Ip6Hdr, ip6_src) as i32;
+    if m.m_pkthdr().len.get() < IP6_HDR_LEN {
+        return Err((IpipstatCounters::IpipsHdrops, Errno::EINVAL));
+    }
+    let mut b = [0u8; 2 * size_of::<In6Addr>()];
+    m_copydata(m, SRC, &mut b);
+    let mut embedded = false;
+    for a in b.as_chunks_mut::<{ size_of::<In6Addr>() }>().0 {
+        if in6_is_scope_embed(&In6Addr::new(*a)) && [a[2], a[3]] != [0, 0] {
+            embedded = true;
+            [a[2], a[3]] = [0, 0];
+        }
+    }
+    if embedded {
+        m_copyback(m, SRC, &b, M_DONTWAIT).map_err(|_| NOBUFS)?;
+    }
+    Ok(())
+}
+
+/// `XF_IP4`, the transform of an SA that is a tunnel of IP in IP and protects nothing: a
+/// packet leaves through [`ipip_output`] and comes in through [`ipip_input`], so neither of
+/// its packet entries is ever called.
+pub struct Ipe4;
+
+/// `xformsw`'s row of `XF_IP4`.
+pub static IPE4: Ipe4 = Ipe4;
+
+impl IpsecXform for Ipe4 {
+    fn xf_type(&self) -> u16 {
+        XF_IP4
+    }
+
+    /// `ipe4_init`: no algorithm, no key.
+    fn init(&self, net: &mut NetWriter<'_>, tdb: &Tdb, _ii: &IpsecInit<'_>) -> Result<(), Errno> {
+        tdb.n.get_mut(net).tdb_xform = Some(&IPE4);
+        Ok(())
+    }
+
+    /// `ipe4_zeroize`.
+    fn zeroize(&self, _n: &mut TdbN) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    /// `ipe4_input`: the packet dropped.
+    fn input(
+        &self,
+        m: MbufBox,
+        _tdb: &Tdb,
+        _skip: i32,
+        _protoff: i32,
+        _net: &NetReader<'_>,
+    ) -> Option<MbufBox> {
+        // This is a rather serious mistake, so no conditional printing.
+        printf(format_args!("ipe4_input: should never be called\n"));
+        drop(m);
+        None
+    }
+
+    /// The C's `NULL`: `ipsp_process_packet` sends what [`ipip_output`] made.
+    fn output(
+        &self,
+        m: MbufBox,
+        _tdb: &Tdb,
+        _skip: i32,
+        _protoff: i32,
+        _net: &NetReader<'_>,
+    ) -> Result<MbufBox, Errno> {
+        drop(m);
+        Err(Errno::EINVAL)
+    }
+}
+
 /// `ipip_sysctl_ipipstat`: `struct ipipstat`, read only.
 fn ipip_sysctl_ipipstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     const _: () = assert!(size_of::<Ipipstat>() == IPIPS_NCOUNTERS * size_of::<u64>());
@@ -468,20 +725,28 @@ mod tests {
     // counter it moves, the policy (`net.inet.ipip.allow`) and the local address check with
     // its two exemptions, the ECN field's way in, the hand-over to the inner protocol's input,
     // a property test of `decapsulate` against a plain model over random headers and mbuf
-    // chains, and the sysctls.
+    // chains, and the sysctls. For the output, both outer headers byte by byte over both
+    // inner families, each refusal with its counter and errno, the scopes an inner IPv6
+    // header loses, a property test against a model, and the row of `XF_IP4`.
 
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NETLOCK;
     use sysdefs::base::errno::Errno;
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP};
     use sysdefs::netinet::ip_ipip::IpipstatCounters as C;
+    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 
     use super::*;
     use crate::net::if_::if_test_reset;
-    use crate::net::mbuf::{M_DONTWAIT, M_PKTHDR, MBUFPL, MT_DATA, m_devget, m_get};
+    use crate::net::mbuf::{
+        M_COPYALL, M_PKTHDR, MBUFPL, MT_DATA, m_copym, m_devget, m_get, m_gethdr,
+    };
     use crate::netinet::ip_input::tests::{G, bytes, cksum, ips};
+    use crate::netinet::ip_ipsp::tdb_init;
+    use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet6::in6::tests::a6;
     use crate::testutil::{USER_BASE, user_bytes};
 
@@ -906,6 +1171,305 @@ mod tests {
             assert_eq!(MBUFPL.nout(), mbufs, "every mbuf back");
         }
         assert!(kept > 1000, "{kept} packets kept");
+    }
+
+    /// An SA from `src` to `dst`, on no table.
+    fn sa(src: SockaddrUnion, dst: SockaddrUnion) -> PoolArc<Tdb> {
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock's witness");
+        testipsec::sa(&mut net.writer(), 0x1001, src, dst, IPPROTO_IPIP)
+    }
+
+    /// The IPv6 address `a` as a `sockaddr_in6`.
+    fn su6(a: &str) -> SockaddrUnion {
+        SockaddrUnion::from_sin6(&sin6_of(a6(a)))
+    }
+
+    /// The endpoints of a tunnel of `oaf`.
+    fn ends(oaf: i32) -> (SockaddrUnion, SockaddrUnion) {
+        if oaf == V4 {
+            (su(0x0a00_020f), su(0x0a00_0202))
+        } else {
+            (su6("fd00::15"), su6("fd00::2"))
+        }
+    }
+
+    /// `ipip_output` as the softnet's output runs it.
+    fn output(m: MbufBox, tdb: &Tdb) -> Result<MbufBox, Errno> {
+        locked(|net| ipip_output(m, tdb, &net.reader()))
+    }
+
+    /// What `ipip_output` does to `p`, by the C read again: the outer header (the random id
+    /// left 0) and the inner packet, for an SA between [`ends`].
+    fn model_output(p: &[u8], oaf: i32) -> Result<Vec<u8>, (C, Errno)> {
+        let v = p[0] >> 4;
+        let (proto, tos) = match v {
+            4 => (4, p[1]),
+            6 => (
+                41,
+                (u32::from_be_bytes([p[0], p[1], p[2], p[3]]) >> 20) as u8,
+            ),
+            _ => return Err((C::IpipsFamily, Errno::EAFNOSUPPORT)),
+        };
+        // CE does not leave the tunnel's ingress: ECT(0) does.
+        let otos = if tos & 3 == 3 { tos & !1 } else { tos };
+        let mut inner = p.to_vec();
+        let mut out = Vec::new();
+        if oaf == V4 {
+            let rf = if v == 4 { p[6] & 0x80 } else { 0 };
+            let len = ((20 + p.len()) as u16).to_be_bytes();
+            out.extend_from_slice(&[0x45, otos, len[0], len[1], 0, 0, rf, 0, 64, proto, 0, 0]);
+            out.extend_from_slice(&[10, 0, 2, 15, 10, 0, 2, 2]);
+        } else {
+            if v == 6 {
+                for at in [8, 24] {
+                    let [a, b] = [p[at], p[at + 1]];
+                    if (a == 0xfe && b & 0xc0 == 0x80) || (a == 0xff && matches!(b & 15, 1 | 2)) {
+                        inner[at + 2..at + 4].fill(0);
+                    }
+                }
+            }
+            let len = (p.len() as u16).to_be_bytes();
+            out.extend_from_slice(&[0x60 | otos >> 4, otos << 4, 0, 0, len[0], len[1], proto, 64]);
+            out.extend_from_slice(&a6("fd00::15").s6_addr);
+            out.extend_from_slice(&a6("fd00::2").s6_addr);
+        }
+        out.extend_from_slice(&inner);
+        Ok(out)
+    }
+
+    #[test]
+    fn the_output_puts_an_outer_header_of_the_sa_s_family_in_front() {
+        let _g = setup();
+        let _t = testipsec::setup();
+        let mut reserved = v4(0x28, [192, 168, 9, 9], IPPROTO_UDP, &[5; 9]);
+        // Every bit of ip_off: the reserved one alone is copied out.
+        reserved[6..8].copy_from_slice(&[0xff, 0xff]);
+        for oaf in [V4, V6] {
+            let (src, dst) = ends(oaf);
+            let tdb = sa(src, dst);
+            for tos in [0u8, 1, 2, 3, 0xb8, 0xff] {
+                for inner in [
+                    v4(tos, [192, 168, 9, 9], IPPROTO_UDP, &[1, 2, 3]),
+                    v6(tos, "fd00::77", IPPROTO_UDP, &[4; 7]),
+                    reserved.clone(),
+                ] {
+                    let (m, stats) = counted(|| output(chain(&inner, &[]), &tdb));
+                    let m = m.expect("encapsulated");
+                    let mut got = bytes(&m);
+                    if oaf == V4 {
+                        got[4..6].fill(0);
+                    }
+                    assert_eq!(got, model_output(&inner, oaf).expect("a header"));
+                    let n = inner.len() as u64;
+                    let want = [(C::IpipsOpackets as usize, 1), (C::IpipsObytes as usize, n)];
+                    assert_eq!(stats, want);
+                }
+            }
+            assert_eq!(tdb.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn an_ip_in_ip_sa_counts_the_bytes_it_carries() {
+        let _g = setup();
+        let _t = testipsec::setup();
+        let inner = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 80]);
+        for oaf in [V4, V6] {
+            let (src, dst) = ends(oaf);
+            let tdb = sa(src, dst);
+            {
+                let w = NETLOCK.write();
+                let net = NetHeld::of(&w).expect("the net lock's witness");
+                let ii = IpsecInit::default();
+                tdb_init(&mut net.writer(), &tdb, XF_IP4, &ii).expect("the row of XF_IP4");
+            }
+            drop(output(chain(&inner, &[]), &tdb).expect("encapsulated"));
+            drop(output(chain(&inner, &[]), &tdb).expect("encapsulated"));
+            assert_eq!(tdb.tdb_cur_bytes.load(Ordering::Relaxed), 200);
+            // Its packet entries, which nothing calls, drop what they are given.
+            let mbufs = MBUFPL.nout();
+            locked(|net| {
+                let r = net.reader();
+                let x = tdb.n.get(&r).tdb_xform.expect("set by init");
+                assert_eq!(x.xf_type(), XF_IP4);
+                assert!(x.input(chain(&inner, &[]), &tdb, 20, 9, &r).is_none());
+                let out = x.output(chain(&inner, &[]), &tdb, 20, 9, &r);
+                assert_eq!(out.err(), Some(Errno::EINVAL));
+            });
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+    }
+
+    #[test]
+    fn each_refusal_of_the_output_is_counted_and_frees_the_packet() {
+        let _g = setup();
+        let _t = testipsec::setup();
+        let (any, any6) = (su(0), su6("::"));
+        let ((s4, d4), (s6, d6)) = (ends(V4), ends(V6));
+        let mut other = SockaddrUnion::new();
+        other.set_sa_family(99);
+        let good = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 8]);
+        let good6 = v6(0, "fe80::77", IPPROTO_UDP, &[0; 8]);
+        let mut five = good.clone();
+        five[0] = 0x55;
+        let unspec = (C::IpipsUnspec, Errno::EINVAL);
+        let family = (C::IpipsFamily, Errno::EAFNOSUPPORT);
+        // (what, source, destination, the packet, the counter and the errno)
+        let cases: [(&str, _, _, &[u8], _); 12] = [
+            ("no source", any, d4, &good, unspec),
+            ("a source of the other family", s6, d4, &good, unspec),
+            ("no destination", s4, su(0), &good, unspec),
+            ("no IPv6 source", any6, d6, &good, unspec),
+            ("an IPv4 source to IPv6", s4, d6, &good, unspec),
+            ("no IPv6 destination", s6, any6, &good, unspec),
+            (
+                "no endpoint comes before the family",
+                any,
+                d4,
+                &five,
+                unspec,
+            ),
+            ("neither IPv4 nor IPv6", s4, d4, &five, family),
+            ("neither IPv4 nor IPv6, IPv6", s6, d6, &five, family),
+            ("an SA of no family", s4, SockaddrUnion::new(), &good, {
+                (C::IpipsFamily, Errno::EPFNOSUPPORT)
+            }),
+            ("an SA of another family", s4, other, &good, {
+                (C::IpipsFamily, Errno::EPFNOSUPPORT)
+            }),
+            ("39 bytes of IPv6", s6, d6, &good6[..39], {
+                (C::IpipsHdrops, Errno::EINVAL)
+            }),
+        ];
+        let mbufs = MBUFPL.nout();
+        for (what, src, dst, p, (c, error)) in cases {
+            let tdb = sa(src, dst);
+            for cuts in [&[][..], &[1], &[20, 1], &[3, 30]] {
+                let (r, stats) = counted(|| output(chain(p, cuts), &tdb));
+                assert_eq!(r.err(), Some(error), "{what}");
+                assert_eq!(stats, [(c as usize, 1)], "{what}: counted");
+                assert_eq!(MBUFPL.nout(), mbufs, "{what}: freed");
+            }
+        }
+
+        // No mbuf for the header: the packet's first one has no room before its data.
+        for (src, dst) in [(s4, d4), (s6, d6)] {
+            let tdb = sa(src, dst);
+            let m = full(&good);
+            let (r, stats) = counted(|| {
+                crate::testutil::fail_pool("mbufpl", 1);
+                let r = output(m, &tdb);
+                crate::testutil::fail_pool("mbufpl", 0);
+                r
+            });
+            assert_eq!(r.err(), Some(Errno::ENOBUFS));
+            assert_eq!(stats, [(C::IpipsHdrops as usize, 1)]);
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+    }
+
+    /// The packet of `b` with no room before its data.
+    fn full(b: &[u8]) -> MbufBox {
+        let mut m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+        m.m_len().set(b.len() as u32);
+        m.m_pkthdr().len.set(b.len() as i32);
+        m.data_mut().expect("writable").copy_from_slice(b);
+        m
+    }
+
+    #[test]
+    fn an_ipv6_tunnel_takes_the_scope_off_the_inner_addresses() {
+        let _g = setup();
+        let _t = testipsec::setup();
+        // (source, destination, both as they leave)
+        let cases = [
+            ("fe80:3::1", "fe80:3::2", "fe80::1", "fe80::2"),
+            ("fd00:3::1", "ff02:3::1", "fd00:3::1", "ff02::1"),
+            ("fe80:3::1", "fd00:3::1", "fe80::1", "fd00:3::1"),
+            ("fd00::1", "ff05:3::1", "fd00::1", "ff05:3::1"),
+            ("ff01:3::1", "fe80::1", "ff01::1", "fe80::1"),
+        ];
+        let packet = |src: &str, dst: &str| {
+            let mut p = v6(0, src, IPPROTO_UDP, &[7; 30]);
+            p[24..40].copy_from_slice(&a6(dst).s6_addr);
+            p
+        };
+        let ((s4, d4), (s6, d6)) = (ends(V4), ends(V6));
+        let (over4, over6) = (sa(s4, d4), sa(s6, d6));
+        for (src, dst, nsrc, ndst) in cases {
+            let (p, want) = (packet(src, dst), packet(nsrc, ndst));
+            // The addresses cut across mbufs, where the C writes past the first one.
+            for cuts in [&[][..], &[8], &[9, 1, 17], &[26], &[39]] {
+                let m = output(chain(&p, cuts), &over6).expect("encapsulated");
+                assert_eq!(bytes(&m)[40..], want, "{src} {dst} {cuts:?}");
+                // Behind an IPv4 header they stay, as the C leaves them.
+                let m = output(chain(&p, cuts), &over4).expect("encapsulated");
+                assert_eq!(bytes(&m)[20..], p, "{src} {dst} {cuts:?}");
+            }
+        }
+
+        // Another packet that shares the cluster keeps its addresses.
+        let mut p = packet("fe80:3::1", "fe80:3::2");
+        p.extend_from_slice(&[9; 1000]);
+        let mut m = chain(&p, &[]);
+        let copy = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        assert!(m.data_mut().is_none(), "a shared cluster");
+        let out = output(m, &over6).expect("encapsulated");
+        assert_eq!(bytes(&out)[40 + 8..40 + 12], [0xfe, 0x80, 0, 0]);
+        assert_eq!(bytes(&copy), p);
+        // And without a cluster to copy it to, the packet goes, the copy stays.
+        let mut m = chain(&p, &[]);
+        let copy = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        let (r, stats) = counted(|| {
+            crate::testutil::fail_pool("mcl2k", 1);
+            let r = output(m, &over6);
+            crate::testutil::fail_pool("mcl2k", 0);
+            r
+        });
+        assert_eq!(r.err(), Some(Errno::ENOBUFS));
+        assert_eq!(stats, [(C::IpipsHdrops as usize, 1)]);
+        assert_eq!(bytes(&copy), p);
+    }
+
+    #[test]
+    fn random_packets_leave_behind_the_model_s_header() {
+        let _g = setup();
+        let _t = testipsec::setup();
+        let mut x = 0x6c2c_u64;
+        let mut rnd = |n: usize| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) as usize % n
+        };
+        let mbufs = MBUFPL.nout();
+        let ((s4, d4), (s6, d6)) = (ends(V4), ends(V6));
+        let (over4, over6) = (sa(s4, d4), sa(s6, d6));
+        for _ in 0..2000 {
+            let mut p: Vec<u8> = (0..40 + rnd(120)).map(|_| rnd(256) as u8).collect();
+            p[0] = [0x40, 0x60, 0x60, 0x50][rnd(4)] | rnd(16) as u8;
+            for at in [8, 24] {
+                let v = [[0xfe, 0x80], [0xff, 0x02], [0xfe, 0xbf], [0xff, 0x05]][rnd(4)];
+                p[at..at + 2].copy_from_slice(&v);
+            }
+            let cuts: Vec<usize> = (0..rnd(4)).map(|_| 1 + rnd(40)).collect();
+            let (oaf, tdb) = [(V4, &over4), (V6, &over6)][rnd(2)];
+            let (r, stats) = counted(|| output(chain(&p, &cuts), tdb));
+            match (r, model_output(&p, oaf)) {
+                (Ok(m), Ok(want)) => {
+                    let mut got = bytes(&m);
+                    if oaf == V4 {
+                        got[4..6].fill(0);
+                    }
+                    assert_eq!(got, want, "{oaf} {cuts:?}");
+                }
+                (Err(e), Err((c, want))) => {
+                    assert_eq!(e, want);
+                    assert_eq!(stats, [(c as usize, 1)]);
+                }
+                (r, want) => panic!("{:?} against {want:?}", r.map(|m| bytes(&m))),
+            }
+            assert_eq!(MBUFPL.nout(), mbufs, "every mbuf back");
+        }
     }
 
     #[test]

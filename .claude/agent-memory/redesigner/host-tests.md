@@ -556,3 +556,7 @@ metadata:
 - A test for a race the C has: call the two halves by hand with the racing call in between, then once with the C's order to see the test fail (N8.9a, `EBUSY`).
 - `kernel::fs::testfs::vnode_of(i)` is the first vnode of node `i` in any mount: with a second mount (`mount_on`) use `vnode_in(mp, i)`, or a test reads the other file system's node (N8.9a).
 - A test that takes again a vnode it has given back (`node(i)`, `vput`) uses `vget(vp, 0)`: `vref` asserts a reference already there, and only the `diagnostic` selection shows it (N8.9a).
+- A capturing interface in a `bsd` test needs no `unsafe fn` output: a `NetDriver` on `kernel::net::if_::test_ifnet_fresh`, `if_alloc_sadl`, `bsd`'s `if_attach`, then `ip_input::tests::configure` and `in_pcb::tests::inet6::address6` (`ipsec_diff::wire`, N8.6c2c).
+- Two copies that each draw a random `ip_id`: let two packets differ only at `ip_id` and `ip_sum` of an IPv4 header whose checksum is right on both sides, wherever it lies; masking by offset misses nested tunnels, and masking the sums unseen hides a wrong one (`ipsec_diff::alike`, N8.6c2c).
+- An IPsec policy of type REQUIRE without an SA arms an acquire timeout on the process's wheel, which outlives the test's memory: use `IPSP_IPSEC_DONTACQ` in tests that only want the refusal (N8.6c2c).
+- `pf_hooks::testpf::answer` answers every `pf_test` of the thread, also `ip_output`'s on the interface the packet leaves by: a verdict closure logs who asked and acts only on the interface under test (N8.6c2c).

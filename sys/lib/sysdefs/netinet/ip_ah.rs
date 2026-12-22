@@ -104,6 +104,7 @@
 //!   re-exports them under LZ's path, so that the kernel's IPsec (N8.6) and `bsd`'s speak one ABI.
 //!   Nothing was renamed and no size, offset or value changed; the rest of the header stays in
 //!   `bsd`'s file.
+//! - N8.6c2c: `AH_FLENGTH` too, which `ipsec_hdrsz` and the transform read.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
 
@@ -172,6 +173,9 @@ crate::abi_pod!(Ahstat {
     ahs_crypto: u64,
     ahs_outfail: u64,
 });
+
+/// `AH_FLENGTH`: length of the base AH header, up to and with its SPI.
+pub const AH_FLENGTH: usize = 8;
 
 // Names for AH sysctl objects
 
