@@ -775,6 +775,8 @@ metadata:
 - With eight agents on one machine lock a waiter's hold comes about every 20 to 40 minutes: put the first test run and the end runs in one hold (a script that takes the lock once, runs each command to its own log and writes `rc` and seconds), not one hold per try; a test's wrong literal can be corrected while the later steps of the batch still run (N8.6b3).
 - An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
 - Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
+- A background run that waits for the machine lock builds the worktree as it is when it gets the lock: queue it when the tree compiles, and edit no `.rs` of the crate until it has linked (N8.5e2).
+- `#[cfg(test)]` cannot be seen by a bench: `benches/pf.rs` fills the state table through `pf_state_import`, the public way in (N8.5e2).
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).

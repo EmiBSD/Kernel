@@ -12728,7 +12728,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/pf.rs"
 lz = ["sys/net/pf.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs"]
+adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_if.rs"
@@ -16317,7 +16317,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; pfi_dynaddr_remove is N8.5e's run 2's, copied until main has it"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; N8.5e run 2: pfi_dynaddr_remove"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -16887,7 +16887,7 @@ rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the kif pool's making is 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the kif pool's making is 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells; N8.5e run 2: the pool keeps the rule's own kif apart from the picked one (OPENBSD_BUGS 650)"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -17111,7 +17111,7 @@ rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); pf_state_insert and pf_remove_state come with run 2"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); run 2: pf_state_insert, which removes a reused state between the two attaches"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_PURGE_CUR"
@@ -17376,7 +17376,7 @@ rust = "sys/kernel/net/pf/rule.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs", "sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display"
+notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display; run 2: a rule's release (pf_rm_rule, which ends the counts and leaves the memory to the last handle), a table operand's setup, removal and copy-out, a route label's removal"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_flags"
@@ -17384,11 +17384,18 @@ native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_lb.rs"
+crate = "kernel"
+lz = ["sys/net/pf_lb.rs"]
+status = "redesigned"
+notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; the choice of an address and a port is N8.5g's, bsd's file runs"
+
+[[module]]
 rust = "sys/kernel/net/pf/limiter.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); run 2: the count of a source's states with its overload table and its wait when empty, the purge, and the part of pf_remove_state over the state's links as one function (pf_unwire_limiters)"
 
 [[module]]
 rust = "sys/kernel/net/pf/link.rs"
@@ -17398,11 +17405,18 @@ status = "redesigned"
 notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
 
 [[module]]
+rust = "sys/kernel/net/pf/purge.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 2 (unwired until N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features that are off; pf_purge and pf_purge_tick are N8.5f's"
+
+[[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); the removal comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); run 2: pf_remove_src_node, the purge, pf_src_tree_remove_state, and pf_src_connlimit under pf's locks (OPENBSD_BUGS 651)"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_rm_src_node"
@@ -17414,7 +17428,7 @@ rust = "sys/kernel/net/pf/export.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; run 2: pf_state_import, the state made whole from its image, with pfsync(4) or without (its call into pfsync behind the feature), the image it makes the same bytes again in its tests (OPENBSD_BUGS 654-656, 658)"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_norm.rs"

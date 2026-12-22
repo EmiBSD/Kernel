@@ -126,6 +126,9 @@
 //! - `pfi_set_flags` and `pfi_clear_flags` take any bits userland gives, `PFI_IFLAG_ANY`
 //!   among them, as the C (`docs/OPENBSD_BUGS.md`).
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
+//! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
+//!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
+//!   (`docs/OPENBSD_BUGS.md` 650).
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicI64, Ordering};
@@ -370,7 +373,8 @@ pub fn pfi_kif_ref(w: &mut PfWrite, kif: &PfiKif, what: PfiKifRefs) {
 
 /// `pfi_kif_unref`: one user of kind `what` less (none for `PFI_KIF_REF_NONE`), and the kif
 /// off the tree when nothing is left that needs it: no count, no interface, no group, and not
-/// `PFI_ALL`. A kind that has no user is logged and changes nothing.
+/// `PFI_ALL`. A kind that has no user is logged and changes nothing. One that is off the tree
+/// already is left as it is (Deviations).
 pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
     let run = kif.run.get(&**w);
     if what != PFI_KIF_REF_NONE {
@@ -406,7 +410,7 @@ pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
         &run.pfik_srcnodes,
         &run.pfik_flagrefs,
     ];
-    if counts.iter().any(|n| n.get() != 0) {
+    if counts.iter().any(|n| n.get() != 0) || !kif.pfik_tree.is_linked() {
         return;
     }
 
@@ -1310,6 +1314,11 @@ mod tests {
             assert_eq!((PoolArc::count(&k), PFI_KIF_PL.nout()), (1, nout + 1));
             let other = get(w, b"tref0");
             assert!(!PoolArc::ptr_eq(&other, &k));
+            // Counted on again, the first one is left alone, and so is the other.
+            pfi_kif_ref(w, &k, what);
+            pfi_kif_unref(w, &k, what);
+            assert!(pfi_kif_find(w, b"tref0").is_some_and(|f| core::ptr::eq(f, &*other)));
+            assert_eq!((counts(w, &k), PoolArc::count(&k)), ([0; 5], 1));
             pfi_kif_unref(w, &other, PFI_KIF_REF_NONE);
         }
         assert_eq!(PFI_KIF_PL.nout(), nout);
