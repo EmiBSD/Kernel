@@ -25602,6 +25602,26 @@ lz = "sys/netinet/tcp_subr.rs::TCPCB_POOL"
 native = ["sys/kernel/netinet/tcp_var.rs::TcpTables"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_init"
+native = ["TcpSignatureXform::init", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"
+native = ["TcpSignatureXform::zeroize", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_zeroize"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_input"
+native = ["TcpSignatureXform::input", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/tcp_subr.rs::tcp_signature_tdb_output"
+native = ["TcpSignatureXform::output", "sys/bsd/netinet/tcp_subr.rs::tcp_signature_tdb_output"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/netinet/tcp_syncache.rs"
 crate = "kernel"

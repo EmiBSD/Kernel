@@ -218,6 +218,7 @@ use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::tcp_subr::TcpSignatureXform;
 use crate::netinet6::nd6::In6Ntop;
 use crate::time::tc::{gettime, getuptime};
 use crate::time::timeout::{KCLOCK_NONE, SharedFn, TIMEOUT_MPSAFE, TIMEOUT_PROC, Timeout};
@@ -1026,6 +1027,13 @@ static TDB_SADB: Mutexed<TdbTables> = Mutexed::new(
 static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
+
+/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s, `ip_ipcomp.c`'s and `ip_ipip.c`'s
+/// from N8.6c on.
+static XFORMSW: &[&dyn IpsecXform] = &[
+    // N8.6c: XF_IP4, XF_AH, XF_ESP, XF_IPCOMP.
+    &TcpSignatureXform,
+];
 
 /// `struct xformsw`: an IPsec transform.
 pub trait IpsecXform: Sync {
@@ -2294,6 +2302,20 @@ pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     }
 }
 
+/// `tdb_init`: sets `tdb` up for the transform `alg` (`XF_*`) with the algorithms and keys of
+/// `ii`. `EINVAL` for a transform there is none of.
+pub fn tdb_init(
+    net: &mut NetWriter<'_>,
+    tdb: &Tdb,
+    alg: u16,
+    ii: &IpsecInit<'_>,
+) -> Result<(), Errno> {
+    match XFORMSW.iter().find(|x| x.xf_type() == alg) {
+        Some(xsp) => xsp.init(net, tdb, ii),
+        None => Err(Errno::EINVAL),
+    }
+}
+
 /// The database as after [`ipsp_init`], for the tests (testing.md): what an earlier test left
 /// on the tables, the timeouts and the identity trees is unlinked and forgotten, never freed.
 #[cfg(test)]
@@ -2460,8 +2482,10 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
-    use sysdefs::netinet::ip_ipsp::{IPSP_IDENTITY_FQDN, SENT_IP4, TDBF_UDPENCAP, XF_ESP};
+    use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_TCP};
+    use sysdefs::netinet::ip_ipsp::{
+        IPSP_IDENTITY_FQDN, SENT_IP4, TDBF_UDPENCAP, XF_ESP, XF_TCPSIGNATURE,
+    };
 
     use super::testipsec::{expired, put, sa, setup, su};
     use super::*;
@@ -3152,6 +3176,37 @@ mod tests {
         k.sort_unstable();
         assert_eq!(k, [(16, true), (32, true)]);
         assert_eq!(malloc_out(M_XDATA), out);
+    }
+
+    #[test]
+    fn tdb_init_sets_a_tcp_signature_sa_up() {
+        let _t = setup();
+        net(|net| {
+            let ii = |k: &'static [u8]| IpsecInit {
+                ii_authkey: k,
+                ..IpsecInit::default()
+            };
+            let t = sa(net, 1, su(A), su(B), IPPROTO_TCP);
+            assert_eq!(tdb_init(net, &t, 99, &ii(b"k")), Err(Errno::EINVAL));
+            for k in [&[][..], &[7; 81]] {
+                let r = tdb_init(net, &t, XF_TCPSIGNATURE, &ii(k));
+                assert_eq!(r, Err(Errno::EINVAL));
+            }
+            fail_pages(0, 1);
+            let r = tdb_init(net, &t, XF_TCPSIGNATURE, &ii(b"secret"));
+            assert_eq!(r, Err(Errno::ENOMEM));
+            fail_pages(0, 0);
+            assert!(t.n.get(net).tdb_amxkey.is_none());
+            keys_dropped();
+            for k in [&[7u8; 1][..], &[7; 80]] {
+                tdb_init(net, &t, XF_TCPSIGNATURE, &ii(k)).unwrap();
+                assert_eq!(t.n.get(net).tdb_amxkey.as_deref(), Some(k));
+            }
+            // The second key replaced the first; the SA dropped without a tdb_delete, as
+            // pfkeyv2_send drops one after an error, wipes the second.
+            drop(t);
+            assert_eq!(keys_dropped(), [(1, true), (80, true)]);
+        });
     }
 
     /// A transform that records its end and refuses to start on demand.
