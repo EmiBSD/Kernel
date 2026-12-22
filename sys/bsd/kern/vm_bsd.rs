@@ -457,8 +457,7 @@
 //!   the prologue (`refreshcreds`, the pinned syscalls, pledge, the kernel lock rule) is the
 //!   `Legacy` path's.
 //! - `uvm_init` in the C's order around the kernel's two steps, `uvm_purge`, `uvm_exit`,
-//!   `uvm_init_limits`, `uvmspace_exec`'s install of a new vmspace and `fork1`'s
-//!   share-or-copy (operations on `struct proc`, `struct process` and `struct plimit`), the
+//!   `uvm_init_limits` and `fork1`'s share-or-copy (operations on `struct proc`, `struct process` and `struct plimit`), the
 //!   u-area with the legacy pointer.
 //! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: the page system's
 //!   machine inputs (`uvm_page.c`: the segment policy and `uvm_page_physload`'s lines,
@@ -494,7 +493,7 @@
 //! - The process's address space is the kernel's counted handle in the C pointer's slot
 //!   (`Process::ps_vmspace`, a `Cell<Option<VmspaceRef>>` of a pointer's size: the
 //!   `processpl` item does not grow); `fork1` sets it ([`uvmspace_fork_or_share`]), `exec`
-//!   replaces it ([`uvmspace_exec`]), the reaper takes it ([`uvm_exit`]); the threads' copy
+//!   replaces it (`kernel::proc::exec`), the reaper takes it ([`uvm_exit`]); the threads' copy
 //!   `p_vmspace` stays the raw pointer until N4.2. A reader that keeps the vmspace while it
 //!   reads it (`fill_kproc`, `kern.proc_args`) holds a handle of its own
 //!   (`Process::vmspace_share`) and a reference (the C's `uvmspace_addref`), given back by
@@ -811,28 +810,6 @@ pub fn uvm_purge() {
 pub fn uvm_exit(pr: &Process) {
     if let Some(vm) = vmspace_take(pr) {
         uvmspace_free(vm);
-    }
-}
-
-/// `uvmspace_exec(p, start, end)`: the process wants to exec a new program. The kernel's
-/// `uvmspace_exec` recycles a vmspace only this process uses; a shared one comes back new,
-/// and is installed here as the C does (`pmap_deactivate`, `p->p_vmspace = pr->ps_vmspace =
-/// nvm`, `pmap_activate`) before the old one's reference is dropped (`uvmspace_free`).
-pub fn uvmspace_exec(p: &Proc, start: usize, end: usize) {
-    let pr = p.process();
-    // The kernel's tells a vmspace only this process holds by its vm_refcnt; it reads the
-    // vmspace, not the process's handle, and the slot is changed only below, after it.
-    if let Some(nvm) = kernel::vm::map::uvmspace_exec(p.vmspace(), start, end) {
-        // install new vmspace and drop our ref to the old one.
-        crate::machine::pmap::pmap_deactivate(p);
-        // p->p_vmspace: the thread's handle and word; the old handle goes with the process's.
-        let oldp = p.set_vmspace(Some(nvm.clone()));
-        let ovm = pr.set_vmspace(Some(nvm));
-        drop(oldp);
-        crate::machine::pmap::pmap_activate(p);
-        if let Some(ovm) = ovm {
-            uvmspace_free(ovm);
-        }
     }
 }
 

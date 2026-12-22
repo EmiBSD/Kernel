@@ -165,7 +165,8 @@ use crate::sys::_time::Itimerspec;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{Pgrp, PgrpRef, Proc, Process, ProcessRef, Session};
 use crate::sys::syscallargs::{
-    SysAcctArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args, SysWaitidArgs,
+    SysAcctArgs, SysExecveArgs, SysExitArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args,
+    SysWaitidArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::Timespec;
@@ -511,12 +512,6 @@ impl ProcGlue for BsdProcGlue {
         crate::kern::kern_sig::coredump(p)
     }
 
-    /// `sigcoderet - sigcodecall` of the machine's signal trampoline (`locore.S`).
-    fn sigcode_svc_offset() -> usize {
-        use crate::machine::signal::MachineSignal;
-        <Machine as MachineSignal>::sigcoderet() - <Machine as MachineSignal>::sigcodecall()
-    }
-
     /// The thread's address space, through its word (`ProcExt::vmspace`); `None` once the
     /// reaper took it (no system call or fault runs then).
     fn user_vmspace(p: &Proc) -> Option<&kernel::vm::map::Vmspace> {
@@ -690,6 +685,10 @@ impl ProcGlue for BsdProcGlue {
 
     fn unveil_set_done(pr: &Process) {
         pr.ps_uvdone.set(1);
+    }
+
+    fn unveil_clear_done(pr: &Process) {
+        pr.ps_uvdone.set(0);
     }
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
@@ -961,6 +960,17 @@ pub fn sys_waitid(q: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(
     )?;
     retval[0] = 0;
     Ok(())
+}
+
+/// `execve(2)`: the kernel's (`kernel::proc::exec`, N8.9b), over the row's arguments.
+pub fn sys_execve(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysExecveArgs = sysargs(v);
+    kernel::proc::exec::sys_execve(
+        p,
+        hal::user::UserPtr::new(uap.path.get().addr()),
+        hal::user::UserPtr::new(uap.argp.get().addr()),
+        hal::user::UserPtr::new(uap.envp.get().addr()),
+    )
 }
 
 /// `acct(2)`.

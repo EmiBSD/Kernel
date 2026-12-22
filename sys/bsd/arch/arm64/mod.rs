@@ -45,7 +45,6 @@ use crate::machine::tcb::Tcb;
 use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, Pmap, VmParam};
 
 use crate::sys::errno::Errno;
-use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
@@ -218,10 +217,6 @@ impl Cpu for Machine {
         arg: *mut c_void,
     ) {
         arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
-    }
-
-    fn setregs(p: &Proc, pack: &ExecPackage<'_>, stack: Vaddr, arginfo: &PsStrings) {
-        arm64::machdep::setregs(p, pack, stack, arginfo)
     }
 
     fn signotify(p: &Proc) {
@@ -957,22 +952,6 @@ impl MachineSignal for Machine {
             p,
             uap.sigcntxp.get() as usize,
         )
-    }
-
-    fn sigcode() -> &'static [u8] {
-        arm64::locore::sigcode_bytes()
-    }
-
-    fn sigcoderet() -> usize {
-        arm64::locore::sigcoderet_offset()
-    }
-
-    fn sigcodecall() -> usize {
-        arm64::locore::sigcodecall_offset()
-    }
-
-    fn sigfill() -> &'static [u8] {
-        arm64::locore::sigfill_bytes()
     }
 }
 /* </CODE> */

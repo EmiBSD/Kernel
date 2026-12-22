@@ -822,8 +822,10 @@ impl VnodeOps for MemVnode {
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
+        // a negative offset, as every file system's read
+        let off = usize::try_from(off).map_err(|_| Errno::EINVAL)?;
         let data = lock_any(&self.file);
-        let off = usize::try_from(off).unwrap_or(usize::MAX).min(data.len());
+        let off = off.min(data.len());
         let n = buf.len().min(data.len() - off);
         buf[..n].copy_from_slice(&data[off..off + n]);
         Ok(n)
@@ -1636,6 +1638,12 @@ pub fn unveil_done_set() {
     UNVEIL_DONE.with(|c| c.set(true));
 }
 
+/// The test proc glues' `unveil_clear_done`: this thread's process may unveil again.
+pub fn unveil_done_clear() {
+    hook_log("unveil_clear_done");
+    UNVEIL_DONE.with(|c| c.set(false));
+}
+
 /// Whether this thread's process is done unveiling (`ps_uvdone`); [`unveil_done_reset`]
 /// starts again.
 pub fn unveil_done() -> bool {
@@ -2366,6 +2374,9 @@ macro_rules! test_proc_glue {
             }
             fn unveil_set_done(_pr: &$crate::proc::Process<Self>) {
                 $crate::testutil::unveil_done_set();
+            }
+            fn unveil_clear_done(_pr: &$crate::proc::Process<Self>) {
+                $crate::testutil::unveil_done_clear();
             }
             fn unveil_state(pr: &$crate::proc::Process<Self>) -> $crate::proc::UnveilState {
                 $crate::proc::UnveilState {

@@ -171,7 +171,9 @@
 //!   raw `pcb_tf` (`bsd`'s arm64 `machdep.rs`, five writes outside any borrow, which the
 //!   frame's uniqueness rested on as a fact of `bsd`'s call graph); its frame writes are
 //!   [`set_exec_regs`], one borrow of the [`UserFrame`] (`hal::cpu::trap::set_exec_regs`), so
-//!   every write of a user frame goes through [`UserFrame::with`].
+//!   every write of a user frame goes through [`UserFrame::with`]. N8.9b (U7b): it is the
+//!   whole of `setregs`: the pmap's guard and the FP state's reset (`bsd` did both beside the
+//!   call) are its first two steps, so the kernel's `exec` makes one safe call.
 //! - Decision 56 (E2): the EL0 entries' handlers take an `Arrival` (`usertrap.rs`), the
 //!   token of the frame the assembly saved, in place of the raw pointer, and reach the
 //!   frame's mechanics (the prologue, the FPU traps, `svc_handler`'s half, the dispatch of an
@@ -194,6 +196,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 
 use super::cpu::intr_enable;
+use super::fpu;
 use super::include::armreg::{
     EXCP_BRANCH_TGT, EXCP_BRK, EXCP_DATA_ABORT, EXCP_FP_SIMD, EXCP_FPAC, EXCP_INSN_ABORT,
     EXCP_SOFTSTP_EL1, EXCP_TRAP_FP, EXCP_WATCHPT_EL1, INSN_SIZE, ISS_BRK_COMMENT_MASK, PSR_DIT,
@@ -208,6 +211,7 @@ use crate::cpu::trap::{
 };
 use crate::cpu::{CORE_CURPCB, MAXCPUS, cpu_number, curcpu};
 use crate::vm::param::trunc_page;
+use crate::vm::pmap::Pmap;
 use crate::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Register;
@@ -239,7 +243,7 @@ static USER_FRAME_BORROWED: [AtomicBool; MAXCPUS] = [const { AtomicBool::new(fal
 /// from then on (`cpu_fork` points a new thread's at the frame it built in the same place).
 ///
 /// The handler that got it and the code its calls out reach through `pcb_tf` (the signal
-/// frame's `sendsig` and `sigreturn`, `PROC_PC`/`PROC_STACK`, `bsd`'s `setregs`) all touch
+/// frame's `sendsig` and `sigreturn`, `PROC_PC`/`PROC_STACK`, `exec`'s `setregs`) all touch
 /// it, so no reference to it is kept: each access borrows it for one
 /// closure ([`Self::with`]) that calls nothing which reaches it again, and a second borrow on
 /// the CPU while one is in progress is `panic(9)` rather than a second `&mut`.
@@ -325,14 +329,20 @@ pub(crate) fn proc_stack() -> usize {
     UserFrame::current().map_or(0, |f| f.with(|tf| tf.tf_sp as usize))
 }
 
-/// `setregs`' frame writes for the running thread, which is exec'ing (`hal::cpu::trap::
-/// set_exec_regs`): its user frame cleared whole, the stack pointer `sp`, the link register
-/// and the pc the entry point `entry`, EL0 with data independent timing; in one borrow.
-/// `panic(9)` for a thread with no frame (no exec runs before the first thread).
-pub(crate) fn set_exec_regs(sp: usize, entry: usize) {
+/// `setregs` for the running thread, which is exec'ing (`hal::cpu::trap::set_exec_regs`):
+/// `pm`, its new address space, guarded or not by branch target identification
+/// (`pm_guarded`); its FP state reset; its user frame cleared whole, the stack pointer `sp`,
+/// the link register and the pc the entry point `entry`, EL0 with data independent timing,
+/// in one borrow. `panic(9)` for a thread with no frame (no exec runs before the first
+/// thread).
+pub(crate) fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool) {
     let Some(f) = UserFrame::current() else {
         hal_panic(format_args!("setregs: no trap frame"));
     };
+    pm.set_guarded(btcfi);
+    // The pointer authentication keys (`pm_apiakey` and the others, `pmap_setpauthkeys`) are
+    // not ported: QEMU's default virt CPU has none.
+    fpu::reset_current();
     f.with(|tf| {
         *tf = Trapframe::default();
         tf.tf_sp = sp as Register;

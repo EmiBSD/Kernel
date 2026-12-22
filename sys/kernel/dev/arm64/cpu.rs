@@ -151,8 +151,8 @@
 //! - `cpu_model` -> `kernel::base::sysctl::set_cpu_model` (`hw.model` answers it, U31.4).
 //! - `cpu_identify` prints into a `fmt::Write` (the console in [`cpu_attach`] and
 //!   [`cpu_init_secondary`]), so the tests read its lines; the lines are the C's.
-//! - `cpu_identify_cleanup` returns `(hwcap, hwcap2)`, which `bsd`'s `autoconf.rs` stores in
-//!   `exec_elf`'s statics (P85).
+//! - `cpu_identify_cleanup` stores `hwcap` and `hwcap2` in exec's statics
+//!   (`kernel::proc::exec_elf`), as the C (P85, closed at N8.9b).
 //! - The operating-point tables (`opp_tables`, `malloc` and a `LIST_HEAD`) are leaked
 //!   [`OppTable`]s linked by a `SyncLink` (`LIST_INSERT_HEAD`, `LIST_FOREACH` O(1) a step);
 //!   `ot_master` is the master CPU's number.
@@ -1723,10 +1723,16 @@ fn pac_features(p: &mut FeatureLine<'_>, name: &str, field: u64, levels: [u64; 5
 }
 
 /// `cpu_identify_cleanup`: reduces the `cpu_id_aa64*` copies to what userland may see
-/// (`emulate_msr`, `machdep.id_aa64*`) and computes `hwcap`/`hwcap2` from them, which it
-/// returns for `exec_elf`'s `AT_HWCAP`/`AT_HWCAP2` (`bsd`'s, P85); called once every CPU has
-/// attached, on the boot CPU.
-pub fn cpu_identify_cleanup() -> (u64, u64) {
+/// (`emulate_msr`, `machdep.id_aa64*`) and sets exec's `hwcap`/`hwcap2` (`AT_HWCAP`,
+/// `AT_HWCAP2`) from them; called once every CPU has attached, on the boot CPU.
+pub fn cpu_identify_cleanup() {
+    let (hwcap, hwcap2) = clean_views();
+    crate::proc::exec_elf::HWCAP.store(hwcap, Ordering::Relaxed);
+    crate::proc::exec_elf::HWCAP2.store(hwcap2, Ordering::Relaxed);
+}
+
+/// [`cpu_identify_cleanup`]'s masks, and the `(hwcap, hwcap2)` the views left give.
+fn clean_views() -> (u64, u64) {
     let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
 
     // ID_AA64ISAR0_EL1
@@ -3531,7 +3537,7 @@ mod tests {
         let r = cortex_a72();
         set_regs(r);
         capture_views(&r.id);
-        let (hwcap, hwcap2) = cpu_identify_cleanup();
+        let (hwcap, hwcap2) = clean_views();
         // The Cortex-A72's AES, PMULL, SHA1, SHA2 and CRC32, beside FP and ASIMD.
         assert_eq!(
             hwcap,

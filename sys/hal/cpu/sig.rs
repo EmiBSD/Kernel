@@ -25,6 +25,10 @@
 //! the mask, the alternate stack, `sigexit` for a frame that cannot be written or a context
 //! whose cookie is not the one written).
 //!
+//! The trampoline the handler returns through is the machine's too ([`sigcode`], [`sigfill`]
+//! and the two offsets of its system call): `exec` copies it into the page it maps in every
+//! process (`kernel::proc::exec`), and `pin_check` steps back over its system call.
+//!
 //! On the host there is no user context: [`sendsig`] records what it was asked and
 //! [`sigreturn`] answers what the test set (`arch/host/sig.rs`).
 //!
@@ -39,6 +43,13 @@
 use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::Siginfo;
 use sysdefs::sig::signal::{Sig, Sigaltstack, Sigset};
+
+/// The machine's signal trampoline (arm64's `locore.S`).
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use crate::arch::arm64::sigcode as trampoline;
+/// The host's double: no trampoline.
+#[cfg(not(target_os = "none"))]
+use crate::arch::host::sig as trampoline;
 
 /// The machine's signal frame (arm64's `sig_machdep.c`).
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
@@ -97,6 +108,31 @@ pub fn sendsig(d: &SigDelivery<'_>) -> Result<(), Errno> {
 /// carries is the answer, for the kernel to install.
 pub fn sigreturn(scp: usize, cookie: u64) -> Result<Sigset, SigreturnError> {
     machine::sigreturn(scp, cookie)
+}
+
+/// `sigcode` .. `esigcode`: the signal trampoline's instructions, which run in user mode
+/// alone.
+pub fn sigcode() -> &'static [u8] {
+    trampoline::sigcode()
+}
+
+/// `sigfill` .. `esigfill`: the trap instruction(s) the rest of the trampoline's page is
+/// filled with (`sigfillsiz` is the slice's length).
+pub fn sigfill() -> &'static [u8] {
+    trampoline::sigfill()
+}
+
+/// `sigcoderet - sigcode`: the offset of the instruction after the trampoline's `sigreturn`
+/// system call (`PROC_PC(p)` during that call: `ps_sigcoderet`).
+pub const fn sigcoderet_offset() -> usize {
+    trampoline::SIGCODERET
+}
+
+/// `sigcodecall - sigcode`: the offset of the system call instruction itself;
+/// [`sigcoderet_offset`] less this is how far `PROC_PC(p)` is past any system call
+/// instruction during the call (`pin_check`).
+pub const fn sigcodecall_offset() -> usize {
+    trampoline::SIGCODECALL
 }
 
 /// The host double's record of a `sendsig` and its knobs.
