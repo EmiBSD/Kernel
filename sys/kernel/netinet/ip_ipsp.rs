@@ -1532,7 +1532,7 @@ pub struct TdbWalk<'g, 'm>(&'g SadbGuard<'m>);
 impl TdbWalk<'_, '_> {
     /// `tdb->tdb_inext` for an `f` of the walk: a handle that cannot be the SA's last one while
     /// the walk goes on, so dropping it there never runs `tdb_free` under `tdb_sadb_mtx` (a
-    /// transform's end takes the kernel lock, `ip_esp.c:333`, whose holder may be waiting for
+    /// transform's end takes the kernel lock, `ip_esp.c:329`, whose holder may be waiting for
     /// this mutex in [`gettdb`]).
     ///
     /// Why: only an SA that is on the tables is given, and the tables' own reference goes in
@@ -2786,25 +2786,112 @@ mod tests {
     fn a_rehash_without_memory_changes_nothing() {
         let _t = setup();
         net(|net| {
-            let all: Vec<_> = (0..40)
-                .map(|i| {
-                    // Every table that asks for memory from here on is refused, one array late.
-                    fail_pages(i % 3, 1);
-                    put(net, 0x1000 + i, A, B, IPPROTO_ESP)
-                })
+            let mut all: Vec<_> = (0..40)
+                .map(|i| put(net, 0x1000 + i, A, B, IPPROTO_ESP))
                 .collect();
+            let order = dump(net);
+            let state = |g: &SadbGuard<'_>| (g.hashmask, g.key.k0, g.key.k1);
+            let before = state(&TDB_SADB.lock());
+            // The first, the second and the third table refused.
+            for late in 0..3 {
+                fail_pages(late, 1);
+                let r = tdb_rehash(&mut TDB_SADB.lock(), net);
+                fail_pages(0, 0);
+                assert_eq!(r, Err(Errno::ENOMEM), "table {late}");
+                assert_eq!(state(&TDB_SADB.lock()), before);
+                assert_eq!(dump(net), order);
+            }
+            // An SA that asks for a rehash and is refused goes to the tables as they are.
+            let bucket = |s: u32| TDB_SADB.lock().hash(htonl(s), &su(B), ESP);
+            let full = |s: &u32| {
+                let g = TDB_SADB.lock();
+                let h = g.hash(htonl(*s), &su(B), ESP);
+                g.chains.as_ref().unwrap().h[h].iter(&g).count() >= 2
+            };
+            let s = (0x2000..0x9000).find(full).unwrap();
+            assert!(all.len() * 10 > before.0 + 1);
+            let t = sa(net, s, su(A), su(B), IPPROTO_ESP);
+            let at = bucket(s);
+            fail_pages(0, 1);
+            puttdb(net, &t);
             fail_pages(0, 0);
+            assert_eq!(state(&TDB_SADB.lock()), before, "refused");
+            assert_eq!(t.slots.get(&TDB_SADB.lock()).h, Some(at));
+            all.push(t);
+            assert_eq!(dump(net).len(), 41);
+            // And with memory it does it.
+            tdb_rehash(&mut TDB_SADB.lock(), net).unwrap();
+            assert_eq!(TDB_SADB.lock().hashmask + 1, 2 * (before.0 + 1));
             for i in 0..40 {
                 assert!(gettdb(net, 0, htonl(0x1000 + i), &su(B), ESP).is_some());
             }
-            assert_eq!(dump(net).len(), 40);
-            let g = TDB_SADB.lock();
-            assert_eq!(g.hashmask + 1, g.chains.as_ref().unwrap().h.len());
-            drop(g);
             for t in &all {
                 tdb_delete(net, t);
             }
         });
+    }
+
+    #[test]
+    fn deletions_and_lookups_of_three_cpus_agree() {
+        const ROUNDS: u32 = 40;
+        const SAS: u32 = 32;
+        const PASSES: u32 = 64;
+        let _t = setup();
+        let nout = TDB_POOL.nout();
+        for _ in 0..ROUNDS {
+            net(|net| {
+                let all: Vec<_> = (0..SAS)
+                    .map(|i| put(net, 0x1000 + i, A, B, IPPROTO_ESP))
+                    .collect();
+                for p in all.chunks(2) {
+                    tdb_bundle(net, &p[0], &p[1]).unwrap();
+                }
+            });
+            let start = std::sync::Barrier::new(3);
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    // A lifetime in bytes that runs out in a packet (ip_esp.c:434): the shared
+                    // net lock, on two CPUs at once.
+                    s.spawn(|| {
+                        testutil::install();
+                        start.wait();
+                        for i in 0..SAS {
+                            let r = NETLOCK.read();
+                            let held = NetHeld::of(&r).unwrap();
+                            let net = held.reader();
+                            if let Some(t) = gettdb(&net, 0, htonl(0x1000 + i), &su(B), ESP) {
+                                tdb_delete(&net, &t);
+                                assert!(t.has_flags(TDBF_DELETED));
+                            }
+                        }
+                    });
+                }
+                s.spawn(|| {
+                    testutil::install();
+                    start.wait();
+                    for _ in 0..PASSES {
+                        let r = NETLOCK.read();
+                        let held = NetHeld::of(&r).unwrap();
+                        let net = held.reader();
+                        for i in 0..SAS {
+                            if let Some(t) = gettdb(&net, 0, htonl(0x1000 + i), &su(B), ESP) {
+                                assert_eq!(ntohl(t.n.get(&net).tdb_spi), 0x1000 + i);
+                                drop(tdb_onext(&t));
+                            }
+                        }
+                        tdb_walk_srcdst(&net, 0, &su(A), &su(B), ESP, |w, t| {
+                            let mut cur = w.tdb_inext(t);
+                            while let Some(t) = cur {
+                                assert!(PoolArc::count(&t) >= 2, "never the last");
+                                cur = w.tdb_inext(&t);
+                            }
+                        });
+                    }
+                });
+            });
+            assert_eq!(TDB_COUNT.load(Ordering::Relaxed), 0);
+            assert_eq!(TDB_POOL.nout(), nout, "every SA freed, once");
+        }
     }
 
     #[test]
@@ -3644,13 +3731,15 @@ mod tests {
             assert!(gettdbbysrc(net, 0, &su(A), ESP, None, None, None).is_none());
             assert_eq!(t.n.get(net).tdb_src, su(A));
 
-            // The tunnels' counters: a tunnel counts while it is valid and on the tables.
+            // The tunnels' counters: a tunnel counts while it is valid and on the tables. Another
+            // test marks an SA that is on them already, whose deletion takes one off that was
+            // never added: the counter wraps, as the C's.
             let before = stat(IpsecCounters::IpsecTunnels);
             let prev = stat(IpsecCounters::IpsecPrevtunnels);
             let t = sa(net, 9, su(A), su(B), IPPROTO_ESP);
             t.lock().set_flags(TDBF_TUNNELING);
             puttdb(net, &t);
-            assert_eq!(stat(IpsecCounters::IpsecTunnels), before + 1);
+            assert_eq!(stat(IpsecCounters::IpsecTunnels), before.wrapping_add(1));
             tdb_delete(net, &t);
             assert_eq!(stat(IpsecCounters::IpsecTunnels), before);
             assert_eq!(stat(IpsecCounters::IpsecPrevtunnels), prev + 1);
