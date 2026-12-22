@@ -580,14 +580,14 @@ pub(crate) mod testrule {
 
     use hal::mem::pool::{PR_WAITOK, PoolArc};
     use sysdefs::net::pfvar::{
-        PF_ADDR_DYNIFTL, PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_TAG_NAME_SIZE, PFI_KIF_REF_RULE,
-        PFR_REFCNT_RULE, PfAddrWrapWire, PfRuleWire,
+        PF_ADDR_DYNIFTL, PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_RESERVED_ANCHOR, PF_TAG_NAME_SIZE,
+        PFI_KIF_REF_RULE, PFR_REFCNT_RULE, PfAddrWrapWire, PfRuleWire,
     };
     use sysdefs::net::socket::AF_INET;
 
     use super::pf_tbladdr_setup;
     use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref};
-    use crate::net::pf::pf_ruleset::pf_anchor_setup;
+    use crate::net::pf::pf_ruleset::{pf_anchor_setup, pf_find_or_create_ruleset};
     use crate::net::pf::pf_table_ioctl::{pfr_attach_table, testtable};
     use crate::net::pf::pfvar::{
         PFI_ADDR_PL, PfAddrHandle, PfAnchorRef, PfPool, PfRuleRef, PfiDynaddr, PfiDynaddrRef,
@@ -700,7 +700,9 @@ pub(crate) mod testrule {
             anchor: pf_anchor_setup(w, rs, b"/called").unwrap().anchor.unwrap(),
         };
         let mut dynaddr = |w: &mut PfWrite, n: u8| {
-            let kt = pfr_attach_table(w, rs, &[b'd', n], PR_WAITOK).unwrap();
+            // Never a table of the rule's own ruleset (`pfi_dynaddr_setup`).
+            let own = pf_find_or_create_ruleset(w, PF_RESERVED_ANCHOR).unwrap();
+            let kt = pfr_attach_table(w, &own, &[b'd', n], PR_WAITOK).unwrap();
             let k = kif(w, &[b'd', b'y', b'n', n]);
             let d = PFI_ADDR_PL.get_homed(PR_WAITOK, || PfiDynaddr::new(kt, k, 32, AF_INET, 0));
             let d = d.unwrap();
@@ -779,7 +781,8 @@ mod tests {
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pf_if::pfi_kif_ref;
     use crate::net::pf::pf_ruleset::{
-        pf_find_anchor, pf_find_or_create_ruleset, pf_main_ruleset, pf_remove_if_empty_ruleset,
+        pf_anchor_setup, pf_find_anchor, pf_find_or_create_ruleset, pf_main_ruleset,
+        pf_remove_if_empty_ruleset,
     };
     use crate::net::pf::pfvar::{
         PFI_ADDR_PL, PFR_KTABLE_PL, PfiDynaddr, PfrKtable, PfrKtableRef, pf_rule_link,
@@ -1092,6 +1095,30 @@ mod tests {
         pf_remove_if_empty_ruleset(w, rs);
         assert!(pf_find_anchor(w, b"own").is_none());
         assert!(pf_find_anchor(w, b"called").is_none(), "the call ended");
+    }
+
+    /// A rule's call of an anchor under its own ruleset ends with the rule, and the ruleset
+    /// goes with that anchor when nothing else was in it. Who took the rule off holds it still,
+    /// and finds nothing left to take away.
+    #[test]
+    fn the_end_of_a_call_may_take_the_rule_s_own_ruleset() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        let w = &mut pf;
+        let rs = pf_find_or_create_ruleset(w, b"own").unwrap();
+        let call = pf_anchor_setup(w, &rs, b"called").unwrap().anchor;
+        let r = testpf::rule_of(PfRuleWire::zeroed(), |h| h.anchor = call);
+        let q = &rs.ruleset.queues[0];
+        pf_rule_link(w, q, &r);
+        assert!(pf_find_anchor(w, b"own/called").is_some());
+
+        pf_rm_rule(w, Some(q), &r);
+        assert!(pf_find_anchor(w, b"own/called").is_none());
+        assert!(pf_find_anchor(w, b"own").is_none());
+        // `DIOCCHANGERULE` goes on with the ruleset.
+        assert!(q.is_empty(&**w));
+        pf_remove_if_empty_ruleset(w, rs.clone());
+        assert_eq!(PoolArc::count(&rs), 1);
     }
 
     #[test]
