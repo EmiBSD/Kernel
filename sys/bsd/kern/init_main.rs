@@ -152,8 +152,8 @@ use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
 use crate::sys::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
 use crate::sys::proc::{
-    BsdPgrpG, BsdProcessG, BsdSessionG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef,
-    Proc, ProcExt, Process, SONPROC, Session, SessionRef,
+    BsdPgrpG, BsdProcessG, BsdThreadG, FORK_FORK, P_SYSTEM, PS_SYSTEM, Pgrp, PgrpRef, Proc,
+    ProcExt, Process, SONPROC, Session, SessionRef,
 };
 use crate::sys::reboot::{RB_GOODRANDOM, RB_SINGLE};
 use crate::sys::resourcevar::{Plimit, PlimitRef};
@@ -252,7 +252,7 @@ pub static SIGACTS0: Sigacts = Sigacts::new_static(&PROCESS0.ps_mtx);
 /// `pgrp0`.
 pub static PGRP0: Pgrp = Pgrp::new(BsdPgrpG::new());
 /// `session0`.
-pub static SESSION0: Session = Session::new(BsdSessionG::new());
+pub static SESSION0: Session = Session::new();
 
 /// `main`: the machine-independent entry point, called by each architecture's early init once
 /// the machine is set up.
