@@ -169,6 +169,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | the purge of source nodes and of sources (`pf_purge_expired_src_nodes`, `pf_source_purge`, N8.5e) | `RB_NEXT` and `TAILQ_FOREACH_SAFE`, the next one taken before the removal | `PinTree::next`, `PinList::next` through a handle to the next one that goes | equal; + one count pair per one removed, none per one kept |
 | the states of a source over its limit (`pf_src_connlimit` with `flush`, N8.5e) | `RBT_FOREACH` of `tree_id`, no lock (OPENBSD_BUGS 651) | `TREE_ID.iter` under `PF_LOCK` and the state lock shared | O(n), equal; + the two locks, once, only for a source over its limit |
 | the rule of an image's number (`pf_state_import`, N8.5e) | `TAILQ_FOREACH` to the number | `PinList::iter`, `nth` | O(n), equal; the state's own handle of its rule |
+| a fragment's datagram (`pf_find_fragment`, N8.5f) | `RB_FIND` of a node on the stack, `RB_FIND` of a datagram on the stack | `PF_FRNODE_TREE.find_by` over a plain key, `fn_tree.find_by` over the id | O(log n) twice, equal; + two witness checks |
+| `pf_frent_previous` (N8.5f) | `TAILQ_LAST`, up to 16 entry points, then `TAILQ_NEXT` within one | `PinList::last`, the same entry points, `PinList::next` | O(1) a step, equal: 16 and 64 at most; + one identity compare a step |
+| the overlaps of a new fragment, `pf_join_fragment`, `pf_free_fragment` (N8.5f) | `TAILQ_NEXT`, `TAILQ_FIRST`, `TAILQ_REMOVE` | `PinList::next`, `first`, `remove` | O(1) a step, equal; + the entry's parked reference given back |
+| `pf_purge_expired_fragments`, `pf_flush_fragments` (N8.5f) | `TAILQ_LAST` while it is old, or until a tenth is free | `PinList::last` | O(1) a step, equal; no search |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -186,6 +190,8 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, `parent.take()` | the anchor's handle of its parent, given back (one count) |
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
+| `pf_find_fragment`, found (N8.5f) | `TAILQ_REMOVE`, `TAILQ_INSERT_HEAD` | `PinList::remove`, `insert_head` | two identity stores; one count pair for the caller's handle |
+| `pf_frent_insert`, `pf_frent_remove` (N8.5f) | the queue's pointers, `fr_firstoff`, `fr_entries`, `fr_holes` | `PinList::insert_after` or `remove`, `PoolArc::park` or `drop_parked`, the same three | one count pair for the queue's reference, one for the predecessor's handle and, in a fragment that is its entry point's first, one for that |
 | a table's work queue, an element on and off (N8.5b) | `SLIST_INSERT_HEAD`, `SLIST_FOREACH` | `PfrQueue::push`, `pop` | a parked reference (one count pair), the identity's compare-and-swap and `Release` store; ioctl and commit paths only |
 | `pfr_insert_kentry`, `pfr_remove_kentry` (N8.5b) | `rn_lookup`, `pool_get`, `rn_addroute`; `rn_lookup`, the queue of one, `rn_delete`, `pool_put` | the same steps, the lookup and the insert under one exclusive hold of the tree; the removal's lookup under a shared one | the tree's lock: one exclusive pair for the insert, a shared and an exclusive one for the removal |
 | `pfr_clstats_kentries`, an entry (N8.5b) | `SLIST_FOREACH`, `pool_put` of its counters | `PfrQueue::pop`; its counters cleared in place under its tree's lock | the queue's, and one exclusive lock pair per entry that has counters (the packet path counts under the shared one); ioctl and commit paths only |

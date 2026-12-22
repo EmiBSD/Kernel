@@ -70,6 +70,4 @@ pub mod pfvar_priv;
 pub mod route;
 pub mod rtable;
 pub mod rtsock;
-pub mod wg_cookie;
-pub mod wg_noise;
 /* </CODE> */

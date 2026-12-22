@@ -107,6 +107,8 @@
 //!   by nothing (fifofs keeps its node in `v_data`, as LZ's port of it does).
 //! - `si_specnext`, the link of the special-device alias chains, is the vnode's own
 //!   `specnext` (LZ's deviation, kept): a list's link lives in its element.
+//! - A vnode counts the `/dev/tty` calls at work on it ([`Vnode::ctty_calls`], N8.8c), in the
+//!   padding of the counters (the pool's item keeps its size).
 //!
 //! ## Redesign
 //! - LZ's `struct vnode` of `Cell`s under one `unsafe impl Sync` (sys/sys/vnode.rs:226-279) ->
@@ -648,6 +650,10 @@ pub struct Vnode<G: ProcGlue> {
     flag: AtomicU32,
     /// `v_usecount`: reference count of users.
     usecount: AtomicU32,
+    /// `/dev/tty` calls at work on this vnode, a session's controlling terminal, each with a
+    /// use count of its own ([`Vnode::ctty_enter`]; not in the C, which counts none:
+    /// OPENBSD_BUGS 610). Under the kernel lock.
+    ctty_calls: AtomicU32,
     /// `v_uvcount`: unveil references.
     uvcount: AtomicU32,
     /// `v_writecount`: reference count of writers.
@@ -710,6 +716,7 @@ impl<G: ProcGlue> Vnode<G> {
             tag: AtomicU8::new(VT_NON as u8),
             flag: AtomicU32::new(0),
             usecount: AtomicU32::new(0),
+            ctty_calls: AtomicU32::new(0),
             uvcount: AtomicU32::new(0),
             writecount: AtomicU32::new(0),
             id: AtomicU32::new(0),
@@ -849,6 +856,24 @@ impl<G: ProcGlue> Vnode<G> {
         let n = self.usecount.load(Ordering::Relaxed).wrapping_sub(1);
         self.usecount.store(n, Ordering::Relaxed);
         n
+    }
+
+    /// A call on `/dev/tty` starts on this vnode, the caller's controlling terminal, whose use
+    /// count the caller has just raised for it (`kernel::tty::tty_tty`).
+    pub fn ctty_enter(&self) {
+        self.ctty_calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// That call ends, before its use count is given back.
+    pub fn ctty_leave(&self) {
+        self.ctty_calls.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// The calls between [`Vnode::ctty_enter`] and [`Vnode::ctty_leave`]: that many of the
+    /// vnode's use counts are theirs.
+    #[inline]
+    pub fn ctty_calls(&self) -> u32 {
+        self.ctty_calls.load(Ordering::Relaxed)
     }
 
     /// `vp->v_uvcount`.

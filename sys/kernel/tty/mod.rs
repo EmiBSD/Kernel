@@ -236,6 +236,7 @@
 pub mod clist;
 pub mod pty;
 pub mod termios;
+pub mod tty_tty;
 
 use core::fmt;
 use core::marker::PhantomData;
@@ -2353,7 +2354,7 @@ pub fn ttioctl<G: ProcGlue>(
             // Session ctty vnode pointer set in vnode layer.
             let sess = {
                 let r = klock::reader();
-                match pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone()) {
+                match pr.session_ref(&r) {
                     Some(s) if s.led_by(pr) => s,
                     _ => return Err(Errno::EPERM),
                 }
@@ -4611,7 +4612,7 @@ mod tests {
         enternewpgrp(
             p.process_ref(),
             pgrp_alloc::<Kg>(()),
-            Some(session_alloc::<Kg>(())),
+            Some(session_alloc::<Kg>()),
         );
     }
 

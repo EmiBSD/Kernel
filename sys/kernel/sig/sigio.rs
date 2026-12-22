@@ -644,7 +644,7 @@ mod tests {
 
         // A process in another session (the caller is in none) is refused.
         let other = process(203);
-        enternewpgrp(&other, pgrp_alloc::<Og>(()), Some(session_alloc::<Og>(())));
+        enternewpgrp(&other, pgrp_alloc::<Og>(()), Some(session_alloc::<Og>()));
         let _me = process(204);
         assert_eq!(sigio_setown::<Og>(&sir, 0, 203), Err(Errno::EPERM));
         // An exiting process is refused.
@@ -681,7 +681,7 @@ mod tests {
     fn a_group_owner_signals_its_members() {
         setup();
         let pr = process(207);
-        enternewpgrp(&pr, pgrp_alloc::<Og>(()), Some(session_alloc::<Og>(())));
+        enternewpgrp(&pr, pgrp_alloc::<Og>(()), Some(session_alloc::<Og>()));
         let mut sa = sysdefs::sig::signal::Sigaction {
             sa_handler: 0x4000,
             ..Default::default()
