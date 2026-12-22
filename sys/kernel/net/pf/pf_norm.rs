@@ -977,6 +977,8 @@ fn pf_queue_fragment(
     // A part of the queue that is too long: there is no way to recover.
     if pf_frent_insert(g, &frag, frent, prev.as_ref()).is_err() {
         dpfprintf(LOG_WARNING, format_args!("fragment queue limit exceeded"));
+        // On the queue too: `pf_free_frent` frees an entry nobody else has.
+        drop(prev);
         pf_free_fragment(g, frag);
         return Err(BAD);
     }
