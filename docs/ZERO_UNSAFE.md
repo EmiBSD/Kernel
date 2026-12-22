@@ -675,7 +675,7 @@ adds an operation the C's switch lacks.
 | `struct scsi_adapter` | `scsi/scsiconf.h` | `ScsiAdapter` (`kernel::dev::scsi::scsiconf`), with `IoSource` for `struct scsi_iopool`'s source; `bsd`'s legacy fronts reached it through the SCSI edge's `LegacyAdapter` (N7.4f) until the edge went with its last arm64 user (N7.7h); every arm64 adapter implements it in the kernel | N7.4a | done |
 | `struct umass_wire_methods` (`wire_xfer`, `wire_reset`, `wire_state`), the command's `transfer_cb_f` and its `priv`, `struct umass_quirk`'s `uq_init` and `uq_fixup` | `dev/usb/umassvar.h`, `dev/usb/umass_quirks.h` | `UmassWire` (`kernel::dev::usb::umassvar`: `xfer` and `state` on two unit structs, Bulk-Only and CBI; the reset a `fn` passed to the step runner); the callback and its `priv` an owned `Cmd` (the `XsBox` and the enum `Cb` naming the routine that ends it); the hooks two `fn` types over typed handles (`UmassInitQuirk`, `UmassFixupQuirk`) | N7.10c | done |
 | `struct mii_phy_funcs`, and `struct mii_data`'s `mii_readreg`, `mii_writereg` and `mii_statchg` | `dev/mii/miivar.h` | `MiiPhy` (`kernel::dev::mii::miivar`: `service`, `status` and `reset` over the PHY being served, a `MiiCtx`), implemented by rgephy, rlphy and ukphy; the parent's three callbacks are `MiiBus` (`readreg`, `writereg`, `statchg` with the instance's two words), implemented by the interface's core (re(4)'s `RlCore`), all under the instance's lock at `IPL_NET` | N7.8a | done (arm64's PHYs and re(4) are the kernel's since N7.8a; em(4), the kernel's since N7.8b, needs neither: its PHY work is the shared code's, `if_em_hw.rs`) |
-| `struct execsw` | `sys/exec.h` | `ExecFormat` (`struct emul` no longer exists in the C) | N8 | to name |
+| `struct execsw` | `sys/exec.h` | `ExecFormat` (`kernel::proc::exec`: `HDRSZ` and `check`), used statically by `check_exec` for its two implementers, `Script` and `Elf64`, in `execsw[]`'s order; `exec_maxhdrsz` is a constant over them (`struct emul` no longer exists in the C) | N8.9b | done, `kernel` |
 | `struct cryptocap`'s function members (`cc_newsession`, `cc_process`, `cc_freesession`) | `crypto/cryptodev.h` | `CryptoDriver` (`sys/kernel/crypto/cryptodev.rs`): three methods, each taking the kernel lock's exclusive witness (the C's `KERNEL_ASSERT_LOCKED()` and `splvm()` around the calls) and what the request borrows as `CrpData`; `dyn`, one `static` implementer per driver (the C has no detach). The flags and the algorithms stay registration arguments and data of the row: they are not function members, and constants would make the trait not dyn-compatible | N8.2 | done, `kernel` |
 | `struct auth_hash` | `crypto/xform.h` | no trait: a `static` row of data and the maker of its context, `Setkey`/`Reinit`/`Update`/`Final` methods of the closed enum `AuthCtx` (`union authctx`). The C copies the context to the stack for every packet, which a `dyn` object cannot do without an allocation, and the set is the union's | N8.2 | done, `kernel` |
 | `struct enc_xform` | `crypto/xform.h` | no trait: a `static` row and the maker of its schedule, `encrypt`/`decrypt`/`setkey`/`reinit` methods of the closed enum `Kschedule`: a block costs one `match` where the C has one indirect call | N8.2 | done, `kernel` |
@@ -839,7 +839,8 @@ pub trait MiiPhy: Sync { fn service(&self, ctx: &mut MiiCtx<'_>, cmd: i32) -> Re
 pub trait MiiBus: Sync { fn readreg(&self, phy: i32, reg: i32) -> i32; fn writereg; fn statchg(&self, words: MiiWords); }   // N7.8a
 
 // N8.
-pub trait ExecFormat: Sync { const HDRSZ: usize; fn check(&self, epp: &mut ExecPackage) -> Result<(), Errno>; }
+pub trait ExecFormat { const HDRSZ: usize;   // N8.9b
+    fn check<'a, P: ProcGlue>(p: &'a Thread<P>, epp: &mut ExecPackage<'a, P>, ndp: &mut Nameidata<'_, P>) -> Result<(), Errno>; }
 pub trait CryptoDriver: Sync {   // N8.2; the flags and the algorithms are crypto_register's arguments
     fn newsession(&self, w: &mut KernelWitness, hid: u32, cri: &[Cryptoini<'_>]) -> Result<u32, Errno>;
     fn process(&self, w: &mut KernelWitness, crp: &mut Cryptop, d: &mut CrpData<'_>) -> Result<(), Errno>;
@@ -1481,7 +1482,7 @@ recommended, under the user's standing order):
     perderlo"). Userland renames OpenBSD to EmiBSD in the base system at build time
     (`tools/world.py`): phase one changes only C macro names; phase two makes csu's ident note
     and ld.so write and compare the note name "EmiBSD". So `exec_elf`'s `elf_note_names[]`
-    (`sys/kern/exec_elf.rs`) holds "EmiBSD" beside "OpenBSD", both mapped to the same id
+    (`sys/kern/exec_elf.rs` then) holds "EmiBSD" beside "OpenBSD", both mapped to the same id
     (`ELF_NOTE_NAME_OPENBSD`), and both kinds of binary exec the same way while the sets and
     the media mix them. Nothing numeric changes: `NT_OPENBSD_*`, `PT_OPENBSD_*`,
     `PF_OPENBSD_MUTABLE`, `ELFOSABI_OPENBSD`, the auxiliary vector and the kernel's
@@ -1499,9 +1500,9 @@ recommended, under the user's standing order):
     time in its own worktree (the user's choice of running it in parallel). It also excepts
     two rules of `.claude/rules/`: `scope-and-stubs.md`'s "never widens" `## Deviations`
     (exec_elf's list gains this line) and `re-engineering.md`'s "no new behavioural
-    difference from OpenBSD" (OpenBSD's kernel refuses an "EmiBSD" note). `exec_elf`
-    (`sys/kern/exec_elf.rs`, still `bsd`) keeps `status = "adapted"`: its one change of its
-    own is this decision's, written in its `lineage.toml` notes, until exec moves (N8.4).
+    difference from OpenBSD" (OpenBSD's kernel refuses an "EmiBSD" note). Since N8.9b the
+    list is the kernel's (`sys/kernel/proc/exec_elf.rs`, `ELF_NOTE_NAMES`), with its
+    `## Deviations` line.
 49. **The kernel is built with EmiBSD's own toolchain** (the user, 2026-11-11: "deja de usar
     el rust de brew"). Step 3 of the DevTools adoption the user approved on 2026-10-31
     (`just toolchain`, the hello smoke, then the switch) had never been made: the kernel was

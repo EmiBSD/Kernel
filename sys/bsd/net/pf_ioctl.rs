@@ -1044,7 +1044,8 @@ pub fn pf_calc_chksum(rs: &PfRuleset) {
         }
     }
 
-    let digest: [u8; PF_MD5_DIGEST_LENGTH] = ctx.finalize();
+    let mut digest = [0u8; PF_MD5_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
     PF_STATUS.pf_chksum.set(digest);
 }
 

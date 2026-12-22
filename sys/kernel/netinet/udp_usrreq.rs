@@ -2839,16 +2839,20 @@ mod tests {
         assert_eq!(records(&so).len(), 1);
         // pf diverted it: not IPsec's, whatever the SPI; the socket lookup instead (pf's
         // divert-to key, which the tests' kernel has no pf to give: no socket then).
-        let m = esp_in_udp(src, &[0, 0, 1, 0, 2]);
-        m.m_pkthdr().pf.flags.set(PF_TAG_DIVERTED);
-        let miss = stat(UdpstatCounters::UdpsPcbhashmiss);
-        input(m, 20, AF_INET_I32);
-        assert_eq!(
-            stat(UdpstatCounters::UdpsPcbhashmiss),
-            miss + 1,
-            "the lookup"
-        );
-        assert_eq!(records(&so).len(), 1);
+        // A diverted packet without its divert record is the C's KASSERT (`in_pcblookup_listen`),
+        // so a `diagnostic` build cannot run this part.
+        if cfg!(not(feature = "diagnostic")) {
+            let m = esp_in_udp(src, &[0, 0, 1, 0, 2]);
+            m.m_pkthdr().pf.flags.set(PF_TAG_DIVERTED);
+            let miss = stat(UdpstatCounters::UdpsPcbhashmiss);
+            input(m, 20, AF_INET_I32);
+            assert_eq!(
+                stat(UdpstatCounters::UdpsPcbhashmiss),
+                miss + 1,
+                "the lookup"
+            );
+            assert_eq!(records(&so).len(), 1);
+        }
         // ESP disabled: for the socket.
         ESP_ENABLE.store(0, Ordering::Relaxed);
         input(esp_in_udp(src, &[0, 0, 1, 0, 3]), 20, AF_INET_I32);

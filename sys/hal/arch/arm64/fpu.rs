@@ -55,12 +55,15 @@
 //!   [`load_current`], `ci_curpcb`, which the switch keeps), and the switch saves the old
 //!   thread's state itself before it leaves it (`hal::cpu::thread::switch_to`, N4.5a): no caller
 //!   can name another thread's pcb, whose state another CPU may be moving.
+//! - N8.9b (U7b): `setregs`' reset of the FP state (`bsd`'s arm64 `machdep.rs` zeroed the pcb's
+//!   block through a raw pointer) is [`reset_current`], which shares the block's one write
+//!   ([`zero_state`]) with the first FP trap's.
 
 use core::arch::asm;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::arch::arm64::include::pcb::{PCB_FPU, Pcb};
+use crate::arch::arm64::include::pcb::{PCB_FPU, PCB_SVE, Pcb};
 use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::switch::with_curpcb;
 use crate::assert::kassert;
@@ -214,6 +217,18 @@ pub fn load_current() {
     });
 }
 
+/// The FP block of the running thread, whose pcb is `pcb`, zeroed.
+fn zero_state(pcb: &Pcb) {
+    // SAFETY: valid and aligned: the block is a field of `pcb`, alive behind the borrow, and
+    // every byte pattern this writes is a `Fpreg` (integers). Unique: `pcb` is the running
+    // thread's own (`ci_curpcb`: the two callers, `load` and `reset_current`, take it from
+    // `with_curpcb`), and only that thread, here, or the switch away from it (`save`) writes
+    // the block, both on this CPU and never during this store, which calls nothing; no
+    // reference into the block is kept anywhere (`save` and `load` use raw pointers that end
+    // with them).
+    unsafe { pcb.pcb_fpstate.get().write(Fpreg::zeroed()) };
+}
+
 /// `fpu_load` of the running thread whose pcb is `pcb`.
 fn load(pcb: &Pcb) {
     let fp = pcb.pcb_fpstate.get();
@@ -223,9 +238,7 @@ fn load(pcb: &Pcb) {
     kassert!(cpacr & CPACR_ZEN_MASK == CPACR_ZEN_TRAP_ALL1);
 
     if pcb.pcb_flags.get() & PCB_FPU == 0 {
-        // SAFETY: the running thread's own FP block (`ci_curpcb`), which only it or its
-        // switch away write, both on this CPU: nothing else touches it now.
-        unsafe { fp.write(Fpreg::zeroed()) };
+        zero_state(pcb);
         pcb.pcb_flags.set(pcb.pcb_flags.get() | PCB_FPU);
     }
 
@@ -292,6 +305,21 @@ pub fn drop_state() {
     // No ISB instruction needed here, as returning to EL0 is a context synchronization
     // event.
     set_cpacr(cpacr, false);
+}
+
+/// `setregs`' "if we were using the FPU, forget about it": the running thread's saved FP
+/// state zeroed, its use of the FPU (and SVE) forgotten and the FPU disabled, so that the
+/// program it is exec'ing starts from zeroed registers at its first FP instruction and sees
+/// nothing of the old one's.
+pub(crate) fn reset_current() {
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            zero_state(pcb);
+            pcb.pcb_flags
+                .set(pcb.pcb_flags.get() & !(PCB_FPU | PCB_SVE));
+        }
+    });
+    drop_state();
 }
 
 /// `fpu_kernel_enter`: lets EL1 use the FPU (for the UEFI runtime services, which may),

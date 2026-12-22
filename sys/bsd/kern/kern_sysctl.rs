@@ -1288,24 +1288,13 @@ fn kern_pool_debug(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
     error
 }
 
-/// `kern.stackgap_random`: a power of two, at least `ALIGNBYTES` (or 0), under `MAXSSIZ`.
+/// `kern.stackgap_random`: the value read or written through a copy, which
+/// `kernel::proc::exec` checks before it keeps it.
 fn kern_stackgaprandom(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    use crate::kern::kern_exec::stackgap_random;
-
-    let stackgap = AtomicI32::new(stackgap_random.load(Ordering::Relaxed));
+    let stackgap = AtomicI32::new(kernel::proc::exec::stackgap_random());
     sysctl_int(req.oldp, req.oldlenp, req.newp, req.newlen, &stackgap)?;
-    let stackgap = stackgap.into_inner();
     // Safety harness.
-    let alignbytes = <crate::machine::Machine as crate::machine::param::MachineParam>::ALIGNBYTES;
-    let maxssiz = <crate::machine::Machine as crate::machine::VmParam>::MAXSSIZ;
-    if (stackgap < alignbytes as i32 && stackgap != 0)
-        || (stackgap.wrapping_sub(1) & stackgap) != 0
-        || stackgap as i64 >= maxssiz as i64
-    {
-        return Err(Errno::EINVAL);
-    }
-    stackgap_random.store(stackgap, Ordering::Relaxed);
-    Ok(())
+    kernel::proc::exec::set_stackgap_random(stackgap.into_inner())
 }
 
 /// `kern.pfstatus` (`NPF`).

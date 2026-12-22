@@ -1721,6 +1721,106 @@ mod tests {
         pf_lock();
     }
 
+    /// The kernel's `pfi_instance_add` and this one list the same prefixes, in the same order,
+    /// of the same interfaces: random addresses, masks and far addresses of both families, a
+    /// mask with a hole among them, for every combination of an operand's flags.
+    #[test]
+    fn both_copies_list_the_same_addresses() {
+        use crate::net::if_::IFF_UP;
+        use crate::netinet6::in6::tests::test_ia6;
+        use crate::sys::systm::{net_lock, net_unlock};
+        use kernel::net::pf::pf_if as native;
+
+        let _g = setup();
+        pf_unlock();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut any = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) % n
+        };
+        let nets = |any: &mut dyn FnMut(u64) -> u64, bits: u32| {
+            let m = u128::MAX.checked_shl(128 - any(u64::from(bits) + 1) as u32);
+            // One in eight with a hole.
+            m.unwrap_or(0) & !(u128::from(any(8) == 0) << (127 - any(u64::from(bits))))
+        };
+        let ifps = [
+            (&b"tpid0"[..], IFF_BROADCAST),
+            (b"tpid1", IFF_POINTOPOINT),
+            (b"tpid2", 0),
+            (b"tpid3", IFF_BROADCAST | IFF_POINTOPOINT),
+        ]
+        .map(|(name, flags)| {
+            let ifp = test_ifnet(name);
+            ifp.if_flags.set(IFF_UP | flags);
+            if_attach(ifp);
+            for _ in 0..14 {
+                if any(2) == 0 {
+                    let [a, d] = [0; 2].map(|_| (any(1 << 32) as u32).to_be_bytes());
+                    let m = (nets(&mut any, 32) >> 96) as u32;
+                    let ifa = kernel::netinet::in_var::test_in_ifaddr(
+                        ifp,
+                        a,
+                        Some(m.to_be_bytes()),
+                        Some(d),
+                    );
+                    net_lock();
+                    let held = crate::net::if_::net_held("both_copies test");
+                    kernel::net::if_::ifa_add(ifp, ifa, held.net());
+                    drop(held);
+                    net_unlock();
+                } else {
+                    let top = [0xfe80, 0xff02, 0xff05, 0x2001][any(4) as usize];
+                    let mut g = [0; 8].map(|_: u16| any(1 << 16) as u16);
+                    g[0] = top;
+                    let ifa = test_ia6(ifp, v6(g), 0);
+                    let sin6 = |a: u128| SockaddrIn6 {
+                        sin6_len: [16, 28][(a & 1) as usize],
+                        ..SockaddrIn6::with_addr(In6Addr {
+                            s6_addr: a.to_be_bytes(),
+                        })
+                    };
+                    let far = (any(1 << 32) as u128) << 96 | any(1 << 32) as u128;
+                    ifatoia6(&ifa).ia_prefixmask.set(sin6(nets(&mut any, 128)));
+                    ifatoia6(&ifa).ia_dstaddr.set(sin6(far));
+                }
+            }
+            ifp
+        });
+
+        net_lock();
+        pf_lock();
+        let held = crate::net::if_::net_held("both_copies test");
+        let mut buf = native::PfiBuffer::new(64, M_WAITOK).expect("buffer");
+        // How many addresses each of the sixteen combinations listed.
+        let mut listed = [0; 16];
+        for ifp in ifps {
+            for flags in 0..16 {
+                for bits in [128, 0, 8, 24, 32, 33, 48, 64, 100, 127] {
+                    fresh_buffer();
+                    pfi_instance_add(Some(ifp), bits, i32::from(flags));
+                    let want = buffer_entries();
+                    buf.cnt = 0;
+                    native::pfi_instance_add(held.net(), &mut buf, ifp, bits, flags);
+                    let got: Vec<_> = buf.addrs[..buf.cnt]
+                        .iter()
+                        .map(|p| (p.pfra_af, p.pfra_net, p.pfra_u.addr8))
+                        .collect();
+                    assert_eq!(got, want, "flags {flags:#x}, {bits} bits");
+                    listed[usize::from(flags)] += got.len();
+                }
+            }
+        }
+        // Broadcast and far together, an interface that is both gives; no combination is idle.
+        assert!(listed.iter().all(|n| *n > 0), "{listed:?}");
+        drop(held);
+        PFI_BUFFER.pfi_buffer_cnt.set(0);
+        pf_unlock();
+        net_unlock();
+        pf_lock();
+    }
+
     #[test]
     fn addresses_are_masked_into_the_buffer() {
         let _g = setup();

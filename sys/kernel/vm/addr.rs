@@ -59,6 +59,8 @@
 //!   `uvm_addr_print` and `uaddr_pivot_print` (`DEBUG`/`DDB`) wait for the ddb printers.
 //! - `SMALL_KERNEL` is not configured: the bestfit, pivot and stack/brk selectors exist.
 //! - `MACHINE_STACK_GROWS_UP` is not defined on amd64 or arm64.
+//! - A brk or stack area that ends before it starts is empty (docs/OPENBSD_BUGS.md row 648):
+//!   `uaddr_stack_brk_select` takes its length as unsigned, which wraps.
 //!
 //! ## Redesign
 //! - LZ's states are pool items written as `#[repr(C)]` structs with the base
@@ -1252,7 +1254,8 @@ fn uaddr_stack_brk_select<'t>(
     let after_gap = 0;
     let dir = -1; // Opposite of brk() growth.
 
-    if end.wrapping_sub(start) >= sz
+    // Outside the map's range the area is empty.
+    if end.saturating_sub(start) >= sz
         && let Ok(found) = uvm_addr_linsearch(
             cx,
             0,
@@ -1275,7 +1278,7 @@ fn uaddr_stack_brk_select<'t>(
     let before_gap = ((arc4random() & 0x3) as usize + 1) << PAGE_SHIFT;
     let after_gap = ((arc4random() & 0x3) as usize + 1) << PAGE_SHIFT;
     let dir = 1; // MACHINE_STACK_GROWS_UP is not defined.
-    let span = end.wrapping_sub(start);
+    let span = end.saturating_sub(start);
     if span >= before_gap + after_gap
         && span - before_gap - after_gap >= sz
         && let Ok(found) = uvm_addr_linsearch(

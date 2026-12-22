@@ -72,7 +72,12 @@ use crate::file::uio::Uio;
 use crate::proc::Thread;
 
 crate::test_file_glue!(TestFiles, TestGlue);
-crate::test_proc_glue!(TestGlue, TestFiles);
+crate::test_proc_glue!(TestGlue, TestFiles, {
+    /// The address space the test gave its threads ([`set_user_vmspace`]).
+    fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
+        USER_VM.with(core::cell::Cell::get)
+    }
+});
 
 /// What a node is: a directory, a regular file or a socket.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,6 +228,13 @@ std::thread_local! {
     static MP: RefCell<Option<&'static Mount<TestGlue>>> = const { RefCell::new(None) };
     /// Whether this thread's `VOP_ACCESS` refuses ([`set_deny_access`]).
     static DENY_ACCESS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The access modes `VOP_ACCESS` refuses ([`set_deny_mode`]).
+    static DENY_MODE: core::cell::Cell<i32> = const { core::cell::Cell::new(0) };
+    /// The nodes' contents ([`set_contents`]); a node without an entry reads as 'x' bytes.
+    static CONTENTS: RefCell<Vec<(usize, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// The address space of the thread's test threads ([`set_user_vmspace`]).
+    static USER_VM: core::cell::Cell<Option<&'static crate::vm::map::Vmspace>> =
+        const { core::cell::Cell::new(None) };
     /// This thread's last `VOP_WRITE`: its size and `ioflag` ([`last_write`]).
     static LAST_WRITE: core::cell::Cell<Option<(usize, i32)>> =
         const { core::cell::Cell::new(None) };
@@ -436,6 +448,39 @@ pub fn last_write() -> Option<(usize, i32)> {
 /// default, which [`setup`] restores).
 pub fn set_deny_access(on: bool) {
     DENY_ACCESS.with(|d| d.set(on));
+}
+
+/// `VOP_ACCESS` refuses (`EACCES`) every check that asks for one of `mode`'s bits, from now on
+/// on this thread (0: none).
+pub fn set_deny_mode(mode: i32) {
+    DENY_MODE.with(|d| d.set(mode));
+}
+
+/// Node `idx` holds `bytes` from now on: what `VOP_READ` gives, as far as they go.
+pub fn set_contents(idx: usize, bytes: &[u8]) {
+    CONTENTS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(i, _)| *i != idx);
+        c.push((idx, bytes.to_vec()));
+    });
+}
+
+/// At most `len` bytes of node `idx`'s contents from `off` on, none past their end; `None`
+/// for a node of 'x' bytes.
+fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
+    CONTENTS.with(|c| {
+        let c = c.borrow();
+        let (_, bytes) = c.iter().find(|(i, _)| *i == idx)?;
+        let from = usize::try_from(off).map_or(bytes.len(), |off| off.min(bytes.len()));
+        let bytes = &bytes[from..];
+        Some(bytes[..len.min(bytes.len())].to_vec())
+    })
+}
+
+/// The address space of this thread's test threads from now on (`exec`'s tests); [`setup`]
+/// takes it off.
+pub fn set_user_vmspace(vm: Option<&'static crate::vm::map::Vmspace>) {
+    USER_VM.with(|c| c.set(vm));
 }
 
 /// How many times `VOP_INACTIVE` ran, on any test thread.
@@ -718,12 +763,14 @@ impl Vnops<TestGlue> for TestVops {
     fn access(
         &self,
         _vp: &'static Vnode<TestGlue>,
-        _mode: i32,
+        mode: i32,
         _cred: Cred<'_>,
         p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
         LAST_ACCESS_UID.with(|c| c.set(Some(p.ucred().cr_uid.get())));
-        if DENY_ACCESS.with(core::cell::Cell::get) {
+        if DENY_ACCESS.with(core::cell::Cell::get)
+            || mode & DENY_MODE.with(core::cell::Cell::get) != 0
+        {
             Err(Errno::EACCES)
         } else {
             Ok(())
@@ -780,11 +827,19 @@ impl Vnops<TestGlue> for TestVops {
     }
     fn read(
         &self,
-        _vp: &'static Vnode<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
         uio: &mut Uio<'_, TestGlue>,
         _ioflag: i32,
         _cred: Cred<'_>,
     ) -> Result<(), Errno> {
+        // as every file system
+        if uio.uio_offset < 0 {
+            return Err(Errno::EINVAL);
+        }
+        let (off, len) = (uio.uio_offset, uio.uio_resid);
+        if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, off, len)) {
+            return <TestFiles as crate::file::FileGlue>::uiomove(&mut bytes, uio);
+        }
         // A file of 'x' bytes.
         let mut buf = [b'x'; 64];
         let n = uio.uio_resid.min(buf.len());
@@ -1488,6 +1543,9 @@ impl BlockDevice<TestGlue> for TestBdev {
     }
 }
 
+/// The test switch's `/dev/null`: a character device whose row is [`TestDevsw`]'s.
+pub(crate) const TEST_NULLDEV: Dev = 0x202;
+
 impl Devsw<TestGlue> for TestDevsw {
     fn nchrdev(&self) -> u32 {
         8
@@ -1518,6 +1576,9 @@ impl Devsw<TestGlue> for TestDevsw {
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
     }
+    fn getnulldev(&self) -> Dev {
+        TEST_NULLDEV
+    }
 }
 
 /// Major 5's row: the pseudo-terminals' slaves, the kernel's (`ptmattach` finds it by type).
@@ -1546,6 +1607,9 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     super::bio::bio_test_reset();
     NODES.with(|n| n.borrow_mut().clear());
     DENY_ACCESS.with(|d| d.set(false));
+    DENY_MODE.with(|d| d.set(0));
+    CONTENTS.with(|c| c.borrow_mut().clear());
+    USER_VM.with(|c| c.set(None));
     TREE.with(|t| {
         *t.borrow_mut() = (0..N)
             .map(|i| TreeNode {
@@ -1573,7 +1637,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
-    crate::testutil::unveil_done_reset();
+    crate::testutil::pledge_answers_reset();
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);
@@ -1642,7 +1706,7 @@ pub fn test_thread_cached(
     thread_on(setup_root_cached(bytes, bufpages).0)
 }
 
-/// The test thread of [`test_thread`] over the tables of the guard `g`.
+/// The test thread of [`test_thread`] over the tables of the guard `g`, `curproc`.
 fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static Thread<TestGlue>) {
     std::thread_local! {
         static MADE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
@@ -1652,7 +1716,15 @@ fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static T
         let _ = crate::file::descrip::filedesc_init::<TestFiles>();
     }
     crate::testutil::set_test_maxfiles(4096);
-    let pr = crate::proc::process_alloc::<TestGlue>(1, ());
+    let p = another_thread(1);
+    TestGlue::set_curproc(Some(p));
+    (g, p)
+}
+
+/// A thread of a new process `pid`, made as [`test_thread`]'s (which must have run) and not
+/// `curproc`: another process of the same file systems.
+pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlue> {
+    let pr = crate::proc::process_alloc::<TestGlue>(pid, ());
     drop(pr.set_ucred(crate::proc::cred::CredRef::new(
         crate::proc::cred::Ucred::new(),
     )));
@@ -1673,8 +1745,27 @@ fn thread_on(g: MutexGuard<'static, ()>) -> (MutexGuard<'static, ()>, &'static T
         super::subr::vref(root);
         p.fd().set_cdir(Some(root));
     }
-    TestGlue::set_curproc(Some(p));
-    (g, p)
+    p
+}
+
+/// `unveil(path, permissions)` of the existing `path` (not the root) for `p`'s process, with
+/// no user memory: `sys_unveil`'s lookup and `unveil_add`.
+pub fn unveil(p: &Thread<TestGlue>, path: &[u8], permissions: &[u8]) {
+    use super::namei::{FOLLOW, LOOKUP, NiDirp, WANTPARENT};
+    let flags = FOLLOW | WANTPARENT | SAVENAME;
+    let mut nd = super::lookup::ndinit(LOOKUP, flags, NiDirp::Sys(path), p);
+    nd.ni_pledge = sysdefs::proc::pledge::PLEDGE_UNVEIL;
+    if super::lookup::namei(&mut nd).is_err()
+        || super::unveil::unveil_add(p, &nd, permissions).is_err()
+    {
+        std::panic!(
+            "testfs: unveil {}",
+            std::string::String::from_utf8_lossy(path)
+        );
+    }
+    for vp in [nd.ni_vp, nd.ni_dvp].into_iter().flatten() {
+        super::subr::vrele(vp);
+    }
 }
 
 /// The user memory of the kernel's file system tests over the system calls (ext2fs's

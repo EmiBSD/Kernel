@@ -356,6 +356,8 @@ pub trait Devsw<G: ProcGlue>: Sync {
     fn iskmemdev(&self, dev: Dev) -> bool;
     /// `iszerodev(dev)`: `/dev/zero` (`mmap(2)`'s private mapping of it).
     fn iszerodev(&self, dev: Dev) -> bool;
+    /// `getnulldev()`: `/dev/null`'s device number on this machine.
+    fn getnulldev(&self) -> Dev;
     /// `cdevsw[maj].d_type`.
     fn cdev_type(&self, maj: u32) -> u32 {
         self.cdev(maj).kind() as u32
@@ -533,6 +535,9 @@ impl<G: ProcGlue> Devsw<G> for RowSwitch<G> {
     }
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
+    }
+    fn getnulldev(&self) -> Dev {
+        crate::fs::bio::NODEV
     }
 }
 

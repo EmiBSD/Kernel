@@ -40,7 +40,6 @@ use crate::kern::kern_descrip::{
     sys_fstat, sys_getdtablecount,
 };
 use crate::kern::kern_event::{sys_kevent, sys_kqueue, sys_kqueue1};
-use crate::kern::kern_exec::sys_execve;
 use crate::kern::kern_pledge::sys_pledge;
 use crate::kern::kern_prot::{
     sys___get_tcb, sys___set_tcb, sys_getegid, sys_geteuid, sys_getgid, sys_getgroups,
@@ -66,7 +65,8 @@ use crate::kern::kern_time::{
 use crate::kern::kern_xxx::{sys_reboot, sys_sysarch};
 use crate::kern::pipe_glue::{sys_pipe, sys_pipe2};
 use crate::kern::proc_glue::{
-    sys___tfork, sys___threxit, sys_acct, sys_exit, sys_fork, sys_vfork, sys_wait4, sys_waitid,
+    sys___tfork, sys___threxit, sys_acct, sys_execve, sys_exit, sys_fork, sys_vfork, sys_wait4,
+    sys_waitid,
 };
 use crate::kern::socket_glue::{
     sys_accept, sys_accept4, sys_bind, sys_connect, sys_getpeername, sys_getrtable,

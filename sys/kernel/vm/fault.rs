@@ -633,6 +633,14 @@ impl<O: FaultObject> EntryView<O> {
         }
     }
 
+    /// The offset in the object of the entry's address `va`: `(va - start) + offset`, wrapping
+    /// as the C's unsigned sum. A mapping's offset is the user's (`mmap(2)`'s, a program
+    /// header's) and may lie anywhere below 2^63: the object's pager answers for the offsets
+    /// no file has.
+    fn offset_of(&self, va: usize) -> Voff {
+        self.offset.wrapping_add((va - self.start) as Voff)
+    }
+
     /// `MASK(entry)`: the protection a copy-on-write entry may be entered with.
     fn mask(&self) -> VmProt {
         if self.copyonwrite {
@@ -1341,14 +1349,14 @@ fn uvm_fault_check<'v, M: FaultMap>(
         // flush object? change lock type to RW_WRITE, to avoid excessive competition between
         // read/write locks if many threads doing "sequential access".
         if let Some(uobj) = &view.object {
-            let uoff = (flt.startva - view.start) as Voff + view.offset;
+            let uoff = view.offset_of(flt.startva);
             flt.lower = RwMode::Write;
             // AMAP => UOBJ: the amap (if any) is held.
             let mut w = uobj.vmobjlock().write();
             let _ = uobj.flush(
                 &mut w,
                 uoff,
-                uoff + (nback << PAGE_SHIFT) as Voff,
+                uoff.wrapping_add((nback << PAGE_SHIFT) as Voff),
                 PGO_DEACTIVATE,
             );
             drop(w);
@@ -1676,7 +1684,7 @@ fn uvm_fault_lower_lookup<'v, M: FaultMap>(
     let mut gotpages = flt.npages as i32;
     let _ = uobj.get(
         &w,
-        view.offset + (flt.startva - view.start) as Voff,
+        view.offset_of(flt.startva),
         &mut pages[..flt.npages],
         &mut gotpages,
         flt.centeridx as i32,
@@ -2060,7 +2068,7 @@ fn uvm_fault_lower_io<'v, M: FaultMap>(
     let aref = view.aref.as_ref();
 
     // grab everything we need from the entry before we unlock
-    let uoff = (ufi.orig_rvaddr - view.start) as Voff + view.offset;
+    let uoff = view.offset_of(ufi.orig_rvaddr);
     let access_type = flt.access_type & view.mask();
     let advice = view.advice;
 

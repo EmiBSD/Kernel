@@ -337,6 +337,8 @@
 //! - Out parameters become return values (`Result`, tuples, `Option`): `uvm_map_findspace`
 //!   yields the first and last entry and the address, `uvm_map_lookup_entry` the entry only
 //!   when it contains the address, `uvm_map_extract` the destination address.
+//! - A data segment so high that the end of its brk area would wrap gets an empty one
+//!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
 //!   nor drop its pmap (`pmap_destroy`, uvm_map.c:3996: the pmap is the map's `[I]` field,
 //!   which lives with the block): a map made by [`uvm_map_create`] is a leaked `M_VMMAP`
@@ -3477,7 +3479,8 @@ fn uvm_mapent_isjoinable(e1: &VmMapEntry, e2: &VmMapEntry, w: &WitnessPart<'_>) 
             (Some(o1), Some(o2)) if ObjRef::ptr_eq(o1, o2) => {}
             _ => return false,
         }
-        if e1.offset() + (e1.end() - e1.start()) as Voff != e2.offset() {
+        let len = (e1.end() - e1.start()) as Voff;
+        if e1.offset().wrapping_add(len) != e2.offset() {
             return false;
         }
     }
@@ -4330,11 +4333,9 @@ fn unmap_remove(
                 iter = st.addr.next(entry);
             }
         } else {
-            let mut a = start;
-            while a < end {
-                kassert!(uvm_map_entrybyaddr(&st.addr, a).is_none());
-                a += PAGE_SIZE;
-            }
+            // no entry describes a page of the range (the C looks each page up)
+            let left = |e: &VmMapEntry| e.start() < end && vmmap_free_end(e) > start;
+            kassert!(!st.addr.iter().any(left));
         }
     }
     Ok(())
@@ -4993,7 +4994,7 @@ fn uvm_map_splitentry(
                 adjust_offset = true;
             }
             if adjust_offset {
-                next.set_offset(ew, next.offset() + adj as Voff);
+                next.set_offset(ew, next.offset().wrapping_add(adj as Voff));
             }
         }
 
@@ -5732,7 +5733,7 @@ fn uvm_mapent_clone<'s>(
     }
     // The new entry's object is the old one's (its handles were copied above).
     if isobj && let Some(uobj) = old.handles.uvm_obj() {
-        ne.set_offset(ew, ne.offset() + off as Voff);
+        ne.set_offset(ew, ne.offset().wrapping_add(off as Voff));
         uobj.reference();
     }
 
@@ -6138,8 +6139,9 @@ pub fn uvm_map_hint(vm: &VmspaceVars, _prot: VmProt, minaddr: usize, maxaddr: us
     // __LP64__.
     let mut spacing = (4usize * 1024 * 1024 * 1024).min(MAXDSIZ) - 1;
 
-    // Start malloc/mmap after the brk.
-    let mut addr = vm.vm_daddr.load(Mem::Relaxed) + BRKSIZ;
+    // Start malloc/mmap after the brk. The sums wrap, as the C's: a program's file may put its
+    // data segment anywhere, and it is a hint, which whoever takes it checks against the map.
+    let mut addr = vm.vm_daddr.load(Mem::Relaxed).wrapping_add(BRKSIZ);
     addr = addr.max(minaddr);
 
     if addr < maxaddr {
@@ -6147,8 +6149,7 @@ pub fn uvm_map_hint(vm: &VmspaceVars, _prot: VmProt, minaddr: usize, maxaddr: us
             spacing >>= 1;
         }
     }
-    addr += arc4random() as usize & spacing;
-    round_page(addr)
+    round_page(addr.wrapping_add(arc4random() as usize & spacing))
 }
 
 /// `uvm_map_submap`: punch down part of a map into a submap.
@@ -6778,8 +6779,8 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                 let mut w = uobj.lock().write();
                 let rv = uobj.flush(
                     &mut w,
-                    (cp_start - es) as Voff + offset,
-                    (cp_end - es) as Voff + offset,
+                    offset.wrapping_add((cp_start - es) as Voff),
+                    offset.wrapping_add((cp_end - es) as Voff),
                     flags,
                 );
                 drop(w);
@@ -6947,7 +6948,9 @@ fn uvm_map_vmspace_update(
     // Derive actual allocation boundaries from vmspace.
     let vm = map.vm();
     let b_start = vm.vm_daddr.load(Mem::Relaxed);
-    let b_end = b_start + BRKSIZ;
+    // A program's file may put its data segment so near the end of the address space that this
+    // wraps: no brk area then, as in the C, whose area ends before it starts.
+    let b_end = b_start.checked_add(BRKSIZ).unwrap_or(b_start);
     let (maxs, mins) = (
         vm.vm_maxsaddr.load(Mem::Relaxed),
         vm.vm_minsaddr.load(Mem::Relaxed),
@@ -7351,7 +7354,7 @@ fn uvm_map_mquery_locked(
     if flags & UVM_FLAG_FIXED == 0 && offset != UVM_UNKNOWN_OFFSET {
         let mut tmp = (*addr & !(pmap_align - 1)) | pmap_offset;
         if tmp < *addr {
-            tmp += pmap_align;
+            tmp = tmp.wrapping_add(pmap_align);
         }
         *addr = tmp;
     }
@@ -7405,7 +7408,7 @@ fn uvm_map_mquery_locked(
         loop {
             let mut tmp = (*addr & !(pmap_align - 1)) | pmap_offset;
             if tmp < *addr {
-                tmp += pmap_align;
+                tmp = tmp.wrapping_add(pmap_align);
             }
             *addr = tmp;
             if *addr >= vmmap_free_end(e) {
@@ -7413,7 +7416,7 @@ fn uvm_map_mquery_locked(
             }
 
             // Skip brk() allocation addresses.
-            if *addr + sz > st.b_start && *addr < st.b_end {
+            if addr.wrapping_add(sz) > st.b_start && *addr < st.b_end {
                 if vmmap_free_end(e) > st.b_end {
                     *addr = st.b_end;
                     continue;
@@ -7421,7 +7424,7 @@ fn uvm_map_mquery_locked(
                 continue 'entries;
             }
             // Skip stack allocation addresses.
-            if *addr + sz > st.s_start && *addr < st.s_end {
+            if addr.wrapping_add(sz) > st.s_start && *addr < st.s_end {
                 if vmmap_free_end(e) > st.s_end {
                     *addr = st.s_end;
                     continue;
@@ -8671,6 +8674,127 @@ pub(crate) mod tests {
             Err(Errno::EINVAL)
         );
         uvmspace_free(vm);
+    }
+
+    /// A file mapped at an offset near 2^63, `mmap(2)`'s or a program header's: the offsets of
+    /// its later pages wrap, as the C's sums. The entry splits, forks, is cleaned and faults
+    /// in with no panic, and no page of it has anything to read.
+    #[test]
+    fn a_file_s_offset_near_the_end_wraps() {
+        let _g = setup();
+        let _ = crate::vm::vnode::uvn_init();
+        hal::sync::klock::kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![7; PAGE_SIZE]);
+        let o = crate::vm::vnode::uvn_attach(vp, PROT_READ).expect("attached");
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 6 * PAGE_SIZE;
+        let first = Voff::MAX - 2 * PAGE_SIZE as Voff + 1;
+        let offset = |page: usize| first.wrapping_add((page * PAGE_SIZE) as Voff);
+        assert!(offset(1) > 0 && offset(2) == Voff::MIN);
+        let mut va = 0x5000_0000;
+        let flags = uvm_mapflag(
+            PROT_READ,
+            RWX,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_COPYONW | UVM_FLAG_FIXED,
+        );
+        uvm_map(map, &mut va, len, Some(o), first, 0, flags).expect("mapped");
+        let at = |map: &VmMap, page: usize| {
+            let g = map.lock_read();
+            let e = g.lookup(va + page * PAGE_SIZE).expect("an entry");
+            assert_eq!(e.start(), va + page * PAGE_SIZE);
+            e.offset()
+        };
+
+        // clipped at the third page, where the sum wraps, and at the fourth
+        let clip = va + 2 * PAGE_SIZE..va + 3 * PAGE_SIZE;
+        uvm_map_inherit(map, clip.start, clip.end, MAP_INHERIT_SHARE).expect("inherit");
+        assert_eq!(
+            [0, 2, 3].map(|page| at(map, page)),
+            [offset(0), offset(2), offset(3)]
+        );
+        sane(map);
+
+        // a child's copy, and the shared page of both
+        let child = uvmspace_fork(&vm);
+        assert_eq!(
+            [0, 2, 3].map(|page| at(&child.vm_map, page)),
+            [offset(0), offset(2), offset(3)]
+        );
+
+        for map in [map, &child.vm_map] {
+            for page in 0..6 {
+                let va = va + page * PAGE_SIZE;
+                assert_eq!(
+                    uvm_fault(map, va, VM_FAULT_INVALID, PROT_READ, None),
+                    Err(Errno::EIO),
+                    "page {page}"
+                );
+            }
+            // the fault behind the sequential advice flushes the pages before it
+            uvm_map_advice(map, va, va + len, MADV_SEQUENTIAL).expect("advice");
+            for page in 0..6 {
+                let va = va + page * PAGE_SIZE;
+                assert!(uvm_fault(map, va, VM_FAULT_INVALID, PROT_READ, None).is_err());
+            }
+            let flags = PGO_CLEANIT | crate::vm::pager::PGO_SYNCIO | PGO_DEACTIVATE;
+            uvm_map_clean(map, va, va + len, flags).expect("clean");
+            uvm_unmap(map, va + PAGE_SIZE, va + 4 * PAGE_SIZE);
+            sane(map);
+        }
+        uvmspace_free(child);
+        uvmspace_free(vm);
+        hal::sync::klock::kernel_unlock();
+    }
+
+    /// Row 648: exec takes a program's data segment wherever its file puts it when no command
+    /// maps it. Past the end of the user's addresses, or so near 2^64 that the brk area would
+    /// wrap, there is no brk area: every way to find space still answers, `break(2)` too, and
+    /// a size no address space holds is `ENOMEM`.
+    #[test]
+    fn a_data_segment_past_the_end_leaves_no_brk_area() {
+        let _g = setup();
+        let p = thread(232);
+        let top = 0usize.wrapping_sub(PAGE_SIZE);
+        for daddr in [
+            VM_MAXUSER_ADDRESS - PAGE_SIZE,
+            VM_MAXUSER_ADDRESS,
+            1 << 62,
+            0usize.wrapping_sub(BRKSIZ),
+            0usize.wrapping_sub(BRKSIZ) + PAGE_SIZE,
+            top,
+        ] {
+            let vm = user_vmspace();
+            vm.vm_daddr.store(daddr, Mem::Relaxed);
+            let map = &vm.vm_map;
+            let hint = uvm_map_hint(&vm, RW, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+            assert_eq!(hint & PAGE_MASK, 0);
+            for size in [PAGE_SIZE, 1 << 30, 1 << 47, 1 << 62, top - PAGE_SIZE, top] {
+                let mut addr = 0;
+                let got = uvm_mapanon(map, &mut addr, size, 0, anon_flags(0));
+                let fits = size < VM_MAXUSER_ADDRESS / 2;
+                assert_eq!(got.is_ok(), fits, "{daddr:#x}: {size:#x}: {got:?}");
+                let mut addr = PAGE_SIZE;
+                let got = uvm_map_mquery(map, &mut addr, size, UVM_UNKNOWN_OFFSET, 0);
+                assert_eq!(got.is_ok(), fits, "{daddr:#x}: {size:#x}: {got:?}");
+            }
+            {
+                let g = map.lock_read();
+                let (start, end) = (g.state().b_start, g.state().b_end);
+                assert_eq!(start, daddr);
+                assert_eq!(end, daddr.checked_add(BRKSIZ).unwrap_or(daddr));
+            }
+            for new in [0, 1, daddr, daddr.wrapping_add(1), top, usize::MAX] {
+                let got = crate::vm::unix::sys_obreak(p, &vm, new);
+                let end = round_page(new);
+                let fits = end == daddr || (end > daddr && end <= VM_MAXUSER_ADDRESS);
+                assert_eq!(got.is_ok(), fits, "{daddr:#x}: {new:#x}: {got:?}");
+            }
+            sane(map);
+            uvmspace_free(vm);
+        }
     }
 
     #[test]

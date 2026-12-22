@@ -125,9 +125,10 @@ pub const fn ptoa(x: usize) -> usize {
     x << PAGE_SHIFT
 }
 
-/// `round_page(x)`: rounds up to a page boundary.
+/// `round_page(x)`: rounds up to a page boundary; in the address space's last page to 0, as
+/// the C's macro over an unsigned `x`.
 pub const fn round_page(x: usize) -> usize {
-    (x + PAGE_MASK) & !PAGE_MASK
+    x.wrapping_add(PAGE_MASK) & !PAGE_MASK
 }
 
 /// `trunc_page(x)`: rounds down to a page boundary.
@@ -148,6 +149,12 @@ mod tests {
         assert_eq!(ptoa(3), 0x3000);
         assert_eq!(round_page(0x1001), 0x2000);
         assert_eq!(round_page(0x1000), 0x1000);
+        assert_eq!(
+            round_page(0usize.wrapping_sub(0x1000)),
+            0usize.wrapping_sub(0x1000)
+        );
+        assert_eq!(round_page(0usize.wrapping_sub(0xfff)), 0);
+        assert_eq!(round_page(usize::MAX), 0);
         assert_eq!(trunc_page(0x1fff), 0x1000);
         assert_eq!(Paddr::new(0x5123).atop(), 5);
         assert_eq!(Paddr::ptoa(5), Paddr::new(0x5000));

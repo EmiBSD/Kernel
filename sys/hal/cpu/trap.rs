@@ -66,7 +66,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::bridges::AlreadyRegistered;
 use crate::sync::once::OnceStatic;
 use crate::sync::percpu::PerCpu;
-use crate::vm::pmap::VmProt;
+use crate::vm::pmap::{Pmap, VmProt};
 use sysdefs::base::errno::Errno;
 
 /// The machine's trap frame (`struct trapframe`), as the exception entry saved it.
@@ -453,14 +453,17 @@ pub fn proc_regs() -> (usize, usize) {
     user_regs::proc_regs()
 }
 
-/// `setregs`' frame writes for the running thread, which is exec'ing a new program: its user
-/// registers cleared, the stack pointer `sp`, the pc (and the link register) the program's
-/// entry point `entry`, the user mode (arm64: EL0 with data independent timing), in one
-/// borrow of the frame (decision 56's U8). Called outside any borrow of the frame (`exec`
-/// runs inside the system call's body); a nested borrow is `panic(9)`.
+/// `setregs` for the running thread, which is exec'ing a new program: branch target
+/// identification on `pm`'s executable pages when `btcfi` (`pm`: the pmap of the thread's new
+/// address space; `EXEC_NOBTCFI` programs opt out; a machine without it ignores both), the
+/// thread's FP state forgotten, its user registers cleared, the stack pointer `sp`, the pc
+/// (and the link register) the program's entry point `entry`, the user mode (arm64: EL0 with
+/// data independent timing), the registers in one borrow of the frame (decision 56's U8).
+/// Called outside any borrow of the frame (`exec` runs inside the system call's body); a
+/// nested borrow is `panic(9)`.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-pub fn set_exec_regs(sp: usize, entry: usize) {
-    user_regs::set_exec_regs(sp, entry);
+pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool) {
+    user_regs::set_exec_regs(pm, sp, entry, btcfi);
 }
 
 /// The machine's user frame (arm64's `UserFrame`).
@@ -605,7 +608,7 @@ mod tests {
     #[test]
     fn exec_registers_are_the_running_thread_s() {
         set_user_regs(1, 2);
-        set_exec_regs(0x7f00_0000, 0x1_0000);
+        set_exec_regs(crate::vm::pmap::kernel(), 0x7f00_0000, 0x1_0000, true);
         assert_eq!(proc_regs(), (0x1_0000, 0x7f00_0000));
         assert_eq!((proc_pc(), proc_stack()), (0x1_0000, 0x7f00_0000));
     }

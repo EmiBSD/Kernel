@@ -49,6 +49,8 @@ pub(crate) mod start;
 // The signal frame (N4.8b): `hal::cpu::sig`'s, on the trap code's user frame.
 #[forbid(unsafe_code)]
 pub(crate) mod sig;
+// The signal trampoline `exec` maps into every process (N8.9b), `hal::cpu::sig`'s.
+pub(crate) mod sigcode;
 pub mod switch;
 pub mod syscall;
 // The generic timer's registers and the clock frame (N4.8a), `hal::cpu::timer`'s and

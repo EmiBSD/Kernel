@@ -144,7 +144,7 @@ use crate::net::pf::pf_ruleset::{
 };
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PFR_KTABLE_PL, PfAddrHandle, PfPool, PfiDynaddr, PfiKifRef, PfrKtable,
-    PfrKtableRef, cstr, made, pf_addr_inc, pf_addrcpy, pf_lock_id, pf_match_addr,
+    PfrKtableRef, PfrKtableRun, cstr, made, pf_addr_inc, pf_addrcpy, pf_lock_id, pf_match_addr,
     pf_pool_limit_set, pf_poolmask,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
@@ -916,14 +916,16 @@ pub(super) fn pfr_create_ktable(
 ) -> Option<PfrKtableRef> {
     let mut heads = true;
     let kt = PFR_KTABLE_PL.get_homed(wait | PR_LIMITFAIL, || {
-        let mut kt = PfrKtable::new(tbl);
-        kt.pfrkt_flags.set(tbl.pfrt_flags);
-        let run = kt.run.get_mut_owned();
-        run.pfrkt_tzero.set(tzero);
-        run.aux_root.set(aux_root);
-        heads = kt.pfrkt_ip4.get_mut().inithead() && kt.pfrkt_ip6.get_mut().inithead();
-        kt
+        let (mut ip4, mut ip6) = (pfr_radix(AF_INET), pfr_radix(AF_INET6));
+        heads = ip4.inithead() && ip6.inithead();
+        let run = PfrKtableRun {
+            pfrkt_tzero: Cell::new(tzero),
+            aux_root: Cell::new(aux_root),
+            ..PfrKtableRun::default()
+        };
+        PfrKtable::with_trees(tbl, ip4, ip6, run)
     })?;
+    kt.pfrkt_flags.set(tbl.pfrt_flags);
     heads.then_some(kt)
 }
 

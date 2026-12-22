@@ -79,6 +79,18 @@
 //!   bench's, one 648-byte `kinfo_proc` filled and copied out, under the kernel lock's
 //!   reader (what `sysctl_vslock` gives the C).
 //!
+//! N8.9b's exec (`kernel::proc::exec`; its "before" is `bsd`'s `legacy_sec` bench at the
+//! parent commit, over `bsd`'s kern_exec.rs and its own malloc(9), where this runs over the
+//! doubles'):
+//! - `exec.args-64`: `copyargs` of 64 arguments and 16 environment strings (8 bytes each and
+//!   their NULs, already in the kernel buffer) onto a stack in the double's user memory:
+//!   `argc`, the two vectors with their NULL ends, the strings, each through `copyout` and
+//!   `copyoutstr`. The C (`kern_exec.c`, `copyargs`): one `copyout` per pointer and one
+//!   `copyoutstr` per string, no allocation. It is not the copy in from the caller
+//!   (`copy_strings`).
+//!
+//! Exec's other row, `exec.elf-makecmds`, reads a program from a file: it is in `fs.rs`.
+//!
 //! The test glue's hooks are the kernel's doubles (`kernel::test_file_glue!`), with their
 //! record of `knote_fdclose` turned off.
 
@@ -100,12 +112,14 @@ use kernel::file::descrip::{
 };
 use kernel::file::{DTYPE_PIPE, File, FileOps, foffset};
 use kernel::proc::cred::{CredRef, Ucred, crdup};
-use kernel::proc::resource::{self, PlimitRef, RLIMIT_NOFILE};
+use kernel::proc::exec::copyargs;
+use kernel::proc::resource::{self, PlimitRef, RLIMIT_NOFILE, RLIMIT_STACK};
 use kernel::proc::{self, ProcGlue, ProcTables, Process};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::base::types::Pid;
+use sysdefs::proc::exec::PsStrings;
 
 // ---------------------------------------------------------------------------------------
 // The harness (vm.rs's).
@@ -120,6 +134,13 @@ struct Bench<'a> {
 
 /// The calls of a primitive per timed call.
 const PRIM: usize = 1000;
+
+/// The arguments and environment strings of `exec.args-64`.
+const ARGS: usize = 64;
+const ENVS: usize = 16;
+
+/// The new stack of `exec.args-64` in the host double's user memory.
+const STACK: usize = testutil::USER_BASE + 0x1_0000;
 
 /// Times `PRIM` calls of `f`.
 fn prim(mut f: impl FnMut()) -> impl FnMut() -> Duration {
@@ -455,7 +476,8 @@ fn main() {
     let a = ids(1000);
     let b = ids(1001);
     drop(pr.set_ucred(a.clone()));
-    let lim = resource::lim_startup(7030, 1 << 30, 4096);
+    let mut lim = resource::lim_startup(7030, 1 << 30, 4096);
+    lim.pl_rlimit[RLIMIT_STACK].rlim_cur = kernel::vm::glue::default_limits().stack.0;
     drop(pr.set_limit(PlimitRef::new(lim)));
     let t = proc::thread_alloc::<BenchGlue>(&pr, ());
     drop(t.set_cred(pr.ucred()));
@@ -493,6 +515,18 @@ fn main() {
 
     let mainpr = proc::process_alloc::<BenchGlue>(44, ());
     let main = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&mainpr, ())));
+
+    // N8.9b: the kernel buffer of exec.args-64, 80 strings of 8 bytes and their NULs, its
+    // stack in the double's user memory.
+    let mut argbuf = Vec::new();
+    for i in 0..ARGS + ENVS {
+        argbuf.extend_from_slice(format!("arg{i:05}\0").as_bytes());
+    }
+    let mut arginfo = PsStrings {
+        ps_nargvstr: ARGS as i32,
+        ps_nenvstr: ENVS as i32,
+        ..PsStrings::default()
+    };
 
     let mut benches: Vec<Bench<'_>> = Vec::new();
     benches.push(Bench {
@@ -761,6 +795,18 @@ fn main() {
             };
             let name = [sysdefs::proc::sysctl::KERN_PROC_PID, 4545, kp_size, 1];
             let _ = black_box(kernel::base::sysctl::sysctl_doproc(&t, &name, &mut req));
+        })),
+    });
+
+    // N8.9b's exec: see the module's docs.
+    benches.push(Bench {
+        name: "exec.args-64",
+        ops: PRIM,
+        f: Box::new(prim(|| {
+            if copyargs(&mut arginfo, STACK, black_box(&argbuf)).is_err() {
+                eprintln!("bench: copyargs failed");
+                std::process::exit(1);
+            }
         })),
     });
 

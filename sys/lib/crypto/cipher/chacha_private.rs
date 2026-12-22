@@ -38,18 +38,29 @@ Public domain.
 //! - `encrypt_bytes` takes the message and the output as two slices of one length (the C takes
 //!   two pointers and a count, and allows them to be the same buffer);
 //!   [`ChachaCtx::encrypt_bytes_inplace`] is the `m == c` call.
+//! - What the C leaves on the stack is not left (OPENBSD_BUGS 660). `chacha_encrypt_bytes`'s
+//!   copy of the state, `j0` to `j15`, does not exist: the blocks are made from the context's
+//!   own words and its counter is stepped there. Nor does `tmp`: a run's last partial block is
+//!   made in the caller's buffer. `x`, whose last use is keystream here (the C's ends as the
+//!   output), and `hchacha20`'s `x` are wiped, once per call.
 //!
 //! ## Redesign
 //! - The functions over a `chacha_ctx` are methods of [`ChachaCtx`] (LZ: free functions with
-//!   the context first). `chacha_keysetup` is split by its `kbits` argument into the
-//!   constructors [`ChachaCtx::new`] (256-bit key, `sigma`) and [`ChachaCtx::new_128`]
-//!   (128-bit key used twice, `tau`), which take the key as an array of exactly the bytes the
-//!   C reads (LZ: a slice and `kbits`, any value other than 256 meaning 128). A fresh context
-//!   has a zero counter and IV, which is what every C caller's context holds when it is keyed.
-//!   [`ChachaCtx::keysetup`] is the 256-bit case on a context where it lives (rnd(4) keys its
-//!   generators in place, as the C, so no keyed copy is moved and left behind; N7.13).
-//! - `chacha_ivsetup` is [`ChachaCtx::ivsetup`], with the IV and counter as `&[u8; 8]`;
-//!   `hchacha20` returns its eight words (LZ: an `&mut [u32; 8]` out parameter).
+//!   the context first). `chacha_keysetup` is split by its `kbits` argument into
+//!   [`ChachaCtx::keysetup`] (256-bit key, `sigma`) and [`ChachaCtx::keysetup_128`] (128-bit
+//!   key used twice, `tau`), which take the key as an array of exactly the bytes the C reads
+//!   (LZ: a slice and `kbits`, any value other than 256 meaning 128) and key the context where
+//!   it lives, as the C does.
+//! - `chacha_ivsetup` is [`ChachaCtx::ivsetup`], with the IV and counter as `&[u8; 8]`.
+//! - Nothing that holds a secret is returned or moved by value (N8.1b): a keyed state, a
+//!   derived key and a block of keystream are written where the caller keeps them, as the C's
+//!   pointers are. Returned, each was built in the callee's frame and copied out, and no wipe
+//!   covered the first copy: the 32-byte key stayed on the kernel stack three times per packet
+//!   (read on a painted stack, on the dev and the release image). So there is no keyed
+//!   constructor, and `hchacha20` writes its key as the 32 little-endian bytes the AEAD reads
+//!   (the C: eight words that `chachapoly.c` turns into those bytes in place).
+//! - The keystream goes from `x` into the message, a word at a time as in the C, with no block
+//!   of its bytes in between.
 //! - [`ChachaCtx`] zeroes its state (key words included) when dropped (`docs/IDIOMS.md`), so it
 //!   is no longer `Copy` or `PartialEq`; `chachapoly.c`'s `explicit_bzero` of its contexts
 //!   happens as they drop. Its `Debug` prints `ChachaCtx { .. }` (LZ derived it, printing
@@ -71,13 +82,17 @@ use core::fmt;
 
 use hal::mem::explicit_bzero_pod;
 
+use crate::base::clone::clone_in_place;
+
 /// `chacha_ctx`: the sixteen-word state (constants, key, counter, IV). Zeroed when dropped;
 /// its `Debug` prints no word of it.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ChachaCtx {
     /// `input`: the state words.
     pub input: [u32; 16],
 }
+
+clone_in_place!(ChachaCtx { input });
 
 impl Drop for ChachaCtx {
     /// Wipes the state (`docs/IDIOMS.md`: a key schedule is zeroed when dropped).
@@ -103,30 +118,19 @@ impl ChachaCtx {
         explicit_bzero_pod(&mut self.input);
     }
 
-    /// `chacha_keysetup(x, k, 256)`: a context with the constants and the 32-byte key, the
-    /// counter and IV zero.
-    pub fn new(k: &[u8; 32]) -> Self {
-        let mut x = Self::default();
-        x.keysetup(k);
-        x
-    }
-
-    /// `chacha_keysetup(x, k, 256)` on a context where it lives: the constants and the
-    /// 32-byte key written over its first twelve words, the counter and IV left as they are
-    /// (the C's; `dev/rnd.c` keys its generators in place, so no copy of the key is moved).
+    /// `chacha_keysetup(x, k, 256)`: the constants and the 32-byte key written over the first
+    /// twelve words of the context where it lives, the counter and IV left as they are.
     pub fn keysetup(&mut self, k: &[u8; 32]) {
         load_words(&mut self.input[..4], SIGMA);
         load_words(&mut self.input[4..12], k);
     }
 
-    /// `chacha_keysetup(x, k, 128)`: a context with the constants and the 16-byte key, used
-    /// for both halves of the key words, the counter and IV zero.
-    pub fn new_128(k: &[u8; 16]) -> Self {
-        let mut x = Self::default();
-        load_words(&mut x.input[..4], TAU);
-        load_words(&mut x.input[4..8], k);
-        load_words(&mut x.input[8..12], k);
-        x
+    /// `chacha_keysetup(x, k, 128)`: as [`ChachaCtx::keysetup`] with a 16-byte key, used for
+    /// both halves of the key words.
+    pub fn keysetup_128(&mut self, k: &[u8; 16]) {
+        load_words(&mut self.input[..4], TAU);
+        load_words(&mut self.input[4..8], k);
+        load_words(&mut self.input[8..12], k);
     }
 
     /// `chacha_ivsetup`: the 8-byte IV and the 8-byte block counter (`None` is counter zero).
@@ -138,40 +142,45 @@ impl ChachaCtx {
     /// `chacha_encrypt_bytes`: XORs the keystream into `m`, writing `c`, and advances the
     /// counter by one per 64 bytes started. `m` and `c` must be the same length.
     pub fn encrypt_bytes(&mut self, m: &[u8], c: &mut [u8]) {
-        let mut j = self.input;
-        for (mc, cc) in m.chunks(64).zip(c.chunks_mut(64)) {
-            let ks = chacha_block(&mut j);
-            for ((c, m), k) in cc.iter_mut().zip(mc).zip(ks) {
-                *c = m ^ k;
-            }
-        }
-        self.input[12] = j[12];
-        self.input[13] = j[13];
+        c.copy_from_slice(m);
+        self.encrypt_bytes_inplace(c);
     }
 
     /// `chacha_encrypt_bytes` with `m` and `c` the same buffer, which the C permits.
     pub fn encrypt_bytes_inplace(&mut self, data: &mut [u8]) {
-        let mut j = self.input;
-        for chunk in data.chunks_mut(64) {
-            let ks = chacha_block(&mut j);
-            for (d, k) in chunk.iter_mut().zip(ks) {
-                *d ^= k;
-            }
-        }
-        self.input[12] = j[12];
-        self.input[13] = j[13];
+        self.blocks(data, |d, k| d ^ k);
     }
 
     /// `chacha_encrypt_bytes` as `KEYSTREAM_ONLY` compiles it (`dev/rnd.c`): the keystream
     /// itself is written to `c`, whatever it held.
     pub fn keystream_bytes(&mut self, c: &mut [u8]) {
-        let mut j = self.input;
-        for chunk in c.chunks_mut(64) {
-            let ks = chacha_block(&mut j);
-            chunk.copy_from_slice(&ks[..chunk.len()]);
+        self.blocks(c, |_, k| k);
+    }
+
+    /// `chacha_encrypt_bytes`'s loop over `c`: `put` makes the output from what `c` holds and
+    /// the keystream, a word at a time, and a byte at a time in a run's last partial block.
+    #[inline(always)]
+    fn blocks(&mut self, c: &mut [u8], put: impl Fn(u32, u32) -> u32) {
+        if c.is_empty() {
+            return;
         }
-        self.input[12] = j[12];
-        self.input[13] = j[13];
+
+        let mut x = [0u32; 16];
+
+        let (whole, rest) = c.as_chunks_mut::<64>();
+        for block in whole {
+            chacha_block(&mut x, &mut self.input);
+            for (d, k) in block.as_chunks_mut::<4>().0.iter_mut().zip(&x) {
+                *d = put(u32::from_le_bytes(*d), *k).to_le_bytes();
+            }
+        }
+        if !rest.is_empty() {
+            chacha_block(&mut x, &mut self.input);
+            for (i, d) in rest.iter_mut().enumerate() {
+                [*d, ..] = put(u32::from(*d), x[i / 4] >> (8 * (i % 4))).to_le_bytes();
+            }
+        }
+        explicit_bzero_pod(&mut x);
     }
 }
 
@@ -210,9 +219,10 @@ fn chacha_rounds(x: &mut [u32; 16]) {
     }
 }
 
-/// `hchacha20`: the first and last rows of the state after twenty rounds, keyed by `key` with
-/// the 16-byte `nonce` in the counter and IV words, with no final addition of the input.
-pub fn hchacha20(nonce: &[u8; 16], key: &[u8; 32]) -> [u32; 8] {
+/// `hchacha20`: `derived_key` gets the first and last rows of the state after twenty rounds,
+/// keyed by `key` with the 16-byte `nonce` in the counter and IV words, with no final addition
+/// of the input; each word as its little-endian bytes.
+pub fn hchacha20(derived_key: &mut [u8; 32], nonce: &[u8; 16], key: &[u8; 32]) {
     let mut x = [0u32; 16];
 
     load_words(&mut x[..4], SIGMA);
@@ -221,20 +231,22 @@ pub fn hchacha20(nonce: &[u8; 16], key: &[u8; 32]) -> [u32; 8] {
 
     chacha_rounds(&mut x);
 
-    let mut derived_key = [0u32; 8];
-    derived_key[..4].copy_from_slice(&x[..4]);
-    derived_key[4..].copy_from_slice(&x[12..]);
-    derived_key
+    let rows = x[..4].iter().chain(&x[12..]);
+    for (d, w) in derived_key.as_chunks_mut::<4>().0.iter_mut().zip(rows) {
+        *d = w.to_le_bytes();
+    }
+    explicit_bzero_pod(&mut x);
 }
 
-/// One block of keystream for the state in `j`, advancing its 64-bit counter (words 12, 13).
-fn chacha_block(j: &mut [u32; 16]) -> [u8; 64] {
-    let mut x = *j;
-    chacha_rounds(&mut x);
-
-    let mut out = [0u8; 64];
-    for ((o, x), j) in out.as_chunks_mut::<4>().0.iter_mut().zip(&x).zip(j.iter()) {
-        *o = x.wrapping_add(*j).to_le_bytes();
+/// One block of keystream for the state in `j`, written to `x` where the caller keeps it, and
+/// `j`'s 64-bit counter (words 12, 13) advanced. Never inlined, so the block stays in the one
+/// place that the caller's wipe clears.
+#[inline(never)]
+fn chacha_block(x: &mut [u32; 16], j: &mut [u32; 16]) {
+    x.copy_from_slice(j);
+    chacha_rounds(x);
+    for (x, j) in x.iter_mut().zip(j.iter()) {
+        *x = x.wrapping_add(*j);
     }
 
     j[12] = j[12].wrapping_add(1);
@@ -242,7 +254,6 @@ fn chacha_block(j: &mut [u32; 16]) -> [u8; 64] {
         j[13] = j[13].wrapping_add(1);
         // stopping at 2^70 bytes per nonce is user's responsibility
     }
-    out
 }
 /* </CODE> */
 
@@ -265,9 +276,16 @@ mod tests {
         k
     }
 
+    /// A context keyed with `k`, its counter and IV zero.
+    fn keyed(k: &[u8; 32]) -> ChachaCtx {
+        let mut x = ChachaCtx::default();
+        x.keysetup(k);
+        x
+    }
+
     #[test]
     fn debug_prints_no_state_word() {
-        let x = ChachaCtx::new(&[0xab; 32]);
+        let x = keyed(&[0xab; 32]);
         let shown = std::format!("{x:?}");
         assert_eq!(shown, "ChachaCtx { .. }");
         // A holder's derived `Debug` goes through it too.
@@ -286,7 +304,7 @@ mod tests {
     fn rfc8439_2_3_2_block_function() {
         // RFC: counter 1, nonce 00:00:00:09:00:00:00:4a:00:00:00:00, that is, in this layout, an
         // 8-byte counter 01 00 00 00 | 00 00 00 09 and an 8-byte IV 00 00 00 4a | 00 00 00 00.
-        let mut x = ChachaCtx::new(&key32());
+        let mut x = keyed(&key32());
         x.ivsetup(
             &[0, 0, 0, 0x4a, 0, 0, 0, 0],
             Some(&[1, 0, 0, 0, 0, 0, 0, 9]),
@@ -306,7 +324,7 @@ mod tests {
     }
 
     fn rfc8439_2_4_2_ctx() -> ChachaCtx {
-        let mut x = ChachaCtx::new(&key32());
+        let mut x = keyed(&key32());
         // counter 1, nonce 00:00:00:00:00:00:00:4a:00:00:00:00
         x.ivsetup(
             &[0, 0, 0, 0x4a, 0, 0, 0, 0],
@@ -366,29 +384,23 @@ mod tests {
     #[test]
     fn hchacha20_draft_irtf_cfrg_xchacha_2_2_1() {
         let nonce: [u8; 16] = hexn("000000090000004a0000000031415927");
-        let out = hchacha20(&nonce, &key32());
+        let mut out = [0u8; 32];
+        hchacha20(&mut out, &nonce, &key32());
         assert_eq!(
-            out,
-            [
-                0x423b4182, 0xfe7bb227, 0x50420ed3, 0x737d878a, 0xd5e4f9a0, 0x53a8748a, 0x13c42ec1,
-                0xdcecd326
-            ]
-        );
-        let mut bytes = [0u8; 32];
-        for (i, w) in out.iter().enumerate() {
-            bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        assert_eq!(
-            bytes.to_vec(),
+            out.to_vec(),
             hex("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")
         );
+        // The draft's words, little-endian in the bytes.
+        assert_eq!(out[..4], 0x423b_4182u32.to_le_bytes());
+        assert_eq!(out[28..], 0xdcec_d326u32.to_le_bytes());
     }
 
     #[test]
     fn key_128_uses_tau_and_repeats_the_key() {
         let mut k16 = [0u8; 16];
         k16.copy_from_slice(&key32()[..16]);
-        let mut x = ChachaCtx::new_128(&k16);
+        let mut x = ChachaCtx::default();
+        x.keysetup_128(&k16);
         assert_eq!(
             &x.input[..4],
             &[0x6170_7865, 0x3120_646e, 0x7962_2d36, 0x6b20_6574]
@@ -411,8 +423,32 @@ mod tests {
     }
 
     #[test]
+    fn every_length_is_a_prefix_of_the_stream() {
+        // Whole blocks go a word at a time, the partial last one a byte at a time: each length
+        // from 0 to three blocks gives the first bytes of one long run, XORed or not, writes
+        // nothing past its end, and spends a block of counter per 64 bytes started.
+        let mut whole = [0u8; 192];
+        rfc8439_2_4_2_ctx().keystream_bytes(&mut whole);
+        for len in 0..=192usize {
+            let mut ks = [0x77u8; 200];
+            let mut x = rfc8439_2_4_2_ctx();
+            x.keystream_bytes(&mut ks[..len]);
+            assert_eq!(ks[..len], whole[..len], "keystream of {len}");
+            assert!(ks[len..].iter().all(|b| *b == 0x77), "past {len}");
+            assert_eq!(x.input[12] as usize, 1 + len.div_ceil(64));
+
+            let mut buf = [0x5cu8; 200];
+            rfc8439_2_4_2_ctx().encrypt_bytes_inplace(&mut buf[..len]);
+            for i in 0..200 {
+                let want = if i < len { whole[i] ^ 0x5c } else { 0x5c };
+                assert_eq!(buf[i], want, "byte {i} of {len}");
+            }
+        }
+    }
+
+    #[test]
     fn counter_carries_into_the_high_word() {
-        let mut x = ChachaCtx::new(&key32());
+        let mut x = keyed(&key32());
         x.ivsetup(
             &[1, 2, 3, 4, 5, 6, 7, 8],
             Some(&[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
@@ -451,7 +487,7 @@ mod tests {
             let len = (next(&mut st) % 300) as usize;
             let msg: std::vec::Vec<u8> = (0..len).map(|_| next(&mut st) as u8).collect();
             let fresh = || {
-                let mut x = ChachaCtx::new(&key);
+                let mut x = keyed(&key);
                 x.ivsetup(&iv, None);
                 x
             };
@@ -474,7 +510,7 @@ mod tests {
     #[test]
     fn zeroize_clears_the_state() {
         // What `Drop` runs.
-        let mut x = ChachaCtx::new(&key32());
+        let mut x = keyed(&key32());
         x.zeroize();
         assert_eq!(x.input, [0; 16]);
     }
@@ -482,11 +518,11 @@ mod tests {
     #[test]
     fn keysetup_in_place_rewrites_the_key_and_keeps_counter_and_iv() {
         // A keyed context, its counter and IV set, keyed again where it lives: the constants
-        // and key words are the new key's (as `new` makes them), the last four words stay.
+        // and key words are the new key's (as a fresh context's), the last four words stay.
         let mut x = rfc8439_2_4_2_ctx();
         let tail = [x.input[12], x.input[13], x.input[14], x.input[15]];
         x.keysetup(&[0x5a; 32]);
-        assert_eq!(x.input[..12], ChachaCtx::new(&[0x5a; 32]).input[..12]);
+        assert_eq!(x.input[..12], keyed(&[0x5a; 32]).input[..12]);
         assert_eq!(x.input[12..], tail);
     }
 }

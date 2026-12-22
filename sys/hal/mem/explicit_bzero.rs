@@ -50,11 +50,20 @@
 //!   contexts and scratch words. It is [`explicit_bzero`] over `crate::user::bytes_of_mut` of
 //!   the value, so it adds no `unsafe` of its own: an `AbiPod` has no padding and accepts
 //!   every bit pattern, zero included (that function's proof).
+//! - [`explicit_bzero`] is never inlined (N8.1b), as the C's, which is another object file, so
+//!   the wiped array exists in memory and the zeros are written there. Inlined, the release
+//!   image kept arrays of up to 32 bytes in registers and spill slots, a slot a byte, and the
+//!   zeros went to slots that had never held them. That is all the attribute gives: the
+//!   compiler may still load the array into registers between two calls and spill those, which
+//!   no wipe reaches (measured: 37 of the 40 bytes of `rnd(4)`'s seed, 184 bytes of X25519's
+//!   limbs). Where it does, the functions that fill and read the array are kept out of line
+//!   too, and the image is read again. [`explicit_bzero_pod`] may be inlined: it is that call.
 
 use sysdefs::base::pod::AbiPod;
 
 /// Overwrites `buf` with zeros. The stores are volatile, so they survive even when the buffer is
 /// never read again (the usual case for a secret about to be freed).
+#[inline(never)]
 pub fn explicit_bzero(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: `b` is the `&mut u8` that `iter_mut` yields for one element of `buf`: it is

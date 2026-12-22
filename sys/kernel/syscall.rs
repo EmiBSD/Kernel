@@ -85,7 +85,7 @@
 //!   in the C; a thread whose glue names no address space ([`ProcGlue::user_vmspace`],
 //!   `None`) fails the check, so a glue cannot skip it by forgetting it.
 //! - `pin_check` reads the pin tables through `hal::sync::slot::ReadMostly` (N4.6a) and the
-//!   machine's facts (`PROC_PC`, the `sigcode` offsets) through the glue; the tables' guards
+//!   machine's facts (`PROC_PC`, the `sigcode` offsets) from `hal`; the tables' guards
 //!   end before the kernel lock and the terminal are taken (a `ReadMostly` reader never
 //!   waits).
 //! - `pin_check`'s message goes to the process's controlling terminal with
@@ -133,6 +133,10 @@ pub const SY_NOLOCK: i32 = 0x01;
 /// `kernel::sched::thrsleep`) takes the C's locks (the buckets' mutexes and `SCHED_LOCK`, as
 /// `futex(2)`), so the table is empty and stays as the place for the next unaudited one.
 pub const SY_NOLOCK_DEFERRED: &[i32] = &[];
+
+/// `sigcoderet - sigcodecall`: how far past its system call instruction a thread's `PROC_PC`
+/// lies during the call, the barrier behind it included ([`pin_check`] points back).
+const SVC_LEN: usize = hal::cpu::sig::sigcoderet_offset() - hal::cpu::sig::sigcodecall_offset();
 
 /// [`SY_NOLOCK_DEFERRED`] as a table indexed by system call number.
 const SY_NOLOCK_DEFERRED_MAP: [bool; SYS_MAXSYSCALL] = {
@@ -261,7 +265,7 @@ fn pin_check_at<G: ProcGlue>(p: Pin<&Thread<G>>, code: Register, pc: usize) -> R
     let pr = p.process();
 
     // point at start of syscall instruction
-    let addr = pc.wrapping_sub(G::sigcode_svc_offset());
+    let addr = pc.wrapping_sub(SVC_LEN);
     // The two tables, borrowed for the check (`hal::sync::slot::ReadMostly`: exec and exit
     // replace them only when no thread reads them).
     let ppin = pr.ps_pin.read();

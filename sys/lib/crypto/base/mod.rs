@@ -18,10 +18,12 @@
 
 /* <CODE> */
 //! Group `base` of `crypto`: what the primitives share that is not a primitive, the crate's
-//! `KASSERT(9)` and its host test helpers.
+//! `KASSERT(9)`, the in-place `Clone` of its contexts and its host test helpers.
 
 #[forbid(unsafe_code)]
 pub(crate) mod assert;
+#[forbid(unsafe_code)]
+pub(crate) mod clone;
 #[cfg(any(test, feature = "testutil"))]
 #[forbid(unsafe_code)]
 pub mod testutil;

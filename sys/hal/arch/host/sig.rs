@@ -30,6 +30,7 @@ use core::cell::{Cell, RefCell};
 use std::vec::Vec;
 
 use crate::cpu::sig::{SigDelivery, SigreturnError};
+use crate::vm::pmap::Pmap;
 use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::Siginfo;
 use sysdefs::sig::signal::{Sig, Sigset};
@@ -101,6 +102,21 @@ pub fn set_sigreturn(r: Result<Sigset, SigreturnError>) {
     SIGRETURN.with(|c| c.set(r));
 }
 
+/// `sigcoderet - sigcode`: no trampoline runs on the host.
+pub(crate) const SIGCODERET: usize = 0;
+/// `sigcodecall - sigcode`: as [`SIGCODERET`].
+pub(crate) const SIGCODECALL: usize = 0;
+
+/// `sigcode` .. `esigcode`: empty.
+pub(crate) fn sigcode() -> &'static [u8] {
+    &[]
+}
+
+/// `sigfill` .. `esigfill`: empty.
+pub(crate) fn sigfill() -> &'static [u8] {
+    &[]
+}
+
 /// `PROC_PC(p)`: what [`set_user_regs`] set for this test thread (0 before).
 pub(crate) fn proc_pc() -> usize {
     USER_REGS.with(Cell::get).0
@@ -116,9 +132,10 @@ pub(crate) fn proc_regs() -> (usize, usize) {
     USER_REGS.with(Cell::get)
 }
 
-/// `setregs`' frame writes: this test thread's "trap frame" holds the entry point and the
-/// stack pointer (what [`proc_pc`] and [`proc_stack`] read back).
-pub(crate) fn set_exec_regs(sp: usize, entry: usize) {
+/// `setregs`: this test thread's "trap frame" holds the entry point and the stack pointer
+/// (what [`proc_pc`] and [`proc_stack`] read back). The host has no branch target
+/// identification and no FP state of a thread: `pm` and `btcfi` are not used.
+pub(crate) fn set_exec_regs(_pm: &Pmap, sp: usize, entry: usize, _btcfi: bool) {
     USER_REGS.with(|c| c.set((entry, sp)));
 }
 

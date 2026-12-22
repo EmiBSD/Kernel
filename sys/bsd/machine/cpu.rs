@@ -48,10 +48,8 @@ use crate::machine::Machine;
 use crate::machine::bootinfo::BootInfo;
 
 use crate::sys::errno::Errno;
-use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::proc::Proc;
 use crate::sys::sched::SchedstatePercpu;
-use crate::sys::types::Vaddr;
 
 /// Outcome reported through [`Exit::exit`]: `hal`'s since N7.boot9 (`hal::cpu::qemu`, which
 /// the kernel's `boot(9)` names), under its `bsd` path for `bsd`'s readers (scaffolding until
@@ -227,11 +225,6 @@ pub trait Cpu {
         func: fn(*mut c_void),
         arg: *mut c_void,
     );
-
-    /// `setregs(p, pack, stack, arginfo)` (`machdep.c`): clear registers on exec: `p` will
-    /// return to user mode at `pack.ep_entry` with the stack pointer at `stack`, every other
-    /// register zero and the machine state of a fresh thread.
-    fn setregs(p: &Proc, pack: &ExecPackage<'_>, stack: Vaddr, arginfo: &PsStrings);
 
     /// `need_proftick(p)`: an interval timer of the thread `p` expired; it handles that on
     /// its way back to user mode (an AST).

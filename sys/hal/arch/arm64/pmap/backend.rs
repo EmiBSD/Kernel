@@ -1693,7 +1693,7 @@ pub fn stolen_bounds() -> (Vaddr, Vaddr) {
 impl Pmap {
     /// `setregs`' `pm_guarded`: `ATTR_GP` on this user pmap's executable pages (branch target
     /// identification), or not (`EXEC_NOBTCFI`). Panics on the kernel pmap.
-    pub fn set_guarded(&self, guarded: bool) {
+    pub(crate) fn set_guarded(&self, guarded: bool) {
         if self.is_kernel() {
             hal_panic(format_args!("setregs: the kernel pmap"));
         }

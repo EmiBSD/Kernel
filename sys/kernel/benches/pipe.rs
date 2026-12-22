@@ -445,7 +445,6 @@ impl FileGlue for BenchFiles {
     type Ops = dyn FileOps<BenchFiles>;
     type Data = BenchData;
     type FileList = FileListLink;
-    type UnveilMatch = ();
     type InodeHash = InodeHashLink;
     type DqHash = DqHashLink;
     type DqFree = DqFreeLink;
