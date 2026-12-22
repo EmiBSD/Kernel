@@ -16,7 +16,7 @@ PF_KEY's messages (6a) and conversions (6b3), IPsec's SAs (6b1) and policies (6b
 and ipip (6c2a). C bugs found: OPENBSD_BUGS 472-680.
 Next: under way 4b (wg(4)), 5g1 run 2 (NAT addresses), 5i (pflog, pflow), 6c2c (IPsec's output), 6d run A (the PF_KEY socket),
 0b2 (coverage before the flip), 9a (unveil); then 5g2, 5h, 5j, 3; up
-to eight agents at once. Decisions 60 to 63 settle what the C's bugs asked.
+to eight agents at once. Decisions 60 to 64 settle what the C's bugs asked.
 Owed at the N8 close: the IDIOMS line for the dev-only inline, the dev image size against N7,
 `tcpbench` with pf enabled, `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe, clippy's
 findings in merged files. Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE
