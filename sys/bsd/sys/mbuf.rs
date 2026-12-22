@@ -152,9 +152,17 @@ pub(crate) fn of_parked<T: Parkable>(p: NonNull<T>) -> &'static T {
 /// `m_cat`, `m_split`, the tags, ...), from the `&'static Mbuf` `bsd` holds.
 pub(crate) fn mut_of(m: &Mbuf) -> &'static mut Mbuf {
     // SAFETY: the C's one-owner convention (LZ's `Cell` writes through `&'static`): `bsd`'s
-    // caller owns the packet `m` belongs to for the call, the kernel function it calls is the
-    // only code that uses `m` while the `&mut` lives (one adapter call, never kept), and no
-    // other reference to `m` is read or written by the kernel during it. `m` may be inside a
+    // caller owns the packet `m` belongs to (one CPU at a time, as `of_parked` argues, wg's
+    // queue included), and nothing else uses `m` from this call to the `&mut`'s last use. The
+    // type (`'static`) does not hold a caller to that; each one keeps it, in one of two ways.
+    // An adapter uses the `&mut` within its own body, mostly as the argument of one kernel
+    // function, which has no other reference to `m` and keeps none. The six IPsec transforms
+    // (`ip_esp`, `ip_ah` and `ip_ipcomp`, input and output) put it in a local `CrpData` that
+    // they lend to `ipsec_crypto_invoke` alone, which may run the request more than once
+    // (`EAGAIN`, the session made again): those calls get the TDB, the request and the
+    // `CrpData`, none of which reaches `m` another way, the driver keeps no part of them when
+    // it returns, and the transform uses its own `m` again only after its last use of the
+    // `CrpData`. `m` may be inside a
     // packet an `MbufList` holds (`tcp_softlro_concat` appends to the last mbuf of a packet
     // still on its list, as the C's `tcp_softlro_concat` does): the list's chain is the
     // elements' `m_nextpkt` links, plus its `head` and `tail`, and no write through
