@@ -116,8 +116,9 @@
 //!   (`docs/OPENBSD_BUGS.md` row 750). An SA without an authenticator keeps the C's order.
 //! - An SA whose session the framework refused is as it was before `init`: it has no transform,
 //!   so its end does not end session 0 (row 754).
-//! - A received packet whose next protocol cannot be written back, for want of a cluster of its
-//!   own, is dropped (`esps_hdrops`); the C delivers it still named ESP (row 757).
+//! - The next protocol of a received packet is written back in a cluster of the packet's own
+//!   (`m_copyback`, row 493), so here the write can find none: the packet is then dropped
+//!   (`esps_hdrops`). The C writes into the shared cluster, which cannot fail.
 //! - A crypto request is invoked again after `EAGAIN` only when the framework gave it a new
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
@@ -130,6 +131,7 @@
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
+//! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
 //! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, off until N8.5j
 //!   writes that device (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it

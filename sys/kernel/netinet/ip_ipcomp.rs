@@ -62,8 +62,10 @@
 //!   AH; the C looks in domain 0 (`docs/OPENBSD_BUGS.md` row 751).
 //! - An SA whose session the framework refused has no transform, so its end does not end session
 //!   0 (row 754).
-//! - A received packet whose next protocol cannot be written back, for want of a cluster of its
-//!   own, is dropped (`ipcomps_hdrops`); the C delivers it still named IPComp (row 757).
+//! - The next protocol of a received packet is written back in a cluster of the packet's own
+//!   (`m_copyback`, row 493), so here the write can find none: the packet is then dropped
+//!   (`ipcomps_hdrops`). The C writes into the shared cluster, which cannot fail.
+//! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
 //! - Kept as the C has them, each peer or statistics visible: `ipcomps_wrap` counts a header
 //!   there was no mbuf for (row 753); behind IPv6 extension headers the next protocol taken and
 //!   replaced is the fixed header's (row 755); and a payload that compresses to between its
@@ -177,7 +179,13 @@ fn ipcomp_crypt(m: &mut Mbuf, n: &TdbN, skip: i32, at: i32, flags: i32) -> Resul
     let mut crp = crypto_getreq(1)
         .ok_or_else(|| drop_output(IpcompCounters::IpcompsCrypto, Errno::ENOBUFS))?;
     let len = plen(m) - at;
-    crp.crp_ilen = len;
+    // As the C counts it, for the driver's `cc_bytes` alone: all of a packet to send, the
+    // payload of a received one.
+    crp.crp_ilen = if flags & CRD_F_COMP != 0 {
+        plen(m)
+    } else {
+        len
+    };
     if let Some(d) = crp.desc_mut().first_mut() {
         d.crd_alg = n.tdb_compalgxform.map_or(0, |c| c.type_);
         d.crd_flags = flags;

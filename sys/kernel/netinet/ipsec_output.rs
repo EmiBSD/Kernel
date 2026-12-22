@@ -60,7 +60,8 @@
 //! - Kept as the C, a peer would see the fix: the UDP header's place behind options or
 //!   extension headers, its IPv6 checksum inside a bundle, an IPv4 length over 65535
 //!   (docs/OPENBSD_BUGS.md, rows 702, 703 and 704). So is an MTU smaller than the headers,
-//!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705).
+//!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705). And
+//!   [`ipsec_hdrsz`] counts one byte too few of ESP's longest padding (row 820).
 //!
 //! ## Redesign
 //! - `struct mbuf *`, freed at a `drop:` label -> the packet by value (`MbufBox`): each
@@ -529,8 +530,9 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
     ip6_store(m, ip6).then_some(()).ok_or(Errno::ENOBUFS)
 }
 
-/// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included. `None` (the
-/// C's -1): nothing says how many, for an SA without its algorithm or of another protocol.
+/// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
+/// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
+/// nothing says how many, for an SA without its algorithm or of another protocol.
 pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
     let own = match i32::from(n.tdb_sproto) {
