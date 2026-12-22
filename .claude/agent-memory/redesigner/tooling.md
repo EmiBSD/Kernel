@@ -724,3 +724,6 @@ metadata:
 - agent-guard also refuses a command that edits in place (`sed -i`) anywhere when the same command reads a `reference/` path: read the C in its own command (N8.6a).
 - A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
 - A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
+- `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
+- `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
+- A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).

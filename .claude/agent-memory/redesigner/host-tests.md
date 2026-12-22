@@ -458,3 +458,4 @@ metadata:
 - A table test that must reach a limit of tens of thousands (pf's TAGID_MAX 50000) fills it in O(n) with a `#[cfg(test)]` method appending in order, then crosses the boundary through the public functions: 0.04 s against ~37 s.
 - Test data shared by the kernel's tests and `bsd`'s (a message generator, a check table) lives in the kernel file's CODE as `#[cfg(any(test, feature = "doubles"))] pub mod`; `bsd`'s tests see it through the kernel's `doubles` dev-dependency (N8.6a's differential test).
 - A seeded xorshift `Rng` method named `next` trips clippy's `should_implement_trait`: call it `next_u64` (N8.6a).
+- macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).
