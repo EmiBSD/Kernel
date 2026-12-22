@@ -98,7 +98,8 @@
 //!   removed two). `rijndael_encrypt` and `rijndael_decrypt` are [`RijndaelCtx::encrypt`] and
 //!   [`RijndaelCtx::decrypt`], which work in place on the block, as `xform.c` calls the C's
 //!   (LZ: a source and an `&mut [u8; 16]` out parameter; until N8.1b the block was returned):
-//!   a block may be a tweak or, in softraid(4), half a key.
+//!   a block may be a tweak or, in softraid(4), half a key. A dev build leaves the last
+//!   round's state on the stack (16 bytes, scalars in the C too); the release image does not.
 //! - The key size is the key slice's length (16, 24 or 32 bytes), where the C (and LZ) took
 //!   the key and, beside it, its size in bits; a caller passes exactly the key bytes
 //!   (`xform.rs` the halves of the XTS key, `softraid_crypto.rs` the 32-byte mask key). The

@@ -106,6 +106,8 @@
 //!   `W512`, the window of the message schedule, which ends as its last sixteen words, from
 //!   which the block follows; for the first block of an HMAC that is the padded key. It is one
 //!   array for all the blocks of an `update` or a `finalize`, which wipes it at its end.
+//!   A dev build also spills one working variable of a middle round of SHA-512 (8 bytes),
+//!   which nothing wipes; the release image does not (N8.1b).
 //!
 //! ## Redesign
 //! - `SHA2_CTX` is one struct for three hashes, its state a union of eight 32-bit words

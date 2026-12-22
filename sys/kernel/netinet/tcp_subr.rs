@@ -1347,7 +1347,6 @@ pub fn tcp_set_iss_tsm<G: ProcGlue>(tp: &mut Tp<'_, '_, G>) {
         iss
     };
 
-    // The context is not `Copy`: the clone is the C's struct copy, wiped at its drop.
     // tcp_secret_ctx's copy: a context over the secret's one copy, wiped when it is finalized
     // (the C copies a context made at init; the cost is the same, the secret's bytes stay
     // in one place).

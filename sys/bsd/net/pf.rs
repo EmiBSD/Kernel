@@ -4595,9 +4595,11 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
 
     let sec = &*PF_TCP_SECRET;
     // `ctx = pf_tcp_secret_ctx`: the keyed prefix is made once, in its cell, and each call
-    // copies it into its own `ctx`, in place (`clone_from`), which `finalize` wipes: no stale
-    // copy of the prefix (whose buffer holds the secret bytes) is left on the stack, and the
-    // prefix is never absent while a call runs.
+    // copies it into its own `ctx`, in place (`clone_from`), which `finalize` wipes, and the
+    // prefix is never absent while a call runs. The first call of a boot leaves copies of the
+    // prefix (whose buffer holds the secret bytes) on the stack, since `get_or_init` takes it
+    // by value; the C keys it in place. The kernel's copy (`rule_aux.rs`) does too, and this
+    // one goes at N8.7.
     let mut ctx = Sha512Ctx::default();
     ctx.clone_from(sec.ctx.get_or_init(|| {
         let mut s = [0u8; 16];
