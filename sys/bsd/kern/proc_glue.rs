@@ -94,13 +94,14 @@
 //! LZ: sys/kern/kern_proc.rs@3c62ede68802
 //!
 //! Every list, hash, group and session decision is the kernel crate's; this file holds what
-//! N4 owns: the members of `struct process`, `struct proc` and `struct pgrp` that belong to subsystems still in `bsd` (the glue's values [`BsdProcessG`],
-//! [`BsdThreadG`], [`BsdPgrpG`], which the kernel's types dereference to, so
-//! `pr.ps_fd` names the glue's member as LZ named its own), the tables `bsd`'s processes live
-//! in ([`proc_tables`]), and the calls `kern_proc.c` makes into `bsd` (`pgsignal`,
-//! `prsignal`, `pgdelete`'s sigio and terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
-//! `procinit`, ...) are here, over the kernel's, with the kernel lock's witness the C's
-//! `[K]` annotation asks for.
+//! N4 owns: the members of `struct process`, `struct proc` and `struct pgrp` that belong to
+//! subsystems still in `bsd` (the glue's values [`BsdProcessG`], [`BsdThreadG`],
+//! [`BsdPgrpG`], which the kernel's types dereference to, so `pr.ps_fd` names the glue's
+//! member as LZ named its own), the tables `bsd`'s processes live in ([`proc_tables`]), and
+//! the calls `kern_proc.c` makes into `bsd` (`pgsignal`, `prsignal`, `pgdelete`'s sigio and
+//! terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`, `procinit`, ...)
+//! are here, over the kernel's, with the kernel lock's witness the C's `[K]` annotation asks
+//! for.
 //!
 //! ## Deviations
 //! - [`BsdThreadG::p_self`] records the thread's `&'static` where it is placed (`thread_new`,

@@ -160,6 +160,10 @@
 //!   seconds at most); nothing reaches it meanwhile. (The C is right as it is: `softclock` holds
 //!   the kernel lock from taking a timeout off the wheel to the end of its function, and
 //!   `SESSRELE` runs under it.)
+//! - That timeout runs in the `softclock` thread, where the C's runs in the soft interrupt: a
+//!   verified authentication may outlast its seconds by what the thread is still doing, which
+//!   is one function at a time (`nd6_timer` and `nd6_slowtimo` sleep there for the net lock).
+//!   Until then `TIOCCHKVERAUTH` still answers 0, and doas(1) may renew it.
 //! - `proc_printit`, `db_kill_cmd`, `db_stop_cmd`, `db_show_all_procs` (the real ddb) and
 //!   `pgrpdump` (`DEBUG`) are not ported (LZ's gaps, kept).
 //!
@@ -3044,14 +3048,16 @@ fn verauth_expired<G: ProcGlue>(arg: &AnyArc) {
 /// `secs` seconds (the caller has checked 1 to 3600). Under the kernel lock.
 ///
 /// The armed timeout holds `sess`: its function gets its session by type, where the C casts its
-/// `void *`, and neither it nor its queue entry can outlive the session. It runs in process context (`TIMEOUT_PROC`: the `softclock` thread, under the
-/// kernel lock) where the C's runs in the soft interrupt: the handle it gives back may be the
-/// session's last, and `sessionpl` is an `IPL_NONE` pool, whose mutex a thread of the same CPU
-/// may hold when the soft interrupt comes. The words are therefore cleared later than the C's
-/// by that thread's wakeup and nothing else. An authentication renewed while an older one is
-/// already due and queued for the thread is taken off that queue first: in the C it would go
-/// back to the wheel (`softclock` looks at its new time), but nothing looks at the time of what
-/// the thread's queue holds.
+/// `void *`, and neither it nor its queue entry can outlive the session. It runs in process
+/// context (`TIMEOUT_PROC`: the `softclock` thread, under the kernel lock) where the C's runs
+/// in the soft interrupt: the handle it gives back may be the session's last, and `sessionpl`
+/// is an `IPL_NONE` pool, whose mutex a thread of the same CPU may hold when the soft interrupt
+/// comes. The words are therefore cleared later than the C's, by the thread's wakeup and by
+/// whatever it runs first: it takes its queue one function at a time, and `nd6_timer` and
+/// `nd6_slowtimo` sleep in it for the net lock (the module's deviations). An authentication
+/// renewed while an older one is already due and queued for the thread is taken off that queue
+/// first: in the C it would go back to the wheel (`softclock` looks at its new time), but
+/// nothing looks at the time of what the thread's queue holds.
 ///
 /// `EINVAL` for process 0's session, which is no pool item: it never has a terminal
 /// (`TIOCSCTTY` is its leader's, and process 0 makes no ioctl), so no ioctl gets here with it.
