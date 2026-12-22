@@ -16107,6 +16107,13 @@ status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
 
 [[module]]
+rust = "sys/kernel/net/pf/rule_aux.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
