@@ -15520,6 +15520,113 @@ kind = "dropped"
 reason = "the radix tree copies the key's 28 bytes (PfrKey) into its own slot: no pointer to the entry's address is kept"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_table_ioctl.rs"
+crate = "kernel"
+lz = ["sys/net/pf_table.rs"]
+status = "redesigned"
+notes = "N8.5b: the DIOCR* requests of pf's address tables, their transactions and the tables rules name, unwired until N8.7: a request's array is a PfrBuf (a user address or a kernel slice), results are returned, pfr_add_tables makes its tables on queues of its own before the locks, and a table that went with an earlier one of the same request is passed over where the C uses it after its pool_put"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrIo"
+native = ["PfrBuf", "sys/bsd/net/pf_table.rs::PfrIo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_bytes"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_bytes_mut"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::io_uaddr"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_uaddr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_copyin"
+native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::pfr_copyin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_copyout"
+native = ["PfrBuf::put", "sys/bsd/net/pf_table.rs::pfr_copyout"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_insert_ktables"
+native = ["pfr_insert_ktable", "sys/bsd/net/pf_table.rs::pfr_insert_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clstats_ktables"
+native = ["pfr_clstats_ktable", "sys/bsd/net/pf_table.rs::pfr_clstats_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_clr_tables"
+native = ["pfr_clr_tables", "pfr_queue_ktables", "sys/bsd/net/pf_table.rs::pfr_clr_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_add_tables"
+native = ["pfr_add_tables", "pfr_new_ktable", "sys/bsd/net/pf_table.rs::pfr_add_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_del_tables"
+native = ["pfr_del_tables", "pfr_change_ktables", "pfr_collect_ktables", "sys/bsd/net/pf_table.rs::pfr_del_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_tables"
+native = ["pfr_get_tables", "pfr_copy_ktables", "pfr_ktable_image", "sys/bsd/net/pf_table.rs::pfr_get_tables"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_get_tstats"
+native = ["pfr_get_tstats", "pfr_copy_ktables", "pfr_tstats_image", "sys/bsd/net/pf_table.rs::pfr_get_tstats"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_begin"
+native = ["pfr_ina_begin", "pfr_queue_inactive", "sys/bsd/net/pf_table.rs::pfr_ina_begin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_define"
+native = ["pfr_ina_define", "pfr_define_ktable", "pfr_define_addrs", "sys/bsd/net/pf_table.rs::pfr_ina_define"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ina_rollback"
+native = ["pfr_ina_rollback", "pfr_open_ruleset", "pfr_close_ruleset", "sys/bsd/net/pf_table.rs::pfr_ina_rollback"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_commit_ktable"
+native = ["pfr_commit_ktable", "pfr_merge_ktable", "sys/bsd/net/pf_table.rs::pfr_commit_ktable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_attach_table"
+native = ["pfr_attach_table", "pfr_make_attached", "sys/bsd/net/pf_table.rs::pfr_attach_table"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ktables"
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_destroy_ktable", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_destroy_ktables_aux"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrQueue::clear", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables_aux"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]

@@ -23,6 +23,7 @@
 pub mod pf_if;
 pub mod pf_ruleset;
 pub mod pf_table;
+pub mod pf_table_ioctl;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod state;
