@@ -1690,7 +1690,7 @@ pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, _output: bool)
 /// `pfsync_delete_tdb(tdb)`: the SA, marked `TDBF_DELETED`, leaves pfsync's queue, and no
 /// slice holds it when this returns. It is found through the SA, so an interface that is going
 /// down makes no difference.
-pub(crate) fn pfsync_delete_tdb(tdb: &Tdb) {
+pub fn pfsync_delete_tdb(tdb: &Tdb) {
     let Some(s) = tdb.lock().tdb_sync.as_ref().map(|sync| sync.s) else {
         return;
     };
