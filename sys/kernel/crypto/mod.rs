@@ -23,6 +23,8 @@
 //! kernel names directly (`::crypto::hash::sha2::..`): nothing of it is re-exported here.
 
 pub mod criov;
+#[allow(clippy::module_inception)] // crypto.c, the file, in the crypto directory
+pub mod crypto;
 pub mod cryptodev;
 pub mod idgen;
 pub mod xform;

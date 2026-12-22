@@ -262,7 +262,17 @@ pub struct Cryptoini<'a> {
     u: [u8; EALG_MAX_BLOCK_LEN],
 }
 
-impl Cryptoini<'_> {
+impl<'a> Cryptoini<'a> {
+    /// The algorithm `alg` with the first `klen` bits of `key`, the rest zeroed.
+    pub fn new(alg: i32, klen: i32, key: &'a [u8]) -> Self {
+        Self {
+            cri_alg: alg,
+            cri_klen: klen,
+            cri_key: key,
+            ..Self::default()
+        }
+    }
+
     /// `cri_iv`: the IV.
     pub fn cri_iv(&self) -> &[u8; EALG_MAX_BLOCK_LEN] {
         &self.u

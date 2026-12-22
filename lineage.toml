@@ -2936,6 +2936,48 @@ lz = ["sys/crypto/hmac.rs"]
 status = "redesigned"
 
 [[module]]
+rust = "sys/kernel/crypto/crypto.rs"
+crate = "kernel"
+lz = ["sys/crypto/crypto.rs"]
+status = "redesigned"
+notes = "N8.2: the driver table a Guarded cell of the kernel lock over an M_CRYPTO_DATA array, every entry one exclusive witness, a driver called with it and no borrow of the table; crypto_getreq a cryptop pool item again; the migration a slice of the descriptors (OPENBSD_BUGS 491)"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_drivers"
+native = ["CRYPTO_DRIVERS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::with_drivers"
+native = ["capability"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_drivers_num"
+native = ["CRYPTO_DRIVERS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_newsession_locked"
+native = ["crypto_newsession_locked", "choose_driver"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_get_driverid_locked"
+native = ["crypto_get_driverid"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_invoke_locked"
+native = ["crypto_invoke"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/crypto.rs::crypto_reset"
+native = ["crypto_test_reset"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/crypto/idgen.rs"
 crate = "kernel"
 lz = ["sys/crypto/idgen.rs"]
