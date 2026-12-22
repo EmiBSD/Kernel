@@ -563,3 +563,6 @@ metadata:
 - A C reply built by a size list then an unbounded fill: one export sequence against a sink trait run twice (sizer, bounded writer), `docs/IDIOMS.md` row (N8.6a).
 - `pub(in path)` names only an ancestor, so a constructor called from a sibling module stays `pub(super)`; the doc and the IDIOMS row then say who can make the type and that soundness rests on bounds-checked getters, not on privacy (N8.6a review).
 - A C struct overflow "fixed" by bounding a copy: check the C's field order and import order before claiming the reply keeps the C's layout (in `struct tdb` an overlong `tdb_dst` rewrites `tdb_src`, imported first) (N8.6a review).
+- A per-call parameter struct with `&'a mut [&'a mut [u8]]` inside is invariant in `'a`: every other borrow in it (a MAC buffer, keys) must share that lifetime, so helpers take the struct, not its parts (N8.2's `CrpData`).
+- A pool item that borrowed its buffer and key becomes storable (softraid's `cr_crp` per work unit) once the borrows move to a second argument lent per call: that removed the lifetime-laundering `Vec::from_raw_parts` (N8.2).
+- A `pub` struct with one private field cannot use `..Default::default()` from another module (E0451): give it a constructor from the start (N8.2's `Cryptoini::new`).
