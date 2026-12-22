@@ -64,7 +64,5 @@ pub mod pv;
 pub mod rd;
 #[forbid(unsafe_code)]
 pub mod rnd;
-#[forbid(unsafe_code)]
-pub mod softraid;
 pub mod usb;
 /* </CODE> */

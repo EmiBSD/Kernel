@@ -131,12 +131,12 @@ pub fn sr_raid1_discipline_init() -> DisciplineKind {
 }
 
 /// `sr_raid1_assemble`: `sr_raid1_init` of the volume read from its chunks.
-pub fn sr_raid1_assemble(sd: &Discipline) -> Result<(), Errno> {
+pub(crate) fn sr_raid1_assemble(sd: &Discipline) -> Result<(), Errno> {
     sr_raid1_init(sd, &sd.meta.read().md)
 }
 
 /// `sr_raid1_init`: the ccb budget, one per chunk, from the metadata `md`.
-pub fn sr_raid1_init(sd: &Discipline, md: &SrMetadata) -> Result<(), Errno> {
+pub(crate) fn sr_raid1_init(sd: &Discipline, md: &SrMetadata) -> Result<(), Errno> {
     sd.set_max_ccb_per_wu(md.ssdi().ssd_chunk_no);
     Ok(())
 }
@@ -157,7 +157,12 @@ fn raid1_chunk_transition_ok(old_state: i32, new_state: i32) -> bool {
 /// `sr_raid1_set_chunk_state`: chunk `c` to `new_state` (`BIOC_SD*`) if the state machine
 /// allows it (else `panic(9)`), the volume's state recomputed and the metadata's save asked
 /// for; under the state's lock (the C's `splbio`: "this only happens in error path").
-pub fn sr_raid1_set_chunk_state(sd: &Discipline, st: &mut SdState, c: usize, new_state: i32) {
+pub(crate) fn sr_raid1_set_chunk_state(
+    sd: &Discipline,
+    st: &mut SdState,
+    c: usize,
+    new_state: i32,
+) {
     let old_state = st.io.status(c);
     // multiple IOs to the same chunk that fail will come through here
     if old_state == new_state {
@@ -229,7 +234,7 @@ pub(crate) fn raid1_vol_transition_ok(old_state: i32, new_state: i32) -> bool {
 /// `sr_raid1_set_vol_state`: the volume's state from its chunks' (`panic(9)` on a
 /// combination or a transition the state machine forbids); a volume that has just become
 /// degraded has a hot spare looked for.
-pub fn sr_raid1_set_vol_state(sd: &Discipline, st: &mut SdState) {
+pub(crate) fn sr_raid1_set_vol_state(sd: &Discipline, st: &mut SdState) {
     let old_state = st.vol_status;
     let nd = st.io.chunk_no as usize;
     let states = sr_chunk_states(sd, st);
@@ -290,7 +295,7 @@ fn raid1_write_action(status: i32) -> Raid1Write {
 /// `sr_raid1_wu_done`: every I/O of unit `wu` is done (in the done callback's section `st`):
 /// it is fine when one succeeded; a read whose I/Os all failed is retried on the next chunk
 /// (`None`: restarted, the lock given up), a write is given up on.
-pub fn sr_raid1_wu_done<'a>(
+pub(crate) fn sr_raid1_wu_done<'a>(
     sd: &'a SdRef,
     mut st: MutexedGuard<'a, SdState>,
     wu: WuId,

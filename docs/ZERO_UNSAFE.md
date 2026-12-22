@@ -403,7 +403,7 @@ named by no earlier list; `QueueDiscipline` is paid when pf moves) (3 d). 2. Wir
 the IPsec halves of `netinet/ip_output`, `netinet6/ip6_output` and `netinet/tcp_subr` (35, named by no
 earlier list) (2 d). 4. `kern_pledge`, `kern_unveil`, `exec_*` and
 the ELF loader of userland (8 files, 17 `unsafe`) and the device switch's 22 shims (1 d; their `*_CD` statics stay for N9.1, the switch's tables and the `ProcGlue`, `FileGlue` and `Devsw` rows are N9's: the user's U3, U4 and U13). 5. The crypto framework: `crypto`, `cryptosoft`, `criov`,
-`cryptodev`, `xform`; `softraid_crypto` and `softraid_raid1c`; the primitives still in `sys/bsd/crypto/`
+`cryptodev`, `xform`; `softraid_crypto` and `softraid_raid1c` (done, N8.3, with softraid's shim file); the primitives still in `sys/bsd/crypto/`
 (`aes`, `rijndael`, `gmac`, `blake2s`, `curve25519`; 0 `unsafe`), one leaf crate on `sysdefs` and `libkern` with no state, its wipe the user's U5 option C (it names `hal::mem::explicit_bzero` and one typed helper only, held by `hal-check`); `xform` goes with crypto(9) into `kernel` (U6) (0.5 d). 6. Close (0.5 d). Out of `bsd`: 965 `unsafe`, about 75 files (measured 2026-12-20; 849 and 32 at `47e1c4f`).
 
 **N9 Close, 5 d.** 1. `ddb` (10, 15), `sys/conf/` (3, 2) and the four configuration tables,

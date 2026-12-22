@@ -2407,8 +2407,6 @@ mod tests {
         assert_eq!(k.name, "CRYPTO");
         assert_eq!(k.max_wu, SR_CRYPTO_NOWU);
         assert_eq!(k.capabilities, SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE);
-        // the units' extensions are made by `sr_crypto_alloc_resources`, not with the units
-        assert!(k.dis.wu_ext().is_none());
         assert!(k.dis.scsi_done().is_some());
         assert!(k.dis.key_disk().is_none());
     }

@@ -363,7 +363,7 @@
 //!   `fn`s `bsd`'s softraid registered with the disk layer); [`sr_detach`] takes the
 //!   sensors' task out of `sc_lock` before it unregisters it. [`sr_match`], [`sr_attach`] and
 //!   [`sr_detach`] are [`SoftraidDriver`]'s, generic over the process glue as sd's
-//!   (`bsd`'s glue file holds its `Typed` static for `cfdata[]`); it attaches below
+//!   (`bsd`'s `cfdrivers.rs` holds its `Typed` static for `cfdata[]`); it attaches below
 //!   [`Root`], `config_rootfound("softraid")`'s bus of no arguments (N7.14b: the device
 //!   tree's one root marker, which mainbus(4) shares; it was `SoftraidRoot` here).
 //! - Part D (U204) and N8.3: CRYPTO and RAID 1C implement [`SrDiscipline`] as the others,
@@ -754,7 +754,7 @@ pub fn sr_meta_probe<G: ProcGlue>(ss: &mut ScState, m: &mut SdMeta, dt: &[Dev]) 
 
 /// `sr_meta_getdevname`: the name of disk partition `dev` (`sd0a`), NUL-terminated; empty
 /// when its major has no block device name (the C leaves the caller's buffer as it was).
-pub fn sr_meta_getdevname(dev: Dev) -> [u8; 32] {
+pub(crate) fn sr_meta_getdevname(dev: Dev) -> [u8; 32] {
     let mut buf = [0u8; 32];
     let Some(name) = findblkname(major(dev) as i32) else {
         return buf;
@@ -1082,7 +1082,7 @@ pub fn sr_meta_save_with(
 /// # Errors
 ///
 /// `EIO`: no scratch area (printed), or the metadata does not fit one.
-pub fn sr_meta_save_chunks(
+pub(crate) fn sr_meta_save_chunks(
     sc: &DevRef,
     m: &mut SdMeta,
     flags: u32,
@@ -1311,7 +1311,7 @@ fn sr_meta_read_chunks(
 ///   answer F2, 2026-12-17).
 /// - An item shorter than its header, or a table or an item past the area's end: refused
 ///   (the C reads or writes past its buffers, docs/OPENBSD_BUGS.md).
-pub fn sr_meta_opt_load(
+pub(crate) fn sr_meta_opt_load(
     sc: &DevRef,
     sm: &[u8],
     som: &mut Vec<MArray<u8>>,
@@ -1425,7 +1425,11 @@ fn sr_meta_opt_wipe(opt: &mut [MArray<u8>]) {
 /// # Errors
 ///
 /// `EIO`, with the error in the softc's status.
-pub fn sr_meta_validate(ss: &mut ScState, dev: Dev, sm: &mut SrMetadata) -> Result<(), Errno> {
+pub(crate) fn sr_meta_validate(
+    ss: &mut ScState,
+    dev: Dev,
+    sm: &mut SrMetadata,
+) -> Result<(), Errno> {
     let devname = sr_meta_getdevname(dev);
 
     // All metadata is native (softraid has one format, so the C's translation of foreign
@@ -2149,7 +2153,11 @@ fn sr_meta_native_attach_reads(
 /// # Errors
 ///
 /// [`sr_meta_rw`]'s.
-pub fn sr_meta_native_read<G: ProcGlue>(sc: &DevRef, dev: Dev, md: &mut [u8]) -> Result<(), Errno> {
+pub(crate) fn sr_meta_native_read<G: ProcGlue>(
+    sc: &DevRef,
+    dev: Dev,
+    md: &mut [u8],
+) -> Result<(), Errno> {
     sr_meta_rw::<G>(sc, dev, md, B_READ)
 }
 
@@ -2158,7 +2166,7 @@ pub fn sr_meta_native_read<G: ProcGlue>(sc: &DevRef, dev: Dev, md: &mut [u8]) ->
 /// # Errors
 ///
 /// [`sr_meta_rw`]'s.
-pub fn sr_meta_native_write<G: ProcGlue>(
+pub(crate) fn sr_meta_native_write<G: ProcGlue>(
     sc: &DevRef,
     dev: Dev,
     md: &mut [u8],
@@ -2188,7 +2196,7 @@ pub fn sr_error(ss: &mut ScState, args: core::fmt::Arguments<'_>) {
 /// # Errors
 ///
 /// `ENOMEM`: the ccbs exist already (the C's `1`), or their array cannot be had.
-pub fn sr_ccb_alloc(sd: &Discipline) -> Result<(), Errno> {
+pub(crate) fn sr_ccb_alloc(sd: &Discipline) -> Result<(), Errno> {
     if sd.state.lock().ccb.is_some() {
         return Err(Errno::ENOMEM);
     }
@@ -2222,7 +2230,7 @@ pub fn sr_ccb_alloc(sd: &Discipline) -> Result<(), Errno> {
 
 /// `sr_ccb_free`: the ccbs and their buffer headers; `panic(9)` for a ccb whose I/O is in
 /// flight (the C frees it under the I/O).
-pub fn sr_ccb_free(sd: &Discipline) {
+pub(crate) fn sr_ccb_free(sd: &Discipline) {
     let ccbs = {
         let mut st = sd.state.lock();
         st.ccb_freeq = IdxQueue::new();
@@ -2410,12 +2418,12 @@ pub fn sr_print(sd: &Discipline, p: Printed) {
 /// # Errors
 ///
 /// `ENOMEM`: the units exist already, or their array cannot be had.
-pub fn sr_wu_alloc(sd: &Discipline) -> Result<(), Errno> {
+pub(crate) fn sr_wu_alloc(sd: &Discipline) -> Result<(), Errno> {
     if sd.state.lock().wu.is_some() {
         return Err(Errno::ENOMEM);
     }
     let n = sd.max_wu() as usize;
-    let Some(units) = MArray::new(M_DEVBUF, M_WAITOK, n, |_| Workunit::new(sd.dis.wu_ext())) else {
+    let Some(units) = MArray::new(M_DEVBUF, M_WAITOK, n, |_| Workunit::new()) else {
         return Err(Errno::ENOMEM);
     };
     let mut st = sd.state.lock();
@@ -2432,7 +2440,7 @@ pub fn sr_wu_alloc(sd: &Discipline) -> Result<(), Errno> {
 }
 
 /// `sr_wu_free`: the units; `panic(9)` for one that still holds the midlayer's transfer.
-pub fn sr_wu_free(sd: &Discipline) {
+pub(crate) fn sr_wu_free(sd: &Discipline) {
     let units = {
         let mut st = sd.state.lock();
         st.wu_freeq = IdxQueue::new();
@@ -2700,7 +2708,7 @@ pub fn sr_wu_chan(st: &mut SdState, w: WuId) -> *const Workunit {
 
 /// Unit `w`'s extension back (`ext`, taken by the done callback for the discipline's
 /// `sd_scsi_done`), before the unit goes back to its pool: one section of the lock.
-pub fn sr_wu_set_ext(sd: &Discipline, w: WuId, ext: Option<Box<dyn Any + Send>>) {
+pub(crate) fn sr_wu_set_ext(sd: &Discipline, w: WuId, ext: Option<Box<dyn Any + Send>>) {
     sd.state.lock().unit(w).ext = ext;
 }
 
@@ -2738,7 +2746,7 @@ pub fn sr_scsi_wu_put(sd: &Discipline, w: WuId) {
 
 /// `sr_scsi_done`: the transfer back to the midlayer (`resid` 0 when it succeeded); its
 /// unit comes back through the pool's put ([`sr_wu_put`]).
-pub fn sr_scsi_done(_sd: &Discipline, mut xs: XsBox) {
+pub(crate) fn sr_scsi_done(_sd: &Discipline, mut xs: XsBox) {
     if xs.error == XS_NOERROR {
         xs.resid = 0;
     }
@@ -2886,7 +2894,7 @@ fn sr_name_eq(a: &[u8], b: &[u8], n: usize) -> bool {
 /// `sr_chunk_in_use`: the state of device `dev` in a volume (its chunks' states are the
 /// I/O state's, their home while the volume runs) or among the hot spares `hs` (the caller's
 /// hold of `sc_hs_lock`, which the C does not take), else `BIOC_SDINVALID`.
-pub fn sr_chunk_in_use(ss: &ScState, hs: &HsState, dev: Dev) -> i32 {
+pub(crate) fn sr_chunk_in_use(ss: &ScState, hs: &HsState, dev: Dev) -> i32 {
     if dev == NODEV {
         return BIOC_SDINVALID;
     }
@@ -4143,7 +4151,7 @@ pub fn sr_checksum_print(md5: &[u8; MD5_DIGEST_LENGTH]) {
 }
 
 /// `sr_checksum`: the MD5 digest of `src`.
-pub fn sr_checksum(src: &[u8]) -> [u8; MD5_DIGEST_LENGTH] {
+pub(crate) fn sr_checksum(src: &[u8]) -> [u8; MD5_DIGEST_LENGTH] {
     let mut ctx = Md5Ctx::new();
     ctx.update(src);
     let mut digest = [0; MD5_DIGEST_LENGTH];
@@ -5820,12 +5828,12 @@ pub fn sr_installboot<G: ProcGlue>(
 /// `sr_hotplug_register`: volume `sd`'s discipline told of disks attached and detached from
 /// now on ([`sr_disk_attach`]) through its `hotplug` (U213: a flag per volume, where the C
 /// keeps one entry per function, so a second crypto volume was never told).
-pub fn sr_hotplug_register(sd: &Discipline) {
+pub(crate) fn sr_hotplug_register(sd: &Discipline) {
     sd.state.lock().hotplug_registered = true;
 }
 
 /// `sr_hotplug_unregister`.
-pub fn sr_hotplug_unregister(sd: &Discipline) {
+pub(crate) fn sr_hotplug_unregister(sd: &Discipline) {
     sd.state.lock().hotplug_registered = false;
 }
 

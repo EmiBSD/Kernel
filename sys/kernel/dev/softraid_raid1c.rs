@@ -616,9 +616,8 @@ mod tests {
             SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE | SR_CAP_REBUILD | SR_CAP_REDUNDANT
         );
         assert_eq!(k.max_wu, SR_RAID1C_NOWU);
-        // CRYPTO's completion, and its extensions made with the resources
+        // CRYPTO's completion
         assert!(k.dis.scsi_done().is_some());
-        assert!(k.dis.wu_ext().is_none());
         assert!(k.dis.key_disk().is_none());
     }
 }
