@@ -153,15 +153,16 @@ pub fn assertwaitok() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::conf::{cdevsw, getnulldev, iskmemdev, iszerodev};
-    use crate::sys::conf::{D_CLONE, D_TTY};
+    use crate::machine::conf::{cdev_role, cdevsw, getnulldev, iskmemdev, iszerodev};
+    use crate::sys::conf::D_CLONE;
+    use kernel::dev::conf::DevKind;
 
     #[test]
     fn the_device_switch_answers_by_major() {
         // The host's switch: the console and the ptys are ttys, slot 22 is filedesc.
-        assert_eq!(cdevsw(0).d_type, D_TTY);
-        assert_eq!(cdevsw(6).d_type, D_TTY);
-        assert_eq!(cdevsw(22).d_flags & D_CLONE, 0);
+        assert_eq!(cdev_role(0).kind(), DevKind::Tty);
+        assert_eq!(cdev_role(6).kind(), DevKind::Tty);
+        assert_eq!(cdev_role(22).flags() & D_CLONE, 0);
         // Past the table: an empty slot.
         assert_eq!(cdevsw(10_000).d_type, 0);
         assert_eq!(bdevsw_lookup(makedev(10_000, 0)).d_type, 0);

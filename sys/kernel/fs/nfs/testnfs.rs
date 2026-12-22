@@ -198,9 +198,6 @@ impl crate::fs::spec::Devsw<G> for NfsDevsw {
     fn iszerodev(&self, _dev: i32) -> bool {
         false
     }
-    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-        None
-    }
 }
 
 static NFS_DEVSW: NfsDevsw = NfsDevsw;

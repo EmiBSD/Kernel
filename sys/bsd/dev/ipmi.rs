@@ -105,11 +105,8 @@ use crate::machine::x86::{Smbtable, smbios_find_table};
 #[cfg(machine_x86)]
 use crate::sys::device::{CfMatch, Cfattach, Device};
 use crate::sys::device::{Cfdriver, DV_DULL};
-use crate::sys::errno::Errno;
 #[cfg(machine_x86)]
 use crate::sys::malloc::{M_TEMP, M_WAITOK, M_ZERO};
-use crate::sys::proc::Proc;
-use crate::sys::types::Dev;
 #[cfg(machine_x86)]
 use core::ffi::c_void;
 #[cfg(machine_x86)]
@@ -205,28 +202,6 @@ pub const NIPMI: i32 = 1;
 /// number from the kernel's `IPMI_CD_UNITS` (N7.11a). Scaffolding (docs/SCAFFOLDING.md)
 /// until the machine's table is the kernel's (N9.1).
 pub static IPMI_CD: Cfdriver = Cfdriver::new(b"ipmi", DV_DULL, 0);
-
-/// `ipmiopen(dev, flags, mode, p)`: the kernel's.
-pub fn ipmiopen(dev: Dev, flags: i32, mode: i32, _p: &Proc) -> Result<(), Errno> {
-    kernel::dev::ipmi::ipmiopen(dev, flags, mode)
-}
-
-/// `ipmiclose(dev, flags, mode, p)`: the kernel's.
-pub fn ipmiclose(dev: Dev, flags: i32, mode: i32, _p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::dev::ipmi::ipmiclose(dev, flags, mode)
-}
-
-/// `ipmiioctl(dev, cmd, data, flag, proc)`: the kernel's, over the request's argument
-/// bytes.
-pub fn ipmiioctl(
-    dev: Dev,
-    cmd: u64,
-    data: &mut [u8],
-    flag: i32,
-    _proc: &Proc,
-) -> Result<(), Errno> {
-    kernel::dev::ipmi::ipmiioctl(dev, cmd, data, flag)
-}
 
 /// `ipmi_ca`: ipmi at mainbus (amd64).
 #[cfg(machine_x86)]

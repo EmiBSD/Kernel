@@ -134,12 +134,12 @@ use crate::netinet::ip_ipcomp::{
 use crate::netinet::ip_ipsp::{
     IPSEC_ALLOCATIONS, IPSEC_AUTH_HMAC_RIPEMD160, IPSEC_AUTH_HMAC_SHA1, IPSEC_AUTH_MD5,
     IPSEC_AUTH_SHA2_256, IPSEC_AUTH_SHA2_384, IPSEC_AUTH_SHA2_512, IPSEC_BYTES, IPSEC_COMP_DEFLATE,
-    IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT, IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES,
-    IPSEC_DEFAULT_EXP_FIRST_USE, IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE,
-    IPSEC_DEFAULT_PFS, IPSEC_DEFAULT_SOFT_ALLOCATIONS, IPSEC_DEFAULT_SOFT_BYTES,
-    IPSEC_DEFAULT_SOFT_FIRST_USE, IPSEC_DEFAULT_SOFT_TIMEOUT, IPSEC_EMBRYONIC_SA_TIMEOUT,
-    IPSEC_ENC_3DES, IPSEC_ENC_AES, IPSEC_ENC_AESCTR, IPSEC_ENC_BLOWFISH, IPSEC_ENC_CAST128,
-    IPSEC_ENCDEBUG, IPSEC_EXPIRE_ACQUIRE as IPSEC_EXPIRE_ACQUIRE_MIB, IPSEC_FIRSTUSE,
+    IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES, IPSEC_DEFAULT_EXP_FIRST_USE,
+    IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_PFS, IPSEC_DEFAULT_SOFT_ALLOCATIONS,
+    IPSEC_DEFAULT_SOFT_BYTES, IPSEC_DEFAULT_SOFT_FIRST_USE, IPSEC_DEFAULT_SOFT_TIMEOUT,
+    IPSEC_EMBRYONIC_SA_TIMEOUT, IPSEC_ENC_3DES, IPSEC_ENC_AES, IPSEC_ENC_AESCTR,
+    IPSEC_ENC_BLOWFISH, IPSEC_ENC_CAST128, IPSEC_ENCDEBUG,
+    IPSEC_EXPIRE_ACQUIRE as IPSEC_EXPIRE_ACQUIRE_MIB, IPSEC_FIRSTUSE,
     IPSEC_REQUIRE_PFS as IPSEC_REQUIRE_PFS_MIB,
     IPSEC_SOFT_ALLOCATIONS as IPSEC_SOFT_ALLOCATIONS_MIB, IPSEC_SOFT_BYTES as IPSEC_SOFT_BYTES_MIB,
     IPSEC_SOFT_FIRSTUSE, IPSEC_SOFT_TIMEOUT as IPSEC_SOFT_TIMEOUT_MIB, IPSEC_TIMEOUT,
@@ -187,8 +187,9 @@ const TH_SUM_OFFSET: usize = 16;
 
 /// \[a\] `encdebug`.
 pub static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
-/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs (in sec).
-pub static IPSEC_KEEP_INVALID: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
+/// \[a\] `ipsec_keep_invalid` and `ipsec_expire_acquire`: the kernel's since N8.6b1 (its SA
+/// database reads them), re-exported.
+pub use kernel::net::ipsec_hooks::{IPSEC_EXPIRE_ACQUIRE, IPSEC_KEEP_INVALID};
 /// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy.
 pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
 /// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation.
@@ -207,8 +208,6 @@ pub static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEO
 pub static IPSEC_SOFT_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
 /// \[a\] `ipsec_exp_first_use`: seconds between 1st asso & expire.
 pub static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
-/// \[a\] `ipsec_expire_acquire`: wait for security assoc. (in sec).
-pub static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
 
 /// \[a\] `esp_enable`: the kernel's since N6.6b0 (its `udp_input` loads it), re-exported.
 pub use kernel::net::ipsec_hooks::ESP_ENABLE;
@@ -1586,6 +1585,7 @@ mod tests {
 
     use std::sync::MutexGuard;
     use std::vec;
+    use std::vec::Vec;
 
     use super::*;
     use crate::kern::uipc_mbuf::m_freem;
@@ -1686,6 +1686,47 @@ mod tests {
             assert_eq!(ipsec_local_check(m, 40, proto, af), Ok(()), "proto {proto}");
         }
         m_freem(Some(m));
+    }
+
+    /// The kernel's `ipsec_protoff` (`kernel::netinet::ipsec_input`, unwired until N8.7)
+    /// against this one: random chains, every offset a caller may ask for.
+    #[test]
+    fn the_kernel_s_protoff_does_the_same() {
+        let _g = setup();
+        let mut x = 0x0ff5_e7u64;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) % n
+        };
+        let mut found = 0;
+        for _ in 0..1000 {
+            let kinds = [
+                IPPROTO_HOPOPTS as u8,
+                IPPROTO_DSTOPTS as u8,
+                IPPROTO_AH as u8,
+                IPPROTO_ESP as u8,
+            ];
+            let mut exts: Vec<u8> = (0..8 * (1 + rnd(8))).map(|_| rnd(256) as u8).collect();
+            // Small lengths and known protocols where a header may start.
+            for h in exts.chunks_mut(4) {
+                if rnd(2) == 0 {
+                    h[0] = kinds[rnd(4) as usize];
+                    h[1] = rnd(3) as u8;
+                }
+            }
+            let m = packet(kinds[rnd(3) as usize], &exts);
+            for af in [AF_INET, AF_INET6].map(i32::from) {
+                // Up to the last header, behind which the packet has 16 bytes.
+                for off in 0..=(40 + exts.len()) as i32 {
+                    let a = ipsec_protoff(m, off, af);
+                    let b = kernel::netinet::ipsec_input::ipsec_protoff(m, off, af);
+                    assert_eq!(a, b, "{off} {af} {exts:?}");
+                    found += u32::from(af == i32::from(AF_INET6) && a > 6);
+                }
+            }
+            m_freem(Some(m));
+        }
+        assert!(found > 500, "{found}");
     }
 }
 /* </TESTS> */

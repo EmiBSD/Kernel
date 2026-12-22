@@ -139,7 +139,10 @@
 //!   bytes, one copy more than the C's), the data into a fresh `M_FUSEFS` block (zeroed by
 //!   `MArray::new`, a pass over the bytes the C's `malloc(M_WAITOK)` does not make: N12's
 //!   row) installed after the copy.
+//! - N8.8b: [`FuseDev`] is fuse(4)'s row of the device switch, its entries the functions
+//!   below.
 
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
@@ -156,6 +159,7 @@ use sysdefs::base::types::{Dev, minor};
 use sysdefs::file::fcntl::O_EXCL;
 
 use crate::assert::{kassert, kpanic};
+use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
     EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
@@ -265,6 +269,47 @@ fn adopt(f: &Fusebuf) -> FusebufRef {
     match PoolArc::adopt(f) {
         Some(q) => q,
         None => kpanic(format_args!("fuse: fusebuf {f:p} queued with no reference")),
+    }
+}
+
+/// `/dev/fuse0`'s row of the device switch, `cdev_fuse_init(NFUSE,fuse)` (`D_CLONE`: each open
+/// its own channel).
+pub struct FuseDev<G>(PhantomData<fn() -> G>);
+
+impl<G> FuseDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for FuseDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        fuseopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        fuseclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        fuseread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        fusewrite::<G>(dev, uio, ioflag)
+    }
+
+    fn flags(&self) -> u32 {
+        D_CLONE
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        fusekqfilter(dev, kn)
     }
 }
 
@@ -834,6 +879,7 @@ mod tests {
     use crate::file::event::{
         EVFILT_VNODE, kqueue_alloc, kqueue_init, test_knote, test_knote_drop,
     };
+    use crate::file::uio::Iovec;
     use crate::fs::fuse::fuse_vfsops::PENDING;
     use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
     use crate::fs::fuse::fusebuf_h::{
@@ -897,6 +943,16 @@ mod tests {
         assert_eq!(dev_read(dev, &mut buf, IO_NDELAY), Err(Errno::ENODEV));
         let fmp = mount_fmp(dev, FUSEBUFMAXSIZE as i32);
         assert_eq!(dev_read(dev, &mut buf, IO_NDELAY), Err(Errno::EAGAIN));
+        // The same through the switch's row, whose `d_read` and `d_write` a mounted device
+        // tells from the default's ENODEV.
+        static ROW: FuseDev<G> = FuseDev::NEW;
+        let row: &dyn CharDevice<G> = &ROW;
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<G>::kernel_read(&mut iov, &mut buf, None);
+        assert_eq!(row.read(dev, &mut uio, IO_NDELAY), Err(Errno::EAGAIN));
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<G>::kernel_write(&mut iov, &[], None);
+        assert_eq!(row.write(dev, &mut uio, 0), Err(Errno::EINVAL));
         fuseclose::<G>(dev, 0, 0, Some(p)).expect("close");
         assert_eq!(
             fmp.sess_init.get(),

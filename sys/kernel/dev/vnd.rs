@@ -140,7 +140,10 @@
 //!   labelled block; the configuration is written inside the unit's mutex under the disk
 //!   lock, as the C writes it under `disk_lock`, and `vndclear` takes it out before it
 //!   closes the file.
+//! - N8.8b: [`VndDev`] is vnd(4)'s row in both tables of the device switch, its entries the
+//!   functions below.
 
+use core::marker::PhantomData;
 use core::mem;
 
 use hal::cpu::intr::IPL_NONE;
@@ -166,6 +169,7 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 use crate::assert::kpanic;
 use crate::base::log::snprintf;
 use crate::base::prf::printf;
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::disk::{
     Disk, DiskRef, LabelGeom, bounds_check_with_label, disk_attach_unit, disk_closepart,
@@ -180,7 +184,7 @@ use crate::fs::namei::{NiDirp, UNVEIL_READ, UNVEIL_WRITE};
 use crate::fs::physio::{minphys, physio};
 use crate::fs::vnode::{IO_NOCACHE, IO_NOLIMIT, IO_SYNC, VBLK, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
-use crate::fs::vops::{Cred, vop_getattr, vop_ioctl, vop_unlock};
+use crate::fs::vops::{Cred, IoBuf, vop_getattr, vop_ioctl, vop_unlock};
 use crate::proc::cred::{CredRef, crdup};
 use crate::proc::{ProcGlue, Thread, suser};
 use ::crypto::cipher::blf::{BLF_MAXUTILIZED, BlfCtx};
@@ -279,6 +283,15 @@ impl VndUnit {
     pub fn flags(&self) -> i32 {
         self.st.lock().flags
     }
+}
+
+/// vnd(4)'s two rows of the device switch, `cdev_disk_init(NVND,vnd)` and
+/// `bdev_disk_init(NVND,vnd)`: one driver, one type, both roles.
+pub struct VndDev<G>(PhantomData<fn() -> G>);
+
+impl<G> VndDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
 }
 
 /// `vnd_softc`, `numvnd`: the units [`vndattach`] made.
@@ -1078,6 +1091,88 @@ pub fn vndsize(_dev: Dev) -> Daddr {
 /// `vnddump`: not implemented (the dump's address, a number, is not read).
 pub fn vnddump(_dev: Dev, _blkno: Daddr, _va: usize, _size: usize) -> Result<(), Errno> {
     Err(Errno::ENXIO)
+}
+
+impl<G: ProcGlue> CharDevice<G> for VndDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        vndopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        vndclose(dev, fflag, devtype)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        vndread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        vndwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        vndioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
+}
+
+impl<G: ProcGlue> BlockDevice<G> for VndDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        vndopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        vndclose(dev, fflag, devtype)
+    }
+
+    fn strategy(&self, bp: IoBuf) {
+        vndstrategy::<G>(bp.into_owned())
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        vndioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
+        vnddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    }
+
+    fn psize(&self, dev: Dev) -> Daddr {
+        vndsize(dev)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
 }
 
 /// Host tests: every unit's configuration forgotten (its file, credentials and key are an
