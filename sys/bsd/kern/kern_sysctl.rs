@@ -127,7 +127,7 @@ use libkern::string::strnlen::strnlen;
 
 use crate::conf::param::{FSCALE, MAXFILES, MAXPROCESS, MAXTHREAD, UTC_OFFSET};
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::dev::usb::ucom::sysctl_ucominit;
+use crate::dev::cfdrivers::sysctl_ucominit;
 use crate::kern::init_main::{NCPUS, NCPUSFOUND};
 use crate::kern::kern_clock::sysctl_clockrate;
 use crate::kern::kern_descrip::{BsdFileData, NUMFILES, fd_getfile, fd_iterfile};

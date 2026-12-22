@@ -195,7 +195,11 @@
 //! - `sddetach` also breaks the two references that would keep the softc alive: the
 //!   handler's owner (`scsi_xsh_clear`) and the link's device (`link->device_softc`).
 //! - `disk_gone(sdopen, unit)`'s walks of the switch tables are the two rows of sd(4): the
-//!   block major `findblkmajor` names and the character major of `sd` in the device switch.
+//!   block major `findblkmajor` names and the character major whose row is [`SdDev`]
+//!   (`chr_major_of`).
+//! - N8.8b: [`SdDev`] is sd(4)'s row in both tables of the device switch, its entries the
+//!   functions below; `d_dump`'s bytes reach [`sddump`] as their address and length, which
+//!   the transfer reads (`XsData::Range`).
 
 use core::marker::PhantomData;
 use core::mem::{offset_of, size_of};
@@ -228,6 +232,7 @@ use crate::assert::kpanic;
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
 use crate::dev::autoconf::{config_boothowto, device_lookup};
+use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{
     CD_COCOVM, DV_DISK, DVACT_DEACTIVATE, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
     Devclass, Device, Driver, Ident, M_DEVBUF, Match, UnitTable,
@@ -276,10 +281,11 @@ use crate::fs::bufq::{
     BufqRef, bufq_dequeue, bufq_destroy, bufq_drain, bufq_init, bufq_peek, bufq_queue,
 };
 use crate::fs::physio::{minphys, physio};
-use crate::fs::spec::try_devsw;
+use crate::fs::spec::chr_major_of;
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{VBLK, VCHR};
-use crate::proc::ProcGlue;
+use crate::fs::vops::IoBuf;
+use crate::proc::{ProcGlue, Thread};
 
 /// `DEV_BSIZE` (`<sys/param.h>`).
 const DEV_BSIZE: u32 = 512;
@@ -474,6 +480,15 @@ impl SdSoftc {
 /// sd(4) for the process glue `G` (`sd_ca`, `sd_cd`): the configuration rows name
 /// `Typed<SdDriver<G>>`.
 pub struct SdDriver<G>(PhantomData<fn() -> G>);
+
+/// sd(4)'s two rows of the device switch, `cdev_disk_init(NSD,sd)` and
+/// `bdev_disk_init(NSD,sd)`: one driver, one type, both roles.
+pub struct SdDev<G>(PhantomData<fn() -> G>);
+
+impl<G> SdDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `sd_cd.cd_devs`, `cd_ndevs`.
 static SD_UNITS: UnitTable = UnitTable::new();
@@ -700,7 +715,7 @@ fn disk_gone<G: ProcGlue>(dv: &Device) {
     if let Ok(bmaj) = u32::try_from(bmaj) {
         vdevgone::<G>(bmaj, mn, mx, VBLK);
     }
-    if let Some(cmaj) = try_devsw::<G>().and_then(|sw| sw.chr_major(b"sd")) {
+    if let Some(cmaj) = chr_major_of::<G, SdDev<G>>() {
         vdevgone::<G>(cmaj, mn, mx, VCHR);
     }
 }
@@ -2245,6 +2260,88 @@ impl<G: ProcGlue> Driver for SdDriver<G> {
 
     fn activate(_dev: &DevRef, sc: &SdSoftc, act: i32) -> Option<Result<(), Errno>> {
         Some(sdactivate(sc, act))
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for SdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        sdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        sdclose(dev, fflag, devtype)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        sdread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        sdwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        sdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
+    }
+}
+
+impl<G: ProcGlue> BlockDevice<G> for SdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        sdopen::<G>(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        sdclose(dev, fflag, devtype)
+    }
+
+    fn strategy(&self, bp: IoBuf) {
+        sdstrategy(bp.into_owned())
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        sdioctl::<G>(dev, cmd, data, fflag)
+    }
+
+    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
+        sddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    }
+
+    fn psize(&self, dev: Dev) -> Daddr {
+        sdsize::<G>(dev)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Disk
     }
 }
 /* </CODE> */

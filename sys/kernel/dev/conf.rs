@@ -77,12 +77,15 @@
 //!   0), so a driver writes exactly the entries its `cdev_*_init` macro names, a `nullop`
 //!   entry as an explicit `Ok(())`, a NULL `d_kqfilter` as `Err(EOPNOTSUPP)` (what
 //!   `spec_kqfilter` answers for it). [`NotDef`] is `cdev_notdef()` and `bdev_notdef()`.
-//! - A row's identity is its driver's type ([`CharDevice::driver`], a `TypeId`), never a
+//! - A row's identity is its driver's type (a `TypeId`), never a
 //!   function's address: the C asks "is this row audio(4)'s?" as `cdevsw[maj].d_open ==
 //!   audioopen` (pledge(2), the "locate the major number" loops), and in Rust two instances
 //!   of a generic function may have different addresses in different codegen units, and two
 //!   identical functions may share one; a `TypeId` is exact. The question is
 //!   `kernel::fs::spec::cdev_is::<G, D>(maj)` and the loop `chr_major_of::<G, D>()`.
+//!   No row can answer for another (N8.8b): the answer is `sealed::RowType`'s, a supertrait
+//!   of both roles in a private module, whose one impl covers every type, so a row writes
+//!   nothing and a second impl does not compile.
 //! - `d_type` is [`DevKind`] (`D_DISK`, `D_TTY` or neither); `d_flags` stays the C's word
 //!   (`D_CLONE`).
 //! - `d_tty` answers a counted handle of the tty ([`TtyRef`]), never a `&'static`: the
@@ -90,8 +93,6 @@
 //! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
 //!   token or a buffer `bsd` lent).
-
-use core::any::TypeId;
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Off, Paddr};
@@ -139,6 +140,26 @@ impl DevKind {
     }
 }
 
+/// The rows' identity, out of the drivers' reach.
+mod sealed {
+    use core::any::TypeId;
+
+    /// What the C compares as the address of a row's `d_open` (`cdevsw[maj].d_open ==
+    /// audioopen`): the type of the row. The supertrait of [`CharDevice`](super::CharDevice)
+    /// and [`BlockDevice`](super::BlockDevice): the module is private and the one impl covers
+    /// every type, so no driver's row answers another's.
+    pub trait RowType: 'static {
+        /// The row's type.
+        fn row_type(&self) -> TypeId;
+    }
+
+    impl<T: 'static> RowType for T {
+        fn row_type(&self) -> TypeId {
+            TypeId::of::<T>()
+        }
+    }
+}
+
 /// `cdev_notdef()` and `bdev_notdef()`: the row of a major no driver has, every entry the
 /// trait's default (`enodev`, `seltrue_kqfilter`, no tty, no mapping, type and flags 0).
 pub struct NotDef;
@@ -146,7 +167,7 @@ pub struct NotDef;
 /// `struct cdevsw`: a character device's row of the switch, one method per member. Every
 /// default is `cdev_notdef()`'s entry, so a driver overrides exactly the entries its
 /// `cdev_*_init` macro names.
-pub trait CharDevice<G: ProcGlue>: Sync + 'static {
+pub trait CharDevice<G: ProcGlue>: sealed::RowType + Sync {
     /// `d_open`: `(*cdevsw[major(dev)].d_open)(dev, oflags, devtype, p)`.
     fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
         Err(Errno::ENODEV)
@@ -217,17 +238,11 @@ pub trait CharDevice<G: ProcGlue>: Sync + 'static {
     fn kqfilter(&self, _dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
         seltrue_kqfilter(kn)
     }
-
-    /// The row's identity: its driver's type, what the C compares as the address of the
-    /// row's `d_open` (`cdevsw[maj].d_open == audioopen`). Never overridden by a driver.
-    fn driver(&self) -> TypeId {
-        TypeId::of::<Self>()
-    }
 }
 
 /// `struct bdevsw`: a block device's row of the switch, one method per member (`d_flags` is
 /// commented out in the C's structure). Every default is `bdev_notdef()`'s entry.
-pub trait BlockDevice<G: ProcGlue>: Sync + 'static {
+pub trait BlockDevice<G: ProcGlue>: sealed::RowType + Sync {
     /// `d_open`.
     fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
         Err(Errno::ENODEV)
@@ -281,11 +296,6 @@ pub trait BlockDevice<G: ProcGlue>: Sync + 'static {
     fn kind(&self) -> DevKind {
         DevKind::Other
     }
-
-    /// The row's identity: its driver's type (as [`CharDevice::driver`]).
-    fn driver(&self) -> TypeId {
-        TypeId::of::<Self>()
-    }
 }
 
 impl<G: ProcGlue> CharDevice<G> for NotDef {}
@@ -296,6 +306,8 @@ impl<G: ProcGlue> BlockDevice<G> for NotDef {}
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use core::any::TypeId;
+
     use super::*;
     use crate::file::event::{EVFILT_READ, EVFILT_USER, kqueue_alloc, kqueue_init};
     use crate::file::event::{test_knote, test_knote_drop};
@@ -339,7 +351,7 @@ mod tests {
         assert_eq!(c.mmap(dev, 0, 0), None);
         assert_eq!(c.kind(), DevKind::Other);
         assert_eq!(c.flags(), 0);
-        assert_eq!(c.driver(), TypeId::of::<NotDef>());
+        assert_eq!(c.row_type(), TypeId::of::<NotDef>());
         // d_kqfilter: seltrue_kqfilter, which takes the read and write filters alone.
         let _ = kqueue_init::<TestGlue>();
         let kq = kqueue_alloc::<TestGlue>(p.process().fd_ref()).expect("kqueue");
@@ -358,7 +370,7 @@ mod tests {
         assert_eq!(b.dump(dev, 0, &out), Err(Errno::ENODEV));
         assert_eq!(b.psize(dev), 0);
         assert_eq!(b.kind(), DevKind::Other);
-        assert_eq!(b.driver(), TypeId::of::<NotDef>());
+        assert_eq!(b.row_type(), TypeId::of::<NotDef>());
     }
 
     /// A row's identity is its type: two rows of different drivers differ, a row and
@@ -375,10 +387,11 @@ mod tests {
         impl CharDevice<TestGlue> for B {}
         let (a, a2, b): (&dyn CharDevice<TestGlue>, &dyn CharDevice<TestGlue>, _) =
             (&A, &A, &B as &dyn CharDevice<TestGlue>);
-        assert_eq!(a.driver(), a2.driver());
-        assert_eq!(a.driver(), TypeId::of::<A>());
-        assert_ne!(a.driver(), b.driver());
-        assert_ne!(b.driver(), CharDevice::<TestGlue>::driver(&NotDef));
+        let c: &dyn CharDevice<TestGlue> = &NotDef;
+        assert_eq!(a.row_type(), a2.row_type());
+        assert_eq!(a.row_type(), TypeId::of::<A>());
+        assert_ne!(a.row_type(), b.row_type());
+        assert_ne!(b.row_type(), c.row_type());
         assert_eq!(a.kind(), DevKind::Tty);
     }
 }

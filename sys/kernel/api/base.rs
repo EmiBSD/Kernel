@@ -18,7 +18,7 @@
 
 /* <CODE> */
 //! The kernel's base services' system calls (`kernel::base`: `sysctl(2)`, `sendsyslog(2)`,
-//! `reboot(2)`).
+//! `reboot(2)`) and `getentropy(2)` (`kernel::dev::rnd`).
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
 //! system call's number and its arguments as `<sys/syscallargs.h>` types them, and runs
@@ -29,9 +29,17 @@
 
 use hal::syscall::{Register, Rval, SysResult};
 
-use sysdefs::proc::syscall::{SYS_reboot, SYS_sendsyslog, SYS_sysctl};
+use sysdefs::proc::syscall::{SYS_getentropy, SYS_reboot, SYS_sendsyslog, SYS_sysctl};
 
 use super::native;
+
+/// `getentropy(2)`: its row through the system call prologue (`mi_syscall`: pledge, which
+/// allows it with "stdio", and the pinned syscalls; the row is `SY_NOLOCK`, as the C's),
+/// whose function is `kernel::dev::rnd::sys_getentropy`.
+pub fn getentropy(nr: Register, buf: usize, nbyte: usize, rval: &mut Rval) -> SysResult {
+    let args = [buf as Register, nbyte as Register, 0, 0, 0, 0];
+    native(nr, SYS_getentropy, args, rval)
+}
 
 /// `KernelApi::sendsyslog`, the module's `Native` sendsyslog(2): the thread on this CPU runs
 /// `mi_syscall` on `sysent[112]` (the prologue still `bsd`'s: pledge, the pinned syscalls,

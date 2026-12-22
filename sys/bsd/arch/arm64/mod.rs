@@ -843,12 +843,19 @@ impl crate::machine::conf::Conf for Machine {
         arm64::conf::getnulldev()
     }
 
-    /// The native rows (N8.8a): audio(4)'s at 42, every other the legacy row over
-    /// `CDEVSW` (`sys::specdev::cdev_role_native`, the function the host tests prove).
+    /// The native rows, every other major the legacy row over `CDEVSW`
+    /// (`sys::specdev::cdev_role_native`, the function the host tests prove).
     fn cdev_role(
         maj: u32,
     ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
         crate::sys::specdev::cdev_role_native(maj)
+    }
+
+    /// The native rows, every other major the legacy row over `BDEVSW`.
+    fn bdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::BlockDevice<crate::kern::proc_glue::BsdProcGlue> {
+        crate::sys::specdev::bdev_role_native(maj)
     }
 }
 

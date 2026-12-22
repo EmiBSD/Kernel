@@ -82,9 +82,12 @@
 //!   acquire per bio ioctl and per registration, none held across the controller's function,
 //!   which [`bioioctl`] calls with a handle cloned out of the lock (a controller's ioctl
 //!   sleeps). The scsibus calls [`bio_register`] directly: the bridge is gone.
+//! - N8.8b: [`BioDev`] is `/dev/bio`'s row of the device switch: `bioopen` and `bioclose`
+//!   do nothing, its ioctl is [`bioioctl`].
 
 use alloc::vec::Vec;
 use core::fmt::Arguments;
+use core::marker::PhantomData;
 use core::mem::offset_of;
 
 use hal::cpu::intr::IPL_NONE;
@@ -95,6 +98,7 @@ use hal::sync::mutex::Mutexed;
 use hal::user::{UserPtr, zeroed};
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno::{self, EINVAL, ENOENT, ENOMEM, ENOTTY};
+use sysdefs::base::types::Dev;
 use sysdefs::dev::biovar::{
     BIO_MSG_COUNT, BIO_MSG_ERROR, BIO_MSG_INFO, BIO_MSG_WARN, BIO_STATUS_UNKNOWN, BIOCALARM,
     BIOCBLINK, BIOCCREATERAID, BIOCDELETERAID, BIOCDISCIPLINE, BIOCDISK, BIOCINQ, BIOCINSTALLBOOT,
@@ -103,7 +107,10 @@ use sysdefs::dev::biovar::{
 
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{DevRef, Device};
+use crate::file::event::Knote;
+use crate::proc::{ProcGlue, Thread};
 
 /// The ioctl function a controller registers: its device, the command and the kernel copy of
 /// the argument (`int (*bm_ioctl)(struct device *, u_long, caddr_t)`).
@@ -117,6 +124,14 @@ struct Mapping {
     dev: DevRef,
     /// `bm_ioctl`: its ioctl function.
     ioctl: BioIoctlFn,
+}
+
+/// bio(4)'s row of the device switch, `cdev_bio_init(NBIO,bio)`: the ioctl tunnel.
+pub struct BioDev<G>(PhantomData<fn() -> G>);
+
+impl<G> BioDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
 }
 
 /// `bios`: the registered controllers, by cookie, descending (`bio_cookie_cmp`'s order).
@@ -149,6 +164,38 @@ pub fn bioioctl(cmd: u64, addr: &mut [u8]) -> Result<(), Errno> {
             ioctl(&dev, cmd, addr)
         }
         _ => Err(ENOTTY),
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for BioDev<G> {
+    fn open(&self, _dev: Dev, _oflags: i32, _devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn close(
+        &self,
+        _dev: Dev,
+        _fflag: i32,
+        _devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn ioctl(
+        &self,
+        _dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        _fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        bioioctl(cmd, data)
+    }
+
+    /// NULL in the C's row: what `spec_kqfilter` answers for it.
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
     }
 }
 

@@ -136,7 +136,7 @@ use crate::sys::syscallargs::{
     SysFlockArgs, SysFpathconfArgs, SysFstatArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Register, minor};
+use crate::sys::types::Register;
 use crate::sys::vnode::Vnode;
 
 /// `f_data`: what a `bsd` file is open on.
@@ -431,20 +431,6 @@ pub fn sys_fpathconf(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Resul
 pub fn sys_flock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysFlockArgs = sysargs(v);
     kernel::file::descrip::sys_flock(p, uap.fd.get(), uap.how.get())
-}
-
-/// File Descriptor pseudo-device driver (`/dev/fd/`).
-///
-/// Opening minor device N dup()s the file (if any) connected to file descriptor N belonging
-/// to the calling process. Note that this driver consists of only the ``open()'' routine,
-/// because all subsequent references to this file will be direct to the other driver.
-pub fn filedescopen(dev: Dev, _mode: i32, _type: i32, p: &Proc) -> Result<(), Errno> {
-    // XXX Kludge: set curproc->p_dupfd to contain the value of the the file descriptor being
-    // sought for duplication. The error return ensures that the vnode for this device will
-    // be released by vn_open. Open will detect this special error and take the actions in
-    // dupfdopen below. Other callers of vn_open or VOP_OPEN will simply report the error.
-    p.p_dupfd.set(minor(dev) as i32);
-    Err(Errno::ENODEV)
 }
 
 /// `closefrom(2)`: closes every descriptor from `fd` on.
