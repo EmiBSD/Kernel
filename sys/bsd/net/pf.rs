@@ -11694,6 +11694,257 @@ mod tests {
         assert!((8_000..19_000).contains(&good), "{good}");
     }
 
+    /// A packet for the header walks: headers that are often right, their order and lengths
+    /// often not, cut and changed now and then.
+    fn diff_headers(r: &mut DiffRng, af: SaFamily) -> Vec<u8> {
+        const KNOWN: [u8; 12] = [0, 1, 2, 6, 6, 17, 43, 44, 51, 58, 60, 50];
+        let known = |r: &mut DiffRng| KNOWN[r.next() as usize % KNOWN.len()];
+        let first = known(r);
+        let (mut pay, mut next) = (Vec::new(), first);
+        for _ in 0..r.next() % 5 {
+            // An extension header of 8 or 16 bytes (AH counts words), or a fragment's.
+            if ![0, 43, 44, 51, 60].contains(&next) {
+                break;
+            }
+            let after = known(r);
+            let mut h: Vec<u8> = (0..8).map(|_| (r.next() % 9) as u8).collect();
+            h[0] = after;
+            h[1] = (r.next() % 2) as u8;
+            if next == 44 {
+                (h[2], h[3]) = ((r.next() % 5 / 4) as u8, (r.next() % 2) as u8);
+            } else if r.next().is_multiple_of(4) {
+                // A jumbo payload option, or a router alert.
+                let alert = r.next().is_multiple_of(2);
+                h[2..8].copy_from_slice(if alert {
+                    &[5, 2, 0, 0, 1, 0]
+                } else {
+                    &[0xc2, 4, 0, 1, 0, 0]
+                });
+            }
+            if next != 44 && h[1] == 1 {
+                h.extend((0..if next == 51 { 4 } else { 8 }).map(|_| (r.next() % 9) as u8));
+            }
+            pay.extend(h);
+            next = after;
+        }
+        let mut seg = diff_segment(r, &[], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        if next == 58 {
+            seg[0] = (128 + r.next() % 16) as u8;
+        } else if next == 17 {
+            (seg[4], seg[5]) = (0, (r.next() % 40) as u8);
+        }
+        pay.extend(seg);
+        let mut b = diff_packet(r, af, first, &pay);
+        if af == AF_INET6 {
+            if r.next().is_multiple_of(2) {
+                (b[8], b[9]) = (0xfe, 0x80);
+            } else if r.next().is_multiple_of(4) {
+                b[8..24].fill(0);
+            }
+            if r.next().is_multiple_of(3) {
+                b[7] = 1;
+            }
+            if r.next().is_multiple_of(16) {
+                b[4..6].fill(0);
+            }
+        } else {
+            if r.next().is_multiple_of(3) {
+                // Options, their bytes often kinds and lengths.
+                let n = (1 + r.next() as usize % 10) * 4;
+                let kinds = [0, 1, 1, 2, 3, 4, 148, 7];
+                let opts: Vec<u8> = (0..n).map(|_| kinds[r.next() as usize % 8]).collect();
+                b.splice(20..20, opts);
+                b[0] = 0x45 + (n / 4) as u8;
+                let len = b.len() as u16;
+                b[2..4].copy_from_slice(&len.to_be_bytes());
+            }
+            if r.next().is_multiple_of(4) {
+                (b[6], b[7]) = ((r.next() % 2 * 0x20) as u8, (r.next() % 2) as u8);
+            }
+            if r.next().is_multiple_of(8) {
+                b[16..20].copy_from_slice(&[224, 0, 0, 1]);
+                b[8] = (r.next() % 3) as u8;
+            }
+        }
+        if r.next().is_multiple_of(8) {
+            // Cut, and its length with it or not.
+            b.truncate(r.next() as usize % b.len() + 1);
+            let at = if af == AF_INET6 { 4 } else { 2 };
+            let hl = if af == AF_INET6 { 40 } else { 0 };
+            if b.len() > hl + 20 && r.next().is_multiple_of(2) {
+                let len = (b.len() - hl) as u16;
+                b[at..at + 2].copy_from_slice(&len.to_be_bytes());
+            }
+        }
+        if r.next().is_multiple_of(8) {
+            let at = r.next() as usize % b.len();
+            b[at] = r.next() as u8;
+        }
+        b
+    }
+
+    #[test]
+    fn diff_pf_setup_pdesc() {
+        use kernel::net::pf::{hdr, pd as kpd};
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(14);
+        let mut reasons = [0u32; 32];
+        let mut protos = [0u32; 257];
+        for i in 0..100_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let dir = [PF_IN, PF_OUT][i / 2 % 2];
+            let b = diff_headers(&mut r, af);
+            let m = test_packet(&b);
+            let (mut lz, mut lz_why) = (PfPdesc::new(), 31);
+            let lz_v = pf_setup_pdesc(&mut lz, af, dir, None, m, &mut lz_why);
+            let mut why = 31;
+            let km = kernel::net::mbuf::m_devget(&b, 0).unwrap();
+            let (v, k) = hdr::pf_setup_pdesc(af, dir, None, km, &mut why);
+            assert_eq!((v, why), (lz_v, lz_why), "{b:02x?}");
+            reasons[usize::from(why)] += 1;
+            if v == PF_PASS {
+                protos[usize::from(k.virtual_proto)] += 1;
+                let want = diff_kernel_pd(&mut lz);
+                let locs = |p: &kpd::PfPdesc<'_>| (p.src, p.dst, p.pcksum, p.sport, p.dport);
+                assert_eq!(locs(&k), locs(&want), "{b:02x?}");
+                assert_eq!(
+                    (
+                        k.off,
+                        k.hdrlen,
+                        k.tot_len,
+                        k.virtual_proto,
+                        k.proto,
+                        k.af,
+                        k.naf,
+                        k.dir
+                    ),
+                    (
+                        want.off,
+                        want.hdrlen,
+                        want.tot_len,
+                        want.virtual_proto,
+                        want.proto,
+                        want.af,
+                        want.naf,
+                        want.dir
+                    )
+                );
+                assert_eq!(
+                    (
+                        k.p_len, k.extoff, k.fragoff, k.jumbolen, k.badopts, k.rdomain
+                    ),
+                    (
+                        lz.p_len,
+                        lz.extoff,
+                        lz.fragoff,
+                        lz.jumbolen,
+                        lz.badopts,
+                        lz.rdomain
+                    ),
+                    "{b:02x?}"
+                );
+                assert_eq!(
+                    (k.osport, k.odport, k.nsport, k.ndport, k.hash),
+                    (lz.osport, lz.odport, lz.nsport, lz.ndport, lz.hash)
+                );
+                assert_eq!(
+                    (k.tos, k.ttl, k.sidx, k.didx),
+                    (lz.tos, lz.ttl, lz.sidx as u8, lz.didx as u8)
+                );
+                let n = if af == AF_INET { 4 } else { 16 };
+                assert_eq!(k.nsaddr.addr8[..n], lz.nsaddr.addr8[..n]);
+                assert_eq!(k.ndaddr.addr8[..n], lz.ndaddr.addr8[..n]);
+                let h = k.hdrlen as usize;
+                assert_eq!(k.hdr.bytes()[..h], lz.hdr_bytes()[..h]);
+            }
+            crate::kern::uipc_mbuf::m_freem(Some(m));
+        }
+        // Every reason the walks give, and every protocol, was met.
+        for why in [PFRES_SHORT, PFRES_FRAG, PFRES_NORM, PFRES_IPOPTIONS] {
+            assert!(reasons[usize::from(why)] > 100, "{why}: {reasons:?}");
+        }
+        for p in [1, 6, 17, 50, 58, 256] {
+            assert!(protos[p] > 100, "{p}: {}", protos[p]);
+        }
+    }
+
+    /// A cookie of this copy's is one of the kernel's, and brings the same SYN back.
+    #[test]
+    fn diff_pf_syncookie() {
+        use crate::net::pf_syncookies as lz;
+        use kernel::net::pf::pf_syncookies as ks;
+        use kernel::net::pf::pfvar::PF_STATUS as KSTATUS;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(15);
+        let mut refused = 0;
+        for i in 0..4_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let keys = [[r.next(), r.next()], [r.next(), r.next()]];
+            let slot = (r.next() % 2) as u32;
+            ks::pf_syncookie_test_keys(keys, slot);
+            let st = &lz::PF_SYNCOOKIE_STATUS;
+            for (key, [k0, k1]) in st.key.iter().zip(keys) {
+                key.store(libkern::hash::siphash::SiphashKey { k0, k1 });
+            }
+            st.oddeven.store(slot, AtomicOrdering::Relaxed);
+
+            // A SYN with an MSS and a scale; then its ACK, or one with a bit wrong.
+            let (mss, ws) = (r.word().to_be_bytes(), (r.next() % 16) as u8);
+            let mut seg = diff_segment(&mut r, &[2, 4, mss[0], mss[1], 1, 3, 3, ws], &[]);
+            let b = diff_packet(&mut r, af, 6, &seg);
+            let mut pd = diff_lz_pd(&b, af, PF_IN).unwrap();
+            let iss = lz::pf_syncookie_generate(&mut pd, u16::from_be_bytes(mss));
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+            let seq = u32::from_be_bytes([seg[4], seg[5], seg[6], seg[7]]).wrapping_add(1);
+            let mut ack = iss.wrapping_add(1);
+            if r.next().is_multiple_of(4) {
+                ack ^= 1 << (r.next() % 32);
+            }
+            seg[4..8].copy_from_slice(&seq.to_be_bytes());
+            seg[8..12].copy_from_slice(&ack.to_be_bytes());
+            let off = b.len() - seg.len();
+            let mut b = b;
+            b[off..].copy_from_slice(&seg);
+            let mut pd = diff_lz_pd(&b, af, PF_IN).unwrap();
+            pd.ttl = r.next() as u8;
+            let mut kd = diff_kernel_pd(&mut pd);
+            kd.ttl = pd.ttl;
+            for n in 0..2 {
+                PF_STATUS.syncookies_inflight[n].set(2);
+                KSTATUS.syncookies_inflight[n].set(2);
+            }
+            let good = lz::pf_syncookie_validate(&mut pd) != 0;
+            assert_eq!(ks::pf_syncookie_validate(&kd), good, "{iss:#x} {ack:#x}");
+            refused += u32::from(!good);
+            for n in 0..2 {
+                let left = PF_STATUS.syncookies_inflight[n].get();
+                assert_eq!(KSTATUS.syncookies_inflight[n].get(), left);
+            }
+            // Good or not, the SYN is what the cookie byte says.
+            let (mut why, mut lz_why) = (0, 0);
+            let k = ks::pf_syncookie_recreate_syn(&kd, &mut why).unwrap();
+            let l = lz::pf_syncookie_recreate_syn(&mut pd, &mut lz_why).unwrap();
+            assert_eq!(diff_bytes(&k), diff_bytes(l));
+            let marks = |m: &Mbuf| {
+                let h = m.m_pkthdr();
+                (
+                    h.pf.tag.get(),
+                    h.pf.flags.get(),
+                    h.ph_rtableid.get(),
+                    h.csum_flags.get(),
+                )
+            };
+            assert_eq!(marks(&k), marks(l));
+            crate::kern::uipc_mbuf::m_freem(Some(l));
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+        }
+        for n in 0..2 {
+            PF_STATUS.syncookies_inflight[n].set(0);
+            KSTATUS.syncookies_inflight[n].set(0);
+        }
+        assert!((500..2_000).contains(&refused), "{refused}");
+    }
+
     /// The network test lock with fresh memory, the process tables and pf attached, and one
     /// interface `pf6test0` attached to pf.
     fn setup() -> (

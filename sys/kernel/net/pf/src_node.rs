@@ -410,7 +410,7 @@ pub fn pf_src_tree_remove_state(w: &PfWrite, st: &PfState) {
 }
 
 /// `(*c)++` on one of `pf_status`' words.
-fn count(c: &AtomicCell<u64>) {
+pub(super) fn count(c: &AtomicCell<u64>) {
     c.set(c.get().wrapping_add(1));
 }
 /* </CODE> */

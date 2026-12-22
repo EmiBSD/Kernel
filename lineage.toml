@@ -17935,6 +17935,38 @@ status = "redesigned"
 notes = "N8.5g2 run 1 (unwired until N8.7): the descriptor of a packet filled from its headers (pf_setup_pdesc and the IPv4 and IPv6 header walks); whether an address has a route, and out of which interface (pf_routable), and the route's label (pf_rtlabel_match), under the witnesses of pf's lock and the network's"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_syncookies.rs"
+crate = "kernel"
+lz = ["sys/net/pf_syncookies.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 1 (unwired until N8.7): pf's SYN cookies: the two secrets AtomicSiphashKeys the hash starts from, never copied per packet, the cookie byte a type made whole and read by its parts, the key timeout a constant static; the descriptor only read, the verdicts bool; bsd's copy runs until the flip"
+
+[[module.fn]]
+lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_oddeven"
+native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_oddeven"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_sack_ok"
+native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_sack_ok"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_wscale_idx"
+native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_wscale_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_mss_idx"
+native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_mss_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_syncookies.rs::PF_SYNCOOKIE_SECRET_SIZE"
+native = ["pf_syncookie_newkey", "sys/bsd/net/pf_syncookies.rs::PF_SYNCOOKIE_SECRET_SIZE"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
