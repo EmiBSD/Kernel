@@ -944,11 +944,14 @@ pub fn pf_send_icmp(
 mod tests {
     use std::vec::Vec;
 
+    use hal::sync::netlock::NETLOCK;
     use sysdefs::net::pfvar::PfRuleWire;
     use sysdefs::netinet::icmp6::ND_ROUTER_ADVERT;
 
     use super::*;
-    use crate::net::mbuf::MbufList;
+    use crate::net::mbuf::{
+        MChainBuilder, MHLEN, MT_DATA, MbufList, m_get, m_gethdr, m_leadingspace, mclgetl,
+    };
     use crate::net::pf::pd::testpd::{
         ICMP, ICMP6, Rng, TCP, UDP, cksum, contents, desc, flush, ip, ip_len, mbuf, port, setup,
     };
@@ -1120,6 +1123,158 @@ mod tests {
                         assert_eq!((&nb[8..24], &nb[24..40]), (&C.addr8[..], &D.addr8[..]));
                     }
                 }
+            }
+        }
+    }
+
+    /// The packet `b` in a chain cut at `cuts`, with no room before its first byte.
+    fn chain(b: &[u8], cuts: &[usize]) -> MbufBox {
+        let mut c = MChainBuilder::new();
+        let mut at = 0;
+        for &end in cuts.iter().chain([&b.len()]) {
+            let mut n = if at == 0 {
+                m_gethdr(M_DONTWAIT, MT_DATA).unwrap()
+            } else {
+                m_get(M_DONTWAIT, MT_DATA).unwrap()
+            };
+            let part = &b[at..end];
+            if part.len() > MHLEN {
+                assert!(mclgetl(&mut n, M_DONTWAIT, part.len() as u32));
+            }
+            n.m_len().set(part.len() as u32);
+            n.data_mut().unwrap().copy_from_slice(part);
+            if at == 0 {
+                assert_eq!(m_leadingspace(&n), 0);
+                n.m_pkthdr().len.set(b.len() as i32);
+            }
+            c.push(n);
+            at = end;
+        }
+        let m = c.into_head().unwrap();
+        assert_eq!(contents(&m), b);
+        m
+    }
+
+    /// The bytes of the packet in `m`, but for what a new IPv4 header at one of `ats` draws at
+    /// random: its id, and the checksum over it.
+    fn but_ids(m: &MbufBox, ats: &[usize]) -> Vec<u8> {
+        let mut b = contents(m);
+        for &at in ats
+            .iter()
+            .filter(|at| b[**at] >> 4 == 4)
+            .collect::<Vec<_>>()
+        {
+            b[at + 4..at + 6].fill(0);
+            b[at + 10..at + 12].fill(0);
+        }
+        b
+    }
+
+    /// Packets whose headers are cut anywhere past the network header, which `pf_setup_pdesc`
+    /// has in the first mbuf, translate as the same packets in one mbuf with room before
+    /// them: an address, the family, and an ICMP error with the packet it quotes.
+    #[test]
+    fn a_packet_in_a_chain_translates_as_in_one_mbuf() {
+        let _s = setup();
+        let mut r = Rng(6);
+        for (af, naf) in [(AF_INET, AF_INET6), (AF_INET6, AF_INET)] {
+            let h = if af == AF_INET { 20usize } else { 40 };
+            let icmp = if af == AF_INET { ICMP } else { ICMP6 };
+            let nicmp = if naf == AF_INET { ICMP } else { ICMP6 };
+            for proto in [TCP, UDP, icmp] {
+                let mut pay = r.bytes(300);
+                if proto == icmp {
+                    pay[..2].copy_from_slice(&[if af == AF_INET { 8 } else { 128 }, 0]);
+                }
+                let b = ip(af, proto, &A, &B, &pay);
+                // The network header alone, then the transport's cut inside its ports, in
+                // its checksum, at odd bytes, and whole.
+                for cuts in [
+                    &[h][..],
+                    &[h + 1],
+                    &[h + 3, h + 7],
+                    &[h, h + 5, h + 17],
+                    &[h + 28, h + 101],
+                ] {
+                    let what = (af, proto, cuts);
+                    let run = |m: MbufBox| {
+                        let mut pd = desc(&b);
+                        pd.m = Some(m);
+                        let src = pd.src;
+                        assert_eq!(pf_translate_a(&mut pd, src, &D), 1);
+                        flush(&mut pd);
+                        let m = pd.m.as_ref().unwrap();
+                        assert_eq!(cksum(m, af, proto, h), 0, "{what:?}: an address");
+                        let addr = contents(m);
+
+                        (pd.naf, pd.nsaddr, pd.ndaddr) = (naf, C, D);
+                        if proto == icmp {
+                            assert!(pf_translate_icmp_af(&mut pd, naf, None));
+                            pd.proto = nicmp;
+                        }
+                        pf_translate_af(&mut pd).unwrap();
+                        let m = pd.m.as_ref().unwrap();
+                        assert_eq!(cksum(m, naf, pd.proto, pd.off as usize), 0, "{what:?}");
+                        assert_eq!(pd.tot_len, m.m_pkthdr().len.get() as u64);
+                        (addr, but_ids(m, &[0]))
+                    };
+                    let (one, cut) = (run(mbuf(&b, true)), run(chain(&b, cuts)));
+                    assert!(one == cut, "{what:?}");
+                }
+            }
+
+            // Port unreachable, quoting a UDP packet.
+            let mut pay = std::vec![0u8; 8];
+            pay[..2].copy_from_slice(if af == AF_INET { &[3, 3] } else { &[1, 4] });
+            let mut q = ip(af, UDP, &B, &A, &r.bytes(60));
+            if af == AF_INET {
+                let c = in_cksum(&mbuf(&q, true), 20);
+                q[10..12].copy_from_slice(&c.to_ne_bytes());
+            }
+            pay.extend(&q);
+            let b = ip(af, icmp, &A, &B, &pay);
+            let at = h + 8;
+            // The quoted header at an mbuf's start, cut, and cut twice.
+            for cuts in [
+                &[at][..],
+                &[h + 3, at, at + h],
+                &[h, at + 7],
+                &[h + 5, at + 3, at + 15, at + h + 1],
+            ] {
+                let run = |m: MbufBox| {
+                    let mut pd = desc(&b);
+                    pd.m = Some(m);
+                    (pd.naf, pd.nsaddr, pd.ndaddr) = (naf, C, D);
+                    let mut pd2 = PfPdesc {
+                        af,
+                        proto: UDP,
+                        ttl: 33,
+                        off: (at + h) as u32,
+                        tot_len: q.len() as u64,
+                        ..PfPdesc::default()
+                    };
+                    pf_change_icmp_af(&mut pd, &mut pd2, at as u32, &D, &C, af, naf).unwrap();
+                    assert!(pf_translate_icmp_af(&mut pd, naf, None));
+                    pd.proto = nicmp;
+                    pf_translate_af(&mut pd).unwrap();
+                    let (m, off) = (pd.m.as_ref().unwrap(), pd.off as usize);
+                    assert_eq!(cksum(m, naf, nicmp, off), 0, "{af} {cuts:?}");
+                    let v = but_ids(m, &[0, off + 8]);
+                    assert_eq!((v.len() as u64, ip_len(&v)), (pd.tot_len, v.len()));
+                    assert_eq!(
+                        ip_len(&v[off + 8..]),
+                        v.len() - off - 8,
+                        "the quoted length"
+                    );
+                    assert_eq!(
+                        v[2 * off + 8..],
+                        q[h..],
+                        "{af} {cuts:?}: the rest as it came"
+                    );
+                    v
+                };
+                let (one, cut) = (run(mbuf(&b, true)), run(chain(&b, cuts)));
+                assert!(one == cut, "{af} {cuts:?}");
             }
         }
     }
@@ -1532,6 +1687,92 @@ mod tests {
                 [3, 4, 1, 2, 1, 2, 3, 4, 0xa, 0xb, 0xc, 0xd, 0x50, TH_ACK]
             );
         }
+    }
+
+    /// `pf_send_icmp(m, ..)` for a rule with a queue, under the net lock, with the packet in
+    /// another routing table than the one the error goes out by.
+    fn send_icmp(m: &mut MbufBox, (type_, code, param): (u8, u8, i32), af: SaFamily) {
+        let mut wire = PfRuleWire::zeroed();
+        wire.qid = 11;
+        let r = testpf::rule_of(wire, |_| {});
+        m.m_pkthdr().ph_rtableid.set(7);
+        let before = contents(m);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        pf_send_icmp(m, type_, code, param, af, Some(&*r), 0, &net);
+        // The packet itself is as it was, for pf to drop.
+        assert_eq!(contents(m), before);
+        let h = m.m_pkthdr();
+        assert_eq!(h.pf.flags.get() & PF_TAG_GENERATED, 0);
+        assert_eq!((h.ph_rtableid.get(), h.pf.qid.get()), (7, 0));
+    }
+
+    /// The one packet of `ml`, tagged as pf's own and routed by table 0.
+    fn one_error(mut ml: MbufList) -> Vec<u8> {
+        let m = crate::net::mbuf::ml_dequeue(&mut ml).expect("an error sent");
+        assert!(crate::net::mbuf::ml_dequeue(&mut ml).is_none());
+        let h = m.m_pkthdr();
+        assert_ne!(h.pf.flags.get() & PF_TAG_GENERATED, 0);
+        assert_eq!(h.ph_rtableid.get(), 0);
+        contents(&m)
+    }
+
+    #[test]
+    fn a_refused_packet_is_answered_with_an_icmp_error() {
+        use crate::netinet::{ip_input::tests as ip4, ip_output::tests::iface};
+        let _t = testpf::setup();
+        let _g = ip4::setup();
+        let (ifp, _) = iface();
+        drop(ip_send_test_take());
+        let p = |proto| {
+            let mut p = ip4::header(0x45, 36, 6, 0, proto, 0).to_vec();
+            p.extend([0x30, 0x39, 0, 0x35, 0, 16, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+            let m = ip4::packet(&p, 20);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            (p, m)
+        };
+        // "Fragmentation needed", its MTU the parameter.
+        let (b, mut m) = p(UDP);
+        send_icmp(&mut m, (3, 4, 1400), AF_INET);
+        let e = one_error(ip_send_test_take());
+        assert_eq!(e[9], ICMP);
+        assert_eq!(e[16..20], b[12..16], "to the sender");
+        assert_eq!((e[20], e[21]), (3, 4));
+        assert_eq!(e[26..28], 1400u16.to_be_bytes());
+        assert_eq!(e[28..], b[..28], "the header and 8 bytes quoted");
+        // A family that is neither: nothing is sent.
+        send_icmp(&mut m, (3, 4, 1400), 7);
+        assert!(ip_send_test_take().is_empty());
+    }
+
+    #[test]
+    fn a_refused_ipv6_packet_is_answered_with_an_icmpv6_error() {
+        use crate::netinet6::icmp6::{seen, tests as ip6};
+        use crate::netinet6::nd6::tests::{ours6, peer6};
+        let _t = testpf::setup();
+        let (_g, ifp) = ip6::net6();
+        drop(ip6_send_test_take());
+        let b = ip6::packet(
+            peer6(),
+            ours6(),
+            UDP,
+            64,
+            &[0x30, 0x39, 0, 0x35, 0, 8, 1, 2],
+        );
+        let mut m = crate::net::mbuf::m_devget(&b, 0).expect("a packet");
+        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+        let _ = seen::take();
+        // "Packet too big", its MTU the parameter.
+        send_icmp(&mut m, (2, 0, 1400), AF_INET6);
+        assert_eq!(seen::take(), [(2, 0, 1400)]);
+        let e = one_error(ip6_send_test_take());
+        assert_eq!(e[6], ICMP6);
+        assert_eq!(e[24..40], b[8..24], "to the sender");
+        assert_eq!((e[40], e[41]), (2, 0));
+        assert_eq!(e[44..48], 1400u32.to_be_bytes());
+        assert_eq!(e[48..], b, "the packet quoted");
+        send_icmp(&mut m, (2, 0, 1400), 7);
+        assert!(seen::take().is_empty() && ip6_send_test_take().is_empty());
     }
 }
 /* </TESTS> */
