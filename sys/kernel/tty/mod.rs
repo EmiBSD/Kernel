@@ -236,6 +236,7 @@
 pub mod clist;
 pub mod pty;
 pub mod termios;
+pub mod tty_tty;
 
 use core::fmt;
 use core::marker::PhantomData;

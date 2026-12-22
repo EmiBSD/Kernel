@@ -848,22 +848,13 @@ static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = 
     crate::machine::conf::Devsw([const { Cell::new(bdev_notdef()) }; 18])
 };
 
-/// The host's `cdevsw[]`, amd64's numbering: the rows still legacy that the tests use (ctty
-/// and com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
+/// The host's `cdevsw[]`, amd64's numbering: the row still legacy that the tests use
+/// (com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
 static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-    use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
     use crate::sys::conf::*;
 
     let mut t = [const { Cell::new(cdev_notdef()) }; 101];
-    t[1] = Cell::new(cdev_ctty_init(
-        1,
-        cttyopen,
-        cttyread,
-        cttywrite,
-        cttyioctl,
-        cttykqfilter,
-    ));
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
