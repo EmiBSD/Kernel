@@ -1069,11 +1069,11 @@ pub(crate) mod tests {
     use crate::net::if_::tests::as_user;
     use crate::net::mbuf::tests::shared_zero;
     use crate::net::mbuf::{
-        M_COPYALL, MBUFPL, MCLBYTES, MT_CONTROL, MT_SONAME, m_copym, m_get, mcl_nout,
+        M_COPYALL, MBUFPL, MCLBYTES, MINCLSIZE, MT_CONTROL, MT_SONAME, m_copym, m_get, mcl_nout,
     };
     use crate::net::rtable::{rtable_add, rtable_init_doms, rtable_l2set, rtable_test_reset};
     use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
-    use crate::net::socket::{SoInit, soalloc, soclose, socreate, soshutdown};
+    use crate::net::socket::{SoInit, soalloc, soclose, socreate, sofree, soshutdown};
     use crate::net::unix::tests::{G, So, recvc, send};
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
@@ -1191,11 +1191,21 @@ pub(crate) mod tests {
         .expect("a socket")
     }
 
-    /// A packet of `len` bytes in as many clusters as it needs, each shared with the second
-    /// chain, which tells whether the first was wiped when it was freed ([`wiped`]).
-    fn shared(len: usize) -> (MbufBox, MbufBox) {
-        assert!(len >= MCLBYTES, "too short for clusters");
-        let mut m = m_devget(&vec![0x5a; len], 0).expect("a packet");
+    /// `so`, which [`bare`] made, freed as `socreate` frees a socket whose attach failed: its
+    /// last handle alone does not free a socket.
+    fn free_bare(so: So) {
+        so.st_set(SS_NOFDREF);
+        let kept = sofree(&so, solock(&so), false);
+        assert!(kept.is_none());
+    }
+
+    /// A packet longer than any message, in clusters alone (`m_devget` puts less than
+    /// `MINCLSIZE` in an mbuf without one), each shared with the second chain, which tells
+    /// whether the first was wiped when it was freed ([`wiped`]).
+    fn shared() -> (MbufBox, MbufBox) {
+        const LEN: usize = 2 * MCLBYTES + MINCLSIZE;
+        const { assert!(LEN > PFKEY_MSG_MAXSZ.cast_unsigned() as usize) };
+        let mut m = m_devget(&vec![0x5a; LEN], 0).expect("a packet");
         let copy = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
         (m, copy)
     }
@@ -1290,7 +1300,7 @@ pub(crate) mod tests {
             assert_eq!((so.so_snd.hiwat(), so.so_rcv.hiwat()), (0, 0));
             assert!(!so.has_pcb());
             assert_eq!(tables::<G>().pool.nout(), f.held.pcbs.0);
-            drop(so);
+            free_bare(so);
         }
         f.done(vec![]);
     }
@@ -1341,8 +1351,7 @@ pub(crate) mod tests {
             locked(&so, |w| so.usrreqs().detach(&so, w)),
             Err(Errno::ENOTCONN)
         );
-        so.st_set(SS_NOFDREF);
-        drop(so);
+        free_bare(so);
         f.done(vec![]);
     }
 
@@ -1426,13 +1435,13 @@ pub(crate) mod tests {
         let control = m_get(M_DONTWAIT, MT_CONTROL).expect("an mbuf");
         control.m_len().set(4);
         let nam = m_get(M_DONTWAIT, MT_SONAME).expect("an mbuf");
-        // (length, an address, control data, the answer)
-        for (len, nam, control, want) in [
-            (4104, None, Some(control), Errno::EOPNOTSUPP),
-            (4104, Some(&*nam), None, Errno::EISCONN),
-            (6000, None, None, Errno::EMSGSIZE),
+        // (an address, control data, the answer)
+        for (nam, control, want) in [
+            (None, Some(control), Errno::EOPNOTSUPP),
+            (Some(&*nam), None, Errno::EISCONN),
+            (None, None, Errno::EMSGSIZE),
         ] {
-            let (m, copy) = shared(len);
+            let (m, copy) = shared();
             let mbufs = wiped(&copy).len();
             assert!(mbufs > 1, "the flag of the first mbuf alone would do");
             assert_eq!(wiped(&copy), vec![false; mbufs]);
@@ -1958,7 +1967,7 @@ pub(crate) mod tests {
         let so = bare(SS_PRIV);
         let msg = Builder::new(SADB_ACQUIRE, 0, pid).build();
         assert_eq!(pfkeyv2_dosend(&so, &msg), Err(Errno::EINVAL));
-        drop(so);
+        free_bare(so);
         f.done(Vec::from(socks));
     }
 }
