@@ -1755,7 +1755,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::base::task::{run_next_by_hand, worklist_is_empty};
     use crate::net::if_::tests::{UBUF, as_user, with_smr_thread};
-    use crate::net::if_::{if_clone_destroy, if_ioctl};
+    use crate::net::if_::{if_clone_destroy, if_deactivate, if_ioctl};
     use crate::net::if_pfsync_input::pfsync_input4;
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::pd::testpd::Rng;
@@ -2696,15 +2696,9 @@ pub(crate) mod tests {
     #[test]
     fn the_sync_interface_goes_away() {
         let _g = setup();
-        let (sc, _ifp0, _) = synced();
+        let (sc, ifp0, _) = synced();
         assert_eq!(up(sc), Ok(()));
-        klocked(|| {
-            with_smr_thread(|| {
-                netlock::lock();
-                pfsync_syncif_detach(sc);
-                netlock::unlock();
-            });
-        });
+        klocked(|| with_smr_thread(|| if_deactivate(ifp0)));
         assert!(!sc.running() && !pfsync_is_up());
         assert_eq!(sc.sc_if.if_flags.get() & IFF_UP, 0);
         assert_eq!(sc.sc_sync_ifidx.get(), 0);
@@ -2718,7 +2712,7 @@ pub(crate) mod tests {
     #[test]
     fn the_sync_interface_s_detach_holds_pfsync0() {
         let _g = setup();
-        let (sc, _, _) = synced();
+        let (sc, ifp0, _) = synced();
         assert_eq!(up(sc), Ok(()));
         let ifp = &sc.sc_if;
         let before = ifp.rt().if_refcnt.read();
@@ -2737,13 +2731,7 @@ pub(crate) mod tests {
                 }
                 least
             });
-            klocked(|| {
-                with_smr_thread(|| {
-                    netlock::lock();
-                    pfsync_syncif_detach(sc);
-                    netlock::unlock();
-                });
-            });
+            klocked(|| with_smr_thread(|| if_deactivate(ifp0)));
             done.store(true, Ordering::SeqCst);
             other.join().expect("the other CPU")
         });
