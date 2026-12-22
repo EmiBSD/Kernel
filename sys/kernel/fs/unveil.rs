@@ -64,6 +64,9 @@
 //! - [`unveil_check_final`] goes over at most as many slots as the process has: the covers can
 //!   form a ring once directories have been renamed between two `unveil(2)`s, and the C goes
 //!   round it for ever with the kernel lock held (722).
+//! - A new process gets its slots' vnodes in the hold of the kernel lock that lists it, where
+//!   the C gives them to it and then sleeps (the descriptors, the address space) before
+//!   `allprocess` has it: an unmount in between does not find it (649).
 //!
 //! ## Redesign
 //! - LZ's `ps_uvpaths` was a raw pointer to an array from `mallocarray`, borrowed on the claim
@@ -82,6 +85,8 @@
 //! - `unveil_add_name` adds a name or replaces the flags of the one there, under one hold of
 //!   the names' lock; the C looks the name up under the lock, writes its flags with no lock,
 //!   and takes the lock again to add.
+//! - `unveil_copy` is two functions: the names, which allocate, and the vnodes, which do not
+//!   ([`unveil_copy_names`], [`unveil_copy_vnodes`]; the deviation above).
 //! - `unveil_removevnode` walks `allprocess` once under one reader of the kernel lock: its own
 //!   reference makes every `vrele` of the walk a decrement that cannot sleep. LZ's walk started
 //!   over after each process.
@@ -309,8 +314,10 @@ pub fn unveil_destroy<G: ProcGlue>(ps: &Process<G>) {
     ps.ps_uvactive.set(false);
 }
 
-/// `unveil_copy(parent, child)`: the new process gets its parent's unveils (`fork1`).
-pub fn unveil_copy<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
+/// `unveil_copy(parent, child)`, first half (`fork1`): the child's table, and its parent's
+/// names in it. It sleeps in the allocations; the child's slots are none until
+/// [`unveil_copy_vnodes`].
+pub fn unveil_copy_names<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
     child.ps_uvdone.set(parent.ps_uvdone.get());
     let from = slots(parent);
     if from.is_empty() {
@@ -318,13 +325,31 @@ pub fn unveil_copy<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
     }
 
     for (from, to) in from.iter().zip(table(child)) {
+        let copied = copy_names(from, to);
+        child.ps_uvncount.set(child.ps_uvncount.get() + copied);
+    }
+}
+
+/// `unveil_copy(parent, child)`, second half: the child's slots, with a use count and a
+/// `v_uvcount` of its own on each directory its parent still has unveiled. `_w` is the witness
+/// the child is put on `allprocess` with: nothing sleeps in between, so an unmount finds the
+/// child there or came before and took the directories from its parent.
+pub fn unveil_copy_vnodes<G: ProcGlue>(
+    _w: &klock::KernelWitness,
+    parent: &Process<G>,
+    child: &Process<G>,
+) {
+    let from = slots(parent);
+    let Some(to) = child.ps_uvpaths.get() else {
+        return;
+    };
+
+    for (from, to) in from.iter().zip(to.iter()) {
         if let Some(vp) = from.uv_vp.get() {
             vref(vp);
             vp.set_uvcount(vp.uvcount() + 1);
             to.uv_vp.set(Some(vp));
         }
-        let copied = copy_names(from, to);
-        child.ps_uvncount.set(child.ps_uvncount.get() + copied);
         to.uv_flags.set(from.uv_flags.get());
         to.set_cover(from.cover());
     }
@@ -719,8 +744,8 @@ mod tests {
     // relative paths; the tables of OpenBSD's regress (`access`, `syscalls`,
     // `unveil-unmount`); random unveils and lookups against a model of the manual page;
     // fork's copy, exec's and exit's destroy and unmount's `unveil_removevnode`, which give
-    // back every reference they took; and the three loops the C can run for ever or into a
-    // NULL vnode (docs/OPENBSD_BUGS.md 720 to 722).
+    // back every reference they took; an unmount in the middle of a fork; and the three loops
+    // the C can run for ever or into a NULL vnode (docs/OPENBSD_BUGS.md 649, 720 to 722).
 
     use std::collections::{BTreeMap, VecDeque};
     use std::vec::Vec;
@@ -757,6 +782,12 @@ mod tests {
     /// `unveil(path, permissions)`.
     fn unveil(p: &T, path: &[u8], permissions: &[u8]) -> Result<(), Errno> {
         sys_unveil(p, up(0, path), up(1, permissions))
+    }
+
+    /// Both halves of `unveil_copy`, as `fork1` runs them.
+    fn unveil_copy(parent: &Process<G>, child: &Process<G>) {
+        unveil_copy_names(parent, child);
+        unveil_copy_vnodes(&klock::witness(), parent, child);
     }
 
     /// `unveil(NULL, NULL)`.
@@ -1222,6 +1253,69 @@ mod tests {
             all.remove(&mut w, pr);
         }
 
+        unveil_destroy(&child);
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+        assert_eq!(usecounts(), before);
+    }
+
+    /// A file system unmounted while `fork1` sleeps between the two halves of the copy
+    /// (docs/OPENBSD_BUGS.md 649: the C's child has the vnodes by then, and the unmount, which
+    /// does not find it on `allprocess`, leaves them to it): the unmount succeeds, and the child
+    /// gets what its parent still has.
+    #[test]
+    fn an_unmount_during_a_fork_reaches_the_new_process() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let umount = another_thread(2);
+        let all = &TestGlue::tables().allprocess;
+        all.insert_head(&mut klock::witness(), p.process_ref().as_pin());
+        let before = usecounts();
+        let dev = testfs::vget_node(rootvnode::<G>().and_then(Vnode::mount).unwrap(), DEV).unwrap();
+        let _ = crate::fs::vops::vop_unlock(dev);
+        let mp = mount_on(dev);
+        assert_eq!(unveil(p, b"/a/c", b"rw"), Ok(()));
+        assert_eq!(unveil(p, b"/dev/a", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/dev/a/b", b"w"), Ok(()));
+        assert_eq!(unveil(p, b"/a/b", b"x"), Ok(()));
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        assert_eq!(slots(pr).len(), 3);
+
+        let child: ProcessRef<G> = process_alloc(3, ());
+        unveil_copy_names(pr, &child);
+        assert_eq!(sys_unmount(umount, up(2, b"/dev"), 0), Ok(()));
+        assert!(!mp.is_listed());
+        {
+            let mut w = klock::witness();
+            unveil_copy_vnodes(&w, pr, &child);
+            all.insert_head(&mut w, child.as_pin());
+        }
+
+        // Every slot as the parent's, the one the unmount emptied among them.
+        assert_eq!(slots(&child).len(), 3);
+        assert_eq!(child.ps_uvncount.get(), pr.ps_uvncount.get());
+        for (of, to) in slots(pr).iter().zip(slots(&child)) {
+            assert!(to.is_of(of.uv_vp.get()));
+            assert_eq!(to.uv_flags.get(), of.uv_flags.get());
+            assert_eq!(to.cover(), of.cover());
+            let names = |uv: &Unveil<G>| -> Vec<(Vec<u8>, u8)> {
+                let names = uv.uv_names.read();
+                let names = names.as_deref().unwrap_or(&[]);
+                names.iter().map(|n| (n.name().to_vec(), n.flags)).collect()
+            };
+            assert_eq!(names(to), names(of));
+        }
+        assert!(slots(&child)[1].uv_vp.is_none());
+        assert_eq!((uvcounts()[C], uvcounts()[A]), (2, 2));
+
+        // From here on an unmount finds it.
+        unveil_removevnode(vnode_of(C).unwrap());
+        assert!(slots(&child)[0].uv_vp.is_none());
+        {
+            let mut w = klock::witness();
+            all.remove(&mut w, &child);
+            all.remove(&mut w, pr);
+        }
         unveil_destroy(&child);
         unveil_destroy(pr);
         assert_eq!(uvcounts(), [0; N]);

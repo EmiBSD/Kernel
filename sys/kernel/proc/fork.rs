@@ -75,6 +75,9 @@
 //! - `prof_fork` and `startprofclock` (`subr_prof.c`) are reported once.
 //! - The pid is chosen before the process is made (`process_alloc(allocpid())`): the C's
 //!   is not in the pid hash until `fork1` inserts it either.
+//! - A new process gets the vnodes of its parent's unveils in the hold of the kernel lock that
+//!   puts it on `allprocess`; the C gives them to it before the sleeps of the copy, and an
+//!   unmount in between does not find it (docs/OPENBSD_BUGS.md 649).
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -134,6 +137,7 @@ use sysdefs::base::types::{Pid, Uid};
 use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
+use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::resource::RLIMIT_NPROC;
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
@@ -546,8 +550,8 @@ fn process_new<G: ProcGlue>(
     if let Some(vp) = tvp {
         crate::fs::subr::vref(vp);
     }
-    // copy unveil if unveil is active
-    crate::fs::unveil::unveil_copy(parent, pr);
+    // copy unveil if unveil is active: the names now, the vnodes once nothing sleeps any more
+    unveil_copy_names(parent, pr);
 
     pr.ps_flags.store(
         parent.ps_flags.load(Ordering::Relaxed) & PS_FLAGS_INHERITED_ON_FORK,
@@ -608,11 +612,15 @@ fn process_new<G: ProcGlue>(
     // mark as embryo to protect against others
     pr.ps_flags.fetch_or(PS_EMBRYO, Ordering::Relaxed);
 
+    // The unveils' vnodes, in the hold of the kernel lock that lists the process: an unmount
+    // takes them from every process on allprocess, and must not find this one missing.
+    let mut w = klock::witness();
+    unveil_copy_vnodes(&w, parent, pr);
+
     // Force visibility of all of the above changes
     fence(Ordering::Release); // membar_producer()
 
     // it's sufficiently inited to be globally visible
-    let mut w = klock::witness();
     G::tables().allprocess.insert_head(&mut w, pr.as_pin());
 }
 

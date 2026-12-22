@@ -24038,7 +24038,7 @@ rust = "sys/kernel/proc/fork.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_fork.rs"]
 status = "redesigned"
-notes = "N8.9a: unveil_copy directly, process_forked gone; N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
+notes = "N8.9a: unveil_copy_names and unveil_copy_vnodes directly, process_forked gone; the vnodes in the hold that lists the process; N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
 
 [[module.fn]]
 lz = "sys/kern/kern_fork.rs::pin_copy"
@@ -29182,6 +29182,11 @@ reason = "a name is owned by its slot's array: dropping it, or the array, frees 
 lz = "sys/kern/kern_unveil.rs::unveil_add_name_unlocked"
 native = ["unveil_add_name"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unveil_copy"
+native = ["unveil_copy_names", "unveil_copy_vnodes"]
+kind = "split"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
