@@ -473,3 +473,27 @@ the arrays they thread (N7.7c). A private copy of the shape `IdxQueue` gives sof
 | `Fifo::head.is_some()` | `!SIMPLEQ_EMPTY` | O(1) |
 | `mpi_free_slot` (push on `free`, `mpi_put_ccb`'s tail) | `SLIST_INSERT_HEAD` | O(1) |
 | `MpiIo::io_get` (pop from `free`, `mpi_get_ccb`) | `SLIST_FIRST` + `SLIST_REMOVE_HEAD` | O(1) |
+
+## `ClassTbl` (`sys/kernel/net/hfsc.rs`: HFSC's classes by slot)
+
+The class table of one interface (`hif_class_tbl`, an `MArray` of `PoolBox`es) with the lists
+threaded through it by slot: a parent's children (`cl_children`, `cl_siblings`), its active
+children by virtual time (`cl_actc`) and the interface's classes with a deadline by eligible
+time (`hif_eligible`), the C's two sorted `TAILQ`s (N8.5d). A step from one class to another
+costs what the C's pointer does and one bounds and `None` check of the slot.
+
+| Method | C | Order |
+|---|---|---|
+| `cl(ix)`, `cl_mut(ix)` | the pointer | O(1) |
+| `find(handle)` | `hfsc_clh2cph` | O(1) in the handle's own slot, else O(slots), as the C |
+| `next_class(ix)` | `hfsc_nextclass` | O(1) amortized over a walk of the tree |
+| `list_iter` | `TAILQ_FOREACH` | O(1) a step |
+| `list_insert` | `hfsc_ellist_insert`, `hfsc_actlist_insert` | O(1) at the tail, tried first, else O(n) from the head |
+| `list_insert_at`, `list_remove` | `TAILQ_INSERT_BEFORE`/`_TAIL`, `TAILQ_REMOVE` | O(1) |
+| `list_move(ix, next)` | `hfsc_ellist_update`, `hfsc_actlist_update` | O(1) to the tail, tried first, else O(n) from the next class on |
+| `first_fit` | `hfsc_actlist_firstfit` | O(n) worst |
+| `init_vf`, `update_vf` | `hfsc_init_vf`, `hfsc_update_vf` | O(depth), and at each level the list steps above and `update_cfmin`'s O(active children) |
+
+fq_codel's flows (`sys/kernel/net/fq_codel.rs`) are the same shape: an `MArray` of flows with
+two queues of them threaded by index (`FlowQ`: `newq`, `oldq`, the C's `SIMPLEQ`s), `push` and
+`pop` O(1); an enqueue past the limit looks at every flow for the longest, O(flows), as the C.
