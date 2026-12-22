@@ -78,7 +78,8 @@
 //!   an HMAC they are its keyed state less the public initial one.
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
-//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
+//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash, by
+//!   `clone_from` when the prefix is a secret: it copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -91,6 +92,8 @@
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
+use crate::base::clone::clone_in_place;
+
 /// `MD5_BLOCK_LENGTH`.
 pub const MD5_BLOCK_LENGTH: usize = 64;
 /// `MD5_DIGEST_LENGTH`.
@@ -100,7 +103,7 @@ pub const MD5_DIGEST_LENGTH: usize = 16;
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Md5Ctx {
     /// `state`: the four chaining words.
     state: [u32; 4],
@@ -109,6 +112,12 @@ pub struct Md5Ctx {
     /// `buffer`: input buffer.
     buffer: [u8; MD5_BLOCK_LENGTH],
 }
+
+clone_in_place!(Md5Ctx {
+    state,
+    count,
+    buffer
+});
 
 impl Default for Md5Ctx {
     fn default() -> Self {

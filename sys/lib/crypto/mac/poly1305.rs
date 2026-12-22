@@ -79,13 +79,15 @@
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
+use crate::base::clone::clone_in_place;
+
 /// `poly1305_block_size`.
 #[allow(non_upper_case_globals)] // the C's lower-case macro name, verbatim
 pub const poly1305_block_size: usize = 16;
 
 /// `poly1305_state`: the clamped key `r`, the accumulator `h`, the final pad, and the partial
 /// block waiting for more input. Started by [`Poly1305State::init`]; zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Poly1305State {
     /// `r`: the clamped first half of the key, five 26-bit limbs.
     pub r: [u64; 5],
@@ -100,6 +102,15 @@ pub struct Poly1305State {
     /// `final`: set while the last, padded block is processed (it has no high bit).
     pub final_: bool,
 }
+
+clone_in_place!(Poly1305State {
+    r,
+    h,
+    pad,
+    leftover,
+    buffer,
+    final_
+});
 
 impl Drop for Poly1305State {
     /// Wipes the key, the accumulator and the partial block (`docs/IDIOMS.md`: a key

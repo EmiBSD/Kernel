@@ -37857,6 +37857,10 @@ reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vect
 upstream = ["regress/sys/crypto/chachapoly/chachapoly_test.c"]
 
 [[extra]]
+rust = "sys/lib/crypto/base/clone.rs"
+reason = "N8.1b: clone_in_place!, the Clone of the crypto leaf crate's contexts whose clone_from copies field by field into the caller's place, as the C's bcopy of a context does (cryptosoft's sw_ictx, pf's pf_tcp_secret_ctx); a derived one leaves a copy of a keyed state on the stack; no C or LZ file"
+
+[[extra]]
 rust = "sys/lib/crypto/base/assert.rs"
 reason = "N8.1 (decision 59): the crypto leaf crate's KASSERT(9), hal's shape (sys/hal/assert.rs): under feature diagnostic a failed check panics with __assert's message, otherwise the expression is type-checked and not evaluated; blake2s's three checks, which named bsd's kassert! before the move"
 

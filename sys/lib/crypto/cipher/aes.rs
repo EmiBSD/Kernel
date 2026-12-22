@@ -130,6 +130,9 @@
 //!   from another crate now.
 
 use hal::mem::explicit_bzero_pod;
+
+use crate::base::clone::clone_in_place;
+
 use sysdefs::base::errno::Errno;
 
 /// `AES_MAXROUNDS`.
@@ -140,7 +143,7 @@ const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x
 
 /// `AES_CTX`: the compressed and the expanded bitsliced subkeys, and the number of rounds.
 /// Keyed by [`AesCtx::set_key`]; zeroed when dropped.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AesCtx {
     /// `sk`: the compressed subkeys.
     pub sk: [u32; 60],
@@ -150,6 +153,12 @@ pub struct AesCtx {
     /// `num_rounds`: 10, 12 or 14.
     pub num_rounds: usize,
 }
+
+clone_in_place!(AesCtx {
+    sk,
+    sk_exp,
+    num_rounds
+});
 
 impl Default for AesCtx {
     fn default() -> Self {

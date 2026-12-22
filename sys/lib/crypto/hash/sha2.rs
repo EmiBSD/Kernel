@@ -126,7 +126,7 @@
 //!   context"): [`Sha256Ctx`] and the shared `Sha512Core` (so [`Sha384Ctx`] and
 //!   [`Sha512Ctx`] through it). A by-value pass or a context dropped before `finalize` leaves
 //!   no copy of the message state behind; `Clone` stays for the callers that fork a prefixed
-//!   hash (the TCP ISS secret).
+//!   hash (pf's ISS secret), by `clone_from`, which copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -138,6 +138,8 @@
 //!   before. No context is made `Copy` to be wiped whole.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
+
+use crate::base::clone::clone_in_place;
 
 /// `SHA256_BLOCK_LENGTH`.
 pub const SHA256_BLOCK_LENGTH: usize = 64;
@@ -293,7 +295,7 @@ const SHA512_INITIAL_HASH_VALUE: [u64; 8] = [
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Sha256Ctx {
     /// `state.st32`: the eight chaining words.
     state: [u32; 8],
@@ -302,6 +304,12 @@ pub struct Sha256Ctx {
     /// `buffer`: the partial block.
     buffer: [u8; SHA256_BLOCK_LENGTH],
 }
+
+clone_in_place!(Sha256Ctx {
+    state,
+    bitcount,
+    buffer
+});
 
 impl Default for Sha256Ctx {
     fn default() -> Self {
@@ -431,7 +439,7 @@ impl Sha256Ctx {
 /// `SHA2_CTX` as SHA-384 and SHA-512 use it: the 64-bit state, the 128-bit bit count and the
 /// 128-byte buffer, with the update and padding the two hashes share. Not `Copy`: dropping
 /// it wipes it, and with it a [`Sha384Ctx`] or [`Sha512Ctx`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Sha512Core {
     /// `state.st64`: the eight chaining words.
     state: [u64; 8],
@@ -440,6 +448,12 @@ struct Sha512Core {
     /// `buffer`: the partial block.
     buffer: [u8; SHA512_BLOCK_LENGTH],
 }
+
+clone_in_place!(Sha512Core {
+    state,
+    bitcount,
+    buffer
+});
 
 impl Default for Sha512Core {
     fn default() -> Self {
@@ -574,8 +588,10 @@ impl Sha512Core {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it (`Sha512Core`'s `Drop`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Sha384Ctx(Sha512Core);
+
+clone_in_place!(Sha384Ctx { 0 });
 
 impl Sha384Ctx {
     /// `SHA384Init`.
@@ -606,8 +622,10 @@ impl Sha384Ctx {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it (`Sha512Core`'s `Drop`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Sha512Ctx(Sha512Core);
+
+clone_in_place!(Sha512Ctx { 0 });
 
 impl Sha512Ctx {
     /// `SHA512Init`.

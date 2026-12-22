@@ -94,6 +94,7 @@
 
 use hal::mem::explicit_bzero;
 
+use crate::base::clone::clone_in_place;
 use crate::cipher::aes::AesCtx;
 use sysdefs::base::errno::Errno;
 
@@ -106,7 +107,7 @@ pub const GMAC_DIGEST_LEN: usize = 16;
 const AESCTR_NONCESIZE: usize = 4;
 
 /// `GHASH_CTX`: the hash subkey and the running hash. Zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct GhashCtx {
     /// `H`: hash subkey.
     pub h: [u8; GMAC_BLOCK_LEN],
@@ -115,6 +116,8 @@ pub struct GhashCtx {
     /// `Z`: initial state.
     pub z: [u8; GMAC_BLOCK_LEN],
 }
+
+clone_in_place!(GhashCtx { h, s, z });
 
 impl Drop for GhashCtx {
     /// Wipes the subkey and the state (`docs/IDIOMS.md`: a key schedule is zeroed when
@@ -159,7 +162,7 @@ impl GhashCtx {
 
 /// `AES_GMAC_CTX`: an authentication in progress. Its key and hash state are zeroed when it
 /// drops.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct AesGmacCtx {
     /// `ghash`.
     pub ghash: GhashCtx,
@@ -168,6 +171,8 @@ pub struct AesGmacCtx {
     /// `J`: counter block.
     pub j: [u8; GMAC_BLOCK_LEN],
 }
+
+clone_in_place!(AesGmacCtx { ghash, k, j });
 
 impl Drop for AesGmacCtx {
     /// Wipes the counter block (salt, IV) with the rest of the context: the C's

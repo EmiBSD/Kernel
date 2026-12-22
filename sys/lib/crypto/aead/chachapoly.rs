@@ -102,6 +102,7 @@
 use hal::mem::explicit_bzero;
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 
+use crate::base::clone::clone_in_place;
 use crate::cipher::chacha_private::{ChachaCtx, hchacha20};
 use crate::mac::poly1305::{Poly1305State, poly1305_block_size};
 use sysdefs::base::errno::Errno;
@@ -136,13 +137,15 @@ const PAD0: [u8; 16] = [0; 16];
 
 /// `struct chacha20_ctx`: the cipher's key schedule for the `enc_xform` (`block`) and the
 /// counter and salt words (`nonce`). Keyed by [`Chacha20Ctx::set_key`]; zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Chacha20Ctx {
     /// `block`: the ChaCha state.
     pub block: ChachaCtx,
     /// `nonce`: the block counter (4 bytes) and the salt (4 bytes).
     pub nonce: [u8; CHACHA20_NONCE],
 }
+
+clone_in_place!(Chacha20Ctx { block, nonce });
 
 impl Drop for Chacha20Ctx {
     /// Wipes the counter and salt (`block` wipes itself): the C's `explicit_bzero` of the
@@ -189,7 +192,7 @@ impl Chacha20Ctx {
 }
 
 /// `CHACHA20_POLY1305_CTX`: an IPsec AEAD in progress (RFC 7634). Zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Chacha20Poly1305Ctx {
     /// `key`: the one-time Poly1305 key, the first keystream bytes of the message.
     pub key: [u8; POLY1305_KEYLEN],
@@ -200,6 +203,13 @@ pub struct Chacha20Poly1305Ctx {
     /// `poly`.
     pub poly: Poly1305State,
 }
+
+clone_in_place!(Chacha20Poly1305Ctx {
+    key,
+    nonce,
+    chacha,
+    poly
+});
 
 impl Drop for Chacha20Poly1305Ctx {
     /// Wipes the one-time key and the counter and salt (the states wipe themselves): the C's

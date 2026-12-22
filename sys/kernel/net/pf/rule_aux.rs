@@ -384,7 +384,9 @@ pub fn pf_calc_mss(
 /// routing domain, ports and addresses; its first word as the machine reads it.
 pub fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
     let (sport, dport) = hdr_ports(pd);
-    let mut ctx = prefix.clone();
+    // The C's struct copy: `prefix` holds the secret, so it is copied in place.
+    let mut ctx = Sha512Ctx::default();
+    ctx.clone_from(prefix);
     ctx.update(&pd.rdomain.to_ne_bytes());
     ctx.update(&sport.to_ne_bytes());
     ctx.update(&dport.to_ne_bytes());

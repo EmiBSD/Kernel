@@ -4766,7 +4766,7 @@ pub fn sr_set_bootuuid(uuid: &[u8; SR_UUID_MAX]) {
 /// `memcpy(&sr_bootkey, prop, sizeof(sr_bootkey))`: machdep's copy of the boot volume's
 /// mask key (machdep wipes its own).
 pub fn sr_set_bootkey(key: &[u8; SR_CRYPTO_MAXKEYBYTES]) {
-    SR_BOOT.lock().key = *key;
+    SR_BOOT.lock().key.copy_from_slice(key);
 }
 
 /// `sr_bootuuid`, read.

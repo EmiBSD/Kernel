@@ -72,7 +72,8 @@
 //!   name.
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
-//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
+//!   the message state behind; `Clone` stays for a caller that forks a prefixed hash, by
+//!   `clone_from` when the prefix is a secret: it copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -84,6 +85,8 @@
 //!   before. No context is made `Copy` to be wiped whole.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
+
+use crate::base::clone::clone_in_place;
 
 /// `RMD160_BLOCK_LENGTH`.
 pub const RMD160_BLOCK_LENGTH: usize = 64;
@@ -141,7 +144,7 @@ static PADDING: [u8; 64] = {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Rmd160Ctx {
     /// `state`: the five chaining words.
     state: [u32; 5],
@@ -150,6 +153,12 @@ pub struct Rmd160Ctx {
     /// `buffer`: input buffer.
     buffer: [u8; RMD160_BLOCK_LENGTH],
 }
+
+clone_in_place!(Rmd160Ctx {
+    state,
+    count,
+    buffer
+});
 
 impl Default for Rmd160Ctx {
     fn default() -> Self {

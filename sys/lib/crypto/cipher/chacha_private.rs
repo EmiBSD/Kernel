@@ -83,13 +83,17 @@ use core::fmt;
 
 use hal::mem::explicit_bzero_pod;
 
+use crate::base::clone::clone_in_place;
+
 /// `chacha_ctx`: the sixteen-word state (constants, key, counter, IV). Zeroed when dropped;
 /// its `Debug` prints no word of it.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ChachaCtx {
     /// `input`: the state words.
     pub input: [u32; 16],
 }
+
+clone_in_place!(ChachaCtx { input });
 
 impl Drop for ChachaCtx {
     /// Wipes the state (`docs/IDIOMS.md`: a key schedule is zeroed when dropped).

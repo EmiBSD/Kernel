@@ -189,11 +189,11 @@ pub const AES_XTS_ALPHA: u8 = 0x87;
 pub const XFORM_IVSIZE: usize = 8;
 
 /// `union authctx`: the context of a hash or MAC in progress, made by its row
-/// ([`AuthHash::ctx`], the C's `Init`). Cloned onto the stack for a packet; each context wipes
-/// itself when dropped.
+/// ([`AuthHash::ctx`], the C's `Init`). Copied onto the stack for a packet by
+/// [`AuthCtx::copy_from`], and not `Clone`: a keyed one returned by value would be left behind
+/// where it was made. Each context wipes itself when dropped.
 // The C union is as big as its largest member too.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone)]
 pub enum AuthCtx {
     /// `md5ctx`.
     Md5(Md5Ctx),
@@ -245,6 +245,23 @@ impl AuthCtx {
             | AuthCtx::Sha256(_)
             | AuthCtx::Sha384(_)
             | AuthCtx::Sha512(_) => kpanic(format_args!("xform: a hash has no Reinit")),
+        }
+    }
+
+    /// `bcopy(sw_ictx, &ctx, axf->ctxsize)`: this context, one of the same row, becomes a copy
+    /// of `source` where it lives. `panic(9)` for a context of another row, which the C would
+    /// read as its own.
+    pub fn copy_from(&mut self, source: &AuthCtx) {
+        match (self, source) {
+            (AuthCtx::Md5(x), AuthCtx::Md5(y)) => x.clone_from(y),
+            (AuthCtx::Sha1(x), AuthCtx::Sha1(y)) => x.clone_from(y),
+            (AuthCtx::Rmd160(x), AuthCtx::Rmd160(y)) => x.clone_from(y),
+            (AuthCtx::Sha256(x), AuthCtx::Sha256(y)) => x.clone_from(y),
+            (AuthCtx::Sha384(x), AuthCtx::Sha384(y)) => x.clone_from(y),
+            (AuthCtx::Sha512(x), AuthCtx::Sha512(y)) => x.clone_from(y),
+            (AuthCtx::AesGmac(x), AuthCtx::AesGmac(y)) => x.clone_from(y),
+            (AuthCtx::Chacha20Poly1305(x), AuthCtx::Chacha20Poly1305(y)) => x.clone_from(y),
+            _ => kpanic(format_args!("xform: a context of another algorithm")),
         }
     }
 
@@ -1444,6 +1461,45 @@ mod tests {
     #[should_panic(expected = "a hash has no Reinit")]
     fn a_hash_has_no_reinit() {
         (auth_hash_hmac_sha1_96.ctx)().reinit(&[0; 8]);
+    }
+
+    #[test]
+    fn a_context_copied_for_a_packet_goes_on_as_the_session_s() {
+        for axf in [
+            &auth_hash_hmac_md5_96,
+            &auth_hash_hmac_sha1_96,
+            &auth_hash_hmac_ripemd_160_96,
+            &auth_hash_hmac_sha2_256_128,
+            &auth_hash_hmac_sha2_384_192,
+            &auth_hash_hmac_sha2_512_256,
+            &auth_hash_gmac_aes_256,
+            &auth_hash_chacha20_poly1305,
+        ] {
+            let mut session = (axf.ctx)();
+            if session.setkey(&[7; 36]).is_ok() {
+                session.reinit(&[1; 8]);
+            }
+            session.update(b"the padded key");
+            // The packet's variable, used twice as by an HMAC's two states.
+            let mut ctx = (axf.ctx)();
+            let mut digests = [[0u8; AALG_MAX_RESULT_LEN]; 3];
+            for digest in &mut digests[..2] {
+                ctx.copy_from(&session);
+                ctx.update(b"packet");
+                ctx.finalize(digest);
+            }
+            session.update(b"packet");
+            session.finalize(&mut digests[2]);
+            assert_ne!(digests[0], [0; AALG_MAX_RESULT_LEN]);
+            assert_eq!(digests[0], digests[1]);
+            assert_eq!(digests[0], digests[2]);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a context of another algorithm")]
+    fn a_context_is_copied_within_its_row() {
+        (auth_hash_hmac_sha1_96.ctx)().copy_from(&(auth_hash_hmac_md5_96.ctx)());
     }
 
     #[test]
