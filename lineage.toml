@@ -15833,7 +15833,12 @@ rust = "sys/kernel/net/pf/src_node.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, which marks the state's item instead of freeing it (OPENBSD_BUGS); the removal comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); the removal comes with run 2"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_rm_src_node"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PfState::rm_src_node", "sys/bsd/net/pf.rs::pf_state_rm_src_node"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/pf/export.rs"

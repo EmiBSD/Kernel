@@ -53,8 +53,9 @@
 
 /* <CODE> */
 //! pf's source nodes (`pf.c`, N8.5e): the rate thresholds, the node that tracks a source for
-//! a rule, a state's node of a kind, and a state that loses one. A node's removal, the
-//! connection limit and what a dying state gives back come with run 2.
+//! a rule, and a state's node of a kind (a state that loses one is
+//! [`PfState::rm_src_node`]). A node's removal, the connection limit and what a dying state
+//! gives back come with run 2.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -146,12 +147,6 @@ pub fn pf_check_threshold(t: &PfThresholdCell) -> bool {
 /// `pf_get_src_node`: the state's source node of kind `type_` (`PF_SN_*`).
 pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> {
     st.src_nodes().find(|sn| usize::from(sn.type_) == type_)
-}
-
-/// `pf_state_rm_src_node`: the state `st` no longer has the source node `sn`, if it had it,
-/// and the node counts one state less.
-pub fn pf_state_rm_src_node(pf: &PfWrite, st: &PfState, sn: &PfSrcNode) {
-    st.rm_src_node(pf, sn);
 }
 
 /// `pf_insert_src_node`: `sn` the node that tracks the source `src` of family `af` for
@@ -473,7 +468,7 @@ mod tests {
         assert!(!ok && PoolArc::ptr_eq(sn.as_ref().unwrap(), &one));
         assert_eq!(limits(), (l_nodes + 1, l_states + 1));
         // One state less and it goes on.
-        pf_state_rm_src_node(&w, &states[0], &one);
+        states[0].rm_src_node(&w, &one);
         assert!(insert(&mut w, &r, PF_SN_NONE, &v4(1, 0)).is_some());
         drop((states, sn));
         unlink(&mut w, one);
@@ -520,17 +515,17 @@ mod tests {
         let at: Vec<&PfSrcNodeRef> = st.src_nodes().collect();
         assert_eq!(at.len(), 2);
 
-        pf_state_rm_src_node(&w, &st, &one);
+        st.rm_src_node(&w, &one);
         assert_eq!((count(&one, &w), count(&two, &w)), (1, 1));
         // Not had any more: nothing to take.
-        pf_state_rm_src_node(&w, &st, &one);
+        st.rm_src_node(&w, &one);
         assert_eq!(count(&one, &w), 1);
         assert!(pf_get_src_node(&st, PF_SN_NONE).is_none());
         assert!(pf_get_src_node(&st, PF_SN_ROUTE).is_some());
         assert_eq!(st.src_nodes().count(), 1);
         assert!(pf_get_src_node(&bystander, PF_SN_NONE).is_some());
 
-        pf_state_rm_src_node(&w, &bystander, &one);
+        bystander.rm_src_node(&w, &one);
         assert_eq!(count(&one, &w), 0);
         unlink(&mut w, one);
         // Off the tree, its last handles the items' of the two states.

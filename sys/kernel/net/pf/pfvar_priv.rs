@@ -559,13 +559,14 @@ impl PfState {
     }
 
     /// The state's source nodes (`SLIST_FOREACH(sni, &st->src_nodes, next)`, `sni->sn`), but
-    /// for those `pf_state_rm_src_node` took.
+    /// for those [`PfState::rm_src_node`] took.
     pub fn src_nodes(&self) -> impl Iterator<Item = &PfSrcNodeRef> {
         self.src_nodes.iter().filter_map(PfSnItem::live)
     }
 
-    /// `pf_state_rm_src_node`: takes `sn` from the state, which counts one state less.
-    /// Nothing for a state that does not have it.
+    /// `pf_state_rm_src_node`: the state no longer has the source node `sn`, if it had it,
+    /// and the node counts one state less. The state's list is this module's own, so that no
+    /// reader of it can miss the mark.
     pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
         for sni in self.src_nodes.iter() {
             if sni.live().is_some_and(|have| core::ptr::eq(&**have, sn)) {
