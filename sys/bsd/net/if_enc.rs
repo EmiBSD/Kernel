@@ -646,3 +646,172 @@ pub(crate) fn enc_reset() {
     t.by_unit.clear();
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // The kernel's enc(4) (`kernel::net::if_enc`, unwired until N8.7) against this one, which
+    // runs the image: the same random creations, routing domain moves and requests on each,
+    // with the same answers, the same tables and the same interfaces after every step. One
+    // after the other, since an interface's name is the layer's. Goes with this file.
+
+    use std::format;
+    use std::string::String;
+    use std::vec::Vec;
+
+    use hal::sync::netlock::lend_detached;
+    use kernel::net::if_var::Cloner;
+
+    use super::*;
+    use crate::sys::sockio::SIOCSIFMTU;
+
+    /// One of the two implementations.
+    struct Side {
+        cloner: fn(i32) -> Result<(), Errno>,
+        destroy: fn(&'static Ifnet) -> Result<(), Errno>,
+        getif: fn(u32, u32) -> Option<&'static Ifnet>,
+        getifa: fn(u32, u32) -> Option<IfaddrRef>,
+    }
+
+    static LEGACY: Side = Side {
+        cloner: |unit| Cloner::create(&ENC_CLONER, unit),
+        destroy: enc_clone_destroy,
+        getif: enc_getif,
+        getifa: enc_getifa,
+    };
+
+    static NATIVE: Side = Side {
+        cloner: |unit| kernel::net::if_enc::ENC_CLONER.create(unit),
+        destroy: kernel::net::if_enc::enc_clone_destroy,
+        getif: |r, u| lend_detached(|net| kernel::net::if_enc::enc_getif(&net.reader(), r, u)),
+        getifa: |r, u| lend_detached(|net| kernel::net::if_enc::enc_getifa(&net.reader(), r, u)),
+    };
+
+    /// What `side` shows of its interfaces, under the net lock.
+    fn state(side: &Side, made: &[&'static Ifnet]) -> String {
+        let name = |ifp: &Ifnet| {
+            ifp.if_xname
+                .with_str(|n| String::from_utf8_lossy(n).into_owned())
+        };
+        let mut s = String::new();
+        for r in (0..5).chain([255, 256, u32::MAX]) {
+            for u in (0..10).chain([4096, 4097, u32::MAX]) {
+                if let Some(ifp) = (side.getif)(r, u) {
+                    s += &format!("{r}/{u}={} ", name(ifp));
+                }
+                if let Some(ifa) = (side.getifa)(r, u) {
+                    let sa = lend_detached(|net| {
+                        assert!(ifa.ifa_netmask(net).is_none() && ifa.ifa_dstaddr(net).is_none());
+                        ifa.ifa_addr(net).map(|sa| sa.as_bytes().to_vec())
+                    });
+                    let ifp = ifa.ifa_ifp.get().expect("its interface");
+                    s += &format!("({} {} {sa:?}) ", name(ifp), ifa.count());
+                }
+            }
+        }
+        for ifp in made {
+            s += &format!(
+                "[{} {} {:#x} {:#x} {} {} {} {}] ",
+                name(ifp),
+                ifp.if_index.get(),
+                ifp.if_flags.get(),
+                ifp.if_xflags.get(),
+                ifp.if_type.get(),
+                ifp.if_hdrlen.get(),
+                ifp.if_link_state.get(),
+                ifp.if_rdomain.get(),
+            );
+        }
+        s
+    }
+
+    /// 300 random steps on `side`: each one's answer and the state after it.
+    fn script(side: &Side, seed: u64) -> Vec<String> {
+        let mut x = seed;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) % n
+        };
+        let mut made: Vec<&'static Ifnet> = Vec::new();
+        let mut units: Vec<i32> = Vec::new();
+        let mut log = Vec::new();
+        for _ in 0..300 {
+            let pick = rnd(1 << 20) as usize;
+            let r = match rnd(8) {
+                0 | 1 => {
+                    let unit = [0, 1, 2, 3, 5, 9, 4096, 4097][rnd(8) as usize];
+                    if units.contains(&unit) {
+                        continue;
+                    }
+                    let r = (side.cloner)(unit);
+                    if r.is_ok() {
+                        units.push(unit);
+                        let name = format!("enc{unit}");
+                        let ifp = crate::net::if_::if_unit(name.as_bytes()).expect("attached");
+                        crate::net::if_::if_put(ifp);
+                        made.push(ifp);
+                    }
+                    format!("create {unit}: {r:?}")
+                }
+                _ if made.is_empty() => continue,
+                2 => {
+                    let ifp = made[pick % made.len()];
+                    if units[pick % made.len()] != 0 {
+                        continue;
+                    }
+                    format!("destroy enc0: {:?}", (side.destroy)(ifp))
+                }
+                3 => {
+                    let ifp = made[pick % made.len()];
+                    let up = rnd(2) == 0;
+                    ifp.if_flags.set(if up { IFF_UP } else { 0 });
+                    let cmd =
+                        [SIOCSIFADDR, SIOCSIFDSTADDR, SIOCSIFFLAGS, SIOCSIFMTU][rnd(4) as usize];
+                    net_lock();
+                    let r = kernel::net::if_::if_ioctl(ifp, cmd, &mut [0u8; 32]);
+                    net_unlock();
+                    format!("ioctl {cmd:#x}: {r:?}")
+                }
+                _ => {
+                    let ifp = made[pick % made.len()];
+                    let d = rnd(6) as i32 - 1;
+                    net_lock();
+                    let r = crate::net::if_::if_setrdomain(ifp, d);
+                    net_unlock();
+                    format!("rdomain {d}: {r:?}")
+                }
+            };
+            net_lock();
+            let s = state(side, &made);
+            net_unlock();
+            log.push(format!("{r}; {s}"));
+        }
+        log
+    }
+
+    #[test]
+    fn both_enc_interfaces_do_the_same_with_the_same_requests() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        hal::sync::klock::kernel_lock();
+        for d in 1..=3 {
+            assert_eq!(kernel::net::rtable::rtable_add(d), Ok(()));
+            kernel::net::rtable::rtable_l2set(d, d, 0);
+        }
+        for seed in 1..=6 {
+            let mut logs = [&LEGACY, &NATIVE].map(|side| {
+                kernel::net::if_::if_test_reset();
+                enc_reset();
+                kernel::net::if_enc::enc_test_reset();
+                script(side, seed)
+            });
+            let native = core::mem::take(&mut logs[1]);
+            assert_eq!(logs[0].len(), native.len());
+            assert!(native.len() > 100, "steps");
+            for (a, b) in logs[0].iter().zip(&native) {
+                assert_eq!(a, b);
+            }
+        }
+        hal::sync::klock::kernel_unlock();
+    }
+}
+/* </TESTS> */
