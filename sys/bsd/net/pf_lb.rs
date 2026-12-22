@@ -1414,5 +1414,260 @@ mod tests {
             assert_eq!(a & mask, 0);
         }
     }
+
+    /// The choices of the kernel's copy, which replaces this one at N8.7, against this one's:
+    /// the same packets by the same rules, seeded. The pools are those that draw nothing at
+    /// random; the ones over tables are compared with the tables (`net/pf_table.rs`).
+    mod differential {
+        use std::collections::BTreeMap;
+        use std::{assert, assert_eq, format};
+
+        use hal::mem::pool::{PR_NOWAIT, PoolArc};
+        use kernel::net::pf::pf_lb as kl;
+        use kernel::net::pf::pfvar as kv;
+        use kernel::net::pf::pfvar_priv::pf_lock;
+        use sysdefs::net::pfvar::{PfPoolWire, PfPoolhashkey as Key, PfRuleWire};
+
+        use super::*;
+        use crate::netinet::icmp6::ICMP6_ECHO_REQUEST;
+
+        /// xorshift64*, from its seed.
+        struct Rng(u64);
+
+        impl Rng {
+            fn below(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 >> 12;
+                self.0 ^= self.0 << 25;
+                self.0 ^= self.0 >> 27;
+                (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+            }
+
+            fn pick<T: Copy>(&mut self, v: &[T]) -> T {
+                v[self.below(v.len())]
+            }
+
+            /// A port, often one near the end of a range, host order.
+            fn port(&mut self) -> u16 {
+                let any = self.below(65536) as u16;
+                self.pick(&[any, any, 1, 80, 1023, 1024, 65535])
+            }
+
+            /// An address of `af` that no pool's place comes to (`docs/OPENBSD_BUGS.md` 730).
+            fn addr(&mut self, af: SaFamily) -> PfAddr {
+                let mut a = PfAddr::zeroed();
+                let n = if af == AF_INET { 4 } else { 16 };
+                for b in &mut a.addr8[..n] {
+                    *b = self.below(256) as u8;
+                }
+                a.addr8[0] = self.pick(&[10, 0x20, 192]);
+                a
+            }
+
+            fn key(&mut self) -> [u8; 16] {
+                core::array::from_fn(|_| self.below(256) as u8)
+            }
+        }
+
+        /// The mask of `len` bits.
+        fn mask(len: usize) -> PfAddr {
+            let ones = u128::MAX.checked_shl(128 - len as u32).unwrap_or(0);
+            PfAddr {
+                addr8: ones.to_be_bytes(),
+            }
+        }
+
+        #[test]
+        fn the_kernels_copy_hashes_the_same() {
+            let r = &mut Rng(0x9e37_79b9_7f4a_7c15);
+            for af in [AF_INET, AF_INET6].repeat(500) {
+                let (a, key8) = (r.addr(af), r.key());
+                let mut hash = PfAddr::zeroed();
+                let res = pf_hash(&a, &mut hash, &PfPoolhashkey { key8 }, af);
+                assert_eq!(kl::pf_hash(&a, &Key { key8 }, af), (res, hash));
+            }
+        }
+
+        /// A pool over an address and mask of `af`, or none, in both copies' rules.
+        fn pool(r: &mut Rng, ours: &mut PfPoolWire, lz: &PfPool, af: SaFamily, nat: bool) {
+            // At random, a redirect's pool goes in order, as one that searches no port.
+            let types = [
+                PF_POOL_NONE,
+                PF_POOL_BITMASK,
+                PF_POOL_SRCHASH,
+                PF_POOL_ROUNDROBIN,
+                PF_POOL_LEASTSTATES,
+                PF_POOL_RANDOM,
+            ];
+            ours.opts = r.pick(&types[..6 - usize::from(nat)]);
+            ours.addr.type_ = PF_ADDR_ADDRMASK;
+            if r.below(20) == 0 {
+                ours.addr.type_ = PF_ADDR_NOROUTE;
+            }
+            let len = if af == AF_INET {
+                8 + r.below(25)
+            } else {
+                let any = 8 + r.below(121);
+                r.pick(&[32, 40, 48, 56, 64, 96, 128, any])
+            };
+            ours.addr.v.set_addr(&r.addr(af));
+            ours.addr.v.set_mask(&mask(len));
+            ours.key.key8 = r.key();
+            let (low, any) = (r.port(), r.port());
+            ours.proxy_port = if nat {
+                r.pick(&[[0, 0], [low, low]])
+            } else {
+                r.pick(&[[0, 0], [low, 0], [low, low.saturating_add(99)], [low, any]])
+            };
+
+            lz.opts.set(ours.opts);
+            lz.addr.type_.set(ours.addr.type_);
+            let mut v = PfAddrWrapV::default();
+            v.set_addr(&ours.addr.v.addr());
+            v.set_mask(&ours.addr.v.mask());
+            lz.addr.v.set(v);
+            let key8 = ours.key.key8;
+            lz.key.set(PfPoolhashkey { key8 });
+            for i in 0..2 {
+                lz.proxy_port[i].set(ours.proxy_port[i]);
+            }
+        }
+
+        #[test]
+        fn the_kernels_copy_translates_the_same() {
+            let _g = crate::net::pf_ruleset::tests::setup();
+            kv::pf_pools_init().unwrap();
+            let mut w = pf_lock();
+            let r = &mut Rng(0x2545_f491_4f6c_dd1d);
+            let mut done = BTreeMap::new();
+            for _ in 0..6_000 {
+                let af = r.pick(&[AF_INET, AF_INET6]);
+                let afto = r.below(3) == 0;
+                let naf = match af {
+                    AF_INET if afto => AF_INET6,
+                    AF_INET6 if afto => AF_INET,
+                    _ => af,
+                };
+                let mut wire = PfRuleWire::zeroed();
+                let lz: &'static PfRule = Box::leak(Box::new(PfRule::zeroed()));
+                for (nat, ours, lz) in [
+                    (true, &mut wire.nat, &lz.nat),
+                    (false, &mut wire.rdr, &lz.rdr),
+                ] {
+                    if nat && afto || r.below(3) != 0 {
+                        pool(r, ours, lz, naf, nat);
+                    } else {
+                        ours.addr.type_ = PF_ADDR_NONE;
+                        lz.addr.type_.set(PF_ADDR_NONE);
+                    }
+                }
+                let any = r.below(129);
+                let len = r.pick(&[0, 32, 40, 48, 56, 64, 96, 128, any]);
+                wire.dst.addr.v.set_mask(&mask(len));
+                wire.dst.port[0] = r.port().to_be();
+                let mut v = PfAddrWrapV::default();
+                v.set_mask(&mask(len));
+                lz.dst.addr.v.set(v);
+                lz.dst.port[0].set(wire.dst.port[0]);
+
+                let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+                let handles = kv::PfRuleHandles {
+                    src: kv::PfAddrHandle::None,
+                    dst: kv::PfAddrHandle::None,
+                    nat: none(),
+                    rdr: none(),
+                    route: none(),
+                    kif: None,
+                    rcv_kif: None,
+                    anchor: None,
+                    overload_tbl: None,
+                };
+                let ours = kv::PF_RULE_PL
+                    .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
+                    .unwrap();
+
+                let (mut lz_nr, mut nr) = (None, None);
+                for turn in 0..5 {
+                    let mut pd = PfPdesc::new();
+                    (pd.af, pd.naf) = (af, naf);
+                    pd.proto = r.pick(&[6, 17, 1, 58, 47]);
+                    pd.dir = r.pick(&[PF_IN, PF_OUT]);
+                    (pd.sidx, pd.didx) = if pd.dir == PF_IN { (0, 1) } else { (1, 0) };
+                    (pd.nsaddr, pd.ndaddr) = (r.addr(af), r.addr(af));
+                    let (sport, dport) = (r.port(), r.port());
+                    // The types of both ICMPs, and what is no echo.
+                    let type_ = r.pick(&[8, 0, 128, 129, 3, 11]);
+                    let icmp = matches!(pd.proto, 1 | 58);
+                    pd.nsport = (if icmp && r.below(2) == 0 {
+                        type_
+                    } else {
+                        sport
+                    })
+                    .to_be();
+                    pd.ndport = (if icmp { type_ } else { dport }).to_be();
+                    let echo = match pd.proto {
+                        1 => type_ == u16::from(ICMP_ECHO),
+                        58 => type_ == u16::from(ICMP6_ECHO_REQUEST),
+                        _ => false,
+                    };
+                    let mut kd = kernel::net::pf::pd::PfPdesc {
+                        af,
+                        naf,
+                        proto: pd.proto,
+                        dir: pd.dir,
+                        sidx: pd.sidx,
+                        didx: pd.didx,
+                        nsaddr: pd.nsaddr,
+                        ndaddr: pd.ndaddr,
+                        nsport: pd.nsport,
+                        ndport: pd.ndport,
+                        ..Default::default()
+                    };
+                    let what = format!(
+                        "turn {turn}: {af} to {naf}, {} {}, nat {:?}, rdr {:?}, dst /{len}",
+                        pd.proto, pd.dir, wire.nat, wire.rdr
+                    );
+
+                    let mut lz_sns = [None; PF_SN_MAX];
+                    let lz_ok = pf_get_transaddr(lz, &mut pd, &mut lz_sns, &mut lz_nr);
+                    let mut sns = kl::PfSns::default();
+                    let ok = kl::pf_get_transaddr(&mut w, &ours, &mut kd, &mut sns, &mut nr);
+                    let run = |p: &kv::PfPool| p.run.get(&*w).counter.get();
+                    assert_eq!(run(&ours.nat), lz.nat.counter.get(), "{what}");
+                    assert_eq!(run(&ours.rdr), lz.rdr.counter.get(), "{what}");
+                    // The address of a prefix length with no mapping: whatever this copy's
+                    // caller had, 0 here (`docs/OPENBSD_BUGS.md` 735).
+                    if lz_ok && ok.is_err() {
+                        assert!(afto && naf == AF_INET, "{what}");
+                        assert_eq!(pd.ndaddr, PfAddr::zeroed(), "{what}");
+                        *done.entry("no mapping").or_insert(0) += 1;
+                        continue;
+                    }
+                    assert_eq!(ok.is_ok(), lz_ok, "{what}");
+                    assert_eq!(kd.nsaddr, pd.nsaddr, "{what}");
+                    assert_eq!(kd.ndaddr, pd.ndaddr, "{what}");
+                    assert_eq!(kd.ndport, pd.ndport, "{what}");
+                    // An echo's is drawn at random.
+                    if !(echo && wire.nat.addr.type_ != PF_ADDR_NONE) {
+                        assert_eq!(kd.nsport, pd.nsport, "{what}");
+                    }
+                    let by = (
+                        lz_nr.is_some(),
+                        nr.as_ref().map(|r| PoolArc::ptr_eq(r, &ours)),
+                    );
+                    assert!(matches!(by, (true, Some(true)) | (false, None)), "{what}");
+                    let kind = match (lz_ok, afto, naf == AF_INET) {
+                        (false, ..) => "refused",
+                        (_, false, _) => "same family",
+                        (_, _, true) => "to IPv4",
+                        _ => "to IPv6",
+                    };
+                    *done.entry(kind).or_insert(0) += 1;
+                }
+            }
+            for kind in ["no mapping", "refused", "same family", "to IPv4", "to IPv6"] {
+                assert!(done.get(kind).is_some_and(|n| *n > 500), "{kind}: {done:?}");
+            }
+        }
+    }
 }
 /* </TESTS> */

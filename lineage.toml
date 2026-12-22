@@ -12748,7 +12748,7 @@ adapted_by = ["sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/p
 rust = "sys/bsd/net/pf_lb.rs"
 lz = ["sys/net/pf_lb.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/pf/pf_lb.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_norm.rs"
