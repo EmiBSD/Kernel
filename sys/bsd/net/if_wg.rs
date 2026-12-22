@@ -969,7 +969,7 @@ pub fn wg_peer_create(sc: &'static WgSoftc, public: &[u8; WG_KEY_SIZE]) -> Optio
     peer.p_id.set(PEER_COUNTER.fetch_add(1, Ordering::Relaxed));
     peer.p_sc.set(Some(sc));
 
-    noise_remote_init(sc, &peer.p_remote, &sc.sc_local);
+    noise_remote_init(sc, &peer);
     wg_timers_init(&peer.p_timers);
 
     mtx_init(&peer.p_counters_mtx, IPL_NET);
@@ -1961,7 +1961,6 @@ pub fn wg_send_initiation(arg: *mut c_void) {
     let sc = peer.sc();
     if noise_create_initiation(
         sc,
-        &sc.sc_local,
         &peer,
         &mut pkt.s_idx,
         &mut pkt.ue,
@@ -1998,9 +1997,8 @@ pub fn wg_send_response(peer: &'static WgPeer) {
     );
 
     let sc = peer.sc();
-    if noise_create_response(
-        &sc.sc_local,
-        &peer.p_remote,
+    if noise_create_response::<WgSoftc>(
+        &peer,
         &mut pkt.s_idx,
         &mut pkt.r_idx,
         &mut pkt.ue,
@@ -2158,14 +2156,9 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     Err(e) => panic(format_args!("unexpected response: {}", e as i32)),
                 }
 
-                let Ok(peer) = noise_consume_initiation(
-                    sc,
-                    &sc.sc_local,
-                    init.s_idx,
-                    &init.ue,
-                    &init.es,
-                    &init.ets,
-                ) else {
+                let Ok(peer) =
+                    noise_consume_initiation(sc, init.s_idx, &init.ue, &init.es, &init.ets)
+                else {
                     wgprintf!(
                         LOG_INFO,
                         sc,
@@ -2232,13 +2225,8 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     break 'error None;
                 };
 
-                if noise_consume_response(
-                    &sc.sc_local,
-                    &peer.p_remote,
-                    resp.s_idx,
-                    resp.r_idx,
-                    &resp.ue,
-                    &resp.en,
+                if noise_consume_response::<WgSoftc>(
+                    &peer, resp.s_idx, resp.r_idx, &resp.ue, &resp.en,
                 )
                 .is_err()
                 {
@@ -2902,6 +2890,14 @@ impl NoiseUpcall for WgSoftc {
 
     fn remote(peer: &Self::Peer) -> &NoiseRemote {
         &peer.p_remote
+    }
+
+    fn local(peer: &Self::Peer) -> &NoiseLocal {
+        &peer.sc().sc_local
+    }
+
+    fn identity(&self) -> &NoiseLocal {
+        &self.sc_local
     }
 
     fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer> {
@@ -4765,7 +4761,6 @@ mod tests {
         let mut init = WgPktInitiation::zeroed();
         noise_create_initiation(
             sc0,
-            &sc0.sc_local,
             &bob0,
             &mut init.s_idx,
             &mut init.ue,
@@ -4800,32 +4795,15 @@ mod tests {
         advance_uptime(2 * REJECT_INTERVAL);
         let mut s_idx = 0;
         let (mut ue, mut es, mut ets) = ([0; 32], [0; 48], [0; 28]);
-        noise_create_initiation(
-            sc0,
-            &sc0.sc_local,
-            &bob0,
-            &mut s_idx,
-            &mut ue,
-            &mut es,
-            &mut ets,
-        )
-        .expect("initiation");
-        let peer =
-            noise_consume_initiation(sc1, &sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
+        noise_create_initiation(sc0, &bob0, &mut s_idx, &mut ue, &mut es, &mut ets)
+            .expect("initiation");
+        let peer = noise_consume_initiation(sc1, s_idx, &ue, &es, &ets).expect("consume");
         assert!(ptr::eq(peer, alice1));
         let (mut rs, mut rr, mut rue, mut en) = (0, 0, [0; 32], [0; 16]);
-        noise_create_response(
-            &sc1.sc_local,
-            &alice1.p_remote,
-            &mut rs,
-            &mut rr,
-            &mut rue,
-            &mut en,
-        )
-        .expect("response");
+        noise_create_response::<WgSoftc>(&alice1, &mut rs, &mut rr, &mut rue, &mut en)
+            .expect("response");
         noise_remote_begin_session(sc1, &alice1.p_remote).expect("responder keys");
-        noise_consume_response(&sc0.sc_local, &bob0.p_remote, rs, rr, &rue, &en)
-            .expect("consume response");
+        noise_consume_response::<WgSoftc>(&bob0, rs, rr, &rue, &en).expect("consume response");
         noise_remote_begin_session(sc0, &bob0.p_remote).expect("initiator keys");
 
         // Alice sends 10.77.0.1 -> 10.77.0.2: wg_output finds Bob by the destination,
@@ -5026,7 +5004,6 @@ mod tests {
         let mut init = WgPktInitiation::zeroed();
         noise_create_initiation(
             sc0,
-            &sc0.sc_local,
             &bob0,
             &mut init.s_idx,
             &mut init.ue,
@@ -5054,32 +5031,15 @@ mod tests {
         advance_uptime(2 * REJECT_INTERVAL);
         let mut s_idx = 0;
         let (mut ue, mut es, mut ets) = ([0; 32], [0; 48], [0; 28]);
-        noise_create_initiation(
-            sc0,
-            &sc0.sc_local,
-            &bob0,
-            &mut s_idx,
-            &mut ue,
-            &mut es,
-            &mut ets,
-        )
-        .expect("initiation");
-        let peer =
-            noise_consume_initiation(sc1, &sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
+        noise_create_initiation(sc0, &bob0, &mut s_idx, &mut ue, &mut es, &mut ets)
+            .expect("initiation");
+        let peer = noise_consume_initiation(sc1, s_idx, &ue, &es, &ets).expect("consume");
         assert!(ptr::eq(peer, alice1));
         let (mut rs, mut rr, mut rue, mut en) = (0, 0, [0; 32], [0; 16]);
-        noise_create_response(
-            &sc1.sc_local,
-            &alice1.p_remote,
-            &mut rs,
-            &mut rr,
-            &mut rue,
-            &mut en,
-        )
-        .expect("response");
+        noise_create_response::<WgSoftc>(&alice1, &mut rs, &mut rr, &mut rue, &mut en)
+            .expect("response");
         noise_remote_begin_session(sc1, &alice1.p_remote).expect("responder keys");
-        noise_consume_response(&sc0.sc_local, &bob0.p_remote, rs, rr, &rue, &en)
-            .expect("consume response");
+        noise_consume_response::<WgSoftc>(&bob0, rs, rr, &rue, &en).expect("consume response");
         noise_remote_begin_session(sc0, &bob0.p_remote).expect("initiator keys");
 
         // Alice sends fd77::1 -> fd77::2: wg_output finds Bob by the IPv6 destination.
