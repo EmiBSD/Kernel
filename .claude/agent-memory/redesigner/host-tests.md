@@ -458,3 +458,6 @@ metadata:
 - A table test that must reach a limit of tens of thousands (pf's TAGID_MAX 50000) fills it in O(n) with a `#[cfg(test)]` method appending in order, then crosses the boundary through the public functions: 0.04 s against ~37 s.
 - Test data shared by the kernel's tests and `bsd`'s (a message generator, a check table) lives in the kernel file's CODE as `#[cfg(any(test, feature = "doubles"))] pub mod`; `bsd`'s tests see it through the kernel's `doubles` dev-dependency (N8.6a's differential test).
 - A seeded xorshift `Rng` method named `next` trips clippy's `should_implement_trait`: call it `next_u64` (N8.6a).
+- `bsd`'s `proc_glue::test_process(1)` has no descriptor table ("no ps_fd"): a test that makes a kqueue or opens a file uses the thread `vfs_subr::tests::setup()` returns (N8.8b).
+- `geteblk` in a fixture without `bufinit()` never returns: it sleeps for a buffer, and the tests queued on the fixture's lock hang with it (and keep the machine lock). `bio_test_reset(); bufq_test_reset(); bufinit();` first, as `vfs_vops`'s test does (N8.8b).
+- `kernel::fs::testfs`: a name looked up before `tree_add` stays missing (the negative entry of the name cache); `cache_purge(vnode_of(dir))` after the add, as a create does. `testfs::take_ops()` lists the opens, setattrs and revokes with the uid each came with (N8.8b).

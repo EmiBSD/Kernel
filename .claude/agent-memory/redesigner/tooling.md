@@ -724,3 +724,5 @@ metadata:
 - agent-guard also refuses a command that edits in place (`sed -i`) anywhere when the same command reads a `reference/` path: read the C in its own command (N8.6a).
 - A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
 - A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
+- A series of small commits under a contended machine lock: write each step as a Python script of asserted replacements, dry-run them all on an APFS clone of the tree (`cp -Rc` of sys, init, docs, tools and the root files; `just cargo fmt --all` there finds syntax errors), check the whole stack in one lock window, then replay and commit step by step (N8.8b).
+- `lz check` wants a row for a deleted `bsd` item even when the kernel's row lists the LZ file: a constant (`PLUARTDEV`) is `renamed` to the new type, a static absorbed elsewhere (`TTY_GID_`) `merged` with the full `sys/<path>.rs::name` target (N8.8b).
