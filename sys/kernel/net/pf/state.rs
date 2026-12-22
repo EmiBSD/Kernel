@@ -55,7 +55,8 @@
 //! The state table's index primitives (`pf.c`, N8.5a): a state onto and off the state list,
 //! its timeout's update, a state key into and out of `pf_statetbl` with the state's item on the
 //! key's list, a key's reverse and pcb links, and the debug lines a key collision logs; the
-//! lookups by id and by key (N8.5e). The rest of `pf.c` comes with the slices that use it.
+//! lookups by id and by key, and the keys a packet's new state has (N8.5e). The rest of
+//! `pf.c` comes with the slices that use it.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -112,6 +113,10 @@
 //! - A lookup's key is a value of its own ([`PfStateKeyCmp`], an id with its creator), and what
 //!   it finds is lent under the state lock's witness, for the caller to count
 //!   (`PoolArc::from_ref`) as the C's callers `pf_state_ref` it.
+//! - A new key is made whole ([`pf_alloc_state_key`] takes what the C's callers fill in after
+//!   it: a key's lookup members never change). [`pf_state_key_setup`] gives both keys back as
+//!   handles, so an error releases what was made; [`pf_state_key_addr_setup`] answers the
+//!   addresses, or none where the C returns -1 and leaves the key half written.
 //! - `pf_print_host` and `pf_print_state_parts` are `Display` types ([`PfHost`],
 //!   [`PfStateParts`]): the C's `log` and `addlog` sequence is one `log(9)` line.
 
@@ -122,24 +127,31 @@ use core::sync::atomic::Ordering;
 use hal::ds::owned::{OwnedEntry, SecondaryRef};
 use hal::mem::pool::{PR_NOWAIT, PoolArc, PoolBox};
 use hal::sync::rwlock::{Witness, WriteWitness};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     FCNT_STATE_SEARCH, PF_IN, PF_INOUT, PF_OUT, PF_PEER_BOTH, PF_PEER_DST, PF_SK_STACK, PF_SK_WIRE,
     PF_WSCALE_MASK, PfAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet::icmp6::{ND_NEIGHBOR_ADVERT, ND_NEIGHBOR_SOLICIT};
 use sysdefs::netinet::in_::{
     IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_IPV4, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP,
 };
 use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_FIN_WAIT_2};
+use sysdefs::netinet6::in6::{__IPV6_ADDR_INT32_MLL, __IPV6_ADDR_INT32_ONE};
 
 use crate::assert::kassert;
-use crate::base::log::LOG_NOTICE;
-use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare};
+use crate::base::log::{LOG_DEBUG, LOG_NOTICE};
+use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
+use crate::net::pf::pf_ruleset::dpfprintf;
+use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare, pf_addrcpy};
 use crate::net::pf::pfvar_priv::{
-    PF_INP, PF_STATE_ITEM_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL, PfState, PfStateItem,
-    PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, StWrite, TREE_ID, pf_state_id_order,
+    PF_INP, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL,
+    PfState, PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, StWrite, TREE_ID,
+    pf_state_id_order,
 };
+use crate::net::rtable::rtable_l2;
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
 /// A key attached to a state ([`pf_state_key_attach`]).
@@ -639,6 +651,143 @@ impl PfStateKeyCmp {
     }
 }
 
+/// `pf_alloc_state_key`: a key of what `k` gives, on no tree, with no states; `flags` are the
+/// pool's. `None` when there is no memory.
+pub fn pf_alloc_state_key(flags: i32, k: &PfStateKeyCmp) -> Option<PfStateKeyRef> {
+    PF_STATE_KEY_PL.get_homed(flags, || {
+        PfStateKey::new(k.addr, k.port, k.rdomain, k.hash, k.af, k.proto)
+    })
+}
+
+/// `pf_state_key_addr_setup`: the two addresses of a key of family `af` for the packet `pd`:
+/// `saddr` at `sidx` and `daddr` at `didx`, except in IPv6 neighbor discovery. A solicitation
+/// goes to its target, and an advertisement comes from its target (to nobody when it is
+/// multicast), so that one state holds the question and its answer; with `multi`, another
+/// ICMPv6 message comes from the link's all-nodes address. `None` for neighbor discovery with
+/// `multi`: it has no such key.
+pub fn pf_state_key_addr_setup(
+    pd: &PfPdesc<'_>,
+    sidx: usize,
+    saddr: &PfAddr,
+    didx: usize,
+    daddr: &PfAddr,
+    af: SaFamily,
+    multi: bool,
+) -> Option<[PfAddr; 2]> {
+    let (mut s, mut d) = (Some(*saddr), Some(*daddr));
+    let mut addr = [PfAddr::zeroed(); 2];
+    if af != AF_INET && i32::from(pd.proto) == IPPROTO_ICMPV6 {
+        // `pd->hdr.icmp6.icmp6_type`.
+        match pd.hdr.bytes().first() {
+            Some(&(ND_NEIGHBOR_SOLICIT | ND_NEIGHBOR_ADVERT)) if multi => return None,
+            Some(&ND_NEIGHBOR_SOLICIT) => d = Some(pd.icmp6_addr()),
+            Some(&ND_NEIGHBOR_ADVERT) => {
+                s = Some(pd.icmp6_addr());
+                // IN6_IS_ADDR_MULTICAST(&pd->dst->v6)
+                if pd.ld8(pd.dst) == 0xff {
+                    d = None;
+                }
+            }
+            _ if multi => {
+                addr[sidx].set_addr32(0, __IPV6_ADDR_INT32_MLL);
+                addr[sidx].set_addr32(3, __IPV6_ADDR_INT32_ONE);
+                s = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = s {
+        pf_addrcpy(&mut addr[sidx], &s, af);
+    }
+    if let Some(d) = d {
+        pf_addrcpy(&mut addr[didx], &d, af);
+    }
+    Some(addr)
+}
+
+/// `pf_state_key_setup`: the wire and stack keys (`PF_SK_WIRE`, `PF_SK_STACK`) of the state
+/// that the packet `pd` makes: one key for both, unless the packet is translated, its routing
+/// domain by `rtableid` (none below 0) included. `ENOMEM` when there is no memory.
+pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKeyRef; 2], Errno> {
+    let key = |(sidx, didx), [saddr, daddr]: [&PfAddr; 2], ports: [u16; 2], af, proto, rdomain| {
+        // Without `multi` there are always addresses.
+        let addr =
+            pf_state_key_addr_setup(pd, sidx, saddr, didx, daddr, af, false).unwrap_or_default();
+        let mut port = [0; 2];
+        (port[sidx], port[didx]) = (ports[0], ports[1]);
+        let hash = pf_pkt_hash(af, proto, &addr[0], &addr[1], port[0], port[1]);
+        let k = PfStateKeyCmp {
+            addr,
+            port,
+            rdomain,
+            hash,
+            af,
+            proto,
+        };
+        pf_alloc_state_key(PR_NOWAIT, &k).ok_or(Errno::ENOMEM)
+    };
+    let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
+    let ports = [pd.osport, pd.odport];
+    let (src, dst) = (pd.ld_addr(pd.src), pd.ld_addr(pd.dst));
+    let afto = pd.af != pd.naf;
+
+    let sk1 = key(
+        (sidx, didx),
+        [&src, &dst],
+        ports,
+        pd.af,
+        pd.proto,
+        pd.rdomain,
+    )?;
+    let wrdom = match u32::try_from(rtableid) {
+        Ok(id) => rtable_l2(id),
+        Err(_) => u32::from(pd.rdomain),
+    };
+
+    let sk2 = if pf_aneq(&pd.nsaddr, &src, pd.af)
+        || pf_aneq(&pd.ndaddr, &dst, pd.af)
+        || [pd.nsport, pd.ndport] != ports
+        || wrdom != u32::from(pd.rdomain)
+        || afto
+    {
+        // NAT or NAT64, whose key runs the other way.
+        let at = if afto { (didx, sidx) } else { (sidx, didx) };
+        let proto = match i32::from(pd.proto) {
+            IPPROTO_ICMP if afto => IPPROTO_ICMPV6 as u8,
+            IPPROTO_ICMPV6 if afto => IPPROTO_ICMP as u8,
+            _ => pd.proto,
+        };
+        key(
+            at,
+            [&pd.nsaddr, &pd.ndaddr],
+            [pd.nsport, pd.ndport],
+            pd.naf,
+            proto,
+            wrdom as u16,
+        )?
+    } else {
+        sk1.clone()
+    };
+
+    let keys = if pd.dir == PF_IN {
+        [sk1, sk2]
+    } else {
+        [sk2, sk1]
+    };
+    dpfprintf(
+        LOG_DEBUG,
+        format_args!(
+            "key setup: {}",
+            PfStateParts {
+                st: None,
+                skw: Some(&keys[PF_SK_WIRE]),
+                sks: Some(&keys[PF_SK_STACK]),
+            }
+        ),
+    );
+    Ok(keys)
+}
+
 /// `pf_find_state_byid`: the state of `id` and `creatorid` (network order both), under the
 /// state lock held either way (`w`).
 pub fn pf_find_state_byid<W: Witness + ?Sized>(w: &W, id: u64, creatorid: u32) -> Option<&PfState> {
@@ -706,13 +855,15 @@ mod tests {
     use std::vec::Vec;
 
     use hal::mem::pool::PoolArc;
+    use sysdefs::netinet::icmp6::NdNeighborSolicit;
     use sysdefs::netinet::tcp_fsm::TCPS_TIME_WAIT;
 
     use super::*;
+    use crate::net::pf::pd::{PfPdescHdr, testpd};
     use crate::net::pf::pfvar::PfiKifRef;
     use crate::net::pf::pfvar_priv::{
-        PF_PURGE, PF_STATE_KEY_PL, PF_STATE_LIST_RWL, PF_STATE_PL, PF_STATETBL, TREE_ID, pf_lock,
-        pf_state_read, testpf,
+        PF_PURGE, PF_STATE_LIST_RWL, PF_STATE_PL, PF_STATETBL, TREE_ID, pf_lock, pf_state_read,
+        testpf,
     };
 
     /// The fixture, and the state table and list empty as every test leaves them.
@@ -742,6 +893,180 @@ mod tests {
         for i in [PF_SK_WIRE, PF_SK_STACK] {
             drop(pf_state_key_detach(&mut w, st, i));
         }
+    }
+
+    const A4: [u8; 16] = [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const B4: [u8; 16] = [192, 168, 7, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const N4: [u8; 16] = [203, 0, 113, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const A6: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    const B6: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+    const T6: [u8; 16] = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
+    const SOLICITED: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0, 0, 7];
+    const ALL_NODES: [u8; 16] = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+    fn addr(b: &[u8; 16]) -> PfAddr {
+        PfAddr { addr8: *b }
+    }
+
+    /// The descriptor of a packet of `proto` from `a`, port 1000, to `b`, port 80, as
+    /// `pf_setup_pdesc` leaves it for `dir`.
+    fn packet(af: u8, proto: u8, dir: u8, a: &[u8; 16], b: &[u8; 16]) -> PfPdesc<'static> {
+        let mut h = [0u8; 24];
+        if proto == testpd::TCP || proto == testpd::UDP {
+            h[..4].copy_from_slice(&[3, 0xe8, 0, 80]);
+            h[12] = 0x50;
+        }
+        let mut pd = testpd::desc(&testpd::ip(af, proto, a, b, &h));
+        pd.dir = dir;
+        (pd.sidx, pd.didx) = if dir == PF_IN { (0, 1) } else { (1, 0) };
+        (pd.osport, pd.odport) = (testpd::port(1000), testpd::port(80));
+        (pd.nsport, pd.ndport) = (pd.osport, pd.odport);
+        pd
+    }
+
+    /// The members of a key, its hash checked to be the packet's.
+    fn members(k: &PfStateKey) -> ([PfAddr; 2], [u16; 2], u16, u8, u8) {
+        let hash = pf_pkt_hash(k.af, k.proto, &k.addr[0], &k.addr[1], k.port[0], k.port[1]);
+        assert_eq!(k.hash, hash);
+        assert!(k.sk_removed.load(Ordering::Relaxed));
+        (k.addr, k.port, k.rdomain, k.af, k.proto)
+    }
+
+    /// An untranslated packet has one key, the lower index its source's when it comes in and
+    /// its destination's when it goes out; a translated one a wire and a stack key, the
+    /// packet's own on the side it comes from.
+    #[test]
+    fn a_packet_s_state_has_one_key_or_two() {
+        let _s = testpd::setup();
+        let nout = PF_STATE_KEY_PL.nout();
+        let (p1000, p80, p5000) = (testpd::port(1000), testpd::port(80), testpd::port(5000));
+        let (a, b, n) = (addr(&A4), addr(&B4), addr(&N4));
+        for (dir, addrs, ports) in [
+            (PF_IN, [a, b], [p1000, p80]),
+            (PF_OUT, [b, a], [p80, p1000]),
+        ] {
+            let mut pd = packet(AF_INET, testpd::TCP, dir, &A4, &B4);
+            pd.rdomain = 3;
+            let keys = pf_state_key_setup(&pd, -1).unwrap();
+            assert!(PoolArc::ptr_eq(&keys[0], &keys[1]));
+            assert_eq!(PF_STATE_KEY_PL.nout(), nout + 1);
+            let own = (addrs, ports, 3, AF_INET, testpd::TCP);
+            assert_eq!(members(&keys[0]), own);
+            drop(keys);
+
+            // The source translated, its address and its port.
+            (pd.nsaddr, pd.nsport) = (n, p5000);
+            let s = usize::from(pd.sidx);
+            let (mut naddrs, mut nports) = (addrs, ports);
+            (naddrs[s], nports[s]) = (n, p5000);
+            let keys = pf_state_key_setup(&pd, -1).unwrap();
+            let (from, to) = if dir == PF_IN {
+                (PF_SK_WIRE, PF_SK_STACK)
+            } else {
+                (PF_SK_STACK, PF_SK_WIRE)
+            };
+            assert_eq!(members(&keys[from]), own);
+            let nat = (naddrs, nports, 3, AF_INET, testpd::TCP);
+            assert_eq!(members(&keys[to]), nat);
+            drop(keys);
+
+            // Only the destination's port.
+            let mut pd = packet(AF_INET, testpd::TCP, dir, &A4, &B4);
+            pd.ndport = p5000;
+            let keys = pf_state_key_setup(&pd, -1).unwrap();
+            let mut nports = ports;
+            nports[usize::from(pd.didx)] = p5000;
+            assert_eq!(members(&keys[from]).1, ports);
+            assert_eq!(members(&keys[to]).1, nports);
+            drop(keys);
+
+            // Only the routing domain: table 0 is of domain 0.
+            pd.ndport = pd.odport;
+            pd.rdomain = 3;
+            let keys = pf_state_key_setup(&pd, 0).unwrap();
+            assert_eq!((keys[from].rdomain, keys[to].rdomain), (3, 0));
+            assert_eq!(keys[from].addr, keys[to].addr);
+        }
+        assert_eq!(PF_STATE_KEY_PL.nout(), nout);
+    }
+
+    /// af-to: the other key is of the other family, runs the other way, and ICMP becomes the
+    /// other family's.
+    #[test]
+    fn a_state_between_families_has_a_key_of_each() {
+        let _s = testpd::setup();
+        let (p1000, p80) = (testpd::port(1000), testpd::port(80));
+        for (proto, other) in [(testpd::TCP, testpd::TCP), (testpd::ICMP6, testpd::ICMP)] {
+            let mut pd = packet(AF_INET6, proto, PF_IN, &A6, &B6);
+            (pd.naf, pd.nsaddr, pd.ndaddr) = (AF_INET, addr(&N4), addr(&B4));
+            let keys = pf_state_key_setup(&pd, -1).unwrap();
+            assert_eq!(
+                members(&keys[PF_SK_WIRE]),
+                ([addr(&A6), addr(&B6)], [p1000, p80], 0, AF_INET6, proto)
+            );
+            assert_eq!(
+                members(&keys[PF_SK_STACK]),
+                ([addr(&B4), addr(&N4)], [p80, p1000], 0, AF_INET, other)
+            );
+        }
+        let mut pd = packet(AF_INET, testpd::ICMP, PF_IN, &A4, &B4);
+        (pd.naf, pd.nsaddr, pd.ndaddr) = (AF_INET6, addr(&A6), addr(&B6));
+        let keys = pf_state_key_setup(&pd, -1).unwrap();
+        assert_eq!(keys[PF_SK_STACK].proto, testpd::ICMP6);
+        assert_eq!(keys[PF_SK_STACK].addr, [addr(&B6), addr(&A6)]);
+    }
+
+    /// `pf_state_key_addr_setup`'s cases: neighbor discovery by its target, a multicast
+    /// destination by nobody, `multi` from all nodes, and everything else as given.
+    #[test]
+    fn neighbor_discovery_is_keyed_by_its_target() {
+        let _s = testpd::setup();
+        let (a, b, t, z) = (addr(&A6), addr(&B6), addr(&T6), PfAddr::zeroed());
+        let ns = |type_: u8, dst: &[u8; 16]| {
+            let mut pd = packet(AF_INET6, testpd::ICMP6, PF_IN, &A6, dst);
+            let mut h = NdNeighborSolicit::default();
+            h.nd_ns_target.s6_addr.copy_from_slice(&T6);
+            pd.hdr = PfPdescHdr::NdNs(h);
+            pd.hdr.bytes_mut()[0] = type_;
+            pd
+        };
+        let (solicit, advert) = (ND_NEIGHBOR_SOLICIT, ND_NEIGHBOR_ADVERT);
+        let m = addr(&ALL_NODES);
+        for (type_, dst, multi, want) in [
+            (solicit, &SOLICITED, false, Some([a, t])),
+            (solicit, &SOLICITED, true, None),
+            (advert, &B6, false, Some([t, b])),
+            (advert, &ALL_NODES, false, Some([t, z])),
+            (advert, &B6, true, None),
+            (128, &B6, false, Some([a, b])),
+            (128, &B6, true, Some([m, b])),
+        ] {
+            let pd = ns(type_, dst);
+            let d = pd.ld_addr(pd.dst);
+            let got = pf_state_key_addr_setup(&pd, 0, &a, 1, &d, AF_INET6, multi);
+            assert_eq!(got, want, "type {type_} multi {multi}");
+            let back = pf_state_key_addr_setup(&pd, 1, &a, 0, &d, AF_INET6, multi);
+            assert_eq!(
+                back,
+                want.map(|[x, y]| [y, x]),
+                "type {type_} the other way"
+            );
+        }
+        // The translated key of an IPv6 packet that leaves as IPv4, and a protocol that is
+        // not ICMPv6 whatever its first byte: the addresses as given, IPv4's first word only.
+        let pd = ns(solicit, &SOLICITED);
+        let mut junk = addr(&A4);
+        junk.set_addr32(2, 9);
+        assert_eq!(
+            pf_state_key_addr_setup(&pd, 0, &junk, 1, &addr(&B4), AF_INET, true),
+            Some([addr(&A4), addr(&B4)])
+        );
+        let mut pd = ns(solicit, &SOLICITED);
+        pd.proto = testpd::UDP;
+        assert_eq!(
+            pf_state_key_addr_setup(&pd, 0, &a, 1, &b, AF_INET6, true),
+            Some([a, b])
+        );
     }
 
     #[test]
