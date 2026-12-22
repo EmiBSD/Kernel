@@ -181,9 +181,6 @@
 //!   argument the C reads in it; `count`, which it never reads, is gone. Its five loops over
 //!   the sockets are `sendup_all`, each with its test, and `pfkey_sendup`'s `more` is the copy
 //!   that function makes for each receiver.
-//! - `pfdatatopacket` flags every mbuf it makes `M_ZEROIZE`, the C the first alone: `m_free`
-//!   carries the flag down a chain it frees, but a socket buffer here holds a record's mbufs
-//!   apart and frees each by itself, so a message of several clusters would lose it.
 //! - `pfkeyv2_dosend`'s frame is one function and each message type it handles another, which
 //!   changes the [`Reply`] and says how it went; `goto ret` and `goto realret` are the one
 //!   `match` after them. `freeme`, `freeme2` and `freeme3` are one buffer, which the frame
@@ -520,17 +517,6 @@ fn tables<G: ProcGlue>() -> &'static PfkeyTables<G> {
     &net::<G>().pfkey
 }
 
-/// `M_ZEROIZE` on every mbuf of the chain `m`, whose data holds or may hold keys. On each,
-/// not on the first alone as the C's: `m_free` carries the flag along a chain it frees, but
-/// a socket buffer here frees its records mbuf by mbuf.
-fn zeroize_chain(m: &Mbuf) {
-    let mut next = Some(m);
-    while let Some(m) = next {
-        m.m_flags().set(m.flags() | M_ZEROIZE);
-        next = m.m_next().get();
-    }
-}
-
 /// `sadb_msg_len` of a message of `len` bytes, in 8-byte units. A message is a request of at
 /// most `PFKEY_MSG_MAXSZ` bytes and what a handler adds, far below the 512 KB that fit.
 fn msg_len(len: usize) -> u16 {
@@ -556,11 +542,11 @@ fn satype_bit(satype: u8) -> u32 {
     1u32.wrapping_shl(u32::from(satype))
 }
 
-/// `pfdatatopacket(data, len, packet)`: `data` in a packet whose every mbuf is wiped when it
-/// is freed; `ENOMEM` without mbufs.
+/// `pfdatatopacket(data, len, packet)`: `data` in a packet that is wiped when it is freed (the
+/// first mbuf's `M_ZEROIZE` goes with the chain); `ENOMEM` without mbufs.
 fn pfdatatopacket(data: &[u8]) -> Result<MbufBox, Errno> {
     let packet = m_devget(data, 0).ok_or(Errno::ENOMEM)?;
-    zeroize_chain(&packet);
+    packet.m_flags().set(packet.flags() | M_ZEROIZE);
     Ok(packet)
 }
 
@@ -657,7 +643,7 @@ fn pfkeyv2_send<G: ProcGlue>(
     control: Option<MbufBox>,
 ) -> Result<(), Errno> {
     if let Some(m) = &m {
-        zeroize_chain(m);
+        m.m_flags().set(m.flags() | M_ZEROIZE);
     }
     if control.as_ref().is_some_and(|c| c.m_len().get() != 0) {
         return Err(Errno::EOPNOTSUPP);
@@ -1222,14 +1208,17 @@ pub(crate) mod tests {
     }
 
     /// Every message queued on `so`, read with `recvmsg(2)`: each comes from `{ 2, PF_KEY }`,
-    /// and every mbuf of it waited in the buffer flagged to be wiped when it is freed.
+    /// and waited in the buffer with the mark that has it wiped as it is read, on the first
+    /// mbuf after that address (the socket buffer hands it to the next ones).
     pub(crate) fn drain(f: &Fix, so: &So) -> Vec<Vec<u8>> {
         let rg = so.so_rcv.lock();
+        let mut after_name = false;
         for m in rg.data().mbufs() {
             assert!(
-                i32::from(m.m_type().get()) == MT_SONAME || m.flags() & M_ZEROIZE != 0,
-                "an mbuf of a queued message that is not wiped"
+                !after_name || m.flags() & M_ZEROIZE != 0,
+                "a queued message that is not wiped"
             );
+            after_name = i32::from(m.m_type().get()) == MT_SONAME;
         }
         drop(rg);
         let mut v = Vec::new();
@@ -1443,7 +1432,7 @@ pub(crate) mod tests {
         ] {
             let (m, copy) = shared();
             let mbufs = wiped(&copy).len();
-            assert!(mbufs > 1, "the flag of the first mbuf alone would do");
+            assert!(mbufs > 1, "one mbuf does not show that the mark is carried");
             assert_eq!(wiped(&copy), vec![false; mbufs]);
             let r = locked(&so, |w| so.usrreqs().send(&so, w, Some(m), nam, control));
             assert_eq!(r, Err(want));
