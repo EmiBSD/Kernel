@@ -396,13 +396,17 @@ pub fn crypto_init() {
     }
 }
 
-/// The framework as a fresh boot has it, the requests' pool made: the drivers' table is
-/// forgotten, never freed (testing.md's reset rule: it may be an earlier test's memory). The
-/// caller holds `testutil::crypto_serial`.
+/// The framework as a fresh boot has it, the requests' pool made: the drivers' table and the
+/// software driver's sessions are forgotten, never freed (testing.md's reset rule: they may be
+/// an earlier test's memory). The caller holds `testutil::crypto_serial`.
 #[cfg(any(test, feature = "doubles"))]
 pub fn crypto_test_reset() {
     klock::kernel_lock();
-    core::mem::forget(CRYPTO_DRIVERS.get_mut(&mut klock::witness()).take());
+    {
+        let mut w = klock::witness();
+        core::mem::forget(CRYPTO_DRIVERS.get_mut(&mut w).take());
+        crate::crypto::cryptosoft::swcr_test_reset(&mut w);
+    }
     klock::kernel_unlock();
     crypto_init();
 }

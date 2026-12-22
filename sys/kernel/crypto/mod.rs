@@ -26,6 +26,7 @@ pub mod criov;
 #[allow(clippy::module_inception)] // crypto.c, the file, in the crypto directory
 pub mod crypto;
 pub mod cryptodev;
+pub mod cryptosoft;
 pub mod idgen;
 pub mod xform;
 pub mod xform_ipcomp;

@@ -2978,6 +2978,104 @@ native = ["crypto_test_reset"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/crypto/cryptosoft.rs"
+crate = "kernel"
+lz = ["sys/crypto/cryptosoft.rs"]
+status = "redesigned"
+notes = "N8.2: a static driver behind CryptoDriver, its session table a Guarded cell of the kernel lock; a session one M_CRYPTO_DATA array, its contexts blocks of their own that zero themselves; an HMAC and a combined mode's MAC two variants; one walk over the runs of whole blocks for an mbuf and one for a segment; a shared cluster un-shared before it is ciphered in place (OPENBSD_BUGS 492-494)"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::hmac_ipad_buffer"
+native = ["HMAC_IPAD_BUFFER"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::hmac_opad_buffer"
+native = ["HMAC_OPAD_BUFFER"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::SwcrAuth"
+native = ["SwcrUn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::SwcrEnc"
+native = ["SwcrUn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::SwcrComp"
+native = ["SwcrUn"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_sessions"
+native = ["Swcr", "SWCR"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_id"
+native = ["swcr_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::with_sessions"
+native = []
+kind = "dropped"
+reason = "the table is a Guarded cell opened with the witness the framework hands the driver"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_sesnum"
+native = ["Swcr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::Chain"
+native = ["Cipher"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_block"
+native = ["Cipher::block"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_encdec"
+native = ["swcr_encdec", "swcr_iv", "Cipher::mbuf", "Cipher::iov"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::buf_matches_flags"
+native = ["Swcr::process"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_newsession"
+native = ["Swcr::newsession", "swcr_un"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_authencommon"
+native = ["swcr_mac"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_freesession"
+native = ["Swcr::freesession"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_process"
+native = ["Swcr::process"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/crypto/cryptosoft.rs::swcr_reset"
+native = ["swcr_test_reset"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/crypto/idgen.rs"
 crate = "kernel"
 lz = ["sys/crypto/idgen.rs"]
