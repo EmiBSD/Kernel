@@ -730,3 +730,6 @@ metadata:
 - `lz check` takes an `[[extra]]` with `upstream` under `regress/` as under `sys/`: the notice whole, the `//! Upstream:` line with OpenBSD's pin; no `[[module.fn]]` rows (N8.2).
 - A one-check fix of behaviour in a `bsd` file is not `adapted` (nothing at a call site changed): the row becomes `redesigned` with `unsafe_left` (U34), loses `adapted_by`, and the file gains its `//! LZ:` line and a `## Redesign`; list the fns whose lines hold `unsafe` with a ten-line script, `lz check` confirms both directions (N8.6a2).
 - A missing NULL or bounds test in a C function is an OPENBSD_BUGS row only after every caller was read for the check it makes first: row 489 was withdrawn because `pfkeyv2_dosend` refuses the message before `import_flow` (N8.6a2).
+- `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
+- `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
+- A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).

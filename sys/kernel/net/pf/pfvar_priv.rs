@@ -1147,7 +1147,7 @@ pub(crate) mod testpf {
 
     /// A rule of zero configuration.
     pub(crate) fn rule() -> PfRuleRef {
-        let none = || PfPool::new(PfAddrHandle::None, None);
+        let none = || PfPool::new(PfAddrHandle::None, None, 0);
         let h = PfRuleHandles {
             src: PfAddrHandle::None,
             dst: PfAddrHandle::None,

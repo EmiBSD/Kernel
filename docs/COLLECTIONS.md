@@ -148,6 +148,8 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `tree_id` lookup (`pf_find_state_byid`, N8.5g2, N8.5h) | `RBT_FIND` with a `pf_state` on the stack holding only `id` and `creatorid` | `TREE_ID.find_by(w, \|e\| pf_state_id_order(id, creatorid, e))`, the order `pf_state_compare_id` itself is written through | O(log n); + one witness check |
 | rule walk, skip jump (N8.5g1) | `TAILQ_NEXT`, `r = r->skip[i].ptr` | `PinList::next`, `ExclGuarded::get` of `skip[i]` | O(1); + one identity compare a step |
 | kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
+| anchor by path (`pf_find_anchor`, N8.5b) | `RB_FIND` with a `malloc`ed `struct pf_anchor` as the key (a `strlcpy` of the path) | `PF_ANCHORS.find_by` over the path itself | O(log n); no allocation nor copy; `pf_get_leaf_ruleset` one descent per component missing, as the C |
+| kif by name (`pfi_kif_find`, N8.5b) | `RB_FIND` with a key on the stack | `PFI_IFS.find_by` over the name itself | O(log n); no key |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
 
 | Operation | C | Here | Extra against the C |
@@ -161,6 +163,12 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | the same, the key's last item | `RBT_REMOVE`, the reverse and pcb unlinks (`pf_inp_mtx`), `pf_state_key_unref` | `PinTree::remove`, `ArcSlot::take`, `PF_INP`, `PoolArc::drop_parked` | the identity's `Release` store |
 | `st->key[i]` read | a plain load | `OnceStatic::get` | an acquire load (`ldar` for `ldr`) |
 | `sk_reverse` | a load; `atomic_cas_ptr` after a `pf_state_key_ref`, the loser's unref | `ArcSlot::get` (the binding's compare and an acquire load); `set_if_none` after a check of the slot, so a race seen lost costs no count | the binding's compare per access |
+| `pf_create_anchor` (N8.5b) | `pool_get`, `RB_INSERT` twice, `refcnt_init` | `get_homed`, `PinTree::insert` twice, `PoolArc::park` | the parent's handle (one add); the caller's handle beside the trees' |
+| `pf_find_ruleset`, `pf_get_leaf_ruleset` (N8.5b) | a pointer | a handle (`PoolArc::from_ref`) | one count pair, ioctl paths only |
+| `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, `parent.take()` | the anchor's handle of its parent, given back (one count) |
+| `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
+| `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
+| `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
