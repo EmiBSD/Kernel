@@ -53,8 +53,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! IPsec input processing: `netinet/ipsec_input.c`. The sysctls of IPsec, ESP, AH and IPComp,
-//! and the walk over the extension headers of an IPv6 packet, [`ipsec_protoff`].
+//! IPsec input processing: `netinet/ipsec_input.c`. A packet that says it is protected goes to
+//! [`ipsec_common_input`], which finds the SA it names and has the SA's transform open it; what
+//! comes out gets its headers put right, the record of what protected it, and pf's judgement
+//! (`ipsec_common_input_cb`), and goes on as the protocol it carried. Then the sysctls of
+//! IPsec, ESP, AH and IPComp, and the walk over the extension headers of an IPv6 packet,
+//! [`ipsec_protoff`].
 //!
 //! Upstream: sys/netinet/ipsec_input.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ipsec_input.rs@e8249449d905
@@ -66,55 +70,128 @@
 //!   `m_copydata` is `panic(9)` there. No caller reaches it: `ip_deliver` drops a packet
 //!   shorter than its offset (ip_input.c:809), and every header the walk crosses to reach
 //!   that offset is 8 bytes at least, so each two-byte copy is inside the packet.
+//! - Fixed, row 710 of docs/OPENBSD_BUGS.md: the length written in the IPv6 header of an opened
+//!   packet counts what follows that header, extension headers included; the C leaves them
+//!   out, `len - skip`. The largest packet accepted follows: one whose payload does not fit
+//!   the 16 bits is counted in `*_toobig`.
+//! - Fixed, row 712: a transport checksum that cannot be written drops the packet
+//!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input would refuse.
+//! - Kept as the C, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0,
+//!   which `udp_input` takes for none and refuses.
+//! - Four refusals the C does not write, of packets no caller hands over: an IP header not
+//!   before `skip` or a `protoff` past the packet (the C's `m_copydata` is `panic(9)`), a
+//!   shared cluster that cannot be copied where the C writes into it, all counted in
+//!   `*_hdrops`, and an SA of neither family in the callback (`*_nopf`).
+//! - sec(4) is not configured (`NSEC` 0): a packet of an SA with `TDBF_IFACE` is dropped once
+//!   opened, as the C without it does.
+//! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC.
 //! - Kept as the C, docs/OPENBSD_BUGS.md row 713: the name of an algorithm given to a sysctl
 //!   may be cut short, the first that begins with it is taken.
 //!
 //! ## Redesign
+//! - `struct mbuf **`, freed at a `drop:` or `baddone:` label -> the packet taken out of `*mp`
+//!   and owned (`MbufBox`): `inbound_sa` only looks at it, the transform and the callback
+//!   take it and give it back or drop it, and `*mp` gets it again when it is to go on.
+//! - The transforms' tail call of `ipsec_common_input_cb` -> `IpsecXform::input` gives the
+//!   packet back and [`ipsec_common_input`] makes the call, under the same kernel lock and
+//!   with the same reference to the SA (decision D1 of N8.6c1). `struct netstack *`, which the
+//!   C hands down for sec(4) alone, stops at the protocol's input.
+//! - The one function's checks -> `inbound_sa`, whose `Ok` is the SA and its transform; the
+//!   callback's per family -> `fix_ip4`, `fix_ip6`, `fix_transport_cksum`, whose `Err` is the
+//!   counter to move. `IPSEC_ISTAT`'s three names -> one, [`Stat`].
+//! - The net lock is an argument (`NetHeld`), its cells read through one reader per packet,
+//!   which goes before pf gets the packet.
 //! - The C's `do` .. `while` over a `struct ip6_ext` copied out of the chain at each step ->
 //!   the same walk with the bound checked before the copy; one function for both families.
 //! - The counters are the protocols' own statics, per CPU (`ESPCOUNTERS`, `AHCOUNTERS`,
 //!   `IPCOMPCOUNTERS`, `IPSEC_COUNTERS`): [`ipsec_init`] has only the SA database to make.
 //! - Three `*_sysctl` functions of one body -> one, [`protocol_sysctl`], over each protocol's
 //!   table and counters; the lists of algorithms end where the slice does, not at a `NULL`.
+//!
+//! **Cost.** Against the C, per packet: the same one lookup of the SA and one reference, one
+//! pair of the kernel lock, one tag (none for IPComp), one look at enc(4)'s table; one status
+//! read for the reader, the C's `NET_ASSERT_LOCKED`.
 
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use hal::mem::malloc::M_NOWAIT;
+use hal::mem::pod;
+use hal::mem::pool::PoolArc;
+use hal::sync::klock::{kernel_lock, kernel_unlock};
+use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::percpu::Counters;
 use libkern::string::strlcpy::strlcpy;
 use libkern::string::strncasecmp::strncasecmp;
 use libkern::string::strnlen::strnlen;
+use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::SaFamily;
+use sysdefs::net::bpf::BPF_DIRECTION_IN;
+use sysdefs::net::if_enc::Enchdr;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
     IPCTL_IPSEC_AUTH_ALGORITHM, IPCTL_IPSEC_ENC_ALGORITHM, IPCTL_IPSEC_IPCOMP_ALGORITHM,
-    IPCTL_IPSEC_STATS, IPPROTO_AH,
+    IPCTL_IPSEC_STATS, IPPROTO_AH, IPPROTO_DONE, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_TCP,
+    IPPROTO_UDP, InAddr, SockaddrIn,
 };
-use sysdefs::netinet::ip::Ip;
-use sysdefs::netinet::ip_ah::{AHCTL_ENABLE, AHCTL_STATS, Ahstat};
+use sysdefs::netinet::ip::{IP_MAXPACKET, Ip};
+use sysdefs::netinet::ip_ah::{AHCTL_ENABLE, AHCTL_STATS, Ahstat, AhstatCounters};
 use sysdefs::netinet::ip_esp::{
     ESPCTL_ENABLE, ESPCTL_STATS, ESPCTL_UDPENCAP_ENABLE, ESPCTL_UDPENCAP_PORT, Espstat,
+    EspstatCounters,
 };
-use sysdefs::netinet::ip_ipcomp::{IPCOMPCTL_ENABLE, IPCOMPCTL_STATS, Ipcompstat};
-use sysdefs::netinet::ip_ipsp::{self as mib, Ipsecstat};
-use sysdefs::netinet::ip6::{Ip6Ext, Ip6Hdr};
+use sysdefs::netinet::ip_ipcomp::{IPCOMPCTL_ENABLE, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat};
+use sysdefs::netinet::ip_ipsp::{
+    self as mib, IpsecCounters, Ipsecstat, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, TDBF_TUNNELING,
+    TDBF_UDPENCAP, TdbCounters, TdbIdent,
+};
+use sysdefs::netinet::ip6::{IPV6_MAXPACKET, Ip6Ext, Ip6Hdr};
+use sysdefs::netinet::tcp::Tcphdr;
+use sysdefs::netinet::udp::Udphdr;
+use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
-use crate::assert::kassert;
+use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, bounded_arr, rdstruct, tstring};
-use crate::net::if_::unhandled_af;
+use crate::net::bpf::bpf_mtap_hdr;
+use crate::net::if_::{IfRef, unhandled_af};
+use crate::net::if_enc::enc_getif;
 use crate::net::ipsec_hooks::{
     AH_ENABLE, ENCDEBUG, ESP_ENABLE, IPCOMP_ENABLE, IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC,
     IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES, IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT,
     IPSEC_EXPIRE_ACQUIRE, IPSEC_KEEP_INVALID, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
     IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT, UDPENCAP_ENABLE, UDPENCAP_PORT,
 };
-use crate::net::mbuf::{Mbuf, m_copydata};
-use crate::netinet::ip_ah::AHCOUNTERS;
-use crate::netinet::ip_esp::ESPCOUNTERS;
-use crate::netinet::ip_ipcomp::IPCOMPCOUNTERS;
-use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, ipsp_init};
-use crate::netinet6::ip6_output::ip6_load;
+use crate::net::mbuf::{
+    M_AUTH, M_COMP, M_CONF, M_TUNNEL, Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, m_copyback,
+    m_copydata,
+};
+use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
+use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_tag_packet};
+use crate::net::rtable::rtable_l2;
+use crate::netinet::in4_cksum::in4_cksum;
+use crate::netinet::ip_ah::{AHCOUNTERS, ahstat_inc};
+use crate::netinet::ip_esp::{ESPCOUNTERS, espstat_inc};
+use crate::netinet::ip_ipcomp::{IPCOMPCOUNTERS, ipcompstat_inc};
+use crate::netinet::ip_ipsp::{
+    IPSEC_COUNTERS, IpsecXform, Tdb, gettdb, ipsecstat_add, ipsecstat_inc, ipsecstat_pkt,
+    ipsp_init, tdb_arm_firstuse, tdbstat_add, tdbstat_inc, tdbstat_pkt,
+};
+use crate::netinet::ip_output::{in_hdr_cksum_out, ip_load, ip_store};
+use crate::netinet::ipsec_output::pullup;
+use crate::netinet6::in6_cksum::in6_cksum;
+use crate::netinet6::in6_src::in6_recoverscope;
+use crate::netinet6::ip6_output::{ip6_load, ip6_store};
+use crate::time::tc::gettime;
+
+/// `AF_INET` and `AF_INET6`, as the input functions name a family.
+const INET: i32 = AF_INET as i32;
+const INET6: i32 = AF_INET6 as i32;
+/// `sizeof(struct ip)`, as the mbuf functions take it.
+const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
+/// `sizeof(struct ip6_hdr)`.
+const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
 
 /// `espctl_vars`.
 static ESPCTL_VARS: [SysctlBoundedArgs; 3] = [
@@ -185,6 +262,409 @@ static COMP_ALGS: [Algorithm; 1] = [(b"deflate", mib::IPSEC_COMP_DEFLATE)];
 /// `ipsec_init()`: the SA database, at boot (`ip_init`).
 pub fn ipsec_init() {
     ipsp_init();
+}
+
+/// What `IPSEC_ISTAT` counts, whatever the protocol: `esps_*`, `ahs_*` and `ipcomps_*`.
+#[derive(Clone, Copy)]
+enum Stat {
+    /// `*_input`: a packet.
+    Input,
+    /// `*_hdrops`: a header shorter than it should be.
+    Hdrops,
+    /// `*_nopf`: a family there is no support for.
+    Nopf,
+    /// `*_notdb`: no SA.
+    Notdb,
+    /// `*_invalid`: an SA not to be used (`TDBF_INVALID`).
+    Invalid,
+    /// `*_noxform`: an SA without its transform.
+    Noxform,
+    /// `*_toobig`: the packet is larger than IP allows.
+    Toobig,
+}
+
+/// `IPSEC_ISTAT(x, y, z)`: `stat` of the security protocol `sproto`.
+fn ipsec_istat(sproto: i32, stat: Stat) {
+    use {AhstatCounters as A, EspstatCounters as E, IpcompCounters as C};
+    let (esp, ah, ipcomp) = match stat {
+        Stat::Input => (E::EspsInput, A::AhsInput, C::IpcompsInput),
+        Stat::Hdrops => (E::EspsHdrops, A::AhsHdrops, C::IpcompsHdrops),
+        Stat::Nopf => (E::EspsNopf, A::AhsNopf, C::IpcompsNopf),
+        Stat::Notdb => (E::EspsNotdb, A::AhsNotdb, C::IpcompsNotdb),
+        Stat::Invalid => (E::EspsInvalid, A::AhsInvalid, C::IpcompsInvalid),
+        Stat::Noxform => (E::EspsNoxform, A::AhsNoxform, C::IpcompsNoxform),
+        Stat::Toobig => (E::EspsToobig, A::AhsToobig, C::IpcompsToobig),
+    };
+    match sproto {
+        IPPROTO_ESP => espstat_inc(esp),
+        IPPROTO_AH => ahstat_inc(ah),
+        _ => ipcompstat_inc(ipcomp),
+    }
+}
+
+/// `ipsec_common_input(mp, skip, protoff, af, sproto, udpencap)`: gets called when we receive an
+/// IPsec-protected packet in IPv4 or IPv6. All it does is find the right TDB and call the
+/// appropriate transform; the callback takes care of further processing (like ingress
+/// filtering).
+///
+/// `skip` is where the header of `sproto` (`IPPROTO_ESP`, `_AH` or `_IPCOMP`; `panic(9)` for
+/// another) begins, behind an IP header of family `af`, and `protoff` the offset of the byte
+/// that named it. `udpencap`: the packet came in a UDP datagram, whose header is gone. The
+/// answer is the protocol that was inside, the opened packet in `*mp`, or `IPPROTO_DONE`, the
+/// packet dropped or taken by pf (both are counted as drops).
+pub fn ipsec_common_input(
+    mp: &mut Option<MbufBox>,
+    skip: i32,
+    protoff: i32,
+    af: i32,
+    sproto: i32,
+    udpencap: bool,
+    net: &NetHeld<'_>,
+) -> i32 {
+    let Some(m) = mp.take() else {
+        return IPPROTO_DONE;
+    };
+    let len = m.m_pkthdr().len.get() as u64;
+    ipsecstat_pkt(
+        IpsecCounters::IpsecIpackets,
+        IpsecCounters::IpsecIbytes,
+        len,
+    );
+    ipsec_istat(sproto, Stat::Input);
+
+    let r = net.reader();
+    let (tdb, xf) = match inbound_sa(&m, skip, af, sproto, udpencap, &r) {
+        Ok(found) => found,
+        Err(tdb) => {
+            drop(m);
+            ipsec_in_dropped(tdb.as_deref());
+            return IPPROTO_DONE;
+        }
+    };
+
+    kernel_lock();
+    // Register first use, setup expiration timer.
+    tdb_arm_firstuse(&r, &tdb);
+    tdbstat_pkt(&tdb, TdbCounters::TdbIpackets, TdbCounters::TdbIbytes, len);
+
+    // Call appropriate transform; the callback takes care of everything else.
+    let opened = xf
+        .input(m, &tdb, skip, protoff, &r)
+        .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r));
+    let prot = match opened {
+        Some((m, prot)) => {
+            *mp = Some(m);
+            i32::from(prot)
+        }
+        None => {
+            ipsec_in_dropped(Some(&tdb));
+            IPPROTO_DONE
+        }
+    };
+    drop(tdb);
+    kernel_unlock();
+    prot
+}
+
+/// An incoming packet counted as dropped, for its SA too when it had one.
+fn ipsec_in_dropped(tdb: Option<&Tdb>) {
+    ipsecstat_inc(IpsecCounters::IpsecIdrops);
+    if let Some(tdb) = tdb {
+        tdbstat_inc(tdb, TdbCounters::TdbIdrops);
+    }
+}
+
+/// The SA that the packet `m` names, with a reference, and its transform. `Err`: the packet is
+/// refused, the reason counted; with the SA, if it was that one's to refuse.
+fn inbound_sa(
+    m: &Mbuf,
+    skip: i32,
+    af: i32,
+    sproto: i32,
+    udpencap: bool,
+    r: &NetReader<'_>,
+) -> Result<(PoolArc<Tdb>, &'static dyn IpsecXform), Option<PoolArc<Tdb>>> {
+    let refuse = |stat| {
+        ipsec_istat(sproto, stat);
+        None
+    };
+
+    // No repeated decompression.
+    if sproto == IPPROTO_IPCOMP && m.flags() & M_COMP != 0 {
+        ipcompstat_inc(IpcompCounters::IpcompsPdrops);
+        return Err(None);
+    }
+
+    // Everything read below is before `skip` or in the 8 bytes after it.
+    let iphlen = if af == INET6 { IP6_HDR_LEN } else { IP_HDR_LEN };
+    if skip < iphlen || m.m_pkthdr().len.get() - skip < 2 * size_of::<u32>() as i32 {
+        return Err(refuse(Stat::Hdrops));
+    }
+
+    // Retrieve the SPI from the relevant IPsec header.
+    let field = |off| {
+        let mut b = [0u8; 4];
+        m_copydata(m, skip + off, &mut b);
+        b
+    };
+    let spi = match sproto {
+        IPPROTO_ESP => u32::from_ne_bytes(field(0)),
+        IPPROTO_AH => u32::from_ne_bytes(field(4)),
+        IPPROTO_IPCOMP => {
+            // The CPI, 16 bits, is the SPI's lower half.
+            let [_, _, hi, lo] = field(0);
+            u32::from_ne_bytes([0, 0, hi, lo])
+        }
+        _ => kpanic(format_args!(
+            "ipsec_common_input: unknown/unsupported security protocol {sproto}"
+        )),
+    };
+
+    // Find tunnel control block. The packet that its transform makes is a valid IP packet ready
+    // to go through input processing.
+    let dst = match af {
+        INET => {
+            let mut b = [0u8; size_of::<InAddr>()];
+            m_copydata(m, offset_of!(Ip, ip_dst) as i32, &mut b);
+            sin(InAddr {
+                s_addr: u32::from_ne_bytes(b),
+            })
+        }
+        INET6 => {
+            let mut b = [0u8; size_of::<In6Addr>()];
+            m_copydata(m, offset_of!(Ip6Hdr, ip6_dst) as i32, &mut b);
+            let mut sin6 = SockaddrIn6 {
+                sin6_len: size_of::<SockaddrIn6>() as u8,
+                sin6_family: AF_INET6,
+                ..SockaddrIn6::default()
+            };
+            in6_recoverscope(&mut sin6, &In6Addr::new(b));
+            SockaddrUnion::from_sin6(&sin6)
+        }
+        _ => return Err(refuse(Stat::Nopf)),
+    };
+    let rdomain = rtable_l2(m.m_pkthdr().ph_rtableid.get());
+    let Some(tdb) = gettdb(r, rdomain, spi, &dst, sproto as u8) else {
+        return Err(refuse(Stat::Notdb));
+    };
+
+    if tdb.has_flags(TDBF_INVALID) {
+        ipsec_istat(sproto, Stat::Invalid);
+        return Err(Some(tdb));
+    }
+    // An SA with UDP encapsulation takes no packet without it, nor the other way round.
+    if udpencap != tdb.has_flags(TDBF_UDPENCAP) {
+        espstat_inc(if udpencap {
+            EspstatCounters::EspsUdpinval
+        } else {
+            EspstatCounters::EspsUdpneeded
+        });
+        return Err(Some(tdb));
+    }
+    let Some(xf) = tdb.n.get(r).tdb_xform else {
+        ipsec_istat(sproto, Stat::Noxform);
+        return Err(Some(tdb));
+    };
+    Ok((tdb, xf))
+}
+
+/// The IPv4 address `a` as the SA database looks one up.
+fn sin(a: InAddr) -> SockaddrUnion {
+    SockaddrUnion::from_sin(&SockaddrIn {
+        sin_len: size_of::<SockaddrIn>() as u8,
+        sin_family: AF_INET,
+        sin_addr: a,
+        ..SockaddrIn::default()
+    })
+}
+
+/// `ipsec_common_input_cb(mp, tdb, skip, protoff)`: IPsec input callback, for the packet a
+/// transform opened. Takes care of filtering and other sanity checks on the processed packet.
+/// The packet and the protocol it carries, or `None`: dropped, or taken by pf.
+///
+/// `r` is the reader the transform had, gone before pf gets the packet.
+fn ipsec_common_input_cb(
+    m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    r: NetReader<'_>,
+) -> Option<(MbufBox, u8)> {
+    let n = tdb.n.get(&r);
+    let af = n.tdb_dst.sa_family();
+    let sproto = i32::from(n.tdb_sproto);
+    let tunneled = tdb.has_flags(TDBF_TUNNELING);
+
+    tdb.tdb_last_used.store(gettime(), Ordering::Relaxed);
+
+    let fixed = match af {
+        AF_INET => fix_ip4(m, skip),
+        AF_INET6 => fix_ip6(m, protoff),
+        _ => Err(Stat::Nopf),
+    };
+    let fixed = fixed.and_then(|(mut m, prot)| {
+        if tdb.has_flags(TDBF_UDPENCAP) && !tunneled {
+            fix_transport_cksum(&mut m, af, prot, skip)?;
+        }
+
+        // Record what we've done to the packet (under what SA it was processed).
+        if sproto != IPPROTO_IPCOMP {
+            let len = size_of::<TdbIdent>() as i32;
+            let mut mtag =
+                m_tag_get(PACKET_TAG_IPSEC_IN_DONE, len, M_NOWAIT).ok_or(Stat::Hdrops)?;
+            pod::put(mtag.data_mut(), 0, &tdb.ident(n));
+            m_tag_prepend(&mut m, mtag);
+        }
+        Ok((m, prot))
+    });
+    let (m, prot) = match fixed {
+        Ok(fixed) => fixed,
+        Err(stat) => {
+            ipsec_istat(sproto, stat);
+            return None;
+        }
+    };
+
+    let mut done = match sproto {
+        IPPROTO_ESP => {
+            // Packet is confidential?
+            let conf = n.tdb_encalgxform.map_or(0, |_| M_CONF);
+            // Check if we had authenticated ESP.
+            conf | n.tdb_authalgxform.map_or(0, |_| M_AUTH)
+        }
+        IPPROTO_AH => M_AUTH,
+        IPPROTO_IPCOMP => M_COMP,
+        _ => kpanic(format_args!(
+            "ipsec_common_input_cb: unknown/unsupported security protocol {sproto}"
+        )),
+    };
+    if tunneled {
+        done |= M_TUNNEL;
+    }
+    m.m_flags().set(m.flags() | done);
+
+    let ph = m.m_pkthdr();
+    // Add pf tag if requested.
+    pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
+    if let Some(p) = pf() {
+        p.pkt_addr_changed(&m);
+    }
+    if tdb.tdb_rdomain != n.tdb_rdomain_post {
+        ph.ph_rtableid.set(n.tdb_rdomain_post);
+    }
+
+    let len = ph.len.get() as u64;
+    ipsecstat_add(IpsecCounters::IpsecIdecompbytes, len);
+    tdbstat_add(tdb, TdbCounters::TdbIdecompbytes, len);
+
+    if let Some(encif) = enc_getif(&r, n.tdb_rdomain_post, n.tdb_tap) {
+        let (packets, bytes) = (encif.if_ipackets(), encif.if_ibytes());
+        packets.set(packets.get().wrapping_add(1));
+        bytes.set(bytes.get().wrapping_add(len));
+
+        if sproto != IPPROTO_IPCOMP {
+            // XXX This conflicts with the scoped nature of IPv6
+            ph.ph_ifidx.set(encif.if_index.get());
+        }
+        if encif.if_bpf.is_set() {
+            let hdr = Enchdr {
+                af: u32::from(af).to_be(),
+                spi: n.tdb_spi,
+                flags: u32::from(m.flags() & (M_AUTH | M_CONF)).to_be(),
+            };
+            let _ = bpf_mtap_hdr(&encif.if_bpf, &hdr.to_bytes(), &m, BPF_DIRECTION_IN);
+        }
+    }
+
+    if tdb.has_flags(TDBF_IFACE) {
+        // NSEC > 0: sec_input of a tunnel mode packet on its sec(4) interface; not configured.
+        return None;
+    }
+
+    // The ip_deliver() shortcut avoids running through ip_input() with the same IP header
+    // twice. Packets in transport mode have to be passed to pf explicitly. In tunnel mode the
+    // inner IP header will run through ip_input() and pf anyway.
+    if tunneled {
+        return Some((m, prot));
+    }
+    // This is the enc0 interface unless for ipcomp.
+    let ifp = IfRef::get(ph.ph_ifidx.get())?;
+    let Some(p) = pf() else {
+        return Some((m, prot));
+    };
+    drop(r);
+    match p.test(af, PF_IN, ifp.ifp(), m) {
+        // Return to the appropriate protocol handler in deliver loop.
+        (PF_PASS, left) => left.map(|m| (m, prot)),
+        _ => None,
+    }
+}
+
+/// The IPv4 header of the packet `m`, `skip` bytes with its options, put right after a
+/// transform: its length and its checksum. The packet and the protocol after the header.
+fn fix_ip4(m: MbufBox, skip: i32) -> Result<(MbufBox, u8), Stat> {
+    let mut m = pullup(m, skip.max(IP_HDR_LEN)).map_err(|_| Stat::Hdrops)?;
+    let len = m.m_pkthdr().len.get();
+    if len > IP_MAXPACKET as i32 {
+        return Err(Stat::Toobig);
+    }
+
+    let mut ip = ip_load(&m);
+    ip.ip_len = htons(len as u16);
+    if !ip_store(&mut m, &ip) {
+        return Err(Stat::Hdrops);
+    }
+    in_hdr_cksum_out(&mut m, None);
+    Ok((m, ip.ip_p))
+}
+
+/// As [`fix_ip4`] for IPv6: the payload length. The protocol is the byte at `protoff`, which
+/// the transform wrote.
+fn fix_ip6(m: MbufBox, protoff: i32) -> Result<(MbufBox, u8), Stat> {
+    let mut m = pullup(m, IP6_HDR_LEN).map_err(|_| Stat::Hdrops)?;
+    let len = m.m_pkthdr().len.get();
+    let plen = len - IP6_HDR_LEN;
+    if plen > IPV6_MAXPACKET as i32 {
+        return Err(Stat::Toobig);
+    }
+
+    let mut ip6 = ip6_load(&m);
+    ip6.ip6_plen = htons(plen as u16);
+    if !ip6_store(&mut m, &ip6) || !(0..len).contains(&protoff) {
+        return Err(Stat::Hdrops);
+    }
+
+    // Save protocol
+    let mut prot = [0u8; 1];
+    m_copydata(&m, protoff, &mut prot);
+    Ok((m, prot[0]))
+}
+
+/// Fix TCP/UDP checksum of UDP encapsulated transport mode ESP packet (RFC3948 3.1.2): the
+/// peer's was made with the addresses it had before the NAT. `m`, of family `af`, has a header
+/// of `prot` at `skip`; another protocol's packet is left alone.
+fn fix_transport_cksum(m: &mut Mbuf, af: SaFamily, prot: u8, skip: i32) -> Result<(), Stat> {
+    let (hdr, sum_off) = match i32::from(prot) {
+        IPPROTO_UDP => (size_of::<Udphdr>(), offset_of!(Udphdr, uh_sum)),
+        IPPROTO_TCP => (size_of::<Tcphdr>(), offset_of!(Tcphdr, th_sum)),
+        _ => return Ok(()),
+    };
+    let len = m.m_pkthdr().len.get() - skip;
+    if len < hdr as i32 {
+        return Err(Stat::Hdrops);
+    }
+    let put = |m: &mut Mbuf, sum: u16| {
+        m_copyback(m, skip + sum_off as i32, &sum.to_ne_bytes(), M_NOWAIT).map_err(|_| Stat::Hdrops)
+    };
+
+    put(m, 0)?;
+    let sum = match (af, i32::from(prot)) {
+        // UDP over IPv4 goes without one.
+        (AF_INET, IPPROTO_UDP) => return Ok(()),
+        (AF_INET, _) => in4_cksum(m, prot, skip, len),
+        _ => in6_cksum(m, prot, skip as u32, len as u32),
+    };
+    put(m, sum)
 }
 
 /// `ipsec_sysctl(name, ..)`: the names of `net.inet.ip` that are IPsec's (`ipsec-*`,
@@ -295,9 +775,7 @@ const _: () = assert!(
 /// leads to `off` in the packet's IPv6 header chain; -1 for a chain with no header there.
 /// The IPv6 header is in the first mbuf.
 pub fn ipsec_protoff(m: &Mbuf, off: i32, af: i32) -> i32 {
-    const INET: i32 = AF_INET as i32;
-    const INET6: i32 = AF_INET6 as i32;
-    const HDR: i32 = size_of::<Ip6Hdr>() as i32;
+    const HDR: i32 = IP6_HDR_LEN;
     const EXT: i32 = size_of::<Ip6Ext>() as i32;
 
     match af {
@@ -352,20 +830,48 @@ pub fn ipsec_protoff(m: &Mbuf, off: i32, af: i32) -> i32 {
 mod tests {
     // Host tests: `ipsec_protoff` over the chains of LZ's test and over random chains against a
     // walk over the packet's bytes; every name of the sysctls with its bounds, its default and
-    // its errors, the numbers written from the C's headers.
+    // its errors, the numbers written from the C's headers. Then the input over a transform that
+    // takes eight known bytes out of a packet: each refusal with its counter, what an opened
+    // packet looks like against bytes made here, the limits of its size, the checksums of UDP
+    // encapsulated packets against a sum of their own, pf's say, enc(4) and bpf(4), failed
+    // allocations, and random lengths and offsets.
 
+    use std::boxed::Box;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::vec::Vec;
 
+    use hal::sync::netlock::{self, NETLOCK, NetWriter, lend_detached};
     use hal::user::UserPtr;
-    use sysdefs::netinet::in_::{IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
+    use sysdefs::base::types::makedev;
+    use sysdefs::net::bpf::{BIOCGBLEN, BIOCIMMEDIATE, BIOCSETIF, BpfHdr};
+    use sysdefs::net::pfvar::PF_DROP;
+    use sysdefs::netinet::in_::{IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
+    use sysdefs::netinet::ip_ipsp::XF_ESP;
 
     use super::*;
-    use crate::net::mbuf::m_pullup;
-    use crate::net::mbuf::{MbufBox, m_devget};
-    use crate::netinet::ipsec_output::testout::setup;
-    use crate::testutil::{USER_BASE, user_bytes};
+    use crate::crypto::xform::{auth_hash_hmac_sha1_96, enc_xform_aes};
+    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::fs::spec::CLONE_SHIFT;
+    use crate::fs::vnode::IO_NDELAY;
+    use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
+    use crate::net::if_::tests::ioctl_setup;
+    use crate::net::mbuf::{
+        M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
+    };
+    use crate::net::mbuf2::m_tag_find;
+    use crate::net::pf_hooks::testpf;
+    use crate::net::rtable::{rtable_add, rtable_l2set};
+    use crate::net::unix::tests::G as U;
+    use crate::netinet::ip_input::tests::{bytes as whole, cksum, header};
+    use crate::netinet::ip_ipsp::testipsec::{self, su};
+    use crate::netinet::ip_ipsp::{IpsecInit, TdbN, puttdb, tdb_alloc, tdb_delete};
+    use crate::netinet::ipsec_output::testout::{enc, sa, setup, su6, wire, writing};
+    use crate::netinet6::in6::sin6_of;
+    use crate::netinet6::in6::tests::a6;
+    use crate::testutil::{USER_BASE, fail_pool, user_bytes};
 
-    const V6: i32 = AF_INET6 as i32;
+    const V6: i32 = INET6;
 
     /// An IPv6 header whose next header is `nxt`, then `rest`.
     fn bytes(nxt: i32, rest: &[u8]) -> Vec<u8> {
@@ -387,6 +893,20 @@ mod tests {
         e[0] = nxt as u8;
         e[1] = if ah { len / 4 - 2 } else { len / 8 - 1 } as u8;
         e
+    }
+
+    /// `f` under the kernel lock.
+    fn klocked<R>(f: impl FnOnce() -> R) -> R {
+        kernel_lock();
+        let r = f();
+        kernel_unlock();
+        r
+    }
+
+    /// `m` as the rest of another packet.
+    fn chained(mut m: MbufBox) -> MbufBox {
+        m_removehdr(&mut m);
+        m
     }
 
     /// A `*_sysctl` function of this file.
@@ -650,6 +1170,1063 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What [`Opener`] does with the packet it opened.
+    type Then = Box<dyn FnOnce(MbufBox) -> Option<MbufBox>>;
+
+    std::thread_local! {
+        /// The packets [`Opener`] got on this thread: the SPI, `skip` and `protoff`.
+        static OPENED: RefCell<Vec<(u32, i32, i32)>> = const { RefCell::new(Vec::new()) };
+        static THEN: RefCell<Option<Then>> = const { RefCell::new(None) };
+    }
+
+    /// A transform that opens a packet by taking [`sealed`]'s eight bytes out of it, and
+    /// writes the protocol they name where the packet named the transform's, as the real ones
+    /// do.
+    struct Opener;
+
+    static OPENER: Opener = Opener;
+
+    impl IpsecXform for Opener {
+        fn xf_type(&self) -> u16 {
+            XF_ESP
+        }
+
+        fn init(&self, _: &mut NetWriter<'_>, _: &Tdb, _: &IpsecInit<'_>) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn zeroize(&self, _: &mut TdbN) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn input(
+            &self,
+            mut m: MbufBox,
+            tdb: &Tdb,
+            skip: i32,
+            protoff: i32,
+            net: &NetReader<'_>,
+        ) -> Option<MbufBox> {
+            let n = tdb.n.get(net);
+            OPENED.with(|o| {
+                o.borrow_mut()
+                    .push((u32::from_be(n.tdb_spi), skip, protoff));
+            });
+            let (mut head, mut sec) = (std::vec![0u8; skip as usize], [0u8; 8]);
+            m_copydata(&m, 0, &mut head);
+            m_copydata(&m, skip, &mut sec);
+            m_adj(&m, 8);
+            m_copyback(&mut m, 0, &head, M_NOWAIT).expect("the headers");
+            let inner = sec[if n.tdb_sproto == ESP { 4 } else { 0 }];
+            m_copyback(&mut m, protoff, &[inner], M_NOWAIT).expect("the protocol");
+            match THEN.take() {
+                Some(then) => then(m),
+                None => Some(m),
+            }
+        }
+
+        fn output(
+            &self,
+            m: MbufBox,
+            _: &Tdb,
+            _: i32,
+            _: i32,
+            _: &NetReader<'_>,
+        ) -> Result<MbufBox, Errno> {
+            Ok(m)
+        }
+    }
+
+    /// What was opened since the last call.
+    fn opened() -> Vec<(u32, i32, i32)> {
+        OPENED.with(|o| core::mem::take(&mut *o.borrow_mut()))
+    }
+
+    /// `f` gets the next packet the transform opened, and answers for it.
+    fn then(f: impl FnOnce(MbufBox) -> Option<MbufBox> + 'static) {
+        THEN.set(Some(Box::new(f)));
+    }
+
+    const ESP: u8 = IPPROTO_ESP as u8;
+    const AH: u8 = IPPROTO_AH as u8;
+    const IPCOMP: u8 = IPPROTO_IPCOMP as u8;
+    const UDP: u8 = IPPROTO_UDP as u8;
+    const TCP: u8 = IPPROTO_TCP as u8;
+    /// A protocol whose packets nobody looks into.
+    const OTHER: u8 = 99;
+
+    /// The eight bytes a packet of `sproto` has where its header would be: the SPI where the
+    /// protocol has it, and the protocol inside.
+    fn seal(sproto: u8, spi: u32, inner: u8) -> [u8; 8] {
+        let [a, b, c, d] = spi.to_be_bytes();
+        match sproto {
+            ESP => [a, b, c, d, inner, 0, 0, 0],
+            AH => [inner, 4, 0, 0, a, b, c, d],
+            _ => [inner, 0, c, d, 0, 0, 0, 0],
+        }
+    }
+
+    /// A packet from [`far`] to [`near`]: its IP header, `opts` (options, or extension headers
+    /// the first of which is `first`), the header of `sproto` and `body`, of protocol `inner`.
+    /// The packet, `skip` and `protoff`.
+    fn sealed(
+        af: SaFamily,
+        first: Option<u8>,
+        opts: &[u8],
+        (sproto, spi, inner): (u8, u32, u8),
+        body: &[u8],
+    ) -> (Vec<u8>, i32, i32) {
+        let rest = [opts, &seal(sproto, spi, inner), body].concat();
+        if af == AF_INET {
+            let skip = 20 + opts.len();
+            let vhl = 0x40 | (skip / 4) as u8;
+            let b = [
+                &header(vhl, (20 + rest.len()) as u16, 7, 0, sproto, 0)[..],
+                &rest,
+            ]
+            .concat();
+            return (b, skip as i32, 9);
+        }
+        let mut b = bytes(i32::from(first.unwrap_or(sproto)), &rest);
+        b[8..24].copy_from_slice(&a6("2001:db8::2").s6_addr);
+        b[24..40].copy_from_slice(&a6("2001:db8::1").s6_addr);
+        let skip = 40 + opts.len() as i32;
+        let m = packet(&b);
+        let protoff = ipsec_protoff(&m, skip, V6);
+        (b, skip, protoff)
+    }
+
+    /// The addresses of [`sealed`]'s packets.
+    fn far(af: SaFamily) -> SockaddrUnion {
+        if af == AF_INET {
+            su(0x0a00_0202)
+        } else {
+            su6("2001:db8::2")
+        }
+    }
+
+    fn near(af: SaFamily) -> SockaddrUnion {
+        if af == AF_INET {
+            su(0x0a00_020f)
+        } else {
+            su6("2001:db8::1")
+        }
+    }
+
+    /// The SA of the packets `sealed` as `spi` of `sproto`, opened by [`Opener`], in the SADB.
+    fn sa_in(af: SaFamily, sproto: u8, spi: u32, f: impl FnOnce(&mut TdbN)) -> PoolArc<Tdb> {
+        let tdb = sa(spi, far(af), near(af), i32::from(sproto));
+        writing(|w| {
+            let n = tdb.n.get_mut(w);
+            n.tdb_xform = Some(&OPENER);
+            f(n);
+            puttdb(w, &tdb);
+        });
+        tdb
+    }
+
+    /// As [`sa_in`], with `flags`.
+    fn sa_flags(af: SaFamily, sproto: u8, spi: u32, flags: u32) -> PoolArc<Tdb> {
+        let tdb = sa_in(af, sproto, spi, |_| {});
+        tdb.lock().set_flags(flags);
+        tdb
+    }
+
+    /// `ipsec_common_input` of `m`, as `ip_deliver` calls it.
+    fn input(
+        m: MbufBox,
+        (skip, protoff): (i32, i32),
+        af: SaFamily,
+        sproto: u8,
+        udpencap: bool,
+    ) -> (i32, Option<MbufBox>) {
+        let lock = NETLOCK.read();
+        let net = NetHeld::of(&lock).expect("the net lock's witness");
+        input_held(m, (skip, protoff), af, sproto, udpencap, &net)
+    }
+
+    fn input_held(
+        m: MbufBox,
+        (skip, protoff): (i32, i32),
+        af: SaFamily,
+        sproto: u8,
+        udpencap: bool,
+        net: &NetHeld<'_>,
+    ) -> (i32, Option<MbufBox>) {
+        let mut mp = Some(m);
+        let r = ipsec_common_input(
+            &mut mp,
+            skip,
+            protoff,
+            i32::from(af),
+            i32::from(sproto),
+            udpencap,
+            net,
+        );
+        assert_eq!(r == IPPROTO_DONE, mp.is_none());
+        (r, mp)
+    }
+
+    /// Which protocol's counter, its number, and by how much it moved.
+    type Moved = Vec<(&'static str, usize, u64)>;
+
+    /// What `f` counted for IPsec, ESP, AH and IPComp.
+    fn counted<R>(f: impl FnOnce() -> R) -> (R, Moved) {
+        fn all() -> [(&'static str, Vec<u64>); 4] {
+            [
+                ("ipsec", IPSEC_COUNTERS.read().to_vec()),
+                ("esp", ESPCOUNTERS.read().to_vec()),
+                ("ah", AHCOUNTERS.read().to_vec()),
+                ("ipcomp", IPCOMPCOUNTERS.read().to_vec()),
+            ]
+        }
+        let before = all();
+        let r = f();
+        let mut moved = Vec::new();
+        for ((name, a), (_, b)) in before.iter().zip(&all()) {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                if a != b {
+                    moved.push((*name, i, b.wrapping_sub(*a)));
+                }
+            }
+        }
+        (r, moved)
+    }
+
+    /// `(name, counter)` of `stat` for `sproto`, its numbers written from the C's enums
+    /// (ip_esp.h, ip_ah.h, ip_ipcomp.h).
+    fn stat(sproto: u8, stat: Stat) -> (&'static str, usize) {
+        use {AhstatCounters as A, EspstatCounters as E, IpcompCounters as C};
+        let of = |e: E, a: A, c: C| match sproto {
+            ESP => ("esp", e as usize),
+            AH => ("ah", a as usize),
+            _ => ("ipcomp", c as usize),
+        };
+        match stat {
+            Stat::Input => of(E::EspsInput, A::AhsInput, C::IpcompsInput),
+            Stat::Hdrops => of(E::EspsHdrops, A::AhsHdrops, C::IpcompsHdrops),
+            Stat::Nopf => of(E::EspsNopf, A::AhsNopf, C::IpcompsNopf),
+            Stat::Notdb => of(E::EspsNotdb, A::AhsNotdb, C::IpcompsNotdb),
+            Stat::Invalid => of(E::EspsInvalid, A::AhsInvalid, C::IpcompsInvalid),
+            Stat::Noxform => of(E::EspsNoxform, A::AhsNoxform, C::IpcompsNoxform),
+            Stat::Toobig => of(E::EspsToobig, A::AhsToobig, C::IpcompsToobig),
+        }
+    }
+
+    /// What a packet of `len` bytes of `sproto` counts: its arrival, then `more`.
+    fn arrival(sproto: u8, len: usize, more: &[(&'static str, usize, u64)]) -> Moved {
+        let (name, at) = stat(sproto, Stat::Input);
+        let mut v = std::vec![
+            ("ipsec", IpsecCounters::IpsecIpackets as usize, 1),
+            ("ipsec", IpsecCounters::IpsecIbytes as usize, len as u64),
+            (name, at, 1),
+        ];
+        v.extend_from_slice(more);
+        sorted(v)
+    }
+
+    fn sorted(mut v: Moved) -> Moved {
+        v.sort_unstable();
+        v
+    }
+
+    const DROP: (&str, usize, u64) = ("ipsec", IpsecCounters::IpsecIdrops as usize, 1);
+
+    /// The counters of `tdb` that are the input's: packets, bytes, drops, bytes opened.
+    fn sa_counts(tdb: &Tdb) -> [u64; 4] {
+        [
+            tdb.counter(TdbCounters::TdbIpackets),
+            tdb.counter(TdbCounters::TdbIbytes),
+            tdb.counter(TdbCounters::TdbIdrops),
+            tdb.counter(TdbCounters::TdbIdecompbytes),
+        ]
+    }
+
+    /// The SAs a packet's tags say opened it, the last one first.
+    fn in_done(m: &Mbuf) -> Vec<TdbIdent> {
+        let mut v = Vec::new();
+        let mut t = None;
+        while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_IN_DONE, t) {
+            assert_eq!(usize::from(tag.m_tag_len.get()), size_of::<TdbIdent>());
+            v.push(pod::at::<TdbIdent>(&tag.bytes(), 0).expect("a tdb_ident"));
+            t = Some(tag);
+        }
+        v
+    }
+
+    const PROTOCOLS: [u8; 3] = [ESP, AH, IPCOMP];
+    const FAMILIES: [SaFamily; 2] = [AF_INET, AF_INET6];
+
+    #[test]
+    fn every_refusal_has_its_counter_and_keeps_nothing() {
+        let _g = setup();
+        let mbufs = MBUFPL.nout();
+        let mut spi = 0x1000;
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            let hdr = if af == AF_INET { 20 } else { 40 };
+            let mut fresh = || {
+                spi += 1;
+                spi
+            };
+            // The packet `b` is refused with `want` beside its arrival, and so is counted for
+            // `tdb` when there is one.
+            let refused = |b: &[u8], at, af, udp, want: &[_], tdb: Option<&Tdb>, flags: u16| {
+                let m = packet(b);
+                m.m_flags().set(m.flags() | flags);
+                let ((r, m), moved) = counted(|| input(m, at, af, sproto, udp));
+                assert_eq!((r, m.is_none()), (IPPROTO_DONE, true));
+                let want = [want, &[DROP]].concat();
+                assert_eq!(sorted(moved), arrival(sproto, b.len(), &want));
+                assert_eq!(opened(), []);
+                if let Some(tdb) = tdb {
+                    assert_eq!(sa_counts(tdb), [0, 0, 1, 0]);
+                    assert_eq!(tdb.tdb_first_use.load(Ordering::Relaxed), 0);
+                }
+            };
+            let one = |s| {
+                let (name, at) = stat(sproto, s);
+                [(name, at, 1)]
+            };
+
+            // Too short for a header, or a header before the IP header's end.
+            let id = fresh();
+            let good = sa_in(af, sproto, id, |_| {});
+            let (b, skip, protoff) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            let at = (skip, protoff);
+            for len in [hdr, hdr + 1, hdr + 7] {
+                refused(&b[..len], at, af, false, &one(Stat::Hdrops), None, 0);
+            }
+            for skip in [
+                i32::MIN,
+                -1,
+                0,
+                hdr as i32 - 1,
+                b.len() as i32 - 7,
+                i32::MAX,
+            ] {
+                refused(&b, (skip, 9), af, false, &one(Stat::Hdrops), None, 0);
+            }
+            // A family there is none of.
+            refused(&b, at, 17, false, &one(Stat::Nopf), None, 0);
+
+            // No SA: of another number, for another address, in another routing domain.
+            let notdb = one(Stat::Notdb);
+            let (b2, ..) = sealed(af, None, &[], (sproto, id ^ 0x8000, OTHER), &[1; 16]);
+            refused(&b2, at, af, false, &notdb, None, 0);
+            let mut b2 = b.clone();
+            b2[hdr - 1] ^= 1;
+            refused(&b2, at, af, false, &notdb, None, 0);
+            assert_eq!(sa_counts(&good), [0; 4], "not the SA's to count");
+
+            // An SA of the same number that is another protocol's.
+            let id = fresh();
+            let other = if sproto == ESP { AH } else { ESP };
+            let tdb = sa_in(af, other, id, |_| {});
+            let (b, ..) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            refused(&b, at, af, false, &notdb, None, 0);
+            assert_eq!(sa_counts(&tdb), [0; 4]);
+
+            // One not to be used, whatever else it lacks.
+            let id = fresh();
+            let tdb = sa_flags(af, sproto, id, TDBF_INVALID | TDBF_UDPENCAP);
+            let (b, ..) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            refused(&b, at, af, false, &one(Stat::Invalid), Some(&tdb), 0);
+
+            // UDP encapsulation where there is none, and none where there is: ESP's to count.
+            let id = fresh();
+            let tdb = sa_in(af, sproto, id, |n| n.tdb_xform = None);
+            let (b, ..) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            let udpinval = [("esp", EspstatCounters::EspsUdpinval as usize, 1)];
+            refused(&b, at, af, true, &udpinval, Some(&tdb), 0);
+            let id = fresh();
+            let tdb = sa_flags(af, sproto, id, TDBF_UDPENCAP);
+            let (b, ..) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            let udpneeded = [("esp", EspstatCounters::EspsUdpneeded as usize, 1)];
+            refused(&b, at, af, false, &udpneeded, Some(&tdb), 0);
+
+            // An SA whose transform was never made.
+            let id = fresh();
+            let tdb = sa_in(af, sproto, id, |n| n.tdb_xform = None);
+            let (b, ..) = sealed(af, None, &[], (sproto, id, OTHER), &[1; 16]);
+            refused(&b, at, af, false, &one(Stat::Noxform), Some(&tdb), 0);
+
+            // A packet that was decompressed is not decompressed again.
+            if sproto == IPCOMP {
+                let pdrops = [("ipcomp", IpcompCounters::IpcompsPdrops as usize, 1)];
+                refused(&b, at, af, false, &pdrops, None, M_COMP);
+            }
+        }
+        assert_eq!(MBUFPL.nout(), mbufs, "every packet is freed");
+    }
+
+    #[test]
+    fn a_routing_table_s_packets_find_the_sas_of_its_domain() {
+        let _g = setup();
+        klocked(|| {
+            rtable_add(3).expect("a table");
+            rtable_add(4).expect("a table");
+            rtable_l2set(4, 3, 0);
+        });
+        let zero = sa_in(AF_INET, ESP, 0x77, |_| {});
+        let three = tdb_alloc(3);
+        writing(|w| {
+            let n = three.n.get_mut(w);
+            (n.tdb_spi, n.tdb_sproto) = (0x77u32.to_be(), ESP);
+            (n.tdb_src, n.tdb_dst) = (far(AF_INET), near(AF_INET));
+            n.tdb_xform = Some(&OPENER);
+            // It comes out in domain 0, in a tunnel, with pf's tag.
+            n.tdb_rdomain_post = 0;
+            puttdb(w, &three);
+        });
+        for tdb in [&zero, &three] {
+            tdb.lock().set_flags(TDBF_TUNNELING);
+        }
+        let (b, skip, protoff) = sealed(AF_INET, None, &[], (ESP, 0x77, OTHER), &[1; 16]);
+        for (table, hit, after, ident) in [(0, &zero, 0, 0), (4, &three, 0, 3), (3, &three, 0, 3)] {
+            let m = packet(&b);
+            m.m_pkthdr().ph_rtableid.set(table);
+            let before = sa_counts(hit)[0];
+            let (r, m) = input(m, (skip, protoff), AF_INET, ESP, false);
+            assert_eq!(r, i32::from(OTHER));
+            assert_eq!(sa_counts(hit)[0], before + 1);
+            let m = m.expect("a packet");
+            assert_eq!(m.m_pkthdr().ph_rtableid.get(), after);
+            assert_eq!(in_done(&m)[0].rdomain, ident);
+        }
+        // An SA that leaves a packet where it was leaves it its own table.
+        writing(|w| three.n.get_mut(w).tdb_rdomain_post = 3);
+        let m = packet(&b);
+        m.m_pkthdr().ph_rtableid.set(4);
+        let (_, m) = input(m, (skip, protoff), AF_INET, ESP, false);
+        assert_eq!(m.expect("a packet").m_pkthdr().ph_rtableid.get(), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown/unsupported security protocol 6")]
+    fn another_protocol_is_a_panic() {
+        let _g = setup();
+        let (b, ..) = sealed(AF_INET, None, &[], (ESP, 1, OTHER), &[1; 16]);
+        let _ = input(packet(&b), (20, 9), AF_INET, TCP, false);
+    }
+
+    #[test]
+    fn an_opened_packet_has_its_headers_its_flags_and_its_record() {
+        let _g = setup();
+        let mut spi = 0x2000;
+        // The kinds of SA: the protocol, whether it encrypts and authenticates, and the flags
+        // of the packet.
+        let kinds = [
+            (ESP, true, true, M_CONF | M_AUTH),
+            (ESP, true, false, M_CONF),
+            (ESP, false, true, M_AUTH),
+            (ESP, false, false, 0),
+            (AH, true, true, M_AUTH),
+            (IPCOMP, true, true, M_COMP),
+        ];
+        let (ifp, _) = wire(1500);
+        for (af, tunnel) in FAMILIES.iter().flat_map(|f| [false, true].map(|t| (*f, t))) {
+            for with_opts in [false, true] {
+                for (sproto, enc_alg, auth_alg, flags) in kinds {
+                    spi += 1;
+                    let tdb = sa_in(af, sproto, spi, |n| {
+                        n.tdb_encalgxform = enc_alg.then_some(&enc_xform_aes);
+                        n.tdb_authalgxform = auth_alg.then_some(&auth_hash_hmac_sha1_96);
+                    });
+                    if tunnel {
+                        tdb.lock().set_flags(TDBF_TUNNELING);
+                    }
+                    let (first, opts) = match (with_opts, af) {
+                        (false, _) => (None, Vec::new()),
+                        (_, AF_INET) => (None, std::vec![1; 8]),
+                        _ => {
+                            let mut e = ext(IPPROTO_DSTOPTS, 8, false);
+                            e.extend(ext(i32::from(sproto), 16, false));
+                            (Some(IPPROTO_HOPOPTS as u8), e)
+                        }
+                    };
+                    let body: Vec<u8> = (0..50).collect();
+                    let (b, skip, protoff) = sealed(af, first, &opts, (sproto, spi, OTHER), &body);
+                    let m = packet(&b);
+                    // The interface it came by: pf's for a packet with no enc(4).
+                    m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+
+                    let ((r, m), moved) = counted(|| input(m, (skip, protoff), af, sproto, false));
+                    let m = m.expect("a packet");
+                    assert_eq!(r, i32::from(OTHER));
+                    assert_eq!(opened(), [(spi, skip, protoff)]);
+
+                    // The bytes: the outer headers without the security header, their length
+                    // and their protocol right.
+                    let mut want = b.clone();
+                    want.drain(skip as usize..skip as usize + 8);
+                    want[protoff as usize] = OTHER;
+                    let len = want.len();
+                    if af == AF_INET {
+                        want[2..4].copy_from_slice(&(len as u16).to_be_bytes());
+                        want[10..12].fill(0);
+                        let sum = cksum(&want[..skip as usize]);
+                        want[10..12].copy_from_slice(&sum.to_be_bytes());
+                    } else {
+                        // What follows the IPv6 header, extension headers and all (row 710).
+                        want[4..6].copy_from_slice(&(len as u16 - 40).to_be_bytes());
+                    }
+                    assert_eq!(whole(&m), want);
+
+                    let all = M_CONF | M_AUTH | M_COMP | M_TUNNEL;
+                    let tunnel = if tunnel { M_TUNNEL } else { 0 };
+                    assert_eq!(m.flags() & all, flags | tunnel);
+                    let ids = in_done(&m);
+                    if sproto == IPCOMP {
+                        assert_eq!(ids, []);
+                    } else {
+                        assert_eq!(ids.len(), 1);
+                        assert_eq!((ids[0].spi, ids[0].proto), (spi.to_be(), sproto));
+                        assert_eq!((ids[0].dst, ids[0].rdomain), (near(af), 0));
+                    }
+                    let (len, full) = (len as u64, b.len());
+                    let opened = ("ipsec", IpsecCounters::IpsecIdecompbytes as usize, len);
+                    assert_eq!(sorted(moved), arrival(sproto, full, &[opened]));
+                    assert_eq!(sa_counts(&tdb), [1, full as u64, 0, len]);
+                    assert_ne!(tdb.tdb_first_use.load(Ordering::Relaxed), 0);
+                    assert_ne!(tdb.tdb_last_used.load(Ordering::Relaxed), 0);
+                    // The routing table is the packet's and pf's tag none, unless asked for.
+                    let ph = m.m_pkthdr();
+                    assert_eq!((ph.ph_rtableid.get(), ph.pf.tag.get()), (0, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_local_destination_is_looked_up_with_its_scope() {
+        let _g = setup();
+        let scoped = |zone: u32| {
+            let mut sin6 = sin6_of(a6("fe80::1"));
+            sin6.sin6_scope_id = zone;
+            SockaddrUnion::from_sin6(&sin6)
+        };
+        let tdb = sa_in(AF_INET6, ESP, 0x88, |n| n.tdb_dst = scoped(5));
+        tdb.lock().set_flags(TDBF_TUNNELING);
+        let (mut b, skip, protoff) = sealed(AF_INET6, None, &[], (ESP, 0x88, OTHER), &[1; 16]);
+        for (zone, prot) in [(5, i32::from(OTHER)), (6, IPPROTO_DONE)] {
+            // The kernel's form of an address: its zone inside.
+            b[24..40].copy_from_slice(&a6("fe80::1").s6_addr);
+            b[27] = zone;
+            let (r, _) = input(packet(&b), (skip, protoff), AF_INET6, ESP, false);
+            assert_eq!(r, prot, "{zone}");
+        }
+        assert_eq!(sa_counts(&tdb)[0], 1);
+    }
+
+    #[test]
+    fn the_largest_packet_is_the_header_s_and_no_larger() {
+        let _g = setup();
+        for sproto in PROTOCOLS {
+            // The opened packet has `len` bytes; IPv6 counts them without its header.
+            for (af, opts, len, fits) in [
+                (AF_INET, 0, 65535, true),
+                (AF_INET, 0, 65536, false),
+                (AF_INET, 40, 65535, true),
+                (AF_INET, 40, 65536, false),
+                (AF_INET6, 0, 65575, true),
+                (AF_INET6, 0, 65576, false),
+                // The C takes these 16 bytes for more room (row 710).
+                (AF_INET6, 16, 65575, true),
+                (AF_INET6, 16, 65576, false),
+                (AF_INET6, 16, 65591, false),
+            ] {
+                let id = 0x3000 + len + opts as u32 + (u32::from(af) << 8);
+                let tdb = sa_in(af, sproto, id & 0xffff, |_| {});
+                tdb.lock().set_flags(TDBF_TUNNELING);
+                let hdr = if af == AF_INET { 20 } else { 40 };
+                let (first, e) = if af == AF_INET {
+                    (None, std::vec![1; opts])
+                } else if opts > 0 {
+                    let e = ext(i32::from(sproto), opts, false);
+                    (Some(IPPROTO_HOPOPTS as u8), e)
+                } else {
+                    (None, Vec::new())
+                };
+                let body = std::vec![3; 100];
+                let (b, skip, protoff) = sealed(af, first, &e, (sproto, id & 0xffff, OTHER), &body);
+                // The transform gives back more than it got, as IPComp's does.
+                then(move |mut m| {
+                    let more = len as usize - m.m_pkthdr().len.get() as usize;
+                    let tail = m_devget(&std::vec![9; more], 0).expect("a packet");
+                    let tail = chained(tail);
+                    m_cat(&mut m, Some(tail));
+                    m.m_pkthdr().len.set(len as i32);
+                    Some(m)
+                });
+                let ((r, m), moved) =
+                    counted(|| input(packet(&b), (skip, protoff), af, sproto, false));
+                let (name, at) = stat(sproto, Stat::Toobig);
+                if !fits {
+                    assert_eq!(r, IPPROTO_DONE, "{len}");
+                    assert!(moved.contains(&(name, at, 1)) && moved.contains(&DROP));
+                    assert_eq!(sa_counts(&tdb), [1, b.len() as u64, 1, 0]);
+                    continue;
+                }
+                assert_eq!(r, i32::from(OTHER), "{len}");
+                let b = whole(&m.expect("a packet"));
+                let at = if af == AF_INET { 2 } else { 4 };
+                let field = usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+                let counts = if af == AF_INET {
+                    b.len()
+                } else {
+                    b.len() - hdr
+                };
+                assert_eq!(field, counts, "{len}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_transform_s_short_or_scattered_packet_is_checked_again() {
+        let _g = setup();
+        let mbufs = MBUFPL.nout();
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            let hdr = if af == AF_INET { 20 } else { 40 };
+            let tdb = sa_in(af, sproto, 0x99, |_| {});
+            tdb.lock().set_flags(TDBF_TUNNELING);
+            let (first, e) = if af == AF_INET {
+                (None, std::vec![1; 8])
+            } else {
+                (
+                    Some(IPPROTO_HOPOPTS as u8),
+                    ext(i32::from(sproto), 8, false),
+                )
+            };
+            let (b, skip, protoff) = sealed(af, first, &e, (sproto, 0x99, OTHER), &[7; 60]);
+            let at = (skip, protoff);
+            let (name, hdrops) = stat(sproto, Stat::Hdrops);
+
+            // Cut to `len` bytes: no header, no options, or (IPv6) no byte at `protoff`.
+            for len in [0, 1, hdr - 1, hdr, hdr + 7] {
+                then(move |m| {
+                    m_adj(&m, len - m.m_pkthdr().len.get());
+                    Some(m)
+                });
+                let ((r, _), moved) = counted(|| input(packet(&b), at, af, sproto, false));
+                if af == AF_INET6 && len > hdr {
+                    assert_eq!(r, i32::from(OTHER));
+                    continue;
+                }
+                assert_eq!(r, IPPROTO_DONE, "{af} {len}");
+                assert!(moved.contains(&(name, hdrops, 1)) && moved.contains(&DROP));
+            }
+
+            // Its headers over two mbufs: put together, and dropped when they cannot be.
+            for (cut, fail) in [(1, false), (hdr - 1, false), (hdr - 1, true)] {
+                then(move |mut m| {
+                    let tail = m_split(&mut m, cut, M_NOWAIT).expect("a tail");
+                    let len = m.m_pkthdr().len.get() + tail.m_pkthdr().len.get();
+                    let tail = chained(tail);
+                    drop(m.m_next.set(tail));
+                    m.m_pkthdr().len.set(len);
+                    if fail {
+                        fail_pool("mbufpl", 1);
+                    }
+                    Some(m)
+                });
+                let ((r, m), moved) = counted(|| input(packet(&b), at, af, sproto, false));
+                fail_pool("mbufpl", 0);
+                if r == IPPROTO_DONE {
+                    assert!(fail);
+                    assert!(moved.contains(&(name, hdrops, 1)) && moved.contains(&DROP));
+                    continue;
+                }
+                let m = m.expect("a packet");
+                let len = m.m_pkthdr().len.get() as usize;
+                assert_eq!((r, len), (i32::from(OTHER), b.len() - 8));
+                assert_eq!(whole(&m)[skip as usize..], [7; 60]);
+            }
+
+            // No memory for the record of what opened it: IPComp makes none.
+            fail_pool("mtagpl", 1);
+            let ((r, _), moved) = counted(|| input(packet(&b), at, af, sproto, false));
+            fail_pool("mtagpl", 0);
+            if sproto == IPCOMP {
+                assert_eq!(r, i32::from(OTHER));
+            } else {
+                assert_eq!(r, IPPROTO_DONE);
+                assert!(moved.contains(&(name, hdrops, 1)) && moved.contains(&DROP));
+            }
+
+            // What the transform refuses is counted by it, and here as a drop.
+            let was = sa_counts(&tdb);
+            then(|_| None);
+            let ((r, _), moved) = counted(|| input(packet(&b), at, af, sproto, false));
+            assert_eq!(r, IPPROTO_DONE);
+            assert_eq!(sorted(moved), arrival(sproto, b.len(), &[DROP]));
+            let now = sa_counts(&tdb);
+            let len = b.len() as u64;
+            assert_eq!(now, [was[0] + 1, was[1] + len, was[2] + 1, was[3]]);
+            writing(|w| tdb_delete(w, &tdb));
+        }
+        assert_eq!(MBUFPL.nout(), mbufs, "every packet is freed");
+    }
+
+    /// The one's complement sum over `body` of `prot` and the pseudo header of the IP header
+    /// `ip`, folded: 0xffff when the checksum in `body` is right.
+    fn transport_sum(ip: &[u8], prot: u8, body: &[u8]) -> u32 {
+        let addrs = if ip[0] >> 4 == 4 {
+            &ip[12..20]
+        } else {
+            &ip[8..40]
+        };
+        let mut b = addrs.to_vec();
+        b.extend([0, prot]);
+        b.extend((body.len() as u16).to_be_bytes());
+        b.extend_from_slice(body);
+        if b.len() % 2 != 0 {
+            b.push(0);
+        }
+        u32::from(!cksum(&b))
+    }
+
+    #[test]
+    fn a_checksum_made_before_the_nat_is_made_again() {
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        let mut spi = 0x4000;
+        for (af, udpencap, tunnel, prot, opts) in FAMILIES.iter().flat_map(|af| {
+            [(true, false), (true, true), (false, false)]
+                .into_iter()
+                .flat_map(move |(u, t)| {
+                    [UDP, TCP, OTHER]
+                        .into_iter()
+                        .flat_map(move |p| [false, true].map(|o| (*af, u, t, p, o)))
+                })
+        }) {
+            let hdr = if prot == TCP { 20 } else { 8 };
+            let at = if prot == TCP { 16 } else { 6 };
+            // The shortest that has its header, and what is shorter.
+            for len in [0, 7, 8, 9, 19, 20, 21, 700] {
+                spi += 1;
+                let mut flags = 0;
+                if udpencap {
+                    flags |= TDBF_UDPENCAP;
+                }
+                if tunnel {
+                    flags |= TDBF_TUNNELING;
+                }
+                let tdb = sa_flags(af, ESP, spi, flags);
+                let body: Vec<u8> = (0..len).map(|i| (i * 7 + 1) as u8).collect();
+                let (first, e) = match (opts, af) {
+                    (false, _) => (None, Vec::new()),
+                    (_, AF_INET) => (None, std::vec![1; 12]),
+                    _ => (Some(IPPROTO_DSTOPTS as u8), ext(i32::from(ESP), 16, false)),
+                };
+                let (b, skip, protoff) = sealed(af, first, &e, (ESP, spi, prot), &body);
+                let m = packet(&b);
+                m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+                let ((r, m), moved) = counted(|| input(m, (skip, protoff), af, ESP, udpencap));
+
+                let fixes = udpencap && !tunnel && prot != OTHER;
+                if fixes && len < hdr {
+                    assert_eq!(r, IPPROTO_DONE, "{len}");
+                    let hdrops = ("esp", EspstatCounters::EspsHdrops as usize, 1);
+                    assert!(moved.contains(&hdrops) && moved.contains(&DROP));
+                    assert_eq!(sa_counts(&tdb)[2], 1);
+                    continue;
+                }
+                assert_eq!(r, i32::from(prot));
+                let got = whole(&m.expect("a packet"));
+                let (ip, got) = got.split_at(skip as usize);
+                if !fixes {
+                    assert_eq!(got, body, "left alone");
+                    continue;
+                }
+                // Nothing but the checksum changes; UDP over IPv4 goes without one.
+                let mut want = body.clone();
+                want[at..at + 2].copy_from_slice(&got[at..at + 2]);
+                assert_eq!(got, want);
+                if (af, prot) == (AF_INET, UDP) {
+                    assert_eq!(got[at..at + 2], [0, 0]);
+                } else {
+                    assert_eq!(transport_sum(ip, prot, got), 0xffff, "{af} {prot} {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_checksum_of_udp_over_ipv6_that_is_zero_stays_zero() {
+        // Row 715: the C writes it as it is, and RFC 8200 8.1 has 0xffff there.
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        let _tdb = sa_flags(AF_INET6, ESP, 0x5000, TDBF_UDPENCAP);
+        let mut body = [0u8; 10];
+        let (b, ..) = sealed(AF_INET6, None, &[], (ESP, 0x5000, UDP), &body);
+        // The word that makes the sum of the rest 0xffff.
+        let sum = transport_sum(&b[..40], UDP, &body);
+        body[8..].copy_from_slice(&(0xffff - sum as u16).to_be_bytes());
+        let (b, skip, protoff) = sealed(AF_INET6, None, &[], (ESP, 0x5000, UDP), &body);
+        let m = packet(&b);
+        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+        let (r, m) = input(m, (skip, protoff), AF_INET6, ESP, true);
+        assert_eq!(r, IPPROTO_UDP);
+        assert_eq!(whole(&m.expect("a packet"))[46..48], [0, 0]);
+    }
+
+    #[test]
+    fn a_checksum_that_cannot_be_written_drops_the_packet() {
+        // Row 712. The datagram is in a cluster another packet shares.
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        for (af, prot, skip) in FAMILIES
+            .iter()
+            .flat_map(|af| [(*af, UDP, 0), (*af, TCP, 0), (*af, TCP, 1)])
+        {
+            let spi = 0x6000 + u32::from(af) * 256 + u32::from(prot) + skip;
+            let tdb = sa_flags(af, ESP, spi, TDBF_UDPENCAP);
+            let (b, hlen, protoff) = sealed(af, None, &[], (ESP, spi, prot), &[5; 900]);
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let shared = Rc::new(RefCell::new(None));
+            let keep = Rc::clone(&shared);
+            then(move |mut m| {
+                let mut tail = m_split(&mut m, hlen, M_NOWAIT).expect("a tail");
+                let len = m.m_pkthdr().len.get() + tail.m_pkthdr().len.get();
+                let copy = m_copym(&mut tail, 0, M_COPYALL, M_NOWAIT).expect("a copy");
+                *keep.borrow_mut() = Some(copy);
+                drop(m.m_next.set(chained(tail)));
+                m.m_pkthdr().len.set(len);
+                fail_pool("mcl2k", 1);
+                Some(m)
+            });
+            let ((r, _), moved) = counted(|| input(m, (hlen, protoff), af, ESP, true));
+            fail_pool("mcl2k", 0);
+            assert_eq!(r, IPPROTO_DONE);
+            let hdrops = ("esp", EspstatCounters::EspsHdrops as usize, 1);
+            assert!(moved.contains(&hdrops) && moved.contains(&DROP));
+            assert_eq!(sa_counts(&tdb)[2], 1);
+            // And the other packet has its bytes as they were.
+            let other = shared.borrow_mut().take().expect("the copy");
+            assert!(whole(&other).iter().all(|b| *b == 5));
+        }
+    }
+
+    #[test]
+    fn pf_judges_what_comes_out_of_transport_mode_alone() {
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        let enc0 = enc(0);
+        let mbufs = MBUFPL.nout();
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            let hdr = if af == AF_INET { 20usize } else { 40 };
+            let tdb = sa_in(af, sproto, 0xaa, |_| {});
+            let (b, skip, protoff) = sealed(af, None, &[], (sproto, 0xaa, OTHER), &[1; 16]);
+            let run = || {
+                let m = packet(&b);
+                m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+                counted(|| input(m, (skip, protoff), af, sproto, false))
+            };
+            // It sees the opened packet, on enc0, and for IPComp on the interface it came by.
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let on = if sproto == IPCOMP { ifp } else { enc0 }.if_index.get();
+            let judge = |verdict: u8, keep: bool, new_len: i32| {
+                let calls = Rc::clone(&calls);
+                testpf::answer(Some(Box::new(move |af, dir, ifp, m| {
+                    let idx = ifp.if_index.get();
+                    calls.borrow_mut().push((af, dir, idx, whole(&m).len()));
+                    m_adj(&m, new_len);
+                    (verdict, keep.then_some(m))
+                })));
+            };
+            let len = hdr + 16;
+
+            // Passed, and what pf made of it goes on.
+            judge(PF_PASS, true, -4);
+            let ((r, m), moved) = run();
+            assert_eq!(r, i32::from(OTHER));
+            assert_eq!(whole(&m.expect("a packet")).len(), len - 4);
+            assert!(!moved.contains(&DROP));
+            // Blocked, or taken: both are drops.
+            for (verdict, keep) in [(PF_DROP, true), (PF_DROP, false), (PF_PASS, false)] {
+                judge(verdict, keep, 0);
+                let was = sa_counts(&tdb);
+                let ((r, _), moved) = run();
+                assert_eq!(r, IPPROTO_DONE);
+                assert!(moved.contains(&DROP));
+                assert_eq!(sa_counts(&tdb)[2], was[2] + 1);
+            }
+            let seen = core::mem::take(&mut *calls.borrow_mut());
+            assert_eq!(seen, [(af, PF_IN, on, len); 4]);
+
+            // In tunnel mode the packet inside goes through pf by itself.
+            tdb.lock().set_flags(TDBF_TUNNELING);
+            judge(PF_DROP, false, 0);
+            assert_eq!(run().0.0, i32::from(OTHER));
+            assert_eq!(calls.borrow().len(), 0);
+            testpf::answer(None);
+
+            // An SA of sec(4), which is not configured: in either mode there is no way on.
+            tdb.lock().set_flags(TDBF_IFACE);
+            assert_eq!(run().0.0, IPPROTO_DONE);
+            tdb.lock().clr_flags(TDBF_TUNNELING);
+            assert_eq!(run().0.0, IPPROTO_DONE);
+            writing(|w| tdb_delete(w, &tdb));
+        }
+        assert_eq!(MBUFPL.nout(), mbufs, "every packet is freed");
+    }
+
+    #[test]
+    fn no_reader_is_out_while_pf_has_the_packet() {
+        let _g = setup();
+        enc(0);
+        let _tdb = sa_in(AF_INET, ESP, 0xad, |_| {});
+        let (b, skip, protoff) = sealed(AF_INET, None, &[], (ESP, 0xad, OTHER), &[1; 16]);
+        // pf may answer the packet itself, and what it sends writes under the net lock.
+        testpf::answer(Some(Box::new(|_, _, _, m| {
+            lend_detached(|net| drop(net.writer()));
+            (PF_PASS, Some(m))
+        })));
+        netlock::lock();
+        let (r, _) =
+            lend_detached(|net| input_held(packet(&b), (skip, protoff), AF_INET, ESP, false, net));
+        netlock::unlock();
+        testpf::answer(None);
+        assert_eq!(r, i32::from(OTHER));
+    }
+
+    #[test]
+    fn without_an_interface_nothing_leaves_transport_mode() {
+        let _g = setup();
+        let tdb = sa_in(AF_INET, ESP, 0xab, |_| {});
+        let (b, skip, protoff) = sealed(AF_INET, None, &[], (ESP, 0xab, OTHER), &[1; 16]);
+        let (r, _) = input(packet(&b), (skip, protoff), AF_INET, ESP, false);
+        assert_eq!((r, sa_counts(&tdb)[2]), (IPPROTO_DONE, 1));
+    }
+
+    #[test]
+    fn enc_counts_it_shows_it_and_becomes_its_interface() {
+        let (_g, p) = ioctl_setup();
+        let _t = testipsec::setup();
+        testpf::answer(None);
+        klocked(bpf_test_reset);
+        let (enc0, enc7) = (enc(0), enc(7));
+        let dev = makedev(23, 9 << CLONE_SHIFT);
+        let request = |cmd, arg: [u8; 4]| {
+            let mut b = [0u8; 32];
+            b[..4].copy_from_slice(&arg);
+            klocked(|| bpfioctl::<U>(dev, cmd, &mut b, 0, p)).expect("bpfioctl");
+            u32::from_ne_bytes([b[0], b[1], b[2], b[3]])
+        };
+        klocked(|| bpfopen::<U>(dev, 0, 0, p)).expect("bpfopen");
+        request(BIOCSETIF, *b"enc7");
+        request(BIOCIMMEDIATE, 1i32.to_ne_bytes());
+        let blen = request(BIOCGBLEN, [0; 4]) as usize;
+
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            let tdb = sa_in(af, sproto, 0xac, |n| {
+                n.tdb_tap = 7;
+                n.tdb_encalgxform = Some(&enc_xform_aes);
+            });
+            tdb.lock().set_flags(TDBF_TUNNELING);
+            let (b, skip, protoff) = sealed(af, None, &[], (sproto, 0xac, OTHER), &[1; 16]);
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(12345);
+            let was = (enc7.if_ipackets().get(), enc7.if_ibytes().get());
+            let (r, m) = input(m, (skip, protoff), af, sproto, false);
+            assert_eq!(r, i32::from(OTHER));
+            let m = m.expect("a packet");
+            let len = b.len() - 8;
+            let now = (enc7.if_ipackets().get(), enc7.if_ibytes().get());
+            assert_eq!(now, (was.0 + 1, was.1 + len as u64));
+            // Not IPComp's.
+            let idx = if sproto == IPCOMP {
+                12345
+            } else {
+                enc7.if_index.get()
+            };
+            assert_eq!(m.m_pkthdr().ph_ifidx.get(), idx);
+
+            // The header tcpdump(8) reads, its three words in network order: the family, the
+            // SPI and what protected the packet; then the packet.
+            let read = klocked(|| {
+                let mut iov = [Iovec {
+                    iov_base: core::ptr::without_provenance_mut(OLD),
+                    iov_len: blen,
+                }];
+                let mut uio = Uio {
+                    uio_iov: &mut iov,
+                    uio_offset: 0,
+                    uio_resid: blen,
+                    uio_segflg: UioSeg::UIO_USERSPACE,
+                    uio_rw: UioRw::UIO_READ,
+                    uio_procp: Some(p),
+                };
+                bpfread::<U>(dev, &mut uio, IO_NDELAY).expect("bpfread");
+                user_bytes(OLD, blen - uio.uio_resid).expect("the buffer")
+            });
+            let bh: BpfHdr = pod::at(&read, 0).expect("a header");
+            assert_eq!(bh.bh_datalen as usize, 12 + len);
+            let flags: u32 = match sproto {
+                ESP => 0x0400,
+                AH => 0x0800,
+                _ => 0,
+            };
+            let shown = &read[usize::from(bh.bh_hdrlen)..][..12 + len];
+            let hdr = [u32::from(af), 0xac, flags].map(u32::to_be_bytes);
+            assert_eq!(shown[..12], *hdr.as_flattened());
+            assert_eq!(shown[12..], whole(&m));
+            writing(|w| tdb_delete(w, &tdb));
+        }
+        assert_eq!(enc0.if_ipackets().get(), 0);
+        klocked(|| bpfclose::<U>(dev, 0, 0, None)).expect("bpfclose");
+    }
+
+    #[test]
+    fn no_length_or_offset_reaches_past_a_packet() {
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        crate::testutil::set_random_seed(0x1b5ec);
+        let rnd = |n: usize| hal::random::arc4random() as usize % n;
+        let mbufs = MBUFPL.nout();
+        for (af, sproto) in FAMILIES.iter().flat_map(|f| PROTOCOLS.map(|p| (*f, p))) {
+            for (i, flags) in [0, TDBF_TUNNELING, TDBF_UDPENCAP].into_iter().enumerate() {
+                let _ = sa_flags(af, sproto, 0x7000 + i as u32, flags);
+            }
+        }
+        let mut good = 0;
+        for _ in 0..4000 {
+            let (af, sproto) = (FAMILIES[rnd(2)], PROTOCOLS[rnd(3)]);
+            let (kind, inner) = (rnd(3), [UDP, TCP, OTHER][rnd(3)]);
+            let hdr = if af == AF_INET { 20 } else { 40 };
+            let body: Vec<u8> = (0..rnd(64)).map(|_| rnd(256) as u8).collect();
+            let sec = (sproto, 0x7000 + kind as u32, inner);
+            let (mut b, mut skip, mut protoff) = sealed(af, None, &[], sec, &body);
+            b.truncate(hdr.max(rnd(b.len() + 40)));
+            if rnd(2) == 0 {
+                skip = hdr as i32 + rnd(b.len()) as i32 - 4;
+            }
+            if rnd(4) == 0 && af == AF_INET6 {
+                protoff = rnd(skip.max(1) as usize) as i32;
+            }
+            let cut = rnd(3) == 0;
+            let by = rnd(b.len()) as i32;
+            then(move |m| {
+                if cut {
+                    m_adj(&m, -by);
+                }
+                Some(m)
+            });
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let (r, m) = input(m, (skip, protoff), af, sproto, kind == 2);
+            THEN.set(None);
+            if let Some(m) = m {
+                good += 1;
+                assert_eq!(whole(&m).len(), m.m_pkthdr().len.get() as usize);
+                assert!((0..256).contains(&r));
+            }
+        }
+        assert!(good > 400, "{good}");
+        assert_eq!(MBUFPL.nout(), mbufs, "every packet is freed");
     }
 }
 /* </TESTS> */

@@ -29012,7 +29012,7 @@ rust = "sys/kernel/netinet/ipsec_input.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "redesigned"
-notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them; the functions unwired until N8.7)"
+notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them), ipsec_common_input and its callback (rows 710 and 712 of OPENBSD_BUGS fixed); the functions unwired until N8.7"
 
 [[module.fn]]
 lz = "sys/netinet/ipsec_input.rs::AH_ENABLE"

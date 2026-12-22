@@ -501,7 +501,7 @@ const fn iphdr_len(family: SaFamily) -> i32 {
 }
 
 /// The first `len` bytes of `m` in its first mbuf.
-fn pullup(m: MbufBox, len: i32) -> Result<MbufBox, Errno> {
+pub(super) fn pullup(m: MbufBox, len: i32) -> Result<MbufBox, Errno> {
     if m.m_len().get() as i32 >= len {
         return Ok(m);
     }
