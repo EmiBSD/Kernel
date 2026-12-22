@@ -65,28 +65,43 @@
 //! - `enum blake2s_lengths` is three constants.
 //! - The `KASSERT`s are `kassert!`; the stack buffers holding key material are wiped with
 //!   `explicit_bzero`, the state's words through `hal::mem::explicit_bzero_pod`.
+//! - Left on the stack, as the C leaves it: `blake2s_compress`'s locals `m` (the last block's
+//!   words, which for a keyed hash of a short message are the key's) and `v` (the working
+//!   vector). Nothing else is.
 //!
 //! ## Redesign
 //! - `struct blake2s_state` and its functions are a type with methods (`docs/IDIOMS.md`, "a
 //!   hash context"): `blake2s_init(state, outlen)` is [`Blake2sState::new`],
-//!   `blake2s_init_key(state, outlen, key, keylen)` is [`Blake2sState::new_keyed`],
+//!   `blake2s_init_key(state, outlen, key, keylen)` is [`Blake2sState::init_key`],
 //!   `blake2s_update` is [`Blake2sState::update`] over a slice, and `blake2s_final(state, out)`
-//!   is [`Blake2sState::finalize`], which returns the digest and wipes the state in place (the
+//!   is [`Blake2sState::finalize`], which writes the digest and wipes the state in place (the
 //!   C's `explicit_bzero(state, ..)`). The static helpers (`blake2s_init_param`,
 //!   `blake2s_increment_counter`, `blake2s_set_lastblock`, `blake2s_compress`) are private
 //!   methods.
+//! - Nothing that holds a secret is returned or moved by value (N8.4a): a keyed state, a digest
+//!   and a MAC are written where the caller keeps them, as the C's `state` and `out` are.
+//!   Returned, each was built in the callee's frame and copied out, and no wipe covered the
+//!   first copy: the whole keyed state, the key block in it, and every digest of WireGuard's
+//!   key derivation stayed on the kernel stack (read in the disassembly of the image; the
+//!   compiler builds a returned value in the caller's place only when it can prove the two
+//!   apart). So [`Blake2sState::init_key`] starts a state in place and writes the padded key
+//!   straight into its `buf`, where the C pads it in a `block` of the stack that it then
+//!   wipes; [`Blake2sState::finalize`], [`blake2s`] and [`blake2s_hmac`] take `out`, whose
+//!   words are written there from `h` with no digest between, and the HMAC hashes a long key
+//!   into `x_key` and its outer hash into `i_hash`, as the C does. [`Blake2sState::new`]
+//!   still answers a value: an unkeyed start holds no secret.
 //! - The digest length `outlen`, a run-time parameter stored in the state and checked by
 //!   `KASSERT(outlen && outlen <= BLAKE2S_HASH_SIZE)`, is the state's const parameter
-//!   `Blake2sState<N>`: the check is a compile-time assertion (`new`, `new_keyed`), the
-//!   `outlen` field is gone, and `finalize` returns exactly `[u8; N]` instead of writing
-//!   `outlen` bytes into a caller's buffer of unchecked length. Every caller's length was a
-//!   constant (`NOISE_HASH_LEN`, `COOKIE_MAC_SIZE`, `COOKIE_COOKIE_SIZE`, `COOKIE_KEY_SIZE`).
-//! - The one-call [`blake2s`] and [`blake2s_hmac`] return `[u8; N]` the same way (the HMAC's
+//!   `Blake2sState<N>`: the check is a compile-time assertion (`init`, `init_key`), the
+//!   `outlen` field is gone, and `finalize` writes exactly a `[u8; N]` instead of `outlen`
+//!   bytes into a caller's buffer of unchecked length. Every caller's length was a constant
+//!   (`NOISE_HASH_LEN`, `COOKIE_MAC_SIZE`, `COOKIE_COOKIE_SIZE`, `COOKIE_KEY_SIZE`).
+//! - The one-call [`blake2s`] and [`blake2s_hmac`] write a `[u8; N]` the same way (the HMAC's
 //!   `outlen <= BLAKE2S_HASH_SIZE`, unchecked in the C, is the same compile-time assertion).
 //!   LZ's `blake2s_hmac_inplace` (the C's `blake2s_hmac(out, out, ..)`, input and output one
-//!   buffer, as `noise_kdf` uses it) and its `blake2s_hmac_digest` helper merge into
-//!   `blake2s_hmac`: the result is a value, so the caller reads the message from its buffer
-//!   and then writes the MAC over it, with no aliasing to describe.
+//!   buffer, as the C's `noise_kdf` uses it) and its `blake2s_hmac_digest` helper merge into
+//!   `blake2s_hmac`: `out` is the caller's exclusive borrow, so it is never the message or the
+//!   key, and the one caller expands through a buffer of its own.
 //! - `blake2s_compress(state, block, nblocks, inc)` takes whole blocks
 //!   (`&[[u8; BLAKE2S_BLOCK_SIZE]]`), so `nblocks` is their count and no block can be short;
 //!   its `KASSERT` on `inc` is kept. `buflen` is a `usize`.
@@ -144,10 +159,11 @@ const BLAKE2S_SIGMA: [[u8; 16]; 10] = [
 
 /// `struct blake2s_state`: a hash in progress with an `N`-byte digest (1 to
 /// [`BLAKE2S_HASH_SIZE`], the C's `outlen`), from [`Blake2sState::new`] or
-/// [`Blake2sState::new_keyed`] to [`Blake2sState::finalize`].
+/// [`Blake2sState::init_key`] to [`Blake2sState::finalize`].
 ///
-/// `Default` is the wiped, all-zero state `finalize` leaves behind, not the start of a hash.
-/// Not `Copy`: dropping a state wipes it.
+/// `Default` is the wiped, all-zero state `finalize` leaves behind, not the start of a hash:
+/// the place [`Blake2sState::init_key`] starts a keyed one in. Not `Copy`: dropping a state
+/// wipes it; a keyed one is lent, not moved, since a move leaves its bytes behind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blake2sState<const N: usize> {
     /// `h`: the chained value.
@@ -203,13 +219,13 @@ impl<const N: usize> Blake2sState<N> {
     }
 
     /// `blake2s_init_param`: the zeroed state with the IV xor the parameter block's first word.
-    fn init_param(param: u32) -> Self {
-        let mut h = BLAKE2S_IV;
-        h[0] ^= param;
-        Self {
-            h,
-            ..Self::default()
-        }
+    fn init_param(&mut self, param: u32) {
+        self.h = BLAKE2S_IV;
+        self.h[0] ^= param;
+        self.t = [0; 2];
+        self.f = [0; 2];
+        self.buf.fill(0);
+        self.buflen = 0;
     }
 
     /// The parameter block's first word: digest length, key length, fanout 1, depth 1. Both
@@ -218,28 +234,35 @@ impl<const N: usize> Blake2sState<N> {
         0x01010000 | (keylen as u32) << 8 | N as u32
     }
 
-    /// `blake2s_init`: an unkeyed hash with an `N`-byte digest.
-    pub fn new() -> Self {
+    /// `blake2s_init`: starts an unkeyed hash with an `N`-byte digest in this state, whatever
+    /// it held.
+    fn init(&mut self) {
         // The C's `KASSERT(outlen && outlen <= BLAKE2S_HASH_SIZE)`, at compile time.
         const { assert!(N >= 1 && N <= BLAKE2S_HASH_SIZE) };
-        Self::init_param(Self::param(0))
+        self.init_param(Self::param(0));
     }
 
-    /// `blake2s_init_key`: a keyed hash (the PRF) under a key of 1 to [`BLAKE2S_KEY_SIZE`]
-    /// bytes; the key is padded with zeros to a block that is hashed first.
-    pub fn new_keyed(key: &[u8]) -> Self {
+    /// `blake2s_init` over a new state: an unkeyed hash with an `N`-byte digest.
+    pub fn new() -> Self {
+        let mut state = Self::default();
+        state.init();
+        state
+    }
+
+    /// `blake2s_init_key`: starts a keyed hash (the PRF) in this state, whatever it held, under
+    /// a key of 1 to [`BLAKE2S_KEY_SIZE`] bytes; the key is padded with zeros to a block that is
+    /// hashed first. The block is made in `buf`, where `update` would put it: it waits there for
+    /// more input, or for `finalize`.
+    pub fn init_key(&mut self, key: &[u8]) {
         // The C's `KASSERT(outlen && outlen <= BLAKE2S_HASH_SIZE ..)`, at compile time.
         const { assert!(N >= 1 && N <= BLAKE2S_HASH_SIZE) };
         let keylen = key.len();
-        let mut block = [0u8; BLAKE2S_BLOCK_SIZE];
 
         kassert!(!(keylen == 0 || keylen > BLAKE2S_KEY_SIZE));
 
-        let mut state = Self::init_param(Self::param(keylen));
-        block[..keylen].copy_from_slice(key);
-        state.update(&block);
-        explicit_bzero(&mut block);
-        state
+        self.init_param(Self::param(keylen));
+        self.buf[..keylen].copy_from_slice(key);
+        self.buflen = BLAKE2S_BLOCK_SIZE;
     }
 
     /// `blake2s_compress`: absorbs the whole `blocks` into the chained value `h`, counting
@@ -344,9 +367,9 @@ impl<const N: usize> Blake2sState<N> {
         self.buflen += input.len();
     }
 
-    /// `blake2s_final`: pads and compresses the last block and returns the `N`-byte digest;
-    /// the state is wiped.
-    pub fn finalize(&mut self) -> [u8; N] {
+    /// `blake2s_final`: pads and compresses the last block and writes the `N`-byte digest to
+    /// `out`; the state is wiped.
+    pub fn finalize(&mut self, out: &mut [u8; N]) {
         self.set_lastblock();
         self.buf[self.buflen..].fill(0); // Padding
         // `buflen` is at most a block, so the conversion is exact.
@@ -358,44 +381,49 @@ impl<const N: usize> Blake2sState<N> {
             self.buflen as u32,
         );
 
-        let mut full = [0u8; BLAKE2S_HASH_SIZE];
-        for (out, word) in full.as_chunks_mut::<4>().0.iter_mut().zip(&self.h) {
-            *out = word.to_le_bytes();
+        let (words, tail) = out.as_chunks_mut::<4>();
+        for (bytes, word) in words.iter_mut().zip(&self.h) {
+            *bytes = word.to_le_bytes();
         }
-        let mut digest = [0u8; N];
-        digest.copy_from_slice(&full[..N]);
-        explicit_bzero(&mut full);
+        // The front of the next word, for a digest that is not a whole number of them.
+        if N % 4 != 0 {
+            for (i, byte) in tail.iter_mut().enumerate() {
+                *byte = (self.h[N / 4] >> (8 * i)) as u8;
+            }
+        }
         self.zeroize();
-        digest
     }
 }
 
-/// `blake2s`: the `N`-byte hash of `input` in one call, keyed when `key` is not empty.
-pub fn blake2s<const N: usize>(input: &[u8], key: &[u8]) -> [u8; N] {
+/// `blake2s`: writes the `N`-byte hash of `input` to `out` in one call, keyed when `key` is not
+/// empty.
+pub fn blake2s<const N: usize>(out: &mut [u8; N], input: &[u8], key: &[u8]) {
     kassert!(key.len() <= BLAKE2S_KEY_SIZE);
 
-    let mut state = if !key.is_empty() {
-        Blake2sState::<N>::new_keyed(key)
+    let mut state = Blake2sState::<N>::default();
+
+    if !key.is_empty() {
+        state.init_key(key);
     } else {
-        Blake2sState::<N>::new()
-    };
+        state.init();
+    }
 
     state.update(input);
-    state.finalize()
+    state.finalize(out);
 }
 
 /// `blake2s_hmac`: HMAC (RFC 2104) with BLAKE2s-256 as the hash; the first `N` bytes of the
-/// MAC (`N` at most [`BLAKE2S_HASH_SIZE`], checked at compile time).
-pub fn blake2s_hmac<const N: usize>(input: &[u8], key: &[u8]) -> [u8; N] {
+/// MAC (`N` at most [`BLAKE2S_HASH_SIZE`], checked at compile time) are written to `out`.
+pub fn blake2s_hmac<const N: usize>(out: &mut [u8; N], input: &[u8], key: &[u8]) {
     const { assert!(N <= BLAKE2S_HASH_SIZE) };
+    let mut state = Blake2sState::<BLAKE2S_HASH_SIZE>::default();
     let mut x_key = [0u8; BLAKE2S_BLOCK_SIZE];
+    let mut i_hash = [0u8; BLAKE2S_HASH_SIZE];
 
     if key.len() > BLAKE2S_BLOCK_SIZE {
-        let mut state = Blake2sState::<BLAKE2S_HASH_SIZE>::new();
+        state.init();
         state.update(key);
-        let mut hashed = state.finalize();
-        x_key[..BLAKE2S_HASH_SIZE].copy_from_slice(&hashed);
-        explicit_bzero(&mut hashed);
+        state.finalize(&mut x_key.as_chunks_mut().0[0]);
     } else {
         x_key[..key.len()].copy_from_slice(key);
     }
@@ -404,26 +432,23 @@ pub fn blake2s_hmac<const N: usize>(input: &[u8], key: &[u8]) -> [u8; N] {
         *b ^= 0x36;
     }
 
-    let mut state = Blake2sState::<BLAKE2S_HASH_SIZE>::new();
+    state.init();
     state.update(&x_key);
     state.update(input);
-    let mut i_hash = state.finalize();
+    state.finalize(&mut i_hash);
 
     for b in x_key.iter_mut() {
         *b ^= 0x5c ^ 0x36;
     }
 
-    let mut state = Blake2sState::<BLAKE2S_HASH_SIZE>::new();
+    state.init();
     state.update(&x_key);
     state.update(&i_hash);
-    let mut o_hash = state.finalize();
+    state.finalize(&mut i_hash);
 
-    let mut out = [0u8; N];
-    out.copy_from_slice(&o_hash[..N]);
+    out.copy_from_slice(&i_hash[..N]);
     explicit_bzero(&mut x_key);
     explicit_bzero(&mut i_hash);
-    explicit_bzero(&mut o_hash);
-    out
 }
 /* </CODE> */
 
@@ -458,7 +483,27 @@ mod tests {
     }
 
     fn hash<const N: usize>(input: &[u8], key: &[u8]) -> Vec<u8> {
-        blake2s::<N>(input, key).to_vec()
+        let mut out = [0u8; N];
+        blake2s(&mut out, input, key);
+        out.to_vec()
+    }
+
+    fn keyed_state<const N: usize>(key: &[u8]) -> Blake2sState<N> {
+        let mut st = Blake2sState::default();
+        st.init_key(key);
+        st
+    }
+
+    fn digest<const N: usize>(st: &mut Blake2sState<N>) -> Vec<u8> {
+        let mut out = [0u8; N];
+        st.finalize(&mut out);
+        out.to_vec()
+    }
+
+    fn hmac<const N: usize>(input: &[u8], key: &[u8]) -> Vec<u8> {
+        let mut out = [0u8; N];
+        blake2s_hmac(&mut out, input, key);
+        out.to_vec()
     }
 
     #[test]
@@ -540,13 +585,13 @@ mod tests {
                 for piece in d[..*n].chunks(chunk) {
                     st.update(piece);
                 }
-                assert_eq!(st.finalize().to_vec(), hex(plain), "plain {n} by {chunk}");
+                assert_eq!(digest(&mut st), hex(plain), "plain {n} by {chunk}");
 
-                let mut st = Blake2sState::<32>::new_keyed(&k);
+                let mut st = keyed_state::<32>(&k);
                 for piece in d[..*n].chunks(chunk) {
                     st.update(piece);
                 }
-                assert_eq!(st.finalize().to_vec(), hex(keyed), "keyed {n} by {chunk}");
+                assert_eq!(digest(&mut st), hex(keyed), "keyed {n} by {chunk}");
             }
         }
     }
@@ -562,10 +607,47 @@ mod tests {
     }
 
     #[test]
+    fn a_digest_that_is_not_whole_words() {
+        // The bytes after the last whole word come from the front of the next one.
+        let d = data();
+        let k = key();
+        assert_eq!(hash::<1>(&d[..100], &[]), hex("a5"));
+        assert_eq!(hash::<1>(&d[..100], &k), hex("ff"));
+        assert_eq!(hash::<2>(&d[..100], &k), hex("f874"));
+        assert_eq!(hash::<3>(&d[..100], &k), hex("5f2481"));
+        assert_eq!(hash::<5>(&d[..100], &k), hex("15c1d93a3c"));
+        assert_eq!(
+            hash::<18>(&d[..100], &k),
+            hex("bdd95bd63df912d8aa7cfa70761aa782d565")
+        );
+        assert_eq!(
+            hash::<31>(&d[..100], &[]),
+            hex("826e9c2fe29dd98b0cb9abb0becc3f4cef3c3cb21f9a6f2aa7329d52efc01f")
+        );
+    }
+
+    #[test]
+    fn init_key_starts_afresh_in_any_state() {
+        // In place over a hash in progress, or over the wiped state `finalize` leaves: nothing
+        // of what was there reaches the digest.
+        let d = data();
+        let mut st = keyed_state::<32>(&[0xff; 32]);
+        st.update(&d[..100]);
+        st.init_key(&key()[..7]);
+        assert_eq!(st, keyed_state::<32>(&key()[..7]));
+        st.update(&d);
+        assert_eq!(digest(&mut st), hash::<32>(&d, &key()[..7]));
+
+        st.init_key(&key());
+        st.update(&d);
+        assert_eq!(digest(&mut st), hash::<32>(&d, &key()));
+    }
+
+    #[test]
     fn final_wipes_the_state() {
-        let mut st = Blake2sState::<32>::new_keyed(&key());
+        let mut st = keyed_state::<32>(&key());
         st.update(b"secret");
-        let _ = st.finalize();
+        digest(&mut st);
         assert_eq!(st, Blake2sState::default());
     }
 
@@ -601,14 +683,13 @@ mod tests {
         ];
         for (klen, want) in cases {
             let k: Vec<u8> = (0..*klen).map(|i| ((7 * i + 3) % 256) as u8).collect();
-            let out: [u8; 32] = blake2s_hmac(&d[..77], &k);
-            assert_eq!(out.to_vec(), hex(want), "key length {klen}");
+            assert_eq!(hmac::<32>(&d[..77], &k), hex(want), "key length {klen}");
 
             // The pattern of WireGuard's KDF (the C's `blake2s_hmac(out, out, ..)`): the MAC of
             // the message at the front of a buffer, written over that front.
             let mut big = [0u8; 77];
             big.copy_from_slice(&d[..77]);
-            let mac: [u8; 32] = blake2s_hmac(&big, &k);
+            let mac = hmac::<32>(&big, &k);
             big[..32].copy_from_slice(&mac);
             assert_eq!(
                 big[..32].to_vec(),
@@ -618,8 +699,7 @@ mod tests {
             assert_eq!(big[32..], d[32..77], "bytes past the output are left alone");
 
             // A truncated output is the front of the full one.
-            let short: [u8; 20] = blake2s_hmac(&d[..77], &k);
-            assert_eq!(short.to_vec(), hex(want)[..20].to_vec());
+            assert_eq!(hmac::<20>(&d[..77], &k), hex(want)[..20].to_vec());
         }
     }
 
@@ -635,28 +715,28 @@ mod tests {
             let mut long = if k.is_empty() {
                 Blake2sState::<32>::new()
             } else {
-                Blake2sState::<32>::new_keyed(&k)
+                keyed_state::<32>(&k)
             };
             for piece in rng.split(&msg) {
                 long.update(piece);
             }
             assert_eq!(
-                long.finalize(),
-                blake2s::<32>(&msg, &k),
+                digest(&mut long),
+                hash::<32>(&msg, &k),
                 "32, {key_len}, {len}"
             );
 
             let mut short = if k.is_empty() {
                 Blake2sState::<16>::new()
             } else {
-                Blake2sState::<16>::new_keyed(&k)
+                keyed_state::<16>(&k)
             };
             for piece in rng.split(&msg) {
                 short.update(piece);
             }
             assert_eq!(
-                short.finalize(),
-                blake2s::<16>(&msg, &k),
+                digest(&mut short),
+                hash::<16>(&msg, &k),
                 "16, {key_len}, {len}"
             );
         }
@@ -685,7 +765,7 @@ mod tests {
     fn zeroize_leaves_the_wiped_state() {
         // What `Drop` runs on a state freed before `finalize`. A keyed state holds the key
         // block itself until the next block arrives, so this is key material.
-        let mut st = Blake2sState::<32>::new_keyed(&key());
+        let mut st = keyed_state::<32>(&key());
         assert_eq!(st.buf[..32], key());
         st.zeroize();
         assert_eq!(st, Blake2sState::default());
@@ -699,14 +779,14 @@ mod tests {
 
     #[test]
     fn a_clone_forks_the_hash() {
-        let mut st = Blake2sState::<32>::new_keyed(&key());
+        let mut st = keyed_state::<32>(&key());
         st.update(&data()[..100]);
         let mut fork = st.clone();
         fork.update(&data()[100..]);
-        assert_eq!(fork.finalize().to_vec(), hash::<32>(&data(), &key()));
+        assert_eq!(digest(&mut fork), hash::<32>(&data(), &key()));
         assert_eq!(fork, Blake2sState::default());
         assert_ne!(st, Blake2sState::default());
-        assert_eq!(st.finalize().to_vec(), hash::<32>(&data()[..100], &key()));
+        assert_eq!(digest(&mut st), hash::<32>(&data()[..100], &key()));
     }
 }
 /* </TESTS> */

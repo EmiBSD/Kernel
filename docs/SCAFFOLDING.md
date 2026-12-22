@@ -497,7 +497,7 @@ userland is `sysdefs`'s since N8.0d, so the kernel's copies written beside `bsd`
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `sys/bsd/net/if_wg.rs`, a re-export of `sysdefs::net::if_wg` under LZ's path (`<net/if_wg.h>`'s constants, ioctls and structures), and `WgPeerEndpointStorage`, the trait that keeps `WgPeerEndpoint::as_storage` (it makes `bsd`'s own `SockaddrStorage`) | `sys/bsd/net/if_wg.rs:248` | the file's other half, the driver, is still `bsd`'s | N8.4b, with the file |
+| `sys/bsd/net/if_wg.rs`, a re-export of `sysdefs::net::if_wg` under LZ's path (`<net/if_wg.h>`'s constants, ioctls and structures) | `sys/bsd/net/if_wg.rs:252` | the file's other half, the driver, is still `bsd`'s | N8.4b, with the file |
 | `sys/bsd/net/pfkeyv2.rs`, a re-export of `sysdefs::net::pfkeyv2` under LZ's path (`<net/pfkeyv2.h>`'s 23 structures and 127 constants) | `sys/bsd/net/pfkeyv2.rs:259` | the file's other half, the PF_KEY socket domain, is still `bsd`'s | N8.7, with the file |
 | `sys/bsd/netinet/ip_esp.rs`, a re-export of `sysdefs::netinet::ip_esp` under LZ's path (`struct espstat`, `enum espstat_counters` and `ESPCTL_*`) | `sys/bsd/netinet/ip_esp.rs:199` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
 | `sys/bsd/netinet/ip_ah.rs`, a re-export of `sysdefs::netinet::ip_ah` under LZ's path (`struct ahstat`, `enum ahstat_counters` and `AHCTL_*`) | `sys/bsd/netinet/ip_ah.rs:184` | the file's other half, the transform or the SA database, is still `bsd`'s | N8.7, with the file |
@@ -516,10 +516,22 @@ names of them goes through these until its users move.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `sys/bsd/crypto/mod.rs`'s `pub use ::crypto::<group>::<x>` lines (chachapoly, blf, rijndael, curve25519, blake2s, md5, sha1, sha2, hmac; and `testutil` for siop's test; the other 14 went with the framework at N8.2) | `sys/bsd/crypto/mod.rs:29` | IPsec, wg, pf and softraid files name LZ's paths (`crate::crypto::sha2`, ...) | removed as those files go: N8.3 (softraid), 6c (IPsec), N8.4 (wg), N8.7 (pf, the flip) |
+| `sys/bsd/crypto/mod.rs`'s `pub use ::crypto::<group>::<x>` lines (blf, rijndael, curve25519, md5, sha1, sha2, hmac; and `testutil` for siop's test; the other 14 went with the framework at N8.2, chachapoly and blake2s with wg's Noise and cookies at N8.4a) | `sys/bsd/crypto/mod.rs:31` | IPsec, wg, pf and softraid files name LZ's paths (`crate::crypto::sha2`, ...) | removed as those files go: N8.3 (softraid), 6c (IPsec), N8.4b (wg: curve25519), N8.7 (pf, the flip) |
 | `sys/bsd/crypto/mod.rs`'s `pub use kernel::crypto::{criov, crypto, cryptodev, cryptosoft, xform}` lines, LZ's paths of the framework that is the kernel's since N8.2 | `sys/bsd/crypto/mod.rs:40` | `bsd`'s IPsec (`ip_esp`, `ip_ah`, `ip_ipcomp`, `ip_ipsp`, `pfkeyv2`, `pfkeyv2_convert`), softraid's CRYPTO and `init_main` (`crypto_init`, `swcr_init`) name them by LZ's path | N8.3 (softraid: `criov`), 6c with the flip at N8.7 (IPsec), N9 (`init_main`) |
 | `kernel::crypto::crypto::crypto_test_reset` and `kernel::testutil::crypto_serial` `pub` under the `doubles` feature, not test-only | `sys/kernel/crypto/crypto.rs:403`, `sys/kernel/testutil.rs:1346` | `bsd`'s ESP, PF_KEY and softraid tests start from a fresh crypto(9), one at a time | N8.7 (their files in the kernel) |
-| `kernel::crypto::wipe`, the best-effort wipe (`*x = T::default(); black_box(&*x)`), and `bsd`'s `pub use kernel::crypto::wipe` | `sys/kernel/crypto/mod.rs:43`, `sys/bsd/crypto/mod.rs:47` | kept only for `bsd`'s `if_wg`, `wg_noise` and `wg_cookie`; the kernel and the leaf crate wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero` since N8.1, crypto(9) since N8.2 | N8.4b (wg) |
+| `kernel::crypto::wipe`, the best-effort wipe (`*x = T::default(); black_box(&*x)`), and `bsd`'s `pub use kernel::crypto::wipe` | `sys/kernel/crypto/mod.rs:43`, `sys/bsd/crypto/mod.rs:45` | kept only for `bsd`'s `if_wg` (its ioctl structures); the kernel and the leaf crate wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero` since N8.1, crypto(9) since N8.2 | N8.4b (wg) |
+
+## WireGuard's legacy edge (N8.4a)
+
+Noise, the cookies and the rate limiter are the kernel's; `if_wg.c` is `bsd`'s until N8.4b, and
+its peers live in `bsd`'s raw pool. What Noise asks of it is the `NoiseUpcall` row of
+`bridges.toml`, implemented by `WgSoftc` (`sys/bsd/net/if_wg.rs`).
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `noise_remote_wipe` and `cookie_maker_wipe`, the C's `explicit_bzero(peer, sizeof(*peer))` of the two members | `sys/kernel/net/wg_noise.rs:966`, `sys/kernel/net/wg_cookie.rs:403` | `bsd`'s `pool_put` of a peer runs no `Drop`, which is what wipes the kernel's secrets | N8.4b (the peer a `PoolBox` or a counted handle of the kernel's) |
+| `cookie_checker_deinit`, as a call | `sys/kernel/net/wg_cookie.rs:325` | `bsd` frees the softc raw, so the rate limiters' tables are given back by hand; a dropped `CookieChecker` does it itself | N8.4b |
+| `noise_remote_test_roles` `pub` under the `doubles` feature, not test-only | `sys/kernel/net/wg_noise.rs:1360` | `if_wg`'s host tests see which key pairs a peer has | N8.4b (the tests in the kernel) |
 
 ## pf's kernel half compiled beside `bsd`'s (N8.5a to N8.5c, N8.5e)
 

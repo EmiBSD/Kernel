@@ -64,8 +64,8 @@
 //! - `WgPeerEndpoint`'s views (`sa_sa`, `sa_sin`, `set_sa_sin`, `sa_sin6`, `set_sa_sin6`), five
 //!   unaligned reads and writes through a cast pointer in LZ, are field-wise decoders and
 //!   encoders over the union's bytes, in native order, as `Ifreq`'s accessors
-//!   (`crate::net::if_`): the same bytes, no `unsafe`. `as_storage` makes `bsd`'s own `struct
-//!   sockaddr_storage`, so it stays in `bsd` (the trait `WgPeerEndpointStorage` there).
+//!   (`crate::net::if_`): the same bytes, no `unsafe`. LZ's `as_storage`, a `struct
+//!   sockaddr_storage` for the cookie functions, went at N8.4a: they take the union itself.
 //! - Compile-time checks of every structure's size, alignment and field offsets and of the two
 //!   ioctl numbers, the literals the C header gives on LP64.
 

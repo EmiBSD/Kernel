@@ -2588,12 +2588,12 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/blake2s.rs::blake2s_init"
-native = ["Blake2sState::new"]
-kind = "renamed"
+native = ["Blake2sState::new", "Blake2sState::init"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/blake2s.rs::blake2s_init_key"
-native = ["Blake2sState::new_keyed"]
+native = ["Blake2sState::init_key"]
 kind = "renamed"
 
 [[module.fn]]
@@ -12721,7 +12721,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs", "sys/kernel/net/wg_noise.rs", "sys/kernel/net/wg_cookie.rs"]
 notes = "one change of its own besides the call sites: wg_tag's t_done is an AtomicBool stored Release after t_mbuf and loaded Acquire by wg_queue_dequeue, the C's unordered plain int closed on the user's decision of 2026-11-08 ahead of N8's redesign"
 
 [[module]]
@@ -12885,18 +12885,6 @@ rust = "sys/bsd/net/rtsock.rs"
 lz = ["sys/net/rtsock.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/net/route.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
-rust = "sys/bsd/net/wg_cookie.rs"
-lz = ["sys/net/wg_cookie.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
-
-[[module]]
-rust = "sys/bsd/net/wg_noise.rs"
-lz = ["sys/net/wg_noise.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/crypto/dh/curve25519.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/icmp6.rs"
@@ -14886,7 +14874,24 @@ notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland cons
 rust = "sys/lib/sysdefs/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage stays in bsd (WgPeerEndpointStorage)"
+notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeerEndpoint::as_storage"
+native = []
+kind = "dropped"
+reason = "made a sockaddr_storage of an endpoint for the cookie functions, which take the WgPeerEndpoint itself since N8.4a"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::of_remote"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from a noise_remote: a session index holds its peer, and the peer is the Peer type of kernel::net::wg_noise::NoiseUpcall, so nothing goes back from a remote (N8.4a)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_RATELIMIT_POOL"
+native = ["sys/kernel/net/wg_cookie.rs::RATELIMIT_POOL"]
+kind = "moved"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/un.rs"
@@ -17718,6 +17723,185 @@ reason = "the walk's buffer is an MArray<u8> (Walkarg::w_tmem), lent as a slice 
 rust = "sys/kernel/net/ipsec_hooks.rs"
 crate = "kernel"
 reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP"
+
+[[module]]
+rust = "sys/kernel/net/wg_noise.rs"
+crate = "kernel"
+lz = ["sys/net/wg_noise.rs"]
+status = "redesigned"
+notes = "N8.4a: WireGuard's Noise_IKpsk2 for bsd's if_wg.rs (the kernel's from N8.4b): the identity, the handshake and the key pairs each inside the lock that guards them, struct noise_upcall a trait passed to each call (NoiseUpcall, a bridge row while bsd implements it), the three key pairs slots with roles (LZ's NoiseKeypairs adapter and its free list gone), c_mtx folded into r_keypair_mtx, every secret a Secret wiped by its drop; two bugs of the C fixed (OPENBSD_BUGS 540, 541)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_local_init"
+native = ["NoiseLocal::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_local_unlock_identity"
+native = []
+kind = "dropped"
+reason = "the drop of the guard noise_local_lock_identity answers (NoiseIdentity)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_init"
+native = ["NoiseRemote::new", "noise_remote_init"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_keypair_allocate"
+native = ["Keypairs::free_slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_handshake_index_get"
+native = ["noise_create_initiation", "noise_consume_initiation"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_counter_send"
+native = ["noise_remote_encrypt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemoteGetFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseIndexSetFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseIndexDropFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::KeypairInit"
+native = []
+kind = "dropped"
+reason = "LZ's stack copy of a new key pair; noise_remote_begin_session writes the new pair in its slot"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseKeypair::assign"
+native = []
+kind = "dropped"
+reason = "copied LZ's KeypairInit into a key pair's cells; the new pair is written in its slot"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseCounter::default"
+native = []
+kind = "dropped"
+reason = "nothing makes a counter but NoiseCounter::new"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseKeypair::default"
+native = []
+kind = "dropped"
+reason = "nothing makes a key pair but NoiseKeypair::new"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemote::default"
+native = []
+kind = "dropped"
+reason = "a remote is made from its public key (NoiseRemote::new)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemote::local"
+native = []
+kind = "dropped"
+reason = "read r_local; the local is an argument of the calls that need it"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseLocal::upcall"
+native = []
+kind = "dropped"
+reason = "read l_upcall; the upcall is an argument of the calls that need it"
+
+[[module]]
+rust = "sys/kernel/net/wg_cookie.rs"
+crate = "kernel"
+lz = ["sys/net/wg_cookie.rs"]
+status = "redesigned"
+notes = "N8.4a: WireGuard's handshake MACs, cookies and initiation rate limiting for bsd's if_wg.rs (the kernel's from N8.4b): the maker, the checker's keys and secret and each limiter's table inside their locks, the table an MArray of owned chains of pool items (Bucket, for LZ's RatelimitEntries adapter), the pool this module's own (RATELIMIT_POOL and cookie_init, for LZ's rl_pool), a source a WgPeerEndpoint read through its views; two bugs of the C fixed (OPENBSD_BUGS 542, 543)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_maker_init"
+native = ["CookieMaker::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_checker_init"
+native = ["CookieChecker::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::ratelimit_entry_free"
+native = ["ratelimit_gc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::sin_of"
+native = []
+kind = "dropped"
+reason = "copied a sockaddr_in out of a sockaddr_storage; the source is a WgPeerEndpoint, whose sa_sin does it safely"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::sin6_of"
+native = []
+kind = "dropped"
+reason = "copied a sockaddr_in6 out of a sockaddr_storage; the source is a WgPeerEndpoint, whose sa_sin6 does it safely"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::cookie_update_in6"
+native = ["cookie_checker_make_cookie"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::ratelimit_key_in6"
+native = ["ratelimit_allow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::RatelimitEntry::new"
+native = ["ratelimit_allow"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::RatelimitEntry::default"
+native = []
+kind = "dropped"
+reason = "an entry is made with its address where it is needed (ratelimit_allow)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::new"
+native = ["ratelimit_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::table"
+native = []
+kind = "dropped"
+reason = "read rl_table; the lock's guard lends the buckets"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::Ratelimit::default"
+native = []
+kind = "dropped"
+reason = "a rate limiter is made whole by ratelimit_init"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::CookieMaker::default"
+native = []
+kind = "dropped"
+reason = "a maker is made from the peer's key (CookieMaker::new)"
+
+[[module.fn]]
+lz = "sys/net/wg_cookie.rs::CookieChecker::default"
+native = []
+kind = "dropped"
+reason = "a checker is made whole, tables included (CookieChecker::new)"
 
 [[module]]
 rust = "sys/kernel/net/bpf.rs"
@@ -24050,10 +24234,6 @@ reason = "decision 43, N8.5d: the host microbenchmarks of pf's send queue condit
 [[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
 reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_wg.rs"
-reason = "decision 43, U16, N8.0c: the host microbenchmarks of WireGuard's transport data path (wg.encap: noise_remote_encrypt of a 1,400-byte packet; wg.decap: the matching noise_remote_decrypt with its counter check) over bsd's Noise, a session made by a handshake in memory with fixed keys, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_sec.rs"

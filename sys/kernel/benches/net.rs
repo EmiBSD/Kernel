@@ -348,6 +348,21 @@
 //!     queued (`FRAG6`'s mutex, an `ip6q` and an `ip6af` from their pools), the second
 //!     completing it (the fragments joined by the list's splice, the header rewritten, the
 //!     records freed) and the datagram delivered, then freed.
+//! - WireGuard's transport data path (N8.4a; "before" = N8.0c's `sys/bsd/benches/legacy_wg.rs`
+//!   over `bsd`'s Noise, deleted with it: the same names, world and op counts), what
+//!   `wg_encap` and `wg_decap` ask of Noise per packet. Two peers in memory, Alice (the
+//!   initiator) and Bob, with fixed private keys and a fixed pre-shared key; the handshake's
+//!   four messages, both sessions begun, and one packet that confirms Bob's. The uptime is wound
+//!   past `REJECT_INTERVAL` once, so the key pairs stay younger than `REKEY_AFTER_TIME`:
+//!   - `wg.encap`: `noise_remote_encrypt(alice, ..)` of a 1,400-byte packet padded to 1,408, in
+//!     place with its tag: the key pairs' mutex, the checks of age and counters, the send
+//!     counter and ChaCha20-Poly1305 with the pair's own key, as the C (`bsd` copied the key
+//!     out of its cell and wiped the copy per packet, so a gain against "before" is partly that).
+//!   - `wg.decap`: `noise_remote_decrypt(bob, ..)` of such a packet: the key pair by index under
+//!     the mutex, the decryption and the tag, the replay window (in the C and in "before" under
+//!     a second mutex). Before each repetition's timed loop Alice encrypts as many packets as it
+//!     has ops, so the nonce advances by one per op; the copy into the buffer decrypted in
+//!     place is timed.
 
 #![forbid(unsafe_code)]
 
@@ -379,6 +394,7 @@ use kernel::net::pf::pfvar_priv::{
 };
 use kernel::net::pf_hooks::{Pf, PfKey, register_pf};
 use kernel::net::unix::Unix;
+use kernel::net::wg_noise;
 use kernel::testutil;
 
 /// Ops per repetition.
@@ -811,6 +827,7 @@ fn main() {
         .chain(INET6_INPUT_ROWS.iter())
         .chain(RADIX_ROWS.iter())
         .chain(IPSEC_ROWS.iter())
+        .chain(WG_ROWS.iter())
         .copied()
         .collect();
     if args.first().map(String::as_str) == Some("list") {
@@ -1093,6 +1110,7 @@ fn main() {
     inet6_input_rows(&wanted, &report);
     radix_rows(&wanted, &report);
     ipsec_rows(&wanted, &report);
+    wg_rows(&wanted, &report);
     // Last: it registers a pf, which stays for the process.
     mbuf_pf_rows(&wanted, &report);
 }
@@ -5164,6 +5182,214 @@ fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
         std::process::exit(1);
     }
     report(IPSEC_ROWS[0], row);
+}
+
+/// WireGuard's rows (N8.4a), by the names of `legacy_wg.rs`.
+const WG_ROWS: [&str; 2] = ["wg.encap", "wg.decap"];
+
+/// One end of the tunnel: its identity and its remote for the other end.
+struct WgEnd {
+    local: wg_noise::NoiseLocal,
+    remote: wg_noise::NoiseRemote,
+}
+
+/// The upcalls: the one peer an end has, and every session index 5, as `WGTEST`'s.
+impl wg_noise::NoiseUpcall for &'static WgEnd {
+    type Peer = &'static WgEnd;
+
+    fn remote(peer: &Self::Peer) -> &wg_noise::NoiseRemote {
+        &peer.remote
+    }
+
+    fn remote_get(&self, _public: &[u8; wg_noise::NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer> {
+        Some(self)
+    }
+
+    fn index_set(&self, _peer: &Self::Peer) -> u32 {
+        5
+    }
+
+    fn index_drop(&self, _index: u32) {}
+}
+
+/// The uptime wound past twice `REJECT_INTERVAL` (the host's timecounter advances one microsecond
+/// per read, the timehands at each `tc_ticktock`), so a first initiation is not a flood.
+fn wg_uptime() {
+    use kernel::time::tc::{getnanouptime, nanouptime, tc_ticktock};
+
+    for _ in 0..100_000 {
+        let now = getnanouptime();
+        if now.tv_sec > 0 || now.tv_nsec >= 2 * wg_noise::REJECT_INTERVAL {
+            return;
+        }
+        for _ in 0..1000 {
+            black_box(nanouptime());
+        }
+        tc_ticktock();
+    }
+    need(None, "the uptime does not advance")
+}
+
+/// Alice and Bob, their handshake done and both key pairs confirmed.
+fn wg_peers() -> (&'static WgEnd, &'static WgEnd) {
+    use wg_noise::{
+        NOISE_AUTHTAG_LEN, NOISE_PUBLIC_KEY_LEN, NOISE_SYMMETRIC_KEY_LEN, NOISE_TIMESTAMP_LEN,
+        NoiseLocal, NoiseRemote, noise_consume_initiation, noise_consume_response,
+        noise_create_initiation, noise_create_response, noise_local_keys,
+        noise_local_lock_identity, noise_local_set_private, noise_remote_begin_session,
+        noise_remote_init, noise_remote_set_psk,
+    };
+
+    let local = |private: u8| {
+        let l = NoiseLocal::new();
+        let mut public = [0u8; NOISE_PUBLIC_KEY_LEN];
+        let set = noise_local_set_private(
+            &mut noise_local_lock_identity(&l),
+            &[private; NOISE_PUBLIC_KEY_LEN],
+        );
+        need(set.ok(), "noise_local_set_private");
+        need(
+            noise_local_keys(&l, Some(&mut public), None).ok(),
+            "noise_local_keys",
+        );
+        (l, public)
+    };
+    let ((al, apub), (bl, bpub)) = (local(0x41), local(0x42));
+    let end = |local, public| -> &'static WgEnd {
+        Box::leak(Box::new(WgEnd {
+            local,
+            remote: NoiseRemote::new(public),
+        }))
+    };
+    let (alice, bob) = (end(al, &bpub), end(bl, &apub));
+    for e in [alice, bob] {
+        noise_remote_init(&e, &e.remote, &e.local);
+        let psk = noise_remote_set_psk(&e.remote, &[0x50; NOISE_SYMMETRIC_KEY_LEN]);
+        need(psk.ok(), "noise_remote_set_psk");
+    }
+
+    let mut s_idx = 0u32;
+    let mut ue = [0u8; NOISE_PUBLIC_KEY_LEN];
+    let mut es = [0u8; NOISE_PUBLIC_KEY_LEN + NOISE_AUTHTAG_LEN];
+    let mut ets = [0u8; NOISE_TIMESTAMP_LEN + NOISE_AUTHTAG_LEN];
+    need(
+        noise_create_initiation(
+            &alice,
+            &alice.local,
+            &alice,
+            &mut s_idx,
+            &mut ue,
+            &mut es,
+            &mut ets,
+        )
+        .ok(),
+        "noise_create_initiation",
+    );
+    need(
+        noise_consume_initiation(&bob, &bob.local, s_idx, &ue, &es, &ets).ok(),
+        "noise_consume_initiation",
+    );
+    let (mut rs_idx, mut rr_idx) = (0u32, 0u32);
+    let mut en = [0u8; NOISE_AUTHTAG_LEN];
+    need(
+        noise_create_response(
+            &bob.local,
+            &bob.remote,
+            &mut rs_idx,
+            &mut rr_idx,
+            &mut ue,
+            &mut en,
+        )
+        .ok(),
+        "noise_create_response",
+    );
+    need(
+        noise_consume_response(&alice.local, &alice.remote, rs_idx, rr_idx, &ue, &en).ok(),
+        "noise_consume_response",
+    );
+    for e in [alice, bob] {
+        need(
+            noise_remote_begin_session(&e, &e.remote).ok(),
+            "noise_remote_begin_session",
+        );
+    }
+
+    // Alice's first packet confirms Bob's next key pair, which becomes current.
+    let mut buf = [0u8; NOISE_AUTHTAG_LEN];
+    let sent = need(
+        wg_noise::noise_remote_encrypt(&alice.remote, &mut buf, 0).ok(),
+        "the first packet",
+    );
+    let got = wg_noise::noise_remote_decrypt(&bob, &bob.remote, sent.r_idx, sent.nonce, &mut buf);
+    need(
+        (got == Ok(wg_noise::NoiseRecv::Confirmed)).then_some(()),
+        "the first packet did not confirm Bob's key pair",
+    );
+    (alice, bob)
+}
+
+fn wg_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use wg_noise::{NOISE_AUTHTAG_LEN, noise_remote_decrypt, noise_remote_encrypt};
+
+    /// Ops per repetition: each is more than a microsecond.
+    const OPS: usize = 50_000;
+    /// The packet before its padding, and after (`WG_PKT_WITH_PADDING`: a multiple of 16).
+    const PKT_LEN: usize = 1400;
+    const PADDED_LEN: usize = PKT_LEN.next_multiple_of(16);
+
+    if !WG_ROWS.iter().any(|n| wanted(n)) {
+        return;
+    }
+    wg_uptime();
+    let (alice, bob) = wg_peers();
+    let fresh = |b: &mut [u8]| {
+        for (i, x) in b[..PKT_LEN].iter_mut().enumerate() {
+            *x = i as u8;
+        }
+    };
+
+    if wanted(WG_ROWS[0]) {
+        let mut buf = std::vec![0u8; PADDED_LEN + NOISE_AUTHTAG_LEN];
+        fresh(&mut buf);
+        let mut failed = 0usize;
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let sent = noise_remote_encrypt(&alice.remote, black_box(&mut buf), PADDED_LEN);
+                failed += usize::from(black_box(sent).is_err());
+            }
+            t.elapsed()
+        });
+        need((failed == 0).then_some(()), "an encryption failed");
+        report(WG_ROWS[0], r);
+    }
+    if wanted(WG_ROWS[1]) {
+        let mut sealed: Vec<(u32, u64, Vec<u8>)> = (0..OPS)
+            .map(|_| (0, 0, std::vec![0u8; PADDED_LEN + NOISE_AUTHTAG_LEN]))
+            .collect();
+        let mut buf = std::vec![0u8; PADDED_LEN + NOISE_AUTHTAG_LEN];
+        let mut failed = 0usize;
+        let r = measure(OPS, || {
+            for (idx, nonce, b) in &mut sealed {
+                fresh(b);
+                let sent = need(
+                    noise_remote_encrypt(&alice.remote, b, PADDED_LEN).ok(),
+                    "an encryption failed while preparing wg.decap",
+                );
+                (*idx, *nonce) = (sent.r_idx, sent.nonce);
+            }
+            let t = Instant::now();
+            for (idx, nonce, b) in &sealed {
+                buf.copy_from_slice(b);
+                let got =
+                    noise_remote_decrypt(&bob, &bob.remote, *idx, *nonce, black_box(&mut buf));
+                failed += usize::from(got.is_err());
+            }
+            t.elapsed()
+        });
+        need((failed == 0).then_some(()), "a decryption failed");
+        report(WG_ROWS[1], r);
+    }
 }
 
 /// The packet header with a pf registered (N8.5g0): what every packet pays for the header's
