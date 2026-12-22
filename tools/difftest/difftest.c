@@ -1561,6 +1561,7 @@ child_tty_member(void)
 	char c;
 	int v;
 
+	alarm(10);
 	R("member setresuid", setresuid(32767, 32767, 0));
 	v = 0;
 	R("member TIOCSETVERAUTH 0 not root", ioctl(tty_ctty, TIOCSETVERAUTH, &v));
@@ -1570,6 +1571,7 @@ child_tty_member(void)
 	R("member TIOCSCTTY", ioctl(tty_ctty, TIOCSCTTY));
 	R("member TIOCNOTTY", ioctl(tty_ctty, TIOCNOTTY));
 	R("member open /dev/tty after TIOCNOTTY", open("/dev/tty", O_RDWR));
+	fflush(stdout);
 	R("member read after TIOCNOTTY", read(tty_ctty, &c, 1));
 	R("member write after TIOCNOTTY", write(tty_ctty, "x", 1));
 	R("member TIOCNOTTY again", ioctl(tty_ctty, TIOCNOTTY));
@@ -1673,9 +1675,10 @@ child_tty_leader_exits(void)
 		n = read(t, &c, 1);
 		e = errno;
 		(void)read(tty_go[0], &c, 1);
-		alarm(0);
+		alarm(10);
 		errno = e;
 		report("read of /dev/tty over the leader's exit", n);
+		fflush(stdout);
 		R("read after the leader's exit", read(t, &c, 1));
 		R("write after the leader's exit", write(t, "x", 1));
 		R("TIOCCHKVERAUTH after the leader's exit", ioctl(t, TIOCCHKVERAUTH));
