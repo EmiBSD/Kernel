@@ -983,10 +983,25 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             for n in NATIVE {
                 let at = std::format!("/* {}:", n.maj);
-                let lines: Vec<String> = text
-                    .lines()
-                    .filter(|l| l.contains(&at) && l.trim_start().starts_with("cdev_"))
-                    .map(|l| l.chars().filter(|c| !c.is_whitespace()).collect())
+                // An entry is one line, or two when its arguments wrap (wsdisplay, wsmouse):
+                // then the next line, which closes it, belongs to it.
+                let all: Vec<&str> = text.lines().collect();
+                let lines: Vec<String> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.contains(&at) && l.trim_start().starts_with("cdev_"))
+                    .map(|(i, l)| {
+                        let mut entry = String::from(*l);
+                        if l.matches('(').count() > l.matches(')').count() {
+                            entry.push_str(all[i + 1]);
+                        }
+                        // The comment (`/* maj: what */`) stands between the arguments of a
+                        // wrapped entry.
+                        if let (Some(a), Some(b)) = (entry.find("/*"), entry.find("*/")) {
+                            entry.replace_range(a..b + 2, "");
+                        }
+                        entry.chars().filter(|c| !c.is_whitespace()).collect()
+                    })
                     .collect();
                 let [line] = lines.as_slice() else {
                     std::panic!("{path}: {} lines for major {}", lines.len(), n.maj);
