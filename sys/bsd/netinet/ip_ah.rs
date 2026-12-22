@@ -1405,5 +1405,120 @@ mod tests {
         );
         assert!(mp.is_none());
     }
+
+    /// The kernel's `ah_massage_headers` (`kernel::netinet::ip_ah`, unwired until N8.7) beside
+    /// the running one, over generated IPv4 and IPv6 headers, most of them well formed, some
+    /// not: the same packet or the same error, in one mbuf and in several. One verdict differs:
+    /// a type 0 routing header with more segments left than addresses, which the kernel
+    /// refuses and this one rewrites when the headers after it have the room (row 483 of
+    /// `docs/OPENBSD_BUGS.md`).
+    #[test]
+    fn the_kernels_massage_is_this_one() {
+        use crate::sys::mbuf::unpark;
+        use kernel::netinet::ip_ah::ah_massage_headers as native;
+
+        let _g = setup();
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 8) as usize % n
+        };
+        let (mut accepted, mut refused, mut segleft) = (0, 0, 0);
+        for round in 0..20_000 {
+            let out = round & 1 != 0;
+            // The headers, and the routing header's room if it has too many segments left.
+            let mut h: Vec<u8>;
+            let mut overrun = false;
+            let af = if round & 2 != 0 {
+                h = vec![0x4f, 0xb8, 0, 100, 1, 2, 0x40, 3, 64, 51, 7, 7, 10, 0, 0, 1];
+                h.extend_from_slice(&[10, 0, 0, 2]);
+                let room = below(11) * 4;
+                while h.len() < 20 + room {
+                    let kinds = [0, 1, 1, 7, 68, 0x82, 0x85, 0x86, 0x94, 0x95, 131, 137, 136];
+                    let left = 20 + room - h.len();
+                    let olen = match below(24) {
+                        0 => below(256), // whatever
+                        _ => 2 + below(left.max(3) - 2),
+                    };
+                    let kind = kinds[below(kinds.len())];
+                    h.push(kind);
+                    if kind > 1 {
+                        h.push(olen as u8);
+                        h.extend((2..olen).map(|_| 1 + below(255) as u8));
+                    }
+                }
+                h.truncate(20 + room);
+                AF_INET
+            } else {
+                let kinds = [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, IPPROTO_ROUTING];
+                let mut nxt = kinds[below(3)];
+                h = header(100, nxt as u8, DST);
+                for _ in 0..below(4) {
+                    let this = nxt;
+                    nxt = match below(16) {
+                        0 => IPPROTO_UDP,
+                        k => kinds[k % 3],
+                    };
+                    let units = below(5);
+                    let start = h.len();
+                    h.extend_from_slice(&[nxt as u8, units as u8]);
+                    let end = start + (units + 1) * 8;
+                    if this == IPPROTO_ROUTING {
+                        let left = below(units / 2 + 2);
+                        let ty = u8::from(below(4) == 0);
+                        overrun |= out && ty == 0 && left > units / 2;
+                        h.extend_from_slice(&[ty, left as u8]);
+                    }
+                    while h.len() < end {
+                        match below(4) {
+                            0 if this != IPPROTO_ROUTING => h.push(0),
+                            _ if this != IPPROTO_ROUTING => {
+                                let room = end - h.len();
+                                let over = usize::from(below(20) == 0);
+                                let olen = below(room.max(2) - 1 + over);
+                                h.extend_from_slice(&[below(256) as u8, olen as u8]);
+                                h.extend((0..olen).map(|_| below(256) as u8));
+                            }
+                            1 => h.extend_from_slice(&[0xfe, 0x80, 0, 4]),
+                            _ => h.push(below(256) as u8),
+                        }
+                    }
+                    h.truncate(end);
+                }
+                AF_INET6
+            };
+            let skip = h.len() as i32;
+            h.extend_from_slice(&[0xee; 24]);
+            let piece = [MHLEN, 40, 24, 61][below(4)];
+
+            let mut a = Some(packet(&h, piece));
+            let ra = ah_massage_headers(&mut a, af, skip, 0, out);
+            let rb = native(unpark(packet(&h, piece)), af, skip, out);
+            if overrun {
+                assert_eq!(rb.err(), Some(Errno::EINVAL), "{h:02x?}");
+                segleft += u32::from(ra.is_ok());
+                m_freem(a);
+                continue;
+            }
+            match (ra, rb) {
+                (Ok(()), Ok(b)) => {
+                    assert_eq!(bytes(a.expect("kept")), bytes(&b), "{af} {out} {h:02x?}");
+                    accepted += 1;
+                }
+                (ra, rb) => {
+                    assert_eq!(ra.err(), rb.err(), "{af} {out} {h:02x?}");
+                    assert!(a.is_none());
+                    refused += 1;
+                }
+            }
+            m_freem(a);
+        }
+        assert!(
+            accepted > 5000 && refused > 500 && segleft > 10,
+            "{accepted} {refused} {segleft}"
+        );
+    }
 }
 /* </TESTS> */

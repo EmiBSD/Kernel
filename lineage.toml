@@ -12966,8 +12966,15 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 [[module]]
 rust = "sys/bsd/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "esp_savekey", paid_by = "N8" },
+    { item = "esp_freekey", paid_by = "N8" },
+    { item = "esp_input", paid_by = "N8" },
+    { item = "esp_strip_header", paid_by = "N8" },
+    { item = "esp_output", paid_by = "N8" },
+]
+notes = "N8.6c1a: checkreplaywindow forgets no number inside the window (rows 563 and 564 of docs/OPENBSD_BUGS.md), as the kernel's copy; the rest is LZ's port until N8.7"
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
@@ -14668,7 +14675,7 @@ notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time la
 rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
@@ -25325,6 +25332,32 @@ crate = "kernel"
 lz = ["sys/netinet/ip_ecn.rs"]
 status = "redesigned"
 notes = "N6.4a: ip_ecn.h and ip_ecn.c moved whole into the kernel over hal::sys::netinet_ip's image, with LZ's two tests (the header's bytes through bytes_of, not a transmute); the tunnels reach it through sys/netinet/mod.rs's re-export"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ah.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ah.rs"]
+status = "redesigned"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); the transform is N8.6c1c's; a differential test in bsd's <TESTS>"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_esp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_esp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; the transform is N8.6c1b's; differential tests in bsd's <TESTS>"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_strip_header"
+native = ["ipsec_strip_header", "sys/bsd/netinet/ip_esp.rs::esp_strip_header"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ipcomp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipcomp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header, the transform N8.6c1b's"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"
