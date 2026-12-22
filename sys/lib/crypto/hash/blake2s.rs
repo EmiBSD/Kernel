@@ -65,9 +65,9 @@
 //! - `enum blake2s_lengths` is three constants.
 //! - The `KASSERT`s are `kassert!`; the stack buffers holding key material are wiped with
 //!   `explicit_bzero`, the state's words through `hal::mem::explicit_bzero_pod`.
-//! - Left on the stack, as the C leaves it: `blake2s_compress`'s locals `m` (the last block's
-//!   words, which for a keyed hash of a short message are the key's) and `v` (the working
-//!   vector). Nothing else is.
+//! - `blake2s_compress` wipes its locals `m`, the last block's words (for an HMAC its inner
+//!   digest, for a keyed hash of nothing the key), and `v`, the working vector, once per call;
+//!   the C leaves them on the stack (`docs/OPENBSD_BUGS.md` row 665).
 //!
 //! ## Redesign
 //! - `struct blake2s_state` and its functions are a type with methods (`docs/IDIOMS.md`, "a
@@ -109,7 +109,7 @@
 //!   the whole state, so `update` and `finalize` pass the buffered block as `&self.buf`
 //!   beside them: LZ's shape forced a copy of `buf` (`let buf = self.buf`) onto the stack
 //!   before each compression of the buffer, which for a keyed hash is the padded key block,
-//!   left there unwiped. The compression's own locals (`m`, `v`) are not wiped, as in the C.
+//!   left there unwiped.
 //! - A keyed state holds key-derived material (the chained value after the key block, and
 //!   the key block itself in `buf` until the next block arrives), so the state is not `Copy`
 //!   or `Clone` (N8.1b: only a test copied one) and zeroes itself when dropped
@@ -269,8 +269,9 @@ impl<const N: usize> Blake2sState<N> {
     /// `blake2s_compress`: absorbs the whole `blocks` into the chained value `h`, counting
     /// `inc` bytes for each in `t`, under the finalisation flags `f`. It takes the state's
     /// fields apart, not `&mut self`, so a caller can pass the buffered block as
-    /// `&self.buf` beside them (split borrows) and the block is compressed where it is,
-    /// never copied to the stack.
+    /// `&self.buf` beside them (split borrows) and the block is compressed where it is. Its
+    /// words and the working vector are wiped once, after the last block.
+    #[inline(never)]
     fn compress(
         h: &mut [u32; 8],
         t: &mut [u32; 2],
@@ -324,10 +325,14 @@ impl<const N: usize> Blake2sState<N> {
                 g(&mut v, r, 7, 3, 4, 9, 14);
             }
 
-            for (i, w) in h.iter_mut().enumerate() {
+            // The chained value is read again: kept from the start, the compiler spilled it (an
+            // HMAC's outer state among others) to slots nothing wipes.
+            for (i, w) in core::hint::black_box(&mut *h).iter_mut().enumerate() {
                 *w ^= v[i] ^ v[i + 8];
             }
         }
+        explicit_bzero_pod(&mut m);
+        explicit_bzero_pod(&mut v);
     }
 
     /// `blake2s_update`: adds `input` to the message.
