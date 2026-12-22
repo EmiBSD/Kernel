@@ -99,16 +99,11 @@
 //! [`BsdThreadG`], [`BsdPgrpG`], [`BsdSessionG`], which the kernel's types dereference to, so
 //! `pr.ps_fd` names the glue's member as LZ named its own), the tables `bsd`'s processes live
 //! in ([`proc_tables`]), and the calls `kern_proc.c` makes into `bsd` (`pgsignal`,
-//! `prsignal`, `pgdelete`'s sigio and terminal, `killjobc`'s terminal, the session's
-//! `s_verauthto`). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
+//! `prsignal`, `pgdelete`'s sigio and terminal, `killjobc`'s terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
 //! `procinit`, ...) are here, over the kernel's, with the kernel lock's witness the C's
 //! `[K]` annotation asks for.
 //!
 //! ## Deviations
-//! - The session's `s_verauthto` timeout finds its session by address among the sessions of
-//!   the groups in `pgrphash` (`kernel::proc::session_find`) where the C casts its `void *`
-//!   argument: a session without a group has no process that could read what the timeout
-//!   clears.
 //! - [`BsdThreadG::p_self`] records the thread's `&'static` where it is placed (`thread_new`,
 //!   `proc0`): the run, sleep and dead-thread queues (`hal::ds::list`, until N4.5) take one, and
 //!   LZ's convention is that a thread reference lives until the reaper (`curproc()`,
@@ -164,7 +159,6 @@ use kernel::proc::{
 };
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
-use crate::kern::kern_timeout::{timeout_del, timeout_set};
 use crate::kern::vfs_vops::VOP_REVOKE;
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu};
@@ -181,7 +175,7 @@ use crate::sys::types::{Pid, Register};
 use crate::sys::vnode::REVOKEALL;
 use crate::sys::vnode::vrele;
 
-pub use kernel::proc::{inferior, zapverauth};
+pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
 
 /// `struct itimerspec ps_timer[i]`: four words, written whole under `itimer_mtx` (or the
@@ -316,19 +310,14 @@ impl Default for BsdPgrpG {
     }
 }
 
-/// The members of `struct session` of `bsd`'s subsystems (`s_ttyvp` is the kernel's
-/// `Session::ttyvp` since N5.3).
-pub struct BsdSessionG {
-    /// `s_verauthto`.
-    pub s_verauthto: Timeout,
-}
+/// The members of `struct session` of `bsd`'s subsystems: none since N8.8c (`s_ttyvp` is the
+/// kernel's `Session::ttyvp` since N5.3, `s_verauthto` its `Session::s_verauthto`).
+pub struct BsdSessionG;
 
 impl BsdSessionG {
-    /// No terminal.
+    /// The members of a new session.
     pub const fn new() -> Self {
-        Self {
-            s_verauthto: Timeout::zeroed(),
-        }
+        Self
     }
 }
 
@@ -545,18 +534,6 @@ impl ProcGlue for BsdProcGlue {
         if let Some(ovp) = ovp {
             vrele(ovp);
         }
-    }
-
-    fn session_placed(sess: &Session) {
-        timeout_set(
-            &sess.s_verauthto,
-            zapverauth_timeout,
-            ptr::from_ref(sess).cast_mut().cast::<c_void>(),
-        );
-    }
-
-    fn session_destroy(sess: &Session) {
-        timeout_del(&sess.s_verauthto);
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {
@@ -836,15 +813,6 @@ impl ProcGlue for BsdProcGlue {
 
     fn unveil_destroy(pr: &Process) {
         crate::kern::kern_unveil::unveil_destroy(pr);
-    }
-}
-
-/// `s_verauthto`'s function: `zapverauth` of the session at `arg` (a timeout without
-/// `TIMEOUT_MPSAFE` runs under the kernel lock).
-fn zapverauth_timeout(arg: *mut c_void) {
-    let r = hal::sync::klock::reader();
-    if let Some(sess) = kernel::proc::session_find::<BsdProcGlue, _>(&r, arg.addr()) {
-        zapverauth(sess);
     }
 }
 
@@ -1235,6 +1203,10 @@ mod tests {
         // N5.0 (dopipe into kernel::file::pipe): filepl 184 -> 176, bsd's BsdFileData::Pipe holds the
         // PipeEnd alone (the opener's uid and gid copies gone: pipe_stat reads f_cred), so the
         // object enum is 8 bytes smaller.
+        // N8.8c (/dev/tty into the kernel): sessionpl 160 -> 248, s_verauthto the kernel's
+        // Timeout itself in kernel::proc's Session (120: its queue entry, its lock's key and a
+        // counted argument) where bsd's was a 32-byte name of one, kept in timeoutpl. No order
+        // of the fields saves any of it: every member is a multiple of 8 but three words.
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -1279,7 +1251,7 @@ mod tests {
             [
                 ("processpl", 1536),
                 ("pgrppl", 136),
-                ("sessionpl", 160),
+                ("sessionpl", 248),
                 ("filepl", 176),
                 ("fdescpl", 560),
                 ("ucredpl", 120),

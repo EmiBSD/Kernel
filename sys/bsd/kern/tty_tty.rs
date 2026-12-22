@@ -60,11 +60,11 @@
 
 use core::sync::atomic::Ordering;
 
+use kernel::proc::{verauth_clear, verauth_set};
+
 use crate::kern::kern_event::seltrue_kqfilter;
 use crate::kern::kern_prot::suser;
-use crate::kern::kern_timeout::{timeout_add_sec, timeout_del};
 use crate::kern::proc_glue::session_of;
-use crate::kern::proc_glue::zapverauth;
 use crate::kern::vfs_vops::{VOP_IOCTL, VOP_KQFILTER, VOP_OPEN, VOP_READ, VOP_UNLOCK, VOP_WRITE};
 use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
@@ -161,15 +161,16 @@ pub fn cttyioctl(_dev: Dev, cmd: u64, addr: &mut [u8], flag: i32, p: &Proc) -> R
             let Some(sess) = pgrp_session(p) else {
                 return Err(Errno::EINVAL);
             };
-            sess.s_verauthuid.set(p.ucred().cr_ruid.get());
-            sess.s_verauthppid.set(p.process().ps_ppid.get());
-            timeout_add_sec(&sess.s_verauthto, secs);
-            return Ok(());
+            return verauth_set(
+                &sess,
+                p.ucred().cr_ruid.get(),
+                p.process().ps_ppid.get(),
+                secs,
+            );
         }
         TIOCCLRVERAUTH => {
             if let Some(sess) = pgrp_session(p) {
-                timeout_del(&sess.s_verauthto);
-                zapverauth(&sess);
+                verauth_clear(&sess);
             }
             return Ok(());
         }

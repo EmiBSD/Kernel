@@ -154,6 +154,12 @@
 //!   `procpl`'s item is about 100 bytes larger.
 //! - `uid_find`'s allocation is `malloc(M_PROC, M_WAITOK)` of a value written whole (the C's
 //!   `M_ZERO` and the stores after it), never freed (as the C's).
+//! - A session's verified authentication (`s_verauthto`) holds its session while it is armed
+//!   ([`verauth_set`]), where the C's `SESSRELE` deletes the timeout and frees the session: a
+//!   session whose processes all leave with it armed keeps its pool item until it fires (3600
+//!   seconds at most); nothing reaches it meanwhile. (The C is right as it is: `softclock` holds
+//!   the kernel lock from taking a timeout off the wheel to the end of its function, and
+//!   `SESSRELE` runs under it.)
 //! - `proc_printit`, `db_kill_cmd`, `db_stop_cmd`, `db_show_all_procs` (the real ddb) and
 //!   `pgrpdump` (`DEBUG`) are not ported (LZ's gaps, kept).
 //!
@@ -195,6 +201,10 @@
 //!   `pgdelete` clears the terminal's foreground group itself (`kernel::tty::pgrp_gone`):
 //!   the glue's `pgrp_destroy` is gone. The ttys' tables are `ProcTables::tty`, the ptys'
 //!   `ProcTables::pty`.
+//! - N8.8c: `s_verauthto` is the session's own [`Timeout`], set with a counted handle to its
+//!   session when it is armed and cleared when it fires or is taken back ([`verauth_set`],
+//!   [`verauth_clear`]): no lookup of the session by address at the fire, and `SESSRELE`'s
+//!   `timeout_del` has nothing left to do.
 
 pub mod acct;
 pub mod cred;
@@ -216,10 +226,10 @@ use core::sync::atomic::{
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
 use hal::cpu::thread::MachineSlot;
 use hal::ds::owned::{OwnedAdapter, OwnedEntry, OwnedTree};
-use hal::ds::pin::pin_static;
+use hal::ds::pin::{pin_static, project};
 use hal::ds::pinlist::{PinAdapter, PinEntry, PinList};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
-use hal::mem::pool::{BoxPool, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool};
+use hal::mem::pool::{AnyArc, BoxPool, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::klock::{self, KernelWitness};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -237,6 +247,7 @@ use crate::file::event::{Klist, Knote, KqPools, KqRef, Kqueue};
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::resource::{LimitCache, PlimitRef, Rusage, TimespecWord, Tusage};
 use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
+use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 use crate::vm::map::{InentryCache, VmspaceRef};
 
 /// `_MAXCOMLEN`: the command and thread names, NUL included.
@@ -777,8 +788,8 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// The members of `struct pgrp` of `bsd`'s (none since N4.5b: `pg_sigiolst` is
     /// `kernel::sig::sigio`'s registry); `Default` is a new group's (`setpgid(2)`, `setsid(2)`).
     type PgrpG: Send + Sync + Default;
-    /// The members of `struct session` of `bsd`'s (`s_ttyvp`, `s_ttyp`, `s_verauthto`);
-    /// `Default` is a new session's (`setsid(2)`).
+    /// The members of `struct session` of `bsd`'s (none since N8.8c); `Default` is a new
+    /// session's (`setsid(2)`).
     type SessionG: Send + Sync + Default;
     /// `p_runq`: the scheduler's queues (`kernel::sched`).
     type ThreadRunq: PinAdapter<Elem = Thread<Self>>;
@@ -881,10 +892,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// terminal vnode: the foreground group hung up, the terminal drained and revoked, the
     /// vnode released and `s_ttyvp` cleared. It may sleep: no witness is out.
     fn session_hangup(sess: &Session<Self>);
-    /// A session placed in its pool item: `timeout_set(&s_verauthto, zapverauth, sess)`.
-    fn session_placed(sess: &Session<Self>);
-    /// The last reference to a session dropped (`SESSRELE`'s `timeout_del(&s_verauthto)`).
-    fn session_destroy(sess: &Session<Self>);
     /// `curproc`, lent to `f`: the thread running on this CPU (`None` before the first one,
     /// and on a host test thread that set none). The kernel's glue reads hal's
     /// (`hal::cpu::thread::try_with_current`, the thread type `kernel::sched` switches); the test
@@ -1599,6 +1606,9 @@ pub struct Session<G: ProcGlue> {
     pub s_verauthppid: I32Word,
     /// `s_verauthuid`.
     pub s_verauthuid: U32Word,
+    /// `s_verauthto`: forgets the two above ([`verauth_set`]). While it is armed it holds a
+    /// handle to this session, so a session is never dropped with it pending.
+    pub s_verauthto: Timeout,
     /// \[K\] `s_ttyp`: controlling terminal, counted; not cleared when the session loses
     /// it, to remember that it once had one (`TIOCSCTTY`, `kernel::tty`).
     pub s_ttyp: Guarded<Option<crate::tty::TtyRef<G>>>,
@@ -1621,6 +1631,7 @@ impl<G: ProcGlue> Session<G> {
             s_login: Guarded::new_kernel([0; LOGIN_NAME_MAX]),
             s_verauthppid: I32Word::new(0),
             s_verauthuid: U32Word::new(0),
+            s_verauthto: Timeout::unset(),
             s_ttyp: Guarded::new_kernel(None),
             ttyvp: hal::ds::link::SyncLink::new(),
             g,
@@ -1652,15 +1663,8 @@ impl<G: ProcGlue> Deref for Session<G> {
     }
 }
 
-impl<G: ProcGlue> Drop for Session<G> {
-    /// `SESSRELE`'s last reference: `timeout_del(&s_verauthto)`, then the item goes back.
-    fn drop(&mut self) {
-        G::session_destroy(self);
-    }
-}
-
-/// `pool_get(&session_pool, PR_WAITOK)` of a new session, placed and announced to the glue
-/// (`timeout_set` of its `s_verauthto`); filled by [`enternewpgrp`].
+/// `pool_get(&session_pool, PR_WAITOK)` of a new session, filled by [`enternewpgrp`]
+/// (`timeout_set` of its `s_verauthto` is [`verauth_set`]'s).
 pub fn session_alloc<G: ProcGlue>(g: G::SessionG) -> SessionRef<G> {
     let Some(s) = G::tables()
         .sessionpl
@@ -1668,7 +1672,6 @@ pub fn session_alloc<G: ProcGlue>(g: G::SessionG) -> SessionRef<G> {
     else {
         kpanic(format_args!("setsid: session_pool is empty"));
     };
-    G::session_placed(&s);
     StaticOrPooled::Pooled(s)
 }
 
@@ -2182,6 +2185,11 @@ impl<G: ProcGlue> Process<G> {
     /// `pr->ps_session` (`ps_pgrp->pg_session`).
     pub fn session<'a, W: Witness + ?Sized>(&'a self, w: &'a W) -> Option<&'a Session<G>> {
         self.pgrp(w)?.session(w)
+    }
+
+    /// `pr->ps_session`, counted: for a caller that keeps it past the lock's witness.
+    pub fn session_ref<W: Witness + ?Sized>(&self, w: &W) -> Option<SessionRef<G>> {
+        self.pgrp(w)?.pg_session.get(w).clone()
     }
 
     /// `SESS_LEADER(pr)`.
@@ -2898,18 +2906,6 @@ pub fn zombiefind<G: ProcGlue, W: Witness + ?Sized>(w: &W, pid: Pid) -> Option<&
     G::tables().zombprocess.iter(w).find(|pr| pr.ps_pid == pid)
 }
 
-/// The session at address `addr` among the sessions of the groups in `pgrphash`, for a
-/// callback that was handed the session's address as its argument (`s_verauthto`'s
-/// `zapverauth`, where the C casts its `void *`): `None` once no group holds it, when no
-/// process could read what the callback would change.
-pub fn session_find<G: ProcGlue, W: Witness + ?Sized>(w: &W, addr: usize) -> Option<&Session<G>> {
-    let tbl = G::tables().pgrphash.get()?;
-    tbl.iter()
-        .flat_map(|chain| chain.iter(w))
-        .filter_map(|pg| pg.session(w))
-        .find(|s| ptr::from_ref::<Session<G>>(s).addr() == addr)
-}
-
 /// `enternewpgrp(pr, pgrp, newsess)`: `pr` moves to the new group `pgrp` (from
 /// [`pgrp_alloc`], made before the caller's checks as the C's), of the new session `newsess`
 /// (from [`session_alloc`]; `pr` leads it) or of its own session. Takes the kernel lock's
@@ -3001,7 +2997,9 @@ pub fn leavepgrp<G: ProcGlue>(pr: &ProcessRef<G>) {
         if let Some(sess) = pr.session(&r)
             && sess.s_verauthppid.get() == pr.ps_pid
         {
-            zapverauth(sess);
+            // The C zaps and lets the timeout run out, to zap again; taken back here, it gives
+            // up its handle to the session now.
+            verauth_clear(sess);
         }
         pr.pgrp(&r).cloned()
     }) else {
@@ -3034,10 +3032,72 @@ pub fn pgdelete<G: ProcGlue>(pgrp: PgrpRef<G>) {
     drop(pgrp);
 }
 
-/// `zapverauth(sess)`: the session's verified authentication forgotten (`s_verauthto`).
-pub fn zapverauth<G: ProcGlue>(sess: &Session<G>) {
+/// `zapverauth(sess)`: the session's verified authentication forgotten.
+fn zapverauth<G: ProcGlue>(sess: &Session<G>) {
     sess.s_verauthuid.set(0);
     sess.s_verauthppid.set(0);
+}
+
+/// `s_verauthto`'s function, over the handle the timeout holds: [`zapverauth`], and the handle
+/// given back. A session armed again since this call was taken off the wheel keeps its timeout
+/// (and the wheel's own handle, dropped after this returns, is then not the last).
+fn verauth_expired<G: ProcGlue>(arg: &AnyArc) {
+    let Some(sess) = arg.downcast_ref::<Session<G>>() else {
+        return;
+    };
+    zapverauth(sess);
+    if !sess.s_verauthto.pending() {
+        sess.s_verauthto.clear();
+    }
+}
+
+/// `TIOCSETVERAUTH`'s work on `sess`: `uid`, under the parent `ppid`, stays verified for
+/// `secs` seconds (the caller has checked 1 to 3600). Under the kernel lock.
+///
+/// The armed timeout holds `sess`: its function gets its session by type, where the C casts its
+/// `void *`, and neither it nor its queue entry can outlive the session. It runs in process context (`TIMEOUT_PROC`: the `softclock` thread, under the
+/// kernel lock) where the C's runs in the soft interrupt: the handle it gives back may be the
+/// session's last, and `sessionpl` is an `IPL_NONE` pool, whose mutex a thread of the same CPU
+/// may hold when the soft interrupt comes. The words are therefore cleared later than the C's
+/// by that thread's wakeup and nothing else. An authentication renewed while an older one is
+/// already due and queued for the thread is taken off that queue first: in the C it would go
+/// back to the wheel (`softclock` looks at its new time), but nothing looks at the time of what
+/// the thread's queue holds.
+///
+/// `EINVAL` for process 0's session, which is no pool item: it never has a terminal
+/// (`TIOCSCTTY` is its leader's, and process 0 makes no ioctl), so no ioctl gets here with it.
+pub fn verauth_set<G: ProcGlue>(
+    sess: &SessionRef<G>,
+    uid: Uid,
+    ppid: Pid,
+    secs: i32,
+) -> Result<(), Errno> {
+    let StaticOrPooled::Pooled(item) = sess else {
+        return Err(Errno::EINVAL);
+    };
+    sess.s_verauthuid.set(uid);
+    sess.s_verauthppid.set(ppid);
+    let to = &sess.s_verauthto;
+    if to.pending() {
+        let _ = to.del();
+    }
+    to.set_shared(
+        verauth_expired::<G>,
+        PoolArc::erase(item.clone()),
+        KCLOCK_NONE,
+        TIMEOUT_PROC,
+    );
+    let _ = project(sess.as_pin(), |s| &s.s_verauthto).add_sec(secs);
+    Ok(())
+}
+
+/// `TIOCCLRVERAUTH`'s work on `sess`: the verified authentication forgotten and its timeout
+/// taken back, with the handle it held (never the last: the caller reads `sess` through its
+/// group's). Under the kernel lock.
+pub fn verauth_clear<G: ProcGlue>(sess: &Session<G>) {
+    let _ = sess.s_verauthto.del();
+    zapverauth(sess);
+    sess.s_verauthto.clear();
 }
 
 /// `fixjobc(pr, pgrp, entering)`: the job-control counts of `pgrp` and of `pr`'s children's
@@ -3095,7 +3155,7 @@ pub fn killjobc<G: ProcGlue>(pr: &ProcessRef<G>) {
     let sess = {
         let r = klock::reader();
         if pr.sess_leader(&r) {
-            pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
+            pr.session_ref(&r)
         } else {
             None
         }
@@ -3171,8 +3231,6 @@ mod tests {
         }
 
         fn session_hangup(_sess: &Session<Self>) {}
-        fn session_placed(_sess: &Session<Self>) {}
-        fn session_destroy(_sess: &Session<Self>) {}
         fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
             f(None)
         }
@@ -3528,20 +3586,170 @@ mod tests {
         chgproccnt::<TestGlue>(64_002, -1);
     }
 
+    /// The wheel moved `n` ticks on by hand (the caller holds the clock's test lock).
+    fn ticks(n: i32) {
+        for _ in 0..n {
+            crate::time::timeout::tick_once();
+        }
+    }
+
+    /// A process that leads a session of its own with an authentication verified for `secs`
+    /// seconds, and that session's handle.
+    fn verified(pid: Pid, secs: i32) -> (P, PoolArc<Session<TestGlue>>) {
+        let a = process(pid);
+        let sess = session_alloc::<TestGlue>(());
+        enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
+        assert_eq!(verauth_set(&sess, 1000, 77, secs), Ok(()));
+        let StaticOrPooled::Pooled(item) = sess else {
+            panic!("a pool item");
+        };
+        assert_eq!(PoolArc::count(&item), 3, "the group's, the timeout's, ours");
+        (a, item)
+    }
+
+    fn words(s: &Session<TestGlue>) -> (Uid, Pid) {
+        (s.s_verauthuid.get(), s.s_verauthppid.get())
+    }
+
     #[test]
-    fn a_session_s_leader_and_its_lookup_by_address() {
+    fn a_verified_authentication_expires_and_gives_its_session_back() {
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        setup();
+        let hz = crate::time::timeout::hz();
+        let (a, sess) = verified(70, 1);
+        assert_eq!(words(&sess), (1000, 77));
+        // Never early (timeout_add_sec's second and its extra tick), and in process context:
+        // the soft interrupt only queues it.
+        ticks(hz);
+        assert!(crate::time::timeout::take_due_proc(&sess.s_verauthto).is_none());
+        ticks(2);
+        assert_eq!(words(&sess), (1000, 77));
+        crate::time::timeout::take_due_proc(&sess.s_verauthto).unwrap()();
+        assert_eq!(words(&sess), (0, 0));
+        assert!(!sess.s_verauthto.pending());
+        assert_eq!(PoolArc::count(&sess), 2, "the timeout's handle is gone");
+
+        // Set twice before it is due: one timeout, one handle, the later time.
+        let sref = StaticOrPooled::Pooled(sess.clone());
+        assert_eq!(verauth_set(&sref, 1000, 77, 1), Ok(()));
+        assert_eq!(verauth_set(&sref, 1001, 78, 3), Ok(()));
+        assert_eq!(PoolArc::count(&sess), 4);
+        ticks(hz + 2);
+        assert!(crate::time::timeout::take_due_proc(&sess.s_verauthto).is_none());
+        assert_eq!(words(&sess), (1001, 78));
+        // Taken back, it does not fire and holds nothing; again, the same.
+        for _ in 0..2 {
+            verauth_clear(&sess);
+            assert_eq!(words(&sess), (0, 0));
+            assert!(!sess.s_verauthto.pending());
+            assert_eq!(PoolArc::count(&sess), 3);
+        }
+        drop(sref);
+        leavepgrp(&a);
+        assert_eq!(PoolArc::count(&sess), 1);
+        unlink(&a);
+    }
+
+    #[test]
+    fn an_authentication_renewed_as_it_expires_keeps_its_new_time() {
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        setup();
+        let hz = crate::time::timeout::hz();
+        let (a, sess) = verified(71, 1);
+        let sref = StaticOrPooled::Pooled(sess.clone());
+        // Due and queued for the thread, not run yet: renewed, it is back on the wheel.
+        ticks(hz + 2);
+        assert!(sess.s_verauthto.pending());
+        assert_eq!(verauth_set(&sref, 1000, 77, 2), Ok(()));
+        assert!(crate::time::timeout::take_due_proc(&sess.s_verauthto).is_none());
+        ticks(hz);
+        assert!(crate::time::timeout::take_due_proc(&sess.s_verauthto).is_none());
+        assert_eq!(words(&sess), (1000, 77));
+        ticks(hz + 2);
+        // Taken by the thread, renewed before its call runs: the old call forgets the words (it
+        // fails safe) and leaves the new timeout whole, which fires in its turn.
+        let old = crate::time::timeout::take_due_proc(&sess.s_verauthto).unwrap();
+        assert_eq!(verauth_set(&sref, 1000, 77, 1), Ok(()));
+        old();
+        assert_eq!(words(&sess), (0, 0));
+        assert!(sess.s_verauthto.pending());
+        sess.s_verauthuid.set(5);
+        ticks(hz + 2);
+        crate::time::timeout::take_due_proc(&sess.s_verauthto).unwrap()();
+        assert_eq!(words(&sess), (0, 0));
+        assert_eq!(PoolArc::count(&sess), 3, "the group's and ours");
+        drop(sref);
+        leavepgrp(&a);
+        unlink(&a);
+    }
+
+    #[test]
+    fn an_armed_session_outlives_its_processes_until_the_timeout() {
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        setup();
+        let pool = &TestGlue::tables().sessionpl;
+        let before = pool.nout();
+        let hz = crate::time::timeout::hz();
+        // Its processes gone, the session waits for the fire (the C's SESSRELE deletes the
+        // timeout and frees it); the call that runs last frees it.
+        let (a, sess) = verified(72, 1);
+        leavepgrp(&a);
+        unlink(&a);
+        assert_eq!(PoolArc::count(&sess), 2);
+        ticks(hz + 2);
+        let fire = crate::time::timeout::take_due_proc(&sess.s_verauthto).unwrap();
+        drop(sess);
+        assert_eq!(pool.nout(), before + 1);
+        fire();
+        assert_eq!(pool.nout(), before);
+        // The parent that verified it leaves its own group first: taken back there, so the
+        // session goes with its last group.
+        let (b, sess) = verified(73, 3600);
+        let shell = process(77);
+        enterthispgrp(&shell, {
+            let r = klock::reader();
+            b.pgrp(&r).unwrap().clone()
+        });
+        leavepgrp(&shell);
+        assert_eq!(words(&sess), (0, 0));
+        assert!(!sess.s_verauthto.pending());
+        assert_eq!(PoolArc::count(&sess), 2);
+        drop(sess);
+        leavepgrp(&b);
+        assert_eq!(pool.nout(), before);
+        unlink(&shell);
+        unlink(&b);
+    }
+
+    #[test]
+    fn process_0_s_session_verifies_nobody() {
+        static S0: Session<TestGlue> = Session::new(());
+        assert_eq!(
+            verauth_set(&StaticOrPooled::Static(&S0), 1000, 77, 60),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(words(&S0), (0, 0));
+        assert!(!S0.s_verauthto.pending());
+    }
+
+    #[test]
+    fn a_session_s_leader() {
         setup();
         let a = process(50);
         let sess = session_alloc::<TestGlue>(());
         enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
         assert_eq!(sess.leader_pid(), Some(50));
         assert!(sess.led_by(&a));
-        {
-            let r = klock::reader();
-            let found = session_find::<TestGlue, _>(&r, sess.addr()).unwrap();
-            assert!(ptr::eq(found, &*sess));
-            assert!(session_find::<TestGlue, _>(&r, sess.addr() + 1).is_none());
-        }
+        assert_eq!(
+            a.session_ref(&klock::reader()).map(|s| s.addr()),
+            Some(sess.addr())
+        );
         // The leader gone (exit1's `sp->s_leader = NULL`): getsid's ESRCH.
         sess.set_leader(None);
         assert_eq!(sess.leader_pid(), None);

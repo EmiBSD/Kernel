@@ -2353,7 +2353,7 @@ pub fn ttioctl<G: ProcGlue>(
             // Session ctty vnode pointer set in vnode layer.
             let sess = {
                 let r = klock::reader();
-                match pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone()) {
+                match pr.session_ref(&r) {
                     Some(s) if s.led_by(pr) => s,
                     _ => return Err(Errno::EPERM),
                 }
