@@ -1951,7 +1951,7 @@ pub fn rd_check() {
     }
     bp.set(B_INVAL);
     brelse(bp);
-    let _ = (sw.d_close)(dev, FREAD, S_IFBLK as i32, Some(&PROC0));
+    let _ = sw.close(dev, FREAD, S_IFBLK as i32, Some(&PROC0));
 
     match found {
         Some((sblock, name)) => {
