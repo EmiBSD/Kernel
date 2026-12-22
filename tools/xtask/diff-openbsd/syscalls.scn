@@ -101,3 +101,11 @@ $ difftest syscalls pledgedev
 $ difftest syscalls execlim
 ! cd /
 ! rm -rf /mnt/exec
+
+## devfd
+# N8.0b2: fdesc's /dev/fd/N: a write through it, and through a descriptor opened read-only.
+$ echo to-fd1 > /dev/fd/1
+$ sh -c 'echo to-fd2 > /dev/fd/2' 2>&1
+$ sh -c 'exec 3</etc/protocols; echo y > /dev/fd/3' >/dev/null 2>&1; echo rc=$?
+$ sh -c 'exec 3</etc/shells; cat /dev/fd/3' 2>&1; echo rc=$?
+$ sh -c 'exec 3>&-; cat /dev/fd/3' >/dev/null 2>&1; echo rc=$?
