@@ -81,7 +81,6 @@ use crate::sys::vnode::{
     VopIoctlArgs, VopKqfilterArgs, VopOpenArgs, VopPathconfArgs, VopPrintArgs, VopReadArgs,
     VopSetattrArgs, VopStrategyArgs, VopWriteArgs,
 };
-use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
 use kernel::base::log::KlogDev;
 use kernel::dev::audio::AudioDev;
@@ -109,7 +108,6 @@ use kernel::fs::fuse::fuse_device::FuseDev;
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::net::bpf::BpfDev;
-use kernel::tty::TtyRef;
 use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
@@ -411,17 +409,6 @@ impl CharDevice<BsdProcGlue> for LegacyCdev {
 
     fn stop(&self, tp: &Tty, rw: i32) -> Result<(), Errno> {
         (cdevsw(self.0).d_stop)(tp, rw)
-    }
-
-    /// `d_tty`: the legacy function's tty, counted (`PoolArc::from_ref` of the pool item the
-    /// tty lives in; a count the function leaked stays its own, docs/SCAFFOLDING.md). A tty
-    /// with no pool home answers `None` where the C returns it; no caller asks a row for its
-    /// tty yet (N8.8b gives this entry a caller, with such ttys handled, or removes it).
-    fn tty(&self, dev: Dev) -> Option<TtyRef<BsdProcGlue>> {
-        cdevsw(self.0)
-            .d_tty
-            .and_then(|f| f(dev))
-            .and_then(PoolArc::from_ref)
     }
 
     fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {

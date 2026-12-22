@@ -42,7 +42,9 @@
 //!
 //! Upstream: sys/dev/ic/pluart.c @ 3ce1f3f79392
 //! Upstream: sys/dev/ic/pluartvar.h @ 3ce1f3f79392
+//! Upstream: sys/dev/fdt/pluart_fdt.c @ 3ce1f3f79392
 //! LZ: sys/dev/ic/pluart.rs@e8249449d905
+//! LZ: sys/dev/fdt/pluart_fdt.rs@e8249449d905
 //!
 //! ## Deviations
 //! - None of its own; the drivers' are the kernel modules'.

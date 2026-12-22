@@ -129,7 +129,7 @@
 //!   mapping, made by the kernel map's token from `pmap_bootstrap` on
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
 //!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the lookup's serial slot, set by `bsd`'s
-//!   `consinit` half (`sys/bsd/dev/ic/pluart.rs`, N9) to [`PluartRow`]; the receive interrupt's way into ddb goes through
+//!   `consinit` half (`sys/bsd/dev/cfdrivers.rs`, N9) to [`PluartRow`]; the receive interrupt's way into ddb goes through
 //!   `hal::cpu::trap::console_break`.
 //! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
 //!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]

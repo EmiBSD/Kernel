@@ -49,8 +49,7 @@
 
 /* <CODE> */
 //! The pseudo-teletype driver (actually two drivers, requiring two entries in `cdevsw`):
-//! `kern/tty_pty.c`, the kernel half (the `/dev/ptm` cloning ioctl's file and vnode work is
-//! `bsd`'s, `sys/kern/tty_pty.rs`, N5).
+//! `kern/tty_pty.c`, with the `/dev/ptm` cloning ioctl's file and vnode work.
 //!
 //! Upstream: sys/kern/tty_pty.c @ 3ce1f3f79392
 //! LZ: sys/kern/tty_pty.rs@3c62ede68802

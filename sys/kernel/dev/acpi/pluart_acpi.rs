@@ -87,7 +87,7 @@ use crate::proc::ProcGlue;
 pub const PLUART_HIDS: [&str; 1] = ["ARMH0011"];
 
 /// `pluart_acpi_ca` with `pluart_cd`: pluart(4) on ACPI, over `G`'s processes (the tty's).
-/// `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartAcpi<..>>` (`sys/bsd/dev/ic/pluart.rs`'s
+/// `bsd`'s `conf/ioconf.rs` names its one `Typed<PluartAcpi<..>>` (`sys/bsd/dev/cfdrivers.rs`'s
 /// `PLUART_ACPI`).
 pub struct PluartAcpi<G>(PhantomData<fn() -> G>);
 

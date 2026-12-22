@@ -57,14 +57,18 @@
 //! - A slot whose driver is not ported holds `cdev_notdef()` (`bdev_notdef()`), where the C
 //!   writes the driver's initialiser with a count (`cdev_disk_init(NWD,wd)`): its entry points
 //!   answer `ENODEV` instead of the `ENXIO` a count of 0 would give, and `d_type` is 0. The
-//!   drivers present are `wd` (0 block, 3 character, M16a; `NWD` is 0 on arm64, and since
-//!   N7.7h wd(4) is not built here: its slots are `bdev_disk_init(NWD, ..)` and
-//!   `cdev_disk_init(NWD, ..)` over stand-ins that answer `ENXIO`, which a count of 0 never
-//!   stores, as the C's macros never read the names they paste), `cn` (0), `ctty` (1), `mm` (2), `pts`/`ptc` (5, 6), `com` (8),
-//!   `wsdisplay` (12, M13), `wskbd` (67, M13), `wsmouse` (68, M13), `wsmux` (69, M13),
-//!   `filedesc` (22), `bpf` (23), `sd` (4 block, 13 character), `cd` (6 block, 15 character), `vnd` (14 block,
-//!   41 character), `rd` (17 block, 47 character), `audio` (42, M12), `usb` (61, M12), `uhid` (62, M16b), `ugen` (63, M16b), `ucom` (66, M16b), `pf` (73), `bio` (79), `ptm` (81), `diskmap` (90, M14), `fuse` (92, feature `fuse`; the kernel's `fs::fuse` since N5.9f2) and `ipmi` (96, M16e). `log` (7) waits for `subr_log.c`'s `logopen` ..
-//!   `logkqfilter`. M16d: `random` (45, `rnd.c`).
+//!   drivers whose entries are in these tables are `wd` (0 block, 3 character, M16a; `NWD` is
+//!   0 on arm64, and since N7.7h wd(4) is not built here: its slots are
+//!   `bdev_disk_init(NWD, ..)` and `cdev_disk_init(NWD, ..)` over stand-ins that answer
+//!   `ENXIO`, which a count of 0 never stores, as the C's macros never read the names they
+//!   paste), `ctty` (1), `mm` (2), `com` (8), `lpt` (16, `NLPT` 0), `midi` (52), `pf` (73) and
+//!   `gpio` (88). Every other driver present (`cn` 0, `pts`/`ptc` 5 and 6, `log` 7,
+//!   `wsdisplay` 12, `sd` 4 block and 13 character, `cd` 6 and 15, `filedesc` 22, `bpf` 23,
+//!   `vnd` 14 and 41, `audio` 42, `random` 45, `rd` 17 and 47, `usb` 61, `uhid` 62, `ugen` 63,
+//!   `ucom` 66, `wskbd`, `wsmouse` and `wsmux` 67 to 69, `bio` 79, `ptm` 81, `diskmap` 90,
+//!   `fuse` 92 (feature `fuse`) and `ipmi` 96) is a native row of the kernel's switch
+//!   (`sys::specdev::cdev_role`, N8.8b): its slot here holds `cdev_notdef()`
+//!   (`bdev_notdef()`), which the lookup never reads.
 //! - The tables are [`Devsw`]s; `nblkdev`/`nchrdev` are their lengths. A native row of the
 //!   kernel's switch (`sys::specdev::cdev_role_native`) answers its major instead of this
 //!   table's entry (N8.8b).

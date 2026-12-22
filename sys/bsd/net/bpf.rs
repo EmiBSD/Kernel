@@ -92,9 +92,8 @@
 //! The Berkeley packet filter, bpf(4), for `bsd`'s callers: `<net/bpf.h>`'s ABI is
 //! `sysdefs::net::bpf`'s and the device and the taps are the kernel's (`kernel::net::bpf`,
 //! N6.3c1); this module is their adapter, of no logic: the taps and the attach functions
-//! under LZ's names for the drivers, and the device's entry points as plain functions of
-//! `bsd`'s glue for the legacy device switch table (major 23), which the kernel's switch does
-//! not call since N8.8b (`kernel::net::bpf::BpfDev` is the row).
+//! under LZ's names for the drivers. The device's row of the switch (major 23) is the
+//! kernel's `kernel::net::bpf::BpfDev` (N8.8b).
 //!
 //! Upstream: sys/net/bpf.h @ 3ce1f3f79392
 //! Upstream: sys/net/bpf.c @ 3ce1f3f79392

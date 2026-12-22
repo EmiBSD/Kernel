@@ -3704,7 +3704,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 
 [[module]]
 rust = "sys/bsd/dev/cfdrivers.rs"
-lz = ["sys/dev/ic/pluart.rs"]
+lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
 notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9)"
 
@@ -32179,7 +32179,7 @@ rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (sys/bsd/dev/cfdrivers.rs since N8.8b); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
 native = ["PluartFdt"]

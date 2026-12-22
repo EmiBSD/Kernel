@@ -57,9 +57,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers, the device switch
-//! (`cdevsw[45]`, `cdev_random_init`) and the system call table (`getentropy`) know, bound to
-//! the kernel's generator (`kernel::dev::rnd`, N7.13).
+//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers and the system call table
+//! (`getentropy`) know, bound to the kernel's generator (`kernel::dev::rnd`, N7.13). The
+//! device's row of the switch (`cdevsw[45]`, `cdev_random_init`) is the kernel's (N8.8b).
 //!
 //! Upstream: sys/dev/rnd.c @ 3ce1f3f79392
 //! LZ: sys/dev/rnd.rs@e8249449d905
@@ -73,10 +73,8 @@
 //!   the shape); the boot seed, `__guard_local` and the text sample are
 //!   `hal::mem::randomdata`'s. LZ's `bsd` copy and its `unsafe` are gone. What stays is what
 //!   `bsd` still names until its callers move: the generator's functions re-exported for
-//!   `bsd`'s callers (N9), the switch's entry points over the kernel's with `bsd`'s glue
-//!   (`BsdProcGlue`, `TtyUio`; N8, `Devsw`), in the shape of ugen's (`dev/usb/ugen.rs`), and
-//!   `getentropy`'s row function, which decodes its arguments for the kernel's (N9,
-//!   `LegacySyscalls`).
+//!   `bsd`'s callers (N9) and `getentropy`'s row function, which decodes its arguments for
+//!   the kernel's (N9, `LegacySyscalls`). The switch's entry points went with N8.8b.
 
 use kernel::dev::rnd as krnd;
 

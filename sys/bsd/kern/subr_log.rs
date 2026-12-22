@@ -49,9 +49,9 @@
 
 /* <CODE> */
 //! `bsd`'s side of the message buffer and `/dev/klog` (`kern/subr_log.c`), which are the
-//! kernel crate's (`kernel::base::log`): the names `bsd`'s callers and the frozen machine code use,
-//! the device switch's entry points of `/dev/klog` (character major 7), `sendsyslog(2)`'s
-//! `sysent[]` row.
+//! kernel crate's (`kernel::base::log`): the names `bsd`'s callers and the frozen machine code
+//! use, and `sendsyslog(2)`'s `sysent[]` row. `/dev/klog`'s row of the device switch (character
+//! major 7) is the kernel's `KlogDev` (N8.8b).
 //!
 //! Upstream: sys/kern/subr_log.c @ 3ce1f3f79392
 //! LZ: sys/kern/subr_log.rs@3c62ede68802
@@ -62,10 +62,9 @@
 //!   `Msgbuf` overlay, the `StaticCell`s, the stash's raw blocks, `syslogf`'s pointer) are
 //!   gone with them. This module keeps the names its callers know (`init_static_msgbuf`,
 //!   called by both machines' early init, amd64's frozen; `initconsbuf`, `logwakeup`,
-//!   `msgbufmapped`, `sys_sendsyslog`) over the kernel's functions bound to `bsd`'s glue,
-//!   and adds what `/dev/klog` needs from `bsd` now that it is live: the five `cdevsw`
-//!   entry points (`logopen` .. `logkqfilter`, arm64's `cdevsw[7]`). The terminal's bridge
-//!   that `initconsbuf` registered went with N8.8b.
+//!   `msgbufmapped`, `sys_sendsyslog`) over the kernel's functions bound to `bsd`'s glue.
+//!   The five `cdevsw` entry points of `/dev/klog` and the terminal's bridge that
+//!   `initconsbuf` registered went with N8.8b.
 //! - `log_open` is [`log_open`], a function (LZ: the `LOG_OPEN` static): the flag is the
 //!   kernel's, in the glue's tables.
 //! - `msgbufp()`/`consbufp()` and `msgbuf_putchar(mbp, c)` are `kernel::base::log`'s
