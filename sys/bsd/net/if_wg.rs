@@ -45,8 +45,8 @@
 //! followed by its allowed IPs ([`WgAipIo`]).
 //!
 //! A `wg` interface ([`WgSoftc`], cloned by `ifconfig wg0 create`) owns a Noise identity
-//! (`net/wg_noise.rs`), a cookie checker (`net/wg_cookie.rs`), a UDP socket per address
-//! family and its peers ([`WgPeer`]): each with a Noise remote, a cookie maker, timers, an
+//! (`kernel::net::wg_noise`), a cookie checker (`kernel::net::wg_cookie`), a UDP socket per
+//! address family and its peers ([`WgPeer`]): each with a Noise remote, a cookie maker, timers, an
 //! endpoint and the allowed IPs, kept in an ART per family (`net/art.rs`) for the source
 //! check of received packets and the choice of peer for sent ones.
 //!
@@ -71,8 +71,6 @@
 //!   the `e_remote` of a [`WgEndpoint`]) and [`WgLocal`] (an `in_addr` or an `in6_pktinfo`).
 //!   Without the feature an IPv6 allowed IP is `EAFNOSUPPORT`, as the C's `default`. Holes the
 //!   C compiler leaves are named `_pad*` fields.
-//! - The cookie functions take the source address as a `&SockaddrStorage`
-//!   (see `wg_cookie.rs`): [`WgPeerEndpoint::as_storage`] makes one.
 //! - `NBPFILTER` and `NPF` are configured: `wg_clone_create` attaches a `DLT_LOOP` tap and
 //!   `wg_deliver_in`/`wg_qstart` tap with `bpf_mtap_af`; `wg_decap` calls
 //!   `pf_pkt_addr_changed`.
@@ -86,11 +84,16 @@
 //!   it. When `M_WAIT` allocations fail anyway, the packet is dropped (`ENOBUFS`).
 //! - Members changed through a shared pointer are `Cell`s; the softc is `malloc(M_ZERO)`ed and
 //!   the peers and allowed IPs are `pool_get(PR_ZERO)`ed (the C initialises every member of a
-//!   new peer by hand), so the all-zero value of each is valid; `sc_local` is written whole
-//!   before the softc is shared (its upcall is an `Option`).
-//! - `CONTAINER_OF` is `offset_of!` back from the member ([`WgPeer::of_remote`],
-//!   [`WgPeer::of_timers`]); `(struct wg_aip *)node` relies on `a_node` being the first member
-//!   of the `#[repr(C)]` [`WgAip`]. Timeouts and tasks take their structure as the `void *`.
+//!   new peer by hand), so the all-zero value of each is valid, but for the kernel's four
+//!   values: `sc_local`, `sc_cookie`, `p_remote` and `p_cookie` are written whole in their
+//!   places before the first reference to the softc or the peer exists (N8.4a). So the
+//!   checker is made before the softc's other members, and its failure (the C's `ret_01`)
+//!   frees the softc at once.
+//! - `CONTAINER_OF` is `offset_of!` back from the member ([`WgPeer::of_timers`]);
+//!   `(struct wg_aip *)node` relies on `a_node` being the first member of the `#[repr(C)]`
+//!   [`WgAip`]. Timeouts and tasks take their structure as the `void *`. Noise's upcalls
+//!   (`struct noise_upcall`) are the softc's `impl` of the kernel's `NoiseUpcall`, whose `Peer`
+//!   is the peer itself: an index holds its peer, and nothing goes back from a remote.
 //! - The wire structures are `#[repr(C)]` without padding; they are read out of the mbuf with
 //!   an unaligned copy and written from their bytes. The packet type and indices keep the C's
 //!   byte order (`htole32` constants, indices copied raw); the data nonce is little-endian.
@@ -118,9 +121,11 @@
 //!   unlocked by the two threads of `wg_handshake_taskq`, a race the C tolerates and Rust
 //!   does not.
 //! - `explicit_bzero(peer, sizeof(*peer))` before `pool_put` clears the peer's secrets (keys,
-//!   handshake, cookie state) member by member.
+//!   handshake, cookie state) through `noise_remote_wipe` and `cookie_maker_wipe`, and its
+//!   endpoint; the peer's public key, which is no secret, stays in the freed item, zeroed for
+//!   its next user by `PR_ZERO`.
 //! - `WGTEST` (`cookie_test`, `noise_test` in `wgattach`) is the host test modules of
-//!   `wg_cookie.rs` and `wg_noise.rs`.
+//!   `kernel::net::wg_cookie` and `kernel::net::wg_noise`.
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -131,6 +136,20 @@ use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use hal::mem::explicit_bzero;
+use kernel::net::wg_cookie::{
+    COOKIE_ENCRYPTED_SIZE, COOKIE_NONCE_SIZE, CookieChecker, CookieMacs, CookieMaker,
+    cookie_checker_create_payload, cookie_checker_deinit, cookie_checker_update,
+    cookie_checker_validate_macs, cookie_init, cookie_maker_consume_payload, cookie_maker_mac,
+    cookie_maker_wipe,
+};
+use kernel::net::wg_noise::{
+    NOISE_AUTHTAG_LEN, NOISE_PUBLIC_KEY_LEN, NOISE_TIMESTAMP_LEN, NoiseLocal, NoiseRecv,
+    NoiseRemote, NoiseUpcall, REJECT_AFTER_TIME, noise_consume_initiation, noise_consume_response,
+    noise_create_initiation, noise_create_response, noise_local_keys, noise_local_lock_identity,
+    noise_local_set_private, noise_remote_begin_session, noise_remote_clear, noise_remote_decrypt,
+    noise_remote_encrypt, noise_remote_expire_current, noise_remote_init, noise_remote_keys,
+    noise_remote_precompute, noise_remote_ready, noise_remote_set_psk, noise_remote_wipe,
+};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 
@@ -183,21 +202,6 @@ use crate::net::if_var::{IfClone, IfCounterArray, IfCounters, Ifnet, Netstack};
 use crate::net::ifq::{Ifqueue, ifq_dequeue, ifq_empty, ifq_purge};
 use crate::net::pf::pf_pkt_addr_changed;
 use crate::net::route::Rtentry;
-use crate::net::wg_cookie::{
-    COOKIE_ENCRYPTED_SIZE, COOKIE_NONCE_SIZE, CookieChecker, CookieMacs, CookieMaker,
-    RatelimitEntry, cookie_checker_create_payload, cookie_checker_deinit, cookie_checker_init,
-    cookie_checker_update, cookie_checker_validate_macs, cookie_maker_consume_payload,
-    cookie_maker_init, cookie_maker_mac,
-};
-use crate::net::wg_noise::{
-    NOISE_AUTHTAG_LEN, NOISE_PUBLIC_KEY_LEN, NOISE_TIMESTAMP_LEN, NoiseHandshake, NoiseLocal,
-    NoiseRemote, NoiseUpcall, REJECT_AFTER_TIME, noise_consume_initiation, noise_consume_response,
-    noise_create_initiation, noise_create_response, noise_local_init, noise_local_keys,
-    noise_local_lock_identity, noise_local_set_private, noise_local_unlock_identity,
-    noise_remote_begin_session, noise_remote_clear, noise_remote_decrypt, noise_remote_encrypt,
-    noise_remote_expire_current, noise_remote_init, noise_remote_keys, noise_remote_precompute,
-    noise_remote_ready, noise_remote_set_psk,
-};
 #[cfg(feature = "inet6")]
 use crate::netinet::in_::IPPROTO_IPV6;
 use crate::netinet::in_::{INADDR_ANY, IP_SENDSRCADDR, IPPROTO_IP, InAddr, SockaddrIn};
@@ -228,7 +232,7 @@ use crate::sys::pool::{PR_NOWAIT, PR_ZERO, Pool};
 use crate::sys::queue::{ListEntry, ListHead, SlistEntry, SlistHead, TailqEntry, TailqHead};
 use crate::sys::rwlock::Rwlock;
 use crate::sys::socket::{
-    AF_INET, AF_INET6, AF_UNSPEC, SO_RTABLE, SOCK_DGRAM, SOL_SOCKET, Sockaddr, SockaddrStorage,
+    AF_INET, AF_INET6, AF_UNSPEC, SO_RTABLE, SOCK_DGRAM, SOL_SOCKET, Sockaddr,
 };
 use crate::sys::socketvar::Socket;
 use crate::sys::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMTU};
@@ -259,28 +263,6 @@ const IN6_ADDR_LEN: usize = size_of::<In6Addr>();
 const SOCKADDR_IN6_LEN: usize = size_of::<SockaddrIn6>();
 /// `sizeof(struct in6_pktinfo)`.
 const IN6_PKTINFO_LEN: usize = size_of::<In6Pktinfo>();
-
-/// `WgPeerEndpoint::as_storage`, kept in `bsd` when the union moved to `sysdefs` (N8.0d): it
-/// makes `bsd`'s own `struct sockaddr_storage`, the cookie functions' argument, which
-/// `sysdefs` cannot name.
-pub trait WgPeerEndpointStorage {
-    /// The address as a `struct sockaddr_storage` (the source address of the cookie
-    /// functions): the union's bytes, the rest zero.
-    fn as_storage(&self) -> SockaddrStorage;
-}
-
-impl WgPeerEndpointStorage for WgPeerEndpoint {
-    fn as_storage(&self) -> SockaddrStorage {
-        let b = &self.sa_bytes;
-        let mut ss = SockaddrStorage::zeroed();
-        ss.ss_len = b[0];
-        ss.ss_family = b[1];
-        ss.__ss_pad1.copy_from_slice(&b[2..8]);
-        ss.__ss_pad2 = u64::from_ne_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
-        ss.__ss_pad3[..SOCKADDR_IN6_LEN - 16].copy_from_slice(&b[16..SOCKADDR_IN6_LEN]);
-        ss
-    }
-}
 
 /// `DEFAULT_MTU`.
 pub const DEFAULT_MTU: u32 = 1420;
@@ -547,8 +529,8 @@ pub struct WgIndex {
     pub i_unused_entry: SlistEntry<WgIndex>,
     /// `i_key`.
     pub i_key: Cell<u32>,
-    /// `i_value`.
-    pub i_value: Cell<Option<&'static NoiseRemote>>,
+    /// `i_value`: the peer, where the C has the peer's `p_remote`.
+    pub i_value: Cell<Option<&'static WgPeer>>,
 }
 
 queue_adapter!(
@@ -711,17 +693,6 @@ pub struct WgPeer {
 unsafe impl Sync for WgPeer {}
 
 impl WgPeer {
-    /// `CONTAINER_OF(remote, struct wg_peer, p_remote)`.
-    fn of_remote(remote: &NoiseRemote) -> &'static WgPeer {
-        let p = ptr::from_ref(remote)
-            .cast::<u8>()
-            .wrapping_sub(offset_of!(WgPeer, p_remote));
-        // SAFETY: every remote this interface hands to Noise (`noise_remote_init` in
-        // `wg_peer_create`) is the `p_remote` of a pool-allocated peer, which outlives its
-        // indices and handshakes (`wg_peer_destroy` drops them first).
-        unsafe { &*p.cast::<WgPeer>() }
-    }
-
     /// `CONTAINER_OF(t, struct wg_peer, p_timers)`.
     fn of_timers(t: &WgTimers) -> &'static WgPeer {
         let p = ptr::from_ref(t)
@@ -895,8 +866,6 @@ pub static PEER_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub static WG_AIP_POOL: Pool = Pool::new();
 /// `wg_peer_pool`.
 pub static WG_PEER_POOL: Pool = Pool::new();
-/// `wg_ratelimit_pool`.
-pub static WG_RATELIMIT_POOL: Pool = Pool::new();
 /// `underload_interval`.
 pub static UNDERLOAD_INTERVAL: Timeval = Timeval::new(UNDERLOAD_TIMEOUT, 0);
 
@@ -979,16 +948,20 @@ pub fn wg_peer_create(sc: &'static WgSoftc, public: &[u8; WG_KEY_SIZE]) -> Optio
     }
 
     let p = pool_get(&WG_PEER_POOL, PR_NOWAIT | PR_ZERO)?.cast::<WgPeer>();
-    // SAFETY: a zero-filled pool item of `size_of::<WgPeer>()` bytes, aligned for it; the
-    // all-zero `WgPeer` is valid (see the module's deviations). It lives until
-    // `wg_peer_destroy` gives it back.
-    let peer: &'static WgPeer = unsafe { p.as_ref() };
+    // SAFETY: a zero-filled pool item of `size_of::<WgPeer>()` bytes, aligned for it and of
+    // nobody else; `p_remote` and `p_cookie` are written whole before any reference to the
+    // peer exists, and every other member is valid all zero (see the module's deviations).
+    // It lives until `wg_peer_destroy` gives it back.
+    let peer: &'static WgPeer = unsafe {
+        ptr::addr_of_mut!((*p.as_ptr()).p_remote).write(NoiseRemote::new(public));
+        ptr::addr_of_mut!((*p.as_ptr()).p_cookie).write(CookieMaker::new(public));
+        p.as_ref()
+    };
 
     peer.p_id.set(PEER_COUNTER.fetch_add(1, Ordering::Relaxed));
     peer.p_sc.set(Some(sc));
 
-    noise_remote_init(&peer.p_remote, public, &sc.sc_local);
-    cookie_maker_init(&peer.p_cookie, public);
+    noise_remote_init(sc, &peer.p_remote, &sc.sc_local);
     wg_timers_init(&peer.p_timers);
 
     mtx_init(&peer.p_counters_mtx, IPL_NET);
@@ -1093,7 +1066,7 @@ pub fn wg_peer_destroy(peer: &'static WgPeer) {
         let _ = wg_aip_remove(sc, peer, &aip.a_data.get());
     }
 
-    noise_remote_clear(&peer.p_remote);
+    noise_remote_clear(sc, &peer.p_remote);
 
     net_lock();
     while !ifq_empty(sc.sc_if.if_snd()) {
@@ -1119,15 +1092,8 @@ pub fn wg_peer_destroy(peer: &'static WgPeer) {
 
     wgprintf!(LOG_INFO, sc, None, "Peer {} destroyed\n", peer.p_id.get());
     // explicit_bzero(peer, sizeof(*peer)): the secrets (see the module's deviations).
-    peer.p_remote.r_public.set([0; NOISE_PUBLIC_KEY_LEN]);
-    peer.p_remote.r_ss.set([0; NOISE_PUBLIC_KEY_LEN]);
-    peer.p_remote.r_psk.set([0; WG_KEY_SIZE]);
-    peer.p_remote.r_handshake.set(NoiseHandshake::default());
-    peer.p_remote.r_timestamp.set([0; NOISE_TIMESTAMP_LEN]);
-    peer.p_cookie.cp_mac1_key.set([0; 32]);
-    peer.p_cookie.cp_cookie_key.set([0; 32]);
-    peer.p_cookie.cp_cookie.set([0; 16]);
-    peer.p_cookie.cp_mac1_last.set([0; 16]);
+    noise_remote_wipe(&peer.p_remote);
+    cookie_maker_wipe(&peer.p_cookie);
     peer.p_endpoint.set(WgEndpoint::default());
     pool_put(&WG_PEER_POOL, NonNull::from(peer).cast());
 }
@@ -1985,8 +1951,11 @@ pub fn wg_send_initiation(arg: *mut c_void) {
         SaNtop::of(&peer.p_endpoint.get().e_remote)
     );
 
+    let sc = peer.sc();
     if noise_create_initiation(
-        &peer.p_remote,
+        sc,
+        &sc.sc_local,
+        &peer,
         &mut pkt.s_idx,
         &mut pkt.ue,
         &mut pkt.es,
@@ -2021,7 +1990,9 @@ pub fn wg_send_response(peer: &'static WgPeer) {
         SaNtop::of(&peer.p_endpoint.get().e_remote)
     );
 
+    let sc = peer.sc();
     if noise_create_response(
+        &sc.sc_local,
         &peer.p_remote,
         &mut pkt.s_idx,
         &mut pkt.r_idx,
@@ -2032,7 +2003,7 @@ pub fn wg_send_response(peer: &'static WgPeer) {
     {
         return;
     }
-    if noise_remote_begin_session(&peer.p_remote).is_err() {
+    if noise_remote_begin_session(sc, &peer.p_remote).is_err() {
         return;
     }
     wg_timers_event_session_derived(&peer.p_timers);
@@ -2062,13 +2033,7 @@ pub fn wg_send_cookie(sc: &WgSoftc, cm: &CookieMacs, idx: u32, e: &mut WgEndpoin
     pkt.t = WG_PKT_COOKIE;
     pkt.r_idx = idx;
 
-    cookie_checker_create_payload(
-        &sc.sc_cookie,
-        cm,
-        &mut pkt.nonce,
-        &mut pkt.ec,
-        &e.e_remote.as_storage(),
-    );
+    cookie_checker_create_payload(&sc.sc_cookie, cm, &mut pkt.nonce, &mut pkt.ec, &e.e_remote);
 
     wg_send_buf(sc, e, pkt_bytes(&pkt));
 }
@@ -2112,7 +2077,7 @@ pub fn wg_send_keepalive(arg: *mut c_void) {
 /// `wg_peer_clear_secrets`: the `p_clear_secrets` task.
 pub fn wg_peer_clear_secrets(arg: *mut c_void) {
     let peer = peer_of(arg);
-    noise_remote_clear(&peer.p_remote);
+    noise_remote_clear(peer.sc(), &peer.p_remote);
 }
 
 /// The wire structure at the start of a contiguous packet of at least its size.
@@ -2164,7 +2129,7 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     &init.m,
                     &pkt_bytes(&init)[..size_of::<WgPktInitiation>() - size_of::<CookieMacs>()],
                     underload,
-                    &t.t_endpoint.get().e_remote.as_storage(),
+                    &t.t_endpoint.get().e_remote,
                 );
 
                 match res {
@@ -2186,7 +2151,8 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     Err(e) => panic(format_args!("unexpected response: {}", e as i32)),
                 }
 
-                let Ok(remote) = noise_consume_initiation(
+                let Ok(peer) = noise_consume_initiation(
+                    sc,
                     &sc.sc_local,
                     init.s_idx,
                     &init.ue,
@@ -2202,8 +2168,6 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     );
                     break 'error None;
                 };
-
-                let peer = WgPeer::of_remote(remote);
 
                 wgprintf!(
                     LOG_INFO,
@@ -2228,7 +2192,7 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     &resp.m,
                     &pkt_bytes(&resp)[..size_of::<WgPktResponse>() - size_of::<CookieMacs>()],
                     underload,
-                    &t.t_endpoint.get().e_remote.as_storage(),
+                    &t.t_endpoint.get().e_remote,
                 );
 
                 match res {
@@ -2250,7 +2214,7 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     Err(e) => panic(format_args!("unexpected response: {}", e as i32)),
                 }
 
-                let Some(remote) = wg_index_get(sc, resp.r_idx) else {
+                let Some(peer) = wg_index_get(sc, resp.r_idx) else {
                     wgprintf!(
                         LOG_INFO,
                         sc,
@@ -2261,10 +2225,15 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                     break 'error None;
                 };
 
-                let peer = WgPeer::of_remote(remote);
-
-                if noise_consume_response(remote, resp.s_idx, resp.r_idx, &resp.ue, &resp.en)
-                    .is_err()
+                if noise_consume_response(
+                    &sc.sc_local,
+                    &peer.p_remote,
+                    resp.s_idx,
+                    resp.r_idx,
+                    &resp.ue,
+                    &resp.en,
+                )
+                .is_err()
                 {
                     wgprintf!(
                         LOG_INFO,
@@ -2287,7 +2256,7 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
 
                 wg_peer_counters_add(peer, 0, size_of::<WgPktResponse>() as u64);
                 wg_peer_set_endpoint_from_tag(peer, t);
-                if noise_remote_begin_session(&peer.p_remote).is_ok() {
+                if noise_remote_begin_session(sc, &peer.p_remote).is_ok() {
                     wg_timers_event_session_derived(&peer.p_timers);
                     wg_timers_event_handshake_complete(&peer.p_timers);
                 }
@@ -2297,12 +2266,10 @@ pub fn wg_handshake(sc: &'static WgSoftc, m: &'static Mbuf) {
                 // SAFETY: `wg_input` queued it as a cookie message of exactly this size.
                 let cook: WgPktCookie = unsafe { pkt_read(m) };
 
-                let Some(remote) = wg_index_get(sc, cook.r_idx) else {
+                let Some(peer) = wg_index_get(sc, cook.r_idx) else {
                     wgprintf!(LOG_DEBUG, sc, None, "Unknown cookie index from {}\n", from);
                     break 'error None;
                 };
-
-                let peer = WgPeer::of_remote(remote);
 
                 if cookie_maker_consume_payload(&peer.p_cookie, &cook.nonce, &cook.ec).is_err() {
                     wgprintf!(
@@ -2407,21 +2374,15 @@ pub fn wg_encap(sc: &WgSoftc, m: &'static Mbuf) {
 
         mc.m_pkthdr().pf.prio.set(m.m_pkthdr().pf.prio.get());
 
-        let mut r_idx = 0u32;
-        let mut nonce = 0u64;
-        let res = noise_remote_encrypt(&peer.p_remote, &mut r_idx, &mut nonce, buf, plaintext_len);
-        hdr[4..8].copy_from_slice(&r_idx.to_ne_bytes());
+        let Ok(sent) = noise_remote_encrypt(&peer.p_remote, buf, plaintext_len) else {
+            m_freem(mc);
+            break 'error;
+        };
+        hdr[4..8].copy_from_slice(&sent.r_idx.to_ne_bytes());
         // Wire format is little endian.
-        hdr[8..16].copy_from_slice(&nonce.to_le_bytes());
-
-        match res {
-            Ok(()) => {}
-            Err(Errno::EINVAL) => {
-                m_freem(mc);
-                break 'error;
-            }
-            Err(Errno::ESTALE) => wg_timers_event_want_initiation(&peer.p_timers),
-            Err(e) => panic(format_args!("unexpected result: {}", e as i32)),
+        hdr[8..16].copy_from_slice(&sent.nonce.to_le_bytes());
+        if sent.rekey {
+            wg_timers_event_want_initiation(&peer.p_timers);
         }
 
         // A packet with length 0 is a keepalive packet
@@ -2485,14 +2446,11 @@ pub fn wg_decap(sc: &WgSoftc, m: &'static Mbuf) {
         n.copy_from_slice(&hdr[8..16]);
         // Wire format is little endian.
         let nonce = u64::from_le_bytes(n);
-        let res = noise_remote_decrypt(&peer.p_remote, r_idx, nonce, payload);
-
-        match res {
-            Ok(()) => {}
-            Err(Errno::EINVAL) => break 'error,
-            Err(Errno::ECONNRESET) => wg_timers_event_handshake_complete(&peer.p_timers),
-            Err(Errno::ESTALE) => wg_timers_event_want_initiation(&peer.p_timers),
-            Err(e) => panic(format_args!("unexpected response: {}", e as i32)),
+        match noise_remote_decrypt(sc, &peer.p_remote, r_idx, nonce, payload) {
+            Ok(NoiseRecv::Fresh) => {}
+            Ok(NoiseRecv::Confirmed) => wg_timers_event_handshake_complete(&peer.p_timers),
+            Ok(NoiseRecv::Rekey) => wg_timers_event_want_initiation(&peer.p_timers),
+            Err(_) => break 'error,
         }
 
         wg_peer_set_endpoint_from_tag(peer, t);
@@ -2839,23 +2797,15 @@ pub fn wg_queue_dequeue(q: &WgQueue) -> Option<(&'static Mbuf, &'static WgTag)> 
 }
 
 /// `wg_remote_get`: the `u_remote_get` upcall.
-pub fn wg_remote_get(
-    arg: *mut c_void,
-    public: &[u8; NOISE_PUBLIC_KEY_LEN],
-) -> Option<&'static NoiseRemote> {
-    let sc = sc_of(arg);
-    let peer = wg_peer_lookup(sc, public)?;
-    Some(&peer.p_remote)
+pub fn wg_remote_get(sc: &WgSoftc, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<&'static WgPeer> {
+    wg_peer_lookup(sc, public)
 }
 
 /// `wg_index_set`: the `u_index_set` upcall: a random index, unique in the interface, for the
-/// remote's peer.
-pub fn wg_index_set(arg: *mut c_void, remote: &'static NoiseRemote) -> u32 {
-    let sc = sc_of(arg);
-
+/// peer.
+pub fn wg_index_set(sc: &WgSoftc, peer: &'static WgPeer) -> u32 {
     // We can modify this without a lock as wg_index_set, wg_index_drop are guaranteed to be
     // serialised (per remote).
-    let peer = WgPeer::of_remote(remote);
     let Some(index) = peer.p_unused_index.first() else {
         panic(format_args!("wg_index_set: no free index"));
     };
@@ -2863,7 +2813,7 @@ pub fn wg_index_set(arg: *mut c_void, remote: &'static NoiseRemote) -> u32 {
     // handshake lock serialises this with `wg_index_drop`.
     unsafe { peer.p_unused_index.remove_head() };
 
-    index.i_value.set(Some(remote));
+    index.i_value.set(Some(peer));
 
     let table = sc.sc_index.get().unwrap_or(&[]);
     mtx_enter(&sc.sc_index_mtx);
@@ -2892,24 +2842,23 @@ pub fn wg_index_set(arg: *mut c_void, remote: &'static NoiseRemote) -> u32 {
     index.i_key.get()
 }
 
-/// `wg_index_get`: the remote of a session index.
-pub fn wg_index_get(sc: &WgSoftc, key0: u32) -> Option<&'static NoiseRemote> {
+/// `wg_index_get`: the peer of a session index.
+pub fn wg_index_get(sc: &WgSoftc, key0: u32) -> Option<&'static WgPeer> {
     let key = u64::from(key0) & sc.sc_index_mask.get();
-    let mut remote = None;
+    let mut peer = None;
 
     mtx_enter(&sc.sc_index_mtx);
     if let Some(bucket) = sc.sc_index.get().and_then(|t| t.get(key as usize))
         && let Some(iter) = bucket.iter().find(|iter| iter.i_key.get() == key0)
     {
-        remote = iter.i_value.get();
+        peer = iter.i_value.get();
     }
     mtx_leave(&sc.sc_index_mtx);
-    remote
+    peer
 }
 
 /// `wg_index_drop`: the `u_index_drop` upcall: frees a session index.
-pub fn wg_index_drop(arg: *mut c_void, key0: u32) {
-    let sc = sc_of(arg);
+pub fn wg_index_drop(sc: &WgSoftc, key0: u32) {
     let key = u64::from(key0) & sc.sc_index_mask.get();
 
     mtx_enter(&sc.sc_index_mtx);
@@ -2928,14 +2877,32 @@ pub fn wg_index_drop(arg: *mut c_void, key0: u32) {
     let Some(iter) = found else {
         panic(format_args!("wg_index_drop: index {key0:#x} not found"));
     };
-    let Some(remote) = iter.i_value.get() else {
-        panic(format_args!(
-            "wg_index_drop: index {key0:#x} without remote"
-        ));
+    let Some(peer) = iter.i_value.get() else {
+        panic(format_args!("wg_index_drop: index {key0:#x} without peer"));
     };
-    let peer = WgPeer::of_remote(remote);
     // SAFETY: the index left the table above and is on no unused list (it was in use).
     unsafe { peer.p_unused_index.insert_head(iter) };
+}
+
+/// `wg_clone_create`'s `struct noise_upcall`: the interface answers Noise itself.
+impl NoiseUpcall for WgSoftc {
+    type Peer = &'static WgPeer;
+
+    fn remote(peer: &Self::Peer) -> &NoiseRemote {
+        &peer.p_remote
+    }
+
+    fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer> {
+        wg_remote_get(self, public)
+    }
+
+    fn index_set(&self, peer: &Self::Peer) -> u32 {
+        wg_index_set(self, peer)
+    }
+
+    fn index_drop(&self, index: u32) {
+        wg_index_drop(self, index);
+    }
 }
 
 /// `wg_input`: the UDP socket's upcall (`wg_bind`'s `inp->inp_upcall = wg_input`, the
@@ -3014,8 +2981,7 @@ fn wg_input(
         // SAFETY: the packet is contiguous and at least a data header long.
         let data: WgPktData = unsafe { pkt_read(m) };
 
-        if let Some(remote) = wg_index_get(sc, data.r_idx) {
-            let peer = WgPeer::of_remote(remote);
+        if let Some(peer) = wg_index_get(sc, data.r_idx) {
             t.t_peer.set(Some(peer));
             t.t_mbuf.set(None);
             t.t_done.store(false, Ordering::Relaxed);
@@ -3264,10 +3230,11 @@ pub fn wg_ioctl_set(sc: &'static WgSoftc, data: &mut WgDataIo) -> Result<(), Err
             {
                 wg_peer_destroy(peer);
             }
-            noise_local_lock_identity(&sc.sc_local);
-            let has_identity = noise_local_set_private(&sc.sc_local, &iface_o.i_private);
+            // Locked until the peers and the checker know the new identity.
+            let mut identity = noise_local_lock_identity(&sc.sc_local);
+            let has_identity = noise_local_set_private(&mut identity, &iface_o.i_private);
             for peer in sc.sc_peer_seq.iter() {
-                noise_remote_precompute(&peer.p_remote);
+                noise_remote_precompute(sc, &peer.p_remote, &identity);
                 wg_timers_event_reset_handshake_last_sent(&peer.p_timers);
                 noise_remote_expire_current(&peer.p_remote);
             }
@@ -3279,7 +3246,7 @@ pub fn wg_ioctl_set(sc: &'static WgSoftc, data: &mut WgDataIo) -> Result<(), Err
                     None
                 },
             );
-            noise_local_unlock_identity(&sc.sc_local);
+            drop(identity);
         }
 
         let mut port = if iface_o.i_flags & WG_INTERFACE_HAS_PORT != 0 {
@@ -3650,7 +3617,7 @@ pub fn wg_down(sc: &WgSoftc) {
 
     taskq_barrier(wg_handshake_taskq());
     for peer in sc.sc_peer_seq.iter() {
-        noise_remote_clear(&peer.p_remote);
+        noise_remote_clear(sc, &peer.p_remote);
         wg_timers_event_reset_handshake_last_sent(&peer.p_timers);
     }
 
@@ -3696,20 +3663,19 @@ pub fn wg_clone_create(_ifc: &'static IfClone, unit: i32) -> Result<(), Errno> {
         return Err(Errno::ENOBUFS);
     };
     let p = p.cast::<WgSoftc>();
+    let Ok(cookie) = CookieChecker::new() else {
+        // ret_01:
+        free(p.cast(), M_DEVBUF, size_of::<WgSoftc>());
+        return Err(Errno::ENOBUFS);
+    };
     // SAFETY: a zero-filled block of `size_of::<WgSoftc>()` bytes, aligned for it (malloc's
-    // chunks are aligned to their size); `sc_local` is written whole before any reference to
-    // the softc exists, and every other member is valid all zero (see the module's
-    // deviations). It lives until `wg_clone_destroy` frees it.
+    // chunks are aligned to their size) and of nobody else; `sc_local` and `sc_cookie` are
+    // written whole before any reference to the softc exists, and every other member is valid
+    // all zero (see the module's deviations). It lives until `wg_clone_destroy` frees it.
     let sc: &'static WgSoftc = unsafe {
         ptr::addr_of_mut!((*p.as_ptr()).sc_local).write(NoiseLocal::new());
+        ptr::addr_of_mut!((*p.as_ptr()).sc_cookie).write(cookie);
         p.as_ref()
-    };
-
-    let local_upcall = NoiseUpcall {
-        u_arg: p.as_ptr().cast(),
-        u_remote_get: wg_remote_get,
-        u_index_set: wg_index_set,
-        u_index_drop: wg_index_drop,
     };
 
     sc.sc_peer_seq.init();
@@ -3721,114 +3687,108 @@ pub fn wg_clone_create(_ifc: &'static IfClone, unit: i32) -> Result<(), Errno> {
     explicit_bzero(&mut secret);
 
     rw_init(&sc.sc_lock, "wg");
-    noise_local_init(&sc.sc_local, &local_upcall);
-    'ret_01: {
-        if cookie_checker_init(&sc.sc_cookie, &WG_RATELIMIT_POOL).is_err() {
-            break 'ret_01;
-        }
-        sc.sc_udp_port.set(0);
-        sc.sc_udp_rtable.set(0);
+    sc.sc_udp_port.set(0);
+    sc.sc_udp_rtable.set(0);
 
-        rw_init(&sc.sc_so_lock, "wg_so");
-        sc.sc_so4.set(None);
+    rw_init(&sc.sc_so_lock, "wg_so");
+    sc.sc_so4.set(None);
+    #[cfg(feature = "inet6")]
+    sc.sc_so6.set(None);
+
+    sc.sc_aip_num.set(0);
+    rw_init(&sc.sc_aip_lock, "wgaip");
+    'ret_02: {
+        let Some(aip4) = art_alloc(32) else {
+            break 'ret_02;
+        };
+        sc.sc_aip4.set(Some(aip4));
         #[cfg(feature = "inet6")]
-        sc.sc_so6.set(None);
-
-        sc.sc_aip_num.set(0);
-        rw_init(&sc.sc_aip_lock, "wgaip");
-        'ret_02: {
-            let Some(aip4) = art_alloc(32) else {
+        match art_alloc(128) {
+            Some(aip6) => sc.sc_aip6.set(Some(aip6)),
+            None => {
+                // ret_03:
+                sc.sc_aip4.set(None);
+                free(NonNull::from(aip4).cast(), M_RTABLE, size_of::<Art>());
                 break 'ret_02;
-            };
-            sc.sc_aip4.set(Some(aip4));
-            #[cfg(feature = "inet6")]
-            match art_alloc(128) {
-                Some(aip6) => sc.sc_aip6.set(Some(aip6)),
-                None => {
-                    // ret_03:
-                    sc.sc_aip4.set(None);
-                    free(NonNull::from(aip4).cast(), M_RTABLE, size_of::<Art>());
-                    break 'ret_02;
-                }
             }
-
-            rw_init(&sc.sc_peer_lock, "wg_peer");
-            sc.sc_peer_num.set(0);
-            'ret_04: {
-                let Some(peers) = hashinit::<WgPeersByKey>(HASHTABLE_PEER_SIZE, M_DEVBUF, M_NOWAIT)
-                else {
-                    break 'ret_04;
-                };
-                sc.sc_peer.set(Some(peers));
-                sc.sc_peer_mask.set(peers.len() as u64 - 1);
-
-                mtx_init(&sc.sc_index_mtx, IPL_NET);
-                let Some(index) = hashinit::<WgIndexes>(HASHTABLE_INDEX_SIZE, M_DEVBUF, M_NOWAIT)
-                else {
-                    // ret_05:
-                    sc.sc_peer.set(None);
-                    // SAFETY: the table made just above, empty and reachable no more.
-                    unsafe { hashfree(peers, HASHTABLE_PEER_SIZE, M_DEVBUF) };
-                    break 'ret_04;
-                };
-                sc.sc_index.set(Some(index));
-                sc.sc_index_mask.set(index.len() as u64 - 1);
-
-                let arg = p.as_ptr().cast::<c_void>();
-                task_set(&sc.sc_handshake, wg_handshake_worker, arg);
-                mq_init(&sc.sc_handshake_queue, MAX_QUEUED_HANDSHAKES, IPL_NET);
-
-                task_set(&sc.sc_encap, wg_encap_worker, arg);
-                task_set(&sc.sc_decap, wg_decap_worker, arg);
-
-                for ring in [&sc.sc_encap_ring, &sc.sc_decap_ring] {
-                    // bzero(&sc->sc_*_ring, sizeof(...)): M_ZERO did.
-                    ring.r_head.set(0);
-                    ring.r_tail.set(0);
-                    mtx_init(&ring.r_mtx, IPL_NET);
-                }
-
-                // We've setup the softc, now we can setup the ifnet
-                let ifp = &sc.sc_if;
-                ifp.if_softc.set(arg);
-
-                let mut xname = [0u8; IFNAMSIZ];
-                let _ = snprintf(&mut xname, format_args!("wg{unit}"));
-                ifp.if_xname.set(xname);
-
-                ifp.if_mtu.set(DEFAULT_MTU);
-                ifp.if_flags.set(IFF_BROADCAST | IFF_MULTICAST | IFF_NOARP);
-                ifp.if_xflags.set(IFXF_CLONED | IFXF_MPSAFE);
-                ifp.if_txmit.set(64); // Keep our workers active for longer.
-
-                ifp.if_ioctl().set(Some(wg_ioctl));
-                ifp.if_qstart().set(Some(wg_qstart));
-                ifp.if_output().set(Some(wg_output));
-
-                ifp.if_type.set(IFT_WIREGUARD);
-                ifp.if_rtrequest().set(Some(p2p_rtrequest));
-
-                if_counters_alloc(ifp);
-                if_attach(ifp);
-                if_alloc_sadl(ifp);
-
-                bpfattach(&ifp.if_bpf, ifp, DLT_LOOP, size_of::<u32>() as u32);
-
-                wgprintf!(LOG_INFO, sc, None, "Interface created\n");
-
-                return Ok(());
-            }
-            // ret_04:
-            #[cfg(feature = "inet6")]
-            if let Some(aip6) = sc.sc_aip6.take() {
-                free(NonNull::from(aip6).cast(), M_RTABLE, size_of::<Art>());
-            }
-            sc.sc_aip4.set(None);
-            free(NonNull::from(aip4).cast(), M_RTABLE, size_of::<Art>());
         }
-        // ret_02:
-        cookie_checker_deinit(&sc.sc_cookie);
+
+        rw_init(&sc.sc_peer_lock, "wg_peer");
+        sc.sc_peer_num.set(0);
+        'ret_04: {
+            let Some(peers) = hashinit::<WgPeersByKey>(HASHTABLE_PEER_SIZE, M_DEVBUF, M_NOWAIT)
+            else {
+                break 'ret_04;
+            };
+            sc.sc_peer.set(Some(peers));
+            sc.sc_peer_mask.set(peers.len() as u64 - 1);
+
+            mtx_init(&sc.sc_index_mtx, IPL_NET);
+            let Some(index) = hashinit::<WgIndexes>(HASHTABLE_INDEX_SIZE, M_DEVBUF, M_NOWAIT)
+            else {
+                // ret_05:
+                sc.sc_peer.set(None);
+                // SAFETY: the table made just above, empty and reachable no more.
+                unsafe { hashfree(peers, HASHTABLE_PEER_SIZE, M_DEVBUF) };
+                break 'ret_04;
+            };
+            sc.sc_index.set(Some(index));
+            sc.sc_index_mask.set(index.len() as u64 - 1);
+
+            let arg = p.as_ptr().cast::<c_void>();
+            task_set(&sc.sc_handshake, wg_handshake_worker, arg);
+            mq_init(&sc.sc_handshake_queue, MAX_QUEUED_HANDSHAKES, IPL_NET);
+
+            task_set(&sc.sc_encap, wg_encap_worker, arg);
+            task_set(&sc.sc_decap, wg_decap_worker, arg);
+
+            for ring in [&sc.sc_encap_ring, &sc.sc_decap_ring] {
+                // bzero(&sc->sc_*_ring, sizeof(...)): M_ZERO did.
+                ring.r_head.set(0);
+                ring.r_tail.set(0);
+                mtx_init(&ring.r_mtx, IPL_NET);
+            }
+
+            // We've setup the softc, now we can setup the ifnet
+            let ifp = &sc.sc_if;
+            ifp.if_softc.set(arg);
+
+            let mut xname = [0u8; IFNAMSIZ];
+            let _ = snprintf(&mut xname, format_args!("wg{unit}"));
+            ifp.if_xname.set(xname);
+
+            ifp.if_mtu.set(DEFAULT_MTU);
+            ifp.if_flags.set(IFF_BROADCAST | IFF_MULTICAST | IFF_NOARP);
+            ifp.if_xflags.set(IFXF_CLONED | IFXF_MPSAFE);
+            ifp.if_txmit.set(64); // Keep our workers active for longer.
+
+            ifp.if_ioctl().set(Some(wg_ioctl));
+            ifp.if_qstart().set(Some(wg_qstart));
+            ifp.if_output().set(Some(wg_output));
+
+            ifp.if_type.set(IFT_WIREGUARD);
+            ifp.if_rtrequest().set(Some(p2p_rtrequest));
+
+            if_counters_alloc(ifp);
+            if_attach(ifp);
+            if_alloc_sadl(ifp);
+
+            bpfattach(&ifp.if_bpf, ifp, DLT_LOOP, size_of::<u32>() as u32);
+
+            wgprintf!(LOG_INFO, sc, None, "Interface created\n");
+
+            return Ok(());
+        }
+        // ret_04:
+        #[cfg(feature = "inet6")]
+        if let Some(aip6) = sc.sc_aip6.take() {
+            free(NonNull::from(aip6).cast(), M_RTABLE, size_of::<Art>());
+        }
+        sc.sc_aip4.set(None);
+        free(NonNull::from(aip4).cast(), M_RTABLE, size_of::<Art>());
     }
+    // ret_02:
+    cookie_checker_deinit(&sc.sc_cookie);
     // ret_01:
     free(p.cast(), M_DEVBUF, size_of::<WgSoftc>());
     // ret_00:
@@ -3908,15 +3868,10 @@ pub fn wgattach(_nwg: i32) {
         "wgpeer",
         None,
     );
-    pool_init(
-        &WG_RATELIMIT_POOL,
-        size_of::<RatelimitEntry>(),
-        0,
-        IPL_NET,
-        0,
-        "wgratelimit",
-        None,
-    );
+    // wg_ratelimit_pool, the kernel's.
+    if let Err(e) = cookie_init() {
+        panic(format_args!("wgattach: wgratelimit: {}", e as i32));
+    }
 }
 
 const _: () = {
@@ -3939,7 +3894,6 @@ const _: () = {
     assert!(size_of::<WgEndpoint>() == SOCKADDR_IN6_LEN + IN6_PKTINFO_LEN);
     assert!(SOCKADDR_IN6_LEN == 28 && IN6_PKTINFO_LEN == 20 && IN6_ADDR_LEN == 16);
     assert!(size_of::<SockaddrIn>() <= SOCKADDR_IN6_LEN);
-    assert!(SOCKADDR_IN6_LEN <= size_of::<SockaddrStorage>());
     assert!(size_of::<WgTag>() <= PACKET_TAG_MAXSIZE);
     assert!(size_of::<MTag>().is_multiple_of(align_of::<WgTag>()));
     assert!(align_of::<WgTag>() <= align_of::<MTag>());
@@ -3970,12 +3924,13 @@ mod tests {
 
     use super::*;
     use crate::kern::kern_prot::crget;
+    use crate::kern::kern_tc::{nanouptime, tc_ticktock};
     use crate::kern::proc_glue::procinit;
     use crate::machine::Machine;
     use crate::machine::cpu::Cpu;
     use crate::net::if_::if_unit;
-    use crate::net::wg_noise::tests::{advance_uptime, hex, uptime_past_reject_interval};
     use crate::sys::mbuf::M_DONTWAIT;
+    use kernel::net::wg_noise::{REJECT_INTERVAL, noise_remote_test_roles};
 
     type Guards = (
         MutexGuard<'static, ()>,
@@ -3991,7 +3946,45 @@ mod tests {
     const BOB_PUBLIC: &str = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
 
     fn key(s: &str) -> [u8; WG_KEY_LEN] {
-        hex(s).try_into().expect("32 bytes")
+        core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+    }
+
+    /// Winds the timehands until `getnanouptime` is at least `ns` nanoseconds later than now. The
+    /// dummy timecounter advances one microsecond per read; the caller holds the timecounter
+    /// tests' lock.
+    fn advance_uptime(ns: i64) {
+        let start = getnanouptime();
+        let until = timespecadd(
+            &start,
+            &Timespec::new(ns / 1_000_000_000, ns % 1_000_000_000),
+        );
+        for _ in 0..100_000 {
+            if getnanouptime() >= until {
+                return;
+            }
+            for _ in 0..1000 {
+                let _ = nanouptime();
+            }
+            tc_ticktock();
+        }
+        panic!("the uptime does not advance: {:?}", getnanouptime());
+    }
+
+    /// The flood check of `noise_consume_initiation` refuses an initiation in the first 20 ms
+    /// after boot: winds the uptime past it, under the timecounter tests' lock, which the caller
+    /// keeps.
+    fn uptime_past_reject_interval() -> MutexGuard<'static, ()> {
+        let g = crate::kern::kern_tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        advance_uptime(2 * REJECT_INTERVAL);
+        g
+    }
+
+    /// Whether the peer has a next and a current key pair.
+    fn sessions(peer: &WgPeer) -> (bool, bool) {
+        let [next, current, _] = noise_remote_test_roles(&peer.p_remote);
+        (next, current)
     }
 
     /// The network setup (memory, mbufs, a routing table, IPv4) with an empty interface list, the
@@ -4026,15 +4019,8 @@ mod tests {
             "wgpeer",
             None,
         );
-        pool_init(
-            &WG_RATELIMIT_POOL,
-            size_of::<RatelimitEntry>(),
-            0,
-            IPL_NET,
-            0,
-            "wgratelimit",
-            None,
-        );
+        // Made once for the process (kernel::net::wg_cookie).
+        cookie_init().expect("wgratelimit");
         WG_COUNTER.store(0, Ordering::Relaxed);
         WG_HANDSHAKE_TASKQ.store(ptr::null_mut(), Ordering::Relaxed);
         WG_CRYPT_TASKQ.store(ptr::null_mut(), Ordering::Relaxed);
@@ -4187,10 +4173,6 @@ mod tests {
         let sin6 = e.sa_sin6();
         assert_eq!(sin6.sin6_port, htons(51820));
         assert_eq!(sin6.sin6_addr, a6([0xfd00, 0, 0, 0, 0, 0, 0, 2]));
-        // The cookie functions get it as a sockaddr_storage.
-        let ss = e.as_storage();
-        assert_eq!(ss.ss_family, AF_INET6);
-        assert_eq!(ss.ss_len, 28);
 
         let mut l = WgLocal::default();
         l.set_l_in6(a6([0xfd00, 0, 0, 0, 0, 0, 0, 1]));
@@ -4753,7 +4735,9 @@ mod tests {
         // fails: no socket) and Bob's session waits for confirmation.
         let mut init = WgPktInitiation::zeroed();
         noise_create_initiation(
-            &bob0.p_remote,
+            sc0,
+            &sc0.sc_local,
+            &bob0,
             &mut init.s_idx,
             &mut init.ue,
             &mut init.es,
@@ -4764,43 +4748,56 @@ mod tests {
         let mut macs = CookieMacs::default();
         cookie_maker_mac(&bob0.p_cookie, &mut macs, &pkt_bytes(&init)[..116]);
         init.m = macs;
-        assert!(same(
-            wg_index_get(sc0, init.s_idx).map(WgPeer::of_remote),
-            bob0
-        ));
+        assert!(same(wg_index_get(sc0, init.s_idx), bob0));
 
         // A bad mac1 is dropped before any Diffie-Hellman.
         let mut bad = init;
         bad.m.mac1[0] ^= 1;
         deliver(sc1, a, 51820, b, pkt_bytes(&bad));
         wg_handshake_worker(ptr::from_ref(sc1).cast_mut().cast());
-        assert!(alice1.p_remote.r_next.get().is_none());
+        assert_eq!(sessions(alice1), (false, false));
 
         deliver(sc1, a, 51820, b, pkt_bytes(&init));
         assert_eq!(mq_len(&sc1.sc_handshake_queue), 1);
         wg_handshake_worker(ptr::from_ref(sc1).cast_mut().cast());
         assert_eq!(mq_len(&sc1.sc_handshake_queue), 0);
-        assert!(alice1.p_remote.r_next.get().is_some(), "responder session");
+        assert_eq!(sessions(alice1), (true, false), "responder session");
         assert_eq!(alice1.p_endpoint.get().e_remote, ep(a, 51820));
         assert_eq!(alice1.p_counters_rx.get(), 148);
-        noise_remote_clear(&alice1.p_remote);
+        noise_remote_clear(sc1, &alice1.p_remote);
 
         // A whole handshake through the interfaces' index tables, past the replay (TAI64N) and
         // flood (REJECT_INTERVAL) checks of the first initiation.
-        advance_uptime(2 * crate::net::wg_noise::REJECT_INTERVAL);
+        advance_uptime(2 * REJECT_INTERVAL);
         let mut s_idx = 0;
         let (mut ue, mut es, mut ets) = ([0; 32], [0; 48], [0; 28]);
-        noise_create_initiation(&bob0.p_remote, &mut s_idx, &mut ue, &mut es, &mut ets)
-            .expect("initiation");
-        let remote =
-            noise_consume_initiation(&sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
-        assert!(ptr::eq(remote, &alice1.p_remote));
+        noise_create_initiation(
+            sc0,
+            &sc0.sc_local,
+            &bob0,
+            &mut s_idx,
+            &mut ue,
+            &mut es,
+            &mut ets,
+        )
+        .expect("initiation");
+        let peer =
+            noise_consume_initiation(sc1, &sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
+        assert!(ptr::eq(peer, alice1));
         let (mut rs, mut rr, mut rue, mut en) = (0, 0, [0; 32], [0; 16]);
-        noise_create_response(&alice1.p_remote, &mut rs, &mut rr, &mut rue, &mut en)
-            .expect("response");
-        noise_remote_begin_session(&alice1.p_remote).expect("responder keys");
-        noise_consume_response(&bob0.p_remote, rs, rr, &rue, &en).expect("consume response");
-        noise_remote_begin_session(&bob0.p_remote).expect("initiator keys");
+        noise_create_response(
+            &sc1.sc_local,
+            &alice1.p_remote,
+            &mut rs,
+            &mut rr,
+            &mut rue,
+            &mut en,
+        )
+        .expect("response");
+        noise_remote_begin_session(sc1, &alice1.p_remote).expect("responder keys");
+        noise_consume_response(&sc0.sc_local, &bob0.p_remote, rs, rr, &rue, &en)
+            .expect("consume response");
+        noise_remote_begin_session(sc0, &bob0.p_remote).expect("initiator keys");
 
         // Alice sends 10.77.0.1 -> 10.77.0.2: wg_output finds Bob by the destination,
         // wg_qstart stages and queues it, the encap worker encrypts it.
@@ -4835,7 +4832,7 @@ mod tests {
         assert!(ptr::eq(t.t_mbuf.get().expect("inner packet"), m));
         assert_eq!(bytes(m), inner, "the padding is trimmed to ip_len");
         assert_eq!(m.m_pkthdr().ph_family.get(), AF_INET);
-        assert!(alice1.p_remote.r_current.get().is_some(), "confirmed");
+        assert_eq!(sessions(alice1), (false, true), "confirmed");
         m_freem(m);
 
         // Bob answers; a forged inner source from Bob's tunnel is refused on the way in.
@@ -4999,7 +4996,9 @@ mod tests {
         // peer's endpoint becomes that source, with the destination as its local address.
         let mut init = WgPktInitiation::zeroed();
         noise_create_initiation(
-            &bob0.p_remote,
+            sc0,
+            &sc0.sc_local,
+            &bob0,
             &mut init.s_idx,
             &mut init.ue,
             &mut init.es,
@@ -5015,28 +5014,44 @@ mod tests {
         assert_eq!(mq_len(&sc1.sc_handshake_queue), 1);
         wg_handshake_worker(ptr::from_ref(sc1).cast_mut().cast());
         assert_eq!(mq_len(&sc1.sc_handshake_queue), 0);
-        assert!(alice1.p_remote.r_next.get().is_some(), "responder session");
+        assert_eq!(sessions(alice1), (true, false), "responder session");
         let e = alice1.p_endpoint.get();
         assert_eq!(e.e_remote, ep6(a, 40000));
         assert_eq!(e.e_local.l_in6(), b);
         assert_eq!(alice1.p_counters_rx.get(), 148);
-        noise_remote_clear(&alice1.p_remote);
+        noise_remote_clear(sc1, &alice1.p_remote);
 
         // A whole handshake through the index tables, then data.
-        advance_uptime(2 * crate::net::wg_noise::REJECT_INTERVAL);
+        advance_uptime(2 * REJECT_INTERVAL);
         let mut s_idx = 0;
         let (mut ue, mut es, mut ets) = ([0; 32], [0; 48], [0; 28]);
-        noise_create_initiation(&bob0.p_remote, &mut s_idx, &mut ue, &mut es, &mut ets)
-            .expect("initiation");
-        let remote =
-            noise_consume_initiation(&sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
-        assert!(ptr::eq(remote, &alice1.p_remote));
+        noise_create_initiation(
+            sc0,
+            &sc0.sc_local,
+            &bob0,
+            &mut s_idx,
+            &mut ue,
+            &mut es,
+            &mut ets,
+        )
+        .expect("initiation");
+        let peer =
+            noise_consume_initiation(sc1, &sc1.sc_local, s_idx, &ue, &es, &ets).expect("consume");
+        assert!(ptr::eq(peer, alice1));
         let (mut rs, mut rr, mut rue, mut en) = (0, 0, [0; 32], [0; 16]);
-        noise_create_response(&alice1.p_remote, &mut rs, &mut rr, &mut rue, &mut en)
-            .expect("response");
-        noise_remote_begin_session(&alice1.p_remote).expect("responder keys");
-        noise_consume_response(&bob0.p_remote, rs, rr, &rue, &en).expect("consume response");
-        noise_remote_begin_session(&bob0.p_remote).expect("initiator keys");
+        noise_create_response(
+            &sc1.sc_local,
+            &alice1.p_remote,
+            &mut rs,
+            &mut rr,
+            &mut rue,
+            &mut en,
+        )
+        .expect("response");
+        noise_remote_begin_session(sc1, &alice1.p_remote).expect("responder keys");
+        noise_consume_response(&sc0.sc_local, &bob0.p_remote, rs, rr, &rue, &en)
+            .expect("consume response");
+        noise_remote_begin_session(sc0, &bob0.p_remote).expect("initiator keys");
 
         // Alice sends fd77::1 -> fd77::2: wg_output finds Bob by the IPv6 destination.
         let mut inner = ip6_header(ta, tb, 13);
@@ -5070,7 +5085,7 @@ mod tests {
         assert!(ptr::eq(t.t_mbuf.get().expect("inner packet"), m));
         assert_eq!(bytes(m), inner, "the padding is trimmed to ip6_plen");
         assert_eq!(m.m_pkthdr().ph_family.get(), AF_INET6);
-        assert!(alice1.p_remote.r_current.get().is_some(), "confirmed");
+        assert_eq!(sessions(alice1), (false, true), "confirmed");
         m_freem(m);
 
         // Bob answers; a forged inner source is refused on the way in.

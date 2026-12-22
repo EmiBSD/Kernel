@@ -38,8 +38,8 @@ pub mod xform_ipcomp;
 /// does not outlive the call. The byte buffers use `hal::mem::explicit_bzero`.
 ///
 /// Best effort (`core::hint::black_box` promises nothing); scaffolding (docs/SCAFFOLDING.md):
-/// kept only for `bsd`'s `if_wg`, `wg_noise` and `wg_cookie` until they move (N8.4b). The kernel and the `crypto` leaf crate wipe with
-/// `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero`.
+/// kept only for `bsd`'s `if_wg` until it moves (N8.4b). The kernel and the `crypto` leaf crate
+/// wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero`.
 pub fn wipe<T: Default>(x: &mut T) {
     *x = T::default();
     core::hint::black_box(&*x);

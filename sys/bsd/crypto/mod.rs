@@ -26,13 +26,11 @@
 //! for IPsec, wg, pf and softraid (docs/SCAFFOLDING.md), and go as those files move (N8.3, 6c,
 //! N8.4, N8.7).
 
-pub use ::crypto::aead::chachapoly;
 #[cfg(test)]
 pub(crate) use ::crypto::base::testutil;
 pub use ::crypto::cipher::blf;
 pub use ::crypto::cipher::rijndael;
 pub use ::crypto::dh::curve25519;
-pub use ::crypto::hash::blake2s;
 pub use ::crypto::hash::md5;
 pub use ::crypto::hash::sha1;
 pub use ::crypto::hash::sha2;

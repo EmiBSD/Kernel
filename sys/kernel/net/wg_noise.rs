@@ -959,6 +959,28 @@ pub fn noise_remote_clear<U: NoiseUpcall>(up: &U, r: &NoiseRemote) {
     }
 }
 
+/// `explicit_bzero` of `p_remote` before `wg_peer_destroy` frees the peer: every secret of `r`,
+/// its handshake and its key pairs wiped in place, with no index given back
+/// ([`noise_remote_clear`] did that). `bsd`'s `pool_put` runs no drop; the kernel's `wg(4)`
+/// (N8.4b) drops the peer and has no use for this. The peer's public key stays.
+pub fn noise_remote_wipe(r: &NoiseRemote) {
+    {
+        let mut hs = r.hs.write();
+        hs.handshake.clear();
+        hs.psk.clear();
+        hs.ss.clear();
+        hs.timestamp = [0; NOISE_TIMESTAMP_LEN];
+        hs.last_init = Timespec::ZERO;
+    }
+    let mut kps = r.kp.lock();
+    for slot in [Slot::A, Slot::B, Slot::C] {
+        let kp = kps.at_mut(slot);
+        kp.send.clear();
+        kp.recv.clear();
+    }
+    (kps.next, kps.current, kps.previous) = (None, None, None);
+}
+
 /// `noise_remote_expire_current`: invalidates the next and current key pairs (the identity
 /// changed).
 pub fn noise_remote_expire_current(r: &NoiseRemote) {
@@ -1331,6 +1353,14 @@ const _: () = {
     assert!(NOISE_PUBLIC_KEY_LEN == NOISE_HASH_LEN);
     assert!(COUNTER_NUM.is_power_of_two());
 };
+
+/// Which key pairs `r` has: the next, the current and the previous one (the host tests of
+/// `if_wg`, `bsd`'s until N8.4b).
+#[cfg(any(test, feature = "doubles"))]
+pub fn noise_remote_test_roles(r: &NoiseRemote) -> [bool; 3] {
+    let kps = r.kp.lock();
+    [kps.next, kps.current, kps.previous].map(|slot| slot.is_some())
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -2321,6 +2351,33 @@ pub(crate) mod tests {
         assert!(wiped(&p.ar));
         for kp in &p.ar.kp.lock().slots {
             assert_eq!((*kp.send, *kp.recv), ([0; 32], [0; 32]));
+        }
+    }
+
+    #[test]
+    fn a_peer_about_to_go_keeps_no_secret() {
+        let _g = setup();
+        let p = noise_handshake_init();
+        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
+        assert_eq!(noise_remote_test_roles(&p.ar), [false, true, false]);
+        assert_eq!(noise_remote_test_roles(&p.br), [true, false, false]);
+        advance_uptime(2 * REJECT_INTERVAL);
+        Initiation::create(&bu, &p.bl, &&p.br).expect("initiation");
+
+        for r in [&p.ar, &p.br] {
+            assert_ne!(*r.hs.read().psk, [0; 32]);
+            assert_ne!(*r.hs.read().ss, [0; 32]);
+            noise_remote_wipe(r);
+            assert_eq!(noise_remote_test_roles(r), [false; 3]);
+            for kp in &r.kp.lock().slots {
+                assert_eq!((*kp.send, *kp.recv), ([0; 32], [0; 32]));
+            }
+            let hs = r.hs.read();
+            let secrets = [&hs.handshake.e, &hs.handshake.hash, &hs.handshake.ck];
+            assert!(secrets.iter().all(|s| ***s == [0; 32]));
+            assert_eq!((*hs.psk, *hs.ss), ([0; 32], [0; 32]));
+            assert_eq!(hs.timestamp, [0; NOISE_TIMESTAMP_LEN]);
         }
     }
 

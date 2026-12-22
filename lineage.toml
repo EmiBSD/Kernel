@@ -12794,7 +12794,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs", "sys/kernel/net/wg_noise.rs", "sys/kernel/net/wg_cookie.rs"]
 notes = "one change of its own besides the call sites: wg_tag's t_done is an AtomicBool stored Release after t_mbuf and loaded Acquire by wg_queue_dequeue, the C's unordered plain int closed on the user's decision of 2026-11-08 ahead of N8's redesign"
 
 [[module]]
@@ -12957,18 +12957,6 @@ rust = "sys/bsd/net/rtsock.rs"
 lz = ["sys/net/rtsock.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/net/route.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
-rust = "sys/bsd/net/wg_cookie.rs"
-lz = ["sys/net/wg_cookie.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/libkern/hash/siphash.rs"]
-
-[[module]]
-rust = "sys/bsd/net/wg_noise.rs"
-lz = ["sys/net/wg_noise.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/blake2s.rs", "sys/lib/crypto/dh/curve25519.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/icmp6.rs"
@@ -14777,7 +14765,24 @@ notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland cons
 rust = "sys/lib/sysdefs/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage stays in bsd (WgPeerEndpointStorage)"
+notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeerEndpoint::as_storage"
+native = []
+kind = "dropped"
+reason = "made a sockaddr_storage of an endpoint for the cookie functions, which take the WgPeerEndpoint itself since N8.4a"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::of_remote"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from a noise_remote: a session index holds its peer, and the peer is the Peer type of kernel::net::wg_noise::NoiseUpcall, so nothing goes back from a remote (N8.4a)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_RATELIMIT_POOL"
+native = ["sys/kernel/net/wg_cookie.rs::RATELIMIT_POOL"]
+kind = "moved"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/un.rs"
@@ -23018,10 +23023,6 @@ reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table looku
 [[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
 reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_wg.rs"
-reason = "decision 43, U16, N8.0c: the host microbenchmarks of WireGuard's transport data path (wg.encap: noise_remote_encrypt of a 1,400-byte packet; wg.decap: the matching noise_remote_decrypt with its counter check) over bsd's Noise, a session made by a handshake in memory with fixed keys, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_sec.rs"

@@ -739,3 +739,13 @@ paid_by = "N9"
 trait = "SrLegacyDisciplines"
 for = ["sys/kernel/dev/softraid.rs"]
 paid_by = "N8"
+
+# if_wg.c's struct noise_upcall: what the kernel's Noise asks of the interface (the peer of a
+# public key, a session index for a peer, an index given back). Implemented by bsd's WgSoftc
+# (sys/bsd/net/if_wg.rs). A value the kernel receives per call and never stores, a row while bsd
+# implements it (decision 39). Paid when if_wg.c moves (N8.4b).
+# kernel::net::wg_noise::NoiseUpcall
+[[bridge]]
+trait = "NoiseUpcall"
+for = ["sys/kernel/net/wg_noise.rs"]
+paid_by = "N8"
