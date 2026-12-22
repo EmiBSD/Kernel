@@ -54,6 +54,7 @@
 //! What pf's rule evaluation asks of a packet beside the walk itself (`pf.c`, N8.5g1): the
 //! window scale and the segment size in a TCP segment's options, the segment size a route
 //! allows, the initial sequence number of a modulated connection,
+//! the credentials of the packet's socket,
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -61,6 +62,8 @@
 //! ## Deviations
 //! - A packet pf has already given away has no options (`pf_get_wscale`, `pf_get_mss`
 //!   answer 0); the C dereferences its `m`. No caller asks for one.
+//! - A control block found without a socket answers with nobody's ids; the C dereferences its
+//!   `inp_socket`, which a block on a table always has.
 //!
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
@@ -71,6 +74,10 @@
 //!   context holds them absorbed. They are drawn into a local that is wiped.
 //! - `PF_ASSERT_LOCKED()` and `NET_ASSERT_LOCKED()` are parameters: the functions that need a
 //!   lock take its witness, and a caller without one does not compile.
+//!   The C's pflog(4) is one: it calls `pf_socket_lookup` after `pf_test` gave `PF_LOCK` back
+//!   (`docs/OPENBSD_BUGS.md` 600, open until N8.5i).
+//! - `pf_socket_lookup` answers `true` where the C answers 1 and `false` where it answers -1;
+//!   the caller keeps `pd->lookup.done`, as the C's does.
 
 use core::sync::atomic::Ordering;
 
@@ -80,10 +87,10 @@ use hal::random::arc4random_buf;
 use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::Guarded;
 use hal::user::bytes_of;
-use sysdefs::base::types::SaFamily;
-use sysdefs::net::pfvar::{PF_WSCALE_FLAG, PfAddr};
+use sysdefs::base::types::{Gid, SaFamily, Uid};
+use sysdefs::net::pfvar::{PF_IN, PF_WSCALE_FLAG, PfAddr};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::SockaddrIn;
+use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP, SockaddrIn};
 use sysdefs::netinet::ip::Ip;
 use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet::tcp::{
@@ -92,12 +99,17 @@ use sysdefs::netinet::tcp::{
 };
 use sysdefs::netinet6::in6::SockaddrIn6;
 
-use crate::net::if_::IfRef;
+use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_find_tcpopt, pf_pull_hdr};
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 use crate::net::proto::SockaddrView;
 use crate::net::route::rtalloc;
+use crate::netinet::in_pcb::{in_pcblookup, in_pcblookup_listen};
 use crate::netinet::tcp_subr::TCP_ISS;
+use crate::netinet::tcp_usrreq::{tcb6table, tcbtable};
+use crate::netinet::udp_usrreq::{udb6table, udbtable};
+use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcblookup_listen};
+use crate::proc::{NO_PID, ProcGlue};
 
 /// The TCP header without its options.
 const TH_LEN: usize = size_of::<Tcphdr>();
@@ -125,6 +137,59 @@ fn hdr_ports(pd: &PfPdesc<'_>) -> (u16, u16) {
         PfPdescHdr::Udp(uh) => (uh.uh_sport, uh.uh_dport),
         _ => (0, 0),
     }
+}
+
+/// `pf_socket_lookup`: the user, the group and the process of the local socket the TCP or UDP
+/// packet belongs to, the connected one or else the one that listens, into `pd.lookup`;
+/// `false`, and nobody's ids there, when no socket is found. The caller sets `lookup.done`.
+///
+/// The packet's routing domain is the one it came with: when a rule changes the table while
+/// the rules are evaluated, the socket found is not the one the packet ends at.
+pub fn pf_socket_lookup<G: ProcGlue>(
+    _pf: &PfWrite,
+    _net: &NetHeld<'_>,
+    pd: &mut PfPdesc<'_>,
+) -> bool {
+    pd.lookup.uid = Uid::MAX;
+    pd.lookup.gid = Gid::MAX;
+    pd.lookup.pid = NO_PID;
+    let (table, table6) = match i32::from(pd.virtual_proto) {
+        IPPROTO_TCP => (tcbtable::<G>(), tcb6table::<G>()),
+        IPPROTO_UDP => (udbtable::<G>(), udb6table::<G>()),
+        _ => return false,
+    };
+    // The far end and the near one: the packet's source is ours when it goes out.
+    let (sport, dport) = hdr_ports(pd);
+    let ((faddr, fport), (laddr, lport)) = if pd.dir == PF_IN {
+        ((pd.src, sport), (pd.dst, dport))
+    } else {
+        ((pd.dst, dport), (pd.src, sport))
+    };
+    let (faddr, laddr) = (pd.ld_addr(faddr), pd.ld_addr(laddr));
+    let rdomain = u32::from(pd.rdomain);
+    let inp = match pd.af {
+        AF_INET => {
+            let (faddr, laddr) = (faddr.v4(), laddr.v4());
+            in_pcblookup(table, faddr, fport, laddr, lport, rdomain)
+                .or_else(|| in_pcblookup_listen(table, laddr, lport, None, rdomain))
+        }
+        AF_INET6 => {
+            let (faddr, laddr) = (faddr.v6(), laddr.v6());
+            in6_pcblookup(table6, &faddr, fport, &laddr, lport, rdomain)
+                .or_else(|| in6_pcblookup_listen(table6, &laddr, lport, None, rdomain))
+        }
+        af => unhandled_af(i32::from(af)),
+    };
+    let Some(inp) = inp else {
+        return false;
+    };
+    if let Some(so) = inp.socket_opt() {
+        let (euid, _, egid, _, cpid) = so.creds();
+        pd.lookup.uid = euid;
+        pd.lookup.gid = egid;
+        pd.lookup.pid = cpid;
+    }
+    true
 }
 
 /// The TCP options of the packet's segment, copied out of it into `buf`: none when the header
@@ -272,14 +337,26 @@ pub fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
 mod tests {
     use std::vec::Vec;
 
+    use hal::mem::pool::PoolArc;
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::sync::netlock::NETLOCK;
+    use sysdefs::net::pfvar::PF_OUT;
+    use sysdefs::netinet::in_::InAddr;
     use sysdefs::netinet::tcp::{TCP_MSS, TCPOPT_EOL, TCPOPT_NOP};
+    use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
-    use crate::net::pf::pd::testpd::{Rng, TCP, UDP, desc, ip, setup};
+    use crate::net::mbuf::{M_DONTWAIT, M_WAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
+    use crate::net::pf::pd::testpd::{ICMP, ICMP6, Rng, TCP, UDP, desc, ip, setup};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
+    use crate::net::rtable::{rtable_add, rtable_l2set};
+    use crate::net::socket::{SoInit, SocketRef, soalloc};
+    use crate::netinet::in_pcb::{InpcbRef, Inpcbtable, in_pcballoc, in_pcbset_addr, testinet};
+    use crate::netinet::tcp_subr::testtcp;
+    use crate::netinet::udp_usrreq::testudp;
+    use crate::netinet::udp_usrreq::udp_init;
+    use crate::netinet6::in6_pcb::in6_pcbset_addr;
 
     const A: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0xff, 0xfe];
     const B: [u8; 16] = [0xfd, 3, 0xe, 0xb9, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 0x12, 0x34];
@@ -677,6 +754,164 @@ mod tests {
         let other = desc(&ip(AF_INET, TCP, &B, &A, &segment(0, &[])));
         let step = pf_tcp_iss(&mut w, &other).wrapping_sub(base);
         assert_ne!(step, 4096 * 4);
+    }
+
+    type G = testinet::G;
+
+    /// A socket opened by user `n`, group `n + 1`, process `n + 2` (the real ids differ), with
+    /// a pcb in `table`.
+    fn pcb(table: &'static Inpcbtable<G>, n: u32) -> (SocketRef<G>, InpcbRef<G>) {
+        let so = soalloc(
+            &testudp::UdpProto,
+            M_WAIT,
+            SoInit {
+                so_type: sysdefs::net::socket::SOCK_DGRAM,
+                state: 0,
+                options: 0,
+                linger: 0,
+                timeo: 0,
+                euid: n,
+                ruid: 7,
+                egid: n + 1,
+                rgid: 8,
+                cpid: n as i32 + 2,
+            },
+        )
+        .unwrap();
+        let inp = in_pcballoc(&so, table, M_WAIT).unwrap();
+        (so, inp)
+    }
+
+    /// What `pf_socket_lookup` answers for the packet `b` going `dir` in domain `rdomain`:
+    /// whether it found one, and the ids.
+    fn lookup(b: &[u8], dir: u8, rdomain: u16) -> (bool, u32, u32, i32) {
+        let mut pd = desc(b);
+        (pd.dir, pd.rdomain) = (dir, rdomain);
+        pd.lookup.uid = 12345;
+        let n = NETLOCK.write();
+        let net = NetHeld::of(&n).unwrap();
+        let w = pf_lock();
+        let found = pf_socket_lookup::<G>(&w, &net, &mut pd);
+        assert_eq!(pd.lookup.done, 0, "the caller's");
+        (found, pd.lookup.uid, pd.lookup.gid, pd.lookup.pid)
+    }
+
+    const NOBODY: (bool, u32, u32, i32) = (false, u32::MAX, u32::MAX, NO_PID);
+
+    /// A connected socket of each protocol and family, and one that listens: the packets of
+    /// each, in and out, find its user.
+    #[test]
+    fn a_packet_finds_the_credentials_of_its_socket() {
+        let _t = testpf::setup();
+        let _g = testtcp::setup();
+        udp_init::<G>();
+        // Table 4 is of domain 0; 5 is a domain of its own.
+        rtable_add(4).unwrap();
+        rtable_add(5).unwrap();
+        kernel_lock();
+        rtable_l2set(5, 5, 0);
+        kernel_unlock();
+        let (us, them) = ([10, 0, 2, 15], [10, 0, 2, 2]);
+        let (us6, them6) = (In6Addr { s6_addr: A }, In6Addr { s6_addr: B });
+        let pad = |a: [u8; 4]| {
+            let mut b = [0u8; 16];
+            b[..4].copy_from_slice(&a);
+            b
+        };
+        // The local port 80 at our end, 0x9999 at theirs.
+        let seg = |sport: u16, dport: u16| {
+            let mut s = segment(0, &[]);
+            s[..2].copy_from_slice(&sport.to_be_bytes());
+            s[2..4].copy_from_slice(&dport.to_be_bytes());
+            s
+        };
+        for (i, proto) in [TCP, UDP].into_iter().enumerate() {
+            let n = 1000 * (i as u32 + 1);
+            let (t4, t6) = if proto == TCP {
+                (tcbtable::<G>(), tcb6table::<G>())
+            } else {
+                (udbtable::<G>(), udb6table::<G>())
+            };
+            // Connected 80 -> 0x9999, listening on our address at 81 and on any at 82.
+            let zero = InAddr { s_addr: 0 };
+            let socks: Vec<_> = [
+                (testudp::sin(us, 80), testudp::sin(them, 0x9999)),
+                (
+                    testudp::sin(us, 81),
+                    SockaddrIn {
+                        sin_addr: zero,
+                        ..testudp::sin(us, 0)
+                    },
+                ),
+                (testudp::sin([0; 4], 82), testudp::sin([0; 4], 0)),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(j, (l, f))| {
+                let s = pcb(t4, n + 10 * j as u32);
+                in_pcbset_addr(&s.1, f, l, 0).unwrap();
+                s
+            })
+            .collect();
+            let any = In6Addr::default();
+            let socks6: Vec<_> = [
+                (testudp::sin6(us6, 80), testudp::sin6(them6, 0x9999)),
+                (testudp::sin6(us6, 81), testudp::sin6(any, 0)),
+                (testudp::sin6(any, 82), testudp::sin6(any, 0)),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(j, (l, f))| {
+                let s = pcb(t6, n + 100 + 10 * j as u32);
+                s.1.set_flags(crate::netinet::in_pcb::INP_IPV6);
+                in6_pcbset_addr(&s.1, f, l, 0).unwrap();
+                s
+            })
+            .collect();
+
+            let held = |a: &[(SocketRef<G>, InpcbRef<G>)], b: &[(SocketRef<G>, InpcbRef<G>)]| {
+                let all = a.iter().chain(b);
+                all.map(|(_, inp)| PoolArc::count(inp)).collect::<Vec<_>>()
+            };
+            let before = held(&socks, &socks6);
+            for (af, l, f, n) in [(AF_INET, pad(us), pad(them), n), (AF_INET6, A, B, n + 100)] {
+                let who = |n: u32| (true, n, n + 1, n as i32 + 2);
+                let pkt = |lport, fport, dir| {
+                    let b = if dir == PF_IN {
+                        ip(af, proto, &f, &l, &seg(fport, lport))
+                    } else {
+                        ip(af, proto, &l, &f, &seg(lport, fport))
+                    };
+                    lookup(&b, dir, 0)
+                };
+                for dir in [PF_IN, PF_OUT] {
+                    let what = (af, proto, dir);
+                    assert_eq!(pkt(80, 0x9999, dir), who(n), "connected {what:?}");
+                    assert_eq!(pkt(81, 0x9999, dir), who(n + 10), "listening {what:?}");
+                    assert_eq!(pkt(82, 0x9999, dir), who(n + 20), "on any {what:?}");
+                    // A connected socket has no other peer, and nobody has port 83.
+                    assert_eq!(pkt(80, 0x9998, dir), NOBODY, "{what:?}");
+                    assert_eq!(pkt(83, 0x9999, dir), NOBODY, "{what:?}");
+                }
+                // The other way round the ends are not ours.
+                let b = ip(af, proto, &f, &l, &seg(0x9999, 80));
+                assert_eq!(lookup(&b, PF_OUT, 0), NOBODY);
+                // A table of the socket's domain, another domain, and a protocol without
+                // sockets.
+                assert_eq!(lookup(&b, PF_IN, 4), who(n));
+                assert_eq!(lookup(&b, PF_IN, 5), NOBODY);
+                let icmp = if af == AF_INET { ICMP } else { ICMP6 };
+                assert_eq!(
+                    lookup(&ip(af, icmp, &f, &l, &seg(0x9999, 80)), PF_IN, 0),
+                    NOBODY
+                );
+            }
+            // The count each lookup took is given back.
+            assert_eq!(held(&socks, &socks6), before);
+            for (so, inp) in socks.into_iter().chain(socks6) {
+                testinet::release(so, inp);
+            }
+        }
     }
 }
 /* </TESTS> */
