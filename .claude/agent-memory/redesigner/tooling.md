@@ -782,3 +782,5 @@ metadata:
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
+- The guard hook reads the whole command: one Bash call that has a `reference/` path and also `sed -i`, `cp` or a formatter is refused though neither writes there; reads of `reference/` go in a call of their own (N8.6c2c).
+- A waiter for the machine lock started with `nohup ... &` from zsh runs niced (`ps` STAT `SN`, zsh's `BG_NICE`) and macOS stretches its `sleep 1`: it lost the lock to every other waiter for three hours; started as the Bash tool's own background task (STAT `Ss`) it had it in two minutes (N8.6c2c).
