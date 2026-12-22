@@ -69,12 +69,11 @@ use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use crate::dev::diskmap::diskmapioctl;
 use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, uprintf};
-use crate::machine::conf::{bdevsw, cdevsw};
+use crate::machine::conf::{bdev_role, cdev_role, cdevsw};
 use crate::machine::copy::copyinstr;
 use crate::machine::cpu::{CPU_CHR2BLK, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_SSE};
 use crate::net::bpf::{BIOCGSTATS, bpfopen};
@@ -103,7 +102,7 @@ use crate::netinet6::in6_var::{
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
 use crate::sys::acct::APLEDGE;
-use crate::sys::conf::{D_DISK, DevTypeIoctl, DevTypeOpen};
+use crate::sys::conf::DevTypeOpen;
 use crate::sys::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::F_SETOWN;
@@ -154,7 +153,8 @@ use crate::sys::vnode::VNOPS;
 use crate::sys::vnode::{VBAD, VBLK, VCHR, VDIR, VISTTY, Vnode};
 use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 use kernel::dev::audio::AudioDev;
-use kernel::dev::conf::CharDevice;
+use kernel::dev::conf::{CharDevice, DevKind};
+use kernel::dev::diskmap::DiskmapDev;
 use kernel::tty::pty::{PtcDev, PtmDev};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -1189,8 +1189,8 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
             | BIOCINSTALLBOOT | BIOCVOL => {
                 if let Some(vp) = vp {
                     let maj = major(vp.rdev());
-                    if (vp.vtype() == VCHR && cdevsw(maj).d_type == D_DISK)
-                        || (vp.vtype() == VBLK && bdevsw(maj).d_type == D_DISK)
+                    if (vp.vtype() == VCHR && cdev_role(maj).kind() == DevKind::Disk)
+                        || (vp.vtype() == VBLK && bdev_role(maj).kind() == DevKind::Disk)
                     {
                         return Ok(());
                     }
@@ -1198,12 +1198,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
             }
             DIOCMAP
                 if fp.f_type() == DTYPE_VNODE
-                    && vchr.is_some_and(|vp| {
-                        ptr::fn_addr_eq(
-                            cdevsw(major(vp.rdev())).d_ioctl,
-                            diskmapioctl as DevTypeIoctl,
-                        )
-                    }) =>
+                    && vchr.is_some_and(cdev_role_is::<DiskmapDev<BsdProcGlue>>) =>
             {
                 return Ok(());
             }
@@ -2086,6 +2081,49 @@ mod tests {
                 "{promises:#x}"
             );
         }
+    }
+
+    /// The disklabel arms (N8.8b): `d_type == D_DISK` made the role's `kind()`, on a disk's
+    /// character and block nodes alike, and `d_ioctl == diskmapioctl` the type test for
+    /// `DiskmapDev`; `/dev/diskmap` is a disk to the first, as the C's `cdev_disk_init`
+    /// makes it. Refused on the pty's nodes and `/dev/null`'s, and without "disklabel".
+    #[test]
+    fn the_disklabel_arms_ask_for_a_disk_and_for_diskmap() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let disklabel = pledged(PLEDGE_STDIO | PLEDGE_DISKLABEL);
+        drop(disklabel.set_cred(kernel::proc::cred::crget()));
+        let diskmap = device_file(disklabel, makedev(90, 0));
+        let sd = device_file(disklabel, makedev(13, 0));
+        let null = device_file(disklabel, crate::machine::conf::getnulldev());
+        let pts = device_file(disklabel, makedev(5, 0));
+        let vp = crate::sys::vnode::bdevvp(makedev(4, 0)).unwrap().unwrap();
+        assert_eq!(vp.vtype(), VBLK);
+        let block = crate::kern::kern_descrip::fnew(disklabel).unwrap();
+        block.install(
+            DTYPE_VNODE,
+            &VNOPS,
+            crate::kern::kern_descrip::BsdFileData::vnode(vp),
+        );
+        for com in [DIOCGDINFO, DIOCGPDINFO, DIOCRLDINFO, DIOCWDINFO, BIOCDISK] {
+            for disk in [&diskmap, &sd, &block] {
+                assert_eq!(pledge_ioctl(disklabel, com, disk), Ok(()), "{com:#x}");
+            }
+            for other in [&null, &pts] {
+                assert_eq!(pledge_ioctl(disklabel, com, other), Err(Errno::ENOSYS));
+            }
+            assert_eq!(
+                pledge_ioctl(pledged(PLEDGE_STDIO), com, &sd),
+                Err(Errno::ENOSYS)
+            );
+        }
+        assert_eq!(pledge_ioctl(disklabel, DIOCMAP, &diskmap), Ok(()));
+        for other in [&sd, &block, &null, &pts] {
+            assert_eq!(pledge_ioctl(disklabel, DIOCMAP, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), DIOCMAP, &diskmap),
+            Err(Errno::ENOSYS)
+        );
     }
 
     /// The ptm arm (N8.8b: `d_open == ptmopen` made the type test for `PtmDev`): `PTMGET`

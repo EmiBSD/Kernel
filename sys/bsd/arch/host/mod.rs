@@ -831,28 +831,67 @@ impl crate::machine::conf::Conf for Machine {
     ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
         crate::sys::specdev::cdev_role_native(maj)
     }
+
+    /// arm64's routing, the same function (`sys::specdev::bdev_role_native`).
+    fn bdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::BlockDevice<crate::kern::proc_glue::BsdProcGlue> {
+        crate::sys::specdev::bdev_role_native(maj)
+    }
 }
 
-/// The host's `bdevsw[]`: empty slots.
-static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 4> =
-    crate::machine::conf::Devsw([const { Cell::new(crate::sys::conf::bdev_notdef()) }; 4]);
+/// The host's `bdevsw[]`: the disks whose rows are the kernel's, at both machines' majors;
+/// the other slots empty.
+static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = {
+    use crate::dev::rd::*;
+    use crate::dev::vnd::*;
+    use crate::scsi::cd::*;
+    use crate::scsi::sd::*;
+    use crate::sys::conf::{bdev_disk_init, bdev_notdef};
+
+    let mut t = [const { Cell::new(bdev_notdef()) }; 18];
+    t[4] = Cell::new(bdev_disk_init(
+        NSD, sdopen, sdclose, sdstrategy, sdioctl, sddump, sdsize,
+    ));
+    t[6] = Cell::new(bdev_disk_init(
+        NCD, cdopen, cdclose, cdstrategy, cdioctl, cddump, cdsize,
+    ));
+    t[14] = Cell::new(bdev_disk_init(
+        NVND,
+        vndopen,
+        vndclose,
+        vndstrategy,
+        vndioctl,
+        vnddump,
+        vndsize,
+    ));
+    t[17] = Cell::new(bdev_disk_init(
+        NRD, rdopen, rdclose, rdstrategy, rdioctl, rddump, rdsize,
+    ));
+    crate::machine::conf::Devsw(t)
+};
 
 /// The host's `cdevsw[]`, amd64's numbering for the generic drivers.
-static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = {
+static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
     use crate::dev::audio::{
         NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
     };
     use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
+    use crate::dev::diskmap::*;
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
+    use crate::dev::rd::{NRD, rdclose, rdioctl, rdopen, rdread, rdwrite};
+    use crate::dev::vnd::{NVND, vndclose, vndioctl, vndopen, vndread, vndwrite};
     use crate::kern::kern_descrip::filedescopen;
     use crate::kern::tty_pty::{
         NPTY, ptcclose, ptckqfilter, ptcopen, ptcread, ptcwrite, ptmclose, ptmioctl, ptmopen,
         ptsclose, ptsopen, ptsread, ptsstop, ptswrite, ptyioctl, ptytty,
     };
     use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
+    use crate::scsi::cd::{NCD, cdclose, cdioctl, cdopen, cdread, cdwrite};
+    use crate::scsi::sd::{NSD, sdclose, sdioctl, sdopen, sdread, sdwrite};
     use crate::sys::conf::*;
 
-    let mut t = [const { Cell::new(cdev_notdef()) }; 82];
+    let mut t = [const { Cell::new(cdev_notdef()) }; 101];
     t[0] = Cell::new(cdev_cn_init(
         1, cnopen, cnclose, cnread, cnwrite, cnioctl, cnstop, cnkqfilter,
     ));
@@ -880,7 +919,16 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = 
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
+    t[13] = Cell::new(cdev_disk_init(
+        NSD, sdopen, sdclose, sdread, sdwrite, sdioctl,
+    ));
+    t[15] = Cell::new(cdev_disk_init(
+        NCD, cdopen, cdclose, cdread, cdwrite, cdioctl,
+    ));
     t[22] = Cell::new(cdev_fd_init(1, filedescopen));
+    t[41] = Cell::new(cdev_disk_init(
+        NVND, vndopen, vndclose, vndread, vndwrite, vndioctl,
+    ));
     // 42: generic audio I/O, both machines' index (N8.8a: the row whose role is the
     // kernel's, so the host's switch routes as arm64's)
     t[42] = Cell::new(cdev_audio_init(
@@ -892,7 +940,18 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 82> = 
         audioioctl,
         audiokqfilter,
     ));
+    t[47] = Cell::new(cdev_disk_init(
+        NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
+    ));
     t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));
+    t[90] = Cell::new(cdev_disk_init(
+        1,
+        diskmapopen,
+        diskmapclose,
+        diskmapread,
+        diskmapwrite,
+        diskmapioctl,
+    ));
     crate::machine::conf::Devsw(t)
 };
 

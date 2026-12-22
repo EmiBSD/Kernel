@@ -1892,11 +1892,12 @@ pub fn vio_check() {
 pub fn rd_check() {
     use crate::dev::rd::rd_root_size;
     use crate::machine::autoconf::nam2blk;
-    use crate::machine::conf::bdevsw;
+    use crate::machine::conf::bdev_role;
     use crate::sys::buf::{B_BUSY, B_DONE, B_ERROR, B_INVAL, B_RAW, B_READ, B_WRITE};
     use crate::sys::buf::{biowait, brelse, geteblk};
     use crate::sys::disklabel::makediskdev;
     use crate::sys::stat::S_IFBLK;
+    use kernel::fs::vops::IoBuf;
 
     // `<ufs/ffs/fs.h>`: where the superblock lives and its magic numbers. The file system
     // itself is the ffs port's; only these numbers are needed to recognise the image.
@@ -1921,8 +1922,8 @@ pub fn rd_check() {
         return;
     };
     let dev = makediskdev(maj, 0, 0); // rd0a
-    let sw = bdevsw(maj);
-    if let Err(e) = (sw.d_open)(dev, FREAD, S_IFBLK as i32, &PROC0) {
+    let sw = bdev_role(maj);
+    if let Err(e) = sw.open(dev, FREAD, S_IFBLK as i32, &PROC0) {
         kprintf!("rd0: {} bytes, open rd0a: error {}\n", size, e as i32);
         return;
     }
@@ -1936,7 +1937,7 @@ pub fn rd_check() {
         bp.set_error(None);
         bp.clr(B_READ | B_WRITE | B_DONE | B_ERROR);
         bp.set(B_BUSY | B_READ | B_RAW);
-        (sw.d_strategy)(bp);
+        sw.strategy(IoBuf::Lent(bp));
         if biowait(bp).is_err() || bp.resid() != 0 {
             continue;
         }

@@ -84,6 +84,11 @@ use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
 use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef};
 use kernel::dev::cons::{CONSMAJOR, CnDev};
+use kernel::dev::diskmap::DiskmapDev;
+use kernel::dev::rd::RdDev;
+use kernel::dev::scsi::cd::CdDev;
+use kernel::dev::scsi::sd::SdDev;
+use kernel::dev::vnd::VndDev;
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::tty::TtyRef;
@@ -250,6 +255,16 @@ static PTS_ROW: PtsDev<BsdProcGlue> = PtsDev::NEW;
 static PTC_ROW: PtcDev<BsdProcGlue> = PtcDev::NEW;
 /// `/dev/ptm`, `cdev_ptm_init(NPTY,ptm)`.
 static PTM_ROW: PtmDev<BsdProcGlue> = PtmDev::NEW;
+/// sd(4), `cdev_disk_init(NSD,sd)` and `bdev_disk_init(NSD,sd)`.
+static SD_ROW: SdDev<BsdProcGlue> = SdDev::NEW;
+/// cd(4), `cdev_disk_init(NCD,cd)` and `bdev_disk_init(NCD,cd)`.
+static CD_ROW: CdDev<BsdProcGlue> = CdDev::NEW;
+/// vnd(4), `cdev_disk_init(NVND,vnd)` and `bdev_disk_init(NVND,vnd)`.
+static VND_ROW: VndDev<BsdProcGlue> = VndDev::NEW;
+/// rd(4), `cdev_disk_init(NRD,rd)` and `bdev_disk_init(NRD,rd)`.
+static RD_ROW: RdDev<BsdProcGlue> = RdDev::NEW;
+/// `/dev/diskmap`, `cdev_disk_init(1,diskmap)`.
+static DISKMAP_ROW: DiskmapDev<BsdProcGlue> = DiskmapDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -266,9 +281,26 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
             Some(row) => *row,
             None => legacy_cdev(maj),
         },
+        13 => &SD_ROW,
+        15 => &CD_ROW,
+        41 => &VND_ROW,
         AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+        47 => &RD_ROW,
         81 => &PTM_ROW,
+        90 => &DISKMAP_ROW,
         _ => legacy_cdev(maj),
+    }
+}
+
+/// The role of block major `maj` (as [`cdev_role_native`]): the disks the kernel has, by
+/// the majors both machines' `bdevsw[]` give them.
+pub fn bdev_role_native(maj: u32) -> &'static dyn BlockDevice<BsdProcGlue> {
+    match maj {
+        4 => &SD_ROW,
+        6 => &CD_ROW,
+        14 => &VND_ROW,
+        17 => &RD_ROW,
+        _ => legacy_bdev(maj),
     }
 }
 
@@ -441,8 +473,6 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
             b"wsdisplay" => crate::dev::wscons::wsdisplay::wsdisplayopen,
             b"wskbd" => crate::dev::wscons::wskbd::wskbdopen,
             b"wsmouse" => crate::dev::wscons::wsmouse::wsmouseopen,
-            b"sd" => crate::scsi::sd::sdopen,
-            b"cd" => crate::scsi::cd::cdopen,
             b"uhid" => crate::dev::usb::uhid::uhidopen,
             b"ucom" => crate::dev::usb::ucom::ucomopen,
             b"ugen" => crate::dev::usb::ugen::ugenopen,
@@ -570,6 +600,8 @@ mod tests {
         Tty,
         /// NULL (`0`): `spec_kqfilter` answers `EOPNOTSUPP`.
         Null,
+        /// `seltrue_kqfilter`: every read and write filter is ready.
+        Seltrue,
     }
 
     /// The `cdev_*_init` macros of `<sys/conf.h>` the native rows are written with: the
@@ -582,6 +614,7 @@ mod tests {
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
         ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
         ("cdev_ptm_init", "oci", "", DevKind::Other, 0, Kq::Null),
+        ("cdev_disk_init", "ocrwi", "", DevKind::Disk, 0, Kq::Seltrue),
         ("cdev_audio_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
     ];
 
@@ -615,8 +648,13 @@ mod tests {
         native::<CnDev<BsdProcGlue>>(0, "cdev_cn_init", "cn"),
         native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
         native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
+        native::<SdDev<BsdProcGlue>>(13, "cdev_disk_init", "sd"),
+        native::<CdDev<BsdProcGlue>>(15, "cdev_disk_init", "cd"),
+        native::<VndDev<BsdProcGlue>>(41, "cdev_disk_init", "vnd"),
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
+        native::<RdDev<BsdProcGlue>>(47, "cdev_disk_init", "rd"),
         native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
+        native::<DiskmapDev<BsdProcGlue>>(90, "cdev_disk_init", "diskmap"),
     ];
 
     fn macro_of(init: &str) -> &'static Macro {
@@ -712,6 +750,7 @@ mod tests {
                 Err(Errno::ENXIO),
                 "{init} {maj}: d_kqfilter"
             ),
+            Kq::Seltrue => assert_eq!(kqfilter_of(row, dev, p), Ok(()), "{init} {maj}: d_kqfilter"),
             Kq::Null => assert_eq!(
                 kqfilter_of(row, dev, p),
                 Err(Errno::EOPNOTSUPP),
@@ -794,6 +833,61 @@ mod tests {
             .collect();
         let named: Vec<u32> = NATIVE.iter().map(|n| n.maj).collect();
         assert_eq!(routed, named);
+    }
+
+    /// The disks' block majors (`bdevsw[]` of both machines' `conf.c`), with their character
+    /// majors.
+    const DISKS: [(u32, u32); 4] = [(4, 13), (6, 15), (14, 41), (17, 47)];
+
+    /// The block rows: a disk's is its driver's type, the one of its character row, and
+    /// answers as the table's does for a unit that is not there; every other major is the
+    /// legacy row.
+    #[test]
+    fn the_disks_block_rows_are_their_character_rows_drivers() {
+        let (_g, p) = crate::kern::vfs_subr::tests::setup();
+        // The buffers of d_strategy's step: a cache of this test's memory.
+        kernel::fs::bio::bio_test_reset();
+        kernel::fs::bufq::bufq_test_reset();
+        crate::sys::buf::bufinit();
+        for maj in 0..NMAJOR as u32 {
+            let row = bdev_role(maj);
+            let Some(&(_, cmaj)) = DISKS.iter().find(|d| d.0 == maj) else {
+                assert_eq!(row.row_type(), TypeId::of::<LegacyBdev>(), "{maj}");
+                continue;
+            };
+            assert_eq!(row.row_type(), cdev_role(cmaj).row_type(), "{maj}");
+            assert!(ptr::fn_addr_eq(bdevsw(maj).d_open, cdevsw(cmaj).d_open));
+            // Unit 62: past every driver's units.
+            let dev = makedev(maj, 1000);
+            let ask = |row: &dyn BlockDevice<BsdProcGlue>| {
+                (
+                    row.kind(),
+                    row.open(dev, 0, crate::sys::stat::S_IFBLK as i32, p),
+                    row.ioctl(dev, 0, &mut [0u8; 256], 0, p),
+                    row.dump(dev, 0, &[]),
+                    row.psize(dev),
+                    row.close(dev, 0, crate::sys::stat::S_IFBLK as i32, Some(p)),
+                )
+            };
+            assert_eq!(ask(row), ask(legacy_bdev(maj)), "{maj}");
+            assert_eq!(row.kind(), DevKind::Disk);
+            // d_strategy: ENXIO in the buffer, which comes back done, whether its owner's
+            // token or the buffer itself is given.
+            for lent in [false, true] {
+                let bp = crate::sys::buf::geteblk(512);
+                bp.set_dev(dev);
+                bp.set_blkno(0);
+                bp.set_bcount(512);
+                bp.set(crate::sys::buf::B_READ | crate::sys::buf::B_RAW);
+                row.strategy(if lent {
+                    IoBuf::Lent(bp)
+                } else {
+                    IoBuf::Token(crate::sys::buf::token_of(bp))
+                });
+                assert_eq!(crate::sys::buf::biowait(bp), Err(Errno::ENXIO), "{maj}");
+                crate::sys::buf::brelse(bp);
+            }
+        }
     }
 
     /// The serial slot (`cdevsw[maj] = pluartdev`): com's row answers its major until a

@@ -850,6 +850,13 @@ impl crate::machine::conf::Conf for Machine {
     ) -> &'static dyn kernel::dev::conf::CharDevice<crate::kern::proc_glue::BsdProcGlue> {
         crate::sys::specdev::cdev_role_native(maj)
     }
+
+    /// The native rows, every other major the legacy row over `BDEVSW`.
+    fn bdev_role(
+        maj: u32,
+    ) -> &'static dyn kernel::dev::conf::BlockDevice<crate::kern::proc_glue::BsdProcGlue> {
+        crate::sys::specdev::bdev_role_native(maj)
+    }
 }
 
 impl MachineProc for Machine {
