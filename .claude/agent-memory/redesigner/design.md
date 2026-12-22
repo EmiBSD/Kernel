@@ -563,3 +563,5 @@ metadata:
 - A C reply built by a size list then an unbounded fill: one export sequence against a sink trait run twice (sizer, bounded writer), `docs/IDIOMS.md` row (N8.6a).
 - `pub(in path)` names only an ancestor, so a constructor called from a sibling module stays `pub(super)`; the doc and the IDIOMS row then say who can make the type and that soundness rests on bounds-checked getters, not on privacy (N8.6a review).
 - A C struct overflow "fixed" by bounding a copy: check the C's field order and import order before claiming the reply keeps the C's layout (in `struct tdb` an overlong `tdb_dst` rewrites `tdb_src`, imported first) (N8.6a review).
+- Choosing between two `&mut T<'_>` parameters with a `match` fails (`&mut` is invariant in the inner lifetime): do the work in a closure taking `&mut T<'_>` and call it on either arm (N8.5e).
+- A C value whose configuration is immutable but whose few words are changed under readers (pf_default_rule's timeouts): the object stays immutable, the words a static of `AtomicCell`s read by one accessor that knows the exception (N8.5e).

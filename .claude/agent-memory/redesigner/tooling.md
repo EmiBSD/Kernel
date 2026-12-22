@@ -724,3 +724,4 @@ metadata:
 - agent-guard also refuses a command that edits in place (`sed -i`) anywhere when the same command reads a `reference/` path: read the C in its own command (N8.6a).
 - A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
 - A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
+- To commit a finished multi-file tree one module at a time: keep final copies in the scratch dir, restore `mod.rs` and `lineage.toml` from HEAD, and let one script put back each module's file, `mod` line and lineage block; run `just cargo fmt --all -- --check` before each commit, since the hook refuses and the next steps pile up on the index (N8.5e).

@@ -458,3 +458,6 @@ metadata:
 - A table test that must reach a limit of tens of thousands (pf's TAGID_MAX 50000) fills it in O(n) with a `#[cfg(test)]` method appending in order, then crosses the boundary through the public functions: 0.04 s against ~37 s.
 - Test data shared by the kernel's tests and `bsd`'s (a message generator, a check table) lives in the kernel file's CODE as `#[cfg(any(test, feature = "doubles"))] pub mod`; `bsd`'s tests see it through the kernel's `doubles` dev-dependency (N8.6a's differential test).
 - A seeded xorshift `Rng` method named `next` trips clippy's `should_implement_trait`: call it `next_u64` (N8.6a).
+- `ip_randomid` spins for ever while its table is empty (it never returns 0): a fixture whose code builds an IPv4 header calls `ip_randomid_init` once (`std::sync::Once`), as `in_pcb`'s and `pf::pd::testpd`'s do (N8.5e).
+- A test that spins keeps the machine lock for the whole session: run `cargo test` through a wrapper with a time limit; `sample <pid> 1` names the spinning function in one second (N8.5e).
+- pf's key lists put if-bound states at the head, so with `testpf::kif` (never `PFI_ALL`) the last state attached is the first found (N8.5e).
