@@ -812,3 +812,6 @@ metadata:
 - Count the `#[test]`s before the commit message is used, not in the same call: a wrong count in a message can only be corrected in a later one (N8.5i).
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
+- A waiter that polls the machine lock every 5 s loses it to one that polls every second, twice in a row: poll at 1 s (N8.6c1b).
+- "Do not merge branch X" holds until the coordinator lifts it, also once X is on main and a merge of main would bring it: ask, and go on with what was asked meanwhile (N8.6c1b).
+- A merge commit and a new test in one working tree: resolve and `git add` the conflicts, commit the index alone, then add the test, so the merge holds nothing but the merge (N8.6c1b).
