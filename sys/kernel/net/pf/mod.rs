@@ -25,6 +25,7 @@
 
 pub mod cksum;
 pub mod export;
+pub mod hdr;
 pub mod limiter;
 pub mod link;
 pub mod pd;
