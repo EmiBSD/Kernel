@@ -88,19 +88,17 @@
 //!   allocation of its own to fail.
 //! - `pf_create_anchor`'s parent is `None` for the main ruleset, as the C's
 //!   `ruleset->anchor` is NULL there.
-//! - `pf_remove_if_empty_ruleset` takes its handle by value and gives each one back before the
-//!   next level's: the anchors it frees do not drop their parents recursively.
+//! - An anchor holds its parent's handle while it is on the trees, and
+//!   `pf_remove_if_empty_ruleset` takes it out with the anchor: one kept past its removal (a
+//!   transaction's, a rule's) names no parent, where the C's pointer dangles once the parent
+//!   is freed, and its last handle frees it alone. The C reads `parent` of anchors on the
+//!   trees only (pf_ruleset.c:301, pf_ioctl.c:3147, :3179).
 //!
 //! ## Deviations
 //! - `PF_MAIN_ANCHOR` is an item of `PF_ANCHOR_PL` where the C's is a static: the pool's
 //!   `nout`, which `DIOCGETLIMIT`'s caller and `vmstat -m` see, counts one more than the C's,
 //!   and the hard limit of `PF_LIMIT_ANCHORS` leaves one anchor less. N8.5h, which wires the
 //!   limits, answers for it before N8.7's flip.
-//! - An anchor holds its parent's handle for as long as it lives, where the C's `parent`
-//!   pointer dangles once the parent is freed. So a handle kept past the removal (a
-//!   transaction's, a rule's) and dropped last frees the detached ancestors nested, about 48
-//!   bytes of stack a level and up to 480 levels, as much as a kernel stack holds. Nothing
-//!   keeps one yet; N8.5c and N8.5h, which add those holders, settle it before N8.7.
 //! - `pf_find_or_create_ruleset` keeps the anchors it made before the component that failed,
 //!   as the C does (`docs/OPENBSD_BUGS.md`).
 
@@ -289,11 +287,10 @@ pub fn pf_remove_if_empty_ruleset(w: &mut PfWrite, mut rs: PfAnchorRef) {
         PF_ANCHORS.remove(&mut **w, &rs);
         // The trees' reference: never the last, `rs` is held.
         drop(PoolArc::drop_parked(&*rs));
-        let Some(parent) = rs.parent.clone() else {
+        let Some(parent) = rs.parent.get_mut(&mut **w).take() else {
             return;
         };
         parent.children.remove(&mut **w, &rs);
-        // `rs` goes here, its parent held: a drop frees one anchor at most.
         rs = parent;
     }
 }
@@ -352,6 +349,11 @@ mod tests {
         assert!(PF_ANCHORS.is_empty(&**w));
     }
 
+    /// The parent of `a`.
+    fn parent(w: &PfWrite, a: &PfAnchor) -> Option<PfAnchorRef> {
+        a.parent.get(&**w).clone()
+    }
+
     fn paths(w: &PfWrite) -> Vec<Vec<u8>> {
         PF_ANCHORS
             .iter(&**w)
@@ -375,11 +377,13 @@ mod tests {
 
         let c = pf_find_or_create_ruleset(w, b"a/b/c\0junk").unwrap();
         assert_eq!((cstr(&c.path), cstr(&c.name)), (&b"a/b/c"[..], &b"c"[..]));
-        let b = c.parent.as_ref().unwrap();
+        let held_b = parent(w, &c).unwrap();
+        let b = &held_b;
         assert_eq!((cstr(&b.path), cstr(&b.name)), (&b"a/b"[..], &b"b"[..]));
-        let a = b.parent.as_ref().unwrap();
+        let held_a = parent(w, b).unwrap();
+        let a = &held_a;
         assert_eq!(cstr(&a.path), b"a");
-        assert!(a.parent.is_none(), "the main ruleset is no parent");
+        assert!(parent(w, a).is_none(), "the main ruleset is no parent");
         assert_eq!(PoolArc::count(&c), 2, "the trees' and the test's");
 
         // Found again, with or without leading slashes; the intermediate ones exist too.
@@ -401,7 +405,7 @@ mod tests {
         // A sibling shares the existing prefix; the slashes before what is made are skipped,
         // and one that ends the path adds nothing.
         let d = pf_find_or_create_ruleset(w, b"a/d").unwrap();
-        assert!(PoolArc::ptr_eq(d.parent.as_ref().unwrap(), a));
+        assert!(PoolArc::ptr_eq(&parent(w, &d).unwrap(), a));
         let e = pf_find_or_create_ruleset(w, b"a//e/").unwrap();
         assert_eq!(cstr(&e.path), b"a/e");
         assert!(PoolArc::ptr_eq(
@@ -409,7 +413,7 @@ mod tests {
             a
         ));
         assert_eq!(PF_ANCHOR_PL.nout(), nout + 5);
-        drop((c, d, e));
+        drop((c, d, e, held_b, held_a));
         clear(w);
         assert_eq!(PF_ANCHOR_PL.nout(), nout);
     }
@@ -465,7 +469,9 @@ mod tests {
         let mut w = pf_lock();
         let w = &mut w;
         let ab = pf_find_or_create_ruleset(w, b"col/b").unwrap();
-        assert!(pf_create_anchor(w, ab.parent.as_ref(), b"b").is_none());
+        let col = parent(w, &ab);
+        assert!(pf_create_anchor(w, col.as_ref(), b"b").is_none());
+        drop(col);
         PF_STATUS.debug.set(debug);
         let line = "<5>pf: pf_create_anchor: RB_INSERT to global 'col/b' 'b' collides with \
                     'col/b' 'b'\n";
@@ -482,13 +488,14 @@ mod tests {
         let mut w = pf_lock();
         let w = &mut w;
         let ab = pf_find_or_create_ruleset(w, b"a/b").unwrap();
+        let a = parent(w, &ab).unwrap();
         for (path, rs, rest) in [
             (&b"a/b/x/y"[..], &ab, &b"/x/y"[..]),
             (b"a/b/x/y\0/z", &ab, b"/x/y"),
             (b"//a/b/", &ab, b"/"),
             (b"a/b//x", &ab, b"//x"),
             (b"//a/b", &ab, b"a/b"),
-            (b"a/q", ab.parent.as_ref().unwrap(), b"/q"),
+            (b"a/q", &a, b"/q"),
             (b"q/r", main(), b"q/r"),
             (b"//q/r", main(), b"//q/r"),
             (b"//", main(), b""),
@@ -510,7 +517,7 @@ mod tests {
         let mut w = pf_lock();
         let w = &mut w;
         let c = pf_find_or_create_ruleset(w, b"a/b/c").unwrap();
-        let b = c.parent.clone().unwrap();
+        let b = parent(w, &c).unwrap();
 
         // Its child keeps b; then the rules that call it, once c is gone.
         pf_remove_if_empty_ruleset(w, b.clone());
@@ -558,26 +565,29 @@ mod tests {
         let nout = PF_ANCHOR_PL.nout();
         let mut w = pf_lock();
         let w = &mut w;
-        let t = pf_find_or_create_ruleset(w, b"t").unwrap();
+        let t = pf_find_or_create_ruleset(w, b"p/t").unwrap();
         // A transaction holds the anchor (`pf_anchor_take`): removal takes it off the trees,
         // the last handle frees it.
         pf_remove_if_empty_ruleset(w, t.clone());
-        assert!(pf_find_anchor(w, b"t").is_none());
+        assert!(pf_find_anchor(w, b"p/t").is_none());
+        // Its parent is gone too, and it names none.
         assert_eq!((PoolArc::count(&t), PF_ANCHOR_PL.nout()), (1, nout + 1));
+        assert!(parent(w, &t).is_none());
         // An anchor of the same path is another one.
-        let again = pf_find_or_create_ruleset(w, b"t").unwrap();
+        let again = pf_find_or_create_ruleset(w, b"p/t").unwrap();
         assert!(!PoolArc::ptr_eq(&t, &again));
         drop(t);
         pf_remove_if_empty_ruleset(w, again);
         assert_eq!(PF_ANCHOR_PL.nout(), nout);
     }
 
-    /// The deepest path pf accepts goes on a stack of the kernel's size: the climb frees one
-    /// anchor at a time. The leaf's last handle dropped after the climb instead would free its
-    /// 479 ancestors nested, some 23 KB of frames, and end this test's process.
+    /// The deepest path pf accepts goes on a stack of the kernel's size, with a handle of its
+    /// leaf dropped after the climb, as `pf_rm_rule` drops its rule's: an anchor off the trees
+    /// holds no parent. Were the parents kept, that drop would free 480 anchors nested, some
+    /// 23 KB of frames, and end this test's process.
     #[test]
     fn the_deepest_chain_is_removed_without_recursion() {
-        /// What is above the climb on the stack: `std` gives 28 KB for the 16 asked.
+        /// What is above the calls on the stack: `std` gives 28 KB for the 16 asked.
         const ABOVE: usize = 10 * 1024;
         let _turn = setup();
         let nout = PF_ANCHOR_PL.nout();
@@ -590,7 +600,9 @@ mod tests {
             .stack_size(16 * 1024)
             .spawn(move || {
                 let above = core::hint::black_box([0u8; ABOVE]);
-                pf_remove_if_empty_ruleset(&mut pf_lock(), leaf);
+                pf_remove_if_empty_ruleset(&mut pf_lock(), leaf.clone());
+                assert_eq!(PF_ANCHOR_PL.nout(), nout + 1);
+                drop(leaf);
                 core::hint::black_box(&above);
             })
             .unwrap()

@@ -165,7 +165,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `sk_reverse` | a load; `atomic_cas_ptr` after a `pf_state_key_ref`, the loser's unref | `ArcSlot::get` (the binding's compare and an acquire load); `set_if_none` after a check of the slot, so a race seen lost costs no count | the binding's compare per access |
 | `pf_create_anchor` (N8.5b) | `pool_get`, `RB_INSERT` twice, `refcnt_init` | `get_homed`, `PinTree::insert` twice, `PoolArc::park` | the parent's handle (one add); the caller's handle beside the trees' |
 | `pf_find_ruleset`, `pf_get_leaf_ruleset` (N8.5b) | a pointer | a handle (`PoolArc::from_ref`) | one count pair, ioctl paths only |
-| `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, the parent's handle | one count pair |
+| `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, `parent.take()` | the anchor's handle of its parent, given back (one count) |
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |

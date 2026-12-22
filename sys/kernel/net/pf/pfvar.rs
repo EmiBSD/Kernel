@@ -103,8 +103,9 @@
 //!   operand names, `[I]`; the counts the C writes into the union on the way out are the
 //!   handle's to give.
 //! - `pf_anchor` ([`PfAnchor`]): two `PinTreeEntry`s (the global tree, its parent's children,
-//!   both PF), `parent`, `name`, `path` `[I]`, `children` a `PinTree` (PF), `refcnt` and
-//!   `match` in `run` (PF), `ref` the handle's count; its ruleset is a member, so the C's
+//!   both PF), `name`, `path` `[I]`, `parent` a cell of PF (set at the making, taken at the
+//!   removal), `children` a `PinTree` (PF), `refcnt` and `match` in `run` (PF), `ref` the
+//!   handle's count; its ruleset is a member, so the C's
 //!   `rs->anchor` back pointer is the anchor itself and the main ruleset is the main anchor's
 //!   (`PF_MAIN_ANCHOR`, a `OnceStatic<PfAnchorRef>`).
 //! - `pf_ruleset` ([`PfRuleset`]): `queues[2]` two `PinList`s on PF, `active` and `inactive`
@@ -455,8 +456,10 @@ pub struct PfAnchor {
     pub entry_global: PinTreeEntry<PfAnchor>,
     /// `entry_node`: its parent's `children` (PF).
     pub entry_node: PinTreeEntry<PfAnchor>,
-    /// `parent`.
-    pub parent: Option<PfAnchorRef>,
+    /// `parent` (PF): `None` at the top, and once the anchor is off the trees. An anchor on
+    /// them keeps its parent on them (`children` is not empty), so one that is off holds no
+    /// other: the last handle of an anchor frees that anchor alone, never a chain.
+    pub parent: ExclGuarded<Option<PfAnchorRef>>,
     /// `children` (PF).
     pub children: PinTree<PfAnchorNode>,
     /// `name`.
@@ -478,16 +481,17 @@ impl PfAnchor {
         name: [u8; PF_ANCHOR_NAME_SIZE],
         path: [u8; PATH_MAX],
     ) -> Self {
+        let id = pf_lock_id();
         Self {
             home: PoolHome::new(),
             entry_global: PinTreeEntry::new(),
             entry_node: PinTreeEntry::new(),
-            parent,
+            parent: ExclGuarded::keyed(id, PF_PART_RUN, parent),
             children: PinTree::new(),
             name,
             path,
             ruleset: PfRuleset::new(),
-            run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfAnchorRun::default()),
+            run: ExclGuarded::keyed(id, PF_PART_RUN, PfAnchorRun::default()),
         }
     }
 }
