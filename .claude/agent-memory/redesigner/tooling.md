@@ -759,3 +759,4 @@ metadata:
 - Before a record says that neither copy has a device or an option, `ls sys/bsd/<dir>`: `bsd` has no cargo feature for many options because they are always on (pflog(4), N8.5g1).
 - `cargo xtask lz trace` takes one colon (`sys/net/pf.rs:pf_translate`); with `::` it answers "not found in native" for everything (N8.5g1).
 - Clippy does not see a `#[cfg(all(test, ..))] mod tests` as test code: `unwrap` in its helpers (not in its `#[test]` functions) is a finding; use an `Option` field as it is or `unwrap_or_default` (N8.5g1).
+- A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
