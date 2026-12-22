@@ -141,7 +141,8 @@
 //!   one with no port of it tried, for the types and pools of 773.
 //! - `af-to` to an IPv4 destination by a prefix length that no mapping has gives no
 //!   translation, so the packet is dropped; the C sends it to what its stack held
-//!   (`docs/OPENBSD_BUGS.md` 735).
+//!   (`docs/OPENBSD_BUGS.md` 735, fixed by decision 67). For an IPv6 destination the prefix
+//!   itself is used, kept as the C.
 //! - Kept as the C, since a peer or the packet's sender would see it: `af-to` from IPv6 to a
 //!   table takes the prefix length from the bytes of the table's name (736) and searches its
 //!   port among the states of the untranslated destination (737); a `least-states` pool keeps
