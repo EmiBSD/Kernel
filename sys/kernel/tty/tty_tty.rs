@@ -281,6 +281,7 @@ mod tests {
     use crate::fs::vnode::{IO_NDELAY, REVOKEALL, VT_NON, VnodeKind, VopsId, Vtype::VCHR};
     use crate::fs::vops::{vop_close, vop_revoke};
     use crate::proc::cred::{CredRef, Ucred};
+    use crate::proc::prot::sys_setsid;
     use crate::proc::{
         SessionRef, enternewpgrp, enterthispgrp, killjobc, pgrp_alloc, process_alloc,
         session_alloc, thread_alloc,
@@ -597,6 +598,47 @@ mod tests {
         assert_eq!(row_ioctl(p, TIOCCHKVERAUTH, 0), Err(Errno::EPERM));
         assert!(!session(p).s_verauthto.pending());
         assert_eq!(row_ioctl(m, TIOCCLRVERAUTH, 0), Ok(()), "again");
+    }
+
+    /// OPENBSD_BUGS 611: a session that ends verified leaves nothing to the next one made on
+    /// its pool item, a refused `setsid(2)`'s included.
+    #[test]
+    fn a_new_session_on_a_used_item_verifies_nobody() {
+        let (_g, p) = leader();
+        crate::testutil::set_pool_recycle_here(true);
+        // Sessions as the C's SESSRELE leaves them: the timeout gone, the two words not.
+        let ended: std::vec::Vec<_> = (0..64).map(|_| session_alloc::<G>()).collect();
+        let used: std::vec::Vec<_> = ended
+            .iter()
+            .map(|sess| {
+                sess.s_verauthuid.set(1000);
+                sess.s_verauthppid.set(77);
+                sess.addr()
+            })
+            .collect();
+        drop(ended);
+        assert_eq!(sys_setsid(p), Err(Errno::EPERM), "p leads its group");
+        // The pool chooses the item, so as many are taken again and one on a used item kept.
+        let mut again: std::vec::Vec<_> = (0..64).map(|_| session_alloc::<G>()).collect();
+        for sess in &again {
+            assert_eq!((sess.s_verauthuid.get(), sess.s_verauthppid.get()), (0, 0));
+        }
+        let i = again.iter().position(|sess| used.contains(&sess.addr()));
+        let sess = again.swap_remove(i.expect("a used item taken again"));
+        drop(again);
+        crate::testutil::set_pool_recycle_here(false);
+        // The same user under the same parent, in that session.
+        let q = process(9, 77);
+        let mut ids = Ucred::new();
+        ids.cr_ruid.set(1000);
+        drop(q.set_cred(CredRef::new(ids)));
+        enternewpgrp(q.process_ref(), pgrp_alloc::<G>(()), Some(sess));
+        let _vp = terminal(q);
+        assert_eq!(row_ioctl(q, TIOCCHKVERAUTH, 0), Err(Errno::EPERM));
+        // The words are what the ioctl reads.
+        session(q).s_verauthuid.set(1000);
+        session(q).s_verauthppid.set(77);
+        assert_eq!(row_ioctl(q, TIOCCHKVERAUTH, 0), Ok(()));
     }
 
     /// T5: the leader's exit revokes the terminal: the session has none left, whoever still

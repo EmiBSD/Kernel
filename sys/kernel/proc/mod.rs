@@ -164,6 +164,9 @@
 //!   verified authentication may outlast its seconds by what the thread is still doing, which
 //!   is one function at a time (`nd6_timer` and `nd6_slowtimo` sleep there for the net lock).
 //!   Until then `TIOCCHKVERAUTH` still answers 0, and doas(1) may renew it.
+//! - A new session has nothing verified. The C's `enternewpgrp` leaves `s_verauthuid` and
+//!   `s_verauthppid` as the pool item's last session had them (OPENBSD_BUGS 611, fixed:
+//!   [`Session::new`] writes every member).
 //! - `proc_printit`, `db_kill_cmd`, `db_stop_cmd`, `db_show_all_procs` (the real ddb) and
 //!   `pgrpdump` (`DEBUG`) are not ported (LZ's gaps, kept).
 //!
