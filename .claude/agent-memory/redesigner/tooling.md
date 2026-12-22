@@ -730,6 +730,7 @@ metadata:
 - `lz check` takes an `[[extra]]` with `upstream` under `regress/` as under `sys/`: the notice whole, the `//! Upstream:` line with OpenBSD's pin; no `[[module.fn]]` rows (N8.2).
 - A one-check fix of behaviour in a `bsd` file is not `adapted` (nothing at a call site changed): the row becomes `redesigned` with `unsafe_left` (U34), loses `adapted_by`, and the file gains its `//! LZ:` line and a `## Redesign`; list the fns whose lines hold `unsafe` with a ten-line script, `lz check` confirms both directions (N8.6a2).
 - A missing NULL or bounds test in a C function is an OPENBSD_BUGS row only after every caller was read for the check it makes first: row 489 was withdrawn because `pfkeyv2_dosend` refuses the message before `import_flow` (N8.6a2).
+- To commit a finished multi-file tree one module at a time: keep final copies in the scratch dir, restore `mod.rs` and `lineage.toml` from HEAD, and let one script put back each module's file, `mod` line and lineage block; run `just cargo fmt --all -- --check` before each commit, since the hook refuses and the next steps pile up on the index (N8.5e).
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
@@ -738,3 +739,5 @@ metadata:
 - `lz trace` takes `<LZ path>:<item>`, one colon; with `::` it answers "not found in native" (N8.6c1a).
 - `clippy -p kernel --all-targets --features doubles` stops in `crypto`'s `testutil` (`expect` denied outside tests), so the tests of `kernel` cannot be linted that way; `just clippy`'s own form is `clippy -p kernel` without targets, and clippy 1.99 wants `as_chunks` for `chunks_exact(CONST)` (N8.6c1a).
 - With six agents on the machine lock a wait took an hour: put every run of the end in one `hold.sh` with stages and never queue a tests-only hold first (N8.6c1a).
+- Clippy of one crate whose dependency already fails: `just cargo clippy -p kernel --no-deps -- -D warnings` (host and `--target aarch64-emibsd-none-softfloat`) reaches the crate's own findings; report the dependency's (N8.5e).
+- Clippy's fix for `|p| match p { &E::A(ref x) => .. }` (drop `&` and `ref`) does not infer in a closure: write a nested `fn f(p: &E) -> Option<&T>`; `core::ptr::eq(&**h, x)` is `&raw const **h` (N8.5e).
