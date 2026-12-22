@@ -135,9 +135,10 @@
 //!   490). No such address reaches either any more: `pfkeyv2_parsemessage` refuses it (the
 //!   user's decision 60). For every address it accepts the bytes are the C's.
 //! - `export_address` of an `sa_len` of 0 writes nothing after its header; the C's `sa_family`
-//!   store lands one byte into whatever follows (the next extension, or past the buffer when
-//!   the address is the last, as in `pfkeyv2_expire`). That byte is a 0 the next extension
-//!   writes over, so no reply differs.
+//!   store lands one byte into whatever follows, always a 0. In `pfkeyv2_get` that is the next
+//!   extension, whose header writes over it; in `pfkeyv2_expire`, where the destination is the
+//!   last, it is past the buffer, and with a 16-byte source in the next `malloc` chunk
+//!   (`docs/OPENBSD_BUGS.md` row 495). No reply differs.
 //! - `import_identities` returns the shared identities (the C writes `*ids`); the identity
 //!   allocations are `malloc(M_CREDENTIALS)` as in C, with `M_WAITOK` failures a panic.
 //! - `import_flow` masks the flow's addresses in place in the message (`rt_maskedcopy`), as

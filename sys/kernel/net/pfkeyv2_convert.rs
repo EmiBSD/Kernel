@@ -145,7 +145,8 @@
 //!   parser accepts is imported and exported as the C does.
 //! - `export_address` of an `sa_len` of 0 writes no byte past its 8-byte header, where the
 //!   C's `sa_family` store lands one byte into whatever follows (the next extension's length,
-//!   written over by it, or one byte past the buffer). Such an address is one never imported
+//!   written over by it, or past the buffer in `pfkeyv2_expire`, whose last extension is an
+//!   address: `docs/OPENBSD_BUGS.md` row 495). Such an address is one never imported
 //!   (a family-0 address of `sa_len` 0 leaves the TDB's zeroed union as it was), so the C
 //!   stores a 0 there and the reply's bytes are the same. The parser refuses an `sa_len`
 //!   from 1 to 8, but the C's store for an `sa_len` of 1 is kept all the same.
