@@ -466,6 +466,7 @@ pub fn pf_match_uid(op: u8, a1: Uid, a2: Uid, u: Uid) -> bool {
 pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
     (g != Gid::MAX || op == PF_OP_EQ || op == PF_OP_NE) && pf_match(op, a1, a2, g)
 }
+
 /// `pf_tbladdr_setup`: what the operand `aw` of a rule of the ruleset `rs` names, a table
 /// attached to it, made when there is none (`wait`: `PR_WAITOK` or `PR_NOWAIT`); no object
 /// for an operand of another kind. `None` when there is no memory.
@@ -572,6 +573,7 @@ pub fn pf_rm_rule(w: &mut PfWrite, q: Option<&PinList<PfRuleEntries>>, rule: &Pf
         pf_remove_anchor(w, anchor);
     }
 }
+
 /// A rule that holds one of everything a rule can hold, for the tests of its release.
 #[cfg(test)]
 pub(crate) mod testrule {
