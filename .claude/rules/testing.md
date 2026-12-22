@@ -98,6 +98,12 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
+   list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
+   called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
+   differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
+   `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
+   process and never freed;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by

@@ -21,6 +21,7 @@
 //! by nothing outside this directory until N8.7's flip (docs/SCAFFOLDING.md).
 
 pub mod pf_if;
+pub mod pf_osfp;
 pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;

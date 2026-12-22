@@ -15641,6 +15641,70 @@ native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_osfp.rs"
+crate = "kernel"
+lz = ["sys/net/pf_osfp.rs"]
+status = "redesigned"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
+native = ["PF_OSFP", "sys/bsd/net/pf_osfp.rs::PF_OSFP_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::InAddrFmt"
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt", "sys/bsd/net/pf_osfp.rs::InAddrFmt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::SrcName"
+native = ["pf_osfp_fingerprint_hdr", "sys/bsd/net/pf_osfp.rs::SrcName"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_pool_get"
+native = []
+kind = "dropped"
+reason = "BoxPool::get with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_copy"
+native = []
+kind = "dropped"
+reason = "a new fingerprint is made once from the PfOsfpKey the ioctl gave, which is plain data"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"
+native = ["PfOsfpEntry::of_ioctl", "sys/bsd/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_first_names"
+native = ["PfOsFingerprint::first_names", "sys/bsd/net/pf_osfp.rs::pf_osfp_first_names"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::mod_dc"
+native = ["mark", "sys/bsd/net/pf_osfp.rs::mod_dc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_insert"
+native = ["pf_osfp_add", "sys/bsd/net/pf_osfp.rs::pf_osfp_insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_find"
+native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window", "sys/bsd/net/pf_osfp.rs::pf_osfp_find"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"
+native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options", "sys/bsd/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]
@@ -15775,6 +15839,26 @@ kind = "split"
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
 native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsfpEntry"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry", "sys/bsd/net/pfvar.rs::PfOsfpEntry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsFingerprint"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint", "sys/bsd/net/pfvar.rs::PfOsFingerprint"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_entry_eq"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq", "sys/bsd/net/pfvar.rs::pf_osfp_entry_eq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_unpack"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack", "sys/bsd/net/pfvar.rs::pf_osfp_unpack"]
 kind = "moved"
 
 [[module]]
