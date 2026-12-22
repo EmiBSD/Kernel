@@ -15637,6 +15637,29 @@ native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::nd_ns"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/net/pf/cksum.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the one's complement fixups and the patches of a field with its checksum; a field is a PfLoc or, in the _at forms, bytes the caller holds; the unaligned patches choose the word or the byte path by the offset's parity"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_cksum_fixup_pd"
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_pd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_cksum_fixup_a_pd"
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_a_pd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::neg"
+native = []
+kind = "dropped"
+reason = "Rust's ! on a u16"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
