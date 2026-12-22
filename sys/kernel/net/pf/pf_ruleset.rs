@@ -69,8 +69,10 @@
 //! Names and paths are C strings: a function takes bytes and reads them to their first NUL, or
 //! to their end when there is none.
 //!
-//! `pf_anchor_setup` and `pf_anchor_copyout` are N8.5c's and `pf_remove_anchor` is N8.5e's,
-//! which add them here; until N8.7 `bsd`'s run.
+//! A rule calls an anchor by name, absolute (`/a/b`), or relative to its own ruleset (`b`,
+//! `../c`), all the anchors under it when the name ends in `/*`: [`pf_anchor_setup`] finds or
+//! makes the anchor and counts the call, [`pf_anchor_copyout`] gives the name back, and
+//! [`pf_remove_anchor`] is the call's end. Until N8.7 `bsd`'s file runs.
 //!
 //! ## Redesign
 //! - The two trees share one parked reference, the one the C's `refcnt_init` counts for them.
@@ -93,8 +95,21 @@
 //!   transaction's, a rule's) names no parent, where the C's pointer dangles once the parent
 //!   is freed, and its last handle frees it alone. The C reads `parent` of anchors on the
 //!   trees only (pf_ruleset.c:301, pf_ioctl.c:3147, :3179).
+//! - `pf_anchor_setup` answers a [`PfAnchorCall`], the three members the C writes into its
+//!   rule: a kernel rule is made whole, with its anchor in it. It cuts the name and the
+//!   ruleset's path by slices, and allocates only the join of a relative name with a path; the
+//!   C copies every name into a `MAXPATHLEN` buffer.
+//! - `pf_anchor_copyout` appends where it left off, on slices of the two paths, where the C
+//!   copies one of them and measures its result again at every `../`; it has no allocation to
+//!   fail.
+//! - `pf_remove_anchor` lends the rule's handle and leaves it in the rule, whose drop gives it
+//!   back: its one caller frees the rule next (`pf_ioctl.c:410`).
 //!
 //! ## Deviations
+//! - `pf_remove_anchor` of a rule without an anchor does nothing in the C; here the caller has
+//!   one or does not call.
+//! - `anchor_relative` is 8 bits and wraps, as the C's: a name with 255 or more `../` is given
+//!   back as another, or not at all (`docs/OPENBSD_BUGS.md`).
 //! - `PF_MAIN_ANCHOR` is an item of `PF_ANCHOR_PL` where the C's is a static: the pool's
 //!   `nout`, which `DIOCGETLIMIT`'s caller and `vmstat -m` see, counts one more than the C's,
 //!   and the hard limit of `PF_LIMIT_ANCHORS` leaves one anchor less. N8.5h, which wires the
@@ -104,6 +119,7 @@
 
 use core::fmt;
 
+use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::mem::pool::{PR_LIMITFAIL, PR_WAITOK, PoolArc};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
@@ -112,9 +128,23 @@ use sysdefs::net::pfvar::{PF_ANCHOR_MAXPATH, PF_ANCHOR_NAME_SIZE};
 use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pfvar::{
-    PF_ANCHOR_PL, PF_ANCHORS, PF_MAIN_ANCHOR, PF_STATUS, PfAnchor, PfAnchorRef, cstr,
+    PF_ANCHOR_PL, PF_ANCHORS, PF_MAIN_ANCHOR, PF_STATUS, PfAnchor, PfAnchorRef, PfRule, cstr,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
+
+/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
+const M_PF: i32 = 6;
+
+/// How a rule calls an anchor: what [`pf_anchor_setup`] puts in a rule.
+#[must_use = "the call is counted: a rule takes it, or `pf_remove_anchor` ends it"]
+pub struct PfAnchorCall {
+    /// `anchor`: `None` for a rule that calls none.
+    pub anchor: Option<PfAnchorRef>,
+    /// `anchor_relative`: 0 for an absolute name, or 1 and one more for each `../` of it.
+    pub relative: u8,
+    /// `anchor_wildcard`: 1 for a name that ends in `/*`.
+    pub wildcard: u8,
+}
 
 /// `DPFPRINTF(n, ...)`: one line of `log(9)` at level `n` when `pf_status.debug` asks for it.
 pub(super) fn dpfprintf(n: i32, args: fmt::Arguments<'_>) {
@@ -307,6 +337,143 @@ fn pf_anchor_in_use(w: &PfWrite, rs: &PfAnchor) -> bool {
         || rs.ruleset.queues.iter().any(|q| !q.is_empty(w))
         || rules.inactive.open.get() != 0
 }
+
+/// `path` without its last component and the slash before it; empty for one component.
+fn dirname(path: &[u8]) -> &[u8] {
+    &path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)]
+}
+
+/// `pf_anchor_setup`: the call of the anchor `name` by a rule of the ruleset `s`, the anchor
+/// made when it did not exist, and counted in its `refcnt`. An empty name calls none.
+/// `EINVAL`, the errno the C's callers give its 1, for a `../` above the root, for the main
+/// ruleset, for a path that cannot be made and for no memory. May sleep with `PF_LOCK` held.
+pub fn pf_anchor_setup(
+    w: &mut PfWrite,
+    s: &PfAnchorRef,
+    name: &[u8],
+) -> Result<PfAnchorCall, Errno> {
+    let name = cstr(name);
+    if name.is_empty() {
+        return Ok(PfAnchorCall {
+            anchor: None,
+            relative: 0,
+            wildcard: 0,
+        });
+    }
+
+    let joined;
+    let (path, relative) = if let Some(path) = name.strip_prefix(b"/") {
+        (cut(path), 0)
+    } else {
+        let (mut base, mut name, mut relative) = (cstr(&s.path), name, 1u8);
+        while let Some(rest) = name.strip_prefix(b"../") {
+            if base.is_empty() {
+                dpfprintf(LOG_NOTICE, format_args!("pf_anchor_setup: .. beyond root"));
+                return Err(Errno::EINVAL);
+            }
+            base = dirname(base);
+            relative = relative.wrapping_add(1);
+            name = rest;
+        }
+        if base.is_empty() {
+            (cut(name), relative)
+        } else {
+            joined = join(base, name).ok_or(Errno::EINVAL)?;
+            (&joined[..], relative)
+        }
+    };
+    let (path, wildcard) = match path.strip_suffix(b"/*") {
+        Some(path) => (path, 1),
+        None => (path, 0),
+    };
+
+    let anchor = pf_find_or_create_ruleset(w, path).filter(|rs| !is_main(rs));
+    let Some(anchor) = anchor else {
+        dpfprintf(LOG_NOTICE, format_args!("pf_anchor_setup: ruleset"));
+        return Err(Errno::EINVAL);
+    };
+    let refcnt = &anchor.run.get(&**w).refcnt;
+    refcnt.set(refcnt.get() + 1);
+    Ok(PfAnchorCall {
+        anchor: Some(anchor),
+        relative,
+        wildcard,
+    })
+}
+
+/// `base/name`, cut as `strlcat` cuts it in a `MAXPATHLEN` buffer. `None` for no memory.
+fn join(base: &[u8], name: &[u8]) -> Option<MArray<u8>> {
+    let n = (base.len() + 1 + name.len()).min(PATH_MAX - 1);
+    let mut bytes = base.iter().chain(b"/").chain(name);
+    MArray::new(M_PF, M_WAITOK | M_CANFAIL, n, |_| {
+        bytes.next().copied().unwrap_or_default()
+    })
+}
+
+/// `pf_anchor_copyout`: the name by which the rule `r` of the ruleset `rs` calls its anchor,
+/// into `call`, as [`pf_anchor_setup`] was given it; empty when it calls none. `EBUSY`, the
+/// errno the C's caller gives its 1, when the anchor is not where the rule's `../` say.
+pub fn pf_anchor_copyout(
+    rs: &PfAnchorRef,
+    r: &PfRule,
+    call: &mut [u8; PATH_MAX],
+) -> Result<(), Errno> {
+    let mut len = 0;
+    let mut put = |part: &[u8]| {
+        let n = part.len().min(PATH_MAX - 1 - len);
+        call[len..len + n].copy_from_slice(&part[..n]);
+        len += n;
+        call[len] = 0;
+        len
+    };
+    put(b"");
+    let Some(anchor) = &r.anchor else {
+        return Ok(());
+    };
+    let path = cstr(&anchor.path);
+    if r.wire.anchor_relative == 0 {
+        put(b"/");
+        put(path);
+    } else {
+        let mut base = cstr(&rs.path);
+        for _ in 1..r.wire.anchor_relative {
+            base = dirname(base);
+            put(b"../");
+        }
+        let Some(below) = path.strip_prefix(base) else {
+            dpfprintf(
+                LOG_NOTICE,
+                format_args!("pf_anchor_copyout: '{}' '{}'", Str(base), Str(path)),
+            );
+            return Err(Errno::EBUSY);
+        };
+        // Without the slash after a base that is not the root.
+        let slash = usize::from(!base.is_empty()).min(below.len());
+        put(&below[slash..]);
+    }
+    if r.wire.anchor_wildcard != 0 {
+        let named = put(b"") != 0;
+        put(if named { b"/*" } else { b"*" });
+    }
+    Ok(())
+}
+
+/// `pf_remove_anchor`: ends a rule's call of `anchor`, and takes the anchor off the trees when
+/// that left it empty. A count that is not there is logged and changes nothing.
+pub fn pf_remove_anchor(w: &mut PfWrite, anchor: &PfAnchorRef) {
+    let refcnt = &anchor.run.get(&**w).refcnt;
+    if refcnt.get() <= 0 {
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!("pf_remove_anchor: broken refcount"),
+        );
+        return;
+    }
+    refcnt.set(refcnt.get() - 1);
+    if refcnt.get() == 0 {
+        pf_remove_if_empty_ruleset(w, anchor.clone());
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -315,12 +482,16 @@ mod tests {
     // Carried from `bsd`'s pf_ruleset.rs (`find_or_create_builds_the_chain`,
     // `leaf_ruleset_of_a_partial_path`, `remove_if_empty_climbs_to_the_root`,
     // `transaction_reference_outlives_removal`), and the bounds, the collision's line and the
-    // climb's stack. `anchor_setup_and_copyout` is N8.5c's, with its functions.
+    // climb's stack; `anchor_setup_and_copyout` in a table, with the bounds and oddities of
+    // the names.
 
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use sysdefs::net::pfvar::PfRuleWire;
+
     use super::*;
+    use crate::net::pf::pfvar::{PF_RULE_PL, PfAddrHandle, PfPool, PfRuleHandles, PfRuleRef};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
 
@@ -347,6 +518,34 @@ mod tests {
             pf_remove_if_empty_ruleset(w, leaf);
         }
         assert!(PF_ANCHORS.is_empty(&**w));
+    }
+
+    /// A rule with the call `call` in it.
+    fn calling(call: PfAnchorCall) -> PfRuleRef {
+        let none = || PfPool::new(PfAddrHandle::None, None, 0);
+        let mut wire = PfRuleWire::zeroed();
+        wire.anchor_relative = call.relative;
+        wire.anchor_wildcard = call.wildcard;
+        let handles = PfRuleHandles {
+            src: PfAddrHandle::None,
+            dst: PfAddrHandle::None,
+            nat: none(),
+            rdr: none(),
+            route: none(),
+            kif: None,
+            rcv_kif: None,
+            anchor: call.anchor,
+            overload_tbl: None,
+        };
+        PF_RULE_PL
+            .get_homed(PR_WAITOK, || PfRule::new(wire, handles))
+            .unwrap()
+    }
+
+    /// `pf_anchor_copyout` into a buffer that held something else.
+    fn copyout(rs: &PfAnchorRef, r: &PfRule) -> Result<Vec<u8>, Errno> {
+        let mut call = [b'#'; PATH_MAX];
+        pf_anchor_copyout(rs, r, &mut call).map(|()| cstr(&call).to_vec())
     }
 
     /// The parent of `a`.
@@ -609,6 +808,229 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(PF_ANCHOR_PL.nout(), nout);
+    }
+
+    /// Every form of a call, from the main ruleset and from `a/b/c`: the anchor it names, how,
+    /// and the name given back.
+    #[test]
+    fn calls_are_set_up_and_copied_out() {
+        let _turn = setup();
+        let nout = PF_ANCHOR_PL.nout();
+        let mut w = pf_lock();
+        let w = &mut w;
+        let abc = pf_find_or_create_ruleset(w, b"a/b/c").unwrap();
+        abc.run.get(&**w).refcnt.set(1);
+        for (from, name, path, relative, wildcard, back) in [
+            (main(), &b"x"[..], &b"x"[..], 1, 0, &b"x"[..]),
+            (main(), b"x/y/z", b"x/y/z", 1, 0, b"x/y/z"),
+            (main(), b"/x", b"x", 0, 0, b"/x"),
+            (main(), b"x/*", b"x", 1, 1, b"x/*"),
+            (main(), b"/x/y/*", b"x/y", 0, 1, b"/x/y/*"),
+            (main(), b"x\0/*", b"x", 1, 0, b"x"),
+            (&abc, b"d", b"a/b/c/d", 1, 0, b"d"),
+            (&abc, b"d/e/*", b"a/b/c/d/e", 1, 1, b"d/e/*"),
+            (&abc, b"../d", b"a/b/d", 2, 0, b"../d"),
+            (&abc, b"../../d/e", b"a/d/e", 3, 0, b"../../d/e"),
+            (&abc, b"../../../d", b"d", 4, 0, b"../../../d"),
+            (&abc, b"../../../d/*", b"d", 4, 1, b"../../../d/*"),
+            (&abc, b"/d", b"d", 0, 0, b"/d"),
+            // The anchors under the caller, and under the one above it: the name has no
+            // anchor of its own.
+            (&abc, b"*", b"a/b/c", 1, 1, b"*"),
+            // As in the C, the name given back has the slash of `/*` twice after `../`.
+            (&abc, b"../*", b"a/b", 2, 1, b"..//*"),
+            // A slash that ends the name adds nothing; without one before it, `*` is a name.
+            (&abc, b"../d/", b"a/b/d", 2, 0, b"../d"),
+            (main(), b"*", b"*", 1, 0, b"*"),
+            (main(), b"/*", b"*", 0, 0, b"/*"),
+            (main(), b"x*", b"x*", 1, 0, b"x*"),
+            (main(), b"..", b"..", 1, 0, b".."),
+        ] {
+            let shown = std::string::String::from_utf8_lossy(name);
+            let call = pf_anchor_setup(w, from, name).unwrap();
+            assert_eq!(
+                (call.relative, call.wildcard),
+                (relative, wildcard),
+                "{shown}"
+            );
+            let r = calling(call);
+            let anchor = r.anchor.as_ref().unwrap();
+            assert_eq!(cstr(&anchor.path), path, "{shown}");
+            assert_eq!(copyout(from, &r).unwrap(), back, "{shown}");
+            // Counted once, and taken off the trees with the call unless it was there.
+            let held = i32::from(PoolArc::ptr_eq(anchor, &abc));
+            assert_eq!(anchor.run.get(&**w).refcnt.get(), 1 + held, "{shown}");
+            pf_remove_anchor(w, anchor);
+            assert_eq!(anchor.run.get(&**w).refcnt.get(), held, "{shown}");
+            assert_eq!(paths(w), [&b"a"[..], b"a/b", b"a/b/c"], "{shown}");
+        }
+
+        // No name, no call.
+        for name in [&b""[..], b"\0x"] {
+            let call = pf_anchor_setup(w, &abc, name).unwrap();
+            assert!(call.anchor.is_none() && call.relative == 0 && call.wildcard == 0);
+            assert_eq!(copyout(&abc, &calling(call)).unwrap(), b"");
+        }
+        pf_remove_anchor(w, &abc);
+        drop(abc);
+        assert!(PF_ANCHORS.is_empty(&**w));
+        assert_eq!(PF_ANCHOR_PL.nout(), nout);
+    }
+
+    /// What cannot be called: above the root, the main ruleset, a component that cannot be.
+    #[test]
+    fn calls_of_no_anchor_are_refused() {
+        let _turn = setup();
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_NOTICE as u32);
+        let mut w = pf_lock();
+        let w = &mut w;
+        let ab = pf_find_or_create_ruleset(w, b"a/b").unwrap();
+        let long = [b'l'; PF_ANCHOR_NAME_SIZE];
+        for (from, name, beyond) in [
+            (main(), &b"../x"[..], true),
+            (&ab, b"../../../x", true),
+            (&ab, b"../../../", true),
+            (main(), b"/", false),
+            (main(), b"//*", false),
+            (&ab, b"../../", false),
+            (&ab, b"../..//*", false),
+            (&ab, b"../../*/*/..//x", false),
+            (&ab, &long, false),
+        ] {
+            let shown = std::string::String::from_utf8_lossy(name);
+            let line = if beyond { ".. beyond root" } else { "ruleset" };
+            let line = std::format!("<5>pf: pf_anchor_setup: {line}\n");
+            let before = crate::testutil::printf_count_here(&line);
+            let e = pf_anchor_setup(w, from, name).err();
+            assert_eq!(e, Some(Errno::EINVAL), "{shown}");
+            let after = crate::testutil::printf_count_here(&line);
+            assert_eq!(after, before + 1, "{shown}");
+        }
+        PF_STATUS.debug.set(debug);
+        assert_eq!(ab.run.get(&**w).refcnt.get(), 0);
+        drop(ab);
+        clear(w);
+    }
+
+    /// Several rules call one anchor: it stays until the last call ends, and a call that was
+    /// not counted is logged.
+    #[test]
+    fn an_anchor_stays_while_rules_call_it() {
+        let _turn = setup();
+        let mut w = pf_lock();
+        let w = &mut w;
+        let calls = [&b"p/q"[..], b"/p/q", b"p/q/*"]
+            .map(|name| pf_anchor_setup(w, main(), name).unwrap().anchor.unwrap());
+        assert_eq!(calls[0].run.get(&**w).refcnt.get(), 3);
+        for (i, a) in calls.iter().enumerate() {
+            assert!(PoolArc::ptr_eq(a, &calls[0]));
+            assert_eq!(paths(w), [&b"p"[..], b"p/q"], "{i}");
+            pf_remove_anchor(w, a);
+        }
+        assert!(PF_ANCHORS.is_empty(&**w));
+
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_NOTICE as u32);
+        pf_remove_anchor(w, &calls[0]);
+        PF_STATUS.debug.set(debug);
+        assert_eq!(calls[0].run.get(&**w).refcnt.get(), 0);
+        let line = "<5>pf: pf_remove_anchor: broken refcount\n";
+        assert_eq!(crate::testutil::printf_count_here(line), 1);
+    }
+
+    /// A rule read through another ruleset than its own: its anchor is not where the name
+    /// says, or by the bytes of the paths seems to be.
+    #[test]
+    fn a_call_from_elsewhere_is_not_copied_out() {
+        let _turn = setup();
+        let debug = PF_STATUS.debug.get();
+        let mut w = pf_lock();
+        let w = &mut w;
+        let el = pf_find_or_create_ruleset(w, b"else/where").unwrap();
+        let ab = pf_find_or_create_ruleset(w, b"a/b").unwrap();
+        let r = calling(pf_anchor_setup(w, &ab, b"c").unwrap());
+        PF_STATUS.debug.set(LOG_NOTICE as u32);
+        assert_eq!(copyout(&el, &r), Err(Errno::EBUSY));
+        PF_STATUS.debug.set(debug);
+        let line = "<5>pf: pf_anchor_copyout: 'else/where' 'a/b/c'\n";
+        assert_eq!(crate::testutil::printf_count_here(line), 1);
+        pf_remove_anchor(w, r.anchor.as_ref().unwrap());
+        // `strncmp` over the base's length: `a/b` begins `a/bc`, and one byte is skipped.
+        let r = calling(pf_anchor_setup(w, main(), b"a/bcd").unwrap());
+        assert_eq!(copyout(&ab, &r).unwrap(), b"d");
+        pf_remove_anchor(w, r.anchor.as_ref().unwrap());
+        drop((el, ab));
+        clear(w);
+    }
+
+    /// `anchor_relative` counts in 8 bits: 254 `../` are given back, 255 make an absolute
+    /// name of the same anchor, and 256 one that is not found (`docs/OPENBSD_BUGS.md`).
+    #[test]
+    fn steps_up_are_counted_in_eight_bits() {
+        let _turn = setup();
+        let mut w = pf_lock();
+        let w = &mut w;
+        let deep = pf_find_or_create_ruleset(w, &b"d/".repeat(300)).unwrap();
+        for (up, relative) in [(254, 255), (255, 0), (256, 1)] {
+            let mut name = b"../".repeat(up);
+            name.extend_from_slice(b"x");
+            let mut path = b"d/".repeat(300 - up);
+            path.extend_from_slice(b"x");
+            let r = calling(pf_anchor_setup(w, &deep, &name).unwrap());
+            assert_eq!(r.wire.anchor_relative, relative);
+            assert_eq!(cstr(&r.anchor.as_ref().unwrap().path), path);
+            match relative {
+                0 => assert_eq!(copyout(&deep, &r).unwrap(), [b"/", &path[..]].concat()),
+                1 => assert_eq!(copyout(&deep, &r), Err(Errno::EBUSY)),
+                _ => assert_eq!(copyout(&deep, &r).unwrap(), name),
+            }
+            pf_remove_anchor(w, r.anchor.as_ref().unwrap());
+        }
+        drop(deep);
+        clear(w);
+    }
+
+    /// The names are cut at `MAXPATHLEN`, with the wildcard of what is left, and the name
+    /// given back too.
+    #[test]
+    fn long_calls_are_cut() {
+        let _turn = setup();
+        let mut w = pf_lock();
+        let w = &mut w;
+        let abc = pf_find_or_create_ruleset(w, b"a/b/c").unwrap();
+        // The join is cut in its last component, which is then too long or just fits.
+        let deep = b"n/".repeat((PF_ANCHOR_MAXPATH - 7) / 2);
+        for (tail, fits) in [
+            (PF_ANCHOR_NAME_SIZE - 1, true),
+            (PF_ANCHOR_NAME_SIZE, false),
+        ] {
+            let name = [&deep[..], &std::vec![b't'; tail]].concat();
+            let call = pf_anchor_setup(w, &abc, &name);
+            assert_eq!(call.is_ok(), fits, "{tail}");
+            if let Ok(call) = call {
+                let r = calling(call);
+                assert_eq!(copyout(&abc, &r).unwrap(), name);
+                pf_remove_anchor(w, r.anchor.as_ref().unwrap());
+            }
+        }
+        assert_eq!(join(b"ab", b"cd").unwrap()[..], *b"ab/cd");
+        let cut = join(&[b'b'; 1000], &[b'n'; 1000]).unwrap();
+        assert_eq!(
+            (cut.len(), cut[1000], cut[1022]),
+            (PATH_MAX - 1, b'/', b'n')
+        );
+
+        // A name given back never leaves its buffer, nor its NUL.
+        let r = calling(PfAnchorCall {
+            anchor: Some(abc.clone()),
+            relative: u8::MAX,
+            wildcard: 1,
+        });
+        let root = copyout(main(), &r).unwrap();
+        assert_eq!(root.len(), 254 * 3 + 7);
+        drop((r, abc));
+        clear(w);
     }
 }
 /* </TESTS> */
