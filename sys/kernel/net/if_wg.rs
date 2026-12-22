@@ -71,6 +71,10 @@
 //!   it not done, so with both limits reached together the C counts a few more packets as
 //!   `ifc_oqdrops` or `ifc_iqdrops` that are accepted here, or are `ifc_oerrors` or
 //!   `ifc_ierrors`.
+//! - `ifconfig wg0 up` starts the packets staged meanwhile on a peer that has a session, and
+//!   leaves those of a peer without one queued until its handshake ends. The C queues both and
+//!   adds no task: they wait for the next packet or keepalive of any peer of the interface,
+//!   which here starts its own peer only, and are dropped then if there is still no session.
 //! - `SIOCSWG`, and `up`, on an interface whose destruction has begun answer `ENXIO` (row 772).
 //! - The softc of a destroyed interface is not freed (`docs/SCAFFOLDING.md`, U80: an
 //!   `Ifnet` lives for ever until N9), only what it holds: the peers, the hash tables, the
@@ -85,7 +89,8 @@
 //!   (an `art_insert` without memory dereferenced), 676 (`wg_last_underload`
 //!   unlocked), 677 (a keepalive's timeout that arms itself again after `wg_timers_disable`
 //!   deleted it), 678 (a description without its NUL read past `struct wg_peer_io`), 679
-//!   (`wg_input` logs the tag of a handshake message the full queue has freed), 772 (a peer made, or a
+//!   (`wg_input` logs the tag of a handshake message the full queue has freed), 770 (a received
+//!   message decrypted in a cluster that another socket's queue shares), 772 (a peer made, or a
 //!   socket bound, while `wg_clone_destroy` takes the interface down).
 //! - `wg_index_drop` of an index that is not in the table is `panic(9)`, where the C
 //!   dereferences the NULL its search ends with.
@@ -628,8 +633,8 @@ enum Refused {
 /// Invariants: `inflight` counts the packets accepted and not yet taken for delivery, wherever
 /// they are; the interface's count of the direction (`waiting`, in the calls) those on `ml`,
 /// over all its peers. While `draining` is unset and `closed` too, a non-empty `ml` has the
-/// drainer's task pending (but for what `wg_up` left, which waits for the next push; in the C,
-/// for the next of any peer).
+/// drainer's task pending (but for what `wg_up` left without a session, which waits for the
+/// peer's next start: the end of its handshake, at the latest its next packet after that).
 struct CryptQueue {
     /// The packets that wait and the drainer's state.
     inq: Mutexed<CryptIn>,
@@ -2926,9 +2931,9 @@ fn wg_queue_in(sc: &WgSoftc, peer: &PeerRef, m: MbufBox) {
 }
 
 /// `wg_queue_out(sc, peer)`: every packet staged on `peer` to `wg_crypt`; `kick`: and its task,
-/// which `wg_up` leaves to the peer's next packet (the C to the interface's next). Those the
-/// peer has no room for are `ifc_oqdrops`; those the interface has none for, `ifc_oerrors`
-/// (the C delivers them as not encrypted).
+/// which `wg_up` leaves out for a peer without a session. Those the peer has no room for are
+/// `ifc_oqdrops`; those the interface has none for, `ifc_oerrors` (the C delivers them as not
+/// encrypted).
 ///
 /// We delist all staged packets and then add them to the queue. This can race with wg_qstart
 /// when called from wg_send_keepalive, however wg_qstart will not race as it is serialised.
@@ -3599,6 +3604,12 @@ fn wg_up(sc: &'static WgSoftc) -> Result<(), Errno> {
             for peer in sc.sc_peer_seq.iter(&w).map(peer_ref) {
                 wg_timers_enable(&peer);
                 wg_queue_out(sc, &peer, false);
+                // Without a session they would only be dropped: they wait for the handshake,
+                // whose end starts the peer. Asked after they are queued, so a session that
+                // comes meanwhile is seen here or finds them there.
+                if noise_remote_ready(&peer.p_remote).is_ok() {
+                    wg_queue_out(sc, &peer, true);
+                }
             }
         })
     };
@@ -5804,6 +5815,50 @@ mod tests {
             }
         });
         // The rest of the destroy ends clean: no list is dropped with a peer on it.
+        finish(&w, &[sc0, sc1], (bob0, alice1));
+    }
+
+    #[test]
+    fn up_starts_what_was_staged_on_a_peer_with_a_session() {
+        let w = setup();
+        let (sc0, bob0, sc1, alice1) = pair(&[aip(TB, 32)], &[aip(TA, 32)]);
+        let q = &bob0.p_encap_queue;
+        let stage = || {
+            for i in 0..3u8 {
+                assert!(!mq_push(&bob0.p_stage_queue, packet(&[i; 8])));
+            }
+        };
+        let is_data = |m: &MbufBox| {
+            m.m_pkthdr().len.get() as usize == WG_KEEPALIVE_LEN + wg_pkt_with_padding(8)
+        };
+
+        // Without a session they wait, neither dropped nor counted.
+        stage();
+        assert_eq!(set_up(sc0, true), Ok(()));
+        taskq_barrier(&bob0.p_tqs.crypt);
+        assert_eq!(ml_len(&q.inq.lock().ml), 3);
+        assert_eq!(sc0.sc_encap_waiting.load(Ordering::Relaxed), 3);
+        // The keepalive that ends a handshake takes them with it.
+        shake(sc0, &bob0, sc1, &alice1);
+        wg_send_keepalive(&bob0);
+        let sent = done(q, 4);
+        assert_eq!(
+            sent.iter().map(is_data).collect::<Vec<_>>(),
+            [true, true, true, false]
+        );
+        drop(sent);
+
+        // With one they go at once, nothing else sent on the interface.
+        stage();
+        let flags = &sc0.sc_if.if_flags;
+        flags.set(flags.get() & !IFF_RUNNING);
+        assert_eq!(set_up(sc0, true), Ok(()));
+        let sent = done(q, 3);
+        assert_eq!(sent.iter().map(is_data).collect::<Vec<_>>(), [true; 3]);
+        drop(sent);
+        assert_eq!(q.inflight.load(Ordering::Relaxed), 0);
+        assert_eq!(stat(sc0, IfCounters::IfcOerrors), 0);
+        assert_eq!(stat(sc0, IfCounters::IfcOqdrops), 0);
         finish(&w, &[sc0, sc1], (bob0, alice1));
     }
 
