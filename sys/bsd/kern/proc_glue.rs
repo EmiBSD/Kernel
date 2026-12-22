@@ -94,9 +94,8 @@
 //! LZ: sys/kern/kern_proc.rs@3c62ede68802
 //!
 //! Every list, hash, group and session decision is the kernel crate's; this file holds what
-//! N4 owns: the members of `struct process`, `struct proc`, `struct pgrp` and `struct
-//! session` that belong to subsystems still in `bsd` (the glue's values [`BsdProcessG`],
-//! [`BsdThreadG`], [`BsdPgrpG`], [`BsdSessionG`], which the kernel's types dereference to, so
+//! N4 owns: the members of `struct process`, `struct proc` and `struct pgrp` that belong to subsystems still in `bsd` (the glue's values [`BsdProcessG`],
+//! [`BsdThreadG`], [`BsdPgrpG`], which the kernel's types dereference to, so
 //! `pr.ps_fd` names the glue's member as LZ named its own), the tables `bsd`'s processes live
 //! in ([`proc_tables`]), and the calls `kern_proc.c` makes into `bsd` (`pgsignal`,
 //! `prsignal`, `pgdelete`'s sigio and terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
@@ -307,23 +306,6 @@ impl Default for BsdPgrpG {
     }
 }
 
-/// The members of `struct session` of `bsd`'s subsystems: none since N8.8c (`s_ttyvp` is the
-/// kernel's `Session::ttyvp` since N5.3, `s_verauthto` its `Session::s_verauthto`).
-pub struct BsdSessionG;
-
-impl BsdSessionG {
-    /// The members of a new session.
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for BsdSessionG {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// `bsd`'s instantiation of `kernel::proc` (a `bridges.toml` row while `bsd` implements it).
 pub struct BsdProcGlue;
 
@@ -387,7 +369,6 @@ impl ProcGlue for BsdProcGlue {
     type ProcessG = BsdProcessG;
     type ThreadG = BsdThreadG;
     type PgrpG = BsdPgrpG;
-    type SessionG = BsdSessionG;
 
     type FileGlue = crate::kern::kern_descrip::BsdFileGlue;
     kernel::proc_glue_link_types!();
@@ -1056,7 +1037,7 @@ pub(crate) fn test_set_limits(p: &Proc, nofile: sysdefs::base::types::Rlim) {
 /// [`procinit`].
 #[cfg(test)]
 pub(crate) fn test_setsid(pr: &'static Process) -> (PgrpRef, crate::sys::proc::SessionRef) {
-    let sess = kernel::proc::session_alloc::<BsdProcGlue>(BsdSessionG::new());
+    let sess = kernel::proc::session_alloc::<BsdProcGlue>();
     let pgrp = kernel::proc::pgrp_alloc::<BsdProcGlue>(BsdPgrpG::new());
     crate::sys::systm::kernel_lock();
     kernel::proc::enternewpgrp(
@@ -1092,7 +1073,6 @@ const _: () = {
     send_sync::<BsdProcessG>();
     send_sync::<BsdThreadG>();
     send_sync::<BsdPgrpG>();
-    send_sync::<BsdSessionG>();
 };
 /* </CODE> */
 

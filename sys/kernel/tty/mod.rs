@@ -4611,7 +4611,7 @@ mod tests {
         enternewpgrp(
             p.process_ref(),
             pgrp_alloc::<Kg>(()),
-            Some(session_alloc::<Kg>(())),
+            Some(session_alloc::<Kg>()),
         );
     }
 

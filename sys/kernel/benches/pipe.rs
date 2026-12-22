@@ -65,7 +65,7 @@ use kernel::file::event::{
 use kernel::file::pipe::{Dir, PipeEnd, PipeFilter, Pipes, UioMove};
 use kernel::file::{File, FileGlue, FileOps, FileTables};
 use kernel::proc::resource::{self, PlimitRef};
-use kernel::proc::{self, ProcGlue, ProcTables, Process, Session, Thread};
+use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 
@@ -297,7 +297,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 

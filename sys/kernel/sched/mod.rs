@@ -2570,7 +2570,6 @@ pub(crate) mod tests {
         type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
-        type SessionG = ();
         type FileGlue = SchedFiles;
         crate::proc_glue_link_types!();
 

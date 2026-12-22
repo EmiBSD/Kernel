@@ -55,7 +55,7 @@ use core::pin::Pin;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::syscall::Register;
 use hal::user::UserPtr;
-use kernel::proc::{self, PinTable, ProcGlue, ProcTables, Process, Session, Thread};
+use kernel::proc::{self, PinTable, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use kernel::vm::map::{InentryCache, Vmspace, VmspaceRef};
 use sysdefs::base::errno::Errno;
@@ -139,7 +139,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 

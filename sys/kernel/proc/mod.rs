@@ -136,7 +136,7 @@
 //!
 //! The members that belong to subsystems still in `bsd` (the signal actions, the descriptors,
 //! the kqueues, the klist, the timeouts, the tty) are the glue's: one value per object of a
-//! type `bsd` chooses ([`ProcGlue`]: `ProcessG`, `ThreadG`, `PgrpG`, `SessionG`), which each
+//! type `bsd` chooses ([`ProcGlue`]: `ProcessG`, `ThreadG`, `PgrpG`), which each
 //! kernel type dereferences to, so `pr.ps_sigacts` names the glue's member as LZ named its
 //! own. The run-queue link `p_runq` is a member of the thread itself (a `PinEntry` of the
 //! scheduler's queues, `kernel::sched`, N4.5a).
@@ -792,9 +792,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// The members of `struct pgrp` of `bsd`'s (none since N4.5b: `pg_sigiolst` is
     /// `kernel::sig::sigio`'s registry); `Default` is a new group's (`setpgid(2)`, `setsid(2)`).
     type PgrpG: Send + Sync + Default;
-    /// The members of `struct session` of `bsd`'s (none since N8.8c); `Default` is a new
-    /// session's (`setsid(2)`).
-    type SessionG: Send + Sync + Default;
     /// `p_runq`: the scheduler's queues (`kernel::sched`).
     type ThreadRunq: PinAdapter<Elem = Thread<Self>>;
     /// `ps_list`: `allprocess`, `zombprocess`.
@@ -1615,15 +1612,13 @@ pub struct Session<G: ProcGlue> {
     /// \[K\] `s_ttyvp`: vnode of controlling terminal, referenced (`vn_ioctl`'s
     /// `TIOCSCTTY`); written under the kernel lock, an atomic word read without it.
     pub ttyvp: hal::ds::link::SyncLink<crate::fs::vnode::Vnode<G>>,
-    /// The members of `bsd`'s subsystems.
-    pub g: G::SessionG,
 }
 
 hal::pool_home!(impl[G: ProcGlue] Session<G>, home);
 
 impl<G: ProcGlue> Session<G> {
     /// A session with no leader and no login name (`session0`, or a new one).
-    pub const fn new(g: G::SessionG) -> Self {
+    pub const fn new() -> Self {
         Self {
             home: PoolHome::new(),
             s_leader: UsizeWord::new(0),
@@ -1634,7 +1629,6 @@ impl<G: ProcGlue> Session<G> {
             s_verauthto: Timeout::unset(),
             s_ttyp: Guarded::new_kernel(None),
             ttyvp: hal::ds::link::SyncLink::new(),
-            g,
         }
     }
 
@@ -1655,21 +1649,16 @@ impl<G: ProcGlue> Session<G> {
     }
 }
 
-impl<G: ProcGlue> Deref for Session<G> {
-    type Target = G::SessionG;
-
-    fn deref(&self) -> &G::SessionG {
-        &self.g
+impl<G: ProcGlue> Default for Session<G> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 /// `pool_get(&session_pool, PR_WAITOK)` of a new session, filled by [`enternewpgrp`]
 /// (`timeout_set` of its `s_verauthto` is [`verauth_set`]'s).
-pub fn session_alloc<G: ProcGlue>(g: G::SessionG) -> SessionRef<G> {
-    let Some(s) = G::tables()
-        .sessionpl
-        .get_homed(PR_WAITOK, || Session::new(g))
-    else {
+pub fn session_alloc<G: ProcGlue>() -> SessionRef<G> {
+    let Some(s) = G::tables().sessionpl.get_homed(PR_WAITOK, Session::new) else {
         kpanic(format_args!("setsid: session_pool is empty"));
     };
     StaticOrPooled::Pooled(s)
@@ -3234,7 +3223,6 @@ mod tests {
         type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
-        type SessionG = ();
 
         type FileGlue = TestFiles;
         crate::proc_glue_link_types!();
@@ -3493,7 +3481,7 @@ mod tests {
         enternewpgrp(
             &a,
             pgrp_alloc::<TestGlue>(()),
-            Some(session_alloc::<TestGlue>(())),
+            Some(session_alloc::<TestGlue>()),
         );
         let b = process(41);
         {
@@ -3616,7 +3604,7 @@ mod tests {
     /// seconds, and that session's handle.
     fn verified(pid: Pid, secs: i32) -> (P, PoolArc<Session<TestGlue>>) {
         let a = process(pid);
-        let sess = session_alloc::<TestGlue>(());
+        let sess = session_alloc::<TestGlue>();
         enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
         assert_eq!(verauth_set(&sess, 1000, 77, secs), Ok(()));
         let StaticOrPooled::Pooled(item) = sess else {
@@ -3748,7 +3736,7 @@ mod tests {
 
     #[test]
     fn process_0_s_session_verifies_nobody() {
-        static S0: Session<TestGlue> = Session::new(());
+        static S0: Session<TestGlue> = Session::new();
         assert_eq!(
             verauth_set(&StaticOrPooled::Static(&S0), 1000, 77, 60),
             Err(Errno::EINVAL)
@@ -3761,7 +3749,7 @@ mod tests {
     fn a_session_s_leader() {
         setup();
         let a = process(50);
-        let sess = session_alloc::<TestGlue>(());
+        let sess = session_alloc::<TestGlue>();
         enternewpgrp(&a, pgrp_alloc::<TestGlue>(()), Some(sess.clone()));
         assert_eq!(sess.leader_pid(), Some(50));
         assert!(sess.led_by(&a));
@@ -3786,7 +3774,7 @@ mod tests {
         enternewpgrp(
             &a,
             pgrp_alloc::<TestGlue>(()),
-            Some(session_alloc::<TestGlue>(())),
+            Some(session_alloc::<TestGlue>()),
         );
         {
             let mut w = klock::witness();
