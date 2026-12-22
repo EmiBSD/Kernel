@@ -2543,8 +2543,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Setkey"
-native = ["AesCtx::new"]
-kind = "renamed"
+native = ["AesCtx::new", "AesCtx::set_key"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Encrypt_ECB"
@@ -2693,8 +2693,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_setkey"
-native = ["CastKey::new"]
-kind = "renamed"
+native = ["CastKey::new", "CastKey::set_key"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_encrypt"
@@ -2748,8 +2748,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_setkey"
-native = ["Chacha20Ctx::new"]
-kind = "renamed"
+native = ["Chacha20Ctx::new", "Chacha20Ctx::set_key"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/chachapoly.rs::chacha20_reinit"
@@ -3115,8 +3115,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/poly1305.rs::poly1305_init"
-native = ["Poly1305State::new"]
-kind = "renamed"
+native = ["Poly1305State::new", "Poly1305State::init"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/crypto/poly1305.rs::poly1305_blocks"
@@ -3190,8 +3190,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/set_key.rs::des_set_key"
-native = ["DesKeySchedule::new"]
-kind = "renamed"
+native = ["DesKeySchedule::new", "DesKeySchedule::set_key"]
+kind = "split"
 
 [[module]]
 rust = "sys/lib/crypto/hash/sha1.rs"

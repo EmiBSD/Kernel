@@ -113,7 +113,9 @@
 //!   own size (LZ: a `Box` of the enum, the size of the largest).
 //! - The wipes: every context of the leaf crate zeroes itself when dropped, through
 //!   `hal::mem::explicit_bzero`; [`AesCtrCtx`] and [`AesXtsCtx`] add their counter block and
-//!   tweak. So a dropped [`AuthCtx`] or [`Kschedule`] is a wiped one.
+//!   tweak. So a dropped [`AuthCtx`] or [`Kschedule`] is a wiped one. A context is made
+//!   zeroed, put in its memory and keyed there: the `setkey`s write in place, since a move
+//!   would leave a copy of the schedule that no `Drop` reaches.
 //!
 //! ## Deviations
 //! - The header and the file share this module.
@@ -827,16 +829,17 @@ fn des3_decrypt(ks: &[DesKeySchedule; 3], blk: &mut [u8]) {
 
 /// `des3_setkey`: three DES keys of 8 bytes.
 fn des3_setkey(sched: &mut [DesKeySchedule; 3], key: &[u8]) -> Result<(), Errno> {
-    if key.len() < 24 {
-        return Err(Errno::EINVAL);
+    let keyed = match key.as_chunks().0.first_chunk::<3>() {
+        Some(keys) => sched
+            .iter_mut()
+            .zip(keys)
+            .try_for_each(|(ks, k)| ks.set_key(k)),
+        None => Err(Errno::EINVAL),
+    };
+    if keyed.is_err() {
+        sched.iter_mut().for_each(DesKeySchedule::zeroize);
     }
-    for (i, ks) in sched.iter_mut().enumerate() {
-        let mut k = block(&key[8 * i..]);
-        let made = DesKeySchedule::new(&k);
-        explicit_bzero(&mut k);
-        *ks = made?;
-    }
-    Ok(())
+    keyed
 }
 
 /// `blf_encrypt`.
@@ -883,7 +886,7 @@ fn cast5_decrypt(key: &CastKey, blk: &mut [u8]) {
 
 /// `cast5_setkey`.
 fn cast5_setkey(sched: &mut CastKey, key: &[u8]) -> Result<(), Errno> {
-    *sched = CastKey::new(key);
+    sched.set_key(key);
     Ok(())
 }
 
@@ -901,8 +904,7 @@ fn aes_decrypt(key: &AesCtx, blk: &mut [u8]) {
 
 /// `aes_setkey`.
 fn aes_setkey(sched: &mut AesCtx, key: &[u8]) -> Result<(), Errno> {
-    *sched = AesCtx::new(key)?;
-    Ok(())
+    sched.set_key(key)
 }
 
 /// `aes_ctr_reinit`.
@@ -941,10 +943,11 @@ fn aes_ctr_crypt(ctx: &mut AesCtrCtx, data: &mut [u8]) {
 
 /// `aes_ctr_setkey`: the AES key followed by the 4-byte nonce.
 fn aes_ctr_setkey(ctx: &mut AesCtrCtx, key: &[u8]) -> Result<(), Errno> {
+    ctx.zeroize();
     let Some((key, nonce)) = key.split_last_chunk::<AESCTR_NONCESIZE>() else {
         return Err(Errno::EINVAL);
     };
-    ctx.ac_key = AesCtx::new(key)?;
+    ctx.ac_key.set_key(key)?;
     ctx.ac_block[..AESCTR_NONCESIZE].copy_from_slice(nonce);
     Ok(())
 }
@@ -1015,8 +1018,7 @@ fn aes_xts_setkey(ctx: &mut AesXtsCtx, key: &[u8]) -> Result<(), Errno> {
 
 /// `chacha20_setkey`.
 fn chacha20_setkey(ctx: &mut Chacha20Ctx, key: &[u8]) -> Result<(), Errno> {
-    *ctx = Chacha20Ctx::new(key)?;
-    Ok(())
+    ctx.set_key(key)
 }
 
 /// `chacha20_crypt`: a block of `CHACHA20_BLOCK_LEN` bytes.
@@ -1349,6 +1351,32 @@ mod tests {
         // A plain hash takes no key.
         let mut ctx = (auth_hash_hmac_md5_96.ctx)();
         assert_eq!(ctx.setkey(&[0; 16]), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn a_refused_key_leaves_a_keyed_schedule_wiped() {
+        // (transform, a good key's length, a bad one's)
+        testutil::install();
+        for (exf, good, bad) in [
+            (&enc_xform_3des, 24, 23),
+            (&enc_xform_aes, 32, 17),
+            (&enc_xform_aes_ctr, 36, 3),
+            (&enc_xform_aes_ctr, 36, 17),
+            (&enc_xform_aes_gcm, 20, 3),
+            (&enc_xform_chacha20_poly1305, 36, 35),
+        ] {
+            // What a wiped schedule encrypts is what one never keyed does.
+            let run = |ks: &mut Kschedule| {
+                let mut data = [0x5a; CHACHA20_BLOCK_LEN];
+                ks.encrypt(&mut data);
+                data
+            };
+            let unkeyed = run(&mut (exf.schedule)().expect("memory"));
+            let mut ks = keyed(exf, &std::vec![0x61; good]);
+            assert_ne!(run(&mut ks), unkeyed, "{}", exf.name);
+            assert_eq!(ks.setkey(&std::vec![0x61; bad]), Err(Errno::EINVAL));
+            assert_eq!(run(&mut ks), unkeyed, "{} {bad}", exf.name);
+        }
     }
 
     #[test]

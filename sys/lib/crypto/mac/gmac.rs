@@ -176,20 +176,24 @@ impl AesGmacCtx {
     }
 
     /// `AES_GMAC_Setkey`: the AES key (16, 24 or 32 bytes) followed by the 4-byte salt;
-    /// `EINVAL` for another AES key size.
+    /// `EINVAL` for another AES key size, the whole context left zeroed.
     pub fn setkey(&mut self, key: &[u8]) -> Result<(), Errno> {
-        let klen = key.len();
-        if klen < AESCTR_NONCESIZE {
+        let Some((aes_key, salt)) = key.split_last_chunk::<AESCTR_NONCESIZE>() else {
+            self.zeroize();
             return Err(Errno::EINVAL);
+        };
+        if let Err(e) = self.k.set_key(aes_key) {
+            self.zeroize();
+            return Err(e);
         }
-        let (aes_key, salt) = key.split_at(klen - AESCTR_NONCESIZE);
-        self.k = AesCtx::new(aes_key)?;
 
         // copy out salt to the counter block
         self.j[..AESCTR_NONCESIZE].copy_from_slice(salt);
 
         // prepare a hash subkey
-        self.ghash.h = self.k.encrypt(&self.ghash.h);
+        let mut h = self.k.encrypt(&self.ghash.h);
+        self.ghash.h = h;
+        explicit_bzero(&mut h);
         Ok(())
     }
 
@@ -465,6 +469,14 @@ mod tests {
             );
         }
         assert_eq!(ctx.setkey(&[0u8; 20]), Ok(()));
+        // A refused key leaves a keyed context zeroed.
+        for len in [3usize, 21] {
+            ctx.init();
+            assert_eq!(ctx.setkey(&[0x66; 36]), Ok(()));
+            assert_eq!(ctx.setkey(&std::vec![0x66; len]), Err(Errno::EINVAL));
+            assert_eq!((ctx.ghash.h, ctx.j), ([0; 16], [0; 16]), "{len}");
+            assert_eq!((ctx.k.sk, ctx.k.num_rounds), ([0; 60], 0), "{len}");
+        }
     }
 
     /// xorshift64: the property tests' generator.

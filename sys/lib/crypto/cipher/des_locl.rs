@@ -82,7 +82,7 @@
 //! ## Redesign
 //! - [`DesKeySchedule`] is a type of its own (LZ: the alias `[u32; 32]`): its sixteen subkeys
 //!   are `[[u32; 2]; 16]`, so a round takes its subkey by value of type instead of a word index
-//!   into a slice; it is built only by `DesKeySchedule::new` (`set_key.rs`), and it zeroes its
+//!   into a slice; it is set only by `DesKeySchedule::set_key` (`set_key.rs`), and it zeroes its
 //!   words when it is dropped (`docs/IDIOMS.md`), which the C leaves to the framework's
 //!   `explicit_bzero` of the session.
 //! - The macros return their results instead of updating their arguments: [`c2l`] reads both
@@ -116,7 +116,7 @@ pub const ITERATIONS: usize = 16;
 pub const HALF_ITERATIONS: usize = 8;
 
 /// `des_key_schedule`: the sixteen subkeys of one key, two words each, in the order the rounds
-/// of an encryption use them. Built by `DesKeySchedule::new`; zeroed when dropped.
+/// of an encryption use them. Set by `DesKeySchedule::set_key`; zeroed when dropped.
 #[derive(Clone, Debug)]
 pub struct DesKeySchedule {
     /// The subkeys (`ks[i].deslong` in the C).
@@ -134,7 +134,7 @@ impl Default for DesKeySchedule {
 
 impl DesKeySchedule {
     /// Zeroes the subkeys, with stores the compiler keeps (`hal::mem::explicit_bzero_pod`).
-    pub(crate) fn zeroize(&mut self) {
+    pub fn zeroize(&mut self) {
         explicit_bzero_pod(&mut self.ks);
     }
 }

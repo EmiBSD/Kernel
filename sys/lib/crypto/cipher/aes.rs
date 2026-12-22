@@ -86,9 +86,10 @@
 //!   the C.
 //!
 //! ## Redesign
-//! - `AES_Setkey` is the constructor [`AesCtx::new`], which returns the keyed context or
-//!   `EINVAL` (LZ: it filled an `&mut AesCtx` and returned `Result<(), Errno>`).
-//!   `AES_Encrypt` and `AES_Decrypt` are methods returning the block (LZ: `&mut [u8; 16]` out
+//! - `AES_Setkey` is [`AesCtx::set_key`], which writes the schedule where the context lives, as
+//!   the C does: a context built elsewhere and moved in would leave a copy of the key on the
+//!   stack that no `Drop` wipes. The context is wiped first, so a refused key (`EINVAL`) leaves
+//!   it zeroed. [`AesCtx::new`] is the same as a constructor. `AES_Encrypt` and `AES_Decrypt` are methods returning the block (LZ: `&mut [u8; 16]` out
 //!   parameters, so `xform.c`'s in-place calls needed a copy); `AES_Encrypt_ECB` and
 //!   `AES_Decrypt_ECB` are [`AesCtx::encrypt_ecb`] and [`AesCtx::decrypt_ecb`], which work in
 //!   place on `&mut [[u8; 16]]` (LZ: a source slice, a destination slice and, beside them,
@@ -125,7 +126,7 @@ pub const AES_MAXROUNDS: usize = 14;
 const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36];
 
 /// `AES_CTX`: the compressed and the expanded bitsliced subkeys, and the number of rounds.
-/// Built by [`AesCtx::new`]; zeroed when dropped.
+/// Keyed by [`AesCtx::set_key`]; zeroed when dropped.
 #[derive(Clone, Debug)]
 pub struct AesCtx {
     /// `sk`: the compressed subkeys.
@@ -162,12 +163,22 @@ impl AesCtx {
         explicit_bzero_pod(&mut self.num_rounds);
     }
 
-    /// `AES_Setkey`: a context keyed with `key` of 16, 24 or 32 bytes (`EINVAL` otherwise).
+    /// A context keyed with `key` of 16, 24 or 32 bytes (`EINVAL` otherwise). Moving it leaves
+    /// a copy of the schedule behind: a context that has its place is keyed there, with
+    /// [`AesCtx::set_key`].
     pub fn new(key: &[u8]) -> Result<Self, Errno> {
         let mut ctx = Self::default();
-        ctx.num_rounds = aes_ct_keysched(&mut ctx.sk, key)?;
-        aes_ct_skey_expand(&mut ctx.sk_exp, ctx.num_rounds, &ctx.sk);
+        ctx.set_key(key)?;
         Ok(ctx)
+    }
+
+    /// `AES_Setkey`: keys this context with `key` of 16, 24 or 32 bytes, writing the schedules
+    /// where they live; `EINVAL` for another size, the context left zeroed.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Errno> {
+        self.zeroize();
+        self.num_rounds = aes_ct_keysched(&mut self.sk, key)?;
+        aes_ct_skey_expand(&mut self.sk_exp, self.num_rounds, &self.sk);
+        Ok(())
     }
 
     /// `AES_Encrypt_ECB`: encrypts the blocks in place, two at a time.
@@ -476,7 +487,8 @@ fn aes_keysched_base(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
 
 /// `aes_ct_keysched`: AES key schedule, constant-time version. `comp_skey` is filled with n+1
 /// 128-bit subkeys, where n is the number of rounds (10 to 14, depending on key size). The
-/// number of rounds is returned; `EINVAL` if the key size is invalid (not 16, 24 or 32).
+/// number of rounds is returned; `EINVAL` if the key size is invalid (not 16, 24 or 32). The
+/// subkeys it works on are wiped (the C leaves them on the stack).
 fn aes_ct_keysched(comp_skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno> {
     let mut skey = [0u32; 60];
 
@@ -493,7 +505,9 @@ fn aes_ct_keysched(comp_skey: &mut [u32; 60], key: &[u8]) -> Result<usize, Errno
         c[1] = (q[2] & 0x55555555) | (q[3] & 0xAAAAAAAA);
         c[2] = (q[4] & 0x55555555) | (q[5] & 0xAAAAAAAA);
         c[3] = (q[6] & 0x55555555) | (q[7] & 0xAAAAAAAA);
+        explicit_bzero_pod(&mut q);
     }
+    explicit_bzero_pod(&mut skey);
     Ok(num_rounds)
 }
 
@@ -1073,6 +1087,28 @@ mod tests {
             ctx.decrypt_ecb(&mut ecb);
             assert_eq!(ecb, data);
         }
+    }
+
+    #[test]
+    fn keying_in_place_matches_the_constructor() {
+        // Over an older, longer key: nothing of it is left.
+        let mut ctx = AesCtx::new(&key(32)).expect("AES key size");
+        for len in [16, 24, 32] {
+            assert_eq!(ctx.set_key(&key(len)), Ok(()));
+            let built = AesCtx::new(&key(len)).expect("AES key size");
+            assert_eq!(
+                (ctx.sk, ctx.sk_exp, ctx.num_rounds),
+                (built.sk, built.sk_exp, built.num_rounds),
+                "{len}"
+            );
+        }
+        // A refused key leaves a keyed context zeroed.
+        assert_eq!(ctx.set_key(&key(32)[..20]), Err(Errno::EINVAL));
+        let zero = AesCtx::default();
+        assert_eq!(
+            (ctx.sk, ctx.sk_exp, ctx.num_rounds),
+            (zero.sk, zero.sk_exp, 0)
+        );
     }
 
     #[test]

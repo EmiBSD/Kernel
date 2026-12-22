@@ -58,9 +58,11 @@
 //!   derived key's words with `hal::mem::explicit_bzero_pod`.
 //!
 //! ## Redesign
-//! - The IPsec functions over a context are methods: `chacha20_setkey` is the constructor
-//!   [`Chacha20Ctx::new`], which takes the key material as a slice and checks its length
-//!   (LZ: a `&mut` context, the slice and, beside it, the C's `int len`), and
+//! - The IPsec functions over a context are methods: `chacha20_setkey` is
+//!   [`Chacha20Ctx::set_key`], which takes the key material as a slice and checks its length
+//!   (LZ: the slice and, beside it, the C's `int len`) and writes the state where it lives, as
+//!   the C does (one built elsewhere and moved in would leave a copy of the key on the stack
+//!   that no `Drop` wipes); [`Chacha20Ctx::new`] is the same as a constructor, and
 //!   `chacha20_reinit`/`chacha20_crypt` are [`Chacha20Ctx::reinit`]/[`Chacha20Ctx::crypt`];
 //!   `Chacha20_Poly1305_Init`, `_Setkey`, `_Reinit`, `_Update` and `_Final` are
 //!   [`Chacha20Poly1305Ctx::init`], [`Chacha20Poly1305Ctx::setkey`],
@@ -126,7 +128,7 @@ pub const XCHACHA20POLY1305_NONCE_SIZE: usize = 24;
 const PAD0: [u8; 16] = [0; 16];
 
 /// `struct chacha20_ctx`: the cipher's key schedule for the `enc_xform` (`block`) and the
-/// counter and salt words (`nonce`). Built by [`Chacha20Ctx::new`]; zeroed when dropped.
+/// counter and salt words (`nonce`). Keyed by [`Chacha20Ctx::set_key`]; zeroed when dropped.
 #[derive(Clone, Debug, Default)]
 pub struct Chacha20Ctx {
     /// `block`: the ChaCha state.
@@ -150,9 +152,18 @@ impl Chacha20Ctx {
         explicit_bzero(&mut self.nonce);
     }
 
-    /// `chacha20_setkey`: the key material is the 32-byte key and the 4-byte salt; `EINVAL`
-    /// for any other length (the C's -1).
+    /// A context keyed with `key`. Moving it leaves a copy of the key behind: a context that
+    /// has its place is keyed there, with [`Chacha20Ctx::set_key`].
     pub fn new(key: &[u8]) -> Result<Self, Errno> {
+        let mut ctx = Self::default();
+        ctx.set_key(key)?;
+        Ok(ctx)
+    }
+
+    /// `chacha20_setkey`: keys this context where it lives. The key material is the 32-byte key
+    /// and the 4-byte salt; `EINVAL` for any other length (the C's -1), the context left zeroed.
+    pub fn set_key(&mut self, key: &[u8]) -> Result<(), Errno> {
+        self.zeroize();
         let Some((k, salt)) = key
             .split_first_chunk::<CHACHA20_KEYSIZE>()
             .filter(|(_, salt)| salt.len() == CHACHA20_SALT)
@@ -160,14 +171,11 @@ impl Chacha20Ctx {
             return Err(Errno::EINVAL);
         };
 
-        let mut ctx = Self {
-            block: ChachaCtx::new(k),
-            nonce: [0; CHACHA20_NONCE],
-        };
+        self.block.keysetup(k);
         // initial counter is 1
-        ctx.nonce[0] = 1;
-        ctx.nonce[CHACHA20_CTR..].copy_from_slice(salt);
-        Ok(ctx)
+        self.nonce[0] = 1;
+        self.nonce[CHACHA20_CTR..].copy_from_slice(salt);
+        Ok(())
     }
 
     /// `chacha20_reinit`: sets the 8-byte IV (and the counter and salt) for the next message.
@@ -222,7 +230,7 @@ impl Chacha20Poly1305Ctx {
         let [k @ .., s0, s1, s2, s3] = key;
         // salt is provided with the key material
         self.nonce[CHACHA20_CTR..].copy_from_slice(&[*s0, *s1, *s2, *s3]);
-        self.chacha.block = ChachaCtx::new(k);
+        self.chacha.block.keysetup(k);
     }
 
     /// `Chacha20_Poly1305_Reinit`: starts a message under the 8-byte IV; the first keystream
@@ -231,7 +239,7 @@ impl Chacha20Poly1305Ctx {
         // initial counter is 0
         self.chacha.block.ivsetup(iv, Some(&self.nonce));
         self.chacha.block.encrypt_bytes_inplace(&mut self.key);
-        self.poly = Poly1305State::new(&self.key);
+        self.poly.init(&self.key);
     }
 
     /// `Chacha20_Poly1305_Update`: authenticates `data`, then zero-pads to a 16-byte boundary.
@@ -604,6 +612,16 @@ mod tests {
         let enc = Chacha20Ctx::new(&material).expect("key and salt");
         // The initial counter is 1, the salt follows it.
         assert_eq!(enc.nonce, [1, 0, 0, 0, 9, 8, 7, 6]);
+
+        // Keyed in place over an older key and message: the same context.
+        let mut ctx = Chacha20Ctx::new(&[0x5a; 36]).expect("key and salt");
+        ctx.reinit(&[3; 8]);
+        ctx.crypt(&mut [0; 64]);
+        assert_eq!(ctx.set_key(&material), Ok(()));
+        assert_eq!((ctx.block.input, ctx.nonce), (enc.block.input, enc.nonce));
+        // A refused key leaves it zeroed.
+        assert_eq!(ctx.set_key(&material[..35]), Err(Errno::EINVAL));
+        assert_eq!((ctx.block.input, ctx.nonce), ([0; 16], [0; 8]));
     }
 
     /// `(src length, ad length, nonce, ciphertext and tag)`, `key_00`, `data`, `aad`.
