@@ -14720,6 +14720,24 @@ status = "redesigned"
 notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked; bsd's types of the same names, embedded in its pfr_ktable, stay until N8.7"
 
 [[module]]
+rust = "sys/lib/sysdefs/net/fq_codel.rs"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel; bsd's types of the same names stay with its fq_codel.rs until N8.7"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/hfsc.rs"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc; bsd's types of the same names stay with its hfsc.rs until N8.7"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::ifq_hif"
+native = []
+kind = "dropped"
+reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the kernel's ifq hands a discipline its own state, so bsd's hfsc takes it as an argument and the kernel's owns it inside the ifq's mutex"
+
+[[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
