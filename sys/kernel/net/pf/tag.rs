@@ -319,29 +319,32 @@ pub fn pf_tag_test_reset() {
         core::mem::forget(core::mem::take(&mut g.list));
     }
 }
+
+/// The tag tests' fixture, for every test that makes tags (an SA's too): the pool made, the
+/// tables empty, under the tests' turn.
+#[cfg(test)]
+pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
+    /// The tables are process globals: the tests take turns.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    let turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::testutil::install();
+    pf_tag_init().unwrap();
+    pf_tag_test_reset();
+    turn
+}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard};
     use std::vec;
     use std::vec::Vec;
 
+    use super::pf_tag_test_setup as setup;
     use super::*;
-
-    /// The tables are process globals: the tests take turns.
-    static TURN: Mutex<()> = Mutex::new(());
-
-    fn setup() -> MutexGuard<'static, ()> {
-        let g = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::testutil::install();
-        pf_tag_init().unwrap();
-        pf_tag_test_reset();
-        g
-    }
 
     fn name(s: &str) -> [u8; PF_TAG_NAME_SIZE] {
         let mut n = [0u8; PF_TAG_NAME_SIZE];

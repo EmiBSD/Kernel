@@ -734,6 +734,21 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- With several agents on the machine lock, a wait took 10 to 30 minutes for a check of seconds: chain lib, `--tests`, benches and `bsd` in one hold, with the intermediate states of the commit series checked in the same script (N8.6b1).
+- The guard refuses a command that holds both an in-place edit (`sed -i`) of `sys/` and a read of `reference/`, and then nothing of it runs, heredocs included: edits and reads of `reference/` go in separate commands (N8.6c1a).
+- Several commits out of one working tree whose shared files (`lineage.toml`, `docs/`, `mod.rs`) hold rows of all of them: a script that writes each shared file cut to the commit's part, adds by name, commits, and puts the whole file back (`git add -p` is interactive) (N8.6c1a).
+- `lz trace` takes `<LZ path>:<item>`, one colon; with `::` it answers "not found in native" (N8.6c1a).
+- `clippy -p kernel --all-targets --features doubles` stops in `crypto`'s `testutil` (`expect` denied outside tests), so the tests of `kernel` cannot be linted that way; `just clippy`'s own form is `clippy -p kernel` without targets, and clippy 1.99 wants `as_chunks` for `chunks_exact(CONST)` (N8.6c1a).
+- With six agents on the machine lock a wait took an hour: put every run of the end in one `hold.sh` with stages and never queue a tests-only hold first (N8.6c1a).
+- Worktree isolation refuses every `git -C reference/emibsd-lz ...`: the LZ text of an inherited module is `bsd`'s own copy, `cargo xtask lz trace` answers the rest (N8.5d).
+- The pre-commit hook runs before the whole compound command that holds the `git commit`: edit and `git add` in one command, commit in the next (N8.5d).
+- `just clippy` stops at the first crate with errors, and other slices' files may hold some: `just cargo clippy -p bsd --target aarch64-emibsd-none-softfloat --features qemu -- --cap-lints warn` shows your own on arm64 all the same (N8.5d).
+- The guard hook refuses a whole command that edits in place anywhere and names `reference/` anywhere: read the C in one Bash call, edit in another (N8.5c).
+- A `bsd` file still `inherited` cannot take even a test: a differential test in its `<TESTS>` makes it `adapted`, `adapted_by` the kernel module it is compared with (N8.5c).
+- A run script's `echo "$(date) step rc=$?"` prints `date`'s status, always 0, and hid 13 failed tests: take `rc=$?` first, and read the `test result` line before believing a 0 (N8.5c).
+- A `bsd` module that was `adapted` alone owes no `[[module.fn]]` rows, but the first kernel module that lists the same LZ file makes `lz check` ask for every item the `bsd` copy had already given away (a `pub use`d static is a `moved` row to the file that holds it) (N8.6c2a).
+- In a worktree with isolation the harness refuses `git -C reference/emibsd-lz show <pin>:<path>`: read `bsd`'s copy when it is `inherited` or `adapted` and say in the report that LZ was not read directly (N8.6c2a).
+- A `<TESTS>` zone's module is named `mod tests`, whatever it tests (`lz check`) (N8.6c2a).
 - Clippy of one crate whose dependency already fails: `just cargo clippy -p kernel --no-deps -- -D warnings` (host and `--target aarch64-emibsd-none-softfloat`) reaches the crate's own findings; report the dependency's (N8.5e).
 - Clippy's fix for `|p| match p { &E::A(ref x) => .. }` (drop `&` and `ref`) does not infer in a closure: write a nested `fn f(p: &E) -> Option<&T>`; `core::ptr::eq(&**h, x)` is `&raw const **h` (N8.5e).
 - A series of small commits under a contended machine lock: write each step as a Python script of asserted replacements, dry-run them all on an APFS clone of the tree (`cp -Rc` of sys, init, docs, tools and the root files; `just cargo fmt --all` there finds syntax errors), check the whole stack in one lock window, then replay and commit step by step (N8.8b).

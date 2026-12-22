@@ -93,6 +93,11 @@
 //!     the map's two loads, the reference taken and released).
 //!   - `if_get_smr`: an SMR read section opened, `if_get_smr`, closed.
 //!   - `ifq.enq.deq`: one packet `ifq_enqueue`d on the send queue (priq) and `ifq_dequeue`d.
+//!   - `ifq.hfsc.enq.deq`, `ifq.hfsc.fq.enq.deq`, `ifq.fqcodel.enq.deq` (N8.5d): the same with
+//!     pf's conditioners on the queue, the packet's pf queue id a leaf's: HFSC over a root
+//!     queue and two link-share leaves; the same tree, the leaf with a flow queue of 64 flows;
+//!     FQ-CoDel of 64 flows alone. The queue is empty before each op, so each makes its class
+//!     and flow active and passive again. Their "before" is `bsd`'s `legacy_ifq`.
 //!   - `ifiq.input.8`: `ifiq_input` of a list of 8 packets (the input queue's mutex, the
 //!     counters, the list joined, the softnet task added), the list taken back under the
 //!     mutex (`ifiq_test_take`) into the stash; an op is the 8 packets.
@@ -293,6 +298,10 @@
 //!     op, through `ipv4_input`: the first queued (`IPQ`'s mutex, an `ipq` and an `ipqe` from
 //!     their pools), the second completing it (the chain joined, the header rewritten, the
 //!     records freed) and the datagram delivered, then freed.
+//! - IPsec's rows (N8.6b1), whose "before" are `sys/bsd/benches/legacy_ipsec.rs`'s:
+//!   - `ipsec.gettdb`: `gettdb` of one of 1,024 SAs between two hosts and its handle's drop,
+//!     under the shared net lock (its reader made once, as a packet's is): `tdb_sadb_mtx`,
+//!     the hash, the bucket's walk, the reference.
 //! - The IPv6 address rows (N6.5a; "before" = `bsd`'s `in6_ifawithscope` over LZ's records at
 //!   the slice's base, in a scratch test; written at N6.5a, run at the N6.5 close, decision
 //!   50): an Ethernet interface with a link-local and a global address (the kernel's records,
@@ -794,6 +803,7 @@ fn main() {
         .chain(INET6_OUTPUT_ROWS.iter())
         .chain(INET6_INPUT_ROWS.iter())
         .chain(RADIX_ROWS.iter())
+        .chain(IPSEC_ROWS.iter())
         .copied()
         .collect();
     if args.first().map(String::as_str) == Some("list") {
@@ -1075,6 +1085,7 @@ fn main() {
     inet6_output_rows(&wanted, &report);
     inet6_input_rows(&wanted, &report);
     radix_rows(&wanted, &report);
+    ipsec_rows(&wanted, &report);
 }
 
 /// The mbuf's rows (N6.1, decision 43), the same ops as the before rows on LZ's shape.
@@ -1574,7 +1585,7 @@ fn socket_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
 /// The interface layer's rows (N6.3a, decision 43 with U10), the same ops as the "before"
 /// rows on LZ's shape (a scratch `#[ignore]` test of `bsd` at the base, over `setup_net`'s
 /// zeroed `test_ifnet`).
-const IF_ROWS: [&str; 14] = [
+const IF_ROWS: [&str; 17] = [
     "if_get.put",
     "if_get_smr",
     "ifq.enq.deq",
@@ -1589,6 +1600,9 @@ const IF_ROWS: [&str; 14] = [
     "ifaddr.add_del.8",
     "ifa_ifwithaddr.8x2.shared",
     "in_hasmulti.8",
+    "ifq.hfsc.enq.deq",
+    "ifq.hfsc.fq.enq.deq",
+    "ifq.fqcodel.enq.deq",
 ];
 
 std::thread_local! {
@@ -1735,6 +1749,7 @@ fn if_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))
         stash(need(m, "the packet"));
         report(IF_ROWS[2], r);
     }
+    conditioner_rows(ifp, wanted, report);
     if wanted(IF_ROWS[3]) {
         let ifiq = ifp.ifiq(0);
         let n = OPS / 8;
@@ -1935,6 +1950,97 @@ fn if_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))
     }
     // The packets back to their pool while its pages are still installed.
     STASH.with(|s| s.borrow_mut().clear());
+}
+
+/// N8.5d's rows of pf's conditioners on `ifp`'s send queue (`IF_ROWS[14..17]`).
+fn conditioner_rows(
+    ifp: &'static kernel::net::if_var::Ifnet,
+    wanted: &dyn Fn(&str) -> bool,
+    report: &dyn Fn(&str, (f64, f64, f64)),
+) {
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use kernel::net::fq_codel::Fqcodel;
+    use kernel::net::hfsc::{HfscIf, hfsc_initialize};
+    use kernel::net::ifq::{
+        Discipline, ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue,
+    };
+    use sysdefs::net::pfvar::{PFQS_DEFAULT, PFQS_FLOWQUEUE, PfQueuespecWire};
+
+    if !IF_ROWS[14..17].iter().any(|n| wanted(n)) {
+        return;
+    }
+    if hfsc_initialize().is_err() {
+        eprintln!("net: hfsc_initialize failed");
+        std::process::exit(1);
+    }
+    kernel::time::timeout::startup(100, 10_000, 10_000_000);
+
+    let queue = |qid, parent_qid, ls| {
+        let mut q = PfQueuespecWire::zeroed();
+        q.qid = qid;
+        q.parent_qid = parent_qid;
+        q.linkshare.m2.absolute = ls;
+        q
+    };
+    let flows = |mut q: PfQueuespecWire| {
+        q.flags |= PFQS_FLOWQUEUE;
+        q.flowqueue.flows = 64;
+        q
+    };
+    let hfsc = |leaf: PfQueuespecWire| {
+        let mut other = queue(3, 1, 250_000_000);
+        other.flags = PFQS_DEFAULT;
+        let mut hif = HfscIf::new(ifp);
+        for q in [queue(1, 0, 1_000_000_000), leaf, other] {
+            need(hif.addqueue(&q, Some(ifp)).ok(), "a queue");
+        }
+        Discipline::Hfsc(hif)
+    };
+
+    let ifq = ifp.if_snd();
+    for (n, row) in IF_ROWS.iter().enumerate().skip(14) {
+        if !wanted(row) {
+            continue;
+        }
+        let leaf = queue(2, 1, 750_000_000);
+        let disc = match n {
+            14 => hfsc(leaf),
+            15 => hfsc(flows(leaf)),
+            _ => {
+                let mut fqc = Fqcodel::new();
+                let q = flows(queue(1, 0, 0));
+                need(fqc.addqueue(&q, Some(ifp)).ok(), "a queue");
+                Discipline::FqCodel(fqc)
+            }
+        };
+        ifq_attach_disc(ifq, disc);
+
+        let mut m = Some(unstash());
+        if let Some(p) = &m {
+            p.m_pkthdr().pf.qid.set(2);
+        }
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let p = need(m.take(), "the packet");
+                if ifq_enqueue(ifq, black_box(p)).is_err() {
+                    eprintln!("net: ifq_enqueue refused the packet");
+                    std::process::exit(1);
+                }
+                m = ifq_dequeue(ifq);
+            }
+            t.elapsed()
+        });
+        let m = need(m, "the packet");
+        m.m_pkthdr().pf.qid.set(0);
+        stash(m);
+        report(row, r);
+
+        // Freed with the kernel lock, as pf does.
+        kernel_lock();
+        ifq_attach_priq(ifq);
+        kernel_unlock();
+    }
 }
 
 /// N6.5e's rows of the interface's address list (`IF_ROWS[9..12]`): the walks and a change of
@@ -4986,5 +5092,68 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     if wanted(RADIX_ROWS[6]) {
         report(RADIX_ROWS[6], worst(65_536));
     }
+}
+
+/// IPsec's rows (the module's doc).
+const IPSEC_ROWS: [&str; 1] = ["ipsec.gettdb"];
+
+fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use hal::sync::netlock::NetHeld;
+    use kernel::netinet::ip_ipsp::{gettdb, ipsp_init, puttdb, tdb_alloc};
+    use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::in_::{IPPROTO_ESP, InAddr, SockaddrIn};
+    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+
+    /// The SAs on the tables.
+    const SAS: u32 = 1024;
+    /// `IPPROTO_ESP` as an SA names it.
+    const ESP: u8 = IPPROTO_ESP as u8;
+
+    if !wanted(IPSEC_ROWS[0]) {
+        return;
+    }
+    let su = |a: [u8; 4]| {
+        SockaddrUnion::from_sin(&SockaddrIn {
+            sin_len: size_of::<SockaddrIn>() as u8,
+            sin_family: AF_INET,
+            sin_addr: InAddr {
+                s_addr: u32::from_ne_bytes(a),
+            },
+            ..SockaddrIn::default()
+        })
+    };
+    let (src, dst) = (su([10, 0, 2, 1]), su([10, 0, 2, 15]));
+    ipsp_init();
+    {
+        let w = NETLOCK.write();
+        let held = need(NetHeld::of(&w), "the net lock");
+        let mut net = held.writer();
+        for i in 0..SAS {
+            let tdb = tdb_alloc(0);
+            let n = tdb.n.get_mut(&mut net);
+            n.tdb_spi = (0x1_0000 + i).to_be();
+            n.tdb_sproto = ESP;
+            n.tdb_src = src;
+            n.tdb_dst = dst;
+            puttdb(&mut net, &tdb);
+        }
+    }
+    let r = NETLOCK.read();
+    let held = need(NetHeld::of(&r), "the net lock");
+    let net = held.reader();
+    let mut found = 0usize;
+    let row = measure(OPS, || {
+        let t = Instant::now();
+        for i in 0..OPS as u32 {
+            let spi = (0x1_0000 + i % SAS).to_be();
+            found += usize::from(gettdb(&net, 0, black_box(spi), black_box(&dst), ESP).is_some());
+        }
+        t.elapsed()
+    });
+    if found != OPS * (REPS + 1) {
+        eprintln!("net: gettdb missed an SA");
+        std::process::exit(1);
+    }
+    report(IPSEC_ROWS[0], row);
 }
 /* </CODE> */

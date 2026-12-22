@@ -47,6 +47,7 @@ use core::any::Any;
 use hal::bridges::AlreadyRegistered;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::netinet::ip_ipsp::{IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE};
 
 use crate::assert::kpanic;
 use crate::net::if_var::{IfaddrRef, Netstack};
@@ -295,6 +296,18 @@ pub static UDPENCAP_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::
 /// \[a\] `esp_enable`: ESP accepted on input (`ipsec_input.c`'s global, `net.inet.esp.enable`'s;
 /// N6.6b0, as [`UDPENCAP_ENABLE`]).
 pub static ESP_ENABLE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(1);
+
+/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds (`ipsec_input.c`'s global,
+/// `net.inet.ip.ipsec-invalid-life`'s; N8.6b1: here since the kernel's `reserve_spi` reads it,
+/// `bsd`'s IPsec re-exports it until N8.7).
+pub static IPSEC_KEEP_INVALID: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
+
+/// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
+/// (`net.inet.ip.ipsec-expire-acquire`'s; N8.6b1, as [`IPSEC_KEEP_INVALID`], for the kernel's
+/// `ip_spd`).
+pub static IPSEC_EXPIRE_ACQUIRE: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
 
 /// The one [`TdbKey`], given to the legs' registrant.
 static TDB_KEY: TdbKey = TdbKey(());

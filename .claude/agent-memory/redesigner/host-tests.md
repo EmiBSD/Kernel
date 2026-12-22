@@ -466,6 +466,16 @@ metadata:
 - A test that spins keeps the machine lock for the whole session: run `cargo test` through a wrapper with a time limit; `sample <pid> 1` names the spinning function in one second (N8.5e).
 - pf's key lists put if-bound states at the head, so with `testpf::kif` (never `PFI_ALL`) the last state attached is the first found (N8.5e).
 - macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).
+- `gettime()` is 0 on the host until some test sets the clock, so a "0 is never" timestamp fails alone and passes in the whole run: the fixture sets it once under `time::tc::tests::LOCK` when it reads 0 (N8.6b1; ext2fs does the same).
+- `let t = lookup()` shadowed by the next `let t` stays alive to the end of the scope: a test that counts handles drops each one by name (N8.6b1).
+- A reference model in a test (a set of every number received) finds what a differential test cannot, a bug both copies share: the replay window's loss at the 2^32 wrap (OPENBSD_BUGS 563) (N8.6c1a).
+- The host's dummy timecounter moves 1 us at every read by any thread: a differential test of code that reads the clock runs alone in a child process (`std::env::current_exe()` with `--exact <test>` and an environment flag), or two equal runs see two different clocks (N8.5d).
+- `test_ifnet` makes `M_DEVBUF` allocations of its own: a test that counts a malloc type before and after makes its interface before the first count (N8.5d).
+- CoDel stamps `ph_timestamp` at the enqueue: a test that numbers packets through a send queue uses `ether_vtag`; and a flow queue at its limit accepts the packet and drops others, so count drops with `ifq_stats`, not refused enqueues (N8.5d).
+- A global made once for the process (`PFI_ALL` and its place on the tree) belongs in the shared fixture (`testpf::setup` calls `pfi_initialize`); tests then assert "as the fixture leaves it", not "empty" (N8.5c).
+- `test_packet`'s mbuf has length 0: a test that looks at a packet's bytes (a bpf tap, a decapsulation) makes it with `m_devget` over the bytes it expects (N8.6c2a).
+- A routing domain in a kernel interface test needs `rtable_add(d)` and `rtable_l2set(d, d, 0)`, or `SIOCSIFRDOMAIN` answers `EINVAL`; `if_bpf.is_set()` is false until a listener is attached to the tap (N8.6c2a).
+- The n-th allocation of a function is made to fail by counting `malloc_requests` over a run that succeeds and passing `fail_pages(n - 1, 1)`; a shape that allocates one block more then breaks the test loudly, not silently (N8.6c2a).
 - Every `stoeplitz_*` hash is 0 until the system key is drawn, so a test that compares flow hashes compares 0 with 0: call `testutil::stoeplitz_key()` first (never `stoeplitz_init`, the boot CPU's: a concurrent caller goes on without the key) and assert that a changed input changes the hash (N8.5e review).
 - A differential or round-trip test over a pure function also asserts that some answer is not the default value; equal defaults on both sides pass for ever (N8.5e review S1).
 - Mbuf code under test needs a chain fixture (`MChainBuilder`, first mbuf with no leading space, the headers cut at odd bytes), not only one mbuf with room before it (N8.5e review S6).
@@ -477,3 +487,5 @@ metadata:
 - Two IPv6 test addresses under one documentation prefix are the same IPv4 address when a packet builder takes their first four bytes; pick ends that differ in the first four, or order and direction go untested for IPv4 (N8.5g1).
 - A chain fixture for pf cuts from the end of the network header on: `pf_setup_pdesc` pulls that header into the first mbuf, and an address cut across two mbufs panics in `PfPdesc`'s loads by design (N8.5g1).
 - `bsd`'s `in_pcb::tests::setup` makes no tables: a test that puts a pcb in `tcbtable`/`udbtable::<BsdProcGlue>` calls `tcp_init` and `udp_init` first ("inpcb table: no hash tables", N8.5g1).
+- The out-of-memory paths of mbuf code are testable: `testutil::fail_pool("mcl2k" | "mbufpl", 1)` refuses the next item and `fail_pages(0, 1)` the next `malloc`; a table of `fn()` that refuses each allocation in turn, with a copy that shares the clusters as witness, covers a function (N8.6c1a).
+- An `if_detach` in a host test costs about 0.3 s (`smr_barrier`'s 100 ms pauses, `kernel::net::if_::with_smr_thread`): a random script destroys an interface a few times, not at every eighth step (75 s before, N8.6c2a). `testutil::malloc_out` counts bytes, not blocks.

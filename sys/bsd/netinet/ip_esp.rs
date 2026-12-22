@@ -96,6 +96,7 @@
 //!
 //! Upstream: sys/netinet/ip_esp.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
+//! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
 //! The crypto framework is synchronous at this pin: `esp_input` and `esp_output` call
 //! `crypto_invoke` and go on with the result in the same call.
@@ -111,6 +112,12 @@
 //!   pointers into the request. The packet and the TDB's raw keys are lent to the call beside
 //!   it ([`CrpData`]), while the TDB is held; a descriptor names its key (`CrpKey`: the
 //!   encryption key first, then the authentication key).
+//! - The anti-replay window forgets no number that is still inside it (N8.6c1a), as the
+//!   kernel's copy (`kernel::netinet::ip_esp`), which says why the arithmetic holds. The C
+//!   clears it whole when a young SA advances by more numbers than went by, so a replay of one
+//!   of them is delivered again (`docs/OPENBSD_BUGS.md` row 564); and with ESN it loses its
+//!   place in the bitmap each time the low half wraps, so it may deliver up to three replays
+//!   or drop new packets as duplicates (row 563).
 //! - `checkreplaywindow` returns the C's codes (0..3) as an `i32` and the high half of the
 //!   sequence number through `&mut u32`, as the C does: the callers switch on the code.
 //! - The ESP header removal of `esp_input` moves bytes inside an mbuf with `ptr::copy` (the
@@ -118,6 +125,12 @@
 //! - `NBPFILTER` is configured: `esp_output` counts the packet on the SA's `enc(4)`
 //!   interface and taps it. `NPFSYNC` is: `pfsync_update_tdb`.
 //! - `INET6` is configured (feature `inet6`): `esp_output`'s IPv6 size check.
+//!
+//! ## Redesign
+//! - `checkreplaywindow` only (N8.6c1a): the word of `tdb_seen` that holds a sequence number is
+//!   computed from the 64-bit number, once the case has told its high half, and the bitmap is
+//!   cleared whole only by an advance of more than the full window. The rest of the file is
+//!   LZ's port until N8.7 replaces it.
 
 use core::ptr;
 use core::sync::atomic::Ordering;
@@ -1128,7 +1141,8 @@ const SEEN_SIZE: usize = TDB_SEEN_WORDS;
 /// - return 2 for very old packet
 /// - return 3 for packet within current window but already received
 pub fn checkreplaywindow(tdb: &Tdb, t: u64, seq: u32, seqh: &mut u32, commit: bool) -> i32 {
-    let mut window: u32 = TDB_REPLAYMAX - TDB_REPLAYWASTE;
+    const WINDOW: u32 = TDB_REPLAYMAX - TDB_REPLAYWASTE;
+    let mut window = WINDOW;
     let esn = tdb.has_flags(TDBF_ESN);
 
     mutex_assert_locked(&tdb.tdb_mtx, "checkreplaywindow");
@@ -1147,17 +1161,26 @@ pub fn checkreplaywindow(tdb: &Tdb, t: u64, seq: u32, seqh: &mut u32, commit: bo
     // Current replay window starts here
     let wl = tl.wrapping_sub(window).wrapping_add(1);
 
-    let idx = ((seq % TDB_REPLAYMAX) / 32) as usize;
+    // The word of `tdb_seen` that holds a 64-bit number. Two numbers in one word from different
+    // passes are at least TDB_REPLAYMAX - 31 = 2101 apart, more than the window: the kernel's
+    // copy has the argument. It needs the high half, which each case below finds.
+    let word = |high: u32, low: u32| {
+        let num = (u64::from(high) << 32) | u64::from(low);
+        (num % u64::from(TDB_REPLAYMAX)) as usize / 32
+    };
     let packet = 1u32 << (31 - (seq & 31));
 
-    // Clears the window between the last one and `idx`, or all of it, and records `seq`.
+    // Clears the window between the last one and the word of `seq`, or all of it, and records
+    // `seq`. Only an advance of more than the full window leaves behind all that was received,
+    // however short the window still is.
     let advance = |seqh: u32| {
-        if seq.wrapping_sub(tl) > window {
+        let idx = word(seqh, seq);
+        if seq.wrapping_sub(tl) > WINDOW {
             for w in &tdb.tdb_seen {
                 w.set(0);
             }
         } else {
-            let mut i = ((tl % TDB_REPLAYMAX) / 32) as usize;
+            let mut i = word(th, tl);
 
             while i != idx {
                 i = (i + 1) % SEEN_SIZE;
@@ -1181,6 +1204,7 @@ pub fn checkreplaywindow(tdb: &Tdb, t: u64, seq: u32, seqh: &mut u32, commit: bo
             if tl - seq >= window {
                 return 2;
             }
+            let idx = word(th, seq);
             if tdb.tdb_seen[idx].get() & packet != 0 {
                 return 3;
             }
@@ -1200,6 +1224,7 @@ pub fn checkreplaywindow(tdb: &Tdb, t: u64, seq: u32, seqh: &mut u32, commit: bo
     // This means we got a SN which is within our replay window, but in the previous
     // subspace.
     if tl < window.wrapping_sub(1) && seq >= wl {
+        let idx = word(th.wrapping_sub(1), seq);
         if tdb.tdb_seen[idx].get() & packet != 0 {
             return 3;
         }
@@ -1345,6 +1370,37 @@ mod tests {
             "a duplicate across the wrap"
         );
         assert_eq!(check(&t, 1, true), (0, 1));
+    }
+
+    /// Rows 563 and 564 of `docs/OPENBSD_BUGS.md`: the window refuses the replays that the C
+    /// accepts, after a gap on a young SA and after the low half wraps with ESN.
+    #[test]
+    fn the_replay_window_forgets_nothing_it_received() {
+        let t = window(false, AH_HMAC_INITIAL_RPL);
+        assert_eq!(check(&t, 1, true).0, 0);
+        assert_eq!(check(&t, 3, true).0, 0);
+        assert_eq!(check(&t, 1, true).0, 3, "a replay after a gap");
+        assert_eq!(check(&t, 2, true).0, 0, "the one the gap left out");
+
+        // Everything received up to 0xffffffff, then the first of the next subspace.
+        let t = window(true, 0xffff_ffff - 3000);
+        for seq in 0xffff_ffff - 2999..=0xffff_ffff {
+            assert_eq!(check(&t, seq, true), (0, 0));
+        }
+        assert_eq!(check(&t, 0, true), (0, 1));
+        for replay in [0xffff_f7cf, 0xffff_f7ce, 0xffff_f7cd] {
+            assert_eq!(check(&t, replay, true).0, 3, "a replay over the wrap");
+        }
+        // An advance over the wrap refuses no number of the gap.
+        let t = window(true, 0xffff_ffff - 3000);
+        for seq in 0xffff_ffff - 2999..=0xffff_ffe0 {
+            assert_eq!(check(&t, seq, true), (0, 0));
+        }
+        assert_eq!(check(&t, 0xffff_ffe0u32.wrapping_add(2098), true), (0, 1));
+        for ahead in 1..2098 {
+            let seq = 0xffff_ffe0u32.wrapping_add(ahead);
+            assert_eq!(check(&t, seq, true).0, 0, "{seq:#x} is new");
+        }
     }
 
     /// Memory, the network with `tvio0` at 10.0.2.15/24, an empty SA database and the software
@@ -1607,6 +1663,118 @@ mod tests {
             8 + 16 + 16 + 16 + 20
         );
         tdb_delete(t);
+    }
+
+    /// The kernel's window (`kernel::netinet::ip_esp`, unwired until N8.7) beside the running
+    /// one, over the same numbers: the same verdict, high half, counter and bitmap after each,
+    /// checked and committed, with and without ESN, ahead and behind by every kind of distance
+    /// and over the wrap of the low half.
+    #[test]
+    fn the_kernels_replay_window_is_this_one() {
+        use kernel::netinet::ip_esp::{Replay, checkreplaywindow as native};
+
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut verdicts = [0u32; 4];
+        for (esn, start) in [
+            (false, AH_HMAC_INITIAL_RPL),
+            (true, AH_HMAC_INITIAL_RPL),
+            (false, 2090),
+            (true, 2090),
+            (false, 0xffff_f000),
+            (true, 0xffff_f000),
+            (true, 0xffff_ffff),
+            (true, 0x1_0000_0001),
+            (true, 0xffff_fffe_ffff_f000),
+            (true, 0xffff_ffff_ffff_f000),
+            (false, 0x3_0000_1000),
+        ] {
+            for _ in 0..60 {
+                let t = window(esn, start);
+                let mut rpl = start;
+                let mut seen: [u32; kernel::netinet::ip_esp::SEEN_SIZE] = [0; SEEN_SIZE];
+                for _ in 0..400 {
+                    let seq = match below(16) {
+                        0..5 => rpl.wrapping_add(1 + below(4)),
+                        5..10 => rpl.wrapping_sub(below(2140)),
+                        10..12 => rpl.wrapping_sub(2090 + below(20)),
+                        12..14 => rpl.wrapping_add(2090 + below(50)),
+                        14 => rpl.wrapping_add(below(6000)),
+                        _ => below(1 << 32),
+                    } as u32;
+                    for commit in [false, true] {
+                        let (code, seqh) = check(&t, seq, commit);
+                        let got = native(esn, &mut rpl, &mut seen, seq, commit);
+                        let want = match code {
+                            0 => Ok(seqh),
+                            1 => Err(Replay::Wrapped),
+                            2 => Err(Replay::Old),
+                            _ => Err(Replay::Duplicate),
+                        };
+                        verdicts[code as usize] += 1;
+                        assert_eq!(got, want, "{seq:#x} at {:#x}, esn {esn}", t.tdb_rpl.get());
+                        assert_eq!(rpl, t.tdb_rpl.get());
+                        assert!(seen.iter().zip(&t.tdb_seen).all(|(n, b)| *n == b.get()));
+                    }
+                }
+            }
+        }
+        assert!(verdicts.iter().all(|n| *n > 100), "{verdicts:?}");
+    }
+
+    /// The kernel's strip beside the running one: the same bytes and length for a header at
+    /// every place of a chain.
+    #[test]
+    fn the_kernels_header_strip_is_this_one() {
+        use crate::kern::uipc_mbuf::{m_get, m_gethdr};
+        use crate::sys::mbuf::{MT_DATA, park, unpark};
+        use kernel::netinet::ip_esp::ipsec_strip_header;
+
+        let _g = crate::kern::uipc_mbuf::tests::setup();
+        let chain = |lens: &[usize]| {
+            let total: usize = lens.iter().sum();
+            let head = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+            head.m_pkthdr().len.set(total as i32);
+            let (mut last, mut next) = (head, 0u8);
+            for (i, &len) in lens.iter().enumerate() {
+                if i != 0 {
+                    let m = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
+                    let _ = m_set_next(last, Some(m));
+                    last = m;
+                }
+                last.m_len().set(len as u32);
+                for b in mut_of(last).data_mut().expect("writable") {
+                    *b = next;
+                    next = next.wrapping_add(7);
+                }
+            }
+            head
+        };
+        for lens in [&[100usize][..], &[20, 80], &[24, 4, 30, 42], &[60, 0, 40]] {
+            for skip in 0..100i32 {
+                for hlen in [4i32, 8, 24, 36] {
+                    if skip + hlen > 100 {
+                        continue;
+                    }
+                    let a = chain(lens);
+                    let (m1, roff) = m_getptr(a, skip).expect("inside");
+                    esp_strip_header(a, m1, roff, hlen);
+                    let mut b = unpark(chain(lens));
+                    ipsec_strip_header(&mut b, skip, hlen).expect("stripped");
+                    let b = park(b);
+                    assert_eq!(bytes(a), bytes(b), "{hlen} at {skip} of {lens:?}");
+                    assert_eq!(a.m_pkthdr().len.get(), 100 - hlen);
+                    assert_eq!(b.m_pkthdr().len.get(), 100 - hlen);
+                    m_freem(a);
+                    m_freem(b);
+                }
+            }
+        }
     }
 }
 /* </TESTS> */
