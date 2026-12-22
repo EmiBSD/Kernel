@@ -15266,6 +15266,17 @@ status = "redesigned"
 notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485)"
 
 [[module.fn]]
+lz = "sys/net/pfvar.rs::PfStateKeyCmp"
+native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp", "sys/bsd/net/pfvar.rs::PfStateKeyCmp"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfStateCmp"
+native = []
+kind = "dropped"
+reason = "pf_find_state_byid takes the id and its creator, the only members a lookup sets"
+
+[[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"
 native = ["PfRuleRef", "sys/bsd/net/pfvar.rs::PfRulePtr"]
 kind = "renamed"
@@ -15426,7 +15437,7 @@ rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); pf_remove_state, pf_state_insert, pf_state_key_setup and pf_print_state are 5e's"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) and pf_print_state; pf_state_insert, pf_state_key_setup and pf_remove_state are still N8.5e's"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_PURGE_CUR"
@@ -15691,6 +15702,13 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), and pf_get_src_node; the insertion waits for N8.5b's interfaces, the removal comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/export.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
 
 [[module]]
 rust = "sys/kernel/net/route.rs"

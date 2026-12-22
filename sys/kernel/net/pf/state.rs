@@ -53,10 +53,9 @@
 
 /* <CODE> */
 //! The state table's index primitives (`pf.c`, N8.5a): a state onto and off the state list,
-//! its timeout's update, a state key into and out of `pf_statetbl` with the state's item on the key's list, a key's
-//! reverse and pcb links, and the debug lines a key collision logs. The rest of `pf.c` comes
-//! with the slices that use it (`pf_state_insert` and `pf_remove_state` with N8.5e's state
-//! creation, the lookups with N8.5g2), over these.
+//! its timeout's update, a state key into and out of `pf_statetbl` with the state's item on the
+//! key's list, a key's reverse and pcb links, and the debug lines a key collision logs; the
+//! lookups by id and by key (N8.5e). The rest of `pf.c` comes with the slices that use it.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -110,17 +109,23 @@
 //!   empty as the C's, with a handle cloned before the swap: a slot found full costs one
 //!   count pair (the clone and its drop) the C does not make, and the C's `KASSERT`s then
 //!   read the slot's value, which must name the key given (`kassert!`, under `diagnostic`).
+//! - A lookup's key is a value of its own ([`PfStateKeyCmp`], an id with its creator), and what
+//!   it finds is lent under the state lock's witness, for the caller to count
+//!   (`PoolArc::from_ref`) as the C's callers `pf_state_ref` it.
 //! - `pf_print_host` and `pf_print_state_parts` are `Display` types ([`PfHost`],
 //!   [`PfStateParts`]): the C's `log` and `addlog` sequence is one `log(9)` line.
 
+use core::cmp::Ordering as CmpOrdering;
 use core::fmt;
 use core::sync::atomic::Ordering;
 
 use hal::ds::owned::{OwnedEntry, SecondaryRef};
 use hal::mem::pool::{PR_NOWAIT, PoolArc, PoolBox};
 use hal::sync::rwlock::{Witness, WriteWitness};
+use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
-    PF_IN, PF_OUT, PF_PEER_BOTH, PF_PEER_DST, PF_SK_STACK, PF_SK_WIRE, PF_WSCALE_MASK, PfAddr,
+    FCNT_STATE_SEARCH, PF_IN, PF_INOUT, PF_OUT, PF_PEER_BOTH, PF_PEER_DST, PF_SK_STACK, PF_SK_WIRE,
+    PF_WSCALE_MASK, PfAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
@@ -130,10 +135,10 @@ use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_FIN_WAIT_2};
 
 use crate::assert::kassert;
 use crate::base::log::LOG_NOTICE;
-use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr};
+use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare};
 use crate::net::pf::pfvar_priv::{
     PF_INP, PF_STATE_ITEM_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL, PfState, PfStateItem,
-    PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, StWrite,
+    PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, StWrite, TREE_ID, pf_state_id_order,
 };
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
@@ -600,6 +605,87 @@ pub fn pf_state_key_unlink_inpcb(sk: &PfStateKey) -> Option<hal::mem::pool::AnyA
     let inp = sk.sk_inp.get_mut(&mut g).take();
     sk.sk_inp_set.store(false, Ordering::Relaxed);
     inp
+}
+
+/// `struct pf_state_key_cmp`: what a state key is looked up by.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PfStateKeyCmp {
+    /// `addr[2]`.
+    pub addr: [PfAddr; 2],
+    /// `port[2]`.
+    pub port: [u16; 2],
+    /// `rdomain`.
+    pub rdomain: u16,
+    /// `hash`.
+    pub hash: u16,
+    /// `af`.
+    pub af: SaFamily,
+    /// `proto`.
+    pub proto: u8,
+}
+
+impl PfStateKeyCmp {
+    /// `pf_state_compare_key`'s order of this key against the key `e` of the tree.
+    fn order(&self, e: &PfStateKey) -> CmpOrdering {
+        self.hash
+            .cmp(&e.hash)
+            .then(self.proto.cmp(&e.proto))
+            .then(self.af.cmp(&e.af))
+            .then_with(|| pf_addr_compare(&self.addr[0], &e.addr[0], self.af))
+            .then_with(|| pf_addr_compare(&self.addr[1], &e.addr[1], self.af))
+            .then(self.port[0].cmp(&e.port[0]))
+            .then(self.port[1].cmp(&e.port[1]))
+            .then(self.rdomain.cmp(&e.rdomain))
+    }
+}
+
+/// `pf_find_state_byid`: the state of `id` and `creatorid` (network order both), under the
+/// state lock held either way (`w`).
+pub fn pf_find_state_byid<W: Witness + ?Sized>(w: &W, id: u64, creatorid: u32) -> Option<&PfState> {
+    PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
+    TREE_ID.find_by(w, |e| pf_state_id_order(id, creatorid, e))
+}
+
+/// `pf_find_state_all`: the first state of the key `key`, seen on the side `dir` gives (the
+/// wire key for `PF_IN`, the stack key for `PF_OUT`, either for `PF_INOUT`), under the state
+/// lock held either way (`w`); `more`, when given, grows by the states after it.
+pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
+    w: &'a W,
+    key: &PfStateKeyCmp,
+    dir: u8,
+    more: Option<&mut i32>,
+) -> Option<&'a PfState> {
+    PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
+    let sk = PF_STATETBL.find_by(w, |e| key.order(e))?;
+    let side = if dir == PF_IN {
+        PF_SK_WIRE
+    } else {
+        PF_SK_STACK
+    };
+    let mut states = sk
+        .sk_states
+        .get(w)
+        .iter()
+        .map(|si| &*si.si_st)
+        .filter(|st| {
+            dir == PF_INOUT || st.key[side].get().is_some_and(|k| core::ptr::eq(&**k, sk))
+        });
+    let first = states.next()?;
+    if let Some(more) = more {
+        for _ in states {
+            *more += 1;
+        }
+    }
+    Some(first)
+}
+
+/// `pf_print_state`: a state as pf's debug lines print it.
+pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
+    PfStateParts {
+        st: Some(st),
+        skw: None,
+        sks: None,
+    }
 }
 
 /// What the pf tests leave in the state table's statics, forgotten (testing.md's reset
@@ -1281,6 +1367,116 @@ mod tests {
             std::format!("{}", PfHost(&c, 0, AF_INET6)),
             "2001:db8::1:0:0:1"
         );
+    }
+
+    /// `pf_find_state_byid` and `pf_find_state_all`: the state of an id, and the first state
+    /// of a key on the side asked for, with the count of those after it.
+    #[test]
+    fn a_state_is_found_by_its_id_and_by_its_key_s_side() {
+        let _turn = setup();
+        let kif = testpf::kif("em0");
+        let kw = || testpf::key(0x0a00_0001, 80, 0x0a00_0002, 1000, 1);
+        let ks = || testpf::key(0x0a00_0001, 80, 0xc0a8_0002, 1000, 2);
+        let cmp = |k: &PfStateKey| PfStateKeyCmp {
+            addr: k.addr,
+            port: k.port,
+            rdomain: k.rdomain,
+            hash: k.hash,
+            af: k.af,
+            proto: k.proto,
+        };
+        // Two states in on two interfaces share both keys, and one out has the wire key of
+        // theirs as its stack key.
+        let others = [testpf::kif("em1"), testpf::kif("em2")];
+        let (a, b, c) = (
+            testpf::state(&kif, PF_IN, 11),
+            testpf::state(&others[0], PF_IN, 12),
+            testpf::state(&others[1], PF_OUT, 13),
+        );
+        b.creatorid.set(5);
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            for st in [&a, &b] {
+                assert!(pf_state_key_attach(&mut w, kw(), st, PF_SK_WIRE).is_some());
+                assert!(pf_state_key_attach(&mut w, ks(), st, PF_SK_STACK).is_some());
+            }
+            let other = testpf::key(0x0a00_0001, 81, 0x0a00_0002, 1000, 4);
+            assert!(pf_state_key_attach(&mut w, other, &c, PF_SK_WIRE).is_some());
+            assert!(pf_state_key_attach(&mut w, kw(), &c, PF_SK_STACK).is_some());
+            for st in [&a, &b, &c] {
+                assert!(TREE_ID.insert(&mut *w, st.as_pin()).is_none());
+            }
+        }
+        {
+            let r = pf_state_read();
+            let searches = PF_STATUS.fcounters.read()[FCNT_STATE_SEARCH];
+            let id = |i, c| pf_find_state_byid(&*r, i, c);
+            assert!(core::ptr::eq(id(11, 0).unwrap(), &*a));
+            assert!(core::ptr::eq(id(12, 5).unwrap(), &*b));
+            assert!(id(12, 0).is_none() && id(14, 0).is_none());
+
+            let is =
+                |f: Option<&PfState>, st: &PfStateRef| f.is_some_and(|f| core::ptr::eq(f, &**st));
+            let (w, s) = (cmp(&kw()), cmp(&ks()));
+            // A key's if-bound states: the last attached first.
+            for (key, dir, first, more) in [
+                (&w, PF_IN, Some(&b), 1),
+                (&w, PF_OUT, Some(&c), 0),
+                (&w, PF_INOUT, Some(&c), 2),
+                (&s, PF_IN, None, 0),
+                (&s, PF_OUT, Some(&b), 1),
+                (&s, PF_INOUT, Some(&b), 1),
+            ] {
+                // The count is the caller's, which it starts.
+                let mut n = 7;
+                let f = pf_find_state_all(&*r, key, dir, Some(&mut n));
+                assert_eq!(n, 7 + more);
+                match first {
+                    Some(st) => assert!(is(f, st)),
+                    None => assert!(f.is_none()),
+                }
+                let f = pf_find_state_all(&*r, key, dir, None);
+                assert_eq!(f.is_some(), first.is_some());
+            }
+            // Every member of the key counts.
+            let miss = |f: &dyn Fn(&mut PfStateKeyCmp)| {
+                let mut k = w;
+                f(&mut k);
+                pf_find_state_all(&*r, &k, PF_INOUT, None).is_none()
+            };
+            assert!(miss(&|k| k.hash = 3) && miss(&|k| k.proto = 17));
+            assert!(miss(&|k| k.port[0] = 1) && miss(&|k| k.port[1] = 1));
+            assert!(miss(&|k| k.addr[0].addr8[3] ^= 1) && miss(&|k| k.addr[1].addr8[0] ^= 1));
+            assert!(miss(&|k| k.rdomain = 1) && miss(&|k| k.af = AF_INET6));
+            // The words an IPv4 address does not have do not.
+            assert!(!miss(&|k| k.addr[0].addr8[4] = 1));
+            assert_eq!(
+                PF_STATUS.fcounters.read()[FCNT_STATE_SEARCH],
+                searches + 4 + 12 + 9
+            );
+            assert_eq!(
+                std::format!("{}", pf_print_state(&a)),
+                std::format!(
+                    "{}",
+                    PfStateParts {
+                        st: Some(&a),
+                        skw: Some(&kw()),
+                        sks: Some(&ks())
+                    }
+                )
+            );
+        }
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            for st in [&a, &b, &c] {
+                TREE_ID.remove(&mut *w, st);
+            }
+        }
+        for st in [&a, &b, &c] {
+            detach(st);
+        }
     }
 }
 /* </TESTS> */
