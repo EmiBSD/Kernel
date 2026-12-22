@@ -1878,10 +1878,25 @@ mod tests {
 
     use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
+    use kernel::testutil::{USER_BASE, USER_LEN, user_bytes};
+
     use crate::kern::proc_glue::BsdProcGlue;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::param::DEV_BSIZE;
     use crate::sys::systm::{kernel_lock, kernel_unlock};
+
+    /// Where these tests lay the ioctls' user structures out, a range of the test process's
+    /// user memory no other test writes (each of them holds the memory lock): two
+    /// `struct sr_crypto_kdfinfo`, a `struct sr_crypto_kdfpair` and a hint.
+    const UKDF1: usize = USER_BASE + 0x3_7000;
+    const UKDF2: usize = USER_BASE + 0x3_7100;
+    const UPAIR: usize = USER_BASE + 0x3_7200;
+    const UHINT: usize = USER_BASE + 0x3_7300;
+
+    /// `bytes` at user address `at`.
+    fn put_user(at: usize, bytes: &[u8]) {
+        UserPtr::<u8>::new(at).copyout_slice(bytes).unwrap();
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -2104,13 +2119,14 @@ mod tests {
         assert!(m.scm_kdfhint[8..].iter().all(|&b| b == 0));
     }
 
-    /// A `bioc_createraid` handing `kdf` in (`BIOC_SOIN`).
-    fn createraid_in(raw: &mut SrCryptoKdfinfo) -> BiocCreateraid {
+    /// A `bioc_createraid` handing `kdf` in (`BIOC_SOIN`) from user memory.
+    fn createraid_in(kdf: &SrCryptoKdfinfo) -> BiocCreateraid {
+        put_user(UKDF1, kdf.as_bytes());
         let mut bc: BiocCreateraid = zeroed();
         bc.bc_key_disk = NODEV;
         bc.bc_opaque_flags = BIOC_SOIN;
         bc.bc_opaque_size = KDFINFO_SIZE as u32;
-        bc.bc_opaque = raw.as_bytes_mut().as_mut_ptr().addr();
+        bc.bc_opaque = UKDF1;
         bc
     }
 
@@ -2123,24 +2139,30 @@ mod tests {
         let mut k = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
         k._kdfhint.generic.len = 8;
         k._kdfhint.generic.r#type = SR_CRYPTOKDFT_KEYDISK;
-        let mut raw = k;
-        let mut bc = createraid_in(&mut raw);
+        let mut bc = createraid_in(&k);
         sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)).unwrap();
         assert_eq!(bc.bc_opaque_status, BIOC_SOINOUT_OK);
         assert_eq!(st.maskkey, MASK_B);
         assert_eq!(&m.scm_kdfhint[..8], &k.as_bytes()[40..48]);
 
         // a hint without the item to hold it
-        let mut bc = createraid_in(&mut raw);
+        let mut bc = createraid_in(&k);
         assert_eq!(
             sr_crypto_get_kdf(&mut bc, &mut st, None),
             Err(Errno::EINVAL)
         );
 
+        // an address that is not the user's
+        let mut bc = createraid_in(&k);
+        bc.bc_opaque = USER_BASE + USER_LEN - 8;
+        assert_eq!(
+            sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
+            Err(Errno::EINVAL)
+        );
+
         // the length inside must match, and the size, and the direction
         k.len = 4;
-        let mut raw = k;
-        let mut bc = createraid_in(&mut raw);
+        let mut bc = createraid_in(&k);
         assert_eq!(
             sr_crypto_get_kdf(&mut bc, &mut st, Some(&mut m)),
             Err(Errno::EINVAL)
@@ -2174,14 +2196,15 @@ mod tests {
             panic!("no re-keying for this command")
         };
         let hint: [u8; SR_CRYPTO_KDFHINTBYTES] = core::array::from_fn(|i| (i + 1) as u8);
-        let mut out = [0u8; SR_CRYPTO_KDFHINTBYTES];
+        put_user(UHINT, &[0; SR_CRYPTO_KDFHINTBYTES]);
         let mut bd: BiocDiscipline = zeroed();
 
         // the hint copied out, as many bytes as asked
         bd.bd_cmd = SR_IOCTL_GET_KDFHINT;
-        bd.bd_data = out.as_mut_ptr().expose_provenance();
+        bd.bd_data = UHINT;
         bd.bd_size = 16;
         assert_eq!(sr_crypto_ioctl_cmd(&bd, Some(hint), never), Ok(()));
+        let out = user_bytes(UHINT, SR_CRYPTO_KDFHINTBYTES).unwrap();
         assert_eq!(out[..16], hint[..16]);
         assert!(out[16..].iter().all(|&b| b == 0));
         bd.bd_size = SR_CRYPTO_KDFHINTBYTES as u32 + 1;
@@ -2195,7 +2218,12 @@ mod tests {
             sr_crypto_ioctl_cmd(&bd, Some(hint), never),
             Err(Errno::EPERM)
         );
-        bd.bd_data = out.as_mut_ptr().expose_provenance();
+        bd.bd_data = USER_BASE + USER_LEN - 8;
+        assert_eq!(
+            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            Err(Errno::EPERM)
+        );
+        bd.bd_data = UHINT;
         assert_eq!(sr_crypto_ioctl_cmd(&bd, None, never), Err(Errno::EPERM));
         bd.bd_cmd = 0x77;
         assert_eq!(
@@ -2204,15 +2232,17 @@ mod tests {
         );
 
         // the passphrase changed: both kdfinfos reach the re-keying, whose failure is EPERM
-        let mut k1 = kdfinfo(SR_CRYPTOKDF_KEY, MASK_A);
-        let mut k2 = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
+        put_user(UKDF1, kdfinfo(SR_CRYPTOKDF_KEY, MASK_A).as_bytes());
+        let k2 = kdfinfo(SR_CRYPTOKDF_KEY | SR_CRYPTOKDF_HINT, MASK_B);
+        put_user(UKDF2, k2.as_bytes());
         let mut pair: SrCryptoKdfpair = zeroed();
-        pair.kdfinfo1 = k1.as_bytes_mut().as_mut_ptr().expose_provenance();
+        pair.kdfinfo1 = UKDF1;
         pair.kdfsize1 = KDFINFO_SIZE as u32;
-        pair.kdfinfo2 = k2.as_bytes_mut().as_mut_ptr().expose_provenance();
+        pair.kdfinfo2 = UKDF2;
         pair.kdfsize2 = KDFINFO_SIZE as u32;
+        put_user(UPAIR, pair.as_bytes());
         bd.bd_cmd = SR_IOCTL_CHANGE_PASSPHRASE;
-        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        bd.bd_data = UPAIR;
         bd.bd_size = KDFPAIR_SIZE as u32;
         let mut seen = None;
         let rv = sr_crypto_ioctl_cmd(&bd, Some(hint), |a, b| {
@@ -2231,16 +2261,15 @@ mod tests {
             Err(Errno::EPERM)
         );
         bd.bd_size = KDFPAIR_SIZE as u32;
-        // (the pair is read through its address: taken again after each change)
         pair.kdfsize2 = KDFINFO_SIZE as u32 + 1;
-        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        put_user(UPAIR, pair.as_bytes());
         assert_eq!(
             sr_crypto_ioctl_cmd(&bd, Some(hint), never),
             Err(Errno::EPERM)
         );
         pair.kdfsize2 = KDFINFO_SIZE as u32;
         pair.kdfinfo1 = 0;
-        bd.bd_data = pair.as_bytes_mut().as_mut_ptr().expose_provenance();
+        put_user(UPAIR, pair.as_bytes());
         assert_eq!(
             sr_crypto_ioctl_cmd(&bd, Some(hint), never),
             Err(Errno::EPERM)
