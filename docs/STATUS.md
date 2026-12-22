@@ -17,11 +17,11 @@ device switch's rows as roles (`CharDevice`, `BlockDevice`), audio(4) the first 
 pf's data model in `sys/kernel/net/pf/`, unwired until N8.7 (OPENBSD_BUGS 484-486); 6a PF_KEY's
 message parser and reply writer in `sys/kernel/net/`, unwired (bsd 3303 -> 3295; OPENBSD_BUGS 487-490);
 N8.2 crypto(9), its software driver and `xform` in `sys/kernel/crypto/`, running the image, with
-OpenBSD's regress vectors (bsd 3295 -> 3287; OPENBSD_BUGS 491-494).
+OpenBSD's regress vectors (bsd 3295 -> 3287; OPENBSD_BUGS 491-494); 6a2 both PF_KEY parsers refuse
+an address longer than the SA's union (row 490; row 495 fixed, row 489 withdrawn).
 
 Next: under way 8b (the other device rows, the guard on `driver()`), 5b and 5e (pf's tables, rules
-and states); then 6a2 (row 490 in both PF_KEY parsers), 6b and 8c, each after its brief; up to four
-agents at once. Owed at the N8 close: the IDIOMS
+and states); then 6b and 8c, each after its brief; up to four agents at once. Owed at the N8 close: the IDIOMS
 line for the dev-only inline, the dev image size against N7, `tcpbench` with pf enabled,
 `namei.unveil-3`'s OPS, `kernel` in the diagnostic test recipe. Decision 60 (2026-12-21) settles OPENBSD_BUGS 490,
 getentropy, ctty (N8.8c) and N8's exit line. Open for the user: `PinList`'s Drop gap (ZERO_UNSAFE 0.2); DECISIONS-N7.md (a
