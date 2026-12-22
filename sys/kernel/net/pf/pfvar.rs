@@ -1304,6 +1304,40 @@ pub fn cstr(name: &[u8]) -> &[u8] {
     }
 }
 
+/// A name from userland, checked once to hold a NUL in its `N` bytes (the `strnlen(..) >=
+/// sizeof` of `pf_ioctl.c`), with nothing after it, as `strlcpy` into a zeroed member leaves
+/// it. What takes one cannot read past it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfName<const N: usize>([u8; N]);
+
+impl<const N: usize> PfName<N> {
+    /// The name in `a`; `ENAMETOOLONG` when it has no NUL.
+    pub fn new(a: &[u8; N]) -> Result<Self, Errno> {
+        let len = cstr(a).len();
+        if len >= N {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        let mut name = [0; N];
+        name[..len].copy_from_slice(&a[..len]);
+        Ok(Self(name))
+    }
+
+    /// The name without its NUL.
+    pub fn as_bytes(&self) -> &[u8] {
+        cstr(&self.0)
+    }
+
+    /// The array, zero from the NUL on.
+    pub fn array(&self) -> &[u8; N] {
+        &self.0
+    }
+
+    /// Whether there is no name (`name[0] == 0`).
+    pub fn is_empty(&self) -> bool {
+        self.as_bytes().is_empty()
+    }
+}
+
 /// `pf_anchor_compare`: `strcmp` of the paths.
 pub fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
     cstr(&a.path).cmp(cstr(&b.path))
@@ -1507,6 +1541,16 @@ mod tests {
     use super::*;
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf::{self, rule};
+
+    #[test]
+    fn a_name_from_userland_ends_inside_its_field() {
+        assert_eq!(PfName::new(b"abcd").err(), Some(Errno::ENAMETOOLONG));
+        let n = PfName::new(b"abc\0").unwrap();
+        assert_eq!((n.as_bytes(), n.is_empty()), (&b"abc"[..], false));
+        // What follows the NUL is not kept.
+        let n = PfName::new(b"\0bcd").unwrap();
+        assert_eq!((n.array(), n.is_empty()), (&[0; 4], true));
+    }
 
     #[test]
     fn the_limits_are_the_cs_defaults() {
