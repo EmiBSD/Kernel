@@ -268,7 +268,13 @@
 //!   call through `if_ioctl` let it go and take it back (wg(4)'s `wg_up`/`wg_down`,
 //!   pflow(4)'s `pflowioctl`, pfsync(4)'s `pfsync_up`/`pfsync_down`), which only a detached
 //!   holding allows. `ifioctl`'s read-only paths take witnesses (`NETLOCK.read()`), which
-//!   they hold across no driver call.
+//!   they hold across no driver call. So does `if_deactivate` (N8.5i): of the two detach
+//!   hooks there are, vlan(4)'s (`vlan_ifdetach`) keeps the lock, but for what its parent's
+//!   driver does in the requests it makes of it, and pfsync(4)'s (`pfsync_syncif_detach`)
+//!   lets it go in `pfsync_down`, to wait for the softnets. The walk allows it: the hooks'
+//!   mutex is free while a hook runs, and the cursor, linked after the hook running, is
+//!   what the walk goes on from, whoever leaves or joins the list meanwhile. A link state
+//!   hook runs under a witness (`if_linkstate_task`), and none lets the lock go.
 //! - `SIOCSIFXFLAGS`'s `goto forceup` into `SIOCSIFFLAGS` is a call of the one `forceup`
 //!   function from both, inside the same net lock section.
 //! - `ifconf` keeps the C's temporary lists (`if_tmplist`, `ifa_tmplist`, references taken)
@@ -1721,10 +1727,10 @@ pub fn if_detachhook_del(ifp: &Ifnet, t: &Task) {
 }
 
 /// `if_deactivate(ifp)`: the detach hooks run under the net lock (pseudo-drivers undo their
-/// changes).
+/// changes), a detached holding, not a witness: a hook may let it go and take it back
+/// (pfsync(4)'s waits for the softnets with it free: the module's redesign).
 pub fn if_deactivate(ifp: &Ifnet) {
-    let _net = NETLOCK.write();
-    if_hooks_run(ifp, &ifp.rt().if_detachhooks);
+    net_locked(|| if_hooks_run(ifp, &ifp.rt().if_detachhooks));
 }
 
 /// `if_input(ifp, ml)`: a driver's received packets, onto its first input queue.
@@ -2995,7 +3001,8 @@ fn req_arg(req: &mut [u8], cmd: u64) -> &mut [u8] {
 
 /// `NET_LOCK()` around `f`, as the detached holding `hal::sync::netlock::lock` takes: the drivers
 /// `f` reaches through `if_ioctl` may let it go and take it back (wg(4)'s `wg_up` and
-/// `wg_down`, pflow(4)'s `pflowioctl`), which a witness would refuse (the module's redesign).
+/// `wg_down`, pflow(4)'s `pflowioctl`), and so may a detach hook (pfsync(4)'s), which a
+/// witness would refuse (the module's redesign).
 fn net_locked<R>(f: impl FnOnce() -> R) -> R {
     hal::sync::netlock::lock();
     let r = f();
@@ -5621,6 +5628,82 @@ pub(crate) mod tests {
         assert_ne!(gone.if_flags.get() & IFF_UP, 0);
         assert_eq!(last.if_flags.get() & IFF_UP, 0);
         assert_eq!(hal::sync::netlock::status(), 0);
+    }
+
+    /// A detach hook's argument: the interface it hangs on, its task, the hook after it, and
+    /// how often it ran.
+    struct SyncHook {
+        ifp: &'static Ifnet,
+        dtask: Task,
+        next: Option<&'static SyncHook>,
+        ran: AtomicU32,
+    }
+
+    /// `if_detachhook_add` of a new hook running `f`.
+    fn sync_hook(
+        ifp: &'static Ifnet,
+        f: crate::base::task::RefTaskFn,
+        next: Option<&'static SyncHook>,
+    ) -> &'static SyncHook {
+        let h: &'static SyncHook = Box::leak(Box::new(SyncHook {
+            ifp,
+            dtask: Task::unset(),
+            next,
+            ran: AtomicU32::new(0),
+        }));
+        h.dtask.set_ref(f, h);
+        if_detachhook_add(ifp, Pin::static_ref(&h.dtask));
+        h
+    }
+
+    /// As pfsync(4)'s `pfsync_syncif_detach`: off the list, then the net lock let go for a
+    /// wait and taken back. Meanwhile another holder of the lock takes the next hook off
+    /// the list too.
+    fn hook_lets_the_lock_go(v: &'static (dyn Any + Send + Sync)) {
+        let h = v.downcast_ref::<SyncHook>().expect("a hook");
+        h.ran.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(hal::sync::netlock::status(), RW_WRITE);
+        if_detachhook_del(h.ifp, &h.dtask);
+        hal::sync::netlock::unlock();
+        {
+            let _net = NETLOCK.write();
+            if let Some(n) = h.next {
+                if_detachhook_del(h.ifp, &n.dtask);
+            }
+        }
+        hal::sync::netlock::lock();
+    }
+
+    /// A hook that keeps the lock and stays on the list.
+    fn hook_keeps_the_lock(v: &'static (dyn Any + Send + Sync)) {
+        let h = v.downcast_ref::<SyncHook>().expect("a hook");
+        h.ran.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(hal::sync::netlock::status(), RW_WRITE);
+    }
+
+    /// N8.5i: `if_deactivate` held the net lock by a witness, which `netlock::unlock` refuses
+    /// (`panic(9)`): the sync interface of a running pfsync(4) could not be destroyed. The
+    /// walk goes on from its cursor past a hook another took off meanwhile.
+    #[test]
+    fn a_detach_hook_may_let_the_net_lock_go() {
+        let _g = setup();
+        let (ifp, _) = test_ifnet(b"tdh0");
+        // At the head each: the walk's order is `lets`, `gone`, `last`.
+        let last = sync_hook(ifp, hook_keeps_the_lock, None);
+        let gone = sync_hook(ifp, hook_keeps_the_lock, None);
+        let lets = sync_hook(ifp, hook_lets_the_lock_go, Some(gone));
+        let ran = || [lets, gone, last].map(|h| h.ran.load(Ordering::Relaxed));
+
+        if_deactivate(ifp);
+        assert_eq!(ran(), [1, 0, 1]);
+        assert_eq!(hal::sync::netlock::status(), 0);
+        assert!(!lets.dtask.pending() && !gone.dtask.pending() && last.dtask.pending());
+
+        // The one left runs again; the cursor is off the list.
+        if_deactivate(ifp);
+        assert_eq!(ran(), [1, 0, 2]);
+        if_detachhook_del(ifp, &last.dtask);
+        assert!(ifp.rt().if_detachhooks.is_empty(&ifp.rt().hooks_mtx.lock()));
     }
 
     #[test]

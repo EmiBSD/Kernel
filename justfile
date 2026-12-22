@@ -929,9 +929,9 @@ smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
     @test {{ramdisks}} || \
         { echo "smoke-pfsync: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
-        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}}
+        {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{syncgone_b}}
 
 # `smoke-pfsync`'s sends and expectations.
 pfsync_both := "--both-send-after 'login:' --both-send 'root\\n' --both-send-after 'Password:' --both-send 'emibsd\\n'"
@@ -977,6 +977,16 @@ tdbsync_b := "--b-send-after '# ' --b-send 'v(){ until case $(ipsecctl -sa -v) i
     "--b-send-after '# ' --b-send 'v; ipsecctl -sa -v; echo tdb-synced-$((9+9))\\n' " + \
     "--b-expect 'esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x00001003 auth hmac-sha2-256 enc aes' " + \
     "--b-expect 'tdb-synced-18'"
+
+# N8.5i: pfsync(4)'s sync interface destroyed while pfsync0 runs. Last on B, once it has all it
+# waits for: pfsync0 moves to vlan7 on vio1, vlan7 is destroyed, and its detach hook
+# (pfsync_syncif_detach) takes pfsync0 down, letting the net lock go to wait for the softnets
+# (`panic(9)` while `if_deactivate` held it by a witness). pfsync0 is left neither up nor
+# running, with no syncdev, and the shell answers.
+syncgone_b := "--b-send-after '# ' --b-send 'ifconfig vlan7 create parent vio1 vnetid 7 up; ifconfig pfsync0 down\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig pfsync0 syncdev vlan7 up; ifconfig pfsync0\\n' --b-expect 'pfsync: syncdev: vlan7' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vlan7 destroy; ifconfig pfsync0; echo sync-gone-$((20+2))\\n' " + \
+    "--b-expect 'pfsync0: flags=0<>' --b-expect 'sync-gone-22'"
 
 # `smoke-esp`'s sends: the login and the keys on both VMs, then each VM's ipsec.conf (its
 # flow, the SA pair), ipsecctl -f, a ping across the link, the ping through the tunnel and
