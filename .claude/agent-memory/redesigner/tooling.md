@@ -745,6 +745,9 @@ metadata:
 - The guard hook refuses a whole command that edits in place anywhere and names `reference/` anywhere: read the C in one Bash call, edit in another (N8.5c).
 - A `bsd` file still `inherited` cannot take even a test: a differential test in its `<TESTS>` makes it `adapted`, `adapted_by` the kernel module it is compared with (N8.5c).
 - A run script's `echo "$(date) step rc=$?"` prints `date`'s status, always 0, and hid 13 failed tests: take `rc=$?` first, and read the `test result` line before believing a 0 (N8.5c).
+- A `bsd` module that was `adapted` alone owes no `[[module.fn]]` rows, but the first kernel module that lists the same LZ file makes `lz check` ask for every item the `bsd` copy had already given away (a `pub use`d static is a `moved` row to the file that holds it) (N8.6c2a).
+- In a worktree with isolation the harness refuses `git -C reference/emibsd-lz show <pin>:<path>`: read `bsd`'s copy when it is `inherited` or `adapted` and say in the report that LZ was not read directly (N8.6c2a).
+- A `<TESTS>` zone's module is named `mod tests`, whatever it tests (`lz check`) (N8.6c2a).
 - Clippy of one crate whose dependency already fails: `just cargo clippy -p kernel --no-deps -- -D warnings` (host and `--target aarch64-emibsd-none-softfloat`) reaches the crate's own findings; report the dependency's (N8.5e).
 - Clippy's fix for `|p| match p { &E::A(ref x) => .. }` (drop `&` and `ref`) does not infer in a closure: write a nested `fn f(p: &E) -> Option<&T>`; `core::ptr::eq(&**h, x)` is `&raw const **h` (N8.5e).
 - A series of small commits under a contended machine lock: write each step as a Python script of asserted replacements, dry-run them all on an APFS clone of the tree (`cp -Rc` of sys, init, docs, tools and the root files; `just cargo fmt --all` there finds syntax errors), check the whole stack in one lock window, then replay and commit step by step (N8.8b).

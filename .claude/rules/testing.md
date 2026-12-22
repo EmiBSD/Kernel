@@ -83,6 +83,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N7.8d) the kernel's `vlan_test_reset` (vlan(4)'s and svlan(4)'s tag tables: the chains'
    records forgotten, never retired), in `setup_net`, in the kernel's interface tests'
    `setup` and `ioctl_setup` (`kernel::net::if_`) and in vlan's own tests;
+   (N8.6c2a) the kernel's `enc_test_reset` (`kernel::net::if_enc`: enc(4)'s tables of
+   interfaces by routing domain and by unit forgotten, never freed), in `setup_net` and in
+   the kernel's interface tests' `setup` and `ioctl_setup`;
    (N7.10a.c2) the kernel's `usb_test_taskq_reset` (`kernel::dev::usb::usb`: the bus and
    explore counts zeroed, the three task queues emptied with their tasks unlinked and their
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture

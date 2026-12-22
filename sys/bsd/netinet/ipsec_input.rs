@@ -1586,6 +1586,7 @@ mod tests {
 
     use std::sync::MutexGuard;
     use std::vec;
+    use std::vec::Vec;
 
     use super::*;
     use crate::kern::uipc_mbuf::m_freem;
@@ -1686,6 +1687,47 @@ mod tests {
             assert_eq!(ipsec_local_check(m, 40, proto, af), Ok(()), "proto {proto}");
         }
         m_freem(Some(m));
+    }
+
+    /// The kernel's `ipsec_protoff` (`kernel::netinet::ipsec_input`, unwired until N8.7)
+    /// against this one: random chains, every offset a caller may ask for.
+    #[test]
+    fn the_kernel_s_protoff_does_the_same() {
+        let _g = setup();
+        let mut x = 0x0ff5_e7u64;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) % n
+        };
+        let mut found = 0;
+        for _ in 0..1000 {
+            let kinds = [
+                IPPROTO_HOPOPTS as u8,
+                IPPROTO_DSTOPTS as u8,
+                IPPROTO_AH as u8,
+                IPPROTO_ESP as u8,
+            ];
+            let mut exts: Vec<u8> = (0..8 * (1 + rnd(8))).map(|_| rnd(256) as u8).collect();
+            // Small lengths and known protocols where a header may start.
+            for h in exts.chunks_mut(4) {
+                if rnd(2) == 0 {
+                    h[0] = kinds[rnd(4) as usize];
+                    h[1] = rnd(3) as u8;
+                }
+            }
+            let m = packet(kinds[rnd(3) as usize], &exts);
+            for af in [AF_INET, AF_INET6].map(i32::from) {
+                // Up to the last header, behind which the packet has 16 bytes.
+                for off in 0..=(40 + exts.len()) as i32 {
+                    let a = ipsec_protoff(m, off, af);
+                    let b = kernel::netinet::ipsec_input::ipsec_protoff(m, off, af);
+                    assert_eq!(a, b, "{off} {af} {exts:?}");
+                    found += u32::from(af == i32::from(AF_INET6) && a > 6);
+                }
+            }
+            m_freem(Some(m));
+        }
+        assert!(found > 500, "{found}");
     }
 }
 /* </TESTS> */

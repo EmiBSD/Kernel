@@ -12664,7 +12664,7 @@ adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
 rust = "sys/bsd/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_enc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_ethersubr.rs"
@@ -14685,6 +14685,12 @@ kind = "moved"
 reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
 
 [[module]]
+rust = "sys/lib/sysdefs/net/if_enc.rs"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them"
+
+[[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
@@ -15691,6 +15697,13 @@ kind = "renamed"
 lz = "sys/netinet/if_ether.rs::ether_lookup_multi"
 native = ["EtherMultis::lookup_mut"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/if_enc.rs"
+crate = "kernel"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
 
 [[module]]
 rust = "sys/kernel/net/if_loop.rs"
@@ -26026,7 +26039,7 @@ notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cach
 [[extra]]
 rust = "sys/kernel/net/pf_hooks.rs"
 crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP"
+reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
@@ -27463,6 +27476,25 @@ lz = "sys/netinet/ip_input.rs::pod_bytes"
 native = []
 kind = "dropped"
 reason = "ip_savecontrol hands sbcreatecontrol the values' bytes (to_ne_bytes, hal::user::bytes_of of the sockaddr_dl image): no unsafe byte view"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ipip.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipip.rs"]
+status = "redesigned"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; ipip_output, ipe4_* and the XF_IP4 transform are bsd's until N8.6c2c, which writes them over the kernel's Tdb"
+
+[[module]]
+rust = "sys/kernel/netinet/ipsec_input.rs"
+crate = "kernel"
+lz = ["sys/netinet/ipsec_input.rs"]
+status = "redesigned"
+notes = "N8.6c2a: ipsec_protoff alone (the walk over IPv6's extension headers, the bound checked before each copy), unwired until N8.7; the input of ESP, AH and IPComp and its sysctls are bsd's until N8.6c2b"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ESP_ENABLE"
+native = ["sys/kernel/net/ipsec_hooks.rs::ESP_ENABLE"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_output.rs"
