@@ -71,6 +71,9 @@
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
 //!   back; the C ignores that last failure and sends the packet with the old header under a
 //!   new network header, which its checksum refutes.
+//! - `pf_translate_af` leaves the packet's own length in `tot_len`. The C adds the `u_int`
+//!   `hlen - ohlen` to a `u_int64_t` (`pf.c:3223`), 2^32 too much when the new header is the
+//!   shorter (`docs/OPENBSD_BUGS.md` 550); nothing reads the length after it.
 //! - `pf_icmp_mapping` of a family that is neither is a `panic(9)`; the C answers with what
 //!   its caller left in the out parameters (no caller passes one).
 //! - `pf_send_icmp` frees the copy of a packet of a family that is neither; the C leaks it (no
