@@ -95,34 +95,7 @@ use crate::sys::proc::Proc;
 use crate::sys::vnode::{Vattr, Vnode};
 use crate::sys::vnode::{vref, vrele};
 use kernel::vm::types::VmProt;
-
-/// `struct ps_strings`: the array of argument and environment strings a process starts with,
-/// at `ps_strings`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PsStrings {
-    /// `ps_argvstr`: first of 0 or more argument strings.
-    pub ps_argvstr: usize,
-    /// `ps_nargvstr`: the number of argument strings.
-    pub ps_nargvstr: i32,
-    /// `ps_envstr`: first of 0 or more environment strings.
-    pub ps_envstr: usize,
-    /// `ps_nenvstr`: the number of environment strings.
-    pub ps_nenvstr: i32,
-}
-
-impl PsStrings {
-    /// The structure's bytes as `copyout` writes them: the C layout, with the padding after
-    /// each `int` zeroed.
-    pub fn to_bytes(&self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        out[0..8].copy_from_slice(&self.ps_argvstr.to_ne_bytes());
-        out[8..12].copy_from_slice(&self.ps_nargvstr.to_ne_bytes());
-        out[16..24].copy_from_slice(&self.ps_envstr.to_ne_bytes());
-        out[24..28].copy_from_slice(&self.ps_nenvstr.to_ne_bytes());
-        out
-    }
-}
+pub use sysdefs::proc::exec::PsStrings;
 
 /// What an `exec_vmcmd` does (`ev_proc`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,7 +366,5 @@ pub const EXEC_NOBTCFI: u32 = 0x0040;
 /// `EXEC_PROFILE`: profiled binary.
 pub const EXEC_PROFILE: u32 = 0x0080;
 
-const _: () = {
-    assert!(size_of::<PsStrings>() == 32);
-};
+const _: () = {};
 /* </CODE> */

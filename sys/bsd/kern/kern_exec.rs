@@ -740,7 +740,12 @@ fn execve_common(p: &Proc, path: usize, uargp: usize, uenvp: usize) -> Result<()
     pr.ps_auxinfo.set(pack.ep_auxinfo);
 
     // copy out the process's ps_strings structure
-    if copyout(&arginfo.to_bytes(), pr.ps_strings.get()).is_err() {
+    if copyout(
+        hal::user::bytes_of(core::slice::from_ref(&arginfo)),
+        pr.ps_strings.get(),
+    )
+    .is_err()
+    {
         exec_abort(&mut pack, &mut nid);
     }
     if nid.ni_cnd.cn_rpi != 0 {

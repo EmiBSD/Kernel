@@ -11435,7 +11435,7 @@ notes = "M16d: the whole file, for viornd(4) and viomb(4): dmapools (dma16 .. dm
 rust = "sys/bsd/kern/exec_elf.rs"
 lz = ["sys/kern/exec_elf.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/param.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs"]
+adapted_by = ["sys/hal/vm/param.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/lib/sysdefs/proc/exec_elf.rs"]
 notes = "M8: elf_check_header, elf_load_psection, elf_read_from (vn_rdwr, or a slice of the boot module image), elf_adjustpins, elf_read_pintable, elf_load_file (ld.so: namei, the loadmap, uvm_map_hint/uvm_map_mquery placement, the vmcmds, the entry, the ld.so pin table into ps_pin), exec_elf_makecmds (ET_EXEC and ET_DYN with uvm_map_pie, PT_INTERP, DT_TEXTREL, PT_OPENBSD_RANDOMIZE/MUTABLE/SYSCALLS, PT_GNU_RELRO, ETXTBSY, vn_marktext), exec_elf_fixup (BOGO_PC kbind and VM_MAP_PINSYSCALL_ONCE without ld.so, the auxiliary vector with AUX_hwcap/hwcap2 per machine::exec, AUX_openbsd_timekeep and AUX_openbsd_execpath), elf_os_pt_note_name (the C's padding loops check nothing, nor does the port), elf_os_pt_note, hwcap/hwcap2 (arm64's cpu_identify not ported: 0); not ported: coredump_elf and its helpers (kern_sig.c's coredump stops at vn_open); host tests over OpenBSD's static PIE init/ksh/echo/ls when target/userland exists; Wasabi Systems 4-clause block accepted at M2; M14: exec_elf_makecmds takes the exec switch's nameidata argument and ignores it; decision 48 (2026-11-07): elf_note_names[] also holds \"EmiBSD\" with ELF_NOTE_NAME_OPENBSD's id, for Userland's renamed binaries (note_name_knows_emibsd)"
 
 [[module]]
@@ -11493,7 +11493,7 @@ notes = "N4.4: kern_event.c's body is sys/kernel/file/event.rs; this path keeps 
 rust = "sys/bsd/kern/kern_exec.rs"
 lz = ["sys/kern/kern_exec.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/vm/aobj.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/fault.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/fs/vops.rs"]
+adapted_by = ["sys/kernel/vm/object.rs", "sys/kernel/vm/aobj.rs", "sys/hal/vm/param.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/fault.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/time/tc.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/fs/vops.rs", "sys/lib/sysdefs/proc/exec.rs"]
 notes = "M8: the whole file: exec_free_package, check_exec (namei FOLLOW|LOCKLEAF|SAVENAME|EXECPATH with the cwd realpath through vfs_getcwd_common, VREG, VOP_GETATTR, MNT_NOEXEC, the execpromises/SUID refusal, MNT_NOSUID, VOP_ACCESS(VEXEC) and the x bits, VOP_OPEN, VOP_UNLOCK, the header through vn_rdwr, the exec switch with EXEC_DESTR, the entry and MAXTSIZ/lim_cur(RLIMIT_DATA) checks, bad1/bad2), sys_execve (the pathname and realpath namei buffers, single_thread_set, the NCARGS argument buffer from exec_map through kv_exec, the EXEC_HASARGL fake args, argv/envp copied with copyinstr (E2BIG), stackgap_random's sgap, the stack size check with ELF_AUX_WORDS, uvmspace_exec, ps_strings and ep_execpath below vm_minsaddr, copyargs, ps_auxinfo, the execpath copyoutstr, the pin tables into ps_pin and ps_libcpin freed, ps_comm from cn_nameptr, ps_textvp, PSI_* from EXEC_*, PS_PPWAIT, PS_SUGIDEXEC, the pledge hand-over, set[ug]id executables, the saved ids, exec_timekeep_map, exec_elf_fixup, setregs, exec_sigcode_map, p_descfd, exec_abort and free_pack_abort), copyargs, exec_sigcode_map, exec_timekeep_map (timekeep_object, the wired timekeep page kern_tc.c writes), stackgap_random, kv_exec; exec_conf.c's execsw[] (scripts, then ELF; M14) is here. exec_image(p, path, argp, envp, image) is the same body for the init boot module while there is no root file system (no vnode checks). Reported: prof_exec and stopprofclock (subr_prof.c), cancel_all_itimers (kern_time.c), cdevvp(getnulldev()) for a set[ug]id exec with stdin/stdout/stderr closed (<sys/conf.h>); KTRACE not configured; TooLs GmbH 4-clause licence accepted at M2; kern_time.c: cancel_all_itimers is real for a PS_SUGIDEXEC exec; kern_unveil.c: without execpromises sys_execve calls unveil_destroy and clears ps_uvdone; kern_event.c: knote(&ps_klist, NOTE_EXEC) is real; ; M11e: check_exec's KERNEL_LOCK/KERNEL_UNLOCK around vfs_getcwd_common are real calls; N4.8a: the timekeep object is kernel::time::tc::timekeep_object's (made, wired and published by the kernel); the removal of Limine (2026-11-26, the user): exec_image is deleted (its one caller, start_init's boot-module fallback, went with Limine's modules); execve_common has no image parameter, so every exec runs check_exec with its namei data; the dropped row is under sys/kernel/time/tc.rs, the redesigned module that lists sys/kern/kern_exec.rs (P5)"
 
 [[module]]
@@ -14684,14 +14684,30 @@ notes = "N4.4: eventvar.h's struct kqueue is sys/kernel/file/event.rs's Kqueue<G
 rust = "sys/bsd/sys/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/types.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs"]
+adapted_by = ["sys/kernel/vm/types.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/lib/sysdefs/proc/exec.rs"]
 notes = "M8: ps_strings (to_bytes), exec_vmcmd (ev_proc an enum of the five vmcmds, ev_vp an ExecFile: a vnode or the boot module image), exec_vmcmd_set as a Vec (NEW_VMCMD2 = push with vref, kill_vmcmds = kill with vrele), exec_package with every member (ep_hdr an owned exec_maxhdrsz buffer, ep_interp a namei_pool NameiBuf, ep_pins, ep_execpath; ep_ndp is check_exec's argument, ep_image the module stand-in), execsw, exec_maxhdrsz as a const fn, EXEC_*, VMCMD_*, ELF_RANDOMIZE_LIMIT; the a.out struct exec and MID_* are not used; M14: exec_makecmds_fcn takes the nameidata (ep_ndp) as its third argument, exec_maxhdrsz is max(EXEC_SCRIPT_HDRSZ, sizeof(Elf_Ehdr)), ep_fa holds exec_script.c's fake args"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/exec_elf.rs"
 lz = ["sys/sys/exec_elf.rs"]
-status = "inherited"
-notes = "M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+status = "redesigned"
+notes = "N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+[[module.fn]]
+lz = "sys/sys/exec_elf.rs::Aux64Info::to_bytes"
+native = []
+kind = "dropped"
+reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole after au_id a zero member as before"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/exec.rs"
+lz = ["sys/sys/exec.rs"]
+status = "redesigned"
+notes = "N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; bsd's sys/exec.rs re-exports it"
+[[module.fn]]
+lz = "sys/sys/exec.rs::PsStrings::to_bytes"
+native = []
+kind = "dropped"
+reason = "PsStrings is AbiPod: hal::user::bytes_of gives its bytes, the holes zero as before"
 
 [[module]]
 rust = "sys/bsd/sys/exec_script.rs"

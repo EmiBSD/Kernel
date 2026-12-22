@@ -116,7 +116,7 @@
 use crate::sys::vnode::RdwrBuf;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use kernel::fs::vops::Cred;
 use libkern::string::strnlen::strnlen;
@@ -158,6 +158,7 @@ use crate::sys::vnode::vput;
 use crate::sys::vnode::{IO_UNIT, VREAD, VREG, Vnode};
 use crate::sys::vnode::{vn_marktext, vn_rdwr};
 use hal::mem::malloc::MArray;
+use hal::mem::pod;
 use hal::vm::param::{round_page, trunc_page};
 use kernel::proc::PinTable;
 use kernel::vm::map::{VM_MAP_PINSYSCALL_ONCE, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
@@ -176,25 +177,6 @@ const ELF_NOTE_NAMES: &[(&[u8], i32)] = &[
     (b"OpenBSD", ELF_NOTE_NAME_OPENBSD),
     (b"EmiBSD", ELF_NOTE_NAME_OPENBSD),
 ];
-
-/// Reads a `T` out of `bytes` at `off`, unaligned. `None` when the slice is too short.
-///
-/// Only for the plain-integer ELF structures of `exec_elf.rs`, for which every bit pattern
-/// is a value.
-macro_rules! read_image {
-    ($ty:ty, $image:expr, $off:expr) => {{
-        let image: &[u8] = $image;
-        let off: usize = $off;
-        image
-            .get(off..off.saturating_add(size_of::<$ty>()))
-            .filter(|bytes| bytes.len() == size_of::<$ty>())
-            .map(|bytes| {
-                // SAFETY: `bytes` holds `size_of::<$ty>()` readable bytes and the type is a
-                // `#[repr(C)]` structure of integers, valid for any bit pattern.
-                unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<$ty>()) }
-            })
-    }};
-}
 
 /// `hwcap`: the processor capabilities the machine reports as `AUX_hwcap`
 /// (`__HAVE_CPU_HWCAP`).
@@ -384,7 +366,7 @@ fn elf_read_phdrs(p: &Proc, vp: ExecFile<'_>, off: u64, n: usize) -> Result<Vec<
     elf_read_from(p, vp, off, &mut bytes)?;
     let mut ph = Vec::with_capacity(n);
     for i in 0..n {
-        let Some(pp) = read_image!(ElfPhdr, &bytes, i * size_of::<ElfPhdr>()) else {
+        let Some(pp) = pod::at::<ElfPhdr>(&bytes, i * size_of::<ElfPhdr>()) else {
             return Err(Errno::ENOEXEC);
         };
         ph.push(pp);
@@ -535,7 +517,7 @@ fn elf_load_file_vnode(
     VOP_ACCESS(vp, VREAD, Cred::real(p.ucred()), p).map_err(|e| (e, true))?;
     let mut ehbytes = [0u8; size_of::<ElfEhdr>()];
     elf_read_from(p, file, 0, &mut ehbytes).map_err(|e| (e, true))?;
-    let Some(eh) = read_image!(ElfEhdr, &ehbytes, 0) else {
+    let Some(eh) = pod::at::<ElfEhdr>(&ehbytes, 0) else {
         return Err((Errno::ENOEXEC, true));
     };
 
@@ -779,7 +761,7 @@ fn exec_elf_makecmds_inner(p: &Proc, epp: &mut ExecPackage<'_>) -> Result<(), Er
     if epp.ep_hdrvalid < size_of::<ElfEhdr>() {
         return Err(Errno::ENOEXEC);
     }
-    let Some(eh) = read_image!(ElfEhdr, epp.hdr(), 0) else {
+    let Some(eh) = pod::at::<ElfEhdr>(epp.hdr(), 0) else {
         return Err(Errno::ENOEXEC);
     };
 
@@ -883,7 +865,7 @@ fn exec_elf_makecmds_inner(p: &Proc, epp: &mut ExecPackage<'_>) -> Result<(), Er
             };
             if error.is_ok() {
                 for j in 0..bytes.len() / size_of::<ElfDyn>() {
-                    if let Some(d) = read_image!(ElfDyn, bytes, j * size_of::<ElfDyn>())
+                    if let Some(d) = pod::at::<ElfDyn>(bytes, j * size_of::<ElfDyn>())
                         && d.d_tag == DT_TEXTREL
                     {
                         textrel = VMCMD_TEXTREL;
@@ -1083,7 +1065,7 @@ pub fn exec_elf_fixup(p: &Proc, epp: &mut ExecPackage<'_>) -> Result<(), Errno> 
 
     // Push extra arguments on the stack needed by dynamically linked binaries
     if error.is_ok() {
-        let eh = read_image!(ElfEhdr, epp.hdr(), 0);
+        let eh = pod::at::<ElfEhdr>(epp.hdr(), 0);
         let (phentsize, phnum) = eh.map_or((0, 0), |eh| (eh.e_phentsize, eh.e_phnum));
         let mut ai = [AuxInfo::default(); ELF_AUX_ENTRIES];
         let mut a = 0;
@@ -1116,7 +1098,7 @@ pub fn exec_elf_fixup(p: &Proc, epp: &mut ExecPackage<'_>) -> Result<(), Errno> 
         let mut bytes = [0u8; ELF_AUX_ENTRIES * size_of::<AuxInfo>()];
         let (chunks, _) = bytes.as_chunks_mut::<{ size_of::<AuxInfo>() }>();
         for (chunk, entry) in chunks.iter_mut().zip(ai.iter()) {
-            chunk.copy_from_slice(&entry.to_bytes());
+            chunk.copy_from_slice(&hal::user::bytes_of(core::slice::from_ref(entry)));
         }
         error = copyout(&bytes, epp.ep_auxinfo);
     }
@@ -1185,7 +1167,7 @@ pub fn elf_os_pt_note(
                 if size_of::<ElfNote>() > remaining {
                     break;
                 }
-                let Some(np2) = read_image!(ElfNote, &np, offset) else {
+                let Some(np2) = pod::at::<ElfNote>(&np, offset) else {
                     break;
                 };
                 remaining -= size_of::<ElfNote>();
@@ -1272,7 +1254,7 @@ mod tests {
 
     /// The header and the body of a note made by [`note`].
     fn split(n: &[u8]) -> (ElfNote, &[u8]) {
-        let Some(hdr) = read_image!(ElfNote, n, 0) else {
+        let Some(hdr) = pod::at::<ElfNote>(n, 0) else {
             panic!("short note");
         };
         (hdr, &n[size_of::<ElfNote>()..])
@@ -1343,7 +1325,7 @@ mod tests {
     fn pt_note_verdict_by_name() {
         let _guard = setup_real_memory();
         let p = test_proc();
-        let Some(mut eh) = read_image!(ElfEhdr, &[0u8; size_of::<ElfEhdr>()], 0) else {
+        let Some(mut eh) = pod::at::<ElfEhdr>(&[0u8; size_of::<ElfEhdr>()], 0) else {
             panic!("short header");
         };
         eh.e_phoff = 0;
@@ -1493,7 +1475,7 @@ mod tests {
             _pad: 0,
             au_v: 0x1122_3344_5566_7788,
         };
-        let b = a.to_bytes();
+        let b = hal::user::bytes_of(core::slice::from_ref(&a));
         assert_eq!(&b[0..4], &4000i32.to_ne_bytes());
         assert_eq!(&b[4..8], &[0, 0, 0, 0]);
         assert_eq!(&b[8..16], &0x1122_3344_5566_7788u64.to_ne_bytes());
@@ -1521,7 +1503,7 @@ mod tests {
         let _guard = setup_real_memory();
         let p = test_proc();
         for (path, image) in userland_binaries() {
-            let Some(eh) = read_image!(ElfEhdr, &image, 0) else {
+            let Some(eh) = pod::at::<ElfEhdr>(&image, 0) else {
                 panic!("{}: short", path.display());
             };
             assert!(is_elf(&eh), "{}", path.display());
@@ -1561,7 +1543,7 @@ mod tests {
         let _guard = setup_real_memory();
         let p = test_proc();
         for (path, image) in userland_binaries() {
-            let Some(eh) = read_image!(ElfEhdr, &image, 0) else {
+            let Some(eh) = pod::at::<ElfEhdr>(&image, 0) else {
                 panic!("short");
             };
             let file = ExecFile::Image(&image);

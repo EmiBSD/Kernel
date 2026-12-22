@@ -20,6 +20,8 @@
 //! Group `proc` of `sysdefs`: processes: ids, exec, wait, pledge, futexes, reboot, the system call numbers and sysctl.
 
 #[forbid(unsafe_code)]
+pub mod exec;
+#[forbid(unsafe_code)]
 pub mod exec_elf;
 #[forbid(unsafe_code)]
 pub mod futex;
