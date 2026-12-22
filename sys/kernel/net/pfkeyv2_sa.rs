@@ -129,7 +129,8 @@
 //! requests that reserve, add, change, read, delete, flush, dump and bundle them, over the SA
 //! database (`ip_ipsp.rs`). [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message
 //! and sends what it leaves in the [`Reply`]. The dump of `sysctl(2)` walks the same list of
-//! what a message tells ([`pfkeyv2_sysctl_walker`]).
+//! what a message tells ([`pfkeyv2_sysctl_walker`]), and [`pfkeyv2_expire`] tells key
+//! management of an SA whose lifetime ran out.
 //!
 //! Upstream: sys/net/pfkeyv2.h @ 3ce1f3f79392
 //! Upstream: sys/net/pfkeyv2.c @ 3ce1f3f79392
@@ -205,12 +206,12 @@ use hal::sync::rwlock::Witness;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::{
-    PF_KEY_V2, SADB_DUMP, SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_EXT_IDENTITY_DST,
-    SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT, SADB_EXT_SA,
-    SADB_EXT_SENSITIVITY, SADB_EXT_SPIRANGE, SADB_SASTATE_MATURE, SADB_SATYPE_AH, SADB_SATYPE_ESP,
-    SADB_SATYPE_UNSPEC, SADB_X_EXT_DST2, SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_REMOTE_AUTH,
-    SADB_X_EXT_TAG, SADB_X_EXT_UDPENCAP, SADB_X_SATYPE_IPCOMP, SADB_X_SATYPE_IPIP,
-    SADB_X_SATYPE_TCPSIGNATURE, SadbMsg, SadbSa,
+    PF_KEY_V2, SADB_DUMP, SADB_EXPIRE, SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC,
+    SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT,
+    SADB_EXT_LIFETIME_SOFT, SADB_EXT_SA, SADB_EXT_SENSITIVITY, SADB_EXT_SPIRANGE,
+    SADB_SASTATE_MATURE, SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_SATYPE_UNSPEC, SADB_X_EXT_DST2,
+    SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_REMOTE_AUTH, SADB_X_EXT_TAG, SADB_X_EXT_UDPENCAP,
+    SADB_X_SATYPE_IPCOMP, SADB_X_SATYPE_IPIP, SADB_X_SATYPE_TCPSIGNATURE, SadbMsg, SadbSa,
 };
 use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP, IPPROTO_TCP};
@@ -219,7 +220,7 @@ use sysdefs::netinet::ip_ipsp::{
 };
 
 use super::ipsec_hooks::{ESP_ENABLE, UDPENCAP_ENABLE};
-use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_sendmessage};
+use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
     ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_counter, export_flow,
     export_identities, export_iface, export_key, export_lifetime, export_mtu, export_rdomain,
@@ -826,6 +827,67 @@ pub(super) fn pfkeyv2_grpspis(request: &Headers<'_>, rdomain: u32) -> Result<(),
         tdb_bundle(net, &tdb1, &tdb2)
     })
 }
+/// What a `SADB_EXPIRE` tells of `tdb`: the SA, how much of it was used, the lifetime `which`
+/// that ran out, and its addresses.
+fn export_expired<S: ExtSink, W: Witness + ?Sized>(
+    s: &mut S,
+    net: &W,
+    tdb: &Tdb,
+    which: LifetimeSlot,
+) -> Result<(), Errno> {
+    let n = tdb.n.get(net);
+    export_sa(s, net, tdb, SaSlot::Sa)?;
+    export_lifetime(s, net, tdb, LifetimeSlot::Current)?;
+    export_lifetime(s, net, tdb, which)?;
+    export_address(s, SADB_EXT_ADDRESS_SRC, &n.tdb_src)?;
+    export_address(s, SADB_EXT_ADDRESS_DST, &n.tdb_dst)
+}
+
+/// `pfkeyv2_expire(tdb, type)`: tells key management, every socket of the SA's routing domain
+/// and then of the one its packets go on in, that a lifetime of `tdb` ran out: the soft one
+/// (`SADB_EXT_LIFETIME_SOFT`) or the hard one. `EOPNOTSUPP` for an SA of a protocol that is
+/// not IPsec's; `ENOMEM` when the message cannot be built, which nobody is told of.
+pub fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
+    net: &W,
+    tdb: &Tdb,
+    exttype: u16,
+) -> Result<(), Errno> {
+    let n = tdb.n.get(net);
+    if !matches!(
+        i32::from(n.tdb_sproto),
+        IPPROTO_AH | IPPROTO_ESP | IPPROTO_IPIP | IPPROTO_IPCOMP | IPPROTO_TCP
+    ) {
+        return Err(Errno::EOPNOTSUPP);
+    }
+    let which = if exttype == SADB_EXT_LIFETIME_SOFT {
+        LifetimeSlot::Soft
+    } else {
+        LifetimeSlot::Hard
+    };
+
+    let mut size = ExtSizer::new();
+    export_expired(&mut size, net, tdb, which)?;
+    let mut buffer = PfkeyBuf::new(size.total(), M_NOWAIT)?;
+
+    let (seq, _) = pfkeyv2_next_seq();
+    let msg = SadbMsg {
+        sadb_msg_version: PF_KEY_V2,
+        sadb_msg_type: SADB_EXPIRE,
+        sadb_msg_satype: n.tdb_satype,
+        sadb_msg_seq: seq,
+        ..SadbMsg::default()
+    };
+    let mut out = ExtWriter::new(&mut buffer)?;
+    export_expired(&mut out, net, tdb, which)?;
+    let expire = Reply::of(&out.finish(&msg));
+
+    pfkeyv2_sendmessage(&expire, &Mode::<G>::Broadcast, tdb.tdb_rdomain)?;
+    if tdb.tdb_rdomain != n.tdb_rdomain_post {
+        pfkeyv2_sendmessage(&expire, &Mode::<G>::Broadcast, n.tdb_rdomain_post)?;
+    }
+    Ok(())
+}
+
 /// `pfkeyv2_sysctl_walker(tdb, w, last)`: one SA of `net.key.sadb_dump`, for [`tdb_walk`]: its
 /// message copied out, the extensions in the order [`pfkeyv2_get`] writes them, or its size
 /// added when the `sysctl(2)` only asks how much room it needs. `ENOMEM` when it does not fit.
@@ -872,13 +934,13 @@ mod tests {
     use sysdefs::base::endian::htonl;
     use sysdefs::net::pfkeyv2::{
         SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_PROXY, SADB_EXT_LIFETIME_CURRENT,
-        SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_FLUSH, SADB_GET, SADB_GETSPI,
-        SADB_IDENTTYPE_FQDN, SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_DST_FLOW,
-        SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_PROTOCOL,
-        SADB_X_EXT_RDOMAIN, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW,
-        SADB_X_EXT_SRC_MASK, SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAddress,
-        SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXIface, SadbXRdomain,
-        SadbXTag, SadbXTap, SadbXUdpencap,
+        SADB_EXT_LIFETIME_HARD, SADB_FLUSH, SADB_GET, SADB_GETSPI, SADB_IDENTTYPE_FQDN,
+        SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK,
+        SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_PROTOCOL, SADB_X_EXT_RDOMAIN,
+        SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK,
+        SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAddress, SadbIdent, SadbKey,
+        SadbLifetime, SadbProtocol, SadbSpirange, SadbXIface, SadbXRdomain, SadbXTag, SadbXTap,
+        SadbXUdpencap,
     };
     use sysdefs::netinet::ip_ipsp::{
         SENT_IP4, TDBF_SOFT_BYTES, TDBF_TIMER, TDBF_TUNNELING, TdbCounters,
@@ -889,7 +951,7 @@ mod tests {
     use super::*;
     use crate::crypto::xform::{auth_hash_hmac_sha2_256_128, enc_xform_aes};
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
-    use crate::net::unix::tests::{So, send};
+    use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::su;
     use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_set_tag, tdb_test_reset, tdbstat_add};
     use crate::testutil::{fail_pages, user_bytes};
@@ -2150,6 +2212,81 @@ mod tests {
         p.f.no_buffers();
         empty(0);
         p.done();
+    }
+
+    /// `SADB_EXPIRE`: the bytes of the message, who gets it and its number.
+    #[test]
+    fn an_expired_sa_is_told_to_key_management() {
+        let p = Proc::new();
+        let _tags = pf_tag_test_setup();
+        let far = p.f.open(1);
+        let expire =
+            |tdb: &Tdb, exttype: u16| net_locked(|net| pfkeyv2_expire::<G, _>(net, tdb, exttype));
+        let message = |satype: u8, seq: u32, exts: &[Vec<u8>]| {
+            let len = 16 + exts.iter().map(Vec::len).sum::<usize>();
+            let mut v = header(SADB_EXPIRE, 0, satype, len, seq, 0);
+            v.extend(exts.concat());
+            v
+        };
+        let (mut seq, _) = pfkeyv2_next_seq();
+
+        // Bounds that ran out are told by what the SA checks; both domains get the message.
+        let tdb = put_full(0x1000, B, 0);
+        for (exttype, bound) in [(3u16, [0, 3600, 0]), (4, [1 << 40, 0, 0])] {
+            assert_eq!(expire(&tdb, exttype), Ok(()));
+            seq += 1;
+            let want = message(
+                ESP,
+                seq,
+                &[
+                    sa_ext(1, 0x1000, [64, 1, ALGS[0], ALGS[1]], 0x4),
+                    lt_ext(2, 3, [1 << 33, 1_600_000_000, 1_600_000_100]),
+                    lt_ext(exttype, 0, bound),
+                    addr_ext(5, A),
+                    addr_ext(6, B),
+                ],
+            );
+            assert_eq!(drain(&p.f, &p.so), vec![want.clone()]);
+            assert_eq!(drain(&p.f, &far), vec![want]);
+        }
+
+        // An SA whose packets stay in its domain is told there alone.
+        let near = put_sa(0, TCP, 0x1001, B);
+        assert_eq!(expire(&near, SADB_EXT_LIFETIME_HARD), Ok(()));
+        seq += 1;
+        let want = message(
+            TCP,
+            seq,
+            &[
+                sa_ext(1, 0x1001, [0, 1, 0, 0], 0),
+                lt_ext(2, 0, [0; 3]),
+                lt_ext(3, 0, [0; 3]),
+                addr_ext(5, A),
+                addr_ext(6, B),
+            ],
+        );
+        assert_eq!(drain(&p.f, &p.so), vec![want]);
+        assert!(drain(&p.f, &far).is_empty());
+
+        // Neither a protocol that is not IPsec's nor a want of memory for the message takes a
+        // number.
+        net_locked(|net| near.n.get_mut(net).tdb_sproto = 17);
+        assert_eq!(
+            expire(&near, SADB_EXT_LIFETIME_HARD),
+            Err(Errno::EOPNOTSUPP)
+        );
+        net_locked(|net| near.n.get_mut(net).tdb_sproto = 6);
+        fail_pages(0, 1);
+        assert_eq!(expire(&near, SADB_EXT_LIFETIME_HARD), Err(Errno::ENOMEM));
+        fail_pages(0, 0);
+        assert_eq!(pfkeyv2_next_seq().0, seq + 1);
+        assert!(drain(&p.f, &p.so).is_empty());
+
+        p.f.no_buffers();
+        drop((tdb, near));
+        empty(0);
+        let Proc { f, so } = p;
+        f.done(vec![so, far]);
     }
 }
 /* </TESTS> */
