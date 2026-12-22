@@ -1971,17 +1971,25 @@ mod tests {
 
     use super::testtable::*;
     use super::*;
+    use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_ruleset::pf_find_anchor;
     use crate::net::pf::pf_table::{
         PFR_KENTRY_PL, pfr_insert_kentry, pfr_kentry_byaddr, pfr_ktable_select_active,
         pfr_match_addr, pfr_remove_kentry, pfr_update_stats,
     };
-    use crate::net::pf::pfvar::{PF_ANCHORS, PFI_IFS, PFR_KTABLE_PL};
+    use crate::net::pf::pfvar::{PF_ANCHORS, PFR_KTABLE_PL};
     use crate::testutil::MEMORY;
 
     /// Where the tests that need a user address have theirs, under the memory lock (bpf(4)'s
     /// range, whose tests hold it too).
     const USER: usize = USER_BASE + 0x2_8000;
+
+    /// Whether pf has an interface record of each of `names`. The record of `all` is always
+    /// there (`testpf::setup`), so the tests ask by name.
+    fn kifs(names: &[&str]) -> Vec<bool> {
+        let has = |w: &mut PfWrite, n: &str| pfi_kif_find(w, n.as_bytes()).is_some();
+        locked(|w| names.iter().map(|n| has(w, n)).collect())
+    }
 
     fn ordered<T: Ord>(mut v: Vec<T>) -> Vec<T> {
         v.sort();
@@ -2872,7 +2880,7 @@ mod tests {
             assert_eq!(ts.pfrts_tzero, kt.run.get(&**w).pfrkt_tzero.get());
         });
         assert_eq!(del_tables(&[t]), Ok(1));
-        locked(|w| assert!(PFI_IFS.is_empty(&**w), "the entry's interface went"));
+        assert_eq!(kifs(&["vio7"]), [false], "the entry's interface went");
     }
 
     /// `ACCEPT_FLAGS` of every request: each flag alone, taken or `EINVAL` before anything
@@ -3020,9 +3028,10 @@ mod tests {
         let (nadd, back) = add_with(&t, &v, PFR_FLAG_DUMMY | PFR_FLAG_FEEDBACK).unwrap();
         assert_eq!((nadd, back[0].pfra_fback), (1, PFR_FB_ADDED));
         assert_eq!(cnt(&kt), 4);
-        locked(|w| assert_eq!(PFI_IFS.iter(&**w).count(), 2));
+        let names = ["vio0", "vio1", "vio2"];
+        assert_eq!(kifs(&names), [true, true, false]);
         assert_eq!(del_tables(&[t]), Ok(1));
-        locked(|w| assert!(PFI_IFS.is_empty(&**w)));
+        assert_eq!(kifs(&names), [false; 3]);
     }
 
     /// A request that fails half way gives every entry back and resets its array.
@@ -3077,7 +3086,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
         drop(kt);
         assert_eq!((out(), PFR_KTABLE_PL.nout()), (before, tables));
-        locked(|w| assert!(PFI_IFS.is_empty(&**w)));
+        assert_eq!(kifs(&["vio0"]), [false]);
     }
 
     /// `docs/OPENBSD_BUGS.md` 514: beside an entry of a cost, a replace and a commit turn the
