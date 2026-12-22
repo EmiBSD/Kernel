@@ -70,7 +70,7 @@
 //!   adds them with the entries' type; the work queue link (`pfrkt_workq`) is a `PinEntry` of
 //!   the transactions' lists.
 //! - `pfi_kif` is a `pfikif` pool item (a counted handle needs a pool's home); the C
-//!   `malloc`s it as `M_PF`. Its pool is N8.5c's to initialise, and so is the choice it
+//!   `malloc`s it as `M_PF`. Its pool is `pfi_initialize`'s to make, and so is the choice it
 //!   makes visible (the name in `vmstat -m`, `M_PF`'s count).
 //! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries zero where the C copies its
 //!   kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
@@ -1363,7 +1363,7 @@ pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
 }
 
 /// `pfattach`'s `pool_init`s of this file's pools (the state's are `pfvar_priv`'s, the
-/// tags' `tag`'s, the kifs' N8.5c's), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
+/// tags' `tag`'s, the kifs' `pfi_initialize`'s), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
 /// `pfr_initialize`'s and `pf_normalize_init`'s that the objects here need. A second call
 /// leaves them as they are.
 pub fn pf_pools_init() -> Result<(), Errno> {

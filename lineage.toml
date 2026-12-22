@@ -15608,7 +15608,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; the attach and detach and the dynamic addresses are run B's"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -15639,6 +15639,35 @@ kind = "split"
 lz = "sys/net/pf_if.rs::pfi_kif_key"
 native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_clear_counters"
+native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::kif_of"
+native = []
+kind = "dropped"
+reason = "the cast of the word if_pf_kif: the slot (Ifnet::if_pf_kif_n, IfgGroup::ifg_pf_kif_n) is typed and lends the kif under PF_LOCK"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isupper"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::islower"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isalpha"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_osfp.rs"

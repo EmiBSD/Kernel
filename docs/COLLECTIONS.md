@@ -150,6 +150,11 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
 | anchor by path (`pf_find_anchor`, N8.5b) | `RB_FIND` with a `malloc`ed `struct pf_anchor` as the key (a `strlcpy` of the path) | `PF_ANCHORS.find_by` over the path itself | O(log n); no allocation nor copy; `pf_get_leaf_ruleset` one descent per component missing, as the C |
 | kif by name (`pfi_kif_find`, N8.5b) | `RB_FIND` with a key on the stack | `PFI_IFS.find_by` over the name itself | O(log n); no key |
+| fingerprint of a SYN (`pf_osfp_find`, N8.5c) | `SLIST_FOREACH` | `OwnedSlist::iter` | O(1) a step; + the list's `OnceStatic` load and one identity compare a call |
+| a fingerprint's systems (`pf_osfp_match`, `pf_osfp_add`, `pf_osfp_get`, N8.5c) | `SLIST_FOREACH` | `OwnedSlist::iter` | O(1) a step; `pf_osfp_match` none, the list is lent; the ioctls + one identity compare a fingerprint |
+| every kif (`pfi_update_status`, `pfi_get_ifaces`, `pfi_set_flags`, `pfi_xcommit`, N8.5c) | `RB_FOREACH` | `PinTree::iter` | O(1) amortised a step, equal; + one identity compare per kif's cells |
+| every kif, some freed (`pfi_clear_flags`, N8.5c) | `RB_FOREACH_SAFE` | `PinTree::next` through a handle to the next | O(1) amortised a step; + one count pair a kif, ioctl path only |
+| an interface's groups (`pfi_kif_match` of a rule on a group, N8.5c) | `TAILQ_FOREACH` of `if_groups` | `Ifnet::groups().iter()` | O(1) a step; + two atomic operations a rule that names a group, on the packet path (the snapshot's reader count; N12) |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
 
 | Operation | C | Here | Extra against the C |
@@ -169,6 +174,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
+| `pf_osfp_add` of a new fingerprint (N8.5c) | `pf_osfp_insert`: a walk to the tail, `SLIST_INSERT_AFTER` | `OwnedSlist::push_tail` | none: O(1) where the C is O(n), after the same O(n) search |
+| `pf_osfp_flush`, a fingerprint (N8.5c) | `SLIST_REMOVE_HEAD` and a `pool_put` per system, then its own | `pop_head`, the box's drop | none |
+| `pf_anchor_setup`, `pf_remove_anchor` (N8.5c) | `malloc` of `MAXPATHLEN`, `refcnt++`; `--refcnt` | slices, a `malloc` only for a relative name under a path; the same count, on a cell of `PF_LOCK` | the handle the rule holds: one count pair, ioctl path only |
+| `ifp->if_pf_kif` (N8.5c) | a load | `ArcSlot::get` | the binding's compare and an acquire load |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the

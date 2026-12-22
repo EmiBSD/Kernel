@@ -1113,7 +1113,6 @@ pub fn pf_state_pools_init() -> Result<(), Errno> {
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
 #[cfg(test)]
 pub(crate) mod testpf {
-    use hal::cpu::intr::IPL_SOFTNET;
     use hal::ds::owned::OwnedList;
     use hal::mem::pool::PR_NOWAIT;
     use sysdefs::net::if_::IFNAMSIZ;
@@ -1123,17 +1122,18 @@ pub(crate) mod testpf {
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
         PfStateKeyRef, PfStateRef, pf_state_pools_init,
     };
+    use crate::net::pf::pf_if::pfi_initialize;
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
-        PfiKifRef, made, pf_pools_init,
+        PfiKifRef, pf_pools_init,
     };
 
     /// One pf test at a time: the tests count the pools' items (`nout`), which every test
     /// that makes a rule or a state moves.
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// The host doubles and every pool the tests take items from (the kifs' too, which
-    /// N8.5c makes at boot), under the tests' turn.
+    /// The host doubles, every pool the tests take items from and the kif of `all`, under the
+    /// tests' turn; made once for the process.
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
         let turn = TURN
             .lock()
@@ -1141,7 +1141,7 @@ pub(crate) mod testpf {
         crate::testutil::install();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
-        made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif")).unwrap();
+        pfi_initialize();
         turn
     }
 
