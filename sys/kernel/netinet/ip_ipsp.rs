@@ -181,11 +181,11 @@
 //! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
 //!   where the C reads without them.
 //! - `NSEC` is not configured: `sec(4)`'s calls are named where the C makes them.
-//! - `tdb_free` has no `pfsync_delete_tdb` (`net/if_pfsync.c:2527-2559`), which takes the SA
-//!   off pfsync's queue and may sleep while a slice is written. The last reference's drop can do
-//!   neither: a queued entry dropped stops the kernel. So pfsync's queue (N8.5j) owns a
-//!   counted handle of each SA on it, given back when the slice is written or at
-//!   [`tdb_delete`], so an SA that is freed is on no queue.
+//! - `pfsync_delete_tdb` (`net/if_pfsync.c:2522-2559`) is called by [`tdb_delete`], not by
+//!   `tdb_free`, and never sleeps. The C's queue holds no reference, so its free takes the SA
+//!   off the queue and waits for a slice that is being written; pfsync(4)'s queue here owns a
+//!   reference to each SA on it, given back when the slice is written or at that call, and
+//!   takes no deleted SA. So an SA that is freed is on no queue.
 
 use core::cmp::Ordering as CmpOrdering;
 use core::ffi::c_void;
@@ -225,6 +225,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::Bitmask;
 use crate::crypto::xform::{AuthHash, CompAlgo, EncXform};
 use crate::fs::subr::{hashinit, siphash_key};
+use crate::net::if_pfsync::TdbSync;
 use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
@@ -696,6 +697,8 @@ pub struct TdbM {
     tdb_onext: Option<PoolArc<Tdb>>,
     /// `tdb_inext`: the SA applied before this one on input (bundles).
     tdb_inext: Option<PoolArc<Tdb>>,
+    /// What pfsync(4) sends of the SA besides its counters, once it has queued it.
+    pub(crate) tdb_sync: Option<TdbSync>,
 }
 
 impl Drop for TdbM {
@@ -758,6 +761,10 @@ pub struct Tdb {
 
     /// \[P\] `tdb_policy_head`: the policies that cache this SA, each with a handle to it.
     pub tdb_policy_head: PinList<IpoTdbNext>,
+    /// `tdb_sync_entry`: pfsync(4)'s queue, under the mutex of its slice.
+    tdb_sync_entry: PinEntry<Tdb>,
+    /// \[a\] `tdb_updates`: pfsync(4)'s update counter, written under the mutex of its slice.
+    pub(crate) tdb_updates: AtomicU32,
     /// \[I\] `tdb_rdomain`: routing domain.
     pub tdb_rdomain: u32,
     home: PoolHome<Tdb>,
@@ -778,6 +785,11 @@ hal::pin_adapter!(
 hal::pin_adapter!(
     /// A bucket of `tdbsrc`, through `tdb_snext`.
     TdbS: Tdb, tdb_snext
+);
+
+hal::pin_adapter!(
+    /// pfsync(4)'s `s_tdb_q`, through `tdb_sync_entry`.
+    pub(crate) TdbSyncQ: Tdb, tdb_sync_entry
 );
 
 /// `mtx_enter(&tdb->tdb_mtx)`: the members the mutex guards, and the right to write
@@ -845,6 +857,7 @@ impl Tdb {
                     tdb_seen: [0; TDB_SEEN_WORDS],
                     tdb_onext: None,
                     tdb_inext: None,
+                    tdb_sync: None,
                 },
             ),
             tdb_flags: AtomicU32::new(0),
@@ -862,6 +875,8 @@ impl Tdb {
             tdb_mtutimeout: AtomicI64::new(0),
             tdb_counters: [const { AtomicU64::new(0) }; TDB_NCOUNTERS],
             tdb_policy_head: PinList::new(),
+            tdb_sync_entry: PinEntry::new(),
+            tdb_updates: AtomicU32::new(0),
             tdb_rdomain: rdomain,
             home: PoolHome::new(),
         }
@@ -1803,7 +1818,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     dump!("sproto", "{}", n.tdb_sproto);
     dump!("wnd", "{}", n.tdb_wnd);
     dump!("satype", "{}", n.tdb_satype);
-    // N8.5j: updates, pfsync's.
+    dump!("updates", "{}", tdb.tdb_updates.load(relaxed));
     dump!("dst", "{}", IpspAddress(&n.tdb_dst));
     dump!("src", "{}", IpspAddress(&n.tdb_src));
     dump!("amxkey", "{:p}", key_ptr(&n.tdb_amxkey));
@@ -2010,6 +2025,9 @@ pub fn tdb_readdress(
     }
     if let Some(dst) = dst {
         n.tdb_dst = *dst;
+        if let Some(sync) = &mut tdb.lock().tdb_sync {
+            sync.dst = *dst;
+        }
     }
     if linked {
         puttdb_locked(&mut g, net, tdb);
@@ -2356,6 +2374,9 @@ pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_unbundle(tdb);
     // delete timeouts and release references
     tdb_deltimeouts(tdb);
+    // NPFSYNC > 0
+    #[cfg(any(test, feature = "pfsync"))]
+    crate::net::if_pfsync::pfsync_delete_tdb(tdb);
     // release the reference of the tables
     if linked {
         drop(PoolArc::drop_parked(tdb));

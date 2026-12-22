@@ -12985,7 +12985,7 @@ rust = "sys/kernel/netinet/ip_ipsp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d"
+notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
@@ -15990,7 +15990,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; OPENBSD_BUGS 740-744 fixed"
+notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; OPENBSD_BUGS 740-744 fixed, 748 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16006,6 +16006,26 @@ kind = "split"
 lz = "sys/net/if_pfsync.rs::PFSYNCCOUNTERS"
 native = ["PFSYNC_COUNTERS"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice"
+native = ["PfsyncSlice", "SliceM", "TdbSync"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice::of_arg"
+native = ["pfsync_slice_arg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_tdb_enter"
+native = ["pfsync_slice_drop", "pfsync_slice_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_tdb_leave"
+native = ["pfsync_slice_drop", "pfsync_slice_write"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/if_pfsync_input.rs"
