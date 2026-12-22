@@ -2270,16 +2270,25 @@ pub(crate) mod tests {
         assert_eq!(g.softnet(), 16);
         assert_eq!(MBUFPL.nout(), out);
 
-        // A datagram that waits when the interface goes down is sent or freed.
-        for i in 0..=FULL {
-            update(&v[i]);
+        // A datagram that waits when the interface goes down is sent by its task, or freed when
+        // the task is taken off before it runs.
+        for taken_off in [false, true] {
+            for tdb in &v[..=FULL] {
+                update(tdb);
+            }
+            assert_eq!(mq_len(&g.s.s_sendq), 1);
+            if taken_off {
+                assert!(task_del(g.s.softnet(), &g.s.s_send));
+            }
+            assert_eq!(down(g.sc), Ok(()));
+            assert_eq!(mq_len(&g.s.s_sendq), 0);
+            assert_eq!(MBUFPL.nout(), out);
+            for tdb in &v {
+                assert_eq!(refs(tdb), (2, false));
+            }
+            assert_eq!(up(g.sc), Ok(()));
         }
         assert_eq!(down(g.sc), Ok(()));
-        assert_eq!(mq_len(&g.s.s_sendq), 0);
-        assert_eq!(MBUFPL.nout(), out);
-        for tdb in &v {
-            assert_eq!(refs(tdb), (2, false));
-        }
     }
 
     #[test]
@@ -2320,7 +2329,8 @@ pub(crate) mod tests {
     fn an_sa_that_changes_much_is_sent_at_once() {
         let g = sas();
         let tdb = esp(0x1000);
-        for maxupdates in [3, 1, 0] {
+        // The limit of 3 twice: an SA that is queued again is counted from 0.
+        for maxupdates in [3, 3, 1, 0] {
             let r = Pfsyncreq {
                 pfsyncr_maxupdates: maxupdates,
                 ..syncdev(b"em9")
@@ -2843,6 +2853,11 @@ pub(crate) mod tests {
         evt(sc, E::Tmo);
         assert_eq!(bulk(sc), (S::Done, 12, false, None));
         assert_eq!(sent(d), 12);
+        // Down and up again, it has the twelve again.
+        assert_eq!(down(sc), Ok(()));
+        assert_eq!(bulk(sc), (S::None, 0, false, None));
+        assert_eq!(up(sc), Ok(()));
+        assert_eq!(bulk(sc), (S::Sent, 0, true, Some(2)));
         assert_eq!(down(sc), Ok(()));
     }
 
