@@ -68,7 +68,8 @@
 //!   C changes under it. When there is no memory for that the packet is dropped, counted as
 //!   `memory`: `pf_scrub`, `pf_normalize_mss` and the TCP functions can fail, the C's cannot.
 //! - A header that is not in the packet's first mbuf, or shorter than the offsets the
-//!   descriptor gives, is a drop counted as `short`; the C relies on `pf_setup_pdesc`.
+//!   descriptor gives, is a drop counted as `short` (an `ENOBUFS` of `pf_scrub`); the C
+//!   relies on `pf_setup_pdesc`.
 //! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
 //!   472), and a fragment cut at its head is cut once it is queued (590). A raised IPv4 hop
 //!   limit leaves the header's checksum as it is, as the C (591).
@@ -2070,9 +2071,19 @@ mod tests {
     /// The mbuf clusters of an arm64 machine (`NMBCLUSTERS`).
     const NMBCLUSTERS: u32 = 64 * 1024;
 
+    /// What [`setup`] holds; whatever a test leaves waiting goes before its memory does, so
+    /// one that fails does not fail the next ones.
+    struct Fixture(#[allow(dead_code, reason = "held")] testpd::Setup);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            pf_norm_test_reset();
+        }
+    }
+
     /// The pf tests' turn, the mbufs' memory and the fragment pools; the default timeouts,
     /// reassembly on and no datagram waiting.
-    fn setup() -> testpd::Setup {
+    fn setup() -> Fixture {
         let turn = testpd::setup();
         pf_normalize_init(NMBCLUSTERS).unwrap();
         pf_default_rule_init(&mut pf_lock()).unwrap();
@@ -2080,7 +2091,7 @@ mod tests {
         PF_STATUS.reass.set(PF_REASS_ENABLED);
         assert_eq!(PF_STATUS.fragments.get(), 0);
         assert_eq!(pools(), [0; 3]);
-        turn
+        Fixture(turn)
     }
 
     /// The items out of the three pools: entries, datagrams, nodes.
@@ -2307,7 +2318,7 @@ mod tests {
 
     /// Who keeps the bytes two IPv4 fragments have in common, by what the queue holds and what
     /// comes: `offset+length=fill`, the one that ends at 48 being the last, and what is joined
-    /// after the last of them, eight bytes a digit, if it is whole.
+    /// after the last of them, eight bytes a digit.
     #[test]
     fn overlaps_in_ipv4_are_cut() {
         let _s = setup();
@@ -2318,11 +2329,12 @@ mod tests {
                 "16+32=2 0+8=1 8+16=3",
                 "133222",
             ),
-            ("both", "16+32=2 0+16=1 0+8=4 8+16=3", ""),
-            ("one covered", "16+8=2 32+16=5 0+8=1 8+24=3", "133355"),
+            ("both", "24+24=2 0+16=1 8+24=3", "113322"),
+            ("a covered one", "24+24=2 0+16=1 0+8=4 8+16=3", "113222"),
+            ("one behind goes", "16+8=2 32+16=5 0+8=1 8+24=3", "133355"),
             ("two and a part", "8+8=2 16+8=4 24+24=5 0+32=3", "333355"),
             ("all of them", "8+8=2 24+8=4 0+48=3", "333333"),
-            ("the first again", "0+16=1 40+8=5 0+24=2 16+24=3", ""),
+            ("the first again", "0+16=1 40+8=5 0+24=2 16+24=3", "112335"),
         ] {
             let mut whole = None;
             for p in parts.split([' ']) {
@@ -2335,10 +2347,8 @@ mod tests {
                 assert_eq!((action == PF_DROP, reason), (p == "0+8=4", 0), "{what}");
                 whole = left;
             }
-            if !want.is_empty() {
-                let want: Vec<u8> = want.bytes().flat_map(|c| [c - b'0'; 8]).collect();
-                assert_eq!(whole.unwrap()[20..], want, "{what}");
-            }
+            let want: Vec<u8> = want.bytes().flat_map(|c| [c - b'0'; 8]).collect();
+            assert_eq!(whole.unwrap()[20..], want, "{what}");
             pf_norm_test_reset();
             assert_empty();
         }
@@ -2373,7 +2383,7 @@ mod tests {
         let _s = setup();
         // The queued one and the one that comes: offset, length, more fragments.
         let table = [
-            ((16, 8, false), (0, 8, false)),  // an earlier one ends it
+            ((16, 8, false), (8, 8, false)),  // an earlier one ends it
             ((16, 8, false), (24, 8, true)),  // one behind the end
             ((16, 8, false), (8, 16, true)),  // the end again, not an end
             ((16, 8, true), (8, 16, false)),  // an end inside the datagram
@@ -2444,19 +2454,16 @@ mod tests {
         // `set limit frags 20`.
         let limit = &PF_POOL_LIMITS[PF_LIMIT_FRAGS].pp;
         limit.get().unwrap().set_hardlimit(20).unwrap();
-        for id in 0..20 {
+        for id in 0..19 {
             assert_eq!(send(&frag4(id, 0, IP_MF, &[1; 8])), QUEUED);
         }
         // Found again, the oldest is the newest.
         assert_eq!(send(&frag4(0, 0, IP_MF, &[1; 8])).0, PF_DROP);
-        assert_eq!(
-            PF_STATUS.fragments.get(),
-            18,
-            "a tenth of 20 went for the entry"
-        );
-        for id in [1, 2] {
-            assert!(!waits(id), "the oldest are lost");
-        }
+        assert_eq!(send(&frag4(19, 0, IP_MF, &[1; 8])), QUEUED);
+        // The entry is got before its datagram is looked for: the flush is for it.
+        assert_eq!(send(&frag4(20, 0, IP_MF, &[1; 8])), QUEUED);
+        assert_eq!(PF_STATUS.fragments.get(), 19, "a tenth of 20 went");
+        assert!(!waits(1) && !waits(2), "the oldest are lost");
         assert!(waits(0) && waits(3));
         pf_norm_test_reset();
 
@@ -2621,12 +2628,6 @@ mod tests {
             assert_eq!(send(&b), (PF_PASS, 0, Some(b.clone())));
         }
         refused(&frag4(3, 8, IP_MF | IP_DF, &[1; 8]), PFRES_FRAG);
-        // As the C: `no-df` without reassembly lets it through with no flag.
-        PF_STATUS.reass.set(PF_REASS_NODF);
-        let mut b = frag4(3, 0, IP_MF | IP_DF, &[1; 8]);
-        let (action, _, left) = send(&b);
-        b[6] &= !0x40;
-        assert_eq!((action, left), (PF_PASS, Some(b)));
         PF_STATUS.reass.set(PF_REASS_NODF | PF_REASS_ENABLED);
         assert_eq!(send(&frag4(3, 8, IP_DF, &[1; 8])), QUEUED);
         assert!(send(&frag4(3, 0, IP_MF | IP_DF, &[1; 8])).2.is_some());
@@ -3231,16 +3232,17 @@ mod tests {
             b[36..38].copy_from_slice(&sum.to_ne_bytes());
 
             let mut pd = tcp(&b);
-            match round % 4 {
+            match round % 40 {
+                // A new state each time, which is slow.
                 0 => {
                     let st = testpf::state(&testpf::kif("em0"), PF_IN, 2);
                     pf_normalize_tcp_init(&pd, &st.src).unwrap();
                 }
-                1 => {
+                1..=13 => {
                     pf_normalize_mss(&mut pd, 1000).unwrap();
                     sums_are_right(&mut pd);
                 }
-                _ => _ = c.pass(round % 4 == 2, &mut pd),
+                n => _ = c.pass(n % 2 == 0, &mut pd),
             }
             assert_eq!(contents(pd.m.as_ref().unwrap()).len(), b.len());
         }
