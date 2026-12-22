@@ -28,7 +28,6 @@
 
 pub use kernel::net::toeplitz;
 
-pub mod art;
 #[forbid(unsafe_code)]
 pub mod bpf;
 #[forbid(unsafe_code)]

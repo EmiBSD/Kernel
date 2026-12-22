@@ -12610,11 +12610,6 @@ status = "redesigned"
 license = "zlib"
 
 [[module]]
-rust = "sys/bsd/net/art.rs"
-lz = ["sys/net/art.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/net/bpf.rs"
 lz = ["sys/net/bpf.rs"]
 status = "adapted"
@@ -15896,7 +15891,7 @@ rust = "sys/kernel/net/art.rs"
 crate = "kernel"
 lz = ["sys/net/art.rs"]
 status = "redesigned"
-notes = "N6.3b1: art.h and art.c, generic over the node (ArtItem: the C's embeddable struct art_node and its void *an_value; routing's RtNode the first implementer, wg(4)'s at N8, D-25, while bsd's art.rs stays inherited for wg until then); every heap word, art_root and heap[0] a counted hal::sync::smr word (SmrTaggedWord: the low-bit tag of art_heap_entry), so lookups are sound by SMR alone; the heaps typed by stride (Heap4 art_heap4, Heap8 art_heap8, a root only); a table owns its heap, heap[0] counts the table, at_parent the parent, the cycles cut at art_table_put; art_allot the double recursion Knuth's gotos expand; the gc lists, mutexes and tasks gone (the deferred release of retired references is the smr_barrier then pool_put); the iterator keeps at_refcnt and a handle of its table, and lends each node for its step's section"
+notes = "N6.3b1: art.h and art.c, generic over the node (ArtItem: the C's embeddable struct art_node and its void *an_value; routing's RtNode the first implementer, wg(4)'s WgAip since N8.4b, D-25, when bsd's inherited art.rs went); every heap word, art_root and heap[0] a counted hal::sync::smr word (SmrTaggedWord: the low-bit tag of art_heap_entry), so lookups are sound by SMR alone; the heaps typed by stride (Heap4 art_heap4, Heap8 art_heap8, a root only); a table owns its heap, heap[0] counts the table, at_parent the parent, the cycles cut at art_table_put; art_allot the double recursion Knuth's gotos expand; the gc lists, mutexes and tasks gone (the deferred release of retired references is the smr_barrier then pool_put); the iterator keeps at_refcnt and a handle of its table, and lends each node for its step's section"
 
 [[module.fn]]
 lz = "sys/net/art.rs::ArtHeapEntry"
@@ -18912,7 +18907,7 @@ rust = "sys/bsd/sys/smr.rs"
 lz = ["sys/sys/smr.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/sync/smr.rs"]
-notes = "M11a: struct smr_entry, smr_entry_list, smr_init, smr_call, smr_barrier, smr_flush, SMR_ASSERT_CRITICAL/NONCRITICAL, SMR_PTR_GET (Acquire load)/SMR_PTR_GET_LOCKED/SMR_PTR_SET_LOCKED (Release store) as SmrPtr<T>; M11e: SMR_SLIST_* (SmrSlistEntry/SmrSlistHead over queue_adapter!, Acquire/Release links, a removed element keeps its link) for bpf.c and if_pflow.c, with a host test; not ported: SMR_LIST/SMR_TAILQ (users not configured: if_pppoe.c, if_etherbridge.c, carp)"
+notes = "M11a: struct smr_entry, smr_entry_list, smr_init, smr_call, smr_barrier, smr_flush, SMR_ASSERT_CRITICAL/NONCRITICAL, SMR_PTR_GET (Acquire load)/SMR_PTR_GET_LOCKED/SMR_PTR_SET_LOCKED (Release store) as SmrPtr<T> (gone at N8.4b with bsd's art); M11e: SMR_SLIST_* (SmrSlistEntry/SmrSlistHead over queue_adapter!, Acquire/Release links, a removed element keeps its link) for bpf.c and if_pflow.c, with a host test; not ported: SMR_LIST/SMR_TAILQ (users not configured: if_pppoe.c, if_etherbridge.c, carp)"
 
 [[module]]
 rust = "sys/bsd/sys/socket.rs"
@@ -23868,6 +23863,32 @@ kind = "moved"
 lz = "sys/sys/smr.rs::smr_depth"
 native = ["SmrCpu"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::new"
+native = ["SmrPtr::new_static", "SmrPtr::new_keyed", "SmrPtr::new_kernel"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::get"
+native = ["SmrPtr::load"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::get_locked"
+native = ["SmrPtr::load_locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::set_locked"
+native = ["SmrPtr::store"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::default"
+native = []
+kind = "dropped"
+reason = "a pointer is made with the lock its writers hold (SmrPtr::new_keyed, new_static), which a Default could not name"
 
 [[module]]
 rust = "sys/hal/sync/netlock.rs"

@@ -73,7 +73,8 @@
 //!
 //! Status: `wip` (M11a): `struct smr_entry`, `struct smr_entry_list`, `smr_init`, `smr_call`,
 //! `smr_barrier`, `smr_flush`, `SMR_ASSERT_CRITICAL`, `SMR_ASSERT_NONCRITICAL`,
-//! `SMR_PTR_GET`, `SMR_PTR_GET_LOCKED` and `SMR_PTR_SET_LOCKED` (as [`SmrPtr`]); M11e the
+//! `SMR_PTR_GET`, `SMR_PTR_GET_LOCKED` and `SMR_PTR_SET_LOCKED` (as LZ's `SmrPtr`, gone at
+//! N8.4b with its last user, `bsd`'s art; the kernel's is `hal::sync::smr::SmrPtr`); M11e the
 //! singly-linked lists (`SMR_SLIST_*`, [`SmrSlistHead`]), for `bpf.c` and `if_pflow.c`. Since
 //! N6.0 the protocol is `hal::sync::smr`'s and the SMR thread `kernel::base::smr`'s (`kern/kern_smr.rs` is
 //! gone): `struct smr_entry` is `hal::sync::smr::SmrLink`, and `smr_init`, `smr_call`,
@@ -93,9 +94,6 @@
 //! - `smr_call` takes a `&'static SmrEntry`: the entry must outlive the deferral; a queued
 //!   entry is never queued again (`hal::sync::smr::SmrLink`'s state word, `panic(9)` in every
 //!   kernel, where the C's `KASSERT` is `DIAGNOSTIC`'s).
-//! - `SMR_PTR_GET` is an `Acquire` load where the C's `READ_ONCE` relies on the hardware's
-//!   dependency ordering, which Rust's memory model does not offer; `SMR_PTR_SET_LOCKED` is a
-//!   `Release` store (the C's `membar_producer` then `WRITE_ONCE`).
 
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -107,39 +105,6 @@ use crate::sys::queue::Adapter;
 /// `struct smr_entry`: a deferred call, embedded in the object it destroys; `hal::sync::smr`'s
 /// link since N6.0 (`SmrEntry::new()` is an idle entry, the zero the C's allocators give).
 pub type SmrEntry = hal::sync::smr::SmrLink;
-
-/// `SMR_PTR_GET`/`SMR_PTR_GET_LOCKED`/`SMR_PTR_SET_LOCKED` over one SMR-protected pointer:
-/// readers load it inside a read section, the writer stores it under its lock.
-pub struct SmrPtr<T>(AtomicPtr<T>);
-
-impl<T> SmrPtr<T> {
-    /// A null pointer.
-    pub const fn new() -> Self {
-        Self(AtomicPtr::new(ptr::null_mut()))
-    }
-
-    /// `SMR_PTR_GET(pptr)`: the pointer, for a reader inside a read section.
-    pub fn get(&self) -> *mut T {
-        self.0.load(Ordering::Acquire)
-    }
-
-    /// `SMR_PTR_GET_LOCKED(pptr)`: the pointer, for the writer that holds the lock.
-    pub fn get_locked(&self) -> *mut T {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    /// `SMR_PTR_SET_LOCKED(pptr, val)`: publishes `val` once everything it points to is
-    /// written (`membar_producer`).
-    pub fn set_locked(&self, val: *mut T) {
-        self.0.store(val, Ordering::Release);
-    }
-}
-
-impl<T> Default for SmrPtr<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// `SMR_SLIST_ENTRY(type)`: the link an element embeds to be in an SMR singly-linked list.
 pub struct SmrSlistEntry<T> {
@@ -358,16 +323,6 @@ mod tests {
         smr_assert_critical();
         smr_read_leave();
         smr_assert_noncritical();
-    }
-
-    #[test]
-    fn smr_ptr_publishes() {
-        let mut x = 5;
-        let p: SmrPtr<i32> = SmrPtr::new();
-        assert!(p.get().is_null());
-        p.set_locked(&mut x);
-        assert_eq!(p.get(), ptr::from_mut(&mut x));
-        assert_eq!(p.get_locked(), p.get());
     }
 
     #[test]
