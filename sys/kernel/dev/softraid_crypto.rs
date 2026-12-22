@@ -71,9 +71,12 @@
 //!   request ([`CrpData`]), with the request's key (`crd_key`); the keys, the algorithm and
 //!   the sessions are the volume's [`CryptoIo`], which the units share.
 //! - `crd_key` is the data key of the request's own key block, the one its session was made
-//!   with; the C lends `scr_key[0]` whatever the block (`docs/OPENBSD_BUGS.md` row 817), so
-//!   that crypto(9) would make a lost session again with the wrong key. A block no key covers
-//!   is an error (`scr_sid[keyndx]` past the array in the C).
+//!   with; the C lends `scr_key[0]` whatever the block (`docs/OPENBSD_BUGS.md` row 817).
+//!   crypto(9) reads it only to make a lost session again, and softraid forgets the session
+//!   it gets, here as in the C: the next request names the lost one again, so that every
+//!   later transfer of that key block fails until the volume is brought up again (row 830,
+//!   kept: no driver of this port loses a session). A block no key covers is an error
+//!   (`scr_sid[keyndx]` past the keys in use in the C).
 //! - A request that crosses a key boundary (a multiple of 2^30 blocks, 512 GiB) goes whole
 //!   through the session of its first block, as the C's `XXX` says it does: kept, since
 //!   splitting it would write other bytes to the disk than OpenBSD (row 816).
@@ -325,7 +328,8 @@ pub struct CryptoIo {
     /// `scr_sid`: one session per 2^`SR_CRYPTO_KEY_BLKSHIFT` blocks (`u64::MAX`: none).
     sid: [u64; SR_CRYPTO_MAXKEYS],
     /// The keys in use of `scr_key`, `SR_CRYPTO_KEYBYTES` each, session `i`'s the `i`th: what
-    /// a request names (`crd_key`), for crypto(9) to make a lost session again.
+    /// a request names (`crd_key`). The ciphers run from the session's own schedule: crypto(9)
+    /// reads this key only to make a lost session again (see the deviations).
     keys: MArray<u8>,
 }
 
@@ -2895,7 +2899,8 @@ mod tests {
 
     /// Each request names the session of its key block and that session's own key (the C's
     /// `scr_key[0]` for every one, row 817), up to the last block of the last key; the one
-    /// that crosses into the next key block is its first block's (row 816).
+    /// that crosses into the next key block is its first block's (row 816). A volume whose
+    /// session is lost stays without it, as the C's (row 830).
     #[test]
     fn a_request_names_the_key_of_its_block() {
         let _g = setup();
@@ -2926,9 +2931,10 @@ mod tests {
             });
             assert_eq!(r, Err(Errno::EINVAL));
 
-            // The key named is the one a session made again needs: over a fresh crypto(9),
-            // whose driver has no session, `crypto_invoke` migrates (EAGAIN), and the
-            // request sent again to its new session gives the bytes the old one gave.
+            // A session lost (none of a driver's): `crypto_invoke` makes a new one from the
+            // request's own key, puts it in the request and answers `EAGAIN`. softraid does
+            // not send the request again nor keep the session, so the next request names the
+            // lost one and fails over another new one.
             let plain = xts_plain();
             let mut want = plain.clone();
             sr_crypto_request(&io, &mut cw.crp, &mut want, 2 * block, true, crypto_invoke).unwrap();
@@ -2941,8 +2947,16 @@ mod tests {
             let mut got = plain.clone();
             let r = sr_crypto_request(&lost, &mut cw.crp, &mut got, 2 * block, true, crypto_invoke);
             assert_eq!((r, got == plain), (Err(Errno::EAGAIN), true));
+            let first = cw.crp.crp_sid;
+            assert_ne!(first, u64::MAX, "a new session");
+            let r = sr_crypto_request(&lost, &mut cw.crp, &mut got, 2 * block, true, crypto_invoke);
+            assert_eq!((r, got == plain), (Err(Errno::EAGAIN), true));
+            assert_ne!(cw.crp.crp_sid, first, "another");
+
+            // The key it named is the right one all the same. Only this test puts the new
+            // session where the volume keeps its own (nothing outside the tests does): the
+            // request sent again then gives the bytes the lost one gave.
             lost.sid[2] = cw.crp.crp_sid;
-            assert_ne!(lost.sid[2], u64::MAX, "a new session");
             sr_crypto_request(&lost, &mut cw.crp, &mut got, 2 * block, true, crypto_invoke)
                 .unwrap();
             assert_eq!(got, want);
