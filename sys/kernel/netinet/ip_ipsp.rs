@@ -175,7 +175,7 @@
 //! - The hash and the comparisons read at most the 28 bytes of the union, whatever `sa_len`
 //!   says; the C reads `sa_len` bytes.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing.
-//! - `xf_attach`, which nothing calls, and `tdb_iv` and `tdb_last_marked`, which nothing in the
+//! - `xf_attach`, which nothing calls, `xf_flags` and `xf_name`, which nothing reads, and `tdb_iv` and `tdb_last_marked`, which nothing in the
 //!   kernel writes, are not kept;
 //!   [`tdb_printit`] prints the latter as 0, and for the three hash links the buckets.
 //! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
@@ -1043,16 +1043,14 @@ static XFORMSW: &[&dyn IpsecXform] = &[
     &TcpSignatureXform,
 ];
 
-/// `struct xformsw`: an IPsec transform.
+/// `struct xformsw`: an IPsec transform. `xf_flags` and `xf_name`, which the C defines and
+/// nothing reads, are not kept.
 pub trait IpsecXform: Sync {
     /// `xf_type`: unique ID of xform (`XF_*`).
     fn xf_type(&self) -> u16;
-    /// `xf_flags`: flags (`XFT_*`).
-    fn xf_flags(&self) -> u16;
-    /// `xf_name`: human-readable name.
-    fn xf_name(&self) -> &'static str;
     /// `xf_init`: sets `tdb` up with the algorithms and keys of `ii`. A transform whose
-    /// [`IpsecXform::zeroize`] must run stores itself in `tdb_xform`.
+    /// [`IpsecXform::zeroize`] must run stores itself in `tdb_xform`: it names its own static
+    /// (`Some(&EspXform)`), since `&self` is not `'static`.
     fn init(&self, net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno>;
     /// `xf_zeroize`: termination, from the drop of the SA's net cell. The keys need no wipe
     /// here ([`SaKey`]).
@@ -3232,12 +3230,6 @@ mod tests {
     impl IpsecXform for Double {
         fn xf_type(&self) -> u16 {
             XF_ESP
-        }
-        fn xf_flags(&self) -> u16 {
-            0
-        }
-        fn xf_name(&self) -> &'static str {
-            "double"
         }
         fn init(
             &self,

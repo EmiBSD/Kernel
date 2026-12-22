@@ -193,7 +193,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::{Ip, Ippseudo};
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
-use sysdefs::netinet::ip_ipsp::{XF_TCPSIGNATURE, XFT_AUTH};
+use sysdefs::netinet::ip_ipsp::XF_TCPSIGNATURE;
 use sysdefs::netinet::ip_var::Ipovly;
 use sysdefs::netinet::ip6::{IPV6_FLOWLABEL_MASK, Ip6Hdr, Ip6HdrPseudo};
 use sysdefs::netinet::tcp::{
@@ -1382,14 +1382,6 @@ pub struct TcpSignatureXform;
 impl IpsecXform for TcpSignatureXform {
     fn xf_type(&self) -> u16 {
         XF_TCPSIGNATURE
-    }
-
-    fn xf_flags(&self) -> u16 {
-        XFT_AUTH
-    }
-
-    fn xf_name(&self) -> &'static str {
-        "TCP MD5 Signature Option, RFC 2385"
     }
 
     /// `tcp_signature_tdb_init`: the SA gets a key of 1 to 80 bytes.
