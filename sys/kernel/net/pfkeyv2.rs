@@ -146,8 +146,10 @@
 //!
 //! ## Deviations
 //! - The sender's mbuf chain, which holds the keys as `sosend` copied them in, is freed with
-//!   `M_ZEROIZE` on every path; the C frees it as it is (`pfkeyv2.c:352`, `:408`;
-//!   docs/OPENBSD_BUGS.md row 616).
+//!   `M_ZEROIZE` whatever the request answers, one with `MSG_OOB` too; the C frees it as it is
+//!   (`pfkeyv2.c:352`, `:408`; `sys/protosw.h:381`; docs/OPENBSD_BUGS.md row 616). What
+//!   `sosend` frees before it asks the protocol, the part copied in before a fault, is not
+//!   wiped, as in the C.
 //! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
 //!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
 //! - Not here yet, each a visible `unported!`: the messages about SAs (`SADB_GETSPI`,
@@ -1003,6 +1005,21 @@ impl<G: ProcGlue> Usrreqs<G> for PfkeyUsrreqs<G> {
     ) -> Result<(), Errno> {
         pfkeyv2_send(so, w, top, addr, control)
     }
+    /// The C has no `pru_sendoob`, and its wrapper refuses and frees the message (`sys/protosw.h`):
+    /// here it is wiped, as [`pfkeyv2_send`]'s.
+    fn sendoob(
+        &self,
+        _so: &Socket<G>,
+        _w: &mut SoLocked<'_>,
+        top: Option<MbufBox>,
+        _addr: Option<&Mbuf>,
+        _control: Option<MbufBox>,
+    ) -> Result<(), Errno> {
+        if let Some(m) = &top {
+            m.m_flags().set(m.flags() | M_ZEROIZE);
+        }
+        Err(Errno::EOPNOTSUPP)
+    }
     fn abort(&self, _so: &Socket<G>, _w: &mut SoLocked<'_>) {
         // pfkeyv2_usrreqs has no pru_abort: the C's call through NULL.
         kpanic(format_args!("pru_abort of a PF_KEY socket"));
@@ -1045,7 +1062,7 @@ pub(crate) mod tests {
         SADB_EXT_KEY_AUTH, SADB_EXT_SA, SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_X_EXT_RDOMAIN,
         SADB_X_SPDDUMP, SadbAddress, SadbIdent, SadbKey, SadbSa, SadbXRdomain,
     };
-    use sysdefs::net::socket::MSG_DONTWAIT;
+    use sysdefs::net::socket::{MSG_DONTWAIT, MSG_OOB};
 
     use super::super::pfkeyv2_parsemessage::SADB_EXTS_REQUIRED_IN;
     use super::super::pfkeyv2_parsemessage::testmsg::{
@@ -1390,6 +1407,7 @@ pub(crate) mod tests {
         fail_pages(0, 0);
         assert_eq!(r, Err(Errno::ENOMEM));
         assert_eq!(send(f.p, &so, &[0u8; 4097], 0), Err(Errno::EMSGSIZE));
+        assert_eq!(send(f.p, &so, &[0u8; 16], MSG_OOB), Err(Errno::EOPNOTSUPP));
 
         let mut addr = m_get(M_DONTWAIT, MT_SONAME).expect("an mbuf");
         assert_eq!(
@@ -1424,19 +1442,26 @@ pub(crate) mod tests {
         let control = m_get(M_DONTWAIT, MT_CONTROL).expect("an mbuf");
         control.m_len().set(4);
         let nam = m_get(M_DONTWAIT, MT_SONAME).expect("an mbuf");
-        // (an address, control data, the answer)
-        for (nam, control, want) in [
-            (None, Some(control), Errno::EOPNOTSUPP),
-            (Some(&*nam), None, Errno::EISCONN),
-            (None, None, Errno::EMSGSIZE),
+        // (out of band, an address, control data, the answer)
+        for (oob, nam, control, want) in [
+            (false, None, Some(control), Errno::EOPNOTSUPP),
+            (false, Some(&*nam), None, Errno::EISCONN),
+            (false, None, None, Errno::EMSGSIZE),
+            (true, None, None, Errno::EOPNOTSUPP),
         ] {
             let (m, copy) = shared();
             let mbufs = wiped(&copy).len();
             assert!(mbufs > 1, "one mbuf does not show that the mark is carried");
             assert_eq!(wiped(&copy), vec![false; mbufs]);
-            let r = locked(&so, |w| so.usrreqs().send(&so, w, Some(m), nam, control));
+            let r = locked(&so, |w| {
+                if oob {
+                    so.usrreqs().sendoob(&so, w, Some(m), nam, control)
+                } else {
+                    so.usrreqs().send(&so, w, Some(m), nam, control)
+                }
+            });
             assert_eq!(r, Err(want));
-            assert_eq!(wiped(&copy), vec![true; mbufs], "{want:?}");
+            assert_eq!(wiped(&copy), vec![true; mbufs], "{want:?}, {oob}");
         }
         drop(nam);
         f.done(vec![so]);
