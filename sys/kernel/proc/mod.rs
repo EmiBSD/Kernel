@@ -198,6 +198,10 @@
 
 pub mod acct;
 pub mod cred;
+pub mod exec;
+pub mod exec_elf;
+pub mod exec_script;
+pub mod exec_subr;
 pub mod exit;
 pub mod fork;
 pub mod prot;
@@ -1156,6 +1160,14 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn unveil_set_done(_pr: &Process<Self>) {
         kpanic(format_args!(
             "unveil_set_done: the glue has no unveil hooks"
+        ))
+    }
+    /// `pr->ps_uvdone = 0` (`execve(2)`'s fresh start for a process without execpromises, after
+    /// [`ProcGlue::unveil_destroy`]; `kern_unveil.c`'s member, N8). The default is `panic(9)`,
+    /// as `pledge_namei`'s.
+    fn unveil_clear_done(_pr: &Process<Self>) {
+        kpanic(format_args!(
+            "unveil_clear_done: the glue has no unveil hooks"
         ))
     }
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for

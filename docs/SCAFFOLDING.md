@@ -567,6 +567,12 @@ until the joint flip (decision 59).
 | `KeyEvents`, `KEY_EVENTS` and `key_events()`: `pfkeyv2_expire` and `pfkeyv2_acquire` through one registered object | `sys/kernel/netinet/ip_ipsp.rs` | the SA database is written before PF_KEY's socket layer, which the C calls directly | N8.6d, whose functions are called by name |
 | `ipsec_keep_invalid` and `ipsec_expire_acquire`, two sysctl words of `ipsec_input.c`, as atomics of the kernel that `bsd` re-exports | `sys/kernel/net/ipsec_hooks.rs`, `sys/bsd/netinet/ipsec_input.rs` | both halves read one word each, so the sysctl node writes one place | N8.7, with `bsd`'s file; the words go to the kernel's `ipsec_input` (N8.6c2) |
 
+## exec's legacy edge (N8.9b)
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| `ProcGlue::unveil_clear_done`, `ps_uvdone = 0` for an exec that hands no pledge over | `sys/kernel/proc/mod.rs`, `sys/bsd/kern/proc_glue.rs` | the unveils' members are `bsd`'s (`BsdProcessG`); exec clears them after its point of no return | N8.9a, with the unveils |
+
 ## Arriving
 
 - The pcb's half of pf's typed links (`inp_pf_sk` as a handle of the kernel's state key beside or in `bsd`'s word, `PfSlot`): not in N8.5g0, since the "inpcb" item would pass its bound of 584 bytes; the user decides.

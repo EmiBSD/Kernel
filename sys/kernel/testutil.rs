@@ -1620,6 +1620,12 @@ pub fn unveil_done_set() {
     UNVEIL_DONE.with(|c| c.set(true));
 }
 
+/// The test proc glues' `unveil_clear_done`: this thread's process may unveil again.
+pub fn unveil_done_clear() {
+    hook_log("unveil_clear_done");
+    UNVEIL_DONE.with(|c| c.set(false));
+}
+
 /// Whether this thread's process is done unveiling (`ps_uvdone`); [`unveil_done_reset`]
 /// starts again.
 pub fn unveil_done() -> bool {
@@ -2354,6 +2360,9 @@ macro_rules! test_proc_glue {
             }
             fn unveil_set_done(_pr: &$crate::proc::Process<Self>) {
                 $crate::testutil::unveil_done_set();
+            }
+            fn unveil_clear_done(_pr: &$crate::proc::Process<Self>) {
+                $crate::testutil::unveil_done_clear();
             }
             fn unveil_state(pr: &$crate::proc::Process<Self>) -> $crate::proc::UnveilState {
                 $crate::proc::UnveilState {

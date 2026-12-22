@@ -750,6 +750,10 @@ impl ProcGlue for BsdProcGlue {
         pr.ps_uvdone.set(1);
     }
 
+    fn unveil_clear_done(pr: &Process) {
+        pr.ps_uvdone.set(0);
+    }
+
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
     }

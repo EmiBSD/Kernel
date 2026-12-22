@@ -66,7 +66,7 @@ use core::any::TypeId;
 use crate::dev::cfdrivers::NAUDIO;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::{
-    bdev_role, bdevsw, cdev_role, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev,
+    bdev_role, bdevsw, cdev_role, cdevsw, getnulldev, iskmemdev, iszerodev, nblkdev, nchrdev,
 };
 use crate::sys::buf::lend;
 use crate::sys::conf::DevTypeOpen;
@@ -513,6 +513,10 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
 
     fn iszerodev(&self, dev: Dev) -> bool {
         iszerodev(dev)
+    }
+
+    fn getnulldev(&self) -> Dev {
+        getnulldev()
     }
 }
 /* </CODE> */

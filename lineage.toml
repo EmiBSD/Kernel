@@ -11531,7 +11531,7 @@ notes = "N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and 
 rust = "sys/bsd/kern/proc_glue.rs"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs"]
 status = "redesigned"
-notes = "N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4)"
+notes = "N8.9b: unveil_clear_done (ps_uvdone = 0, exec's); N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4)"
 
 [[module.fn]]
 lz = "sys/kern/kern_proc.rs::HashTable"
@@ -18109,7 +18109,7 @@ rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
+notes = "N8.9b: getnulldev, the machine's, through the switch; N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -18758,7 +18758,7 @@ rust = "sys/kernel/fs/spec.rs"
 crate = "kernel"
 lz = ["sys/sys/specdev.rs", "sys/kern/spec_vnops.rs"]
 status = "redesigned"
-notes = "N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys; N8.8a: Devsw's required methods are the tables (nchrdev, nblkdev, cdev(maj) and bdev(maj), rows of the roles CharDevice/BlockDevice of kernel::dev::conf, chrtoblk, iskmemdev, iszerodev, chr_major), its entries (cdev_open .. bdev_psize, cdev_type, cdev_flags, bdev_type) provided methods calling the row's; cdev_kqfilter answers Result (a NULL slot EOPNOTSUPP in the row); cdev_is/bdev_is (the row's TypeId, pledge(2)'s d_open compares) and chr_major_of (the C's locate-the-major loop by type); D_DISK/D_TTY/D_CLONE re-exported from kernel::dev::conf"
+notes = "N8.9b: Devsw::getnulldev, the machine's /dev/null, for exec's descriptors 0 to 2; N5.2: struct specinfo as Specinfo<G> owned by its vnode's v_un (MBox M_VNODE, freed by vgonel), the clone bitmap a PoolArc of the clonemap pool shared by the aliases (D-N5.2-3), the cloneinfo a link in the parent's specinfo (clone_restore takes it; no M_TEMP cloneinfo), speclisth a leaf Mutexed of hal lists, the device switch the bridge Devsw<G> (decision 45, paid N7.2), spec_vops as SpecVops<G> (fixed id), spec_lock's nullop, the DIOCGPART unported! kept; N7.boot9: Devsw gains bdev_psize ((*bdevsw[major(dev)].d_psize)(dev), 0 for a slot without one), for the kernel's dumpconf and dumpsys; N8.8a: Devsw's required methods are the tables (nchrdev, nblkdev, cdev(maj) and bdev(maj), rows of the roles CharDevice/BlockDevice of kernel::dev::conf, chrtoblk, iskmemdev, iszerodev, chr_major), its entries (cdev_open .. bdev_psize, cdev_type, cdev_flags, bdev_type) provided methods calling the row's; cdev_kqfilter answers Result (a NULL slot EOPNOTSUPP in the row); cdev_is/bdev_is (the row's TypeId, pledge(2)'s d_open compares) and chr_major_of (the C's locate-the-major loop by type); D_DISK/D_TTY/D_CLONE re-exported from kernel::dev::conf"
 [[module.fn]]
 lz = "sys/sys/specdev.rs::Vnodechain"
 native = ["BySpecnext"]
@@ -23287,7 +23287,7 @@ rust = "sys/kernel/proc/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs", "sys/sys/user.rs"]
 status = "redesigned"
-notes = "N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues)"
+notes = "N8.9b: ProcGlue::unveil_clear_done, exec's ps_uvdone = 0, until the unveils are the kernel's (N8.9a); N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues)"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::PInentry"
@@ -24289,6 +24289,197 @@ crate = "kernel"
 lz = ["sys/arch/arm64/arm64/sys_machdep.rs"]
 status = "redesigned"
 notes = "lz-sync of LZ 0925b8a94390 (sysarch(2), arm64's sys_machdep.c) into the kernel crate, 0 unsafe (LZ 0): sys_sysarch generic over ProcGlue with the arguments typed (op, parms as an address), a pledged process refused first through ProcGlue::pledge_fail(p, EINVAL, 0) (kern_pledge is bsd's until N8), then EINVAL for every op (arm64 has none; parms never read); bsd's sysent row 165 is a forward in sys/kern/kern_xxx.rs (Legacy in the ABI); LZ's MachineSysarch trait, machine::sys_sysarch and its host double are not taken (the C links one function by name; the pledge test is the same in both machines' C, written once here); amd64's AMD64_IOPL is N10's (LZ's amd64 file is kept frozen, sys/arch/amd64/amd64/sys_machdep.rs)"
+
+[[module]]
+rust = "sys/kernel/proc/exec.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_exec.rs", "sys/sys/exec.rs"]
+status = "redesigned"
+notes = "N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::execve_common"
+native = ["execve", "prepare", "commit", "replace_image", "reset_process", "set_ids", "std_descriptors"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::check_exec_switch"
+native = ["check_formats"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::EXECSW"
+native = ["ExecFormat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::KV_EXEC"
+native = ["sys/kernel/vm/km.rs::KV_EXEC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::TIMEKEEP_OBJECT"
+native = ["sys/kernel/time/tc.rs::timekeep_object"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::exec_comm"
+native = ["sys/kernel/fs/namei.rs::Componentname::name_rest"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::exec_free_package"
+native = []
+kind = "dropped"
+reason = "exec_free_package's frees are the drops of ExecPackage's members (ep_interp, ep_pin), and check_exec's release"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::namei_pnbuf_put"
+native = []
+kind = "dropped"
+reason = "the pathname buffer is the componentname's own value (PathBuf): its drop is the pool_put"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::SIGCODE_VA"
+native = []
+kind = "dropped"
+reason = "sigcode_va is read by coredump_elf alone, which is not ported: the kernel_map mapping it named is not made (exec.rs, Deviations)"
+
+[[module.fn]]
+lz = "sys/kern/kern_exec.rs::SIGCODE_SZ"
+native = []
+kind = "dropped"
+reason = "sigcode_sz is read by coredump_elf alone, which is not ported (exec.rs, Deviations)"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::Execsw"
+native = ["ExecFormat"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecMakecmdsFcn"
+native = ["ExecFormat"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::exec_maxhdrsz"
+native = ["EXEC_MAXHDRSZ"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::EXEC_HASFD"
+native = ["ExecPackage"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::EXEC_HASARGL"
+native = ["ExecPackage"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::EXEC_SKIPARG"
+native = ["ExecPackage"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/proc/exec_elf.rs"
+crate = "kernel"
+lz = ["sys/kern/exec_elf.rs"]
+status = "redesigned"
+notes = "N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf stays unported (N8.9d)"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::elf_read_from"
+native = ["read_at"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::read_image"
+native = []
+kind = "dropped"
+reason = "the image's structures are copied out of checked slices by hal::mem::pod::at"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::elf_read_phdrs"
+native = ["Phdrs::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::pins_slice"
+native = []
+kind = "dropped"
+reason = "the pin table is an owned MArray, read as the slice it derefs to"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::ELF_NOTE_NAME_OPENBSD"
+native = ["ELF_NOTE_NAMES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::elf_load_file_vnode"
+native = ["elf_load_vnode", "elf_place"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::exec_elf_makecmds_inner"
+native = ["makecmds", "read_interp", "has_textrel", "load_other", "grow"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/proc/exec_script.rs"
+crate = "kernel"
+lz = ["sys/kern/exec_script.rs", "sys/sys/exec_script.rs"]
+status = "redesigned"
+notes = "N8.9b: the script format; the script's vnode one owned value, its descriptor released by a drop until the exec commits, the fake arguments the header line's bytes"
+
+[[module.fn]]
+lz = "sys/kern/exec_script.rs::exec_script_makecmds"
+native = ["Script", "run_shell", "script_fd"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/exec_script.rs::exec_script_fail"
+native = []
+kind = "dropped"
+reason = "fail: is the drops of the script's OpenVnode and ScriptFd and two lines of Script's check"
+
+[[module]]
+rust = "sys/kernel/proc/exec_subr.rs"
+crate = "kernel"
+lz = ["sys/kern/exec_subr.rs", "sys/sys/exec.rs"]
+status = "redesigned"
+notes = "N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::VmcmdProc"
+native = ["Vmcmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecVmcmdSet"
+native = ["VmcmdSet"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecVmcmdSet::new"
+native = ["VmcmdSet::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecVmcmdSet::push"
+native = ["VmcmdSet::push"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecVmcmdSet::kill"
+native = ["VmcmdSet::kill"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/exec.rs::VMCMD_WANTPROT"
+native = []
+kind = "dropped"
+reason = "LZ's own flag, which exec.h does not define and nothing sets"
 
 [[module]]
 rust = "sys/kernel/sched/thrsleep.rs"
@@ -28376,7 +28567,7 @@ rust = "sys/kernel/vm/km.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_km.rs", "sys/uvm/uvm_extern.rs", "sys/kern/vfs_biomem.rs", "sys/arch/arm64/arm64/vm_machdep.rs", "sys/arch/arm64/arm64/bus_space.rs", "sys/arch/arm64/arm64/bus_dma.rs"]
 status = "redesigned"
-notes = "N3.2: km_alloc/km_free, uvm_km_pgremove_intrsafe, the kv_*/kp_*/kd_* modes (kp_dma* stay in bsd's uvm_km.rs), no_constraint and the kmem_*_mode structs in the kernel crate, over the KmMaps bridge (the kernel maps, N3.5); N3.3: the page system is the kernel's (kernel::vm::page), so the KmPages bridge is gone and km_alloc/km_free work in the C's order over page lists (km_alloc: the pages, then the space, then the mappings; km_free: the range's pages on one list, the mappings removed, the list freed); kp_nomem/kp_pageable on the host double report LZ's unported line again (kernel::base::prf); holds the KernelMapper token (adopt_mapper from machine::pmap's pmap_bootstrap, lent to the legacy wrappers by legacy_mapper until N7); implements hal's PageMemory (KmBuf) and ModuleMemory (the module loader, gone with it at the N5 close, decision 47); N3.5 S1: the kernel maps' slots (kernel_map, kmem_map, exec_map, phys_map: OnceStatic<&'static VmMap>, install_submap, map_of, is_kernel_map) and uvm_km_pgremove (from bsd's uvm_km.rs, whose copy stays until the flip); uvm_km_init over a static kernel_map_store, uvm_km_suballoc, VM_KERNEL_SPACE_SIZE (from uvm_param.rs: a moved row at S2); Extracted, KernelWindow, uvm_map_extract_window and foreign_window (a window minted only from uvm_map_extract's result, unmapped by its drop); dma_memory (KmBuf's DMA-reachable provider); N3.5 S2: the KmMaps bridge is gone: a mode's virtual space is uvm_map/uvm_unmap of the kernel's own map in its slot (kernel_map from uvm_km_init, kmem_map from kmeminit, exec_map/phys_map from cpu_startup, install_submap), km_allocva sleeps on the map's address; kp_dma* are bsd's sys/kern/vm_bsd.rs; N5.1: the buffer cache's kva arena as BufArena (buf_mem_init's uvm_map of kernel_map, PROT_NONE; fake ranges no arena reuses without an MMU) handing out BufSlots of MAXPHYS, the only addresses BufSlot::map enters a buffer's pages at (KernelMapper::kenter_frames) and BufArena::unmap takes a view back to (buf_unmap); physio's window as PhysWindow (vm_machdep.c's vmapbuf/vunmapbuf: kv_physwait space, the user pmap's extract per wired page, the token's kenter; kremove and km_free on drop), made only by glue's DeviceLock::vmapbuf over the range it wired and borrowing it, the address only, no slice; KV_PHYSWAIT moved here (arm64's copy, vmapbuf and vunmapbuf left vm_machdep.rs and the machine contract with physio's switch); lz gains sys/kern/vfs_biomem.rs and sys/arch/arm64/arm64/vm_machdep.rs; N7.0: map_device and unmap_device (bus_space_map's and bus_space_unmap's bodies: the device window by KernelMapper::device_va, else km_alloc(kv_any, kp_none, kd_nowait); hal's map_device/unmap_device; km_free unless the space is the window's, never reused), cfg(aarch64) as the token's device entries; lz gains sys/arch/arm64/arm64/bus_space.rs; N7.0 (commit 4): bus_dma_memory(coherent), hal::dev::dma::DmaMemory for a bus with no IOMMU (KmBusDma: _dmamem_alloc_range of one segment then _dmamem_map in the C's order and cache choice, _dmamem_unmap then _dmamem_free; the direct map without an MMU); lz gains sys/arch/arm64/arm64/bus_dma.rs; review N1: map_device takes one page at least (an empty block's page), so the device window is asked whole pages only; N7.2c c2: tlb_window (feature qemu, arm64), the CPU self-check's window: km_alloc(kv_any, kp_none) space mapped by hal::cpu::qemu::TlbWindow through the token; N7.11c: dcache_wbinv_range (cpu_dcache_wbinv_range for the kernel's DMA tag's PREREAD and POSTREAD, with its test record)"
+notes = "N8.9b: exec_memory() (KV_EXEC: exec_map, the pageable argument buffer of execve); N3.2: km_alloc/km_free, uvm_km_pgremove_intrsafe, the kv_*/kp_*/kd_* modes (kp_dma* stay in bsd's uvm_km.rs), no_constraint and the kmem_*_mode structs in the kernel crate, over the KmMaps bridge (the kernel maps, N3.5); N3.3: the page system is the kernel's (kernel::vm::page), so the KmPages bridge is gone and km_alloc/km_free work in the C's order over page lists (km_alloc: the pages, then the space, then the mappings; km_free: the range's pages on one list, the mappings removed, the list freed); kp_nomem/kp_pageable on the host double report LZ's unported line again (kernel::base::prf); holds the KernelMapper token (adopt_mapper from machine::pmap's pmap_bootstrap, lent to the legacy wrappers by legacy_mapper until N7); implements hal's PageMemory (KmBuf) and ModuleMemory (the module loader, gone with it at the N5 close, decision 47); N3.5 S1: the kernel maps' slots (kernel_map, kmem_map, exec_map, phys_map: OnceStatic<&'static VmMap>, install_submap, map_of, is_kernel_map) and uvm_km_pgremove (from bsd's uvm_km.rs, whose copy stays until the flip); uvm_km_init over a static kernel_map_store, uvm_km_suballoc, VM_KERNEL_SPACE_SIZE (from uvm_param.rs: a moved row at S2); Extracted, KernelWindow, uvm_map_extract_window and foreign_window (a window minted only from uvm_map_extract's result, unmapped by its drop); dma_memory (KmBuf's DMA-reachable provider); N3.5 S2: the KmMaps bridge is gone: a mode's virtual space is uvm_map/uvm_unmap of the kernel's own map in its slot (kernel_map from uvm_km_init, kmem_map from kmeminit, exec_map/phys_map from cpu_startup, install_submap), km_allocva sleeps on the map's address; kp_dma* are bsd's sys/kern/vm_bsd.rs; N5.1: the buffer cache's kva arena as BufArena (buf_mem_init's uvm_map of kernel_map, PROT_NONE; fake ranges no arena reuses without an MMU) handing out BufSlots of MAXPHYS, the only addresses BufSlot::map enters a buffer's pages at (KernelMapper::kenter_frames) and BufArena::unmap takes a view back to (buf_unmap); physio's window as PhysWindow (vm_machdep.c's vmapbuf/vunmapbuf: kv_physwait space, the user pmap's extract per wired page, the token's kenter; kremove and km_free on drop), made only by glue's DeviceLock::vmapbuf over the range it wired and borrowing it, the address only, no slice; KV_PHYSWAIT moved here (arm64's copy, vmapbuf and vunmapbuf left vm_machdep.rs and the machine contract with physio's switch); lz gains sys/kern/vfs_biomem.rs and sys/arch/arm64/arm64/vm_machdep.rs; N7.0: map_device and unmap_device (bus_space_map's and bus_space_unmap's bodies: the device window by KernelMapper::device_va, else km_alloc(kv_any, kp_none, kd_nowait); hal's map_device/unmap_device; km_free unless the space is the window's, never reused), cfg(aarch64) as the token's device entries; lz gains sys/arch/arm64/arm64/bus_space.rs; N7.0 (commit 4): bus_dma_memory(coherent), hal::dev::dma::DmaMemory for a bus with no IOMMU (KmBusDma: _dmamem_alloc_range of one segment then _dmamem_map in the C's order and cache choice, _dmamem_unmap then _dmamem_free; the direct map without an MMU); lz gains sys/arch/arm64/arm64/bus_dma.rs; review N1: map_device takes one page at least (an empty block's page), so the device window is asked whole pages only; N7.2c c2: tlb_window (feature qemu, arm64), the CPU self-check's window: km_alloc(kv_any, kp_none) space mapped by hal::cpu::qemu::TlbWindow through the token; N7.11c: dcache_wbinv_range (cpu_dcache_wbinv_range for the kernel's DMA tag's PREREAD and POSTREAD, with its test record)"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamem_alloc_range"
 native = ["KmBusDma::alloc"]
