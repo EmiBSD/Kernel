@@ -119,6 +119,9 @@
 //!   `sr_crypto_alloc_resources_internal` and `sr_crypto_ioctl_internal`, makes them fail;
 //!   an `SR_OPT_CRYPTO` item shorter than `struct sr_meta_crypto` is not taken, where the C
 //!   reads and writes past it (`docs/OPENBSD_BUGS.md` row 395), so its volume is refused.
+//! - The check HMAC is compared in constant time (`timingsafe_bcmp(3)`) by
+//!   `sr_crypto_decrypt_key` and `sr_crypto_change_maskkey`, where the C calls `memcmp`
+//!   (`docs/OPENBSD_BUGS.md` row 810: a hardening, no attack on the C is known).
 //! - The rijndael, SHA1 and HMAC contexts are wiped by their own `Drop` (the C's
 //!   `explicit_bzero` of each).
 //! - `DNPRINTF` calls and `sr_crypto_dumpkeys` (`SR_DEBUG0`) are not configured; the
@@ -182,6 +185,7 @@ use hal::random::arc4random_buf;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::Rwlocked;
 use hal::user::{AbiBytes, UserPtr, zeroed};
+use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
@@ -889,7 +893,7 @@ pub fn sr_crypto_decrypt_key(
 
         // Check that the key decrypted properly.
         sr_crypto_calculate_check_hmac_sha1(&st.maskkey, st.key.as_flattened(), &mut check_digest);
-        if meta.chk_hmac_sha1().sch_mac != check_digest {
+        if timingsafe_bcmp(&meta.chk_hmac_sha1().sch_mac, &check_digest) {
             explicit_bzero(st.key.as_flattened_mut());
             break 'out Err(Errno::EIO);
         }
@@ -984,7 +988,7 @@ pub fn sr_crypto_change_maskkey(
         }
 
         sr_crypto_calculate_check_hmac_sha1(&kdfinfo1.maskkey, &pk[..], &mut check_digest);
-        if meta.chk_hmac_sha1().sch_mac != check_digest {
+        if timingsafe_bcmp(&meta.chk_hmac_sha1().sch_mac, &check_digest) {
             sr_error(ss, format_args!("incorrect key or passphrase"));
             break 'out Err(Errno::EPERM);
         }
@@ -2015,6 +2019,52 @@ mod tests {
         st.maskkey = MASK_A;
         assert_eq!(sr_crypto_decrypt_key(&mut st, None), Err(Errno::EIO));
         assert_eq!(st.maskkey, [0; 32]);
+    }
+
+    /// Every byte of the stored check counts, the first and the last as the others, in the
+    /// unlock and in the re-keying; the right check passes both.
+    #[test]
+    fn one_wrong_byte_of_the_check_refuses_the_mask_key() {
+        let _g = setup();
+        let mut ss = ScState::new();
+        let mut st = CryptoState::new();
+        let mut meta = meta();
+        st.maskkey = MASK_A;
+        sr_crypto_create_keys(&mut st, &mut meta).unwrap();
+        let good = meta.chk_hmac_sha1();
+        let masked = meta.scm_key;
+
+        for i in 0..SHA1_DIGEST_LENGTH {
+            let mut bad = good;
+            bad.sch_mac[i] ^= 1 << (i % 8);
+            meta.set_chk_hmac_sha1(&bad);
+
+            st.maskkey = MASK_A;
+            assert_eq!(
+                sr_crypto_decrypt_key(&mut st, Some(&meta)),
+                Err(Errno::EIO),
+                "byte {i}"
+            );
+            assert!(st.key.as_flattened().iter().all(|&b| b == 0));
+            assert_eq!(st.maskkey, [0; 32]);
+
+            let mut k1 = kdfinfo(0, MASK_A);
+            let mut k2 = kdfinfo(0, MASK_B);
+            assert_eq!(
+                sr_crypto_change_maskkey(&mut ss, &st, Some(&mut meta), &mut k1, &mut k2),
+                Err(Errno::EPERM),
+                "byte {i}"
+            );
+            assert_eq!(meta.scm_key, masked, "nothing re-masked");
+        }
+
+        meta.set_chk_hmac_sha1(&good);
+        st.maskkey = MASK_A;
+        sr_crypto_decrypt_key(&mut st, Some(&meta)).unwrap();
+        let mut k1 = kdfinfo(0, MASK_A);
+        let mut k2 = kdfinfo(0, MASK_B);
+        sr_crypto_change_maskkey(&mut ss, &st, Some(&mut meta), &mut k1, &mut k2).unwrap();
+        assert_ne!(meta.scm_key, masked);
     }
 
     #[test]
