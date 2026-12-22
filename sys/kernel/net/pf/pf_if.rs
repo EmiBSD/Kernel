@@ -246,17 +246,25 @@ mod tests {
     // `references_keep_a_kif_until_the_last_is_dropped`), and the unterminated name, the
     // refused unref's line, the kifs that stay and the unknown kinds.
 
+    use core::sync::atomic::AtomicU32;
     use std::boxed::Box;
     use std::sync::MutexGuard;
 
+    use hal::ds::link::PtrWord;
+    use hal::mem::malloc::{M_NOWAIT, MArc};
     use hal::mem::pool::PR_WAITOK;
+    use hal::sync::slot::ReadMostly;
     use sysdefs::net::if_::IFG_ALL;
 
     use super::*;
     use crate::net::if_::{TestDriver, test_ifnet_fresh};
+    use crate::net::if_var::{AtomicCell, IfgGroup, IfgMembers};
     use crate::net::pf::pfvar::PF_STATUS;
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
+
+    /// `M_IFGROUP`: the `malloc(9)` type of the interface groups (a copy).
+    const M_IFGROUP: i32 = 10;
 
     /// The five kinds of user.
     const KINDS: [(PfiKifRefs, &str); 5] = [
@@ -421,7 +429,7 @@ mod tests {
         assert!(PFI_IFS.is_empty(&**w));
     }
 
-    /// An attached interface keeps its kif with no count, and so does being `PFI_ALL`.
+    /// An interface or a group keeps its kif with no count, and so does being `PFI_ALL`.
     #[test]
     fn attached_kifs_and_all_stay() {
         let _turn = setup();
@@ -437,6 +445,26 @@ mod tests {
         *k.pfik_ifp.get_mut(&mut **w) = None;
         pfi_kif_unref(w, &k, PFI_KIF_REF_NONE);
         assert!(pfi_kif_find(w, b"tatt0").is_none());
+
+        // So does a group.
+        let group = MArc::new(
+            M_IFGROUP,
+            M_NOWAIT,
+            IfgGroup {
+                ifg_group: *b"tgrp\0\0\0\0\0\0\0\0\0\0\0\0",
+                ifg_refcnt: AtomicU32::new(1),
+                ifg_pf_kif: PtrWord::new(),
+                ifg_carp_demoted: AtomicCell::new(),
+                ifg_members: ReadMostly::new(IfgMembers::new()),
+            },
+        );
+        let k = get(w, b"tgrp");
+        *k.pfik_group.get_mut(&mut **w) = Some(group.unwrap());
+        pfi_kif_unref(w, &k, PFI_KIF_REF_NONE);
+        assert!(pfi_kif_find(w, b"tgrp").is_some());
+        drop(k.pfik_group.get_mut(&mut **w).take());
+        pfi_kif_unref(w, &k, PFI_KIF_REF_NONE);
+        assert!(pfi_kif_find(w, b"tgrp").is_none());
 
         // `PFI_ALL` is set once for the process, as `pfi_initialize` sets it.
         let all = PFI_ALL.get().cloned().unwrap_or_else(|| {

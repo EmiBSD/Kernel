@@ -125,12 +125,13 @@
 //! - `pfr_ktable` ([`PfrKtable`]): `pfrkt_t` the wire image it was made from, `[I]` (its
 //!   name and anchor are the tree's key; the flags in it are the ones received);
 //!   `pfrkt_flags` the live flags (written under PF, read by `pfr_update_stats` with no lock)
-//!   and `match`/`nomatch` (written under PF by the rule evaluation) relaxed words. What
+//!   and `match`/`nomatch` (written under PF: `pfr_match_addr`, `pfr_pool_get`,
+//!   `pfr_clstats_ktable`) relaxed words. What
 //!   several softnets change at once without `PF_LOCK` counts exactly, by `fetch_add`: the
 //!   packet and byte counters (`pfr_update_stats`, `pf.c:8273-8291`; the C's `++` loses updates,
 //!   `docs/OPENBSD_BUGS.md` 55), `pfrkt_cnt` and `pfrkt_refcntcost` (`pfr_insert_kentry` from
 //!   `pf_src_connlimit`, `pf.c:816`). `pfrkt_root` is set once, before the table is shared
-//!   (`pf_table.c:1670, 1964, 1974, 2604`); the weights are relaxed words. `pfrkt_shadow`,
+//!   (`pf_table.c:1639, 1654, 1670, 1964, 1974, 2604`); the weights are relaxed words. `pfrkt_shadow`,
 //!   `pfrkt_rs`, the references, `larg`, `nflags`, `tzero` and the links `pfr_add_tables`
 //!   needs for its list of new tables and their parked roots (`pf_table.c:1556-1670`) are in
 //!   `run` (PF).
@@ -804,9 +805,10 @@ pub struct PfrKtable {
 hal::pool_home!(PfrKtable, home);
 
 impl PfrKtable {
-    /// The table `t` names, empty and with no live flag, its cells on `PF_LOCK`.
+    /// The table `t` names, empty, with no live flag and a greatest weight of 1, its cells on
+    /// `PF_LOCK`.
     pub fn new(t: &PfrTable) -> Self {
-        Self {
+        let kt = Self {
             home: PoolHome::new(),
             pfrkt_tree: PinTreeEntry::new(),
             pfrkt_workq: PinEntry::new(),
@@ -822,7 +824,10 @@ impl PfrKtable {
             pfrkt_match: AtomicCell::new(),
             pfrkt_nomatch: AtomicCell::new(),
             run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, PfrKtableRun::default()),
-        }
+        };
+        // As `pfr_create_ktable` sets it: `pfr_pool_get` starts a round at it.
+        kt.pfrkt_maxweight.set(1);
+        kt
     }
 
     /// `pfrkt_name`, up to its NUL.
@@ -1649,6 +1654,14 @@ mod tests {
             assert_eq!(pf_match_addr(false, &a, &m, &b, AF_INET), want);
             assert_eq!(pf_match_addr(true, &a, &m, &b, AF_INET), !want);
         }
+        // Masks that end inside a byte: the last bit they cover, then the first they do not.
+        for (m, last, first) in [
+            ([128, 0, 0, 0], [138, 1, 2, 3], [74, 1, 2, 3]),
+            ([255, 255, 255, 254], [10, 1, 2, 1], [10, 1, 2, 2]),
+        ] {
+            assert!(!pf_match_addr(false, &a, &v4(m), &v4(last), AF_INET));
+            assert!(pf_match_addr(false, &a, &v4(m), &v4(first), AF_INET));
+        }
         // IPv4 reads the first word only.
         let mut junk = v4([10, 1, 2, 3]);
         junk.set_addr32(3, 77);
@@ -1665,6 +1678,22 @@ mod tests {
             assert!(!pf_match_addr(false, &a, &ones, &b, AF_INET6), "word {i}");
             let m64 = v6([0xffff, 0xffff, 0xffff, 0xffff, 0, 0, 0, 0]);
             assert_eq!(pf_match_addr(false, &a, &m64, &b, AF_INET6), i >= 4);
+        }
+        // /1, /33 and /127: the last bit covered differs, then the first that is not.
+        let mask = |bits: usize| {
+            let mut m = PfAddr::default();
+            for i in 0..bits {
+                m.addr8[i / 8] |= 0x80 >> (i % 8);
+            }
+            m
+        };
+        for bits in [1, 33, 127] {
+            for (bit, want) in [(bits - 1, false), (bits, true)] {
+                let mut b = a;
+                b.addr8[bit / 8] ^= 0x80 >> (bit % 8);
+                let got = pf_match_addr(false, &a, &mask(bits), &b, AF_INET6);
+                assert_eq!(got, want, "/{bits}, bit {bit}");
+            }
         }
         assert!(!pf_match_addr(false, &a, &m0, &a, 0));
         assert!(pf_match_addr(true, &a, &m0, &a, 0));
@@ -1768,6 +1797,9 @@ mod tests {
             }
         }
         assert_eq!((kts[4].name(), kts[4].anchor()), (&b"b"[..], &b"x/y"[..]));
+        // `pfr_create_ktable`'s weights: a round of `pfr_pool_get` starts at 1, not 0.
+        let weights = (kts[4].pfrkt_gcdweight.get(), kts[4].pfrkt_maxweight.get());
+        assert_eq!(weights, (0, 1));
     }
 
     /// What the packet path counts without `PF_LOCK` loses no update, and a table's root is
