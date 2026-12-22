@@ -386,7 +386,7 @@ impl TestPool {
         if let Some(src) = self.source {
             return src.alloc(self.page_len(), true, flags & PR_WAITOK != 0);
         }
-        if POOL_RECYCLE.load(Ordering::Relaxed) {
+        if pool_recycles() {
             let mut free = self
                 .free
                 .lock()
@@ -407,6 +407,16 @@ impl TestPool {
 
 /// Whether the pools recycle their items ([`set_pool_recycle`]).
 static POOL_RECYCLE: AtomicBool = AtomicBool::new(false);
+
+std::thread_local! {
+    /// Whether they do for this thread ([`set_pool_recycle_here`]).
+    static POOL_RECYCLE_HERE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread's gets and puts recycle.
+fn pool_recycles() -> bool {
+    POOL_RECYCLE.load(Ordering::Relaxed) || POOL_RECYCLE_HERE.with(Cell::get)
+}
 
 /// Each pool's last high-water mark and whether its cache was asked for, by the pool's name.
 static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTreeMap::new());
@@ -459,7 +469,7 @@ impl RawPool for TestPool {
             src.free(item, self.page_len(), true);
             return;
         }
-        if POOL_RECYCLE.load(Ordering::Relaxed) {
+        if pool_recycles() {
             self.free
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1230,6 +1240,12 @@ pub fn set_cold(cold: bool) {
 /// item given back fails loudly. Items given back before the switch is turned on stay out.
 pub fn set_pool_recycle(on: bool) {
     POOL_RECYCLE.store(on, Ordering::Relaxed);
+}
+
+/// [`set_pool_recycle`] for this thread's gets and puts alone: a test of what a used item
+/// carries to its next owner, which must not take the fresh pages from the tests beside it.
+pub fn set_pool_recycle_here(on: bool) {
+    POOL_RECYCLE_HERE.with(|c| c.set(on));
 }
 
 /// Makes the test pools' `get_idle` ask this thread for `pool_get`'s yield (`true`), as
@@ -2212,7 +2228,6 @@ macro_rules! test_proc_glue {
             type ProcessG = ();
             type ThreadG = ();
             type PgrpG = ();
-            type SessionG = ();
             type FileGlue = $files;
             $crate::proc_glue_link_types!();
 
@@ -2223,9 +2238,6 @@ macro_rules! test_proc_glue {
                 static SCHED: $crate::sched::SchedTables<$name> = $crate::sched::SchedTables::new();
                 &SCHED
             }
-            fn session_hangup(_sess: &$crate::proc::Session<Self>) {}
-            fn session_placed(_sess: &$crate::proc::Session<Self>) {}
-            fn session_destroy(_sess: &$crate::proc::Session<Self>) {}
             fn with_curproc<R>(f: impl FnOnce(Option<&$crate::proc::Thread<Self>>) -> R) -> R {
                 f(CURPROC.with(core::cell::Cell::get))
             }

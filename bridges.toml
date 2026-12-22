@@ -323,9 +323,9 @@ paid_by = "N9"
 # bsd: the members of bsd's subsystems a process, thread, group and session carry (sigacts,
 # the descriptor tables, the kqueues, the timeouts, the unveil table, the klist and its mutex,
 # the run-queue link), the tables' storage, and the hooks into kern_sig (pgsignal, prsignal),
-# tty (a session's hang-up; a group's terminal until N4.7b, when pgdelete calls
-# kernel::tty::pgrp_gone and s_ttyp became the kernel Session's) and kern_timeout
-# (s_verauthto); implemented by
+# tty (a group's terminal until N4.7b, when pgdelete calls kernel::tty::pgrp_gone and
+# s_ttyp became the kernel Session's; a session's hang-up and s_verauthto until N8.8c, which
+# are kernel::proc's); implemented by
 # sys/kern/proc_glue.rs (BsdProcGlue, N4.2), which kernel::proc receives as its type
 # parameter. N4.4: the knote and kqueue list adapters (proc_glue_links!), with_curproc
 # (bsd's reads hal::cpu::thread's curproc since N4.5a),
@@ -725,4 +725,14 @@ paid_by = "N9"
 [[bridge]]
 trait = "SrLegacyDisciplines"
 for = ["sys/kernel/dev/softraid.rs"]
+paid_by = "N8"
+
+# if_wg.c's struct noise_upcall: what the kernel's Noise asks of the interface (the peer of a
+# public key, a session index for a peer, an index given back). Implemented by bsd's WgSoftc
+# (sys/bsd/net/if_wg.rs). A value the kernel receives per call and never stores, a row while bsd
+# implements it (decision 39). Paid when if_wg.c moves (N8.4b).
+# kernel::net::wg_noise::NoiseUpcall
+[[bridge]]
+trait = "NoiseUpcall"
+for = ["sys/kernel/net/wg_noise.rs"]
 paid_by = "N8"

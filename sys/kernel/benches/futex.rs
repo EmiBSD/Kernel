@@ -46,7 +46,7 @@ use std::vec::Vec;
 
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::user::UserPtr;
-use kernel::proc::{self, ProcGlue, ProcTables, Process, Session, Thread};
+use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::futex::{FUTEX_WAIT_PRIVATE, FUTEX_WAKE, FUTEX_WAKE_PRIVATE};
@@ -121,7 +121,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -133,9 +132,6 @@ impl ProcGlue for BenchGlue {
         &SCHED
     }
 
-    fn session_hangup(_sess: &Session<Self>) {}
-    fn session_placed(_sess: &Session<Self>) {}
-    fn session_destroy(_sess: &Session<Self>) {}
     fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
         f(None)
     }

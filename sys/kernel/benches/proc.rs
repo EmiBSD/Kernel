@@ -121,7 +121,7 @@ use kernel::proc::cred::{CredRef, Ucred, crdup};
 use kernel::proc::exec::{ExecPackage, copyargs, testimage};
 use kernel::proc::exec_elf::{exec_elf_makecmds, testelf};
 use kernel::proc::resource::{self, PlimitRef, RLIMIT_NOFILE, RLIMIT_STACK};
-use kernel::proc::{self, ProcGlue, ProcTables, Process, Session};
+use kernel::proc::{self, ProcGlue, ProcTables, Process};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
@@ -333,7 +333,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -345,9 +344,6 @@ impl ProcGlue for BenchGlue {
         &SCHED
     }
 
-    fn session_hangup(_sess: &Session<Self>) {}
-    fn session_placed(_sess: &Session<Self>) {}
-    fn session_destroy(_sess: &Session<Self>) {}
     fn with_curproc<R>(f: impl FnOnce(Option<&proc::Thread<Self>>) -> R) -> R {
         f(None)
     }
@@ -735,7 +731,7 @@ fn main() {
     proc::enternewpgrp(
         &listed,
         proc::pgrp_alloc::<BenchGlue>(()),
-        Some(proc::session_alloc::<BenchGlue>(())),
+        Some(proc::session_alloc::<BenchGlue>()),
     );
     {
         let tb = BenchGlue::tables();

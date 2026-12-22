@@ -1528,6 +1528,171 @@ child_tty_not_leader(void)
 	R("child TIOCSCTTY not a session leader", ioctl(tty_pm.sfd, TIOCSCTTY));
 }
 
+/* poll(2) and kevent(2) of an open /dev/tty. */
+static void
+tty_ready(const char *name, int fd)
+{
+	struct pollfd pfd;
+	struct timespec ts = { 0, 0 };
+	struct kevent kev;
+	int kq;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN | POLLOUT;
+	pfd.revents = 0;
+	R(name, poll(&pfd, 1, 0));
+	printf("%s: revents 0x%x\n", name, pfd.revents);
+	if ((kq = kqueue()) == -1)
+		return;
+	EV_SET(&kev, fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	R("kevent on it", kevent(kq, &kev, 1, NULL, 0, &ts));
+	close(kq);
+}
+
+/*
+ * A member of the session that is not its leader: the verified authentication is root's to
+ * set, and TIOCNOTTY leaves the process without the terminal (its open /dev/tty too).
+ */
+static int tty_ctty;
+
+static void
+child_tty_member(void)
+{
+	char c;
+	int v;
+
+	alarm(10);
+	R("member setresuid", setresuid(32767, 32767, 0));
+	v = 0;
+	R("member TIOCSETVERAUTH 0 not root", ioctl(tty_ctty, TIOCSETVERAUTH, &v));
+	v = 60;
+	R("member TIOCSETVERAUTH 60 not root", ioctl(tty_ctty, TIOCSETVERAUTH, &v));
+	R("member setresuid back", setresuid(-1, 0, -1));
+	R("member TIOCSCTTY", ioctl(tty_ctty, TIOCSCTTY));
+	R("member TIOCNOTTY", ioctl(tty_ctty, TIOCNOTTY));
+	R("member open /dev/tty after TIOCNOTTY", open("/dev/tty", O_RDWR));
+	fflush(stdout);
+	R("member read after TIOCNOTTY", read(tty_ctty, &c, 1));
+	R("member write after TIOCNOTTY", write(tty_ctty, "x", 1));
+	R("member TIOCNOTTY again", ioctl(tty_ctty, TIOCNOTTY));
+	R("member TIOCSCTTY after TIOCNOTTY", ioctl(tty_ctty, TIOCSCTTY));
+	R("member TIOCCHKVERAUTH after TIOCNOTTY", ioctl(tty_ctty, TIOCCHKVERAUTH));
+	tty_ready("member poll after TIOCNOTTY", tty_ctty);
+}
+
+/* The verified authentication of the session (doas.conf(5)'s persist), by its leader. */
+static void
+tty_verauth(int fd)
+{
+	int v;
+
+	R("child TIOCCHKVERAUTH never set", ioctl(fd, TIOCCHKVERAUTH));
+	v = 0;
+	R("child TIOCSETVERAUTH 0", ioctl(fd, TIOCSETVERAUTH, &v));
+	v = -1;
+	R("child TIOCSETVERAUTH -1", ioctl(fd, TIOCSETVERAUTH, &v));
+	v = 3601;
+	R("child TIOCSETVERAUTH 3601", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH after the refusals", ioctl(fd, TIOCCHKVERAUTH));
+	v = 3600;
+	R("child TIOCSETVERAUTH 3600", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH", ioctl(fd, TIOCCHKVERAUTH));
+	v = 1;
+	R("child TIOCSETVERAUTH 1", ioctl(fd, TIOCSETVERAUTH, &v));
+	sleep(2);
+	R("child TIOCCHKVERAUTH after 2 seconds", ioctl(fd, TIOCCHKVERAUTH));
+	v = 60;
+	R("child TIOCSETVERAUTH 60", ioctl(fd, TIOCSETVERAUTH, &v));
+	R("child TIOCCHKVERAUTH set again", ioctl(fd, TIOCCHKVERAUTH));
+	R("child TIOCCLRVERAUTH", ioctl(fd, TIOCCLRVERAUTH));
+	R("child TIOCCHKVERAUTH after TIOCCLRVERAUTH", ioctl(fd, TIOCCHKVERAUTH));
+	R("child TIOCCLRVERAUTH again", ioctl(fd, TIOCCLRVERAUTH));
+}
+
+/*
+ * The leader closes the terminal's last descriptor while another process of its session reads
+ * /dev/tty: the terminal closes, and the reader wakes without one.
+ */
+static void
+child_tty_last_close(void)
+{
+	pid_t pid;
+	char c;
+	int s, status, t;
+
+	OK("child setsid", setsid() != -1);
+	OK("child open the slave", (s = open(tty_pm.sn, O_RDWR | O_NOCTTY)) != -1);
+	R("child TIOCSCTTY", ioctl(s, TIOCSCTTY));
+	OK("child open /dev/tty", (t = open("/dev/tty", O_RDWR)) != -1);
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		close(s);
+		alarm(10);
+		errno = 0;
+		R("read of /dev/tty over the last close", read(t, &c, 1));
+		fflush(stdout);
+		_exit(0);
+	}
+	sleep(1);
+	R("child close the last slave", close(s));
+	if (pid == -1 || waitpid(pid, &status, 0) != pid)
+		printf("waitpid: -1 %s\n", ename(errno));
+	else
+		printf("reader: exit %d sig %d\n", WIFEXITED(status) ?
+		    WEXITSTATUS(status) : -1, WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+	R("child open /dev/tty after the last close", open("/dev/tty", O_RDWR));
+	OK("child open the slave again", (s = open(tty_pm.sn, O_RDWR | O_NOCTTY)) != -1);
+	R("child TIOCSCTTY again", ioctl(s, TIOCSCTTY));
+	OK("child open /dev/tty again", open("/dev/tty", O_RDWR) != -1);
+}
+
+/*
+ * The session's leader exits while another process of the session reads /dev/tty. That one
+ * says what it saw only when the parent has reaped the leader and closed `tty_go`; the parent
+ * reads `tty_done` until it has gone.
+ */
+static int tty_go[2], tty_done[2];
+
+static void
+child_tty_leader_exits(void)
+{
+	struct sigaction sa;
+	char c;
+	int e, n, t;
+
+	OK("child setsid", setsid() != -1);
+	R("child TIOCSCTTY", ioctl(tty_pm.sfd, TIOCSCTTY));
+	OK("child open /dev/tty", (t = open("/dev/tty", O_RDWR)) != -1);
+	fflush(stdout);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_IGN;
+	sigaction(SIGHUP, &sa, NULL);
+	if (fork() == 0) {
+		close(tty_go[1]);
+		close(tty_done[0]);
+		alarm(10);
+		errno = 0;
+		n = read(t, &c, 1);
+		e = errno;
+		(void)read(tty_go[0], &c, 1);
+		alarm(10);
+		errno = e;
+		report("read of /dev/tty over the leader's exit", n);
+		fflush(stdout);
+		R("read after the leader's exit", read(t, &c, 1));
+		R("write after the leader's exit", write(t, "x", 1));
+		R("TIOCCHKVERAUTH after the leader's exit", ioctl(t, TIOCCHKVERAUTH));
+		R("TIOCNOTTY after the leader's exit", ioctl(t, TIOCNOTTY));
+		R("open /dev/tty after the leader's exit", open("/dev/tty", O_RDWR));
+		tty_ready("poll after the leader's exit", t);
+		R("slave read after the leader's exit", read(tty_pm.sfd, &c, 1));
+		R("slave write after the leader's exit", write(tty_pm.sfd, "x", 1));
+		fflush(stdout);
+		_exit(0);
+	}
+	sleep(1);
+}
+
 /* A session leader without a terminal, then with the pty's slave as its terminal. */
 static void
 child_tty_session(void)
@@ -1550,6 +1715,16 @@ child_tty_session(void)
 	fd = open("/dev/tty", O_RDWR);
 	OK("child open /dev/tty", fd >= 0);
 	R("child TIOCNOTTY by the leader", ioctl(fd, TIOCNOTTY));
+	R("child TIOCSCTTY on /dev/tty", ioctl(fd, TIOCSCTTY));
+	pg = -1;
+	R("child TIOCGPGRP on /dev/tty", ioctl(fd, TIOCGPGRP, &pg));
+	printf("/dev/tty's group is its own: %d\n", pg == getpgrp());
+	printf("isatty /dev/tty: %d\n", isatty(fd));
+	tty_ready("child poll /dev/tty", fd);
+	tty_verauth(fd);
+	tty_ctty = fd;
+	in_child("session member", child_tty_member);
+	R("child TIOCCHKVERAUTH at the end", ioctl(fd, TIOCCHKVERAUTH));
 	close(fd);
 }
 
@@ -1659,6 +1834,30 @@ t_tty(void)
 	if (one == 0) {
 		in_child("session leader", child_tty_session);
 		tty_read("slave read after the leader exited", tty_pm.sfd, 64);
+		tty_close_pair();
+	}
+
+	/* The last descriptor of a session's terminal closed under a reader of /dev/tty. */
+	OK("PTMGET for the last close", (one = tty_pair()) == 0);
+	if (one == 0) {
+		close(tty_pm.sfd);
+		in_child("last close", child_tty_last_close);
+		close(tty_pm.cfd);
+	}
+
+	/* The leader's exit under a reader of /dev/tty. */
+	OK("PTMGET for the leader's exit", (one = tty_pair()) == 0);
+	if (one == 0 && pipe(tty_go) == 0 && pipe(tty_done) == 0) {
+		char c;
+
+		in_child("leader exits", child_tty_leader_exits);
+		fflush(stdout);
+		close(tty_go[0]);
+		close(tty_go[1]);
+		close(tty_done[1]);
+		while (read(tty_done[0], &c, 1) > 0)
+			continue;
+		close(tty_done[0]);
 		tty_close_pair();
 	}
 
