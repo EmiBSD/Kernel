@@ -534,32 +534,23 @@ const fn inpcbhash_loadfactor(x: i32) -> i32 {
 /// `M_PCB`: protocol control blocks (`malloc.h`; `hashinit`'s type here).
 const M_PCB: i32 = 4;
 
-/// `inp_upcall`'s type (`in_pcb.h`): the hook that sees a UDP datagram before the socket
-/// buffer (wg(4)'s `wg_input`), called with its argument, the packet (given over), copies of
-/// its IP or IPv6 header and of its UDP header, the length of both headers and the softnet's
-/// stack; it answers the packet for the socket buffer, or `None` once it took it. A safe
-/// `fn` of the kernel's (N6.6b0, D-3): `bsd`'s wg(4) implements it (bridges.toml's
-/// `InpUpcall` row, paid by N8).
-pub type InpUpcallFn = fn(
-    arg: usize,
-    m: MbufBox,
-    ip: Option<&Ip>,
-    ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,
-    uh: &sysdefs::netinet::udp::Udphdr,
-    hlen: i32,
-    ns: Option<&mut crate::net::if_var::Netstack>,
-) -> Option<MbufBox>;
-
-/// `inp_upcall` and `inp_upcall_arg`, set once ([`Inpcb::set_upcall`]): a hook that sees UDP
-/// datagrams before the socket buffer (wg(4)'s `wg_input`, set by `wg_bind`), the C's
-/// pointer and argument (N6.6b0: the function a safe [`InpUpcallFn`], where it was `bsd`'s
-/// `unsafe fn` erased behind `dyn Any`); the argument a word.
-#[derive(Clone, Copy)]
-pub struct InpUpcall {
-    /// `inp_upcall`.
-    pub f: InpUpcallFn,
-    /// `inp_upcall_arg`: the argument's address.
-    pub arg: usize,
+/// `inp_upcall` (`in_pcb.h`) with `inp_upcall_arg` as the receiver (decision 46, N8.4b): who
+/// sees a UDP datagram before the socket buffer, wg(4)'s interface (`wg_input`), set on its
+/// socket by `wg_bind` ([`Inpcb::set_upcall`]).
+pub trait InpUpcall: Send + Sync {
+    /// `(*inp->inp_upcall)(inp->inp_upcall_arg, m, ip, ip6, uh, hlen, ns)`: the packet `m`,
+    /// given over; copies of its IP or IPv6 header and of its UDP header; the length of both
+    /// headers, still in front of `m`'s data; the softnet's stack. Answers the packet for the
+    /// socket buffer, or `None` once it took it.
+    fn upcall(
+        &self,
+        m: MbufBox,
+        ip: Option<&Ip>,
+        ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,
+        uh: &sysdefs::netinet::udp::Udphdr,
+        hlen: i32,
+        ns: Option<&mut crate::net::if_var::Netstack>,
+    ) -> Option<MbufBox>;
 }
 
 /// A counted control block: `in_pcbref` is a clone, `in_pcbunref` a drop.
@@ -1036,7 +1027,7 @@ pub struct Inpcb<G: ProcGlue> {
     /// after the words, by [`Inpcb::icmp6filt_init`].
     inp_icmp6filt_set: AtomicBool,
     /// `inp_upcall` and `inp_upcall_arg`.
-    inp_upcall: OnceStatic<InpUpcall>,
+    inp_upcall: OnceStatic<&'static dyn InpUpcall>,
     /// \[t\] `inp_rtableid`.
     pub inp_rtableid: TWord<u32>,
     /// `inp_pipex`: pipex indication.
@@ -1334,16 +1325,15 @@ impl<G: ProcGlue> Inpcb<G> {
 
     /// `inp_upcall` and its argument, once set.
     #[inline]
-    pub fn upcall(&self) -> Option<InpUpcall> {
+    pub fn upcall(&self) -> Option<&'static dyn InpUpcall> {
         self.inp_upcall.get().copied()
     }
 
     /// `inp->inp_upcall = f; inp->inp_upcall_arg = arg` (wg(4)'s `wg_bind` on its new
-    /// socket); `Err` when an upcall is set already.
-    pub fn set_upcall(&self, f: InpUpcallFn, arg: usize) -> Result<(), Errno> {
-        self.inp_upcall
-            .set(InpUpcall { f, arg })
-            .map_err(|_| Errno::EBUSY)
+    /// socket): `u` is both; `Err` when an upcall is set already. It lives for ever: a
+    /// datagram's input may still call it while its socket closes.
+    pub fn set_upcall(&self, u: &'static dyn InpUpcall) -> Result<(), Errno> {
+        self.inp_upcall.set(u).map_err(|_| Errno::EBUSY)
     }
 
     /// Whether `g` is the guard of this pcb's table: `panic(9)` otherwise (a setter's proof).
@@ -3458,7 +3448,10 @@ mod tests {
             ("inp_anchor", size_of::<ReadMostly<Option<InpcbRef<G>>>>()),
             ("inp_ip", size_of::<IpProto>()),
             ("inp_ipv6", size_of::<Ip6Proto>()),
-            ("inp_upcall", size_of::<OnceStatic<InpUpcall>>()),
+            (
+                "inp_upcall",
+                size_of::<OnceStatic<&'static dyn InpUpcall>>(),
+            ),
             ("pf_sk", size_of::<PfSlot>()),
             ("scalars", 4 * 6 + 1 + 2),
         ];

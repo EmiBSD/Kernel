@@ -74,10 +74,11 @@
 //! - `NBPFILTER` and `NPF` are configured: `wg_clone_create` attaches a `DLT_LOOP` tap and
 //!   `wg_deliver_in`/`wg_qstart` tap with `bpf_mtap_af`; `wg_decap` calls
 //!   `pf_pkt_addr_changed`.
-//! - `wg_input` is the UDP pcb's `inp_upcall`, the kernel's safe
-//!   `kernel::netinet::in_pcb::InpUpcallFn` (N6.6b0): the packet given over (parked at
-//!   entry) and copies of its IP or IPv6 header and its UDP header, where the C passes
-//!   pointers into the packet; the softc's address as the argument.
+//! - `wg_input` is the UDP pcb's `inp_upcall`, behind an `impl` of the kernel's
+//!   `kernel::netinet::in_pcb::InpUpcall` (N8.4b): the packet given over (parked at entry)
+//!   and copies of its IP or IPv6 header and its UDP header, where the C passes pointers into
+//!   the packet; the receiver, the softc's member [`WgUpcall`], holds the softc's address, the
+//!   C's `inp_upcall_arg`.
 //! - The `struct mbuf`s the C builds on its stack for `sobind`, `sosetopt` and `sosend`'s
 //!   address (`mhostnam`, `mrtable`, `peernam`) are `m_get`'d and freed after the call (an
 //!   mbuf is `&'static Mbuf`); `peernam` holds a copy of the address instead of pointing at
@@ -150,6 +151,7 @@ use kernel::net::wg_noise::{
     noise_remote_encrypt, noise_remote_expire_current, noise_remote_init, noise_remote_keys,
     noise_remote_precompute, noise_remote_ready, noise_remote_set_psk, noise_remote_wipe,
 };
+use kernel::netinet::in_pcb::InpUpcall;
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 
@@ -727,6 +729,10 @@ queue_adapter!(
     pub WgPeerStart: WgPeer, p_start_list => SlistEntry<WgPeer>
 );
 
+/// The receiver of the softc's UDP upcall: the softc's address (`inp_upcall_arg`), set by
+/// `wg_clone_create`.
+pub struct WgUpcall(AtomicUsize);
+
 /// `struct wg_softc`.
 #[repr(C)]
 pub struct WgSoftc {
@@ -741,6 +747,8 @@ pub struct WgSoftc {
     pub sc_local: NoiseLocal,
     /// `sc_cookie`.
     pub sc_cookie: CookieChecker,
+    /// `inp_upcall_arg` of the interface's sockets.
+    pub sc_upcall: WgUpcall,
     /// `sc_udp_port`: network order. Protected by: `sc_lock`.
     pub sc_udp_port: Cell<InPort>,
     /// `sc_udp_rtable`. Protected by: `sc_lock`.
@@ -1276,7 +1284,7 @@ pub fn wg_socket_open(
     af: SaFamily,
     port: &mut InPort,
     rtable: &mut i32,
-    upcall_arg: *mut c_void,
+    upcall: &'static dyn InpUpcall,
 ) -> Result<(), Errno> {
     let mhostnam = m_arg(MT_SONAME)?;
     let mrtable = match m_arg(MT_SOOPTS) {
@@ -1319,7 +1327,7 @@ pub fn wg_socket_open(
 
         solock(s);
         if let Some(inp) = sotoinpcb(s) {
-            let _ = inp.set_upcall(wg_input, upcall_arg.expose_provenance());
+            let _ = inp.set_upcall(upcall);
         }
         let mut ret = Ok(());
         sounlock(s);
@@ -1393,7 +1401,7 @@ pub fn wg_socket_close(so: &Cell<Option<&'static Socket>>) {
 
 /// `wg_bind`: opens the interface's sockets on `*portp` in `*rtablep` and replaces the old
 /// ones; the port and table actually bound go back through the pointers.
-pub fn wg_bind(sc: &WgSoftc, portp: &mut InPort, rtablep: &mut i32) -> Result<(), Errno> {
+pub fn wg_bind(sc: &'static WgSoftc, portp: &mut InPort, rtablep: &mut i32) -> Result<(), Errno> {
     let so4: Cell<Option<&'static Socket>> = Cell::new(None);
     #[cfg(feature = "inet6")]
     let so6: Cell<Option<&'static Socket>> = Cell::new(None);
@@ -1402,15 +1410,14 @@ pub fn wg_bind(sc: &WgSoftc, portp: &mut InPort, rtablep: &mut i32) -> Result<()
 
     let mut port;
     let mut rtable;
-    let arg = ptr::from_ref(sc).cast_mut().cast::<c_void>();
     loop {
         // retry:
         port = *portp;
         rtable = *rtablep;
-        wg_socket_open(&so4, AF_INET, &mut port, &mut rtable, arg)?;
+        wg_socket_open(&so4, AF_INET, &mut port, &mut rtable, &sc.sc_upcall)?;
 
         #[cfg(feature = "inet6")]
-        if let Err(ret) = wg_socket_open(&so6, AF_INET6, &mut port, &mut rtable, arg) {
+        if let Err(ret) = wg_socket_open(&so6, AF_INET6, &mut port, &mut rtable, &sc.sc_upcall) {
             wg_socket_close(&so4);
             if ret == Errno::EADDRINUSE && *portp == 0 && retries < 100 {
                 retries += 1;
@@ -2910,14 +2917,29 @@ impl NoiseUpcall for WgSoftc {
     }
 }
 
-/// `wg_input`: the UDP socket's upcall (`wg_bind`'s `inp->inp_upcall = wg_input`, the
-/// kernel's `InpUpcallFn` since N6.6b0, bridges.toml's `InpUpcall` row): queues a received
-/// datagram (`hlen` bytes of IP and UDP header first) as a handshake message or a data
-/// message. `arg` is the softc's address `wg_bind` gave the socket; `ip` (or `ip6`) and `uh`
-/// are the kernel's copies of the packet's headers. Always consumes the packet, which is
-/// parked at entry (`bsd`'s mbufs).
+/// `wg_bind`'s `inp->inp_upcall = wg_input; inp->inp_upcall_arg = sc` (bridges.toml's
+/// `InpUpcall` row).
+impl InpUpcall for WgUpcall {
+    fn upcall(
+        &self,
+        m: kernel::net::mbuf::MbufBox,
+        ip: Option<&Ip>,
+        ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,
+        uh: &sysdefs::netinet::udp::Udphdr,
+        hlen: i32,
+        ns: Option<&mut Netstack>,
+    ) -> Option<kernel::net::mbuf::MbufBox> {
+        let arg = ptr::with_exposed_provenance_mut::<c_void>(self.0.load(Ordering::Relaxed));
+        wg_input(sc_of(arg), m, ip, ip6, uh, hlen, ns)
+    }
+}
+
+/// `wg_input`: the UDP socket's upcall: queues a received datagram (`hlen` bytes of IP and UDP
+/// header first) as a handshake message or a data message. `ip` (or `ip6`) and `uh` are the
+/// kernel's copies of the packet's headers. Always consumes the packet, which is parked at
+/// entry (`bsd`'s mbufs).
 fn wg_input(
-    arg: usize,
+    sc: &'static WgSoftc,
     m: kernel::net::mbuf::MbufBox,
     ip: Option<&Ip>,
     ip6: Option<&sysdefs::netinet::ip6::Ip6Hdr>,
@@ -2926,7 +2948,6 @@ fn wg_input(
     _ns: Option<&mut Netstack>,
 ) -> Option<kernel::net::mbuf::MbufBox> {
     let m = park(m);
-    let sc = sc_of(ptr::with_exposed_provenance_mut::<c_void>(arg));
 
     net_assert_locked("wg_input");
 
@@ -3562,7 +3583,7 @@ pub unsafe fn wg_ioctl(ifp: &'static Ifnet, cmd: u64, data: *mut u8) -> Result<(
 }
 
 /// `wg_up`: binds the sockets and starts the peers. Called with the net lock held.
-pub fn wg_up(sc: &WgSoftc) -> Result<(), Errno> {
+pub fn wg_up(sc: &'static WgSoftc) -> Result<(), Errno> {
     let mut ret = Ok(());
 
     net_assert_locked("wg_up");
@@ -3742,6 +3763,9 @@ pub fn wg_clone_create(_ifc: &'static IfClone, unit: i32) -> Result<(), Errno> {
 
             let arg = p.as_ptr().cast::<c_void>();
             task_set(&sc.sc_handshake, wg_handshake_worker, arg);
+            sc.sc_upcall
+                .0
+                .store(arg.expose_provenance(), Ordering::Relaxed);
             mq_init(&sc.sc_handshake_queue, MAX_QUEUED_HANDSHAKES, IPL_NET);
 
             task_set(&sc.sc_encap, wg_encap_worker, arg);
@@ -4697,7 +4721,7 @@ mod tests {
         let ip: Ip = hal::mem::pod::at(&d, 0).expect("an IP header");
         let uh: sysdefs::netinet::udp::Udphdr = hal::mem::pod::at(&d, 20).expect("a UDP header");
         let r = wg_input(
-            ptr::from_ref(sc).addr(),
+            sc,
             crate::sys::mbuf::unpark(m),
             Some(&ip),
             None,
@@ -4951,7 +4975,7 @@ mod tests {
         let ip6: sysdefs::netinet::ip6::Ip6Hdr = hal::mem::pod::at(&d, 0).expect("an IPv6 header");
         let uh: sysdefs::netinet::udp::Udphdr = hal::mem::pod::at(&d, 40).expect("a UDP header");
         let r = wg_input(
-            ptr::from_ref(sc).addr(),
+            sc,
             crate::sys::mbuf::unpark(m),
             None,
             Some(&ip6),

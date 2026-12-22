@@ -581,13 +581,12 @@ trait = "Ipsec"
 for = ["sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs"]
 paid_by = "N8"
 
-# bsd: wg(4)'s inp_upcall (N6.6b0, D-3): the hook the kernel's UDP calls before the socket
-# buffer (udp_sbappend), kernel::netinet::in_pcb::InpUpcallFn, a safe fn type (the C's
-# function pointer and argument, in_pcb.h's inp_upcall and inp_upcall_arg; no trait: one
-# pointer, not a table), implemented by sys/net/if_wg.rs's wg_input (re-signed from an unsafe
-# fn over raw header pointers: the packet given over and copies of its headers) and set on
-# wg's socket by wg_bind (Inpcb::set_upcall). Paid when wg moves (N8).
-# kernel::netinet::in_pcb::InpUpcallFn
+# bsd: wg(4)'s inp_upcall: the hook the kernel's UDP calls before the socket buffer
+# (udp_sbappend), kernel::netinet::in_pcb::InpUpcall, one method whose receiver is in_pcb.h's
+# inp_upcall_arg (N8.4b; a safe fn type and an address from N6.6b0 on), implemented by bsd's
+# WgUpcall (sys/bsd/net/if_wg.rs), set on wg's socket by wg_bind (Inpcb::set_upcall). Paid
+# when wg moves (N8.4b).
+# kernel::netinet::in_pcb::InpUpcall
 [[bridge]]
 trait = "InpUpcall"
 for = ["sys/kernel/netinet/udp_usrreq.rs"]
