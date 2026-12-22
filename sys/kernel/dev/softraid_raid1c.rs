@@ -501,6 +501,11 @@ mod tests {
 
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
 
+    use crate::dev::scsi::scsiconf::XS_NOERROR;
+    use crate::dev::softraid::testsr::{Rng, run_done, rw_unit};
+    use crate::dev::softraid::{sr_wu_get, sr_wu_put};
+    use crate::dev::softraid_crypto::testcrypto::{Volume, with_crypto, xts};
+    use crate::dev::softraidvar::CcbBuf;
     use crate::fs::testfs::{TestGlue, setup};
 
     const SD_STATES: [i32; 8] = [
@@ -619,6 +624,121 @@ mod tests {
         // CRYPTO's completion
         assert!(k.dis.scsi_done().is_some());
         assert!(k.dis.key_disk().is_none());
+    }
+
+    /// A volume of three chunks in `states`, 64 blocks each, and its first data key.
+    fn volume_up(states: [i32; 3]) -> (Volume, Vec<u8>) {
+        let kind = sr_raid1c_discipline_init::<TestGlue>();
+        let v = Volume::new(kind, &[BIOC_SDONLINE; 3], 64);
+        for (c, &s) in states.iter().enumerate() {
+            v.sd.state.lock().io.set_status(c, s);
+        }
+        let keys = v.data_keys();
+        (v, keys)
+    }
+
+    /// A write is encrypted once and the same cipher text goes to every chunk that takes
+    /// writes; a read from any readable chunk gives the plain text back, also when the chunk
+    /// it was sent to fails and another has to serve it.
+    #[test]
+    fn every_working_chunk_gets_the_same_cipher_text() {
+        let _g = setup();
+        with_crypto(|| {
+            let mut r = Rng(0x1c1c);
+            for states in [
+                [BIOC_SDONLINE, BIOC_SDONLINE, BIOC_SDONLINE],
+                [BIOC_SDONLINE, BIOC_SDOFFLINE, BIOC_SDSCRUB],
+                [BIOC_SDHOTSPARE, BIOC_SDONLINE, BIOC_SDREBUILD],
+            ] {
+                let (mut v, keys) = volume_up(states);
+                let data: Vec<u8> = (0..5 * 512).map(|_| r.next() as u8).collect();
+                let w = v.send(false, 9, &data).unwrap();
+                let started = v.dbl.take();
+                let takes = |s: i32| [BIOC_SDONLINE, BIOC_SDSCRUB, BIOC_SDREBUILD].contains(&s);
+                let want: Vec<i32> = (0..3).filter(|&c| takes(states[c as usize])).collect();
+                let devs: Vec<i32> = started.iter().map(|s| s.dev).collect();
+                assert_eq!(devs, want, "{states:?}");
+                assert!(
+                    started.iter().all(|s| s.addr == started[0].addr),
+                    "one buffer"
+                );
+                for s in started {
+                    v.answer(s);
+                }
+                sr_wu_put(&v.sd, w);
+                let d = crate::dev::softraid_crypto::testcrypto::done();
+                assert_eq!((d.len(), d[0].0), (1, XS_NOERROR), "done once");
+
+                let mut cipher = data.clone();
+                xts(&keys, 9, &mut cipher, true);
+                let at = 9 * 512..14 * 512;
+                for (c, disk) in v.disk.iter().enumerate() {
+                    if takes(states[c]) {
+                        assert_eq!(disk[at.clone()], cipher[..], "chunk {c}");
+                    } else {
+                        assert!(disk.iter().all(|&b| b == 0), "chunk {c}");
+                    }
+                }
+                // four reads: every readable chunk of the interleave serves some
+                for _ in 0..4 {
+                    assert_eq!(v.read(9, data.len()), data, "{states:?}");
+                }
+            }
+
+            // a chunk that fails: the read goes to another, decrypted all the same
+            let (mut v, _) = volume_up([BIOC_SDONLINE; 3]);
+            let data: Vec<u8> = (0..512).map(|_| r.next() as u8).collect();
+            v.write(0, &data);
+            v.fail[0] = true;
+            for _ in 0..3 {
+                assert_eq!(v.read(0, 512), data);
+            }
+            assert_eq!(v.sd.state.lock().io.chunks[0].status, BIOC_SDOFFLINE);
+        });
+    }
+
+    /// A rebuild copies the cipher text as it is: its write goes only to the chunk being
+    /// rebuilt, with the bytes its read brought, neither encrypted nor through the unit's
+    /// buffer; the unit keeps its extension.
+    #[test]
+    fn a_rebuild_writes_the_cipher_text_as_it_is() {
+        let _g = setup();
+        with_crypto(|| {
+            let (v, _) = volume_up([BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDONLINE]);
+            let bytes: Vec<u8> = (0..1024).map(|i| (i * 7) as u8).collect();
+            let addr = bytes.as_ptr().addr();
+            for read in [true, false] {
+                let w = rw_unit(&v.sd, read, 5, addr, bytes.len());
+                v.sd.state.lock().unit(w).flags |= SR_WUF_REBUILD;
+                v.sd.dis.scsi_rw(&v.sd, w).unwrap();
+                let started = v.dbl.take();
+                assert_eq!(started.len(), 1);
+                assert_eq!((started[0].addr, started[0].read), (addr, read));
+                if !read {
+                    assert_eq!(started[0].dev, 1, "the chunk being rebuilt");
+                }
+                for s in started {
+                    let mut st = v.sd.state.lock();
+                    let c = st
+                        .unit(w)
+                        .ccbs
+                        .first()
+                        .map(crate::dev::softraidvar::CcbId)
+                        .unwrap();
+                    st.ccb_mut(c).buf = CcbBuf::Parked(s.tok);
+                    let _ = v.sd.dis.scsi_intr(&v.sd, &mut st, c);
+                    let _ = st.take_kicks();
+                }
+                run_done(&v.sd);
+                assert!(v.sd.state.lock().unit(w).ext.is_some());
+                sr_wu_put(&v.sd, w);
+            }
+            assert_eq!(bytes, (0..1024).map(|i| (i * 7) as u8).collect::<Vec<_>>());
+            // the units are all back
+            let w = sr_wu_get(&v.sd).unwrap();
+            sr_wu_put(&v.sd, w);
+            assert_eq!(v.sd.state.lock().wu_pending, 0);
+        });
     }
 }
 /* </TESTS> */

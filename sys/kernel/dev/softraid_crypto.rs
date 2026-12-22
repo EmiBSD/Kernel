@@ -1881,6 +1881,342 @@ const _: () = {
     // `sizeof(scr_key)`.
     assert!(SR_CRYPTO_KEYSZ == 2048);
 };
+
+/// The test volumes of CRYPTO and RAID 1C: created with a mask key from user memory over
+/// in-memory chunks, their transfers sent through the discipline and completed as the
+/// interrupt and the done task complete them; and an AES-XTS of the tests' own.
+#[cfg(test)]
+pub(crate) mod testcrypto {
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
+    use std::vec;
+
+    use hal::mem::malloc::{M_WAITOK, MArray};
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use hal::user::{AbiBytes, UserPtr, zeroed};
+    use sysdefs::base::errno::Errno;
+    use sysdefs::base::types::Daddr;
+    use sysdefs::dev::biovar::{BIOC_SCNOAUTOASSEMBLE, BIOC_SOIN, BIOC_SVONLINE, BiocCreateraid};
+    use sysdefs::dev::softraidvar::{SR_CRYPTOKDF_KEY, SrCryptoKdfinfo};
+
+    use super::{CryptoWu, KDFINFO_SIZE, M_DEVBUF, NODEV, RijndaelCtx, scr_meta_ref};
+    use crate::crypto::crypto::crypto_test_reset;
+    use crate::crypto::cryptosoft::swcr_init;
+    use crate::dev::scsi::scsi_all::ScsiGeneric;
+    use crate::dev::scsi::scsi_base::tests::fake_link;
+    use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put};
+    use crate::dev::scsi::scsi_disk::{READ_10, WRITE_10};
+    use crate::dev::scsi::scsiconf::{
+        Done, LinkRef, SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_NOSLEEP, XS_NOERROR, XsBox, XsData,
+    };
+    use crate::dev::softraid::testsr::{ChunkDouble, Started, disc_on, run_done, sr_node, status};
+    use crate::dev::softraid::{sr_io_init, sr_iopool_init, sr_wu_get, sr_wu_put};
+    use crate::dev::softraidvar::{
+        CcbBuf, CcbId, DisciplineKind, SR_WU_INPROGRESS, SdRef, WuId, WuXs,
+    };
+    use crate::fs::buf::B_ERROR;
+    use crate::testutil::{USER_BASE, crypto_serial};
+
+    /// Where these tests lay the ioctls' user structures out, a range of the test process's
+    /// user memory no other test writes (each of them holds the memory lock): two
+    /// `struct sr_crypto_kdfinfo`, a `struct sr_crypto_kdfpair` and a hint.
+    pub(crate) const UKDF1: usize = USER_BASE + 0x3_7000;
+    /// The second `struct sr_crypto_kdfinfo`.
+    pub(crate) const UKDF2: usize = USER_BASE + 0x3_7100;
+    /// The `struct sr_crypto_kdfpair`.
+    pub(crate) const UPAIR: usize = USER_BASE + 0x3_7200;
+    /// The hint.
+    pub(crate) const UHINT: usize = USER_BASE + 0x3_7300;
+
+    /// The mask key the test volumes are created with.
+    pub(crate) const MASK_A: [u8; 32] = [0xa5; 32];
+    /// Another mask key.
+    pub(crate) const MASK_B: [u8; 32] = [0x3c; 32];
+
+    /// The chunks' first data block (`ssd_data_blkno` of the volumes `disc_on` makes).
+    const DATA: i64 = 16;
+
+    std::thread_local! {
+        /// The transfers completed on this thread: their error and bytes.
+        static DONE: RefCell<Vec<(i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `bytes` at user address `at`.
+    pub(crate) fn put_user(at: usize, bytes: &[u8]) {
+        UserPtr::<u8>::new(at)
+            .copyout_slice(bytes)
+            .expect("user memory");
+    }
+
+    /// A `struct sr_crypto_kdfinfo` of `flags` and `maskkey`, its `len` right.
+    pub(crate) fn kdfinfo(flags: u32, maskkey: [u8; 32]) -> SrCryptoKdfinfo {
+        let mut k: SrCryptoKdfinfo = zeroed();
+        k.len = KDFINFO_SIZE as u32;
+        k.flags = flags;
+        k.maskkey = maskkey;
+        k
+    }
+
+    /// A `bioc_createraid` handing `kdf` in (`BIOC_SOIN`) from user memory.
+    pub(crate) fn createraid_in(kdf: &SrCryptoKdfinfo) -> BiocCreateraid {
+        put_user(UKDF1, kdf.as_bytes());
+        let mut bc: BiocCreateraid = zeroed();
+        bc.bc_key_disk = NODEV;
+        bc.bc_opaque_flags = BIOC_SOIN;
+        bc.bc_opaque_size = KDFINFO_SIZE as u32;
+        bc.bc_opaque = UKDF1;
+        bc
+    }
+
+    /// The creation of a volume with a passphrase, as bioctl(8) asks for it.
+    pub(crate) fn createraid_passphrase(maskkey: [u8; 32]) -> BiocCreateraid {
+        let mut bc = createraid_in(&kdfinfo(SR_CRYPTOKDF_KEY, maskkey));
+        bc.bc_flags = BIOC_SCNOAUTOASSEMBLE;
+        bc
+    }
+
+    /// `f` over crypto(9) with the software driver as its one driver, under the kernel lock,
+    /// as softraid reaches it (`scsi_xs_exec`, the volume's task queue).
+    pub(crate) fn with_crypto<R>(f: impl FnOnce() -> R) -> R {
+        let _s = crypto_serial();
+        crypto_test_reset();
+        kernel_lock();
+        swcr_init();
+        let r = f();
+        kernel_unlock();
+        r
+    }
+
+    /// AES-XTS (IEEE 1619) of the whole sectors `buf` from sector `blkno` under the 512-bit
+    /// `key` (the data half, then the tweak half): written over the block cipher alone, it
+    /// shares nothing with crypto(9)'s transforms, which it checks.
+    pub(crate) fn xts(key: &[u8], blkno: Daddr, buf: &mut [u8], encrypt: bool) {
+        let mut data = RijndaelCtx::default();
+        let mut tweak = RijndaelCtx::default();
+        data.set_key(&key[..32]).expect("a key");
+        tweak.set_key(&key[32..64]).expect("a key");
+        for (i, sector) in buf.as_chunks_mut::<512>().0.iter_mut().enumerate() {
+            let mut t = [0u8; 16];
+            t[..8].copy_from_slice(&(blkno + i as Daddr).to_le_bytes());
+            tweak.encrypt(&mut t);
+            for b in sector.as_chunks_mut::<16>().0 {
+                let xor = |b: &mut [u8; 16]| b.iter_mut().zip(t).for_each(|(b, t)| *b ^= t);
+                xor(b);
+                if encrypt {
+                    data.encrypt(b);
+                } else {
+                    data.decrypt(b);
+                }
+                xor(b);
+                // The tweak times alpha in GF(2^128).
+                let n = u128::from_le_bytes(t);
+                t = ((n << 1) ^ if n >> 127 == 1 { 0x87 } else { 0 }).to_le_bytes();
+            }
+        }
+    }
+
+    /// A transfer's `done`: its error and bytes recorded, the transfer put.
+    fn capture(xs: XsBox) {
+        let bytes = match &xs.data {
+            XsData::Owned(a) => a.to_vec(),
+            _ => Vec::new(),
+        };
+        DONE.with(|d| d.borrow_mut().push((xs.error, bytes)));
+        scsi_xs_put(xs);
+    }
+
+    /// The transfers completed on this thread since the last call.
+    pub(crate) fn done() -> Vec<(i32, Vec<u8>)> {
+        DONE.with(|d| core::mem::take(&mut *d.borrow_mut()))
+    }
+
+    /// A volume that is up, and its chunks' bytes.
+    pub(crate) struct Volume {
+        /// The volume.
+        pub(crate) sd: SdRef,
+        /// Its chunks' block device.
+        pub(crate) dbl: &'static ChunkDouble,
+        /// Each chunk's data area.
+        pub(crate) disk: Vec<Vec<u8>>,
+        /// The chunks whose I/O fails (`B_ERROR`).
+        pub(crate) fail: Vec<bool>,
+        /// The link the transfers come from.
+        link: LinkRef,
+    }
+
+    impl Volume {
+        /// A volume of discipline `kind` over chunks in `states`, `blocks` blocks each,
+        /// created with the mask key [`MASK_A`] and brought up as `sr_ioctl_createraid`
+        /// brings it up; zeroed chunks. The caller holds the memory lock and is in
+        /// [`with_crypto`].
+        pub(crate) fn new(kind: DisciplineKind, states: &[i32], blocks: i64) -> Self {
+            let chunks: Vec<(i32, i64)> = states.iter().map(|&s| (s, blocks)).collect();
+            let (sd, dbl) = disc_on(sr_node(), kind, &chunks);
+            let mut ss = status();
+            let mut bc = createraid_passphrase(MASK_A);
+            sd.dis
+                .create(&sd, &mut ss, &mut bc, states.len(), blocks)
+                .expect("created");
+            sr_io_init(&sd);
+            sd.dis.alloc_resources(&sd, &mut ss).expect("resources");
+            {
+                let mut st = sd.state.lock();
+                st.vol_status = BIOC_SVONLINE;
+                sd.dis.set_vol_state(&sd, &mut st);
+                let _ = st.take_kicks();
+            }
+            sr_iopool_init(&sd);
+            let (_, link) = fake_link(b"fkcry0", 0);
+            let size = usize::try_from(blocks * 512).expect("small");
+            Self {
+                sd,
+                dbl,
+                disk: vec![vec![0; size]; states.len()],
+                fail: vec![false; states.len()],
+                link,
+            }
+        }
+
+        /// The volume's data keys, unmasked here from its metadata with [`MASK_A`].
+        pub(crate) fn data_keys(&self) -> Vec<u8> {
+            let m = self.sd.meta.read();
+            let masked = scr_meta_ref(&m).expect("a crypto item").scm_key;
+            let mut keys = masked.as_flattened().to_vec();
+            let mut ctx = RijndaelCtx::default();
+            ctx.set_key(&MASK_A).expect("a key");
+            for b in keys.as_chunks_mut::<16>().0 {
+                ctx.decrypt(b);
+            }
+            keys
+        }
+
+        /// A 10-byte READ of `bytes.len()` bytes (`read`) or a WRITE of `bytes` at volume
+        /// block `lba` given to the discipline as `sr_scsi_cmd` gives it; one it refuses is
+        /// unwound, as `sr_scsi_cmd`'s caller would.
+        pub(crate) fn send(&self, read: bool, lba: u32, bytes: &[u8]) -> Result<WuId, Errno> {
+            let mut xs = scsi_xs_get(&self.link, SCSI_NOSLEEP).expect("an opening");
+            xs.flags = if read { SCSI_DATA_IN } else { SCSI_DATA_OUT };
+            let mut cmd = ScsiGeneric {
+                opcode: if read { READ_10 } else { WRITE_10 },
+                ..Default::default()
+            };
+            cmd.bytes[1..5].copy_from_slice(&lba.to_be_bytes());
+            xs.cmd = cmd;
+            xs.cmdlen = 10;
+            xs.data = XsData::Owned(
+                MArray::new(M_DEVBUF, M_WAITOK, bytes.len(), |i| bytes[i]).expect("memory"),
+            );
+            xs.datalen = bytes.len();
+            xs.done = Done::Call(capture);
+            let w = sr_wu_get(&self.sd).expect("a free unit");
+            {
+                let mut st = self.sd.state.lock();
+                let u = st.unit(w);
+                u.xs = WuXs::Scsi(xs);
+                u.state = SR_WU_INPROGRESS;
+            }
+            if let Err(e) = self.sd.dis.scsi_rw(&self.sd, w) {
+                let xs = core::mem::replace(&mut self.sd.state.lock().unit(w).xs, WuXs::None);
+                if let WuXs::Scsi(xs) = xs {
+                    scsi_xs_put(xs);
+                }
+                sr_wu_put(&self.sd, w);
+                return Err(e);
+            }
+            Ok(w)
+        }
+
+        /// A transfer ([`Volume::send`]) run to its end: its error and bytes; `Err` when the
+        /// discipline refused it.
+        pub(crate) fn io(
+            &mut self,
+            read: bool,
+            lba: u32,
+            bytes: &[u8],
+        ) -> Result<(i32, Vec<u8>), Errno> {
+            let w = self.send(read, lba, bytes)?;
+            self.run();
+            sr_wu_put(&self.sd, w);
+            let mut d = done();
+            assert_eq!(d.len(), 1, "the transfer done once");
+            Ok(d.remove(0))
+        }
+
+        /// `len` bytes read at block `lba`, which must succeed.
+        pub(crate) fn read(&mut self, lba: u32, len: usize) -> Vec<u8> {
+            let (e, b) = self.io(true, lba, &vec![0; len]).expect("read");
+            assert_eq!(e, XS_NOERROR, "read at {lba}");
+            b
+        }
+
+        /// `data` written at block `lba`, which must succeed.
+        pub(crate) fn write(&mut self, lba: u32, data: &[u8]) {
+            let (e, _) = self.io(false, lba, data).expect("write");
+            assert_eq!(e, XS_NOERROR, "write at {lba}");
+        }
+
+        /// Every I/O started is answered, and what completes is done, until none is left.
+        pub(crate) fn run(&mut self) {
+            loop {
+                let started = self.dbl.take();
+                if started.is_empty() {
+                    return;
+                }
+                for s in started {
+                    self.answer(s);
+                }
+            }
+        }
+
+        /// The chunk's answer to one buffer: a read's bytes put into the transfer, a write's
+        /// taken from the unit's encrypted buffer (nothing else may be written), a failing
+        /// chunk's `B_ERROR`; then the ccb's interrupt and the done task.
+        pub(crate) fn answer(&mut self, s: Started) {
+            let dev = usize::try_from(s.dev).expect("a chunk");
+            let off = usize::try_from((s.blkno - DATA) * 512).expect("in the data area");
+            let len = usize::try_from(s.bcount).expect("a count");
+            let bytes = &mut self.disk[dev][off..off + len];
+            let mut st = self.sd.state.lock();
+            let c = st
+                .ccb
+                .iter()
+                .position(|x| {
+                    matches!(x.buf, CcbBuf::InFlight)
+                        && x.target == s.dev
+                        && x.data.addr() == s.addr
+                })
+                .map(CcbId)
+                .expect("the ccb in flight");
+            let w = st.ccb_mut(c).wu.expect("a unit");
+            let u = st.unit(w);
+            if self.fail[dev] {
+                let b = s.tok.buf();
+                b.set_error(Some(Errno::EIO));
+                b.set(B_ERROR);
+            } else if s.read {
+                let WuXs::Scsi(x) = &mut u.xs else {
+                    panic!("a read without a transfer");
+                };
+                assert_eq!(
+                    x.data_kva().map(|d| d.0),
+                    Some(s.addr),
+                    "the transfer's own"
+                );
+                x.data_write(0, bytes).expect("writable");
+            } else {
+                let cw = u.ext.as_ref().and_then(|e| e.downcast_ref::<CryptoWu>());
+                let cw = cw.expect("CRYPTO's extension");
+                assert_eq!(cw.dmabuf.as_ptr().addr(), s.addr, "the encrypted buffer");
+                bytes.copy_from_slice(&cw.dmabuf[..len]);
+            }
+            st.ccb_mut(c).buf = CcbBuf::Parked(s.tok);
+            let _ = self.sd.dis.scsi_intr(&self.sd, &mut st, c);
+            let _ = st.take_kicks();
+            drop(st);
+            run_done(&self.sd);
+        }
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1901,29 +2237,28 @@ mod tests {
 
     use sysdefs::dev::softraidvar::{SR_CRYPTOKDFT_BCRYPT_PBKDF, SR_CRYPTOKDFT_KEYDISK};
 
-    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use core::cell::{Cell, RefCell};
+    use std::sync::MutexGuard;
 
-    use crate::crypto::crypto::crypto_test_reset;
-    use crate::crypto::cryptosoft::swcr_init;
-    use crate::dev::softraid::testsr::Rng;
-    use crate::fs::testfs::{TestGlue, setup};
-    use crate::testutil::{USER_BASE, USER_LEN, crypto_serial, user_bytes};
+    use sysdefs::base::types::makedev;
+    use sysdefs::dev::disklabel::Disklabel;
+    use sysdefs::dev::dkio::DIOCGDINFO;
+    use sysdefs::dev::softraidvar::{SR_META_OFFSET, SrMetaChunk};
+
+    use super::testcrypto::{
+        MASK_A, MASK_B, UHINT, UKDF1, UKDF2, UPAIR, Volume, createraid_in, createraid_passphrase,
+        done, kdfinfo, put_user, with_crypto, xts,
+    };
+    use crate::dev::device::DevRef;
+    use crate::dev::softraid::testsr::{Rng, disc_on, last_msg, sr_node};
+    use crate::dev::softraid::{sr_io_init, sr_wu_put};
+    use crate::fs::bio::biodone;
+    use crate::fs::buf::{B_READ, BUFPL, BufRef};
+    use crate::fs::testfs::{TestGlue, set_bdev_ioctl, set_bdev_strategy, setup, test_thread};
+    use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
 
     /// A sector's bytes (`DEV_BSIZE`).
     const SECTOR: usize = DEV_BSIZE as usize;
-
-    /// Where these tests lay the ioctls' user structures out, a range of the test process's
-    /// user memory no other test writes (each of them holds the memory lock): two
-    /// `struct sr_crypto_kdfinfo`, a `struct sr_crypto_kdfpair` and a hint.
-    const UKDF1: usize = USER_BASE + 0x3_7000;
-    const UKDF2: usize = USER_BASE + 0x3_7100;
-    const UPAIR: usize = USER_BASE + 0x3_7200;
-    const UHINT: usize = USER_BASE + 0x3_7300;
-
-    /// `bytes` at user address `at`.
-    fn put_user(at: usize, bytes: &[u8]) {
-        UserPtr::<u8>::new(at).copyout_slice(bytes).unwrap();
-    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -1944,18 +2279,6 @@ mod tests {
     fn meta() -> SrMetaCrypto {
         zeroed()
     }
-
-    /// A `struct sr_crypto_kdfinfo` of `flags` and `maskkey`, its `len` right.
-    fn kdfinfo(flags: u32, maskkey: [u8; 32]) -> SrCryptoKdfinfo {
-        let mut k: SrCryptoKdfinfo = zeroed();
-        k.len = KDFINFO_SIZE as u32;
-        k.flags = flags;
-        k.maskkey = maskkey;
-        k
-    }
-
-    const MASK_A: [u8; 32] = [0xa5; 32];
-    const MASK_B: [u8; 32] = [0x3c; 32];
 
     #[test]
     fn mask_cipher_is_aes256_ecb() {
@@ -2190,17 +2513,6 @@ mod tests {
         kdfhint_copy(&mut m, &k, 8);
         assert_eq!(&m.scm_kdfhint[..8], &k.as_bytes()[40..48]);
         assert!(m.scm_kdfhint[8..].iter().all(|&b| b == 0));
-    }
-
-    /// A `bioc_createraid` handing `kdf` in (`BIOC_SOIN`) from user memory.
-    fn createraid_in(kdf: &SrCryptoKdfinfo) -> BiocCreateraid {
-        put_user(UKDF1, kdf.as_bytes());
-        let mut bc: BiocCreateraid = zeroed();
-        bc.bc_key_disk = NODEV;
-        bc.bc_opaque_flags = BIOC_SOIN;
-        bc.bc_opaque_size = KDFINFO_SIZE as u32;
-        bc.bc_opaque = UKDF1;
-        bc
     }
 
     #[test]
@@ -2465,18 +2777,6 @@ mod tests {
 
     fn xts_plain() -> Vec<u8> {
         (0..1024).map(|i| (i * 13 + 7) as u8).collect()
-    }
-
-    /// `f` over crypto(9) with the software driver as its one driver, under the kernel lock,
-    /// as softraid reaches it (`scsi_xs_exec`, the volume's task queue).
-    fn with_crypto<R>(f: impl FnOnce() -> R) -> R {
-        let _s = crypto_serial();
-        crypto_test_reset();
-        kernel_lock();
-        swcr_init();
-        let r = f();
-        kernel_unlock();
-        r
     }
 
     /// The sessions of a volume with the reference key as data key 0 (one software session),
@@ -2780,6 +3080,530 @@ mod tests {
             );
             assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
         });
+    }
+
+    /// The tests' own XTS is the standard's (vector 10), both ways, so what it checks below
+    /// is checked against IEEE 1619.
+    #[test]
+    fn the_reference_xts_is_ieee_1619() {
+        let _g = setup();
+        let plain: Vec<u8> = (0..SECTOR).map(|i| i as u8).collect();
+        let mut buf = plain.clone();
+        xts(&hex(XTS_V10_KEY), 0xff, &mut buf, true);
+        assert_eq!(buf, hex(XTS_V10_CTX));
+        xts(&hex(XTS_V10_KEY), 0xff, &mut buf, false);
+        assert_eq!(buf, plain);
+    }
+
+    /// `n` deterministic bytes.
+    fn stream(r: &mut Rng, n: usize) -> Vec<u8> {
+        (0..n).map(|_| r.next() as u8).collect()
+    }
+
+    /// Transfers through the whole discipline: what reaches the chunk is each sector's
+    /// AES-XTS under the volume's first data key with the volume's block as the tweak (not
+    /// the chunk's), and a read gives the plain text back; the transfer's own bytes are left
+    /// in the clear for its owner, as the C's.
+    #[test]
+    fn what_reaches_the_chunk_is_xts_of_the_volumes_blocks() {
+        const BLOCKS: usize = 400;
+        let _g = setup();
+        with_crypto(|| {
+            let kind = sr_crypto_discipline_init::<TestGlue>();
+            let mut v = Volume::new(kind, &[BIOC_SDONLINE], BLOCKS as i64);
+            let keys = v.data_keys();
+            assert!(keys.iter().any(|&b| b != 0));
+
+            let mut shadow = vec![0u8; BLOCKS * SECTOR];
+            // the volume begins as its owner's zeroes
+            for (i, c) in shadow.chunks(64 * SECTOR).enumerate() {
+                v.write((i * 64) as u32, c);
+            }
+            let mut r = Rng(0x0123_4567_89ab_cdef);
+            for round in 0..200 {
+                let n = 1 + r.below(40) as usize;
+                let at = r.below((BLOCKS - n) as u64) as usize;
+                let range = at * SECTOR..(at + n) * SECTOR;
+                if r.below(2) == 0 {
+                    let data = stream(&mut r, n * SECTOR);
+                    let (e, back) = v.io(false, at as u32, &data).unwrap();
+                    assert_eq!((e, &back), (XS_NOERROR, &data), "round {round}");
+                    shadow[range.clone()].copy_from_slice(&data);
+                    let mut cipher = data;
+                    xts(&keys, at as Daddr, &mut cipher, true);
+                    assert_eq!(v.disk[0][range], cipher[..], "round {round}");
+                } else {
+                    assert_eq!(
+                        v.read(at as u32, n * SECTOR),
+                        shadow[range],
+                        "round {round}"
+                    );
+                }
+            }
+            let mut whole = v.disk[0].clone();
+            xts(&keys, 0, &mut whole, false);
+            assert_eq!(whole, shadow);
+
+            // every unit has its buffer and request back
+            let st = v.sd.state.lock();
+            assert_eq!((st.wu_pending, st.wu_freeq.len()), (0, st.wu.len()));
+            assert!(st.wu.iter().all(|u| u.ext.is_some()));
+        });
+    }
+
+    /// Several transfers at once, answered in another order: each unit encrypts into its own
+    /// buffer and decrypts from its own block.
+    #[test]
+    fn units_in_flight_do_not_share_their_buffers() {
+        let _g = setup();
+        with_crypto(|| {
+            let kind = sr_crypto_discipline_init::<TestGlue>();
+            let mut v = Volume::new(kind, &[BIOC_SDONLINE], 64);
+            let keys = v.data_keys();
+            let mut r = Rng(77);
+            let data: Vec<Vec<u8>> = (0..4).map(|_| stream(&mut r, 4 * SECTOR)).collect();
+            let ws: Vec<WuId> = (0..4)
+                .map(|i| v.send(false, i as u32 * 8, &data[i]).unwrap())
+                .collect();
+            let mut started = v.dbl.take();
+            assert_eq!(started.len(), 4);
+            started.reverse();
+            for s in started {
+                v.answer(s);
+            }
+            for w in ws {
+                sr_wu_put(&v.sd, w);
+            }
+            assert_eq!(done().len(), 4);
+            for (i, d) in data.iter().enumerate() {
+                let mut c = d.clone();
+                xts(&keys, i as Daddr * 8, &mut c, true);
+                let at = i * 8 * SECTOR;
+                assert_eq!(v.disk[0][at..at + c.len()], c[..], "transfer {i}");
+            }
+            let ws: Vec<WuId> = (0..4)
+                .map(|i| v.send(true, i * 8, &[0; 4 * SECTOR]).unwrap())
+                .collect();
+            let mut started = v.dbl.take();
+            started.reverse();
+            for s in started {
+                v.answer(s);
+            }
+            for w in ws {
+                sr_wu_put(&v.sd, w);
+            }
+            let back: Vec<Vec<u8>> = done().into_iter().map(|d| d.1).rev().collect();
+            assert_eq!(back, data);
+        });
+    }
+
+    /// The unit's request and buffer hold a transfer of `MAXPHYS`, a descriptor a sector and
+    /// none to spare (row 491); one of a sector more is refused before anything is written.
+    #[test]
+    fn a_maxphys_transfer_fits_the_units_request() {
+        let _g = setup();
+        with_crypto(|| {
+            let kind = sr_crypto_discipline_init::<TestGlue>();
+            let mut v = Volume::new(kind, &[BIOC_SDONLINE], 300);
+            let keys = v.data_keys();
+            let data = stream(&mut Rng(5), MAXPHYS);
+            v.write(3, &data);
+            let mut cipher = data.clone();
+            xts(&keys, 3, &mut cipher, true);
+            assert_eq!(v.disk[0][3 * SECTOR..3 * SECTOR + MAXPHYS], cipher[..]);
+            assert_eq!(v.read(3, MAXPHYS), data);
+
+            let w = v.send(false, 0, &data).unwrap();
+            {
+                let mut st = v.sd.state.lock();
+                let cw = st.unit(w).ext.as_ref().unwrap();
+                let cw = cw.downcast_ref::<CryptoWu>().unwrap();
+                assert_eq!(SR_CRYPTO_NDESC, 128);
+                assert_eq!(cw.crp.crp_ndesc(), SR_CRYPTO_NDESC);
+                assert_eq!(cw.crp.crp_ndescalloc(), SR_CRYPTO_NDESC);
+            }
+            v.run();
+            sr_wu_put(&v.sd, w);
+            let _ = done();
+
+            let before = v.disk[0].clone();
+            assert_eq!(
+                v.io(false, 0, &vec![1; MAXPHYS + SECTOR]),
+                Err(Errno::EIO),
+                "a sector too many"
+            );
+            assert!(v.dbl.take().is_empty() && done().is_empty());
+            assert_eq!(v.disk[0], before);
+        });
+    }
+
+    /// A write whose encryption fails (its session is gone from the driver) is refused by its
+    /// return alone: nothing is started, so the unit's buffer never reaches the chunk, and
+    /// the transfer is not completed here for `sr_scsi_cmd` to complete it again (the C does
+    /// both, row 812). A read that cannot be decrypted fails.
+    #[test]
+    fn a_write_that_cannot_be_encrypted_writes_nothing() {
+        let _g = setup();
+        with_crypto(|| {
+            let kind = sr_crypto_discipline_init::<TestGlue>();
+            let mut v = Volume::new(kind, &[BIOC_SDONLINE], 64);
+            let sid = {
+                let mut st = v.sd.state.lock();
+                let cw = st.unit(WuId(0)).ext.as_ref().unwrap();
+                cw.downcast_ref::<CryptoWu>().unwrap().io.sid[0]
+            };
+            crypto_freesession(sid).unwrap();
+            assert_eq!(v.send(false, 0, &[9; SECTOR]).err(), Some(Errno::EIO));
+            assert!(v.dbl.take().is_empty(), "nothing written");
+            assert!(done().is_empty(), "not completed twice");
+            {
+                let st = v.sd.state.lock();
+                assert_eq!((st.wu_pending, st.wu_freeq.len()), (0, st.wu.len()));
+                assert!(st.wu.iter().all(|u| u.ext.is_some()));
+            }
+            let (e, _) = v.io(true, 0, &[0; SECTOR]).unwrap();
+            assert_eq!(e, XS_DRIVER_STUFFUP);
+        });
+    }
+
+    /// Whether `crypto` holds a key: a data key, or the mask key.
+    fn keys_held(crypto: &SrCrypto) -> (bool, bool) {
+        let st = crypto.state.read();
+        (
+            st.key.as_flattened().iter().any(|&b| b != 0),
+            st.maskkey.iter().any(|&b| b != 0),
+        )
+    }
+
+    /// The keys through a volume's life: the mask key is gone as soon as the data keys are
+    /// unlocked, a wrong one leaves neither, and every end (the volume's, a refused
+    /// passphrase's, a refused creation's) leaves none in the volume, which others may hold.
+    #[test]
+    fn every_teardown_wipes_the_keys() {
+        let _g = setup();
+        with_crypto(|| {
+            let make = || {
+                let kind = sr_crypto_discipline_init::<TestGlue>();
+                let (sd, _) = disc_on(sr_node(), kind, &[(BIOC_SDONLINE, 64)]);
+                (sd, SrCrypto::new(), ScState::new())
+            };
+
+            // up and down
+            let (sd, crypto, mut ss) = make();
+            let mut bc = createraid_passphrase(MASK_A);
+            sr_crypto_create::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, 1, 64).unwrap();
+            assert_eq!(
+                keys_held(&crypto),
+                (false, true),
+                "to unlock what it masked"
+            );
+            sr_io_init(&sd);
+            sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto).unwrap();
+            assert_eq!(keys_held(&crypto), (true, false));
+            let sid = crypto.state.read().io.as_ref().unwrap().sid;
+            assert_ne!(sid[0], u64::MAX);
+            assert!(sid[1..].iter().all(|&s| s == u64::MAX), "one key block");
+            sr_crypto_free_resources_internal(&sd, &crypto);
+            assert_eq!(keys_held(&crypto), (false, false));
+            assert!(crypto.state.read().io.is_none());
+            assert!(crypto_freesession(sid[0]).is_err(), "the session is freed");
+            assert_eq!(sd.state.lock().wu.len(), 0, "the units and their buffers");
+            // again: nothing left to free
+            sr_crypto_free_resources_internal(&sd, &crypto);
+
+            // the same volume with a wrong passphrase
+            let mut bc = createraid_passphrase(MASK_B);
+            sr_crypto_assemble::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, None).unwrap();
+            assert_eq!(
+                sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto),
+                Err(Errno::EPERM)
+            );
+            assert_eq!(last_msg(&ss), "incorrect key or passphrase");
+            assert_eq!(keys_held(&crypto), (false, false));
+            assert!(crypto.state.read().io.is_none(), "no session");
+            sr_crypto_free_resources_internal(&sd, &crypto);
+            // and with the right one
+            let mut bc = createraid_passphrase(MASK_A);
+            sr_crypto_assemble::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, None).unwrap();
+            sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto).unwrap();
+            assert_eq!(keys_held(&crypto), (true, false));
+            sr_crypto_free_resources_internal(&sd, &crypto);
+            assert_eq!(keys_held(&crypto), (false, false));
+
+            // a creation refused after it took the mask key
+            let (sd, crypto, mut ss) = make();
+            let mut bc = createraid_passphrase(MASK_A);
+            bc.bc_flags = 0;
+            assert_eq!(
+                sr_crypto_create::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, 1, 64),
+                Err(Errno::EINVAL),
+                "a passphrase volume that would assemble by itself"
+            );
+            sr_crypto_free_resources_internal(&sd, &crypto);
+            assert_eq!(keys_held(&crypto), (false, false));
+        });
+    }
+
+    /// The key disk of the tests: partition `d` of a disk of major 2.
+    const KEY_DEV: Dev = makedev(2, 3);
+
+    std::thread_local! {
+        /// The key disk's blocks, up to the end of its metadata area.
+        static KEYDISK: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        /// Its partition's type.
+        static FSTYPE: Cell<u8> = const { Cell::new(FS_RAID) };
+    }
+
+    /// The key disk's `d_strategy`.
+    fn kd_strategy(mut t: BufRef) {
+        let at = t.buf().blkno() as usize * SECTOR;
+        let range = at..at + t.buf().bcount() as usize;
+        KEYDISK.with(|d| {
+            let mut d = d.borrow_mut();
+            if t.buf().isset(B_READ) {
+                t.data_write(0, &d[range]).unwrap();
+            } else {
+                t.data_read(0, &mut d[range]).unwrap();
+            }
+        });
+        biodone(t);
+    }
+
+    /// The key disk's `d_ioctl`: its label.
+    fn kd_ioctl(dev: Dev, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
+        assert_eq!((dev, cmd), (KEY_DEV, DIOCGDINFO));
+        let mut lp = Disklabel::zeroed();
+        lp.d_partitions[diskpart(dev) as usize].p_fstype = FSTYPE.with(Cell::get);
+        assert!(pod::put(data, 0, &lp));
+        Ok(())
+    }
+
+    /// The byte the key disk's metadata area begins at.
+    const AREA: usize = SR_META_OFFSET as usize * SECTOR;
+
+    /// A blank key disk in a `RAID` partition, and a thread to open it.
+    fn with_key_disk() -> MutexGuard<'static, ()> {
+        let (g, _p) = test_thread();
+        let _ = BUFPL.init(hal::cpu::intr::IPL_BIO, 0, "bufpl");
+        KEYDISK.with(|d| *d.borrow_mut() = vec![0; AREA + SR_META_AREA]);
+        FSTYPE.with(|f| f.set(FS_RAID));
+        set_bdev_strategy(Some(kd_strategy));
+        set_bdev_ioctl(Some(kd_ioctl));
+        g
+    }
+
+    /// The key disk's metadata area.
+    fn kd_area() -> Vec<u8> {
+        KEYDISK.with(|d| d.borrow()[AREA..].to_vec())
+    }
+
+    /// A CRYPTO volume of one chunk without metadata of its own yet, on a softraid's node.
+    fn bare_volume() -> (SdRef, SrCrypto, ScState) {
+        let kind = sr_crypto_discipline_init::<TestGlue>();
+        let (sd, _) = disc_on(sr_node(), kind, &[(BIOC_SDONLINE, 256)]);
+        (sd, SrCrypto::new(), ScState::new())
+    }
+
+    /// `bioctl -k`: the key disk is written with a new mask key, the volume comes up with it,
+    /// and later the key disk alone unlocks the same data keys.
+    #[test]
+    fn a_key_disk_unlocks_its_volume() {
+        let _g = with_key_disk();
+        with_crypto(|| {
+            let (sd, crypto, mut ss) = bare_volume();
+            let mut k = kdfinfo(SR_CRYPTOKDF_HINT, [0; 32]);
+            k._kdfhint.generic.len = 8;
+            k._kdfhint.generic.r#type = SR_CRYPTOKDFT_KEYDISK;
+            let mut bc = createraid_in(&k);
+            bc.bc_key_disk = KEY_DEV;
+            sr_crypto_create::<TestGlue>(&sd, &mut ss, &crypto, &mut bc, 1, 256).unwrap();
+            let mask = crypto.state.read().maskkey;
+            assert_ne!(mask, [0; 32]);
+            assert_eq!(crypto.key_disk().unwrap().status, BIOC_SDONLINE);
+
+            // what is on the disk: a KEYDISK volume of one chunk, whose one item is the key
+            let mut area = kd_area();
+            let mut som = Vec::new();
+            sr_meta_opt_load(sd.sc(), &area, &mut som).unwrap();
+            assert_eq!(som.len(), 1);
+            let skm = pod::view::<SrMetaKeydisk>(&som[0], 0).unwrap();
+            assert_eq!({ skm.skm_hdr.som_type }, SR_OPT_KEYDISK);
+            assert_eq!(skm.skm_maskkey, mask);
+            let hdr = pod::view_mut::<SrMetadata>(&mut area, 0).unwrap();
+            assert_eq!({ hdr.ssdi().ssd_level }, SR_KEYDISK_LEVEL);
+            assert_eq!({ hdr.ssdi().ssd_volid }, SR_KEYDISK_VOLID);
+            assert_eq!(hdr.ssdi().ssd_uuid, sd.meta.read().md.ssdi().ssd_uuid);
+            sr_meta_validate(&mut ss, KEY_DEV, hdr).unwrap();
+
+            sr_io_init(&sd);
+            sr_crypto_alloc_resources_internal(&sd, &mut ss, &crypto).unwrap();
+            assert_eq!(keys_held(&crypto), (true, false));
+            let keys = crypto.state.read().key;
+
+            // the volume assembled again, by its key disk
+            let again = SrCrypto::new();
+            let mut bc: BiocCreateraid = zeroed();
+            bc.bc_key_disk = KEY_DEV;
+            sr_crypto_assemble::<TestGlue>(&sd, &mut ss, &again, &mut bc, None).unwrap();
+            assert_eq!(again.state.read().maskkey, mask);
+            let kd = again.state.write().key_disk.take().unwrap();
+            assert_eq!(kd.dev, KEY_DEV);
+            assert_eq!(
+                kd.meta.scmi().scm_uuid,
+                sd.meta.read().md.ssdi().ssd_uuid,
+                "the chunk as it is on the disk"
+            );
+            {
+                let m = sd.meta.read();
+                let mut st = again.state.write();
+                sr_crypto_decrypt_key(&mut st, scr_meta_ref(&m)).unwrap();
+                assert_eq!(st.key, keys);
+            }
+
+            sr_crypto_free_resources_internal(&sd, &crypto);
+            assert_eq!(keys_held(&crypto), (false, false));
+            assert!(crypto.key_disk().is_none());
+        });
+    }
+
+    /// A key disk with `level` in its header and `item` as its one optional item, written as
+    /// `sr_crypto_create_key_disk` writes its own.
+    fn write_key_disk(sc: &DevRef, level: u32, item: MArray<u8>) {
+        let mut m = SdMeta::new();
+        let i = m.md.ssdi_mut();
+        i.ssd_magic = SR_MAGIC;
+        i.ssd_version = SR_META_VERSION;
+        i.ssd_chunk_no = 1;
+        i.ssd_volid = SR_KEYDISK_VOLID;
+        i.ssd_level = level;
+        i.ssd_opt_no = 1;
+        let mut c = Chunk::new(KEY_DEV);
+        c.meta.scm_status = BIOC_SDONLINE as u32;
+        m.chunks.push(c);
+        m.opt.push(item);
+        sr_meta_save_chunks(
+            sc,
+            &mut m,
+            SR_META_DIRTY,
+            &mut |dev, area| sr_meta_native_write::<TestGlue>(sc, dev, area),
+            &mut |_| panic!("the key disk is written"),
+        )
+        .unwrap();
+    }
+
+    /// A whole `SR_OPT_KEYDISK` item that holds `key`.
+    fn keydisk_item(key: [u8; 32]) -> MArray<u8> {
+        let mut om = item(SR_OPT_KEYDISK, size_of::<SrMetaKeydisk>());
+        pod::view_mut::<SrMetaKeydisk>(&mut om, 0)
+            .unwrap()
+            .skm_maskkey = key;
+        om
+    }
+
+    /// The key disk read into a state whose mask key is [`MASK_B`]: whether it was taken for a
+    /// key disk, the mask key after it and the last message.
+    fn read_key_disk() -> (bool, [u8; 32], std::string::String) {
+        let (sd, crypto, mut ss) = bare_volume();
+        crypto.state.write().maskkey = MASK_B;
+        let kd = sr_crypto_read_key_disk::<TestGlue>(&sd, &mut ss, &crypto, KEY_DEV);
+        let msg = if ss.status.bs_msg_count == 0 {
+            std::string::String::new()
+        } else {
+            last_msg(&ss)
+        };
+        (kd.is_some(), crypto.state.read().maskkey, msg)
+    }
+
+    /// Whatever the disk named as key disk holds, the mask key is only ever a whole key
+    /// disk's: anything else is refused with the C's message.
+    #[test]
+    fn a_disk_that_is_no_key_disk_gives_no_key() {
+        let _g = with_key_disk();
+        let node = sr_node();
+        let refused = |why: &str| {
+            let (taken, mask, msg) = read_key_disk();
+            assert!(!taken, "{why}");
+            assert_eq!(mask, MASK_B, "{why}");
+            assert!(msg.contains(why), "{msg:?} for {why}");
+        };
+
+        refused("not valid softraid metadata");
+
+        // the good one, for the changes below
+        write_key_disk(&node, SR_KEYDISK_LEVEL, keydisk_item(MASK_A));
+        assert_eq!(read_key_disk(), (true, MASK_A, std::string::String::new()));
+        let good = KEYDISK.with(|d| d.borrow().clone());
+
+        // another partition type
+        FSTYPE.with(|f| f.set(7));
+        refused("partition not of type RAID (7)");
+        FSTYPE.with(|f| f.set(FS_RAID));
+
+        // every byte of the header's invariant part is under its checksum (the first is the
+        // magic's)
+        for at in [8, 20, 60] {
+            KEYDISK.with(|d| d.borrow_mut()[AREA + at] ^= 1);
+            refused("invalid metadata checksum");
+            KEYDISK.with(|d| d.borrow_mut().clone_from(&good));
+        }
+
+        // a volume's chunk, of any level but the key disks'
+        for level in [0, 1, 5, u32::from(SR_MD_CRYPTO), SR_KEYDISK_LEVEL - 1] {
+            write_key_disk(&node, level, keydisk_item(MASK_A));
+            refused("is not a key disk");
+        }
+
+        // a hot spare, or a volume's chunk that is in use
+        KEYDISK.with(|d| d.borrow_mut().clone_from(&good));
+        let (sd, crypto, mut ss) = bare_volume();
+        let mut spare = Chunk::new(KEY_DEV);
+        spare.meta.scm_status = BIOC_SDONLINE as u32;
+        sr_softc(sd.sc()).hs_lock.write().list.push(spare);
+        crypto.state.write().maskkey = MASK_B;
+        assert!(sr_crypto_read_key_disk::<TestGlue>(&sd, &mut ss, &crypto, KEY_DEV).is_none());
+        assert!(last_msg(&ss).contains("is already in use"));
+        assert_eq!(crypto.state.read().maskkey, MASK_B);
+        // nor is it written over
+        assert!(sr_crypto_create_key_disk::<TestGlue>(&sd, &mut ss, &crypto, KEY_DEV).is_none());
+        assert_eq!(crypto.state.read().maskkey, MASK_B);
+        KEYDISK.with(|d| assert!(*d.borrow() == good));
+
+        // an item whose checksum is wrong is not loaded (the C panics)
+        KEYDISK.with(|d| {
+            let opt = AREA + size_of::<SrMetadata>() + size_of::<SrMetaChunk>();
+            d.borrow_mut()[opt + size_of::<SrMetaOptHdr>()] ^= 1;
+        });
+        assert_eq!(read_key_disk().1, MASK_B);
+    }
+
+    /// An item too short to hold the mask key is not read past its end (row 814): neither the
+    /// key disk's own item nor the original format's, whose key is read 576 bytes into it, as
+    /// the C does (row 815).
+    #[test]
+    fn a_short_key_disk_item_leaves_the_mask_key() {
+        let _g = with_key_disk();
+        let node = sr_node();
+        let hdr = size_of::<SrMetaOptHdr>();
+        for len in [hdr, hdr + 1, size_of::<SrMetaKeydisk>() - 1] {
+            let mut om = item(SR_OPT_KEYDISK, len);
+            om[hdr..].fill(0x77);
+            write_key_disk(&node, SR_KEYDISK_LEVEL, om);
+            let (taken, mask, _) = read_key_disk();
+            assert!(taken && mask == MASK_B, "{len} bytes");
+        }
+
+        let end = OLD_KEYDISK_MASKKEY_OFFSET + SR_CRYPTO_MAXKEYBYTES;
+        for len in [hdr, OLD_KEYDISK_MASKKEY_OFFSET, end - 1] {
+            let mut om = item(SR_OPT_CRYPTO, len);
+            om[hdr..].fill(0x77);
+            write_key_disk(&node, SR_KEYDISK_LEVEL, om);
+            let (taken, mask, _) = read_key_disk();
+            assert!(taken && mask == MASK_B, "{len} bytes");
+        }
+        let mut om = item(SR_OPT_CRYPTO, size_of::<SrMetaCrypto>());
+        om[OLD_KEYDISK_MASKKEY_OFFSET..end].copy_from_slice(&MASK_A);
+        write_key_disk(&node, SR_KEYDISK_LEVEL, om);
+        assert_eq!(read_key_disk().1, MASK_A);
     }
 
     #[test]

@@ -6230,8 +6230,18 @@ pub(crate) mod testsr {
         kind: DisciplineKind,
         chunks: &[(i32, i64)],
     ) -> (SdRef, &'static ChunkDouble) {
+        // The doubles first.
+        let _ = taskq();
+        disc_on(test_node(&ROW, "softraid0"), kind, chunks)
+    }
+
+    /// [`disc`] on node `sc` ([`sr_node`] when the discipline reaches softraid's softc).
+    pub(crate) fn disc_on(
+        sc: DevRef,
+        kind: DisciplineKind,
+        chunks: &[(i32, i64)],
+    ) -> (SdRef, &'static ChunkDouble) {
         let tq = taskq();
-        let sc = test_node(&ROW, "softraid0");
         let sd = MArc::new(M_DEVBUF, M_WAITOK, Discipline::new(sc, tq, kind)).expect("memory");
         let dbl = ChunkDouble::new();
         let mut m = sd.meta.write();
@@ -6313,6 +6323,11 @@ pub(crate) mod testsr {
         for (c, x) in ccbs.into_iter().zip(started) {
             s.ccb_mut(CcbId(c)).buf = CcbBuf::Parked(x.tok);
         }
+    }
+
+    /// The done queue run as the volume's task runs it.
+    pub(crate) fn run_done(sd: &SdRef) {
+        super::sr_wu_done_task(&MArc::erase(sd.clone()));
     }
 
     /// An empty softc status.
