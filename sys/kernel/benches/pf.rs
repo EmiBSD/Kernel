@@ -348,7 +348,10 @@ fn main() {
         let r = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
-                pfr_update_stats(&kt, black_box(&inside), AF_INET, true, 1500, PF_PASS, false);
+                // What a packet decides is no constant of the call, as in `bsd`'s row.
+                let (af, out, len) = black_box((AF_INET, true, 1500));
+                let (op, notrule) = black_box((PF_PASS, false));
+                pfr_update_stats(&kt, black_box(&inside), af, out, len, op, notrule);
             }
             t.elapsed()
         });
