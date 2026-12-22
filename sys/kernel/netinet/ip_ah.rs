@@ -364,10 +364,10 @@ fn finish_rthdr0(rh0: &mut [u8], dst: &mut In6Addr) -> Result<(), Errno> {
         .ok_or(Errno::EINVAL)?;
 
     let mut hop = *dst;
-    for addr in left.chunks_exact_mut(ADDR) {
-        let mut next: In6Addr = pod::at(addr, 0).ok_or(Errno::EINVAL)?;
+    for addr in left.as_chunks_mut::<ADDR>().0 {
+        let mut next = In6Addr::new(*addr);
         clear_scope(&mut next);
-        pod::put(addr, 0, &hop);
+        *addr = hop.s6_addr;
         hop = next;
     }
     *dst = hop;
