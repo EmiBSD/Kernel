@@ -379,7 +379,7 @@ mod tests {
     // The anti-replay window against a model that keeps every number received (in order,
     // shuffled, replayed, at both edges, far ahead, over the wrap of the low half with ESN);
     // the padding and the trailer over all their inputs; the header strip over every place in
-    // chains of several shapes, shared clusters included; the retry of a crypto request over
+    // chains of several shapes, shared clusters included, with and without a new one; the retry of a crypto request over
     // drivers that move, refuse or keep its session; and the counters. `bsd`'s
     // `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the running ones.
 
@@ -390,6 +390,7 @@ mod tests {
     use super::*;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern, setup};
     use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::testutil::fail_pool;
 
     const WINDOW: u64 = 2100;
 
@@ -814,6 +815,25 @@ mod tests {
             assert!(contents(&m) == want);
             assert!(contents(&other) == data, "the other holder's bytes");
         }
+        all_back();
+    }
+
+    #[test]
+    fn the_strip_without_a_cluster_changes_nothing() {
+        let _g = setup();
+        let data = pattern(1500);
+        let mut m = packet(&[1500]);
+        let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        assert!(m.is_readonly(), "the cluster is shared");
+        fail_pool("mcl2k", 1);
+        assert_eq!(ipsec_strip_header(&mut m, 20, 8), Err(Errno::ENOBUFS));
+        assert!(contents(&m) == data && contents(&other) == data);
+        assert_eq!((m.m_pkthdr().len.get(), m.m_len().get()), (1500, 1500));
+        assert!(m.is_readonly(), "still shared");
+        // With a cluster to be had the same call goes through.
+        assert_eq!(ipsec_strip_header(&mut m, 20, 8), Ok(()));
+        assert!(contents(&other) == data);
+        drop((m, other));
         all_back();
     }
 

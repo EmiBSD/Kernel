@@ -395,8 +395,8 @@ mod tests {
     // with every length and at every truncation, the source route on output, IPv6 options and
     // routing headers with every length and number of segments, random headers (nothing
     // outside them changes and nothing panics); packets in one mbuf, in several and in a
-    // shared cluster; and the count of a drop. `bsd`'s `sys/bsd/netinet/ip_ah.rs` compares
-    // the packets with the running function's.
+    // shared cluster; no memory at each allocation; and the count of a drop. `bsd`'s
+    // `sys/bsd/netinet/ip_ah.rs` compares the packets with the running function's.
 
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
@@ -404,6 +404,7 @@ mod tests {
     use super::*;
     use crate::net::mbuf::tests::{all_back, contents, packet, setup};
     use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::testutil::{fail_pages, fail_pool, malloc_out};
 
     /// An IPv4 header with every field set, and `opts`.
     fn ip4(opts: &[u8]) -> Vec<u8> {
@@ -825,6 +826,47 @@ mod tests {
         assert_eq!(contents(&m), v4);
         drop(m);
         all_back();
+    }
+
+    /// Each allocation of the massage refused in turn: the packet is freed and counted once,
+    /// and the packet it shares its clusters with keeps its bytes.
+    #[test]
+    fn a_packet_without_memory_is_freed_and_counted_once() {
+        let _g = setup();
+        let body = [0x11; 1200];
+        let v4 = [&ip4(&[131, 7, 4, 192, 0, 2, 9, 0])[..], &body].concat();
+        let v6 = [&ip6(0, addr(2), &[17, 0, 0x3e, 4, 1, 2, 3, 4])[..], &body].concat();
+
+        let cases: [(SaFamily, &[u8], usize, i32, fn()); 5] = [
+            // The copy of the cluster that holds the headers.
+            (AF_INET, &v4, v4.len(), 28, || fail_pool("mcl2k", 1)),
+            (AF_INET6, &v6, v6.len(), 48, || fail_pool("mcl2k", 1)),
+            // The new mbuf of IPv4's m_pullup, the first one being shared (and too short).
+            (AF_INET, &v4, 1100, 1208, || fail_pool("mbufpl", 1)),
+            // The M_XDATA copy of IPv6's headers in two mbufs.
+            (AF_INET6, &v6, 41, 48, || fail_pages(0, 1)),
+            // Its write back into the second one, a shared cluster.
+            (AF_INET6, &v6, 41, 48, || fail_pool("mcl2k", 1)),
+        ];
+        for (i, (af, bytes, first, skip, refuse)) in cases.into_iter().enumerate() {
+            let lens: Vec<usize> = [first, bytes.len() - first]
+                .into_iter()
+                .filter(|l| *l != 0)
+                .collect();
+            let mut m = packet_of(bytes, &lens);
+            let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+            let before = hdrops();
+            refuse();
+            let got = ah_massage_headers(m, af, skip, true);
+            fail_pool("", 0);
+            fail_pages(0, 0);
+            assert_eq!(got.err(), Some(Errno::ENOBUFS), "case {i}");
+            assert_eq!(hdrops(), before + 1);
+            assert!(contents(&other) == bytes, "case {i}: the other's bytes");
+            assert_eq!(malloc_out(M_XDATA), 0);
+            drop(other);
+            all_back();
+        }
     }
 
     #[test]
