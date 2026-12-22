@@ -470,3 +470,4 @@ metadata:
 - Every `stoeplitz_*` hash is 0 until the system key is drawn, so a test that compares flow hashes compares 0 with 0: call `testutil::stoeplitz_key()` first (never `stoeplitz_init`, the boot CPU's: a concurrent caller goes on without the key) and assert that a changed input changes the hash (N8.5e review).
 - A differential or round-trip test over a pure function also asserts that some answer is not the default value; equal defaults on both sides pass for ever (N8.5e review S1).
 - Mbuf code under test needs a chain fixture (`MChainBuilder`, first mbuf with no leading space, the headers cut at odd bytes), not only one mbuf with room before it (N8.5e review S6).
+- The out-of-memory paths of mbuf code are testable: `testutil::fail_pool("mcl2k" | "mbufpl", 1)` refuses the next item and `fail_pages(0, 1)` the next `malloc`; a table of `fn()` that refuses each allocation in turn, with a copy that shares the clusters as witness, covers a function (N8.6c1a).
