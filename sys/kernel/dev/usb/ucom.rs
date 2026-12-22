@@ -113,6 +113,8 @@
 //!   the names past about 46 ports, is gone (U168).
 //!
 //! ## Redesign
+//! - N8.8b: [`UcomDev`] is its row of the device switch, its entries the functions
+//!   below, `d_stop` and `d_tty` with them.
 //! - N7.10e: ucom(4) is the kernel's, generic over the process glue (`UcomDriver<G>`);
 //!   `bsd` keeps the driver's static, `ucom_cd` and the device switch's entry points over its
 //!   glue until the switch moves (N8). LZ's softc was a `#[repr(C)]` struct with the base
@@ -166,6 +168,7 @@ use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_NONBLOCK};
 
 use crate::base::log::snprintf;
 use crate::base::prf::{Str, printf};
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::device::{
     Aux, DV_TTY, DVF_ACTIVE, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UNCONF, UnitTable,
 };
@@ -185,8 +188,8 @@ use crate::dev::usb::usbdi::{
 use crate::dev::usb::usbdi_util::{usb_detach_wait, usb_detach_wakeup};
 use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, M_USBDEV, PipeRef, XferRef};
 use crate::file::event::Knote;
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
@@ -199,8 +202,9 @@ use crate::tty::termios::{
 };
 use crate::tty::{
     TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTCLOS,
-    TTIPRI, TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter, ttsetwater, ttwakeup,
-    ttwakeupwr, ttychars, ttyclose, ttyflush, ttyfree, ttymalloc, ttysleep, ttytstamp,
+    TTIPRI, TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter, ttkqfilter_row,
+    ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyfree, ttymalloc, ttysleep,
+    ttytstamp,
 };
 
 /// `UCOMUNIT_MASK`.
@@ -616,7 +620,7 @@ pub fn ucom_detach<G: ProcGlue>(dev: &DevRef, sc: &UcomSoftc<G>, _flags: i32) ->
     // locate the major number (no device switch registered: only the host tests, as
     // uhid's)
     let maj = try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"ucom").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, UcomDev<G>>().unwrap_or_else(|| sw.nchrdev())
     });
 
     // Nuke the vnodes for any open instances.
@@ -1577,6 +1581,65 @@ pub fn ucom_test_reset() {
     let old = UCOM_PORTS.lock().take();
     core::mem::forget(old);
 }
+/// ucom(4)'s row of the device switch, `cdev_tty_init(NUCOM,ucom)`.
+pub struct UcomDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UcomDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for UcomDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        ucomopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ucomclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ucomread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ucomwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ucomioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        ucomstop::<G>(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        ucomtty::<G>(dev)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        ttkqfilter_row(self, dev, kn)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */

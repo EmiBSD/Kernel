@@ -92,6 +92,10 @@ use kernel::dev::rd::RdDev;
 use kernel::dev::rnd::RandomDev;
 use kernel::dev::scsi::cd::CdDev;
 use kernel::dev::scsi::sd::SdDev;
+use kernel::dev::usb::ucom::UcomDev;
+use kernel::dev::usb::ugen::UgenDev;
+use kernel::dev::usb::uhid::UhidDev;
+use kernel::dev::usb::usb::UsbDev;
 use kernel::dev::vnd::VndDev;
 use kernel::dev::wscons::wsdisplay::WsdisplayDev;
 use kernel::dev::wscons::wskbd::WskbdDev;
@@ -300,6 +304,14 @@ static WSKBD_ROW: WskbdDev<BsdProcGlue> = WskbdDev::NEW;
 static WSMOUSE_ROW: WsmouseDev<BsdProcGlue> = WsmouseDev::NEW;
 /// wsmux(4), `cdev_mouse_init(NWSMUX,wsmux)`.
 static WSMUX_ROW: WsmuxDev<BsdProcGlue> = WsmuxDev::NEW;
+/// usb(4), `cdev_usb_init(NUSB,usb)`.
+static USB_ROW: UsbDev<BsdProcGlue> = UsbDev::NEW;
+/// uhid(4), `cdev_usbdev_init(NUHID,uhid)`.
+static UHID_ROW: UhidDev<BsdProcGlue> = UhidDev::NEW;
+/// ugen(4), `cdev_usbdev_init(NUGEN,ugen)`.
+static UGEN_ROW: UgenDev<BsdProcGlue> = UgenDev::NEW;
+/// ucom(4), `cdev_tty_init(NUCOM,ucom)`.
+static UCOM_ROW: UcomDev<BsdProcGlue> = UcomDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -326,6 +338,10 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
         AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
         45 => &RANDOM_ROW,
         47 => &RD_ROW,
+        61 => &USB_ROW,
+        62 => &UHID_ROW,
+        63 => &UGEN_ROW,
+        66 => &UCOM_ROW,
         67 => &WSKBD_ROW,
         68 => &WSMOUSE_ROW,
         69 => &WSMUX_ROW,
@@ -508,20 +524,12 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
         iszerodev(dev)
     }
 
-    /// The row whose `d_open` is the driver's (by address, as the C's loops and LZ's
-    /// `BsdCons::attached_unit` compared), for the drivers whose row is still legacy:
-    /// uhid's (N7.10b), whose detach revokes its nodes, and ucom's and ugen's (N7.10e), whose
-    /// detaches revoke their nodes. audio(4)'s row is native since N8.8a; pluart(4)'s and the
-    /// wscons devices' since N8.8b: a native row is found by its type
-    /// (`kernel::fs::spec::chr_major_of`).
-    fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
-        let open: DevTypeOpen = match name {
-            b"uhid" => crate::dev::usb::uhid::uhidopen,
-            b"ucom" => crate::dev::usb::ucom::ucomopen,
-            b"ugen" => crate::dev::usb::ugen::ugenopen,
-            _ => return None,
-        };
-        legacy_major_of(open)
+    /// The name search of the drivers whose row was legacy (N7.9b1); every one of them is
+    /// native since N8.8b and finds its major by its row's type
+    /// (`kernel::fs::spec::chr_major_of`), so no name is known (the method goes with the
+    /// legacy thunks).
+    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
+        None
     }
 }
 /* </CODE> */
@@ -690,6 +698,8 @@ mod tests {
             Kq::Own,
         ),
         ("cdev_mouse_init", "ocri", "", DevKind::Other, 0, Kq::Own),
+        ("cdev_usb_init", "oci", "", DevKind::Other, 0, Kq::Null),
+        ("cdev_usbdev_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
     ];
 
     /// One native row: its major in arm64's and amd64's `cdevsw[]`, its macro, the driver's
@@ -732,6 +742,10 @@ mod tests {
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
         native::<RandomDev<BsdProcGlue>>(45, "cdev_random_init", "random"),
         native::<RdDev<BsdProcGlue>>(47, "cdev_disk_init", "rd"),
+        native::<UsbDev<BsdProcGlue>>(61, "cdev_usb_init", "usb"),
+        native::<UhidDev<BsdProcGlue>>(62, "cdev_usbdev_init", "uhid"),
+        native::<UgenDev<BsdProcGlue>>(63, "cdev_usbdev_init", "ugen"),
+        native::<UcomDev<BsdProcGlue>>(66, "cdev_tty_init", "ucom"),
         native::<WskbdDev<BsdProcGlue>>(67, "cdev_mouse_init", "wskbd"),
         native::<WsmouseDev<BsdProcGlue>>(68, "cdev_mouse_init", "wsmouse"),
         native::<WsmuxDev<BsdProcGlue>>(69, "cdev_mouse_init", "wsmux"),

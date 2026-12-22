@@ -94,6 +94,8 @@
 //!   811).
 //!
 //! ## Redesign
+//! - N8.8b: [`UgenDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - N7.10e: ugen(4) is the kernel's, generic over the process glue (`UgenDriver<G>`: the
 //!   select records and the sleeps are `<G>`); `bsd` keeps the driver's static and the device
 //!   switch's six entry points over its glue until the switch moves (N8). LZ's softc was a
@@ -165,6 +167,7 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable};
 use crate::dev::usb::usb_subr::{
     usbd_fill_deviceinfo, usbd_find_edesc, usbd_find_idesc, usbd_get_cdesc, usbd_set_config_index,
@@ -193,8 +196,8 @@ use crate::file::event::{
     EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter,
 };
 use crate::file::select::{Selinfo, selwakeup};
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
@@ -1154,7 +1157,7 @@ pub fn ugen_detach<G: ProcGlue>(dev: &DevRef, sc: &Ugen<G>, _flags: i32) -> Resu
 
     // locate the major number
     let maj = try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"ugen").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, UgenDev<G>>().unwrap_or_else(|| sw.nchrdev())
     });
 
     // Nuke the vnodes for any open instances (calls close).
@@ -1781,6 +1784,53 @@ pub fn ugen_clear_iface_eps<G: ProcGlue>(sc: &Ugen<G>, iface: &UsbdInterface) {
         }
     }
 }
+/// ugen(4)'s row of the device switch, `cdev_usbdev_init(NUGEN,ugen)`.
+pub struct UgenDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UgenDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for UgenDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        ugenopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ugenclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ugenread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ugenwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ugenioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        ugenkqfilter::<G>(dev, kn)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */

@@ -122,6 +122,8 @@
 //!   softc; LZ answers the same. `usbopen` refuses such a unit first.
 //!
 //! ## Redesign
+//! - N8.8b: [`UsbDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - The header union is written into its bytes member by member at the structures' offsets
 //!   (as LZ), in machine order where the C stores without `htole*`, little-endian where it
 //!   converts; the bus's unit is the usb(4)'s own (`UsbdBus::usbctl_unit`), where the C reads
@@ -162,6 +164,7 @@
 //!   `Start::UsbTask`, `Start::UsbAbortTask`).
 
 use alloc::vec::Vec;
+use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::pin::Pin;
 use core::ptr;
@@ -193,6 +196,7 @@ use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT, DLT_USBPCAP};
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::dev::autoconf::{config_activate_children, config_pending_decr, config_pending_incr};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{
     Aux, Bus, DV_DULL, DVACT_QUIESCE, DVACT_RESUME, DVACT_WAKEUP, DevRef, Devclass, Driver, Ident,
     Match, Typed, UNCONF, UnitTable,
@@ -217,9 +221,11 @@ use crate::dev::usb::usbpcap::{
     USBPCAP_TRANSFER_CONTROL, USBPCAP_TRANSFER_INTERRUPT, USBPCAP_TRANSFER_ISOCHRONOUS,
     UsbpcapCtlHdr, UsbpcapIsoHdr, UsbpcapIsoHdrFull, UsbpcapIsoPkt, UsbpcapPktHdr,
 };
+use crate::file::event::Knote;
 use crate::net::bpf::{BpfIfRef, BpfTap, bpf_tap_hdr, bpfsattach, bpfsdetach};
 use crate::net::if_var::AtomicCell;
 use crate::proc::thread::{self, Start};
+use crate::proc::{ProcGlue, Thread};
 use crate::sched::SCHED_BARRIER;
 use crate::time::clock::Timeval;
 use crate::time::tc::getmicrouptime;
@@ -1497,6 +1503,46 @@ pub(crate) fn usb_test_taskq_reset() {
     }
     g.running = [0; 2];
 }
+/// usb(4)'s row of the device switch, `cdev_usb_init(NUSB,usb)`.
+pub struct UsbDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UsbDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> CharDevice<G> for UsbDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
+        usbopen(dev, oflags, devtype)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        _p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        usbclose(dev, fflag, devtype)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        _p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        usbioctl(dev, cmd, data, fflag)
+    }
+
+    /// The C's slot is NULL.
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+}
+
 /* </CODE> */
 
 /* <TESTS> */

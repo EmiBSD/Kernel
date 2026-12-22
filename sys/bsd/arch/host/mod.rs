@@ -885,6 +885,16 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
     use crate::dev::rnd::{
         randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
     };
+    use crate::dev::usb::ucom::{
+        NUCOM, ucomclose, ucomioctl, ucomkqfilter, ucomopen, ucomread, ucomstop, ucomtty, ucomwrite,
+    };
+    use crate::dev::usb::ugen::{
+        NUGEN, ugenclose, ugenioctl, ugenkqfilter, ugenopen, ugenread, ugenwrite,
+    };
+    use crate::dev::usb::uhid::{
+        NUHID, uhidclose, uhidioctl, uhidkqfilter, uhidopen, uhidread, uhidwrite,
+    };
+    use crate::dev::usb::usb::{NUSB, usbclose, usbioctl, usbopen};
     use crate::dev::vnd::{NVND, vndclose, vndioctl, vndopen, vndread, vndwrite};
     use crate::dev::wscons::wsdisplay::{
         wsdisplayclose, wsdisplayioctl, wsdisplaykqfilter, wsdisplaymmap, wsdisplayopen,
@@ -1003,6 +1013,32 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
     t[47] = Cell::new(cdev_disk_init(
         NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
     ));
+    t[61] = Cell::new(cdev_usb_init(NUSB, usbopen, usbclose, usbioctl));
+    t[62] = Cell::new(cdev_usbdev_init(
+        NUHID,
+        uhidopen,
+        uhidclose,
+        uhidread,
+        uhidwrite,
+        uhidioctl,
+        uhidkqfilter,
+    ));
+    t[63] = Cell::new(cdev_usbdev_init(
+        NUGEN,
+        ugenopen,
+        ugenclose,
+        ugenread,
+        ugenwrite,
+        ugenioctl,
+        ugenkqfilter,
+    ));
+    // ucom's kqfilter as arm64's row 66 overrides it.
+    t[66] = Cell::new(Cdevsw {
+        d_kqfilter: Some(ucomkqfilter),
+        ..cdev_tty_init(
+            NUCOM, ucomopen, ucomclose, ucomread, ucomwrite, ucomioctl, ucomstop, ucomtty,
+        )
+    });
     t[67] = Cell::new(cdev_mouse_init(
         NWSKBD,
         wskbdopen,
