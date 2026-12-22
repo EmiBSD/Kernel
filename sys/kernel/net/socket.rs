@@ -2642,11 +2642,10 @@ pub fn soreceive<G: ProcGlue>(
         };
         let mut m = Some(m);
         if error.is_ok() {
-            while let Some(mut mm) = m {
+            while let Some(mm) = m {
                 let len = uio.uio_resid.min(mm.m_len().get() as usize);
                 error = <G::FileGlue as crate::file::FileGlue>::uiomove_out(&mm.data()[..len], uio);
-                m = mm.m_next.take();
-                drop(mm);
+                m = crate::net::mbuf::m_free(mm);
                 if !(uio.uio_resid != 0 && error.is_ok()) {
                     break;
                 }
