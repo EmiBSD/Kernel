@@ -731,4 +731,729 @@ mod tests {
         assert_eq!(ipsec_hdrsz(&t), -1);
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "inet6")]
+pub(crate) mod ipsec_diff {
+    // The kernel's output processing (`kernel::netinet::ipsec_output`, unwired until N8.7)
+    // against this file's, which runs the image: the same random packets given to the same
+    // random SAs, alone and in a bundle, end in the kernel's `ip_output` and `ip6_output` on
+    // both sides, at an interface that keeps what it is given: the same answers, packets,
+    // tags, counters and marks on the SA. The transform is a double on both sides, since the
+    // real ones have their own tests. Then `ipsec_hdrsz` over random SAs. Goes with this file.
+
+    use std::boxed::Box;
+    use std::cell::Cell;
+    use std::sync::Mutex;
+    use std::vec::Vec;
+
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use hal::sync::netlock::{NetReader, NetWriter, lend_detached};
+    use kernel::net::if_var::NetDriver;
+    use kernel::net::mbuf::{self as nm, MBUFPL, MbufBox};
+    use kernel::net::mbuf2::{m_tag_first, m_tag_next};
+    use kernel::net::proto::SockaddrView;
+    use kernel::netinet::ip_ipsp as ki;
+    use kernel::netinet::ipsec_output as native;
+
+    use super::*;
+    use crate::crypto::xform::{
+        auth_hash_gmac_aes_128, auth_hash_hmac_sha1_96, auth_hash_hmac_sha2_256_128,
+        auth_hash_hmac_sha2_512_256, comp_algo_deflate, enc_xform_3des, enc_xform_aes,
+        enc_xform_aes_gcm, enc_xform_null,
+    };
+    use crate::kern::uipc_mbuf::{m_copyback, m_makespace};
+    use crate::net::if_::tests::test_packet;
+    use crate::net::if_::{IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_UP};
+    use crate::net::if_var::Ifnet;
+    use crate::net::route::Rtentry;
+    use crate::netinet::in_::{IPPROTO_UDP, SockaddrIn};
+    use crate::netinet::ip_ah::{AhstatCounters, ahstat_inc};
+    use crate::netinet::ip_input::tests::{bytes, configure, sin};
+    use crate::netinet::ip_ipcomp::ipcompstat_inc;
+    use crate::netinet::ip_ipip::{IPIPCOUNTERS, ipe4_attach, ipe4_init, ipe4_input, ipe4_zeroize};
+    use crate::netinet::ip_ipsp::{
+        IPSP_DF_INHERIT, IPSP_DF_OFF, IPSP_DF_ON, SockaddrUnion, TDBF_INVALID, XF_ESP, Xformsw,
+        ipsp_reset, tdb_alloc,
+    };
+    use crate::netinet::ip_var::IPCOUNTERS;
+    use crate::netinet::ipsec_input::{AHCOUNTERS, ESPCOUNTERS, IPCOMPCOUNTERS, IPSECCOUNTERS};
+    use crate::netinet6::in6::tests::a6;
+    use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+    use crate::netinet6::ip6_input::IP6COUNTERS;
+    use crate::sys::mbuf::{M_DONTWAIT, unpark};
+    use crate::sys::socket::AF_UNSPEC;
+    use crate::sys::systm::{net_lock, net_unlock};
+
+    /// A random number below its argument.
+    pub(crate) fn random(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut x = seed;
+        move |n| {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);
+            (x >> 33) % n
+        }
+    }
+
+    /// The sum of the IPv4 header `h`: 0xffff when its checksum is right.
+    fn ip_sum(h: &[u8]) -> u32 {
+        let mut sum: u32 = h
+            .chunks(2)
+            .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+            .sum();
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        sum
+    }
+
+    /// Whether two packets are the same but for what each side draws at random: `ip_id` in a
+    /// tunnel's IPv4 header, with the checksum that covers it (`summed`: right on both sides),
+    /// and the id of an IPv6 packet's fragments.
+    pub(crate) fn alike(a: &[u8], b: &[u8], summed: bool) -> bool {
+        let tunnel = |h: usize| {
+            [a, b].iter().all(|p| {
+                p.get(h..h + 20)
+                    .is_some_and(|p| p[0] == 0x45 && (!summed || ip_sum(p) == 0xffff))
+            })
+        };
+        let frag6 = a.first().is_some_and(|v| v >> 4 == 6) && a[6] == 44;
+        a.len() == b.len()
+            && (0..a.len()).filter(|&i| a[i] != b[i]).all(|i| {
+                let v4 = [4, 5, 10, 11]
+                    .iter()
+                    .any(|&f| i.checked_sub(f).is_some_and(tunnel));
+                v4 || (frag6 && (44..48).contains(&i))
+            })
+    }
+
+    /// A packet as the interface got it.
+    #[derive(Debug)]
+    struct Sent {
+        bytes: Vec<u8>,
+        /// Its tags: their type and data.
+        tags: Vec<(u16, Vec<u8>)>,
+        /// The family it was sent to, pf's tag, the routing table, the flags of the mbuf and
+        /// of its checksums.
+        what: (u8, u16, u32, u16, u16),
+    }
+
+    /// The driver of the interface, which keeps what it is given to send.
+    struct Wire(Mutex<Vec<Sent>>);
+
+    impl NetDriver for Wire {
+        fn ioctl(&self, ifp: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
+            ifp.if_flags.set(ifp.if_flags.get() | IFF_UP | IFF_RUNNING);
+            Ok(())
+        }
+
+        fn output(
+            &self,
+            _: &'static Ifnet,
+            m: MbufBox,
+            dst: SockaddrView<'_>,
+            _: Option<&Rtentry>,
+        ) -> Result<(), Errno> {
+            let mut tags = Vec::new();
+            let mut t = m_tag_first(&m);
+            while let Some(tag) = t {
+                tags.push((tag.m_tag_id.get(), tag.bytes().to_vec()));
+                t = m_tag_next(&m, tag);
+            }
+            let ph = m.m_pkthdr();
+            self.0.lock().unwrap().push(Sent {
+                bytes: bytes(&m),
+                tags,
+                what: (
+                    dst.family(),
+                    ph.pf.tag.get(),
+                    ph.ph_rtableid.get(),
+                    m.flags(),
+                    ph.csum_flags.get(),
+                ),
+            });
+            Ok(())
+        }
+    }
+
+    impl Wire {
+        fn take(&self) -> Vec<Sent> {
+            core::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    /// An interface of MTU 1500 with 10.0.2.15/24 and fd00:77::1/64, and its driver.
+    fn wire() -> (&'static Ifnet, &'static Wire) {
+        let d: &'static Wire = Box::leak(Box::new(Wire(Mutex::default())));
+        let ifp = kernel::net::if_::test_ifnet_fresh(b"wir0", d);
+        ifp.if_flags.set(IFF_BROADCAST | IFF_MULTICAST);
+        ifp.if_mtu.set(1500);
+        kernel::net::if_::if_alloc_sadl(ifp);
+        kernel_lock();
+        crate::net::if_::if_attach(ifp);
+        kernel_unlock();
+        configure(ifp, [10, 0, 2, 15], [255, 255, 255, 0]);
+        crate::netinet::in_pcb::tests::inet6::address6(ifp);
+        drop(d.take());
+        (ifp, d)
+    }
+
+    /// What the transform's double puts where the real ones put their header.
+    const ADDED: [u8; 4] = [0xdb, 0x2c, 0x6c, 0xbd];
+
+    std::thread_local! {
+        /// The double refuses its packet after so many, once.
+        static REFUSE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Whether the double refuses this packet.
+    fn refused() -> bool {
+        let n = REFUSE.take();
+        REFUSE.set(n.and_then(|n| n.checked_sub(1)));
+        n == Some(0)
+    }
+
+    /// The double as `bsd`'s transform: like the C's, it calls [`ipsp_process_done`] and
+    /// counts its failure.
+    fn double_output(
+        m: &'static Mbuf,
+        tdb: &'static Tdb,
+        skip: i32,
+        protoff: i32,
+    ) -> Result<(), Errno> {
+        if refused() {
+            m_freem(m);
+            return Err(Errno::EINVAL);
+        }
+        let sproto = tdb.tdb_sproto.get();
+        assert!(m_makespace(m, skip, 4).is_some());
+        m_copyback(m, skip, &ADDED, M_DONTWAIT).unwrap();
+        m_copyback(m, protoff, &[sproto], M_DONTWAIT).unwrap();
+        let r = ipsp_process_done(m, tdb);
+        if r.is_err() {
+            match i32::from(sproto) {
+                IPPROTO_ESP => espstat_inc(EspstatCounters::EspsOutfail),
+                IPPROTO_AH => ahstat_inc(AhstatCounters::AhsOutfail),
+                IPPROTO_IPCOMP => ipcompstat_inc(IpcompCounters::IpcompsOutfail),
+                _ => {}
+            }
+        }
+        r
+    }
+
+    static LEGACY: Xformsw = Xformsw {
+        xf_type: XF_ESP,
+        xf_flags: 0,
+        xf_name: "double",
+        xf_attach: ipe4_attach,
+        xf_init: ipe4_init,
+        xf_zeroize: ipe4_zeroize,
+        xf_input: ipe4_input,
+        xf_output: Some(double_output),
+    };
+
+    static LEGACY_IP4: Xformsw = Xformsw {
+        xf_type: XF_IP4,
+        xf_output: None,
+        ..LEGACY
+    };
+
+    /// The double as the kernel's transform.
+    struct Double;
+
+    static DOUBLE: Double = Double;
+
+    impl ki::IpsecXform for Double {
+        fn xf_type(&self) -> u16 {
+            XF_ESP
+        }
+
+        fn init(
+            &self,
+            _: &mut NetWriter<'_>,
+            _: &ki::Tdb,
+            _: &ki::IpsecInit<'_>,
+        ) -> Result<(), Errno> {
+            Err(Errno::EINVAL)
+        }
+
+        fn zeroize(&self, _: &mut ki::TdbN) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn input(
+            &self,
+            _: MbufBox,
+            _: &ki::Tdb,
+            _: i32,
+            _: i32,
+            _: &NetReader<'_>,
+        ) -> Option<MbufBox> {
+            None
+        }
+
+        fn output(
+            &self,
+            mut m: MbufBox,
+            tdb: &ki::Tdb,
+            skip: i32,
+            protoff: i32,
+            net: &NetReader<'_>,
+        ) -> Result<MbufBox, Errno> {
+            if refused() {
+                return Err(Errno::EINVAL);
+            }
+            assert!(nm::m_makespace(&mut m, skip, 4).is_some());
+            nm::m_copyback(&mut m, skip, &ADDED, M_DONTWAIT)?;
+            nm::m_copyback(&mut m, protoff, &[tdb.n.get(net).tdb_sproto], M_DONTWAIT)?;
+            Ok(m)
+        }
+    }
+
+    /// `f` under the net lock and the kernel lock, as `ip_output` calls IPsec.
+    fn locked<R>(f: impl FnOnce() -> R) -> R {
+        net_lock();
+        kernel_lock();
+        let r = f();
+        kernel_unlock();
+        net_unlock();
+        r
+    }
+
+    /// `f` with the writer of the net lock's cells.
+    fn writing<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+        locked(|| lend_detached(|net| f(&mut net.writer())))
+    }
+
+    /// An IPv6 socket address, of zone `scope`.
+    pub(crate) fn su6(a: In6Addr, scope: u32) -> SockaddrUnion {
+        SockaddrUnion::from_sin6(&SockaddrIn6 {
+            sin6_scope_id: scope,
+            ..SockaddrIn6::with_addr(a)
+        })
+    }
+
+    /// An IPv4 socket address.
+    pub(crate) fn su4(a: [u8; 4]) -> SockaddrUnion {
+        SockaddrUnion::from_sin(&sin(a))
+    }
+
+    /// The same SA of random addresses, protocol, transform and flags on both sides, unused;
+    /// `ifidx` is the interface's.
+    fn any_sa(rnd: &mut impl FnMut(u64) -> u64, a: &'static Tdb, b: &ki::Tdb, ifidx: u32) {
+        let v6 = rnd(2) == 0;
+        let near = rnd(16) != 0;
+        let dst = match (rnd(12), v6) {
+            (0, _) if rnd(4) == 0 => SockaddrUnion::from_sin(&SockaddrIn {
+                sin_family: AF_UNSPEC,
+                ..sin([10, 0, 2, 2])
+            }),
+            (0 | 1, false) => su4([0; 4]),
+            (0 | 1, true) => su6(In6Addr::default(), 0),
+            (_, false) => su4(if near {
+                [10, 0, 2, 2]
+            } else {
+                [192, 168, 9, 9]
+            }),
+            (2, true) => su6(a6("fe80::2"), ifidx),
+            (_, true) => su6(a6(if near { "fd00:77::2" } else { "2001:db8:9::9" }), 0),
+        };
+        let src = match (rnd(24), v6) {
+            (0, _) => su4([0; 4]),
+            (1, _) => su6(In6Addr::default(), 0),
+            (_, false) => su4([10, 0, 2, 15]),
+            (2, true) => su6(a6("fe80::1"), ifidx),
+            (_, true) => su6(a6("fd00:77::1"), 0),
+        };
+        let sproto = [
+            IPPROTO_ESP,
+            IPPROTO_ESP,
+            IPPROTO_AH,
+            IPPROTO_IPCOMP,
+            IPPROTO_IPIP,
+        ][rnd(5) as usize];
+        let xf = if rnd(32) != 0 {
+            Some(sproto == IPPROTO_IPIP)
+        } else {
+            None
+        };
+        let mut flags = 0;
+        for (f, n) in [
+            (TDBF_TUNNELING, 3),
+            (TDBF_UDPENCAP, 4),
+            (TDBF_INVALID, 32),
+            (TDBF_USEDTUNNEL, 4),
+        ] {
+            if rnd(n) == 0 {
+                flags |= f;
+            }
+        }
+        let comp = (rnd(4) != 0).then_some(&comp_algo_deflate);
+        let port = if rnd(2) == 0 { 0 } else { htons(4600) };
+        let tag = [0, 7][rnd(2) as usize];
+        // A routing table with no route.
+        let post = u32::from(rnd(16) == 0);
+        let spi = htons(rnd(1 << 16) as u16).into();
+        let used = [0, 77][rnd(2) as usize];
+
+        a.clr_flags(!0);
+        a.set_flags(flags);
+        a.tdb_spi.set(spi);
+        a.tdb_sproto.set(sproto as u8);
+        a.tdb_src.set(src);
+        a.tdb_dst.set(dst);
+        a.tdb_xform
+            .set(xf.map(|ip4| if ip4 { &LEGACY_IP4 } else { &LEGACY }));
+        a.tdb_compalgxform.set(comp);
+        a.tdb_udpencap_port.set(port);
+        a.tdb_tag.set(tag);
+        a.tdb_rdomain_post.set(post);
+        a.tdb_first_use.set(used as u64);
+        a.tdb_last_used.set(0);
+
+        b.lock().clr_flags(!0);
+        b.lock().set_flags(flags);
+        writing(|w| {
+            ki::tdb_set_tag(w, b, tag);
+            let n = b.n.get_mut(w);
+            n.tdb_spi = spi;
+            n.tdb_sproto = sproto as u8;
+            n.tdb_src = src;
+            n.tdb_dst = dst;
+            n.tdb_xform = xf.map(|ip4| -> &'static dyn ki::IpsecXform {
+                if ip4 {
+                    &kernel::netinet::ip_ipip::IPE4
+                } else {
+                    &DOUBLE
+                }
+            });
+            n.tdb_compalgxform = comp;
+            n.tdb_udpencap_port = port;
+            n.tdb_rdomain_post = post;
+        });
+        b.tdb_first_use.store(used, Ordering::Relaxed);
+        b.tdb_last_used.store(0, Ordering::Relaxed);
+    }
+
+    /// What a packet leaves on an SA: its flags, times and counters.
+    type Marks = (u32, [i64; 2], u64, Vec<u64>);
+
+    fn legacy_marks(t: &Tdb) -> Marks {
+        (
+            t.tdb_flags.get(),
+            [t.tdb_first_use.get() as i64, t.tdb_last_used.get() as i64],
+            t.tdb_cur_bytes.get(),
+            t.tdb_counters
+                .iter()
+                .map(|c| c.load(Ordering::Relaxed))
+                .collect(),
+        )
+    }
+
+    fn marks(t: &ki::Tdb) -> Marks {
+        let counters = [
+            TdbCounters::TdbIpackets,
+            TdbCounters::TdbOpackets,
+            TdbCounters::TdbIbytes,
+            TdbCounters::TdbObytes,
+            TdbCounters::TdbIdrops,
+            TdbCounters::TdbOdrops,
+            TdbCounters::TdbIdecompbytes,
+            TdbCounters::TdbOuncompbytes,
+        ];
+        (
+            t.tdb_flags(),
+            [&t.tdb_first_use, &t.tdb_last_used].map(|t| t.load(Ordering::Relaxed)),
+            t.tdb_cur_bytes.load(Ordering::Relaxed),
+            counters.map(|c| t.counter(c)).to_vec(),
+        )
+    }
+
+    /// The statistics of `bsd`'s IPsec and of the internet.
+    fn legacy_stats() -> [Vec<u64>; 2] {
+        let ipsec = [
+            &IPSECCOUNTERS[..],
+            &ESPCOUNTERS,
+            &AHCOUNTERS,
+            &IPCOMPCOUNTERS,
+            &IPIPCOUNTERS,
+        ];
+        let ipsec = ipsec.iter().flat_map(|c| c.iter());
+        [
+            ipsec.map(|c| c.load(Ordering::Relaxed)).collect(),
+            [&IPCOUNTERS.read()[..], &IP6COUNTERS.read()].concat(),
+        ]
+    }
+
+    /// The same of the kernel's.
+    fn stats() -> [Vec<u64>; 2] {
+        [
+            [
+                &ki::IPSEC_COUNTERS.read()[..],
+                &kernel::netinet::ip_esp::ESPCOUNTERS.read(),
+                &kernel::netinet::ip_ah::AHCOUNTERS.read(),
+                &kernel::netinet::ip_ipcomp::IPCOMPCOUNTERS.read(),
+                &kernel::netinet::ip_ipip::IPIPSTAT.read(),
+            ]
+            .concat(),
+            [&IPCOUNTERS.read()[..], &IP6COUNTERS.read()].concat(),
+        ]
+    }
+
+    /// What was counted between `was` and `now`.
+    fn since(was: &[Vec<u64>; 2], now: &[Vec<u64>; 2]) -> [Vec<u64>; 2] {
+        core::array::from_fn(|i| {
+            let words = now[i].iter().zip(&was[i]);
+            words.map(|(now, was)| now.wrapping_sub(*was)).collect()
+        })
+    }
+
+    /// A random IPv4 or IPv6 packet: with options or extension headers, some of these lying
+    /// about their length; long enough for two fragments; to one of two hosts.
+    fn any_packet(rnd: &mut impl FnMut(u64) -> u64, v6: bool) -> Vec<u8> {
+        let host = 2 + u8::from(rnd(4) == 0);
+        let data = if rnd(8) == 0 {
+            1300 + rnd(400)
+        } else {
+            rnd(120)
+        } as usize;
+        let tos = rnd(256) as u8;
+        let mut p;
+        if v6 {
+            p = std::vec![0; 40];
+            p[0] = 0x60 | (tos >> 4);
+            p[1] = tos << 4;
+            p[7] = 64;
+            p[8..24].copy_from_slice(&a6("fd00:77::1").s6_addr);
+            p[24..40].copy_from_slice(&a6("fd00:77::").s6_addr);
+            p[39] = host;
+            let mut last = 6;
+            for _ in 0..rnd(4) {
+                p[last] = [0, 60, 43][rnd(3) as usize];
+                last = p.len();
+                let words = rnd(3);
+                p.push(0);
+                p.push(if rnd(16) == 0 { rnd(256) } else { words } as u8);
+                p.resize(last + 8 * (words as usize + 1), 0);
+            }
+            p[last] = [IPPROTO_UDP, IPPROTO_UDP, IPPROTO_AH, IPPROTO_ESP][rnd(4) as usize] as u8;
+        } else {
+            let opts = if rnd(4) == 0 {
+                [1, 1, 1, 0].as_slice()
+            } else {
+                &[]
+            };
+            p = std::vec![0; 20];
+            p[0] = 0x45 + u8::from(!opts.is_empty());
+            p[1] = tos;
+            p[4..6].copy_from_slice(&(rnd(1 << 16) as u16).to_be_bytes());
+            p[6] = [0x40, 0x40, 0, 0x80][rnd(4) as usize];
+            (p[8], p[9]) = (64, IPPROTO_UDP as u8);
+            p[12..16].copy_from_slice(&[10, 0, 2, 15]);
+            p[16..20].copy_from_slice(&[10, 0, 2, host]);
+            p.extend_from_slice(opts);
+        }
+        p.extend((0..data).map(|_| rnd(256) as u8));
+        // Cut short, in a few, but not into IPv4's options, which `in_cksum` would not find.
+        if (v6 || p[0] == 0x45) && rnd(16) == 0 {
+            p.truncate(rnd(p.len().min(60) as u64) as usize);
+        }
+        p
+    }
+
+    /// `p` as a chain of mbufs.
+    fn chain(p: &[u8]) -> &'static Mbuf {
+        let m = test_packet(&p[..p.len().min(100)]);
+        if let Some(rest) = p.get(100..) {
+            m_copyback(m, 100, rest, M_DONTWAIT).unwrap();
+        }
+        m
+    }
+
+    #[test]
+    fn the_same_packets_leave_through_the_same_sas() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        ipsp_reset();
+        // Made once for the process: a later call's EBUSY leaves the pool as it is.
+        let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        assert_eq!(kernel::net::rtable::rtable_add(1), Ok(()));
+        let (ifp, wire) = wire();
+        let ifidx = ifp.if_index.get();
+        let mut rnd = random(0x6c2c);
+        let old = [tdb_alloc(0), tdb_alloc(0)];
+        let new = [ki::tdb_alloc(0), ki::tdb_alloc(0)];
+
+        // The packets that left, those of a bundle, the fragments; the errors.
+        let mut left = [0; 3];
+        let mut errors: Vec<(Errno, u32)> = Vec::new();
+        let mbufs = MBUFPL.nout();
+        for n in 0..12_000 {
+            if n == 6_000 {
+                old[0].tdb_onext.set(tdb_ref(Some(old[1])));
+                old[1].tdb_inext.set(tdb_ref(Some(old[0])));
+                writing(|w| ki::tdb_bundle(w, &new[0], &new[1])).unwrap();
+            }
+            for (a, b) in old.into_iter().zip(&new) {
+                any_sa(&mut rnd, a, b, ifidx);
+            }
+            let dst = old[0].tdb_dst.get().sa_family();
+            let v6 = rnd(2) == 0;
+            let af = if v6 { AF_INET6 } else { AF_INET };
+            let p = any_packet(&mut rnd, v6);
+            // A header in place is one this file reads without a look at its length.
+            let whole = p.len() >= if v6 { 40 } else { 20 };
+            let tunalready = whole && af == dst && rnd(6) == 0;
+            let setdf = [IPSP_DF_INHERIT, IPSP_DF_ON, IPSP_DF_OFF][rnd(3) as usize];
+            for (word, bound, on, off) in [
+                (&ESP_ENABLE, 32, 1, 0),
+                (&AH_ENABLE, 32, 1, 0),
+                (&IPCOMP_ENABLE, 8, 1, 0),
+                (&UDPENCAP_ENABLE, 32, 1, 0),
+                (&UDPENCAP_PORT, 32, 4500, 0),
+            ] {
+                word.store(if rnd(bound) == 0 { off } else { on }, Ordering::Relaxed);
+            }
+            let refuse = (rnd(32) == 0).then(|| rnd(2) as u32);
+            let what = || {
+                std::format!(
+                    "packet {n}: {p:02x?} {tunalready} {setdf} {:?} {:?} {:?} {:#x}",
+                    old.map(|t| t.tdb_src.get()),
+                    old.map(|t| t.tdb_dst.get()),
+                    old.map(|t| t.tdb_sproto.get()),
+                    old[0].tdb_flags.get(),
+                )
+            };
+
+            REFUSE.set(refuse);
+            let was = legacy_stats();
+            let m = chain(&p);
+            let r = locked(|| ipsp_process_packet(m, old[0], i32::from(af), tunalready, setdf));
+            let counted = since(&was, &legacy_stats());
+            let theirs = wire.take();
+
+            REFUSE.set(refuse);
+            let was = stats();
+            let m = unpark(chain(&p));
+            let ours = locked(|| {
+                lend_detached(|net| {
+                    native::ipsp_process_packet(m, &new[0], i32::from(af), tunalready, setdf, net)
+                })
+            });
+            REFUSE.set(None);
+            assert_eq!(ours, r, "{}", what());
+            assert_eq!(since(&was, &stats()), counted, "{}", what());
+            let ours = wire.take();
+            assert_eq!(ours.len(), theirs.len(), "{}", what());
+            for (x, y) in ours.iter().zip(&theirs) {
+                assert_eq!((x.what, &x.tags), (y.what, &y.tags), "{}", what());
+                assert!(
+                    alike(&x.bytes, &y.bytes, true),
+                    "{}: {:02x?} {:02x?}",
+                    what(),
+                    x.bytes,
+                    y.bytes
+                );
+            }
+            for (a, b) in old.into_iter().zip(&new) {
+                assert_eq!(marks(b), legacy_marks(a), "{}", what());
+            }
+
+            match r {
+                Ok(()) => {
+                    left[0] += u32::from(!ours.is_empty());
+                    left[1] += u32::from(ours.first().is_some_and(|s| s.tags.len() == 2));
+                    left[2] += u32::from(ours.len() > 1);
+                }
+                Err(e) => match errors.iter_mut().find(|(x, _)| *x == e) {
+                    Some((_, n)) => *n += 1,
+                    None => errors.push((e, 1)),
+                },
+            }
+        }
+        assert!(
+            left[0] > 3000 && left[1] > 500 && left[2] > 50,
+            "{left:?} {errors:?}"
+        );
+        for e in [
+            Errno::EHOSTUNREACH,
+            Errno::ENXIO,
+            Errno::EPFNOSUPPORT,
+            Errno::ENOBUFS,
+            Errno::EINVAL,
+            Errno::EMSGSIZE,
+        ] {
+            let n = errors.iter().find(|(x, _)| *x == e).map_or(0, |(_, n)| *n);
+            assert!(n > 10, "{e:?}: {errors:?}");
+        }
+
+        assert_eq!(MBUFPL.nout(), mbufs, "no packet is kept");
+
+        for (word, default) in [
+            (&ESP_ENABLE, 1),
+            (&AH_ENABLE, 1),
+            (&IPCOMP_ENABLE, 0),
+            (&UDPENCAP_ENABLE, 1),
+            (&UDPENCAP_PORT, 4500),
+        ] {
+            word.store(default, Ordering::Relaxed);
+        }
+        // `bsd`'s SAs are this test's memory; the kernel's go back to the process's pool.
+        let used = ki::TDB_POOL.nout();
+        ki::tdb_unbundle(&new[0]);
+        writing(|w| new.iter().for_each(|b| ki::tdb_set_tag(w, b, 0)));
+        locked(|| drop(new));
+        assert_eq!(ki::TDB_POOL.nout() + 2, used, "the kernel's SAs went back");
+        ipsp_reset();
+    }
+
+    #[test]
+    fn the_headers_of_an_sa_have_the_same_size() {
+        let _g = crate::netinet::ip_input::tests::setup();
+        ipsp_reset();
+        let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        let mut rnd = random(0x6c2c);
+        let (a, b) = (tdb_alloc(0), ki::tdb_alloc(0));
+        let mut sizes = [0; 2];
+        for n in 0..4_000 {
+            any_sa(&mut rnd, a, &b, 1);
+            let enc = [
+                None,
+                Some(&enc_xform_null),
+                Some(&enc_xform_3des),
+                Some(&enc_xform_aes),
+                Some(&enc_xform_aes_gcm),
+            ][rnd(5) as usize];
+            let auth = [
+                None,
+                Some(&auth_hash_hmac_sha1_96),
+                Some(&auth_hash_hmac_sha2_256_128),
+                Some(&auth_hash_hmac_sha2_512_256),
+                Some(&auth_hash_gmac_aes_128),
+            ][rnd(5) as usize];
+            let ivlen = [0, 8, 16][rnd(3) as usize];
+            a.tdb_encalgxform.set(enc);
+            a.tdb_authalgxform.set(auth);
+            a.tdb_ivlen.set(ivlen);
+            writing(|w| {
+                let n = b.n.get_mut(w);
+                n.tdb_encalgxform = enc;
+                n.tdb_authalgxform = auth;
+                n.tdb_ivlen = ivlen;
+            });
+            let ours = locked(|| lend_detached(|net| native::ipsec_hdrsz(&b, &net.reader())));
+            let theirs = ipsec_hdrsz(a);
+            assert_eq!(
+                ours.map_or(-1, |n| n as isize),
+                theirs,
+                "SA {n}: {} {:#x} {ivlen}",
+                a.tdb_sproto.get(),
+                a.tdb_flags.get()
+            );
+            sizes[usize::from(theirs == -1)] += 1;
+        }
+        assert!(sizes.iter().all(|&n| n > 500), "{sizes:?}");
+        writing(|w| ki::tdb_set_tag(w, &b, 0));
+        locked(|| drop(b));
+        ipsp_reset();
+    }
+}
 /* </TESTS> */

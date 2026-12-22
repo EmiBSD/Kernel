@@ -1238,5 +1238,149 @@ mod tests {
             "{taken:?}"
         );
     }
+
+    /// The kernel's `ipip_output` against this file's, which runs the image: the same random
+    /// packets into the same random tunnels with the same answers, packets, counters and
+    /// bytes on the SA; an outer `ip_id` is each side's own. Goes with this file's output.
+    #[test]
+    fn the_kernel_s_encapsulation_does_the_same() {
+        use crate::netinet::ip_ipsp::{XF_ESP, Xformsw};
+        use crate::netinet::ipsec_output::ipsec_diff::{alike, random, su4, su6};
+        use crate::sys::mbuf::unpark;
+        use hal::sync::netlock::lend_detached;
+        use kernel::netinet::ip_ipip as native;
+        use kernel::netinet::ip_ipsp as ki;
+
+        static ROW: Xformsw = Xformsw {
+            xf_type: XF_IP4,
+            xf_flags: 0,
+            xf_name: "IPv4 Simple Encapsulation",
+            xf_attach: ipe4_attach,
+            xf_init: ipe4_init,
+            xf_zeroize: ipe4_zeroize,
+            xf_input: ipe4_input,
+            xf_output: None,
+        };
+        static OTHER: Xformsw = Xformsw {
+            xf_type: XF_ESP,
+            ..ROW
+        };
+
+        let _g = setup();
+        let ifp = crate::netinet::ip_input::tests::test_ether();
+        let idx = ifp.if_index.get();
+        // Made once for the process: a later call's EBUSY leaves the pool as it is.
+        let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        let (a, b) = (Tdb::new(), ki::tdb_alloc(0));
+
+        let legacy_stats = || core::array::from_fn(|i| IPIPCOUNTERS[i].load(Ordering::Relaxed));
+        let gain = |a: [u64; IPIPS_NCOUNTERS], b: [u64; IPIPS_NCOUNTERS]| -> Vec<u64> {
+            b.iter().zip(a).map(|(b, a)| b - a).collect()
+        };
+        let mut rnd = random(0x6c2c);
+        // What went into an IPv4 or an IPv6 packet, by its own family; and what was refused.
+        let mut taken = [[0u32; 2]; 2];
+        let mut errors = [0u32; 3];
+        for n in 0..4000 {
+            let out6 = rnd(2) == 0;
+            let addr = |rnd: &mut dyn FnMut(u64) -> u64, host| match (rnd(12), out6) {
+                (0, _) => su4([0; 4]),
+                (1, _) => su6(In6Addr::default(), 0),
+                (2, _) if rnd(2) == 0 => SockaddrUnion::new(),
+                (_, false) => su4([10, 0, 2, host]),
+                (3..6, true) => su6(
+                    a6([0xfe80, 0, 0, 0, 0, 0, 0, host.into()]),
+                    [0, idx, idx + 99][rnd(3) as usize],
+                ),
+                (_, true) => su6(a6([0x2001, 0xdb8, 0, 0, 0, 0, 0, host.into()]), 0),
+            };
+            let (src, dst) = (addr(&mut rnd, 1), addr(&mut rnd, 2));
+            let ip4 = rnd(2) == 0;
+            a.tdb_src.set(src);
+            a.tdb_dst.set(dst);
+            a.tdb_xform.set(Some(if ip4 { &ROW } else { &OTHER }));
+            locked(|| {
+                lend_detached(|net| {
+                    let mut w = net.writer();
+                    let n = b.n.get_mut(&mut w);
+                    (n.tdb_src, n.tdb_dst) = (src, dst);
+                    n.tdb_xform = ip4.then_some(&native::IPE4);
+                });
+            });
+
+            let v6 = rnd(2) == 0;
+            let tos = rnd(256) as u8;
+            let mut p = if v6 {
+                // Addresses of a zone, with their interface in the second word.
+                let mut zone = || match rnd(4) {
+                    0 => a6([0xfe80, idx as u16, 0, 0, 0, 0, 0, 5]),
+                    1 => a6([0xff02, idx as u16, 0, 0, 0, 0, 0, 1]),
+                    2 => a6([0xfe80, 0, 0, 0, 0, 0, 0, 5]),
+                    _ => a6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 7]),
+                };
+                let (src, dst) = (zone(), zone());
+                ip6_packet(tos, src, dst)
+            } else {
+                ip4_packet(tos)
+            };
+            p.extend((0..rnd(60)).map(|i| i as u8));
+            if rnd(4) == 0 {
+                let at = rnd(p.len() as u64) as usize;
+                p[at] ^= 1 << rnd(8);
+            }
+            // Cut short, but not under what this file reads without a look at the length.
+            if rnd(8) == 0 {
+                p.truncate(rnd(p.len() as u64) as usize);
+            }
+            let least = if p.first().is_some_and(|v| v >> 4 == 6) {
+                40
+            } else {
+                8
+            };
+            if p.len() < least {
+                p.resize(least, 0);
+            }
+
+            let s0 = legacy_stats();
+            let mut mp = Some(test_packet(&p));
+            let r = locked(|| ipip_output(&mut mp, &a));
+            let theirs = (r, mp.map(bytes));
+            let counted = gain(s0, legacy_stats());
+            m_freem(mp);
+
+            let s0 = native::IPIPSTAT.read();
+            let m = unpark(test_packet(&p));
+            let r = locked(|| lend_detached(|net| native::ipip_output(m, &b, &net.reader())));
+            let ours = r.map(|m| bytes(&m));
+            let what = || std::format!("packet {n}: {p:02x?} {src:?} {dst:?}");
+            assert_eq!(gain(s0, native::IPIPSTAT.read()), counted, "{}", what());
+            assert_eq!(
+                b.tdb_cur_bytes.load(Ordering::Relaxed),
+                a.tdb_cur_bytes.get(),
+                "{}",
+                what()
+            );
+            match (ours, theirs) {
+                (Ok(x), (Ok(()), Some(y))) => {
+                    assert!(alike(&x, &y, false), "{}: {x:02x?} {y:02x?}", what());
+                    let v6 = p[0] >> 4 == 6;
+                    taken[usize::from(x[0] >> 4 == 6)][usize::from(v6)] += 1;
+                }
+                (Err(x), (Err(y), None)) => {
+                    assert_eq!(x, y, "{}", what());
+                    errors[match x {
+                        Errno::EINVAL => 0,
+                        Errno::EAFNOSUPPORT => 1,
+                        Errno::EPFNOSUPPORT => 2,
+                        _ => panic!("{x:?}: {}", what()),
+                    }] += 1;
+                }
+                (ours, theirs) => panic!("{}: {ours:?} {theirs:?}", what()),
+            }
+        }
+        assert!(taken.iter().flatten().all(|&n| n > 100), "{taken:?}");
+        assert!(errors.iter().all(|&n| n > 20), "{errors:?}");
+        locked(|| drop(b));
+    }
 }
 /* </TESTS> */
