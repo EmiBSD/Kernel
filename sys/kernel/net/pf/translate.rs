@@ -65,7 +65,8 @@
 //!   and the segment's length with them. The C adds 2 to the length for the SACK-permitted
 //!   option and writes `th_off = tlen >> 2` (`pf.c:3658-3661, 3727`): the header of the SYN
 //!   pf rebuilds from a cookie (`pf_syncookies.c:370`, its one caller with `sack`) ends
-//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md`).
+//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498).
+//!   Fixed by the user's decision 61: it is seen on the wire, from N8.7 on.
 //! - `pf_translate_af` and `pf_change_icmp_af` fail when the new header cannot be written for
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
 //!   back; the C ignores that last failure and sends the packet with the old header under a
@@ -950,7 +951,9 @@ mod tests {
     };
     use crate::net::pf::pfvar_priv::testpf;
     use crate::netinet::ip_input::ip_send_test_take;
+    use crate::netinet::ip_output::in_proto_cksum_out;
     use crate::netinet6::ip6_input::ip6_send_test_take;
+    use crate::netinet6::ip6_output::in6_proto_cksum_out;
 
     const A: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0xff, 0xfe];
     const B: [u8; 16] = [0x20, 1, 0xd, 0xb8, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 0x12, 0x34];
@@ -1447,7 +1450,7 @@ mod tests {
                     sack,
                     ..seg
                 };
-                let m = pf_build_tcp(Some(&r), &t, None).unwrap();
+                let mut m = pf_build_tcp(Some(&r), &t, None).unwrap();
                 let h = m.m_pkthdr();
                 assert_eq!(h.pf.flags.get() & PF_TAG_GENERATED, PF_TAG_GENERATED);
                 assert_eq!((h.pf.tag.get(), h.ph_rtableid.get()), (5, 3));
@@ -1472,6 +1475,15 @@ mod tests {
                     [((20 + opts.len()) / 4 << 4) as u8, 0x12, 0x12, 0x34]
                 );
                 assert_eq!(&th[20..], opts, "the header holds every option");
+                // Every length agrees with the header's, and so does the checksum that the
+                // output fills in over them.
+                assert_eq!(m.m_len().get() as usize, off + usize::from(th[12] >> 4) * 4);
+                if af == AF_INET {
+                    in_proto_cksum_out(&mut m, None);
+                } else {
+                    in6_proto_cksum_out(&mut m, None);
+                }
+                assert_eq!(cksum(&m, af, TCP, off), 0);
             }
         }
         // Neither the system's time to live nor a rule given.
