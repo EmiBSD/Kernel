@@ -934,12 +934,13 @@ mod tests {
     use sysdefs::net::pfkeyv2::{
         SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_PROXY, SADB_EXT_LIFETIME_CURRENT,
         SADB_EXT_LIFETIME_HARD, SADB_FLUSH, SADB_GET, SADB_GETSPI, SADB_IDENTTYPE_FQDN,
-        SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK,
-        SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_PROTOCOL, SADB_X_EXT_RDOMAIN,
-        SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK,
-        SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAddress, SadbIdent, SadbKey,
-        SadbLifetime, SadbProtocol, SadbSpirange, SadbXIface, SadbXRdomain, SadbXTag, SadbXTap,
-        SadbXUdpencap,
+        SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_COUNTER, SADB_X_EXT_DST_FLOW,
+        SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_LIFETIME_LASTUSE,
+        SADB_X_EXT_PROTOCOL, SADB_X_EXT_RDOMAIN, SADB_X_EXT_REPLAY, SADB_X_EXT_SA2,
+        SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SADB_X_EXT_TAP,
+        SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAddress, SadbIdent, SadbKey, SadbLifetime,
+        SadbProtocol, SadbSpirange, SadbXCounter, SadbXIface, SadbXRdomain, SadbXReplay, SadbXTag,
+        SadbXTap, SadbXUdpencap,
     };
     use sysdefs::netinet::ip_ipsp::{
         SENT_IP4, TDBF_SOFT_BYTES, TDBF_TIMER, TDBF_TUNNELING, TdbCounters,
@@ -1698,6 +1699,46 @@ mod tests {
         empty(0);
         assert_eq!(known(b"mail"), 0, "the SA's tag went with it");
         assert_eq!(TDB_POOL.nout(), out);
+        p.done();
+    }
+
+    /// What the parser lets into a request and the answer may not carry: the request is
+    /// carried out, the write says `EPERM` and nobody is told (docs/OPENBSD_BUGS.md row 781).
+    #[test]
+    fn an_answer_that_may_not_go_out_comes_after_the_sa() {
+        let p = Proc::new();
+        let replay = |b: Builder| b.ext(SADB_X_EXT_REPLAY, &SadbXReplay::default(), &[]);
+        let counter = |b: Builder| b.ext(SADB_X_EXT_COUNTER, &SadbXCounter::default(), &[]);
+        let last = |b: Builder| lifetime(b, SADB_X_EXT_LIFETIME_LASTUSE, [0, 0, 0, 9]);
+        let new = |spi: u32| key(add(&p, TCP, spi), SADB_EXT_KEY_AUTH, b"secret");
+        for (spi, b) in
+            (0x1000..).zip([replay(new(0x1000)), counter(new(0x1001)), last(new(0x1002))])
+        {
+            p.refused(b, Errno::EPERM);
+            assert!(found(0, TCP, spi, B).is_some(), "{spi:x}");
+        }
+        for (n, more) in (1..).zip([&replay as &dyn Fn(Builder) -> Builder, &counter]) {
+            let b = lifetime(
+                update(&p, TCP, 0x1000),
+                SADB_EXT_LIFETIME_HARD,
+                [n, 0, 0, 0],
+            );
+            p.refused(more(b), Errno::EPERM);
+            let tdb = found(0, TCP, 0x1000, B).expect("the SA");
+            let bound = net_locked(|net| tdb.n.get(net).tdb_exp_allocations);
+            assert_eq!(u64::from(bound), n);
+        }
+        // An update has no place for a last use: the parser's refusal, nothing done.
+        let b = lifetime(
+            update(&p, TCP, 0x1000),
+            SADB_EXT_LIFETIME_HARD,
+            [9, 0, 0, 0],
+        );
+        p.refused(last(b), Errno::EINVAL);
+        let tdb = found(0, TCP, 0x1000, B).expect("the SA");
+        assert_eq!(net_locked(|net| tdb.n.get(net).tdb_exp_allocations), 2);
+        drop(tdb);
+        empty(0);
         p.done();
     }
 
