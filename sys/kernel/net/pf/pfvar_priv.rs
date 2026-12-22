@@ -168,8 +168,8 @@ use sysdefs::net::pfvar::{
 
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
-    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfStatePeer, PfiKifRef, PfrKtableRef, cstr,
-    made, pf_addr_compare, pf_pool_limit_set,
+    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
+    PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
 };
 
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
@@ -493,8 +493,9 @@ pub struct PfState {
     pub anchor: Option<PfRuleRef>,
     /// `natrule` (`[I]`).
     pub natrule: Option<PfRuleRef>,
-    /// `src_nodes` (`[I]`).
-    pub src_nodes: OwnedList<PfSnHead>,
+    /// `src_nodes` (`[I]`; read through [`PfState::src_nodes`], which leaves out the items
+    /// whose node was taken).
+    src_nodes: OwnedList<PfSnHead>,
     /// `key[2]`: stack and wire, each set once by `pf_state_key_attach` (one load-acquire a
     /// read, where the C's is a plain load).
     pub key: [OnceStatic<PfStateKeyRef>; 2],
@@ -555,6 +556,24 @@ impl PfState {
         st.timeout.set(timeout);
         st.state_flags.set(state_flags);
         st
+    }
+
+    /// The state's source nodes (`SLIST_FOREACH(sni, &st->src_nodes, next)`, `sni->sn`), but
+    /// for those `pf_state_rm_src_node` took.
+    pub fn src_nodes(&self) -> impl Iterator<Item = &PfSrcNodeRef> {
+        self.src_nodes.iter().filter_map(PfSnItem::live)
+    }
+
+    /// `pf_state_rm_src_node`: takes `sn` from the state, which counts one state less.
+    /// Nothing for a state that does not have it.
+    pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
+        for sni in self.src_nodes.iter() {
+            if sni.live().is_some_and(|have| core::ptr::eq(&**have, sn)) {
+                sni.set_gone(pf);
+                let states = &sn.run.get(&**pf).states;
+                states.set(states.get().wrapping_sub(1));
+            }
+        }
     }
 
     /// `st->timeout`, read with no lock (the C's plain load).

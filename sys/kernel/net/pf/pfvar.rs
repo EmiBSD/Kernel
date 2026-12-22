@@ -145,14 +145,16 @@
 //!   [`PfLimitedPool`], the pools being of different types), `limit` and `limit_new` relaxed
 //!   words (`if_pfsync.c:940` reads `limit` with no lock).
 //! - `pf_rule_item`, `pf_sn_item`: `PoolBox`es owned by their state's lists (`[I]`, built
-//!   before the state is inserted), each holding its rule's or source node's handle.
+//!   before the state is inserted), each holding its rule's or source node's handle; a source
+//!   node taken from a state that lives on (`pf_state_rm_src_node`) leaves its item on the
+//!   list, marked, since packets read the list with no lock ([`PfSnItem::live`]).
 //! - `pf_state_peer` ([`PfStatePeer`]): written on the packet path under the state lock
 //!   shared (`pf_tcp_track`), so relaxed words (the C's races); `scrub` set once
 //!   (`pf_normalize_tcp_init`, before the state is shared), its members relaxed words too.
 
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::owned::OwnedEntry;
@@ -917,9 +919,37 @@ hal::owned_adapter!(
 /// `struct pf_sn_item`: one of a state's source nodes, owned by its list.
 pub struct PfSnItem {
     /// `next`.
-    pub next: OwnedEntry<PfSnItem>,
+    next: OwnedEntry<PfSnItem>,
     /// `sn`.
-    pub sn: PfSrcNodeRef,
+    sn: PfSrcNodeRef,
+    /// The node was taken from the state (`pf_state_rm_src_node`), written under PF, read
+    /// with none. The C unlinks and frees the item, which a packet with a reference of the
+    /// state may be reading (`docs/OPENBSD_BUGS.md` 500): here the item stays, marked, and
+    /// its handle keeps the node's memory until the state's goes.
+    gone: AtomicBool,
+}
+
+impl PfSnItem {
+    /// An item naming `sn`, for a state's list.
+    pub fn new(sn: PfSrcNodeRef) -> Self {
+        Self {
+            next: OwnedEntry::new(),
+            sn,
+            gone: AtomicBool::new(false),
+        }
+    }
+
+    /// The node, unless it was taken from the state.
+    pub fn live(&self) -> Option<&PfSrcNodeRef> {
+        (!self.gone.load(Ordering::Relaxed)).then_some(&self.sn)
+    }
+
+    /// Takes the node from the state, under `PF_LOCK`.
+    pub fn set_gone(&self, _pf: &PfWrite) {
+        // Relaxed: what the mark guards against is counting, not memory; the handle keeps
+        // that.
+        self.gone.store(true, Ordering::Relaxed);
+    }
 }
 
 hal::owned_adapter!(
@@ -1252,12 +1282,23 @@ pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
 /// family, then the address.
 pub fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
-    PoolArc::as_ptr(&a.rule)
+    pf_src_order(&a.rule, a.type_, a.af, &a.addr, b)
+}
+
+/// The same order for a node that is only looked for, against the node `b`.
+pub fn pf_src_order(
+    rule: &PfRuleRef,
+    type_: u8,
+    af: u8,
+    addr: &PfAddr,
+    b: &PfSrcNode,
+) -> CmpOrdering {
+    PoolArc::as_ptr(rule)
         .addr()
         .cmp(&PoolArc::as_ptr(&b.rule).addr())
-        .then(a.type_.cmp(&b.type_))
-        .then(a.af.cmp(&b.af))
-        .then_with(|| pf_addr_compare(&a.addr, &b.addr, a.af))
+        .then(type_.cmp(&b.type_))
+        .then(af.cmp(&b.af))
+        .then_with(|| pf_addr_compare(addr, &b.addr, af))
 }
 
 /// `pf_addr_compare`: IPv4 by its word, IPv6 by its four words from the last, each an

@@ -195,7 +195,7 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
         flags |= PFSTATE_ACK;
     }
     sp.state_flags = htons(flags);
-    if st.src_nodes.first().is_some() {
+    if st.src_nodes().next().is_some() {
         sp.sync_flags |= PFSYNC_FLAG_SRCNODE;
     }
 
