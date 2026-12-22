@@ -110,10 +110,11 @@
 //! ## Deviations
 //! - The default rule is an item of the `pfrule` pool, made once and never given back; the
 //!   C's is a global. `vmstat -m` counts one rule in use more.
-//! - A pool's interface is given back as the pool has it then, which `pf_map_addr` changes to
-//!   the picked table entry's or the source node's: as in the C, the entry's kif loses a
-//!   count of kind `rules` it was never given and the rule's own keeps one for ever
-//!   (`docs/OPENBSD_BUGS.md` 650). No memory follows a count here.
+//! - The interface a pool gives back is the one the rule named, which `pf_kif_setup` counted.
+//!   The C gives back whichever the pool has then, the picked table entry's or a source node's
+//!   once an address was chosen: that one loses a count of kind `rules` it was never given,
+//!   the rule's own keeps one for ever, and both show in DIOCIGETIFACES
+//!   (`docs/OPENBSD_BUGS.md` 650, fixed by the user's decision 63).
 //! - `pf_calc_skip_steps` counts a handle per skip step it writes (the slot keeps the rule it
 //!   names, `pfvar.rs`), one per rule and field, when a ruleset is loaded; the C stores
 //!   pointers. The walk reads them with no count.
@@ -561,13 +562,16 @@ pub fn pf_rm_rule(w: &mut PfWrite, q: Option<&PinList<PfRuleEntries>>, rule: &Pf
     if q.is_none() {
         detach_tables(w, rule);
     }
-    for kif in [&rule.rcv_kif, &rule.kif].into_iter().flatten() {
+    for kif in [&rule.rcv_kif, &rule.kif]
+        .into_iter()
+        .chain(pools.map(|p| &p.kif))
+        .flatten()
+    {
         pfi_kif_unref(w, kif, PFI_KIF_REF_RULE);
     }
     for pool in pools {
-        if let Some(kif) = pool.run.get(&**w).kif.take() {
-            pfi_kif_unref(w, &kif, PFI_KIF_REF_RULE);
-        }
+        // The last pick, which has no count.
+        drop(pool.run.get(&**w).kif.take());
     }
     if let Some(anchor) = &rule.anchor {
         pf_remove_anchor(w, anchor);
@@ -781,7 +785,7 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_if::pfi_kif_ref;
+    use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref};
     use crate::net::pf::pf_ruleset::{
         pf_anchor_setup, pf_find_anchor, pf_find_or_create_ruleset, pf_main_ruleset,
         pf_remove_if_empty_ruleset,
@@ -1121,6 +1125,34 @@ mod tests {
         assert!(q.is_empty(&**w));
         pf_remove_if_empty_ruleset(w, rs.clone());
         assert_eq!(PoolArc::count(&rs), 1);
+    }
+
+    /// Its pools' picks are no counts of the rule: each of its own interfaces gets back the one
+    /// it was given and leaves, and the ones picked keep theirs, another rule's here.
+    #[test]
+    fn a_rule_gives_back_its_own_interfaces_whatever_its_pools_picked() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        let w = &mut pf;
+        let main = pf_main_ruleset().unwrap();
+        let q = PinList::<PfRuleEntries>::new();
+        let other = pfi_kif_get(w, b"em9").unwrap();
+        pfi_kif_ref(w, &other, PFI_KIF_REF_RULE);
+        let (r, held) = testrule::full(w, main, false);
+        pf_rule_link(w, &q, &r);
+        for pool in [&r.rdr, &r.nat, &r.route] {
+            drop(pool.run.get(&**w).kif.replace(Some(other.clone())));
+        }
+        assert!(held.all(w), "the picks counted nothing");
+
+        pf_rm_rule(w, Some(&q), &r);
+        assert!(held.none(w), "{:?}", held.count(w));
+        assert_eq!(other.run.get(&**w).pfik_rules.get(), 1);
+        assert!(other.pfik_tree.is_linked());
+        // The tree's and this one.
+        assert_eq!(PoolArc::count(&other), 2);
+        pfi_kif_unref(w, &other, PFI_KIF_REF_RULE);
+        assert!(!other.pfik_tree.is_linked());
     }
 
     #[test]

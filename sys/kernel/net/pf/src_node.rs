@@ -170,7 +170,9 @@ pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> 
 
 /// `pf_insert_src_node`: `sn` the node that tracks the source `src` of family `af` for
 /// `rule` and the kind `type_` (`PF_SN_*`): the one given, or the tree's, or a new one, with
-/// the address `raddr` the source is mapped to and the interface `kif` it goes out of.
+/// the address `raddr` the source is mapped to and the interface `kif` it goes out of (a
+/// pool's [`PfPool::chosen_kif`](super::pfvar::PfPool::chosen_kif)), on which the node takes a
+/// count of its own.
 /// `false` when the rule may track no more sources, when there is no memory, and when a node
 /// that was there has as many states as the rule allows one (`sn` is that node then).
 #[must_use]
