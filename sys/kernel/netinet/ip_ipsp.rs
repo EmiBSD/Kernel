@@ -2521,6 +2521,11 @@ pub(crate) mod testipsec {
         turn
     }
 
+    /// An SA no pool placed, of which there is no handle to have.
+    pub(crate) fn sa_of_no_pool() -> Box<Tdb> {
+        Box::new(Tdb::new(0, 0))
+    }
+
     /// The SAs key management was asked for on this thread since the last call.
     pub(crate) fn acquired() -> Vec<Acquired> {
         ACQUIRED.with(|a| core::mem::take(&mut *a.borrow_mut()))

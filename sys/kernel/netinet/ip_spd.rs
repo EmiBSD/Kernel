@@ -1002,7 +1002,14 @@ fn ipsp_spd_inp(
     if seclevel.is_some_and(|sl| !bypassed(*sl) && !at_level(*sl, IPSEC_LEVEL_AVAIL)) {
         return Err(SpdError::Drop); // Silently drop packet.
     }
-    Ok(tdb.filter(|_| want_tdb).and_then(PoolArc::from_ref))
+    let Some(tdb) = tdb.filter(|_| want_tdb) else {
+        return Ok(None);
+    };
+    // `Ok(None)` for an SA there is would send in the clear a packet that needs it.
+    let Some(tdb) = PoolArc::from_ref(tdb) else {
+        kpanic(format_args!("ipsp_spd_inp: a tdb of no pool"));
+    };
+    Ok(Some(tdb))
 }
 
 /// `ipsec_get_acquire`: the pending acquire of sequence number `seq` and the policy that wants
@@ -1057,7 +1064,9 @@ mod tests {
 
     use super::*;
     use crate::net::mbuf::{MBUFPL, MTAGPL, MbufBox, m_devget};
-    use crate::netinet::ip_ipsp::testipsec::{self, acquired, on_acquire, put, sa, su};
+    use crate::netinet::ip_ipsp::testipsec::{
+        self, acquired, on_acquire, put, sa, sa_of_no_pool, su,
+    };
     use crate::netinet::ip_ipsp::{
         IpsecId, IpsecIdsNew, IpsecInit, IpsecXform, TDB_POOL, TdbN, gettdb, ipsp_ids_insert,
         tdb_bundle, tdb_delete,
@@ -1617,6 +1626,15 @@ mod tests {
             net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
         }
         assert_eq!(nout(), before);
+    }
+
+    #[test]
+    #[should_panic(expected = "ipsp_spd_inp: a tdb of no pool")]
+    fn an_sa_without_a_reference_is_never_no_ipsec() {
+        testutil::install();
+        let tdb = sa_of_no_pool();
+        assert!(matches!(ipsp_spd_inp(None, Some(&tdb), false), Ok(None)));
+        let _ = ipsp_spd_inp(None, Some(&tdb), true);
     }
 
     #[test]
