@@ -124,6 +124,9 @@
 //!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
 //! - Kept as the C has it, since a peer sees it: without ESN the sender's 32-bit number goes
 //!   back to 0 after 2^32 - 1 packets, and the SA with it is of no more use (row 758).
+//! - Kept too, a gap in what is authenticated: with AES-GMAC and ESN the software driver
+//!   (`crypto/cryptosoft.rs`) leaves the first four bytes of the payload out of the hash, on
+//!   both sides, so whoever is on the path can change them (row 759, the user's decision).
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
@@ -2127,13 +2130,13 @@ mod tests {
                     let body = [iv, cipher].concat();
                     run(v.name, SADB_X_EALG_AESGCM16, &k, &aad, &body, &tag)
                 };
-                // The one the draft shows whole: a DNS query from 192.168.1.2.
+                // The draft's DNS query from 192.168.1.2, 4 bytes shorter than its own IP header
+                // says, before a padding of 1, 2 and the next header 1.
                 if v.name.ends_with("page 6") {
                     let want = "45000048699a000080114db7c0a80102c0a801010a9bf15638d3010000010000
                                 00000000045f736970045f756470037369700963796265726369747902646b00
-                                0021000100000000";
-                    assert_eq!(got.len(), 20 + 72);
-                    assert_eq!(got[20..60], hex(want)[..40]);
+                                00210001";
+                    assert_eq!(got[20..], hex(want));
                     assert_eq!(got[9], 1);
                 }
             }
@@ -2148,7 +2151,7 @@ mod tests {
             // An echo request of 84 bytes; the padding is 1, 2 and the next header IPv4.
             assert_eq!(got[20..], hex(v.plain)[..84]);
             assert_eq!(got[9], 4);
-            assert_eq!(ran, 16);
+            assert_eq!(ran, 18, "the 17 of the draft and the RFC's");
             all_back();
         }
 
@@ -2196,7 +2199,8 @@ mod tests {
 
         /// A bit changed anywhere from the SPI to the authenticator, and the packet cut short:
         /// nothing is delivered, and neither the window nor (U1, row 750 of
-        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it.
+        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it. The one gap, which is the
+        /// C's, has the next test.
         #[test]
         fn a_forged_packet_is_dropped_and_leaves_the_sa_as_it_was() {
             let _t = setup();
@@ -2223,6 +2227,9 @@ mod tests {
                         assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                     };
                     for bit in 20 * 8..sealed.len() * 8 {
+                        if s == GMAC && esn && UNCOVERED.contains(&(bit / 8)) {
+                            continue;
+                        }
                         let mut bad = sealed.clone();
                         bad[bit / 8] ^= 1 << (bit % 8);
                         let m = chain(&[&bad[..50], &bad[50..]]);
@@ -2253,6 +2260,43 @@ mod tests {
                         counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));
                     assert!(got.is_none() && moved == [(REPLAY, 1)]);
                     assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
+                }
+            }
+            all_back();
+        }
+
+        /// Where a packet of 20 bytes of IP header, sealed with AES-GMAC and extended sequence
+        /// numbers, is not authenticated: the first four bytes of its payload.
+        const UNCOVERED: core::ops::Range<usize> = 36..40;
+
+        /// Row 759 of `docs/OPENBSD_BUGS.md`, kept as the C has it until the user decides: with
+        /// AES-GMAC and extended sequence numbers the software driver's hash steps over eight
+        /// bytes, the last four of the IV, which the nonce covers, and the first four of the
+        /// payload, which nothing does. Without extended numbers there is no gap, and the other
+        /// combined modes encrypt the payload under the authenticator.
+        #[test]
+        fn aes_gmac_with_extended_numbers_leaves_four_bytes_open() {
+            let _t = setup();
+            for len in [20usize, 28, 36] {
+                let s = suite(SADB_X_EALG_AESGMAC, len, 0, 0);
+                let clear = pattern(20 + 37);
+                for esn in [false, true] {
+                    let sealed = contents(&send(&esp(s, esn), chain(&[&clear]), 20).expect("sent"));
+                    for bit in UNCOVERED.start * 8..UNCOVERED.end * 8 {
+                        let (at, flip) = (bit / 8, 1 << (bit % 8));
+                        let mut bad = sealed.clone();
+                        bad[at] ^= flip;
+                        let rx = esp(s, esn);
+                        let (got, moved) =
+                            counted(&ESPCOUNTERS, || receive(&rx, chain(&[&bad]), 20));
+                        if !esn {
+                            assert!(got.is_none() && moved == [(BADAUTH, 1)]);
+                            continue;
+                        }
+                        let mut forged = clear.clone();
+                        forged[at - 16] ^= flip;
+                        assert_eq!(contents(&got.expect("the C takes it")), forged);
+                    }
                 }
             }
             all_back();
@@ -2640,9 +2684,14 @@ mod tests {
                     SADB_X_AALG_SHA2_256,
                     SADB_X_AALG_SHA2_384,
                     SADB_X_AALG_SHA2_512,
+                    // A combined mode's without its cipher: below.
+                    SADB_X_AALG_AES128GMAC,
+                    SADB_X_AALG_AES192GMAC,
+                    SADB_X_AALG_AES256GMAC,
+                    SADB_X_AALG_CHACHA20POLY1305,
                 ]
                 .contains(&alg);
-                let any = [16, 20, 32, 48, 64]
+                let any = [16, 20, 28, 32, 36, 48, 64]
                     .iter()
                     .any(|len| try_init(suite(0, 0, alg, *len)).is_ok());
                 assert_eq!(any, known, "authenticator {alg}");
@@ -2693,6 +2742,22 @@ mod tests {
             assert_eq!(try_init(suite(SADB_X_EALG_AESGMAC, 21, 0, 0)), Ok(()));
             let tdb = esp(suite(SADB_X_EALG_AESGMAC, 21, 0, 0), false);
             assert!(send(&tdb, packet(&[60]), 20).is_err());
+
+            // Nor does any through the authenticator of a combined mode alone, which the C's
+            // `init` and the framework's session take too: the request has no cipher to go with.
+            for (alg, len) in [
+                (SADB_X_AALG_AES128GMAC, 20),
+                (SADB_X_AALG_AES192GMAC, 28),
+                (SADB_X_AALG_AES256GMAC, 36),
+                (SADB_X_AALG_CHACHA20POLY1305, 36),
+            ] {
+                let tdb = esp(suite(0, 0, alg, len), false);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || send(&tdb, packet(&[60]), 20));
+                assert_eq!(got.err(), Some(Errno::EINVAL));
+                assert_eq!(moved, [(NOXFORM, 1)]);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || receive(&tdb, packet(&[80]), 20));
+                assert!(got.is_none() && moved == [(NOXFORM, 1)]);
+            }
 
             // No transform has the number.
             let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_ESP));

@@ -3323,6 +3323,7 @@ mod tests {
         assert_eq!(t.tdb_cur_bytes.load(Ordering::Relaxed), 150);
         assert_eq!(expired(), []);
         net(|net| tdb_delete(net, &t));
+        drop(t);
 
         // Both: a byte short of each limit, at it, past it.
         let t = limited(TDBF_BYTES | TDBF_SOFT_BYTES, 1000, 2000);

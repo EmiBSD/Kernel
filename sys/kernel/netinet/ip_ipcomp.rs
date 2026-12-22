@@ -338,7 +338,7 @@ mod tests {
     use crate::crypto::crypto::{crypto_freesession, crypto_unregister};
     use crate::crypto::cryptodev::CRYPTO_DEFLATE_COMP;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern};
-    use crate::net::mbuf::{M_COPYALL, MAXMCLBYTES, m_copym};
+    use crate::net::mbuf::{M_COPYALL, MAXMCLBYTES, MHLEN, m_copym};
     use crate::netinet::ip_esp::testxform::{chain, counted, enc_tapped, net, setup, shared, su6};
     use crate::netinet::ip_ipsp::testipsec::{expired, put, sa, su};
     use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_alloc, tdb_init};
@@ -676,13 +676,17 @@ mod tests {
     fn without_memory_the_packet_is_dropped() {
         let _t = setup();
         let tdb = comp(su(2));
-        let clear = [pattern(20), text(1400)].concat();
+        // What does not compress comes first and is longer than an mbuf, so that one that is
+        // full stays full, and the header needs another.
+        let noise = XorShift::new(6).bytes(400);
+        let clear = [pattern(20), noise, text(1000)].concat();
         let sealed = contents(&send(&tdb, chain(&[&clear]), 20).expect("sent"));
         let mut seen = [0u32; IPCOMPS_NCOUNTERS];
         for (sending, lens) in [
             (true, &[1420usize][..]),
             (true, &[20, 1400]),
             (true, &[20, 100, 1300]),
+            (true, &[MHLEN, 1420 - MHLEN]),
             (false, &[0]),
         ] {
             let (from, to) = if sending {

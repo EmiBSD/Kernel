@@ -1805,7 +1805,7 @@ mod tests {
         use crate::netinet::ip_ipcomp::{ipcomp_input, ipcomp_output};
         use crate::netinet::ip_ipsp::XF_IPCOMP;
         use crate::netinet::ipsec_input::{ESPCOUNTERS, IPCOMPCOUNTERS, IPSECCOUNTERS};
-        use crate::sys::mbuf::{park, unpark};
+        use crate::sys::mbuf::{MHLEN, park, unpark};
 
         const SPI: u32 = 0x4321;
         const IBYTES: usize = EspstatCounters::EspsIbytes as usize;
@@ -1825,6 +1825,14 @@ mod tests {
             fn bytes(&mut self, n: usize) -> Vec<u8> {
                 (0..n).map(|_| self.below(256) as u8).collect()
             }
+        }
+
+        /// A packet of `p`: what its first mbuf does not hold follows in others.
+        fn long_packet(p: &[u8]) -> &'static Mbuf {
+            let (first, rest) = p.split_at(p.len().min(MHLEN));
+            let m = test_packet(first);
+            m_copyback(m, first.len() as i32, rest, M_DONTWAIT).expect("mbufs");
+            m
         }
 
         /// The algorithms of an SA: a cipher and an authenticator with their keys' lengths, or
@@ -1929,7 +1937,7 @@ mod tests {
 
             /// The packet `p` through the running transform, off the wire of `ifp`.
             fn send_here(&self, ifp: &'static Ifnet, p: &[u8]) -> Vec<u8> {
-                let m = test_packet(p);
+                let m = long_packet(p);
                 locked(|| {
                     kernel_lock();
                     let r = if self.sproto == IPPROTO_ESP {
@@ -1946,7 +1954,7 @@ mod tests {
 
             /// The same through the kernel's.
             fn send_there(&self, p: &[u8]) -> Vec<u8> {
-                let m = unpark(test_packet(p));
+                let m = unpark(long_packet(p));
                 let m = witness(|net| {
                     if self.sproto == IPPROTO_ESP {
                         ip_esp::EspXform.output(m, &self.there, 20, 9, net)
@@ -1962,7 +1970,7 @@ mod tests {
 
             /// The packet `p`, received on `ifp`, through the running transform.
             fn receive_here(&self, ifp: &'static Ifnet, p: &[u8]) -> (Verdict, Moved) {
-                let m = test_packet(p);
+                let m = long_packet(p);
                 m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
                 let mut mp = Some(m);
                 let read = |c: &[AtomicU64]| -> Vec<u64> {
@@ -1997,7 +2005,7 @@ mod tests {
 
             /// The same through the kernel's.
             fn receive_there(&self, p: &[u8]) -> (Verdict, Moved) {
-                let m = unpark(test_packet(p));
+                let m = unpark(long_packet(p));
                 let own = || match self.sproto {
                     IPPROTO_ESP => all(&ip_esp::ESPCOUNTERS),
                     _ => all(&ip_ipcomp::IPCOMPCOUNTERS),
@@ -2175,15 +2183,15 @@ mod tests {
                 for (esn, rpl) in [(false, 1), (true, 0x2_ffff_ffe0)] {
                     let tx = Pair::new(IPPROTO_ESP, a, esn, rpl);
                     let rx = Pair::new(IPPROTO_ESP, a, esn, rpl.saturating_sub(1).max(1));
-                    let sealed: Vec<Vec<u8>> = (0..48)
+                    let sealed: Vec<Vec<u8>> = (0..96)
                         .map(|_| {
                             let len = 1 + rng.below(90);
                             tx.send_there(&datagram(&rng.bytes(len)))
                         })
                         .collect();
                     let mut forged = 0;
-                    for _ in 0..200 {
-                        let mut p = sealed[rng.below(48)].clone();
+                    for _ in 0..400 {
+                        let mut p = sealed[rng.below(sealed.len())].clone();
                         match rng.below(6) {
                             0 | 1 => {}
                             2 | 3 => {
