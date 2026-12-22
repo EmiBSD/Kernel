@@ -733,3 +733,6 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- Worktree isolation refuses every `git -C reference/emibsd-lz ...`: the LZ text of an inherited module is `bsd`'s own copy, `cargo xtask lz trace` answers the rest (N8.5d).
+- The pre-commit hook runs before the whole compound command that holds the `git commit`: edit and `git add` in one command, commit in the next (N8.5d).
+- `just clippy` stops at the first crate with errors, and other slices' files may hold some: `just cargo clippy -p bsd --target aarch64-emibsd-none-softfloat --features qemu -- --cap-lints warn` shows your own on arm64 all the same (N8.5d).
