@@ -61,10 +61,15 @@
 //! count, no interface and no group takes it off the tree, and its memory goes with the last
 //! handle. A user holds both: its handle keeps the memory, its count keeps the kif known.
 //!
-//! What is here is the life of one kif, what a rule asks of one ([`pfi_kif_match`]), its flags,
-//! its counters and its copies for user space. The attach and detach of interfaces and groups
-//! and the dynamic addresses (all but [`pfi_dynaddr_copyout`]) are N8.5c's run B. Until N8.7
-//! `bsd`'s file runs.
+//! An interface and a group attach to pf when they are made and detach when they go, their
+//! kif known both ways meanwhile. What a rule names `(em0)` or `(egress:network)` is a
+//! *dynamic address*: a table of the anchor `_pf` that holds the addresses the interface, or
+//! the members of the group, have now, on the kif's list. Whatever changes them (an interface
+//! or a group that comes or goes, a member, an address: the hook each interface's kif has
+//! there) ends in [`pfi_kif_update`], which fills the tables of that kif and of its groups
+//! again; a table two operands share is filled once per change.
+//!
+//! Until N8.7 `bsd`'s file runs.
 //!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
@@ -88,6 +93,16 @@
 //!   ways. Each image is made field by field: the C's `memcpy` of a kif carries its pointers
 //!   (`docs/OPENBSD_BUGS.md` 485). They are zero here, but `pfik_ifp`, which base's snmpd
 //!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
+//! - The kif of an interface or a group and its owner hold each other, through the two slots
+//!   and, for an interface, through the task of its address hook, whose argument is the kif:
+//!   the detach takes all of them apart.
+//! - Every function that reads an interface's addresses takes the proof of the net lock; the
+//!   address hook, which its caller gives none, is lent one (`with_net_held`).
+//! - [`pfi_kif_update`] is two levels, the kif's tables and then its groups', where the C
+//!   calls itself: a group's name never ends in a digit (`if_addgroup`) and an interface's
+//!   always does, so a group's kif has no interface and no groups of its own. It holds a
+//!   handle to the dynamic address it updates, and keeps the list of groups by its snapshot.
+//! - The address buffer is out of its cell, by value, while a table is filled from it.
 //! - [`pfi_clear_flags`] holds a handle to the next kif while it clears one, the C's
 //!   `RB_FOREACH_SAFE`.
 //! - [`pfi_dynaddr_copyout`] writes the count into the operand's wire image, given the handle
@@ -98,34 +113,46 @@
 //!   one more row, and `M_PF` counts fewer bytes.
 //! - A packet's kif with no interface matches no group and no `any` rule, where the C reads
 //!   through the null pointer (`docs/OPENBSD_BUGS.md` 476); an interface with no kif adds
-//!   nothing to a status and has nothing to clear (478).
+//!   nothing to a status and has nothing to clear (478); a group with none has no table to
+//!   fill (477); an IPv6 address with no destination gives a `peer` table nothing (480).
+//! - [`pfi_detach_ifnet`] and [`pfi_detach_ifgroup`] of what pf does not know take `PF_LOCK`
+//!   to see it, where the C looks first.
 //! - `pfi_set_flags` and `pfi_clear_flags` take any bits userland gives, `PFI_IFLAG_ANY`
 //!   among them, as the C (`docs/OPENBSD_BUGS.md`).
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicI64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
-use hal::mem::malloc::{M_WAITOK, MArray};
-use hal::mem::pool::{PR_NOWAIT, PR_WAITOK, PoolArc};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::pool::{AnyArc, ArcSlot, PR_NOWAIT, PR_WAITOK, PoolArc};
+use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::ExclGuarded;
 use sysdefs::base::errno::Errno;
-use sysdefs::net::if_::{IFF_LOOPBACK, IFG_ALL, IFNAMSIZ};
+use sysdefs::net::if_::{IFF_BROADCAST, IFF_LOOPBACK, IFF_POINTOPOINT, IFG_ALL, IFNAMSIZ};
 use sysdefs::net::pfvar::{
-    PFI_IFLAG_ANY, PFI_IFLAG_SKIP, PFI_KIF_REF_FLAG, PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE,
-    PFI_KIF_REF_RULE, PFI_KIF_REF_SRCNODE, PFI_KIF_REF_STATE, PfAddr, PfAddrWrapWire, PfStatusWire,
-    PfiKifRefs, PfiKifWire, PfrAddr,
+    PFI_AFLAG_BROADCAST, PFI_AFLAG_NETWORK, PFI_AFLAG_NOALIAS, PFI_AFLAG_PEER, PFI_IFLAG_ANY,
+    PFI_IFLAG_SKIP, PFI_KIF_REF_FLAG, PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PFI_KIF_REF_RULE,
+    PFI_KIF_REF_SRCNODE, PFI_KIF_REF_STATE, PFR_TFLAG_ALLMASK, PfAddr, PfAddrWrapWire,
+    PfStatusWire, PfiKifRefs, PfiKifWire, PfrAddr,
 };
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::LOG_ERR;
 use crate::base::prf::Str;
-use crate::net::if_var::{AtomicCell, Ifnet};
+use crate::base::task::Task;
+use crate::net::if_::{if_addrhook_add, if_addrhook_del, with_net_held};
+use crate::net::if_var::{AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};
 use crate::net::pf::pf_ruleset::dpfprintf;
+use crate::net::pf::pf_table::pfr_dynaddr_update;
+use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_set_addrs};
 use crate::net::pf::pfvar::{
-    M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiKif, PfiKifRef, PfiKifRun,
-    cstr, made,
+    M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr, PfiKif, PfiKifRef,
+    PfiKifRun, PfrKtable, cstr, made,
 };
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite, pf_lock};
 use crate::time::tc::gettime;
@@ -136,12 +163,14 @@ use crate::time::tc::gettime;
 const PFIK_IFP_PRESENT: u64 = 1;
 /// `pfi_buffer_max`'s first value.
 const PFI_BUFFER_MIN: usize = 64;
+/// `PFI_BUFFER_MAX`: the most addresses a dynamic table takes.
+const PFI_BUFFER_MAX: usize = 0x10000;
 
 /// A kif [`pfi_kif_alloc`] made and nothing shares yet: no count, on no tree.
 pub struct PfiKifNew(PfiKifRef);
 
 /// `pfi_buffer`, `pfi_buffer_cnt` and `pfi_buffer_max` (the array's length): the addresses of
-/// a dynamic table while they are gathered (N8.5c's run B).
+/// a dynamic table while they are gathered ([`pfi_table_update`]).
 pub struct PfiBuffer {
     /// `pfi_buffer`.
     pub addrs: MArray<PfrAddr>,
@@ -149,8 +178,55 @@ pub struct PfiBuffer {
     pub cnt: usize,
 }
 
-/// `pfi_buffer` (PF), made by [`pfi_initialize`].
-pub static PFI_BUFFER: OnceStatic<ExclGuarded<PfiBuffer>> = OnceStatic::new();
+impl PfiBuffer {
+    /// Room for `max` addresses, none there; `None` when there is no memory (`flags` without
+    /// `M_WAITOK`).
+    fn new(max: usize, flags: i32) -> Option<Self> {
+        let addrs = MArray::new(M_PF, flags, max, |_| PfrAddr::default())?;
+        Some(Self { addrs, cnt: 0 })
+    }
+
+    /// Twice the room, the addresses kept, without sleeping; `false`, logged, past
+    /// [`PFI_BUFFER_MAX`] or when there is no memory.
+    fn grow(&mut self) -> bool {
+        let max = self.addrs.len() * 2;
+        if max > PFI_BUFFER_MAX {
+            dpfprintf(
+                LOG_ERR,
+                format_args!(
+                    "pfi_address_add: address buffer full ({}/{PFI_BUFFER_MAX})",
+                    self.cnt
+                ),
+            );
+            return false;
+        }
+        let Some(mut new) = Self::new(max, M_NOWAIT) else {
+            dpfprintf(
+                LOG_ERR,
+                format_args!(
+                    "pfi_address_add: no memory to grow buffer ({}/{PFI_BUFFER_MAX})",
+                    self.cnt
+                ),
+            );
+            return false;
+        };
+        new.addrs[..self.cnt].copy_from_slice(&self.addrs[..self.cnt]);
+        self.addrs = new.addrs;
+        true
+    }
+}
+
+/// `pfi_buffer` (PF), made by [`pfi_initialize`]; empty only while [`pfi_table_update`] has it.
+pub static PFI_BUFFER: OnceStatic<ExclGuarded<Option<PfiBuffer>>> = OnceStatic::new();
+
+/// `pfi_update`: how many changes of interfaces, groups and addresses pf was told of (PF). A
+/// dynamic table filled at this count (`pfrkt_larg`, 0 in a new one) holds what it is to.
+static PFI_UPDATE: AtomicI64 = AtomicI64::new(1);
+
+/// `pfi_update++`.
+fn pfi_changed(_w: &PfWrite) {
+    PFI_UPDATE.fetch_add(1, Ordering::Relaxed);
+}
 
 /// What `strlcpy` into a `char[IFNAMSIZ]` keeps of `name`.
 fn cut(name: &[u8]) -> &[u8] {
@@ -202,14 +278,11 @@ pub fn pfi_initialize() {
     }
 
     // Under `M_WAITOK` neither comes back empty: `malloc(9)` panics first.
-    let buffer = MArray::new(M_PF, M_WAITOK, PFI_BUFFER_MIN, |_| PfrAddr::default());
-    let (Ok(()), Some(addrs)) = (
-        made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif")),
-        buffer,
-    ) else {
+    let buffer = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK);
+    let made = made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif"));
+    if made.is_err() || buffer.is_none() {
         kpanic(format_args!("pfi_initialize: out of memory"));
-    };
-    let buffer = PfiBuffer { addrs, cnt: 0 };
+    }
     let buffer = PFI_BUFFER.set(ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, buffer));
     let Some(PfiKifNew(all)) = pfi_kif_alloc(IFG_ALL, PR_WAITOK) else {
         kpanic(format_args!("pfi_initialize: out of memory"));
@@ -353,6 +426,276 @@ pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif
     rule_kif.pfik_flags.get() & PFI_IFLAG_ANY != 0 && ifp.if_flags.get() & IFF_LOOPBACK == 0
 }
 
+/// `*slot = kif`: a slot of `PF_LOCK`, what it had let go.
+fn set_kif(w: &mut PfWrite, slot: &ArcSlot<PfiKif>, kif: &PfiKifRef) {
+    drop(slot.take(&mut **w));
+    if slot.set_if_none(&**w, kif.clone()).is_err() {
+        kpanic(format_args!("pf: a kif's slot set twice"));
+    }
+}
+
+/// `pfi_attach_ifnet`: pf knows the interface `ifp` from now on: its kif, made when nothing
+/// had named it, and the address hook that keeps the dynamic addresses on it current. Under
+/// the net lock, `PF_LOCK` not held.
+pub fn pfi_attach_ifnet(net: &NetHeld<'_>, ifp: &'static Ifnet) {
+    pfi_initialize();
+
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    pfi_changed(w);
+    let Some(kif) = pfi_kif_get(w, &ifp.if_xname.get()) else {
+        kpanic(format_args!("pfi_attach_ifnet: pfi_kif_get failed"));
+    };
+    *kif.pfik_ifp.get_mut(&mut **w) = Some(ifp);
+    set_kif(w, &ifp.if_pf_kif_n, &kif);
+
+    // Never empty under `M_WAITOK`.
+    let Some(t) = MBox::new(M_PF, M_WAITOK, Task::unset()) else {
+        kpanic(format_args!("pfi_attach_ifnet: out of memory"));
+    };
+    t.set_shared(pfi_kifaddr_update, PoolArc::erase(kif.clone()));
+    if_addrhook_add(ifp, t.as_pin());
+    *kif.pfik_ah_cookie.get_mut(&mut **w) = Some(t);
+
+    pfi_kif_update(w, net, &kif);
+}
+
+/// `pfi_detach_ifnet`: the interface `ifp` goes. The dynamic addresses on it and on its groups
+/// are filled without it while the kif still names it (its addresses are gone already, its
+/// groups are not); then the kif goes too unless something else uses it. An interface pf does
+/// not know changes nothing. Under the net lock, `PF_LOCK` not held.
+pub fn pfi_detach_ifnet(net: &NetHeld<'_>, ifp: &Ifnet) {
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    let Some(kif) = ifp.if_pf_kif_n.take(&mut **w) else {
+        return;
+    };
+    pfi_changed(w);
+    if let Some(t) = kif.pfik_ah_cookie.get_mut(&mut **w).take() {
+        if_addrhook_del(ifp, &t);
+        // And with it its handle to the kif.
+        drop(t);
+    }
+
+    pfi_kif_update(w, net, &kif);
+
+    *kif.pfik_ifp.get_mut(&mut **w) = None;
+    pfi_kif_unref(w, &kif, PFI_KIF_REF_NONE);
+}
+
+/// `pfi_attach_ifgroup`: pf knows the group `ifg`, which has no member yet, from now on.
+/// `PF_LOCK` not held.
+pub fn pfi_attach_ifgroup(ifg: &IfgRef) {
+    pfi_initialize();
+
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    pfi_changed(w);
+    let Some(kif) = pfi_kif_get(w, &ifg.ifg_group) else {
+        kpanic(format_args!("pfi_attach_ifgroup: pfi_kif_get failed"));
+    };
+    *kif.pfik_group.get_mut(&mut **w) = Some(ifg.clone());
+    set_kif(w, &ifg.ifg_pf_kif_n, &kif);
+}
+
+/// `pfi_detach_ifgroup`: the group `ifg`, whose last member left it, goes, and its kif unless
+/// something else uses it. A group pf does not know changes nothing. `PF_LOCK` not held.
+pub fn pfi_detach_ifgroup(ifg: &IfgGroup) {
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    let Some(kif) = ifg.ifg_pf_kif_n.take(&mut **w) else {
+        return;
+    };
+    pfi_changed(w);
+    *kif.pfik_group.get_mut(&mut **w) = None;
+    pfi_kif_unref(w, &kif, PFI_KIF_REF_NONE);
+}
+
+/// `pfi_group_change`: the members of the group `group` changed: the dynamic addresses on it
+/// are filled again.
+pub fn pfi_group_change(w: &mut PfWrite, net: &NetHeld<'_>, group: &[u8]) {
+    pfi_changed(w);
+    let Some(kif) = pfi_kif_get(w, group) else {
+        kpanic(format_args!("pfi_group_change: pfi_kif_get failed"));
+    };
+    pfi_kif_update(w, net, &kif);
+}
+
+/// `pfi_group_delmember`: an interface left the group `group`: its addresses, and the flags it
+/// had of the group's (`set skip on` a group), go. Under the net lock, `PF_LOCK` not held.
+pub fn pfi_group_delmember(net: &NetHeld<'_>, group: &[u8]) {
+    let mut pf = pf_lock();
+    pfi_group_change(&mut pf, net, group);
+    pfi_xcommit(&pf);
+}
+
+/// `pfi_group_addmember`: an interface joined the group `group`, as [`pfi_group_delmember`].
+pub fn pfi_group_addmember(net: &NetHeld<'_>, group: &[u8]) {
+    let mut pf = pf_lock();
+    pfi_group_change(&mut pf, net, group);
+    pfi_xcommit(&pf);
+}
+
+/// `pfi_kif_update`: the dynamic addresses on `kif`, and on every group its interface is in,
+/// brought up to date.
+pub fn pfi_kif_update(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
+    pfi_update_dynaddrs(w, net, kif);
+
+    // A copy of the list's handle: the interface's own cell is not held meanwhile.
+    let groups = (*kif.pfik_ifp.get(&**w)).map(|ifp| ifp.groups().snapshot());
+    for g in groups.iter().flat_map(IfgSet::iter) {
+        if let Some(gkif) = g.ifg_pf_kif_n.get(&**w).map(held) {
+            pfi_update_dynaddrs(w, net, &gkif);
+        }
+    }
+}
+
+/// The dynamic addresses on `kif` itself brought up to date.
+fn pfi_update_dynaddrs(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
+    let mut next = kif.pfik_dynaddrs.first(&**w).and_then(PoolArc::from_ref);
+    while let Some(d) = next {
+        pfi_dynaddr_update(w, net, &d);
+        next = kif.pfik_dynaddrs.next(&**w, &d).and_then(PoolArc::from_ref);
+    }
+}
+
+/// `pfi_dynaddr_update`: `d`'s table filled again when something changed since it was, by
+/// another operand's update even, and `d`'s first address and counts taken from it.
+pub fn pfi_dynaddr_update(w: &mut PfWrite, net: &NetHeld<'_>, d: &PfiDynaddr) {
+    let kt = &*d.pfid_kt;
+    let now = PFI_UPDATE.load(Ordering::Relaxed);
+    if kt.run.get(&**w).pfrkt_larg.get() != now {
+        // 128 at most.
+        pfi_table_update(w, net, kt, &d.pfid_kif, d.pfid_net as u8, d.pfid_iflags);
+        kt.run.get(&**w).pfrkt_larg.set(now);
+    }
+    pfr_dynaddr_update(w, kt, d);
+}
+
+/// `pfi_table_update`: `kt` holds the addresses of `kif`'s interface, or of the members of its
+/// group, that `bits` and `flags` select ([`pfi_instance_add`]), and no others. When the table
+/// cannot be changed, which is logged, it stays as it was.
+pub fn pfi_table_update(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    kt: &PfrKtable,
+    kif: &PfiKif,
+    bits: u8,
+    flags: u8,
+) {
+    // Out of its cell while `pfr_set_addrs` reads it and has the lock's witness; back below.
+    let cell = PFI_BUFFER.get();
+    let Some((cell, mut buf)) = cell.and_then(|c| Some((c, c.get_mut(&mut **w).take()?))) else {
+        kpanic(format_args!("pfi_table_update: no address buffer"));
+    };
+    buf.cnt = 0;
+
+    if let Some(ifp) = *kif.pfik_ifp.get(&**w) {
+        pfi_instance_add(net, &mut buf, ifp, bits, flags);
+    } else if let Some(group) = kif.pfik_group.get(&**w) {
+        for ifp in group.members().iter() {
+            pfi_instance_add(net, &mut buf, ifp, bits, flags);
+        }
+    }
+
+    let n = buf.cnt;
+    // Nothing is changed in this copy: the name and the anchor were checked and put in form
+    // when the table was made.
+    let tbl = &mut { kt.pfrkt_t };
+    let addrs = &mut PfrBuf::Kernel(&mut buf.addrs[..n]);
+    if let Err(e) = pfr_set_addrs(w, tbl, addrs, n as i32, &mut 0, 0, PFR_TFLAG_ALLMASK) {
+        dpfprintf(
+            LOG_ERR,
+            format_args!(
+                "pfi_table_update: cannot set {n} new addresses into table {}: {}",
+                Str(kt.name()),
+                e as i32
+            ),
+        );
+    }
+    *cell.get_mut(&mut **w) = Some(buf);
+}
+
+/// `pfi_instance_add`: the addresses of `ifp` that `flags` select, into `buf` as prefixes of
+/// `bits` bits (128 for a whole address of either family): the address itself, with
+/// `PFI_AFLAG_BROADCAST` the broadcast one and with `PFI_AFLAG_PEER` the other end's of a point
+/// to point link; with `PFI_AFLAG_NETWORK` a whole address is its network, and link-local ones
+/// are left out; with `PFI_AFLAG_NOALIAS` the first of each family alone.
+pub fn pfi_instance_add(net: &NetHeld<'_>, buf: &mut PfiBuffer, ifp: &Ifnet, bits: u8, flags: u8) {
+    let on = |flag: u8| flags & flag != 0;
+    let is = |flag: i32| ifp.if_flags.get() & flag != 0;
+    if on(PFI_AFLAG_PEER) && !is(IFF_POINTOPOINT) || on(PFI_AFLAG_BROADCAST) && !is(IFF_BROADCAST) {
+        return;
+    }
+    // The length of a network's prefix, as its mask gives it.
+    let of_mask = bits == 128 && on(PFI_AFLAG_NETWORK);
+    let far = on(PFI_AFLAG_BROADCAST | PFI_AFLAG_PEER);
+
+    let (mut got4, mut got6) = (false, false);
+    let r = net.reader();
+    for ifa in ifp.if_addrlist().iter(&r) {
+        match ifa {
+            IfaddrRef::In(ia) if ia.ia_addr.family() == AF_INET => {
+                if on(PFI_AFLAG_NOALIAS) && got4 {
+                    continue;
+                }
+                got4 = true;
+                let mut len = i32::from(bits);
+                if of_mask {
+                    len = pfi_unmask(&PfAddr::from_v4(ia.ia_sockmask.addr()));
+                }
+                let sin = if far { &ia.ia_dstaddr } else { &ia.ia_addr };
+                // 32 at most.
+                pfi_address_add(buf, PfAddr::from_v4(sin.addr()), AF_INET, len.min(32) as u8);
+            }
+            IfaddrRef::In6(ia6) if ia6.ia_addr.family() == AF_INET6 => {
+                if on(PFI_AFLAG_BROADCAST)
+                    || on(PFI_AFLAG_NETWORK) && in6_is_addr_linklocal(&ia6.ia_addr.addr())
+                    || on(PFI_AFLAG_NOALIAS) && got6
+                {
+                    continue;
+                }
+                got6 = true;
+                let mut len = i32::from(bits);
+                if of_mask {
+                    len = pfi_unmask(&PfAddr::from_v6(ia6.ia_prefixmask.addr()));
+                }
+                let sin6 = match far {
+                    true if !ia6.ia_dstaddr_linked => continue,
+                    true => &ia6.ia_dstaddr,
+                    false => &ia6.ia_addr,
+                };
+                // 128 at most.
+                pfi_address_add(buf, PfAddr::from_v6(sin6.addr()), AF_INET6, len as u8);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `pfi_address_add`: the prefix `addr/net` of the family `af` added to `buf`, its host bits
+/// and the scope an IPv6 address has embedded cleared; left out, logged, when `buf` cannot
+/// grow.
+pub fn pfi_address_add(buf: &mut PfiBuffer, mut addr: PfAddr, af: u8, net: u8) {
+    if buf.cnt >= buf.addrs.len() && !buf.grow() {
+        return;
+    }
+    let net = if af == AF_INET && net > 32 { 128 } else { net };
+    if af == AF_INET6 && in6_is_scope_embed(&addr.v6()) {
+        addr.set_addr16(1, 0);
+    }
+    let host = 128 - u32::from(net.min(128));
+    let mask = u128::MAX.checked_shl(host).unwrap_or(0);
+    addr.addr8 = (u128::from_be_bytes(addr.addr8) & mask).to_be_bytes();
+    buf.addrs[buf.cnt] = PfrAddr {
+        pfra_u: addr,
+        pfra_af: af,
+        pfra_net: net,
+        ..PfrAddr::default()
+    };
+    buf.cnt += 1;
+}
+
 /// `pfi_dynaddr_copyout`: the addresses `h` stands for now, counted into the image `aw` of
 /// its operand (`p.dyncnt`); an operand of another kind is left as it is.
 pub fn pfi_dynaddr_copyout(w: &PfWrite, h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
@@ -360,6 +703,19 @@ pub fn pfi_dynaddr_copyout(w: &PfWrite, h: &PfAddrHandle, aw: &mut PfAddrWrapWir
         let run = d.run.get(&**w);
         aw.set_cnt(run.pfid_acnt4.get().wrapping_add(run.pfid_acnt6.get()));
     }
+}
+
+/// `pfi_kifaddr_update`: the address hook of the interface whose kif is `kif`: its addresses
+/// changed. Under the net lock, as every caller of the hooks is.
+fn pfi_kifaddr_update(kif: &AnyArc) {
+    let Some(kif) = kif.downcast_ref::<PfiKif>() else {
+        kpanic(format_args!("pfi_kifaddr_update: not a kif"));
+    };
+    with_net_held(|net| {
+        let mut pf = pf_lock();
+        pfi_changed(&pf);
+        pfi_kif_update(&mut pf, net, kif);
+    });
 }
 
 /// `kif`'s counters back to zero, counting from now.
@@ -581,6 +937,9 @@ mod tests {
     // `references_keep_a_kif_until_the_last_is_dropped`), and the unterminated name, the
     // refused unref's line, the kifs that stay and the unknown kinds; the flags, the status,
     // the listing and the match, over interfaces and groups that are on no list but their own.
+    // Then the attach and the detach over attached interfaces with addresses, with `bsd`'s
+    // `instance_add_lists_an_interface_s_addresses_as_the_c` and
+    // `addresses_are_masked_into_the_buffer`.
 
     use core::sync::atomic::AtomicU32;
     use std::boxed::Box;
@@ -588,17 +947,28 @@ mod tests {
     use std::vec::Vec;
 
     use hal::ds::link::PtrWord;
-    use hal::mem::malloc::{M_NOWAIT, MArc};
-    use hal::mem::pool::ArcSlot;
+    use hal::mem::malloc::MArc;
+    use hal::sync::netlock;
     use hal::sync::slot::ReadMostly;
     use sysdefs::net::pfvar::PfrTable;
+    use sysdefs::netinet::in_::InAddr;
+    use sysdefs::netinet6::in6::SockaddrIn6;
 
     use super::*;
-    use crate::net::if_::{TestDriver, test_ifnet_fresh};
-    use crate::net::if_var::{IfgGroup, IfgMembers, IfgRef, IfgSet};
-    use crate::net::pf::pfvar::{PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfiDynaddr, PfrKtable};
+    use crate::net::if_::{
+        TestDriver, if_addgroup, if_addrhooks_run, if_delgroup, ifa_add, test_ifnet,
+        test_ifnet_fresh,
+    };
+    use crate::net::if_var::IfgMembers;
+    use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_table_ioctl::testtable::{self, pf4, pf6};
+    use crate::net::pf::pfvar::{PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
+    use crate::net::route::tests::testroutes_setup;
+    use crate::netinet::in_var::test_in_ifaddr;
+    use crate::netinet6::in6_var::in6_ifaddr_alloc;
+    use crate::testutil::{malloc_out, printf_count_here};
 
     /// `M_IFGROUP`: the `malloc(9)` type of the interface groups (a copy).
     const M_IFGROUP: i32 = 10;
@@ -629,8 +999,8 @@ mod tests {
         PFI_IFS.iter(&**w).map(|k| cstr(&k.pfik_name)).collect()
     }
 
-    /// An interface on no list, as pf's attach leaves it (N8.5c's run B): its kif knows it and
-    /// its slot has the kif.
+    /// An interface on no list, as [`pfi_attach_ifnet`] leaves it but with no address hook:
+    /// its kif knows it and its slot has the kif.
     fn attached(w: &mut PfWrite, name: &[u8]) -> (&'static Ifnet, PfiKifRef) {
         let ifp = test_ifnet_fresh(name, Box::leak(Box::new(TestDriver::new())));
         let k = get(w, name);
@@ -668,7 +1038,8 @@ mod tests {
         (group, k)
     }
 
-    /// What pf's detach does: the interface and the group forgotten, the kif with them.
+    /// The end of [`attached`] and of [`grouped`]: the interface and the group forgotten, the
+    /// kif with them.
     fn detach(w: &mut PfWrite, k: &PfiKifRef) {
         if let Some(ifp) = k.pfik_ifp.get_mut(&mut **w).take() {
             drop(ifp.if_pf_kif_n.take(&mut **w));
@@ -868,13 +1239,17 @@ mod tests {
     #[test]
     fn all_and_the_buffer_are_made_once() {
         let _turn = setup();
-        let nout = PFI_KIF_PL.nout();
+        // Its size and place; how many addresses it holds is the last table's.
+        let buffer = || {
+            let w = pf_lock();
+            let b = PFI_BUFFER.get().unwrap().get(&*w).as_ref().unwrap();
+            (b.addrs.len(), b.addrs.as_ptr())
+        };
+        let (nout, was) = (PFI_KIF_PL.nout(), buffer());
+        assert_eq!(was.0, 64);
         pfi_initialize();
-        assert_eq!(PFI_KIF_PL.nout(), nout);
-        let w = pf_lock();
-        let buffer = PFI_BUFFER.get().unwrap().get(&*w);
-        assert_eq!((buffer.addrs.len(), buffer.cnt), (64, 0));
-        assert!(pfi_kif_find(&w, b"all").is_some());
+        assert_eq!((PFI_KIF_PL.nout(), buffer()), (nout, was));
+        assert!(pfi_kif_find(&pf_lock(), b"all").is_some());
     }
 
     #[test]
@@ -1228,6 +1603,381 @@ mod tests {
         let _turn = setup();
         let k = testpf::kif("tnone1");
         pfi_kif_unref(&mut pf_lock(), &k, 6);
+    }
+
+    /// The pf tests' turn, no table, and then the interfaces', the addresses' and the routes'
+    /// fixture, in the order every pf test takes the two.
+    fn net_setup() -> [MutexGuard<'static, ()>; 2] {
+        let turn = testtable::setup();
+        assert!(alone(&pf_lock()), "an earlier test's");
+        [turn, testroutes_setup()]
+    }
+
+    /// `f` under the net lock, taken as a request takes it, with its proof; the address hooks
+    /// that run meanwhile are lent theirs of the same holding.
+    fn netted<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+        struct Held;
+        impl Drop for Held {
+            fn drop(&mut self) {
+                netlock::unlock();
+            }
+        }
+        netlock::lock();
+        let _held = Held;
+        netlock::lend_detached(f)
+    }
+
+    /// `pfi_update`.
+    fn changes() -> i64 {
+        PFI_UPDATE.load(Ordering::Relaxed)
+    }
+
+    /// `ifp` in the group `name`, pf told as `if_addgroup` tells it (the tests' pf legs do
+    /// nothing).
+    fn join(net: &NetHeld<'_>, ifp: &'static Ifnet, name: &[u8]) -> IfgRef {
+        if_addgroup(ifp, name).unwrap();
+        let ifg = ifp.groups().refs().last().unwrap().clone();
+        if ifg.refcnt() == 1 {
+            pfi_attach_ifgroup(&ifg);
+        }
+        pfi_group_addmember(net, name);
+        ifg
+    }
+
+    /// `ifp` out of the group `ifg`, as [`join`].
+    fn leave(net: &NetHeld<'_>, ifp: &Ifnet, ifg: &IfgRef) {
+        if_delgroup(ifp, &ifg.ifg_group).unwrap();
+        pfi_group_delmember(net, &ifg.ifg_group);
+        if ifg.refcnt() == 0 {
+            pfi_detach_ifgroup(ifg);
+        }
+    }
+
+    /// The Internet address `a` with the mask `m` and the broadcast or far address `d`, added
+    /// to `ifp`.
+    fn inet(net: &NetHeld<'_>, ifp: &'static Ifnet, a: [u8; 4], m: [u8; 4], d: [u8; 4]) {
+        let ifa = test_in_ifaddr(ifp, a, Some(m), Some(d));
+        ifa_add(ifp, ifa, net);
+    }
+
+    /// The IPv6 address `a` with the mask `m` and the far address `d`, each a whole address
+    /// whose `sin6_len` is 16, added to `ifp`.
+    fn inet6(net: &NetHeld<'_>, ifp: &'static Ifnet, a: PfAddr, m: PfAddr, d: PfAddr) {
+        let sin6 = |a: PfAddr| SockaddrIn6 {
+            sin6_len: 16,
+            sin6_family: AF_INET6,
+            sin6_addr: a.v6(),
+            ..SockaddrIn6::default()
+        };
+        let ia6 = in6_ifaddr_alloc(ifp, 0);
+        ia6.ia_addr.set(sin6(a));
+        ia6.ia_prefixmask.set(sin6(m));
+        ia6.ia_dstaddr.set(sin6(d));
+        ifa_add(ifp, IfaddrRef::In6(ia6), net);
+    }
+
+    /// The mask of `n` leading ones.
+    fn mask(n: u32) -> PfAddr {
+        PfAddr {
+            addr8: u128::MAX.checked_shl(128 - n).unwrap_or(0).to_be_bytes(),
+        }
+    }
+
+    /// `pfik_ifp` in the image `DIOCIGETIFACES` gives of the kif `name`.
+    fn listed_ifp(name: &[u8]) -> u64 {
+        let w = pf_lock();
+        let mut buf = [kif_wire(&w, PFI_ALL.get().unwrap())];
+        assert_eq!(pfi_get_ifaces(&w, name, &mut buf), 1);
+        assert_eq!(cstr(&buf[0].pfik_name), name);
+        buf[0].pfik_ifp
+    }
+
+    /// From its attach to its detach an interface has a kif, the one a rule had named before
+    /// it came, and its address hook tells pf; a kif that something still uses then stays,
+    /// with no interface, for the next one of its name.
+    #[test]
+    fn an_interface_is_known_to_pf_from_its_attach_to_its_detach() {
+        let _t = net_setup();
+        let nout = PFI_KIF_PL.nout();
+        let (ifp, _) = test_ifnet(b"tif0");
+        let (stranger, _) = test_ifnet(b"tif1");
+        let blocks = malloc_out(M_PF);
+        let k = get(&mut pf_lock(), b"tif0");
+        pfi_kif_ref(&mut pf_lock(), &k, PFI_KIF_REF_RULE);
+        assert_eq!(listed_ifp(b"tif0"), 0);
+
+        for _ in 0..2 {
+            let n = changes();
+            netted(|net| pfi_attach_ifnet(net, ifp));
+            assert_eq!(changes(), n + 1);
+            {
+                let w = pf_lock();
+                assert!(core::ptr::eq(ifp.if_pf_kif_n.get(&*w).unwrap(), &*k));
+                assert!(core::ptr::eq(k.pfik_ifp.get(&*w).unwrap(), ifp));
+                assert!(k.pfik_ah_cookie.get(&*w).as_ref().unwrap().pending());
+            }
+            assert_eq!(PoolArc::count(&k), 4, "the tree, this, the slot, the hook");
+            assert_eq!(malloc_out(M_PF), blocks + size_of::<Task>() as i64);
+            assert_eq!(listed_ifp(b"tif0"), 1);
+            netted(|_| if_addrhooks_run(ifp));
+            assert_eq!(changes(), n + 2);
+
+            // One pf was not told of.
+            netted(|net| pfi_detach_ifnet(net, stranger));
+            assert_eq!(changes(), n + 2);
+
+            netted(|net| pfi_detach_ifnet(net, ifp));
+            assert_eq!(changes(), n + 3);
+            netted(|_| if_addrhooks_run(ifp));
+            assert_eq!(changes(), n + 3, "no hook");
+            {
+                let w = pf_lock();
+                assert!(ifp.if_pf_kif_n.get(&*w).is_none());
+                assert!(k.pfik_ifp.get(&*w).is_none());
+                assert!(k.pfik_ah_cookie.get(&*w).is_none());
+            }
+            // The rule's kif stays, and is listed as one with no interface.
+            assert_eq!(listed_ifp(b"tif0"), 0);
+            assert_eq!((PoolArc::count(&k), malloc_out(M_PF)), (2, blocks));
+        }
+
+        // With an interface it stays without the rule, and goes with the interface.
+        netted(|net| pfi_attach_ifnet(net, ifp));
+        pfi_kif_unref(&mut pf_lock(), &k, PFI_KIF_REF_RULE);
+        assert_eq!(listed_ifp(b"tif0"), 1);
+        netted(|net| pfi_detach_ifnet(net, ifp));
+        assert!(alone(&pf_lock()));
+        assert_eq!(PoolArc::count(&k), 1);
+        drop(k);
+        assert_eq!((PFI_KIF_PL.nout(), malloc_out(M_PF)), (nout, blocks));
+    }
+
+    /// A group has a kif from its first member to its last; an interface takes the group's
+    /// flags as it joins and leaves them as it goes, with no commit of pfctl's.
+    #[test]
+    fn a_group_is_known_to_pf_and_its_members_take_its_flags() {
+        let _t = net_setup();
+        let nout = PFI_KIF_PL.nout();
+        let [a, b] = [&b"tif0"[..], b"tif1"].map(|n| test_ifnet(n).0);
+        netted(|net| [a, b].map(|ifp| pfi_attach_ifnet(net, ifp)));
+        let [ka, kb] = [&b"tif0"[..], b"tif1"].map(|n| get(&mut pf_lock(), n));
+
+        let ifg = netted(|net| join(net, a, b"tgrp"));
+        let kg = get(&mut pf_lock(), b"tgrp");
+        {
+            let mut w = pf_lock();
+            let w = &mut w;
+            assert!(core::ptr::eq(ifg.ifg_pf_kif_n.get(&**w).unwrap(), &*kg));
+            let of = kg.pfik_group.get(&**w).as_ref();
+            assert!(core::ptr::eq(&**of.unwrap(), &*ifg));
+            assert_eq!(pfi_set_flags(w, b"tgrp", PFI_IFLAG_SKIP), Ok(()));
+            assert_eq!(flags(w, &ka), (0, 0));
+            pfi_xcommit(w);
+            assert_eq!(flags(w, &ka), (PFI_IFLAG_SKIP, 0));
+        }
+        assert_eq!(listed_ifp(b"tif0"), 1);
+
+        let n = changes();
+        netted(|net| join(net, b, b"tgrp"));
+        assert_eq!(changes(), n + 1, "the group was there");
+        assert_eq!(flags(&pf_lock(), &kb), (PFI_IFLAG_SKIP, 0));
+        netted(|net| leave(net, a, &ifg));
+        assert_eq!(flags(&pf_lock(), &ka), (0, 0));
+        assert_eq!(flags(&pf_lock(), &kb), (PFI_IFLAG_SKIP, 0));
+
+        // The last member: `set skip` keeps the kif, of no group; it goes with the flag.
+        netted(|net| leave(net, b, &ifg));
+        {
+            let mut w = pf_lock();
+            let w = &mut w;
+            assert!(ifg.ifg_pf_kif_n.get(&**w).is_none());
+            assert!(kg.pfik_group.get(&**w).is_none());
+            assert_eq!(MArc::count(&ifg), 1, "this test's");
+            assert_eq!(pfi_clear_flags(w, b"tgrp", PFI_IFLAG_SKIP), Ok(()));
+            assert!(pfi_kif_find(w, b"tgrp").is_none());
+        }
+        let n = changes();
+        pfi_detach_ifgroup(&ifg);
+        assert_eq!(changes(), n, "pf knows no such group");
+
+        netted(|net| [a, b].map(|ifp| pfi_detach_ifnet(net, ifp)));
+        assert!(alone(&pf_lock()));
+        drop((ka, kb, kg));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+    }
+
+    /// `bsd`'s, whose expected values are the C's: the family filters, the link-local addresses
+    /// left out of `:network`, `:0`'s first address of each family, the prefix of the mask, the
+    /// broadcast and far addresses. The second IPv6 mask is /65 and the far IPv6 address has
+    /// all its bits though `sin6_len` stops at 16: both are read whole. Then an IPv6 address
+    /// with no far one (`docs/OPENBSD_BUGS.md` 480) and prefixes of the operand's own.
+    #[test]
+    fn an_interface_s_addresses_are_selected_as_the_c_selects() {
+        let _t = net_setup();
+        let [lan, p2p] = [&b"tpia0"[..], b"tpia1"].map(|n| test_ifnet(n).0);
+        lan.if_flags.set(IFF_BROADCAST);
+        let none = PfAddr::zeroed();
+        let ll = pf6([0xfe80, 7, 0, 0, 0, 0, 0, 1]);
+        let ll_out = pf6([0xfe80, 0, 0, 0, 0, 0, 0, 1]);
+        let db8 = |subnet: u16, host: u16| pf6([0x2001, 0xdb8, subnet, 0, 0, 0, 0, host]);
+        netted(|net| {
+            inet(net, lan, [10, 1, 2, 3], [255, 255, 255, 0], [10, 1, 2, 255]);
+            inet(net, lan, [10, 9, 9, 9], [255, 255, 0, 0], [10, 9, 255, 255]);
+            inet6(net, lan, ll, mask(64), none);
+            inet6(net, lan, db8(0, 1), mask(64), none);
+            inet6(net, lan, db8(1, 1), mask(65), none);
+            // Not a loopback nor point to point when the IPv6 address was made.
+            inet6(net, p2p, db8(3, 1), mask(64), none);
+            p2p.if_flags.set(IFF_POINTOPOINT);
+            inet(net, p2p, [10, 5, 5, 1], [255, 255, 255, 252], [10, 5, 5, 2]);
+            inet6(net, p2p, db8(2, 1), mask(64), db8(2, 2));
+
+            let mut buf = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK).unwrap();
+            let mut run = |ifp: &Ifnet, bits: u8, flags: u8| -> Vec<(u8, u8, PfAddr)> {
+                buf.cnt = 0;
+                pfi_instance_add(net, &mut buf, ifp, bits, flags);
+                let got = buf.addrs[..buf.cnt].iter();
+                got.map(|p| (p.pfra_af, p.pfra_net, p.pfra_u)).collect()
+            };
+            let v4 = |a: [u8; 4], n: u8| (AF_INET, n, pf4(a));
+            let v6 = |a: PfAddr, n: u8| (AF_INET6, n, a);
+            let (net4, bcast, peer, first) = (
+                PFI_AFLAG_NETWORK,
+                PFI_AFLAG_BROADCAST,
+                PFI_AFLAG_PEER,
+                PFI_AFLAG_NOALIAS,
+            );
+            assert_eq!(
+                run(lan, 128, 0),
+                [
+                    v4([10, 1, 2, 3], 32),
+                    v4([10, 9, 9, 9], 32),
+                    v6(ll_out, 128),
+                    v6(db8(0, 1), 128),
+                    v6(db8(1, 1), 128),
+                ]
+            );
+            assert_eq!(
+                run(lan, 128, net4),
+                [
+                    v4([10, 1, 2, 0], 24),
+                    v4([10, 9, 0, 0], 16),
+                    v6(db8(0, 0), 64),
+                    v6(db8(1, 0), 65),
+                ]
+            );
+            let far = [v4([10, 1, 2, 255], 32), v4([10, 9, 255, 255], 32)];
+            assert_eq!(run(lan, 128, bcast), far);
+            // The union of the C: both name `ifa_dstaddr`, and each asks for its own flag.
+            assert_eq!(run(lan, 128, bcast | peer), []);
+            assert_eq!(run(lan, 128, peer), []);
+            assert_eq!(run(p2p, 128, bcast), []);
+            assert_eq!(
+                run(p2p, 128, peer),
+                [v4([10, 5, 5, 2], 32), v6(db8(2, 2), 128)]
+            );
+            // The first of each family, counted before the missing far address is seen.
+            assert_eq!(run(p2p, 128, peer | first), [v4([10, 5, 5, 2], 32)]);
+            assert_eq!(
+                run(lan, 128, first),
+                [v4([10, 1, 2, 3], 32), v6(ll_out, 128)]
+            );
+            assert_eq!(
+                run(lan, 128, first | net4),
+                [v4([10, 1, 2, 0], 24), v6(db8(0, 0), 64)]
+            );
+            // A length of the operand's own is every address's, `:network` or not, 32 bits of
+            // an IPv4 one at most.
+            for flags in [0, net4] {
+                let got = run(lan, 20, flags);
+                assert_eq!(got[..2], [v4([10, 1, 0, 0], 20), v4([10, 9, 0, 0], 20)]);
+                assert!(
+                    got[2..]
+                        .iter()
+                        .all(|a| a.1 == 20 && a.2.addr8[3..] == [0; 13])
+                );
+                let got = run(lan, 64, flags);
+                assert_eq!(got[..2], [v4([10, 1, 2, 3], 32), v4([10, 9, 9, 9], 32)]);
+            }
+            assert_eq!(run(lan, 0, 0)[1], v4([0; 4], 0));
+        });
+    }
+
+    /// `bsd`'s, and seeded prefixes of both families against the plain meaning of a mask; the
+    /// scope an IPv6 address has embedded goes, where one may be.
+    #[test]
+    fn addresses_are_masked_into_the_buffer() {
+        let _turn = testpf::setup();
+        let mut buf = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK).unwrap();
+        let mut add = |a: PfAddr, af: u8, net: u8| {
+            pfi_address_add(&mut buf, a, af, net);
+            buf.addrs[buf.cnt - 1]
+        };
+        let host = pf4([10, 1, 2, 3]);
+        for (net, kept, want) in [
+            (24, 24, [10, 1, 2, 0]),
+            (20, 20, [10, 1, 0, 0]),
+            (32, 32, [10, 1, 2, 3]),
+            // More than an IPv4 address has: a host.
+            (33, 128, [10, 1, 2, 3]),
+            (0, 0, [0; 4]),
+        ] {
+            let p = add(host, AF_INET, net);
+            assert_eq!((p.pfra_af, p.pfra_net), (AF_INET, kept));
+            assert_eq!(p.pfra_u, pf4(want), "/{net}");
+            assert_eq!((p.pfra_not, p.pfra_type, p.pfra_weight), (0, 0, 0));
+            assert_eq!(p.pfra_ifname, [0; IFNAMSIZ]);
+        }
+        for (g0, scoped) in [
+            (0xfe80, true),
+            (0xff02, true),
+            (0xff05, false),
+            (0x2001, false),
+        ] {
+            let p = add(pf6([g0, 7, 0, 0, 0, 0, 0, 1]), AF_INET6, 128);
+            let kept = if scoped { 0 } else { 7 };
+            assert_eq!(p.pfra_u, pf6([g0, kept, 0, 0, 0, 0, 0, 1]), "{g0:x}");
+        }
+
+        let mut r = Rng(3);
+        for _ in 0..5_000 {
+            let mut a = PfAddr::zeroed();
+            // Of no scope.
+            a.addr8.copy_from_slice(&r.bytes(16));
+            a.addr8[0] = 0x20;
+            let net = r.below(129);
+            let p = add(a, AF_INET6, net as u8);
+            for bit in 0..128 {
+                let of = |x: &PfAddr| x.addr8[bit / 8] >> (7 - bit % 8) & 1;
+                let want = if bit < net { of(&a) } else { 0 };
+                assert_eq!(of(&p.pfra_u), want, "bit {bit} of /{net}");
+            }
+        }
+    }
+
+    /// The buffer doubles as it fills, what it had kept, up to 65,536 addresses; one more is
+    /// left out, with the C's line.
+    #[test]
+    fn the_buffer_grows_to_its_cap() {
+        let _turn = testpf::setup();
+        let debug = PF_STATUS.debug.get();
+        PF_STATUS.debug.set(LOG_ERR as u32);
+        let mut buf = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK).unwrap();
+        let nth = |i: u32| PfAddr::from_v4(InAddr { s_addr: i });
+        for i in 0..PFI_BUFFER_MAX as u32 {
+            pfi_address_add(&mut buf, nth(i), AF_INET, 32);
+            let room = (i + 1).next_power_of_two().max(64) as usize;
+            assert_eq!((buf.cnt, buf.addrs.len()), (i as usize + 1, room));
+        }
+        let line = "<3>pf: pfi_address_add: address buffer full (65536/65536)\n";
+        let logged = printf_count_here(line);
+        pfi_address_add(&mut buf, nth(7), AF_INET, 32);
+        PF_STATUS.debug.set(debug);
+        assert_eq!(printf_count_here(line), logged + 1);
+        assert_eq!((buf.cnt, buf.addrs.len()), (PFI_BUFFER_MAX, PFI_BUFFER_MAX));
+        for (i, p) in buf.addrs.iter().enumerate() {
+            assert_eq!((p.pfra_u, p.pfra_net), (nth(i as u32), 32));
+        }
     }
 }
 /* </TESTS> */
