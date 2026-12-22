@@ -38,15 +38,11 @@ pub mod acpi;
 #[cfg(machine_x86)]
 pub mod ata;
 #[forbid(unsafe_code)]
-pub mod audio;
-#[forbid(unsafe_code)]
-pub mod bio;
+pub mod cfdrivers;
 #[forbid(unsafe_code)]
 pub mod cons;
 #[forbid(unsafe_code)]
 pub mod consfile;
-#[forbid(unsafe_code)]
-pub mod diskmap;
 pub mod fdt;
 pub mod gpio;
 pub mod i2c;
@@ -75,7 +71,4 @@ pub mod softraid_crypto;
 #[forbid(unsafe_code)]
 pub mod softraid_raid1c;
 pub mod usb;
-#[forbid(unsafe_code)]
-pub mod vnd;
-pub mod wscons;
 /* </CODE> */

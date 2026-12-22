@@ -295,6 +295,20 @@ impl IoBuf {
             IoBuf::Lent(bp) => bp.take_parked(),
         }
     }
+
+    /// The token, for a driver's strategy, which owns the buffer until its `biodone`: the one
+    /// the caller passed, the one parked in a lent buffer, or, for a buffer its owner
+    /// embeds and lends with none parked, a new one ([`BufRef::foreign`], which refuses a
+    /// busy buffer).
+    pub fn into_owned(self) -> BufRef {
+        match self {
+            IoBuf::Token(t) => t,
+            IoBuf::Lent(bp) => match bp.take_parked() {
+                Some(t) => t,
+                None => BufRef::foreign(bp),
+            },
+        }
+    }
 }
 
 /// `struct vops`: the operations of a vnode's file system. Each method is a slot of the C's

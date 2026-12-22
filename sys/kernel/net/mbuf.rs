@@ -162,7 +162,10 @@
 //!   un-sharing (`kernel::crypto::cryptosoft`; `docs/OPENBSD_BUGS.md` row 493): `swcr_encdec`,
 //!   for the first block it writes into a read-only mbuf (the rest is then ciphered in place),
 //!   `swcr_authenc`, for its blocks, `swcr_iv` and `swcr_inject`, for the IV and the
-//!   authentication tag, and `swcr_compdec`, for its result.
+//!   authentication tag, and `swcr_compdec`, for its result. `m_writable` is the same
+//!   un-sharing for a caller that writes an mbuf's data in place: IPsec's header strip and
+//!   AH's zeroing of the headers, whose C writes the cluster through `mtod`
+//!   (`docs/OPENBSD_BUGS.md` row 562).
 //! - External storage of a driver's own (`MEXTADD` with a buffer and free function of its
 //!   own, `mextfree_register`): not implemented, no user in the tree (only clusters are
 //!   external storage); N7 adds it with its first driver (D-N6.1-2).
@@ -1975,6 +1978,15 @@ fn storage_writable(m: &mut Mbuf, wait: i32) -> Option<&mut [u8]> {
     m.storage_mut()
 }
 
+/// The data of `m` (its `m_len` bytes, no other mbuf of the chain), to be written in place: a
+/// shared cluster is replaced by a copy of its own first, so no other mbuf sees the write.
+/// `None` when no cluster can be had for the copy (`wait` as for `m_copyback`); `m` is as it
+/// was then.
+pub(crate) fn m_writable(m: &mut Mbuf, wait: i32) -> Option<&mut [u8]> {
+    let (off, len) = (m.data_off(), m.m_len.get() as usize);
+    storage_writable(m, wait)?.get_mut(off..off + len)
+}
+
 /// `m_copyback`: copy data from a buffer back into the indicated mbuf chain, starting `off`
 /// bytes from the beginning, extending the mbuf chain if necessary. The mbuf needs to be
 /// properly initialized including the setting of `m_len`.
@@ -3383,7 +3395,7 @@ pub(crate) mod tests {
     }
 
     /// The bytes the tests write: position `i` holds a value that differs from its neighbours.
-    fn pattern(n: usize) -> Vec<u8> {
+    pub(crate) fn pattern(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 7 + 3) as u8).collect()
     }
 
@@ -3410,14 +3422,14 @@ pub(crate) mod tests {
     }
 
     /// The chain's data.
-    fn contents(m: &Mbuf) -> Vec<u8> {
+    pub(crate) fn contents(m: &Mbuf) -> Vec<u8> {
         let mut v = vec![0u8; chain_len(m)];
         m_copydata(m, 0, &mut v);
         v
     }
 
     /// A packet of mbufs holding `lens` bytes each, filled with `pattern`.
-    fn packet(lens: &[usize]) -> MbufBox {
+    pub(crate) fn packet(lens: &[usize]) -> MbufBox {
         let data = pattern(lens.iter().sum());
         let mut off = 0;
         let mut chain = MChainBuilder::new();
@@ -3443,7 +3455,7 @@ pub(crate) mod tests {
     }
 
     /// Every pool back to no item out.
-    fn all_back() {
+    pub(crate) fn all_back() {
         assert_eq!(MBUFPL.nout(), 0, "mbufs out");
         assert_eq!(MTAGPL.nout(), 0, "tags out");
         assert_eq!(MEXTREFS.nout(), 0, "shared clusters out");

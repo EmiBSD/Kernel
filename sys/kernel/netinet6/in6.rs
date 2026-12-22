@@ -317,7 +317,7 @@ pub(crate) fn net_assert_locked() {
 
 /// The `sockaddr_in6` image of `sin6`, for the routes' requests.
 #[inline]
-fn sin6_bytes(sin6: &SockaddrIn6) -> [u8; SIN6_SIZE] {
+pub(crate) fn sin6_bytes(sin6: &SockaddrIn6) -> [u8; SIN6_SIZE] {
     let mut b = [0u8; SIN6_SIZE];
     let _ = pod::put(&mut b, 0, sin6);
     b
@@ -325,7 +325,7 @@ fn sin6_bytes(sin6: &SockaddrIn6) -> [u8; SIN6_SIZE] {
 
 /// The view of a `sockaddr_in6` image (28 bytes: always a socket address).
 #[inline]
-fn sin6_view(b: &[u8; SIN6_SIZE]) -> SockaddrView<'_> {
+pub(crate) fn sin6_view(b: &[u8; SIN6_SIZE]) -> SockaddrView<'_> {
     match SockaddrView::new(b) {
         Some(v) => v,
         None => kpanic(format_args!("in6: a sockaddr_in6 too short")),
@@ -334,7 +334,7 @@ fn sin6_view(b: &[u8; SIN6_SIZE]) -> SockaddrView<'_> {
 
 /// A `sockaddr_in6` of `addr`, `sin6_len` and family set.
 #[inline]
-fn sin6_of(addr: In6Addr) -> SockaddrIn6 {
+pub(crate) fn sin6_of(addr: In6Addr) -> SockaddrIn6 {
     SockaddrIn6::with_addr(addr)
 }
 

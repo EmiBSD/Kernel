@@ -2571,7 +2571,7 @@ pub(crate) mod tests {
         // attached in an earlier memory (`dev/audio.rs`).
         kernel::dev::audio::audio_test_reset();
         // bio(4)'s registry (the kernel's), whose entries hold devices' handles.
-        crate::dev::bio::bio_test_reset();
+        kernel::dev::bio::bio_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
         // And pf's OS fingerprints, whose entries came from pools other tests initialise again.

@@ -99,8 +99,6 @@ pub mod pcdisplayvar;
 pub mod pckbc;
 #[cfg(machine_x86)]
 pub mod pckbcvar;
-#[forbid(unsafe_code)]
-pub mod pluart;
 #[cfg(machine_x86)]
 #[forbid(unsafe_code)]
 pub mod rtl80x9;

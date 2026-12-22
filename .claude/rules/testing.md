@@ -83,6 +83,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N7.8d) the kernel's `vlan_test_reset` (vlan(4)'s and svlan(4)'s tag tables: the chains'
    records forgotten, never retired), in `setup_net`, in the kernel's interface tests'
    `setup` and `ioctl_setup` (`kernel::net::if_`) and in vlan's own tests;
+   (N8.6c2a) the kernel's `enc_test_reset` (`kernel::net::if_enc`: enc(4)'s tables of
+   interfaces by routing domain and by unit forgotten, never freed), in `setup_net` and in
+   the kernel's interface tests' `setup` and `ioctl_setup`;
    (N7.10a.c2) the kernel's `usb_test_taskq_reset` (`kernel::dev::usb::usb`: the bus and
    explore counts zeroed, the three task queues emptied with their tasks unlinked and their
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture
@@ -103,6 +106,12 @@ Four tiers. Every change lands with the tier it belongs to.
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
    tests' turn; a test that also takes a pf tag takes pf's turn after it
    (`pf_tag_test_setup`);
+   (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
+   list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
+   called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
+   differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
+   `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
+   process and never freed;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by

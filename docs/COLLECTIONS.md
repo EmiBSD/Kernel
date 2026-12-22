@@ -150,6 +150,11 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
 | anchor by path (`pf_find_anchor`, N8.5b) | `RB_FIND` with a `malloc`ed `struct pf_anchor` as the key (a `strlcpy` of the path) | `PF_ANCHORS.find_by` over the path itself | O(log n); no allocation nor copy; `pf_get_leaf_ruleset` one descent per component missing, as the C |
 | kif by name (`pfi_kif_find`, N8.5b) | `RB_FIND` with a key on the stack | `PFI_IFS.find_by` over the name itself | O(log n); no key |
+| fingerprint of a SYN (`pf_osfp_find`, N8.5c) | `SLIST_FOREACH` | `OwnedSlist::iter` | O(1) a step; + the list's `OnceStatic` load and one identity compare a call |
+| a fingerprint's systems (`pf_osfp_match`, `pf_osfp_add`, `pf_osfp_get`, N8.5c) | `SLIST_FOREACH` | `OwnedSlist::iter` | O(1) a step; `pf_osfp_match` none, the list is lent; the ioctls + one identity compare a fingerprint |
+| every kif (`pfi_update_status`, `pfi_get_ifaces`, `pfi_set_flags`, `pfi_xcommit`, N8.5c) | `RB_FOREACH` | `PinTree::iter` | O(1) amortised a step, equal; + one identity compare per kif's cells |
+| every kif, some freed (`pfi_clear_flags`, N8.5c) | `RB_FOREACH_SAFE` | `PinTree::next` through a handle to the next | O(1) amortised a step; + one count pair a kif, ioctl path only |
+| an interface's groups (`pfi_kif_match` of a rule on a group, N8.5c) | `TAILQ_FOREACH` of `if_groups` | `Ifnet::groups().iter()` | O(1) a step; + two atomic operations a rule that names a group, on the packet path (the snapshot's reader count; N12) |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
 | `pf_find_state_byid`, `pf_find_state_all` (N8.5e) | `RBT_FIND`, then `TAILQ_FOREACH` of the key's states | `PinTree::find_by` over a plain key, `OwnedList::iter` | equal; + one witness check |
 | `pf_statelim_find`, `pf_sourcelim_find`, `pf_source_find` (N8.5e) | `RBT_FIND` with a whole limiter or source on the stack | `PinTree::find_by` over the id or a `PfSourceKey` | O(log n), equal; + one witness check, without the C's stack object |
@@ -174,6 +179,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
 | `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
+| `pf_osfp_add` of a new fingerprint (N8.5c) | `pf_osfp_insert`: a walk to the tail, `SLIST_INSERT_AFTER` | `OwnedSlist::push_tail` | none: O(1) where the C is O(n), after the same O(n) search |
+| `pf_osfp_flush`, a fingerprint (N8.5c) | `SLIST_REMOVE_HEAD` and a `pool_put` per system, then its own | `pop_head`, the box's drop | none |
+| `pf_anchor_setup`, `pf_remove_anchor` (N8.5c) | `malloc` of `MAXPATHLEN`, `refcnt++`; `--refcnt` | slices, a `malloc` only for a relative name under a path; the same count, on a cell of `PF_LOCK` | the handle the rule holds: one count pair, ioctl path only |
+| `ifp->if_pf_kif` (N8.5c) | a load | `ArcSlot::get` | the binding's compare and an acquire load |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 | `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
 | `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
@@ -438,6 +447,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `DetachableRwlock::detach`, `attach` (a witness given up for a detached holding and taken back, N6.6a0), `enter_write_detached`, `exit_write_detached` | O(1): one store (`detach`) or one compare-and-swap (`attach`, the exits) of the detached word, on the lock's line, beside the lock's own enter or exit; `attach` never waits |
 | crypto(9)'s driver table (`crypto_get_driverid`, an `MArray` in a `Guarded`, N8.2) | O(n) to find a free row, O(n) more to copy the rows when the table doubles (4 to 128), one `malloc(9)` then, as the C's `mallocarray` and `memcpy`; attach time only. A row by its id is O(1); a new session scans the rows once or twice, O(n), and each candidate's algorithms, as the C |
 | the software crypto driver's session table (`swcr_newsession`, an `MArray` in a `Guarded`, N8.2) | O(n) to find a free number, O(n) more to move the sessions when the table doubles (from 32), one `malloc(9)` then, as the C. A request's session by its number is O(1), its entry of an algorithm O(k) over the session's k (at most 3 in the tree), as the C's list |
+| enc(4)'s tables (`kernel::net::if_enc`'s `EncTables`, two `MArray`s in a net cell, N8.6c2a) | O(1) to find an interface by its unit or a routing domain's default (`enc_getif`), one indexed load and the net cell's check, as the C; O(n) to make room for a higher number, one `malloc(9)` then, and O(n) over the units for a domain's next default, as the C |
 | `Cells::get`, `set` (a rasops screen's character cells, N7.9ac2) | O(1): one relaxed load or store; an index past the array answers `None` or `false`, nothing written |
 | `Cells::fill`, `copy_within`, `copy_from` | O(n): one relaxed store a cell (`fill`); one relaxed load and one relaxed store a cell (the copies, ascending or descending by overlap, as `memmove`); the C's `memmove` on arm64 is libkern's byte loop, 16 accesses a cell against 2 here |
 
@@ -504,3 +514,27 @@ the arrays they thread (N7.7c). A private copy of the shape `IdxQueue` gives sof
 | `Fifo::head.is_some()` | `!SIMPLEQ_EMPTY` | O(1) |
 | `mpi_free_slot` (push on `free`, `mpi_put_ccb`'s tail) | `SLIST_INSERT_HEAD` | O(1) |
 | `MpiIo::io_get` (pop from `free`, `mpi_get_ccb`) | `SLIST_FIRST` + `SLIST_REMOVE_HEAD` | O(1) |
+
+## `ClassTbl` (`sys/kernel/net/hfsc.rs`: HFSC's classes by slot)
+
+The class table of one interface (`hif_class_tbl`, an `MArray` of `PoolBox`es) with the lists
+threaded through it by slot: a parent's children (`cl_children`, `cl_siblings`), its active
+children by virtual time (`cl_actc`) and the interface's classes with a deadline by eligible
+time (`hif_eligible`), the C's two sorted `TAILQ`s (N8.5d). A step from one class to another
+costs what the C's pointer does and one bounds and `None` check of the slot.
+
+| Method | C | Order |
+|---|---|---|
+| `cl(ix)`, `cl_mut(ix)` | the pointer | O(1) |
+| `find(handle)` | `hfsc_clh2cph` | O(1) in the handle's own slot, else O(slots), as the C |
+| `next_class(ix)` | `hfsc_nextclass` | O(1) amortized over a walk of the tree |
+| `list_iter` | `TAILQ_FOREACH` | O(1) a step |
+| `list_insert` | `hfsc_ellist_insert`, `hfsc_actlist_insert` | O(1) at the tail, tried first, else O(n) from the head |
+| `list_insert_at`, `list_remove` | `TAILQ_INSERT_BEFORE`/`_TAIL`, `TAILQ_REMOVE` | O(1) |
+| `list_move(ix, next)` | `hfsc_ellist_update`, `hfsc_actlist_update` | O(1) to the tail, tried first, else O(n) from the next class on |
+| `first_fit` | `hfsc_actlist_firstfit` | O(n) worst |
+| `init_vf`, `update_vf` | `hfsc_init_vf`, `hfsc_update_vf` | O(depth), and at each level the list steps above and `update_cfmin`'s O(active children) |
+
+fq_codel's flows (`sys/kernel/net/fq_codel.rs`) are the same shape: an `MArray` of flows with
+two queues of them threaded by index (`FlowQ`: `newq`, `oldq`, the C's `SIMPLEQ`s), `insert_tail`
+and `remove_head` O(1); an enqueue past the limit looks at every flow for the longest, O(flows), as the C.

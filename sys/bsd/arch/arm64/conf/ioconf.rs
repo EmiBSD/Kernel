@@ -78,26 +78,15 @@
 
 use crate::sys::staticcell::StaticCell;
 
-use crate::dev::audio::{AUDIO, AUDIO_CD};
-use crate::dev::bio::bioattach;
-use crate::dev::ic::pluart::{PLUART_ACPI, PLUART_CD, PLUART_FDT};
+use crate::dev::cfdrivers::{
+    AUDIO, AUDIO_CD, CD, CD_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD, UCOM, UCOM_CD,
+    UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD, UKBD_CD, UMS, UMS_CD, UWACOM, UWACOM_CD,
+    WSDISPLAY, WSDISPLAY_CD, WSKBD, WSKBD_CD, WSMOUSE, WSMOUSE_CD, bioattach,
+};
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
-use crate::dev::usb::ucom::{UCOM, UCOM_CD};
-use crate::dev::usb::uftdi::{UFTDI, UFTDI_CD};
-use crate::dev::usb::ugen::{UGEN, UGEN_CD};
-use crate::dev::usb::uhid::{UHID, UHID_CD};
-use crate::dev::usb::ukbd::{UKBD, UKBD_CD};
-use crate::dev::usb::ums::{UMS, UMS_CD};
-use crate::dev::usb::uwacom::{UWACOM, UWACOM_CD};
-use crate::dev::vnd::{NVND, vndattach};
-use crate::dev::wscons::wsdisplay::{WSDISPLAY, WSDISPLAY_CD};
-use crate::dev::wscons::wskbd::{WSKBD, WSKBD_CD};
-use crate::dev::wscons::wsmouse::{WSMOUSE, WSMOUSE_CD};
-use crate::dev::wscons::wsmux::wsmuxattach;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::tty_pty::ptyattach;
 use crate::net::bpf::bpfilterattach;
 use crate::net::if_enc::encattach;
 use crate::net::if_loop::loopattach;
@@ -106,8 +95,6 @@ use crate::net::if_pflow::pflowattach;
 use crate::net::if_pfsync::pfsyncattach;
 use crate::net::if_wg::wgattach;
 use crate::net::pf_ioctl::pfattach;
-use crate::scsi::cd::{CD, CD_CD};
-use crate::scsi::sd::{SD, SD_CD};
 use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
     FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
@@ -167,9 +154,12 @@ use kernel::dev::usb::uhidev::UHIDEV;
 use kernel::dev::usb::uhub::UHUB;
 use kernel::dev::usb::umass::UMASS;
 use kernel::dev::usb::usb::USB;
+use kernel::dev::vnd::vndattach;
+use kernel::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use kernel::net::if_vlan::vlanattach;
+use kernel::tty::pty::ptyattach;
 
 /// `mainbus_cd`: the name `cfdata[0]` prints in UKC's listings and the driver
 /// `machine::autoconf::mainbus_cd` names; the driver itself is the kernel's
@@ -1691,7 +1681,7 @@ pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
         pdev_count: 1,
     },
     Pdevinit {
-        pdev_attach: ptyattach,
+        pdev_attach: ptyattach::<BsdProcGlue>,
         pdev_count: 16,
     },
     Pdevinit {

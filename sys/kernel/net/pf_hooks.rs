@@ -227,6 +227,19 @@ pub(crate) fn pf() -> Option<&'static dyn Pf> {
     PF.get().copied()
 }
 
+/// `pf_tag_packet(m, tag, rtableid)`: the packet's pf tag, when there is one (`tag > 0`), and
+/// its routing table (`rtableid >= 0`). IPsec's output tags with it whether pf is registered
+/// or not (`ipsp_process_done`, N8.6c2c); pf's own
+/// copy goes when its packet path moves (docs/SCAFFOLDING.md).
+pub fn pf_tag_packet(m: &Mbuf, tag: i32, rtableid: i32) {
+    if tag > 0 {
+        m.m_pkthdr().pf.tag.set(tag as u16);
+    }
+    if let Ok(table) = u32::try_from(rtableid) {
+        m.m_pkthdr().ph_rtableid.set(table);
+    }
+}
+
 /// The host tests' pf (the mbuf's legs and the pcb's): it links and unlinks a header's words
 /// as pf's `pf_mbuf_*` legs do and counts them, and empties a pcb's word as `pf_inp_unlink`
 /// does, recording what it held. One per test binary (`PF` is set once): every test that
@@ -320,3 +333,31 @@ pub(crate) mod testpf {
     }
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::pf_tag_packet;
+    use crate::net::if_::test_packet;
+
+    #[test]
+    fn a_packet_takes_the_tag_and_the_table_it_is_given() {
+        let _g = crate::net::mbuf::tests::setup();
+        let m = test_packet(0, 60);
+        let ph = m.m_pkthdr();
+        let now = || (ph.pf.tag.get(), ph.ph_rtableid.get());
+        assert_eq!(now(), (0, 0));
+        // (tag, table, what the header holds then): no tag and no table change nothing.
+        for (tag, table, want) in [
+            (0, -1, (0, 0)),
+            (7, -1, (7, 0)),
+            (0, 3, (7, 3)),
+            (-1, 0, (7, 0)),
+            (65535, 255, (65535, 255)),
+        ] {
+            pf_tag_packet(&m, tag, table);
+            assert_eq!(now(), want, "{tag} {table}");
+        }
+    }
+}
+/* </TESTS> */

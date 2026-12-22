@@ -68,17 +68,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use kernel::dev::autoconf::config_attach_by_hand;
 use kernel::dev::device::{Aux, Typed};
-use kernel::dev::rd as krd;
 use kernel::dev::rd::RdDriver;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::buf::{Buf, token_of};
 use crate::sys::device::{CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DISK, FSTATE_NOTFOUND};
-use crate::sys::errno::Errno;
 use crate::sys::param::DEV_BSHIFT;
-use crate::sys::proc::Proc;
-use crate::sys::types::{Daddr, Dev};
-use crate::sys::uio::Uio;
 
 /// `MINIROOTSIZE`: the size of the compiled-in image, in sectors: `EMIBSD_MINIROOTSIZE`
 /// when the build sets it, the C's default 512 otherwise.
@@ -180,7 +174,10 @@ pub fn rdattach(_num: i32) {
     // (`config bsd root on rd0a swap on rd0b`).
     #[cfg(feature = "miniroot")]
     {
-        krd::rd_root_image_set(&ROOT_IMAGE, RD_ROOT_SIZE.load(Ordering::Relaxed) as usize);
+        kernel::dev::rd::rd_root_image_set(
+            &ROOT_IMAGE,
+            RD_ROOT_SIZE.load(Ordering::Relaxed) as usize,
+        );
         crate::conf::swapgeneric::swapconf_rdroot();
     }
     // There's only one rd_root_image, so only attach one rd.
@@ -196,43 +193,4 @@ pub fn rdattach(_num: i32) {
     }
 }
 
-/// `rdopen`.
-pub fn rdopen(dev: Dev, flag: i32, fmt: i32, _p: &Proc) -> Result<(), Errno> {
-    krd::rdopen::<BsdProcGlue>(dev, flag, fmt)
-}
-
-/// `rdclose`.
-pub fn rdclose(dev: Dev, flag: i32, fmt: i32, _p: Option<&Proc>) -> Result<(), Errno> {
-    krd::rdclose(dev, flag, fmt)
-}
-
-/// `rdstrategy`: the buffer goes to the kernel as its counted token.
-pub fn rdstrategy(bp: &'static Buf) {
-    krd::rdstrategy(token_of(bp));
-}
-
-/// `rdread`.
-pub fn rdread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    krd::rdread(dev, uio, ioflag)
-}
-
-/// `rdwrite`.
-pub fn rdwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    krd::rdwrite(dev, uio, ioflag)
-}
-
-/// `rdioctl`.
-pub fn rdioctl(dev: Dev, cmd: u64, data: &mut [u8], fflag: i32, _p: &Proc) -> Result<(), Errno> {
-    krd::rdioctl::<BsdProcGlue>(dev, cmd, data, fflag)
-}
-
-/// `rddump`: the dump's address as a number.
-pub fn rddump(dev: Dev, blkno: Daddr, va: *mut u8, size: usize) -> Result<(), Errno> {
-    krd::rddump(dev, blkno, va.expose_provenance(), size)
-}
-
-/// `rdsize`.
-pub fn rdsize(dev: Dev) -> Daddr {
-    krd::rdsize(dev)
-}
 /* </CODE> */

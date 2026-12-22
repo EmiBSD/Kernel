@@ -18,7 +18,8 @@
 
 /* <CODE> */
 //! The translations of the kernel's base services (`kernel::base`: `sysctl(2)`,
-//! `sendsyslog(2)`, `reboot(2)`).
+//! `sendsyslog(2)`, `reboot(2)`) and of its random data (`kernel::dev::rnd`:
+//! `getentropy(2)`).
 //!
 //! Translation only, as [`crate::sysent`] says: each function reads its system call's
 //! arguments through [`crate::scarg`] and makes one kernel call; the table that names it
@@ -27,7 +28,17 @@
 use crate::scarg::{int, ptr, size_t, u_int};
 use hal::syscall::{Register, Rval, SysArgs, SysResult};
 
-use sysdefs::proc::syscall::{SYS_reboot, SYS_sendsyslog, SYS_sysctl};
+use sysdefs::proc::syscall::{SYS_getentropy, SYS_reboot, SYS_sendsyslog, SYS_sysctl};
+
+/// 7 = `getentropy(void *buf, size_t nbyte)`.
+pub(crate) fn sys_getentropy(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::base::getentropy(
+        SYS_getentropy as Register,
+        ptr(args[0]),
+        size_t(args[1]),
+        rval,
+    )
+}
 
 /// 112 = `sendsyslog(const char *buf, size_t nbyte, int flags)`.
 pub(crate) fn sys_sendsyslog(args: &SysArgs, rval: &mut Rval) -> SysResult {

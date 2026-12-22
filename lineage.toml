@@ -4021,29 +4021,16 @@ adapted_by = ["sys/kernel/dev/disk.rs", "sys/kernel/fs/bufq.rs"]
 notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core label read in place by AtaBio::label; databuf a raw pointer; wd a NonNull), ATA_* bio flags, the error codes, struct wd_softc (WdSoftc, repr(C) Softc; sc_params an UnsafeCell with params/params_mut), WDF_*, the drive states RECAL..READY; wdc_ata_bio is ata_wdc.rs's, wddone wd.rs's, wd_hibernate_io not compiled (HIBERNATE not configured). Reference-backed test of every define"
 
 [[module]]
-rust = "sys/bsd/dev/audio.rs"
-lz = ["sys/dev/audio.rs"]
+rust = "sys/bsd/dev/cfdrivers.rs"
+lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.12a: the glue of kernel::dev::audio (forbid): AUDIO (the kernel's Audio over BsdProcGlue), cfdata[]'s row 18 native, audio_cd's name, NAUDIO, the switch's entry names over the kernel's (audioopen, close, read, write, ioctl, kqfilter); LZ's copy went with the flip (its 83 unsafe with it); paid by the switch (N8) and ioconf (N9); N8.8a: AUDIO_ROW, the kernel's AudioDev over BsdProcGlue, audio(4)'s native row of the device switch (sys::specdev::cdev_role_native for major 42, arm64's and the host's Conf::cdev_role); the six thunks serve cdevsw[42] alone"
-
-[[module]]
-rust = "sys/bsd/dev/bio.rs"
-lz = ["sys/dev/bio.rs"]
-status = "redesigned"
-notes = "N7.7f A2: the glue over the kernel's bio(4) (kernel::dev::bio): cdevsw[79]'s bioattach/bioopen/bioclose/bioioctl under LZ's names over the kernel's bioioctl, and the legacy registration of mpi and softraid (nvme's went at N7.7a) (bio_register(&'static Device, BioIoctl) registers the device's node with the kernel and keeps its function in LEGACY, which the trampoline legacy_bioctl finds by node; bio_unregister, bio_status_init over node_of; bio_info/warn/error/status re-exported); no logic of its own; forbid; docs/SCAFFOLDING.md (N7.7c, N7.7f part D, N8); N7.7f part D: the legacy registration (bio_register, bio_unregister, BioIoctl, LEGACY, legacy_bioctl, bio_status_init) and the status messages' re-exports gone with bsd's softraid, their last user (mpi and nvme are the kernel's): cdevsw[79]'s entry points and bio_test_reset are left (N8)"
+notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
 lz = ["sys/dev/cons.rs"]
 status = "redesigned"
 notes = "N7.9b1: the shim of kernel::dev::cons for bsd's device switch: row 0's entry points (cnopen..cnkqfilter, CONSMAJOR) with bsd's signatures, each one call into the kernel's over BsdProcGlue, and constty()/set_constty() on the glue (subr_prf); the table, cn_tab, cn_devvp, the CN_* priorities and the polled routines are the kernel's (bsd's readers call them directly; a cfg(machine_x86) re-export of cn_tab, cngetc and cnpollc for the frozen amd64 machine code, N10); LZ's three unsafe gone; paid by the device switch (N8)"
-
-[[module]]
-rust = "sys/bsd/dev/diskmap.rs"
-lz = ["sys/dev/diskmap.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/diskmap.rs"]
-notes = "N7.1d: diskmap(4) is the kernel's (sys/kernel/dev/diskmap.rs); this file is rewritten as five wrappers, the cdevsw entry points as concrete functions over BsdProcGlue with LZ's names and signatures, so that cdevsw[90].d_ioctl and kern_pledge.rs's DIOCMAP comparison name one function's address. adapted, not an [[extra]]: it is LZ's module, whose items keep their names and signatures and only reach the redesigned kernel module (docs/SCAFFOLDING.md, N7.3c)"
 
 [[module]]
 rust = "sys/bsd/dev/gpio/gpio.rs"
@@ -4204,7 +4191,7 @@ notes = "M16c: AX88190 registers"
 rust = "sys/bsd/dev/ic/com.rs"
 lz = ["sys/dev/ic/com.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs"]
+adapted_by = ["sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs"]
 
 [[module]]
 rust = "sys/bsd/dev/ic/comreg.rs"
@@ -4390,12 +4377,6 @@ rust = "sys/bsd/dev/ic/pckbcvar.rs"
 lz = ["sys/dev/ic/pckbcvar.rs"]
 status = "inherited"
 notes = "M16d: the whole header: PckbcInternal (Cells; tag and handles Option until mapped; t_slotdata/t_sc Option<NonNull>), PckbcSoftc, PckbcAttachArgs, the slot and flag constants; pckbc_tag_t is &'static PckbcInternal; the extern declarations and prototypes are pckbc.rs's"
-
-[[module]]
-rust = "sys/bsd/dev/ic/pluart.rs"
-lz = ["sys/dev/ic/pluart.rs"]
-status = "redesigned"
-notes = "N7.3c: the glue of kernel::dev::ic::pluart (0 unsafe, forbid): PLUART (the kernel's PluartDriver over BsdProcGlue, cfdata[]'s row 6 native and the ACPI attachment's chain), pluart_cd's name for both rows, the switch's entry names over the kernel's (TtyUio as the pty's), pluartdev (cdev_tty_init(3, ..)), (N7.14b: PLUART gone, cfdata[]'s two rows name the kernel's typed PLUART_FDT and PLUART_ACPI, the entry points find the port by unit), pluart_init_cons (pluart_fdt.c's, moved here beside the console table: the kernel's pluartcnattach, then com's major, cn_register of the kernel's PluartCons and cn_select, cn_dev, cdevsw_set: the KLUDGE, ENXIO as the C; N7.9b1: pluartcons, its fn(Dev) routines and pluartcnprobe/pluartcninit went to the kernel's PluartCons); LZ's seventeen unsafe went with the softc and the console's StaticCells; paid by the console table (N7.9b), the switch (N8) and machdep's consinit (N9)"
 
 [[module]]
 rust = "sys/bsd/dev/ic/rtl80x9.rs"
@@ -5551,6 +5532,10 @@ kind = "renamed"
 lz = "sys/dev/audio.rs::wskbd_task_add"
 native = ["volume_key"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/dev/audio.rs::NAUDIO"
+native = ["sys/bsd/dev/cfdrivers.rs::NAUDIO"]
+kind = "moved"
 
 [[module]]
 rust = "sys/hal/mem/fdtblob.rs"
@@ -5575,7 +5560,7 @@ rust = "sys/kernel/dev/rnd.rs"
 crate = "kernel"
 lz = ["sys/dev/rnd.rs"]
 status = "redesigned"
-notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new keys its Arc4randomCtx in the caller's Option slot and arc4random_ctx_free wipes it there (ChachaCtx's Drop in place; _rs_init keys every context in place through ChachaCtx::keysetup, no key moved); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 456); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM)"
+notes = "N7.13: rnd(4) written for the kernel from rnd.c with LZ's shape as reference: the generator's state one RsState inside RS (Mutexed at IPL_HIGH; StaticCell, rs_state, rndlock_enter/leave and the host spin flag gone; _rs_stir takes Option<&mut RsState>), the input ring one Ring and the pool an EntropyPool of atomics (Relaxed: the C's lock-free races), their methods over instances the tests make; secrets in Wiped (explicit_bzero on drop, every return path), the read/write buffer a PoolBuf (MArray M_TEMP, M_WAITOK panics on failure as ifmedia_ioctl); arc4random_ctx_new keys its Arc4randomCtx in the caller's Option slot and arc4random_ctx_free wipes it there (ChachaCtx's Drop in place; _rs_init keys every context in place through ChachaCtx::keysetup, no key moved); boot seed, guard and text through hal::mem::randomdata (no unsafe); cpu_rnd_messybits through hal::cpu::timer::readcnt64 (N12 row); getentropy's buffer wiped on every return (OPENBSD_BUGS row 456); RandomRead/RandomWrite Filter<G> with RndFiltops<G>::READ/WRITE; KernelRandom implements hal::random::Random (RANDOM); N8.8b: RandomDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/dev/rnd.rs::RND_EVENT_SPACE"
 native = ["RING"]
@@ -8043,18 +8028,18 @@ lz = "sys/dev/usb/ucom.rs::UcomNames::as_bytes"
 native = []
 kind = "dropped"
 reason = "the bytes of LZ's fixed buffer; sysctl_ucominit answers the bytes"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ucom.rs"
-lz = ["sys/dev/usb/ucom.rs"]
-status = "redesigned"
-notes = "N7.10e: the driver is the kernel's (sys/kernel/dev/usb/ucom.rs); this file keeps ucom_cd, the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9) and the device switch's entry points of conf.rs row 66 and hw.ucomnames as thunks over the kernel's functions (N8)"
-license = "NetBSD Foundation BSD-2 notice"
-
 [[module.fn]]
 lz = "sys/dev/usb/ucom.rs::UCOM_CA"
-native = ["UCOM"]
-kind = "renamed"
+native = ["sys/bsd/dev/cfdrivers.rs::UCOM"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::NUCOM"
+native = ["sys/bsd/dev/cfdrivers.rs::NUCOM"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/ucom.rs::UCOM_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UCOM_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uftdireg.rs"
@@ -8092,29 +8077,14 @@ lz = "sys/dev/usb/uftdi.rs::uftdi_udev"
 native = []
 kind = "dropped"
 reason = "sc_udev read with a panic when unset; UftdiCore holds its DeviceRef from its making"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uftdi.rs"
-lz = ["sys/dev/usb/uftdi.rs"]
-status = "redesigned"
-notes = "N7.10e: the driver is the kernel's (sys/kernel/dev/usb/uftdi.rs); this file keeps uftdi_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
-license = "NetBSD Foundation BSD-2 notice"
-
 [[module.fn]]
 lz = "sys/dev/usb/uftdi.rs::UFTDI_CA"
-native = ["UFTDI"]
-kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ugen.rs"
-lz = ["sys/dev/usb/ugen.rs"]
-status = "redesigned"
-notes = "N7.10e (the flip): the driver is the kernel's (sys/kernel/dev/usb/ugen.rs); this file keeps NUGEN, ugen_cd, the Typed<UgenDriver<BsdProcGlue>> row static and cdevsw[63]'s entry points over the kernel's (N8, N9)"
-
+native = ["sys/bsd/dev/cfdrivers.rs::UFTDI"]
+kind = "moved"
 [[module.fn]]
-lz = "sys/dev/usb/ugen.rs::UGEN_CA"
-native = ["UGEN"]
-kind = "renamed"
+lz = "sys/dev/usb/uftdi.rs::UFTDI_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UFTDI_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ugen.rs"
@@ -8205,17 +8175,14 @@ kind = "renamed"
 lz = "sys/dev/usb/ugen.rs::UGENREAD_ISOC_FILTOPS"
 native = ["UgenEndpoint::ISOC_FILTOPS"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uhid.rs"
-lz = ["sys/dev/usb/uhid.rs"]
-status = "redesigned"
-notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/uhid.rs); this file keeps NUHID, uhid_cd, the Typed<UhidDriver<BsdProcGlue>> row static and cdevsw[62]'s entry points over the kernel's (N8, N9)"
-
 [[module.fn]]
-lz = "sys/dev/usb/uhid.rs::UHID_CA"
-native = ["UHID"]
-kind = "renamed"
+lz = "sys/dev/usb/ugen.rs::UGEN_CA"
+native = ["sys/bsd/dev/cfdrivers.rs::UGEN"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/ugen.rs::UGEN_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UGEN_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhid.rs"
@@ -8248,6 +8215,14 @@ kind = "renamed"
 lz = "sys/dev/usb/uhid.rs::UHIDREAD_FILTOPS"
 native = ["UhidRead"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::UHID_CA"
+native = ["sys/bsd/dev/cfdrivers.rs::UHID"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/uhid.rs::UHID_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UHID_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhid_rdesc.rs"
@@ -8541,18 +8516,14 @@ reason = "wskbd's cookie as the device's address turned into a &'static softc; t
 lz = "sys/dev/usb/ukbd.rs::ukbd_intr"
 native = ["UkbdIntr::intr"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ukbd.rs"
-lz = ["sys/dev/usb/ukbd.rs"]
-status = "redesigned"
-notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/ukbd.rs); this file keeps ukbd_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
-license = "NetBSD Foundation BSD-2 notice + ISC"
-
 [[module.fn]]
 lz = "sys/dev/usb/ukbd.rs::UKBD_CA"
-native = ["UKBD"]
-kind = "renamed"
+native = ["sys/bsd/dev/cfdrivers.rs::UKBD"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/ukbd.rs::UKBD_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UKBD_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/ukbdmap.rs"
@@ -8732,24 +8703,14 @@ reason = "wsmouse's cookie as the device's address turned into a &'static softc;
 lz = "sys/dev/usb/ums.rs::ums_intr"
 native = ["UmsIntr::intr"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/usb/ums.rs"
-lz = ["sys/dev/usb/ums.rs"]
-status = "redesigned"
-notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/ums.rs); this file keeps ums_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
-
 [[module.fn]]
 lz = "sys/dev/usb/ums.rs::UMS_CA"
-native = ["UMS"]
-kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/usb/usb.rs"
-lz = ["sys/dev/usb/usb.rs"]
-status = "redesigned"
-license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a flip: usb.c is the kernel's (kernel::dev::usb::usb); what stays is usb.h's re-export (sysdefs) and /dev/usb*'s cdevsw shims usbopen, usbclose, usbioctl over the kernel's (the struct proc * dropped: the C bodies never read it); scaffolding, docs/SCAFFOLDING.md: the shims go with the device switch (N8). N7.10e part Z: the byte views UsbWire (an unsafe trait, its blanket impl over sysdefs's UsbPacked) and usb_wire_at went with the legacy edge usb_native.rs, their last user, and so did the re-export of the edge's usb_needs_reattach (LZ's items are the kernel's: hal::mem::pod's checked views, kernel::dev::usb::usb::usb_needs_reattach); 0 unsafe, forbid in dev/usb/mod.rs"
+native = ["sys/bsd/dev/cfdrivers.rs::UMS"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/ums.rs::UMS_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UMS_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/usb_quirks.rs"
@@ -10828,6 +10789,10 @@ lz = "sys/dev/usb/usb.rs::TapHdr::get_u32"
 native = []
 kind = "dropped"
 reason = "usb_tap keeps the data length it stores in the header in a local (dlen) and reads that, not the header back"
+[[module.fn]]
+lz = "sys/dev/usb/usb.rs::NUSB"
+native = ["sys/bsd/dev/cfdrivers.rs::NUSB"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/usb/uhub.rs"
@@ -10891,47 +10856,14 @@ lz = "sys/dev/usb/uwacom.rs::uwacom_of_hdev"
 native = []
 kind = "dropped"
 reason = "the cast of the uhidev header back to the softc in the interrupt handlers; the kernel's UwacomIntr holds the counted UwacomCore"
-
-[[module]]
-rust = "sys/bsd/dev/usb/uwacom.rs"
-lz = ["sys/dev/usb/uwacom.rs"]
-status = "redesigned"
-notes = "N7.10b (the flip): the driver is the kernel's (sys/kernel/dev/usb/uwacom.rs); this file keeps uwacom_cd and the Typed<..<BsdProcGlue>> static cfdata[]'s row names (N9)"
-
 [[module.fn]]
 lz = "sys/dev/usb/uwacom.rs::UWACOM_CA"
-native = ["UWACOM"]
-kind = "renamed"
-
-[[module]]
-rust = "sys/bsd/dev/vnd.rs"
-lz = ["sys/dev/vnd.rs"]
-status = "redesigned"
-notes = "N7.12b part E: the glue over the kernel's vnd(4) (kernel::dev::vnd): NVND, vndattach and the device switch's entry points under LZ's names over the kernel's, 0 unsafe; LZ's softcs, vnd_rdwr and vndbdevsize's pointer read are gone; docs/SCAFFOLDING.md"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsdisplay.rs"
-lz = ["sys/dev/wscons/wsdisplay.rs"]
-status = "redesigned"
-notes = "N7.9b5: the glue of kernel::dev::wscons::wsdisplay (forbid): WSDISPLAY (the kernel's WsdisplayDriver over BsdProcGlue), cfdata[]'s row 38 native, wsdisplay_cd's name, the switch's entry names over the kernel's (wsdisplayopen, close, read, write, ioctl, stop, tty, mmap, kqfilter; TtyUio as the pty's, the tty leaked as a counted handle, new at the flip and unreachable: see its Deviations); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wskbd.rs"
-lz = ["sys/dev/wscons/wskbd.rs"]
-status = "redesigned"
-notes = "N7.9b5: the glue of kernel::dev::wscons::wskbd (forbid): WSKBD (the kernel's WskbdDriver over BsdProcGlue), cfdata[]'s row 40 native, wskbd_cd's name, NWSKBD, the switch's entry names over the kernel's (wskbdopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsmouse.rs"
-lz = ["sys/dev/wscons/wsmouse.rs"]
-status = "redesigned"
-notes = "N7.9b5: the glue of kernel::dev::wscons::wsmouse (forbid): WSMOUSE (the kernel's WsmouseDriver), cfdata[]'s rows 58 and 60 native, wsmouse_cd's name, NWSMOUSE, the switch's entry names over the kernel's (wsmouseopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
-
-[[module]]
-rust = "sys/bsd/dev/wscons/wsmux.rs"
-lz = ["sys/dev/wscons/wsmux.rs"]
-status = "redesigned"
-notes = "N7.9b5: the glue of kernel::dev::wscons::wsmux (forbid): NWSMUX, wsmuxattach (pdevinit[]'s, the kernel's), the switch's entry names over the kernel's (wsmuxopen, close, read, ioctl, kqfilter); LZ's copy went with the flip (its unsafe with it); paid by the switch (N8) and ioconf (N9)"
+native = ["sys/bsd/dev/cfdrivers.rs::UWACOM"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/usb/uwacom.rs::UWACOM_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::UWACOM_CD"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/rasops/cells.rs"
@@ -11563,7 +11495,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/net/bpf.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -12042,7 +11974,7 @@ notes = "N7.14a: the presenter door goes (present_aux, machine::autoconf's prese
 rust = "sys/bsd/kern/subr_log.rs"
 lz = ["sys/kern/subr_log.rs"]
 status = "redesigned"
-notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static_msgbuf, initconsbuf (which registers the TtyDevsw bridge over dev/cons.rs's cnwrite, constty and cn_devvp), log_open, logwakeup, msgbufmapped and msgbuf_putchar(which, c) re-exported, sendsyslog's sysent row, /dev/klog's five cdevsw entry points (arm64 cdevsw[7]); LZ's 12 unsafe went with the buffers into kernel::base::log"
+notes = "N4.7a: the adapter of kernel::base::log (0 unsafe, forbid): init_static_msgbuf, initconsbuf, log_open, logwakeup, msgbufmapped and msgbuf_putchar(which, c) re-exported, sendsyslog's sysent row, /dev/klog's five cdevsw entry points (arm64 cdevsw[7]); LZ's 12 unsafe went with the buffers into kernel::base::log"
 
 [[module]]
 rust = "sys/bsd/kern/subr_percpu.rs"
@@ -12053,7 +11985,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/bsd/dev/bio.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
 
 [[module]]
@@ -12093,7 +12025,8 @@ kind = "merged"
 [[module]]
 rust = "sys/bsd/kern/subr_xxx.rs"
 lz = ["sys/kern/subr_xxx.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/dev/conf.rs"]
 notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
 
 [[module]]
@@ -12191,19 +12124,13 @@ license = "none"
 rust = "sys/bsd/kern/tty.rs"
 lz = ["sys/kern/tty.rs"]
 status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), the TtyDevsw bridge's bsd half (d_stop, cnwrite, /dev/console access, s_ttyvp, cn_dev); LZ's eleven unsafe went into the kernel's types; N5.3: the /dev/console access check and s_ttyvp left the bridge (kernel::tty's own namei and VOP_ACCESS, the kernel Session's ttyvp)"
+notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
 
 [[module]]
 rust = "sys/bsd/kern/tty_conf.rs"
 lz = ["sys/kern/tty_conf.rs"]
 status = "redesigned"
 notes = "N4.7b: struct linesw is kernel::tty::LineDiscipline; LINESW stays a table of fn's for the drivers, every row forwarding to the tty's discipline (linesw(tp)), until N7"
-
-[[module]]
-rust = "sys/bsd/kern/tty_pty.rs"
-lz = ["sys/kern/tty_pty.rs"]
-status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty::pty (0 unsafe, forbid): the cdevsw entry names of pts/ptc, ptyioctl's master test over cdevsw, ptmattach's scan, PTMGET's file and vnode work with ptm_vn_open taking the thread (no detached &Proc); LZ's eight unsafe went with the softc array"
 
 [[module]]
 rust = "sys/bsd/kern/tty_subr.rs"
@@ -12705,13 +12632,13 @@ notes = "N6.3c1: a re-export of hal::sys::net_ethertypes, where LZ's constants m
 rust = "sys/bsd/net/fq_codel.rs"
 lz = ["sys/net/fq_codel.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/fq_codel.rs"]
 
 [[module]]
 rust = "sys/bsd/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/hfsc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_.rs"
@@ -12737,7 +12664,7 @@ adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
 rust = "sys/bsd/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_enc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_ethersubr.rs"
@@ -12836,7 +12763,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
 lz = ["sys/net/pf_osfp.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/net/pf/pf_osfp.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ruleset.rs"
@@ -13039,8 +12967,15 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 [[module]]
 rust = "sys/bsd/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "esp_savekey", paid_by = "N8" },
+    { item = "esp_freekey", paid_by = "N8" },
+    { item = "esp_input", paid_by = "N8" },
+    { item = "esp_strip_header", paid_by = "N8" },
+    { item = "esp_output", paid_by = "N8" },
+]
+notes = "N8.6c1a: checkreplaywindow forgets no number inside the window (rows 563 and 564 of docs/OPENBSD_BUGS.md), as the kernel's copy; the rest is LZ's port until N8.7"
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
@@ -14510,18 +14445,6 @@ lz = ["sys/ntfs/ntfsmount.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/scsi/cd.rs"
-lz = ["sys/scsi/cd.rs"]
-status = "redesigned"
-notes = "N7.4f: the glue over the kernel's cd(4) (kernel::dev::scsi::cd): CD, the Typed<CdDriver<BsdProcGlue>> cfdata[] names, the stub name CD_CD, and the device switch's entry points under LZ's names over the kernel's, BsdProcGlue its one glue; no logic of its own; forbid; docs/SCAFFOLDING.md"
-
-[[module]]
-rust = "sys/bsd/scsi/sd.rs"
-lz = ["sys/scsi/sd.rs"]
-status = "redesigned"
-notes = "N7.4f: the glue over the kernel's sd(4) (kernel::dev::scsi::sd): SD, the Typed<SdDriver<BsdProcGlue>> cfdata[] names, the stub name SD_CD, and the device switch's entry points under LZ's names over the kernel's, BsdProcGlue its one glue; no logic of its own; forbid; docs/SCAFFOLDING.md"
-
-[[module]]
 rust = "sys/boot/loader/boot.rs"
 lz = ["sys/stand/boot/boot.rs"]
 status = "adapted"
@@ -14882,6 +14805,24 @@ status = "redesigned"
 notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked; bsd's types of the same names, embedded in its pfr_ktable, stay until N8.7"
 
 [[module]]
+rust = "sys/lib/sysdefs/net/fq_codel.rs"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel; bsd's types of the same names stay with its fq_codel.rs until N8.7"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/hfsc.rs"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc; bsd's types of the same names stay with its hfsc.rs until N8.7"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::ifq_hif"
+native = []
+kind = "dropped"
+reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the kernel's ifq hands a discipline its own state, so bsd's hfsc takes it as an argument and the kernel's owns it inside the ifq's mutex"
+
+[[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
@@ -14906,6 +14847,12 @@ kind = "moved"
 reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
 
 [[module]]
+rust = "sys/lib/sysdefs/net/if_enc.rs"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them"
+
+[[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
@@ -14915,7 +14862,7 @@ notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time la
 rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
@@ -14996,11 +14943,605 @@ native = ["IfaddrRef::ifa_broadaddr"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/net/fq_codel.rs"
+crate = "kernel"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval table, the flow queues linked by index, begin and commit one call; an arm of ifq's Discipline and of hfsc's HfscClassQ, attached by tests only until N8.7, when bsd's copy (the second target of the rows) goes"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_initparams"
+native = ["CodelParams::init", "sys/bsd/net/fq_codel.rs::codel_initparams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_freeparams"
+native = ["CodelParams", "sys/bsd/net/fq_codel.rs::codel_freeparams"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_backlog"
+native = ["Codel", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::codel_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_qlength"
+native = ["Fqcodel::enq_at", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_delay"
+native = ["Codel", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_delay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_enqueue"
+native = ["Codel::enqueue", "sys/bsd/net/fq_codel.rs::codel_enqueue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::control_law"
+native = ["Codel::control_law", "CodelParams::next_interval", "sys/bsd/net/fq_codel.rs::control_law"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_next_packet"
+native = ["Codel::next_packet", "Verdict", "sys/bsd/net/fq_codel.rs::codel_next_packet"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_state_change"
+native = ["Codel::state_change", "sys/bsd/net/fq_codel.rs::codel_state_change"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_dequeue"
+native = ["Codel::dequeue", "Codel::drop_head", "sys/bsd/net/fq_codel.rs::codel_dequeue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_commit"
+native = ["Codel::commit", "sys/bsd/net/fq_codel.rs::codel_commit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_purge"
+native = ["Codel::purge", "sys/bsd/net/fq_codel.rs::codel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Codel::set_backlog"
+native = ["Codel::enqueue", "Codel::commit", "sys/bsd/net/fq_codel.rs::Codel::set_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FLOW_DEFICIT_BITS"
+native = ["Flow", "sys/bsd/net/fq_codel.rs::FLOW_DEFICIT_BITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Flow::set_deficit"
+native = ["Flow", "Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::Flow::set_deficit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCF_FIXED_QUANTUM"
+native = ["Fqcodel::addqueue", "sys/bsd/net/fq_codel.rs::FQCF_FIXED_QUANTUM"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Fqcodel::flows"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::Fqcodel::flows"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::FQCODEL_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::IFQ_FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/fq_codel.rs::IFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_PF_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::FQCODEL_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::PFQ_FQCODEL_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::PFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqc_of"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqc_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::classify_flow"
+native = ["Fqcodel::classify_flow", "sys/bsd/net/fq_codel.rs::classify_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_enq"
+native = ["Fqcodel::enq", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::select_queue"
+native = ["Fqcodel::select_queue", "Which", "sys/bsd/net/fq_codel.rs::select_queue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::first_flow"
+native = ["Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::first_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::next_flow"
+native = ["Fqcodel::next_flow", "sys/bsd/net/fq_codel.rs::next_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_enq"
+native = ["sys/kernel/net/ifq.rs::disc_enq", "sys/bsd/net/fq_codel.rs::fqcodel_if_enq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_begin"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_commit"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_purge"
+native = ["sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::fqcodel_if_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_alloc"
+native = ["Fqcodel::new", "sys/bsd/net/fq_codel.rs::fqcodel_pf_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_addqueue"
+native = ["Fqcodel::addqueue", "mtu_quantum", "sys/bsd/net/fq_codel.rs::fqcodel_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_free"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqcodel_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_qlength"
+native = ["Fqcodel::qlength", "sys/bsd/net/fq_codel.rs::fqcodel_pf_qlength"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_enqueue"
+native = ["Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/fq_codel.rs::fqcodel_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/fq_codel.rs::fqcodel_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_free"
+native = ["sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/fq_codel.rs::fqcodel_free"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/hfsc.rs"
+crate = "kernel"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of slots, the tree and the sorted lists linked by slot, begin and commit one call; an arm of ifq's Discipline, attached by tests only until N8.7, when bsd's copy (the last target of the rows) goes; the statistics image is sysdefs'"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::pktcntr_inc"
+native = ["count", "sys/bsd/net/hfsc.rs::pktcntr_inc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClassq"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::HfscClassq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClStats"
+native = ["HfscClass", "sys/bsd/net/hfsc.rs::HfscClStats"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscIf::class_tbl"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::HfscIf::class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clk_per_tick"
+native = ["ClassTbl::advance_vt", "sys/bsd/net/hfsc.rs::hfsc_clk_per_tick"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/hfsc.rs::HFSC_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::IFQ_HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/hfsc.rs::IFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_PF_OPS"
+native = ["HfscIf", "HfscClassQ", "sys/bsd/net/hfsc.rs::HFSC_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::PFQ_HFSC_OPS"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::PFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enabled"
+native = ["hfsc_deferred", "sys/bsd/net/hfsc.rs::hfsc_enabled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hif_of"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hif_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::classq_of"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::classq_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_class_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qops"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::hfsc_class_qops"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_class_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_class_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_more_slots"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_more_slots"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_alloc"
+native = ["class_slots", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_grow_class_tbl"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_grow_class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_alloc"
+native = ["HfscIf::new", "HfscTree::new", "sys/bsd/net/hfsc.rs::hfsc_pf_alloc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_addqueue"
+native = ["HfscIf::addqueue", "HfscTree::addqueue", "Curves", "flow_queue", "sys/bsd/net/hfsc.rs::hfsc_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_free"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hfsc_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_pf_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/hfsc.rs::hfsc_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/hfsc.rs::hfsc_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_free"
+native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/hfsc.rs::hfsc_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_purge"
+native = ["HfscIf::purge", "HfscTree::purge", "sys/bsd/net/hfsc.rs::hfsc_purge"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc_get"
+native = ["internal_sc", "no_curve", "sys/bsd/net/hfsc.rs::hfsc_isc_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_create"
+native = ["HfscTree::class_create", "sys/bsd/net/hfsc.rs::hfsc_class_create"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_destroy"
+native = ["HfscTree::class_destroy", "sys/bsd/net/hfsc.rs::hfsc_class_destroy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_nextclass"
+native = ["ClassTbl::next_class", "sys/bsd/net/hfsc.rs::hfsc_nextclass"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enq"
+native = ["HfscIf::enq", "HfscIf::enq_with", "HfscTree::enq", "sys/bsd/net/hfsc.rs::hfsc_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_begin"
+native = ["HfscIf::deq", "HfscTree::deq", "HfscTree::min_vt", "sys/bsd/net/hfsc.rs::hfsc_deq_begin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_commit"
+native = ["HfscTree::deq", "sys/bsd/net/hfsc.rs::hfsc_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_sc"
+native = ["HfscTree::update_sc", "sys/bsd/net/hfsc.rs::hfsc_update_sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_cl_purge"
+native = ["HfscTree::cl_purge", "sys/bsd/net/hfsc.rs::hfsc_cl_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_active"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_set_active"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_passive"
+native = ["HfscTree::set_passive", "sys/bsd/net/hfsc.rs::hfsc_set_passive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rsc"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_rsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_ed"
+native = ["HfscTree::init_ed", "HfscRuntimeSc::place_at", "sys/bsd/net/hfsc.rs::hfsc_init_ed"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_ed"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_ed"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_d"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_d"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_fsc"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_fsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_parent"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_parent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_vf"
+native = ["ClassTbl::init_vf", "ClassTbl::start_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_init_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_vf"
+native = ["ClassTbl::update_vf", "ClassTbl::advance_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_update_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_cfmin"
+native = ["ClassTbl::update_cfmin", "sys/bsd/net/hfsc.rs::hfsc_update_cfmin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_insert"
+native = ["ClassTbl::list_insert", "ellist", "by_e", "sys/bsd/net/hfsc.rs::hfsc_ellist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_ellist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_update"
+native = ["HfscTree::update_ed", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_ellist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_get_mindl"
+native = ["HfscTree::min_deadline", "sys/bsd/net/hfsc.rs::hfsc_ellist_get_mindl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_insert"
+native = ["ClassTbl::list_insert", "actlist", "by_vt", "sys/bsd/net/hfsc.rs::hfsc_actlist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_actlist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_update"
+native = ["ClassTbl::advance_vt", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_actlist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_firstfit"
+native = ["ClassTbl::first_fit", "sys/bsd/net/hfsc.rs::hfsc_actlist_firstfit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_sc2isc"
+native = ["HfscInternalSc::new", "sys/bsd/net/hfsc.rs::hfsc_sc2isc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_init"
+native = ["HfscRuntimeSc::new", "sys/bsd/net/hfsc.rs::hfsc_rtsc_init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_y2x"
+native = ["HfscRuntimeSc::y2x", "sys/bsd/net/hfsc.rs::hfsc_rtsc_y2x"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_x2y"
+native = ["HfscRuntimeSc::x2y", "sys/bsd/net/hfsc.rs::hfsc_rtsc_x2y"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_min"
+native = ["HfscRuntimeSc::min", "sys/bsd/net/hfsc.rs::hfsc_rtsc_min"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc2sc"
+native = ["HfscInternalSc::external", "sys/bsd/net/hfsc.rs::hfsc_isc2sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_getclstats"
+native = ["HfscClass::stats", "sys/bsd/net/hfsc.rs::hfsc_getclstats"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clh2cph"
+native = ["ClassTbl::find", "ClassTbl::home", "sys/bsd/net/hfsc.rs::hfsc_clh2cph"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/net/ifq.rs"
 crate = "kernel"
 lz = ["sys/net/ifq.rs"]
 status = "redesigned"
-notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test)"
+notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test); N8.5d: the kernel's own fq_codel and hfsc as arms of Discipline, ifq_attach_disc public for them, ifq_q_enter on the typed conditioner"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::PRIQ_OPS"
@@ -15074,12 +15615,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_enter"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_leave"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
@@ -15318,6 +15859,13 @@ kind = "renamed"
 lz = "sys/netinet/if_ether.rs::ether_lookup_multi"
 native = ["EtherMultis::lookup_mut"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/if_enc.rs"
+crate = "kernel"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
 
 [[module]]
 rust = "sys/kernel/net/if_loop.rs"
@@ -15770,7 +16318,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; the attach and detach and the dynamic addresses are run B's"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -15802,12 +16350,105 @@ lz = "sys/net/pf_if.rs::pfi_kif_key"
 native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_clear_counters"
+native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::kif_of"
+native = []
+kind = "dropped"
+reason = "the cast of the word if_pf_kif: the slot (Ifnet::if_pf_kif_n, IfgGroup::ifg_pf_kif_n) is typed and lends the kif under PF_LOCK"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isupper"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::islower"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isalpha"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_osfp.rs"
+crate = "kernel"
+lz = ["sys/net/pf_osfp.rs"]
+status = "redesigned"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
+native = ["PF_OSFP", "sys/bsd/net/pf_osfp.rs::PF_OSFP_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::InAddrFmt"
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt", "sys/bsd/net/pf_osfp.rs::InAddrFmt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::SrcName"
+native = ["pf_osfp_fingerprint_hdr", "sys/bsd/net/pf_osfp.rs::SrcName"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_pool_get"
+native = []
+kind = "dropped"
+reason = "BoxPool::get with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_copy"
+native = []
+kind = "dropped"
+reason = "a new fingerprint is made once from the PfOsfpKey the ioctl gave, which is plain data"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"
+native = ["PfOsfpEntry::of_ioctl", "sys/bsd/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_first_names"
+native = ["PfOsFingerprint::first_names", "sys/bsd/net/pf_osfp.rs::pf_osfp_first_names"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::mod_dc"
+native = ["mark", "sys/bsd/net/pf_osfp.rs::mod_dc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_insert"
+native = ["pf_osfp_add", "sys/bsd/net/pf_osfp.rs::pf_osfp_insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_find"
+native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window", "sys/bsd/net/pf_osfp.rs::pf_osfp_find"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"
+native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options", "sys/bsd/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]
 status = "redesigned"
-notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; pf_anchor_setup and pf_anchor_copyout are 5c's, pf_remove_anchor 5e's"
+notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; N8.5c: pf_anchor_setup answers the anchor a rule calls and how it was named (PfAnchorCall) for the rule's maker, pf_anchor_copyout writes the name into the ioctl's array, pf_remove_anchor counts a call down"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
@@ -15881,7 +16522,7 @@ rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -15948,6 +16589,26 @@ kind = "split"
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
 native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsfpEntry"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry", "sys/bsd/net/pfvar.rs::PfOsfpEntry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsFingerprint"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint", "sys/bsd/net/pfvar.rs::PfOsFingerprint"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_entry_eq"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq", "sys/bsd/net/pfvar.rs::pf_osfp_entry_eq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_unpack"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack", "sys/bsd/net/pfvar.rs::pf_osfp_unpack"]
 kind = "moved"
 
 [[module]]
@@ -16683,7 +17344,7 @@ rust = "sys/kernel/net/bpf.rs"
 crate = "kernel"
 lz = ["sys/net/bpf.rs", "sys/net/bpfdesc.rs"]
 status = "redesigned"
-notes = "N6.3c1: bpf.c's device and taps and bpfdesc.h's structures written into the kernel: BpfD (struct bpf_d) and BpfIf (struct bpf_if) as counted MArc blocks of M_DEVBUF published through counted SMR words (hal::sync::smr::SmrArcWord over MArc: bif_dlist and bd_next for the interface's chain of listeners, the driver's word BpfTap, bd_rfilter/bd_wfilter of BpfProg), the [m] members in Mutexed<BpfSlots> at IPL_NET with the lengths, state and drop count as atomics written under it, BPF_D_LIST and BPF_IFLIST PinLists under the kernel lock, the klist a counted KlistBox<G> erased with two functions set by bpfopen::<G>, the wake task and the wait timeout holding the descriptor through set_shared until bpfclose, the cdev entry points generic over the glue (bsd's sys/net/bpf.rs wraps them), BpfPkt implementing bpf_filter's BpfOps, bpf_sysctl over kernel::base::sysctl::int_bounded; N7.8d: NVLAN configured: bpf_mtap_ether shows an M_VLANTAG packet with its 802.1Q header (bpf_ether_vlan_header, BpfPkt::hdr_mbuf_at)"
+notes = "N6.3c1: bpf.c's device and taps and bpfdesc.h's structures written into the kernel: BpfD (struct bpf_d) and BpfIf (struct bpf_if) as counted MArc blocks of M_DEVBUF published through counted SMR words (hal::sync::smr::SmrArcWord over MArc: bif_dlist and bd_next for the interface's chain of listeners, the driver's word BpfTap, bd_rfilter/bd_wfilter of BpfProg), the [m] members in Mutexed<BpfSlots> at IPL_NET with the lengths, state and drop count as atomics written under it, BPF_D_LIST and BPF_IFLIST PinLists under the kernel lock, the klist a counted KlistBox<G> erased with two functions set by bpfopen::<G>, the wake task and the wait timeout holding the descriptor through set_shared until bpfclose, the cdev entry points generic over the glue (bsd's sys/net/bpf.rs wraps them), BpfPkt implementing bpf_filter's BpfOps, bpf_sysctl over kernel::base::sysctl::int_bounded; N7.8d: NVLAN configured: bpf_mtap_ether shows an M_VLANTAG packet with its 802.1Q header (bpf_ether_vlan_header, BpfPkt::hdr_mbuf_at); N8.8b: BpfDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/net/bpf.rs::BpfOps"
 native = ["sys/kernel/net/bpf_filter.rs::BpfOps"]
@@ -17383,8 +18044,8 @@ status = "inherited"
 rust = "sys/bsd/sys/specdev.rs"
 lz = ["sys/sys/specdev.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/bsd/scsi/sd.rs", "sys/bsd/scsi/cd.rs", "sys/kernel/dev/audio.rs", "sys/bsd/dev/usb/uhid.rs", "sys/kernel/dev/usb/ucom.rs", "sys/bsd/dev/usb/ugen.rs", "sys/kernel/dev/conf.rs"]
-notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs"
+adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/fs/spec.rs", "sys/kernel/fs/vops.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/usb/ucom.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/ic/pluart.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/scsi/sd.rs", "sys/kernel/dev/scsi/cd.rs", "sys/kernel/dev/vnd.rs", "sys/kernel/dev/rd.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/base/log.rs", "sys/kernel/net/bpf.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/dev/bio.rs", "sys/kernel/dev/ipmi.rs", "sys/kernel/fs/fuse/fuse_device.rs", "sys/kernel/file/descrip.rs", "sys/kernel/dev/wscons/wsdisplay.rs", "sys/kernel/dev/wscons/wskbd.rs", "sys/kernel/dev/wscons/wsmouse.rs", "sys/kernel/dev/wscons/wsmux.rs", "sys/kernel/dev/usb/usb.rs", "sys/kernel/dev/usb/uhid.rs", "sys/kernel/dev/usb/ugen.rs"]
+notes = "N5.2: Specinfo the alias of the kernel's, the spec_* operations the file systems' special-file tables hold over kernel::fs::spec, and BsdDevsw, the device switch (machine::conf's cdevsw/bdevsw) as the kernel's Devsw bridge; N7.boot9: BsdDevsw::bdev_psize over machine::conf's bdevsw()'s d_psize; N7.4f: Devsw::chr_major learns sd and cd (the glue's sdopen and cdopen over the kernel's); N7.10b: Devsw::chr_major learns uhid (the shim's uhidopen over the kernel's); N7.10e: Devsw::chr_major learns ucom (the glue's ucomopen over the kernel's); N7.10e: and ugen (the shim's ugenopen); N8.8a: the switch's rows are the kernel's roles (kernel::dev::conf): BsdDevsw answers only the tables (cdev(maj)/bdev(maj) through machine::conf's cdev_role/bdev_role, the lengths, chrtoblk, the memory device, chr_major), the entries the kernel's provided methods; LegacyCdev/LegacyBdev (one per major, 256 each) are the rows whose driver has no role, each entry the old fn pointer (docs/SCAFFOLDING.md); N8.8a (audio): BsdDevsw::chr_major's audio arm gone (audio(4)'s row is native, found by type); the agreement test of the type test against the address compare on every major; N8.8a review: cdev_role_native, the routing of the native rows (AUDIO_MAJOR 42 to dev::audio::AUDIO_ROW, every other the legacy row) shared by arm64's and the host's Conf::cdev_role, so the agreement test proves the code arm64 runs; N8.8b: cn(4)'s row (0) native, the serial slot (SERIAL_ROW, set once by pluart_init_cons in place of cdevsw[maj] = pluartdev, answered for major 8), legacy_major_of (the C's open-address loop over the rows still legacy: com_major, chr_major), chr_major's pluart arm gone; the literal table of the native rows (macro, members, type, flags) and its tests against the rows, the old table and conf.c; the ptys, ptm and the disks (bdev_role_native, bdevsw[]'s native rows) are native too, chr_major's sd and cd arms gone; klog, filedesc, bpf, random, bio, fuse and ipmi native; wsdisplay, wskbd, wsmouse and wsmux native, their chr_major arms gone; usb, uhid, ugen and ucom native, chr_major knows no name left"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/stat.rs"
@@ -20232,7 +20893,7 @@ rust = "sys/kernel/fs/fuse/fuse_device.rs"
 crate = "kernel"
 lz = ["sys/miscfs/fuse/fuse_device.rs"]
 status = "redesigned"
-notes = "N5.9f1; wired at N5.9f2 (arm64's conf.rs/ioconf.rs name these entry points): the cdevsw entry points generic over the glue with the C's signatures (D-N5.9-7); struct fuse_d a counted M_DEVBUF block (FuseDRef), the device list's place a reference parked on itself (fd_self), refcnt_finalize's wait gone; fd_fbufs_in under fd_lock (RawRwlock) and fd_fbufs_wait under the kernel lock, PinLists of the requests' items, each queued request one parked reference; fuse_lookup by the whole dev_t (D-N5.9-U1's mechanism); the read filter FuseRead: Filter<G> with the device as the knote's shared hook (MPSAFE filters run without the kernel lock, D-f1-3), fd_rklist an owner klist of fd_lock, fd_nin the in-queue's length for the event; U2's third bound in fusewrite (a reply shorter than op_out_len: EINVAL, the requester EIO); a cleared FORGET/INIT buffer freed; review 1's B1: fuseclose's cleanup marks the device closed (fd_self taken) in the fd_lock section that empties the input queue and fuse_device_queue_fbuf_fd refuses a request for a closed device (ENXIO, fb_queue does not sleep); fusewrite_dequeue the reply's end; 0 unsafe (LZ: 13)"
+notes = "N5.9f1; wired at N5.9f2 (arm64's conf.rs/ioconf.rs name these entry points): the cdevsw entry points generic over the glue with the C's signatures (D-N5.9-7); struct fuse_d a counted M_DEVBUF block (FuseDRef), the device list's place a reference parked on itself (fd_self), refcnt_finalize's wait gone; fd_fbufs_in under fd_lock (RawRwlock) and fd_fbufs_wait under the kernel lock, PinLists of the requests' items, each queued request one parked reference; fuse_lookup by the whole dev_t (D-N5.9-U1's mechanism); the read filter FuseRead: Filter<G> with the device as the knote's shared hook (MPSAFE filters run without the kernel lock, D-f1-3), fd_rklist an owner klist of fd_lock, fd_nin the in-queue's length for the event; U2's third bound in fusewrite (a reply shorter than op_out_len: EINVAL, the requester EIO); a cleared FORGET/INIT buffer freed; review 1's B1: fuseclose's cleanup marks the device closed (fd_self taken) in the fd_lock section that empties the input queue and fuse_device_queue_fbuf_fd refuses a request for a closed device (ENXIO, fb_queue does not sleep); fusewrite_dequeue the reply's end; 0 unsafe (LZ: 13); N8.8b: FuseDev, its row of the device switch"
 
 [[module.fn]]
 lz = "sys/miscfs/fuse/fuse_device.rs::FusebufHead"
@@ -22418,7 +23079,7 @@ reason = "N2.4a (decision 22): the kernel side of KernelApi (the type is hal::ap
 [[extra]]
 rust = "sys/kernel/api/base.rs"
 crate = "kernel"
-reason = "N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
+reason = "N7 (decision 52): kernel::api::base, abi's direct door for sysctl(2), sendsyslog(2) and reboot(2) (from kern_sysctl.rs, subr_log.rs and kern_xxx.rs) and, since N8.8b, getentropy(2) (rnd.rs; the user's approval of 2026-12-21): one plain function per system call, the native_* glue that filled hal::api::KernelApi moved as it was, each running its sysent[] row through the LegacySyscalls bridge; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
 [[extra]]
 rust = "sys/kernel/api/event.rs"
@@ -22463,7 +23124,7 @@ reason = "N2.4a (decisions 21, 22): the ABI's system call table, one Native | Le
 [[extra]]
 rust = "sys/abi/base.rs"
 crate = "abi"
-reason = "N7 (decision 52's slice): the translations of sysctl(2), sendsyslog(2) and reboot(2), kernel::base, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
+reason = "N7 (decision 52's slice): the translations of sysctl(2), sendsyslog(2), reboot(2) and (N8.8b) getentropy(2), kernel::base, split out of sys/abi/sysent.rs (which keeps the table and the dispatcher) so abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
 
 [[extra]]
 rust = "sys/abi/event.rs"
@@ -22652,7 +23313,11 @@ rust = "sys/kernel/tty/pty.rs"
 crate = "kernel"
 lz = ["sys/kern/tty_pty.rs"]
 status = "redesigned"
-notes = "N4.7b: tty_pty.c's kernel half: pt_softc[] a table of NPTY_MAX OnceStatic slots in ProcTables::pty (npty still grows by powers of two for pty_getfree, the array's reallocation gone), each softc an MBox of M_DEVBUF leaked for the kernel's life with a counted TtyRef and atomic flag words; t_oproc = ptsstart is PtsDriver (TtyDriver); the master's three filterops Filter impls, the hook the minor; ptyioctl told its side by bsd's device switch; PTMGET's file and vnode work, ptm_vn_open and ptmattach's cdevsw scan stay bsd's (sys/kern/tty_pty.rs, N5/N7)"
+notes = "N4.7b: tty_pty.c's kernel half: pt_softc[] a table of NPTY_MAX OnceStatic slots in ProcTables::pty (npty still grows by powers of two for pty_getfree, the array's reallocation gone), each softc an MBox of M_DEVBUF leaked for the kernel's life with a counted TtyRef and atomic flag words; t_oproc = ptsstart is PtsDriver (TtyDriver); the master's three filterops Filter impls, the hook the minor; ptyioctl told its side by the switch's row (N8.8b: PtsDev and PtcDev); N8.8b: PTMGET whole (ptmioctl holds the two descriptors, ptm_open_pair the vnode work, ptm_vn_open the root credentials), ptmattach's scan by the slaves' row type, and the three rows of the device switch, PtsDev, PtcDev and PtmDev"
+[[module.fn]]
+lz = "sys/kern/tty_pty.rs::TTY_GID_"
+native = ["sys/kernel/tty/mod.rs::TTY_GID"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PtArray"
 native = ["PtyTables"]
@@ -22663,7 +23328,7 @@ native = ["PtyTables"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PTS_MAJOR"
-native = ["PtyTables", "set_pts_major", "pts_major"]
+native = ["PtyTables", "ptmattach", "pts_major"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PT_SOFTC_LOCK"
@@ -22997,6 +23662,10 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 [[extra]]
 rust = "sys/bsd/benches/legacy_pf.rs"
 reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+
+[[extra]]
+rust = "sys/bsd/benches/legacy_ifq.rs"
+reason = "decision 43, N8.5d: the host microbenchmarks of pf's send queue conditioners (ifq.hfsc.enq.deq: a packet through HFSC's root queue and two leaves; ifq.hfsc.fq.enq.deq: the leaf with a flow queue; ifq.fqcodel.enq.deq: FQ-CoDel alone) over bsd's hfsc.rs and fq_codel.rs on host memory and the kernel crate's doubles, the before of the kernel's rows of the same names; a harness = false bench target of bsd, never a kernel image; deleted with the two files at N8.7; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
@@ -23597,7 +24266,7 @@ rust = "sys/kernel/file/descrip.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_descrip.rs", "sys/sys/filedesc.rs", "sys/kern/sys_generic.rs"]
 status = "redesigned"
-notes = "N4.3: kern_descrip.c and sys_generic.c's read/write/ioctl/utrace over a Filedesc<G> in fdescpl (FdRef): the slots and flags in fd_fplock's Mutexed, the bitmaps and marks in fd_lock's Rwlocked (FdGuard), the arrays filedesc0's or owned MArrays; fd_refcnt the processes sharing it, the last fdfree empties it; N5.3: fd_cdir and fd_rdir kernel vnodes (SyncLink), referenced through fs::subr; fstat into hal's Stat"
+notes = "N4.3: kern_descrip.c and sys_generic.c's read/write/ioctl/utrace over a Filedesc<G> in fdescpl (FdRef): the slots and flags in fd_fplock's Mutexed, the bitmaps and marks in fd_lock's Rwlocked (FdGuard), the arrays filedesc0's or owned MArrays; fd_refcnt the processes sharing it, the last fdfree empties it; N5.3: fd_cdir and fd_rdir kernel vnodes (SyncLink), referenced through fs::subr; fstat into hal's Stat; N8.8b: FiledescDev, its row of the device switch (filedescopen beside dupfdopen)"
 
 [[module.fn]]
 lz = "sys/sys/filedesc.rs::Process::fd"
@@ -24125,7 +24794,7 @@ rust = "sys/kernel/base/log.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_log.rs", "sys/sys/msgbuf.rs", "sys/sys/syslog.rs"]
 status = "redesigned"
-notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg through the TtyDevsw bridge (cnwrite when constty or cn_devvp) else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants"
+notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/kern/subr_log.rs::MsgbufArea"
 native = ["Msgbuf"]
@@ -24286,7 +24955,7 @@ rust = "sys/kernel/tty/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/tty.rs", "sys/sys/tty.rs", "sys/kern/tty_conf.rs"]
 status = "redesigned"
-notes = "N4.7b: struct tty an item of the recorded pool ttypl (TtyRef = PoolArc), its multi-word state (c_cc, winsize, column, rocount, rocol, the counted foreground group and session, the driver) a TtyState inside a Mutexed at IPL_TTY, the words the drivers RMW unlocked (t_state, the termios flag words, speeds, t_dev, water marks, t_gen) atomics; every C section a Sect (spltty for its life, the state lock let go around every call out of the module); struct linesw the LineDiscipline trait (TermiosDisc, Defunct, Discipline::TABLE), t_oproc/t_param/t_hwiflow the TtyDriver trait plus a function table for the inherited drivers; the three filterops Filter impls with the tty held by the knote's counted hook; kern.tty a SysctlNode; ttypend requeues in place; ttyfree retires (the item stays for the drivers' &'static, until N7); constty, the console dev, tty_count and ttylist in TtyTables; d_stop, cnwrite, the console access check and s_ttyvp through the TtyDevsw bridge"
+notes = "N4.7b: struct tty an item of the recorded pool ttypl (TtyRef = PoolArc), its multi-word state (c_cc, winsize, column, rocount, rocol, the counted foreground group and session, the driver) a TtyState inside a Mutexed at IPL_TTY, the words the drivers RMW unlocked (t_state, the termios flag words, speeds, t_dev, water marks, t_gen) atomics; every C section a Sect (spltty for its life, the state lock let go around every call out of the module); struct linesw the LineDiscipline trait (TermiosDisc, Defunct, Discipline::TABLE), t_oproc/t_param/t_hwiflow the TtyDriver trait plus a function table for the inherited drivers; the three filterops Filter impls with the tty held by the knote's counted hook; kern.tty a SysctlNode; ttypend requeues in place; ttyfree retires (the item stays for the drivers' &'static, until N7); constty, the console dev, tty_count and ttylist in TtyTables; d_stop through the kernel's device switch (the row's stop, N8.8b; the TtyDevsw bridge of N4.7a is paid)"
 [[module.fn]]
 lz = "sys/kern/tty.rs::parity"
 native = []
@@ -25532,7 +26201,7 @@ notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cach
 [[extra]]
 rust = "sys/kernel/net/pf_hooks.rs"
 crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP"
+reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
@@ -25568,6 +26237,32 @@ crate = "kernel"
 lz = ["sys/netinet/ip_ecn.rs"]
 status = "redesigned"
 notes = "N6.4a: ip_ecn.h and ip_ecn.c moved whole into the kernel over hal::sys::netinet_ip's image, with LZ's two tests (the header's bytes through bytes_of, not a transmute); the tunnels reach it through sys/netinet/mod.rs's re-export"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ah.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ah.rs"]
+status = "redesigned"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); the transform is N8.6c1c's; a differential test in bsd's <TESTS>"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_esp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_esp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; the transform is N8.6c1b's; differential tests in bsd's <TESTS>"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_strip_header"
+native = ["ipsec_strip_header", "sys/bsd/netinet/ip_esp.rs::esp_strip_header"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ipcomp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipcomp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header, the transform N8.6c1b's"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"
@@ -26963,6 +27658,35 @@ lz = "sys/netinet/ip_input.rs::pod_bytes"
 native = []
 kind = "dropped"
 reason = "ip_savecontrol hands sbcreatecontrol the values' bytes (to_ne_bytes, hal::user::bytes_of of the sockaddr_dl image): no unsafe byte view"
+
+[[module]]
+rust = "sys/kernel/netinet/ip_ipip.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipip.rs"]
+status = "redesigned"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; ipip_output, ipe4_* and the XF_IP4 transform are bsd's until N8.6c2c, which writes them over the kernel's Tdb"
+
+[[module]]
+rust = "sys/kernel/netinet/ipsec_input.rs"
+crate = "kernel"
+lz = ["sys/netinet/ipsec_input.rs"]
+status = "redesigned"
+notes = "N8.6c2a: ipsec_protoff alone (the walk over IPv6's extension headers, the bound checked before each copy), unwired until N8.7; the input of ESP, AH and IPComp and its sysctls are bsd's until N8.6c2b"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ESP_ENABLE"
+native = ["sys/kernel/net/ipsec_hooks.rs::ESP_ENABLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXPIRE_ACQUIRE"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXPIRE_ACQUIRE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_KEEP_INVALID"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_KEEP_INVALID"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_output.rs"
@@ -28624,14 +29348,14 @@ rust = "sys/kernel/dev/conf.rs"
 crate = "kernel"
 lz = ["sys/sys/conf.rs"]
 status = "redesigned"
-notes = "N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId (CharDevice::driver), never a d_open address; d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors stay in sys/bsd/sys/conf.rs (inherited) for the machine's tables until N9"
+notes = "N8.8a: struct cdevsw and struct bdevsw as the roles CharDevice<G> and BlockDevice<G> (one method per member, every default cdev_notdef()'s or bdev_notdef()'s entry, NotDef the empty row), d_type the DevKind enum, D_DISK/D_TTY/D_CLONE; a row's identity its driver's TypeId, never a d_open address (N8.8b: the sealed supertrait RowType's, one impl for every type, so no row answers for another); d_tty a counted TtyRef, d_dump a slice, d_strategy an IoBuf. bsd's Cdevsw/Bdevsw and the cdev_*_init constructors stay in sys/bsd/sys/conf.rs (inherited) for the machine's tables until N9"
 
 [[module]]
 rust = "sys/kernel/dev/cons.rs"
 crate = "kernel"
 lz = ["sys/dev/cons.rs"]
 status = "redesigned"
-notes = "N7.9b1: the console table in the kernel, 0 unsafe: constab[] as NCONS set-once slots of ConsEntry (the driver's ConsDev routines, cn_dev and cn_pri relaxed atomics), cn_tab an index (cn_register fills one slot per driver and records it in the driver's ConsReg, cn_select points cn_tab at it, cn_is(reg) is the C's cn_tab == &x test: a driver is named by its record, never by the address of its zero-sized routines; U60); cn_devvp a Mutexed<Option<&Vnode>> in the glue's tables (ProcTables::cons) beside a relaxed flag for console_tty's unlocked test; cnopen..cnkqfilter through the Devsw bridge; kern.consdev the kernel's node (ConsdevNode); hal::cons::Console implemented by KernelCons (CONSOLE, registered by bsd); one C race fixed (cons.c:75-78, two opens of /dev/console each storing cn_devvp: the second reference leaked); cninit and constab[]'s probe loop not ported (no architecture of this tree uses them, U63)"
+notes = "N7.9b1: the console table in the kernel, 0 unsafe: constab[] as NCONS set-once slots of ConsEntry (the driver's ConsDev routines, cn_dev and cn_pri relaxed atomics), cn_tab an index (cn_register fills one slot per driver and records it in the driver's ConsReg, cn_select points cn_tab at it, cn_is(reg) is the C's cn_tab == &x test: a driver is named by its record, never by the address of its zero-sized routines; U60); cn_devvp a Mutexed<Option<&Vnode>> in the glue's tables (ProcTables::cons) beside a relaxed flag for console_tty's unlocked test; cnopen..cnkqfilter through the Devsw bridge; kern.consdev the kernel's node (ConsdevNode); hal::cons::Console implemented by KernelCons (CONSOLE, registered by bsd); one C race fixed (cons.c:75-78, two opens of /dev/console each storing cn_devvp: the second reference leaked); cninit and constab[]'s probe loop not ported (no architecture of this tree uses them, U63); N8.8b: CnDev, /dev/console's row of the switch (cdev_cn_init(1,cn))"
 [[module.fn]]
 lz = "sys/dev/cons.rs::Consdev"
 native = ["ConsDev", "ConsEntry"]
@@ -30158,7 +30882,7 @@ rust = "sys/kernel/dev/diskmap.rs"
 crate = "kernel"
 lz = ["sys/dev/diskmap.rs"]
 status = "redesigned"
-notes = "N7.1d: diskmap(4) over the kernel's descriptor and VFS code (getvnode, fnew, fdinsert, closef, ndinit, vn_open, FileGlue::vnode_file), generic over the glue (cdevsw signatures, as fuse's); the argument an AbiPod read, the user's name through UserPtr; ni_pledge PLEDGE_RPATH and ni_unveil UNVEIL_READ kept"
+notes = "N7.1d: diskmap(4) over the kernel's descriptor and VFS code (getvnode, fnew, fdinsert, closef, ndinit, vn_open, FileGlue::vnode_file), generic over the glue (cdevsw signatures, as fuse's); the argument an AbiPod read, the user's name through UserPtr; ni_pledge PLEDGE_RPATH and ni_unveil UNVEIL_READ kept; N8.8b: DiskmapDev, its row of the switch"
 
 [[module]]
 rust = "sys/kernel/dev/bus_dma.rs"
@@ -32882,7 +33606,11 @@ rust = "sys/kernel/dev/ic/pluart.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/pluart.rs"]
 status = "redesigned"
-notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51; N7.14b, U92 and F3: pluart_sc reads PLUART_UNITS under autoconf's IPL_NONE lock, the softc PluartDev naming the port, the chain gone with the hand-written DriverOps); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break (N7.9b1: cn_tab->cn_dev written through the kernel's console table, kernel::dev::cons, its major by the Devsw bridge's chr_major; the console's routines PluartCons, an entry of that table, pluartcnprobe and pluartcninit its empty probe and init); three C slips fixed: UART_DR_DATA & 0xff (pluartcngetc returns the data bits) and the divisor in 64 bits (baud_divisor), U53; and (N7.3e, the user's decision of 2026-11-29) t_dev stored on the first open and on success only, where pluart.c:579 stores it before the refusals (a refused cua open renamed an open tty: kern.ttys, pstat, ddb.trigger, the console buffer); rx_push and baud_divisor pure steps for the host tests"
+notes = "N7.3c: pluart(4) in the kernel, 0 unsafe: struct pluart_softc as the port Pluart<G> (leaked once, MBox::leak: no detach), its registers the Mmio<Pl011> mapping, the tty of the first open, the soft interrupt and the interrupt set-once, its C-unlocked words relaxed atomics on the kernel lock and spltty (the kernel tty's rule, U47); the port is the tty's TtyDriver (t_oproc/t_param); pluart_cd's cd_devs the driver's chain of ports (PluartDriver, walked by unit, U51; N7.14b, U92 and F3: pluart_sc reads PLUART_UNITS under autoconf's IPL_NONE lock, the softc PluartDev naming the port, the chain gone with the hand-written DriverOps); the interrupt, the soft interrupt (hal::cpu::softintr::establish_shared) and the timeouts hold the port's AnyArc (PortRef); the console a OnceStatic<Mmio<Pl011>> mapped by kernel::vm::km::map_device from pmap_bootstrap on (pluartcn_remap gone, U46), cn_tab and the KLUDGE bsd's shim; cn_tab->cn_dev and the BREAK through hal::cons::attached_unit and hal::cpu::trap::console_break (N7.9b1: cn_tab->cn_dev written through the kernel's console table, kernel::dev::cons, its major by the Devsw bridge's chr_major; the console's routines PluartCons, an entry of that table, pluartcnprobe and pluartcninit its empty probe and init); three C slips fixed: UART_DR_DATA & 0xff (pluartcngetc returns the data bits) and the divisor in 64 bits (baud_divisor), U53; and (N7.3e, the user's decision of 2026-11-29) t_dev stored on the first open and on success only, where pluart.c:579 stores it before the refusals (a refused cua open renamed an open tty: kern.ttys, pstat, ddb.trigger, the console buffer); rx_push and baud_divisor pure steps for the host tests; N8.8b: PluartRow, pluartdev as a row of the kernel's roles (cdev_tty_init(3,pluart); d_tty a counted handle, d_kqfilter kernel::tty::ttkqfilter_row), its major found by type (chr_major_of)"
+[[module.fn]]
+lz = "sys/dev/ic/pluart.rs::PLUARTDEV"
+native = ["PluartRow"]
+kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/ic/pluart.rs::pluartcnprobe"
 native = ["PluartCons"]
@@ -33094,14 +33822,14 @@ rust = "sys/kernel/dev/fdt/pluart_fdt.rs"
 crate = "kernel"
 lz = ["sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (the shim, sys/bsd/dev/ic/pluart.rs); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
+notes = "N7.3c: the FDT attachment of the kernel's pluart(4), 0 unsafe: PluartDriver's DriverOps (name pluart, DV_TTY, units PLUART_UNITS, PluartDev softc naming the port; probe pluart_fdt_match over the bus's FdtArgs); attach maps reg[0] through the bus before establishing the interrupt (IntrHandler::Shared over the port's handle, the port's own name), pinctrl_byname(default), attach_common(cons_node() == node); LZ's unported! clock gap closed (U19, U52): N7.3c wrote the clock reader here from ofw_clock.c; N7.3e moved it into sys/kernel/dev/ofw/ofw_clock.rs, the whole file with its provider registry (an [[extra]] with upstream), and this file reads it (clock_enable_all, clock_get_frequency), its LICENSES and Upstream lines its own again; pluart_init_cons stays bsd's (sys/bsd/dev/cfdrivers.rs since N8.8b); N7.11a part D: the DriverOps also serve the ACPI attachment (pluart_acpi_match, pluart_acpi_attach for an AcpiAttachArgs), the arguments' type telling which; N7.14b (U92): the typed Driver PluartFdt (Bus = Fdt, units PLUART_UNITS, softc PluartDev), the ACPI attachment its own PluartAcpi"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::PLUART_FDT_CA"
 native = ["PluartFdt"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/fdt/pluart_fdt.rs::pluart_init_cons"
-native = ["sys/bsd/dev/ic/pluart.rs::pluart_init_cons"]
+native = ["sys/bsd/dev/cfdrivers.rs::pluart_init_cons"]
 kind = "moved"
 
 [[module]]
@@ -34778,7 +35506,7 @@ rust = "sys/kernel/dev/scsi/cd.rs"
 crate = "kernel"
 lz = ["sys/scsi/cd.rs"]
 status = "redesigned"
-notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C. N7.4b2: cd.c's part, the driver (typed CdDriver over Scsibus, softc in an MArc with its params under a Mutexed, the transfer an owned XsBox, the TOC an MArray, every ioctl over sysdefs::dev::cdio, detach through vdevgone); bsd's copy stays the one that attaches until the SCSI flip (N7.4f)"
+notes = "N7.4d: cd.h's part of LZ's cd.rs (the CD and DVD CDBs, the audio page) in the kernel, every structure AbiPod through abi_pod!, sizes and offsets pinned against the C. N7.4b2: cd.c's part, the driver (typed CdDriver over Scsibus, softc in an MArc with its params under a Mutexed, the transfer an owned XsBox, the TOC an MArray, every ioctl over sysdefs::dev::cdio, detach through vdevgone); bsd's copy stays the one that attaches until the SCSI flip (N7.4f); N8.8b: CdDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/scsi/cd.rs::scsi_wire"
 native = ["sys/lib/sysdefs/base/pod.rs::abi_pod"]
@@ -35166,7 +35894,7 @@ rust = "sys/kernel/dev/rd.rs"
 crate = "kernel"
 lz = ["sys/dev/rd.rs"]
 status = "redesigned"
-notes = "N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept"
+notes = "N7.12b part E (N7.7e): rd.c in the kernel: RdDriver<G> attached by hand (ByHand, no parent), RdSoftc owning its DiskRef and the image lent by bsd's rdattach (&'static [AtomicU64], copied by words), the strategy over BufRef (a view, or by address through BufRef::data_read/data_write and a stack sector), the label over the label code's strategy closure, the ioctls as sd's; the empty-image deviation kept; N8.8b: RdDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/dev/rd.rs::RootImage"
 native = ["sys/bsd/dev/rd.rs::ROOT_IMAGE"]
@@ -35207,7 +35935,7 @@ rust = "sys/kernel/dev/vnd.rs"
 crate = "kernel"
 lz = ["sys/dev/vnd.rs"]
 status = "redesigned"
-notes = "N7.12b part E (N7.7e): vnd.c in the kernel: VndUnit (name, DiskRef, VndState under its Mutexed) in a table vndattach fills once (OnceStatic<MArray>), the file as its vnode's VnodeBufs, the credentials a CredRef, the key a counted schedule (MArc<MBox<BlfCtx>>, wiped on drop); the strategy over BufRef (vn_rdwr over the view, or a bounce and BufRef::data_read/data_write by address); vndbdevsize by VOP_IOCTL(DIOCGDINFO); bugs 451 (rounding by division), 452 (key dropped with the configuration), 453 (VNDIOCGET under the unit's disk lock), 454 (the key copy wiped on failure)"
+notes = "N7.12b part E (N7.7e): vnd.c in the kernel: VndUnit (name, DiskRef, VndState under its Mutexed) in a table vndattach fills once (OnceStatic<MArray>), the file as its vnode's VnodeBufs, the credentials a CredRef, the key a counted schedule (MArc<MBox<BlfCtx>>, wiped on drop); the strategy over BufRef (vn_rdwr over the view, or a bounce and BufRef::data_read/data_write by address); vndbdevsize by VOP_IOCTL(DIOCGDINFO); bugs 451 (rounding by division), 452 (key dropped with the configuration), 453 (VNDIOCGET under the unit's disk lock), 454 (the key copy wiped on failure); N8.8b: VndDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/dev/vnd.rs::VndSoftc"
 native = ["VndUnit", "VndState"]
@@ -35237,13 +35965,17 @@ kind = "merged"
 lz = "sys/dev/vnd.rs::copyout_label"
 native = ["ioctl_ret"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/vnd.rs::NVND"
+native = ["sys/bsd/dev/cfdrivers.rs::NVND"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/sd.rs"
 crate = "kernel"
 lz = ["sys/scsi/sd.rs", "sys/scsi/sdvar.rs"]
 status = "redesigned"
-notes = "N7.4b1: sd.c and sdvar.h in the kernel beside bsd's copies (the flip is N7.4f): the typed softc (LinkRef, DiskRef, BufqRef set once, atomic flags and parameters, the handler boxed), the transfer an owned box (U97) from sdstart to sd_buf_done, sddump ported and untested by any smoke"
+notes = "N7.4b1: sd.c and sdvar.h in the kernel beside bsd's copies (the flip is N7.4f): the typed softc (LinkRef, DiskRef, BufqRef set once, atomic flags and parameters, the handler boxed), the transfer an owned box (U97) from sdstart to sd_buf_done, sddump ported and untested by any smoke; N8.8b: SdDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/scsi/sd.rs::NSD"
 native = []
@@ -35352,7 +36084,7 @@ rust = "sys/kernel/dev/bio.rs"
 crate = "kernel"
 lz = ["sys/dev/bio.rs"]
 status = "redesigned"
-notes = "N7.7f A2 (U201, U215): bio(4) in the kernel, 0 unsafe: the registry BIOS a Mutexed<Vec<Mapping>> owning each controller's DevRef and BioIoctlFn, sorted by cookie descending (the C's RBT order: bio_lookup's walk, bio_validate a binary search), the cookie hal::random's arc4random retried on collision, try_reserve for M_NOWAIT; bioioctl(cmd, addr) reads bio_locate and bio as sysdefs AbiPod images, BIOCLOCATE's name through UserPtr::copyinstr, the controller's function called outside the lock with a cloned handle; bio_status's vsnprintf over base::log::snprintf, NUL-terminated; the scsibus calls bio_register directly (the Bio bridge and bsd's ScsibusBio gone); bsd's LZ RbtHead, unsafe impl Sync and 2 unsafe gone"
+notes = "N7.7f A2 (U201, U215): bio(4) in the kernel, 0 unsafe: the registry BIOS a Mutexed<Vec<Mapping>> owning each controller's DevRef and BioIoctlFn, sorted by cookie descending (the C's RBT order: bio_lookup's walk, bio_validate a binary search), the cookie hal::random's arc4random retried on collision, try_reserve for M_NOWAIT; bioioctl(cmd, addr) reads bio_locate and bio as sysdefs AbiPod images, BIOCLOCATE's name through UserPtr::copyinstr, the controller's function called outside the lock with a cloned handle; bio_status's vsnprintf over base::log::snprintf, NUL-terminated; the scsibus calls bio_register directly (the Bio bridge and bsd's ScsibusBio gone); bsd's LZ RbtHead, unsafe impl Sync and 2 unsafe gone; N8.8b: BioDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/dev/bio.rs::BioMapping"
 native = ["Mapping"]
@@ -35378,6 +36110,22 @@ kind = "merged"
 lz = "sys/dev/bio.rs::BioIoctl"
 native = ["BioIoctlFn"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/bio.rs::NBIO"
+native = ["sys/bsd/dev/cfdrivers.rs::NBIO"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/bio.rs::bioattach"
+native = ["sys/bsd/dev/cfdrivers.rs::bioattach"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/dev/bio.rs::bioopen"
+native = ["BioDev::open"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/dev/bio.rs::bioclose"
+native = ["BioDev::close"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/softraidvar.rs"
@@ -37055,7 +37803,7 @@ rust = "sys/kernel/dev/ipmi.rs"
 crate = "kernel"
 lz = ["sys/dev/ipmi.rs"]
 status = "redesigned"
-notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 402), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer. B.3: the core (IpmiCore: the softc, thread and ioctl state in one counted block; commands polled cold or queued with a done flag, OPENBSD_BUGS 401/408; SDRs and sensors per core, 403/407; the watchdog over its owner; /dev/ipmi by minor, 404; attach stops on a failed map, 405; a failed scan keeps the registers, 406). B.4: attached (the FDT front, sys/kernel/dev/fdt/ipmi_fdt.rs; ipmi_acpi, bsd's until N7.11a, through IpmiAttach's map and ipmi_core). Review: one lock for a queued command (CmdWork and its flag), the reading's long arithmetic wrapping as the C's, a register span too wide a refused map, BT's 0xFF length recorded (402)"
+notes = "N7.12b: ipmi(4) in the kernel, 0 unsafe. B.2: the KCS, SMIC and BT interfaces as IpmiIf implementers over Regs (Mmio<Untyped> or a host test double), every copy bounded (OPENBSD_BUGS 402), ipmi_sendcmd/ipmi_recvcmd over the registers and an IpmiXfer. B.3: the core (IpmiCore: the softc, thread and ioctl state in one counted block; commands polled cold or queued with a done flag, OPENBSD_BUGS 401/408; SDRs and sensors per core, 403/407; the watchdog over its owner; /dev/ipmi by minor, 404; attach stops on a failed map, 405; a failed scan keeps the registers, 406). B.4: attached (the FDT front, sys/kernel/dev/fdt/ipmi_fdt.rs; ipmi_acpi, bsd's until N7.11a, through IpmiAttach's map and ipmi_core). Review: one lock for a queued command (CmdWork and its flag), the reading's long arithmetic wrapping as the C's, a register span too wide a refused map, BT's 0xFF length recorded (402); N8.8b: IpmiDev, its row of the device switch"
 
 [[module.fn]]
 lz = "sys/dev/ipmi.rs::IpmiSensorsHead"

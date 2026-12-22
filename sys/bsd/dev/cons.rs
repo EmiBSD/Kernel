@@ -126,11 +126,6 @@ pub fn cnwrite(dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
     kernel::dev::cons::cnwrite(dev, uio, flag)
 }
 
-/// `cnstop` (the kernel's).
-pub fn cnstop(tp: &Tty, flag: i32) -> Result<(), Errno> {
-    kernel::dev::cons::cnstop(tp, flag)
-}
-
 /// `cnioctl` (the kernel's).
 pub fn cnioctl(dev: Dev, cmd: u64, data: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
     kernel::dev::cons::cnioctl(dev, cmd, data, flag, p)

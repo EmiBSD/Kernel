@@ -77,7 +77,7 @@ use crate::machine::bus::{
     bus_dmamap_load, bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
     bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_mmap,
 };
-use crate::machine::conf::cdevsw;
+use crate::machine::conf::cdev_role;
 use crate::machine::copy::copyin;
 #[cfg(feature = "multiprocessor")]
 use crate::machine::cpu::CpuInfo;
@@ -1076,8 +1076,8 @@ pub fn uart_echo() {
         kprintf!("selftest: uart echo FAILED: the console is not a tty\n");
         return;
     }
-    let cdev = cdevsw(major(dev));
-    if let Err(e) = (cdev.d_open)(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
+    let cdev = cdev_role(major(dev));
+    if let Err(e) = cdev.open(dev, FREAD | FWRITE | FNONBLOCK, S_IFCHR as i32, &PROC0) {
         kprintf!("selftest: uart echo FAILED: open: {:?}\n", e);
         return;
     }
@@ -1104,7 +1104,7 @@ pub fn uart_echo() {
             uio_procp: None,
         };
         let resid = uio.uio_resid;
-        match (cdev.d_read)(dev, &mut uio, IO_NDELAY) {
+        match cdev.read(dev, &mut uio, IO_NDELAY) {
             Ok(()) | Err(Errno::EWOULDBLOCK) => len += resid - uio.uio_resid,
             Err(e) => {
                 kprintf!("selftest: uart echo FAILED: read: {:?}\n", e);
@@ -1892,11 +1892,12 @@ pub fn vio_check() {
 pub fn rd_check() {
     use crate::dev::rd::rd_root_size;
     use crate::machine::autoconf::nam2blk;
-    use crate::machine::conf::bdevsw;
+    use crate::machine::conf::bdev_role;
     use crate::sys::buf::{B_BUSY, B_DONE, B_ERROR, B_INVAL, B_RAW, B_READ, B_WRITE};
     use crate::sys::buf::{biowait, brelse, geteblk};
     use crate::sys::disklabel::makediskdev;
     use crate::sys::stat::S_IFBLK;
+    use kernel::fs::vops::IoBuf;
 
     // `<ufs/ffs/fs.h>`: where the superblock lives and its magic numbers. The file system
     // itself is the ffs port's; only these numbers are needed to recognise the image.
@@ -1921,8 +1922,8 @@ pub fn rd_check() {
         return;
     };
     let dev = makediskdev(maj, 0, 0); // rd0a
-    let sw = bdevsw(maj);
-    if let Err(e) = (sw.d_open)(dev, FREAD, S_IFBLK as i32, &PROC0) {
+    let sw = bdev_role(maj);
+    if let Err(e) = sw.open(dev, FREAD, S_IFBLK as i32, &PROC0) {
         kprintf!("rd0: {} bytes, open rd0a: error {}\n", size, e as i32);
         return;
     }
@@ -1936,7 +1937,7 @@ pub fn rd_check() {
         bp.set_error(None);
         bp.clr(B_READ | B_WRITE | B_DONE | B_ERROR);
         bp.set(B_BUSY | B_READ | B_RAW);
-        (sw.d_strategy)(bp);
+        sw.strategy(IoBuf::Lent(bp));
         if biowait(bp).is_err() || bp.resid() != 0 {
             continue;
         }
@@ -1950,7 +1951,7 @@ pub fn rd_check() {
     }
     bp.set(B_INVAL);
     brelse(bp);
-    let _ = (sw.d_close)(dev, FREAD, S_IFBLK as i32, Some(&PROC0));
+    let _ = sw.close(dev, FREAD, S_IFBLK as i32, Some(&PROC0));
 
     match found {
         Some((sblock, name)) => {

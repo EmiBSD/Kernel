@@ -223,6 +223,8 @@
 //!   the console over); a fifth call prints and keeps the fourth.
 //!
 //! ## Redesign
+//! - N8.8b: [`WsdisplayDev`] is its row of the device switch, its entries the functions
+//!   below, `d_stop`, `d_tty` (a counted handle) and `d_mmap` with them.
 //! - `struct wsdisplay_accessops` with its `accesscookie` -> the [`WsDisplay`] trait, the
 //!   driver's object made for the wsdisplay that attaches ([`WsDisplayArgs::ops`], the
 //!   virtio transport's shape): its twelve entries, a default and a presence test (`has_*`)
@@ -303,7 +305,7 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
-use sysdefs::base::types::{Dev, major, makedev, minor};
+use sysdefs::base::types::{Dev, Off, Paddr, major, makedev, minor};
 use sysdefs::dev::wscons::io::{
     WSCONS_EVENT_MOUSE_DELTA_X, WSCONS_EVENT_MOUSE_DELTA_Y, WSCONS_EVENT_MOUSE_DELTA_Z,
     WSCONS_EVENT_MOUSE_DOWN, WSCONS_EVENT_WSMOUSED_OFF, WSCONS_EVENT_WSMOUSED_ON,
@@ -330,6 +332,7 @@ use sysdefs::file::fcntl::FWRITE;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::base::task::{Task, TaskqRef, task_add, taskq_create, taskq_del_barrier, taskq_destroy};
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_is, cn_register, cn_select, cn_tab};
 use crate::dev::device::{
     Aux, Bus, DV_TTY, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
@@ -350,8 +353,8 @@ use crate::dev::wscons::wsmux::{
     wsmux_getmux, wsmux_set_display,
 };
 use crate::file::event::Knote;
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
@@ -852,6 +855,14 @@ struct DisplaySlot {
     focus: Option<usize>,
 }
 
+/// wsdisplay(4)'s row of the device switch, `cdev_wsdisplay_init(NWSDISPLAY,wsdisplay)`.
+pub struct WsdisplayDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WsdisplayDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct wsdisplay_softc`.
 pub struct WsdisplaySoftc<G: ProcGlue> {
     /// `sc_dv.dv_xname`, NUL-padded.
@@ -1333,11 +1344,11 @@ fn console_device<G: ProcGlue>() -> Option<&'static WsdisplaySoftc<G>> {
     wsdisplay_softc(CONSOLE_DEVICE.get()?)
 }
 
-/// "locate the major number": the device switch's row whose open is `wsdisplayopen`, its
+/// "locate the major number": the device switch's row of [`WsdisplayDev`], its
 /// `nchrdev` when none is (as the C's loop leaves it), 0 before the switch is registered.
 fn wsdisplay_major<G: ProcGlue>() -> u32 {
     try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"wsdisplay").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, WsdisplayDev<G>>().unwrap_or_else(|| sw.nchrdev())
     })
 }
 
@@ -4667,6 +4678,64 @@ fn mouse_remove<G: ProcGlue>(sc: &WsdisplaySoftc<G>, scr: &WsScreen<G>) {
     mouse_hide(&scr);
 }
 
+impl<G: ProcGlue> CharDevice<G> for WsdisplayDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        wsdisplayopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        wsdisplayclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        wsdisplayread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        wsdisplaywrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        wsdisplayioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        wsdisplaystop::<G>(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        wsdisplaytty::<G>(dev)
+    }
+
+    /// The driver's address, `None` for the C's -1 and for one no `paddr_t` holds.
+    fn mmap(&self, dev: Dev, off: Off, prot: i32) -> Option<Paddr> {
+        wsdisplaymmap::<G>(dev, off, prot)
+            .and_then(|pa| usize::try_from(pa).ok())
+            .map(Paddr::new)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        wsdisplaykqfilter::<G>(dev, kn)
+    }
+}
+
 /// Host tests: the display table emptied and the console's flags cleared, as the displays
 /// in it are an earlier test's memory when a test gives each test fresh kernel memory
 /// (`bsd`'s `setup_real_memory`, once the image runs the kernel's wscons); the table is
@@ -4683,6 +4752,7 @@ pub fn wsdisplay_test_reset() {
     DEFAULTSCREENS.store(WSDISPLAY_DEFAULTSCREENS, Ordering::Relaxed);
     CLEARONCLOSE.store(false, Ordering::Relaxed);
 }
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -4780,8 +4850,8 @@ pub(crate) mod tests {
             Ok(false)
         }
 
-        fn mmap(&self, _off: i64, _prot: i32) -> Option<u64> {
-            None
+        fn mmap(&self, off: i64, _prot: i32) -> Option<u64> {
+            u64::try_from(off).ok().map(|off| 0x4000_0000 + off)
         }
 
         fn alloc_screen(&self, _type_: &'static WsscreenDescr) -> Result<NewScreen, Errno> {
@@ -4971,6 +5041,22 @@ pub(crate) mod tests {
         want.extend_from_slice(&tail);
         assert_eq!(seen, want);
         q.clfree();
+    }
+
+    /// `d_tty` and `d_mmap` of the switch's row are the screen's tty and, in graphics mode,
+    /// the display's mapping.
+    #[test]
+    fn the_row_answers_the_screens_tty_and_maps() {
+        static ROW: WsdisplayDev<Kg> = WsdisplayDev::NEW;
+        let f = Fixture::new(20, 1);
+        let row: &dyn CharDevice<Kg> = &ROW;
+        let dev = makedev(12, wsdisplayminor(20, 0));
+        let scr = f.scr(0);
+        let tp = row.tty(dev).expect("the screen's tty");
+        assert!(core::ptr::eq(&*tp, &*scr.tty));
+        assert_eq!(row.mmap(dev, 0x1000, 0), None, "a text screen");
+        scr.flags_set(SCR_GRAPHICS);
+        assert_eq!(row.mmap(dev, 0x1000, 0), Some(Paddr::new(0x4000_1000)));
     }
 
     #[test]

@@ -57,9 +57,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers, the device switch
-//! (`cdevsw[45]`, `cdev_random_init`) and the system call table (`getentropy`) know, bound to
-//! the kernel's generator (`kernel::dev::rnd`, N7.13).
+//! rnd(4)'s `bsd` side, `dev/rnd.c`: the names `bsd`'s callers and the system call table
+//! (`getentropy`) know, bound to the kernel's generator (`kernel::dev::rnd`, N7.13). The
+//! device's row of the switch (`cdevsw[45]`, `cdev_random_init`) is the kernel's (N8.8b).
 //!
 //! Upstream: sys/dev/rnd.c @ 3ce1f3f79392
 //! LZ: sys/dev/rnd.rs@e8249449d905
@@ -73,58 +73,22 @@
 //!   the shape); the boot seed, `__guard_local` and the text sample are
 //!   `hal::mem::randomdata`'s. LZ's `bsd` copy and its `unsafe` are gone. What stays is what
 //!   `bsd` still names until its callers move: the generator's functions re-exported for
-//!   `bsd`'s callers (N9), the switch's entry points over the kernel's with `bsd`'s glue
-//!   (`BsdProcGlue`, `TtyUio`; N8, `Devsw`), in the shape of ugen's (`dev/usb/ugen.rs`), and
-//!   `getentropy`'s row function, which decodes its arguments for the kernel's (N9,
-//!   `LegacySyscalls`).
+//!   `bsd`'s callers (N9) and `getentropy`'s row function, which decodes its arguments for
+//!   the kernel's (N9, `LegacySyscalls`). The switch's entry points went with N8.8b.
 
 use kernel::dev::rnd as krnd;
 
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::tty::TtyUio;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::SysGetentropyArgs;
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Register};
-use crate::sys::uio::Uio;
+use crate::sys::types::Register;
 
 pub use kernel::dev::rnd::{
     Arc4randomCtx, arc4random, arc4random_buf, arc4random_ctx_buf, arc4random_ctx_free,
     arc4random_ctx_new, arc4random_uniform, enqueue_randomness, random_start, resume_randomness,
     suspend_randomness,
 };
-
-/// `randomopen`.
-pub fn randomopen(dev: Dev, flag: i32, mode: i32, _p: &Proc) -> Result<(), Errno> {
-    krnd::randomopen(dev, flag, mode)
-}
-
-/// `randomclose`.
-pub fn randomclose(dev: Dev, flag: i32, mode: i32, _p: Option<&Proc>) -> Result<(), Errno> {
-    krnd::randomclose(dev, flag, mode)
-}
-
-/// `randomread`.
-pub fn randomread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    krnd::randomread::<BsdProcGlue>(dev, &mut TtyUio { uio }, ioflag)
-}
-
-/// `randomwrite`.
-pub fn randomwrite(dev: Dev, uio: &mut Uio<'_>, flags: i32) -> Result<(), Errno> {
-    krnd::randomwrite::<BsdProcGlue>(dev, &mut TtyUio { uio }, flags)
-}
-
-/// `randomioctl`.
-pub fn randomioctl(dev: Dev, cmd: u64, data: &mut [u8], flag: i32, _p: &Proc) -> Result<(), Errno> {
-    krnd::randomioctl(dev, cmd, data, flag)
-}
-
-/// `randomkqfilter`.
-pub fn randomkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    krnd::randomkqfilter::<BsdProcGlue>(dev, kn)
-}
 
 /// `getentropy(2)`'s row (`sys_getentropy(p, v, retval)`): the arguments decoded for the
 /// kernel's [`krnd::sys_getentropy`].

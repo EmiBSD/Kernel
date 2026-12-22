@@ -117,7 +117,7 @@ use crate::sys::systm::{kernel_lock, kernel_unlock};
 /// `<netinet/ip_ipcomp.h>`'s statistics, their counter indices and its sysctl names, `sysdefs`'s
 /// since N8.0d: one definition for `bsd`'s IPsec and the kernel's (N8.6).
 pub use sysdefs::netinet::ip_ipcomp::{
-    IPCOMPCTL_ENABLE, IPCOMPCTL_MAXID, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat,
+    IPCOMP_HLENGTH, IPCOMPCTL_ENABLE, IPCOMPCTL_MAXID, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat,
 };
 
 /// `struct ipcomp`: the IPCOMP header.
@@ -131,9 +131,6 @@ pub struct Ipcomp {
     /// Compression Parameter Index, network order.
     pub ipcomp_cpi: u16,
 }
-
-/// `IPCOMP_HLENGTH`: length of IPCOMP header.
-pub const IPCOMP_HLENGTH: usize = 4;
 
 /// `ipcompstat_inc(c)`.
 pub fn ipcompstat_inc(c: IpcompCounters) {

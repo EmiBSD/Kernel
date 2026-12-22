@@ -197,6 +197,8 @@
 //!   overflow (`EFAULT`), where the C's pointer arithmetic wraps into the same fault.
 //!
 //! ## Redesign
+//! - N8.8b: [`WskbdDev`] is its row of the device switch, its entries the functions
+//!   below.
 //! - `struct wskbd_accessops` with its cookie -> [`WsKbd`], the driver's object made for the
 //!   wskbd that attaches ([`WsKbdArgs::ops`], given the parent's node) and owned by the
 //!   softc; `struct wskbd_consops` with its cookie -> [`WsKbdCons`], a `&'static` the console
@@ -327,6 +329,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::log::LOG_WARNING;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};
+use crate::dev::conf::CharDevice;
 use crate::dev::device::{
     Aux, Bus, ConfigRow, DV_TTY, DVACT_DEACTIVATE, DevRef, Devclass, Driver, Ident, M_DEVBUF,
     Match, UNCONF, UnitTable,
@@ -347,8 +350,8 @@ use crate::dev::wscons::wsmux::{
     wsmux_getmux, wsmux_set_layout,
 };
 use crate::file::event::Knote;
-use crate::file::uio::UioMove;
-use crate::fs::spec::try_devsw;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
@@ -601,6 +604,14 @@ impl KeyrepeatCell {
 /// A keyboard's map: its entries by key code, counted so a copy-out holds it outside the
 /// slot.
 type Keymap = MArc<MArray<WsconsKeymap>>;
+
+/// wskbd(4)'s row of the device switch, `cdev_mouse_init(NWSKBD,wskbd)`.
+pub struct WskbdDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WskbdDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `struct wskbd_softc`.
 pub struct WskbdSoftc<G: ProcGlue> {
@@ -1152,7 +1163,7 @@ pub fn wskbd_activate<G: ProcGlue>(dev: &DevRef, act: i32) -> Result<(), Errno> 
 /// `nchrdev` when none is, 0 before the switch is registered.
 fn wskbd_major<G: ProcGlue>() -> u32 {
     try_devsw::<G>().map_or(0, |sw| {
-        sw.chr_major(b"wskbd").unwrap_or_else(|| sw.nchrdev())
+        chr_major_of::<G, WskbdDev<G>>().unwrap_or_else(|| sw.nchrdev())
     })
 }
 
@@ -2477,6 +2488,41 @@ impl<G: ProcGlue> Driver for WskbdDriver<G> {
     }
 }
 
+impl<G: ProcGlue> CharDevice<G> for WskbdDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        wskbdopen::<G>(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        wskbdclose::<G>(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        wskbdread::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        wskbdioctl::<G>(dev, cmd, data, fflag, p)
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        wskbdkqfilter::<G>(dev, kn)
+    }
+}
+
 /// Test hook: the console keyboard's state forgotten (`wskbd_console_*`, `wskbd_cngetc`'s
 /// position, the defaults). The console device's handle is forgotten, not dropped: it may
 /// be an earlier test's memory (`testing.md`). The backlight hooks are set once for the
@@ -2498,6 +2544,7 @@ pub fn wskbd_test_reset() {
     DEFAULT_KEYREPEAT
         .set(&KeyrepeatCell::new(WSKBD_DEFAULT_KEYREPEAT_DEL1, WSKBD_DEFAULT_KEYREPEAT_DELN).get());
 }
+
 /* </CODE> */
 
 /* <TESTS> */

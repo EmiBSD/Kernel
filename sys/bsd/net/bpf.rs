@@ -92,26 +92,16 @@
 //! The Berkeley packet filter, bpf(4), for `bsd`'s callers: `<net/bpf.h>`'s ABI is
 //! `sysdefs::net::bpf`'s and the device and the taps are the kernel's (`kernel::net::bpf`,
 //! N6.3c1); this module is their adapter, of no logic: the taps and the attach functions
-//! under LZ's names for the drivers, and the device's entry points as plain functions of
-//! `bsd`'s glue for the character device switch (major 23) and `pledge(2)`'s check, which
-//! compare `d_open` with `bpfopen` by address (a generic instantiation has no one address
-//! across codegen units).
+//! under LZ's names for the drivers. The device's row of the switch (major 23) is the
+//! kernel's `kernel::net::bpf::BpfDev` (N8.8b).
 //!
 //! Upstream: sys/net/bpf.h @ 3ce1f3f79392
 //! Upstream: sys/net/bpf.c @ 3ce1f3f79392
 
-use core::ptr;
-
 use kernel::base::sysctl::SysctlReq;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::conf::{cdevsw, nchrdev};
-use crate::sys::conf::DevTypeOpen;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
-use crate::sys::proc::Proc;
-use crate::sys::types::Dev;
-use crate::sys::uio::Uio;
 
 pub use kernel::net::bpf::{
     BpfIf, BpfIfRef, BpfTap, NBPFILTER, bpf_mtap, bpf_mtap_af, bpf_mtap_ether, bpf_mtap_hdr,
@@ -119,45 +109,9 @@ pub use kernel::net::bpf::{
 };
 pub use sysdefs::net::bpf::*;
 
-/// `bpfopen` (the device switch's and `pledge(2)`'s one address): the kernel's for `bsd`'s
-/// glue.
-pub fn bpfopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::net::bpf::bpfopen::<BsdProcGlue>(dev, flag, mode, p)
-}
-
-/// `bpfclose`.
-pub fn bpfclose(dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::net::bpf::bpfclose::<BsdProcGlue>(dev, flag, mode, p)
-}
-
-/// `bpfread`.
-pub fn bpfread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    kernel::net::bpf::bpfread::<BsdProcGlue>(dev, uio, ioflag)
-}
-
-/// `bpfwrite`.
-pub fn bpfwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    kernel::net::bpf::bpfwrite::<BsdProcGlue>(dev, uio, ioflag)
-}
-
-/// `bpfioctl`.
-pub fn bpfioctl(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::net::bpf::bpfioctl::<BsdProcGlue>(dev, cmd, addr, flag, p)
-}
-
-/// `bpfkqfilter`.
-pub fn bpfkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::net::bpf::bpfkqfilter::<BsdProcGlue>(dev, kn)
-}
-
-/// `bpfilterattach`: the major of `/dev/bpf` found by `bpfsdetach`'s scan of the device
-/// switch (the C makes it at each detach; the table is constant), handed to the kernel's
-/// attach with `bsd`'s glue.
+/// `bpfilterattach`: the kernel's, with `bsd`'s glue (`pdevinit[]`).
 pub fn bpfilterattach(n: i32) {
-    let maj = (0..nchrdev())
-        .find(|&maj| ptr::fn_addr_eq(cdevsw(maj).d_open, bpfopen as DevTypeOpen))
-        .unwrap_or(nchrdev());
-    kernel::net::bpf::bpfilterattach::<BsdProcGlue>(n, maj);
+    kernel::net::bpf::bpfilterattach::<BsdProcGlue>(n);
 }
 
 /// `bpf_sysctl`: `net.bpf.*`, from `net_sysctl`'s `PF_BPF` arm.

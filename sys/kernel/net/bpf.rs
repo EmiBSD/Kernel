@@ -262,8 +262,11 @@
 //!   The three loads are `#[inline(never)]`, one call each as the C's: inlined into
 //!   `_bpf_mtap` they grew it by half and slowed a rejecting listener (N7 close, second pass:
 //!   `bpf.mtap.1.reject` release 6.8 -> 8.3 -> 7.1 ns, `bpf.filter.dns` 29.7).
+//! - N8.8b: [`BpfDev`] is bpf(4)'s row of the device switch, its entries the functions
+//!   below; `bpfilterattach` finds its major by the row's type.
 
 use core::cmp::{max, min};
+use core::marker::PhantomData;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
@@ -306,13 +309,14 @@ use sysdefs::sig::signal::{NSIG, SIGIO};
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, int_bounded};
 use crate::base::task::{SYSTQ, Task, task_add, task_del};
+use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
     EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
     knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
-use crate::fs::spec::CLONE_SHIFT;
+use crate::fs::spec::{CLONE_SHIFT, chr_major_of, try_devsw};
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::net::bpf_filter::{_bpf_lfilter, BpfOps, bpf_validate};
 use crate::net::if_::ifpromisc;
@@ -724,6 +728,15 @@ impl SmrCounted for BpfIf {
 /// read section. Valid all zero (none), so a zeroed softc holds one.
 pub type BpfTap = SmrArcWord<BpfIf, BpfIfRef>;
 
+/// bpf(4)'s row of the device switch, `cdev_bpf_init(NBPFILTER,bpf)` (`D_CLONE`: each open its
+/// own descriptor). Its type is what pledge(2)'s "bpf" promise asks a node's row for.
+pub struct BpfDev<G>(PhantomData<fn() -> G>);
+
+impl<G> BpfDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// \[a\] `bpf_maxbufsize`: the largest buffer `BIOCSBLEN` grants (`net.bpf.maxbufsize`), and
 /// `bpf_validate`'s bound on packet offsets.
 #[allow(
@@ -948,10 +961,56 @@ fn bpf_detachd<'a>(d: &'a BpfD, mut s: MutexedGuard<'a, BpfSlots>) -> MutexedGua
     s
 }
 
+impl<G: ProcGlue> CharDevice<G> for BpfDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        bpfopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        bpfclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        bpfread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        bpfwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        bpfioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn flags(&self) -> u32 {
+        D_CLONE
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        bpfkqfilter(dev, kn)
+    }
+}
+
 /// `bpfilterattach`: the pseudo-device's attach (descriptors are made on open): the major of
-/// `/dev/bpf` (`bsd`'s scan of `cdevsw`) and the glue whose `vdevgone` revokes a detached
+/// `/dev/bpf` (its row found by type, `chr_major_of`; the C scans `cdevsw` for `bpfopen` at
+/// each detach, and the table does not change) and the glue whose `vdevgone` revokes a detached
 /// tap's listeners.
-pub fn bpfilterattach<G: ProcGlue>(_n: i32, maj: u32) {
+pub fn bpfilterattach<G: ProcGlue>(_n: i32) {
+    let maj = chr_major_of::<G, BpfDev<G>>()
+        .unwrap_or_else(|| try_devsw::<G>().map_or(0, |sw| sw.nchrdev()));
     let _ = BPF_MAJOR.set(maj);
     let _ = BPF_REVOKE.set(bpf_revoke::<G>);
 }

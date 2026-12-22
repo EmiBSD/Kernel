@@ -128,16 +128,19 @@
 //!   at `pmap_init` by `pluartcn_remap`, which the C does not have) -> one `OnceStatic` of the
 //!   mapping, made by the kernel map's token from `pmap_bootstrap` on
 //!   (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`): never remapped.
-//!   The KLUDGE (`cdevsw[maj] = pluartdev`) stays `bsd`'s (`sys/bsd/dev/ic/pluart.rs`, until
-//!   the switch, N8); the receive interrupt's way into ddb goes through
+//!   The KLUDGE (`cdevsw[maj] = pluartdev`) is the lookup's serial slot, set by `bsd`'s
+//!   `consinit` half (`sys/bsd/dev/cfdrivers.rs`, N9) to [`PluartRow`]; the receive interrupt's way into ddb goes through
 //!   `hal::cpu::trap::console_break`.
 //! - N7.9b1: `struct consdev pluartcons` is [`PLUARTCONS`], the kernel console table's
 //!   [`ConsDev`] over [`pluartcngetc`], [`pluartcnputc`] and [`pluartcnpollc`]
-//!   (`kernel::dev::cons`); the attach writes `cn_tab->cn_dev` itself, its row found by the
-//!   device switch's `chr_major` (N7.3c's `hal::cons::attached_unit` is gone).
+//!   (`kernel::dev::cons`); the attach writes `cn_tab->cn_dev` itself, its row found by
+//!   its type ([`chr_major_of`], N8.8b) (N7.3c's `hal::cons::attached_unit` is gone).
+//! - N8.8b: `pluartdev` (`cdev_tty_init(3, pluart)`) is [`PluartRow`], a row of the kernel's
+//!   roles (`kernel::dev::conf::CharDevice`); its `d_tty` answers a counted handle.
 //! - The receive interrupt's ring step is a function of its own ([`Pluart::rx_push`]) and the
 //!   divisor one too ([`baud_divisor`]), so each is host-tested.
 
+use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{
@@ -148,7 +151,7 @@ use hal::cpu::intr::{IPL_HIGH, IPL_TTY, InIrq, splraise};
 use hal::cpu::softintr::{SoftHandle, establish_shared};
 use hal::dev::mmio::{DevCache, Mmio, Reg, RegBlock};
 use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
-use hal::mem::pool::AnyArc;
+use hal::mem::pool::{AnyArc, PoolArc};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::PCATCH;
 use sysdefs::base::errno::Errno;
@@ -159,9 +162,12 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::dev::arm64::intr::IntrHandle;
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::cons::{ConsDev, ConsReg};
 use crate::dev::device::{M_DEVBUF, UnitTable};
-use crate::file::uio::UioMove;
+use crate::file::event::Knote;
+use crate::file::uio::{Uio, UioMove};
+use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -172,9 +178,18 @@ use crate::tty::termios::{
 };
 use crate::tty::{
     TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
-    TTOPEN, TTOPRI, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttsetwater, ttwakeupwr, ttychars,
-    ttyclose, ttymalloc, ttysleep,
+    TTOPEN, TTOPRI, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater,
+    ttwakeupwr, ttychars, ttyclose, ttymalloc, ttysleep,
 };
+
+/// `pluartdev`, `cdev_tty_init(3/*XXX NUART */ ,pluart)`: pluart(4)'s row of the device switch,
+/// which the console installs over com(4)'s.
+pub struct PluartRow<G>(PhantomData<fn() -> G>);
+
+impl<G> PluartRow<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// The PL011's registers (`UART_SPACE`, the window the console maps).
 pub struct Pl011;
@@ -605,12 +620,12 @@ impl<G: ProcGlue> Pluart<G> {
         };
 
         if console {
-            // Locate the major number (the device switch's row whose open is ours, its
+            // Locate the major number (the device switch's row that is ours, its
             // `nchrdev` when none is, as the C's loop leaves it).
             if let Some(cn) = crate::dev::cons::cn_tab()
-                && let Some(sw) = crate::fs::spec::try_devsw::<G>()
+                && let Some(sw) = try_devsw::<G>()
             {
-                let maj = sw.chr_major(b"pluart").unwrap_or_else(|| sw.nchrdev());
+                let maj = chr_major_of::<G, PluartRow<G>>().unwrap_or_else(|| sw.nchrdev());
                 cn.cn_dev.set(makedev(maj, self.unit as u32));
             }
             printf(format_args!("{}: console\n", self.xname()));
@@ -1171,6 +1186,58 @@ pub fn pluarttty<G: ProcGlue>(dev: Dev) -> Option<&'static Tty<G>> {
     pluart_sc::<G>(dev)?.tty()
 }
 
+impl<G: ProcGlue> CharDevice<G> for PluartRow<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        pluartopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        pluartclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        pluartread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        pluartwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        pluartioctl(dev, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        pluartstop(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        pluarttty(dev).and_then(PoolArc::from_ref)
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    /// `ttkqfilter`.
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        ttkqfilter_row(self, dev, kn)
+    }
+}
+
 /// `pluart_sc(dev)`: the port of `DEVUNIT(dev)`, `None` past the units, for an empty slot or
 /// a device whose attach made no port (no registers, no interrupt). Process context only: the
 /// unit table is read under autoconf's lock (`IPL_NONE`), where the C indexes `cd_devs`.
@@ -1297,6 +1364,8 @@ mod tests {
         Aux, Bus, ConfigRow, DV_TTY, DevRef, Devclass, Driver, DriverOps, Ident, Match, Typed,
     };
     use crate::file::event::tests::{Kg, T, setup, thread_of};
+    use crate::file::uio::Iovec;
+    use crate::fs::vnode::IO_NDELAY;
     use crate::testutil;
     use crate::tty::termios::{B115200, TTYDEF_CFLAG};
 
@@ -1724,6 +1793,56 @@ mod tests {
             "a refused tty open renames nothing"
         );
         assert_eq!(pluartclose(cua_dev(28), 0, 0, Some(p)), Ok(()));
+    }
+
+    /// pluart(4)'s row of the switch: the tty it answers is the port's, counted; no tty, no
+    /// filter (`ENXIO`); the console port's attach finds the row's major by its type.
+    #[test]
+    fn the_row_answers_a_counted_tty_and_the_console_finds_its_major() {
+        let _g = memory();
+        let _c = crate::dev::cons::cons_test_lock();
+        let p = setup(4206);
+        static ROW8: PluartRow<Kg> = PluartRow::NEW;
+        crate::fs::spec::RowSwitch::<Kg>::register(&[(8, &ROW8)]);
+        let row: &dyn CharDevice<Kg> = &ROW8;
+        assert_eq!(row.kind(), DevKind::Tty);
+
+        let sc = port(30, Hw::default());
+        assert!(row.tty(tty_dev(30)).is_none(), "not opened yet");
+        let _ = crate::file::event::kqueue_init::<Kg>();
+        let kq = crate::file::event::kqueue_alloc::<Kg>(p.process().fd_ref()).unwrap();
+        let hold = crate::file::event::test_knote(&kq, 1);
+        assert_eq!(row.kqfilter(tty_dev(30), hold.kn()), Err(Errno::ENXIO));
+        crate::file::event::test_knote_drop(&kq, hold);
+
+        assert_eq!(row.open(tty_dev(30), 0, 0, p), Ok(()));
+        let tp = row.tty(tty_dev(30)).unwrap();
+        assert!(ptr::eq(&*tp, sc.tty().unwrap()));
+        let count = PoolArc::count(&tp);
+        drop(row.tty(cua_dev(30)).unwrap());
+        assert_eq!(PoolArc::count(&tp), count);
+        assert_eq!(row.stop(&tp, 0), Ok(()));
+        // `d_ioctl`, `d_read` and `d_write` of an open port are the driver's, not the
+        // default's ENODEV.
+        let mut lines = [0u8; 4];
+        assert_eq!(row.ioctl(tty_dev(30), TIOCMGET, &mut lines, 0, p), Ok(()));
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<Kg>::kernel_read(&mut iov, &mut [], None);
+        assert_eq!(
+            row.read(tty_dev(30), &mut uio, IO_NDELAY),
+            Err(Errno::EAGAIN)
+        );
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<Kg>::kernel_write(&mut iov, &[], None);
+        assert_eq!(row.write(tty_dev(30), &mut uio, IO_NDELAY), Ok(()));
+        assert_eq!(row.close(tty_dev(30), 0, 0, Some(p)), Ok(()));
+
+        let id = crate::dev::cons::cn_register(&PLUARTCN, &PLUARTCONS, 0);
+        crate::dev::cons::cn_select(id);
+        port(31, Hw::default()).attach_common(true);
+        let cn = crate::dev::cons::cn_entry(id);
+        assert_eq!(cn.cn_dev.get(), tty_dev(31));
+        cn.cn_dev.set(crate::fs::bio::NODEV);
     }
 
     #[test]
