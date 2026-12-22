@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(seen.get(&1), Some(&"exit"));
     }
 
-    /// The `Native` entries are exactly the listed calls (191), and every other number goes
+    /// The `Native` entries are exactly the listed calls (192), and every other number goes
     /// to the kernel's `Legacy` path with its number and arguments unchanged.
     #[test]
     fn the_native_entries_are_the_listed_calls_and_the_rest_is_legacy() {
