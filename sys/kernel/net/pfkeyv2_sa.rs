@@ -146,11 +146,9 @@
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
 //!
 //! ## Deviations
-//! - Not here yet, each a visible `unported!`: a `SADB_FLUSH` of every type
-//!   (`SADB_SATYPE_UNSPEC`), which flushes the policies first (N8.6d's run C), and the SA types
-//!   AH and IPComp of a `SADB_GETSPI` or a new SA, whose switches `ah_enable` and
-//!   `ipcomp_enable` are still `bsd`'s (N8.6c2c moves them). Such a message is answered with
-//!   `ENOSYS` in `sadb_msg_errno`, and nothing was changed.
+//! - Not here yet, a visible `unported!`: a `SADB_FLUSH` of every type
+//!   (`SADB_SATYPE_UNSPEC`), which flushes the policies first (N8.6d's run C). It is answered
+//!   with `ENOSYS` in `sadb_msg_errno`, and nothing was changed.
 //! - The answer to a `SADB_GETSPI` says the SA is mature, though it is larval until its
 //!   `SADB_UPDATE`: the C exports an SA of its own making, all zero but the SPI
 //!   (`pfkeyv2.c:1232-1237`; docs/OPENBSD_BUGS.md row 782).
@@ -197,7 +195,7 @@
 //! - The bundle of `SADB_X_GRPSPIS` is `tdb_bundle` (`ip_ipsp.rs`), which gives back the
 //!   references that the C leaks (docs/OPENBSD_BUGS.md row 585).
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PoolArc;
@@ -216,10 +214,11 @@ use sysdefs::net::pfkeyv2::{
 use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP, IPPROTO_TCP};
 use sysdefs::netinet::ip_ipsp::{
-    IPSP_IPSEC_USE, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, XF_ESP, XF_IP4, XF_TCPSIGNATURE,
+    IPSP_IPSEC_USE, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, XF_AH, XF_ESP, XF_IP4, XF_IPCOMP,
+    XF_TCPSIGNATURE,
 };
 
-use super::ipsec_hooks::{ESP_ENABLE, UDPENCAP_ENABLE};
+use super::ipsec_hooks::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE};
 use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
     ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_counter, export_flow,
@@ -431,13 +430,13 @@ fn pfkeyv2_dump_walker<G: ProcGlue>(
 /// of a new SA of type `satype`; `EOPNOTSUPP` for a type there is none of, or that a sysctl
 /// switches off.
 fn pfkeyv2_get_proto_alg(satype: u8) -> Result<(u8, u16), Errno> {
+    let on = |switch: &AtomicI32| switch.load(Ordering::Relaxed) != 0;
     let alg = match satype {
-        SADB_SATYPE_ESP if ESP_ENABLE.load(Ordering::Relaxed) != 0 => XF_ESP,
+        SADB_SATYPE_AH if on(&AH_ENABLE) => XF_AH,
+        SADB_SATYPE_ESP if on(&ESP_ENABLE) => XF_ESP,
         SADB_X_SATYPE_IPIP => XF_IP4,
+        SADB_X_SATYPE_IPCOMP if on(&IPCOMP_ENABLE) => XF_IPCOMP,
         SADB_X_SATYPE_TCPSIGNATURE => XF_TCPSIGNATURE,
-        // N8.6c2c moves their switches here: `ah_enable` and `ipcomp_enable`.
-        SADB_SATYPE_AH => return Err(unported!("pfkeyv2: a new SA of type AH")),
-        SADB_X_SATYPE_IPCOMP => return Err(unported!("pfkeyv2: a new SA of type IPComp")),
         _ => return Err(Errno::EOPNOTSUPP),
     };
     Ok((sadb_x_getsproto(satype), alg))
@@ -1128,12 +1127,12 @@ mod tests {
         // (SA type, IPPROTO_*, the transform or the answer): netinet/in.h and ip_ipsp.h.
         for (satype, proto, alg) in [
             (0u8, 4u8, Err(Errno::EOPNOTSUPP)),
-            (1, 51, Err(Errno::ENOSYS)),
+            (1, 51, Ok(2)),
             (2, 50, Ok(3)),
             (3, 4, Err(Errno::EOPNOTSUPP)),
             (7, 4, Ok(1)),
             (8, 6, Ok(5)),
-            (9, 108, Err(Errno::ENOSYS)),
+            (9, 108, Err(Errno::EOPNOTSUPP)),
             (10, 4, Err(Errno::EOPNOTSUPP)),
             (255, 4, Err(Errno::EOPNOTSUPP)),
         ] {
@@ -1141,9 +1140,18 @@ mod tests {
             let want = alg.map(|a: u16| (proto, a));
             assert_eq!(pfkeyv2_get_proto_alg(satype), want, "{satype}");
         }
-        let on = ESP_ENABLE.swap(0, Ordering::Relaxed);
-        assert_eq!(pfkeyv2_get_proto_alg(2), Err(Errno::EOPNOTSUPP));
-        ESP_ENABLE.store(on, Ordering::Relaxed);
+        // The administrator's switches: AH and ESP on, IPComp off as the kernel boots.
+        for (satype, switch, boots, alg) in [
+            (1, &AH_ENABLE, 1, (51, 2)),
+            (2, &ESP_ENABLE, 1, (50, 3)),
+            (9, &IPCOMP_ENABLE, 0, (108, 6)),
+        ] {
+            assert_eq!(switch.swap(0, Ordering::Relaxed), boots, "{satype}");
+            assert_eq!(pfkeyv2_get_proto_alg(satype), Err(Errno::EOPNOTSUPP));
+            switch.store(1, Ordering::Relaxed);
+            assert_eq!(pfkeyv2_get_proto_alg(satype), Ok(alg));
+            switch.store(boots, Ordering::Relaxed);
+        }
     }
 
     #[test]
@@ -1197,17 +1205,29 @@ mod tests {
         let on = ESP_ENABLE.swap(0, Ordering::Relaxed);
         p.answered(ask(ESP, 0x1001, 0x1001), error(ESP, E_OPNOTSUPP));
         ESP_ENABLE.store(on, Ordering::Relaxed);
-        for satype in [SADB_SATYPE_AH, SADB_X_SATYPE_IPCOMP] {
-            p.answered(ask(satype, 0x1000, 0x1000), error(satype, E_NOSYS));
+        const IPCOMP: u8 = SADB_X_SATYPE_IPCOMP;
+        p.answered(ask(IPCOMP, 0x1001, 0x1001), error(IPCOMP, E_OPNOTSUPP));
+        assert_eq!(spis(0), [0x1000]);
+
+        // AH, and IPComp once it is on, whose numbers are 16 bits long, the last ones private.
+        let on = IPCOMP_ENABLE.swap(1, Ordering::Relaxed);
+        for satype in [SADB_SATYPE_AH, IPCOMP] {
+            p.answered(
+                ask(satype, 0x1000, 0x1000),
+                p.answer(SADB_GETSPI, 0, satype, &told(0x1000)),
+            );
+            p.answered(ask(satype, 0x1000, 0x1000), error(satype, E_EXIST));
         }
+        p.refused(ask(IPCOMP, 0x1001, 0xf000), Errno::EINVAL);
+        IPCOMP_ENABLE.store(on, Ordering::Relaxed);
+        empty(0);
 
         // Without memory for the answer the SPI stays reserved, as in the C: the message's
         // buffer is the first allocation, the answer's the second.
-        assert_eq!(spis(0), [0x1000]);
         fail_pages(1, 1);
         p.refused(ask(TCP, 0x2000, 0x2000), Errno::ENOMEM);
         fail_pages(0, 0);
-        assert_eq!(spis(0), [0x1000, 0x2000]);
+        assert_eq!(spis(0), [0x2000]);
         empty(0);
         p.done();
     }
@@ -1513,14 +1533,14 @@ mod tests {
         };
         let b = p.msg(SADB_ADD, TCP).ext(SADB_EXT_SA, &larval, &[]);
         p.refused(addr(b, SADB_EXT_ADDRESS_DST, B), Errno::EINVAL);
-        // A type without SAs, one switched off, and those that wait for their switches.
+        // A type without SAs, two switched off, and one that its transform refuses.
         p.answered(add(&p, 3, 0x1000), error(E_OPNOTSUPP, 3));
         let on = ESP_ENABLE.swap(0, Ordering::Relaxed);
         p.answered(add(&p, ESP, 0x1000), error(E_OPNOTSUPP, ESP));
         ESP_ENABLE.store(on, Ordering::Relaxed);
-        for satype in [SADB_SATYPE_AH, SADB_X_SATYPE_IPCOMP] {
-            p.answered(add(&p, satype, 0x1000), error(E_NOSYS, satype));
-        }
+        let ipcomp = add(&p, SADB_X_SATYPE_IPCOMP, 0x1000);
+        p.answered(ipcomp, error(E_OPNOTSUPP, SADB_X_SATYPE_IPCOMP));
+        p.refused(add(&p, SADB_SATYPE_AH, 0x1000), Errno::EINVAL);
         assert!(spis(0).is_empty());
 
         // The SA is the message's domain's, and its packets go on in the second.
