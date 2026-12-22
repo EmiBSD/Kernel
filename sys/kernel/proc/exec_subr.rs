@@ -135,7 +135,7 @@ use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::arch::current::vmparam::{MAXSSIZ, USRSTACK, VM_MIN_STACK_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::UserPtr;
-use hal::vm::param::trunc_page;
+use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::vm::mman::{
     MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
@@ -345,11 +345,6 @@ impl Range {
             let _ = uvm_map_immutable(&vm.vm_map, addr, end, true);
         }
     }
-}
-
-/// `round_page(x)` over the C's `u_long`: wraps at the end of the address space.
-pub(crate) const fn round_page(x: usize) -> usize {
-    x.wrapping_add(PAGE_MASK) & !PAGE_MASK
 }
 
 /// `round_page(ev_len)` as a mapping's size: `ENOMEM` for a length no address space holds.
@@ -1014,10 +1009,8 @@ mod tests {
     /// The sizes the C's macros give at the edges.
     #[test]
     fn sizes_round_as_the_c_s() {
-        assert_eq!(round_page(0), 0);
-        assert_eq!(round_page(1), PAGE_SIZE);
-        assert_eq!(round_page(PAGE_SIZE), PAGE_SIZE);
-        assert_eq!(round_page(usize::MAX), 0, "wraps, as the C's");
+        assert_eq!(map_size(1), Ok(PAGE_SIZE));
+        assert_eq!(map_size(PAGE_SIZE), Ok(PAGE_SIZE));
         assert_eq!(map_size(usize::MAX), Err(Errno::ENOMEM));
         assert_eq!(map_size(PAGE_SIZE + 1), Ok(2 * PAGE_SIZE));
     }

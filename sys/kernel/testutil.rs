@@ -822,8 +822,10 @@ impl VnodeOps for MemVnode {
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
+        // a negative offset, as every file system's read
+        let off = usize::try_from(off).map_err(|_| Errno::EINVAL)?;
         let data = lock_any(&self.file);
-        let off = usize::try_from(off).unwrap_or(usize::MAX).min(data.len());
+        let off = off.min(data.len());
         let n = buf.len().min(data.len() - off);
         buf[..n].copy_from_slice(&data[off..off + n]);
         Ok(n)

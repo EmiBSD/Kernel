@@ -22757,7 +22757,7 @@ rust = "sys/hal/vm/param.rs"
 crate = "hal"
 lz = ["sys/uvm/uvm_param.rs"]
 status = "redesigned"
-notes = "N3.1: the page arithmetic of uvm_param.h and its inherent impls on the address newtypes, moved with sys/sys/types.rs into hal (an inherent impl lives in the type's crate); over hal::arch::current::param"
+notes = "N8.9b review: round_page wraps, as the C's macro (it panicked with overflow checks in the last page); N3.1: the page arithmetic of uvm_param.h and its inherent impls on the address newtypes, moved with sys/sys/types.rs into hal (an inherent impl lives in the type's crate); over hal::arch::current::param"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_param.rs::Paddr::atop"
@@ -24959,11 +24959,11 @@ rust = "sys/kernel/proc/exec.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_exec.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
+notes = "N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
 
 [[module.fn]]
 lz = "sys/kern/kern_exec.rs::execve_common"
-native = ["execve", "prepare", "commit", "replace_image", "reset_process", "set_ids", "std_descriptors"]
+native = ["execve", "prepare", "commit", "replace_image", "map_image", "reset_process", "set_ids", "std_descriptors"]
 kind = "split"
 
 [[module.fn]]
@@ -29272,7 +29272,7 @@ rust = "sys/kernel/vm/addr.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_addr.rs"]
 status = "redesigned"
-notes = "N3.5 S1-R1: the address selectors (uvm_addr.c) as enum Selector { Rnd, KBootstrap, Bestfit, Pivot, StackBrk }, each state a PoolBox of the C's pool (uaddr, uaddrrnd, uaddrbest, uaddrpivot), the function table a match; the free trees hal::ds::owned::SecondaryTree<ByFspace> over the map's entries and a pivot's entry a counted SecondaryRef; select(&mut self, &SelectCx) over the map's address tree, the owners snapshot and the brk/stack areas, an entry found in a free tree returned as the address tree's own; uvm_addr_invoke by slot, yielding entry keys; randomness from hal::random. Dead until the flip (S2): bsd's sys/uvm/uvm_addr.rs keeps every LZ item"
+notes = "N8.9b review: a brk or stack area that ends before it starts is empty in uaddr_stack_brk_select (docs/OPENBSD_BUGS.md 648); N3.5 S1-R1: the address selectors (uvm_addr.c) as enum Selector { Rnd, KBootstrap, Bestfit, Pivot, StackBrk }, each state a PoolBox of the C's pool (uaddr, uaddrrnd, uaddrbest, uaddrpivot), the function table a match; the free trees hal::ds::owned::SecondaryTree<ByFspace> over the map's entries and a pivot's entry a counted SecondaryRef; select(&mut self, &SelectCx) over the map's address tree, the owners snapshot and the brk/stack areas, an entry found in a free tree returned as the address tree's own; uvm_addr_invoke by slot, yielding entry keys; randomness from hal::random. Dead until the flip (S2): bsd's sys/uvm/uvm_addr.rs keeps every LZ item"
 [[module.fn]]
 lz = "sys/uvm/uvm_addr.rs::UaddrSelect"
 native = ["Selector"]
@@ -29382,7 +29382,7 @@ rust = "sys/kernel/vm/map.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_map.rs", "sys/uvm/uvm_extern.rs", "sys/uvm/uvm.rs", "sys/uvm/uvm_amap.rs", "sys/uvm/uvm_anon.rs", "sys/uvm/uvm_fault.rs"]
 status = "redesigned"
-notes = "N3.5 S1-R1: struct vm_map/vm_map_entry/vmspace in the kernel: entries are PoolBoxes owned by an augmented hal::ds::owned::OwnedTree (or a dead OwnedList), the static entries a StaticArena behind their own BoxPool, vmmpepl/vmmpekpl kept; scalars relaxed atomics written through the split write guard's EntryWrite, the two handles (object, aref) one Guarded<Handles> keyed to the map lock (part 1), the state (tree, selectors, brk/stack) a Guarded<MapState> (part 0) keyed at uvm_map_setup; vm_map_lock & co. as MapGuard/MapWriteGuard/MapBusy values over the rwlock or the INTRSAFE mutex with busy/nbusy under flags_lock and the timestamp; entries named by their start across tree changes; busy walkers under short read locks; VmspaceVars in the map, Vmspace derefs to them, VmspaceRef a PoolArc of vmsppl (vmspace0 too); uvm_map_pageable_locked (UVM_LK_ENTER, consumes) and _keep (ENTER|EXIT); RLIMIT_DATA in uvm_map_protect over VmProc (LZ's unported! closed; N5.0: over the thread uvm_map_protect takes, uvm_map_inentry takes the pinned thread it signals, the uvm_map_pageable family the wiring's ru); impl FaultMap/FaultMapGuard/FaultEntry. Dead until the flip (S2): bsd's sys/uvm keeps every LZ item, so no fn rows yet (S2 lists them)"
+notes = "N8.9b review: the sums of an entry's offset, uvm_map_hint's and uvm_map_mquery's wrap as the C's (a program header or mmap(2) gives the offset, the data segment's address is the file's), a brk area whose end would wrap is empty (docs/OPENBSD_BUGS.md 648); N3.5 S1-R1: struct vm_map/vm_map_entry/vmspace in the kernel: entries are PoolBoxes owned by an augmented hal::ds::owned::OwnedTree (or a dead OwnedList), the static entries a StaticArena behind their own BoxPool, vmmpepl/vmmpekpl kept; scalars relaxed atomics written through the split write guard's EntryWrite, the two handles (object, aref) one Guarded<Handles> keyed to the map lock (part 1), the state (tree, selectors, brk/stack) a Guarded<MapState> (part 0) keyed at uvm_map_setup; vm_map_lock & co. as MapGuard/MapWriteGuard/MapBusy values over the rwlock or the INTRSAFE mutex with busy/nbusy under flags_lock and the timestamp; entries named by their start across tree changes; busy walkers under short read locks; VmspaceVars in the map, Vmspace derefs to them, VmspaceRef a PoolArc of vmsppl (vmspace0 too); uvm_map_pageable_locked (UVM_LK_ENTER, consumes) and _keep (ENTER|EXIT); RLIMIT_DATA in uvm_map_protect over VmProc (LZ's unported! closed; N5.0: over the thread uvm_map_protect takes, uvm_map_inentry takes the pinned thread it signals, the uvm_map_pageable family the wiring's ru); impl FaultMap/FaultMapGuard/FaultEntry. Dead until the flip (S2): bsd's sys/uvm keeps every LZ item, so no fn rows yet (S2 lists them)"
 [[module.fn]]
 lz = "sys/uvm/uvm_extern.rs::Vmspace::copy_startcopy_from"
 native = ["VmspaceVars::copy_startcopy_from"]
@@ -29615,7 +29615,7 @@ rust = "sys/kernel/vm/unix.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_unix.rs"]
 status = "redesigned"
-notes = "N3.5 S1 (live since the flip, S2): sys_obreak(vm, nsize) and uvm_grow(vm, sp) over the vmspace's atomics and VmProc's limits; the core dump walk with &mut dyn FnMut callbacks over CoredumpSeg, each entry copied out (Seg) under a short read lock before any callback runs (the C walks unlocked); N5.0: sys_obreak, uvm_grow and uvm_coredump_walkmap take the thread (its limits, ps_sigcode, ps_timekeep, uprintf to its terminal), the VmProc bridge gone"
+notes = "N8.9b review: sys_obreak's old break wraps as the C's sum; N3.5 S1 (live since the flip, S2): sys_obreak(vm, nsize) and uvm_grow(vm, sp) over the vmspace's atomics and VmProc's limits; the core dump walk with &mut dyn FnMut callbacks over CoredumpSeg, each entry copied out (Seg) under a short read lock before any callback runs (the C walks unlocked); N5.0: sys_obreak, uvm_grow and uvm_coredump_walkmap take the thread (its limits, ps_sigcode, ps_timekeep, uprintf to its terminal), the VmProc bridge gone"
 [[module.fn]]
 lz = "sys/uvm/uvm_unix.rs::noop"
 native = []
@@ -29855,7 +29855,7 @@ rust = "sys/kernel/vm/fault.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_fault.rs"]
 status = "redesigned"
-notes = "N3.4d: the fault handler over lock witnesses: the map's guard in FaultInfo (Some exactly while the maps are locked), the amap's and the object's hal RwWitness values in uvm_fault's loop frame, returned by the function that locks and consumed by the one that unlocks (uvmfault_unlockall, uvmfault_anonget -> AnonGet, the upgrades, get_sync); generic over the FaultMap bridge (bsd's VmMap at the flip, N3.5 the kernel's map) with a GAT guard whose entries borrow it, relock -> Option<Guard>, the entry read once into an EntryView of counted handles; the objects through FaultObject, implemented by the kernel's ObjRef (N3.4c's pager ops, PageSlot) and by the tests' scripted double; rusage through the map's notes (N4); the lower amap_add failure frees the fresh anon and populates under the amap's write witness (the C's slip); no pgo_fault (G3); the ufi == NULL form of anonget arrives with swap (N3.5). Live since the flip (N3.4e, one commit with the fault): bsd keeps 0-unsafe adapters (uvm_anon VmAref, uvm_amap amap_copy's map half, uvm_vnode VnodeOps, uvm_fault FaultMap) and re-exports kernel::vm::{object, aobj, pager} under their uvm_* paths"
+notes = "N8.9b review: EntryView::offset_of, the offset of an address in the object, wraps as the C's sum; N3.4d: the fault handler over lock witnesses: the map's guard in FaultInfo (Some exactly while the maps are locked), the amap's and the object's hal RwWitness values in uvm_fault's loop frame, returned by the function that locks and consumed by the one that unlocks (uvmfault_unlockall, uvmfault_anonget -> AnonGet, the upgrades, get_sync); generic over the FaultMap bridge (bsd's VmMap at the flip, N3.5 the kernel's map) with a GAT guard whose entries borrow it, relock -> Option<Guard>, the entry read once into an EntryView of counted handles; the objects through FaultObject, implemented by the kernel's ObjRef (N3.4c's pager ops, PageSlot) and by the tests' scripted double; rusage through the map's notes (N4); the lower amap_add failure frees the fresh anon and populates under the amap's write witness (the C's slip); no pgo_fault (G3); the ufi == NULL form of anonget arrives with swap (N3.5). Live since the flip (N3.4e, one commit with the fault): bsd keeps 0-unsafe adapters (uvm_anon VmAref, uvm_amap amap_copy's map half, uvm_vnode VnodeOps, uvm_fault FaultMap) and re-exports kernel::vm::{object, aobj, pager} under their uvm_* paths"
 [[module.fn]]
 lz = "sys/uvm/uvm_fault.rs::UvmFaultinfo"
 native = ["FaultInfo"]
@@ -30203,7 +30203,7 @@ rust = "sys/kernel/vm/vnode.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_vnode.rs"]
 status = "redesigned"
-notes = "N3.4c: struct uvm_vnode as Uvn, a PoolArc of uvmvnodes leaked once made (PoolArc::leak: never freed, the vnode keeps it as the C), ObjRef::Vnode; the vnode a &'static dyn VnodeOps (bsd's Vnode at the flip, bridges.toml VnodeOps), uvn_io composed from one-call methods with the KernelLock, NetLock and SysInfo bridges (N5.0: SysInfo gone, the clock is kernel::time::tc's getmicrouptime and rebooting/&rebooting kernel::base::reboot's); u_flags/u_nio/u_size relaxed atomics whose setters assert the lock; uvn_wlist a hal List under the kernel lock, uvn_sync_q inside the Rwlocked uvnsync; uvn_get split into uvn_get_locked and uvn_get_sync; the pager window a PagerWindow; ratecheck's lasttime in a Mutexed (IPL_HIGH). Live since the flip (N3.4e, one commit with the fault): bsd keeps 0-unsafe adapters (uvm_anon VmAref, uvm_amap amap_copy's map half, uvm_vnode VnodeOps, uvm_fault FaultMap) and re-exports kernel::vm::{object, aobj, pager} under their uvm_* paths"
+notes = "N8.9b review: the pages' offsets wrap as the C's sums; N3.4c: struct uvm_vnode as Uvn, a PoolArc of uvmvnodes leaked once made (PoolArc::leak: never freed, the vnode keeps it as the C), ObjRef::Vnode; the vnode a &'static dyn VnodeOps (bsd's Vnode at the flip, bridges.toml VnodeOps), uvn_io composed from one-call methods with the KernelLock, NetLock and SysInfo bridges (N5.0: SysInfo gone, the clock is kernel::time::tc's getmicrouptime and rebooting/&rebooting kernel::base::reboot's); u_flags/u_nio/u_size relaxed atomics whose setters assert the lock; uvn_wlist a hal List under the kernel lock, uvn_sync_q inside the Rwlocked uvnsync; uvn_get split into uvn_get_locked and uvn_get_sync; the pager window a PagerWindow; ratecheck's lasttime in a Mutexed (IPL_HIGH). Live since the flip (N3.4e, one commit with the fault): bsd keeps 0-unsafe adapters (uvm_anon VmAref, uvm_amap amap_copy's map half, uvm_vnode VnodeOps, uvm_fault FaultMap) and re-exports kernel::vm::{object, aobj, pager} under their uvm_* paths"
 [[module.fn]]
 lz = "sys/uvm/uvm_vnode.rs::UvmVnode"
 native = ["Uvn"]

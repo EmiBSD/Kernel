@@ -147,7 +147,7 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
 use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
-use hal::vm::param::{atop, trunc_page};
+use hal::vm::param::{atop, round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::{ARG_MAX, PATH_MAX};
 use sysdefs::base::types::Vsize;
@@ -187,7 +187,7 @@ use crate::proc::acct::AFORK;
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::exec_elf::{Elf64, exec_elf_fixup};
 use crate::proc::exec_script::{FakeArgs, FdName, Script, ScriptFd};
-use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds, round_page};
+use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds};
 use crate::proc::prot::proc_cansugid;
 use crate::proc::resource::RLIMIT_DATA;
 use crate::proc::{
@@ -202,7 +202,7 @@ use crate::time::tc::timekeep_object;
 use crate::vm::aobj::{uao_create, uao_reference};
 use crate::vm::km::uvm_map_object_window;
 use crate::vm::map::{
-    uvm_map, uvm_map_immutable, uvm_map_protect, uvm_unmap, uvmspace_exec, uvmspace_free,
+    Vmspace, uvm_map, uvm_map_immutable, uvm_map_protect, uvm_unmap, uvmspace_exec, uvmspace_free,
 };
 use crate::vm::object::ObjRef;
 use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
@@ -959,18 +959,12 @@ fn fresh_vmspace<P: ProcGlue>(p: &Thread<P>) {
     }
 }
 
-/// What `execve` does between the empty address space and its last `goto exec_abort`: the
-/// image mapped, the stack written, the process's state reset and its credentials changed.
-/// Where the new stack pointer goes.
-fn replace_image<P: ProcGlue>(
+/// The package's segments noted in the empty address space `vm`, and its vmcmds run.
+pub(crate) fn map_image<P: ProcGlue>(
     p: &Thread<P>,
+    vm: &Vmspace,
     pack: &mut ExecPackage<'_, P>,
-    nid: &Nameidata<'_, P>,
-    prep: &Prepared,
-) -> Result<usize, Errno> {
-    let pr = p.process();
-    let vm = P::user_vmspace(p).ok_or(Errno::EFAULT)?;
-
+) -> Result<(), Errno> {
     // Now map address space
     let pages = |start: usize, size: usize| {
         let end = round_page(start.wrapping_add(size));
@@ -995,7 +989,22 @@ fn replace_image<P: ProcGlue>(
     if pack.ep_vmcmds.is_empty() {
         kpanic(format_args!("execve: no vmcmds"));
     }
-    exec_process_vmcmds(p, &mut pack.ep_vmcmds)?;
+    exec_process_vmcmds(p, &mut pack.ep_vmcmds)
+}
+
+/// What `execve` does between the empty address space and its last `goto exec_abort`: the
+/// image mapped, the stack written, the process's state reset and its credentials changed.
+/// Where the new stack pointer goes.
+fn replace_image<P: ProcGlue>(
+    p: &Thread<P>,
+    pack: &mut ExecPackage<'_, P>,
+    nid: &Nameidata<'_, P>,
+    prep: &Prepared,
+) -> Result<usize, Errno> {
+    let pr = p.process();
+    let vm = P::user_vmspace(p).ok_or(Errno::EFAULT)?;
+
+    map_image(p, vm, pack)?;
 
     // MACHINE_STACK_GROWS_UP: neither arm64 nor amd64.
     let execpath = pack.ep_minsaddr - prep.sgap - PATH_MAX;
@@ -1447,15 +1456,22 @@ pub(crate) mod testexec {
             (0..fdp.nfiles()).filter(open).count()
         }
 
-        /// The process's limit `which` is `cur` bytes.
+        /// The process's limit `which` is `cur` bytes, the others are none.
         pub(crate) fn limit(&self, which: usize, cur: u64) {
+            self.limits(&[(which, cur)]);
+        }
+
+        /// The process's limits are those of `set`, the others are none.
+        pub(crate) fn limits(&self, set: &[(usize, u64)]) {
             let mut lim = crate::proc::resource::Plimit::new();
             for l in &mut lim.pl_rlimit {
                 l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
                 l.rlim_max = crate::proc::resource::RLIM_INFINITY;
             }
             lim.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
-            lim.pl_rlimit[which].rlim_cur = cur;
+            for &(which, cur) in set {
+                lim.pl_rlimit[which].rlim_cur = cur;
+            }
             let lim = crate::proc::resource::PlimitRef::new(lim);
             drop(self.p.process().set_limit(lim));
         }

@@ -121,7 +121,8 @@
 //!   pointer, `elf_adjustpins` the [`PinTable`] the process takes.
 //! - The arithmetic of the file's numbers wraps, as the C's unsigned; the module denies any
 //!   operator that could panic instead (`clippy::arithmetic_side_effects`: LZ's `+` panicked
-//!   a kernel with overflow checks on a crafted binary).
+//!   a kernel with overflow checks on a crafted binary). What the map, the fault and the
+//!   vnode pager add to a segment's numbers afterwards wraps there too, and is bounded there.
 //! - `loadmap[]` is gone: the placement walks the `PT_LOAD` headers themselves.
 #![cfg_attr(
     not(any(test, feature = "doubles")),
@@ -136,7 +137,7 @@ use hal::arch::current::vmparam::{BRKSIZ, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pod;
 use hal::user::{UserPtr, bytes_of_mut, zeroed};
-use hal::vm::param::trunc_page;
+use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::fs::mount::MNT_NOEXEC;
 use sysdefs::proc::exec_elf::aux_id::{
@@ -169,7 +170,7 @@ use crate::proc::exec::{
 };
 use crate::proc::exec_subr::{
     ExecVmcmd, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE, VMCMD_TEXTREL, Vmcmd, VmcmdFile,
-    VmcmdSet, exec_process_vmcmds, exec_setup_stack, round_page,
+    VmcmdSet, exec_process_vmcmds, exec_setup_stack,
 };
 use crate::proc::{BOGO_PC, PinTable, ProcGlue, Thread};
 use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
@@ -1302,14 +1303,22 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, eprintln, fs, vec};
 
+    use hal::arch::current::param::PAGE_MASK;
+    use hal::arch::current::vmparam::MAXDSIZ;
     use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
     use sysdefs::proc::syscall::{SYS_exit, SYS_getentropy, SYS_mmap, SYS_write};
+    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
 
     use super::testelf::{Image, Rng, dynamic_pie, fixed, mutate, note, pairs, phdr, static_pie};
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
     use crate::proc::exec::testexec::{Fx, nid, package};
+    use crate::proc::exec::{check_exec, map_image};
     use crate::proc::resource::RLIMIT_STACK;
+    use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
+    use crate::vm::map::{uvm_map_protect, uvm_mapanon, uvm_unmap, uvmspace_exec};
+    use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
+    use crate::vm::unix::sys_obreak;
 
     type T = Thread<TestGlue>;
 
@@ -2106,10 +2115,9 @@ mod tests {
         }
     }
 
-    /// An `ld.so`: read-only data at 0, text at `0x1000`, bss alone at `0x2000` (no segment
-    /// of file bytes to copy to the host's few user pages).
-    fn ldso() -> Image {
-        let mut image = static_pie();
+    /// `image` with bss alone for data and no segment that writes to it: no byte of the file
+    /// to copy to the host's few user pages.
+    fn no_copy(mut image: Image) -> Image {
         image.phdrs.retain(|pp| {
             !matches!(
                 pp.p_type,
@@ -2120,6 +2128,134 @@ mod tests {
         let data = data.unwrap();
         (data.p_offset, data.p_filesz) = (0x2000, 0);
         image
+    }
+
+    /// An `ld.so`: read-only data at 0, text at `0x1000`, bss alone at `0x2000`.
+    fn ldso() -> Image {
+        no_copy(static_pie())
+    }
+
+    /// A segment to load of `image` moved, or grown, to an edge: whole pages from 0, a file's
+    /// or a program's usual numbers, the end of the user's addresses, 2^63 or 2^64, as often
+    /// as not with the same few bytes more in the file and in memory.
+    fn move_a_segment(rng: &mut Rng, image: &mut Image) {
+        const PAGE: u64 = PAGE_SIZE as u64;
+        let mut edge = || {
+            let at = match rng.below(6) {
+                0 => 0,
+                1 => 1 << 63,
+                2 => VM_MAXUSER_ADDRESS as u64,
+                3 => 1 << (12 + rng.below(52)),
+                _ => 0x4000,
+            };
+            at.wrapping_add(rng.below(9) * PAGE).wrapping_sub(4 * PAGE)
+        };
+        let (a, b) = (edge(), edge());
+        let inside = if rng.one_in(2) { rng.below(PAGE) } else { 0 };
+        let loads: Vec<usize> = (0..image.phdrs.len())
+            .filter(|&i| image.phdrs[i].p_type == PT_LOAD)
+            .collect();
+        let pp = &mut image.phdrs[loads[rng.below(loads.len() as u64) as usize]];
+        match rng.below(5) {
+            0 => pp.p_offset = a,
+            1 => pp.p_vaddr = a,
+            2 => (pp.p_filesz, pp.p_memsz) = (a.min(b), a.max(b)),
+            3 => (pp.p_filesz, pp.p_memsz) = (a, a),
+            _ => pp.p_memsz = a,
+        }
+        pp.p_offset = pp.p_offset.wrapping_add(inside);
+        pp.p_vaddr = pp.p_vaddr.wrapping_add(inside);
+        if rng.one_in(6) {
+            pp.p_align = [0, 1, PAGE, 1 << 21][rng.below(4) as usize];
+        }
+    }
+
+    /// The process's address space after an exec, whole or not: its mappings are whole pages
+    /// of the user's addresses, and each can be faulted in, protected and unmapped in part,
+    /// room found beside them and `break(2)` called, whatever the answers.
+    fn use_the_space(fx: &Fx, rng: &mut Rng) -> usize {
+        let vm = fx.vm();
+        let map = &vm.vm_map;
+        let used: Vec<(usize, usize)> = {
+            let g = map.lock_read();
+            let used = g.state().addr.iter().filter(|e| e.start() < e.end());
+            used.map(|e| (e.start(), e.end())).collect()
+        };
+        for &(start, end) in &used {
+            assert_eq!((start | end) & PAGE_MASK, 0, "{start:#x}-{end:#x}");
+            assert!(start >= VM_MIN_ADDRESS && end <= VM_MAXUSER_ADDRESS);
+            let middle = trunc_page(start + (end - start) / 2);
+            for va in [start, middle, end - 1] {
+                for access in [PROT_READ, PROT_WRITE, PROT_EXEC] {
+                    let _ = uvm_fault(map, va, VM_FAULT_INVALID, access, None);
+                }
+            }
+            let _ = uvm_map_protect(fx.p, map, middle, end, R, 0, false, true);
+            uvm_unmap(map, start, middle.max(start + PAGE_SIZE));
+        }
+        for size in [PAGE_SIZE, 1 << 62, 0usize.wrapping_sub(2 * PAGE_SIZE)] {
+            let flags = uvm_mapflag(R, RW, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_COPYONW);
+            let mut addr = 0;
+            let got = uvm_mapanon(map, &mut addr, size, 0, flags);
+            assert_eq!(got.is_ok(), size == PAGE_SIZE, "{size:#x}: {got:?}");
+        }
+        let brk = vm.vm_daddr.load(Ordering::Relaxed);
+        let _ = sys_obreak(fx.p, vm, brk.wrapping_add(rng.below(1 << 20) as usize));
+        let _ = sys_obreak(fx.p, vm, usize::MAX);
+        used.len()
+    }
+
+    /// P1 with the vmcmds run, by the code `execve` runs them with: 60,000 programs and
+    /// interpreters whose segments lie at the edges of what 64 bits hold. Each is refused, or
+    /// maps whole pages, or stops with an error where the process would be killed; what is
+    /// mapped then works, and no sum of the map's or the fault handler's stops a kernel with
+    /// overflow checks.
+    #[test]
+    fn mutated_programs_run_their_commands() {
+        let fx = Fx::with_vm();
+        fx.limits(&[
+            (RLIMIT_STACK, 8 << 20),
+            (crate::proc::resource::RLIMIT_DATA, MAXDSIZ as u64),
+        ]);
+        let mut rng = Rng(0x9b);
+        let images = [ldso(), no_copy(dynamic_pie()), no_copy(fixed())];
+        let (mut whole, mut stopped, mut refused, mut mappings) = ([0; 2], 0, 0, 0);
+        for i in 0..60_000 {
+            let mut image = images[rng.below(3) as usize].clone();
+            for _ in 0..=rng.below(2) {
+                move_a_segment(&mut rng, &mut image);
+            }
+            let mut bytes = image.bytes();
+            if rng.one_in(4) {
+                bytes = mutate(&mut rng, &bytes);
+            }
+            set_contents(F, &bytes);
+            let vm = fx.vm();
+            assert!(uvmspace_exec(vm, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS).is_none());
+            let mut pack = ExecPackage::new(b"/f").unwrap();
+            let interpreter = i % 2 == 1;
+            let error = if interpreter {
+                pack.ep_daddr = 0x2000_0000;
+                vm.vm_daddr.store(pack.ep_daddr, Ordering::Relaxed);
+                elf_load_file(fx.p, b"/f", &mut pack)
+            } else {
+                check_exec(fx.p, &mut pack, &mut nid(fx.p, b"/f"))
+            };
+            if error.is_err() {
+                refused += 1;
+                continue;
+            }
+            match map_image(fx.p, vm, &mut pack) {
+                Ok(()) => whole[usize::from(interpreter)] += 1,
+                Err(_) => stopped += 1,
+            }
+            mappings += use_the_space(&fx, &mut rng);
+        }
+        assert!(
+            whole[0] > 3_000 && whole[1] > 1_000 && stopped > 5_000,
+            "{whole:?} mapped whole, {stopped} stopped, {refused} refused"
+        );
+        assert!(mappings > 20_000, "{mappings} mappings");
     }
 
     /// The interpreter loaded: placed page aligned in the address space with its segments'
