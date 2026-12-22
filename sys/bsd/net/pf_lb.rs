@@ -1416,10 +1416,13 @@ mod tests {
     }
 
     /// The choices of the kernel's copy, which replaces this one at N8.7, against this one's:
-    /// the same packets by the same rules, seeded. The pools are those that draw nothing at
-    /// random; the ones over tables are compared with the tables (`net/pf_table.rs`).
+    /// the same packets by the same rules, seeded, a pool `sticky-address` or not. The addresses
+    /// are those of pools that draw nothing at random; the ones over tables are compared with the
+    /// tables (`net/pf_table.rs`). A port of a range is drawn, so each copy's is only of the
+    /// range; no state takes any, so no search goes on to a second address.
     mod differential {
         use std::collections::BTreeMap;
+        use std::vec::Vec;
         use std::{assert, assert_eq, format};
 
         use hal::mem::pool::{PR_NOWAIT, PoolArc};
@@ -1428,7 +1431,12 @@ mod tests {
         use kernel::net::pf::pfvar_priv::pf_lock;
         use sysdefs::net::pfvar::{PfPoolWire, PfPoolhashkey as Key, PfRuleWire};
 
+        use kernel::net::pf::src_node::pf_remove_src_node as kernel_remove_src_node;
+
         use super::*;
+        use crate::machine::intr::IPL_SOFTNET;
+        use crate::net::pf::PF_SRC_TREE_PL;
+        use crate::net::pfvar::pf_pool_init;
         use crate::netinet::icmp6::ICMP6_ECHO_REQUEST;
 
         /// xorshift64*, from its seed.
@@ -1499,6 +1507,11 @@ mod tests {
                 PF_POOL_RANDOM,
             ];
             ours.opts = r.pick(&types[..6 - usize::from(nat)]);
+            // What `least-states` gives here is no address of the pool, so its node is stale at
+            // once (`docs/OPENBSD_BUGS.md` 733); the kernel's tests have it.
+            if ours.opts != PF_POOL_LEASTSTATES && r.below(2) == 0 {
+                ours.opts |= PF_POOL_STICKYADDR;
+            }
             ours.addr.type_ = PF_ADDR_ADDRMASK;
             if r.below(20) == 0 {
                 ours.addr.type_ = PF_ADDR_NOROUTE;
@@ -1513,10 +1526,12 @@ mod tests {
             ours.addr.v.set_mask(&mask(len));
             ours.key.key8 = r.key();
             let (low, any) = (r.port(), r.port());
+            // A hundred ports are never all kept from dynamic use (`docs/OPENBSD_BUGS.md` 731).
+            let far = low.saturating_add(99);
             ours.proxy_port = if nat {
-                r.pick(&[[0, 0], [low, low]])
+                r.pick(&[[0, 0], [low, low], [low, far], [far, low]])
             } else {
-                r.pick(&[[0, 0], [low, 0], [low, low.saturating_add(99)], [low, any]])
+                r.pick(&[[0, 0], [low, 0], [low, far], [low, any]])
             };
 
             lz.opts.set(ours.opts);
@@ -1536,6 +1551,8 @@ mod tests {
         fn the_kernels_copy_translates_the_same() {
             let _g = crate::net::pf_ruleset::tests::setup();
             kv::pf_pools_init().unwrap();
+            pf_pool_init::<PfSrcNode>(&PF_SRC_TREE_PL, IPL_SOFTNET, 0, "pfsrctr");
+            TREE_SRC_TRACKING.init();
             let mut w = pf_lock();
             let r = &mut Rng(0x2545_f491_4f6c_dd1d);
             let mut done = BTreeMap::new();
@@ -1549,6 +1566,11 @@ mod tests {
                 };
                 let mut wire = PfRuleWire::zeroed();
                 let lz: &'static PfRule = Box::leak(Box::new(PfRule::zeroed()));
+                // The end of its last source node is not the rule's, which is no pool's item.
+                lz.states_cur.set(1);
+                // Few sources, so that some come again.
+                let from = [r.addr(af), r.addr(af)];
+                let mut nodes: Vec<(&'static PfSrcNode, kv::PfSrcNodeRef)> = Vec::new();
                 for (nat, ours, lz) in [
                     (true, &mut wire.nat, &lz.nat),
                     (false, &mut wire.rdr, &lz.rdr),
@@ -1592,7 +1614,7 @@ mod tests {
                     pd.proto = r.pick(&[6, 17, 1, 58, 47]);
                     pd.dir = r.pick(&[PF_IN, PF_OUT]);
                     (pd.sidx, pd.didx) = if pd.dir == PF_IN { (0, 1) } else { (1, 0) };
-                    (pd.nsaddr, pd.ndaddr) = (r.addr(af), r.addr(af));
+                    (pd.nsaddr, pd.ndaddr) = (r.pick(&from), r.addr(af));
                     let (sport, dport) = (r.port(), r.port());
                     // The types of both ICMPs, and what is no echo.
                     let type_ = r.pick(&[8, 0, 128, 129, 3, 11]);
@@ -1634,6 +1656,25 @@ mod tests {
                     let run = |p: &kv::PfPool| p.run.get(&*w).counter.get();
                     assert_eq!(run(&ours.nat), lz.nat.counter.get(), "{what}");
                     assert_eq!(run(&ours.rdr), lz.rdr.counter.get(), "{what}");
+                    for (theirs, sn) in lz_sns.into_iter().zip(sns) {
+                        assert_eq!(sn.is_some(), theirs.is_some(), "{what}");
+                        let Some((theirs, sn)) = theirs.zip(sn) else {
+                            continue;
+                        };
+                        assert_eq!(sn.run.get(&*w).raddr.get(), theirs.raddr.get(), "{what}");
+                        assert_eq!((sn.addr, sn.type_), (theirs.addr.get(), theirs.type_.get()));
+                        let is = |(a, b): &(&'static PfSrcNode, kv::PfSrcNodeRef)| {
+                            let was = core::ptr::eq(*a, theirs);
+                            assert_eq!(was, PoolArc::ptr_eq(b, &sn), "{what}");
+                            was
+                        };
+                        // Every one is looked at: the two copies' are the same ones.
+                        if nodes.iter().filter(|n| is(n)).count() > 0 {
+                            *done.entry("remembered").or_insert(0) += 1;
+                        } else {
+                            nodes.push((theirs, sn));
+                        }
+                    }
                     // The address of a prefix length with no mapping: whatever this copy's
                     // caller had, 0 here (`docs/OPENBSD_BUGS.md` 735).
                     if lz_ok && ok.is_err() {
@@ -1646,9 +1687,17 @@ mod tests {
                     assert_eq!(kd.nsaddr, pd.nsaddr, "{what}");
                     assert_eq!(kd.ndaddr, pd.ndaddr, "{what}");
                     assert_eq!(kd.ndport, pd.ndport, "{what}");
-                    // An echo's is drawn at random.
-                    if !(echo && wire.nat.addr.type_ != PF_ADDR_NONE) {
+                    // An echo's, and one of a range, is drawn at random.
+                    let [a, b] = wire.nat.proxy_port;
+                    let range = a != b && matches!(pd.proto, 6 | 17);
+                    if wire.nat.addr.type_ == PF_ADDR_NONE || !(echo || range) {
                         assert_eq!(kd.nsport, pd.nsport, "{what}");
+                    } else if range && lz_ok {
+                        for port in [kd.nsport, pd.nsport].map(u16::from_be) {
+                            assert!((a.min(b)..=a.max(b)).contains(&port), "{what}");
+                            assert!(!in_baddynamic(port, u16::from(pd.proto)), "{what}");
+                        }
+                        *done.entry("a range").or_insert(0) += 1;
                     }
                     let by = (
                         lz_nr.is_some(),
@@ -1663,8 +1712,14 @@ mod tests {
                     };
                     *done.entry(kind).or_insert(0) += 1;
                 }
+                for (theirs, sn) in nodes {
+                    pf_remove_src_node(theirs);
+                    kernel_remove_src_node(&mut w, &sn);
+                }
             }
-            for kind in ["no mapping", "refused", "same family", "to IPv4", "to IPv6"] {
+            assert_eq!(TREE_SRC_TRACKING.iter().count(), 0);
+            let kinds = ["no mapping", "refused", "same family", "to IPv4", "to IPv6"];
+            for kind in kinds.into_iter().chain(["remembered", "a range"]) {
                 assert!(done.get(kind).is_some_and(|n| *n > 100), "{kind}: {done:?}");
             }
         }
