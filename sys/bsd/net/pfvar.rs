@@ -3587,6 +3587,8 @@ mod tests {
         same_layout!(PfPoolhashkey, wire::PfPoolhashkey; key8);
         same_layout!(PfRuleConnRate, wire::PfRuleConnRate; limit, seconds);
         same_layout!(PfRuleDivert, wire::PfRuleDivert; addr, port, type_, _pad);
+        same_layout!(PfrTable, wire::PfrTable; pfrt_anchor, pfrt_name, pfrt_flags, pfrt_fback, _pad);
+        same_layout!(PfrTstats, wire::PfrTstats; pfrts_t, pfrts_packets, pfrts_bytes, pfrts_match, pfrts_nomatch, pfrts_tzero, pfrts_cnt, pfrts_refcnt, _pad);
     }
 
     /// `sysdefs` holds the header's constants for the kernel's pf since N8.5a; `bsd`'s copies,
