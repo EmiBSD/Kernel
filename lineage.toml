@@ -15813,7 +15813,7 @@ rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"

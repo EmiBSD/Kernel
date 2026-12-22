@@ -191,7 +191,8 @@ pub fn pfi_kif_free(kif: Option<PfiKifNew>) {
 /// called before the lock is taken. The C's takes none: `pfattach` calls it without
 /// (`pf_ioctl.c:237`), `pfi_attach_ifnet` and `pfi_attach_ifgroup` with `PF_LOCK` held
 /// (`pf_if.c:308-310`, `:355-357`), so two first calls of theirs wait for each other. Here
-/// two at once would both make the pool, and the second is a `panic(9)`. That cannot happen
+/// two at once would both go on past the pool (the second's `EBUSY` is accepted) and set the
+/// buffer and the kif of `all` twice, a `panic(9)`. That cannot happen
 /// while the first call is made at boot, on the one thread that attaches the first
 /// interface or group and runs `pfattach`; a caller that could be the first elsewhere may
 /// not be added.
