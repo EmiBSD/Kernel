@@ -10999,16 +10999,34 @@ mod tests {
     #[test]
     fn diff_pf_pkt_hash() {
         use kernel::net::pf::pd as kpd;
+        // Without the system's key every hash is 0, on both sides.
+        kernel::testutil::stoeplitz_key();
         let mut r = DiffRng(3);
+        let mut seen = [0u16; 2];
         for _ in 0..100_000 {
             let (s, d) = (r.addr(), r.addr());
             let (sp, dp) = (r.word(), r.word());
             let proto = DIFF_PROTOS[r.next() as usize % DIFF_PROTOS.len()];
-            for af in [AF_INET, AF_INET6] {
+            // One bit of an address, and one of a port.
+            let byte = r.next() as usize % 16;
+            let mut t = s;
+            t.addr8[byte] ^= 1 << (r.next() % 8);
+            let tp = sp ^ (1 << (r.next() % 16));
+            let ports = [IPPROTO_TCP as u8, IPPROTO_UDP as u8].contains(&proto);
+            for (i, af) in [AF_INET, AF_INET6].into_iter().enumerate() {
                 let h = pf_pkt_hash(af, proto, &s, &d, sp, dp);
                 assert_eq!(kpd::pf_pkt_hash(af, proto, &s, &d, sp, dp), h);
+                seen[i] |= h;
+                // The key's matrix is invertible: what is hashed changes the hash.
+                let addr = kpd::pf_pkt_hash(af, proto, &t, &d, sp, dp);
+                assert_eq!(addr, pf_pkt_hash(af, proto, &t, &d, sp, dp));
+                assert_eq!(addr != h, af == AF_INET6 || byte < 4);
+                let port = kpd::pf_pkt_hash(af, proto, &s, &d, tp, dp);
+                assert_eq!(port, pf_pkt_hash(af, proto, &s, &d, tp, dp));
+                assert_eq!(port != h, ports);
             }
         }
+        assert!(seen.iter().all(|&h| h != 0), "{seen:x?}");
     }
 
     #[test]

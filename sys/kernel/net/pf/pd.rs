@@ -1077,16 +1077,33 @@ mod tests {
 
     #[test]
     fn both_directions_of_a_flow_hash_alike() {
+        // Without the system's key every hash is 0.
+        crate::testutil::stoeplitz_key();
         let mut r = Rng(2);
+        let mut seen = [0u16; 3];
         for _ in 0..200 {
             let mut a = PfAddr::zeroed();
             let mut b = PfAddr::zeroed();
             a.addr8.copy_from_slice(&r.bytes(16));
             b.addr8.copy_from_slice(&r.bytes(16));
             let (p, q) = (r.next() as u16, r.next() as u16);
-            for (af, proto) in [(AF_INET, TCP), (AF_INET6, UDP), (AF_INET6, ICMP6)] {
+            for (i, (af, proto)) in [(AF_INET, TCP), (AF_INET6, UDP), (AF_INET6, ICMP6)]
+                .into_iter()
+                .enumerate()
+            {
                 let h = pf_pkt_hash(af, proto, &a, &b, p, q);
                 assert_eq!(h, pf_pkt_hash(af, proto, &b, &a, q, p));
+                seen[i] |= h;
+                // The key's matrix is invertible: another port, or one bit of an address the
+                // family has, is always another hash, and what is not hashed changes none.
+                let port = pf_pkt_hash(af, proto, &a, &b, p ^ 0x0100, q);
+                assert_eq!(port != h, proto != ICMP6);
+                for byte in 0..16 {
+                    let mut c = a;
+                    c.addr8[byte] ^= 0x10;
+                    let bit = pf_pkt_hash(af, proto, &c, &b, p, q);
+                    assert_eq!(bit != h, af == AF_INET6 || byte < 4, "byte {byte}");
+                }
             }
             // The words hashed: IPv4's first alone, the ports for TCP and UDP alone.
             let v4 = stoeplitz_n32(a.addr32(0) ^ b.addr32(0));
@@ -1094,6 +1111,7 @@ mod tests {
             let x = a.addr32(0) ^ b.addr32(0) ^ u32::from(p ^ q);
             assert_eq!(pf_pkt_hash(AF_INET, UDP, &a, &b, p, q), stoeplitz_n32(x));
         }
+        assert!(seen.iter().all(|&h| h != 0), "{seen:x?}");
     }
 
     #[test]

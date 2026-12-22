@@ -1064,6 +1064,16 @@ pub fn install() {
     });
 }
 
+/// The system's flow hash key, drawn once per process as `main()` draws it: before it every
+/// `stoeplitz_*` hash is 0, so a test that compares hashes calls this first. `stoeplitz_init`
+/// itself is the boot CPU's: a test that called it while another test's thread was inside it
+/// would go on without the key.
+pub fn stoeplitz_key() {
+    static ONCE: Once = Once::new();
+    install(); // arc4random's double
+    ONCE.call_once(crate::net::toeplitz::stoeplitz_init);
+}
+
 /// The host's `kdata_abort` for a kernel-map address ([`install`]'s hook of
 /// `hal::arch::host::copy`): `uvm_fault(kernel_map, va, 0, access)`, no thread's counters
 /// (the C counts on `curproc`'s; the tests read none); `false` before the maps exist.
