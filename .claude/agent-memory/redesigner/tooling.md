@@ -812,3 +812,6 @@ metadata:
 - Count the `#[test]`s before the commit message is used, not in the same call: a wrong count in a message can only be corrected in a later one (N8.5i).
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
+- Two tool calls of one message run whatever the first one says: the 72-column check of a commit message and the `git commit` go in one command joined by `||`/`&&`, or the long lines are committed, and the guard refuses an amend (N8.6c2b).
+- `just clippy` lints no test and runs only at the close: `just cargo clippy -p kernel --tests --no-deps --features doubles,fuse -- -D warnings`, grepped for the slice's own files above their `<TESTS>` line, finds `single_match_else`, `type_complexity` and `match_same_arms` before the review does (N8.6c2b).
+- A mutation patch is made from a copy in the scratchpad (`diff -u` against the tree, `git apply --check`), never by editing the worktree: a lock waiter may start its build at any second (N8.6c2b).
