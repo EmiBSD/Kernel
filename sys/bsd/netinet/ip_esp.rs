@@ -2243,6 +2243,38 @@ mod tests {
             }
         }
 
+        /// Row 759 of `docs/OPENBSD_BUGS.md`, fixed by decision 67 in the driver both sides use:
+        /// with AES-GMAC and extended sequence numbers the first bytes of the payload cannot be
+        /// changed, whichever side sent the packet and whichever receives it.
+        #[test]
+        fn aes_gmac_covers_the_start_of_the_payload_on_both_sides() {
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(11);
+            let gmac = COUNTED[2];
+            assert_eq!(gmac.enc.0, SADB_X_EALG_AESGMAC);
+            for (esn, rpl) in [(false, 1), (true, 0x2_0000_0001)] {
+                let tx = Pair::new(IPPROTO_ESP, gmac, esn, rpl);
+                let rx = Pair::new(IPPROTO_ESP, gmac, esn, rpl.saturating_sub(1).max(1));
+                let payload = rng.bytes(40);
+                let p = datagram(&payload);
+                let (here, there) = (tx.send_here(ifp, &p), tx.send_there(&p));
+                assert_eq!(here[20..], there[20..]);
+                for bit in 28 * 8..44 * 8 {
+                    let mut bad = here.clone();
+                    bad[bit / 8] ^= 1 << (bit % 8);
+                    let (here, there) = (rx.receive_here(ifp, &bad), rx.receive_there(&bad));
+                    assert!(here.0.is_none() && there.0.is_none(), "esn {esn} bit {bit}");
+                    assert!(here.1.0.contains(&(BADAUTH, 1)));
+                    assert_eq!(there.1.0, [(BADAUTH, 1)]);
+                }
+                let want = Some((IPPROTO_UDP as u8, payload));
+                assert!(rx.receive_here(ifp, &there).0 == want);
+                assert!(rx.receive_there(&here).0 == want);
+                tx.end();
+                rx.end();
+            }
+        }
+
         /// IPComp both ways: the same bytes, the ones row 756 of `docs/OPENBSD_BUGS.md` sends
         /// wrong among them, and the same verdict for a damaged stream.
         #[test]

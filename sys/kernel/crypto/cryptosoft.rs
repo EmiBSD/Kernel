@@ -111,10 +111,12 @@
 //!   are `EINVAL`.
 //! - `swcr_freesession` refuses the session number `swcr_sesnum`, which the C reads past the
 //!   table (row 494).
-//! - Kept as the C has it, since a peer sees it: with ESN the loop over a combined mode's
-//!   additional data steps over eight bytes after the first block. AES-GCM's and
-//!   ChaCha20-Poly1305's data ends before them; AES-GMAC's does not, and the first four bytes
-//!   of an ESP payload are left out of the hash (row 759, the user's decision).
+//! - With ESN every byte of a combined mode's additional data is hashed. The C's first block
+//!   takes eight bytes of the packet, and its loop then goes on sixteen further: the eight in
+//!   between are left out. AES-GCM's and ChaCha20-Poly1305's data ends before them; AES-GMAC's
+//!   does not, and the first four bytes of an ESP payload were anybody's to change (row 759,
+//!   decision 67). So a system with the C's driver and this one refuse each other's packets of
+//!   an SA with AES-GMAC and extended sequence numbers, and of no other.
 //! - The `hmac_ipad_buffer` and `hmac_opad_buffer` tables are arrays of the pad byte, and
 //!   `swcr_id`, which only `swcr_init` uses, a local of it.
 
@@ -595,7 +597,7 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
         blk[oskip + len..hashsize].fill(0);
         ctx.update(&blk[..hashsize]);
         oskip = 0; // reset initial output offset
-        i += hashsize;
+        i += len;
     }
 
     if exf.has_reinit {
@@ -2207,6 +2209,56 @@ mod tests {
                 run_aad(&[spi, esn, sn].concat(), desc(mac, 0, 12, 0, 0)),
                 "alg {alg}"
             );
+        }
+    }
+
+    /// RFC 4543, 3.3: with extended sequence numbers AES-GMAC covers the SPI, the whole number
+    /// and all that follows, whatever its length. The tag is the one of the same bytes in a row,
+    /// which the published packets hold; and no bit of the packet is left out (the C leaves out
+    /// eight bytes, `docs/OPENBSD_BUGS.md` row 759).
+    #[test]
+    fn gmac_with_the_esn_covers_every_byte_of_the_packet() {
+        let _g = fw();
+        let material = [hex(GCM_KEY), hex(GCM_SALT)].concat();
+        let algs = [CRYPTO_AES_GMAC, CRYPTO_AES_128_GMAC].map(|a| ini(a, &material));
+        let sid = crypto_newsession(&algs, 0).unwrap();
+        let gmac = |data: &[u8], esn: Option<[u8; 4]>| {
+            let n = data.len() as i32;
+            let mut pkt = [data, &[0; 8]].concat();
+            let cuts = [3, pkt.len() - 3];
+            let enc = desc(
+                CRYPTO_AES_GMAC,
+                n + 8,
+                0,
+                n,
+                CRD_F_ENCRYPT | CRD_F_IV_EXPLICIT,
+            );
+            let mut auth = desc(CRYPTO_AES_128_GMAC, 0, n, 0, 0);
+            if let Some(esn) = esn {
+                auth.set_crd_esn(esn);
+                auth.crd_flags |= CRD_F_ESN;
+            }
+            let descs = [auth, with_iv(enc, &hex(GCM_IV))];
+            let mut tag = [0u8; 16];
+            run_iov(sid, &mut pkt, &cuts, &descs, Some(&mut tag)).unwrap();
+            tag
+        };
+
+        let (spi, esn) = ([1u8, 2, 3, 4], [5u8, 6, 7, 8]);
+        // The low half of the number, an IV and a payload, cut at every length.
+        let rest: Vec<u8> = (0..100).map(|i| 0x40 ^ i as u8).collect();
+        for len in 4..=rest.len() {
+            let data = [&spi[..], &rest[..len]].concat();
+            let tag = gmac(&data, Some(esn));
+            let want = gmac(&[&spi[..], &esn, &rest[..len]].concat(), None);
+            assert_eq!(tag, want, "{len} bytes behind the SPI");
+            if len % 16 < 2 {
+                for bit in 0..data.len() * 8 {
+                    let mut other = data.clone();
+                    other[bit / 8] ^= 1 << (bit % 8);
+                    assert_ne!(gmac(&other, Some(esn)), tag, "bit {bit} of {len} bytes");
+                }
+            }
         }
     }
 
