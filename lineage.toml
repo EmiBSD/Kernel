@@ -13039,8 +13039,15 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 [[module]]
 rust = "sys/bsd/netinet/ip_esp.rs"
 lz = ["sys/netinet/ip_esp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/netinet/ip_esp.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptodev.rs", "sys/kernel/crypto/xform.rs"]
+status = "redesigned"
+unsafe_left = [
+    { item = "esp_savekey", paid_by = "N8" },
+    { item = "esp_freekey", paid_by = "N8" },
+    { item = "esp_input", paid_by = "N8" },
+    { item = "esp_strip_header", paid_by = "N8" },
+    { item = "esp_output", paid_by = "N8" },
+]
+notes = "N8.6c1a: checkreplaywindow forgets no number inside the window (rows 563 and 564 of docs/OPENBSD_BUGS.md), as the kernel's copy; the rest is LZ's port until N8.7"
 
 [[module]]
 rust = "sys/bsd/netinet/ip_icmp.rs"
