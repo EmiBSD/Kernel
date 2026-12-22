@@ -217,7 +217,7 @@ use sysdefs::netinet::ip_ipsp::{
     CPI_PRIVATE_MIN, CPI_RESERVED_MAX, IpsecCounters, SPI_RESERVED_MAX, SPI_RESERVED_MIN,
     SockaddrEncap, SockaddrUnion, TDB_NCOUNTERS, TDB_SEEN_WORDS, TDBF_BITS, TDBF_DELETED,
     TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_FIRSTUSE, TDBF_SOFT_TIMER, TDBF_TIMER,
-    TDBF_TUNNELING, TdbCounters,
+    TDBF_TUNNELING, TdbCounters, TdbIdent,
 };
 use sysdefs::netinet6::in6::in6_is_addr_unspecified;
 
@@ -229,6 +229,7 @@ use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::ip_ipip::IPE4;
 use crate::netinet::tcp_subr::TcpSignatureXform;
 use crate::netinet6::nd6::In6Ntop;
 use crate::time::tc::{gettime, getuptime};
@@ -885,6 +886,17 @@ impl Tdb {
         self.tdb_flags() & f != 0
     }
 
+    /// The SA as a packet's tag names it (`struct tdb_ident`); `n` is its net cell's value.
+    pub fn ident(&self, n: &TdbN) -> TdbIdent {
+        TdbIdent {
+            spi: n.tdb_spi,
+            dst: n.tdb_dst,
+            proto: n.tdb_sproto,
+            _pad: [0; 3],
+            rdomain: self.tdb_rdomain,
+        }
+    }
+
     /// The value of counter `c`.
     pub fn counter(&self, c: TdbCounters) -> u64 {
         self.tdb_counters[c as usize].load(Ordering::Relaxed)
@@ -1045,10 +1057,10 @@ static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
-/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s, `ip_ipcomp.c`'s and `ip_ipip.c`'s
-/// from N8.6c on.
+/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s and `ip_ipcomp.c`'s from N8.6c on.
 static XFORMSW: &[&dyn IpsecXform] = &[
-    // N8.6c: XF_IP4, XF_AH, XF_ESP, XF_IPCOMP.
+    &IPE4,
+    // N8.6c: XF_AH, XF_ESP, XF_IPCOMP.
     &TcpSignatureXform,
 ];
 

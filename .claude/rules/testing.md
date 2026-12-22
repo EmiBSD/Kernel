@@ -86,6 +86,15 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.6c2a) the kernel's `enc_test_reset` (`kernel::net::if_enc`: enc(4)'s tables of
    interfaces by routing domain and by unit forgotten, never freed), in `setup_net` and in
    the kernel's interface tests' `setup` and `ioctl_setup`;
+   (N8.5i) the kernel's `pflog_test_reset` (`kernel::net::if_pflog`: the table of units
+   emptied, its softcs' handles never dropped), called by pflog(4)'s tests' `setup`, and
+   `pflow_test_reset` (`kernel::net::if_pflow`: the list of interfaces forgotten, its records
+   never retired), called by pflow(4)'s, both under the pf tests' lock and then the network
+   fixture's; pflow's `setup` takes the clock's and the timeout wheel's locks before them
+   (`kernel::time::tc::tests::LOCK`, `kernel::time::timeout::tests::LOCK`); only a test that
+   failed leaves an interface to forget: the end of any other destroys its own and asserts
+   that their mbufs are back, since `net::mbuf`'s tests read the pools' counts of the whole
+   process;
    (N7.10a.c2) the kernel's `usb_test_taskq_reset` (`kernel::dev::usb::usb`: the bus and
    explore counts zeroed, the three task queues emptied with their tasks unlinked and their
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture
