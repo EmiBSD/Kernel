@@ -15898,7 +15898,7 @@ rust = "sys/kernel/net/if_pflow.rs"
 crate = "kernel"
 lz = ["sys/net/if_pflow.rs"]
 status = "redesigned"
-notes = "N8.5i: pflow(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflowattach, its net.pflow and its pf's export_pflow are this module's callers then): Pflow, the softc, is the interface's NetDriver; what sc_mtx and sc_lock guard are in them (PflowM, PflowP); one PflowBuf and one timeout for each of the three kinds of record; the interfaces an SMR chain of counted records (PflowEntry), which the timeouts hold too; the sockets behind PflowGlue; the templates one static; OPENBSD_BUGS 691, 692 and 694 fixed, 695 to 697 kept"
+notes = "N8.5i: pflow(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflowattach, its net.pflow and its pf's export_pflow are this module's callers then): Pflow, the softc, is the interface's NetDriver; what sc_mtx and sc_lock guard are in them (PflowM, PflowP); one PflowBuf and one timeout for each of the three kinds of record; the interfaces an SMR chain of counted records (PflowEntry), which the timeouts hold too; the sockets behind PflowGlue; the templates one static; OPENBSD_BUGS 691 to 694 fixed (693 is decision 63), 695 to 697 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::PflowSoftc"

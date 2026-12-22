@@ -93,6 +93,9 @@
 //! - The addresses are members, not allocations: the `ENOMEM` of `pflow_set` is gone.
 //! - A state without its two keys (none reaches pflow: `pf_state_insert` attached both) exports
 //!   nothing; the C follows the null pointer.
+//! - A `SIOCSETPFLOW` that fails once its old socket is closed takes `IFF_RUNNING` off; the C
+//!   leaves it, so `ifconfig` shows an interface that runs, every flow is built and none is
+//!   sent (decision 63; row 693). The rest of a failed set is the C's.
 //! - Three bugs of the C are kept, since a collector or `ifconfig` sees them. A flow over 4 GB
 //!   is split over several version 5 records that each repeat the whole packet count (row 695).
 //!   `SIOCSIFMTU` takes a negative MTU, which gives the largest packets, and an IPFIX datagram
@@ -836,7 +839,7 @@ fn pflow_close(p: &mut PflowP) {
 /// `pflow_set(sc, pflowr)`: the members of the request that its mask names taken, the socket
 /// closed, kept or made as the addresses ask, and the version switched. `EINVAL` for an
 /// unknown version, before anything changes; an error of the socket leaves the addresses set
-/// and the interface without one.
+/// and the interface without one, and so not running ([`pflow_request`]).
 fn pflow_set(sc: &'static Pflow, p: &mut PflowP, req: &Pflowreq) -> Result<(), Errno> {
     let version = (req.addrmask & PFLOW_MASK_VERSION != 0).then_some(req.version);
     if version.is_some_and(|v| v != PFLOW_PROTO_5 && v != PFLOW_PROTO_10) {
@@ -977,7 +980,14 @@ fn pflow_request(
         SIOCSETPFLOW => {
             glue().suser()?;
             let req = UserPtr::<Pflowreq>::new(ifr.ifr_data() as usize).copyin()?;
-            pflow_set(sc, p, &req)?;
+            if let Err(e) = pflow_set(sc, p, &req) {
+                // Decision 63: nothing is exported without a socket. An error that left the
+                // socket open changed nothing.
+                if p.so.is_none() {
+                    pflow_set_running(sc, p);
+                }
+                return Err(e);
+            }
             pflow_set_running(sc, p);
         }
         // SIOCSIFADDR, SIOCSIFDSTADDR, SIOCSIFFLAGS
@@ -2161,15 +2171,18 @@ mod tests {
     }
 
     /// A set that fails once the old socket is closed: the addresses are the new ones, there
-    /// is no socket, and nothing of the version or the MTU changed.
+    /// is no socket, nothing of the version or the MTU changed, and the interface does not run
+    /// (decision 63), so a flow is not built for nobody. One that fails before runs on.
     #[test]
-    fn a_failed_set_leaves_the_addresses_and_no_socket() {
+    fn a_failed_set_leaves_the_addresses_no_socket_and_nothing_running() {
         let (_g, _p) = setup();
         let _em = wire();
         let ifp = create(0);
         let sc = pflow_of(ifp);
         assert_eq!(set(ifp, &to(ss(DST, PORT))), Ok(()));
         assert!(sc.sc_lock.read().so.is_some());
+        assert_eq!(set(ifp, &speak(7)), Err(Errno::EINVAL));
+        assert!(sc.running() && sc.sc_lock.read().so.is_some());
 
         // sobind: not an address of this machine.
         let r = Pflowreq {
@@ -2180,6 +2193,10 @@ mod tests {
         };
         assert_eq!(set(ifp, &r), Err(Errno::EADDRNOTAVAIL));
         assert!(sc.sc_lock.read().so.is_none());
+        assert_eq!(ifp.if_flags.get(), IFF_UP);
+        let before = stats();
+        export_pflow(&Flow::default().state(Ends::LO4));
+        assert_eq!(stats(), before);
         let got = get(ifp);
         assert_eq!((got.flowsrc, got.flowdst), (r.flowsrc, ss(DST, PORT)));
         assert_eq!((got.version, ifp.if_mtu.get()), (5, 1492));
@@ -2196,6 +2213,7 @@ mod tests {
         let six = to(ss6([0xfd; 16], PORT));
         assert_eq!(set(ifp, &six), Err(Errno::EPROTONOSUPPORT));
         assert!(sc.sc_lock.read().so.is_none());
+        assert_eq!(ifp.if_flags.get(), IFF_UP);
         assert_eq!(get(ifp).flowdst, six.flowdst);
     }
 
