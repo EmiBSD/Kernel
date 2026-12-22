@@ -2015,5 +2015,26 @@ pub(crate) mod tests {
         free_bare(so);
         f.done(Vec::from(socks));
     }
+
+    #[test]
+    fn a_test_that_panics_leaves_no_socket_to_the_next() {
+        // What the unwinding of a test drops: its handles and its fixture, no socket closed.
+        let f = Fix::new();
+        let left = [0, 1].map(|table| f.open(table));
+        let both = PFKEYV2_SOCKETFLAGS_REGISTERED | PFKEYV2_SOCKETFLAGS_PROMISC;
+        mark(&left[0], both, 1);
+        drop((left, f));
+
+        let f = Fix::new();
+        let t = tables::<G>();
+        assert!(t.pkp_list.is_empty(&t.pkp_lk.read()));
+        assert_eq!(f.held.counts, (0, 0));
+        let so = f.open(0);
+        let msg = Builder::new(SADB_REGISTER, 0, f.p.process().ps_pid).build();
+        assert_eq!(send(f.p, &so, &msg, 0), Ok(16));
+        assert_eq!(drain(&f, &so).len(), 1);
+        assert_eq!(PFKEYV2.lock().nregistered, 1);
+        f.done(vec![so]);
+    }
 }
 /* </TESTS> */
