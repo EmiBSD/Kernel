@@ -4833,6 +4833,7 @@ mod tests {
                     hal::sync::klock::kernel_unlock();
                 }
                 native::pfkey_init::<G>();
+                native::pfkey_test_reset::<G>();
                 Pair {
                     bsd: TABLES.map(|t| {
                         in_table(t, || {

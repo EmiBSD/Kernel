@@ -1059,6 +1059,19 @@ impl<G: ProcGlue> Usrreqs<G> for PfkeyUsrreqs<G> {
         Ok(())
     }
 }
+
+/// The sockets an earlier test left open (it panicked) off the list and out of the counters:
+/// forgotten, never freed (`testing.md`'s reset rule: they are that test's memory).
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfkey_test_reset<G: ProcGlue>() {
+    let t = tables::<G>();
+    let mut g = t.pkp_lk.write();
+    while t.pkp_list.remove_first(&mut g) {}
+    drop(g);
+    let mut c = PFKEYV2.lock();
+    c.nregistered = 0;
+    c.npromisc = 0;
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1147,6 +1160,7 @@ pub(crate) mod tests {
                 rtable_l2set(table, domain, 0);
             }
             hal::sync::klock::kernel_unlock();
+            pfkey_test_reset::<G>();
             Fix {
                 _g: g,
                 p,
