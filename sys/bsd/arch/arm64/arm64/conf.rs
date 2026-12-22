@@ -61,8 +61,8 @@
 //!   0 on arm64, and since N7.7h wd(4) is not built here: its slots are
 //!   `bdev_disk_init(NWD, ..)` and `cdev_disk_init(NWD, ..)` over stand-ins that answer
 //!   `ENXIO`, which a count of 0 never stores, as the C's macros never read the names they
-//!   paste), `ctty` (1), `mm` (2), `com` (8), `lpt` (16, `NLPT` 0), `midi` (52), `pf` (73) and
-//!   `gpio` (88). Every other driver present (`cn` 0, `pts`/`ptc` 5 and 6, `log` 7,
+//!   paste), `mm` (2), `com` (8), `lpt` (16, `NLPT` 0), `midi` (52), `pf` (73) and
+//!   `gpio` (88). Every other driver present (`cn` 0, `ctty` 1, `pts`/`ptc` 5 and 6, `log` 7,
 //!   `wsdisplay` 12, `sd` 4 block and 13 character, `cd` 6 and 15, `filedesc` 22, `bpf` 23,
 //!   `vnd` 14 and 41, `audio` 42, `random` 45, `rd` 17 and 47, `usb` 61, `uhid` 62, `ugen` 63,
 //!   `ucom` 66, `wskbd`, `wsmouse` and `wsmux` 67 to 69, `bio` 79, `ptm` 81, `diskmap` 90,
@@ -86,12 +86,11 @@ use crate::dev::gpio::gpio::{NGPIO, gpioclose, gpioioctl, gpioopen};
 use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
 use crate::dev::ic::lpt::{lptclose, lptopen, lptwrite};
 use crate::dev::midi::{NMIDI, midiclose, midiioctl, midikqfilter, midiopen, midiread, midiwrite};
-use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
 use crate::machine::conf::Devsw;
 use crate::net::pf_ioctl::{NPF, pfclose, pfioctl, pfopen};
 use crate::sys::conf::{
-    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_ctty_init, cdev_disk_init, cdev_gpio_init,
-    cdev_lpt_init, cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_pf_init, cdev_tty_init,
+    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_disk_init, cdev_gpio_init, cdev_lpt_init,
+    cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_pf_init, cdev_tty_init,
 };
 use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
@@ -156,15 +155,7 @@ pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
 /// `cdevsw[]`.
 pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 0: virtual console (the kernel's row)
-    // 1: controlling terminal
-    Cell::new(cdev_ctty_init(
-        1,
-        cttyopen,
-        cttyread,
-        cttywrite,
-        cttyioctl,
-        cttykqfilter,
-    )),
+    cnotdef(), // 1: controlling terminal (the kernel's row)
     // 2: /dev/{null,mem,kmem,...}
     Cell::new(cdev_mm_init(
         1, mmopen, mmclose, mmrw, mmrw, mmioctl, mmmmap,
