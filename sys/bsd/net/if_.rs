@@ -933,6 +933,8 @@ pub(crate) mod tests {
         kernel::netinet6::ip6_input::ip6_test_reset();
         // Nor vlan(4)'s tag tables (N7.8d): their records live in an earlier test's memory.
         kernel::net::if_vlan::vlan_test_reset();
+        // Nor the kernel's enc(4) tables (N8.6c2a), which the differential tests fill.
+        kernel::net::if_enc::enc_test_reset();
         guard
     }
 

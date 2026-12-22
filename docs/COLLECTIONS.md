@@ -194,6 +194,29 @@ exclusively once and `pfs_mtx` once, its counts the C's (the trees' references a
 parked); the purge's scan `pfs_rwl` shared and `pfs_mtx` once per call, plus `PF_PURGE`'s
 mutex and one count pair for its cursor per call, never per state.
 
+## IPsec's walks and operations against the C (N8.6b1)
+
+`sys/kernel/netinet/ip_ipsp.rs`, unwired until N8.7, against `ip_ipsp.c`. The host row is
+`ipsec.gettdb` (`sys/kernel/benches/net.rs`, `sys/bsd/benches/legacy_ipsec.rs`), measured at N8's
+close.
+
+| Walk or lookup | C | Here | Order and extra |
+|---|---|---|---|
+| `gettdb_dir`, `gettdbbysrcdst_dir`, `gettdbbydst`, `gettdbbysrc` | `tdb_sadb_mtx`, one hash, the chain, `tdb_ref` | the same, `PinList::next` a step, `PoolArc::from_ref` before the mutex is left | O(1) a step, equal; + one identity compare a step |
+| `tdb_walk` | the tables bucket by bucket onto one list with a reference each, then the callback unlocked | the handles into one array sized by `TDB_COUNT`, then the callback unlocked | O(n), one allocation (the C's list is linked through the TDB) |
+| `tdb_walk_srcdst` (`udpencap_ctlinput`, `ipsec_input.c:1012-1023`) | `tdb_snext` under `tdb_sadb_mtx`; `tdb_inext` in it | `PinList::next` under it; `TdbWalk::tdb_inext` in it | O(1) a step, equal; a step of a bundle takes that TDB's mutex, which the C, reading the link bare, does not |
+| `ipsp_ids_insert`, `ipsp_ids_lookup` | `RBT_INSERT`, `RBT_FIND` | `PinTree::insert`, `find_by` | O(log n), equal |
+| `ipsp_ids_gc` | `LIST_FOREACH_SAFE` in one hold of `ipsec_flows_mtx` | the same, the next taken before the removal | O(n), equal; + one count pair a step |
+
+| Operation | C | Here | Extra against the C |
+|---|---|---|---|
+| `puttdb` | three hashes, three pushes | the same, the bucket noted in the TDB, `PoolArc::park` | the identity's compare-and-swap |
+| `tdb_unlink` | three hashes and a scan of each chain, O(chain) | the noted buckets, `PinList::remove` | none; O(1) for the C's O(chain) |
+| `tdb_rehash` | `tdb_hnext`, push | `first`, `remove`, `insert_head` | one count pair an SA |
+| arming a timeout | `timeout_add_sec` (the wheel's lock once), `tdb_ref` | `set_shared`, `add_sec` (the wheel's lock twice), the handle | one lock pair of the wheel, when an SA is added or first used only |
+| `tdb_firstuse`'s arming (`ipsec_input.c:343-355`) | a test of `tdb_first_use`, then `tdb_mtx` once | a relaxed load, then one compare-and-swap and `tdb_mtx` once | none after the first packet |
+| the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
+
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 
 | Method | C | Order |
@@ -424,6 +447,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `DetachableRwlock::detach`, `attach` (a witness given up for a detached holding and taken back, N6.6a0), `enter_write_detached`, `exit_write_detached` | O(1): one store (`detach`) or one compare-and-swap (`attach`, the exits) of the detached word, on the lock's line, beside the lock's own enter or exit; `attach` never waits |
 | crypto(9)'s driver table (`crypto_get_driverid`, an `MArray` in a `Guarded`, N8.2) | O(n) to find a free row, O(n) more to copy the rows when the table doubles (4 to 128), one `malloc(9)` then, as the C's `mallocarray` and `memcpy`; attach time only. A row by its id is O(1); a new session scans the rows once or twice, O(n), and each candidate's algorithms, as the C |
 | the software crypto driver's session table (`swcr_newsession`, an `MArray` in a `Guarded`, N8.2) | O(n) to find a free number, O(n) more to move the sessions when the table doubles (from 32), one `malloc(9)` then, as the C. A request's session by its number is O(1), its entry of an algorithm O(k) over the session's k (at most 3 in the tree), as the C's list |
+| enc(4)'s tables (`kernel::net::if_enc`'s `EncTables`, two `MArray`s in a net cell, N8.6c2a) | O(1) to find an interface by its unit or a routing domain's default (`enc_getif`), one indexed load and the net cell's check, as the C; O(n) to make room for a higher number, one `malloc(9)` then, and O(n) over the units for a domain's next default, as the C |
 | `Cells::get`, `set` (a rasops screen's character cells, N7.9ac2) | O(1): one relaxed load or store; an index past the array answers `None` or `false`, nothing written |
 | `Cells::fill`, `copy_within`, `copy_from` | O(n): one relaxed store a cell (`fill`); one relaxed load and one relaxed store a cell (the copies, ascending or descending by overlap, as `memmove`); the C's `memmove` on arm64 is libkern's byte loop, 16 accesses a cell against 2 here |
 

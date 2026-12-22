@@ -32,6 +32,7 @@ pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod rule;
+pub mod rule_aux;
 pub mod src_node;
 pub mod state;
 pub mod tag;

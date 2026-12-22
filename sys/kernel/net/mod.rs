@@ -28,6 +28,7 @@ pub mod file;
 pub mod fq_codel;
 pub mod hfsc;
 pub mod if_;
+pub mod if_enc;
 pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
