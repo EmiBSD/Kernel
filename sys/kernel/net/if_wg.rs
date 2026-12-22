@@ -3667,7 +3667,7 @@ fn wg_softc(tqs: WgTaskqs) -> Option<MBox<WgSoftc>> {
         M_DEVBUF,
         M_NOWAIT,
         WgSoftc {
-            // A constant: 2.4 KB less in this function's frame.
+            // A constant: 3 KB less in this function's frame.
             sc_if: const { Ifnet::new() },
             sc_secret: siphash_key(),
             sc_conf: Guarded::new(&sc_lock, WgConf { port: 0, rtable: 0 }),
