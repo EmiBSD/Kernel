@@ -764,3 +764,5 @@ metadata:
 - A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
 - An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
 - Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
+- A background run that waits for the machine lock builds the worktree as it is when it gets the lock: queue it when the tree compiles, and edit no `.rs` of the crate until it has linked (N8.5e2).
+- `#[cfg(test)]` cannot be seen by a bench: `benches/pf.rs` fills the state table through `pf_state_import`, the public way in (N8.5e2).

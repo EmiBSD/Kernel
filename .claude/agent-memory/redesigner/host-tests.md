@@ -499,3 +499,7 @@ metadata:
 - The user range `USER_BASE + 0x2_8000` is free for a kernel test that holds `testutil::MEMORY`, taken before its own turn lock (N8.5b).
 - A differential test of random requests needs a counter per kind of request that had an effect, each asserted above 0: the first run had two kinds at 0 and several under 10 while thousands of entries compared equal. Draw half of the addresses from what the table holds (N8.5b).
 - Widening the random mix (attachments, several anchors in one request) found a panic(9) that a review and 97 direct tests had not: a handle that keeps an object alive does not make its second removal from a `PinTree` legal; test `is_linked()` where the C would touch what it freed (N8.5b).
+- pf's `testpf::kif` is on no tree, and `pfi_kif_unref` takes a kif off `PFI_IFS` at its last count: a test whose states or nodes really go uses `testpf::TreeKif` (on the tree, held by a count of its own) (N8.5e2).
+- `pfr_attach_table` gives a table that is referenced and not active: entries go in it and no lookup finds them, as in the C. A test that asks the table uses `testtable::attached` (N8.5e2).
+- One pf test that panics leaves its states and counts in the globals, and every later test of the turn fails: of 40 failures 4 were causes. Read the first panics of each module before anything else (N8.5e2).
+- `let b = if same { a.clone() } else { b };` keeps the old `b` alive to the end of the block when `same`: a pool count taken in that block is one too high. Make the second item only in the `else` (N8.5e2).
