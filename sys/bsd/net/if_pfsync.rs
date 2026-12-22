@@ -3941,6 +3941,58 @@ mod tests {
         sc
     }
 
+    /// `pf_state_import` of a state that sets a priority there is no queue for, the ioctl's and
+    /// a peer's (`docs/OPENBSD_BUGS.md` 658): refused before anything is made of it. The last
+    /// queue's is one, and without the flag the values are nobody's.
+    #[test]
+    fn an_imported_state_s_priority_has_a_queue() {
+        use hal::mem::pool::RawPool;
+
+        use crate::net::if_::IFQ_MAXPRIO;
+        use crate::net::pfvar::PFSTATE_SETPRIO;
+
+        let _g = setup();
+        let max = IFQ_MAXPRIO as u8;
+        let refused = Err(Errno::EINVAL);
+        for (n, (flags, prio, want)) in [
+            (PFSTATE_SETPRIO, [max + 1, 0], refused),
+            (PFSTATE_SETPRIO, [0, max + 1], refused),
+            (PFSTATE_SETPRIO, [255; 2], refused),
+            (PFSTATE_SETPRIO, [max, 0], Ok(())),
+            (0, [255, max + 1], Ok(())),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut sp = peer_state(0x5e50 + n as u64, htonl(0xc0ff_ee02));
+            sp.state_flags = htons(flags);
+            sp.set_prio = prio;
+            for from in [PFSYNC_SI_IOCTL, PFSYNC_SI_PFSYNC] {
+                let out = PF_STATE_PL.nout();
+                net_lock();
+                pf_lock();
+                assert_eq!(pf_state_import(&sp, from), want, "{n}");
+                pf_unlock();
+                net_unlock();
+                let st = pfsync_find_state(sp.id, sp.creatorid);
+                assert_eq!(st.is_some(), want.is_ok(), "{n}");
+                let Some(st) = st else {
+                    assert_eq!(PF_STATE_PL.nout(), out, "{n}");
+                    continue;
+                };
+                assert_eq!(st.set_prio.each_ref().map(Cell::get), prio);
+                net_lock();
+                pf_lock();
+                pf_state_enter_write();
+                pf_remove_state(st);
+                pf_state_exit_write();
+                pf_unlock();
+                net_unlock();
+                pf_state_unref(Some(st));
+            }
+        }
+    }
+
     #[test]
     fn a_state_goes_out_as_ins_and_a_peer_del_c_removes_it() {
         let _g = setup();

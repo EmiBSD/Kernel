@@ -100,7 +100,11 @@
 //! - `pf_pool` ([`PfPool`]): the configuration in the rule's `wire` (`nat`, `rdr`, `route`),
 //!   `addr`'s operand handle `[I]`; `counter`, `tblidx`, `states`, `curweight`, and `kif`
 //!   and `weight`, which a pool over a table takes from the entry it picks
-//!   (`pf_table.c:2738-2790`), in `run` (PF: `pf_map_addr`, `pfr_pool_get`).
+//!   (`pf_table.c:2738-2790`), in `run` (PF: `pf_map_addr`, `pfr_pool_get`). The C's one
+//!   `kif` is two: the rule's own, which its image names and `pf_kif_setup` counted, is
+//!   `PfPool::kif`, `[I]`, and the pick is `run`'s, so the rule gives back what it was given
+//!   (`docs/OPENBSD_BUGS.md` 650). The pick is a handle with no count, read by
+//!   [`PfPool::chosen_kif`] alone, which answers no kif that pf has let go.
 //! - `pf_addr_wrap`'s union `p` ([`PfAddrHandle`]): the dynamic address or the table the
 //!   operand names, `[I]`; the counts the C writes into the union on the way out are the
 //!   handle's to give.
@@ -223,7 +227,8 @@ pub struct PfPoolRun {
     pub states: Cell<u64>,
     /// `curweight`.
     pub curweight: Cell<u16>,
-    /// `kif`: the rule's, then the picked table entry's.
+    /// `kif`: the rule's, then the picked table entry's or the source node's. A handle with no
+    /// count: [`PfPool::chosen_kif`] reads it.
     pub kif: Cell<Option<PfiKifRef>>,
     /// `weight`: the rule's, then the picked table entry's.
     pub weight: Cell<u16>,
@@ -233,6 +238,9 @@ pub struct PfPoolRun {
 pub struct PfPool {
     /// `addr.p`.
     pub addr: PfAddrHandle,
+    /// `kif` as the rule names it: the count of kind `rules` its maker took, `pf_rm_rule`
+    /// gives back.
+    pub kif: Option<PfiKifRef>,
     /// `counter`, `tblidx`, `states`, `curweight`, `kif`, `weight` (PF, part 0).
     pub run: ExclGuarded<PfPoolRun>,
 }
@@ -242,14 +250,30 @@ impl PfPool {
     /// its run state zero, its cells on `PF_LOCK`.
     pub fn new(addr: PfAddrHandle, kif: Option<PfiKifRef>, weight: u16) -> Self {
         let run = PfPoolRun {
-            kif: Cell::new(kif),
+            kif: Cell::new(kif.clone()),
             weight: Cell::new(weight),
             ..PfPoolRun::default()
         };
         Self {
             addr,
+            kif,
             run: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, run),
         }
+    }
+
+    /// The interface of the address the pool gave last, for the source node made with it: the
+    /// picked entry's or source node's, `None` if that has none. The pick has no count of its
+    /// own, so one that pf let go since (its entry deleted, nothing else naming it) is not
+    /// answered: the pool is then on the rule's own, as before the first pick.
+    pub fn chosen_kif(&self, w: &PfWrite) -> Option<PfiKifRef> {
+        let picked = &self.run.get(&**w).kif;
+        let kif = picked.take()?;
+        if !kif.pfik_tree.is_linked() {
+            picked.set(self.kif.clone());
+            return self.kif.clone();
+        }
+        picked.set(Some(kif.clone()));
+        Some(kif)
     }
 }
 
@@ -916,7 +940,9 @@ pub struct PfRuleItem {
 }
 
 hal::owned_adapter!(
-    /// `pf_rule_slist`: a state's `match_rules` (a list: the order is unused).
+    /// `pf_rule_slist`: a state's `match_rules`, in the order they matched, a new one at the
+    /// tail (the C's goes at the head: its walks from the last match to the first go from
+    /// `last` with `prev` here, `pf_postprocess_addr`).
     pub PfRuleSlist: PfRuleItem,
     entry,
     |_a, _b| core::cmp::Ordering::Equal
@@ -1928,23 +1954,53 @@ mod tests {
     }
 
     /// A pool starts on its rule's interface and weight; `pfr_pool_get` changes both under
-    /// `PF_LOCK`.
+    /// `PF_LOCK`, and the rule's own interface stays.
     #[test]
     fn a_pools_kif_and_weight_change_under_pf_lock() {
         let _turn = testpf::setup();
         let (em0, em1) = (testpf::kif("em0"), testpf::kif("em1"));
         let p = PfPool::new(PfAddrHandle::None, Some(em0.clone()), 7);
-        assert_eq!(PoolArc::count(&em0), 2);
+        assert_eq!(PoolArc::count(&em0), 3);
         let mut pf = pf_lock();
         let run = p.run.get_mut(&mut *pf);
         assert_eq!((run.weight.get(), run.curweight.get()), (7, 0));
         assert!(PoolArc::ptr_eq(run.kif.get_mut().as_ref().unwrap(), &em0));
         run.weight.set(3);
         drop(run.kif.replace(Some(em1.clone())));
-        assert_eq!((PoolArc::count(&em0), PoolArc::count(&em1)), (1, 2));
+        assert_eq!((PoolArc::count(&em0), PoolArc::count(&em1)), (2, 2));
+        assert!(PoolArc::ptr_eq(p.kif.as_ref().unwrap(), &em0));
         drop(pf);
         drop(p);
-        assert_eq!(PoolArc::count(&em1), 1);
+        assert_eq!((PoolArc::count(&em0), PoolArc::count(&em1)), (1, 1));
+    }
+
+    /// The interface of the last pick: the pick's while pf has it, none for a pick with none,
+    /// and the rule's own before the first pick and once the picked one is gone.
+    #[test]
+    fn a_pools_choice_is_an_interface_pf_has() {
+        let _turn = testpf::setup();
+        let (own, picked) = (testpf::TreeKif::new("em0"), testpf::TreeKif::new("em1"));
+        let p = PfPool::new(PfAddrHandle::None, Some(own.clone()), 0);
+        let pick = |kif| drop(p.run.get(&*pf_lock()).kif.replace(kif));
+        let is = |kif: &PfiKifRef| {
+            let got = p.chosen_kif(&pf_lock()).unwrap();
+            assert!(PoolArc::ptr_eq(&got, kif));
+        };
+        is(&own);
+        pick(Some(picked.clone()));
+        is(&picked);
+        is(&picked);
+        pick(None);
+        assert!(p.chosen_kif(&pf_lock()).is_none());
+
+        // The last count on the picked one goes, and an interface of its name comes back.
+        pick(Some(picked.clone()));
+        drop(picked);
+        let again = testpf::TreeKif::new("em1");
+        is(&own);
+        // For good: the dead one's handle went with the answer.
+        is(&own);
+        assert_eq!(PoolArc::count(&again), 2);
     }
 }
 /* </TESTS> */
