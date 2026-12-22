@@ -66,11 +66,12 @@
 //! - `pf_pkt_addr_changed` is not here yet, and **the commit that first links a typed word
 //!   brings it**. The C clears both words before a packet reaches a driver's queue
 //!   (`if_enqueue` and `if_vinput`, `net/if.c:772` and `:1102`) and where its addresses change.
-//!   The kernel's four places (two in `kernel::net::if_`, one in `kernel::netinet6::icmp6`, one
-//!   in `kernel::netinet::ip_ipip`) call the `Pf` leg `pkt_addr_changed`, whose `bsd` body sees
+//!   The kernel's five places (two in `kernel::net::if_`, one in `kernel::netinet6::icmp6`, one
+//!   in `kernel::netinet::ip_ipip`, one in `kernel::net::if_wg`) call the `Pf` leg
+//!   `pkt_addr_changed`, whose `bsd` body sees
 //!   the raw words alone. A typed word would pass it and reach the driver, which would free the
 //!   packet at `IPL_NET` and may give a last pcb or key back to a pool of `IPL_SOFTNET` there.
-//!   Nothing links one yet. That commit puts at the four places, in the leg's stead, a
+//!   Nothing links one yet. That commit puts at the five places, in the leg's stead, a
 //!   `pf_pkt_addr_changed` that unlinks both handles (and calls the leg for the raw words until
 //!   N8.7), with a test that a packet given to a driver's queue names nothing.
 //! - The links between a key and a pcb (`pf_state_key_link_inpcb`, `pf_inp_link` and the rest

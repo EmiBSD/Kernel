@@ -184,7 +184,9 @@ use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 
 /// `<netinet/ip_ah.h>`'s statistics, their counter indices and its sysctl names, `sysdefs`'s
 /// since N8.0d: one definition for `bsd`'s IPsec and the kernel's (N8.6).
-pub use sysdefs::netinet::ip_ah::{AHCTL_ENABLE, AHCTL_MAXID, AHCTL_STATS, Ahstat, AhstatCounters};
+pub use sysdefs::netinet::ip_ah::{
+    AH_FLENGTH, AHCTL_ENABLE, AHCTL_MAXID, AHCTL_STATS, Ahstat, AhstatCounters,
+};
 
 /// `struct ah`: the AH header.
 #[repr(C)]
@@ -201,9 +203,6 @@ pub struct Ah {
     /// `ah_rpl`: we may not use this, if we're using old xforms.
     pub ah_rpl: u32,
 }
-
-/// `AH_FLENGTH`: length of base AH header.
-pub const AH_FLENGTH: usize = 8;
 
 /// `ahstat_inc(c)`.
 pub fn ahstat_inc(c: AhstatCounters) {

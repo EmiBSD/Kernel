@@ -35,8 +35,8 @@ wsdisplay_compat_usl = []       # `option WSDISPLAY_COMPAT_USL` -> dev::wscons::
 wsemul_no_vt100 = []            # `option WSEMUL_NO_VT100` -> dev::wscons::wsemul's table does not offer the vt100 emulation (N7.9b2)
 scsiterse = []                  # `option SCSITERSE` -> dev::scsi::scsi_base prints sense codes as numbers, without the adesc[] table (N7.4a1)
 # pf's three devices, `NPFSYNC`, `NPFLOW` and `NPFLOG` in the C: each gates its device's calls in
-# net::pf until the slice that writes the device turns it on (docs/SCAFFOLDING.md); N8.7's flip
-# needs the three.
+# net::pf until the slice that writes the device turns it on, in bsd's default features and in the
+# test recipe (docs/SCAFFOLDING.md): pflow and pflog are on since N8.5i; N8.7's flip needs the three.
 pfsync = []                     # `pseudo-device pfsync` -> net::pf's calls into pfsync(4) (N8.5j)
 pflow = []                      # `pseudo-device pflow` -> net::pf's export of a removed state (N8.5i, N8.5j)
 pflog = []                      # `pseudo-device pflog` -> net::pf's logged flags in a state's image, and the log (N8.5i)

@@ -412,7 +412,7 @@ paid_by = "N9"
 # kernel::net::pf_hooks::Pf
 [[bridge]]
 trait = "Pf"
-for = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/udp6_output.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
+for = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/udp6_output.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/net/if_wg.rs"]
 paid_by = "N8"
 
 # bsd: the protocols still in bsd (inet's inetsw[], inet6's, route's, pfkey's), implemented
@@ -584,18 +584,6 @@ trait = "Ipsec"
 for = ["sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs"]
 paid_by = "N8"
 
-# bsd: wg(4)'s inp_upcall (N6.6b0, D-3): the hook the kernel's UDP calls before the socket
-# buffer (udp_sbappend), kernel::netinet::in_pcb::InpUpcallFn, a safe fn type (the C's
-# function pointer and argument, in_pcb.h's inp_upcall and inp_upcall_arg; no trait: one
-# pointer, not a table), implemented by sys/net/if_wg.rs's wg_input (re-signed from an unsafe
-# fn over raw header pointers: the packet given over and copies of its headers) and set on
-# wg's socket by wg_bind (Inpcb::set_upcall). Paid when wg moves (N8).
-# kernel::netinet::in_pcb::InpUpcallFn
-[[bridge]]
-trait = "InpUpcall"
-for = ["sys/kernel/netinet/udp_usrreq.rs"]
-paid_by = "N8"
-
 # bsd: pf's traffic conditioners (hfsc, fq_codel: struct ifq_ops over their void *ifq_q),
 # implemented by bsd's IfqOps tables themselves (sys/net/ifq.rs: impl QueueDiscipline for
 # IfqOps, its deq the table's begin and commit of one packet) and attached by pf_ioctl's
@@ -610,11 +598,11 @@ paid_by = "N8"
 
 # bsd: a cloning interface (struct if_clone: ifc_name, ifc_create, ifc_destroy), implemented by
 # bsd's IfClone tables themselves (sys/net/if_var.rs: impl Cloner for IfClone over their two
-# functions; wg, pflog, pfsync, pflow, enc) and handed to the kernel by their
+# functions; pflog, pfsync, pflow, enc) and handed to the kernel by their
 # if_clone_attach at boot. A value the kernel receives (if_clone_attach's argument), a row
 # while bsd implements it (decision 39). lo left at N6.3c2 (kernel::net::if_loop's
-# LoopCloner, the first native implementer); wg, pflog, pfsync, pflow and enc stay with pf
-# and IPsec, so paid by N8.
+# LoopCloner, the first native implementer), wg at N8.4b (kernel::net::if_wg's
+# WgCloner); pflog, pfsync, pflow and enc stay with pf and IPsec, so paid by N8.
 # kernel::net::if_var::Cloner
 [[bridge]]
 trait = "Cloner"
@@ -725,14 +713,4 @@ paid_by = "N9"
 [[bridge]]
 trait = "SrLegacyDisciplines"
 for = ["sys/kernel/dev/softraid.rs"]
-paid_by = "N8"
-
-# if_wg.c's struct noise_upcall: what the kernel's Noise asks of the interface (the peer of a
-# public key, a session index for a peer, an index given back). Implemented by bsd's WgSoftc
-# (sys/bsd/net/if_wg.rs). A value the kernel receives per call and never stores, a row while bsd
-# implements it (decision 39). Paid when if_wg.c moves (N8.4b).
-# kernel::net::wg_noise::NoiseUpcall
-[[bridge]]
-trait = "NoiseUpcall"
-for = ["sys/kernel/net/wg_noise.rs"]
 paid_by = "N8"
