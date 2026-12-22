@@ -11357,16 +11357,18 @@ mod tests {
     #[test]
     fn diff_pf_socket_lookup() {
         use crate::kern::proc_glue::BsdProcGlue;
-        use crate::kern::uipc_socket::{soalloc, sorele};
+        use crate::kern::uipc_socket::sorele;
         use crate::kern::uipc_socket2::{solock, sounlock};
         use crate::net::pfvar_priv::{pf_lock, pf_unlock};
         use crate::netinet::in_pcb::tests::{UDP_ROW, setup, teardown};
         use crate::netinet::in_pcb::{INP_IPV6, in_pcballoc, in_pcbdetach, sotoinpcb};
         use crate::sys::mbuf::M_WAIT;
-        use crate::sys::socketvar::{SS_NOFDREF, soref};
+        use crate::sys::socketvar::{SS_NOFDREF, as_static, soref};
         use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST;
         use kernel::net::pf::pfvar_priv as kpriv;
         use kernel::net::pf::rule_aux as ka;
+        use kernel::net::socket::{SoInit, soalloc};
         use kernel::netinet::{tcp_usrreq as tcp, udp_usrreq as udp};
 
         let (_g, _t, _p) = setup();
@@ -11380,9 +11382,17 @@ mod tests {
         let us = pf6([0x0a00, 0x020f, 0, 0, 0, 0, 0, 1]);
         let them = pf6([0x0a00, 0x0202, 0, 0, 0, 0, 0, 2]);
         let none = PfAddr::zeroed();
-        // On each table: a connection, a listener on our address, and one on any.
-        let ends = [(us, 80, them, 1024), (us, 81, none, 0), (none, 82, none, 0)];
+        // On each table, each with its own ids: a connection, a listener on our address and
+        // one on any at the connection's port, and the two at ports of their own.
+        let ends = [
+            (us, 80, them, 1024),
+            (us, 80, none, 0),
+            (none, 80, none, 0),
+            (us, 81, none, 0),
+            (none, 82, none, 0),
+        ];
         let mut socks = Vec::new();
+        let mut uid = 100;
         for (table, v6) in [
             (tcp::tcbtable::<BsdProcGlue>(), false),
             (udp::udbtable::<BsdProcGlue>(), false),
@@ -11390,7 +11400,22 @@ mod tests {
             (udp::udb6table::<BsdProcGlue>(), true),
         ] {
             for (l, lport, f, fport) in ends {
-                let so = soalloc(&UDP_ROW, crate::sys::socket::SOCK_DGRAM, M_WAIT).unwrap();
+                let ids = SoInit {
+                    so_type: crate::sys::socket::SOCK_DGRAM,
+                    state: 0,
+                    options: 0,
+                    linger: 0,
+                    timeo: 0,
+                    euid: uid,
+                    ruid: 1,
+                    egid: uid + 100,
+                    rgid: 2,
+                    cpid: uid as i32 + 200,
+                };
+                uid += 1;
+                let h = soalloc(&UDP_ROW, M_WAIT, ids).unwrap();
+                let so = as_static(&h);
+                hal::mem::pool::PoolArc::forget(h);
                 in_pcballoc(so, table, M_WAIT).unwrap();
                 let inp = sotoinpcb(so).unwrap();
                 let mut g = table.lock();
@@ -11411,8 +11436,8 @@ mod tests {
         }
 
         let mut r = DiffRng(10);
-        let mut found = [[0u32; 2]; 2];
-        for i in 0..8_000 {
+        let (mut found, mut marked) = ([0u32; 20], 0);
+        for i in 0..16_000 {
             let af = [AF_INET, AF_INET6][i % 2];
             let proto = [6u8, 17, 17, 6, 47][r.next() as usize % 5];
             let dir = [PF_IN, PF_OUT][r.next() as usize % 2];
@@ -11434,6 +11459,13 @@ mod tests {
             let mut pd = diff_lz_pd(&b, af, dir).unwrap();
             pd.rdomain = [0, 0, 0, 0, 0, 0, 1, 2][r.next() as usize % 8];
             let mut kd = diff_kernel_pd(&mut pd);
+            // A redirected packet: the mark is for the pcb's lookup, which is given none here.
+            let mark = r.next().is_multiple_of(4);
+            if mark {
+                for m in [pd.m.unwrap(), &**kd.m.as_ref().unwrap()] {
+                    m.m_pkthdr().pf.flags.set(PF_TAG_TRANSLATE_LOCALHOST);
+                }
+            }
             pd.lookup.uid = 77;
             {
                 let w = NETLOCK.write();
@@ -11444,8 +11476,11 @@ mod tests {
                 let pf = kpriv::pf_lock();
                 let ours = ka::pf_socket_lookup::<BsdProcGlue>(&pf, &net, &mut kd);
                 assert_eq!(ours, lz, "{af} {proto} {dir}");
-                if lz && pd.virtual_proto != 47 {
-                    found[i % 2][usize::from(proto == 17)] += 1;
+                if lz {
+                    let which = pd.lookup.uid as usize - 100;
+                    found[which] += 1;
+                    // The listener on our address, before the one on any.
+                    marked += u32::from(mark && which % 5 == 1);
                 }
             }
             assert_eq!(
@@ -11463,7 +11498,10 @@ mod tests {
             sorele(so);
         }
         teardown();
-        assert!(found.iter().flatten().all(|&n| n > 100), "{found:?}");
+        assert!(
+            found.iter().all(|&n| n > 10) && marked > 10,
+            "{found:?} {marked}"
+        );
     }
 
     #[test]

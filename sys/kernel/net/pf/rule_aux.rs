@@ -587,13 +587,13 @@ mod tests {
     use hal::sync::netlock::NETLOCK;
     use sysdefs::net::pfvar::PF_OUT;
     use sysdefs::net::pfvar::PfRuleWire;
-    use sysdefs::netinet::in_::InAddr;
     use sysdefs::netinet::tcp::{TCP_MSS, TCPOPT_EOL, TCPOPT_NOP};
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
     use crate::net::mbuf::{
-        M_DONTWAIT, M_UDP_CSUM_OUT, M_WAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr,
+        M_DONTWAIT, M_UDP_CSUM_OUT, M_WAIT, MChainBuilder, MT_DATA, MbufBox,
+        PF_TAG_TRANSLATE_LOCALHOST, m_get, m_gethdr,
     };
     use crate::net::pf::pd::testpd::{
         ICMP, ICMP6, Rng, TCP, UDP, cksum, contents, desc, flush, ip, mbuf, port, setup,
@@ -1034,10 +1034,11 @@ mod tests {
     }
 
     /// What `pf_socket_lookup` answers for the packet `b` going `dir` in domain `rdomain`:
-    /// whether it found one, and the ids.
-    fn lookup(b: &[u8], dir: u8, rdomain: u16) -> (bool, u32, u32, i32) {
+    /// whether it found one, and the ids. `flags` are the ones pf has put on the packet.
+    fn lookup_with(b: &[u8], dir: u8, rdomain: u16, flags: u8) -> (bool, u32, u32, i32) {
         let mut pd = desc(b);
         (pd.dir, pd.rdomain) = (dir, rdomain);
+        pd.m.as_ref().unwrap().m_pkthdr().pf.flags.set(flags);
         pd.lookup.uid = 12345;
         let n = NETLOCK.write();
         let net = NetHeld::of(&n).unwrap();
@@ -1047,10 +1048,16 @@ mod tests {
         (found, pd.lookup.uid, pd.lookup.gid, pd.lookup.pid)
     }
 
+    /// [`lookup_with`] of a packet pf has not marked.
+    fn lookup(b: &[u8], dir: u8, rdomain: u16) -> (bool, u32, u32, i32) {
+        lookup_with(b, dir, rdomain, 0)
+    }
+
     const NOBODY: (bool, u32, u32, i32) = (false, u32::MAX, u32::MAX, NO_PID);
 
-    /// A connected socket of each protocol and family, and one that listens: the packets of
-    /// each, in and out, find its user.
+    /// A connected socket of each protocol and family, and the ones that listen: the packets
+    /// of each, in and out, find its user. On port 80 a user's connection, a listener on our
+    /// address and one on any have an owner each: the connection comes first.
     #[test]
     fn a_packet_finds_the_credentials_of_its_socket() {
         let _t = testpf::setup();
@@ -1083,18 +1090,16 @@ mod tests {
             } else {
                 (udbtable::<G>(), udb6table::<G>())
             };
-            // Connected 80 -> 0x9999, listening on our address at 81 and on any at 82.
-            let zero = InAddr { s_addr: 0 };
+            // Connected 80 -> 0x9999, listening on our address at 81 and on any at 82; the
+            // two listeners again at 80, and a connection alone at 84.
+            let none = testudp::sin([0; 4], 0);
             let socks: Vec<_> = [
                 (testudp::sin(us, 80), testudp::sin(them, 0x9999)),
-                (
-                    testudp::sin(us, 81),
-                    SockaddrIn {
-                        sin_addr: zero,
-                        ..testudp::sin(us, 0)
-                    },
-                ),
-                (testudp::sin([0; 4], 82), testudp::sin([0; 4], 0)),
+                (testudp::sin(us, 81), none),
+                (testudp::sin([0; 4], 82), none),
+                (testudp::sin(us, 80), none),
+                (testudp::sin([0; 4], 80), none),
+                (testudp::sin(us, 84), testudp::sin(them, 0x9999)),
             ]
             .iter()
             .enumerate()
@@ -1109,6 +1114,9 @@ mod tests {
                 (testudp::sin6(us6, 80), testudp::sin6(them6, 0x9999)),
                 (testudp::sin6(us6, 81), testudp::sin6(any, 0)),
                 (testudp::sin6(any, 82), testudp::sin6(any, 0)),
+                (testudp::sin6(us6, 80), testudp::sin6(any, 0)),
+                (testudp::sin6(any, 80), testudp::sin6(any, 0)),
+                (testudp::sin6(us6, 84), testudp::sin6(them6, 0x9999)),
             ]
             .iter()
             .enumerate()
@@ -1140,9 +1148,24 @@ mod tests {
                     assert_eq!(pkt(80, 0x9999, dir), who(n), "connected {what:?}");
                     assert_eq!(pkt(81, 0x9999, dir), who(n + 10), "listening {what:?}");
                     assert_eq!(pkt(82, 0x9999, dir), who(n + 20), "on any {what:?}");
-                    // A connected socket has no other peer, and nobody has port 83.
-                    assert_eq!(pkt(80, 0x9998, dir), NOBODY, "{what:?}");
+                    // Another peer's packet to the connection's port is the listener's, and
+                    // nobody's where none listens. Nobody has port 83.
+                    assert_eq!(pkt(80, 0x9998, dir), who(n + 30), "listening {what:?}");
+                    assert_eq!(pkt(84, 0x9999, dir), who(n + 50), "connected {what:?}");
+                    assert_eq!(pkt(84, 0x9998, dir), NOBODY, "{what:?}");
                     assert_eq!(pkt(83, 0x9999, dir), NOBODY, "{what:?}");
+                }
+                // At an address with no listener of its own, the one on any.
+                let mut other = l;
+                other[3] ^= 1;
+                let b = ip(af, proto, &f, &other, &seg(0x9999, 80));
+                assert_eq!(lookup(&b, PF_IN, 0), who(n + 40));
+                // A redirected packet finds the same: the pcb's lookup is not given it, or it
+                // would try the listener on any before ours.
+                for (fport, id) in [(0x9999, n), (0x9998, n + 30)] {
+                    let b = ip(af, proto, &f, &l, &seg(fport, 80));
+                    let got = lookup_with(&b, PF_IN, 0, PF_TAG_TRANSLATE_LOCALHOST);
+                    assert_eq!(got, who(id), "{af} {proto} {fport:#x}");
                 }
                 // The other way round the ends are not ours.
                 let b = ip(af, proto, &f, &l, &seg(0x9999, 80));
