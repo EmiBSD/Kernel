@@ -16111,7 +16111,7 @@ rust = "sys/kernel/net/pf/pf_norm.rs"
 crate = "kernel"
 lz = ["sys/net/pf_norm.rs"]
 status = "redesigned"
-notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590)"
+notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge comes with N8.5e run 2"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PfFragment::node"
@@ -16149,6 +16149,78 @@ reason = "the descriptor owns its packet (PfPdesc::m); one with none is refused,
 lz = "sys/net/pf_norm.rs::PF_STATE_SCRUB_PL"
 native = ["sys/kernel/net/pf/pfvar.rs::PF_STATE_SCRUB_PL", "sys/bsd/net/pf_norm.rs::PF_STATE_SCRUB_PL"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_state_scrub_put"
+native = []
+kind = "dropped"
+reason = "the record is a box of its pool: its drop gives it back"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_normalize_tcp_cleanup"
+native = []
+kind = "dropped"
+reason = "a peer's scrub record is its state's box (PfStatePeer::scrub): it goes with the state"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_OFF_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_OFF_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_FLAGS_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_FLAGS_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_URP_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_URP_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::copyback_tcphdr"
+native = ["tcp_copyback", "sys/bsd/net/pf_norm.rs::copyback_tcphdr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pull_tcpopts"
+native = ["tcp_opts", "sys/bsd/net/pf_norm.rs::pull_tcpopts"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::scrub_flags"
+native = ["with_flags", "sys/bsd/net/pf_norm.rs::scrub_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_normalize_tcp_stateful"
+native = ["pf_normalize_tcp_stateful", "tcp_stateful", "keep_ttl", "modulate_timestamps", "idle_out_of_paws", "check_paws", "check_missing", "note_data_timestamps", "update_paws", "sys/bsd/net/pf_norm.rs::pf_normalize_tcp_stateful"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAX_IDLE"
+native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_IDLE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAX_CONN"
+native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_CONN"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAXFREQ"
+native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MAXFREQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MICROSECS"
+native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MICROSECS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_scrub"
+native = ["pf_scrub", "scrub_ip", "sys/bsd/net/pf_norm.rs::pf_scrub"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/route.rs"

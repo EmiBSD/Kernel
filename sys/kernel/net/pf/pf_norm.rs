@@ -44,8 +44,10 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! pf's normalizer (`pf_norm.c`, N8.5f): the packets in reassembly, IPv4 and IPv6, queued
-//! until they have no holes.
+//! pf's normalizer (`pf_norm.c`, N8.5f): fragments, IPv4 and IPv6, queued until their
+//! datagram is whole (`set reassemble`) and an IPv6 one sent on in the fragments it came in;
+//! TCP headers and timestamps that make sense (`scrub (reassemble tcp)`); and `scrub`'s
+//! changes to the network header.
 //!
 //! Upstream: sys/net/pf_norm.c @ 3ce1f3f79392
 //! LZ: sys/net/pf_norm.rs@e8249449d905
@@ -55,12 +57,21 @@
 //! domain, and is on one list with every other, newest first, for the purge. Its fragments
 //! ([`PfFrent`]) wait on its queue by offset; sixteen entry points into the queue
 //! (`fr_firstoff`) keep the search for a fragment's neighbours short and its length bounded.
-//! Everything is protected by `pf_frag_mtx`, whose guard ([`FragHeld`]) every function here
-//! takes. Nothing outside this file calls it before N8.7's flip (docs/SCAFFOLDING.md).
+//! Everything is protected by `pf_frag_mtx`, whose guard ([`FragHeld`]) every function of the
+//! queues takes. Nothing outside this file calls it before N8.7's flip.
 //!
 //! ## Deviations
 //! - A pool's failure to be made is an error of `pf_normalize_init`; the C's `pool_init`
 //!   panics.
+//! - A header is written through `ip_store`, `ip6_store` and `m_copyback`: into a copy of its
+//!   own when another mbuf shares the packet's cluster (a bpf(4) or bridge(4) copy), which the
+//!   C changes under it. When there is no memory for that the packet is dropped, counted as
+//!   `memory`: `pf_scrub`, `pf_normalize_mss` and the TCP functions can fail, the C's cannot.
+//! - A header that is not in the packet's first mbuf, or shorter than the offsets the
+//!   descriptor gives, is a drop counted as `short`; the C relies on `pf_setup_pdesc`.
+//! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
+//!   472), and a fragment cut at its head is cut once it is queued (590). A raised IPv4 hop
+//!   limit leaves the header's checksum as it is, as the C (591).
 //!
 //! ## Redesign
 //! - The records are items of recorded pools handled by counted handles. The two trees, the
@@ -72,12 +83,17 @@
 //!   early is here a `panic(9)` of the element's drop, never a use of freed memory.
 //! - What a record has for life is a plain member (`fr_id`, `fr_timeout`, `fr_gen`, a node's
 //!   key, a fragment's header lengths and its flag); what changes is inside a cell the guard
-//!   opens.
-//! - `struct pf_frnode`'s lookup part is a value ([`PfFrnodeKey`]): the C looks a node up by a
-//!   whole node on the stack.
+//!   opens. `struct pf_frnode`'s lookup part is a value ([`PfFrnodeKey`]).
+//! - `pf_fillup_fragment` is four functions by what they decide. A new datagram's node is
+//!   found or made before the datagram, whose member it is; the C gets the datagram's memory
+//!   first.
 //! - `PFFRAG_FRENT_HIWAT` and `PFFRAG_FRAG_HIWAT` are fractions of the machine's
 //!   `NMBCLUSTERS`, which `pf_normalize_init` takes, as `pf_pool_limits_init` does.
-
+//! - `pf_refragment6` owns the packet and takes the way out whole ([`PfOut6`]) or not at all;
+//!   it finds the tag itself.
+//! - `pf_normalize_tcp_stateful` is a function per paragraph of the C's, over the two scrub
+//!   records. The records are boxes of their states' peers, so `pf_state_scrub_put` and
+//!   `pf_normalize_tcp_cleanup` are the state's drop.
 use core::cmp::Ordering;
 use core::mem::offset_of;
 use core::ptr::from_ref;
@@ -88,44 +104,64 @@ use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pintree::{PinTree, PinTreeEntry};
 use hal::mem::pod;
-use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc, PoolHome, TypedPool};
+use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::ExclGuarded;
 use hal::user::bytes_of_mut;
-use sysdefs::base::endian::{htons, ntohs};
+use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     NCNT_FRAG_INSERT, NCNT_FRAG_REMOVALS, NCNT_FRAG_SEARCH, PF_DROP, PF_FRAG_ENTRY_LIMIT,
     PF_FRAG_ENTRY_POINTS, PF_FRAG_STALE, PF_LIMIT_FRAGS, PF_PASS, PF_REASS_NODF, PFRES_FRAG,
-    PFRES_MEMORY, PFRES_SHORT, PFTM_FRAG, PfAddr,
+    PFRES_MEMORY, PFRES_NORM, PFRES_SHORT, PFRES_TS, PFSS_DATA_NOTS, PFSS_DATA_TS, PFSS_PAWS,
+    PFSS_PAWS_IDLED, PFSS_TIMESTAMP, PFSTATE_NODF, PFSTATE_RANDOMID, PFSTATE_SETTOS, PFTM_FRAG,
+    PFTM_TS_DIFF, PfAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::ICMP6_PACKET_TOO_BIG;
 use sysdefs::netinet::in_::{IPPROTO_FRAGMENT, InAddr};
-use sysdefs::netinet::ip::{IP_DF, IP_MAXPACKET, IP_MF, IP_OFFMASK, Ip};
+use sysdefs::netinet::ip::{IP_DF, IP_MAXPACKET, IP_MF, IP_OFFMASK, IPTOS_ECN_MASK, Ip};
 use sysdefs::netinet::ip6::{
     IP6F_MORE_FRAG, IP6F_OFF_MASK, IPV6_MAXPACKET, Ip6Ext, Ip6Frag, Ip6Hdr,
 };
+use sysdefs::netinet::tcp::{
+    MAX_TCPOPTLEN, TCPOLEN_MAXSEG, TCPOLEN_TIMESTAMP, TCPOPT_MAXSEG, TCPOPT_TIMESTAMP, TH_ACK,
+    TH_FIN, TH_PUSH, TH_RST, TH_SYN, TH_URG, Tcphdr,
+};
+use sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED;
 use sysdefs::netinet6::in6::SockaddrIn6;
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
+use crate::dev::rnd::arc4random;
+use crate::net::if_::unhandled_af;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
     M_DONTWAIT, MTag, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, PF_TAG_REFRAGMENTED,
-    m_adj, m_calchdrlen, m_cat, m_getptr, m_removehdr, ml_dequeue, ml_purge,
+    m_adj, m_calchdrlen, m_cat, m_copyback, m_getptr, m_removehdr, ml_dequeue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf::pd::{PfPdesc, pf_pull_hdr, reason_set};
+use crate::net::pf::cksum::{
+    PF_HI, PF_LO, pf_algnmnt, pf_cksum_fixup, pf_patch_8, pf_patch_16, pf_patch_16_unaligned,
+    pf_patch_32_unaligned,
+};
+use crate::net::pf::pd::{PfLoc, PfPdesc, PfPdescHdr, pf_find_tcpopt, pf_pull_hdr, reason_set};
 use crate::net::pf::pf_ruleset::dpfprintf;
-use crate::net::pf::pfvar::{PF_STATUS, made, pf_addr_compare, pf_pool_limit_set};
-use crate::net::pf::rule::PF_DEFAULT_TIMEOUT;
+use crate::net::pf::pfvar::{
+    PF_STATE_SCRUB_PL, PF_STATUS, PfStatePeer, PfStateScrub, made, pf_addr_compare,
+    pf_pool_limit_set,
+};
+use crate::net::pf::pfvar_priv::PfState;
+use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, PfTcpFlags, pf_rule_timeout};
+use crate::net::pf::state::pf_print_state;
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
+use crate::netinet::ip_id::ip_randomid;
 use crate::netinet::ip_output::ip_store;
+use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_lt};
 use crate::netinet6::frag6::frag6_deletefraghdr;
 use crate::netinet6::icmp6::icmp6_error;
 use crate::netinet6::ip6_forward::ip6_forward;
@@ -134,7 +170,8 @@ use crate::netinet6::ip6_output::{in6_proto_cksum_out, ip6_fragment, ip6_store};
 use crate::netinet6::ip6_var::{
     IP6_FORWARDING, IPV6_FORWARDING, IPV6_FORWARDING_IPSEC, ip6stat_inc,
 };
-use crate::time::tc::getuptime;
+use crate::time::clock::Timeval;
+use crate::time::tc::{getmicrouptime, getuptime};
 
 /// `struct pf_frent`: one fragment of a datagram in reassembly.
 struct PfFrent {
@@ -395,6 +432,16 @@ impl PfFragmentTag {
 /// Where a refragmented packet goes: the interface, the address of the next hop on it and
 /// the route.
 pub type PfOut6<'a> = (&'static Ifnet, &'a SockaddrIn6, Option<&'a Rtentry>);
+
+/// A timestamp option of a TCP header (RFC 1323) in the copy of its options.
+struct TcpTimestamp<'a> {
+    /// Where the option is in the options.
+    at: usize,
+    /// The sender's timestamp, network order.
+    val: &'a mut [u8; 4],
+    /// The last timestamp of the other side it saw, network order.
+    ecr: &'a mut [u8; 4],
+}
 
 /// `pf_frag_mtx` held: what every function of the fragment queues takes, and what opens
 /// their records' cells.
@@ -1409,6 +1456,579 @@ pub fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetHeld<'_>
     PF_PASS
 }
 
+/// `pf_state_scrub_get`: a scrub record, zero; none when the pool has none.
+pub fn pf_state_scrub_get() -> Option<PoolBox<PfStateScrub>> {
+    PF_STATE_SCRUB_PL.get(PR_NOWAIT, PfStateScrub::default)
+}
+
+/// `pf_normalize_tcp_alloc`: gives the peer `src`, which has none, its scrub record.
+pub fn pf_normalize_tcp_alloc(src: &PfStatePeer) -> Result<(), Errno> {
+    let scrub = pf_state_scrub_get().ok_or(Errno::ENOMEM)?;
+    // One that has it already keeps it.
+    drop(src.scrub.set(scrub));
+    Ok(())
+}
+
+/// The TCP header of `pd`, as pf has it by now.
+fn tcp_of(pd: &PfPdesc<'_>) -> Tcphdr {
+    match pd.hdr {
+        PfPdescHdr::Tcp(th) => th,
+        _ => kpanic(format_args!("pf_norm: a packet that is not TCP")),
+    }
+}
+
+/// The TCP header of `pd` written back into the packet.
+fn tcp_copyback(pd: &mut PfPdesc<'_>) -> Result<(), Errno> {
+    let m = pd.m.as_mut().ok_or(Errno::ENOBUFS)?;
+    let h = pd.hdr.bytes();
+    m_copyback(m, pd.off as i32, h, M_DONTWAIT)
+}
+
+/// The options of the TCP header of `pd`, copied out of the packet into `b`; none when they
+/// have less than `min` bytes or the packet ends before they do.
+fn tcp_opts<'b>(pd: &PfPdesc<'_>, b: &'b mut [u8; MAX_TCPOPTLEN], min: u8) -> Option<&'b mut [u8]> {
+    let hlen = usize::from(tcp_of(pd).th_off()) << 2;
+    let olen = hlen.checked_sub(size_of::<Tcphdr>())?;
+    let opts = b.get_mut(..olen).filter(|o| o.len() >= usize::from(min))?;
+    let off = pd.off as i32 + size_of::<Tcphdr>() as i32;
+    pf_pull_hdr(pd.m.as_deref()?, off, opts, None, pd.af).then_some(opts)
+}
+
+/// Where the hop limit is in the packet's network header.
+fn ttl_loc(af: SaFamily) -> PfLoc {
+    match af {
+        AF_INET => PfLoc::Pkt(offset_of!(Ip, ip_ttl) as u32),
+        AF_INET6 => PfLoc::Pkt(offset_of!(Ip6Hdr, ip6_hlim) as u32),
+        _ => unhandled_af(i32::from(af)),
+    }
+}
+
+/// `pf_normalize_tcp`: a TCP header with no contradictory flags nor bits that mean nothing
+/// (`match .. scrub (reassemble tcp)`): an impossible set of flags is `PF_DROP`, a FIN beside
+/// a SYN, the reserved bits and an urgent pointer without its flag are cleared.
+pub fn pf_normalize_tcp(pd: &mut PfPdesc<'_>) -> u8 {
+    const OFF: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_x2_off) as u8);
+    const FLAGS: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_flags) as u8);
+    const URP: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_urp) as u8);
+
+    let th = tcp_of(pd);
+    let mut flags = th.th_flags;
+    let illegal = if flags & TH_SYN != 0 {
+        flags & TH_RST != 0
+    } else {
+        flags & (TH_ACK | TH_RST) == 0
+    };
+    if flags & TH_SYN != 0 {
+        flags &= !TH_FIN; // XXX why clear instead of drop?
+    }
+    // These flags are only valid if ACK is set
+    if illegal || (flags & TH_ACK == 0 && flags & (TH_FIN | TH_PUSH | TH_URG) != 0) {
+        // Counted, but no reason of the caller's: pflog(4) logs the packet with none, as the C.
+        return refuse(&mut 0, PFRES_NORM);
+    }
+
+    let mut rewrite = false;
+    if flags != th.th_flags || th.th_x2() != 0 {
+        pf_patch_8(pd, OFF, th.th_off() << 4, PF_HI);
+        pf_patch_8(pd, FLAGS, flags, PF_LO);
+        rewrite = true;
+    }
+    // Remove urgent pointer, if TH_URG is not set
+    if flags & TH_URG == 0 && th.th_urp != 0 {
+        pf_patch_16(pd, URP, 0);
+        rewrite = true;
+    }
+    if rewrite && tcp_copyback(pd).is_err() {
+        return refuse(&mut 0, PFRES_MEMORY);
+    }
+    PF_PASS
+}
+
+/// `pf_normalize_tcp_init`: the scrub record of `src`, the peer that sent the first packet
+/// `pd` of its connection: its hop limit and, when it is a SYN with timestamps, those and the
+/// number they will be moved by.
+pub fn pf_normalize_tcp_init(pd: &PfPdesc<'_>, src: &PfStatePeer) -> Result<(), Errno> {
+    kassert!(!src.scrub.is_set());
+    pf_normalize_tcp_alloc(src)?;
+    let scrub = src.scrub.get().ok_or(Errno::ENOMEM)?;
+    scrub.pfss_ttl.set(pd.ld8(ttl_loc(pd.af)));
+
+    // Everything else is begun only at the start of the connection, each with its bit of
+    // pfss_flags.
+    if tcp_of(pd).th_flags & TH_SYN == 0 {
+        return Ok(());
+    }
+    let mut b = [0; MAX_TCPOPTLEN];
+    let Some(opts) = tcp_opts(pd, &mut b, TCPOLEN_TIMESTAMP) else {
+        return Ok(());
+    };
+    let mut opt = 0;
+    while let Some((ts, next)) = next_timestamp(opts, opt) {
+        // PFSS_PAWS is not set yet.
+        set_flags(scrub, 0, PFSS_TIMESTAMP);
+        scrub.pfss_ts_mod.set(arc4random());
+        let tsval = u32::from_be_bytes(*ts.val);
+        scrub.pfss_tsval0.set(tsval);
+        scrub.pfss_tsval.set(tsval);
+        scrub.pfss_tsecr.set(u32::from_be_bytes(*ts.ecr));
+        set_last(scrub);
+        opt = next;
+    }
+    Ok(())
+}
+
+/// The first timestamp option at or after `opt` in `opts`, and where the option behind it is.
+fn next_timestamp(opts: &mut [u8], opt: usize) -> Option<(TcpTimestamp<'_>, usize)> {
+    let at = pf_find_tcpopt(opts, opt, TCPOPT_TIMESTAMP, TCPOLEN_TIMESTAMP)?;
+    let [_, len, rest @ ..] = opts.get_mut(at..)? else {
+        return None;
+    };
+    let next = at + usize::from(*len);
+    let (val, rest) = rest.split_first_chunk_mut()?;
+    let ecr = rest.first_chunk_mut()?;
+    Some((TcpTimestamp { at, val, ecr }, next))
+}
+
+/// `pfss_flags = (pfss_flags & ~clear) | set`.
+fn set_flags(s: &PfStateScrub, clear: u16, set: u16) {
+    s.pfss_flags.set(s.pfss_flags.get() & !clear | set);
+}
+
+/// `getmicrouptime(&pfss_last)`.
+fn set_last(s: &PfStateScrub) {
+    let now = getmicrouptime();
+    s.pfss_last_sec.set(now.tv_sec);
+    s.pfss_last_usec.set(now.tv_usec);
+}
+
+/// `src` or `dst` of a state with its scrub record, if it has one with all of `flags` set.
+fn with_flags(s: Option<&PfStateScrub>, flags: u16) -> Option<&PfStateScrub> {
+    s.filter(|s| s.pfss_flags.get() & flags == flags)
+}
+
+/// `pf_normalize_tcp_stateful`: the packet `pd` of the TCP connection `st`, from its peer
+/// `src` to `dst`, against what the scrub records say of both: a hop limit no lower than the
+/// peer's highest, timestamps moved by the peer's number, and PAWS (RFC 1323) stricter than
+/// the hosts'. `writeback` is set when the TCP header must go back into the packet. `PF_DROP`
+/// with the reason for timestamps that cannot be the peer's, or missing where they are due.
+pub fn pf_normalize_tcp_stateful(
+    pd: &mut PfPdesc<'_>,
+    reason: &mut u16,
+    st: &PfState,
+    src: &PfStatePeer,
+    dst: &PfStatePeer,
+    writeback: &mut bool,
+) -> u8 {
+    let track = [src, dst].map(|p| (p.scrub.get().map(|s| &**s), i32::from(p.state.get())));
+    tcp_stateful(pd, reason, st, track, writeback)
+        .err()
+        .unwrap_or(PF_PASS)
+}
+
+/// [`pf_normalize_tcp_stateful`], an early verdict as an error; `s` and `d` are the scrub
+/// records of the two peers, and `src`, `dst` their states.
+fn tcp_stateful(
+    pd: &mut PfPdesc<'_>,
+    reason: &mut u16,
+    st: &PfState,
+    [(s, src), (d, dst)]: [(Option<&PfStateScrub>, i32); 2],
+    writeback: &mut bool,
+) -> Result<(), u8> {
+    kassert!(s.is_some() || d.is_some());
+    keep_ttl(pd, s, reason)?;
+    let got = modulate_timestamps(pd, reason, st, [s, d], writeback)?;
+    idle_out_of_paws(st, s, d);
+    if let (Some(s), Some(d)) = (with_flags(s, PFSS_PAWS), with_flags(d, PFSS_PAWS)) {
+        match got {
+            Some(ts) => check_paws(pd, reason, st, [s, d], [src, dst], ts)?,
+            None => check_missing(pd, reason, st, s, [src, dst])?,
+        }
+    }
+    if let Some(s) = s {
+        note_data_timestamps(pd, st, s, d, got.is_some());
+        if let Some(ts) = got {
+            update_paws(s, ts);
+        }
+    }
+    // I have a dream....  TCP segment reassembly....
+    Ok(())
+}
+
+/// Enforces the highest hop limit seen from the peer of `s`: a lower one that expires between
+/// here and the host is how a packet is shown to an intrusion detection system and not to its
+/// host. The IP checksum is not fixed, as in the C: every way out computes it again
+/// (docs/OPENBSD_BUGS.md 591).
+fn keep_ttl(pd: &mut PfPdesc<'_>, s: Option<&PfStateScrub>, reason: &mut u16) -> Result<(), u8> {
+    let loc = ttl_loc(pd.af);
+    let Some(s) = s else {
+        return Ok(());
+    };
+    let (have, most) = (pd.ld8(loc), s.pfss_ttl.get());
+    if have > most {
+        s.pfss_ttl.set(have);
+    } else if have < most {
+        if pd.make_writable().is_err() {
+            return Err(refuse(reason, PFRES_MEMORY));
+        }
+        pd.st8(loc, most);
+    }
+    Ok(())
+}
+
+/// Moves the timestamp of the packet by the number of its peer, and the one it echoes back by
+/// the other's, `scrubs` being the records of both: a host does not show its uptime, its
+/// reboots or who is behind NAT. The two timestamps as the hosts know them, for the checks
+/// that follow; one whose peer has no number stays in the packet's order, as in the C, which
+/// only compares them where both peers have one (`PFSS_PAWS`).
+fn modulate_timestamps(
+    pd: &mut PfPdesc<'_>,
+    reason: &mut u16,
+    st: &PfState,
+    scrubs: [Option<&PfStateScrub>; 2],
+    writeback: &mut bool,
+) -> Result<Option<(u32, u32)>, u8> {
+    let [s, d] = scrubs.map(|s| with_flags(s, PFSS_TIMESTAMP));
+    let mut b = [0; MAX_TCPOPTLEN];
+    let mut got = None;
+    if s.is_none() && d.is_none() {
+        return Ok(got);
+    }
+    let Some(opts) = tcp_opts(pd, &mut b, TCPOLEN_TIMESTAMP) else {
+        return Ok(got);
+    };
+
+    let (mut opt, mut copyback) = (0, false);
+    while let Some((ts, next)) = next_timestamp(opts, opt) {
+        if got.is_some() {
+            // Huh?  Multiple timestamps!?
+            dpfprintf(
+                LOG_NOTICE,
+                format_args!(
+                    "pf_normalize_tcp_stateful: multiple TS??{}",
+                    pf_print_state(st)
+                ),
+            );
+            return Err(refuse(reason, PFRES_TS));
+        }
+        let mut tsval = u32::from_ne_bytes(*ts.val);
+        let mut tsecr = u32::from_ne_bytes(*ts.ecr);
+        if tsval != 0
+            && let Some(s) = s
+        {
+            tsval = ntohl(tsval);
+            let v = htonl(tsval.wrapping_add(s.pfss_ts_mod.get()));
+            pf_patch_32_unaligned(pd, ts.val, v, pf_algnmnt(ts.at + 2));
+            copyback = true;
+        }
+        // modulate TS reply if any (!0)
+        if tsecr != 0
+            && let Some(d) = d
+        {
+            tsecr = ntohl(tsecr).wrapping_sub(d.pfss_ts_mod.get());
+            pf_patch_32_unaligned(pd, ts.ecr, htonl(tsecr), pf_algnmnt(ts.at + 6));
+            copyback = true;
+        }
+        got = Some((tsval, tsecr));
+        opt = next;
+    }
+    if copyback {
+        // Copyback the options, caller copies back header
+        *writeback = true;
+        let off = pd.off as i32 + size_of::<Tcphdr>() as i32;
+        let back = pd.m.as_mut().map(|m| m_copyback(m, off, opts, M_DONTWAIT));
+        if back != Some(Ok(())) {
+            return Err(refuse(reason, PFRES_MEMORY));
+        }
+    }
+    Ok(got)
+}
+
+/// Ends the PAWS checks of a peer idle for too long: the fastest clock allowed, 1 ms, wraps
+/// in 24 days; the lower bound of the echoed timestamp only holds for half of that, the first
+/// 12 days of the connection (XXX until there is a better one).
+fn idle_out_of_paws(st: &PfState, s: Option<&PfStateScrub>, d: Option<&PfStateScrub>) {
+    const TS_MAX_IDLE: i64 = 24 * 24 * 60 * 60;
+    const TS_MAX_CONN: i64 = 12 * 24 * 60 * 60;
+
+    let now = getmicrouptime().tv_sec;
+    let idle = |s: &&PfStateScrub| now - s.pfss_last_sec.get() > TS_MAX_IDLE;
+    let old = getuptime() - i64::from(st.conf.creation) > TS_MAX_CONN;
+    let s = with_flags(s, PFSS_PAWS).filter(|s| old || idle(s));
+    let d = with_flags(d, PFSS_PAWS).filter(idle);
+    for (s, name) in [(s, "src"), (d, "dst")] {
+        if let Some(s) = s {
+            dpfprintf(
+                LOG_NOTICE,
+                format_args!("{name} idled out of PAWS {}", pf_print_state(st)),
+            );
+            set_flags(s, PFSS_PAWS, PFSS_PAWS_IDLED);
+        }
+    }
+}
+
+/// Validates that the timestamps `ts` of a packet, from the peer of `s` to that of `d`, are
+/// "in window", as sequence numbers are, against who inserts packets blindly. The bounds, by
+/// RFC 1323 and what follows from it:
+///
+/// - the timestamp is not before the last one the other peer echoed: that packet was
+///   acknowledged already;
+/// - nor after the peer's last one plus the time gone since, at the fastest clock (1 ms) 10 %
+///   too fast and `ts.diff` seconds late (Windows begins at zero and jumps to a random number
+///   after the handshake, so a connection is checked only once established);
+/// - the echoed one, if any, is not after the other peer's highest;
+/// - nor before its first (XXX a poor lower bound: packets may be reordered. TS_MAX_CONN
+///   could go with a better one).
+fn check_paws(
+    pd: &PfPdesc<'_>,
+    reason: &mut u16,
+    st: &PfState,
+    [s, d]: [&PfStateScrub; 2],
+    states: [i32; 2],
+    (tsval, tsecr): (u32, u32),
+) -> Result<(), u8> {
+    /// RFC max TS freq of 1Khz + 10% skew
+    const TS_MAXFREQ: i64 = 1100;
+    /// microseconds per second
+    const TS_MICROSECS: i64 = 1_000_000;
+
+    // How late a packet may be behind the one before it.
+    let fudge = match pf_rule_timeout(&st.rule, PFTM_TS_DIFF) {
+        0 => PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].get(),
+        t => t,
+    };
+    // Calculate max ticks since the last timestamp
+    let last = Timeval {
+        tv_sec: s.pfss_last_sec.get(),
+        tv_usec: s.pfss_last_usec.get(),
+    };
+    let idle = getmicrouptime().sub(last);
+    let ticks = (idle.tv_sec.wrapping_add(i64::from(fudge as i32)))
+        .wrapping_mul(TS_MAXFREQ)
+        .wrapping_add(idle.tv_usec / (TS_MICROSECS / TS_MAXFREQ)) as u32;
+
+    let failed = [
+        seq_lt(tsval, d.pfss_tsecr.get()),
+        seq_gt(tsval, s.pfss_tsval.get().wrapping_add(ticks)),
+        seq_gt(tsecr, d.pfss_tsval.get()),
+        seq_lt(tsecr, d.pfss_tsval0.get()),
+    ];
+    let bad = failed[0] || failed[1] || (tsecr != 0 && (failed[2] || failed[3]));
+    if !bad || states.iter().any(|s| *s < TCPS_ESTABLISHED) {
+        // XXX I'd really like to require tsecr but it's optional
+        return Ok(());
+    }
+
+    // Bad RFC1323 implementation or an insertion attack. (Solaris 2.6 and 2.7 are known to
+    // send another ACK after the FIN,FIN|ACK,ACK closing that carries an old timestamp.)
+    let mark = |i: usize, c| if failed[i] { c } else { ' ' };
+    let [a, b, c, e] = [mark(0, '0'), mark(1, '1'), mark(2, '2'), mark(3, '3')];
+    dpfprintf(LOG_NOTICE, format_args!("Timestamp failed {a}{b}{c}{e}"));
+    dpfprintf(
+        LOG_NOTICE,
+        format_args!(
+            " tsval: {tsval}  tsecr: {tsecr}  +ticks: {ticks}  idle: {}.{:06}s",
+            idle.tv_sec, idle.tv_usec
+        ),
+    );
+    dpfprintf(
+        LOG_NOTICE,
+        format_args!(
+            " src->tsval: {}  tsecr: {}",
+            s.pfss_tsval.get(),
+            s.pfss_tsecr.get()
+        ),
+    );
+    dpfprintf(
+        LOG_NOTICE,
+        format_args!(
+            " dst->tsval: {}  tsecr: {}  tsval0: {}",
+            d.pfss_tsval.get(),
+            d.pfss_tsecr.get(),
+            d.pfss_tsval0.get()
+        ),
+    );
+    let flags = PfTcpFlags(tcp_of(pd).th_flags);
+    dpfprintf(LOG_NOTICE, format_args!("{}{flags}", pf_print_state(st)));
+    Err(refuse(reason, PFRES_TS))
+}
+
+/// A packet with no timestamp from the peer of `s`, on a connection that has them both ways.
+/// They mean nothing while it opens or closes, on a reset, nor on an empty ACK, which some
+/// stacks send without; but data must have one if the peer's first data had: a device that
+/// answers for a host (an HTTP cache, after the handshake) sends its own with none from the
+/// first.
+fn check_missing(
+    pd: &PfPdesc<'_>,
+    reason: &mut u16,
+    st: &PfState,
+    s: &PfStateScrub,
+    states: [i32; 2],
+) -> Result<(), u8> {
+    let flags = tcp_of(pd).th_flags;
+    let due = flags & TH_RST == 0
+        && (states == [TCPS_ESTABLISHED; 2] || pd.p_len > 0 || flags & TH_SYN != 0);
+    if !due || pd.p_len == 0 || s.pfss_flags.get() & PFSS_DATA_TS == 0 {
+        return Ok(());
+    }
+    // Hey!  Someone tried to sneak a packet in.  Or the stack changed its RFC1323 behavior?!?!
+    dpfprintf(
+        LOG_NOTICE,
+        format_args!(
+            "did not receive expected RFC1323 timestamp{}{}",
+            pf_print_state(st),
+            PfTcpFlags(flags)
+        ),
+    );
+    Err(refuse(reason, PFRES_TS))
+}
+
+/// Notes at the first data of the peer of `s` whether it has a timestamp, which all its data
+/// must have from then on, or not ([`check_missing`]).
+fn note_data_timestamps(
+    pd: &PfPdesc<'_>,
+    st: &PfState,
+    s: &PfStateScrub,
+    d: Option<&PfStateScrub>,
+    got_ts: bool,
+) {
+    const SEEN: u16 = PFSS_TIMESTAMP | PFSS_DATA_TS | PFSS_DATA_NOTS;
+    if pd.p_len == 0 || s.pfss_flags.get() & SEEN != PFSS_TIMESTAMP {
+        return;
+    }
+    if got_ts {
+        set_flags(s, 0, PFSS_DATA_TS);
+        return;
+    }
+    set_flags(s, 0, PFSS_DATA_NOTS);
+    if with_flags(d, PFSS_TIMESTAMP).is_some() {
+        // Don't warn if other host rejected RFC1323
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!(
+                "broken RFC1323 stack did not timestamp data packet. Disabled PAWS security.{}{}",
+                pf_print_state(st),
+                PfTcpFlags(tcp_of(pd).th_flags)
+            ),
+        );
+    }
+}
+
+/// Keeps the highest timestamps of the peer of `s`, the time they came at and, until PAWS
+/// begins, its lowest; it begins at the first one the other peer echoes.
+fn update_paws(s: &PfStateScrub, (tsval, tsecr): (u32, u32)) {
+    if s.pfss_flags.get() & (PFSS_PAWS_IDLED | PFSS_TIMESTAMP) != PFSS_TIMESTAMP {
+        return;
+    }
+    let paws = s.pfss_flags.get() & PFSS_PAWS != 0;
+    set_last(s);
+    if !paws || seq_geq(tsval, s.pfss_tsval.get()) {
+        s.pfss_tsval.set(tsval);
+    }
+    if tsecr == 0 {
+        return;
+    }
+    if !paws || seq_geq(tsecr, s.pfss_tsecr.get()) {
+        s.pfss_tsecr.set(tsecr);
+    }
+    if !paws {
+        let first = s.pfss_tsval0.get();
+        if first == 0 || seq_lt(tsval, first) {
+            // tsval0 MUST be the lowest timestamp
+            s.pfss_tsval0.set(tsval);
+        }
+        // Only fully initialized after a TS gets echoed
+        set_flags(s, 0, PFSS_PAWS);
+    }
+}
+
+/// `pf_normalize_mss`: no maximum segment size option of the TCP header of `pd` above
+/// `maxmss` (`scrub (max-mss ..)`). `ENOBUFS` when the packet cannot be written.
+pub fn pf_normalize_mss(pd: &mut PfPdesc<'_>, maxmss: u16) -> Result<(), Errno> {
+    let mut b = [0; MAX_TCPOPTLEN];
+    let Some(opts) = tcp_opts(pd, &mut b, TCPOLEN_MAXSEG) else {
+        return Ok(());
+    };
+    let mut opt = 0;
+    while let Some(at) = pf_find_tcpopt(opts, opt, TCPOPT_MAXSEG, TCPOLEN_MAXSEG)
+        && let Some(&[_, len, a, b]) = opts.get(at..).and_then(|o| o.first_chunk())
+    {
+        let (mut mss, at_mss) = ([a, b], at + 2);
+        if u16::from_be_bytes(mss) > maxmss {
+            pf_patch_16_unaligned(pd, &mut mss, htons(maxmss), pf_algnmnt(at_mss));
+            let off = pd.off as i32 + (size_of::<Tcphdr>() + at_mss) as i32;
+            let m = pd.m.as_mut().ok_or(Errno::ENOBUFS)?;
+            m_copyback(m, off, &mss, M_DONTWAIT)?;
+            tcp_copyback(pd)?;
+        }
+        opt = at + usize::from(len);
+    }
+    Ok(())
+}
+
+/// `pf_scrub`: the changes to the network header of `m`, of family `af`, that `match .. scrub`
+/// and `set` ask for: no `IP_DF` (`PFSTATE_NODF`), a hop limit of `min_ttl` at least (0 for
+/// none; may cause endless packet loops), the type of service `tos` (`PFSTATE_SETTOS`, the
+/// ECN bits kept) and a random id for a packet that is no fragment (`PFSTATE_RANDOMID`), the
+/// IPv4 header's checksum kept right. `ENOBUFS` when the packet cannot be written.
+pub fn pf_scrub(m: &mut Mbuf, flags: u16, af: SaFamily, min_ttl: u8, tos: u8) -> Result<(), Errno> {
+    if flags & (PFSTATE_NODF | PFSTATE_SETTOS | PFSTATE_RANDOMID) == 0 && min_ttl == 0 {
+        return Ok(());
+    }
+    let done = match af {
+        AF_INET => {
+            let Some(was) = ip_of(m) else {
+                return Err(Errno::ENOBUFS);
+            };
+            let mut h = was;
+            scrub_ip(&mut h, flags, min_ttl, tos);
+            h == was || ip_store(m, &h)
+        }
+        AF_INET6 => {
+            let Some(was) = pod::at::<Ip6Hdr>(m.data(), 0) else {
+                return Err(Errno::ENOBUFS);
+            };
+            let mut h = was;
+            h.ip6_hlim = h.ip6_hlim.max(min_ttl);
+            if flags & PFSTATE_SETTOS != 0 {
+                h.ip6_flow &= !htonl(0x0fc0_0000);
+                h.ip6_flow |= htonl(u32::from(tos) << 20);
+            }
+            h == was || ip6_store(m, &h)
+        }
+        _ => true,
+    };
+    if done { Ok(()) } else { Err(Errno::ENOBUFS) }
+}
+
+/// [`pf_scrub`] of the IPv4 header `h`.
+fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
+    if flags & PFSTATE_NODF != 0 && h.ip_off & htons(IP_DF) != 0 {
+        let old = h.ip_off;
+        h.ip_off &= htons(!IP_DF);
+        pf_cksum_fixup(&mut h.ip_sum, old, h.ip_off, 0);
+    }
+    // A byte's change is its 16-bit word's: the hop limit's with the protocol, the type of
+    // service's with the version.
+    if h.ip_ttl < min_ttl {
+        let word = |ttl| u16::from_ne_bytes([ttl, h.ip_p]);
+        let (old, new) = (word(h.ip_ttl), word(min_ttl));
+        h.ip_ttl = min_ttl;
+        pf_cksum_fixup(&mut h.ip_sum, old, new, 0);
+    }
+    if flags & PFSTATE_SETTOS != 0 {
+        let word = |tos| u16::from_ne_bytes([h.ip_vhl, tos]);
+        let tos = tos | (h.ip_tos & IPTOS_ECN_MASK);
+        let (old, new) = (word(h.ip_tos), word(tos));
+        h.ip_tos = tos;
+        pf_cksum_fixup(&mut h.ip_sum, old, new, 0);
+    }
+    if flags & PFSTATE_RANDOMID != 0 && h.ip_off & !htons(IP_DF) == 0 {
+        let old = h.ip_id;
+        h.ip_id = htons(ip_randomid());
+        pf_cksum_fixup(&mut h.ip_sum, old, h.ip_id, 0);
+    }
+}
+
 /// Frees the datagrams an earlier test left waiting: the lists are pinned to the records'
 /// entries and cannot forget them, and the pools are the process's.
 #[cfg(any(test, feature = "doubles"))]
@@ -1434,10 +2054,15 @@ mod tests {
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{M_MCAST, MBUFPL};
-    use crate::net::pf::pd::testpd::{self, Rng, UDP, contents, mbuf};
-    use crate::net::pf::pfvar_priv::{pf_lock, testpf};
+    use crate::net::mbuf::{
+        M_COPYALL, M_MCAST, MBUF_MEM_LIMIT, MBUFPL, MT_DATA, m_copym, m_gethdr, mclgetl,
+        nmbclust_update,
+    };
+    use crate::net::pf::pd::testpd::{self, Rng, TCP, UDP, contents, mbuf};
+    use crate::net::pf::pfvar::PF_POOL_LIMITS;
+    use crate::net::pf::pfvar_priv::{PfStateRef, pf_lock, testpf};
     use crate::net::pf::rule::pf_default_rule_init;
+    use crate::netinet::in_cksum::in_cksum;
     use crate::netinet6::icmp6::{seen, tests::net6};
     use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::netinet6::nd6::tests::sent;
@@ -1630,15 +2255,14 @@ mod tests {
             |k| k.fn_af = AF_INET6,
             |k| k.fn_proto = 18,
         ];
+        // The one with the member before it bigger, which weighs less.
         let mut b = a;
         for f in bigger {
-            f(&mut b);
-            assert_eq!(pf_frnode_compare(&a, &b), Ordering::Less);
-            assert_eq!(pf_frnode_compare(&b, &a), Ordering::Greater);
-            // The members before it, smaller now, do not matter.
-            let mut c = key();
+            let mut c = a;
             f(&mut c);
             assert_eq!(pf_frnode_compare(&a, &c), Ordering::Less);
+            assert_eq!(pf_frnode_compare(&c, &b), Ordering::Greater);
+            b = c;
         }
         let mut c = a;
         c.fn_src.set_addr32(1, 9);
@@ -1647,19 +2271,6 @@ mod tests {
         b.fn_af = AF_INET6;
         b.fn_src.set_addr32(1, 8);
         assert_eq!(pf_frnode_compare(&b, &c), Ordering::Less);
-    }
-
-    /// A second `pfattach` of the tests keeps the pools; the entries' limit is a sixteenth of
-    /// the clusters, and `set limit frags` finds the entries' pool.
-    #[test]
-    fn the_pools_are_made_once_and_bounded_by_the_clusters() {
-        let _s = setup();
-        pf_normalize_init(NMBCLUSTERS).unwrap();
-        let pp = crate::net::pf::pfvar::PF_POOL_LIMITS[PF_LIMIT_FRAGS]
-            .pp
-            .get()
-            .unwrap();
-        assert_eq!(pp.nout(), PF_FRENT_PL.nout());
     }
 
     /// Fragments in order, the last one first, a hole in the middle: the last to come gives
@@ -1673,14 +2284,9 @@ mod tests {
             1 => frag4(7, 16, IP_MF, &data[16..32]),
             _ => frag4(7, 32, 0, &data[32..]),
         };
-        for order in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ] {
+        for order in ["012", "021", "102", "120", "201", "210"] {
+            let order = order.as_bytes().iter().map(|i| usize::from(i - b'0'));
+            let order: Vec<usize> = order.collect();
             assert_eq!(send(&part(order[0])), QUEUED);
             assert_eq!(send(&part(order[1])), QUEUED);
             let mut whole = frag4(7, 0, 0, &data);
@@ -1699,76 +2305,39 @@ mod tests {
         }
     }
 
-    /// Who keeps the bytes two IPv4 fragments have in common, by what the queue holds
-    /// (offset, length, the byte it is full of; the one that ends at 48 is the last) and what
-    /// comes; and what a refused one leaves.
+    /// Who keeps the bytes two IPv4 fragments have in common, by what the queue holds and what
+    /// comes: `offset+length=fill`, the one that ends at 48 being the last, and what is joined
+    /// after the last of them, eight bytes a digit, if it is whole.
     #[test]
     fn overlaps_in_ipv4_are_cut() {
-        type Part = (u16, usize, u8);
         let _s = setup();
-        // What is sent before the last one, that one, and the datagram, eight bytes each.
-        let table: [(&str, &[Part], Part, &[u8]); 7] = [
-            (
-                "the head of the new one",
-                &[(24, 24, 2), (0, 16, 1)],
-                (8, 16, 3),
-                &[1, 1, 3, 2, 2, 2],
-            ),
+        for (what, parts, want) in [
+            ("the head of the new one", "24+24=2 0+16=1 8+16=3", "113222"),
             (
                 "the head of the one behind",
-                &[(16, 32, 2), (0, 8, 1)],
-                (8, 16, 3),
-                &[1, 3, 3, 2, 2, 2],
+                "16+32=2 0+8=1 8+16=3",
+                "133222",
             ),
-            (
-                "both",
-                &[(16, 32, 2), (0, 16, 1), (0, 8, 4)],
-                (8, 16, 3),
-                &[],
-            ),
-            (
-                "one that is covered goes",
-                &[(16, 8, 2), (32, 16, 5), (0, 8, 1)],
-                (8, 24, 3),
-                &[1, 3, 3, 3, 5, 5],
-            ),
-            (
-                "two of them and a part",
-                &[(8, 8, 2), (16, 8, 4), (24, 24, 5)],
-                (0, 32, 3),
-                &[3, 3, 3, 3, 5, 5],
-            ),
-            ("all of them", &[(8, 8, 2), (24, 8, 4)], (0, 48, 3), &[3; 6]),
-            (
-                "the first again",
-                &[(0, 16, 1), (40, 8, 5), (0, 24, 2)],
-                (16, 24, 3),
-                &[],
-            ),
-        ];
-        let part = |(off, len, fill): Part| {
-            let bits = if usize::from(off) + len == 48 {
-                0
-            } else {
-                IP_MF
-            };
-            frag4(9, off, bits, &vec![fill; len])
-        };
-        for (what, before, last, want) in table {
-            for &p in before {
-                let (action, reason, _) = send(&part(p));
+            ("both", "16+32=2 0+16=1 0+8=4 8+16=3", ""),
+            ("one covered", "16+8=2 32+16=5 0+8=1 8+24=3", "133355"),
+            ("two and a part", "8+8=2 16+8=4 24+24=5 0+32=3", "333355"),
+            ("all of them", "8+8=2 24+8=4 0+48=3", "333333"),
+            ("the first again", "0+16=1 40+8=5 0+24=2 16+24=3", ""),
+        ] {
+            let mut whole = None;
+            for p in parts.split([' ']) {
+                let mut n = p.split(['+', '=']).map(|n| n.parse::<u16>().unwrap());
+                let [off, len, fill] = [(); 3].map(|()| n.next().unwrap());
+                let bits = IP_MF * u16::from(off + len < 48);
+                let b = frag4(9, off, bits, &vec![fill as u8; len.into()]);
+                let (action, reason, left) = send(&b);
                 // The covered one is lost with no reason.
-                let covered = p == (0, 8, 4);
-                assert_eq!((action == PF_DROP, reason), (covered, 0), "{what}");
+                assert_eq!((action == PF_DROP, reason), (p == "0+8=4", 0), "{what}");
+                whole = left;
             }
-            let (action, _, whole) = send(&part(last));
-            assert_eq!(action, PF_PASS, "{what}");
             if !want.is_empty() {
-                let whole = whole.unwrap_or_else(|| panic!("{what}: not whole"));
-                assert_eq!(whole[20..].len(), 48, "{what}");
-                let got: Vec<u8> = whole[20..].chunks(8).map(|c| c[0]).collect();
-                assert_eq!(got, want, "{what}");
-                assert!(whole[20..].chunks(8).all(|c| c.iter().all(|b| *b == c[0])));
+                let want: Vec<u8> = want.bytes().flat_map(|c| [c - b'0'; 8]).collect();
+                assert_eq!(whole.unwrap()[20..], want, "{what}");
             }
             pf_norm_test_reset();
             assert_empty();
@@ -1827,18 +2396,14 @@ mod tests {
     #[test]
     fn overlaps_in_ipv6_empty_the_datagram() {
         let _s = setup();
-        for (off, len) in [
-            (8, 8),
-            (8, 16),
-            (16, 8),
-            (16, 16),
-            (24, 8),
-            (0, 16),
-            (0, 40),
-        ] {
+        // Every one that meets the bytes from 8 to 32.
+        for (off, len) in (0..12usize).map(|i| (i / 3 * 8, [8, 16, 40][i % 3])) {
+            if off + len == 8 {
+                continue;
+            }
             assert_eq!(send(&frag6(1, 0, true, &[], UDP, &[1; 8])), QUEUED);
             assert_eq!(send(&frag6(2, 8, true, &[], UDP, &[1; 24])), QUEUED);
-            let new = frag6(2, off, true, &[], UDP, &vec![2; len]);
+            let new = frag6(2, off as u16, true, &[], UDP, &vec![2; len]);
             refused(&new, PFRES_FRAG);
             assert_eq!(pools(), [1, 1, 1], "{off} {len}");
             pf_norm_test_reset();
@@ -1876,7 +2441,9 @@ mod tests {
     #[test]
     fn a_full_pool_flushes_the_oldest() {
         let _s = setup();
-        PF_FRENT_PL.set_hardlimit(20).unwrap();
+        // `set limit frags 20`.
+        let limit = &PF_POOL_LIMITS[PF_LIMIT_FRAGS].pp;
+        limit.get().unwrap().set_hardlimit(20).unwrap();
         for id in 0..20 {
             assert_eq!(send(&frag4(id, 0, IP_MF, &[1; 8])), QUEUED);
         }
@@ -2120,7 +2687,7 @@ mod tests {
                 let more = off + len < data.len();
                 let b = &data[off..off + len];
                 let b = if v4 {
-                    frag4(round, off as u16, if more { IP_MF } else { 0 }, b)
+                    frag4(round, off as u16, IP_MF * u16::from(more), b)
                 } else {
                     frag6(round.into(), off as u16, more, &[], UDP, b)
                 };
@@ -2161,7 +2728,7 @@ mod tests {
             let data = r.bytes(len);
             let (id, more) = (r.below(3), r.below(8) != 0);
             let b = if r.below(2) == 0 {
-                frag4(id as u16, off, if more { IP_MF } else { 0 }, &data)
+                frag4(id as u16, off, IP_MF * u16::from(more), &data)
             } else {
                 frag6(id as u32, off, more, &[], UDP, &data)
             };
@@ -2266,6 +2833,519 @@ mod tests {
         assert_eq!(refragment(whole, None), PF_DROP);
         drop(sent(ifp));
         assert_eq!(MBUFPL.nout(), mbufs, "every mbuf back");
+    }
+
+    /// The other mbuf that shares the packet's cluster (a bpf(4) or bridge(4) copy).
+    fn share(pd: &mut PfPdesc<'_>) -> MbufBox {
+        let m = pd.m.as_mut().unwrap();
+        let copy = m_copym(m, 0, M_COPYALL, M_DONTWAIT).unwrap();
+        assert!(m.is_readonly());
+        copy
+    }
+
+    /// Every mbuf the memory limit leaves, taken: nothing can be allocated while they live.
+    fn starve() -> Vec<MbufBox> {
+        MBUF_MEM_LIMIT.store(0, Relaxed);
+        let mut held = vec![];
+        while let Some(mut m) = m_gethdr(M_DONTWAIT, MT_DATA) {
+            for len in [2048, 4096] {
+                let _ = mclgetl(&mut m, M_DONTWAIT, len);
+            }
+            held.push(m);
+        }
+        held
+    }
+
+    /// A TCP segment of `flags` and `opts` (padded to 4 bytes) with `data`, from A to B.
+    fn segment(af: SaFamily, flags: u8, opts: &[u8], data: &[u8]) -> Vec<u8> {
+        let olen = opts.len().next_multiple_of(4);
+        let mut p = vec![0; 20 + olen];
+        p[..4].copy_from_slice(&[0x30, 0x39, 0, 80]);
+        p[12] = ((20 + olen) as u8 / 4) << 4;
+        p[13] = flags;
+        p[20..20 + opts.len()].copy_from_slice(opts);
+        p.extend(data);
+        testpd::ip(af, TCP, &[7; 16], &[9; 16], &p)
+    }
+
+    /// The descriptor of `b`, as `pf_setup_pdesc` leaves a TCP segment's.
+    fn tcp(b: &[u8]) -> PfPdesc<'static> {
+        let mut pd = testpd::desc(b);
+        let hlen = pd.off as usize + 4 * usize::from(b[pd.off as usize + 12] >> 4);
+        pd.p_len = b.len().saturating_sub(hlen) as u32;
+        pd
+    }
+
+    /// The checksums of the packet and of its descriptor's header are right and the same.
+    fn sums_are_right(pd: &mut PfPdesc<'_>) {
+        testpd::flush(pd);
+        let m = pd.m.as_ref().unwrap();
+        assert_eq!(testpd::cksum(m, pd.af, TCP, pd.off as usize), 0);
+    }
+
+    /// Every set of flags, with the reserved bits and an urgent pointer or without: what is
+    /// dropped is what no stack sends, what stays has a right checksum and nothing else
+    /// changed. The segment is one of a cluster that a copy shares, which stays as it was.
+    #[test]
+    fn a_tcp_header_makes_sense() {
+        let _s = setup();
+        let counted = || PF_STATUS.counters[usize::from(PFRES_NORM)].get();
+        for f in 0..=0xffu8 {
+            for (x2, urp) in [(0, 0), (0xf, 0), (0, 0x55)] {
+                let (syn, rst, ack) = (f & TH_SYN != 0, f & TH_RST != 0, f & TH_ACK != 0);
+                let mut good = if syn { !rst } else { ack || rst };
+                let kept = if syn { f & !TH_FIN } else { f };
+                good &= ack || kept & (TH_FIN | TH_PUSH | TH_URG) == 0;
+
+                let mut b = segment(AF_INET, f, &[], &[1, 2, 3]);
+                b[32] |= x2;
+                b[39] = urp;
+                let sum = {
+                    b[36..38].fill(0);
+                    testpd::cksum(&mbuf(&b, true), AF_INET, TCP, 20)
+                };
+                b[36..38].copy_from_slice(&sum.to_ne_bytes());
+                let mut pd = tcp(&b);
+                let copy = share(&mut pd);
+                let had = counted();
+                assert_eq!(pf_normalize_tcp(&mut pd) == PF_PASS, good, "{f:#x}");
+                assert_eq!(counted() - had, u64::from(!good));
+                assert_eq!(contents(&copy), b);
+                if !good {
+                    continue;
+                }
+                let got = contents(pd.m.as_ref().unwrap());
+                assert_eq!(got[20..40], *pd.hdr.bytes(), "the packet's is the header's");
+                assert_eq!(testpd::cksum(pd.m.as_ref().unwrap(), AF_INET, TCP, 20), 0);
+                b[32] &= 0xf0;
+                b[33] = kept;
+                b[39] = if f & TH_URG == 0 { 0 } else { urp };
+                b[36..38].copy_from_slice(&got[36..38]);
+                assert_eq!(got, b);
+            }
+        }
+    }
+
+    /// A timestamp option as the stacks send it, aligned, or at an odd offset.
+    fn timestamp(odd: bool, val: u32, ecr: u32) -> Vec<u8> {
+        let mut o = vec![1; if odd { 1 } else { 2 }];
+        o.extend([8, 10]);
+        o.extend(val.to_be_bytes());
+        o.extend(ecr.to_be_bytes());
+        if odd {
+            o.push(1);
+        }
+        o
+    }
+
+    /// The timestamps in the segment `pd`.
+    fn timestamps(pd: &PfPdesc<'_>) -> (u32, u32) {
+        let b = contents(pd.m.as_ref().unwrap());
+        let mut o = b[pd.off as usize + 20..].to_vec();
+        let (ts, _) = next_timestamp(&mut o, 0).unwrap();
+        (u32::from_be_bytes(*ts.val), u32::from_be_bytes(*ts.ecr))
+    }
+
+    const EST: u8 = TCPS_ESTABLISHED as u8;
+
+    /// A connection of two hosts through pf: A's numbers move by `mods[0]`, B's by `mods[1]`.
+    struct Conn {
+        st: PfStateRef,
+        af: SaFamily,
+        mods: [u32; 2],
+    }
+
+    impl Conn {
+        /// The state after the handshake, with the timestamps of both unless `ts` says no,
+        /// and what each side saw of the other's checked: A began at 1,000 and B at 5,000.
+        fn new(af: SaFamily, ts: [bool; 2]) -> Self {
+            let st = testpf::state(&testpf::kif("em0"), PF_OUT, 1);
+            let mut c = Self {
+                st,
+                af,
+                mods: [0x1111_1111, 0xf000_0000],
+            };
+            let opts = |on: bool, val, ecr| {
+                if on {
+                    timestamp(true, val, ecr)
+                } else {
+                    vec![]
+                }
+            };
+            for (a, flags, val, ecr) in [
+                (true, TH_SYN, 1000, 0),
+                (
+                    false,
+                    TH_SYN | TH_ACK,
+                    5000,
+                    1000u32.wrapping_add(c.mods[0]),
+                ),
+            ] {
+                let i = usize::from(!a);
+                let b = segment(af, flags, &opts(ts[i], val, ecr), &[]);
+                let mut pd = tcp(&b);
+                let peer = if a { &c.st.src } else { &c.st.dst };
+                pf_normalize_tcp_init(&pd, peer).unwrap();
+                let s = peer.scrub.get().unwrap();
+                assert_eq!(s.pfss_ttl.get(), 64);
+                assert_eq!(s.pfss_flags.get(), if ts[i] { PFSS_TIMESTAMP } else { 0 });
+                if ts[i] {
+                    assert_eq!((s.pfss_tsval0.get(), s.pfss_tsval.get()), (val, val));
+                    assert_eq!(s.pfss_tsecr.get(), ecr);
+                }
+                // The first packet passes the checks of its state too (`pf_create_state`).
+                s.pfss_ts_mod.set(c.mods[i]);
+                let _ = c.pass(a, &mut pd).unwrap();
+            }
+            c.st.src.state.set(EST);
+            c.st.dst.state.set(EST);
+            c
+        }
+
+        /// The segment `pd` from A (or B): the reason it is dropped, or whether its header
+        /// goes back.
+        fn pass(&mut self, a: bool, pd: &mut PfPdesc<'_>) -> Result<bool, u16> {
+            let (src, dst) = if a {
+                (&self.st.src, &self.st.dst)
+            } else {
+                (&self.st.dst, &self.st.src)
+            };
+            let (mut reason, mut writeback) = (0, false);
+            match pf_normalize_tcp_stateful(pd, &mut reason, &self.st, src, dst, &mut writeback) {
+                PF_PASS => {
+                    assert_eq!(reason, 0);
+                    sums_are_right(pd);
+                    Ok(writeback)
+                }
+                _ => Err(reason),
+            }
+        }
+
+        /// A segment of `flags` with timestamps, as its sender makes it, and data or not.
+        fn send(
+            &mut self,
+            a: bool,
+            flags: u8,
+            ts: Option<(u32, u32)>,
+            data: &[u8],
+        ) -> Result<bool, u16> {
+            let opts = ts.map_or(vec![], |(v, e)| timestamp(v % 2 == 1, v, e));
+            self.pass(a, &mut tcp(&segment(self.af, flags, &opts, data)))
+        }
+
+        /// The number that A (or B) sees of the other's `v`.
+        fn seen(&self, by_a: bool, v: u32) -> u32 {
+            v.wrapping_add(self.mods[usize::from(by_a)])
+        }
+
+        fn flags(&self, a: bool) -> u16 {
+            let p = if a { &self.st.src } else { &self.st.dst };
+            p.scrub.get().unwrap().pfss_flags.get()
+        }
+    }
+
+    /// Each host sees the other's timestamps moved by a number of its peer's, and its own come
+    /// back as it sent them; zeros stay; a host with none has nothing moved.
+    #[test]
+    fn timestamps_are_modulated_both_ways() {
+        let _s = setup();
+        for af in [AF_INET, AF_INET6] {
+            let mut c = Conn::new(af, [true, true]);
+            for odd in [false, true] {
+                let ecr = c.seen(true, 5000);
+                let mut pd = tcp(&segment(af, TH_ACK, &timestamp(odd, 1001, ecr), &[1]));
+                assert_eq!(c.pass(true, &mut pd), Ok(true));
+                assert_eq!(timestamps(&pd), (c.seen(false, 1001), 5000));
+                let ecr = c.seen(false, 1001);
+                let mut pd = tcp(&segment(af, TH_ACK, &timestamp(odd, 5001, ecr), &[1]));
+                assert_eq!(c.pass(false, &mut pd), Ok(true));
+                assert_eq!(timestamps(&pd), (c.seen(true, 5001), 1001));
+            }
+            // Both have echoed one: PAWS from now on, and data with timestamps.
+            let all = PFSS_TIMESTAMP | PFSS_PAWS | PFSS_DATA_TS;
+            assert_eq!((c.flags(true), c.flags(false)), (all, all));
+            let mut pd = tcp(&segment(af, TH_ACK, &timestamp(false, 1002, 0), &[]));
+            assert_eq!(c.pass(true, &mut pd), Ok(true));
+            assert_eq!(timestamps(&pd), (c.seen(false, 1002), 0));
+
+            let mut c = Conn::new(af, [false, false]);
+            assert_eq!(c.send(true, TH_ACK, Some((7, 8)), &[1]), Ok(false));
+            assert_eq!((c.flags(true), c.flags(false)), (0, 0));
+        }
+    }
+
+    /// The two bounds of each timestamp, one packet at each side of them.
+    #[test]
+    fn timestamps_out_of_the_window_are_dropped() {
+        let _s = setup();
+        const BAD: Result<bool, u16> = Err(PFRES_TS);
+        let begin = || {
+            let mut c = Conn::new(AF_INET, [true, true]);
+            let (a, b) = (c.seen(false, 1010), c.seen(true, 5000));
+            assert_eq!(c.send(true, TH_ACK, Some((1010, b)), &[1]), Ok(true));
+            assert_eq!(c.send(false, TH_ACK, Some((5010, a)), &[1]), Ok(true));
+            c
+        };
+        // From A: not before the last one B echoed (1010); not after its own last (1010) and
+        // 30 seconds of the fastest clock, and what the test takes; not echoing more than B's
+        // highest (5010) nor less than B's first (5000), if any.
+        const MOST: u32 = 1010 + 30 * 1100;
+        for (val, ecr, want) in [
+            (1010, 5010, Ok(true)),
+            (1009, 5010, BAD),
+            (1010u32.wrapping_sub(1 << 30), 5010, BAD),
+            (MOST, 5010, Ok(true)),
+            (MOST + 3600 * 1100, 5010, BAD),
+            (1011, 5000, Ok(true)),
+            (1011, 4999, BAD),
+            (1011, 5011, BAD),
+            (1011, 0, Ok(true)),
+        ] {
+            let mut c = begin();
+            let ecr = if ecr == 0 { 0 } else { c.seen(true, ecr) };
+            let had = PF_STATUS.counters[usize::from(PFRES_TS)].get();
+            assert_eq!(
+                c.send(true, TH_ACK, Some((val, ecr)), &[]),
+                want,
+                "{val} {ecr}"
+            );
+            let now = PF_STATUS.counters[usize::from(PFRES_TS)].get();
+            assert_eq!(now - had, u64::from(want == BAD));
+            // Until both are established nothing is refused.
+            let mut c = begin();
+            c.st.dst.state.set(EST - 1);
+            assert_eq!(c.send(true, TH_ACK, Some((val, ecr)), &[]), Ok(true));
+        }
+        // `ts.diff` of the rule, or the default's when it has none.
+        let mut c = begin();
+        PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].set(4000);
+        assert_eq!(
+            c.send(true, TH_ACK, Some((MOST + 3600 * 1100, 0)), &[]),
+            Ok(true)
+        );
+        PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].set(30);
+    }
+
+    /// Data without the timestamp its peer's first data had is dropped, not a reset nor an
+    /// empty ACK; one whose first data had none may go on without. Two timestamps are one too
+    /// many.
+    #[test]
+    fn a_missing_timestamp_is_told_from_one_never_sent() {
+        let _s = setup();
+        let mut c = Conn::new(AF_INET, [true, true]);
+        let (a, b) = (c.seen(false, 1000), c.seen(true, 5000));
+        assert_eq!(c.send(true, TH_ACK, Some((1010, b)), &[1]), Ok(true));
+        assert_eq!(c.send(false, TH_ACK, Some((5010, a)), &[]), Ok(true));
+        assert_eq!(c.send(true, TH_ACK, None, &[1]), Err(PFRES_TS));
+        assert_eq!(c.send(true, TH_ACK, None, &[]), Ok(false));
+        assert_eq!(c.send(true, TH_RST, None, &[1]), Ok(false));
+        // B's first data has none.
+        assert_eq!(c.send(false, TH_ACK, None, &[1]), Ok(false));
+        assert_ne!(c.flags(false) & PFSS_DATA_NOTS, 0);
+        assert_eq!(c.send(false, TH_ACK, None, &[1]), Ok(false));
+
+        let mut two = timestamp(false, 1011, b);
+        two.extend(timestamp(false, 1011, b));
+        let mut pd = tcp(&segment(AF_INET, TH_ACK, &two, &[]));
+        assert_eq!(c.pass(true, &mut pd), Err(PFRES_TS));
+    }
+
+    /// PAWS ends for a peer silent for 24 days, and for the one who began a connection of 12.
+    #[test]
+    fn an_idle_connection_leaves_paws() {
+        let _s = setup();
+        const DAY: i64 = 24 * 60 * 60;
+        for (idle, a) in [(23, true), (25, true), (25, false)] {
+            let mut c = Conn::new(AF_INET, [true, true]);
+            let (ea, eb) = (c.seen(false, 1000), c.seen(true, 5000));
+            assert_eq!(c.send(true, TH_ACK, Some((1010, eb)), &[]), Ok(true));
+            assert_eq!(c.send(false, TH_ACK, Some((5010, ea)), &[]), Ok(true));
+            let p = if a { &c.st.src } else { &c.st.dst };
+            let last = &p.scrub.get().unwrap().pfss_last_sec;
+            last.set(last.get() - idle * DAY);
+            // An old timestamp, which only passes with no PAWS.
+            let want = if idle < 24 { Err(PFRES_TS) } else { Ok(true) };
+            assert_eq!(c.send(true, TH_ACK, Some((900, eb)), &[]), want);
+            let gone = c.flags(a) & (PFSS_PAWS | PFSS_PAWS_IDLED);
+            assert_eq!(
+                gone,
+                if idle < 24 {
+                    PFSS_PAWS
+                } else {
+                    PFSS_PAWS_IDLED
+                }
+            );
+            assert_ne!(c.flags(!a) & PFSS_PAWS, 0);
+        }
+    }
+
+    /// A hop limit below the peer's highest is raised to it, in a copy of its own when the
+    /// cluster is shared, and the connection is dropped for memory when there is none.
+    #[test]
+    fn the_hop_limit_of_a_peer_never_falls() {
+        let _s = setup();
+        for (af, at) in [(AF_INET, 8), (AF_INET6, 7)] {
+            let mut c = Conn::new(af, [false, false]);
+            for (ttl, want) in [(64, 64), (3, 64), (200, 200), (64, 200)] {
+                let mut b = segment(af, TH_ACK, &[], &[]);
+                b[at] = ttl;
+                let mut pd = tcp(&b);
+                let copy = share(&mut pd);
+                assert_eq!(c.pass(true, &mut pd), Ok(false));
+                assert_eq!(contents(pd.m.as_ref().unwrap())[at], want);
+                assert_eq!(contents(&copy), b);
+            }
+            let mut b = segment(af, TH_ACK, &[], &[]);
+            b[at] = 1;
+            let mut pd = tcp(&b);
+            let _copy = share(&mut pd);
+            let held = starve();
+            assert_eq!(c.pass(true, &mut pd), Err(PFRES_MEMORY));
+            drop(held);
+            nmbclust_update(256 * 1024).unwrap();
+        }
+    }
+
+    /// The options of a hostile segment, random or nearly right, of any length the header
+    /// says: never a panic, and a right checksum on what passes.
+    #[test]
+    fn any_tcp_options_are_survived() {
+        let _s = setup();
+        let mut r = Rng(0x7c);
+        let mut c = Conn::new(AF_INET, [true, true]);
+        for round in 0..20_000 {
+            let mut opts = r.bytes(40);
+            for _ in 0..r.below(4) {
+                let at = r.below(40);
+                opts[at] = [0, 1, 2, 4, 8, 10][r.below(6)];
+            }
+            let mut b = segment(AF_INET, r.next() as u8, &opts, &[]);
+            // The header may say less than there is, or more than the packet has.
+            let hlen = 5 + r.below(11) as u8;
+            b[32] = hlen << 4;
+            b.truncate(40 + r.below(41));
+            let len = b.len() as u16;
+            b[2..4].copy_from_slice(&len.to_be_bytes());
+            b[36..38].fill(0);
+            let sum = testpd::cksum(&mbuf(&b, true), AF_INET, TCP, 20);
+            b[36..38].copy_from_slice(&sum.to_ne_bytes());
+
+            let mut pd = tcp(&b);
+            match round % 4 {
+                0 => {
+                    let st = testpf::state(&testpf::kif("em0"), PF_IN, 2);
+                    pf_normalize_tcp_init(&pd, &st.src).unwrap();
+                }
+                1 => {
+                    pf_normalize_mss(&mut pd, 1000).unwrap();
+                    sums_are_right(&mut pd);
+                }
+                _ => _ = c.pass(round % 4 == 2, &mut pd),
+            }
+            assert_eq!(contents(pd.m.as_ref().unwrap()).len(), b.len());
+        }
+    }
+
+    /// Every segment size option above the limit is brought to it, at an even or an odd
+    /// offset, the checksum right.
+    #[test]
+    fn a_segment_size_has_a_limit() {
+        let _s = setup();
+        for (opts, want) in [
+            (&[2, 4, 5, 0xb4][..], &[2, 4, 4, 0][..]),
+            (&[1, 2, 4, 5, 0xb4, 1, 1, 0], &[1, 2, 4, 4, 0, 1, 1, 0]),
+            (
+                &[2, 4, 5, 0xb4, 1, 2, 4, 9, 9, 1, 0, 0],
+                &[2, 4, 4, 0, 1, 2, 4, 4, 0, 1, 0, 0],
+            ),
+            (&[2, 4, 4, 0], &[2, 4, 4, 0]),
+            (&[2, 4, 3, 0xff], &[2, 4, 3, 0xff]),
+            (&[2, 3, 5, 0xb4], &[2, 3, 5, 0xb4]), // too short to be one
+            (&[], &[]),
+        ] {
+            for af in [AF_INET, AF_INET6] {
+                let b = segment(af, TH_SYN, opts, &[]);
+                let mut pd = tcp(&b);
+                let copy = share(&mut pd);
+                pf_normalize_mss(&mut pd, 0x400).unwrap();
+                let got = contents(pd.m.as_ref().unwrap());
+                assert_eq!(got[got.len() - want.len()..], *want);
+                assert_eq!(
+                    testpd::cksum(pd.m.as_ref().unwrap(), af, TCP, pd.off as usize),
+                    0
+                );
+                assert_eq!(contents(&copy), b);
+            }
+        }
+        let mut pd = tcp(&segment(AF_INET, TH_SYN, &[2, 4, 5, 0xb4], &[]));
+        let _copy = share(&mut pd);
+        let held = starve();
+        assert_eq!(pf_normalize_mss(&mut pd, 0x400), Err(Errno::ENOBUFS));
+        drop(held);
+        nmbclust_update(256 * 1024).unwrap();
+    }
+
+    /// The four changes to an IPv4 header, each alone and all together, over what they change
+    /// and what they do not: the checksum is right after each. In IPv6, the two that it has.
+    #[test]
+    fn scrub_changes_the_network_header() {
+        let _s = setup();
+        const ALL: u16 = PFSTATE_NODF | PFSTATE_SETTOS | PFSTATE_RANDOMID;
+        for off in [0, IP_DF, IP_MF, IP_DF | IP_MF, 5] {
+            for flags in [0, PFSTATE_NODF, PFSTATE_SETTOS, PFSTATE_RANDOMID, ALL] {
+                for min_ttl in [0, 1, 64, 65, 255] {
+                    let mut b = testpd::ip(AF_INET, UDP, &[1; 16], &[2; 16], &[0; 8]);
+                    b[1] = 0x29;
+                    b[6..8].copy_from_slice(&off.to_be_bytes());
+                    let sum = in_cksum(&mbuf(&b, true), 20);
+                    b[10..12].copy_from_slice(&sum.to_ne_bytes());
+                    let mut pd = testpd::desc(&b);
+                    let copy = share(&mut pd);
+                    let m = pd.m.as_mut().unwrap();
+                    pf_scrub(m, flags, AF_INET, min_ttl, 0x50).unwrap();
+                    assert_eq!(in_cksum(m, 20), 0, "{off:#x} {flags:#x} {min_ttl}");
+                    assert_eq!(contents(&copy), b);
+
+                    let got = contents(m);
+                    let mut want = b.clone();
+                    if flags & PFSTATE_NODF != 0 {
+                        want[6] &= !0x40;
+                    }
+                    want[8] = want[8].max(min_ttl);
+                    if flags & PFSTATE_SETTOS != 0 {
+                        want[1] = 0x51;
+                    }
+                    if flags & PFSTATE_RANDOMID != 0 && off & !IP_DF == 0 {
+                        want[4..6].copy_from_slice(&got[4..6]);
+                        assert_ne!(got[4..6], [0, 0]);
+                    }
+                    want[10..12].copy_from_slice(&got[10..12]);
+                    assert_eq!(got, want);
+                }
+            }
+        }
+        for (flags, min_ttl, flow, hlim) in [
+            (0, 0, [0x6f, 0xf1, 0x23, 0x45], 64),
+            (0, 70, [0x6f, 0xf1, 0x23, 0x45], 70),
+            // The bits of the class that are not the DSCP's stay.
+            (ALL, 10, [0x65, 0x31, 0x23, 0x45], 64),
+        ] {
+            let mut b = testpd::ip(AF_INET6, UDP, &[1; 16], &[2; 16], &[0; 8]);
+            b[..4].copy_from_slice(&[0x6f, 0xf1, 0x23, 0x45]);
+            let mut m = mbuf(&b, true);
+            pf_scrub(&mut m, flags, AF_INET6, min_ttl, 0x50).unwrap();
+            b[..4].copy_from_slice(&flow);
+            b[7] = hlim;
+            assert_eq!(contents(&m), b, "{flags:#x}");
+        }
+        let mut pd = testpd::desc(&testpd::ip(AF_INET, UDP, &[1; 16], &[2; 16], &[0; 8]));
+        let _copy = share(&mut pd);
+        let held = starve();
+        let m = pd.m.as_mut().unwrap();
+        assert_eq!(pf_scrub(m, 0, AF_INET, 65, 0), Err(Errno::ENOBUFS));
+        assert_eq!(pf_scrub(m, 0, AF_INET, 64, 0), Ok(()));
+        drop(held);
+        nmbclust_update(256 * 1024).unwrap();
     }
 }
 /* </TESTS> */
