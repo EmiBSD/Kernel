@@ -1812,6 +1812,18 @@ mod tests {
         let fx = Fx::new();
         let mut image = static_pie();
         set_contents(F, &image.bytes());
+
+        // open for writing, by somebody who holds it: a file that is not a program's text yet,
+        // since a text with a writer is `DIAGNOSTIC`'s panic
+        let root = crate::fs::init::rootvnode::<TestGlue>().and_then(Vnode::mount);
+        let vp = testfs::vget_node(root.unwrap(), F).unwrap();
+        let _ = vop_unlock(vp);
+        assert_eq!(vp.flag() & crate::fs::vnode::VTEXT, 0);
+        vp.set_writecount(1);
+        assert_eq!(refused(&fx, b"/f"), Errno::ETXTBSY);
+        vp.set_writecount(0);
+        vrele(vp);
+
         let counts = testfs::usecounts();
         {
             let mut pack = ExecPackage::new(b"/f").unwrap();
@@ -1836,10 +1848,6 @@ mod tests {
             let len = rp.iter().position(|&c| c == 0).unwrap();
             assert_eq!(&rp[..len], b"/f", "{}", String::from_utf8_lossy(&rp[..len]));
         }
-
-        testfs::vnode_of(F).unwrap().set_writecount(1);
-        assert_eq!(refused(&fx, b"/f"), Errno::ETXTBSY);
-        testfs::vnode_of(F).unwrap().set_writecount(0);
 
         fx.limit(RLIMIT_DATA, 0x22ff);
         assert_eq!(refused(&fx, b"/f"), Errno::ENOMEM);
