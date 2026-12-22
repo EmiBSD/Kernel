@@ -94,11 +94,10 @@ use crate::sys::time::Timeval;
 use crate::sys::user::User;
 
 pub use crate::kern::proc_glue::{
-    BsdPgrpG, BsdProcessG, BsdSessionG, BsdThreadG, PgrpHashLink as PgrpHash,
-    ProcessHashLink as ProcessHash, ProcessListLink as ProcessList,
-    ProcessOrphanLink as ProcessOrphan, ProcessPglistLink as ProcessPglist,
-    ProcessSiblingLink as ProcessSibling, ThreadHashLink as ProcHash, ThreadListLink as ProcList,
-    ThreadThrLink as ProcThrLink,
+    BsdPgrpG, BsdProcessG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
+    ProcessListLink as ProcessList, ProcessOrphanLink as ProcessOrphan,
+    ProcessPglistLink as ProcessPglist, ProcessSiblingLink as ProcessSibling,
+    ThreadHashLink as ProcHash, ThreadListLink as ProcList, ThreadThrLink as ProcThrLink,
 };
 pub use kernel::proc::resource::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS, Tusage};
 pub use kernel::proc::{

@@ -55,8 +55,8 @@
 //! The state table's index primitives (`pf.c`, N8.5a): a state onto and off the state list,
 //! its timeout's update, a state key into and out of `pf_statetbl` with the state's item on the
 //! key's list, a key's reverse and pcb links, and the debug lines a key collision logs; the
-//! lookups by id and by key, and the keys a packet's new state has (N8.5e). The rest of
-//! `pf.c` comes with the slices that use it.
+//! lookups by id and by key, the keys a packet's new state has, and a state's insertion
+//! (N8.5e). A state's end is `purge.rs`'s.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
@@ -64,7 +64,7 @@
 //! ## Deviations
 //! - `pf_state_key_attach` does not call `pf_remove_state` on the state it reuses: it gives
 //!   the state back ([`PfAttached::oldst`], `#[must_use]`), and its caller
-//!   (`pf_state_insert`, N8.5e) removes it at once, before any further attach and in the
+//!   ([`pf_state_insert`]) removes it at once, before any further attach and in the
 //!   same hold of the state lock, where the C removes it at the end of the attach
 //!   (`pf.c:1100`, so before the stack key's attach at `pf.c:1330`). Later is not the C's
 //!   behaviour: the wire attach has closed the old state's peers, so a stack attach that
@@ -130,8 +130,8 @@ use hal::sync::rwlock::{Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
-    FCNT_STATE_SEARCH, PF_IN, PF_INOUT, PF_OUT, PF_PEER_BOTH, PF_PEER_DST, PF_SK_STACK, PF_SK_WIRE,
-    PF_WSCALE_MASK, PfAddr,
+    FCNT_STATE_INSERT, FCNT_STATE_SEARCH, PF_IN, PF_INOUT, PF_OUT, PF_PEER_BOTH, PF_PEER_DST,
+    PF_SK_STACK, PF_SK_WIRE, PF_WSCALE_MASK, PFI_KIF_REF_STATE, PfAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ND_NEIGHBOR_ADVERT, ND_NEIGHBOR_SOLICIT};
@@ -144,13 +144,15 @@ use sysdefs::netinet6::in6::{__IPV6_ADDR_INT32_MLL, __IPV6_ADDR_INT32_ONE};
 use crate::assert::kassert;
 use crate::base::log::{LOG_DEBUG, LOG_NOTICE};
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
+use crate::net::pf::pf_if::pfi_kif_ref;
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare, pf_addrcpy};
 use crate::net::pf::pfvar_priv::{
     PF_INP, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL,
-    PfState, PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, StWrite, TREE_ID,
-    pf_state_id_order,
+    PfState, PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, PfWrite, StWrite,
+    TREE_ID, pf_state_id_order,
 };
+use crate::net::pf::purge::pf_remove_state;
 use crate::net::rtable::rtable_l2;
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
@@ -620,6 +622,74 @@ pub fn pf_state_key_unlink_inpcb(sk: &PfStateKey) -> Option<hal::mem::pool::AnyA
     let inp = sk.sk_inp.get_mut(&mut g).take();
     sk.sk_inp_set.store(false, Ordering::Relaxed);
     inp
+}
+
+/// `pf_state_insert`: `st` into the state table by its two keys, into the id tree and onto the
+/// state list, one state more of its interface; the caller has made it whole (its rules, its
+/// peers, its timeout). A state with neither id nor creator gets the next id of this host.
+/// `skw` and `sks` may be the same key; an equal key already there takes a key's place, so the
+/// caller goes on with `st.key`.
+///
+/// `EEXIST` when a state on one of the keys collides, when there is no memory for the state's
+/// place on a key, and when its id is taken: `st` is then in none of them, its keys spent.
+pub fn pf_state_insert(
+    w: &mut PfWrite,
+    skw: PfStateKeyRef,
+    sks: PfStateKeyRef,
+    st: &PfStateRef,
+) -> Result<(), Errno> {
+    let same = PoolArc::ptr_eq(&skw, &sks);
+    let mut sw = w.state_write();
+
+    let wire = pf_state_key_attach(&mut sw, skw, st, PF_SK_WIRE).ok_or(Errno::EEXIST)?;
+    let skw = wire.sk;
+    if let Some(old) = wire.oldst {
+        pf_remove_state(&mut sw, &old);
+    }
+    if same {
+        // The key the wire side took, which may be another than the one given.
+        let sks = if PoolArc::ptr_eq(skw, &sks) {
+            sks
+        } else {
+            skw.clone()
+        };
+        if st.key[PF_SK_STACK].set(sks).is_err() {
+            kassert!(false);
+        }
+    } else {
+        let Some(stack) = pf_state_key_attach(&mut sw, sks, st, PF_SK_STACK) else {
+            drop(pf_state_key_detach(&mut sw, st, PF_SK_WIRE));
+            return Err(Errno::EEXIST);
+        };
+        if let Some(old) = stack.oldst {
+            pf_remove_state(&mut sw, &old);
+        }
+    }
+
+    if st.id.get() == 0 && st.creatorid.get() == 0 {
+        st.id.set(PF_STATUS.stateid_next(sw.pf()).to_be());
+        st.creatorid.set(PF_STATUS.hostid.get());
+    }
+    if TREE_ID.insert(&mut *sw, st.as_pin()).is_some() {
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!(
+                "state insert failed: id: {:016x} creatorid: {:08x}",
+                u64::from_be(st.id.get()),
+                u32::from_be(st.creatorid.get())
+            ),
+        );
+        drop(pf_detach_state(&mut sw, st));
+        return Err(Errno::EEXIST);
+    }
+    pf_state_list_insert(st);
+    PF_STATUS.fcounters.inc(FCNT_STATE_INSERT);
+    PF_STATUS.states_inc(sw.pf());
+    pfi_kif_ref(sw.pf_mut(), &st.kif, PFI_KIF_REF_STATE);
+    drop(sw);
+    #[cfg(feature = "pfsync")]
+    crate::net::if_pfsync::pfsync_insert_state(st);
+    Ok(())
 }
 
 /// `struct pf_state_key_cmp`: what a state key is looked up by.
@@ -1804,6 +1874,80 @@ mod tests {
         for st in [&a, &b, &c] {
             detach(st);
         }
+    }
+
+    /// An insertion refused, for a key's collision, for want of memory or for an id that is
+    /// taken, leaves the new state in nothing and the old one as it was; the counts do not
+    /// move.
+    #[test]
+    fn a_refused_insertion_leaves_nothing() {
+        use crate::net::pf::purge::teststate::{end_all, insert, listed, state};
+        let _turn = setup();
+        let nout = || {
+            (
+                PF_STATE_PL.nout(),
+                PF_STATE_KEY_PL.nout(),
+                PF_STATE_ITEM_PL.nout(),
+            )
+        };
+        let start = nout();
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let k = |n: u16| testpf::key(0x0a00_0001, n, 0x0a00_0002, 80, n);
+        let first = state(&kif, &rule, None, &[], 100);
+        for p in [&first.src, &first.dst] {
+            p.state
+                .set(sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED as u8);
+        }
+        insert(&first, k(1), k(2)).unwrap();
+        let id = (first.id.get(), first.creatorid.get());
+        let before = nout();
+
+        let out = u32::try_from(PF_STATE_ITEM_PL.nout()).unwrap();
+        // The keys, how many items there are to have, and the id asked for.
+        for (keys, room, asked) in [
+            ([1, 3], u32::MAX, (0, 0)),
+            ([3, 2], u32::MAX, (0, 0)),
+            ([2, 2], u32::MAX, (0, 0)),
+            ([3, 4], 0, (0, 0)),
+            ([3, 4], 1, (0, 0)),
+            ([3, 3], 0, (0, 0)),
+            ([3, 4], u32::MAX, id),
+            ([3, 3], u32::MAX, id),
+        ] {
+            let st = state(&kif, &rule, None, &[], 100);
+            st.id.set(asked.0);
+            st.creatorid.set(asked.1);
+            let skw = k(keys[0]);
+            let sks = if keys[0] == keys[1] {
+                skw.clone()
+            } else {
+                k(keys[1])
+            };
+            PF_STATE_ITEM_PL
+                .set_hardlimit(out.saturating_add(room))
+                .unwrap();
+            let got = insert(&st, skw, sks);
+            PF_STATE_ITEM_PL.set_hardlimit(u32::MAX).unwrap();
+            assert_eq!(got, Err(Errno::EEXIST), "{keys:?} {room} {asked:?}");
+            assert_eq!(PoolArc::count(&st), 1);
+            drop(st);
+            assert_eq!(nout(), before);
+            assert_eq!((PF_STATUS.states(), rule.states_cur()), (1, 1));
+            assert_eq!(kif.run.get(&*pf_lock()).pfik_states.get(), 1);
+            assert!(PoolArc::ptr_eq(&listed()[0], &first));
+            let r = pf_state_read();
+            assert_eq!(PF_STATETBL.iter(&*r).count(), 2);
+            assert_eq!(TREE_ID.iter(&*r).count(), 1);
+        }
+        // An id of another creator is another id.
+        let st = state(&kif, &rule, None, &[], 100);
+        st.id.set(id.0);
+        st.creatorid.set(id.1 ^ 1);
+        insert(&st, k(5), k(6)).unwrap();
+        assert_eq!(st.id.get(), id.0);
+        end_all();
+        drop((st, first));
+        assert_eq!(nout(), start);
     }
 }
 /* </TESTS> */

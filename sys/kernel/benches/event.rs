@@ -67,7 +67,7 @@ use kernel::file::select::{
 };
 use kernel::file::{DTYPE_PIPE, File, FileOps};
 use kernel::proc::resource::{self, PlimitRef};
-use kernel::proc::{self, ProcGlue, ProcTables, Process, Session, Thread};
+use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
@@ -267,7 +267,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -279,9 +278,6 @@ impl ProcGlue for BenchGlue {
         &SCHED
     }
 
-    fn session_hangup(_sess: &Session<Self>) {}
-    fn session_placed(_sess: &Session<Self>) {}
-    fn session_destroy(_sess: &Session<Self>) {}
     fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
         f(None)
     }

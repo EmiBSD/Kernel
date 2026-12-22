@@ -5715,10 +5715,9 @@ mod tests {
             crate::net::pf_if::pfi_test_reset();
             crate::net::pf_if::pfi_initialize();
             kv::pf_pools_init().unwrap();
-            // N8.5c makes it at boot.
-            kv::PFI_KIF_PL
-                .init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "pfikif")
-                .unwrap();
+            // N8.5c makes it at boot; another comparison of the process may have made it already
+            // (`pf_norm`'s), and then it stays.
+            let _ = kv::PFI_KIF_PL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "pfikif");
             kr::pf_init_ruleset().unwrap();
             kt::pfr_initialize().unwrap();
 

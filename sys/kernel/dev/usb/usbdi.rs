@@ -2112,7 +2112,7 @@ mod tests {
     use crate::dev::device::Aux;
     use crate::dev::usb::usb_mem::{usb_mem_counts, usb_mem_test_reset};
     use crate::dev::usb::usbdivar::{M_USB, UsbdConfig};
-    use crate::testutil::printf_count;
+    use crate::testutil::{printf_count, printf_count_here};
 
     /// A test's callback: logs the transfer and its status.
     fn cb(x: &XferRef, _p: Option<&AnyArc>, st: UsbdStatus) {
@@ -2686,29 +2686,29 @@ mod tests {
         // A zero length: the walk ends there, with the C's line.
         let mut cd = fake_hc::CDESC.to_vec();
         cd[25] = 0;
-        let before = printf_count("usbd_desc_iter_next: descriptor length = 0");
+        let before = printf_count_here("usbd_desc_iter_next: descriptor length = 0");
         assert_eq!(walk(&cd), [0, 9, 18]);
         assert_eq!(
-            printf_count("usbd_desc_iter_next: descriptor length = 0"),
+            printf_count_here("usbd_desc_iter_next: descriptor length = 0"),
             before + 1
         );
         // A length past the end.
         let mut cd = fake_hc::CDESC.to_vec();
         cd[48] = 8;
-        let before = printf_count("usbd_desc_iter_next: descriptor length too large");
+        let before = printf_count_here("usbd_desc_iter_next: descriptor length too large");
         assert_eq!(walk(&cd), [0, 9, 18, 25, 32, 39]);
         assert_eq!(
-            printf_count("usbd_desc_iter_next: descriptor length too large"),
+            printf_count_here("usbd_desc_iter_next: descriptor length too large"),
             before + 1
         );
         // Ending one byte into a descriptor header: a bad descriptor.
         let mut cd = fake_hc::CDESC.to_vec();
         cd.truncate(49);
         cd[2] = 49;
-        let before = printf_count("usbd_desc_iter_next: bad descriptor");
+        let before = printf_count_here("usbd_desc_iter_next: bad descriptor");
         assert_eq!(walk(&cd), [0, 9, 18, 25, 32, 39]);
         assert_eq!(
-            printf_count("usbd_desc_iter_next: bad descriptor"),
+            printf_count_here("usbd_desc_iter_next: bad descriptor"),
             before + 1
         );
         // The configuration's own bytes, through the handle.

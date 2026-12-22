@@ -123,7 +123,6 @@ pub mod tty;
 pub mod tty_conf;
 #[forbid(unsafe_code)]
 pub mod tty_subr;
-pub mod tty_tty;
 pub mod uipc_domain;
 pub mod uipc_mbuf;
 pub mod uipc_mbuf2;

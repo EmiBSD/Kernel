@@ -195,8 +195,9 @@ use sysdefs::net::socket::{Cmsghdr, cmsg_align, cmsg_len, cmsg_space};
 use crate::assert::{kassert, kpanic};
 use crate::file::event::Klist;
 use crate::net::mbuf::{
-    Ext, M_DONTWAIT, M_EOR, M_EXT, MAXMCLBYTES, MCLBYTES, MLEN, MNext, MSIZE, MT_CONTROL,
-    MT_SONAME, Mbuf, MbufBox, MbufList, m_get, m_pool_used, m_trailingspace, mclget,
+    Ext, M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MCLBYTES, MLEN, MNext, MSIZE,
+    MT_CONTROL, MT_SONAME, Mbuf, MbufBox, MbufList, m_free, m_get, m_pool_used, m_trailingspace,
+    mclget,
 };
 use crate::proc::ProcGlue;
 
@@ -429,6 +430,17 @@ impl<'a> Iterator for RecordIter<'a> {
     }
 }
 
+/// What `m_free` does for the next mbuf of a chain (`uipc_mbuf.c:459-463`), for a record held
+/// as a list, whose mbufs are taken off before they are freed: the `M_ZEROIZE` of `m` is
+/// `next`'s too, so that a write of an `SO_ZEROIZE` socket is wiped to its last mbuf.
+fn carry_zeroize(m: &Mbuf, next: Option<&Mbuf>) {
+    if m.flags() & M_ZEROIZE != 0
+        && let Some(n) = next
+    {
+        n.m_flags().set(n.flags() | M_ZEROIZE);
+    }
+}
+
 /// The first record of a buffer, out of it for a reader's copy ([`SbGuard::take_first_record`]):
 /// owned, so the reader walks it, copies from it and changes it with the buffer's mutex
 /// released, then gives back what is left ([`SbGuard::put_back_record`]).
@@ -487,9 +499,14 @@ impl SbRecord {
         self.list.pop_head()
     }
 
-    /// The first mbuf taken off the record (alone: its `m_next` empty).
+    /// The first mbuf taken off the record (alone: its `m_next` empty), to be freed or given
+    /// away; its `M_ZEROIZE` stays with the record too ([`carry_zeroize`]).
     pub fn pop_first(&mut self) -> Option<MbufBox> {
-        self.list.pop_head().or_else(|| self.tail.take())
+        let Some(b) = self.list.pop_head() else {
+            return self.tail.take();
+        };
+        carry_zeroize(&b, self.first());
+        Some(b)
     }
 
     /// `b` (alone) back at the record's front.
@@ -1195,6 +1212,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
                         .or(n)
                         .is_some_and(|o| o.m_type().get() == mm.m_type().get()))
             {
+                carry_zeroize(&mm, next.as_deref());
                 drop(mm);
                 m = next;
                 continue;
@@ -1222,6 +1240,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
                 if is_data(&mm) {
                     self.add_datacc(len as u64);
                 }
+                carry_zeroize(&mm, next.as_deref());
                 drop(mm);
                 m = next;
                 continue;
@@ -1258,6 +1277,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
         if let Some(mut r) = d.records.pop_head() {
             return Some(match r.m_next.take() {
                 Some(rest) => {
+                    carry_zeroize(&r, Some(&rest));
                     d.records.push_head(rest);
                     (r, false)
                 }
@@ -1265,6 +1285,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             });
         }
         if let Some(b) = d.last.pop_head() {
+            carry_zeroize(&b, d.last.first().or(d.tail.as_deref()));
             return Some((b, false));
         }
         d.tail.take().map(|b| (b, true))
@@ -1331,10 +1352,9 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             .into_chain()
         };
         let mut m = rec;
-        while let Some(mut b) = m {
-            m = b.m_next.take();
+        while let Some(b) = m {
             self.sbfree(&b);
-            drop(b);
+            m = m_free(b);
         }
     }
 
@@ -1821,6 +1841,52 @@ mod tests {
         let big = sbcreatecontrol(&[1; 300], 1, 0xffff).expect("in a cluster");
         assert!(big.flags() & M_EXT != 0);
         assert!(sbcreatecontrol(&[0; MCLBYTES], 1, 0xffff).is_none());
+    }
+
+    #[test]
+    fn a_wiped_mbuf_passes_its_flag_to_the_rest_of_its_record() {
+        let _g = setup();
+        let sb = sockbuf(8192);
+        let wiped = |m: Option<&Mbuf>| m.is_some_and(|m| m.flags() & M_ZEROIZE != 0);
+        // Records of three mbufs of which the first alone has the flag, as `sosend` leaves a
+        // write; the second record is another's.
+        let append = |flag: u16| {
+            let head = data(b"ab", false);
+            head.m_flags().set(head.flags() | flag);
+            let rest = cat(data(b"cd", false), data(b"ef", false));
+            assert!(sb.lock().sbappendcontrol(Some(rest), head).is_ok());
+        };
+        // sbdrop(), of the last record and of one before it.
+        for others in 0..2 {
+            append(M_ZEROIZE);
+            for _ in 0..others {
+                append(0);
+            }
+            for _ in 0..2 {
+                sb.lock().sbdrop(2);
+                assert!(wiped(sb.lock().data().first()));
+            }
+            sb.lock().sbdrop(2);
+            assert!(!wiped(sb.lock().data().first()), "the next record's own");
+            sb.lock().sbflush();
+        }
+        // A reader's record, as soreceive() takes it.
+        append(M_ZEROIZE);
+        let mut rec = sb.lock().take_first_record().expect("a record");
+        let mut n = 0;
+        while let Some(b) = rec.pop_first() {
+            assert!(wiped(Some(&b)));
+            sb.lock().sbfree(&b);
+            n += 1;
+        }
+        assert_eq!(n, 3);
+        sb.lock().put_back_record(rec);
+        // sbcompress(), which frees an empty mbuf before the next one is linked.
+        let head = data(b"", false);
+        head.m_flags().set(head.flags() | M_ZEROIZE);
+        sb.lock().sbcompress(Some(cat(head, data(b"gh", false))));
+        assert!(wiped(sb.lock().data().first()));
+        sb.lock().sbflush();
     }
 
     #[test]
