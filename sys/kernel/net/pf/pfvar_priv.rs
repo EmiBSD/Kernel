@@ -1148,7 +1148,7 @@ pub(crate) mod testpf {
 
     /// A rule of the configuration `wire`, naming what `f` gives it (no object otherwise).
     pub(crate) fn rule_of(wire: PfRuleWire, f: impl FnOnce(&mut PfRuleHandles)) -> PfRuleRef {
-        let none = || PfPool::new(PfAddrHandle::None, None);
+        let none = || PfPool::new(PfAddrHandle::None, None, 0);
         let mut h = PfRuleHandles {
             src: PfAddrHandle::None,
             dst: PfAddrHandle::None,

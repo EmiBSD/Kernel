@@ -14373,7 +14373,7 @@ notes = "N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layou
 rust = "sys/lib/sysdefs/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with N8.5b"
+notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked; bsd's types of the same names, embedded in its pfr_ktable, stay until N8.7"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
@@ -15258,12 +15258,124 @@ kind = "renamed"
 lz = "sys/net/rtable.rs::sa_equal"
 native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_if.rs"
+crate = "kernel"
+lz = ["sys/net/pf_if.rs"]
+status = "redesigned"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_ALL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL", "sys/bsd/net/pf_if.rs::PFI_ALL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_IFS"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_IFS", "sys/bsd/net/pf_if.rs::PFI_IFS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_ADDR_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ADDR_PL", "sys/bsd/net/pf_if.rs::PFI_ADDR_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_if_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfi_if_compare", "sys/bsd/net/pf_if.rs::pfi_if_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_get"
+native = ["pfi_kif_get", "pfi_kif_insert", "sys/bsd/net/pf_if.rs::pfi_kif_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_key"
+native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_ruleset.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ruleset.rs"]
+status = "redesigned"
+notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; pf_anchor_setup and pf_anchor_copyout are 5c's, pf_remove_anchor 5e's"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
+native = ["pf_init_ruleset", "sys/kernel/net/pf/pfvar.rs::PfRuleset::new", "sys/bsd/net/pf_ruleset.rs::pf_init_ruleset"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_ANCHOR_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHOR_PL", "sys/bsd/net/pf_ruleset.rs::PF_ANCHOR_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_ANCHORS"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHORS", "sys/bsd/net/pf_ruleset.rs::PF_ANCHORS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::PF_MAIN_ANCHOR"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_MAIN_ANCHOR", "sys/bsd/net/pf_ruleset.rs::PF_MAIN_ANCHOR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::strrchr_slash"
+native = ["pf_get_leaf_ruleset", "sys/bsd/net/pf_ruleset.rs::strrchr_slash"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf"
+native = []
+kind = "dropped"
+reason = "the malloc'd copies of a path (rs_malloc, rs_free): the kernel's functions cut the caller's path by slices, so there is no buffer to free or to fail"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_malloc"
+native = []
+kind = "dropped"
+reason = "no path is copied (RsBuf)"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_free"
+native = []
+kind = "dropped"
+reason = "no path is copied (RsBuf)"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_pool_get_anchor"
+native = []
+kind = "dropped"
+reason = "PF_ANCHOR_PL.get_homed with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place of PR_ZERO"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::rs_pool_put_anchor"
+native = []
+kind = "dropped"
+reason = "the drop of the last PfAnchorRef puts the item back"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_anchor_take"
+native = []
+kind = "dropped"
+reason = "PfAnchorRef's clone (PoolArc): the count the C's refcnt_take raises"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::pf_anchor_rele"
+native = []
+kind = "dropped"
+reason = "PfAnchorRef's drop (PoolArc): the last handle puts the anchor back; the main anchor's is held by PF_MAIN_ANCHOR for ever"
+
 [[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485)"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -15453,6 +15565,26 @@ reason = "the states a purge call collects (at most pf_purge_states_collect, 64)
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addr_compare"
 native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare", "sys/bsd/net/pf.rs::pf_addr_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_match_addr"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_match_addr", "sys/bsd/net/pf.rs::pf_match_addr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_addrcpy"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addrcpy", "sys/bsd/net/pf.rs::pf_addrcpy"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_poolmask"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_poolmask", "sys/bsd/net/pf.rs::pf_poolmask"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_addr_inc"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_inc", "sys/bsd/net/pf.rs::pf_addr_inc"]
 kind = "moved"
 
 [[module.fn]]

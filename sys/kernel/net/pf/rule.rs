@@ -193,7 +193,7 @@ pub fn pf_default_rule_init(pf: &mut PfWrite) -> Result<(), Errno> {
         w.rdr.addr.type_ = PF_ADDR_NONE;
         w.nat.addr.type_ = PF_ADDR_NONE;
         w.route.addr.type_ = PF_ADDR_NONE;
-        let none = || PfPool::new(PfAddrHandle::None, None);
+        let none = || PfPool::new(PfAddrHandle::None, None, 0);
         let h = PfRuleHandles {
             src: PfAddrHandle::None,
             dst: PfAddrHandle::None,
@@ -432,7 +432,7 @@ pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
 mod tests {
     use std::vec::Vec;
 
-    use sysdefs::net::pfvar::{PF_ADDR_NONE, PF_OP_NONE};
+    use sysdefs::net::pfvar::{PF_ADDR_NONE, PF_OP_NONE, PfrTable};
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
@@ -522,10 +522,10 @@ mod tests {
     }
 
     fn table(n: u8) -> PfrKtableRef {
-        let mut name = [0u8; 32];
-        name[0] = n;
+        let mut t = PfrTable::zeroed();
+        t.pfrt_name[0] = n;
         PFR_KTABLE_PL
-            .get_homed(PR_WAITOK, || PfrKtable::new(name, [0; 1024]))
+            .get_homed(PR_WAITOK, || PfrKtable::new(&t))
             .unwrap()
     }
 

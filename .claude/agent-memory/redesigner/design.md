@@ -565,3 +565,5 @@ metadata:
 - A C struct overflow "fixed" by bounding a copy: check the C's field order and import order before claiming the reply keeps the C's layout (in `struct tdb` an overlong `tdb_dst` rewrites `tdb_src`, imported first) (N8.6a review).
 - Choosing between two `&mut T<'_>` parameters with a `match` fails (`&mut` is invariant in the inner lifetime): do the work in a closure taking `&mut T<'_>` and call it on either arm (N8.5e).
 - A C value whose configuration is immutable but whose few words are changed under readers (pf_default_rule's timeouts): the object stays immutable, the words a static of `AtomicCell`s read by one accessor that knows the exception (N8.5e).
+- A child that owns its parent's handle (pf's anchors) frees a detached chain nested on one drop, and a pinned element may have no `Drop` of its own: make the parent a cell of the lock and `take()` it at the removal, so an object off its index holds no other; a climb that is careful with its own handles does not cover the other holders (N8.5b).
+- A C "still alive" panic in a free function becomes a newtype of the not yet shared handle (`PfiKifNew`), taken by the insert and by the free (N8.5b).

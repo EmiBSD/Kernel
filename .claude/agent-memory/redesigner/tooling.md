@@ -725,3 +725,6 @@ metadata:
 - A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
 - A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
 - To commit a finished multi-file tree one module at a time: keep final copies in the scratch dir, restore `mod.rs` and `lineage.toml` from HEAD, and let one script put back each module's file, `mod` line and lineage block; run `just cargo fmt --all -- --check` before each commit, since the hook refuses and the next steps pile up on the index (N8.5e).
+- `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
+- `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
+- A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).

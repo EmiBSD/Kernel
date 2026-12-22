@@ -461,3 +461,4 @@ metadata:
 - `ip_randomid` spins for ever while its table is empty (it never returns 0): a fixture whose code builds an IPv4 header calls `ip_randomid_init` once (`std::sync::Once`), as `in_pcb`'s and `pf::pd::testpd`'s do (N8.5e).
 - A test that spins keeps the machine lock for the whole session: run `cargo test` through a wrapper with a time limit; `sample <pid> 1` names the spinning function in one second (N8.5e).
 - pf's key lists put if-bound states at the head, so with `testpf::kif` (never `PFI_ALL`) the last state attached is the first found (N8.5e).
+- macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).

@@ -50,9 +50,10 @@
 /* <CODE> */
 //! `<net/pfvar.h>`'s plain ioctl interface, the part of the packet filter's header that
 //! `pfctl(8)`, `pflogd(8)`, `tcpdump(8)` and `authpf(8)` share with the kernel and that holds no
-//! kernel object: `struct pf_addr`, the address and statistics records of pf's tables (`struct
-//! pfr_addr`, `struct pfr_astats`), the fingerprint (`struct pf_osfp_ioctl`), the state as
-//! `pfsync(4)` and `DIOCGETSTATE(S)` carry it (`struct pfsync_state` and its parts), the
+//! kernel object: `struct pf_addr`, the address, table and statistics records of pf's tables
+//! (`struct pfr_addr`, `pfr_astats`, `pfr_table`, `pfr_tstats`), the fingerprint (`struct
+//! pf_osfp_ioctl`), the state as `pfsync(4)` and `DIOCGETSTATE(S)` carry it (`struct
+//! pfsync_state` and its parts), the
 //! `struct pfioc_*` arguments whose members are integers, the constants their members need,
 //! and the `DIOC*` numbers whose argument is one of them, an integer or none; and (N8.5a) the
 //! header's constants and the wire images of the five structures that are also kernel objects
@@ -105,7 +106,11 @@
 //!   `PfRuleUid`, `PfRuleGid`, ...), `abi_pod!` with the C's sizes and offsets checked at
 //!   compile time; the kernel's objects (`kernel::net::pf`) hold one or translate to and from
 //!   it. The `struct pfioc_*` that carry them and their `DIOC*` numbers move with pf's ioctl
-//!   (N8.5b).
+//!   (N8.5h).
+//! - N8.5b: `struct pfr_table` and `struct pfr_tstats` ([`PfrTable`], [`PfrTstats`]) as plain
+//!   images, what the kernel's tables (`kernel::net::pf`) copy in and out whole; `bsd`'s, which
+//!   its `struct pfr_ktable` embeds with `Cell`s and atomics, stay beside them until N8.7.
+//!   `struct pfioc_table` and the 16 `DIOCR*` numbers that carry them are pf's ioctl's (N8.5h).
 
 use crate::base::ioccom::{_io, _iow, _iowr};
 use crate::base::syslimits::PATH_MAX;
@@ -550,6 +555,97 @@ crate::abi_pod!(PfrAstats {
     pfras_bytes: [[u64; PFR_OP_ADDR_MAX]; PFR_DIR_MAX],
     pfras_tzero: Time,
 });
+
+/// `struct pfr_table`: a table's anchor, name and flags, as `DIOCR*TABLES` carries them and
+/// as every table request names its table.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PfrTable {
+    /// `pfrt_anchor`.
+    pub pfrt_anchor: [u8; PATH_MAX],
+    /// `pfrt_name`.
+    pub pfrt_name: [u8; PF_TABLE_NAME_SIZE],
+    /// `pfrt_flags`: `PFR_TFLAG_*`.
+    pub pfrt_flags: u32,
+    /// `pfrt_fback`: `PFR_FB_*`.
+    pub pfrt_fback: u8,
+    /// A hole the C compiler leaves.
+    pub _pad: [u8; 3],
+}
+
+crate::abi_pod!(PfrTable {
+    pfrt_anchor: [u8; PATH_MAX],
+    pfrt_name: [u8; PF_TABLE_NAME_SIZE],
+    pfrt_flags: u32,
+    pfrt_fback: u8,
+    _pad: [u8; 3],
+});
+
+impl PfrTable {
+    /// All zero.
+    pub const fn zeroed() -> Self {
+        Self {
+            pfrt_anchor: [0; PATH_MAX],
+            pfrt_name: [0; PF_TABLE_NAME_SIZE],
+            pfrt_flags: 0,
+            pfrt_fback: 0,
+            _pad: [0; 3],
+        }
+    }
+}
+
+/// `struct pfr_tstats`: a table with its counters (`DIOCRGETTSTATS`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PfrTstats {
+    /// `pfrts_t`.
+    pub pfrts_t: PfrTable,
+    /// `pfrts_packets[PFR_DIR_MAX][PFR_OP_TABLE_MAX]`.
+    pub pfrts_packets: [[u64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrts_bytes[PFR_DIR_MAX][PFR_OP_TABLE_MAX]`.
+    pub pfrts_bytes: [[u64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    /// `pfrts_match`.
+    pub pfrts_match: u64,
+    /// `pfrts_nomatch`.
+    pub pfrts_nomatch: u64,
+    /// `pfrts_tzero`.
+    pub pfrts_tzero: Time,
+    /// `pfrts_cnt`.
+    pub pfrts_cnt: i32,
+    /// `pfrts_refcnt[PFR_REFCNT_MAX]`.
+    pub pfrts_refcnt: [i32; PFR_REFCNT_MAX],
+    /// A hole the C compiler leaves.
+    pub _pad: [u8; 4],
+}
+
+crate::abi_pod!(PfrTstats {
+    pfrts_t: PfrTable,
+    pfrts_packets: [[u64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    pfrts_bytes: [[u64; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+    pfrts_match: u64,
+    pfrts_nomatch: u64,
+    pfrts_tzero: Time,
+    pfrts_cnt: i32,
+    pfrts_refcnt: [i32; PFR_REFCNT_MAX],
+    _pad: [u8; 4],
+});
+
+impl PfrTstats {
+    /// All zero.
+    pub const fn zeroed() -> Self {
+        Self {
+            pfrts_t: PfrTable::zeroed(),
+            pfrts_packets: [[0; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+            pfrts_bytes: [[0; PFR_OP_TABLE_MAX]; PFR_DIR_MAX],
+            pfrts_match: 0,
+            pfrts_nomatch: 0,
+            pfrts_tzero: 0,
+            pfrts_cnt: 0,
+            pfrts_refcnt: [0; PFR_REFCNT_MAX],
+            _pad: [0; 4],
+        }
+    }
+}
 
 /// `struct pfioc_natlook`.
 #[repr(C)]
@@ -3528,6 +3624,24 @@ const _: () = {
     assert!(offset_of!(PfrAstats, pfras_packets) == 56);
     assert!(offset_of!(PfrAstats, pfras_bytes) == 104);
     assert!(offset_of!(PfrAstats, pfras_tzero) == 152);
+
+    assert!(size_of::<PfrTable>() == 1064 && align_of::<PfrTable>() == 4);
+    assert!(offset_of!(PfrTable, pfrt_anchor) == 0);
+    assert!(offset_of!(PfrTable, pfrt_name) == 1024);
+    assert!(offset_of!(PfrTable, pfrt_flags) == 1056);
+    assert!(offset_of!(PfrTable, pfrt_fback) == 1060);
+    assert!(offset_of!(PfrTable, _pad) == 1061);
+
+    assert!(size_of::<PfrTstats>() == 1232 && align_of::<PfrTstats>() == 8);
+    assert!(offset_of!(PfrTstats, pfrts_t) == 0);
+    assert!(offset_of!(PfrTstats, pfrts_packets) == 1064);
+    assert!(offset_of!(PfrTstats, pfrts_bytes) == 1128);
+    assert!(offset_of!(PfrTstats, pfrts_match) == 1192);
+    assert!(offset_of!(PfrTstats, pfrts_nomatch) == 1200);
+    assert!(offset_of!(PfrTstats, pfrts_tzero) == 1208);
+    assert!(offset_of!(PfrTstats, pfrts_cnt) == 1216);
+    assert!(offset_of!(PfrTstats, pfrts_refcnt) == 1220);
+    assert!(offset_of!(PfrTstats, _pad) == 1228);
 
     assert!(size_of::<PfiocNatlook>() == 80 && align_of::<PfiocNatlook>() == 2);
     assert!(offset_of!(PfiocNatlook, saddr) == 0);
