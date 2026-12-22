@@ -15260,6 +15260,38 @@ native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_if.rs"
+crate = "kernel"
+lz = ["sys/net/pf_if.rs"]
+status = "redesigned"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_ALL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL", "sys/bsd/net/pf_if.rs::PFI_ALL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_IFS"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_IFS", "sys/bsd/net/pf_if.rs::PFI_IFS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PFI_ADDR_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ADDR_PL", "sys/bsd/net/pf_if.rs::PFI_ADDR_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_if_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfi_if_compare", "sys/bsd/net/pf_if.rs::pfi_if_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_key"
+native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]

@@ -16,10 +16,11 @@
  */
 /* </LICENSES> */
 /* <CODE> */
-//! pf, the packet filter, as the kernel's own (N8.5): its data model first (N8.5a), compiled
-//! beside `bsd`'s running pf and reached by nothing outside this directory until N8.7's flip
-//! (docs/SCAFFOLDING.md).
+//! pf, the packet filter, as the kernel's own (N8.5): its data model first (N8.5a), the
+//! anchors and the interface records (N8.5b), compiled beside `bsd`'s running pf and reached
+//! by nothing outside this directory until N8.7's flip (docs/SCAFFOLDING.md).
 
+pub mod pf_if;
 pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;
