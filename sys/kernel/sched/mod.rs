@@ -2570,7 +2570,6 @@ pub(crate) mod tests {
         type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
-        type SessionG = ();
         type FileGlue = SchedFiles;
         crate::proc_glue_link_types!();
 
@@ -2581,10 +2580,6 @@ pub(crate) mod tests {
         fn sched() -> &'static SchedTables<Self> {
             &SCHED
         }
-
-        fn session_hangup(_sess: &crate::proc::Session<Self>) {}
-        fn session_placed(_sess: &crate::proc::Session<Self>) {}
-        fn session_destroy(_sess: &crate::proc::Session<Self>) {}
 
         fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
             hal::cpu::thread::try_with_current::<Thread<Self>, R>(|p| f(p.map(Pin::get_ref)))

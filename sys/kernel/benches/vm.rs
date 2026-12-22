@@ -80,7 +80,7 @@ use hal::arch::current::vmparam::{MAXSSIZ, USRSTACK, VM_MAXUSER_ADDRESS, VM_MIN_
 use hal::mem::malloc::Malloc;
 use hal::mem::pool::{PoolBackend, RawPool};
 use hal::sync::rwlock::SharedRwlock;
-use kernel::proc::{ProcGlue, ProcTables, Process, Session, Thread};
+use kernel::proc::{ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use kernel::vm::amap::{amap_init, amap_lookup};
 use kernel::vm::anon::{uvm_analloc, uvm_anon_init};
@@ -306,7 +306,6 @@ impl ProcGlue for BenchGlue {
     type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
-    type SessionG = ();
     type FileGlue = BenchFiles;
     kernel::proc_glue_link_types!();
 
@@ -318,9 +317,6 @@ impl ProcGlue for BenchGlue {
         &SCHED
     }
 
-    fn session_hangup(_sess: &Session<Self>) {}
-    fn session_placed(_sess: &Session<Self>) {}
-    fn session_destroy(_sess: &Session<Self>) {}
     fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
         f(None)
     }

@@ -233,7 +233,7 @@ pub fn sys_setsid<G: ProcGlue>(p: &Thread<G>) -> Result<Pid, Errno> {
     let pr = p.process();
     let pid = pr.ps_pid;
 
-    let newsess = crate::proc::session_alloc::<G>(G::SessionG::default());
+    let newsess = crate::proc::session_alloc::<G>();
     let newpgrp = crate::proc::pgrp_alloc::<G>(G::PgrpG::default());
 
     let taken = {

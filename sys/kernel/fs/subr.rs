@@ -1418,13 +1418,24 @@ pub fn vdevgone<G: ProcGlue>(maj: u32, minl: u32, minh: u32, type_: Vtype) {
 
 /// Calculate the total number of references to a special device.
 pub fn vcount<G: ProcGlue>(vp: &'static Vnode<G>) -> i32 {
+    vcount_of(vp, |vq| vq.usecount() as i32)
+}
+
+/// [`vcount`] without the use counts of the `/dev/tty` calls at work on the device: what the C
+/// counts, whose calls hold none (`spec_close`, for a terminal).
+pub(super) fn vcount_less_ctty<G: ProcGlue>(vp: &'static Vnode<G>) -> i32 {
+    vcount_of(vp, |vq| vq.usecount() as i32 - vq.ctty_calls() as i32)
+}
+
+/// The sum of `refs` over `vp` and its aliases ([`vcount`]'s walk).
+fn vcount_of<G: ProcGlue>(vp: &'static Vnode<G>, refs: fn(&Vnode<G>) -> i32) -> i32 {
     loop {
         // loop:
         if vp.flag() & VALIASED == 0 {
-            return vp.usecount() as i32;
+            return refs(vp);
         }
         let Some(bucket) = vp.with_specinfo(Specinfo::hashchain).flatten() else {
-            return vp.usecount() as i32;
+            return refs(vp);
         };
         let (rdev, vt) = (vp.rdev(), vp.vtype());
         let (count, gone) = {
@@ -1440,7 +1451,7 @@ pub fn vcount<G: ProcGlue>(vp: &'static Vnode<G>) -> i32 {
                     gone = Some(vq);
                     break;
                 }
-                count += vq.usecount() as i32;
+                count += refs(vq);
             }
             (count, gone)
         };

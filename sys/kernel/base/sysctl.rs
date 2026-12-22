@@ -3015,7 +3015,7 @@ mod tests {
         crate::proc::enternewpgrp(
             &pr,
             crate::proc::pgrp_alloc::<Procs>(()),
-            Some(crate::proc::session_alloc::<Procs>(())),
+            Some(crate::proc::session_alloc::<Procs>()),
         );
         pr.set_comm(b"test");
         {
