@@ -778,3 +778,9 @@ metadata:
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
+- The exact list of `[[module.fn]]` rows a new kernel module needs: delete `bsd`'s row in a copy of `lineage.toml`, run `lz check`, read its errors, restore it; then write the rows before the switch commit (N8.4b).
+- Deleting an unused type of an `adapted` module (`SmrPtr` of `sys/bsd/sys/smr.rs`) costs one fn row per LZ method, in the module that redesigned it, when the methods were renamed there; `lz check` names each one (N8.4b).
+- After deleting a `bsd` file, list the `bsd` functions it called that nobody calls now: `pub` hides them from the compiler's dead code lint; a loop of `grep -w` over its call names finds them (seven for if_wg, N8.4b).
+- The guard hook reads a command's text: a `reference/` path beside a redirection or a write command is refused even when the write goes to the scratchpad. Read `reference/` in a command of its own (N8.4b).
+- `smoke2 --root tree --kernel <path>` boots any kernel on the tree's root: copy main's `target/<arch>/debug/bsd` to the scratchpad for a before and after without a second build (check with `nm` that it holds the old module) (N8.4b).
+- A type alias of LZ that a trait absorbs needs a `merged` fn row, and gate every commit on a width check of the message (`awk 'length>72'`) before `git commit`: an amend is not allowed (N8.4b).

@@ -81,3 +81,5 @@ date	brief	model	in_tokens	out_tokens	cost_usd	seconds	finish	file
 20261222	5g0-handleword/BRIEF.md	~openai/gpt-sol-latest	13003	951	0.0420	19	stop	20261222-055451-openai_gpt-sol-latest.md
 20261222	4a-noise/BRIEF.md	google/gemini-4-argon	33163	2195	0.1766	29	stop	20261222-062450-google_gemini-4-argon.md
 20261222	4a-noise/BRIEF.md	~openai/gpt-sol-latest	24215	1071	0.0712	25	stop	20261222-062450-openai_gpt-sol-latest.md
+20261222	insight/BRIEF.md	google/gemini-4-argon	13054	5679	0.1658	109	stop	20261222-112021-google_gemini-4-argon.md
+20261222	insight/BRIEF.md	~openai/gpt-sol-latest	9972	1596	0.0409	34	stop	20261222-112021-openai_gpt-sol-latest.md

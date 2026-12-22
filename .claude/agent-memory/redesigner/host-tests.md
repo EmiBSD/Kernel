@@ -516,3 +516,10 @@ metadata:
 - A comparison of two copies that allows a known difference says when it must be there, checks what it is (here the wrong checksum on one side, the right one on the other) and counts it: allowed without the count, a fix that never runs passes (N8.5f).
 - A differential test's coverage counts what each input had, never what came out: a tag stays in the SA, so one tagged message satisfied a count of tags for the whole run. Start the two copies from the same random state too (flags), or an import that clears nothing passes (N8.6b3's review).
 - `testutil::printf_count` counts the whole process: a test that expects "one more" fails when another prints the same line meanwhile (`usbdi`'s descriptor iterator against its own random walk, 1 run of 2); `printf_count_here` is the thread's (N8.6b3).
+- `hal::cpu::ncpus()` is MAXCPUS (64) on the host and `taskq_create` queues get real threads: a per-CPU queue sized by it starts 64 threads a test; cap it with `cfg!(test)` and say so in the code (N8.4b).
+- The kernel tests' locks are taken in one order, the clock's (`tc`), the timeouts', then `testutil::MEMORY`: another order deadlocks two tests that each pass alone (N8.4b).
+- The test clock is frozen: two handshakes of one peer in a test need `advance_uptime` between them (REJECT_INTERVAL), or the second is dropped as a flood (N8.4b).
+- A socket test of a kernel protocol needs the test domain's first protocol to be IP's for `SO_RTABLE`, and `m_devget(&[])` answers None: make the empty packet with `m_gethdr` (N8.4b).
+- An SMR release that itself defers another needs `idle()` inside `with_smr_thread` before `nout` is back (N8.4b).
+- A fixture's `finish` that asserts every pool it used is back to its count at `setup` finds each leaked handle at the test that leaks it; without it the peer's cycle showed only in a later test (N8.4b).
+- When a `bsd` adapter goes with its last caller, look whether the kernel's function has a test of its own: `mq_push` had only the adapter's (N8.4b).
