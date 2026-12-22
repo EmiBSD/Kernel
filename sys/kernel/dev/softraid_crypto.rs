@@ -334,7 +334,7 @@ impl CryptoIo {
     /// `None` for a block no key covers.
     fn session(&self, blkno: Daddr) -> Option<(u64, &[u8])> {
         let keyndx = usize::try_from(blkno >> SR_CRYPTO_KEY_BLKSHIFT).ok()?;
-        let key = self.keys.chunks_exact(SR_CRYPTO_KEYBYTES).nth(keyndx)?;
+        let key = self.keys.as_chunks::<SR_CRYPTO_KEYBYTES>().0.get(keyndx)?;
         Some((*self.sid.get(keyndx)?, key))
     }
 }
@@ -1154,7 +1154,7 @@ fn key_disk_save<G: ProcGlue>(
         i.ssd_size = 0;
         strlcpy(&mut i.ssd_vendor, b"OPENBSD");
         strlcpy(&mut i.ssd_product, b"SR KEYDISK");
-        let _ = snprintf(&mut i.ssd_revision, format_args!("{:03}", SR_META_VERSION));
+        let _ = snprintf(&mut i.ssd_revision, format_args!("{SR_META_VERSION:03}"));
     }
     m.md.ssd_ondisk = 0;
 
@@ -1446,14 +1446,12 @@ pub fn sr_crypto_alloc_resources_internal(
     let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
     let st = crypto.state.read();
     for (i, key) in st.key.iter().enumerate().take(num_keys) {
-        match crypto_newsession(&[Cryptoini::new(alg, klen, key)], 0) {
-            Ok(s) => sid[i] = s,
-            Err(_) => {
-                drop(st);
-                sr_crypto_free_sessions(&mut sid);
-                return Err(Errno::EINVAL);
-            }
-        }
+        let Ok(s) = crypto_newsession(&[Cryptoini::new(alg, klen, key)], 0) else {
+            drop(st);
+            sr_crypto_free_sessions(&mut sid);
+            return Err(Errno::EINVAL);
+        };
+        sid[i] = s;
     }
     let plain = st.key.as_flattened();
     let len = num_keys * SR_CRYPTO_KEYBYTES;
@@ -1533,7 +1531,7 @@ pub fn sr_crypto_ioctl_internal<G: ProcGlue>(
     bd: &mut BiocDiscipline,
 ) -> Result<(), Errno> {
     let hint = scr_meta_ref(&sd.meta.read()).map(|meta| meta.scm_kdfhint);
-    sr_crypto_ioctl_cmd(bd, hint, |kdfinfo1, kdfinfo2| {
+    sr_crypto_ioctl_cmd(bd, hint.as_ref(), |kdfinfo1, kdfinfo2| {
         let mut m = sd.meta.write();
         {
             let st = crypto.state.read();
@@ -1553,7 +1551,7 @@ pub fn sr_crypto_ioctl_internal<G: ProcGlue>(
 /// `EPERM`; the copies of the user's structures are wiped on every return.
 fn sr_crypto_ioctl_cmd(
     bd: &BiocDiscipline,
-    hint: Option<[u8; SR_CRYPTO_KDFHINTBYTES]>,
+    hint: Option<&[u8; SR_CRYPTO_KDFHINTBYTES]>,
     rekey: impl FnOnce(&mut SrCryptoKdfinfo, &mut SrCryptoKdfinfo) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let mut kdfpair: SrCryptoKdfpair = zeroed();
@@ -2588,31 +2586,31 @@ mod tests {
         bd.bd_cmd = SR_IOCTL_GET_KDFHINT;
         bd.bd_data = UHINT;
         bd.bd_size = 16;
-        assert_eq!(sr_crypto_ioctl_cmd(&bd, Some(hint), never), Ok(()));
+        assert_eq!(sr_crypto_ioctl_cmd(&bd, Some(&hint), never), Ok(()));
         let out = user_bytes(UHINT, SR_CRYPTO_KDFHINTBYTES).unwrap();
         assert_eq!(out[..16], hint[..16]);
         assert!(out[16..].iter().all(|&b| b == 0));
         bd.bd_size = SR_CRYPTO_KDFHINTBYTES as u32 + 1;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         bd.bd_size = 16;
         bd.bd_data = 0;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         bd.bd_data = USER_BASE + USER_LEN - 8;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         bd.bd_data = UHINT;
         assert_eq!(sr_crypto_ioctl_cmd(&bd, None, never), Err(Errno::EPERM));
         bd.bd_cmd = 0x77;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
 
@@ -2630,38 +2628,38 @@ mod tests {
         bd.bd_data = UPAIR;
         bd.bd_size = KDFPAIR_SIZE as u32;
         let mut seen = None;
-        let rv = sr_crypto_ioctl_cmd(&bd, Some(hint), |a, b| {
+        let rv = sr_crypto_ioctl_cmd(&bd, Some(&hint), |a, b| {
             seen = Some((a.maskkey, b.maskkey));
             Ok(())
         });
         assert_eq!(rv, Ok(()));
         assert_eq!(seen, Some((MASK_A, MASK_B)));
         for e in [Errno::EPERM, Errno::EIO, Errno::EINVAL] {
-            let rv = sr_crypto_ioctl_cmd(&bd, Some(hint), |_, _| Err(e));
+            let rv = sr_crypto_ioctl_cmd(&bd, Some(&hint), |_, _| Err(e));
             assert_eq!(rv, Err(Errno::EPERM));
         }
         bd.bd_size = KDFPAIR_SIZE as u32 + 1;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         bd.bd_size = KDFPAIR_SIZE as u32;
         pair.kdfsize2 = KDFINFO_SIZE as u32 + 1;
         put_user(UPAIR, pair.as_bytes());
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         pair.kdfsize2 = KDFINFO_SIZE as u32;
         pair.kdfinfo1 = 0;
         put_user(UPAIR, pair.as_bytes());
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
         bd.bd_data = 0;
         assert_eq!(
-            sr_crypto_ioctl_cmd(&bd, Some(hint), never),
+            sr_crypto_ioctl_cmd(&bd, Some(&hint), never),
             Err(Errno::EPERM)
         );
     }

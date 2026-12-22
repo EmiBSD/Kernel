@@ -131,14 +131,13 @@ pub fn sr_raid1_discipline_init() -> DisciplineKind {
 }
 
 /// `sr_raid1_assemble`: `sr_raid1_init` of the volume read from its chunks.
-pub(crate) fn sr_raid1_assemble(sd: &Discipline) -> Result<(), Errno> {
-    sr_raid1_init(sd, &sd.meta.read().md)
+pub(crate) fn sr_raid1_assemble(sd: &Discipline) {
+    sr_raid1_init(sd, &sd.meta.read().md);
 }
 
 /// `sr_raid1_init`: the ccb budget, one per chunk, from the metadata `md`.
-pub(crate) fn sr_raid1_init(sd: &Discipline, md: &SrMetadata) -> Result<(), Errno> {
+pub(crate) fn sr_raid1_init(sd: &Discipline, md: &SrMetadata) {
     sd.set_max_ccb_per_wu(md.ssdi().ssd_chunk_no);
-    Ok(())
 }
 
 /// Whether a chunk may go from `old_state` to `new_state` (`BIOC_SD*`); `old_state ==
@@ -373,7 +372,8 @@ impl SrDiscipline for Raid1 {
         }
         let mut m = sd.meta.write();
         m.md.ssdi_mut().ssd_size = coerced_size;
-        sr_raid1_init(sd, &m.md)
+        sr_raid1_init(sd, &m.md);
+        Ok(())
     }
 
     /// `sr_raid1_assemble`.
@@ -385,7 +385,8 @@ impl SrDiscipline for Raid1 {
         _no_chunk: usize,
         _data: Option<&[u8]>,
     ) -> Result<(), Errno> {
-        sr_raid1_assemble(sd)
+        sr_raid1_assemble(sd);
+        Ok(())
     }
 
     /// `sr_raid1_set_chunk_state`.

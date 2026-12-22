@@ -187,7 +187,7 @@ pub fn sr_raid1c_create<G: ProcGlue>(
     {
         let mut m = sd.meta.write();
         m.md.ssdi_mut().ssd_size = coerced_size;
-        sr_raid1_init(sd, &m.md)?;
+        sr_raid1_init(sd, &m.md);
     }
 
     sr_crypto_meta_create::<G>(sd, ss, crypto, bc)
@@ -233,7 +233,7 @@ pub fn sr_raid1c_assemble<G: ProcGlue>(
         }
     }
 
-    sr_raid1_assemble(sd)?;
+    sr_raid1_assemble(sd);
 
     sr_crypto_set_key::<G>(sd, ss, crypto, bc, data)
 }
