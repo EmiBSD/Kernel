@@ -10659,6 +10659,7 @@ mod tests {
     // synthetic packets: pass and block by IPv6
     // source prefix, a state created by an outbound ICMPv6 echo that lets the reply in, and the
     // IPv6 fragment cache of `pf_normalize_ip6`.
+    // The `diff_*` tests compare the kernel's pf (`sys/kernel/net/pf/`, N8.5e) with this copy.
 
     use std::boxed::Box;
     use std::format;
@@ -10869,6 +10870,296 @@ mod tests {
         // A router advertisement has no IPv4 counterpart.
         pd.hdr_bytes()[0] = ND_ROUTER_ADVERT;
         assert_eq!(pf_translate_icmp_af(&mut pd, AF_INET, PfLoc::Hdr(0)), -1);
+    }
+
+    /// A seeded generator (splitmix64) for the `diff_*` tests, which compare the functions of
+    /// `sys/kernel/net/pf/` (N8.5e) with these over the same operands until N8.7 deletes these
+    /// (docs/SCAFFOLDING.md).
+    struct DiffRng(u64);
+
+    impl DiffRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// A word that is often 0 or all ones, where the checksums' cases are.
+        fn word(&mut self) -> u16 {
+            match self.next() % 6 {
+                0 => 0,
+                1 => 0xffff,
+                _ => self.next() as u16,
+            }
+        }
+
+        fn addr(&mut self) -> PfAddr {
+            let mut a = PfAddr::zeroed();
+            for b in a.addr8.chunks_exact_mut(2) {
+                b.copy_from_slice(&self.word().to_ne_bytes());
+            }
+            a
+        }
+    }
+
+    /// The protocols the checksums and the hash tell apart, and one they do not.
+    const DIFF_PROTOS: [u8; 5] = [
+        IPPROTO_TCP as u8,
+        IPPROTO_UDP as u8,
+        IPPROTO_ICMP as u8,
+        crate::netinet::in_::IPPROTO_ICMPV6 as u8,
+        47,
+    ];
+
+    #[test]
+    fn diff_pf_cksum_fixup() {
+        use kernel::net::pf::cksum;
+        let mut r = DiffRng(1);
+        for _ in 0..200_000 {
+            let proto = DIFF_PROTOS[r.next() as usize % DIFF_PROTOS.len()];
+            let (c, was, now) = (r.word(), r.word(), r.word());
+            let (mut ours, mut lz) = (c, c);
+            cksum::pf_cksum_fixup(&mut ours, was, now, proto);
+            pf_cksum_fixup(&mut lz, was, now, proto);
+            assert_eq!(ours, lz, "{c:04x} {was:04x} {now:04x} {proto}");
+
+            let (a, an) = (r.addr(), r.addr());
+            for af in [AF_INET, AF_INET6] {
+                let (mut ours, mut lz) = (c, c);
+                cksum::pf_cksum_fixup_a(&mut ours, &a, &an, af, proto);
+                pf_cksum_fixup_a(&mut lz, &a, &an, af, proto);
+                assert_eq!(ours, lz, "{c:04x} {a:?} {an:?} {af} {proto}");
+            }
+            let (mut ours, mut lz) = (c, c);
+            cksum::pf_cksum_uncover(&mut ours, was, proto);
+            pf_cksum_uncover(&mut lz, was, proto);
+            assert_eq!(ours, lz);
+            cksum::pf_cksum_cover(&mut ours, now, proto);
+            pf_cksum_cover(&mut lz, now, proto);
+            assert_eq!(ours, lz);
+        }
+    }
+
+    #[test]
+    fn diff_pf_icmp_mapping() {
+        use crate::netinet::icmp6::{
+            MLD_LISTENER_QUERY, MLD_LISTENER_REPORT, ND_NEIGHBOR_ADVERT, ND_NEIGHBOR_SOLICIT,
+        };
+        use hal::user::pod_from_bytes;
+        use kernel::net::pf::pd as kpd;
+        use kernel::net::pf::translate as ktr;
+
+        let mut r = DiffRng(2);
+        for round in 0..32 {
+            for (af, type_) in [AF_INET, AF_INET6]
+                .into_iter()
+                .flat_map(|af| (0..=u8::MAX).map(move |t| (af, t)))
+            {
+                let mut b = [0u8; 28];
+                for x in &mut b {
+                    *x = r.next() as u8;
+                }
+                b[0] = type_;
+                let mut pd = PfPdesc::new();
+                pd.af = af;
+                pd.hdr_bytes()[..24].copy_from_slice(&b[..24]);
+                let kd = kpd::PfPdesc {
+                    af,
+                    hdr: match (af, type_) {
+                        (AF_INET, _) => kpd::PfPdescHdr::Icmp(pod_from_bytes(&b).unwrap()),
+                        (_, MLD_LISTENER_QUERY | MLD_LISTENER_REPORT) => {
+                            kpd::PfPdescHdr::Mld(pod_from_bytes(&b).unwrap())
+                        }
+                        (_, ND_NEIGHBOR_SOLICIT | ND_NEIGHBOR_ADVERT) => {
+                            kpd::PfPdescHdr::NdNs(pod_from_bytes(&b).unwrap())
+                        }
+                        _ => kpd::PfPdescHdr::Icmp6(pod_from_bytes(&b).unwrap()),
+                    },
+                    ..kpd::PfPdesc::default()
+                };
+                let (mut dir, mut id, mut vtype) = (0, 0, 0);
+                let other = pf_icmp_mapping(&pd, type_, &mut dir, &mut id, &mut vtype);
+                let m = ktr::pf_icmp_mapping(&kd, type_);
+                assert_eq!(
+                    (
+                        m.other_state,
+                        i32::from(m.icmp_dir),
+                        m.virtual_id,
+                        m.virtual_type
+                    ),
+                    (other, dir, id, vtype),
+                    "round {round} af {af} type {type_}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diff_pf_pkt_hash() {
+        use kernel::net::pf::pd as kpd;
+        // Without the system's key every hash is 0, on both sides.
+        kernel::testutil::stoeplitz_key();
+        let mut r = DiffRng(3);
+        let mut seen = [0u16; 2];
+        for _ in 0..100_000 {
+            let (s, d) = (r.addr(), r.addr());
+            let (sp, dp) = (r.word(), r.word());
+            let proto = DIFF_PROTOS[r.next() as usize % DIFF_PROTOS.len()];
+            // One bit of an address, and one of a port.
+            let byte = r.next() as usize % 16;
+            let mut t = s;
+            t.addr8[byte] ^= 1 << (r.next() % 8);
+            let tp = sp ^ (1 << (r.next() % 16));
+            let ports = [IPPROTO_TCP as u8, IPPROTO_UDP as u8].contains(&proto);
+            for (i, af) in [AF_INET, AF_INET6].into_iter().enumerate() {
+                let h = pf_pkt_hash(af, proto, &s, &d, sp, dp);
+                assert_eq!(kpd::pf_pkt_hash(af, proto, &s, &d, sp, dp), h);
+                seen[i] |= h;
+                // The key's matrix is invertible: what is hashed changes the hash.
+                let addr = kpd::pf_pkt_hash(af, proto, &t, &d, sp, dp);
+                assert_eq!(addr, pf_pkt_hash(af, proto, &t, &d, sp, dp));
+                assert_eq!(addr != h, af == AF_INET6 || byte < 4);
+                let port = kpd::pf_pkt_hash(af, proto, &s, &d, tp, dp);
+                assert_eq!(port, pf_pkt_hash(af, proto, &s, &d, tp, dp));
+                assert_eq!(port != h, ports);
+            }
+        }
+        assert!(seen.iter().all(|&h| h != 0), "{seen:x?}");
+    }
+
+    #[test]
+    fn diff_pf_match() {
+        use kernel::net::pf::rule as kr;
+        let mut r = DiffRng(4);
+        // Operands close together, so that every operator meets less, equal and greater, and
+        // the unknown user and group.
+        let pick = |r: &mut DiffRng| match r.next() % 8 {
+            0 => u32::MAX,
+            1 => u32::MAX - 1,
+            n => n as u32,
+        };
+        for _ in 0..200_000 {
+            let op = (r.next() % 12) as u8;
+            let (a1, a2, p) = (pick(&mut r), pick(&mut r), pick(&mut r));
+            assert_eq!(kr::pf_match(op, a1, a2, p), pf_match(op, a1, a2, p));
+            assert_eq!(kr::pf_match_uid(op, a1, a2, p), pf_match_uid(op, a1, a2, p));
+            assert_eq!(kr::pf_match_gid(op, a1, a2, p), pf_match_gid(op, a1, a2, p));
+            let (q1, q2, q) = (r.word(), r.word(), r.word());
+            assert_eq!(
+                kr::pf_match_port(op, q1, q2, q),
+                pf_match_port(op, q1, q2, q)
+            );
+            let (b, e, a) = (r.addr(), r.addr(), r.addr());
+            for af in [AF_INET, AF_INET6] {
+                assert_eq!(
+                    kr::pf_match_addr_range(&b, &e, &a, af),
+                    pf_match_addr_range(&b, &e, &a, af)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diff_pf_addr_wrap_neq() {
+        // The operands that name no object: a table and an interface are compared by the
+        // handles beside them, which these do not have.
+        use kernel::net::pf::pfvar::PfAddrHandle;
+        use kernel::net::pf::rule as kr;
+        use sysdefs::net::pfvar::PfAddrWrapWire;
+
+        let types = [
+            PF_ADDR_ADDRMASK,
+            PF_ADDR_RANGE,
+            PF_ADDR_NONE,
+            PF_ADDR_NOROUTE,
+            PF_ADDR_URPFFAILED,
+            PF_ADDR_RTLABEL,
+        ];
+        let mut r = DiffRng(5);
+        let mut differ = 0;
+        for _ in 0..2_000 {
+            // Two operands with few different bits, often none.
+            let base = (r.addr(), r.addr());
+            let mk = |r: &mut DiffRng| {
+                let (mut a, mut m) = base;
+                if r.next().is_multiple_of(4) {
+                    a.addr8[r.next() as usize % 16] ^= 1;
+                }
+                if r.next().is_multiple_of(4) {
+                    m.addr8[r.next() as usize % 16] ^= 1;
+                }
+                (types[(r.next() % 7).min(5) as usize], a, m)
+            };
+            let (mut ts, mut wires, mut wraps) = (std::vec![], std::vec![], std::vec![]);
+            for _ in 0..2 {
+                let (t, a, m) = mk(&mut r);
+                let mut w = PfAddrWrapWire {
+                    type_: t,
+                    ..PfAddrWrapWire::default()
+                };
+                w.v.set_addr(&a);
+                w.v.set_mask(&m);
+                let l: &'static PfAddrWrap = Box::leak(Box::new(PfAddrWrap::zeroed()));
+                let mut v = l.v.get();
+                v.set_addr(&a);
+                v.set_mask(&m);
+                l.v.set(v);
+                l.type_.set(t);
+                ts.push(t);
+                wires.push(w);
+                wraps.push(l);
+            }
+            let lz = pf_addr_wrap_neq(wraps[0], wraps[1]);
+            let none = &PfAddrHandle::None;
+            assert_eq!(
+                kr::pf_addr_wrap_neq(&wires[0], none, &wires[1], none),
+                lz,
+                "{ts:?} {wires:?}"
+            );
+            differ += u32::from(lz);
+        }
+        assert!((1..2_000).contains(&differ));
+    }
+
+    #[test]
+    fn diff_pf_thresholds() {
+        use crate::net::pfvar::PfThreshold;
+        use kernel::net::pf::pfvar::PfThresholdCell;
+        use kernel::net::pf::src_node as ks;
+
+        let (lz, ours) = (PfThreshold::zeroed(), PfThresholdCell::default());
+        pf_init_threshold(&lz, 100, 86_400);
+        ks::pf_init_threshold(&ours, 100, 86_400);
+        assert_eq!(ours.limit.get(), lz.limit.get());
+        assert_eq!(ours.seconds.get(), lz.seconds.get());
+        assert_eq!(ours.count.get(), lz.count.get());
+
+        let mut r = DiffRng(6);
+        for _ in 0..100_000 {
+            let seconds = [0, 1, 5, 60, 86_400, u32::MAX][r.next() as usize % 6];
+            let count = (r.next() % 10_000_000) as u32;
+            // The time since the last event: around the window, or far from it.
+            let ago = match r.next() % 3 {
+                0 => seconds.wrapping_add((r.next() % 3) as u32).wrapping_sub(1),
+                1 => (r.next() % 100) as u32,
+                _ => r.next() as u32,
+            };
+            let last = (getuptime() as u32).wrapping_sub(ago);
+            lz.seconds.set(seconds);
+            lz.count.set(count);
+            lz.last.set(last);
+            pf_add_threshold(&lz);
+            // The same arithmetic at the time the other read.
+            let kept = ks::pf_threshold_count(seconds, count, last, lz.last.get());
+            assert_eq!(kept, lz.count.get(), "{seconds} {count} {ago}");
+
+            ours.limit.set(count);
+            ours.count.set(kept);
+            lz.limit.set(count);
+            assert_eq!(ks::pf_check_threshold(&ours), pf_check_threshold(&lz));
+        }
     }
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one

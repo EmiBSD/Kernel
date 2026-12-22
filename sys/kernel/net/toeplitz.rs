@@ -554,6 +554,7 @@ mod tests {
 
     #[test]
     fn key_bytes() {
+        crate::testutil::stoeplitz_key();
         let mut key = [0u8; 40];
         stoeplitz_to_key(&mut key);
         let seed = stoeplitz_keyseed.load(Ordering::Relaxed);
@@ -564,10 +565,9 @@ mod tests {
 
     #[test]
     fn the_system_cache_is_the_drawn_keys() {
-        crate::testutil::install(); // arc4random's double
         // Before the boot draws a key every hash is 0 (the C's zeroed static); after, the cache
         // is the one of the odd-parity key it drew, and a second call keeps it.
-        stoeplitz_init();
+        crate::testutil::stoeplitz_key();
         let seed = stoeplitz_keyseed.load(Ordering::Relaxed);
         assert_eq!(parity(seed), 1);
         assert_eq!(*stoeplitz_cache(), cache(seed));
