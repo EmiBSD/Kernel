@@ -152,10 +152,10 @@
 //!   wiped, as in the C.
 //! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
 //!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
-//! - Not here yet, each a visible `unported!`: the other messages about SAs (`SADB_UPDATE`,
-//!   `ADD`, `GET`, `DUMP`; the next commits of N8.6d's run B), the ones about policies
-//!   (`SADB_X_ADDFLOW`, `X_DELFLOW`, `X_ASKPOLICY`) and `pfkeyv2_sysctl` (its run C). Such a
-//!   message is answered with `ENOSYS` in `sadb_msg_errno`.
+//! - Not here yet, each a visible `unported!`: `SADB_GET` and `DUMP` (the next commit of
+//!   N8.6d's run B), the messages about policies (`SADB_X_ADDFLOW`, `X_DELFLOW`,
+//!   `X_ASKPOLICY`) and `pfkeyv2_sysctl` (its run C). Such a message is answered with
+//!   `ENOSYS` in `sadb_msg_errno`.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -186,8 +186,8 @@
 //!   that function makes for each receiver.
 //! - `pfkeyv2_dosend`'s frame is one function and each message type it handles another, which
 //!   changes the [`Reply`] and says how it went (the ones about SAs in `pfkeyv2_sa.rs`);
-//!   `goto ret` and `goto realret` are the one `match` after them. `freeme`, `freeme2` and `freeme3` are one buffer, which the frame
-//!   owns and lends to the handler and the reply.
+//!   `goto ret` and `goto realret` are the one `match` after them. `freeme`, `freeme2` and
+//!   `freeme3` are one buffer, which the frame owns and lends to the handler and the reply.
 //!
 //! The locks an operation takes, against the C's (each a pair of `spl` changes where it is a
 //! mutex):
@@ -231,7 +231,9 @@ use super::pfkeyv2_convert::{ExtSink, ExtSizer, ExtWriter, PfkeyBuf, put};
 use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
-use super::pfkeyv2_sa::{pfkeyv2_delete, pfkeyv2_flush, pfkeyv2_getspi, pfkeyv2_grpspis};
+use super::pfkeyv2_sa::{
+    pfkeyv2_add, pfkeyv2_delete, pfkeyv2_flush, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_update,
+};
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
@@ -839,8 +841,8 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
     let mut reply = Reply::of(&request);
     let handled = match smsg.sadb_msg_type {
         SADB_GETSPI => pfkeyv2_getspi(&request, rdomain, &mut reply, &mut freeme),
-        SADB_UPDATE => Err(unported!("pfkeyv2: SADB_UPDATE")),
-        SADB_ADD => Err(unported!("pfkeyv2: SADB_ADD")),
+        SADB_UPDATE => pfkeyv2_update(&request, rdomain, &mut reply, &mut freeme),
+        SADB_ADD => pfkeyv2_add(&request, rdomain, &mut reply, &mut freeme),
         SADB_DELETE => pfkeyv2_delete(&request, rdomain),
         SADB_GET => Err(unported!("pfkeyv2: SADB_GET")),
         SADB_FLUSH => pfkeyv2_flush(smsg.sadb_msg_satype, rdomain),
@@ -1804,16 +1806,16 @@ pub(crate) mod tests {
             (dst(src(new(SADB_EXPIRE))).build(), Refused),
             (sa(new(SADB_REGISTER)).build(), Refused),
         ];
-        // The messages that nobody answers yet, each with the extensions it must have.
+        // Each with the extensions it must have: an SA that is not there, and the messages
+        // that nobody answers yet (`pfkeyv2_sa.rs` tests the others).
         let mut rng = Rng(0x6d);
-        for ty in [
-            SADB_UPDATE,
-            SADB_ADD,
-            SADB_GET,
-            SADB_DUMP,
-            SADB_X_ADDFLOW,
-            SADB_X_DELFLOW,
-            SADB_X_ASKPOLICY,
+        for (ty, errno) in [
+            (SADB_UPDATE, 3),
+            (SADB_GET, 78),
+            (SADB_DUMP, 78),
+            (SADB_X_ADDFLOW, 78),
+            (SADB_X_DELFLOW, 78),
+            (SADB_X_ASKPOLICY, 78),
         ] {
             let mut b = new(ty);
             for t in 1..=SADB_EXT_MAX as u16 {
@@ -1821,7 +1823,7 @@ pub(crate) mod tests {
                     b = valid_ext(&mut rng, b, t, ty, SADB_SATYPE_ESP);
                 }
             }
-            rows.push((b.build(), Answer(answer(ty, 78, 16))));
+            rows.push((b.build(), Answer(answer(ty, errno, 16))));
         }
 
         for (msg, want) in rows {
