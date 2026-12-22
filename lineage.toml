@@ -2543,8 +2543,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Setkey"
-native = ["AesCtx::new", "AesCtx::set_key"]
-kind = "split"
+native = ["AesCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/aes.rs::AES_Encrypt_ECB"
@@ -2693,8 +2693,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_setkey"
-native = ["CastKey::new", "CastKey::set_key"]
-kind = "split"
+native = ["CastKey::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/cast.rs::cast_encrypt"
@@ -3140,13 +3140,13 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key_enc_only"
-native = ["RijndaelCtx::new_enc_only", "RijndaelCtx::set_key_enc_only"]
-kind = "split"
+native = ["RijndaelCtx::set_key_enc_only"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_set_key"
-native = ["RijndaelCtx::new", "RijndaelCtx::set_key"]
-kind = "split"
+native = ["RijndaelCtx::set_key"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/crypto/rijndael.rs::rijndael_decrypt"
@@ -3185,8 +3185,8 @@ status = "redesigned"
 
 [[module.fn]]
 lz = "sys/crypto/set_key.rs::des_set_key"
-native = ["DesKeySchedule::new", "DesKeySchedule::set_key"]
-kind = "split"
+native = ["DesKeySchedule::set_key"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/lib/crypto/hash/sha1.rs"

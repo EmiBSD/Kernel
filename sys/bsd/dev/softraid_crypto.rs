@@ -761,19 +761,16 @@ pub fn sr_crypto_get_kdf(
     rv
 }
 
-/// Runs `f` on each 16-byte block of `src` into the same block of `dst` (ECB).
-fn ecb_blocks(
-    src: &[u8],
-    dst: &mut [u8],
-    f: impl Fn(&[u8; RIJNDAEL128_BLOCK_LEN]) -> [u8; RIJNDAEL128_BLOCK_LEN],
-) {
+/// Copies each 16-byte block of `src` to the same block of `dst` and runs `f` on it there (ECB).
+fn ecb_blocks(src: &[u8], dst: &mut [u8], f: impl Fn(&mut [u8; RIJNDAEL128_BLOCK_LEN])) {
     for (s, d) in src
         .as_chunks::<RIJNDAEL128_BLOCK_LEN>()
         .0
         .iter()
         .zip(dst.as_chunks_mut::<RIJNDAEL128_BLOCK_LEN>().0)
     {
-        *d = f(s);
+        d.copy_from_slice(s);
+        f(d);
     }
 }
 
@@ -791,7 +788,7 @@ pub fn sr_crypto_encrypt(p: &[u8], c: &mut [u8], key: &[u8], alg: u32) -> Result
             if ctx.set_key_enc_only(key).is_err() {
                 return Err(Errno::EIO);
             }
-            ecb_blocks(p, c, |src| ctx.encrypt(src));
+            ecb_blocks(p, c, |blk| ctx.encrypt(blk));
             Ok(())
         }
         _ => {
@@ -813,7 +810,7 @@ pub fn sr_crypto_decrypt(c: &[u8], p: &mut [u8], key: &[u8], alg: u32) -> Result
             if ctx.set_key(key).is_err() {
                 return Err(Errno::EIO);
             }
-            ecb_blocks(c, p, |src| ctx.decrypt(src));
+            ecb_blocks(c, p, |blk| ctx.decrypt(blk));
             Ok(())
         }
         _ => {
@@ -835,12 +832,14 @@ pub fn sr_crypto_calculate_check_hmac_sha1(
 
     // k = SHA1(mask_key)
     shactx.update(maskkey);
-    let mut check_key = shactx.finalize();
+    let mut check_key = [0u8; SHA1_DIGEST_LENGTH];
+    shactx.finalize(&mut check_key);
 
     // mac = HMAC_SHA1_k(unencrypted key)
-    let mut hmacctx = HmacSha1Ctx::new(&check_key);
+    let mut hmacctx = HmacSha1Ctx::default();
+    hmacctx.init(&check_key);
     hmacctx.update(key);
-    *check_digest = hmacctx.finalize();
+    hmacctx.finalize(check_digest);
 
     explicit_bzero(&mut check_key);
 }
@@ -1870,7 +1869,9 @@ mod tests {
     fn sha1(b: &[u8]) -> [u8; SHA1_DIGEST_LENGTH] {
         let mut ctx = Sha1Ctx::new();
         ctx.update(b);
-        ctx.finalize()
+        let mut digest = [0; SHA1_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
     }
 
     /// A crypto metadata item as `sr_crypto_meta_create` makes it: zeroed.

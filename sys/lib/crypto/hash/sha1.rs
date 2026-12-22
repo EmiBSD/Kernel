@@ -51,16 +51,22 @@
 //! - `SHA1Transform` expands the message schedule into an 80-word array and runs the rounds
 //!   in a loop; the C expands in place in a 16-word window with the rounds unrolled by macro
 //!   (`SHA1HANDSOFF` is always on: the block is copied). Both compute FIPS 180-4's function.
+//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 664): the
+//!   schedule, in the C the last sixteen words of it, from which the block follows; for the
+//!   first block of an HMAC that is the key.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
 //!   context"): `SHA1Init` is [`Sha1Ctx::new`], `SHA1Update` is [`Sha1Ctx::update`] over a
-//!   slice, and `SHA1Final(digest, ctx)` is [`Sha1Ctx::finalize`], which returns the digest
-//!   and wipes the context in place (and the length block, as the C wipes `finalcount`).
+//!   slice, and `SHA1Final(digest, ctx)` is [`Sha1Ctx::finalize`], which writes the digest
+//!   where the caller wants it, as the C does (N8.1b; it returned the digest before: `md5.rs`
+//!   says why), and wipes the context in place (and the length block, as the C wipes
+//!   `finalcount`).
 //! - The fields are private. `update` walks whole blocks with `as_chunks` instead of index
 //!   arithmetic over `i` and `j`; `finalize` appends the padding with one `update` of the
 //!   needed zeros instead of one byte at a time, which feeds the same bytes.
 //! - `SHA1Transform` takes the state words and one block, not the context, and keeps its name.
+//!   It adds the working variables back one by one, as the C does (N8.1b; `md5.rs` says why).
 //! - The context is not `Copy` and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"), so a by-value pass or a context dropped before `finalize` leaves no copy of
 //!   the message state behind; `Clone` stays for a caller that forks a prefixed hash.
@@ -156,8 +162,8 @@ impl Sha1Ctx {
         self.buffer[j..j + data.len()].copy_from_slice(data);
     }
 
-    /// `SHA1Final`: add padding and return the message digest; the context is wiped.
-    pub fn finalize(&mut self) -> [u8; SHA1_DIGEST_LENGTH] {
+    /// `SHA1Final`: add padding and write the message digest; the context is wiped.
+    pub fn finalize(&mut self, digest: &mut [u8; SHA1_DIGEST_LENGTH]) {
         // Endian independent
         let mut finalcount = self.count.to_be_bytes();
 
@@ -167,13 +173,11 @@ impl Sha1Ctx {
         self.update(&[0u8; SHA1_BLOCK_LENGTH][..zeros]);
         self.update(&finalcount); // Should cause a SHA1Transform()
 
-        let mut digest = [0u8; SHA1_DIGEST_LENGTH];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_be_bytes();
         }
         explicit_bzero(&mut finalcount);
         self.zeroize();
-        digest
     }
 }
 
@@ -214,9 +218,11 @@ pub fn SHA1Transform(state: &mut [u32; 5], buffer: &[u8; SHA1_BLOCK_LENGTH]) {
     }
 
     // Add the working vars back into context.state[]
-    for (s, v) in state.iter_mut().zip([a, b, c, d, e]) {
-        *s = s.wrapping_add(v);
-    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
 }
 /* </CODE> */
 
@@ -233,10 +239,17 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// The digest `finalize` writes.
+    fn fin(ctx: &mut Sha1Ctx) -> [u8; SHA1_DIGEST_LENGTH] {
+        let mut digest = [0; SHA1_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
     fn digest(data: &[u8]) -> [u8; SHA1_DIGEST_LENGTH] {
         let mut ctx = Sha1Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin(&mut ctx)
     }
 
     #[test]
@@ -262,7 +275,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex("34aa973cd4c4daa4f61eeb2bdbad27316534016f")
@@ -319,7 +332,7 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let out = ctx.finalize();
+            let out = fin(&mut ctx);
             assert_eq!(out, whole, "chunks of {chunk}");
             // Final wipes the context.
             assert_eq!(ctx, Sha1Ctx::default());
@@ -337,7 +350,7 @@ mod tests {
             for piece in rng.split(&msg) {
                 ctx.update(piece);
             }
-            assert_eq!(ctx.finalize(), whole, "{len} bytes");
+            assert_eq!(fin(&mut ctx), whole, "{len} bytes");
         }
     }
 
@@ -364,10 +377,10 @@ mod tests {
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), digest(b"abcdef"));
+        assert_eq!(fin(&mut fork), digest(b"abcdef"));
         assert_eq!(fork, Sha1Ctx::default());
         assert_ne!(ctx, Sha1Ctx::default());
-        assert_eq!(ctx.finalize(), digest(b"abc"));
+        assert_eq!(fin(&mut ctx), digest(b"abc"));
     }
 }
 /* </TESTS> */

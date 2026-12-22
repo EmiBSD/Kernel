@@ -86,8 +86,8 @@
 //!   words when it is dropped (`docs/IDIOMS.md`), which the C leaves to the framework's
 //!   `explicit_bzero` of the session.
 //! - The macros return their results instead of updating their arguments: [`c2l`] reads both
-//!   little-endian halves of a block and [`l2c`] writes them back (the C's two pointer-advancing
-//!   calls); [`perm_op`], [`ip`] and [`fp`] take and return the pair of words; [`d_encrypt`]
+//!   little-endian halves of a block and [`l2c`] writes them back to one (the C's two
+//!   pointer-advancing calls); [`perm_op`], [`ip`] and [`fp`] take and return the pair of words; [`d_encrypt`]
 //!   returns the round function's output, which the caller xors into its half.
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
@@ -155,11 +155,11 @@ pub fn c2l(c: &DesCblock) -> [u32; 2] {
     ]
 }
 
-/// `l2c`: the block whose two little-endian halves are `l`, low half first.
-pub fn l2c(l: [u32; 2]) -> DesCblock {
-    let [a, b, c, d] = l[0].to_le_bytes();
-    let [e, f, g, h] = l[1].to_le_bytes();
-    [a, b, c, d, e, f, g, h]
+/// `l2c`: writes `l`, the two little-endian halves of a block, low half first, to `c`.
+pub fn l2c(l: [u32; 2], c: &mut DesCblock) {
+    let halves = c.as_chunks_mut::<4>().0;
+    halves[0] = l[0].to_le_bytes();
+    halves[1] = l[1].to_le_bytes();
 }
 
 /// `D_ENCRYPT`: the DES round function of `r` under one subkey; the round xors it into the

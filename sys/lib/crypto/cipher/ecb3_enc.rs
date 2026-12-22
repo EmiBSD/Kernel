@@ -75,8 +75,9 @@
 //! - `encrypt` is a `bool`.
 //!
 //! ## Redesign
-//! - [`des_ecb3_encrypt`] returns the output block (LZ: an `&mut DesCblock` out parameter; the
-//!   C's `input` and `output` may be one buffer, which a returned value makes moot).
+//! - [`des_ecb3_encrypt`] works in place on the block: the C's `input` and `output`, which its
+//!   callers (`xform.c`) point at one buffer (LZ: a source and an `&mut DesCblock` out
+//!   parameter; until N8.1b the block was returned).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -84,17 +85,16 @@
 
 use super::des_locl::{DesCblock, DesKeySchedule, c2l, fp, ip, l2c};
 
-/// `des_ecb3_encrypt`: the encryption (or decryption) of one block under the three key
-/// schedules: the DES transform with `ks1`, the opposite with `ks2`, the first again with
-/// `ks3`.
+/// `des_ecb3_encrypt`: encrypts (or decrypts) one block in place under the three key schedules:
+/// the DES transform with `ks1`, the opposite with `ks2`, the first again with `ks3`.
 pub fn des_ecb3_encrypt(
-    input: &DesCblock,
+    block: &mut DesCblock,
     ks1: &DesKeySchedule,
     ks2: &DesKeySchedule,
     ks3: &DesKeySchedule,
     encrypt: bool,
-) -> DesCblock {
-    let [l0, l1] = c2l(input);
+) {
+    let [l0, l1] = c2l(block);
     let (l0, l1) = ip(l0, l1);
     let mut ll = [l0, l1];
     ll = ks1.encrypt2(ll, encrypt);
@@ -102,7 +102,7 @@ pub fn des_ecb3_encrypt(
     ll = ks3.encrypt2(ll, encrypt);
     let [l0, l1] = ll;
     let (l1, l0) = fp(l1, l0);
-    l2c([l0, l1])
+    l2c([l0, l1], block);
 }
 /* </CODE> */
 
@@ -125,10 +125,22 @@ mod tests {
 
     fn schedule(key: &str) -> DesKeySchedule {
         let k: DesCblock = hexn(key);
-        match DesKeySchedule::new(&k) {
-            Ok(ks) => ks,
-            Err(e) => panic!("key {key}: {e:?}"),
-        }
+        let mut ks = DesKeySchedule::default();
+        assert_eq!(ks.set_key(&k), Ok(()), "key {key}");
+        ks
+    }
+
+    /// The block `des_ecb3_encrypt` makes of `input`.
+    fn ecb3(
+        input: &DesCblock,
+        ks1: &DesKeySchedule,
+        ks2: &DesKeySchedule,
+        ks3: &DesKeySchedule,
+        encrypt: bool,
+    ) -> DesCblock {
+        let mut block = *input;
+        des_ecb3_encrypt(&mut block, ks1, ks2, ks3, encrypt);
+        block
     }
 
     fn ede3(blk: &[u8], k1: &str, k2: &str, k3: &str, encrypt: bool) -> Vec<u8> {
@@ -136,10 +148,10 @@ mod tests {
         let mut input: DesCblock = [0; 8];
         input.copy_from_slice(blk);
         if encrypt {
-            des_ecb3_encrypt(&input, &s1, &s2, &s3, true).to_vec()
+            ecb3(&input, &s1, &s2, &s3, true).to_vec()
         } else {
             // des3_decrypt: the schedules in the opposite order, encrypt false.
-            des_ecb3_encrypt(&input, &s3, &s2, &s1, false).to_vec()
+            ecb3(&input, &s3, &s2, &s1, false).to_vec()
         }
     }
 
@@ -188,10 +200,10 @@ mod tests {
     fn encrypt_flag_false_is_the_inverse_with_the_same_schedule_order() {
         let (s1, s2, s3) = (schedule(K1), schedule(K2), schedule(K3));
         let pt: DesCblock = hexn("0011223344556677");
-        let ct = des_ecb3_encrypt(&pt, &s1, &s2, &s3, true);
+        let ct = ecb3(&pt, &s1, &s2, &s3, true);
         // Decryption runs ks1 backwards, ks2 forwards, ks3 backwards: undoing ks3, ks2, ks1 needs
         // the order reversed, as xform.c passes them.
-        assert_eq!(des_ecb3_encrypt(&ct, &s3, &s2, &s1, false), pt);
+        assert_eq!(ecb3(&ct, &s3, &s2, &s1, false), pt);
     }
 
     /// xorshift64: the property tests' generator.
@@ -209,16 +221,18 @@ mod tests {
         // weak key is a 2^-52 event).
         let key = |st: &mut u64| {
             let k = next(st).to_le_bytes().map(|b| ODD_PARITY[usize::from(b)]);
-            DesKeySchedule::new(&k).expect("odd parity")
+            let mut ks = DesKeySchedule::default();
+            assert_eq!(ks.set_key(&k), Ok(()));
+            ks
         };
         for _ in 0..200 {
             let (s1, s2, s3) = (key(&mut st), key(&mut st), key(&mut st));
             let pt = next(&mut st).to_le_bytes();
-            let ct = des_ecb3_encrypt(&pt, &s1, &s2, &s3, true);
-            assert_eq!(des_ecb3_encrypt(&ct, &s3, &s2, &s1, false), pt);
+            let ct = ecb3(&pt, &s1, &s2, &s3, true);
+            assert_eq!(ecb3(&ct, &s3, &s2, &s1, false), pt);
             // One key thrice is single DES, and the rounds alone invert each other.
-            let one = des_ecb3_encrypt(&pt, &s1, &s1, &s1, true);
-            assert_eq!(des_ecb3_encrypt(&one, &s1, &s1, &s1, false), pt);
+            let one = ecb3(&pt, &s1, &s1, &s1, true);
+            assert_eq!(ecb3(&one, &s1, &s1, &s1, false), pt);
             let w = [next(&mut st) as u32, next(&mut st) as u32];
             assert_eq!(s2.encrypt2(s2.encrypt2(w, true), false), w);
         }

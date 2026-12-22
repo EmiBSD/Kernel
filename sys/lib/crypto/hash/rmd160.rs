@@ -53,15 +53,19 @@
 //!   `R(a, b, c, d, e, F, K, s, r)` lines of the C, and moves the five values along instead of
 //!   renaming the variables from step to step as the C does. The words are always read
 //!   little-endian.
+//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 664):
+//!   `RMD160Transform`'s copy of the block, which for the first block of an HMAC is the key.
 //!
 //! ## Redesign
 //! - The context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash
 //!   context"): `RMD160Init` is [`Rmd160Ctx::new`], `RMD160Update` is [`Rmd160Ctx::update`]
-//!   over a slice, and `RMD160Final(digest, ctx)` is [`Rmd160Ctx::finalize`], which returns
-//!   the digest and wipes the context in place (the C's `explicit_bzero(ctx, ..)`).
+//!   over a slice, and `RMD160Final(digest, ctx)` is [`Rmd160Ctx::finalize`], which writes
+//!   the digest where the caller wants it, as the C does (N8.1b; it returned the digest
+//!   before: `md5.rs` says why), and wipes the context in place (the C's `explicit_bzero(ctx,
+//!   ..)`).
 //! - The C's `RMD160Final(NULL, ctx)`, which pads and wipes without writing a digest (LZ's
-//!   `Option` digest), has no caller; `finalize` always returns the digest, and a caller that
-//!   wants only the wipe drops it: the context ends wiped either way.
+//!   `Option` digest), has no caller; `finalize` always writes the digest, and a caller that
+//!   wants only the wipe drops the context: it ends wiped either way.
 //! - The fields are private. The whole-block loop of `update` walks `as_chunks` and
 //!   transforms the buffer in place instead of copying each block to the stack first.
 //! - `RMD160Transform` takes the state words and one block, not the context, and keeps its
@@ -212,8 +216,8 @@ impl Rmd160Ctx {
         self.buffer[have..have + input.len()].copy_from_slice(input);
     }
 
-    /// `RMD160Final`: pads, returns the digest and wipes the context.
-    pub fn finalize(&mut self) -> [u8; RMD160_DIGEST_LENGTH] {
+    /// `RMD160Final`: pads, writes the digest and wipes the context.
+    pub fn finalize(&mut self, digest: &mut [u8; RMD160_DIGEST_LENGTH]) {
         let size = self.count.to_le_bytes();
 
         // pad to 64 byte blocks, at least one byte from PADDING plus 8 bytes for the size
@@ -224,12 +228,10 @@ impl Rmd160Ctx {
         self.update(&PADDING[..padlen - 8]); // padlen - 8 <= 64
         self.update(&size);
 
-        let mut digest = [0u8; RMD160_DIGEST_LENGTH];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_le_bytes();
         }
         self.zeroize();
-        digest
     }
 }
 
@@ -304,10 +306,17 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// The digest `finalize` writes.
+    fn fin(ctx: &mut Rmd160Ctx) -> [u8; RMD160_DIGEST_LENGTH] {
+        let mut digest = [0; RMD160_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
     fn digest(data: &[u8]) -> [u8; RMD160_DIGEST_LENGTH] {
         let mut ctx = Rmd160Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin(&mut ctx)
     }
 
     #[test]
@@ -349,7 +358,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex("52783243c1697bdbe16d37f97f68f08325dc1528")
@@ -365,7 +374,7 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let out = ctx.finalize();
+            let out = fin(&mut ctx);
             assert_eq!(out, whole, "chunks of {chunk}");
             // Final wipes the context.
             assert_eq!(ctx, Rmd160Ctx::default());
@@ -378,7 +387,7 @@ mod tests {
         // whether or not the caller keeps the digest.
         let mut ctx = Rmd160Ctx::new();
         ctx.update(b"secret");
-        let _ = ctx.finalize();
+        let _ = fin(&mut ctx);
         assert_eq!(ctx, Rmd160Ctx::default());
     }
 
@@ -393,7 +402,7 @@ mod tests {
             for piece in rng.split(&msg) {
                 ctx.update(piece);
             }
-            assert_eq!(ctx.finalize(), whole, "{len} bytes");
+            assert_eq!(fin(&mut ctx), whole, "{len} bytes");
         }
     }
 
@@ -420,10 +429,10 @@ mod tests {
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), digest(b"abcdef"));
+        assert_eq!(fin(&mut fork), digest(b"abcdef"));
         assert_eq!(fork, Rmd160Ctx::default());
         assert_ne!(ctx, Rmd160Ctx::default());
-        assert_eq!(ctx.finalize(), digest(b"abc"));
+        assert_eq!(fin(&mut ctx), digest(b"abc"));
     }
 }
 /* </TESTS> */

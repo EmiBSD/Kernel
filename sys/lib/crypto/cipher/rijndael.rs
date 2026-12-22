@@ -92,20 +92,19 @@
 //!   that runs. `rijndaelDecrypt` stays private (`static` in the C).
 //!
 //! ## Redesign
-//! - `rijndael_set_key` and `rijndael_set_key_enc_only` are the constructors
-//!   [`RijndaelCtx::new`] and [`RijndaelCtx::new_enc_only`], which return the context or
-//!   `EINVAL`; `rijndael_encrypt` and `rijndael_decrypt` are methods that return the output
-//!   block (LZ: a `&mut RijndaelCtx` filled and `Result<(), Errno>` returned, `&mut [u8; 16]`
-//!   out parameters, so `xform.c`'s in-place calls needed a copy). The in-place
-//!   [`RijndaelCtx::set_key`] and [`RijndaelCtx::set_key_enc_only`], which the constructors
-//!   use, stay for a caller that keys its own storage so that no moved copy of the schedule
-//!   is left behind (`softraid_crypto.rs`'s mask key).
+//! - `rijndael_set_key` and `rijndael_set_key_enc_only` are [`RijndaelCtx::set_key`] and
+//!   [`RijndaelCtx::set_key_enc_only`], which key the context where it lives, as in the C; a
+//!   constructor would leave a copy of the schedule in its own frame, so there is none (N8.1b
+//!   removed two). `rijndael_encrypt` and `rijndael_decrypt` are [`RijndaelCtx::encrypt`] and
+//!   [`RijndaelCtx::decrypt`], which work in place on the block, as `xform.c` calls the C's
+//!   (LZ: a source and an `&mut [u8; 16]` out parameter; until N8.1b the block was returned):
+//!   a block may be a tweak or, in softraid(4), half a key.
 //! - The key size is the key slice's length (16, 24 or 32 bytes), where the C (and LZ) took
 //!   the key and, beside it, its size in bits; a caller passes exactly the key bytes
 //!   (`xform.rs` the halves of the XTS key, `softraid_crypto.rs` the 32-byte mask key). The
 //!   check is the same: any other size is `EINVAL`.
 //! - `rijndaelKeySetupEnc`/`Dec` fill a `&mut [u32; 60]` and return the round count as a
-//!   `usize`; `rijndaelEncrypt` returns the block. `enc_only` is a `bool` and `Nr` the `usize`
+//!   `usize`; `rijndaelEncrypt` works in place (N8.1b). `enc_only` is a `bool` and `Nr` the `usize`
 //!   field `nr` (LZ: two `i32`s); the rounds walk the schedule as `[u32; 4]` round keys, and
 //!   table indices are bytes widened with `From` instead of shifts and `as`.
 //! - [`RijndaelCtx`] zeroes its schedules when dropped (`docs/IDIOMS.md`), so it is no longer
@@ -254,8 +253,8 @@ static TD2: [u32; 256] = rotr_table(gen_td0(), 16);
 /// `Td3[x] = Si[x].[09, 0d, 0b, 0e]`.
 static TD3: [u32; 256] = rotr_table(gen_td0(), 24);
 
-/// `rijndael_ctx`: the key schedules of one key. Built by [`RijndaelCtx::new`] or
-/// [`RijndaelCtx::new_enc_only`]; zeroed when dropped.
+/// `rijndael_ctx`: the key schedules of one key. Set by [`RijndaelCtx::set_key`] or
+/// [`RijndaelCtx::set_key_enc_only`]; zeroed when dropped.
 #[derive(Clone, Debug)]
 pub struct RijndaelCtx {
     /// `enc_only`: context contains only encrypt schedule.
@@ -295,25 +294,8 @@ impl RijndaelCtx {
         self.enc_only = false;
     }
 
-    /// `rijndael_set_key_enc_only`: a context for encryption only, for a key of 16, 24 or 32
-    /// bytes (`EINVAL` otherwise).
-    pub fn new_enc_only(key: &[u8]) -> Result<Self, Errno> {
-        let mut ctx = Self::default();
-        ctx.set_key_enc_only(key)?;
-        Ok(ctx)
-    }
-
-    /// `rijndael_set_key`: a context for both encryption and decryption, for a key of 16, 24
-    /// or 32 bytes (`EINVAL` otherwise).
-    pub fn new(key: &[u8]) -> Result<Self, Errno> {
-        let mut ctx = Self::default();
-        ctx.set_key(key)?;
-        Ok(ctx)
-    }
-
-    /// `rijndael_set_key_enc_only` in place: keys this context for encryption only, writing
-    /// the schedule where it lives (no copy is left to wipe, for a caller that wipes the
-    /// context itself); `EINVAL` for a key of other than 16, 24 or 32 bytes, the context
+    /// `rijndael_set_key_enc_only`: keys this context for encryption only, writing the schedule
+    /// where it lives; `EINVAL` for a key of other than 16, 24 or 32 bytes, the context
     /// unchanged.
     pub fn set_key_enc_only(&mut self, key: &[u8]) -> Result<(), Errno> {
         self.nr = rijndaelKeySetupEnc(&mut self.ek, key)?;
@@ -321,9 +303,8 @@ impl RijndaelCtx {
         Ok(())
     }
 
-    /// `rijndael_set_key` in place: keys this context for both directions, writing the
-    /// schedules where they live; `EINVAL` for a key of other than 16, 24 or 32 bytes, the
-    /// context unchanged.
+    /// `rijndael_set_key`: keys this context for both directions, writing the schedules where
+    /// they live; `EINVAL` for a key of other than 16, 24 or 32 bytes, the context unchanged.
     pub fn set_key(&mut self, key: &[u8]) -> Result<(), Errno> {
         let rounds = rijndaelKeySetupEnc(&mut self.ek, key)?;
         if rijndaelKeySetupDec(&mut self.dk, key)? != rounds {
@@ -334,14 +315,14 @@ impl RijndaelCtx {
         Ok(())
     }
 
-    /// `rijndael_decrypt`: the decryption of `src`.
-    pub fn decrypt(&self, src: &[u8; 16]) -> [u8; 16] {
-        rijndaelDecrypt(&self.dk, self.nr, src)
+    /// `rijndael_decrypt`: decrypts `block` in place.
+    pub fn decrypt(&self, block: &mut [u8; 16]) {
+        rijndaelDecrypt(&self.dk, self.nr, block);
     }
 
-    /// `rijndael_encrypt`: the encryption of `src`.
-    pub fn encrypt(&self, src: &[u8; 16]) -> [u8; 16] {
-        rijndaelEncrypt(&self.ek, self.nr, src)
+    /// `rijndael_encrypt`: encrypts `block` in place.
+    pub fn encrypt(&self, block: &mut [u8; 16]) {
+        rijndaelEncrypt(&self.ek, self.nr, block);
     }
 }
 
@@ -413,9 +394,9 @@ pub fn rijndaelKeySetupDec(
     Ok(nr)
 }
 
-/// `rijndaelEncrypt`: the encryption of the block `pt` under the schedule `rk` of `nr` rounds.
+/// `rijndaelEncrypt`: encrypts `block` in place under the schedule `rk` of `nr` rounds.
 #[allow(non_snake_case)] // the C name
-pub fn rijndaelEncrypt(rk: &[u32], nr: usize, pt: &[u8; 16]) -> [u8; 16] {
+pub fn rijndaelEncrypt(rk: &[u32], nr: usize, block: &mut [u8; 16]) {
     let round_keys = rk.as_chunks::<4>().0;
     // A schedule with no rounds (an unkeyed or wiped context) runs the first and last round
     // keys only instead of slicing out of range; a valid one has 10 to 14.
@@ -423,7 +404,7 @@ pub fn rijndaelEncrypt(rk: &[u32], nr: usize, pt: &[u8; 16]) -> [u8; 16] {
 
     // map byte array block to cipher state and add initial round key:
     let mut s = [0u32; 4];
-    for ((w, p), k) in s.iter_mut().zip(words(pt)).zip(round_keys[0]) {
+    for ((w, p), k) in s.iter_mut().zip(words(block)).zip(&round_keys[0]) {
         *w = p ^ k;
     }
 
@@ -442,8 +423,7 @@ pub fn rijndaelEncrypt(rk: &[u32], nr: usize, pt: &[u8; 16]) -> [u8; 16] {
 
     // apply last round and map cipher state to byte array block:
     let rk = &round_keys[nr];
-    let mut ct = [0u8; 16];
-    for (j, out) in ct.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (j, out) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let w = (TE2[byte(s[j], 0)] & 0xff000000)
             ^ (TE3[byte(s[(j + 1) % 4], 1)] & 0x00ff0000)
             ^ (TE0[byte(s[(j + 2) % 4], 2)] & 0x0000ff00)
@@ -451,19 +431,18 @@ pub fn rijndaelEncrypt(rk: &[u32], nr: usize, pt: &[u8; 16]) -> [u8; 16] {
             ^ rk[j];
         *out = w.to_be_bytes();
     }
-    ct
 }
 
-/// `rijndaelDecrypt`: the decryption of the block `ct` under the decryption schedule `rk`.
+/// `rijndaelDecrypt`: decrypts `block` in place under the decryption schedule `rk`.
 #[allow(non_snake_case)] // the C name
-fn rijndaelDecrypt(rk: &[u32], nr: usize, ct: &[u8; 16]) -> [u8; 16] {
+fn rijndaelDecrypt(rk: &[u32], nr: usize, block: &mut [u8; 16]) {
     let round_keys = rk.as_chunks::<4>().0;
     // As in `rijndaelEncrypt`: never a slice out of range.
     let nr = nr.min(round_keys.len().saturating_sub(1));
 
     // map byte array block to cipher state and add initial round key:
     let mut s = [0u32; 4];
-    for ((w, c), k) in s.iter_mut().zip(words(ct)).zip(round_keys[0]) {
+    for ((w, c), k) in s.iter_mut().zip(words(block)).zip(&round_keys[0]) {
         *w = c ^ k;
     }
 
@@ -482,8 +461,7 @@ fn rijndaelDecrypt(rk: &[u32], nr: usize, ct: &[u8; 16]) -> [u8; 16] {
 
     // apply last round and map cipher state to byte array block:
     let rk = &round_keys[nr];
-    let mut pt = [0u8; 16];
-    for (j, out) in pt.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (j, out) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let w = u32::from_be_bytes([
             TD4[byte(s[j], 0)],
             TD4[byte(s[(j + 3) % 4], 1)],
@@ -492,7 +470,6 @@ fn rijndaelDecrypt(rk: &[u32], nr: usize, ct: &[u8; 16]) -> [u8; 16] {
         ]) ^ rk[j];
         *out = w.to_be_bytes();
     }
-    pt
 }
 /* </CODE> */
 
@@ -518,6 +495,27 @@ mod tests {
 
     const PT: &str = "00112233445566778899aabbccddeeff";
 
+    /// A context keyed with `key` for both directions.
+    fn keyed(key: &[u8]) -> RijndaelCtx {
+        let mut ctx = RijndaelCtx::default();
+        assert_eq!(ctx.set_key(key), Ok(()));
+        ctx
+    }
+
+    /// A context keyed with `key` for encryption only.
+    fn enc_only(key: &[u8]) -> RijndaelCtx {
+        let mut ctx = RijndaelCtx::default();
+        assert_eq!(ctx.set_key_enc_only(key), Ok(()));
+        ctx
+    }
+
+    /// What `f` makes of `block` in place.
+    fn on(block: &[u8; 16], f: impl Fn(&mut [u8; 16])) -> [u8; 16] {
+        let mut b = *block;
+        f(&mut b);
+        b
+    }
+
     #[test]
     fn fips197_appendix_c() {
         let want = [
@@ -527,14 +525,14 @@ mod tests {
         ];
         for (bits, ct) in want {
             let k = key();
-            let ctx = RijndaelCtx::new(&k[..bits / 8]).expect("AES key size");
+            let ctx = keyed(&k[..bits / 8]);
             assert_eq!(ctx.nr, bits / 32 + 6);
             assert!(!ctx.enc_only);
 
             let pt: [u8; 16] = hexn(PT);
-            let out = ctx.encrypt(&pt);
+            let out = on(&pt, |b| ctx.encrypt(b));
             assert_eq!(out.to_vec(), hex(ct), "encrypt {bits}");
-            assert_eq!(ctx.decrypt(&out), pt, "decrypt {bits}");
+            assert_eq!(on(&out, |b| ctx.decrypt(b)), pt, "decrypt {bits}");
         }
     }
 
@@ -542,9 +540,9 @@ mod tests {
     fn fips197_appendix_b() {
         let k: [u8; 16] = hexn("2b7e151628aed2a6abf7158809cf4f3c");
         let pt: [u8; 16] = hexn("3243f6a8885a308d313198a2e0370734");
-        let ctx = RijndaelCtx::new(&k).expect("AES key size");
+        let ctx = keyed(&k);
         assert_eq!(
-            ctx.encrypt(&pt).to_vec(),
+            on(&pt, |b| ctx.encrypt(b)).to_vec(),
             hex("3925841d02dc09fbdc118597196a0b32")
         );
 
@@ -558,11 +556,11 @@ mod tests {
     #[test]
     fn encrypt_only_context() {
         let k = key();
-        let ctx = RijndaelCtx::new_enc_only(&k[..16]).expect("AES key size");
+        let ctx = enc_only(&k[..16]);
         assert_eq!((ctx.nr, ctx.enc_only), (10, true));
         let pt: [u8; 16] = hexn(PT);
         assert_eq!(
-            ctx.encrypt(&pt).to_vec(),
+            on(&pt, |b| ctx.encrypt(b)).to_vec(),
             hex("69c4e0d86a7b0430d8cdb78070b4c55a")
         );
         // Nothing was put in the decryption schedule.
@@ -575,12 +573,12 @@ mod tests {
         // multiple of 8 bits), and the byte lengths around the good ones.
         for len in [0, 1, 8, 15, 17, 20, 23, 25, 28, 31, 33, 48, 64] {
             assert_eq!(
-                RijndaelCtx::new(&[0; 64][..len]).map(drop),
+                RijndaelCtx::default().set_key(&[0; 64][..len]),
                 Err(Errno::EINVAL),
                 "{len}"
             );
             assert_eq!(
-                RijndaelCtx::new_enc_only(&[0; 64][..len]).map(drop),
+                RijndaelCtx::default().set_key_enc_only(&[0; 64][..len]),
                 Err(Errno::EINVAL),
                 "{len}"
             );
@@ -613,22 +611,22 @@ mod tests {
         for i in 0..300 {
             let len = [16, 24, 32][i % 3];
             let k: std::vec::Vec<u8> = (0..len).map(|_| next(&mut st) as u8).collect();
-            let ctx = RijndaelCtx::new(&k).expect("AES key size");
-            let enc = RijndaelCtx::new_enc_only(&k).expect("AES key size");
+            let ctx = keyed(&k);
+            let enc = enc_only(&k);
             let mut pt = [0u8; 16];
             pt[..8].copy_from_slice(&next(&mut st).to_le_bytes());
             pt[8..].copy_from_slice(&next(&mut st).to_le_bytes());
-            let ct = ctx.encrypt(&pt);
-            assert_eq!(enc.encrypt(&pt), ct);
-            assert_eq!(ctx.decrypt(&ct), pt);
-            assert_eq!(ctx.encrypt(&ctx.decrypt(&pt)), pt);
+            let ct = on(&pt, |b| ctx.encrypt(b));
+            assert_eq!(on(&pt, |b| enc.encrypt(b)), ct);
+            assert_eq!(on(&ct, |b| ctx.decrypt(b)), pt);
+            assert_eq!(on(&on(&pt, |b| ctx.decrypt(b)), |b| ctx.encrypt(b)), pt);
         }
     }
 
     #[test]
     fn zeroize_clears_the_schedules() {
         // What `Drop` runs.
-        let mut ctx = RijndaelCtx::new(&key()).expect("AES key size");
+        let mut ctx = keyed(&key());
         ctx.zeroize();
         assert!(ctx.ek.iter().chain(ctx.dk.iter()).all(|w| *w == 0));
         assert_eq!((ctx.nr, ctx.enc_only), (0, false));
@@ -637,7 +635,7 @@ mod tests {
     #[test]
     fn zeroize_resets_an_encrypt_only_context() {
         // N8.1: `enc_only`, a flag and no key material, is assigned its initial `false`.
-        let mut ctx = RijndaelCtx::new_enc_only(&key()).expect("AES key size");
+        let mut ctx = enc_only(&key());
         assert!(ctx.enc_only);
         ctx.zeroize();
         assert!(ctx.ek.iter().chain(ctx.dk.iter()).all(|w| *w == 0));
@@ -692,33 +690,32 @@ mod tests {
     #[test]
     fn an_unkeyed_or_wiped_context_does_not_panic() {
         let ctx = RijndaelCtx::default();
-        let _ = ctx.encrypt(&[0x5a; 16]);
-        let _ = ctx.decrypt(&[0x5a; 16]);
-        let mut keyed = RijndaelCtx::new(&key()).expect("AES key size");
-        keyed.zeroize();
-        let _ = keyed.encrypt(&[1; 16]);
-        let _ = keyed.decrypt(&[1; 16]);
+        let _ = on(&[0x5a; 16], |b| ctx.encrypt(b));
+        let _ = on(&[0x5a; 16], |b| ctx.decrypt(b));
+        let mut wiped = keyed(&key());
+        wiped.zeroize();
+        let _ = on(&[1; 16], |b| wiped.encrypt(b));
+        let _ = on(&[1; 16], |b| wiped.decrypt(b));
     }
 
     #[test]
-    fn keying_in_place_matches_the_constructors() {
+    fn a_refused_key_leaves_the_context_as_it_was() {
         let k = key();
-        let mut ctx = RijndaelCtx::default();
-        assert_eq!(ctx.set_key(&k), Ok(()));
-        let built = RijndaelCtx::new(&k).expect("AES key size");
-        assert_eq!(
-            (ctx.ek, ctx.dk, ctx.nr, ctx.enc_only),
-            (built.ek, built.dk, built.nr, false)
-        );
-        let mut enc = RijndaelCtx::default();
-        assert_eq!(enc.set_key_enc_only(&k[..16]), Ok(()));
-        assert_eq!(
-            enc.encrypt(&hexn(PT)).to_vec(),
-            hex("69c4e0d86a7b0430d8cdb78070b4c55a")
-        );
+        let mut enc = enc_only(&k[..16]);
         // A bad size leaves the context as it was.
         assert_eq!(enc.set_key(&k[..20]), Err(Errno::EINVAL));
         assert_eq!((enc.nr, enc.enc_only), (10, true));
+        assert_eq!(
+            on(&hexn(PT), |b| enc.encrypt(b)).to_vec(),
+            hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+        );
+        // Keyed again for both directions, over the older schedule.
+        assert_eq!(enc.set_key(&k), Ok(()));
+        let both = keyed(&k);
+        assert_eq!(
+            (enc.ek, enc.dk, enc.nr, enc.enc_only),
+            (both.ek, both.dk, 14, false)
+        );
     }
 }
 /* </TESTS> */

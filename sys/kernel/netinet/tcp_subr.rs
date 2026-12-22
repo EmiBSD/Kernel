@@ -1368,7 +1368,8 @@ pub fn tcp_set_iss_tsm<G: ProcGlue>(tp: &mut Tp<'_, '_, G>) {
         ctx.update(&inp.inp_laddr.get().s_addr.to_ne_bytes());
         ctx.update(&inp.inp_faddr.get().s_addr.to_ne_bytes());
     }
-    let digest: [u8; SHA512_DIGEST_LENGTH] = ctx.finalize();
+    let mut digest = [0u8; SHA512_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
     let word =
         |i: usize| u32::from_ne_bytes([digest[i], digest[i + 1], digest[i + 2], digest[i + 3]]);
     tp.st.iss = word(0).wrapping_add(iss);
@@ -1520,7 +1521,7 @@ fn signature_digest(
     }
 
     key(&mut ctx);
-    *sig = ctx.finalize();
+    ctx.finalize(sig);
 
     true
 }
@@ -2679,7 +2680,8 @@ mod tests {
         ctx.update(&htons(2222).to_ne_bytes());
         ctx.update(&[10, 1, 2, 3]);
         ctx.update(&[10, 4, 5, 6]);
-        let d = ctx.finalize();
+        let mut d = [0u8; SHA512_DIGEST_LENGTH];
+        ctx.finalize(&mut d);
         let word = |i: usize| u32::from_ne_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
         assert_eq!(
             iss,

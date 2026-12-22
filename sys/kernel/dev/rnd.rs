@@ -409,7 +409,8 @@ impl EntropyPool {
             }
             shactx.update(&block);
         }
-        let digest = Wiped(shactx.finalize());
+        let mut digest = Wiped([0u8; SHA512_DIGEST_LENGTH]);
+        shactx.finalize(&mut digest.0);
 
         // Copy data to destination buffer.
         buf.copy_from_slice(&digest[..EBUFSIZE]);

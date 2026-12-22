@@ -84,16 +84,24 @@
 //!   `aes_ct_keysched`, `AES_KeySetup_Encrypt`, `AES_KeySetup_Decrypt`) return
 //!   `Result<usize, Errno>` (`EINVAL`). Key lengths are the key slice's length, in bytes, as in
 //!   the C.
+//! - What the C leaves on the stack is left here too (`docs/OPENBSD_BUGS.md` row 662): the
+//!   bitsliced state `q` of a block, which ends as the output block (and, for a lone block, as
+//!   the encryption of zero beside it), `sub_word`'s, and the subkeys `AES_KeySetup_Encrypt`
+//!   and `AES_KeySetup_Decrypt` work on. `aes_ct_keysched` wipes its own, which the C leaves:
+//!   they begin with the key.
 //!
 //! ## Redesign
 //! - `AES_Setkey` is [`AesCtx::set_key`], which writes the schedule where the context lives, as
 //!   the C does: a context built elsewhere and moved in would leave a copy of the key on the
 //!   stack that no `Drop` wipes. The context is wiped first, so a refused key (`EINVAL`) leaves
-//!   it zeroed. [`AesCtx::new`] is the same as a constructor. `AES_Encrypt` and `AES_Decrypt` are methods returning the block (LZ: `&mut [u8; 16]` out
-//!   parameters, so `xform.c`'s in-place calls needed a copy); `AES_Encrypt_ECB` and
-//!   `AES_Decrypt_ECB` are [`AesCtx::encrypt_ecb`] and [`AesCtx::decrypt_ecb`], which work in
-//!   place on `&mut [[u8; 16]]` (LZ: a source slice, a destination slice and, beside them,
-//!   the block count).
+//!   it zeroed. There is no constructor (N8.1b removed it), for that reason.
+//! - `AES_Encrypt_ECB` and `AES_Decrypt_ECB` are [`AesCtx::encrypt_ecb`] and
+//!   [`AesCtx::decrypt_ecb`], which work in place on `&mut [[u8; 16]]` (LZ: a source slice, a
+//!   destination slice and, beside them, the block count). `AES_Encrypt` and `AES_Decrypt` are
+//!   [`AesCtx::encrypt`] and [`AesCtx::decrypt`], in place on one block, as `xform.c`, GMAC's
+//!   subkey and the tweak of AES-XTS call the C's (N8.1b; they returned the block before): a
+//!   block may be a keystream, a subkey or a tweak, and a returned one leaves a copy in the
+//!   frame that made it.
 //! - The schedules are typed: `sk` is `[u32; 60]`, `sk_exp` is fifteen `[u32; 8]` round keys
 //!   (LZ: 120 words indexed with `u << 3`), `num_rounds` is a `usize`; `add_round_key` takes
 //!   one round key. `dec32le`/`enc32le` take and return 4-byte arrays; `SWAPN` returns the
@@ -101,6 +109,11 @@
 //!   private (LZ: `pub`).
 //! - [`AesCtx`] zeroes its schedules when dropped (`docs/IDIOMS.md`), so it is no longer `Copy`
 //!   or `PartialEq`.
+//! - `aes_ct_bitslice_encrypt` and `aes_ct_bitslice_decrypt` are never inlined, so they stay
+//!   the functions they are in the C (N8.1b): inside the loop over the blocks the compiler
+//!   read the first and the last round key once, before the loop, since a block borrowed for
+//!   writing cannot be the schedule, and kept both on the stack for the pairs to come. The
+//!   first is the cipher key.
 //! - Constant time: every function on key or data is the C's branch-free, table-free circuit;
 //!   the loops run over round numbers and block counts, which are public, and nothing indexes
 //!   a table with a secret, as before.
@@ -163,15 +176,6 @@ impl AesCtx {
         explicit_bzero_pod(&mut self.num_rounds);
     }
 
-    /// A context keyed with `key` of 16, 24 or 32 bytes (`EINVAL` otherwise). Moving it leaves
-    /// a copy of the schedule behind: a context that has its place is keyed there, with
-    /// [`AesCtx::set_key`].
-    pub fn new(key: &[u8]) -> Result<Self, Errno> {
-        let mut ctx = Self::default();
-        ctx.set_key(key)?;
-        Ok(ctx)
-    }
-
     /// `AES_Setkey`: keys this context with `key` of 16, 24 or 32 bytes, writing the schedules
     /// where they live; `EINVAL` for another size, the context left zeroed.
     pub fn set_key(&mut self, key: &[u8]) -> Result<(), Errno> {
@@ -184,7 +188,8 @@ impl AesCtx {
     /// `AES_Encrypt_ECB`: encrypts the blocks in place, two at a time.
     pub fn encrypt_ecb(&self, blocks: &mut [[u8; 16]]) {
         for pair in blocks.chunks_mut(2) {
-            let mut q = load_blocks(pair);
+            let mut q = [0u32; 8];
+            load_blocks(&mut q, pair);
             aes_ct_ortho(&mut q);
             aes_ct_bitslice_encrypt(self.num_rounds, &self.sk_exp, &mut q);
             aes_ct_ortho(&mut q);
@@ -195,7 +200,8 @@ impl AesCtx {
     /// `AES_Decrypt_ECB`: decrypts the blocks in place, two at a time.
     pub fn decrypt_ecb(&self, blocks: &mut [[u8; 16]]) {
         for pair in blocks.chunks_mut(2) {
-            let mut q = load_blocks(pair);
+            let mut q = [0u32; 8];
+            load_blocks(&mut q, pair);
             aes_ct_ortho(&mut q);
             aes_ct_bitslice_decrypt(self.num_rounds, &self.sk_exp, &mut q);
             aes_ct_ortho(&mut q);
@@ -203,18 +209,14 @@ impl AesCtx {
         }
     }
 
-    /// `AES_Encrypt`: the encryption of one block.
-    pub fn encrypt(&self, src: &[u8; 16]) -> [u8; 16] {
-        let mut b = [*src];
-        self.encrypt_ecb(&mut b);
-        b[0]
+    /// `AES_Encrypt`: encrypts one block in place.
+    pub fn encrypt(&self, block: &mut [u8; 16]) {
+        self.encrypt_ecb(core::slice::from_mut(block));
     }
 
-    /// `AES_Decrypt`: the decryption of one block.
-    pub fn decrypt(&self, src: &[u8; 16]) -> [u8; 16] {
-        let mut b = [*src];
-        self.decrypt_ecb(&mut b);
-        b[0]
+    /// `AES_Decrypt`: decrypts one block in place.
+    pub fn decrypt(&self, block: &mut [u8; 16]) {
+        self.decrypt_ecb(core::slice::from_mut(block));
     }
 }
 
@@ -579,6 +581,7 @@ fn mix_columns(q: &mut [u32; 8]) {
 
 /// `aes_ct_bitslice_encrypt`: compute AES encryption on bitsliced data. Since input is stored
 /// on eight 32-bit words, two block encryptions are actually performed in parallel.
+#[inline(never)]
 fn aes_ct_bitslice_encrypt(
     num_rounds: usize,
     skey: &[[u32; 8]; AES_MAXROUNDS + 1],
@@ -699,6 +702,7 @@ fn inv_mix_columns(q: &mut [u32; 8]) {
 
 /// `aes_ct_bitslice_decrypt`: compute AES decryption on bitsliced data. Since input is stored
 /// on eight 32-bit words, two block decryptions are actually performed in parallel.
+#[inline(never)]
 fn aes_ct_bitslice_decrypt(
     num_rounds: usize,
     skey: &[[u32; 8]; AES_MAXROUNDS + 1],
@@ -718,17 +722,14 @@ fn aes_ct_bitslice_decrypt(
     add_round_key(q, &skey[0]);
 }
 
-/// Loads one or two blocks into the bitsliced state: the first block in the even words, the
-/// second (zero when absent) in the odd ones.
-fn load_blocks(blocks: &[[u8; 16]]) -> [u32; 8] {
-    let mut q = [0u32; 8];
-
+/// Loads one or two blocks into the zeroed bitsliced state: the first block in the even words,
+/// the second (zero when absent) in the odd ones.
+fn load_blocks(q: &mut [u32; 8], blocks: &[[u8; 16]]) {
     for (b, blk) in blocks.iter().take(2).enumerate() {
         for (i, w) in blk.as_chunks::<4>().0.iter().enumerate() {
             q[2 * i + b] = dec32le(w);
         }
     }
-    q
 }
 
 /// Stores one or two blocks from the bitsliced state (the inverse of `load_blocks`).
@@ -747,7 +748,7 @@ pub fn AES_KeySetup_Encrypt(skey: &mut [u32; 60], key: &[u8]) -> Result<usize, E
     let mut tkey = [0u32; 60];
 
     let r = aes_keysched_base(&mut tkey, key)?;
-    for (s, t) in skey.iter_mut().zip(tkey).take((r + 1) << 2) {
+    for (s, t) in skey.iter_mut().zip(&tkey).take((r + 1) << 2) {
         *s = t.swap_bytes();
     }
     Ok(r)
@@ -826,6 +827,27 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// A context keyed with `key`.
+    fn keyed(key: &[u8]) -> AesCtx {
+        let mut ctx = AesCtx::default();
+        assert_eq!(ctx.set_key(key), Ok(()));
+        ctx
+    }
+
+    /// The same for the table-driven cipher.
+    fn rkeyed(key: &[u8]) -> RijndaelCtx {
+        let mut ctx = RijndaelCtx::default();
+        assert_eq!(ctx.set_key(key), Ok(()));
+        ctx
+    }
+
+    /// What `f` makes of `block` in place.
+    fn on(block: &[u8; 16], f: impl Fn(&mut [u8; 16])) -> [u8; 16] {
+        let mut b = *block;
+        f(&mut b);
+        b
+    }
+
     fn key(len: usize) -> Vec<u8> {
         (0..len).map(|i| i as u8).collect()
     }
@@ -840,13 +862,13 @@ mod tests {
             (32, "8ea2b7ca516745bfeafc49904b496089"),
         ];
         for (len, ct) in want {
-            let ctx = AesCtx::new(&key(len)).expect("AES key size");
+            let ctx = keyed(&key(len));
             assert_eq!(ctx.num_rounds, len / 4 + 6);
 
             let pt: [u8; 16] = hexn(PT);
-            let out = ctx.encrypt(&pt);
+            let out = on(&pt, |b| ctx.encrypt(b));
             assert_eq!(out.to_vec(), hex(ct), "encrypt {len}");
-            assert_eq!(ctx.decrypt(&out), pt, "decrypt {len}");
+            assert_eq!(on(&out, |b| ctx.decrypt(b)), pt, "decrypt {len}");
         }
     }
 
@@ -877,10 +899,18 @@ mod tests {
                     Some(("CT", v)) => {
                         let (pt, ct) = (pt.expect("a plaintext"), hexn::<16>(v));
                         assert_eq!(key.len(), klen, "{file}");
-                        let a = AesCtx::new(&key).expect("AES key size");
-                        assert_eq!((a.encrypt(&pt), a.decrypt(&ct)), (ct, pt), "{file} {run}");
-                        let r = RijndaelCtx::new(&key).expect("AES key size");
-                        assert_eq!((r.encrypt(&pt), r.decrypt(&ct)), (ct, pt), "{file} {run}");
+                        let a = keyed(&key);
+                        assert_eq!(
+                            (on(&pt, |b| a.encrypt(b)), on(&ct, |b| a.decrypt(b))),
+                            (ct, pt),
+                            "{file} {run}"
+                        );
+                        let r = rkeyed(&key);
+                        assert_eq!(
+                            (on(&pt, |b| r.encrypt(b)), on(&ct, |b| r.decrypt(b))),
+                            (ct, pt),
+                            "{file} {run}"
+                        );
                         run += 1;
                     }
                     _ => {}
@@ -893,8 +923,10 @@ mod tests {
     #[test]
     fn fips197_appendix_b() {
         let k: [u8; 16] = hexn("2b7e151628aed2a6abf7158809cf4f3c");
-        let ctx = AesCtx::new(&k).expect("AES key size");
-        let out = ctx.encrypt(&hexn("3243f6a8885a308d313198a2e0370734"));
+        let ctx = keyed(&k);
+        let out = on(&hexn("3243f6a8885a308d313198a2e0370734"), |b| {
+            ctx.encrypt(b)
+        });
         assert_eq!(out.to_vec(), hex("3925841d02dc09fbdc118597196a0b32"));
     }
 
@@ -902,7 +934,7 @@ mod tests {
     fn bad_key_sizes_are_rejected() {
         for len in [0usize, 1, 15, 17, 20, 23, 25, 31, 33, 64] {
             let k = key(len);
-            assert_eq!(AesCtx::new(&k).map(drop), Err(Errno::EINVAL), "{len}");
+            assert_eq!(AesCtx::default().set_key(&k), Err(Errno::EINVAL), "{len}");
             let mut sk = [0u32; 60];
             assert_eq!(
                 AES_KeySetup_Encrypt(&mut sk, &k),
@@ -956,13 +988,13 @@ mod tests {
 
     #[test]
     fn ecb_runs_of_any_length() {
-        let ctx = AesCtx::new(&key(24)).expect("AES key size");
+        let ctx = keyed(&key(24));
         let data: Vec<[u8; 16]> = (0..7u8)
             .map(|b| core::array::from_fn(|i| ((usize::from(b) * 16 + i) * 5 + 1) as u8))
             .collect();
 
         // One block at a time is the reference.
-        let single: Vec<[u8; 16]> = data.iter().map(|b| ctx.encrypt(b)).collect();
+        let single: Vec<[u8; 16]> = data.iter().map(|b| on(b, |b| ctx.encrypt(b))).collect();
         for n in 1..=7 {
             let mut out = data[..n].to_vec();
             ctx.encrypt_ecb(&mut out);
@@ -992,11 +1024,11 @@ mod tests {
             assert_eq!(dk[..n], rdk[..n], "decrypt schedule {len}");
 
             // And both ciphers agree on a block.
-            let rctx = RijndaelCtx::new(&k).expect("AES key size");
-            let a = AesCtx::new(&k).expect("AES key size");
+            let rctx = rkeyed(&k);
+            let a = keyed(&k);
             let pt: [u8; 16] = hexn("00112233445566778899aabbccddeeff");
-            assert_eq!(a.encrypt(&pt), rctx.encrypt(&pt));
-            assert_eq!(a.decrypt(&pt), rctx.decrypt(&pt));
+            assert_eq!(on(&pt, |b| a.encrypt(b)), on(&pt, |b| rctx.encrypt(b)));
+            assert_eq!(on(&pt, |b| a.decrypt(b)), on(&pt, |b| rctx.decrypt(b)));
         }
     }
 
@@ -1007,7 +1039,7 @@ mod tests {
             "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51
                   30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
         );
-        let ctx = AesCtx::new(&k).expect("AES key size");
+        let ctx = keyed(&k);
 
         // F.2.1 CBC-AES128.Encrypt
         let mut prev: [u8; 16] = hexn("000102030405060708090a0b0c0d0e0f");
@@ -1017,7 +1049,7 @@ mod tests {
             for i in 0..16 {
                 x[i] = blk[i] ^ prev[i];
             }
-            prev = ctx.encrypt(&x);
+            prev = on(&x, |b| ctx.encrypt(b));
             cbc.extend_from_slice(&prev);
         }
         assert_eq!(
@@ -1032,7 +1064,7 @@ mod tests {
         let mut counter: [u8; 16] = hexn("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
         let mut ctr = Vec::new();
         for blk in pt.chunks(16) {
-            let ks = ctx.encrypt(&counter);
+            let ks = on(&counter, |b| ctx.encrypt(b));
             ctr.extend(blk.iter().zip(ks).map(|(a, b)| a ^ b));
             for i in (0..16).rev() {
                 counter[i] = counter[i].wrapping_add(1);
@@ -1074,15 +1106,15 @@ mod tests {
         for i in 0..300 {
             let len = [16, 24, 32][i % 3];
             let k: Vec<u8> = (0..len).map(|_| next(&mut st) as u8).collect();
-            let ctx = AesCtx::new(&k).expect("AES key size");
-            let rctx = RijndaelCtx::new(&k).expect("AES key size");
+            let ctx = keyed(&k);
+            let rctx = rkeyed(&k);
             let n = (next(&mut st) % 6) as usize;
             let data: Vec<[u8; 16]> = (0..n).map(|_| block(&mut st)).collect();
             let mut ecb = data.clone();
             ctx.encrypt_ecb(&mut ecb);
             for (c, p) in ecb.iter().zip(&data) {
-                assert_eq!(*c, rctx.encrypt(p));
-                assert_eq!(ctx.decrypt(c), *p);
+                assert_eq!(*c, on(p, |b| rctx.encrypt(b)));
+                assert_eq!(on(c, |b| ctx.decrypt(b)), *p);
             }
             ctx.decrypt_ecb(&mut ecb);
             assert_eq!(ecb, data);
@@ -1090,12 +1122,11 @@ mod tests {
     }
 
     #[test]
-    fn keying_in_place_matches_the_constructor() {
-        // Over an older, longer key: nothing of it is left.
-        let mut ctx = AesCtx::new(&key(32)).expect("AES key size");
+    fn keying_a_used_context_leaves_nothing_of_the_older_key() {
+        let mut ctx = keyed(&key(32));
         for len in [16, 24, 32] {
             assert_eq!(ctx.set_key(&key(len)), Ok(()));
-            let built = AesCtx::new(&key(len)).expect("AES key size");
+            let built = keyed(&key(len));
             assert_eq!(
                 (ctx.sk, ctx.sk_exp, ctx.num_rounds),
                 (built.sk, built.sk_exp, built.num_rounds),
@@ -1114,7 +1145,7 @@ mod tests {
     #[test]
     fn zeroize_clears_the_subkeys() {
         // What `Drop` runs.
-        let mut ctx = AesCtx::new(&key(32)).expect("AES key size");
+        let mut ctx = keyed(&key(32));
         ctx.zeroize();
         assert!(
             ctx.sk
@@ -1129,13 +1160,13 @@ mod tests {
     fn an_unkeyed_or_wiped_context_does_not_panic() {
         // Zero rounds: the first and last round keys only (both zero here), no bad slice.
         let ctx = AesCtx::default();
-        let _ = ctx.encrypt(&[0x5a; 16]);
-        let _ = ctx.decrypt(&[0x5a; 16]);
-        let mut keyed = AesCtx::new(&key(16)).expect("AES key size");
-        keyed.zeroize();
-        let _ = keyed.encrypt(&[1; 16]);
+        let _ = on(&[0x5a; 16], |b| ctx.encrypt(b));
+        let _ = on(&[0x5a; 16], |b| ctx.decrypt(b));
+        let mut wiped = keyed(&key(16));
+        wiped.zeroize();
+        let _ = on(&[1; 16], |b| wiped.encrypt(b));
         let mut blocks = [[7u8; 16]; 3];
-        keyed.decrypt_ecb(&mut blocks);
+        wiped.decrypt_ecb(&mut blocks);
     }
 }
 /* </TESTS> */

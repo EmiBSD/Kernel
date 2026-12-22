@@ -4616,7 +4616,8 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
         ctx.update(&s.addr8);
         ctx.update(&d.addr8);
     }
-    let digest: [u8; SHA512_DIGEST_LENGTH] = ctx.finalize();
+    let mut digest = [0u8; SHA512_DIGEST_LENGTH];
+    ctx.finalize(&mut digest);
     let off = sec.iss_off.get().wrapping_add(4096);
     sec.iss_off.set(off);
     u32::from_ne_bytes([digest[0], digest[1], digest[2], digest[3]])
@@ -10762,7 +10763,8 @@ mod tests {
             c.update(&443u16.to_be().to_ne_bytes());
             c.update(&[192, 0, 2, 1]);
             c.update(&[198, 51, 100, 2]);
-            let d = c.finalize();
+            let mut d = [0u8; crate::crypto::sha2::SHA512_DIGEST_LENGTH];
+            c.finalize(&mut d);
             let want = u32::from_ne_bytes([d[0], d[1], d[2], d[3]])
                 .wrapping_add(tcp_iss)
                 .wrapping_add(off);

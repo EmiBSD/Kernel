@@ -116,6 +116,12 @@
 //!   tweak. So a dropped [`AuthCtx`] or [`Kschedule`] is a wiped one. A context is made
 //!   zeroed, put in its memory and keyed there: the `setkey`s write in place, since a move
 //!   would leave a copy of the schedule that no `Drop` reaches.
+//! - N8.1b: so is what a transform makes, as in the C: a cipher runs in place on the caller's
+//!   block (LZ, and here until then, on a copy, with the result returned and copied back), the
+//!   tweak of AES-XTS is encrypted where it stays, and `Final` writes at the front of the
+//!   caller's buffer. The one secret block with a place of its own is AES-CTR's keystream,
+//!   wiped as the C wipes it; AES-XTS xors the tweak into the data itself, so there is no
+//!   second copy of it to wipe (the C's `block`).
 //!
 //! ## Deviations
 //! - The header and the file share this module.
@@ -258,22 +264,19 @@ impl AuthCtx {
 
     /// `Final`: the digest, `hashsize` bytes at the front of `digest`.
     pub fn finalize(&mut self, digest: &mut [u8; AALG_MAX_RESULT_LEN]) {
-        fn out<const N: usize>(digest: &mut [u8; AALG_MAX_RESULT_LEN], d: [u8; N]) {
-            digest[..N].copy_from_slice(&d);
-        }
         /// The front of `digest` as the place a `Final` writes to.
         fn front<const N: usize>(digest: &mut [u8; AALG_MAX_RESULT_LEN]) -> &mut [u8; N] {
             const { assert!(N <= AALG_MAX_RESULT_LEN) };
             &mut digest.as_chunks_mut().0[0]
         }
         match self {
-            AuthCtx::Md5(x) => out(digest, x.finalize()),
-            AuthCtx::Sha1(x) => out(digest, x.finalize()),
-            AuthCtx::Rmd160(x) => out(digest, x.finalize()),
-            AuthCtx::Sha256(x) => out(digest, x.finalize()),
-            AuthCtx::Sha384(x) => out(digest, x.finalize()),
-            AuthCtx::Sha512(x) => out(digest, x.finalize()),
-            AuthCtx::AesGmac(x) => out(digest, x.finalize()),
+            AuthCtx::Md5(x) => x.finalize(front(digest)),
+            AuthCtx::Sha1(x) => x.finalize(front(digest)),
+            AuthCtx::Rmd160(x) => x.finalize(front(digest)),
+            AuthCtx::Sha256(x) => x.finalize(front(digest)),
+            AuthCtx::Sha384(x) => x.finalize(front(digest)),
+            AuthCtx::Sha512(x) => x.finalize(front(digest)),
+            AuthCtx::AesGmac(x) => x.finalize(front(digest)),
             AuthCtx::Chacha20Poly1305(x) => x.finalize(front(digest)),
         }
     }
@@ -813,23 +816,22 @@ fn chacha20_schedule() -> Option<Kschedule> {
 
 // Encryption wrapper routines.
 
-/// The first `N` bytes of `blk`, a copy: the block a cipher reads.
-fn block<const N: usize>(blk: &[u8]) -> [u8; N] {
-    let mut b = [0u8; N];
-    b.copy_from_slice(&blk[..N]);
-    b
+/// The first `N` bytes of `blk`: the block a cipher works on, in place.
+fn block<const N: usize>(blk: &mut [u8]) -> &mut [u8; N] {
+    match blk.first_chunk_mut() {
+        Some(b) => b,
+        None => kpanic(format_args!("xform: a block shorter than {N} bytes")),
+    }
 }
 
 /// `des3_encrypt`.
 fn des3_encrypt(ks: &[DesKeySchedule; 3], blk: &mut [u8]) {
-    let out = des_ecb3_encrypt(&block(blk), &ks[0], &ks[1], &ks[2], true);
-    blk[..8].copy_from_slice(&out);
+    des_ecb3_encrypt(block(blk), &ks[0], &ks[1], &ks[2], true);
 }
 
 /// `des3_decrypt`: the schedules in the opposite order.
 fn des3_decrypt(ks: &[DesKeySchedule; 3], blk: &mut [u8]) {
-    let out = des_ecb3_encrypt(&block(blk), &ks[2], &ks[1], &ks[0], false);
-    blk[..8].copy_from_slice(&out);
+    des_ecb3_encrypt(block(blk), &ks[2], &ks[1], &ks[0], false);
 }
 
 /// `des3_setkey`: three DES keys of 8 bytes.
@@ -879,14 +881,12 @@ fn null_decrypt(_blk: &mut [u8]) {}
 
 /// `cast5_encrypt`.
 fn cast5_encrypt(key: &CastKey, blk: &mut [u8]) {
-    let out = key.encrypt(&block(blk));
-    blk[..8].copy_from_slice(&out);
+    key.encrypt(block(blk));
 }
 
 /// `cast5_decrypt`.
 fn cast5_decrypt(key: &CastKey, blk: &mut [u8]) {
-    let out = key.decrypt(&block(blk));
-    blk[..8].copy_from_slice(&out);
+    key.decrypt(block(blk));
 }
 
 /// `cast5_setkey`.
@@ -897,14 +897,12 @@ fn cast5_setkey(sched: &mut CastKey, key: &[u8]) -> Result<(), Errno> {
 
 /// `aes_encrypt`.
 fn aes_encrypt(key: &AesCtx, blk: &mut [u8]) {
-    let out = key.encrypt(&block(blk));
-    blk[..16].copy_from_slice(&out);
+    key.encrypt(block(blk));
 }
 
 /// `aes_decrypt`.
 fn aes_decrypt(key: &AesCtx, blk: &mut [u8]) {
-    let out = key.decrypt(&block(blk));
-    blk[..16].copy_from_slice(&out);
+    key.decrypt(block(blk));
 }
 
 /// `aes_setkey`.
@@ -939,7 +937,9 @@ fn aes_ctr_crypt(ctx: &mut AesCtrCtx, data: &mut [u8]) {
             break;
         }
     }
-    let mut keystream = ctx.ac_key.encrypt(&ctx.ac_block);
+    let mut keystream = [0u8; AESCTR_BLOCKSIZE];
+    keystream.copy_from_slice(&ctx.ac_block);
+    ctx.ac_key.encrypt(&mut keystream);
     for (d, k) in data[..AESCTR_BLOCKSIZE].iter_mut().zip(&keystream) {
         *d ^= k;
     }
@@ -966,26 +966,25 @@ fn aes_xts_reinit(ctx: &mut AesXtsCtx, iv: &[u8; AES_XTS_IVSIZE]) {
     // Last 64 bits of IV are always zero
     ctx.tweak[AES_XTS_IVSIZE..].fill(0);
 
-    ctx.tweak = ctx.key2.encrypt(&ctx.tweak);
+    ctx.key2.encrypt(&mut ctx.tweak);
 }
 
 /// `aes_xts_crypt`.
 fn aes_xts_crypt(ctx: &mut AesXtsCtx, data: &mut [u8], do_encrypt: bool) {
-    let data = &mut data[..AES_XTS_BLOCKSIZE];
-    let mut blk: [u8; AES_XTS_BLOCKSIZE] = block(data);
+    let data: &mut [u8; AES_XTS_BLOCKSIZE] = block(data);
 
-    for (b, t) in blk.iter_mut().zip(&ctx.tweak) {
-        *b ^= t;
+    for (d, t) in data.iter_mut().zip(&ctx.tweak) {
+        *d ^= t;
     }
 
-    let mut out = if do_encrypt {
-        ctx.key1.encrypt(&blk)
+    if do_encrypt {
+        ctx.key1.encrypt(data);
     } else {
-        ctx.key1.decrypt(&blk)
-    };
+        ctx.key1.decrypt(data);
+    }
 
-    for (d, (o, t)) in data.iter_mut().zip(out.iter().zip(&ctx.tweak)) {
-        *d = o ^ t;
+    for (d, t) in data.iter_mut().zip(&ctx.tweak) {
+        *d ^= t;
     }
 
     // Exponentiate tweak: no branch on its bits, which are secret.
@@ -996,8 +995,6 @@ fn aes_xts_crypt(ctx: &mut AesXtsCtx, data: &mut [u8], do_encrypt: bool) {
         carry_in = carry_out >> 7;
     }
     ctx.tweak[0] ^= AES_XTS_ALPHA & carry_in.wrapping_neg();
-    explicit_bzero(&mut blk);
-    explicit_bzero(&mut out);
 }
 
 /// `aes_xts_encrypt`.
@@ -1028,10 +1025,7 @@ fn chacha20_setkey(ctx: &mut Chacha20Ctx, key: &[u8]) -> Result<(), Errno> {
 
 /// `chacha20_crypt`: a block of `CHACHA20_BLOCK_LEN` bytes.
 fn chacha20_crypt(ctx: &mut Chacha20Ctx, data: &mut [u8]) {
-    match data.first_chunk_mut() {
-        Some(blk) => ctx.crypt(blk),
-        None => kpanic(format_args!("xform: chacha20: block shorter than 64 bytes")),
-    }
+    ctx.crypt(block(data));
 }
 
 // And now for auth.

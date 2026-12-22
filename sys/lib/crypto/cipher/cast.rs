@@ -42,12 +42,13 @@
 //! ## Redesign
 //! - `cast_setkey` is [`CastKey::set_key`], which writes the subkeys where they live, as the C
 //!   does: a schedule built elsewhere and moved in would leave a copy of the key on the stack
-//!   that no `Drop` wipes. [`CastKey::new`] is the same as a constructor. `cast_encrypt` and `cast_decrypt` are the methods
-//!   [`CastKey::encrypt`] and [`CastKey::decrypt`], which return the output block (LZ: an
-//!   `&mut [u8; 8]` out parameter; the in-place calls of `xform.c` needed a copy). The raw key
-//!   is a slice, up to 16 bytes read (`keybytes` is its length); it is copied into a
-//!   zero-padded 16-byte block read as four big-endian words (wiped with `explicit_bzero`
-//!   after), where the C tests `i * 4 + k < keybytes` byte by byte.
+//!   that no `Drop` wipes (so there is no constructor; N8.1b removed it). `cast_encrypt` and
+//!   `cast_decrypt` are the methods [`CastKey::encrypt`] and [`CastKey::decrypt`], which work
+//!   in place on the block, as `xform.c` calls the C's (LZ: a source and an `&mut [u8; 8]` out
+//!   parameter; until N8.1b the block was returned). The raw key is a slice, up to 16 bytes
+//!   read (`keybytes` is its length); it is copied into a zero-padded 16-byte block read as
+//!   four big-endian words (wiped with `explicit_bzero` after), where the C tests
+//!   `i * 4 + k < keybytes` byte by byte.
 //! - `rounds` is a `usize` (LZ: `i32`); the byte selectors `U_INT8_T*` take the bytes of the
 //!   word with `to_be_bytes` instead of shifts and `as` casts.
 //! - [`CastKey`] zeroes its subkeys when dropped (`docs/IDIOMS.md`), so it is no longer `Copy`
@@ -421,26 +422,26 @@ fn round(key: &CastKey, l: u32, r: u32, i: usize) -> u32 {
 }
 
 /// The two big-endian halves of `block`.
-fn halves(block: [u8; 8]) -> (u32, u32) {
-    let [a, b, c, d, e, f, g, h] = block;
+fn halves(block: &[u8; 8]) -> (u32, u32) {
+    let [a, b, c, d, e, f, g, h] = *block;
     (
         u32::from_be_bytes([a, b, c, d]),
         u32::from_be_bytes([e, f, g, h]),
     )
 }
 
-/// The block of the two big-endian halves `hi`, `lo`.
-fn block(hi: u32, lo: u32) -> [u8; 8] {
-    let [a, b, c, d] = hi.to_be_bytes();
-    let [e, f, g, h] = lo.to_be_bytes();
-    [a, b, c, d, e, f, g, h]
+/// Writes the two big-endian halves `hi`, `lo` to `block`.
+fn store(block: &mut [u8; 8], hi: u32, lo: u32) {
+    let halves = block.as_chunks_mut::<4>().0;
+    halves[0] = hi.to_be_bytes();
+    halves[1] = lo.to_be_bytes();
 }
 
 impl CastKey {
-    /// `cast_encrypt`: the encryption of `inblock`.
-    pub fn encrypt(&self, inblock: &[u8; 8]) -> [u8; 8] {
+    /// `cast_encrypt`: encrypts `block` in place.
+    pub fn encrypt(&self, block: &mut [u8; 8]) {
         // Get inblock into l,r
-        let (mut l, mut r) = halves(*inblock);
+        let (mut l, mut r) = halves(block);
         // Do the work. Only do full 16 rounds if key length > 80 bits.
         let rounds = if self.rounds > 12 { 16 } else { 12 };
         for i in 0..rounds {
@@ -451,17 +452,16 @@ impl CastKey {
             }
         }
         // Put l,r into outblock
-        let outblock = block(r, l);
+        store(block, r, l);
         // Wipe clean
         explicit_bzero_pod(&mut l);
         explicit_bzero_pod(&mut r);
-        outblock
     }
 
-    /// `cast_decrypt`: the decryption of `inblock`.
-    pub fn decrypt(&self, inblock: &[u8; 8]) -> [u8; 8] {
+    /// `cast_decrypt`: decrypts `block` in place.
+    pub fn decrypt(&self, block: &mut [u8; 8]) {
         // Get inblock into l,r
-        let (mut r, mut l) = halves(*inblock);
+        let (mut r, mut l) = halves(block);
         // Do the work. Only do full 16 rounds if key length > 80 bits.
         let rounds = if self.rounds > 12 { 16 } else { 12 };
         for i in (0..rounds).rev() {
@@ -472,19 +472,10 @@ impl CastKey {
             }
         }
         // Put l,r into outblock
-        let outblock = block(l, r);
+        store(block, l, r);
         // Wipe clean
         explicit_bzero_pod(&mut l);
         explicit_bzero_pod(&mut r);
-        outblock
-    }
-
-    /// The key schedule of `rawkey`. Moving it leaves a copy behind: a schedule that has its
-    /// place is set there, with [`CastKey::set_key`].
-    pub fn new(rawkey: &[u8]) -> Self {
-        let mut key = Self::default();
-        key.set_key(rawkey);
-        key
     }
 
     /// `cast_setkey`: sets the key schedule of `rawkey`, of which up to 16 bytes are read,
@@ -662,10 +653,24 @@ mod tests {
     const KEY: &str = "0123456712345678234567893456789a";
     const PT: &str = "0123456789abcdef";
 
+    /// The schedule of `rawkey`.
+    fn keyed(rawkey: &[u8]) -> CastKey {
+        let mut key = CastKey::default();
+        key.set_key(rawkey);
+        key
+    }
+
+    /// What `f` makes of `block` in place.
+    fn on(block: &[u8; 8], f: impl Fn(&mut [u8; 8])) -> [u8; 8] {
+        let mut b = *block;
+        f(&mut b);
+        b
+    }
+
     fn encrypt(keybytes: usize) -> ([u8; 8], CastKey) {
         let k: [u8; 16] = hexn(KEY);
-        let key = CastKey::new(&k[..keybytes]);
-        (key.encrypt(&hexn(PT)), key)
+        let key = keyed(&k[..keybytes]);
+        (on(&hexn(PT), |x| key.encrypt(x)), key)
     }
 
     #[test]
@@ -679,7 +684,7 @@ mod tests {
             let (out, key) = encrypt(keybytes);
             assert_eq!(out.to_vec(), hex(ct), "{keybytes}-byte key");
             assert_eq!(key.rounds, rounds);
-            assert_eq!(key.decrypt(&out).to_vec(), hex(PT));
+            assert_eq!(on(&out, |x| key.decrypt(x)).to_vec(), hex(PT));
         }
     }
 
@@ -688,21 +693,21 @@ mod tests {
         // 11 to 16 bytes use 16 rounds, up to 10 bytes 12; a short key is the same as the key
         // padded with zeros.
         let k: [u8; 16] = hexn(KEY);
-        let a = CastKey::new(&k[..11]);
+        let a = keyed(&k[..11]);
         let mut padded = [0u8; 16];
         padded[..11].copy_from_slice(&k[..11]);
-        let b = CastKey::new(&padded);
+        let b = keyed(&padded);
         assert_eq!((a.rounds, b.rounds), (16, 16));
         assert_eq!(a.xkey, b.xkey);
-        assert_eq!(CastKey::new(&k[..4]).rounds, 12);
+        assert_eq!(keyed(&k[..4]).rounds, 12);
         // Bytes past the sixteenth are not read.
         let mut long = [0xffu8; 20];
         long[..16].copy_from_slice(&k);
-        assert_eq!(CastKey::new(&long).xkey, CastKey::new(&k).xkey);
+        assert_eq!(keyed(&long).xkey, keyed(&k).xkey);
         // Set in place over an older key: the same schedule.
-        let mut set = CastKey::new(&k);
+        let mut set = keyed(&k);
         set.set_key(&k[..4]);
-        let built = CastKey::new(&k[..4]);
+        let built = keyed(&k[..4]);
         assert_eq!((set.xkey, set.rounds), (built.xkey, built.rounds));
     }
 
@@ -711,8 +716,8 @@ mod tests {
         let (_, key) = encrypt(16);
         let mut blk = [0u8; 8];
         for round in 0..50u8 {
-            let next = key.encrypt(&blk);
-            assert_eq!(key.decrypt(&next), blk, "round {round}");
+            let next = on(&blk, |x| key.encrypt(x));
+            assert_eq!(on(&next, |x| key.decrypt(x)), blk, "round {round}");
             blk = next;
         }
     }
@@ -725,12 +730,18 @@ mod tests {
         let mut b: [u8; 16] = hexn(KEY);
         let half = |x: &[u8; 16], i: usize| -> [u8; 8] { hexn_from(&x[8 * i..8 * i + 8]) };
         for _ in 0..1_000_000 {
-            let kb = CastKey::new(&b);
-            let (al, ar) = (kb.encrypt(&half(&a, 0)), kb.encrypt(&half(&a, 1)));
+            let kb = keyed(&b);
+            let (al, ar) = (
+                on(&half(&a, 0), |x| kb.encrypt(x)),
+                on(&half(&a, 1), |x| kb.encrypt(x)),
+            );
             a[..8].copy_from_slice(&al);
             a[8..].copy_from_slice(&ar);
-            let ka = CastKey::new(&a);
-            let (bl, br) = (ka.encrypt(&half(&b, 0)), ka.encrypt(&half(&b, 1)));
+            let ka = keyed(&a);
+            let (bl, br) = (
+                on(&half(&b, 0), |x| ka.encrypt(x)),
+                on(&half(&b, 1), |x| ka.encrypt(x)),
+            );
             b[..8].copy_from_slice(&bl);
             b[8..].copy_from_slice(&br);
         }
