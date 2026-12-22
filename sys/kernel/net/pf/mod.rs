@@ -25,6 +25,7 @@ pub mod export;
 pub mod limiter;
 pub mod pd;
 pub mod pf_if;
+pub mod pf_norm;
 pub mod pf_ruleset;
 pub mod pfvar;
 pub mod pfvar_priv;

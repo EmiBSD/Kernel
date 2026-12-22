@@ -16107,6 +16107,50 @@ status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_norm.rs"
+crate = "kernel"
+lz = ["sys/net/pf_norm.rs"]
+status = "redesigned"
+notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590)"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFragment::node"
+native = ["PfFragment", "sys/bsd/net/pf_norm.rs::PfFragment::node"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::fragments_dec"
+native = ["pf_free_frent", "sys/bsd/net/pf_norm.rs::fragments_dec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::fe_end"
+native = ["PfFrent::end", "sys/bsd/net/pf_norm.rs::fe_end"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_fillup_fragment"
+native = ["pf_fillup_fragment", "pf_queue_fragment", "pf_new_fragment", "pf_trim_fragment", "sys/bsd/net/pf_norm.rs::pf_fillup_fragment"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::frent_mbuf"
+native = []
+kind = "dropped"
+reason = "a fragment's packet is its entry's box (PfFrentRun::fe_m), taken once by pf_join_fragment"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pd_mbuf"
+native = []
+kind = "dropped"
+reason = "the descriptor owns its packet (PfPdesc::m); one with none is refused, never a panic"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PF_STATE_SCRUB_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_STATE_SCRUB_PL", "sys/bsd/net/pf_norm.rs::PF_STATE_SCRUB_PL"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]

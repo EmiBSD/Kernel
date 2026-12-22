@@ -107,6 +107,10 @@ Four tiers. Every change lands with the tier it belongs to.
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout
    calls it again;
+   (N8.5f) the kernel's `pf_norm_test_reset` (`kernel::net::pf::pf_norm`: the datagrams an
+   earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
+   their pools are the process's), called by its tests' `setup` under the pf tests' lock and
+   by `bsd`'s `net::pf_norm` tests that compare the two copies;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);
