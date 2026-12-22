@@ -26,4 +26,5 @@ pub mod pfvar;
 pub mod pfvar_priv;
 pub mod state;
 pub mod tag;
+pub mod translate;
 /* </CODE> */

@@ -15660,6 +15660,13 @@ kind = "dropped"
 reason = "Rust's ! on a u16"
 
 [[module]]
+rust = "sys/kernel/net/pf/translate.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): the ICMP query mapping (PfIcmpMapping), the translation of addresses, ports and address families over the packet's and the quoted packet's descriptors, the SACK option's sequence numbers, and the segments and errors pf sends (PfTcpSeg, the fifteen arguments); pf_build_tcp pads its options to whole words (OPENBSD_BUGS)"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
