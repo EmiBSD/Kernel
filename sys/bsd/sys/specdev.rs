@@ -829,6 +829,25 @@ mod tests {
         }
     }
 
+    /// The current thread while it lives (physio(9) asks for one), none after: a test that
+    /// fails leaves none behind either.
+    struct Curproc;
+
+    impl Curproc {
+        fn set(p: &'static Proc) -> Curproc {
+            use crate::machine::{Machine, cpu::Cpu};
+            Machine::set_curproc(Machine::curcpu(), Some(p));
+            Curproc
+        }
+    }
+
+    impl Drop for Curproc {
+        fn drop(&mut self) {
+            use crate::machine::{Machine, cpu::Cpu};
+            Machine::set_curproc(Machine::curcpu(), None);
+        }
+    }
+
     /// What every entry of `row` answers for a unit that is not there, in the order a user
     /// meets them: open, read, write, an unknown ioctl, kqueue, the tty, the mapping, close.
     fn answers(row: &dyn CharDevice<BsdProcGlue>, dev: Dev, p: &Proc) -> Vec<std::string::String> {
@@ -859,6 +878,11 @@ mod tests {
     #[test]
     fn the_native_rows_agree_with_the_table_s() {
         let (_g, p) = crate::kern::vfs_subr::tests::setup();
+        let _user = Curproc::set(p);
+        // The disks' physio(9) takes a buffer header: a cache of this test's memory.
+        kernel::fs::bio::bio_test_reset();
+        kernel::fs::bufq::bufq_test_reset();
+        crate::sys::buf::bufinit();
         for n in NATIVE {
             let dev = makedev(n.maj, 1000);
             let (role, table) = (cdev_role(n.maj), legacy_cdev(n.maj));
