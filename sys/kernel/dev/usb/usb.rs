@@ -295,6 +295,14 @@ impl Bus for Usbus {
     const MISS: &'static str = "usbd_bus expected";
 }
 
+/// usb(4)'s row of the device switch, `cdev_usb_init(NUSB,usb)`.
+pub struct UsbDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UsbDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct usb_softc`: usb(4), the controller's bus seen from the device tree.
 pub struct UsbSoftc {
     /// `sc_bus`: the controller's bus, set first thing by `usb_attach`.
@@ -1484,33 +1492,6 @@ pub(crate) fn usb_test_wait_explore(dev: &DevRef) {
     }
 }
 
-/// Host tests: no bus counted, no explore pending, the three task queues empty and nothing
-/// running, as an earlier test that stopped half way may have left them (the next bus's
-/// attach then starts the task threads). A task left queued lives in that test's leaked
-/// memory: it is unlinked (a linked task must never be dropped) and its device's handle
-/// forgotten, never released into a memory another test now owns.
-#[cfg(test)]
-pub(crate) fn usb_test_taskq_reset() {
-    let mut g = USB_TASKQ.lock();
-    g.nbuses = 0;
-    g.explore_pending = 0;
-    for q in [&USB_ABORT_TASKS, &USB_EXPLORE_TASKS, &USB_GENERIC_TASKS] {
-        while let Some(t) = q.first(&g) {
-            t.state.set(t.state.get() & !USB_TASK_STATE_ONQ);
-            core::mem::forget(t.dev.replace(None));
-            q.remove_first(&mut g);
-        }
-    }
-    g.running = [0; 2];
-}
-/// usb(4)'s row of the device switch, `cdev_usb_init(NUSB,usb)`.
-pub struct UsbDev<G>(PhantomData<fn() -> G>);
-
-impl<G> UsbDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
-}
-
 impl<G: ProcGlue> CharDevice<G> for UsbDev<G> {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, _p: &Thread<G>) -> Result<(), Errno> {
         usbopen(dev, oflags, devtype)
@@ -1541,6 +1522,26 @@ impl<G: ProcGlue> CharDevice<G> for UsbDev<G> {
     fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
         Err(Errno::EOPNOTSUPP)
     }
+}
+
+/// Host tests: no bus counted, no explore pending, the three task queues empty and nothing
+/// running, as an earlier test that stopped half way may have left them (the next bus's
+/// attach then starts the task threads). A task left queued lives in that test's leaked
+/// memory: it is unlinked (a linked task must never be dropped) and its device's handle
+/// forgotten, never released into a memory another test now owns.
+#[cfg(test)]
+pub(crate) fn usb_test_taskq_reset() {
+    let mut g = USB_TASKQ.lock();
+    g.nbuses = 0;
+    g.explore_pending = 0;
+    for q in [&USB_ABORT_TASKS, &USB_EXPLORE_TASKS, &USB_GENERIC_TASKS] {
+        while let Some(t) = q.first(&g) {
+            t.state.set(t.state.get() & !USB_TASK_STATE_ONQ);
+            core::mem::forget(t.dev.replace(None));
+            q.remove_first(&mut g);
+        }
+    }
+    g.running = [0; 2];
 }
 
 /* </CODE> */

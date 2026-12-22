@@ -538,6 +538,14 @@ impl<G: ProcGlue> InputCell<G> {
     }
 }
 
+/// wsmouse(4)'s row of the device switch, `cdev_mouse_init(NWSMOUSE,wsmouse)`.
+pub struct WsmouseDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WsmouseDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct wsmouse_softc`.
 pub struct WsmouseSoftc<G: ProcGlue> {
     /// `sc_base`.
@@ -2371,22 +2379,6 @@ impl<G: ProcGlue> Driver for WsmouseDriver<G> {
     }
 }
 
-/// Host tests: the unit table back to empty, as its mice are an earlier test's memory when a
-/// test of `bsd`'s gives each test fresh kernel memory; forgotten, never freed. The
-/// kernel's own tests number their mice apart instead.
-#[cfg(any(test, feature = "doubles"))]
-pub fn wsmouse_test_reset() {
-    let mut w = crate::dev::autoconf::TREE.lock();
-    WSMOUSE_UNITS.forget(&mut w);
-}
-/// wsmouse(4)'s row of the device switch, `cdev_mouse_init(NWSMOUSE,wsmouse)`.
-pub struct WsmouseDev<G>(PhantomData<fn() -> G>);
-
-impl<G> WsmouseDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
-}
-
 impl<G: ProcGlue> CharDevice<G> for WsmouseDev<G> {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
         wsmouseopen::<G>(dev, oflags, devtype, p)
@@ -2420,6 +2412,15 @@ impl<G: ProcGlue> CharDevice<G> for WsmouseDev<G> {
     fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
         wsmousekqfilter::<G>(dev, kn)
     }
+}
+
+/// Host tests: the unit table back to empty, as its mice are an earlier test's memory when a
+/// test of `bsd`'s gives each test fresh kernel memory; forgotten, never freed. The
+/// kernel's own tests number their mice apart instead.
+#[cfg(any(test, feature = "doubles"))]
+pub fn wsmouse_test_reset() {
+    let mut w = crate::dev::autoconf::TREE.lock();
+    WSMOUSE_UNITS.forget(&mut w);
 }
 
 /* </CODE> */

@@ -438,6 +438,14 @@ impl<G: ProcGlue> Clone for WsevsrcRef<G> {
     }
 }
 
+/// wsmux(4)'s row of the device switch, `cdev_mouse_init(NWSMUX,wsmux)`.
+pub struct WsmuxDev<G>(PhantomData<fn() -> G>);
+
+impl<G> WsmuxDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct wsmux_softc`.
 pub struct WsmuxSoftc<G: ProcGlue> {
     /// `sc_base`.
@@ -1180,22 +1188,6 @@ pub fn wsmux_depth<G: ProcGlue>(sc: &WsmuxSoftc<G>) -> i32 {
     maxdepth + 1
 }
 
-/// Host tests: the mux table back to empty, as the muxes in it are an earlier test's
-/// memory when a test of `bsd`'s gives each test fresh kernel memory (its
-/// `setup_real_memory`); the muxes are forgotten, never freed, as in the kernel. The
-/// kernel's own tests share the table and number their muxes apart instead.
-#[cfg(any(test, feature = "doubles"))]
-pub fn wsmux_test_reset() {
-    *WSMUXDEVS.lock() = [None; WSMUX_MAXDEV];
-}
-/// wsmux(4)'s row of the device switch, `cdev_mouse_init(NWSMUX,wsmux)`.
-pub struct WsmuxDev<G>(PhantomData<fn() -> G>);
-
-impl<G> WsmuxDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
-}
-
 impl<G: ProcGlue> CharDevice<G> for WsmuxDev<G> {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
         wsmuxopen::<G>(dev, oflags, devtype, p)
@@ -1229,6 +1221,15 @@ impl<G: ProcGlue> CharDevice<G> for WsmuxDev<G> {
     fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
         wsmuxkqfilter::<G>(dev, kn)
     }
+}
+
+/// Host tests: the mux table back to empty, as the muxes in it are an earlier test's
+/// memory when a test of `bsd`'s gives each test fresh kernel memory (its
+/// `setup_real_memory`); the muxes are forgotten, never freed, as in the kernel. The
+/// kernel's own tests share the table and number their muxes apart instead.
+#[cfg(any(test, feature = "doubles"))]
+pub fn wsmux_test_reset() {
+    *WSMUXDEVS.lock() = [None; WSMUX_MAXDEV];
 }
 
 /* </CODE> */

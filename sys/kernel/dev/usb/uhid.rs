@@ -138,6 +138,14 @@ pub const UHID_BSIZE: i32 = 1020;
 /// `NUHID`: `uhid* at uhidev?` is configured (`needs-count`; GENERIC has it).
 pub const NUHID: i32 = 1;
 
+/// uhid(4)'s row of the device switch, `cdev_usbdev_init(NUHID,uhid)`.
+pub struct UhidDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UhidDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct uhid_softc`.
 pub struct UhidSoftc<G: ProcGlue> {
     /// `sc_hdev`: the `uhidev` header, once the attach made it.
@@ -565,13 +573,6 @@ pub fn uhidkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
     sc.rsel.si_note.insert(kn);
 
     Ok(())
-}
-/// uhid(4)'s row of the device switch, `cdev_usbdev_init(NUHID,uhid)`.
-pub struct UhidDev<G>(PhantomData<fn() -> G>);
-
-impl<G> UhidDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
 }
 
 impl<G: ProcGlue> CharDevice<G> for UhidDev<G> {

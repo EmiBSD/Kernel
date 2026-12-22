@@ -394,6 +394,14 @@ impl<G: ProcGlue> UgenCb<G> {
     }
 }
 
+/// ugen(4)'s row of the device switch, `cdev_usbdev_init(NUGEN,ugen)`.
+pub struct UgenDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UgenDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `ugen_cd`, `ugen_ca`.
 pub struct UgenDriver<G: ProcGlue>(PhantomData<fn() -> G>);
 
@@ -1784,13 +1792,6 @@ pub fn ugen_clear_iface_eps<G: ProcGlue>(sc: &Ugen<G>, iface: &UsbdInterface) {
         }
     }
 }
-/// ugen(4)'s row of the device switch, `cdev_usbdev_init(NUGEN,ugen)`.
-pub struct UgenDev<G>(PhantomData<fn() -> G>);
-
-impl<G> UgenDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
-}
 
 impl<G: ProcGlue> CharDevice<G> for UgenDev<G> {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
@@ -1912,7 +1913,7 @@ mod tests {
     }
 
     /// A device on a bus of the test double, ugen(4) attached to it.
-    struct UgenDev {
+    struct TestUgen {
         hc: &'static FakeHc,
         a: Attached,
         dev: Option<DevRef>,
@@ -1920,7 +1921,7 @@ mod tests {
         _s: MutexGuard<'static, ()>,
     }
 
-    impl UgenDev {
+    impl TestUgen {
         /// The device, its configuration set by ugen's attach; `secondary`: another driver
         /// already uses it.
         fn make() -> Self {
@@ -2135,7 +2136,7 @@ mod tests {
 
     #[test]
     fn ugen_attaches_opens_reads_and_closes_its_endpoints() {
-        let mut d = UgenDev::make();
+        let mut d = TestUgen::make();
         let sc = d.sc();
         // The attach set configuration index 0 and recorded setting 0's endpoints.
         assert_eq!(d.a.dev.config.get(), 1);
@@ -2304,7 +2305,7 @@ mod tests {
 
     #[test]
     fn ugen_isochronous_ring_and_back_out() {
-        let mut d = UgenDev::make();
+        let mut d = TestUgen::make();
         let sc = d.sc();
         let p = setup(8622);
         let rd = FREAD;
@@ -2390,7 +2391,7 @@ mod tests {
 
     #[test]
     fn ugen_ioctls_answer_and_refuse() {
-        let mut d = UgenDev::make();
+        let mut d = TestUgen::make();
         let sc = d.sc();
         let p = setup(8623);
         let rd = FREAD;

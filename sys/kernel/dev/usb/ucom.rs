@@ -270,6 +270,14 @@ struct UcomIo {
     oxfer: Option<XferRef>,
 }
 
+/// ucom(4)'s row of the device switch, `cdev_tty_init(NUCOM,ucom)`.
+pub struct UcomDev<G>(PhantomData<fn() -> G>);
+
+impl<G> UcomDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
 /// `struct ucom_softc`.
 pub struct UcomSoftc<G: ProcGlue> {
     /// What the attach learnt from the parent.
@@ -1564,21 +1572,6 @@ pub fn ucomsubmatch<G: ProcGlue>(parent: Option<&DevRef>, m: &Match, aux: &Aux<'
     row.driver().probe(parent, m, aux)
 }
 
-/// Forgets the ports table: its slots are an earlier test's memory when each test gets fresh
-/// kernel memory (`testing.md`); the table is never freed here.
-#[cfg(any(test, feature = "doubles"))]
-pub fn ucom_test_reset() {
-    let old = UCOM_PORTS.lock().take();
-    core::mem::forget(old);
-}
-/// ucom(4)'s row of the device switch, `cdev_tty_init(NUCOM,ucom)`.
-pub struct UcomDev<G>(PhantomData<fn() -> G>);
-
-impl<G> UcomDev<G> {
-    /// The row (zero-sized), for the machine's table.
-    pub const NEW: Self = Self(PhantomData);
-}
-
 impl<G: ProcGlue> CharDevice<G> for UcomDev<G> {
     fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
         ucomopen::<G>(dev, oflags, devtype, p)
@@ -1628,6 +1621,14 @@ impl<G: ProcGlue> CharDevice<G> for UcomDev<G> {
     fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
         ttkqfilter_row(self, dev, kn)
     }
+}
+
+/// Forgets the ports table: its slots are an earlier test's memory when each test gets fresh
+/// kernel memory (`testing.md`); the table is never freed here.
+#[cfg(any(test, feature = "doubles"))]
+pub fn ucom_test_reset() {
+    let old = UCOM_PORTS.lock().take();
+    core::mem::forget(old);
 }
 
 /* </CODE> */
