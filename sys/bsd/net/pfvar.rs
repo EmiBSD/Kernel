@@ -3587,6 +3587,55 @@ mod tests {
         same_layout!(PfPoolhashkey, wire::PfPoolhashkey; key8);
         same_layout!(PfRuleConnRate, wire::PfRuleConnRate; limit, seconds);
         same_layout!(PfRuleDivert, wire::PfRuleDivert; addr, port, type_, _pad);
+        same_layout!(PfStateCmp, wire::PfStateCmp; id, creatorid, direction, pad);
+        same_layout!(PfiocRule, wire::PfiocRule; action, ticket, nr, anchor, anchor_call, _pad, rule);
+        same_layout!(PfiocSrcNodeKill, wire::PfiocSrcNodeKill; psnk_af, _pad0, psnk_src, psnk_dst, psnk_killed, _pad1);
+        same_layout!(PfiocStateKill, wire::PfiocStateKill; psk_pfcmp, psk_af, _pad0, psk_proto, psk_src, psk_dst, psk_ifname, psk_label, psk_killed, psk_rdomain, _pad1);
+        same_layout!(PfiocQueue, wire::PfiocQueue; ticket, nr, queue);
+        same_layout!(PfiocQstats, wire::PfiocQstats; ticket, nr, queue, buf, nbytes, _pad);
+        same_layout!(PfiocTable, wire::PfiocTable; pfrio_table, pfrio_buffer, pfrio_esize, pfrio_size, pfrio_size2, pfrio_nadd, pfrio_ndel, pfrio_nchange, pfrio_flags, pfrio_ticket);
+    }
+
+    /// The 28 `DIOC*` numbers `sysdefs` gained in N8.5h, over its wire images, against the ones
+    /// over `bsd`'s kernel objects.
+    #[test]
+    fn ioctl_numbers_match_sysdefs() {
+        use sysdefs::net::pfvar as wire;
+        macro_rules! same {
+            ($($n:ident),+ $(,)?) => {
+                $(assert_eq!($n, wire::$n, stringify!($n));)+
+            };
+        }
+        same!(
+            DIOCADDRULE,
+            DIOCGETRULES,
+            DIOCGETRULE,
+            DIOCCLRSTATES,
+            DIOCGETSTATUS,
+            DIOCCHANGERULE,
+            DIOCKILLSTATES,
+            DIOCRCLRTABLES,
+            DIOCRADDTABLES,
+            DIOCRDELTABLES,
+            DIOCRGETTABLES,
+            DIOCRGETTSTATS,
+            DIOCRCLRTSTATS,
+            DIOCRCLRADDRS,
+            DIOCRADDADDRS,
+            DIOCRDELADDRS,
+            DIOCRSETADDRS,
+            DIOCRGETADDRS,
+            DIOCRGETASTATS,
+            DIOCRCLRASTATS,
+            DIOCRTSTADDRS,
+            DIOCRSETTFLAGS,
+            DIOCRINADEFINE,
+            DIOCKILLSRCNODES,
+            DIOCADDQUEUE,
+            DIOCGETQUEUES,
+            DIOCGETQUEUE,
+            DIOCGETQSTATS
+        );
     }
 
     /// `sysdefs` holds the header's constants for the kernel's pf since N8.5a; `bsd`'s copies,
