@@ -898,6 +898,9 @@ mod tests {
         fn iszerodev(&self, _dev: Dev) -> bool {
             false
         }
+        fn getnulldev(&self) -> Dev {
+            crate::fs::bio::NODEV
+        }
     }
 
     /// This thread's world: a process `pid`, the vnode tables (no root file system) and the

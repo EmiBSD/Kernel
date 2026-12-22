@@ -46,6 +46,7 @@
 //! `<sys/exec_elf.h>`: the ELF ABI header file, formerly known as "elf_abi.h".
 //!
 //! Upstream: sys/sys/exec_elf.h @ 3ce1f3f79392
+//! LZ: sys/sys/exec_elf.rs@e8249449d905
 //!
 //! Status: `wip`. Milestone M6 (part b) ports the 64-bit ELF header and program header,
 //! the identification, type, machine, version, segment type and segment flag constants
@@ -54,6 +55,15 @@
 //! (`Elf64_Dyn`, for `DT_TEXTREL`), the kernel-only auxiliary vector (`Aux64Info`, the
 //! `AUX_*` ids, `ELF_AUX_ENTRIES`, `ELF_AUX_WORDS`). Sections, symbols and relocations come
 //! with core dumps.
+//!
+//! ## Redesign
+//! - N8.9b: the ELF header, the program header, the note header, the dynamic entry and the
+//!   auxiliary vector's entry are `AbiPod` through [`crate::abi_pod!`], so a loader reads them
+//!   from a file's bytes with `hal::mem::pod::at` (LZ: a macro over `ptr::read_unaligned`)
+//!   and copies the vector out as the bytes it is (`Aux64Info::to_bytes` is gone).
+//! - `ELF_TRUNC`, `ELF_ROUND` and `elfround` wrap, as the C's unsigned arithmetic does: their
+//!   operands come from the file (LZ's plain `-` and `+` panicked a kernel built with
+//!   overflow checks for `p_align == 0` or an address near the end of the space).
 
 /// `Elf64_Addr`.
 pub type Elf64Addr = u64;
@@ -144,6 +154,23 @@ pub struct Elf64Ehdr {
     pub e_shstrndx: Elf64Half,
 }
 
+crate::abi_pod!(Elf64Ehdr {
+    e_ident: [u8; EI_NIDENT],
+    e_type: Elf64Half,
+    e_machine: Elf64Half,
+    e_version: Elf64Word,
+    e_entry: Elf64Addr,
+    e_phoff: Elf64Off,
+    e_shoff: Elf64Off,
+    e_flags: Elf64Word,
+    e_ehsize: Elf64Half,
+    e_phentsize: Elf64Half,
+    e_phnum: Elf64Half,
+    e_shentsize: Elf64Half,
+    e_shnum: Elf64Half,
+    e_shstrndx: Elf64Half,
+});
+
 /// `Elf64_Phdr`: a program header.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +192,17 @@ pub struct Elf64Phdr {
     /// `p_align`: memory & file alignment.
     pub p_align: Elf64Xword,
 }
+
+crate::abi_pod!(Elf64Phdr {
+    p_type: Elf64Word,
+    p_flags: Elf64Word,
+    p_offset: Elf64Off,
+    p_vaddr: Elf64Addr,
+    p_paddr: Elf64Addr,
+    p_filesz: Elf64Xword,
+    p_memsz: Elf64Xword,
+    p_align: Elf64Xword,
+});
 
 /// `Elf_Ehdr` (`ELFSIZE 64`).
 pub type ElfEhdr = Elf64Ehdr;
@@ -226,6 +264,12 @@ pub struct Elf64Note {
     pub r#type: Elf64Word,
 }
 
+crate::abi_pod!(Elf64Note {
+    namesz: Elf64Word,
+    descsz: Elf64Word,
+    r#type: Elf64Word,
+});
+
 /// `Elf_Note`.
 pub type ElfNote = Elf64Note;
 
@@ -239,6 +283,11 @@ pub struct Elf64Dyn {
     /// meanings, see `d_tag`); both are 64-bit words.
     pub d_un: Elf64Xword,
 }
+
+crate::abi_pod!(Elf64Dyn {
+    d_tag: Elf64Xword,
+    d_un: Elf64Xword,
+});
 
 /// `Elf_Dyn`.
 pub type ElfDyn = Elf64Dyn;
@@ -264,7 +313,7 @@ pub const ELFROUNDSIZE: usize = size_of::<Elf64Word>();
 
 /// `elfround(x)`: `roundup(x, ELFROUNDSIZE)`.
 pub const fn elfround(x: usize) -> usize {
-    x.div_ceil(ELFROUNDSIZE) * ELFROUNDSIZE
+    x.wrapping_add(ELFROUNDSIZE - 1) & !(ELFROUNDSIZE - 1)
 }
 
 /// `ELF_MAX_VALID_PHDR`: don't allow an insane amount of sections.
@@ -275,14 +324,14 @@ pub fn is_elf(ehdr: &Elf64Ehdr) -> bool {
     ehdr.e_ident[EI_MAG0..=EI_MAG3] == ELFMAG
 }
 
-/// `ELF_TRUNC(addr, align)`.
+/// `ELF_TRUNC(addr, align)`: wrapping, as the C's (an `align` of 0 gives 0).
 pub const fn elf_trunc(addr: u64, align: u64) -> u64 {
-    addr & !(align - 1)
+    addr & !align.wrapping_sub(1)
 }
 
-/// `ELF_ROUND(addr, align)`.
+/// `ELF_ROUND(addr, align)`: wrapping, as the C's.
 pub const fn elf_round(addr: u64, align: u64) -> u64 {
-    (addr + align - 1) & !(align - 1)
+    elf_trunc(addr.wrapping_add(align).wrapping_sub(1), align)
 }
 
 /// `ELF_NO_ADDR`: "no address" marker in `exec_elf.c`.
@@ -304,15 +353,11 @@ pub struct Aux64Info {
     pub au_v: Elf64Xword,
 }
 
-impl Aux64Info {
-    /// The entry's bytes as `copyout` writes them: `au_id`, four zero bytes, `au_v`.
-    pub fn to_bytes(&self) -> [u8; 16] {
-        let mut out = [0u8; 16];
-        out[0..4].copy_from_slice(&self.au_id.to_ne_bytes());
-        out[8..16].copy_from_slice(&self.au_v.to_ne_bytes());
-        out
-    }
-}
+crate::abi_pod!(Aux64Info {
+    au_id: Elf64Shalf,
+    _pad: u32,
+    au_v: Elf64Xword,
+});
 
 /// `AuxInfo` (`ELFSIZE 64`).
 pub type AuxInfo = Aux64Info;
@@ -372,3 +417,32 @@ const _: () = {
     assert!(ELF_AUX_WORDS == 24);
 };
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rounding macros on ordinary values and on what a crafted file may hold: the
+    /// results are the C's, whose unsigned arithmetic wraps.
+    #[test]
+    fn rounding_wraps_as_the_c() {
+        assert_eq!(elf_trunc(0x1234_5678, 0x1000), 0x1234_5000);
+        assert_eq!(elf_round(0x1234_5678, 0x1000), 0x1234_6000);
+        assert_eq!(elf_round(0x1000, 0x1000), 0x1000);
+        // An alignment of 0: `addr & ~(0 - 1)`.
+        assert_eq!(elf_trunc(0x1234, 0), 0);
+        assert_eq!(elf_round(0x1234, 0), 0);
+        assert_eq!(elf_round(0, 0), 0);
+        // Past the end of the address space.
+        assert_eq!(elf_round(u64::MAX, 0x1000), 0);
+        assert_eq!(elf_trunc(u64::MAX, 0x1000), 0xffff_ffff_ffff_f000);
+        assert_eq!(
+            [elfround(0), elfround(1), elfround(4), elfround(5)],
+            [0, 4, 4, 8]
+        );
+        assert_eq!(elfround(u32::MAX as usize), 0x1_0000_0000);
+        assert_eq!(elfround(usize::MAX), 0);
+    }
+}
+/* </TESTS> */

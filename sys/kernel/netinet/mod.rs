@@ -45,6 +45,7 @@ pub mod ip_ipcomp;
 pub mod ip_ipip;
 pub mod ip_ipsp;
 pub mod ip_output;
+pub mod ip_spd;
 pub mod ip_var;
 pub mod ipsec_input;
 pub mod raw_ip;

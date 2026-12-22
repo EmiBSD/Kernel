@@ -56,7 +56,6 @@ use crate::machine::{
 
 use crate::sys::device::{Cfdata, Cfdriver, DV_DULL, Device};
 use crate::sys::errno::Errno;
-use crate::sys::exec::{ExecPackage, PsStrings};
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
@@ -366,9 +365,6 @@ impl Cpu for Machine {
         _arg: *mut core::ffi::c_void,
     ) {
     }
-
-    /// No user mode to return to.
-    fn setregs(_p: &Proc, _pack: &ExecPackage<'_>, _stack: Vaddr, _arginfo: &PsStrings) {}
 
     /// No user mode, hence no AST to post.
     fn signotify(_p: &Proc) {}
@@ -969,7 +965,7 @@ impl crate::machine::fdt::Fdt for Machine {
     }
 }
 
-/// The host has no user mode: no handler is ever entered and there is no trampoline.
+/// The host has no user mode: no handler is ever entered.
 impl MachineSignal for Machine {
     type Sigcontext = HostSigcontext;
 
@@ -986,22 +982,6 @@ impl MachineSignal for Machine {
 
     fn sys_sigreturn(_p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
-    }
-
-    fn sigcode() -> &'static [u8] {
-        &[]
-    }
-
-    fn sigcoderet() -> usize {
-        0
-    }
-
-    fn sigcodecall() -> usize {
-        0
-    }
-
-    fn sigfill() -> &'static [u8] {
-        &[]
     }
 }
 

@@ -72,7 +72,12 @@ use crate::file::uio::Uio;
 use crate::proc::Thread;
 
 crate::test_file_glue!(TestFiles, TestGlue);
-crate::test_proc_glue!(TestGlue, TestFiles);
+crate::test_proc_glue!(TestGlue, TestFiles, {
+    /// The address space the test gave its threads ([`set_user_vmspace`]).
+    fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
+        USER_VM.with(core::cell::Cell::get)
+    }
+});
 
 /// What a node is: a directory, a regular file or a socket.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,6 +228,13 @@ std::thread_local! {
     static MP: RefCell<Option<&'static Mount<TestGlue>>> = const { RefCell::new(None) };
     /// Whether this thread's `VOP_ACCESS` refuses ([`set_deny_access`]).
     static DENY_ACCESS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The access modes `VOP_ACCESS` refuses ([`set_deny_mode`]).
+    static DENY_MODE: core::cell::Cell<i32> = const { core::cell::Cell::new(0) };
+    /// The nodes' contents ([`set_contents`]); a node without an entry reads as 'x' bytes.
+    static CONTENTS: RefCell<Vec<(usize, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// The address space of the thread's test threads ([`set_user_vmspace`]).
+    static USER_VM: core::cell::Cell<Option<&'static crate::vm::map::Vmspace>> =
+        const { core::cell::Cell::new(None) };
     /// This thread's last `VOP_WRITE`: its size and `ioflag` ([`last_write`]).
     static LAST_WRITE: core::cell::Cell<Option<(usize, i32)>> =
         const { core::cell::Cell::new(None) };
@@ -436,6 +448,39 @@ pub fn last_write() -> Option<(usize, i32)> {
 /// default, which [`setup`] restores).
 pub fn set_deny_access(on: bool) {
     DENY_ACCESS.with(|d| d.set(on));
+}
+
+/// `VOP_ACCESS` refuses (`EACCES`) every check that asks for one of `mode`'s bits, from now on
+/// on this thread (0: none).
+pub fn set_deny_mode(mode: i32) {
+    DENY_MODE.with(|d| d.set(mode));
+}
+
+/// Node `idx` holds `bytes` from now on: what `VOP_READ` gives, as far as they go.
+pub fn set_contents(idx: usize, bytes: &[u8]) {
+    CONTENTS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(i, _)| *i != idx);
+        c.push((idx, bytes.to_vec()));
+    });
+}
+
+/// At most `len` bytes of node `idx`'s contents from `off` on, none past their end; `None`
+/// for a node of 'x' bytes.
+fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
+    CONTENTS.with(|c| {
+        let c = c.borrow();
+        let (_, bytes) = c.iter().find(|(i, _)| *i == idx)?;
+        let from = usize::try_from(off).map_or(bytes.len(), |off| off.min(bytes.len()));
+        let bytes = &bytes[from..];
+        Some(bytes[..len.min(bytes.len())].to_vec())
+    })
+}
+
+/// The address space of this thread's test threads from now on (`exec`'s tests); [`setup`]
+/// takes it off.
+pub fn set_user_vmspace(vm: Option<&'static crate::vm::map::Vmspace>) {
+    USER_VM.with(|c| c.set(vm));
 }
 
 /// How many times `VOP_INACTIVE` ran, on any test thread.
@@ -718,12 +763,14 @@ impl Vnops<TestGlue> for TestVops {
     fn access(
         &self,
         _vp: &'static Vnode<TestGlue>,
-        _mode: i32,
+        mode: i32,
         _cred: Cred<'_>,
         p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
         LAST_ACCESS_UID.with(|c| c.set(Some(p.ucred().cr_uid.get())));
-        if DENY_ACCESS.with(core::cell::Cell::get) {
+        if DENY_ACCESS.with(core::cell::Cell::get)
+            || mode & DENY_MODE.with(core::cell::Cell::get) != 0
+        {
             Err(Errno::EACCES)
         } else {
             Ok(())
@@ -780,11 +827,19 @@ impl Vnops<TestGlue> for TestVops {
     }
     fn read(
         &self,
-        _vp: &'static Vnode<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
         uio: &mut Uio<'_, TestGlue>,
         _ioflag: i32,
         _cred: Cred<'_>,
     ) -> Result<(), Errno> {
+        // as every file system
+        if uio.uio_offset < 0 {
+            return Err(Errno::EINVAL);
+        }
+        let (off, len) = (uio.uio_offset, uio.uio_resid);
+        if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, off, len)) {
+            return <TestFiles as crate::file::FileGlue>::uiomove(&mut bytes, uio);
+        }
         // A file of 'x' bytes.
         let mut buf = [b'x'; 64];
         let n = uio.uio_resid.min(buf.len());
@@ -1488,6 +1543,9 @@ impl BlockDevice<TestGlue> for TestBdev {
     }
 }
 
+/// The test switch's `/dev/null`: a character device whose row is [`TestDevsw`]'s.
+pub(crate) const TEST_NULLDEV: Dev = 0x202;
+
 impl Devsw<TestGlue> for TestDevsw {
     fn nchrdev(&self) -> u32 {
         8
@@ -1518,6 +1576,9 @@ impl Devsw<TestGlue> for TestDevsw {
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
     }
+    fn getnulldev(&self) -> Dev {
+        TEST_NULLDEV
+    }
 }
 
 /// Major 5's row: the pseudo-terminals' slaves, the kernel's (`ptmattach` finds it by type).
@@ -1546,6 +1607,9 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     super::bio::bio_test_reset();
     NODES.with(|n| n.borrow_mut().clear());
     DENY_ACCESS.with(|d| d.set(false));
+    DENY_MODE.with(|d| d.set(0));
+    CONTENTS.with(|c| c.borrow_mut().clear());
+    USER_VM.with(|c| c.set(None));
     TREE.with(|t| {
         *t.borrow_mut() = (0..N)
             .map(|i| TreeNode {

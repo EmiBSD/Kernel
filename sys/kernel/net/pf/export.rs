@@ -82,8 +82,6 @@
 //!   into a zeroed state before it is shared is [`PfStateConf`]'s and the keys' plain values.
 //!   The pools are still asked in the C's order, before the check of the families, and what
 //!   was taken goes back by its handle's drop.
-//! - `pf_state_alloc_scrub_memory` gives the peer its record itself: `pf_normalize_tcp_alloc`
-//!   is one pool item (`pf_norm.c:1118`, N8.5f's).
 //! - The state is read with no lock, relaxed words, as the C reads it; what does not change
 //!   once it is shared is plain.
 
@@ -108,10 +106,9 @@ use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pd::{pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_unref};
+use crate::net::pf::pf_norm::pf_normalize_tcp_alloc;
 use crate::net::pf::pf_ruleset::{dpfprintf, pf_main_ruleset};
-use crate::net::pf::pfvar::{
-    PF_STATE_SCRUB_PL, PF_STATUS, PfRuleRef, PfStatePeer, PfStateScrub, PfiKifRef, cstr,
-};
+use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer, PfiKifRef, cstr};
 use crate::net::pf::pfvar_priv::{
     PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKeyRef, PfWrite,
 };
@@ -260,11 +257,7 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
 /// one and `d` none yet.
 pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Result<(), Errno> {
     if s.scrub.scrub_flag != 0 && !d.scrub.is_set() {
-        let scrub = PF_STATE_SCRUB_PL
-            .get(PR_NOWAIT, PfStateScrub::default)
-            .ok_or(Errno::ENOMEM)?;
-        // The state is not shared yet: nobody set it meanwhile.
-        drop(d.scrub.set(scrub));
+        return pf_normalize_tcp_alloc(d);
     }
     Ok(())
 }
@@ -522,8 +515,8 @@ mod tests {
     use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::{
-        PF_SN_ITEM_PL, PF_SRC_TREE_PL, PFI_KIF_PL, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeKey,
-        pf_rule_link, pf_rule_unlink,
+        PF_SN_ITEM_PL, PF_SRC_TREE_PL, PF_STATE_SCRUB_PL, PFI_KIF_PL, PfSnHead, PfSnItem,
+        PfSrcNode, PfSrcNodeKey, pf_rule_link, pf_rule_unlink,
     };
     use crate::net::pf::pfvar_priv::{
         PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PfStateRef, pf_lock, pf_state_read, testpf,

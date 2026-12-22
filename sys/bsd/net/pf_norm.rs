@@ -2433,8 +2433,8 @@ mod tests {
     }
 
     // The `diff_*` tests run the kernel's functions of `sys/kernel/net/pf/pf_norm.rs` (N8.5f)
-    // with these over the same packets, two copies of each, until N8.7 deletes these. The one
-    // difference allowed is docs/OPENBSD_BUGS.md 590.
+    // with these over the same packets, two copies of each, until N8.7 deletes these. The
+    // differences allowed are docs/OPENBSD_BUGS.md 590 to 592.
 
     /// A seeded generator (splitmix64), as `net/pf.rs`'s: the same numbers every run.
     struct DiffRng(u64);
@@ -2519,16 +2519,25 @@ mod tests {
         assert_eq!(since(1), since(0), "{what}");
     }
 
+    /// The checksum of `theirs`, `bsd`'s packet, whose IPv4 header was changed and only the
+    /// kernel's copy, which left `ours`, fixes it for (rows 591 and 592), made `ours`'s.
+    fn fix_sum(theirs: &mut [u8], ours: &[u8], what: &str) {
+        assert_ne!(ip_sum(&theirs[..20]), 0xffff, "{what}");
+        theirs[10..12].copy_from_slice(&ours[10..12]);
+        assert_eq!(ip_sum(&theirs[..20]), 0xffff, "{what}");
+    }
+
     /// The fragment `b` through both copies: what they say and what they leave are the same,
-    /// but for a packet the queue's limit refused after its head was cut (row 590), whose
-    /// verdict is, and which `bsd`'s copy gives back without that head. The two datagrams, if
-    /// one came whole, and whether it was a packet of that row.
+    /// but for the checksum of an IPv4 header that was changed (row 592; `b`'s is right), and
+    /// for a packet the queue's limit refused after its head was cut (row 590), whose verdict
+    /// is, and which `bsd`'s copy gives back without that head. The two datagrams, if one came
+    /// whole, and whether it was a packet of each row, 590 first.
     fn diff_normalize(
         b: &[u8],
         extoff: u32,
         fragoff: u32,
         what: &str,
-    ) -> (Option<[MbufBox; 2]>, bool) {
+    ) -> (Option<[MbufBox; 2]>, [bool; 2]) {
         let was = counts();
         let (mut lz_reason, mut reason) = (0, 0);
         let af = if b[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
@@ -2561,11 +2570,21 @@ mod tests {
         let tag = |m: &MbufBox| {
             kernel::net::mbuf2::m_tag_find(m, PACKET_TAG_PF_REASSEMBLED, None).map(|t| t.bytes())
         };
-        let both = [&lz_m, &pd.m].map(|m| m.as_ref().map(|m| (contents(m), tag(m))));
+        let mut both = [&lz_m, &pd.m].map(|m| m.as_ref().map(|m| (contents(m), tag(m))));
+        let mut fixed = false;
+        if af == AF_INET
+            && let [Some((lz_b, _)), Some((ours, _))] = &mut both
+            && lz_b.len() == ours.len()
+            && ip_sum(&lz_b[..20]) != 0xffff
+        {
+            fix_sum(lz_b, ours, what);
+            fixed = true;
+        }
         if both[0] == both[1] {
             let whole = lz_m.zip(pd.m).map(|(lz, ours)| [lz, ours]);
             let longer = both[1].as_ref().is_some_and(|m| m.0.len() > b.len());
-            return (whole.filter(|_| action == PF_PASS && longer), false);
+            let whole = whole.filter(|_| action == PF_PASS && longer);
+            return (whole, [false, fixed]);
         }
         let [Some((lz_b, None)), Some((ours, None))] = &both else {
             panic!("{what}: {both:x?}");
@@ -2575,7 +2594,7 @@ mod tests {
             ours == b && lz_b.len() < b.len() && b.ends_with(lz_b),
             "{what}"
         );
-        (None, true)
+        (None, [true, false])
     }
 
     /// A fragment of a few datagrams: its id, where it begins, in eights, its length and
@@ -2618,7 +2637,7 @@ mod tests {
     fn diff_reassemble_v4() {
         let _g = diff_setup();
         let mut r = DiffRng(10);
-        let mut seen = [0; 2];
+        let mut seen = [0; 3];
         for round in 0..30_000 {
             if round % 1000 == 0 {
                 let nodf = if round % 2000 == 0 { 0 } else { PF_REASS_NODF };
@@ -2631,14 +2650,18 @@ mod tests {
                 h[6] |= 0x80;
             }
             h[9] = if r.below(20) == 0 { 6 } else { 17 };
+            set_ip_sum(&mut h);
             let b = [&h[..], &r.bytes(len)].concat();
-            let (whole, cut) = diff_normalize(&b, 0, 0, &std::format!("round {round}"));
-            seen = [
-                seen[0] + u32::from(whole.is_some()),
-                seen[1] + u32::from(cut),
-            ];
+            let (whole, [cut, fixed]) = diff_normalize(&b, 0, 0, &std::format!("round {round}"));
+            for (seen, it) in seen.iter_mut().zip([whole.is_some(), cut, fixed]) {
+                *seen += u32::from(it);
+            }
         }
-        assert!(seen[0] > 1000 && seen[1] > 5, "{seen:?}");
+        // Every datagram made whole, and the packets that only lost a flag.
+        assert!(
+            seen[0] > 1000 && seen[1] > 5 && seen[2] > seen[0] + 50,
+            "{seen:?}"
+        );
     }
 
     /// The driver of an interface that keeps what it is given to send.
@@ -2732,8 +2755,8 @@ mod tests {
             b.extend(r.bytes(len));
             let extoff = if ext == 0 { 0 } else { 40 };
             let what = std::format!("round {round}");
-            let (whole, cut) = diff_normalize(&b, extoff, 40 + ext as u32, &what);
-            assert!(!cut);
+            let (whole, rows) = diff_normalize(&b, extoff, 40 + ext as u32, &what);
+            assert_eq!(rows, [false; 2]);
             if let Some(whole) = whole {
                 seen += 1;
                 left += diff_refragment(whole, ifp, sent, &what);
@@ -2837,9 +2860,7 @@ mod tests {
         let m = unpark(lz.m.take().unwrap());
         let [ours, mut theirs] = [pd.m.as_ref().unwrap(), &m].map(|m| contents(m));
         if raised {
-            assert_ne!(ip_sum(&theirs[..20]), 0xffff, "{what}");
-            theirs[10..12].copy_from_slice(&ours[10..12]);
-            assert_eq!(ip_sum(&theirs[..20]), 0xffff, "{what}");
+            fix_sum(&mut theirs, &ours, what);
         }
         assert_eq!(ours, theirs, "{what}");
         assert_eq!(*pd.hdr.bytes(), lz.hdr_bytes()[..20], "{what}");

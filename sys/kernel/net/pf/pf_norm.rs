@@ -77,9 +77,9 @@
 //!   a new one be queued out of order, for `pf_frent_insert`'s own KASSERTs to find; an empty
 //!   queue takes the new one as its first.
 //! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
-//!   472), a fragment cut at its head is cut once it is queued (590), and an IPv4 hop limit
-//!   raised to the peer's highest fixes the header's checksum (591). The headers of a
-//!   reassembled datagram and of `no-df` keep the wrong one, as in the C (592).
+//!   472), a fragment cut at its head is cut once it is queued (590), and what changes in an
+//!   IPv4 header is in its checksum: a hop limit raised to the peer's highest (591), a
+//!   datagram's length and fragment bits, `no-df` and the reserved flag (592).
 //!
 //! ## Redesign
 //! - The records are items of recorded pools handled by counted handles. The two trees, the
@@ -1144,9 +1144,11 @@ fn pf_reassemble(
     };
     let whole = u32::from(hdrlen) + total;
     let fits = whole as usize <= IP_MAXPACKET;
-    ip.ip_len = if fits { htons(whole as u16) } else { 0 };
+    let len = if fits { htons(whole as u16) } else { 0 };
+    pf_cksum_fixup(&mut ip.ip_sum, ip.ip_len, len, 0);
+    ip.ip_len = len;
     // The first fragment's: its offset is 0, and one with IP_DF is not queued.
-    ip.ip_off = 0;
+    mask_off(&mut ip, 0);
     if !ip_store(&mut m, &ip) {
         return drop_packet(m, reason, PFRES_MEMORY);
     }
@@ -1329,7 +1331,7 @@ fn normalize_ip(pd: &mut PfPdesc<'_>, reason: &mut u16) -> Result<(), u8> {
         let reass = PF_STATUS.reass.get();
         // Clear IP_DF if we're in no-df mode
         if reass & PF_REASS_NODF != 0 && h.ip_off & htons(IP_DF) != 0 {
-            h.ip_off &= htons(!IP_DF);
+            mask_off(&mut h, htons(!IP_DF));
             store_ip(pd, &h, reason)?;
         }
         // One that says it may not be fragmented does not enter the queues.
@@ -1353,7 +1355,7 @@ fn normalize_ip(pd: &mut PfPdesc<'_>, reason: &mut u16) -> Result<(), u8> {
     }
     // At this point, only IP_DF is allowed in ip_off
     if h.ip_off & !htons(IP_DF) != 0 {
-        h.ip_off &= htons(IP_DF);
+        mask_off(&mut h, htons(IP_DF));
         store_ip(pd, &h, reason)?;
     }
     Ok(())
@@ -2020,6 +2022,13 @@ pub fn pf_scrub(m: &mut Mbuf, flags: u16, af: SaFamily, min_ttl: u8, tos: u8) ->
     if done { Ok(()) } else { Err(Errno::ENOBUFS) }
 }
 
+/// Of the offset field of the IPv4 header `h` only `keep` stays, and its checksum is fixed.
+fn mask_off(h: &mut Ip, keep: u16) {
+    let old = h.ip_off;
+    h.ip_off &= keep;
+    pf_cksum_fixup(&mut h.ip_sum, old, h.ip_off, 0);
+}
+
 /// The hop limit of the IPv4 header `h` raised to `ttl`, and its checksum fixed.
 fn raise_ttl(h: &mut Ip, ttl: u8) {
     if h.ip_ttl < ttl {
@@ -2033,9 +2042,7 @@ fn raise_ttl(h: &mut Ip, ttl: u8) {
 /// [`pf_scrub`] of the IPv4 header `h`.
 fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
     if flags & PFSTATE_NODF != 0 && h.ip_off & htons(IP_DF) != 0 {
-        let old = h.ip_off;
-        h.ip_off &= htons(!IP_DF);
-        pf_cksum_fixup(&mut h.ip_sum, old, h.ip_off, 0);
+        mask_off(h, htons(!IP_DF));
     }
     // A byte's change is its 16-bit word's: the hop limit's with the protocol (`raise_ttl`),
     // the type of service's with the version.
@@ -2084,7 +2091,7 @@ mod tests {
         M_COPYALL, M_MCAST, MBUF_MEM_LIMIT, MBUFPL, MT_DATA, m_cat, m_copym, m_gethdr, m_split,
         mclgetl, nmbclust_update,
     };
-    use crate::net::pf::pd::testpd::{self, Rng, TCP, UDP, contents, mbuf};
+    use crate::net::pf::pd::testpd::{self, Rng, TCP, UDP, contents, frag4, mbuf, sum4};
     use crate::net::pf::pfvar::PF_POOL_LIMITS;
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, pf_lock, testpf,
@@ -2175,22 +2182,6 @@ mod tests {
         assert!(nodes <= datagrams && (nodes == 0) == (datagrams == 0));
     }
 
-    const SRC: [u8; 4] = [192, 168, 1, 5];
-    const DST: [u8; 4] = [10, 0, 0, 1];
-
-    /// The IPv4 fragment of `data` at `off` of the datagram `id`; `bits` is `IP_MF`, `IP_DF`.
-    fn frag4(id: u16, off: u16, bits: u16, data: &[u8]) -> Vec<u8> {
-        let mut p = vec![0x45, 0];
-        p.extend(((20 + data.len()) as u16).to_be_bytes());
-        p.extend(id.to_be_bytes());
-        p.extend((off >> 3 | bits).to_be_bytes());
-        p.extend([64, UDP, 0, 0]);
-        p.extend(SRC);
-        p.extend(DST);
-        p.extend(data);
-        p
-    }
-
     /// The IPv6 fragment of `data` at `off` of the datagram `id`, behind the extension header
     /// `ext`, if there is one, and carrying the protocol `proto`.
     fn frag6(id: u32, off: u16, mff: bool, ext: &[u8], proto: u8, data: &[u8]) -> Vec<u8> {
@@ -2226,7 +2217,7 @@ mod tests {
     }
 
     /// The packet `b` through the normalizer of its family: the verdict, the reason and the
-    /// packet left, whose bytes are checked against its lengths.
+    /// packet left, whose bytes are checked against its lengths and an IPv4 header's checksum.
     fn send(b: &[u8]) -> (u8, u16, Option<Vec<u8>>) {
         pass(packet(b))
     }
@@ -2248,7 +2239,10 @@ mod tests {
                 n = m.m_next.get();
             }
             assert_eq!(len as i32, m.m_pkthdr().len.get(), "the chain's length");
-            contents(m)
+            let b = contents(m);
+            let hlen = i32::from(b[0] & 15) * 4;
+            assert!(action != PF_PASS || pd.af == AF_INET6 || in_cksum(m, hlen) == 0);
+            b
         });
         (action, reason, left)
     }
@@ -2326,18 +2320,18 @@ mod tests {
             assert_eq!(send(&part(order[0])), QUEUED);
             assert_eq!(send(&part(order[1])), QUEUED);
             let mut whole = frag4(7, 0, 0, &data);
-            assert_eq!(
-                send(&part(order[2])),
-                (PF_PASS, 0, Some(whole.clone())),
-                "{order:?}"
-            );
+            let want = (PF_PASS, 0, Some(whole.clone()));
+            assert_eq!(send(&part(order[2])), want, "{order:?}");
             assert_empty();
             // One that was never cut goes through as it is.
-            assert_eq!(send(&whole), (PF_PASS, 0, Some(whole.clone())));
+            assert_eq!(send(&whole), want);
             // With only IP_DF of its flags: the reserved one goes.
             whole[6] = 0xc0;
-            let (action, _, left) = send(&whole);
-            assert_eq!((action, left.unwrap()[6]), (PF_PASS, 0x40));
+            sum4(&mut whole);
+            let left = send(&whole).2.unwrap();
+            whole[6] = 0x40;
+            sum4(&mut whole);
+            assert_eq!(left, whole);
         }
     }
 
@@ -2685,6 +2679,7 @@ mod tests {
                     b.splice(20..20, [7, 4, 4, 0]);
                     let len = b.len() as u16;
                     b[2..4].copy_from_slice(&len.to_be_bytes());
+                    sum4(&mut b);
                 }
                 b
             };
@@ -3229,8 +3224,7 @@ mod tests {
                 let mut b = segment(af, TH_ACK, &[], &[]);
                 b[at] = ttl;
                 if af == AF_INET {
-                    let sum = in_cksum(&mbuf(&b, false), 20);
-                    b[10..12].copy_from_slice(&sum.to_ne_bytes());
+                    sum4(&mut b);
                 }
                 let mut pd = tcp(&b);
                 let copy = share(&mut pd);
@@ -3344,8 +3338,7 @@ mod tests {
                     let mut b = testpd::ip(AF_INET, UDP, &[1; 16], &[2; 16], &[0; 8]);
                     b[1] = 0x29;
                     b[6..8].copy_from_slice(&off.to_be_bytes());
-                    let sum = in_cksum(&mbuf(&b, true), 20);
-                    b[10..12].copy_from_slice(&sum.to_ne_bytes());
+                    sum4(&mut b);
                     let mut pd = testpd::desc(&b);
                     let copy = share(&mut pd);
                     let m = pd.m.as_mut().unwrap();

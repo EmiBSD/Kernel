@@ -236,6 +236,9 @@ close.
 | `tdb_walk_srcdst` (`udpencap_ctlinput`, `ipsec_input.c:1012-1023`) | `tdb_snext` under `tdb_sadb_mtx`; `tdb_inext` in it | `PinList::next` under it; `TdbWalk::tdb_inext` in it | O(1) a step, equal; a step of a bundle takes that TDB's mutex, which the C, reading the link bare, does not |
 | `ipsp_ids_insert`, `ipsp_ids_lookup` | `RBT_INSERT`, `RBT_FIND` | `PinTree::insert`, `find_by` | O(log n), equal |
 | `ipsp_ids_gc` | `LIST_FOREACH_SAFE` in one hold of `ipsec_flows_mtx` | the same, the next taken before the removal | O(n), equal; + one count pair a step |
+| `ipsp_spd_lookup`, the policy (N8.6b2) | `rn_match` | `RadixTree::matches`, the policy borrowed from its tree | O(W), W the key's bits, equal; no count |
+| `spd_table_walk` (N8.6b2) | `rn_walktree`, the next leaf before the call | `RadixTree::first`, `next`, the next before the call | O(n) the walk, equal; + one count pair a step, the policy the walker may delete |
+| `ipsp_pending_acquire`, `ipsec_get_acquire` (N8.6b2) | `TAILQ_FOREACH` under `ipsec_acquire_mtx` | `PinList::iter` under it | O(n), equal |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -245,6 +248,22 @@ close.
 | arming a timeout | `timeout_add_sec` (the wheel's lock once), `tdb_ref` | `set_shared`, `add_sec` (the wheel's lock twice), the handle | one lock pair of the wheel, when an SA is added or first used only |
 | `tdb_firstuse`'s arming (`ipsec_input.c:343-355`) | a test of `tdb_first_use`, then `tdb_mtx` once | a relaxed load, then one compare-and-swap and `tdb_mtx` once | none after the first packet |
 | the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
+
+The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7) against
+`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same two files.
+
+| Operation | C | Here | Extra against the C |
+|---|---|---|---|
+| `ipsp_spd_lookup`, out, a good SA cached | `rn_match`, `ipo_tdb_mtx` twice, `tdb_ref` | the match, `ipo_tdb_mtx` once, `PoolArc::from_ref` | none; one lock pair less |
+| the same, no good SA cached | `ipo_tdb_mtx` three times (twice when nothing was added since), `gettdbbydst` | twice (once), the search | none; one lock pair less. An SA taken out of the cache is given back after the mutex, not in it |
+| `ipsp_spd_lookup`, in, through the cached SA | `ipo_tdb_mtx` twice | once | none; one lock pair less |
+| the same, through another good SA | three times | once | none; two lock pairs less. A test of the deleted flag |
+| the same, in the clear or through an SA that does not serve | twice or three times (one more with a search), `gettdbbysrc` | once (twice), the search | none; one or two lock pairs less |
+| `ipsp_spd_lookup`, out, a `BYPASS` socket's packet to the gateway itself | once | once | none, and none less |
+| `ipsp_spd_lookup`, a flow of type bypass that still caches an SA (row 625 of `OPENBSD_BUGS.md`) | `ipo_tdb` read without the mutex | once | one lock pair, until N8.6d's run C (decision 62); a flow that caches none, the common one, takes none in either |
+| `ipsp_acquire_sa` | `ipsec_acquire_mtx` twice, the wheel's lock once | twice (the search and the insertion in one hold, the number's store in another), the wheel's twice | one lock pair of the wheel an acquire, as an SA's timeouts |
+| `ipsec_delete_policy` | `rn_delete`, both mutexes once | the same | none |
+| `spd_table_add`, a longer table | one allocation, the pointers copied | one allocation, the trees moved | none |
 
 ## `hal::tree::Tree` (RBT, `&'static` elements)
 

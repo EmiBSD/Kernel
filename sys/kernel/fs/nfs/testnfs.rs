@@ -198,6 +198,9 @@ impl crate::fs::spec::Devsw<G> for NfsDevsw {
     fn iszerodev(&self, _dev: i32) -> bool {
         false
     }
+    fn getnulldev(&self) -> i32 {
+        crate::fs::bio::NODEV
+    }
 }
 
 static NFS_DEVSW: NfsDevsw = NfsDevsw;

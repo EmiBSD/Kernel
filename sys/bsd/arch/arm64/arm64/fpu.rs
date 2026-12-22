@@ -66,11 +66,6 @@ pub fn fpu_load(p: &Proc) {
     hal::arch::arm64::fpu::load_current();
 }
 
-/// `fpu_drop`: disable FPU and SVE.
-pub fn fpu_drop() {
-    hal::arch::arm64::fpu::drop_state();
-}
-
 /// `fpu_kernel_enter`: lets EL1 use the FPU (for the UEFI runtime services, which may),
 /// saving the current thread's FP state first.
 pub fn fpu_kernel_enter() {
