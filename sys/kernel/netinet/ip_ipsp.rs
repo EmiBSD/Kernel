@@ -217,7 +217,7 @@ use sysdefs::netinet::ip_ipsp::{
     CPI_PRIVATE_MIN, CPI_RESERVED_MAX, IpsecCounters, SPI_RESERVED_MAX, SPI_RESERVED_MIN,
     SockaddrEncap, SockaddrUnion, TDB_NCOUNTERS, TDB_SEEN_WORDS, TDBF_BITS, TDBF_DELETED,
     TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_FIRSTUSE, TDBF_SOFT_TIMER, TDBF_TIMER,
-    TDBF_TUNNELING, TdbCounters,
+    TDBF_TUNNELING, TdbCounters, TdbIdent,
 };
 use sysdefs::netinet6::in6::in6_is_addr_unspecified;
 
@@ -883,6 +883,17 @@ impl Tdb {
     /// Whether one of the `TDBF_*` bits `f` is set.
     pub fn has_flags(&self, f: u32) -> bool {
         self.tdb_flags() & f != 0
+    }
+
+    /// The SA as a packet's tag names it (`struct tdb_ident`); `n` is its net cell's value.
+    pub fn ident(&self, n: &TdbN) -> TdbIdent {
+        TdbIdent {
+            spi: n.tdb_spi,
+            dst: n.tdb_dst,
+            proto: n.tdb_sproto,
+            _pad: [0; 3],
+            rdomain: self.tdb_rdomain,
+        }
     }
 
     /// The value of counter `c`.
