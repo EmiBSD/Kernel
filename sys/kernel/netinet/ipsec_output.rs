@@ -59,7 +59,8 @@
 //! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC.
 //! - Kept as the C, a peer would see the fix: the UDP header's place behind options or
 //!   extension headers, its IPv6 checksum inside a bundle, an IPv4 length over 65535
-//!   (docs/OPENBSD_BUGS.md, rows 702, 703 and 704).
+//!   (docs/OPENBSD_BUGS.md, rows 702, 703 and 704). So is an MTU smaller than the headers,
+//!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705).
 //!
 //! ## Redesign
 //! - `struct mbuf *`, freed at a `drop:` label -> the packet by value (`MbufBox`): each
@@ -77,8 +78,9 @@
 //!   SA applied, which [`ipsp_process_packet`] makes and gives to [`ipsp_process_done`], and
 //!   which goes before the packet does: `ip_output` makes its own.
 //!
+//! - `ipsec_hdrsz`'s -1 -> `None`.
 //! **Cost.** Against the C, per SA applied: the same allocations and the same one tag; the
-//! same lookups (none here); `tdb_mtx` taken
+//! same lookups (none here but one `gettdb` per tag in [`ipsec_adjust_mtu`]); `tdb_mtx` taken
 //! only by the first packet that gets a tunnel header, not by each; one status read for the
 //! reader, the C's `NET_ASSERT_LOCKED`. The recursion over a bundle and through `ip_output` is
 //! the C's (decision D5), its depth what the administrator chained.
@@ -95,11 +97,11 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
-    IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_IPCOMP, IPPROTO_ROUTING,
-    IPPROTO_UDP, in_nullhost,
+    IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_IPCOMP, IPPROTO_IPIP,
+    IPPROTO_ROUTING, IPPROTO_UDP, in_nullhost,
 };
 use sysdefs::netinet::ip::{IP_DF, Ip};
-use sysdefs::netinet::ip_ah::AhstatCounters;
+use sysdefs::netinet::ip_ah::{AH_FLENGTH, AhstatCounters};
 use sysdefs::netinet::ip_esp::EspstatCounters;
 use sysdefs::netinet::ip_ipcomp::IpcompCounters;
 use sysdefs::netinet::ip_ipsp::{
@@ -116,16 +118,17 @@ use crate::net::ipsec_hooks::{
 use crate::net::mbuf::{
     M_UDP_CSUM_OUT, Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup,
 };
-use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
+use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf_hooks::{pf, pf_tag_packet};
 use crate::netinet::in_cksum::in_cksum;
 use crate::netinet::ip_ah::ahstat_inc;
 use crate::netinet::ip_esp::espstat_inc;
+use crate::netinet::ip_input::IP_MTUDISC_TIMEOUT;
 use crate::netinet::ip_ipcomp::ipcompstat_inc;
 use crate::netinet::ip_ipip::ipip_output;
 use crate::netinet::ip_ipsp::{
-    IpsecXform, Tdb, TdbN, ipsecstat_add, ipsecstat_pkt, tdb_arm_firstuse, tdb_onext, tdbstat_add,
-    tdbstat_pkt,
+    IpsecXform, Tdb, TdbN, gettdb, ipsecstat_add, ipsecstat_pkt, tdb_arm_firstuse, tdb_onext,
+    tdbstat_add, tdbstat_pkt,
 };
 use crate::netinet::ip_output::{ip_load, ip_output, ip_store};
 use crate::netinet::ip_var::IP_RAWOUTPUT;
@@ -515,6 +518,73 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
     ip6_store(m, ip6).then_some(()).ok_or(Errno::ENOBUFS)
 }
 
+/// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included. `None` (the
+/// C's -1): nothing says how many, for an SA without its algorithm or of another protocol.
+pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
+    let n = tdb.n.get(net);
+    let own = match i32::from(n.tdb_sproto) {
+        IPPROTO_IPIP => 0,
+        IPPROTO_ESP => {
+            let enc = n.tdb_encalgxform?;
+            // The SPI, the sequence number and the IV; the authenticator; the padding.
+            let udp = if tdb.has_flags(TDBF_UDPENCAP) {
+                size_of::<Udphdr>()
+            } else {
+                0
+            };
+            let auth = n.tdb_authalgxform.map_or(0, |a| a.authsize);
+            2 * size_of::<u32>()
+                + usize::from(n.tdb_ivlen)
+                + udp
+                + usize::from(auth)
+                + usize::from(enc.blocksize.max(4))
+        }
+        IPPROTO_AH => {
+            let auth = n.tdb_authalgxform?;
+            AH_FLENGTH + size_of::<u32>() + usize::from(auth.authsize)
+        }
+        _ => return None,
+    };
+
+    if !tdb.has_flags(TDBF_TUNNELING) && !tdb.has_flags(TDBF_USEDTUNNEL) {
+        return Some(own);
+    }
+    let outer = match n.tdb_dst.sa_family() {
+        AF_INET => size_of::<Ip>(),
+        AF_INET6 => size_of::<Ip6Hdr>(),
+        _ => 0,
+    };
+    Some(own + outer)
+}
+
+/// `ipsec_adjust_mtu(m, mtu)`: `mtu` is what the way out takes of `m`, which its tags say the
+/// SAs made: each SA, the last one applied first, learns what it may be given for the packet
+/// to fit, and for how long to believe it. It stops at an SA that is gone or whose size
+/// nothing says.
+pub fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
+    let r = net.reader();
+    let mut from = None;
+    while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_OUT_DONE, from) {
+        from = Some(tag);
+        let Some(id) = pod::at::<TdbIdent>(&tag.bytes(), 0) else {
+            return;
+        };
+        let Some(tdb) = gettdb(&r, id.rdomain, id.spi, &id.dst, id.proto) else {
+            return;
+        };
+        let Some(adjust) = ipsec_hdrsz(&tdb, &r) else {
+            return;
+        };
+
+        // As the C: an MTU smaller than the headers wraps, and limits nothing.
+        mtu = mtu.wrapping_sub(adjust as u32);
+        tdb.tdb_mtu.store(mtu, Ordering::Relaxed);
+        let life = i64::from(IP_MTUDISC_TIMEOUT.load(Ordering::Relaxed));
+        tdb.tdb_mtutimeout
+            .store(gettime() + life, Ordering::Relaxed);
+    }
+}
+
 /// What the tests of IPsec's output share, here and beside `ip_output` and `ip6_output`: an
 /// interface that keeps what is sent on it, SAs of a transform that changes a packet in a way
 /// a test can predict, and the calls under the locks the C makes them with.
@@ -527,6 +597,7 @@ pub(crate) mod testout {
     use std::sync::{Mutex, MutexGuard};
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_NOWAIT;
     use hal::mem::pod;
     use hal::mem::pool::PoolArc;
     use hal::sync::klock::{kernel_lock, kernel_unlock};
@@ -544,7 +615,7 @@ pub(crate) mod testout {
         AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE, UDPENCAP_PORT,
     };
     use crate::net::mbuf::{Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copyback, m_makespace};
-    use crate::net::mbuf2::{m_tag_first, m_tag_next};
+    use crate::net::mbuf2::{m_tag_first, m_tag_get, m_tag_next, m_tag_prepend};
     use crate::net::proto::SockaddrView;
     use crate::net::route::Rtentry;
     use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, testipsec};
@@ -630,6 +701,20 @@ pub(crate) mod testout {
             t = m_tag_next(m, tag);
         }
         v
+    }
+
+    /// `m` tagged as protected by `tdb`.
+    pub(crate) fn tag_done(m: &mut MbufBox, tdb: &Tdb) {
+        let id = sending(|net| tdb.ident(tdb.n.get(&net.reader())));
+        tag_ident(m, &id);
+    }
+
+    /// `m` tagged as protected by the SA `id`.
+    pub(crate) fn tag_ident(m: &mut MbufBox, id: &TdbIdent) {
+        let len = size_of::<TdbIdent>() as i32;
+        let mut t = m_tag_get(PACKET_TAG_IPSEC_OUT_DONE, len, M_NOWAIT).expect("a tag");
+        assert!(pod::put(t.data_mut(), 0, id));
+        m_tag_prepend(m, t);
     }
 
     /// The internet's fixture, then IPsec's under its turn, the administrator's switches as
@@ -816,7 +901,8 @@ mod tests {
     // an outer header and what `IP_DF` it has, where the transform is told to work behind
     // IPv6's extension headers (against a reference walk), the UDP encapsulation, the tag, the
     // counters and the routing domain of what is sent, IPComp's packets too short to
-    // compress, bundles, and who counts a failure.
+    // compress, bundles, who counts a failure, the size of an SA's headers and the MTU each
+    // SA of a packet learns.
 
     use std::vec;
     use std::vec::Vec;
@@ -826,9 +912,16 @@ mod tests {
     use sysdefs::netinet::ip_ipsp::IPSP_DF_OFF;
 
     use super::testout::{
-        ADDED, bytes, calls, edit, idents, refuse_next, sa, sending, setup, su6, wire, writing,
+        ADDED, bytes, calls, edit, idents, refuse_next, sa, sending, setup, su6, tag_done, wire,
+        writing,
     };
     use super::*;
+    use crate::crypto::xform::{
+        AuthHash, EncXform, auth_hash_gmac_aes_128 as GMAC, auth_hash_hmac_sha1_96 as SHA1,
+        auth_hash_hmac_sha2_256_128 as SHA2_256, auth_hash_hmac_sha2_512_256 as SHA2_512,
+        enc_xform_3des as TDES, enc_xform_aes as AES, enc_xform_aes_gcm as GCM,
+        enc_xform_null as NULL,
+    };
     use crate::net::mbuf::{M_COPYALL, M_DONTWAIT, MBUFPL, m_copym};
     use crate::netinet::ip_ah::AHCOUNTERS;
     use crate::netinet::ip_esp::ESPCOUNTERS;
@@ -836,7 +929,7 @@ mod tests {
     use crate::netinet::ip_ipcomp::IPCOMPCOUNTERS;
     use crate::netinet::ip_ipip::IPE4;
     use crate::netinet::ip_ipsp::testipsec::su;
-    use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_bundle};
+    use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, puttdb, tdb_bundle, tdb_delete};
     use crate::netinet6::in6::tests::a6;
     use crate::testutil::fail_pool;
 
@@ -1600,6 +1693,142 @@ mod tests {
             });
             assert_eq!(ip_load(&m.expect("encapsulated")).ip_len, htons(want));
         }
+    }
+
+    #[test]
+    fn the_size_of_an_sa_s_headers() {
+        let _g = setup();
+        let size = |tdb: &Tdb| sending(|net| ipsec_hdrsz(tdb, &net.reader()));
+
+        // The SA's protocol, algorithms and IV, and the bytes it adds in transport mode: SPI
+        // and sequence number, IV, authenticator, and a block of padding, at least 4 bytes.
+        type Row = (
+            i32,
+            Option<&'static EncXform>,
+            Option<&'static AuthHash>,
+            u16,
+            Option<usize>,
+        );
+        let rows: [Row; 13] = [
+            (IPPROTO_IPIP, None, None, 0, Some(0)),
+            (IPPROTO_ESP, None, None, 0, None),
+            (IPPROTO_ESP, None, Some(&SHA1), 0, None),
+            (IPPROTO_ESP, Some(&NULL), None, 0, Some(8 + 4)),
+            (IPPROTO_ESP, Some(&AES), None, 16, Some(8 + 16 + 16)),
+            (
+                IPPROTO_ESP,
+                Some(&AES),
+                Some(&SHA2_256),
+                16,
+                Some(8 + 16 + 16 + 16),
+            ),
+            (
+                IPPROTO_ESP,
+                Some(&AES),
+                Some(&SHA2_512),
+                16,
+                Some(8 + 16 + 32 + 16),
+            ),
+            (
+                IPPROTO_ESP,
+                Some(&GCM),
+                Some(&GMAC),
+                8,
+                Some(8 + 8 + 16 + 4),
+            ),
+            (
+                IPPROTO_ESP,
+                Some(&TDES),
+                Some(&SHA1),
+                8,
+                Some(8 + 8 + 12 + 8),
+            ),
+            (IPPROTO_AH, Some(&AES), None, 0, None),
+            (IPPROTO_AH, None, Some(&SHA1), 0, Some(8 + 4 + 12)),
+            (IPPROTO_AH, None, Some(&SHA2_256), 0, Some(8 + 4 + 16)),
+            (IPPROTO_IPCOMP, Some(&AES), Some(&SHA1), 8, None),
+        ];
+        let mut other = su(GW);
+        other.set_sa_family(99);
+        for (i, (proto, enc, auth, ivlen, want)) in rows.into_iter().enumerate() {
+            for (dst, outer) in [(su(GW), 20), (su6("2001:db8::2"), 40), (other, 0)] {
+                let tdb = sa(1, su(US), dst, proto);
+                edit(&tdb, |n| {
+                    n.tdb_encalgxform = enc;
+                    n.tdb_authalgxform = auth;
+                    n.tdb_ivlen = ivlen;
+                });
+                assert_eq!(size(&tdb), want, "row {i}");
+                for tunnel in [TDBF_TUNNELING, TDBF_USEDTUNNEL] {
+                    tdb.lock().set_flags(tunnel);
+                    assert_eq!(size(&tdb), want.map(|w| w + outer), "row {i}, a tunnel");
+                    tdb.lock().clr_flags(tunnel);
+                }
+                tdb.lock().set_flags(TDBF_UDPENCAP);
+                let udp = if proto == IPPROTO_ESP { 8 } else { 0 };
+                assert_eq!(size(&tdb), want.map(|w| w + udp), "row {i}, in UDP");
+            }
+        }
+    }
+
+    #[test]
+    fn a_smaller_mtu_reaches_every_sa_the_packet_went_through() {
+        let _g = setup();
+        let ah = |spi, dst| {
+            let tdb = sa(spi, su(US), su(dst), IPPROTO_AH);
+            edit(&tdb, |n| n.tdb_authalgxform = Some(&SHA1));
+            tdb
+        };
+        let (inner, middle, outer) = (ah(1, FAR), ah(2, FAR + 1), ah(3, GW));
+        middle.lock().set_flags(TDBF_USEDTUNNEL);
+        outer.lock().set_flags(TDBF_TUNNELING);
+        writing(|w| {
+            for tdb in [&inner, &middle, &outer] {
+                puttdb(w, tdb);
+            }
+        });
+        let learnt = |tdb: &Tdb| {
+            let until = tdb.tdb_mtutimeout.swap(0, Ordering::Relaxed);
+            let mtu = tdb.tdb_mtu.swap(0, Ordering::Relaxed);
+            assert_eq!(until != 0, mtu != 0);
+            let left = until - gettime();
+            let life = i64::from(IP_MTUDISC_TIMEOUT.load(Ordering::Relaxed));
+            assert!(mtu == 0 || (life - 60..=life).contains(&left), "{left}");
+            mtu
+        };
+        let adjust = |m: &Mbuf, mtu| {
+            sending(|net| ipsec_adjust_mtu(m, mtu, net));
+            [learnt(&outer), learnt(&middle), learnt(&inner)]
+        };
+        let counts = || [&inner, &middle, &outer].map(PoolArc::count);
+        let held = counts();
+
+        let mut m = packet(&v4(GW, 0, &[1; 30]), 20);
+        assert_eq!(adjust(&m, 1500), [0, 0, 0], "no SA");
+        for tdb in [&inner, &middle, &outer] {
+            tag_done(&mut m, tdb);
+        }
+        // AH and SHA-1 add 24 bytes, a tunnel 20 more: from the outside in.
+        assert_eq!(adjust(&m, 1500), [1456, 1412, 1388]);
+        assert_eq!(adjust(&m, 576), [532, 488, 464], "the last word is kept");
+        // docs/OPENBSD_BUGS.md row 705, kept: less than the headers wraps.
+        assert_eq!(
+            adjust(&m, 68),
+            [24, 24u32.wrapping_sub(44), 24u32.wrapping_sub(68)]
+        );
+
+        // It stops at an SA whose size nothing says, and at one that is gone.
+        edit(&middle, |n| n.tdb_authalgxform = None);
+        assert_eq!(adjust(&m, 1500), [1456, 0, 0]);
+        edit(&middle, |n| n.tdb_authalgxform = Some(&SHA1));
+        assert_eq!(counts(), held, "no reference is kept");
+        writing(|w| tdb_delete(w, &middle));
+        assert_eq!(adjust(&m, 1500), [1456, 0, 0]);
+        writing(|w| {
+            tdb_delete(w, &inner);
+            tdb_delete(w, &outer);
+        });
+        assert_eq!(adjust(&m, 1500), [0, 0, 0]);
     }
 
     #[test]

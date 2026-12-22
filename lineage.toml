@@ -14942,7 +14942,7 @@ notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-tim
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ah.h>'s struct ahstat (abi_pod!, compile-time layout checks verified against the C header) and enum ahstat_counters, and its sysctl names AHCTL_*, moved from bsd's ip_ah.rs, which re-exports them; N8.6c2c: AH_FLENGTH the same way"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_esp.rs"
@@ -28531,7 +28531,7 @@ rust = "sys/kernel/netinet/ipsec_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_output.rs"]
 status = "redesigned"
-notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz and ipsec_adjust_mtu are still bsd's alone"
+notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz answers None for the C's -1"
 
 [[module.fn]]
 lz = "sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE"
