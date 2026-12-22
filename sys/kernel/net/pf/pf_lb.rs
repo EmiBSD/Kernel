@@ -124,9 +124,11 @@
 //!   takes: the C walks `tree_id` with `PF_LOCK` alone, which happens to exclude its writers;
 //!   here the tree opens to its own lock's witness.
 //! - Kept as the C, since a peer would see other addresses: a random host part of whole 32-bit
-//!   words is 0, and `rdr-to` and `route-to` a network at `random` walk it in order
-//!   (`docs/OPENBSD_BUGS.md` 732); `least-states` over an address and mask gives the pool's
-//!   counter for an address, 0.0.0.0 first (733; the node that remembers 0.0.0.0 gives it
+//!   words is 0, `rdr-to` and `route-to` a network at `random` walk it in order, and
+//!   `round-robin` over weights lowers the turn's weight twice when a pick starts at the first
+//!   entry, so that weights 2 and 4 share equally and of 1, 1 and 2 the second address gets
+//!   nothing (`docs/OPENBSD_BUGS.md` 732); `least-states` over an address and mask gives the
+//!   pool's counter for an address, 0.0.0.0 first (733; the node that remembers 0.0.0.0 gives it
 //!   again, where the C takes it for none and leaves the caller's address uninitialised).
 //! - `af-to` to an IPv4 destination by a prefix length that no mapping has gives no
 //!   translation, so the packet is dropped; the C sends it to what its stack held
@@ -1300,6 +1302,8 @@ mod tests {
         let turn = testtable::setup();
         pf_test_reset();
         teststate::none();
+        // A stale node's end is at second 1: a clock no test has started is at 0.
+        TIME_UPTIME.fetch_max(1, Ordering::Relaxed);
         turn
     }
 
@@ -1539,18 +1543,16 @@ mod tests {
             );
             let mut w = pf_lock();
             let mut sns = [(); 3].map(|()| PfSns::default());
-            let mut got = Vec::new();
-            for (n, sns) in (1..).zip(&mut sns) {
+            // The node of 0.0.0.0 gives it again. 0.0.0.1 is no address of the network, so its
+            // node ends and the source gets the next number.
+            let got = [0, 1, 2, 0, 1].map(|n| {
                 let from = pf4([192, 168, 1, n]);
-                let mut one = |sns: &mut PfSns| {
-                    pf_map_addr(&mut w, AF_INET, &r, &from, None, sns, PfPoolSel::Nat).unwrap()
-                };
-                let a = one(sns);
-                got.push(u32::from_be(a.addr32(0)));
-                // The node remembers it, 0.0.0.0 too.
-                assert_eq!(one(&mut PfSns::default()), a);
-            }
-            assert_eq!(got, [0, 1, 2]);
+                let sns = &mut sns[usize::from(n)];
+                *sns = PfSns::default();
+                let a = pf_map_addr(&mut w, AF_INET, &r, &from, None, sns, PfPoolSel::Nat);
+                u32::from_be(a.unwrap().addr32(0))
+            });
+            assert_eq!(got, [0, 1, 2, 0, 3]);
             r.nat.run.get(&*w).counter.set(pf4([9, 255, 255, 255]));
             assert_eq!(map(&mut w, &r, PfPoolSel::Nat, pf4([1; 4])), None);
             for sn in sns.iter().flatten().flatten() {
@@ -1654,11 +1656,11 @@ mod tests {
         assert_eq!(picks(&dynif(PF_POOL_ROUNDROBIN), 4), [1, 2, 8, 1]);
         drop(d);
 
-        // The place of a table's pool may have left it: the turn starts again. With no entry
-        // there is nothing to give.
+        // The place of a table's pool may have left it: the turn goes on from the entry after
+        // the one it was in. With no entry there is nothing to give.
         let r = nat(PF_POOL_ROUNDROBIN);
         r.nat.run.get(&*pf_lock()).counter.set(pf4([77; 4]));
-        assert_eq!(picks(&r, 2), [1, 2]);
+        assert_eq!(picks(&r, 3), [2, 8, 1]);
         let t = table("t", "", 0);
         locked(|w| {
             let mut v = [1, 2, 8].map(|n| addr4([10, 0, 0, n], 32, false));
@@ -1681,13 +1683,35 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `round-robin` over weights gives each address as often as its weight says, and
-    /// `least-states` goes to the one with the fewest states for its weight and counts them.
+    /// `round-robin` over weights goes by the C's turns, which give each address as often as its
+    /// weight says for some weights only (`docs/OPENBSD_BUGS.md` 732), and `least-states` goes to
+    /// the one with the fewest states for its weight and counts them.
     #[test]
     fn weights_share_out_the_picks() {
         let _t = setup();
-        let kt = made_table("w", 0);
         let t = table("w", "", 0);
+        for (weights, want) in [
+            (&[1, 2, 3][..], [10, 20, 30]),
+            (&[1, 3], [15, 45, 0]),
+            // By the weights: 20 and 40, 40 and 20, and 15, 15 and 30.
+            (&[2, 4], [30, 30, 0]),
+            (&[2, 1], [31, 29, 0]),
+            (&[1, 1, 2], [30, 0, 30]),
+        ] {
+            let kt = made_table("w", 0);
+            let v: Vec<_> = (1..)
+                .zip(weights)
+                .map(|(n, &weight)| cost4([10, 0, 0, n], "vio0", weight))
+                .collect();
+            add_addrs(&t, &v).unwrap();
+            let r = pool_rule(PfPoolSel::Nat, tbl(&kt), PF_POOL_ROUNDROBIN, [0, 0], |_| {});
+            let got = picks(&r, 60);
+            let share = [1, 2, 3].map(|n| got.iter().filter(|&&g| g == n).count());
+            assert_eq!(share, want, "{weights:?}");
+            assert_eq!(del_tables(&[t]), Ok(1));
+        }
+
+        let kt = made_table("w", 0);
         let v = [
             cost4([10, 0, 0, 1], "vio0", 2),
             cost4([10, 0, 0, 2], "vio1", 4),
@@ -1696,8 +1720,6 @@ mod tests {
         let nat = |opts| pool_rule(PfPoolSel::Nat, tbl(&kt), opts, [0, 0], |_| {});
         let share =
             |got: &[u8]| [1, 2].map(|n| got.iter().map(|&g| usize::from(g == n)).sum::<usize>());
-        assert_eq!(share(&picks(&nat(PF_POOL_ROUNDROBIN), 60)), [20, 40]);
-
         let r = nat(PF_POOL_LEASTSTATES);
         let got = picks(&r, 60);
         assert_eq!(share(&got), [20, 40]);
@@ -1842,8 +1864,6 @@ mod tests {
             );
         });
         assert_eq!(st.src_nodes().count(), 1);
-        // The node's end is at second 1: a clock no test has started is at 0.
-        TIME_UPTIME.fetch_max(1, Ordering::Relaxed);
         let (a, new) = one(5);
         assert_eq!(a, 2);
         assert!(!PoolArc::ptr_eq(&new, &sn) && !sn.entry.is_linked());
