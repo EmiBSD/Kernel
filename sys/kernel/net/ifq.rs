@@ -129,6 +129,7 @@ use sysdefs::net::if_::{IFF_RUNNING, IFQ_MAXPRIO, IFQ_NQUEUES, IFXF_MONITOR, IfD
 use crate::assert::{kassert, kpanic};
 use crate::base::task::{Task, TaskChain, Taskq, task_add, task_del, taskq_del_barrier};
 use crate::net::fq_codel::Fqcodel;
+use crate::net::hfsc::HfscIf;
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
     M_FLOWID, M_MCAST, Mbuf, MbufBox, MbufList, ml_dequeue, ml_empty, ml_enlist, ml_enqueue,
@@ -192,6 +193,8 @@ pub enum Discipline {
     Priq(MBox<Priq>),
     /// `ifq_fqcodel_ops` with its `struct fqcodel` (`net/fq_codel.rs`).
     FqCodel(MBox<Fqcodel>),
+    /// `ifq_hfsc_ops` with its `struct hfsc_if` (`net/hfsc.rs`).
+    Hfsc(HfscIf),
     /// A conditioner of `bsd`'s and its state word.
     Ops(&'static dyn QueueDiscipline, usize),
 }
@@ -895,8 +898,8 @@ pub fn ifq_restart(ifq: &'static Ifqueue) {
 pub fn ifq_idx(ifq: &Ifqueue, nifqs: u32, m: &Mbuf) -> u32 {
     match &ifq.st.lock().disc {
         Some(Discipline::Ops(ops, _)) => ops.idx(nifqs, m),
-        // fqcodel_idx: one queue conditions the whole interface.
-        Some(Discipline::FqCodel(_)) => 0,
+        // fqcodel_idx, hfsc_idx: one queue conditions the whole interface.
+        Some(Discipline::FqCodel(_) | Discipline::Hfsc(_)) => 0,
         Some(Discipline::Priq(_)) | None => priq_idx(nifqs, m),
     }
 }
@@ -915,6 +918,7 @@ fn disc_enq(st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox> {
     match &mut st.g.disc {
         Some(Discipline::Priq(pq)) => priq_enq(pq, len, maxlen, m),
         Some(Discipline::FqCodel(fqc)) => fqc.enq(m),
+        Some(Discipline::Hfsc(hif)) => hif.enq(m),
         Some(Discipline::Ops(ops, q)) => {
             let (ops, q) = (*ops, *q);
             ops.enq(q, st, m)
@@ -934,6 +938,12 @@ fn disc_deq(st: &mut IfqLocked<'_>, mut commit: impl FnMut(&Mbuf) -> bool) -> Op
             st.mfreeml(&mut free_ml);
             m
         }
+        Some(Discipline::Hfsc(hif)) => {
+            let mut free_ml = MbufList::new();
+            let m = hif.deq(&mut free_ml, commit);
+            st.mfreeml(&mut free_ml);
+            m
+        }
         Some(Discipline::Ops(ops, q)) => {
             let (ops, q) = (*ops, *q);
             ops.deq(q, st, &mut commit)
@@ -947,6 +957,7 @@ fn disc_purge(st: &mut IfqLocked<'_>, ml: &mut MbufList) {
     match &mut st.g.disc {
         Some(Discipline::Priq(pq)) => priq_purge(pq, ml),
         Some(Discipline::FqCodel(fqc)) => fqc.purge(ml),
+        Some(Discipline::Hfsc(hif)) => hif.purge(ml),
         Some(Discipline::Ops(ops, q)) => {
             let (ops, q) = (*ops, *q);
             ops.purge(q, st, ml);
@@ -962,6 +973,7 @@ fn disc_free(d: Option<Discipline>, idx: u32) {
         Some(Discipline::Ops(ops, q)) => ops.free(idx, q),
         Some(Discipline::Priq(pq)) => drop(pq),
         Some(Discipline::FqCodel(fqc)) => drop(fqc),
+        Some(Discipline::Hfsc(hif)) => drop(hif),
         None => {}
     }
 }

@@ -12705,13 +12705,13 @@ notes = "N6.3c1: a re-export of hal::sys::net_ethertypes, where LZ's constants m
 rust = "sys/bsd/net/fq_codel.rs"
 lz = ["sys/net/fq_codel.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/fq_codel.rs"]
 
 [[module]]
 rust = "sys/bsd/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/hfsc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_.rs"
@@ -15082,6 +15082,368 @@ kind = "merged"
 lz = "sys/net/fq_codel.rs::fqcodel_free"
 native = ["sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/fq_codel.rs::fqcodel_free"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/hfsc.rs"
+crate = "kernel"
+lz = ["sys/net/hfsc.rs"]
+status = "redesigned"
+notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of slots, the tree and the sorted lists linked by slot, begin and commit one call; an arm of ifq's Discipline, attached by tests only until N8.7, when bsd's copy (the last target of the rows) goes; the statistics image is sysdefs'"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::pktcntr_inc"
+native = ["count", "sys/bsd/net/hfsc.rs::pktcntr_inc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClassq"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::HfscClassq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscClStats"
+native = ["HfscClass", "sys/bsd/net/hfsc.rs::HfscClStats"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HfscIf::class_tbl"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::HfscIf::class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clk_per_tick"
+native = ["ClassTbl::advance_vt", "sys/bsd/net/hfsc.rs::hfsc_clk_per_tick"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/hfsc.rs::HFSC_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::IFQ_HFSC_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/hfsc.rs::IFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::HFSC_PF_OPS"
+native = ["HfscIf", "HfscClassQ", "sys/bsd/net/hfsc.rs::HFSC_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::PFQ_HFSC_OPS"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::PFQ_HFSC_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enabled"
+native = ["hfsc_deferred", "sys/bsd/net/hfsc.rs::hfsc_enabled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hif_of"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hif_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::classq_of"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::classq_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_class_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_qops"
+native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::hfsc_class_qops"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_class_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_class_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_more_slots"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_more_slots"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_alloc"
+native = ["class_slots", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_tbl_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_grow_class_tbl"
+native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_grow_class_tbl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_alloc"
+native = ["HfscIf::new", "HfscTree::new", "sys/bsd/net/hfsc.rs::hfsc_pf_alloc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_addqueue"
+native = ["HfscIf::addqueue", "HfscTree::addqueue", "Curves", "flow_queue", "sys/bsd/net/hfsc.rs::hfsc_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_free"
+native = ["HfscIf", "sys/bsd/net/hfsc.rs::hfsc_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_qlength"
+native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_pf_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_enqueue"
+native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_begin"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_deq_commit"
+native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_pf_purge"
+native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/hfsc.rs::hfsc_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/hfsc.rs::hfsc_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_free"
+native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/hfsc.rs::hfsc_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_purge"
+native = ["HfscIf::purge", "HfscTree::purge", "sys/bsd/net/hfsc.rs::hfsc_purge"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_free"
+native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc_get"
+native = ["internal_sc", "no_curve", "sys/bsd/net/hfsc.rs::hfsc_isc_get"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_create"
+native = ["HfscTree::class_create", "sys/bsd/net/hfsc.rs::hfsc_class_create"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_class_destroy"
+native = ["HfscTree::class_destroy", "sys/bsd/net/hfsc.rs::hfsc_class_destroy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_nextclass"
+native = ["ClassTbl::next_class", "sys/bsd/net/hfsc.rs::hfsc_nextclass"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_enq"
+native = ["HfscIf::enq", "HfscIf::enq_with", "HfscTree::enq", "sys/bsd/net/hfsc.rs::hfsc_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_begin"
+native = ["HfscIf::deq", "HfscTree::deq", "HfscTree::min_vt", "sys/bsd/net/hfsc.rs::hfsc_deq_begin"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_deq_commit"
+native = ["HfscTree::deq", "sys/bsd/net/hfsc.rs::hfsc_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_sc"
+native = ["HfscTree::update_sc", "sys/bsd/net/hfsc.rs::hfsc_update_sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_cl_purge"
+native = ["HfscTree::cl_purge", "sys/bsd/net/hfsc.rs::hfsc_cl_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_active"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_set_active"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_set_passive"
+native = ["HfscTree::set_passive", "sys/bsd/net/hfsc.rs::hfsc_set_passive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rsc"
+native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_rsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_ed"
+native = ["HfscTree::init_ed", "HfscRuntimeSc::place_at", "sys/bsd/net/hfsc.rs::hfsc_init_ed"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_ed"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_ed"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_d"
+native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_d"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_fsc"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_fsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_parent"
+native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_parent"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_init_vf"
+native = ["ClassTbl::init_vf", "ClassTbl::start_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_init_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_vf"
+native = ["ClassTbl::update_vf", "ClassTbl::advance_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_update_vf"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_update_cfmin"
+native = ["ClassTbl::update_cfmin", "sys/bsd/net/hfsc.rs::hfsc_update_cfmin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_insert"
+native = ["ClassTbl::list_insert", "ellist", "by_e", "sys/bsd/net/hfsc.rs::hfsc_ellist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_ellist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_update"
+native = ["HfscTree::update_ed", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_ellist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_ellist_get_mindl"
+native = ["HfscTree::min_deadline", "sys/bsd/net/hfsc.rs::hfsc_ellist_get_mindl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_insert"
+native = ["ClassTbl::list_insert", "actlist", "by_vt", "sys/bsd/net/hfsc.rs::hfsc_actlist_insert"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_remove"
+native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_actlist_remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_update"
+native = ["ClassTbl::advance_vt", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_actlist_update"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_actlist_firstfit"
+native = ["ClassTbl::first_fit", "sys/bsd/net/hfsc.rs::hfsc_actlist_firstfit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_sc2isc"
+native = ["HfscInternalSc::new", "sys/bsd/net/hfsc.rs::hfsc_sc2isc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_init"
+native = ["HfscRuntimeSc::new", "sys/bsd/net/hfsc.rs::hfsc_rtsc_init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_y2x"
+native = ["HfscRuntimeSc::y2x", "sys/bsd/net/hfsc.rs::hfsc_rtsc_y2x"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_x2y"
+native = ["HfscRuntimeSc::x2y", "sys/bsd/net/hfsc.rs::hfsc_rtsc_x2y"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_rtsc_min"
+native = ["HfscRuntimeSc::min", "sys/bsd/net/hfsc.rs::hfsc_rtsc_min"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_isc2sc"
+native = ["HfscInternalSc::external", "sys/bsd/net/hfsc.rs::hfsc_isc2sc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_getclstats"
+native = ["HfscClass::stats", "sys/bsd/net/hfsc.rs::hfsc_getclstats"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::hfsc_clh2cph"
+native = ["ClassTbl::find", "ClassTbl::home", "sys/bsd/net/hfsc.rs::hfsc_clh2cph"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/ifq.rs"
