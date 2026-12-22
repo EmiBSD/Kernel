@@ -85,8 +85,10 @@
 //! - `ptcread_filtops`, `ptcwrite_filtops` and `ptcexcept_filtops` are [`PtcRead`],
 //!   [`PtcWrite`] and [`PtcExcept`], `impl kernel::file::event::Filter`s; a master knote's hook is
 //!   the minor, a word compared and never followed (the softc found again in the table).
-//! - `ptyioctl` is told which side it was called for (`master`): `bsd`'s device switch, which
-//!   compares `cdevsw[major(dev)].d_open` with `ptcopen`, answers it (N7).
+//! - `ptyioctl` is told which side it was called for (`master`), where the C compares
+//!   `cdevsw[major(dev)].d_open` with `ptcopen`: the rows are two types (N8.8b), [`PtsDev`]
+//!   (`cdev_tty_init(NPTY,pts)`) and [`PtcDev`] (`cdev_ptc_init(NPTY,ptc)`), and each names
+//!   its side. Their `d_tty` (`ptstty`, `ptctty`) answers a counted handle.
 //! - `ptmattach`'s scan of `cdevsw` for `ptsopen` stays `bsd`'s; it hands the major to
 //!   [`set_pts_major`].
 
@@ -107,12 +109,13 @@ use sysdefs::sig::signal::{NSIG, SIGINFO, SIGTTIN};
 
 use crate::assert::kpanic;
 use crate::base::sysctl::SysctlReq;
+use crate::dev::conf::{CharDevice, DevKind};
 use crate::file::event::{
     __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
     FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_OOB,
 };
 use crate::file::select::{Selinfo, selwakeup};
-use crate::file::uio::UioMove;
+use crate::file::uio::{Uio, UioMove};
 use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
 use crate::sig::sigio::TIOCGPGRP;
 use crate::sig::{pgsignal, sigismasked};
@@ -124,8 +127,8 @@ use crate::tty::termios::{
 };
 use crate::tty::{
     IO_NDELAY, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPEN, TTOPRI,
-    TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl, ttsetwater,
-    ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo, ttymalloc, ttysleep,
+    TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl, ttkqfilter_row,
+    ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo, ttymalloc, ttysleep,
     ttysleep_nsec,
 };
 
@@ -216,6 +219,22 @@ impl<G: ProcGlue> Default for PtyTables<G> {
 
 /// `t_oproc = ptsstart`: the pty's driver of its slave's tty.
 pub struct PtsDriver<G>(PhantomData<fn() -> G>);
+
+/// The slaves' row of the device switch, `cdev_tty_init(NPTY,pts)`.
+pub struct PtsDev<G>(PhantomData<fn() -> G>);
+
+impl<G> PtsDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+/// The masters' row of the device switch, `cdev_ptc_init(NPTY,ptc)`.
+pub struct PtcDev<G>(PhantomData<fn() -> G>);
+
+impl<G> PtcDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
 
 /// `ptcread_filtops`: `EVFILT_READ` on the master.
 pub struct PtcRead;
@@ -980,7 +999,7 @@ fn int_arg(data: &[u8]) -> Result<i32, Errno> {
 }
 
 /// `ptyioctl` (also `ptsioctl` and `ptcioctl`): ioctls on either side of a pty; `master` is
-/// the device switch's `cdevsw[major(dev)].d_open == ptcopen`.
+/// the C's `cdevsw[major(dev)].d_open == ptcopen`, which each side's row answers for itself.
 pub fn ptyioctl<G: ProcGlue>(
     dev: Dev,
     master: bool,
@@ -1130,6 +1149,110 @@ pub fn ptyioctl<G: ProcGlue>(
     error
 }
 
+impl<G: ProcGlue> CharDevice<G> for PtsDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        ptsopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ptsclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ptsread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ptswrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ptyioctl(dev, false, cmd, data, fflag, p)
+    }
+
+    fn stop(&self, tp: &Tty<G>, rw: i32) -> Result<(), Errno> {
+        ptsstop(tp, rw)
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        pt_softc::<G>(minor(dev)).map(|pti| pti.pt_tty.clone())
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    /// `ttkqfilter`.
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        ttkqfilter_row(self, dev, kn)
+    }
+}
+
+impl<G: ProcGlue> CharDevice<G> for PtcDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        ptcopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ptcclose(dev, fflag, devtype, p)
+    }
+
+    fn read(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ptcread::<G>(dev, uio, ioflag)
+    }
+
+    fn write(&self, dev: Dev, uio: &mut Uio<'_, G>, ioflag: i32) -> Result<(), Errno> {
+        ptcwrite::<G>(dev, uio, ioflag)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ptyioctl(dev, true, cmd, data, fflag, p)
+    }
+
+    /// `nullop`.
+    fn stop(&self, _tp: &Tty<G>, _rw: i32) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn tty(&self, dev: Dev) -> Option<TtyRef<G>> {
+        pt_softc::<G>(minor(dev)).map(|pti| pti.pt_tty.clone())
+    }
+
+    fn kind(&self) -> DevKind {
+        DevKind::Tty
+    }
+
+    fn kqfilter(&self, dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
+        ptckqfilter(dev, kn)
+    }
+}
+
 /// `sysctl_pty`: return pty-related information (`kern.tty` names `sysctl_tty` does not
 /// know): none since `KERN_TTY_MAXPTYS` and `KERN_TTY_NPTYS` went.
 pub fn sysctl_pty(name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> {
@@ -1193,27 +1316,21 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::dev::conf::CharDevice;
     use crate::file::event::tests::{Kg, T, new_kqueue, setup};
     use crate::file::event::{test_knote, test_knote_drop};
     use crate::fs::spec::RowSwitch;
 
     use crate::tty::termios::{TIOCGETA, TIOCSTART, TIOCSTOP};
 
-    /// `cdevsw[5]` of the tests: its `d_stop` the pty's own `ptsstop`.
-    struct PtsRow;
-
-    impl CharDevice<Kg> for PtsRow {
-        fn stop(&self, tp: &Tty<Kg>, rw: i32) -> Result<(), Errno> {
-            ptsstop(tp, rw)
-        }
-    }
+    /// `cdevsw[5]` and `cdevsw[6]` of the tests: the slaves' and the masters' rows.
+    static PTS_ROW: PtsDev<Kg> = PtsDev::NEW;
+    static PTC_ROW: PtcDev<Kg> = PtcDev::NEW;
 
     fn world(pid: i32) -> T {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         Kg::set_curproc(Some(p));
-        RowSwitch::register(&[(5, &PtsRow)]);
+        RowSwitch::register(&[(5, &PTS_ROW), (6, &PTC_ROW)]);
         ptyattach::<Kg>(1);
         set_pts_major::<Kg>(5);
         p
@@ -1280,6 +1397,52 @@ mod tests {
         let mut d = v.to_ne_bytes();
         let r = ptyioctl::<Kg>(dev, master, cmd, &mut d, 0, p);
         (r, i32::from_ne_bytes(d))
+    }
+
+    /// The two rows of the switch: each names its side to `ptyioctl` (an ioctl only the
+    /// master knows is `ENOTTY` through the slave's row), both answer the pair's one tty,
+    /// counted, `ptc`'s stop is `nullop`, and the filters are the slave's tty's and the
+    /// master's own.
+    #[test]
+    fn each_side_s_row_names_its_side() {
+        let p = world(9120);
+        let (master, slave) = (makedev(6, 4), makedev(5, 4));
+        let (pts, ptc): (&dyn CharDevice<Kg>, &dyn CharDevice<Kg>) = (&PTS_ROW, &PTC_ROW);
+        assert_eq!((pts.kind(), ptc.kind()), (DevKind::Tty, DevKind::Tty));
+        assert!(pts.tty(makedev(5, 20)).is_none());
+        let (_kfd, kq) = new_kqueue(p);
+        let h = test_knote(&kq, 1);
+        h.kn().kn_kevent.filter.set(EVFILT_READ);
+        assert_eq!(pts.kqfilter(makedev(5, 20), h.kn()), Err(Errno::ENXIO));
+
+        assert_eq!(ptc.open(master, FREAD | FWRITE, 0, p), Ok(()));
+        assert_eq!(pts.open(slave, FREAD | FWRITE, 0, p), Ok(()));
+        let tp = pts.tty(slave).expect("the slot is made");
+        assert!(ptr::eq(&*tp, &*ptc.tty(master).expect("the same tty")));
+        assert_eq!(ptc.stop(&tp, 0), Ok(()));
+
+        // TIOCREMOTE is the master's.
+        let mut on = 1i32.to_ne_bytes();
+        let pti = pt_softc::<Kg>(4).expect("open");
+        assert_eq!(
+            pts.ioctl(slave, TIOCREMOTE, &mut on, 0, p),
+            Err(Errno::ENOTTY)
+        );
+        assert_eq!(pti.pt_flags.get() & PF_REMOTE, 0);
+        assert_eq!(ptc.ioctl(master, TIOCREMOTE, &mut on, 0, p), Ok(()));
+        assert_ne!(pti.pt_flags.get() & PF_REMOTE, 0);
+
+        // The master's filter hangs on the pty's select list, not on the tty's.
+        assert_eq!(ptc.kqfilter(master, h.kn()), Ok(()));
+        assert!(tp.t_rsel.si_note.is_empty());
+        (h.kn().fop().f_detach.unwrap())(h.kn());
+        assert_eq!(pts.kqfilter(slave, h.kn()), Ok(()));
+        assert!(!tp.t_rsel.si_note.is_empty());
+        (h.kn().fop().f_detach.unwrap())(h.kn());
+        test_knote_drop(&kq, h);
+
+        assert_eq!(pts.close(slave, FREAD | FWRITE, 0, Some(p)), Ok(()));
+        assert_eq!(ptc.close(master, FREAD | FWRITE, 0, Some(p)), Ok(()));
     }
 
     #[test]

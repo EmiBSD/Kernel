@@ -59,8 +59,9 @@
 //! ## Deviations
 //! - `PTMGET` opens `/dev/ptyXX` and `/dev/ttyXX` through `namei`, as the C does; without a
 //!   root file system both lookups fail with `ENOENT` (LZ's).
-//! - `ptyioctl` recognises the master by comparing `cdevsw[major(dev)].d_open` with
-//!   `ptcopen` as the C does, with `ptr::fn_addr_eq` (LZ's).
+//! - The table's `ptyioctl` recognises the master by comparing `cdevsw[major(dev)].d_open`
+//!   with `ptcopen` as the C does, with `ptr::fn_addr_eq` (LZ's); the kernel's rows, which
+//!   the switch calls (N8.8b), are a type a side.
 //!
 //! ## Redesign
 //! - N4.7b: the softcs, the slave and master entry points, the filters and `ptyioctl`'s body
@@ -69,12 +70,15 @@
 //!   `&Proc`) are gone: the array is the kernel's table, and `ptm_vn_open` takes the thread
 //!   as a parameter of its own instead of re-borrowing it out of the `Nameidata`.
 //! - What stays is `ptmioctl`'s `PTMGET` (the descriptors, the three-stage rocket on the
-//!   slave's vnode, the root credentials of `ptm_vn_open`: VFS, N5), `ptmattach`'s scan of
-//!   the device switch (N7), and the names the switch rows and `kern_pledge` know.
+//!   slave's vnode, the root credentials of `ptm_vn_open`: VFS, N5), `ptmattach`
+//!   (its scan asks the kernel's switch for the row of the type `PtsDev`), and the names the
+//!   table's rows and `kern_pledge` know.
 
 use core::ptr;
 use core::sync::atomic::Ordering;
+use kernel::fs::spec::chr_major_of;
 use kernel::fs::vops::Cred;
+use kernel::tty::pty::PtsDev;
 
 use crate::kern::kern_descrip::{BsdFileData, closef, falloc, fdinsert, fdremove};
 use crate::kern::kern_prot::{crfree, crget};
@@ -83,7 +87,7 @@ use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::kern::tty::TtyUio;
 use crate::kern::vfs_vops::{VOP_OPEN, VOP_REVOKE, VOP_SETATTR, VOP_UNLOCK};
-use crate::machine::conf::{cdevsw, nchrdev};
+use crate::machine::conf::cdevsw;
 use crate::sys::conf::DevTypeOpen;
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
@@ -236,20 +240,11 @@ fn ptm_vn_open(ndp: &mut Nameidata<'_>, p: &Proc) -> Result<(), Errno> {
 
 /// `ptmattach`: find the major and minor of the pty devices.
 pub fn ptmattach(_n: i32) {
-    let n = nchrdev();
-    let mut i = 0;
-    while i < n {
-        if ptr::fn_addr_eq(cdevsw(i).d_open, ptsopen as DevTypeOpen) {
-            break;
-        }
-        i += 1;
-    }
-
-    if i == n {
+    let Some(maj) = chr_major_of::<BsdProcGlue, PtsDev<BsdProcGlue>>() else {
         panic(format_args!("ptmattach: Can't find pty slave in cdevsw"));
-    }
+    };
 
-    kernel::tty::pty::set_pts_major::<BsdProcGlue>(i as i32);
+    kernel::tty::pty::set_pts_major::<BsdProcGlue>(maj as i32);
 }
 
 /// `ptmopen`.
@@ -426,14 +421,14 @@ pub fn ptmioctl(_dev: Dev, cmd: u64, data: &mut [u8], _flag: i32, p: &Proc) -> R
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The glue's device switch work: ptmattach finds the slave's major, ptyioctl tells the
-    // master from the slave by the switch row's open (the pty itself is kernel::tty::pty's, tested
-    // there).
+    // The glue's device switch work: ptmattach finds the slave's major by its row's type (the
+    // pty itself is kernel::tty::pty's, tested there).
 
     use super::*;
 
     #[test]
     fn ptmattach_finds_the_slave_s_major_and_ptcopen_is_the_master_s_open() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
         // The host's switch has amd64's slots: pts at 5, ptc at 6, ptm at 81.
         ptyattach(1);
         assert_eq!(kernel::tty::pty::pts_major::<BsdProcGlue>(), 5);

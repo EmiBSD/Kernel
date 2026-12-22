@@ -74,7 +74,7 @@ use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, uprintf};
-use crate::kern::tty_pty::{ptcopen, ptmopen};
+use crate::kern::tty_pty::ptmopen;
 use crate::machine::conf::{bdevsw, cdevsw};
 use crate::machine::copy::copyinstr;
 use crate::machine::cpu::{CPU_CHR2BLK, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_SSE};
@@ -156,6 +156,7 @@ use crate::sys::vnode::{VBAD, VBLK, VCHR, VDIR, VISTTY, Vnode};
 use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 use kernel::dev::audio::AudioDev;
 use kernel::dev::conf::CharDevice;
+use kernel::tty::pty::PtcDev;
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
     AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
@@ -1244,7 +1245,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
             }
             // vmd
             TIOCUCNTL
-                if rwpath && vchr.is_some_and(|vp| cdev_is(vp, ptcopen as DevTypeOpen)) =>
+                if rwpath && vchr.is_some_and(cdev_role_is::<PtcDev<BsdProcGlue>>) =>
             {
                 return Ok(());
             }
@@ -1584,6 +1585,7 @@ mod tests {
     use super::*;
     use crate::sys::namei::ndinit;
     use crate::sys::namei::{LOOKUP, NiDirp};
+    use crate::sys::types::{Dev, makedev};
 
     /// A thread of a process pledged to `promises` (plus "error").
     fn pledged(promises: u64) -> &'static Proc {
@@ -2046,27 +2048,57 @@ mod tests {
         );
     }
 
+    /// `/dev`'s node of `dev`, open: a vnode file of `p`.
+    fn device_file(p: &'static Proc, dev: Dev) -> crate::sys::file::FileRef {
+        let vp = crate::sys::vnode::cdevvp(dev).unwrap().unwrap();
+        assert_eq!(vp.vtype(), VCHR);
+        let fp = crate::kern::kern_descrip::fnew(p).unwrap();
+        fp.install(
+            DTYPE_VNODE,
+            &VNOPS,
+            crate::kern::kern_descrip::BsdFileData::vnode(vp),
+        );
+        fp
+    }
+
+    /// The ptc arm (N8.8b: `d_open == ptcopen` made the type test for `PtcDev`): vmd's
+    /// `TIOCUCNTL` is allowed with "tty rpath wpath" on a pty master's node only, never on the
+    /// slave's or `/dev/null`'s, and never without the three promises.
+    #[test]
+    fn the_ptc_arm_allows_a_master_s_node_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let vmd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
+        drop(vmd.set_cred(kernel::proc::cred::crget()));
+        let ptc = device_file(vmd, makedev(6, 0));
+        let pts = device_file(vmd, makedev(5, 0));
+        let null = device_file(vmd, crate::machine::conf::getnulldev());
+        assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, &ptc), Ok(()));
+        for other in [&pts, &null] {
+            assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, other), Err(Errno::ENOSYS));
+        }
+        for promises in [
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH,
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_WPATH,
+            PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH,
+        ] {
+            assert_eq!(
+                pledge_ioctl(pledged(promises), TIOCUCNTL, &ptc),
+                Err(Errno::ENOSYS),
+                "{promises:#x}"
+            );
+        }
+    }
+
     /// The audio arm (N8.8a: `d_open == audioopen` made the kernel switch's type test): the
     /// audio ioctls are allowed with "audio" on audio(4)'s node only, never on `/dev/null`'s
     /// (another row of the same switch), and never without the promise.
     #[test]
     fn the_audio_arm_allows_audio_s_node_only() {
         let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        let vnode_file = |p: &'static Proc, dev| {
-            let vp = crate::sys::vnode::cdevvp(dev).unwrap().unwrap();
-            assert_eq!(vp.vtype(), VCHR);
-            let fp = crate::kern::kern_descrip::fnew(p).unwrap();
-            fp.install(
-                DTYPE_VNODE,
-                &VNOPS,
-                crate::kern::kern_descrip::BsdFileData::vnode(vp),
-            );
-            fp
-        };
         let audio = pledged(PLEDGE_STDIO | PLEDGE_AUDIO);
         drop(audio.set_cred(kernel::proc::cred::crget()));
-        let snd = vnode_file(audio, crate::sys::types::makedev(42, 0));
-        let null = vnode_file(audio, crate::machine::conf::getnulldev());
+        let snd = device_file(audio, makedev(42, 0));
+        let null = device_file(audio, crate::machine::conf::getnulldev());
         let stdio = pledged(PLEDGE_STDIO);
         for com in [
             AUDIO_GETDEV,

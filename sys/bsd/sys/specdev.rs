@@ -87,6 +87,7 @@ use kernel::dev::cons::{CONSMAJOR, CnDev};
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::tty::TtyRef;
+use kernel::tty::pty::{PtcDev, PtsDev};
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
 
@@ -243,6 +244,10 @@ pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
 
 /// `/dev/console`'s row, `cdev_cn_init(1,cn)`.
 static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
+/// The pseudo-terminals' slaves, `cdev_tty_init(NPTY,pts)`.
+static PTS_ROW: PtsDev<BsdProcGlue> = PtsDev::NEW;
+/// The pseudo-terminals' masters, `cdev_ptc_init(NPTY,ptc)`.
+static PTC_ROW: PtcDev<BsdProcGlue> = PtcDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -253,6 +258,8 @@ static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
 pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
     match maj {
         CONSMAJOR => &CN_ROW,
+        5 => &PTS_ROW,
+        6 => &PTC_ROW,
         SERIAL_MAJOR => match SERIAL_ROW.get() {
             Some(row) => *row,
             None => legacy_cdev(maj),
@@ -568,6 +575,7 @@ mod tests {
     const MACROS: &[Macro] = &[
         ("cdev_cn_init", "ocrwis", "", DevKind::Tty, 0, Kq::Own),
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
+        ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
         ("cdev_audio_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
     ];
 
@@ -599,6 +607,8 @@ mod tests {
     /// Every native character row but the serial slot's, in the order of `conf.c`.
     const NATIVE: &[Native] = &[
         native::<CnDev<BsdProcGlue>>(0, "cdev_cn_init", "cn"),
+        native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
+        native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
     ];
 
