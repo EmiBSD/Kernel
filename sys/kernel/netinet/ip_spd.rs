@@ -97,9 +97,14 @@
 //!   until a packet comes through another (624).
 //! - A flow changed to bypass by a second `SADB_X_ADDFLOW` keeps the SA it had cached, and
 //!   [`ipsp_spd_lookup`] still answers it, as in the C (625: kept until N8.6d's
-//!   run C, which fixes it, decision 62).
+//!   run C, which fixes it, decision 62). One whose gateway or identities change goes on
+//!   taking the packets that come through the SA it had cached; the same fix ends it.
 //! - A policy without a gateway at all (an address of no family, not 0.0.0.0) is taken as one
 //!   that names a peer, as in the C (627: kept until N8.6d's run C, which fixes it, decision 62).
+//! - A packet in is taken through the SA the policy caches without a look at where that SA is
+//!   from, as in the C: a policy that names no peer takes any host's of the flow through the SA
+//!   of the last one, and drops the same packet when that SA is not cached (628: kept, the
+//!   user decides).
 //! - A negative `hlen`, which no caller passes, is `EINVAL`, not a `panic(9)` of `m_copydata`.
 //! - The flow of an IPv6 packet has the protocol of the header after the IPv6 one, an extension
 //!   header's too, and no ports then: the C's.
@@ -1740,6 +1745,33 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_without_a_peer_takes_any_source_through_the_sa_it_caches_as_in_the_c() {
+        let _t = setup();
+        let before = nout();
+        let (ipo, own) = net(|net| {
+            let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, su(0));
+            ipsec_policy_insert(net, ipo.clone()).unwrap();
+            (ipo, put(net, 1, SRC, HERE, IPPROTO_ESP))
+        });
+        let m = packet(SRC + 1, DST, IPPROTO_ICMP, &[]);
+        let next = || letter(&lookup_of(&m, (INET, 20), IN, Some(&own), None));
+        assert_eq!(next(), 'd', "SRC's SA is not SRC + 1's");
+        assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
+        // docs/OPENBSD_BUGS.md, 628: the same packet, while SRC's SA is cached.
+        assert_eq!(next(), 'n');
+        assert!(same(cached(&ipo).as_ref(), &own));
+        uncache(&ipo);
+        assert_eq!(next(), 'd');
+        assert_eq!(acquired().len(), 1);
+        net(|net| {
+            tdb_delete(net, &own);
+            ipsec_delete_policy(net, &ipo).unwrap();
+        });
+        drop((ipo, own, m));
+        assert_eq!(nout(), before);
+    }
+
+    #[test]
     fn an_ipv6_policy_names_a_peer_or_serves_each_host() {
         const V6: (i32, i32) = (INET6, 40);
         let _t = setup();
@@ -2263,6 +2295,32 @@ mod tests {
         net(|net| tdb_delete(net, &t));
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
         net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
+    }
+
+    #[test]
+    fn a_flow_in_that_changes_its_gateway_keeps_its_cached_sa_as_in_the_c() {
+        let _t = setup();
+        let before = nout();
+        let (ipo, t) = net(|net| {
+            let ipo = policy(net, IPSP_IPSEC_REQUIRE, IN);
+            (ipo, sa_for(net, 1, IN))
+        });
+        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'n');
+        net(|net| {
+            change(net, &ipo, |n| n.ipo_dst = su(PEER + 1));
+            ipsec_policy_changed(net, &ipo);
+        });
+        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good while it is cached.
+        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'n');
+        uncache(&ipo);
+        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
+        assert_eq!(acquired()[0].gw, su(PEER + 1));
+        net(|net| {
+            tdb_delete(net, &t);
+            ipsec_delete_policy(net, &ipo).unwrap();
+        });
+        drop((ipo, t));
+        assert_eq!(nout(), before);
     }
 
     #[test]
