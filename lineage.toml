@@ -16323,7 +16323,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; pfi_dynaddr_remove is N8.5e's run 2's, copied until main has it"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -16393,6 +16393,11 @@ kind = "split"
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_address_add"
 native = ["pfi_address_add", "PfiBuffer::grow", "sys/bsd/net/pf_if.rs::pfi_address_add"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_dynaddr_setup"
+native = ["pfi_dynaddr_setup", "pfi_dynaddr_make", "pfi_dynaddr_tblname", "sys/bsd/net/pf_if.rs::pfi_dynaddr_setup"]
 kind = "split"
 
 [[module.fn]]

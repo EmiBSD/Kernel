@@ -69,6 +69,10 @@
 //! there) ends in [`pfi_kif_update`], which fills the tables of that kif and of its groups
 //! again; a table two operands share is filled once per change.
 //!
+//! A dynamic address is on its kif's list with a reference of the list's own, parked
+//! (`PoolArc::park`) by who puts it there (`pfi_dynaddr_setup`), beside the handle the rule
+//! keeps: [`pfi_dynaddr_remove`] gives the list's back.
+//!
 //! Until N8.7 `bsd`'s file runs.
 //!
 //! ## Redesign
@@ -105,6 +109,8 @@
 //! - The address buffer is out of its cell, by value, while a table is filled from it.
 //! - [`pfi_clear_flags`] holds a handle to the next kif while it clears one, the C's
 //!   `RB_FOREACH_SAFE`.
+//! - [`pfi_dynaddr_remove`] takes the operand's handle and leaves it in the rule, whose drop
+//!   gives it back; the C clears the pointers one by one and frees the record there.
 //! - [`pfi_dynaddr_copyout`] writes the count into the operand's wire image, given the handle
 //!   the rule keeps beside it; the C finds the pointer in the copy and overwrites it.
 //!
@@ -126,33 +132,37 @@ use core::sync::atomic::{AtomicI64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
-use hal::mem::pool::{AnyArc, ArcSlot, PR_NOWAIT, PR_WAITOK, PoolArc};
+use hal::mem::pool::{AnyArc, ArcSlot, PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, PoolArc};
 use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::ExclGuarded;
+use libkern::string::strlcat::strlcat;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFF_BROADCAST, IFF_LOOPBACK, IFF_POINTOPOINT, IFG_ALL, IFNAMSIZ};
 use sysdefs::net::pfvar::{
-    PFI_AFLAG_BROADCAST, PFI_AFLAG_NETWORK, PFI_AFLAG_NOALIAS, PFI_AFLAG_PEER, PFI_IFLAG_ANY,
-    PFI_IFLAG_SKIP, PFI_KIF_REF_FLAG, PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PFI_KIF_REF_RULE,
-    PFI_KIF_REF_SRCNODE, PFI_KIF_REF_STATE, PFR_TFLAG_ALLMASK, PfAddr, PfAddrWrapWire,
-    PfStatusWire, PfiKifRefs, PfiKifWire, PfrAddr,
+    PF_ADDR_DYNIFTL, PF_RESERVED_ANCHOR, PF_TABLE_NAME_SIZE, PFI_AFLAG_BROADCAST,
+    PFI_AFLAG_NETWORK, PFI_AFLAG_NOALIAS, PFI_AFLAG_PEER, PFI_IFLAG_ANY, PFI_IFLAG_SKIP,
+    PFI_KIF_REF_FLAG, PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PFI_KIF_REF_RULE, PFI_KIF_REF_SRCNODE,
+    PFI_KIF_REF_STATE, PFR_TFLAG_ACTIVE, PFR_TFLAG_ALLMASK, PfAddr, PfAddrWrapWire, PfStatusWire,
+    PfiKifRefs, PfiKifWire, PfrAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::LOG_ERR;
+use crate::base::log::{LOG_ERR, snprintf};
 use crate::base::prf::Str;
 use crate::base::task::Task;
 use crate::net::if_::{if_addrhook_add, if_addrhook_del, with_net_held};
 use crate::net::if_var::{AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};
-use crate::net::pf::pf_ruleset::dpfprintf;
-use crate::net::pf::pf_table::pfr_dynaddr_update;
-use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_set_addrs};
+use crate::net::pf::pf_ruleset::{
+    dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
+};
+use crate::net::pf::pf_table::{pfr_dynaddr_update, pfr_match_addr};
+use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_attach_table, pfr_detach_table, pfr_set_addrs};
 use crate::net::pf::pfvar::{
-    M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr, PfiKif, PfiKifRef,
-    PfiKifRun, PfrKtable, cstr, made,
+    M_PF, PF_PART_RUN, PFI_ADDR_PL, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiDynaddr,
+    PfiDynaddrRef, PfiKif, PfiKifRef, PfiKifRun, PfrKtable, cstr, made, pf_match_addr,
 };
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite, pf_lock};
 use crate::time::tc::gettime;
@@ -536,6 +546,110 @@ pub fn pfi_group_addmember(net: &NetHeld<'_>, group: &[u8]) {
     pfi_xcommit(&pf);
 }
 
+/// `pfi_match_addr`: whether `a`, of the family `af`, is one of the addresses `d` stands for:
+/// there may be none, one, kept beside its count, or a table of them.
+pub fn pfi_match_addr(w: &PfWrite, d: &PfiDynaddr, a: &PfAddr, af: u8) -> bool {
+    let run = d.run.get(&**w);
+    let (cnt, addr, mask) = match af {
+        AF_INET => (&run.pfid_acnt4, &run.pfid_addr4, &run.pfid_mask4),
+        AF_INET6 => (&run.pfid_acnt6, &run.pfid_addr6, &run.pfid_mask6),
+        _ => return false,
+    };
+    match cnt.get() {
+        0 => false,
+        1 => pf_match_addr(false, &addr.get(), &mask.get(), a, af),
+        _ => pfr_match_addr(&d.pfid_kt, a, af),
+    }
+}
+
+/// `pfi_dynaddr_setup`: what the operand `aw` of a rule for the family `af` names, a dynamic
+/// address on the interface or the group of its name (`self`: on every interface), its table
+/// attached, made when no other operand is the same, and filled with what there is now; no
+/// object for an operand of another kind. `wait` is `PR_WAITOK` or `PR_NOWAIT`. `None`, with
+/// nothing left behind, when there is no memory (the C's 1, which its callers make `EINVAL`).
+/// Under the net lock.
+#[must_use = "a rule takes the dynamic address, or `pfi_dynaddr_remove` ends it"]
+pub fn pfi_dynaddr_setup(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    aw: &PfAddrWrapWire,
+    af: u8,
+    wait: i32,
+) -> Option<PfAddrHandle> {
+    if aw.type_ != PF_ADDR_DYNIFTL {
+        return Some(PfAddrHandle::None);
+    }
+    // The same bytes for the kif and for the table.
+    let name = cut(aw.v.ifname());
+    let kif = pfi_kif_get(w, if name == b"self" { IFG_ALL } else { name })?;
+    pfi_kif_ref(w, &kif, PFI_KIF_REF_RULE);
+    let Some(d) = pfi_dynaddr_make(w, &kif, name, aw, af, wait) else {
+        pfi_kif_unref(w, &kif, PFI_KIF_REF_RULE);
+        return None;
+    };
+    // The list's reference; the caller's is its own.
+    PoolArc::park(&d);
+    kif.pfik_dynaddrs.insert_tail(&mut **w, d.as_pin());
+    pfi_kif_update(w, net, &kif);
+    Some(PfAddrHandle::Dyn(d))
+}
+
+/// [`pfi_dynaddr_setup`]'s record, on no list yet, and its table, active; `None` without
+/// memory, the table given back.
+fn pfi_dynaddr_make(
+    w: &mut PfWrite,
+    kif: &PfiKifRef,
+    name: &[u8],
+    aw: &PfAddrWrapWire,
+    af: u8,
+    wait: i32,
+) -> Option<PfiDynaddrRef> {
+    // An IPv4 mask keeps 32 bits at most: a whole address is 128 for both families.
+    let net = match pfi_unmask(&aw.v.mask()) {
+        32 if af == AF_INET => 128,
+        net => net,
+    };
+    let tblname = pfi_dynaddr_tblname(name, aw.iflags, net);
+    let ruleset = pf_find_or_create_ruleset(w, PF_RESERVED_ANCHOR)?;
+    let Some(kt) = pfr_attach_table(w, &ruleset, &tblname, wait) else {
+        pf_remove_if_empty_ruleset(w, ruleset);
+        return None;
+    };
+    let d = PFI_ADDR_PL.get_homed(wait | PR_LIMITFAIL, || {
+        PfiDynaddr::new(kt.clone(), kif.clone(), net, af, aw.iflags)
+    });
+    if d.is_some() {
+        kt.pfrkt_flags.set(kt.pfrkt_flags.get() | PFR_TFLAG_ACTIVE);
+    } else {
+        // The anchor goes with its last table.
+        pfr_detach_table(w, &kt);
+    }
+    d
+}
+
+/// The name of the table of a dynamic address on `name`: the name and what the operand asks of
+/// it, as pf.conf writes them (`em0:network:0/24`), cut as `strlcat` cuts. Two operands whose
+/// names are the same once cut share one table (`docs/OPENBSD_BUGS.md` 535).
+fn pfi_dynaddr_tblname(name: &[u8], iflags: u8, net: i32) -> [u8; PF_TABLE_NAME_SIZE] {
+    let mut tblname = [0; PF_TABLE_NAME_SIZE];
+    strlcat(&mut tblname, name);
+    for (flag, suffix) in [
+        (PFI_AFLAG_NETWORK, &b":network"[..]),
+        (PFI_AFLAG_BROADCAST, b":broadcast"),
+        (PFI_AFLAG_PEER, b":peer"),
+        (PFI_AFLAG_NOALIAS, b":0"),
+    ] {
+        if iflags & flag != 0 {
+            strlcat(&mut tblname, suffix);
+        }
+    }
+    if net != 128 {
+        let n = cstr(&tblname).len();
+        snprintf(&mut tblname[n..], format_args!("/{net}"));
+    }
+    tblname
+}
+
 /// `pfi_kif_update`: the dynamic addresses on `kif`, and on every group its interface is in,
 /// brought up to date.
 pub fn pfi_kif_update(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
@@ -694,6 +808,21 @@ pub fn pfi_address_add(buf: &mut PfiBuffer, mut addr: PfAddr, af: u8, net: u8) {
         ..PfrAddr::default()
     };
     buf.cnt += 1;
+}
+
+/// `pfi_dynaddr_remove`: ends the dynamic address the operand `h` of a rule names, if it
+/// names one: off its kif's list, the kif's count of a rule and the table's given back. Once
+/// for each `pfi_dynaddr_setup` (a second panics: it is on no list then); the memory goes with
+/// the rule's handle.
+pub fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+    let PfAddrHandle::Dyn(d) = h else {
+        return;
+    };
+    d.pfid_kif.pfik_dynaddrs.remove(&mut **w, d);
+    // The list's reference: never the last, the rule holds `d`.
+    drop(PoolArc::drop_parked(&**d));
+    pfi_kif_unref(w, &d.pfid_kif, PFI_KIF_REF_RULE);
+    pfr_detach_table(w, &d.pfid_kt);
 }
 
 /// `pfi_dynaddr_copyout`: the addresses `h` stands for now, counted into the image `aw` of
@@ -950,25 +1079,30 @@ mod tests {
     use hal::mem::malloc::MArc;
     use hal::sync::netlock;
     use hal::sync::slot::ReadMostly;
-    use sysdefs::net::pfvar::PfrTable;
+    use sysdefs::net::pfvar::{
+        PF_ADDR_ADDRMASK, PF_ADDR_NOROUTE, PF_ADDR_RANGE, PF_ADDR_TABLE, PfrTable,
+    };
+    use sysdefs::net::socket::{AF_LINK, AF_UNSPEC};
     use sysdefs::netinet::in_::InAddr;
     use sysdefs::netinet6::in6::SockaddrIn6;
 
     use super::*;
     use crate::net::if_::{
-        TestDriver, if_addgroup, if_addrhooks_run, if_delgroup, ifa_add, test_ifnet,
+        TestDriver, if_addgroup, if_addrhooks_run, if_delgroup, ifa_add, ifa_del, test_ifnet,
         test_ifnet_fresh,
     };
     use crate::net::if_var::IfgMembers;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_ruleset::pf_find_ruleset;
+    use crate::net::pf::pf_table::{pfr_copyout_addr, pfr_entries, pfr_tree};
     use crate::net::pf::pf_table_ioctl::testtable::{self, pf4, pf6};
-    use crate::net::pf::pfvar::{PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL};
+    use crate::net::pf::pfvar::{PF_ANCHOR_PL, PF_STATUS, PFR_KTABLE_PL};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
     use crate::net::route::tests::testroutes_setup;
     use crate::netinet::in_var::test_in_ifaddr;
     use crate::netinet6::in6_var::in6_ifaddr_alloc;
-    use crate::testutil::{malloc_out, printf_count_here};
+    use crate::testutil::{fail_pool, fail_pool_after, malloc_out, printf_count_here};
 
     /// `M_IFGROUP`: the `malloc(9)` type of the interface groups (a copy).
     const M_IFGROUP: i32 = 10;
@@ -1676,6 +1810,18 @@ mod tests {
         ifa_add(ifp, IfaddrRef::In6(ia6), net);
     }
 
+    /// Every address of `ifp` taken off it.
+    fn take_addresses(net: &NetHeld<'_>, ifp: &Ifnet) {
+        loop {
+            // The reader gone before the list is changed.
+            let first = ifp.if_addrlist().first(&net.reader()).cloned();
+            let Some(ifa) = first else {
+                return;
+            };
+            drop(ifa_del(ifp, &ifa, net));
+        }
+    }
+
     /// The mask of `n` leading ones.
     fn mask(n: u32) -> PfAddr {
         PfAddr {
@@ -1978,6 +2124,478 @@ mod tests {
         for (i, p) in buf.addrs.iter().enumerate() {
             assert_eq!((p.pfra_u, p.pfra_net), (nth(i as u32), 32));
         }
+    }
+
+    /// The operand `(name)` of `iflags`, as pfctl fills it in: a whole mask of `bits` bits.
+    fn operand(name: &[u8], iflags: u8, bits: u32) -> PfAddrWrapWire {
+        let mut aw = PfAddrWrapWire {
+            type_: PF_ADDR_DYNIFTL,
+            iflags,
+            ..PfAddrWrapWire::default()
+        };
+        aw.v.ifname_mut()[..name.len()].copy_from_slice(name);
+        aw.v.set_mask(&mask(bits));
+        aw
+    }
+
+    /// [`pfi_dynaddr_setup`] of a dynamic operand, there being memory.
+    fn dynaddr(net: &NetHeld<'_>, aw: &PfAddrWrapWire, af: u8) -> PfiDynaddrRef {
+        match pfi_dynaddr_setup(&mut pf_lock(), net, aw, af, PR_NOWAIT) {
+            Some(PfAddrHandle::Dyn(d)) => d,
+            _ => panic!("no dynamic address"),
+        }
+    }
+
+    /// The end of a [`dynaddr`], as a rule ends its operand.
+    fn end(d: PfiDynaddrRef) {
+        let h = PfAddrHandle::Dyn(d.clone());
+        pfi_dynaddr_remove(&mut pf_lock(), &h);
+        drop(h);
+        assert_eq!(PoolArc::count(&d), 1, "the operand's was the last but this");
+    }
+
+    /// The addresses of `d`'s table, IPv4 first, each family in its order.
+    fn held_by(d: &PfiDynaddr) -> Vec<(PfAddr, u8)> {
+        let w = pf_lock();
+        let mut all = Vec::new();
+        for af in [AF_INET, AF_INET6] {
+            let t = pfr_tree(&d.pfid_kt, af).read();
+            all.extend(pfr_entries(&t).map(|ke| {
+                let ad = pfr_copyout_addr(&w, Some(ke));
+                assert_eq!((ad.pfra_af, ad.pfra_not), (af, 0));
+                (ad.pfra_u, ad.pfra_net)
+            }));
+        }
+        all
+    }
+
+    /// `d`'s counts of the two families.
+    fn acnts(d: &PfiDynaddr) -> (i32, i32) {
+        let w = pf_lock();
+        let run = d.run.get(&*w);
+        (run.pfid_acnt4.get(), run.pfid_acnt6.get())
+    }
+
+    /// Whether `d` stands for `a`.
+    fn stands_for(d: &PfiDynaddr, a: PfAddr, af: u8) -> bool {
+        pfi_match_addr(&pf_lock(), d, &a, af)
+    }
+
+    /// Whether the anchor `_pf` is there.
+    fn reserved() -> bool {
+        pf_find_ruleset(&pf_lock(), PF_RESERVED_ANCHOR).is_some()
+    }
+
+    /// What the pools of an operand have out: kifs, dynamic addresses, tables, anchors.
+    fn out() -> [u64; 4] {
+        [
+            PFI_KIF_PL.nout(),
+            PFI_ADDR_PL.nout(),
+            PFR_KTABLE_PL.nout(),
+            PF_ANCHOR_PL.nout(),
+        ]
+    }
+
+    /// `(tif0)`: the addresses the interface has now, of the operand's family, through the
+    /// address hook; the interface may come after the rule, and go before it.
+    #[test]
+    fn a_dynamic_address_follows_its_interface() {
+        let _t = net_setup();
+        let nout = out();
+        let (ifp, _) = test_ifnet(b"tif0");
+        let db8 = |host: u16| pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, host]);
+        let (a1, a2) = (pf4([10, 1, 2, 3]), pf4([10, 1, 9, 9]));
+
+        // A rule on an interface there is not: no address, and nothing matches.
+        let whole = operand(b"tif0", 0, 128);
+        let v4 = netted(|net| dynaddr(net, &whole, AF_INET));
+        assert_eq!((v4.pfid_net, v4.pfid_af), (128, AF_INET));
+        {
+            let w = pf_lock();
+            assert_eq!(v4.pfid_kt.name(), b"tif0");
+            assert_eq!(v4.pfid_kt.anchor(), PF_RESERVED_ANCHOR);
+            assert_eq!(v4.pfid_kif.run.get(&*w).pfik_rules.get(), 1);
+            assert_ne!(v4.pfid_kt.pfrkt_flags.get() & PFR_TFLAG_ACTIVE, 0);
+        }
+        assert_eq!((held_by(&v4), acnts(&v4)), (Vec::new(), (0, 0)));
+        assert!(!stands_for(&v4, a1, AF_INET));
+
+        // It comes with an address, and gets others.
+        netted(|net| {
+            inet(net, ifp, [10, 1, 2, 3], [255, 255, 255, 0], [10, 1, 2, 255]);
+            inet6(net, ifp, db8(1), mask(64), PfAddr::zeroed());
+            pfi_attach_ifnet(net, ifp);
+        });
+        assert_eq!(held_by(&v4), [(a1, 32), (db8(1), 128)]);
+        assert_eq!(acnts(&v4), (1, 0), "the rule's family");
+        assert!(stands_for(&v4, a1, AF_INET));
+        assert!(!stands_for(&v4, a2, AF_INET));
+        assert!(!stands_for(&v4, db8(1), AF_INET6), "not the rule's family");
+
+        // The same operand for both families shares the table and, nothing having changed,
+        // finds it as it is.
+        let any = netted(|net| dynaddr(net, &whole, AF_UNSPEC));
+        assert!(PoolArc::ptr_eq(&any.pfid_kt, &v4.pfid_kt));
+        assert_eq!(acnts(&any), (1, 1));
+        assert!(stands_for(&any, db8(1), AF_INET6));
+        assert!(!stands_for(&any, db8(2), AF_INET6));
+        // A family that is neither, which a rule cannot have.
+        assert!(!stands_for(&any, db8(1), AF_LINK));
+
+        let added = netted(|net| {
+            let ifa = test_in_ifaddr(ifp, [10, 1, 9, 9], Some([255; 4]), None);
+            ifa_add(ifp, ifa.clone(), net);
+            ifa
+        });
+        assert_eq!(acnts(&any), (1, 1), "pf is not told");
+        let n = changes();
+        netted(|_| if_addrhooks_run(ifp));
+        assert_eq!(changes(), n + 1);
+        assert_eq!(held_by(&v4), [(a1, 32), (a2, 32), (db8(1), 128)]);
+        // The table's update for the first operand serves the second.
+        assert_eq!((acnts(&v4), acnts(&any)), ((2, 0), (2, 1)));
+        let run = pf_lock();
+        assert_eq!(v4.pfid_kt.run.get(&*run).pfrkt_larg.get(), n + 1);
+        drop(run);
+        // Two of the family: the table is asked.
+        assert!(stands_for(&v4, a1, AF_INET) && stands_for(&v4, a2, AF_INET));
+        assert!(!stands_for(&v4, pf4([10, 1, 2, 4]), AF_INET));
+
+        // One goes, then the interface with the rest of them, as `if_detach` ends one.
+        netted(|net| {
+            drop(ifa_del(ifp, &added, net));
+            if_addrhooks_run(ifp);
+        });
+        assert_eq!(held_by(&v4), [(a1, 32), (db8(1), 128)]);
+        netted(|net| {
+            take_addresses(net, ifp);
+            pfi_detach_ifnet(net, ifp);
+        });
+        assert_eq!((held_by(&any), acnts(&any)), (Vec::new(), (0, 0)));
+        assert_eq!(listed_ifp(b"tif0"), 0, "the rules' kif");
+
+        // The rules' end: the table goes with the last of them, and so do its anchor and kif.
+        end(v4);
+        assert!(reserved());
+        assert_eq!(rules_on(&any.pfid_kif), 1);
+        end(any);
+        assert!(!reserved() && alone(&pf_lock()));
+        assert_eq!(out(), nout);
+    }
+
+    /// `pfik_rules` of `kif`.
+    fn rules_on(kif: &PfiKif) -> i32 {
+        kif.run.get(&*pf_lock()).pfik_rules.get()
+    }
+
+    /// `(tgrp)` and `(self)`: the addresses of every member, as members and their addresses
+    /// come and go; an interface tells the groups it is in.
+    #[test]
+    fn a_dynamic_address_follows_its_group() {
+        let _t = net_setup();
+        let nout = out();
+        let [a, b] = [&b"tif0"[..], b"tif1"].map(|n| test_ifnet(n).0);
+        let (all, ifg) = netted(|net| {
+            for (ifp, host) in [(a, 1), (b, 2)] {
+                inet(
+                    net,
+                    ifp,
+                    [10, host, 0, 7],
+                    [255, 255, 0, 0],
+                    [10, host, 255, 255],
+                );
+                pfi_attach_ifnet(net, ifp);
+            }
+            (
+                [a, b].map(|ifp| join(net, ifp, IFG_ALL))[0].clone(),
+                join(net, a, b"tgrp"),
+            )
+        });
+        let one = |n: u8| (pf4([10, n, 0, 7]), 32);
+        let net16 = |n: u8| (pf4([10, n, 0, 0]), 16);
+
+        let [grp, nets, me] = netted(|net| {
+            [
+                operand(b"tgrp", 0, 128),
+                operand(b"tgrp", PFI_AFLAG_NETWORK, 128),
+                operand(b"self", 0, 128),
+            ]
+            .map(|aw| dynaddr(net, &aw, AF_INET))
+        });
+        // Every interface's, on the kif of the group `all`, in a table of the name given.
+        assert!(PoolArc::ptr_eq(&me.pfid_kif, PFI_ALL.get().unwrap()));
+        assert_eq!(me.pfid_kt.name(), b"self");
+        assert_eq!(nets.pfid_kt.name(), b"tgrp:network");
+        assert_eq!(held_by(&me), [one(1), one(2)]);
+        assert_eq!(
+            (held_by(&grp), held_by(&nets)),
+            ([one(1)].into(), [net16(1)].into())
+        );
+        // One address, a network: matched beside its count, under its mask.
+        assert!(stands_for(&nets, pf4([10, 1, 200, 9]), AF_INET));
+        assert!(!stands_for(&nets, pf4([10, 2, 0, 7]), AF_INET));
+
+        netted(|net| join(net, b, b"tgrp"));
+        assert_eq!(held_by(&grp), [one(1), one(2)]);
+        assert_eq!(held_by(&nets), [net16(1), net16(2)]);
+        assert!(stands_for(&nets, pf4([10, 2, 200, 9]), AF_INET));
+        assert!(!stands_for(&nets, pf4([10, 3, 0, 7]), AF_INET));
+
+        // A member's address reaches both groups by its interface's hook.
+        netted(|net| {
+            inet(net, b, [10, 3, 0, 7], [255, 255, 0, 0], [10, 3, 255, 255]);
+            if_addrhooks_run(b);
+        });
+        for d in [&grp, &me] {
+            assert_eq!(held_by(d), [one(1), one(2), one(3)]);
+            assert_eq!(acnts(d), (3, 0));
+        }
+
+        netted(|net| leave(net, b, &ifg));
+        assert_eq!((held_by(&grp), acnts(&grp)), ([one(1)].into(), (1, 0)));
+        netted(|net| leave(net, a, &ifg));
+        assert_eq!((held_by(&grp), acnts(&grp)), (Vec::new(), (0, 0)));
+        assert_eq!(held_by(&me).len(), 3);
+
+        [grp, nets].into_iter().for_each(end);
+        assert_eq!(names(&pf_lock()), [IFG_ALL, b"tif0", b"tif1"]);
+        netted(|net| {
+            for ifp in [a, b] {
+                leave(net, ifp, &all);
+                pfi_detach_ifnet(net, ifp);
+            }
+        });
+        end(me);
+        assert!(!reserved() && alone(&pf_lock()));
+        assert_eq!(out(), nout);
+    }
+
+    /// The table's name says all that the operand asks, but what 31 bytes cut (`strlcat`); two
+    /// operands that are the same once cut share the table (`docs/OPENBSD_BUGS.md` 535).
+    #[test]
+    fn a_dynamic_table_is_named_after_its_operand() {
+        let _t = net_setup();
+        let long = b"tifabcdefghij10";
+        let [n, b, p, z] = [
+            PFI_AFLAG_NETWORK,
+            PFI_AFLAG_BROADCAST,
+            PFI_AFLAG_PEER,
+            PFI_AFLAG_NOALIAS,
+        ];
+        for (name, iflags, net, want) in [
+            (&b"em0"[..], 0, 128, &b"em0"[..]),
+            (b"em0", n, 128, b"em0:network"),
+            (b"em0", b, 128, b"em0:broadcast"),
+            (b"em0", p | z, 128, b"em0:peer:0"),
+            (b"em0", z, 24, b"em0:0/24"),
+            (b"em0", 0, 0, b"em0/0"),
+            (
+                b"em0",
+                n | b | p | z,
+                24,
+                b"em0:network:broadcast:peer:0/24",
+            ),
+            // pfctl's longest: it fits.
+            (long, b | z, 128, b"tifabcdefghij10:broadcast:0"),
+            (long, n | z, 128, b"tifabcdefghij10:network:0"),
+            (long, b | z, 100, b"tifabcdefghij10:broadcast:0/100"),
+            // More than one of the three, which only an ioctl of one's own asks.
+            (long, n | b, 24, b"tifabcdefghij10:network:broadca"),
+            (long, n | b | p | z, 25, b"tifabcdefghij10:network:broadca"),
+            (
+                b"tifabcdefghi10",
+                b | p,
+                100,
+                b"tifabcdefghi10:broadcast:peer/1",
+            ),
+        ] {
+            let got = pfi_dynaddr_tblname(name, iflags, net);
+            assert_eq!(cstr(&got), want);
+            assert!(want.len() < PF_TABLE_NAME_SIZE);
+        }
+
+        // The prefix: a whole address is 128 of either family, an IPv4 mask of 32 bits too.
+        let nout = out();
+        for (af, bits, net, want) in [
+            (AF_INET, 128, 128, &b"tif0"[..]),
+            (AF_INET, 32, 128, b"tif0"),
+            (AF_INET, 24, 24, b"tif0/24"),
+            (AF_INET, 0, 0, b"tif0/0"),
+            (AF_INET6, 128, 128, b"tif0"),
+            (AF_INET6, 32, 32, b"tif0/32"),
+            (AF_UNSPEC, 32, 32, b"tif0/32"),
+        ] {
+            let d = netted(|net| dynaddr(net, &operand(b"tif0", 0, bits), af));
+            assert_eq!((d.pfid_net, d.pfid_kt.name()), (net, want));
+            end(d);
+        }
+
+        // Two that differ only past the cut: one table, filled as the first one asks.
+        let (ifp, _) = test_ifnet(long);
+        ifp.if_flags.set(IFF_BROADCAST);
+        netted(|net| {
+            inet(net, ifp, [10, 1, 2, 3], [255, 255, 255, 0], [10, 1, 2, 255]);
+            pfi_attach_ifnet(net, ifp);
+            let [x, y] = [n | b, n | b | z].map(|f| dynaddr(net, &operand(long, f, 128), AF_INET));
+            assert!(PoolArc::ptr_eq(&x.pfid_kt, &y.pfid_kt));
+            assert_eq!((acnts(&x), acnts(&y)), ((1, 0), (1, 0)));
+            [x, y].into_iter().for_each(end);
+            pfi_detach_ifnet(net, ifp);
+        });
+        assert_eq!(out(), nout);
+    }
+
+    /// An interface name of the wire is 16 bytes and need not end: 15 are the name, of the kif
+    /// and of the table both, and the mask that follows it is not read as one
+    /// (`docs/OPENBSD_BUGS.md` 496). An operand of another kind has no object.
+    #[test]
+    fn an_operand_s_name_ends_where_its_field_does() {
+        let _t = net_setup();
+        let nout = out();
+        let d = netted(|net| dynaddr(net, &operand(b"tifabcdefghijklm", 0, 24), AF_INET));
+        assert_eq!(cstr(&d.pfid_kif.pfik_name), b"tifabcdefghijkl");
+        assert_eq!(d.pfid_kt.name(), b"tifabcdefghijkl/24");
+        end(d);
+
+        for kind in [
+            PF_ADDR_ADDRMASK,
+            PF_ADDR_NOROUTE,
+            PF_ADDR_TABLE,
+            PF_ADDR_RANGE,
+        ] {
+            let mut aw = operand(b"tif0", PFI_AFLAG_NETWORK, 24);
+            aw.type_ = kind;
+            let h = netted(|net| pfi_dynaddr_setup(&mut pf_lock(), net, &aw, AF_INET, PR_NOWAIT));
+            assert!(matches!(h, Some(PfAddrHandle::None)), "{kind}");
+        }
+        assert!(alone(&pf_lock()));
+        assert_eq!(out(), nout);
+    }
+
+    /// Whichever of its objects there is no memory for, an operand leaves nothing: neither its
+    /// kif, nor its table, nor the anchor; and beside another of the same name, that one's
+    /// stay as they are.
+    #[test]
+    fn a_dynamic_address_without_memory_leaves_nothing() {
+        let _t = net_setup();
+        let nout = out();
+        let setup = |name: &[u8]| {
+            let aw = operand(name, 0, 24);
+            netted(|net| pfi_dynaddr_setup(&mut pf_lock(), net, &aw, AF_INET, PR_NOWAIT))
+        };
+        // The kif; the anchor; the table and its root; the record.
+        for (pool, skip) in [
+            ("pfikif", 0),
+            ("pfanchor", 0),
+            ("pfrktable", 0),
+            ("pfrktable", 1),
+            ("pfiaddrpl", 0),
+        ] {
+            fail_pool_after(pool, skip, 1);
+            assert!(setup(b"tif0").is_none(), "{pool} {skip}");
+            fail_pool(pool, 0);
+            assert!(!reserved() && alone(&pf_lock()), "{pool} {skip}");
+            assert_eq!(out(), nout, "{pool} {skip}");
+        }
+
+        let first = netted(|net| dynaddr(net, &operand(b"tif0", 0, 24), AF_INET));
+        let one = out();
+        fail_pool("pfiaddrpl", 1);
+        assert!(setup(b"tif0").is_none());
+        fail_pool("pfiaddrpl", 0);
+        assert_eq!((out(), rules_on(&first.pfid_kif)), (one, 1));
+        // Another table's failure leaves the anchor to the first.
+        fail_pool("pfrktable", 1);
+        assert!(setup(b"tif1").is_none());
+        fail_pool("pfrktable", 0);
+        assert_eq!(out(), one);
+        assert!(reserved());
+        end(first);
+        assert!(!reserved() && alone(&pf_lock()));
+        assert_eq!(out(), nout);
+    }
+
+    /// Seeded: whatever addresses an interface has and an operand asks for, the operand stands
+    /// for exactly the prefixes [`pfi_instance_add`] lists, one, many or none.
+    #[test]
+    fn a_dynamic_address_stands_for_the_addresses_it_lists() {
+        let _t = net_setup();
+        let nout = out();
+        let (ifp, _) = test_ifnet(b"tif0");
+        ifp.if_flags.set(IFF_BROADCAST);
+        netted(|net| pfi_attach_ifnet(net, ifp));
+        let mut r = Rng(11);
+        // How often an answer came of no address, of one and of a table; yes and no.
+        let (mut by, mut said) = ([0; 3], [0; 2]);
+        let mut buf = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK).unwrap();
+        for _ in 0..150 {
+            // Few enough bits that prefixes meet.
+            let near = |r: &mut Rng, v6: bool| {
+                let mut a = PfAddr::zeroed();
+                let n = [r.below(2) as u8, r.below(4) as u8, r.below(256) as u8];
+                if v6 {
+                    a = pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 0]);
+                    (a.addr8[7], a.addr8[8], a.addr8[15]) = (n[0], n[1] << 6, n[2]);
+                } else {
+                    a.addr8[..4].copy_from_slice(&[10, n[0], n[1], n[2]]);
+                }
+                a
+            };
+            let aw = operand(
+                b"tif0",
+                [0, PFI_AFLAG_NETWORK, PFI_AFLAG_NOALIAS, PFI_AFLAG_BROADCAST][r.below(4)],
+                [128, 128, 20, 60][r.below(4)],
+            );
+            let af = [AF_INET, AF_INET6][r.below(2)];
+            let have = r.below(6);
+            netted(|net| {
+                for _ in 0..have {
+                    let v6 = r.below(2) == 1;
+                    let a = near(&mut r, v6);
+                    if v6 {
+                        inet6(net, ifp, a, mask(56 + r.below(10) as u32), PfAddr::zeroed());
+                    } else {
+                        let len = 16 + r.below(12) as u32;
+                        let m = u32::MAX << (32 - len);
+                        let v4 = u32::from_be_bytes(a.addr8[..4].try_into().unwrap());
+                        let brd = (v4 | !m).to_be_bytes();
+                        inet(net, ifp, v4.to_be_bytes(), m.to_be_bytes(), brd);
+                    }
+                }
+                if_addrhooks_run(ifp);
+                buf.cnt = 0;
+            });
+
+            let d = netted(|net| {
+                let d = dynaddr(net, &aw, af);
+                pfi_instance_add(net, &mut buf, ifp, d.pfid_net as u8, aw.iflags);
+                d
+            });
+            let listed: Vec<_> = buf.addrs[..buf.cnt]
+                .iter()
+                .filter(|p| p.pfra_af == af)
+                .map(|p| (p.pfra_u, u32::from(p.pfra_net)))
+                .collect();
+            let (c4, c6) = acnts(&d);
+            let n = if af == AF_INET { c4 } else { c6 };
+            for _ in 0..40 {
+                let a = near(&mut r, af == AF_INET6);
+                let bits = |a: &PfAddr| u128::from_be_bytes(a.addr8);
+                let want = listed
+                    .iter()
+                    .any(|(u, len)| (bits(u) ^ bits(&a)) & bits(&mask(*len)) == 0);
+                assert_eq!(stands_for(&d, a, af), want, "{a:?} of {listed:?}");
+                by[n.min(2) as usize] += 1;
+                said[usize::from(want)] += 1;
+            }
+            end(d);
+            netted(|net| {
+                take_addresses(net, ifp);
+            });
+        }
+        assert!(by.iter().chain(&said).all(|n| *n > 500), "{by:?} {said:?}");
+        netted(|net| pfi_detach_ifnet(net, ifp));
+        assert_eq!(out(), nout);
     }
 }
 /* </TESTS> */
