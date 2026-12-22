@@ -2163,8 +2163,13 @@ pub(crate) mod tests {
     }
 
     /// The routing tests' fixture, ND's state and timers, the uptime past 0 (a route cloned at
-    /// 0 would read as a permanent entry), and nothing left of an earlier test's output.
-    pub(crate) fn setup() -> MutexGuard<'static, ()> {
+    /// 0 would read as a permanent entry), and nothing left of an earlier test's output. The
+    /// timecounter tests' lock, taken before the memory's, keeps a test that winds the
+    /// timehands from putting the uptime these tests move back.
+    pub(crate) fn setup() -> [MutexGuard<'static, ()>; 2] {
+        let tc = crate::time::tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let g = testroutes_setup();
         ETHERS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         IP6_SENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -2172,7 +2177,7 @@ pub(crate) mod tests {
         TIME_UPTIME.fetch_max(1000, Ordering::Relaxed);
         let _ = take_ip6_sent();
         let _ = take_icmp6_errors();
-        g
+        [g, tc]
     }
 
     /// An Ethernet interface `name` (a zeroed `struct arpcom` with a test driver that leaves

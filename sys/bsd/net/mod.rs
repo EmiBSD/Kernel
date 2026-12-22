@@ -28,7 +28,6 @@
 
 pub use kernel::net::toeplitz;
 
-pub mod art;
 #[forbid(unsafe_code)]
 pub mod bpf;
 #[forbid(unsafe_code)]
@@ -49,7 +48,6 @@ pub mod if_pfsync;
 #[forbid(unsafe_code)]
 pub mod if_types;
 pub mod if_var;
-pub mod if_wg;
 pub mod ifq;
 pub mod pf;
 pub mod pf_if;

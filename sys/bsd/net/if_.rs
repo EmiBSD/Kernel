@@ -704,14 +704,6 @@ pub unsafe fn if_output_tso(
 
 // net/if.c, kept (LZ's shape until its slice).
 
-/// `p2p_rtrequest`: default action when installing a local route on a point-to-point
-/// interface (the kernel's, under `bsd`'s net lock).
-pub fn p2p_rtrequest(ifp: &'static Ifnet, req: i32, rt: Option<&'static Rtentry>) {
-    if let Some(rt) = rt {
-        kernel::net::if_::p2p_rtrequest(ifp, req as u8, rt, net_held("p2p_rtrequest").net());
-    }
-}
-
 /// `if_up(ifp)` under `bsd`'s net lock (the kernel's, the proof lent through the token).
 pub fn if_up(ifp: &'static Ifnet) {
     kernel::net::if_::if_up(ifp, net_held("if_up").net());

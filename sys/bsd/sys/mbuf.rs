@@ -128,23 +128,8 @@ pub(crate) fn of_parked<T: Parkable>(p: NonNull<T>) -> &'static T {
     // `Send` but not `Sync` (its cells), and a `&Mbuf` is shared across CPUs as the C hands
     // a packet over: one CPU uses a packet at a time, and the handover is a lock or a queue
     // whose release and acquire order every access of the giver before the taker's
-    // (`mq_mtx`, `sb_mtx`, the interface queues' mutexes, the softnet task's queue). One
-    // place does more, as the C does: wg's serial queue (`wg_queue_dequeue`, under
-    // `q_mtx`) peeks at its head, and the next `wg_queue_in`/`wg_queue_out` links a packet
-    // after its tail, while another CPU decrypts one of those packets (`wg_decap`, which
-    // writes its flags, its `m_off` and `m_len`, its header's lengths and the WireGuard
-    // tag's `t_done`/`t_mbuf`) or encrypts it (`wg_encap`, which writes the tag's). The peek
-    // reads the flags word (`hal::mem::overlay::Body`'s, an `AtomicU16` since review C1), the
-    // header's `ph_tagsset` and the tag list (`ph_tags` and each tag's `m_tag_link`, atomic
-    // words, and each tag's `m_tag_id`, written once before the packet was queued); the
-    // enqueue writes the tail's `m_nextpkt` (`OwnedSlist::push_tail` through a shared
-    // borrow: an atomic load and store under `&self`, `SlistLink::fill`, no `&mut` to the
-    // tail). The other CPU writes the flags (atomically), `m_off`, `m_len`, other cells of
-    // the header and the tag's data, never `ph_tagsset`, the tag list or `m_nextpkt`, so the
-    // two touch no non-atomic memory in common, but for the tag's `t_done`/`t_mbuf` cells,
-    // an inherited race the C has too (a plain int, if_wg.c), N8's (if_wg.rs's
-    // Deviations). The reference is shared; `mut_of`'s `&mut` is the convention's other
-    // half.
+    // (`mq_mtx`, `sb_mtx`, the interface queues' mutexes, the softnet task's queue). The
+    // reference is shared; `mut_of`'s `&mut` is the convention's other half.
     unsafe { p.as_ref() }
 }
 
@@ -152,8 +137,8 @@ pub(crate) fn of_parked<T: Parkable>(p: NonNull<T>) -> &'static T {
 /// `m_cat`, `m_split`, the tags, ...), from the `&'static Mbuf` `bsd` holds.
 pub(crate) fn mut_of(m: &Mbuf) -> &'static mut Mbuf {
     // SAFETY: the C's one-owner convention (LZ's `Cell` writes through `&'static`): `bsd`'s
-    // caller owns the packet `m` belongs to (one CPU at a time, as `of_parked` argues, wg's
-    // queue included), and nothing else uses `m` from this call to the `&mut`'s last use. The
+    // caller owns the packet `m` belongs to (one CPU at a time, as `of_parked` argues),
+    // and nothing else uses `m` from this call to the `&mut`'s last use. The
     // type (`'static`) does not hold a caller to that; each one keeps it, in one of two ways.
     // An adapter uses the `&mut` within its own body, mostly as the argument of one kernel
     // function, which has no other reference to `m` and keeps none. The six IPsec transforms
@@ -299,7 +284,7 @@ pub struct MbufList {
 // `kern/uipc_mbuf.rs`'s `ml_*` and `mq_*` (no other caller exists today),
 // and those are called as the C calls them: under the lock the C names for the list
 // (`mq_mtx` inside the `mq_*`, `sb_mtx`, `ifq_mtx` and `ifiq_mtx` for the interface queues
-// and their disciplines, wg's `q_mtx`, a pf queue's `ifq_mtx`), or on a list the caller
+// and their disciplines, a pf queue's `ifq_mtx`), or on a list the caller
 // owns alone (a local `MbufList` on its stack: `if_input_process`'s, `tcp_softlro`'s,
 // `mq_purge`'s). So no two CPUs, and no two calls, hold a `&mut` to one list at once; the
 // readers that take no lock (`ml_len`, `ml_empty`, `mq_len`, `ifiq_len`) read `len`, an
@@ -475,12 +460,6 @@ pub fn mbuf_list_next(m: &Mbuf) -> Option<&'static Mbuf> {
 #[inline]
 pub fn mq_len(mq: &MbufQueue) -> u32 {
     mq.mq_list.len()
-}
-
-/// `mq_empty(mq)`.
-#[inline]
-pub fn mq_empty(mq: &MbufQueue) -> bool {
-    mq_len(mq) == 0
 }
 
 /// `mq_full(mq)`.

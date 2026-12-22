@@ -12595,11 +12595,6 @@ status = "redesigned"
 license = "zlib"
 
 [[module]]
-rust = "sys/bsd/net/art.rs"
-lz = ["sys/net/art.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/bsd/net/bpf.rs"
 lz = ["sys/net/bpf.rs"]
 status = "adapted"
@@ -12701,13 +12696,6 @@ rust = "sys/bsd/net/if_var.rs"
 lz = ["sys/net/if_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs"]
-
-[[module]]
-rust = "sys/bsd/net/if_wg.rs"
-lz = ["sys/net/if_wg.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/base/task.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_wg.rs", "sys/kernel/net/wg_noise.rs", "sys/kernel/net/wg_cookie.rs"]
-notes = "one change of its own besides the call sites: wg_tag's t_done is an AtomicBool stored Release after t_mbuf and loaded Acquire by wg_queue_dequeue, the C's unordered plain int closed on the user's decision of 2026-11-08 ahead of N8's redesign"
 
 [[module]]
 rust = "sys/bsd/net/ifq.rs"
@@ -15128,7 +15116,7 @@ notes = "N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland cons
 rust = "sys/lib/sysdefs/net/if_wg.rs"
 lz = ["sys/net/if_wg.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs, which re-exports it; abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
+notes = "N8.0d: <net/if_wg.h>'s data (WG_KEY_LEN, SIOCSWG, SIOCGWG, wg_aip_io, wg_aip_addr, WG_PEER_*, wg_peer_io, wg_peer_endpoint, WG_INTERFACE_*, wg_interface_io, wg_data_io) moved from bsd's if_wg.rs (the kernel's wg(4) since N8.4b); abi_pod! for the three hand impls, the endpoint's views safe decoders, compile-time layout checks; as_storage dropped at N8.4a, the cookie functions take the union"
 
 [[module.fn]]
 lz = "sys/net/if_wg.rs::WgPeerEndpoint::as_storage"
@@ -16261,7 +16249,7 @@ rust = "sys/kernel/net/art.rs"
 crate = "kernel"
 lz = ["sys/net/art.rs"]
 status = "redesigned"
-notes = "N6.3b1: art.h and art.c, generic over the node (ArtItem: the C's embeddable struct art_node and its void *an_value; routing's RtNode the first implementer, wg(4)'s at N8, D-25, while bsd's art.rs stays inherited for wg until then); every heap word, art_root and heap[0] a counted hal::sync::smr word (SmrTaggedWord: the low-bit tag of art_heap_entry), so lookups are sound by SMR alone; the heaps typed by stride (Heap4 art_heap4, Heap8 art_heap8, a root only); a table owns its heap, heap[0] counts the table, at_parent the parent, the cycles cut at art_table_put; art_allot the double recursion Knuth's gotos expand; the gc lists, mutexes and tasks gone (the deferred release of retired references is the smr_barrier then pool_put); the iterator keeps at_refcnt and a handle of its table, and lends each node for its step's section"
+notes = "N6.3b1: art.h and art.c, generic over the node (ArtItem: the C's embeddable struct art_node and its void *an_value; routing's RtNode the first implementer, wg(4)'s WgAip since N8.4b, D-25, when bsd's inherited art.rs went); every heap word, art_root and heap[0] a counted hal::sync::smr word (SmrTaggedWord: the low-bit tag of art_heap_entry), so lookups are sound by SMR alone; the heaps typed by stride (Heap4 art_heap4, Heap8 art_heap8, a root only); a table owns its heap, heap[0] counts the table, at_parent the parent, the cycles cut at art_table_put; art_allot the double recursion Knuth's gotos expand; the gc lists, mutexes and tasks gone (the deferred release of retired references is the smr_barrier then pool_put); the iterator keeps at_refcnt and a handle of its table, and lends each node for its step's section"
 
 [[module.fn]]
 lz = "sys/net/art.rs::ArtHeapEntry"
@@ -18265,11 +18253,277 @@ crate = "kernel"
 reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP; N8.6c2c: AH_ENABLE and IPCOMP_ENABLE (ah_enable, ipcomp_enable: ipsec_input.c's globals, their `moved` rows under sys/kernel/netinet/ipsec_input.rs; bsd re-exports both), for the kernel's ipsp_process_packet"
 
 [[module]]
+rust = "sys/kernel/net/if_wg.rs"
+crate = "kernel"
+lz = ["sys/net/if_wg.rs"]
+status = "redesigned"
+notes = "N8.4b: wg(4). A peer is a counted item (PeerRef) that wg_peer_destroy takes back from every table, timeout, task and session index; the C's mbuf on two queues with a done flag is one queue per peer and direction with one drainer (CryptQueue); no peer in the packet's tag, wg_qstart looks the allowed IP up again; each lock owns what it guards; secrets written in place and wiped by their drop. Twelve bugs of the C fixed (OPENBSD_BUGS 544, 545, 670-679)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::IN6_ADDR_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; nothing copies an address by hand"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::SOCKADDR_IN6_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; the endpoint's own setters fill sin6_len"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::IN6_PKTINFO_LEN"
+native = []
+kind = "dropped"
+reason = "a length for LZ's byte copies; size_of where WgLocal::l_pktinfo6 needs it"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::MAX_QUEUED_PKT_MASK"
+native = []
+kind = "dropped"
+reason = "the ring's index mask; the crypt queues are lists (CryptQueue)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_KEY_SIZE"
+native = []
+kind = "dropped"
+reason = "a second name of sysdefs::net::if_wg::WG_KEY_LEN"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPkt"
+native = []
+kind = "dropped"
+reason = "the unsafe marker of a wire structure; hal's AbiPod (abi_pod!) is that promise, checked by the compiler"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::pkt_bytes"
+native = []
+kind = "dropped"
+reason = "the bytes of a wire structure; hal::mem::pod::bytes_of"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPktInitiation::zeroed"
+native = []
+kind = "dropped"
+reason = "a zero message to fill in; hal::mem::pod::zeroed makes any AbiPod"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPktData"
+native = []
+kind = "dropped"
+reason = "struct wg_pkt_data over the mbuf; the header's fields are read and written by offset (WG_PKT_DATA_IDX, WG_PKT_DATA_NONCE, WG_PKT_DATA_LEN)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::set_l_in"
+native = ["WgLocal::of_in"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::l_in6"
+native = ["WgLocal::l_pktinfo6"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::set_l_in6"
+native = ["WgLocal::of_in6"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgLocal::as_bytes"
+native = ["WgLocal::l_in", "WgLocal::l_pktinfo6"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgTag"
+native = ["WgEndpoint", "CryptQueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgAip::of_node"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from the ART's node; the table is typed by its item (Art<WgAip>), which it answers"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgQueue"
+native = ["CryptQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgRing"
+native = ["CryptQueue", "WgSoftc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::of_timers"
+native = []
+kind = "dropped"
+reason = "CONTAINER_OF back from a peer's timers; the timeouts and the functions of the timers take the peer"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgPeer::sc"
+native = []
+kind = "dropped"
+reason = "read p_sc's raw word; the field is a &'static WgSoftc"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::of_ifp"
+native = ["wg_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::aip4"
+native = ["wg_aip_root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WgSoftc::aip6"
+native = ["wg_aip_root"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::SaNtop::of"
+native = []
+kind = "dropped"
+reason = "made the text of an endpoint; WgPeer::ntop does it from the peer"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_COUNTER"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_HANDSHAKE_TASKQ"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_CRYPT_TASKQ"
+native = ["WG_SHARED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::WG_LAST_UNDERLOAD_MTX"
+native = ["WG_LAST_UNDERLOAD"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::cstr"
+native = []
+kind = "dropped"
+reason = "a C string's bytes up to its NUL, for strlcpy; libkern's strlcpy takes the array and stops at its end (row 678)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::taskq"
+native = []
+kind = "dropped"
+reason = "read a task queue's raw word; a peer, an interface and its handshake queue hold a counted handle of each queue they use (WgTaskqs)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_handshake_taskq"
+native = ["WgTaskqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_crypt_taskq"
+native = ["WgTaskqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::counters_add"
+native = ["wg_peer_counters_add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::ifp_counters_inc"
+native = ["wg_count"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::in_bytes"
+native = []
+kind = "dropped"
+reason = "the bytes of an in_addr for the hash and the trees; to_ne_bytes where it is used"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::m_arg"
+native = ["wg_sockarg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_hostnam_in6"
+native = ["wg_socket_open"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_tag_get"
+native = ["wg_tag_set", "wg_tag_endpoint"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_timers_init"
+native = ["WgTimers::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::timers_of"
+native = []
+kind = "dropped"
+reason = "a timeout's argument as its timers; the argument is the peer's handle (peer_of)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::pkt_read"
+native = []
+kind = "dropped"
+reason = "an unaligned read of a wire structure from an mbuf; hal::mem::pod::at reads an AbiPod from the packet's bytes"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_decap_ip6"
+native = ["wg_inner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::sc_of"
+native = []
+kind = "dropped"
+reason = "a task's argument as its softc; the tasks and the upcall hold the softc itself (SharedTaskFn, InpUpcall for WgSoftc)"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_ring_enqueue"
+native = ["CryptQueue::push"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_ring_dequeue"
+native = ["CryptQueue::take"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_queue_dequeue"
+native = ["wg_deliver_out", "wg_deliver_in"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_remote_get"
+native = ["WgSoftc::remote_get"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_input_ip6"
+native = ["wg_input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_wg.rs::wg_output_ip6"
+native = ["wg_output_check"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/wg_noise.rs"
 crate = "kernel"
 lz = ["sys/net/wg_noise.rs"]
 status = "redesigned"
-notes = "N8.4a: WireGuard's Noise_IKpsk2 for bsd's if_wg.rs (the kernel's from N8.4b): the identity, the handshake and the key pairs each inside the lock that guards them, struct noise_upcall a trait passed to each call (NoiseUpcall, a bridge row while bsd implements it), the three key pairs slots with roles (LZ's NoiseKeypairs adapter and its free list gone), c_mtx folded into r_keypair_mtx, every secret a Secret wiped by its drop; two bugs of the C fixed (OPENBSD_BUGS 540, 541)"
+notes = "N8.4a: WireGuard's Noise_IKpsk2 for if_wg.rs (bsd's until N8.4b, the kernel's since): the identity, the handshake and the key pairs each inside the lock that guards them, struct noise_upcall a trait passed to each call (NoiseUpcall), the three key pairs slots with roles (LZ's NoiseKeypairs adapter and its free list gone), c_mtx folded into r_keypair_mtx, every secret a Secret wiped by its drop; two bugs of the C fixed (OPENBSD_BUGS 540, 541)"
 
 [[module.fn]]
 lz = "sys/net/wg_noise.rs::noise_local_init"
@@ -18364,7 +18618,7 @@ rust = "sys/kernel/net/wg_cookie.rs"
 crate = "kernel"
 lz = ["sys/net/wg_cookie.rs"]
 status = "redesigned"
-notes = "N8.4a: WireGuard's handshake MACs, cookies and initiation rate limiting for bsd's if_wg.rs (the kernel's from N8.4b): the maker, the checker's keys and secret and each limiter's table inside their locks, the table an MArray of owned chains of pool items (Bucket, for LZ's RatelimitEntries adapter), the pool this module's own (RATELIMIT_POOL and cookie_init, for LZ's rl_pool), a source a WgPeerEndpoint read through its views; two bugs of the C fixed (OPENBSD_BUGS 542, 543)"
+notes = "N8.4a: WireGuard's handshake MACs, cookies and initiation rate limiting for if_wg.rs (bsd's until N8.4b, the kernel's since): the maker, the checker's keys and secret and each limiter's table inside their locks, the table an MArray of owned chains of pool items (Bucket, for LZ's RatelimitEntries adapter), the pool this module's own (RATELIMIT_POOL and cookie_init, for LZ's rl_pool), a source a WgPeerEndpoint read through its views; two bugs of the C fixed (OPENBSD_BUGS 542, 543)"
 
 [[module.fn]]
 lz = "sys/net/wg_cookie.rs::cookie_maker_init"
@@ -19065,7 +19319,7 @@ rust = "sys/bsd/sys/smr.rs"
 lz = ["sys/sys/smr.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/sync/smr.rs"]
-notes = "M11a: struct smr_entry, smr_entry_list, smr_init, smr_call, smr_barrier, smr_flush, SMR_ASSERT_CRITICAL/NONCRITICAL, SMR_PTR_GET (Acquire load)/SMR_PTR_GET_LOCKED/SMR_PTR_SET_LOCKED (Release store) as SmrPtr<T>; M11e: SMR_SLIST_* (SmrSlistEntry/SmrSlistHead over queue_adapter!, Acquire/Release links, a removed element keeps its link) for bpf.c and if_pflow.c, with a host test; not ported: SMR_LIST/SMR_TAILQ (users not configured: if_pppoe.c, if_etherbridge.c, carp)"
+notes = "M11a: struct smr_entry, smr_entry_list, smr_init, smr_call, smr_barrier, smr_flush, SMR_ASSERT_CRITICAL/NONCRITICAL, SMR_PTR_GET (Acquire load)/SMR_PTR_GET_LOCKED/SMR_PTR_SET_LOCKED (Release store) as SmrPtr<T> (gone at N8.4b with bsd's art); M11e: SMR_SLIST_* (SmrSlistEntry/SmrSlistHead over queue_adapter!, Acquire/Release links, a removed element keeps its link) for bpf.c and if_pflow.c, with a host test; not ported: SMR_LIST/SMR_TAILQ (users not configured: if_pppoe.c, if_etherbridge.c, carp)"
 
 [[module]]
 rust = "sys/bsd/sys/socket.rs"
@@ -23293,7 +23547,7 @@ reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] an
 
 [[extra]]
 rust = "sys/bsd/arch/arm64/conf/ioconf.rs"
-reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT); N7.11a part C: ACPI_FDT, the kernel's acpi(4) attachment (a Typed<AcpiFdtDriver<BsdProcGlue>>), named by no row until N7.11a part D flips row 41 (acpi0 at mainbus?) from bsd's ACPI_FDT_CA; N7.14b: the last hand-written DriverOps go typed (Typed statics, same rows and order): rows 6 and 45 (pluart) name PLUART_FDT and PLUART_ACPI, the typed PluartFdt and PluartAcpi over BsdProcGlue"
+reason = "replaces config(8)'s generated ioconf.c for arm64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, ampintc*, agtimer*, virtio* at fdt?, vio* at virtio?), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1, rd 1), reached through machine::autoconf; N5.9f2: pdevinit[]'s fuse names the kernel's fuseattach::<BsdProcGlue> and NFUSE (kernel::fs::fuse::fuse_device); N7.2c c2: cfdata[19] (cpu0 at mainbus?) and [76] (cpu* at mainbus?) are the kernel's cpu(4) (Cfdata::native of CPU, a CpuDriver<BsdProcGlue>) with a stub cpu_cd of the name; N7.3c: row 6 (pluart* at fdt?) is the kernel's pluart(4), Cfdata::native(&PLUART) with the stub name PLUART_CD; row 45 (pluart* at acpi?) stays legacy; N7.8d: pdevinit[]'s vlan (between loop and wg, conf/GENERIC's order) names the kernel's vlanattach::<BsdProcGlue> (kernel::net::if_vlan), which attaches the vlan and svlan cloners; N7.9ac4: rows 33 (simplefb* at fdt?) and 72 (viogpu* at virtio?) are the kernel's simplefb and viogpu (Cfdata::native of SIMPLEFB and VIOGPU, SimplefbDriver and ViogpuDriver<BsdProcGlue>) with the stub names SIMPLEFB_CD and VIOGPU_CD; N7.5d: pciecam (row 14), pci (rows 15, 46, 54) and ppb (row 53) native rows over the kernel's drivers, their names PCIECAM_CD, PCI_CD and PPB_CD held here; N7.4f: rows 9 (scsibus* at scsi?), 10 (sd* at scsibus?) and 28 (cd* at scsibus?) are the kernel's scsibus, sd and cd (Cfdata::native_sized(&SCSIBUS, &SCSIBUS_CA), the edge's header size; Cfdata::native of SD and CD, SdDriver and CdDriver<BsdProcGlue>) with the stub names SCSIBUS_CD, SD_CD and CD_CD; N7.4c: rows 5 (vioblk* at virtio?) and 27 (vioscsi* at virtio?) name the kernel's VIOBLK and VIOSCSI (Cfdata::native) with the stubs VIOBLK_CD and VIOSCSI_CD; N7.10e: rows 68 (uftdi* at uhub?) and 69 (ucom* at uftdi?) are the kernel's uftdi and ucom (Cfdata::native of UFTDI and UCOM, UftdiDriver and UcomDriver<BsdProcGlue>) with the stub names UFTDI_CD and UCOM_CD; N7.10e: row 67 (cdce* at uhub?) names the kernel's CDCE (Cfdata::native), its name CDCE_CD held here; N7.10c: row 24 (umass* at uhub?) names the kernel's UMASS (Cfdata::native) with the stub UMASS_CD; N7.7a: row 31 (nvme* at pci?) names the kernel's NVME_PCI (Cfdata::native) with the stub NVME_CD; N7.8a: rows 34 (re* at pci?), 35 (rgephy* at mii?), 36 (rlphy* at mii?) and 37 (ukphy* at mii?) name the kernel's RE, RGEPHY, RLPHY and UKPHY (Cfdata::native) with the stub names RE_CD, RGEPHY_CD, RLPHY_CD and UKPHY_CD; N7.3d: rows 3 (virtio* at fdt?) and 16 (virtio* at pci?) name the kernel's VIRTIO_MMIO and VIRTIO_PCI (Cfdata::native) with the stub name VIRTIO_CD (bsd's virtio_cd gone with its core); N7.7b: row 30 (ahci* at pci?) names the kernel's AHCI_PCI (Cfdata::native) with the stub AHCI_CD; N7.7f part D: row 11 (softraid0 at root) is the kernel's softraid(4) (Cfdata::native of SOFTRAID, a SoftraidDriver<BsdProcGlue>) with the stub name SOFTRAID_CD; N7.12b: row 56 (ipmi* at fdt?) is the kernel's ipmi(4) (Cfdata::native of the kernel's IPMI_FDT); N7.11a part C: ACPI_FDT, the kernel's acpi(4) attachment (a Typed<AcpiFdtDriver<BsdProcGlue>>), named by no row until N7.11a part D flips row 41 (acpi0 at mainbus?) from bsd's ACPI_FDT_CA; N7.14b: the last hand-written DriverOps go typed (Typed statics, same rows and order): rows 6 and 45 (pluart) name PLUART_FDT and PLUART_ACPI, the typed PluartFdt and PluartAcpi over BsdProcGlue; N8.4b: pdevinit[]'s wg names the kernel's wgattach::<BsdProcGlue> (kernel::net::if_wg)"
 
 [[extra]]
 rust = "sys/bsd/dev/consfile.rs"
@@ -24025,6 +24279,32 @@ kind = "moved"
 lz = "sys/sys/smr.rs::smr_depth"
 native = ["SmrCpu"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::new"
+native = ["SmrPtr::new_static", "SmrPtr::new_keyed", "SmrPtr::new_kernel"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::get"
+native = ["SmrPtr::load"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::get_locked"
+native = ["SmrPtr::load_locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::set_locked"
+native = ["SmrPtr::store"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrPtr::default"
+native = []
+kind = "dropped"
+reason = "a pointer is made with the lock its writers hold (SmrPtr::new_keyed, new_static), which a Default could not name"
 
 [[module]]
 rust = "sys/hal/sync/netlock.rs"
@@ -28093,7 +28373,12 @@ rust = "sys/kernel/netinet/in_pcb.rs"
 lz = ["sys/netinet/in_pcb.rs"]
 status = "redesigned"
 crate = "kernel"
-notes = "sizes (D-3, D-4): inpcb 536 bytes, 552 with the counted item's header; inp_mou as one cell (the C's union of inp_moptions and inp_moptions6) would save 40 B per pcb (N12); N6.6a0: in_pcbsolock(inp, net) -> Option<SoLocked> (so_lock taken as the socket's protocol takes it, socket.rs's solock_net: a witness for a kernel protocol, opened in parts by SoLocked::inet; the caller's proof carried; the drop is in_pcbsounlock); LZ's detached pair renamed in_pcbsolock_detached / in_pcbsounlock_detached for bsd's adapter (N6.6a5/6.6b); in_pcbnotifyall takes the caller's net proof and lends notify the &mut SoLocked; N6.6a0 (D-15, the user's decision of 2026-11-16): inp_options is the kernel's hal::sync::slot::LoanSlot<Option<MbufBox>>, lent by Inpcb::options under the socket lock's check and freed by in_pcbdetach (its free_opts closure gone); inpcb 552 bytes, 568 with the item's header (+16); N6.6a2: the kernel tcpcb slot Inpcb::inp_tcpcb (Guarded<Option<PoolBox<Tcpcb<G>>>> keyed (so_lock, PCB), 32 B); the diet (the user, 2026-11-16): inp_moptions and inp_moptions6 one cell inp_mou (the C union, Mou tagged by family, lent by moptions()/moptions6() as a MouLoan; 48 B for 80): inpcb 552 bytes, 568 with the item header (600 before the diet, S12 584), 560 once bsd inp_ppcb goes; N6.6a4: so_pcb of a kernel protocol's socket also the socket's typed slot (in_pcballoc sets it with the pcb's handle, in_pcbdetach empties it before sofree), read by sotoinpcb (in_pcbref(sotoinpcb(so)): a count, one reader pair); testinet's InetDom pub(crate) for testtcp's TCP protocol; N6.6b1 (D-5): the detached pair in_pcbsolock_detached / in_pcbsounlock_detached deleted, kern.file's walk takes in_pcbsolock and hands fill_file the SoLocked"
+notes = "sizes (D-3, D-4): inpcb 536 bytes, 552 with the counted item's header; inp_mou as one cell (the C's union of inp_moptions and inp_moptions6) would save 40 B per pcb (N12); N6.6a0: in_pcbsolock(inp, net) -> Option<SoLocked> (so_lock taken as the socket's protocol takes it, socket.rs's solock_net: a witness for a kernel protocol, opened in parts by SoLocked::inet; the caller's proof carried; the drop is in_pcbsounlock); LZ's detached pair renamed in_pcbsolock_detached / in_pcbsounlock_detached for bsd's adapter (N6.6a5/6.6b); in_pcbnotifyall takes the caller's net proof and lends notify the &mut SoLocked; N6.6a0 (D-15, the user's decision of 2026-11-16): inp_options is the kernel's hal::sync::slot::LoanSlot<Option<MbufBox>>, lent by Inpcb::options under the socket lock's check and freed by in_pcbdetach (its free_opts closure gone); inpcb 552 bytes, 568 with the item's header (+16); N6.6a2: the kernel tcpcb slot Inpcb::inp_tcpcb (Guarded<Option<PoolBox<Tcpcb<G>>>> keyed (so_lock, PCB), 32 B); the diet (the user, 2026-11-16): inp_moptions and inp_moptions6 one cell inp_mou (the C union, Mou tagged by family, lent by moptions()/moptions6() as a MouLoan; 48 B for 80): inpcb 552 bytes, 568 with the item header (600 before the diet, S12 584), 560 once bsd inp_ppcb goes; N6.6a4: so_pcb of a kernel protocol's socket also the socket's typed slot (in_pcballoc sets it with the pcb's handle, in_pcbdetach empties it before sofree), read by sotoinpcb (in_pcbref(sotoinpcb(so)): a count, one reader pair); testinet's InetDom pub(crate) for testtcp's TCP protocol; N6.6b1 (D-5): the detached pair in_pcbsolock_detached / in_pcbsounlock_detached deleted, kern.file's walk takes in_pcbsolock and hands fill_file the SoLocked; N8.4b: inp_upcall and inp_upcall_arg are the one-method trait InpUpcall (a &'static dyn, set once), where N6.6b0's were a safe fn type and an address"
+
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::InpUpcallFn"
+native = ["InpUpcall"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/in_pcb.rs::in_pcbsounlock"

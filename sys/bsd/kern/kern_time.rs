@@ -395,11 +395,6 @@ pub fn process_reset_itimer_flag(ps: &Process) {
     }
 }
 
-/// `ratecheck(9)`: the kernel's (`kernel::time::ratecheck`).
-pub fn ratecheck(lasttime: &mut Timeval, mininterval: &Timeval) -> bool {
-    kernel::time::ratecheck(lasttime, mininterval)
-}
-
 /// `ppsratecheck(9)`: the kernel's (`kernel::time::ppsratecheck`).
 pub fn ppsratecheck(lasttime: &mut Timeval, curpps: &mut i32, maxpps: i32) -> bool {
     kernel::time::ppsratecheck(lasttime, curpps, maxpps)

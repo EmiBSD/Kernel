@@ -52,7 +52,7 @@
 /* <CODE> */
 //! The Allotment Routing Table (ART): `<net/art.h>` and `net/art.c`, generic over its node
 //! (the C's embeddable `struct art_node` with its `void *an_value`): the routing tables'
-//! (`kernel::net::rtable`'s `RtNode`) and, at N8, wg(4)'s allowed IPs.
+//! (`kernel::net::rtable`'s `RtNode`) and wg(4)'s allowed IPs (`kernel::net::if_wg`'s `WgAip`).
 //!
 //! Upstream: sys/net/art.h @ 3ce1f3f79392
 //! Upstream: sys/net/art.c @ 3ce1f3f79392

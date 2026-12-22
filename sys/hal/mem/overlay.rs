@@ -42,10 +42,11 @@
 //! the cluster pool item themselves.
 //!
 //! The flags word is an `AtomicU16` read and written `Relaxed` (`ldrh`/`strh` on arm64, the
-//! C's plain `m_flags` accesses): `bsd`'s code shares an mbuf's `&'static` between CPUs where
-//! the C reads a packet another CPU writes (wg's serial queue peeks at the head's tag while
-//! the decap side sets the packet's flags), and the overlay's own tag tests (`p`, `e`,
-//! `inline`) read the word on every access, so a `Cell` there would be a data race.
+//! C's plain `m_flags` accesses): `bsd`'s code shares an mbuf's `&'static` between CPUs, and
+//! may read a packet another CPU writes where the C does (wg's serial queue did until N8.4b:
+//! it peeked at the head's tag while the decap side set the packet's flags), and the
+//! overlay's own tag tests (`p`, `e`, `inline`) read the word on every access, so a `Cell`
+//! there would be a data race.
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;

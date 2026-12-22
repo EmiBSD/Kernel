@@ -80,8 +80,8 @@
 //! IPv6 input: `netinet6/ip6_input.c`, the kernel's since N6.5d
 //! (`kernel::netinet6::ip6_input`, with forwarding, `kernel::netinet6::ip6_forward`). This is
 //! `bsd`'s adapter of it: the kernel's items under LZ's path for `bsd`'s importers (the
-//! transports' control inputs and their control messages, raw IPv6, IP-in-IP, divert, wg(4),
-//! pf), and wrappers of the functions they call over parked packets (the net lock's proof made
+//! transports' control inputs and their control messages, raw IPv6, IP-in-IP, divert, pf),
+//! and wrappers of the functions they call over parked packets (the net lock's proof made
 //! by check, `net_held`).
 //!
 //! Upstream: sys/netinet6/ip6_input.c @ 3ce1f3f79392
@@ -94,11 +94,6 @@ use crate::sys::mbuf::{Mbuf, park, unpark};
 
 pub use kernel::netinet6::ip6_input::{INET6CTLERRMAP, ip6_get_prevhdr, ip6_lasthdr};
 pub use kernel::netinet6::ip6_var::IP6COUNTERS;
-
-/// `ipv6_input(ifp, m, ns)`: the kernel's, of a parked packet (wg(4), divert).
-pub fn ipv6_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
-    kernel::netinet6::ip6_input::ipv6_input::<G>(ifp, unpark(m), ns, net_held("ipv6_input").net());
-}
 
 /// `ip6_input_if(mp, offp, nxt, af, ifp, ns)`: the kernel's, over the parked packet
 /// (IP-in-IP's inner IPv6 packet).

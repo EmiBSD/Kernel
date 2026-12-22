@@ -151,6 +151,12 @@ Four tiers. Every change lands with the tier it belongs to.
    `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it
    back when it is dropped or by `cookie_checker_deinit`, and a test counts its own by `nout`
    before and after;
+   (N8.4b) the kernel's `wg_test_reset` (`kernel::net::if_wg`: the count of wg(4)'s interfaces
+   zeroed and its two task queues forgotten, never destroyed, with the last underload's time),
+   called by its tests' `setup`; the pools and the cloner are made once for the process
+   (`wgattach`), and each test's end checks that every item it took is back (`nout`), since a
+   destroyed interface leaves none; the `wg_crypt` queue has four threads there, not `ncpus`
+   (64 on the host: a barrier over them starves the other tests);
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

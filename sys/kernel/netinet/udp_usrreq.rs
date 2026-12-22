@@ -175,8 +175,9 @@
 //!   `uh_sport` with `udpencap_port` **without `htons`, as the C does** (the 16-bit network
 //!   value against the host-order port), then calls the `Ipsec` leg with the message. The
 //!   matching socket is locked with `in_pcbsolock` under the caller's net lock, as the C.
-//! - `inp_upcall` (wg(4)'s `wg_input`) is called with the packet, the header copies and the
-//!   softnet's stack, the C's arguments; it answers the packet back or `None` when it took it.
+//! - `inp_upcall` (wg(4)'s `wg_input`) is `InpUpcall`'s one method, its receiver the C's
+//!   `inp_upcall_arg` (N8.4b), called with the packet, the header copies and the softnet's
+//!   stack; it answers the packet back or `None` when it took it.
 //! - `udp_sysctl`'s port bitmaps go through `in_pcb::in_sysctl_ports` (the C's
 //!   `M_SYSCTL` buffer, shared with TCP), closing LZ's stack-buffer deviation;
 //!   `udp_sysctl_udpstat` builds `struct udpstat` (`sysdefs`'s image) from the per-CPU
@@ -193,7 +194,7 @@
 //! | send, unconnected | as connected, plus `in_pcbselsrc` and, unbound, `inpt_mtx` | the same |
 //! | input, unicast | `ipsec_in_use` loaded; the lookup's `inpt_mtx` pair and count pair | a dynamic call each to `Pf::inp_lookup` and `Ipsec::spd_check_in_flow` (the latter loads `ipsec_in_use`); the same mutex and count |
 //! | input, multicast | per pcb one iterator step, per match a count pair and the mutex dropped | the same (`step_over`, O(1) a step) |
-//! | input, the upcall (wg) | an indirect call | the same (N6.6b0's bridge row `InpUpcall`) |
+//! | input, the upcall (wg) | an indirect call | the same (`InpUpcall`'s one method) |
 //! | input, every datagram | the IP or IPv6 header and the UDP header read through pointers into the packet | each copied (`ip_load`/`ip6_load` and the `Udphdr`: 28 or 48 bytes) |
 //! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too) |
 //! | input, ESP in UDP | `ipsec_common_input` called | a dynamic call to `Ipsec::udpencap_input`, and `bsd`'s park and unpark of the packet (`sys/net/if_enc.rs`'s leg, N8) |
@@ -252,7 +253,6 @@ use crate::net::socket::{
     SoLocked, Socket, socantsendmore, soisconnected, soreserve, sorwakeup, sowwakeup,
 };
 use crate::netinet::in_::{in_control, in_nam2sin};
-use crate::netinet::in_pcb::InpUpcall;
 use crate::netinet::in_pcb::{
     IN6P_CONTROLOPTS, IN6P_RECVDSTPORT, INP_CONTROLOPTS, INP_IPSECFLOWINFO, INP_IPV6,
     INP_RECVDSTPORT, InpHold, Inpcb, InpcbRef, Inpcbtable, detach_slot, in_pcb_iterator,
@@ -811,8 +811,8 @@ fn udp_sbappend<G: ProcGlue>(
 
     let hlen = hlen + size_of::<Udphdr>() as i32;
 
-    if let Some(InpUpcall { f, arg }) = inp.upcall() {
-        match f(arg, m, ip, ip6, &uh, hlen, ns) {
+    if let Some(u) = inp.upcall() {
+        match u.upcall(m, ip, ip6, &uh, hlen, ns) {
             Some(n) => m = n,
             None => return,
         }
@@ -1920,7 +1920,7 @@ mod tests {
     use crate::net::mbuf::{M_WAIT, m_get, ml_dequeue};
     use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, Protocol};
     use crate::net::socket::socantrcvmore;
-    use crate::netinet::in_pcb::{in_baddynamic, sotoinpcb, testinet};
+    use crate::netinet::in_pcb::{InpUpcall, in_baddynamic, sotoinpcb, testinet};
     use crate::netinet::ip_input::ip_send_test_take;
     use crate::netinet::tcp_subr::testtcp::{a6, iface6};
     use crate::netinet6::ip6_input::ip6_send_test_take;
@@ -2904,27 +2904,31 @@ mod tests {
         close(so);
     }
 
-    /// What the test upcall saw: its argument, the headers' length, the UDP source port and
-    /// the IP source.
+    /// What the test upcalls saw: which one, the headers' length, the UDP source port and the
+    /// IP source.
     static UPCALLS: std::sync::Mutex<Vec<(usize, i32, u16, [u8; 4])>> =
         std::sync::Mutex::new(Vec::new());
 
-    /// A test `inp_upcall`: records its call, takes the packet for argument 1, gives it back
-    /// for any other.
-    fn upcall(
-        arg: usize,
-        m: MbufBox,
-        ip: Option<&Ip>,
-        _ip6: Option<&Ip6Hdr>,
-        uh: &Udphdr,
-        hlen: i32,
-        _ns: Option<&mut Netstack>,
-    ) -> Option<MbufBox> {
-        let src = ip.map_or([0; 4], |ip| ip.ip_src.s_addr.to_ne_bytes());
-        if let Ok(mut u) = UPCALLS.lock() {
-            u.push((arg, hlen, u16::from_be(uh.uh_sport), src));
+    /// A test [`InpUpcall`]: records its call, takes the packet when it is number 1, gives it
+    /// back for any other.
+    struct TestUpcall(usize);
+
+    impl InpUpcall for TestUpcall {
+        fn upcall(
+            &'static self,
+            m: MbufBox,
+            ip: Option<&Ip>,
+            _ip6: Option<&Ip6Hdr>,
+            uh: &Udphdr,
+            hlen: i32,
+            _ns: Option<&mut Netstack>,
+        ) -> Option<MbufBox> {
+            let src = ip.map_or([0; 4], |ip| ip.ip_src.s_addr.to_ne_bytes());
+            if let Ok(mut u) = UPCALLS.lock() {
+                u.push((self.0, hlen, u16::from_be(uh.uh_sport), src));
+            }
+            (self.0 != 1).then_some(m)
         }
-        (arg != 1).then_some(m)
     }
 
     #[test]
@@ -2937,14 +2941,16 @@ mod tests {
         bind(&giver, &nam(&sin([0; 4], 7005))).expect("bind");
         sotoinpcb(&taker)
             .expect("its pcb")
-            .set_upcall(upcall, 1)
+            .set_upcall(&TestUpcall(1))
             .expect("set");
         sotoinpcb(&giver)
             .expect("its pcb")
-            .set_upcall(upcall, 2)
+            .set_upcall(&TestUpcall(2))
             .expect("set");
         assert_eq!(
-            sotoinpcb(&giver).expect("its pcb").set_upcall(upcall, 3),
+            sotoinpcb(&giver)
+                .expect("its pcb")
+                .set_upcall(&TestUpcall(3)),
             Err(Errno::EBUSY),
             "set once"
         );

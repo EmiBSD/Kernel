@@ -1367,6 +1367,9 @@ pub fn with_softnets<R>(enter: impl FnOnce() + Send + 'static, f: impl FnOnce() 
         loop {
             hal::sync::smr::wait();
             let _ = hal::sync::smr::collect().run(&Alone);
+            // What the releases themselves deferred, on this thread's CPU: dispatched at its next
+            // switch in the kernel.
+            hal::sync::smr::idle();
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
