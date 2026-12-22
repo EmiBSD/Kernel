@@ -68,9 +68,12 @@
 //!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
-//!   [`pfi_kif_free`] frees and [`pfi_kif_get`] takes as its `prealloc`. The C's
+//!   [`pfi_kif_free`] frees and [`pfi_kif_insert`] puts on the tree. The C's
 //!   `panic("kif is still alive")` in `pfi_kif_free` is that type: a kif is counted by its
 //!   handle, and a `PfiKifNew` lends none.
+//! - The C's `pfi_kif_get(name, &prealloc)` is two functions: [`pfi_kif_get`] by name, and
+//!   [`pfi_kif_insert`], which takes the kif made beforehand. The C's one caller with a
+//!   `prealloc` (`pf_kif_setup`) passes that kif's own name, so the name is not asked again.
 //! - A name is bytes, read to its first NUL, to its end, or to `IFNAMSIZ - 1` bytes, whichever
 //!   comes first. The C's `strlcpy` reads its source to a NUL that a wire `ifname` need not
 //!   have (`docs/OPENBSD_BUGS.md`). A lookup compares the name itself; the C and LZ build a
@@ -80,8 +83,6 @@
 //!
 //! ## Deviations
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
-//! - `pfi_kif_get` whose `prealloc` was made for another name that the tree has already
-//!   answers the tree's kif; the C answers the new one, on no tree. No caller does that.
 
 use core::cell::Cell;
 
@@ -131,7 +132,7 @@ pub fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
     Some(PfiKifNew(kif))
 }
 
-/// `pfi_kif_free`: gives back a kif [`pfi_kif_get`] did not take.
+/// `pfi_kif_free`: gives back a kif [`pfi_kif_insert`] did not take.
 pub fn pfi_kif_free(kif: Option<PfiKifNew>) {
     drop(kif);
 }
@@ -142,28 +143,31 @@ pub fn pfi_kif_find<'a>(w: &'a PfWrite, name: &[u8]) -> Option<&'a PfiKif> {
     PFI_IFS.find_by(&**w, |k| name.cmp(cstr(&k.pfik_name)))
 }
 
-/// `pfi_kif_get`: the kif named `name`, put on the tree when there is none: `prealloc`'s,
-/// which is then taken, or a new one, without sleeping. `None` when there is no memory. The
-/// kif has no count of the caller's: without a [`pfi_kif_ref`] it goes at the next unref.
-pub fn pfi_kif_get(
-    w: &mut PfWrite,
-    name: &[u8],
-    prealloc: &mut Option<PfiKifNew>,
-) -> Option<PfiKifRef> {
+/// `pfi_kif_get` with no `prealloc`: the kif named `name`, made without sleeping and put on
+/// the tree when there is none; `None` when there is no memory. The kif has no count of the
+/// caller's: without a [`pfi_kif_ref`] it goes at the next unref.
+pub fn pfi_kif_get(w: &mut PfWrite, name: &[u8]) -> Option<PfiKifRef> {
     if let Some(kif) = pfi_kif_find(w, name) {
         // Every kif of the tree is an item of `PFI_KIF_PL`, which is recorded.
         return PoolArc::from_ref(kif);
     }
-    let PfiKifNew(kif) = match prealloc.take() {
-        Some(kif) => kif,
-        None => pfi_kif_alloc(name, PR_NOWAIT)?,
-    };
+    Some(pfi_kif_insert(w, pfi_kif_alloc(name, PR_NOWAIT)?))
+}
+
+/// `pfi_kif_get` with a `prealloc`, as `pf_kif_setup` calls it: `kif` on the tree, or, when
+/// the tree has one of its name, that one, and `kif` is given back. No count, as
+/// [`pfi_kif_get`].
+pub fn pfi_kif_insert(w: &mut PfWrite, kif: PfiKifNew) -> PfiKifRef {
+    let PfiKifNew(kif) = kif;
     if let Some((_, there)) = PFI_IFS.insert(&mut **w, kif.as_pin()) {
-        return PoolArc::from_ref(there);
+        let Some(there) = PoolArc::from_ref(there) else {
+            kpanic(format_args!("pfi_kif_insert: a kif not in its pool"));
+        };
+        return there;
     }
     // The tree's reference; the caller's is its own.
     PoolArc::park(&kif);
-    Some(kif)
+    kif
 }
 
 /// The count of kind `what` with the name a log line gives it; `None` for no such kind.
@@ -270,9 +274,9 @@ mod tests {
         turn
     }
 
-    /// `pfi_kif_get` with no preallocated kif.
+    /// `pfi_kif_get`, with memory.
     fn get(w: &mut PfWrite, name: &[u8]) -> PfiKifRef {
-        pfi_kif_get(w, name, &mut None).unwrap()
+        pfi_kif_get(w, name).unwrap()
     }
 
     /// The five counts, in [`KINDS`]' order.
@@ -296,30 +300,29 @@ mod tests {
         let found = pfi_kif_find(w, b"tkif0").and_then(PoolArc::from_ref);
         assert!(PoolArc::ptr_eq(&found.unwrap(), &k));
 
-        // A preallocated kif is used, and taken, when the name is new...
-        let mut prealloc = pfi_kif_alloc(b"tkif1", PR_WAITOK);
+        // A kif made beforehand goes on the tree when its name is new...
+        let new = pfi_kif_alloc(b"tkif1", PR_WAITOK).unwrap();
+        assert!(pfi_kif_find(w, b"tkif1").is_none());
         assert_eq!(PFI_KIF_PL.nout(), nout + 2);
-        let k1 = pfi_kif_get(w, b"tkif1", &mut prealloc).unwrap();
-        assert!(prealloc.is_none());
-        assert_eq!(PFI_KIF_PL.nout(), nout + 2);
-        // ... and left to the caller when it is not.
-        prealloc = pfi_kif_alloc(b"tkif1", PR_WAITOK);
-        let again = pfi_kif_get(w, b"tkif1", &mut prealloc).unwrap();
+        let k1 = pfi_kif_insert(w, new);
+        assert_eq!(PoolArc::count(&k1), 2);
+        assert!(PoolArc::ptr_eq(&get(w, b"tkif1"), &k1));
+        // ... and back to the pool when it is not: the tree's answers.
+        let new = pfi_kif_alloc(b"tkif1", PR_WAITOK).unwrap();
+        assert_eq!(PFI_KIF_PL.nout(), nout + 3);
+        let again = pfi_kif_insert(w, new);
         assert!(PoolArc::ptr_eq(&again, &k1));
-        assert!(prealloc.is_some());
-        pfi_kif_free(prealloc);
+        assert_eq!(PFI_KIF_PL.nout(), nout + 2);
+        // One never put on the tree is freed.
+        pfi_kif_free(pfi_kif_alloc(b"tkif2", PR_WAITOK));
         pfi_kif_free(None);
-        // One made for a name the tree has goes; the tree's kif answers.
-        let mut other = pfi_kif_alloc(b"tkif1", PR_WAITOK);
-        let there = pfi_kif_get(w, b"tkif2", &mut other).unwrap();
-        assert!(PoolArc::ptr_eq(&there, &k1) && other.is_none());
         assert_eq!(PFI_KIF_PL.nout(), nout + 2);
 
         // With no user, interface or group, a kif goes at the next unref.
         pfi_kif_unref(w, &k, PFI_KIF_REF_NONE);
         pfi_kif_unref(w, &k1, PFI_KIF_REF_NONE);
         assert!(PFI_IFS.is_empty(&**w));
-        drop((k, k1, again, there));
+        drop((k, k1, again));
         assert_eq!(PFI_KIF_PL.nout(), nout);
     }
 

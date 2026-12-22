@@ -167,6 +167,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_find_ruleset`, `pf_get_leaf_ruleset` (N8.5b) | a pointer | a handle (`PoolArc::from_ref`) | one count pair, ioctl paths only |
 | `pf_remove_if_empty_ruleset`, a level (N8.5b) | `RB_REMOVE` twice, `pf_anchor_rele` | `PinTree::remove` twice, `PoolArc::drop_parked`, `parent.take()` | the anchor's handle of its parent, given back (one count) |
 | `pfi_kif_get` (N8.5b) | `RB_FIND`; new: `malloc`, `RB_INSERT` | `find_by` and `PoolArc::from_ref`; new: `get_homed`, `insert`, `park` | the caller's handle: one count pair, off the packet path |
+| `pfi_kif_insert`, the C's `pfi_kif_get` with a `prealloc` (N8.5b) | `RB_FIND`; new: `RB_INSERT` | `insert`, `park`, or `PoolArc::from_ref` of the one there | the same count pair; one descent less for a new name |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
 
