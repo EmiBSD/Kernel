@@ -789,3 +789,4 @@ metadata:
 - A word a scan prints and cannot name is a finding until its slot is traced to its owner: calling it "the C's" hid X25519's shared secret in the release image (N8.1b's review).
 - `llvm-objdump -M no-aliases` prints a shift amount on a register-offset load whose S bit is clear: a program that reads its text takes the bit from the encoding (N8.1b).
 - The guard hook reads a whole command: the name of a file under `lz/` or `reference/` beside a redirection to a scratch file is refused; read those in a command of their own (N8.1b).
+- A cost is compared with the code before the slice, never with the slice's own earlier attempt: X25519 "costs nothing" was 2.5 times the old count, and only the table against the base image showed it. Count the instructions of every operation touched in both images (N8.1b's review).

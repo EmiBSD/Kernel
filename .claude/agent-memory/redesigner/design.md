@@ -630,3 +630,4 @@ metadata:
 - A value read before a long computation and needed after it is spilled: read it again through `core::hint::black_box(&mut *h)` instead of wiping a slot one cannot name (N8.1b, SHA-512, BLAKE2s).
 - `Copy` field elements (`Fe`) make the last product of a ladder a temporary nobody wipes: neither `Copy` nor `Clone`, every operation writes through `out: &mut` (N8.1b, `curve25519.rs`).
 - C code whose output aliases an input (`fe_mul(x, x, y)`) is two steps in Rust: form the sums from the shared borrows, then carry them into the `&mut` (N8.1b).
+- A loop whose count depends on the outer index (`0..=k`) is not unrolled; ten steps with a branch on a const generic (`limb_sum::<K>`) are straight-line code. Out of line, one a limb, they also spill nothing (N8.1b, `fe_mul_impl`).
