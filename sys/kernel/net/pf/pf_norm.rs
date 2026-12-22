@@ -1188,9 +1188,11 @@ fn pf_reassemble6(
     let Some(ip6) = pod::at::<Ip6Hdr>(m.data(), 0) else {
         return drop_packet(m, reason, PFRES_SHORT);
     };
-    // `pf_walk_header6` made sure of this one, which the C does without a check.
+    // `pf_walk_header6` made sure of both, which the C does without a check: the fragment
+    // header is behind the fixed one, and the packet does not end before it does.
+    let behind = u32::from(hdrlen) >= IP6_LEN + size_of::<Ip6Frag>() as u32;
     let len = (IP6_LEN + u32::from(ntohs(ip6.ip6_plen))).checked_sub(u32::from(hdrlen));
-    let Some(len) = len.and_then(|l| u16::try_from(l).ok()) else {
+    let Some(len) = len.filter(|_| behind).and_then(|l| u16::try_from(l).ok()) else {
         return drop_packet(m, reason, PFRES_SHORT);
     };
 
@@ -2646,6 +2648,19 @@ mod tests {
                 (action, reason, left.unwrap().len()),
                 (PF_DROP, PFRES_SHORT, n)
             );
+        }
+        // A fragment header said to be inside the fixed one.
+        for fragoff in [1, 32, 39] {
+            let mut pd = PfPdesc {
+                m: Some(mbuf(&whole, true)),
+                af: AF_INET6,
+                fragoff,
+                ..PfPdesc::default()
+            };
+            let mut reason = 0;
+            assert_eq!(pf_normalize_ip6(&mut pd, &mut reason), PF_DROP);
+            assert_eq!(reason, PFRES_SHORT);
+            assert_eq!(contents(pd.m.as_ref().unwrap()), whole);
         }
         // An IPv4 length smaller than its header.
         let mut b = frag4(3, 8, IP_MF, &[1; 8]);
