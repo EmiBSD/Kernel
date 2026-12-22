@@ -71,8 +71,9 @@
 //!   address of the next entry to userland (`docs/OPENBSD_BUGS.md`).
 //! - A header shorter than `th_off` says has no fingerprint; the C's caller always copies
 //!   `th_off << 2` bytes.
-//! - When `th_off` is under 4 the C reads the flags from bytes of its stack that it never
-//!   copied (`docs/OPENBSD_BUGS.md` 680): here they are 0, no SYN.
+//! - The bytes of the header that a `th_off` under 5 leaves out are 0, where the C's array is
+//!   not initialised. No packet shows it: `pf_setup_pdesc` drops such a segment before any
+//!   rule sees it (`docs/OPENBSD_BUGS.md` 680, withdrawn).
 //! - `PFDEBUG` is not configured, so nothing calls [`pf_osfp_validate`], as in the C.
 
 use core::fmt;
@@ -1237,8 +1238,8 @@ mod tests {
             assert_eq!(of(&testpd::desc(&b)), [], "a length of {n}");
         }
 
-        // A data offset too small for a header: at 4 words the flags are still copied, as in
-        // the C, and there are no options; under that there is nothing to read.
+        // A data offset too small for a header, which `pf_setup_pdesc` lets no packet have: at
+        // 4 words the flags are still copied and there are no options; under that all is 0.
         for (words, want) in [(5, &[BARE][..]), (4, &[BARE]), (3, &[]), (1, &[]), (0, &[])] {
             let mut th = syn.clone();
             th[12] = words << 4;
