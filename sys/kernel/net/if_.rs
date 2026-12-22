@@ -3900,6 +3900,7 @@ fn ifg_new(groupname: &[u8]) -> Option<IfgRef> {
             ifg_group: name_array(groupname),
             ifg_refcnt: AtomicU32::new(1),
             ifg_pf_kif: hal::ds::link::PtrWord::new(),
+            ifg_pf_kif_n: hal::mem::pool::ArcSlot::new(),
             ifg_carp_demoted: AtomicCell::new(),
             ifg_members: ReadMostly::new(IfgMembers::new()),
         },

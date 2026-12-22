@@ -252,7 +252,7 @@ mod tests {
 
     use hal::ds::link::PtrWord;
     use hal::mem::malloc::{M_NOWAIT, MArc};
-    use hal::mem::pool::PR_WAITOK;
+    use hal::mem::pool::{ArcSlot, PR_WAITOK};
     use hal::sync::slot::ReadMostly;
     use sysdefs::net::if_::IFG_ALL;
 
@@ -454,6 +454,7 @@ mod tests {
                 ifg_group: *b"tgrp\0\0\0\0\0\0\0\0\0\0\0\0",
                 ifg_refcnt: AtomicU32::new(1),
                 ifg_pf_kif: PtrWord::new(),
+                ifg_pf_kif_n: ArcSlot::new(),
                 ifg_carp_demoted: AtomicCell::new(),
                 ifg_members: ReadMostly::new(IfgMembers::new()),
             },

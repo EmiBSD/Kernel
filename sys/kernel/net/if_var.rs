@@ -102,6 +102,7 @@
 //!   | member | type | all zero is |
 //!   |---|---|---|
 //!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp`, `if_pf_kif` | `PtrWord` | NULL (an `AtomicPtr`) |
+//!   | `if_pf_kif_n` | `hal::mem::pool::ArcSlot` | no kif, bound to no lock yet (two atomics: a NULL and a 0) |
 //!   | `if_nd` | [`NdIfinfoCell`](crate::netinet6::nd6::NdIfinfoCell) | `nd6_ifattach` not run (two atomics) |
 //!   | `if_bpf` | [`BpfTap`](crate::net::bpf::BpfTap) (`hal::sync::smr::SmrArcWord`) | no tap (an `AtomicPtr`: `hal::sync::smr`'s `an_all_zero_counted_word_is_null`) |
 //!   | `if_xname`, `if_description` | [`AtomicBytes`] | the empty string |
@@ -240,6 +241,7 @@ use hal::ds::link::{Link, PtrWord, SaBytes, SaLink};
 use hal::ds::list::ListEntry;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{MArc, MArray, MBox};
+use hal::mem::pool::ArcSlot;
 use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
@@ -256,6 +258,7 @@ use crate::net::ifq::{Ifiqueue, Ifqueue};
 use crate::net::mbuf::{
     Mbuf, MbufBox, MbufList, MbufQueue, mq_delist, mq_dequeue, mq_drops, mq_len,
 };
+use crate::net::pf::pfvar::PfiKif;
 use crate::netinet::in_var::{InIfaddr, InMulti};
 use crate::netinet6::in6_var::{In6Ifaddr, In6Multi};
 use crate::time::timeout::Timeout;
@@ -895,6 +898,10 @@ pub struct Ifnet {
     pub if_mcast6: PtrWord<core::ffi::c_void>,
     /// `if_pf_kif`: pf interface abstraction (pf's word).
     pub if_pf_kif: PtrWord<u8>,
+    /// `if_pf_kif` for the kernel's pf (`PF_LOCK`): a handle of the interface's kif, set by
+    /// pf's attach and taken by its detach. Empty until N8.7, whose switch deletes the word
+    /// above and gives this one its name (`docs/SCAFFOLDING.md`).
+    pub if_pf_kif_n: ArcSlot<PfiKif>,
     /// `if_carp` (`if_carp_ptr.carp_s`): carp if list (used by `IFT_ETHER`), its first
     /// pointer.
     pub if_carp: PtrWord<core::ffi::c_void>,
@@ -994,6 +1001,7 @@ impl Ifnet {
             if_mcast: PtrWord::new(),
             if_mcast6: PtrWord::new(),
             if_pf_kif: PtrWord::new(),
+            if_pf_kif_n: ArcSlot::new(),
             if_carp: PtrWord::new(),
             if_carpdevidx: AtomicCell::new(),
             if_index: AtomicCell::new(),
@@ -1703,6 +1711,9 @@ pub struct IfgGroup {
     pub(crate) ifg_refcnt: AtomicU32,
     /// `ifg_pf_kif`: pf's kif of the group (pf's word).
     pub ifg_pf_kif: PtrWord<u8>,
+    /// `ifg_pf_kif` for the kernel's pf (`PF_LOCK`), as [`Ifnet::if_pf_kif_n`]: empty until
+    /// N8.7, which leaves it alone here.
+    pub ifg_pf_kif_n: ArcSlot<PfiKif>,
     /// `ifg_carp_demoted`.
     pub ifg_carp_demoted: AtomicCell<i32>,
     /// \[N\] `ifg_members`: the member interfaces, a snapshot replaced whole by each change.
