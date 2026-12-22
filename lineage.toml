@@ -17356,7 +17356,7 @@ rust = "sys/kernel/net/pf/limiter.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); the accounting comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); run 2: the count of a source's states with its overload table and its wait when empty, the purge, and the part of pf_remove_state over the state's links as one function (pf_unwire_limiters)"
 
 [[module]]
 rust = "sys/kernel/net/pf/link.rs"
@@ -17370,7 +17370,7 @@ rust = "sys/kernel/net/pf/src_node.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); the removal comes with run 2"
+notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); run 2: pf_remove_src_node, the purge, pf_src_tree_remove_state, and pf_src_connlimit under pf's locks (OPENBSD_BUGS 651)"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_rm_src_node"

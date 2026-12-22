@@ -580,6 +580,16 @@ impl PfState {
         }
     }
 
+    /// The state gives up its source nodes, one a step, each still counting it: the caller's
+    /// (`pf_src_tree_remove_state`) to count down. A node is given once, whoever asks.
+    pub fn take_src_nodes(&self, pf: &PfWrite) -> impl Iterator<Item = &PfSrcNodeRef> {
+        self.src_nodes.iter().filter_map(|sni| {
+            let sn = sni.live()?;
+            sni.set_gone(pf);
+            Some(sn)
+        })
+    }
+
     /// `st->timeout`, read with no lock (the C's plain load).
     pub fn timeout(&self) -> u8 {
         self.timeout.get()

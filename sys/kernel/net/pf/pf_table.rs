@@ -990,10 +990,10 @@ pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
 }
 
 /// `pfr_insert_kentry`: the address `a` of `af` with a prefix of `net` bits into `kt`, unless
-/// it is there. It needs no `PF_LOCK`: `pf_src_connlimit` adds to an overload table under the
-/// state lock alone. Its entry is a plain one, which names no interface: both callers ask for
-/// nothing else. `EINVAL` without memory for the entry and the C's -1 (`ERESTART`'s number)
-/// when the tree has none; no caller looks.
+/// it is there. It needs no `PF_LOCK` for itself, the tree's own lock guards what it writes;
+/// both callers hold it (`pf_src_connlimit`, `pf_source_used`). Its entry is a plain one, which
+/// names no interface: they ask for nothing else. `EINVAL` without memory for the entry and the
+/// C's -1 (`ERESTART`'s number) when the tree has none.
 pub fn pfr_insert_kentry(
     kt: &PfrKtable,
     af: u8,
