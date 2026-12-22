@@ -122,6 +122,8 @@
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
 //!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
+//! - Kept as the C has it, since a peer sees it: without ESN the sender's 32-bit number goes
+//!   back to 0 after 2^32 - 1 packets, and the SA with it is of no more use (row 758).
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
