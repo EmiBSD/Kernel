@@ -13067,6 +13067,53 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/lib/sysdefs/netinet/ip_ipip.rs"]
 
 [[module]]
+rust = "sys/kernel/netinet/ip_ipsp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_ipsp.rs"]
+status = "redesigned"
+notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
+native = ["IpsecIdsNew", "sys/bsd/netinet/ip_ipsp.rs::IpsecIds::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IpsecFlows"
+native = ["IdsFlow", "sys/bsd/netinet/ip_ipsp.rs::IpsecFlows"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::IPSEC_FLOWS"
+native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::IPSEC_FLOWS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::flows"
+native = ["IPSEC_FLOWS_MTX", "sys/bsd/netinet/ip_ipsp.rs::flows"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsec_id_size"
+native = ["IpsecId::new", "sys/bsd/netinet/ip_ipsp.rs::ipsec_id_size"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_ids_free"
+native = ["IdsRef::drop", "sys/bsd/netinet/ip_ipsp.rs::ipsp_ids_free"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_id_cmp"
+native = ["IpsecId::cmp", "sys/bsd/netinet/ip_ipsp.rs::ipsp_id_cmp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::ipsp_reset"
+native = ["tdb_test_reset", "sys/bsd/netinet/ip_ipsp.rs::ipsp_reset"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/bsd/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "adapted"

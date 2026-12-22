@@ -138,7 +138,7 @@
 //!   re-exports them: the authenticator lengths, the reserved SPIs and CPIs, the sysctl
 //!   defaults and names, `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the
 //!   anti-replay window's sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No
-//!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 510).
+//!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
 
 use core::mem::size_of;
 
@@ -806,7 +806,7 @@ pub const TDBF_IFACE: u32 = 0x400000;
 
 /// `TDBF_BITS`: the `%b` description of `tdb_flags`. The C's string gives `IFACE` the position
 /// of `TDBF_PFSYNC_SNAPPED` and does not name the latter; each flag has its own here
-/// (`docs/OPENBSD_BUGS.md`, 510).
+/// (`docs/OPENBSD_BUGS.md`, 580).
 pub const TDBF_BITS: &[u8] = b"\x10\x01UNIQUE\x02TIMER\x03BYTES\x04ALLOCATIONS\
 \x05INVALID\x06FIRSTUSE\x07DELETED\x08SOFT_TIMER\
 \x09SOFT_BYTES\x0aSOFT_ALLOCATIONS\x0bSOFT_FIRSTUSE\x0cPFS\
