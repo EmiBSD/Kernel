@@ -54,8 +54,8 @@
 //! - N8.0d: the header's data (`WG_KEY_LEN`, `SIOCSWG`, `SIOCGWG`, `struct wg_aip_io`,
 //!   `union wg_aip_addr`, the `WG_PEER_*` flags, `struct wg_peer_io`, `union
 //!   wg_peer_endpoint`, the `WG_INTERFACE_*` flags, `struct wg_interface_io`, `struct
-//!   wg_data_io`) moved here from `bsd`'s `sys/bsd/net/if_wg.rs`, which re-exports it under
-//!   LZ's path, so that the kernel's `wg(4)` and `bsd`'s speak one ABI (N8.4b). Nothing was
+//!   wg_data_io`) moved here from `bsd`'s `if_wg.rs` for the kernel's `wg(4)`
+//!   (`kernel::net::if_wg`, N8.4b, which took that file's place). Nothing was
 //!   renamed and no size, offset or number changed.
 //! - The three hand-written `unsafe impl AbiPod` (`WgAipIo`, `WgPeerIo`, `WgInterfaceIo`) are
 //!   `abi_pod!`, which proves at compile time that the listed fields tile each structure;

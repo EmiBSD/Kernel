@@ -419,23 +419,6 @@ pub fn mq_init(mq: &MbufQueue, maxlen: u32, ipl: i32) {
     mq.mq_maxlen.store(maxlen, Ordering::Relaxed);
 }
 
-/// `mq_push`: enqueues `m`, dropping the oldest packet when full; `true` when one was dropped.
-pub fn mq_push(mq: &MbufQueue, m: &'static Mbuf) -> bool {
-    let mut dropped = None;
-
-    mtx_enter(&mq.mq_mtx);
-    if mq_len(mq) >= mq.mq_maxlen.load(Ordering::Relaxed) {
-        mq.mq_drops.fetch_add(1, Ordering::Relaxed);
-        dropped = mq.mq_list.change(|l| l.pop_head());
-    }
-    ml_enqueue(&mq.mq_list, m);
-    mtx_leave(&mq.mq_mtx);
-
-    let any = dropped.is_some();
-    drop(dropped);
-    any
-}
-
 /// `mq_enqueue`: enqueues `m`, or drops it when full; `true` when it was dropped.
 pub fn mq_enqueue(mq: &MbufQueue, m: &'static Mbuf) -> bool {
     let mut dropped = false;
@@ -673,11 +656,7 @@ pub(crate) mod tests {
             m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf")
         ));
         assert_eq!(crate::sys::mbuf::mq_len(&mq), 1);
-        assert!(mq_push(
-            &mq,
-            m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf")
-        ));
-        let m = mq_dequeue(&mq).expect("the newest");
+        let m = mq_dequeue(&mq).expect("the one accepted");
         m_freem(m);
         assert_eq!(mq_purge(&mq), 0);
         assert_eq!(MBUFPL.nout(), out);

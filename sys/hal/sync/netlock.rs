@@ -257,8 +257,7 @@
 //!   read of `rt_ifa` for a loopback source leaving a non-loopback interface
 //!   (`sys/net/pf.rs:8219`, `:8410`), a third on that branch only;
 //! - IP-in-IP decapsulation, `rtalloc` and `ip_input_if`/`ip6_input_if`
-//!   (`sys/netinet/ip_ipip.rs:453`, `:479`, `:483`) (N8); wg(4)'s `ipv4_input`/
-//!   `ipv6_input` (N8);
+//!   (`sys/netinet/ip_ipip.rs:453`, `:479`, `:483`) (N8);
 //! - the `Inet::with_net_held` leg: once per broadcast copy and first solicitation, never
 //!   per unicast packet (N7, the proof carried by the drivers' output).
 //!

@@ -790,6 +790,13 @@ metadata:
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
+- The exact list of `[[module.fn]]` rows a new kernel module needs: delete `bsd`'s row in a copy of `lineage.toml`, run `lz check`, read its errors, restore it; then write the rows before the switch commit (N8.4b).
+- Deleting an unused type of an `adapted` module (`SmrPtr` of `sys/bsd/sys/smr.rs`) costs one fn row per LZ method, in the module that redesigned it, when the methods were renamed there; `lz check` names each one (N8.4b).
+- After deleting a `bsd` file, list the `bsd` functions it called that nobody calls now: `pub` hides them from the compiler's dead code lint; a loop of `grep -w` over its call names finds them (seven for if_wg, N8.4b).
+- The guard hook reads a command's text: a `reference/` path beside a redirection or a write command is refused even when the write goes to the scratchpad. Read `reference/` in a command of its own (N8.4b).
+- `smoke2 --root tree --kernel <path>` boots any kernel on the tree's root: copy main's `target/<arch>/debug/bsd` to the scratchpad for a before and after without a second build (check with `nm` that it holds the old module) (N8.4b).
+- A type alias of LZ that a trait absorbs needs a `merged` fn row, and gate every commit on a width check of the message (`awk 'length>72'`) before `git commit`: an amend is not allowed (N8.4b).
+- `just cargo xtask smoke2 .. --send 'root\n'` loses quotes and backslashes (`cargo {{args}}` is unquoted), so a guest waits for a newline for ever: a hand-made boot runs `target/debug/xtask` itself with `PATH=$(just rust-bin):$PATH` and `EMIBSD_ARCHS=arm64` (N8.4b).
 - `git archive <commit> | tar -xmf - -C <private clone>` moves a baseline clone to another commit without git there; the `m` gives every file today's time, or cargo takes the old build for fresh (N8.1b).
 - The guard hook refuses to compile OpenBSD's C from `reference/` into a scratch control: what the C leaves is read in its source, not measured (N8.1b).
 - Never put release bench builds in a hold of the machine lock (12 to 17 minutes each): decision 50 measures at the close; a single-target `just build-release-arm64` to read its disassembly takes 3 minutes and needs no lock (N8.1b).
@@ -815,3 +822,7 @@ metadata:
 - Two tool calls of one message run whatever the first one says: the 72-column check of a commit message and the `git commit` go in one command joined by `||`/`&&`, or the long lines are committed, and the guard refuses an amend (N8.6c2b).
 - `just clippy` lints no test and runs only at the close: `just cargo clippy -p kernel --tests --no-deps --features doubles,fuse -- -D warnings`, grepped for the slice's own files above their `<TESTS>` line, finds `single_match_else`, `type_complexity` and `match_same_arms` before the review does (N8.6c2b).
 - A mutation patch is made from a copy in the scratchpad (`diff -u` against the tree, `git apply --check`), never by editing the worktree: a lock waiter may start its build at any second (N8.6c2b).
+- The counts line of `docs/OPENBSD_BUGS.md` drifts when each merge adds to the last: at a merge count the Status column (split on ` | ` not preceded by a backslash, first word of the sixth field) instead (N8.4b's merge: five rows off).
+- A waiter that polls the machine lock every 5 s loses it to one that polls every second, twice in a row: poll at 1 s (N8.6c1b).
+- "Do not merge branch X" holds until the coordinator lifts it, also once X is on main and a merge of main would bring it: ask, and go on with what was asked meanwhile (N8.6c1b).
+- A merge commit and a new test in one working tree: resolve and `git add` the conflicts, commit the index alone, then add the test, so the merge holds nothing but the merge (N8.6c1b).

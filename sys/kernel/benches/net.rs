@@ -5294,6 +5294,14 @@ impl wg_noise::NoiseUpcall for &'static WgEnd {
         &peer.remote
     }
 
+    fn local(peer: &Self::Peer) -> &wg_noise::NoiseLocal {
+        &peer.local
+    }
+
+    fn identity(&self) -> &wg_noise::NoiseLocal {
+        &self.local
+    }
+
     fn remote_get(&self, _public: &[u8; wg_noise::NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer> {
         Some(self)
     }
@@ -5356,7 +5364,7 @@ fn wg_peers() -> (&'static WgEnd, &'static WgEnd) {
     };
     let (alice, bob) = (end(al, &bpub), end(bl, &apub));
     for e in [alice, bob] {
-        noise_remote_init(&e, &e.remote, &e.local);
+        noise_remote_init(&e, &e);
         let psk = noise_remote_set_psk(&e.remote, &[0x50; NOISE_SYMMETRIC_KEY_LEN]);
         need(psk.ok(), "noise_remote_set_psk");
     }
@@ -5366,38 +5374,22 @@ fn wg_peers() -> (&'static WgEnd, &'static WgEnd) {
     let mut es = [0u8; NOISE_PUBLIC_KEY_LEN + NOISE_AUTHTAG_LEN];
     let mut ets = [0u8; NOISE_TIMESTAMP_LEN + NOISE_AUTHTAG_LEN];
     need(
-        noise_create_initiation(
-            &alice,
-            &alice.local,
-            &alice,
-            &mut s_idx,
-            &mut ue,
-            &mut es,
-            &mut ets,
-        )
-        .ok(),
+        noise_create_initiation(&alice, &alice, &mut s_idx, &mut ue, &mut es, &mut ets).ok(),
         "noise_create_initiation",
     );
     need(
-        noise_consume_initiation(&bob, &bob.local, s_idx, &ue, &es, &ets).ok(),
+        noise_consume_initiation(&bob, s_idx, &ue, &es, &ets).ok(),
         "noise_consume_initiation",
     );
     let (mut rs_idx, mut rr_idx) = (0u32, 0u32);
     let mut en = [0u8; NOISE_AUTHTAG_LEN];
     need(
-        noise_create_response(
-            &bob.local,
-            &bob.remote,
-            &mut rs_idx,
-            &mut rr_idx,
-            &mut ue,
-            &mut en,
-        )
-        .ok(),
+        noise_create_response::<&'static WgEnd>(&bob, &mut rs_idx, &mut rr_idx, &mut ue, &mut en)
+            .ok(),
         "noise_create_response",
     );
     need(
-        noise_consume_response(&alice.local, &alice.remote, rs_idx, rr_idx, &ue, &en).ok(),
+        noise_consume_response::<&'static WgEnd>(&alice, rs_idx, rr_idx, &ue, &en).ok(),
         "noise_consume_response",
     );
     for e in [alice, bob] {
