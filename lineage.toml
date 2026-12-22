@@ -25145,6 +25145,12 @@ native = []
 kind = "dropped"
 reason = "LZ's own flag, which exec.h does not define and nothing sets"
 
+[[module.fn]]
+lz = "sys/sys/exec.rs::ExecFile"
+native = []
+kind = "dropped"
+reason = "an executable is always a vnode here (VmcmdFile holds a command's): the other kind was a boot module in memory (exec_image, dropped)"
+
 [[module]]
 rust = "sys/kernel/sched/thrsleep.rs"
 crate = "kernel"

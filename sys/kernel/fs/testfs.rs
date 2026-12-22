@@ -465,13 +465,15 @@ pub fn set_contents(idx: usize, bytes: &[u8]) {
     });
 }
 
-/// Node `idx`'s contents from `off` on, empty past their end; `None` for a node of 'x' bytes.
-fn contents_at(idx: usize, off: i64) -> Option<Vec<u8>> {
+/// At most `len` bytes of node `idx`'s contents from `off` on, none past their end; `None`
+/// for a node of 'x' bytes.
+fn contents_at(idx: usize, off: i64, len: usize) -> Option<Vec<u8>> {
     CONTENTS.with(|c| {
         let c = c.borrow();
         let (_, bytes) = c.iter().find(|(i, _)| *i == idx)?;
         let from = usize::try_from(off).map_or(bytes.len(), |off| off.min(bytes.len()));
-        Some(bytes[from..].to_vec())
+        let bytes = &bytes[from..];
+        Some(bytes[..len.min(bytes.len())].to_vec())
     })
 }
 
@@ -830,8 +832,12 @@ impl Vnops<TestGlue> for TestVops {
         _ioflag: i32,
         _cred: Cred<'_>,
     ) -> Result<(), Errno> {
-        if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, uio.uio_offset)) {
-            bytes.truncate(uio.uio_resid);
+        // as every file system
+        if uio.uio_offset < 0 {
+            return Err(Errno::EINVAL);
+        }
+        let (off, len) = (uio.uio_offset, uio.uio_resid);
+        if let Some(mut bytes) = node_of(vp).and_then(|n| contents_at(n.idx, off, len)) {
             return <TestFiles as crate::file::FileGlue>::uiomove(&mut bytes, uio);
         }
         // A file of 'x' bytes.

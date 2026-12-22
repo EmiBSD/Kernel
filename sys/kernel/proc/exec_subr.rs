@@ -182,58 +182,26 @@ const RANDOMIZE_CTX_THRESHOLD: usize = 512;
 /// `MAXSSIZ_GUARD`: the guard below the stack's maximum extent.
 const MAXSSIZ_GUARD: usize = 1024 * 1024;
 
-/// What an exec format reads the executable from: `ep_vp`'s vnode, or the interpreter's.
-pub enum ExecFile<P: ProcGlue> {
-    /// A vnode.
-    Vnode(&'static Vnode<P>),
-    /// The thread's test image (`crate::proc::exec::testimage`): host tests and benches only.
-    #[cfg(any(test, feature = "doubles"))]
-    Image,
-}
-
-impl<P: ProcGlue> Clone for ExecFile<P> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<P: ProcGlue> Copy for ExecFile<P> {}
-
-impl<P: ProcGlue> ExecFile<P> {
-    /// The vnode behind the file.
-    pub fn vnode(self) -> Option<&'static Vnode<P>> {
-        match self {
-            ExecFile::Vnode(vp) => Some(vp),
-            #[cfg(any(test, feature = "doubles"))]
-            ExecFile::Image => None,
-        }
-    }
-}
-
 /// The file a command maps or reads (`ev_vp`), referenced while the command holds it:
 /// `new_vmcmd`'s `vref`, given back by the drop (`kill_vmcmds`'s `vrele`).
-pub struct VmcmdFile<P: ProcGlue>(ExecFile<P>);
+pub struct VmcmdFile<P: ProcGlue>(&'static Vnode<P>);
 
 impl<P: ProcGlue> VmcmdFile<P> {
-    /// `vref(vp)`: the command's own reference to `file`.
-    pub fn hold(file: ExecFile<P>) -> Self {
-        if let Some(vp) = file.vnode() {
-            vref(vp);
-        }
-        VmcmdFile(file)
+    /// `vref(vp)`: the command's own reference to the file.
+    pub fn hold(vp: &'static Vnode<P>) -> Self {
+        vref(vp);
+        VmcmdFile(vp)
     }
 
     /// The file.
-    pub fn file(&self) -> ExecFile<P> {
+    pub fn vp(&self) -> &'static Vnode<P> {
         self.0
     }
 }
 
 impl<P: ProcGlue> Drop for VmcmdFile<P> {
     fn drop(&mut self) {
-        if let Some(vp) = self.0.vnode() {
-            vrele(vp);
-        }
+        vrele(self.0);
     }
 }
 
@@ -435,8 +403,8 @@ pub fn exec_run_vmcmd<P: ProcGlue>(
     };
     let addr = &mut cmd.ev_addr;
     match &cmd.ev_proc {
-        Vmcmd::MapPagedvn(f) => vmcmd_map_pagedvn(vm, f.file(), addr, &at),
-        Vmcmd::MapReadvn(f) => vmcmd_map_readvn(p, vm, f.file(), addr, &at),
+        Vmcmd::MapPagedvn(f) => vmcmd_map_pagedvn(vm, f.vp(), addr, &at),
+        Vmcmd::MapReadvn(f) => vmcmd_map_readvn(p, vm, f.vp(), addr, &at),
         Vmcmd::MapZero => vmcmd_map_zero(vm, addr, &at),
         Vmcmd::Mutable => {
             vmcmd_mutable(vm, *addr, at.len);
@@ -450,7 +418,7 @@ pub fn exec_run_vmcmd<P: ProcGlue>(
 /// appropriate for handling demand-paged text and data segments.
 fn vmcmd_map_pagedvn<P: ProcGlue>(
     vm: &Vmspace,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     addr: &mut usize,
     cmd: &Range,
 ) -> Result<(), Errno> {
@@ -465,7 +433,6 @@ fn vmcmd_map_pagedvn<P: ProcGlue>(
     if (cmd.offset | *addr | cmd.len) & PAGE_MASK != 0 {
         return Err(Errno::EINVAL);
     }
-    let vp = file.vnode().ok_or(Errno::EINVAL)?;
 
     // first, attach to the object
     let uobj = uvn_attach(vp, PROT_READ | PROT_EXEC).ok_or(Errno::ENOMEM)?;
@@ -501,7 +468,7 @@ fn vmcmd_map_pagedvn<P: ProcGlue>(
 fn vmcmd_map_readvn<P: ProcGlue>(
     p: &Thread<P>,
     vm: &Vmspace,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     addr: &mut usize,
     cmd: &Range,
 ) -> Result<(), Errno> {
@@ -511,7 +478,6 @@ fn vmcmd_map_readvn<P: ProcGlue>(
     if *addr & PAGE_MASK != 0 {
         return Err(Errno::EINVAL);
     }
-    let vp = file.vnode().ok_or(Errno::EINVAL)?;
     let prot = cmd.prot;
 
     uvm_map(
@@ -724,8 +690,8 @@ mod tests {
 
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, UBUF_LEN};
+    use crate::proc::exec::check_exec;
     use crate::proc::exec::testexec::{Fx, nid};
-    use crate::proc::exec::{check_exec, testimage};
     use crate::proc::exec_elf::testelf;
     use crate::testutil::malloc_out;
     use crate::vm::map::{UVM_ET_IMMUTABLE, UVM_ET_STACK};
@@ -965,12 +931,6 @@ mod tests {
         // a file read in has to go to a page's start
         let read = |addr| cmd(Vmcmd::MapReadvn(VmcmdFile::hold(file)), addr, 0x10, 0);
         assert_eq!(run(&fx, [read(at + 0x10)]), Err(Errno::EINVAL));
-        // an image in memory has no vnode to map
-        testimage::set(&[0; 16]);
-        for ev_proc in [Vmcmd::MapPagedvn, Vmcmd::MapReadvn] {
-            let c = cmd(ev_proc(VmcmdFile::hold(ExecFile::Image)), at, 0x1000, 0);
-            assert_eq!(run(&fx, [c]), Err(Errno::EINVAL));
-        }
     }
 
     /// `PT_OPENBSD_RANDOMIZE`: random bytes over the whole range and not one more, by either

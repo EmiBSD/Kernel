@@ -79,23 +79,17 @@
 //!   bench's, one 648-byte `kinfo_proc` filled and copied out, under the kernel lock's
 //!   reader (what `sysctl_vslock` gives the C).
 //!
-//! N8.9b's exec (`kernel::proc::exec`; the "before" of each is `bsd`'s `legacy_sec` bench at the
-//! parent commit, over `bsd`'s kern_exec.rs and exec_elf.rs and its own malloc(9), where these
-//! run over the doubles'):
+//! N8.9b's exec (`kernel::proc::exec`; its "before" is `bsd`'s `legacy_sec` bench at the
+//! parent commit, over `bsd`'s kern_exec.rs and its own malloc(9), where this runs over the
+//! doubles'):
 //! - `exec.args-64`: `copyargs` of 64 arguments and 16 environment strings (8 bytes each and
 //!   their NULs, already in the kernel buffer) onto a stack in the double's user memory:
 //!   `argc`, the two vectors with their NULL ends, the strings, each through `copyout` and
 //!   `copyoutstr`. The C (`kern_exec.c`, `copyargs`): one `copyout` per pointer and one
 //!   `copyoutstr` per string, no allocation. It is not the copy in from the caller
 //!   (`copy_strings`).
-//! - `exec.elf-makecmds`: a package for a small static PIE (`exec_elf::testelf::static_pie`,
-//!   11 program headers), its header copied in, `exec_elf_makecmds` over the image, the package
-//!   dropped: what `check_exec` does for a program between the open and the limits. The C
-//!   (`exec_elf.c`): the program headers read twice (the loader's and the notes'), a note, a
-//!   dynamic section and a pin table read once, seven allocations and nine vmcmds in the
-//!   package's own array. Not to be read against its "before": the doubles' malloc(9) gives
-//!   every allocation a fresh page and never uses one again, so the seven allocations cost
-//!   more here than the loader's own work.
+//!
+//! Exec's other row, `exec.elf-makecmds`, reads a program from a file: it is in `fs.rs`.
 //!
 //! The test glue's hooks are the kernel's doubles (`kernel::test_file_glue!`), with their
 //! record of `knote_fdclose` turned off.
@@ -118,8 +112,7 @@ use kernel::file::descrip::{
 };
 use kernel::file::{DTYPE_PIPE, File, FileOps, foffset};
 use kernel::proc::cred::{CredRef, Ucred, crdup};
-use kernel::proc::exec::{ExecPackage, copyargs, testimage};
-use kernel::proc::exec_elf::{exec_elf_makecmds, testelf};
+use kernel::proc::exec::copyargs;
 use kernel::proc::resource::{self, PlimitRef, RLIMIT_NOFILE, RLIMIT_STACK};
 use kernel::proc::{self, ProcGlue, ProcTables, Process};
 use kernel::testutil;
@@ -524,7 +517,7 @@ fn main() {
     let main = std::cell::Cell::new(Some(proc::thread_alloc::<BenchGlue>(&mainpr, ())));
 
     // N8.9b: the kernel buffer of exec.args-64, 80 strings of 8 bytes and their NULs, its
-    // stack in the double's user memory, and the program of exec.elf-makecmds.
+    // stack in the double's user memory.
     let mut argbuf = Vec::new();
     for i in 0..ARGS + ENVS {
         argbuf.extend_from_slice(format!("arg{i:05}\0").as_bytes());
@@ -812,23 +805,6 @@ fn main() {
         f: Box::new(prim(|| {
             if copyargs(&mut arginfo, STACK, black_box(&argbuf)).is_err() {
                 eprintln!("bench: copyargs failed");
-                std::process::exit(1);
-            }
-        })),
-    });
-    testimage::set(&testelf::static_pie().bytes());
-    benches.push(Bench {
-        name: "exec.elf-makecmds",
-        ops: PRIM,
-        f: Box::new(prim(|| {
-            let made = ExecPackage::new(b"bench").and_then(|mut pack| {
-                pack.set_test_image();
-                exec_elf_makecmds(&t, &mut pack)?;
-                black_box(&pack);
-                Ok(())
-            });
-            if let Err(e) = made {
-                eprintln!("bench: the static PIE refused: {e:?}");
                 std::process::exit(1);
             }
         })),

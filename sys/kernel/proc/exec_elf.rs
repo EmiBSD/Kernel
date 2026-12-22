@@ -168,8 +168,8 @@ use crate::proc::exec::{
     ELF_RANDOMIZE_LIMIT, EXEC_NOBTCFI, EXEC_PROFILE, EXEC_WXNEEDED, ExecFormat, ExecPackage, M_TEMP,
 };
 use crate::proc::exec_subr::{
-    ExecFile, ExecVmcmd, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE, VMCMD_TEXTREL, Vmcmd,
-    VmcmdFile, VmcmdSet, exec_process_vmcmds, exec_setup_stack, round_page,
+    ExecVmcmd, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE, VMCMD_TEXTREL, Vmcmd, VmcmdFile,
+    VmcmdSet, exec_process_vmcmds, exec_setup_stack, round_page,
 };
 use crate::proc::{BOGO_PC, PinTable, ProcGlue, Thread};
 use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
@@ -213,12 +213,16 @@ pub struct Elf64;
 struct Phdrs(MArray<ElfPhdr>);
 
 impl Phdrs {
-    /// The table `eh` places in `file`.
-    fn read<P: ProcGlue>(p: &Thread<P>, file: ExecFile<P>, eh: &ElfEhdr) -> Result<Self, Errno> {
+    /// The table `eh` places in the file.
+    fn read<P: ProcGlue>(
+        p: &Thread<P>,
+        vp: &'static Vnode<P>,
+        eh: &ElfEhdr,
+    ) -> Result<Self, Errno> {
         let n = usize::from(eh.e_phnum);
         let mut ph =
             MArray::new(M_TEMP, M_WAITOK, n, |_| zeroed::<ElfPhdr>()).ok_or(Errno::ENOMEM)?;
-        read_at(p, file, eh.e_phoff, bytes_of_mut(&mut ph))?;
+        read_at(p, vp, eh.e_phoff, bytes_of_mut(&mut ph))?;
         Ok(Phdrs(ph))
     }
 
@@ -333,11 +337,11 @@ const fn round_page64(x: u64) -> u64 {
     round_page(x as usize) as u64
 }
 
-/// `elf_load_psection`: queues the vmcmds that map segment `ph` of `file` at `at`, or where
+/// `elf_load_psection`: queues the vmcmds that map segment `ph` of `vp` at `at`, or where
 /// the segment asks (`ELF_NO_ADDR`).
 fn elf_load_psection<P: ProcGlue>(
     vcset: &mut VmcmdSet<P>,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     ph: &ElfPhdr,
     at: u64,
     flags: u32,
@@ -411,16 +415,11 @@ fn elf_load_psection<P: ProcGlue>(
     if write {
         let psize = trunc_page64(lsize);
         if psize > 0 {
-            push(
-                Vmcmd::MapPagedvn(VmcmdFile::hold(file)),
-                psize,
-                base,
-                offset,
-            )?;
+            push(Vmcmd::MapPagedvn(VmcmdFile::hold(vp)), psize, base, offset)?;
         }
         if psize != lsize {
             push(
-                Vmcmd::MapReadvn(VmcmdFile::hold(file)),
+                Vmcmd::MapReadvn(VmcmdFile::hold(vp)),
                 lsize.wrapping_sub(psize),
                 base.wrapping_add(psize),
                 offset.wrapping_add(psize),
@@ -428,12 +427,7 @@ fn elf_load_psection<P: ProcGlue>(
         }
     } else {
         let psize = round_page64(lsize);
-        push(
-            Vmcmd::MapPagedvn(VmcmdFile::hold(file)),
-            psize,
-            base,
-            offset,
-        )?;
+        push(Vmcmd::MapPagedvn(VmcmdFile::hold(vp)), psize, base, offset)?;
     }
 
     // Check if we need to extend the size of the segment
@@ -453,15 +447,10 @@ fn elf_load_psection<P: ProcGlue>(
 /// file is shorter.
 fn read_at<P: ProcGlue>(
     p: &Thread<P>,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     off: u64,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    #[cfg(any(test, feature = "doubles"))]
-    if matches!(file, ExecFile::Image) {
-        return crate::proc::exec::testimage::read(off, buf);
-    }
-    let vp = file.vnode().ok_or(Errno::ENOEXEC)?;
     let mut resid = 0usize;
     vn_rdwr(
         UioRw::UIO_READ,
@@ -502,7 +491,7 @@ fn elf_adjustpins(base: usize, len: usize, mut pins: MArray<u32>, offset: u32) -
 /// `None` when the segment is malformed or an entry is out of range.
 fn elf_read_pintable<P: ProcGlue>(
     p: &Thread<P>,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     pp: &ElfPhdr,
     is_ldso: bool,
     len: usize,
@@ -518,7 +507,7 @@ fn elf_read_pintable<P: ProcGlue>(
     }
     let nsyscalls = pp.p_filesz.checked_div(PINSYSCALL_SIZE)? as usize;
     let mut syscalls = MArray::new(M_PINSYSCALL, M_WAITOK, nsyscalls, |_| [0u32; 2])?;
-    read_at(p, file, pp.p_offset, bytes_of_mut(&mut syscalls)).ok()?;
+    read_at(p, vp, pp.p_offset, bytes_of_mut(&mut syscalls)).ok()?;
 
     // Validate, and calculate pintable size
     // XXX see ld.so/loader.c
@@ -577,16 +566,15 @@ fn elf_load_vnode<P: ProcGlue>(
     }
     vop_access(vp, VREAD, cred, p)?;
 
-    let file = ExecFile::Vnode(vp);
     let mut eh = [zeroed::<ElfEhdr>()];
-    read_at(p, file, 0, bytes_of_mut(&mut eh))?;
+    read_at(p, vp, 0, bytes_of_mut(&mut eh))?;
     let [eh] = eh;
     elf_check_header(&eh)?;
     if eh.e_type != ET_DYN {
         return Err(Errno::ENOEXEC);
     }
 
-    let ph = Phdrs::read(p, file, &eh)?;
+    let ph = Phdrs::read(p, vp, &eh)?;
     let mut file_align = PAGE_SIZE as u64;
     for pp in ph.iter() {
         check_align(pp)?;
@@ -614,7 +602,7 @@ fn elf_load_vnode<P: ProcGlue>(
                     Some(b) => (pp.p_vaddr.wrapping_sub(b.p_vaddr), VMCMD_RELATIVE),
                 };
                 base_ph.get_or_insert(pp);
-                let s = elf_load_psection(&mut epp.ep_vmcmds, file, pp, at, flags)?;
+                let s = elf_load_psection(&mut epp.ep_vmcmds, vp, pp, at, flags)?;
                 // If entry is within this section it must be text
                 if eh.e_entry >= pp.p_vaddr && eh.e_entry < pp.p_vaddr.wrapping_add(s.size) {
                     // LOAD containing e_entry may not be writable
@@ -647,7 +635,7 @@ fn elf_load_vnode<P: ProcGlue>(
         return Err(Errno::EINVAL);
     }
     let len = text_end as usize;
-    if let Some(pins) = elf_read_pintable(p, file, syscall_ph, true, len) {
+    if let Some(pins) = elf_read_pintable(p, vp, syscall_ph, true, len) {
         let pin = elf_adjustpins(pos as usize, len, pins, text_start as u32);
         drop(p.process().ps_pin.replace(pin));
     }
@@ -753,13 +741,11 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
     if eh.e_type != ET_EXEC && eh.e_type != ET_DYN {
         return Err(Errno::ENOEXEC);
     }
-    let file = epp.file().ok_or(Errno::ENOEXEC)?;
+    let vp = epp.file().ok_or(Errno::ENOEXEC)?;
 
     // check if vnode is in open for writing, because we want to demand-page out of it. if
     // it is, don't do it, for various reasons.
-    if let Some(vp) = file.vnode()
-        && vp.writecount() != 0
-    {
+    if vp.writecount() != 0 {
         #[cfg(feature = "diagnostic")]
         if vp.flag() & crate::fs::vnode::VTEXT != 0 {
             crate::assert::kpanic(format_args!("exec: a VTEXT vnode has writecount != 0"));
@@ -768,7 +754,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
     }
 
     // Allocate space to hold all the program headers, and read them from the file
-    let ph = Phdrs::read(p, file, &eh)?;
+    let ph = Phdrs::read(p, vp, &eh)?;
 
     epp.ep_tsize = ELF_NO_ADDR as usize;
     epp.ep_dsize = ELF_NO_ADDR as usize;
@@ -778,7 +764,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
         check_align(pp)?;
         match pp.p_type {
             PT_INTERP if epp.ep_interp.is_none() => {
-                epp.ep_interp = Some(read_interp(p, file, pp)?);
+                epp.ep_interp = Some(read_interp(p, vp, pp)?);
             }
             PT_LOAD => check_load(pp)?,
             PT_PHDR => has_phdr = true,
@@ -789,7 +775,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
 
     // Verify this is an OpenBSD executable. If it's marked that way via a PT_NOTE then also
     // check for a PT_OPENBSD_WXNEEDED segment.
-    elf_os_pt_note(p, epp, file, &ph)?;
+    elf_os_pt_note(p, epp, vp, &ph)?;
 
     let mut exe_base = 0u64;
     let mut textrel = 0u32;
@@ -800,7 +786,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
             .ok_or(Errno::EINVAL)?;
         // randomize exe_base for PIE
         exe_base = uvm_map_pie(base_ph.p_align as usize) as u64;
-        if ph.iter().any(|pp| has_textrel(p, file, pp)) {
+        if ph.iter().any(|pp| has_textrel(p, vp, pp)) {
             textrel = VMCMD_TEXTREL;
         }
     }
@@ -824,7 +810,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
                 // Calculates size of text and data segments by starting at first and going
                 // to end of last. 'rwx' sections are treated as data. this is correct for
                 // BSS_PLT, but may not be for DATA_PLT, is fine for TEXT_PLT.
-                let s = elf_load_psection(&mut epp.ep_vmcmds, file, pp, at, flags | textrel)?;
+                let s = elf_load_psection(&mut epp.ep_vmcmds, vp, pp, at, flags | textrel)?;
 
                 // Update exe_base in case alignment was off. For PIE, addr is relative to
                 // exe_base so adjust it (non PIE exe_base is 0 so no change).
@@ -860,7 +846,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
 
     if let Some(pp) = syscall_ph {
         let len = exe_end.wrapping_sub(exe_base) as usize;
-        if let Some(pins) = elf_read_pintable(p, file, pp, false, len) {
+        if let Some(pins) = elf_read_pintable(p, vp, pp, false, len) {
             let offset = (epp.ep_taddr as u64).wrapping_sub(exe_base) as u32;
             epp.ep_pin = elf_adjustpins(exe_base as usize, len, pins, offset);
         }
@@ -883,9 +869,7 @@ fn makecmds<P: ProcGlue>(p: &Thread<P>, epp: &mut ExecPackage<'_, P>) -> Result<
     epp.ep_phdraddr = phdr.wrapping_add(exe_base) as usize;
     epp.ep_interpaddr = exe_base as usize;
 
-    if let Some(vp) = file.vnode() {
-        vn_marktext(vp);
-    }
+    vn_marktext(vp);
     exec_setup_stack(p, epp)
 }
 
@@ -905,7 +889,7 @@ fn grow(start: &mut usize, len: &mut usize, addr: usize, size: usize) {
 /// `PT_INTERP`'s path, as long as a pathname may be, with its NUL.
 fn read_interp<P: ProcGlue>(
     p: &Thread<P>,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     pp: &ElfPhdr,
 ) -> Result<PathBuf, Errno> {
     if pp.p_filesz < 2 || pp.p_filesz > MAXPATHLEN as u64 {
@@ -913,7 +897,7 @@ fn read_interp<P: ProcGlue>(
     }
     let mut interp = pathbuf_get::<P>().ok_or(Errno::ENOMEM)?;
     let buf = &mut interp[..pp.p_filesz as usize];
-    read_at(p, file, pp.p_offset, buf)?;
+    read_at(p, vp, pp.p_offset, buf)?;
     if buf.last() != Some(&0) {
         return Err(Errno::ENOEXEC);
     }
@@ -922,7 +906,7 @@ fn read_interp<P: ProcGlue>(
 
 /// Check if DYNAMIC contains `DT_TEXTREL`. A section too large or that cannot be read
 /// contains nothing.
-fn has_textrel<P: ProcGlue>(p: &Thread<P>, file: ExecFile<P>, pp: &ElfPhdr) -> bool {
+fn has_textrel<P: ProcGlue>(p: &Thread<P>, vp: &'static Vnode<P>, pp: &ElfPhdr) -> bool {
     if pp.p_type != PT_DYNAMIC || pp.p_filesz > ELF_DYNAMIC_MAX {
         return false;
     }
@@ -932,7 +916,7 @@ fn has_textrel<P: ProcGlue>(p: &Thread<P>, file: ExecFile<P>, pp: &ElfPhdr) -> b
         return false;
     };
     // The last entry of a section that is not whole entries is read, and not looked at.
-    read_at(p, file, pp.p_offset, &mut bytes_of_mut(&mut dt)[..filesz]).is_ok()
+    read_at(p, vp, pp.p_offset, &mut bytes_of_mut(&mut dt)[..filesz]).is_ok()
         && dt[..filesz.div_euclid(size_of::<ElfDyn>())]
             .iter()
             .any(|d| d.d_tag == DT_TEXTREL)
@@ -1012,7 +996,7 @@ fn elf_os_pt_note_name(np: &ElfNote, name: &[u8]) -> bool {
 fn elf_os_pt_note<P: ProcGlue>(
     p: &Thread<P>,
     epp: &mut ExecPackage<'_, P>,
-    file: ExecFile<P>,
+    vp: &'static Vnode<P>,
     ph: &Phdrs,
 ) -> Result<(), Errno> {
     let mut ours = false;
@@ -1029,7 +1013,7 @@ fn elf_os_pt_note<P: ProcGlue>(
                 let Some(np) = buf.as_mut().and_then(|b| b.get_mut(..filesz)) else {
                     break;
                 };
-                if read_at(p, file, pp.p_offset, np).is_err() {
+                if read_at(p, vp, pp.p_offset, np).is_err() {
                     break;
                 }
                 for (note, name) in Notes(np) {
@@ -1309,10 +1293,10 @@ pub mod testelf {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The loader over images in memory (`exec::testimage`): the header's checks, the notes,
+    // The loader over files of the kernel's test file system: the header's checks, the notes,
     // the pin table, the vmcmds of a static, a dynamic and a fixed program, seeded mutations
     // of them, and OpenBSD's own static PIE programs when `just userland` has built them. The
-    // interpreter's load over the kernel's test file system and a real address space.
+    // interpreter's load over a real address space too.
 
     use std::path::PathBuf as HostPath;
     use std::vec::Vec;
@@ -1324,23 +1308,14 @@ mod tests {
     use super::testelf::{Image, Rng, dynamic_pie, fixed, mutate, note, pairs, phdr, static_pie};
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
-    use crate::proc::exec::testexec::{Fx, nid};
-    use crate::proc::exec::testimage;
+    use crate::proc::exec::testexec::{Fx, nid, package};
     use crate::proc::resource::RLIMIT_STACK;
 
     type T = Thread<TestGlue>;
 
-    /// A package of the image `bytes`, its header read as `check_exec` reads a file's.
-    fn package(bytes: &[u8]) -> ExecPackage<'static, TestGlue> {
-        testimage::set(bytes);
-        let mut pack = ExecPackage::new(b"test").unwrap();
-        pack.set_test_image();
-        pack
-    }
-
     /// The format's check of `bytes`.
-    fn check(p: &T, bytes: &[u8]) -> (Result<(), Errno>, ExecPackage<'static, TestGlue>) {
-        let mut pack = package(bytes);
+    fn check(p: &'static T, bytes: &[u8]) -> (Result<(), Errno>, ExecPackage<'static, TestGlue>) {
+        let mut pack = package(p, bytes);
         let error = exec_elf_makecmds(p, &mut pack);
         (error, pack)
     }
@@ -1449,10 +1424,11 @@ mod tests {
         ];
         for (name, ty, verdict, profiled) in cases {
             let image = note(name, ty, &[0; 4]);
-            let mut pack = package(&image);
+            let mut pack = package(fx.p, &image);
+            let vp = pack.file().unwrap();
             let ph = table(&[phdr(PT_NOTE, PF_R, 0, image.len(), 4)]);
             assert_eq!(
-                elf_os_pt_note(fx.p, &mut pack, ExecFile::Image, &ph),
+                elf_os_pt_note(fx.p, &mut pack, vp, &ph),
                 verdict,
                 "{name:?}"
             );
@@ -1485,10 +1461,11 @@ mod tests {
             ),
             (vec![], refused, 0),
         ] {
-            let mut pack = package(&image);
+            let mut pack = package(fx.p, &image);
+            let vp = pack.file().unwrap();
             let n = phs.len();
             let ph = table(&phs);
-            let got = elf_os_pt_note(fx.p, &mut pack, ExecFile::Image, &ph);
+            let got = elf_os_pt_note(fx.p, &mut pack, vp, &ph);
             assert_eq!((got, pack.ep_flags), (verdict, flags), "{n} headers");
         }
     }
@@ -1539,10 +1516,10 @@ mod tests {
     }
 
     /// The table of the `PT_OPENBSD_SYSCALLS` segment of bytes `image` for `len` bytes of text.
-    fn pintable(p: &T, image: &[u8], is_ldso: bool, len: usize) -> Option<Vec<u32>> {
-        testimage::set(image);
+    fn pintable(p: &'static T, image: &[u8], is_ldso: bool, len: usize) -> Option<Vec<u32>> {
+        let pack = package(p, image);
         let ph = phdr(PT_OPENBSD_SYSCALLS, PF_R, 0, image.len(), 4);
-        elf_read_pintable(p, ExecFile::Image, &ph, is_ldso, len).map(|t| t.to_vec())
+        elf_read_pintable(p, pack.file().unwrap(), &ph, is_ldso, len).map(|t| t.to_vec())
     }
 
     #[test]
@@ -1629,29 +1606,24 @@ mod tests {
         let most = SYS_MAXSYSCALL * 2;
         assert!(pintable(fx.p, &pairs(&vec![(1, 1); most]), false, 16).is_some());
         assert!(pintable(fx.p, &pairs(&vec![(1, 1); most + 1]), false, 16).is_none());
-        testimage::set(&[0; 16]);
+        let pack = package(fx.p, &[0; 16]);
         let past = phdr(PT_OPENBSD_SYSCALLS, PF_R, 8, 16, 4);
-        assert!(elf_read_pintable(fx.p, ExecFile::Image, &past, false, 16).is_none());
+        assert!(elf_read_pintable(fx.p, pack.file().unwrap(), &past, false, 16).is_none());
     }
 
     #[test]
-    fn read_from_image_is_bounded() {
+    fn read_from_the_file_is_bounded() {
         let fx = Fx::new();
-        testimage::set(&[1, 2, 3, 4]);
+        let pack = package(fx.p, &[1, 2, 3, 4]);
+        let vp = pack.file().unwrap();
         let mut buf = [0u8; 2];
-        assert_eq!(read_at(fx.p, ExecFile::Image, 2, &mut buf), Ok(()));
+        assert_eq!(read_at(fx.p, vp, 2, &mut buf), Ok(()));
         assert_eq!(buf, [3, 4]);
         for off in [3, 4, 1 << 40] {
-            assert_eq!(
-                read_at(fx.p, ExecFile::Image, off, &mut buf),
-                Err(Errno::ENOEXEC)
-            );
+            assert_eq!(read_at(fx.p, vp, off, &mut buf), Err(Errno::ENOEXEC));
         }
         // vn_rdwr's: a negative offset
-        assert_eq!(
-            read_at(fx.p, ExecFile::Image, 1 << 63, &mut buf),
-            Err(Errno::EINVAL)
-        );
+        assert_eq!(read_at(fx.p, vp, 1 << 63, &mut buf), Err(Errno::EINVAL));
     }
 
     #[test]
@@ -1990,8 +1962,7 @@ mod tests {
 
     /// P1: 10,000 mutations of the three programs, and random bytes behind a good header:
     /// always an answer, one of the four errors the C has, nothing kept after one, and (a
-    /// debug build) no overflow; the file is read through [`testimage::read`] alone, which
-    /// gives nothing outside it.
+    /// debug build) no overflow.
     #[test]
     fn mutated_programs_are_answered() {
         let fx = Fx::new();
@@ -2071,12 +2042,13 @@ mod tests {
     fn userland_static_pie_headers() {
         let fx = Fx::new();
         for (path, image) in userland_binaries() {
-            let mut pack = package(&image);
+            let mut pack = package(fx.p, &image);
+            let vp = pack.file().unwrap();
             let eh: ElfEhdr = pod::at(pack.hdr(), 0).unwrap();
             assert_eq!(elf_check_header(&eh), Ok(()), "{}", path.display());
             assert_eq!(eh.e_type, ET_DYN, "{}: static PIE", path.display());
 
-            let ph = Phdrs::read(fx.p, ExecFile::Image, &eh).unwrap();
+            let ph = Phdrs::read(fx.p, vp, &eh).unwrap();
             let has = |t: u32| ph.iter().any(|pp| pp.p_type == t);
             assert!(!has(PT_INTERP), "{}: no ld.so", path.display());
             for t in [
@@ -2093,10 +2065,7 @@ mod tests {
                 "PIE base segment at 0"
             );
             // the OpenBSD note, as exec_elf_makecmds insists
-            assert_eq!(
-                elf_os_pt_note(fx.p, &mut pack, ExecFile::Image, &ph),
-                Ok(())
-            );
+            assert_eq!(elf_os_pt_note(fx.p, &mut pack, vp, &ph), Ok(()));
         }
     }
 
@@ -2334,11 +2303,11 @@ mod tests {
     fn the_fixup_writes_the_auxiliary_vector() {
         let fx = Fx::with_vm();
         let pr = fx.p.process();
-        set_contents(F, &ldso().bytes());
         for dynamic in [false, true] {
             pr.ps_kbind_addr.set(0);
             pr.ps_timekeep.set(0x7000);
-            let mut pack = package(&dynamic_pie().bytes());
+            let mut pack = package(fx.p, &dynamic_pie().bytes());
+            set_contents(F, &ldso().bytes());
             pack.ep_auxinfo = UBUF;
             pack.ep_phdraddr = 0x40_0040;
             pack.ep_interpaddr = 0x40_0000;

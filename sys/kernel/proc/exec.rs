@@ -187,7 +187,7 @@ use crate::proc::acct::AFORK;
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::exec_elf::{Elf64, exec_elf_fixup};
 use crate::proc::exec_script::{FakeArgs, FdName, Script, ScriptFd};
-use crate::proc::exec_subr::{ExecFile, VmcmdSet, exec_process_vmcmds, round_page};
+use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds, round_page};
 use crate::proc::prot::proc_cansugid;
 use crate::proc::resource::RLIMIT_DATA;
 use crate::proc::{
@@ -326,9 +326,6 @@ pub struct ExecPackage<'a, P: ProcGlue> {
     pub ep_pin: PinTable,
     /// `ep_execpath`: the userspace address of the program's real path, 0 for none.
     pub ep_execpath: usize,
-    /// The file is the thread's test image ([`testimage`]), not `ep_vp`.
-    #[cfg(any(test, feature = "doubles"))]
-    pub ep_image: bool,
 }
 
 impl<'a, P: ProcGlue> ExecPackage<'a, P> {
@@ -361,8 +358,6 @@ impl<'a, P: ProcGlue> ExecPackage<'a, P> {
             ep_interp: None,
             ep_pin: PinTable::NONE,
             ep_execpath: 0,
-            #[cfg(any(test, feature = "doubles"))]
-            ep_image: false,
         })
     }
 
@@ -371,20 +366,9 @@ impl<'a, P: ProcGlue> ExecPackage<'a, P> {
         &self.ep_hdr[..self.ep_hdrvalid.min(self.ep_hdr.len())]
     }
 
-    /// The file to load from: `ep_vp`'s; none before it is open.
-    pub fn file(&self) -> Option<ExecFile<P>> {
-        #[cfg(any(test, feature = "doubles"))]
-        if self.ep_image {
-            return Some(ExecFile::Image);
-        }
-        self.ep_vp.as_ref().map(|open| ExecFile::Vnode(open.vp))
-    }
-
-    /// Reads the header of the test image as [`check_exec`] reads a file's.
-    #[cfg(any(test, feature = "doubles"))]
-    pub fn set_test_image(&mut self) {
-        self.ep_image = true;
-        self.ep_hdrvalid = testimage::header(&mut self.ep_hdr);
+    /// The file to load from, `ep_vp`'s; none before it is open.
+    pub fn file(&self) -> Option<&'static Vnode<P>> {
+        self.ep_vp.as_ref().map(|open| open.vp)
     }
 
     /// `bad:` of `check_exec`: the vmcmds killed, the loader's allocations
@@ -572,6 +556,29 @@ fn check_image<'a, P: ProcGlue>(
     ndp: &mut Nameidata<'_, P>,
     vp: &'static Vnode<P>,
 ) -> Result<(), Errno> {
+    read_header(p, epp, vp)?;
+
+    check_formats(p, epp, ndp)?;
+
+    // check that entry point is sane
+    let error = if epp.ep_entry > VM_MAXUSER_ADDRESS {
+        Err(Errno::ENOEXEC)
+    } else {
+        Ok(())
+    };
+    // check limits
+    if epp.ep_tsize > MAXTSIZ || epp.ep_dsize as u64 > p.lim_cur(RLIMIT_DATA) {
+        return Err(Errno::ENOMEM);
+    }
+    error
+}
+
+/// The file `vp` (locked) opened into the package, unlocked, and its header read.
+fn read_header<'a, P: ProcGlue>(
+    p: &'a Thread<P>,
+    epp: &mut ExecPackage<'a, P>,
+    vp: &'static Vnode<P>,
+) -> Result<(), Errno> {
     if let Err(error) = open_image(p, epp, vp) {
         // bad1: put the vnode (which we don't yet have open).
         vput(vp);
@@ -595,20 +602,7 @@ fn check_image<'a, P: ProcGlue>(
         Some(p),
     )?;
     epp.ep_hdrvalid = EXEC_MAXHDRSZ.saturating_sub(resid);
-
-    check_formats(p, epp, ndp)?;
-
-    // check that entry point is sane
-    let error = if epp.ep_entry > VM_MAXUSER_ADDRESS {
-        Err(Errno::ENOEXEC)
-    } else {
-        Ok(())
-    };
-    // check limits
-    if epp.ep_tsize > MAXTSIZ || epp.ep_dsize as u64 > p.lim_cur(RLIMIT_DATA) {
-        return Err(Errno::ENOMEM);
-    }
-    error
+    Ok(())
 }
 
 /// What `check_exec` asks of the locked vnode `vp`, in its order, up to `VOP_OPEN`; the
@@ -1383,51 +1377,6 @@ pub fn set_stackgap_random(stackgap: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The image the ELF loader's host tests and benches hand it in place of a vnode
-/// ([`ExecFile::Image`]): the calling thread's.
-#[cfg(any(test, feature = "doubles"))]
-pub mod testimage {
-    use std::cell::RefCell;
-    use std::vec::Vec;
-
-    use sysdefs::base::errno::Errno;
-
-    std::thread_local! {
-        static IMAGE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// The thread's image is `image`.
-    pub fn set(image: &[u8]) {
-        IMAGE.with_borrow_mut(|i| {
-            i.clear();
-            i.extend_from_slice(image);
-        });
-    }
-
-    /// The image's first bytes into `hdr`, as many as both have: how many.
-    pub fn header(hdr: &mut [u8]) -> usize {
-        IMAGE.with_borrow(|i| {
-            let n = i.len().min(hdr.len());
-            hdr[..n].copy_from_slice(&i[..n]);
-            n
-        })
-    }
-
-    /// The bytes at `off`, all of `buf` or `ENOEXEC`: what `vn_rdwr` with a residue gives, a
-    /// negative offset's `EINVAL` included.
-    pub fn read(off: u64, buf: &mut [u8]) -> Result<(), Errno> {
-        if off.cast_signed() < 0 {
-            return Err(Errno::EINVAL);
-        }
-        IMAGE.with_borrow(|i| {
-            let from = usize::try_from(off).ok().and_then(|off| i.get(off..));
-            let from = from.and_then(|b| b.get(..buf.len()));
-            buf.copy_from_slice(from.ok_or(Errno::ENOEXEC)?);
-            Ok(())
-        })
-    }
-}
-
 /// The machine the exec tests run on: a thread of the kernel's test file system
 /// (`fs::testfs`) as `execve` finds one, on its process's list with signal actions.
 #[cfg(test)]
@@ -1526,6 +1475,20 @@ pub(crate) mod testexec {
         nid.ni_cnd.cn_rpbuf = pathbuf_get::<TestGlue>();
         nid
     }
+
+    /// A package over the file `/f` holding `bytes`, as [`check_exec`] has it when it asks
+    /// the formats: the file open, its header read.
+    pub(crate) fn package(
+        p: &'static Thread<TestGlue>,
+        bytes: &[u8],
+    ) -> ExecPackage<'static, TestGlue> {
+        testfs::set_contents(testfs::F, bytes);
+        let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/f"), p);
+        assert_eq!(namei(&mut nd), Ok(()));
+        let mut pack = ExecPackage::new(b"/f").unwrap();
+        assert_eq!(read_header(p, &mut pack, nd.ni_vp.unwrap()), Ok(()));
+        pack
+    }
 }
 /* </CODE> */
 
@@ -1548,8 +1511,7 @@ mod tests {
         self, B, F, TEST_NULLDEV, TestGlue, UBUF, UBUF_LEN, set_attr, set_contents, up,
     };
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
-    use crate::proc::exec_elf::exec_elf_makecmds;
-    use crate::proc::exec_elf::testelf::{self, static_pie};
+    use crate::proc::exec_elf::testelf::static_pie;
     use crate::proc::resource::RLIMIT_STACK;
     use crate::testutil;
 
@@ -2281,18 +2243,6 @@ mod tests {
             assert_eq!(set_stackgap_random(most), Err(Errno::EINVAL));
         }
         assert_eq!(set_stackgap_random(was), Ok(()));
-    }
-
-    /// A program checked in memory needs no file (the benches' door).
-    #[test]
-    fn a_test_image_is_a_file() {
-        let fx = Fx::new();
-        testimage::set(&testelf::fixed().bytes());
-        let mut pack = ExecPackage::<TestGlue>::new(b"x").unwrap();
-        assert_eq!(exec_elf_makecmds(fx.p, &mut pack), Err(Errno::ENOEXEC));
-        pack.set_test_image();
-        assert_eq!(exec_elf_makecmds(fx.p, &mut pack), Ok(()));
-        assert_eq!(pack.ep_vmcmds.len(), 9);
     }
 }
 /* </TESTS> */
