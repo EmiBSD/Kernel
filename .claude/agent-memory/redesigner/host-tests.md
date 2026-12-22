@@ -523,3 +523,4 @@ metadata:
 - An SMR release that itself defers another needs `idle()` inside `with_smr_thread` before `nout` is back (N8.4b).
 - A fixture's `finish` that asserts every pool it used is back to its count at `setup` finds each leaked handle at the test that leaks it; without it the peer's cycle showed only in a later test (N8.4b).
 - When a `bsd` adapter goes with its last caller, look whether the kernel's function has a test of its own: `mq_push` had only the adapter's (N8.4b).
+- A test that moves `TIME_UPTIME` by hand must hold `time::tc::tests::LOCK`, taken before the memory's lock: any test that winds the timehands (`advance_uptime`, `tc_ticktock`) stores the counter's uptime over it, and the failure shows only in a full parallel run (if_ether, N8.4b).

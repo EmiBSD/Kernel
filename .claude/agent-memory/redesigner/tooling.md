@@ -784,3 +784,4 @@ metadata:
 - The guard hook reads a command's text: a `reference/` path beside a redirection or a write command is refused even when the write goes to the scratchpad. Read `reference/` in a command of its own (N8.4b).
 - `smoke2 --root tree --kernel <path>` boots any kernel on the tree's root: copy main's `target/<arch>/debug/bsd` to the scratchpad for a before and after without a second build (check with `nm` that it holds the old module) (N8.4b).
 - A type alias of LZ that a trait absorbs needs a `merged` fn row, and gate every commit on a width check of the message (`awk 'length>72'`) before `git commit`: an amend is not allowed (N8.4b).
+- `just cargo xtask smoke2 .. --send 'root\n'` loses quotes and backslashes (`cargo {{args}}` is unquoted), so a guest waits for a newline for ever: a hand-made boot runs `target/debug/xtask` itself with `PATH=$(just rust-bin):$PATH` and `EMIBSD_ARCHS=arm64` (N8.4b).
