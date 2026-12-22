@@ -90,19 +90,40 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The parts of AH that read no security association (`netinet/ip_ah.c`, RFC 4302): the
-//! headers of a packet as its authenticator covers them, their mutable fields and options
-//! zeroed ([`ah_massage_headers`]), and AH's counters. The transform itself is N8.6c1c's.
+//! AH (`netinet/ip_ah.c`, RFC 4302): the transform [`AhXform`], which puts AH's header, with an
+//! authenticator of the whole packet, behind the IP headers of a packet to send, and takes it off
+//! a received one that proves to be its peer's; the headers of a packet as the authenticator
+//! covers them, their mutable fields and options zeroed ([`ah_massage_headers`]); and AH's
+//! counters. What it shares with ESP and IPComp (the window, the crypto request, the
+//! authenticator's comparison, the header's removal, enc(4)'s copy) is `ip_esp.rs`'s.
 //!
 //! Upstream: sys/netinet/ip_ah.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_ah.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ah.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1a): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); a differential test in `bsd`'s
-//! `sys/bsd/netinet/ip_ah.rs` holds the two to the same packets.
+//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
+//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
+//! `sys/bsd/netinet/ip_ah.rs` (the headers) and `ip_esp.rs` (the transform) hold the two to the
+//! same packets.
 //!
 //! ## Deviations
+//! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
+//!   authenticator was found right; the C counts them first, so a forger ends an SA
+//!   (`docs/OPENBSD_BUGS.md` row 750).
+//! - An SA whose session the framework refused is as it was before `init`: it has no transform,
+//!   so its end does not end session 0 (row 754).
+//! - The writes into the headers of a packet that shares its clusters (the zeroed
+//!   authenticator, the saved headers, the length and the protocol) go to clusters of its own
+//!   (`m_copyback`, row 493), so here they can find none: the packet is then dropped
+//!   (`ahs_hdrops`). The C writes into the shared cluster, which cannot fail.
+//! - An SA of AH without its algorithm drops its packets (`ahs_noxform`); the C reads it through
+//!   the `NULL` pointer. `ah_init` gives every such SA one.
+//! - An SA with a replay window and without ESN sends 2^32 - 1 packets and no more, as in ESP:
+//!   the next one is refused and counted (`ahs_wrap`). The C goes on from 0, which the peer's
+//!   window drops (row 758, decision 67).
+//! - Kept as the C has them, each visible: AH counts 8 bytes more than the payload of a received
+//!   packet (row 821); and it does not pad its header to 64 bits over IPv6, which the
+//!   authenticators of SHA2 need there (row 822).
 //! - The length of an IPv4 option is checked against the header before the option is read or
 //!   zeroed. The C (`ip_ah.c:297-322`) zeroes it, and takes the last address of a source
 //!   route from it, before the check that then drops the packet (`docs/OPENBSD_BUGS.md` row
@@ -120,6 +141,17 @@
 //!   is not checked.
 //!
 //! ## Redesign
+//! - The transform is an [`IpsecXform`]: it takes the packet and gives it back, and the caller
+//!   goes on with it (the C ends in `ipsec_common_input_cb` or `ipsp_process_done`). A refusal
+//!   is counted where it is found and drops the packet, and the saved headers, with their
+//!   owners (the C's `drop:` label).
+//! - The crypto request is made by one function for both directions (the C writes it twice), and
+//!   so is AH's payload length, which the output writes and the input asks for.
+//! - `struct ah` is the bytes that go on the wire, written in the room `m_makespace` made (the C
+//!   and LZ write the structure in the mbuf through a pointer). LZ keeps the key in a `malloc`ed
+//!   block it wipes by hand; here it is a `SaKey`.
+//! - The network lock's reader is an argument of every packet's path: it is what the SA's
+//!   algorithm and key are read with.
 //! - `ah_massage_headers` takes the packet and gives it back, or drops it with the error (the
 //!   C's `struct mbuf **`), and counts `ahs_hdrops` in one place, for every failure as the C.
 //!   Its unused `alg` argument is gone.
@@ -132,26 +164,48 @@
 //! - LZ's `unsafe` slices of the mbuf are `m_writable`'s.
 //! - `ahcounters` is the per-CPU [`AHCOUNTERS`] (LZ: an array of atomics in
 //!   `ipsec_input.rs`).
-//! - No key and no plaintext passes here: the headers are the packet's in clear.
+//! - The key is lent from the SA for one crypto request, and is the only secret here: AH hides
+//!   nothing, and the headers it saves are the packet's in clear. The authenticator computed for
+//!   a received packet is compared through a copy that is wiped (`ipsec_icv_matches`).
 
 use core::mem::{offset_of, take};
+use core::sync::atomic::AtomicU64;
 
-use hal::mem::malloc::{M_NOWAIT, MArray};
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
 use hal::mem::pod;
+use hal::mem::pool::PoolBox;
+use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::percpu::Counters;
 
+use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::{IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
+use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
 use sysdefs::netinet::ip::{
     IPOPT_EOL, IPOPT_LSRR, IPOPT_NOP, IPOPT_RA, IPOPT_SECURITY, IPOPT_SSRR, Ip,
 };
-use sysdefs::netinet::ip_ah::{Ahstat, AhstatCounters};
+use sysdefs::netinet::ip_ah::{AH_FLENGTH, Ahstat, AhstatCounters};
+use sysdefs::netinet::ip_ipsp::{
+    AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDBF_ESN, TdbCounters, XF_AH,
+};
 use sysdefs::netinet::ip6::{IP6OPT_MUTABLE, IP6OPT_PAD1, IPV6_VERSION, Ip6Ext, Ip6Hdr, Ip6Rthdr0};
 use sysdefs::netinet6::in6::{IPV6_RTHDR_TYPE_0, In6Addr, in6_is_scope_embed};
 
-use crate::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback, m_copydata, m_pullup, m_writable};
+use crate::crypto::crypto::crypto_getreq;
+use crate::crypto::cryptodev::{CRD_F_ESN, CRYPTO_ESN, CrpKey, Cryptoini, Cryptop};
+use crate::crypto::xform::AuthHash;
+use crate::net::mbuf::{
+    M_AUTH, M_DONTWAIT, Mbuf, MbufBox, m_copyback, m_copydata, m_pullup, m_writable,
+};
+use crate::netinet::ip_esp::{
+    Replay, ipsec_check_replay, ipsec_crypt, ipsec_freesession, ipsec_hmac, ipsec_icv_matches,
+    ipsec_makespace, ipsec_maxpacket, ipsec_newsession, ipsec_next_seq, ipsec_output_tap,
+    ipsec_strip_header, ipsec_unshare, klen,
+};
+use crate::netinet::ip_ipsp::{
+    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes, tdbstat_add,
+};
 
 /// `M_XDATA`: IPsec data (`malloc.h`).
 const M_XDATA: i32 = 76;
@@ -159,12 +213,23 @@ const M_XDATA: i32 = 76;
 /// `AHS_NCOUNTERS`: the number of AH's counters.
 pub const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;
 
+/// AH's header before the authenticator (the C's `rplen`): the next protocol, the length at
+/// [`AH_HL`], two bytes reserved, the SPI and, at [`AH_RPL`], the sequence number.
+const AH_HLEN: i32 = AH_RPL + size_of::<u32>() as i32;
+/// Where the header has its length ([`ah_hl`]).
+const AH_HL: i32 = 1;
+/// Where it has the 32-bit sequence number.
+const AH_RPL: i32 = AH_FLENGTH as i32;
+
 /// Extended security, an IPv4 option that no router changes (RFC 1108).
 const IPOPT_ESEC: u8 = 0x85;
 /// Commercial security, likewise.
 const IPOPT_CIPSO: u8 = 0x86;
 /// The sender directed multi-destination delivery of RFC 1770, likewise.
 const IPOPT_SDMDD: u8 = 0x95;
+
+/// `XF_AH` of `xformsw`: the authentication header.
+pub struct AhXform;
 
 /// `ahcounters`: AH's statistics, per CPU.
 pub static AHCOUNTERS: Counters<AHS_NCOUNTERS> = Counters::new();
@@ -179,6 +244,72 @@ pub fn ahstat_inc(c: AhstatCounters) {
 #[inline]
 pub fn ahstat_add(c: AhstatCounters, v: u64) {
     AHCOUNTERS.add(c as usize, v);
+}
+
+/// `m->m_pkthdr.len`.
+fn plen(m: &Mbuf) -> i32 {
+    m.m_pkthdr().len.get()
+}
+
+/// Counts the refusal of a received packet, which its owner drops.
+fn drop_input(c: AhstatCounters) -> Option<MbufBox> {
+    ahstat_inc(c);
+    None
+}
+
+/// Counts the refusal of a packet to send, which its owner drops, for the caller's `e`.
+fn drop_output(c: AhstatCounters, e: Errno) -> Errno {
+    ahstat_inc(c);
+    e
+}
+
+/// Counts the refusal of a received packet for its sequence number.
+fn drop_replay(r: Replay) -> Option<MbufBox> {
+    drop_input(match r {
+        Replay::Wrapped => AhstatCounters::AhsWrap,
+        Replay::Old | Replay::Duplicate => AhstatCounters::AhsReplay,
+    })
+}
+
+/// `ah_hl` of a header with an authenticator of `alen` bytes: its length in 32-bit words, less
+/// 2 (RFC 4302, 2.2). Every authenticator is whole words.
+const fn ah_hl(alen: i32) -> u8 {
+    ((AH_HLEN + alen - AH_FLENGTH as i32) / 4) as u8
+}
+
+/// `ah_init`: sets the SA up with an authenticator. `EINVAL` for one AH does not have and for a
+/// key it does not take; the session's error otherwise. The SA is as it was then.
+fn ah_init(net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno> {
+    let ahx = ipsec_hmac(ii.ii_authalg).ok_or(Errno::EINVAL)?;
+    let key = ii.ii_authkey;
+    if key.len() != usize::from(ahx.keysize) {
+        return Err(Errno::EINVAL);
+    }
+
+    // Save the raw key: PF_KEY gives it back.
+    let amxkey = SaKey::new(key, M_WAITOK).ok_or(Errno::ENOMEM)?;
+
+    // Initialize crypto session: the authenticator, and ESN for it.
+    let n = tdb.n.get_mut(net);
+    let cri = [
+        Cryptoini::new(ahx.type_, klen(key), key),
+        Cryptoini::new(CRYPTO_ESN, 0, &[]),
+    ];
+    let esn = n.tdb_wnd > 0 && tdb.has_flags(TDBF_ESN);
+    let sid = ipsec_newsession(&cri[..1 + usize::from(esn)])?;
+
+    n.tdb_xform = Some(&AhXform);
+    n.tdb_cryptoid = AtomicU64::new(sid);
+    n.tdb_authalgxform = Some(ahx);
+    n.tdb_amxkey = Some(amxkey);
+    tdb.lock().tdb_rpl = AH_HMAC_INITIAL_RPL;
+    Ok(())
+}
+
+/// `ah_zeroize`: the key wiped ([`SaKey`]'s drop) and the session, with its schedules, ended.
+fn ah_zeroize(n: &mut TdbN) -> Result<(), Errno> {
+    drop(n.tdb_amxkey.take());
+    ipsec_freesession(n)
 }
 
 /// Puts the first `skip` bytes of `m`, the headers before AH's, in the form its authenticator
@@ -384,6 +515,251 @@ fn clear_scope(addr: &mut In6Addr) {
     }
 }
 
+/// The request that authenticates a packet of `len` bytes, all of them, on the SA `tdb`: the
+/// authenticator goes `at`, where the packet has zeroes, and with ESN covers `seqh` too, the high
+/// half of the packet's number, which is not in it. `None` without memory.
+fn ah_request(
+    tdb: &Tdb,
+    n: &TdbN,
+    ahx: &AuthHash,
+    len: i32,
+    at: i32,
+    seqh: u32,
+) -> Option<PoolBox<Cryptop>> {
+    let mut crp = crypto_getreq(1)?;
+    crp.crp_ilen = len; // Total input length.
+    let d = crp.desc_mut().first_mut()?;
+    d.crd_alg = ahx.type_;
+    d.crd_key = CrpKey::Second;
+    d.crd_klen = n.tdb_amxkey.as_deref().map_or(0, klen);
+    d.crd_skip = 0;
+    d.crd_len = len;
+    d.crd_inject = at;
+    if n.tdb_wnd > 0 && tdb.has_flags(TDBF_ESN) {
+        d.set_crd_esn(seqh.to_be_bytes());
+        d.crd_flags |= CRD_F_ESN;
+    }
+    Some(crp)
+}
+
+/// A copy of the first `len` bytes of `m`, which the authentication changes. `None` without
+/// memory. The length is the sender's to choose: never on the stack.
+fn ah_save(m: &Mbuf, len: i32) -> Option<MArray<u8>> {
+    let mut saved = MArray::new(M_XDATA, M_NOWAIT, usize::try_from(len).ok()?, |_| 0u8)?;
+    m_copydata(m, 0, &mut saved);
+    Some(saved)
+}
+
+/// `ah_input`: the packet `m` without the AH header that follows the `skip` bytes of its IP
+/// headers, which are as they came but for the byte at `protoff`: it named AH, and names the
+/// payload's protocol again. `None` when the packet is refused, counted and dropped.
+fn ah_input(
+    mut m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    net: &NetReader<'_>,
+) -> Option<MbufBox> {
+    let n = tdb.n.get(net);
+    let Some(ahx) = n.tdb_authalgxform else {
+        return drop_input(AhstatCounters::AhsNoxform);
+    };
+    let alen = i32::from(ahx.authsize);
+    let len = plen(&m);
+    if len < skip + AH_HLEN {
+        return drop_input(AhstatCounters::AhsHdrops);
+    }
+
+    // Replay window checking, if applicable -- no value commitment.
+    let mut seqh = 0;
+    if n.tdb_wnd > 0 {
+        match ipsec_check_replay(tdb, &m, skip + AH_RPL, false) {
+            Ok(h) => seqh = h,
+            Err(r) => return drop_replay(r),
+        }
+    }
+
+    // Verify AH header length.
+    let mut hl = [0u8; 1];
+    m_copydata(&m, skip + AH_HL, &mut hl);
+    if hl[0] != ah_hl(alen) || skip + AH_HLEN + alen > len {
+        return drop_input(AhstatCounters::AhsBadauthl);
+    }
+
+    // The request, and the network headers, AH's and the authenticator as they came: the
+    // computation wants them changed.
+    let icvoff = skip + AH_HLEN;
+    let Some(mut crp) = ah_request(tdb, n, ahx, len, icvoff, seqh) else {
+        return drop_input(AhstatCounters::AhsCrypto);
+    };
+    let Some(mut saved) = ah_save(&m, icvoff + alen) else {
+        return drop_input(AhstatCounters::AhsCrypto);
+    };
+
+    // Zeroize the authenticator on the packet, and "massage" its headers.
+    let zeroes = [0u8; AH_HMAC_MAX_HASHLEN];
+    if m_copyback(&mut m, icvoff, &zeroes[..alen as usize], M_DONTWAIT).is_err() {
+        return drop_input(AhstatCounters::AhsHdrops);
+    }
+    let mut m = ah_massage_headers(m, n.tdb_dst.sa_family(), skip, false).ok()?;
+    ipsec_crypt(&mut m, n, &mut crp).ok()?;
+    drop(crp);
+
+    // Verify authenticator.
+    let (hdrs, icv) = saved.split_at_mut(icvoff as usize);
+    if !ipsec_icv_matches(&m, icvoff, icv) {
+        return drop_input(AhstatCounters::AhsBadauth);
+    }
+
+    // Update the counters: what the C counts, 8 bytes more than the payload.
+    let bytes = u64::from((len - skip - 4 * i32::from(hl[0])).unsigned_abs());
+    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
+    ahstat_add(AhstatCounters::AhsIbytes, bytes);
+    tdb_account_bytes(net, tdb, bytes).ok()?;
+
+    // Fix the Next Protocol field, and copy back the saved (uncooked) network headers.
+    let (ip, ah) = hdrs.split_at_mut(skip as usize);
+    let Some(proto) = usize::try_from(protoff).ok().and_then(|p| ip.get_mut(p)) else {
+        return drop_input(AhstatCounters::AhsHdrops);
+    };
+    *proto = ah[0];
+    if m_copyback(&mut m, 0, ip, M_DONTWAIT).is_err() {
+        return drop_input(AhstatCounters::AhsHdrops);
+    }
+
+    // Replay window checking, if applicable: the number is taken.
+    if n.tdb_wnd > 0
+        && let Err(r) = ipsec_check_replay(tdb, &m, skip + AH_RPL, true)
+    {
+        return drop_replay(r);
+    }
+
+    // Remove the AH header from the mbuf.
+    if ipsec_strip_header(&mut m, skip, AH_HLEN + alen).is_err() {
+        return drop_input(AhstatCounters::AhsHdrops);
+    }
+    Some(m)
+}
+
+/// `ah_output`: the packet `m` with an AH header between the `skip` bytes of its IP headers and
+/// their payload. The byte at `protoff`, which named the payload's protocol, names AH; the
+/// length in the IP header is the caller's to write, as in the C, but the authenticator has the
+/// one it will write. On an error the packet is counted and dropped.
+fn ah_output(
+    m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    net: &NetReader<'_>,
+) -> Result<MbufBox, Errno> {
+    let n = tdb.n.get(net);
+    ipsec_output_tap(net, tdb, &m, htonl(u32::from(M_AUTH)));
+    ahstat_inc(AhstatCounters::AhsOutput);
+
+    let ahx = n
+        .tdb_authalgxform
+        .ok_or_else(|| drop_output(AhstatCounters::AhsNoxform, Errno::EINVAL))?;
+    let alen = i32::from(ahx.authsize);
+    let ahlen = AH_HLEN + alen;
+
+    // Check for the family's maximum packet size violations.
+    let af = n.tdb_dst.sa_family();
+    let maxpacket = ipsec_maxpacket(af)
+        .ok_or_else(|| drop_output(AhstatCounters::AhsNopf, Errno::EPFNOSUPPORT))?;
+    if ahlen + plen(&m) > maxpacket {
+        return Err(drop_output(AhstatCounters::AhsToobig, Errno::EMSGSIZE));
+    }
+
+    // Update the counters.
+    let bytes = u64::from((plen(&m) - skip).unsigned_abs());
+    ahstat_add(AhstatCounters::AhsObytes, bytes);
+    tdb_account_bytes(net, tdb, bytes)?;
+
+    let no_space = || drop_output(AhstatCounters::AhsHdrops, Errno::ENOBUFS);
+    let mut m = ipsec_unshare(m).ok_or_else(no_space)?;
+
+    // Inject and initialize the AH header, with an authenticator of zeroes. The number is taken
+    // once there is room for it.
+    let mut nxt = [0u8; 1];
+    m_copydata(&m, protoff, &mut nxt);
+    let ah = ipsec_makespace(&mut m, skip, ahlen).ok_or_else(no_space)?;
+    let seq = ipsec_next_seq(tdb, n.tdb_wnd)
+        .ok_or_else(|| drop_output(AhstatCounters::AhsWrap, Errno::EINVAL))?;
+    ah.fill(0);
+    ah[0] = nxt[0];
+    ah[AH_HL as usize] = ah_hl(alen);
+    ah[4..8].copy_from_slice(&n.tdb_spi.to_ne_bytes());
+    ah[AH_RPL as usize..AH_HLEN as usize].copy_from_slice(&(seq as u32).to_be_bytes());
+
+    // The request, and the network headers as they are.
+    let no_crypto = || drop_output(AhstatCounters::AhsCrypto, Errno::ENOBUFS);
+    let mut crp = ah_request(tdb, n, ahx, plen(&m), skip + AH_HLEN, (seq >> 32) as u32)
+        .ok_or_else(no_crypto)?;
+    let mut saved = ah_save(&m, skip).ok_or_else(no_crypto)?;
+
+    // The header that is authenticated has the length the packet will have, and names AH. The
+    // saved one only the latter: its length is fixed by our caller.
+    let lenoff = if af == AF_INET {
+        offset_of!(Ip, ip_len)
+    } else {
+        offset_of!(Ip6Hdr, ip6_plen)
+    };
+    let iplen = saved.get(lenoff..).and_then(|b| b.first_chunk::<2>());
+    let iplen = iplen.map(|b| u16::from_be_bytes(*b).wrapping_add(ahlen as u16));
+    let proto = usize::try_from(protoff).ok().and_then(|p| saved.get_mut(p));
+    let (Some(iplen), Some(proto)) = (iplen, proto) else {
+        return Err(drop_output(AhstatCounters::AhsHdrops, Errno::EINVAL));
+    };
+    *proto = IPPROTO_AH as u8;
+    m_copyback(&mut m, lenoff as i32, &iplen.to_be_bytes(), M_DONTWAIT)
+        .and_then(|()| m_copyback(&mut m, protoff, &[IPPROTO_AH as u8], M_DONTWAIT))
+        .map_err(|_| no_space())?;
+
+    // "Massage" the packet headers for crypto processing.
+    let mut m = ah_massage_headers(m, af, skip, true)?;
+    ipsec_crypt(&mut m, n, &mut crp)?;
+
+    // Copy original headers (with the new protocol number) back in place.
+    m_copyback(&mut m, 0, &saved, M_DONTWAIT).map_err(|_| no_space())?;
+    Ok(m)
+}
+
+impl IpsecXform for AhXform {
+    fn xf_type(&self) -> u16 {
+        XF_AH
+    }
+
+    fn init(&self, net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno> {
+        ah_init(net, tdb, ii)
+    }
+
+    fn zeroize(&self, n: &mut TdbN) -> Result<(), Errno> {
+        ah_zeroize(n)
+    }
+
+    fn input(
+        &self,
+        m: MbufBox,
+        tdb: &Tdb,
+        skip: i32,
+        protoff: i32,
+        net: &NetReader<'_>,
+    ) -> Option<MbufBox> {
+        ah_input(m, tdb, skip, protoff, net)
+    }
+
+    fn output(
+        &self,
+        m: MbufBox,
+        tdb: &Tdb,
+        skip: i32,
+        protoff: i32,
+        net: &NetReader<'_>,
+    ) -> Result<MbufBox, Errno> {
+        ah_output(m, tdb, skip, protoff, net)
+    }
+}
+
 // The counters are the structure's words, in its order.
 const _: () = assert!(size_of::<Ahstat>() == AHS_NCOUNTERS * size_of::<u64>());
 /* </CODE> */
@@ -396,7 +772,8 @@ mod tests {
     // routing headers with every length and number of segments, random headers (nothing
     // outside them changes and nothing panics); packets in one mbuf, in several and in a
     // shared cluster; no memory at each allocation; and the count of a drop. `bsd`'s
-    // `sys/bsd/netinet/ip_ah.rs` compares the packets with the running function's.
+    // `sys/bsd/netinet/ip_ah.rs` compares the packets with the running function's. The
+    // transform's own are in `mod transform`.
 
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
@@ -871,12 +1248,1016 @@ mod tests {
 
     #[test]
     fn the_counters_index_the_structure_in_the_c_order() {
+        let _g = setup();
         assert_eq!(AHS_NCOUNTERS, 19);
         let before = AHCOUNTERS.read();
         ahstat_inc(AhstatCounters::AhsOutfail);
         ahstat_add(AhstatCounters::AhsIbytes, 1400);
         let after = AHCOUNTERS.read();
         assert!(after[18] > before[18] && after[13] >= before[13] + 1400);
+    }
+
+    mod transform {
+        // AH itself: every authenticator over every shape of headers, the packet that leaves
+        // compared byte by byte with an HMAC made here of the bare hash; two packets made
+        // outside this tree; every bit turned; what is refused and what a refusal leaves; the
+        // numbers, the lifetimes, no memory at each allocation, and `init`. `bsd`'s
+        // `sys/bsd/netinet/ip_esp.rs` compares both directions with the running transform.
+
+        use core::sync::atomic::Ordering;
+
+        use ::crypto::base::testutil::{XorShift, hex};
+        use ::crypto::hash::md5::Md5Ctx;
+        use ::crypto::hash::rmd160::Rmd160Ctx;
+        use ::crypto::hash::sha1::Sha1Ctx;
+        use ::crypto::hash::sha2::{Sha256Ctx, Sha384Ctx, Sha512Ctx};
+        use hal::mem::pool::PoolArc;
+        use sysdefs::net::pfkeyv2::{
+            SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_EALG_NULL, SADB_EXT_LIFETIME_HARD,
+            SADB_EXT_LIFETIME_SOFT, SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256,
+            SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512,
+        };
+        use sysdefs::netinet::ip::IP_MAXPACKET;
+        use sysdefs::netinet::ip_ipsp::{
+            IpsecCounters, SockaddrUnion, TDB_SEEN_WORDS, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES,
+        };
+
+        use super::*;
+        use crate::crypto::crypto::{crypto_freesession, crypto_get_driverid, crypto_unregister};
+        use crate::crypto::cryptodev::{CRYPTO_ALGORITHM_MAX, CRYPTO_SHA1_HMAC};
+        use crate::net::mbuf::tests::pattern;
+        use crate::netinet::ip_esp::testxform::{
+            chain, counted, enc_tapped, net, setup, shared, su6,
+        };
+        use crate::netinet::ip_ipsp::testipsec::{expired, keys_dropped, put, sa, su};
+        use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_init};
+        use crate::testutil::fail_pool_after;
+
+        const SPI: u32 = 0x4321;
+        const HDROPS: usize = AhstatCounters::AhsHdrops as usize;
+        const NOPF: usize = AhstatCounters::AhsNopf as usize;
+        const BADAUTH: usize = AhstatCounters::AhsBadauth as usize;
+        const AHNOXFORM: usize = AhstatCounters::AhsNoxform as usize;
+        const WRAP: usize = AhstatCounters::AhsWrap as usize;
+        const REPLAY: usize = AhstatCounters::AhsReplay as usize;
+        const BADAUTHL: usize = AhstatCounters::AhsBadauthl as usize;
+        const OUTPUT: usize = AhstatCounters::AhsOutput as usize;
+        const IBYTES: usize = AhstatCounters::AhsIbytes as usize;
+        const OBYTES: usize = AhstatCounters::AhsObytes as usize;
+        const TOOBIG: usize = AhstatCounters::AhsToobig as usize;
+        const CRYPTO: usize = AhstatCounters::AhsCrypto as usize;
+        const NOXFORM: usize = IpsecCounters::IpsecNoxform as usize;
+
+        /// An authenticator as PF_KEY names it, its key's length, the block its hash works on
+        /// and what is sent of the result.
+        #[derive(Clone, Copy, Debug)]
+        struct Alg {
+            id: u8,
+            key: usize,
+            block: usize,
+            icv: usize,
+        }
+
+        const fn alg(id: u8, key: usize, block: usize, icv: usize) -> Alg {
+            Alg {
+                id,
+                key,
+                block,
+                icv,
+            }
+        }
+
+        const MD5: Alg = alg(SADB_AALG_MD5HMAC, 16, 64, 12);
+        const SHA1: Alg = alg(SADB_AALG_SHA1HMAC, 20, 64, 12);
+        const SHA256: Alg = alg(SADB_X_AALG_SHA2_256, 32, 64, 16);
+        const SHA512: Alg = alg(SADB_X_AALG_SHA2_512, 64, 128, 32);
+        const ALGS: [Alg; 6] = [
+            MD5,
+            SHA1,
+            alg(SADB_X_AALG_RIPEMD160HMAC, 20, 64, 12),
+            SHA256,
+            alg(SADB_X_AALG_SHA2_384, 48, 128, 24),
+            SHA512,
+        ];
+
+        impl Alg {
+            /// AH's whole header.
+            fn ahlen(self) -> usize {
+                12 + self.icv
+            }
+
+            fn hash(self, data: &[u8]) -> Vec<u8> {
+                macro_rules! hash {
+                    ($ctx:ty, $len:expr) => {{
+                        let mut ctx = <$ctx>::new();
+                        ctx.update(data);
+                        let mut digest = [0u8; $len];
+                        ctx.finalize(&mut digest);
+                        digest.to_vec()
+                    }};
+                }
+                match self.id {
+                    SADB_AALG_MD5HMAC => hash!(Md5Ctx, 16),
+                    SADB_AALG_SHA1HMAC => hash!(Sha1Ctx, 20),
+                    SADB_X_AALG_RIPEMD160HMAC => hash!(Rmd160Ctx, 20),
+                    SADB_X_AALG_SHA2_256 => hash!(Sha256Ctx, 32),
+                    SADB_X_AALG_SHA2_384 => hash!(Sha384Ctx, 48),
+                    SADB_X_AALG_SHA2_512 => hash!(Sha512Ctx, 64),
+                    id => panic!("{id}"),
+                }
+            }
+
+            /// The authenticator of `data` (RFC 2104), cut.
+            fn hmac(self, key: &[u8], data: &[u8]) -> Vec<u8> {
+                assert!(key.len() <= self.block);
+                let pad = |with: u8| {
+                    let mut k: Vec<u8> = key.iter().map(|b| b ^ with).collect();
+                    k.resize(self.block, with);
+                    k
+                };
+                let inner = self.hash(&[&pad(0x36)[..], data].concat());
+                let mut icv = self.hash(&[&pad(0x5c)[..], &inner].concat());
+                icv.truncate(self.icv);
+                icv
+            }
+        }
+
+        /// The IP headers of a packet, in their three forms.
+        struct Shape {
+            name: &'static str,
+            /// Before AH: they name UDP at `protoff`.
+            clear: Vec<u8>,
+            protoff: usize,
+            /// As the authenticator covers them: they name AH there.
+            covered: Vec<u8>,
+            /// What the rest of the sender, the routers on the way and the destination's IP
+            /// input make of them.
+            way: fn(&mut [u8]),
+        }
+
+        /// The headers `h` with the length of a packet of `total` bytes.
+        fn with_len(h: &[u8], total: usize) -> Vec<u8> {
+            let mut h = h.to_vec();
+            let (at, len) = if h[0] >> 4 == 6 {
+                (4, total - 40)
+            } else {
+                (2, total)
+            };
+            h[at..at + 2].copy_from_slice(&(len as u16).to_be_bytes());
+            h
+        }
+
+        impl Shape {
+            fn dst(&self) -> SockaddrUnion {
+                if self.v6() { su6(2) } else { su(2) }
+            }
+
+            fn v6(&self) -> bool {
+                self.clear[0] >> 4 == 6
+            }
+
+            fn skip(&self) -> usize {
+                self.clear.len()
+            }
+
+            /// A packet of `payload` before AH.
+            fn packet(&self, payload: &[u8]) -> Vec<u8> {
+                let total = self.skip() + payload.len();
+                [&with_len(&self.clear, total), payload].concat()
+            }
+
+            /// `sent`, which left [`ah_output`], as the destination's `ah_input` gets it.
+            fn arrived(&self, sent: &[u8]) -> Vec<u8> {
+                let mut m = with_len(&sent[..self.skip()], sent.len());
+                (self.way)(&mut m);
+                m.extend(&sent[self.skip()..]);
+                m
+            }
+
+            /// The headers of `arrived`, naming UDP again, and `payload`: the packet delivered.
+            fn delivered(&self, arrived: &[u8], payload: &[u8]) -> Vec<u8> {
+                let mut m = arrived[..self.skip()].to_vec();
+                m[self.protoff] = 17;
+                m.extend(payload);
+                m
+            }
+
+            /// What an authenticator of `a` covers of a packet of `payload` numbered `seq`, up
+            /// to the high half of the number.
+            fn covers(&self, a: Alg, payload: &[u8], seq: u32) -> Vec<u8> {
+                let mut v = with_len(&self.covered, self.skip() + a.ahlen() + payload.len());
+                v.extend(self.ah(a, seq, &vec![0; a.icv]));
+                v.extend(payload);
+                v
+            }
+
+            fn ah(&self, a: Alg, seq: u32, icv: &[u8]) -> Vec<u8> {
+                let hl = (a.ahlen() / 4 - 2) as u8;
+                let mut ah = vec![17, hl, 0, 0];
+                ah.extend(SPI.to_be_bytes());
+                ah.extend(seq.to_be_bytes());
+                ah.extend(icv);
+                ah
+            }
+
+            /// The packet that leaves [`ah_output`] for `clear`, a [`Self::packet`].
+            fn sealed(&self, a: Alg, key: &[u8], clear: &[u8], seq: u64, esn: bool) -> Vec<u8> {
+                let payload = &clear[self.skip()..];
+                let mut covers = self.covers(a, payload, seq as u32);
+                if esn {
+                    covers.extend(((seq >> 32) as u32).to_be_bytes());
+                }
+                let icv = a.hmac(key, &covers);
+                // The length is the caller's to write.
+                let mut m = clear[..self.skip()].to_vec();
+                m[self.protoff] = 51;
+                m.extend(self.ah(a, seq as u32, &icv));
+                m.extend(payload);
+                m
+            }
+        }
+
+        /// The IPv4 fields that routers and the sender's checksum write.
+        fn way4(h: &mut [u8]) {
+            (h[1], h[8]) = (0x23, 11);
+            h[6..8].fill(0);
+            h[10..12].copy_from_slice(&[0xbe, 0xef]);
+        }
+
+        /// The IPv6 ones, and the zones, which each end has its own of.
+        fn way6(h: &mut [u8]) {
+            h[..4].copy_from_slice(&[0x65, 0x43, 0x21, 0x07]);
+            h[7] = 11;
+            for a in [8, 24] {
+                if h[a] == 0xfe {
+                    h[a + 3] = 7;
+                }
+            }
+        }
+
+        fn shapes() -> [Shape; 5] {
+            const SEC: [u8; 4] = [130, 4, 0xaa, 0xbb];
+            let mut v = [
+                Shape {
+                    name: "ipv4",
+                    clear: ip4(&[]),
+                    protoff: 9,
+                    covered: cooked4(&[], DST4),
+                    way: way4,
+                },
+                // Security (kept), a record route and a source route (zeroed, and the final
+                // destination the route's), no operation (kept), end of list.
+                Shape {
+                    name: "ipv4 with options",
+                    clear: ip4(&[
+                        &SEC[..],
+                        &[7, 7, 4, 0, 0, 0, 0],
+                        &[131, 7, 4, 192, 0, 2, 9],
+                        &[1, 0],
+                    ]
+                    .concat()),
+                    protoff: 9,
+                    covered: cooked4(&[&SEC[..], &[0; 14], &[1, 0]].concat(), [192, 0, 2, 9]),
+                    way: |h| {
+                        way4(h);
+                        h[16..20].copy_from_slice(&[192, 0, 2, 9]);
+                        h[24..38].copy_from_slice(&[7, 7, 8, 10, 0, 2, 1, 131, 7, 8, 10, 0, 2, 2]);
+                    },
+                },
+                Shape {
+                    name: "ipv6",
+                    clear: ip6(17, zoned(2), &[]),
+                    protoff: 6,
+                    covered: cooked6(51, unzoned(2), &[]),
+                    way: way6,
+                },
+                // Hop-by-hop options, one that changes on the way, and destination options, one
+                // that does not.
+                Shape {
+                    name: "ipv6 with options",
+                    clear: ip6(
+                        0,
+                        addr(2),
+                        &[60, 0, 0x3e, 4, 1, 2, 3, 4, 17, 0, 1, 4, 9, 9, 9, 9],
+                    ),
+                    protoff: 48,
+                    covered: cooked6(
+                        0,
+                        addr(2),
+                        &[60, 0, 0, 0, 0, 0, 0, 0, 51, 0, 1, 4, 9, 9, 9, 9],
+                    ),
+                    way: |h| {
+                        way6(h);
+                        h[44..48].copy_from_slice(&[5, 6, 7, 8]);
+                    },
+                },
+                // Two hops left, which the packet visits before its last destination.
+                Shape {
+                    name: "ipv6 with a route",
+                    clear: ip6(43, addr(2), &rthdr(17, 0, 2, &[addr(8), addr(9)])),
+                    protoff: 40,
+                    covered: cooked6(43, addr(9), &rthdr(51, 0, 0, &[addr(2), addr(8)])),
+                    way: |h| {
+                        way6(h);
+                        h[24..40].copy_from_slice(&addr(9));
+                        h[43] = 0;
+                        h[48..64].copy_from_slice(&addr(2));
+                        h[64..80].copy_from_slice(&addr(8));
+                    },
+                },
+            ];
+            for h in [&mut v[1].clear, &mut v[1].covered] {
+                h[0] = 0x4a;
+            }
+            for h in &mut v[..2] {
+                h.clear[9] = 17;
+            }
+            v
+        }
+
+        /// `len` bytes of a key, no two keys of a test the same.
+        fn key(seed: u8, len: usize) -> Vec<u8> {
+            (0..len)
+                .map(|i| (i as u8).wrapping_mul(29) ^ seed)
+                .collect()
+        }
+
+        fn init(tdb: &Tdb, a: u8, key: &[u8]) -> Result<(), Errno> {
+            let ii = IpsecInit {
+                ii_authalg: a,
+                ii_authkey: key,
+                ..IpsecInit::default()
+            };
+            net(|net| tdb_init(net, tdb, XF_AH, &ii))
+        }
+
+        /// An SA to `dst` on no table, with a replay window of `wnd` and, with `esn`, extended
+        /// sequence numbers.
+        fn keyed(a: Alg, key: &[u8], dst: SockaddrUnion, wnd: u8, esn: bool) -> PoolArc<Tdb> {
+            let tdb = net(|net| {
+                let tdb = sa(net, SPI, su(1), dst, IPPROTO_AH);
+                tdb.n.get_mut(net).tdb_wnd = wnd;
+                tdb
+            });
+            if esn {
+                tdb.lock().set_flags(TDBF_ESN);
+            }
+            assert_eq!(init(&tdb, a.id, key), Ok(()), "{a:?}");
+            assert_eq!(tdb.lock().tdb_rpl, 1);
+            tdb
+        }
+
+        /// As [`keyed`], for packets of the shape `s`, with the tests' key and a window.
+        fn ah(a: Alg, s: &Shape, esn: bool) -> PoolArc<Tdb> {
+            keyed(a, &key(0xa5, a.key), s.dst(), 64, esn)
+        }
+
+        fn send(tdb: &Tdb, s: &Shape, m: MbufBox) -> Result<MbufBox, Errno> {
+            shared(|net| AhXform.output(m, tdb, s.skip() as i32, s.protoff as i32, net))
+        }
+
+        fn receive(tdb: &Tdb, s: &Shape, m: MbufBox) -> Option<MbufBox> {
+            shared(|net| AhXform.input(m, tdb, s.skip() as i32, s.protoff as i32, net))
+        }
+
+        /// Nothing of a packet counts for the SA.
+        #[track_caller]
+        fn untouched(tdb: &Tdb) {
+            let g = tdb.lock();
+            assert!((g.tdb_rpl, g.tdb_seen) == (1, [0; TDB_SEEN_WORDS]));
+            drop(g);
+            assert_eq!(tdb.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+            assert_eq!(tdb.counter(TdbCounters::TdbIbytes), 0);
+        }
+
+        #[test]
+        fn every_authenticator_over_every_shape_of_headers() {
+            let _t = setup();
+            let mut rng = XorShift::new(3);
+            for a in ALGS {
+                let k = key(0xa5, a.key);
+                for s in &shapes() {
+                    for esn in [false, true] {
+                        let (tx, rx) = (ah(a, s, esn), ah(a, s, esn));
+                        let base = if esn { 0x7_0000_0000 } else { 0 };
+                        tx.lock().tdb_rpl += base;
+                        rx.lock().tdb_rpl += base;
+                        for (seq, len) in (base + 1..).zip([0usize, 1, 13, 64, 700]) {
+                            let what = std::format!("{a:?} {} {esn} {len}", s.name);
+                            let payload = &pattern(1000)[1000 - len..];
+                            let clear = s.packet(payload);
+                            let m = chain(&rng.split(&clear));
+                            let (m, moved) = counted(&AHCOUNTERS, || send(&tx, s, m));
+                            let m = m.expect("sent");
+                            let sent = contents(&m);
+                            assert_eq!(m.m_pkthdr().len.get() as usize, sent.len());
+                            assert!(sent == s.sealed(a, &k, &clear, seq, esn), "{what}");
+                            let mut want = vec![(OUTPUT, 1), (OBYTES, len as u64)];
+                            want.retain(|(_, n)| *n != 0);
+                            assert_eq!(moved, want, "{what}");
+                            drop(m);
+
+                            let arrived = s.arrived(&sent);
+                            let m = chain(&rng.split(&arrived));
+                            let (m, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                            let m = m.unwrap_or_else(|| panic!("{what}: {moved:?}"));
+                            assert!(contents(&m) == s.delivered(&arrived, payload), "{what}");
+                            assert_eq!(m.m_pkthdr().len.get() as usize, s.skip() + len);
+                            // Row 821 of `docs/OPENBSD_BUGS.md`.
+                            assert_eq!(moved, [(IBYTES, len as u64 + 8)], "{what}");
+                        }
+                        assert_eq!(tx.lock().tdb_rpl, base + 6);
+                        assert_eq!(rx.lock().tdb_rpl, base + 5);
+                    }
+                }
+            }
+            all_back();
+        }
+
+        /// Two packets as they arrive, made with Python's `hmac` from RFC 4302 alone: the
+        /// authenticator does not come from this tree.
+        #[test]
+        fn packets_made_elsewhere_are_received() {
+            let _t = setup();
+            // IPv4 with a security option, a record route on its way and HMAC-SHA2-256-128.
+            let wire = hex(
+                "48100050123440003933ace0c0000201c6336407820401020707080a00020101
+                            1105000000004321000000019aefebe0dfd5ea1c02dd9db88960c4ea0035d431
+                            001493a1676f6c64656e207061636b65",
+            );
+            let k: Vec<u8> = (0..32).collect();
+            let rx = keyed(SHA256, &k, su(2), 64, false);
+            let m = shared(|net| AhXform.input(chain(&[&wire]), &rx, 32, 9, net));
+            let mut want = wire[..32].to_vec();
+            want[9] = 17;
+            want.extend(&wire[32 + 28..]);
+            assert_eq!(contents(&m.expect("received")), want);
+
+            // IPv6 with an option that changed on its way, HMAC-SHA1-96 and extended sequence
+            // numbers, the high half at 1.
+            let wire = hex(
+                "600b12340034003d20010db800000000000000000000000120010db800010000
+                            000000000000000233003e0401020304110400000000432100000005c9ebb9d8
+                            86e4d754bdc6bc7e1f90c35000140000676f6c64656e207061636b65",
+            );
+            let k: Vec<u8> = (0x40..0x40 + 20).collect();
+            let rx = keyed(SHA1, &k, su6(2), 64, true);
+            rx.lock().tdb_rpl = 0x1_0000_0001;
+            let m = shared(|net| AhXform.input(chain(&[&wire]), &rx, 48, 40, net));
+            let mut want = wire[..48].to_vec();
+            want[40] = 17;
+            want.extend(&wire[48 + 24..]);
+            assert_eq!(contents(&m.expect("received")), want);
+            assert_eq!(rx.lock().tdb_rpl, 0x1_0000_0005);
+            all_back();
+        }
+
+        /// A bit changed anywhere: the packet is received if the authenticator covers the same
+        /// all the same, which it does for what routers may change and nothing else, and
+        /// refused otherwise; a refusal leaves the SA as it was, its count of bytes too (U1,
+        /// row 750 of `docs/OPENBSD_BUGS.md`).
+        #[test]
+        fn a_changed_bit_is_received_only_where_routers_write() {
+            let _t = setup();
+            let payload = pattern(21);
+            for a in [SHA1, SHA512] {
+                for s in &shapes() {
+                    for esn in [false, true] {
+                        let tx = ah(a, s, esn);
+                        tx.lock().tdb_rpl = 5;
+                        let m = chain(&[&s.packet(&payload)]);
+                        let arrived = s.arrived(&contents(&send(&tx, s, m).expect("sent")));
+                        let (skip, icv) = (s.skip(), s.skip() + a.ahlen());
+                        let covered = &s.covers(a, &payload, 5)[..skip];
+                        let mut rx = ah(a, s, esn);
+                        let mut taken = Vec::new();
+                        for bit in 0..arrived.len() * 8 {
+                            let (at, what) = (bit / 8, std::format!("{} bit {bit}", s.name));
+                            let mut bad = arrived.clone();
+                            bad[at] ^= 1 << (bit % 8);
+                            let mut h = bad[..skip].to_vec();
+                            let cooked = match s.v6() {
+                                false => massage_ip4(&mut h, false),
+                                true => massage_ip6(&mut h, false),
+                            };
+                            let m = chain(&[&bad[..icv - 3], &bad[icv - 3..]]);
+                            let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                            if at < skip && cooked == Ok(()) && h == covered {
+                                let m = got.unwrap_or_else(|| panic!("{what}: {moved:?}"));
+                                assert!(contents(&m) == s.delivered(&bad, &payload), "{what}");
+                                rx = ah(a, s, esn);
+                                taken.push(at);
+                                continue;
+                            }
+                            let why = match at {
+                                _ if cooked.is_err() => HDROPS,
+                                _ if at == skip + 1 => BADAUTHL,
+                                _ => BADAUTH,
+                            };
+                            assert!(got.is_none(), "{what}");
+                            assert_eq!(moved, [(why, 1)], "{what}");
+                            untouched(&rx);
+                        }
+
+                        // The bytes with a bit that may change, for the headers alone.
+                        taken.dedup();
+                        match s.name {
+                            // The service, the fragment's, the time to live, the checksum.
+                            "ipv4" => assert_eq!(taken, [1, 6, 7, 8, 10, 11]),
+                            // The version (the IP input's to check), the class, the flow, the
+                            // hop limit, and the zones.
+                            "ipv6" => assert_eq!(taken, [0, 1, 2, 3, 7, 10, 11, 26, 27]),
+                            // The option's type while it is one that changes, and its data.
+                            "ipv6 with options" => {
+                                assert_eq!(taken, [0, 1, 2, 3, 7, 10, 11, 42, 44, 45, 46, 47]);
+                            }
+                            // Nothing of a route that is at its end.
+                            "ipv6 with a route" => assert_eq!(taken, [0, 1, 2, 3, 7, 10, 11]),
+                            // Within the two options that are zeroed.
+                            _ => assert!(taken.iter().all(|b| *b < 12 || (24..38).contains(b))),
+                        }
+                    }
+                }
+            }
+            all_back();
+        }
+
+        #[test]
+        fn a_packet_cut_short_is_dropped() {
+            let _t = setup();
+            for s in &shapes() {
+                let (tx, rx) = (ah(SHA256, s, false), ah(SHA256, s, false));
+                let payload = pattern(9);
+                let m = send(&tx, s, chain(&[&s.packet(&payload)])).expect("sent");
+                let arrived = s.arrived(&contents(&m));
+                let skip = s.skip();
+                for len in skip..arrived.len() {
+                    let m = chain(&[&arrived[..len]]);
+                    let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                    let why = match len - skip {
+                        0..12 => HDROPS,
+                        12..28 => BADAUTHL,
+                        _ => BADAUTH,
+                    };
+                    assert!(got.is_none(), "{} {len}", s.name);
+                    assert_eq!(moved, [(why, 1)], "{} {len}", s.name);
+                    untouched(&rx);
+                }
+                // The packet itself, once.
+                assert!(receive(&rx, s, chain(&[&arrived])).is_some());
+                assert_eq!(rx.lock().tdb_rpl, 1);
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 17);
+                assert_eq!(rx.counter(TdbCounters::TdbIbytes), 17);
+                let m = chain(&[&arrived]);
+                let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                assert!(got.is_none() && moved == [(REPLAY, 1)]);
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 17);
+            }
+            all_back();
+        }
+
+        #[test]
+        fn extended_numbers_go_over_the_wrap_of_the_low_half() {
+            let _t = setup();
+            let s = &shapes()[0];
+            for a in [SHA1, SHA512] {
+                let (tx, rx) = (ah(a, s, true), ah(a, s, true));
+                tx.lock().tdb_rpl = 0x3_ffff_fffe;
+                rx.lock().tdb_rpl = 0x3_ffff_ff00;
+                let clear = s.packet(&pattern(40));
+                let sent: Vec<Vec<u8>> = (0..5)
+                    .map(|_| s.arrived(&contents(&send(&tx, s, chain(&[&clear])).expect("sent"))))
+                    .collect();
+                assert_eq!(tx.lock().tdb_rpl, 0x4_0000_0003);
+                // Late ones among them.
+                for i in [1usize, 3, 0, 2, 4] {
+                    assert!(receive(&rx, s, chain(&[&sent[i]])).is_some(), "{i}");
+                }
+                assert_eq!(rx.lock().tdb_rpl, 0x4_0000_0002);
+
+                // A receiver that takes the numbers for others, or for short ones, finds the
+                // authenticator wrong: the high half is under it.
+                let other = ah(a, s, true);
+                other.lock().tdb_rpl = 0x9_ffff_ff00;
+                let short = ah(a, s, false);
+                for (rx, m) in [(&other, &sent[1]), (&short, &sent[4])] {
+                    let (got, moved) = counted(&AHCOUNTERS, || receive(rx, s, chain(&[m])));
+                    assert!(got.is_none() && moved == [(BADAUTH, 1)]);
+                }
+            }
+
+            // Without them an SA sends the last number and then nothing (row 758 of
+            // `docs/OPENBSD_BUGS.md`): not a 0, which every window refuses.
+            let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
+            tx.lock().tdb_rpl = 0xffff_ffff;
+            let clear = s.packet(&pattern(40));
+            let m = send(&tx, s, chain(&[&clear])).expect("the last");
+            let m = chain(&[&s.arrived(&contents(&m))]);
+            assert!(receive(&rx, s, m).is_some());
+            for _ in 0..2 {
+                let (got, moved) = counted(&AHCOUNTERS, || send(&tx, s, chain(&[&clear])));
+                assert_eq!(got.err(), Some(Errno::EINVAL));
+                assert_eq!(moved, [(WRAP, 1), (OUTPUT, 1), (OBYTES, 40)]);
+            }
+
+            // Without a window it goes round, as in the C, for a peer that has none either.
+            let loose = || keyed(SHA1, &key(0xa5, 20), su(2), 0, false);
+            let (tx, other) = (loose(), loose());
+            tx.lock().tdb_rpl = 1 << 32;
+            let m = send(&tx, s, chain(&[&clear])).expect("sent");
+            let arrived = s.arrived(&contents(&m));
+            assert_eq!(arrived[28..32], [0; 4]);
+            assert!(receive(&other, s, chain(&[&arrived])).is_some());
+            let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, chain(&[&arrived])));
+            assert!(got.is_none() && moved == [(WRAP, 1)]);
+            drop(m);
+            all_back();
+        }
+
+        /// Without a window (`tdb_wnd` 0) every packet that verifies is taken, however old, and
+        /// the extended numbers count for nothing.
+        #[test]
+        fn an_sa_without_a_window_takes_a_packet_twice() {
+            let _t = setup();
+            let s = &shapes()[0];
+            let k = key(1, SHA256.key);
+            let sa = || keyed(SHA256, &k, su(2), 0, true);
+            let (tx, rx) = (sa(), sa());
+            tx.lock().tdb_rpl = 0x7_0000_0000;
+            let clear = s.packet(&pattern(40));
+            let sent = contents(&send(&tx, s, chain(&[&clear])).expect("sent"));
+            assert_eq!(sent, s.sealed(SHA256, &k, &clear, 0x7_0000_0000, false));
+            let arrived = s.arrived(&sent);
+            for _ in 0..2 {
+                let m = receive(&rx, s, chain(&[&arrived])).expect("received");
+                assert_eq!(contents(&m), s.delivered(&arrived, &pattern(40)));
+            }
+            assert_eq!(rx.lock().tdb_rpl, 1);
+            all_back();
+        }
+
+        /// The hard limit of bytes ends the SA at a packet of its peer's, and only at one (U1,
+        /// row 750 of `docs/OPENBSD_BUGS.md`).
+        #[test]
+        fn the_byte_lifetime_ends_the_sa_at_a_packet_that_verified() {
+            let _t = setup();
+            let s = &shapes()[0];
+            let limited = |soft, hard| {
+                let tdb = net(|net| {
+                    let tdb = put(net, SPI, 1, 2, IPPROTO_AH);
+                    let n = tdb.n.get_mut(net);
+                    (n.tdb_soft_bytes, n.tdb_exp_bytes, n.tdb_wnd) = (soft, hard, 64);
+                    tdb.lock().set_flags(TDBF_BYTES | TDBF_SOFT_BYTES);
+                    tdb
+                });
+                init(&tdb, SHA1.id, &key(0xa5, SHA1.key)).expect("set up");
+                tdb
+            };
+            expired();
+
+            // 60 bytes of payload count as 68 (row 821): soft at the first, hard at the second.
+            let clear = s.packet(&pattern(60));
+            let (tx, rx) = (ah(SHA1, s, false), limited(61, 130));
+            let arrived: Vec<Vec<u8>> = (0..2)
+                .map(|_| s.arrived(&contents(&send(&tx, s, chain(&[&clear])).expect("sent"))))
+                .collect();
+            let mut forged = arrived[1].clone();
+            forged[50] ^= 1;
+            for _ in 0..5 {
+                assert!(receive(&rx, s, chain(&[&forged])).is_none());
+            }
+            assert_eq!(expired(), [], "a forger does not end an SA");
+            assert!(receive(&rx, s, chain(&[&arrived[0]])).is_some());
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_SOFT)]);
+            assert!(!rx.has_flags(TDBF_DELETED));
+            let m = chain(&[&arrived[1]]);
+            let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+            assert!(got.is_none() && moved == [(IBYTES, 68)]);
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
+            assert!(rx.has_flags(TDBF_DELETED));
+
+            // And the sender's side, which counts the payload alone.
+            let tx = limited(60, 120);
+            assert!(send(&tx, s, chain(&[&clear])).is_ok());
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_SOFT)]);
+            let (got, moved) = counted(&AHCOUNTERS, || send(&tx, s, chain(&[&clear])));
+            assert_eq!(got.err(), Some(Errno::EINVAL));
+            assert_eq!(moved, [(OUTPUT, 1), (OBYTES, 60)]);
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
+            drop((tx, rx));
+            all_back();
+        }
+
+        #[test]
+        fn a_packet_too_big_for_its_family_is_refused() {
+            let _t = setup();
+            for (s, skip) in [(&shapes()[0], 20), (&shapes()[2], 40)] {
+                let tdb = ah(SHA256, s, false);
+                let most = IP_MAXPACKET - SHA256.ahlen() - skip;
+                let big = |len: usize| {
+                    let m = s.packet(&vec![7; len]);
+                    chain(&[&m[..skip], &m[skip..30_000], &m[30_000..]])
+                };
+                let m = send(&tdb, s, big(most)).expect("the biggest");
+                assert_eq!(plen(&m) as usize, IP_MAXPACKET);
+                drop(m);
+                let m = big(most + 1);
+                let (got, moved) = counted(&AHCOUNTERS, || send(&tdb, s, m));
+                assert_eq!(got.err(), Some(Errno::EMSGSIZE));
+                assert_eq!(moved, [(OUTPUT, 1), (TOOBIG, 1)]);
+                assert_eq!(tdb.lock().tdb_rpl, 2, "no number spent");
+            }
+            all_back();
+        }
+
+        /// What no SA of the tables is: one of another family, and one without an algorithm.
+        #[test]
+        fn an_sa_that_is_not_whole_passes_nothing() {
+            let _t = setup();
+            let s = &shapes()[0];
+            let clear = s.packet(&pattern(40));
+            let tdb = ah(SHA1, s, false);
+            net(|net| tdb.n.get_mut(net).tdb_dst = SockaddrUnion::new());
+            let (got, moved) = counted(&AHCOUNTERS, || send(&tdb, s, chain(&[&clear])));
+            assert_eq!(got.err(), Some(Errno::EPFNOSUPPORT));
+            assert_eq!(moved, [(NOPF, 1), (OUTPUT, 1)]);
+            assert_eq!(tdb.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+
+            let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_AH));
+            let (got, moved) = counted(&AHCOUNTERS, || send(&tdb, s, chain(&[&clear])));
+            assert_eq!(got.err(), Some(Errno::EINVAL));
+            assert_eq!(moved, [(AHNOXFORM, 1), (OUTPUT, 1)]);
+            let (got, moved) = counted(&AHCOUNTERS, || receive(&tdb, s, chain(&[&clear])));
+            assert!(got.is_none() && moved == [(AHNOXFORM, 1)]);
+
+            // Nor does an offset outside the headers, which no caller has, name a protocol.
+            let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
+            let m = send(&tx, s, chain(&[&clear])).expect("sent");
+            let arrived = s.arrived(&contents(&m));
+            drop(m);
+            for protoff in [-1, 20] {
+                let (got, moved) = counted(&AHCOUNTERS, || {
+                    shared(|net| AhXform.input(chain(&[&arrived]), &rx, 20, protoff, net))
+                });
+                assert!(got.is_none() && moved.contains(&(HDROPS, 1)));
+            }
+            all_back();
+        }
+
+        /// Runs `f` again and again, each time with one more allocation granted before one is
+        /// refused, of each pool and of the pages of `malloc(9)`, until it needs no more. `f`
+        /// says whether it went through; it is given what will be refused and what to call when
+        /// the refusals are to begin, and calls [`fed`] when they are to end.
+        fn starved(mut f: impl FnMut(&str, &dyn Fn()) -> bool) {
+            for what in ["mbufpl", "mcl2k", "cryptop", "pages"] {
+                let mut granted = 0;
+                while !f(what, &|| match what {
+                    "pages" => fail_pages(granted, 1),
+                    pool => fail_pool_after(pool, granted, 1),
+                }) {
+                    granted += 1;
+                }
+                assert!(granted > 0 || matches!(what, "mbufpl" | "mcl2k"), "{what}");
+            }
+        }
+
+        fn fed() {
+            fail_pool("", 0);
+            fail_pages(0, 0);
+        }
+
+        /// Every allocation a packet to send makes, refused in turn: the packet is dropped and
+        /// counted once, nothing leaks, whoever has its cluster too keeps its bytes, and the
+        /// number spent is never sent again.
+        #[test]
+        fn a_packet_to_send_without_memory_is_dropped() {
+            let _t = setup();
+            for s in &shapes() {
+                let (tx, rx) = (ah(SHA256, s, false), ah(SHA256, s, false));
+                let xdata = malloc_out(M_XDATA);
+                for (len, cut, share) in [
+                    (40usize, 0usize, false),
+                    (40, s.skip(), false),
+                    // The headers in two mbufs.
+                    (1400, s.skip() - 2, false),
+                    (1400, 0, true),
+                ] {
+                    let payload = pattern(len);
+                    let clear = s.packet(&payload);
+                    starved(|what, refuse| {
+                        let mut m = chain(&[&clear[..cut], &clear[cut..]]);
+                        let other =
+                            share.then(|| m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).unwrap());
+                        refuse();
+                        let (got, moved) = counted(&AHCOUNTERS, || send(&tx, s, m));
+                        fed();
+                        if let Some(other) = other {
+                            assert!(contents(&other) == clear);
+                        }
+                        let e = match got {
+                            Ok(m) => {
+                                let arrived = s.arrived(&contents(&m));
+                                let m = receive(&rx, s, chain(&[&arrived]));
+                                let m = m.expect("a number never sent");
+                                assert!(contents(&m) == s.delivered(&arrived, &payload));
+                                return true;
+                            }
+                            Err(e) => e,
+                        };
+                        assert_eq!(e, Errno::ENOBUFS);
+                        let counts = |c| moved.contains(&(c, 1));
+                        assert!(counts(HDROPS) != counts(CRYPTO), "{what}: {moved:?}");
+                        assert!(what == "pages" || counts(CRYPTO) == (what == "cryptop"));
+                        all_back();
+                        assert_eq!(malloc_out(M_XDATA), xdata);
+                        false
+                    });
+                }
+            }
+            all_back();
+        }
+
+        /// The same of a received packet, whose cluster another holder has too.
+        #[test]
+        fn a_received_packet_without_memory_is_dropped() {
+            let _t = setup();
+            for s in &shapes() {
+                let tx = ah(SHA256, s, false);
+                let payload = pattern(1000);
+                let m = send(&tx, s, chain(&[&s.packet(&payload)])).expect("sent");
+                let arrived = s.arrived(&contents(&m));
+                drop(m);
+                starved(|what, refuse| {
+                    let rx = ah(SHA256, s, false);
+                    let xdata = malloc_out(M_XDATA);
+                    let mut m = chain(&[&arrived]);
+                    let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+                    assert!(m.is_readonly(), "shared");
+                    refuse();
+                    let mut moved = Vec::new();
+                    let (got, noxform) = counted(&IPSEC_COUNTERS, || {
+                        let (got, ahs) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                        moved = ahs;
+                        got
+                    });
+                    fed();
+                    assert!(contents(&other) == arrived, "the other holder's bytes");
+                    drop(other);
+                    assert_eq!(malloc_out(M_XDATA), xdata);
+                    if let Some(m) = got {
+                        assert!(contents(&m) == s.delivered(&arrived, &payload));
+                        return true;
+                    }
+                    assert_eq!(noxform, []);
+                    let counts = |c| moved.contains(&(c, 1));
+                    assert!(counts(HDROPS) != counts(CRYPTO), "{what}: {moved:?}");
+                    assert!(what == "pages" || counts(CRYPTO) == (what == "cryptop"));
+                    all_back();
+                    false
+                });
+            }
+            all_back();
+        }
+
+        /// A session the framework does not have (any more): `ipsec_noxform`, both ways.
+        #[test]
+        fn a_request_that_fails_drops_the_packet() {
+            let _t = setup();
+            for s in &shapes() {
+                let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
+                let clear = s.packet(&pattern(40));
+                let m = send(&tx, s, chain(&[&clear])).expect("sent");
+                let m = chain(&[&s.arrived(&contents(&m))]);
+                for tdb in [&tx, &rx] {
+                    let sid = shared(|net| tdb.n.get(net).tdb_cryptoid.load(Ordering::Relaxed));
+                    assert_eq!(crypto_freesession(sid), Ok(()));
+                }
+                let (got, moved) = counted(&IPSEC_COUNTERS, || receive(&rx, s, m));
+                assert!(got.is_none() && moved == [(NOXFORM, 1)]);
+                untouched(&rx);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || send(&tx, s, chain(&[&clear])));
+                assert_eq!(got.err(), Some(Errno::ENOENT));
+                assert_eq!(moved, [(NOXFORM, 1)]);
+            }
+            all_back();
+        }
+
+        /// enc(4) gets the packet as it was, `M_AUTH` in the network's byte order (row 752 of
+        /// `docs/OPENBSD_BUGS.md`).
+        #[test]
+        fn enc_is_told_what_protects_a_packet() {
+            let t = setup();
+            let (_, tap) = enc_tapped(&t, 0);
+            let s = &shapes()[1];
+            let clear = s.packet(&pattern(40));
+            drop(send(&ah(SHA1, s, false), s, chain(&[&clear])).expect("sent"));
+            let mut want = vec![0, 0, 0, 2];
+            want.extend(SPI.to_be_bytes());
+            want.extend(u32::from(M_AUTH).to_be_bytes());
+            want.extend(&clear);
+            assert_eq!(tap.packets(), [want]);
+            drop(tap);
+            all_back();
+        }
+
+        #[test]
+        fn init_takes_what_the_c_takes() {
+            let _t = setup();
+            let try_init = |a: u8, len: usize| {
+                let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_AH));
+                let r = init(&tdb, a, &key(2, len));
+                shared(|net| {
+                    let n = tdb.n.get(net);
+                    let sid = n.tdb_cryptoid.load(Ordering::Relaxed);
+                    assert_eq!(n.tdb_xform.is_some(), r.is_ok());
+                    assert_eq!(n.tdb_authalgxform.is_some(), r.is_ok());
+                    assert_eq!(sid != 0, r.is_ok());
+                    assert_eq!(n.tdb_amxkey.is_some(), r.is_ok());
+                    if let Some(k) = &n.tdb_amxkey {
+                        assert_eq!(**k, key(2, len));
+                    }
+                    assert!(n.tdb_encalgxform.is_none() && n.tdb_emxkey.is_none());
+                });
+                r
+            };
+            for id in 0..=u8::MAX {
+                let known = ALGS.iter().find(|a| a.id == id);
+                for len in 0..80 {
+                    let want = match known {
+                        Some(a) if a.key == len => Ok(()),
+                        _ => Err(Errno::EINVAL),
+                    };
+                    assert_eq!(try_init(id, len), want, "{id} with {len} bytes");
+                }
+            }
+
+            // A cipher asked for with it is nothing to AH.
+            let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_AH));
+            let k = key(2, 20);
+            let ii = IpsecInit {
+                ii_encalg: SADB_EALG_NULL,
+                ii_enckey: &k,
+                ii_authalg: SHA1.id,
+                ii_authkey: &k,
+                ..IpsecInit::default()
+            };
+            assert_eq!(net(|net| tdb_init(net, &tdb, XF_AH, &ii)), Ok(()));
+            shared(|net| assert!(tdb.n.get(net).tdb_emxkey.is_none()));
+        }
+
+        /// Row 754 of `docs/OPENBSD_BUGS.md`: an SA whose session could not be made has no
+        /// transform to end it. The C's then ends session 0, which counts one off the first
+        /// driver's.
+        #[test]
+        fn a_failed_session_leaves_the_sa_and_the_driver_alone() {
+            let _t = setup();
+            let s = &shapes()[0];
+            let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
+            // The driver has SHA1 no more, for a new session.
+            assert_eq!(crypto_unregister(0, CRYPTO_SHA1_HMAC), Ok(()));
+            keys_dropped();
+            let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_AH));
+            for _ in 0..5 {
+                assert_eq!(init(&tdb, SHA1.id, &key(2, 20)), Err(Errno::EINVAL));
+                assert_eq!(keys_dropped(), [(20, true)], "wiped");
+            }
+            shared(|net| {
+                let n = tdb.n.get(net);
+                assert!(n.tdb_xform.is_none() && n.tdb_authalgxform.is_none());
+                assert!(n.tdb_amxkey.is_none() && tdb.lock().tdb_rpl == 0);
+            });
+            drop(tdb);
+
+            let clear = s.packet(&pattern(40));
+            let m = send(&tx, s, chain(&[&clear])).expect("the old sessions work");
+            assert!(receive(&rx, s, chain(&[&s.arrived(&contents(&m))])).is_some());
+            drop(m);
+
+            // Both still count: the slot of a driver that left is free with the last of them.
+            assert_eq!(
+                crypto_unregister(0, CRYPTO_ALGORITHM_MAX as i32 + 1),
+                Ok(())
+            );
+            drop(tx);
+            assert_eq!(crypto_get_driverid(0), Ok(1));
+            drop(rx);
+            assert_eq!(crypto_get_driverid(0), Ok(0));
+            all_back();
+        }
+
+        #[test]
+        fn the_key_is_wiped_and_the_session_ends_with_the_sa() {
+            let _t = setup();
+            for a in ALGS {
+                let tdb = ah(a, &shapes()[0], true);
+                let sid = shared(|net| tdb.n.get(net).tdb_cryptoid.load(Ordering::Relaxed));
+                assert_ne!(sid, 0);
+                keys_dropped();
+                drop(tdb);
+                assert_eq!(keys_dropped(), [(a.key, true)], "{a:?}");
+                assert_eq!(crypto_freesession(sid), Err(Errno::EINVAL), "ended");
+            }
+        }
     }
 }
 /* </TESTS> */

@@ -93,8 +93,10 @@
 //! authenticates the payload of a packet to send, with the padding ([`esp_padding`]) and the
 //! trailer ([`esp_trailer`]) it asks for, and undoes it for a received one that proves to be its
 //! peer's; and ESP's counters. And what the three transforms share, ESP's, AH's and IPComp's:
-//! their crypto sessions ([`ipsec_newsession`], [`ipsec_freesession`]), the anti-replay window ([`checkreplaywindow`], [`ipsec_check_replay`]) and the
-//! number of an outgoing packet ([`ipsec_next_seq`]), the comparison of an authenticator
+//! the HMACs PF_KEY names ([`ipsec_hmac`]), their crypto sessions ([`ipsec_newsession`],
+//! [`ipsec_freesession`]), the anti-replay window ([`checkreplaywindow`],
+//! [`ipsec_check_replay`]) and the number of an outgoing packet ([`ipsec_next_seq`]), the
+//! comparison of an authenticator
 //! ([`ipsec_icv_matches`]), a crypto request run over a packet ([`ipsec_crypt`]) and again when
 //! its session moved ([`ipsec_crypto_invoke`]), the copy of a packet with a shared cluster
 //! ([`ipsec_unshare`]), the room for a header or a trailer ([`ipsec_makespace`]), the removal of
@@ -175,7 +177,8 @@
 //!   and makes the session next, and writes the SA last. A key is a `SaKey`, wiped when it is
 //!   dropped, so no error path has one to remember.
 //! - The two descriptors of a request are built by one function each, for both directions
-//!   (the C writes them four times).
+//!   (the C writes them four times); the list of the HMACs, which `ah_init` has too, is
+//!   [`ipsec_hmac`].
 //! - The authenticator computed for a received packet is compared through a copy that is wiped
 //!   (the C leaves it on the stack): for a forged packet it is the right answer.
 //! - The three bytes `esp_trailer` reads are decrypted plaintext, copied to the caller's stack;
@@ -481,7 +484,7 @@ pub fn ipsec_freesession(n: &mut TdbN) -> Result<(), Errno> {
 }
 
 /// The bits of `key`, as crypto(9) counts them. No key is longer than an algorithm's.
-fn klen(key: &[u8]) -> i32 {
+pub(crate) fn klen(key: &[u8]) -> i32 {
     key.len() as i32 * 8
 }
 
@@ -501,8 +504,9 @@ fn esp_cipher(alg: u8) -> Option<&'static EncXform> {
     })
 }
 
-/// The authenticator PF_KEY names `alg`, if ESP has it.
-fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
+/// The HMAC PF_KEY names `alg`: AH's authenticators, all of them, and ESP's but for the ones
+/// of its combined modes.
+pub fn ipsec_hmac(alg: u8) -> Option<&'static AuthHash> {
     Some(match alg {
         SADB_AALG_MD5HMAC => &auth_hash_hmac_md5_96,
         SADB_AALG_SHA1HMAC => &auth_hash_hmac_sha1_96,
@@ -510,11 +514,18 @@ fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
         SADB_X_AALG_SHA2_256 => &auth_hash_hmac_sha2_256_128,
         SADB_X_AALG_SHA2_384 => &auth_hash_hmac_sha2_384_192,
         SADB_X_AALG_SHA2_512 => &auth_hash_hmac_sha2_512_256,
+        _ => return None,
+    })
+}
+
+/// The authenticator PF_KEY names `alg`, if ESP has it.
+fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
+    Some(match alg {
         SADB_X_AALG_AES128GMAC => &auth_hash_gmac_aes_128,
         SADB_X_AALG_AES192GMAC => &auth_hash_gmac_aes_192,
         SADB_X_AALG_AES256GMAC => &auth_hash_gmac_aes_256,
         SADB_X_AALG_CHACHA20POLY1305 => &auth_hash_chacha20_poly1305,
-        _ => return None,
+        _ => return ipsec_hmac(alg),
     })
 }
 
