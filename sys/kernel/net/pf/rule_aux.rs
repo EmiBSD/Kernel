@@ -107,8 +107,8 @@
 //!   (`pf.c:7576`). Its one caller passes the descriptor's (`pf.c:5004`), which
 //!   `pf_setup_pdesc` has checked against the packet.
 //! - `PfRuleActions::log` is written only with the `pflog` feature, as the C's `NPFLOG > 0`
-//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is off
-//!   until the kernel's pflog(4) (N8.5i).
+//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is on by
+//!   default since the kernel's pflog(4) (N8.5i).
 //!
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
