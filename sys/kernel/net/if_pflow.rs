@@ -86,10 +86,12 @@
 //! - The templates' timer is set before their packet is built; in the C a failed allocation
 //!   returns first, and no template is sent again until the next request (row 694).
 //! - The templates' timeout sends nothing on an interface that has gone back to version 5; in
-//!   the C one that was already running sends them once more, to a version 5 collector.
+//!   the C one that was already running then sends them, and sets itself again: a version 5
+//!   collector gets them every 30 seconds until the next request (row 692).
 //! - A record for which the packet cannot grow (no mbuf) is taken off, counted in
 //!   `pflow_onomem` and not in `pflow_flows`; the C ignores the failure of `m_copyback`, counts
-//!   the record and sends a packet that is shorter than its headers say.
+//!   the record and sends a packet that is shorter than its headers say. Only an IPv6
+//!   packet after a negative MTU outgrows its cluster and asks for one (rows 694 and 696).
 //! - The addresses are members, not allocations: the `ENOMEM` of `pflow_set` is gone.
 //! - A state without its two keys (none reaches pflow: `pf_state_insert` attached both) exports
 //!   nothing; the C follows the null pointer.
@@ -2782,6 +2784,46 @@ mod tests {
         assert_eq!(r, Err(Errno::ENOBUFS));
         assert!(sc.sc_tmo_tmpl.pending());
         assert!(datagrams(sc).is_empty());
+    }
+
+    /// Only an IPv6 packet after a negative MTU outgrows its cluster (30 records of 78 bytes):
+    /// a record that finds no mbuf there leaves nothing of itself, and the next ones follow the
+    /// last whole one (row 694).
+    #[test]
+    fn a_record_that_outgrows_the_cluster_without_an_mbuf_is_lost_whole() {
+        const SIZE: usize = size_of::<PflowIpfixFlow6>();
+        let (_g, _p) = setup();
+        let _em = wire();
+        let sc = collector(0, 10);
+        assert_eq!(mtu(&sc.sc_if, -1), Ok(()));
+        assert_eq!(sc.sc_mtx.lock().max6, 30);
+        let st = Flow {
+            bytes: [9, 0],
+            ..Flow::default()
+        }
+        .state(Ends([[7; 16], [8; 16]], [1, 2], AF_INET6));
+        let fit = (MCLBYTES - PFLOW_SET_HDRLEN) / SIZE;
+        assert_eq!(fit, 26);
+        for _ in 0..fit {
+            export_pflow(&st);
+        }
+        let before = stats();
+        fail_pool("mbufpl", 1);
+        export_pflow(&st);
+        fail_pool("mbufpl", 0);
+        assert_eq!(stats(), [before[0], before[1], before[2] + 1, before[3]]);
+        for _ in 0..2 {
+            export_pflow(&st);
+        }
+        let sent = flushed(sc);
+        assert_eq!(sent.len(), 1);
+        let d = &sent[0];
+        assert_eq!(d.len(), 20 + (fit + 2) * SIZE);
+        assert_eq!(usize::from(be16(d, 2)), d.len());
+        assert_eq!(usize::from(be16(d, 18)), d.len() - 16);
+        let mut records = d[20..].chunks(SIZE);
+        let first = records.next().expect("a record");
+        assert!(records.all(|r| r == first));
     }
 
     /// The task's work, end to end: the start-up templates in a UDP datagram on the
