@@ -30,6 +30,7 @@ use core::cell::{Cell, RefCell};
 use std::vec::Vec;
 
 use crate::cpu::sig::{SigDelivery, SigreturnError};
+use crate::vm::pmap::Pmap;
 use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::Siginfo;
 use sysdefs::sig::signal::{Sig, Sigset};
@@ -131,9 +132,10 @@ pub(crate) fn proc_regs() -> (usize, usize) {
     USER_REGS.with(Cell::get)
 }
 
-/// `setregs`' frame writes: this test thread's "trap frame" holds the entry point and the
-/// stack pointer (what [`proc_pc`] and [`proc_stack`] read back).
-pub(crate) fn set_exec_regs(sp: usize, entry: usize) {
+/// `setregs`: this test thread's "trap frame" holds the entry point and the stack pointer
+/// (what [`proc_pc`] and [`proc_stack`] read back). The host has no branch target
+/// identification and no FP state of a thread: `pm` and `btcfi` are not used.
+pub(crate) fn set_exec_regs(_pm: &Pmap, sp: usize, entry: usize, _btcfi: bool) {
     USER_REGS.with(|c| c.set((entry, sp)));
 }
 

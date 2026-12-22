@@ -113,8 +113,8 @@
 //! ## Redesign
 //! - N3.1: the pmap is `hal`'s (`hal::vm::pmap`, through `machine::pmap`). The facts LZ wrote
 //!   into the pmap's statics before `pmap_bootstrap` (`PMAP_DIRECT_BASE`/`END`,
-//!   `PMAP_KERNEL_IMAGE_START`/`END`/`PHYS_OFF`) are its `BootstrapParams`; `setregs` sets
-//!   the pmap's branch-target guard through `Pmap::set_guarded`. N3.1 commit 8: the image's
+//!   `PMAP_KERNEL_IMAGE_START`/`END`/`PHYS_OFF`) are its `BootstrapParams`; `setregs` set
+//!   the pmap's branch-target guard (`hal::cpu::trap::set_exec_regs` since N8.9b). N3.1 commit 8: the image's
 //!   section bounds (`__text_start`, `_etext`, `__rodata_start`, `_erodata`, `__data_start`,
 //!   `_end`) go in `KernelImage`, for the pmap to map the image by section.
 //! - N6.8 (the user's decision of 2026-11-15): `cpu_startup` prints the release's code name
@@ -136,8 +136,8 @@
 //! - Decision 56's U8 (E1): `setregs`' five writes of the running thread's trap frame through
 //!   the raw `pcb_tf` (an `unsafe` block outside every borrow of the frame) are
 //!   `hal::cpu::trap::set_exec_regs`, one borrow of `hal`'s `UserFrame`: the frame's
-//!   uniqueness no longer rests on `bsd`'s call graph. The pmap's guard bit and the FPU reset
-//!   stay here.
+//!   uniqueness no longer rests on `bsd`'s call graph. N8.9b (U7b): the pmap's guard bit and
+//!   the FP state's reset (this file's `write_bytes` of the pcb's block) are that call's too.
 //! - N7.2b2a: the boot protocol's start asked the kernel's psci(4) for the conduit and the
 //!   `CPU_ON` id and made the call with `cpufunc.rs`'s own firmware instructions. N7.2c c1:
 //!   the secondary CPUs start through `hal::cpu::start` (the kernel's `cpu(4)`, `kernel::dev::arm64::cpu::cpu_start_secondary`),
@@ -181,7 +181,6 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use crate::sys::staticcell::StaticCell;
 
 use crate::arch::arm64::arm64::autoconf::BOOTMAC;
-use crate::arch::arm64::arm64::fpu::fpu_drop;
 use crate::arch::arm64::arm64::locore0::DIRECT_BASE;
 use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::bootconfig::Arm64Bootparams;
@@ -193,12 +192,10 @@ use crate::arch::arm64::include::cpu::{
 };
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::{PAGE_MASK, PAGE_SIZE};
-use crate::arch::arm64::include::pcb::{PCB_FPU, PCB_SVE};
 use crate::arch::arm64::include::pte::{
     ATTR_AF, ATTR_PXN, ATTR_UXN, L1_BLOCK, L1_SHIFT, L2_SIZE, Ln_ENTRIES, PTE_ATTR_WB, SH_INNER,
     attr_idx, attr_sh,
 };
-use crate::arch::arm64::include::reg::Fpreg;
 use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::cfdrivers::pluart_init_cons;
@@ -1139,27 +1136,17 @@ fn memreg_remove(m: &mut Memreg, reg: &FdtReg) {
 /// `setregs`: clear registers on exec: `p` returns to EL0 at the entry point with the stack
 /// at `stack`.
 pub fn setregs(p: &Proc, pack: &ExecPackage<'_>, stack: Vaddr, _arginfo: &PsStrings) {
-    let pm = p.vmspace().vm_map.pmap();
-    let pcb = p.pcb();
-
-    // `pm_guarded`: ATTR_GP on the process's executable mappings unless the binary opted out.
-    pm.set_guarded(pack.ep_flags & EXEC_NOBTCFI == 0);
-
-    // pm_apiakey/apdakey/apibkey/apdbkey/apgakey and pmap_setpauthkeys: pointer
-    // authentication (M7; QEMU's default virt CPU has none).
-
-    // If we were using the FPU, forget about it.
-    // SAFETY: the thread's own pcb, with no reference to the FP state alive.
-    unsafe { ptr::write_bytes(pcb.pcb_fpstate.get().cast::<u8>(), 0, size_of::<Fpreg>()) };
-    pcb.pcb_flags
-        .set(pcb.pcb_flags.get() & !(PCB_FPU | PCB_SVE));
-    fpu_drop();
-
-    // The frame cleared, sp, lr and elr the entry point, EL0 with DIT: `hal`'s, on the
-    // running thread's frame, in one borrow (decision 56's U8), which is `p`'s: every caller
-    // execs the running thread (`kern_exec`'s `sys_execve`).
+    // The guard of the process's executable mappings unless the binary opted out, the FP state
+    // forgotten, and the frame cleared, sp, lr and elr the entry point, EL0 with DIT: `hal`'s,
+    // on the running thread, which is `p`: every caller execs the running thread
+    // (`kern_exec`'s `sys_execve`).
     crate::kassert!(ptr::from_ref(p).addr() == hal::cpu::thread::current_addr());
-    hal::cpu::trap::set_exec_regs(stack.as_usize(), pack.ep_entry);
+    hal::cpu::trap::set_exec_regs(
+        p.vmspace().vm_map.pmap(),
+        stack.as_usize(),
+        pack.ep_entry,
+        pack.ep_flags & EXEC_NOBTCFI == 0,
+    );
 }
 
 /// `cpu_startup`: machine-dependent startup code (see the module's deviations).
