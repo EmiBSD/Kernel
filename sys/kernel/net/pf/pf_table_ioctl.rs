@@ -75,6 +75,10 @@
 //! - A table that a request queued and that went with another of the same request (the main
 //!   ruleset's table, left by the last anchored one that named it) is passed over: the C
 //!   reads and writes it after its `pool_put` (`docs/OPENBSD_BUGS.md` 511).
+//! - An anchored table outlives its root when one request made it and activated the root,
+//!   whose new flags `pfr_add_tables` reads before the root is an anchor's (kept). What the C
+//!   then does with the root after its `pool_put` is nothing here: the anchored table's handle
+//!   keeps it, off the tree and empty (`docs/OPENBSD_BUGS.md` 552).
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
 //!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
 //! - A replace or a commit that changes the negation of some addresses turns those entries and
@@ -1640,7 +1644,9 @@ pub(super) fn pfr_setflags_ktable(w: &mut PfWrite, kt: &PfrKtableRef, mut newf: 
             let refs = &root.run.get(&**w).pfrkt_refcnt[PFR_REFCNT_ANCHOR];
             let n = refs.get() - 1;
             refs.set(n);
-            if n == 0 {
+            // A root that went before its last anchored table is off the tree already
+            // (`docs/OPENBSD_BUGS.md` 552); the handle kept it.
+            if n == 0 && root.pfrkt_tree.is_linked() {
                 // One level: a root has no root.
                 pfr_setflags_ktable(w, root, root.pfrkt_flags.get() & !PFR_TFLAG_REFDANCHOR);
             }
@@ -3399,6 +3405,40 @@ mod tests {
         locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
     }
 
+    /// `docs/OPENBSD_BUGS.md` 552: a request that activates a root and makes its first anchored
+    /// table leaves the root without `PFR_TFLAG_REFDANCHOR`, as the C; the root then goes first,
+    /// and the anchored table goes after it.
+    #[test]
+    fn an_anchored_table_goes_after_a_root_that_lost_its_flag() {
+        let _g = setup();
+        let persist = PFR_TFLAG_PERSIST;
+        let (an, main) = (table("r", "an", 0), table("r", "", 0));
+        let pair = [table("r", "", persist), table("r", "an", persist)];
+        // A rule names the table before there is one.
+        let rule = locked(|w| {
+            let rs = pf_main_ruleset().unwrap();
+            pfr_attach_table(w, rs, b"r", PR_WAITOK).unwrap()
+        });
+        assert_eq!(rule.pfrkt_flags.get(), PFR_TFLAG_REFERENCED);
+        assert_eq!(add_tables(&pair), 1);
+        let active = PFR_TFLAG_ACTIVE | persist;
+        assert_eq!(rule.pfrkt_flags.get(), active | PFR_TFLAG_REFERENCED);
+        add_with(&main, &[addr4([10, 0, 0, 1], 32, false)], 0).unwrap();
+
+        assert_eq!(del_tables(&[main]), Ok(1));
+        locked(|w| pfr_detach_table(w, &rule));
+        drop(rule);
+        assert!(lookup(&main).is_none(), "gone with its rule");
+        // The anchored one is there, and inactive it finds nothing in the root it had.
+        let kt = lookup(&an).unwrap();
+        assert_eq!(kt.pfrkt_flags.get(), active);
+        kt.pfrkt_flags.set(PFR_TFLAG_REFERENCED);
+        assert!(!pfr_match_addr(&kt, &pf4([10, 0, 0, 1]), AF_INET));
+        kt.pfrkt_flags.set(active);
+        drop(kt);
+        assert_eq!(del_tables(&[an]), Ok(1));
+        assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
+        locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
     }
 
     /// The weights of a table with costs: the greatest and the common one follow what is in
