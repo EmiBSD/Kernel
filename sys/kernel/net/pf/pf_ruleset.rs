@@ -74,6 +74,15 @@
 //! makes the anchor and counts the call, [`pf_anchor_copyout`] gives the name back, and
 //! [`pf_remove_anchor`] is the call's end. Until N8.7 `bsd`'s file runs.
 //!
+//! Each call ends exactly once. A rule that took one gives it up in `pf_rm_rule` alone (N8.5e's
+//! run 2), when it is off its queue and its last state and source node are gone, as the C's
+//! (`pf_ioctl.c:384-410`). A rule lives here to its last handle, and dropping a handle, the
+//! last one too, ends no call: a rule dropped without its `pf_rm_rule` leaves `refcnt` raised,
+//! and the anchor on the trees for ever. A call no rule has taken yet (`DIOCADDRULE` or
+//! `DIOCCHANGERULE` failing before the rule is made) is ended by whoever holds the
+//! [`PfAnchorCall`]. The rule keeps its handle of the anchor after the end, so the anchor's
+//! item can outlive the call, off the trees; ending the call twice would take another rule's.
+//!
 //! ## Redesign
 //! - The two trees share one parked reference, the one the C's `refcnt_init` counts for them.
 //! - `pf_init_ruleset(ruleset)`: an anchor's own ruleset is made with it (`PfRuleset::new`);
@@ -456,7 +465,8 @@ pub fn pf_anchor_copyout(
 }
 
 /// `pf_remove_anchor`: ends a rule's call of `anchor`, and takes the anchor off the trees when
-/// that left it empty. A count that is not there is logged and changes nothing.
+/// that left it empty. A count that is not there is logged and changes nothing. Once for a
+/// call, by `pf_rm_rule`, or by the maker of a call no rule took (the module's documentation).
 pub fn pf_remove_anchor(w: &mut PfWrite, anchor: &PfAnchorRef) {
     let refcnt = &anchor.run.get(&**w).refcnt;
     if refcnt.get() <= 0 {

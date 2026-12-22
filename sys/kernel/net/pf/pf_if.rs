@@ -185,9 +185,16 @@ pub fn pfi_kif_free(kif: Option<PfiKifNew>) {
     drop(kif);
 }
 
-/// `pfi_initialize`: the kifs' pool, the address buffer and the kif of `all`, once. Takes
-/// `PF_LOCK` for the tree the first time (the C takes no lock here: its one first call is at
-/// boot, on one thread) and nothing later; the caller does not hold it.
+/// `pfi_initialize`: the kifs' pool, the address buffer and the kif of `all`, once.
+///
+/// It takes `PF_LOCK` itself, for the tree, the first time, and nothing later, so it is
+/// called before the lock is taken. The C's takes none: `pfattach` calls it without
+/// (`pf_ioctl.c:237`), `pfi_attach_ifnet` and `pfi_attach_ifgroup` with `PF_LOCK` held
+/// (`pf_if.c:308-310`, `:355-357`), so two first calls of theirs wait for each other. Here
+/// two at once would both make the pool, and the second is a `panic(9)`. That cannot happen
+/// while the first call is made at boot, on the one thread that attaches the first
+/// interface or group and runs `pfattach`; a caller that could be the first elsewhere may
+/// not be added.
 pub fn pfi_initialize() {
     if PFI_ALL.is_set() {
         return;
