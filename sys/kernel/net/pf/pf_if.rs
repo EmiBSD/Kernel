@@ -86,7 +86,8 @@
 //!   head to its stack, or builds there a list of one for an interface.
 //! - [`pfi_get_ifaces`] fills a slice and answers how many it filled, the C's `*size` both
 //!   ways. Each image is made field by field: the C's `memcpy` of a kif carries its pointers
-//!   (`docs/OPENBSD_BUGS.md` 485).
+//!   (`docs/OPENBSD_BUGS.md` 485). They are zero here, but `pfik_ifp`, which base's snmpd
+//!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
 //! - [`pfi_clear_flags`] holds a handle to the next kif while it clears one, the C's
 //!   `RB_FOREACH_SAFE`.
 //! - [`pfi_dynaddr_copyout`] writes the count into the operand's wire image, given the handle
@@ -131,6 +132,10 @@ use crate::time::tc::gettime;
 
 /// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
 const M_PF: i32 = 6;
+/// What `pfik_ifp` holds in the image of a kif that has an interface: a mark, never an address.
+/// `snmpd_metrics(8)` tells an interface from a group by `pfik_ifp == NULL`
+/// (`libexec/snmpd/snmpd_metrics/mib.c:1579`, `pfIfType`), and base reads the word nowhere else.
+const PFIK_IFP_PRESENT: u64 = 1;
 /// `pfi_buffer_max`'s first value.
 const PFI_BUFFER_MIN: usize = 64;
 
@@ -396,7 +401,8 @@ pub fn pfi_update_status(w: &PfWrite, name: &[u8], mut pfs: Option<&mut PfStatus
     }
 }
 
-/// `kif` as `DIOCIGETIFACES` copies it out, the words that hold the kernel's pointers zero.
+/// `kif` as `DIOCIGETIFACES` copies it out: no address in the words that are the kernel's
+/// pointers, zero but for `pfik_ifp`'s mark ([`PFIK_IFP_PRESENT`]).
 fn kif_wire(w: &PfWrite, kif: &PfiKif) -> PfiKifWire {
     let run = kif.run.get(&**w);
     let image = |c: &[[[AtomicCell<u64>; 2]; 2]; 2]| {
@@ -412,7 +418,11 @@ fn kif_wire(w: &PfWrite, kif: &PfiKif) -> PfiKifWire {
         pfik_flags: kif.pfik_flags.get(),
         pfik_flags_new: run.pfik_flags_new.get(),
         pfik_ah_cookie: 0,
-        pfik_ifp: 0,
+        pfik_ifp: if kif.pfik_ifp.get(&**w).is_some() {
+            PFIK_IFP_PRESENT
+        } else {
+            0
+        },
         pfik_group: 0,
         pfik_states: run.pfik_states.get(),
         pfik_rules: run.pfik_rules.get(),
@@ -1147,9 +1157,14 @@ mod tests {
         assert_eq!((e.pfik_flags, e.pfik_flags_new), (0, PFI_IFLAG_SKIP));
         assert_eq!((e.pfik_rules, e.pfik_flagrefs), (1, 1));
         assert_eq!((e.pfik_states, e.pfik_routes, e.pfik_srcnodes), (0, 0, 0));
-        // No address of the kernel's.
-        assert_eq!((e.pfik_tree, e.pfik_dynaddrs), ([0; 4], [0; 2]));
-        assert_eq!((e.pfik_ah_cookie, e.pfik_ifp, e.pfik_group), (0, 0, 0));
+        // No address of the kernel's; `pfik_ifp` tells an interface from a group, and from
+        // a name nothing is attached to (`all`).
+        for (name, ifp) in [(&b"em0"[..], 1), (b"wan", 0), (b"all", 0)] {
+            let l = list(w, name, 9);
+            let e = l.iter().find(|b| cstr(&b.pfik_name) == name).unwrap();
+            assert_eq!((e.pfik_tree, e.pfik_dynaddrs), ([0; 4], [0; 2]));
+            assert_eq!((e.pfik_ah_cookie, e.pfik_ifp, e.pfik_group), (0, ifp, 0));
+        }
 
         assert_eq!(pfi_clear_flags(w, b"em0", PFI_IFLAG_SKIP), Ok(()));
         pfi_kif_unref(w, &em0, PFI_KIF_REF_RULE);

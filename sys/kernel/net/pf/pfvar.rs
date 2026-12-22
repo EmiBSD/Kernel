@@ -72,9 +72,10 @@
 //! - `pfi_kif` is a `pfikif` pool item (a counted handle needs a pool's home); the C
 //!   `malloc`s it as `M_PF`. Its pool is `pfi_initialize`'s to make, and so is the choice it
 //!   makes visible (the name in `vmstat -m`, `M_PF`'s count).
-//! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries zero where the C copies its
-//!   kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
-//!   [`PfiKif`] keeps no wire image, so N8.5c's copy-out has no address to write.
+//! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries no address where the C copies
+//!   its kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
+//!   the words are zero, but `pfik_ifp`, 1 for a kif that has an interface. [`PfiKif`] keeps
+//!   no wire image, so the copy-out (`pf_if.rs`) has no address to write.
 //!
 //! ## Redesign
 //! The legend: each member of the C's objects, its C lock, the cell here. `PF` is
