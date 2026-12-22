@@ -12758,7 +12758,7 @@ adapted_by = ["sys/lib/libkern/hash/siphash.rs"]
 rust = "sys/bsd/net/pf_norm.rs"
 lz = ["sys/net/pf_norm.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/net/pf/pf_norm.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
@@ -16117,6 +16117,18 @@ notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned c
 lz = "sys/net/pf_norm.rs::PfFragment::node"
 native = ["PfFragment", "sys/bsd/net/pf_norm.rs::PfFragment::node"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFrnode::default"
+native = []
+kind = "dropped"
+reason = "a node is made with its key (PfFrnode::new); the lookup's zeroed node is a PfFrnodeKey"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFragment::default"
+native = []
+kind = "dropped"
+reason = "a datagram is made whole, with its node, id and time (PfFragment::new)"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::fragments_dec"

@@ -2172,10 +2172,17 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use kernel::net::mbuf::{MbufBox, m_copyback as k_copyback, m_gethdr as k_gethdr};
+    use kernel::net::pf::pd as kpd;
+    use kernel::net::pf::pf_norm as kn;
+    use kernel::net::pf::pfvar as kv;
+    use kernel::net::pf::pfvar_priv as kp;
+    use kernel::net::pf::rule::PF_DEFAULT_TIMEOUT;
+
     use super::*;
     use crate::kern::uipc_mbuf::{m_copydata, m_gethdr};
-    use crate::net::pfvar::{PF_IN, PF_REASS_ENABLED, PFTM_FRAG};
-    use crate::netinet::in_::IPPROTO_UDP;
+    use crate::net::pfvar::{NCNT_MAX, PF_IN, PF_REASS_ENABLED, PFRES_MAX, PFTM_FRAG};
+    use crate::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP};
     use crate::sys::mbuf::{M_DONTWAIT, MT_DATA};
 
     /// Real memory and mbufs, pf's fragment pools, the default `frag` timeout and reassembly
@@ -2418,6 +2425,546 @@ mod tests {
         assert_eq!(pf_frent_index(&frent), 1);
         frent.fe_off.set(0xfff8);
         assert_eq!(pf_frent_index(&frent), PF_FRAG_ENTRY_POINTS - 1);
+    }
+
+    // The `diff_*` tests run the kernel's functions of `sys/kernel/net/pf/pf_norm.rs` (N8.5f)
+    // with these over the same packets, two copies of each, until N8.7 deletes these. The one
+    // difference allowed is docs/OPENBSD_BUGS.md 590.
+
+    /// A seeded generator (splitmix64), as `net/pf.rs`'s: the same numbers every run.
+    struct DiffRng(u64);
+
+    impl DiffRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn bytes(&mut self, n: usize) -> Vec<u8> {
+            (0..n).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    /// What [`diff_setup`] holds; both copies' datagrams go before the memory they are in.
+    struct Fixture(#[allow(dead_code, reason = "held")] MutexGuard<'static, ()>);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            while let Some(frag) = PF_FRAGQUEUE.last() {
+                pf_free_fragment(frag);
+            }
+            kn::pf_norm_test_reset();
+        }
+    }
+
+    /// [`setup`], and the kernel's pools, timeouts and settings the same.
+    fn diff_setup() -> Fixture {
+        let g = setup();
+        PF_DEFAULT_RULE.timeout[PFTM_TS_DIFF].set(30);
+        kv::pf_pools_init().unwrap();
+        kp::pf_state_pools_init().unwrap();
+        // Made already by an earlier test.
+        let _ = kv::PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif");
+        kn::pf_normalize_init(64 * 1024).unwrap();
+        kn::pf_norm_test_reset();
+        PF_DEFAULT_TIMEOUT[PFTM_FRAG].set(60);
+        PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].set(30);
+        kv::PF_STATUS.reass.set(PF_REASS_ENABLED);
+        Fixture(g)
+    }
+
+    /// A packet of `b`.
+    fn packet(b: &[u8]) -> MbufBox {
+        let mut m = k_gethdr(M_DONTWAIT, MT_DATA).unwrap();
+        k_copyback(&mut m, 0, b, M_DONTWAIT).unwrap();
+        m
+    }
+
+    /// What pf counts of what this file does, in `bsd`'s copy and in the kernel's: reasons,
+    /// fragment searches, insertions and removals, and the fragments queued.
+    fn counts() -> [Vec<u64>; 2] {
+        let (lz, ours) = (&PF_STATUS, &kv::PF_STATUS);
+        let lz_n = (0..PFRES_MAX).map(|i| lz.counters[i].get());
+        let ours_n = (0..PFRES_MAX).map(|i| ours.counters[i].get());
+        [
+            lz_n.chain((0..NCNT_MAX).map(|i| lz.ncounters[i].get()))
+                .chain([lz.fragments.get().into()])
+                .collect(),
+            ours_n
+                .chain((0..NCNT_MAX).map(|i| ours.ncounters[i].get()))
+                .chain([ours.fragments.get().into()])
+                .collect(),
+        ]
+    }
+
+    /// Both copies counted the same since `was`.
+    fn assert_counted(was: &[Vec<u64>; 2], what: &str) {
+        let now = counts();
+        let since = |i: usize| -> Vec<u64> {
+            let d = now[i].iter().zip(&was[i]);
+            d.map(|(now, was)| now.wrapping_sub(*was)).collect()
+        };
+        assert_eq!(since(1), since(0), "{what}");
+    }
+
+    /// The fragment `b` through both copies: what they say and what they leave are the same,
+    /// but for a packet the queue's limit refused after its head was cut (row 590), whose
+    /// verdict is, and which `bsd`'s copy gives back without that head. Whether a datagram
+    /// came whole, and whether it was a packet of that row.
+    fn diff_normalize(b: &[u8], extoff: u32, fragoff: u32, what: &str) -> [bool; 2] {
+        let was = counts();
+        let (mut lz_reason, mut reason) = (0, 0);
+        let af = if b[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
+        let mut lz = PfPdesc::new();
+        (lz.af, lz.dir, lz.extoff, lz.fragoff) = (af, PF_IN, extoff, fragoff);
+        lz.m = Some(park(packet(b)));
+        let mut pd = kpd::PfPdesc {
+            m: Some(packet(b)),
+            af,
+            dir: PF_IN,
+            extoff,
+            fragoff,
+            ..kpd::PfPdesc::default()
+        };
+        let (lz_action, action) = if af == AF_INET {
+            (
+                pf_normalize_ip(&mut lz, &mut lz_reason),
+                kn::pf_normalize_ip(&mut pd, &mut reason),
+            )
+        } else {
+            (
+                pf_normalize_ip6(&mut lz, &mut lz_reason),
+                kn::pf_normalize_ip6(&mut pd, &mut reason),
+            )
+        };
+        assert_eq!((action, reason), (lz_action, lz_reason), "{what}");
+        assert_counted(&was, what);
+
+        let lz_m = lz.m.map(unpark);
+        let tag = |m: &MbufBox| {
+            kernel::net::mbuf2::m_tag_find(m, PACKET_TAG_PF_REASSEMBLED, None).map(|t| t.bytes())
+        };
+        let both = [&lz_m, &pd.m].map(|m| m.as_ref().map(|m| (contents(m), tag(m))));
+        if both[0] == both[1] {
+            let whole = both[1].as_ref().is_some_and(|m| m.0.len() > b.len());
+            return [action == PF_PASS && whole, false];
+        }
+        let [Some((lz_b, None)), Some((ours, None))] = &both else {
+            panic!("{what}: {both:x?}");
+        };
+        assert_eq!((action, reason), (PF_DROP, PFRES_FRAG), "{what}");
+        assert!(
+            ours == b && lz_b.len() < b.len() && b.ends_with(lz_b),
+            "{what}"
+        );
+        [false, true]
+    }
+
+    /// A fragment of a few datagrams: its id, where it begins, in eights, its length and
+    /// whether more come. A thousand of parts of real datagrams, with `overlap` some that begin
+    /// in the part before; a thousand from anywhere, near each other or not, of any length;
+    /// and a thousand small ones of a datagram with a hole at its start, which fill its entry
+    /// points.
+    fn any_fragment(r: &mut DiffRng, round: usize, overlap: bool) -> (u16, usize, usize, bool) {
+        let id = r.below(3);
+        let any = r.below(20) == 0;
+        match round / 1000 % 3 {
+            0 => {
+                let slot = r.below(2 + id);
+                let last = slot == 1 + id;
+                let early = usize::from(overlap && slot != 0 && r.below(3) == 0);
+                let len = 24 + 8 * early - if last { id } else { 0 };
+                (4 + id as u16, 3 * slot - early, len, !last)
+            }
+            1 => {
+                let far = [24, 40, 8192][r.below(3)];
+                let off = r.below(far);
+                let len = if any { r.below(70) } else { 8 * r.below(12) };
+                (id as u16, off, len, r.below(8) != 0)
+            }
+            _ => {
+                let len = 8 * (1 + r.below(1 + usize::from(overlap)));
+                (
+                    9,
+                    1 + r.below(512),
+                    if any { r.below(70) } else { len },
+                    true,
+                )
+            }
+        }
+    }
+
+    /// Fragments of IPv4 datagrams, some with `IP_DF` or the reserved flag, with and without
+    /// `no-df`.
+    #[test]
+    fn diff_reassemble_v4() {
+        let _g = diff_setup();
+        let mut r = DiffRng(10);
+        let mut seen = [0; 2];
+        for round in 0..30_000 {
+            if round % 1000 == 0 {
+                let nodf = if round % 2000 == 0 { 0 } else { PF_REASS_NODF };
+                PF_STATUS.reass.set(PF_REASS_ENABLED | nodf);
+                kv::PF_STATUS.reass.set(PF_REASS_ENABLED | nodf);
+            }
+            let (id, off, len, mf) = any_fragment(&mut r, round, true);
+            let mut h = ip_header(id, (off * 8) as u16, mf, r.below(30) == 0, len);
+            if r.below(30) == 0 {
+                h[6] |= 0x80;
+            }
+            h[9] = if r.below(20) == 0 { 6 } else { 17 };
+            let b = [&h[..], &r.bytes(len)].concat();
+            let got = diff_normalize(&b, 0, 0, &std::format!("round {round}"));
+            seen = [seen[0] + u32::from(got[0]), seen[1] + u32::from(got[1])];
+        }
+        assert!(seen[0] > 1000 && seen[1] > 5, "{seen:?}");
+    }
+
+    /// The same of IPv6 datagrams, with an extension header before the fragment header or
+    /// without: whole ones have the same bytes and the same tag.
+    #[test]
+    fn diff_reassemble_v6() {
+        let _g = diff_setup();
+        let mut r = DiffRng(11);
+        let mut seen = 0;
+        for round in 0..30_000 {
+            let (id, off, len, mf) = any_fragment(&mut r, round, false);
+            let ext = 8 * r.below(3);
+            let mut b = std::vec![0; 48 + ext];
+            b[0] = 0x60;
+            b[4..6].copy_from_slice(&((ext + 8 + len) as u16).to_be_bytes());
+            (b[6], b[7]) = (if ext == 0 { 44 } else { 60 }, 64);
+            b[8] = u8::from(r.below(20) == 0);
+            if ext != 0 {
+                (b[40], b[41]) = (44, (ext / 8 - 1) as u8);
+            }
+            b[40 + ext] = r.next() as u8;
+            let word = (off * 8) as u16 | u16::from(mf);
+            b[42 + ext..44 + ext].copy_from_slice(&word.to_be_bytes());
+            b[47 + ext] = id as u8;
+            b.extend(r.bytes(len));
+            let extoff = if ext == 0 { 0 } else { 40 };
+            let what = std::format!("round {round}");
+            let [whole, cut] = diff_normalize(&b, extoff, 40 + ext as u32, &what);
+            assert!(!cut);
+            seen += u32::from(whole);
+        }
+        assert!(seen > 500, "{seen}");
+    }
+
+    /// A TCP segment over IPv4 (`af` 4) or IPv6: `flags`, `off` in words, the reserved bits
+    /// `x2` and the urgent pointer `urp`; `opts` and `data` behind it.
+    struct Segment {
+        af: SaFamily,
+        ttl: u8,
+        flags: u8,
+        off_x2: u8,
+        urp: u16,
+        opts: Vec<u8>,
+        data: Vec<u8>,
+    }
+
+    impl Segment {
+        /// A segment of random flags and options, the header saying their length or not.
+        fn any(r: &mut DiffRng) -> Self {
+            let n = 4 * r.below(11);
+            let mut opts = r.bytes(n);
+            for _ in 0..r.below(8) {
+                if n != 0 {
+                    let at = r.below(n);
+                    opts[at] = [0, 1, 2, 4, 8, 10][r.below(6)];
+                }
+            }
+            let off = if r.below(8) == 0 {
+                r.below(16)
+            } else {
+                5 + n / 4
+            };
+            let x2 = if r.below(4) == 0 { r.below(16) } else { 0 };
+            Self {
+                af: [AF_INET, AF_INET6][r.below(2)],
+                ttl: r.next() as u8,
+                flags: r.next() as u8,
+                off_x2: (off << 4 | x2) as u8,
+                urp: if r.below(2) == 0 { r.next() as u16 } else { 0 },
+                opts,
+                data: r.bytes(3),
+            }
+        }
+
+        /// The packet, and where its TCP header is.
+        fn bytes(&self) -> (Vec<u8>, usize) {
+            let len = 20 + self.opts.len() + self.data.len();
+            let (mut b, off) = if self.af == AF_INET {
+                let mut h = ip_header(1, 0, false, false, len);
+                (h[8], h[9]) = (self.ttl, IPPROTO_TCP as u8);
+                (h.to_vec(), 20)
+            } else {
+                let mut h = std::vec![0; 40];
+                h[0] = 0x60;
+                h[4..6].copy_from_slice(&(len as u16).to_be_bytes());
+                (h[6], h[7], h[23]) = (IPPROTO_TCP as u8, self.ttl, 9);
+                (h, 40)
+            };
+            b.extend([0x30, 0x39, 0, 80, 1, 2, 3, 4, 5, 6, 7, 8]);
+            b.extend([self.off_x2, self.flags, 0x20, 0, 0x12, 0x34]);
+            b.extend(self.urp.to_be_bytes());
+            b.extend(&self.opts);
+            b.extend(&self.data);
+            (b, off)
+        }
+
+        /// The descriptors of two copies of the packet.
+        fn descs(&self) -> (PfPdesc, kpd::PfPdesc<'static>) {
+            let (b, off) = self.bytes();
+            let th = &b[off..off + 20];
+            let proto = IPPROTO_TCP as u8;
+            let mut lz = PfPdesc::new();
+            (lz.af, lz.off, lz.hdrlen, lz.proto) = (self.af, off as u32, 20, proto);
+            lz.pcksum = PfLoc::Hdr(16);
+            lz.p_len = self.data.len() as u32;
+            lz.hdr_bytes()[..20].copy_from_slice(th);
+            lz.m = Some(park(packet(&b)));
+            let pd = kpd::PfPdesc {
+                af: self.af,
+                off: off as u32,
+                hdrlen: 20,
+                proto,
+                pcksum: kpd::PfLoc::Hdr(16),
+                p_len: self.data.len() as u32,
+                hdr: kpd::PfPdescHdr::Tcp(hal::user::pod_from_bytes(th).unwrap()),
+                m: Some(packet(&b)),
+                ..kpd::PfPdesc::default()
+            };
+            (lz, pd)
+        }
+    }
+
+    /// Both copies left the same packet and the same header; the packets are freed.
+    fn assert_same(mut lz: PfPdesc, pd: &kpd::PfPdesc<'_>, what: &str) {
+        let m = unpark(lz.m.take().unwrap());
+        assert_eq!(contents(pd.m.as_ref().unwrap()), contents(&m), "{what}");
+        assert_eq!(*pd.hdr.bytes(), lz.hdr_bytes()[..20], "{what}");
+    }
+
+    #[test]
+    fn diff_normalize_tcp() {
+        let _g = diff_setup();
+        let mut r = DiffRng(12);
+        for round in 0..20_000 {
+            let was = counts();
+            let (mut lz, mut pd) = Segment::any(&mut r).descs();
+            let what = std::format!("round {round}");
+            assert_eq!(
+                kn::pf_normalize_tcp(&mut pd),
+                pf_normalize_tcp(&mut lz),
+                "{what}"
+            );
+            assert_counted(&was, &what);
+            assert_same(lz, &pd, &what);
+        }
+    }
+
+    #[test]
+    fn diff_normalize_mss() {
+        let _g = diff_setup();
+        let mut r = DiffRng(13);
+        for round in 0..20_000 {
+            let (mut lz, mut pd) = Segment::any(&mut r).descs();
+            let maxmss = r.next() as u16 >> r.below(16);
+            assert_eq!(pf_normalize_mss(&mut lz, maxmss), 0);
+            kn::pf_normalize_mss(&mut pd, maxmss).unwrap();
+            assert_same(lz, &pd, &std::format!("round {round}"));
+        }
+    }
+
+    /// Every flag of `pf_scrub` over any header. A random id differs, so of a packet that got
+    /// one only that its checksum is right is compared.
+    #[test]
+    fn diff_scrub() {
+        let _g = diff_setup();
+        // Its shuffle has only zeros before, for which it waits for ever.
+        kernel::netinet::ip_id::ip_randomid_init();
+        let mut r = DiffRng(14);
+        let mut random = 0;
+        for round in 0..50_000 {
+            let mut b = r.bytes(60);
+            let af = [AF_INET, AF_INET6][r.below(2)];
+            b[0] = if af == AF_INET {
+                0x45
+            } else {
+                0x60 | b[0] & 0xf
+            };
+            let off = [0, IP_DF, IP_MF, 1][r.below(4)];
+            b[6..8].copy_from_slice(&off.to_be_bytes());
+            b[10..12].fill(0);
+            let sum = !ip_sum(&b[..20]);
+            b[10..12].copy_from_slice(&sum.to_be_bytes());
+            let flags = r.next() as u16 & (PFSTATE_NODF | PFSTATE_SETTOS | PFSTATE_RANDOMID);
+            let (ttl, tos) = (r.next() as u8, r.next() as u8);
+            let (lz, mut m) = (park(packet(&b)), packet(&b));
+            pf_scrub(lz, flags, af, ttl, tos);
+            kn::pf_scrub(&mut m, flags, af, ttl, tos).unwrap();
+            let [mut lz, mut ours] = [&unpark(lz), &m].map(|m| contents(m));
+            if af == AF_INET {
+                assert_eq!((ip_sum(&lz[..20]), ip_sum(&ours[..20])), (0xffff, 0xffff));
+                if flags & PFSTATE_RANDOMID != 0 && off & !IP_DF == 0 {
+                    random += 1;
+                    for b in [&mut lz, &mut ours] {
+                        b[4..6].fill(0);
+                        b[10..12].fill(0);
+                    }
+                }
+            }
+            assert_eq!(ours, lz, "round {round}");
+        }
+        assert!(random > 0);
+    }
+
+    /// The kernel's state of a rule that has nothing.
+    fn kernel_state() -> kp::PfStateRef {
+        use hal::ds::owned::OwnedList;
+        let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+        let h = kv::PfRuleHandles {
+            src: kv::PfAddrHandle::None,
+            dst: kv::PfAddrHandle::None,
+            nat: none(),
+            rdr: none(),
+            route: none(),
+            kif: None,
+            rcv_kif: None,
+            anchor: None,
+            overload_tbl: None,
+        };
+        let wire = sysdefs::net::pfvar::PfRuleWire::zeroed();
+        let rule = kv::PF_RULE_PL.get_homed(PR_NOWAIT, || kv::PfRule::new(wire, h));
+        let kif = kv::PFI_KIF_PL.get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]));
+        let h = kp::PfStateHandles {
+            rule: rule.unwrap(),
+            anchor: None,
+            natrule: None,
+            kif: kif.unwrap(),
+            match_rules: OwnedList::new(),
+            src_nodes: OwnedList::new(),
+        };
+        let st = kp::PfState::new(kp::PfStateConf::default(), h, 0, 0);
+        kp::PF_STATE_PL.get_homed(PR_NOWAIT, || st).unwrap()
+    }
+
+    /// Conversations of random segments, most with timestamps near the window's bounds: the
+    /// same verdict, packet and records after each. The records' random number and the times
+    /// of their last packet are made the same first.
+    #[test]
+    fn diff_tcp_stateful() {
+        let _g = diff_setup();
+        pf_pool_init::<PfState>(&crate::net::pf::PF_STATE_PL, IPL_SOFTNET, 0, "pfstate");
+        let mut r = DiffRng(15);
+        let mut verdicts = [0; 2];
+        for round in 0..1500 {
+            let lz_st = pf_pool_get::<PfState>(&crate::net::pf::PF_STATE_PL, PR_NOWAIT).unwrap();
+            lz_st.rule.set_ptr(Some(&PF_DEFAULT_RULE));
+            let st = kernel_state();
+            let lz_peers = [&lz_st.src, &lz_st.dst];
+            let peers = [&st.src, &st.dst];
+            let state = [TCPS_ESTABLISHED as u8, r.below(11) as u8][r.below(4) / 3];
+            for i in 0..2 {
+                lz_peers[i].state.set(state);
+                peers[i].state.set(state);
+            }
+            let same = |a: usize, first: bool| {
+                let (Some(lz), Some(s)) = (lz_peers[a].scrub.get(), peers[a].scrub.get()) else {
+                    assert_eq!(lz_peers[a].scrub.get().is_some(), peers[a].scrub.is_set());
+                    return;
+                };
+                let record = (s.pfss_flags.get(), s.pfss_ttl.get(), s.pfss_tsecr.get());
+                assert_eq!(
+                    record,
+                    (lz.pfss_flags.get(), lz.pfss_ttl.get(), lz.pfss_tsecr.get())
+                );
+                let ts = (s.pfss_tsval.get(), s.pfss_tsval0.get());
+                assert_eq!(ts, (lz.pfss_tsval.get(), lz.pfss_tsval0.get()));
+                if first {
+                    lz.pfss_ts_mod.set(s.pfss_ts_mod.get());
+                }
+                assert_eq!(s.pfss_ts_mod.get(), lz.pfss_ts_mod.get());
+                let mut last = lz.pfss_last.get();
+                (last.tv_sec, last.tv_usec) = (s.pfss_last_sec.get(), s.pfss_last_usec.get());
+                lz.pfss_last.set(last);
+            };
+            // What each side sent last and saw last.
+            let mut ts = [r.next() as u32, r.next() as u32];
+            for step in 0..12 {
+                let a = if step < 2 { step } else { r.below(2) };
+                let mut seg = Segment::any(&mut r);
+                seg.af = [AF_INET, AF_INET6][round % 2];
+                if step < 2 {
+                    seg.flags |= TH_SYN;
+                }
+                seg.data.truncate([0, 0, 3][r.below(3)]);
+                if step < 2 || r.below(8) != 0 {
+                    // Around the peer's last, or by the bounds: 30 seconds ahead.
+                    let step = [1, 2, 0u32.wrapping_sub(3), 32_000, 200_000][r.below(20) / 4];
+                    ts[a] = ts[a].wrapping_add(step);
+                    let modulator = peers[1 - a].scrub.get().map_or(0, |s| s.pfss_ts_mod.get());
+                    let echo = match r.below(10) {
+                        0 => 0,
+                        1 => ts[1 - a].wrapping_add(5),
+                        _ => ts[1 - a].wrapping_add(modulator),
+                    };
+                    let val = if r.below(20) == 0 { 0 } else { ts[a] };
+                    seg.opts = std::vec![1; 1 + r.below(2)];
+                    seg.opts.extend([8, 10]);
+                    seg.opts.extend(val.to_be_bytes());
+                    seg.opts.extend(echo.to_be_bytes());
+                    seg.opts.resize(12, 0);
+                    seg.off_x2 = 8 << 4;
+                }
+                let what = std::format!("round {round} step {step}");
+                let (mut lz_pd, mut pd) = seg.descs();
+                if step < 2 {
+                    pf_normalize_tcp_init(&mut lz_pd, lz_peers[a]).unwrap();
+                    kn::pf_normalize_tcp_init(&pd, peers[a]).unwrap();
+                    same(a, true);
+                }
+                let was = counts();
+                let (mut lz_reason, mut reason) = (0, 0);
+                let (mut lz_back, mut back) = (0, false);
+                let (lz_src, lz_dst) = (lz_peers[a], lz_peers[1 - a]);
+                let lz_verdict = pf_normalize_tcp_stateful(
+                    &mut lz_pd,
+                    &mut lz_reason,
+                    lz_st,
+                    lz_src,
+                    lz_dst,
+                    &mut lz_back,
+                );
+                let verdict = kn::pf_normalize_tcp_stateful(
+                    &mut pd,
+                    &mut reason,
+                    &st,
+                    peers[a],
+                    peers[1 - a],
+                    &mut back,
+                );
+                assert_eq!(i32::from(verdict), lz_verdict, "{what}");
+                assert_eq!((reason, i32::from(back)), (lz_reason, lz_back), "{what}");
+                assert_counted(&was, &what);
+                assert_same(lz_pd, &pd, &what);
+                same(0, false);
+                same(1, false);
+                verdicts[usize::from(verdict == PF_PASS)] += 1;
+            }
+            pf_normalize_tcp_cleanup(lz_st);
+            pf_pool_put(&crate::net::pf::PF_STATE_PL, lz_st);
+        }
+        assert!(verdicts.iter().all(|n| *n > 1000), "{verdicts:?}");
     }
 }
 /* </TESTS> */
