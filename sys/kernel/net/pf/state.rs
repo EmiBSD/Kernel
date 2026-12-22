@@ -427,7 +427,7 @@ pub fn pf_state_key_attach<'s>(
             sk.sk_removed.store(true, Ordering::Relaxed);
             // Every key of the tree is an item of `PF_STATE_KEY_PL`, which is recorded.
             let cur = cur?;
-            for si in cur.sk_states.get(&**w).iter() {
+            for si in cur.sk_states.get(&**w) {
                 let sist = &si.si_st;
                 if !pf_state_key_collides(sist, st, &sk) {
                     continue;
@@ -526,7 +526,7 @@ pub fn pf_state_key_detach(
 ) -> Option<PoolBox<PfStateItem>> {
     let sk = st.key[idx].get()?;
     let list = sk.sk_states.get_mut(&mut **w);
-    let is_st = |si: &PfStateItem| core::ptr::eq(&*si.si_st, st);
+    let is_st = |si: &PfStateItem| core::ptr::eq(&raw const *si.si_st, st);
     let item = if list.first().is_some_and(is_st) {
         list.pop()?
     } else {
@@ -584,7 +584,7 @@ fn pf_state_key_set_reverse<W: Witness + ?Sized>(
     kassert!(
         sk.sk_reverse
             .get(w)
-            .is_some_and(|old| core::ptr::eq(old, &**to))
+            .is_some_and(|old| core::ptr::eq(old, &raw const **to))
     );
     false
 }
@@ -595,12 +595,15 @@ fn pf_state_key_set_reverse<W: Witness + ?Sized>(
 /// key's slot must name `sk` (the C's `KASSERT(skrev->sk_reverse == sk)`).
 pub fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
     if let Some(skrev) = sk.sk_reverse.take(&mut **w) {
-        if core::ptr::eq(&*skrev, sk) {
+        if core::ptr::eq(&raw const *skrev, sk) {
             drop(skrev);
             return;
         }
         let back = skrev.sk_reverse.take(&mut **w);
-        kassert!(back.as_ref().is_some_and(|b| core::ptr::eq(&**b, sk)));
+        kassert!(
+            back.as_ref()
+                .is_some_and(|b| core::ptr::eq(&raw const **b, sk))
+        );
         drop(back);
         drop(skrev);
     }
@@ -817,7 +820,10 @@ pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
         .iter()
         .map(|si| &*si.si_st)
         .filter(|st| {
-            dir == PF_INOUT || st.key[side].get().is_some_and(|k| core::ptr::eq(&**k, sk))
+            dir == PF_INOUT
+                || st.key[side]
+                    .get()
+                    .is_some_and(|k| core::ptr::eq(&raw const **k, sk))
         });
     let first = states.next()?;
     if let Some(more) = more {

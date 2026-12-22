@@ -568,8 +568,11 @@ impl PfState {
     /// and the node counts one state less. The state's list is this module's own, so that no
     /// reader of it can miss the mark.
     pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
-        for sni in self.src_nodes.iter() {
-            if sni.live().is_some_and(|have| core::ptr::eq(&**have, sn)) {
+        for sni in &self.src_nodes {
+            if sni
+                .live()
+                .is_some_and(|have| core::ptr::eq(&raw const **have, sn))
+            {
                 sni.set_gone(pf);
                 let states = &sn.run.get(&**pf).states;
                 states.set(states.get().wrapping_sub(1));

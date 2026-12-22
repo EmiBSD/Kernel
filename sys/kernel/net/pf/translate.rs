@@ -465,23 +465,20 @@ pub fn pf_change_icmp_af(
 
     // a new, translated one before the rest
     let plen = (pd2.tot_len as u32).wrapping_sub(ohlen);
-    let (n, hlen) = match naf {
-        AF_INET => {
-            let p = if pd2.proto == ICMPV6 { ICMP } else { pd2.proto };
-            let h = new_ip(0, IP_LEN.wrapping_add(plen), pd2.ttl, p, src, dst);
-            let mut n = prepend(n, bytes_of(&[h]))?;
-            in_hdr_cksum_out(&mut n, None);
-            // An IPv4 header of ours sums to zero: nothing to cover.
-            (n, IP_LEN)
-        }
-        _ => {
-            let p = if pd2.proto == ICMP { ICMPV6 } else { pd2.proto };
-            let h = new_ip6(0, plen, pd2.ttl, p, src, dst);
-            let n = prepend(n, bytes_of(&[h]))?;
-            let new = in_cksum(&n, IP6_LEN as i32);
-            pd.with_pcksum(|c| pf_cksum_cover(c, new, proto));
-            (n, IP6_LEN)
-        }
+    let (n, hlen) = if naf == AF_INET {
+        let p = if pd2.proto == ICMPV6 { ICMP } else { pd2.proto };
+        let h = new_ip(0, IP_LEN.wrapping_add(plen), pd2.ttl, p, src, dst);
+        let mut n = prepend(n, bytes_of(&[h]))?;
+        in_hdr_cksum_out(&mut n, None);
+        // An IPv4 header of ours sums to zero: nothing to cover.
+        (n, IP_LEN)
+    } else {
+        let p = if pd2.proto == ICMP { ICMPV6 } else { pd2.proto };
+        let h = new_ip6(0, plen, pd2.ttl, p, src, dst);
+        let n = prepend(n, bytes_of(&[h]))?;
+        let new = in_cksum(&n, IP6_LEN as i32);
+        pd.with_pcksum(|c| pf_cksum_cover(c, new, proto));
+        (n, IP6_LEN)
     };
 
     // the quoted packet joined to the outer header again

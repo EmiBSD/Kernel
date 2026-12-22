@@ -150,7 +150,7 @@ use crate::base::log::LOG_ERR;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pd::pf_aneq;
 use crate::net::pf::pfvar::{
-    PF_RULE_PL, PfAddrHandle, PfPool, PfRule, PfRuleEntries, PfRuleHandles, PfRuleRef,
+    PF_RULE_PL, PfAddrHandle, PfPool, PfRule, PfRuleEntries, PfRuleHandles, PfRuleRef, PfrKtableRef,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
 
@@ -173,7 +173,7 @@ pub fn pf_default_timeout_set(_pf: &PfWrite, i: usize, secs: u32) {
 pub fn pf_rule_timeout(r: &PfRule, i: usize) -> u32 {
     if PF_DEFAULT_RULE
         .get()
-        .is_some_and(|d| core::ptr::eq(&**d, r))
+        .is_some_and(|d| core::ptr::eq(&raw const **d, r))
     {
         PF_DEFAULT_TIMEOUT[i].get()
     } else {
@@ -292,18 +292,22 @@ pub fn pf_addr_wrap_neq(
                 || pf_aneq(&aw1.v.mask(), &aw2.v.mask(), AF_INET6)
         }
         PF_ADDR_DYNIFTL => {
-            let kt = |p| match p {
-                &PfAddrHandle::Dyn(ref d) => Some(&d.pfid_kt),
-                _ => None,
-            };
+            fn kt(p: &PfAddrHandle) -> Option<&PfrKtableRef> {
+                match p {
+                    PfAddrHandle::Dyn(d) => Some(&d.pfid_kt),
+                    _ => None,
+                }
+            }
             handle_neq(kt(p1), kt(p2))
         }
         PF_ADDR_NONE | PF_ADDR_NOROUTE | PF_ADDR_URPFFAILED => false,
         PF_ADDR_TABLE => {
-            let tbl = |p| match p {
-                &PfAddrHandle::Tbl(ref t) => Some(t),
-                _ => None,
-            };
+            fn tbl(p: &PfAddrHandle) -> Option<&PfrKtableRef> {
+                match p {
+                    PfAddrHandle::Tbl(t) => Some(t),
+                    _ => None,
+                }
+            }
             handle_neq(tbl(p1), tbl(p2))
         }
         PF_ADDR_RTLABEL => aw1.v.rtlabel() != aw2.v.rtlabel(),
