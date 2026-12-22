@@ -1328,6 +1328,10 @@ mod tests {
                 let at = rnd(p.len() as u64) as usize;
                 p[at] ^= 1 << rnd(8);
             }
+            // Another version of IP, or none.
+            if rnd(16) == 0 {
+                p[0] = p[0] & 0xf | (rnd(16) << 4) as u8;
+            }
             // Cut short, but not under what this file reads without a look at the length.
             if rnd(8) == 0 {
                 p.truncate(rnd(p.len() as u64) as usize);

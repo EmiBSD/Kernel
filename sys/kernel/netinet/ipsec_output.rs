@@ -77,10 +77,10 @@
 //! - The net lock is an argument (`NetHeld`). The SA's cells are read through one reader per
 //!   SA applied, which [`ipsp_process_packet`] makes and gives to [`ipsp_process_done`], and
 //!   which goes before the packet does: `ip_output` makes its own.
-//!
 //! - `ipsec_hdrsz`'s -1 -> `None`.
 //! - What `ip_output.c`'s and `ip6_output.c`'s `ipsec_lookup`, `ipsec_send` and
 //!   `ipsec_pmtu_update` have line for line in common is here once (`ipsec_out_*`).
+//!
 //! **Cost.** Against the C, per SA applied: the same allocations and the same one tag; the
 //! same lookups (none here but one `gettdb` per tag in [`ipsec_adjust_mtu`]); `tdb_mtx` taken
 //! only by the first packet that gets a tunnel header, not by each; one status read for the
@@ -415,9 +415,9 @@ fn ipsp_process_done(
     };
 
     // Add a record of what we've done or what needs to be done to the packet.
-    const IDENT_LEN: i32 = size_of::<TdbIdent>() as i32;
+    let ident_len = size_of::<TdbIdent>() as i32;
     let mut mtag =
-        m_tag_get(PACKET_TAG_IPSEC_OUT_DONE, IDENT_LEN, M_NOWAIT).ok_or(Errno::ENOMEM)?;
+        m_tag_get(PACKET_TAG_IPSEC_OUT_DONE, ident_len, M_NOWAIT).ok_or(Errno::ENOMEM)?;
     pod::put(mtag.data_mut(), 0, &tdb.ident(n));
     m_tag_prepend(&mut m, mtag);
 
@@ -1150,6 +1150,8 @@ mod tests {
     // checksums, the chop, the MTU of the path and the route that learns it.
 
     use std::boxed::Box;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::vec;
     use std::vec::Vec;
 
@@ -2234,7 +2236,8 @@ mod tests {
     fn pf_has_its_say_on_the_sa_s_interface() {
         for side in sides() {
             let _g = setup();
-            let (_, d) = wire(1500);
+            let (ifp, d) = wire(1500);
+            let out = ifp.if_index.get();
             let tdb = side.sa(1, &side.gw);
             edit(&tdb, |n| n.tdb_tap = 3);
             let before = dropped(&tdb);
@@ -2250,16 +2253,25 @@ mod tests {
             assert_eq!(send(false), Err(Errno::EACCES), "enc0 is not it");
             let encif = enc(3).if_index.get();
 
-            // What pf is asked, and that what it leaves is what goes on.
+            // What pf is asked, and that what it leaves is what goes on. Then `ip_output` asks
+            // it about the outer packet, on the interface that leaves by.
             for (fwd, dir) in [(false, PF_OUT), (true, PF_FWD)] {
-                let family = side.af;
                 let at = side.hlen as i32 + 20;
+                let asked = Rc::new(RefCell::new(Vec::new()));
+                let log = asked.clone();
                 testpf::answer(Some(Box::new(move |af, d, ifp, mut m| {
-                    assert_eq!((af, d, ifp.if_index.get()), (family, dir, encif));
-                    m_copyback(&mut m, at, &[0xee], M_DONTWAIT).expect("written");
+                    let on = ifp.if_index.get();
+                    log.borrow_mut().push((af, d, on));
+                    if on == encif {
+                        m_copyback(&mut m, at, &[0xee], M_DONTWAIT).expect("written");
+                    }
                     (PF_PASS, Some(m))
                 })));
                 assert_eq!(send(fwd), Ok(()));
+                assert_eq!(
+                    *asked.borrow(),
+                    [(side.af, dir, encif), (side.af, PF_OUT, out)]
+                );
                 // The transform's four bytes are before the TCP header.
                 assert_eq!(d.one().bytes[side.hlen + 4 + 20], 0xee);
             }
