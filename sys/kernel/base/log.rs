@@ -1961,9 +1961,6 @@ mod tests {
         fn iszerodev(&self, _dev: Dev) -> bool {
             false
         }
-        fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-            None
-        }
     }
 
     fn put_user(addr: usize, s: &[u8]) {

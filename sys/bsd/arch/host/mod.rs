@@ -840,93 +840,22 @@ impl crate::machine::conf::Conf for Machine {
     }
 }
 
-/// The host's `bdevsw[]`: the disks whose rows are the kernel's, at both machines' majors;
-/// the other slots empty.
+/// The host's `bdevsw[]`: every slot empty (the disks' rows are the kernel's,
+/// `sys::specdev::bdev_role_native`).
 static HOST_BDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Bdevsw, 18> = {
-    use crate::dev::rd::*;
-    use crate::dev::vnd::*;
-    use crate::scsi::cd::*;
-    use crate::scsi::sd::*;
-    use crate::sys::conf::{bdev_disk_init, bdev_notdef};
+    use crate::sys::conf::bdev_notdef;
 
-    let mut t = [const { Cell::new(bdev_notdef()) }; 18];
-    t[4] = Cell::new(bdev_disk_init(
-        NSD, sdopen, sdclose, sdstrategy, sdioctl, sddump, sdsize,
-    ));
-    t[6] = Cell::new(bdev_disk_init(
-        NCD, cdopen, cdclose, cdstrategy, cdioctl, cddump, cdsize,
-    ));
-    t[14] = Cell::new(bdev_disk_init(
-        NVND,
-        vndopen,
-        vndclose,
-        vndstrategy,
-        vndioctl,
-        vnddump,
-        vndsize,
-    ));
-    t[17] = Cell::new(bdev_disk_init(
-        NRD, rdopen, rdclose, rdstrategy, rdioctl, rddump, rdsize,
-    ));
-    crate::machine::conf::Devsw(t)
+    crate::machine::conf::Devsw([const { Cell::new(bdev_notdef()) }; 18])
 };
 
-/// The host's `cdevsw[]`, amd64's numbering for the generic drivers.
+/// The host's `cdevsw[]`, amd64's numbering: the rows still legacy that the tests use (ctty
+/// and com); the other drivers' rows are the kernel's (`sys::specdev::cdev_role_native`).
 static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> = {
-    use crate::dev::audio::{
-        NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
-    };
-    use crate::dev::bio::{NBIO, bioclose, bioioctl, bioopen};
-    use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
-    use crate::dev::diskmap::*;
     use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
-    use crate::dev::ipmi::{NIPMI, ipmiclose, ipmiioctl, ipmiopen};
-    use crate::dev::rd::{NRD, rdclose, rdioctl, rdopen, rdread, rdwrite};
-    use crate::dev::rnd::{
-        randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
-    };
-    use crate::dev::usb::ucom::{
-        NUCOM, ucomclose, ucomioctl, ucomkqfilter, ucomopen, ucomread, ucomstop, ucomtty, ucomwrite,
-    };
-    use crate::dev::usb::ugen::{
-        NUGEN, ugenclose, ugenioctl, ugenkqfilter, ugenopen, ugenread, ugenwrite,
-    };
-    use crate::dev::usb::uhid::{
-        NUHID, uhidclose, uhidioctl, uhidkqfilter, uhidopen, uhidread, uhidwrite,
-    };
-    use crate::dev::usb::usb::{NUSB, usbclose, usbioctl, usbopen};
-    use crate::dev::vnd::{NVND, vndclose, vndioctl, vndopen, vndread, vndwrite};
-    use crate::dev::wscons::wsdisplay::{
-        wsdisplayclose, wsdisplayioctl, wsdisplaykqfilter, wsdisplaymmap, wsdisplayopen,
-        wsdisplayread, wsdisplaystop, wsdisplaytty, wsdisplaywrite,
-    };
-    use crate::dev::wscons::wskbd::{
-        NWSKBD, wskbdclose, wskbdioctl, wskbdkqfilter, wskbdopen, wskbdread,
-    };
-    use crate::dev::wscons::wsmouse::{
-        NWSMOUSE, wsmouseclose, wsmouseioctl, wsmousekqfilter, wsmouseopen, wsmouseread,
-    };
-    use crate::dev::wscons::wsmux::{
-        NWSMUX, wsmuxclose, wsmuxioctl, wsmuxkqfilter, wsmuxopen, wsmuxread,
-    };
-    /// `NWSDISPLAY`: arm64's count (its `conf.rs`).
-    const NWSDISPLAY: i32 = 1;
-    use crate::kern::kern_descrip::filedescopen;
-    use crate::kern::subr_log::{logclose, logioctl, logkqfilter, logopen, logread};
-    use crate::kern::tty_pty::{
-        NPTY, ptcclose, ptckqfilter, ptcopen, ptcread, ptcwrite, ptmclose, ptmioctl, ptmopen,
-        ptsclose, ptsopen, ptsread, ptsstop, ptswrite, ptyioctl, ptytty,
-    };
     use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
-    use crate::net::bpf::{NBPFILTER, bpfclose, bpfioctl, bpfkqfilter, bpfopen, bpfread, bpfwrite};
-    use crate::scsi::cd::{NCD, cdclose, cdioctl, cdopen, cdread, cdwrite};
-    use crate::scsi::sd::{NSD, sdclose, sdioctl, sdopen, sdread, sdwrite};
     use crate::sys::conf::*;
 
     let mut t = [const { Cell::new(cdev_notdef()) }; 101];
-    t[0] = Cell::new(cdev_cn_init(
-        1, cnopen, cnclose, cnread, cnwrite, cnioctl, cnstop, cnkqfilter,
-    ));
     t[1] = Cell::new(cdev_ctty_init(
         1,
         cttyopen,
@@ -935,160 +864,9 @@ static HOST_CDEVSW: crate::machine::conf::Devsw<crate::sys::conf::Cdevsw, 101> =
         cttyioctl,
         cttykqfilter,
     ));
-    t[5] = Cell::new(cdev_tty_init(
-        NPTY, ptsopen, ptsclose, ptsread, ptswrite, ptyioctl, ptsstop, ptytty,
-    ));
-    t[6] = Cell::new(cdev_ptc_init(
-        NPTY,
-        ptcopen,
-        ptcclose,
-        ptcread,
-        ptcwrite,
-        ptyioctl,
-        ptytty,
-        ptckqfilter,
-    ));
     t[8] = Cell::new(cdev_tty_init(
         1, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
     ));
-    t[7] = Cell::new(cdev_log_init(
-        1,
-        logopen,
-        logclose,
-        logread,
-        logioctl,
-        logkqfilter,
-    ));
-    t[12] = Cell::new(cdev_wsdisplay_init(
-        NWSDISPLAY,
-        wsdisplayopen,
-        wsdisplayclose,
-        wsdisplayread,
-        wsdisplaywrite,
-        wsdisplayioctl,
-        wsdisplaystop,
-        wsdisplaytty,
-        wsdisplaymmap,
-        wsdisplaykqfilter,
-    ));
-    t[13] = Cell::new(cdev_disk_init(
-        NSD, sdopen, sdclose, sdread, sdwrite, sdioctl,
-    ));
-    t[15] = Cell::new(cdev_disk_init(
-        NCD, cdopen, cdclose, cdread, cdwrite, cdioctl,
-    ));
-    t[22] = Cell::new(cdev_fd_init(1, filedescopen));
-    t[23] = Cell::new(cdev_bpf_init(
-        NBPFILTER,
-        bpfopen,
-        bpfclose,
-        bpfread,
-        bpfwrite,
-        bpfioctl,
-        bpfkqfilter,
-    ));
-    t[41] = Cell::new(cdev_disk_init(
-        NVND, vndopen, vndclose, vndread, vndwrite, vndioctl,
-    ));
-    // 42: generic audio I/O, both machines' index (N8.8a: the row whose role is the
-    // kernel's, so the host's switch routes as arm64's)
-    t[42] = Cell::new(cdev_audio_init(
-        NAUDIO,
-        audioopen,
-        audioclose,
-        audioread,
-        audiowrite,
-        audioioctl,
-        audiokqfilter,
-    ));
-    t[45] = Cell::new(cdev_random_init(
-        1,
-        randomopen,
-        randomclose,
-        randomread,
-        randomwrite,
-        randomioctl,
-        randomkqfilter,
-    ));
-    t[47] = Cell::new(cdev_disk_init(
-        NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
-    ));
-    t[61] = Cell::new(cdev_usb_init(NUSB, usbopen, usbclose, usbioctl));
-    t[62] = Cell::new(cdev_usbdev_init(
-        NUHID,
-        uhidopen,
-        uhidclose,
-        uhidread,
-        uhidwrite,
-        uhidioctl,
-        uhidkqfilter,
-    ));
-    t[63] = Cell::new(cdev_usbdev_init(
-        NUGEN,
-        ugenopen,
-        ugenclose,
-        ugenread,
-        ugenwrite,
-        ugenioctl,
-        ugenkqfilter,
-    ));
-    // ucom's kqfilter as arm64's row 66 overrides it.
-    t[66] = Cell::new(Cdevsw {
-        d_kqfilter: Some(ucomkqfilter),
-        ..cdev_tty_init(
-            NUCOM, ucomopen, ucomclose, ucomread, ucomwrite, ucomioctl, ucomstop, ucomtty,
-        )
-    });
-    t[67] = Cell::new(cdev_mouse_init(
-        NWSKBD,
-        wskbdopen,
-        wskbdclose,
-        wskbdread,
-        wskbdioctl,
-        wskbdkqfilter,
-    ));
-    t[68] = Cell::new(cdev_mouse_init(
-        NWSMOUSE,
-        wsmouseopen,
-        wsmouseclose,
-        wsmouseread,
-        wsmouseioctl,
-        wsmousekqfilter,
-    ));
-    t[69] = Cell::new(cdev_mouse_init(
-        NWSMUX,
-        wsmuxopen,
-        wsmuxclose,
-        wsmuxread,
-        wsmuxioctl,
-        wsmuxkqfilter,
-    ));
-    t[79] = Cell::new(cdev_bio_init(NBIO, bioopen, bioclose, bioioctl));
-    t[81] = Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl));
-    t[90] = Cell::new(cdev_disk_init(
-        1,
-        diskmapopen,
-        diskmapclose,
-        diskmapread,
-        diskmapwrite,
-        diskmapioctl,
-    ));
-    #[cfg(feature = "fuse")]
-    {
-        use crate::kern::proc_glue::BsdProcGlue;
-        use kernel::fs::fuse::fuse_device::{
-            NFUSE, fuseclose, fusekqfilter, fuseopen, fuseread, fusewrite,
-        };
-        t[92] = Cell::new(cdev_fuse_init(
-            NFUSE,
-            fuseopen::<BsdProcGlue>,
-            fuseclose::<BsdProcGlue>,
-            fuseread::<BsdProcGlue>,
-            fusewrite::<BsdProcGlue>,
-            fusekqfilter::<BsdProcGlue>,
-        ));
-    }
-    t[96] = Cell::new(cdev_ipmi_init(NIPMI, ipmiopen, ipmiclose, ipmiioctl));
     crate::machine::conf::Devsw(t)
 };
 

@@ -122,8 +122,6 @@ pub mod tty;
 #[forbid(unsafe_code)]
 pub mod tty_conf;
 #[forbid(unsafe_code)]
-pub mod tty_pty;
-#[forbid(unsafe_code)]
 pub mod tty_subr;
 pub mod tty_tty;
 pub mod uipc_domain;

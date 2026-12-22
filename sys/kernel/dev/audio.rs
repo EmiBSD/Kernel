@@ -4552,11 +4552,9 @@ mod tests {
         config_detach(u.dev, 0).unwrap();
     }
 
-    /// A device switch whose row `audio` is audio(4)'s (`u32::MAX`: no audio row); the
-    /// names it was asked for by `chr_major`.
+    /// A device switch whose row `audio` is audio(4)'s (`u32::MAX`: no audio row).
     struct Sw {
         audio: core::sync::atomic::AtomicU32,
-        asked: Mutex<Vec<&'static [u8]>>,
     }
 
     impl crate::fs::spec::Devsw<Kg> for Sw {
@@ -4585,10 +4583,6 @@ mod tests {
         fn iszerodev(&self, _dev: Dev) -> bool {
             false
         }
-        fn chr_major(&self, name: &'static [u8]) -> Option<u32> {
-            self.asked.lock().unwrap().push(name);
-            None
-        }
     }
 
     #[test]
@@ -4598,7 +4592,6 @@ mod tests {
         crate::fs::init::vfsinit::<Kg>(&[], 64);
         let sw: &'static Sw = Box::leak(Box::new(Sw {
             audio: core::sync::atomic::AtomicU32::new(u32::MAX),
-            asked: Mutex::new(Vec::new()),
         }));
         assert!(crate::fs::spec::register_devsw::<Kg>(sw));
 
@@ -4607,8 +4600,6 @@ mod tests {
         let _vp = cdevvp::<Kg>(makedev(100, 0)).unwrap().unwrap();
         assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
         config_detach(u.dev, 0).unwrap();
-        // the row is found by its type, never by name
-        assert!(sw.asked.lock().unwrap().is_empty());
         assert!(vfinddev::<Kg>(makedev(100, 0), VCHR).is_some());
 
         // with the row: the unit's vnodes revoked
@@ -4618,7 +4609,6 @@ mod tests {
         assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_some());
         config_detach(u.dev, 0).unwrap();
         assert!(vfinddev::<Kg>(makedev(42, 0), VCHR).is_none());
-        assert!(sw.asked.lock().unwrap().is_empty());
     }
 
     /// audio(4)'s row is the six `audio*` entries, the rest the C's `enodev`, type and

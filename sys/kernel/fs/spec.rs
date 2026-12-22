@@ -351,13 +351,6 @@ pub trait Devsw<G: ProcGlue>: Sync {
     fn iskmemdev(&self, dev: Dev) -> bool;
     /// `iszerodev(dev)`: `/dev/zero` (`mmap(2)`'s private mapping of it).
     fn iszerodev(&self, dev: Dev) -> bool;
-    /// The character row whose open is the driver `name`'s (the C's "Locate the major
-    /// number" loops, `for (maj = 0; maj < nchrdev; maj++) if (cdevsw[maj].d_open ==
-    /// xxopen) break;`), `None` when no row is (the C's loop ends at `nchrdev`), for the
-    /// drivers whose row is not a role yet; a native row is found by its type
-    /// ([`chr_major_of`]). N7.9b1, for a console driver's attach (`pluart_attach_common`).
-    fn chr_major(&self, name: &'static [u8]) -> Option<u32>;
-
     /// `cdevsw[maj].d_type`.
     fn cdev_type(&self, maj: u32) -> u32 {
         self.cdev(maj).kind() as u32
@@ -535,9 +528,6 @@ impl<G: ProcGlue> Devsw<G> for RowSwitch<G> {
     }
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
-    }
-    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-        None
     }
 }
 

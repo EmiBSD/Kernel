@@ -63,6 +63,7 @@
 
 use core::any::TypeId;
 
+use crate::dev::cfdrivers::NAUDIO;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::conf::{
     bdev_role, bdevsw, cdev_role, cdevsw, iskmemdev, iszerodev, nblkdev, nchrdev,
@@ -83,6 +84,7 @@ use crate::sys::vnode::{
 use hal::mem::pool::PoolArc;
 use hal::sync::once::OnceStatic;
 use kernel::base::log::KlogDev;
+use kernel::dev::audio::AudioDev;
 use kernel::dev::bio::BioDev;
 use kernel::dev::conf::{BlockDevice, CharDevice, DevKind, NotDef};
 use kernel::dev::cons::{CONSMAJOR, CnDev};
@@ -263,6 +265,8 @@ pub fn serial_row_set(row: &'static dyn CharDevice<BsdProcGlue>) -> bool {
     SERIAL_ROW.set(row).is_ok()
 }
 
+/// audio(4), `cdev_audio_init(NAUDIO,audio)`.
+static AUDIO_ROW: AudioDev<BsdProcGlue> = AudioDev::NEW;
 /// `/dev/console`'s row, `cdev_cn_init(1,cn)`.
 static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
 /// The pseudo-terminals' slaves, `cdev_tty_init(NPTY,pts)`.
@@ -335,7 +339,7 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
         22 => &FILEDESC_ROW,
         23 => &BPF_ROW,
         41 => &VND_ROW,
-        AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+        AUDIO_MAJOR if NAUDIO > 0 => &AUDIO_ROW,
         45 => &RANDOM_ROW,
         47 => &RD_ROW,
         61 => &USB_ROW,
@@ -523,14 +527,6 @@ impl Devsw<BsdProcGlue> for BsdDevsw {
     fn iszerodev(&self, dev: Dev) -> bool {
         iszerodev(dev)
     }
-
-    /// The name search of the drivers whose row was legacy (N7.9b1); every one of them is
-    /// native since N8.8b and finds its major by its row's type
-    /// (`kernel::fs::spec::chr_major_of`), so no name is known (the method goes with the
-    /// legacy thunks).
-    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-        None
-    }
 }
 /* </CODE> */
 
@@ -555,11 +551,18 @@ mod tests {
         assert_eq!(sw.nchrdev(), nchrdev());
         assert_eq!(sw.nblkdev(), nblkdev());
         for maj in 0..nchrdev() {
-            assert_eq!(sw.cdev_type(maj), cdevsw(maj).d_type);
-            assert_eq!(sw.cdev_flags(maj), cdevsw(maj).d_flags);
+            assert_eq!(sw.cdev_type(maj), cdev_role(maj).kind() as u32);
+            assert_eq!(sw.cdev_flags(maj), cdev_role(maj).flags());
+            if cdev_role(maj).row_type() == TypeId::of::<LegacyCdev>() {
+                assert_eq!(sw.cdev_type(maj), cdevsw(maj).d_type);
+                assert_eq!(sw.cdev_flags(maj), cdevsw(maj).d_flags);
+            }
         }
         for maj in 0..nblkdev() {
-            assert_eq!(sw.bdev_type(maj), bdevsw(maj).d_type);
+            assert_eq!(sw.bdev_type(maj), bdev_role(maj).kind() as u32);
+            if bdev_role(maj).row_type() == TypeId::of::<LegacyBdev>() {
+                assert_eq!(sw.bdev_type(maj), bdevsw(maj).d_type);
+            }
         }
         let mem = mem_no();
         assert!(sw.iskmemdev(makedev(mem, 0)) && sw.iskmemdev(makedev(mem, 1)));
@@ -613,34 +616,6 @@ mod tests {
         for maj in 0..nchrdev() {
             assert_eq!(sw.cdev(maj).row_type(), cdev_role(maj).row_type());
         }
-    }
-
-    /// N8.8a's exit 3: on every major, past the table too, the kernel's type test for
-    /// audio(4)'s row (`spec::cdev_is`, pledge's audio arm) agrees with the C's address
-    /// compare of the table row's `d_open` with `audioopen`, and one major is audio's: the
-    /// machine's roles route its table's audio row, and no other, to the kernel's.
-    #[test]
-    fn the_type_test_agrees_with_the_address_compare() {
-        use crate::dev::audio::audioopen;
-        use kernel::dev::audio::AudioDev;
-        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
-        let mut audio = Vec::new();
-        for maj in 0..NMAJOR as u32 {
-            let by_type = spec::cdev_is::<BsdProcGlue, AudioDev<BsdProcGlue>>(maj);
-            let by_addr = ptr::fn_addr_eq(cdevsw(maj).d_open, audioopen as DevTypeOpen);
-            assert_eq!(by_type, by_addr, "cdevsw[{maj}]");
-            if by_type {
-                audio.push(maj);
-            }
-        }
-        assert_eq!(audio, [AUDIO_MAJOR]);
-        assert_eq!(
-            spec::chr_major_of::<BsdProcGlue, AudioDev<BsdProcGlue>>(),
-            Some(AUDIO_MAJOR)
-        );
-        // the legacy rows are not audio(4)'s, even the table's own row 42
-        assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
-        assert_eq!(legacy_cdev(42).row_type(), TypeId::of::<LegacyCdev>());
     }
 
     /// What a row's `d_kqfilter` is, as its macro writes it.
@@ -868,78 +843,6 @@ mod tests {
         }
     }
 
-    /// The current thread while it lives (physio(9) asks for one), none after: a test that
-    /// fails leaves none behind either.
-    struct Curproc;
-
-    impl Curproc {
-        fn set(p: &'static Proc) -> Curproc {
-            use crate::machine::{Machine, cpu::Cpu};
-            Machine::set_curproc(Machine::curcpu(), Some(p));
-            Curproc
-        }
-    }
-
-    impl Drop for Curproc {
-        fn drop(&mut self) {
-            use crate::machine::{Machine, cpu::Cpu};
-            Machine::set_curproc(Machine::curcpu(), None);
-        }
-    }
-
-    /// What every entry of `row` answers for a unit that is not there, in the order a user
-    /// meets them: open, read, write, an unknown ioctl, kqueue, the tty, the mapping, close.
-    fn answers(row: &dyn CharDevice<BsdProcGlue>, dev: Dev, p: &Proc) -> Vec<std::string::String> {
-        use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
-        use crate::sys::uio::UioRw;
-        use std::format;
-        let flags = FREAD | FWRITE | FNONBLOCK;
-        let mode = crate::sys::stat::S_IFCHR as i32;
-        let mut v = Vec::new();
-        v.push(format!("open {:?}", row.open(dev, flags, mode, p)));
-        v.push(format!("read {:?}", rw_of(row, dev, UioRw::UIO_READ)));
-        v.push(format!("write {:?}", rw_of(row, dev, UioRw::UIO_WRITE)));
-        let mut data = [0u8; 256];
-        v.push(format!(
-            "ioctl {:?}",
-            row.ioctl(dev, 0, &mut data, flags, p)
-        ));
-        v.push(format!("kqfilter {:?}", kqfilter_of(row, dev, p)));
-        v.push(format!("tty {}", row.tty(dev).is_some()));
-        v.push(format!("mmap {:?}", row.mmap(dev, 0, 0)));
-        v.push(format!("close {:?}", row.close(dev, flags, mode, Some(p))));
-        v
-    }
-
-    /// (b) While the table keeps the drivers' `fn` pointers (N8.8b's last commit drops them),
-    /// each native row and the table's row of its major agree entry by entry, for a unit
-    /// that is not there (minor 1000: past every driver's units).
-    #[test]
-    fn the_native_rows_agree_with_the_table_s() {
-        let (_g, p) = crate::kern::vfs_subr::tests::setup();
-        let _user = Curproc::set(p);
-        // The disks' physio(9) takes a buffer header: a cache of this test's memory.
-        kernel::fs::bio::bio_test_reset();
-        kernel::fs::bufq::bufq_test_reset();
-        crate::sys::buf::bufinit();
-        for n in NATIVE {
-            let dev = makedev(n.maj, 1000);
-            let (role, table) = (cdev_role(n.maj), legacy_cdev(n.maj));
-            assert_ne!(
-                cdevsw(n.maj).d_type
-                    + cdevsw(n.maj).d_flags
-                    + u32::from(!ptr::fn_addr_eq(cdevsw(n.maj).d_open, cdevsw(200).d_open)),
-                0,
-                "{} is not in the host's table",
-                n.name
-            );
-            assert_eq!(role.kind(), table.kind(), "{}", n.name);
-            assert_eq!(role.flags(), table.flags(), "{}", n.name);
-            let want = answers(table, dev, p);
-            assert_eq!(answers(role, dev, p), want, "{}", n.name);
-        }
-    }
-
     /// (c) A driver's type is found on its major and on no other, and every major that
     /// answers a native row is in the table of these tests (the serial slot apart: its test
     /// fills it, once in the process).
@@ -957,6 +860,18 @@ mod tests {
             .collect();
         let named: Vec<u32> = NATIVE.iter().map(|n| n.maj).collect();
         assert_eq!(routed, named);
+        // the legacy rows are no driver's, even the table's own row 42
+        assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
+        assert_eq!(legacy_cdev(42).row_type(), TypeId::of::<LegacyCdev>());
+    }
+
+    /// `ptmattach` finds the slaves' major by their row's type: 5, the host's and the
+    /// machines'.
+    #[test]
+    fn ptmattach_finds_the_slaves_major() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        kernel::tty::pty::ptyattach::<BsdProcGlue>(1);
+        assert_eq!(kernel::tty::pty::pts_major::<BsdProcGlue>(), 5);
     }
 
     /// The disks' block majors (`bdevsw[]` of both machines' `conf.c`), with their character
@@ -964,7 +879,7 @@ mod tests {
     const DISKS: [(u32, u32); 4] = [(4, 13), (6, 15), (14, 41), (17, 47)];
 
     /// The block rows: a disk's is its driver's type, the one of its character row, and
-    /// answers as the table's does for a unit that is not there; every other major is the
+    /// answers as its driver does for a unit that is not there; every other major is the
     /// legacy row.
     #[test]
     fn the_disks_block_rows_are_their_character_rows_drivers() {
@@ -980,7 +895,6 @@ mod tests {
                 continue;
             };
             assert_eq!(row.row_type(), cdev_role(cmaj).row_type(), "{maj}");
-            assert!(ptr::fn_addr_eq(bdevsw(maj).d_open, cdevsw(cmaj).d_open));
             // Unit 62: past every driver's units.
             let dev = makedev(maj, 1000);
             let ask = |row: &dyn BlockDevice<BsdProcGlue>| {
@@ -993,7 +907,15 @@ mod tests {
                     row.close(dev, 0, crate::sys::stat::S_IFBLK as i32, Some(p)),
                 )
             };
-            assert_eq!(ask(row), ask(legacy_bdev(maj)), "{maj}");
+            let want = (
+                DevKind::Disk,
+                Err(Errno::ENXIO),
+                Err(Errno::ENXIO),
+                Err(Errno::ENXIO),
+                -1,
+                Err(Errno::ENXIO),
+            );
+            assert_eq!(ask(row), want, "{maj}");
             assert_eq!(row.kind(), DevKind::Disk);
             // d_strategy: ENXIO in the buffer, which comes back done, whether its owner's
             // token or the buffer itself is given.

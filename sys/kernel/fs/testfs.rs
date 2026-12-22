@@ -1518,9 +1518,6 @@ impl Devsw<TestGlue> for TestDevsw {
     fn iszerodev(&self, _dev: Dev) -> bool {
         false
     }
-    fn chr_major(&self, _name: &'static [u8]) -> Option<u32> {
-        None
-    }
 }
 
 /// Major 5's row: the pseudo-terminals' slaves, the kernel's (`ptmattach` finds it by type).

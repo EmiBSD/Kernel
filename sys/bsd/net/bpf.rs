@@ -103,46 +103,12 @@ use kernel::base::sysctl::SysctlReq;
 
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
-use crate::sys::proc::Proc;
-use crate::sys::types::Dev;
-use crate::sys::uio::Uio;
 
 pub use kernel::net::bpf::{
     BpfIf, BpfIfRef, BpfTap, NBPFILTER, bpf_mtap, bpf_mtap_af, bpf_mtap_ether, bpf_mtap_hdr,
     bpf_tap_hdr, bpfattach, bpfdetach, bpfsattach, bpfsdetach, bpfxattach,
 };
 pub use sysdefs::net::bpf::*;
-
-/// `bpfopen`: the kernel's for `bsd`'s glue.
-pub fn bpfopen(dev: Dev, flag: i32, mode: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::net::bpf::bpfopen::<BsdProcGlue>(dev, flag, mode, p)
-}
-
-/// `bpfclose`.
-pub fn bpfclose(dev: Dev, flag: i32, mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::net::bpf::bpfclose::<BsdProcGlue>(dev, flag, mode, p)
-}
-
-/// `bpfread`.
-pub fn bpfread(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    kernel::net::bpf::bpfread::<BsdProcGlue>(dev, uio, ioflag)
-}
-
-/// `bpfwrite`.
-pub fn bpfwrite(dev: Dev, uio: &mut Uio<'_>, ioflag: i32) -> Result<(), Errno> {
-    kernel::net::bpf::bpfwrite::<BsdProcGlue>(dev, uio, ioflag)
-}
-
-/// `bpfioctl`.
-pub fn bpfioctl(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::net::bpf::bpfioctl::<BsdProcGlue>(dev, cmd, addr, flag, p)
-}
-
-/// `bpfkqfilter`.
-pub fn bpfkqfilter(dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::net::bpf::bpfkqfilter::<BsdProcGlue>(dev, kn)
-}
 
 /// `bpfilterattach`: the kernel's, with `bsd`'s glue (`pdevinit[]`).
 pub fn bpfilterattach(n: i32) {

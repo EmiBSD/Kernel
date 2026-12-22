@@ -202,9 +202,8 @@ use crate::tty::termios::{
 };
 use crate::tty::{
     TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTCLOS,
-    TTIPRI, TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter, ttkqfilter_row,
-    ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyfree, ttymalloc, ttysleep,
-    ttytstamp,
+    TTIPRI, TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater, ttwakeup,
+    ttwakeupwr, ttychars, ttyclose, ttyflush, ttyfree, ttymalloc, ttysleep, ttytstamp,
 };
 
 /// `UCOMUNIT_MASK`.
@@ -975,15 +974,6 @@ pub fn ucomwrite<G: ProcGlue>(dev: Dev, uio: &mut dyn UioMove, flag: i32) -> Res
 pub fn ucomtty<G: ProcGlue>(dev: Dev) -> Option<TtyRef<G>> {
     let dv = ucom_lookup(dev)?;
     ucom_softc::<G>(&dv)?.tty().cloned()
-}
-
-/// `cdevsw[66].d_kqfilter`: the tty's (`ttkqfilter` over `ucomtty`), the knote holding a
-/// counted tty.
-pub fn ucomkqfilter<G: ProcGlue>(dev: Dev, kn: &Knote<G>) -> Result<(), Errno> {
-    let Some(tp) = ucomtty::<G>(dev) else {
-        return Err(Errno::ENXIO);
-    };
-    ttkqfilter(&tp, kn)
 }
 
 /// `ucomioctl`.

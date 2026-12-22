@@ -73,44 +73,13 @@
 //!   to a buffer leaves `log_mtx`.
 
 pub use kernel::base::log::{Buf, msgbuf_putchar, msgbufmapped};
-use kernel::file::uio::UioMove;
 
-use crate::kern::kern_subr::uiomove;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
-use crate::sys::event::Knote;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::SysSendsyslogArgs;
 use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::{Dev, Register};
-use crate::sys::uio::{Uio, UioRw};
-
-/// A device read's uio, as the kernel's log device moves bytes into it (`uiomove(9)`).
-struct LogUio<'a, 'b> {
-    uio: &'a mut Uio<'b>,
-}
-
-impl UioMove for LogUio<'_, '_> {
-    fn resid(&self) -> usize {
-        self.uio.uio_resid
-    }
-
-    fn uiomove(&mut self, buf: &mut [u8]) -> Result<(), Errno> {
-        uiomove(buf, self.uio)
-    }
-
-    fn nonblock(&self) -> bool {
-        false
-    }
-
-    fn is_write(&self) -> bool {
-        self.uio.uio_rw == UioRw::UIO_WRITE
-    }
-
-    fn set_resid(&mut self, resid: usize) {
-        self.uio.uio_resid = resid;
-    }
-}
+use crate::sys::types::Register;
 
 /// Hands the machine's static buffer to `initmsgbuf` (both machines' early init).
 pub fn init_static_msgbuf() {
@@ -130,31 +99,6 @@ pub fn log_open() -> bool {
 /// `logwakeup`: asks for the `/dev/klog` readers to be woken at the next tick.
 pub fn logwakeup() {
     kernel::base::log::logwakeup::<BsdProcGlue>();
-}
-
-/// `logopen` (`cdevsw[7].d_open`).
-pub fn logopen(_dev: Dev, _flags: i32, _mode: i32, _p: &Proc) -> Result<(), Errno> {
-    kernel::base::log::logopen::<BsdProcGlue>()
-}
-
-/// `logclose` (`cdevsw[7].d_close`).
-pub fn logclose(_dev: Dev, _flag: i32, _mode: i32, p: Option<&Proc>) -> Result<(), Errno> {
-    kernel::base::log::logclose::<BsdProcGlue>(p)
-}
-
-/// `logread` (`cdevsw[7].d_read`).
-pub fn logread(_dev: Dev, uio: &mut Uio<'_>, flag: i32) -> Result<(), Errno> {
-    kernel::base::log::logread::<BsdProcGlue>(&mut LogUio { uio }, flag)
-}
-
-/// `logioctl` (`cdevsw[7].d_ioctl`).
-pub fn logioctl(_dev: Dev, com: u64, data: &mut [u8], _flag: i32, p: &Proc) -> Result<(), Errno> {
-    kernel::base::log::logioctl::<BsdProcGlue>(com, data, p)
-}
-
-/// `logkqfilter` (`cdevsw[7].d_kqfilter`).
-pub fn logkqfilter(_dev: Dev, kn: &Knote) -> Result<(), Errno> {
-    kernel::base::log::logkqfilter::<BsdProcGlue>(kn)
 }
 
 /// `sendsyslog(2)` (`sysent[112]`, `NOLOCK`): the kernel's, for the calling thread.

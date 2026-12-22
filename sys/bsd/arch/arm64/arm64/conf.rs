@@ -78,77 +78,20 @@
 use core::cell::Cell;
 
 use crate::arch::arm64::arm64::mem::{mmclose, mmioctl, mmmmap, mmopen, mmrw};
-use crate::dev::audio::{
-    NAUDIO, audioclose, audioioctl, audiokqfilter, audioopen, audioread, audiowrite,
-};
-use crate::dev::bio::{NBIO, bioclose, bioioctl, bioopen};
-use crate::dev::cons::{cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnstop, cnwrite};
-use crate::dev::diskmap::{diskmapclose, diskmapioctl, diskmapopen, diskmapread, diskmapwrite};
 use crate::dev::gpio::gpio::{NGPIO, gpioclose, gpioioctl, gpioopen};
 use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty, comwrite};
 use crate::dev::ic::lpt::{lptclose, lptopen, lptwrite};
-use crate::dev::ipmi::{NIPMI, ipmiclose, ipmiioctl, ipmiopen};
 use crate::dev::midi::{NMIDI, midiclose, midiioctl, midikqfilter, midiopen, midiread, midiwrite};
-use crate::dev::rd::{NRD, rdclose, rddump, rdioctl, rdopen, rdread, rdsize, rdstrategy, rdwrite};
-use crate::dev::rnd::{
-    randomclose, randomioctl, randomkqfilter, randomopen, randomread, randomwrite,
-};
-use crate::dev::usb::ucom::{
-    NUCOM, ucomclose, ucomioctl, ucomkqfilter, ucomopen, ucomread, ucomstop, ucomtty, ucomwrite,
-};
-use crate::dev::usb::ugen::{
-    NUGEN, ugenclose, ugenioctl, ugenkqfilter, ugenopen, ugenread, ugenwrite,
-};
-use crate::dev::usb::uhid::{
-    NUHID, uhidclose, uhidioctl, uhidkqfilter, uhidopen, uhidread, uhidwrite,
-};
-use crate::dev::usb::usb::{NUSB, usbclose, usbioctl, usbopen};
-use crate::dev::vnd::{
-    NVND, vndclose, vnddump, vndioctl, vndopen, vndread, vndsize, vndstrategy, vndwrite,
-};
-use crate::dev::wscons::wsdisplay::{
-    wsdisplayclose, wsdisplayioctl, wsdisplaykqfilter, wsdisplaymmap, wsdisplayopen, wsdisplayread,
-    wsdisplaystop, wsdisplaytty, wsdisplaywrite,
-};
-use crate::dev::wscons::wskbd::{
-    NWSKBD, wskbdclose, wskbdioctl, wskbdkqfilter, wskbdopen, wskbdread,
-};
-use crate::dev::wscons::wsmouse::{
-    NWSMOUSE, wsmouseclose, wsmouseioctl, wsmousekqfilter, wsmouseopen, wsmouseread,
-};
-use crate::dev::wscons::wsmux::{
-    NWSMUX, wsmuxclose, wsmuxioctl, wsmuxkqfilter, wsmuxopen, wsmuxread,
-};
-use crate::kern::kern_descrip::filedescopen;
-#[cfg(feature = "fuse")]
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_log::{logclose, logioctl, logkqfilter, logopen, logread};
-use crate::kern::tty_pty::{
-    NPTY, ptcclose, ptckqfilter, ptcopen, ptcread, ptcwrite, ptmclose, ptmioctl, ptmopen, ptsclose,
-    ptsopen, ptsread, ptsstop, ptswrite, ptyioctl, ptytty,
-};
 use crate::kern::tty_tty::{cttyioctl, cttykqfilter, cttyopen, cttyread, cttywrite};
 use crate::machine::conf::Devsw;
-use crate::net::bpf::{NBPFILTER, bpfclose, bpfioctl, bpfkqfilter, bpfopen, bpfread, bpfwrite};
 use crate::net::pf_ioctl::{NPF, pfclose, pfioctl, pfopen};
-use crate::scsi::cd::{NCD, cdclose, cddump, cdioctl, cdopen, cdread, cdsize, cdstrategy, cdwrite};
-use crate::scsi::sd::{NSD, sdclose, sddump, sdioctl, sdopen, sdread, sdsize, sdstrategy, sdwrite};
-#[cfg(feature = "fuse")]
-use crate::sys::conf::cdev_fuse_init;
 use crate::sys::conf::{
-    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_audio_init, cdev_bio_init, cdev_bpf_init,
-    cdev_cn_init, cdev_ctty_init, cdev_disk_init, cdev_fd_init, cdev_gpio_init, cdev_ipmi_init,
-    cdev_log_init, cdev_lpt_init, cdev_midi_init, cdev_mm_init, cdev_mouse_init, cdev_notdef,
-    cdev_pf_init, cdev_ptc_init, cdev_ptm_init, cdev_random_init, cdev_tty_init, cdev_usb_init,
-    cdev_usbdev_init, cdev_wsdisplay_init,
+    Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_ctty_init, cdev_disk_init, cdev_gpio_init,
+    cdev_lpt_init, cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_pf_init, cdev_tty_init,
 };
 use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
 use crate::sys::types::{Dev, major, makedev, minor};
-#[cfg(feature = "fuse")]
-use kernel::fs::fuse::fuse_device::{
-    NFUSE, fuseclose, fusekqfilter, fuseopen, fuseread, fusewrite,
-};
 
 /// `NLPT`: arm64's GENERIC has no `lpt` (M16d).
 pub const NLPT: i32 = 0;
@@ -189,15 +132,9 @@ pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
     bnotdef(), // 1: swap pseudo-device (sw: uvm_swap.c, not ported)
     bnotdef(), // 2: was floppy diskette
     bnotdef(), // 3
-    // 4: SCSI disk
-    Cell::new(bdev_disk_init(
-        NSD, sdopen, sdclose, sdstrategy, sdioctl, sddump, sdsize,
-    )),
+    bnotdef(), // 4: SCSI disk (the kernel's row)
     bnotdef(), // 5: was: SCSI tape
-    // 6: SCSI CD-ROM
-    Cell::new(bdev_disk_init(
-        NCD, cdopen, cdclose, cdstrategy, cdioctl, cddump, cdsize,
-    )),
+    bnotdef(), // 6: SCSI CD-ROM (the kernel's row)
     bnotdef(), // 7
     bnotdef(), // 8
     bnotdef(), // 9
@@ -205,31 +142,16 @@ pub static BDEVSW: Devsw<Bdevsw, 19> = Devsw([
     bnotdef(), // 11
     bnotdef(), // 12
     bnotdef(), // 13
-    // 14: vnode disk driver
-    Cell::new(bdev_disk_init(
-        NVND,
-        vndopen,
-        vndclose,
-        vndstrategy,
-        vndioctl,
-        vnddump,
-        vndsize,
-    )),
+    bnotdef(), // 14: vnode disk driver (the kernel's row)
     bnotdef(), // 15: was: Sony CD-ROM
     bnotdef(), // 16: was: concatenated disk driver
-    // 17: ram disk driver
-    Cell::new(bdev_disk_init(
-        NRD, rdopen, rdclose, rdstrategy, rdioctl, rddump, rdsize,
-    )),
+    bnotdef(), // 17: ram disk driver (the kernel's row)
     bnotdef(), // 18
 ]);
 
 /// `cdevsw[]`.
 pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
-    // 0: virtual console
-    Cell::new(cdev_cn_init(
-        1, cnopen, cnclose, cnread, cnwrite, cnioctl, cnstop, cnkqfilter,
-    )),
+    cnotdef(), // 0: virtual console (the kernel's row)
     // 1: controlling terminal
     Cell::new(cdev_ctty_init(
         1,
@@ -253,30 +175,9 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
         |_, _, _, _, _| Err(Errno::ENXIO),
     )),
     cnotdef(), // 4 was /dev/drum
-    // 5: pseudo-tty slave
-    Cell::new(cdev_tty_init(
-        NPTY, ptsopen, ptsclose, ptsread, ptswrite, ptyioctl, ptsstop, ptytty,
-    )),
-    // 6: pseudo-tty master
-    Cell::new(cdev_ptc_init(
-        NPTY,
-        ptcopen,
-        ptcclose,
-        ptcread,
-        ptcwrite,
-        ptyioctl,
-        ptytty,
-        ptckqfilter,
-    )),
-    // 7: /dev/klog (N4.7a: kernel::base::log, through subr_log.rs's entry points)
-    Cell::new(cdev_log_init(
-        1,
-        logopen,
-        logclose,
-        logread,
-        logioctl,
-        logkqfilter,
-    )),
+    cnotdef(), // 5: pseudo-tty slave (the kernel's row)
+    cnotdef(), // 6: pseudo-tty master (the kernel's row)
+    cnotdef(), // 7: /dev/klog (the kernel's row)
     // 8: serial port
     Cell::new(cdev_tty_init(
         NCOM, comopen, comclose, comread, comwrite, comioctl, comstop, comtty,
@@ -284,28 +185,10 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 9: was floppy disk
     cnotdef(), // 10
     cnotdef(), // 11: Sony CD-ROM
-    // 12: frame buffers, etc.
-    Cell::new(cdev_wsdisplay_init(
-        NWSDISPLAY,
-        wsdisplayopen,
-        wsdisplayclose,
-        wsdisplayread,
-        wsdisplaywrite,
-        wsdisplayioctl,
-        wsdisplaystop,
-        wsdisplaytty,
-        wsdisplaymmap,
-        wsdisplaykqfilter,
-    )),
-    // 13: SCSI disk
-    Cell::new(cdev_disk_init(
-        NSD, sdopen, sdclose, sdread, sdwrite, sdioctl,
-    )),
+    cnotdef(), // 12: frame buffers, etc. (the kernel's row)
+    cnotdef(), // 13: SCSI disk (the kernel's row)
     cnotdef(), // 14: was: SCSI tape
-    // 15: SCSI CD-ROM
-    Cell::new(cdev_disk_init(
-        NCD, cdopen, cdclose, cdread, cdwrite, cdioctl,
-    )),
+    cnotdef(), // 15: SCSI CD-ROM (the kernel's row)
     // 16: parallel printer (NLPT 0: every slot answers ENXIO, as in the C)
     Cell::new(cdev_lpt_init(NLPT, lptopen, lptclose, lptwrite)),
     cnotdef(), // 17: SCSI autochanger (ch: not ported)
@@ -313,17 +196,8 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 19
     cnotdef(), // 20: unknown SCSI (uk: not ported)
     cnotdef(), // 21
-    // 22: file descriptor pseudo-device
-    Cell::new(cdev_fd_init(1, filedescopen)),
-    Cell::new(cdev_bpf_init(
-        NBPFILTER,
-        bpfopen,
-        bpfclose,
-        bpfread,
-        bpfwrite,
-        bpfioctl,
-        bpfkqfilter,
-    )), // 23: Berkeley packet filter
+    cnotdef(), // 22: file descriptor pseudo-device (the kernel's row)
+    cnotdef(), // 23: Berkeley packet filter (the kernel's row)
     cnotdef(), // 24
     cnotdef(), // 25
     cnotdef(), // 26
@@ -341,36 +215,13 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 38: was: Cyclom serial port
     cnotdef(), // 39: Mitsumi CD-ROM
     cnotdef(), // 40: network tunnel (tun: not ported)
-    // 41: vnode disk driver
-    Cell::new(cdev_disk_init(
-        NVND, vndopen, vndclose, vndread, vndwrite, vndioctl,
-    )),
-    // 42: generic audio I/O
-    Cell::new(cdev_audio_init(
-        NAUDIO,
-        audioopen,
-        audioclose,
-        audioread,
-        audiowrite,
-        audioioctl,
-        audiokqfilter,
-    )),
+    cnotdef(), // 41: vnode disk driver (the kernel's row)
+    cnotdef(), // 42: generic audio I/O (the kernel's row)
     cnotdef(), // 43
     cnotdef(), // 44: generic video I/O (video: not ported)
-    Cell::new(cdev_random_init(
-        1,
-        randomopen,
-        randomclose,
-        randomread,
-        randomwrite,
-        randomioctl,
-        randomkqfilter,
-    )), // 45: random data source
+    cnotdef(), // 45: random data source (the kernel's row)
     cnotdef(), // 46
-    // 47: ram disk driver
-    Cell::new(cdev_disk_init(
-        NRD, rdopen, rdclose, rdread, rdwrite, rdioctl,
-    )),
+    cnotdef(), // 47: ram disk driver (the kernel's row)
     cnotdef(), // 48
     cnotdef(), // 49: Bt848 video capture device (bktr: not ported)
     cnotdef(), // 50: Kernel symbols device (ksyms: not ported)
@@ -389,70 +240,20 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 54 was: RAIDframe disk driver
     cnotdef(), // 55:
     // The following slots are reserved for isdn4bsd.
-    cnotdef(), // 56: i4b main device
-    cnotdef(), // 57: i4b control device
-    cnotdef(), // 58: i4b raw b-channel access
-    cnotdef(), // 59: i4b trace device
-    cnotdef(), // 60: i4b phone device
-    // End of reserved slots for isdn4bsd.
-    Cell::new(cdev_usb_init(NUSB, usbopen, usbclose, usbioctl)), // 61: USB controller
-    // 62: USB generic HID
-    Cell::new(cdev_usbdev_init(
-        NUHID,
-        uhidopen,
-        uhidclose,
-        uhidread,
-        uhidwrite,
-        uhidioctl,
-        uhidkqfilter,
-    )),
-    // 63: USB generic driver
-    Cell::new(cdev_usbdev_init(
-        NUGEN,
-        ugenopen,
-        ugenclose,
-        ugenread,
-        ugenwrite,
-        ugenioctl,
-        ugenkqfilter,
-    )),
+    cnotdef(),                                                        // 56: i4b main device
+    cnotdef(),                                                        // 57: i4b control device
+    cnotdef(),                                              // 58: i4b raw b-channel access
+    cnotdef(),                                              // 59: i4b trace device
+    cnotdef(),                                              // 60: i4b phone device
+    cnotdef(),                                              // 61: USB controller (the kernel's row)
+    cnotdef(), // 62: USB generic HID (the kernel's row)
+    cnotdef(), // 63: USB generic driver (the kernel's row)
     cnotdef(), // 64: USB printers (ulpt: not ported)
     cnotdef(), // 65: urio
-    // 66: USB tty; its kqfilter the kernel's over the port's counted tty (N7.10e), not
-    // `ttkqfilter` over `d_tty`'s leaked `&'static` (docs/SCAFFOLDING.md)
-    Cell::new(Cdevsw {
-        d_kqfilter: Some(ucomkqfilter),
-        ..cdev_tty_init(
-            NUCOM, ucomopen, ucomclose, ucomread, ucomwrite, ucomioctl, ucomstop, ucomtty,
-        )
-    }),
-    // 67: keyboards
-    Cell::new(cdev_mouse_init(
-        NWSKBD,
-        wskbdopen,
-        wskbdclose,
-        wskbdread,
-        wskbdioctl,
-        wskbdkqfilter,
-    )),
-    // 68: mice
-    Cell::new(cdev_mouse_init(
-        NWSMOUSE,
-        wsmouseopen,
-        wsmouseclose,
-        wsmouseread,
-        wsmouseioctl,
-        wsmousekqfilter,
-    )),
-    // 69: ws multiplexor
-    Cell::new(cdev_mouse_init(
-        NWSMUX,
-        wsmuxopen,
-        wsmuxclose,
-        wsmuxread,
-        wsmuxioctl,
-        wsmuxkqfilter,
-    )),
+    cnotdef(), // 66: USB tty (the kernel's row)
+    cnotdef(), // 67: keyboards (the kernel's row)
+    cnotdef(), // 68: mice (the kernel's row)
+    cnotdef(), // 69: ws multiplexor (the kernel's row)
     cnotdef(), // 70: /dev/openprom (openprom: not ported)
     cnotdef(), // 71: EFI (efi: not ported)
     cnotdef(), // 72: PCI user (USER_PCICONF not configured)
@@ -462,10 +263,9 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 76: generic radio I/O (radio: not ported)
     cnotdef(), // 77: was USB scanners
     cnotdef(), // 78: was: system call tracing
-    Cell::new(cdev_bio_init(NBIO, bioopen, bioclose, bioioctl)), // 79: ioctl tunnel
+    cnotdef(), // 79: ioctl tunnel (the kernel's row)
     cnotdef(), // 80
-    // 81: pseudo-tty ptm device
-    Cell::new(cdev_ptm_init(NPTY, ptmopen, ptmclose, ptmioctl)),
+    cnotdef(), // 81: pseudo-tty ptm device (the kernel's row)
     cnotdef(), // 82: devices hot plugging (hotplug: not ported)
     cnotdef(), // 83: apm (acpiapm: not ported)
     cnotdef(), // 84
@@ -474,33 +274,13 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 87: drm (not ported)
     Cell::new(cdev_gpio_init(NGPIO, gpioopen, gpioclose, gpioioctl)), // 88: GPIO interface
     cnotdef(), // 89: vscsi (not ported)
-    // 90: disk mapper
-    Cell::new(cdev_disk_init(
-        1,
-        diskmapopen,
-        diskmapclose,
-        diskmapread,
-        diskmapwrite,
-        diskmapioctl,
-    )),
+    cnotdef(), // 90: disk mapper (the kernel's row)
     cnotdef(), // 91: pppx (not ported)
-    #[cfg(feature = "fuse")]
-    // 92: /dev/fuse0 (N5.9f2: kernel::fs::fuse's entry points, the cdevsw signatures over
-    // the glue: no adapter)
-    Cell::new(cdev_fuse_init(
-        NFUSE,
-        fuseopen::<BsdProcGlue>,
-        fuseclose::<BsdProcGlue>,
-        fuseread::<BsdProcGlue>,
-        fusewrite::<BsdProcGlue>,
-        fusekqfilter::<BsdProcGlue>,
-    )), // 92: fuse
-    #[cfg(not(feature = "fuse"))]
-    cnotdef(), // 92: fuse (feature `fuse` off)
+    cnotdef(), // 92: fuse (the kernel's row)
     cnotdef(), // 93: Ethernet network tunnel (tap: not ported)
     cnotdef(), // 94
     cnotdef(), // 95
-    Cell::new(cdev_ipmi_init(NIPMI, ipmiopen, ipmiclose, ipmiioctl)), // 96: ipmi
+    cnotdef(), // 96: ipmi (the kernel's row)
     cnotdef(), // 97: was switch(4)
     cnotdef(), // 98: FIDO/U2F security key (fido: not ported)
     cnotdef(), // 99: PPP Access Concentrator (pppac: not ported)

@@ -19,42 +19,14 @@
 /* <CODE> */
 //! The USB stack: OpenBSD `sys/dev/usb/`.
 //!
-//! The machine-independent core is the kernel's since N7.10a (`kernel::dev::usb`: usb(4),
-//! uhub(4), the driver interface, enumeration, DMA memory, and xhci(4)), and so is every class
-//! driver: no driver of `bsd` reaches the core, and the legacy edge that stood for LZ's
-//! driver interface (`usb_native`) went with the last of them (N7.10e part Z). `usb` keeps
-//! `/dev/usb*`'s device switch entries and the header's old path. uhidev(4) and its children
-//! (`uhid`, `ukbd`, `ums`, `uwacom`) are the kernel's since N7.10b; their modules here hold
-//! only what the device switch and `cfdata[]` name.
-//! ucom(4), uftdi(4) and ugen(4) are the kernel's since N7.10e (`kernel::dev::usb::{ucom,
-//! uftdi, ugen}`, with `ucomvar` and `uftdireg`); `ucom`, `uftdi` and `ugen` here are the same
-//! kind of shim, and cdce(4) has none (`cfdata[]` names the kernel's).
-//! umass(4) is the kernel's since N7.10c (`kernel::dev::usb::{umass, umass_scsi, umassvar,
-//! umass_quirks}`); nothing of it is left here.
-//!
-//! The host controllers are the kernel's: xhci(4) since the flip, ehci(4), ohci(4) and
-//! uhci(4) since N7.10a.e/o/u (`kernel::dev::usb::{ehci, ohci, uhci}`).
+//! The stack is the kernel's (`kernel::dev::usb`: usb(4), uhub(4), the host controllers and
+//! every class driver, N7.10); the device switch's rows are the drivers' own roles
+//! (`sys::specdev`) and `cfdata[]`'s names are in `dev::cfdrivers` (N8.8b). What is left here
+//! are the old paths of the kernel's header modules.
 
-#[forbid(unsafe_code)]
-pub mod ucom;
-#[forbid(unsafe_code)]
-pub mod uftdi;
-#[forbid(unsafe_code)]
-pub mod ugen;
-#[forbid(unsafe_code)]
-pub mod uhid;
-#[forbid(unsafe_code)]
-pub mod ukbd;
-#[forbid(unsafe_code)]
-pub mod ums;
-#[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/usb/usb.c
-#[forbid(unsafe_code)]
-pub mod usb;
 pub use kernel::dev::usb::usb_quirks; // moved into the kernel (N7.10a.d)
 pub use kernel::dev::usb::usbdevs;
 pub use kernel::dev::usb::usbpcap;
 pub use sysdefs::dev::usb::usbcdc; // moved into the kernel (N7.10a.d)
 pub use sysdefs::dev::usb::usbhid; // moved into the kernel (N7.10a.d)
-#[forbid(unsafe_code)]
-pub mod uwacom;
 /* </CODE> */
