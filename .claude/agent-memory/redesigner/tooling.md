@@ -819,3 +819,4 @@ metadata:
 - Count the `#[test]`s before the commit message is used, not in the same call: a wrong count in a message can only be corrected in a later one (N8.5i).
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
+- The counts line of `docs/OPENBSD_BUGS.md` drifts when each merge adds to the last: at a merge count the Status column (split on ` | ` not preceded by a backslash, first word of the sixth field) instead (N8.4b's merge: five rows off).
