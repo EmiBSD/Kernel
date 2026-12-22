@@ -74,7 +74,7 @@
 //!   with; the C lends `scr_key[0]` whatever the block (`docs/OPENBSD_BUGS.md` row 817).
 //!   crypto(9) reads it only to make a lost session again, and softraid forgets the session
 //!   it gets, here as in the C: the next request names the lost one again, so that every
-//!   later transfer of that key block fails until the volume is brought up again (row 830,
+//!   later transfer of that key block fails until the volume is brought up again (row 870,
 //!   kept: no driver of this port loses a session). A block no key covers is an error
 //!   (`scr_sid[keyndx]` past the keys in use in the C).
 //! - The number of keys is counted in 64 bits from the volume's size, and a size that gives
@@ -2923,7 +2923,7 @@ mod tests {
     /// Each request names the session of its key block and that session's own key (the C's
     /// `scr_key[0]` for every one, row 817), up to the last block of the last key; the one
     /// that crosses into the next key block is its first block's (row 816). A volume whose
-    /// session is lost stays without it, as the C's (row 830).
+    /// session is lost stays without it, as the C's (row 870).
     #[test]
     fn a_request_names_the_key_of_its_block() {
         let _g = setup();
