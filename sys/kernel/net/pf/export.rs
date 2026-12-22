@@ -60,8 +60,8 @@
 //! LZ: sys/net/pf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Behind the kernel's `pflog` feature (off until N8.5i turns it on; the flip of N8.7 needs
-//!   it), as the C's `#if NPFLOG > 0`: `pf_state_export`'s copy of the state's `log`.
+//! - Behind the kernel's `pflog` feature (on by default since N8.5i), as the C's
+//!   `#if NPFLOG > 0`: `pf_state_export`'s copy of the state's `log`.
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
 //! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
 //!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (off

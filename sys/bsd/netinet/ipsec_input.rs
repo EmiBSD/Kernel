@@ -211,10 +211,9 @@ pub static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIR
 
 /// \[a\] `esp_enable`: the kernel's since N6.6b0 (its `udp_input` loads it), re-exported.
 pub use kernel::net::ipsec_hooks::ESP_ENABLE;
-/// \[a\] `ah_enable`.
-pub static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
-/// \[a\] `ipcomp_enable`.
-pub static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
+/// \[a\] `ah_enable` and `ipcomp_enable`: the kernel's since N8.6c2c (its
+/// `ipsp_process_packet` loads them), re-exported.
+pub use kernel::net::ipsec_hooks::{AH_ENABLE, IPCOMP_ENABLE};
 
 /// `espctl_vars`.
 static ESPCTL_VARS: [SysctlBoundedArgs; 3] = [

@@ -96,7 +96,7 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -145,9 +145,7 @@ use crate::sys::mbuf::{
 use crate::sys::mutex::{Mutex, mutex_assert_locked};
 use crate::sys::rwlock::Rwlock;
 use crate::sys::smr::{SmrSlistEntry, SmrSlistHead, smr_barrier};
-use crate::sys::socket::{
-    AF_INET, AF_INET6, MSG_DONTWAIT, NET_PFLOW_STATS, SOCK_DGRAM, Sockaddr, SockaddrStorage,
-};
+use crate::sys::socket::{AF_INET, AF_INET6, MSG_DONTWAIT, NET_PFLOW_STATS, SOCK_DGRAM, Sockaddr};
 use crate::sys::socketvar::Socket;
 use crate::sys::sockio::{
     SIOCGETPFLOW, SIOCSETPFLOW, SIOCSIFADDR, SIOCSIFDSTADDR, SIOCSIFFLAGS, SIOCSIFMTU,
@@ -157,8 +155,8 @@ use crate::sys::task::Task;
 use crate::sys::timeout::Timeout;
 use crate::sys::types::SaFamily;
 
-/// `<net/if_pflow.h>`'s wire records, constants and statistics, `sysdefs`'s since N8.0d: one
-/// definition for `bsd`'s pflow(4) and the kernel's (N8.5).
+/// `<net/if_pflow.h>`'s wire records, constants, request and statistics, `sysdefs`'s since N8.0d
+/// (`struct pflowreq` since N8.5i): one definition for `bsd`'s pflow(4) and the kernel's (N8.5).
 pub use sysdefs::net::if_pflow::{
     PFIX_IE_destinationIPv4Address, PFIX_IE_destinationIPv6Address,
     PFIX_IE_destinationTransportPort, PFIX_IE_egressInterface, PFIX_IE_flowEndMilliseconds,
@@ -172,12 +170,13 @@ pub use sysdefs::net::if_pflow::{
     PFLOW_IPFIX_TMPL_IPV4_ID, PFLOW_IPFIX_TMPL_IPV6_FIELD_COUNT, PFLOW_IPFIX_TMPL_IPV6_ID,
     PFLOW_IPFIX_TMPL_NAT_IPV4_FIELD_COUNT, PFLOW_IPFIX_TMPL_NAT_IPV4_ID, PFLOW_IPFIX_TMPL_SET_ID,
     PFLOW_MASK_DSTIP, PFLOW_MASK_SRCIP, PFLOW_MASK_VERSION, PFLOW_MAXBYTES, PFLOW_MAXFLOWS,
-    PFLOW_PROTO_5, PFLOW_PROTO_10, PFLOW_PROTO_DEFAULT, PFLOW_PROTO_MAX, PFLOW_SET_HDRLEN,
-    PFLOW_TIMEOUT, PFLOW_TMPL_TIMEOUT, PflowFlow, PflowHeader, PflowIpfixFlow4, PflowIpfixFlow6,
-    PflowIpfixNatFlow4, PflowIpfixTmpl, PflowIpfixTmplIpv4, PflowIpfixTmplIpv6,
-    PflowIpfixTmplNatIpv4, PflowSetHeader, PflowTmplFspec, PflowTmplHdr, PflowV10Header,
+    PFLOW_MINMTU, PFLOW_PROTO_5, PFLOW_PROTO_10, PFLOW_PROTO_DEFAULT, PFLOW_PROTO_MAX,
+    PFLOW_SET_HDRLEN, PFLOW_TIMEOUT, PFLOW_TMPL_TIMEOUT, PflowFlow, PflowHeader, PflowIpfixFlow4,
+    PflowIpfixFlow6, PflowIpfixNatFlow4, PflowIpfixTmpl, PflowIpfixTmplIpv4, PflowIpfixTmplIpv6,
+    PflowIpfixTmplNatIpv4, PflowSetHeader, PflowTmplFspec, PflowTmplHdr, PflowV10Header, Pflowreq,
     Pflowstats,
 };
+use sysdefs::net::socket::SockaddrStorage;
 
 /// `struct pflow_protos`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,26 +198,6 @@ pub const PFLOW_PROTOS: [PflowProtos; 2] = [
         ppr_proto: PFLOW_PROTO_10,
     },
 ];
-
-/// `struct pflowreq`: the configuration `SIOCSETPFLOW` and `SIOCGETPFLOW` carry.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Pflowreq {
-    /// `flowsrc`.
-    pub flowsrc: SockaddrStorage,
-    /// `flowdst`.
-    pub flowdst: SockaddrStorage,
-    /// `addrmask`: `PFLOW_MASK_*`.
-    pub addrmask: u16,
-    /// `version`.
-    pub version: u8,
-    /// The tail padding the C compiler adds (to the 8-byte alignment).
-    pub _pad: [u8; 5],
-}
-
-// SAFETY: `#[repr(C)]` byte arrays and integers, the tail padding named: 520 bytes without
-// implicit padding (checked below), any bit pattern valid.
-unsafe impl AbiPod for Pflowreq {}
 
 /// `struct pflow_softc`. Locks: \[I\] immutable after creation, \[m\] `sc_mtx`, \[p\]
 /// `sc_lock`.
@@ -314,9 +293,6 @@ crate::queue_adapter!(
     /// `SMR_SLIST_HEAD(, pflow_softc)` through `sc_next`.
     pub PflowifList: PflowSoftc, sc_next => SmrSlistEntry<PflowSoftc>
 );
-
-/// `PFLOW_MINMTU`.
-const PFLOW_MINMTU: usize = size_of::<PflowHeader>() + size_of::<PflowFlow>();
 
 /// `enum pflowstat_counters`.
 #[repr(usize)]
@@ -1808,8 +1784,6 @@ const _: () = {
     assert!(size_of::<PflowHeader>() == 24);
     assert!(size_of::<PflowV10Header>() == 16);
     assert!(size_of::<Pflowstats>() == PFLOW_NCOUNTERS * size_of::<u64>());
-    assert!(size_of::<Pflowreq>() == 520);
-    assert!(offset_of!(Pflowreq, addrmask) == 512);
     assert!(size_of::<Udpiphdr>() == 28);
 };
 /* </CODE> */
@@ -1821,6 +1795,7 @@ mod tests {
     // header, the MTU arithmetic, and a removed state's flows in a version 5 and an IPFIX
     // datagram.
 
+    use core::mem::offset_of;
     use std::sync::MutexGuard;
 
     use super::*;

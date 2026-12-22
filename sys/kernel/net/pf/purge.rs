@@ -71,7 +71,8 @@
 //!   and `pf_purge_states`, which has one left to scan, runs again at once, for ever
 //!   (`docs/OPENBSD_BUGS.md` 653).
 //! - The calls into pfsync(4) and pflow(4) are behind the features `pfsync` and `pflow`, as the
-//!   C's `NPFSYNC` and `NPFLOW`; both are off until N8.5i and N8.5j write what they call.
+//!   C's `NPFSYNC` and `NPFLOW`: `pflow` is on by default since N8.5i, `pfsync` off until
+//!   N8.5j writes what it calls.
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
