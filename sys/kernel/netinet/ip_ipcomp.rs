@@ -63,10 +63,7 @@
 
 use hal::sync::percpu::Counters;
 
-use sysdefs::netinet::ip_ipcomp::{IpcompCounters, Ipcompstat};
-
-/// `IPCOMP_HLENGTH`: the length of the IPComp header.
-pub const IPCOMP_HLENGTH: usize = 4;
+use sysdefs::netinet::ip_ipcomp::{IPCOMP_HLENGTH, IpcompCounters, Ipcompstat};
 
 /// `IPCOMPS_NCOUNTERS`: the number of IPComp's counters.
 pub const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;

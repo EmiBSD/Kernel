@@ -14760,7 +14760,7 @@ notes = "N8.0d: <netinet/ip_ipip.h>'s struct ipipstat (abi_pod!, compile-time la
 rust = "sys/lib/sysdefs/netinet/ip_ipcomp.rs"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them"
+notes = "N8.0d: <netinet/ip_ipcomp.h>'s struct ipcompstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipcomp_counters, and its sysctl names IPCOMPCTL_*, moved from bsd's ip_ipcomp.rs, which re-exports them; N8.6c1a: IPCOMP_HLENGTH too"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ah.rs"
