@@ -384,7 +384,8 @@ paid_by = "N9"
 # two words of pkthdr_pf and registered by sys/kern/uipc_mbuf.rs's mbinit (bsd's adapter, the
 # first mbuf code to run; a second call keeps the first), for kernel::net::mbuf's
 # m_free, m_clearhdr (the header's drop) and m_dup_pkthdr (N6.1); no-ops before registration (the
-# C with NPF == 0). N6.3a adds if.c's legs (pf_delay_pkt and pf_pkt_addr_changed for if_enqueue
+# C with NPF == 0). Since N8.5g0 those four serve only a header that holds a raw word of bsd's pf
+# (the kernel's pf keeps counted handles in the same words). N6.3a adds if.c's legs (pf_delay_pkt and pf_pkt_addr_changed for if_enqueue
 # and if_vinput, pfi_attach_ifnet/pfi_detach_ifnet for if_attachsetup/if_detach, and the
 # groups' pfi_attach_ifgroup, pfi_detach_ifgroup, pfi_group_addmember, pfi_group_delmember),
 # default methods doing what the C without pf does until BsdPf overrides them (N6.3a1's adapter

@@ -172,6 +172,9 @@
 //! - `m_freem` of a chain and `m_purge` free mbuf by mbuf as the C does; `m_free` on a chain's
 //!   head frees what its `m_nextpkt` link owns as well (the C forgets it): every packet has
 //!   one owner here, and the owner of a list unlinks a packet before freeing it.
+//! - `m_print` prints pf's two words of a header as `bsd`'s pf wrote them, and 0 for a word
+//!   that holds a counted handle, where the C prints the pointer (N8.5g0, until N8.7: no header
+//!   of the running kernel holds one).
 //!
 //! ## Redesign
 //! - LZ's `&'static Mbuf` from `pool_get` to `pool_put` (every field a `Cell`, the data area
@@ -268,8 +271,12 @@
 //!   are [`MbufPages`], the `PageSource` of `m_pool_allocator` (the memory limit, the DMA
 //!   constraint `m_pool_noconstraints` lifts for every pool at once, as the C does pool by
 //!   pool).
-//! - The pf hooks of `m_free`, `m_clearhdr` and `m_dup_pkthdr` are the `Pf` bridge
-//!   ([`super::pf_hooks`], bridges.toml), no-ops before `bsd`'s pf registers.
+//! - The pf hooks of `m_free`, `m_clearhdr` and `m_dup_pkthdr` are the header's own (N8.5g0):
+//!   `pkthdr_pf`'s two pointers are `hal::mem::pool::HandleWord`s, a counted handle of the
+//!   state key and one of the pcb (`ThinArc`), linked by `kernel::net::pf::link`, copied with
+//!   one count each by `m_dup_pkthdr`, moved with the header and given back by its drop. Until
+//!   N8.7 a word may hold an address of `bsd`'s running pf instead, which the `Pf` bridge's
+//!   legs count ([`super::pf_hooks`], bridges.toml); a header without one calls no leg.
 //! - `struct mbuf_list` is `OwnedSlist<MPkt>` ([`MbufList`]: head, tail, length);
 //!   `ml_dechain` hands the list itself over.
 //! - N6.4b: `struct mbuf_queue` ([`MbufQueue`]) is the list as its mutex's data
@@ -292,8 +299,8 @@ use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK};
 use hal::mem::overlay::{Body, Bytes};
 use hal::mem::pool::{
-    BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox, Pooled,
-    TypedPool,
+    BoxPool, HandleWord, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox,
+    Pooled, ThinArc, TypedPool,
 };
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -311,7 +318,9 @@ use crate::assert::{kassert, kdassert, kpanic};
 use crate::base::prf::Bitmask;
 use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
 use crate::net::mbuf2::m_tag_copy_chain;
-use crate::net::pf_hooks;
+use crate::net::pf::link::{pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
+use crate::net::pf::pfvar_priv::PfStateKeyRef;
+use crate::net::pf_hooks::{self, PfKey};
 use crate::time::clock::Timeval;
 use crate::vm::km::{
     KMEM_DYN_INITIALIZER, KP_MBUF_CONTIG, KV_INTRSAFE, KmemDynMode, KmemPaMode, KmemVaMode,
@@ -641,14 +650,17 @@ impl MTag {
     }
 }
 
-/// `struct pkthdr_pf`: pf stuff. The two words are pf's (`struct pf_state_key *`, `struct
-/// inpcb *`), opaque here: written only by `m_move_hdr`'s clear and the `Pf` bridge's legs.
+/// `struct pkthdr_pf`: pf stuff. The first two words (`struct pf_state_key *`, `struct inpcb
+/// *`) hold a counted handle each, the kernel's pf's, dropped with the header; or, until
+/// N8.7, an address of `bsd`'s running pf, a number here, which only the holder of pf's
+/// [`PfKey`] writes and whose reference the `Pf` bridge's legs count.
 #[repr(C)]
 pub struct PkthdrPf {
-    /// `statekey`: pf stackside statekey (pf's, through the `Pf` bridge).
-    pub statekey: Cell<usize>,
-    /// `inp`: connected pcb for outgoing packet (pf's, through the `Pf` bridge).
-    pub inp: Cell<usize>,
+    /// `statekey`: pf stackside statekey.
+    statekey: HandleWord<PfStateKeyRef>,
+    /// `inp`: connected pcb for outgoing packet, its type erased (`Inpcb<G>`: the header is
+    /// not generic over the process glue).
+    inp: HandleWord<ThinArc>,
     /// `qid`: queue id.
     pub qid: Cell<u32>,
     /// `tag`: tag id.
@@ -670,8 +682,8 @@ impl PkthdrPf {
     /// priority).
     const fn new(prio: u8) -> Self {
         Self {
-            statekey: Cell::new(0),
-            inp: Cell::new(0),
+            statekey: HandleWord::new(),
+            inp: HandleWord::new(),
             qid: Cell::new(0),
             tag: Cell::new(0),
             delay: Cell::new(0),
@@ -679,6 +691,98 @@ impl PkthdrPf {
             routed: Cell::new(0),
             prio: Cell::new(prio),
             pad: Cell::new([0]),
+        }
+    }
+
+    /// The state key the header names, `sk`'s reference the header's from here on; a header
+    /// that names one already is `panic(9)`, as the C's `KASSERT`.
+    pub(crate) fn put_statekey(&self, sk: PfStateKeyRef) {
+        self.statekey.put(sk);
+    }
+
+    /// The state key the header names, given up with its reference.
+    pub(crate) fn take_statekey(&self) -> Option<PfStateKeyRef> {
+        self.statekey.take()
+    }
+
+    /// The pcb the header names, as [`PkthdrPf::put_statekey`].
+    pub(crate) fn put_inp(&self, inp: ThinArc) {
+        self.inp.put(inp);
+    }
+
+    /// The pcb the header names, given up with its reference.
+    pub(crate) fn take_inp(&self) -> Option<ThinArc> {
+        self.inp.take()
+    }
+
+    /// `bsd`'s pf's word in `statekey`: 0 when it has none there. Scaffolding until N8.7, as
+    /// the three that follow (docs/SCAFFOLDING.md).
+    #[inline]
+    pub fn raw_statekey(&self) -> usize {
+        self.statekey.raw()
+    }
+
+    /// Stores `bsd`'s pf's word in `statekey`, for the holder of pf's key alone, which reads
+    /// it back as an address; an odd word, or one over a handle, is `panic(9)`.
+    #[inline]
+    pub fn set_raw_statekey(&self, _key: &PfKey, w: usize) {
+        self.statekey.set_raw(w);
+    }
+
+    /// `bsd`'s pf's word in `inp`: 0 when it has none there.
+    #[inline]
+    pub fn raw_inp(&self) -> usize {
+        self.inp.raw()
+    }
+
+    /// Stores `bsd`'s pf's word in `inp`, as [`PkthdrPf::set_raw_statekey`].
+    #[inline]
+    pub fn set_raw_inp(&self, _key: &PfKey, w: usize) {
+        self.inp.set_raw(w);
+    }
+
+    /// `m_dup_pkthdr`'s `NPF > 0` block: this header, a copy whose two words are empty, takes
+    /// a reference of its own to the state key and to the pcb `from` names.
+    fn link_copy_of(&self, from: &PkthdrPf) {
+        if let Some(sk) = from.statekey.clone_out() {
+            pf_mbuf_link_state_key(self, sk);
+        }
+        if let Some(inp) = from.inp.clone_out() {
+            pf_mbuf_link_inpcb(self, inp);
+        }
+        // The words of bsd's pf, counted by its legs (until N8.7).
+        let (sk, inp) = (from.raw_statekey() != 0, from.raw_inp() != 0);
+        if (sk || inp)
+            && let Some(pf) = pf_hooks::pf()
+        {
+            if sk {
+                pf.mbuf_link_state_key(self, from);
+            }
+            if inp {
+                pf.mbuf_link_inpcb(self, from);
+            }
+        }
+    }
+}
+
+impl Drop for PkthdrPf {
+    /// `pf_mbuf_unlink_state_key` and `pf_mbuf_unlink_inpcb` of a header that goes (`m_free`'s
+    /// and `m_clearhdr`'s `NPF > 0` blocks): the handles are given back by their words' own
+    /// drops, which follow this one in the C's order; the words of `bsd`'s pf by its legs
+    /// (until N8.7). A header without either calls nothing, but until N8.7 tests each word
+    /// twice, for a raw word here and for a handle in the word's own drop; the C tests it once.
+    #[inline]
+    fn drop(&mut self) {
+        let (sk, inp) = (self.raw_statekey() != 0, self.raw_inp() != 0);
+        if (sk || inp)
+            && let Some(pf) = pf_hooks::pf()
+        {
+            if sk {
+                pf.mbuf_unlink_state_key(self);
+            }
+            if inp {
+                pf.mbuf_unlink_inpcb(self);
+            }
         }
     }
 }
@@ -784,13 +888,9 @@ impl Default for Pkthdr {
 
 impl Drop for Pkthdr {
     /// `m_clearhdr` (`m_free`'s, `m_removehdr`'s, `m_resethdr`'s): the tags deleted, then pf's
-    /// state key and pcb references dropped (`NPF > 0`).
+    /// state key and pcb references dropped (`NPF > 0`), by [`PkthdrPf`]'s own drop.
     fn drop(&mut self) {
         self.delete_tags();
-        if let Some(pf) = pf_hooks::pf() {
-            pf.mbuf_unlink_state_key(&self.pf);
-            pf.mbuf_unlink_inpcb(&self.pf);
-        }
     }
 }
 
@@ -2713,9 +2813,8 @@ pub fn m_dup_pkthdr(to: &mut Mbuf, from: &Mbuf, wait: i32) -> Result<(), Errno> 
     drop(to.body.set_p(Pkthdr::copy_of(fh)));
 
     // NPF > 0: pf's references, counted again for the copy.
-    if let (Some(pf), Some(th)) = (pf_hooks::pf(), to.body.p()) {
-        pf.mbuf_link_state_key(&th.pf, &fh.pf);
-        pf.mbuf_link_inpcb(&th.pf, &fh.pf);
+    if let Some(th) = to.body.p() {
+        th.pf.link_copy_of(&fh.pf);
     }
 
     if to.body.e().is_none() {
@@ -2967,8 +3066,8 @@ pub fn m_print(m: &Mbuf, pr: &mut dyn fmt::Write) -> fmt::Result {
         writeln!(
             pr,
             "m_pkthdr.pf.statekey: {:p}\tm_pkthdr.pf.inp {:p}",
-            core::ptr::without_provenance::<u8>(ph.pf.statekey.get()),
-            core::ptr::without_provenance::<u8>(ph.pf.inp.get())
+            core::ptr::without_provenance::<u8>(ph.pf.raw_statekey()),
+            core::ptr::without_provenance::<u8>(ph.pf.raw_inp())
         )?;
         writeln!(
             pr,
@@ -4195,13 +4294,15 @@ pub(crate) mod tests {
             counting_pf.unlinks.load(Ordering::Relaxed),
         );
         let mut m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        m.m_pkthdr().pf.statekey.set(0x1000);
-        m.m_pkthdr().pf.inp.set(0x2000);
+        let key = pf_hooks::testpf::key();
+        m.m_pkthdr().pf.set_raw_statekey(key, 0x1000);
+        m.m_pkthdr().pf.set_raw_inp(key, 0x2000);
         // m_dup_pkthdr links both references for the copy.
         let mut d = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
         m_dup_pkthdr(&mut d, &m, M_DONTWAIT).expect("duplicated");
         assert_eq!(counting_pf.links.load(Ordering::Relaxed), l0 + 2);
-        assert_eq!(d.m_pkthdr().pf.statekey.get(), 0x1000);
+        assert_eq!(d.m_pkthdr().pf.raw_statekey(), 0x1000);
+        assert_eq!(d.m_pkthdr().pf.raw_inp(), 0x2000);
         // M_MOVE_HDR moves them: nothing unlinked.
         let mut n = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
         m_move_pkthdr(&mut n, &mut m);
