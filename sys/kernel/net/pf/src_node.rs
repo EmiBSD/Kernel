@@ -168,6 +168,23 @@ pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> 
     st.src_nodes().find(|sn| usize::from(sn.type_) == type_)
 }
 
+/// `RB_FIND` of `pf_src_tree`: the node that tracks the source `src` of family `af` for `rule`
+/// and the kind `type_` (`PF_SN_*`).
+pub(super) fn pf_find_src_node(
+    w: &PfWrite,
+    rule: &PfRuleRef,
+    type_: PfSnTypes,
+    af: SaFamily,
+    src: &PfAddr,
+) -> Option<PfSrcNodeRef> {
+    count(&PF_STATUS.scounters[SCNT_SRC_NODE_SEARCH]);
+    // Every node of the tree is an item of `PF_SRC_TREE_PL`, which is recorded. The kind is
+    // below `PF_SN_MAX`.
+    TREE_SRC_TRACKING
+        .find_by(&**w, |e| pf_src_order(rule, type_ as u8, af, src, e))
+        .and_then(PoolArc::from_ref)
+}
+
 /// `pf_insert_src_node`: `sn` the node that tracks the source `src` of family `af` for
 /// `rule` and the kind `type_` (`PF_SN_*`): the one given, or the tree's, or a new one, with
 /// the address `raddr` the source is mapped to and the interface `kif` it goes out of (a
@@ -187,16 +204,8 @@ pub fn pf_insert_src_node(
     raddr: Option<&PfAddr>,
     kif: Option<&PfiKifRef>,
 ) -> bool {
-    // Below `PF_SN_MAX`.
-    let type_ = type_ as u8;
-    let mut addr = PfAddr::zeroed();
-    pf_addrcpy(&mut addr, src, af);
     if sn.is_none() {
-        count(&PF_STATUS.scounters[SCNT_SRC_NODE_SEARCH]);
-        // Every node of the tree is an item of `PF_SRC_TREE_PL`, which is recorded.
-        *sn = TREE_SRC_TRACKING
-            .find_by(&**w, |e| pf_src_order(rule, type_, af, &addr, e))
-            .and_then(PoolArc::from_ref);
+        *sn = pf_find_src_node(w, rule, type_, af, src);
     }
     if let Some(sn) = sn {
         let max = rule.wire.max_src_states;
@@ -212,6 +221,8 @@ pub fn pf_insert_src_node(
         count(&PF_STATUS.lcounters[LCNT_SRCNODES]);
         return false;
     }
+    let mut addr = PfAddr::zeroed();
+    pf_addrcpy(&mut addr, src, af);
     let Some(new) = PF_SRC_TREE_PL.get_homed(PR_NOWAIT, || {
         PfSrcNode::new(PfSrcNodeKey {
             addr,
@@ -220,7 +231,8 @@ pub fn pf_insert_src_node(
             creation: getuptime() as i32,
             af,
             naf: 0,
-            type_,
+            // Below `PF_SN_MAX`.
+            type_: type_ as u8,
         })
     }) else {
         return false;
