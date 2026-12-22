@@ -127,7 +127,8 @@ use sysdefs::net::if_::IFNAMSIZ;
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
-use crate::base::log::LOG_ERR;
+use crate::assert::kpanic;
+use crate::base::log::{LOG_DEBUG, LOG_ERR};
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref, pfi_kif_unref};
@@ -958,5 +959,190 @@ pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
     if kt.pfrkt_maxweight.get() < weight {
         kt.pfrkt_maxweight.set(weight);
     }
+}
+
+/// `pfr_insert_kentry`: the address `a` of `af` with a prefix of `net` bits into `kt`, unless
+/// it is there. It needs no `PF_LOCK`: `pf_src_connlimit` adds to an overload table under the
+/// state lock alone. Its entry is a plain one, which names no interface: both callers ask for
+/// nothing else. `EINVAL` without memory for the entry and the C's -1 (`ERESTART`'s number)
+/// when the tree has none; no caller looks.
+pub fn pfr_insert_kentry(
+    kt: &PfrKtable,
+    af: u8,
+    a: &PfAddr,
+    net: u8,
+    tzero: i64,
+) -> Result<(), Errno> {
+    let sa = PfrKey::of(af, a);
+    let mut t = pfr_tree(kt, af).write();
+    if pfr_find(&t, &sa, af, net, true).is_some() {
+        return Ok(());
+    }
+    let ke = PFR_KENTRY_PL[usize::from(PFRKE_PLAIN)]
+        .get_homed(PR_NOWAIT, || {
+            PfrKentry::new(sa, af, net, false, PfrKentryExt::Plain)
+        })
+        .ok_or(Errno::EINVAL)?;
+    ke.pfrke_tzero.set(tzero);
+    if !pfr_route_in(&mut t, &ke) {
+        return Err(Errno::ERESTART);
+    }
+    kt.pfrkt_cnt.fetch_add(1, Ordering::Relaxed);
+    pfr_ktable_winfo_update(kt, &ke);
+    Ok(())
+}
+
+/// `pfr_remove_kentry`: the address `a` of `af` with a prefix of `net` bits out of `kt`;
+/// `ESRCH` when it is not there or is negated. A marked entry stays, and that is success.
+pub fn pfr_remove_kentry(
+    w: &mut PfWrite,
+    kt: &PfrKtable,
+    af: u8,
+    a: &PfAddr,
+    net: u8,
+) -> Result<(), Errno> {
+    let sa = PfrKey::of(af, a);
+    let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
+    let ke = ke.filter(|ke| !ke.is_not()).ok_or(Errno::ESRCH)?;
+    if ke.is_marked() {
+        return Ok(());
+    }
+    ke.set_mark(true);
+    let workq = PfrKentryq::new();
+    workq.push(&mut **w, &ke);
+    pfr_remove_kentries(w, kt, &workq);
+    Ok(())
+}
+
+/// `pfr_match_addr`: whether the table holds `a`, by its most specific entry; counted.
+pub fn pfr_match_addr(kt: &PfrKtable, a: &PfAddr, af: u8) -> bool {
+    let hit = pfr_ktable_select_active(kt).is_some_and(|kt| {
+        let t = pfr_tree(kt, af).read();
+        pfr_match(&t, a, af, false).is_some_and(|ke| !ke.is_not())
+    });
+    let n = if hit {
+        &kt.pfrkt_match
+    } else {
+        &kt.pfrkt_nomatch
+    };
+    n.set(n.get().wrapping_add(1));
+    hit
+}
+
+/// The most specific entry `a` falls under, with `exact` only when it is no network.
+#[inline]
+fn pfr_match<'t>(t: &'t PfrRadix, a: &PfAddr, af: u8, exact: bool) -> Option<&'t PfrKentryRef> {
+    t.matches(&PfrKey::of(af, a).0)
+        .filter(|ke| !(exact && ke.is_network()))
+}
+
+/// `pfr_kentry_byaddr`: whether the table has an entry for `a`, negated ones too; with `exact`,
+/// one that is no network.
+pub fn pfr_kentry_byaddr(kt: &PfrKtable, a: &PfAddr, af: u8, exact: bool) -> bool {
+    pfr_ktable_select_active(kt)
+        .is_some_and(|kt| pfr_match(&pfr_tree(kt, af).read(), a, af, exact).is_some())
+}
+
+/// The block of `ke`, installed when it has none; `None` without memory. When two CPUs install
+/// one at once the loser's goes back to its pool, and it counts on the winner's, which is there
+/// two stores later.
+#[inline]
+fn pfr_kcounters_get(ke: &PfrKentry) -> Option<&PfrKcounters> {
+    if ke.pfrke_counters.get().is_none() {
+        drop(
+            ke.pfrke_counters
+                .set(PFR_KCOUNTERS_PL.get(PR_NOWAIT, PfrKcounters::default)?),
+        );
+    }
+    loop {
+        if let Some(c) = ke.pfrke_counters.get() {
+            c.begin();
+            return Some(c);
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// `pfr_update_stats`: a packet of `len` bytes to or from `a` counted on the table and, when it
+/// keeps counters, on the entry `a` falls under. `out`, `af` and `len` are the C's `pd->dir`,
+/// `pd->af` and `pd->tot_len`; `notrule` says the rule names the table negated. It runs after
+/// `PF_UNLOCK`, on every softnet at once.
+pub fn pfr_update_stats(
+    kt: &PfrKtable,
+    a: &PfAddr,
+    af: u8,
+    out: bool,
+    len: u64,
+    op: u8,
+    notrule: bool,
+) {
+    let Some(kt) = pfr_ktable_select_active(kt) else {
+        return;
+    };
+    let dir = if out { PFR_DIR_OUT } else { PFR_DIR_IN };
+    let t = pfr_tree(kt, af).read();
+    let ke = pfr_match(&t, a, af, false);
+    let mut op_idx = match op {
+        PF_PASS => PFR_OP_PASS,
+        PF_MATCH => PFR_OP_MATCH,
+        PF_DROP => PFR_OP_BLOCK,
+        _ => kpanic(format_args!("unhandled op")),
+    };
+    if ke.is_none_or(|ke| ke.is_not()) != notrule {
+        if op_idx != PFR_OP_PASS {
+            dpfprintf(
+                LOG_DEBUG,
+                format_args!("pfr_update_stats: assertion failed."),
+            );
+        }
+        op_idx = PFR_OP_XPASS;
+    }
+    kt.pfrkt_packets[dir][op_idx].fetch_add(1, Ordering::Relaxed);
+    kt.pfrkt_bytes[dir][op_idx].fetch_add(len, Ordering::Relaxed);
+    if op_idx != PFR_OP_XPASS
+        && kt.pfrkt_flags.get() & PFR_TFLAG_COUNTERS != 0
+        && let Some(c) = ke.and_then(|ke| pfr_kcounters_get(ke))
+    {
+        c.pfrkc_packets[dir][op_idx].fetch_add(1, Ordering::Relaxed);
+        c.pfrkc_bytes[dir][op_idx].fetch_add(len, Ordering::Relaxed);
+    }
+}
+
+/// `pfr_states_increase`: one state more on the entry that is `a`, for a least-states pool; the
+/// count then, `None` (the C's -1) when there is no such entry or no memory.
+pub fn pfr_states_increase(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
+    let kt = pfr_ktable_select_active(kt)?;
+    let t = pfr_tree(kt, af).read();
+    let c = pfr_kcounters_get(pfr_match(&t, a, af, true)?)?;
+    Some(c.states.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
+/// `pfr_states_decrease`: one state less, never below none; as [`pfr_states_increase`].
+pub fn pfr_states_decrease(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
+    let kt = pfr_ktable_select_active(kt)?;
+    let t = pfr_tree(kt, af).read();
+    let c = pfr_kcounters_get(pfr_match(&t, a, af, true)?)?;
+    let n = c.states.load(Ordering::Relaxed);
+    if n == 0 {
+        dpfprintf(
+            LOG_DEBUG,
+            format_args!("pfr_states_decrease: states-- when states <= 0"),
+        );
+        return Some(0);
+    }
+    // `PF_LOCK` is held: no other writer.
+    c.states.store(n - 1, Ordering::Relaxed);
+    Some(n - 1)
+}
+
+/// `pfr_ktable_select_active`: `kt` when it is active, else its root when that is.
+#[inline]
+pub fn pfr_ktable_select_active(kt: &PfrKtable) -> Option<&PfrKtable> {
+    let active = |kt: &PfrKtable| kt.pfrkt_flags.get() & PFR_TFLAG_ACTIVE != 0;
+    if active(kt) {
+        return Some(kt);
+    }
+    let root: &PfrKtable = kt.pfrkt_root.get()?;
+    active(root).then_some(root)
 }
 /* </CODE> */
