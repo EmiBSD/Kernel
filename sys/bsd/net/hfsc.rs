@@ -2141,18 +2141,25 @@ const _: () = {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for HFSC: the service-curve arithmetic, the statistics ABI and a two-class
     // link-sharing hierarchy on a send queue.
 
     use std::boxed::Box;
     use std::sync::MutexGuard;
+    use std::vec::Vec;
+
+    use kernel::net::pfkeyv2_parsemessage::testmsg::Rng;
+    use sysdefs::net::pfvar::PfQueuespecWire;
 
     use super::*;
     use crate::kern::uipc_mbuf::m_freem;
     use crate::net::if_::tests::{setup_net, test_ifnet, test_packet, zeroed_static};
-    use crate::net::ifq::{ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_len};
+    use crate::net::ifq::{
+        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_len, ifq_purge,
+    };
     use crate::net::pfvar::{PFQS_DEFAULT, PfiKif, pf_abi_zeroed};
+    use crate::sys::mbuf::M_FLOWID;
 
     #[test]
     fn m2sm_and_sm2m_round_trip() {
@@ -2415,6 +2422,261 @@ mod tests {
         assert!(hif.hif_rootclass.get().expect("root").cl_actc.is_empty());
 
         ifq_attach_priq(ifq);
+    }
+
+    /// Whether the running process runs the test `name` and nothing else. In the harness's own
+    /// process it does not: that process is started for it, and must succeed.
+    ///
+    /// For the tests that compare two runs over the global clock: the host's counts its own
+    /// reads, a microsecond each, and with no other test beside it moves only for the runs.
+    pub(crate) fn alone(name: &str) -> bool {
+        const ALONE: &str = "EMIBSD_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|v| v == name) {
+            return true;
+        }
+        let exe = std::env::current_exe().expect("the test binary");
+        let out = std::process::Command::new(exe)
+            .args([name, "--exact", "--nocapture"])
+            .env(ALONE, name)
+            .output()
+            .expect("started");
+        let text = std::string::String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            std::string::String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
+    /// What one step of a run did, and the statistics after it.
+    pub(crate) type Step = (Did, Vec<u8>);
+
+    /// What a step of a run did.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Did {
+        /// A packet enqueued, or one dropped for it.
+        Enq(Result<(), Errno>),
+        /// The packet of this number dequeued, or none to send yet.
+        Deq(Option<u16>),
+        /// This many packets purged.
+        Purge(u32),
+    }
+
+    /// `steps` operations on `ifq` drawn from `seed`: packets of any length for the pf queues
+    /// `qids` and 40 flows, dequeues and a rare purge, up to `gap` microseconds apart on a clock
+    /// that is brought to the same time, from the run's start, before each. `stats` gets the
+    /// start of the run.
+    pub(crate) fn run(
+        ifq: &Ifqueue,
+        qids: &[u32],
+        (seed, steps, gap): (u64, usize, u64),
+        stats: &dyn Fn(u64) -> Vec<u8>,
+    ) -> Vec<Step> {
+        let mut r = Rng(seed);
+        let start = nsecuptime();
+        let mut at = start;
+        (0..steps)
+            .map(|n| {
+                at += 10_000 * (1 + r.below(gap / 10));
+                while nsecuptime() < at {}
+
+                let did = match r.below(1000) {
+                    0..=1 => Did::Purge(ifq_purge(ifq)),
+                    2..=520 => {
+                        let m = test_packet(&[]);
+                        let ph = m.m_pkthdr();
+                        ph.len.set(40 + r.below(1461) as i32);
+                        ph.pf.qid.set(qids[r.below(qids.len() as u64) as usize]);
+                        ph.ph_flowid.set(r.below(40) as u16);
+                        ph.csum_flags.set(ph.csum_flags.get() | M_FLOWID);
+                        // CoDel writes the packet's time stamp; the tag is nobody's.
+                        ph.ether_vtag.set(n as u16);
+                        Did::Enq(ifq_enqueue(ifq, m))
+                    }
+                    _ => Did::Deq(ifq_dequeue(ifq).map(|m| {
+                        let n = m.m_pkthdr().ether_vtag.get();
+                        m_freem(m);
+                        n
+                    })),
+                };
+                (did, stats(start))
+            })
+            .collect()
+    }
+
+    /// The first step where two runs differ is reported, not the runs.
+    pub(crate) fn same(what: &str, bsd: &[Step], native: &[Step]) {
+        assert_eq!(bsd.len(), native.len());
+        for (n, (b, k)) in bsd.iter().zip(native).enumerate() {
+            assert_eq!(b.0, k.0, "{what}: step {n}");
+            let at = b.1.iter().zip(&k.1).position(|(b, k)| b != k);
+            assert_eq!(at, None, "{what}: step {n}, {:?}", b.0);
+            assert_eq!(b.1.len(), k.1.len());
+        }
+    }
+
+    /// The image `st` with its times counted from `start`; the time it was taken at left out,
+    /// for it counts the reads of the clock.
+    fn from_start(mut st: Vec<u8>, start: u64) -> Vec<u8> {
+        use core::mem::offset_of;
+        assert_eq!(st.len(), 272);
+        for at in [
+            offset_of!(HfscClassStats, d),
+            offset_of!(HfscClassStats, e),
+            offset_of!(HfscClassStats, f),
+            offset_of!(HfscClassStats, myf),
+            offset_of!(HfscClassStats, cfmin),
+        ] {
+            let w = &mut st[at..at + 8];
+            let t = u64::from_ne_bytes(w.try_into().expect("8 bytes"));
+            if t != 0 {
+                w.copy_from_slice(&t.wrapping_sub(start).to_ne_bytes());
+            }
+        }
+        st[offset_of!(HfscClassStats, cur_time)..][..8].fill(0);
+        st
+    }
+
+    /// The kernel's form of a queue spec without its kif.
+    fn wire(q: &PfQueuespec) -> PfQueuespecWire {
+        let mut w = PfQueuespecWire::zeroed();
+        assert!(
+            hal::user::pod_from_bytes(crate::net::pfvar::pf_abi_bytes(q)).is_some_and(
+                |q: PfQueuespecWire| {
+                    w = q;
+                    true
+                }
+            )
+        );
+        w
+    }
+
+    /// LZ's copy and the kernel's (`kernel::net::hfsc`, N8.5d) on one sequence of packets and
+    /// dequeues: the same packets at the same steps, the same drops and, byte for byte, the
+    /// same statistics of every class at every step.
+    #[test]
+    fn the_kernels_hfsc_does_the_same() {
+        if !alone("net::hfsc::tests::the_kernels_hfsc_does_the_same") {
+            return;
+        }
+        let _g = setup();
+        hfsc_initialize();
+        kernel::net::hfsc::hfsc_initialize().expect("the kernel's pools");
+
+        let curve = |m1, d, m2| {
+            let mut c = crate::net::pfvar::PfQueueScspec::default();
+            (c.m1.absolute, c.d, c.m2.absolute) = (m1, d, m2);
+            c
+        };
+        let plain = |qid, parent, ls| {
+            let mut q = pf_abi_zeroed::<PfQueuespec>();
+            (q.qid, q.parent_qid) = (qid, parent);
+            q.linkshare = curve(0, 0, ls);
+            q
+        };
+        let root = || plain(1, 0, 100_000_000);
+
+        // Two leaves that share the link.
+        let mut b = plain(3, 1, 25_000_000);
+        b.flags = PFQS_DEFAULT;
+        let shares = std::vec![root(), plain(2, 1, 75_000_000), b];
+
+        // Every curve: a concave real-time one under a limit, a convex one a level down, a
+        // limit alone, a class without a share.
+        let mut a = plain(2, 1, 10_000_000);
+        a.realtime = curve(40_000_000, 5, 10_000_000);
+        a.upperlimit = curve(0, 0, 30_000_000);
+        a.qlimit = 20;
+        let mut b = plain(3, 1, 40_000_000);
+        b.flags = PFQS_DEFAULT;
+        let mut c = plain(5, 4, 5_000_000);
+        c.realtime = curve(0, 10, 10_000_000);
+        let mut d = plain(6, 4, 20_000_000);
+        d.linkshare = curve(30_000_000, 20, 5_000_000);
+        d.upperlimit = curve(20_000_000, 3, 5_000_000);
+        let mut e = plain(7, 1, 0);
+        e.realtime = curve(0, 0, 8_000_000);
+        let curves = std::vec![root(), a, b, plain(4, 1, 30_000_000), c, d, e];
+
+        // A flow queue in a leaf, under a limit.
+        let mut a = plain(2, 1, 50_000_000);
+        a.flags = crate::net::pfvar::PFQS_FLOWQUEUE | PFQS_DEFAULT;
+        a.flowqueue.flows = 64;
+        a.flowqueue.quantum = 600;
+        a.flowqueue.interval = 20_000_000;
+        a.upperlimit = curve(0, 0, 20_000_000);
+        a.qlimit = 60;
+        let flows = std::vec![root(), a, plain(3, 1, 50_000_000)];
+
+        for (what, shape, gap) in [
+            ("shares", shares, 200),
+            ("curves", curves, 300),
+            ("flows", flows, 600),
+        ] {
+            let qids: Vec<u32> = shape.iter().map(|q| q.qid).chain([99]).collect();
+            let shape: Vec<&'static PfQueuespec> =
+                shape.into_iter().map(|q| &*Box::leak(q)).collect();
+            for seed in [0x5d, 20_261_222] {
+                let how = (seed, 6000, gap);
+
+                let ifp = test_ifnet(b"thfsc1");
+                crate::net::if_::if_attach(ifp);
+                // SAFETY: the all-zero kif is valid (`PfAbi`).
+                let kif: &'static PfiKif = unsafe { zeroed_static() };
+                kif.set_pfik_ifp(Some(ifp));
+                let disc = (PFQ_HFSC_OPS.pfq_alloc)(ifp);
+                for &q in &shape {
+                    q.set_kif(Some(kif));
+                    assert_eq!((PFQ_HFSC_OPS.pfq_addqueue)(disc, q), Ok(()));
+                }
+                ifq_attach(ifp.if_snd(), IFQ_HFSC_OPS, disc);
+                let old = run(ifp.if_snd(), &qids, how, &|start| {
+                    let image = |&q: &&'static PfQueuespec| {
+                        let mut st = std::vec![0u8; 272];
+                        let mut n = 272;
+                        let ubuf = st.as_mut_ptr().expose_provenance();
+                        assert_eq!((PFQ_HFSC_OPS.pfq_qstats)(q, ubuf, &mut n), Ok(()));
+                        from_start(st, start)
+                    };
+                    shape.iter().flat_map(image).collect()
+                });
+                let drops = kernel::net::ifq::ifq_stats(ifp.if_snd()).2;
+                ifq_purge(ifp.if_snd());
+                ifq_attach_priq(ifp.if_snd());
+
+                let ifp = test_ifnet(b"thfsc2");
+                crate::net::if_::if_attach(ifp);
+                let mut hif = kernel::net::hfsc::HfscIf::new(ifp);
+                for &q in &shape {
+                    q.set_kif(None);
+                    assert_eq!(hif.addqueue(&wire(q), Some(ifp)), Ok(()));
+                }
+                kernel::net::ifq::ifq_attach_disc(
+                    ifp.if_snd(),
+                    kernel::net::ifq::Discipline::Hfsc(hif),
+                );
+                let new = run(ifp.if_snd(), &qids, how, &|start| {
+                    let image = |q: &&'static PfQueuespec| {
+                        let st = kernel::net::hfsc::hfsc_pf_qstats(Some(ifp), q.qid, 272);
+                        let st = st.expect("the statistics");
+                        from_start(hal::user::bytes_of(&[st]).to_vec(), start)
+                    };
+                    shape.iter().flat_map(image).collect()
+                });
+                assert_eq!(kernel::net::ifq::ifq_stats(ifp.if_snd()).2, drops);
+                ifq_purge(ifp.if_snd());
+                crate::sys::systm::kernel_lock();
+                ifq_attach_priq(ifp.if_snd());
+                crate::sys::systm::kernel_unlock();
+
+                same(what, &old, &new);
+                // The run was one: packets went, some were dropped (a flow queue takes the new
+                // one and drops others) and some held back.
+                let sent = old.iter().filter(|s| matches!(s.0, Did::Deq(Some(_))));
+                assert!(sent.count() > 1000 && drops > 0, "{what}: {drops}");
+            }
+        }
     }
 }
 /* </TESTS> */

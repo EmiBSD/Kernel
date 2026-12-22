@@ -23268,6 +23268,10 @@ rust = "sys/bsd/benches/legacy_pf.rs"
 reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
+rust = "sys/bsd/benches/legacy_ifq.rs"
+reason = "decision 43, N8.5d: the host microbenchmarks of pf's send queue conditioners (ifq.hfsc.enq.deq: a packet through HFSC's root queue and two leaves; ifq.hfsc.fq.enq.deq: the leaf with a flow queue; ifq.fqcodel.enq.deq: FQ-CoDel alone) over bsd's hfsc.rs and fq_codel.rs on host memory and the kernel crate's doubles, the before of the kernel's rows of the same names; a harness = false bench target of bsd, never a kernel image; deleted with the two files at N8.7; no OpenBSD or LZ source"
+
+[[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
 reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
