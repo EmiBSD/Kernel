@@ -71,6 +71,7 @@
 //!   it not done, so with both limits reached together the C counts a few more packets as
 //!   `ifc_oqdrops` or `ifc_iqdrops` that are accepted here, or are `ifc_oerrors` or
 //!   `ifc_ierrors`.
+//! - `SIOCSWG`, and `up`, on an interface whose destruction has begun answer `ENXIO` (row 772).
 //! - The softc of a destroyed interface is not freed (`docs/SCAFFOLDING.md`, U80: an
 //!   `Ifnet` lives for ever until N9), only what it holds: the peers, the hash tables, the
 //!   checker's rate limiters, the sockets, the task queues; its secrets are wiped. Its two
@@ -84,7 +85,8 @@
 //!   (an `art_insert` without memory dereferenced), 676 (`wg_last_underload`
 //!   unlocked), 677 (a keepalive's timeout that arms itself again after `wg_timers_disable`
 //!   deleted it), 678 (a description without its NUL read past `struct wg_peer_io`), 679
-//!   (`wg_input` logs the tag of a handshake message the full queue has freed).
+//!   (`wg_input` logs the tag of a handshake message the full queue has freed), 772 (a peer made, or a
+//!   socket bound, while `wg_clone_destroy` takes the interface down).
 //! - `wg_index_drop` of an index that is not in the table is `panic(9)`, where the C
 //!   dereferences the NULL its search ends with.
 //! - `WGTEST` (`cookie_test`, `noise_test` in `wgattach`) is the test modules of
@@ -1011,16 +1013,27 @@ struct WgShared {
 struct WgHandshakes {
     /// The messages.
     ml: MbufList,
-    /// The task queues; `None` once the interface is destroyed: nothing is queued then.
+    /// The task queues; `None` once [`wg_close`] has run: nothing is queued then.
     tqs: Option<WgTaskqs>,
 }
 
 /// What `sc_lock` guards beside the peers.
 struct WgConf {
+    /// The interface is being destroyed ([`wg_close`]): no peer is made and no socket bound any
+    /// more.
+    dead: bool,
     /// `sc_udp_port`: network order.
     port: u16,
     /// `sc_udp_rtable`.
     rtable: i32,
+}
+
+impl WgConf {
+    /// The port and the routing table the sockets have, or are to have.
+    fn bound(&mut self, port: u16, rtable: i32) {
+        self.port = port;
+        self.rtable = rtable;
+    }
 }
 
 /// The interface's sockets, their type erased.
@@ -1302,8 +1315,18 @@ fn wg_peer_bucket(sc: &WgSoftc, public: &[u8; WG_KEY_LEN], n: usize) -> usize {
     ctx.end() as usize & (n - 1)
 }
 
+/// `ENXIO`, the answer for an interface that does not exist, once [`wg_close`] has begun its
+/// destruction (row 772). `w`: `sc_lock` for writing, so the answer holds while it does.
+fn wg_alive(sc: &WgSoftc, w: &WriteWitness<'_>) -> Result<(), Errno> {
+    if sc.sc_conf.get(w).dead {
+        return Err(Errno::ENXIO);
+    }
+    Ok(())
+}
+
 /// `wg_peer_create(sc, public)`: a peer of `sc`, on its tables, its timers enabled. `None` past
-/// `MAX_PEERS_PER_IFACE` and without memory. `w`: `sc_lock` for writing.
+/// `MAX_PEERS_PER_IFACE`, without memory and on an interface that is being destroyed. `w`:
+/// `sc_lock` for writing.
 fn wg_peer_create(
     sc: &'static WgSoftc,
     w: &mut WriteWitness<'_>,
@@ -1312,7 +1335,8 @@ fn wg_peer_create(
     if sc.sc_peer_num.load(Ordering::Relaxed) >= MAX_PEERS_PER_IFACE {
         return None;
     }
-    // A destroyed interface has no task queues; it is not configured any more either.
+    // An interface that is being destroyed has no task queues: `wg_close` took them in the hold
+    // of `sc_lock` that destroyed its peers (row 772).
     let tqs = sc.sc_handshake_queue.lock().tqs.clone()?;
 
     let peer = WG_PEER_POOL.get_homed(PR_NOWAIT, move || {
@@ -1686,8 +1710,15 @@ fn wg_so<G: ProcGlue>(so: &AnyArc) -> &Socket<G> {
 }
 
 /// `wg_bind(sc, portp, rtablep)`: the two sockets on one port, in place of those before; the
-/// port and the routing table they got.
-fn wg_bind(sc: &'static WgSoftc, port0: u16, rtable0: i32) -> Result<(u16, i32), Errno> {
+/// port and the routing table they got. `ENXIO` once the interface is being destroyed: nothing
+/// would close them. `w`: `sc_lock` for writing.
+fn wg_bind(
+    sc: &'static WgSoftc,
+    w: &WriteWitness<'_>,
+    port0: u16,
+    rtable0: i32,
+) -> Result<(u16, i32), Errno> {
+    wg_alive(sc, w)?;
     let glue = WgGlue::get();
     let mut retries = 0;
     loop {
@@ -3231,6 +3262,9 @@ fn wg_ioctl_set(sc: &'static WgSoftc, data: &WgDataIo) -> Result<(), Errno> {
     let mut iface = Wiped(WgInterfaceIo::default());
     let mut peer_o = Wiped(WgPeerIo::default());
     let mut w = sc.sc_lock.write();
+    // The interface may have been destroyed while this waited for the lock (row 772): neither a
+    // peer nor a key is left on it.
+    wg_alive(sc, &w)?;
 
     let iface_p = data.wgd_interface;
     iface.copyin(iface_p)?;
@@ -3313,11 +3347,11 @@ fn wg_set_conf(
     }
 
     let (port, rtable) = if sc.sc_if.if_flags.get() & IFF_RUNNING != 0 {
-        wg_bind(sc, port, rtable)?
+        wg_bind(sc, w, port, rtable)?
     } else {
         (port, rtable)
     };
-    *sc.sc_conf.get_mut(w) = WgConf { port, rtable };
+    sc.sc_conf.get_mut(w).bound(port, rtable);
     Ok(())
 }
 
@@ -3557,11 +3591,11 @@ fn wg_up(sc: &'static WgSoftc) -> Result<(), Errno> {
 
     let ret = {
         let mut w = sc.sc_lock.write();
-        let WgConf { port, rtable } = *sc.sc_conf.get(&w);
+        let WgConf { port, rtable, .. } = *sc.sc_conf.get(&w);
         // If we successfully bind the socket, then enable the timers for the peer. This will
         // send all staged packets and a keepalive if necessary.
-        wg_bind(sc, port, rtable).map(|(port, rtable)| {
-            *sc.sc_conf.get_mut(&mut w) = WgConf { port, rtable };
+        wg_bind(sc, &w, port, rtable).map(|(port, rtable)| {
+            sc.sc_conf.get_mut(&mut w).bound(port, rtable);
             for peer in sc.sc_peer_seq.iter(&w).map(peer_ref) {
                 wg_timers_enable(&peer);
                 wg_queue_out(sc, &peer, false);
@@ -3670,7 +3704,14 @@ fn wg_softc(tqs: WgTaskqs) -> Option<MBox<WgSoftc>> {
             // A constant: 3 KB less in this function's frame.
             sc_if: const { Ifnet::new() },
             sc_secret: siphash_key(),
-            sc_conf: Guarded::new(&sc_lock, WgConf { port: 0, rtable: 0 }),
+            sc_conf: Guarded::new(
+                &sc_lock,
+                WgConf {
+                    dead: false,
+                    port: 0,
+                    rtable: 0,
+                },
+            ),
             sc_lock,
             sc_local: NoiseLocal::new(),
             sc_cookie,
@@ -3754,17 +3795,16 @@ fn wg_clone_create(unit: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `wg_clone_destroy(ifp)`.
-fn wg_clone_destroy(ifp: &'static Ifnet) {
-    let sc = wg_of(ifp);
-
-    wg_peer_destroy_all(sc, &mut sc.sc_lock.write());
-
-    wg_unbind(sc);
-    if_detach(ifp);
+/// The first step of [`wg_clone_destroy`], one hold of `sc_lock`: the interface dead, its
+/// handshake queue closed and its peers destroyed. A request that waited for the lock, which
+/// `if_detach` lets finish, finds it dead and makes no peer and binds no socket (row 772).
+fn wg_close(sc: &'static WgSoftc) {
+    let mut w = sc.sc_lock.write();
+    sc.sc_conf.get_mut(&mut w).dead = true;
 
     // No message is queued, and no task added, once the queue has no task queues; what an input
-    // that was running left goes with it (row 673).
+    // that was running left goes with it (row 673). The task never takes sc_lock: the barrier
+    // can wait for it here, as `wg_peer_destroy`'s does.
     let closed = {
         let mut g = sc.sc_handshake_queue.lock();
         sc.sc_handshake_len.store(0, Ordering::Relaxed);
@@ -3774,6 +3814,18 @@ fn wg_clone_destroy(ifp: &'static Ifnet) {
         taskq_del_barrier(&tqs.handshake, &sc.sc_handshake);
     }
     drop(closed);
+
+    wg_peer_destroy_all(sc, &mut w);
+}
+
+/// `wg_clone_destroy(ifp)`.
+fn wg_clone_destroy(ifp: &'static Ifnet) {
+    let sc = wg_of(ifp);
+
+    wg_close(sc);
+    // The last sockets: none is bound any more.
+    wg_unbind(sc);
+    if_detach(ifp);
 
     wg_shared_put();
 
@@ -5698,6 +5750,61 @@ mod tests {
         drop((bob0, alice1));
         grace();
         assert_eq!(out(), w.before, "items never given back");
+    }
+
+    #[test]
+    fn a_request_between_the_steps_of_a_destroy_is_refused() {
+        // Row 772: SIOCSWG and SIOCSIFFLAGS have their reference to the interface, and wait for
+        // sc_lock, when wg_clone_destroy takes it.
+        let w = setup();
+        let (sc0, bob0, sc1, alice1) = pair(&[aip(TB, 32)], &[aip(TA, 32)]);
+        // One bound, and one down that would bind.
+        assert_eq!(set_up(sc0, true), Ok(()));
+        let bob = peer_io(&key(BOB_PUBLIC), ep(BOB_AT, BOB_PORT));
+        let port = WgInterfaceIo {
+            i_flags: WG_INTERFACE_HAS_PORT,
+            i_port: ALICE_PORT + 7,
+            ..WgInterfaceIo::default()
+        };
+        with_smr_thread(|| {
+            for sc in [sc0, sc1] {
+                klocked(|| wg_close(sc));
+                let private = |sc: &WgSoftc| {
+                    let mut k = [0u8; WG_KEY_LEN];
+                    noise_local_keys(&sc.sc_local, None, Some(&mut k)).map(|()| k)
+                };
+                let had = private(sc);
+
+                // A peer, a key and a port, as the requests ask for them.
+                let none = WgInterfaceIo::default();
+                assert_eq!(set(sc, none, &[(bob, &[aip(TB, 32)])]), Err(Errno::ENXIO));
+                assert_eq!(set(sc, iface(BOB_PRIVATE, 7), &[]), Err(Errno::ENXIO));
+                assert_eq!(set(sc, port, &[]), Err(Errno::ENXIO));
+                assert_eq!(private(sc), had);
+
+                // wg_unbind has run; `up` binds nothing after it.
+                klocked(|| wg_unbind(sc));
+                sc.sc_if
+                    .if_flags
+                    .set(sc.sc_if.if_flags.get() & !IFF_RUNNING);
+                assert_eq!(set_up(sc, true), Err(Errno::ENXIO));
+                assert_eq!(sc.sc_if.if_flags.get() & IFF_RUNNING, 0);
+                assert_eq!(set_up(sc, false), Ok(()));
+
+                // And below the requests: what makes a peer and what binds.
+                {
+                    let mut lock = sc.sc_lock.write();
+                    assert!(wg_peer_create(sc, &mut lock, &[1; WG_KEY_LEN]).is_none());
+                    assert_eq!(wg_bind(sc, &lock, 0, 0), Err(Errno::ENXIO));
+                }
+                let so = sc.sc_so.read();
+                assert!(so.so4.is_none() && so.so6.is_none());
+                assert_eq!(sc.sc_peer_num.load(Ordering::Relaxed), 0);
+                assert_eq!(sc.sc_aip_num.load(Ordering::Relaxed), 0);
+            }
+        });
+        // The rest of the destroy ends clean: no list is dropped with a peer on it.
+        finish(&w, &[sc0, sc1], (bob0, alice1));
     }
 
     #[test]
