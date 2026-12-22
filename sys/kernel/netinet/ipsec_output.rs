@@ -2792,10 +2792,19 @@ mod tests {
         }
 
         /// The packet `b` received: the SA that its addresses, protocol and SPI name, and what
-        /// the SA's transform gives back, its IP header with the new length.
+        /// the SA's transform gives back, its IP header with the new length. Its IPv6 extension
+        /// headers are stepped over, as `ip6_deliver` does.
         fn arrive(b: &[u8]) -> Result<Vec<u8>, Refused> {
-            let (skip, protoff) = if b[0] >> 4 == 4 { (20, 9) } else { (40, 6) };
-            let dst = if skip == 20 {
+            let v4 = b[0] >> 4 == 4;
+            let (mut skip, mut protoff) = if v4 { (20, 9) } else { (40, 6) };
+            while !v4
+                && [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, IPPROTO_ROUTING]
+                    .contains(&i32::from(b[protoff]))
+            {
+                protoff = skip;
+                skip += (usize::from(b[skip + 1]) + 1) * 8;
+            }
+            let dst = if v4 {
                 su(u32::from_be_bytes([b[16], b[17], b[18], b[19]]))
             } else {
                 let addr = core::array::from_fn(|i| b[24 + i]);
@@ -2817,14 +2826,14 @@ mod tests {
             })?;
 
             let mut b = bytes(&m);
-            if skip == 20 {
+            if v4 {
                 let len = b.len() as u16;
                 b[2..4].copy_from_slice(&len.to_be_bytes());
                 b[10..12].fill(0);
                 let sum = cksum(&b[..20]);
                 b[10..12].copy_from_slice(&sum.to_be_bytes());
             } else {
-                let len = (b.len() - skip) as u16;
+                let len = (b.len() - 40) as u16;
                 b[4..6].copy_from_slice(&len.to_be_bytes());
             }
             Ok(b)
@@ -3004,6 +3013,40 @@ mod tests {
                     let hdr = on_the_wire(&s, oaf, i32::from(nxt), &done);
                     is_the_packet(&s.bytes, &p, af, tunnel, hdr);
                 }
+                writing(|w| tdb_delete(w, &rx));
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// An IPv6 extension header that the hops on the way read stays before what protects the
+        /// packet and names it (for IPComp, row 755 of `docs/OPENBSD_BUGS.md`): the packet comes
+        /// back whole.
+        #[test]
+        fn an_extension_header_stays_before_what_protects_the_packet() {
+            let _h = host();
+            let (_, d) = wire(1500);
+            let mbufs = MBUFPL.nout();
+            let text = b"the quick brown fox; ".repeat(20);
+            let options = [TCP, 0, 1, 4, 0, 0, 0, 0];
+            let p = [&options[..], &text].concat();
+            let p = v6("2001:db8::2", IPPROTO_HOPOPTS, &p);
+            for (how, proto) in [
+                (How::Gcm, IPPROTO_ESP),
+                (How::CbcSha2, IPPROTO_ESP),
+                (How::Deflate, IPPROTO_IPCOMP),
+            ] {
+                let (tx, rx) = pair(how, INET6, false);
+                let r = process(&p, &tx, INET6, IPSP_DF_INHERIT);
+                assert_eq!(r, Ok(()), "{how:?}");
+                let s = d.one();
+                assert_eq!(s.done, [(SPI, proto as u8)], "{how:?}");
+                let plen = (s.bytes.len() - 40) as u16;
+                assert_eq!(s.bytes[4..6], plen.to_be_bytes(), "{how:?}");
+                assert_eq!(s.bytes[6], IPPROTO_HOPOPTS as u8, "{how:?}");
+                assert_eq!(s.bytes[40], proto as u8, "{how:?}");
+                assert_eq!(s.bytes[41..48], options[1..], "{how:?}");
+                assert_ne!(s.bytes[48..], p[48..], "{how:?}");
+                assert!(arrive(&s.bytes).expect("received") == p, "{how:?}");
                 writing(|w| tdb_delete(w, &rx));
             }
             assert_eq!(MBUFPL.nout(), mbufs);

@@ -2275,8 +2275,9 @@ mod tests {
             }
         }
 
-        /// IPComp both ways: the same bytes, the ones row 756 of `docs/OPENBSD_BUGS.md` sends
-        /// wrong among them, and the same verdict for a damaged stream.
+        /// IPComp both ways: the same bytes, but for the payloads this one sends compressed
+        /// without a header to say so, which the kernel's leaves as they are (row 756 of
+        /// `docs/OPENBSD_BUGS.md`, decision 67); and the same verdict for a damaged stream.
         #[test]
         fn the_kernels_ipcomp_is_this_one() {
             let (_g, _s, ifp) = setup();
@@ -2295,11 +2296,12 @@ mod tests {
                 let p = datagram(&payload);
                 let (here, there) = (sa.send_here(ifp, &p), sa.send_there(&p));
                 assert_eq!(here[9], there[9]);
-                assert!(here[20..] == there[20..], "{noise} and {run} bytes");
                 if there[9] != IPPROTO_IPCOMP as u8 {
-                    wrong += u32::from(there[20..] != payload);
+                    assert!(there[20..] == payload, "{noise} and {run} bytes");
+                    wrong += u32::from(here[20..] != payload);
                     continue;
                 }
+                assert!(here[20..] == there[20..], "{noise} and {run} bytes");
                 compressed += 1;
 
                 let want = Some((IPPROTO_UDP as u8, payload));

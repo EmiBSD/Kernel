@@ -644,8 +644,9 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
 
 /// `swcr_compdec`: apply a compression/decompression algorithm. The (de)compressed data
 /// replaces the `crd_len` bytes at `crd_skip` of the buffer, which is extended or trimmed to
-/// fit; the result is its length. Compressed data that is not shorter than the input is not
-/// written back (the caller sees the length and keeps the original).
+/// fit; the result is its length. Compressed data that is longer than the input, or that saves
+/// less than the caller asked for (`crd_save`), is not written back (the caller sees the length
+/// and keeps the original).
 fn swcr_compdec(crd: &Cryptodesc, cxf: &CompAlgo, buf: &mut CryptoBuf<'_>) -> Result<usize, Errno> {
     let len = crd_len(crd)?;
     let comp = crd.crd_flags & CRD_F_COMP != 0;
@@ -668,7 +669,7 @@ fn swcr_compdec(crd: &Cryptodesc, cxf: &CompAlgo, buf: &mut CryptoBuf<'_>) -> Re
 
     if comp {
         // Check the compressed size when doing compression
-        if result > len {
+        if result + usize::from(crd.crd_save) > len {
             // Compression was useless, we lost time
             return Ok(result);
         }
@@ -2082,6 +2083,44 @@ mod tests {
         .unwrap();
         assert!(olen > 200, "the caller sees the useless size");
         assert_eq!(chain_bytes(&m), noise);
+    }
+
+    /// A result that saves less than `crd_save` leaves the data as it was, and one that saves
+    /// as much replaces it. With 0 a result of the data's own length does, as in the C.
+    #[test]
+    fn a_result_that_saves_too_little_is_not_written() {
+        let _g = fw();
+        let sid = crypto_newsession(&[ini(CRYPTO_DEFLATE_COMP, &[])], 0).unwrap();
+        let hdr: Vec<u8> = (0..20).collect();
+        let noise: Vec<u8> = (0..100u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let (mut written, mut left) = ([0; 6], [0; 6]);
+        for run in 0..64 {
+            let data = [&noise[..], &vec![7; run]].concat();
+            let small = (comp_algo_deflate.compress)(&data).unwrap();
+            for save in 0..6 {
+                let len = data.len() as i32;
+                let mut d = desc(CRYPTO_DEFLATE_COMP, 20, len, 20, CRD_F_COMP);
+                d.crd_save = save as u8;
+                let packet = [&hdr[..], &data].concat();
+                let mut m = chain(&packet, &[50, packet.len() - 50]);
+                assert_eq!(run_mbuf(sid, &mut m, &[d]), Ok(small.len() as i32));
+                if small.len() + save <= data.len() {
+                    written[save] += 1;
+                    assert_eq!(chain_bytes(&m), [&hdr[..], &small].concat());
+                } else {
+                    left[save] += 1;
+                    assert_eq!(chain_bytes(&m), packet, "a run of {run}, {save} asked");
+                }
+            }
+        }
+        // Each byte asked for leaves some data where it was.
+        assert!(written.is_sorted_by(|a, b| a >= b) && written[5] > 0);
+        assert!(
+            written[0] > written[5] && left[0] > 0,
+            "{written:?} {left:?}"
+        );
     }
 
     #[test]

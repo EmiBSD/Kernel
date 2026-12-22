@@ -105,6 +105,9 @@
 //! - `CHACHA20_BLOCK_LEN` is the constant of `chachapoly.h`, which `cryptodev.h` defines
 //!   again with the same value.
 //! - `#include <sys/task.h>` is dropped: this version of the framework has no queue of its own.
+//! - A descriptor has a member of its own, [`Cryptodesc::crd_save`]: what a compression must
+//!   save for its result to take the data's place. 0, what every caller but IPComp's leaves
+//!   there, is the C's rule (`docs/OPENBSD_BUGS.md` row 756).
 
 use hal::mem::malloc::MArray;
 use hal::sync::klock::KernelWitness;
@@ -319,6 +322,9 @@ pub struct Cryptodesc {
     pub crd_klen: i32,
     /// `crd_rnd`: algorithm rounds, where relevant.
     pub crd_rnd: i32,
+    /// With `CRD_F_COMP`, how many bytes shorter than the data the result must be to take its
+    /// place; the data stays as it is otherwise, and `crp_olen` tells.
+    pub crd_save: u8,
     /// `crd_key`: key to use, one of those the call lends.
     pub crd_key: CrpKey,
     /// The union of `crd_iv` and `crd_esn`.
@@ -335,6 +341,7 @@ impl Cryptodesc {
         crd_alg: 0,
         crd_klen: 0,
         crd_rnd: 0,
+        crd_save: 0,
         crd_key: CrpKey::First,
         u: [0; EALG_MAX_BLOCK_LEN],
     };
