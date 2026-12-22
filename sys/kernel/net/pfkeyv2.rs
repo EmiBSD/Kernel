@@ -338,6 +338,12 @@ impl<G: ProcGlue> Pkpcb<G> {
         self.kcb_flags.store(flags ^ bit, Ordering::Relaxed);
         true
     }
+
+    /// Adds `satype` to the SA types of `kcb_reg`, the socket locked.
+    fn register_for(&self, _w: &mut SoLocked<'_>, satype: u8) {
+        let reg = self.kcb_reg.load(Ordering::Relaxed) | satype_bit(satype);
+        self.kcb_reg.store(reg, Ordering::Relaxed);
+    }
 }
 
 /// `struct pkptable` and `pkpcb_pool` of one glue (a member of its `NetTables`).
@@ -882,11 +888,7 @@ fn pfkeyv2_register<'a, G: ProcGlue>(
     let buffer = freeme.insert(PfkeyBuf::new(size.total(), M_NOWAIT)?);
 
     // Keep track what this socket has registered for.
-    let w = solock(&kp.kcb_socket);
-    let reg = kp.kcb_reg.load(Ordering::Relaxed);
-    kp.kcb_reg
-        .store(reg | satype_bit(satype), Ordering::Relaxed);
-    drop(w);
+    kp.register_for(&mut solock(&kp.kcb_socket), satype);
 
     let mut out = ExtWriter::new(buffer)?;
     export_supported(&mut out)?;
