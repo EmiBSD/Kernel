@@ -98,6 +98,11 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
+   the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
+   process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
+   `bsd`'s `ip_esp`, `pfkeyv2` and `softraid_crypto` tests, which then hold the kernel lock
+   around `swcr_init` and the transforms, as their real callers do;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);
