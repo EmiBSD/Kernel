@@ -97,33 +97,9 @@ use crate::sys::staticcell::StaticCell;
 use crate::sys::systm::{net_assert_locked, net_lock, net_unlock};
 use kernel::net::ipsec_hooks::{SpdError, TdbKey, TdbRef};
 
-/// `ENCMTU`: XXX should be bigger, maybe `LOMTU`.
-pub const ENCMTU: u32 = 1536;
-/// `ENC_HDRLEN`.
-pub const ENC_HDRLEN: usize = 12;
-
-/// `struct enchdr`: the header `bpf(4)` sees in front of a packet on `enc(4)`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Enchdr {
-    /// `af`, network order.
-    pub af: u32,
-    /// `spi`.
-    pub spi: u32,
-    /// `flags`: similar to mbuf `m_flags`.
-    pub flags: u32,
-}
-
-impl Enchdr {
-    /// The structure's bytes as the C lays it out (`(char *)&hdr`, `ENC_HDRLEN` bytes).
-    pub fn to_bytes(&self) -> [u8; ENC_HDRLEN] {
-        let mut b = [0u8; ENC_HDRLEN];
-        b[0..4].copy_from_slice(&self.af.to_ne_bytes());
-        b[4..8].copy_from_slice(&self.spi.to_ne_bytes());
-        b[8..12].copy_from_slice(&self.flags.to_ne_bytes());
-        b
-    }
-}
+/// `<net/if_enc.h>`'s header and constants, `sysdefs`'s since N8.6c2a: one definition for
+/// `bsd`'s IPsec and the kernel's.
+pub use sysdefs::net::if_enc::{ENC_HDRLEN, ENCMTU, Enchdr};
 
 /// `struct enc_softc`.
 #[repr(C)]
@@ -669,7 +645,4 @@ pub(crate) fn enc_reset() {
     t.by_rdomain.clear();
     t.by_unit.clear();
 }
-
-// LP64 sizes of the C structures.
-const _: () = assert!(size_of::<Enchdr>() == ENC_HDRLEN);
 /* </CODE> */

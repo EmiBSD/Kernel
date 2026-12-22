@@ -12737,7 +12737,7 @@ adapted_by = ["sys/lib/sysdefs/net/if_.rs"]
 rust = "sys/bsd/net/if_enc.rs"
 lz = ["sys/net/if_enc.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/lib/sysdefs/net/if_enc.rs"]
 
 [[module]]
 rust = "sys/bsd/net/if_ethersubr.rs"
@@ -14742,6 +14742,12 @@ lz = "sys/netinet/ip_ipsp.rs::IpsecLevel"
 native = ["sys/kernel/net/ipsec_hooks.rs::IpsecLevel"]
 kind = "moved"
 reason = "struct ipsec_level is the kernel's since N6.4a; bsd's ip_ipsp.rs re-exports it, and a re-export is no item once a sysdefs module lists the LZ file (N8.0d)"
+
+[[module]]
+rust = "sys/lib/sysdefs/net/if_enc.rs"
+lz = ["sys/net/if_enc.rs"]
+status = "redesigned"
+notes = "N8.6c2a: <net/if_enc.h>'s struct enchdr (abi_pod!, compile-time layout checks), ENC_HDRLEN and ENCMTU, moved from bsd's if_enc.rs, which re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipip.rs"
