@@ -1397,7 +1397,9 @@ impl WordHandle for ThinArc {}
 ///
 /// Until N8.7 the word may hold instead an address of `bsd`'s pf, a number to this type
 /// ([`HandleWord::raw`], [`HandleWord::set_raw`]; docs/SCAFFOLDING.md): never read through
-/// here, never counted, never a handle.
+/// here, never counted, never a handle. That second meaning is why the type exists: without
+/// it `Cell<Option<PoolArc<T>>>` is the same word with no `unsafe`, and N8.7 puts that in its
+/// place (docs/SCAFFOLDING.md, with what it needs).
 ///
 /// Invariant: the word is 0 (empty), or odd, and then it is `h.into_word() | HANDLE_TAG` of
 /// one `H` whose reference this word owns, or even and not 0, and then a raw word, which means
@@ -1611,7 +1613,8 @@ fn thin_index(entries: &[OnceStatic<&'static ErasedVt>], own: &'static ErasedVt)
 /// when compiled) and with its provenance exposed, and entry `i` of [`THIN_VTS`] holds the
 /// vtable of `PoolArc<T>` ([`thin_index`]), for ever. The field is private to this module.
 ///
-/// It is `Send` and `Sync` as the [`AnyArc`] it stands for, through its marker.
+/// It is `Send` and `Sync` as the [`AnyArc`] it stands for, through its marker. It goes
+/// when the pcb loses its type parameter (N9) and the header can name it (docs/SCAFFOLDING.md).
 pub struct ThinArc {
     word: NonZeroUsize,
     _owns: PhantomData<AnyArc>,

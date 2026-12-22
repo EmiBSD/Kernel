@@ -60,8 +60,21 @@
 //! LZ: sys/net/pf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - None. The links between a key and a pcb (`pf_state_key_link_inpcb`, `pf_inp_link` and the
-//!   rest of `pf.c`'s `inp_pf_sk` functions) stay `bsd`'s until their slice.
+//! - `pf_state_key_unref`'s three `KASSERT`s, on a key whose last reference goes, are made
+//!   neither by an unlink here nor by the header's drop: `kernel::net::pf::state`'s
+//!   `## Deviations` says what stands in their place.
+//! - `pf_pkt_addr_changed` is not here yet, and **the commit that first links a typed word
+//!   brings it**. The C clears both words before a packet reaches a driver's queue
+//!   (`if_enqueue` and `if_vinput`, `net/if.c:772` and `:1102`) and where its addresses change.
+//!   The kernel's four places (two in `kernel::net::if_`, one in `kernel::netinet6::icmp6`, one
+//!   in `kernel::netinet::ip_ipip`) call the `Pf` leg `pkt_addr_changed`, whose `bsd` body sees
+//!   the raw words alone. A typed word would pass it and reach the driver, which would free the
+//!   packet at `IPL_NET` and may give a last pcb or key back to a pool of `IPL_SOFTNET` there.
+//!   Nothing links one yet. That commit puts at the four places, in the leg's stead, a
+//!   `pf_pkt_addr_changed` that unlinks both handles (and calls the leg for the raw words until
+//!   N8.7), with a test that a packet given to a driver's queue names nothing.
+//! - The links between a key and a pcb (`pf_state_key_link_inpcb`, `pf_inp_link` and the rest
+//!   of `pf.c`'s `inp_pf_sk` functions) stay `bsd`'s until their slice.
 //!
 //! ## Redesign
 //! - The functions take the header's pf part, not the mbuf (`m_dup_pkthdr` and the header's

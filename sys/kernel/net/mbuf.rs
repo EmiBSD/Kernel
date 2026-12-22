@@ -172,6 +172,9 @@
 //! - `m_freem` of a chain and `m_purge` free mbuf by mbuf as the C does; `m_free` on a chain's
 //!   head frees what its `m_nextpkt` link owns as well (the C forgets it): every packet has
 //!   one owner here, and the owner of a list unlinks a packet before freeing it.
+//! - `m_print` prints pf's two words of a header as `bsd`'s pf wrote them, and 0 for a word
+//!   that holds a counted handle, where the C prints the pointer (N8.5g0, until N8.7: no header
+//!   of the running kernel holds one).
 //!
 //! ## Redesign
 //! - LZ's `&'static Mbuf` from `pool_get` to `pool_put` (every field a `Cell`, the data area
@@ -766,7 +769,8 @@ impl Drop for PkthdrPf {
     /// `pf_mbuf_unlink_state_key` and `pf_mbuf_unlink_inpcb` of a header that goes (`m_free`'s
     /// and `m_clearhdr`'s `NPF > 0` blocks): the handles are given back by their words' own
     /// drops, which follow this one in the C's order; the words of `bsd`'s pf by its legs
-    /// (until N8.7). A header without either costs the two words' tests.
+    /// (until N8.7). A header without either calls nothing, but until N8.7 tests each word
+    /// twice, for a raw word here and for a handle in the word's own drop; the C tests it once.
     #[inline]
     fn drop(&mut self) {
         let (sk, inp) = (self.raw_statekey() != 0, self.raw_inp() != 0);
