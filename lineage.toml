@@ -12763,7 +12763,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
 lz = ["sys/net/pf_osfp.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/net/pf/pf_osfp.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ruleset.rs"
@@ -16142,7 +16143,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; pfi_initialize, the attach and detach, the match, the dynamic addresses, the flags and the ioctls' copies are 5c's, pfi_dynaddr_remove 5e's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; the attach and detach and the dynamic addresses are run B's"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -16174,12 +16175,105 @@ lz = "sys/net/pf_if.rs::pfi_kif_key"
 native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_clear_counters"
+native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::kif_of"
+native = []
+kind = "dropped"
+reason = "the cast of the word if_pf_kif: the slot (Ifnet::if_pf_kif_n, IfgGroup::ifg_pf_kif_n) is typed and lends the kif under PF_LOCK"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isupper"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::islower"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::isalpha"
+native = []
+kind = "dropped"
+reason = "u8::is_ascii_alphabetic, the same letters"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_osfp.rs"
+crate = "kernel"
+lz = ["sys/net/pf_osfp.rs"]
+status = "redesigned"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint(pd) comes with N8.5e's packet descriptor"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
+native = ["PF_OSFP", "sys/bsd/net/pf_osfp.rs::PF_OSFP_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::InAddrFmt"
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt", "sys/bsd/net/pf_osfp.rs::InAddrFmt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::SrcName"
+native = ["pf_osfp_fingerprint_hdr", "sys/bsd/net/pf_osfp.rs::SrcName"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_pool_get"
+native = []
+kind = "dropped"
+reason = "BoxPool::get with the same flags (PR_WAITOK | PR_LIMITFAIL), the item initialised in place"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_copy"
+native = []
+kind = "dropped"
+reason = "a new fingerprint is made once from the PfOsfpKey the ioctl gave, which is plain data"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"
+native = ["PfOsfpEntry::of_ioctl", "sys/bsd/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_first_names"
+native = ["PfOsFingerprint::first_names", "sys/bsd/net/pf_osfp.rs::pf_osfp_first_names"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::mod_dc"
+native = ["mark", "sys/bsd/net/pf_osfp.rs::mod_dc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_insert"
+native = ["pf_osfp_add", "sys/bsd/net/pf_osfp.rs::pf_osfp_insert"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_find"
+native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window", "sys/bsd/net/pf_osfp.rs::pf_osfp_find"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"
+native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options", "sys/bsd/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]
 status = "redesigned"
-notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; pf_anchor_setup and pf_anchor_copyout are 5c's, pf_remove_anchor 5e's"
+notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; N8.5c: pf_anchor_setup answers the anchor a rule calls and how it was named (PfAnchorCall) for the rule's maker, pf_anchor_copyout writes the name into the ioctl's array, pf_remove_anchor counts a call down"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
@@ -16253,7 +16347,7 @@ rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout but pfik_ifp, 1 or 0 (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
@@ -16320,6 +16414,26 @@ kind = "split"
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
 native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsfpEntry"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry", "sys/bsd/net/pfvar.rs::PfOsfpEntry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfOsFingerprint"
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint", "sys/bsd/net/pfvar.rs::PfOsFingerprint"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_entry_eq"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq", "sys/bsd/net/pfvar.rs::pf_osfp_entry_eq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_unpack"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack", "sys/bsd/net/pfvar.rs::pf_osfp_unpack"]
 kind = "moved"
 
 [[module]]

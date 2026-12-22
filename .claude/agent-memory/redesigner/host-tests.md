@@ -470,6 +470,7 @@ metadata:
 - The host's dummy timecounter moves 1 us at every read by any thread: a differential test of code that reads the clock runs alone in a child process (`std::env::current_exe()` with `--exact <test>` and an environment flag), or two equal runs see two different clocks (N8.5d).
 - `test_ifnet` makes `M_DEVBUF` allocations of its own: a test that counts a malloc type before and after makes its interface before the first count (N8.5d).
 - CoDel stamps `ph_timestamp` at the enqueue: a test that numbers packets through a send queue uses `ether_vtag`; and a flow queue at its limit accepts the packet and drops others, so count drops with `ifq_stats`, not refused enqueues (N8.5d).
+- A global made once for the process (`PFI_ALL` and its place on the tree) belongs in the shared fixture (`testpf::setup` calls `pfi_initialize`); tests then assert "as the fixture leaves it", not "empty" (N8.5c).
 - Every `stoeplitz_*` hash is 0 until the system key is drawn, so a test that compares flow hashes compares 0 with 0: call `testutil::stoeplitz_key()` first (never `stoeplitz_init`, the boot CPU's: a concurrent caller goes on without the key) and assert that a changed input changes the hash (N8.5e review).
 - A differential or round-trip test over a pure function also asserts that some answer is not the default value; equal defaults on both sides pass for ever (N8.5e review S1).
 - Mbuf code under test needs a chain fixture (`MChainBuilder`, first mbuf with no leading space, the headers cut at odd bytes), not only one mbuf with room before it (N8.5e review S6).

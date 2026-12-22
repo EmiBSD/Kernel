@@ -742,6 +742,9 @@ metadata:
 - Worktree isolation refuses every `git -C reference/emibsd-lz ...`: the LZ text of an inherited module is `bsd`'s own copy, `cargo xtask lz trace` answers the rest (N8.5d).
 - The pre-commit hook runs before the whole compound command that holds the `git commit`: edit and `git add` in one command, commit in the next (N8.5d).
 - `just clippy` stops at the first crate with errors, and other slices' files may hold some: `just cargo clippy -p bsd --target aarch64-emibsd-none-softfloat --features qemu -- --cap-lints warn` shows your own on arm64 all the same (N8.5d).
+- The guard hook refuses a whole command that edits in place anywhere and names `reference/` anywhere: read the C in one Bash call, edit in another (N8.5c).
+- A `bsd` file still `inherited` cannot take even a test: a differential test in its `<TESTS>` makes it `adapted`, `adapted_by` the kernel module it is compared with (N8.5c).
+- A run script's `echo "$(date) step rc=$?"` prints `date`'s status, always 0, and hid 13 failed tests: take `rc=$?` first, and read the `test result` line before believing a 0 (N8.5c).
 - Clippy of one crate whose dependency already fails: `just cargo clippy -p kernel --no-deps -- -D warnings` (host and `--target aarch64-emibsd-none-softfloat`) reaches the crate's own findings; report the dependency's (N8.5e).
 - Clippy's fix for `|p| match p { &E::A(ref x) => .. }` (drop `&` and `ref`) does not infer in a closure: write a nested `fn f(p: &E) -> Option<&T>`; `core::ptr::eq(&**h, x)` is `&raw const **h` (N8.5e).
 - A series of small commits under a contended machine lock: write each step as a Python script of asserted replacements, dry-run them all on an APFS clone of the tree (`cp -Rc` of sys, init, docs, tools and the root files; `just cargo fmt --all` there finds syntax errors), check the whole stack in one lock window, then replay and commit step by step (N8.8b).
