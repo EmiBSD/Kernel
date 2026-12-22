@@ -66,15 +66,15 @@
 //! rule off its queue lives while `states_cur > 0`).
 //!
 //! ## Deviations
-//! - The table's radix pair (`pfrkt_ip4`, `pfrkt_ip6`) and its entries are N8.5b's, which
-//!   adds them with the entries' type; the work queue link (`pfrkt_workq`) is a `PinEntry` of
-//!   the transactions' lists.
+//! - Each of a table's trees (`pfrkt_ip4`, `pfrkt_ip6`) has a lock of its own, a leaf after
+//!   `PF_LOCK`, which the C does not have (`pf_table.rs`).
 //! - `pfi_kif` is a `pfikif` pool item (a counted handle needs a pool's home); the C
-//!   `malloc`s it as `M_PF`. Its pool is N8.5c's to initialise, and so is the choice it
+//!   `malloc`s it as `M_PF`. Its pool is `pfi_initialize`'s to make, and so is the choice it
 //!   makes visible (the name in `vmstat -m`, `M_PF`'s count).
-//! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries zero where the C copies its
-//!   kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
-//!   [`PfiKif`] keeps no wire image, so N8.5c's copy-out has no address to write.
+//! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries no address where the C copies
+//!   its kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
+//!   the words are zero, but `pfik_ifp`, 1 for a kif that has an interface. [`PfiKif`] keeps
+//!   no wire image, so the copy-out (`pf_if.rs`) has no address to write.
 //!
 //! ## Redesign
 //! The legend: each member of the C's objects, its C lock, the cell here. `PF` is
@@ -134,8 +134,8 @@
 //!   `docs/OPENBSD_BUGS.md` 55), `pfrkt_cnt` and `pfrkt_refcntcost` (`pfr_insert_kentry` from
 //!   `pf_src_connlimit`, `pf.c:816`). `pfrkt_root` is set once, before the table is shared
 //!   (`pf_table.c:1639, 1654, 1670, 1964, 1974, 2604`); the weights are relaxed words. `pfrkt_shadow`,
-//!   `pfrkt_rs`, the references, `larg`, `nflags`, `tzero` and the links `pfr_add_tables`
-//!   needs for its list of new tables and their parked roots (`pf_table.c:1556-1670`) are in
+//!   `pfrkt_rs`, the references, `larg`, `nflags`, `tzero` and the root
+//!   `pfr_add_tables` makes beside a new table (`aux_root`, `pf_table.c:1556-1670`) are in
 //!   `run` (PF).
 //! - `pf_queuespec` ([`PfQueuespec`]): `wire` `[I]`, `entries` a `PinEntry` (PF), `kif` `[I]`.
 //! - `pf_status` ([`PfStatus`], [`PF_STATUS`]): relaxed words (the C's counters race,
@@ -164,7 +164,7 @@ use hal::mem::malloc::MBox;
 use hal::mem::pool::{BoxPool, PoolArc, PoolBox, PoolHome, TypedPool};
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
-use hal::sync::rwlock::{ExclGuarded, LockId};
+use hal::sync::rwlock::{ExclGuarded, LockId, Rwlocked};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::net::if_::IFNAMSIZ;
@@ -174,8 +174,11 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
+use crate::net::pf::pf_table::{PfrRadix, pfr_radix};
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 
+/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
+pub(super) const M_PF: i32 = 6;
 /// The part of `PF_LOCK`'s witness that opens a rule's `run` (the walk's).
 pub const PF_PART_RUN: u8 = 0;
 /// The part of `PF_LOCK`'s witness that opens a rule's `skip[]` (`pf_calc_skip_steps`').
@@ -779,15 +782,12 @@ pub struct PfrKtableRun {
     pub pfrkt_larg: Cell<i64>,
     /// `pfrkt_nflags`.
     pub pfrkt_nflags: Cell<i32>,
-    /// The next table of `pfr_add_tables`' list of new ones (the C's `auxq`, linked through
-    /// `pfrkt_workq`). Its walk empties the list, so no chain is left to drop.
-    pub aux_next: Cell<Option<PfrKtableRef>>,
     /// The root `pfr_add_tables` made beside this table, until it knows whether the anchor's
     /// table exists already (the C parks it in `pfrkt_root`).
     pub aux_root: Cell<Option<PfrKtableRef>>,
 }
 
-/// `struct pfr_ktable` (its radix pair and entries: N8.5b's).
+/// `struct pfr_ktable`.
 pub struct PfrKtable {
     home: PoolHome<PfrKtable>,
     /// `pfrkt_tree`: `pfr_ktables` (PF).
@@ -797,6 +797,10 @@ pub struct PfrKtable {
     /// `pfrkt_t`: the image the table was made from ([`PfrKtable::name`],
     /// [`PfrKtable::anchor`]); its `pfrt_flags` are the ones received, not the live ones.
     pub pfrkt_t: PfrTable,
+    /// `pfrkt_ip4`: the IPv4 entries (a leaf lock of its own, after `PF_LOCK`).
+    pub pfrkt_ip4: Rwlocked<PfrRadix>,
+    /// `pfrkt_ip6`: the IPv6 entries (after `pfrkt_ip4`).
+    pub pfrkt_ip6: Rwlocked<PfrRadix>,
     /// `pfrkt_root`: the main ruleset's table of this name, set once before the table is
     /// shared.
     pub pfrkt_root: OnceStatic<PfrKtableRef>,
@@ -833,6 +837,8 @@ impl PfrKtable {
             pfrkt_tree: PinTreeEntry::new(),
             pfrkt_workq: PinEntry::new(),
             pfrkt_t: *t,
+            pfrkt_ip4: Rwlocked::new("pfrktip4", pfr_radix(AF_INET)),
+            pfrkt_ip6: Rwlocked::new("pfrktip6", pfr_radix(AF_INET6)),
             pfrkt_root: OnceStatic::new(),
             pfrkt_flags: AtomicCell::new(),
             pfrkt_cnt: AtomicI32::new(0),
@@ -1250,7 +1256,7 @@ impl<T: Send + 'static> PfLimitedPool for BoxPool<T> {
 }
 
 /// `PF_LOCK`'s identity, which every cell of a pf object is keyed to.
-fn pf_lock_id() -> LockId {
+pub(super) fn pf_lock_id() -> LockId {
     PF_LOCK.id()
 }
 
@@ -1274,9 +1280,15 @@ pub fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
 
 /// `pfr_ktable_compare`: the names (`strncmp` over `PF_TABLE_NAME_SIZE`), then the anchors.
 pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
-    a.name()
+    pfr_table_compare(&a.pfrkt_t, b)
+}
+
+/// `pfr_ktable_compare` with a `struct pfr_table` for the first table (the C casts it to a
+/// `struct pfr_ktable`, which starts with one).
+pub fn pfr_table_compare(t: &PfrTable, b: &PfrKtable) -> CmpOrdering {
+    cstr(&t.pfrt_name)
         .cmp(b.name())
-        .then_with(|| a.anchor().cmp(b.anchor()))
+        .then_with(|| cstr(&t.pfrt_anchor).cmp(b.anchor()))
 }
 
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
@@ -1422,7 +1434,7 @@ pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
 }
 
 /// `pfattach`'s `pool_init`s of this file's pools (the state's are `pfvar_priv`'s, the
-/// tags' `tag`'s, the kifs' N8.5c's), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
+/// tags' `tag`'s, the kifs' `pfi_initialize`'s), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
 /// `pfr_initialize`'s and `pf_normalize_init`'s that the objects here need. A second call
 /// leaves them as they are.
 pub fn pf_pools_init() -> Result<(), Errno> {

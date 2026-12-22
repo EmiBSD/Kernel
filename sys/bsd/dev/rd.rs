@@ -174,7 +174,10 @@ pub fn rdattach(_num: i32) {
     // (`config bsd root on rd0a swap on rd0b`).
     #[cfg(feature = "miniroot")]
     {
-        krd::rd_root_image_set(&ROOT_IMAGE, RD_ROOT_SIZE.load(Ordering::Relaxed) as usize);
+        kernel::dev::rd::rd_root_image_set(
+            &ROOT_IMAGE,
+            RD_ROOT_SIZE.load(Ordering::Relaxed) as usize,
+        );
         crate::conf::swapgeneric::swapconf_rdroot();
     }
     // There's only one rd_root_image, so only attach one rd.

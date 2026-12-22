@@ -25,7 +25,10 @@ pub mod bpf;
 pub mod bpf_filter;
 pub mod domain;
 pub mod file;
+pub mod fq_codel;
+pub mod hfsc;
 pub mod if_;
+pub mod if_enc;
 pub mod if_ethersubr;
 pub mod if_loop;
 pub mod if_media;
@@ -50,4 +53,6 @@ pub mod socket;
 pub mod syscalls;
 pub mod toeplitz;
 pub mod unix;
+pub mod wg_cookie;
+pub mod wg_noise;
 /* </CODE> */

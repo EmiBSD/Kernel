@@ -74,6 +74,9 @@
 //!   kernel's `GlobalAlloc` over malloc(9) is built for the kernel image only,
 //!   `sys/bsd/kern/rust_alloc.rs:72-74`), so the row's allocation is the host's, not
 //!   malloc(9)'s.
+//! - `ipsec.gettdb` (N8.6b1): `gettdb` of one of 1,024 SAs between two hosts, and `tdb_unref`,
+//!   under the shared net lock: the hash, the bucket's walk, the reference. The kernel's row
+//!   of the same name is `sys/kernel/benches/net.rs`'s.
 
 #![forbid(unsafe_code)]
 
@@ -97,7 +100,9 @@ use bsd::machine::pmap::Pmap;
 use bsd::net::if_::{ifinit, softnet_init};
 use bsd::net::rtable::rtable_init;
 use bsd::netinet::ip_esp::{esp_input, esp_output};
-use bsd::netinet::ip_ipsp::{IpsecInit, SockaddrUnion, Tdb, XF_ESP, puttdb, tdb_alloc, tdb_init};
+use bsd::netinet::ip_ipsp::{
+    IpsecInit, SockaddrUnion, Tdb, XF_ESP, gettdb, puttdb, tdb_alloc, tdb_init, tdb_unref,
+};
 use bsd::sys::ioctl::ioctl_ret;
 use bsd::sys::mbuf::M_DONTWAIT;
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
@@ -361,7 +366,7 @@ fn main() {
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = ["esp.out", "esp.in", "crypto.getreq-2"];
+    let names = ["esp.out", "esp.in", "crypto.getreq-2", "ipsec.gettdb"];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -482,6 +487,36 @@ fn main() {
             t.elapsed()
         });
         report(names[2], r);
+    }
+
+    if wanted(names[3]) {
+        const SAS: u32 = 1024;
+        for i in 0..SAS {
+            let t = tdb_alloc(0);
+            t.tdb_spi.set((0x1_0000 + i).to_be());
+            t.tdb_sproto.set(IPPROTO_ESP as u8);
+            t.tdb_src.set(SockaddrUnion::from_sin(&sin(PEER)));
+            t.tdb_dst.set(SockaddrUnion::from_sin(&sin(OURS)));
+            puttdb(t);
+        }
+        let dst = SockaddrUnion::from_sin(&sin(OURS));
+        let mut found = 0usize;
+        net_lock_shared();
+        let r = measure(OPS, || {
+            let t = Instant::now();
+            for i in 0..OPS as u32 {
+                let spi = (0x1_0000 + i % SAS).to_be();
+                let tdb = gettdb(0, black_box(spi), black_box(&dst), IPPROTO_ESP as u8);
+                found += usize::from(tdb.is_some());
+                tdb_unref(tdb);
+            }
+            t.elapsed()
+        });
+        net_unlock_shared();
+        if found != OPS * (REPS + 1) {
+            fail("gettdb missed an SA");
+        }
+        report(names[3], r);
     }
 }
 /* </CODE> */

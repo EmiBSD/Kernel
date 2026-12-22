@@ -83,6 +83,9 @@ Four tiers. Every change lands with the tier it belongs to.
    (N7.8d) the kernel's `vlan_test_reset` (vlan(4)'s and svlan(4)'s tag tables: the chains'
    records forgotten, never retired), in `setup_net`, in the kernel's interface tests'
    `setup` and `ioctl_setup` (`kernel::net::if_`) and in vlan's own tests;
+   (N8.6c2a) the kernel's `enc_test_reset` (`kernel::net::if_enc`: enc(4)'s tables of
+   interfaces by routing domain and by unit forgotten, never freed), in `setup_net` and in
+   the kernel's interface tests' `setup` and `ioctl_setup`;
    (N7.10a.c2) the kernel's `usb_test_taskq_reset` (`kernel::dev::usb::usb`: the bus and
    explore counts zeroed, the three task queues emptied with their tasks unlinked and their
    devices' handles forgotten, the running slots cleared), called by uhub's `HubBus` fixture
@@ -98,6 +101,20 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
+   identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
+   log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
+   tests' turn; a test that also takes a pf tag takes pf's turn after it
+   (`pf_tag_test_setup`);
+   (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
+   list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
+   called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
+   differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
+   `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
+   process and never freed;
+   (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
+   off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
+   `testtable::setup` after `testpf::setup` under `testpf::TURN`;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
@@ -111,6 +128,11 @@ Four tiers. Every change lands with the tier it belongs to.
    earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
    their pools are the process's), called by its tests' `setup` under the pf tests' lock and
    by `bsd`'s `net::pf_norm` tests that compare the two copies;
+   (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
+   has no reset: it is made once for the process (`cookie_init`, whose later calls answer
+   `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it
+   back when it is dropped or by `cookie_checker_deinit`, and a test counts its own by `nout`
+   before and after;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

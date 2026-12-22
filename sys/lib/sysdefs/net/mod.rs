@@ -24,9 +24,15 @@ pub mod bpf;
 #[forbid(unsafe_code)]
 pub mod ethertypes;
 #[forbid(unsafe_code)]
+pub mod fq_codel;
+#[forbid(unsafe_code)]
+pub mod hfsc;
+#[forbid(unsafe_code)]
 pub mod if_;
 #[forbid(unsafe_code)]
 pub mod if_arp;
+#[forbid(unsafe_code)]
+pub mod if_enc;
 #[forbid(unsafe_code)]
 pub mod if_media;
 #[forbid(unsafe_code)]

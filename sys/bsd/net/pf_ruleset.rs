@@ -609,7 +609,7 @@ pub(crate) mod tests {
     // Host tests for anchors and rulesets: anchor paths creating their chain of anchors, lookups,
     // the leaf ruleset of a partly existing path, `pf_anchor_setup` with absolute, relative and
     // wildcard calls (and `pf_anchor_copyout` giving them back), and the removal of empty
-    // anchors.
+    // anchors; and the kernel's copy (`kernel::net::pf::pf_ruleset`) against this one.
 
     use std::boxed::Box;
     use std::sync::MutexGuard;
@@ -791,6 +791,141 @@ pub(crate) mod tests {
         assert!(r.anchor().is_none());
         assert!(pf_find_anchor(b"a/x").is_none());
         assert!(pf_find_anchor(b"a").is_some(), "a still has children");
+    }
+
+    /// The same anchor calls made in this copy and in the kernel's, which replaces it at N8.7,
+    /// from the same rulesets: the same anchors, the same names given back, and the same
+    /// anchors left when the calls end. Seeded.
+    #[test]
+    fn both_copies_call_the_same_anchors() {
+        use std::vec::Vec;
+
+        use hal::mem::pool::{PR_WAITOK, PoolArc};
+        use kernel::net::pf::pf_ruleset as native;
+        use kernel::net::pf::pfvar as npfvar;
+        use kernel::net::pf::pfvar_priv::pf_lock as native_lock;
+        use sysdefs::net::pfvar::PfRuleWire;
+
+        const PARTS: [&[u8]; 9] = [b"a", b"b", b"c", b"a", b"b", b"..", b"..", b"", b"*"];
+        const FROM: [&[u8]; 4] = [b"", b"a", b"a/b", b"a/b/c"];
+
+        let _g = setup();
+        npfvar::pf_pools_init().unwrap();
+        native::pf_init_ruleset().unwrap();
+        let mut w = native_lock();
+        let w = &mut w;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut any = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % n
+        };
+        let from = FROM.map(|path| {
+            (
+                pf_find_or_create_ruleset(path).unwrap(),
+                native::pf_find_or_create_ruleset(w, path).unwrap(),
+            )
+        });
+        // The rulesets the calls come from stay while there are calls.
+        for (ours, theirs) in &from[1..] {
+            anchor_of(ours).refcnt.set(1);
+            theirs.run.get(&**w).refcnt.set(1);
+        }
+
+        let none = || npfvar::PfPool::new(npfvar::PfAddrHandle::None, None, 0);
+        let mut pr = pf_abi_zeroed::<PfiocRule>();
+        let mut calls: Vec<(&'static PfRule, npfvar::PfRuleRef)> = Vec::new();
+        let mut made = 0;
+        for _ in 0..4000 {
+            let mut name = if any(4) == 0 {
+                b"/".to_vec()
+            } else {
+                Vec::new()
+            };
+            for i in 0..any(5) {
+                if i > 0 {
+                    name.push(b'/');
+                }
+                name.extend_from_slice(PARTS[any(PARTS.len())]);
+            }
+            let (ours, theirs) = &from[any(4)];
+
+            let r = rule();
+            let ok = pf_anchor_setup(r, ours, &name);
+            let call = native::pf_anchor_setup(w, theirs, &name);
+            assert_eq!(call.is_ok(), ok, "{name:?}");
+            if let Ok(call) = call {
+                let mut wire = PfRuleWire::zeroed();
+                wire.anchor_relative = call.relative;
+                wire.anchor_wildcard = call.wildcard;
+                let handles = npfvar::PfRuleHandles {
+                    src: npfvar::PfAddrHandle::None,
+                    dst: npfvar::PfAddrHandle::None,
+                    nat: none(),
+                    rdr: none(),
+                    route: none(),
+                    kif: None,
+                    rcv_kif: None,
+                    anchor: call.anchor,
+                    overload_tbl: None,
+                };
+                let nr = npfvar::PF_RULE_PL
+                    .get_homed(PR_WAITOK, || npfvar::PfRule::new(wire, handles))
+                    .unwrap();
+                assert_eq!(nr.wire.anchor_relative, r.anchor_relative.get());
+                assert_eq!(nr.wire.anchor_wildcard, r.anchor_wildcard.get());
+                assert_eq!(
+                    nr.anchor.as_ref().map(|a| a.path),
+                    r.anchor().map(|a| a.path),
+                    "{name:?}"
+                );
+                let mut back = [0; PATH_MAX];
+                assert_eq!(
+                    native::pf_anchor_copyout(theirs, &nr, &mut back).is_ok(),
+                    pf_anchor_copyout(ours, r, &mut pr)
+                );
+                assert_eq!(pf_cstr(&back), pf_cstr(&pr.anchor_call), "{name:?}");
+                calls.push((r, nr));
+                made += 1;
+            }
+
+            // A call made before ends.
+            if calls.len() > 40 {
+                let (r, nr) = calls.swap_remove(any(calls.len()));
+                pf_remove_anchor(r);
+                if let Some(a) = &nr.anchor {
+                    native::pf_remove_anchor(w, a);
+                }
+            }
+            assert!(
+                npfvar::PF_ANCHORS
+                    .iter(&**w)
+                    .map(|a| (npfvar::cstr(&a.path), a.run.get(&**w).refcnt.get()))
+                    .eq(PF_ANCHORS.iter().map(|a| (path(a), a.refcnt.get()))),
+                "{name:?}"
+            );
+        }
+        assert!((400..3900).contains(&made), "{made}");
+
+        // The kernel's trees as the test found them: nothing of a later test's.
+        for (_, nr) in &calls {
+            if let Some(a) = &nr.anchor {
+                native::pf_remove_anchor(w, a);
+            }
+        }
+        for (_, theirs) in &from[1..] {
+            theirs.run.get(&**w).refcnt.set(0);
+        }
+        loop {
+            let leaf = npfvar::PF_ANCHORS
+                .iter(&**w)
+                .find(|a| a.children.is_empty(&**w))
+                .and_then(PoolArc::from_ref);
+            let Some(leaf) = leaf else { break };
+            native::pf_remove_if_empty_ruleset(w, leaf);
+        }
+        assert!(npfvar::PF_ANCHORS.is_empty(&**w));
     }
 
     #[test]

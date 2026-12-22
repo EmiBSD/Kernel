@@ -44,7 +44,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<netinet/ip_ipcomp.h>`'s statistics: the IPComp counters as `net.inet.ipcomp.stats` returns
+//! `<netinet/ip_ipcomp.h>`'s header length and statistics: the IPComp counters as `net.inet.ipcomp.stats` returns
 //! them (`struct ipcompstat`), the counter indices the kernel's per-CPU counters use (`enum
 //! ipcomp_counters`, under `_KERNEL` in the C), and the sysctl names of the protocol.
 //!
@@ -58,8 +58,12 @@
 //!   which re-exports them under LZ's path, so that the kernel's IPsec (N8.6) and `bsd`'s speak
 //!   one ABI. Nothing was renamed and no size, offset or value changed; the rest of the header
 //!   stays in `bsd`'s file.
+//! - N8.6c1a: `IPCOMP_HLENGTH` moved here too, for `bsd`'s transform and the kernel's.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
+
+/// `IPCOMP_HLENGTH`: the length of the IPComp header.
+pub const IPCOMP_HLENGTH: usize = 4;
 
 /// `struct ipcompstat`: the IPComp statistics as `net.inet.ipcomp.stats` returns them.
 #[repr(C)]

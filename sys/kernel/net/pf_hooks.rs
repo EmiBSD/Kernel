@@ -21,10 +21,13 @@
 //! points (`m_clearhdr`, `m_free`, `m_dup_pkthdr`: uipc_mbuf.c's `NPF > 0` blocks).
 //!
 //! A packet header carries two references of pf's, the state key it matched and the pcb of an
-//! outgoing packet (`pkthdr_pf.statekey`, `.inp`): words the mbuf keeps opaque, which only pf
-//! links and unlinks. `bsd`'s pf registers its implementation at boot ([`register_pf`],
-//! bridges.toml's `Pf` row, paid by N8 when pf moves); before that every leg is a no-op, the
-//! C compiled with `NPF == 0`. N6.3c adds the stack's other legs to the same trait.
+//! outgoing packet (`pkthdr_pf.statekey`, `.inp`). Since N8.5g0 each word holds a counted
+//! handle of the kernel's pf (`kernel::net::pf::link`) or an address of `bsd`'s running pf,
+//! and the four legs serve the second alone: the mbuf calls one only for a header that names
+//! an object of `bsd`'s, and they go at N8.7's flip. `bsd`'s pf registers its implementation
+//! at boot ([`register_pf`], bridges.toml's `Pf` row, paid by N8 when pf moves); before that
+//! no header holds a word of its, the C compiled with `NPF == 0`. N6.3c adds the stack's
+//! other legs to the same trait.
 //!
 //! `if.c`'s legs (N6.3a, the `NPF > 0` blocks of `if_enqueue`, `if_vinput`, `if_attachsetup`,
 //! `if_detach` and the groups' functions) are default methods doing what the C without pf
@@ -169,10 +172,11 @@ pub struct PfDivert {
     pub type_: u8,
 }
 
-/// The capability to write a [`PfSlot`]: [`register_pf`] gives its one value to the
-/// registrant, once (`bsd`'s pf, which dereferences the word it writes); nothing else in the
-/// kernel can name or make one (a private field, a private static). The `TdbKey` shape
-/// (`kernel::net::ipsec_hooks`).
+/// The capability to write a [`PfSlot`] and, since N8.5g0, a raw word of a packet header
+/// ([`PkthdrPf::set_raw_statekey`], [`PkthdrPf::set_raw_inp`]): [`register_pf`] gives its one
+/// value to the registrant, once (`bsd`'s pf, which dereferences the words it writes); nothing
+/// else in the kernel can name or make one (a private field, a private static). The `TdbKey`
+/// shape (`kernel::net::ipsec_hooks`).
 pub struct PfKey(());
 
 /// The one [`PfKey`].
@@ -213,8 +217,8 @@ impl Default for PfSlot {
 static PF: OnceStatic<&'static dyn Pf> = OnceStatic::new();
 
 /// Registers pf's legs, once (`bsd`'s pf, at boot before the first packet), and gives the
-/// registrant the [`PfKey`] that writes the pcbs' pf words; a second call keeps the first and
-/// names it.
+/// registrant the [`PfKey`] that writes the pcbs' and the packet headers' pf words; a second
+/// call keeps the first and names it.
 pub fn register_pf(imp: &'static dyn Pf) -> Result<&'static PfKey, AlreadyRegistered> {
     PF.set(imp)
         .map(|()| &PF_KEY)
@@ -225,6 +229,19 @@ pub fn register_pf(imp: &'static dyn Pf) -> Result<&'static PfKey, AlreadyRegist
 #[inline]
 pub(crate) fn pf() -> Option<&'static dyn Pf> {
     PF.get().copied()
+}
+
+/// `pf_tag_packet(m, tag, rtableid)`: the packet's pf tag, when there is one (`tag > 0`), and
+/// its routing table (`rtableid >= 0`). IPsec's output tags with it whether pf is registered
+/// or not (`ipsp_process_done`, N8.6c2c); pf's own
+/// copy goes when its packet path moves (docs/SCAFFOLDING.md).
+pub fn pf_tag_packet(m: &Mbuf, tag: i32, rtableid: i32) {
+    if tag > 0 {
+        m.m_pkthdr().pf.tag.set(tag as u16);
+    }
+    if let Ok(table) = u32::try_from(rtableid) {
+        m.m_pkthdr().ph_rtableid.set(table);
+    }
 }
 
 /// The host tests' pf (the mbuf's legs and the pcb's): it links and unlinks a header's words
@@ -256,26 +273,26 @@ pub(crate) mod testpf {
 
     impl Pf for CountingPf {
         fn mbuf_link_state_key(&self, to: &PkthdrPf, from: &PkthdrPf) {
-            if from.statekey.get() != 0 {
-                to.statekey.set(from.statekey.get());
+            if from.raw_statekey() != 0 {
+                to.set_raw_statekey(key(), from.raw_statekey());
                 self.links.fetch_add(1, Ordering::Relaxed);
             }
         }
         fn mbuf_link_inpcb(&self, to: &PkthdrPf, from: &PkthdrPf) {
-            if from.inp.get() != 0 {
-                to.inp.set(from.inp.get());
+            if from.raw_inp() != 0 {
+                to.set_raw_inp(key(), from.raw_inp());
                 self.links.fetch_add(1, Ordering::Relaxed);
             }
         }
         fn mbuf_unlink_state_key(&self, pf: &PkthdrPf) {
-            if pf.statekey.get() != 0 {
-                pf.statekey.set(0);
+            if pf.raw_statekey() != 0 {
+                pf.set_raw_statekey(key(), 0);
                 self.unlinks.fetch_add(1, Ordering::Relaxed);
             }
         }
         fn mbuf_unlink_inpcb(&self, pf: &PkthdrPf) {
-            if pf.inp.get() != 0 {
-                pf.inp.set(0);
+            if pf.raw_inp() != 0 {
+                pf.set_raw_inp(key(), 0);
                 self.unlinks.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -320,3 +337,31 @@ pub(crate) mod testpf {
     }
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::pf_tag_packet;
+    use crate::net::if_::test_packet;
+
+    #[test]
+    fn a_packet_takes_the_tag_and_the_table_it_is_given() {
+        let _g = crate::net::mbuf::tests::setup();
+        let m = test_packet(0, 60);
+        let ph = m.m_pkthdr();
+        let now = || (ph.pf.tag.get(), ph.ph_rtableid.get());
+        assert_eq!(now(), (0, 0));
+        // (tag, table, what the header holds then): no tag and no table change nothing.
+        for (tag, table, want) in [
+            (0, -1, (0, 0)),
+            (7, -1, (7, 0)),
+            (0, 3, (7, 3)),
+            (-1, 0, (7, 0)),
+            (65535, 255, (65535, 255)),
+        ] {
+            pf_tag_packet(&m, tag, table);
+            assert_eq!(now(), want, "{tag} {table}");
+        }
+    }
+}
+/* </TESTS> */
