@@ -15986,6 +15986,28 @@ kind = "dropped"
 reason = "each struct ifmedia's own IPL_NET mutex (kernel::net::if_media, IfmRt's list): the C's one global ifmedia_mtx keeps per-media lists at the same level and no other path takes it"
 
 [[module]]
+rust = "sys/kernel/net/if_pfsync.rs"
+crate = "kernel"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; OPENBSD_BUGS 740-744 fixed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
+native = ["Pfsync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNCIF"
+native = ["PFSYNCIF", "PfsyncEntry"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNCCOUNTERS"
+native = ["PFSYNC_COUNTERS"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/net/art.rs"
 crate = "kernel"
 lz = ["sys/net/art.rs"]
