@@ -1948,8 +1948,9 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
-        timeout::timeout_test_reset();
         let g = crate::net::if_::tests::setup();
+        // Once both locks are held: a test that held the memory's may have left a timeout.
+        timeout::timeout_test_reset();
         let _ = hfsc_initialize();
         (t, g)
     }

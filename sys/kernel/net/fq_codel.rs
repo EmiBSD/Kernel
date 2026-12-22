@@ -1421,6 +1421,7 @@ mod tests {
             assert_eq!((st.target, st.interval), (0, 0));
         }
         ifq_attach_priq(ifp.if_snd());
+        assert_eq!(crate::net::ifq::ifq_purge(ifp.if_snd()), 3);
     }
 }
 /* </TESTS> */
