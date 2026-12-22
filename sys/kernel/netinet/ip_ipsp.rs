@@ -478,8 +478,8 @@ impl IpsecPolicy {
     }
 }
 
-/// `struct ipsec_acquire`: a request for an SA sent to key management and not answered yet, a
-/// pinned item of `ip_spd.c`'s pool.
+/// `struct ipsec_acquire`: a request for an SA sent to key management, pending until its timer
+/// runs out or its policy is deleted, a pinned item of `ip_spd.c`'s pool.
 pub struct IpsecAcquire {
     /// \[I\] `ipa_addr`: the gateway.
     pub ipa_addr: SockaddrUnion,
@@ -487,7 +487,8 @@ pub struct IpsecAcquire {
     pub ipa_info: SockaddrEncap,
     /// \[I\] `ipa_mask`.
     pub ipa_mask: SockaddrEncap,
-    /// \[A\] `ipa_seq`: the PF_KEY sequence number the answer names.
+    /// \[A\] `ipa_seq`: the message's PF_KEY sequence number, by which `SADB_X_ASKPOLICY` names
+    /// it.
     pub ipa_seq: Guarded<u32>,
     /// `ipa_timeout`.
     pub ipa_timeout: Timeout,
@@ -1108,6 +1109,12 @@ pub trait KeyEvents: Sync {
     fn expire(&self, net: &NetReader<'_>, tdb: &Tdb, exttype: u16);
     /// `pfkeyv2_acquire(ipo, gw, laddr, seq, ddst)`: asks key management for an SA to `gw`;
     /// `seq` gets the message's number, also when the call fails later on, as in the C.
+    ///
+    /// `laddr` is `None` when the policy leaves its local address open (0.0.0.0, `::`), and an
+    /// address of no family and length 0 when it has none (a flow added without `local`). The
+    /// message tells the two apart, and so must whoever writes it: no `SADB_EXT_ADDRESS_SRC`
+    /// for the first, one of its 8-byte header alone for the second (`pfkeyv2.c:2176-2178`,
+    /// `:2213-2222`).
     fn acquire(
         &self,
         net: &NetReader<'_>,

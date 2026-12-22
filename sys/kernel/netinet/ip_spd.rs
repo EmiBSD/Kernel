@@ -42,7 +42,7 @@
 //! [`IpsecPolicy`]s per routing domain, keyed by `struct sockaddr_encap` (the flow: direction,
 //! addresses, protocol and ports), the lookup of a packet's policy ([`ipsp_spd_lookup`]), which
 //! finds the SA the flow needs and caches it in the policy, and the acquires, the requests for
-//! a missing SA that key management has not answered yet.
+//! a missing SA, each pending until its timer runs out or its policy is deleted.
 //!
 //! Upstream: sys/netinet/ip_spd.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_spd.rs@e8249449d905
@@ -65,13 +65,14 @@
 //! - [`ipsp_spd_lookup`] answers `Result<Option<PoolArc<Tdb>>, SpdError>` for the C's four
 //!   combinations of a number and `*tdbout`. The policy is borrowed from its tree, as in the C;
 //!   its two halves by direction are methods of [`Match`], which holds what both read. Each
-//!   checks the cached SA in one hold of `ipo_tdb_mtx` where the C leaves and enters it two or
-//!   three times, and takes the packet's reference in it.
+//!   checks the cached SA in one hold of `ipo_tdb_mtx` where the C enters it up to three times,
+//!   and takes the packet's reference in it.
 //! - An acquire was freed by a count taken and given back by hand on three paths. Here its two
 //!   lists share one parked reference ([`PoolArc::park`]), its armed timeout and whoever looked
 //!   it up own a handle each, and it is taken off its lists by whether it is still on them
-//!   ([`ipsp_unlink_acquire`]): whichever of the timer, the policy's deletion and the answer
-//!   comes first, the others find nothing to do.
+//!   ([`ipsp_unlink_acquire`]): whichever of the timer and the policy's deletion comes first,
+//!   the other finds nothing to do. Nothing else ends one, as in the C: key management only
+//!   looks it up (`SADB_X_ASKPOLICY`), and the SA it adds is found by the packets' own search.
 //! - The pending check and the insertion of [`ipsp_acquire_sa`] are one hold of the mutex.
 //! - [`spd_table_walk`] takes the witness it is given down to the walker, which may change the
 //!   tree with it when it is the exclusive one (`SADB_X_FLUSH`), and serves the shared one
@@ -87,13 +88,18 @@
 //! - The sequence number of an acquire is stored under the mutex, in a record held meanwhile
 //!   (621), and two CPUs that miss the same SA at once ask for it once (626).
 //! - The SA a packet goes out through is read and referenced under `ipo_tdb_mtx` everywhere; the
-//!   C reads `ipo_tdb` after leaving the mutex at the end of either half (622).
+//!   C reads `ipo_tdb` after leaving the mutex at the end of either half (622). What a packet
+//!   found in its last hold is its answer: with a flow of type use or acquire and no SA it goes
+//!   out in the clear, which both types allow, where the C's second read may still find the SA
+//!   that another CPU is caching just then, and encrypt; and a packet in may ask for an SA that
+//!   the other CPU has just found.
 //! - The SA an incoming packet came through is not cached once it is deleted; the C caches it
 //!   until a packet comes through another (624).
 //! - A flow changed to bypass by a second `SADB_X_ADDFLOW` keeps the SA it had cached, and
-//!   [`ipsp_spd_lookup`] still answers it, as in the C (625, kept).
+//!   [`ipsp_spd_lookup`] still answers it, as in the C (625: kept until N8.6d's
+//!   run C, which fixes it, decision 62).
 //! - A policy without a gateway at all (an address of no family, not 0.0.0.0) is taken as one
-//!   that names a peer, as in the C (627, kept).
+//!   that names a peer, as in the C (627: kept until N8.6d's run C, which fixes it, decision 62).
 //! - A negative `hlen`, which no caller passes, is `EINVAL`, not a `panic(9)` of `m_copydata`.
 //! - The flow of an IPv6 packet has the protocol of the header after the IPv6 one, an extension
 //!   header's too, and no ports then: the C's.
@@ -444,7 +450,7 @@ pub static IPSEC_POLICY_POOL: TypedPool<IpsecPolicy> = TypedPool::new();
 pub static IPSEC_ACQUIRE_POOL: TypedPool<IpsecAcquire> = TypedPool::new();
 /// \[N\] `spd_tables`, `spd_table_max + 1` slots.
 static SPD_TABLES: Guarded<Option<SpdTables>> = Guarded::new_net(None);
-/// \[A\] `ipsec_acquire_head`: every acquire not answered yet.
+/// \[A\] `ipsec_acquire_head`: every pending acquire.
 static IPSEC_ACQUIRE_HEAD: PinList<IpaNext> = PinList::new();
 
 /// The pools of the policies and the acquires (`pfkey_init`'s two of its four,
@@ -743,7 +749,9 @@ fn no_peer(dst: &SockaddrUnion) -> bool {
     }
 }
 
-/// Whether a policy with local address `src` leaves it open.
+/// Whether a policy with local address `src` leaves it open. One without a local address at all
+/// (a flow added without `local`: no family, no length) does not, as in the C: key management
+/// is told that empty address, an `SADB_EXT_ADDRESS_SRC` of 8 bytes.
 fn no_source(src: &SockaddrUnion) -> bool {
     match src.sa_family() {
         AF_INET => src.sin_addr().s_addr == INADDR_ANY,
@@ -814,7 +822,8 @@ pub fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result
     Ok(())
 }
 
-/// `ipsp_delete_acquire_timer`: key management did not answer in time.
+/// `ipsp_delete_acquire_timer`: `ipsec_expire_acquire` seconds went by, whether key management
+/// added an SA or not; a packet that finds none asks again.
 fn ipsp_delete_acquire_timer(arg: &AnyArc) {
     let Some(ipa) = arg.downcast_ref::<IpsecAcquire>() else {
         kpanic(format_args!("ipsp_delete_acquire_timer: not an acquire"));
@@ -934,8 +943,8 @@ fn acquire_flow(
 }
 
 /// `ipsp_acquire_sa`: signals key management that `ipo` needs an SA to `gw` for the flow
-/// `ddst`, from `laddr` if the policy says; once, until it answers or `ipsec_expire_acquire`
-/// seconds go by. `ENOMEM`, or what the message's sending failed with.
+/// `ddst`, from `laddr` if the policy says; once, until `ipsec_expire_acquire` seconds go by or
+/// the policy is deleted. `ENOMEM`, or what the message's sending failed with.
 ///
 /// XXX For outgoing policies, we could try to hold on to the mbuf.
 pub fn ipsp_acquire_sa(
@@ -974,8 +983,8 @@ pub fn ipsp_acquire_sa(
     *ipa.ipa_policy.get_mut(&mut a) = Some(ipo.clone());
     drop(a);
 
-    // PF_KEYv2 notification message. Its answer needs the exclusive net lock, so nobody looks
-    // for the number before it is stored.
+    // PF_KEYv2 notification message. SADB_X_ASKPOLICY, which names the number, takes the
+    // exclusive net lock (pfkeyv2.c:1574), so nobody looks for it before it is stored.
     let mut seq = 0;
     let sent = key_events().acquire(net, ipo, gw, laddr, &mut seq, ddst);
     *ipa.ipa_seq.get_mut(&mut IPSEC_ACQUIRE_MTX.lock()) = seq;

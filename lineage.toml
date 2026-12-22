@@ -13169,7 +13169,7 @@ rust = "sys/kernel/netinet/ip_spd.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_spd.rs"]
 status = "redesigned"
-notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept"
+notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62)"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::SpdError"
