@@ -12740,7 +12740,7 @@ adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/
 rust = "sys/bsd/net/pf_if.rs"
 lz = ["sys/net/pf_if.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs"]
+adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/pf/pf_if.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ioctl.rs"

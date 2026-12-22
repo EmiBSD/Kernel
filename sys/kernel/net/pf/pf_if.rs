@@ -191,7 +191,7 @@ pub struct PfiBuffer {
 impl PfiBuffer {
     /// Room for `max` addresses, none there; `None` when there is no memory (`flags` without
     /// `M_WAITOK`).
-    fn new(max: usize, flags: i32) -> Option<Self> {
+    pub fn new(max: usize, flags: i32) -> Option<Self> {
         let addrs = MArray::new(M_PF, flags, max, |_| PfrAddr::default())?;
         Some(Self { addrs, cnt: 0 })
     }

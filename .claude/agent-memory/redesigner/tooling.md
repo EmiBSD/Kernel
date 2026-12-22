@@ -778,3 +778,5 @@ metadata:
 - `reference/` is read with `grep` or `sed -n 'a,bp'` with literal numbers: a range computed in the shell is refused as a form (`reference-readonly.md`); rewrite it once with the numbers (N8.4a review).
 - `just build-release-arm64` keeps symbols: `llvm-objdump -d` of the release image takes two minutes to build and shows what ships; LTO inlines small callees, so look for their callers there (N8.4a review).
 - Clippy with `--tests` is red on main in others' files (`sys/kernel/fs/nfs/testnfs.rs`, `sys/kernel/net/if_.rs`, `sys/lib/crypto/base/testutil.rs`): filter the output by your own paths before reading the rc (N8.4a review).
+- The guard hook reads a whole command: `sed -i` on a scratch file beside a read of `reference/` in one command is refused as an edit there. Give each its own call (N8.5c run B).
+- `just cargo clippy -p kernel --tests --no-deps` lints the kernel's own tests when a dependency's (`crypto`'s test helpers) stop the build (N8.5c run B).

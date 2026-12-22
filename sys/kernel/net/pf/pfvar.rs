@@ -1179,7 +1179,7 @@ pub static PF_RULE_ITEM_PL: BoxPool<PfRuleItem> = BoxPool::new();
 pub static PF_QUEUE_PL: TypedPool<PfQueuespec> = TypedPool::new();
 /// `pf_anchor_pl`.
 pub static PF_ANCHOR_PL: TypedPool<PfAnchor> = TypedPool::new();
-/// The kifs' pool (the C `malloc`s them; N8.5c initialises it).
+/// The kifs' pool (the C `malloc`s them), made by `pfi_initialize`.
 pub static PFI_KIF_PL: TypedPool<PfiKif> = TypedPool::new();
 /// `pfi_addr_pl`.
 pub static PFI_ADDR_PL: TypedPool<PfiDynaddr> = TypedPool::new();
@@ -1200,7 +1200,7 @@ pub static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
 /// `pfi_ifs`: the interfaces pf knows, by name (PF).
 pub static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
 
-/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by N8.5c's
+/// `pfi_all`: the kif of `all`, which floating states are bound to; set once by
 /// `pfi_initialize`.
 pub static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
 
