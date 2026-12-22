@@ -3391,7 +3391,33 @@ pub(crate) mod tests {
         testutil::kernel_maps_install();
         mbinit(&TEST_NMBCLUST);
         nmbclust_update(NMBCLUSTERS_TEST).expect("the limit");
+        for (base, n) in OUT_AT_SETUP.iter().zip(items_out()) {
+            base.store(n, Ordering::Relaxed);
+        }
         g
+    }
+
+    /// The items out when the running test's [`setup`] ended: an earlier test of the process
+    /// may have left some of its own, forgotten with its memory.
+    static OUT_AT_SETUP: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+
+    /// The items out: mbufs, tags, shared clusters, then each cluster pool's.
+    fn items_out() -> [u64; 11] {
+        let mut out = [
+            MBUFPL.nout(),
+            MTAGPL.nout(),
+            MEXTREFS.nout(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        out[3..].copy_from_slice(&cluster_nout());
+        out
     }
 
     /// The bytes the tests write: position `i` holds a value that differs from its neighbours.
@@ -3454,13 +3480,12 @@ pub(crate) mod tests {
         top
     }
 
-    /// Every pool back to no item out.
+    /// Every pool back to the items it had out at the test's [`setup`].
     pub(crate) fn all_back() {
-        assert_eq!(MBUFPL.nout(), 0, "mbufs out");
-        assert_eq!(MTAGPL.nout(), 0, "tags out");
-        assert_eq!(MEXTREFS.nout(), 0, "shared clusters out");
-        for (i, n) in cluster_nout().iter().enumerate() {
-            assert_eq!(*n, 0, "clusters of {} out", MCLNAMES[i]);
+        const NAMES: [&str; 3] = ["mbufs", "tags", "shared clusters"];
+        for (i, (base, n)) in OUT_AT_SETUP.iter().zip(items_out()).enumerate() {
+            let name = NAMES.iter().chain(&MCLNAMES).nth(i).expect("a pool");
+            assert_eq!(n, base.load(Ordering::Relaxed), "{name} out");
         }
     }
 
