@@ -1015,8 +1015,8 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
     "--a-expect 'cn7051-0' --a-expect 'cn7051-1' --a-expect 'cn7052-0' --a-expect 'cn7052-1' " + \
     "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
     "--a-expect 'st1-0' --a-expect 'st2-0' " + \
-    "--b-expect 'sync-cookie-2' --b-expect 'mode                   always' " + \
-    "--b-expect '192.168.77.1 -> 10.90.0.' --b-expect '192.168.77.1' --b-expect 'a-done-8'"
+    "--b-expect 'sync-cookie-2' --b-expect 'Adaptive Syncookies Watermarks' " + \
+    "--b-expect '192.168.77.1 rdr-to 10.90.0.' --b-expect '192.168.77.1' --b-expect 'a-done-8'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
 # VMs of `smoke-link`. Both bring up pfsync0 on vio1 (the 224.0.0.240 group, IPPROTO_PFSYNC);
@@ -1501,9 +1501,9 @@ tcpdump_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 u
     "--b-send-after '# ' --b-send 'tcpdump -n -e -ttt -i pflog0 -c 1\\n' " + \
     "--b-send-after '# ' --b-send 'echo pflog-done-$((5+5))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass out log (user) proto tcp to port 7003\" >/tmp/u; pfctl -f /tmp/u\\n' " + \
-    "--b-send-after '# ' --b-send 'tcpdump -n -e -l -ttt -i pflog0 -c 1 >/tmp/u2 2>/dev/null & t=$!; sleep 2\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -e -v -l -ttt -i pflog0 -c 1 >/tmp/u2 2>/dev/null & t=$!; sleep 2\\n' " + \
     "--b-send-after '# ' --b-send 'nc -z -w 1 192.168.77.1 7003; sleep 2; kill $t 2>/dev/null; wait $t; cat /tmp/u2\\n'"
-tcpdump_expect := "--b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10' --b-expect '[uid 0, pid '"
+tcpdump_expect := "--b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10' --b-expect 'out on vio1: [uid 0, pid '"
 
 # N7.8d: vlan(4) and svlan(4) between the two VMs of `smoke-link`. Each VM brings vio1 up and
 # makes two interfaces on it, vlan0 (802.1Q tag 5, 192.168.78.0/24) and svlan0 (802.1ad tag 6,
