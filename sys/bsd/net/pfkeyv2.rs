@@ -3712,6 +3712,20 @@ mod tests {
         let r = recv(so).expect("the reply");
         assert_eq!(header(&r).sadb_msg_errno, 0);
         assert_eq!(IPSEC_IN_USE.load(Ordering::Relaxed), 1);
+        // The policy has the peer's address alone, nothing of the extension after it in the
+        // message (OPENBSD_BUGS row 619).
+        let mut peers = Vec::new();
+        net_lock();
+        let walked = spd_table_walk(0, |ipo, _| {
+            peers.push(ipo.ipo_dst.get());
+            Ok(())
+        });
+        net_unlock();
+        assert_eq!((walked, peers.len()), (Ok(()), 1));
+        let gateway = peers[0].as_bytes();
+        assert_eq!(gateway[..2], [16, AF_INET]);
+        assert_eq!(gateway[4..8], PEER);
+        assert_eq!(gateway[8..], [0; 20]);
 
         let m = udp_packet([10, 77, 1, 5], [10, 77, 2, 9]);
         let mut tdb = None;
