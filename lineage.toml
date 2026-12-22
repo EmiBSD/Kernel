@@ -11497,7 +11497,7 @@ notes = "malloc/free/mallocarray/kmeminit_nkmempages/kmeminit with BUCKETINDX; K
 rust = "sys/bsd/kern/kern_pledge.rs"
 lz = ["sys/kern/kern_pledge.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/net/bpf.rs"]
+adapted_by = ["sys/hal/vm/uvmexp.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/net/proto.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/lib/sysdefs/dev/audioio.rs", "sys/lib/sysdefs/dev/biovar.rs", "sys/kernel/fs/spec.rs", "sys/kernel/dev/conf.rs", "sys/kernel/dev/audio.rs", "sys/kernel/tty/pty.rs", "sys/kernel/dev/diskmap.rs", "sys/kernel/net/bpf.rs", "sys/kernel/fs/unveil.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/socket_glue.rs"
@@ -11509,7 +11509,7 @@ notes = "N6.2b: the 0-logic call-site adapter of sys/kernel/net/syscalls.rs and 
 rust = "sys/bsd/kern/proc_glue.rs"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs"]
 status = "redesigned"
-notes = "N8.9b: sys_execve, row 59 over kernel::proc::exec::sys_execve; N8.9b: unveil_clear_done (ps_uvdone = 0, exec's); N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4); N8.8c: s_verauthto is the kernel's Session::s_verauthto (session_placed, session_destroy and zapverauth's hook went), session_hangup went into killjobc, and BsdSessionG with them"
+notes = "N8.9a: the unveil members of BsdProcessG, their hooks and allprocess_rescan went to the kernel; N8.9b: sys_execve, row 59 over kernel::proc::exec::sys_execve; N8.9b: sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: bsd's side of kernel::proc: BsdProcGlue (ProcGlue) with the members of bsd's subsystems a process, thread, group and session carry (BsdProcessG: the klist and its own mutex in a recycled ProcStore, sigacts, the sigio list, the descriptor table, the timeouts, the unveil table, the pinsyscall tables; BsdThreadG: p_fd, p_kq, p_sleep_to, p_sigstk, p_sigval, p_self, p_exited; BsdPgrpG; BsdSessionG: s_ttyvp/s_ttyp links, s_verauthto), the per-glue tables (a static, or per host test thread), the lookups under a kernel-lock witness (tfind, prfind, pgfind, zombiefind), counted handles from list references (process_ref, pgrp_ref, prfind_ref, session_of, pgrp_of), the walks that sleep (allprocess_foreach by refcnt, allprocess_rescan), and the hooks into kern_sig, tty and kern_timeout; LZ's kern_proc.rs (deleted) went to sys/kernel/proc/mod.rs and here; N4.8b: the system call prologue's members (proc_pc over Machine::proc_pc, sigcode_svc_offset, user_vmspace over the thread's word, pledge_syscall over kern_pledge, scdebug_call/scdebug_ret under syscall_debug); N4.8b: sendsig, signotify, proc_stack and proc_pc are no longer the glue's; N4.8b b3c: tcb_get, tcb_set and tcb_invalid are hal::cpu::thread's; N5.3: BsdProcGlue's namei hooks over kern_pledge and kern_unveil; N5.3: s_ttyvp and ps_textvp are the kernel's Session::ttyvp and Process::textvp (BsdSessionG keeps s_verauthto; the glue's session_has_tty_vnode, textvp_release and textvp_wxallowed went); N7.2c c2: ProcGlue::cpu_info_alloc (Machine::cpu_info_alloc: arm64's machdep) and md_sched_init_cpu (sched_init_cpu of the cpu_info found by ci_cpuid on cpu_info_list) for the kernel's cpu(4); N8.8c: s_verauthto is the kernel's Session::s_verauthto (session_placed, session_destroy and zapverauth's hook went), session_hangup went into killjobc, and BsdSessionG with them"
 
 [[module.fn]]
 lz = "sys/kern/kern_proc.rs::HashTable"
@@ -11924,12 +11924,6 @@ lz = ["sys/kern/kern_time.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/resource.rs", "sys/kernel/time/mod.rs", "sys/kernel/time/tc.rs", "sys/kernel/time/clockintr.rs"]
 notes = "N4.8a: settime, ratecheck, ppsratecheck (ppsratecheck_shared under kernel::time::ppsratecheck_locked), itimerfix, itimerdecr, the time-of-day chip and the periodic resettodr are kernel::time's, wrapped; clock_getres's timecounter resolution kernel::time::tc_resolution; adjfreq/adjtime over tc_lock's witnesses; itimer_update a kernel::time::clockintr callback; N4.8 a6: the ten sys_* are sysent[] rows over kernel::time's, settime/clock_gettime/itimerfix gone into kernel::time"
-
-[[module]]
-rust = "sys/bsd/kern/kern_unveil.rs"
-lz = ["sys/kern/kern_unveil.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/fs/vops.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/kern_xxx.rs"
@@ -22525,7 +22519,7 @@ rust = "sys/kernel/fs/lookup.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_lookup.rs"]
 status = "redesigned"
-notes = "N5.3: vfs_lookup.c: ndinitat and ndinit, component_push and component_pop, namei, vfs_lookup and vfs_relookup over the owned path buffer (the component an offset and a length into it, never a pointer); the pledge and unveil hooks ProcGlue legs at the C's points; every check of the C kept at its point (Security-Review); unwired until N5.3's switch"
+notes = "N8.9a: unveil(2)'s checks are kernel::fs::unveil's, called at the C's points (unveil_start_relative, unveil_check_component, unveil_check_final); the glue's hooks are gone; N5.3: vfs_lookup.c: ndinitat and ndinit, component_push and component_pop, namei, vfs_lookup and vfs_relookup over the owned path buffer (the component an offset and a length into it, never a pointer); the pledge and unveil hooks ProcGlue legs at the C's points; every check of the C kept at its point (Security-Review); unwired until N5.3's switch"
 
 [[module.fn]]
 lz = "sys/kern/vfs_lookup.rs::rpbuf"
@@ -22547,7 +22541,7 @@ rust = "sys/kernel/fs/namei.rs"
 crate = "kernel"
 lz = ["sys/sys/namei.rs"]
 status = "redesigned"
-notes = "N5.3: namei.h: Componentname<G> (the path buffer owned, the component an offset and a length into it or a literal, the thread and the credential lent), Nameidata<G>, PathBuf (a PoolBox of MAXPATHLEN bytes of namei_pool), NiDirp, the operations and flags, the KERN_NCHSTATS indexes, the unveil flags"
+notes = "N8.9a: ni_unveil_match is the process's own slot index (UvIdx), no longer the glue's UnveilMatch; N5.3: namei.h: Componentname<G> (the path buffer owned, the component an offset and a length into it or a literal, the thread and the credential lent), Nameidata<G>, PathBuf (a PoolBox of MAXPATHLEN bytes of namei_pool), NiDirp, the operations and flags, the KERN_NCHSTATS indexes, the unveil flags"
 
 [[module.fn]]
 lz = "sys/sys/namei.rs::Componentname::cred"
@@ -22577,7 +22571,7 @@ rust = "sys/kernel/fs/syscalls.rs"
 crate = "kernel"
 lz = ["sys/kern/vfs_syscalls.rs"]
 status = "redesigned"
-notes = "N5.4: vfs_syscalls.c: its 64 system calls (mount, unmount, sync, the statfs family, chdir, fchdir, chroot, unveil, __realpath, open, openat, __pledge_open, getfh, fhopen, fhstat, fhstatfs, the mknod, mkfifo, link, symlink, unlink, rename, mkdir and rmdir families, lseek, access, the stat family, pathconf, readlink, the chflags, chmod, chown and utimes families, truncate, ftruncate, fsync, revoke, getdents, umask, quotactl) over Result<T, Errno> and typed user pointers; the mount arguments copied into an MArray of vfc_datasize; dounmount's nested mounts on a hal::ds::list (ByDounmount); bsd's sys/kern/vfs_syscalls.rs is its adapter"
+notes = "N8.9a: unveil(2) and unmount call kernel::fs::unveil (unveil_add, unveil_removevnode, Process::ps_uvdone); N5.4: vfs_syscalls.c: its 64 system calls (mount, unmount, sync, the statfs family, chdir, fchdir, chroot, unveil, __realpath, open, openat, __pledge_open, getfh, fhopen, fhstat, fhstatfs, the mknod, mkfifo, link, symlink, unlink, rename, mkdir and rmdir families, lseek, access, the stat family, pathconf, readlink, the chflags, chmod, chown and utimes families, truncate, ftruncate, fsync, revoke, getdents, umask, quotactl) over Result<T, Errno> and typed user pointers; the mount arguments copied into an MArray of vfc_datasize; dounmount's nested mounts on a hal::ds::list (ByDounmount); bsd's sys/kern/vfs_syscalls.rs is its adapter"
 
 [[module.fn]]
 lz = "sys/kern/vfs_syscalls.rs::queued"
@@ -24021,7 +24015,7 @@ rust = "sys/kernel/proc/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs", "sys/sys/user.rs"]
 status = "redesigned"
-notes = "N8.9b: ProcGlue::unveil_clear_done, exec's ps_uvdone = 0, until the unveils are the kernel's (N8.9a); N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
+notes = "N8.9a: unveil(2)'s members are Process's (ps_uvpaths, ps_uvactive, ps_uvvcount, ps_uvncount, ps_uvdone); the glue's process_forked, unveil_* and UnveilState are gone; N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::PInentry"
@@ -24044,7 +24038,7 @@ rust = "sys/kernel/proc/fork.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_fork.rs"]
 status = "redesigned"
-notes = "N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
+notes = "N8.9a: unveil_copy directly, process_forked gone; N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
 
 [[module.fn]]
 lz = "sys/kern/kern_fork.rs::pin_copy"
@@ -24062,7 +24056,7 @@ rust = "sys/kernel/proc/exit.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_exit.rs"]
 status = "redesigned"
-notes = "N4.6a: exit1, exit(2), __threxit(2), the reaper (Dead::Thread/Dead::Main), dowait6/wait4(2)/waitid(2), proc_finish_wait, process_untrace/process_clear_orphan/process_reparent/process_zap/proc_free; the main thread's box stays its process's until process_zap; stopprofclock reported"
+notes = "N8.9a: unveil_destroy directly, no glue; N4.6a: exit1, exit(2), __threxit(2), the reaper (Dead::Thread/Dead::Main), dowait6/wait4(2)/waitid(2), proc_finish_wait, process_untrace/process_clear_orphan/process_reparent/process_zap/proc_free; the main thread's box stays its process's until process_zap; stopprofclock reported"
 
 [[module.fn]]
 lz = "sys/kern/kern_exit.rs::pin_free"
@@ -24510,7 +24504,7 @@ reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_sec.rs"
-reason = "decision 43, U16, N8.0c: the host microbenchmarks of pledge(2)'s system call check (pledge.syscall-check: pledge_syscall of SYS_read under stdio rpath), unveil(2)'s checks of a lookup three components under an unveiled directory (namei.unveil-3) and exec's argument copy (exec.args-64: copyargs of 64 arguments and 16 environment strings) over bsd's kern_pledge, kern_unveil and kern_exec, the kernel's tmpfs as the root, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, U16, N8.0c: the host microbenchmarks of pledge(2)'s system call check (pledge.syscall-check: pledge_syscall of SYS_read under stdio rpath), unveil(2)'s checks of a lookup three components under an unveiled directory (namei.unveil-3) and exec's argument copy (exec.args-64: copyargs of 64 arguments and 16 environment strings) over bsd's kern_pledge and the kernel's unveil and exec, the kernel's tmpfs as the root, on host memory and the kernel crate's doubles, N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"
@@ -25065,7 +25059,7 @@ rust = "sys/kernel/proc/exec.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_exec.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
+notes = "N8.9a: unveil_destroy and ps_uvdone directly, no glue; N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
 
 [[module.fn]]
 lz = "sys/kern/kern_exec.rs::execve_common"
@@ -25288,7 +25282,7 @@ rust = "sys/kernel/file/mod.rs"
 crate = "kernel"
 lz = ["sys/sys/file.rs"]
 status = "redesigned"
-notes = "N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
+notes = "N8.9a: FileGlue::UnveilMatch is gone; N4.3: struct file as a TypedPool item (filepl, recorded) behind FileRef (a PoolArc: f_count is the handle count; FREF a clone, FRELE PoolArc::try_last -> fdrop with the close's error, a plain last drop closes with no thread); f_ops/f_data/f_type installed once (Installed, OnceStatic), f_mtx a Mutexed<FileStats>, filehead a PinList under fhdlk (FileTables); a message's descriptor a parked reference (forget/adopt). FileGlue: the bsd hooks (vnode, socket, kqueue, pledge, signals), a bridge row; N5.3: FileGlue's namei members (the Componentname and Nameidata GATs, UnveilMatch, vnode_of) for kernel::fs's names until the switch; FileGlue's Stat and Vnode types and its vref, vrele and stat legs gone (hal's Stat, kernel::fs's vnodes)"
 
 [[module.fn]]
 lz = "sys/sys/file.rs::File::default"
@@ -26099,7 +26093,7 @@ rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
+notes = "N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::PLEDGE_UNVEIL"
@@ -29140,6 +29134,54 @@ crate = "kernel"
 lz = ["sys/kern/kern_unveil.rs"]
 status = "redesigned"
 notes = "N8.9a: unveil(2)'s table (an owned array per process, OnceStatic<MArray<Unveil>>, the names a sorted array under each slot's lock, the lookup's match and the covers slot indices), its checks for namei, fork's copy, unmount's emptying; written from kern_unveil.c"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::Unveil::default"
+native = []
+kind = "dropped"
+reason = "table() makes a process's array of empty slots itself (MArray::try_from_fn over Unveil::new); nothing else needs a default slot"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::uvpaths"
+native = ["slots"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unveil_alloc"
+native = ["table"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unveil_match"
+native = ["slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::vp_eq"
+native = ["Unveil::is_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::nameptr_str"
+native = []
+kind = "dropped"
+reason = "the kernel's Componentname lends its name as a slice (Componentname::name)"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unvname_new"
+native = ["Unvname::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unvname_delete"
+native = []
+kind = "dropped"
+reason = "a name is owned by its slot's array: dropping it, or the array, frees it"
+
+[[module.fn]]
+lz = "sys/kern/kern_unveil.rs::unveil_add_name_unlocked"
+native = ["unveil_add_name"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"

@@ -801,8 +801,8 @@ pub type SessionRef<G> = StaticOrPooled<Session<G>>;
 /// `kern_proc.c` makes into them. One instantiation, `bsd`'s (`sys/kern/proc_glue.rs`); a
 /// bridge of `bridges.toml` while `bsd` implements it.
 pub trait ProcGlue: Sized + Send + Sync + 'static {
-    /// The members of `struct process` of `bsd`'s subsystems (the unveil table, the
-    /// timeouts, the interval timers); `Default` is a new process's (`fork1`).
+    /// The members of `struct process` of `bsd`'s subsystems (the timeouts, the interval
+    /// timers); `Default` is a new process's (`fork1`).
     type ProcessG: Send + Sync + Default;
     /// The members of `struct proc` of `bsd`'s subsystems; `Default` is a new thread's.
     type ThreadG: Send + Sync + Default;
@@ -994,8 +994,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     }
     /// `process_initialize`'s timeouts of `bsd`'s (`ps_realit_to`, `kern_time.c`, N4.8a).
     fn process_initialized(_pr: &Process<Self>) {}
-    /// `process_new`'s `bsd` members: the unveils (`unveil_copy`, N8).
-    fn process_forked(_parent: &Process<Self>, _child: &Process<Self>) {}
     /// `sess->s_ttyp->t_dev` (accounting's `ac_tty`), `None` without a terminal: the
     /// session's own `s_ttyp` since N4.7b (`kernel::tty::session_tty`); a test glue may
     /// stand in for a terminal it does not make.
@@ -1053,8 +1051,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// pass. Required, as `pledge_recvfd`.
     fn pledge_sendfd(p: &Thread<Self>, fp: &crate::file::File<Self::FileGlue>)
     -> Result<(), Errno>;
-    /// `unveil_destroy(pr)` (`kern_unveil.c`, N8).
-    fn unveil_destroy(_pr: &Process<Self>) {}
     /// `pledge_namei(p, ni, path)` (`kern_pledge.c`, N8): whether the pledged thread `p` may
     /// look up `path` (the pathname, without its NUL) for what `ni.ni_pledge` says; a
     /// `__pledge_open` of a listed path may set `BYPASSUNVEIL` (and `BPU_LOCALTIME`,
@@ -1076,40 +1072,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn checkzoneinfopath(_path: &[u8]) -> bool {
         kpanic(format_args!(
             "checkzoneinfopath: the glue has no namei hooks"
-        ))
-    }
-    /// `unveil_start_relative(p, ni, dp)` (`kern_unveil.c`, N8): the unveil match of a
-    /// lookup that starts at `dp` (a relative path). The default is `panic(9)`, as
-    /// `pledge_namei`'s.
-    fn unveil_start_relative(
-        _p: &Thread<Self>,
-        _ni: &mut crate::fs::vops::Nd<'_, Self>,
-        _dp: &'static crate::fs::vnode::Vnode<Self>,
-    ) {
-        kpanic(format_args!(
-            "unveil_start_relative: the glue has no namei hooks"
-        ))
-    }
-    /// `unveil_check_component(p, ni, dp)` (`kern_unveil.c`, N8): the unveil match of a
-    /// component in `dp`. The default is `panic(9)`, as `pledge_namei`'s.
-    fn unveil_check_component(
-        _p: &Thread<Self>,
-        _ni: &mut crate::fs::vops::Nd<'_, Self>,
-        _dp: &'static crate::fs::vnode::Vnode<Self>,
-    ) {
-        kpanic(format_args!(
-            "unveil_check_component: the glue has no namei hooks"
-        ))
-    }
-    /// `unveil_check_final(p, ni)` (`kern_unveil.c`, N8): whether the lookup's result is
-    /// unveiled for what `ni.ni_unveil` asks (`ENOENT`, `EACCES`). The default is `panic(9)`,
-    /// as `pledge_namei`'s.
-    fn unveil_check_final(
-        _p: &Thread<Self>,
-        _ni: &mut crate::fs::vops::Nd<'_, Self>,
-    ) -> Result<(), Errno> {
-        kpanic(format_args!(
-            "unveil_check_final: the glue has no namei hooks"
         ))
     }
     /// `pledge_chown(p, uid, gid)` (`kern_pledge.c`, N8): whether the pledged thread `p` may
@@ -1152,41 +1114,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     ) -> Result<(), Errno> {
         kpanic(format_args!("pledge_sockopt: the glue has no pledge hooks"))
     }
-    /// `unveil_add(p, ndp, permissions)` (`kern_unveil.c`, N8): adds the path `ni` looked up
-    /// (`ni_vp`, or `ni_dvp` and the last component) to the thread's process's unveil table
-    /// with `permissions` (`unveil(2)`'s string, at most four letters). The default is
-    /// `panic(9)`, as `pledge_namei`'s.
-    fn unveil_add(
-        _p: &Thread<Self>,
-        _ni: &crate::fs::vops::Nd<'_, Self>,
-        _permissions: &[u8],
-    ) -> Result<(), Errno> {
-        kpanic(format_args!("unveil_add: the glue has no unveil hooks"))
-    }
-    /// `unveil_removevnode(vp)` (`kern_unveil.c`, N8): drops every unveil of every process on
-    /// `vp` (`dounmount_leaf`, before the file system's unmount). The default is `panic(9)`,
-    /// as `pledge_namei`'s.
-    fn unveil_removevnode(_vp: &'static crate::fs::vnode::Vnode<Self>) {
-        kpanic(format_args!(
-            "unveil_removevnode: the glue has no unveil hooks"
-        ))
-    }
-    /// `pr->ps_uvdone = 1` (`unveil(NULL, NULL)`: no more `unveil(2)`; `kern_unveil.c`'s
-    /// member, N8), which [`ProcGlue::unveil_state`] reads back. The default is `panic(9)`, as
-    /// `pledge_namei`'s.
-    fn unveil_set_done(_pr: &Process<Self>) {
-        kpanic(format_args!(
-            "unveil_set_done: the glue has no unveil hooks"
-        ))
-    }
-    /// `pr->ps_uvdone = 0` (`execve(2)`'s fresh start for a process without execpromises, after
-    /// [`ProcGlue::unveil_destroy`]; `kern_unveil.c`'s member, N8). The default is `panic(9)`,
-    /// as `pledge_namei`'s.
-    fn unveil_clear_done(_pr: &Process<Self>) {
-        kpanic(format_args!(
-            "unveil_clear_done: the glue has no unveil hooks"
-        ))
-    }
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for
     /// a holder that keeps a group found under a witness past it (`setpgid(2)`).
     fn pgrp_ref(pg: &Pgrp<Self>) -> PgrpRef<Self> {
@@ -1209,11 +1136,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
             pgid: tp.pgrp().map(|pg| pg.pg_id.get()),
             session_addr: tp.session_addr(),
         })
-    }
-    /// A process's unveil state for `kinfo_proc`'s `p_eflag` (`ps_uvpaths`, `ps_uvdone`;
-    /// `kern_unveil.c`, N8).
-    fn unveil_state(_pr: &Process<Self>) -> UnveilState {
-        UnveilState::default()
     }
     /// `CPU_INFO_UNIT(ci)` of CPU `n` (its device's unit number, `kinfo_proc.p_cpuid`);
     /// `None` when no `cpu_info` answers for `n`.
@@ -1255,15 +1177,6 @@ pub struct SessionTty {
     pub pgid: Option<Pid>,
     /// `t_session`'s address (`PTRTOINT64`, root's `kinfo_proc.p_tsess`).
     pub session_addr: usize,
-}
-
-/// A process's unveil state, as [`ProcGlue::unveil_state`] reports it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UnveilState {
-    /// `ps_uvpaths != NULL`: it has unveil settings.
-    pub paths: bool,
-    /// `ps_uvdone`: no more unveil is permitted.
-    pub done: bool,
 }
 
 /// Declares the list adapters of the glue `$glue` (`hal::pin_adapter!` and

@@ -84,9 +84,10 @@
 //!   `pledge_namei`, `unveil_start_relative` and `unveil_check_component` for a relative
 //!   start, `unveil_check_component` for every component and every `..` step and at a link
 //!   to an absolute path, `unveil_check_final`, `EJUSTRETURN` for `PLEDGE_UNVEIL` alone,
-//!   `SYMLOOP_MAX`, and `BPU_LOCALTIME`/`BPU_ZONEINFO`'s three refusals. The pledge and
-//!   unveil hooks are the glue's ([`ProcGlue::pledge_namei`], ...: `kern_pledge.c` and
-//!   `kern_unveil.c` are `bsd`'s until N8). `pledge_namei` reads the pathname while it gets
+//!   `SYMLOOP_MAX`, and `BPU_LOCALTIME`/`BPU_ZONEINFO`'s three refusals. unveil's hooks are
+//!   [`super::unveil`]'s, called directly (N8.9a); pledge's are the glue's
+//!   ([`ProcGlue::pledge_namei`], ...: `kern_pledge.c` is `bsd`'s until N8.9c).
+//!   `pledge_namei` reads the pathname while it gets
 //!   the `nameidata` mutably, so the buffer is lent to it out of the componentname (a move
 //!   of the box, put back after). The C's `!cn_cred || !cn_proc` panic is a type: `cn_proc`
 //!   is a reference and `namei` sets `cn_cred` from it.
@@ -109,6 +110,7 @@ use super::namei::{
     RENAME, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
 };
 use super::subr::{vput, vref, vrele};
+use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
 use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock};
 use super::vops::{Cred, VFS_ROOT, vop_lookup, vop_readlink, vop_unlock};
 use crate::assert::kpanic;
@@ -214,8 +216,7 @@ pub fn ndinitat<'a, G: ProcGlue>(
         ni_pathlen: 0,
         ni_next: 0,
         ni_loopcnt: 0,
-        ni_unveil_match: Default::default(),
-        ni_uv: None,
+        ni_unveil_match: None,
         // memset(0): no credentials until namei sets them.
         ni_cnd: Componentname::new(op, flags, p, Cred::NULL),
     }
@@ -370,8 +371,8 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
         };
         dp = cdir;
         vref(dp);
-        G::unveil_start_relative(p, ndp, dp);
-        G::unveil_check_component(p, ndp, dp);
+        unveil_start_relative(p, ndp, dp);
+        unveil_check_component(p, ndp, dp);
     } else {
         let Some(fp) = fd_getfile(fdp, ndp.ni_dirfd) else {
             return namei_fail(ndp, Errno::EBADF);
@@ -386,8 +387,8 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
         };
         dp = dir;
         vref(dp);
-        G::unveil_start_relative(p, ndp, dp);
-        G::unveil_check_component(p, ndp, dp);
+        unveil_start_relative(p, ndp, dp);
+        unveil_check_component(p, ndp, dp);
         let _ = fp.frele(Some(p));
     }
 
@@ -406,7 +407,7 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
 
         // If not a symbolic link, return search result.
         if ndp.ni_cnd.cn_flags & ISSYMLINK == 0 {
-            if let Err(e) = G::unveil_check_final(p, ndp) {
+            if let Err(e) = unveil_check_final(p, ndp) {
                 let cn_flags = ndp.ni_cnd.cn_flags;
                 if cn_flags & LOCKPARENT != 0
                     && cn_flags & ISLASTCN != 0
@@ -499,9 +500,8 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
             vrele(dp);
             dp = rootdir;
             vref(dp);
-            ndp.ni_unveil_match = Default::default();
-            ndp.ni_uv = None;
-            G::unveil_check_component(p, ndp, dp);
+            ndp.ni_unveil_match = None;
+            unveil_check_component(p, ndp, dp);
             if ndp.ni_cnd.cn_flags & (REALPATH | EXECPATH) != 0 {
                 rp_root(&mut ndp.ni_cnd);
             }
@@ -765,15 +765,14 @@ fn lookup_walk<G: ProcGlue>(
                 //    system.
                 if ndp.ni_cnd.cn_flags & ISDOTDOT != 0 {
                     loop {
-                        G::unveil_check_component(p, ndp, st.dp);
+                        unveil_check_component(p, ndp, st.dp);
                         if opt_eq(Some(st.dp), ndp.ni_rootdir)
                             || opt_eq(Some(st.dp), rootvnode::<G>())
                         {
                             ndp.ni_dvp = Some(st.dp);
                             ndp.ni_vp = Some(st.dp);
                             vref(st.dp);
-                            ndp.ni_unveil_match = Default::default();
-                            ndp.ni_uv = None;
+                            ndp.ni_unveil_match = None;
                             break 'nextname;
                         }
                         if st.dp.flag() & VROOT == 0 || ndp.ni_cnd.cn_flags & NOCROSSMOUNT != 0 {
@@ -786,7 +785,7 @@ fn lookup_walk<G: ProcGlue>(
                         st.dp = covered;
                         vput(tdp);
                         vref(st.dp);
-                        G::unveil_check_component(p, ndp, st.dp);
+                        unveil_check_component(p, ndp, st.dp);
                         let _ = vn_lock(st.dp, LK_EXCLUSIVE | LK_RETRY);
                     }
                 }
@@ -795,7 +794,7 @@ fn lookup_walk<G: ProcGlue>(
                 ndp.ni_dvp = Some(st.dp);
                 ndp.ni_vp = None;
                 ndp.ni_cnd.cn_flags &= !PDIRUNLOCK;
-                G::unveil_check_component(p, ndp, st.dp);
+                unveil_check_component(p, ndp, st.dp);
 
                 if let Err(lookup_error) = vop_lookup(st.dp, &mut ndp.ni_vp, &mut ndp.ni_cnd) {
                     #[cfg(feature = "diagnostic")]
@@ -1057,13 +1056,14 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::fs::namei::{CREATE, LOOKUP, MAXPATHLEN, Nameidata, SAVENAME};
+    use crate::fs::namei::{CREATE, LOOKUP, MAXPATHLEN, Nameidata, SAVENAME, UNVEIL_READ};
     use crate::fs::testfs::{
         self, A, B, C, D, LONG, N, NAMES, ROOT, TestGlue, any_locked, node_of, test_thread,
         usecounts,
     };
+    use crate::fs::unveil::unveil_destroy;
     use crate::fs::vops::{vop_abortop, vop_islocked};
-    use crate::testutil::{file_log, set_namei_pledge, set_unveil_final};
+    use crate::testutil::{file_log, set_namei_pledge};
 
     type G = TestGlue;
 
@@ -1344,98 +1344,83 @@ mod tests {
         assert!(!component_push(&mut cn, b"xy"));
     }
 
-    /// The hooks' calls this thread logged since the last read, `pledge_namei`'s path cut.
-    fn hooks() -> Vec<String> {
+    /// The paths this thread's `pledge_namei` was asked about since the last read.
+    fn pledged() -> Vec<String> {
         file_log()
             .into_iter()
-            .filter(|l| l.starts_with("pledge_namei") || l.starts_with("unveil"))
+            .filter(|l| l.starts_with("pledge_namei"))
             .collect()
     }
 
+    /// pledge is asked once, for the path as it was given and before anything of it is looked
+    /// up; unveil at the start of a relative path, at every component and at the end (what it
+    /// answers is `fs::unveil`'s tests').
     #[test]
-    fn the_pledge_and_unveil_hooks_run_at_the_cs_points() {
+    fn the_pledge_and_unveil_checks_run_at_the_cs_points() {
         let (_g, p) = test_thread();
         let _ = file_log();
-        // A relative path: pledge, the start (relative, then the start directory's
-        // component), one check per component, the final check.
         finds(p, b"a/c", FOLLOW, C);
-        assert_eq!(
-            hooks(),
-            [
-                "pledge_namei a/c",
-                "unveil_start_relative",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_final"
-            ]
-        );
-        // An absolute path: no start of its own; `..` checks before and after its climb.
+        assert_eq!(pledged(), ["pledge_namei a/c"]);
         finds(p, b"/a/..", FOLLOW, ROOT);
-        assert_eq!(
-            hooks(),
-            [
-                "pledge_namei /a/..",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_final"
-            ]
-        );
-        // KERNELPATH: no pledge check, BYPASSUNVEIL set for the unveil hooks.
+        assert_eq!(pledged(), ["pledge_namei /a/.."]);
+        set_namei_pledge(Some(Errno::EPERM));
+        assert_eq!(lookup(p, b"/no/x", LOOKUP, 0).err(), Some(Errno::EPERM));
+        set_namei_pledge(None);
+
+        // Only /a/c: found through the component's check of `d`'s directory, through the
+        // final one of the directory itself, and from inside it through the start's.
+        testfs::unveil(p, b"/a/c", b"r");
+        let read = |path: &[u8]| {
+            let path: &'static [u8] = std::boxed::Box::leak(path.to_vec().into_boxed_slice());
+            let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(path), p);
+            nd.ni_unveil = UNVEIL_READ;
+            namei(&mut nd).map(|()| {
+                let vp = nd.ni_vp.unwrap();
+                vrele(vp);
+                idx(vp)
+            })
+        };
+        assert_eq!(read(b"/a/c/d"), Ok(D));
+        assert_eq!(read(b"/a/c"), Ok(C));
+        assert_eq!(read(b"/a/c/.."), Err(Errno::ENOENT));
+        assert_eq!(read(b"a/b"), Err(Errno::ENOENT));
+        for (cwd, dot) in [(C, Ok(C)), (D, Ok(D)), (A, Err(Errno::ENOENT))] {
+            let mp = rootvnode::<G>().and_then(Vnode::mount).unwrap();
+            let vp = testfs::vget_node(mp, cwd).unwrap();
+            let _ = vop_unlock(vp);
+            vrele(p.fd().replace_cdir(Some(vp)).unwrap());
+            assert_eq!(read(b"."), dot, "from {cwd}");
+        }
+
+        // KERNELPATH: no pledge check, BYPASSUNVEIL set for unveil's.
+        let _ = file_log();
         let path: &'static [u8] = b"/a";
         let mut nd = ndinit(LOOKUP, FOLLOW | KERNELPATH, NiDirp::Sys(path), p);
+        nd.ni_unveil = UNVEIL_READ;
         namei(&mut nd).unwrap();
         assert!(nd.ni_cnd.cn_flags & BYPASSUNVEIL != 0);
-        assert!(!hooks().iter().any(|h| h.starts_with("pledge_namei")));
+        assert!(pledged().is_empty());
         vrele(nd.ni_vp.unwrap());
+        unveil_destroy(p.process());
     }
 
     /// A symbolic link (vfs_lookup.c:279-345): an absolute target restarts the walk at the
-    /// root with the unveil match cleared and `unveil_check_component` at the root before the
-    /// target's first component; a relative one goes on in the link's directory with the
-    /// match it had; REALPATH's buffer starts over at the root for an absolute target. The
-    /// test glue counts the match (`unveil_check_component` adds one, the C's NULL is 0) and
-    /// copies the link's bytes (`set_copy_kernel`).
+    /// root, a relative one goes on in the link's directory, and neither asks pledge again;
+    /// REALPATH's buffer starts over at the root for an absolute target. The test glue copies
+    /// the link's bytes (`set_copy_kernel`); what a link does to the unveil match is
+    /// `fs::unveil`'s tests'.
     #[test]
-    fn a_symbolic_link_restarts_at_the_root_with_its_unveil_check() {
+    fn a_symbolic_link_restarts_at_the_root_or_goes_on() {
         let (_g, p) = test_thread();
         crate::testutil::set_copy_kernel(true);
         let _ = file_log();
-        // /a/abs -> /f: `a`, `abs`, then the root (the match cleared first), then `f`.
+        // /a/abs -> /f, /lnk -> a/c.
         finds(p, b"/a/abs", FOLLOW, testfs::F);
-        assert_eq!(
-            hooks(),
-            [
-                "pledge_namei /a/abs",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_final"
-            ]
-        );
-        assert_eq!(
-            crate::testutil::unveil_final_match(),
-            Some(2),
-            "cleared at the root"
-        );
-        // /lnk -> a/c: `lnk`, then `a` and `c` from the link's directory, no clearing.
+        assert_eq!(pledged(), ["pledge_namei /a/abs"]);
         finds(p, b"/lnk", FOLLOW, C);
-        assert_eq!(
-            hooks(),
-            [
-                "pledge_namei /lnk",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_component",
-                "unveil_check_final"
-            ]
-        );
-        assert_eq!(crate::testutil::unveil_final_match(), Some(3), "kept");
+        assert_eq!(pledged(), ["pledge_namei /lnk"]);
         // Without FOLLOW the last component is the link itself.
         finds(p, b"/a/abs", 0, testfs::ABS);
-        let _ = file_log();
         // REALPATH: an absolute target's name starts over at the root.
         let path: &'static [u8] = b"/a/abs";
         let mut nd = ndinit(LOOKUP, FOLLOW | SAVENAME | REALPATH, NiDirp::Sys(path), p);
@@ -1453,23 +1438,25 @@ mod tests {
     }
 
     #[test]
-    fn a_refusing_hook_fails_the_lookup_and_releases_everything() {
+    fn a_refusal_fails_the_lookup_and_releases_everything() {
         let (_g, p) = test_thread();
         let before = usecounts();
         set_namei_pledge(Some(Errno::EPERM));
         assert_eq!(lookup(p, b"/a/b", LOOKUP, FOLLOW).err(), Some(Errno::EPERM));
         set_namei_pledge(None);
-        set_unveil_final(Some(Errno::ENOENT));
-        assert_eq!(
-            lookup(p, b"/a/b", LOOKUP, LOCKPARENT | LOCKLEAF).err(),
-            Some(Errno::ENOENT)
-        );
-        assert_eq!(
-            lookup(p, b"/a/c", LOOKUP, FOLLOW).err(),
-            Some(Errno::ENOENT)
-        );
-        set_unveil_final(None);
-        assert!(!any_locked());
+        testfs::unveil(p, b"/dev", b"r");
+        for (path, op, flags) in [
+            (&b"/a/b"[..], LOOKUP, LOCKPARENT | LOCKLEAF),
+            (b"/a/c", LOOKUP, FOLLOW),
+            (b"/a/c/..", LOOKUP, LOCKPARENT | LOCKLEAF),
+            (b"/a/new", CREATE, LOCKPARENT),
+            (b"/", LOOKUP, LOCKLEAF),
+        ] {
+            let error = lookup(p, path, op, flags).err();
+            assert_eq!(error, Some(Errno::ENOENT), "{path:?}");
+            assert!(!any_locked(), "{path:?}");
+        }
+        unveil_destroy(p.process());
         let after = usecounts();
         for i in 0..N {
             assert_eq!(after[i], before[i], "use count of node {i}");
@@ -1517,6 +1504,15 @@ mod tests {
         namei(&mut nd).unwrap();
         assert_eq!(idx(nd.ni_vp.unwrap()), C);
         vrele(nd.ni_vp.unwrap());
+        // The start's unveil checks are of the descriptor's directory: /a is unveiled.
+        testfs::unveil(p, b"/a", b"r");
+        let mut nd = ndinitat(LOOKUP, FOLLOW, fd, NiDirp::Sys(b"c/d"), p);
+        nd.ni_unveil = UNVEIL_READ;
+        namei(&mut nd).unwrap();
+        vrele(nd.ni_vp.unwrap());
+        let mut nd = ndinitat(LOOKUP, FOLLOW, fd, NiDirp::Sys(b"../f"), p);
+        assert_eq!(namei(&mut nd), Err(Errno::ENOENT));
+        unveil_destroy(p.process());
         // A descriptor of a file, and one that is not open.
         let mut nd = ndinitat(LOOKUP, FOLLOW, fd2, NiDirp::Sys(path), p);
         assert_eq!(namei(&mut nd), Err(Errno::ENOTDIR));

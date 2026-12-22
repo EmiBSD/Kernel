@@ -179,6 +179,7 @@ use crate::fs::namei::{
 };
 use crate::fs::spec::devsw;
 use crate::fs::subr::{cdevvp, vput, vref, vrele};
+use crate::fs::unveil::unveil_destroy;
 use crate::fs::vnode::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 use crate::fs::vnode::{GETCWD_CHECK_ACCESS, VEXEC, VREG, VSGID, VSUID, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_rdwr};
@@ -1130,8 +1131,8 @@ fn reset_process<P: ProcGlue>(
         p.p_pledge.set(0);
         pr.ps_pledge.store(0, Ordering::Relaxed);
         // Clear our unveil paths out so the child starts afresh
-        P::unveil_destroy(pr);
-        P::unveil_clear_done(pr);
+        unveil_destroy(pr);
+        pr.ps_uvdone.set(false);
     }
 }
 
@@ -1787,9 +1788,12 @@ mod tests {
         assert_eq!(refused(&fx, b"/f"), Errno::EACCES);
         mp.flag_clr(MNT_NOEXEC);
         // namei's own refusal: an unveiled process
-        testutil::set_unveil_final(Some(Errno::EACCES));
+        testfs::unveil(fx.p, b"/f", b"rwc");
         assert_eq!(refused(&fx, b"/f"), Errno::EACCES);
-        testutil::set_unveil_final(None);
+        unveil_destroy(pr);
+        testfs::unveil(fx.p, b"/a", b"rwxc");
+        assert_eq!(refused(&fx, b"/f"), Errno::ENOENT);
+        unveil_destroy(pr);
     }
 
     /// [`refused`] for `/f` when `VOP_OPEN` itself fails (the double notes the call, nothing
@@ -2062,7 +2066,8 @@ mod tests {
         fx.p.p_pledge.set(1);
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_SUGIDEXEC, Ordering::Relaxed);
-        testutil::unveil_done_set();
+        testfs::unveil(fx.p, b"/f", b"x");
+        pr.ps_uvdone.set(true);
 
         let run = |flags: u32| {
             let mut pack = ExecPackage::new(b"/f").unwrap();
@@ -2092,10 +2097,13 @@ mod tests {
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
             (0, 0)
         );
-        assert!(!testutil::unveil_done());
+        assert!(!pr.ps_uvdone.get() && !pr.ps_uvactive.get());
+        let root = testfs::vnode_of(testfs::ROOT).unwrap();
+        assert_eq!(root.uvcount(), 0);
 
         // execpromises become the promises, and what was unveiled stays
-        testutil::unveil_done_set();
+        testfs::unveil(fx.p, b"/f", b"x");
+        pr.ps_uvdone.set(true);
         pr.ps_execpledge.set(0x24);
         pr.ps_flags.fetch_or(PS_EXECPLEDGE, Ordering::Relaxed);
         run(EXEC_NOBTCFI | EXEC_PROFILE);
@@ -2106,8 +2114,10 @@ mod tests {
             (0x24, 0x24)
         );
         assert!(pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0);
-        assert!(testutil::unveil_done());
-        testutil::unveil_done_reset();
+        assert!(pr.ps_uvdone.get() && pr.ps_uvactive.get());
+        assert_eq!(root.uvcount(), 1);
+        unveil_destroy(pr);
+        pr.ps_uvdone.set(false);
 
         // mismatched ids mark the exec, each pair on its own
         let ids: [fn(&mut Ucred); 4] = [

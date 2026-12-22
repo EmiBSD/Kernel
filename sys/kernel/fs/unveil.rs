@@ -549,7 +549,7 @@ pub fn unveil_start_relative<G: ProcGlue>(
 
     let uv = unveil_lookup(dp, pr).or_else(|| unveil_find_cover(dp, p));
     if uv.is_some() {
-        ni.ni_uv = uv;
+        ni.ni_unveil_match = uv;
     }
 }
 
@@ -570,10 +570,10 @@ pub fn unveil_check_component<G: ProcGlue>(
     }
 
     let uv = if ni.ni_cnd.cn_flags & ISDOTDOT != 0 {
-        let up = unveil_covered(ni.ni_uv, Some(dp), p);
+        let up = unveil_covered(ni.ni_unveil_match, Some(dp), p);
         // clear the match when we DOTDOT above it
-        if slot(pr, ni.ni_uv).is_some_and(|uv| uv.uv_vp.points_to(dp)) {
-            ni.ni_uv = None;
+        if slot(pr, ni.ni_unveil_match).is_some_and(|uv| uv.uv_vp.points_to(dp)) {
+            ni.ni_unveil_match = None;
         }
         up
     } else {
@@ -581,7 +581,7 @@ pub fn unveil_check_component<G: ProcGlue>(
     };
 
     if uv.is_some() {
-        ni.ni_uv = uv;
+        ni.ni_unveil_match = uv;
     }
 }
 
@@ -625,7 +625,7 @@ pub fn unveil_check_final<G: ProcGlue>(
                 };
             }
             // Only names in it are unveiled: what covers it decides.
-            ni.ni_uv = at;
+            ni.ni_unveil_match = at;
         }
     } else {
         // Otherwise, we are matching a name in a directory
@@ -648,14 +648,14 @@ pub fn unveil_check_final<G: ProcGlue>(
                 return Err(unveil_refuse(pr, flags));
             }
             // start backtrack from this node
-            ni.ni_uv = at;
+            ni.ni_unveil_match = at;
         }
     }
 
     // The last component has no unveil that decides: the nearest one above that does. No chain
     // of covers is longer than the table, and a ring of them ends there too (the module's
     // deviations): nothing in it decides.
-    let mut at = ni.ni_uv;
+    let mut at = ni.ni_unveil_match;
     for _ in 0..pr.ps_uvvcount.get() {
         let Some(uv) = slot(pr, at) else {
             break;
@@ -709,44 +709,113 @@ pub fn unveil_removevnode<G: ProcGlue>(vp: &'static Vnode<G>) {
 
     vrele(vp); // release our ref
 }
-
-/// A slot as the tests compare it: its vnode's address (0 for none), its cover (-1 for none),
-/// its flags, and its names with theirs, in their order.
-#[cfg(any(test, feature = "doubles"))]
-pub type UnveilRow = (usize, i16, u8, std::vec::Vec<(std::vec::Vec<u8>, u8)>);
-
-/// The slots in use of `pr`'s table, for the tests.
-#[cfg(any(test, feature = "doubles"))]
-pub fn unveil_rows<G: ProcGlue>(pr: &Process<G>) -> std::vec::Vec<UnveilRow> {
-    slots(pr)
-        .iter()
-        .map(|uv| {
-            let names = uv.uv_names.read();
-            let names = names.as_deref().unwrap_or(&[]);
-            (
-                uv.uv_vp.addr(),
-                uv.uv_cover.get(),
-                uv.uv_flags.get(),
-                names.iter().map(|n| (n.name().to_vec(), n.flags)).collect(),
-            )
-        })
-        .collect()
-}
 /* </CODE> */
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests of unveil(2)'s table: the permission strings, what each lets a lookup do, and
-    // the names' order.
+    // Host tests of unveil(2) over the kernel's test file system: the permission strings and
+    // the names' order; the system call and the lookups, which allow, refuse (`EACCES`) or
+    // hide (`ENOENT`) what lies under an unveil, through covers, `..`, symbolic links and
+    // relative paths; the tables of OpenBSD's regress (`access`, `syscalls`,
+    // `unveil-unmount`); random unveils and lookups against a model of the manual page;
+    // fork's copy, exec's and exit's destroy and unmount's `unveil_removevnode`, which give
+    // back every reference they took; and the three loops the C can run for ever or into a
+    // NULL vnode (docs/OPENBSD_BUGS.md 720 to 722).
 
+    use std::collections::{BTreeMap, VecDeque};
     use std::vec::Vec;
 
     use super::*;
-    use crate::fs::lookup::ndinit;
-    use crate::fs::namei::{LOOKUP, NiDirp};
-    use crate::fs::testfs::{TestGlue, test_thread};
+    use crate::fs::lookup::{namei, ndinit};
+    use crate::fs::namei::{CREATE, FOLLOW, KERNELPATH, LOCKLEAF, LOCKPARENT, LOOKUP, NiDirp};
+    use crate::fs::subr::vput;
+    use crate::fs::syscalls::{
+        sys_access, sys_chdir, sys_chroot, sys_rename, sys_unlink, sys_unmount, sys_unveil,
+    };
+    use crate::fs::testfs::{
+        self, A, B, C, D, DEV, Kind, LONG, N, ROOT, TestGlue, another_thread, any_locked, mount_on,
+        test_thread, tree_add, up, usecounts, vnode_in, vnode_of,
+    };
+    use crate::proc::{ProcessRef, process_alloc};
+    use hal::user::UserPtr;
 
     type G = TestGlue;
+    type T = Thread<G>;
+
+    const R: u8 = UNVEIL_READ;
+    const W: u8 = UNVEIL_WRITE;
+    const X: u8 = UNVEIL_EXEC;
+    const CR: u8 = UNVEIL_CREATE;
+
+    /// [`test_thread`], its process of one thread (what `single_thread_set` counts).
+    fn setup() -> (std::sync::MutexGuard<'static, ()>, &'static T) {
+        let (g, p) = test_thread();
+        p.process().ps_threadcnt.set(1);
+        (g, p)
+    }
+
+    /// `unveil(path, permissions)`.
+    fn unveil(p: &T, path: &[u8], permissions: &[u8]) -> Result<(), Errno> {
+        sys_unveil(p, up(0, path), up(1, permissions))
+    }
+
+    /// `unveil(NULL, NULL)`.
+    fn unveil_lock(p: &T) -> Result<(), Errno> {
+        sys_unveil(p, UserPtr::new(0), UserPtr::new(0))
+    }
+
+    /// A lookup of `path` that asks for `want` (`ni_unveil`), what it returns given back.
+    fn access(p: &'static T, path: &[u8], want: u8) -> Result<(), Errno> {
+        look(p, path, LOOKUP, FOLLOW, want).map(|_| ())
+    }
+
+    /// `namei(op, flags)` of `path` for `want`: the node found, everything given back.
+    fn look(
+        p: &'static T,
+        path: &[u8],
+        op: u64,
+        flags: u64,
+        want: u8,
+    ) -> Result<Option<usize>, Errno> {
+        let mut nd = ndinit(op, flags, NiDirp::Sys(path), p);
+        nd.ni_unveil = want;
+        namei(&mut nd)?;
+        let (vp, dvp) = (nd.ni_vp, nd.ni_dvp);
+        let node = vp.map(|vp| testfs::node_of(vp).unwrap().idx);
+        if flags & LOCKPARENT == 0 {
+            vrele(vp.unwrap());
+        } else {
+            let dvp = dvp.unwrap();
+            if vp.is_some_and(|vp| ptr::eq(vp, dvp)) {
+                vrele(dvp);
+            } else {
+                vput(dvp);
+            }
+            if let Some(vp) = vp {
+                vput(vp);
+            }
+        }
+        assert!(!any_locked());
+        Ok(node)
+    }
+
+    /// Every node's `v_uvcount` in the root's mount.
+    fn uvcounts() -> [u32; N] {
+        let root = rootvnode::<G>().and_then(Vnode::mount).unwrap();
+        core::array::from_fn(|i| vnode_in(root, i).map_or(0, Vnode::uvcount))
+    }
+
+    /// The slot of node `i` of the root's mount in the process's table.
+    fn slot_of(pr: &Process<G>, i: usize) -> Option<&Unveil<G>> {
+        slot(pr, unveil_lookup(vnode_of(i)?, pr))
+    }
+
+    /// Whether the process's accounting has a violation of unveil, which it then forgets.
+    fn violated(pr: &Process<G>) -> bool {
+        let flags = pr.ps_acflag.get();
+        pr.ps_acflag.set(flags & !AUNVEIL);
+        flags & AUNVEIL != 0
+    }
 
     #[test]
     fn parsepermissions_takes_rwxc_and_nothing_else() {
@@ -823,6 +892,947 @@ mod tests {
         assert_eq!(unveil_delete_names(&uv), 5);
         assert_eq!(unveil_namelookup(&uv, b"a"), None);
         assert_eq!(unveil_delete_names(&uv), 0);
+    }
+
+    /// The system call and the lookups: the first unveil hides everything else, a directory's
+    /// covers what is in it, and exec's or exit's destroy gives everything back.
+    #[test]
+    fn an_unveiled_directory_hides_the_rest() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let before = usecounts();
+
+        // Nothing unveiled: everything is visible, and nothing was allocated for it.
+        assert_eq!(access(p, b"/a/b", R | W), Ok(()));
+        assert!(!pr.ps_uvactive.get());
+        assert!(!pr.ps_uvpaths.is_set());
+
+        assert_eq!(unveil(p, b"/a/c", b"r"), Ok(()));
+        assert!(pr.ps_uvactive.get());
+        assert_eq!(pr.ps_uvvcount.get(), 1);
+        assert_eq!(uvcounts()[C], 1);
+
+        assert_eq!(access(p, b"/a/c", R), Ok(()));
+        assert_eq!(access(p, b"/a/c/.", R), Ok(()));
+        assert_eq!(access(p, b"/a/c/d", R), Ok(()));
+        assert!(!violated(pr));
+        // Unveiled read-only: EACCES for more.
+        assert_eq!(access(p, b"/a/c", W), Err(Errno::EACCES));
+        assert!(violated(pr));
+        // Everything else is gone.
+        for path in [
+            &b"/a/b"[..],
+            b"/",
+            b"/a",
+            b"/a/c/..",
+            b"/a/c/../b",
+            b"/..",
+            b"/a/c/d/../..",
+        ] {
+            assert_eq!(access(p, path, R), Err(Errno::ENOENT), "{path:?}");
+            assert!(violated(pr), "{path:?}");
+        }
+        // A lookup that asks for nothing is still refused outside.
+        assert_eq!(access(p, b"/a/b", 0), Err(Errno::ENOENT));
+        // The kernel's own lookups see everything.
+        assert_eq!(
+            look(p, b"/a/b", LOOKUP, FOLLOW | KERNELPATH, R | W),
+            Ok(Some(B))
+        );
+
+        // Exec (no execpromises) and exit empty the table and drop every reference; it stays
+        // the process's, for the next unveil.
+        unveil_destroy(pr);
+        assert!(!pr.ps_uvactive.get());
+        assert!(pr.ps_uvpaths.is_set());
+        assert_eq!(pr.ps_uvvcount.get(), 0);
+        assert_eq!(uvcounts(), [0; N]);
+        assert_eq!(usecounts(), before);
+        assert_eq!(access(p, b"/a/b", R), Ok(()));
+        assert_eq!(unveil(p, b"/a/b", b"r"), Ok(()));
+        assert_eq!(access(p, b"/a/c", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"/a/b", R), Ok(()));
+        unveil_destroy(pr);
+        assert_eq!(usecounts(), before);
+    }
+
+    #[test]
+    fn names_beneath_a_directory_and_covers() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let before = usecounts();
+        let long = [&b"/a/"[..], testfs::NAMES[LONG].0].concat();
+
+        // A file: its directory gets a slot with flags 0, the name its own flags.
+        assert_eq!(unveil(p, b"/a/b", b"rw"), Ok(()));
+        assert_eq!((pr.ps_uvvcount.get(), pr.ps_uvncount.get()), (1, 1));
+        assert_eq!(slot_of(pr, A).map(|uv| uv.uv_flags.get()), Some(0));
+        assert_eq!(uvcounts()[A], 1);
+        assert_eq!(access(p, b"/a/b", R | W), Ok(()));
+        assert_eq!(access(p, b"/a/b", X), Err(Errno::EACCES));
+        // A sibling name was not unveiled, and nothing covers /a.
+        assert_eq!(access(p, &long, R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"/a", R), Err(Errno::ENOENT));
+
+        // Re-unveiling the name replaces its flags; no new name.
+        assert_eq!(unveil(p, b"/a/b", b"x"), Ok(()));
+        assert_eq!(pr.ps_uvncount.get(), 1);
+        assert_eq!(access(p, b"/a/b", X), Ok(()));
+        assert_eq!(access(p, b"/a/b", R), Err(Errno::EACCES));
+
+        // A name that does not exist yet can be unveiled for creation, also where it cannot
+        // be created.
+        assert_eq!(unveil(p, b"/a/new", b"c"), Ok(()));
+        assert_eq!(unveil(p, b"/a/c/d/new", b"c"), Ok(()));
+        assert_eq!((pr.ps_uvvcount.get(), pr.ps_uvncount.get()), (2, 3));
+        assert_eq!(uvcounts()[A], 1);
+        assert_eq!(
+            look(p, b"/a/new", CREATE, LOCKPARENT | LOCKLEAF, CR),
+            Ok(None)
+        );
+        assert_eq!(
+            look(p, b"/a/new2", CREATE, LOCKPARENT | LOCKLEAF, CR),
+            Err(Errno::ENOENT)
+        );
+
+        // Unveiling the root read-only covers /a: its other names become readable, not
+        // writable.
+        assert_eq!(unveil(p, b"/", b"r"), Ok(()));
+        assert_eq!(pr.ps_uvvcount.get(), 3);
+        assert_eq!(uvcounts()[ROOT], 1);
+        assert_eq!(access(p, &long, R), Ok(()));
+        assert_eq!(access(p, &long, W), Err(Errno::EACCES));
+        assert_eq!(access(p, b"/a/c", R), Ok(()));
+        assert_eq!(access(p, b"/a/c/..", R), Ok(()));
+        // The name keeps its own flags.
+        assert_eq!(access(p, b"/a/b", R), Err(Errno::EACCES));
+
+        // Unveiling /a itself (a directory already in the table) sets its flags in place.
+        assert_eq!(unveil(p, b"/a", b"rwc"), Ok(()));
+        assert_eq!(pr.ps_uvvcount.get(), 3);
+        assert_eq!(uvcounts()[A], 1);
+        assert_eq!(access(p, &long, W), Ok(()));
+        // ... and "" hides it: ENOENT, not EACCES; its names stay visible.
+        assert_eq!(unveil(p, b"/a", b""), Ok(()));
+        assert_eq!(access(p, b"/a", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"/a/b", X), Ok(()));
+
+        unveil_destroy(pr);
+        assert_eq!(pr.ps_uvncount.get(), 0);
+        assert_eq!(uvcounts(), [0; N]);
+        assert_eq!(usecounts(), before);
+    }
+
+    #[test]
+    fn relative_lookups_start_from_the_cover_of_the_directory() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        crate::testutil::set_copy_kernel(true);
+
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        // chdir /a/c, which is not itself unveiled: covered by /a.
+        assert_eq!(sys_chdir(p, up(0, b"/a/c")), Ok(()));
+        assert_eq!(access(p, b".", R), Ok(()));
+        assert_eq!(access(p, b"d", R), Ok(()));
+        assert_eq!(access(p, b"../b", R), Ok(()));
+        assert_eq!(access(p, b"../b", W), Err(Errno::EACCES));
+        // Above the cover nothing is visible, but what leads back into it.
+        assert_eq!(access(p, b"../..", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"../../f", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"../../a/b", R), Ok(()));
+        assert_eq!(access(p, b"../../lnk", R), Ok(())); // lnk -> a/c
+        // chdir(2) itself is a lookup.
+        assert_eq!(sys_chdir(p, up(0, b"/dev")), Err(Errno::ENOENT));
+        assert_eq!(sys_chdir(p, up(0, b"..")), Ok(()));
+        assert_eq!(sys_chdir(p, up(0, b"..")), Err(Errno::ENOENT));
+        crate::testutil::set_copy_kernel(false);
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// What a symbolic link does to the match: an absolute target starts over at the root,
+    /// so that the unveil the link itself was under does not cover the target; a relative
+    /// one goes on from the link's directory with the match it had.
+    #[test]
+    fn a_link_is_followed_under_the_unveils_of_where_it_leads() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        crate::testutil::set_copy_kernel(true);
+        tree_add(b"rel", C, Kind::Lnk(b"d"), None);
+
+        // /a/abs -> /f: covered as a link, not where it leads.
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        assert_eq!(look(p, b"/a/abs", LOOKUP, 0, R), Ok(Some(testfs::ABS)));
+        assert_eq!(access(p, b"/a/abs", R), Err(Errno::ENOENT));
+        // The target's own unveil decides.
+        assert_eq!(unveil(p, b"/f", b"r"), Ok(()));
+        assert_eq!(access(p, b"/a/abs", R), Ok(()));
+        assert_eq!(access(p, b"/a/abs", W), Err(Errno::EACCES));
+        // /a/c/rel -> d: the match of /a goes on past the link.
+        assert_eq!(look(p, b"/a/c/rel", LOOKUP, FOLLOW, R), Ok(Some(D)));
+        unveil_destroy(pr);
+
+        // The root itself is asked again at the restart.
+        assert_eq!(unveil(p, b"/", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/a", b"w"), Ok(()));
+        assert_eq!(access(p, b"/a/abs", R), Ok(()));
+        assert_eq!(access(p, b"/a/abs", W), Err(Errno::EACCES));
+        // unveil(2) follows links too: the target is what is unveiled.
+        assert_eq!(unveil(p, b"/lnk", b"x"), Ok(()));
+        assert_eq!(access(p, b"/a/c/d", X), Ok(()));
+        crate::testutil::set_copy_kernel(false);
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    #[test]
+    fn the_system_call_checks_its_arguments_and_locks() {
+        let (_g, p) = setup();
+        let pr = p.process();
+
+        assert_eq!(unveil(p, b"/a", b"rq"), Err(Errno::EINVAL));
+        assert_eq!(unveil(p, b"", b"r"), Err(Errno::EINVAL));
+        assert_eq!(unveil(p, b"/", b"rwxcr"), Err(Errno::ENAMETOOLONG));
+        assert_eq!(unveil(p, b"/nope/x", b"r"), Err(Errno::ENOENT));
+        assert_eq!(unveil(p, b"/f/x", b"r"), Err(Errno::ENOTDIR));
+        assert_eq!(
+            sys_unveil(p, UserPtr::new(0), up(1, b"r")),
+            Err(Errno::EFAULT)
+        );
+        // No error of these makes the process an unveiled one.
+        assert!(!pr.ps_uvactive.get());
+        assert!(!pr.ps_uvpaths.is_set());
+        assert!(pr.ps_single.get().is_null());
+
+        // unveil(NULL, NULL) locks the table; what is unveiled stays.
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        assert_eq!(unveil_lock(p), Ok(()));
+        assert!(pr.ps_uvdone.get());
+        assert_eq!(unveil(p, b"/", b"r"), Err(Errno::EPERM));
+        assert_eq!(unveil_lock(p), Ok(()));
+        assert_eq!(access(p, b"/a/b", R), Ok(()));
+        assert_eq!(access(p, b"/f", R), Err(Errno::ENOENT));
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// `E2BIG` past `UNVEIL_MAX_VNODES` directories and past `UNVEIL_MAX_NAMES` names, even
+    /// for a path that is unveiled already; the last one of each still counts.
+    #[test]
+    fn a_process_unveils_at_most_128_directories_and_128_names() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let dirs: Vec<(Vec<u8>, usize)> = (0..=UNVEIL_MAX_VNODES)
+            .map(|i| {
+                let name = std::format!("dir{i}").into_bytes();
+                let node = tree_add(&name, C, Kind::Dir, None);
+                ([b"/a/c/", &name[..]].concat(), node)
+            })
+            .collect();
+        for (path, _) in &dirs[..UNVEIL_MAX_VNODES] {
+            assert_eq!(unveil(p, path, b"r"), Ok(()));
+        }
+        assert_eq!(pr.ps_uvvcount.get() as usize, UNVEIL_MAX_VNODES);
+        assert_eq!(unveil(p, &dirs[128].0, b"r"), Err(Errno::E2BIG));
+        assert_eq!(unveil(p, &dirs[0].0, b"rw"), Err(Errno::E2BIG));
+        // A bad letter is told first.
+        assert_eq!(unveil(p, &dirs[0].0, b"z"), Err(Errno::EINVAL));
+        assert_eq!(access(p, &dirs[127].0, R), Ok(()));
+        assert_eq!(access(p, &dirs[128].0, R), Err(Errno::ENOENT));
+        unveil_destroy(pr);
+        assert!(
+            dirs.iter()
+                .all(|(_, i)| vnode_of(*i).is_none_or(|vp| vp.uvcount() == 0))
+        );
+
+        for i in 0..UNVEIL_MAX_NAMES {
+            let path = std::format!("/a/name{i}").into_bytes();
+            assert_eq!(unveil(p, &path, b"c"), Ok(()));
+        }
+        assert_eq!(pr.ps_uvncount.get() as usize, UNVEIL_MAX_NAMES);
+        assert_eq!(pr.ps_uvvcount.get(), 1);
+        assert_eq!(unveil(p, b"/a/name128", b"c"), Err(Errno::E2BIG));
+        assert_eq!(unveil(p, b"/a/name0", b"rc"), Err(Errno::E2BIG));
+        assert_eq!(unveil(p, b"/a", b"r"), Err(Errno::E2BIG));
+        // Every one of them is found, whatever its place among the others.
+        for i in 0..UNVEIL_MAX_NAMES {
+            let path = std::format!("/a/name{i}").into_bytes();
+            let create = LOCKPARENT | LOCKLEAF;
+            assert_eq!(look(p, &path, CREATE, create, CR), Ok(None));
+        }
+        unveil_destroy(pr);
+        assert_eq!(pr.ps_uvncount.get(), 0);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    #[test]
+    fn fork_copies_and_unmount_empties() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let before = usecounts();
+
+        assert_eq!(unveil(p, b"/a/c", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/a/b", b"w"), Ok(()));
+        assert_eq!(unveil_lock(p), Ok(()));
+
+        let child: ProcessRef<G> = process_alloc(2, ());
+        unveil_copy(pr, &child);
+        assert!(child.ps_uvdone.get());
+        assert!(child.ps_uvactive.get());
+        assert_eq!((child.ps_uvvcount.get(), child.ps_uvncount.get()), (2, 1));
+        assert_eq!((uvcounts()[C], uvcounts()[A]), (2, 2));
+        let slot = slot_of(&child, A).unwrap();
+        assert_eq!(unveil_namelookup(slot, b"b"), Some(UNVEIL_USERSET | W));
+        // The copies are the child's own: another flag in the parent is not the child's.
+        assert!(!unveil_add_name(
+            slot_of(pr, A).unwrap(),
+            b"b",
+            UNVEIL_USERSET | R
+        ));
+        assert_eq!(unveil_namelookup(slot, b"b"), Some(UNVEIL_USERSET | W));
+
+        // A process with nothing unveiled copies nothing but the lock.
+        let empty: ProcessRef<G> = process_alloc(3, ());
+        let grandchild: ProcessRef<G> = process_alloc(4, ());
+        empty.ps_uvdone.set(true);
+        unveil_copy(&empty, &grandchild);
+        assert!(grandchild.ps_uvdone.get());
+        assert!(!grandchild.ps_uvactive.get());
+        assert!(!grandchild.ps_uvpaths.is_set());
+
+        // Both processes on allprocess: unmount drops their unveils of /a/c.
+        let all = &TestGlue::tables().allprocess;
+        {
+            let mut w = klock::witness();
+            all.insert_head(&mut w, p.process_ref().as_pin());
+            all.insert_head(&mut w, child.as_pin());
+        }
+        let cvp = vnode_of(C).unwrap();
+        unveil_removevnode(cvp);
+        assert_eq!(cvp.uvcount(), 0);
+        for pr in [pr, &child] {
+            assert_eq!(unveil_lookup(cvp, pr), None);
+            assert_eq!(pr.ps_uvvcount.get(), 2, "the slot stays, empty");
+        }
+        // A vnode nobody unveiled: nothing to do.
+        unveil_removevnode(vnode_of(ROOT).unwrap());
+        {
+            let mut w = klock::witness();
+            all.remove(&mut w, &child);
+            all.remove(&mut w, pr);
+        }
+
+        unveil_destroy(&child);
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+        assert_eq!(usecounts(), before);
+    }
+
+    #[test]
+    fn find_cover_walks_up_to_the_nearest_unveil() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        assert_eq!(unveil(p, b"/", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/a/c", b"rw"), Ok(()));
+        let cvp = vnode_of(C).unwrap();
+        // The root has no cover; /a/c is covered by the root's slot (0).
+        assert_eq!(unveil_find_cover(vnode_of(ROOT).unwrap(), p), None);
+        assert_eq!(unveil_find_cover(cvp, p), Some(0));
+        assert_eq!(slot_of(pr, C).unwrap().cover(), Some(0));
+        // Interposing /a re-checks /a/c's cover: slot 2.
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        assert_eq!(slot_of(pr, C).unwrap().cover(), Some(2));
+        assert_eq!(unveil_find_cover(vnode_of(A).unwrap(), p), Some(0));
+        assert_eq!(slot_of(pr, ROOT).unwrap().cover(), None);
+        assert!(!any_locked());
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// The regress's `access`: the answers of access(2) for `R_OK`, `W_OK`, `X_OK` and `F_OK`
+    /// on a file unveiled with each set of permissions, "/" unveiled "rwxc". access(2) asks
+    /// unveil for `r`, and for `w` besides when it asks to write.
+    #[test]
+    fn the_regress_s_access_table() {
+        const TABLE: &[(&[u8], &[u8; 4])] = &[
+            (b"", b"----"),
+            (b"r", b"R-XF"),
+            (b"w", b"----"),
+            (b"x", b"----"),
+            (b"c", b"----"),
+            (b"rw", b"RWXF"),
+            (b"rx", b"R-XF"),
+            (b"rc", b"R-XF"),
+            (b"wx", b"----"),
+            (b"wc", b"----"),
+            (b"xc", b"----"),
+            (b"rwx", b"RWXF"),
+            (b"rwc", b"RWXF"),
+            (b"rxc", b"R-XF"),
+            (b"wxc", b"----"),
+            (b"rwxc", b"RWXF"),
+        ];
+        let (_g, p) = setup();
+        for &(permissions, want) in TABLE {
+            assert_eq!(unveil(p, b"/", b"rwxc"), Ok(()));
+            assert_eq!(unveil(p, b"/a/b", permissions), Ok(()));
+            // A directory's flags refuse as a name's do, but for "", which hides it.
+            assert_eq!(unveil(p, b"/a/c", permissions), Ok(()));
+            for (i, amode) in [4, 2, 1, 0].into_iter().enumerate() {
+                let refused = |e| if want[i] == b'-' { Err(e) } else { Ok(()) };
+                let hidden = if permissions.is_empty() {
+                    Errno::ENOENT
+                } else {
+                    Errno::EACCES
+                };
+                let at = std::format!("{permissions:?} {amode}");
+                assert_eq!(
+                    sys_access(p, up(0, b"/a/b"), amode),
+                    refused(Errno::EACCES),
+                    "{at}"
+                );
+                assert_eq!(
+                    sys_access(p, up(0, b"/a/c"), amode),
+                    refused(hidden),
+                    "{at}"
+                );
+            }
+            unveil_destroy(p.process());
+        }
+    }
+
+    /// Cases of the regress's `syscalls.c`: the unveils, then lookups with their answers.
+    #[test]
+    fn the_regress_s_system_calls() {
+        const NO: Result<(), Errno> = Err(Errno::ENOENT);
+        const DENIED: Result<(), Errno> = Err(Errno::EACCES);
+        type Unveils = &'static [(&'static [u8], &'static [u8])];
+        type Lookups = &'static [(&'static [u8], u8, Result<(), Errno>)];
+        const CASES: &[(&str, Unveils, Lookups)] = &[
+            (
+                "test_opendir",
+                &[(b"/a", b"rwxc")],
+                &[
+                    (b"/a", R, Ok(())),
+                    (b"/dev", R, NO),
+                    (b"//a/.", R, Ok(())),
+                    (b"//a/..", R, NO),
+                    (b"//a/c", R, Ok(())),
+                    (b"//a/c/../c", R, Ok(())),
+                    (b"//a/../../a/c", R, Ok(())),
+                    (b"//dev/console", R, NO),
+                    (b"/a/../../dev/console", R, NO),
+                ],
+            ),
+            (
+                "test_r",
+                &[(b"/a/b", b"r"), (b"/", b"")],
+                &[(b"/a/b", R, Ok(())), (b"/a/b", R | W, DENIED)],
+            ),
+            (
+                "test_rw",
+                &[(b"/a/b", b"rw"), (b"/", b"")],
+                &[(b"/a/b", R | W, Ok(())), (b"/a/b", R, Ok(()))],
+            ),
+            (
+                "test_x",
+                &[(b"/a/b", b"x"), (b"/", b"")],
+                &[(b"/a/b", R, DENIED), (b"/f", R | W, NO)],
+            ),
+            (
+                "test_noflags",
+                &[(b"/a/b", b"rwxc"), (b"/a", b"rwxc"), (b"/a", b"")],
+                &[(b"/a/c", R, NO), (b"/a/b", R | W, Ok(()))],
+            ),
+            (
+                "test_parent_dir",
+                &[(b"/a", b"rwxc"), (b"/a/c/d", b"")],
+                &[
+                    (b"/a/c/d", R, NO),
+                    (b"/a/c/d/..", R, Ok(())),
+                    (b"/a/c/d/../../b", R, Ok(())),
+                    (b"/a/c/d/../../../f", R, NO),
+                ],
+            ),
+            (
+                "test_slash",
+                &[(b"/bin", b"x"), (b"/", b"")],
+                &[(b"/", R, NO), (b"/f", R, NO)],
+            ),
+            (
+                "test_dotdotup",
+                &[(b"/a/c/d/hello", b"rwxc")],
+                &[(b"/a/c/d/../../../../f", R, NO), (b"/a/c/d", R, NO)],
+            ),
+            (
+                "test_intermediate_node",
+                &[(b"/", b"rx"), (b"/a/c", b"rwx")],
+                &[
+                    (b"/a", R, Ok(())),
+                    (b"/a", W, DENIED),
+                    (b"/a/c/d", W, Ok(())),
+                    (b"/a/c/..", W, DENIED),
+                    (b"/a/c/../b", R, Ok(())),
+                ],
+            ),
+            (
+                "test_noaccess_node",
+                &[(b"/", b"r"), (b"/a", b"rwc"), (b"/a/c", b"")],
+                &[
+                    (b"/a/b", W, Ok(())),
+                    (b"/a/c", R, NO),
+                    (b"/a/c/d", R, NO),
+                    (b"/a/c/../b", W, Ok(())),
+                    (b"/f", R, Ok(())),
+                    (b"/f", W, DENIED),
+                ],
+            ),
+        ];
+        let (_g, p) = setup();
+        for (name, unveils, lookups) in CASES {
+            for (path, permissions) in *unveils {
+                assert_eq!(unveil(p, path, permissions), Ok(()), "{name} {path:?}");
+            }
+            for (path, want, answer) in *lookups {
+                assert_eq!(access(p, path, *want), *answer, "{name} {path:?} {want:#x}");
+                assert_eq!(violated(p.process()), answer.is_err(), "{name} {path:?}");
+            }
+            unveil_destroy(p.process());
+        }
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// The regress's `unveil-unmount`: a file system in which a process unveiled something is
+    /// unmounted once the process is gone, and while it is still there; what it had unveiled
+    /// there stays hidden.
+    #[test]
+    fn an_unveil_does_not_keep_a_file_system_mounted() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let umount = another_thread(2);
+        let root = rootvnode::<G>().unwrap();
+        TestGlue::tables()
+            .allprocess
+            .insert_head(&mut klock::witness(), p.process_ref().as_pin());
+        /// One program of the regress: what it does before it exits.
+        type Program = fn(&'static T);
+        let programs: [(&str, Program); 6] = [
+            ("unveil-chdir", |p| {
+                assert_eq!(sys_chdir(p, up(0, b"/")), Ok(()));
+                assert_eq!(unveil(p, b"dev", b""), Ok(()));
+                assert_eq!(access(p, b"dev/f", R), Err(Errno::ENOENT));
+            }),
+            ("unveil-chroot", |p| {
+                assert_eq!(sys_chroot(p, up(0, b"/dev")), Ok(()));
+                assert_eq!(unveil(p, b"/", b""), Ok(()));
+                assert_eq!(access(p, b"/f", R), Err(Errno::ENOENT));
+                // The regress's process exits: its root goes with it.
+                vrele(p.fd().rdir().unwrap());
+                p.fd().set_rdir(None);
+            }),
+            ("unveil-perm", |p| {
+                assert_eq!(unveil(p, b"/dev/a", b""), Ok(()));
+                assert_eq!(access(p, b"/dev/a/b", R), Err(Errno::ENOENT));
+            }),
+            ("unveil-perm file", |p| {
+                assert_eq!(unveil(p, b"/dev/a/b", b"w"), Ok(()));
+                assert_eq!(access(p, b"/dev/a/b", R), Err(Errno::EACCES));
+                assert_eq!(unveil(p, b"/dev/nonexistent", b"r"), Ok(()));
+            }),
+            ("unveil-unlink", |p| {
+                assert_eq!(unveil(p, b"/dev/a", b"r"), Ok(()));
+                assert_eq!(unveil_lock(p), Ok(()));
+                assert_eq!(sys_unlink(p, up(0, b"/dev/a/b")), Err(Errno::EACCES));
+            }),
+            ("nested covers", |p| {
+                assert_eq!(unveil(p, b"/dev", b"r"), Ok(()));
+                assert_eq!(unveil(p, b"/dev/a/c", b"rw"), Ok(()));
+                assert_eq!(unveil(p, b"/dev/a/b", b"x"), Ok(()));
+                assert_eq!(unveil(p, b"/", b""), Ok(()));
+            }),
+        ];
+        for (name, program) in programs {
+            for exits in [true, false] {
+                let dev = testfs::vget_node(root.mount().unwrap(), DEV).unwrap();
+                let _ = crate::fs::vops::vop_unlock(dev);
+                let mp = mount_on(dev);
+                let in_use = pr.ps_uvncount.get();
+                assert_eq!(in_use, 0);
+                program(p);
+                if exits {
+                    unveil_destroy(pr);
+                }
+                assert_eq!(sys_unmount(umount, up(2, b"/dev"), 0), Ok(()), "{name}");
+                assert!(!mp.is_listed());
+                if !exits {
+                    // Its slots and names stay, under no directory: nothing of it is seen.
+                    assert!(pr.ps_uvvcount.get() > 0);
+                    assert_eq!(access(p, b"/a/b", R), Err(Errno::ENOENT), "{name}");
+                    assert_eq!(access(p, b"/dev/console", R), Err(Errno::ENOENT));
+                }
+                unveil_destroy(pr);
+                pr.ps_uvdone.set(false);
+                assert_eq!((pr.ps_uvvcount.get(), pr.ps_uvncount.get()), (0, 0));
+                assert_eq!(uvcounts(), [0; N], "{name}");
+            }
+        }
+        TestGlue::tables()
+            .allprocess
+            .remove(&mut klock::witness(), pr);
+    }
+
+    /// An `unveil(2)` that works the covers out again after an unmount emptied a slot
+    /// (docs/OPENBSD_BUGS.md 721: the C hands the slot's NULL vnode to `unveil_find_cover`,
+    /// which reads its flags).
+    #[test]
+    fn an_emptied_slot_has_no_cover_to_look_for() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let umount = another_thread(2);
+        let all = &TestGlue::tables().allprocess;
+        all.insert_head(&mut klock::witness(), p.process_ref().as_pin());
+        let dev = testfs::vget_node(rootvnode::<G>().and_then(Vnode::mount).unwrap(), DEV).unwrap();
+        let _ = crate::fs::vops::vop_unlock(dev);
+        let _ = mount_on(dev);
+
+        assert_eq!(unveil(p, b"/dev/a", b"r"), Ok(()));
+        assert_eq!(slots(pr)[0].cover(), None);
+        assert_eq!(sys_unmount(umount, up(2, b"/dev"), 0), Ok(()));
+        assert!(slots(pr)[0].uv_vp.is_none());
+        // Covered by nothing either: the emptied slot is one to re-check.
+        assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/", b"x"), Ok(()));
+        let covers: Vec<UvIdx> = slots(pr).iter().map(Unveil::cover).collect();
+        assert_eq!(covers, [None, Some(2), None]);
+        assert_eq!(access(p, b"/a/b", R), Ok(()));
+        assert_eq!(access(p, b"/dev/console", X), Ok(()));
+        all.remove(&mut klock::witness(), pr);
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// A `chroot(2)`ed process whose current directory is outside its root
+    /// (docs/OPENBSD_BUGS.md 720): the walk for a cover ends at the system's root, where the
+    /// C's goes round for ever.
+    #[test]
+    fn a_directory_outside_the_root_has_no_cover() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        assert_eq!(sys_chdir(p, up(0, b"/a/c")), Ok(()));
+        assert_eq!(sys_chroot(p, up(0, b"/dev")), Ok(()));
+        assert_eq!(unveil(p, b".", b"r"), Ok(()));
+        assert_eq!(slots(pr)[0].cover(), None);
+        assert_eq!(access(p, b"d", R), Ok(()));
+        assert_eq!(access(p, b"d", W), Err(Errno::EACCES));
+        assert_eq!(access(p, b"../b", R), Err(Errno::ENOENT));
+        assert_eq!(access(p, b"/console", R), Err(Errno::ENOENT));
+        // The new root, unveiled, covers what is beneath it and nothing outside.
+        assert_eq!(unveil(p, b"/", b"r"), Ok(()));
+        assert_eq!(slots(pr)[0].cover(), None);
+        assert_eq!(access(p, b"/console", R), Ok(()));
+        assert_eq!(access(p, b"/../console", R), Ok(()));
+        assert_eq!(access(p, b"../b", R), Err(Errno::ENOENT));
+        unveil_destroy(pr);
+        assert_eq!(uvcounts(), [0; N]);
+        vrele(p.fd().rdir().unwrap());
+        p.fd().set_rdir(None);
+    }
+
+    /// Two directories that change places between two `unveil(2)`s cover each other
+    /// (docs/OPENBSD_BUGS.md 722): a lookup under either ends, and sees nothing; the C goes
+    /// from one to the other for ever.
+    #[test]
+    fn a_ring_of_covers_ends() {
+        let (_g, p) = setup();
+        let pr = p.process();
+        let other = another_thread(2);
+        let outer = tree_add(b"outer", ROOT, Kind::Dir, None);
+        let inner = tree_add(b"inner", outer, Kind::Dir, None);
+        tree_add(b"file", outer, Kind::Reg, None);
+
+        assert_eq!(unveil(p, b"/outer/x", b"r"), Ok(()));
+        assert_eq!(unveil(p, b"/outer/inner/y", b"r"), Ok(()));
+        let covers =
+            |pr: &Process<G>| -> Vec<UvIdx> { slots(pr).iter().map(Unveil::cover).collect() };
+        assert_eq!(covers(pr), [None, Some(0)]);
+        // Another process turns /outer/inner into /inner/outer.
+        let rename = |from: &[u8], to: &[u8]| sys_rename(other, up(2, from), up(3, to));
+        assert_eq!(rename(b"/outer/inner", b"/inner"), Ok(()));
+        assert_eq!(rename(b"/outer", b"/inner/outer"), Ok(()));
+        for i in [outer, inner] {
+            crate::fs::cache::cache_purge(vnode_of(i).unwrap());
+        }
+        // The next slot has no cover, as slot 0, which is worked out again; slot 1 is not.
+        assert_eq!(unveil(p, b"/a/w", b"r"), Ok(()));
+        assert_eq!(covers(pr), [Some(1), Some(0), None]);
+
+        assert_eq!(access(p, b"/inner/outer/file", R), Err(Errno::ENOENT));
+        assert!(violated(pr));
+        assert_eq!(access(p, b"/inner", R), Err(Errno::ENOENT));
+        // A slot of the ring that says something still decides.
+        assert_eq!(unveil(p, b"/inner", b"r"), Ok(()));
+        assert_eq!(access(p, b"/inner/outer/file", R), Ok(()));
+        assert_eq!(access(p, b"/inner/outer/file", W), Err(Errno::EACCES));
+        unveil_destroy(pr);
+        assert_eq!(vnode_of(outer).map(Vnode::uvcount), Some(0));
+        assert_eq!(uvcounts(), [0; N]);
+    }
+
+    /// Marsaglia's xorshift64.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn pick<V: Copy>(&mut self, from: &[V]) -> V {
+            from[self.below(from.len())]
+        }
+    }
+
+    /// unveil(2) as its manual page tells it, over the test file system's tree and with no
+    /// table, no covers and no match: an unveiled name decides for itself; anything else is
+    /// the nearest unveiled directory's at or above it.
+    #[derive(Clone, Default)]
+    struct Model {
+        /// The directories in the table, with their flags once they are unveiled themselves.
+        dirs: BTreeMap<usize, Option<u8>>,
+        /// The names, by directory.
+        names: BTreeMap<(usize, Vec<u8>), u8>,
+    }
+
+    /// What a path leads to: the directory, the last component's name, the node if there is
+    /// one.
+    type Found = (usize, Vec<u8>, Option<usize>);
+
+    impl Model {
+        /// Follows `path` from the directory `cwd`; a missing last component is found with no
+        /// node.
+        fn resolve(cwd: usize, path: &[u8]) -> Result<Found, Errno> {
+            let split = |path: &[u8]| -> VecDeque<Vec<u8>> {
+                path.split(|&c| c == b'/')
+                    .filter(|c| !c.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            };
+            let mut at = if path[0] == b'/' { ROOT } else { cwd };
+            let mut todo = split(path);
+            let mut found = (at, b"/".to_vec(), Some(at));
+            while let Some(name) = todo.pop_front() {
+                let dir = testfs::tree_node(at).unwrap();
+                if !matches!(dir.kind, Kind::Dir) {
+                    return Err(Errno::ENOTDIR);
+                }
+                let node = match &name[..] {
+                    b"." => Some(at),
+                    b".." => Some(dir.parent),
+                    name => testfs::tree_find(at, name),
+                };
+                match node.map(|i| (i, testfs::tree_node(i).unwrap().kind)) {
+                    None if todo.is_empty() => return Ok((at, name, None)),
+                    None => return Err(Errno::ENOENT),
+                    Some((_, Kind::Lnk(target))) => {
+                        if target[0] == b'/' {
+                            at = ROOT;
+                        }
+                        let mut path = split(target);
+                        path.append(&mut todo);
+                        todo = path;
+                    }
+                    Some((i, _)) => {
+                        found = (at, name, Some(i));
+                        at = i;
+                    }
+                }
+            }
+            Ok(found)
+        }
+
+        /// What `unveil(path, permissions)` does.
+        fn unveil(&mut self, found: Result<Found, Errno>, permissions: &[u8]) -> Result<(), Errno> {
+            let (dir, name, node) = found?;
+            let mut flags = UNVEIL_USERSET;
+            for c in permissions {
+                flags |= match c {
+                    b'r' => R,
+                    b'w' => W,
+                    b'x' => X,
+                    b'c' => CR,
+                    _ => return Err(Errno::EINVAL),
+                };
+            }
+            match node.filter(|&i| Self::is_dir(i)) {
+                Some(i) => {
+                    self.dirs.insert(i, Some(flags));
+                }
+                None => {
+                    self.dirs.entry(dir).or_insert(None);
+                    self.names.insert((dir, name), flags);
+                }
+            }
+            Ok(())
+        }
+
+        fn is_dir(i: usize) -> bool {
+            matches!(testfs::tree_node(i).unwrap().kind, Kind::Dir)
+        }
+
+        /// Whether a lookup that found `found` may have `want`.
+        fn allows(&self, found: &Found, want: u8) -> Result<(), Errno> {
+            if self.dirs.is_empty() {
+                return Ok(());
+            }
+            let (dir, name, node) = found;
+            let mut at = match *node {
+                Some(i) if Self::is_dir(i) => i,
+                _ => {
+                    if let Some(flags) = self.names.get(&(*dir, name.clone())) {
+                        return if want & !flags == 0 {
+                            Ok(())
+                        } else {
+                            Err(Errno::EACCES)
+                        };
+                    }
+                    *dir
+                }
+            };
+            loop {
+                if let Some(Some(flags)) = self.dirs.get(&at) {
+                    return if want & !flags == 0 {
+                        Ok(())
+                    } else if flags & UNVEIL_MASK != 0 {
+                        Err(Errno::EACCES)
+                    } else {
+                        Err(Errno::ENOENT)
+                    };
+                }
+                if at == ROOT {
+                    return Err(Errno::ENOENT);
+                }
+                at = testfs::tree_node(at).unwrap().parent;
+            }
+        }
+
+        /// The process's table is what the model says: the slots, their flags, their names
+        /// and their covers.
+        fn is_table_of(&self, pr: &Process<G>) {
+            assert_eq!(pr.ps_uvactive.get(), !self.dirs.is_empty());
+            assert_eq!(slots(pr).len(), self.dirs.len());
+            assert_eq!(pr.ps_uvncount.get() as usize, self.names.len());
+            for (&dir, &flags) in &self.dirs {
+                let uv = slot_of(pr, dir).unwrap();
+                assert_eq!(uv.uv_flags.get(), flags.unwrap_or(0));
+                let mut at = dir;
+                let mut cover = None;
+                while at != ROOT && cover.is_none() {
+                    at = testfs::tree_node(at).unwrap().parent;
+                    cover = self.dirs.contains_key(&at).then_some(at);
+                }
+                let of = slot(pr, uv.cover()).and_then(|uv| uv.uv_vp.get());
+                let of = of.map(|vp| testfs::node_of(vp).unwrap().idx);
+                assert_eq!(of, cover, "the cover of {dir}");
+            }
+            for ((dir, name), &flags) in &self.names {
+                let uv = slot_of(pr, *dir).unwrap();
+                assert_eq!(unveil_namelookup(uv, name), Some(flags));
+            }
+        }
+    }
+
+    /// Random unveils, lookups, creations, changes of directory and forks: every answer and
+    /// every table is the model's.
+    #[test]
+    fn random_unveils_answer_as_the_manual_page() {
+        const COMPONENTS: &[&[u8]] = &[
+            b"a", b"a", b"b", b"c", b"c", b"d", b"f", b"dev", b"console", b"lnk", b"abs", b"new",
+            b".", b"..", b"..",
+        ];
+        const PERMISSIONS: &[&[u8]] = &[
+            b"", b"r", b"r", b"w", b"x", b"c", b"rw", b"rx", b"wc", b"rwx", b"rwxc", b"q",
+        ];
+        const DIRS: &[usize] = &[ROOT, A, C, D, DEV];
+        let (_g, p) = setup();
+        crate::testutil::set_copy_kernel(true);
+        let pr = p.process();
+        let root = rootvnode::<G>().and_then(Vnode::mount).unwrap();
+        let mut rng = Rng(0x9a_5eed);
+        let mut answers = BTreeMap::new();
+        let mut cwd = ROOT;
+        for round in 0..300 {
+            let mut model = Model::default();
+            let mut children: Vec<(ProcessRef<G>, Model)> = Vec::new();
+            for _ in 0..40 {
+                let mut path = Vec::new();
+                for i in 0..1 + rng.below(5) {
+                    if i > 0 || rng.below(3) > 0 {
+                        path.push(b'/');
+                    }
+                    path.extend_from_slice(rng.pick(COMPONENTS));
+                }
+                let found = Model::resolve(cwd, &path);
+                let at = std::format!(
+                    "round {round}: {} from {cwd}",
+                    std::string::String::from_utf8_lossy(&path)
+                );
+                match rng.below(16) {
+                    0..=4 => {
+                        let permissions = rng.pick(PERMISSIONS);
+                        let want = model.unveil(found, permissions);
+                        assert_eq!(unveil(p, &path, permissions), want, "unveil {at}");
+                        model.is_table_of(pr);
+                    }
+                    5 => {
+                        cwd = rng.pick(DIRS);
+                        let vp = testfs::vget_node(root, cwd).unwrap();
+                        let _ = crate::fs::vops::vop_unlock(vp);
+                        vrele(p.fd().replace_cdir(Some(vp)).unwrap());
+                    }
+                    6 if children.len() < 2 => {
+                        let child: ProcessRef<G> = process_alloc(100, ());
+                        unveil_copy(pr, &child);
+                        children.push((child, model.clone()));
+                    }
+                    7 | 8 if !path.ends_with(b".") => {
+                        // As open(2) with O_CREAT looks its path up.
+                        let want = found.and_then(|found| {
+                            if found.0 == D && found.2.is_none() {
+                                return Err(Errno::EACCES);
+                            }
+                            model.allows(&found, CR | W).map(|()| found.2)
+                        });
+                        let flags = FOLLOW | LOCKPARENT | LOCKLEAF;
+                        assert_eq!(look(p, &path, CREATE, flags, CR | W), want, "create {at}");
+                    }
+                    _ => {
+                        let flags = rng.below(16) as u8;
+                        let want = found.and_then(|found| match found.2 {
+                            None => Err(Errno::ENOENT),
+                            node => model.allows(&found, flags).map(|()| node),
+                        });
+                        let got = look(p, &path, LOOKUP, FOLLOW, flags);
+                        assert_eq!(got, want, "{flags:#x} {at}");
+                        *answers.entry(got.err().map(|e| e as i32)).or_insert(0) += 1;
+                    }
+                }
+            }
+            model.is_table_of(pr);
+            unveil_destroy(pr);
+            for (child, model) in children {
+                model.is_table_of(&child);
+                unveil_destroy(&child);
+            }
+            assert_eq!(uvcounts(), [0; N]);
+        }
+        // Every kind of answer came up often enough to mean something.
+        for e in [None, Some(Errno::EACCES), Some(Errno::ENOENT)] {
+            let n = answers.get(&e.map(|e| e as i32)).copied().unwrap_or(0);
+            assert!(n > 100, "{answers:?}");
+        }
+        crate::testutil::set_copy_kernel(false);
     }
 }
 /* </TESTS> */

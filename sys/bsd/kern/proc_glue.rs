@@ -130,14 +130,14 @@
 //!
 //! ## Redesign
 //! - LZ's `Cell<*const T>` members of `struct process`/`struct proc` (`ps_fd`, `ps_opptr`,
-//!   `p_fd`, `ps_uvpaths`) are `hal::ds::link::PtrWord`s (an address, read and
-//!   dereferenced by the legacy code as before); `ps_textvp` and `s_ttyvp` (and `s_ttyp`
-//!   until N4.7b, when it became the kernel `Session`'s counted handle and `pgrp_destroy`
-//!   went with it), whose targets the legacy code treats as `'static`, were
-//!   `hal::ds::link::Link`s, read without `unsafe`, until N5.3 made them the kernel's
-//!   (`Process::textvp`, `Session::ttyvp`); the plain members are atomic words with LZ's
-//!   `get()`/`set()` ([`ItimerWord`], [`IsizeWord`]), so every value is `Send` and `Sync`
-//!   without a premise, as a pooled kernel object requires.
+//!   `p_fd`) were `hal::ds::link::PtrWord`s (an address, read and dereferenced by the legacy
+//!   code as before) until each became the kernel's (`ps_uvpaths`, the last, at N8.9a);
+//!   `ps_textvp` and `s_ttyvp` (and `s_ttyp` until N4.7b, when it became the kernel
+//!   `Session`'s counted handle and `pgrp_destroy` went with it), whose targets the legacy
+//!   code treats as `'static`, were `hal::ds::link::Link`s, read without `unsafe`, until N5.3
+//!   made them the kernel's (`Process::textvp`, `Session::ttyvp`); the plain members are
+//!   atomic words with LZ's `get()`/`set()` ([`ItimerWord`]), so every value is `Send` and
+//!   `Sync` without a premise, as a pooled kernel object requires.
 //! - N4.5b: `ps_sigacts`, `p_sigstk` and `p_sigval` are `kernel::proc`'s own members
 //!   (`kernel::sig`); the glue gives the signals `exit1`, the core dump and the machine's
 //!   `sendsig`, `signotify`, `PROC_STACK` and `TCB_GET`.
@@ -148,14 +148,14 @@
 use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
-use core::sync::atomic::{AtomicI64, AtomicIsize, Ordering};
+use core::sync::atomic::{AtomicI64, Ordering};
 
-use hal::ds::link::{Link, PtrWord};
+use hal::ds::link::Link;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::Witness;
 use kernel::proc::{
-    I32Word, Placed, ProcGlue, ProcTables, StaticOrPooled, UsizeWord, pgfind as k_pgfind,
-    prfind as k_prfind, tfind as k_tfind, tfind_user as k_tfind_user, zombiefind as k_zombiefind,
+    Placed, ProcGlue, ProcTables, StaticOrPooled, pgfind as k_pgfind, prfind as k_prfind,
+    tfind as k_tfind, tfind_user as k_tfind_user, zombiefind as k_zombiefind,
 };
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
@@ -210,27 +210,6 @@ impl ItimerWord {
     }
 }
 
-/// An `ssize_t` member (`ps_uvvcount`).
-#[derive(Debug, Default)]
-pub struct IsizeWord(AtomicIsize);
-
-impl IsizeWord {
-    /// `v`.
-    pub const fn new(v: isize) -> Self {
-        Self(AtomicIsize::new(v))
-    }
-
-    /// The value.
-    pub fn get(&self) -> isize {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    /// Stores `v`.
-    pub fn set(&self, v: isize) {
-        self.0.store(v, Ordering::Relaxed);
-    }
-}
-
 /// The members of `struct process` of `bsd`'s subsystems; a process dereferences to them
 /// (`ps_textvp` is the kernel's `Process::textvp` since N5.3).
 pub struct BsdProcessG {
@@ -238,15 +217,6 @@ pub struct BsdProcessG {
     pub ps_realit_to: Timeout,
     /// \[m\] `ps_timer[ITIMER_REAL]`, \[T\] `ps_timer[ITIMER_VIRTUAL, ITIMER_PROF]`.
     pub ps_timer: [ItimerWord; 3],
-    /// `ps_uvpaths`: unveil vnodes and names (`kern_unveil.rs`'s table, null until the first
-    /// `unveil(2)`).
-    pub ps_uvpaths: PtrWord<crate::kern::kern_unveil::Unveil>,
-    /// `ps_uvvcount`: count of unveil vnodes held.
-    pub ps_uvvcount: IsizeWord,
-    /// `ps_uvncount`: count of unveil names allocated.
-    pub ps_uvncount: UsizeWord,
-    /// `ps_uvdone`: no more unveil is permitted.
-    pub ps_uvdone: I32Word,
 }
 
 impl BsdProcessG {
@@ -255,10 +225,6 @@ impl BsdProcessG {
         Self {
             ps_realit_to: Timeout::zeroed(),
             ps_timer: [const { ItimerWord::new() }; 3],
-            ps_uvpaths: PtrWord::new(),
-            ps_uvvcount: IsizeWord::new(0),
-            ps_uvncount: UsizeWord::new(0),
-            ps_uvdone: I32Word::new(0),
         }
     }
 }
@@ -578,16 +544,6 @@ impl ProcGlue for BsdProcGlue {
         );
     }
 
-    /// The unveils copied.
-    fn process_forked(parent: &Process, child: &Process) {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            crate::kern::kern_unveil::tests::both_copy(parent, child);
-            return;
-        }
-        crate::kern::kern_unveil::unveil_copy(parent, child);
-    }
-
     fn pledge_sysctl(p: &Proc, mib: &[i32], new: usize) -> Result<(), Errno> {
         crate::kern::kern_pledge::pledge_sysctl(p, mib, new)
     }
@@ -620,50 +576,6 @@ impl ProcGlue for BsdProcGlue {
         crate::kern::kern_pledge::checkzoneinfopath(path)
     }
 
-    fn unveil_start_relative(
-        p: &Proc,
-        ni: &mut crate::sys::namei::Nameidata<'_>,
-        dp: &'static crate::sys::vnode::Vnode,
-    ) {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            crate::kern::kern_unveil::tests::both_start(p, ni, dp);
-            return;
-        }
-        crate::kern::kern_unveil::unveil_start_relative(p, ni, dp);
-    }
-
-    fn unveil_check_component(
-        p: &Proc,
-        ni: &mut crate::sys::namei::Nameidata<'_>,
-        dp: &'static crate::sys::vnode::Vnode,
-    ) {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            crate::kern::kern_unveil::tests::both_component(p, ni, dp);
-            return;
-        }
-        crate::kern::kern_unveil::unveil_check_component(p, ni, dp);
-    }
-
-    fn unveil_check_final(
-        p: &Proc,
-        ni: &mut crate::sys::namei::Nameidata<'_>,
-    ) -> Result<(), Errno> {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            return crate::kern::kern_unveil::tests::both_final(p, ni);
-        }
-        crate::kern::kern_unveil::unveil_check_final(p, ni)
-    }
-
-    fn unveil_state(pr: &Process) -> kernel::proc::UnveilState {
-        kernel::proc::UnveilState {
-            paths: !pr.g.ps_uvpaths.get().is_null(),
-            done: pr.g.ps_uvdone.get() != 0,
-        }
-    }
-
     fn pledge_chown(
         p: &Proc,
         uid: crate::sys::types::Uid,
@@ -688,35 +600,6 @@ impl ProcGlue for BsdProcGlue {
         optname: i32,
     ) -> Result<(), Errno> {
         crate::kern::kern_pledge::pledge_sockopt(p, set, pr, level, optname)
-    }
-
-    fn unveil_add(
-        p: &Proc,
-        ni: &crate::sys::namei::Nameidata<'_>,
-        permissions: &[u8],
-    ) -> Result<(), Errno> {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            return crate::kern::kern_unveil::tests::both_add(p, ni, permissions);
-        }
-        crate::kern::kern_unveil::unveil_add(p, ni, permissions)
-    }
-
-    fn unveil_removevnode(vp: &'static crate::sys::vnode::Vnode) {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            crate::kern::kern_unveil::tests::both_remove(vp);
-            return;
-        }
-        crate::kern::kern_unveil::unveil_removevnode(vp);
-    }
-
-    fn unveil_set_done(pr: &Process) {
-        pr.g.ps_uvdone.set(1);
-    }
-
-    fn unveil_clear_done(pr: &Process) {
-        pr.g.ps_uvdone.set(0);
     }
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
@@ -796,15 +679,6 @@ impl ProcGlue for BsdProcGlue {
     fn spc_runtime() -> kernel::time::clock::Timespec {
         Machine::ci_schedstate(curcpu()).spc_runtime.get()
     }
-
-    fn unveil_destroy(pr: &Process) {
-        #[cfg(test)]
-        if crate::kern::kern_unveil::tests::shadowed() {
-            crate::kern::kern_unveil::tests::both_destroy(pr);
-            return;
-        }
-        crate::kern::kern_unveil::unveil_destroy(pr);
-    }
 }
 
 /// `procinit()`: the hash tables and pools (`maxthread / 4`, `maxprocess / 4` chains). A host
@@ -852,28 +726,6 @@ pub fn process_ref(pr: &Process) -> ProcessRef {
     match PoolArc::from_ref(pr) {
         Some(a) => StaticOrPooled::Pooled(a),
         None => crate::kern::subr_prf::panic(format_args!("process_ref: not a process")),
-    }
-}
-
-/// `LIST_FOREACH(pr, &allprocess, ps_list)` for a holder of the kernel lock whose work on a
-/// process may sleep (`vrele`): `pick` chooses under the lock's reader (it must not sleep),
-/// `work` runs on the chosen process (counted) without it; the walk then starts again from
-/// the head, so `pick` must refuse a process `work` already changed. Where the C keeps its
-/// place in the list across the sleep, which another CPU may have changed meanwhile.
-pub fn allprocess_rescan(mut pick: impl FnMut(&Process) -> bool, mut work: impl FnMut(&Process)) {
-    loop {
-        let next = {
-            let r = hal::sync::klock::reader();
-            proc_tables()
-                .allprocess
-                .iter(&r)
-                .find(|pr| pick(pr))
-                .map(process_ref)
-        };
-        let Some(pr) = next else {
-            return;
-        };
-        work(&pr);
     }
 }
 
@@ -1208,6 +1060,10 @@ mod tests {
         // Timeout itself in kernel::proc's Session (120: its queue entry, its lock's key and a
         // counted argument) where bsd's was a 32-byte name of one, kept in timeoutpl. No order
         // of the fields saves any of it: every member is a multiple of 8 but three words.
+        // N8.9a (unveil(2) into the kernel): processpl 1536 -> 1560, ps_uvpaths an owned array
+        // in a set-once cell of kernel::proc's Process (48: its address, length, malloc type
+        // and allocator, the cell's state) where the glue's word was (8); the counts and flags
+        // beside it shrank to two u32s and two bytes (from two words and an int).
         let _g = setup();
         crate::kern::kern_descrip::filedesc_init();
         let t = proc_tables();
@@ -1250,7 +1106,7 @@ mod tests {
         assert_eq!(
             sizes,
             [
-                ("processpl", 1536),
+                ("processpl", 1560),
                 ("pgrppl", 136),
                 ("sessionpl", 248),
                 ("filepl", 176),
@@ -1272,17 +1128,6 @@ mod tests {
         assert!(ptr::eq(&*found, pr));
         assert!(prfind_ref(78).is_none());
         assert!(StaticOrPooled::ptr_eq(&process_ref(pr), &found));
-        // The walk that may sleep: `work` runs without the reader, `pick` refuses what
-        // `work` changed.
-        let seen = core::cell::Cell::new(0);
-        allprocess_rescan(
-            |p| p.ps_pid == 77 && seen.get() == 0,
-            |p| {
-                assert_eq!(p.ps_pid, 77);
-                seen.set(seen.get() + 1);
-            },
-        );
-        assert_eq!(seen.get(), 1);
         drop(found);
         unlink(pr);
         kernel_unlock();

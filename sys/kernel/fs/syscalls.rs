@@ -75,10 +75,9 @@
 //! `VOP_UNLOCK`, `dofstatat` around `namei`..`vput`, `__realpath` around `vfs_getcwd_common`
 //! and around `namei`..`vrele`); every other row runs under the lock `mi_syscall` takes.
 //!
-//! What is still `bsd`'s, through the glues (bridges.toml): the unveil table and pledge's
-//! checks (`ProcGlue::unveil_add`, `unveil_removevnode`, `unveil_set_done`, `pledge_chown`,
-//! `unveil_state`; `FileGlue::pledge_flock`, N8), a vnode file's operations and object
-//! (`FileGlue::vnode_file`, N8 with `Data`), the device switch (`spec::Devsw`, N7).
+//! What is still `bsd`'s, through the glues (bridges.toml): pledge's checks
+//! (`ProcGlue::pledge_chown`, `FileGlue::pledge_flock`, N8), a vnode file's operations and
+//! object (`FileGlue::vnode_file`, N8 with `Data`), the device switch (`spec::Devsw`, N7).
 //!
 //! ## Deviations
 //! - N4.2 (`kernel::proc::cred`): `access(2)`/`faccessat(2)` give the thread a placed copy of its
@@ -127,10 +126,9 @@
 //!   `pipe_file`/`kqueue_file` shape: the operations and the object, `bsd`'s `vnops` and
 //!   `BsdFileData::vnode` until `Data` is the kernel's, N8); read back through
 //!   `FileGlue::vnode_of`.
-//! - The unveil and pledge calls stay `bsd`'s (`kern_unveil.c`, `kern_pledge.c`, N8): four
-//!   `ProcGlue` legs called at the C's points (`pledge_chown` in the `chown` family,
-//!   `unveil_add` in `unveil(2)`, `unveil_removevnode` in `dounmount_leaf`, `unveil_set_done`
-//!   for `unveil(NULL, NULL)`), `ps_uvdone` read through `ProcGlue::unveil_state`.
+//! - The pledge calls stay `bsd`'s (`kern_pledge.c`, N8): `ProcGlue::pledge_chown`, called at
+//!   the C's points in the `chown` family. unveil's are [`super::unveil`]'s (N8.9a), called
+//!   directly: `unveil_add` in `unveil(2)`, `unveil_removevnode` in `dounmount_leaf`.
 //! - `truncate(2)`, `ftruncate(2)` and `dotruncate` take the thread pinned: the
 //!   `RLIMIT_FSIZE` overrun's `psignal(p, SIGXFSZ)` signals a pinned thread (`kernel::sig`).
 //! - `dounmount`'s work list (`SLIST_HEAD(, mount) mplist`) is a `hal::ds::list::List` of the
@@ -199,6 +197,7 @@ use super::namei::{
 use super::spec::{D_TTY, devsw};
 use super::subr::{vattr_null, vfs_getvfs, vgone, vinvalbuf, vnoperm, vput, vref, vrele};
 use super::sync::vfs_allocate_syncvnode;
+use super::unveil::{unveil_add, unveil_removevnode};
 use super::vnode::{
     GETCWD_CHECK_ACCESS, LK_EXCLUSIVE, LK_RETRY, REVOKEALL, V_SAVE, VA_UTIMES_CHANGE,
     VA_UTIMES_NULL, VALIASED, VBAD, VBLK, VCHR, VDIR, VEXEC, VLNK, VNOVAL, VREAD, VREG, VROOT,
@@ -642,7 +641,7 @@ pub fn dounmount_leaf<G: ProcGlue>(
     // Before calling file system unmount, make sure all unveils to vnodes in here are
     // dropped.
     for vp in mp.vnodes() {
-        G::unveil_removevnode(vp);
+        unveil_removevnode(vp);
     }
 
     let mut error = if mp.flag() & MNT_RDONLY != 0 {
@@ -1026,8 +1025,8 @@ pub fn sys___realpath<G: ProcGlue>(
     error
 }
 
-/// `unveil(path, permissions)`: unveils a path to the process (`kern_unveil.c`'s table,
-/// `bsd`'s until N8, through the glue); both NULL forbids any further `unveil`.
+/// `unveil(path, permissions)`: unveils a path to the process ([`super::unveil`]); both NULL
+/// forbids any further `unveil`.
 pub fn sys_unveil<G: ProcGlue>(
     p: &Thread<G>,
     path: UserPtr<u8>,
@@ -1036,11 +1035,11 @@ pub fn sys_unveil<G: ProcGlue>(
     let pr = p.process();
 
     if path.is_null() && permissions.is_null() {
-        G::unveil_set_done(pr);
+        pr.ps_uvdone.set(true);
         return Ok(());
     }
 
-    if G::unveil_state(pr).done {
+    if pr.ps_uvdone.get() {
         return Err(Errno::EPERM);
     }
 
@@ -1113,7 +1112,7 @@ fn unveil_path<G: ProcGlue>(
     }
 
     let error = if allow {
-        G::unveil_add(p, &nd, permissions)
+        unveil_add(p, &nd, permissions)
     } else {
         Err(Errno::EPERM)
     };
@@ -3051,6 +3050,7 @@ mod tests {
         self, A, ABS, B, C, D, DEV, DISK, F, LNK, ROOT, S, TEST_DATASIZE, TTY, TestFiles, TestGlue,
         test_thread, tree_find, usecounts, vnode_in,
     };
+    use crate::fs::unveil::unveil_destroy;
     use crate::proc::cred::Ucred;
     use crate::testutil::{self, TestFileData, USER_BASE};
 
@@ -3709,14 +3709,15 @@ mod tests {
         assert!(mp.is_listed());
         assert!(mp.syncer().is_some());
         close(p, fd);
-        let _ = testutil::file_log();
+        // An unveil of the process's inside it, which goes.
+        let _ = listed(p);
+        on_allprocess(p);
+        assert_eq!(sys_unveil(p, path(b"/a"), up(2, b"rw")), Ok(()));
+        assert_eq!(sys_unveil(p, path(b"/a/a/b"), up(2, b"r")), Ok(()));
         let syncs = testfs::SYNCS.load(Ordering::SeqCst);
         assert_eq!(sys_unmount(p, path(b"/a"), 0), Ok(()));
-        assert!(
-            testutil::file_log()
-                .iter()
-                .any(|l| l == "unveil_removevnode")
-        );
+        assert_eq!(sys_access(p, path(b"/a"), 0), Err(Errno::ENOENT));
+        unveil_destroy(p.process());
         assert!(testfs::SYNCS.load(Ordering::SeqCst) > syncs);
         assert!(!mp.is_listed());
         assert!(a.mountedhere().is_none());
@@ -4728,57 +4729,41 @@ mod tests {
     /// EPERM after (:968-969); EINVAL for a path shorter than 2 bytes with its NUL; "/" and
     /// "//" looked up (LOOKUP), any other name for creation (CREATE, the parent); EPERM when
     /// neither the file nor its directory gives any access (:1018-1036); the unveil added
-    /// with the permissions; every reference released.
+    /// with the permissions; every reference of the lookup released, the slots' kept.
     #[test]
     fn unveil_adds_what_the_lookup_found_and_ends_on_null_null() {
         let (_g, p) = test_thread();
         let _ = listed(p);
+        let pr = p.process();
         let perms = up(2, b"rw");
         let before = usecounts();
-        let _ = testutil::file_log();
+        // The directories in the table and the names, after each call.
+        let table = || (pr.ps_uvvcount.get(), pr.ps_uvncount.get());
+        let kept = |i: usize| usecounts()[i] - before[i];
         assert_eq!(sys_unveil(p, path(b"/a"), perms), Ok(()));
-        let log = testutil::file_log();
-        assert!(
-            log.iter().any(|l| l == "unveil_add vp=true dvp=true rw"),
-            "{log:?}"
-        );
+        assert_eq!((table(), kept(A), kept(ROOT)), ((1, 0), 1, 0));
         assert_eq!(sys_unveil(p, path(b"/"), perms), Ok(()));
-        assert!(
-            testutil::file_log()
-                .iter()
-                .any(|l| l == "unveil_add vp=true dvp=false rw")
-        );
+        assert_eq!((table(), kept(A), kept(ROOT)), ((2, 0), 1, 1));
         assert_eq!(sys_unveil(p, path(b"//"), perms), Ok(()));
-        assert!(
-            testutil::file_log()
-                .iter()
-                .any(|l| l == "unveil_add vp=true dvp=false rw")
-        );
+        assert_eq!((table(), kept(A), kept(ROOT)), ((2, 0), 1, 1));
         assert_eq!(sys_unveil(p, path(b"/a/new"), perms), Ok(()));
-        assert!(
-            testutil::file_log()
-                .iter()
-                .any(|l| l == "unveil_add vp=false dvp=true rw")
-        );
+        assert_eq!((table(), kept(A), kept(ROOT)), ((2, 1), 1, 1));
+        assert_eq!(sys_unveil(p, path(b"/a/b"), perms), Ok(()));
+        assert_eq!((table(), kept(A), kept(B)), ((2, 2), 1, 0));
         assert_eq!(sys_unveil(p, path(b""), perms), Err(Errno::EINVAL));
         testfs::set_deny_access(true);
-        assert_eq!(sys_unveil(p, path(b"/a"), perms), Err(Errno::EPERM));
-        assert!(
-            !testutil::file_log()
-                .iter()
-                .any(|l| l.starts_with("unveil_add"))
-        );
+        assert_eq!(sys_unveil(p, path(b"/a/c"), perms), Err(Errno::EPERM));
         testfs::set_deny_access(false);
-        testutil::set_unveil_add(Some(Errno::E2BIG));
-        assert_eq!(sys_unveil(p, path(b"/f"), perms), Err(Errno::E2BIG));
-        testutil::set_unveil_add(None);
-        assert_eq!(usecounts(), before);
+        assert_eq!(sys_unveil(p, path(b"/f"), up(2, b"rz")), Err(Errno::EINVAL));
+        assert_eq!(table(), (2, 2));
         assert!(!testfs::any_locked());
         // unveil(NULL, NULL): no more.
         assert_eq!(sys_unveil(p, UserPtr::new(0), UserPtr::new(0)), Ok(()));
-        assert!(testutil::unveil_done());
+        assert!(pr.ps_uvdone.get());
         assert_eq!(sys_unveil(p, path(b"/a"), perms), Err(Errno::EPERM));
         assert_eq!(sys_unveil(p, UserPtr::new(0), perms), Err(Errno::EPERM));
+        unveil_destroy(pr);
+        assert_eq!(usecounts(), before);
     }
 
     /// `getvnode` (vfs_syscalls.c:3208-3230): EBADF for no descriptor, EINVAL for a file

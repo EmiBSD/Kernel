@@ -63,11 +63,10 @@
 //! Upstream: sys/kern/kern_fork.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_fork.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the text vnode
-//! and the unveils of a new process (`process_forked`, N5/N8), the interval timer's timeout
-//! (`process_initialized`, N4.8a), the machine's pmap (N10), the
-//! session's terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), the
-//! limits `maxprocess`/`maxthread` (`conf/param.rs`), `log(9)`.
+//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the interval
+//! timer's timeout (`process_initialized`, N4.8a), the machine's pmap (N10), the session's
+//! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), the limits
+//! `maxprocess`/`maxthread` (`conf/param.rs`), `log(9)`.
 //!
 //! ## Deviations
 //! - `ptrace(2)` is not ported (`sys_process.c`): no process asks for fork reports
@@ -548,7 +547,7 @@ fn process_new<G: ProcGlue>(
         crate::fs::subr::vref(vp);
     }
     // copy unveil if unveil is active
-    G::process_forked(parent, pr);
+    crate::fs::unveil::unveil_copy(parent, pr);
 
     pr.ps_flags.store(
         parent.ps_flags.load(Ordering::Relaxed) & PS_FLAGS_INHERITED_ON_FORK,
