@@ -1014,18 +1014,23 @@ fn pfr_new_ktable(
 ) -> Result<PfrKtableRef, Errno> {
     let mut key = tbl.get(i, flags)?;
     pfr_validate_table(&mut key, PFR_TFLAG_USRMASK, user(flags)).map_err(|_| Errno::EINVAL)?;
-    let root = pfr_create_ktable(&pfr_root_key(&key), 0, None, pfr_wait(flags));
-    let root = root.ok_or(Errno::ENOMEM)?;
+    // What the element says beside its name stays in the root, as in the C: userland reads it.
+    let root = PfrTable {
+        pfrt_flags: 0,
+        pfrt_anchor: [0; PATH_MAX],
+        ..key
+    };
+    let root = pfr_create_ktable(&root, 0, None, pfr_wait(flags)).ok_or(Errno::ENOMEM)?;
     key.pfrt_flags |= PFR_TFLAG_ACTIVE;
     pfr_create_ktable(&key, tzero, Some(root), pfr_wait(flags)).ok_or(Errno::ENOMEM)
 }
 
-/// The key of the main ruleset's table of `tbl`'s name.
+/// The key of the main ruleset's table of `tbl`'s name, which ends at its NUL.
 fn pfr_root_key(tbl: &PfrTable) -> PfrTable {
-    PfrTable {
-        pfrt_name: tbl.pfrt_name,
-        ..PfrTable::zeroed()
-    }
+    let mut key = PfrTable::zeroed();
+    let name = cstr(&tbl.pfrt_name);
+    key.pfrt_name[..name.len()].copy_from_slice(name);
+    key
 }
 
 /// `kt->pfrkt_root = root`, once, before `kt` is in the tables' tree.
@@ -1947,6 +1952,7 @@ mod tests {
 
     use hal::arch::host::copy::{USER_BASE, USER_LEN};
     use hal::mem::pool::PR_WAITOK;
+    use hal::user::bytes_of;
     use sysdefs::net::if_::IFNAMSIZ;
     use sysdefs::net::socket::{AF_INET, AF_INET6};
 
@@ -3243,6 +3249,35 @@ mod tests {
         }
         kt.pfrkt_cnt.store(2, Ordering::Relaxed);
         assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
+    /// The root made beside an anchored table keeps what the request's element said beside its
+    /// name, as the C, but for its flags and anchor; one that a definition makes has the name.
+    #[test]
+    fn a_root_echoes_its_element_and_a_defined_one_the_name() {
+        let _g = setup();
+        let mut t = table("r\0junk", "an", PFR_TFLAG_PERSIST);
+        (t.pfrt_fback, t._pad) = (9, [1, 2, 3]);
+        assert_eq!(add_tables(&[t]), 1);
+        let root = lookup(&table("r", "", 0)).unwrap();
+        let want = PfrTable {
+            pfrt_flags: 0,
+            pfrt_anchor: [0; PATH_MAX],
+            ..t
+        };
+        assert_eq!(bytes_of(&[root.pfrkt_t]), bytes_of(&[want]));
+        drop(root);
+        assert_eq!(del_tables(&[table("r", "an", 0)]), Ok(1));
+
+        let trs = table("", "an", 0);
+        locked(|w| {
+            let ticket = pfr_ina_begin(w, &trs, 0).unwrap().0.unwrap();
+            assert_eq!(define(w, t, &[], ticket, 0), Ok((1, 0)));
+            let root = pfr_lookup_table(w, &table("r", "", 0)).unwrap();
+            assert_eq!(bytes_of(&[root.pfrkt_t]), bytes_of(&[table("r", "", 0)]));
+            assert_eq!(pfr_ina_rollback(w, &trs, ticket, 0), Ok(1));
+        });
+        assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
     }
 
     }
