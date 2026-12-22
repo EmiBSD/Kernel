@@ -177,6 +177,8 @@ use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 
+/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
+pub(super) const M_PF: i32 = 6;
 /// The part of `PF_LOCK`'s witness that opens a rule's `run` (the walk's).
 pub const PF_PART_RUN: u8 = 0;
 /// The part of `PF_LOCK`'s witness that opens a rule's `skip[]` (`pf_calc_skip_steps`').

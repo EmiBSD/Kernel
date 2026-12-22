@@ -387,7 +387,7 @@ impl Pooled for PfOsFingerprint {
 }
 
 /// `PF_OSFP_UNPACK`: the class, version and subtype of a packed id.
-pub const fn pf_osfp_unpack(os: PfOsfp) -> (u32, u32, u32) {
+const fn pf_osfp_unpack(os: PfOsfp) -> (u32, u32, u32) {
     (
         (os >> (FP_VERSION_BITS + FP_SUBTYPE_BITS)) & ((1 << FP_CLASS_BITS) - 1),
         (os >> FP_SUBTYPE_BITS) & ((1 << FP_VERSION_BITS) - 1),

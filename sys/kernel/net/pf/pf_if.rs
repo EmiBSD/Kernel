@@ -124,14 +124,12 @@ use crate::base::prf::Str;
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::{
-    PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiKif, PfiKifRef, PfiKifRun, cstr,
-    made,
+    M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiKif, PfiKifRef, PfiKifRun,
+    cstr, made,
 };
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite, pf_lock};
 use crate::time::tc::gettime;
 
-/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
-const M_PF: i32 = 6;
 /// What `pfik_ifp` holds in the image of a kif that has an interface: a mark, never an address.
 /// `snmpd_metrics(8)` tells an interface from a group by `pfik_ifp == NULL`
 /// (`libexec/snmpd/snmpd_metrics/mib.c:1579`, `pfIfType`), and base reads the word nowhere else.

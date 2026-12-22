@@ -128,12 +128,9 @@ use sysdefs::net::pfvar::{PF_ANCHOR_MAXPATH, PF_ANCHOR_NAME_SIZE};
 use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pfvar::{
-    PF_ANCHOR_PL, PF_ANCHORS, PF_MAIN_ANCHOR, PF_STATUS, PfAnchor, PfAnchorRef, PfRule, cstr,
+    M_PF, PF_ANCHOR_PL, PF_ANCHORS, PF_MAIN_ANCHOR, PF_STATUS, PfAnchor, PfAnchorRef, PfRule, cstr,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
-
-/// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
-const M_PF: i32 = 6;
 
 /// How a rule calls an anchor: what [`pf_anchor_setup`] puts in a rule.
 #[must_use = "the call is counted: a rule takes it, or `pf_remove_anchor` ends it"]
@@ -491,7 +488,7 @@ mod tests {
     use sysdefs::net::pfvar::PfRuleWire;
 
     use super::*;
-    use crate::net::pf::pfvar::{PF_RULE_PL, PfAddrHandle, PfPool, PfRuleHandles, PfRuleRef};
+    use crate::net::pf::pfvar::PfRuleRef;
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
 
@@ -522,24 +519,10 @@ mod tests {
 
     /// A rule with the call `call` in it.
     fn calling(call: PfAnchorCall) -> PfRuleRef {
-        let none = || PfPool::new(PfAddrHandle::None, None, 0);
         let mut wire = PfRuleWire::zeroed();
         wire.anchor_relative = call.relative;
         wire.anchor_wildcard = call.wildcard;
-        let handles = PfRuleHandles {
-            src: PfAddrHandle::None,
-            dst: PfAddrHandle::None,
-            nat: none(),
-            rdr: none(),
-            route: none(),
-            kif: None,
-            rcv_kif: None,
-            anchor: call.anchor,
-            overload_tbl: None,
-        };
-        PF_RULE_PL
-            .get_homed(PR_WAITOK, || PfRule::new(wire, handles))
-            .unwrap()
+        testpf::rule_of(wire, |h| h.anchor = call.anchor)
     }
 
     /// `pf_anchor_copyout` into a buffer that held something else.
