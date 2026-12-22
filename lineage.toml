@@ -36007,6 +36007,26 @@ rust = "sys/lib/sysdefs/base/reftest.rs"
 reason = "copy of sys/hal/reftest.rs (itself a copy of sys/reftest.rs) so the headers moved out of hal keep their #[ignore] reference-backed tests byte-identical (crate::reftest resolves inside sysdefs); the copies merge when bsd's last reference test moves"
 
 [[extra]]
+rust = "sys/lib/crypto/cipher/aesctr_vectors.rs"
+reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test aesctr/aesctr.c, which LZ never ported, as hex strings: 9 AES-CTR vectors of RFC 3686 (AesCtrVector), run by kernel::crypto's xform.rs and cryptosoft.rs tests; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
+upstream = ["regress/sys/crypto/aesctr/aesctr.c"]
+
+[[extra]]
+rust = "sys/lib/crypto/cipher/aesxts_vectors.rs"
+reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test aesxts/aes_xts.c, which LZ never ported, as hex strings: 14 AES-XTS vectors of IEEE P1619/D16 Annex B (AesXtsVector), run by kernel::crypto's xform.rs and cryptosoft.rs tests; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
+upstream = ["regress/sys/crypto/aesxts/aes_xts.c"]
+
+[[extra]]
+rust = "sys/lib/crypto/mac/gmac_vectors.rs"
+reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test gmac/gmac_test.c, which LZ never ported, as hex strings: 34 GCM vectors of gcm-spec.pdf, draft-mcgrew-gcm-test-01 and the test's own (GmacVector), run by mac/gmac.rs's tests and kernel::crypto's cryptosoft.rs; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
+upstream = ["regress/sys/crypto/gmac/gmac_test.c"]
+
+[[extra]]
+rust = "sys/lib/crypto/aead/chachapoly_vectors.rs"
+reason = "N8.2, the user's approval of D2 of 2026-12-21 (\"sí, apruebo los vectores de regress así\"): the table of OpenBSD's regress test chachapoly/chachapoly_test.c, which LZ never ported, as hex strings: 7 ChaCha20 and ChaCha20-Poly1305 vectors of RFC 7539, RFC 7634 and libcrypto's aeadtests.txt (ChachaPolyVector), run by aead/chachapoly.rs's tests and kernel::crypto's cryptosoft.rs; host tests only (the crate's feature testutil), never in a kernel image; compared with the C file by just test-ref; 0 unsafe"
+upstream = ["regress/sys/crypto/chachapoly/chachapoly_test.c"]
+
+[[extra]]
 rust = "sys/lib/crypto/base/assert.rs"
 reason = "N8.1 (decision 59): the crypto leaf crate's KASSERT(9), hal's shape (sys/hal/assert.rs): under feature diagnostic a failed check panics with __assert's message, otherwise the expression is type-checked and not evaluated; blake2s's three checks, which named bsd's kassert! before the move"
 

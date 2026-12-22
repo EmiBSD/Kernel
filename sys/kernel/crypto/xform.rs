@@ -1072,7 +1072,9 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq};
 
-    use ::crypto::base::testutil::hex;
+    use ::crypto::base::testutil::{hex, hexn};
+    use ::crypto::cipher::aesctr_vectors::AESCTR_VECTORS;
+    use ::crypto::cipher::aesxts_vectors::AESXTS_VECTORS;
 
     use super::*;
     use crate::testutil;
@@ -1255,6 +1257,41 @@ mod tests {
         match ks {
             Kschedule::AesCtr(c) | Kschedule::AesGcm(c) => c,
             _ => panic!("an AES-CTR schedule"),
+        }
+    }
+
+    /// `from` run through `f` in blocks of 16.
+    fn blocks(from: &str, mut f: impl FnMut(&mut [u8])) -> Vec<u8> {
+        let mut data = hex(from);
+        data.chunks_exact_mut(16).for_each(&mut f);
+        data
+    }
+
+    #[test]
+    fn the_regress_vectors_of_aes_ctr() {
+        testutil::install();
+        for v in &AESCTR_VECTORS {
+            let mut ks = keyed(&enc_xform_aes_ctr, &hex(v.key));
+            ks.reinit(&hexn(v.iv));
+            let out = blocks(v.plain, |b| ks.encrypt(b));
+            assert_eq!(out, hex(v.cipher), "{}", v.name);
+            ks.reinit(&hexn(v.iv));
+            let out = blocks(v.cipher, |b| ks.decrypt(b));
+            assert_eq!(out, hex(v.plain), "{}", v.name);
+        }
+    }
+
+    #[test]
+    fn the_regress_vectors_of_aes_xts() {
+        testutil::install();
+        for v in &AESXTS_VECTORS {
+            let mut ks = keyed(&enc_xform_aes_xts, &hex(v.key));
+            ks.reinit(&v.sector.to_ne_bytes());
+            let out = blocks(v.plain, |b| ks.encrypt(b));
+            assert_eq!(out, hex(v.cipher), "{}", v.name);
+            ks.reinit(&v.sector.to_ne_bytes());
+            let out = blocks(v.cipher, |b| ks.decrypt(b));
+            assert_eq!(out, hex(v.plain), "{}", v.name);
         }
     }
 

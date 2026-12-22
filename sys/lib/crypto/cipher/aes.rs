@@ -806,7 +806,7 @@ mod tests {
     // `rijndael.rs`, the multi-block ECB paths, and the key schedules against `rijndael.rs`'s.
 
     use super::*;
-    use crate::base::testutil::{hex, hexn};
+    use crate::base::testutil::{hex, hexn, openbsd_src};
     use crate::cipher::rijndael::{RijndaelCtx, rijndaelKeySetupDec, rijndaelKeySetupEnc};
 
     extern crate std;
@@ -833,6 +833,46 @@ mod tests {
             let out = ctx.encrypt(&pt);
             assert_eq!(out.to_vec(), hex(ct), "encrypt {len}");
             assert_eq!(ctx.decrypt(&out), pt, "decrypt {len}");
+        }
+    }
+
+    /// The ECB known answers of OpenBSD's regress test `aes` (`aestest.c`), read where they are
+    /// and run on both ciphers: `KEY=` and `PT=` hold until the next one, `CT=` closes a test.
+    /// The C runs a test when the next begins, so it never runs a file's last one, and its loop
+    /// opens its first file each time; here every test of every file runs.
+    #[test]
+    #[ignore = "reads $OPENBSD_SRC; run `just test-ref`"]
+    fn the_regress_vectors_of_every_file() {
+        let dir = openbsd_src().join("regress/sys/crypto/aes/vectors");
+        for (file, klen, count) in [
+            ("ecbnk44.txt", 16, 256),
+            ("ecbnk48.txt", 32, 512),
+            ("ecbnt44.txt", 16, 256),
+            ("ecbnt48.txt", 32, 256),
+            ("ecbvk44.txt", 16, 129),
+            ("ecbvk48.txt", 32, 257),
+            ("ecbvt44.txt", 16, 129),
+            ("ecbvt48.txt", 32, 129),
+        ] {
+            let text = std::fs::read_to_string(dir.join(file)).expect(file);
+            let (mut key, mut pt, mut run) = (Vec::new(), None::<[u8; 16]>, 0);
+            for line in text.lines() {
+                match line.split_once('=') {
+                    Some(("KEY", v)) => key = hex(v),
+                    Some(("PT", v)) => pt = Some(hexn(v)),
+                    Some(("CT", v)) => {
+                        let (pt, ct) = (pt.expect("a plaintext"), hexn::<16>(v));
+                        assert_eq!(key.len(), klen, "{file}");
+                        let a = AesCtx::new(&key).expect("AES key size");
+                        assert_eq!((a.encrypt(&pt), a.decrypt(&ct)), (ct, pt), "{file} {run}");
+                        let r = RijndaelCtx::new(&key).expect("AES key size");
+                        assert_eq!((r.encrypt(&pt), r.decrypt(&ct)), (ct, pt), "{file} {run}");
+                        run += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(run, count, "{file}");
         }
     }
 

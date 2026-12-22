@@ -282,6 +282,7 @@ mod tests {
 
     use super::*;
     use crate::base::testutil::{hex, hexn};
+    use crate::mac::gmac_vectors::GMAC_VECTORS;
 
     extern crate std;
     use std::vec::Vec;
@@ -318,6 +319,32 @@ mod tests {
 
     fn a() -> Vec<u8> {
         hex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    }
+
+    /// OpenBSD's regress table, streamed a block at a time as its runner (and
+    /// `swcr_authenc`) feeds the authenticator, and in one update for each part.
+    #[test]
+    fn the_regress_vectors() {
+        for v in &GMAC_VECTORS {
+            let (key, aad, ct) = (hex(v.key), hex(v.aad), hex(v.cipher));
+            let mut blk = [0u8; GMAC_BLOCK_LEN];
+            blk[4..8].copy_from_slice(&((aad.len() * 8) as u32).to_be_bytes());
+            blk[12..16].copy_from_slice(&((ct.len() * 8) as u32).to_be_bytes());
+
+            let mut ctx = AesGmacCtx::default();
+            ctx.init();
+            assert_eq!(ctx.setkey(&key), Ok(()), "{}", v.name);
+            ctx.reinit(&hex(v.iv));
+            for part in aad.chunks(GMAC_BLOCK_LEN).chain(ct.chunks(GMAC_BLOCK_LEN)) {
+                ctx.update(part);
+            }
+            ctx.update(&blk);
+            assert_eq!(ctx.finalize().to_vec(), hex(v.tag), "{}", v.name);
+
+            let (key, salt) = key.split_at(key.len() - AESCTR_NONCESIZE);
+            let iv = [salt, &hex(v.iv)].concat();
+            assert_eq!(tag(key, &iv, &aad, &ct).to_vec(), hex(v.tag), "{}", v.name);
+        }
     }
 
     #[test]

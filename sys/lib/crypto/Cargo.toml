@@ -15,8 +15,10 @@ path = "lib.rs"
 # `diagnostic` features turn it on.
 diagnostic = []
 # Host tests only, never a kernel image: the known-answer helpers (`base::testutil`: hex
-# vectors, the seeded xorshift, `c_table`, `assert_not_copy!`) for the tests of the crates that
-# use the primitives (`kernel`'s and `bsd`'s [dev-dependencies]), as libkern's `doubles`.
+# vectors, the seeded xorshift, `c_table`, `assert_not_copy!`) and OpenBSD's regress vectors
+# (`cipher::{aesctr,aesxts}_vectors`, `mac::gmac_vectors`, `aead::chachapoly_vectors`) for the
+# tests of the crates that use the primitives (`kernel`'s and `bsd`'s [dev-dependencies]), as
+# libkern's `doubles`.
 testutil = []
 
 # A leaf under kernel and bsd: the data shapes, libkern's timingsafe_bcmp, and hal's two

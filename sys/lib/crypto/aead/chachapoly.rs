@@ -453,6 +453,7 @@ mod tests {
     // computed with an independent reference built on RFC 8439's primitives.
 
     use super::*;
+    use crate::aead::chachapoly_vectors::CHACHAPOLY_VECTORS;
     use crate::base::testutil::{hex, hexn};
 
     extern crate std;
@@ -545,6 +546,48 @@ mod tests {
             (auth.poly.r, auth.poly.h, auth.poly.pad),
             ([0; 5], [0; 5], [0; 4])
         );
+    }
+
+    /// OpenBSD's regress table: the cipher, both ways, and the authenticator over the
+    /// ciphertext, each asserted on its own.
+    #[test]
+    fn the_regress_vectors() {
+        for v in &CHACHAPOLY_VECTORS {
+            let (key, iv) = (hexn::<36>(v.key), hexn::<8>(v.iv));
+            let (aad, plain, ct) = (hex(v.aad), hex(v.plain), hex(v.cipher));
+
+            let mut enc = Chacha20Ctx::new(&key).expect("key and salt");
+            for (from, to) in [(&plain, &ct), (&ct, &plain)] {
+                enc.reinit(&iv);
+                let mut out = Vec::new();
+                for chunk in from.chunks(CHACHA20_BLOCK_LEN) {
+                    let mut blk = [0u8; CHACHA20_BLOCK_LEN];
+                    blk[..chunk.len()].copy_from_slice(chunk);
+                    enc.crypt(&mut blk);
+                    out.extend_from_slice(&blk[..chunk.len()]);
+                }
+                assert_eq!(out, *to, "{}", v.name);
+            }
+
+            let Some(tag) = v.tag else { continue };
+            let mut auth = Chacha20Poly1305Ctx::default();
+            auth.init();
+            auth.setkey(&key);
+            auth.reinit(&iv);
+            for part in aad.chunks(POLY1305_BLOCK_LEN) {
+                let mut blk = [0u8; POLY1305_BLOCK_LEN];
+                blk[..part.len()].copy_from_slice(part);
+                auth.update(&blk);
+            }
+            for part in ct.chunks(CHACHA20_BLOCK_LEN) {
+                auth.update(part);
+            }
+            let mut blk = [0u8; POLY1305_BLOCK_LEN];
+            blk[..4].copy_from_slice(&(aad.len() as u32).to_le_bytes());
+            blk[8..12].copy_from_slice(&(ct.len() as u32).to_le_bytes());
+            auth.update(&blk);
+            assert_eq!(auth.finalize().to_vec(), hex(tag), "{}", v.name);
+        }
     }
 
     #[test]

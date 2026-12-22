@@ -116,10 +116,9 @@ pub fn openbsd_src() -> std::path::PathBuf {
     }
 }
 
-/// The integers of the table `name` of the C file `rel` (below `$OPENBSD_SRC`): every number
-/// between the `{` that follows `name[` and the closing `};`, comments dropped, in order. For
-/// the reference-backed tests (`just test-ref`).
-pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
+/// The initialiser of the table `name` of the C file `rel` (below `$OPENBSD_SRC`): what is
+/// between the `{` that follows `name[` and the closing `};`, comments dropped.
+fn c_initialiser(rel: &str, name: &str) -> std::string::String {
     let path = openbsd_src().join(rel);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
@@ -140,7 +139,13 @@ pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
         .unwrap_or_else(|| panic!("{name}: not in {rel}"));
     let open = start + clean[start..].find('{').expect("no table body");
     let close = open + clean[open..].find("};").expect("no end of table");
-    clean[open + 1..close]
+    clean[open + 1..close].into()
+}
+
+/// The integers of the table `name` of the C file `rel` ([`c_initialiser`]), in order. For the
+/// reference-backed tests (`just test-ref`).
+pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
+    c_initialiser(rel, name)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
         .map(|t| {
@@ -151,6 +156,18 @@ pub fn c_table(rel: &str, name: &str) -> Vec<u64> {
             }
             .unwrap_or_else(|_| panic!("{name}: cannot parse `{t}`"))
         })
+        .collect()
+}
+
+/// The `char *` fields of the table `name` of the C file `rel` ([`c_initialiser`]), in order:
+/// each a run of adjacent string literals, joined, or `None` for a `NULL`. No literal of the
+/// tables read this way holds a comma, a brace or an escape.
+pub fn c_strings(rel: &str, name: &str) -> Vec<Option<std::string::String>> {
+    c_initialiser(rel, name)
+        .split([',', '{', '}'])
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(|f| (f != "NULL").then(|| f.split('"').skip(1).step_by(2).collect()))
         .collect()
 }
 

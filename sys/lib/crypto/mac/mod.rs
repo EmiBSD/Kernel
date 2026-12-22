@@ -21,6 +21,9 @@
 
 #[forbid(unsafe_code)]
 pub mod gmac;
+#[cfg(any(test, feature = "testutil"))]
+#[forbid(unsafe_code)]
+pub mod gmac_vectors;
 #[forbid(unsafe_code)]
 pub mod hmac;
 #[forbid(unsafe_code)]

@@ -965,14 +965,19 @@ mod tests {
     // (IEEE 1619), the HMACs, AES-GCM (the GCM specification's test case 4 in the layout of an ESP
     // packet), ChaCha20-Poly1305 (RFC 8439 section 2.8.2), 3DES, Blowfish and CAST-128 in CBC
     // mode (`openssl enc`), over buffers that are one iovec, several iovecs and chains of mbufs
-    // with blocks straddling the segments.
+    // with blocks straddling the segments. OpenBSD's regress tables (`aesctr`, `aesxts`, `gmac`,
+    // `chachapoly`) run whole, both ways.
 
     use std::boxed::Box;
     use std::sync::MutexGuard;
     use std::vec::Vec;
     use std::{format, vec};
 
+    use ::crypto::aead::chachapoly_vectors::CHACHAPOLY_VECTORS;
     use ::crypto::base::testutil::{XorShift, hex};
+    use ::crypto::cipher::aesctr_vectors::AESCTR_VECTORS;
+    use ::crypto::cipher::aesxts_vectors::AESXTS_VECTORS;
+    use ::crypto::mac::gmac_vectors::GMAC_VECTORS;
     use hal::sync::klock;
 
     use super::*;
@@ -1401,6 +1406,43 @@ mod tests {
         assert_eq!(crypto_newsession(&[c], 0), Err(Errno::EINVAL));
     }
 
+    /// A regress vector of a cipher: encrypted over two iovecs and over a chain of three mbufs,
+    /// the first cut inside a block, and decrypted back, the IV given each time.
+    fn cipher_vector(name: &str, alg: i32, key: &[u8], iv: &[u8], plain: &[u8], cipher: &[u8]) {
+        let sid = crypto_newsession(&[ini(alg, key)], 0).expect(name);
+        let len = plain.len();
+        for (flags, from, to) in [(ENC_EXPLICIT, plain, cipher), (DEC_EXPLICIT, cipher, plain)] {
+            let d = with_iv(desc(alg, 0, len as i32, 0, flags), iv);
+            let mut buf = from.to_vec();
+            run_iov(sid, &mut buf, &[7, len - 7], &[d], None).expect(name);
+            assert_eq!(buf, to, "{name}");
+            let mut m = chain(from, &[7, 6, len - 13]);
+            run_mbuf(sid, &mut m, &[d]).expect(name);
+            assert_eq!(chain_bytes(&m), to, "{name}");
+        }
+        crypto_freesession(sid).expect(name);
+    }
+
+    #[test]
+    fn the_regress_vectors_of_aes_ctr() {
+        let _g = fw();
+        for v in &AESCTR_VECTORS {
+            let (key, iv) = (hex(v.key), hex(v.iv));
+            let (plain, cipher) = (hex(v.plain), hex(v.cipher));
+            cipher_vector(v.name, CRYPTO_AES_CTR, &key, &iv, &plain, &cipher);
+        }
+    }
+
+    #[test]
+    fn the_regress_vectors_of_aes_xts() {
+        let _g = fw();
+        for v in &AESXTS_VECTORS {
+            let (key, iv) = (hex(v.key), v.sector.to_ne_bytes());
+            let (plain, cipher) = (hex(v.plain), hex(v.cipher));
+            cipher_vector(v.name, CRYPTO_AES_XTS, &key, &iv, &plain, &cipher);
+        }
+    }
+
     #[test]
     fn null_transform_leaves_the_data() {
         let _g = fw();
@@ -1757,6 +1799,92 @@ mod tests {
         run_iov(sid, &mut pkt, &[total], &[auth, dec], Some(&mut tag2)).unwrap();
         assert_eq!(pkt[20..134], pt[..]);
         assert_eq!(tag2, tag);
+    }
+
+    /// A regress vector of a combined mode, `algs` its cipher and its authenticator, in the
+    /// layout of ESP (`AAD | IV (8) | text | tag (16)`): the ciphertext is decrypted with the IV
+    /// the packet holds, and the text that gives encrypted back, over iovecs and over a chain.
+    /// The tag is the same each time. The plaintext.
+    fn aead_vector(
+        name: &str,
+        algs: [i32; 2],
+        key: &[u8],
+        iv: &[u8],
+        aad: &[u8],
+        cipher: &[u8],
+        tag: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let sid = crypto_newsession(&algs.map(|a| ini(a, key)), 0).expect(name);
+        let (at, len) = (aad.len() + 8, cipher.len());
+        let auth = desc(algs[1], 0, aad.len() as i32, (at + len) as i32, 0);
+        let crypt = |flags| desc(algs[0], at as i32, len as i32, aad.len() as i32, flags);
+        let sealed = [aad, iv, cipher, &[0; 16]].concat();
+        let cuts = [5, sealed.len() - 5];
+
+        let mut pkt = sealed.clone();
+        let mut mac = [0u8; 16];
+        run_iov(sid, &mut pkt, &cuts, &[auth, crypt(0)], Some(&mut mac)).expect(name);
+        if let Some(tag) = tag {
+            assert_eq!(mac, tag, "{name}");
+        }
+        assert_eq!(pkt[..at], sealed[..at], "{name}");
+        let plain = pkt[at..at + len].to_vec();
+
+        let enc = with_iv(crypt(CRD_F_ENCRYPT | CRD_F_IV_EXPLICIT), iv);
+        let opened = [aad, &[0; 8], &plain, &[0; 16]].concat();
+        let mut pkt = opened.clone();
+        let mut again = [0u8; 16];
+        run_iov(sid, &mut pkt, &cuts, &[enc, auth], Some(&mut again)).expect(name);
+        assert_eq!(pkt, sealed, "{name}");
+        assert_eq!(again, mac, "{name}");
+
+        let mut m = chain(&opened, &[5, 9, opened.len() - 14]);
+        run_mbuf(sid, &mut m, &[enc, auth]).expect(name);
+        let out = chain_bytes(&m);
+        assert_eq!(out[..at + len], sealed[..at + len], "{name}");
+        assert_eq!(out[at + len..], mac, "{name}");
+        crypto_freesession(sid).expect(name);
+        plain
+    }
+
+    #[test]
+    fn the_regress_vectors_of_gmac() {
+        let _g = fw();
+        for v in &GMAC_VECTORS {
+            let key = hex(v.key);
+            let mac = match key.len() {
+                20 => CRYPTO_AES_128_GMAC,
+                28 => CRYPTO_AES_192_GMAC,
+                _ => CRYPTO_AES_256_GMAC,
+            };
+            aead_vector(
+                v.name,
+                [CRYPTO_AES_GCM_16, mac],
+                &key,
+                &hex(v.iv),
+                &hex(v.aad),
+                &hex(v.cipher),
+                Some(&hex(v.tag)),
+            );
+        }
+    }
+
+    #[test]
+    fn the_regress_vectors_of_chachapoly() {
+        let _g = fw();
+        for v in &CHACHAPOLY_VECTORS {
+            let tag = v.tag.map(hex);
+            let plain = aead_vector(
+                v.name,
+                [CRYPTO_CHACHA20_POLY1305, CRYPTO_CHACHA20_POLY1305_MAC],
+                &hex(v.key),
+                &hex(v.iv),
+                &hex(v.aad),
+                &hex(v.cipher),
+                tag.as_deref(),
+            );
+            assert_eq!(plain, hex(v.plain), "{}", v.name);
+        }
     }
 
     #[test]
