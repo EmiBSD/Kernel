@@ -2676,27 +2676,33 @@ mod tests {
         }
     }
 
-    /// The real transforms behind `ipsp_process_packet` (N8.6c1b's and N8.6c2c's ends meet).
-    /// The sender's SA is on no table and the receiver's is, with the same SPI, so that what
-    /// reached the wire finds it as `ipsec_common_input` does, and that function's work before
-    /// and after `xf_input` is written out in [`end_to_end::arrive`]: it is N8.6c2b's.
+    /// Output, the real transforms and input together (N8.6c2c, N8.6c1b and N8.6c2b). The
+    /// sender's SA is on no table and the receiver's is, with the same SPI: what reached the
+    /// wire finds it.
     mod end_to_end {
         use std::sync::MutexGuard;
 
         use ::crypto::base::testutil::XorShift;
         use hal::sync::klock::{kernel_lock, kernel_unlock};
+        use sysdefs::net::pfkeyv2::SADB_EXT_LIFETIME_HARD;
         use sysdefs::net::pfkeyv2::{
             SADB_X_AALG_SHA2_256, SADB_X_CALG_DEFLATE, SADB_X_EALG_AES, SADB_X_EALG_AESGCM16,
         };
-        use sysdefs::netinet::ip_ipsp::{TDBF_ESN, XF_ESP, XF_IPCOMP};
-        use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
+        use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_HOPOPTS};
+        use sysdefs::netinet::ip_ipsp::{TDBF_BYTES, TDBF_ESN, XF_ESP, XF_IPCOMP};
 
         use super::super::testout::Sent;
         use super::*;
         use crate::crypto::crypto::crypto_test_reset;
         use crate::crypto::cryptosoft::swcr_init;
-        use crate::netinet::ip_ipsp::testipsec;
-        use crate::netinet::ip_ipsp::{IpsecInit, tdb_init, tdb_unbundle};
+        use crate::net::if_var::Ifnet;
+        use crate::net::mbuf::M_COMP;
+        use crate::netinet::ip_input::tests::G;
+        use crate::netinet::ip_ipsp::testipsec::{self, expired};
+        use crate::netinet::ip_ipsp::{IpsecInit, TDB_POOL, tdb_init, tdb_unbundle};
+        use crate::netinet::ipsec_input::{
+            esp46_input, ipcomp46_input, ipsec_protoff, udpencap_input,
+        };
         use crate::testutil::crypto_serial;
 
         const SPI: u32 = 0x4321;
@@ -2718,6 +2724,8 @@ mod tests {
 
         fn host() -> Host {
             let _g = setup();
+            // Where pf looks at what comes out of transport mode.
+            enc(0);
             let _crypto = crypto_serial();
             crypto_test_reset();
             kernel_lock();
@@ -2797,46 +2805,80 @@ mod tests {
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Refused {
             NoSa,
-            ByTransform,
+            /// By the SA that it names, or by its transform.
+            BySa,
         }
 
-        /// The packet `b` received: the SA that its addresses, protocol and SPI name, and what
-        /// the SA's transform gives back, its IP header with the new length.
-        fn arrive(b: &[u8]) -> Result<Vec<u8>, Refused> {
-            let (skip, protoff) = if b[0] >> 4 == 4 { (20, 9) } else { (40, 6) };
-            let dst = if skip == 20 {
-                su(u32::from_be_bytes([b[16], b[17], b[18], b[19]]))
-            } else {
-                let addr = core::array::from_fn(|i| b[24 + i]);
-                SockaddrUnion::from_sin6(&SockaddrIn6::with_addr(In6Addr::new(addr)))
-            };
-            let sproto = b[protoff];
-            let spi = if i32::from(sproto) == IPPROTO_IPCOMP {
-                u32::from(u16::from_be_bytes([b[skip + 2], b[skip + 3]])).to_be()
-            } else {
-                u32::from_ne_bytes([b[skip], b[skip + 1], b[skip + 2], b[skip + 3]])
-            };
-            let m = packet(b, skip);
-            let m = sending(|net| {
-                let r = net.reader();
-                let tdb = gettdb(&r, 0, spi, &dst, sproto).ok_or(Refused::NoSa)?;
-                let xf = tdb.n.get(&r).tdb_xform.expect("a transform");
-                xf.input(m, &tdb, skip as i32, protoff as i32, &r)
-                    .ok_or(Refused::ByTransform)
-            })?;
-
-            let mut b = bytes(&m);
-            if skip == 20 {
-                let len = b.len() as u16;
-                b[2..4].copy_from_slice(&len.to_be_bytes());
-                b[10..12].fill(0);
-                let sum = cksum(&b[..20]);
-                b[10..12].copy_from_slice(&sum.to_be_bytes());
-            } else {
-                let len = (b.len() - skip) as u16;
-                b[4..6].copy_from_slice(&len.to_be_bytes());
+        /// Where the transport header of the packet `b` is, behind the IP header and IPv6's
+        /// options, and its protocol.
+        fn transport(b: &[u8]) -> (usize, i32) {
+            if b[0] >> 4 == 4 {
+                return (20, b[9].into());
             }
-            Ok(b)
+            let (mut off, mut nxt) = (40, i32::from(b[6]));
+            while nxt == IPPROTO_HOPOPTS {
+                nxt = b[off].into();
+                off += 8 * (usize::from(b[off + 1]) + 1);
+            }
+            (off, nxt)
+        }
+
+        fn family(b: &[u8]) -> i32 {
+            if b[0] >> 4 == 4 { INET } else { INET6 }
+        }
+
+        /// The packet `m` received, as `ip_deliver` hands it to its protocol's input; `udp`: as
+        /// `udp_input` does with what was in a datagram.
+        fn open(m: MbufBox, udp: bool) -> Result<MbufBox, Refused> {
+            let b = bytes(&m);
+            let (af, (skip, proto)) = (family(&b), transport(&b));
+            let mut skip = skip as i32;
+            let protoff = ipsec_protoff(&m, skip, af);
+            let unknown = || {
+                let ipcomp = IPCOMPCOUNTERS.read()[IpcompCounters::IpcompsNotdb as usize];
+                esp(EspstatCounters::EspsNotdb) + ipcomp
+            };
+            let before = unknown();
+            let mut mp = Some(m);
+            let inside = sending(|net| match proto {
+                _ if udp => udpencap_input(&mut mp, skip, af, net),
+                IPPROTO_IPCOMP => ipcomp46_input::<G>(&mut mp, &mut skip, proto, af, None, net),
+                _ => esp46_input::<G>(&mut mp, &mut skip, proto, af, None, net),
+            });
+            let Some(m) = mp else {
+                assert_eq!(inside, IPPROTO_DONE);
+                return Err(if unknown() == before {
+                    Refused::BySa
+                } else {
+                    Refused::NoSa
+                });
+            };
+            assert_eq!(unknown(), before);
+            assert_eq!(inside, i32::from(bytes(&m)[protoff as usize]));
+            Ok(m)
+        }
+
+        /// The packet `b` received over `ifp`.
+        fn received(ifp: &Ifnet, b: &[u8]) -> MbufBox {
+            let m = packet(b, transport(b).0);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            m
+        }
+
+        /// What comes out of the SA of the packet `b`.
+        fn arrive(ifp: &Ifnet, b: &[u8]) -> Result<Vec<u8>, Refused> {
+            open(received(ifp, b), false).map(|m| bytes(&m))
+        }
+
+        /// The datagram `b` of ESP without its UDP header, as `udp_input` leaves it: the headers
+        /// before that one moved over it.
+        fn out_of_udp(b: &[u8]) -> Vec<u8> {
+            let (at, proto) = transport(b);
+            assert_eq!(proto, IPPROTO_UDP);
+            let uh = &b[at..at + 8];
+            let len = ((b.len() - at) as u16).to_be_bytes();
+            assert_eq!(uh[..6], [0x11, 0x94, 0x11, 0x94, len[0], len[1]]);
+            [&b[..at], &b[at + 8..]].concat()
         }
 
         /// The families of the packet and of the SA, and whether it needs a tunnel.
@@ -2904,7 +2946,7 @@ mod tests {
         #[test]
         fn esp_brings_the_packet_back_and_refuses_an_altered_one() {
             let _h = host();
-            let (_, d) = wire(1500);
+            let (ifp, d) = wire(1500);
             let mut rng = XorShift::new(11);
             let mbufs = MBUFPL.nout();
             for how in [How::Gcm, How::CbcSha2] {
@@ -2936,11 +2978,11 @@ mod tests {
                                 let before = took();
                                 let bad = esp(EspstatCounters::EspsBadauth);
                                 for bit in hdr * 8..s.bytes.len() * 8 {
-                                    let got = arrive(&altered(&s.bytes, bit));
+                                    let got = arrive(ifp, &altered(&s.bytes, bit));
                                     let want = if bit < (hdr + 4) * 8 {
                                         Refused::NoSa
                                     } else {
-                                        Refused::ByTransform
+                                        Refused::BySa
                                     };
                                     assert_eq!(got, Err(want), "{what:?} bit {bit}");
                                 }
@@ -2951,11 +2993,11 @@ mod tests {
                                 assert!(bad >= covered as u64, "{what:?}: {bad}");
                             }
 
-                            let got = arrive(&s.bytes).expect("received");
+                            let got = arrive(ifp, &s.bytes).expect("received");
                             is_the_packet(&got, &p, af, tunnel, hdr);
                             assert_eq!(took().0, u64::from(seq), "{what:?}");
-                            let again = arrive(&s.bytes);
-                            assert_eq!(again, Err(Refused::ByTransform), "{what:?}: replayed");
+                            let again = arrive(ifp, &s.bytes);
+                            assert_eq!(again, Err(Refused::BySa), "{what:?}: replayed");
                         }
                         assert_eq!(tx.has_flags(TDBF_USEDTUNNEL), tunnel);
                         writing(|w| tdb_delete(w, &rx));
@@ -2968,7 +3010,7 @@ mod tests {
         #[test]
         fn ipcomp_brings_back_what_it_made_smaller_and_leaves_the_rest() {
             let _h = host();
-            let (_, d) = wire(1500);
+            let (ifp, d) = wire(1500);
             let mut rng = XorShift::new(12);
             let mbufs = MBUFPL.nout();
             let done = [(SPI, IPPROTO_IPCOMP as u8)];
@@ -2988,21 +3030,21 @@ mod tests {
                     (true, false) => IPPROTO_IPV6 as u8,
                 };
                 assert_eq!(s.bytes[hdr..hdr + 4], [nxt, 0, 0x43, 0x21]);
-                let got = arrive(&s.bytes).expect("received");
+                let got = arrive(ifp, &s.bytes).expect("received");
                 is_the_packet(&got, &p, af, tunnel, hdr);
 
                 // There is no authenticator: a bit changed is refused when the rest does not
                 // inflate, and gives another packet when it does.
                 let mut refused = 0;
                 for bit in hdr * 8..s.bytes.len() * 8 {
-                    match arrive(&altered(&s.bytes, bit)) {
+                    match arrive(ifp, &altered(&s.bytes, bit)) {
                         Err(Refused::NoSa) => assert!((16..32).contains(&(bit - hdr * 8))),
-                        Err(Refused::ByTransform) => refused += 1,
+                        Err(Refused::BySa) => refused += 1,
                         Ok(b) => assert!(b.len() >= hdr),
                     }
                 }
                 assert!(refused > 0, "{what:?}");
-                let got = arrive(&s.bytes).expect("received still");
+                let got = arrive(ifp, &s.bytes).expect("received still");
                 is_the_packet(&got, &p, af, tunnel, hdr);
 
                 // What does not get smaller, or is short, leaves as it came: no IPComp in it.
@@ -3022,29 +3064,38 @@ mod tests {
         #[test]
         fn a_compressed_packet_goes_through_esp() {
             let _h = host();
-            let (_, d) = wire(1500);
+            let (ifp, d) = wire(1500);
             let mbufs = MBUFPL.nout();
-            for how in [How::Gcm, How::CbcSha2] {
+            for (how, udp) in [(How::Gcm, false), (How::CbcSha2, false), (How::Gcm, true)] {
                 for (af, oaf, tunnel) in PATHS {
-                    let what = (how, af, oaf, tunnel);
+                    let what = (how, udp, af, oaf, tunnel);
                     let (comp_tx, comp_rx) = pair(How::Deflate, oaf, false);
                     let (esp_tx, esp_rx) = pair(how, oaf, false);
+                    if udp {
+                        esp_tx.lock().set_flags(TDBF_UDPENCAP);
+                        esp_rx.lock().set_flags(TDBF_UDPENCAP);
+                    }
                     writing(|w| tdb_bundle(w, &comp_tx, &esp_tx)).expect("a bundle");
                     let p = clear(af, tunnel, &b"the quick brown fox; ".repeat(50));
                     let r = process(&p, &comp_tx, af, IPSP_DF_INHERIT);
                     assert_eq!(r, Ok(()), "{what:?}");
                     let s = d.one();
                     let done = [(SPI, IPPROTO_ESP as u8), (SPI, IPPROTO_IPCOMP as u8)];
-                    let hdr = on_the_wire(&s, oaf, IPPROTO_ESP, &done);
+                    let proto = if udp { IPPROTO_UDP } else { IPPROTO_ESP };
+                    let hdr = on_the_wire(&s, oaf, proto, &done);
                     assert!(s.bytes.len() < p.len() / 2, "{what:?}: smaller");
 
-                    let bit = (s.bytes.len() - 40) * 8;
-                    let got = arrive(&altered(&s.bytes, bit));
-                    assert_eq!(got, Err(Refused::ByTransform), "{what:?}");
-                    let inside = arrive(&s.bytes).expect("decrypted");
-                    let at = if hdr == 20 { 9 } else { 6 };
-                    assert_eq!(inside[at], IPPROTO_IPCOMP as u8, "{what:?}");
-                    let got = arrive(&inside).expect("decompressed");
+                    let sealed = if udp { out_of_udp(&s.bytes) } else { s.bytes };
+                    let bad = altered(&sealed, (sealed.len() - 40) * 8);
+                    let got = open(received(ifp, &bad), udp).err();
+                    assert_eq!(got, Some(Refused::BySa), "{what:?}");
+                    // One packet through both, as it goes on from input to input.
+                    let m = open(received(ifp, &sealed), udp).expect("decrypted");
+                    assert_eq!(transport(&bytes(&m)), (hdr, IPPROTO_IPCOMP), "{what:?}");
+                    let m = open(m, false).expect("decompressed");
+                    assert!(m.flags() & M_COMP != 0, "{what:?}");
+                    let got = bytes(&m);
+                    drop(m);
                     is_the_packet(&got, &p, af, tunnel, hdr);
 
                     writing(|w| {
@@ -3054,6 +3105,124 @@ mod tests {
                         tdb_delete(w, &esp_rx);
                     });
                 }
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// `p` with the checksum of its TCP segment, at `at`.
+        fn summed(mut p: Vec<u8>, at: usize) -> Vec<u8> {
+            let len = (p.len() - at) as u32;
+            let addrs = if family(&p) == INET {
+                p[12..20].to_vec()
+            } else {
+                p[8..40].to_vec()
+            };
+            p[at + 16..at + 18].fill(0);
+            let pseudo = [&addrs[..], &len.to_be_bytes(), &[0, 0, 0, TCP]].concat();
+            let sum = cksum(&[&pseudo[..], &p[at..]].concat());
+            p[at + 16..at + 18].copy_from_slice(&sum.to_be_bytes());
+            p
+        }
+
+        // The last has a hop-by-hop header, which goes before UDP: ESP is named by it, not by
+        // the IPv6 header (row 716 of `docs/OPENBSD_BUGS.md`).
+        #[test]
+        fn esp_in_udp_brings_the_packet_back() {
+            let _h = host();
+            let (ifp, d) = wire(1500);
+            let mut rng = XorShift::new(13);
+            let mbufs = MBUFPL.nout();
+            for how in [How::Gcm, How::CbcSha2] {
+                let plain = PATHS.map(|path| (path, false));
+                for ((af, oaf, tunnel), hop) in plain.into_iter().chain([(PATHS[1], true)]) {
+                    let what = (how, af, oaf, tunnel, hop);
+                    let (tx, rx) = pair(how, oaf, false);
+                    tx.lock().set_flags(TDBF_UDPENCAP);
+                    rx.lock().set_flags(TDBF_UDPENCAP);
+                    // An odd length for the sum; ports, and no options.
+                    let mut tcp = rng.bytes(101);
+                    tcp[12] = 0x50;
+                    let p = if hop {
+                        let pad = [TCP, 0, 1, 4, 0, 0, 0, 0];
+                        v6("2001:db8::2", IPPROTO_HOPOPTS, &[&pad[..], &tcp].concat())
+                    } else {
+                        clear(af, tunnel, &tcp)
+                    };
+                    let at = p.len() - tcp.len();
+                    let p = summed(p, at);
+                    assert_eq!(process(&p, &tx, af, IPSP_DF_INHERIT), Ok(()), "{what:?}");
+                    let s = d.one();
+                    let hdr = if hop { 48 } else { 0 }.max(if oaf == INET { 20 } else { 40 });
+                    assert_eq!(transport(&s.bytes), (hdr, IPPROTO_UDP), "{what:?}");
+                    let sealed = out_of_udp(&s.bytes);
+                    assert_eq!(sealed[hdr..hdr + 4], SPI.to_be_bytes());
+
+                    let counts = [
+                        EspstatCounters::EspsUdpencin,
+                        EspstatCounters::EspsUdpinval,
+                        EspstatCounters::EspsUdpneeded,
+                    ];
+                    let was = counts.map(esp);
+                    // Out of UDP this SA takes nothing.
+                    let mut bare = sealed.clone();
+                    let named = if hop {
+                        40
+                    } else {
+                        [6, 9][usize::from(oaf == INET)]
+                    };
+                    bare[named] = IPPROTO_ESP as u8;
+                    assert_eq!(arrive(ifp, &bare), Err(Refused::BySa), "{what:?}");
+                    let bad = altered(&sealed, (hdr + 30) * 8);
+                    let got = open(received(ifp, &bad), true).err();
+                    assert_eq!(got, Some(Refused::BySa), "{what:?}");
+
+                    let m = open(received(ifp, &sealed), true).expect("received");
+                    let got = bytes(&m);
+                    drop(m);
+                    if hop {
+                        assert!(got == p, "{what:?}");
+                    } else {
+                        is_the_packet(&got, &p, af, tunnel, hdr);
+                    }
+                    let now = counts.map(esp);
+                    assert_eq!([0, 1, 2].map(|i| now[i] - was[i]), [2, 0, 1], "{what:?}");
+                    writing(|w| tdb_delete(w, &rx));
+                }
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// The hard limit of bytes is reached at a packet: input's reference is then the SA's
+        /// last, and the drop is counted on an SA that is on no table any more.
+        #[test]
+        fn an_sa_that_expires_at_a_packet_lives_until_its_end() {
+            let _h = host();
+            let (ifp, d) = wire(1500);
+            let mbufs = MBUFPL.nout();
+            for (af, oaf, tunnel) in PATHS {
+                let what = (af, oaf, tunnel);
+                let sas = TDB_POOL.nout();
+                let (tx, rx) = pair(How::CbcSha2, oaf, false);
+                writing(|w| rx.n.get_mut(w).tdb_exp_bytes = 300);
+                rx.lock().set_flags(TDBF_BYTES);
+                let p = clear(af, tunnel, &[7; 200]);
+                let sealed = [0; 3].map(|_| {
+                    assert_eq!(process(&p, &tx, af, IPSP_DF_INHERIT), Ok(()), "{what:?}");
+                    d.one().bytes
+                });
+                expired();
+                let hdr = transport(&sealed[0]).0;
+                let got = arrive(ifp, &sealed[0]).expect("received");
+                is_the_packet(&got, &p, af, tunnel, hdr);
+                assert_eq!((expired(), TDB_POOL.nout()), (vec![], sas + 2));
+
+                drop(rx);
+                let dropped = ipsec(IpsecCounters::IpsecIdrops);
+                assert_eq!(arrive(ifp, &sealed[1]), Err(Refused::BySa), "{what:?}");
+                assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)], "{what:?}");
+                assert_eq!(ipsec(IpsecCounters::IpsecIdrops), dropped + 1);
+                assert_eq!(TDB_POOL.nout(), sas + 1, "{what:?}: freed with the packet");
+                assert_eq!(arrive(ifp, &sealed[2]), Err(Refused::NoSa), "{what:?}");
             }
             assert_eq!(MBUFPL.nout(), mbufs);
         }

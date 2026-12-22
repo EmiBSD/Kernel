@@ -132,7 +132,9 @@
 //!
 //! **Cost.** Against the C, per packet: the same one lookup of the SA and one reference, one
 //! pair of the kernel lock, one tag (none for IPComp), one look at enc(4)'s table; one status
-//! read for the reader, the C's `NET_ASSERT_LOCKED`.
+//! read for the reader, the C's `NET_ASSERT_LOCKED`. ESP in UDP over IPv6 walks its extension
+//! headers once more, as the C does for the other entries; without any it is one comparison
+//! (row 716).
 
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicI32, Ordering};
