@@ -95,12 +95,15 @@
 //! (`kernel::netinet::in_pcb::Inpcb`).
 //!
 //! ## Deviations
-//! - IPsec (`#ifdef IPSEC`, configured): `ip6_output_ipsec_lookup` and
-//!   `ip6_output_ipsec_send` (with `ip6_output_ipsec_pmtu_update`) are `bsd`'s, reached
-//!   through the `Ipsec` bridge's `ip6_output_lookup` and `ip6_output_send` legs
-//!   (`kernel::net::ipsec_hooks`) at the C's points: they read the SA's members and call
-//!   TCP's software TSO and ICMPv6's route cloning, `bsd`'s until N8 (D-18 of N6.5, N6.4a's
-//!   R10 shape). Before the bridge is registered `ip6_output` runs as the C without `IPSEC`.
+//! - IPsec (`#ifdef IPSEC`, configured): until N8.7 `ip6_output` calls `bsd`'s copies of
+//!   `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`, reached through the `Ipsec`
+//!   bridge's `ip6_output_lookup` and `ip6_output_send` legs (`kernel::net::ipsec_hooks`) at
+//!   the C's points: they read `bsd`'s SAs (D-18 of N6.5, N6.4a's R10 shape). Before the
+//!   bridge is registered `ip6_output` runs as the C without `IPSEC`. The kernel's own two,
+//!   over its SAs, are here since N8.6c2c and nothing calls them yet.
+//! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and into the peer's
+//!   own route when an SA in transport mode finds the way too small (docs/OPENBSD_BUGS.md,
+//!   rows 706 and 707).
 //! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` through the `Pf` bridge's
 //!   `test`, which passes every packet before registration; a packet pf tagged
 //!   `PF_TAG_REROUTE` reruns the route lookup (the C's `goto reroute` is a labelled loop).
@@ -180,6 +183,9 @@
 //!   `in6_addmulti` (the C's `malloc` of the entry first, `in6_joingroup`'s order) and a
 //!   leave finds the newest matching membership (the C's `LIST_INSERT_HEAD` list walked from
 //!   its head).
+//! - N8.6c2c, `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`: what they have line for
+//!   line with `ip_output.c`'s is written once, in `kernel::netinet::ipsec_output`
+//!   (`ipsec_out_*`); see `kernel::netinet::ip_output`'s.
 //! - `ip6_id_ctx`'s `StaticCell` (2 `unsafe`) is `bsd`'s generator behind the `ip6_randomid`
 //!   leg (the module's deviations).
 //!
@@ -205,8 +211,9 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
+use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
-use sysdefs::base::endian::{htonl, htons};
+use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{
     IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv6, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST,
@@ -220,6 +227,7 @@ use sysdefs::netinet::in_::{
     IPSEC_ESP_TRANS_LEVEL_DEFAULT, IPSEC_IPCOMP_LEVEL_DEFAULT, IPSEC_LEVEL_BYPASS,
     IPSEC_LEVEL_UNIQUE,
 };
+use sysdefs::netinet::ip_ipsp::IPSP_DIRECTION_OUT;
 use sysdefs::netinet::ip6::{
     IP6F_MORE_FRAG, IP6OPT_JUMBO, IP6OPT_PADN, IPV6_MAXPACKET, IPV6_MMTU, Ip6Dest, Ip6Frag, Ip6Hbh,
     Ip6Hdr,
@@ -259,13 +267,20 @@ use crate::netinet::in_pcb::{
     IN6P_AUTOFLOWLABEL, IN6P_DSTOPTS, IN6P_HIGHPORT, IN6P_HOPLIMIT, IN6P_HOPOPTS, IN6P_LOWPORT,
     IN6P_MTU, IN6P_PKTINFO, IN6P_RECVDSTPORT, IN6P_RTHDR, IN6P_TCLASS, Inpcb, in_pcbset_rtableid,
 };
+use crate::netinet::ip_ipsp::Tdb;
 use crate::netinet::ip_output::in_ifcap_cksum;
+use crate::netinet::ip_spd::ipsp_spd_lookup;
 use crate::netinet::ip_var::ip_mtudisc;
+use crate::netinet::ipsec_output::{
+    ipsec_adjust_mtu, ipsec_out_apply, ipsec_out_done, ipsec_out_dropped, ipsec_out_exceeds,
+    ipsec_out_filter, ipsec_out_mss, ipsec_out_pmtu,
+};
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 use crate::netinet::udp_var::{UdpstatCounters, udpstat_inc};
-use crate::netinet6::in6::{in6_addmulti, in6_delmulti, in6_hasmulti};
+use crate::netinet6::icmp6::icmp6_mtudisc_clone;
+use crate::netinet6::in6::{in6_addmulti, in6_addr2scopeid, in6_delmulti, in6_hasmulti};
 use crate::netinet6::in6_cksum::in6_cksum;
-use crate::netinet6::in6_src::in6_selectroute;
+use crate::netinet6::in6_src::{in6_embedscope, in6_selectroute};
 use crate::netinet6::ip6_input::{ip6_lasthdr, ip6_process_hopopts};
 use crate::netinet6::ip6_var::{
     IP6_DEFMCASTHLIM, IP6PO_DONTFRAG, IP6PO_MINMTU_ALL, IP6PO_MINMTU_DISABLE,
@@ -952,6 +967,110 @@ fn last_mbuf(m: &mut Mbuf) -> &mut Mbuf {
         };
     }
     p
+}
+
+/// `ip6_output_ipsec_lookup(m, seclevel, &tdb)`: the SA the policy wants applied to `m`, for a
+/// socket of the levels `seclevel`. `None`: no IPsec needed, as when the packet went through
+/// this SA already.
+pub fn ip6_output_ipsec_lookup(
+    m: &Mbuf,
+    seclevel: Option<&IpsecLevel>,
+    net: &NetHeld<'_>,
+) -> Result<Option<PoolArc<Tdb>>, SpdError> {
+    let r = net.reader();
+
+    // Check if there was an outgoing SA bound to the flow from a transport protocol.
+    // Do we have any pending SAs to apply ?
+    let tdb = ipsp_spd_lookup(
+        &r,
+        m,
+        i32::from(AF_INET6),
+        IP6_HDR_LEN as i32,
+        IPSP_DIRECTION_OUT,
+        None,
+        seclevel,
+        true,
+        None,
+    )?;
+    Ok(tdb.filter(|tdb| !ipsec_out_done(m, tdb, &r)))
+}
+
+/// `ip6_output_ipsec_pmtu_update(tdb, ro, dst, ifidx, rtableid, transportmode)`: the MTU `tdb`
+/// learnt stored in a host route to `dst` ([`ipsec_out_pmtu`]), but not for an SA the caller
+/// says is in transport mode. `dst` is given the scope of the interface `ifidx`.
+fn ip6_output_ipsec_pmtu_update(
+    tdb: &Tdb,
+    ro: &mut Route,
+    dst: &mut In6Addr,
+    ifidx: u32,
+    rtableid: u32,
+    transportmode: bool,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
+    // don't add a PMTU route for transport mode SAs
+    if transportmode {
+        return Ok(());
+    }
+    ipsec_out_pmtu(tdb, ro, rtableid, net, || {
+        let sin6 = SockaddrIn6 {
+            sin6_len: size_of::<SockaddrIn6>() as u8,
+            sin6_family: AF_INET6,
+            sin6_addr: *dst,
+            sin6_scope_id: in6_addr2scopeid(ifidx, dst) as u32,
+            ..SockaddrIn6::default()
+        };
+        in6_embedscope(dst, &sin6, 0, 0)?;
+        Ok(icmp6_mtudisc_clone(&sin6, rtableid, true, net))
+    })
+}
+
+/// `ip6_output_ipsec_send(tdb, m, ro, rtableid, fwd)`: `m`, complete but for its checksums,
+/// given to the SA `tdb`: pf on the SA's enc(4) interface, the path's MTU, the chop of a TSO
+/// packet, then [`crate::netinet::ipsec_output::ipsp_process_packet`]. `ro` is the packet's
+/// route, `rtableid` the table a learnt MTU goes to.
+pub fn ip6_output_ipsec_send(
+    tdb: &Tdb,
+    m: MbufBox,
+    ro: &mut Route,
+    rtableid: u32,
+    fwd: bool,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
+    let mtudisc = ip_mtudisc.load(Ordering::Relaxed) != 0;
+
+    let Some((m, encif)) = ipsec_out_filter(m, tdb, AF_INET6, fwd, net)? else {
+        return Ok(());
+    };
+
+    // Check if we can chop the TCP packet
+    let ip6 = ip6_load(&m);
+    let mss = ipsec_out_mss(&m, tdb);
+    let len = mss.unwrap_or_else(|| IP6_HDR_LEN as u32 + u32::from(ntohs(ip6.ip6_plen)));
+
+    // Check if we are allowed to fragment
+    let mut dst = ip6.ip6_dst;
+    let ifidx = m.m_pkthdr().ph_ifidx.get();
+    if mtudisc {
+        if ipsec_out_exceeds(tdb, len) {
+            let end = tdb.n.get(&net.reader()).tdb_dst;
+            let transportmode =
+                end.sa_family() == AF_INET6 && in6_are_addr_equal(&end.sin6_addr(), &dst);
+            ip6_output_ipsec_pmtu_update(tdb, ro, &mut dst, ifidx, rtableid, transportmode, net)
+                .inspect_err(|_| ipsec_out_dropped(tdb))?;
+            ipsec_adjust_mtu(&m, tdb.tdb_mtu.load(Ordering::Relaxed), net);
+            return Err(Errno::EMSGSIZE);
+        }
+        // propagate don't fragment for v6-over-v6
+        let flags = &m.m_pkthdr().csum_flags;
+        flags.set(flags.get() | M_IPV6_DF_OUT);
+    }
+
+    let done = ipsec_out_apply(m, tdb, AF_INET6, encif, mss, net);
+    if mtudisc && done == Err(Errno::EMSGSIZE) {
+        // The C says no transport mode here whatever the SA is, and drops the answer.
+        let _ = ip6_output_ipsec_pmtu_update(tdb, ro, &mut dst, ifidx, rtableid, false, net);
+    }
+    done
 }
 
 /// `ip6_fragment(m0, ml, hlen, nextproto, mtu)`: splits `m0` (unfragmentable part `hlen`

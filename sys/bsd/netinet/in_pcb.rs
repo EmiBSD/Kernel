@@ -1110,7 +1110,13 @@ pub(crate) mod tests {
             sdl.sdl_data[..6].copy_from_slice(&crate::netinet::ip_input::tests::OURS);
             crate::net::if_var::if_sadl_test_set(ifp, sdl);
             crate::net::if_::if_attach(ifp);
+            address6(ifp);
+            let _ = take_sent6();
+            ifp
+        }
 
+        /// `fd00:77::1/64` on `ifp`, usable at once (its duplicate address detection skipped).
+        pub(crate) fn address6(ifp: &'static Ifnet) {
             let mut ifra = In6Aliasreq::zeroed();
             ifra.ifra_name = ifp.if_xname.get();
             *ifra.ifra_addr_mut() = SockaddrIn6::with_addr(a6("fd00:77::1"));
@@ -1128,8 +1134,6 @@ pub(crate) mod tests {
                 crate::netinet6::in6::tests::withaddr(ifp, &a6("fd00:77::1")).expect("the address");
             let ia = kernel::netinet6::in6_var::ifatoia6(&ifa);
             ia.ia6_flags.set(ia.ia6_flags.get() & !IN6_IFF_TENTATIVE);
-            let _ = take_sent6();
-            ifp
         }
 
         /// `[addr]:port` (host order port).
