@@ -379,9 +379,10 @@ mod tests {
     // The anti-replay window against a model that keeps every number received (in order,
     // shuffled, replayed, at both edges, far ahead, over the wrap of the low half with ESN);
     // the padding and the trailer over all their inputs; the header strip over every place in
-    // chains of several shapes, shared clusters included, with and without a new one; the retry of a crypto request over
-    // drivers that move, refuse or keep its session; and the counters. `bsd`'s
-    // `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the running ones.
+    // chains of several shapes, shared clusters included, with and without a new one; the
+    // retry of a crypto request over drivers that move, refuse or keep its session; and the
+    // counters. `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the
+    // running ones.
 
     use std::collections::BTreeSet;
     use std::vec::Vec;
