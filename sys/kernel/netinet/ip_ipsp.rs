@@ -470,10 +470,16 @@ impl IpsecPolicy {
             home: PoolHome::new(),
         }
     }
+
+    /// `ipo->ipo_tdb != NULL`, read without [`IPO_TDB_MTX`]: a hint, which only its holder may
+    /// act on.
+    pub fn has_cached_tdb(&self) -> bool {
+        self.ipo_tdb_next.is_linked()
+    }
 }
 
-/// `struct ipsec_acquire`: a request for an SA sent to key management and not answered yet, a
-/// pinned item of `ip_spd.c`'s pool.
+/// `struct ipsec_acquire`: a request for an SA sent to key management, pending until its timer
+/// runs out or its policy is deleted, a pinned item of `ip_spd.c`'s pool.
 pub struct IpsecAcquire {
     /// \[I\] `ipa_addr`: the gateway.
     pub ipa_addr: SockaddrUnion,
@@ -481,7 +487,8 @@ pub struct IpsecAcquire {
     pub ipa_info: SockaddrEncap,
     /// \[I\] `ipa_mask`.
     pub ipa_mask: SockaddrEncap,
-    /// \[A\] `ipa_seq`: the PF_KEY sequence number the answer names.
+    /// \[A\] `ipa_seq`: the message's PF_KEY sequence number, by which `SADB_X_ASKPOLICY` names
+    /// it.
     pub ipa_seq: Guarded<u32>,
     /// `ipa_timeout`.
     pub ipa_timeout: Timeout,
@@ -1102,6 +1109,12 @@ pub trait KeyEvents: Sync {
     fn expire(&self, net: &NetReader<'_>, tdb: &Tdb, exttype: u16);
     /// `pfkeyv2_acquire(ipo, gw, laddr, seq, ddst)`: asks key management for an SA to `gw`;
     /// `seq` gets the message's number, also when the call fails later on, as in the C.
+    ///
+    /// `laddr` is `None` when the policy leaves its local address open (0.0.0.0, `::`), and an
+    /// address of no family and length 0 when it has none (a flow added without `local`). The
+    /// message tells the two apart, and so must whoever writes it: no `SADB_EXT_ADDRESS_SRC`
+    /// for the first, one of its 8-byte header alone for the second (`pfkeyv2.c:2176-2178`,
+    /// `:2213-2222`).
     fn acquire(
         &self,
         net: &NetReader<'_>,
@@ -1270,7 +1283,7 @@ pub fn ipsecstat_pkt(p: IpsecCounters, b: IpsecCounters, v: u64) {
 }
 
 /// `!memcmp(su, key, key->sa.sa_len)`: whether `su` begins with the address `key`.
-fn su_matches(su: &SockaddrUnion, key: &SockaddrUnion) -> bool {
+pub(crate) fn su_matches(su: &SockaddrUnion, key: &SockaddrUnion) -> bool {
     su.as_bytes().starts_with(key.sa_bytes())
 }
 
@@ -2405,9 +2418,11 @@ pub(crate) fn tdb_test_reset() {
 /// was told, and SAs to build on.
 #[cfg(test)]
 pub(crate) mod testipsec {
+    use std::boxed::Box;
     use std::cell::RefCell;
     use std::vec::Vec;
 
+    use hal::cpu::intr::IPL_SOFTNET;
     use hal::sync::netlock::{NetReader, NetWriter};
     use sysdefs::base::endian::htonl;
     use sysdefs::base::errno::Errno;
@@ -2416,7 +2431,20 @@ pub(crate) mod testipsec {
     use sysdefs::netinet::ip_ipsp::{SockaddrEncap, SockaddrUnion};
 
     use super::{IpsecPolicy, KEY_EVENTS, KeyEvents, PoolArc, TDB_POOL, Tdb, puttdb, tdb_alloc};
+    use crate::netinet::ip_spd::{IPSEC_ACQUIRE_POOL, IPSEC_POLICY_POOL, spd_test_reset};
     use crate::time::clock::Timespec;
+
+    /// An SA asked of key management, as `pfkeyv2_acquire` got it.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) struct Acquired {
+        pub(crate) gw: SockaddrUnion,
+        pub(crate) laddr: Option<SockaddrUnion>,
+        pub(crate) ddst: SockaddrEncap,
+        pub(crate) seq: u32,
+    }
+
+    /// What key management does with the next request.
+    type OnAcquire = Box<dyn FnOnce(&NetReader<'_>) -> Result<(), Errno>>;
 
     /// One IPsec test at a time: the tables are the process's, and the tests count the
     /// pool's items.
@@ -2426,7 +2454,13 @@ pub(crate) mod testipsec {
         /// What this thread's code told key management: the SA's SPI (host order) and the
         /// lifetime's extension.
         static EXPIRED: RefCell<Vec<(u32, u16)>> = const { RefCell::new(Vec::new()) };
+        /// The SAs this thread's code asked for.
+        static ACQUIRED: RefCell<Vec<Acquired>> = const { RefCell::new(Vec::new()) };
+        static ON_ACQUIRE: RefCell<Option<OnAcquire>> = const { RefCell::new(None) };
     }
+
+    /// The sequence number of the last request.
+    static SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
     /// The upcalls' double.
     struct Recorder;
@@ -2439,15 +2473,25 @@ pub(crate) mod testipsec {
 
         fn acquire(
             &self,
-            _net: &NetReader<'_>,
+            net: &NetReader<'_>,
             _ipo: &IpsecPolicy,
-            _gw: &SockaddrUnion,
-            _laddr: Option<&SockaddrUnion>,
+            gw: &SockaddrUnion,
+            laddr: Option<&SockaddrUnion>,
             seq: &mut u32,
-            _ddst: &SockaddrEncap,
+            ddst: &SockaddrEncap,
         ) -> Result<(), Errno> {
-            *seq += 1;
-            Ok(())
+            *seq = SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+            let asked = Acquired {
+                gw: *gw,
+                laddr: laddr.copied(),
+                ddst: *ddst,
+                seq: *seq,
+            };
+            ACQUIRED.with(|a| a.borrow_mut().push(asked));
+            match ON_ACQUIRE.with(|f| f.borrow_mut().take()) {
+                Some(f) => f(net),
+                None => Ok(()),
+            }
         }
     }
 
@@ -2466,11 +2510,30 @@ pub(crate) mod testipsec {
             crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
         }
         // Made once for the process: a later call's EBUSY leaves the pool as it is.
-        let _ = TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
+        let _ = IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
+        let _ = IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire");
         let _ = KEY_EVENTS.set(&Recorder);
+        spd_test_reset();
         super::tdb_test_reset();
         expired();
+        acquired();
         turn
+    }
+
+    /// An SA no pool placed, of which there is no handle to have.
+    pub(crate) fn sa_of_no_pool() -> Box<Tdb> {
+        Box::new(Tdb::new(0, 0))
+    }
+
+    /// The SAs key management was asked for on this thread since the last call.
+    pub(crate) fn acquired() -> Vec<Acquired> {
+        ACQUIRED.with(|a| core::mem::take(&mut *a.borrow_mut()))
+    }
+
+    /// Key management runs `f` on this thread's next request, and answers what it does.
+    pub(crate) fn on_acquire(f: impl FnOnce(&NetReader<'_>) -> Result<(), Errno> + 'static) {
+        ON_ACQUIRE.with(|o| *o.borrow_mut() = Some(Box::new(f)));
     }
 
     /// What key management was told on this thread since the last call.

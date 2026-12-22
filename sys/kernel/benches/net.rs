@@ -302,6 +302,10 @@
 //!   - `ipsec.gettdb`: `gettdb` of one of 1,024 SAs between two hosts and its handle's drop,
 //!     under the shared net lock (its reader made once, as a packet's is): `tdb_sadb_mtx`,
 //!     the hash, the bucket's walk, the reference.
+//!   - `ipsec.spd-lookup` (N8.6b2): `ipsp_spd_lookup` of an outgoing 28-byte IPv4 packet of
+//!     UDP whose flow, of type require and one of 64 on the SPD, has its SA cached, under the
+//!     same reader, and the SA's handle's drop: the headers read, the tree's match,
+//!     `ipo_tdb_mtx`, the cached SA's checks, the reference.
 //! - The IPv6 address rows (N6.5a; "before" = `bsd`'s `in6_ifawithscope` over LZ's records at
 //!   the slice's base, in a scratch test; written at N6.5a, run at the N6.5 close, decision
 //!   50): an Ethernet interface with a link-local and a global address (the kernel's records,
@@ -5122,30 +5126,39 @@ fn radix_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
 }
 
 /// IPsec's rows (the module's doc).
-const IPSEC_ROWS: [&str; 1] = ["ipsec.gettdb"];
+const IPSEC_ROWS: [&str; 2] = ["ipsec.gettdb", "ipsec.spd-lookup"];
 
 fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
-    use kernel::netinet::ip_ipsp::{gettdb, ipsp_init, puttdb, tdb_alloc};
-    use sysdefs::net::socket::AF_INET;
-    use sysdefs::netinet::in_::{IPPROTO_ESP, InAddr, SockaddrIn};
-    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+    use kernel::net::mbuf::m_devget;
+    use kernel::netinet::ip_ipsp::{IpoN, IpsecPolicy, gettdb, ipsp_init, puttdb, tdb_alloc};
+    use kernel::netinet::ip_spd::{
+        IPSEC_POLICY_POOL, ipsec_policy_insert, ipsp_spd_lookup, spd_init,
+    };
+    use sysdefs::net::socket::{AF_INET, PF_KEY};
+    use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_UDP, InAddr, SockaddrIn};
+    use sysdefs::netinet::ip_ipsp::{
+        IPSP_DIRECTION_OUT, IPSP_IPSEC_REQUIRE, SENT_IP4, SENT_LEN, SockaddrEncap, SockaddrUnion,
+    };
 
     /// The SAs on the tables.
     const SAS: u32 = 1024;
+    /// The policies on the SPD.
+    const FLOWS: u8 = 64;
     /// `IPPROTO_ESP` as an SA names it.
     const ESP: u8 = IPPROTO_ESP as u8;
 
-    if !wanted(IPSEC_ROWS[0]) {
+    if !IPSEC_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
+    let in_addr = |a: [u8; 4]| InAddr {
+        s_addr: u32::from_ne_bytes(a),
+    };
     let su = |a: [u8; 4]| {
         SockaddrUnion::from_sin(&SockaddrIn {
             sin_len: size_of::<SockaddrIn>() as u8,
             sin_family: AF_INET,
-            sin_addr: InAddr {
-                s_addr: u32::from_ne_bytes(a),
-            },
+            sin_addr: in_addr(a),
             ..SockaddrIn::default()
         })
     };
@@ -5165,23 +5178,103 @@ fn ipsec_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
             puttdb(&mut net, &tdb);
         }
     }
-    let r = NETLOCK.read();
-    let held = need(NetHeld::of(&r), "the net lock");
-    let net = held.reader();
-    let mut found = 0usize;
-    let row = measure(OPS, || {
-        let t = Instant::now();
-        for i in 0..OPS as u32 {
-            let spi = (0x1_0000 + i % SAS).to_be();
-            found += usize::from(gettdb(&net, 0, black_box(spi), black_box(&dst), ESP).is_some());
+    if wanted(IPSEC_ROWS[0]) {
+        let r = NETLOCK.read();
+        let held = need(NetHeld::of(&r), "the net lock");
+        let net = held.reader();
+        let mut found = 0usize;
+        let row = measure(OPS, || {
+            let t = Instant::now();
+            for i in 0..OPS as u32 {
+                let spi = (0x1_0000 + i % SAS).to_be();
+                let tdb = gettdb(&net, 0, black_box(spi), black_box(&dst), ESP);
+                found += usize::from(tdb.is_some());
+            }
+            t.elapsed()
+        });
+        if found != OPS * (REPS + 1) {
+            eprintln!("net: gettdb missed an SA");
+            std::process::exit(1);
         }
-        t.elapsed()
-    });
-    if found != OPS * (REPS + 1) {
-        eprintln!("net: gettdb missed an SA");
-        std::process::exit(1);
+        report(IPSEC_ROWS[0], row);
     }
-    report(IPSEC_ROWS[0], row);
+
+    if wanted(IPSEC_ROWS[1]) {
+        let _g = testutil::pages_install(64 << 20);
+        testutil::kernel_maps_install();
+        mbinit(&BENCH_NMBCLUST);
+        spd_init();
+        {
+            let w = NETLOCK.write();
+            let held = need(NetHeld::of(&w), "the net lock");
+            let mut net = held.writer();
+            // 10.1.<i>.0/24 to 10.2.<i>.0/24.
+            for i in 0..FLOWS {
+                let sen = |direction, src, dst| {
+                    let mut sen = SockaddrEncap::new();
+                    sen.set_sen_len(SENT_LEN as u8);
+                    sen.set_sen_family(PF_KEY);
+                    sen.set_sen_type(SENT_IP4);
+                    sen.set_sen_direction(direction);
+                    sen.set_sen_ip_src(in_addr(src));
+                    sen.set_sen_ip_dst(in_addr(dst));
+                    sen
+                };
+                let addr = sen(IPSP_DIRECTION_OUT, [10, 1, i, 0], [10, 2, i, 0]);
+                let mask = sen(0xff, [255, 255, 255, 0], [255, 255, 255, 0]);
+                let n = IpoN {
+                    ipo_src: su([0; 4]),
+                    ipo_dst: dst,
+                    ipo_flags: 0,
+                    ipo_type: IPSP_IPSEC_REQUIRE,
+                    ipo_sproto: ESP,
+                    ipo_ids: None,
+                };
+                let ipo =
+                    IPSEC_POLICY_POOL.get_homed(PR_WAITOK, || IpsecPolicy::new(addr, mask, 0, n));
+                need(
+                    ipsec_policy_insert(&mut net, need(ipo, "a policy")).ok(),
+                    "a flow",
+                );
+            }
+        }
+        let mut ip = [0u8; 28];
+        (ip[0], ip[3], ip[8], ip[9]) = (0x45, 28, 64, IPPROTO_UDP as u8);
+        ip[12..16].copy_from_slice(&[10, 1, 7, 1]);
+        ip[16..20].copy_from_slice(&[10, 2, 7, 1]);
+        let m = need(m_devget(&ip, 0), "a packet");
+
+        let r = NETLOCK.read();
+        let held = need(NetHeld::of(&r), "the net lock");
+        let net = held.reader();
+        // The last SA was added a second ago (the host's uptime does not pass by itself): the
+        // search the first packet makes is good for the others.
+        kernel::time::tc::TIME_UPTIME.fetch_add(1, Ordering::Relaxed);
+        let mut found = 0usize;
+        let row = measure(OPS, || {
+            let t = Instant::now();
+            for _ in 0..OPS {
+                let tdb = ipsp_spd_lookup(
+                    &net,
+                    black_box(&m),
+                    i32::from(AF_INET),
+                    20,
+                    IPSP_DIRECTION_OUT,
+                    None,
+                    None,
+                    true,
+                    None,
+                );
+                found += usize::from(matches!(tdb, Ok(Some(_))));
+            }
+            t.elapsed()
+        });
+        if found != OPS * (REPS + 1) {
+            eprintln!("net: ipsp_spd_lookup found no SA");
+            std::process::exit(1);
+        }
+        report(IPSEC_ROWS[1], row);
+    }
 }
 
 /// WireGuard's rows (N8.4a), by the names of `legacy_wg.rs`.
