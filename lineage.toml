@@ -25227,6 +25227,18 @@ status = "redesigned"
 notes = "N6.4a: ip_ecn.h and ip_ecn.c moved whole into the kernel over hal::sys::netinet_ip's image, with LZ's two tests (the header's bytes through bytes_of, not a transmute); the tunnels reach it through sys/netinet/mod.rs's re-export"
 
 [[module]]
+rust = "sys/kernel/netinet/ip_esp.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_esp.rs"]
+status = "redesigned"
+notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; the transform is N8.6c1b's; differential tests in bsd's <TESTS>"
+
+[[module.fn]]
+lz = "sys/netinet/ip_esp.rs::esp_strip_header"
+native = ["ipsec_strip_header", "sys/bsd/netinet/ip_esp.rs::esp_strip_header"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/netinet/ip_id.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_id.rs"]

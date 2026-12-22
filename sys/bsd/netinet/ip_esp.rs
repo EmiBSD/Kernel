@@ -1608,5 +1608,117 @@ mod tests {
         );
         tdb_delete(t);
     }
+
+    /// The kernel's window (`kernel::netinet::ip_esp`, unwired until N8.7) beside the running
+    /// one, over the same numbers: the same verdict, high half, counter and bitmap after each,
+    /// checked and committed, with and without ESN, ahead and behind by every kind of distance
+    /// and over the wrap of the low half.
+    #[test]
+    fn the_kernels_replay_window_is_this_one() {
+        use kernel::netinet::ip_esp::{Replay, checkreplaywindow as native};
+
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut verdicts = [0u32; 4];
+        for (esn, start) in [
+            (false, AH_HMAC_INITIAL_RPL),
+            (true, AH_HMAC_INITIAL_RPL),
+            (false, 2090),
+            (true, 2090),
+            (false, 0xffff_f000),
+            (true, 0xffff_f000),
+            (true, 0xffff_ffff),
+            (true, 0x1_0000_0001),
+            (true, 0xffff_fffe_ffff_f000),
+            (true, 0xffff_ffff_ffff_f000),
+            (false, 0x3_0000_1000),
+        ] {
+            for _ in 0..60 {
+                let t = window(esn, start);
+                let mut rpl = start;
+                let mut seen: [u32; kernel::netinet::ip_esp::SEEN_SIZE] = [0; SEEN_SIZE];
+                for _ in 0..400 {
+                    let seq = match below(16) {
+                        0..5 => rpl.wrapping_add(1 + below(4)),
+                        5..10 => rpl.wrapping_sub(below(2140)),
+                        10..12 => rpl.wrapping_sub(2090 + below(20)),
+                        12..14 => rpl.wrapping_add(2090 + below(50)),
+                        14 => rpl.wrapping_add(below(6000)),
+                        _ => below(1 << 32),
+                    } as u32;
+                    for commit in [false, true] {
+                        let (code, seqh) = check(&t, seq, commit);
+                        let got = native(esn, &mut rpl, &mut seen, seq, commit);
+                        let want = match code {
+                            0 => Ok(seqh),
+                            1 => Err(Replay::Wrapped),
+                            2 => Err(Replay::Old),
+                            _ => Err(Replay::Duplicate),
+                        };
+                        verdicts[code as usize] += 1;
+                        assert_eq!(got, want, "{seq:#x} at {:#x}, esn {esn}", t.tdb_rpl.get());
+                        assert_eq!(rpl, t.tdb_rpl.get());
+                        assert!(seen.iter().zip(&t.tdb_seen).all(|(n, b)| *n == b.get()));
+                    }
+                }
+            }
+        }
+        assert!(verdicts.iter().all(|n| *n > 100), "{verdicts:?}");
+    }
+
+    /// The kernel's strip beside the running one: the same bytes and length for a header at
+    /// every place of a chain.
+    #[test]
+    fn the_kernels_header_strip_is_this_one() {
+        use crate::kern::uipc_mbuf::{m_get, m_gethdr};
+        use crate::sys::mbuf::{MT_DATA, park, unpark};
+        use kernel::netinet::ip_esp::ipsec_strip_header;
+
+        let _g = crate::kern::uipc_mbuf::tests::setup();
+        let chain = |lens: &[usize]| {
+            let total: usize = lens.iter().sum();
+            let head = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+            head.m_pkthdr().len.set(total as i32);
+            let (mut last, mut next) = (head, 0u8);
+            for (i, &len) in lens.iter().enumerate() {
+                if i != 0 {
+                    let m = m_get(M_DONTWAIT, MT_DATA).expect("an mbuf");
+                    let _ = m_set_next(last, Some(m));
+                    last = m;
+                }
+                last.m_len().set(len as u32);
+                for b in mut_of(last).data_mut().expect("writable") {
+                    *b = next;
+                    next = next.wrapping_add(7);
+                }
+            }
+            head
+        };
+        for lens in [&[100usize][..], &[20, 80], &[24, 4, 30, 42], &[60, 0, 40]] {
+            for skip in 0..100i32 {
+                for hlen in [4i32, 8, 24, 36] {
+                    if skip + hlen > 100 {
+                        continue;
+                    }
+                    let a = chain(lens);
+                    let (m1, roff) = m_getptr(a, skip).expect("inside");
+                    esp_strip_header(a, m1, roff, hlen);
+                    let mut b = unpark(chain(lens));
+                    ipsec_strip_header(&mut b, skip, hlen).expect("stripped");
+                    let b = park(b);
+                    assert_eq!(bytes(a), bytes(b), "{hlen} at {skip} of {lens:?}");
+                    assert_eq!(a.m_pkthdr().len.get(), 100 - hlen);
+                    assert_eq!(b.m_pkthdr().len.get(), 100 - hlen);
+                    m_freem(a);
+                    m_freem(b);
+                }
+            }
+        }
+    }
 }
 /* </TESTS> */
