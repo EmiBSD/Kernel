@@ -16008,6 +16008,28 @@ native = ["PFSYNC_COUNTERS"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/if_pfsync_input.rs"
+crate = "kernel"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.5j run A: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with BUS and TDB, the actions on pf's states in run B; OPENBSD_BUGS 745-747 fixed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncInFn"
+native = ["PfsyncAct"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_in_skip"
+native = ["Subh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_input"
+native = ["pfsync_input", "pfsync_input_header", "pfsync_input_msgs", "pfsync_subh"]
+kind = "split"
+
+[[module]]
 rust = "sys/kernel/net/art.rs"
 crate = "kernel"
 lz = ["sys/net/art.rs"]

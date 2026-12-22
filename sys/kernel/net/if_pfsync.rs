@@ -115,9 +115,9 @@
 //!
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
 //! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
-//! C this is the interface itself and the bulk update it asks for; what comes in, pf's hooks,
-//! the queues, the deferrals and the bulk update it answers with come in the next commits of
-//! N8.5j.
+//! C this is the interface itself and the bulk update it asks for; what comes in is
+//! `kernel::net::if_pfsync_input`; pf's hooks, the queues, the deferrals and the bulk update it
+//! answers with come in the next commits of N8.5j.
 //! The wire structures, `struct pfsyncreq` and `struct pfsyncstats` are
 //! `sysdefs::net::if_pfsync`'s.
 //!
@@ -353,7 +353,7 @@ struct PfsyncN {
 )]
 pub struct Pfsync {
     /// `sc_if`.
-    sc_if: Ifnet,
+    pub(super) sc_if: Ifnet,
     /// `sc_dead`, `sc_up`, `sc_syncpeer`, `sc_inm`.
     sc_n: Guarded<PfsyncN>,
     /// `sc_maxupdates`: after how many changes of a state or of an SA they are sent at once.
@@ -361,12 +361,12 @@ pub struct Pfsync {
     /// `sc_defer`: whether a state's first packet waits until the peers know the state.
     sc_defer: AtomicCell<i32>,
     /// `sc_sync_ifidx`: the sync interface, 0 for none.
-    sc_sync_ifidx: AtomicCell<u32>,
+    pub(super) sc_sync_ifidx: AtomicCell<u32>,
     /// `sc_template`'s `ip_dst`, the only part of it that varies: the sync peer the interface
     /// came up with.
     sc_dst: AtomicCell<u32>,
     /// `sc_refs`: one while `IFF_RUNNING`, and one per datagram that is being read.
-    sc_refs: Refcnt,
+    pub(super) sc_refs: Refcnt,
     /// `sc_ltask`: the sync interface's link state hook.
     sc_ltask: Task,
     /// `sc_dtask`: its detach hook.
@@ -420,9 +420,9 @@ impl Pfsync {
 }
 
 /// What [`PFSYNCIF`] and the timeouts hold of an interface.
-struct PfsyncEntry {
+pub(super) struct PfsyncEntry {
     /// The interface.
-    sc: &'static Pfsync,
+    pub(super) sc: &'static Pfsync,
     /// The record's retirement link.
     smr: SmrArcLink,
 }
@@ -440,7 +440,7 @@ pub struct PfsyncCloner;
 pub static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
 
 /// `pfsyncif`: the interface while it runs.
-static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcWord::new();
+pub(super) static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcWord::new();
 
 /// Who may change [`PFSYNCIF`] (the C: who holds the kernel lock).
 static PFSYNCIF_LK: Mutexed<()> = Mutexed::new(IPL_NONE, ());
@@ -1144,7 +1144,7 @@ fn pfsync_bulk_req_tmo(v: &AnyArc) {
 }
 
 /// `f` with the net lock taken exclusively (`NET_LOCK()` .. `NET_UNLOCK()`).
-fn net_locked<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+pub(super) fn net_locked<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
     netlock::lock();
     let r = netlock::lend_detached(f);
     netlock::unlock();
@@ -1277,7 +1277,7 @@ pub fn pfsync_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use core::ptr;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::vec::Vec;
@@ -1468,6 +1468,11 @@ mod tests {
             r.demoted,
             sc.req_tmo.pending().then_some(left),
         )
+    }
+
+    /// The name of `req_state`.
+    pub(crate) fn bulk_state(sc: &Pfsync) -> &'static str {
+        PFSYNC_BULK_REQ_STATE_NAMES[bulk(sc).0 as usize]
     }
 
     fn evt(sc: &'static Pfsync, e: E) {

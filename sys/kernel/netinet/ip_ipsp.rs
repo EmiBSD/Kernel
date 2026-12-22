@@ -2495,20 +2495,25 @@ pub(crate) mod testipsec {
         }
     }
 
-    /// The host doubles, the pool and empty tables, under the tests' turn.
-    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// The time set, if no test has. An SA's first use is a time, and 0, the time of a host no
+    /// test set the clock of, is "never used": a booted kernel never sees it. It takes the
+    /// clock's lock, so a test that takes that one, or the wheel's, calls this before them.
+    pub(crate) fn clock() {
         crate::testutil::install();
-        // An SA's first use is a time, and 0, the time of a host no test set the clock of, is
-        // "never used": a booted kernel never sees it.
         if crate::time::tc::gettime() == 0 {
             let _tc = crate::time::tc::tests::LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
         }
+    }
+
+    /// The host doubles, the pool and empty tables, under the tests' turn.
+    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
+        clock();
+        let turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Made once for the process: a later call's EBUSY leaves the pool as it is.
         let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
         let _ = IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
