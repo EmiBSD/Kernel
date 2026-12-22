@@ -25,6 +25,7 @@ pub mod bpf;
 pub mod bpf_filter;
 pub mod domain;
 pub mod file;
+pub mod fq_codel;
 pub mod if_;
 pub mod if_ethersubr;
 pub mod if_loop;

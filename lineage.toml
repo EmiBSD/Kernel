@@ -14852,11 +14852,243 @@ native = ["IfaddrRef::ifa_broadaddr"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/net/fq_codel.rs"
+crate = "kernel"
+lz = ["sys/net/fq_codel.rs"]
+status = "redesigned"
+notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval table, the flow queues linked by index, begin and commit one call; an arm of ifq's Discipline and of hfsc's HfscClassQ, attached by tests only until N8.7, when bsd's copy (the second target of the rows) goes"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_initparams"
+native = ["CodelParams::init", "sys/bsd/net/fq_codel.rs::codel_initparams"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_freeparams"
+native = ["CodelParams", "sys/bsd/net/fq_codel.rs::codel_freeparams"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_backlog"
+native = ["Codel", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::codel_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_qlength"
+native = ["Fqcodel::enq_at", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_qlength"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_delay"
+native = ["Codel", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_delay"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_enqueue"
+native = ["Codel::enqueue", "sys/bsd/net/fq_codel.rs::codel_enqueue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::control_law"
+native = ["Codel::control_law", "CodelParams::next_interval", "sys/bsd/net/fq_codel.rs::control_law"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_next_packet"
+native = ["Codel::next_packet", "Verdict", "sys/bsd/net/fq_codel.rs::codel_next_packet"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_state_change"
+native = ["Codel::state_change", "sys/bsd/net/fq_codel.rs::codel_state_change"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_dequeue"
+native = ["Codel::dequeue", "Codel::drop_head", "sys/bsd/net/fq_codel.rs::codel_dequeue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_commit"
+native = ["Codel::commit", "sys/bsd/net/fq_codel.rs::codel_commit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::codel_purge"
+native = ["Codel::purge", "sys/bsd/net/fq_codel.rs::codel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Codel::set_backlog"
+native = ["Codel::enqueue", "Codel::commit", "sys/bsd/net/fq_codel.rs::Codel::set_backlog"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FLOW_DEFICIT_BITS"
+native = ["Flow", "sys/bsd/net/fq_codel.rs::FLOW_DEFICIT_BITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Flow::set_deficit"
+native = ["Flow", "Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::Flow::set_deficit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCF_FIXED_QUANTUM"
+native = ["Fqcodel::addqueue", "sys/bsd/net/fq_codel.rs::FQCF_FIXED_QUANTUM"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::Fqcodel::flows"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::Fqcodel::flows"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::FQCODEL_OPS"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::IFQ_FQCODEL_OPS"
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/fq_codel.rs::IFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::FQCODEL_PF_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::FQCODEL_PF_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::PFQ_FQCODEL_OPS"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::PFQ_FQCODEL_OPS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqc_of"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqc_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::classify_flow"
+native = ["Fqcodel::classify_flow", "sys/bsd/net/fq_codel.rs::classify_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_enq"
+native = ["Fqcodel::enq", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_enq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::select_queue"
+native = ["Fqcodel::select_queue", "Which", "sys/bsd/net/fq_codel.rs::select_queue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::first_flow"
+native = ["Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::first_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::next_flow"
+native = ["Fqcodel::next_flow", "sys/bsd/net/fq_codel.rs::next_flow"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_purge"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_enq"
+native = ["sys/kernel/net/ifq.rs::disc_enq", "sys/bsd/net/fq_codel.rs::fqcodel_if_enq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_begin"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_deq_commit"
+native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_if_purge"
+native = ["sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::fqcodel_if_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_alloc"
+native = ["Fqcodel::new", "sys/bsd/net/fq_codel.rs::fqcodel_pf_alloc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_addqueue"
+native = ["Fqcodel::addqueue", "mtu_quantum", "sys/bsd/net/fq_codel.rs::fqcodel_pf_addqueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_free"
+native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqcodel_pf_free"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_qlength"
+native = ["Fqcodel::qlength", "sys/bsd/net/fq_codel.rs::fqcodel_pf_qlength"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_enqueue"
+native = ["Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_enqueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_begin"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_begin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_commit"
+native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_commit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_pf_purge"
+native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_pf_purge"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_idx"
+native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/fq_codel.rs::fqcodel_idx"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_alloc"
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/fq_codel.rs::fqcodel_alloc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::fqcodel_free"
+native = ["sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/fq_codel.rs::fqcodel_free"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/ifq.rs"
 crate = "kernel"
 lz = ["sys/net/ifq.rs"]
 status = "redesigned"
-notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test)"
+notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test); N8.5d: the kernel's own fq_codel and hfsc as arms of Discipline, ifq_attach_disc public for them, ifq_q_enter on the typed conditioner"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::PRIQ_OPS"
@@ -14930,12 +15162,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_enter"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_leave"
-native = ["ifq_q_with"]
+native = ["ifq_q_enter", "ifq_q_with"]
 kind = "merged"
 
 [[module.fn]]
