@@ -2870,7 +2870,9 @@ unsafe fn sysctl_copyout(
     unsafe { sadb_put(mb.as_mut_ptr(), msg) };
     copyout(&mb, w.w_where)?;
     w.w_where += size_of::<SadbMsg>();
-    w.w_len -= size_of::<SadbMsg>();
+    // The policies' walk checks the room for the body alone, so this may wrap, as the C's
+    // size_t does (OPENBSD_BUGS row 790).
+    w.w_len = w.w_len.wrapping_sub(size_of::<SadbMsg>());
     // set extension type
     for (i, &h) in headers.iter().enumerate().skip(1) {
         if !h.is_null() {
@@ -2884,7 +2886,7 @@ unsafe fn sysctl_copyout(
     }
     copyout(buffer, w.w_where)?;
     w.w_where += buffer.len();
-    w.w_len -= buffer.len();
+    w.w_len = w.w_len.wrapping_sub(buffer.len());
     Ok(())
 }
 
@@ -3794,6 +3796,24 @@ mod tests {
             let h = header(&buf);
             assert_eq!(h.sadb_msg_type, type_);
             assert_eq!(usize::from(h.sadb_msg_len) * 8, len, "one message");
+        }
+
+        // Room for a flow's body but not for its header too: the C answers 0 and gives the
+        // whole message (OPENBSD_BUGS row 790).
+        let mut size = 0;
+        pfkeyv2_sysctl(&[NET_KEY_SPD_DUMP], 0, &mut size, 0, 0).expect("size");
+        let body = size - size_of::<SadbMsg>();
+        for (room, want) in [
+            (size - 1, Ok(())),
+            (body, Ok(())),
+            (body - 1, Err(Errno::ENOMEM)),
+        ] {
+            let mut buf = vec![0u8; size];
+            let mut len = room;
+            let at = buf.as_mut_ptr() as usize;
+            let r = pfkeyv2_sysctl(&[NET_KEY_SPD_DUMP], at, &mut len, 0, 0);
+            assert_eq!(r, want, "{room}");
+            assert_eq!(len, if want.is_ok() { size } else { 0 }, "{room}");
         }
 
         // SADB_DELETE, then SADB_FLUSH takes the flow.
