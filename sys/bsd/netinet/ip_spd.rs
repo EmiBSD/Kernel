@@ -202,8 +202,9 @@ pub fn spd_table_get(rtableid: u32) -> Option<&'static SpdTree> {
 }
 
 /// The SPD of the routing domain of `rtableid` to change (`rn_addroute`, `rn_delete`): the
-/// net lock is held exclusively, and no tree [`spd_table_get`] lent is still in use.
-pub(crate) fn spd_table_mut(rtableid: u32) -> Option<&'static mut SpdTree> {
+/// net lock is held exclusively, and no tree [`spd_table_get`] lent is still in use. (`pub`
+/// for the host benches.)
+pub fn spd_table_mut(rtableid: u32) -> Option<&'static mut SpdTree> {
     net_assert_locked_exclusive("spd_table_mut");
 
     let rdomain = rtable_l2(rtableid) as usize;
