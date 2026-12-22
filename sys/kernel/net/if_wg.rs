@@ -876,6 +876,10 @@ impl SmrCounted for WgPeer {
 
 impl WgPeer {
     /// A peer of `sc` whose public key is `public`, on no list, its tasks and timeouts not set.
+    ///
+    /// Inlined in the pool's initialisation: a peer is 6 KB, and its frame there is the one copy
+    /// on the stack.
+    #[inline(always)]
     fn new(sc: &'static WgSoftc, tqs: WgTaskqs, public: &[u8; WG_KEY_LEN], id: u64) -> Self {
         Self {
             p_pubkey_entry: PinEntry::new(),
@@ -3663,7 +3667,8 @@ fn wg_softc(tqs: WgTaskqs) -> Option<MBox<WgSoftc>> {
         M_DEVBUF,
         M_NOWAIT,
         WgSoftc {
-            sc_if: Ifnet::new(),
+            // A constant: 2.4 KB less in this function's frame.
+            sc_if: const { Ifnet::new() },
             sc_secret: siphash_key(),
             sc_conf: Guarded::new(&sc_lock, WgConf { port: 0, rtable: 0 }),
             sc_lock,

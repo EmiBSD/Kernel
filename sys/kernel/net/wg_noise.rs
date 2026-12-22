@@ -435,6 +435,10 @@ impl NoiseRemote {
     /// The first half of `noise_remote_init`: a remote for the peer whose static key is
     /// `public`, without handshake, pre-shared key or key pairs. [`noise_remote_init`]
     /// completes it once it is where it will live.
+    ///
+    /// Inlined, the key pairs a constant: they are 3.4 KB of replay windows, which go from the
+    /// constant to the owner's value without a copy in this function's frame.
+    #[inline(always)]
     pub const fn new(public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Self {
         Self {
             public: *public,
@@ -448,7 +452,7 @@ impl NoiseRemote {
                     last_init: Timespec::ZERO,
                 },
             ),
-            kp: Mutexed::new(IPL_NET, Keypairs::new()),
+            kp: const { Mutexed::new(IPL_NET, Keypairs::new()) },
         }
     }
 }
