@@ -17395,7 +17395,7 @@ rust = "sys/kernel/net/pf/pf_norm.rs"
 crate = "kernel"
 lz = ["sys/net/pf_norm.rs"]
 status = "redesigned"
-notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge, which runs the fragments' purge, is purge.rs's"
+notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590), and a header's checksum fixed with every change of it (591, 592); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge, which runs the fragments' purge, is purge.rs's"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PfFragment::node"

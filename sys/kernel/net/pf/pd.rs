@@ -625,6 +625,7 @@ pub(crate) mod testpd {
         M_DONTWAIT, MT_DATA, MbufBox, m_copyback, m_copydata, m_gethdr, mclgetl,
     };
     use crate::net::pf::pfvar_priv::testpf;
+    use crate::netinet::in_cksum::in_cksum;
     use crate::netinet::in4_cksum::in4_cksum;
     use crate::netinet6::in6_cksum::in6_cksum;
 
@@ -711,6 +712,28 @@ pub(crate) mod testpd {
         let c = cksum(&m, af, proto, off);
         p[at..at + 2]
             .copy_from_slice(&if proto == UDP && c == 0 { 0xffff } else { c }.to_ne_bytes());
+        p
+    }
+
+    /// The checksum of the IPv4 header of `b` made right.
+    pub(crate) fn sum4(b: &mut [u8]) {
+        b[10..12].fill(0);
+        let sum = in_cksum(&mbuf(b, true), i32::from(b[0] & 15) * 4);
+        b[10..12].copy_from_slice(&sum.to_ne_bytes());
+    }
+
+    /// The UDP fragment of `data` at `off` of the IPv4 datagram `id`, whole but for a transport
+    /// checksum; `bits` is `IP_MF`, `IP_DF`.
+    pub(crate) fn frag4(id: u16, off: u16, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut p = std::vec![0x45, 0];
+        p.extend(((20 + data.len()) as u16).to_be_bytes());
+        p.extend(id.to_be_bytes());
+        p.extend((off >> 3 | bits).to_be_bytes());
+        p.extend([64, UDP, 0, 0]);
+        p.extend([192, 168, 1, 5]);
+        p.extend([10, 0, 0, 1]);
+        p.extend(data);
+        sum4(&mut p);
         p
     }
 

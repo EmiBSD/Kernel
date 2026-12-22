@@ -512,6 +512,7 @@ mod tests {
         PFTM_TCP_FIRST_PACKET, PfAddr,
     };
     use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::ip::IP_MF;
     use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_TIME_WAIT};
 
     use super::*;
@@ -1093,9 +1094,7 @@ mod tests {
         over(&w, 1, -1000);
         drop(w);
         // The first fragment of a datagram, waiting for the others.
-        let mut b = std::vec![0x45, 0, 0, 28, 0, 7, 0x20, 0, 64, testpd::UDP, 0, 0];
-        b.extend([10, 0, 4, 1, 10, 0, 4, 2]);
-        b.extend([0; 8]);
+        let b = testpd::frag4(7, 0, IP_MF, &[0; 8]);
         let mut pd = PfPdesc {
             m: Some(testpd::mbuf(&b, true)),
             dir: PF_IN,
