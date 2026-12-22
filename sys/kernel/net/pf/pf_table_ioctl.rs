@@ -84,8 +84,11 @@
 //!   shows the difference).
 //! - Kept as in the C: `pfr_set_addrs` and `pfr_ina_define` count a cost entry they make, and
 //!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); a table queued with its
-//!   anchored one and not destroyed with it gets flags read before it lost its last anchor
-//!   (511); the reserved anchor with a slash before it passes `pfr_validate_table` (513).
+//!   anchored one (`pfr_clr_tables`, `pfr_del_tables`, `pfr_set_tflags`) and not destroyed with
+//!   it gets flags read before it lost its last anchor (511); the reserved anchor with a slash
+//!   before it passes `pfr_validate_table` (513).
+//! - The entries of an inactive table that a commit replaces are freed: the C frees the trees
+//!   alone and leaks them (`docs/OPENBSD_BUGS.md` 551).
 //! - `pfr_get_tstats` has no clearing half: the C refuses `PFR_FLAG_CLSTATS` ("disabled") a few
 //!   lines above the code that reads it.
 //! - A buffer and flags that disagree (a kernel one with `PFR_FLAG_USERIOCTL`, a user one
@@ -1472,7 +1475,9 @@ pub fn pfr_ina_commit(
 
 /// `pfr_commit_ktable`: `kt` takes what its shadow has. Without addresses it keeps its own; an
 /// active table is brought to the shadow's an entry at a time, so what stays keeps its
-/// counters; an inactive one, which has none, takes the shadow's trees whole.
+/// counters; an inactive one takes the shadow's trees whole. What pf put in that one while it
+/// was inactive (`pfr_insert_kentry` looks at no flag, and a rule keeps its overload table
+/// through `pfctl -F Tables`) goes with the shadow: the C leaks it (`docs/OPENBSD_BUGS.md` 551).
 fn pfr_commit_ktable(w: &mut PfWrite, kt: &PfrKtableRef, tzero: i64) {
     let Some(shadow) = kt.run.get(&**w).pfrkt_shadow.take() else {
         kpanic(format_args!("pfr_commit_ktable: inactive without a shadow"));
@@ -1491,8 +1496,9 @@ fn pfr_commit_ktable(w: &mut PfWrite, kt: &PfrKtableRef, tzero: i64) {
             core::mem::swap(&mut *kt4, &mut *sh4);
             core::mem::swap(&mut *kt6, &mut *sh6);
         }
-        // The table answers no packet and is in no rule's overload while inactive: nothing
-        // counts entries beside this.
+        // No insert falls between the trees and their count: `pf_source_used` has `PF_LOCK`,
+        // held here, and `pf_src_connlimit`, which has not, runs inside `pf_test`, whose
+        // callers have the net lock shared; `DIOCXCOMMIT` has it exclusively.
         let cnt = shadow.pfrkt_cnt.load(Ordering::Relaxed);
         shadow
             .pfrkt_cnt
@@ -3230,6 +3236,37 @@ mod tests {
     /// The plain entries out that are not `kt`'s.
     fn base_entries(kt: &PfrKtable) -> u64 {
         PFR_KENTRY_PL[0].nout() - entries(kt).len() as u64
+    /// `docs/OPENBSD_BUGS.md` 551: pf puts sources in an overload table that `pfctl -F Tables`
+    /// made inactive; the commit that brings the table back frees them.
+    #[test]
+    fn a_commit_frees_what_an_inactive_table_got() {
+        let _g = setup();
+        let kt = made_table("ov", 0);
+        let out = || PFR_KENTRY_PL[0].nout();
+        let before = out();
+        let trs = table("", "", 0);
+        locked(|w| {
+            let rs = pf_main_ruleset().unwrap();
+            let rule = pfr_attach_table(w, rs, b"ov", PR_WAITOK).unwrap();
+            assert_eq!(pfr_clr_tables(w, &mut { trs }, 0), Ok(1));
+            assert_eq!(kt.pfrkt_flags.get(), PFR_TFLAG_REFERENCED);
+            for i in 1..=3 {
+                let a = pf4([203, 0, 113, i]);
+                assert_eq!(pfr_insert_kentry(&kt, AF_INET, &a, 32, 0), Ok(()));
+            }
+            assert_eq!((cnt(&kt), out()), (3, before + 3));
+            let ticket = pfr_ina_begin(w, &trs, 0).unwrap().0.unwrap();
+            let v = [addr4([10, 0, 0, 1], 32, false)];
+            let t = table("ov", "", 0);
+            assert_eq!(define(w, t, &v, ticket, PFR_FLAG_ADDRSTOO), Ok((1, 1)));
+            assert_eq!(pfr_ina_commit(w, &trs, ticket, 0), Ok((1, 0)));
+            assert_eq!((cnt(&kt), out()), (1, before + 1));
+            pfr_detach_table(w, &rule);
+        });
+        assert!(!pfr_match_addr(&kt, &pf4([203, 0, 113, 1]), AF_INET));
+        assert_eq!(out(), before, "unreferenced, destroyed");
+    }
+
     /// A table whose count and entries differ, by one either way, is `ENOTTY`, and a process's
     /// array gets no more than the count says.
     #[test]
