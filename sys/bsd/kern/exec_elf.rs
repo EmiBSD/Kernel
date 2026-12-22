@@ -1225,14 +1225,26 @@ mod tests {
     // program headers, OpenBSD note, `PT_OPENBSD_SYSCALLS` table and the vmcmds a PIE load
     // produces.
 
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::PathBuf;
+    use std::string::{String, ToString};
     use std::vec::Vec;
     use std::{assert, assert_eq, eprintln, fs, vec};
 
+    use kernel::proc::exec::testimage;
+    use kernel::proc::exec_elf::testelf;
+
     use super::*;
+    use crate::kern::proc_glue::BsdProcGlue;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::exec_elf::{ELF_AUX_WORDS, EM_AMD64, NT_OPENBSD_PROF};
     use crate::sys::syscall::{SYS_exit, SYS_getentropy, SYS_mmap, SYS_write};
+
+    /// The kernel's side of the comparison (N8.9b).
+    mod native {
+        pub use kernel::proc::exec::ExecPackage;
+        pub use kernel::proc::exec_subr::{ExecVmcmd, Vmcmd};
+    }
 
     /// A thread for the reads: an image read never looks at it.
     fn test_proc() -> &'static Proc {
@@ -1639,6 +1651,223 @@ mod tests {
             drop(t);
             vmcmds.kill();
         }
+    }
+
+    /// What a loader made of a program, without what is random in it: every address counted
+    /// from the program's base, the stack's from its top.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Loaded {
+        /// `(what, address, length, offset, protection, flags)` of each command.
+        cmds: Vec<(VmcmdProc, usize, usize, usize, VmProt, u32)>,
+        text: (usize, usize),
+        data: (usize, usize),
+        ssize: usize,
+        entry: [usize; 2],
+        phdr: usize,
+        flags: u32,
+        interp: Option<Vec<u8>>,
+        /// The text's bounds and the table; a program without text has the bounds, and the
+        /// table's offsets, counted from nothing: only its length.
+        pins: Option<(usize, usize, Vec<u32>)>,
+    }
+
+    impl Loaded {
+        fn counted_from(mut self, base: usize, top: usize) -> Self {
+            let stack = self.cmds.len() - 2;
+            for (i, c) in self.cmds.iter_mut().enumerate() {
+                if i >= stack {
+                    c.1 = c.1.wrapping_sub(top);
+                } else if c.5 & VMCMD_RELATIVE == 0 {
+                    c.1 = c.1.wrapping_sub(base);
+                }
+            }
+            let no_text = self.text == (0, 0);
+            for at in [&mut self.text.0, &mut self.data.0] {
+                if *at != 0 {
+                    *at = at.wrapping_sub(base);
+                }
+            }
+            for at in self.entry.iter_mut().chain([&mut self.phdr]) {
+                *at = at.wrapping_sub(base);
+            }
+            if let Some((start, end, table)) = &mut self.pins {
+                (*start, *end) = (start.wrapping_sub(base), end.wrapping_sub(base));
+                if no_text {
+                    (*start, *end) = (0, 0);
+                    table.fill(0);
+                }
+            }
+            self
+        }
+
+        /// This file's loader over `image`: its answer and the base, or the message of the
+        /// addition that overflowed.
+        fn old(p: &Proc, image: &[u8]) -> Result<Result<(Self, usize), Errno>, String> {
+            let mut pack = ExecPackage::new(b"test");
+            pack.ep_image = Some(image);
+            pack.ep_hdrvalid = image.len().min(pack.ep_hdr.len());
+            pack.ep_hdr[..pack.ep_hdrvalid].copy_from_slice(&image[..pack.ep_hdrvalid]);
+            let run = AssertUnwindSafe(|| exec_elf_makecmds(p, &mut pack, None));
+            match catch_unwind(run) {
+                Err(why) => {
+                    let text = why.downcast_ref::<&str>().map(|s| s.to_string());
+                    return Err(text.or(why.downcast_ref::<String>().cloned()).unwrap());
+                }
+                Ok(Err(e)) => return Ok(Err(e)),
+                Ok(Ok(())) => {}
+            }
+            let of = |c: &crate::sys::exec::ExecVmcmd<'_>| {
+                (
+                    c.ev_proc,
+                    c.ev_addr,
+                    c.ev_len,
+                    c.ev_offset,
+                    c.ev_prot,
+                    c.ev_flags,
+                )
+            };
+            let base = pack.ep_interpaddr;
+            let loaded = Self {
+                cmds: pack.ep_vmcmds.evs_cmds.iter().map(of).collect(),
+                text: (pack.ep_taddr, pack.ep_tsize),
+                data: (pack.ep_daddr, pack.ep_dsize),
+                ssize: pack.ep_ssize,
+                entry: [pack.ep_entry, pack.ep_entrymain],
+                phdr: pack.ep_phdraddr,
+                flags: pack.ep_flags,
+                interp: pack.ep_interp.as_ref().map(|i| i.to_vec()),
+                pins: pack
+                    .ep_pins
+                    .as_ref()
+                    .map(|t| (pack.ep_pinstart, pack.ep_pinend, t.to_vec())),
+            };
+            Ok(Ok((loaded.counted_from(base, pack.ep_minsaddr), base)))
+        }
+
+        /// The kernel's loader over `image`.
+        fn new(p: &Proc, image: &[u8]) -> Result<(Self, usize), Errno> {
+            testimage::set(image);
+            let mut pack = native::ExecPackage::new(b"test")?;
+            pack.set_test_image();
+            kernel::proc::exec_elf::exec_elf_makecmds(p, &mut pack)?;
+            let of = |c: &native::ExecVmcmd<BsdProcGlue>| {
+                let what = match c.ev_proc {
+                    native::Vmcmd::MapPagedvn(_) => VmcmdProc::MapPagedvn,
+                    native::Vmcmd::MapReadvn(_) => VmcmdProc::MapReadvn,
+                    native::Vmcmd::MapZero => VmcmdProc::MapZero,
+                    native::Vmcmd::Randomize => VmcmdProc::Randomize,
+                    native::Vmcmd::Mutable => VmcmdProc::Mutable,
+                };
+                (
+                    what,
+                    c.ev_addr,
+                    c.ev_len,
+                    c.ev_offset,
+                    c.ev_prot,
+                    c.ev_flags,
+                )
+            };
+            let base = pack.ep_interpaddr;
+            let pin = &pack.ep_pin;
+            let loaded = Self {
+                cmds: pack.ep_vmcmds.iter().map(of).collect(),
+                text: (pack.ep_taddr, pack.ep_tsize),
+                data: (pack.ep_daddr, pack.ep_dsize),
+                ssize: pack.ep_ssize,
+                entry: [pack.ep_entry, pack.ep_entrymain],
+                phdr: pack.ep_phdraddr,
+                flags: pack.ep_flags,
+                interp: pack.ep_interp.as_ref().map(|i| i.to_vec()),
+                pins: pin.pins.as_ref().map(|t| (pin.start, pin.end, t.to_vec())),
+            };
+            Ok((loaded.counted_from(base, pack.ep_minsaddr), base))
+        }
+    }
+
+    /// Whether `image` has the loader read at an offset past `i64::MAX`: this copy's image
+    /// answers `ENOEXEC`, the kernel's what a vnode's `vn_rdwr` does, `EINVAL`.
+    fn reads_before_the_file(image: &[u8]) -> bool {
+        let Some(eh) = pod::at::<ElfEhdr>(image, 0) else {
+            return false;
+        };
+        let negative = |off: u64| off >= 1 << 63;
+        let ph = (0..usize::from(eh.e_phnum))
+            .filter_map(|i| pod::at::<ElfPhdr>(image, eh.e_phoff as usize + i * 56));
+        negative(eh.e_phoff)
+            || ph
+                .filter(|pp| pp.p_type == PT_INTERP)
+                .any(|pp| negative(pp.p_offset))
+    }
+
+    /// N8.9b: the kernel's loader beside this one, over the kernel's three built programs,
+    /// 2,000 mutations of them and OpenBSD's own: the same error, or the same package. Two
+    /// differences are the kernel's, by name: this copy stops on an addition or a subtraction
+    /// that overflows (the dev profile's check), and it marks every command of the base
+    /// segment `VMCMD_BASE` where the kernel marks the first (docs/OPENBSD_BUGS.md 642).
+    #[test]
+    fn the_kernel_s_loader_makes_the_same_package() {
+        let _guard = setup_real_memory();
+        let p = test_proc();
+        let mut limit = crate::sys::resourcevar::Plimit::new();
+        crate::kern::kern_resource::lim_startup(&mut limit);
+        crate::kern::vm_bsd::uvm_init_limits(&mut limit);
+        let limit = crate::sys::resourcevar::PlimitRef::new(limit);
+        drop(p.process().set_limit(limit));
+        <Machine as crate::machine::Cpu>::set_curproc(
+            <Machine as crate::machine::Cpu>::curcpu(),
+            Some(p),
+        );
+
+        let built = [
+            testelf::static_pie(),
+            testelf::dynamic_pie(),
+            testelf::fixed(),
+        ];
+        let built = built.map(|i| i.bytes());
+        let mut rng = testelf::Rng(0xe1f);
+        let mutated = (0..2_000).map(|i| testelf::mutate(&mut rng, &built[i % 3]));
+        let own = userland_binaries().into_iter().map(|(_, bytes)| bytes);
+        let images: Vec<Vec<u8>> = own.chain(built.iter().cloned()).chain(mutated).collect();
+
+        let (mut same, mut refused, mut stopped, mut based, mut slid) = (0, 0, 0, 0, 0);
+        for (i, image) in images.iter().enumerate() {
+            let new = Loaded::new(p, image);
+            let old = match Loaded::old(p, image) {
+                Ok(old) => old,
+                Err(why) => {
+                    assert!(why.ends_with("with overflow"), "image {i}: {why}");
+                    stopped += 1;
+                    continue;
+                }
+            };
+            match (old, new) {
+                (Ok((mut old, was)), Ok((new, is))) => {
+                    // an alignment so large that the random base may be cut to 0, or not
+                    if (was == 0) != (is == 0) {
+                        slid += 1;
+                        continue;
+                    }
+                    let mut bases = old.cmds.iter_mut().filter(|c| c.5 & VMCMD_BASE != 0);
+                    let _first = bases.next();
+                    for c in bases {
+                        c.5 &= !VMCMD_BASE;
+                        based += 1;
+                    }
+                    assert_eq!(old, new, "image {i}");
+                    same += 1;
+                }
+                (Err(Errno::ENOEXEC), Err(Errno::EINVAL)) if reads_before_the_file(image) => {
+                    refused += 1;
+                }
+                (Err(old), Err(new)) => {
+                    assert_eq!(old, new, "image {i}");
+                    refused += 1;
+                }
+                (old, new) => panic!("image {i}: {:?} {:?}", old.err(), new.err()),
+            }
+        }
+        eprintln!("{same} loaded, {refused} refused, {stopped} stopped, {based} {slid}");
+        assert!(same > 400 && refused > 400 && based > 0 && slid < 100);
     }
 }
 /* </TESTS> */
