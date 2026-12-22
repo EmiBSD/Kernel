@@ -62,9 +62,14 @@
 //! handle. A user holds both: its handle keeps the memory, its count keeps the kif known.
 //!
 //! What is here is the life of one kif, what a rule asks of one ([`pfi_kif_match`]), its flags,
-//! its counters and its copies for user space. The attach and detach of interfaces and groups
-//! and the dynamic addresses (all but [`pfi_dynaddr_copyout`]) are N8.5c's run B. Until N8.7
-//! `bsd`'s file runs.
+//! its counters and its copies for user space, and the end of a dynamic address
+//! ([`pfi_dynaddr_remove`]) with its copy out ([`pfi_dynaddr_copyout`]). The attach and detach
+//! of interfaces and groups and the rest of the dynamic addresses are N8.5c's run B. Until
+//! N8.7 `bsd`'s file runs.
+//!
+//! A dynamic address is on its kif's list with a reference of the list's own, parked
+//! (`PoolArc::park`) by who puts it there (`pfi_dynaddr_setup`), beside the handle the rule
+//! keeps: [`pfi_dynaddr_remove`] gives the list's back.
 //!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
@@ -90,6 +95,8 @@
 //!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
 //! - [`pfi_clear_flags`] holds a handle to the next kif while it clears one, the C's
 //!   `RB_FOREACH_SAFE`.
+//! - [`pfi_dynaddr_remove`] takes the operand's handle and leaves it in the rule, whose drop
+//!   gives it back; the C clears the pointers one by one and frees the record there.
 //! - [`pfi_dynaddr_copyout`] writes the count into the operand's wire image, given the handle
 //!   the rule keeps beside it; the C finds the pointer in the copy and overwrites it.
 //!
@@ -123,6 +130,7 @@ use crate::base::log::LOG_ERR;
 use crate::base::prf::Str;
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::pf::pf_ruleset::dpfprintf;
+use crate::net::pf::pf_table_ioctl::pfr_detach_table;
 use crate::net::pf::pfvar::{
     M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiKif, PfiKifRef, PfiKifRun,
     cstr, made,
@@ -351,6 +359,21 @@ pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif
         return true;
     }
     rule_kif.pfik_flags.get() & PFI_IFLAG_ANY != 0 && ifp.if_flags.get() & IFF_LOOPBACK == 0
+}
+
+/// `pfi_dynaddr_remove`: ends the dynamic address the operand `h` of a rule names, if it
+/// names one: off its kif's list, the kif's count of a rule and the table's given back. Once
+/// for each `pfi_dynaddr_setup` (a second panics: it is on no list then); the memory goes with
+/// the rule's handle.
+pub fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+    let PfAddrHandle::Dyn(d) = h else {
+        return;
+    };
+    d.pfid_kif.pfik_dynaddrs.remove(&mut **w, d);
+    // The list's reference: never the last, the rule holds `d`.
+    drop(PoolArc::drop_parked(&**d));
+    pfi_kif_unref(w, &d.pfid_kif, PFI_KIF_REF_RULE);
+    pfr_detach_table(w, &d.pfid_kt);
 }
 
 /// `pfi_dynaddr_copyout`: the addresses `h` stands for now, counted into the image `aw` of

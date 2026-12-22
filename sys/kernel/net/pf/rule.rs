@@ -89,8 +89,18 @@
 /* <CODE> */
 //! pf's rules, the parts one rule or two need (`pf.c`, `pf_ioctl.c`, N8.5e): the operands'
 //! comparison and the skip steps computed from it, the operators a rule's ports, users and
-//! groups match with, the default rule with its timeouts, and a rule's TCP flags as pf's
-//! debug lines print them.
+//! groups match with, the default rule with its timeouts, a rule's TCP flags as pf's debug
+//! lines print them, a table operand's setup and copy-out, and the release of a rule.
+//!
+//! A rule leaves in two steps. Off its queue ([`pf_rm_rule`] with the queue) it matches no
+//! packet more; what it took is given back when its last state and its last source node are
+//! gone too, by that same call or by whoever took the last of them, with no queue
+//! (`pf_free_state`, `pf_remove_src_node`). What it took is every count it holds elsewhere:
+//! its tags, its route labels, its tables, its dynamic addresses, its interfaces and its call
+//! of an anchor. The memory goes with the last handle, later or then. Nothing but
+//! [`pf_rm_rule`] gives those counts back, so a rule that is dropped without it keeps them for
+//! ever, and each rule is released once: a state and a source node of a rule are counted in
+//! it, so a count that comes back to zero has nobody left to do it again.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
 //! Upstream: sys/net/pf_ioctl.c @ 3ce1f3f79392
@@ -100,6 +110,10 @@
 //! ## Deviations
 //! - The default rule is an item of the `pfrule` pool, made once and never given back; the
 //!   C's is a global. `vmstat -m` counts one rule in use more.
+//! - A pool's interface is given back as the pool has it then, which `pf_map_addr` changes to
+//!   the picked table entry's or the source node's: as in the C, the entry's kif loses a
+//!   count of kind `rules` it was never given and the rule's own keeps one for ever
+//!   (`docs/OPENBSD_BUGS.md` 650). No memory follows a count here.
 //! - `pf_calc_skip_steps` counts a handle per skip step it writes (the slot keeps the rule it
 //!   names, `pfvar.rs`), one per rule and field, when a ruleset is loaded; the C stores
 //!   pointers. The walk reads them with no count.
@@ -115,8 +129,18 @@
 //!   the steps under the other (`split`): the C's one pass, each field's head moving up to
 //!   the rule that differs.
 //! - `pf_print_flags` is a `Display` type ([`PfTcpFlags`]).
+//! - `pf_rm_rule` ends counts and frees nothing: the handles stay in the rule, whose drop
+//!   gives them back. "On its queue" is the link's own word ([`PinEntry::is_linked`]), the
+//!   C's `tqe_prev` set to NULL by hand; the default rule, which the C keeps by a `tqe_prev`
+//!   it sets at boot, is asked for by name.
+//! - `pf_tbladdr_setup` answers the operand's handle, which the rule is then made with; the C
+//!   writes it over the name it was asked by. `pf_tbladdr_remove` and `pf_rtlabel_remove`
+//!   leave the operand as it is, where the C clears its pointer: the rule is never read again.
+//!
+//! [`PinEntry::is_linked`]: hal::ds::pinlist::PinEntry::is_linked
 
 use core::fmt;
+use core::sync::atomic::Ordering;
 
 use hal::ds::pinlist::PinList;
 use hal::mem::pool::{PR_WAITOK, PoolArc};
@@ -130,8 +154,8 @@ use sysdefs::net::pfvar::{
     PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_ADDR_URPFFAILED, PF_OP_EQ, PF_OP_GE, PF_OP_GT, PF_OP_IRG,
     PF_OP_LE, PF_OP_LT, PF_OP_NE, PF_OP_RRG, PF_OP_XRG, PF_PASS, PF_SKIP_AF, PF_SKIP_COUNT,
     PF_SKIP_DIR, PF_SKIP_DST_ADDR, PF_SKIP_DST_PORT, PF_SKIP_IFP, PF_SKIP_PROTO, PF_SKIP_RDOM,
-    PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT, PFSTATE_ADAPT_END, PFSTATE_ADAPT_START, PFTM_ADAPTIVE_END,
-    PFTM_ADAPTIVE_START, PFTM_FRAG, PFTM_FRAG_VAL, PFTM_ICMP_ERROR_REPLY,
+    PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT, PFI_KIF_REF_RULE, PFSTATE_ADAPT_END, PFSTATE_ADAPT_START,
+    PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_FRAG, PFTM_FRAG_VAL, PFTM_ICMP_ERROR_REPLY,
     PFTM_ICMP_ERROR_REPLY_VAL, PFTM_ICMP_FIRST_PACKET, PFTM_ICMP_FIRST_PACKET_VAL, PFTM_INTERVAL,
     PFTM_INTERVAL_VAL, PFTM_MAX, PFTM_OTHER_FIRST_PACKET, PFTM_OTHER_FIRST_PACKET_VAL,
     PFTM_OTHER_MULTIPLE, PFTM_OTHER_MULTIPLE_VAL, PFTM_OTHER_SINGLE, PFTM_OTHER_SINGLE_VAL,
@@ -149,10 +173,17 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pd::pf_aneq;
+use crate::net::pf::pf_if::{pfi_dynaddr_remove, pfi_kif_unref};
+use crate::net::pf::pf_ruleset::pf_remove_anchor;
+use crate::net::pf::pf_table::pfr_ktable_select_active;
+use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table};
 use crate::net::pf::pfvar::{
-    PF_RULE_PL, PfAddrHandle, PfPool, PfRule, PfRuleEntries, PfRuleHandles, PfRuleRef, PfrKtableRef,
+    PF_RULE_PL, PfAddrHandle, PfAnchorRef, PfPool, PfRule, PfRuleEntries, PfRuleHandles, PfRuleRef,
+    PfrKtableRef, pf_rule_unlink,
 };
 use crate::net::pf::pfvar_priv::PfWrite;
+use crate::net::pf::tag::pf_tag_unref;
+use crate::net::route::rtlabel_unref;
 
 /// `pf_default_rule`: the rule of a packet no rule matches, and of a state that has none of
 /// its own; made once by [`pf_default_rule_init`].
@@ -435,6 +466,306 @@ pub fn pf_match_uid(op: u8, a1: Uid, a2: Uid, u: Uid) -> bool {
 pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
     (g != Gid::MAX || op == PF_OP_EQ || op == PF_OP_NE) && pf_match(op, a1, a2, g)
 }
+/// `pf_tbladdr_setup`: what the operand `aw` of a rule of the ruleset `rs` names, a table
+/// attached to it, made when there is none (`wait`: `PR_WAITOK` or `PR_NOWAIT`); no object
+/// for an operand of another kind. `None` when there is no memory.
+#[must_use = "a table is attached: a rule takes it, or `pf_tbladdr_remove` ends it"]
+pub fn pf_tbladdr_setup(
+    w: &mut PfWrite,
+    rs: &PfAnchorRef,
+    aw: &PfAddrWrapWire,
+    wait: i32,
+) -> Option<PfAddrHandle> {
+    if aw.type_ != PF_ADDR_TABLE {
+        return Some(PfAddrHandle::None);
+    }
+    pfr_attach_table(w, rs, aw.v.tblname(), wait).map(PfAddrHandle::Tbl)
+}
+
+/// `pf_tbladdr_remove`: detaches the table the operand `h` names, if it names one. Once for
+/// each [`pf_tbladdr_setup`].
+pub fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+    if let PfAddrHandle::Tbl(kt) = h {
+        pfr_detach_table(w, kt);
+    }
+}
+
+/// `pf_tbladdr_copyout`: the addresses of the table the operand `h` names, counted into its
+/// image `aw` (`p.tblcnt`); -1 for a table that is not active, nor its root.
+pub fn pf_tbladdr_copyout(h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
+    if let PfAddrHandle::Tbl(kt) = h {
+        let n = pfr_ktable_select_active(kt).map(|kt| kt.pfrkt_cnt.load(Ordering::Relaxed));
+        aw.set_cnt(n.unwrap_or(-1));
+    }
+}
+
+/// `pf_rtlabel_remove`: gives back the route label the operand `aw` names, if it names one.
+pub fn pf_rtlabel_remove(aw: &PfAddrWrapWire) {
+    if aw.type_ == PF_ADDR_RTLABEL {
+        // An id: `rtlabel_name2id`'s, 16 bits.
+        rtlabel_unref(aw.v.rtlabel() as u16);
+    }
+}
+
+/// Detaches the tables of `rule`: its five operands' and the one its overloaded sources go to.
+fn detach_tables(w: &mut PfWrite, rule: &PfRule) {
+    let pools = [&rule.rdr, &rule.nat, &rule.route].map(|p| &p.addr);
+    for h in [&rule.src, &rule.dst].into_iter().chain(pools) {
+        pf_tbladdr_remove(w, h);
+    }
+    if let Some(kt) = &rule.overload_tbl {
+        pfr_detach_table(w, kt);
+    }
+}
+
+/// Whether neither a state nor a source node counts itself in `rule`.
+fn is_unused(w: &PfWrite, rule: &PfRule) -> bool {
+    rule.states_cur() == 0 && rule.run.get(&**w).src_nodes.get() == 0
+}
+
+/// `pf_rm_rule`: takes `rule` off `q`, when it is on one, and gives back what it took once
+/// nothing else needs the rule: no state, no source node, no queue. The one who took the last
+/// state or node calls it with no queue, and so does `DIOCADDRULE` for the rule it made and
+/// did not link. The default rule is never given back. The rule's memory goes with its last
+/// handle.
+pub fn pf_rm_rule(w: &mut PfWrite, q: Option<&PinList<PfRuleEntries>>, rule: &PfRuleRef) {
+    if let Some(q) = q {
+        if is_unused(w, rule) {
+            // Before the rule leaves its ruleset: a table that goes takes the ruleset's anchor
+            // off the trees when it was the last thing there.
+            detach_tables(w, rule);
+        }
+        // Never the last handle: `rule` is one.
+        drop(pf_rule_unlink(w, q, rule));
+        rule.nr.set(u32::MAX);
+    }
+
+    let is_default = PF_DEFAULT_RULE
+        .get()
+        .is_some_and(|d| PoolArc::ptr_eq(d, rule));
+    if !is_unused(w, rule) || rule.entries.is_linked() || is_default {
+        return;
+    }
+    pf_tag_unref(rule.wire.tag);
+    pf_tag_unref(rule.wire.match_tag);
+    pf_rtlabel_remove(&rule.wire.src.addr);
+    pf_rtlabel_remove(&rule.wire.dst.addr);
+    let pools = [&rule.rdr, &rule.nat, &rule.route];
+    for h in [&rule.src, &rule.dst]
+        .into_iter()
+        .chain(pools.map(|p| &p.addr))
+    {
+        pfi_dynaddr_remove(w, h);
+    }
+    if q.is_none() {
+        detach_tables(w, rule);
+    }
+    for kif in [&rule.rcv_kif, &rule.kif].into_iter().flatten() {
+        pfi_kif_unref(w, kif, PFI_KIF_REF_RULE);
+    }
+    for pool in pools {
+        if let Some(kif) = pool.run.get(&**w).kif.take() {
+            pfi_kif_unref(w, &kif, PFI_KIF_REF_RULE);
+        }
+    }
+    if let Some(anchor) = &rule.anchor {
+        pf_remove_anchor(w, anchor);
+    }
+}
+/// A rule that holds one of everything a rule can hold, for the tests of its release.
+#[cfg(test)]
+pub(crate) mod testrule {
+    use std::sync::MutexGuard;
+    use std::vec::Vec;
+
+    use hal::mem::pool::{PR_WAITOK, PoolArc};
+    use sysdefs::net::pfvar::{
+        PF_ADDR_DYNIFTL, PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_TAG_NAME_SIZE, PFI_KIF_REF_RULE,
+        PFR_REFCNT_RULE, PfAddrWrapWire, PfRuleWire,
+    };
+    use sysdefs::net::socket::AF_INET;
+
+    use super::pf_tbladdr_setup;
+    use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref};
+    use crate::net::pf::pf_ruleset::pf_anchor_setup;
+    use crate::net::pf::pf_table_ioctl::{pfr_attach_table, testtable};
+    use crate::net::pf::pfvar::{
+        PFI_ADDR_PL, PfAddrHandle, PfAnchorRef, PfPool, PfRuleRef, PfiDynaddr, PfiDynaddrRef,
+        PfiKifRef, PfrKtableRef,
+    };
+    use crate::net::pf::pfvar_priv::{PfWrite, testpf};
+    use crate::net::pf::tag::{pf_tag_test_setup, pf_tag2tagname, pf_tagname2tag};
+    use crate::net::route::{rtlabel_id2name, rtlabel_name2id, rtlabel_test_reset};
+
+    /// The tags' turn, pf's and the memory's (the route labels', and a sent segment's).
+    pub(crate) struct Setup(#[allow(dead_code)] [MutexGuard<'static, ()>; 3]);
+
+    /// The tables' fixture, with no tag and no route label.
+    pub(crate) fn setup() -> Setup {
+        let guards = [
+            pf_tag_test_setup(),
+            testtable::setup(),
+            crate::net::mbuf::tests::setup(),
+        ];
+        rtlabel_test_reset();
+        Setup(guards)
+    }
+
+    /// What a [`full`] rule counts itself in.
+    pub(crate) struct Held {
+        tags: [u16; 2],
+        labels: [u16; 2],
+        tables: Vec<PfrKtableRef>,
+        dynaddrs: Vec<PfiDynaddrRef>,
+        kifs: Vec<PfiKifRef>,
+        anchor: PfAnchorRef,
+    }
+
+    impl Held {
+        /// How many of the counts are there, and how many there were at first.
+        pub(crate) fn count(&self, w: &PfWrite) -> (usize, usize) {
+            let mut name = [0; PF_TAG_NAME_SIZE];
+            let tags = self.tags.map(|t| {
+                name = [0; PF_TAG_NAME_SIZE];
+                pf_tag2tagname(t, &mut name);
+                name[0] != 0
+            });
+            let labels = self.labels.iter().filter(|&&l| l != 0);
+            let labels: Vec<_> = labels
+                .map(|&l| rtlabel_id2name(l, &mut [0; 32]).is_some())
+                .collect();
+            let refs = |t: &PfrKtableRef| t.run.get(&**w).pfrkt_refcnt[PFR_REFCNT_RULE].get();
+            let tables = self.tables.iter().map(|t| refs(t) != 0);
+            let dynaddrs = self.dynaddrs.iter().map(|d| {
+                let (list, table) = (d.entry.is_linked(), refs(&d.pfid_kt) != 0);
+                assert_eq!(list, table);
+                list
+            });
+            let kifs = self.kifs.iter().map(|k| {
+                let n = k.run.get(&**w).pfik_rules.get();
+                assert!(n == 0 || n == 1, "{n} rules");
+                n == 1
+            });
+            let anchor = self.anchor.run.get(&**w).refcnt.get() == 1;
+            let held: Vec<bool> = tags
+                .into_iter()
+                .chain(labels)
+                .chain(tables)
+                .chain(dynaddrs)
+                .chain(kifs)
+                .chain([anchor])
+                .collect();
+            (held.iter().filter(|&&h| h).count(), held.len())
+        }
+
+        /// Whether all of the counts are there.
+        pub(crate) fn all(&self, w: &PfWrite) -> bool {
+            let (n, of) = self.count(w);
+            n == of
+        }
+
+        /// Whether all of them went back.
+        pub(crate) fn none(&self, w: &PfWrite) -> bool {
+            self.count(w).0 == 0
+        }
+    }
+
+    /// A rule of the ruleset `rs`, on no queue. With `names` its operands are route labels and
+    /// its pools' addresses dynamic, else its operands dynamic and its pools' addresses
+    /// tables. It has two tags, five interfaces, an overload table and a call of an anchor.
+    pub(crate) fn full(w: &mut PfWrite, rs: &PfAnchorRef, names: bool) -> (PfRuleRef, Held) {
+        let kif = |w: &mut PfWrite, name: &[u8]| {
+            let k = pfi_kif_get(w, name).unwrap();
+            pfi_kif_ref(w, &k, PFI_KIF_REF_RULE);
+            k
+        };
+        let aw = |type_: u8, name: &[u8]| {
+            let mut aw = PfAddrWrapWire {
+                type_,
+                ..PfAddrWrapWire::default()
+            };
+            aw.v.tblname_mut()[..name.len()].copy_from_slice(name);
+            aw
+        };
+        let mut held = Held {
+            tags: [b"t1", b"t2"].map(|n: &[u8; 2]| {
+                let mut name = [0; PF_TAG_NAME_SIZE];
+                name[..2].copy_from_slice(n);
+                pf_tagname2tag(&name, true)
+            }),
+            labels: [0; 2],
+            tables: Vec::new(),
+            dynaddrs: Vec::new(),
+            kifs: Vec::new(),
+            anchor: pf_anchor_setup(w, rs, b"/called").unwrap().anchor.unwrap(),
+        };
+        let mut dynaddr = |w: &mut PfWrite, n: u8| {
+            let kt = pfr_attach_table(w, rs, &[b'd', n], PR_WAITOK).unwrap();
+            let k = kif(w, &[b'd', b'y', b'n', n]);
+            let d = PFI_ADDR_PL.get_homed(PR_WAITOK, || PfiDynaddr::new(kt, k, 32, AF_INET, 0));
+            let d = d.unwrap();
+            PoolArc::park(&d);
+            d.pfid_kif.pfik_dynaddrs.insert_tail(&mut **w, d.as_pin());
+            held.kifs.push(d.pfid_kif.clone());
+            held.dynaddrs.push(d.clone());
+            PfAddrHandle::Dyn(d)
+        };
+        let mut wire = PfRuleWire::zeroed();
+        [wire.tag, wire.match_tag] = held.tags;
+        let (src, dst, pools);
+        if names {
+            held.labels = [b"in", b"on"].map(|n: &[u8; 2]| rtlabel_name2id(n));
+            for (addr, l) in [&mut wire.src.addr, &mut wire.dst.addr]
+                .into_iter()
+                .zip(held.labels)
+            {
+                addr.type_ = PF_ADDR_RTLABEL;
+                addr.v.set_rtlabel(u32::from(l));
+            }
+            (src, dst) = (PfAddrHandle::None, PfAddrHandle::None);
+            for p in [&mut wire.rdr, &mut wire.nat, &mut wire.route] {
+                p.addr = aw(PF_ADDR_DYNIFTL, b"dyn");
+            }
+            pools = [b'0', b'1', b'2'].map(|n| dynaddr(w, n));
+        } else {
+            wire.src.addr = aw(PF_ADDR_DYNIFTL, b"dyn");
+            wire.dst.addr = aw(PF_ADDR_DYNIFTL, b"dyn");
+            (src, dst) = (dynaddr(w, b'0'), dynaddr(w, b'1'));
+            for (p, n) in [&mut wire.rdr, &mut wire.nat, &mut wire.route]
+                .into_iter()
+                .zip([b"r", b"n", b"o"])
+            {
+                p.addr = aw(PF_ADDR_TABLE, n);
+            }
+            pools = [&wire.rdr, &wire.nat, &wire.route].map(|p| {
+                let h = pf_tbladdr_setup(w, rs, &p.addr, PR_WAITOK).unwrap();
+                let PfAddrHandle::Tbl(kt) = &h else {
+                    panic!("no table");
+                };
+                held.tables.push(kt.clone());
+                h
+            });
+        }
+        let overload = pfr_attach_table(w, rs, b"over", PR_WAITOK).unwrap();
+        held.tables.push(overload.clone());
+        let kifs = [b"k0", b"k1", b"k2", b"k3", b"k4"].map(|n| kif(w, n));
+        held.kifs.extend(kifs.iter().cloned());
+        let anchor = held.anchor.clone();
+        let r = testpf::rule_of(wire, |h| {
+            let [rdr, nat, route] = pools;
+            let [own, rcv, k2, k3, k4] = kifs;
+            (h.src, h.dst) = (src, dst);
+            h.rdr = PfPool::new(rdr, Some(k2), 0);
+            h.nat = PfPool::new(nat, Some(k3), 0);
+            h.route = PfPool::new(route, Some(k4), 0);
+            (h.kif, h.rcv_kif) = (Some(own), Some(rcv));
+            h.anchor = Some(anchor);
+            h.overload_tbl = Some(overload);
+        });
+        assert!(held.all(w));
+        (r, held)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -442,13 +773,16 @@ pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
 mod tests {
     use std::vec::Vec;
 
-    use sysdefs::net::pfvar::{PF_ADDR_NONE, PF_OP_NONE, PfrTable};
+    use sysdefs::net::pfvar::{PF_ADDR_NONE, PF_OP_NONE, PFR_TFLAG_ACTIVE, PfrTable};
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_if::pfi_kif_ref;
+    use crate::net::pf::pf_ruleset::{
+        pf_find_anchor, pf_find_or_create_ruleset, pf_main_ruleset, pf_remove_if_empty_ruleset,
+    };
     use crate::net::pf::pfvar::{
         PFI_ADDR_PL, PFR_KTABLE_PL, PfiDynaddr, PfrKtable, PfrKtableRef, pf_rule_link,
-        pf_rule_unlink,
     };
     use crate::net::pf::pfvar_priv::{pf_lock, testpf};
 
@@ -670,6 +1004,144 @@ mod tests {
         pf_default_rule_init(&mut pf).unwrap();
         assert!(core::ptr::eq(&**d, &**PF_DEFAULT_RULE.get().unwrap()));
         assert_eq!(pf_rule_timeout(d, PFTM_TCP_CLOSED), PFTM_TCP_CLOSED_VAL);
+    }
+
+    /// Off its queue with no state and no source node, a rule gives everything back at once;
+    /// its memory waits for the last handle.
+    #[test]
+    fn an_unused_rule_gives_back_all_it_took() {
+        let _t = testrule::setup();
+        for names in [false, true] {
+            let nout = PF_RULE_PL.nout();
+            let mut pf = pf_lock();
+            let w = &mut pf;
+            let main = pf_main_ruleset().unwrap();
+            let q = PinList::<PfRuleEntries>::new();
+            let (r, held) = testrule::full(w, main, names);
+            pf_rule_link(w, &q, &r);
+            pf_rm_rule(w, Some(&q), &r);
+            assert!(held.none(w), "{names}: {:?}", held.count(w));
+            assert!(q.is_empty(&**w));
+            assert_eq!((r.nr.get(), PF_RULE_PL.nout()), (u32::MAX, nout + 1));
+            assert_eq!(PoolArc::count(&r), 1);
+            drop(r);
+            assert_eq!(PF_RULE_PL.nout(), nout);
+
+            // One that `DIOCADDRULE` made and could not link.
+            let (r, held) = testrule::full(w, main, names);
+            pf_rm_rule(w, None, &r);
+            assert!(held.none(w), "{names}: {:?}", held.count(w));
+        }
+    }
+
+    /// A state or a source node keeps all of it, on the queue and off it; a rule on its queue
+    /// is not released by the last of them.
+    #[test]
+    fn a_rule_in_use_keeps_what_it_took() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        let w = &mut pf;
+        let main = pf_main_ruleset().unwrap();
+        let q = PinList::<PfRuleEntries>::new();
+        for by_state in [true, false] {
+            let (r, held) = testrule::full(w, main, by_state);
+            pf_rule_link(w, &q, &r);
+            // As `pf_free_state` and `pf_remove_src_node` call it, the rule on its queue.
+            pf_rm_rule(w, None, &r);
+            assert!(held.all(w));
+            assert!(r.entries.is_linked());
+
+            let nodes = |n: u32| r.run.get(&**w).src_nodes.set(n);
+            if by_state {
+                r.states_inc(w);
+            } else {
+                nodes(1);
+            }
+            pf_rm_rule(w, Some(&q), &r);
+            assert!(held.all(w), "tables too");
+            assert!(!r.entries.is_linked());
+            pf_rm_rule(w, None, &r);
+            assert!(held.all(w));
+
+            if by_state {
+                r.states_dec(w);
+            } else {
+                r.run.get(&**w).src_nodes.set(0);
+            }
+            pf_rm_rule(w, None, &r);
+            assert!(held.none(w), "{:?}", held.count(w));
+        }
+    }
+
+    /// The tables leave before the rule does: the last table of an anchor's ruleset does not
+    /// take the anchor away under the rule that is still there.
+    #[test]
+    fn a_ruleset_outlives_its_last_rule_s_tables() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        let w = &mut pf;
+        let rs = pf_find_or_create_ruleset(w, b"own").unwrap();
+        let (r, held) = testrule::full(w, &rs, false);
+        let q = &rs.ruleset.queues[0];
+        pf_rule_link(w, q, &r);
+        assert!(rs.ruleset.rules.get(&**w).tables.get() > 0);
+        pf_rm_rule(w, Some(q), &r);
+        assert!(held.none(w));
+        assert_eq!(rs.ruleset.rules.get(&**w).tables.get(), 0);
+        assert!(pf_find_anchor(w, b"own").is_some());
+        pf_remove_if_empty_ruleset(w, rs);
+        assert!(pf_find_anchor(w, b"own").is_none());
+        assert!(pf_find_anchor(w, b"called").is_none(), "the call ended");
+    }
+
+    #[test]
+    fn the_default_rule_is_never_released() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        pf_default_rule_init(&mut pf).unwrap();
+        let d = PF_DEFAULT_RULE.get().unwrap();
+        let kif = testpf::kif("em7");
+        pfi_kif_ref(&mut pf, &kif, PFI_KIF_REF_RULE);
+        d.nat.run.get(&*pf).kif.set(Some(kif.clone()));
+        pf_rm_rule(&mut pf, None, d);
+        assert_eq!(kif.run.get(&*pf).pfik_rules.get(), 1);
+        assert!(d.nat.run.get(&*pf).kif.take().is_some());
+    }
+
+    /// A table operand carries how many addresses its table has: the active one's, or its
+    /// root's, or -1 with neither.
+    #[test]
+    fn a_table_operand_is_copied_out_as_a_count() {
+        let _t = testrule::setup();
+        let mut pf = pf_lock();
+        let w = &mut pf;
+        let main = pf_main_ruleset().unwrap();
+        let mut aw = PfAddrWrapWire::default();
+        // No table: no object, and its word is left.
+        let none = pf_tbladdr_setup(w, main, &aw, PR_WAITOK).unwrap();
+        assert!(matches!(none, PfAddrHandle::None));
+        aw.p = 77 << 32;
+        pf_tbladdr_copyout(&none, &mut aw);
+        assert_eq!(aw.p, 77 << 32);
+        pf_tbladdr_remove(w, &none);
+
+        aw.type_ = PF_ADDR_TABLE;
+        aw.v.tblname_mut()[..3].copy_from_slice(b"hot");
+        let h = pf_tbladdr_setup(w, main, &aw, PR_WAITOK).unwrap();
+        let PfAddrHandle::Tbl(kt) = &h else {
+            panic!("no table");
+        };
+        // Referenced by a rule and defined by nobody.
+        pf_tbladdr_copyout(&h, &mut aw);
+        assert_eq!(aw.cnt(), -1);
+        kt.pfrkt_cnt.store(5, Ordering::Relaxed);
+        let flags = kt.pfrkt_flags.get();
+        kt.pfrkt_flags.set(flags | PFR_TFLAG_ACTIVE);
+        pf_tbladdr_copyout(&h, &mut aw);
+        assert_eq!(aw.cnt(), 5);
+        kt.pfrkt_flags.set(flags);
+        kt.pfrkt_cnt.store(0, Ordering::Relaxed);
+        pf_tbladdr_remove(w, &h);
     }
 }
 /* </TESTS> */

@@ -16318,7 +16318,7 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; the attach and detach and the dynamic addresses are run B's"
+notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; N8.5e run 2: pfi_dynaddr_remove; the attach and detach and the rest of the dynamic addresses are N8.5c run B's"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -17337,12 +17337,19 @@ rust = "sys/kernel/net/pf/rule.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs", "sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display"
+notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display; run 2: a rule's release (pf_rm_rule, which ends the counts and leaves the memory to the last handle), a table operand's setup, removal and copy-out, a route label's removal"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_flags"
 native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_lb.rs"
+crate = "kernel"
+lz = ["sys/net/pf_lb.rs"]
+status = "redesigned"
+notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; the choice of an address and a port is N8.5g's, bsd's file runs"
 
 [[module]]
 rust = "sys/kernel/net/pf/limiter.rs"

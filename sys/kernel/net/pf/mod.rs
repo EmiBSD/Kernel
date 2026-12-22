@@ -28,6 +28,7 @@ pub mod limiter;
 pub mod link;
 pub mod pd;
 pub mod pf_if;
+pub mod pf_lb;
 pub mod pf_osfp;
 pub mod pf_ruleset;
 pub mod pf_table;
