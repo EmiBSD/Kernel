@@ -105,7 +105,8 @@
 //!   `netinet/ipsec_input.rs`, which defines the C's pointer; `ah_enable` is `AH_ENABLE`
 //!   there.
 //! - The saved copy of the headers and the authenticator (`malloc(M_XDATA)` in C) is a `Vec`
-//!   freed on every path; the crypto request is the framework's [`Cryptop`] value.
+//!   freed on every path; the crypto request is the framework's `Cryptop` pool item, and the
+//!   packet and the TDB's key are lent to the call beside it ([`CrpData`]).
 //! - `ah_massage_headers` keeps the C's `struct mbuf **` as `&mut Option<&'static Mbuf>`
 //!   (it may pull the packet up, or free it on failure); the IPv4 header is changed in a
 //!   copy stored back, the options through the pulled-up first mbuf.
@@ -125,7 +126,9 @@ use core::ptr;
 use core::sync::atomic::Ordering;
 
 use crate::crypto::crypto::{crypto_freereq, crypto_freesession, crypto_getreq, crypto_newsession};
-use crate::crypto::cryptodev::{CRD_F_ESN, CRYPTO_ESN, CRYPTO_F_IMBUF, CryptoBuf, Cryptoini};
+use crate::crypto::cryptodev::{
+    CRD_F_ESN, CRYPTO_ESN, CRYPTO_F_IMBUF, CrpData, CryptoBuf, Cryptoini,
+};
 use crate::crypto::xform::{
     AuthHash, auth_hash_hmac_md5_96, auth_hash_hmac_ripemd_160_96, auth_hash_hmac_sha1_96,
     auth_hash_hmac_sha2_256_128, auth_hash_hmac_sha2_384_192, auth_hash_hmac_sha2_512_256,
@@ -169,7 +172,7 @@ use crate::sys::endian::{htonl, htons, ntohl, ntohs};
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_NOWAIT;
 use crate::sys::malloc::{M_WAITOK, M_XDATA};
-use crate::sys::mbuf::{M_AUTH, M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod};
+use crate::sys::mbuf::{M_AUTH, M_DONTWAIT, Mbuf, m_freemp, m_readonly, mtod, mut_of};
 use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
@@ -270,22 +273,15 @@ pub fn ah_init(tdbp: &Tdb, xsp: &'static Xformsw, ii: &mut IpsecInit<'_>) -> Res
     unsafe { ptr::copy_nonoverlapping(key.as_ptr(), p.as_ptr(), key.len()) };
     tdbp.tdb_amxkey.set(p.as_ptr());
 
-    // Initialize crypto session.
-    let mut crin = Cryptoini::default();
-    let mut cria = Cryptoini {
-        cri_alg: thash.type_,
-        cri_klen: i32::from(ii.ii_authkeylen) * 8,
-        cri_key: ii.ii_authkey,
-        ..Cryptoini::default()
-    };
-
-    if tdbp.tdb_wnd.get() > 0 && tdbp.has_flags(TDBF_ESN) {
-        crin.cri_alg = CRYPTO_ESN;
-        cria.cri_next = Some(&crin);
-    }
+    // Initialize crypto session: cria, then crin with ESN.
+    let cri = [
+        Cryptoini::new(thash.type_, i32::from(ii.ii_authkeylen) * 8, ii.ii_authkey),
+        Cryptoini::new(CRYPTO_ESN, 0, &[]),
+    ];
+    let esn = tdbp.tdb_wnd.get() > 0 && tdbp.has_flags(TDBF_ESN);
 
     kernel_lock();
-    let sid = crypto_newsession(&cria, 0);
+    let sid = crypto_newsession(&cri[..1 + usize::from(esn)], 0);
     kernel_unlock();
     tdbp.tdb_cryptoid.set(sid?);
     Ok(())
@@ -793,17 +789,15 @@ pub fn ah_input(
         };
 
         {
-            let crda = &mut crp.crp_desc[0];
+            let crda = &mut crp.desc_mut()[0];
 
             crda.crd_skip = 0;
             crda.crd_len = m.m_pkthdr().len.get();
             crda.crd_inject = skip + rplen;
 
             // Authentication operation.
-            crda.CRD_INI.cri_alg = ahx.type_;
-            // SAFETY: the TDB is held for the whole call; its key lives until `xf_zeroize`.
-            crda.CRD_INI.cri_key = unsafe { tdb.tdb_amxkey() };
-            crda.CRD_INI.cri_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
+            crda.crd_alg = ahx.type_;
+            crda.crd_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
 
             if tdb.tdb_wnd.get() > 0 && tdb.has_flags(TDBF_ESN) {
                 esn = htonl(esn);
@@ -835,10 +829,16 @@ pub fn ah_input(
         // Crypto operation descriptor.
         crp.crp_ilen = m.m_pkthdr().len.get(); // Total input length.
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        // SAFETY: the TDB is held for the whole call; its key lives until `xf_zeroize`.
+        let key = unsafe { tdb.tdb_amxkey() };
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys: [key, &[]],
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             crate::ipsec_dprintf!("ah_input", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
             crypto_freereq(Some(crp));
@@ -1086,17 +1086,15 @@ pub fn ah_output(
         };
 
         {
-            let crda = &mut crp.crp_desc[0];
+            let crda = &mut crp.desc_mut()[0];
 
             crda.crd_skip = 0;
             crda.crd_inject = skip + rplen;
             crda.crd_len = m.m_pkthdr().len.get();
 
             // Authentication operation.
-            crda.CRD_INI.cri_alg = ahx.type_;
-            // SAFETY: the TDB is held for the whole call; its key lives until `xf_zeroize`.
-            crda.CRD_INI.cri_key = unsafe { tdb.tdb_amxkey() };
-            crda.CRD_INI.cri_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
+            crda.crd_alg = ahx.type_;
+            crda.crd_klen = i32::from(tdb.tdb_amxkeylen.get()) * 8;
 
             if tdb.tdb_wnd.get() > 0 && tdb.has_flags(TDBF_ESN) {
                 let esn = htonl((replay64 >> 32) as u32);
@@ -1155,10 +1153,16 @@ pub fn ah_output(
         // Crypto operation descriptor.
         crp.crp_ilen = m.m_pkthdr().len.get(); // Total input length.
         crp.crp_flags = CRYPTO_F_IMBUF;
-        crp.crp_buf = CryptoBuf::Mbuf(m);
         crp.crp_sid = tdb.tdb_cryptoid.get();
 
-        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp) {
+        // SAFETY: the TDB is held for the whole call; its key lives until `xf_zeroize`.
+        let key = unsafe { tdb.tdb_amxkey() };
+        let mut d = CrpData {
+            buf: CryptoBuf::Mbuf(mut_of(m)),
+            mac: None,
+            keys: [key, &[]],
+        };
+        if let Err(error) = ipsec_crypto_invoke(tdb, &mut crp, &mut d) {
             crate::ipsec_dprintf!("ah_output", "crypto error {}", error as i32);
             ipsecstat_inc(IpsecCounters::IpsecNoxform);
             crypto_freereq(Some(crp));

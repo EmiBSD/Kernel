@@ -157,8 +157,12 @@
 //!   sharing it, gives each mbuf it writes bytes into a cluster of its own first (an mbuf
 //!   that receives none keeps its storage; the kernel cannot lend a shared
 //!   cluster's bytes mutably); `ENOBUFS` when none can be had, as for its other allocations.
-//!   No caller of the tree writes a shared cluster this way: the C's writers check
-//!   `M_READONLY` first (`m_pullup`, `m_cat`, `m_makespace`, `m_pulldown`, ipsec's output).
+//!   The C's own writers check `M_READONLY` first (`m_pullup`, `m_cat`, `m_makespace`,
+//!   `m_pulldown`, ipsec's output); the software crypto driver does not, and relies on this
+//!   un-sharing (`kernel::crypto::cryptosoft`; `docs/OPENBSD_BUGS.md` row 493): `swcr_encdec`,
+//!   for the first block it writes into a read-only mbuf (the rest is then ciphered in place),
+//!   `swcr_authenc`, for its blocks, `swcr_iv` and `swcr_inject`, for the IV and the
+//!   authentication tag, and `swcr_compdec`, for its result.
 //! - External storage of a driver's own (`MEXTADD` with a buffer and free function of its
 //!   own, `mextfree_register`): not implemented, no user in the tree (only clusters are
 //!   external storage); N7 adds it with its first driver (D-N6.1-2).

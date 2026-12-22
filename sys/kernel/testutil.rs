@@ -1340,6 +1340,14 @@ pub fn km_map_calls() -> u32 {
 /// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it.
 pub static MEMORY: Mutex<()> = Mutex::new(());
 
+/// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
+/// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
+/// [`MEMORY`] by a test that takes both.
+pub fn crypto_serial() -> MutexGuard<'static, ()> {
+    static CRYPTO: Mutex<()> = Mutex::new(());
+    lock(&CRYPTO)
+}
+
 /// The host's segment policy (`VM_PHYSSEG_MAX`, `VM_PHYSSEG_STRAT`: amd64's).
 pub const HOST_SEGS: SegPolicy = SegPolicy {
     max: 16,

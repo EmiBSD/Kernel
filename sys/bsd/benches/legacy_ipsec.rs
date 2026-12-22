@@ -384,7 +384,10 @@ fn main() {
 
     // ESP runs under the shared net lock, which a softnet thread (input) or the sending
     // socket's path (output) holds across its packets: taken once here, for every ESP op.
+    // The kernel lock too: crypto(9) asserts it, and `ip_output_ipsec_send` and
+    // `ipsec_common_input` take it around the transform.
     net_lock_shared();
+    kernel_lock();
 
     // One packet each way first: the SAs and the path work, and the wire packet is ESP.
     WIRE.set(Some(Vec::new()));
@@ -467,6 +470,7 @@ fn main() {
         report(names[1], r);
     }
 
+    kernel_unlock();
     net_unlock_shared();
 
     if wanted(names[2]) {

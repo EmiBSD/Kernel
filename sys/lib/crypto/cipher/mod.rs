@@ -21,6 +21,12 @@
 
 #[forbid(unsafe_code)]
 pub mod aes;
+#[cfg(any(test, feature = "testutil"))]
+#[forbid(unsafe_code)]
+pub mod aesctr_vectors;
+#[cfg(any(test, feature = "testutil"))]
+#[forbid(unsafe_code)]
+pub mod aesxts_vectors;
 #[forbid(unsafe_code)]
 pub mod blf;
 #[forbid(unsafe_code)]

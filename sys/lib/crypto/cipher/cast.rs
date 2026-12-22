@@ -40,8 +40,9 @@
 //! - The workspace and the halves `l` and `r` are wiped with `hal::mem::explicit_bzero_pod`.
 //!
 //! ## Redesign
-//! - `cast_setkey` is the constructor [`CastKey::new`], which returns the expanded key (LZ:
-//!   it filled an `&mut CastKey`); `cast_encrypt` and `cast_decrypt` are the methods
+//! - `cast_setkey` is [`CastKey::set_key`], which writes the subkeys where they live, as the C
+//!   does: a schedule built elsewhere and moved in would leave a copy of the key on the stack
+//!   that no `Drop` wipes. [`CastKey::new`] is the same as a constructor. `cast_encrypt` and `cast_decrypt` are the methods
 //!   [`CastKey::encrypt`] and [`CastKey::decrypt`], which return the output block (LZ: an
 //!   `&mut [u8; 8]` out parameter; the in-place calls of `xform.c` needed a copy). The raw key
 //!   is a slice, up to 16 bytes read (`keybytes` is its length); it is copied into a
@@ -63,7 +64,7 @@
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
-/// `cast_key`: the expanded key. Built by [`CastKey::new`]; zeroed when dropped.
+/// `cast_key`: the expanded key. Set by [`CastKey::set_key`]; zeroed when dropped.
 #[derive(Clone, Debug, Default)]
 pub struct CastKey {
     /// `xkey`: key, after expansion.
@@ -478,16 +479,24 @@ impl CastKey {
         outblock
     }
 
-    /// `cast_setkey`: the key schedule of `rawkey`, of which up to 16 bytes are read.
+    /// The key schedule of `rawkey`. Moving it leaves a copy behind: a schedule that has its
+    /// place is set there, with [`CastKey::set_key`].
     pub fn new(rawkey: &[u8]) -> Self {
+        let mut key = Self::default();
+        key.set_key(rawkey);
+        key
+    }
+
+    /// `cast_setkey`: sets the key schedule of `rawkey`, of which up to 16 bytes are read,
+    /// writing the subkeys where they live.
+    pub fn set_key(&mut self, rawkey: &[u8]) {
         let keybytes = rawkey.len();
-        let mut key = CastKey::default();
         let mut t = [0u32; 4];
         let mut z = [0u32; 4];
         let mut x = [0u32; 4];
 
         // Set number of rounds to 12 or 16, depending on key length
-        key.rounds = if keybytes <= 10 { 12 } else { 16 };
+        self.rounds = if keybytes <= 10 { 12 } else { 16 };
 
         // Copy key to workspace x: big-endian words, the bytes past the key zero
         let mut raw = [0u8; 16];
@@ -560,38 +569,38 @@ impl CastKey {
             }
             match i & 0b1100 {
                 0 | 0b1100 => {
-                    key.xkey[i] = CAST_SBOX5[ta(t[2])]
+                    self.xkey[i] = CAST_SBOX5[ta(t[2])]
                         ^ CAST_SBOX6[tb(t[2])]
                         ^ CAST_SBOX7[td(t[1])]
                         ^ CAST_SBOX8[tc(t[1])];
-                    key.xkey[i + 1] = CAST_SBOX5[tc(t[2])]
+                    self.xkey[i + 1] = CAST_SBOX5[tc(t[2])]
                         ^ CAST_SBOX6[td(t[2])]
                         ^ CAST_SBOX7[tb(t[1])]
                         ^ CAST_SBOX8[ta(t[1])];
-                    key.xkey[i + 2] = CAST_SBOX5[ta(t[3])]
+                    self.xkey[i + 2] = CAST_SBOX5[ta(t[3])]
                         ^ CAST_SBOX6[tb(t[3])]
                         ^ CAST_SBOX7[td(t[0])]
                         ^ CAST_SBOX8[tc(t[0])];
-                    key.xkey[i + 3] = CAST_SBOX5[tc(t[3])]
+                    self.xkey[i + 3] = CAST_SBOX5[tc(t[3])]
                         ^ CAST_SBOX6[td(t[3])]
                         ^ CAST_SBOX7[tb(t[0])]
                         ^ CAST_SBOX8[ta(t[0])];
                 }
                 _ => {
                     // 4 and 8
-                    key.xkey[i] = CAST_SBOX5[td(t[0])]
+                    self.xkey[i] = CAST_SBOX5[td(t[0])]
                         ^ CAST_SBOX6[tc(t[0])]
                         ^ CAST_SBOX7[ta(t[3])]
                         ^ CAST_SBOX8[tb(t[3])];
-                    key.xkey[i + 1] = CAST_SBOX5[tb(t[0])]
+                    self.xkey[i + 1] = CAST_SBOX5[tb(t[0])]
                         ^ CAST_SBOX6[ta(t[0])]
                         ^ CAST_SBOX7[tc(t[3])]
                         ^ CAST_SBOX8[td(t[3])];
-                    key.xkey[i + 2] = CAST_SBOX5[td(t[1])]
+                    self.xkey[i + 2] = CAST_SBOX5[td(t[1])]
                         ^ CAST_SBOX6[tc(t[1])]
                         ^ CAST_SBOX7[ta(t[2])]
                         ^ CAST_SBOX8[tb(t[2])];
-                    key.xkey[i + 3] = CAST_SBOX5[tb(t[1])]
+                    self.xkey[i + 3] = CAST_SBOX5[tb(t[1])]
                         ^ CAST_SBOX6[ta(t[1])]
                         ^ CAST_SBOX7[tc(t[2])]
                         ^ CAST_SBOX8[td(t[2])];
@@ -599,43 +608,42 @@ impl CastKey {
             }
             match i & 0b1100 {
                 0 => {
-                    key.xkey[i] ^= CAST_SBOX5[tc(z[0])];
-                    key.xkey[i + 1] ^= CAST_SBOX6[tc(z[1])];
-                    key.xkey[i + 2] ^= CAST_SBOX7[tb(z[2])];
-                    key.xkey[i + 3] ^= CAST_SBOX8[ta(z[3])];
+                    self.xkey[i] ^= CAST_SBOX5[tc(z[0])];
+                    self.xkey[i + 1] ^= CAST_SBOX6[tc(z[1])];
+                    self.xkey[i + 2] ^= CAST_SBOX7[tb(z[2])];
+                    self.xkey[i + 3] ^= CAST_SBOX8[ta(z[3])];
                 }
                 4 => {
-                    key.xkey[i] ^= CAST_SBOX5[ta(x[2])];
-                    key.xkey[i + 1] ^= CAST_SBOX6[tb(x[3])];
-                    key.xkey[i + 2] ^= CAST_SBOX7[td(x[0])];
-                    key.xkey[i + 3] ^= CAST_SBOX8[td(x[1])];
+                    self.xkey[i] ^= CAST_SBOX5[ta(x[2])];
+                    self.xkey[i + 1] ^= CAST_SBOX6[tb(x[3])];
+                    self.xkey[i + 2] ^= CAST_SBOX7[td(x[0])];
+                    self.xkey[i + 3] ^= CAST_SBOX8[td(x[1])];
                 }
                 8 => {
-                    key.xkey[i] ^= CAST_SBOX5[tb(z[2])];
-                    key.xkey[i + 1] ^= CAST_SBOX6[ta(z[3])];
-                    key.xkey[i + 2] ^= CAST_SBOX7[tc(z[0])];
-                    key.xkey[i + 3] ^= CAST_SBOX8[tc(z[1])];
+                    self.xkey[i] ^= CAST_SBOX5[tb(z[2])];
+                    self.xkey[i + 1] ^= CAST_SBOX6[ta(z[3])];
+                    self.xkey[i + 2] ^= CAST_SBOX7[tc(z[0])];
+                    self.xkey[i + 3] ^= CAST_SBOX8[tc(z[1])];
                 }
                 _ => {
                     // 12
-                    key.xkey[i] ^= CAST_SBOX5[td(x[0])];
-                    key.xkey[i + 1] ^= CAST_SBOX6[td(x[1])];
-                    key.xkey[i + 2] ^= CAST_SBOX7[ta(x[2])];
-                    key.xkey[i + 3] ^= CAST_SBOX8[tb(x[3])];
+                    self.xkey[i] ^= CAST_SBOX5[td(x[0])];
+                    self.xkey[i + 1] ^= CAST_SBOX6[td(x[1])];
+                    self.xkey[i + 2] ^= CAST_SBOX7[ta(x[2])];
+                    self.xkey[i + 3] ^= CAST_SBOX8[tb(x[3])];
                 }
             }
             if i >= 16 {
-                key.xkey[i] &= 31;
-                key.xkey[i + 1] &= 31;
-                key.xkey[i + 2] &= 31;
-                key.xkey[i + 3] &= 31;
+                self.xkey[i] &= 31;
+                self.xkey[i + 1] &= 31;
+                self.xkey[i + 2] &= 31;
+                self.xkey[i + 3] &= 31;
             }
         }
         // Wipe clean
         explicit_bzero_pod(&mut t);
         explicit_bzero_pod(&mut x);
         explicit_bzero_pod(&mut z);
-        key
     }
 }
 /* </CODE> */
@@ -691,6 +699,11 @@ mod tests {
         let mut long = [0xffu8; 20];
         long[..16].copy_from_slice(&k);
         assert_eq!(CastKey::new(&long).xkey, CastKey::new(&k).xkey);
+        // Set in place over an older key: the same schedule.
+        let mut set = CastKey::new(&k);
+        set.set_key(&k[..4]);
+        let built = CastKey::new(&k[..4]);
+        assert_eq!((set.xkey, set.rounds), (built.xkey, built.rounds));
     }
 
     #[test]

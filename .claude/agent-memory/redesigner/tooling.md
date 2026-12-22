@@ -724,3 +724,7 @@ metadata:
 - agent-guard also refuses a command that edits in place (`sed -i`) anywhere when the same command reads a `reference/` path: read the C in its own command (N8.6a).
 - A worktree-isolated agent's `git -C reference/emibsd-lz ...` is refused (git outside the worktree): grep the clone's checked-out files instead, knowing they may differ from the pin (N8.6a review).
 - A doc line that defers to `docs/SCAFFOLDING.md` needs its row in the same commit; the reviewer counts the call sites (N8.6a review).
+- `git show HEAD:sys/bsd/<path>` still reads a module after `git rm`, inside the worktree: enough to write its last `[[module.fn]]` rows without git in the LZ clone (N8.2).
+- When `bsd`'s copy of a file written beside it is deleted, `lz check` finds the items the copy still covered (a `Drop::drop`, a renamed helper) and wants `#[forbid]` on the `mod` of a file whose `unsafe_left` was emptied (N8.2).
+- agent-guard matches a write verb (`mkdir`, `cp`, `mv`) or a heredoc's redirection anywhere in a command that also names a reference-tree path, even when the write lands elsewhere: give the write its own call and keep the read-only path visible as an argument of the reader (N8.2).
+- `lz check` takes an `[[extra]]` with `upstream` under `regress/` as under `sys/`: the notice whole, the `//! Upstream:` line with OpenBSD's pin; no `[[module.fn]]` rows (N8.2).

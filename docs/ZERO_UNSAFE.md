@@ -675,7 +675,10 @@ adds an operation the C's switch lacks.
 | `struct umass_wire_methods` (`wire_xfer`, `wire_reset`, `wire_state`), the command's `transfer_cb_f` and its `priv`, `struct umass_quirk`'s `uq_init` and `uq_fixup` | `dev/usb/umassvar.h`, `dev/usb/umass_quirks.h` | `UmassWire` (`kernel::dev::usb::umassvar`: `xfer` and `state` on two unit structs, Bulk-Only and CBI; the reset a `fn` passed to the step runner); the callback and its `priv` an owned `Cmd` (the `XsBox` and the enum `Cb` naming the routine that ends it); the hooks two `fn` types over typed handles (`UmassInitQuirk`, `UmassFixupQuirk`) | N7.10c | done |
 | `struct mii_phy_funcs`, and `struct mii_data`'s `mii_readreg`, `mii_writereg` and `mii_statchg` | `dev/mii/miivar.h` | `MiiPhy` (`kernel::dev::mii::miivar`: `service`, `status` and `reset` over the PHY being served, a `MiiCtx`), implemented by rgephy, rlphy and ukphy; the parent's three callbacks are `MiiBus` (`readreg`, `writereg`, `statchg` with the instance's two words), implemented by the interface's core (re(4)'s `RlCore`), all under the instance's lock at `IPL_NET` | N7.8a | done (arm64's PHYs and re(4) are the kernel's since N7.8a; em(4), the kernel's since N7.8b, needs neither: its PHY work is the shared code's, `if_em_hw.rs`) |
 | `struct execsw` | `sys/exec.h` | `ExecFormat` (`struct emul` no longer exists in the C) | N8 | to name |
-| `struct cryptocap` | `crypto/cryptodev.h` | `CryptoDriver` | N8 | to name |
+| `struct cryptocap`'s function members (`cc_newsession`, `cc_process`, `cc_freesession`) | `crypto/cryptodev.h` | `CryptoDriver` (`sys/kernel/crypto/cryptodev.rs`): three methods, each taking the kernel lock's exclusive witness (the C's `KERNEL_ASSERT_LOCKED()` and `splvm()` around the calls) and what the request borrows as `CrpData`; `dyn`, one `static` implementer per driver (the C has no detach). The flags and the algorithms stay registration arguments and data of the row: they are not function members, and constants would make the trait not dyn-compatible | N8.2 | done, `kernel` |
+| `struct auth_hash` | `crypto/xform.h` | no trait: a `static` row of data and the maker of its context, `Setkey`/`Reinit`/`Update`/`Final` methods of the closed enum `AuthCtx` (`union authctx`). The C copies the context to the stack for every packet, which a `dyn` object cannot do without an allocation, and the set is the union's | N8.2 | done, `kernel` |
+| `struct enc_xform` | `crypto/xform.h` | no trait: a `static` row and the maker of its schedule, `encrypt`/`decrypt`/`setkey`/`reinit` methods of the closed enum `Kschedule`: a block costs one `match` where the C has one indirect call | N8.2 | done, `kernel` |
+| `struct comp_algo` | `crypto/xform.h` | no trait: one row, two plain functions over `deflate_global`, no context and no second implementer | N8.2 | done, `kernel` |
 | `struct pfq_ops` (`pfq_alloc`, `pfq_addqueue`, `pfq_free`, `pfq_qstats`, `pfq_qlength`, `pfq_enqueue`, `pfq_deq_begin`, `pfq_deq_commit`, `pfq_purge`) | `net/pfvar.h:1316` | `PfQueueOps` (`kernel::net::pf`), implemented by hfsc(4) and fq_codel; its methods written against the C's entries by N8.5d (`bsd`'s `PfqOps`, `sys/bsd/net/pfvar.rs`, until N8.7) | N8.5d | named (N8.5a's brief); nothing of it in N8.5a, whose C has no other table of functions |
 | `struct db_command` | `ddb/db_command.h` | `DbCommand` | N9.1 | to name |
 | `nfsrv3_procs[]` (the server's procedures by number) | `nfs/nfs_syscalls.c:78` | not a trait: an array of one function type, `NfsrvProc<G>`, indexed by `nd_procnum` (N6.7b2/b3) | N6.7b4 | done, `kernel::fs::nfs::nfs_serv::nfsrv3_procs`, handed to `sys_nfssvc` by `sysent[155]`'s row |
@@ -833,12 +836,10 @@ pub trait MiiBus: Sync { fn readreg(&self, phy: i32, reg: i32) -> i32; fn writer
 
 // N8.
 pub trait ExecFormat: Sync { const HDRSZ: usize; fn check(&self, epp: &mut ExecPackage) -> Result<(), Errno>; }
-pub trait CryptoDriver: Sync {
-    const FLAGS: CryptoCapFlags;                         // SOFTWARE, MPSAFE
-    fn algorithms(&self) -> &'static [Algorithm];
-    fn newsession(&self, cri: &CryptoIni) -> Result<SessionId, Errno>;
-    fn process(&self, crp: CryptoOp) -> Result<(), Errno>;
-    fn freesession(&self, sid: SessionId) -> Result<(), Errno>;
+pub trait CryptoDriver: Sync {   // N8.2; the flags and the algorithms are crypto_register's arguments
+    fn newsession(&self, w: &mut KernelWitness, hid: u32, cri: &[Cryptoini<'_>]) -> Result<u32, Errno>;
+    fn process(&self, w: &mut KernelWitness, crp: &mut Cryptop, d: &mut CrpData<'_>) -> Result<(), Errno>;
+    fn freesession(&self, w: &mut KernelWitness, sid: u64) -> Result<(), Errno>;
 }
 ```
 

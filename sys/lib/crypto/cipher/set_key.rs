@@ -87,9 +87,10 @@
 //!   60-operation PC1 of the C is not carried over.
 //!
 //! ## Redesign
-//! - `des_set_key` is the constructor [`DesKeySchedule::new`], which returns the schedule or
-//!   the error (LZ: it filled a `&mut [u32; 32]` and returned `Result<(), Errno>`), so no
-//!   half-built schedule can be used.
+//! - `des_set_key` is [`DesKeySchedule::set_key`], which writes the subkeys where they live, as
+//!   the C does: a schedule built elsewhere and moved in would leave a copy of the key on the
+//!   stack that no `Drop` wipes. The schedule is wiped first, so a refused key leaves it
+//!   zeroed. [`DesKeySchedule::new`] is the same as a constructor.
 //! - `des_check_key` is the constant [`DES_CHECK_KEY`], `false` (LZ: an `AtomicI32` read as a
 //!   flag; an `AtomicBool` until N8.1): nothing in the C writes it, and the leaf crate holds no
 //!   state. The branch on it stays, as the C's.
@@ -108,7 +109,7 @@ use sysdefs::base::errno::Errno;
 /// `NUM_WEAK_KEY`.
 const NUM_WEAK_KEY: usize = 16;
 
-/// `des_check_key`: set, `DesKeySchedule::new` checks parity and weakness. The C never sets
+/// `des_check_key`: set, `DesKeySchedule::set_key` checks parity and weakness. The C never sets
 /// it (`set_key.c`), so it is the constant `false`.
 pub const DES_CHECK_KEY: bool = false;
 
@@ -148,7 +149,7 @@ static SHIFTS2: [bool; ITERATIONS] = [
 ];
 
 /// `check_parity`: true when every byte of the key has odd parity.
-fn check_parity(key: DesCblock) -> bool {
+fn check_parity(key: &DesCblock) -> bool {
     key.iter().all(|b| *b == ODD_PARITY[usize::from(*b)])
 }
 
@@ -166,21 +167,31 @@ fn hperm_op(a: u32, n: i32, m: u32) -> u32 {
 }
 
 impl DesKeySchedule {
-    /// `des_set_key`: the key schedule of the 8-byte `key`. When `des_check_key` is set, an
-    /// error for a key with a parity error (-1 in the C) or a weak key (-2).
+    /// The key schedule of the 8-byte `key`. Moving it leaves a copy behind: a schedule that
+    /// has its place is set there, with [`DesKeySchedule::set_key`].
     pub fn new(key: &DesCblock) -> Result<Self, Errno> {
-        Self::new_checked(*key, DES_CHECK_KEY)
+        let mut schedule = Self::default();
+        schedule.set_key(key)?;
+        Ok(schedule)
+    }
+
+    /// `des_set_key`: sets the key schedule of the 8-byte `key`, writing the subkeys where they
+    /// live. When `des_check_key` is set, an error for a key with a parity error (-1 in the C)
+    /// or a weak key (-2), the schedule left zeroed.
+    pub fn set_key(&mut self, key: &DesCblock) -> Result<(), Errno> {
+        self.set_key_checked(key, DES_CHECK_KEY)
     }
 
     /// `des_set_key` with `des_check_key` given: `check` makes a parity error or a weak key
     /// an error. The tests call it directly instead of flipping the global under the other
     /// tests' feet.
-    fn new_checked(key: DesCblock, check: bool) -> Result<Self, Errno> {
-        if check && (!check_parity(key) || des_is_weak_key(&key)) {
+    fn set_key_checked(&mut self, key: &DesCblock, check: bool) -> Result<(), Errno> {
+        self.zeroize();
+        if check && (!check_parity(key) || des_is_weak_key(key)) {
             return Err(Errno::EINVAL);
         }
 
-        let [mut c, mut d] = c2l(&key);
+        let [mut c, mut d] = c2l(key);
 
         // I now do it in 47 simple operations :-) Thanks to John Fletcher
         // (john_fletcher@lccmail.ocf.llnl.gov) for the inspiration. :-)
@@ -196,10 +207,7 @@ impl DesKeySchedule {
             | ((c & 0xf0000000) >> 4);
         c &= 0x0fffffff;
 
-        let mut schedule = DesKeySchedule {
-            ks: [[0; 2]; ITERATIONS],
-        };
-        for (subkey, two) in schedule.ks.iter_mut().zip(SHIFTS2) {
+        for (subkey, two) in self.ks.iter_mut().zip(SHIFTS2) {
             if two {
                 c = (c >> 2) | (c << 26);
                 d = (d >> 2) | (d << 26);
@@ -228,7 +236,7 @@ impl DesKeySchedule {
             subkey[0] = (t << 16) | (s & 0x0000ffff);
             subkey[1] = ((s >> 16) | (t & 0xffff0000)).rotate_left(4);
         }
-        Ok(schedule)
+        Ok(())
     }
 }
 /* </CODE> */
@@ -245,14 +253,14 @@ mod tests {
             let y = ODD_PARITY[usize::from(x)];
             assert_eq!(y.count_ones() % 2, 1, "{x:#x}");
             assert_eq!(y & 0xfe, x & 0xfe, "{x:#x}");
-            assert_eq!(check_parity([x; 8]), x.count_ones() % 2 == 1, "{x:#x}");
+            assert_eq!(check_parity(&[x; 8]), x.count_ones() % 2 == 1, "{x:#x}");
         }
-        assert!(check_parity([0x01; 8]));
-        assert!(check_parity([
+        assert!(check_parity(&[0x01; 8]));
+        assert!(check_parity(&[
             0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1
         ]));
-        assert!(!check_parity([0x00; 8]));
-        assert!(!check_parity([
+        assert!(!check_parity(&[0x00; 8]));
+        assert!(!check_parity(&[
             0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x03
         ]));
     }
@@ -262,7 +270,7 @@ mod tests {
         for k in WEAK_KEYS.iter() {
             assert!(des_is_weak_key(k));
             // Weak keys have odd parity, so only the weakness test can reject them.
-            assert!(check_parity(*k));
+            assert!(check_parity(k));
         }
         assert!(!des_is_weak_key(&[
             0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1
@@ -274,25 +282,24 @@ mod tests {
     fn des_set_key_checks_only_when_asked() {
         let weak = [0x01u8; 8];
         let bad_parity = [0x00u8; 8];
-        // `new` reads the global (false: nothing in the kernel sets it); the checked path is
-        // exercised through `new_checked`, so no test flips the global under concurrent 3DES
-        // tests.
+        // `set_key` reads the global (false: nothing in the kernel sets it); the checked path is
+        // exercised through `set_key_checked`, so no test flips the global under concurrent
+        // 3DES tests.
         assert!(!DES_CHECK_KEY);
         assert!(DesKeySchedule::new(&weak).is_ok());
         assert!(DesKeySchedule::new(&bad_parity).is_ok());
-        assert!(DesKeySchedule::new_checked(weak, false).is_ok());
-        let (a, b) = (
-            DesKeySchedule::new_checked(weak, true).map(drop),
-            DesKeySchedule::new_checked(bad_parity, true).map(drop),
-        );
-        assert_eq!((a, b), (Err(Errno::EINVAL), Err(Errno::EINVAL)));
-        // A good key passes the checks, with the same schedule.
         let good = [0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1];
-        let checked = DesKeySchedule::new_checked(good, true).expect("odd parity, not weak");
-        assert_eq!(
-            checked.ks,
-            DesKeySchedule::new(&good).expect("unchecked").ks
-        );
+        let mut ks = DesKeySchedule::default();
+        assert_eq!(ks.set_key_checked(&weak, false), Ok(()));
+        for bad in [weak, bad_parity] {
+            // A refused key leaves a keyed schedule zeroed.
+            assert_eq!(ks.set_key(&good), Ok(()));
+            assert_eq!(ks.set_key_checked(&bad, true), Err(Errno::EINVAL));
+            assert!(ks.ks.iter().flatten().all(|w| *w == 0));
+        }
+        // A good key passes the checks, with the same schedule, in place or built.
+        assert_eq!(ks.set_key_checked(&good, true), Ok(()));
+        assert_eq!(ks.ks, DesKeySchedule::new(&good).expect("unchecked").ks);
     }
 
     #[test]

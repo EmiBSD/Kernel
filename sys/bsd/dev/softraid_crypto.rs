@@ -57,7 +57,7 @@
 //! the sessions with the key the requests name ([`CryptoIo`]) made once by
 //! `sr_crypto_alloc_resources` and lent to every work unit, so the I/O path, which may run
 //! at interrupt level, takes no lock of its own. A work unit's `struct sr_crypto_wu` beyond
-//! the unit is its extension ([`CryptoWu`]: `cr_dmabuf` and the request's descriptors).
+//! the unit is its extension ([`CryptoWu`]: `cr_dmabuf` and the request).
 //!
 //! Writes are encrypted from the transfer's bytes into the unit's `MAXPHYS` buffer, which
 //! the ccb then writes; reads are decrypted in place when the unit is done
@@ -67,10 +67,9 @@
 //!
 //! ## Deviations
 //! - `struct sr_crypto_wu` is the unit's extension [`CryptoWu`]: `cr_dmabuf` and the
-//!   request's preallocated descriptors (`cr_crp`), kept as an empty vector between two I/Os,
-//!   because a Rust [`Cryptop`] borrows its buffer and key and so is built per I/O over those
-//!   descriptors (no allocation at I/O time, as in the C). Its `struct uio` and `struct
-//!   iovec` are locals of that request. The request's key (`crd_key`, `scr_key[0]`), the
+//!   request with its preallocated descriptors (`cr_crp`), kept from one I/O to the next, as
+//!   in the C. Its `struct uio` and `struct iovec` are what each call lends beside the
+//!   request ([`CrpData`]), with the request's key (`crd_key`, `scr_key[0]`); the key, the
 //!   algorithm and the sessions are the volume's [`CryptoIo`], which the units share.
 //! - A write's bytes are encrypted with the unit's transfer and extension taken out of the
 //!   unit (one section of the volume's state lock), no lock held, then put back (a second
@@ -143,8 +142,8 @@
 //!   again by `Drop`. The I/O half ([`CryptoIo`]: algorithm, key length, sessions, the copy
 //!   of `scr_key[0]` the requests name) is made once by `alloc_resources` and shared by
 //!   the units through a counted handle, so the I/O path takes no lock of its own. A work
-//!   unit's `struct sr_crypto_wu` is its extension ([`CryptoWu`]: buffer, descriptors kept
-//!   empty between two requests, the handle, the read's block).
+//!   unit's `struct sr_crypto_wu` is its extension ([`CryptoWu`]: buffer, request,
+//!   the handle, the read's block).
 //! - `sr_crypto_prepare` is split: [`sr_crypto_write_prepare`] (the transfer encrypted
 //!   into the unit's buffer, with the unit's transfer and extension taken out of the lock
 //!   for the cipher), [`sr_crypto_read_prepare`] (the block a read's decryption starts at)
@@ -157,19 +156,20 @@
 //!   `kdfinfo_from_bytes`, `kdfinfo_to_bytes`, `kdfinfo_bzero`, `kdfpair_from_bytes` and
 //!   `KdfPair` go); the discipline ioctl's decoding is [`sr_crypto_ioctl_cmd`], over the
 //!   volume's hint and a re-keying closure, whose every failure is the C's `EPERM`.
-//! - `unsafe`: LZ's 34 are down to one, [`descs_put`]'s `Vec::from_raw_parts`, which gives
-//!   the descriptors' allocation back at the `'static` lifetime the unit keeps (paid at N8,
-//!   when crypto(9)'s requests stop borrowing).
+//! - `unsafe`: LZ's 34 are gone. The last (N7.7f part D's `descs_put`, which gave the
+//!   descriptors' vector back at the lifetime the unit keeps) went when crypto(9)'s requests
+//!   stopped borrowing (N8.2): the unit owns its request, and the buffer and the key are lent
+//!   to the call.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
-use core::ffi::c_void;
-use core::mem::{self, ManuallyDrop, offset_of};
+use core::mem::{self, offset_of};
 
 use hal::mem::explicit_bzero;
 use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pod;
+use hal::mem::pool::PoolBox;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::Rwlocked;
 use hal::user::{AbiBytes, zeroed};
@@ -207,10 +207,11 @@ use sysdefs::dev::softraidvar::{
     SrMetaKeydisk, SrMetaOptHdr, SrMetadata,
 };
 
+use crate::crypto::criov::Ciov;
 use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
 use crate::crypto::cryptodev::{
-    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CryptoBuf,
-    Cryptodesc, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
+    CRD_F_ENCRYPT, CRD_F_IV_EXPLICIT, CRD_F_IV_PRESENT, CRYPTO_AES_XTS, CRYPTO_F_IOV, CrpData,
+    CrpKey, CryptoBuf, Cryptoini, Cryptop, RIJNDAEL128_BLOCK_LEN,
 };
 use crate::crypto::hmac::HmacSha1Ctx;
 use crate::crypto::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
@@ -227,7 +228,6 @@ use crate::sys::fcntl::{FREAD, FWRITE};
 use crate::sys::malloc::{M_CANFAIL, M_DEVBUF, M_WAITOK};
 use crate::sys::param::{DEV_BSHIFT, DEV_BSIZE, MAXPHYS, NODEV};
 use crate::sys::ucred::NOCRED;
-use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::sys::vnode::{Vnode, bdevvp, vput};
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
@@ -326,9 +326,9 @@ pub struct CryptoWu {
     /// `cr_dmabuf`: a write's encrypted copy of the transfer, which its ccbs write (and an
     /// address-only read's bounce, wiped after the copy back).
     dmabuf: MArray<u8>,
-    /// `cr_crp`'s descriptors (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`), empty between two
-    /// requests.
-    descs: Vec<Cryptodesc<'static>>,
+    /// `cr_crp`: the unit's request, with a descriptor per sector of `MAXPHYS`
+    /// (`crypto_getreq(MAXPHYS >> DEV_BSHIFT)`).
+    crp: PoolBox<Cryptop>,
     /// The volume's sessions and key.
     io: MArc<CryptoIo>,
     /// `swu_blk_start` of the unit's current I/O, for its decryption when done.
@@ -580,23 +580,6 @@ pub fn sr_crypto_assemble(
     Ok(())
 }
 
-/// The descriptors given back for the next request: emptied, their allocation kept (the
-/// C keeps `cr_crp` from one I/O to the next).
-fn descs_put(mut d: Vec<Cryptodesc<'_>>) -> Vec<Cryptodesc<'static>> {
-    d.clear();
-    let mut d = ManuallyDrop::new(d);
-    let (p, cap) = (d.as_mut_ptr(), d.capacity());
-    // SAFETY: `p` and `cap` are the pointer and the capacity of a vector the global
-    // allocator gave, which `ManuallyDrop` keeps from being freed and which is not used
-    // again, so the vector made here is the allocation's only owner. `Cryptodesc<'_>` and
-    // `Cryptodesc<'static>` differ in a lifetime only, so their size and alignment, which
-    // `from_raw_parts` requires to match the allocation's, are the same. Its length is 0
-    // (cleared above): no element that borrows for a shorter lifetime is ever read as one
-    // that borrows for `'static`; the next request takes the vector back at its own
-    // lifetime (covariance) and returns it through here, emptied again.
-    unsafe { Vec::from_raw_parts(p.cast::<Cryptodesc<'static>>(), 0, cap) }
-}
-
 /// The request `sr_crypto_prepare` makes over `buf`, a run of whole sectors starting at
 /// sector `blkno`: one AES-XTS descriptor per sector, the sector number (in the machine's
 /// byte order, as the C's `memcpy` of a `daddr_t`) as its explicit IV, the session of the
@@ -604,24 +587,24 @@ fn descs_put(mut d: Vec<Cryptodesc<'_>>) -> Vec<Cryptodesc<'static>> {
 /// `ENOMEM` when the unit's descriptors are too few (none are allocated here).
 fn sr_crypto_request(
     io: &CryptoIo,
-    descs: &mut Vec<Cryptodesc<'static>>,
+    crp: &mut Cryptop,
     buf: &mut [u8],
     blkno: Daddr,
     encrypt: bool,
-    invoke: impl FnOnce(&mut Cryptop<'_>) -> Result<(), Errno>,
+    invoke: impl FnOnce(&mut Cryptop, &mut CrpData<'_>) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let datalen = buf.len();
     let n = datalen >> DEV_BSHIFT;
 
+    let flags = (if encrypt { CRD_F_ENCRYPT } else { 0 }) | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT;
+
     // We preallocated enough crypto descs for up to MAXPHYS of I/O. Since there may be less
     // than that we need to tweak the amount of crypto desc structures to be just long enough
     // for our needs.
-    let mut d: Vec<Cryptodesc<'_>> = mem::take(descs);
-    if d.capacity() < n {
-        *descs = descs_put(d);
+    if crp.crp_ndescalloc() < n {
         return Err(Errno::ENOMEM);
     }
-    let flags = (if encrypt { CRD_F_ENCRYPT } else { 0 }) | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT;
+    crp.set_ndesc(n);
 
     // Select crypto session based on block number.
     //
@@ -629,59 +612,30 @@ fn sr_crypto_request(
     // blocks (e.g. 0.5TB boundary). Currently this is already broken by the use of scr_key[0]
     // below.
     let keyndx = (blkno >> SR_CRYPTO_KEY_BLKSHIFT) as usize;
-    let sid = io.sid.get(keyndx).copied().unwrap_or(u64::MAX);
+    crp.crp_sid = io.sid.get(keyndx).copied().unwrap_or(u64::MAX);
+    crp.crp_ilen = datalen as i32;
+    crp.crp_alloctype = M_DEVBUF;
+    crp.crp_flags = CRYPTO_F_IOV;
 
-    for i in 0..n {
-        let mut crd = Cryptodesc {
-            crd_skip: (i << DEV_BSHIFT) as i32,
-            crd_len: DEV_BSIZE as i32,
-            crd_inject: 0,
-            crd_flags: flags,
-            CRD_INI: Cryptoini {
-                cri_alg: io.alg,
-                cri_klen: io.klen,
-                cri_key: &io.key,
-                ..Cryptoini::default()
-            },
-        };
+    for (i, crd) in crp.desc_mut().iter_mut().enumerate() {
+        crd.crd_skip = (i << DEV_BSHIFT) as i32;
+        crd.crd_len = DEV_BSIZE as i32;
+        crd.crd_inject = 0;
+        crd.crd_flags = flags;
+        crd.crd_alg = io.alg;
+        crd.crd_klen = io.klen;
+        crd.crd_key = CrpKey::First;
         let b = blkno + i as Daddr;
         crd.crd_iv_mut()[..size_of::<Daddr>()].copy_from_slice(&b.to_ne_bytes());
-        d.push(crd);
     }
 
-    let mut iov = [Iovec {
-        iov_base: buf.as_mut_ptr().cast::<c_void>(),
-        iov_len: datalen,
-    }];
-    let mut uio = Uio {
-        uio_iov: &mut iov,
-        uio_offset: 0,
-        uio_resid: datalen,
-        uio_segflg: UioSeg::UIO_SYSSPACE,
-        uio_rw: UioRw::UIO_READ,
-        uio_procp: None,
+    let mut iov = [buf];
+    let mut d = CrpData {
+        buf: CryptoBuf::Iov(Ciov::new(&mut iov)),
+        mac: None,
+        keys: [&io.key, &[]],
     };
-    let ndescalloc = d.capacity() as i32;
-    let mut crp = Cryptop {
-        crp_sid: sid,
-        crp_ilen: datalen as i32,
-        crp_olen: 0,
-        crp_alloctype: M_DEVBUF,
-        crp_flags: CRYPTO_F_IOV,
-        crp_buf: CryptoBuf::Iov(&mut uio),
-        crp_desc: d,
-        crp_ndesc: n as i32,
-        crp_ndescalloc: ndescalloc,
-        crp_mac: None,
-    };
-
-    let rv = invoke(&mut crp);
-
-    let d = mem::take(&mut crp.crp_desc);
-    drop(crp);
-    *descs = descs_put(d);
-
-    rv
+    invoke(crp, &mut d)
 }
 
 /// A write's `sr_crypto_prepare` and `crypto_invoke`: `datalen` bytes of the transfer
@@ -692,17 +646,17 @@ fn sr_crypto_encrypt_wu(
     datalen: usize,
     blkno: Daddr,
     read: impl FnOnce(&mut [u8]) -> Result<(), Errno>,
-    invoke: impl FnOnce(&mut Cryptop<'_>) -> Result<(), Errno>,
+    invoke: impl FnOnce(&mut Cryptop, &mut CrpData<'_>) -> Result<(), Errno>,
 ) -> Result<usize, Errno> {
     cw.blkno = blkno;
     let CryptoWu {
-        dmabuf, descs, io, ..
+        dmabuf, crp, io, ..
     } = cw;
     let Some(buf) = dmabuf.get_mut(..datalen) else {
         return Err(Errno::ENOMEM);
     };
     read(buf)?;
-    sr_crypto_request(io, descs, buf, blkno, true, invoke)?;
+    sr_crypto_request(io, crp, buf, blkno, true, invoke)?;
     Ok(dmabuf.as_ptr().addr())
 }
 
@@ -1430,17 +1384,16 @@ pub fn sr_crypto_alloc_resources_internal(
     // allocated now because during runtime we cannot fail an allocation without failing the
     // I/O (which can cause real problems).
     let units = sd.state.lock().wu.len();
-    let mut bufs: Vec<(MArray<u8>, Vec<Cryptodesc<'static>>)> = Vec::new();
+    let mut bufs: Vec<(MArray<u8>, PoolBox<Cryptop>)> = Vec::new();
     bufs.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
     for _ in 0..units {
         let Some(dmabuf) = MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_DMABUF_SIZE, |_| 0u8) else {
             return Err(Errno::ENOMEM);
         };
-        let Some(mut crp) = crypto_getreq(SR_CRYPTO_NDESC as i32) else {
+        let Some(crp) = crypto_getreq(SR_CRYPTO_NDESC as i32) else {
             return Err(Errno::ENOMEM);
         };
-        // `crypto_getreq` fills its descriptors; the unit keeps them empty between requests.
-        bufs.push((dmabuf, descs_put(mem::take(&mut crp.crp_desc))));
+        bufs.push((dmabuf, crp));
     }
 
     // Allocate a session for every 2^SR_CRYPTO_KEY_BLKSHIFT blocks.
@@ -1451,13 +1404,7 @@ pub fn sr_crypto_alloc_resources_internal(
     let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
     let st = crypto.state.read();
     for (i, key) in st.key.iter().enumerate().take(num_keys.max(0) as usize) {
-        let cri = Cryptoini {
-            cri_alg: alg,
-            cri_klen: klen,
-            cri_key: key,
-            ..Cryptoini::default()
-        };
-        match crypto_newsession(&cri, 0) {
+        match crypto_newsession(&[Cryptoini::new(alg, klen, key)], 0) {
             Ok(s) => sid[i] = s,
             Err(_) => {
                 drop(st);
@@ -1487,10 +1434,10 @@ pub fn sr_crypto_alloc_resources_internal(
 
     let mut exts: Vec<Box<dyn Any + Send>> = Vec::new();
     exts.try_reserve_exact(units).map_err(|_| Errno::ENOMEM)?;
-    for (dmabuf, descs) in bufs {
+    for (dmabuf, crp) in bufs {
         exts.push(Box::new(CryptoWu {
             dmabuf,
-            descs,
+            crp,
             io: io.clone(),
             blkno: 0,
         }));
@@ -1726,19 +1673,19 @@ fn sr_crypto_decrypt_xfer(cw: &mut CryptoWu, xs: &mut ScsiXfer) -> Result<(), Er
     let n = xs.datalen;
     let CryptoWu {
         dmabuf,
-        descs,
+        crp,
         io,
         blkno,
     } = cw;
     if let Some(data) = xs.data_slice_mut().and_then(|s| s.get_mut(..n)) {
-        return sr_crypto_request(io, descs, data, *blkno, false, crypto_invoke);
+        return sr_crypto_request(io, crp, data, *blkno, false, crypto_invoke);
     }
     let Some(buf) = dmabuf.get_mut(..n) else {
         return Err(Errno::ENOMEM);
     };
     let rv = xs
         .data_read(0, buf)
-        .and_then(|()| sr_crypto_request(io, descs, buf, *blkno, false, crypto_invoke))
+        .and_then(|()| sr_crypto_request(io, crp, buf, *blkno, false, crypto_invoke))
         .and_then(|()| xs.data_write(0, buf));
     explicit_bzero(buf);
     rv
@@ -1908,10 +1855,10 @@ mod tests {
 
     use sysdefs::dev::softraidvar::{SR_CRYPTOKDFT_BCRYPT_PBKDF, SR_CRYPTOKDFT_KEYDISK};
 
-    use crate::crypto::crypto::crypto_reset;
-    use crate::crypto::cryptosoft::{swcr_init, swcr_reset};
-    use crate::crypto::testutil::serial;
+    use crate::crypto::crypto::crypto_test_reset;
+    use crate::crypto::cryptosoft::swcr_init;
     use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::sys::systm::{kernel_lock, kernel_unlock};
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -2395,6 +2342,18 @@ mod tests {
         (0..1024).map(|i| (i * 13 + 7) as u8).collect()
     }
 
+    /// `f` over crypto(9) with the software driver as its one driver, under the kernel lock,
+    /// as softraid reaches it (`scsi_xs_exec`, the volume's task queue).
+    fn with_crypto<R>(f: impl FnOnce() -> R) -> R {
+        let _s = kernel::testutil::crypto_serial();
+        crypto_test_reset();
+        kernel_lock();
+        swcr_init();
+        let r = f();
+        kernel_unlock();
+        r
+    }
+
     /// The sessions of a volume with the reference key as data key 0 (one software session),
     /// and a work unit's extension as `sr_crypto_alloc_resources` makes it.
     fn xts_unit() -> CryptoWu {
@@ -2403,14 +2362,9 @@ mod tests {
 
     /// [`xts_unit`] with `key` as data key 0 (the data half, then the tweak half).
     fn xts_unit_with(key: &[u8; 64]) -> CryptoWu {
-        let cri = Cryptoini {
-            cri_alg: CRYPTO_AES_XTS,
-            cri_klen: 512,
-            cri_key: key,
-            ..Cryptoini::default()
-        };
+        let cri = Cryptoini::new(CRYPTO_AES_XTS, 512, key);
         let mut sid = [u64::MAX; SR_CRYPTO_MAXKEYS];
-        sid[0] = crypto_newsession(&cri, 0).unwrap();
+        sid[0] = crypto_newsession(&[cri], 0).unwrap();
         let io = MArc::new(
             M_DEVBUF,
             M_WAITOK,
@@ -2422,10 +2376,9 @@ mod tests {
             },
         )
         .unwrap();
-        let mut crp = crypto_getreq(SR_CRYPTO_NDESC as i32).unwrap();
         CryptoWu {
             dmabuf: MArray::new(M_DEVBUF, M_WAITOK, SR_CRYPTO_DMABUF_SIZE, |_| 0u8).unwrap(),
-            descs: descs_put(mem::take(&mut crp.crp_desc)),
+            crp: crypto_getreq(SR_CRYPTO_NDESC as i32).unwrap(),
             io,
             blkno: 0,
         }
@@ -2434,73 +2387,76 @@ mod tests {
     #[test]
     fn sectors_are_aes_xts_with_the_block_number_as_tweak() {
         let _g = setup_real_memory();
-        let _s = serial();
-        crypto_reset();
-        swcr_reset();
-        swcr_init();
-        let mut cw = xts_unit();
-        let io = cw.io.clone();
+        with_crypto(|| {
+            let mut cw = xts_unit();
+            let io = cw.io.clone();
 
-        let plain = xts_plain();
-        let mut buf = plain.clone();
-        sr_crypto_request(&io, &mut cw.descs, &mut buf, 5, true, crypto_invoke).unwrap();
-        assert_eq!(sha1(&buf).to_vec(), hex(XTS_SHA1));
-        assert_eq!(buf[..16].to_vec(), hex(XTS_SECTOR0));
-        assert_eq!(buf[512..528].to_vec(), hex(XTS_SECTOR1));
+            let plain = xts_plain();
+            let mut buf = plain.clone();
+            sr_crypto_request(&io, &mut cw.crp, &mut buf, 5, true, crypto_invoke).unwrap();
+            assert_eq!(sha1(&buf).to_vec(), hex(XTS_SHA1));
+            assert_eq!(buf[..16].to_vec(), hex(XTS_SECTOR0));
+            assert_eq!(buf[512..528].to_vec(), hex(XTS_SECTOR1));
 
-        // the same plain text at another block is another ciphertext
-        let mut other = plain.clone();
-        sr_crypto_request(&io, &mut cw.descs, &mut other, 6, true, crypto_invoke).unwrap();
-        assert_ne!(other, buf);
+            // the same plain text at another block is another ciphertext
+            let mut other = plain.clone();
+            sr_crypto_request(&io, &mut cw.crp, &mut other, 6, true, crypto_invoke).unwrap();
+            assert_ne!(other, buf);
 
-        sr_crypto_request(&io, &mut cw.descs, &mut buf, 5, false, crypto_invoke).unwrap();
-        assert_eq!(buf, plain);
+            sr_crypto_request(&io, &mut cw.crp, &mut buf, 5, false, crypto_invoke).unwrap();
+            assert_eq!(buf, plain);
 
-        // the descriptors were given back, empty, their allocation kept
-        assert!(cw.descs.is_empty() && cw.descs.capacity() >= SR_CRYPTO_NDESC);
+            // a request shorter than the unit's keeps its descriptors
+            assert_eq!(cw.crp.crp_ndesc(), 2);
+            assert_eq!(cw.crp.crp_ndescalloc(), SR_CRYPTO_NDESC);
 
-        // the request looks as the C's does
-        let mut seen = Vec::new();
-        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0x1234, true, |crp| {
-            seen.push((crp.crp_ndesc, crp.crp_ilen, crp.crp_flags, crp.crp_sid));
-            for (i, d) in crp.crp_desc.iter().enumerate() {
-                let mut iv = [0u8; 8];
-                iv.copy_from_slice(&d.crd_iv()[..8]);
-                assert_eq!(Daddr::from_ne_bytes(iv), 0x1234 + i as Daddr);
-                assert_eq!(d.crd_skip, (i * DEV_BSIZE) as i32);
-                assert_eq!(d.crd_len, DEV_BSIZE as i32);
-                assert_eq!(
-                    d.crd_flags,
-                    CRD_F_ENCRYPT | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT
-                );
-                assert_eq!(d.CRD_INI.cri_alg, CRYPTO_AES_XTS);
-                assert_eq!(d.CRD_INI.cri_klen, 512);
-                assert_eq!(d.CRD_INI.cri_key.len(), SR_CRYPTO_KEYBYTES);
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(seen, vec![(2, 1024, CRYPTO_F_IOV, io.sid[0])]);
-        assert!(cw.descs.is_empty() && cw.descs.capacity() >= SR_CRYPTO_NDESC);
+            // the request looks as the C's does
+            let mut seen = Vec::new();
+            sr_crypto_request(&io, &mut cw.crp, &mut buf, 0x1234, true, |crp, data| {
+                seen.push((crp.crp_ndesc(), crp.crp_ilen, crp.crp_flags, crp.crp_sid));
+                for (i, d) in crp.desc().iter().enumerate() {
+                    let mut iv = [0u8; 8];
+                    iv.copy_from_slice(&d.crd_iv()[..8]);
+                    assert_eq!(Daddr::from_ne_bytes(iv), 0x1234 + i as Daddr);
+                    assert_eq!(d.crd_skip, (i * DEV_BSIZE) as i32);
+                    assert_eq!(d.crd_len, DEV_BSIZE as i32);
+                    assert_eq!(
+                        d.crd_flags,
+                        CRD_F_ENCRYPT | CRD_F_IV_PRESENT | CRD_F_IV_EXPLICIT
+                    );
+                    assert_eq!(d.crd_alg, CRYPTO_AES_XTS);
+                    assert_eq!(d.crd_klen, 512);
+                    assert_eq!(d.crd_key, CrpKey::First);
+                }
+                assert_eq!(data.keys[0], &io.key[..]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, vec![(2, 1024, CRYPTO_F_IOV, io.sid[0])]);
+            assert_eq!(cw.crp.crp_ndescalloc(), SR_CRYPTO_NDESC);
 
-        // a block past the first 2^30 uses the next key's session (none here)
-        let r = sr_crypto_request(
-            &io,
-            &mut cw.descs,
-            &mut buf,
-            1 << SR_CRYPTO_KEY_BLKSHIFT,
-            true,
-            crypto_invoke,
-        );
-        assert!(r.is_err());
+            // a block past the first 2^30 uses the next key's session (none here)
+            let r = sr_crypto_request(
+                &io,
+                &mut cw.crp,
+                &mut buf,
+                1 << SR_CRYPTO_KEY_BLKSHIFT,
+                true,
+                crypto_invoke,
+            );
+            assert!(r.is_err());
 
-        // a unit without descriptors cannot run a request, and allocates none
-        let mut none = Vec::new();
-        assert_eq!(
-            sr_crypto_request(&io, &mut none, &mut buf, 5, true, crypto_invoke),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(none.capacity(), 0);
+            // a unit with fewer descriptors than the request's sectors cannot run it, and
+            // allocates none
+            let mut few = crypto_getreq(1).unwrap();
+            let mut three = vec![0u8; 3 * DEV_BSIZE];
+            assert_eq!(
+                sr_crypto_request(&io, &mut few, &mut three, 5, true, crypto_invoke),
+                Err(Errno::ENOMEM)
+            );
+            assert_eq!(few.crp_ndescalloc(), 2);
+            assert!(three.iter().all(|&b| b == 0));
+        });
     }
 
     /// IEEE 1619 (IEEE P1619/D16, annex B) XTS-AES-256 vector 10: Key1 (data), Key2
@@ -2534,75 +2490,69 @@ mod tests {
     #[test]
     fn a_sector_is_ieee_1619_vector_10() {
         let _g = setup_real_memory();
-        let _s = serial();
-        crypto_reset();
-        swcr_reset();
-        swcr_init();
-        let key: [u8; 64] = hex(XTS_V10_KEY).try_into().unwrap();
-        let mut cw = xts_unit_with(&key);
-        let io = cw.io.clone();
+        with_crypto(|| {
+            let key: [u8; 64] = hex(XTS_V10_KEY).try_into().unwrap();
+            let mut cw = xts_unit_with(&key);
+            let io = cw.io.clone();
 
-        let plain: Vec<u8> = (0..DEV_BSIZE).map(|i| i as u8).collect();
-        let mut buf = plain.clone();
-        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0xff, true, crypto_invoke).unwrap();
-        assert_eq!(buf, hex(XTS_V10_CTX));
-        sr_crypto_request(&io, &mut cw.descs, &mut buf, 0xff, false, crypto_invoke).unwrap();
-        assert_eq!(buf, plain);
+            let plain: Vec<u8> = (0..DEV_BSIZE).map(|i| i as u8).collect();
+            let mut buf = plain.clone();
+            sr_crypto_request(&io, &mut cw.crp, &mut buf, 0xff, true, crypto_invoke).unwrap();
+            assert_eq!(buf, hex(XTS_V10_CTX));
+            sr_crypto_request(&io, &mut cw.crp, &mut buf, 0xff, false, crypto_invoke).unwrap();
+            assert_eq!(buf, plain);
+        });
     }
 
     #[test]
     fn a_write_is_encrypted_into_the_units_buffer() {
         let _g = setup_real_memory();
-        let _s = serial();
-        crypto_reset();
-        swcr_reset();
-        swcr_init();
-        let mut cw = xts_unit();
+        with_crypto(|| {
+            let mut cw = xts_unit();
 
-        // the transfer's bytes are read into the buffer and encrypted there
-        let plain = xts_plain();
-        let addr = sr_crypto_encrypt_wu(
-            &mut cw,
-            1024,
-            5,
-            |b| {
-                b.copy_from_slice(&plain);
-                Ok(())
-            },
-            crypto_invoke,
-        )
-        .unwrap();
-        assert_eq!(addr, cw.dmabuf.as_ptr().addr());
-        assert_eq!(cw.blkno, 5);
-        assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
+            // the transfer's bytes are read into the buffer and encrypted there
+            let plain = xts_plain();
+            let addr = sr_crypto_encrypt_wu(
+                &mut cw,
+                1024,
+                5,
+                |b| {
+                    b.copy_from_slice(&plain);
+                    Ok(())
+                },
+                crypto_invoke,
+            )
+            .unwrap();
+            assert_eq!(addr, cw.dmabuf.as_ptr().addr());
+            assert_eq!(cw.blkno, 5);
+            assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
 
-        // a transfer larger than the buffer, or one that cannot be read, is not encrypted
-        assert_eq!(
-            sr_crypto_encrypt_wu(&mut cw, MAXPHYS + 1, 5, |_| Ok(()), crypto_invoke),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(
-            sr_crypto_encrypt_wu(&mut cw, 512, 5, |_| Err(Errno::EFAULT), crypto_invoke),
-            Err(Errno::EFAULT)
-        );
-        assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
+            // a transfer larger than the buffer, or one that cannot be read, is not encrypted
+            assert_eq!(
+                sr_crypto_encrypt_wu(&mut cw, MAXPHYS + 1, 5, |_| Ok(()), crypto_invoke),
+                Err(Errno::ENOMEM)
+            );
+            assert_eq!(
+                sr_crypto_encrypt_wu(&mut cw, 512, 5, |_| Err(Errno::EFAULT), crypto_invoke),
+                Err(Errno::EFAULT)
+            );
+            assert_eq!(sha1(&cw.dmabuf[..1024]).to_vec(), hex(XTS_SHA1));
+        });
     }
 
     #[test]
     fn free_sessions_forgets_them() {
         let _g = setup_real_memory();
-        let _s = serial();
-        crypto_reset();
-        swcr_reset();
-        swcr_init();
-        let cw = xts_unit();
-        let mut sid = cw.io.sid;
-        assert_ne!(sid[0], u64::MAX);
-        sr_crypto_free_sessions(&mut sid);
-        assert!(sid.iter().all(|&s| s == u64::MAX));
-        // a second free finds none
-        sr_crypto_free_sessions(&mut sid);
-        assert!(sid.iter().all(|&s| s == u64::MAX));
+        with_crypto(|| {
+            let cw = xts_unit();
+            let mut sid = cw.io.sid;
+            assert_ne!(sid[0], u64::MAX);
+            sr_crypto_free_sessions(&mut sid);
+            assert!(sid.iter().all(|&s| s == u64::MAX));
+            // a second free finds none
+            sr_crypto_free_sessions(&mut sid);
+            assert!(sid.iter().all(|&s| s == u64::MAX));
+        });
     }
 
     #[test]

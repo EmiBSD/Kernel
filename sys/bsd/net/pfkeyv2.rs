@@ -3211,7 +3211,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::crypto::crypto::crypto_reset;
+    use crate::crypto::crypto::crypto_test_reset;
     use crate::crypto::cryptosoft::swcr_init;
     use crate::kern::kern_prot::crget;
     use crate::kern::proc_glue::procinit;
@@ -3245,9 +3245,11 @@ mod tests {
     /// `pfkey_init`, and a root thread as `curproc`.
     fn setup() -> Guards {
         let g = crate::netinet::ip_input::tests::setup();
-        let s = crate::crypto::testutil::serial();
-        crypto_reset();
+        let s = kernel::testutil::crypto_serial();
+        crypto_test_reset();
+        hal::sync::klock::kernel_lock();
         swcr_init();
+        hal::sync::klock::kernel_unlock();
         kernel::net::if_::ifnet_test_reset();
         procinit();
         soinit();
@@ -3952,9 +3954,11 @@ mod tests {
             p[28..].copy_from_slice(b"through the tun!");
             let s = cksum(&p[20..]);
             p[22..24].copy_from_slice(&s.to_be_bytes());
-            // Under the net lock, as ip_output calls it (ipsp_process_packet's
-            // NET_ASSERT_LOCKED, the route lookups' proof).
+            // Under the net lock and the kernel lock, as ip_output calls it (ipsp_process_packet's
+            // NET_ASSERT_LOCKED, the route lookups' proof, and crypto(9)'s
+            // KERNEL_ASSERT_LOCKED).
             net_lock();
+            hal::sync::klock::kernel_lock();
             ipsp_process_packet(
                 crate::net::if_::tests::test_packet(&p),
                 ta,
@@ -3963,6 +3967,7 @@ mod tests {
                 IPSP_DF_INHERIT,
             )
             .expect("encrypted");
+            hal::sync::klock::kernel_unlock();
             net_unlock();
             let ml = crate::sys::mbuf::MbufList::new();
             let mut taken = kernel::net::ifq::ifiq_test_take(lo.ifiq(0));

@@ -21,4 +21,7 @@
 
 #[forbid(unsafe_code)]
 pub mod chachapoly;
+#[cfg(any(test, feature = "testutil"))]
+#[forbid(unsafe_code)]
+pub mod chachapoly_vectors;
 /* </CODE> */

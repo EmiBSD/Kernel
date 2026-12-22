@@ -45,8 +45,10 @@
 //!
 //! ## Redesign
 //! - The functions over a `poly1305_state` are methods of [`Poly1305State`] (LZ: free
-//!   functions with the state first): `poly1305_init` is the constructor
-//!   [`Poly1305State::new`], which returns the started MAC (LZ: it filled an `&mut`);
+//!   functions with the state first): `poly1305_init` is
+//!   [`Poly1305State::init`], which starts the MAC where it lives, as the C does (one built
+//!   elsewhere and moved in would leave a copy of the key on the stack that no `Drop` wipes),
+//!   and [`Poly1305State::new`] the same as a constructor;
 //!   `poly1305_update` is [`Poly1305State::update`], `poly1305_blocks` the private `blocks`,
 //!   and `poly1305_finish` is [`Poly1305State::finalize`], which returns the tag (LZ: an
 //!   `&mut [u8; 16]` out parameter).
@@ -78,7 +80,7 @@ use hal::mem::{explicit_bzero, explicit_bzero_pod};
 pub const poly1305_block_size: usize = 16;
 
 /// `poly1305_state`: the clamped key `r`, the accumulator `h`, the final pad, and the partial
-/// block waiting for more input. Started by [`Poly1305State::new`]; zeroed when dropped.
+/// block waiting for more input. Started by [`Poly1305State::init`]; zeroed when dropped.
 #[derive(Clone, Debug, Default)]
 pub struct Poly1305State {
     /// `r`: the clamped first half of the key, five 26-bit limbs.
@@ -114,30 +116,35 @@ impl Poly1305State {
         self.final_ = false;
     }
 
-    /// `poly1305_init`: a MAC started under `key` (`r` clamped, the pad saved).
+    /// A MAC started under `key`. Moving it leaves a copy of the key behind: a state that has
+    /// its place is started there, with [`Poly1305State::init`].
     pub fn new(key: &[u8; 32]) -> Self {
-        Self {
-            // r &= 0xffffffc0ffffffc0ffffffc0fffffff
-            r: [
-                u8to32(&key[0..]) & 0x3ffffff,
-                (u8to32(&key[3..]) >> 2) & 0x3ffff03,
-                (u8to32(&key[6..]) >> 4) & 0x3ffc0ff,
-                (u8to32(&key[9..]) >> 6) & 0x3f03fff,
-                (u8to32(&key[12..]) >> 8) & 0x00fffff,
-            ],
-            // h = 0
-            h: [0; 5],
-            // save pad for later
-            pad: [
-                u8to32(&key[16..]),
-                u8to32(&key[20..]),
-                u8to32(&key[24..]),
-                u8to32(&key[28..]),
-            ],
-            leftover: 0,
-            buffer: [0; poly1305_block_size],
-            final_: false,
-        }
+        let mut st = Self::default();
+        st.init(key);
+        st
+    }
+
+    /// `poly1305_init`: starts a MAC under `key` where the state lives (`r` clamped, the pad
+    /// saved).
+    pub fn init(&mut self, key: &[u8; 32]) {
+        // r &= 0xffffffc0ffffffc0ffffffc0fffffff
+        self.r[0] = u8to32(&key[0..]) & 0x3ffffff;
+        self.r[1] = (u8to32(&key[3..]) >> 2) & 0x3ffff03;
+        self.r[2] = (u8to32(&key[6..]) >> 4) & 0x3ffc0ff;
+        self.r[3] = (u8to32(&key[9..]) >> 6) & 0x3f03fff;
+        self.r[4] = (u8to32(&key[12..]) >> 8) & 0x00fffff;
+
+        // h = 0
+        self.h = [0; 5];
+
+        // save pad for later
+        self.pad[0] = u8to32(&key[16..]);
+        self.pad[1] = u8to32(&key[20..]);
+        self.pad[2] = u8to32(&key[24..]);
+        self.pad[3] = u8to32(&key[28..]);
+
+        self.leftover = 0;
+        self.final_ = false;
     }
 
     /// `poly1305_blocks`: absorbs `m`, a whole number of 16-byte blocks (a trailing partial
