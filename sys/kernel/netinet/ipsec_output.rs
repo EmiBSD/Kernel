@@ -761,8 +761,8 @@ pub(crate) mod testout {
     use sysdefs::net::sockio::SIOCAIFADDR;
     use sysdefs::netinet::in_::{IPPROTO_ESP, InAddr, SockaddrIn};
     use sysdefs::netinet::ip_ipsp::{
-        IPSP_DIRECTION_OUT, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap, SockaddrUnion, TdbIdent,
-        XF_ESP,
+        IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap,
+        SockaddrUnion, TdbIdent, XF_ESP,
     };
 
     use crate::net::if_::{IFNETLIST, if_alloc_sadl, test_ifnet_with};
@@ -960,8 +960,17 @@ pub(crate) mod testout {
 
     /// A policy of type `ty` for ESP to `gw`, for every packet of `af` sent.
     pub(crate) fn policy(af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
+        policy_of(IPSP_DIRECTION_OUT, af, ty, gw)
+    }
+
+    /// As [`policy`], for every packet of `af` received, from `gw`.
+    pub(crate) fn policy_in(af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
+        policy_of(IPSP_DIRECTION_IN, af, ty, gw)
+    }
+
+    fn policy_of(dir: u8, af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
         let (mut addr, mut mask) = (SockaddrEncap::new(), SockaddrEncap::new());
-        for (sen, dir) in [(&mut addr, IPSP_DIRECTION_OUT), (&mut mask, 0xff)] {
+        for (sen, dir) in [(&mut addr, dir), (&mut mask, 0xff)] {
             sen.set_sen_len(SENT_LEN as u8);
             sen.set_sen_family(PF_KEY);
             if af == AF_INET {

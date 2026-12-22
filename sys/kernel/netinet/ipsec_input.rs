@@ -56,7 +56,9 @@
 //! IPsec input processing: `netinet/ipsec_input.c`. A packet that says it is protected goes to
 //! [`ipsec_common_input`], which finds the SA it names and has the SA's transform open it; what
 //! comes out gets its headers put right, the record of what protected it, and pf's judgement
-//! (`ipsec_common_input_cb`), and goes on as the protocol it carried. Then the sysctls of
+//! (`ipsec_common_input_cb`), and goes on as the protocol it carried. Then the policy checks of
+//! what is forwarded or delivered ([`ipsec_forward_check`], [`ipsec_local_check`],
+//! [`spd_check_in`]), what an ICMP message teaches an SA about its path, the sysctls of
 //! IPsec, ESP, AH and IPComp, and the walk over the extension headers of an IPv6 packet,
 //! [`ipsec_protoff`].
 //!
@@ -117,6 +119,10 @@
 //! - The `struct icmp *` found from the quoted header by going back -> the message's bytes
 //!   (`CtlArg::Ip`), each field by its offset. `ipsec_set_mtu`'s `tdb_inext` -> a closure,
 //!   since `udpencap_ctlinput` follows it with the SA database held.
+//! - The lookup of the SA a packet's tag names and the SPD's, written in both checks and in
+//!   `tcp_input` and `udp_input` -> `ipsec_in_check`; those two inputs' blocks are
+//!   [`spd_check_in`] and [`spd_check_in_flow`], here. The tag's `struct tdb_ident *` -> a copy,
+//!   checked against the tag's length: a tag that holds none is a packet with no SA.
 //! - Three `*_sysctl` functions of one body -> one, [`protocol_sysctl`], over each protocol's
 //!   table and counters; the lists of algorithms end where the slice does, not at a `NULL`.
 //!
@@ -144,8 +150,9 @@ use sysdefs::net::if_enc::Enchdr;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
     IPCTL_IPSEC_AUTH_ALGORITHM, IPCTL_IPSEC_ENC_ALGORITHM, IPCTL_IPSEC_IPCOMP_ALGORITHM,
-    IPCTL_IPSEC_STATS, IPPROTO_AH, IPPROTO_DONE, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_TCP,
-    IPPROTO_UDP, InAddr, SockaddrIn,
+    IPCTL_IPSEC_STATS, IPPROTO_AH, IPPROTO_DONE, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT,
+    IPPROTO_IPCOMP, IPPROTO_IPV4, IPPROTO_IPV6, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP, InAddr,
+    SockaddrIn,
 };
 use sysdefs::netinet::ip::{IP_MAXPACKET, Ip};
 use sysdefs::netinet::ip_ah::{AHCTL_ENABLE, AHCTL_STATS, Ahstat, AhstatCounters};
@@ -156,8 +163,8 @@ use sysdefs::netinet::ip_esp::{
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
 use sysdefs::netinet::ip_ipcomp::{IPCOMPCTL_ENABLE, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat};
 use sysdefs::netinet::ip_ipsp::{
-    self as mib, IpsecCounters, Ipsecstat, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, TDBF_TUNNELING,
-    TDBF_UDPENCAP, TdbCounters, TdbIdent,
+    self as mib, IPSP_DIRECTION_IN, IpsecCounters, Ipsecstat, SockaddrUnion, TDBF_IFACE,
+    TDBF_INVALID, TDBF_TUNNELING, TDBF_UDPENCAP, TdbCounters, TdbIdent,
 };
 use sysdefs::netinet::ip6::{IPV6_MAXPACKET, Ip6Ext, Ip6Hdr};
 use sysdefs::netinet::tcp::Tcphdr;
@@ -175,13 +182,14 @@ use crate::net::ipsec_hooks::{
     AH_ENABLE, ENCDEBUG, ESP_ENABLE, IPCOMP_ENABLE, IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC,
     IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES, IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT,
     IPSEC_EXPIRE_ACQUIRE, IPSEC_KEEP_INVALID, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
-    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT, UDPENCAP_ENABLE, UDPENCAP_PORT,
+    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT, IpsecLevel, SpdError,
+    UDPENCAP_ENABLE, UDPENCAP_PORT,
 };
 use crate::net::mbuf::{
     M_AUTH, M_COMP, M_CONF, M_TUNNEL, Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PF_TAG_DIVERTED,
     m_copyback, m_copydata,
 };
-use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
+use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_tag_packet};
 use crate::net::proto::{CtlArg, PRC_MSGSIZE, SockaddrView};
 use crate::net::rtable::rtable_l2;
@@ -191,11 +199,12 @@ use crate::netinet::ip_esp::{ESPCOUNTERS, espstat_inc};
 use crate::netinet::ip_input::IP_MTUDISC_TIMEOUT;
 use crate::netinet::ip_ipcomp::{IPCOMPCOUNTERS, ipcompstat_inc};
 use crate::netinet::ip_ipsp::{
-    IPSEC_COUNTERS, IpsecXform, Tdb, gettdb, gettdb_rev, ipsecstat_add, ipsecstat_inc,
-    ipsecstat_pkt, ipsp_init, tdb_arm_firstuse, tdb_inext, tdb_walk_srcdst, tdbstat_add,
-    tdbstat_inc, tdbstat_pkt,
+    IPSEC_COUNTERS, IPSEC_IN_USE, IpsecXform, Tdb, gettdb, gettdb_rev, ipsecstat_add,
+    ipsecstat_inc, ipsecstat_pkt, ipsp_init, tdb_arm_firstuse, tdb_inext, tdb_walk_srcdst,
+    tdbstat_add, tdbstat_inc, tdbstat_pkt,
 };
 use crate::netinet::ip_output::{in_hdr_cksum_out, ip_load, ip_store};
+use crate::netinet::ip_spd::ipsp_spd_lookup;
 use crate::netinet::ip_var::ip_mtudisc;
 use crate::netinet::ipsec_output::{ipsec_hdrsz, pullup};
 use crate::netinet::raw_ip::rip_input;
@@ -1009,6 +1018,115 @@ pub fn udpencap_ctlinput(rdomain: u32, icmp: &[u8], net: &NetHeld<'_>) {
     });
 }
 
+/// The SA that opened `m` last, the inner-most one, with a reference; `None` for a packet that
+/// came in the clear, and for one whose SA is gone.
+fn ipsec_in_tdb(m: &Mbuf, r: &NetReader<'_>) -> Option<PoolArc<Tdb>> {
+    let tag = m_tag_find(m, PACKET_TAG_IPSEC_IN_DONE, None)?;
+    let id = pod::at::<TdbIdent>(&tag.bytes(), 0)?;
+    gettdb(r, id.rdomain, id.spi, &id.dst, id.proto)
+}
+
+/// The inbound policy check of `m`, whose headers up to the transport's are `hlen` bytes,
+/// against the SA that opened it, for a socket of levels `seclevel` if it has one. The answer
+/// is that SA.
+fn ipsec_in_check(
+    m: &Mbuf,
+    hlen: i32,
+    af: i32,
+    seclevel: Option<&IpsecLevel>,
+    r: &NetReader<'_>,
+) -> Result<Option<PoolArc<Tdb>>, SpdError> {
+    let tdb = ipsec_in_tdb(m, r);
+    ipsp_spd_lookup(
+        r,
+        m,
+        af,
+        hlen,
+        IPSP_DIRECTION_IN,
+        tdb.as_deref(),
+        seclevel,
+        false,
+        None,
+    )?;
+    Ok(tdb)
+}
+
+/// `ipsec_forward_check(m, hlen, af)`: IPsec policy check for forwarded packets. The caller
+/// looks at `IPSEC_IN_USE` first.
+pub fn ipsec_forward_check(
+    m: &Mbuf,
+    hlen: i32,
+    af: i32,
+    net: &NetHeld<'_>,
+) -> Result<(), SpdError> {
+    ipsec_in_check(m, hlen, af, None, &net.reader()).map(drop)
+}
+
+/// `ipsec_local_check(m, hlen, proto, af)`: IPsec policy check for a packet delivered here, to
+/// the protocol `proto` behind `hlen` bytes of headers. The caller looks at `IPSEC_IN_USE`
+/// first.
+///
+/// The SA looked at is the inner-most one: packets that follow the policy through some bundles
+/// are refused, which the C takes as the price of not keeping track of the tunnels in between.
+pub fn ipsec_local_check(
+    m: &Mbuf,
+    hlen: i32,
+    proto: i32,
+    af: i32,
+    net: &NetHeld<'_>,
+) -> Result<(), SpdError> {
+    match proto {
+        // Still protected: what counts is the packet inside, whose turn comes once opened, not
+        // the versions in between. That leaves room for nested tunnels in the policies.
+        IPPROTO_ESP | IPPROTO_AH | IPPROTO_IPCOMP => Ok(()),
+        // Tunneled: the policy is of the packet inside, not of the external headers, and the
+        // record of its SAs goes with it to the encapsulation's input.
+        IPPROTO_IPV4 | IPPROTO_IPV6 => Ok(()),
+        // Not the end of the header chain: the delivery loop asks again for what is there.
+        IPPROTO_DSTOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT if af == INET6 => Ok(()),
+        // Their own input asks, which knows the socket and whether it is a bypass one:
+        // [`spd_check_in`], [`spd_check_in_flow`].
+        IPPROTO_TCP | IPPROTO_UDP => Ok(()),
+        _ => ipsec_in_check(m, hlen, af, None, &net.reader()).map(drop),
+    }
+}
+
+/// `tcp_input`'s IPsec block: the policy check of a segment for the socket of levels
+/// `seclevel`, `None` without one. Nothing is refused while there is no flow, whatever the
+/// socket asks for.
+pub fn spd_check_in(
+    m: &Mbuf,
+    af: i32,
+    hlen: i32,
+    seclevel: Option<&IpsecLevel>,
+    net: &NetHeld<'_>,
+) -> Result<(), SpdError> {
+    if IPSEC_IN_USE.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
+    ipsec_in_check(m, hlen, af, seclevel, &net.reader()).map(drop)
+}
+
+/// `udp_input`'s IPsec block: [`spd_check_in`]'s check, then the number of the identities of
+/// the datagram's SA (`id_flow`), by which its answer finds the same peer; 0 without any.
+pub fn spd_check_in_flow(
+    m: &Mbuf,
+    af: i32,
+    hlen: i32,
+    seclevel: Option<&IpsecLevel>,
+    net: &NetHeld<'_>,
+) -> Result<u32, SpdError> {
+    if IPSEC_IN_USE.load(Ordering::Relaxed) == 0 {
+        return Ok(0);
+    }
+    let r = net.reader();
+    let tdb = ipsec_in_check(m, hlen, af, seclevel, &r)?;
+    // The identities' number is not modified after creation.
+    Ok(tdb
+        .and_then(|tdb| Some(tdb.n.get(&r).tdb_ids.as_ref()?.id_flow()))
+        .unwrap_or(0))
+}
+
 /// `ipsec_protoff(m, off, af)`: find the offset of the next protocol field in the header
 /// before the one at `off`: the IPv4 header's `ip_p`, or the `ip6_nxt` or `ip6e_nxt` that
 /// leads to `off` in the packet's IPv6 header chain; -1 for a chain with no header there.
@@ -1081,14 +1199,19 @@ mod tests {
     use std::rc::Rc;
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_WAITOK;
     use hal::sync::netlock::{self, NETLOCK, NetWriter, lend_detached};
     use hal::user::UserPtr;
     use sysdefs::base::types::makedev;
     use sysdefs::net::bpf::{BIOCGBLEN, BIOCIMMEDIATE, BIOCSETIF, BpfHdr};
     use sysdefs::net::pfvar::PF_DROP;
-    use sysdefs::netinet::in_::{IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
+    use sysdefs::netinet::in_::{
+        IPPROTO_HOPOPTS, IPSEC_LEVEL_AVAIL, IPSEC_LEVEL_BYPASS, IPSEC_LEVEL_REQUIRE,
+    };
     use sysdefs::netinet::ip_ipip::{Ipipstat, IpipstatCounters};
-    use sysdefs::netinet::ip_ipsp::XF_ESP;
+    use sysdefs::netinet::ip_ipsp::{
+        IPSP_DENY, IPSP_IDENTITY_FQDN, IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE, IPSP_PERMIT, XF_ESP,
+    };
 
     use super::*;
     use crate::crypto::xform::{auth_hash_hmac_sha1_96, enc_xform_aes, enc_xform_null};
@@ -1100,7 +1223,6 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
     };
-    use crate::net::mbuf2::m_tag_find;
     use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRC_UNREACH_PORT, Protocol};
     use crate::net::rtable::{rtable_add, rtable_l2set};
@@ -1109,9 +1231,15 @@ mod tests {
     use crate::netinet::ip_input::tests::{G, bytes as whole, cksum, header};
     use crate::netinet::ip_ipip::IPIPSTAT;
     use crate::netinet::ip_ipsp::testipsec::{self, su};
-    use crate::netinet::ip_ipsp::{IpsecInit, TdbN, puttdb, tdb_alloc, tdb_bundle, tdb_delete};
+    use crate::netinet::ip_ipsp::{
+        IdsRef, IpsecId, IpsecIdsNew, IpsecInit, TdbN, ipsp_ids_insert, puttdb, tdb_alloc,
+        tdb_bundle, tdb_delete,
+    };
+    use crate::netinet::ip_spd::ipsec_delete_policy;
     use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters};
-    use crate::netinet::ipsec_output::testout::{enc, sa, setup, su6, view, wire, writing};
+    use crate::netinet::ipsec_output::testout::{
+        enc, policy_in, sa, setup, su6, view, wire, writing,
+    };
     use crate::netinet6::in6::sin6_of;
     use crate::netinet6::in6::tests::a6;
     use crate::netinet6::in6_proto::Encap6Protocol;
@@ -2878,6 +3006,249 @@ mod tests {
             assert_eq!(functions(pr, af), want, "{af} {}", pr.protocol());
         }
         IPCOMP_ENABLE.store(0, Ordering::Relaxed);
+    }
+
+    /// A packet in the clear from [`far`] to [`near`], of protocol [`OTHER`].
+    fn clear(af: SaFamily) -> MbufBox {
+        let body = [5; 16];
+        let b = if af == AF_INET {
+            [&header(0x45, 36, 7, 0, OTHER, 0)[..], &body].concat()
+        } else {
+            let mut b = bytes(i32::from(OTHER), &body);
+            b[8..24].copy_from_slice(&a6("2001:db8::2").s6_addr);
+            b[24..40].copy_from_slice(&a6("2001:db8::1").s6_addr);
+            b
+        };
+        packet(&b)
+    }
+
+    /// `m` marked as opened by the SA `id`.
+    fn tag_in(m: &mut MbufBox, id: &TdbIdent) {
+        let len = size_of::<TdbIdent>() as i32;
+        let mut t = m_tag_get(PACKET_TAG_IPSEC_IN_DONE, len, M_NOWAIT).expect("a tag");
+        assert!(pod::put(t.data_mut(), 0, id));
+        m_tag_prepend(m, t);
+    }
+
+    fn ident(tdb: &Tdb) -> TdbIdent {
+        reading(|net| tdb.ident(tdb.n.get(&net.reader())))
+    }
+
+    /// `f` with the net lock shared, as the inputs run.
+    fn reading<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+        let lock = NETLOCK.read();
+        f(&NetHeld::of(&lock).expect("the net lock's witness"))
+    }
+
+    /// `sizeof` the IP header of `af`.
+    fn hlen(af: SaFamily) -> i32 {
+        if af == AF_INET { 20 } else { 40 }
+    }
+
+    /// What the checks of a packet forwarded and of one delivered to [`OTHER`] say.
+    fn verdicts(m: &Mbuf, af: SaFamily) -> [Result<(), SpdError>; 2] {
+        let (hlen, family) = (hlen(af), i32::from(af));
+        reading(|net| {
+            [
+                ipsec_forward_check(m, hlen, family, net),
+                ipsec_local_check(m, hlen, i32::from(OTHER), family, net),
+            ]
+        })
+    }
+
+    const REFUSED: [Result<(), SpdError>; 2] = [Err(SpdError::Drop); 2];
+
+    #[test]
+    fn a_packet_answers_for_the_sa_that_opened_it() {
+        let _g = setup();
+        let (ifp, _) = wire(1500);
+        for af in FAMILIES {
+            assert_eq!(verdicts(&clear(af), af), [Ok(()); 2], "no flow");
+
+            let ipo = policy_in(af, IPSP_IPSEC_REQUIRE, far(af));
+            assert_eq!(verdicts(&clear(af), af), REFUSED, "in the clear");
+
+            // Through the peer's SA, from the wire to the check.
+            let good = sa_in(af, ESP, 0x5001, |_| {});
+            let (b, skip, protoff) = sealed(af, None, &[], (ESP, 0x5001, OTHER), &[5; 16]);
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let (r, m) = input(m, (skip, protoff), af, ESP, false);
+            assert_eq!(r, i32::from(OTHER));
+            let mut m = m.expect("a packet");
+            assert_eq!(verdicts(&m, af), [Ok(()); 2], "opened");
+
+            // Another peer's SA, and the peer's of another protocol.
+            let stranger = if af == AF_INET {
+                su(0x0a00_0209)
+            } else {
+                su6("2001:db8::9")
+            };
+            let other = sa(0x5002, stranger, near(af), IPPROTO_ESP);
+            writing(|w| puttdb(w, &other));
+            let ah = sa_in(af, AH, 0x5003, |_| {});
+            for bad in [&other, &ah] {
+                let mut m = clear(af);
+                tag_in(&mut m, &ident(bad));
+                assert_eq!(verdicts(&m, af), REFUSED);
+                // The SA that counts is the last one that opened the packet.
+                tag_in(&mut m, &ident(&good));
+                assert_eq!(verdicts(&m, af), [Ok(()); 2]);
+            }
+            tag_in(&mut m, &ident(&other));
+            assert_eq!(verdicts(&m, af), REFUSED);
+
+            // The name of an SA of another routing domain, of none, and of one that is gone.
+            let id = ident(&good);
+            let strange = [
+                TdbIdent { rdomain: 1, ..id },
+                TdbIdent {
+                    spi: 0x5009u32.to_be(),
+                    ..id
+                },
+                TdbIdent { proto: AH, ..id },
+            ];
+            for id in &strange {
+                let mut m = clear(af);
+                tag_in(&mut m, id);
+                assert_eq!(verdicts(&m, af), REFUSED);
+            }
+            writing(|w| tdb_delete(w, &good));
+            let mut m = clear(af);
+            tag_in(&mut m, &id);
+            assert_eq!(verdicts(&m, af), REFUSED, "deleted");
+
+            writing(|w| {
+                tdb_delete(w, &other);
+                tdb_delete(w, &ah);
+                ipsec_delete_policy(w, &ipo).expect("out of the SPD");
+            });
+
+            // What the policy says is what the check says.
+            for (ty, want) in [
+                (IPSP_DENY, Err(SpdError::Errno(Errno::EHOSTUNREACH))),
+                (IPSP_PERMIT, Ok(())),
+                (IPSP_IPSEC_USE, Ok(())),
+            ] {
+                let ipo = policy_in(af, ty, far(af));
+                assert_eq!(verdicts(&clear(af), af), [want; 2], "{ty}");
+                writing(|w| ipsec_delete_policy(w, &ipo)).expect("out of the SPD");
+            }
+        }
+    }
+
+    #[test]
+    fn a_packet_that_cannot_be_looked_up_is_refused() {
+        let _g = setup();
+        let ipo = policy_in(AF_INET, IPSP_PERMIT, far(AF_INET));
+        let m = clear(AF_INET);
+        let ask = |hlen, af| reading(|net| ipsec_forward_check(&m, hlen, af, net));
+        assert_eq!(ask(20, INET), Ok(()));
+        for hlen in [-1, 0, 19, 37, i32::MAX] {
+            assert_eq!(ask(hlen, INET), Err(SpdError::Errno(Errno::EINVAL)));
+        }
+        for af in [0, -1, 1] {
+            assert_eq!(ask(20, af), Err(SpdError::Errno(Errno::EAFNOSUPPORT)));
+        }
+        writing(|w| ipsec_delete_policy(w, &ipo)).expect("out of the SPD");
+    }
+
+    #[test]
+    fn what_is_checked_later_is_not_checked_at_the_delivery() {
+        let _g = setup();
+        // From the C's lists: ESP, AH, IPComp; IP in IP; TCP and UDP; then the headers of an
+        // IPv6 chain, routing, fragment and destination options.
+        let later = [50, 51, 108, 4, 41, 6, 17];
+        let chain = [43, 44, 60];
+        for af in FAMILIES {
+            let ipo = policy_in(af, IPSP_IPSEC_REQUIRE, far(af));
+            let m = clear(af);
+            for proto in 0..256 {
+                let r = reading(|net| ipsec_local_check(&m, hlen(af), proto, af.into(), net));
+                let skipped = later.contains(&proto) || (af == AF_INET6 && chain.contains(&proto));
+                let want = if skipped { Ok(()) } else { Err(SpdError::Drop) };
+                assert_eq!(r, want, "{proto} of {af}");
+            }
+            writing(|w| ipsec_delete_policy(w, &ipo)).expect("out of the SPD");
+        }
+    }
+
+    /// Two identities no other test has.
+    fn identities() -> IdsRef {
+        let id = |name| IpsecId::new(IPSP_IDENTITY_FQDN, name, M_WAITOK).expect("an identity");
+        let pair = IpsecIdsNew {
+            id_local: id(b"near.input.example"),
+            id_remote: id(b"far.input.example"),
+        };
+        ipsp_ids_insert(pair, M_WAITOK).expect("the identities")
+    }
+
+    #[test]
+    fn a_socket_s_levels_and_its_sa_s_identities_are_those_of_the_check() {
+        let _g = setup();
+        let level = |l: i32| IpsecLevel {
+            sl_auth: l as u8,
+            sl_esp_trans: l as u8,
+            sl_esp_network: l as u8,
+            sl_ipcomp: 0,
+        };
+        let (bypass, avail, require) = (
+            level(IPSEC_LEVEL_BYPASS),
+            level(IPSEC_LEVEL_AVAIL),
+            level(IPSEC_LEVEL_REQUIRE),
+        );
+        for af in FAMILIES {
+            // Both blocks say the same; the answer is the flow of the datagram's.
+            let ask = |m: &Mbuf, sl: Option<&IpsecLevel>| {
+                reading(|net| {
+                    let tcp = spd_check_in(m, af.into(), hlen(af), sl, net);
+                    let udp = spd_check_in_flow(m, af.into(), hlen(af), sl, net);
+                    assert_eq!(tcp, udp.map(drop));
+                    udp
+                })
+            };
+            let ids = identities();
+            let flow = ids.id_flow();
+            assert_ne!(flow, 0);
+            let with = sa_in(af, ESP, 0x6001, |n| n.tdb_ids = Some(ids));
+            let without = sa_in(af, ESP, 0x6002, |_| {});
+            let through = |tdb: &Tdb| {
+                let mut m = clear(af);
+                tag_in(&mut m, &ident(tdb));
+                m
+            };
+
+            // Without a flow nobody asks, not even a socket that requires IPsec.
+            for sl in [None, Some(&bypass), Some(&avail), Some(&require)] {
+                assert_eq!(ask(&clear(af), sl), Ok(0));
+                assert_eq!(ask(&through(&with), sl), Ok(0));
+            }
+
+            let ipo = policy_in(af, IPSP_IPSEC_REQUIRE, far(af));
+            let rows = [
+                (None, Err(SpdError::Drop), Ok(flow), Ok(0)),
+                (Some(&bypass), Ok(0), Ok(flow), Ok(0)),
+                (Some(&avail), Err(SpdError::Drop), Ok(flow), Ok(0)),
+                // "Require" is not supported: every packet of such a socket is dropped.
+                (
+                    Some(&require),
+                    Err(SpdError::Drop),
+                    Err(SpdError::Drop),
+                    Err(SpdError::Drop),
+                ),
+            ];
+            for (sl, plain, named, nameless) in rows {
+                assert_eq!(ask(&clear(af), sl), plain, "{sl:?}");
+                assert_eq!(ask(&through(&with), sl), named, "{sl:?}");
+                assert_eq!(ask(&through(&without), sl), nameless, "{sl:?}");
+            }
+
+            writing(|w| {
+                ipsec_delete_policy(w, &ipo).expect("out of the SPD");
+                tdb_delete(w, &with);
+                tdb_delete(w, &without);
+            });
+        }
     }
 }
 /* </TESTS> */
