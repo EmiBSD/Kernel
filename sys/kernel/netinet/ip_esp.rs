@@ -123,8 +123,11 @@
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
 //!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
-//! - Kept as the C has it, since a peer sees it: without ESN the sender's 32-bit number goes
-//!   back to 0 after 2^32 - 1 packets, and the SA with it is of no more use (row 758).
+//! - An SA with a replay window and without ESN sends 2^32 - 1 packets and no more: the next
+//!   one, whose number on the wire would be 0 again, is refused and counted (`esps_wrap`), as
+//!   RFC 4303 (3.3.3) asks of a sender whose peer checks for replays. The C goes on from 0, and
+//!   the peer drops what comes with no word to anybody (row 758, decision 67). Without a window
+//!   the numbers go round, as in the C. The error is the one of an SA whose bytes are spent.
 //! - With AES-GMAC and ESN the authenticator covers the whole packet, as RFC 4543 has it; the
 //!   C's software driver leaves the first four bytes of the payload out, on both sides, so
 //!   whoever is on the path can change them (row 759, decision 67; `crypto/cryptosoft.rs`).
@@ -332,18 +335,23 @@ pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result
     Ok(seqh)
 }
 
-/// The 64-bit sequence number of the next packet sent on the SA `tdb` (`tdb_rpl++` under its
-/// mutex): the header carries the low half, the authenticator covers the high one with ESN, and
-/// the counter-mode ciphers make their IV of the whole. No two packets of an SA have the same.
-pub fn ipsec_next_seq(tdb: &Tdb) -> u64 {
+/// The 64-bit sequence number of the next packet sent on the SA `tdb`, whose replay window is
+/// `wnd` (`tdb_rpl++` under its mutex): the header carries the low half, the authenticator covers
+/// the high one with ESN, and the counter-mode ciphers make their IV of the whole. No two packets
+/// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
+/// low half would be 0 again: its numbers are spent.
+pub fn ipsec_next_seq(tdb: &Tdb, wnd: u8) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
+    if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
+        return None;
+    }
     g.tdb_rpl = seq.wrapping_add(1);
     drop(g);
 
     #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_update_tdb(tdb, true);
-    seq
+    Some(seq)
 }
 
 /// Whether the authenticator the crypto framework computed, which it left at `off` of `m`, is
@@ -817,7 +825,8 @@ fn esp_output(
 
     // Inject and initialize the ESP header. The number is taken once there is room for it.
     let hdr = ipsec_makespace(&mut m, skip, hlen).ok_or_else(no_space)?;
-    let seq = ipsec_next_seq(tdb); // used for both header and ESN
+    let seq = ipsec_next_seq(tdb, n.tdb_wnd) // used for both header and ESN
+        .ok_or_else(|| drop_output(EspstatCounters::EspsWrap, Errno::EINVAL))?;
     hdr[..4].copy_from_slice(&n.tdb_spi.to_ne_bytes());
     hdr[4..8].copy_from_slice(&(seq as u32).to_be_bytes());
 
@@ -1738,9 +1747,30 @@ mod tests {
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0003);
 
         // Sending: each number once, the counter one past it.
-        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0003);
-        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0004);
+        assert_eq!(ipsec_next_seq(&tdb, 64), Some(0x5_0000_0003));
+        assert_eq!(ipsec_next_seq(&tdb, 64), Some(0x5_0000_0004));
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
+    }
+
+    /// Row 758 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: the last number of 32 bits is
+    /// sent and the one after it is not, however often it is asked for, unless the SA has ESN or
+    /// no window.
+    #[test]
+    fn a_number_never_goes_back_to_0_for_a_peer_with_a_window() {
+        let _t = testxform::setup();
+        let tdb = testxform::net(|net| sa(net, 1, su(1), su(2), IPPROTO_ESP));
+        const LAST: u64 = 0xffff_ffff;
+        for wnd in [1, 64, u8::MAX] {
+            tdb.lock().tdb_rpl = LAST;
+            assert_eq!(ipsec_next_seq(&tdb, wnd), Some(LAST));
+            for _ in 0..3 {
+                assert_eq!(ipsec_next_seq(&tdb, wnd), None);
+                assert_eq!(tdb.lock().tdb_rpl, LAST + 1, "none taken");
+            }
+        }
+        assert_eq!(ipsec_next_seq(&tdb, 0), Some(LAST + 1));
+        tdb.lock().set_flags(TDBF_ESN);
+        assert_eq!(ipsec_next_seq(&tdb, 64), Some(LAST + 2));
     }
 
     #[test]
@@ -2441,11 +2471,27 @@ mod tests {
                 }
             }
 
-            // Without them the sender's low half comes to 0, which every window refuses.
+            // Without them an SA sends the last number and then nothing (row 758 of
+            // `docs/OPENBSD_BUGS.md`): not a 0, which every window refuses.
             let (tx, rx) = (esp(AES_SHA256, false), esp(AES_SHA256, false));
+            tx.lock().tdb_rpl = 0xffff_ffff;
+            let sealed = send(&tx, packet(&[60]), 20).expect("the last");
+            assert!(receive(&rx, sealed, 20).is_some());
+            for _ in 0..2 {
+                let (got, moved) = counted(&ESPCOUNTERS, || send(&tx, packet(&[60]), 20));
+                assert_eq!(got.err(), Some(Errno::EINVAL));
+                assert_eq!(moved, [(WRAP, 1), (OUTPUT, 1), (OBYTES, 40)]);
+            }
+
+            // Without a window it goes round, as in the C, for a peer that has none either.
+            let k = |seed, len| key(seed, len);
+            let loose = || keyed(AES_SHA256, &k(0x11, 16), &k(0xa5, 32), su(2), 0, false);
+            let (tx, other) = (loose(), loose());
             tx.lock().tdb_rpl = 1 << 32;
-            let sealed = send(&tx, packet(&[60]), 20).expect("sent");
-            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, sealed, 20));
+            let sealed = contents(&send(&tx, packet(&[60]), 20).expect("sent"));
+            assert_eq!(sealed[24..28], [0; 4]);
+            assert!(receive(&other, chain(&[&sealed]), 20).is_some());
+            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));
             assert!(got.is_none() && moved == [(WRAP, 1)]);
             all_back();
         }

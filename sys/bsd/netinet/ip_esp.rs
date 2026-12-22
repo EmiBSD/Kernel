@@ -1954,6 +1954,10 @@ mod tests {
 
             /// The same through the kernel's.
             fn send_there(&self, p: &[u8]) -> Vec<u8> {
+                self.try_send_there(p).expect("sent")
+            }
+
+            fn try_send_there(&self, p: &[u8]) -> Result<Vec<u8>, Errno> {
                 let m = unpark(long_packet(p));
                 let m = witness(|net| {
                     if self.sproto == IPPROTO_ESP {
@@ -1962,10 +1966,10 @@ mod tests {
                         ip_ipcomp::IpcompXform.output(m, &self.there, 20, 9, net)
                     }
                 });
-                let m = park(m.expect("sent"));
+                let m = park(m?);
                 let b = bytes(m);
                 m_freem(m);
-                b
+                Ok(b)
             }
 
             /// The packet `p`, received on `ifp`, through the running transform.
@@ -2240,6 +2244,30 @@ mod tests {
                     verdicts.get(&(c as usize)).is_some_and(|n| *n > 20),
                     "{verdicts:?}"
                 );
+            }
+        }
+
+        /// Row 758 of `docs/OPENBSD_BUGS.md`, decision 67: without ESN this side goes on from
+        /// the number 0, which no window takes, and the kernel's sends no more.
+        #[test]
+        fn the_kernels_esp_stops_where_this_ones_numbers_start_again() {
+            let (_g, _s, ifp) = setup();
+            let p = datagram(&[7; 40]);
+            for a in [COUNTED[0], COUNTED[5]] {
+                let sa = Pair::new(IPPROTO_ESP, a, false, u64::from(u32::MAX));
+                let (here, there) = (sa.send_here(ifp, &p), sa.send_there(&p));
+                assert_eq!(here[20..], there[20..]);
+                assert_eq!(here[24..28], [0xff; 4]);
+                let here = sa.send_here(ifp, &p);
+                assert_eq!(here[24..28], [0; 4]);
+                assert_eq!(sa.try_send_there(&p), Err(Errno::EINVAL));
+                sa.end();
+
+                // The peer's answer to this side's packet, from either.
+                let rx = Pair::new(IPPROTO_ESP, a, false, 1);
+                assert!(rx.receive_here(ifp, &here).0.is_none());
+                assert!(rx.receive_there(&here).0.is_none());
+                rx.end();
             }
         }
 
