@@ -150,6 +150,13 @@
 //!   docs/OPENBSD_BUGS.md row 616).
 //! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
 //!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
+//! - Not here yet, each a visible `unported!`: the messages about SAs (`SADB_GETSPI`,
+//!   `UPDATE`, `ADD`, `DELETE`, `GET`, `FLUSH`, `DUMP`, `X_GRPSPIS`; N8.6d's run B), the ones
+//!   about policies (`SADB_X_ADDFLOW`, `X_DELFLOW`, `X_ASKPOLICY`) and `pfkeyv2_sysctl` (its
+//!   run C). Such a message is answered with `ENOSYS` in `sadb_msg_errno`.
+//! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
+//!   which allocates the answer's three lists apart, has recorded the SA type when only the
+//!   last is refused. `ENOMEM` both ways.
 //!
 //! ## Redesign
 //! - `struct pkpcb` is [`Pkpcb`], an item of the pool `"pkpcb"` held by the socket's
@@ -159,8 +166,8 @@
 //!   since the senders read them without it, as the C's `READ_ONCE`. The item is larger than
 //!   the C's 40 bytes (the pinned list entry and the handle's home): `vmstat -m`'s `Size` of
 //!   the `pkpcb` row.
-//! - `struct pkptable` is [`PfkeyTables`] of the glue (`NetTables`); `nregistered` and
-//!   `npromisc` are `Counts` inside the mutex that guards them.
+//! - `struct pkptable` is [`PfkeyTables`] of the glue (`NetTables`); `pfkeyv2_seq`,
+//!   `nregistered` and `npromisc` are `Counts` inside the mutex that guards them.
 //! - `pfkeydomain`, `pfkeysw[]` and `pfkeyv2_usrreqs` are the types [`PfkeyDomain`],
 //!   [`PfkeyProto`] and [`PfkeyUsrreqs`] (decision 46). The requests the C leaves NULL are
 //!   the traits' defaults (`EOPNOTSUPP`), but `pru_rcvd` (never asked: the protocol has no
@@ -169,7 +176,7 @@
 //!   type, where the C (and LZ's `SadbHeaders`) passes `void *headers[]`. Its extensions come
 //!   out of a [`Headers`] only, so each is whole and carries its own type, and
 //!   `pfkeyv2_sendmessage` has nothing to write back into the caller's extensions
-//!   (`pfkeyv2.c:474`).
+//!   (`pfkeyv2.c:476`).
 //! - `pfkeyv2_sendmessage`'s `mode`, `so` and `satype` are one [`Mode`], each variant with the
 //!   argument the C reads in it; `count`, which it never reads, is gone. Its five loops over
 //!   the sockets are `sendup_all`, each with its test, and `pfkey_sendup`'s `more` is the copy
@@ -177,6 +184,25 @@
 //! - `pfdatatopacket` flags every mbuf it makes `M_ZEROIZE`, the C the first alone: `m_free`
 //!   carries the flag down a chain it frees, but a socket buffer here holds a record's mbufs
 //!   apart and frees each by itself, so a message of several clusters would lose it.
+//! - `pfkeyv2_dosend`'s frame is one function and each message type it handles another, which
+//!   changes the [`Reply`] and says how it went; `goto ret` and `goto realret` are the one
+//!   `match` after them. `freeme`, `freeme2` and `freeme3` are one buffer, which the frame
+//!   owns and lends to the handler and the reply; `keylock`/`keyunlock` are the guard of the
+//!   socket's lock.
+//!
+//! The locks an operation takes, against the C's (each a pair of `spl` changes where it is a
+//! mutex):
+//!
+//! | Operation | C | Here |
+//! |---|---|---|
+//! | attach | `pkp_lk` written | the same |
+//! | detach | `pfkeyv2_mtx` if registered or promiscuous, `pkp_lk` written | the same |
+//! | a message | `pfkeyv2_mtx`; `pkp_lk` read per walk; per receiver `sb_mtx` and the wakeup | the same |
+//! | `SADB_REGISTER` | the socket's lock twice, `pfkeyv2_mtx` the first time | the same |
+//! | `SADB_X_PROMISC` | the socket's lock, `pfkeyv2_mtx` on a change | the same |
+//!
+//! Above the C's: one reference to the control block taken and given back per message (two
+//! atomics), which keeps it while the socket's lock is let go.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -187,13 +213,25 @@ use hal::mem::pod;
 use hal::mem::pool::{PR_NOWAIT, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::RawRwlock;
+use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
-use sysdefs::net::pfkeyv2::{PF_KEY_V2, SADB_EXT_MAX, SADB_X_PROMISC, SadbMsg};
+use sysdefs::net::pfkeyv2::{
+    PF_KEY_V2, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_ACQUIRE, SADB_ADD, SADB_DELETE,
+    SADB_DUMP, SADB_EALG_3DESCBC, SADB_EALG_NULL, SADB_EXPIRE, SADB_EXT_MAX,
+    SADB_EXT_SUPPORTED_AUTH, SADB_EXT_SUPPORTED_ENCRYPT, SADB_FLUSH, SADB_GET, SADB_GETSPI,
+    SADB_REGISTER, SADB_UPDATE, SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256,
+    SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
+    SADB_X_CALG_DEFLATE, SADB_X_DELFLOW, SADB_X_EALG_AES, SADB_X_EALG_AESCTR, SADB_X_EALG_AESGCM16,
+    SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST, SADB_X_EALG_CHACHA20POLY1305,
+    SADB_X_EXT_SUPPORTED_COMP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAlg, SadbMsg, SadbSupported,
+};
 use sysdefs::net::socket::{PF_KEY, SO_USELOOPBACK, SOCK_RAW};
 
-use super::pfkeyv2_convert::PfkeyBuf;
-use super::pfkeyv2_parsemessage::Headers;
+use super::pfkeyv2_convert::{ExtSink, ExtSizer, ExtWriter, PfkeyBuf, put};
+use super::pfkeyv2_parsemessage::{
+    Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
+};
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
@@ -203,11 +241,11 @@ use crate::net::mbuf::{
     M_DONTWAIT, M_PKTHDR, M_WAIT, M_ZEROIZE, Mbuf, MbufBox, m_copydata, m_devget, m_dup_pkt,
 };
 use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
-use crate::net::rtable::rtable_l2;
+use crate::net::rtable::{rtable_exists, rtable_l2};
 use crate::net::sockbuf::{SS_NOFDREF, SS_PRIV};
 use crate::net::socket::{
-    SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, soref, soreserve,
-    sorwakeup,
+    SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
+    soreserve, sorwakeup,
 };
 use crate::proc::ProcGlue;
 
@@ -215,6 +253,36 @@ use crate::proc::ProcGlue;
 const PFKEYSNDQ: u64 = 8192;
 /// `PFKEYRCVQ`: a socket's receive buffer.
 const PFKEYRCVQ: u64 = 8192;
+
+/// `ealgs[]`: the encryption algorithms a `SADB_REGISTER` is answered with. A counter mode's
+/// key ends with the 32 bits of its nonce.
+const EALGS: [SadbAlg; 9] = [
+    alg(SADB_EALG_NULL, 0, 0, 0),
+    alg(SADB_EALG_3DESCBC, 64, 192, 192),
+    alg(SADB_X_EALG_BLF, 64, 40, BLF_MAXBITS),
+    alg(SADB_X_EALG_CAST, 64, 40, 128),
+    alg(SADB_X_EALG_AES, 128, 128, 256),
+    alg(SADB_X_EALG_AESCTR, 128, 128 + 32, 256 + 32),
+    alg(SADB_X_EALG_AESGCM16, 64, 128 + 32, 256 + 32),
+    alg(SADB_X_EALG_AESGMAC, 64, 128 + 32, 256 + 32),
+    alg(SADB_X_EALG_CHACHA20POLY1305, 64, 256 + 32, 256 + 32),
+];
+
+/// `aalgs[]`: the authentication algorithms.
+const AALGS: [SadbAlg; 6] = [
+    alg(SADB_AALG_SHA1HMAC, 0, 160, 160),
+    alg(SADB_AALG_MD5HMAC, 0, 128, 128),
+    alg(SADB_X_AALG_RIPEMD160HMAC, 0, 160, 160),
+    alg(SADB_X_AALG_SHA2_256, 0, 256, 256),
+    alg(SADB_X_AALG_SHA2_384, 0, 384, 384),
+    alg(SADB_X_AALG_SHA2_512, 0, 512, 512),
+];
+
+/// `calgs[]`: the compression algorithms.
+const CALGS: [SadbAlg; 1] = [alg(SADB_X_CALG_DEFLATE, 0, 0, 0)];
+
+/// `BLF_MAXKEYLEN * 8`: Blowfish's longest key, in bits.
+const BLF_MAXBITS: u16 = ::crypto::cipher::blf::BLF_MAXKEYLEN as u16 * 8;
 
 /// `PFKEY_MSG_MAXSZ`: the longest message a process may write.
 const PFKEY_MSG_MAXSZ: i32 = 4096;
@@ -259,6 +327,16 @@ impl<G: ProcGlue> Pkpcb<G> {
     /// Whether one of `bits` is set in `kcb_flags`.
     fn has_flags(&self, bits: u32) -> bool {
         self.kcb_flags.load(Ordering::Relaxed) & bits != 0
+    }
+
+    /// Sets or clears `bit` of `kcb_flags`, the socket locked; whether that changed it.
+    fn set_flag(&self, _w: &mut SoLocked<'_>, bit: u32, on: bool) -> bool {
+        if self.has_flags(bit) == on {
+            return false;
+        }
+        let flags = self.kcb_flags.load(Ordering::Relaxed);
+        self.kcb_flags.store(flags ^ bit, Ordering::Relaxed);
+        true
     }
 }
 
@@ -355,6 +433,18 @@ impl<'a> Reply<'a> {
             .fold(0, |seen, (t, _)| seen | 1 << t)
     }
 
+    /// Whether the message has no extension that an answer of its type may not carry and
+    /// every one that it must (`sadb_exts_allowed_out`, `sadb_exts_required_out`).
+    pub fn is_complete(&self) -> bool {
+        let (ty, seen) = (usize::from(self.msg.sadb_msg_type), self.seen());
+        SADB_EXTS_ALLOWED_OUT
+            .get(ty)
+            .is_some_and(|a| seen & !a == 0)
+            && SADB_EXTS_REQUIRED_OUT
+                .get(ty)
+                .is_some_and(|r| r & !seen == 0)
+    }
+
     /// The message's length in bytes.
     fn len(&self) -> usize {
         SADB_MSG + self.ext.iter().flatten().map(|e| e.len()).sum::<usize>()
@@ -376,6 +466,8 @@ impl<'a> Reply<'a> {
 
 /// What `pfkeyv2_mtx` guards.
 struct Counts {
+    /// `pfkeyv2_seq`: the number of the next message that is the kernel's own.
+    seq: u32,
     /// `nregistered`: the registered sockets.
     nregistered: u32,
     /// `npromisc`: the promiscuous sockets.
@@ -410,6 +502,7 @@ impl<G: ProcGlue> PfkeyUsrreqs<G> {
 static PFKEYV2: Mutexed<Counts> = Mutexed::new(
     IPL_MPFLOOR,
     Counts {
+        seq: 1,
         nregistered: 0,
         npromisc: 0,
     },
@@ -438,9 +531,21 @@ fn msg_len(len: usize) -> u16 {
     (len / size_of::<u64>()) as u16
 }
 
+/// A row of the algorithm tables: an initialisation vector's bits and the shortest and
+/// longest key's.
+const fn alg(id: u8, ivlen: u8, minbits: u16, maxbits: u16) -> SadbAlg {
+    SadbAlg {
+        sadb_alg_id: id,
+        sadb_alg_ivlen: ivlen,
+        sadb_alg_minbits: minbits,
+        sadb_alg_maxbits: maxbits,
+        sadb_alg_reserved: 0,
+    }
+}
+
 /// The bit of an SA type in `kcb_reg`, `1 << satype`. A process may register for a type past
 /// 31, where C's shift is undefined: the machine's shift takes the count modulo 32
-/// (`pfkeyv2.c:1649`; docs/OPENBSD_BUGS.md row 618).
+/// (`pfkeyv2.c:1650`; docs/OPENBSD_BUGS.md row 618).
 fn satype_bit(satype: u8) -> u32 {
     1u32.wrapping_shl(u32::from(satype))
 }
@@ -573,7 +678,7 @@ fn pfkeyv2_peeraddr(nam: &mut Mbuf) {
 /// `DIAGNOSTIC`), `EMSGSIZE` past `PFKEY_MSG_MAXSZ`, `ENOMEM` without a buffer.
 fn pfkeyv2_output<G: ProcGlue>(
     m: Option<MbufBox>,
-    _so: &Socket<G>,
+    so: &Socket<G>,
     w: &mut SoLocked<'_>,
 ) -> Result<(), Errno> {
     let Some(m) = m.filter(|m| m.flags() & M_PKTHDR != 0) else {
@@ -588,7 +693,7 @@ fn pfkeyv2_output<G: ProcGlue>(
     m_copydata(&m, 0, &mut message);
 
     // The descriptor's reference, which the writer holds, keeps the socket open meanwhile.
-    w.unlocked(|| Err(unported!("pfkeyv2_dosend")))
+    w.unlocked(|| pfkeyv2_dosend(so, &message))
 }
 
 /// `pfkey_sendup(kp, m, 0)`: `m` queued on the socket and its readers woken; a message the
@@ -676,6 +781,163 @@ pub fn pfkeyv2_sendmessage<G: ProcGlue>(
     }
 
     Ok(())
+}
+
+/// `pfkeyv2_dosend(so, message, len)`: a message from a process, handled and answered. What
+/// is wrong with the message itself, and a want of memory, is `write(2)`'s error (`EINVAL`,
+/// `ENOMEM`, `ENOBUFS`); any other failure is told in the answer, the request's header with
+/// `sadb_msg_errno`. The answer goes to every socket of the sender's routing domain, a
+/// `SADB_GET`'s keys too, whatever the C means by a mode that its error paths set too late to
+/// matter (`pfkeyv2.c:1587`, `:1609`; docs/OPENBSD_BUGS.md row 615).
+fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Errno> {
+    let promisc_listeners = PFKEYV2.lock().npromisc != 0;
+
+    // Verify that we received this over a legitimate pfkeyv2 socket.
+    let Some(kp) = sotokeycb(so) else {
+        return Err(Errno::EINVAL);
+    };
+
+    // Validate message format.
+    let pid = curpid::<G>();
+    let request = pfkeyv2_parsemessage(message, pid)?;
+
+    // If we have any promiscuous listeners, send them a copy of the message.
+    if promisc_listeners {
+        let mut buffer = PfkeyBuf::new(SADB_MSG + message.len(), M_NOWAIT)?;
+        buffer[SADB_MSG..].copy_from_slice(message);
+        let packet = promisc_wrap(&mut buffer, pid.cast_unsigned())?;
+        sendup_all::<G>(&packet, kp.kcb_rdomain, |bkp| {
+            bkp.has_flags(PFKEYV2_SOCKETFLAGS_PROMISC)
+        });
+    }
+
+    // The routing domain an SA or a policy is looked up in is the one the message names (its
+    // first), else the sender's: the arms of runs B and C read it. Both have to exist.
+    if let Some(r) = request.rdomain()
+        && !(rtable_exists(r.sadb_x_rdomain_dom1.into())
+            && rtable_exists(r.sadb_x_rdomain_dom2.into()))
+    {
+        return Err(Errno::EINVAL);
+    }
+
+    let smsg = request.msg();
+    // What a handler adds to the answer (`freeme`): it outlives the reply that borrows it.
+    let mut freeme = None;
+    let mut reply = Reply::of(&request);
+    let handled = match smsg.sadb_msg_type {
+        // N8.6d's run B: the SAs.
+        SADB_GETSPI => Err(unported!("pfkeyv2: SADB_GETSPI")),
+        SADB_UPDATE => Err(unported!("pfkeyv2: SADB_UPDATE")),
+        SADB_ADD => Err(unported!("pfkeyv2: SADB_ADD")),
+        SADB_DELETE => Err(unported!("pfkeyv2: SADB_DELETE")),
+        SADB_GET => Err(unported!("pfkeyv2: SADB_GET")),
+        SADB_FLUSH => Err(unported!("pfkeyv2: SADB_FLUSH")),
+        SADB_DUMP => Err(unported!("pfkeyv2: SADB_DUMP")),
+        SADB_X_GRPSPIS => Err(unported!("pfkeyv2: SADB_X_GRPSPIS")),
+        // Its run C: the policies.
+        SADB_X_ADDFLOW => Err(unported!("pfkeyv2: SADB_X_ADDFLOW")),
+        SADB_X_DELFLOW => Err(unported!("pfkeyv2: SADB_X_DELFLOW")),
+        SADB_X_ASKPOLICY => Err(unported!("pfkeyv2: SADB_X_ASKPOLICY")),
+        SADB_REGISTER => pfkeyv2_register(&kp, smsg.sadb_msg_satype, &mut reply, &mut freeme),
+        // Nothing to handle: the message goes to every socket.
+        SADB_ACQUIRE | SADB_EXPIRE => Ok(()),
+        SADB_X_PROMISC => pfkeyv2_promisc(&kp, &smsg, message),
+        // SADB_X_SPDDUMP, which only the sysctl answers.
+        _ => Err(Errno::EINVAL),
+    };
+    match handled {
+        Ok(()) if reply.is_complete() => {}
+        Ok(()) => return Err(Errno::EPERM),
+        Err(e @ (Errno::EINVAL | Errno::ENOMEM | Errno::ENOBUFS)) => return Err(e),
+        Err(e) => reply.error(e),
+    }
+
+    pfkeyv2_sendmessage(&reply, &Mode::<G>::Broadcast, kp.kcb_rdomain)
+}
+
+/// The three `sadb_supported` extensions of the answer to a `SADB_REGISTER`.
+fn export_supported<S: ExtSink>(s: &mut S) -> Result<(), Errno> {
+    let ssup = SadbSupported::default();
+    put(s, SADB_EXT_SUPPORTED_AUTH, &ssup, &[bytes_of(&AALGS)])?;
+    put(s, SADB_EXT_SUPPORTED_ENCRYPT, &ssup, &[bytes_of(&EALGS)])?;
+    put(s, SADB_X_EXT_SUPPORTED_COMP, &ssup, &[bytes_of(&CALGS)])
+}
+
+/// `SADB_REGISTER`: the socket gets the messages for the registered ones from now on, those
+/// about `satype` (its bit adds to the earlier ones'); answered with the algorithms.
+fn pfkeyv2_register<'a, G: ProcGlue>(
+    kp: &Pkpcb<G>,
+    satype: u8,
+    reply: &mut Reply<'a>,
+    freeme: &'a mut Option<PfkeyBuf>,
+) -> Result<(), Errno> {
+    let mut w = solock(&kp.kcb_socket);
+    if kp.set_flag(&mut w, PFKEYV2_SOCKETFLAGS_REGISTERED, true) {
+        PFKEYV2.lock().nregistered += 1;
+    }
+    drop(w);
+
+    let mut size = ExtSizer::new();
+    export_supported(&mut size)?;
+    let buffer = freeme.insert(PfkeyBuf::new(size.total(), M_NOWAIT)?);
+
+    // Keep track what this socket has registered for.
+    let w = solock(&kp.kcb_socket);
+    let reg = kp.kcb_reg.load(Ordering::Relaxed);
+    kp.kcb_reg
+        .store(reg | satype_bit(satype), Ordering::Relaxed);
+    drop(w);
+
+    let mut out = ExtWriter::new(buffer)?;
+    export_supported(&mut out)?;
+    reply.take(&out.finish(&SadbMsg::default()));
+    Ok(())
+}
+
+/// `SADB_X_PROMISC`: a header alone makes the socket promiscuous (`sadb_msg_satype` not 0) or
+/// stops it. One with a message after it hands that message on to the other sockets of the
+/// domain when its number is 0 or the sender's pid; the parser lets no such message through
+/// (`sadb_exts_allowed_in` is empty for the type), so no process reaches that half
+/// (`pfkeyv2.c:2015-2034`; docs/OPENBSD_BUGS.md row 617).
+fn pfkeyv2_promisc<G: ProcGlue>(
+    kp: &Pkpcb<G>,
+    smsg: &SadbMsg,
+    message: &[u8],
+) -> Result<(), Errno> {
+    if message.len() >= 2 * SADB_MSG {
+        let packet = pfdatatopacket(message)?;
+        let seq = smsg.sadb_msg_seq;
+        if seq == 0 || seq == kp.kcb_pid.cast_unsigned() {
+            sendup_all::<G>(&packet, kp.kcb_rdomain, |bkp| !core::ptr::eq(bkp, kp));
+        }
+        return Ok(());
+    }
+    if message.len() != SADB_MSG {
+        return Err(Errno::EINVAL);
+    }
+
+    let on = smsg.sadb_msg_satype != 0;
+    let mut w = solock(&kp.kcb_socket);
+    if kp.set_flag(&mut w, PFKEYV2_SOCKETFLAGS_PROMISC, on) {
+        let mut c = PFKEYV2.lock();
+        if on {
+            c.npromisc += 1;
+        } else {
+            c.npromisc -= 1;
+        }
+    }
+    Ok(())
+}
+
+/// `pfkeyv2_seq++` and `nregistered`, in the one hold of `pfkeyv2_mtx` that
+/// `pfkeyv2_acquire` reads both in (`pfkeyv2.c:2163-2168`; `pfkeyv2_expire` wants the number
+/// alone, `:2413`): the number of a message of the kernel's own, and how many sockets are
+/// registered to get it.
+pub fn pfkeyv2_next_seq() -> (u32, u32) {
+    let mut c = PFKEYV2.lock();
+    let seq = c.seq;
+    c.seq = seq.wrapping_add(1);
+    (seq, c.nregistered)
 }
 
 impl<G: ProcGlue> Domain<G> for PfkeyDomain<G> {
@@ -791,14 +1053,16 @@ pub(crate) mod tests {
     use std::{assert, assert_eq, vec};
 
     use sysdefs::net::pfkeyv2::{
-        SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_SA,
-        SADB_SATYPE_AH, SADB_SATYPE_ESP, SadbIdent, SadbKey, SadbSa,
+        SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC,
+        SADB_EXT_KEY_AUTH, SADB_EXT_SA, SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_X_EXT_RDOMAIN,
+        SADB_X_SPDDUMP, SadbAddress, SadbIdent, SadbKey, SadbSa, SadbXRdomain,
     };
     use sysdefs::net::socket::MSG_DONTWAIT;
 
-    use super::super::pfkeyv2_convert::{ExtWriter, put};
-    use super::super::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
-    use super::super::pfkeyv2_parsemessage::testmsg::{TABLE_PID, ident, key, update};
+    use super::super::pfkeyv2_parsemessage::SADB_EXTS_REQUIRED_IN;
+    use super::super::pfkeyv2_parsemessage::testmsg::{
+        Builder, Rng, TABLE_PID, ident, key, sa_state, update, v4, valid_ext,
+    };
     use super::*;
     use crate::net::if_::tests::as_user;
     use crate::net::mbuf::tests::shared_zero;
@@ -807,7 +1071,7 @@ pub(crate) mod tests {
     };
     use crate::net::rtable::{rtable_add, rtable_init_doms, rtable_l2set, rtable_test_reset};
     use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
-    use crate::net::socket::{SoInit, soalloc, soclose, socreate, solock, soshutdown};
+    use crate::net::socket::{SoInit, soalloc, soclose, socreate, soshutdown};
     use crate::net::unix::tests::{G, So, recvc, send};
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
@@ -880,6 +1144,12 @@ pub(crate) mod tests {
         /// Everything is back.
         pub(crate) fn back(&self) {
             assert_eq!(Held::now(), self.held);
+        }
+
+        /// No mbuf and no message buffer is left, the sockets still open.
+        fn no_buffers(&self) {
+            let now = Held::now();
+            assert_eq!((now.mbufs, now.pfkey), (self.held.mbufs, self.held.pfkey));
         }
 
         /// The end of a test: the sockets closed, everything back.
@@ -1357,6 +1627,337 @@ pub(crate) mod tests {
         }
         drop((buf, kps));
         f.done(socks);
+    }
+
+    #[test]
+    fn an_answer_has_the_extensions_its_type_wants() {
+        let sa = [1u16, 5, 6];
+        // (type, extensions, whether the answer may go out)
+        for (ty, exts, ok) in [
+            (SADB_REGISTER, &[14u16, 15, 30][..], true),
+            (SADB_REGISTER, &[14, 15], false),
+            (SADB_REGISTER, &[14, 15, 30, 1], false),
+            (SADB_ACQUIRE, &[], true),
+            (SADB_EXPIRE, &sa, true),
+            (SADB_EXPIRE, &sa[..2], false),
+            (SADB_X_PROMISC, &[], true),
+            (SADB_X_PROMISC, &[1], false),
+            // An ADD's answer with the key it came with, or without its destination.
+            (SADB_ADD, &sa, true),
+            (SADB_ADD, &[1, 5, 6, 8], false),
+            (SADB_ADD, &[1, 5], false),
+            // Past SADB_MAX.
+            (17, &[], false),
+        ] {
+            let mut r = Reply {
+                msg: SadbMsg {
+                    sadb_msg_type: ty,
+                    ..SadbMsg::default()
+                },
+                ext: [None; SADB_EXT_MAX + 1],
+            };
+            for &t in exts {
+                r.ext[usize::from(t)] = Some(&[]);
+            }
+            assert_eq!(r.is_complete(), ok, "type {ty}, {exts:?}");
+        }
+    }
+
+    /// What `write(2)` of a message comes to.
+    #[derive(Debug)]
+    enum Want {
+        /// This answer to every socket of the sender's domain.
+        Answer(Vec<u8>),
+        /// `EINVAL`: no answer, though the promiscuous sockets have seen the message.
+        Seen,
+        /// `EINVAL`: no socket gets anything.
+        Refused,
+    }
+
+    #[test]
+    fn a_message_is_answered_as_the_c_s() {
+        use Want::{Answer, Refused, Seen};
+        let f = Fix::new();
+        let pid = f.p.process().ps_pid;
+        // The sender, another socket, a promiscuous one, and one of the other domain.
+        let socks = [0, 0, 0, 1].map(|table| f.open(table));
+        mark(&socks[2], PFKEYV2_SOCKETFLAGS_PROMISC, 0);
+        mark(&socks[3], PFKEYV2_SOCKETFLAGS_PROMISC, 0);
+
+        let new = |ty: u8| Builder::new(ty, SADB_SATYPE_ESP, pid);
+        let answer = |ty: u8, errno: u8, len: usize| {
+            header(ty, errno, SADB_SATYPE_ESP, len, 7, pid.cast_unsigned())
+        };
+        let a = SadbAddress::default();
+        let src = |b: Builder| b.ext(SADB_EXT_ADDRESS_SRC, &a, &v4());
+        let dst = |b: Builder| b.ext(SADB_EXT_ADDRESS_DST, &a, &v4());
+        let sa = |b: Builder| b.ext(SADB_EXT_SA, &sa_state(1), &[]);
+        let domains = |d1: u16, d2: u16| {
+            let x = SadbXRdomain {
+                sadb_x_rdomain_dom1: d1,
+                sadb_x_rdomain_dom2: d2,
+                ..SadbXRdomain::default()
+            };
+            sa(dst(new(SADB_DELETE)))
+                .ext(SADB_X_EXT_RDOMAIN, &x, &[])
+                .build()
+        };
+
+        let expire = dst(src(sa(new(SADB_EXPIRE)))).build();
+        let mut rows = vec![
+            // Echoed: a bare message, one in order, one whose extensions come back in order.
+            (new(SADB_ACQUIRE).build(), Answer(answer(6, 0, 16))),
+            (expire.clone(), Answer(expire.clone())),
+            (sa(src(dst(new(SADB_EXPIRE)))).build(), Answer(expire)),
+            // The routing domains a message names: both have to exist, 0, 1 and 3 do.
+            (domains(1, 0), Answer(answer(4, 78, 16))),
+            (domains(0, 3), Answer(answer(4, 78, 16))),
+            (domains(2, 0), Seen),
+            (domains(0, 2), Seen),
+            (domains(2, 2), Seen),
+            // Nobody handles it.
+            (new(SADB_X_SPDDUMP).build(), Seen),
+            // What the parser refuses: no header, half of one, a length that is not the
+            // message's, another's pid, an error, no type, an unknown one, an extension
+            // missing, one not allowed.
+            (vec![], Refused),
+            (new(SADB_ACQUIRE).build()[..8].to_vec(), Refused),
+            (new(SADB_ACQUIRE).build_len(3), Refused),
+            (new(SADB_ACQUIRE).build_len(1), Refused),
+            (Builder::new(SADB_ACQUIRE, 2, pid + 1).build(), Refused),
+            (
+                new(SADB_ACQUIRE).msg(|m| m.sadb_msg_errno = 1).build(),
+                Refused,
+            ),
+            (new(0).build(), Refused),
+            (new(17).build(), Refused),
+            (dst(src(new(SADB_EXPIRE))).build(), Refused),
+            (sa(new(SADB_REGISTER)).build(), Refused),
+        ];
+        // The messages of runs B and C, each with the extensions it must have.
+        let mut rng = Rng(0x6d);
+        for ty in [
+            SADB_GETSPI,
+            SADB_UPDATE,
+            SADB_ADD,
+            SADB_DELETE,
+            SADB_GET,
+            SADB_FLUSH,
+            SADB_DUMP,
+            SADB_X_GRPSPIS,
+            SADB_X_ADDFLOW,
+            SADB_X_DELFLOW,
+            SADB_X_ASKPOLICY,
+        ] {
+            let mut b = new(ty);
+            for t in 1..=SADB_EXT_MAX as u16 {
+                if SADB_EXTS_REQUIRED_IN[usize::from(ty)] & 1 << t != 0 {
+                    b = valid_ext(&mut rng, b, t, ty, SADB_SATYPE_ESP);
+                }
+            }
+            rows.push((b.build(), Answer(answer(ty, 78, 16))));
+        }
+
+        for (msg, want) in rows {
+            let r = send(f.p, &socks[0], &msg, 0);
+            let relayed = wrap(&msg, pid.cast_unsigned());
+            let (ok, plain, promisc) = match &want {
+                Answer(a) => (true, vec![a.clone()], vec![relayed, a.clone()]),
+                Seen => (false, vec![], vec![relayed]),
+                Refused => (false, vec![], vec![]),
+            };
+            let ret = if ok {
+                Ok(msg.len())
+            } else {
+                Err(Errno::EINVAL)
+            };
+            assert_eq!(r, ret, "{msg:?}");
+            assert_eq!(drain(&f, &socks[0]), plain, "the sender: {msg:?}");
+            assert_eq!(drain(&f, &socks[1]), plain, "the other: {msg:?}");
+            assert_eq!(drain(&f, &socks[2]), promisc, "the promiscuous: {msg:?}");
+            assert!(drain(&f, &socks[3]).is_empty(), "the other domain: {msg:?}");
+            f.no_buffers();
+        }
+        f.done(Vec::from(socks));
+    }
+
+    /// The extensions of the answer to `SADB_REGISTER`, by the numbers of `pfkeyv2.c:95-122`.
+    fn supported() -> Vec<u8> {
+        let list = |t: u16, algs: &[(u8, u8, u16, u16)]| {
+            let mut v = Vec::from(units(8 + 8 * algs.len()).to_ne_bytes());
+            v.extend(t.to_ne_bytes());
+            v.extend([0; 4]);
+            for &(id, iv, min, max) in algs {
+                v.extend([id, iv]);
+                v.extend(min.to_ne_bytes());
+                v.extend(max.to_ne_bytes());
+                v.extend([0; 2]);
+            }
+            v
+        };
+        let auth = [
+            (3, 0, 160, 160),
+            (2, 0, 128, 128),
+            (8, 0, 160, 160),
+            (5, 0, 256, 256),
+            (6, 0, 384, 384),
+            (7, 0, 512, 512),
+        ];
+        let encrypt = [
+            (11, 0, 0, 0),
+            (3, 64, 192, 192),
+            (7, 64, 40, 448),
+            (6, 64, 40, 128),
+            (12, 128, 128, 256),
+            (13, 128, 160, 288),
+            (20, 64, 160, 288),
+            (21, 64, 160, 288),
+            (22, 64, 288, 288),
+        ];
+        [
+            list(14, &auth),
+            list(15, &encrypt),
+            list(30, &[(2, 0, 0, 0)]),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_registered_socket_counts_once_and_keeps_its_sa_types() {
+        let f = Fix::new();
+        let pid = f.p.process().ps_pid;
+        let socks = [0, 0, 1].map(|table| f.open(table));
+        let kps = socks.each_ref().map(|so| sotokeycb(so).expect("a pcb"));
+        let (nreg, body) = (f.held.counts.0, supported());
+        // (SA type, `kcb_reg` after it): the bits add up, and past 31 the shift is the
+        // machine's, modulo 32 (OPENBSD_BUGS row 618).
+        for (satype, reg) in [
+            (SADB_SATYPE_ESP, 0b100),
+            (SADB_SATYPE_AH, 0b110),
+            (SADB_SATYPE_ESP, 0b110),
+            (0, 0b111),
+            (32 + 3, 0b1111),
+        ] {
+            let msg = Builder::new(SADB_REGISTER, satype, pid).build();
+            assert_eq!(send(f.p, &socks[0], &msg, 0), Ok(16));
+            let len = 16 + body.len();
+            let mut want = header(7, 0, satype, len, 7, pid.cast_unsigned());
+            want.extend(&body);
+            assert_eq!(drain(&f, &socks[0]), vec![want.clone()]);
+            assert_eq!(drain(&f, &socks[1]), vec![want]);
+            assert!(drain(&f, &socks[2]).is_empty());
+            assert_eq!(kps[0].kcb_reg.load(Ordering::Relaxed), reg, "{satype}");
+            assert!(kps[0].has_flags(PFKEYV2_SOCKETFLAGS_REGISTERED));
+            assert_eq!(kps[1].kcb_reg.load(Ordering::Relaxed), 0);
+            assert_eq!(PFKEYV2.lock().nregistered, nreg + 1);
+            f.no_buffers();
+        }
+        // The kernel's own messages are numbered one after another.
+        let (seq, n) = pfkeyv2_next_seq();
+        assert_eq!(n, nreg + 1);
+        assert_eq!(pfkeyv2_next_seq(), (seq + 1, n));
+        assert_ne!(seq, 0, "the first is 1");
+        drop(kps);
+        f.done(Vec::from(socks));
+    }
+
+    #[test]
+    fn a_promiscuous_socket_counts_once_and_sees_every_message() {
+        let f = Fix::new();
+        let pid = f.p.process().ps_pid;
+        let upid = pid.cast_unsigned();
+        let socks = [0, 0, 1].map(|table| f.open(table));
+        let held = f.held.counts.1;
+        // (SA type, promiscuous after it, whether the sender sees its own message): the
+        // listeners are counted before the message changes them.
+        for (satype, on, seen) in [
+            (0, false, false),
+            (1, true, false),
+            (255, true, true),
+            (0, false, true),
+            (0, false, false),
+        ] {
+            let msg = Builder::new(SADB_X_PROMISC, satype, pid).build();
+            assert_eq!(send(f.p, &socks[0], &msg, 0), Ok(16));
+            let mut want = vec![msg.clone()];
+            if seen {
+                want.insert(0, wrap(&msg, upid));
+            }
+            assert_eq!(drain(&f, &socks[0]), want);
+            assert_eq!(drain(&f, &socks[1]), vec![msg]);
+            assert!(drain(&f, &socks[2]).is_empty());
+            let kp = sotokeycb(&socks[0]).expect("a control block");
+            assert_eq!(kp.has_flags(PFKEYV2_SOCKETFLAGS_PROMISC), on);
+            assert_eq!(PFKEYV2.lock().npromisc, held + u32::from(on));
+            f.no_buffers();
+        }
+
+        // A message inside: refused before it gets anywhere (OPENBSD_BUGS row 617).
+        let inner = Builder::new(SADB_ACQUIRE, SADB_SATYPE_ESP, pid).build();
+        let msg = Builder::new(SADB_X_PROMISC, 0, pid).raw(&inner).build();
+        assert_eq!(send(f.p, &socks[0], &msg, 0), Err(Errno::EINVAL));
+        assert!(socks.iter().all(|so| drain(&f, so).is_empty()));
+
+        // The relay behind the parser: number 0 or the sender's pid, to the others of the
+        // domain; and the lengths it tells apart.
+        let kp = sotokeycb(&socks[0]).expect("a control block");
+        for (seq, relayed) in [(0, true), (upid, true), (upid + 1, false)] {
+            let smsg = SadbMsg {
+                sadb_msg_seq: seq,
+                ..SadbMsg::default()
+            };
+            assert_eq!(pfkeyv2_promisc(&kp, &smsg, &msg), Ok(()));
+            assert!(drain(&f, &socks[0]).is_empty());
+            let want = if relayed { vec![msg.clone()] } else { vec![] };
+            assert_eq!(drain(&f, &socks[1]), want, "{seq}");
+            assert!(drain(&f, &socks[2]).is_empty());
+        }
+        for len in [0, 8, 15, 17, 24, 31] {
+            let r = pfkeyv2_promisc(&kp, &SadbMsg::default(), &msg[..len]);
+            assert_eq!(r, Err(Errno::EINVAL), "{len}");
+        }
+        drop(kp);
+        f.done(Vec::from(socks));
+    }
+
+    #[test]
+    fn a_message_without_memory_or_socket_is_not_answered() {
+        let f = Fix::new();
+        let pid = f.p.process().ps_pid;
+        let socks = [0, 0].map(|table| f.open(table));
+        // The write, its `n`th allocation of a buffer refused.
+        let without = |n: u32, ty: u8| {
+            let m = m_devget(&Builder::new(ty, SADB_SATYPE_ESP, pid).build(), 0);
+            fail_pages(n, 1);
+            let so = &socks[0];
+            let r = locked(so, |w| so.usrreqs().send(so, w, m, None, None));
+            fail_pages(0, 0);
+            assert!(socks.iter().all(|so| drain(&f, so).is_empty()));
+            f.no_buffers();
+            r
+        };
+        let state = || {
+            let kp = sotokeycb(&socks[0]).expect("a control block");
+            let flags = kp.kcb_flags.load(Ordering::Relaxed);
+            (flags, kp.kcb_reg.load(Ordering::Relaxed))
+        };
+        // The message's own buffer, the answer's lists, the message sent.
+        assert_eq!(without(0, SADB_REGISTER), Err(Errno::ENOMEM));
+        assert_eq!(state(), (0, 0));
+        assert_eq!(without(1, SADB_REGISTER), Err(Errno::ENOMEM));
+        assert_eq!(state(), (PFKEYV2_SOCKETFLAGS_REGISTERED, 0));
+        assert_eq!(without(2, SADB_REGISTER), Err(Errno::ENOMEM));
+        assert_eq!(state(), (PFKEYV2_SOCKETFLAGS_REGISTERED, 0b100));
+        // The promiscuous sockets' copy: the message is not handled.
+        mark(&socks[1], PFKEYV2_SOCKETFLAGS_PROMISC, 0);
+        assert_eq!(without(1, SADB_X_PROMISC), Err(Errno::ENOMEM));
+        assert_eq!(state(), (PFKEYV2_SOCKETFLAGS_REGISTERED, 0b100));
+
+        let so = bare(SS_PRIV);
+        let msg = Builder::new(SADB_ACQUIRE, 0, pid).build();
+        assert_eq!(pfkeyv2_dosend(&so, &msg), Err(Errno::EINVAL));
+        drop(so);
+        f.done(Vec::from(socks));
     }
 }
 /* </TESTS> */

@@ -12795,7 +12795,7 @@ rust = "sys/kernel/net/pfkeyv2.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); the SAs (run B) and the policies, ACQUIRE and the sysctl (run C) are visible unported! arms"
+notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs (run B) and the policies, ACQUIRE and the sysctl (run C) are visible unported! arms"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::Pkptable"
@@ -12931,6 +12931,38 @@ kind = "merged"
 lz = "sys/net/pfkeyv2.rs::promisc_header"
 native = ["promisc_wrap"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_SEQ"
+native = ["Counts", "pfkeyv2_next_seq"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::supported"
+native = ["export_supported"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::Freeme"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::PfkeyBuf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_dosend", "pfkeyv2_register", "pfkeyv2_promisc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::keylock"
+native = []
+kind = "dropped"
+reason = "solock(&kp.kcb_socket) at its callers: the socket lock's guard"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::keyunlock"
+native = []
+kind = "dropped"
+reason = "the drop of the guard solock returns"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
