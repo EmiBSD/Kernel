@@ -604,10 +604,6 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     type Data: Send + Sync + 'static;
     /// `f_list`: `filehead`'s adapter ([`file_glue_links!`](crate::file_glue_links)).
     type FileList: PinAdapter<Elem = File<Self>>;
-    /// `ni_unveil_match`: the last matching unveil component (`bsd`'s unveil table until N8);
-    /// `Default` is NULL.
-    type UnveilMatch: Copy + Default;
-
     /// `i_hash`: the inode hash's adapter ([`ufs_glue_links!`](crate::ufs_glue_links)).
     type InodeHash: PinAdapter<Elem = crate::fs::ufs::ufs::inode::Inode<Self::Proc>>;
     /// `dq_hash`: the dquot hash's adapter ([`ufs_glue_links!`](crate::ufs_glue_links)).

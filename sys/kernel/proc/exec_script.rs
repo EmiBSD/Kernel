@@ -387,7 +387,7 @@ fn run_shell<'a, P: ProcGlue>(
     ndp.ni_pathlen = shnd.ni_pathlen;
     ndp.ni_next = shnd.ni_next;
     ndp.ni_loopcnt = shnd.ni_loopcnt;
-    core::mem::swap(&mut ndp.ni_unveil_match, &mut shnd.ni_unveil_match);
+    ndp.ni_unveil_match = shnd.ni_unveil_match;
     ndp.ni_cnd.swap_lookup(&mut shnd.ni_cnd);
 
     // set things up so that the fake args will be used.

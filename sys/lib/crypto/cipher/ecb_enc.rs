@@ -123,7 +123,8 @@ mod tests {
     #[test]
     fn decrypting_with_the_schedule_walked_backwards_undoes_it() {
         let key = [0x13, 0x34, 0x57, 0x79, 0x9b, 0xbc, 0xdf, 0xf1];
-        let ks = DesKeySchedule::new(&key).expect("unchecked key");
+        let mut ks = DesKeySchedule::default();
+        assert_eq!(ks.set_key(&key), Ok(()));
         let orig = [0x0123_4567u32, 0x89ab_cdef];
         let data = ks.encrypt2(orig, true);
         assert_ne!(data, orig);

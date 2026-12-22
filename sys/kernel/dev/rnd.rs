@@ -162,6 +162,9 @@
 //!   output, the read and write buffers) live in a `Wiped` array, whose `Drop` wipes it, so
 //!   no return path skips the wipe; the read and write buffer is a `PoolBuf`
 //!   (`malloc(POOLBYTES, M_TEMP, M_WAITOK)` as an `MArray`), wiped, then freed.
+//!   `extract_entropy` and `RsState::_rs_seed`, which fill and read the seed, are out of line
+//!   (N8.1b): a release that inlined them into `_rs_stir` kept the 40 bytes in registers and
+//!   in slots of the frame no wipe reached, from the digest to the rekey.
 //! - The boot seed and the kernel text are `hal::mem::randomdata`'s (the C's `entropy_pool0`,
 //!   `rs_buf0`, `__guard_local`, `etext`, `_rs_clearseed`), read and wiped through its safe
 //!   functions: no `unsafe` here (the crate forbids it).
@@ -409,7 +412,8 @@ impl EntropyPool {
             }
             shactx.update(&block);
         }
-        let digest = Wiped(shactx.finalize());
+        let mut digest = Wiped([0u8; SHA512_DIGEST_LENGTH]);
+        shactx.finalize(&mut digest.0);
 
         // Copy data to destination buffer.
         buf.copy_from_slice(&digest[..EBUFSIZE]);
@@ -510,7 +514,10 @@ impl RsState {
         }
     }
 
-    /// `_rs_seed(buf, n)`: rekeys with `buf` mixed in and drops the buffered keystream.
+    /// `_rs_seed(buf, n)`: rekeys with `buf` mixed in and drops the buffered keystream. Never
+    /// inlined: a seed is read where its owner wipes it, not kept in the caller's registers
+    /// across the keystream.
+    #[inline(never)]
     fn _rs_seed(&mut self, buf: &[u8]) {
         self._rs_rekey(Some(buf));
 
@@ -669,7 +676,8 @@ fn dequeue_randomness(_v: *mut c_void) {
 }
 
 /// `extract_entropy`: grabs the pool and slams it through SHA-512: a key and an IV for the
-/// generator.
+/// generator. Never inlined: `buf` then has the one address its owner wipes.
+#[inline(never)]
 fn extract_entropy(buf: &mut [u8; EBUFSIZE]) {
     ENTROPY_POOL.extract(&RING, &EXTRACT_POOL, buf);
 }

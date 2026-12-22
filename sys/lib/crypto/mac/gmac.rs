@@ -54,8 +54,11 @@
 //!   words in the multiplication, so the results are the same.
 //! - `AES_GMAC_Setkey` returns `Result<(), Errno>` (`EINVAL` for an AES key of a size other
 //!   than 16, 24 or 32 bytes) where the C returns `void` and ignores `AES_Setkey`'s result.
-//!   The arguments are slices for pointer-and-length pairs. `Final` wipes the keystream block
-//!   with `explicit_bzero`.
+//!   The arguments are slices for pointer-and-length pairs.
+//! - What the C leaves on the stack is wiped, once per `update` (`docs/OPENBSD_BUGS.md` row
+//!   663): `ghash_gfmul`'s `v`, which ends as the subkey `H` times a constant, and its `z`,
+//!   the product. They are the caller's, `update_mi`'s, so a message wipes them once and not
+//!   once per block; `aes.rs` wipes what the AES block function works on.
 //!
 //! ## Redesign
 //! - The functions over a context are methods: `ghash_update_mi` and `ghash_update` are
@@ -64,10 +67,16 @@
 //!   [`AesGmacCtx::reinit`], [`AesGmacCtx::update`] and [`AesGmacCtx::finalize`] (LZ: free
 //!   functions with the context first). The framework's `Init`, `Setkey`, `Reinit`, `Update`,
 //!   `Final` order is unchanged, so keying stays a method on an initialised context.
-//! - `ghash_gfmul` returns the product (LZ: an `&mut` out parameter); `update` returns nothing
-//!   (LZ: `Result<(), Errno>` for the C's `int` that is always 0, which `xform.rs` still
-//!   reports); `finalize` returns the tag and wipes the context in place, keys included (LZ:
-//!   an `&mut [u8; 16]` out parameter and the context kept as it was).
+//! - `update` returns nothing (LZ: `Result<(), Errno>` for the C's `int` that is always 0,
+//!   which `xform.rs` still reports); `finalize` writes the tag and wipes the context in place,
+//!   keys included (LZ: the context kept as it was).
+//! - N8.1b: the subkey, the running hash and the tag are made where they stay, as in the C
+//!   (each was a returned array before, with a copy left in the frame that made it). `setkey`
+//!   encrypts `H` in the context; `ghash_gfmul` multiplies its first operand in place (LZ and
+//!   the C: a third argument, which the one caller points at the first operand) and
+//!   `update_mi` xors the data into `S`, where the C's `s` points; `finalize` encrypts the
+//!   counter block in the caller's tag and xors the hash into it, so there is no `keystream`
+//!   to wipe.
 //! - [`GhashCtx`] (the hash subkey `H = E(K, 0)` and the running hash) zeroes itself when
 //!   dropped, as the AES key in [`AesGmacCtx`] does (`docs/IDIOMS.md`); neither is `Copy` or
 //!   `PartialEq` any more.
@@ -84,8 +93,9 @@
 //!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
 //!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::explicit_bzero;
+use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
+use crate::base::clone::clone_in_place;
 use crate::cipher::aes::AesCtx;
 use sysdefs::base::errno::Errno;
 
@@ -98,7 +108,7 @@ pub const GMAC_DIGEST_LEN: usize = 16;
 const AESCTR_NONCESIZE: usize = 4;
 
 /// `GHASH_CTX`: the hash subkey and the running hash. Zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct GhashCtx {
     /// `H`: hash subkey.
     pub h: [u8; GMAC_BLOCK_LEN],
@@ -107,6 +117,8 @@ pub struct GhashCtx {
     /// `Z`: initial state.
     pub z: [u8; GMAC_BLOCK_LEN],
 }
+
+clone_in_place!(GhashCtx { h, s, z });
 
 impl Drop for GhashCtx {
     /// Wipes the subkey and the state (`docs/IDIOMS.md`: a key schedule is zeroed when
@@ -127,17 +139,24 @@ impl GhashCtx {
     /// `ghash_update_mi`: the machine independent GHASH update: absorbs the whole blocks of
     /// `x` (a trailing partial block is ignored).
     pub fn update_mi(&mut self, x: &[u8]) {
-        let mut y = self.z;
+        let Self { h, s, z } = self;
+        let blocks = x.as_chunks::<GMAC_BLOCK_LEN>().0;
 
-        for blk in x.as_chunks::<GMAC_BLOCK_LEN>().0 {
-            let mut s = [0u8; GMAC_BLOCK_LEN];
-            for ((s, y), b) in s.iter_mut().zip(y).zip(blk) {
-                *s = y ^ b;
-            }
-            self.s = ghash_gfmul(&s, &self.h);
-            y = self.s;
+        // The first block is added to `Z`, each later one to the `S` before it.
+        if !blocks.is_empty() {
+            s.copy_from_slice(z);
         }
-        self.z = self.s;
+        let mut v = [0u32; 4];
+        let mut product = [0u32; 4];
+        for blk in blocks {
+            for (s, b) in s.iter_mut().zip(blk) {
+                *s ^= b;
+            }
+            ghash_gfmul(s, h, &mut v, &mut product);
+        }
+        explicit_bzero_pod(&mut v);
+        explicit_bzero_pod(&mut product);
+        z.copy_from_slice(s);
     }
 
     /// `ghash_update`: the GHASH update in use (see the deviations: always `update_mi`).
@@ -148,7 +167,7 @@ impl GhashCtx {
 
 /// `AES_GMAC_CTX`: an authentication in progress. Its key and hash state are zeroed when it
 /// drops.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct AesGmacCtx {
     /// `ghash`.
     pub ghash: GhashCtx,
@@ -157,6 +176,8 @@ pub struct AesGmacCtx {
     /// `J`: counter block.
     pub j: [u8; GMAC_BLOCK_LEN],
 }
+
+clone_in_place!(AesGmacCtx { ghash, k, j });
 
 impl Drop for AesGmacCtx {
     /// Wipes the counter block (salt, IV) with the rest of the context: the C's
@@ -191,9 +212,7 @@ impl AesGmacCtx {
         self.j[..AESCTR_NONCESIZE].copy_from_slice(salt);
 
         // prepare a hash subkey
-        let mut h = self.k.encrypt(&self.ghash.h);
-        self.ghash.h = h;
-        explicit_bzero(&mut h);
+        self.k.encrypt(&mut self.ghash.h);
         Ok(())
     }
 
@@ -218,19 +237,17 @@ impl AesGmacCtx {
         }
     }
 
-    /// `AES_GMAC_Final`: the 16-byte tag: the hash xor the encryption of the counter block 1.
-    /// The context, keys included, is wiped in place.
-    pub fn finalize(&mut self) -> [u8; GMAC_DIGEST_LEN] {
+    /// `AES_GMAC_Final`: writes the 16-byte tag: the hash xor the encryption of the counter
+    /// block 1. The context, keys included, is wiped in place.
+    pub fn finalize(&mut self, digest: &mut [u8; GMAC_DIGEST_LEN]) {
         // do one round of GCTR
         self.j[GMAC_BLOCK_LEN - 1] = 1;
-        let mut keystream = self.k.encrypt(&self.j);
-        let mut digest = [0u8; GMAC_DIGEST_LEN];
-        for ((d, s), k) in digest.iter_mut().zip(self.ghash.s).zip(keystream) {
-            *d = s ^ k;
+        digest.copy_from_slice(&self.j);
+        self.k.encrypt(digest);
+        for (d, s) in digest.iter_mut().zip(&self.ghash.s) {
+            *d ^= s;
         }
-        explicit_bzero(&mut keystream);
         self.zeroize();
-        digest
     }
 
     /// Zeroes the hash state, the AES key and the counter block.
@@ -241,11 +258,17 @@ impl AesGmacCtx {
     }
 }
 
-/// `ghash_gfmul`: the product of `x` and `y` in GF(2^128).
-pub fn ghash_gfmul(x: &[u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) -> [u8; GMAC_BLOCK_LEN] {
-    let mut v = [0u32; 4];
-    let mut z = [0u32; 4];
-
+/// `ghash_gfmul`: multiplies `x` by `y` in GF(2^128), in place. `v` and `z` are the working
+/// words, the caller's, who wipes them once for all the blocks of a message. Never inlined, so
+/// they stay in the one place that wipe clears.
+#[inline(never)]
+fn ghash_gfmul(
+    x: &mut [u8; GMAC_BLOCK_LEN],
+    y: &[u8; GMAC_BLOCK_LEN],
+    v: &mut [u32; 4],
+    z: &mut [u32; 4],
+) {
+    z.fill(0);
     for (w, b) in v.iter_mut().zip(y.as_chunks::<4>().0) {
         *w = u32::from_be_bytes(*b);
     }
@@ -267,11 +290,9 @@ pub fn ghash_gfmul(x: &[u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) -> [u8; G
         v[0] = (v[0] >> 1) ^ (0xe1000000 & mask);
     }
 
-    let mut product = [0u8; GMAC_BLOCK_LEN];
-    for (b, w) in product.as_chunks_mut::<4>().0.iter_mut().zip(z) {
+    for (b, w) in x.as_chunks_mut::<4>().0.iter_mut().zip(z) {
         *b = w.to_be_bytes();
     }
-    product
 }
 /* </CODE> */
 
@@ -290,6 +311,20 @@ mod tests {
 
     extern crate std;
     use std::vec::Vec;
+
+    /// The tag `finalize` writes over what the buffer held.
+    fn fin(ctx: &mut AesGmacCtx) -> [u8; GMAC_DIGEST_LEN] {
+        let mut digest = [0xa5; GMAC_DIGEST_LEN];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
+    /// The product `ghash_gfmul` leaves in its first operand.
+    fn gfmul(x: &[u8; GMAC_BLOCK_LEN], y: &[u8; GMAC_BLOCK_LEN]) -> [u8; GMAC_BLOCK_LEN] {
+        let mut product = *x;
+        ghash_gfmul(&mut product, y, &mut [1; 4], &mut [1; 4]);
+        product
+    }
 
     /// Authenticates `aad` and `ct` under `key` and the 12-byte `iv` (4 of salt, 8 of IV): the
     /// tag the way the software crypto driver computes it.
@@ -310,7 +345,7 @@ mod tests {
         blk[12..16].copy_from_slice(&((ct.len() * 8) as u32).to_be_bytes());
         ctx.update(&blk);
 
-        ctx.finalize()
+        fin(&mut ctx)
     }
 
     fn k128() -> Vec<u8> {
@@ -343,7 +378,7 @@ mod tests {
                 ctx.update(part);
             }
             ctx.update(&blk);
-            assert_eq!(ctx.finalize().to_vec(), hex(v.tag), "{}", v.name);
+            assert_eq!(fin(&mut ctx).to_vec(), hex(v.tag), "{}", v.name);
 
             let (key, salt) = key.split_at(key.len() - AESCTR_NONCESIZE);
             let iv = [salt, &hex(v.iv)].concat();
@@ -443,17 +478,53 @@ mod tests {
         let mut one = [0u8; 16];
         one[0] = 0x80;
         let x: [u8; 16] = hexn("0388dace60b6a392f328c2b971b2fe78");
-        assert_eq!(ghash_gfmul(&x, &one), x);
-        assert_eq!(ghash_gfmul(&one, &x), x);
+        assert_eq!(gfmul(&x, &one), x);
+        assert_eq!(gfmul(&one, &x), x);
         // And 0 * x is 0; the product commutes.
-        assert_eq!(ghash_gfmul(&[0; 16], &x), [0; 16]);
+        assert_eq!(gfmul(&[0; 16], &x), [0; 16]);
         let y: [u8; 16] = hexn("66e94bd4ef8a2c3b884cfa59ca342b2e");
-        assert_eq!(ghash_gfmul(&x, &y), ghash_gfmul(&y, &x));
+        assert_eq!(gfmul(&x, &y), gfmul(&y, &x));
         // The test case 2 hash: H = E(K, 0) = 66e94bd4ef8a2c3b884cfa59ca342b2e and the ciphertext
         // block c: GHASH(c || len) = c*H^2 + len*H; the first step c * H is
         // 5e2ec746917062882c85b0685353deb7 (the intermediate value of the spec's table).
-        let out = ghash_gfmul(&hexn("0388dace60b6a392f328c2b971b2fe78"), &y);
+        let out = gfmul(&hexn("0388dace60b6a392f328c2b971b2fe78"), &y);
         assert_eq!(out.to_vec(), hex("5e2ec746917062882c85b0685353deb7"));
+    }
+
+    #[test]
+    fn the_subkey_and_the_hash_are_made_in_the_context() {
+        // `setkey` encrypts `H` where it is: zero after `init`, E(K, 0) (the specification's test
+        // case 2) after it.
+        let mut ctx = AesGmacCtx::default();
+        ctx.init();
+        assert_eq!(ctx.setkey(&[0; 20]), Ok(()));
+        let h: [u8; 16] = hexn("66e94bd4ef8a2c3b884cfa59ca342b2e");
+        assert_eq!(ctx.ghash.h, h);
+        // `ghash_update_mi`, of blocks one by one or together: S = (Z ^ X) * H for each, and Z
+        // the last S; with no whole block, Z alone takes S's value, as the C's `bcopy` does.
+        let x: Vec<u8> = (0..53u8).map(|i| i.wrapping_mul(5)).collect();
+        let (mut whole, mut each) = (ctx.ghash.clone(), ctx.ghash.clone());
+        whole.update_mi(&x);
+        let mut want = [0u8; 16];
+        for blk in x.as_chunks::<16>().0 {
+            for (w, b) in want.iter_mut().zip(blk) {
+                *w ^= b;
+            }
+            want = gfmul(&want, &h);
+            each.update_mi(blk);
+        }
+        for g in [&whole, &each] {
+            assert_eq!((g.h, g.s, g.z), (h, want, want));
+        }
+        each.z = [7; 16];
+        each.update_mi(&x[..15]);
+        assert_eq!((each.s, each.z), (want, want));
+        // The first block is added to Z, not to S.
+        each.z = [7; 16];
+        each.update_mi(&x[..16]);
+        let mut first = [7u8; 16];
+        first.iter_mut().zip(&x).for_each(|(f, b)| *f ^= b);
+        assert_eq!(each.s, gfmul(&first, &h));
     }
 
     #[test]
@@ -516,7 +587,7 @@ mod tests {
             let mut blk = [0u8; GMAC_BLOCK_LEN];
             blk[4..8].copy_from_slice(&((data.len() * 8) as u32).to_be_bytes());
             ctx.update(&blk);
-            assert_eq!(ctx.finalize(), whole, "cut at {cut} of {}", data.len());
+            assert_eq!(fin(&mut ctx), whole, "cut at {cut} of {}", data.len());
 
             let bit = next(&mut st) as usize;
             let mut k2 = key.clone();
@@ -542,7 +613,7 @@ mod tests {
         assert_eq!(ctx.setkey(&[0x11u8; 20]), Ok(()));
         ctx.reinit(&[0x22; 8]);
         ctx.update(b"some additional data");
-        let _ = ctx.finalize();
+        let _ = fin(&mut ctx);
         assert_eq!(
             (ctx.ghash.h, ctx.ghash.s, ctx.ghash.z, ctx.j),
             ([0; 16], [0; 16], [0; 16], [0; 16])
@@ -558,9 +629,9 @@ mod tests {
         ctx.init();
         assert_eq!(ctx.setkey(&[0x33u8; 20]), Ok(()));
         ctx.update(b"data");
-        let _ = ctx.finalize();
-        let _ = ctx.finalize();
-        let _ = AesGmacCtx::default().finalize();
+        let _ = fin(&mut ctx);
+        let _ = fin(&mut ctx);
+        let _ = fin(&mut AesGmacCtx::default());
     }
 
     #[test]

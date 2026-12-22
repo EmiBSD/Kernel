@@ -102,6 +102,12 @@
 //!   the same function.
 //! - The `Final` functions write big-endian digests directly instead of swapping the state in
 //!   place first.
+//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): `W256` and
+//!   `W512`, the window of the message schedule, which ends as its last sixteen words, from
+//!   which the block follows; for the first block of an HMAC that is the padded key. It is one
+//!   array for all the blocks of an `update` or a `finalize`, which wipes it at its end.
+//!   A dev build also spills one working variable of a middle round of SHA-512 (8 bytes),
+//!   which nothing wipes; the release image does not (N8.1b).
 //!
 //! ## Redesign
 //! - `SHA2_CTX` is one struct for three hashes, its state a union of eight 32-bit words
@@ -113,18 +119,20 @@
 //!   instead of a silent wrong digest; the union (`Sha2State`) is gone.
 //! - The contexts and their functions are types with methods (`docs/IDIOMS.md`, "a hash
 //!   context"): `SHA256Init`/`SHA384Init`/`SHA512Init` are `new`, the `Update` functions
-//!   `update` over a slice, and the `Final` functions `finalize`, which returns the digest and
-//!   wipes the context in place (the C's `explicit_bzero(context, ..)`). `SHA512Last`, shared
-//!   by SHA-384 and SHA-512, is `Sha512Core::last`, private.
+//!   `update` over a slice, and the `Final` functions `finalize`, which writes the digest where
+//!   the caller wants it, as the C does (N8.1b; it returned the digest before: `md5.rs` says
+//!   why), and wipes the context in place (the C's `explicit_bzero(context, ..)`).
+//!   `SHA512Last`, shared by SHA-384 and SHA-512, is `Sha512Core::last`, private.
 //! - The fields are private. The whole-block loops walk `as_chunks` and transform the buffer
 //!   in place instead of copying each block into a stack array first.
 //! - `SHA256Transform` and `SHA512Transform` take the state words and one block, not the
-//!   context, and keep their names.
+//!   context, and keep their names. They add the working variables back one by one, as the C
+//!   does (N8.1b; `md5.rs` says why).
 //! - The contexts are not `Copy` and zero themselves when dropped (`docs/IDIOMS.md`, "a hash
 //!   context"): [`Sha256Ctx`] and the shared `Sha512Core` (so [`Sha384Ctx`] and
 //!   [`Sha512Ctx`] through it). A by-value pass or a context dropped before `finalize` leaves
 //!   no copy of the message state behind; `Clone` stays for the callers that fork a prefixed
-//!   hash (the TCP ISS secret).
+//!   hash (pf's ISS secret), by `clone_from`, which copies in place (N8.1b, `base/clone.rs`).
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -136,6 +144,8 @@
 //!   before. No context is made `Copy` to be wiped whole.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
+
+use crate::base::clone::clone_in_place;
 
 /// `SHA256_BLOCK_LENGTH`.
 pub const SHA256_BLOCK_LENGTH: usize = 64;
@@ -291,7 +301,7 @@ const SHA512_INITIAL_HASH_VALUE: [u64; 8] = [
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Sha256Ctx {
     /// `state.st32`: the eight chaining words.
     state: [u32; 8],
@@ -300,6 +310,12 @@ pub struct Sha256Ctx {
     /// `buffer`: the partial block.
     buffer: [u8; SHA256_BLOCK_LENGTH],
 }
+
+clone_in_place!(Sha256Ctx {
+    state,
+    bitcount,
+    buffer
+});
 
 impl Default for Sha256Ctx {
     fn default() -> Self {
@@ -350,6 +366,7 @@ impl Sha256Ctx {
             return;
         }
 
+        let mut w256 = [0u32; SHA256_BLOCK_LENGTH / 4];
         let usedspace = self.buffered();
         if usedspace > 0 {
             // Calculate how much free space is available in the buffer
@@ -361,7 +378,7 @@ impl Sha256Ctx {
                 self.buffer[usedspace..].copy_from_slice(head);
                 self.bitcount = self.bitcount.wrapping_add((freespace as u64) << 3);
                 data = rest;
-                SHA256Transform(&mut self.state, &self.buffer);
+                SHA256Transform(&mut self.state, &self.buffer, &mut w256);
             } else {
                 // The buffer is not yet full
                 self.buffer[usedspace..usedspace + data.len()].copy_from_slice(data);
@@ -372,10 +389,13 @@ impl Sha256Ctx {
         // Process as many complete blocks as we can
         let (blocks, rest) = data.as_chunks::<SHA256_BLOCK_LENGTH>();
         for block in blocks {
-            SHA256Transform(&mut self.state, block);
+            SHA256Transform(&mut self.state, block, &mut w256);
             self.bitcount = self
                 .bitcount
                 .wrapping_add((SHA256_BLOCK_LENGTH as u64) << 3);
+        }
+        if usedspace > 0 || !blocks.is_empty() {
+            explicit_bzero_pod(&mut w256);
         }
         if !rest.is_empty() {
             // There's left-overs, so save 'em
@@ -384,8 +404,9 @@ impl Sha256Ctx {
         }
     }
 
-    /// `SHA256Final`: pads, returns the digest (big-endian) and wipes the context.
-    pub fn finalize(&mut self) -> [u8; SHA256_DIGEST_LENGTH] {
+    /// `SHA256Final`: pads, writes the digest (big-endian) and wipes the context.
+    pub fn finalize(&mut self, digest: &mut [u8; SHA256_DIGEST_LENGTH]) {
+        let mut w256 = [0u32; SHA256_BLOCK_LENGTH / 4];
         let mut usedspace = self.buffered();
         let bitcount = self.bitcount.to_be_bytes();
 
@@ -400,7 +421,7 @@ impl Sha256Ctx {
             } else {
                 self.buffer[usedspace..].fill(0);
                 // Do second-to-last transform:
-                SHA256Transform(&mut self.state, &self.buffer);
+                SHA256Transform(&mut self.state, &self.buffer, &mut w256);
 
                 // And set-up for the last transform:
                 self.buffer[..SHA256_SHORT_BLOCK_LENGTH].fill(0);
@@ -416,22 +437,21 @@ impl Sha256Ctx {
         self.buffer[SHA256_SHORT_BLOCK_LENGTH..].copy_from_slice(&bitcount);
 
         // Final transform:
-        SHA256Transform(&mut self.state, &self.buffer);
+        SHA256Transform(&mut self.state, &self.buffer, &mut w256);
+        explicit_bzero_pod(&mut w256);
 
-        let mut digest = [0u8; SHA256_DIGEST_LENGTH];
-        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(&self.state) {
             *out = word.to_be_bytes();
         }
         // Clean up state data:
         self.zeroize();
-        digest
     }
 }
 
 /// `SHA2_CTX` as SHA-384 and SHA-512 use it: the 64-bit state, the 128-bit bit count and the
 /// 128-byte buffer, with the update and padding the two hashes share. Not `Copy`: dropping
 /// it wipes it, and with it a [`Sha384Ctx`] or [`Sha512Ctx`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Sha512Core {
     /// `state.st64`: the eight chaining words.
     state: [u64; 8],
@@ -440,6 +460,12 @@ struct Sha512Core {
     /// `buffer`: the partial block.
     buffer: [u8; SHA512_BLOCK_LENGTH],
 }
+
+clone_in_place!(Sha512Core {
+    state,
+    bitcount,
+    buffer
+});
 
 impl Default for Sha512Core {
     fn default() -> Self {
@@ -490,6 +516,7 @@ impl Sha512Core {
             return;
         }
 
+        let mut w512 = [0u64; SHA512_BLOCK_LENGTH / 8];
         let usedspace = self.buffered();
         if usedspace > 0 {
             // Calculate how much free space is available in the buffer
@@ -501,7 +528,7 @@ impl Sha512Core {
                 self.buffer[usedspace..].copy_from_slice(head);
                 addinc128(&mut self.bitcount, (freespace as u64) << 3);
                 data = rest;
-                SHA512Transform(&mut self.state, &self.buffer);
+                SHA512Transform(&mut self.state, &self.buffer, &mut w512);
             } else {
                 // The buffer is not yet full
                 self.buffer[usedspace..usedspace + data.len()].copy_from_slice(data);
@@ -512,8 +539,11 @@ impl Sha512Core {
         // Process as many complete blocks as we can
         let (blocks, rest) = data.as_chunks::<SHA512_BLOCK_LENGTH>();
         for block in blocks {
-            SHA512Transform(&mut self.state, block);
+            SHA512Transform(&mut self.state, block, &mut w512);
             addinc128(&mut self.bitcount, (SHA512_BLOCK_LENGTH as u64) << 3);
+        }
+        if usedspace > 0 || !blocks.is_empty() {
+            explicit_bzero_pod(&mut w512);
         }
         if !rest.is_empty() {
             // There's left-overs, so save 'em
@@ -524,6 +554,7 @@ impl Sha512Core {
 
     /// `SHA512Last`: pads the last block with the 128-bit length and runs the final transform.
     fn last(&mut self) {
+        let mut w512 = [0u64; SHA512_BLOCK_LENGTH / 8];
         let mut usedspace = self.buffered();
         let bitcount = self.bitcount;
 
@@ -538,7 +569,7 @@ impl Sha512Core {
             } else {
                 self.buffer[usedspace..].fill(0);
                 // Do second-to-last transform:
-                SHA512Transform(&mut self.state, &self.buffer);
+                SHA512Transform(&mut self.state, &self.buffer, &mut w512);
 
                 // And set-up for the last transform:
                 self.buffer[..SHA512_BLOCK_LENGTH - 2].fill(0);
@@ -556,16 +587,17 @@ impl Sha512Core {
         low.copy_from_slice(&bitcount[0].to_be_bytes());
 
         // Final transform:
-        SHA512Transform(&mut self.state, &self.buffer);
+        SHA512Transform(&mut self.state, &self.buffer, &mut w512);
+        explicit_bzero_pod(&mut w512);
     }
 
-    /// The first `N` bytes of the big-endian state: the digest once [`Sha512Core::last`] ran.
-    fn digest<const N: usize>(&self) -> [u8; N] {
-        let mut digest = [0u8; N];
-        for (out, word) in digest.chunks_mut(8).zip(self.state) {
-            out.copy_from_slice(&word.to_be_bytes()[..out.len()]);
+    /// Fills `digest` with the front of the big-endian state (48 or 64 bytes, whole words):
+    /// the digest once [`Sha512Core::last`] ran.
+    fn digest<const N: usize>(&self, digest: &mut [u8; N]) {
+        const { assert!(N.is_multiple_of(8)) };
+        for (out, word) in digest.as_chunks_mut::<8>().0.iter_mut().zip(&self.state) {
+            *out = word.to_be_bytes();
         }
-        digest
     }
 }
 
@@ -574,8 +606,10 @@ impl Sha512Core {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it (`Sha512Core`'s `Drop`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Sha384Ctx(Sha512Core);
+
+clone_in_place!(Sha384Ctx { 0 });
 
 impl Sha384Ctx {
     /// `SHA384Init`.
@@ -590,15 +624,14 @@ impl Sha384Ctx {
 
     /// `SHA384Final`: SHA-512's padding, the first six state words as the digest; the context
     /// is wiped.
-    pub fn finalize(&mut self) -> [u8; SHA384_DIGEST_LENGTH] {
+    pub fn finalize(&mut self, digest: &mut [u8; SHA384_DIGEST_LENGTH]) {
         self.0.last();
 
         // Save the hash data for output:
-        let digest = self.0.digest();
+        self.0.digest(digest);
 
         // Zero out state data
         self.0.zeroize();
-        digest
     }
 }
 
@@ -607,8 +640,10 @@ impl Sha384Ctx {
 ///
 /// `Default` is the wiped, all-zero context that `finalize` leaves behind, not the start of a
 /// hash. Not `Copy`: dropping a context wipes it (`Sha512Core`'s `Drop`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Sha512Ctx(Sha512Core);
+
+clone_in_place!(Sha512Ctx { 0 });
 
 impl Sha512Ctx {
     /// `SHA512Init`.
@@ -621,16 +656,15 @@ impl Sha512Ctx {
         self.0.update(data);
     }
 
-    /// `SHA512Final`: pads, returns the digest (big-endian) and wipes the context.
-    pub fn finalize(&mut self) -> [u8; SHA512_DIGEST_LENGTH] {
+    /// `SHA512Final`: pads, writes the digest (big-endian) and wipes the context.
+    pub fn finalize(&mut self, digest: &mut [u8; SHA512_DIGEST_LENGTH]) {
         self.0.last();
 
         // Save the hash data for output:
-        let digest = self.0.digest();
+        self.0.digest(digest);
 
         // Zero out state data
         self.0.zeroize();
-        digest
     }
 }
 
@@ -704,10 +738,14 @@ fn sigma1_512(x: u64) -> u64 {
 }
 
 /// `SHA256Transform`: the compression function over one 64-byte block.
+/// `w256` is the window of the message schedule: the caller's, who wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn SHA256Transform(state: &mut [u32; 8], data: &[u8; SHA256_BLOCK_LENGTH]) {
-    let mut w256 = [0u32; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn SHA256Transform(
+    state: &mut [u32; 8],
+    data: &[u8; SHA256_BLOCK_LENGTH],
+    w256: &mut [u32; SHA256_BLOCK_LENGTH / 4],
+) {
     // Initialize registers with the prev. intermediate value
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
 
@@ -746,16 +784,25 @@ pub fn SHA256Transform(state: &mut [u32; 8], data: &[u8; SHA256_BLOCK_LENGTH]) {
     }
 
     // Compute the current intermediate hash value
-    for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-        *s = s.wrapping_add(v);
-    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
 }
 
 /// `SHA512Transform`: the compression function over one 128-byte block.
+/// `w512` is the window of the message schedule: the caller's, who wipes it.
 #[allow(non_snake_case)] // the C name
-pub fn SHA512Transform(state: &mut [u64; 8], data: &[u8; SHA512_BLOCK_LENGTH]) {
-    let mut w512 = [0u64; 16];
-
+#[inline(never)] // the words stay in the one place the caller's wipe clears
+fn SHA512Transform(
+    state: &mut [u64; 8],
+    data: &[u8; SHA512_BLOCK_LENGTH],
+    w512: &mut [u64; SHA512_BLOCK_LENGTH / 8],
+) {
     // Initialize registers with the prev. intermediate value
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
 
@@ -790,10 +837,17 @@ pub fn SHA512Transform(state: &mut [u64; 8], data: &[u8; SHA512_BLOCK_LENGTH]) {
         a = t1.wrapping_add(t2);
     }
 
-    // Compute the current intermediate hash value
-    for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-        *s = s.wrapping_add(v);
-    }
+    // Compute the current intermediate hash value. The previous one is read again: kept from the
+    // start, the compiler spilled it (an HMAC's outer state among others) to slots nothing wipes.
+    let state = core::hint::black_box(state);
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
 }
 /* </CODE> */
 
@@ -811,22 +865,43 @@ mod tests {
     extern crate std;
     use std::vec::Vec;
 
+    /// The digest `finalize` writes.
+    fn fin256(ctx: &mut Sha256Ctx) -> [u8; SHA256_DIGEST_LENGTH] {
+        let mut digest = [0; SHA256_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
+    }
+
     fn sha256(data: &[u8]) -> [u8; SHA256_DIGEST_LENGTH] {
         let mut ctx = Sha256Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin256(&mut ctx)
+    }
+
+    /// The digest `finalize` writes.
+    fn fin384(ctx: &mut Sha384Ctx) -> [u8; SHA384_DIGEST_LENGTH] {
+        let mut digest = [0; SHA384_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
     }
 
     fn sha384(data: &[u8]) -> [u8; SHA384_DIGEST_LENGTH] {
         let mut ctx = Sha384Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin384(&mut ctx)
+    }
+
+    /// The digest `finalize` writes.
+    fn fin512(ctx: &mut Sha512Ctx) -> [u8; SHA512_DIGEST_LENGTH] {
+        let mut digest = [0; SHA512_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        digest
     }
 
     fn sha512(data: &[u8]) -> [u8; SHA512_DIGEST_LENGTH] {
         let mut ctx = Sha512Ctx::new();
         ctx.update(data);
-        ctx.finalize()
+        fin512(&mut ctx)
     }
 
     const M448: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
@@ -915,7 +990,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin256(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
@@ -925,7 +1000,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin384(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex(
@@ -937,7 +1012,7 @@ mod tests {
         for _ in 0..1000 {
             ctx.update(&chunk);
         }
-        let out = ctx.finalize();
+        let out = fin512(&mut ctx);
         assert_eq!(
             out.to_vec(),
             hex(
@@ -986,7 +1061,7 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let o256 = ctx.finalize();
+            let o256 = fin256(&mut ctx);
             assert_eq!(o256, w256, "sha256 by {chunk}");
             // Final wipes the context.
             assert_eq!(ctx, Sha256Ctx::default());
@@ -995,14 +1070,14 @@ mod tests {
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let o384 = ctx.finalize();
+            let o384 = fin384(&mut ctx);
             assert_eq!(o384, w384, "sha384 by {chunk}");
 
             let mut ctx = Sha512Ctx::new();
             for piece in msg.chunks(chunk) {
                 ctx.update(piece);
             }
-            let o512 = ctx.finalize();
+            let o512 = fin512(&mut ctx);
             assert_eq!(o512, w512, "sha512 by {chunk}");
         }
     }
@@ -1024,9 +1099,9 @@ mod tests {
             for piece in rng.split(&msg) {
                 c512.update(piece);
             }
-            assert_eq!(c256.finalize(), sha256(&msg), "sha256, {len} bytes");
-            assert_eq!(c384.finalize(), sha384(&msg), "sha384, {len} bytes");
-            assert_eq!(c512.finalize(), sha512(&msg), "sha512, {len} bytes");
+            assert_eq!(fin256(&mut c256), sha256(&msg), "sha256, {len} bytes");
+            assert_eq!(fin384(&mut c384), sha384(&msg), "sha384, {len} bytes");
+            assert_eq!(fin512(&mut c512), sha512(&msg), "sha512, {len} bytes");
             // finalize wipes each context where it lives.
             assert_eq!(c256, Sha256Ctx::default());
             assert_eq!(c384, Sha384Ctx::default());
@@ -1092,24 +1167,24 @@ mod tests {
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), sha512(b"abcdef"));
+        assert_eq!(fin512(&mut fork), sha512(b"abcdef"));
         assert_eq!(fork, Sha512Ctx::default());
         assert_ne!(ctx, Sha512Ctx::default());
-        assert_eq!(ctx.finalize(), sha512(b"abc"));
+        assert_eq!(fin512(&mut ctx), sha512(b"abc"));
 
         let mut ctx = Sha256Ctx::new();
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), sha256(b"abcdef"));
-        assert_eq!(ctx.finalize(), sha256(b"abc"));
+        assert_eq!(fin256(&mut fork), sha256(b"abcdef"));
+        assert_eq!(fin256(&mut ctx), sha256(b"abc"));
 
         let mut ctx = Sha384Ctx::new();
         ctx.update(b"abc");
         let mut fork = ctx.clone();
         fork.update(b"def");
-        assert_eq!(fork.finalize(), sha384(b"abcdef"));
-        assert_eq!(ctx.finalize(), sha384(b"abc"));
+        assert_eq!(fin384(&mut fork), sha384(b"abcdef"));
+        assert_eq!(fin384(&mut ctx), sha384(b"abc"));
     }
 }
 /* </TESTS> */

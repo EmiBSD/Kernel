@@ -3334,7 +3334,9 @@ mod tests {
         ctx.update(&h);
         ctx.update(data);
         ctx.update(SIG_KEY);
-        ctx.finalize()
+        let mut digest = [0; 16];
+        ctx.finalize(&mut digest);
+        digest
     }
 
     /// The header `th` (network order) as `tcp_input` leaves it: host order.
@@ -4849,7 +4851,9 @@ mod tests {
         ctx.update(&h);
         ctx.update(data);
         ctx.update(SIG_KEY);
-        ctx.finalize()
+        let mut digest = [0; 16];
+        ctx.finalize(&mut digest);
+        digest
     }
 
     #[test]

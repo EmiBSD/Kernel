@@ -54,16 +54,17 @@
 //!   holds `src.len() + 16` bytes. WireGuard's `buf, buf` calls (the C allows `dst == src`)
 //!   are the `_inplace` functions, whose buffer holds the message and then its tag.
 //!   `chacha20poly1305_decrypt` returns `true` where the C returns 1 (authentic).
-//! - Secrets on the stack are wiped in place: the ChaCha state by its own `zeroize`, the
-//!   derived key's words with `hal::mem::explicit_bzero_pod`.
+//! - Secrets on the stack are wiped in place: the ChaCha and Poly1305 states by their own
+//!   `zeroize`, the first keystream bytes, the computed tag and the derived key with
+//!   `hal::mem::explicit_bzero`; what `chacha_encrypt_bytes` and `hchacha20` leave in the C is
+//!   wiped by them (`chacha_private.rs`).
 //!
 //! ## Redesign
 //! - The IPsec functions over a context are methods: `chacha20_setkey` is
 //!   [`Chacha20Ctx::set_key`], which takes the key material as a slice and checks its length
 //!   (LZ: the slice and, beside it, the C's `int len`) and writes the state where it lives, as
-//!   the C does (one built elsewhere and moved in would leave a copy of the key on the stack
-//!   that no `Drop` wipes); [`Chacha20Ctx::new`] is the same as a constructor, and
-//!   `chacha20_reinit`/`chacha20_crypt` are [`Chacha20Ctx::reinit`]/[`Chacha20Ctx::crypt`];
+//!   the C does; `chacha20_reinit`/`chacha20_crypt` are
+//!   [`Chacha20Ctx::reinit`]/[`Chacha20Ctx::crypt`];
 //!   `Chacha20_Poly1305_Init`, `_Setkey`, `_Reinit`, `_Update` and `_Final` are
 //!   [`Chacha20Poly1305Ctx::init`], [`Chacha20Poly1305Ctx::setkey`],
 //!   [`Chacha20Poly1305Ctx::reinit`], [`Chacha20Poly1305Ctx::update`] and
@@ -71,12 +72,18 @@
 //!   framework's Init/Setkey/Reinit/Update/Final protocol is unchanged.
 //! - The lengths the C reads are types: the key material of `Setkey` is `&[u8; 36]`, the IVs
 //!   `&[u8; 8]`, the block of `crypt` `&mut [u8; 64]` (LZ: slices indexed for those lengths).
-//!   `update` returns nothing (LZ: `Result` for the C's constant 0); `finalize` returns the
-//!   tag (LZ: an out parameter) and wipes the context in place, as the C does.
+//!   `update` returns nothing (LZ: `Result` for the C's constant 0); `finalize` writes the
+//!   tag in the caller's place and wipes the context in place, as the C does.
 //! - Both contexts zero their secrets when they drop (`docs/IDIOMS.md`): the ChaCha and
 //!   Poly1305 states do it themselves, and the contexts' own drops wipe the one-time Poly1305
 //!   key and the counter and salt words. The C's `explicit_bzero(ctx)` at the end of `Final` is
 //!   that drop. Neither context is `Copy` or `PartialEq` any more.
+//! - Nothing that holds a secret is returned or moved by value (N8.1b): the ChaCha and Poly1305
+//!   states are locals of the function that uses them, as in the C, and
+//!   `chacha20poly1305_setup` keys them there; the tag is computed where the caller keeps it,
+//!   and `hchacha20` writes the derived key into the buffer that is wiped. Made in a helper's
+//!   frame and returned, the key stayed on the kernel stack three times per packet, and the
+//!   one-time Poly1305 key with it (read on a painted stack, on the dev and the release image).
 //! - The WireGuard functions keep their signatures; the decryptions are `#[must_use]`, so a
 //!   caller cannot drop the authentication result.
 //! - Constant time: the tag comparison is `timingsafe_bcmp`, as in the C; the decryption
@@ -92,9 +99,10 @@
 //!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
 //!   before. No context is made `Copy` to be wiped whole.
 
-use hal::mem::{explicit_bzero, explicit_bzero_pod};
+use hal::mem::explicit_bzero;
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 
+use crate::base::clone::clone_in_place;
 use crate::cipher::chacha_private::{ChachaCtx, hchacha20};
 use crate::mac::poly1305::{Poly1305State, poly1305_block_size};
 use sysdefs::base::errno::Errno;
@@ -129,13 +137,15 @@ const PAD0: [u8; 16] = [0; 16];
 
 /// `struct chacha20_ctx`: the cipher's key schedule for the `enc_xform` (`block`) and the
 /// counter and salt words (`nonce`). Keyed by [`Chacha20Ctx::set_key`]; zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Chacha20Ctx {
     /// `block`: the ChaCha state.
     pub block: ChachaCtx,
     /// `nonce`: the block counter (4 bytes) and the salt (4 bytes).
     pub nonce: [u8; CHACHA20_NONCE],
 }
+
+clone_in_place!(Chacha20Ctx { block, nonce });
 
 impl Drop for Chacha20Ctx {
     /// Wipes the counter and salt (`block` wipes itself): the C's `explicit_bzero` of the
@@ -150,14 +160,6 @@ impl Chacha20Ctx {
     pub(crate) fn zeroize(&mut self) {
         self.block.zeroize();
         explicit_bzero(&mut self.nonce);
-    }
-
-    /// A context keyed with `key`. Moving it leaves a copy of the key behind: a context that
-    /// has its place is keyed there, with [`Chacha20Ctx::set_key`].
-    pub fn new(key: &[u8]) -> Result<Self, Errno> {
-        let mut ctx = Self::default();
-        ctx.set_key(key)?;
-        Ok(ctx)
     }
 
     /// `chacha20_setkey`: keys this context where it lives. The key material is the 32-byte key
@@ -190,7 +192,7 @@ impl Chacha20Ctx {
 }
 
 /// `CHACHA20_POLY1305_CTX`: an IPsec AEAD in progress (RFC 7634). Zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Chacha20Poly1305Ctx {
     /// `key`: the one-time Poly1305 key, the first keystream bytes of the message.
     pub key: [u8; POLY1305_KEYLEN],
@@ -201,6 +203,13 @@ pub struct Chacha20Poly1305Ctx {
     /// `poly`.
     pub poly: Poly1305State,
 }
+
+clone_in_place!(Chacha20Poly1305Ctx {
+    key,
+    nonce,
+    chacha,
+    poly
+});
 
 impl Drop for Chacha20Poly1305Ctx {
     /// Wipes the one-time key and the counter and salt (the states wipe themselves): the C's
@@ -220,16 +229,16 @@ impl Chacha20Poly1305Ctx {
         self.poly.zeroize();
     }
 
-    /// `Chacha20_Poly1305_Init`: every field zero (the old contents wiped as they drop).
+    /// `Chacha20_Poly1305_Init`: every field zero, the old contents wiped.
     pub fn init(&mut self) {
-        *self = Self::default();
+        self.zeroize();
     }
 
     /// `Chacha20_Poly1305_Setkey`: the key material is the 32-byte key followed by the salt.
     pub fn setkey(&mut self, key: &[u8; CHACHA20_KEYSIZE + CHACHA20_SALT]) {
-        let [k @ .., s0, s1, s2, s3] = key;
+        let [k @ .., _, _, _, _] = key;
         // salt is provided with the key material
-        self.nonce[CHACHA20_CTR..].copy_from_slice(&[*s0, *s1, *s2, *s3]);
+        self.nonce[CHACHA20_CTR..].copy_from_slice(&key[CHACHA20_KEYSIZE..]);
         self.chacha.block.keysetup(k);
     }
 
@@ -255,11 +264,10 @@ impl Chacha20Poly1305Ctx {
         }
     }
 
-    /// `Chacha20_Poly1305_Final`: the tag; the whole context is wiped in place.
-    pub fn finalize(&mut self) -> [u8; POLY1305_TAGLEN] {
-        let tag = self.poly.finalize();
+    /// `Chacha20_Poly1305_Final`: writes the tag; the whole context is wiped in place.
+    pub fn finalize(&mut self, tag: &mut [u8; POLY1305_TAGLEN]) {
+        self.poly.finalize(tag);
         self.zeroize();
-        tag
     }
 }
 
@@ -268,29 +276,31 @@ fn pad(len: usize) -> &'static [u8] {
     &PAD0[..(0x10usize.wrapping_sub(len)) & 0xf]
 }
 
-/// The Poly1305 key (the first 32 bytes of ChaCha20 block 0) and the cipher positioned at
-/// block 1, for `nonce` under `key`.
+/// Keys the caller's two states for `nonce` under `key`: the Poly1305 key is the first 32 bytes
+/// of ChaCha20 block 0, and the cipher is left at block 1.
 fn chacha20poly1305_setup(
+    chacha_ctx: &mut ChachaCtx,
+    poly1305_ctx: &mut Poly1305State,
     nonce: u64,
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
-) -> (ChachaCtx, Poly1305State) {
+) {
     let mut b0 = [0u8; CHACHA20POLY1305_KEY_SIZE];
-    let le_nonce = nonce.to_le_bytes();
 
-    let mut chacha_ctx = ChachaCtx::new(key);
-    chacha_ctx.ivsetup(&le_nonce, None);
+    chacha_ctx.keysetup(key);
+    chacha_ctx.ivsetup(&nonce.to_le_bytes(), None);
     chacha_ctx.encrypt_bytes_inplace(&mut b0);
-    let poly1305_ctx = Poly1305State::new(&b0);
+    poly1305_ctx.init(&b0);
     explicit_bzero(&mut b0);
-    (chacha_ctx, poly1305_ctx)
 }
 
-/// The tag over `ad` and `ct` (RFC 8439 section 2.8).
+/// Writes to `mac` the tag over `ad` and `ct` (RFC 8439 section 2.8); `poly1305_ctx`, keyed by
+/// [`chacha20poly1305_setup`], is wiped by its `finalize`.
 fn chacha20poly1305_mac(
-    mut poly1305_ctx: Poly1305State,
+    mac: &mut [u8; CHACHA20POLY1305_AUTHTAG_SIZE],
+    poly1305_ctx: &mut Poly1305State,
     ad: &[u8],
     ct: &[u8],
-) -> [u8; CHACHA20POLY1305_AUTHTAG_SIZE] {
+) {
     let mut lens = [0u8; 16];
 
     poly1305_ctx.update(ad);
@@ -303,7 +313,7 @@ fn chacha20poly1305_mac(
     lens[8..].copy_from_slice(&(ct.len() as u64).to_le_bytes());
     poly1305_ctx.update(&lens);
 
-    poly1305_ctx.finalize()
+    poly1305_ctx.finalize(mac);
 }
 
 /// `chacha20poly1305_encrypt`: `dst` (`src.len() + 16` bytes) gets the ciphertext of `src`
@@ -328,11 +338,17 @@ pub fn chacha20poly1305_encrypt_inplace(
     nonce: u64,
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
 ) {
-    let (mut chacha_ctx, poly1305_ctx) = chacha20poly1305_setup(nonce, key);
+    let mut chacha_ctx = ChachaCtx::default();
+    let mut poly1305_ctx = Poly1305State::default();
+    // The tag goes out with the message: no secret.
+    let mut mac = [0u8; CHACHA20POLY1305_AUTHTAG_SIZE];
+
+    chacha20poly1305_setup(&mut chacha_ctx, &mut poly1305_ctx, nonce, key);
 
     let (data, tag) = buf[..src_len + CHACHA20POLY1305_AUTHTAG_SIZE].split_at_mut(src_len);
     chacha_ctx.encrypt_bytes_inplace(data);
-    tag.copy_from_slice(&chacha20poly1305_mac(poly1305_ctx, ad, data));
+    chacha20poly1305_mac(&mut mac, &mut poly1305_ctx, ad, data);
+    tag.copy_from_slice(&mac);
 
     chacha_ctx.zeroize();
 }
@@ -353,8 +369,12 @@ pub fn chacha20poly1305_decrypt(
     }
     let dst_len = src.len() - CHACHA20POLY1305_AUTHTAG_SIZE;
 
-    let (mut chacha_ctx, poly1305_ctx) = chacha20poly1305_setup(nonce, key);
-    let mut mac = chacha20poly1305_mac(poly1305_ctx, ad, &src[..dst_len]);
+    let mut chacha_ctx = ChachaCtx::default();
+    let mut poly1305_ctx = Poly1305State::default();
+    let mut mac = [0u8; CHACHA20POLY1305_AUTHTAG_SIZE];
+
+    chacha20poly1305_setup(&mut chacha_ctx, &mut poly1305_ctx, nonce, key);
+    chacha20poly1305_mac(&mut mac, &mut poly1305_ctx, ad, &src[..dst_len]);
 
     let ret = timingsafe_bcmp(&mac, &src[dst_len..]);
     if !ret {
@@ -382,8 +402,12 @@ pub fn chacha20poly1305_decrypt_inplace(
     }
     let dst_len = buf.len() - CHACHA20POLY1305_AUTHTAG_SIZE;
 
-    let (mut chacha_ctx, poly1305_ctx) = chacha20poly1305_setup(nonce, key);
-    let mut mac = chacha20poly1305_mac(poly1305_ctx, ad, &buf[..dst_len]);
+    let mut chacha_ctx = ChachaCtx::default();
+    let mut poly1305_ctx = Poly1305State::default();
+    let mut mac = [0u8; CHACHA20POLY1305_AUTHTAG_SIZE];
+
+    chacha20poly1305_setup(&mut chacha_ctx, &mut poly1305_ctx, nonce, key);
+    chacha20poly1305_mac(&mut mac, &mut poly1305_ctx, ad, &buf[..dst_len]);
 
     let ret = timingsafe_bcmp(&mac, &buf[dst_len..]);
     if !ret {
@@ -396,26 +420,20 @@ pub fn chacha20poly1305_decrypt_inplace(
     !ret
 }
 
-/// The key and counter of the inner ChaCha20-Poly1305 for an XChaCha20 `nonce` under `key`:
-/// HChaCha20 over the first 16 bytes, and the last 8 as the counter nonce.
+/// Writes to `derived_key` the key of the inner ChaCha20-Poly1305 for an XChaCha20 `nonce` under
+/// `key` (HChaCha20 over the nonce's first 16 bytes) and returns its counter nonce (the last 8).
 fn xchacha20_derive(
+    derived_key: &mut [u8; CHACHA20POLY1305_KEY_SIZE],
     nonce: &[u8; XCHACHA20POLY1305_NONCE_SIZE],
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
-) -> (u64, [u8; CHACHA20POLY1305_KEY_SIZE]) {
-    let mut derived = [0u8; CHACHA20POLY1305_KEY_SIZE];
+) -> u64 {
     let mut n16 = [0u8; 16];
     let mut n8 = [0u8; 8];
 
     n16.copy_from_slice(&nonce[..16]);
     n8.copy_from_slice(&nonce[16..]);
-    let h_nonce = u64::from_le_bytes(n8);
-    let mut derived_key = hchacha20(&n16, key);
-
-    for (i, w) in derived_key.iter().enumerate() {
-        derived[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-    }
-    explicit_bzero_pod(&mut derived_key);
-    (h_nonce, derived)
+    hchacha20(derived_key, &n16, key);
+    u64::from_le_bytes(n8)
 }
 
 /// `xchacha20poly1305_encrypt`: as [`chacha20poly1305_encrypt`] with a 24-byte nonce.
@@ -426,7 +444,8 @@ pub fn xchacha20poly1305_encrypt(
     nonce: &[u8; XCHACHA20POLY1305_NONCE_SIZE],
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
 ) {
-    let (h_nonce, mut derived_key) = xchacha20_derive(nonce, key);
+    let mut derived_key = [0u8; CHACHA20POLY1305_KEY_SIZE];
+    let h_nonce = xchacha20_derive(&mut derived_key, nonce, key);
 
     chacha20poly1305_encrypt(dst, src, ad, h_nonce, &derived_key);
     explicit_bzero(&mut derived_key);
@@ -441,7 +460,8 @@ pub fn xchacha20poly1305_decrypt(
     nonce: &[u8; XCHACHA20POLY1305_NONCE_SIZE],
     key: &[u8; CHACHA20POLY1305_KEY_SIZE],
 ) -> bool {
-    let (h_nonce, mut derived_key) = xchacha20_derive(nonce, key);
+    let mut derived_key = [0u8; CHACHA20POLY1305_KEY_SIZE];
+    let h_nonce = xchacha20_derive(&mut derived_key, nonce, key);
 
     let ret = chacha20poly1305_decrypt(dst, src, ad, h_nonce, &derived_key);
     explicit_bzero(&mut derived_key);
@@ -507,6 +527,13 @@ mod tests {
     92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc
     3ff4def08e4b7a9de576d26586cec64b6116";
 
+    /// A cipher context keyed with the 32-byte key and the salt of `material`.
+    fn keyed(material: &[u8]) -> Chacha20Ctx {
+        let mut ctx = Chacha20Ctx::default();
+        ctx.set_key(material).expect("key and salt");
+        ctx
+    }
+
     #[test]
     fn rfc8439_2_8_2_through_the_ipsec_interface() {
         // Key material: the key followed by the salt (the RFC's 07 00 00 00); IV 40 .. 47.
@@ -525,7 +552,7 @@ mod tests {
 
         // ... and the cipher side (`enc_xform_chacha20_poly1305`), a block at a time as
         // swcr_authenc does it.
-        let mut enc = Chacha20Ctx::new(&material).expect("key and salt");
+        let mut enc = keyed(&material);
         enc.reinit(&iv);
         let mut ct = Vec::new();
         for chunk in SUNSCREEN.chunks(CHACHA20_BLOCK_LEN) {
@@ -543,7 +570,8 @@ mod tests {
         blk[8..12].copy_from_slice(&(ct.len() as u32).to_le_bytes());
         auth.update(&blk);
 
-        let tag = auth.finalize();
+        let mut tag = [0u8; POLY1305_TAGLEN];
+        auth.finalize(&mut tag);
         assert_eq!(tag.to_vec(), hex("1ae10b594f09e26a7e902ecbd0600691"));
         // Final wipes the context.
         assert_eq!(auth.key, [0; POLY1305_KEYLEN]);
@@ -564,7 +592,7 @@ mod tests {
             let (key, iv) = (hexn::<36>(v.key), hexn::<8>(v.iv));
             let (aad, plain, ct) = (hex(v.aad), hex(v.plain), hex(v.cipher));
 
-            let mut enc = Chacha20Ctx::new(&key).expect("key and salt");
+            let mut enc = keyed(&key);
             for (from, to) in [(&plain, &ct), (&ct, &plain)] {
                 enc.reinit(&iv);
                 let mut out = Vec::new();
@@ -594,7 +622,9 @@ mod tests {
             blk[..4].copy_from_slice(&(aad.len() as u32).to_le_bytes());
             blk[8..12].copy_from_slice(&(ct.len() as u32).to_le_bytes());
             auth.update(&blk);
-            assert_eq!(auth.finalize().to_vec(), hex(tag), "{}", v.name);
+            let mut got = [0u8; POLY1305_TAGLEN];
+            auth.finalize(&mut got);
+            assert_eq!(got.to_vec(), hex(tag), "{}", v.name);
         }
     }
 
@@ -602,19 +632,19 @@ mod tests {
     fn chacha20_setkey_wants_key_and_salt() {
         for len in [0usize, 4, 32, 35, 37, 40, 64] {
             assert_eq!(
-                Chacha20Ctx::new(&std::vec![0u8; len]).map(drop),
+                Chacha20Ctx::default().set_key(&std::vec![0u8; len]),
                 Err(Errno::EINVAL),
                 "{len}"
             );
         }
         let mut material = [0u8; 36];
         material[32..].copy_from_slice(&[9, 8, 7, 6]);
-        let enc = Chacha20Ctx::new(&material).expect("key and salt");
+        let enc = keyed(&material);
         // The initial counter is 1, the salt follows it.
         assert_eq!(enc.nonce, [1, 0, 0, 0, 9, 8, 7, 6]);
 
         // Keyed in place over an older key and message: the same context.
-        let mut ctx = Chacha20Ctx::new(&[0x5a; 36]).expect("key and salt");
+        let mut ctx = keyed(&[0x5a; 36]);
         ctx.reinit(&[3; 8]);
         ctx.crypt(&mut [0; 64]);
         assert_eq!(ctx.set_key(&material), Ok(()));
@@ -850,7 +880,7 @@ mod tests {
         // What their `Drop`s run, on top of the ChaCha and Poly1305 states' own.
         let mut material = [0x5au8; 36];
         material[32..].copy_from_slice(&[1, 2, 3, 4]);
-        let mut enc = Chacha20Ctx::new(&material).expect("key and salt");
+        let mut enc = keyed(&material);
         enc.zeroize();
         assert_eq!((enc.nonce, enc.block.input), ([0; CHACHA20_NONCE], [0; 16]));
 
@@ -858,11 +888,14 @@ mod tests {
         auth.setkey(&material);
         auth.reinit(&[7; 8]);
         assert_ne!(auth.key, [0; POLY1305_KEYLEN]);
-        auth.zeroize();
+        // `init` over a used context is the C's `memset`, in place.
+        auth.init();
         assert_eq!(
-            (auth.key, auth.nonce),
-            ([0; POLY1305_KEYLEN], [0; CHACHA20_NONCE])
+            (auth.key, auth.nonce, auth.chacha.nonce),
+            ([0; POLY1305_KEYLEN], [0; CHACHA20_NONCE], [0; 8])
         );
+        assert_eq!(auth.chacha.block.input, [0; 16]);
+        assert_eq!((auth.poly.r, auth.poly.pad), ([0; 5], [0; 4]));
     }
 
     /// xorshift64: the property tests' generator.
