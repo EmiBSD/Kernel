@@ -49,21 +49,63 @@
  * Materiel Command, USAF, under agreement number F30602-01-2-0537.
  *
  */
+
+/*
+ * Copyright (c) 2001 Daniel Hartmeier
+ * Copyright (c) 2002 - 2013 Henning Brauer <henning@openbsd.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ *    - Redistributions of source code must retain the above copyright
+ *      notice, this list of conditions and the following disclaimer.
+ *    - Redistributions in binary form must reproduce the above
+ *      copyright notice, this list of conditions and the following
+ *      disclaimer in the documentation and/or other materials provided
+ *      with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+ * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ * COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
 /* </LICENSES> */
 /* <CODE> */
 //! What pf's rule evaluation asks of a packet beside the walk itself (`pf.c`, N8.5g1): the
 //! window scale and the segment size in a TCP segment's options, the segment size a route
 //! allows, the initial sequence number of a modulated connection,
 //! the credentials of the packet's socket,
+//! the packet's tag against a rule's, what the matching rules ask to be done
+//! ([`PfRuleActions`]), the rewrite of a translated packet, and the TCP checksum.
 //!
 //! Upstream: sys/net/pf.c @ 3ce1f3f79392
+//! Upstream: sys/net/pfvar.h @ 3ce1f3f79392
 //! LZ: sys/net/pf.rs@e8249449d905
+//! LZ: sys/net/pfvar.rs@e8249449d905
 //!
 //! ## Deviations
 //! - A packet pf has already given away has no options (`pf_get_wscale`, `pf_get_mss`
 //!   answer 0); the C dereferences its `m`. No caller asks for one.
 //! - A control block found without a socket answers with nobody's ids; the C dereferences its
 //!   `inp_socket`, which a block on a table always has.
+//! - `pf_check_tcp_cksum` takes its offset and length unsigned and adds them in 64 bits, so a
+//!   length past the packet is always a bad checksum; the C's `int` sum could wrap
+//!   (`pf.c:7576`). Its one caller passes the descriptor's (`pf.c:5004`), which
+//!   `pf_setup_pdesc` has checked against the packet.
+//! - `PfRuleActions::log` is written only with the `pflog` feature, as the C's `NPFLOG > 0`
+//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is off
+//!   until the kernel's pflog(4) (N8.5i).
 //!
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
@@ -88,10 +130,15 @@ use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::Guarded;
 use hal::user::bytes_of;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
-use sysdefs::net::pfvar::{PF_IN, PF_WSCALE_FLAG, PfAddr};
+use sysdefs::net::pfvar::{
+    PF_IN, PF_WSCALE_FLAG, PFRULE_SETDELAY, PFSTATE_NODF, PFSTATE_RANDOMID, PFSTATE_SCRUB_TCP,
+    PFSTATE_SETPRIO, PFSTATE_SETTOS, PfAddr,
+};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP, SockaddrIn};
+use sysdefs::netinet::icmp6::ICMP6_ECHO_REQUEST;
+use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, SockaddrIn};
 use sysdefs::netinet::ip::Ip;
+use sysdefs::netinet::ip_icmp::ICMP_ECHO;
 use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet::tcp::{
     MAX_TCPOPTLEN, TCP_MAX_WINSHIFT, TCPOLEN_MAXSEG, TCPOLEN_WINDOW, TCPOPT_MAXSEG, TCPOPT_WINDOW,
@@ -100,14 +147,23 @@ use sysdefs::netinet::tcp::{
 use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::net::if_::{IfRef, unhandled_af};
-use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_find_tcpopt, pf_pull_hdr};
+use crate::net::mbuf::{M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, Mbuf};
+use crate::net::pf::cksum::pf_patch_16;
+use crate::net::pf::pd::{
+    HDR_ICMP_ID, PfLoc, PfPdesc, PfPdescHdr, pf_aneq, pf_find_tcpopt, pf_pull_hdr,
+};
+use crate::net::pf::pfvar::PfRule;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
+use crate::net::pf::translate::{pf_translate_a, pf_translate_icmp_af};
 use crate::net::proto::SockaddrView;
 use crate::net::route::rtalloc;
 use crate::netinet::in_pcb::{in_pcblookup, in_pcblookup_listen};
+use crate::netinet::in4_cksum::in4_cksum;
 use crate::netinet::tcp_subr::TCP_ISS;
 use crate::netinet::tcp_usrreq::{tcb6table, tcbtable};
+use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 use crate::netinet::udp_usrreq::{udb6table, udbtable};
+use crate::netinet6::in6_cksum::in6_cksum;
 use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcblookup_listen};
 use crate::proc::{NO_PID, ProcGlue};
 
@@ -115,6 +171,33 @@ use crate::proc::{NO_PID, ProcGlue};
 const TH_LEN: usize = size_of::<Tcphdr>();
 /// `sizeof(pf_tcp_secret)`.
 const SECRET_LEN: usize = 16;
+
+/// `struct pf_rule_actions`: what the rules a packet matched ask to be done with it, each
+/// rule's over the earlier ones' ([`pf_rule_to_actions`]). `Default` is the C's `memset`, after
+/// which `pf_test_rule` makes `rtableid` the packet's routing domain (`pf.c:4923`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PfRuleActions {
+    /// `rtableid`: the routing table; the readers take a negative one for the packet's own.
+    pub rtableid: i32,
+    /// `qid`: the queue, 0 for none.
+    pub qid: u16,
+    /// `pqid`: the queue of the packets with low delay, 0 for none.
+    pub pqid: u16,
+    /// `max_mss`.
+    pub max_mss: u16,
+    /// `flags`: `PFSTATE_*`.
+    pub flags: u16,
+    /// `delay`, in milliseconds.
+    pub delay: u16,
+    /// `log`.
+    pub log: u8,
+    /// `set_tos`.
+    pub set_tos: u8,
+    /// `min_ttl`.
+    pub min_ttl: u8,
+    /// `set_prio`: the priority, and the one for low delay.
+    pub set_prio: [u8; 2],
+}
 
 /// `pf_tcp_secret_ctx`, `pf_tcp_secret_init` and `pf_tcp_iss_off`. Not `Debug`: the context
 /// is the secret.
@@ -128,6 +211,15 @@ struct PfTcpIss {
 /// The secret and the offset of [`pf_tcp_iss`].
 static PF_TCP_ISS: Guarded<PfTcpIss> =
     Guarded::new_static(&PF_LOCK, PfTcpIss { ctx: None, off: 0 });
+
+/// `pf_match_tag`: the packet has the rule's tag, or has not and the rule says so. `tag` is
+/// the packet's for the whole evaluation: -1 until it is first asked for.
+pub fn pf_match_tag(m: &Mbuf, r: &PfRule, tag: &mut i32) -> bool {
+    if *tag == -1 {
+        *tag = i32::from(m.m_pkthdr().pf.tag.get());
+    }
+    (i32::from(r.wire.match_tag) == *tag) == (r.wire.match_tag_not == 0)
+}
 
 /// The ports of the packet's TCP or UDP header, in network order; zero for another header,
 /// what the C's `memset` leaves in its union.
@@ -330,6 +422,156 @@ pub fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
         .wrapping_add(iss.off)
 }
 
+/// `pf_rule_to_actions`: adds to `a` what the matching rule `r` asks for: its values over the
+/// earlier rules', its flags and its log bits beside theirs.
+pub fn pf_rule_to_actions(r: &PfRule, a: &mut PfRuleActions) {
+    let w = &r.wire;
+    // The queue ids are 16 bits everywhere but in the rule.
+    if w.qid != 0 {
+        a.qid = w.qid as u16;
+    }
+    if w.pqid != 0 {
+        a.pqid = w.pqid as u16;
+    }
+    if w.rtableid >= 0 {
+        a.rtableid = w.rtableid;
+    }
+    #[cfg(feature = "pflog")]
+    {
+        a.log |= w.log;
+    }
+    if w.scrub_flags & PFSTATE_SETTOS != 0 {
+        a.set_tos = w.set_tos;
+    }
+    if w.min_ttl != 0 {
+        a.min_ttl = w.min_ttl;
+    }
+    if w.max_mss != 0 {
+        a.max_mss = w.max_mss;
+    }
+    a.flags |= w.scrub_flags
+        & (PFSTATE_NODF | PFSTATE_RANDOMID | PFSTATE_SETTOS | PFSTATE_SCRUB_TCP | PFSTATE_SETPRIO);
+    if w.scrub_flags & PFSTATE_SETPRIO != 0 {
+        a.set_prio = w.set_prio;
+    }
+    if r.rule_flag.load(Ordering::Relaxed) & PFRULE_SETDELAY != 0 {
+        a.delay = w.delay;
+    }
+}
+
+/// `pf_translate`: the packet's ports, or the id of its echo, and its addresses become the
+/// ones given (network order); the number of rewrites, each with its checksum. A packet that
+/// changes family (`af-to`) has its ICMP header made the other family's here and keeps its
+/// addresses, which `pf_translate_af` replaces with the network header. 0 for an ICMP message
+/// that is not of its family or that the other family does not have.
+///
+/// `virtual_type` is the packet's query as [`pf_icmp_mapping`] answers it, `icmp_dir` the side
+/// of the query it is. The caller has made the packet writable ([`PfPdesc::make_writable`]).
+///
+/// [`pf_icmp_mapping`]: crate::net::pf::translate::pf_icmp_mapping
+pub fn pf_translate(
+    pd: &mut PfPdesc<'_>,
+    saddr: &PfAddr,
+    sport: u16,
+    daddr: &PfAddr,
+    dport: u16,
+    virtual_type: u16,
+    icmp_dir: u8,
+) -> u32 {
+    let mut rewrite = 0;
+    let afto = pd.af != pd.naf;
+
+    if afto || pf_aneq(daddr, &pd.ld_addr(pd.dst), pd.af) {
+        pd.destchg = 1;
+    }
+
+    let proto = i32::from(pd.proto);
+    match proto {
+        IPPROTO_TCP | IPPROTO_UDP => {
+            let (sp, dp) = (pd.sport, pd.dport);
+            rewrite += pf_patch_16(pd, sp, sport);
+            rewrite += pf_patch_16(pd, dp, dport);
+        }
+        IPPROTO_ICMP | IPPROTO_ICMPV6 => {
+            // The family the message belongs to, the other one's and its protocol, the echo.
+            let (af, naf, nproto, echo) = if proto == IPPROTO_ICMP {
+                (AF_INET, AF_INET6, IPPROTO_ICMPV6, ICMP_ECHO)
+            } else {
+                (AF_INET6, AF_INET, IPPROTO_ICMP, ICMP6_ECHO_REQUEST)
+            };
+            if pd.af != af {
+                return 0;
+            }
+            if afto {
+                if !pf_translate_icmp_af(pd, naf, None) {
+                    return 0;
+                }
+                pd.proto = nproto as u8;
+                rewrite = 1;
+            }
+            if virtual_type == u16::from(echo).to_be() {
+                let id = if icmp_dir == PF_IN { sport } else { dport };
+                rewrite += pf_patch_16(pd, PfLoc::Hdr(HDR_ICMP_ID), id);
+            }
+        }
+        _ => {}
+    }
+
+    if !afto {
+        let (src, dst) = (pd.src, pd.dst);
+        rewrite += pf_translate_a(pd, src, saddr);
+        rewrite += pf_translate_a(pd, dst, daddr);
+    }
+    rewrite
+}
+
+/// `pf_check_tcp_cksum`: the checksum of the TCP segment at `off` of the packet, `len` bytes
+/// with its header, is bad (the C's 1). What the interface found is believed, a checksum the
+/// interface has yet to compute is good, and what is computed here is recorded in the mbuf.
+pub fn pf_check_tcp_cksum(m: &Mbuf, off: u32, len: u32, af: SaFamily) -> bool {
+    let h = m.m_pkthdr();
+    let flags = h.csum_flags.get();
+    if flags & (M_TCP_CSUM_IN_OK | M_TCP_CSUM_OUT) != 0 {
+        return false;
+    }
+    if flags & M_TCP_CSUM_IN_BAD != 0
+        || (off as usize) < size_of::<Ip>()
+        || i64::from(h.len.get()) < i64::from(off) + i64::from(len)
+    {
+        return true;
+    }
+
+    // It is computed here.
+    tcpstat_inc(TcpstatCounters::TcpsInswcsum);
+    let first = m.data().len();
+    let sum = match af {
+        AF_INET => {
+            if first < size_of::<Ip>() {
+                return true;
+            }
+            // The segment is inside the packet: both fit.
+            in4_cksum(m, IPPROTO_TCP as u8, off as i32, len as i32)
+        }
+        AF_INET6 => {
+            if first < size_of::<Ip6Hdr>() {
+                return true;
+            }
+            in6_cksum(m, IPPROTO_TCP as u8, off, len)
+        }
+        _ => unhandled_af(i32::from(af)),
+    };
+    let bad = sum != 0;
+    if bad {
+        tcpstat_inc(TcpstatCounters::TcpsRcvbadsum);
+    }
+    let found = if bad {
+        M_TCP_CSUM_IN_BAD
+    } else {
+        M_TCP_CSUM_IN_OK
+    };
+    h.csum_flags.set(flags | found);
+    bad
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -341,19 +583,25 @@ mod tests {
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::sync::netlock::NETLOCK;
     use sysdefs::net::pfvar::PF_OUT;
+    use sysdefs::net::pfvar::PfRuleWire;
     use sysdefs::netinet::in_::InAddr;
     use sysdefs::netinet::tcp::{TCP_MSS, TCPOPT_EOL, TCPOPT_NOP};
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, M_WAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
-    use crate::net::pf::pd::testpd::{ICMP, ICMP6, Rng, TCP, UDP, desc, ip, setup};
+    use crate::net::mbuf::{
+        M_DONTWAIT, M_UDP_CSUM_OUT, M_WAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr,
+    };
+    use crate::net::pf::pd::testpd::{
+        ICMP, ICMP6, Rng, TCP, UDP, cksum, contents, desc, flush, ip, mbuf, port, setup,
+    };
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
     use crate::net::rtable::{rtable_add, rtable_l2set};
     use crate::net::socket::{SoInit, SocketRef, soalloc};
     use crate::netinet::in_pcb::{InpcbRef, Inpcbtable, in_pcballoc, in_pcbset_addr, testinet};
     use crate::netinet::tcp_subr::testtcp;
+    use crate::netinet::tcp_var::TCPCOUNTERS;
     use crate::netinet::udp_usrreq::testudp;
     use crate::netinet::udp_usrreq::udp_init;
     use crate::netinet6::in6_pcb::in6_pcbset_addr;
@@ -912,6 +1160,383 @@ mod tests {
                 testinet::release(so, inp);
             }
         }
+    }
+
+    /// The packet's tag is read once; `!tag` matches every other.
+    #[test]
+    fn a_tag_matches_the_rules_or_does_not() {
+        let _s = setup();
+        let m = mbuf(&[0; 40], false);
+        m.m_pkthdr().pf.tag.set(7);
+        for (tag, not, want) in [(7, 0, true), (8, 0, false), (7, 1, false), (8, 255, true)] {
+            let mut wire = PfRuleWire::zeroed();
+            (wire.match_tag, wire.match_tag_not) = (tag, not);
+            let r = testpf::rule_of(wire, |_| {});
+            let mut t = -1;
+            assert_eq!(pf_match_tag(&m, &r, &mut t), want, "{tag} {not}");
+            assert_eq!(t, 7);
+            // A tag an earlier rule gave the evaluation is the one that counts.
+            let mut t = 8;
+            assert_eq!(pf_match_tag(&m, &r, &mut t), !want, "{tag} {not}");
+            assert_eq!(t, 8);
+        }
+        // 65,535 is a tag, not the -1 of one that is not known yet.
+        m.m_pkthdr().pf.tag.set(u16::MAX);
+        let mut wire = PfRuleWire::zeroed();
+        wire.match_tag = u16::MAX;
+        let r = testpf::rule_of(wire, |_| {});
+        let mut t = -1;
+        assert!(pf_match_tag(&m, &r, &mut t));
+        assert_eq!(t, 65535);
+    }
+
+    #[test]
+    fn the_later_rules_actions_win_and_the_flags_add_up() {
+        let _t = testpf::setup();
+        let rule = |f: &dyn Fn(&mut PfRuleWire)| {
+            let mut wire = PfRuleWire::zeroed();
+            wire.rtableid = -1;
+            f(&mut wire);
+            testpf::rule_of(wire, |_| {})
+        };
+        let mut a = PfRuleActions {
+            rtableid: 3,
+            ..PfRuleActions::default()
+        };
+        // A rule that asks for nothing changes nothing, whatever the values without a flag.
+        pf_rule_to_actions(
+            &rule(&|w| (w.set_tos, w.set_prio, w.delay) = (1, [2, 3], 4)),
+            &mut a,
+        );
+        let none = PfRuleActions {
+            rtableid: 3,
+            ..PfRuleActions::default()
+        };
+        assert_eq!(a, none);
+
+        pf_rule_to_actions(
+            &rule(&|w| {
+                (w.qid, w.pqid, w.rtableid) = (0x1_0005, 6, 0);
+                (w.min_ttl, w.max_mss, w.log) = (32, 1400, 1);
+                (w.scrub_flags, w.set_tos) = (PFSTATE_SETTOS | PFSTATE_NODF | 1, 0x10);
+                (w.rule_flag, w.delay) = (PFRULE_SETDELAY, 250);
+            }),
+            &mut a,
+        );
+        let log = |v| if cfg!(feature = "pflog") { v } else { 0 };
+        let mut want = PfRuleActions {
+            rtableid: 0,
+            // Cut to 16 bits, as the C's member.
+            qid: 5,
+            pqid: 6,
+            max_mss: 1400,
+            // Only the flags a packet or a state acts on.
+            flags: PFSTATE_SETTOS | PFSTATE_NODF,
+            delay: 250,
+            log: log(1),
+            set_tos: 0x10,
+            min_ttl: 32,
+            set_prio: [0, 0],
+        };
+        assert_eq!(a, want);
+
+        pf_rule_to_actions(
+            &rule(&|w| {
+                (w.qid, w.log) = (9, 4);
+                (w.scrub_flags, w.set_prio) = (PFSTATE_SETPRIO | PFSTATE_SCRUB_TCP, [3, 5]);
+            }),
+            &mut a,
+        );
+        (want.qid, want.log, want.set_prio) = (9, log(5), [3, 5]);
+        want.flags |= PFSTATE_SETPRIO | PFSTATE_SCRUB_TCP;
+        assert_eq!(a, want);
+        // A set TOS of 0 is one.
+        pf_rule_to_actions(&rule(&|w| w.scrub_flags = PFSTATE_SETTOS), &mut a);
+        want.set_tos = 0;
+        assert_eq!(a, want);
+    }
+
+    const C: PfAddr = PfAddr {
+        addr8: [0xfd, 7, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, 0xb, 0xc, 0xd, 0xe],
+    };
+    const D: PfAddr = PfAddr {
+        addr8: [0xfe, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xa, 0, 0, 0, 7],
+    };
+
+    #[test]
+    fn a_translated_segment_has_its_new_ends_and_a_right_checksum() {
+        let _s = setup();
+        for (af, off, n) in [(AF_INET, 20, 4), (AF_INET6, 40, 16)] {
+            for proto in [TCP, UDP] {
+                let b = ip(af, proto, &A, &B, &segment(0, &[1, 2, 3]));
+                let mut pd = desc(&b);
+                let (sp, dp) = (port(4000), port(5000));
+                assert_eq!(pf_translate(&mut pd, &C, sp, &D, dp, 0, PF_OUT), 4);
+                assert_eq!(pd.destchg, 1);
+                flush(&mut pd);
+                let m = pd.m.as_ref().unwrap();
+                assert_eq!(cksum(m, af, proto, off), 0, "{af} {proto}");
+                let got = contents(m);
+                assert_eq!(got[off - 2 * n..off - n], C.addr8[..n]);
+                assert_eq!(got[off - n..off], D.addr8[..n]);
+                assert_eq!(got[off..off + 2], 4000u16.to_be_bytes());
+                assert_eq!(got[off + 2..off + 4], 5000u16.to_be_bytes());
+
+                // Nothing to do: nothing done.
+                pd.destchg = 0;
+                assert_eq!(pf_translate(&mut pd, &C, sp, &D, dp, 0, PF_OUT), 0);
+                assert_eq!(pd.destchg, 0);
+                // Only the source: the destination has not changed.
+                let a = PfAddr { addr8: A };
+                assert_eq!(pf_translate(&mut pd, &a, port(4001), &D, dp, 0, PF_OUT), 2);
+                assert_eq!(pd.destchg, 0);
+                assert_eq!(
+                    pf_translate(&mut pd, &a, port(4001), &D, dp + 1, 0, PF_OUT),
+                    1
+                );
+                assert_eq!(pd.destchg, 0, "a port is not the destination");
+            }
+        }
+        // Another protocol has addresses alone, and no checksum of them.
+        let mut pd = desc(&ip(AF_INET, ICMP, &A, &B, &[9; 12]));
+        pd.proto = 50;
+        assert_eq!(pf_translate(&mut pd, &C, 1, &D, 2, port(8), PF_IN), 2);
+        assert_eq!(contents(pd.m.as_ref().unwrap())[20..], {
+            let b = ip(AF_INET, ICMP, &A, &B, &[9; 12]);
+            b[20..].to_vec()
+        });
+    }
+
+    /// An echo has an id for a port: the source's on its way in, the destination's out.
+    #[test]
+    fn a_translated_echo_has_its_new_id() {
+        let _s = setup();
+        for (af, proto, type_, off) in [(AF_INET, ICMP, 8, 20), (AF_INET6, ICMP6, 128, 40)] {
+            let echo = [type_, 0, 0, 0, 0xab, 0xcd, 0, 1, 5, 6, 7];
+            let vt = port(u16::from(type_));
+            for (dir, id) in [(PF_IN, 4000u16), (PF_OUT, 5000)] {
+                let mut pd = desc(&ip(af, proto, &A, &B, &echo));
+                let (sp, dp) = (port(4000), port(5000));
+                assert_eq!(pf_translate(&mut pd, &C, sp, &D, dp, vt, dir), 3);
+                flush(&mut pd);
+                let m = pd.m.as_ref().unwrap();
+                assert_eq!(cksum(m, af, proto, off), 0, "{af} {dir}");
+                assert_eq!(contents(m)[off + 4..off + 6], id.to_be_bytes());
+            }
+            // Another query keeps its own.
+            let mut pd = desc(&ip(af, proto, &A, &B, &echo));
+            assert_eq!(pf_translate(&mut pd, &C, 1, &D, 2, vt + 1, PF_IN), 2);
+            assert_eq!(pd.icmp_id().to_ne_bytes(), [0xab, 0xcd]);
+            // A message of the other family is left alone, but for the note that the
+            // destination changes, which the C has made by then.
+            let mut pd = desc(&ip(af, proto, &A, &B, &echo));
+            let before = contents(pd.m.as_ref().unwrap());
+            pd.proto = if af == AF_INET { ICMP6 } else { ICMP };
+            assert_eq!(pf_translate(&mut pd, &C, 1, &D, 2, vt, PF_IN), 0);
+            assert_eq!(contents(pd.m.as_ref().unwrap()), before);
+            assert_eq!((pd.icmp_id().to_ne_bytes(), pd.destchg), ([0xab, 0xcd], 1));
+        }
+    }
+
+    /// The segment or the message cut anywhere, with no room before the first byte: the bytes
+    /// of one mbuf.
+    #[test]
+    fn a_translated_chain_is_the_translated_packet() {
+        let _s = setup();
+        let echo = |t: u8| std::vec![t, 0, 0, 0, 0xab, 0xcd, 0, 1, 5, 6, 7];
+        for (af, off) in [(AF_INET, 20), (AF_INET6, 40)] {
+            let (icmp, type_) = if af == AF_INET {
+                (ICMP, 8)
+            } else {
+                (ICMP6, 128)
+            };
+            for (proto, pay) in [
+                (TCP, segment(0, &[1, 2, 3])),
+                (UDP, segment(0, &[1, 2, 3])),
+                (icmp, echo(type_)),
+            ] {
+                let b = ip(af, proto, &A, &B, &pay);
+                let run = |m: Option<MbufBox>| {
+                    let mut pd = desc(&b);
+                    if m.is_some() {
+                        pd.m = m;
+                    }
+                    let vt = port(u16::from(type_));
+                    let n = pf_translate(&mut pd, &C, port(4000), &D, port(5000), vt, PF_IN);
+                    flush(&mut pd);
+                    (n, contents(pd.m.as_ref().unwrap()))
+                };
+                let whole = run(None);
+                assert!(whole.0 >= 3 && whole.1 != b);
+                // `pf_setup_pdesc` keeps the network header in the first mbuf.
+                for cut in off..off + 11 {
+                    for end in [cut + 1, cut + 2, cut + 5] {
+                        let cuts = &[cut, end.min(b.len() - 1)][..];
+                        let cuts = if cuts[0] < cuts[1] { cuts } else { &cuts[..1] };
+                        assert!(run(Some(chain(&b, cuts))) == whole, "{af} {proto} {cuts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `af-to`: the ports and the ICMP header change here, the addresses with the network
+    /// header later.
+    #[test]
+    fn a_packet_that_changes_family_keeps_its_addresses_for_now() {
+        let _s = setup();
+        for (af, naf, off) in [(AF_INET, AF_INET6, 20), (AF_INET6, AF_INET, 40)] {
+            for proto in [TCP, UDP] {
+                let b = ip(af, proto, &A, &B, &segment(0, &[]));
+                let mut pd = desc(&b);
+                pd.naf = naf;
+                assert_eq!(pf_translate(&mut pd, &C, 1, &D, 2, 0, PF_IN), 2);
+                assert_eq!((pd.destchg, pd.proto), (1, proto));
+                assert_eq!(contents(pd.m.as_ref().unwrap())[..off], b[..off]);
+            }
+            let (proto, nproto, echo, necho) = if af == AF_INET {
+                (ICMP, ICMP6, 8, 128)
+            } else {
+                (ICMP6, ICMP, 128, 8)
+            };
+            let b = ip(af, proto, &A, &B, &[echo, 0, 0, 0, 0xab, 0xcd, 0, 1]);
+            let mut pd = desc(&b);
+            pd.naf = naf;
+            let vt = port(u16::from(echo));
+            assert_eq!(
+                pf_translate(&mut pd, &C, port(9), &D, port(10), vt, PF_IN),
+                2
+            );
+            assert_eq!((pd.proto, pd.ld8(PfLoc::Hdr(0))), (nproto, necho));
+            assert_eq!(pd.icmp_id(), port(9));
+            assert_eq!(contents(pd.m.as_ref().unwrap())[..off], b[..off]);
+            // A message the other family does not have.
+            let mut pd = desc(&ip(af, proto, &A, &B, &[200, 0, 0, 0, 1, 2, 3, 4]));
+            pd.naf = naf;
+            let hdr = pd.hdr.bytes().to_vec();
+            assert_eq!(pf_translate(&mut pd, &C, 1, &D, 2, vt, PF_IN), 0);
+            assert_eq!((pd.proto, pd.hdr.bytes()), (proto, &hdr[..]));
+        }
+    }
+
+    /// What is known of a TCP checksum.
+    const FLAGS: u16 = M_TCP_CSUM_IN_OK | M_TCP_CSUM_IN_BAD | M_TCP_CSUM_OUT;
+
+    /// The segments checked and found bad so far.
+    fn counted() -> (u64, u64) {
+        let c = TCPCOUNTERS.read();
+        (
+            c[TcpstatCounters::TcpsInswcsum as usize],
+            c[TcpstatCounters::TcpsRcvbadsum as usize],
+        )
+    }
+
+    #[test]
+    fn a_checksum_is_believed_computed_and_recorded() {
+        let _s = setup();
+        for (af, off) in [(AF_INET, 20u32), (AF_INET6, 40)] {
+            let good = ip(af, TCP, &A, &B, &segment(4, &[1, 1, 1, 0, 42, 43, 44]));
+            let mut wrong = good.clone();
+            wrong[good.len() - 1] ^= 1;
+            let len = good.len() as u32 - off;
+            for (b, bad) in [(&good, false), (&wrong, true)] {
+                for cuts in [
+                    &[][..],
+                    &[off as usize],
+                    &[off as usize + 3, off as usize + 21],
+                ] {
+                    let m = chain(b, cuts);
+                    // Another flag stays as it is.
+                    m.m_pkthdr().csum_flags.set(M_UDP_CSUM_OUT);
+                    let (sw, badsum) = counted();
+                    assert_eq!(pf_check_tcp_cksum(&m, off, len, af), bad, "{af} {cuts:?}");
+                    assert_eq!(counted(), (sw + 1, badsum + u64::from(bad)));
+                    let found = if bad {
+                        M_TCP_CSUM_IN_BAD
+                    } else {
+                        M_TCP_CSUM_IN_OK
+                    };
+                    assert_eq!(m.m_pkthdr().csum_flags.get(), M_UDP_CSUM_OUT | found);
+                    // The second time it is known.
+                    assert_eq!(pf_check_tcp_cksum(&m, off, len, af), bad);
+                    assert_eq!(counted(), (sw + 1, badsum + u64::from(bad)));
+                }
+                // What the interface says is believed, whatever the bytes; good over bad.
+                for (flags, want) in [
+                    (M_TCP_CSUM_IN_OK, false),
+                    (M_TCP_CSUM_OUT, false),
+                    (M_TCP_CSUM_IN_BAD, true),
+                    (M_TCP_CSUM_IN_OK | M_TCP_CSUM_IN_BAD, false),
+                ] {
+                    let m = mbuf(b, false);
+                    m.m_pkthdr().csum_flags.set(flags);
+                    let before = counted();
+                    assert_eq!(pf_check_tcp_cksum(&m, off, len, af), want, "{flags:#x}");
+                    assert_eq!((counted(), m.m_pkthdr().csum_flags.get()), (before, flags));
+                }
+            }
+
+            // Lengths and offsets the packet does not have: bad, neither counted nor recorded.
+            let m = mbuf(&good, false);
+            let before = counted();
+            for (o, l) in [
+                (off, len + 1),
+                (off + 1, len),
+                (0, 40),
+                (19, 1),
+                (off, u32::MAX),
+                (u32::MAX, 0),
+                (u32::MAX, u32::MAX),
+                (1 << 31, 1 << 31),
+                (i32::MAX as u32, i32::MAX as u32),
+            ] {
+                assert!(pf_check_tcp_cksum(&m, o, l, af), "{o} {l}");
+            }
+            assert_eq!(counted(), before);
+            assert_eq!(m.m_pkthdr().csum_flags.get() & FLAGS, 0);
+
+            // A network header that is not whole in the first mbuf: counted, not summed.
+            let m = chain(&good, &[off as usize - 1]);
+            assert!(pf_check_tcp_cksum(&m, off, len, af));
+            assert_eq!(counted(), (before.0 + 1, before.1));
+            assert_eq!(m.m_pkthdr().csum_flags.get() & FLAGS, 0);
+        }
+    }
+
+    /// Any packet, any offset, any length: an answer.
+    #[test]
+    fn any_packet_has_its_checksum_answered_without_a_panic() {
+        let _s = setup();
+        let mut r = Rng(0x6373_756d);
+        let mut ok = 0;
+        for i in 0..2000 {
+            let af = if i % 2 == 0 { AF_INET } else { AF_INET6 };
+            let n = 1 + r.below(120);
+            let mut b = r.bytes(n);
+            // One in two is a whole packet, some with an offset and a length of their own.
+            let (mut off, mut len) = (
+                r.next() as u32 >> r.below(32),
+                r.next() as u32 >> r.below(32),
+            );
+            if r.below(2) == 0 {
+                let n = r.below(50);
+                let rest = r.bytes(n);
+                b = ip(af, TCP, &A, &B, &segment(0, &rest));
+                off = if af == AF_INET { 20 } else { 40 };
+                len = b.len() as u32 - off;
+                if r.below(4) == 0 {
+                    len = r.below(b.len()) as u32;
+                }
+            }
+            let cut = r.below(b.len());
+            let m = if cut == 0 {
+                mbuf(&b, false)
+            } else {
+                chain(&b, &[cut])
+            };
+            ok += u32::from(!pf_check_tcp_cksum(&m, off, len, af));
+        }
+        assert!(ok > 200, "{ok}");
     }
 }
 /* </TESTS> */
