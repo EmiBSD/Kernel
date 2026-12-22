@@ -28527,6 +28527,23 @@ native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_KEEP_INVALID"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/netinet/ipsec_output.rs"
+crate = "kernel"
+lz = ["sys/netinet/ipsec_output.rs"]
+status = "redesigned"
+notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz and ipsec_adjust_mtu are still bsd's alone"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE"
+native = ["sys/kernel/net/ipsec_hooks.rs::UDPENCAP_ENABLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_output.rs::UDPENCAP_PORT"
+native = ["sys/kernel/net/ipsec_hooks.rs::UDPENCAP_PORT"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/netinet/ip_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_output.rs"]

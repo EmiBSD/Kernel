@@ -48,6 +48,7 @@ pub mod ip_output;
 pub mod ip_spd;
 pub mod ip_var;
 pub mod ipsec_input;
+pub mod ipsec_output;
 pub mod raw_ip;
 pub mod tcp_debug;
 pub mod tcp_fsm;
