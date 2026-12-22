@@ -165,32 +165,49 @@
 //!   [`PfkeyProto`] and [`PfkeyUsrreqs`] (decision 46). The requests the C leaves NULL are
 //!   the traits' defaults (`EOPNOTSUPP`), but `pru_rcvd` (never asked: the protocol has no
 //!   `PR_WANTRCVD`) and `pru_abort` (`panic(9)`, the C's call through NULL).
+//! - A message to send is a [`Reply`]: a `struct sadb_msg` and at most one extension of each
+//!   type, where the C (and LZ's `SadbHeaders`) passes `void *headers[]`. Its extensions come
+//!   out of a [`Headers`] only, so each is whole and carries its own type, and
+//!   `pfkeyv2_sendmessage` has nothing to write back into the caller's extensions
+//!   (`pfkeyv2.c:474`).
+//! - `pfkeyv2_sendmessage`'s `mode`, `so` and `satype` are one [`Mode`], each variant with the
+//!   argument the C reads in it; `count`, which it never reads, is gone. Its five loops over
+//!   the sockets are `sendup_all`, each with its test, and `pfkey_sendup`'s `more` is the copy
+//!   that function makes for each receiver.
+//! - `pfdatatopacket` flags every mbuf it makes `M_ZEROIZE`, the C the first alone: `m_free`
+//!   carries the flag down a chain it frees, but a socket buffer here holds a record's mbufs
+//!   apart and frees each by itself, so a message of several clusters would lose it.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_MPFLOOR, IPL_SOFTNET};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::M_NOWAIT;
+use hal::mem::pod;
 use hal::mem::pool::{PR_NOWAIT, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::RawRwlock;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
-use sysdefs::net::pfkeyv2::PF_KEY_V2;
+use sysdefs::net::pfkeyv2::{PF_KEY_V2, SADB_EXT_MAX, SADB_X_PROMISC, SadbMsg};
 use sysdefs::net::socket::{PF_KEY, SO_USELOOPBACK, SOCK_RAW};
 
 use super::pfkeyv2_convert::PfkeyBuf;
+use super::pfkeyv2_parsemessage::Headers;
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
 use crate::base::sysctl::SysctlReq;
 use crate::net::domain::{Domain, net};
-use crate::net::mbuf::{M_PKTHDR, M_WAIT, M_ZEROIZE, Mbuf, MbufBox, m_copydata};
+use crate::net::mbuf::{
+    M_DONTWAIT, M_PKTHDR, M_WAIT, M_ZEROIZE, Mbuf, MbufBox, m_copydata, m_devget, m_dup_pkt,
+};
 use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SS_NOFDREF, SS_PRIV};
 use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, soref, soreserve,
+    sorwakeup,
 };
 use crate::proc::ProcGlue;
 
@@ -206,6 +223,9 @@ const PFKEY_MSG_MAXSZ: i32 = 4096;
 const PFKEYV2_SOCKETFLAGS_REGISTERED: u32 = 1;
 /// `PFKEYV2_SOCKETFLAGS_PROMISC`: the socket asked for every message (`SADB_X_PROMISC`).
 const PFKEYV2_SOCKETFLAGS_PROMISC: u32 = 2;
+
+/// `sizeof(struct sadb_msg)`.
+const SADB_MSG: usize = size_of::<SadbMsg>();
 
 /// `pfkey_addr`: the address every message comes from, `{ 2, PF_KEY }`.
 const PFKEY_ADDR: [u8; 2] = [2, PF_KEY];
@@ -269,6 +289,91 @@ impl<G: ProcGlue> Default for PfkeyTables<G> {
     }
 }
 
+/// `PFKEYV2_SENDMESSAGE_*`: which sockets of a routing domain a message is for.
+pub enum Mode<'k, G: ProcGlue> {
+    /// `PFKEYV2_SENDMESSAGE_UNICAST`: this socket (whatever its domain); the promiscuous
+    /// ones but it get the message wrapped in a `SADB_X_PROMISC`.
+    Unicast(&'k Pkpcb<G>),
+    /// `PFKEYV2_SENDMESSAGE_REGISTERED`: the sockets registered for this SA type (0: for
+    /// any); the promiscuous ones that are not registered get the message wrapped.
+    Registered(u8),
+    /// `PFKEYV2_SENDMESSAGE_BROADCAST`: every socket.
+    Broadcast,
+}
+
+/// A message to send (the C's `headers[]` once its message was parsed): the header and at
+/// most one extension of each type, lent by the messages they were taken from. It starts as
+/// a request, or as a message of the kernel's own, and a handler clears what the answer must
+/// not carry and takes what it adds.
+pub struct Reply<'a> {
+    /// `headers[0]`: the message header; its length is written when the message is sent.
+    msg: SadbMsg,
+    /// `headers[t]`: the whole extension of type `t`.
+    ext: [Option<&'a [u8]>; SADB_EXT_MAX + 1],
+}
+
+impl<'a> Reply<'a> {
+    /// The message `h`, to send it on or to answer it.
+    pub fn of(h: &Headers<'a>) -> Reply<'a> {
+        let mut r = Reply {
+            msg: h.msg(),
+            ext: [None; SADB_EXT_MAX + 1],
+        };
+        r.take(h);
+        r
+    }
+
+    /// `headers[t] = NULL`: the message goes without extension `t`.
+    pub fn clear(&mut self, t: u16) {
+        if let Some(e) = self.ext.get_mut(usize::from(t)) {
+            *e = None;
+        }
+    }
+
+    /// `headers[t] = p` for each extension of `h`, in the place of one of its type.
+    pub fn take(&mut self, h: &Headers<'a>) {
+        for (t, raw) in h.iter() {
+            if let Some(e) = self.ext.get_mut(usize::from(t)) {
+                *e = Some(raw);
+            }
+        }
+    }
+
+    /// The answer to a request that failed with `e`: its header with `sadb_msg_errno`, and no
+    /// extension.
+    pub fn error(&mut self, e: Errno) {
+        self.ext = [None; SADB_EXT_MAX + 1];
+        self.msg.sadb_msg_errno = (e as i32).unsigned_abs() as u8;
+    }
+
+    /// `seen`: the bitmap of the extensions (bit `t` for type `t`; the header has no bit).
+    pub fn seen(&self) -> u64 {
+        self.ext
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.is_some())
+            .fold(0, |seen, (t, _)| seen | 1 << t)
+    }
+
+    /// The message's length in bytes.
+    fn len(&self) -> usize {
+        SADB_MSG + self.ext.iter().flatten().map(|e| e.len()).sum::<usize>()
+    }
+
+    /// The message written at the start of `buf`, which holds [`Reply::len`] bytes: the
+    /// header with `sadb_msg_len`, then the extensions by ascending type.
+    fn write(&self, buf: &mut [u8]) {
+        let mut msg = self.msg;
+        msg.sadb_msg_len = msg_len(self.len());
+        pod::put(buf, 0, &msg);
+        let mut off = SADB_MSG;
+        for e in self.ext.iter().flatten() {
+            buf[off..off + e.len()].copy_from_slice(e);
+            off += e.len();
+        }
+    }
+}
+
 /// What `pfkeyv2_mtx` guards.
 struct Counts {
     /// `nregistered`: the registered sockets.
@@ -325,6 +430,27 @@ fn zeroize_chain(m: &Mbuf) {
         m.m_flags().set(m.flags() | M_ZEROIZE);
         next = m.m_next().get();
     }
+}
+
+/// `sadb_msg_len` of a message of `len` bytes, in 8-byte units. A message is a request of at
+/// most `PFKEY_MSG_MAXSZ` bytes and what a handler adds, far below the 512 KB that fit.
+fn msg_len(len: usize) -> u16 {
+    (len / size_of::<u64>()) as u16
+}
+
+/// The bit of an SA type in `kcb_reg`, `1 << satype`. A process may register for a type past
+/// 31, where C's shift is undefined: the machine's shift takes the count modulo 32
+/// (`pfkeyv2.c:1649`; docs/OPENBSD_BUGS.md row 618).
+fn satype_bit(satype: u8) -> u32 {
+    1u32.wrapping_shl(u32::from(satype))
+}
+
+/// `pfdatatopacket(data, len, packet)`: `data` in a packet whose every mbuf is wiped when it
+/// is freed; `ENOMEM` without mbufs.
+fn pfdatatopacket(data: &[u8]) -> Result<MbufBox, Errno> {
+    let packet = m_devget(data, 0).ok_or(Errno::ENOMEM)?;
+    zeroize_chain(&packet);
+    Ok(packet)
 }
 
 /// `pfkey_init()`: the control blocks' pool (a second call, a test's, keeps it).
@@ -465,6 +591,93 @@ fn pfkeyv2_output<G: ProcGlue>(
     w.unlocked(|| Err(unported!("pfkeyv2_dosend")))
 }
 
+/// `pfkey_sendup(kp, m, 0)`: `m` queued on the socket and its readers woken; a message the
+/// receive buffer has no room for is lost (`ENOBUFS`, which no caller looks at).
+fn pfkey_sendup<G: ProcGlue>(kp: &Pkpcb<G>, m: MbufBox) -> Result<(), Errno> {
+    let so = &*kp.kcb_socket;
+
+    let mut rg = so.so_rcv.lock();
+    let queued = rg.sbappendaddr(&PFKEY_ADDR, Some(m), None);
+    drop(rg);
+    if queued.is_err() {
+        return Err(Errno::ENOBUFS);
+    }
+
+    sorwakeup(so);
+    Ok(())
+}
+
+/// A copy of the packet `m` queued on every socket of routing domain `rdomain` that `wants`
+/// it (the C's five loops over `pkptable` with `pfkey_sendup(kp, m, 1)`). A socket that gets
+/// none, for want of an mbuf or of room, is passed over in silence, as the C's.
+fn sendup_all<G: ProcGlue>(m: &Mbuf, rdomain: u32, wants: impl Fn(&Pkpcb<G>) -> bool) {
+    let t = tables::<G>();
+    let g = t.pkp_lk.read();
+    for kp in t.pkp_list.iter(&g) {
+        if kp.kcb_rdomain == rdomain
+            && wants(kp)
+            && let Some(copy) = m_dup_pkt(m, 0, M_DONTWAIT)
+        {
+            let _ = pfkey_sendup(kp, copy);
+        }
+    }
+}
+
+/// The message in `buffer` after its first `SADB_MSG` bytes, wrapped for the promiscuous
+/// sockets: a `SADB_X_PROMISC` header numbered `seq` written in those bytes, the whole buffer
+/// in a packet.
+fn promisc_wrap(buffer: &mut PfkeyBuf, seq: u32) -> Result<MbufBox, Errno> {
+    let smsg = SadbMsg {
+        sadb_msg_version: PF_KEY_V2,
+        sadb_msg_type: SADB_X_PROMISC,
+        sadb_msg_len: msg_len(buffer.len()),
+        sadb_msg_seq: seq,
+        ..SadbMsg::default()
+    };
+    pod::put(buffer, 0, &smsg);
+    pfdatatopacket(buffer)
+}
+
+/// `pfkeyv2_sendmessage(headers, mode, so, satype, count, rdomain)`: the message `r` sent to
+/// the sockets of routing domain `rdomain` that `mode` names. `ENOMEM` when the message, or
+/// the copy the promiscuous sockets get, cannot be built.
+pub fn pfkeyv2_sendmessage<G: ProcGlue>(
+    r: &Reply<'_>,
+    mode: &Mode<'_, G>,
+    rdomain: u32,
+) -> Result<(), Errno> {
+    // Room for the wrapping header before the message.
+    let mut buffer = PfkeyBuf::new(SADB_MSG + r.len(), M_NOWAIT)?;
+    r.write(&mut buffer[SADB_MSG..]);
+    let packet = pfdatatopacket(&buffer[SADB_MSG..])?;
+
+    match *mode {
+        Mode::Unicast(to) => {
+            let _ = pfkey_sendup(to, packet);
+            let packet = promisc_wrap(&mut buffer, 0)?;
+            sendup_all::<G>(&packet, rdomain, |kp| {
+                !core::ptr::eq(kp, to) && kp.has_flags(PFKEYV2_SOCKETFLAGS_PROMISC)
+            });
+        }
+        Mode::Registered(satype) => {
+            sendup_all::<G>(&packet, rdomain, |kp| {
+                kp.has_flags(PFKEYV2_SOCKETFLAGS_REGISTERED)
+                    && (satype == 0 || kp.kcb_reg.load(Ordering::Relaxed) & satype_bit(satype) != 0)
+            });
+            drop(packet);
+            let packet = promisc_wrap(&mut buffer, 0)?;
+            sendup_all::<G>(&packet, rdomain, |kp| {
+                let flags = kp.kcb_flags.load(Ordering::Relaxed);
+                flags & (PFKEYV2_SOCKETFLAGS_PROMISC | PFKEYV2_SOCKETFLAGS_REGISTERED)
+                    == PFKEYV2_SOCKETFLAGS_PROMISC
+            });
+        }
+        Mode::Broadcast => sendup_all::<G>(&packet, rdomain, |_| true),
+    }
+
+    Ok(())
+}
+
 impl<G: ProcGlue> Domain<G> for PfkeyDomain<G> {
     fn family(&self) -> i32 {
         i32::from(PF_KEY)
@@ -577,17 +790,25 @@ pub(crate) mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use sysdefs::net::pfkeyv2::{
+        SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_SA,
+        SADB_SATYPE_AH, SADB_SATYPE_ESP, SadbIdent, SadbKey, SadbSa,
+    };
+    use sysdefs::net::socket::MSG_DONTWAIT;
+
+    use super::super::pfkeyv2_convert::{ExtWriter, put};
+    use super::super::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
+    use super::super::pfkeyv2_parsemessage::testmsg::{TABLE_PID, ident, key, update};
     use super::*;
     use crate::net::if_::tests::as_user;
     use crate::net::mbuf::tests::shared_zero;
     use crate::net::mbuf::{
-        M_COPYALL, M_DONTWAIT, MBUFPL, MCLBYTES, MT_CONTROL, MT_SONAME, m_copym, m_devget, m_get,
-        mcl_nout,
+        M_COPYALL, MBUFPL, MCLBYTES, MT_CONTROL, MT_SONAME, m_copym, m_get, mcl_nout,
     };
     use crate::net::rtable::{rtable_add, rtable_init_doms, rtable_l2set, rtable_test_reset};
-    use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED, SS_NOFDREF, SS_PRIV};
+    use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
     use crate::net::socket::{SoInit, soalloc, soclose, socreate, solock, soshutdown};
-    use crate::net::unix::tests::{G, So, send};
+    use crate::net::unix::tests::{G, So, recvc, send};
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
 
@@ -718,6 +939,65 @@ pub(crate) mod tests {
         v
     }
 
+    /// Every message queued on `so`, read with `recvmsg(2)`: each comes from `{ 2, PF_KEY }`,
+    /// and every mbuf of it waited in the buffer flagged to be wiped when it is freed.
+    pub(crate) fn drain(f: &Fix, so: &So) -> Vec<Vec<u8>> {
+        let rg = so.so_rcv.lock();
+        for m in rg.data().mbufs() {
+            assert!(
+                i32::from(m.m_type().get()) == MT_SONAME || m.flags() & M_ZEROIZE != 0,
+                "an mbuf of a queued message that is not wiped"
+            );
+        }
+        drop(rg);
+        let mut v = Vec::new();
+        loop {
+            match recvc(f.p, so, 8192, MSG_DONTWAIT, 0) {
+                Ok((bytes, _, _, from)) => {
+                    assert_eq!(from.expect("an address").data(), PFKEY_ADDR);
+                    v.push(bytes);
+                }
+                Err(e) => {
+                    assert_eq!(e, Errno::EAGAIN);
+                    return v;
+                }
+            }
+        }
+    }
+
+    /// `len` bytes in the 8-byte units of PF_KEY's lengths.
+    fn units(len: usize) -> u16 {
+        assert_eq!(len % 8, 0);
+        u16::try_from(len / 8).expect("a short message")
+    }
+
+    /// A message header by the bytes of C's `struct sadb_msg`.
+    pub(crate) fn header(ty: u8, errno: u8, satype: u8, len: usize, seq: u32, pid: u32) -> Vec<u8> {
+        let mut v = vec![2, ty, errno, satype];
+        v.extend(units(len).to_ne_bytes());
+        v.extend([0; 2]);
+        v.extend(seq.to_ne_bytes());
+        v.extend(pid.to_ne_bytes());
+        v
+    }
+
+    /// `m` as a promiscuous socket gets it.
+    pub(crate) fn wrap(m: &[u8], seq: u32) -> Vec<u8> {
+        let mut v = header(11, 0, 0, 16 + m.len(), seq, 0);
+        v.extend(m);
+        v
+    }
+
+    /// `so` as if it had sent the messages that give it `flags` and `reg`.
+    fn mark(so: &So, flags: u32, reg: u32) {
+        let kp = sotokeycb(so).expect("a control block");
+        kp.kcb_flags.store(flags, Ordering::Relaxed);
+        kp.kcb_reg.store(reg, Ordering::Relaxed);
+        let mut c = PFKEYV2.lock();
+        c.nregistered += u32::from(flags & PFKEYV2_SOCKETFLAGS_REGISTERED != 0);
+        c.npromisc += u32::from(flags & PFKEYV2_SOCKETFLAGS_PROMISC != 0);
+    }
+
     #[test]
     fn only_root_opens_a_pf_key_socket() {
         let f = Fix::new();
@@ -799,13 +1079,7 @@ pub(crate) mod tests {
         let f = Fix::new();
         for flags in 0..4 {
             let so = f.open(0);
-            let kp = sotokeycb(&so).expect("a control block");
-            kp.kcb_flags.store(flags, Ordering::Relaxed);
-            let mut c = PFKEYV2.lock();
-            c.nregistered += u32::from(flags & PFKEYV2_SOCKETFLAGS_REGISTERED != 0);
-            c.npromisc += u32::from(flags & PFKEYV2_SOCKETFLAGS_PROMISC != 0);
-            drop(c);
-            drop(kp);
+            mark(&so, flags, 0);
             assert_eq!(soclose(&so, 0), Ok(()));
             drop(so);
             f.back();
@@ -896,6 +1170,193 @@ pub(crate) mod tests {
         }
         drop(nam);
         f.done(vec![so]);
+    }
+
+    /// The bytes [`Reply::write`] sends.
+    fn wire(r: &Reply<'_>) -> Vec<u8> {
+        let mut v = vec![0xaa; r.len()];
+        r.write(&mut v);
+        v
+    }
+
+    #[test]
+    fn a_reply_is_the_request_less_some_extensions_plus_others() {
+        let _f = Fix::new();
+        // The parser takes the extensions in any order; a reply has them by ascending type.
+        let request = update(1, |b| ident(key(b, 64, 0, 8), 2, 0, b"ab\0\0\0\0\0\0"));
+        let h = pfkeyv2_parsemessage(&request, TABLE_PID).expect("a valid message");
+        let ext = |t: u16| h.raw(t).expect("in the request").to_vec();
+        let of = |types: &[u16]| {
+            let body: Vec<u8> = types.iter().flat_map(|&t| ext(t)).collect();
+            let mut v = header(
+                2,
+                0,
+                SADB_SATYPE_ESP,
+                16 + body.len(),
+                7,
+                TABLE_PID.cast_unsigned(),
+            );
+            v.extend(body);
+            v
+        };
+        let mut r = Reply::of(&h);
+        assert_eq!(wire(&r), of(&[1, 5, 6, 8, 10]));
+        assert_eq!(r.seen(), 1 << 1 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 10);
+
+        // A key cut from the answer, as ADD and UPDATE do; what is not there, or no type.
+        for t in [SADB_EXT_KEY_AUTH, SADB_EXT_IDENTITY_DST, 0, 41, u16::MAX] {
+            r.clear(t);
+            assert_eq!(wire(&r), of(&[1, 5, 6, 10]), "{t}");
+        }
+
+        // An extension of the kernel's in the place of the request's, and one more.
+        let mut buf = PfkeyBuf::new(16 + 16 + 24, M_NOWAIT).expect("memory");
+        let mut w = ExtWriter::new(&mut buf).expect("room");
+        let sa = SadbSa {
+            sadb_sa_spi: 0x0102_0304,
+            ..SadbSa::default()
+        };
+        assert_eq!(put(&mut w, SADB_EXT_SA, &sa, &[]), Ok(()));
+        let id = SadbIdent::default();
+        assert_eq!(
+            put(&mut w, SADB_EXT_IDENTITY_DST, &id, &[b"12345678"]),
+            Ok(())
+        );
+        let made = w.finish(&SadbMsg::default());
+        r.take(&made);
+        let mut want = of(&[1, 5, 6, 10]);
+        want[16..32].copy_from_slice(&made.raw(SADB_EXT_SA).expect("written")[..16]);
+        want.extend(made.raw(SADB_EXT_IDENTITY_DST).expect("written"));
+        let len = units(want.len());
+        want[4..6].copy_from_slice(&len.to_ne_bytes());
+        assert_eq!(want[20..24], 0x0102_0304_u32.to_ne_bytes());
+        assert_eq!(wire(&r), want);
+
+        // An error's answer is the header alone.
+        r.error(Errno::ESRCH);
+        assert_eq!(
+            wire(&r),
+            header(2, 3, SADB_SATYPE_ESP, 16, 7, TABLE_PID.cast_unsigned())
+        );
+        assert_eq!(r.seen(), 0);
+    }
+
+    /// What a socket of the receivers' table gets.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Got {
+        /// Nothing.
+        No,
+        /// The message.
+        Msg,
+        /// The message in a `SADB_X_PROMISC` of number 0.
+        Wrap,
+    }
+
+    #[test]
+    fn a_message_reaches_the_sockets_its_mode_names() {
+        use Got::{Msg, No, Wrap};
+        const REG: u32 = PFKEYV2_SOCKETFLAGS_REGISTERED;
+        const PROMISC: u32 = PFKEYV2_SOCKETFLAGS_PROMISC;
+        let f = Fix::new();
+        let socks: Vec<So> = [
+            (0, 0, 0),
+            (0, REG, 1 << SADB_SATYPE_ESP),
+            (0, PROMISC, 0),
+            (0, REG | PROMISC, 1 << SADB_SATYPE_AH),
+            (3, REG | PROMISC, u32::MAX),
+        ]
+        .into_iter()
+        .map(|(table, flags, reg)| {
+            let so = f.open(table);
+            mark(&so, flags, reg);
+            so
+        })
+        .collect();
+        let kps: Vec<_> = socks
+            .iter()
+            .map(|so| sotokeycb(so).expect("a control block"))
+            .collect();
+
+        // An answer that holds a key, longer than a cluster: the socket a unicast is for gets
+        // the message's own chain, whose second mbuf is flagged too ([`drain`]).
+        let mut buf = PfkeyBuf::new(16 + 16 + 3016, M_NOWAIT).expect("memory");
+        let mut w = ExtWriter::new(&mut buf).expect("room");
+        let k = SadbKey::default();
+        assert_eq!(put(&mut w, SADB_EXT_KEY_AUTH, &k, &[&[0x5a; 8]]), Ok(()));
+        let id = SadbIdent::default();
+        assert_eq!(
+            put(&mut w, SADB_EXT_IDENTITY_SRC, &id, &[&[0x41; 3000]]),
+            Ok(())
+        );
+        let h = w.finish(&SadbMsg {
+            sadb_msg_version: 2,
+            sadb_msg_type: 5,
+            sadb_msg_satype: SADB_SATYPE_ESP,
+            sadb_msg_seq: 9,
+            ..SadbMsg::default()
+        });
+        let r = Reply::of(&h);
+        let msg = h.bytes().to_vec();
+        assert_eq!(msg[..16], header(5, 0, 2, 3048, 9, 0));
+
+        let table: [(Mode<'_, G>, u32, [Got; 5]); 12] = [
+            (Mode::Unicast(&kps[0]), 0, [Msg, No, Wrap, Wrap, No]),
+            (Mode::Unicast(&kps[2]), 0, [No, No, Msg, Wrap, No]),
+            (Mode::Unicast(&kps[4]), 0, [No, No, Wrap, Wrap, Msg]),
+            (Mode::Unicast(&kps[0]), 1, [Msg, No, No, No, Wrap]),
+            (Mode::Registered(0), 0, [No, Msg, Wrap, Msg, No]),
+            (
+                Mode::Registered(SADB_SATYPE_ESP),
+                0,
+                [No, Msg, Wrap, No, No],
+            ),
+            (Mode::Registered(SADB_SATYPE_AH), 0, [No, No, Wrap, Msg, No]),
+            // The shift is the machine's (OPENBSD_BUGS row 618).
+            (
+                Mode::Registered(32 + SADB_SATYPE_ESP),
+                0,
+                [No, Msg, Wrap, No, No],
+            ),
+            (Mode::Registered(9), 1, [No, No, No, No, Msg]),
+            (Mode::Broadcast, 0, [Msg, Msg, Msg, Msg, No]),
+            (Mode::Broadcast, 1, [No, No, No, No, Msg]),
+            (Mode::Broadcast, 2, [No; 5]),
+        ];
+        for (row, (mode, rdomain, want)) in table.iter().enumerate() {
+            assert_eq!(pfkeyv2_sendmessage(&r, mode, *rdomain), Ok(()));
+            for (i, so) in socks.iter().enumerate() {
+                let want = match want[i] {
+                    No => vec![],
+                    Msg => vec![msg.clone()],
+                    Wrap => vec![wrap(&msg, 0)],
+                };
+                assert!(drain(&f, so) == want, "row {row}, socket {i}");
+            }
+        }
+
+        // No memory: for the message, none is sent; for the wrap, the message is.
+        fail_pages(0, 1);
+        let e = pfkeyv2_sendmessage::<G>(&r, &Mode::Broadcast, 0);
+        fail_pages(0, 0);
+        assert_eq!(e, Err(Errno::ENOMEM));
+        for mode in [Mode::Registered(0), Mode::Unicast(&kps[0])] {
+            fail_pool("mbufpl", 1);
+            assert_eq!(pfkeyv2_sendmessage(&r, &mode, 0), Err(Errno::ENOMEM));
+        }
+        fail_pool("mbufpl", 0);
+        assert!(socks.iter().all(|so| drain(&f, so).is_empty()));
+
+        // A socket whose buffer is full loses the message, the others do not.
+        for _ in 0..3 {
+            assert_eq!(pfkeyv2_sendmessage::<G>(&r, &Mode::Broadcast, 0), Ok(()));
+            drain(&f, &socks[1]);
+        }
+        assert_eq!(drain(&f, &socks[0]).len(), 2);
+        for so in &socks {
+            drain(&f, so);
+        }
+        drop((buf, kps));
+        f.done(socks);
     }
 }
 /* </TESTS> */

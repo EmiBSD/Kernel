@@ -12862,6 +12862,76 @@ lz = "sys/net/pfkeyv2.rs::curproc_or_panic"
 native = ["sys/kernel/net/rtsock.rs::curpid", "sys/kernel/net/rtsock.rs::currtable"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::SadbHeaders"
+native = ["Reply", "sys/kernel/net/pfkeyv2_parsemessage.rs::Headers"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sadb_headers_new"
+native = ["Reply::of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::padup"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::padup"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sadb_get"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::Headers"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sadb_put"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::ExtWriter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::extlen"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::Headers::raw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sadb_ext"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::Headers"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sadb_address_sunion"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::sunion_of"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkey_alloc"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::PfkeyBuf::new"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkey_free"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::PfkeyBuf::drop"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_SENDMESSAGE_UNICAST"
+native = ["Mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_SENDMESSAGE_REGISTERED"
+native = ["Mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_SENDMESSAGE_BROADCAST"
+native = ["Mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::promisc_header"
+native = ["promisc_wrap"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
