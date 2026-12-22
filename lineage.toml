@@ -27326,7 +27326,7 @@ rust = "sys/kernel/netinet/ip_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header, the transform N8.6c1b's"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753, 755, 756; differential tests in bsd's ip_esp.rs <TESTS>"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_id.rs"

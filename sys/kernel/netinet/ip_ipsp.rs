@@ -235,6 +235,7 @@ use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
 use crate::netinet::ip_esp::EspXform;
+use crate::netinet::ip_ipcomp::IpcompXform;
 use crate::netinet::tcp_subr::TcpSignatureXform;
 use crate::netinet6::nd6::In6Ntop;
 use crate::time::tc::{gettime, getuptime};
@@ -1054,8 +1055,9 @@ pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 /// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s, `ip_ipcomp.c`'s and `ip_ipip.c`'s
 /// from N8.6c on.
 static XFORMSW: &[&dyn IpsecXform] = &[
-    // N8.6c: XF_IP4, XF_AH, XF_IPCOMP.
+    // N8.6c: XF_IP4, XF_AH.
     &EspXform,
+    &IpcompXform,
     &TcpSignatureXform,
 ];
 
