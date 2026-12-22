@@ -570,3 +570,5 @@ metadata:
 - A claim of the form "every X is wiped" or "no caller does Y" in a module's docs is what a review greps first: name the items it covers instead (N8.2's S3, S4).
 - A child that owns its parent's handle (pf's anchors) frees a detached chain nested on one drop, and a pinned element may have no `Drop` of its own: make the parent a cell of the lock and `take()` it at the removal, so an object off its index holds no other; a climb that is careful with its own handles does not cover the other holders (N8.5b).
 - A C "still alive" panic in a free function becomes a newtype of the not yet shared handle (`PfiKifNew`), taken by the insert and by the free (N8.5b).
+- With `w: PfWrite` a local the witness is `&*w` / `&mut *w`; with `w: &mut PfWrite` it is `&**w` / `&mut **w` (N8.5c).
+- A C function that answers 1 for failure answers the errno its callers turn it into (`Result<_, Errno>`), not `Result<_, ()>`, which clippy refuses in a `pub fn` (N8.5c).

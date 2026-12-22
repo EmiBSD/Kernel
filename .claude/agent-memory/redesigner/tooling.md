@@ -733,3 +733,6 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- The guard hook refuses a whole command that edits in place anywhere and names `reference/` anywhere: read the C in one Bash call, edit in another (N8.5c).
+- A `bsd` file still `inherited` cannot take even a test: a differential test in its `<TESTS>` makes it `adapted`, `adapted_by` the kernel module it is compared with (N8.5c).
+- A run script's `echo "$(date) step rc=$?"` prints `date`'s status, always 0, and hid 13 failed tests: take `rc=$?` first, and read the `test result` line before believing a 0 (N8.5c).
