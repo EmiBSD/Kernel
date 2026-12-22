@@ -112,8 +112,9 @@
 //!   left there unwiped. The compression's own locals (`m`, `v`) are not wiped, as in the C.
 //! - A keyed state holds key-derived material (the chained value after the key block, and
 //!   the key block itself in `buf` until the next block arrives), so the state is not `Copy`
-//!   and zeroes itself when dropped (`docs/IDIOMS.md`, "a hash context"): a by-value pass or
-//!   a state dropped before `finalize` leaves no copy of it.
+//!   or `Clone` (N8.1b: only a test copied one) and zeroes itself when dropped
+//!   (`docs/IDIOMS.md`, "a hash context"): a state dropped before `finalize` leaves no copy of
+//!   it.
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/hash/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::hash::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -164,7 +165,7 @@ const BLAKE2S_SIGMA: [[u8; 16]; 10] = [
 /// `Default` is the wiped, all-zero state `finalize` leaves behind, not the start of a hash:
 /// the place [`Blake2sState::init_key`] starts a keyed one in. Not `Copy`: dropping a state
 /// wipes it; a keyed one is lent, not moved, since a move leaves its bytes behind.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Blake2sState<const N: usize> {
     /// `h`: the chained value.
     h: [u32; 8],
@@ -775,18 +776,6 @@ mod tests {
         assert_ne!(st, Blake2sState::default());
         st.zeroize();
         assert_eq!(st, Blake2sState::default());
-    }
-
-    #[test]
-    fn a_clone_forks_the_hash() {
-        let mut st = keyed_state::<32>(&key());
-        st.update(&data()[..100]);
-        let mut fork = st.clone();
-        fork.update(&data()[100..]);
-        assert_eq!(digest(&mut fork), hash::<32>(&data(), &key()));
-        assert_eq!(fork, Blake2sState::default());
-        assert_ne!(st, Blake2sState::default());
-        assert_eq!(digest(&mut st), hash::<32>(&data()[..100], &key()));
     }
 }
 /* </TESTS> */

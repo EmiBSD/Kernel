@@ -4583,21 +4583,19 @@ pub fn pf_tcp_iss(pd: &mut PfPdesc) -> u32 {
 
     let sec = &*PF_TCP_SECRET;
     // `ctx = pf_tcp_secret_ctx`: the keyed prefix is made once, in its cell, and each call
-    // hashes a clone of it, which `finalize` wipes. Nothing is moved out of the cell and back,
-    // so no stale copy of the prefix (whose buffer holds the secret bytes) is left on the
-    // stack, and the prefix is never absent while a call runs.
-    let mut ctx = sec
-        .ctx
-        .get_or_init(|| {
-            let mut s = [0u8; 16];
-            arc4random_buf(&mut s);
-            sec.secret.set(s);
-            let mut c = Sha512Ctx::new();
-            c.update(&s);
-            explicit_bzero(&mut s);
-            c
-        })
-        .clone();
+    // copies it into its own `ctx`, in place (`clone_from`), which `finalize` wipes: no stale
+    // copy of the prefix (whose buffer holds the secret bytes) is left on the stack, and the
+    // prefix is never absent while a call runs.
+    let mut ctx = Sha512Ctx::default();
+    ctx.clone_from(sec.ctx.get_or_init(|| {
+        let mut s = [0u8; 16];
+        arc4random_buf(&mut s);
+        sec.secret.set(s);
+        let mut c = Sha512Ctx::new();
+        c.update(&s);
+        explicit_bzero(&mut s);
+        c
+    }));
 
     let th = *pd.tcp();
     ctx.update(&pd.rdomain.to_ne_bytes());

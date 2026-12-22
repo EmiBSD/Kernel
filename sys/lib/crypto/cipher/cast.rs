@@ -51,8 +51,8 @@
 //!   `i * 4 + k < keybytes` byte by byte.
 //! - `rounds` is a `usize` (LZ: `i32`); the byte selectors `U_INT8_T*` take the bytes of the
 //!   word with `to_be_bytes` instead of shifts and `as` casts.
-//! - [`CastKey`] zeroes its subkeys when dropped (`docs/IDIOMS.md`), so it is no longer `Copy`
-//!   or `PartialEq`.
+//! - [`CastKey`] zeroes its subkeys when dropped (`docs/IDIOMS.md`), so it is no longer `Copy`,
+//!   `Clone` (N8.1b: only the tests copied one) or `PartialEq`.
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -66,7 +66,7 @@
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 
 /// `cast_key`: the expanded key. Set by [`CastKey::set_key`]; zeroed when dropped.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct CastKey {
     /// `xkey`: key, after expansion.
     pub xkey: [u32; 32],

@@ -108,7 +108,7 @@
 //!   field `nr` (LZ: two `i32`s); the rounds walk the schedule as `[u32; 4]` round keys, and
 //!   table indices are bytes widened with `From` instead of shifts and `as`.
 //! - [`RijndaelCtx`] zeroes its schedules when dropped (`docs/IDIOMS.md`), so it is no longer
-//!   `Copy` or `PartialEq`.
+//!   `Copy`, `Clone` (N8.1b: only the tests copied one) or `PartialEq`.
 //! - N8.1 (decision 59): moved into the `crypto` leaf crate (`sys/lib/crypto/cipher/`), which
 //!   holds no state and allocates nothing; the module's paths are the crate's own
 //!   (`crate::cipher::..`, `sysdefs`, `libkern`), and of `hal` nothing but the guaranteed
@@ -255,7 +255,7 @@ static TD3: [u32; 256] = rotr_table(gen_td0(), 24);
 
 /// `rijndael_ctx`: the key schedules of one key. Set by [`RijndaelCtx::set_key`] or
 /// [`RijndaelCtx::set_key_enc_only`]; zeroed when dropped.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct RijndaelCtx {
     /// `enc_only`: context contains only encrypt schedule.
     pub enc_only: bool,
