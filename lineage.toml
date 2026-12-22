@@ -12985,6 +12985,46 @@ lz = "sys/net/pfkeyv2.rs::sysctl_copyout"
 native = ["SysctlWalk::copyout"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_HARD"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_SOFT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_CURRENT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_LASTUSE"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_SRC"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_DST"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_ENCRYPTION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_AUTHENTICATION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
+
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
