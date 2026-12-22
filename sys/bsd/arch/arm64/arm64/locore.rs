@@ -18,14 +18,14 @@
 
 /* <CODE> */
 //! `arch/arm64/arm64/locore.S`, pulled in from the `.S` file next to this module (the file
-//! keeps OpenBSD's licence block and layout; `{NAME}` placeholders are what `assym.h`,
-//! `<machine/param.h>` and `<sys/syscall.h>` provide in C).
+//! keeps OpenBSD's licence block and layout; `{NAME}` placeholders are what `assym.h` and
+//! `<machine/param.h>` provide in C).
 //!
 //! Upstream: sys/arch/arm64/arm64/locore.S @ 3ce1f3f79392
 //!
-//! Status: `wip`. `kern_sig.c` brings `sigcode` (with `sigcodecall`, `sigcoderet`,
-//! `esigcode`, `sigfill` and `sigfillsiz`), which `exec_sigcode_map` copies into every
-//! process. M14 (track A3, boot(8)'s entry, `locore0.rs`) brings the boot half:
+//! Status: `wip`. The signal trampoline (`sigcode`, `sigfill`) is `hal`'s since N8.9b
+//! (`sys/hal/arch/arm64/sigcode.S`, `hal::cpu::sig`). M14 (track A3, boot(8)'s entry,
+//! `locore0.rs`) brings the boot half:
 //! `get_virt_delta`, `abort`, `esym`, the boot page tables (`pagetable`) and `initstack`.
 //! N7.2c c1: `drop_to_el1` with `hyp_vectors`, `start_mmu` with the `mair`/`tcr`/`sctlr`
 //! words, and the `MULTIPROCESSOR` entry of the application processors,
@@ -36,21 +36,14 @@
 //! `cpu_hatch_primary` are not configured.
 //!
 //! ## Deviations
-//! - The trampoline is assembled inside the softfloat kernel: `.arch_extension fp` enables
-//!   the `q` register moves for it alone, as the C file does, and `.arch_extension nofp`
-//!   switches them off again.
 //! - No `RETGUARD_SETUP`/`RETGUARD_CHECK` (no retguard).
 //! - The page tables: two more than the C's five, `pagetable_l0_ttbr1` (four levels) and
 //!   `pagetable_l1_direct` (the direct map), `locore0.rs`. `esym` is aligned (`global_asm!`
 //!   shares `.data` with the Rust objects).
 
 use core::arch::global_asm;
-use core::mem::offset_of;
-use core::ptr;
 
-use crate::arch::arm64::include::frame::Sigframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
-use crate::sys::syscall::SYS_sigreturn;
 
 /// `initstack`'s size: 64 KiB, as Limine's boot stack (`USPACE` in C; `locore0.rs`).
 const INITSTACK_SIZE: usize = 64 * 1024;
@@ -59,51 +52,5 @@ global_asm!(
     include_str!("locore.S"),
     PAGE_SIZE = const PAGE_SIZE,
     INITSTACK_SIZE = const INITSTACK_SIZE,
-    SF_SC = const offset_of!(Sigframe, sf_sc),
-    SYS_SIGRETURN = const SYS_sigreturn,
 );
-
-unsafe extern "C" {
-    /// `sigcode[]`: the signal trampoline, copied into every process (`exec_sigcode_map`).
-    static sigcode: [u8; 0];
-    /// `sigcodecall[]`: the trampoline's `svc` instruction.
-    static sigcodecall: [u8; 0];
-    /// `sigcoderet[]`: the instruction after the trampoline's `sigreturn` system call (and
-    /// the speculation barrier `svc_handler` skips).
-    static sigcoderet: [u8; 0];
-    /// `esigcode[]`: the end of the trampoline.
-    static esigcode: [u8; 0];
-    /// `sigfill[]`: the trap instruction the rest of the trampoline's page is filled with.
-    static sigfill: [u8; 0];
-    /// `sigfillsiz`: the size of `sigfill`.
-    static sigfillsiz: i32;
-}
-
-/// `sigcode` .. `esigcode`: the signal trampoline's bytes.
-pub fn sigcode_bytes() -> &'static [u8] {
-    let start = ptr::addr_of!(sigcode).cast::<u8>();
-    let end = ptr::addr_of!(esigcode).cast::<u8>();
-    // SAFETY: `sigcode` and `esigcode` bracket the trampoline in `.text` (`locore.S`),
-    // never written and alive for the kernel's lifetime.
-    unsafe { core::slice::from_raw_parts(start, end as usize - start as usize) }
-}
-
-/// `sigcoderet - sigcode`.
-pub fn sigcoderet_offset() -> usize {
-    ptr::addr_of!(sigcoderet) as usize - ptr::addr_of!(sigcode) as usize
-}
-
-/// `sigcodecall - sigcode`: the `svc` instruction of the trampoline.
-pub fn sigcodecall_offset() -> usize {
-    ptr::addr_of!(sigcodecall) as usize - ptr::addr_of!(sigcode) as usize
-}
-
-/// `sigfill` .. `sigfill + sigfillsiz`.
-pub fn sigfill_bytes() -> &'static [u8] {
-    // SAFETY: `sigfillsiz` is a word in `.data` that the assembler initialised and nothing
-    // writes.
-    let len = unsafe { ptr::addr_of!(sigfillsiz).read() } as usize;
-    // SAFETY: `sigfill` is followed by `sigfillsiz` bytes of instructions in `.text`.
-    unsafe { core::slice::from_raw_parts(ptr::addr_of!(sigfill).cast::<u8>(), len) }
-}
 /* </CODE> */

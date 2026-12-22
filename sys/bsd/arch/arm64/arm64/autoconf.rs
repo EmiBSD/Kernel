@@ -157,10 +157,8 @@ pub fn cpu_configure() {
 
     let _ = unported!("unmap_startup (M6)");
 
-    // The kernel's cpu(4) masks the views and computes hwcap/hwcap2 (P85): exec_elf's.
-    let (hwcap, hwcap2) = kernel::dev::arm64::cpu::cpu_identify_cleanup();
-    crate::kern::exec_elf::HWCAP.store(hwcap, Ordering::Relaxed);
-    crate::kern::exec_elf::HWCAP2.store(hwcap2, Ordering::Relaxed);
+    // The kernel's cpu(4) masks the views and computes exec's hwcap/hwcap2.
+    kernel::dev::arm64::cpu::cpu_identify_cleanup();
 
     // CRYPTO: not configured.
 

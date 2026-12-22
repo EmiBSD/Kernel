@@ -228,6 +228,18 @@
 //! - `nfs.srv.read.8k`: the same for a READ of 8 KiB of a file (the data read into mbuf
 //!   clusters, the reply joined).
 //!
+//! N8.9b's row, exec's second (`exec.args-64` is `proc.rs`'s), on a thread of its own over the
+//! test file system (its "before" is `bsd`'s `legacy_sec` bench at the parent commit, over an
+//! image in memory and `bsd`'s own malloc(9)):
+//! - `exec.elf-makecmds`: `exec_elf_makecmds` of a small static PIE
+//!   (`exec_elf::testelf::static_pie`, 11 program headers) open in one package, and its vmcmds
+//!   dropped: what `check_exec` does for a program between the header and the limits. The C
+//!   (`exec_elf.c`): the program headers read twice (the loader's and the notes'), a note, a
+//!   dynamic section and a pin table read once, seven allocations and nine vmcmds in the
+//!   package's own array. Not to be read against its "before": the doubles' malloc(9) gives
+//!   every allocation a fresh page and never uses one again, so the allocations cost more
+//!   here than the loader's own work, and the file is read through `vn_rdwr`.
+//!
 //! The doubles' pools recycle their items (`testutil::set_pool_recycle`, D-N5.5b-5; until
 //! N5.5b3 a copy of `proc.rs`'s recycling backend here): the doubles' pool otherwise hands out
 //! a fresh zeroed page per item and never takes one back, which timed the host's `malloc` and
@@ -713,6 +725,9 @@ fn measure_seq(mut f: impl FnMut() -> Duration) -> ((f64, f64, f64), Vec<f64>) {
     ((v[0], v[v.len() / 2], v[v.len() - 1]), seq)
 }
 
+/// N8.9b's row: the ELF loader over a file.
+const EXEC_MAKECMDS: &str = "exec.elf-makecmds";
+
 /// The control row printed with `vref.vrele` (not in `names`: it runs only beside it).
 const VREF_SPREAD: &str = "vref.vrele.spread4";
 
@@ -841,6 +856,7 @@ fn main() {
         "nfs.srv.getattr.udp",
         #[cfg(feature = "nfsserver")]
         "nfs.srv.read.8k",
+        EXEC_MAKECMDS,
     ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
@@ -1431,6 +1447,48 @@ fn main() {
     std::thread::scope(|s| {
         s.spawn(|| nfs_srv_proc_rows(&wanted, &report));
     });
+
+    // N8.9b's row: exec's ELF loader, on a thread of its own.
+    std::thread::scope(|s| {
+        s.spawn(|| exec_row(&wanted, &report));
+    });
+}
+
+/// N8.9b's row (the module's docs): the ELF loader over a file of the test file system.
+fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use kernel::fs::namei::pathbuf_get;
+    use kernel::fs::testfs::{F, set_contents, test_thread};
+    use kernel::proc::exec::{ExecPackage, check_exec};
+    use kernel::proc::exec_elf::{exec_elf_makecmds, testelf};
+
+    /// One call in ten of a sample is made and counts for ten: the doubles' malloc(9) leaks a
+    /// page an allocation.
+    const TENTH: u32 = 10;
+
+    if !wanted(EXEC_MAKECMDS) {
+        return;
+    }
+    let (_memory, p) = test_thread();
+    kernel::testutil::set_file_log(false);
+    kernel::testutil::set_copy_kernel(true);
+    set_contents(F, &testelf::static_pie().bytes());
+    let mut pack = need(ExecPackage::new(b"/f"), "a package");
+    let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(b"/f"), p);
+    nd.ni_cnd.cn_rpbuf = pathbuf_get::<TestGlue>();
+    need(check_exec(p, &mut pack, &mut nd), "check_exec");
+    report(
+        EXEC_MAKECMDS,
+        measure(|| {
+            let t = Instant::now();
+            for _ in 0..ROUNDS * BATCH / TENTH as usize {
+                pack.ep_vmcmds.kill();
+                need(exec_elf_makecmds(p, &mut pack), "the static PIE");
+                black_box(&pack);
+            }
+            t.elapsed() * TENTH
+        }),
+    );
+    kernel::testutil::set_copy_kernel(false);
 }
 
 /// N6.7b2's rows (the module's docs): the nfs server's RPC header and its reply cache.

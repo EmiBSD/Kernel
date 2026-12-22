@@ -48,11 +48,7 @@ pub mod evcount;
 pub mod event;
 #[forbid(unsafe_code)]
 pub mod eventvar;
-#[forbid(unsafe_code)]
-pub mod exec;
 pub use sysdefs::proc::exec_elf;
-#[forbid(unsafe_code)]
-pub mod exec_script;
 #[forbid(unsafe_code)]
 pub mod extent;
 pub use sysdefs::file::fcntl;

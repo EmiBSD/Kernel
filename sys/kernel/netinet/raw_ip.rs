@@ -1071,15 +1071,19 @@ pub(crate) mod testraw {
     /// The first record of `so`'s receive buffer taken: its address's and its data's bytes
     /// (the control messages skipped); `None` when the buffer is empty.
     pub(crate) fn recv(so: &Socket<G>) -> Option<(Vec<u8>, Vec<u8>)> {
-        let rec = so.so_rcv.lock().take_first_record()?;
+        let mut sb = so.so_rcv.lock();
+        if sb.data().is_empty() {
+            return None;
+        }
         let (mut name, mut data) = (Vec::new(), Vec::new());
-        for m in rec.iter() {
+        for m in sb.data().first_record() {
             match i32::from(m.m_type().get()) {
                 MT_SONAME => name.extend_from_slice(m.data()),
                 MT_CONTROL => {}
                 _ => data.extend_from_slice(m.data()),
             }
         }
+        sb.sbdroprecord();
         Some((name, data))
     }
 

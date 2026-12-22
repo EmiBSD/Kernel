@@ -774,6 +774,12 @@ metadata:
 - `cargo xtask lz trace` takes one colon (`sys/net/pf.rs:pf_translate`); with `::` it answers "not found in native" for everything (N8.5g1).
 - Clippy does not see a `#[cfg(all(test, ..))] mod tests` as test code: `unwrap` in its helpers (not in its `#[test]` functions) is a finding; use an `Option` field as it is or `unwrap_or_default` (N8.5g1).
 - A check of the commit message's width must stop the commit: `awk 'length>72{print; bad=1} END{exit bad}' msg && git commit -F msg`; a bare `awk 'length>72'` before the commit prints the long line and commits it (N8.5g1).
+- The pre-commit hook runs before the whole command line: a lineage fix in the same line as `git commit` comes too late; fix, `lz check`, then commit in a command of its own (N8.9b).
+- While the machine lock is another's, the later commits of a series can be written as scripts and proven with `cargo check` in APFS clones of the worktree (`cp -Rc`, own `target/`); touch `tools/xtask/src/main.rs` there, or xtask reads the original tree. Do not link the reference trees into such a clone: unlinking them again was denied, and the clone then stays for the main session to remove (N8.9b).
+- To list what a deletion leaves uncovered, delete the `bsd` module's row in a scratch copy of `lineage.toml` and run `lz check`: each item without a row is one error (N8.9b).
+- A lock script never lingers for work that may come: the coordinator had five agents in the queue. Take the lock for a batch that is already written, free it, leave it free a minute (N8.9b).
+- The kernel benches' malloc(9) double hands out a fresh page per allocation and never reuses one: a row whose op allocates cannot be read against its "before" on `bsd`'s malloc (`exec.elf-makecmds`, 0.84 to 2.99 us in release for seven allocations); say so in the row's doc (N8.9b).
+- A native row more moves the boot line `abi: 331 syscalls, N native`, which smoke-abi, smoke-efiboot and dist-arm64 expect: grep the old count over the tree in the commit that changes `NATIVE` (N8.9b).
 - With eight agents on one machine lock a waiter's hold comes about every 20 to 40 minutes: put the first test run and the end runs in one hold (a script that takes the lock once, runs each command to its own log and writes `rc` and seconds), not one hold per try; a test's wrong literal can be corrected while the later steps of the batch still run (N8.6b3).
 - An unmatched glob aborts the whole zsh command, the heredocs after it included: check that a file a long command writes exists before building on it (N8.5b).
 - Do not edit a source while a `just cargo test` you started is still compiling it: hold the edits until the log says `Running` (N8.5b).
@@ -790,3 +796,5 @@ metadata:
 - `llvm-objdump -M no-aliases` prints a shift amount on a register-offset load whose S bit is clear: a program that reads its text takes the bit from the encoding (N8.1b).
 - The guard hook reads a whole command: the name of a file under `lz/` or `reference/` beside a redirection to a scratch file is refused; read those in a command of their own (N8.1b).
 - A cost is compared with the code before the slice, never with the slice's own earlier attempt: X25519 "costs nothing" was 2.5 times the old count, and only the table against the base image showed it. Count the instructions of every operation touched in both images (N8.1b's review).
+- The guard hook reads a whole command: `sed -i` on a scratch file beside a read of `reference/` in one command is refused as an edit there. Give each its own call (N8.5c run B).
+- `just cargo clippy -p kernel --tests --no-deps` lints the kernel's own tests when a dependency's (`crypto`'s test helpers) stop the build (N8.5c run B).

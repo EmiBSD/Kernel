@@ -1059,7 +1059,7 @@ pub fn uvn_get_locked(
 
     kassert!(pps.len() >= *npagesp as usize);
     for (lcv, slot) in pps.iter_mut().enumerate().take(*npagesp as usize) {
-        let off = offset + lcv as Voff * ps;
+        let off = offset.wrapping_add(lcv as Voff * ps);
         // do we care about this page? if not, skip it
         if slot.is_dontcare() {
             continue;
@@ -1129,7 +1129,7 @@ pub fn uvn_get_sync(
     // (otherwise we'd chunk). the VOP_READ() will do async-read-ahead for us at a lower level.
     kassert!(pps.len() >= *npagesp as usize);
     for (lcv, slot) in pps.iter_mut().enumerate().take(*npagesp as usize) {
-        let off = offset + lcv as Voff * ps;
+        let off = offset.wrapping_add(lcv as Voff * ps);
 
         // skip over pages we've already gotten or don't want
         // skip over pages we don't _have_ to get
@@ -1291,7 +1291,7 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         // ok, mapped in. our pages are PG_BUSY so they are not going to get touched (so we
         // can look at "offset" without having to lock the object). set up for I/O.
         let mut wanted = npages << PAGE_SHIFT;
-        if file_offset + wanted as Voff > uvnsize {
+        if file_offset.wrapping_add(wanted as Voff) > uvnsize {
             wanted = (uvnsize - file_offset) as usize; // XXX: needed?
         }
 

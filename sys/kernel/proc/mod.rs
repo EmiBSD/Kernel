@@ -216,6 +216,10 @@
 
 pub mod acct;
 pub mod cred;
+pub mod exec;
+pub mod exec_elf;
+pub mod exec_script;
+pub mod exec_subr;
 pub mod exit;
 pub mod fork;
 pub mod prot;
@@ -932,11 +936,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
 
     // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
 
-    /// `sigcoderet - sigcodecall` of the machine's signal trampoline: how far past its system
-    /// call instruction a thread's `PROC_PC` lies during the call (`pin_check` points back).
-    fn sigcode_svc_offset() -> usize {
-        0
-    }
     /// `p->p_vmspace`: the address space of `p`, which `mi_syscall`'s `MAP_STACK` check and
     /// the trap handler's faults use; `None` for a thread without one, which fails the check
     /// (so a glue cannot skip it by forgetting this member).
@@ -1172,6 +1171,14 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn unveil_set_done(_pr: &Process<Self>) {
         kpanic(format_args!(
             "unveil_set_done: the glue has no unveil hooks"
+        ))
+    }
+    /// `pr->ps_uvdone = 0` (`execve(2)`'s fresh start for a process without execpromises, after
+    /// [`ProcGlue::unveil_destroy`]; `kern_unveil.c`'s member, N8). The default is `panic(9)`,
+    /// as `pledge_namei`'s.
+    fn unveil_clear_done(_pr: &Process<Self>) {
+        kpanic(format_args!(
+            "unveil_clear_done: the glue has no unveil hooks"
         ))
     }
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for
