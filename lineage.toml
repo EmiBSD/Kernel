@@ -12719,7 +12719,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
@@ -17809,6 +17809,18 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_SOURCELIM_COMMIT_L"
 native = ["pf_sourcelim_commit", "sys/bsd/net/pf_ioctl.rs::PF_SOURCELIM_COMMIT_L"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/pf/ioctl_queue.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5h run 1 (unwired until N8.7): pf's queues attached to the interfaces' send queues by a commit; the pfq_ops table and its void pointer an owned Conditioner that becomes ifq's Discipline when it is attached, the two lists' elements change place instead of two pointers (OPENBSD_BUGS 523, 833)"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_queue_manager"
+native = ["sys/kernel/net/hfsc.rs::flow_queue", "sys/bsd/net/pf_ioctl.rs::pf_queue_manager"]
 kind = "merged"
 
 [[module]]

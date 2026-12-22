@@ -916,7 +916,7 @@ pub struct PfQueuespec {
     home: PoolHome<PfQueuespec>,
     /// Every member the ioctl gives, `[I]`.
     pub wire: PfQueuespecWire,
-    /// `entries`: `pf_queues[0]` or `[1]` (PF).
+    /// `entries`: [`PF_QUEUES_ACTIVE`] or [`PF_QUEUES_INACTIVE`] (PF).
     pub entries: PinEntry<PfQueuespec>,
     /// `kif`.
     pub kif: Option<PfiKifRef>,
@@ -1246,8 +1246,11 @@ pub static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
 /// `pfr_ktables`: the tables (PF).
 pub static PFR_KTABLES: PinTree<PfrKtables> = PinTree::new();
 
-/// `pf_queues[2]`: the active and inactive queue lists (PF).
-pub static PF_QUEUES: [PinList<PfQueueEntries>; 2] = [PinList::new(), PinList::new()];
+/// `pf_queues_active`: the queues of the rule set that runs (PF).
+pub static PF_QUEUES_ACTIVE: PinList<PfQueueEntries> = PinList::new();
+
+/// `pf_queues_inactive`: the open transaction's (PF).
+pub static PF_QUEUES_INACTIVE: PinList<PfQueueEntries> = PinList::new();
 
 /// `pf_pool_limits[PF_LIMIT_MAX]`: the pools' limits, the C's defaults (`pf.c:271-279`);
 /// the fragments' and the table entries' are set by [`pf_pool_limits_init`], from the

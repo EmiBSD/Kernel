@@ -4689,5 +4689,147 @@ mod tests {
         assert!(!pf_chk_limiter_action(PF_LIMITER_BLOCK));
         assert!(pf_chk_limiter_action(7));
     }
+
+    /// The same limiters added, committed, forgotten and read through this copy's functions and
+    /// the kernel's, which replace them at N8.7: every errno and every byte that is given back
+    /// the same. Seeded, from small sets, so that ids and names meet.
+    #[test]
+    fn both_copies_keep_the_same_limiters() {
+        use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::pf::pf_ruleset as npf_ruleset;
+        use kernel::net::pf::{ioctl_limit as native, pf_table, pfvar, pfvar_priv};
+
+        fn name<const N: usize>(s: &[u8]) -> [u8; N] {
+            let mut n = [0; N];
+            n[..s.len()].copy_from_slice(s);
+            n
+        }
+
+        let _g = setup();
+        pfvar::pf_pools_init().unwrap();
+        pfvar_priv::pf_state_pools_init().unwrap();
+        pf_table::pfr_initialize().unwrap();
+        npf_ruleset::pf_init_ruleset().unwrap();
+        let ticket = pf_main_ruleset().inactive.version.get();
+        {
+            let w = pfvar_priv::pf_lock();
+            let main = npf_ruleset::pf_main_ruleset().unwrap();
+            main.ruleset.rules.get(&*w).inactive.version.set(ticket);
+        }
+
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut any = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u32 % n
+        };
+        // Names, one of them with no NUL.
+        const NAMES: [&[u8]; 6] = [b"a", b"b", b"c", b"d", b"", b"0123456789abcdef"];
+        let table = |i: u32| match i {
+            0 | 1 => &b""[..],
+            2 => b"over",
+            3 => b"other",
+            _ => &[b'x'; 32],
+        };
+        let rate = |a: u32, b: u32| PfiocRate {
+            limit: [0, 10, 10, 10][a as usize],
+            seconds: [0, 1, 7, 1][b as usize],
+        };
+        // How many adds went in, and how many gets found something.
+        let (mut added, mut found) = (0, 0);
+        for step in 0..6000 {
+            match any(12) {
+                0..=3 => {
+                    let mut ioc = pod_box::<PfiocStatelim>();
+                    ioc.ticket = ticket.wrapping_add(u32::from(any(12) == 0));
+                    ioc.name = name(NAMES[any(6) as usize]);
+                    ioc.id = [0, 1, 2, 3, 4, 255, 256][any(7) as usize];
+                    ioc.limit = any(6);
+                    ioc.rate = rate(any(4), any(4));
+                    let r = pf_statelim_add(&ioc);
+                    assert_eq!(native::pf_statelim_add(&ioc), r, "{step}");
+                    added += u32::from(r.is_ok());
+                }
+                4..=7 => {
+                    let mut ioc = pod_box::<PfiocSourcelim>();
+                    ioc.ticket = ticket.wrapping_add(u32::from(any(12) == 0));
+                    ioc.name = name(NAMES[any(6) as usize]);
+                    ioc.id = [0, 1, 2, 3, 4, 255, 256][any(7) as usize];
+                    ioc.entries = any(9);
+                    ioc.limit = any(9);
+                    ioc.rate = rate(any(4), any(4));
+                    ioc.overload_tblname = name(table(any(8).min(4)));
+                    (ioc.overload_hwm, ioc.overload_lwm) = (any(6), any(4));
+                    (ioc.inet_prefix, ioc.inet6_prefix) = (any(34), any(130));
+                    let r = pf_sourcelim_add(&ioc);
+                    assert_eq!(native::pf_sourcelim_add(&ioc), r, "{step}");
+                    added += u32::from(r.is_ok());
+                }
+                n @ 8..=9 => {
+                    let guard = NETLOCK.write();
+                    let net = NetHeld::of(&guard).unwrap();
+                    let mut w = pfvar_priv::pf_lock();
+                    pf_lock();
+                    if n == 8 {
+                        assert_eq!(pf_sourcelim_check(), Ok(()));
+                        assert_eq!(native::pf_sourcelim_check(&w, &net), Ok(()));
+                        pf_statelim_commit();
+                        pf_sourcelim_commit();
+                        native::pf_statelim_commit(&mut w, &net);
+                        native::pf_sourcelim_commit(&mut w, &net);
+                    } else {
+                        pf_statelim_rollback();
+                        pf_sourcelim_rollback();
+                        native::pf_statelim_rollback(&mut w, &net);
+                        native::pf_sourcelim_rollback(&mut w, &net);
+                    }
+                    pf_unlock();
+                }
+                _ => {
+                    let (id, next) = (any(8), any(2) == 1);
+                    let mut a = pod_box::<PfiocStatelim>();
+                    a.id = id;
+                    a.description.fill(7);
+                    let mut b = a.clone();
+                    let op = [pf_statelim_rb_find, pf_statelim_rb_nfind][usize::from(next)];
+                    let r = pf_statelim_get(&mut a, op);
+                    assert_eq!(native::pf_statelim_get(&mut b, next), r, "{step}");
+                    assert_eq!(pod(&*a), pod(&*b), "{step}");
+                    found += u32::from(r.is_ok());
+
+                    let mut a = pod_box::<PfiocSourcelim>();
+                    a.id = id;
+                    a.description.fill(7);
+                    let mut b = a.clone();
+                    let op = [pf_sourcelim_rb_find, pf_sourcelim_rb_nfind][usize::from(next)];
+                    let r = pf_sourcelim_get(&mut a, op);
+                    assert_eq!(native::pf_sourcelim_get(&mut b, next), r, "{step}");
+                    assert_eq!(pod(&*a), pod(&*b), "{step}");
+                    found += u32::from(r.is_ok());
+                }
+            }
+        }
+        assert!(added > 100 && found > 100, "{added} {found}");
+
+        // Nothing is left in either.
+        let guard = NETLOCK.write();
+        let net = NetHeld::of(&guard).unwrap();
+        let mut w = pfvar_priv::pf_lock();
+        pf_lock();
+        for _ in 0..2 {
+            pf_statelim_rollback();
+            pf_sourcelim_rollback();
+            pf_statelim_commit();
+            pf_sourcelim_commit();
+            native::pf_statelim_rollback(&mut w, &net);
+            native::pf_sourcelim_rollback(&mut w, &net);
+            native::pf_statelim_commit(&mut w, &net);
+            native::pf_sourcelim_commit(&mut w, &net);
+        }
+        pf_unlock();
+        assert!(pfvar_priv::PF_STATELIM_ID_TREE_ACTIVE.is_empty(&*w));
+        assert!(pfvar_priv::PF_SOURCELIM_ID_TREE_ACTIVE.is_empty(&*w));
+    }
 }
 /* </TESTS> */
