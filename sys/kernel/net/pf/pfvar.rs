@@ -88,9 +88,11 @@
 //!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
 //!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
 //!   `kif`, `rcv_kif`, `anchor`, `overload_tbl` and the operands' `p` (`PfAddrHandle`) are
-//!   typed handles `[I]`; `evaluations`, `states_cur`, `states_tot`, `src_nodes` and
-//!   `pktrate`'s count are `run`, cells of `PF_LOCK`'s part 0; `nr` (written under PF, read
-//!   by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
+//!   typed handles `[I]`; `evaluations`, `states_tot`, `src_nodes` and `pktrate`'s count are
+//!   `run`, cells of `PF_LOCK`'s part 0; `states_cur` a private relaxed word written under PF
+//!   ([`PfRule::states_inc`], [`PfRule::states_dec`]) and read by `pf_state_expires` with no
+//!   pf lock (`pf.c:2025`: the purge's scan holds `pfs_rwl` alone); `nr` (written under PF,
+//!   read by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
 //!   words; `rule_flag` an `AtomicU32` (the C's `atomic_cas_uint` on `PFRULE_EXPIRED`).
 //!   Invariant: unlinking a rule clears its `skip[]` (a detached rule is never walked, and a
 //!   chain of dead rules held by one state would otherwise drop recursively).
@@ -230,8 +232,6 @@ impl PfPool {
 pub struct PfRuleRun {
     /// `evaluations`.
     pub evaluations: Cell<u64>,
-    /// `states_cur`.
-    pub states_cur: Cell<u32>,
     /// `states_tot`.
     pub states_tot: Cell<u32>,
     /// `src_nodes`.
@@ -269,8 +269,10 @@ pub struct PfRule {
     pub anchor: Option<PfAnchorRef>,
     /// `overload_tbl`.
     pub overload_tbl: Option<PfrKtableRef>,
-    /// `evaluations`, `states_cur`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
+    /// `evaluations`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
     pub run: ExclGuarded<PfRuleRun>,
+    /// `states_cur`: written under PF, read with none ([`PfRule::states_cur`]).
+    states_cur: AtomicCell<u32>,
     /// `nr`: written under PF, read by the state export without it.
     pub nr: AtomicCell<u32>,
     /// `packets[2]` (none).
@@ -328,6 +330,7 @@ impl PfRule {
             anchor: h.anchor,
             overload_tbl: h.overload_tbl,
             run: ExclGuarded::keyed(id, PF_PART_RUN, PfRuleRun::default()),
+            states_cur: AtomicCell::new(),
             nr: AtomicCell::new(),
             packets: [AtomicCell::new(), AtomicCell::new()],
             bytes: [AtomicCell::new(), AtomicCell::new()],
@@ -336,6 +339,21 @@ impl PfRule {
         };
         r.nr.set(r.wire.nr);
         r
+    }
+
+    /// `states_cur`, read with no lock (`pf_state_expires`'s adaptive scaling).
+    pub fn states_cur(&self) -> u32 {
+        self.states_cur.get()
+    }
+
+    /// `states_cur++` (`STATE_INC_COUNTERS`), under `PF_LOCK`.
+    pub fn states_inc(&self, _pf: &PfWrite) {
+        self.states_cur.set(self.states_cur.get().wrapping_add(1));
+    }
+
+    /// `states_cur--` (`STATE_DEC_COUNTERS`, `pf_free_state`), under `PF_LOCK`.
+    pub fn states_dec(&self, _pf: &PfWrite) {
+        self.states_cur.set(self.states_cur.get().wrapping_sub(1));
     }
 
     /// `atomic_cas_uint(&r->rule_flag, flag, flag | PFRULE_EXPIRED)` (`pf.c:4779`): whether
@@ -1428,6 +1446,21 @@ mod tests {
         assert_eq!(PF_STATUS.src_nodes(), nodes.wrapping_add(1));
         PF_STATUS.src_nodes_dec(&pf);
         assert_eq!(PF_STATUS.src_nodes(), nodes);
+    }
+
+    /// A rule's `states_cur` is written under `PF_LOCK` and read with no witness, as the
+    /// purge's scan reads it (`pf_state_expires`, `pf.c:2025`).
+    #[test]
+    fn a_rule_s_states_are_counted_under_pf_lock_and_read_without_it() {
+        let _turn = testpf::setup();
+        let r = testpf::rule();
+        assert_eq!(r.states_cur(), 0);
+        let pf = pf_lock();
+        r.states_inc(&pf);
+        r.states_inc(&pf);
+        r.states_dec(&pf);
+        drop(pf);
+        assert_eq!(r.states_cur(), 1);
     }
 
     #[test]
