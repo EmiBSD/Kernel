@@ -252,10 +252,30 @@ pub fn pf_tag_packet(m: &Mbuf, tag: i32, rtableid: i32) {
 pub(crate) mod testpf {
     use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+    use std::boxed::Box;
+    use std::cell::RefCell;
     use std::sync::OnceLock;
 
-    use super::{Pf, PfKey, PfSlot};
-    use crate::net::mbuf::PkthdrPf;
+    use sysdefs::base::types::SaFamily;
+
+    use super::{PF_PASS, Pf, PfKey, PfSlot};
+    use crate::net::if_var::Ifnet;
+    use crate::net::mbuf::{MbufBox, PkthdrPf};
+
+    /// What answers `pf_test` for a test.
+    pub(crate) type Verdict =
+        Box<dyn FnMut(SaFamily, u8, &'static Ifnet, MbufBox) -> (u8, Option<MbufBox>)>;
+
+    std::thread_local! {
+        /// What answers this thread's `pf_test`; none passes every packet.
+        static VERDICT: RefCell<Option<Verdict>> = const { RefCell::new(None) };
+    }
+
+    /// `verdict` answers `pf_test` on this thread, until the next call.
+    pub(crate) fn answer(verdict: Option<Verdict>) {
+        register();
+        VERDICT.with(|v| *v.borrow_mut() = verdict);
+    }
 
     /// The counting pf.
     pub(crate) struct CountingPf {
@@ -272,6 +292,18 @@ pub(crate) mod testpf {
     }
 
     impl Pf for CountingPf {
+        fn test(
+            &self,
+            af: SaFamily,
+            dir: u8,
+            ifp: &'static Ifnet,
+            m: MbufBox,
+        ) -> (u8, Option<MbufBox>) {
+            VERDICT.with(|v| match &mut *v.borrow_mut() {
+                Some(verdict) => verdict(af, dir, ifp, m),
+                None => (PF_PASS, Some(m)),
+            })
+        }
         fn mbuf_link_state_key(&self, to: &PkthdrPf, from: &PkthdrPf) {
             if from.raw_statekey() != 0 {
                 to.set_raw_statekey(key(), from.raw_statekey());

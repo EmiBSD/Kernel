@@ -79,6 +79,8 @@
 //!   which goes before the packet does: `ip_output` makes its own.
 //!
 //! - `ipsec_hdrsz`'s -1 -> `None`.
+//! - What `ip_output.c`'s and `ip6_output.c`'s `ipsec_lookup`, `ipsec_send` and
+//!   `ipsec_pmtu_update` have line for line in common is here once (`ipsec_out_*`).
 //! **Cost.** Against the C, per SA applied: the same allocations and the same one tag; the
 //! same lookups (none here but one `gettdb` per tag in [`ipsec_adjust_mtu`]); `tdb_mtx` taken
 //! only by the first packet that gets a tunnel header, not by each; one status read for the
@@ -90,11 +92,14 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pod;
+use hal::mem::pool::PoolArc;
 use hal::sync::klock::kernel_assert_locked;
+use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::netlock::{NetHeld, NetReader};
 use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
     IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_IPCOMP, IPPROTO_IPIP,
@@ -112,14 +117,18 @@ use sysdefs::netinet::ip6::{IPV6_MAXPACKET, Ip6Ext, Ip6Hdr};
 use sysdefs::netinet::udp::Udphdr;
 use sysdefs::netinet6::in6::{in6_are_addr_equal, in6_is_addr_unspecified};
 
+use crate::net::if_enc::enc_getif;
+use crate::net::if_var::Ifnet;
 use crate::net::ipsec_hooks::{
     AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE, UDPENCAP_PORT,
 };
 use crate::net::mbuf::{
-    M_UDP_CSUM_OUT, Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup,
+    M_BCAST, M_MCAST, M_TCP_TSO, M_UDP_CSUM_OUT, Mbuf, MbufBox, MbufList,
+    PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup, ml_dequeue, ml_enqueue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{pf, pf_tag_packet};
+use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf, pf_tag_packet};
+use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc};
 use crate::netinet::in_cksum::in_cksum;
 use crate::netinet::ip_ah::ahstat_inc;
 use crate::netinet::ip_esp::espstat_inc;
@@ -127,12 +136,14 @@ use crate::netinet::ip_input::IP_MTUDISC_TIMEOUT;
 use crate::netinet::ip_ipcomp::ipcompstat_inc;
 use crate::netinet::ip_ipip::ipip_output;
 use crate::netinet::ip_ipsp::{
-    IpsecXform, Tdb, TdbN, gettdb, ipsecstat_add, ipsecstat_pkt, tdb_arm_firstuse, tdb_onext,
-    tdbstat_add, tdbstat_pkt,
+    IpsecXform, Tdb, TdbN, gettdb, ipsecstat_add, ipsecstat_inc, ipsecstat_pkt, tdb_arm_firstuse,
+    tdb_onext, tdbstat_add, tdbstat_inc, tdbstat_pkt,
 };
-use crate::netinet::ip_output::{ip_load, ip_output, ip_store};
+use crate::netinet::ip_output::{in_proto_cksum_out, ip_load, ip_output, ip_store};
 use crate::netinet::ip_var::IP_RAWOUTPUT;
-use crate::netinet6::ip6_output::{ip6_load, ip6_output, ip6_store};
+use crate::netinet::tcp_tso::tcp_softtso_chop;
+use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
+use crate::netinet6::ip6_output::{in6_proto_cksum_out, ip6_load, ip6_output, ip6_store};
 use crate::time::tc::gettime;
 
 /// `AF_INET`, as `ip_output` names a family.
@@ -585,6 +596,144 @@ pub fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
     }
 }
 
+// What `ip_output.c`'s `ip_output_ipsec_*` and `ip6_output.c`'s `ip6_output_ipsec_*` have the
+// same, line for line in the C.
+
+/// The loop detection of both lookups: whether the tags of `m` say `tdb` protected it already.
+pub(crate) fn ipsec_out_done(m: &Mbuf, tdb: &Tdb, net: &NetReader<'_>) -> bool {
+    let id = tdb.ident(tdb.n.get(net));
+    let mut from = None;
+    while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_OUT_DONE, from) {
+        if pod::at::<TdbIdent>(&tag.bytes(), 0) == Some(id) {
+            return true;
+        }
+        from = Some(tag);
+    }
+    false
+}
+
+/// The packet filter on the enc(4) interface of `tdb`, which `m` of family `af` leaves by:
+/// the packet as pf left it and the interface, `None` when pf took the packet. `EACCES`: pf
+/// refuses it, or the SA's interface is not there.
+///
+/// `PF_TAG_REROUTE` handling or not... The packet is entering IPsec, so the routing is already
+/// overruled by the IPsec policy.
+pub(crate) fn ipsec_out_filter(
+    m: MbufBox,
+    tdb: &Tdb,
+    af: SaFamily,
+    fwd: bool,
+    net: &NetHeld<'_>,
+) -> Result<Option<(MbufBox, &'static Ifnet)>, Errno> {
+    let encif = {
+        let r = net.reader();
+        enc_getif(&r, tdb.tdb_rdomain, tdb.n.get(&r).tdb_tap).ok_or(Errno::EACCES)?
+    };
+    let Some(p) = pf() else {
+        return Ok(Some((m, encif)));
+    };
+    match p.test(af, if fwd { PF_FWD } else { PF_OUT }, encif, m) {
+        (PF_PASS, left) => Ok(left.map(|m| (m, encif))),
+        _ => Err(Errno::EACCES),
+    }
+}
+
+/// The segment size to chop the TSO packet `m` by, if its segments are to go through `tdb`.
+pub(crate) fn ipsec_out_mss(m: &Mbuf, tdb: &Tdb) -> Option<u32> {
+    let ph = m.m_pkthdr();
+    let mss = u32::from(ph.ph_mss.get());
+    let tso = ph.csum_flags.get() & M_TCP_TSO != 0;
+    (tso && mss <= tdb.tdb_mtu.load(Ordering::Relaxed)).then_some(mss)
+}
+
+/// Whether the way behind `tdb` is known, and not for too long, to take less than `len` bytes.
+pub(crate) fn ipsec_out_exceeds(tdb: &Tdb, len: u32) -> bool {
+    let mtu = tdb.tdb_mtu.load(Ordering::Relaxed);
+    mtu != 0 && len > mtu && tdb.tdb_mtutimeout.load(Ordering::Relaxed) > gettime()
+}
+
+/// The end of both sends: `m`, chopped into segments of `mss` bytes if that is given, else
+/// with its checksums done, goes through `tdb` a packet at a time. The first failure drops
+/// what is left and is counted once.
+pub(crate) fn ipsec_out_apply(
+    mut m: MbufBox,
+    tdb: &Tdb,
+    af: SaFamily,
+    encif: &'static Ifnet,
+    mss: Option<u32>,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
+    // Clear these -- they'll be set in the recursive invocation as needed.
+    m.m_flags().set(m.flags() & !(M_MCAST | M_BCAST));
+
+    let mut ml = MbufList::new();
+    let mut done = Ok(());
+    if let Some(mss) = mss {
+        done = tcp_softtso_chop(&mut ml, m, encif, mss);
+    } else {
+        let flags = &m.m_pkthdr().csum_flags;
+        flags.set(flags.get() & !M_TCP_TSO);
+        if af == AF_INET {
+            in_proto_cksum_out(&mut m, Some(encif));
+        } else {
+            in6_proto_cksum_out(&mut m, Some(encif));
+        }
+        ml_enqueue(&mut ml, m);
+    }
+
+    if done.is_ok() {
+        kernel_lock();
+        while let Some(m) = ml_dequeue(&mut ml) {
+            // Callee frees mbuf
+            done = ipsp_process_packet(m, tdb, i32::from(af), false, IPSP_DF_INHERIT, net);
+            if done.is_err() {
+                break;
+            }
+        }
+        kernel_unlock();
+    }
+
+    if done.is_err() {
+        ml_purge(&mut ml);
+        ipsec_out_dropped(tdb);
+    } else if mss.is_some() {
+        tcpstat_inc(TcpstatCounters::TcpsOutswtso);
+    }
+    done
+}
+
+/// An outgoing packet of `tdb` counted as dropped.
+pub(crate) fn ipsec_out_dropped(tdb: &Tdb) {
+    ipsecstat_inc(IpsecCounters::IpsecOdrops);
+    tdbstat_inc(tdb, TdbCounters::TdbOdrops);
+}
+
+/// The MTU `tdb` learnt stored in the host route to the packet's destination: `ro`'s if it is
+/// one, else what `clone` makes. `ro` is then looked up again in the table `rtableid`, for the
+/// next packet to find the route that knows. `Err`: `clone`'s, nothing stored.
+pub(crate) fn ipsec_out_pmtu<E>(
+    tdb: &Tdb,
+    ro: &mut Route,
+    rtableid: u32,
+    net: &NetHeld<'_>,
+    clone: impl FnOnce() -> Result<Option<PoolArc<Rtentry>>, E>,
+) -> Result<(), E> {
+    let mtu = tdb.tdb_mtu.load(Ordering::Relaxed);
+    if let Some(rt) = ro.rt().filter(|rt| rt.rt_flags.isset(RTF_HOST)) {
+        rt.rt_mtu().store(mtu, Ordering::Relaxed);
+    } else {
+        let Some(rt) = clone()? else {
+            return Ok(());
+        };
+        rt.rt_mtu().store(mtu, Ordering::Relaxed);
+    }
+    if ro.take_rt().is_some() {
+        ro.ro_tableid = rtableid;
+        ro.ro_rt = rtalloc(ro.dst(), RT_RESOLVE, rtableid, net);
+    }
+    Ok(())
+}
+
 /// What the tests of IPsec's output share, here and beside `ip_output` and `ip6_output`: an
 /// interface that keeps what is sent on it, SAs of a transform that changes a packet in a way
 /// a test can predict, and the calls under the locks the C makes them with.
@@ -599,26 +748,38 @@ pub(crate) mod testout {
 
     use hal::mem::malloc::M_NOWAIT;
     use hal::mem::pod;
-    use hal::mem::pool::PoolArc;
+    use hal::mem::pool::{PR_WAITOK, PoolArc};
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
     use sysdefs::base::errno::Errno;
+    use sysdefs::base::types::SaFamily;
     use sysdefs::net::if_::{IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_UP};
-    use sysdefs::net::socket::AF_INET;
+    use sysdefs::net::route::{
+        RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_GATEWAY, RTF_STATIC, RTF_UP, RTM_ADD,
+    };
+    use sysdefs::net::socket::{AF_INET, PF_KEY};
     use sysdefs::net::sockio::SIOCAIFADDR;
-    use sysdefs::netinet::in_::{InAddr, SockaddrIn};
-    use sysdefs::netinet::ip_ipsp::{SockaddrUnion, TdbIdent, XF_ESP};
+    use sysdefs::netinet::in_::{IPPROTO_ESP, InAddr, SockaddrIn};
+    use sysdefs::netinet::ip_ipsp::{
+        IPSP_DIRECTION_OUT, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap, SockaddrUnion, TdbIdent,
+        XF_ESP,
+    };
 
     use crate::net::if_::{IFNETLIST, if_alloc_sadl, test_ifnet_with};
-    use crate::net::if_var::{Ifnet, NetDriver};
+    use crate::net::if_enc::{ENC_CLONER, enc_getif};
+    use crate::net::if_var::{Cloner, Ifnet, NetDriver};
     use crate::net::ipsec_hooks::{
         AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE, UDPENCAP_PORT,
     };
     use crate::net::mbuf::{Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copyback, m_makespace};
     use crate::net::mbuf2::{m_tag_first, m_tag_get, m_tag_next, m_tag_prepend};
+    use crate::net::pf_hooks::testpf;
     use crate::net::proto::SockaddrView;
-    use crate::net::route::Rtentry;
-    use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, testipsec};
+    use crate::net::route::{RT_RESOLVE, RtAddrinfo, Rtentry, rt_plentosa, rtalloc, rtrequest};
+    use crate::net::rtable::SaCopy;
+    use crate::netinet::ip_ipsp::{IpoN, IpsecInit, IpsecPolicy, IpsecXform, Tdb, TdbN, testipsec};
+    use crate::netinet::ip_spd::{IPSEC_POLICY_POOL, ipsec_policy_insert};
+    use crate::netinet::ip_var::ip_mtudisc;
     use crate::netinet6::in6::sin6_of;
     use crate::netinet6::in6::tests::a6;
 
@@ -727,8 +888,11 @@ pub(crate) mod testout {
         IPCOMP_ENABLE.store(0, Ordering::Relaxed);
         UDPENCAP_ENABLE.store(1, Ordering::Relaxed);
         UDPENCAP_PORT.store(4500, Ordering::Relaxed);
-        FAIL.set(false);
+        ip_mtudisc.store(1, Ordering::Relaxed);
+        FAIL.set(None);
         calls();
+        seen();
+        testpf::answer(None);
         (t, g)
     }
 
@@ -761,6 +925,66 @@ pub(crate) mod testout {
         crate::netinet6::in6::tests::add(ifp, a6("2001:db8::1"), 64).expect("an address");
         let _ = d.take();
         (ifp, d)
+    }
+
+    /// `ifconfig enc<unit> create`.
+    pub(crate) fn enc(unit: u32) -> &'static Ifnet {
+        kernel_lock();
+        let made = ENC_CLONER.create(unit as i32);
+        kernel_unlock();
+        assert_eq!(made, Ok(()));
+        sending(|net| enc_getif(&net.reader(), 0, unit)).expect("the interface")
+    }
+
+    /// `route add -net <dst>/<plen> <gw>`: over the interface `gw` is on.
+    pub(crate) fn route_add(dst: &SockaddrUnion, plen: u32, gw: &SockaddrUnion) {
+        let mut mask = SaCopy::zeroed();
+        let mask = rt_plentosa(dst.sa_family(), Some(plen), &mut mask);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock's witness");
+        let near = rtalloc(view(gw), RT_RESOLVE, 0, &net).expect("the gateway is near");
+        let r = net.reader();
+        let mut info = RtAddrinfo::new();
+        info.rti_info[RTAX_DST] = Some(view(dst));
+        info.rti_info[RTAX_NETMASK] = mask;
+        info.rti_info[RTAX_GATEWAY] = Some(view(gw));
+        info.rti_ifa = near.ifa(&r);
+        info.rti_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC;
+        rtrequest(RTM_ADD, &mut info, 0, None, 0, &net).expect("a route");
+    }
+
+    /// `su` as the routing table takes a destination.
+    pub(crate) fn view(su: &SockaddrUnion) -> SockaddrView<'_> {
+        SockaddrView::new(su.sa_bytes()).expect("a socket address")
+    }
+
+    /// A policy of type `ty` for ESP to `gw`, for every packet of `af` sent.
+    pub(crate) fn policy(af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
+        let (mut addr, mut mask) = (SockaddrEncap::new(), SockaddrEncap::new());
+        for (sen, dir) in [(&mut addr, IPSP_DIRECTION_OUT), (&mut mask, 0xff)] {
+            sen.set_sen_len(SENT_LEN as u8);
+            sen.set_sen_family(PF_KEY);
+            if af == AF_INET {
+                sen.set_sen_type(SENT_IP4);
+                sen.set_sen_direction(dir);
+            } else {
+                sen.set_sen_type(SENT_IP6);
+                sen.set_sen_ip6_direction(dir);
+            }
+        }
+        let n = IpoN {
+            ipo_src: SockaddrUnion::new(),
+            ipo_dst: gw,
+            ipo_flags: 0,
+            ipo_type: ty,
+            ipo_sproto: IPPROTO_ESP as u8,
+            ipo_ids: None,
+        };
+        let ipo = IPSEC_POLICY_POOL
+            .get_homed(PR_WAITOK, || IpsecPolicy::new(addr, mask, 0, n))
+            .expect("a policy");
+        writing(|w| ipsec_policy_insert(w, ipo.clone())).expect("in the SPD");
+        ipo
     }
 
     /// The IPv6 address `a` as a `sockaddr_in6`.
@@ -815,8 +1039,10 @@ pub(crate) mod testout {
     std::thread_local! {
         /// The calls of `xf_output` on this thread: the SPI, `skip` and `protoff`.
         static CALLS: RefCell<Vec<(u32, i32, i32)>> = const { RefCell::new(Vec::new()) };
-        /// The next packet is refused, as by a transform out of crypto.
-        static FAIL: Cell<bool> = const { Cell::new(false) };
+        /// A packet is refused after so many, with this errno.
+        static FAIL: Cell<Option<(u32, Errno)>> = const { Cell::new(None) };
+        /// `csum_flags` and `m_flags` of the packets `xf_output` got on this thread.
+        static SEEN: RefCell<Vec<(u16, u16)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// The calls of the transform since the last call of this.
@@ -826,7 +1052,18 @@ pub(crate) mod testout {
 
     /// The transform refuses its next packet with `EINVAL`.
     pub(crate) fn refuse_next() {
-        FAIL.set(true);
+        refuse_after(0, Errno::EINVAL);
+    }
+
+    /// The transform refuses with `error` the packet after the next `n`.
+    pub(crate) fn refuse_after(n: u32, error: Errno) {
+        FAIL.set(Some((n, error)));
+    }
+
+    /// The checksum flags and the mbuf flags of the packets the transform got since the last
+    /// call of this.
+    pub(crate) fn seen() -> Vec<(u16, u16)> {
+        SEEN.with(|c| core::mem::take(&mut *c.borrow_mut()))
     }
 
     impl IpsecXform for Double {
@@ -872,8 +1109,14 @@ pub(crate) mod testout {
                 c.borrow_mut()
                     .push((u32::from_be(n.tdb_spi), skip, protoff));
             });
-            if FAIL.replace(false) {
-                return Err(Errno::EINVAL);
+            SEEN.with(|c| {
+                c.borrow_mut()
+                    .push((m.m_pkthdr().csum_flags.get(), m.flags()));
+            });
+            match FAIL.take() {
+                Some((0, error)) => return Err(error),
+                Some((n, error)) => FAIL.set(Some((n - 1, error))),
+                None => {}
             }
             let (mi, off) = m_makespace(&mut m, skip, 4).ok_or(Errno::ENOBUFS)?;
             assert!(pod::put(
@@ -902,18 +1145,26 @@ mod tests {
     // IPv6's extension headers (against a reference walk), the UDP encapsulation, the tag, the
     // counters and the routing domain of what is sent, IPComp's packets too short to
     // compress, bundles, who counts a failure, the size of an SA's headers and the MTU each
-    // SA of a packet learns.
+    // SA of a packet learns. Then the lookups and the sends of `ip_output.rs` and
+    // `ip6_output.rs`, each test over both: the loop detection, pf's say, the flags and
+    // checksums, the chop, the MTU of the path and the route that learns it.
 
+    use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_WAITOK;
     use hal::mem::pool::PoolArc;
+    use sysdefs::net::pfvar::PF_DROP;
+    use sysdefs::net::route::{RTF_DYNAMIC, RTV_MTU};
     use sysdefs::netinet::in_::{IPPROTO_IPIP, IPPROTO_IPV6, IPPROTO_TCP};
-    use sysdefs::netinet::ip_ipsp::IPSP_DF_OFF;
+    use sysdefs::netinet::ip_ipsp::{
+        IPSP_DENY, IPSP_DF_OFF, IPSP_IDENTITY_FQDN, IPSP_IPSEC_DONTACQ, SockaddrUnion,
+    };
 
     use super::testout::{
-        ADDED, bytes, calls, edit, idents, refuse_next, sa, sending, setup, su6, tag_done, wire,
-        writing,
+        ADDED, bytes, calls, edit, enc, idents, policy, refuse_after, refuse_next, route_add, sa,
+        seen, sending, setup, su6, tag_done, tag_ident, wire, writing,
     };
     use super::*;
     use crate::crypto::xform::{
@@ -922,14 +1173,25 @@ mod tests {
         enc_xform_3des as TDES, enc_xform_aes as AES, enc_xform_aes_gcm as GCM,
         enc_xform_null as NULL,
     };
-    use crate::net::mbuf::{M_COPYALL, M_DONTWAIT, MBUFPL, m_copym};
+    use crate::net::ipsec_hooks::{IpsecLevel, SpdError};
+    use crate::net::mbuf::{
+        M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT, MBUFPL, m_copyback, m_copym,
+    };
+    use crate::net::pf_hooks::testpf;
     use crate::netinet::ip_ah::AHCOUNTERS;
     use crate::netinet::ip_esp::ESPCOUNTERS;
     use crate::netinet::ip_input::tests::{cksum, header, packet};
     use crate::netinet::ip_ipcomp::IPCOMPCOUNTERS;
     use crate::netinet::ip_ipip::IPE4;
     use crate::netinet::ip_ipsp::testipsec::su;
-    use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, puttdb, tdb_bundle, tdb_delete};
+    use crate::netinet::ip_ipsp::{
+        IPSEC_COUNTERS, IpsecId, IpsecIdsNew, ipsp_ids_insert, ipsp_ids_lookup, puttdb, tdb_bundle,
+        tdb_delete,
+    };
+    use crate::netinet::ip_output::{ip_output_ipsec_lookup, ip_output_ipsec_send};
+    use crate::netinet::ip_spd::ipsec_delete_policy;
+    use crate::netinet::ip_var::ip_mtudisc;
+    use crate::netinet::tcp_var::TCPCOUNTERS;
     use crate::netinet6::in6::tests::a6;
     use crate::testutil::fail_pool;
 
@@ -1829,6 +2091,499 @@ mod tests {
             tdb_delete(w, &outer);
         });
         assert_eq!(adjust(&m, 1500), [0, 0, 0]);
+    }
+
+    // What `ip_output_ipsec_*` and `ip6_output_ipsec_*` share, asked of each.
+
+    type Send = fn(&Tdb, MbufBox, &mut Route, u32, bool, &NetHeld<'_>) -> Result<(), Errno>;
+    type Lookup =
+        fn(&Mbuf, Option<&IpsecLevel>, &NetHeld<'_>) -> Result<Option<PoolArc<Tdb>>, SpdError>;
+
+    /// One family's functions, and the addresses its tests use.
+    struct Side {
+        af: SaFamily,
+        us: SockaddrUnion,
+        gw: SockaddrUnion,
+        /// A host the gateway leads to, and the length of its network's prefix.
+        far: SockaddrUnion,
+        plen: u32,
+        /// The length of its header.
+        hlen: usize,
+        send: Send,
+        lookup: Lookup,
+    }
+
+    fn inet() -> Side {
+        Side {
+            af: AF_INET,
+            us: su(US),
+            gw: su(GW),
+            far: su(FAR),
+            plen: 24,
+            hlen: 20,
+            send: ip_output_ipsec_send,
+            lookup: |m, sl, net| ip_output_ipsec_lookup(m, 20, sl, 0, net),
+        }
+    }
+
+    impl Side {
+        /// A TCP packet from us to `dst` with `len` bytes of payload and, for IPv4, `IP_DF` if
+        /// `df`; its checksum is still to be done.
+        fn tcp(&self, dst: &SockaddrUnion, len: usize, df: bool) -> MbufBox {
+            let mut b = if self.af == AF_INET {
+                let dst = u32::from_be(dst.sin_addr().s_addr);
+                v4(dst, if df { IP_DF } else { 0 }, &[])
+            } else {
+                let mut b = vec![0x60, 0, 0, 0, 0, 0, IPPROTO_TCP as u8, 64];
+                b.extend_from_slice(&self.us.sin6_addr().s6_addr);
+                b.extend_from_slice(&dst.sin6_addr().s6_addr);
+                b
+            };
+            b.extend_from_slice(&[4, 210, 0, 80, 0, 0, 1, 0, 0, 0, 0, 7, 5 << 4, 0x10]);
+            b.extend_from_slice(&[0xff, 0xff, 0, 0, 0, 0]);
+            b.extend((0..len).map(|i| (i * 7) as u8));
+            let total = (b.len() - if self.af == AF_INET { 0 } else { 40 }) as u16;
+            let at = if self.af == AF_INET { 2 } else { 4 };
+            b[at..at + 2].copy_from_slice(&total.to_be_bytes());
+            let m = packet(&b, self.hlen + 20);
+            m.m_pkthdr().csum_flags.set(M_TCP_CSUM_OUT);
+            m
+        }
+
+        /// The packet inside what was sent through a tunnel of `testout`'s transform.
+        fn inner<'a>(&self, sent: &'a [u8]) -> &'a [u8] {
+            assert_eq!(sent[self.hlen..self.hlen + 4], ADDED);
+            &sent[self.hlen + 4..]
+        }
+
+        /// The TCP payload of `b`, whose checksum is right.
+        fn payload<'a>(&self, b: &'a [u8]) -> &'a [u8] {
+            let tcp = &b[self.hlen..];
+            let mut sum = b[if self.af == AF_INET { 12 } else { 8 }..self.hlen].to_vec();
+            sum.extend_from_slice(&(tcp.len() as u32).to_be_bytes());
+            sum.extend_from_slice(&(IPPROTO_TCP as u32).to_be_bytes());
+            sum.extend_from_slice(tcp);
+            if sum.len() % 2 == 1 {
+                sum.push(0);
+            }
+            assert_eq!(cksum(&sum), 0, "TCP's checksum");
+            &tcp[20..]
+        }
+
+        /// The route to `dst`, as `ip_output` has it when it calls the send.
+        fn route(&self, dst: &SockaddrUnion) -> Route {
+            let mut ro = Route::new();
+            sending(|net| {
+                let found = if self.af == AF_INET {
+                    let dst = dst.sin_addr().s_addr.to_ne_bytes();
+                    ro.mpath4(dst, None, 0, net).is_some()
+                } else {
+                    ro.mpath6(&dst.sin6_addr().s6_addr, None, 0, net).is_some()
+                };
+                assert!(found, "a route");
+            });
+            ro
+        }
+
+        /// The MTU of the host route to `dst`, if there is one.
+        fn learnt(&self, dst: &SockaddrUnion) -> Option<u32> {
+            let ro = self.route(dst);
+            let rt = ro.rt().expect("a route");
+            rt.rt_flags
+                .isset(RTF_HOST)
+                .then(|| rt.rt_mtu().load(Ordering::Relaxed))
+        }
+
+        fn send(&self, tdb: &Tdb, m: MbufBox, ro: &mut Route) -> Result<(), Errno> {
+            sending(|net| (self.send)(tdb, m, ro, 0, false, net))
+        }
+
+        /// An SA of ESP to `dst`, on enc0.
+        fn sa(&self, spi: u32, dst: &SockaddrUnion) -> PoolArc<Tdb> {
+            sa(spi, self.us, *dst, IPPROTO_ESP)
+        }
+    }
+
+    /// The SAs learnt `mtu`, to be believed for `secs` more.
+    fn learns(tdb: &Tdb, mtu: u32, secs: i64) {
+        tdb.tdb_mtu.store(mtu, Ordering::Relaxed);
+        tdb.tdb_mtutimeout
+            .store(gettime() + secs, Ordering::Relaxed);
+    }
+
+    fn dropped(tdb: &Tdb) -> (u64, u64) {
+        let own = tdb.counter(TdbCounters::TdbOdrops);
+        (ipsec(IpsecCounters::IpsecOdrops), own)
+    }
+
+    #[test]
+    fn pf_has_its_say_on_the_sa_s_interface() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            let tdb = side.sa(1, &side.gw);
+            edit(&tdb, |n| n.tdb_tap = 3);
+            let before = dropped(&tdb);
+            let mbufs = MBUFPL.nout();
+            let send = |fwd| {
+                let m = side.tcp(&side.gw, 100, true);
+                let mut ro = Route::new();
+                sending(|net| (side.send)(&tdb, m, &mut ro, 0, fwd, net))
+            };
+
+            assert_eq!(send(false), Err(Errno::EACCES), "no enc3");
+            enc(0);
+            assert_eq!(send(false), Err(Errno::EACCES), "enc0 is not it");
+            let encif = enc(3).if_index.get();
+
+            // What pf is asked, and that what it leaves is what goes on.
+            for (fwd, dir) in [(false, PF_OUT), (true, PF_FWD)] {
+                let family = side.af;
+                let at = side.hlen as i32 + 20;
+                testpf::answer(Some(Box::new(move |af, d, ifp, mut m| {
+                    assert_eq!((af, d, ifp.if_index.get()), (family, dir, encif));
+                    m_copyback(&mut m, at, &[0xee], M_DONTWAIT).expect("written");
+                    (PF_PASS, Some(m))
+                })));
+                assert_eq!(send(fwd), Ok(()));
+                // The transform's four bytes are before the TCP header.
+                assert_eq!(d.one().bytes[side.hlen + 4 + 20], 0xee);
+            }
+            for (verdict, left, want) in [
+                (PF_DROP, true, Err(Errno::EACCES)),
+                (PF_DROP, false, Err(Errno::EACCES)),
+                (PF_PASS, false, Ok(())),
+            ] {
+                testpf::answer(Some(Box::new(move |_, _, _, m| {
+                    (verdict, left.then_some(m))
+                })));
+                assert_eq!(send(false), want);
+                assert!(d.take().is_empty());
+            }
+            testpf::answer(None);
+            assert_eq!(MBUFPL.nout(), mbufs, "every packet freed");
+            assert_eq!(dropped(&tdb), before, "none of these is counted");
+        }
+    }
+
+    #[test]
+    fn what_goes_through_is_ready_for_the_transform() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let tdb = side.sa(1, &side.gw);
+            for (mtudisc, df) in [(1, true), (1, false), (0, true)] {
+                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                let m = side.tcp(&side.far, 101, df);
+                m.m_flags().set(m.flags() | M_BCAST | M_MCAST);
+                let ph = m.m_pkthdr();
+                ph.csum_flags.set(ph.csum_flags.get() | M_TCP_TSO);
+                ph.ph_mss.set(1200);
+                assert_eq!(side.send(&tdb, m, &mut side.route(&side.far)), Ok(()));
+
+                // The SA has no MTU yet: the packet is not chopped, nor asks for it below.
+                let [(csum, flags)] = seen()[..] else {
+                    std::panic!("one packet");
+                };
+                assert_eq!(csum & (M_TCP_TSO | M_TCP_CSUM_OUT), 0);
+                assert_eq!(flags & (M_BCAST | M_MCAST), 0);
+                // IPv6 has no `IP_DF`: it is never to be fragmented on the way.
+                let whole = mtudisc != 0 && (df || side.af == AF_INET6);
+                assert_eq!(csum & M_IPV6_DF_OUT != 0, whole);
+                let sent = d.one();
+                let got = side.payload(side.inner(&sent.bytes));
+                assert!(got.iter().enumerate().all(|(i, b)| *b == (i * 7) as u8));
+                assert_eq!(got.len(), 101);
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_send_is_chopped_for_an_sa_that_knows_its_mtu() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(9000);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let tdb = side.sa(1, &side.gw);
+            let outswtso = || TCPCOUNTERS.read()[TcpstatCounters::TcpsOutswtso as usize];
+            let send = |mss| {
+                let m = side.tcp(&side.far, 1400, true);
+                let ph = m.m_pkthdr();
+                ph.csum_flags.set(ph.csum_flags.get() | M_TCP_TSO);
+                ph.ph_mss.set(mss);
+                let mut ro = side.route(&side.far);
+                let before = outswtso();
+                let r = side.send(&tdb, m, &mut ro);
+                (r, outswtso() - before)
+            };
+            let sizes = || {
+                let sent = d.take();
+                let sizes = sent
+                    .iter()
+                    .map(|s| side.payload(side.inner(&s.bytes)).len());
+                sizes.collect::<Vec<_>>()
+            };
+
+            // The segment's size alone decides, not the headers it will have.
+            learns(&tdb, 600, 60);
+            assert_eq!(send(600), (Ok(()), 1));
+            assert_eq!(sizes(), [600, 600, 200]);
+            assert_eq!(send(601), (Err(Errno::EMSGSIZE), 0), "too large a segment");
+            learns(&tdb, 600, 0);
+            assert_eq!(send(601), (Ok(()), 0), "what it learnt is too old");
+            assert_eq!(sizes(), [1400]);
+            assert_eq!(send(600), (Ok(()), 1), "but good to chop by");
+            assert_eq!(sizes(), [600, 600, 200]);
+
+            // The second segment refused: the first is gone, the third dropped, one count.
+            let before = dropped(&tdb);
+            let mbufs = MBUFPL.nout();
+            refuse_after(1, Errno::ENOBUFS);
+            assert_eq!(send(600), (Err(Errno::ENOBUFS), 0));
+            assert_eq!(sizes(), [600]);
+            assert_eq!(dropped(&tdb), (before.0 + 1, before.1 + 1));
+            assert_eq!(MBUFPL.nout(), mbufs);
+
+            // A packet that is no TCP segment cannot be chopped.
+            let mut m = side.tcp(&side.far, 1400, true);
+            let ph = m.m_pkthdr();
+            ph.csum_flags.set(ph.csum_flags.get() | M_TCP_TSO);
+            ph.ph_mss.set(600);
+            let proto = if side.af == AF_INET { 9 } else { 6 };
+            m_copyback(&mut m, proto, &[IPPROTO_ESP as u8], M_DONTWAIT).expect("written");
+            let r = side.send(&tdb, m, &mut Route::new());
+            assert!(r.is_err() && d.take().is_empty(), "{r:?}");
+            assert_eq!(dropped(&tdb), (before.0 + 2, before.1 + 2));
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+    }
+
+    #[test]
+    fn a_packet_larger_than_the_path_is_told_so() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let tdb = side.sa(1, &side.gw);
+            // An SA the packet went through before: it learns too.
+            let inner = sa(2, side.us, side.gw, IPPROTO_AH);
+            edit(&inner, |n| n.tdb_authalgxform = Some(&SHA1));
+            writing(|w| puttdb(w, &inner));
+            let len = 700 + side.hlen + 20;
+            let mtu = len as u32;
+            let before = dropped(&tdb);
+            let mbufs = MBUFPL.nout();
+
+            // The administrator's switch, IP_DF, the MTU learnt and for how long; whether the
+            // packet goes on.
+            for (mtudisc, df, mtu, secs, goes) in [
+                (1, true, 0, 60, true),
+                (1, true, mtu, 60, true),
+                (1, true, mtu - 1, 0, true),
+                (0, true, mtu - 1, 60, true),
+                (1, false, mtu - 1, 60, side.af == AF_INET),
+                (1, true, mtu - 1, 60, false),
+            ] {
+                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                learns(&tdb, mtu, secs);
+                inner.tdb_mtu.store(0, Ordering::Relaxed);
+                let mut m = side.tcp(&side.far, 700, df);
+                tag_done(&mut m, &inner);
+                let r = side.send(&tdb, m, &mut side.route(&side.far));
+                let told = inner.tdb_mtu.load(Ordering::Relaxed);
+                if goes {
+                    assert_eq!((r, d.take().len(), told), (Ok(()), 1, 0));
+                } else {
+                    assert_eq!((r, d.take().len()), (Err(Errno::EMSGSIZE), 0));
+                    assert_eq!(told, mtu - 24, "less its own header");
+                }
+            }
+            assert_eq!(side.learnt(&side.far), Some(mtu - 1));
+            assert_eq!(dropped(&tdb), before, "not a drop");
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+    }
+
+    #[test]
+    fn the_host_route_learns_the_sa_s_mtu() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let tdb = side.sa(1, &side.gw);
+            let too_large = |mtu, ro: &mut Route| {
+                learns(&tdb, mtu, 60);
+                let m = side.tcp(&side.far, 1000, true);
+                assert_eq!(side.send(&tdb, m, ro), Err(Errno::EMSGSIZE));
+            };
+            assert_eq!(side.learnt(&side.far), None, "only its network's");
+
+            // Without a route of its own the caller gets none; the table gets it.
+            let mut none = Route::new();
+            too_large(900, &mut none);
+            assert!(none.rt().is_none());
+            assert_eq!(side.learnt(&side.far), Some(900));
+
+            // The host route in hand is used, and looked up again.
+            let mut ro = side.route(&side.far);
+            let host = ro.rt().map(core::ptr::from_ref);
+            too_large(800, &mut ro);
+            assert_eq!(ro.rt().map(core::ptr::from_ref), host);
+            assert_eq!(side.learnt(&side.far), Some(800));
+
+            // docs/OPENBSD_BUGS.md row 706, kept: whoever locked its MTU.
+            let rt = ro.rt().expect("the host route");
+            rt.rt_locks().set(rt.rt_locks().get() | RTV_MTU);
+            too_large(700, &mut ro);
+            assert_eq!(side.learnt(&side.far), Some(700));
+
+            // A route in hand to more than the host: another is made, and it is in hand.
+            let mut other = side.far;
+            let last = other.sa_len() as usize - if side.af == AF_INET { 9 } else { 5 };
+            other.as_bytes_mut()[last] ^= 0x40;
+            let mut ro = side.route(&other);
+            assert!(!ro.rt().expect("a route").rt_flags.isset(RTF_HOST));
+            learns(&tdb, 600, 60);
+            let m = side.tcp(&other, 1000, true);
+            assert_eq!(side.send(&tdb, m, &mut ro), Err(Errno::EMSGSIZE));
+            let rt = ro.rt().expect("a route");
+            assert!(rt.rt_flags.isset(RTF_HOST | RTF_DYNAMIC));
+            assert_eq!(rt.rt_mtu().load(Ordering::Relaxed), 600);
+
+            // The packet was small enough, but did not go through further on.
+            learns(&tdb, 650, 0);
+            for (mtudisc, error, want) in [
+                (1, Errno::ENOBUFS, 600),
+                (0, Errno::EMSGSIZE, 600),
+                (1, Errno::EMSGSIZE, 650),
+            ] {
+                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                refuse_after(0, error);
+                let m = side.tcp(&other, 1000, true);
+                assert_eq!(side.send(&tdb, m, &mut ro), Err(error));
+                assert_eq!(side.learnt(&other), Some(want), "{mtudisc} {error:?}");
+            }
+            assert!(d.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_sa_to_the_host_itself_leaves_its_route_alone() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let tdb = side.sa(1, &side.far);
+            let mut ro = side.route(&side.far);
+            let send = |ro: &mut Route| {
+                let m = side.tcp(&side.far, 1000, true);
+                assert_eq!(side.send(&tdb, m, ro), Err(Errno::EMSGSIZE));
+                side.learnt(&side.far)
+            };
+            learns(&tdb, 900, 60);
+            assert_eq!(send(&mut ro), None);
+            // docs/OPENBSD_BUGS.md row 707, kept: but not when it is the way on that is too
+            // small, for IPv6.
+            learns(&tdb, 900, 0);
+            refuse_after(0, Errno::EMSGSIZE);
+            let want = (side.af == AF_INET6).then_some(900);
+            assert_eq!(send(&mut ro), want);
+            assert!(d.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_sa_is_applied_once_to_a_packet() {
+        for side in sides() {
+            let _g = setup();
+            let _ = wire(1500);
+            let ask = |m: &Mbuf, sl: Option<&IpsecLevel>| {
+                let r = sending(|net| (side.lookup)(m, sl, net));
+                r.map(|t| t.map(|t| u32::from_be(sending(|net| t.n.get(&net.reader()).tdb_spi))))
+            };
+            let m = side.tcp(&side.gw, 100, true);
+            assert!(matches!(ask(&m, None), Ok(None)), "no policy");
+
+            let ipo = policy(side.af, IPSP_IPSEC_DONTACQ, side.gw);
+            assert!(matches!(ask(&m, None), Err(SpdError::Drop)), "no SA yet");
+            let tdb = side.sa(9, &side.gw);
+            writing(|w| puttdb(w, &tdb));
+            assert!(matches!(ask(&m, None), Ok(Some(9))));
+
+            // The tag of another SA, by each thing that makes it another, changes nothing.
+            let id = sending(|net| tdb.ident(tdb.n.get(&net.reader())));
+            let mut dst = id.dst;
+            dst.as_bytes_mut()[3] ^= 1; // the port
+            for other in [
+                TdbIdent { spi: !id.spi, ..id },
+                TdbIdent {
+                    proto: IPPROTO_AH as u8,
+                    ..id
+                },
+                TdbIdent { rdomain: 1, ..id },
+                TdbIdent { dst, ..id },
+            ] {
+                let mut m = side.tcp(&side.gw, 100, true);
+                tag_ident(&mut m, &other);
+                assert!(matches!(ask(&m, None), Ok(Some(9))));
+                // Its own does, wherever it is.
+                tag_ident(&mut m, &id);
+                tag_ident(&mut m, &other);
+                assert!(matches!(ask(&m, None), Ok(None)));
+            }
+            let held = PoolArc::count(&tdb);
+            assert!(matches!(ask(&m, None), Ok(Some(9))));
+            assert_eq!(PoolArc::count(&tdb), held, "no reference is kept");
+
+            // A policy to deny is an error.
+            assert_eq!(writing(|w| ipsec_delete_policy(w, &ipo)), Ok(()));
+            policy(side.af, IPSP_DENY, side.gw);
+            let denied = ask(&m, None);
+            assert!(matches!(denied, Err(SpdError::Errno(Errno::EHOSTUNREACH))));
+        }
+    }
+
+    #[test]
+    fn a_flow_s_identities_choose_the_sa() {
+        let _g = setup();
+        let _ = wire(1500);
+        let ids = |name: &[u8]| {
+            let id = |name| IpsecId::new(IPSP_IDENTITY_FQDN, name, M_WAITOK).expect("an identity");
+            let pair = IpsecIdsNew {
+                id_local: id(b"us"),
+                id_remote: id(name),
+            };
+            ipsp_ids_insert(pair, M_WAITOK).expect("a pair")
+        };
+        let pairs = [ids(b"a"), ids(b"b")];
+        policy(AF_INET, IPSP_IPSEC_DONTACQ, su(GW));
+        for (spi, ids) in (1..).zip(&pairs) {
+            let tdb = esp4(spi);
+            edit(&tdb, |n| n.tdb_ids = ipsp_ids_lookup(ids.id_flow()));
+            writing(|w| puttdb(w, &tdb));
+        }
+        let m = inet().tcp(&su(GW), 100, true);
+        let flows = pairs.each_ref().map(|p| p.id_flow());
+        for (flow, want) in [(flows[1], 2), (flows[0], 1), (flows[1], 2)] {
+            let spi = sending(|net| {
+                let t = ip_output_ipsec_lookup(&m, 20, None, flow, net);
+                let spi = t.map(|t| t.map(|t| u32::from_be(t.n.get(&net.reader()).tdb_spi)));
+                spi.expect("a verdict")
+            });
+            assert_eq!(spi, Some(want));
+        }
+        // Their last reference arms a timeout, and the wheel is the other tests' too.
+        core::mem::forget(pairs);
+    }
+
+    fn sides() -> [Side; 1] {
+        [inet()]
     }
 
     #[test]
