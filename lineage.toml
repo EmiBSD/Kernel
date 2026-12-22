@@ -12949,6 +12949,23 @@ kind = "dropped"
 reason = "the drop of the guard Pkpcb::keylock returns (LockedPcb)"
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2_sa.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, DELETE, FLUSH and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; FLUSH of every type (the policies first, run C) and new SAs of type AH and IPComp (their switches, N8.6c2c) are visible unported! arms"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
+native = ["sadb_x_getsproto"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_getspi", "pfkeyv2_delete", "pfkeyv2_flush", "pfkeyv2_grpspis"]
+kind = "split"
+
+[[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
