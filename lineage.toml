@@ -15546,6 +15546,97 @@ native = ["PfTagTable::tag_unref", "sys/bsd/net/pf_ioctl.rs::tag_unref"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/net/pf/pd.rs"
+crate = "kernel"
+lz = ["sys/net/pfvar_priv.rs", "sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5e run 1 (unwired until N8.7): struct pf_pdesc with its pointers as locations (PfLoc: the header copy, the packet, the quoted IP header's copy inside the descriptor), its header union an enum read through bytes, m owned, kif borrowed and optional (pflog describes a packet with none); pf_pull_hdr, pf_find_tcpopt and pf_pkt_hash over slices; reason_set and pf_aneq, the C's REASON_SET and PF_ANEQ"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_ptr"
+native = ["PfPdesc::at", "PfPdesc::at_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::loc_ptr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_aligned"
+native = []
+kind = "dropped"
+reason = "a location resolves to bytes, which have no alignment; the unaligned patches choose their path by the offset's parity alone (cksum.rs, Deviations)"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::ld_addr_n"
+native = []
+kind = "dropped"
+reason = "ld_addr reads the bytes of the descriptor's family, which every caller asked for"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::hdr_bytes"
+native = ["PfPdescHdr::bytes_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::hdr_bytes"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdescHdr::zeroed"
+native = []
+kind = "dropped"
+reason = "PfPdescHdr's Default is the header not pulled yet"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::new"
+native = []
+kind = "dropped"
+reason = "PfPdesc's Default is the C's memset"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::udp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::udp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6_mut"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::mld"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::mld"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::nd_ns"
+native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::nd_ns"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]

@@ -20,6 +20,7 @@
 //! beside `bsd`'s running pf and reached by nothing outside this directory until N8.7's flip
 //! (docs/SCAFFOLDING.md).
 
+pub mod pd;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod state;
