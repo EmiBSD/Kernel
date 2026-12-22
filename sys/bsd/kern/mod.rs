@@ -79,7 +79,6 @@ pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
 pub use crate::sys::timeout as kern_timeout;
-pub mod kern_unveil;
 pub mod kern_xxx;
 #[forbid(unsafe_code)]
 pub mod pipe_glue;

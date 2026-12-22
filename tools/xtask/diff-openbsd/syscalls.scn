@@ -101,3 +101,19 @@ $ difftest syscalls pledgedev
 $ difftest syscalls execlim
 ! cd /
 ! rm -rf /mnt/exec
+
+## unveil
+# unveil(2) (N8.9a), recorded before N8 moves kern_unveil: each case in a child, so its
+# unveils end with it. For each path the answer of open(2) for reading and for writing, of
+# stat(2) and of access(2) with X_OK (the files are 0755 and root asks, so ENOENT and EACCES
+# are unveil's alone): the regress's sixteen permission strings, a directory and what is
+# outside it, `..` below and above it, symbolic links into and out of it, names with their
+# own permissions, a path unveiled twice, a directory interposed between two others, the
+# errors, the 129th name (E2BIG), the lock (EPERM), kern.proc's two flags, fork(2), execve(2)
+# with and without exec promises, realpath(3) and chroot(2). A set of its own at the end, so
+# no step id of expected.toml moves.
+! mkdir /mnt/unveil
+! cd /mnt/unveil
+$ difftest syscalls unveil
+! cd /
+! rm -rf /mnt/unveil

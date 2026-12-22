@@ -37,6 +37,7 @@
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/queue.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -3760,6 +3761,337 @@ t_execlim(void)
 	R("execve script through a script", execve("outer", argv, envp));
 }
 
+/*
+ * unveil(2) (kern_unveil.c and its hooks in vfs_lookup.c; N8.9a, before the
+ * code moves). Every case runs in a child, so its unveils end with it. In an
+ * empty, writable directory, as root:
+ *
+ *	d1/ f g sub/ sub/s out -> ../d2/f	d2/ f in -> ../d1/f
+ *
+ * uv_try prints the four ways of asking for a path: open(2) for reading and
+ * for writing, stat(2) and access(2) with X_OK (root's own checks pass, the
+ * files being 0755), so EACCES and ENOENT below are unveil's alone.
+ */
+static void
+uv_ok(const char *what, int r)
+{
+	if (r == -1)
+		printf(" %s=%s", what, ename(errno));
+	else
+		printf(" %s=ok", what);
+}
+
+static void
+uv_try(const char *path)
+{
+	struct stat st;
+	int fd;
+
+	printf("%s:", path);
+	fd = open(path, O_RDONLY);
+	uv_ok("r", fd);
+	if (fd != -1)
+		close(fd);
+	fd = open(path, O_WRONLY);
+	uv_ok("w", fd);
+	if (fd != -1)
+		close(fd);
+	uv_ok("stat", stat(path, &st));
+	uv_ok("x", access(path, X_OK));
+	printf("\n");
+}
+
+/* The regress's access.c: each permission string against each access(2) mode. */
+static void
+uv_access(void)
+{
+	static const char *const perms[] = { "", "r", "w", "x", "c", "rw", "rx",
+	    "rc", "wx", "wc", "xc", "rwx", "rwc", "rxc", "wxc", "rwxc" };
+	char name[16];
+	size_t i;
+
+	R("unveil / rwxc", unveil("/", "rwxc"));
+	for (i = 0; i < sizeof(perms) / sizeof(perms[0]); i++) {
+		snprintf(name, sizeof(name), "p%s", perms[i]);
+		write_file(name, 0755, "");
+		if (unveil(name, perms[i]) == -1)
+			printf("unveil %s: -1 %s\n", name, ename(errno));
+		printf("%s:%s%s%s%s\n", perms[i],
+		    access(name, R_OK) == 0 ? "R" : "",
+		    access(name, W_OK) == 0 ? "W" : "",
+		    access(name, X_OK) == 0 ? "X" : "",
+		    access(name, F_OK) == 0 ? "F" : "");
+	}
+}
+
+/* A directory: what is in it, what is not, and the way up. */
+static void
+uv_dir(void)
+{
+	struct statfs sf;
+
+	R("unveil d1 r", unveil("d1", "r"));
+	uv_try("d1");
+	uv_try("d1/f");
+	uv_try("d1/sub/s");
+	uv_try("d1/none");
+	uv_try("d2");
+	uv_try("d2/f");
+	uv_try("d2/none");
+	uv_try(".");
+	uv_try("/");
+	uv_try("/etc/passwd");
+	uv_try("d1/..");
+	uv_try("d1/../d1/f");
+	uv_try("d1/../d2/f");
+	uv_try("d1/sub/..");
+	uv_try("d1/sub/../../d1/g");
+	uv_try("d1/f/");
+	uv_try("d1//sub/./s");
+	uv_try("d1/out");
+	uv_try("d2/in");
+	R("open O_CREAT in d1", open("d1/new", O_CREAT | O_WRONLY, 0644));
+	R("open O_CREAT in d2", open("d2/new", O_CREAT | O_WRONLY, 0644));
+	R("mkdir in d1", mkdir("d1/nd", 0755));
+	R("unlink in d1", unlink("d1/g"));
+	R("unlink in d2", unlink("d2/f"));
+	R("rename out of d1", rename("d1/g", "d2/g"));
+	R("chdir d2", chdir("d2"));
+	R("chdir d1/sub", chdir("d1/sub"));
+	uv_try("s");
+	uv_try("../f");
+	uv_try("../../d2/f");
+	uv_try("../..");
+	R("statfs of a hidden directory", statfs("/etc", &sf));
+}
+
+/* Names: the directory itself stays hidden, a name has its own permissions. */
+static void
+uv_names(void)
+{
+	R("unveil d1/f r", unveil("d1/f", "r"));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	uv_try("d2/in");
+	R("unveil d1/f x", unveil("d1/f", "x"));
+	uv_try("d1/f");
+	R("unveil d1/f rw", unveil("d1/f", "rw"));
+	uv_try("d1/f");
+	R("unlink without c", unlink("d1/f"));
+	R("unveil d1/new c", unveil("d1/new", "c"));
+	R("create with c alone", open("d1/new", O_CREAT | O_WRONLY, 0644));
+	R("unveil d1/new wc", unveil("d1/new", "wc"));
+	OK("create with wc", open("d1/new", O_CREAT | O_WRONLY, 0644) != -1);
+	R("read it with wc", open("d1/new", O_RDONLY));
+	R("unlink with wc", unlink("d1/new"));
+	/* The directory after its name: the name keeps its own permissions. */
+	R("unveil d1 r", unveil("d1", "r"));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	R("unveil d1 empty", unveil("d1", ""));
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d1");
+	uv_try("d1/sub/s");
+}
+
+/* Covers: a directory interposed between two others, and one hidden again. */
+static void
+uv_covers(void)
+{
+	R("unveil . r", unveil(".", "r"));
+	R("unveil d1/sub/s rw", unveil("d1/sub/s", "rw"));
+	uv_try("d1/sub");
+	uv_try("d1/sub/s");
+	R("unveil d1 rx", unveil("d1", "rx"));
+	uv_try("d1/sub");
+	uv_try("d1/sub/..");
+	uv_try("d1/sub/../..");
+	uv_try("d2/f");
+	R("unveil d1 empty", unveil("d1", ""));
+	uv_try("d1/sub");
+	uv_try("d1/sub/s");
+	uv_try("d1/g");
+	uv_try("d1/..");
+}
+
+static void
+uv_flags(const char *what)
+{
+	int mib[6] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid(),
+	    sizeof(struct kinfo_proc), 1 };
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+
+	if (sysctl(mib, 6, &kp, &len, NULL, 0) == -1)
+		printf("%s: -1 %s\n", what, ename(errno));
+	else
+		printf("%s:%s%s\n", what,
+		    kp.p_eflag & EPROC_UNVEIL ? " unveiled" : "",
+		    kp.p_eflag & EPROC_LKUNVEIL ? " locked" : "");
+}
+
+/* The arguments, the limits and the lock. */
+static void
+uv_limits(void)
+{
+	char name[32];
+	int i, r;
+
+	uv_flags("kern.proc before");
+	R("unveil bad permission", unveil("d1", "rq"));
+	R("unveil five permissions", unveil("d1", "rwxcr"));
+	R("unveil empty path", unveil("", "r"));
+	R("unveil NULL path", unveil(NULL, "r"));
+	R("unveil NULL permissions", unveil("d1", NULL));
+	R("unveil in a missing directory", unveil("none/x", "r"));
+	R("unveil under a file", unveil("d1/f/x", "r"));
+	uv_flags("kern.proc after the errors");
+	for (i = 0, r = 0; i < 128 && r == 0; i++) {
+		snprintf(name, sizeof(name), "d1/n%03d", i);
+		r = unveil(name, "rwc");
+	}
+	printf("names unveiled: %d\n", r == 0 ? i : i - 1);
+	R("unveil a 129th name", unveil("d1/n128", "r"));
+	R("unveil the first name again", unveil("d1/n000", "r"));
+	R("unveil a directory after 128 names", unveil("d2", "r"));
+	uv_flags("kern.proc unveiled");
+	R("unveil NULL NULL", unveil(NULL, NULL));
+	R("unveil after the lock", unveil("d1", "r"));
+	R("unveil bad permission after the lock", unveil("d1", "rq"));
+	R("unveil NULL NULL again", unveil(NULL, NULL));
+	uv_flags("kern.proc locked");
+}
+
+static void
+uv_grandchild(void)
+{
+	uv_try("d1/f");
+	uv_try("d1/g");
+	uv_try("d2/f");
+	R("unveil in the child", unveil("d2", "r"));
+	uv_try("d2/f");
+	uv_flags("kern.proc of the child");
+}
+
+/* fork(2): the child has the parent's unveils, and its lock; its own are its own. */
+static void
+uv_fork(void)
+{
+	R("unveil d1/f r", unveil("d1/f", "r"));
+	R("unveil d1/sub r", unveil("d1/sub", "r"));
+	in_child("child of an unveiled process", uv_grandchild);
+	uv_try("d2/f");
+	R("unveil NULL NULL", unveil(NULL, NULL));
+	in_child("child of a locked process", uv_grandchild);
+}
+
+static void
+uv_exec(const char *execpromises, const char *perm, const char *file)
+{
+	char *argv[] = { "cat", (char *)file, NULL };
+	char *envp[] = { NULL };
+
+	R("unveil /bin/cat", unveil("/bin/cat", perm));
+	R("unveil d1 r", unveil("d1", "r"));
+	if (execpromises != NULL)
+		R("pledge", pledge("stdio rpath exec", execpromises));
+	/* cat(1)'s own message would go to the same place: only its result is printed. */
+	close(STDERR_FILENO);
+	fflush(stdout);
+	execve("/bin/cat", argv, envp);
+	printf("execve: -1 %s\n", ename(errno));
+	fflush(stdout);
+	_exit(9);
+}
+
+static void
+uv_exec_plain(void)
+{
+	uv_exec(NULL, "x", "d2/f");
+}
+
+static void
+uv_exec_rw(void)
+{
+	uv_exec(NULL, "rw", "d1/f");
+}
+
+static void
+uv_exec_hidden(void)
+{
+	uv_exec("stdio rpath", "x", "d2/f");
+}
+
+static void
+uv_exec_shown(void)
+{
+	uv_exec("stdio rpath", "x", "d1/f");
+}
+
+static void
+uv_realpath(void)
+{
+	char buf[PATH_MAX], *p;
+
+	R("unveil d1 r", unveil("d1", "r"));
+	p = realpath("d1/sub/../f", buf);
+	printf("realpath d1/sub/../f: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+	p = realpath("d2/f", buf);
+	printf("realpath d2/f: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+	p = realpath("d2/in", buf);
+	printf("realpath d2/in: %s\n", p == NULL ? ename(errno) :
+	    strrchr(p, '/'));
+}
+
+/* A chroot(2)ed process: its root is where the walks up stop. */
+static void
+uv_chroot(void)
+{
+	R("chroot d1", chroot("d1"));
+	R("chdir /", chdir("/"));
+	R("unveil /sub r", unveil("/sub", "r"));
+	uv_try("/sub/s");
+	uv_try("/sub/..");
+	uv_try("/f");
+	uv_try("/");
+	R("unveil / empty", unveil("/", ""));
+	uv_try("/f");
+	uv_try("/sub/s");
+	uv_try("/..");
+}
+
+static void
+t_unveil(void)
+{
+	section("unveil");
+	mkdir("d1", 0755);
+	mkdir("d1/sub", 0755);
+	mkdir("d2", 0755);
+	write_file("d1/f", 0755, "d1/f\n");
+	write_file("d1/g", 0755, "d1/g\n");
+	write_file("d1/sub/s", 0755, "d1/sub/s\n");
+	write_file("d2/f", 0755, "d2/f\n");
+	symlink("../d2/f", "d1/out");
+	symlink("../d1/f", "d2/in");
+	in_child("unveil access", uv_access);
+	in_child("unveil directory", uv_dir);
+	in_child("unveil names", uv_names);
+	in_child("unveil covers", uv_covers);
+	in_child("unveil limits", uv_limits);
+	in_child("unveil fork", uv_fork);
+	in_child("unveil exec", uv_exec_plain);
+	in_child("unveil exec without x", uv_exec_rw);
+	in_child("unveil exec with promises, hidden", uv_exec_hidden);
+	in_child("unveil exec with promises, shown", uv_exec_shown);
+	in_child("unveil realpath", uv_realpath);
+	in_child("unveil chroot", uv_chroot);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -3790,6 +4122,7 @@ static const struct {
 	{ "pfkey", t_pfkey },
 	{ "pledgedev", t_pledgedev },
 	{ "execlim", t_execlim },
+	{ "unveil", t_unveil },
 };
 
 /*

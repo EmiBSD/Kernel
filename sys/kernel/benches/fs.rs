@@ -240,6 +240,20 @@
 //!   every allocation a fresh page and never uses one again, so the allocations cost more
 //!   here than the loader's own work, and the file is read through `vn_rdwr`.
 //!
+//! N8.9a's row, unveil(2)'s checks of a path lookup, on a thread of its own over the test file
+//! system (its "before" is `bsd`'s `legacy_sec` bench at the parent commit, over tmpfs):
+//! - `namei.unveil-3`: for the relative path `a/b/c` from `/u` (`c` a regular file), with four
+//!   unveils (`/x` "rw", `/y` "rwc", `/z` "x" and `/u` "r", in that order), what `namei` asks
+//!   of unveil for a read, in its order (`vfs_lookup.c:221-222`, `:583`):
+//!   `unveil_start_relative` at `/u` and the start directory's `unveil_check_component` at
+//!   `/u`, one `unveil_check_component` per component before its lookup (at `/u`, `/u/a` and
+//!   `/u/a/b`), then `unveil_check_final` with `c` and its directory. The vnodes are looked up
+//!   once, before the unveils, and the `Nameidata` is made once (each op sets its match
+//!   again). The C (`kern_unveil.c`): `unveil_lookup` is a linear walk of the process's
+//!   unveils for a vnode with some (`/u`, the fourth: four steps) and none for one without
+//!   (`v_uvcount == 0`), no allocation. Ten million ops a sample: at one million the release
+//!   samples were 18 % apart.
+//!
 //! The doubles' pools recycle their items (`testutil::set_pool_recycle`, D-N5.5b-5; until
 //! N5.5b3 a copy of `proc.rs`'s recycling backend here): the doubles' pool otherwise hands out
 //! a fresh zeroed page per item and never takes one back, which timed the host's `malloc` and
@@ -728,6 +742,9 @@ fn measure_seq(mut f: impl FnMut() -> Duration) -> ((f64, f64, f64), Vec<f64>) {
 /// N8.9b's row: the ELF loader over a file.
 const EXEC_MAKECMDS: &str = "exec.elf-makecmds";
 
+/// N8.9a's row: unveil(2)'s checks of a lookup.
+const NAMEI_UNVEIL: &str = "namei.unveil-3";
+
 /// The control row printed with `vref.vrele` (not in `names`: it runs only beside it).
 const VREF_SPREAD: &str = "vref.vrele.spread4";
 
@@ -857,6 +874,7 @@ fn main() {
         #[cfg(feature = "nfsserver")]
         "nfs.srv.read.8k",
         EXEC_MAKECMDS,
+        NAMEI_UNVEIL,
     ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
@@ -1452,6 +1470,11 @@ fn main() {
     std::thread::scope(|s| {
         s.spawn(|| exec_row(&wanted, &report));
     });
+
+    // N8.9a's row: unveil(2)'s checks, on a thread of its own.
+    std::thread::scope(|s| {
+        s.spawn(|| unveil_row(&wanted, &report));
+    });
 }
 
 /// N8.9b's row (the module's docs): the ELF loader over a file of the test file system.
@@ -1489,6 +1512,79 @@ fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
         }),
     );
     kernel::testutil::set_copy_kernel(false);
+}
+
+/// N8.9a's row (the module's docs): what a lookup three components under an unveiled
+/// directory asks of unveil(2).
+fn unveil_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
+    use kernel::fs::namei::{Nameidata, UNVEIL_READ, UNVEIL_WRITE};
+    use kernel::fs::testfs::{Kind, ROOT, test_thread, tree_add, unveil};
+    use kernel::fs::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
+
+    /// What `measure` divides by, this many times over in a sample.
+    const MANY: u32 = 500;
+
+    if !wanted(NAMEI_UNVEIL) {
+        return;
+    }
+    let (_memory, p) = test_thread();
+    kernel::testutil::set_file_log(false);
+    let u = tree_add(b"u", ROOT, Kind::Dir, None);
+    let a = tree_add(b"a", u, Kind::Dir, None);
+    let b = tree_add(b"b", a, Kind::Dir, None);
+    tree_add(b"c", b, Kind::Reg, None);
+    for name in [b"x", b"y", b"z"] {
+        tree_add(name, ROOT, Kind::Dir, None);
+    }
+    // The vnodes, a reference to each kept for the run.
+    let [u, a, b, c] = [&b"/u"[..], b"/u/a", b"/u/a/b", b"/u/a/b/c"].map(|path| {
+        let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(path), p);
+        need(namei(&mut nd), "namei");
+        need(nd.ni_vp.ok_or(Errno::ENOENT), "a vnode")
+    });
+    for (path, permissions) in [
+        (&b"/x"[..], &b"rw"[..]),
+        (b"/y", b"rwc"),
+        (b"/z", b"x"),
+        (b"/u", b"r"),
+    ] {
+        unveil(p, path, permissions);
+    }
+
+    let mut ni = ndinit(LOOKUP, 0, NiDirp::Sys(b"a/b/c"), p);
+    ni.ni_dvp = Some(b);
+    ni.ni_vp = Some(c);
+    let op = |ni: &mut Nameidata<'_, TestGlue>| {
+        unveil_start_relative(p, ni, u);
+        unveil_check_component(p, ni, u);
+        unveil_check_component(p, ni, u);
+        unveil_check_component(p, ni, a);
+        unveil_check_component(p, ni, b);
+        unveil_check_final(p, ni)
+    };
+    // `/u`'s "r" decides: a write is refused, a read is not.
+    ni.ni_unveil = UNVEIL_WRITE;
+    if op(&mut ni) != Err(Errno::EACCES) {
+        eprintln!("fs: a/b/c may be written under /u's r");
+        std::process::exit(1);
+    }
+    ni.ni_unveil = UNVEIL_READ;
+    need(op(&mut ni), "a/b/c under /u");
+    let mut refused = 0usize;
+    report(
+        NAMEI_UNVEIL,
+        measure(|| {
+            let t = Instant::now();
+            for _ in 0..ROUNDS * BATCH * MANY as usize {
+                refused += usize::from(op(black_box(&mut ni)).is_err());
+            }
+            t.elapsed() / MANY
+        }),
+    );
+    if refused != 0 {
+        eprintln!("fs: {refused} unveil checks refused");
+        std::process::exit(1);
+    }
 }
 
 /// N6.7b2's rows (the module's docs): the nfs server's RPC header and its reply cache.

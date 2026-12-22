@@ -62,11 +62,11 @@ name = "legacy_ipsec"
 path = "benches/legacy_ipsec.rs"
 harness = false
 
-# Host microbenchmarks of pledge(2)'s system call check and unveil(2)'s checks of a lookup
-# (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge and kern_unveil on
-# the kernel's tmpfs, host memory and the kernel crate's doubles, never a kernel image (exec's
-# rows are the kernel's `proc` bench's since N8.9b): `cargo bench -p bsd --bench legacy_sec
-# [--profile dev]`.
+# Host microbenchmark of pledge(2)'s system call check (decision 43; U16, N8.0c;
+# benches/legacy_sec.rs) over bsd's kern_pledge on host memory and the kernel crate's doubles,
+# never a kernel image (exec's rows are the kernel's `proc` and `fs` benches' since N8.9b,
+# unveil's `namei.unveil-3` the `fs` bench's since N8.9a): `cargo bench -p bsd --bench
+# legacy_sec [--profile dev]`.
 [[bench]]
 name = "legacy_sec"
 path = "benches/legacy_sec.rs"

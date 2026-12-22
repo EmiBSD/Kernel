@@ -799,3 +799,5 @@ metadata:
 - The guard hook reads a whole command: `sed -i` on a scratch file beside a read of `reference/` in one command is refused as an edit there. Give each its own call (N8.5c run B).
 - `just cargo clippy -p kernel --tests --no-deps` lints the kernel's own tests when a dependency's (`crypto`'s test helpers) stop the build (N8.5c run B).
 - To see what a half-written redesign still owes `lineage.toml`, list the items of `bsd`'s copy that no kernel file defines and no `[[module.fn]]` row names: while that copy is there `lz check` says nothing, and the rows all fall due when it goes (N8.5j, for N8.7).
+- A `bsd` file deleted with its tests leaves constants of the shared fixtures unused (`vfs_subr.rs`'s node names): `cargo check -p bsd --tests` warns, and clippy fails at the close (N8.9a).
+- From an isolated worktree no git command may point at the LZ clone: read an LZ file as `bsd`'s copy at an older commit of this repository, `git show <commit>:sys/bsd/<path>` (N8.9a).
