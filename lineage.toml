@@ -16517,6 +16517,101 @@ crate = "kernel"
 reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP"
 
 [[module]]
+rust = "sys/kernel/net/wg_noise.rs"
+crate = "kernel"
+lz = ["sys/net/wg_noise.rs"]
+status = "redesigned"
+notes = "N8.4a: WireGuard's Noise_IKpsk2 for bsd's if_wg.rs (the kernel's from N8.4b): the identity, the handshake and the key pairs each inside the lock that guards them, struct noise_upcall a trait passed to each call (NoiseUpcall, a bridge row while bsd implements it), the three key pairs slots with roles (LZ's NoiseKeypairs adapter and its free list gone), c_mtx folded into r_keypair_mtx, every secret a Secret wiped by its drop; two bugs of the C fixed (OPENBSD_BUGS 540, 541)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_local_init"
+native = ["NoiseLocal::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_local_unlock_identity"
+native = []
+kind = "dropped"
+reason = "the drop of the guard noise_local_lock_identity answers (NoiseIdentity)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_init"
+native = ["NoiseRemote::new", "noise_remote_init"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_keypair_allocate"
+native = ["Keypairs::free_slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_remote_handshake_index_get"
+native = ["noise_create_initiation", "noise_consume_initiation"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::noise_counter_send"
+native = ["noise_remote_encrypt"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemoteGetFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseIndexSetFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseIndexDropFn"
+native = ["NoiseUpcall"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::KeypairInit"
+native = []
+kind = "dropped"
+reason = "LZ's stack copy of a new key pair; noise_remote_begin_session writes the new pair in its slot"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseKeypair::assign"
+native = []
+kind = "dropped"
+reason = "copied LZ's KeypairInit into a key pair's cells; the new pair is written in its slot"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseCounter::default"
+native = []
+kind = "dropped"
+reason = "nothing makes a counter but NoiseCounter::new"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseKeypair::default"
+native = []
+kind = "dropped"
+reason = "nothing makes a key pair but NoiseKeypair::new"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemote::default"
+native = []
+kind = "dropped"
+reason = "a remote is made from its public key (NoiseRemote::new)"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseRemote::local"
+native = []
+kind = "dropped"
+reason = "read r_local; the local is an argument of the calls that need it"
+
+[[module.fn]]
+lz = "sys/net/wg_noise.rs::NoiseLocal::upcall"
+native = []
+kind = "dropped"
+reason = "read l_upcall; the upcall is an argument of the calls that need it"
+
+[[module]]
 rust = "sys/kernel/net/bpf.rs"
 crate = "kernel"
 lz = ["sys/net/bpf.rs", "sys/net/bpfdesc.rs"]
