@@ -13161,6 +13161,98 @@ status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_var.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/netinet/raw_ip.rs"]
 
 [[module]]
+rust = "sys/kernel/netinet/ip_spd.rs"
+crate = "kernel"
+lz = ["sys/netinet/ip_spd.rs"]
+status = "redesigned"
+notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62), 628 kept"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::SpdError"
+native = ["sys/kernel/net/ipsec_hooks.rs::SpdError", "sys/bsd/netinet/ip_spd.rs::SpdError"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::IPO_TDB_MTX"
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPO_TDB_MTX", "sys/bsd/netinet/ip_spd.rs::IPO_TDB_MTX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::IPSEC_ACQUIRE_MTX"
+native = ["sys/kernel/netinet/ip_ipsp.rs::IPSEC_ACQUIRE_MTX", "sys/bsd/netinet/ip_spd.rs::IPSEC_ACQUIRE_MTX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::SpdTable"
+native = ["SpdTables", "sys/bsd/netinet/ip_spd.rs::SpdTable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::spd_tables"
+native = ["SPD_TABLES", "sys/bsd/netinet/ip_spd.rs::spd_tables"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::spd_tables_mut"
+native = ["SPD_TABLES", "sys/bsd/netinet/ip_spd.rs::spd_tables_mut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::AcquireListHead"
+native = ["IPSEC_ACQUIRE_HEAD", "sys/bsd/netinet/ip_spd.rs::AcquireListHead"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::offset_of_sen_type"
+native = ["SEN_TYPE_OFF", "sys/bsd/netinet/ip_spd.rs::offset_of_sen_type"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsp_spd_lookup"
+native = ["ipsp_spd_lookup", "spd_flow", "flow_ports", "Match::output", "Match::input", "Match::search", "CacheHold::replace", "no_peer", "no_source", "sys/bsd/netinet/ip_spd.rs::ipsp_spd_lookup"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipa_of"
+native = ["ipsp_delete_acquire_timer", "sys/bsd/netinet/ip_spd.rs::ipa_of"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsp_delete_acquire"
+native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_delete_acquire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsp_delete_acquire_locked"
+native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_delete_acquire_locked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsec_unref_acquire"
+native = ["ipsec_get_acquire", "sys/bsd/netinet/ip_spd.rs::ipsec_unref_acquire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsp_unref_acquire_locked"
+native = ["ipsp_unlink_acquire", "sys/bsd/netinet/ip_spd.rs::ipsp_unref_acquire_locked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsp_acquire_sa"
+native = ["ipsp_acquire_sa", "acquire_flow", "sys/bsd/netinet/ip_spd.rs::ipsp_acquire_sa"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::spd_reset"
+native = ["spd_test_reset", "sys/bsd/netinet/ip_spd.rs::spd_reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/ip_spd.rs::ipsec_policy_of"
+native = ["SpdTree", "sys/bsd/netinet/ip_spd.rs::SpdTree"]
+kind = "merged"
+
+[[module]]
 rust = "sys/bsd/netinet/ip_spd.rs"
 lz = ["sys/netinet/ip_spd.rs"]
 status = "adapted"
@@ -17375,7 +17467,7 @@ rust = "sys/kernel/net/pf/purge.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 2 (unwired until N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features that are off; pf_purge and pf_purge_tick are N8.5f's"
+notes = "N8.5e run 2 (unwired until N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features that are off; N8.5f: pf_purge and pf_purge_tick, the source nodes, the limiters' sources and the fragments that are over every interval (PF_PURGE_TO and PF_PURGE_TASK are pub for pf_ioctl's DIOCSTART and DIOCXCOMMIT)"
 
 [[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
@@ -17401,7 +17493,7 @@ rust = "sys/kernel/net/pf/pf_norm.rs"
 crate = "kernel"
 lz = ["sys/net/pf_norm.rs"]
 status = "redesigned"
-notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge comes with N8.5e run 2"
+notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590), and a header's checksum fixed with every change of it (591, 592); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge, which runs the fragments' purge, is purge.rs's"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PfFragment::node"

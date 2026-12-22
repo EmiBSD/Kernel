@@ -54,7 +54,9 @@
 /* <CODE> */
 //! A state's end (`pf.c`, N8.5e): its removal, which takes it out of every index a packet looks
 //! in, its release, which takes it off the state list and gives back what it counted itself in,
-//! and the purge that does both for the states whose time is over.
+//! and the purge that does both for the states whose time is over. With it, the other purge
+//! ([`PF_PURGE_TASK`], N8.5f): every `set timeout interval`, the source nodes, the limiters'
+//! sources and the datagrams in reassembly that are over.
 //!
 //! The two steps are apart because `pfs_rwl`, the state list's links, is taken before
 //! `PF_LOCK`: whoever holds `PF_LOCK` alone (an ioctl, a packet that replaces a state) removes,
@@ -100,16 +102,17 @@ use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 use crate::assert::kassert;
 use crate::base::task::{SYSTQMP, Task, task_add};
 use crate::net::pf::export::pf_state_expires;
-use crate::net::pf::limiter::pf_unwire_limiters;
+use crate::net::pf::limiter::{pf_source_purge, pf_unwire_limiters};
 use crate::net::pf::pf_if::pfi_kif_unref;
 use crate::net::pf::pf_lb::pf_postprocess_addr;
+use crate::net::pf::pf_norm::pf_purge_expired_fragments;
 use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef};
 use crate::net::pf::pfvar_priv::{
     PF_PURGE, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfState, PfStateRef, PfWrite,
     StWrite, TREE_ID, pf_lock,
 };
 use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, pf_rm_rule};
-use crate::net::pf::src_node::pf_src_tree_remove_state;
+use crate::net::pf::src_node::{pf_purge_expired_src_nodes, pf_src_tree_remove_state};
 use crate::net::pf::state::{pf_detach_state, pf_set_protostate, pf_state_list_remove};
 use crate::net::pf::tag::pf_tag_unref;
 use crate::net::pf::translate::{PfTcpSeg, pf_send_tcp};
@@ -345,6 +348,35 @@ fn again_in_a_second() {
     let _ = pin_static(&PF_PURGE_STATES_TO).add_sec(1);
 }
 
+/// `pf_purge_to`: the end of the time between two runs of [`PF_PURGE_TASK`]. `DIOCSTART`
+/// starts it.
+pub static PF_PURGE_TO: Timeout = Timeout::new(pf_purge_tick, ptr::null_mut());
+
+/// `pf_purge_task`: the purge of what is not a state, which a shorter interval brings forward
+/// (`DIOCXCOMMIT`).
+pub static PF_PURGE_TASK: Task = Task::new(pf_purge, ptr::null_mut());
+
+/// `pf_purge_tick`.
+fn pf_purge_tick(_null: *mut c_void) {
+    let _ = task_add(&SYSTQMP, pin_static(&PF_PURGE_TASK));
+}
+
+/// `pf_purge`: the source nodes, the limiters' sources and the datagrams in reassembly whose
+/// time is over, and the next run once the interval has passed with nothing done.
+fn pf_purge(_null: *mut c_void) {
+    let interval = PF_DEFAULT_TIMEOUT[PFTM_INTERVAL].get().max(1);
+    {
+        let mut w = pf_lock();
+        pf_purge_expired_src_nodes(&mut w);
+        pf_source_purge(&mut w);
+    }
+    // The fragments have a lock of their own, never taken with `PF_LOCK` held.
+    pf_purge_expired_fragments();
+    // An `int` in `DIOCSETTIMEOUT`, which refuses a negative one.
+    let secs = i32::try_from(interval).unwrap_or(i32::MAX);
+    let _ = pin_static(&PF_PURGE_TO).add_sec(secs);
+}
+
 /// States that live and end, for the tests of whatever makes one.
 #[cfg(test)]
 pub(crate) mod teststate {
@@ -475,20 +507,32 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::vec::Vec;
 
-    use sysdefs::net::pfvar::{FCNT_STATE_INSERT, PFTM_TCP_FIRST_PACKET};
+    use sysdefs::net::pfvar::{
+        FCNT_STATE_INSERT, PF_IN, PF_PASS, PF_REASS_ENABLED, PF_SN_NONE, PFTM_FRAG,
+        PFTM_TCP_FIRST_PACKET, PfAddr,
+    };
+    use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::ip::IP_MF;
     use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_TIME_WAIT};
 
     use super::*;
+    use crate::base::task::task_del;
+    use crate::net::pf::limiter::testlim;
+    use crate::net::pf::pd::PfPdesc;
     use crate::net::pf::pd::testpd::{self, Rng};
+    use crate::net::pf::pf_norm::{pf_norm_test_reset, pf_normalize_init, pf_normalize_ip};
     use crate::net::pf::pf_ruleset::pf_main_ruleset;
     use crate::net::pf::pfvar::{PF_RULE_ITEM_PL, PF_RULE_PL};
     use crate::net::pf::pfvar_priv::{
-        PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_PL, PF_STATETBL, PfStateKeyRef, pf_state_read,
-        testpf,
+        PF_SOURCELIM_ID_TREE_ACTIVE, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_PL, PF_STATETBL,
+        PfStateKeyRef, pf_state_read, testpf,
     };
-    use crate::net::pf::rule::{pf_default_rule_init, testrule};
+    use crate::net::pf::rule::{pf_default_rule_init, pf_default_timeout_set, testrule};
+    use crate::net::pf::src_node::pf_insert_src_node;
     use crate::net::pf::state::{pf_find_state_byid, pf_state_key_isvalid};
     use crate::netinet::ip_input::ip_send_test_take;
+    use crate::time::clock::ticks;
+    use crate::time::timeout;
 
     use super::teststate::{due, end_all, insert, listed, none, remove, setup, state};
 
@@ -999,6 +1043,97 @@ mod tests {
         }
         drop(sts);
         end_all();
+    }
+
+    /// A run of the other purge ends the source nodes, the limiters' sources and the datagrams
+    /// in reassembly that are over, each kind by its own time, and those alone. The next is an
+    /// interval after it, which is a second at the least; its timeout's tick queues the task.
+    #[test]
+    fn every_interval_the_rest_that_is_over_goes() {
+        // The wheel's clock stands still.
+        let _w = timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        timeout::startup(100, 10_000, 10_000_000);
+        let _s = testpd::setup();
+        pf_normalize_init(64 * 1024).unwrap();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        pf_norm_test_reset();
+        PF_STATUS.reass.set(PF_REASS_ENABLED);
+        let addr = |n| {
+            let mut a = PfAddr::zeroed();
+            a.addr8[..4].copy_from_slice(&[10, 0, n, 1]);
+            a
+        };
+        let rule = testpf::rule();
+        let mut w = pf_lock();
+        let lim = testlim::sourcelim(&mut w, 7);
+        let nodes = [0, 1].map(|n| {
+            let (mut sn, src) = (None, addr(n));
+            let made = pf_insert_src_node(
+                &mut w, &mut sn, &rule, PF_SN_NONE, AF_INET, &src, None, None,
+            );
+            assert!(made);
+            sn.unwrap()
+        });
+        let sources = [2, 3].map(|n| testlim::source(&mut w, &lim, AF_INET, 0, &addr(n)));
+        // The `i`th node and the `i`th source were over so long ago, or are in so long.
+        let over = |w: &PfWrite, i: usize, ago: i64| {
+            nodes[i]
+                .run
+                .get(&**w)
+                .expire
+                .set((getuptime() - ago) as i32);
+            sources[i]
+                .run
+                .get(&**w)
+                .pfsr_empty_ts
+                .set(getuptime() - ago);
+        };
+        over(&w, 0, 1000);
+        over(&w, 1, -1000);
+        drop(w);
+        // The first fragment of a datagram, waiting for the others.
+        let b = testpd::frag4(7, 0, IP_MF, &[0; 8]);
+        let mut pd = PfPdesc {
+            m: Some(testpd::mbuf(&b, true)),
+            dir: PF_IN,
+            af: AF_INET,
+            ..PfPdesc::default()
+        };
+        assert_eq!(pf_normalize_ip(&mut pd, &mut 0), PF_PASS);
+        assert!(pd.m.is_none() && PF_STATUS.fragments.get() == 1);
+
+        let there = || {
+            let on = nodes.each_ref().map(|n| n.entry.is_linked());
+            // The limiter's own handle.
+            let kept = sources.each_ref().map(|s| PoolArc::count(s) > 1);
+            (on, kept, PF_STATUS.fragments.get())
+        };
+        // How long until the next run.
+        let run = |interval| {
+            pf_default_timeout_set(&pf_lock(), PFTM_INTERVAL, interval);
+            pf_purge(ptr::null_mut());
+            let due = PF_PURGE_TO.time().wrapping_sub(ticks());
+            assert!(PF_PURGE_TO.del() && !PF_PURGE_TASK.pending());
+            due
+        };
+        assert_eq!(run(30), 30 * 100 + 1);
+        assert_eq!(there(), ([false, true], [false, true], 1));
+        pf_default_timeout_set(&pf_lock(), PFTM_FRAG, 0);
+        assert_eq!(run(0), 100 + 1);
+        assert_eq!(there(), ([false, true], [false, true], 0));
+        over(&pf_lock(), 1, 1000);
+        assert_eq!(run(1), 100 + 1);
+        assert_eq!(there(), ([false; 2], [false; 2], 0));
+
+        pf_purge_tick(ptr::null_mut());
+        assert!(PF_PURGE_TASK.pending() && !PF_PURGE_TO.pending());
+        assert!(task_del(&SYSTQMP, &PF_PURGE_TASK));
+
+        let mut w = pf_lock();
+        PF_SOURCELIM_ID_TREE_ACTIVE.remove(&mut *w, &lim);
+        pf_default_rule_init(&mut w).unwrap();
     }
 }
 /* </TESTS> */
