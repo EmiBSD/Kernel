@@ -8708,7 +8708,7 @@ pub(crate) mod tests {
             e.offset()
         };
 
-        // clipped at the third page, where the sum wraps, and at the fourth; joined again
+        // clipped at the third page, where the sum wraps, and at the fourth
         let clip = va + 2 * PAGE_SIZE..va + 3 * PAGE_SIZE;
         uvm_map_inherit(map, clip.start, clip.end, MAP_INHERIT_SHARE).expect("inherit");
         assert_eq!(
