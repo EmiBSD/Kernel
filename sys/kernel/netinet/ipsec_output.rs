@@ -1157,7 +1157,7 @@ mod tests {
 
     use hal::mem::malloc::M_WAITOK;
     use hal::mem::pool::PoolArc;
-    use sysdefs::net::pfvar::PF_DROP;
+    use sysdefs::net::pfvar::{PF_DROP, PF_TAG_NAME_SIZE};
     use sysdefs::net::route::{RTF_DYNAMIC, RTV_MTU};
     use sysdefs::netinet::in_::{IPPROTO_IPIP, IPPROTO_IPV6, IPPROTO_TCP};
     use sysdefs::netinet::ip_ipsp::{
@@ -1179,6 +1179,7 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT, MBUFPL, m_copyback, m_copym,
     };
+    use crate::net::pf::tag::{pf_tag_test_setup, pf_tagname2tag};
     use crate::net::pf_hooks::testpf;
     use crate::netinet::ip_ah::AHCOUNTERS;
     use crate::netinet::ip_esp::ESPCOUNTERS;
@@ -1188,7 +1189,7 @@ mod tests {
     use crate::netinet::ip_ipsp::testipsec::su;
     use crate::netinet::ip_ipsp::{
         IPSEC_COUNTERS, IpsecId, IpsecIdsNew, ipsp_ids_insert, ipsp_ids_lookup, puttdb, tdb_bundle,
-        tdb_delete,
+        tdb_delete, tdb_set_tag,
     };
     use crate::netinet::ip_output::{ip_output_ipsec_lookup, ip_output_ipsec_send};
     use crate::netinet::ip_spd::ipsec_delete_policy;
@@ -1721,6 +1722,7 @@ mod tests {
     #[test]
     fn what_is_sent_has_the_sa_s_tags_and_routing_table() {
         let _g = setup();
+        let _tags = pf_tag_test_setup();
         let (_, d) = wire(1500);
         let tdb = esp4(11);
         let p = v4(FAR, 0, &[9; 40]);
@@ -1741,8 +1743,20 @@ mod tests {
         assert_eq!(r, Ok(()));
         let s = d.one();
         assert_eq!(s.done, [(11, IPPROTO_ESP as u8), (u32::from_be(0x77), 0)]);
-        // An SA without a tag leaves the packet's.
+        // An SA without a tag leaves the packet's; one with its own puts that in its place.
         assert_eq!((s.tag, s.rtableid), (3, 0));
+        let mut web = [0; PF_TAG_NAME_SIZE];
+        web[..3].copy_from_slice(b"web");
+        let tag = pf_tagname2tag(&web, true);
+        assert!(tag != 0 && tag != 3);
+        writing(|w| tdb_set_tag(w, &tdb, tag));
+        let m = packet(&p, 20);
+        m.m_pkthdr().pf.tag.set(3);
+        let r = sending(|net| ipsp_process_packet(m, &tdb, INET, false, IPSP_DF_INHERIT, net));
+        assert_eq!(r, Ok(()));
+        let s = d.one();
+        assert_eq!((s.tag, s.rtableid), (tag, 0));
+        writing(|w| tdb_set_tag(w, &tdb, 0));
 
         // The routing table of the domain the SA sends into: one there is not has no route.
         edit(&tdb, |n| n.tdb_rdomain_post = 9);
