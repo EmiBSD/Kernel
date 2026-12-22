@@ -817,9 +817,11 @@ pub fn ifq_purge(ifq: &Ifqueue) -> u32 {
 
 /// `ifq_q_enter` and `ifq_q_leave` (the module's redesign): `f` on the queue's conditioner
 /// with `ifq_mtx` held. `f` answers `None` when it is not the one it is for, as the C's
-/// `ifq_q_enter` does after comparing `ifq_ops`; so does a queue destroyed.
-pub fn ifq_q_enter<R>(ifq: &Ifqueue, f: impl FnOnce(&mut Discipline) -> Option<R>) -> Option<R> {
-    ifq.st.lock().disc.as_mut().and_then(f)
+/// `ifq_q_enter` does after comparing `ifq_ops`; so does a queue destroyed. The conditioner is
+/// lent shared: only [`ifq_attach_disc`] replaces it, for the replacement moves the packets
+/// and says anew whether it is priq.
+pub fn ifq_q_enter<R>(ifq: &Ifqueue, f: impl FnOnce(&Discipline) -> Option<R>) -> Option<R> {
+    ifq.st.lock().disc.as_ref().and_then(f)
 }
 
 /// [`ifq_q_enter`] for a conditioner of `bsd`'s (until N8.7): `f` on the conditioner's state

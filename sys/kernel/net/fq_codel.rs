@@ -1357,18 +1357,13 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(ifq_enqueue(ifq, packet(100, 0)), Ok(()));
         }
-        // The packets of the queue move to its new discipline.
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqcodel(1, 1, 0)));
-        assert_eq!(ifq_len(ifq), 5);
         // An episode due since the start of time: every wait is too long.
-        ifq_q_enter(ifq, |d| {
-            let Discipline::FqCodel(fqc) = d else {
-                panic!("the discipline attached");
-            };
-            fqc.cparams.target = i64::MIN;
-            fqc.flows.as_mut().expect("flows")[0].cd.start = 1;
-            Some(())
-        });
+        let mut fqc = fqcodel(1, 1, 0);
+        fqc.cparams.target = i64::MIN;
+        fqc.flows.as_mut().expect("flows")[0].cd.start = 1;
+        // The packets of the queue move to its new discipline.
+        ifq_attach_disc(ifq, Discipline::FqCodel(fqc));
+        assert_eq!(ifq_len(ifq), 5);
         assert!(ifq_dequeue(ifq).is_some());
         // One sent, one dropped: both off the queue's length.
         assert_eq!(ifq_len(ifq), 3);
