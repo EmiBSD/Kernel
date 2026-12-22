@@ -734,6 +734,7 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- With several agents on the machine lock, a wait took 10 to 30 minutes for a check of seconds: chain lib, `--tests`, benches and `bsd` in one hold, with the intermediate states of the commit series checked in the same script (N8.6b1).
 - The guard refuses a command that holds both an in-place edit (`sed -i`) of `sys/` and a read of `reference/`, and then nothing of it runs, heredocs included: edits and reads of `reference/` go in separate commands (N8.6c1a).
 - Several commits out of one working tree whose shared files (`lineage.toml`, `docs/`, `mod.rs`) hold rows of all of them: a script that writes each shared file cut to the commit's part, adds by name, commits, and puts the whole file back (`git add -p` is interactive) (N8.6c1a).
 - `lz trace` takes `<LZ path>:<item>`, one colon; with `::` it answers "not found in native" (N8.6c1a).

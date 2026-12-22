@@ -466,6 +466,8 @@ metadata:
 - A test that spins keeps the machine lock for the whole session: run `cargo test` through a wrapper with a time limit; `sample <pid> 1` names the spinning function in one second (N8.5e).
 - pf's key lists put if-bound states at the head, so with `testpf::kif` (never `PFI_ALL`) the last state attached is the first found (N8.5e).
 - macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).
+- `gettime()` is 0 on the host until some test sets the clock, so a "0 is never" timestamp fails alone and passes in the whole run: the fixture sets it once under `time::tc::tests::LOCK` when it reads 0 (N8.6b1; ext2fs does the same).
+- `let t = lookup()` shadowed by the next `let t` stays alive to the end of the scope: a test that counts handles drops each one by name (N8.6b1).
 - A reference model in a test (a set of every number received) finds what a differential test cannot, a bug both copies share: the replay window's loss at the 2^32 wrap (OPENBSD_BUGS 563) (N8.6c1a).
 - The host's dummy timecounter moves 1 us at every read by any thread: a differential test of code that reads the clock runs alone in a child process (`std::env::current_exe()` with `--exact <test>` and an environment flag), or two equal runs see two different clocks (N8.5d).
 - `test_ifnet` makes `M_DEVBUF` allocations of its own: a test that counts a malloc type before and after makes its interface before the first count (N8.5d).

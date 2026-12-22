@@ -132,8 +132,10 @@
 //! - `tcp_signature` returns `bool` (`true` for the C's 0); its `char *sig` is the 16-byte
 //!   digest array; the pseudo header and the TCP header are hashed as the bytes the C's
 //!   structures hold (`hal::mem::pod`). `tcp_signature_apply` is the closure handed to `m_apply`.
-//!   The five `tcp_signature_tdb_*` functions (the `XF_TCPSIGNATURE` transform, IPsec's
-//!   `xformsw` row over `bsd`'s `struct tdb`) stay `bsd`'s until IPsec moves (D-10, N8).
+//!   The five `tcp_signature_tdb_*` functions are [`TcpSignatureXform`] over the kernel's
+//!   `Tdb` (N8.6b1); `bsd`'s run until N8.7. The key of a TCP MD5 SA is wiped and freed with
+//!   the SA, where the C, whose `tcp_signature_tdb_init` sets no `tdb_xform`, never calls the
+//!   transform's `xf_zeroize` (`docs/OPENBSD_BUGS.md`, 584).
 //!
 //! ## Redesign
 //! - N6.6a2: the kernel's TCP is built beside `bsd`'s, unregistered until N6.6a5 (D-2):
@@ -176,10 +178,11 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
+use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pod;
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolArc};
 use hal::sync::mutex::Mutexed;
-use hal::sync::netlock::NetHeld;
+use hal::sync::netlock::{NetHeld, NetReader, NetWriter};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
@@ -190,6 +193,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::{Ip, Ippseudo};
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
+use sysdefs::netinet::ip_ipsp::XF_TCPSIGNATURE;
 use sysdefs::netinet::ip_var::Ipovly;
 use sysdefs::netinet::ip6::{IPV6_FLOWLABEL_MASK, Ip6Hdr, Ip6HdrPseudo};
 use sysdefs::netinet::tcp::{
@@ -218,6 +222,7 @@ use crate::netinet::in_pcb::{
 };
 use crate::netinet::ip_icmp::icmp_mtudisc;
 use crate::netinet::ip_input::INETCTLERRMAP;
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN};
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{IP_DEFTTL, IP_MTUDISC, ip_mtudisc};
 use crate::netinet::tcp_fsm::{
@@ -1368,6 +1373,58 @@ pub fn tcp_set_iss_tsm<G: ProcGlue>(tp: &mut Tp<'_, '_, G>) {
         |i: usize| u32::from_ne_bytes([digest[i], digest[i + 1], digest[i + 2], digest[i + 3]]);
     tp.st.iss = word(0).wrapping_add(iss);
     tp.st.ts_modulate = word(4);
+}
+
+/// `XF_TCPSIGNATURE`, the transform of an SA that only holds the key of a connection's RFC 2385
+/// digests (`tcp_signature_tdb_*`): no packet goes through it.
+pub struct TcpSignatureXform;
+
+impl IpsecXform for TcpSignatureXform {
+    fn xf_type(&self) -> u16 {
+        XF_TCPSIGNATURE
+    }
+
+    /// `tcp_signature_tdb_init`: the SA gets a key of 1 to 80 bytes.
+    fn init(&self, net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno> {
+        if !(1..=80).contains(&ii.ii_authkey.len()) {
+            return Err(Errno::EINVAL);
+        }
+        let key = SaKey::new(ii.ii_authkey, M_NOWAIT).ok_or(Errno::ENOMEM)?;
+        tdb.n.get_mut(net).tdb_amxkey = Some(key);
+        Ok(())
+    }
+
+    /// `tcp_signature_tdb_zeroize`: [`SaKey`]'s drop does it.
+    fn zeroize(&self, n: &mut TdbN) -> Result<(), Errno> {
+        drop(n.tdb_amxkey.take());
+        Ok(())
+    }
+
+    /// `tcp_signature_tdb_input`: the packet dropped.
+    fn input(
+        &self,
+        m: MbufBox,
+        _tdb: &Tdb,
+        _skip: i32,
+        _protoff: i32,
+        _net: &NetReader<'_>,
+    ) -> Option<MbufBox> {
+        drop(m);
+        None
+    }
+
+    /// `tcp_signature_tdb_output`: the packet dropped.
+    fn output(
+        &self,
+        m: MbufBox,
+        _tdb: &Tdb,
+        _skip: i32,
+        _protoff: i32,
+        _net: &NetReader<'_>,
+    ) -> Result<MbufBox, Errno> {
+        drop(m);
+        Err(Errno::EINVAL)
+    }
 }
 
 /// `tcp_signature`: the RFC 2385 MD5 digest of a segment (pseudo header, TCP header with a

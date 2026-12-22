@@ -551,6 +551,17 @@ The kernel dispatches every entry of the switch through a row of the roles `Char
 | amd64's paths into `bsd`'s deleted device thunks and statics (`conf.rs`'s rows, `ioconf.rs`'s `use` lines) | `sys/bsd/arch/amd64/` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (the slots `cnotdef()`, `cdev_role` to `cdev_role_native`, the `use` lines to `dev/cfdrivers.rs`) |
 | The serial slot: `SERIAL_ROW`, a set-once `&'static dyn CharDevice<BsdProcGlue>` beside the table, `serial_row_set` (`pluart_init_cons`'s `cdevsw[maj] = pluartdev`) and `SERIAL_MAJOR`'s arm of `cdev_role_native`, which answers it or com's legacy row; `legacy_major_of`, the C's loop over the open addresses for com's row (`com_major`) | `sys/bsd/sys/specdev.rs` | the table is `bsd`'s, com(4)'s row is legacy and `consinit` is machdep's; one atomic load and a branch on major 8's lookup, where the C indexes a table it rewrote | N9 (the kernel's table has the slot as one of its own) |
 
+## IPsec's kernel half compiled beside `bsd`'s (N8.6b)
+
+The SA database is written in `kernel` while `bsd`'s runs; nothing outside `sys/kernel/` names it
+until the joint flip (decision 59).
+
+| What | Where | Why | Removed by |
+|---|---|---|---|
+| The kernel's SA database compiled beside `bsd`'s, unwired | `sys/kernel/netinet/ip_ipsp.rs`, `TcpSignatureXform` in `sys/kernel/netinet/tcp_subr.rs` | `bsd`'s IPsec runs until pf, IPsec and PF_KEY change over together | N8.7, which wires it and deletes `sys/bsd/netinet/ip_ipsp.rs` |
+| `KeyEvents`, `KEY_EVENTS` and `key_events()`: `pfkeyv2_expire` and `pfkeyv2_acquire` through one registered object | `sys/kernel/netinet/ip_ipsp.rs` | the SA database is written before PF_KEY's socket layer, which the C calls directly | N8.6d, whose functions are called by name |
+| `ipsec_keep_invalid` and `ipsec_expire_acquire`, two sysctl words of `ipsec_input.c`, as atomics of the kernel that `bsd` re-exports | `sys/kernel/net/ipsec_hooks.rs`, `sys/bsd/netinet/ipsec_input.rs` | both halves read one word each, so the sysctl node writes one place | N8.7, with `bsd`'s file; the words go to the kernel's `ipsec_input` (N8.6c2) |
+
 ## Arriving
 
 - N8.5g2: the seam through which the unwired pf reaches the mbuf's two pf cache words (`PkthdrPf`, `sys/kernel/net/mbuf.rs`, words `bsd`'s pf writes until the flip), with the mbuf's one-word pcb handle (decision 59's D3) at the flip.

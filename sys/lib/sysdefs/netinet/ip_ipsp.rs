@@ -134,6 +134,11 @@
 //!   [`SockaddrUnion::as_sockaddr_ptr`], stays for `bsd`'s one call (IPsec's path MTU check
 //!   in `ip6_output`; `PF_KEY`'s `export_address` borrows the union since N8.6a2) until N8.7
 //!   (`docs/SCAFFOLDING.md`).
+//! - N8.6b1: the header's remaining plain constants moved here from `bsd`'s file, which
+//!   re-exports them: the authenticator lengths, the reserved SPIs and CPIs, the sysctl
+//!   defaults and names, `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the
+//!   anti-replay window's sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No
+//!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
 
 use core::mem::size_of;
 
@@ -665,6 +670,277 @@ pub enum IpsecCounters {
     IpsecNcounters,
 }
 
+/// `AH_HMAC_MAX_HASHLEN`: 256 bits of authenticator for SHA512.
+pub const AH_HMAC_MAX_HASHLEN: usize = 32;
+/// `AH_HMAC_RPLENGTH`: 32 bits of replay counter.
+pub const AH_HMAC_RPLENGTH: usize = 4;
+/// `AH_HMAC_INITIAL_RPL`: replay counter initial value.
+pub const AH_HMAC_INITIAL_RPL: u64 = 1;
+
+// Authenticator lengths
+
+/// `AH_MD5_ALEN`.
+pub const AH_MD5_ALEN: usize = 16;
+/// `AH_SHA1_ALEN`.
+pub const AH_SHA1_ALEN: usize = 20;
+/// `AH_RMD160_ALEN`.
+pub const AH_RMD160_ALEN: usize = 20;
+/// `AH_SHA2_256_ALEN`.
+pub const AH_SHA2_256_ALEN: usize = 32;
+/// `AH_SHA2_384_ALEN`.
+pub const AH_SHA2_384_ALEN: usize = 48;
+/// `AH_SHA2_512_ALEN`.
+pub const AH_SHA2_512_ALEN: usize = 64;
+/// `AH_ALEN_MAX`: keep updated.
+pub const AH_ALEN_MAX: usize = 64;
+
+// Reserved SPI numbers
+
+/// `SPI_LOCAL_USE`.
+pub const SPI_LOCAL_USE: u32 = 0;
+/// `SPI_RESERVED_MIN`.
+pub const SPI_RESERVED_MIN: u32 = 1;
+/// `SPI_RESERVED_MAX`.
+pub const SPI_RESERVED_MAX: u32 = 255;
+
+// Reserved CPI numbers
+
+/// `CPI_RESERVED_MIN`.
+pub const CPI_RESERVED_MIN: u32 = 1;
+/// `CPI_RESERVED_MAX`.
+pub const CPI_RESERVED_MAX: u32 = 255;
+/// `CPI_PRIVATE_MIN`.
+pub const CPI_PRIVATE_MIN: u32 = 61440;
+/// `CPI_PRIVATE_MAX`.
+pub const CPI_PRIVATE_MAX: u32 = 65535;
+
+// sysctl default values
+
+/// `IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT`: 1 minute.
+pub const IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT: i32 = 60;
+/// `IPSEC_DEFAULT_PFS`.
+pub const IPSEC_DEFAULT_PFS: i32 = 1;
+/// `IPSEC_DEFAULT_SOFT_ALLOCATIONS`.
+pub const IPSEC_DEFAULT_SOFT_ALLOCATIONS: i32 = 0;
+/// `IPSEC_DEFAULT_EXP_ALLOCATIONS`.
+pub const IPSEC_DEFAULT_EXP_ALLOCATIONS: i32 = 0;
+/// `IPSEC_DEFAULT_SOFT_BYTES`.
+pub const IPSEC_DEFAULT_SOFT_BYTES: i32 = 0;
+/// `IPSEC_DEFAULT_EXP_BYTES`.
+pub const IPSEC_DEFAULT_EXP_BYTES: i32 = 0;
+/// `IPSEC_DEFAULT_SOFT_TIMEOUT`.
+pub const IPSEC_DEFAULT_SOFT_TIMEOUT: i32 = 80000;
+/// `IPSEC_DEFAULT_EXP_TIMEOUT`.
+pub const IPSEC_DEFAULT_EXP_TIMEOUT: i32 = 86400;
+/// `IPSEC_DEFAULT_SOFT_FIRST_USE`.
+pub const IPSEC_DEFAULT_SOFT_FIRST_USE: i32 = 3600;
+/// `IPSEC_DEFAULT_EXP_FIRST_USE`.
+pub const IPSEC_DEFAULT_EXP_FIRST_USE: i32 = 7200;
+/// `IPSEC_DEFAULT_DEF_ENC`.
+pub const IPSEC_DEFAULT_DEF_ENC: &[u8] = b"aes";
+/// `IPSEC_DEFAULT_DEF_AUTH`.
+pub const IPSEC_DEFAULT_DEF_AUTH: &[u8] = b"hmac-sha1";
+/// `IPSEC_DEFAULT_EXPIRE_ACQUIRE`.
+pub const IPSEC_DEFAULT_EXPIRE_ACQUIRE: i32 = 30;
+/// `IPSEC_DEFAULT_DEF_COMP`.
+pub const IPSEC_DEFAULT_DEF_COMP: &[u8] = b"deflate";
+
+/// `IPSP_POLICY_NONE`: no flags set.
+pub const IPSP_POLICY_NONE: u8 = 0x0000;
+/// `IPSP_POLICY_STATIC`: static policy.
+pub const IPSP_POLICY_STATIC: u8 = 0x0002;
+
+// Identity types
+
+/// `IPSP_IDENTITY_NONE`.
+pub const IPSP_IDENTITY_NONE: u16 = 0;
+/// `IPSP_IDENTITY_PREFIX`.
+pub const IPSP_IDENTITY_PREFIX: u16 = 1;
+/// `IPSP_IDENTITY_FQDN`.
+pub const IPSP_IDENTITY_FQDN: u16 = 2;
+/// `IPSP_IDENTITY_USERFQDN`.
+pub const IPSP_IDENTITY_USERFQDN: u16 = 3;
+/// `IPSP_IDENTITY_ASN1_DN`.
+pub const IPSP_IDENTITY_ASN1_DN: u16 = 4;
+
+/// `TDBF_UNIQUE`: this should not be used by others.
+pub const TDBF_UNIQUE: u32 = 0x00001;
+/// `TDBF_TIMER`: absolute expiration timer in use.
+pub const TDBF_TIMER: u32 = 0x00002;
+/// `TDBF_BYTES`: check the byte counters.
+pub const TDBF_BYTES: u32 = 0x00004;
+/// `TDBF_ALLOCATIONS`: check the flows counters.
+pub const TDBF_ALLOCATIONS: u32 = 0x00008;
+/// `TDBF_INVALID`: this SPI is not valid yet/anymore.
+pub const TDBF_INVALID: u32 = 0x00010;
+/// `TDBF_FIRSTUSE`: expire after first use.
+pub const TDBF_FIRSTUSE: u32 = 0x00020;
+/// `TDBF_DELETED`: this TDB has already been deleted.
+pub const TDBF_DELETED: u32 = 0x00040;
+/// `TDBF_SOFT_TIMER`: soft expiration.
+pub const TDBF_SOFT_TIMER: u32 = 0x00080;
+/// `TDBF_SOFT_BYTES`: soft expiration.
+pub const TDBF_SOFT_BYTES: u32 = 0x00100;
+/// `TDBF_SOFT_ALLOCATIONS`: soft expiration.
+pub const TDBF_SOFT_ALLOCATIONS: u32 = 0x00200;
+/// `TDBF_SOFT_FIRSTUSE`: soft expiration.
+pub const TDBF_SOFT_FIRSTUSE: u32 = 0x00400;
+/// `TDBF_PFS`: ask for PFS from Key Mgmt.
+pub const TDBF_PFS: u32 = 0x00800;
+/// `TDBF_TUNNELING`: force IP-IP encapsulation.
+pub const TDBF_TUNNELING: u32 = 0x01000;
+/// `TDBF_USEDTUNNEL`: appended a tunnel header in past.
+pub const TDBF_USEDTUNNEL: u32 = 0x10000;
+/// `TDBF_UDPENCAP`: UDP encapsulation.
+pub const TDBF_UDPENCAP: u32 = 0x20000;
+/// `TDBF_PFSYNC`: TDB will be synced.
+pub const TDBF_PFSYNC: u32 = 0x40000;
+/// `TDBF_PFSYNC_RPL`: replay counter should be bumped.
+pub const TDBF_PFSYNC_RPL: u32 = 0x80000;
+/// `TDBF_ESN`: 64-bit sequence numbers (ESN).
+pub const TDBF_ESN: u32 = 0x100000;
+/// `TDBF_PFSYNC_SNAPPED`: entry is being dispatched to peer.
+pub const TDBF_PFSYNC_SNAPPED: u32 = 0x200000;
+/// `TDBF_IFACE`: entry policy is via `sec(4)`.
+pub const TDBF_IFACE: u32 = 0x400000;
+
+/// `TDBF_BITS`: the `%b` description of `tdb_flags`. The C's string gives `IFACE` the position
+/// of `TDBF_PFSYNC_SNAPPED` and does not name the latter; each flag has its own here
+/// (`docs/OPENBSD_BUGS.md`, 580).
+pub const TDBF_BITS: &[u8] = b"\x10\x01UNIQUE\x02TIMER\x03BYTES\x04ALLOCATIONS\
+\x05INVALID\x06FIRSTUSE\x07DELETED\x08SOFT_TIMER\
+\x09SOFT_BYTES\x0aSOFT_ALLOCATIONS\x0bSOFT_FIRSTUSE\x0cPFS\
+\x0dTUNNELING\
+\x11USEDTUNNEL\x12UDPENCAP\x13PFSYNC\x14PFSYNC_RPL\
+\x15ESN\x16PFSYNC_SNAPPED\x17IFACE";
+
+/// `TDB_REPLAYWASTE`.
+pub const TDB_REPLAYWASTE: u32 = 32;
+/// `TDB_REPLAYMAX`.
+pub const TDB_REPLAYMAX: u32 = 2100 + TDB_REPLAYWASTE;
+/// `howmany(TDB_REPLAYMAX, 32)`: the words of the anti-replay window (`SEEN_SIZE` in
+/// `ip_esp.c`).
+pub const TDB_SEEN_WORDS: usize = TDB_REPLAYMAX.div_ceil(32) as usize;
+
+/// `enum tdb_counters`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TdbCounters {
+    /// Input IPsec packets.
+    TdbIpackets,
+    /// Output IPsec packets.
+    TdbOpackets,
+    /// Input bytes.
+    TdbIbytes,
+    /// Output bytes.
+    TdbObytes,
+    /// Dropped on input.
+    TdbIdrops,
+    /// Dropped on output.
+    TdbOdrops,
+    /// Input bytes, decompressed.
+    TdbIdecompbytes,
+    /// Output bytes, uncompressed.
+    TdbOuncompbytes,
+    /// `tdb_ncounters`.
+    TdbNcounters,
+}
+
+/// `tdb_ncounters`.
+pub const TDB_NCOUNTERS: usize = TdbCounters::TdbNcounters as usize;
+
+// xform IDs
+
+/// `XF_IP4`: IP inside IP.
+pub const XF_IP4: u16 = 1;
+/// `XF_AH`: AH.
+pub const XF_AH: u16 = 2;
+/// `XF_ESP`: ESP.
+pub const XF_ESP: u16 = 3;
+/// `XF_TCPSIGNATURE`: TCP MD5 Signature option, RFC 2358.
+pub const XF_TCPSIGNATURE: u16 = 5;
+/// `XF_IPCOMP`: IPCOMP.
+pub const XF_IPCOMP: u16 = 6;
+
+// xform attributes
+
+/// `XFT_AUTH`.
+pub const XFT_AUTH: u16 = 0x0001;
+/// `XFT_CONF`.
+pub const XFT_CONF: u16 = 0x0100;
+/// `XFT_COMP`.
+pub const XFT_COMP: u16 = 0x1000;
+
+/// `IPSEC_ZEROES_SIZE`: larger than an IP6 extension hdr.
+pub const IPSEC_ZEROES_SIZE: usize = 256;
+
+// Names for IPsec sysctl objects
+
+/// `IPSEC_ENCDEBUG` (`IPCTL_ENCDEBUG`, 12).
+pub const IPSEC_ENCDEBUG: i32 = 12;
+/// `IPSEC_STATS` (`IPCTL_IPSEC_STATS`, 13).
+pub const IPSEC_STATS: i32 = 13;
+/// `IPSEC_EXPIRE_ACQUIRE` (14).
+pub const IPSEC_EXPIRE_ACQUIRE: i32 = 14;
+/// `IPSEC_EMBRYONIC_SA_TIMEOUT` (15).
+pub const IPSEC_EMBRYONIC_SA_TIMEOUT: i32 = 15;
+/// `IPSEC_REQUIRE_PFS` (16).
+pub const IPSEC_REQUIRE_PFS: i32 = 16;
+/// `IPSEC_SOFT_ALLOCATIONS` (17).
+pub const IPSEC_SOFT_ALLOCATIONS: i32 = 17;
+/// `IPSEC_ALLOCATIONS` (18).
+pub const IPSEC_ALLOCATIONS: i32 = 18;
+/// `IPSEC_SOFT_BYTES` (19).
+pub const IPSEC_SOFT_BYTES: i32 = 19;
+/// `IPSEC_BYTES` (20).
+pub const IPSEC_BYTES: i32 = 20;
+/// `IPSEC_TIMEOUT` (21).
+pub const IPSEC_TIMEOUT: i32 = 21;
+/// `IPSEC_SOFT_TIMEOUT` (22).
+pub const IPSEC_SOFT_TIMEOUT: i32 = 22;
+/// `IPSEC_SOFT_FIRSTUSE` (23).
+pub const IPSEC_SOFT_FIRSTUSE: i32 = 23;
+/// `IPSEC_FIRSTUSE` (24).
+pub const IPSEC_FIRSTUSE: i32 = 24;
+/// `IPSEC_MAXID`.
+pub const IPSEC_MAXID: i32 = 25;
+
+/// `IPSEC_ENC_AES`.
+pub const IPSEC_ENC_AES: i32 = 0;
+/// `IPSEC_ENC_AESCTR`.
+pub const IPSEC_ENC_AESCTR: i32 = 1;
+/// `IPSEC_ENC_3DES`.
+pub const IPSEC_ENC_3DES: i32 = 2;
+/// `IPSEC_ENC_BLOWFISH`.
+pub const IPSEC_ENC_BLOWFISH: i32 = 3;
+/// `IPSEC_ENC_CAST128`.
+pub const IPSEC_ENC_CAST128: i32 = 4;
+
+/// `IPSEC_AUTH_HMAC_SHA1`.
+pub const IPSEC_AUTH_HMAC_SHA1: i32 = 0;
+/// `IPSEC_AUTH_HMAC_RIPEMD160`.
+pub const IPSEC_AUTH_HMAC_RIPEMD160: i32 = 1;
+/// `IPSEC_AUTH_MD5`.
+pub const IPSEC_AUTH_MD5: i32 = 2;
+/// `IPSEC_AUTH_SHA2_256`.
+pub const IPSEC_AUTH_SHA2_256: i32 = 3;
+/// `IPSEC_AUTH_SHA2_384`.
+pub const IPSEC_AUTH_SHA2_384: i32 = 4;
+/// `IPSEC_AUTH_SHA2_512`.
+pub const IPSEC_AUTH_SHA2_512: i32 = 5;
+
+/// `IPSEC_COMP_DEFLATE`.
+pub const IPSEC_COMP_DEFLATE: i32 = 0;
+
+// Packet processing
+
+/// `IPSP_DF_INHERIT`.
+pub const IPSP_DF_INHERIT: i32 = -1;
+/// `IPSP_DF_OFF`.
+pub const IPSP_DF_OFF: i32 = 0;
+/// `IPSP_DF_ON`.
+pub const IPSP_DF_ON: i32 = 1;
+
 // The layout of `struct ipsecstat` on LP64 (amd64 and arm64 alike).
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
@@ -822,6 +1098,42 @@ mod tests {
         assert_eq!(e6.sen_ip6_src(), In6Addr::new([0x11; 16]));
         assert_eq!(e6.sen_ip6_dport(), u16::from_ne_bytes([3, 4]));
         assert_eq!(SockaddrEncap::default(), SockaddrEncap::new());
+    }
+
+    /// `TDBF_BITS` names each flag at its bit (`%b`'s 1-origin position before the name).
+    #[test]
+    fn tdbf_bits_name_the_flags() {
+        assert_eq!(TDBF_BITS[0], 16, "printed in hexadecimal");
+        for (flag, name) in [
+            (TDBF_UNIQUE, "UNIQUE"),
+            (TDBF_TIMER, "TIMER"),
+            (TDBF_BYTES, "BYTES"),
+            (TDBF_ALLOCATIONS, "ALLOCATIONS"),
+            (TDBF_INVALID, "INVALID"),
+            (TDBF_FIRSTUSE, "FIRSTUSE"),
+            (TDBF_DELETED, "DELETED"),
+            (TDBF_SOFT_TIMER, "SOFT_TIMER"),
+            (TDBF_SOFT_BYTES, "SOFT_BYTES"),
+            (TDBF_SOFT_ALLOCATIONS, "SOFT_ALLOCATIONS"),
+            (TDBF_SOFT_FIRSTUSE, "SOFT_FIRSTUSE"),
+            (TDBF_PFS, "PFS"),
+            (TDBF_TUNNELING, "TUNNELING"),
+            (TDBF_USEDTUNNEL, "USEDTUNNEL"),
+            (TDBF_UDPENCAP, "UDPENCAP"),
+            (TDBF_PFSYNC, "PFSYNC"),
+            (TDBF_PFSYNC_RPL, "PFSYNC_RPL"),
+            (TDBF_ESN, "ESN"),
+            (TDBF_PFSYNC_SNAPPED, "PFSYNC_SNAPPED"),
+            (TDBF_IFACE, "IFACE"),
+        ] {
+            assert!(flag.is_power_of_two());
+            let bit = u8::try_from(flag.trailing_zeros() + 1).unwrap();
+            let mut fields = TDBF_BITS[1..].iter().enumerate().filter(|(_, b)| **b <= 32);
+            let at = fields.find(|(_, b)| **b == bit).unwrap().0 + 2;
+            assert!(TDBF_BITS[at..].starts_with(name.as_bytes()), "{name}");
+        }
+        assert_eq!(TDB_SEEN_WORDS, 67);
+        assert_eq!(TDB_NCOUNTERS, 8);
     }
 }
 /* </TESTS> */
