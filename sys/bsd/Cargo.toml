@@ -74,7 +74,7 @@ harness = false
 
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
-default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
+default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd", "pflog", "pflow"]
 alloc = []        # enables `extern crate alloc` and the GlobalAlloc over malloc(9)
 boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt (kernel::dev::userconf, over machine::autoconf's tables); default (both GENERICs have it)
 diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
@@ -109,6 +109,10 @@ wsemul_dumb = ["kernel/wsemul_dumb"]  # OpenBSD `option WSEMUL_DUMB` -> the kern
 wsemul_no_vt100 = ["kernel/wsemul_no_vt100"] # OpenBSD `option WSEMUL_NO_VT100` -> the kernel's wsemul table does not offer the vt100 emulation (compiled on every build for its host tests)
 wsdisplay_compat_usl = ["kernel/wsdisplay_compat_usl"] # OpenBSD `option WSDISPLAY_COMPAT_USL` -> wsdisplay(4)'s VT_*/KD* ioctls and process-controlled screen switching (kernel::dev::wscons::wsdisplay_compat_usl); default (both GENERICs have it)
 wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # OpenBSD `option WSDISPLAY_COMPAT_RAWKBD` -> raw scancodes through wsdisplay (WSKBDIO_SETMODE per screen), needed for X11; default (both GENERICs have it)
+# pf's devices in the kernel crate's pf, which is built and not wired until N8.7 (N8.5i); bsd's own
+# pflog(4) and pflow(4), which run until then, are always compiled.
+pflog = ["kernel/pflog"] # OpenBSD `pseudo-device pflog` -> the kernel's net::pf fills what its pflog(4) logs (the `log` of a state's image and of the rules' actions); default (GENERIC has it)
+pflow = ["kernel/pflow"] # OpenBSD `pseudo-device pflow` -> the kernel's net::pf exports the states it removes to its pflow(4) (the call is N8.5e's); default (GENERIC has it)
 viocon = []       # amd64 GENERIC's commented-out `#viocon* at virtio?`, uncommented -> viocon(4) in amd64's ioconf.rs and cdevsw 94 (NVIOCON 1); dev/pv/viocon.rs compiles for machine_x86 only since N7.3d (M16d; amd64's, N10)
 
 [dependencies]

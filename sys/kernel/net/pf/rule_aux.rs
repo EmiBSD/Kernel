@@ -107,8 +107,8 @@
 //!   (`pf.c:7576`). Its one caller passes the descriptor's (`pf.c:5004`), which
 //!   `pf_setup_pdesc` has checked against the packet.
 //! - `PfRuleActions::log` is written only with the `pflog` feature, as the C's `NPFLOG > 0`
-//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is off
-//!   until the kernel's pflog(4) (N8.5i).
+//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is on by
+//!   default since the kernel's pflog(4) (N8.5i).
 //!
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
@@ -118,9 +118,9 @@
 //!   one. `pf_tcp_secret` is gone: the C keeps the 16 bytes and never reads them again, the
 //!   context holds them absorbed. They are drawn into a local that is wiped.
 //! - `PF_ASSERT_LOCKED()` and `NET_ASSERT_LOCKED()` are parameters: the functions that need a
-//!   lock take its witness, and a caller without one does not compile.
-//!   The C's pflog(4) is one: it calls `pf_socket_lookup` after `pf_test` gave `PF_LOCK` back
-//!   (`docs/OPENBSD_BUGS.md` 600, open until N8.5i).
+//!   lock take its witness, and a caller without one does not compile. `pf_socket_lookup`
+//!   takes the net lock's alone: the C asserts pf's too, but touches nothing it guards, and
+//!   pflog(4) calls it after `pf_test` gave `PF_LOCK` back (`docs/OPENBSD_BUGS.md` 600).
 //! - `pf_socket_lookup` answers `true` where the C answers 1 and `false` where it answers -1;
 //!   the caller keeps `pd->lookup.done`, as the C's does.
 
@@ -240,11 +240,10 @@ fn hdr_ports(pd: &PfPdesc<'_>) -> (u16, u16) {
 ///
 /// The packet's routing domain is the one it came with: when a rule changes the table while
 /// the rules are evaluated, the socket found is not the one the packet ends at.
-pub fn pf_socket_lookup<G: ProcGlue>(
-    _pf: &PfWrite,
-    _net: &NetHeld<'_>,
-    pd: &mut PfPdesc<'_>,
-) -> bool {
+///
+/// The control block tables have locks of their own and the ids go to the caller's descriptor,
+/// so pf's lock is not asked for: pflog(4) looks a socket up without it.
+pub fn pf_socket_lookup<G: ProcGlue>(_net: &NetHeld<'_>, pd: &mut PfPdesc<'_>) -> bool {
     pd.lookup.uid = Uid::MAX;
     pd.lookup.gid = Gid::MAX;
     pd.lookup.pid = NO_PID;
@@ -1047,8 +1046,8 @@ mod tests {
         pd.lookup.uid = 12345;
         let n = NETLOCK.write();
         let net = NetHeld::of(&n).unwrap();
-        let w = pf_lock();
-        let found = pf_socket_lookup::<G>(&w, &net, &mut pd);
+        // As pflog(4) calls it: without pf's lock.
+        let found = pf_socket_lookup::<G>(&net, &mut pd);
         assert_eq!(pd.lookup.done, 0, "the caller's");
         (found, pd.lookup.uid, pd.lookup.gid, pd.lookup.pid)
     }

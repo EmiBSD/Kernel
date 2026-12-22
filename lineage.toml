@@ -15032,7 +15032,7 @@ notes = "N8.0d: if_pfsync.h's wire records, action numbers and names, pfsyncstat
 rust = "sys/lib/sysdefs/net/if_pflow.rs"
 lz = ["sys/net/if_pflow.rs"]
 status = "redesigned"
-notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them"
+notes = "N8.0d: if_pflow.h's wire records, headers, templates, pflowstats and constants, moved from bsd; bsd re-exports them; N8.5i: pflowreq and PFLOW_MINMTU too"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_pflog.rs"
@@ -16125,6 +16125,110 @@ crate = "kernel"
 lz = ["sys/net/if_enc.rs"]
 status = "redesigned"
 notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed"
+
+[[module]]
+rust = "sys/kernel/net/if_pflog.rs"
+crate = "kernel"
+lz = ["sys/net/if_pflog.rs"]
+status = "redesigned"
+notes = "N8.5i: pflog(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflogattach and its pf's pflog_packet are this module's callers then): Pflog, the softc, is the interface's NetDriver, found by its driver's downcast; pflog_ifs and its size one net cell of 256 slots, one per unit a rule can name (PFLOG_IFS); pflog_packet takes the net lock's proof and works with pf's lock or without it (OPENBSD_BUGS 600), its counters atomic (690)"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::PflogSoftc"
+native = ["Pflog", "sys/bsd/net/if_pflog.rs::PflogSoftc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflogoutput"
+native = ["Pflog::output", "sys/bsd/net/if_pflog.rs::pflogoutput"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflogioctl"
+native = ["Pflog::ioctl", "sys/bsd/net/if_pflog.rs::pflogioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflog.rs::pflog_getif"
+native = ["PFLOG_IFS", "sys/bsd/net/if_pflog.rs::pflog_getif"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/if_pflow.rs"
+crate = "kernel"
+lz = ["sys/net/if_pflow.rs"]
+status = "redesigned"
+notes = "N8.5i: pflow(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflowattach, its net.pflow and its pf's export_pflow are this module's callers then): Pflow, the softc, is the interface's NetDriver; what sc_mtx and sc_lock guard are in them (PflowM, PflowP); one PflowBuf and one timeout for each of the three kinds of record; the interfaces an SMR chain of counted records (PflowEntry), which the timeouts hold too; the sockets behind PflowGlue; the templates one static; OPENBSD_BUGS 691 to 694 fixed (693 is decision 63), 695 to 697 kept"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PflowSoftc"
+native = ["Pflow", "PflowM", "PflowP", "PflowBuf", "PflowEntry", "sys/bsd/net/if_pflow.rs::PflowSoftc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PflowSoftc::of_ifp"
+native = ["pflow_of", "sys/bsd/net/if_pflow.rs::PflowSoftc::of_ifp"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PflowSoftc::of_arg"
+native = ["pflow_timed", "sys/bsd/net/if_pflow.rs::PflowSoftc::of_arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_output"
+native = ["Pflow::output", "sys/bsd/net/if_pflow.rs::pflow_output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_ipfix_tmpl"
+native = ["PFLOW_TMPL_IPFIX", "sys/bsd/net/if_pflow.rs::pflow_ipfix_tmpl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_sockaddr_copy"
+native = ["pflow_sockaddr", "sys/bsd/net/if_pflow.rs::pflow_sockaddr_copy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_nam_fill"
+native = ["pflow_nam", "sys/bsd/net/if_pflow.rs::pflow_nam_fill"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflowioctl"
+native = ["pflowioctl", "pflow_request", "sys/bsd/net/if_pflow.rs::pflowioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_calc_mtu"
+native = ["pflow_setmtu", "sys/bsd/net/if_pflow.rs::pflow_calc_mtu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::copy_flow_to_m"
+native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_to_m"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::copy_flow_ipfix_4_to_m"
+native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_ipfix_4_to_m"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::copy_flow_ipfix_6_to_m"
+native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_ipfix_6_to_m"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_sendout_v5"
+native = ["pflow_sendout", "sys/bsd/net/if_pflow.rs::pflow_sendout_v5"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::pflow_sendout_ipfix"
+native = ["pflow_sendout", "pflow_v10_hdr", "sys/bsd/net/if_pflow.rs::pflow_sendout_ipfix"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/if_loop.rs"

@@ -11385,7 +11385,6 @@ mod tests {
         use crate::sys::socketvar::{SS_NOFDREF, as_static, soref};
         use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST;
-        use kernel::net::pf::pfvar_priv as kpriv;
         use kernel::net::pf::rule_aux as ka;
         use kernel::net::socket::{SoInit, soalloc};
         use kernel::netinet::{tcp_usrreq as tcp, udp_usrreq as udp};
@@ -11492,8 +11491,7 @@ mod tests {
                 pf_lock();
                 let lz = pf_socket_lookup(&mut pd);
                 pf_unlock();
-                let pf = kpriv::pf_lock();
-                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&pf, &net, &mut kd);
+                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&net, &mut kd);
                 assert_eq!(ours, lz, "{af} {proto} {dir}");
                 if lz {
                     let which = pd.lookup.uid as usize - 100;
@@ -11580,8 +11578,8 @@ mod tests {
                 (a.delay, a.set_tos, a.min_ttl, a.set_prio)
             );
             // The C has `log` with pflog(4) only (`NPFLOG > 0`): this copy always has it, the
-            // kernel's from N8.5i, which turns its feature on and makes this `a.log`.
-            assert_eq!(ours.log, 0);
+            // kernel's with the feature, one of the defaults.
+            assert_eq!(ours.log, if cfg!(feature = "pflog") { a.log } else { 0 });
 
             let m = test_packet(&[0; 20]);
             m.m_pkthdr().pf.tag.set((r.next() % 4) as u16);

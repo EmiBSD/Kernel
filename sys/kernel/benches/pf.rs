@@ -38,6 +38,9 @@
 //!   expired: the whole list walked from its head to its tail, the C's `TAILQ_NEXT` a state
 //!   under the list's read lock, and `pf_state_expires` of each. The states are TCP
 //!   connections made from their images (`pf_state_import`), on `lo0`, of the default rule.
+//! - `pf.pflog.packet` (N8.5i): `pflog_packet` of a packet that a rule logs to `pflog0`, with
+//!   no listener on it: the interface found by the rule's number, no record built. It has no
+//!   "before" row. With a listener the record's cost is bpf(4)'s.
 
 #![forbid(unsafe_code)]
 
@@ -50,15 +53,22 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use hal::mem::pool::{PageSource, PoolBackend, RawPool};
+use hal::sync::klock::{kernel_lock, kernel_unlock};
+use hal::sync::netlock::{NETLOCK, NetHeld};
+use kernel::net::if_::{if_test_reset, test_packet};
+use kernel::net::if_pflog::{PFLOG_CLONER, pflog_packet};
+use kernel::net::if_var::Cloner;
+use kernel::net::mbuf::mbinit;
 use kernel::net::pf::export::pf_state_import;
+use kernel::net::pf::pd::PfPdesc;
 use kernel::net::pf::pf_if::pfi_initialize;
 use kernel::net::pf::pf_ruleset::pf_init_ruleset;
 use kernel::net::pf::pf_table::{pfr_initialize, pfr_match_addr, pfr_update_stats};
 use kernel::net::pf::pf_table_ioctl::{PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table};
-use kernel::net::pf::pfvar::{PF_STATUS, pf_pools_init};
+use kernel::net::pf::pfvar::{PF_STATUS, PfiKif, pf_pools_init};
 use kernel::net::pf::pfvar_priv::{pf_lock, pf_state_pools_init};
 use kernel::net::pf::purge::{PF_PURGE_STATES_COLLECT, pf_purge_expired_states};
-use kernel::net::pf::rule::pf_default_rule_init;
+use kernel::net::pf::rule::{PF_DEFAULT_RULE, pf_default_rule_init};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfvar::{
@@ -279,6 +289,9 @@ static BENCH_MALLOC: BenchMalloc = BenchMalloc {
 /// The one pool backend.
 static BENCH_POOLS: BenchPools = BenchPools;
 
+/// `kern.maxclusters`, for `mbinit`.
+static NMBCLUST: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(4096);
+
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
     eprintln!("pf: {why}");
@@ -350,12 +363,57 @@ fn connect() -> Result<(), Errno> {
     Ok(())
 }
 
+/// The row `name`: a packet logged by a rule of `pflog0`, on which nobody listens.
+fn pflog_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
+    // An interface takes the page system, the kernel maps and the mbufs.
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+    mbinit(&NMBCLUST);
+    if_test_reset();
+    // The cloners' context; a packet is logged without it.
+    kernel_lock();
+    let made = PFLOG_CLONER.create(0);
+    kernel_unlock();
+    if made.is_err() || pf_default_rule_init(&mut pf_lock()).is_err() {
+        fail("no pflog0 or no rule");
+    }
+    let Some(rule) = PF_DEFAULT_RULE.get() else {
+        fail("no rule");
+    };
+    let kif = PfiKif::new(*b"bnch0\0\0\0\0\0\0\0\0\0\0\0");
+    let mut pd = PfPdesc {
+        kif: Some(&kif),
+        m: Some(test_packet(3, 60)),
+        ..PfPdesc::default()
+    };
+    let w = NETLOCK.read();
+    let Some(net) = NetHeld::of(&w) else {
+        fail("the net lock is not held");
+    };
+    let r = measure(OPS, || {
+        let t = Instant::now();
+        for _ in 0..OPS {
+            let pd = black_box(&mut pd);
+            black_box(pflog_packet::<BenchGlue>(
+                &net, pd, 0, rule, None, None, None,
+            ));
+        }
+        t.elapsed()
+    });
+    report(name, r);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = ["pf.table.match", "pf.table.stats", "pf.purge.scan-1k"];
+    let names = [
+        "pf.table.match",
+        "pf.table.stats",
+        "pf.purge.scan-1k",
+        "pf.pflog.packet",
+    ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -439,6 +497,9 @@ fn main() {
             fail("the purge ended a live state");
         }
         report(names[2], r);
+    }
+    if wanted(names[3]) {
+        pflog_row(names[3], &report);
     }
 }
 /* </CODE> */
