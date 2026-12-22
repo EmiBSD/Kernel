@@ -33,6 +33,9 @@
 //! - `pf.table.stats`: `pfr_update_stats` of a passed packet to the same address, the table
 //!   keeping counters and the entry's block installed: the lookup again, two additions on the
 //!   table and two on the entry.
+//! - `pf.pflog.packet` (N8.5i): `pflog_packet` of a packet that a rule logs to `pflog0`, with
+//!   no listener on it: the interface found by the rule's number, no record built. It has no
+//!   "before" row. With a listener the record's cost is bpf(4)'s.
 
 #![forbid(unsafe_code)]
 
@@ -45,11 +48,18 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use hal::mem::pool::{PageSource, PoolBackend, RawPool};
+use hal::sync::netlock::{NETLOCK, NetHeld};
+use kernel::net::if_::{if_test_reset, test_packet};
+use kernel::net::if_pflog::{PFLOG_CLONER, pflog_packet};
+use kernel::net::if_var::Cloner;
+use kernel::net::mbuf::mbinit;
+use kernel::net::pf::pd::PfPdesc;
 use kernel::net::pf::pf_ruleset::pf_init_ruleset;
 use kernel::net::pf::pf_table::{pfr_initialize, pfr_match_addr, pfr_update_stats};
 use kernel::net::pf::pf_table_ioctl::{PfrBuf, pfr_add_addrs, pfr_add_tables, pfr_lookup_table};
-use kernel::net::pf::pfvar::pf_pools_init;
+use kernel::net::pf::pfvar::{PfiKif, pf_pools_init};
 use kernel::net::pf::pfvar_priv::pf_lock;
+use kernel::net::pf::rule::{PF_DEFAULT_RULE, pf_default_rule_init};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfvar::{PF_PASS, PFR_TFLAG_COUNTERS, PfAddr, PfrAddr, PfrTable};
@@ -256,6 +266,12 @@ static BENCH_MALLOC: BenchMalloc = BenchMalloc {
 /// The one pool backend.
 static BENCH_POOLS: BenchPools = BenchPools;
 
+/// `kern.maxclusters`, for `mbinit`.
+static NMBCLUST: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(4096);
+
+/// The glue of the logged packet's socket, which this row never looks up.
+type G = kernel::fs::testfs::TestGlue;
+
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
     eprintln!("pf: {why}");
@@ -290,12 +306,46 @@ fn fill(mut t: PfrTable) -> Result<i32, Errno> {
     pfr_add_addrs(&mut t, &mut PfrBuf::Kernel(&mut addrs), NETS as i32, 0)
 }
 
+/// The row `name`: a packet logged by a rule of `pflog0`, on which nobody listens.
+fn pflog_row(name: &str, report: &dyn Fn(&str, (f64, f64, f64))) {
+    // An interface takes the page system, the kernel maps and the mbufs.
+    let _g = testutil::pages_install(64 << 20);
+    testutil::kernel_maps_install();
+    mbinit(&NMBCLUST);
+    if_test_reset();
+    if PFLOG_CLONER.create(0).is_err() || pf_default_rule_init(&mut pf_lock()).is_err() {
+        fail("no pflog0 or no rule");
+    }
+    let Some(rule) = PF_DEFAULT_RULE.get() else {
+        fail("no rule");
+    };
+    let kif = PfiKif::new(*b"bnch0\0\0\0\0\0\0\0\0\0\0\0");
+    let mut pd = PfPdesc {
+        kif: Some(&kif),
+        m: Some(test_packet(3, 60)),
+        ..PfPdesc::default()
+    };
+    let w = NETLOCK.read();
+    let Some(net) = NetHeld::of(&w) else {
+        fail("the net lock is not held");
+    };
+    let r = measure(OPS, || {
+        let t = Instant::now();
+        for _ in 0..OPS {
+            let pd = black_box(&mut pd);
+            black_box(pflog_packet::<G>(&net, pd, 0, rule, None, None, None));
+        }
+        t.elapsed()
+    });
+    report(name, r);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = ["pf.table.match", "pf.table.stats"];
+    let names = ["pf.table.match", "pf.table.stats", "pf.pflog.packet"];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -356,6 +406,9 @@ fn main() {
             t.elapsed()
         });
         report(names[1], r);
+    }
+    if wanted(names[2]) {
+        pflog_row(names[2], &report);
     }
 }
 /* </CODE> */
