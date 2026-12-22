@@ -749,7 +749,8 @@ pub(crate) fn pf_osfp_test_reset() {
 #[cfg(test)]
 mod tests {
     // Host tests for OS fingerprinting: adding fingerprints, matching a crafted SYN (from its
-    // headers and through a packet descriptor), reading them back by number, and flushing.
+    // headers and through a packet descriptor), reading them back by number, and flushing;
+    // and the kernel's copy (`kernel::net::pf::pf_osfp`) against this one.
 
     use std::sync::MutexGuard;
     use std::vec::Vec;
@@ -1010,6 +1011,158 @@ mod tests {
         io.fp_getnum = 0;
         assert_eq!(pf_osfp_get(&mut io), Err(Errno::EBUSY));
         assert!(PF_OSFP_LIST.is_empty());
+    }
+
+    /// The same fingerprints added to this copy and to the kernel's, which replaces it at
+    /// N8.7, and the same SYNs: every answer the same. Seeded; the numbers come from small sets,
+    /// so that most of what is asked is there and some of it nearly is.
+    #[test]
+    fn both_copies_give_the_same_answers() {
+        use kernel::net::pf::pf_osfp as native;
+        use kernel::net::pf::pfvar_priv::pf_lock as native_lock;
+
+        const WINDOWS: [u16; 8] = [0, 1, 4, 44, 5840, 8192, 64240, 65535];
+        const SIZES: [u16; 5] = [0, 44, 48, 60, 64];
+        const MSS: [u16; 4] = [0, 536, 1448, 1460];
+        const TTLS: [u8; 6] = [0, 30, 64, 128, 200, 255];
+        const FLAGS: [u16; 12] = [
+            0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080, 0x0100, 0x0200, 0x0400,
+            0x0800,
+        ];
+        const OPTIONS: [&[u8]; 9] = [
+            &[TCPOPT_NOP],
+            &[TCPOPT_NOP],
+            &[SACKOK, 2],
+            &[TCPOPT_MAXSEG, 4, 0x05, 0xb4],
+            &[TCPOPT_MAXSEG, 4, 0x02, 0x18],
+            &[TCPOPT_WINDOW, 3, 7],
+            &[TCPOPT_WINDOW, 3, 0],
+            &[TCPOPT_TIMESTAMP, 10, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[TCPOPT_TIMESTAMP, 10, 0, 0, 0, 1, 0, 0, 0, 0],
+        ];
+
+        let _g = setup();
+        assert_eq!(native::pf_osfp_initialize(), Ok(()));
+        native::pf_osfp_test_reset();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut any = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % n
+        };
+
+        // The systems 1.1.0 to 4.3.0, a fingerprint each time from the options of a SYN.
+        let ids: Vec<PfOsfp> = (0..12)
+            .map(|i| pf_osfp_pack(1 + i / 3, 1 + i % 3, 0))
+            .collect();
+        let mut sent: Vec<PfOsfpIoctl> = Vec::new();
+        let mut refused = 0;
+        for _ in 0..600 {
+            let i = any(ids.len());
+            let mut io = fpioc(ids[i], &[b'a' + i as u8], b"1", 0, WINDOWS[any(8)]);
+            (io.fp_tcpopts, io.fp_optcnt) = (0, 0);
+            for _ in 0..any(3) {
+                let kind = [
+                    PF_OSFP_TCPOPT_NOP,
+                    PF_OSFP_TCPOPT_SACK,
+                    PF_OSFP_TCPOPT_MSS,
+                    PF_OSFP_TCPOPT_WSCALE,
+                    PF_OSFP_TCPOPT_TS,
+                ][any(5)];
+                io.fp_tcpopts = io.fp_tcpopts << 3 | kind;
+                io.fp_optcnt += 1;
+            }
+            io.fp_psize = SIZES[any(5)];
+            io.fp_mss = MSS[any(4)];
+            io.fp_wscale = [0, 1, 7][any(3)];
+            io.fp_ttl = TTLS[any(6)];
+            for _ in 0..any(4) {
+                io.fp_flags |= FLAGS[any(12)];
+            }
+            // One in three is a fingerprint sent before, for the same system or another.
+            if any(3) == 0 && !sent.is_empty() {
+                let os = io.fp_os;
+                io = sent[any(sent.len())];
+                if any(2) == 0 {
+                    io.fp_os = os;
+                }
+            }
+            sent.push(io);
+            let there = pf_osfp_add(&io);
+            assert_eq!(native::pf_osfp_add(&io), there);
+            refused += usize::from(there.is_err());
+        }
+        assert!((1..500).contains(&refused), "{refused}");
+
+        // Read back by number, but for the link: this copy's is the C's kernel address.
+        let mut n = 0;
+        loop {
+            let mut ours = PfOsfpIoctl {
+                fp_getnum: n,
+                ..PfOsfpIoctl::default()
+            };
+            let mut theirs = ours;
+            let r = pf_osfp_get(&mut ours);
+            assert_eq!(native::pf_osfp_get(&mut theirs), r);
+            assert_eq!(theirs.fp_os.fp_entry, 0);
+            ours.fp_os.fp_entry = 0;
+            assert_eq!(hal::user::bytes_of(&[ours]), hal::user::bytes_of(&[theirs]));
+            if r.is_err() {
+                break;
+            }
+            n += 1;
+        }
+        assert_eq!(n as usize, 600 - refused);
+
+        let mut matched = 0;
+        for _ in 0..20_000 {
+            let mut opts = Vec::new();
+            for _ in 0..any(4) {
+                opts.extend_from_slice(OPTIONS[any(9)]);
+            }
+            // At times a byte is whatever it is: a length, a kind.
+            if any(8) == 0 && !opts.is_empty() {
+                let at = any(opts.len());
+                opts[at] = any(256) as u8;
+            }
+            opts.resize(opts.len().next_multiple_of(4).min(40), 0);
+            let mut syn = tcp(
+                WINDOWS[any(8)].wrapping_mul([1, 1, 536, 1460][any(4)]),
+                TH_SYN,
+            );
+            syn.truncate(size_of::<Tcphdr>());
+            syn.extend_from_slice(&opts);
+            syn[12] = ((syn.len() / 4) as u8) << 4;
+            let mut ip = ip(TTLS[any(6)].saturating_sub([0, 0, 5, 41][any(4)]));
+            ip.ip_len = SIZES[any(5)].to_be();
+            if any(2) == 0 {
+                ip.ip_off = 0;
+            }
+
+            let ours = fingerprint(&ip, &syn);
+            let w = native_lock();
+            let theirs = native::pf_osfp_fingerprint_hdr(&w, Some(&ip), None, &syn);
+            assert_eq!(ours.is_some(), theirs.is_some(), "{syn:?}");
+            for os in
+                ids.iter()
+                    .copied()
+                    .chain([PF_OSFP_ANY, PF_OSFP_UNKNOWN, pf_osfp_pack(2, 0, 0)])
+            {
+                assert_eq!(
+                    pf_osfp_match(ours, os),
+                    native::pf_osfp_match(theirs, os),
+                    "{os:x} {syn:?}"
+                );
+            }
+            matched += usize::from(ours.is_some());
+        }
+        assert!((200..19_800).contains(&matched), "{matched}");
+
+        pf_osfp_flush();
+        native::pf_osfp_flush();
+        let mut io = PfOsfpIoctl::default();
+        assert_eq!(native::pf_osfp_get(&mut io), Err(Errno::EBUSY));
     }
 }
 /* </TESTS> */

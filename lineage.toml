@@ -12836,7 +12836,8 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
 lz = ["sys/net/pf_osfp.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/net/pf/pf_osfp.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_ruleset.rs"
