@@ -62,14 +62,6 @@ name = "legacy_ipsec"
 path = "benches/legacy_ipsec.rs"
 harness = false
 
-# Host microbenchmarks of WireGuard's transport data path (decision 43; U16, N8.0c;
-# benches/legacy_wg.rs) over bsd's Noise on host memory and the kernel crate's doubles, never
-# a kernel image: `cargo bench -p bsd --bench legacy_wg [--profile dev]`.
-[[bench]]
-name = "legacy_wg"
-path = "benches/legacy_wg.rs"
-harness = false
-
 # Host microbenchmarks of pledge(2)'s system call check, unveil(2)'s checks of a lookup and
 # exec's copyargs (decision 43; U16, N8.0c; benches/legacy_sec.rs) over bsd's kern_pledge,
 # kern_unveil and kern_exec on the kernel's tmpfs, host memory and the kernel crate's doubles,

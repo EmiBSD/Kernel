@@ -54,4 +54,6 @@ pub mod socket;
 pub mod syscalls;
 pub mod toeplitz;
 pub mod unix;
+pub mod wg_cookie;
+pub mod wg_noise;
 /* </CODE> */

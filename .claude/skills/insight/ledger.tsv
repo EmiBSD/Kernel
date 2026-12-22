@@ -71,3 +71,13 @@ date	brief	model	in_tokens	out_tokens	cost_usd	seconds	finish	file
 20261220	n8-5a/BRIEF.md	~openai/gpt-sol-latest	5017	1847	0.0310	26	stop	20261220-165641-openai_gpt-sol-latest.md
 20261222	wg-order/BRIEF.md	google/gemini-4-argon	19342	3496	0.1473	61	stop	20261222-005714-google_gemini-4-argon.md
 20261222	wg-order/BRIEF.md	~openai/gpt-sol-latest	14234	2020	0.0558	30	stop	20261222-005714-openai_gpt-sol-latest.md
+20261222	6b1-lifetimes/BRIEF.md	google/gemini-4-argon	22192	3310	0.1550	71	stop	20261222-024325-google_gemini-4-argon.md
+20261222	6b1-lifetimes/BRIEF.md	~openai/gpt-sol-latest	16606	1357	0.0551	22	stop	20261222-024325-openai_gpt-sol-latest.md
+20261222	6c1a-replay/BRIEF.md	google/gemini-4-argon	2450	927	0.0283	25	stop	20261222-031711-google_gemini-4-argon.md
+20261222	6c1a-replay/BRIEF.md	~openai/gpt-sol-latest	1932	233	0.0072	6	stop	20261222-031711-openai_gpt-sol-latest.md
+20261222	6c1a-replay/BRIEF.md	google/gemini-4-argon	6481	2220	0.0703	58	stop	20261222-031743-google_gemini-4-argon.md
+20261222	6c1a-replay/BRIEF.md	~openai/gpt-sol-latest	4274	857	0.0193	17	stop	20261222-031743-openai_gpt-sol-latest.md
+20261222	5g0-handleword/BRIEF.md	google/gemini-4-argon	15910	1433	0.0923	26	stop	20261222-055451-google_gemini-4-argon.md
+20261222	5g0-handleword/BRIEF.md	~openai/gpt-sol-latest	13003	951	0.0420	19	stop	20261222-055451-openai_gpt-sol-latest.md
+20261222	4a-noise/BRIEF.md	google/gemini-4-argon	33163	2195	0.1766	29	stop	20261222-062450-google_gemini-4-argon.md
+20261222	4a-noise/BRIEF.md	~openai/gpt-sol-latest	24215	1071	0.0712	25	stop	20261222-062450-openai_gpt-sol-latest.md

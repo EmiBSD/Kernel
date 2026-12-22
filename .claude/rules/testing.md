@@ -101,12 +101,20 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
+   identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
+   log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
+   tests' turn; a test that also takes a pf tag takes pf's turn after it
+   (`pf_tag_test_setup`);
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
    called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
    differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
    `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
+   (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
+   off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
+   `testtable::setup` after `testpf::setup` under `testpf::TURN`;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
@@ -116,6 +124,15 @@ Four tiers. Every change lands with the tier it belongs to.
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout
    calls it again;
+   (N8.5f) the kernel's `pf_norm_test_reset` (`kernel::net::pf::pf_norm`: the datagrams an
+   earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
+   their pools are the process's), called by its tests' `setup` under the pf tests' lock and
+   by `bsd`'s `net::pf_norm` tests that compare the two copies;
+   (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
+   has no reset: it is made once for the process (`cookie_init`, whose later calls answer
+   `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it
+   back when it is dropped or by `cookie_checker_deinit`, and a test counts its own by `nout`
+   before and after;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);

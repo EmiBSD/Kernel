@@ -1334,6 +1334,23 @@ pub fn tick_once() {
     softclock();
 }
 
+/// Test hook: `to` taken off the `softclock` thread's queue, as that thread takes it, and its
+/// call returned for the test to run when it likes ([`run_taken`]); `None` when it is not
+/// there. The thread itself is down in the host tests, whose timeouts share the queue: only
+/// the one named is touched. In the kernel the kernel lock is held from the one to the other.
+#[cfg(any(test, feature = "doubles"))]
+pub fn take_due_proc(to: &Timeout) -> Option<impl FnOnce() + use<>> {
+    let mut g = WHEEL.lock();
+    if !QUEUES.proc_q.iter(&g).any(|t| ptr::eq(t, to)) {
+        return None;
+    }
+    let (call, addr) = take_for_run(to, to.flags.load(Ordering::Relaxed), to.st.get(&g));
+    PinRing::<ToList>::remove(&mut g, to);
+    g.stat.bump(|s| s.tos_pending -= 1);
+    drop(g);
+    Some(move || drop(run_taken(WHEEL.lock(), Ctx::Proc, call, addr)))
+}
+
 /// Test hook, `timeout_test_reset` (testing.md tier 1): every queued timeout taken off its
 /// queue without running, not pending any more (`tos_pending` follows), as LZ's
 /// `timeout_startup` re-initialised every queue. The host tests share the wheel: a timeout
