@@ -149,6 +149,10 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | rule walk, skip jump (N8.5g1) | `TAILQ_NEXT`, `r = r->skip[i].ptr` | `PinList::next`, `ExclGuarded::get` of `skip[i]` | O(1); + one identity compare a step |
 | kif, anchor, table, source and limiter trees | `RB_FIND`, `RB_NEXT`, `RBT_*` | `PinTree::find`, `next` | `next` O(log n) worst, O(1) amortised; never a `find` per step |
 | tag table (`tagname2tag`, `tag2tagname`, `tag_unref`) | `TAILQ_FOREACH`, no lock | `OwnedList::iter` under the table's `Mutexed` (5a-D5) | O(n) as the C; + one mutex pair per call, off the packet path |
+| `pf_find_state_byid`, `pf_find_state_all` (N8.5e) | `RBT_FIND`, then `TAILQ_FOREACH` of the key's states | `PinTree::find_by` over a plain key, `OwnedList::iter` | equal; + one witness check |
+| `pf_statelim_find`, `pf_sourcelim_find`, `pf_source_find` (N8.5e) | `RBT_FIND` with a whole limiter or source on the stack | `PinTree::find_by` over the id or a `PfSourceKey` | O(log n), equal; + one witness check, without the C's stack object |
+| `pf_get_src_node` (N8.5e) | `SLIST_FOREACH` of the state's nodes | `OwnedList::iter` | equal (at most one node of each kind) |
+| `pf_calc_skip_steps` (N8.5e, a ruleset's commit) | one `TAILQ` pass, each field's head moved up to the rule that differs | the same pass over `PinList::next` | O(rules) per field, equal; + one count pair per step written (the step keeps its rule) |
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -162,6 +166,8 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `st->key[i]` read | a plain load | `OnceStatic::get` | an acquire load (`ldar` for `ldr`) |
 | `sk_reverse` | a load; `atomic_cas_ptr` after a `pf_state_key_ref`, the loser's unref | `ArcSlot::get` (the binding's compare and an acquire load); `set_if_none` after a check of the slot, so a race seen lost costs no count | the binding's compare per access |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
+| `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
+| a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
 state lock shared once and one count pair, as the C; a new state `PF_LOCK` once, the state lock

@@ -72,8 +72,8 @@
 //!   new network header, which its checksum refutes.
 //! - `pf_icmp_mapping` of a family that is neither is a `panic(9)`; the C answers with what
 //!   its caller left in the out parameters (no caller passes one).
-//! - `pf_send_tcp` and `pf_send_icmp` free the packet of a family that is neither; the C
-//!   leaks it (no caller passes one).
+//! - `pf_send_icmp` frees the copy of a packet of a family that is neither; the C leaks it (no
+//!   caller passes one).
 //!
 //! ## Redesign
 //! - `pf_icmp_mapping`'s three out parameters and its answer are one value

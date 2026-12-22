@@ -98,6 +98,10 @@ Four tiers. Every change lands with the tier it belongs to.
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three);
+   (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item
+   of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
+   and only writes the default timeouts back at a later one, so a test that changes a timeout
+   calls it again;
    (N6.5e: the interface address and multicast records are counted handles freed at their
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);
