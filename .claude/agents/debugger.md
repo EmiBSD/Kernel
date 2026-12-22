@@ -11,7 +11,7 @@ hooks:
       hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-guard.sh"
-          timeout: 10
+          timeout: 60
 color: red
 ---
 
