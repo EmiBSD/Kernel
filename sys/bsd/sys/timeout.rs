@@ -506,12 +506,6 @@ pub fn timeout_del(to: &Timeout) -> bool {
     to.served().map_or(&IDLE, |n| &n.to).del()
 }
 
-/// `timeout_del_barrier(to)`: deleted, and not running when it returns.
-pub fn timeout_del_barrier(to: &Timeout) -> bool {
-    test_bridges();
-    to.served().map_or(&IDLE, |n| &n.to).del_barrier()
-}
-
 /// `timeout_barrier(to)`: waits until `to` is not running.
 pub fn timeout_barrier(to: &Timeout) {
     test_bridges();

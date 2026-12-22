@@ -32,16 +32,4 @@ pub mod cryptosoft;
 pub mod idgen;
 pub mod xform;
 pub mod xform_ipcomp;
-
-/// `explicit_bzero(&x, sizeof(x))` for a context that is a plain value: overwrites it with its
-/// default (all zero) and keeps the compiler from proving the store dead, so the secret it held
-/// does not outlive the call. The byte buffers use `hal::mem::explicit_bzero`.
-///
-/// Best effort (`core::hint::black_box` promises nothing); scaffolding (docs/SCAFFOLDING.md):
-/// kept only for `bsd`'s `if_wg` until it moves (N8.4b). The kernel and the `crypto` leaf crate
-/// wipe with `hal::mem::explicit_bzero_pod` and `hal::mem::explicit_bzero`.
-pub fn wipe<T: Default>(x: &mut T) {
-    *x = T::default();
-    core::hint::black_box(&*x);
-}
 /* </CODE> */

@@ -63,10 +63,8 @@ pub fn rt_plen(rt: &Rtentry) -> u32 {
 }
 
 /// `rtable_init()`: the routing tables of the domains `domaininit` will record, before lo0
-/// attaches (`init_main`); first `bsd`'s ART pools, which wg(4)'s allowed IPs use until N8
-/// (D-N6.3b-25: the C's `rtable_init` calls `art_boot`, the kernel's calls its own).
+/// attaches (`init_main`).
 pub fn rtable_init() {
-    crate::net::art::art_boot();
     kernel::net::rtable::rtable_init::<BsdProcGlue>(crate::kern::uipc_domain::NET_DOMAINS);
 }
 

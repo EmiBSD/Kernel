@@ -93,7 +93,6 @@ use crate::net::if_loop::loopattach;
 use crate::net::if_pflog::pflogattach;
 use crate::net::if_pflow::pflowattach;
 use crate::net::if_pfsync::pfsyncattach;
-use crate::net::if_wg::wgattach;
 use crate::net::pf_ioctl::pfattach;
 use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
@@ -159,6 +158,7 @@ use kernel::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use kernel::net::if_vlan::vlanattach;
+use kernel::net::if_wg::wgattach;
 use kernel::tty::pty::ptyattach;
 
 /// `mainbus_cd`: the name `cfdata[0]` prints in UKC's listings and the driver
@@ -1701,7 +1701,7 @@ pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
         pdev_count: 1,
     },
     Pdevinit {
-        pdev_attach: wgattach,
+        pdev_attach: wgattach::<BsdProcGlue>,
         pdev_count: 1,
     },
     Pdevinit {
