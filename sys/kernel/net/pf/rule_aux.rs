@@ -97,6 +97,9 @@
 //! ## Deviations
 //! - A packet pf has already given away has no options (`pf_get_wscale`, `pf_get_mss`
 //!   answer 0); the C dereferences its `m`. No caller asks for one.
+//! - A packet whose header is not TCP has no options either, and one whose header is neither
+//!   TCP nor UDP has ports of 0 (`hdr_ports`); the C reads whatever its header union holds.
+//!   No caller asks: `pf_setup_pdesc` fills the header of `virtual_proto`.
 //! - A control block found without a socket answers with nobody's ids; the C dereferences its
 //!   `inp_socket`, which a block on a table always has.
 //! - `pf_check_tcp_cksum` takes its offset and length unsigned and adds them in 64 bits, so a
@@ -221,8 +224,8 @@ pub fn pf_match_tag(m: &Mbuf, r: &PfRule, tag: &mut i32) -> bool {
     (i32::from(r.wire.match_tag) == *tag) == (r.wire.match_tag_not == 0)
 }
 
-/// The ports of the packet's TCP or UDP header, in network order; zero for another header,
-/// what the C's `memset` leaves in its union.
+/// The ports of the packet's TCP or UDP header, in network order; 0 for another header, which
+/// no caller has.
 fn hdr_ports(pd: &PfPdesc<'_>) -> (u16, u16) {
     match &pd.hdr {
         PfPdescHdr::Tcp(th) => (th.th_sport, th.th_dport),
