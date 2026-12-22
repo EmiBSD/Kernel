@@ -127,7 +127,8 @@
 //!   and `bsd`'s IP-in-IP, IPsec and pfsync rows (`bsd`'s `inetsw[]` rows through the
 //!   `Protocol` bridge impl, their sockets served by the kernel's raw requests: `pr_rip`) in
 //!   the C's order; `bsd` assembles the slice and records it ([`inetsw_set`],
-//!   `sys/kern/uipc_domain.rs`), until those rows move (N8).
+//!   `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's rows of IP in IP
+//!   and IPsec are written (N8.6c2b: [`EncapProtocol`]) and take their place at N8.7.
 //!   `IPSEC` is configured (AH, ESP and IPComp after IGMP, `bsd`'s), `NPFSYNC` (pfsync's
 //!   entry, `bsd`'s) and `NPF` (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves
 //!   `IPPROTO_IPV4` and, with `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and
@@ -154,6 +155,8 @@
 //!   `bsd`'s through the raw entry), and IGMP's tail call is `rip_input`, as the C's rows and
 //!   `igmp_input_if` name them, and ICMP's tail is `rip_input` too (`icmp_input`'s, as the
 //!   C's): no lookup of the raw entry on these paths since N6.6b1.
+//! - The five rows of IP in IP and IPsec, which differ in a number, two functions and whether
+//!   they have a third -> one entry type over [`Encap`], which IPv6's switch shares.
 //!   Nothing keys a domain or a protocol by address (`pffinddomain`, `pffindproto` compare
 //!   the family, the number and the type).
 
@@ -166,8 +169,9 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::socket::{AF_INET, PF_INET, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
 use sysdefs::netinet::in_::{
-    IPPROTO_DIVERT, IPPROTO_DONE, IPPROTO_ICMP, IPPROTO_IGMP, IPPROTO_MAX, IPPROTO_RAW,
-    IPPROTO_TCP, IPPROTO_UDP, SockaddrIn,
+    IPPROTO_AH, IPPROTO_DIVERT, IPPROTO_DONE, IPPROTO_ESP, IPPROTO_ICMP, IPPROTO_IGMP,
+    IPPROTO_IPCOMP, IPPROTO_IPV4, IPPROTO_IPV6, IPPROTO_MAX, IPPROTO_RAW, IPPROTO_TCP, IPPROTO_UDP,
+    SockaddrIn,
 };
 
 use crate::assert::kpanic;
@@ -181,6 +185,11 @@ use crate::net::proto::{
 };
 use crate::net::socket::{SoLocked, Socket};
 use crate::netinet::ip_divert::{DivertUsrreqs, divert_init, divert_sysctl};
+use crate::netinet::ip_ipip::{ipip_input, ipip_sysctl};
+use crate::netinet::ipsec_input::{
+    ah_sysctl, ah4_ctlinput, ah46_input, esp_sysctl, esp4_ctlinput, esp46_input, ipcomp_sysctl,
+    ipcomp46_input,
+};
 use crate::netinet::raw_ip::{RipUsrreqs, rip_ctloutput, rip_init, rip_input};
 use crate::netinet::tcp_input::tcp_input;
 use crate::netinet::tcp_subr::{tcp_ctlinput, tcp_init};
@@ -782,6 +791,159 @@ impl<G: ProcGlue> Protocol<G> for IgmpProtocol<G> {
         crate::netinet::igmp::igmp_slowtimo();
     }
 }
+/// The protocols that carry another packet, with their entries in both switches: IP in IP and
+/// IPsec's three.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encap {
+    /// `IPPROTO_IPV4`.
+    Ipv4,
+    /// `IPPROTO_IPV6`.
+    Ipv6,
+    /// `IPPROTO_AH`.
+    Ah,
+    /// `IPPROTO_ESP`.
+    Esp,
+    /// `IPPROTO_IPCOMP`.
+    Ipcomp,
+}
+
+impl Encap {
+    /// `pr_protocol`.
+    pub(crate) const fn number(self) -> i16 {
+        (match self {
+            Encap::Ipv4 => IPPROTO_IPV4,
+            Encap::Ipv6 => IPPROTO_IPV6,
+            Encap::Ah => IPPROTO_AH,
+            Encap::Esp => IPPROTO_ESP,
+            Encap::Ipcomp => IPPROTO_IPCOMP,
+        }) as i16
+    }
+
+    /// `pr_input`, one function for both families.
+    pub(crate) fn input<G: ProcGlue>(
+        self,
+        mp: &mut Option<MbufBox>,
+        offp: &mut i32,
+        proto: i32,
+        af: i32,
+        ns: Option<&mut Netstack>,
+        net: &NetHeld<'_>,
+    ) -> i32 {
+        match self {
+            // NGIF > 0: in_gif_input, in6_gif_input; not configured.
+            Encap::Ipv4 | Encap::Ipv6 => ipip_input::<G>(mp, offp, proto, af, ns, net),
+            Encap::Ah => ah46_input::<G>(mp, offp, proto, af, ns, net),
+            Encap::Esp => esp46_input::<G>(mp, offp, proto, af, ns, net),
+            Encap::Ipcomp => ipcomp46_input::<G>(mp, offp, proto, af, ns, net),
+        }
+    }
+
+    /// `pr_sysctl`, for an entry that has it.
+    pub(crate) fn sysctl(self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        match self {
+            Encap::Ipv4 | Encap::Ipv6 => ipip_sysctl(name, req),
+            Encap::Ah => ah_sysctl(name, req),
+            Encap::Esp => esp_sysctl(name, req),
+            Encap::Ipcomp => ipcomp_sysctl(name, req),
+        }
+    }
+}
+
+/// `inetsw[]`'s entries of [`Encap`]'s protocols: `ipip_input` for IP in IP, `ah46_input`,
+/// `esp46_input` and `ipcomp46_input`, the raw sockets' requests and options.
+pub struct EncapProtocol<G: ProcGlue> {
+    /// Which.
+    kind: Encap,
+    /// The glue.
+    _g: PhantomData<fn() -> G>,
+}
+
+impl<G: ProcGlue> EncapProtocol<G> {
+    /// `IPPROTO_IPV4`, whose sysctls are IP in IP's (`net.inet.ipip`).
+    pub const IPV4: Self = Self::of(Encap::Ipv4);
+    /// `IPPROTO_IPV6`.
+    pub const IPV6: Self = Self::of(Encap::Ipv6);
+    /// `IPPROTO_AH`.
+    pub const AH: Self = Self::of(Encap::Ah);
+    /// `IPPROTO_ESP`.
+    pub const ESP: Self = Self::of(Encap::Esp);
+    /// `IPPROTO_IPCOMP`.
+    pub const IPCOMP: Self = Self::of(Encap::Ipcomp);
+
+    const fn of(kind: Encap) -> Self {
+        Self {
+            kind,
+            _g: PhantomData,
+        }
+    }
+}
+
+impl<G: ProcGlue> Protocol<G> for EncapProtocol<G> {
+    fn domain(&self) -> &'static dyn Domain<G> {
+        inetdomain::<G>()
+    }
+    fn ty(&self) -> i16 {
+        SOCK_RAW as i16
+    }
+    fn protocol(&self) -> i16 {
+        self.kind.number()
+    }
+    fn flags(&self) -> i16 {
+        let mp = if self.has_sysctl() { PR_MPSYSCTL } else { 0 };
+        PR_ATOMIC | PR_ADDR | mp
+    }
+    /// `rip_usrreqs`: its sockets are raw ones.
+    fn usrreqs(&self) -> Option<&'static dyn Usrreqs<G>> {
+        Some(&RipUsrreqs::<G>::NEW)
+    }
+    fn has_ctloutput(&self) -> bool {
+        true
+    }
+    /// `rip_ctloutput`.
+    fn ctloutput(
+        &self,
+        op: i32,
+        so: &Socket<G>,
+        w: &mut SoLocked<'_>,
+        level: i32,
+        optname: i32,
+        m: Option<&mut Mbuf>,
+    ) -> Result<(), Errno> {
+        rip_ctloutput(op, so, w, level, optname, m)
+    }
+    fn input(
+        &self,
+        mp: &mut Option<MbufBox>,
+        offp: &mut i32,
+        proto: i32,
+        af: i32,
+        ns: Option<&mut Netstack>,
+        net: &NetHeld<'_>,
+    ) -> i32 {
+        self.kind.input::<G>(mp, offp, proto, af, ns, net)
+    }
+    /// `ah4_ctlinput`, `esp4_ctlinput`; the others have none.
+    fn ctlinput(
+        &self,
+        cmd: i32,
+        sa: SockaddrView<'_>,
+        rdomain: u32,
+        arg: CtlArg<'_>,
+        net: &NetHeld<'_>,
+    ) {
+        match self.kind {
+            Encap::Ah => ah4_ctlinput(cmd, sa, rdomain, arg, net),
+            Encap::Esp => esp4_ctlinput(cmd, sa, rdomain, arg, net),
+            Encap::Ipv4 | Encap::Ipv6 | Encap::Ipcomp => {}
+        }
+    }
+    fn has_sysctl(&self) -> bool {
+        self.kind != Encap::Ipv6
+    }
+    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        self.kind.sysctl(name, req)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -846,6 +1008,28 @@ mod tests {
         assert!(same(ip_protocol::<G>(99), &RAW), "no entry: the raw one");
         assert!(ip_protocol::<G>(IPPROTO_MAX).is_none());
         assert!(ip_protocol::<G>(-1).is_none());
+    }
+
+    #[test]
+    fn the_entries_that_carry_a_packet_answer_as_the_c_s_rows() {
+        let _g = setup();
+        type P = EncapProtocol<G>;
+        let (plain, mp) = (PR_ATOMIC | PR_ADDR, PR_ATOMIC | PR_ADDR | PR_MPSYSCTL);
+        // (the number, the flags), written from in_proto.c:229-316.
+        let rows: [(&dyn Protocol<G>, i16, i16); 5] = [
+            (&P::IPV4, 4, mp),
+            (&P::IPV6, 41, plain),
+            (&P::AH, 51, mp),
+            (&P::ESP, 50, mp),
+            (&P::IPCOMP, 108, mp),
+        ];
+        for (pr, number, flags) in rows {
+            let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
+            assert_eq!(row, (SOCK_RAW, number, flags));
+            assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert_eq!(pr.domain().family(), i32::from(AF_INET));
+        }
     }
 }
 /* </TESTS> */
