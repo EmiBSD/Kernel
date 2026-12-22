@@ -91,7 +91,7 @@ use sysdefs::net::if_wg::WgPeerEndpoint;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
 use super::if_::M_DEVBUF;
-use super::wg_noise::Secret;
+use super::wg_noise::{Secret, blake2s_final};
 use crate::fs::subr::siphash_key;
 use crate::time::clock::{Timespec, TimespecExt};
 use crate::time::tc::getnanouptime;
@@ -370,7 +370,7 @@ pub fn cookie_maker_consume_payload(
         return Err(Errno::EINVAL);
     }
 
-    *state.cookie = *cookie;
+    state.cookie.copy_from_slice(&*cookie);
     state.birthdate = getnanouptime();
     state.mac1_valid = false;
     Ok(())
@@ -464,7 +464,7 @@ fn cookie_precompute_key(
 
     blake.update(label);
     blake.update(input);
-    *key = blake.finalize();
+    blake2s_final(&mut blake, key);
 }
 
 /// `cookie_macs_mac1`: `mac1 = MAC(key, buf)`.
@@ -510,13 +510,13 @@ fn cookie_checker_make_cookie(
             let sin = src.sa_sin();
             state.update(&sin.sin_addr.s_addr.to_ne_bytes());
             state.update(&sin.sin_port.to_ne_bytes());
-            *cookie = state.finalize();
+            blake2s_final(&mut state, cookie);
         }
         AF_INET6 => {
             let sin6 = src.sa_sin6();
             state.update(&sin6.sin6_addr.s6_addr);
             state.update(&sin6.sin6_port.to_ne_bytes());
-            *cookie = state.finalize();
+            blake2s_final(&mut state, cookie);
         }
         _ => arc4random_buf(cookie),
     }

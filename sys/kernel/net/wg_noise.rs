@@ -176,7 +176,9 @@ pub const REJECT_INTERVAL_MASK: u64 = !((1u64 << 24) - 1);
 
 /// `N` bytes of secret, wiped when they drop: the C's `explicit_bzero` before each `return`,
 /// which no path can skip here. Not `Copy`, and filled in place: a move leaves the bytes behind
-/// where they were, so a filled secret is lent or copied into another, never moved.
+/// where they were, so a filled secret is lent, or copied into another with `copy_from_slice`,
+/// never moved. Nor assigned: `*a = *b` and `*a = f()` go through a temporary of the
+/// compiler's that no drop covers, whenever it cannot prove the two places apart.
 pub(super) struct Secret<const N: usize>([u8; N]);
 
 impl<const N: usize> Secret<N> {
@@ -261,9 +263,9 @@ impl NoiseHandshake {
         self.state = hs.state;
         self.local_index = hs.local_index;
         self.remote_index = hs.remote_index;
-        *self.e = *hs.e;
-        *self.hash = *hs.hash;
-        *self.ck = *hs.ck;
+        self.e.copy_from_slice(&*hs.e);
+        self.hash.copy_from_slice(&*hs.hash);
+        self.ck.copy_from_slice(&*hs.ck);
     }
 
     /// `explicit_bzero(&r->r_handshake, sizeof(r->r_handshake))`.
@@ -552,7 +554,7 @@ pub fn noise_local_set_private(
 ) -> Result<(), Errno> {
     let id = &mut *id.0;
 
-    *id.private = *private;
+    id.private.copy_from_slice(private);
     curve25519_clamp_secret(&mut id.private);
     id.has_identity = curve25519_generate_public(&mut id.public, private);
 
@@ -577,7 +579,7 @@ pub fn noise_local_keys(
         *public = id.public;
     }
     if let Some(private) = private {
-        *private = *id.private;
+        private.copy_from_slice(&*id.private);
     }
     Ok(())
 }
@@ -596,7 +598,7 @@ pub fn noise_remote_set_psk(
     if !timingsafe_bcmp(&*hs.psk, psk) {
         return Err(Errno::EEXIST);
     }
-    *hs.psk = *psk;
+    hs.psk.copy_from_slice(psk);
     Ok(())
 }
 
@@ -615,7 +617,7 @@ pub fn noise_remote_keys(
 
     let hs = r.hs.read();
     if let Some(psk) = psk {
-        *psk = *hs.psk;
+        psk.copy_from_slice(&*hs.psk);
     }
     if timingsafe_bcmp(&*hs.psk, &NULL_PSK) {
         Ok(())
@@ -635,7 +637,7 @@ pub fn noise_remote_precompute<U: NoiseUpcall>(up: &U, r: &NoiseRemote, id: &Noi
     }
 
     let mut hs = r.hs.write();
-    *hs.ss = *ss;
+    hs.ss.copy_from_slice(&*ss);
     noise_remote_handshake_index_drop(up, &hs.handshake);
     hs.handshake.clear();
 }
@@ -741,7 +743,7 @@ pub fn noise_consume_initiation<U: NoiseUpcall>(
     // {t}
     noise_msg_decrypt(&mut timestamp, ets, &key, &mut hs.hash)?;
 
-    *hs.e = *ue;
+    hs.e.copy_from_slice(ue);
 
     // We have successfully computed the same results, now we ensure that this is not an
     // initiation replay, or a flood attack
@@ -841,7 +843,7 @@ pub fn noise_consume_response(
     {
         let guard = r.hs.read();
         hs.copy_from(&guard.handshake);
-        *preshared_key = *guard.psk;
+        preshared_key.copy_from_slice(&*guard.psk);
     }
 
     if hs.state != NoiseStateHs::CreatedInitiation || hs.local_index != r_idx {
@@ -933,8 +935,8 @@ pub fn noise_remote_begin_session<U: NoiseUpcall>(up: &U, r: &NoiseRemote) -> Re
         kp.is_initiator = is_initiator;
         kp.local_index = hs.local_index;
         kp.remote_index = hs.remote_index;
-        *kp.send = *send;
-        *kp.recv = *recv;
+        kp.send.copy_from_slice(&*send);
+        kp.recv.copy_from_slice(&*recv);
         kp.birthdate = birthdate;
         kp.ctr.reset();
     }
@@ -1177,10 +1179,18 @@ fn noise_counter_recv(ctr: &mut NoiseCounter, recv: u64) -> Result<(), Errno> {
     Ok(())
 }
 
+/// `blake2s_final(state, out)`: the hash written to `out`, no copy of it left on the stack (the
+/// crate's `finalize` answers a value, which here has a name to be wiped by).
+pub(super) fn blake2s_final<const N: usize>(state: &mut Blake2sState<N>, out: &mut [u8; N]) {
+    let mut digest = state.finalize();
+    out.copy_from_slice(&digest);
+    explicit_bzero(&mut digest);
+}
+
 /// `out = HMAC-BLAKE2s(key, input)`, no copy of it left on the stack.
 fn hmac_into(out: &mut [u8; NOISE_HASH_LEN], input: &[u8], key: &[u8; NOISE_HASH_LEN]) {
     let mut mac: [u8; NOISE_HASH_LEN] = blake2s_hmac(input, key);
-    *out = mac;
+    out.copy_from_slice(&mac);
     explicit_bzero(&mut mac);
 }
 
@@ -1255,7 +1265,7 @@ fn noise_mix_hash(hash: &mut [u8; NOISE_HASH_LEN], src: &[u8]) {
 
     blake.update(hash);
     blake.update(src);
-    *hash = blake.finalize();
+    blake2s_final(&mut blake, hash);
 }
 
 /// `noise_mix_psk`: mixes the pre-shared key into the chaining key, the hash and `key`.
