@@ -12758,7 +12758,7 @@ adapted_by = ["sys/lib/libkern/hash/siphash.rs"]
 rust = "sys/bsd/net/pf_norm.rs"
 lz = ["sys/net/pf_norm.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/net/pf/pf_norm.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
@@ -12828,7 +12828,7 @@ rust = "sys/kernel/net/pfkeyv2_convert.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2); the SA-bound conversions are N8.6b's"
+notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2). N8.6b3: the 24 conversions bound to an SA (import_sa .. export_counter) over ip_ipsp's Tdb: an import reads its extension from Headers and takes the exclusive net lock's witness, an export either holding's; PFKEYV2_LIFETIME_* and PFKEYV2_*_KEY are LifetimeSlot and KeySlot; keys lent from the message to IpsecInit and from SaKey to the sink, never copied here; import_identities answers the counted IdsRef; import_tag over a bounded copy of the name (OPENBSD_BUGS 631, 632), import_iface's flag under tdb_mtx (OPENBSD_BUGS 630); compared byte by byte with bsd's running copy (diff_sa_conversions, in that file's TESTS)"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_convert.rs::put_adv"
@@ -17473,6 +17473,134 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_norm.rs"
+crate = "kernel"
+lz = ["sys/net/pf_norm.rs"]
+status = "redesigned"
+notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge comes with N8.5e run 2"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFragment::node"
+native = ["PfFragment", "sys/bsd/net/pf_norm.rs::PfFragment::node"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFrnode::default"
+native = []
+kind = "dropped"
+reason = "a node is made with its key (PfFrnode::new); the lookup's zeroed node is a PfFrnodeKey"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PfFragment::default"
+native = []
+kind = "dropped"
+reason = "a datagram is made whole, with its node, id and time (PfFragment::new)"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::fragments_dec"
+native = ["pf_free_frent", "sys/bsd/net/pf_norm.rs::fragments_dec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::fe_end"
+native = ["PfFrent::end", "sys/bsd/net/pf_norm.rs::fe_end"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_fillup_fragment"
+native = ["pf_fillup_fragment", "pf_queue_fragment", "pf_new_fragment", "pf_trim_fragment", "sys/bsd/net/pf_norm.rs::pf_fillup_fragment"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::frent_mbuf"
+native = []
+kind = "dropped"
+reason = "a fragment's packet is its entry's box (PfFrentRun::fe_m), taken once by pf_join_fragment"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pd_mbuf"
+native = []
+kind = "dropped"
+reason = "the descriptor owns its packet (PfPdesc::m); one with none is refused, never a panic"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::PF_STATE_SCRUB_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_STATE_SCRUB_PL", "sys/bsd/net/pf_norm.rs::PF_STATE_SCRUB_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_state_scrub_put"
+native = []
+kind = "dropped"
+reason = "the record is a box of its pool: its drop gives it back"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_normalize_tcp_cleanup"
+native = []
+kind = "dropped"
+reason = "a peer's scrub record is its state's box (PfStatePeer::scrub): it goes with the state"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_OFF_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_OFF_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_FLAGS_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_FLAGS_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TH_URP_OFF"
+native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_URP_OFF"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::copyback_tcphdr"
+native = ["tcp_copyback", "sys/bsd/net/pf_norm.rs::copyback_tcphdr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pull_tcpopts"
+native = ["tcp_opts", "sys/bsd/net/pf_norm.rs::pull_tcpopts"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::scrub_flags"
+native = ["with_flags", "sys/bsd/net/pf_norm.rs::scrub_flags"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_normalize_tcp_stateful"
+native = ["pf_normalize_tcp_stateful", "tcp_stateful", "keep_ttl", "modulate_timestamps", "idle_out_of_paws", "check_paws", "check_missing", "note_data_timestamps", "update_paws", "sys/bsd/net/pf_norm.rs::pf_normalize_tcp_stateful"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAX_IDLE"
+native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_IDLE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAX_CONN"
+native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_CONN"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MAXFREQ"
+native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MAXFREQ"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::TS_MICROSECS"
+native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MICROSECS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::pf_scrub"
+native = ["pf_scrub", "scrub_ip", "sys/bsd/net/pf_norm.rs::pf_scrub"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/pf/rule_aux.rs"

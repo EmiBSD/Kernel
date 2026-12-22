@@ -1391,5 +1391,431 @@ mod tests {
         assert_eq!(n, 16);
         assert_eq!(buf[8..16], [1, AF_INET, 0, 0, 0, 0, 0, 0]);
     }
+
+    /// N8.6b3's differential test: `PF_KEY`'s running conversions (this file) and the kernel's
+    /// (`kernel::net::pfkeyv2_convert`) of the same generated messages into an SA of each,
+    /// and back out of both. The same algorithms and key bytes for the transform's `init`, the
+    /// same flags, and the same bytes in every extension. A difference is the C's to decide.
+    /// Deleted with this file at N8.7.
+    #[test]
+    fn diff_sa_conversions() {
+        use alloc::vec::Vec;
+        use core::mem::forget;
+
+        use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::pf::tag as ktag;
+        use kernel::net::pfkeyv2_convert as kc;
+        use kernel::net::pfkeyv2_parsemessage as kp;
+        use kernel::net::pfkeyv2_parsemessage::testmsg::{self, Rng};
+        use kernel::netinet::ip_ipsp as ki;
+        use kp::{IdentSlot, KeySlot, LifetimeSlot, SaSlot};
+
+        use crate::crypto::xform::{
+            auth_hash_chacha20_poly1305, auth_hash_gmac_aes_128, auth_hash_hmac_md5_96,
+            auth_hash_hmac_sha2_512_256, comp_algo_deflate, enc_xform_aes, enc_xform_aes_gcm,
+            enc_xform_null,
+        };
+        use crate::net::pf_ioctl::{PF_TAG_PL, PF_TAGS};
+        use crate::net::pfkeyv2::{
+            PFKEYV2_AUTHENTICATION_KEY, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT,
+            SADB_EXT_LIFETIME_CURRENT, SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_EXT_SA,
+            SADB_X_EXT_COUNTER, SADB_X_EXT_IFACE, SADB_X_EXT_MTU, SADB_X_EXT_RDOMAIN,
+            SADB_X_EXT_REPLAY, SADB_X_EXT_SATYPE2, SADB_X_EXT_TAG, SADB_X_EXT_TAP,
+            SADB_X_EXT_UDPENCAP, sadb_ext, sadb_headers_new,
+        };
+        use crate::net::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
+        use crate::net::pfvar::{PfTagname, pf_pool_init};
+        use crate::netinet::in_::IPPROTO_ESP;
+        use crate::netinet::ip_ipsp::{ipsp_reset, tdb_alloc, tdb_unref};
+
+        /// The extensions an SA imports.
+        const IMPORTED: [u16; 13] = [
+            SADB_EXT_SA,
+            SADB_EXT_LIFETIME_CURRENT,
+            SADB_EXT_LIFETIME_HARD,
+            SADB_EXT_LIFETIME_SOFT,
+            SADB_EXT_KEY_AUTH,
+            SADB_EXT_KEY_ENCRYPT,
+            SADB_EXT_IDENTITY_SRC,
+            SADB_EXT_IDENTITY_DST,
+            SADB_X_EXT_UDPENCAP,
+            SADB_X_EXT_RDOMAIN,
+            SADB_X_EXT_TAG,
+            SADB_X_EXT_TAP,
+            SADB_X_EXT_IFACE,
+        ];
+        /// The flags of the bounds of a hard and a soft lifetime.
+        const BOUNDS: u32 = TDBF_ALLOCATIONS
+            | TDBF_BYTES
+            | TDBF_TIMER
+            | TDBF_FIRSTUSE
+            | TDBF_SOFT_ALLOCATIONS
+            | TDBF_SOFT_BYTES
+            | TDBF_SOFT_TIMER
+            | TDBF_SOFT_FIRSTUSE;
+        /// Every flag an import sets.
+        const SET: u32 = BOUNDS
+            | TDBF_INVALID
+            | TDBF_PFS
+            | TDBF_TUNNELING
+            | TDBF_UDPENCAP
+            | TDBF_ESN
+            | TDBF_IFACE;
+
+        /// Half of the bounds of `m`'s lifetimes made 0, which the generator never says.
+        fn unbound(r: &mut Rng, m: &mut [u8], pid: i32) {
+            let lifetimes: Vec<usize> = kp::pfkeyv2_parsemessage(m, pid).map_or_else(
+                |_| Vec::new(),
+                |h| {
+                    testmsg::layout(&h)
+                        .into_iter()
+                        .filter(|l| {
+                            (SADB_EXT_LIFETIME_CURRENT..=SADB_EXT_LIFETIME_SOFT).contains(&l.0)
+                        })
+                        .map(|l| l.1)
+                        .collect()
+                },
+            );
+            for off in lifetimes {
+                for (at, len) in [(4, 4), (8, 8), (16, 8), (24, 8)] {
+                    if r.one_in(2) {
+                        m[off + at..][..len].fill(0);
+                    }
+                }
+            }
+        }
+
+        /// What this file's `f` writes in a zeroed buffer as extension `t`, whose type the C
+        /// leaves to `pfkeyv2_sendmessage`.
+        fn lz(t: u16, f: impl FnOnce(&mut *mut u8)) -> Vec<u8> {
+            let mut b = alloc::vec![0u8; 1024];
+            let base = b.as_mut_ptr();
+            let mut p = base;
+            f(&mut p);
+            b.truncate(p.addr() - base.addr());
+            b[2..4].copy_from_slice(&t.to_ne_bytes());
+            b
+        }
+
+        /// What the kernel's `f` writes, over a buffer of 0xee.
+        fn ours(f: impl FnOnce(&mut kc::ExtWriter<'_>) -> Result<(), Errno>) -> Vec<u8> {
+            let mut b = kc::PfkeyBuf::new(1024, M_WAITOK).unwrap();
+            b.fill(0xee);
+            let mut w = kc::ExtWriter::new(&mut b).unwrap();
+            f(&mut w).unwrap();
+            let n = w.written();
+            b[16..n].to_vec()
+        }
+
+        let _g = crate::netinet::ip_input::tests::setup();
+        ipsp_reset();
+        PF_TAGS.init();
+        pf_pool_init::<PfTagname>(&PF_TAG_PL, hal::cpu::intr::IPL_SOFTNET, 0, "pftag");
+        ktag::pf_tag_init().unwrap();
+        ktag::pf_tag_test_reset();
+        // Made once for the process: a later call's EBUSY leaves the pool as it is.
+        let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
+        let nout = ki::TDB_POOL.nout();
+
+        let w = NETLOCK.write();
+        let held = NetHeld::of(&w).unwrap();
+        let mut net = held.writer();
+        let net = &mut net;
+        let a = tdb_alloc(3);
+        let b = ki::tdb_alloc(3);
+        a.tdb_established.set(0);
+        b.n.get_mut(net).tdb_established = 0;
+        a.tdb_sproto.set(IPPROTO_ESP as u8);
+        b.n.get_mut(net).tdb_sproto = IPPROTO_ESP as u8;
+
+        let pid = crate::machine::cpu::curproc().map_or(0, |p| p.process().ps_pid);
+        // What the messages had: each extension, the pairs of identities as they are and
+        // swapped; and the flags some message set and some message cleared.
+        let mut seen = [0; IMPORTED.len()];
+        let mut pairs = [0; 2];
+        let (mut set, mut cleared) = (0, 0);
+        for seed in [0x6b3, 20_261_222] {
+            let mut r = Rng(seed);
+            for i in 0..2_000 {
+                let mut m = testmsg::message(&mut r, pid);
+                unbound(&mut r, &mut m, pid);
+                let m = m;
+                let what = (seed, i);
+                let mut copy = m.clone();
+                let mut hdr = sadb_headers_new();
+                let verdict = pfkeyv2_parsemessage(&mut copy, &mut hdr).is_ok();
+                let Ok(h) = kp::pfkeyv2_parsemessage(&m, pid) else {
+                    assert!(!verdict, "{what:?}");
+                    continue;
+                };
+                assert!(verdict, "{what:?}");
+                for (n, t) in seen.iter_mut().zip(IMPORTED) {
+                    *n += u32::from(h.seen() & (1 << t) != 0);
+                }
+
+                // In, over no flag or over any: an import clears some too.
+                let before = if r.one_in(2) { 0 } else { r.next_u64() as u32 };
+                a.clr_flags(!0);
+                a.set_flags(before);
+                b.lock().clr_flags(!0);
+                b.lock().set_flags(before);
+                let mut ai = IpsecInit {
+                    ii_enckey: &[],
+                    ii_authkey: &[],
+                    ii_enckeylen: 0,
+                    ii_authkeylen: 0,
+                    ii_encalg: 0,
+                    ii_authalg: 0,
+                    ii_compalg: 0,
+                };
+                let mut bi = ki::IpsecInit::default();
+                let new = r.below(4) != 0;
+                let raw = |t: u16| hdr[usize::from(t)].cast_const();
+                let swapped = r.one_in(2);
+                // SAFETY: every entry of `hdr` that is not null points at a whole extension of
+                // its slot's type inside `copy`, whose length the parser has checked. `copy`
+                // lives to the end of this iteration and nothing writes it, so each import
+                // reads initialised bytes of its own extension; `sadb_ext` is given the slot
+                // of the type it answers.
+                let ids = unsafe {
+                    import_sa(a, sadb_ext(&hdr, SADB_EXT_SA), new.then_some(&mut ai));
+                    for (kind, slot) in [
+                        (PFKEYV2_LIFETIME_CURRENT, LifetimeSlot::Current),
+                        (PFKEYV2_LIFETIME_SOFT, LifetimeSlot::Soft),
+                        (PFKEYV2_LIFETIME_HARD, LifetimeSlot::Hard),
+                    ] {
+                        import_lifetime(a, sadb_ext(&hdr, slot as u16), kind);
+                    }
+                    import_key(&mut ai, raw(SADB_EXT_KEY_AUTH), PFKEYV2_AUTHENTICATION_KEY);
+                    import_key(&mut ai, raw(SADB_EXT_KEY_ENCRYPT), PFKEYV2_ENCRYPTION_KEY);
+                    import_udpencap(a, sadb_ext(&hdr, SADB_X_EXT_UDPENCAP));
+                    import_rdomain(a, sadb_ext(&hdr, SADB_X_EXT_RDOMAIN));
+                    // The C forgets the old tag's reference (OPENBSD_BUGS 632), which the
+                    // kernel's gives back; here by hand, so the two tables stay alike.
+                    if !raw(SADB_X_EXT_TAG).is_null() {
+                        crate::net::pf_ioctl::pf_tag_unref(a.tdb_tag.replace(0));
+                    }
+                    import_tag(a, raw(SADB_X_EXT_TAG));
+                    import_tap(a, sadb_ext(&hdr, SADB_X_EXT_TAP));
+                    import_iface(a, sadb_ext(&hdr, SADB_X_EXT_IFACE));
+                    import_identities(
+                        swapped,
+                        raw(SADB_EXT_IDENTITY_SRC),
+                        raw(SADB_EXT_IDENTITY_DST),
+                    )
+                };
+                kc::import_sa(net, &b, &h, new.then_some(&mut bi));
+                for slot in [
+                    LifetimeSlot::Current,
+                    LifetimeSlot::Soft,
+                    LifetimeSlot::Hard,
+                ] {
+                    kc::import_lifetime(net, &b, &h, slot);
+                }
+                kc::import_key(&mut bi, &h, KeySlot::Auth);
+                kc::import_key(&mut bi, &h, KeySlot::Encrypt);
+                kc::import_udpencap(net, &b, &h);
+                kc::import_rdomain(net, &b, &h);
+                kc::import_tag(net, &b, &h);
+                kc::import_tap(net, &b, &h);
+                kc::import_iface(net, &b, &h);
+                let kids = kc::import_identities(&h, swapped);
+
+                assert_eq!(a.tdb_flags.get(), b.tdb_flags(), "{what:?}");
+                set |= b.tdb_flags() & !before;
+                cleared |= before & !b.tdb_flags();
+                assert_eq!(
+                    (ai.ii_encalg, ai.ii_authalg, ai.ii_compalg),
+                    (bi.ii_encalg, bi.ii_authalg, bi.ii_compalg)
+                );
+                assert_eq!(
+                    (ai.ii_enckey, ai.ii_authkey),
+                    (bi.ii_enckey, bi.ii_authkey),
+                    "{what:?}"
+                );
+                assert_eq!(ids.is_some(), kids.is_some(), "{what:?}");
+                if let (Some(x), Some(y)) = (ids, &kids) {
+                    pairs[usize::from(swapped)] += 1;
+                    // On the side they came from, and on the other: which one is the local
+                    // one shows only there.
+                    for swapped in [swapped, !swapped] {
+                        let mut table = sadb_headers_new();
+                        let got = ours(|s| kc::export_identities(s, y, swapped));
+                        // SAFETY: `lz` gives a zeroed buffer of 1024 bytes, and the two extensions
+                        // fit it: the kernel's, of the same identities, have just fitted the 1008
+                        // of its writer, which answers ENOBUFS (a panic here) for more.
+                        let mut want = lz(SADB_EXT_IDENTITY_SRC, |p| unsafe {
+                            export_identities(p, x, swapped, &mut table);
+                        });
+                        let dst = table[usize::from(IdentSlot::Dst as u16)].addr()
+                            - table[usize::from(IdentSlot::Src as u16)].addr();
+                        want[dst + 2..dst + 4]
+                            .copy_from_slice(&SADB_EXT_IDENTITY_DST.to_ne_bytes());
+                        assert_eq!(got, want, "{what:?}");
+                    }
+                }
+                // Neither copy's reference is given back: its last starts a collector's timeout,
+                // which would free the pair into a later test's memory.
+                forget(kids);
+
+                // What a packet, a transform or pfsync(4) leaves in an SA, the same in both.
+                let auth = [
+                    None,
+                    Some(&auth_hash_hmac_md5_96),
+                    Some(&auth_hash_hmac_sha2_512_256),
+                    Some(&auth_hash_gmac_aes_128),
+                    Some(&auth_hash_chacha20_poly1305),
+                ][r.below(5) as usize];
+                let enc = [
+                    None,
+                    Some(&enc_xform_null),
+                    Some(&enc_xform_aes),
+                    Some(&enc_xform_aes_gcm),
+                ][r.below(4) as usize];
+                let comp = r.one_in(2).then_some(&comp_algo_deflate);
+                let sproto = if r.one_in(3) {
+                    IPPROTO_IPCOMP
+                } else {
+                    IPPROTO_ESP
+                } as u8;
+                a.tdb_authalgxform.set(auth);
+                a.tdb_encalgxform.set(enc);
+                a.tdb_compalgxform.set(comp);
+                a.tdb_sproto.set(sproto);
+                let (used, rpl, mtu, satype) =
+                    (r.next_u64(), r.next_u64(), r.next_u64() as u32, r.byte());
+                a.tdb_last_used.set(used);
+                a.tdb_rpl.set(rpl);
+                a.tdb_mtu.set(mtu);
+                a.tdb_satype.set(satype);
+                let n = b.n.get_mut(net);
+                n.tdb_authalgxform = auth;
+                n.tdb_encalgxform = enc;
+                n.tdb_compalgxform = comp;
+                n.tdb_sproto = sproto;
+                n.tdb_satype = satype;
+                // The SA's own copies of the message's keys.
+                n.tdb_amxkey = ki::SaKey::new(bi.ii_authkey, M_WAITOK);
+                n.tdb_emxkey = ki::SaKey::new(bi.ii_enckey, M_WAITOK);
+                let (mut amx, mut emx) = (ai.ii_authkey.to_vec(), ai.ii_enckey.to_vec());
+                a.tdb_amxkeylen.set(amx.len() as u16);
+                a.tdb_emxkeylen.set(emx.len() as u16);
+                a.tdb_amxkey.set(amx.as_mut_ptr());
+                a.tdb_emxkey.set(emx.as_mut_ptr());
+                b.tdb_last_used.store(used.cast_signed(), Ordering::Relaxed);
+                b.lock().tdb_rpl = rpl;
+                b.tdb_mtu.store(mtu, Ordering::Relaxed);
+                for (i, c) in [
+                    TdbCounters::TdbIpackets,
+                    TdbCounters::TdbOpackets,
+                    TdbCounters::TdbIbytes,
+                    TdbCounters::TdbObytes,
+                    TdbCounters::TdbIdrops,
+                    TdbCounters::TdbOdrops,
+                    TdbCounters::TdbIdecompbytes,
+                    TdbCounters::TdbOuncompbytes,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let v = r.next_u64() >> 32;
+                    a.tdb_counters[i].fetch_add(v, Ordering::Relaxed);
+                    ki::tdbstat_add(&b, c, v);
+                }
+
+                // Out.
+                // SAFETY: each export of this file writes one extension into `lz`'s zeroed
+                // buffer of 1024 bytes, after the kernel's of the same SA, which `ours` runs
+                // first, has fitted the 1008 of its writer (ENOBUFS, a panic, for more); an
+                // extension's size is its header's and the SA's key length alone, alike in
+                // both. The SA's key pointers name `amx` and `emx`, which live until after
+                // they are cleared below.
+                unsafe {
+                    for slot in [SaSlot::Sa, SaSlot::Sa2] {
+                        assert_eq!(
+                            ours(|s| kc::export_sa(s, net, &b, slot)),
+                            lz(slot as u16, |p| export_sa(p, a)),
+                            "{what:?}"
+                        );
+                    }
+                    for (kind, slot) in [
+                        (PFKEYV2_LIFETIME_CURRENT, LifetimeSlot::Current),
+                        (PFKEYV2_LIFETIME_SOFT, LifetimeSlot::Soft),
+                        (PFKEYV2_LIFETIME_HARD, LifetimeSlot::Hard),
+                        (PFKEYV2_LIFETIME_LASTUSE, LifetimeSlot::LastUse),
+                    ] {
+                        assert_eq!(
+                            ours(|s| kc::export_lifetime(s, net, &b, slot)),
+                            lz(slot as u16, |p| export_lifetime(p, a, kind)),
+                            "{what:?} {slot:?}"
+                        );
+                    }
+                    for (kind, slot) in [
+                        (PFKEYV2_AUTHENTICATION_KEY, KeySlot::Auth),
+                        (PFKEYV2_ENCRYPTION_KEY, KeySlot::Encrypt),
+                    ] {
+                        assert_eq!(
+                            ours(|s| kc::export_key(s, net, &b, slot)),
+                            lz(slot as u16, |p| export_key(p, a, kind)),
+                            "{what:?} {slot:?}"
+                        );
+                    }
+                    assert_eq!(
+                        ours(|s| kc::export_udpencap(s, net, &b)),
+                        lz(SADB_X_EXT_UDPENCAP, |p| export_udpencap(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_replay(s, &b)),
+                        lz(SADB_X_EXT_REPLAY, |p| export_replay(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_mtu(s, &b)),
+                        lz(SADB_X_EXT_MTU, |p| export_mtu(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_rdomain(s, net, &b)),
+                        lz(SADB_X_EXT_RDOMAIN, |p| export_rdomain(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_tag(s, net, &b)),
+                        lz(SADB_X_EXT_TAG, |p| export_tag(p, a)),
+                        "{what:?}"
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_tap(s, net, &b)),
+                        lz(SADB_X_EXT_TAP, |p| export_tap(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_iface(s, net, &b)),
+                        lz(SADB_X_EXT_IFACE, |p| export_iface(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_satype(s, net, &b)),
+                        lz(SADB_X_EXT_SATYPE2, |p| export_satype(p, a))
+                    );
+                    assert_eq!(
+                        ours(|s| kc::export_counter(s, &b)),
+                        lz(SADB_X_EXT_COUNTER, |p| export_counter(p, a))
+                    );
+                }
+                a.tdb_amxkeylen.set(0);
+                a.tdb_emxkeylen.set(0);
+                a.tdb_amxkey.set(ptr::null_mut());
+                a.tdb_emxkey.set(ptr::null_mut());
+            }
+        }
+        // Every extension an SA imports was in many messages, identities went in on both
+        // sides, and the imports set each flag they may and cleared each bound's, no other.
+        assert!(seen.iter().all(|&n| n > 30), "{IMPORTED:?}: {seen:?}");
+        assert!(pairs.iter().all(|&n| n > 10), "{pairs:?}");
+        assert_eq!((set, cleared), (SET, BOUNDS));
+
+        a.clr_flags(!0);
+        b.lock().clr_flags(!0);
+        tdb_unref(Some(a));
+        drop(b);
+        assert_eq!(ki::TDB_POOL.nout(), nout, "the kernel's SA went back");
+        ipsp_reset();
+    }
 }
 /* </TESTS> */
