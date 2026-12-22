@@ -2168,21 +2168,26 @@ mod tests {
     // Host tests for the normalizer: IPv4 reassembly in real mbufs (in order, with overlaps,
     // the `IP_DF` rule) and `pf_scrub`'s header rewrites.
 
-    use std::sync::MutexGuard;
+    use std::sync::{Mutex, MutexGuard};
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use kernel::net::if_var::{Ifnet, NetDriver};
     use kernel::net::mbuf::{MbufBox, m_copyback as k_copyback, m_gethdr as k_gethdr};
     use kernel::net::pf::pd as kpd;
     use kernel::net::pf::pf_norm as kn;
     use kernel::net::pf::pfvar as kv;
     use kernel::net::pf::pfvar_priv as kp;
     use kernel::net::pf::rule::PF_DEFAULT_TIMEOUT;
+    use kernel::net::proto::SockaddrView;
+    use kernel::net::route::Rtentry;
 
     use super::*;
     use crate::kern::uipc_mbuf::{m_copydata, m_gethdr};
+    use crate::kern::uipc_mbuf2::m_tag_find;
     use crate::net::pfvar::{NCNT_MAX, PF_IN, PF_REASS_ENABLED, PFRES_MAX, PFTM_FRAG};
     use crate::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP};
+    use crate::netinet6::in6::In6Addr;
     use crate::sys::mbuf::{M_DONTWAIT, MT_DATA};
 
     /// Real memory and mbufs, pf's fragment pools, the default `frag` timeout and reassembly
@@ -2516,9 +2521,14 @@ mod tests {
 
     /// The fragment `b` through both copies: what they say and what they leave are the same,
     /// but for a packet the queue's limit refused after its head was cut (row 590), whose
-    /// verdict is, and which `bsd`'s copy gives back without that head. Whether a datagram
-    /// came whole, and whether it was a packet of that row.
-    fn diff_normalize(b: &[u8], extoff: u32, fragoff: u32, what: &str) -> [bool; 2] {
+    /// verdict is, and which `bsd`'s copy gives back without that head. The two datagrams, if
+    /// one came whole, and whether it was a packet of that row.
+    fn diff_normalize(
+        b: &[u8],
+        extoff: u32,
+        fragoff: u32,
+        what: &str,
+    ) -> (Option<[MbufBox; 2]>, bool) {
         let was = counts();
         let (mut lz_reason, mut reason) = (0, 0);
         let af = if b[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
@@ -2553,8 +2563,9 @@ mod tests {
         };
         let both = [&lz_m, &pd.m].map(|m| m.as_ref().map(|m| (contents(m), tag(m))));
         if both[0] == both[1] {
-            let whole = both[1].as_ref().is_some_and(|m| m.0.len() > b.len());
-            return [action == PF_PASS && whole, false];
+            let whole = lz_m.zip(pd.m).map(|(lz, ours)| [lz, ours]);
+            let longer = both[1].as_ref().is_some_and(|m| m.0.len() > b.len());
+            return (whole.filter(|_| action == PF_PASS && longer), false);
         }
         let [Some((lz_b, None)), Some((ours, None))] = &both else {
             panic!("{what}: {both:x?}");
@@ -2564,7 +2575,7 @@ mod tests {
             ours == b && lz_b.len() < b.len() && b.ends_with(lz_b),
             "{what}"
         );
-        [false, true]
+        (None, true)
     }
 
     /// A fragment of a few datagrams: its id, where it begins, in eights, its length and
@@ -2621,19 +2632,88 @@ mod tests {
             }
             h[9] = if r.below(20) == 0 { 6 } else { 17 };
             let b = [&h[..], &r.bytes(len)].concat();
-            let got = diff_normalize(&b, 0, 0, &std::format!("round {round}"));
-            seen = [seen[0] + u32::from(got[0]), seen[1] + u32::from(got[1])];
+            let (whole, cut) = diff_normalize(&b, 0, 0, &std::format!("round {round}"));
+            seen = [
+                seen[0] + u32::from(whole.is_some()),
+                seen[1] + u32::from(cut),
+            ];
         }
         assert!(seen[0] > 1000 && seen[1] > 5, "{seen:?}");
     }
 
+    /// The driver of an interface that keeps what it is given to send.
+    struct Sent(Mutex<Vec<Vec<u8>>>);
+
+    impl NetDriver for Sent {
+        fn ioctl(&self, _: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
+            Err(Errno::ENOTTY)
+        }
+
+        fn output(
+            &self,
+            _: &'static Ifnet,
+            m: MbufBox,
+            _: SockaddrView<'_>,
+            _: Option<&Rtentry>,
+        ) -> Result<(), Errno> {
+            self.0.lock().unwrap().push(contents(&m));
+            Ok(())
+        }
+    }
+
+    /// The whole IPv6 datagrams `lz` and `ours` cut again by their copies, out of `ifp`: the
+    /// same fragments but for their id, which is one for all of a datagram. How many.
+    fn diff_refragment(
+        [lz, ours]: [MbufBox; 2],
+        ifp: &'static Ifnet,
+        sent: &Sent,
+        what: &str,
+    ) -> usize {
+        let to = SockaddrIn6::with_addr(In6Addr {
+            s6_addr: [0xfd; 16],
+        });
+        let lz = park(lz);
+        let tag = m_tag_find(lz, PACKET_TAG_PF_REASSEMBLED, None).unwrap();
+        let lz_verdict = pf_refragment6(&mut Some(lz), tag, Some(&to), Some(ifp), None);
+        let lz = std::mem::take(&mut *sent.0.lock().unwrap());
+        hal::sync::netlock::lock();
+        let out = Some((ifp, &to, None));
+        let verdict = hal::sync::netlock::lend_detached(|net| kn::pf_refragment6(ours, out, net));
+        hal::sync::netlock::unlock();
+        let ours = std::mem::take(&mut *sent.0.lock().unwrap());
+        assert_eq!(verdict, lz_verdict, "{what}");
+        let [lz, ours] = [lz, ours].map(|mut all| {
+            let mut ids = all.iter_mut().map(|b| {
+                // Behind the extension header the first fragment had, if any.
+                let ext = if b[6] == 44 {
+                    0
+                } else {
+                    8 * (usize::from(b[41]) + 1)
+                };
+                std::mem::take(b[44 + ext..].first_chunk_mut::<4>().unwrap())
+            });
+            let first = ids.next();
+            assert!(ids.all(|id| Some(id) == first), "{what}");
+            all
+        });
+        assert_eq!(ours, lz, "{what}");
+        ours.len()
+    }
+
     /// The same of IPv6 datagrams, with an extension header before the fragment header or
-    /// without: whole ones have the same bytes and the same tag.
+    /// without: whole ones have the same bytes and the same tag, and leave in the same
+    /// fragments.
     #[test]
     fn diff_reassemble_v6() {
         let _g = diff_setup();
+        crate::net::if_::ifinit();
+        crate::netinet6::ip6_output::ip6_randomid_init();
+        let sent: &'static Sent =
+            std::boxed::Box::leak(std::boxed::Box::new(Sent(Mutex::default())));
+        let ifp = kernel::net::if_::test_ifnet_fresh(b"pfn0", sent);
+        ifp.if_mtu.set(1500);
         let mut r = DiffRng(11);
-        let mut seen = 0;
+        let (mut seen, mut left) = (0, 0);
         for round in 0..30_000 {
             let (id, off, len, mf) = any_fragment(&mut r, round, false);
             let ext = 8 * r.below(3);
@@ -2652,11 +2732,14 @@ mod tests {
             b.extend(r.bytes(len));
             let extoff = if ext == 0 { 0 } else { 40 };
             let what = std::format!("round {round}");
-            let [whole, cut] = diff_normalize(&b, extoff, 40 + ext as u32, &what);
+            let (whole, cut) = diff_normalize(&b, extoff, 40 + ext as u32, &what);
             assert!(!cut);
-            seen += u32::from(whole);
+            if let Some(whole) = whole {
+                seen += 1;
+                left += diff_refragment(whole, ifp, sent, &what);
+            }
         }
-        assert!(seen > 500, "{seen}");
+        assert!(seen > 500 && left > 2 * seen, "{seen} {left}");
     }
 
     /// A TCP segment over IPv4 (`af` 4) or IPv6: `flags`, `off` in words, the reserved bits

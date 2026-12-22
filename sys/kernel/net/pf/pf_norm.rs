@@ -2075,17 +2075,20 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::ds::owned::OwnedList;
     use sysdefs::net::pfvar::{PF_IN, PF_OUT, PF_REASS_ENABLED};
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
     use crate::net::mbuf::{
-        M_COPYALL, M_MCAST, MBUF_MEM_LIMIT, MBUFPL, MT_DATA, m_copym, m_gethdr, mclgetl,
-        nmbclust_update,
+        M_COPYALL, M_MCAST, MBUF_MEM_LIMIT, MBUFPL, MT_DATA, m_cat, m_copym, m_gethdr, m_split,
+        mclgetl, nmbclust_update,
     };
     use crate::net::pf::pd::testpd::{self, Rng, TCP, UDP, contents, mbuf};
     use crate::net::pf::pfvar::PF_POOL_LIMITS;
-    use crate::net::pf::pfvar_priv::{PfStateRef, pf_lock, testpf};
+    use crate::net::pf::pfvar_priv::{
+        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, pf_lock, testpf,
+    };
     use crate::net::pf::rule::pf_default_rule_init;
     use crate::netinet::in_cksum::in_cksum;
     use crate::netinet6::icmp6::{seen, tests::net6};
@@ -2156,21 +2159,13 @@ mod tests {
             let run = frag.run.get(g);
             assert_eq!(run.fr_holes, holes + u16::from(mff));
             assert_ne!(run.fr_holes, 0, "a whole datagram waits");
-            assert_eq!(
-                run.fr_firstoff
-                    .each_ref()
-                    .map(|f| f.as_ref().map(|f| f.off(g))),
-                points
-            );
+            let first = run.fr_firstoff.each_ref();
+            assert_eq!(first.map(|f| f.as_ref().map(|f| f.off(g))), points);
             // An entry that went in and out again leaves its count right too.
             assert_eq!(run.fr_entries, entries);
             datagrams += 1;
-            assert!(
-                frag.fr_node
-                    .fn_tree
-                    .find_by(g, |f| frag.fr_id.cmp(&f.fr_id))
-                    .is_some()
-            );
+            let tree = &frag.fr_node.fn_tree;
+            assert!(tree.find_by(g, |f| frag.fr_id.cmp(&f.fr_id)).is_some());
             assert!(frag.fr_node.run.get(g).fn_fragments >= 1);
             next = PF_FRAGQUEUE.next(g, frag);
         }
@@ -2216,26 +2211,32 @@ mod tests {
         p
     }
 
+    /// The descriptor of the packet `b`, as `pf_setup_pdesc` leaves it.
+    fn packet(b: &[u8]) -> PfPdesc<'static> {
+        let v4 = b[0] >> 4 == 4;
+        let ext = !v4 && b[6] == 60;
+        PfPdesc {
+            m: Some(mbuf(b, true)),
+            dir: PF_IN,
+            af: if v4 { AF_INET } else { AF_INET6 },
+            extoff: if ext { 40 } else { 0 },
+            fragoff: if ext { 48 + 8 * u32::from(b[41]) } else { 40 },
+            ..PfPdesc::default()
+        }
+    }
+
     /// The packet `b` through the normalizer of its family: the verdict, the reason and the
     /// packet left, whose bytes are checked against its lengths.
     fn send(b: &[u8]) -> (u8, u16, Option<Vec<u8>>) {
-        let mut pd = PfPdesc {
-            m: Some(mbuf(b, true)),
-            dir: PF_IN,
-            ..PfPdesc::default()
-        };
+        pass(packet(b))
+    }
+
+    /// [`send`] of the packet `pd`.
+    fn pass(mut pd: PfPdesc<'_>) -> (u8, u16, Option<Vec<u8>>) {
         let mut reason = 0;
-        let action = if b[0] >> 4 == 4 {
-            pd.af = AF_INET;
+        let action = if pd.af == AF_INET {
             pf_normalize_ip(&mut pd, &mut reason)
         } else {
-            pd.af = AF_INET6;
-            let ext = if b[6] == 60 {
-                8 * (u32::from(b[41]) + 1)
-            } else {
-                0
-            };
-            (pd.extoff, pd.fragoff) = (if ext == 0 { 0 } else { 40 }, 40 + ext);
             pf_normalize_ip6(&mut pd, &mut reason)
         };
         check();
@@ -2540,11 +2541,8 @@ mod tests {
                 assert_eq!(send(&frag4(id, 8, IP_MF, &[1; 8])), QUEUED);
             }
             let (action, _, whole) = send(&frag4(0xffff, 8, 0, &[2; 8]));
-            assert_eq!(
-                (action, whole.is_none()),
-                (PF_PASS, stale),
-                "{secs} {others}"
-            );
+            let got = (action, whole.is_none());
+            assert_eq!(got, (PF_PASS, stale), "{secs} {others}");
             pf_norm_test_reset();
             assert_empty();
         }
@@ -2562,14 +2560,7 @@ mod tests {
         for ext in [&[][..], &dstopts] {
             // The last first: its protocol does not matter.
             assert_eq!(send(&frag6(1, 64, false, ext, 99, &data[64..])), QUEUED);
-            let mut pd = PfPdesc {
-                m: Some(mbuf(&frag6(1, 0, true, ext, UDP, &data[..64]), true)),
-                af: AF_INET6,
-                dir: PF_IN,
-                fragoff: 40 + ext.len() as u32,
-                extoff: if ext.is_empty() { 0 } else { 40 },
-                ..PfPdesc::default()
-            };
+            let mut pd = packet(&frag6(1, 0, true, ext, UDP, &data[..64]));
             let mut reason = 0;
             assert_eq!(pf_normalize_ip6(&mut pd, &mut reason), PF_PASS);
             assert_empty();
@@ -2597,6 +2588,7 @@ mod tests {
     fn a_datagram_past_65535_bytes_is_dropped() {
         let _s = setup();
         const PART: usize = 1400;
+        const TOO_BIG: (u8, u16, u16) = (PF_DROP, PFRES_SHORT, 0);
         let data = pattern(65535);
         for over in [0, 1, 20] {
             let data = &data[..65535 - 20 + over];
@@ -2609,11 +2601,7 @@ mod tests {
             let whole = whole.unwrap();
             assert_eq!(whole.len(), 20 + data.len());
             assert_eq!(&whole[20..], data);
-            let want = if over == 0 {
-                (PF_PASS, 0, 0xffff)
-            } else {
-                (PF_DROP, PFRES_SHORT, 0)
-            };
+            let want = [TOO_BIG, (PF_PASS, 0, 0xffff)][usize::from(over == 0)];
             let ip_len = u16::from_be_bytes([whole[2], whole[3]]);
             assert_eq!((action, reason, ip_len), want);
             assert_empty();
@@ -2628,11 +2616,7 @@ mod tests {
             let (action, reason, whole) = last.unwrap();
             let whole = whole.unwrap();
             assert_eq!(&whole[40 + ext.len()..], data);
-            let want = if fits {
-                (PF_PASS, 0, 0xffff)
-            } else {
-                (PF_DROP, PFRES_SHORT, 0)
-            };
+            let want = [TOO_BIG, (PF_PASS, 0, 0xffff)][usize::from(fits)];
             let plen = u16::from_be_bytes([whole[4], whole[5]]);
             assert_eq!((action, reason, plen), want);
             assert_empty();
@@ -2665,24 +2649,13 @@ mod tests {
         let _s = setup();
         let whole = frag6(3, 8, true, &[], UDP, &[1; 8]);
         for n in 40..48 {
-            let (action, reason, left) = send(&whole[..n]);
-            assert_eq!(
-                (action, reason, left.unwrap().len()),
-                (PF_DROP, PFRES_SHORT, n)
-            );
+            refused(&whole[..n], PFRES_SHORT);
         }
         // A fragment header said to be inside the fixed one.
         for fragoff in [1, 32, 39] {
-            let mut pd = PfPdesc {
-                m: Some(mbuf(&whole, true)),
-                af: AF_INET6,
-                fragoff,
-                ..PfPdesc::default()
-            };
-            let mut reason = 0;
-            assert_eq!(pf_normalize_ip6(&mut pd, &mut reason), PF_DROP);
-            assert_eq!(reason, PFRES_SHORT);
-            assert_eq!(contents(pd.m.as_ref().unwrap()), whole);
+            let mut pd = packet(&whole);
+            pd.fragoff = fragoff;
+            assert_eq!(pass(pd), (PF_DROP, PFRES_SHORT, Some(whole.clone())));
         }
         // An IPv4 length smaller than its header.
         let mut b = frag4(3, 8, IP_MF, &[1; 8]);
@@ -2696,7 +2669,9 @@ mod tests {
     }
 
     /// A datagram cut anywhere, its fragments in any order: what comes out is what went in,
-    /// in both families; in IPv4 also with parts sent twice and parts that overlap.
+    /// in both families; in IPv4 also with parts sent twice and parts that overlap, and with
+    /// options in the first header, which is the datagram's. Some come in two mbufs, some
+    /// fragments with a frame's padding behind their length, which goes.
     #[test]
     fn any_cut_in_any_order_comes_back() {
         let _s = setup();
@@ -2704,6 +2679,15 @@ mod tests {
         for round in 0..200 {
             let data = r.bytes(8 + r.0 as usize % 9000);
             let v4 = round % 2 == 0;
+            let options = |mut b: Vec<u8>| {
+                if round % 4 == 0 {
+                    b[0] = 0x46;
+                    b.splice(20..20, [7, 4, 4, 0]);
+                    let len = b.len() as u16;
+                    b[2..4].copy_from_slice(&len.to_be_bytes());
+                }
+                b
+            };
             let mut parts = vec![];
             let mut off = 0;
             while off < data.len() {
@@ -2724,12 +2708,27 @@ mod tests {
             for &(off, len) in &parts {
                 let more = off + len < data.len();
                 let b = &data[off..off + len];
-                let b = if v4 {
+                let mut b = if v4 {
                     frag4(round, off as u16, IP_MF * u16::from(more), b)
                 } else {
                     frag6(round.into(), off as u16, more, &[], UDP, b)
                 };
-                let (action, reason, m) = send(&b);
+                if v4 && off == 0 {
+                    b = options(b);
+                }
+                if more || off > 0 {
+                    b.extend(vec![0xee; r.below(3) * r.below(20)]);
+                }
+                let mut pd = packet(&b);
+                if r.below(2) == 0 && b.len() > 48 {
+                    let m = pd.m.as_mut().unwrap();
+                    let at = 48 + r.below(b.len() - 48);
+                    let mut rest = m_split(m, at as i32, M_DONTWAIT).unwrap();
+                    m_removehdr(&mut rest);
+                    m_cat(m, Some(rest));
+                    m.m_pkthdr().len.set(b.len() as i32);
+                }
+                let (action, reason, m) = pass(pd);
                 // A covered one is lost; the rest is queued or ends it.
                 assert_eq!(reason, 0, "{round}");
                 if action == PF_PASS && m.is_some() {
@@ -2739,7 +2738,7 @@ mod tests {
             }
             let whole = whole.unwrap_or_else(|| panic!("round {round} never came back"));
             if v4 {
-                assert_eq!(whole, frag4(round, 0, 0, &data));
+                assert_eq!(whole, options(frag4(round, 0, 0, &data)));
             } else {
                 assert_eq!(&whole[40..], data);
             }
@@ -2782,13 +2781,7 @@ mod tests {
         for (i, c) in data.chunks(64).enumerate() {
             let mut b = frag6(1, (i * 64) as u16, (i + 1) * 64 < data.len(), ext, UDP, c);
             b[24..40].copy_from_slice(&dst.s6_addr);
-            let mut pd = PfPdesc {
-                m: Some(mbuf(&b, true)),
-                af: AF_INET6,
-                fragoff: 40 + ext.len() as u32,
-                extoff: if ext.is_empty() { 0 } else { 40 },
-                ..PfPdesc::default()
-            };
+            let mut pd = packet(&b);
             assert_eq!(pf_normalize_ip6(&mut pd, &mut 0), PF_PASS);
             if let Some(m) = pd.m {
                 assert_empty();
@@ -2997,31 +2990,39 @@ mod tests {
         /// The state after the handshake, with the timestamps of both unless `ts` says no,
         /// and what each side saw of the other's checked: A began at 1,000 and B at 5,000.
         fn new(af: SaFamily, ts: [bool; 2]) -> Self {
-            let st = testpf::state(&testpf::kif("em0"), PF_OUT, 1);
-            let mut c = Self {
-                st,
-                af,
-                mods: [0x1111_1111, 0xf000_0000],
+            Self::since(0, af, ts)
+        }
+
+        /// [`Conn::new`] of a state made at `creation`.
+        fn since(creation: i64, af: SaFamily, ts: [bool; 2]) -> Self {
+            let conf = PfStateConf {
+                direction: PF_OUT,
+                creation: creation as i32,
+                ..PfStateConf::default()
             };
-            let opts = |on: bool, val, ecr| {
-                if on {
+            let h = PfStateHandles {
+                rule: testpf::rule(),
+                anchor: None,
+                natrule: None,
+                kif: testpf::kif("em0"),
+                match_rules: OwnedList::new(),
+                src_nodes: OwnedList::new(),
+            };
+            let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
+            let (st, mods) = (st.unwrap(), [0x1111_1111, 0xf000_0000]);
+            let mut c = Self { st, af, mods };
+            let echo = 1000u32.wrapping_add(mods[0]);
+            for (a, flags, val, ecr) in [
+                (true, TH_SYN, 1000, 0),
+                (false, TH_SYN | TH_ACK, 5000, echo),
+            ] {
+                let i = usize::from(!a);
+                let opts = if ts[i] {
                     timestamp(true, val, ecr)
                 } else {
                     vec![]
-                }
-            };
-            for (a, flags, val, ecr) in [
-                (true, TH_SYN, 1000, 0),
-                (
-                    false,
-                    TH_SYN | TH_ACK,
-                    5000,
-                    1000u32.wrapping_add(c.mods[0]),
-                ),
-            ] {
-                let i = usize::from(!a);
-                let b = segment(af, flags, &opts(ts[i], val, ecr), &[]);
-                let mut pd = tcp(&b);
+                };
+                let mut pd = tcp(&segment(af, flags, &opts, &[]));
                 let peer = if a { &c.st.src } else { &c.st.dst };
                 pf_normalize_tcp_init(&pd, peer).unwrap();
                 let s = peer.scrub.get().unwrap();
@@ -3142,25 +3143,20 @@ mod tests {
             let mut c = begin();
             let ecr = if ecr == 0 { 0 } else { c.seen(true, ecr) };
             let had = PF_STATUS.counters[usize::from(PFRES_TS)].get();
-            assert_eq!(
-                c.send(true, TH_ACK, Some((val, ecr)), &[]),
-                want,
-                "{val} {ecr}"
-            );
+            let ts = Some((val, ecr));
+            assert_eq!(c.send(true, TH_ACK, ts, &[]), want, "{ts:?}");
             let now = PF_STATUS.counters[usize::from(PFRES_TS)].get();
             assert_eq!(now - had, u64::from(want == BAD));
             // Until both are established nothing is refused.
             let mut c = begin();
             c.st.dst.state.set(EST - 1);
-            assert_eq!(c.send(true, TH_ACK, Some((val, ecr)), &[]), Ok(true));
+            assert_eq!(c.send(true, TH_ACK, ts, &[]), Ok(true));
         }
         // `ts.diff` of the rule, or the default's when it has none.
         let mut c = begin();
         PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].set(4000);
-        assert_eq!(
-            c.send(true, TH_ACK, Some((MOST + 3600 * 1100, 0)), &[]),
-            Ok(true)
-        );
+        let late = Some((MOST + 3600 * 1100, 0));
+        assert_eq!(c.send(true, TH_ACK, late, &[]), Ok(true));
         PF_DEFAULT_TIMEOUT[PFTM_TS_DIFF].set(30);
     }
 
@@ -3188,13 +3184,20 @@ mod tests {
         assert_eq!(c.pass(true, &mut pd), Err(PFRES_TS));
     }
 
-    /// PAWS ends for a peer silent for 24 days, and for the one who began a connection of 12.
+    /// PAWS ends for a peer silent for 24 days, and for the sender of a packet of a connection
+    /// that is 12 days old.
     #[test]
     fn an_idle_connection_leaves_paws() {
         let _s = setup();
         const DAY: i64 = 24 * 60 * 60;
-        for (idle, a) in [(23, true), (25, true), (25, false)] {
-            let mut c = Conn::new(AF_INET, [true, true]);
+        for (idle, age, a) in [
+            (23, 0, true),
+            (25, 0, true),
+            (25, 0, false),
+            (0, 11, true),
+            (0, 13, true),
+        ] {
+            let mut c = Conn::since(getuptime() - age * DAY, AF_INET, [true, true]);
             let (ea, eb) = (c.seen(false, 1000), c.seen(true, 5000));
             assert_eq!(c.send(true, TH_ACK, Some((1010, eb)), &[]), Ok(true));
             assert_eq!(c.send(false, TH_ACK, Some((5010, ea)), &[]), Ok(true));
@@ -3202,18 +3205,16 @@ mod tests {
             let last = &p.scrub.get().unwrap().pfss_last_sec;
             last.set(last.get() - idle * DAY);
             // An old timestamp, which only passes with no PAWS.
-            let want = if idle < 24 { Err(PFRES_TS) } else { Ok(true) };
+            let (want, left) = if idle < 24 && age < 12 {
+                (Err(PFRES_TS), PFSS_PAWS)
+            } else {
+                (Ok(true), PFSS_PAWS_IDLED)
+            };
             assert_eq!(c.send(true, TH_ACK, Some((900, eb)), &[]), want);
-            let gone = c.flags(a) & (PFSS_PAWS | PFSS_PAWS_IDLED);
-            assert_eq!(
-                gone,
-                if idle < 24 {
-                    PFSS_PAWS
-                } else {
-                    PFSS_PAWS_IDLED
-                }
-            );
-            assert_ne!(c.flags(!a) & PFSS_PAWS, 0);
+            let paws = |a| c.flags(a) & (PFSS_PAWS | PFSS_PAWS_IDLED);
+            assert_eq!(paws(a), left);
+            // The other one's last packet had ended its own in the old connection.
+            assert_eq!(paws(!a), if age < 12 { PFSS_PAWS } else { left });
         }
     }
 
@@ -3318,10 +3319,8 @@ mod tests {
                 pf_normalize_mss(&mut pd, 0x400).unwrap();
                 let got = contents(pd.m.as_ref().unwrap());
                 assert_eq!(got[got.len() - want.len()..], *want);
-                assert_eq!(
-                    testpd::cksum(pd.m.as_ref().unwrap(), af, TCP, pd.off as usize),
-                    0
-                );
+                let m = pd.m.as_ref().unwrap();
+                assert_eq!(testpd::cksum(m, af, TCP, pd.off as usize), 0);
                 assert_eq!(contents(&copy), b);
             }
         }
