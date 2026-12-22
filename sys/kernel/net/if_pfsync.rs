@@ -137,7 +137,8 @@
 //!   packets is unsigned; with an MTU that has no room for a state the C divides by zero, and
 //!   with room for one a limit of states over `INT_MAX` is negative (row 741).
 //! - A bulk update that ended too late and is asked for again is waited for; in the C a missing
-//!   `break` ends the wait at once (row 742). The peers see up to eleven requests, not one.
+//!   `break` ends the wait at once (row 742). The peers see up to eleven requests, not one
+//!   (decision 67).
 //! - The bulk request's timeout that finds the request over, or the interface down, does
 //!   nothing: it had started and waited for the net lock while the last message came in. The C
 //!   panics (row 743).
