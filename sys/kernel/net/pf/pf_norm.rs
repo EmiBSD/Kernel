@@ -80,7 +80,9 @@
 
 use core::cmp::Ordering;
 use core::mem::offset_of;
+use core::ptr::from_ref;
 use core::slice::from_mut;
+use core::sync::atomic::Ordering::Relaxed;
 
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::pinlist::{PinEntry, PinList};
@@ -88,6 +90,7 @@ use hal::ds::pintree::{PinTree, PinTreeEntry};
 use hal::mem::pod;
 use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
+use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::ExclGuarded;
 use hal::user::bytes_of_mut;
 use sysdefs::base::endian::{htons, ntohs};
@@ -99,27 +102,38 @@ use sysdefs::net::pfvar::{
     PFRES_MEMORY, PFRES_SHORT, PFTM_FRAG, PfAddr,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::InAddr;
+use sysdefs::netinet::icmp6::ICMP6_PACKET_TOO_BIG;
+use sysdefs::netinet::in_::{IPPROTO_FRAGMENT, InAddr};
 use sysdefs::netinet::ip::{IP_DF, IP_MAXPACKET, IP_MF, IP_OFFMASK, Ip};
 use sysdefs::netinet::ip6::{
     IP6F_MORE_FRAG, IP6F_OFF_MASK, IPV6_MAXPACKET, Ip6Ext, Ip6Frag, Ip6Hdr,
 };
+use sysdefs::netinet6::in6::SockaddrIn6;
+use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
+use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_DONTWAIT, MTag, Mbuf, MbufBox, PACKET_TAG_PF_REASSEMBLED, m_adj, m_calchdrlen, m_cat,
-    m_getptr, m_removehdr,
+    M_DONTWAIT, MTag, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, PF_TAG_REFRAGMENTED,
+    m_adj, m_calchdrlen, m_cat, m_getptr, m_removehdr, ml_dequeue, ml_purge,
 };
-use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
+use crate::net::mbuf2::{m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf::pd::{PfPdesc, pf_pull_hdr, reason_set};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::{PF_STATUS, made, pf_addr_compare, pf_pool_limit_set};
 use crate::net::pf::rule::PF_DEFAULT_TIMEOUT;
+use crate::net::proto::SockaddrView;
+use crate::net::route::Rtentry;
 use crate::netinet::ip_output::ip_store;
 use crate::netinet6::frag6::frag6_deletefraghdr;
+use crate::netinet6::icmp6::icmp6_error;
+use crate::netinet6::ip6_forward::ip6_forward;
 use crate::netinet6::ip6_input::ip6_set_bytes;
-use crate::netinet6::ip6_output::ip6_store;
+use crate::netinet6::ip6_output::{in6_proto_cksum_out, ip6_fragment, ip6_store};
+use crate::netinet6::ip6_var::{
+    IP6_FORWARDING, IPV6_FORWARDING, IPV6_FORWARDING_IPSEC, ip6stat_inc,
+};
 use crate::time::tc::getuptime;
 
 /// `struct pf_frent`: one fragment of a datagram in reassembly.
@@ -377,6 +391,10 @@ impl PfFragmentTag {
         }
     }
 }
+
+/// Where a refragmented packet goes: the interface, the address of the next hop on it and
+/// the route.
+pub type PfOut6<'a> = (&'static Ifnet, &'a SockaddrIn6, Option<&'a Rtentry>);
 
 /// `pf_frag_mtx` held: what every function of the fragment queues takes, and what opens
 /// their records' cells.
@@ -1313,6 +1331,84 @@ pub fn pf_normalize_ip6(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
     action
 }
 
+/// `pf_refragment6`: the IPv6 datagram `m`, which [`pf_normalize_ip6`] joined, sent as it
+/// came: in fragments no longer than the longest of its own, each with its fragment header;
+/// out of `out`, or, with none, forwarded (`ip6_forward`). Its callers look for the tag
+/// (`PACKET_TAG_PF_REASSEMBLED`) first: a packet that has none was never cut, and is dropped.
+/// The packet is consumed, whatever the verdict.
+pub fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetHeld<'_>) -> u8 {
+    let Some(mtag) = m_tag_find(&m, PACKET_TAG_PF_REASSEMBLED, None) else {
+        return PF_DROP;
+    };
+    let ftag = PfFragmentTag::of(mtag);
+    let mtag = from_ref(mtag);
+    m_tag_delete(&mut m, mtag);
+
+    // Checksum must be calculated for the whole packet
+    in6_proto_cksum_out(&mut m, None);
+
+    // The protocol is in the next field of the last header before the payload.
+    let nxt = match ftag.ft_extoff {
+        0 => offset_of!(Ip6Hdr, ip6_nxt) as u16,
+        extoff => extoff + offset_of!(Ip6Ext, ip6e_nxt) as u16,
+    };
+    let Some(proto) = byte_at(&m, nxt) else {
+        return PF_DROP;
+    };
+    if !ip6_set_bytes(&mut m, i32::from(nxt), &[IPPROTO_FRAGMENT as u8]) {
+        return PF_DROP;
+    }
+
+    // The longest fragment has less than 8 bytes only if it was the only one, which goes out
+    // with a fragment header too, as it came; `ip6_fragment` answers EMSGSIZE for that length
+    // and the packet is dropped.
+    let hdrlen = ftag.ft_hdrlen;
+    let mtu = u64::from(hdrlen) + size_of::<Ip6Frag>() as u64 + u64::from(ftag.ft_maxlen);
+    let mut ml = MbufList::default();
+    if let Err(e) = ip6_fragment(m, &mut ml, i32::from(hdrlen), proto, mtu) {
+        dpfprintf(LOG_NOTICE, format_args!("refragment error {}", e as i32));
+        return PF_DROP;
+    }
+
+    let mut b = [0; size_of::<SockaddrIn6>()];
+    let out = out.map(|(ifp, dst, rt)| {
+        let _ = pod::put(&mut b, 0, dst);
+        (ifp, rt)
+    });
+    while let Some(m) = ml_dequeue(&mut ml) {
+        let pf = &m.m_pkthdr().pf;
+        pf.flags.set(pf.flags.get() | PF_TAG_REFRAGMENTED);
+        let Some((ifp, rt)) = out else {
+            let flags = match IP6_FORWARDING.load(Relaxed) {
+                2 => IPV6_FORWARDING_IPSEC | IPV6_FORWARDING,
+                1 => IPV6_FORWARDING,
+                _ => {
+                    // This one and the rest are lost: the C forgets them
+                    // (docs/OPENBSD_BUGS.md 472).
+                    ip6stat_inc(Ip6statCounters::Ip6sCantforward);
+                    drop(m);
+                    let _ = ml_purge(&mut ml);
+                    return PF_DROP;
+                }
+            };
+            ip6_forward(m, None, flags, net);
+            continue;
+        };
+        let mtu = ifp.if_mtu.get();
+        if i64::from(m.m_pkthdr().len.get()) > i64::from(mtu) {
+            icmp6_error(m, ICMP6_PACKET_TOO_BIG, 0, mtu as i32, net);
+            continue;
+        }
+        let (Some(d), Some(dst)) = (ifp.if_driver.get(), SockaddrView::new(&b)) else {
+            // An interface with no `if_output`, or no address: the C calls through NULL.
+            kpanic(format_args!("pf_refragment6: no way out"));
+        };
+        // The packet's fate is the interface's: its error is not the datagram's.
+        let _ = d.output(ifp, m, dst, rt);
+    }
+    PF_PASS
+}
+
 /// Frees the datagrams an earlier test left waiting: the lists are pinned to the records'
 /// entries and cannot forget them, and the pools are the process's.
 #[cfg(any(test, feature = "doubles"))]
@@ -1335,12 +1431,16 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use sysdefs::net::pfvar::{PF_IN, PF_OUT, PF_REASS_ENABLED};
+    use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf2::m_tag_find;
+    use crate::net::mbuf::{M_MCAST, MBUFPL};
     use crate::net::pf::pd::testpd::{self, Rng, UDP, contents, mbuf};
-    use crate::net::pf::pfvar_priv::pf_lock;
+    use crate::net::pf::pfvar_priv::{pf_lock, testpf};
     use crate::net::pf::rule::pf_default_rule_init;
+    use crate::netinet6::icmp6::{seen, tests::net6};
+    use crate::netinet6::ip6_var::IP6COUNTERS;
+    use crate::netinet6::nd6::tests::sent;
 
     /// The mbuf clusters of an arm64 machine (`NMBCLUSTERS`).
     const NMBCLUSTERS: u32 = 64 * 1024;
@@ -2069,6 +2169,103 @@ mod tests {
         }
         pf_norm_test_reset();
         assert_empty();
+    }
+
+    /// The IPv6 datagram of `data` (cut at 64 bytes) as [`pf_normalize_ip6`] joins it, for
+    /// `dst` out of an Ethernet interface as a multicast packet, which needs no neighbor.
+    fn joined(ext: &[u8], dst: In6Addr, data: &[u8]) -> MbufBox {
+        for (i, c) in data.chunks(64).enumerate() {
+            let mut b = frag6(1, (i * 64) as u16, (i + 1) * 64 < data.len(), ext, UDP, c);
+            b[24..40].copy_from_slice(&dst.s6_addr);
+            let mut pd = PfPdesc {
+                m: Some(mbuf(&b, true)),
+                af: AF_INET6,
+                fragoff: 40 + ext.len() as u32,
+                extoff: if ext.is_empty() { 0 } else { 40 },
+                ..PfPdesc::default()
+            };
+            assert_eq!(pf_normalize_ip6(&mut pd, &mut 0), PF_PASS);
+            if let Some(m) = pd.m {
+                assert_empty();
+                m.m_flags().set(m.flags() | M_MCAST);
+                return m;
+            }
+        }
+        panic!("the datagram has holes");
+    }
+
+    fn refragment(m: MbufBox, out: Option<PfOut6<'_>>) -> u8 {
+        hal::sync::netlock::lock();
+        let action = hal::sync::netlock::lend_detached(|net| pf_refragment6(m, out, net));
+        hal::sync::netlock::unlock();
+        action
+    }
+
+    /// A datagram goes out of an interface in the fragments it came in, but for their id; one
+    /// longer than the interface's packets is answered with its MTU; and one that nothing
+    /// forwards is lost whole, every mbuf back (docs/OPENBSD_BUGS.md 472).
+    #[test]
+    fn an_ipv6_datagram_leaves_in_its_fragments() {
+        let _turn = testpf::setup();
+        let (_g, ifp) = net6();
+        pf_normalize_init(NMBCLUSTERS).unwrap();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        pf_norm_test_reset();
+        PF_STATUS.reass.set(PF_REASS_ENABLED);
+        let mbufs = MBUFPL.nout();
+
+        let mut group = In6Addr::default();
+        (group.s6_addr[0], group.s6_addr[1], group.s6_addr[15]) = (0xff, 0x0e, 5);
+        let to = SockaddrIn6::with_addr(group);
+        let data = pattern(64 * 2 + 20);
+        let dstopts = [0, 0, 1, 4, 0, 0, 0, 0];
+        for ext in [&[][..], &dstopts] {
+            let action = refragment(joined(ext, group, &data), Some((ifp, &to, None)));
+            assert_eq!(action, PF_PASS);
+            let out: Vec<Vec<u8>> = sent(ifp).into_iter().map(|f| f[14..].to_vec()).collect();
+            assert_eq!(out.len(), 3);
+            let at = 40 + ext.len();
+            let id = u32::from_be_bytes(*out[0][at + 4..].first_chunk().unwrap());
+            for (i, (got, c)) in out.iter().zip(data.chunks(64)).enumerate() {
+                let mut want = frag6(id, (i * 64) as u16, i < 2, ext, UDP, c);
+                want[24..40].copy_from_slice(&group.s6_addr);
+                assert_eq!(*got, want, "fragment {i}");
+            }
+
+            // The first two are longer than a packet of the interface.
+            ifp.if_mtu.set(100);
+            let _ = seen::take();
+            let action = refragment(joined(ext, group, &data), Some((ifp, &to, None)));
+            assert_eq!(action, PF_PASS);
+            assert_eq!(seen::take(), [(ICMP6_PACKET_TOO_BIG, 0, 100); 2]);
+            assert_eq!(sent(ifp).len(), 1);
+            ifp.if_mtu.set(1500);
+
+            IP6_FORWARDING.store(0, Relaxed);
+            let cant = || IP6COUNTERS.read()[Ip6statCounters::Ip6sCantforward as usize];
+            let had = cant();
+            assert_eq!(refragment(joined(ext, group, &data), None), PF_DROP);
+            assert_eq!(cant(), had + 1);
+        }
+        // `ip6_forward` takes each fragment: it drops a multicast one, counting it.
+        IP6_FORWARDING.store(1, Relaxed);
+        let had = IP6COUNTERS.read()[Ip6statCounters::Ip6sCantforward as usize];
+        assert_eq!(refragment(joined(&[], group, &data), None), PF_PASS);
+        let now = IP6COUNTERS.read()[Ip6statCounters::Ip6sCantforward as usize];
+        assert_eq!(now, had + 3);
+        IP6_FORWARDING.store(0, Relaxed);
+
+        // One that came whole in a fragment of less than 8 bytes cannot go as it came; one
+        // without the tag was not cut.
+        for data in [&data[..4], &data[..8]] {
+            let action = refragment(joined(&[], group, data), Some((ifp, &to, None)));
+            assert_eq!(action == PF_PASS, data.len() == 8);
+            assert_eq!(sent(ifp).len(), usize::from(data.len() == 8));
+        }
+        let whole = mbuf(&frag6(1, 0, false, &[], UDP, &data), true);
+        assert_eq!(refragment(whole, None), PF_DROP);
+        drop(sent(ifp));
+        assert_eq!(MBUFPL.nout(), mbufs, "every mbuf back");
     }
 }
 /* </TESTS> */
