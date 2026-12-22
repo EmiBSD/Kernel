@@ -559,6 +559,7 @@ until the joint flip (decision 59).
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | The kernel's SA database compiled beside `bsd`'s, unwired | `sys/kernel/netinet/ip_ipsp.rs`, `TcpSignatureXform` in `sys/kernel/netinet/tcp_subr.rs` | `bsd`'s IPsec runs until pf, IPsec and PF_KEY change over together | N8.7, which wires it and deletes `sys/bsd/netinet/ip_ipsp.rs` |
+| The kernel's policy database compiled beside `bsd`'s, unwired (N8.6b2) | `sys/kernel/netinet/ip_spd.rs` | the same | N8.7, which wires it and deletes `sys/bsd/netinet/ip_spd.rs` |
 | `KeyEvents`, `KEY_EVENTS` and `key_events()`: `pfkeyv2_expire` and `pfkeyv2_acquire` through one registered object | `sys/kernel/netinet/ip_ipsp.rs` | the SA database is written before PF_KEY's socket layer, which the C calls directly | N8.6d, whose functions are called by name |
 | `ipsec_keep_invalid` and `ipsec_expire_acquire`, two sysctl words of `ipsec_input.c`, as atomics of the kernel that `bsd` re-exports | `sys/kernel/net/ipsec_hooks.rs`, `sys/bsd/netinet/ipsec_input.rs` | both halves read one word each, so the sysctl node writes one place | N8.7, with `bsd`'s file; the words go to the kernel's `ipsec_input` (N8.6c2) |
 

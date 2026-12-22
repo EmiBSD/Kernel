@@ -106,6 +106,11 @@ Four tiers. Every change lands with the tier it belongs to.
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
    tests' turn; a test that also takes a pf tag takes pf's turn after it
    (`pf_tag_test_setup`);
+   (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
+   policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
+   `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
+   (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
+   tests assert that the wheel is empty;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
    called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
