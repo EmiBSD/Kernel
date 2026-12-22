@@ -172,8 +172,9 @@
 //!   `nregistered` and `npromisc` are `Counts` inside the mutex that guards them.
 //! - `pfkeydomain`, `pfkeysw[]` and `pfkeyv2_usrreqs` are the types [`PfkeyDomain`],
 //!   [`PfkeyProto`] and [`PfkeyUsrreqs`] (decision 46). The requests the C leaves NULL are
-//!   the traits' defaults (`EOPNOTSUPP`), but `pru_rcvd` (never asked: the protocol has no
-//!   `PR_WANTRCVD`) and `pru_abort` (`panic(9)`, the C's call through NULL).
+//!   the traits' defaults (`EOPNOTSUPP`), but `pru_sendoob` (the same answer, the message
+//!   wiped), `pru_rcvd` (never asked: the protocol has no `PR_WANTRCVD`) and `pru_abort`
+//!   (`panic(9)`, the C's call through NULL).
 //! - A message to send is a [`Reply`]: a `struct sadb_msg` and at most one extension of each
 //!   type, where the C (and LZ's `SadbHeaders`) passes `void *headers[]`. Its extensions come
 //!   out of a [`Headers`] only, so each is whole and carries its own type, and
