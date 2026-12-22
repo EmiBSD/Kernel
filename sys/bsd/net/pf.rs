@@ -10659,7 +10659,8 @@ mod tests {
     // synthetic packets: pass and block by IPv6
     // source prefix, a state created by an outbound ICMPv6 echo that lets the reply in, and the
     // IPv6 fragment cache of `pf_normalize_ip6`.
-    // The `diff_*` tests compare the kernel's pf (`sys/kernel/net/pf/`, N8.5e) with this copy.
+    // The `diff_*` tests compare the kernel's pf (`sys/kernel/net/pf/`, N8.5e, N8.5g1) with this
+    // copy.
 
     use std::boxed::Box;
     use std::format;
@@ -11160,6 +11161,520 @@ mod tests {
             lz.limit.set(count);
             assert_eq!(ks::pf_check_threshold(&ours), pf_check_threshold(&lz));
         }
+    }
+
+    /// A packet of `af` from and to random addresses, carrying `pay` of protocol `proto`.
+    fn diff_packet(r: &mut DiffRng, af: SaFamily, proto: u8, pay: &[u8]) -> Vec<u8> {
+        let (src, dst) = (r.addr(), r.addr());
+        if af == AF_INET6 {
+            let mut b = ip6_packet(src, dst, proto, pay);
+            b[7] = 255; // what a neighbour's message must have
+            return b;
+        }
+        let mut b = std::vec![0x45, 0, 0, 0, 0x12, 0x34, 0, 0, 64, proto, 0, 0];
+        b.extend_from_slice(&src.addr8[..4]);
+        b.extend_from_slice(&dst.addr8[..4]);
+        b.extend_from_slice(pay);
+        let len = b.len() as u16;
+        b[2..4].copy_from_slice(&len.to_be_bytes());
+        b
+    }
+
+    /// A TCP header with room for `opts`, then `opts` and `data`; the destination port is one.
+    fn diff_segment(r: &mut DiffRng, opts: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut s: Vec<u8> = (0..size_of::<Tcphdr>()).map(|_| r.next() as u8).collect();
+        s[3] |= 1;
+        s[12] = (((size_of::<Tcphdr>() + opts.len()) / 4) << 4) as u8;
+        s.extend_from_slice(opts);
+        s.extend_from_slice(data);
+        s
+    }
+
+    /// This copy's descriptor of the packet `b`; none when its `pf_setup_pdesc` refuses it.
+    fn diff_lz_pd(b: &[u8], af: SaFamily, dir: u8) -> Option<PfPdesc> {
+        let (mut pd, mut reason) = (PfPdesc::new(), 0);
+        let m = test_packet(b);
+        if pf_setup_pdesc(&mut pd, af, dir, None, m, &mut reason) == PF_PASS {
+            return Some(pd);
+        }
+        crate::kern::uipc_mbuf::m_freem(Some(m));
+        None
+    }
+
+    /// The kernel's descriptor of what this copy's `pd` describes, with a packet of its own.
+    fn diff_kernel_pd(pd: &mut PfPdesc) -> kernel::net::pf::pd::PfPdesc<'static> {
+        use hal::user::pod_from_bytes;
+        use kernel::net::pf::pd::{PfLoc as Loc, PfPdesc as Pd, PfPdescHdr as Hdr};
+
+        let loc = |l: PfLoc| match l {
+            PfLoc::None => Loc::None,
+            PfLoc::Hdr(o) => Loc::Hdr(o as u8),
+            PfLoc::Mbuf(o) => Loc::Pkt(o as u32),
+            PfLoc::Ptr(_) => unreachable!("pf_setup_pdesc makes none"),
+        };
+        let mut h = [0u8; 28];
+        h.copy_from_slice(&pd.hdr_bytes()[..28]);
+        let hdr = match i32::from(pd.virtual_proto) {
+            IPPROTO_TCP => Hdr::Tcp(pod_from_bytes(&h).unwrap_or_default()),
+            IPPROTO_UDP => Hdr::Udp(pod_from_bytes(&h).unwrap_or_default()),
+            IPPROTO_ICMP => Hdr::Icmp(pod_from_bytes(&h).unwrap_or_default()),
+            IPPROTO_ICMPV6 => match pd.hdrlen {
+                8 => Hdr::Icmp6(pod_from_bytes(&h).unwrap_or_default()),
+                _ => Hdr::NdNs(pod_from_bytes(&h).unwrap_or_default()),
+            },
+            _ => Hdr::None,
+        };
+        let b = pd.m.map(diff_bytes).unwrap_or_default();
+        Pd {
+            m: kernel::net::mbuf::m_devget(&b, 0),
+            src: loc(pd.src),
+            dst: loc(pd.dst),
+            pcksum: loc(pd.pcksum),
+            sport: loc(pd.sport),
+            dport: loc(pd.dport),
+            off: pd.off,
+            hdrlen: pd.hdrlen,
+            tot_len: pd.tot_len,
+            rdomain: pd.rdomain,
+            virtual_proto: pd.virtual_proto,
+            af: pd.af,
+            naf: pd.naf,
+            proto: pd.proto,
+            dir: pd.dir,
+            hdr,
+            ..Pd::default()
+        }
+    }
+
+    /// The packet's bytes.
+    fn diff_bytes(m: &Mbuf) -> Vec<u8> {
+        let mut v = std::vec![0u8; m.m_pkthdr().len.get() as usize];
+        kernel::net::mbuf::m_copydata(m, 0, &mut v);
+        v
+    }
+
+    #[test]
+    fn diff_pf_tcp_options() {
+        use kernel::net::pf::rule_aux as ka;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(7);
+        let (mut scales, mut sizes) = (0, 0);
+        for i in 0..20_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            // Bytes that are often the kinds and lengths of options.
+            let opts: Vec<u8> = (0..r.next() as usize % 11 * 4)
+                .map(|_| match r.next() % 4 {
+                    0 => r.next() as u8,
+                    n => (r.next() % (2 * n)) as u8,
+                })
+                .collect();
+            let seg = diff_segment(&mut r, &opts, &[2, 4, 9, 9]);
+            let mut pd = diff_lz_pd(&diff_packet(&mut r, af, 6, &seg), af, PF_IN).unwrap();
+            if i % 8 == 0 {
+                // A header longer or shorter than the options, or than any segment.
+                pd.hdr_bytes()[12] = r.next() as u8;
+            }
+            let kd = diff_kernel_pd(&mut pd);
+            let scale = pf_get_wscale(&mut pd);
+            let mss = pf_get_mss(&mut pd, 536);
+            assert_eq!(ka::pf_get_wscale(&kd), scale, "{opts:?}");
+            assert_eq!(ka::pf_get_mss(&kd, 536), mss, "{opts:?}");
+            scales += u32::from(scale != 0);
+            sizes += u32::from(mss != 0 && mss != 536);
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+        }
+        assert!(scales > 1000 && sizes > 1000, "{scales} {sizes}");
+    }
+
+    #[test]
+    fn diff_pf_tcp_iss() {
+        use kernel::net::pf::rule_aux as ka;
+        use kernel::netinet::tcp_subr::TCP_ISS;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(8);
+        let sec = &*PF_TCP_SECRET;
+        let mut checked = 0;
+        for i in 0..4_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let seg = diff_segment(&mut r, &[], &[]);
+            let mut pd = diff_lz_pd(&diff_packet(&mut r, af, 6, &seg), af, PF_IN).unwrap();
+            pd.rdomain = r.word();
+            let kd = diff_kernel_pd(&mut pd);
+            let host = TCP_ISS.load(AtomicOrdering::Relaxed);
+            let iss = pf_tcp_iss(&mut pd);
+            let off = sec.iss_off.get();
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+            // The secret is made by this copy's first call.
+            let mut prefix = Sha512Ctx::new();
+            prefix.update(&sec.secret.get());
+            let hash = ka::pf_tcp_iss_hash(&prefix, &kd);
+            // Another test's timer or connection may move either counter meanwhile.
+            if TCP_ISS.load(AtomicOrdering::Relaxed) == host && sec.iss_off.get() == off {
+                assert_eq!(hash.wrapping_add(host).wrapping_add(off), iss);
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+    }
+
+    #[test]
+    fn diff_pf_calc_mss() {
+        use crate::netinet::ip_input::tests::{ADDR, GATEWAY, configure, setup, test_ether};
+        use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::pf::rule_aux as ka;
+        let (_g, _t) = setup();
+        let ifp = test_ether();
+        configure(ifp, ADDR, [255, 255, 255, 0]);
+        let mut r = DiffRng(9);
+        let mut by_mtu = 0;
+        {
+            let w = NETLOCK.write();
+            let net = NetHeld::of(&w).unwrap();
+            for i in 0..20_000 {
+                ifp.if_mtu
+                    .set([0, 39, 68, 576, 1280, 1500, 9000, 65535][i % 8]);
+                let mut a = r.addr();
+                if r.next().is_multiple_of(2) {
+                    a.addr8[..4].copy_from_slice(&GATEWAY);
+                }
+                let af = [AF_INET, AF_INET, AF_INET6, 0][r.next() as usize % 4];
+                let table = [0, 0, 0, 1, -1][r.next() as usize % 5];
+                let (offer, dflt) = (r.word(), [536, r.word()][r.next() as usize % 2]);
+                let lz = pf_calc_mss(&a, af, table, offer, dflt);
+                assert_eq!(
+                    ka::pf_calc_mss(&a, af, table, offer, dflt, &net),
+                    lz,
+                    "{a:?} {af} {table} {offer} {dflt} {}",
+                    ifp.if_mtu.get()
+                );
+                by_mtu += u32::from(u32::from(lz) + 40 == ifp.if_mtu.get());
+            }
+        }
+        ifp.if_mtu.set(1500);
+        assert!(by_mtu > 1000, "{by_mtu}");
+    }
+
+    #[test]
+    fn diff_pf_socket_lookup() {
+        use crate::kern::proc_glue::BsdProcGlue;
+        use crate::kern::uipc_socket::sorele;
+        use crate::kern::uipc_socket2::{solock, sounlock};
+        use crate::net::pfvar_priv::{pf_lock, pf_unlock};
+        use crate::netinet::in_pcb::tests::{UDP_ROW, setup, teardown};
+        use crate::netinet::in_pcb::{INP_IPV6, in_pcballoc, in_pcbdetach, sotoinpcb};
+        use crate::sys::mbuf::M_WAIT;
+        use crate::sys::socketvar::{SS_NOFDREF, as_static, soref};
+        use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST;
+        use kernel::net::pf::pfvar_priv as kpriv;
+        use kernel::net::pf::rule_aux as ka;
+        use kernel::net::socket::{SoInit, soalloc};
+        use kernel::netinet::{tcp_usrreq as tcp, udp_usrreq as udp};
+
+        let (_g, _t, _p) = setup();
+        kernel::netinet::tcp_subr::tcp_init::<BsdProcGlue>();
+        udp::udp_init::<BsdProcGlue>();
+        // Table 1 is a routing domain of its own; there is no table 2.
+        kernel::net::rtable::rtable_add(1).unwrap();
+        hal::sync::klock::kernel_lock();
+        kernel::net::rtable::rtable_l2set(1, 1, 0);
+        hal::sync::klock::kernel_unlock();
+        let us = pf6([0x0a00, 0x020f, 0, 0, 0, 0, 0, 1]);
+        let them = pf6([0x0a00, 0x0202, 0, 0, 0, 0, 0, 2]);
+        let none = PfAddr::zeroed();
+        // On each table, each with its own ids: a connection, a listener on our address and
+        // one on any at the connection's port, and the two at ports of their own.
+        let ends = [
+            (us, 80, them, 1024),
+            (us, 80, none, 0),
+            (none, 80, none, 0),
+            (us, 81, none, 0),
+            (none, 82, none, 0),
+        ];
+        let mut socks = Vec::new();
+        let mut uid = 100;
+        for (table, v6) in [
+            (tcp::tcbtable::<BsdProcGlue>(), false),
+            (udp::udbtable::<BsdProcGlue>(), false),
+            (tcp::tcb6table::<BsdProcGlue>(), true),
+            (udp::udb6table::<BsdProcGlue>(), true),
+        ] {
+            for (l, lport, f, fport) in ends {
+                let ids = SoInit {
+                    so_type: crate::sys::socket::SOCK_DGRAM,
+                    state: 0,
+                    options: 0,
+                    linger: 0,
+                    timeo: 0,
+                    euid: uid,
+                    ruid: 1,
+                    egid: uid + 100,
+                    rgid: 2,
+                    cpid: uid as i32 + 200,
+                };
+                uid += 1;
+                let h = soalloc(&UDP_ROW, M_WAIT, ids).unwrap();
+                let so = as_static(&h);
+                hal::mem::pool::PoolArc::forget(h);
+                in_pcballoc(so, table, M_WAIT).unwrap();
+                let inp = sotoinpcb(so).unwrap();
+                let mut g = table.lock();
+                if v6 {
+                    inp.set_flags(INP_IPV6);
+                    inp.set_laddr6(&g, l.v6());
+                    inp.set_faddr6(&g, f.v6());
+                } else {
+                    inp.set_laddr(&g, l.v4());
+                    inp.set_faddr(&g, f.v4());
+                }
+                inp.set_lport(&g, u16::to_be(lport));
+                inp.set_fport(&g, u16::to_be(fport));
+                kernel::netinet::in_pcb::in_pcbrehash(&mut g, inp);
+                drop(g);
+                socks.push(so);
+            }
+        }
+
+        let mut r = DiffRng(10);
+        let (mut found, mut marked) = ([0u32; 20], 0);
+        for i in 0..16_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let proto = [6u8, 17, 17, 6, 47][r.next() as usize % 5];
+            let dir = [PF_IN, PF_OUT][r.next() as usize % 2];
+            let mut b = diff_segment(&mut r, &[], &[]);
+            let port = |r: &mut DiffRng| [80u16, 81, 82, 1024, 1025][r.next() as usize % 5];
+            b[..2].copy_from_slice(&port(&mut r).to_be_bytes());
+            b[2..4].copy_from_slice(&port(&mut r).to_be_bytes());
+            if proto == 17 {
+                b[4..6].copy_from_slice(&20u16.to_be_bytes());
+            }
+            let mut b = diff_packet(&mut r, af, proto, &b);
+            // Mostly our two ends, in either order.
+            let (at, n) = if af == AF_INET { (12, 4) } else { (8, 16) };
+            if !r.next().is_multiple_of(8) {
+                let (s, d) = [(us, them), (them, us)][r.next() as usize % 2];
+                b[at..at + n].copy_from_slice(&s.addr8[..n]);
+                b[at + n..at + 2 * n].copy_from_slice(&d.addr8[..n]);
+            }
+            let mut pd = diff_lz_pd(&b, af, dir).unwrap();
+            pd.rdomain = [0, 0, 0, 0, 0, 0, 1, 2][r.next() as usize % 8];
+            let mut kd = diff_kernel_pd(&mut pd);
+            // A redirected packet: the mark is for the pcb's lookup, which is given none here.
+            let mark = r.next().is_multiple_of(4);
+            if mark {
+                for m in [pd.m.unwrap(), &**kd.m.as_ref().unwrap()] {
+                    m.m_pkthdr().pf.flags.set(PF_TAG_TRANSLATE_LOCALHOST);
+                }
+            }
+            pd.lookup.uid = 77;
+            {
+                let w = NETLOCK.write();
+                let net = NetHeld::of(&w).unwrap();
+                pf_lock();
+                let lz = pf_socket_lookup(&mut pd);
+                pf_unlock();
+                let pf = kpriv::pf_lock();
+                let ours = ka::pf_socket_lookup::<BsdProcGlue>(&pf, &net, &mut kd);
+                assert_eq!(ours, lz, "{af} {proto} {dir}");
+                if lz {
+                    let which = pd.lookup.uid as usize - 100;
+                    found[which] += 1;
+                    // The listener on our address, before the one on any.
+                    marked += u32::from(mark && which % 5 == 1);
+                }
+            }
+            assert_eq!(
+                (kd.lookup.uid, kd.lookup.gid, kd.lookup.pid, kd.lookup.done),
+                (pd.lookup.uid, pd.lookup.gid, pd.lookup.pid, pd.lookup.done)
+            );
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+        }
+        for so in socks {
+            let _ = soref(Some(so));
+            solock(so);
+            so.set_state_legacy(SS_NOFDREF);
+            in_pcbdetach(sotoinpcb(so).unwrap());
+            sounlock(so);
+            sorele(so);
+        }
+        teardown();
+        assert!(
+            found.iter().all(|&n| n > 10) && marked > 10,
+            "{found:?} {marked}"
+        );
+    }
+
+    #[test]
+    fn diff_pf_rule_to_actions() {
+        use kernel::net::pf::pfvar::{PfAddrHandle, PfPool as Pool, PfRuleHandles};
+        use kernel::net::pf::rule_aux as ka;
+        use sysdefs::net::pfvar::PfRuleWire;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(11);
+        let mut a = PfRuleActions::default();
+        let mut ours = ka::PfRuleActions::default();
+        let mut tags = 0;
+        for i in 0..20_000 {
+            if i % 16 == 0 {
+                (a, ours) = (PfRuleActions::default(), ka::PfRuleActions::default());
+            }
+            let mut wire = PfRuleWire::zeroed();
+            (wire.qid, wire.pqid) = (r.next() as u32 & 0x1_0003, u32::from(r.word()));
+            wire.rtableid = (r.next() % 5) as i32 - 2;
+            (wire.log, wire.set_tos) = (r.next() as u8, r.next() as u8);
+            (wire.min_ttl, wire.max_mss) = (r.word() as u8, r.word());
+            (wire.scrub_flags, wire.delay) = (r.next() as u16, r.next() as u16);
+            wire.set_prio = (r.next() as u16).to_ne_bytes();
+            wire.rule_flag = r.next() as u32;
+            wire.match_tag = (r.next() % 4) as u16;
+            wire.match_tag_not = (r.next() % 2) as u8;
+
+            let mut lz = Box::new(PfRule::zeroed());
+            (lz.qid, lz.pqid, lz.rtableid) = (wire.qid, wire.pqid, wire.rtableid);
+            (lz.log, lz.set_tos, lz.min_ttl) = (wire.log, wire.set_tos, wire.min_ttl);
+            (lz.max_mss, lz.scrub_flags, lz.delay) = (wire.max_mss, wire.scrub_flags, wire.delay);
+            (lz.set_prio, lz.match_tag) = (wire.set_prio, wire.match_tag);
+            lz.match_tag_not = wire.match_tag_not;
+            lz.rule_flag.set(wire.rule_flag);
+
+            let none = || Pool::new(PfAddrHandle::None, None, 0);
+            let handles = PfRuleHandles {
+                src: PfAddrHandle::None,
+                dst: PfAddrHandle::None,
+                nat: none(),
+                rdr: none(),
+                route: none(),
+                kif: None,
+                rcv_kif: None,
+                anchor: None,
+                overload_tbl: None,
+            };
+            let rule = kernel::net::pf::pfvar::PfRule::new(wire, handles);
+            pf_rule_to_actions(&lz, &mut a);
+            ka::pf_rule_to_actions(&rule, &mut ours);
+            assert_eq!(
+                (ours.rtableid, ours.qid, ours.pqid, ours.max_mss, ours.flags),
+                (a.rtableid, a.qid, a.pqid, a.max_mss, a.flags)
+            );
+            assert_eq!(
+                (ours.delay, ours.set_tos, ours.min_ttl, ours.set_prio),
+                (a.delay, a.set_tos, a.min_ttl, a.set_prio)
+            );
+            // The C has `log` with pflog(4) only (`NPFLOG > 0`): this copy always has it, the
+            // kernel's from N8.5i, which turns its feature on and makes this `a.log`.
+            assert_eq!(ours.log, 0);
+
+            let m = test_packet(&[0; 20]);
+            m.m_pkthdr().pf.tag.set((r.next() % 4) as u16);
+            let tag = [-1, -1, 2][i % 3];
+            let (mut t, mut kt) = (tag, tag);
+            let hit = pf_match_tag(m, &lz, &mut t);
+            assert_eq!((ka::pf_match_tag(m, &rule, &mut kt), kt), (hit, t));
+            tags += u32::from(hit);
+            crate::kern::uipc_mbuf::m_freem(Some(m));
+        }
+        assert!((5_000..15_000).contains(&tags), "{tags}");
+    }
+
+    #[test]
+    fn diff_pf_translate() {
+        use kernel::net::pf::rule_aux as ka;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(12);
+        let mut done = [0u32; 6];
+        for i in 0..40_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let proto = DIFF_PROTOS[r.next() as usize % DIFF_PROTOS.len()];
+            let mut pay = diff_segment(&mut r, &[], &[1, 2, 3, 4, 5, 6, 7, 8]);
+            let type_ = match r.next() % 3 {
+                0 => r.next() as u8,
+                1 => [8, 0, 3, 11, 12, 5][r.next() as usize % 6],
+                _ => [128, 129, 1, 2, 3, 4][r.next() as usize % 6],
+            };
+            match proto {
+                17 => pay[4..6].copy_from_slice(&28u16.to_be_bytes()),
+                1 | 58 => (pay[0], pay[1]) = (type_, (r.next() % 16) as u8),
+                _ => {}
+            }
+            let b = diff_packet(&mut r, af, proto, &pay);
+            let Some(mut pd) = diff_lz_pd(&b, af, PF_IN) else {
+                continue;
+            };
+            let afto = r.next().is_multiple_of(3);
+            if afto {
+                pd.naf = if af == AF_INET { AF_INET6 } else { AF_INET };
+            }
+            let mut kd = diff_kernel_pd(&mut pd);
+            // Now and then what the packet has already.
+            let keep = r.next().is_multiple_of(4);
+            let pick = |r: &mut DiffRng, was: PfAddr| if keep { was } else { r.addr() };
+            let (src, dst) = (pick(&mut r, pd.nsaddr), pick(&mut r, pd.ndaddr));
+            let (sp, dp) = (r.word(), r.word());
+            let vt = u16::from([type_, 8, 128][r.next() as usize % 3]).to_be();
+            let dir = [PF_IN, PF_OUT][r.next() as usize % 2];
+            let lz = pf_translate(&mut pd, &src, sp, &dst, dp, vt, i32::from(dir));
+            let ours = ka::pf_translate(&mut kd, &src, sp, &dst, dp, vt, dir);
+            let what = std::format!("{af} {afto} {proto} {type_} {vt:#x} {dir}");
+            assert_eq!(ours as i32, lz, "{what}");
+            assert_eq!((kd.proto, kd.destchg), (pd.proto, pd.destchg), "{what}");
+            let n = kd.hdr.bytes().len();
+            assert_eq!(kd.hdr.bytes(), &pd.hdr_bytes()[..n], "{what}");
+            let m = kd.m.as_ref().unwrap();
+            assert_eq!(diff_bytes(m), pd.m.map(diff_bytes).unwrap(), "{what}");
+            done[lz as usize] += 1;
+            crate::kern::uipc_mbuf::m_freem(pd.m);
+        }
+        assert!(done[..5].iter().all(|&n| n > 200), "{done:?}");
+    }
+
+    #[test]
+    fn diff_pf_check_tcp_cksum() {
+        use kernel::net::pf::rule_aux as ka;
+        let (_g, _t, _ifp) = setup();
+        let mut r = DiffRng(13);
+        let mut good = 0;
+        for i in 0..20_000 {
+            let af = [AF_INET, AF_INET6][i % 2];
+            let data: Vec<u8> = (0..r.next() as usize % 50)
+                .map(|_| r.next() as u8)
+                .collect();
+            let mut seg = diff_segment(&mut r, &[], &data);
+            seg[16..18].fill(0);
+            let mut b = diff_packet(&mut r, af, 6, &seg);
+            let mut off = if af == AF_INET { 20usize } else { 40 };
+            if !r.next().is_multiple_of(4) {
+                let m = test_packet(&b);
+                let (at, n) = (off as i32, seg.len() as i32);
+                let sum = if af == AF_INET {
+                    crate::netinet::in4_cksum::in4_cksum(m, 6, at, n)
+                } else {
+                    crate::netinet6::in6_cksum::in6_cksum(m, 6, at as u32, n as u32)
+                };
+                crate::kern::uipc_mbuf::m_freem(Some(m));
+                b[off + 16..off + 18].copy_from_slice(&sum.to_ne_bytes());
+            }
+            let mut len = b.len() - off;
+            if r.next().is_multiple_of(8) {
+                (off, len) = (r.next() as usize % 100, r.next() as usize % 200);
+            }
+            // One flag now and then, or two.
+            let flags = if r.next().is_multiple_of(4) {
+                r.next() as u16 & (M_TCP_CSUM_IN_OK | M_TCP_CSUM_IN_BAD | M_TCP_CSUM_OUT)
+            } else {
+                0
+            };
+            let (m, k) = (test_packet(&b), test_packet(&b));
+            m.m_pkthdr().csum_flags.set(flags);
+            k.m_pkthdr().csum_flags.set(flags);
+            let lz = pf_check_tcp_cksum(m, off as i32, len as i32, af);
+            assert_eq!(ka::pf_check_tcp_cksum(k, off as u32, len as u32, af), lz);
+            let of = |m: &Mbuf| m.m_pkthdr().csum_flags.get();
+            assert_eq!(of(k), of(m), "{af} {off} {len} {flags:#x}");
+            good += u32::from(!lz);
+            crate::kern::uipc_mbuf::m_freem(Some(m));
+            crate::kern::uipc_mbuf::m_freem(Some(k));
+        }
+        assert!((8_000..19_000).contains(&good), "{good}");
     }
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one

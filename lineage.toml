@@ -17015,6 +17015,23 @@ status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; pf_state_import comes with run 2"
 
 [[module]]
+rust = "sys/kernel/net/pf/rule_aux.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs", "sys/net/pfvar.rs"]
+status = "redesigned"
+notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows; the secret's hash, its flag and the offset of pf_tcp_iss one cell of PF_LOCK (PfTcpIss), the secret itself not kept; the socket's lookup under the witnesses of pf's lock and the network's, over the glue's pcb tables; the tag's match, the rules' actions (pfvar.h's struct pf_rule_actions), the rewrite of a translated packet and the TCP checksum"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfTcpSecret"
+native = ["PfTcpIss", "sys/bsd/net/pf.rs::PfTcpSecret"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_TCP_SECRET"
+native = ["PF_TCP_ISS", "sys/bsd/net/pf.rs::PF_TCP_SECRET"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/net/route.rs"
 crate = "kernel"
 lz = ["sys/net/route.rs"]
