@@ -50,11 +50,17 @@
 //!   contexts and scratch words. It is [`explicit_bzero`] over `crate::user::bytes_of_mut` of
 //!   the value, so it adds no `unsafe` of its own: an `AbiPod` has no padding and accepts
 //!   every bit pattern, zero included (that function's proof).
+//! - [`explicit_bzero`] is never inlined (N8.1b), as the C's, which is another object file: a
+//!   call takes the address of what it wipes, so the secret has one place in memory from its
+//!   first store on. Inlined, the volatile stores need no array: the optimiser kept a small one
+//!   (up to 32 bytes) in registers and in spill slots, a slot a byte, and the zeros fell on
+//!   slots that had never held it. [`explicit_bzero_pod`] may be inlined: it is that call.
 
 use sysdefs::base::pod::AbiPod;
 
 /// Overwrites `buf` with zeros. The stores are volatile, so they survive even when the buffer is
 /// never read again (the usual case for a secret about to be freed).
+#[inline(never)]
 pub fn explicit_bzero(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: `b` is the `&mut u8` that `iter_mut` yields for one element of `buf`: it is
