@@ -67,9 +67,9 @@
 //! ## Deviations
 //! - The header and the file share this module.
 //! - The C's field multiplication, squaring and `* 121666` are fiat-crypto output: straight-line
-//!   code with one variable per partial product. Here each is a double loop over the limb
-//!   pairs that forms the same sums (a product of two odd-indexed limbs counts twice, a
-//!   product past limb 9 wraps with the factor 19, both from the radix 2^25.5) and then the
+//!   code with one variable per partial product. Here the ten sums are ten instances of one
+//!   loop over the limb pairs, [`limb_sum`] (a product of two odd-indexed limbs counts twice, a
+//!   product past limb 9 wraps with the factor 19, both from the radix 2^25.5), and then the
 //!   same carry chain, so every limb of the product is the one the C returns.
 //!   `fe_sqr_impl` is that multiplication with both operands equal (fiat's squaring forms the
 //!   identical sums with the symmetry folded in). `fe_mul_121666_impl` is the multiplication by
@@ -94,8 +94,9 @@
 //!   which a `&mut` and a `&` of one object cannot say, so a product is two steps: the sums
 //!   are formed in the caller's [`Wide`], which ends the borrow of the operands, and
 //!   [`Sums::carry`] writes the limbs, over an operand if need be. The functions that work on
-//!   limbs are never inlined: inlined, the release image kept the ladder's limbs in registers
-//!   and spill slots, which no wipe of the elements reached. `addcarryx`/`subborrow`
+//!   limbs are never inlined, nor the ten [`limb_sum`]s of a product into one: in a longer
+//!   function the release image kept limbs in registers and spill slots, which no wipe of the
+//!   elements reached. `addcarryx`/`subborrow`
 //!   return the pair (limb, carry), and `fe_freeze` works in its output. The truncations to
 //!   a limb or a byte take the low bytes of the wider value ([`low32`], `to_le_bytes`) instead
 //!   of `as` casts; all of them follow a mask or a shift that leaves nothing above, so the
@@ -364,25 +365,42 @@ fn fe_carry(r: &mut [u32; 10], d: &[u64; 10]) {
     r[2] = r[2].wrapping_add(t1 >> 25);
 }
 
-/// `fe_mul_impl`: the sums of the product of `in1` and `in2`.
+/// The sum of the partial products of `in1` and `in2` that land on limb `K` of `fe_mul_impl`'s
+/// result: those of limb `K`, and those of limb `K + 10`, which wraps around 2^255 = 19.
+///
+/// One function a limb, out of line. With `K` a constant and the count of the loop too, the ten
+/// steps are straight-line code, as the C's are; and with the hundred products in one function
+/// the release image spilled operands and sums, of the last product the shared secret.
 #[inline(never)]
-fn fe_mul_impl<'a>(w: &'a mut Wide, in1: &[u32; 10], in2: &[u32; 10]) -> Sums<'a> {
+fn limb_sum<const K: usize>(in1: &[u32; 10], in2: &[u32; 10]) -> u64 {
     // The products of two odd-indexed limbs are worth two: 2^ceil(25.5 i) * 2^ceil(25.5 j) is
     // 2^(25.5 (i+j) + 1).
     let product = |i: usize, j: usize| (u64::from(in1[i]) * u64::from(in2[j])) << (i & j & 1);
 
-    for (k, d) in w.0.iter_mut().enumerate() {
-        // The partial products that land on limb k, and those that land on limb k + 10, which
-        // wraps around 2^255 = 19.
-        let (mut low, mut high) = (0u64, 0u64);
-        for i in 0..=k {
-            low += product(i, k - i);
+    let (mut low, mut high) = (0u64, 0u64);
+    for i in 0..10 {
+        if i <= K {
+            low += product(i, K - i);
+        } else {
+            high += product(i, K + 10 - i);
         }
-        for i in k + 1..10 {
-            high += product(i, k + 10 - i);
-        }
-        *d = low + 19 * high;
     }
+    low + 19 * high
+}
+
+/// `fe_mul_impl`: the sums of the product of `in1` and `in2`.
+#[inline(never)]
+fn fe_mul_impl<'a>(w: &'a mut Wide, in1: &[u32; 10], in2: &[u32; 10]) -> Sums<'a> {
+    w.0[0] = limb_sum::<0>(in1, in2);
+    w.0[1] = limb_sum::<1>(in1, in2);
+    w.0[2] = limb_sum::<2>(in1, in2);
+    w.0[3] = limb_sum::<3>(in1, in2);
+    w.0[4] = limb_sum::<4>(in1, in2);
+    w.0[5] = limb_sum::<5>(in1, in2);
+    w.0[6] = limb_sum::<6>(in1, in2);
+    w.0[7] = limb_sum::<7>(in1, in2);
+    w.0[8] = limb_sum::<8>(in1, in2);
+    w.0[9] = limb_sum::<9>(in1, in2);
     Sums(w)
 }
 
