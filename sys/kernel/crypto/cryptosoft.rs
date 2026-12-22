@@ -83,14 +83,22 @@
 //! - `swcr_encdec` runs one loop over the runs of whole blocks of an mbuf or of a segment,
 //!   and one block routine from all of the C's four copies of it; a block that lies in two of
 //!   them is copied out and back.
-//! - What a function keeps of a packet or a key on its stack is a [`Scratch`], wiped on every
-//!   way out (the C wipes none of it, LZ on the last one only).
+//! - The IV, the block copied out of the buffer, the padded HMAC key and the digest are each a
+//!   [`Scratch`], and a packet's copy of an authenticator's context drops wiped, on every way
+//!   out (the C wipes none of them, LZ on the last one only). Not everything a cipher puts on
+//!   the stack is: CBC decryption's copy of the ciphertext block, and the blocks and digests
+//!   that `xform.rs`'s wrappers take and return by value (plaintext among them), are plain
+//!   arrays, not wiped, as the C wipes none of its own.
 //!
 //! ## Deviations
 //! - The header and the file share this module.
 //! - A read-only mbuf (a cluster other mbufs share) gets storage of its own before its data is
 //!   ciphered in place; the C writes the shared bytes (`docs/OPENBSD_BUGS.md` row 493). No
 //!   cluster to be had for it is `ENOBUFS`.
+//! - A packet's copy of an authenticator's context is a `clone` made in its own variable, which
+//!   wipes itself; Rust does not promise that the pieces of a clone pass through no temporary of
+//!   the compiler's, which nothing wipes. The C's copy (`bcopy` into a `union authctx`) is not
+//!   wiped at all, but for what the combined modes' `Final` clears.
 //! - The `m_copyback` of a block, of the IV and of the authentication tag report their error
 //!   where the C ignores it.
 //! - `swcr_newsession` does not modify the caller's key: the C XORs `cri_key` with the pads in
@@ -499,7 +507,8 @@ pub fn swcr_authcompute(crd: &Cryptodesc, sw: &SwcrData, d: &mut CrpData<'_>) ->
     }
 
     ctx.finalize(&mut aalg);
-    ctx = (**octx).clone();
+    // A variable of its own: an assignment would move the clone, and leave it behind.
+    let mut ctx = (**octx).clone();
     ctx.update(&aalg[..usize::from(axf.hashsize)]);
     ctx.finalize(&mut aalg);
 
@@ -525,14 +534,18 @@ fn swcr_authenc(crp: &Cryptop, session: &mut [SwcrData], d: &mut CrpData<'_>) ->
                 | CRYPTO_AES_192_GMAC
                 | CRYPTO_AES_256_GMAC
                 | CRYPTO_CHACHA20_POLY1305_MAC,
-                SwcrUn::Mac { ictx, axf },
-            ) => auth = Some((crd, *axf, (**ictx).clone())),
+                SwcrUn::Mac { axf, .. },
+            ) => auth = Some((crd, si, *axf)),
             _ => return Err(Errno::EINVAL),
         }
     }
-    let (Some((crde, swe, exf)), Some((crda, axf, mut ctx))) = (cipher, auth) else {
+    let (Some((crde, swe, exf)), Some((crda, swa, axf))) = (cipher, auth) else {
         return Err(Errno::EINVAL);
     };
+    let SwcrUn::Mac { ictx, .. } = &session[swa].un else {
+        return Err(Errno::EINVAL);
+    };
+    let mut ctx: AuthCtx = (**ictx).clone();
     let SwcrUn::Enc { kschedule: ks, .. } = &mut session[swe].un else {
         return Err(Errno::EINVAL);
     };
