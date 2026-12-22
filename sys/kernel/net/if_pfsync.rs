@@ -133,10 +133,11 @@
 //! - `SIOCSETPFSYNC` refuses a negative `pfsyncr_maxupdates` with `EINVAL`, as it refuses one
 //!   over 255; the C stores it, a limit no count reaches (decision 63; docs/OPENBSD_BUGS.md row
 //!   740).
-//! - The wait for a bulk update is computed for at least one state a packet; with an MTU that
-//!   has no room for one the C divides by zero (row 741).
+//! - The wait for a bulk update is computed for at least one state a packet, and its count of
+//!   packets is unsigned; with an MTU that has no room for a state the C divides by zero, and
+//!   with room for one a limit of states over `INT_MAX` is negative (row 741).
 //! - A bulk update that ended too late and is asked for again is waited for; in the C a missing
-//!   `break` ends the wait at once (row 742).
+//!   `break` ends the wait at once (row 742). The peers see up to eleven requests, not one.
 //! - The bulk request's timeout that finds the request over, or the interface down, does
 //!   nothing: it had started and waited for the net lock while the last message came in. The C
 //!   panics (row 743).
@@ -1335,7 +1336,8 @@ fn pfsync_bulk_req_invstate(sc: &Pfsync, state: PfsyncBulkReqState, evt: PfsyncB
 fn pfsync_bulk_seconds(limit: u32, mtu: u32) -> i32 {
     // calculate the number of packets we expect
     let room = (mtu as usize).saturating_sub(PFSYNC_MINPKT);
-    // An MTU with no room for a state divides by zero in the C (row 741).
+    // An MTU with no room for a state divides by zero in the C, whose count is an int: with
+    // room for one it is negative for a limit over INT_MAX (row 741).
     let states = (room / size_of::<PfsyncState>()).max(1);
     let t = limit / states as u32;
 
@@ -1505,8 +1507,9 @@ fn pfsync_down(sc: &'static Pfsync) {
 
     pfsync_bulk_req_down(sc);
 
-    // do a single barrier for all the timeouts. because the timeouts in each slice are
-    // configured the same way, the barrier for one will work for all of them.
+    // The C takes the barrier of one slice's timeout for one of them all; it waits for that
+    // timeout alone. Only slice 0's is armed so far (the SAs'), and the handlers of the others
+    // would run under the kernel lock, which the caller keeps from here to the barrier.
     for s in &sc.sc_slices {
         s.s_tmo.del();
         let _ = task_del(s.softnet(), &s.s_task);
@@ -1740,7 +1743,6 @@ pub fn pfsync_test_reset() {
 #[cfg(test)]
 pub(crate) mod tests {
     use core::ptr;
-    use core::sync::atomic::AtomicBool;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Instant;
     use std::vec;
@@ -2717,25 +2719,24 @@ pub(crate) mod tests {
         let ifp = &sc.sc_if;
         let before = ifp.rt().if_refcnt.read();
 
-        let done = AtomicBool::new(false);
-        let least = std::thread::scope(|s| {
-            // Another CPU, which looks while the hook sleeps; it gives up after ten seconds.
+        // As a datagram that is being read: the hook sleeps in `pfsync_down` until it is given
+        // back, which the other CPU does once it has looked.
+        sc.sc_refs.take();
+        let seen = std::thread::scope(|s| {
             let other = s.spawn(|| {
-                let (start, mut least) = (Instant::now(), None);
-                while !done.load(Ordering::SeqCst) && start.elapsed().as_secs() < 10 {
-                    if ifp.if_flags.get() & (IFF_UP | IFF_RUNNING) == IFF_UP {
-                        let n = ifp.rt().if_refcnt.read();
-                        least = Some(least.map_or(n, |l: u32| l.min(n)));
-                    }
+                let start = Instant::now();
+                let asleep = || ifp.if_flags.get() & (IFF_UP | IFF_RUNNING) == IFF_UP;
+                while !asleep() && start.elapsed().as_secs() < 60 {
                     std::thread::yield_now();
                 }
-                least
+                let seen = asleep().then(|| ifp.rt().if_refcnt.read());
+                sc.sc_refs.rele_wake();
+                seen
             });
             klocked(|| with_smr_thread(|| if_deactivate(ifp0)));
-            done.store(true, Ordering::SeqCst);
             other.join().expect("the other CPU")
         });
-        assert_eq!(least, Some(before + 1));
+        assert_eq!(seen, Some(before + 1));
         assert_eq!(ifp.rt().if_refcnt.read(), before);
         assert_eq!(destroy(), Ok(()));
     }
@@ -2755,6 +2756,24 @@ pub(crate) mod tests {
         // And it never comes up again, for a request that was on its way.
         let r = net_locked(|net| pfsync_up(sc, net));
         assert_eq!(r, Err(Errno::ENXIO));
+    }
+
+    /// A destroy gives back what each slice's timeout holds, whose other owner is here the
+    /// test.
+    #[test]
+    fn a_destroy_frees_what_the_slices_timeouts_hold() {
+        let _g = setup();
+        let sc = create();
+        let args = sc.sc_slices.each_ref().map(|s| {
+            let arg = MArc::new(M_DEVBUF, M_WAITOK, SliceArg { s }).expect("memory");
+            let held = MArc::erase(arg.clone());
+            s.s_tmo.set_shared(pfsync_slice_tmo, held, KCLOCK_NONE, 0);
+            arg
+        });
+        let counts = || args.each_ref().map(MArc::count);
+        assert_eq!(counts(), [2; PFSYNC_NSLICES]);
+        assert_eq!(destroy(), Ok(()));
+        assert_eq!(counts(), [1; PFSYNC_NSLICES]);
     }
 
     /// Every (state, event) of the C's switch: the state after, whether it asks, the seconds
@@ -2897,6 +2916,7 @@ pub(crate) mod tests {
             (100_000, 41, 8000),
             (100_000, 0, 8000),
             (0, 1500, 4),
+            (3_000_000_000, 304, 240_000_000),
             (249, 1500, 4),
             (500, 1500, 8),
             (u32::MAX, 41, 343_597_380),
