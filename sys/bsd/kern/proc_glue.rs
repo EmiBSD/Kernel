@@ -474,10 +474,6 @@ impl ProcGlue for BsdProcGlue {
         process_ref(pr)
     }
 
-    fn coredump(p: &Proc) -> Result<(), Errno> {
-        crate::kern::kern_sig::coredump(p)
-    }
-
     /// The thread's address space, through its word (`ProcExt::vmspace`); `None` once the
     /// reaper took it (no system call or fault runs then).
     fn user_vmspace(p: &Proc) -> Option<&kernel::vm::map::Vmspace> {

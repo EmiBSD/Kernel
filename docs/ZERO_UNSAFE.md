@@ -597,7 +597,7 @@ found the two boot defects fixed in 74eabc4d and 6e996212); `sys/uvm/` is gone f
   `abi` through `KernelApi` v3, so the boot line reads `abi_openbsd.ko: 331 syscalls, 17
   native`; the flip (04eb1108) deleted `sys/uvm/`. LZ's `unported!` on `mprotect` against
   `RLIMIT_DATA` is closed (the C's check; `expected.toml` had no entry for it and keeps its
-  three: fifofs, the branding, the coredump); the coredump,
+  three: fifofs, the branding, the coredump); the coredump (whole since N8.9d),
   the swap device and the page daemon stay visible stubs (`vm::swap`, `vm::pdaemon`,
   `vm::unix` Deviations; `unported: uvm_wait` once per boot).
 - **`vmstat -m` item sizes** (userland-visible, accepted under the user's N3 authority):

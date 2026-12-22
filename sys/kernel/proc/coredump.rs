@@ -461,13 +461,17 @@ pub(crate) mod tests {
     use hal::cpu::thread::set_thread_regs;
     use hal::user::zeroed;
     use sysdefs::base::types::Uid;
-    use sysdefs::sig::signal::SIGTERM;
+    use sysdefs::proc::wait::WCOREFLAG;
+    use sysdefs::sig::signal::{SIGSEGV, SIGTERM};
 
     use super::*;
     use crate::fs::testfs::{self, Kind, ROOT, TestGlue, tree_add, tree_find};
     use crate::fs::vops::vop_unlock;
+    use crate::proc::P_WEXIT;
+    use crate::proc::acct::AXSIG;
     use crate::proc::cred::Ucred;
     use crate::proc::exec::testexec::Fx;
+    use crate::sig::sigexit_dump;
     use crate::testutil::USER_BASE;
 
     std::thread_local! {
@@ -647,6 +651,28 @@ pub(crate) mod tests {
         assert_eq!(core.dump(), Ok(()));
         assert_eq!(testfs::contents(idx), Some(bytes));
         assert_eq!(testfs::take_log(), []);
+    }
+
+    /// `sigexit` says that a core was left only when one was, and a signal that leaves none
+    /// tries nothing.
+    #[test]
+    fn the_exit_says_whether_there_is_a_core() {
+        let core = Core::new();
+        let p = core.p();
+        let pr = p.process();
+        assert_eq!(sigexit_dump(p, SIGTERM), SIGTERM);
+        assert_eq!(core.file(ROOT), None);
+        assert_eq!(p.p_sisig.get(), 0);
+        assert_eq!(sigexit_dump(p, SIGSEGV), SIGSEGV | WCOREFLAG);
+        assert!(core.file(ROOT).is_some());
+        assert_eq!(p.p_sisig.get(), SIGSEGV);
+        assert_ne!(p.p_flag.load(Ordering::Relaxed) & P_WEXIT, 0);
+        assert_eq!(pr.ps_acflag.get(), AXSIG | ACORE);
+
+        core.again();
+        core.flag(PS_SUGID);
+        assert_eq!(sigexit_dump(p, SIGSEGV), SIGSEGV);
+        assert_eq!(pr.ps_acflag.get(), AXSIG);
     }
 
     /// `RLIMIT_CORE` is compared with the u-area, the data and the stack; at that size there

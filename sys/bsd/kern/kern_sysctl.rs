@@ -136,7 +136,6 @@ use crate::kern::kern_lock::{pc_cons_enter, pc_cons_leave};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::kern_prot::suser;
 use crate::kern::kern_sched::{cpu_is_online, sysctl_hwblockcpu, sysctl_hwsmt};
-use crate::kern::kern_sig::NOSUIDCOREDUMP;
 use crate::kern::kern_tc::{microboottime, nanotime, tc_setrealtimeclock};
 use crate::kern::pipe_glue::pipe_kinfo;
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
@@ -200,7 +199,7 @@ static RAW_PART: AtomicI32 = AtomicI32::new(RAW_PART_C);
 
 /// `kern_vars[]`, the entries whose variables are `bsd`'s (the kernel has the others):
 /// registered with the kernel's dispatcher, which searches its own entries first.
-static KERN_VARS: [SysctlBoundedArgs; 13] = [
+static KERN_VARS: [SysctlBoundedArgs; 12] = [
     SysctlBoundedArgs::readonly(KERN_OSREV, &OPENBSD),
     SysctlBoundedArgs::new(
         KERN_MAXVNODES,
@@ -214,7 +213,6 @@ static KERN_VARS: [SysctlBoundedArgs; 13] = [
     SysctlBoundedArgs::readonly(KERN_MAXPARTITIONS, &MAXPARTITIONS),
     SysctlBoundedArgs::readonly(KERN_RAWPARTITION, &RAW_PART),
     SysctlBoundedArgs::new(KERN_MAXTHREAD, &MAXTHREAD, 0, i32::MAX),
-    SysctlBoundedArgs::new(KERN_NOSUIDCOREDUMP, &NOSUIDCOREDUMP, 0, 3),
     SysctlBoundedArgs::readonly(KERN_FSCALE, &FSCALE),
     SysctlBoundedArgs::new(KERN_SPLASSERT, &SPLASSERT_CTL, 0, 3),
     SysctlBoundedArgs::new(KERN_MAXLOCKSPERUID, &MAXLOCKSPERUID, 0, i32::MAX),
