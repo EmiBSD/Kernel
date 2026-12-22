@@ -468,17 +468,17 @@ pub fn register_devsw<G: ProcGlue>(d: &'static dyn Devsw<G>) -> bool {
 
 /// Whether the character row of major `maj` is the driver `D`'s: the C's
 /// `cdevsw[major(vp->v_rdev)].d_open == xxopen` (pledge(2)'s device checks), asked of the
-/// row's type ([`CharDevice::driver`]) instead of a function's address. One call and a
+/// row's type (sealed in `kernel::dev::conf`) instead of a function's address. One call and a
 /// compare, as the C's one load and compare. `false` before a switch is registered (no
 /// device vnode exists then) and for a row whose driver has no role yet (`bsd`'s legacy
 /// rows answer their adapter's type).
 pub fn cdev_is<G: ProcGlue, D: CharDevice<G>>(maj: u32) -> bool {
-    try_devsw::<G>().is_some_and(|sw| sw.cdev(maj).driver() == TypeId::of::<D>())
+    try_devsw::<G>().is_some_and(|sw| sw.cdev(maj).row_type() == TypeId::of::<D>())
 }
 
 /// Whether the block row of major `maj` is the driver `D`'s (as [`cdev_is`]).
 pub fn bdev_is<G: ProcGlue, D: BlockDevice<G>>(maj: u32) -> bool {
-    try_devsw::<G>().is_some_and(|sw| sw.bdev(maj).driver() == TypeId::of::<D>())
+    try_devsw::<G>().is_some_and(|sw| sw.bdev(maj).row_type() == TypeId::of::<D>())
 }
 
 /// The character major of the driver `D`: the C's "Locate the major number" loop, `for
@@ -488,7 +488,7 @@ pub fn bdev_is<G: ProcGlue, D: BlockDevice<G>>(maj: u32) -> bool {
 pub fn chr_major_of<G: ProcGlue, D: CharDevice<G>>() -> Option<u32> {
     let sw = try_devsw::<G>()?;
     let want = TypeId::of::<D>();
-    (0..sw.nchrdev()).find(|&maj| sw.cdev(maj).driver() == want)
+    (0..sw.nchrdev()).find(|&maj| sw.cdev(maj).row_type() == want)
 }
 
 /// `spec_vops`: the operations of a special (device) vnode.

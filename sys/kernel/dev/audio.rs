@@ -4631,14 +4631,9 @@ mod tests {
         assert_eq!(row.flags(), 0);
         assert!(row.tty(makedev(42, 0)).is_none());
         assert!(row.mmap(makedev(42, 0), 0, 0).is_none());
-        assert_eq!(
-            CharDevice::<Kg>::driver(&row),
-            core::any::TypeId::of::<AudioDev<Kg>>()
-        );
-        assert_ne!(
-            CharDevice::<Kg>::driver(&row),
-            CharDevice::<Kg>::driver(&NotDef)
-        );
+        let (dyn_row, empty): (&dyn CharDevice<Kg>, &dyn CharDevice<Kg>) = (&row, &NotDef);
+        assert_eq!(dyn_row.row_type(), core::any::TypeId::of::<AudioDev<Kg>>());
+        assert_ne!(dyn_row.row_type(), empty.row_type());
         // the entries are the driver's: a unit that is not there answers its ENXIO, not
         // the role's ENODEV, and an attached one opens and closes
         let _m = machine();

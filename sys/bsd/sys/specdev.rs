@@ -452,13 +452,16 @@ mod tests {
             let c = legacy_cdev(maj);
             assert_eq!(c.kind() as u32, cdevsw(maj).d_type, "cdevsw[{maj}].d_type");
             assert_eq!(c.flags(), cdevsw(maj).d_flags, "cdevsw[{maj}].d_flags");
-            assert_eq!(c.driver(), TypeId::of::<LegacyCdev>());
+            assert_eq!(c.row_type(), TypeId::of::<LegacyCdev>());
             let b = legacy_bdev(maj);
             assert_eq!(b.kind() as u32, bdevsw(maj).d_type, "bdevsw[{maj}].d_type");
-            assert_eq!(b.driver(), TypeId::of::<LegacyBdev>());
+            assert_eq!(b.row_type(), TypeId::of::<LegacyBdev>());
         }
-        assert_eq!(legacy_cdev(NMAJOR as u32).driver(), TypeId::of::<NotDef>());
-        assert_eq!(legacy_bdev(u32::MAX).driver(), TypeId::of::<NotDef>());
+        assert_eq!(
+            legacy_cdev(NMAJOR as u32).row_type(),
+            TypeId::of::<NotDef>()
+        );
+        assert_eq!(legacy_bdev(u32::MAX).row_type(), TypeId::of::<NotDef>());
     }
 
     /// The kernel's provided entries reach the legacy row's `fn` pointer: an empty slot
@@ -480,7 +483,7 @@ mod tests {
         assert_eq!(sw.bdev_open(makedev(1, 0), 0, 0, p), Err(Errno::ENODEV));
         assert_eq!(sw.bdev_psize(makedev(1, 0)), 0);
         for maj in 0..nchrdev() {
-            assert_eq!(sw.cdev(maj).driver(), cdev_role(maj).driver());
+            assert_eq!(sw.cdev(maj).row_type(), cdev_role(maj).row_type());
         }
     }
 
@@ -509,7 +512,7 @@ mod tests {
         );
         // the legacy rows are not audio(4)'s, even the table's own row 42
         assert!(!spec::cdev_is::<BsdProcGlue, LegacyCdev>(42));
-        assert_eq!(legacy_cdev(42).driver(), TypeId::of::<LegacyCdev>());
+        assert_eq!(legacy_cdev(42).row_type(), TypeId::of::<LegacyCdev>());
     }
 
     #[test]
