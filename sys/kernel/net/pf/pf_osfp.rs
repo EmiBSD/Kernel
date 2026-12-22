@@ -297,29 +297,29 @@ impl PfOsfpKey {
 /// `struct pf_osfp_entry`: an operating system a fingerprint identifies.
 pub struct PfOsfpEntry {
     /// `fp_entry`.
-    fp_entry: SlistLink<PfOsfpEntry>,
+    link: SlistLink<PfOsfpEntry>,
     /// `fp_os`: the packed id.
-    fp_os: PfOsfp,
+    os: PfOsfp,
     /// `fp_enflags`: `PF_OSFP_EXPANDED`, `_GENERIC`, `_NODETAIL`.
-    fp_enflags: i32,
+    enflags: i32,
     /// `fp_class_nm`.
-    fp_class_nm: [u8; PF_OSFP_LEN],
+    class_nm: [u8; PF_OSFP_LEN],
     /// `fp_version_nm`.
-    fp_version_nm: [u8; PF_OSFP_LEN],
+    version_nm: [u8; PF_OSFP_LEN],
     /// `fp_subtype_nm`.
-    fp_subtype_nm: [u8; PF_OSFP_LEN],
+    subtype_nm: [u8; PF_OSFP_LEN],
 }
 
 impl PfOsfpEntry {
     /// The system an ioctl carries; the link in it is not looked at.
     fn of_ioctl(os: &PfOsfpIoctlEntry) -> Self {
         Self {
-            fp_entry: SlistLink::new(),
-            fp_os: os.fp_os,
-            fp_enflags: os.fp_enflags,
-            fp_class_nm: os.fp_class_nm,
-            fp_version_nm: os.fp_version_nm,
-            fp_subtype_nm: os.fp_subtype_nm,
+            link: SlistLink::new(),
+            os: os.fp_os,
+            enflags: os.fp_enflags,
+            class_nm: os.fp_class_nm,
+            version_nm: os.fp_version_nm,
+            subtype_nm: os.fp_subtype_nm,
         }
     }
 
@@ -327,18 +327,18 @@ impl PfOsfpEntry {
     fn to_ioctl(&self) -> PfOsfpIoctlEntry {
         PfOsfpIoctlEntry {
             fp_entry: 0,
-            fp_os: self.fp_os,
-            fp_enflags: self.fp_enflags,
-            fp_class_nm: self.fp_class_nm,
-            fp_version_nm: self.fp_version_nm,
-            fp_subtype_nm: self.fp_subtype_nm,
+            fp_os: self.os,
+            fp_enflags: self.enflags,
+            fp_class_nm: self.class_nm,
+            fp_version_nm: self.version_nm,
+            fp_subtype_nm: self.subtype_nm,
         }
     }
 }
 
 hal::slist_adapter!(
     /// `struct pf_osfp_enlist`: the systems of a fingerprint.
-    pub PfOsfpEntries: PfOsfpEntry, fp_entry
+    pub PfOsfpEntries: PfOsfpEntry, link
 );
 
 /// `struct pf_os_fingerprint`: a listed fingerprint.
@@ -355,11 +355,7 @@ impl PfOsFingerprint {
     /// The names of its first system, for the log lines.
     fn first_names<'a>(&'a self, w: &'a PfWrite) -> [Str<'a>; 3] {
         match self.fp_oses.get(&**w).first() {
-            Some(e) => [
-                Str(&e.fp_class_nm),
-                Str(&e.fp_version_nm),
-                Str(&e.fp_subtype_nm),
-            ],
+            Some(e) => [Str(&e.class_nm), Str(&e.version_nm), Str(&e.subtype_nm)],
             None => [Str(b""), Str(b""), Str(b"")],
         }
     }
@@ -401,10 +397,10 @@ pub const fn pf_osfp_unpack(os: PfOsfp) -> (u32, u32, u32) {
 
 /// `PF_OSFP_ENTRY_EQ`: the same id and the same names, the bytes after their NULs too.
 fn pf_osfp_entry_eq(a: &PfOsfpEntry, b: &PfOsfpEntry) -> bool {
-    a.fp_os == b.fp_os
-        && a.fp_class_nm == b.fp_class_nm
-        && a.fp_version_nm == b.fp_version_nm
-        && a.fp_subtype_nm == b.fp_subtype_nm
+    a.os == b.os
+        && a.class_nm == b.class_nm
+        && a.version_nm == b.version_nm
+        && a.subtype_nm == b.subtype_nm
 }
 
 /// The mark a log line puts before a number of a fingerprint: `%` for a modulus, `*` for one
@@ -502,7 +498,7 @@ pub fn pf_osfp_match(list: Option<PfOsfpEnlist<'_>>, os: PfOsfp) -> bool {
     let (class, version, subtype) = pf_osfp_unpack(os);
     let part = |wanted: u32, entry: u32| wanted == PF_OSFP_ANY || wanted == entry;
     let found = list.iter().find(|e| {
-        let (en_class, en_version, en_subtype) = pf_osfp_unpack(e.fp_os);
+        let (en_class, en_version, en_subtype) = pf_osfp_unpack(e.os);
         part(class, en_class) && part(version, en_version) && part(subtype, en_subtype)
     });
     match found {
@@ -510,10 +506,10 @@ pub fn pf_osfp_match(list: Option<PfOsfpEnlist<'_>>, os: PfOsfp) -> bool {
             LOG_INFO,
             format_args!(
                 "osfp matched {} {} {}  {os:x}=={:x}",
-                Str(&e.fp_class_nm),
-                Str(&e.fp_version_nm),
-                Str(&e.fp_subtype_nm),
-                e.fp_os,
+                Str(&e.class_nm),
+                Str(&e.version_nm),
+                Str(&e.subtype_nm),
+                e.os,
             ),
         ),
         None => dpfprintf(LOG_INFO, format_args!("fingerprint 0x{os:x} didn't match")),
@@ -580,12 +576,12 @@ pub fn pf_osfp_add(fpioc: &PfOsfpIoctl) -> Result<(), Errno> {
         ),
     );
 
-    const FLAGS: i32 = PR_WAITOK | PR_LIMITFAIL;
+    let flags = PR_WAITOK | PR_LIMITFAIL;
     let entry = PF_OSFP_ENTRY_PL
-        .get(FLAGS, || PfOsfpEntry::of_ioctl(os))
+        .get(flags, || PfOsfpEntry::of_ioctl(os))
         .ok_or(Errno::ENOMEM)?;
     let mut prealloc = PF_OSFP_PL
-        .get(FLAGS, || PfOsFingerprint {
+        .get(flags, || PfOsFingerprint {
             key: fpadd,
             fp_oses: ExclGuarded::keyed(PF_LOCK.id(), PART_OSES, OwnedSlist::new()),
             fp_next: SlistLink::new(),
@@ -660,7 +656,7 @@ pub fn pf_osfp_get(fpioc: &mut PfOsfpIoctl) -> Result<(), Errno> {
 /// `pf_osfp_validate`: the first fingerprint that no SYN reaches, because one listed before
 /// it matches what it would; its line logged. O(n^2), for `PFDEBUG`.
 pub fn pf_osfp_validate(w: &PfWrite) -> Option<&PfOsFingerprint> {
-    for f in PF_OSFP.get()?.get(&**w).iter() {
+    for f in PF_OSFP.get()?.get(&**w) {
         // A SYN of this fingerprint, with a window that is what the flags make of it.
         let mut find = f.key;
         if find.fp_mss == 0 {
@@ -858,7 +854,7 @@ mod tests {
         let w = pf_lock();
         let ip = ip(ttl, df, 40 + opts.len());
         match pf_osfp_fingerprint_hdr(&w, Some(&ip), None, &tcp(win, TH_SYN, opts)) {
-            Some(PfOsfpEnlist(l)) => l.iter().map(|e| e.fp_os).collect(),
+            Some(PfOsfpEnlist(l)) => l.iter().map(|e| e.os).collect(),
             None => Vec::new(),
         }
     }
