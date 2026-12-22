@@ -733,3 +733,4 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- With several agents on the machine lock, a wait took 10 to 30 minutes for a check of seconds: chain lib, `--tests`, benches and `bsd` in one hold, with the intermediate states of the commit series checked in the same script (N8.6b1).
