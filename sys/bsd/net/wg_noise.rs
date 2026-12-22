@@ -2115,5 +2115,284 @@ pub(crate) mod tests {
         let nsec = u32::from_be_bytes([t[8], t[9], t[10], t[11]]);
         assert_eq!(u64::from(nsec) & !REJECT_INTERVAL_MASK, 0);
     }
+
+    // The differential of N8.4a: the kernel's Noise against this file's, before it is deleted.
+
+    use std::boxed::Box as StdBox;
+
+    use kernel::net::wg_noise as kn;
+
+    /// `Errno` of a refused message.
+    const EINVAL: Errno = Errno::EINVAL;
+
+    /// One end of a tunnel, whichever code runs it.
+    trait Side {
+        fn create_initiation(&self) -> Initiation;
+        fn consume_initiation(&self, m: &Initiation) -> Result<(), Errno>;
+        fn create_response(&self) -> Response;
+        fn consume_response(&self, m: &Response) -> Result<(), Errno>;
+        fn begin_session(&self);
+        /// The index and the nonce of the packet's header.
+        fn encrypt(&self, buf: &mut [u8]) -> Result<(u32, u64), Errno>;
+        /// `ECONNRESET` for the packet that confirmed the session, as the C.
+        fn decrypt(&self, idx: u32, nonce: u64, buf: &mut [u8]) -> Result<(), Errno>;
+    }
+
+    /// This file's Noise.
+    struct Old {
+        l: &'static NoiseLocal,
+        r: &'static NoiseRemote,
+    }
+
+    impl Side for Old {
+        fn create_initiation(&self) -> Initiation {
+            let mut m = Initiation::default();
+            noise_create_initiation(self.r, &mut m.s_idx, &mut m.ue, &mut m.es, &mut m.ets)
+                .expect("create_initiation");
+            m
+        }
+
+        fn consume_initiation(&self, m: &Initiation) -> Result<(), Errno> {
+            noise_consume_initiation(self.l, m.s_idx, &m.ue, &m.es, &m.ets)
+                .map(|r| assert!(ptr::eq(r, self.r)))
+        }
+
+        fn create_response(&self) -> Response {
+            let mut m = Response::default();
+            noise_create_response(self.r, &mut m.s_idx, &mut m.r_idx, &mut m.ue, &mut m.en)
+                .expect("create_response");
+            m
+        }
+
+        fn consume_response(&self, m: &Response) -> Result<(), Errno> {
+            noise_consume_response(self.r, m.s_idx, m.r_idx, &m.ue, &m.en)
+        }
+
+        fn begin_session(&self) {
+            noise_remote_begin_session(self.r).expect("begin_session");
+        }
+
+        fn encrypt(&self, buf: &mut [u8]) -> Result<(u32, u64), Errno> {
+            let (mut idx, mut nonce) = (0, 0);
+            let len = buf.len() - NOISE_AUTHTAG_LEN;
+            noise_remote_encrypt(self.r, &mut idx, &mut nonce, buf, len)?;
+            Ok((idx, nonce))
+        }
+
+        fn decrypt(&self, idx: u32, nonce: u64, buf: &mut [u8]) -> Result<(), Errno> {
+            noise_remote_decrypt(self.r, idx, nonce, buf)
+        }
+    }
+
+    /// The kernel's Noise, the value its upcalls ask: the one peer it has.
+    struct New {
+        l: kn::NoiseLocal,
+        r: &'static kn::NoiseRemote,
+    }
+
+    impl kn::NoiseUpcall for New {
+        type Peer = &'static kn::NoiseRemote;
+
+        fn remote(peer: &Self::Peer) -> &kn::NoiseRemote {
+            peer
+        }
+
+        fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer> {
+            let mut mine = [0; NOISE_PUBLIC_KEY_LEN];
+            let _ = kn::noise_remote_keys(self.r, Some(&mut mine), None);
+            (mine == *public).then_some(self.r)
+        }
+
+        fn index_set(&self, _peer: &Self::Peer) -> u32 {
+            0x0102_0304
+        }
+
+        fn index_drop(&self, index: u32) {
+            assert_eq!(index, 0x0102_0304);
+        }
+    }
+
+    impl Side for New {
+        fn create_initiation(&self) -> Initiation {
+            let mut m = Initiation::default();
+            kn::noise_create_initiation(
+                self,
+                &self.l,
+                &self.r,
+                &mut m.s_idx,
+                &mut m.ue,
+                &mut m.es,
+                &mut m.ets,
+            )
+            .expect("create_initiation");
+            m
+        }
+
+        fn consume_initiation(&self, m: &Initiation) -> Result<(), Errno> {
+            kn::noise_consume_initiation(self, &self.l, m.s_idx, &m.ue, &m.es, &m.ets)
+                .map(|r| assert!(ptr::eq(r, self.r)))
+        }
+
+        fn create_response(&self) -> Response {
+            let mut m = Response::default();
+            kn::noise_create_response(
+                &self.l,
+                self.r,
+                &mut m.s_idx,
+                &mut m.r_idx,
+                &mut m.ue,
+                &mut m.en,
+            )
+            .expect("create_response");
+            m
+        }
+
+        fn consume_response(&self, m: &Response) -> Result<(), Errno> {
+            kn::noise_consume_response(&self.l, self.r, m.s_idx, m.r_idx, &m.ue, &m.en)
+        }
+
+        fn begin_session(&self) {
+            kn::noise_remote_begin_session(self, self.r).expect("begin_session");
+        }
+
+        fn encrypt(&self, buf: &mut [u8]) -> Result<(u32, u64), Errno> {
+            let len = buf.len() - NOISE_AUTHTAG_LEN;
+            let sent = kn::noise_remote_encrypt(self.r, buf, len)?;
+            assert!(!sent.rekey);
+            Ok((sent.r_idx, sent.nonce))
+        }
+
+        fn decrypt(&self, idx: u32, nonce: u64, buf: &mut [u8]) -> Result<(), Errno> {
+            match kn::noise_remote_decrypt(self, self.r, idx, nonce, buf)? {
+                kn::NoiseRecv::Fresh => Ok(()),
+                kn::NoiseRecv::Rekey => Err(Errno::ESTALE),
+                kn::NoiseRecv::Confirmed => Err(Errno::ECONNRESET),
+            }
+        }
+    }
+
+    /// The end with the private key `private` of a tunnel to the owner of `peer`'s, in this
+    /// file's code or the kernel's.
+    fn side(new: bool, private: u8, peer: u8, psk: Option<u8>) -> StdBox<dyn Side> {
+        // The peer's public key, from the leaf crate both copies use.
+        let mut secret = [peer; NOISE_PUBLIC_KEY_LEN];
+        ::crypto::dh::curve25519::curve25519_clamp_secret(&mut secret);
+        let mut public = [0u8; NOISE_PUBLIC_KEY_LEN];
+        assert!(curve25519_generate_public(&mut public, &secret));
+        let private = [private; NOISE_PUBLIC_KEY_LEN];
+
+        if new {
+            let l = kn::NoiseLocal::new();
+            kn::noise_local_set_private(&mut kn::noise_local_lock_identity(&l), &private)
+                .expect("the key");
+            let new = New {
+                l,
+                r: leak(kn::NoiseRemote::new(&public)),
+            };
+            kn::noise_remote_init(&new, new.r, &new.l);
+            if let Some(psk) = psk {
+                kn::noise_remote_set_psk(new.r, &[psk; NOISE_SYMMETRIC_KEY_LEN]).expect("psk");
+            }
+            StdBox::new(new)
+        } else {
+            let old = Old {
+                l: leak(NoiseLocal::new()),
+                r: leak(NoiseRemote::new()),
+            };
+            noise_local_init(
+                old.l,
+                &NoiseUpcall {
+                    u_arg: ptr::from_ref(old.r).cast_mut().cast(),
+                    u_remote_get: upcall_get,
+                    u_index_set: upcall_set,
+                    u_index_drop: upcall_drop,
+                },
+            );
+            noise_local_lock_identity(old.l);
+            noise_local_set_private(old.l, &private).expect("the key");
+            noise_local_unlock_identity(old.l);
+            noise_remote_init(old.r, &public, old.l);
+            if let Some(psk) = psk {
+                noise_remote_set_psk(old.r, &[psk; NOISE_SYMMETRIC_KEY_LEN]).expect("psk");
+            }
+            StdBox::new(old)
+        }
+    }
+
+    /// A packet of `len` bytes from `from` to `to`, whose decryption answers `want`.
+    fn packet(from: &dyn Side, to: &dyn Side, len: usize, want: Result<(), Errno>) {
+        let clear: Vec<u8> = (0..len).map(|i| (i * 7 + len) as u8).collect();
+        let mut buf = clear.clone();
+        buf.resize(len + NOISE_AUTHTAG_LEN, 0);
+        let (idx, nonce) = from.encrypt(&mut buf).expect("encrypt");
+        let sealed = buf.clone();
+        assert_eq!(to.decrypt(idx, nonce, &mut buf), want);
+        assert_eq!(buf[..len], clear);
+        // The same packet again is a replay, and a changed one is not authentic.
+        buf.copy_from_slice(&sealed);
+        assert_eq!(to.decrypt(idx, nonce, &mut buf), Err(EINVAL));
+        buf.copy_from_slice(&sealed);
+        buf[len] ^= 1;
+        assert_eq!(to.decrypt(idx, nonce + 1, &mut buf), Err(EINVAL));
+    }
+
+    /// The four messages and ten packets each way, every combination of the two copies, with
+    /// and without a pre-shared key.
+    #[test]
+    fn the_kernels_noise_speaks_to_this_one() {
+        let _g = setup();
+        let mut tunnels = 0;
+        for psk in [None, Some(0x50)] {
+            for (a_new, b_new) in [(true, false), (false, true), (true, true), (false, false)] {
+                let a = side(a_new, 0x41, 0x42, psk);
+                let b = side(b_new, 0x42, 0x41, psk);
+
+                let mut init = a.create_initiation();
+                init.ets[3] ^= 0x10;
+                assert_eq!(b.consume_initiation(&init), Err(EINVAL));
+                init.ets[3] ^= 0x10;
+                assert_eq!(b.consume_initiation(&init), Ok(()));
+                assert_eq!(b.consume_initiation(&init), Err(EINVAL), "a replay");
+
+                let mut resp = b.create_response();
+                assert_eq!(resp.r_idx, init.s_idx);
+                resp.en[15] ^= 1;
+                assert_eq!(a.consume_response(&resp), Err(EINVAL));
+                resp.en[15] ^= 1;
+                assert_eq!(a.consume_response(&resp), Ok(()));
+                a.begin_session();
+                b.begin_session();
+
+                let mut early = [0u8; NOISE_AUTHTAG_LEN];
+                assert_eq!(b.encrypt(&mut early), Err(EINVAL), "not confirmed yet");
+                for i in 0..10 {
+                    let want = if i == 0 {
+                        Err(Errno::ECONNRESET)
+                    } else {
+                        Ok(())
+                    };
+                    packet(&*a, &*b, i * 160, want);
+                }
+                for i in 0..10 {
+                    packet(&*b, &*a, i * 160, Ok(()));
+                }
+                tunnels += 1;
+            }
+        }
+        assert_eq!(tunnels, 8);
+    }
+
+    /// The control of the test above: another pre-shared key on one end ends the handshake at
+    /// the response, whichever code is there.
+    #[test]
+    fn the_two_noises_refuse_each_others_wrong_psk() {
+        let _g = setup();
+        for (a_new, b_new) in [(true, false), (false, true)] {
+            let a = side(a_new, 0x41, 0x42, Some(0x50));
+            let b = side(b_new, 0x42, 0x41, None);
+            assert_eq!(b.consume_initiation(&a.create_initiation()), Ok(()));
+            assert_eq!(a.consume_response(&b.create_response()), Err(EINVAL));
+        }
+    }
 }
 /* </TESTS> */

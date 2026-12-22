@@ -890,15 +890,16 @@ mod tests {
     use crate::dev::rnd::arc4random;
     use crate::kern::subr_pool::{pool_destroy, pool_init};
     use crate::machine::intr::IPL_NONE;
-    use crate::net::wg_noise::tests::{advance_uptime, hex, tc_lock};
+    use crate::net::wg_noise::tests::{advance_uptime, hex, uptime_past_reject_interval};
 
     /// `MESSAGE_LEN`.
     const MESSAGE_LEN: usize = 64;
 
     /// The timecounter lock, then real memory for the pools and the tables (the order every
-    /// test that takes both keeps).
+    /// test that takes both keeps). The uptime is wound past zero: a cookie's birthdate of zero
+    /// is no cookie, so alone, or before the noise tests, these tests got no `mac2`.
     fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
-        let t = tc_lock();
+        let t = uptime_past_reject_interval();
         (t, crate::kern::subr_pool::tests::setup_real_memory())
     }
 
@@ -1377,6 +1378,135 @@ mod tests {
 
         ratelimit_deinit(&rl);
         pool_destroy(&RL_POOL);
+    }
+
+    // The differential of N8.4a: the kernel's cookies against this file's, before it is deleted.
+
+    use kernel::net::wg_cookie as kc;
+    use sysdefs::net::if_wg::WgPeerEndpoint;
+
+    /// This file's MACs in the kernel's type, and back.
+    fn to_new(cm: &CookieMacs) -> kc::CookieMacs {
+        kc::CookieMacs {
+            mac1: cm.mac1,
+            mac2: cm.mac2,
+        }
+    }
+
+    /// A maker and a checker of each copy over one public key, one message and two sources.
+    #[test]
+    #[cfg(feature = "inet6")]
+    fn the_kernels_cookies_are_these() {
+        let _g = setup();
+        static RL_POOL: Pool = Pool::new();
+        rl_pool(&RL_POOL);
+        kc::cookie_init().expect("the kernel's pool");
+
+        let mut public = [0u8; COOKIE_INPUT_SIZE];
+        let mut message = [0u8; MESSAGE_LEN];
+        arc4random_buf(&mut public);
+        arc4random_buf(&mut message);
+
+        let old_checker = CookieChecker::new();
+        cookie_checker_init(&old_checker, &RL_POOL).expect("this checker");
+        cookie_checker_update(&old_checker, Some(&public));
+        let new_checker = kc::CookieChecker::new().expect("the kernel's checker");
+        kc::cookie_checker_update(&new_checker, Some(&public));
+
+        let sin = SockaddrIn {
+            sin_family: AF_INET,
+            sin_len: size_of::<SockaddrIn>() as u8,
+            sin_port: 0xca6c,
+            sin_addr: InAddr {
+                s_addr: 0x0102_a8c0,
+            },
+            ..SockaddrIn::default()
+        };
+        let mut sin6 = SockaddrIn6 {
+            sin6_family: AF_INET6,
+            sin6_len: size_of::<SockaddrIn6>() as u8,
+            sin6_port: 0xca6c,
+            ..SockaddrIn6::default()
+        };
+        sin6.sin6_addr.s6_addr = core::array::from_fn(|i| 0x20 + i as u8);
+        let (mut ep4, mut ep6) = (WgPeerEndpoint::default(), WgPeerEndpoint::default());
+        ep4.set_sa_sin(&sin);
+        ep6.set_sa_sin6(&sin6);
+
+        for (ss, ep) in [(sa(&sin), ep4), (sa6(&sin6), ep6)] {
+            // Fresh makers: the MACs of one message are the same bytes, mac2 empty.
+            let old_maker = CookieMaker::new();
+            cookie_maker_init(&old_maker, &public);
+            let new_maker = kc::CookieMaker::new(&public);
+            let mut cm = CookieMacs::default();
+            let mut kcm = kc::CookieMacs::default();
+            cookie_maker_mac(&old_maker, &mut cm, &message);
+            kc::cookie_maker_mac(&new_maker, &mut kcm, &message);
+            assert_eq!(to_new(&cm), kcm);
+            assert_eq!(cm.mac2, [0; COOKIE_MAC_SIZE]);
+
+            // Each checker takes the MACs of the other's maker, asks for a cookie under load,
+            // and its cookie message is good for both makers: the same mac2 again.
+            for new in [true, false] {
+                let mut nonce = [0u8; COOKIE_NONCE_SIZE];
+                let mut ecookie = [0u8; COOKIE_ENCRYPTED_SIZE];
+                let validate = |cm: &CookieMacs, busy| {
+                    if new {
+                        kc::cookie_checker_validate_macs(
+                            &new_checker,
+                            &to_new(cm),
+                            &message,
+                            busy,
+                            &ep,
+                        )
+                    } else {
+                        cookie_checker_validate_macs(&old_checker, cm, &message, busy, &ss)
+                    }
+                };
+                assert_eq!(validate(&cm, false), Ok(()));
+                assert_eq!(validate(&cm, true), Err(Errno::EAGAIN));
+                let mut munged = cm;
+                munged.mac1[7] ^= 1;
+                assert_eq!(validate(&munged, false), Err(Errno::EINVAL));
+
+                if new {
+                    kc::cookie_checker_create_payload(
+                        &new_checker,
+                        &to_new(&cm),
+                        &mut nonce,
+                        &mut ecookie,
+                        &ep,
+                    );
+                } else {
+                    cookie_checker_create_payload(&old_checker, &cm, &mut nonce, &mut ecookie, &ss);
+                }
+                ecookie[0] ^= 1;
+                let refused = Err(Errno::EINVAL);
+                assert_eq!(
+                    cookie_maker_consume_payload(&old_maker, &nonce, &ecookie),
+                    refused
+                );
+                assert_eq!(
+                    kc::cookie_maker_consume_payload(&new_maker, &nonce, &ecookie),
+                    refused
+                );
+                ecookie[0] ^= 1;
+                assert_eq!(
+                    cookie_maker_consume_payload(&old_maker, &nonce, &ecookie),
+                    Ok(())
+                );
+                assert_eq!(
+                    kc::cookie_maker_consume_payload(&new_maker, &nonce, &ecookie),
+                    Ok(())
+                );
+
+                cookie_maker_mac(&old_maker, &mut cm, &message);
+                kc::cookie_maker_mac(&new_maker, &mut kcm, &message);
+                assert_eq!(to_new(&cm), kcm);
+                assert_ne!(cm.mac2, [0; COOKIE_MAC_SIZE]);
+                assert_eq!(validate(&cm, true), Ok(()));
+            }
+        }
     }
 }
 /* </TESTS> */
