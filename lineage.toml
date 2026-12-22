@@ -15371,11 +15371,190 @@ kind = "dropped"
 reason = "PfAnchorRef's drop (PoolArc): the last handle puts the anchor back; the main anchor's is held by PF_MAIN_ANCHOR for ever"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_table.rs"
+crate = "kernel"
+lz = ["sys/net/pf_table.rs"]
+status = "redesigned"
+notes = "N8.5b: pf's address tables for the kernel's pf, unwired until N8.7 (bsd's file runs until then): an entry is one counted item with an ext enum where the C casts three structures by type, its tree owns one handle of it, and a request's queue is a pinned list with a parked reference per element (PfrQueue), which refuses an element queued already; an address from userland is a PfrValidAddr; the walk's operation codes are loops over the tree's cursor; a counter block is zeroed in place, never freed under its readers"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_KTABLE_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLE_PL", "sys/bsd/net/pf_table.rs::PFR_KTABLE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PFR_KTABLES"
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLES", "sys/bsd/net/pf_table.rs::PFR_KTABLES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrwOp"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrwOp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::Pfrw1"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::Pfrw1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrWalktree"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::PfrWalktree::new"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"
+native = ["pfr_enqueue_addrs", "sys/bsd/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::INVERT_NEG_FLAG"
+native = ["pfr_clstats_kentries", "sys/bsd/net/pf_table.rs::INVERT_NEG_FLAG"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::fillin_sin"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::fillin_sin6"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin6"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_sin_key"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin_key"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_sin6_key"
+native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin6_key"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sunion2pf"
+native = ["PfrKey::addr", "sys/bsd/net/pf_table.rs::sunion2pf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_prepare_network"
+native = ["PfrKey::mask", "pfr_mask", "sys/bsd/net/pf_table.rs::pfr_prepare_network"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::addr_network"
+native = ["PfrValidAddr::is_network", "sys/bsd/net/pf_table.rs::addr_network"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::kentry_network"
+native = ["PfrKentry::is_network", "sys/bsd/net/pf_table.rs::kentry_network"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sl_first"
+native = ["PfrQueue::pop", "sys/bsd/net/pf_table.rs::sl_first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::sl_iter"
+native = ["PfrQueue::iter", "sys/bsd/net/pf_table.rs::sl_iter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_route"
+native = ["PfrKentry::route", "sys/bsd/net/pf_table.rs::pfr_kentry_route"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_cost"
+native = ["PfrKentry::weight", "sys/bsd/net/pf_table.rs::pfr_kentry_cost"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_rnh"
+native = ["pfr_tree", "sys/bsd/net/pf_table.rs::pfr_rnh"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_kentry_get"
+native = ["pfr_make_kentry", "sys/bsd/net/pf_table.rs::pfr_kentry_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_walk"
+native = ["pfr_entries", "sys/bsd/net/pf_table.rs::pfr_walk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_create_ktable"
+native = ["pfr_create_ktable", "pfr_create_ktable_attached", "pfr_ktable_attach_ruleset", "sys/bsd/net/pf_table.rs::pfr_create_ktable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_table_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_table_compare", "sys/bsd/net/pf_table.rs::pfr_table_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::pfr_ktable_compare"
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_ktable_compare", "sys/bsd/net/pf_table.rs::pfr_ktable_compare"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::rn2ke"
+native = []
+kind = "dropped"
+reason = "the tree's value is the entry's handle: no leaf is cast back to its entry"
+
+[[module.fn]]
+lz = "sys/net/pf_table.rs::ke_key"
+native = []
+kind = "dropped"
+reason = "the radix tree copies the key's 28 bytes (PfrKey) into its own slot: no pointer to the entry's address is kept"
+
+[[module]]
 rust = "sys/kernel/net/pf/pfvar.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the radix pair of a ktable is 5b's, the kif pool's making 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, ruleset and anchor, kif, dynaddr, source node, ktable shell, queue spec, scrub, peers, status, limits) and their pools: each a pool item with its wire image inside, counted handles (PoolArc) parked in the pinned queues and trees that index it, the C's [P]-locked fields cells keyed to PF_LOCK; the kif pool's making is 5c's; kif kernel-pointer words zero at copyout (5a-D4, OPENBSD_BUGS 485). N8.5b: a table keeps its wire image (PfrTable) and counts exactly (fetch_add) what several softnets change without PF_LOCK, its root set once; a pool's kif and weight in its PF cells"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/bsd/net/pfvar.rs::PfsockaddrUnion"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKcounters"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKcounters", "sys/bsd/net/pfvar.rs::PfrKcounters"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentry"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentry", "sys/bsd/net/pfvar.rs::PfrKentry"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryRoute"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryIf", "sys/bsd/net/pfvar.rs::PfrKentryRoute"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryAll"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryAll"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKentryCost"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryCost"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"

@@ -1,0 +1,962 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Copyright (c) 2002 Cedric Berger
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ *    - Redistributions of source code must retain the above copyright
+ *      notice, this list of conditions and the following disclaimer.
+ *    - Redistributions in binary form must reproduce the above
+ *      copyright notice, this list of conditions and the following
+ *      disclaimer in the documentation and/or other materials provided
+ *      with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+ * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ * COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ * BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! pf's address tables (`pfctl -t`, `<table>` in rules), the part every packet and every
+//! request share: a table's entries, the two radix trees that hold them, the queues a request
+//! collects them on, for the kernel's pf.
+//!
+//! Upstream: sys/net/pf_table.c @ 3ce1f3f79392
+//! LZ: sys/net/pf_table.rs@e8249449d905
+//!
+//! A table ([`PfrKtable`]) is a counted item of `PFR_KTABLE_PL`, on `PFR_KTABLES` by name and
+//! anchor while it exists for userland. Its addresses and networks are entries
+//! ([`PfrKentry`]), counted items of `PFR_KENTRY_PL`, in one radix tree per family. A table of
+//! an anchor names the main ruleset's table of the same name (`pfrkt_root`), which answers for
+//! it while it is not active. The requests of `pf(4)` are `pf_table_ioctl.rs`'s.
+//!
+//! Locks: `NET_LOCK`, then `PF_LOCK`, then a table's `pfrkt_ip4`, its `pfrkt_ip6`, then its
+//! shadow's two. A tree's lock is a leaf: nothing sleeps, copies to userland or takes another
+//! lock but the pools' under it. The packet path holds one at a time, shared.
+//!
+//! Until N8.7 `bsd`'s file runs and nothing outside this directory calls this one.
+//!
+//! ## Deviations
+//! - Each tree is inside a lock of its own, which the C does not have (the user's decision of
+//!   2026-11-24, as in `bsd`'s): `pfr_update_stats` looks its entry up after `PF_UNLOCK`, and
+//!   `pf_src_connlimit` inserts one under the state lock alone, while `PF_LOCK`'s holder
+//!   changes the tree. A lookup pays one shared pair the C does not.
+//! - What several softnets count at once counts exactly, by `fetch_add` (the user's decision
+//!   of 2026-11-25; `docs/OPENBSD_BUGS.md` 55): a table's and an entry's packets and bytes, the
+//!   entries, those of a cost.
+//! - An entry's counter block, once installed, stays with its entry: `pfr_clstats_kentries`
+//!   zeroes it where the C frees it under its readers. A flag in the block says whether
+//!   something was counted since, so a cleared entry still answers `PFR_FB_NOCOUNT` and no
+//!   states; `vmstat -m` shows the block still out of `pfrkcounters`. Of two CPUs that count a
+//!   new entry at once one installs its block and the other gives its own back
+//!   (`docs/OPENBSD_BUGS.md` 473: the C leaks it).
+//! - The three entry pools have items of one size, the largest (`vmstat -m`).
+//! - `pf_pool_limits[PF_LIMIT_TABLE_ENTRIES]` names the first of the three, the plain entries',
+//!   alone, as the C's `(struct pool *)&pfr_kentry_pl` does: route and cost entries have no
+//!   limit (kept: decision 5b-D4, `docs/OPENBSD_BUGS.md`).
+//! - An entry that cannot be put in its tree is freed (`docs/OPENBSD_BUGS.md`): the C leaks it.
+//! - `pfr_remove_kentry` answers success and leaves the entry when `PFRKE_FLAG_MARK` is on it,
+//!   as the C, whose replace and commit leave the mark on every entry they keep (kept,
+//!   `docs/OPENBSD_BUGS.md`).
+//!
+//! ## Redesign
+//! - `struct pfr_kentry`, `pfr_kentry_route` and `pfr_kentry_cost`, prefixes of each other cast
+//!   by `pfrke_type`, are one [`PfrKentry`] with an `ext` enum. The weight of an entry without a
+//!   cost cannot be read (`pfr_fill_feedback` reads past a plain one).
+//! - The tree owns a handle of each entry; a leaf is never cast to the entry that embeds it. A
+//!   queue ([`PfrQueue`]) is a list whose elements each have a parked reference of the
+//!   queue's own, so an entry is on a queue, in a tree, or both, as in the C, and none is freed
+//!   while something names it. An element already queued is not queued again: the C's
+//!   `SLIST_INSERT_HEAD` of it makes the list a ring whose walk never ends
+//!   (`docs/OPENBSD_BUGS.md`).
+//! - An address from userland is a [`PfrValidAddr`], which only [`pfr_validate_addr`] makes and
+//!   the only thing [`pfr_create_kentry`] and [`pfr_lookup_addr`] take: the C's
+//!   `panic("unknown pfra_type")` is the type.
+//! - `rn_walktree` with an operation code (`struct pfr_walktree`) is a loop per operation over
+//!   [`pfr_entries`].
+//! - A socket address on the stack or in the entry is a [`PfrKey`], the 28 bytes the radix code
+//!   compares.
+//! - The interface a route entry names is counted (`PFI_KIF_REF_ROUTE`) only while the entry is
+//!   in a table or on its way into one.
+
+use core::cell::Cell;
+use core::iter::successors;
+use core::ops::Deref;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use hal::cpu::intr::IPL_SOFTNET;
+use hal::ds::pinlist::{ListIter, PinAdapter, PinEntry, PinList};
+use hal::mem::pool::{
+    BoxPool, Homed, PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool,
+};
+use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::{Divisible, ExclGuarded, Rwlocked, Witness};
+use hal::sync::sleep::sched_pause;
+use sysdefs::base::errno::Errno;
+use sysdefs::net::if_::IFNAMSIZ;
+use sysdefs::net::pfvar::*;
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+
+use crate::base::log::LOG_ERR;
+use crate::net::if_::unhandled_af;
+use crate::net::if_var::AtomicCell;
+use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref, pfi_kif_unref};
+use crate::net::pf::pf_ruleset::{
+    dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
+};
+use crate::net::pf::pfvar::{
+    PF_PART_RUN, PFR_KTABLE_PL, PfiKifRef, PfrKtable, PfrKtableRef, cstr, made, pf_lock_id,
+    pf_pool_limit_set,
+};
+use crate::net::pf::pfvar_priv::PfWrite;
+use crate::net::radix::RadixTree;
+use crate::net::rtable::M_RTABLE;
+
+/// `sizeof(struct sockaddr_in6)`: the length `pfr_initialize` gives `rn_init`.
+pub const PFR_KEYLEN: usize = 28;
+/// `offsetof(struct sockaddr_in, sin_addr)`: where an IPv4 tree compares from.
+const PFR_OFF4: usize = 4;
+/// `offsetof(struct sockaddr_in6, sin6_addr)`: where an IPv6 tree compares from.
+const PFR_OFF6: usize = 8;
+
+/// An entry: `PoolArc` of one of [`PFR_KENTRY_PL`].
+pub type PfrKentryRef = PoolArc<PfrKentry>;
+/// `struct radix_node_head` of a table: one handle per entry.
+pub type PfrRadix = RadixTree<PfrKentryRef, PFR_KEYLEN>;
+
+/// `pfsockaddr_union`: the address or the mask as the radix code reads it, a `sockaddr_in` or a
+/// `sockaddr_in6` with zeros to the longer one's length.
+#[derive(Clone, Copy)]
+pub struct PfrKey([u8; PFR_KEYLEN]);
+
+impl PfrKey {
+    /// `FILLIN_SIN`, `FILLIN_SIN6`: `a` of family `af`; `panic(9)` for another family.
+    #[inline]
+    pub fn of(af: u8, a: &PfAddr) -> Self {
+        let mut k = [0; PFR_KEYLEN];
+        k[1] = af;
+        match af {
+            AF_INET => {
+                k[0] = 16;
+                k[PFR_OFF4..PFR_OFF4 + 4].copy_from_slice(&a.addr8[..4]);
+            }
+            AF_INET6 => {
+                k[0] = 28;
+                k[PFR_OFF6..PFR_OFF6 + 16].copy_from_slice(&a.addr8);
+            }
+            _ => unhandled_af(i32::from(af)),
+        }
+        Self(k)
+    }
+
+    /// `pfr_prepare_network`: the mask of `net` bits.
+    pub fn mask(af: u8, net: u8) -> Self {
+        Self::of(af, &pfr_mask(net))
+    }
+
+    /// `SUNION2PF`: the address, an IPv4 one in the first word.
+    pub fn addr(&self) -> PfAddr {
+        let mut a = PfAddr::zeroed();
+        if self.0[1] == AF_INET {
+            a.addr8[..4].copy_from_slice(&self.0[PFR_OFF4..PFR_OFF4 + 4]);
+        } else {
+            a.addr8.copy_from_slice(&self.0[PFR_OFF6..PFR_OFF6 + 16]);
+        }
+        a
+    }
+}
+
+/// `struct pfr_kcounters`: an entry's counters, from the first packet or state that counts on
+/// it.
+#[derive(Default)]
+pub struct PfrKcounters {
+    /// `pfrkc_packets[PFR_DIR_MAX][PFR_OP_ADDR_MAX]`: by `fetch_add` (none).
+    pub pfrkc_packets: [[AtomicU64; PFR_OP_ADDR_MAX]; PFR_DIR_MAX],
+    /// `pfrkc_bytes[PFR_DIR_MAX][PFR_OP_ADDR_MAX]`: by `fetch_add` (none).
+    pub pfrkc_bytes: [[AtomicU64; PFR_OP_ADDR_MAX]; PFR_DIR_MAX],
+    /// `states`: the states a least-states pool counts (written under PF).
+    pub states: AtomicU64,
+    /// Something was counted since the block was made or cleared: the C's non-null pointer.
+    used: AtomicBool,
+}
+
+impl PfrKcounters {
+    /// The block as the C has one: the caller is about to count.
+    #[inline]
+    fn begin(&self) {
+        if !self.used.load(Ordering::Relaxed) {
+            self.used.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The C's `pool_put` of the block, which stays: every count back to 0. The caller keeps
+    /// the packet path out (the tree's lock).
+    fn clear(&self) {
+        let arrays = self.pfrkc_packets.iter().chain(&self.pfrkc_bytes);
+        for c in arrays.flatten().chain([&self.states]) {
+            c.store(0, Ordering::Relaxed);
+        }
+        self.used.store(false, Ordering::Relaxed);
+    }
+}
+
+/// What a route or a cost entry has besides its address.
+pub struct PfrKentryIf {
+    /// `pfrke_rifname`: the name given, up to the C's 15 bytes; empty in an entry made under
+    /// `PF_LOCK`, which looks its kif up at once.
+    pub pfrke_rifname: [u8; IFNAMSIZ],
+    /// `pfrke_rkif`: its interface, counted by `PFI_KIF_REF_ROUTE` (PF).
+    pub pfrke_rkif: ExclGuarded<Cell<Option<PfiKifRef>>>,
+}
+
+/// `pfrke_type` and what each type adds.
+pub enum PfrKentryExt {
+    /// `PFRKE_PLAIN`.
+    Plain,
+    /// `PFRKE_ROUTE`: an interface to route to.
+    Route(PfrKentryIf),
+    /// `PFRKE_COST`: an interface and the weight of the address in a pool.
+    Cost(PfrKentryIf, u16),
+}
+
+/// `struct pfr_kentry`: an address or a network of a table.
+pub struct PfrKentry {
+    home: PoolHome<PfrKentry>,
+    /// `pfrke_sa`.
+    pub pfrke_sa: PfrKey,
+    /// `pfrke_af`.
+    pub pfrke_af: u8,
+    /// `pfrke_net`: the prefix length.
+    pub pfrke_net: u8,
+    /// `pfrke_type`, and the members of `pfr_kentry_route` and `pfr_kentry_cost`.
+    pub ext: PfrKentryExt,
+    /// `pfrke_flags`: `PFRKE_FLAG_*`, written under PF, `NOT` read on the packet path.
+    pub pfrke_flags: AtomicCell<u8>,
+    /// `pfrke_fb`: the feedback of the request that made it.
+    pub pfrke_fb: AtomicCell<u8>,
+    /// `pfrke_tzero`.
+    pub pfrke_tzero: AtomicCell<i64>,
+    /// `pfrke_counters`: installed once, by the first to count.
+    pfrke_counters: OnceStatic<PoolBox<PfrKcounters>>,
+    /// `pfrke_workq`: a request's work queue (PF).
+    pfrke_workq: PinEntry<PfrKentry>,
+    /// `pfrke_ioq`: `pfr_add_addrs`' queue of new entries (that queue's own lock).
+    pfrke_ioq: PinEntry<PfrKentry>,
+}
+
+hal::pool_home!(PfrKentry, home);
+
+impl PfrKentry {
+    /// An entry for `sa`, in no table and on no queue.
+    fn new(sa: PfrKey, af: u8, net: u8, not: bool, ext: PfrKentryExt) -> Self {
+        let ke = Self {
+            home: PoolHome::new(),
+            pfrke_sa: sa,
+            pfrke_af: af,
+            pfrke_net: net,
+            ext,
+            pfrke_flags: AtomicCell::new(),
+            pfrke_fb: AtomicCell::new(),
+            pfrke_tzero: AtomicCell::new(),
+            pfrke_counters: OnceStatic::new(),
+            pfrke_workq: PinEntry::new(),
+            pfrke_ioq: PinEntry::new(),
+        };
+        if not {
+            ke.pfrke_flags.set(PFRKE_FLAG_NOT);
+        }
+        ke
+    }
+
+    /// `pfrke_type`.
+    pub fn pfrke_type(&self) -> u8 {
+        match self.ext {
+            PfrKentryExt::Plain => PFRKE_PLAIN,
+            PfrKentryExt::Route(_) => PFRKE_ROUTE,
+            PfrKentryExt::Cost(..) => PFRKE_COST,
+        }
+    }
+
+    /// `KENTRY_NETWORK`: it is a network, not one address.
+    #[inline]
+    pub fn is_network(&self) -> bool {
+        self.pfrke_net < af_bits(self.pfrke_af)
+    }
+
+    /// `PFRKE_FLAG_NOT`: a negated entry (`!10.0.0.1`).
+    #[inline]
+    pub fn is_not(&self) -> bool {
+        self.pfrke_flags.get() & PFRKE_FLAG_NOT != 0
+    }
+
+    /// `PFRKE_FLAG_MARK`.
+    pub(super) fn is_marked(&self) -> bool {
+        self.pfrke_flags.get() & PFRKE_FLAG_MARK != 0
+    }
+
+    /// Sets `PFRKE_FLAG_MARK`, or clears it (PF).
+    pub(super) fn set_mark(&self, on: bool) {
+        let f = self.pfrke_flags.get();
+        self.pfrke_flags.set(if on {
+            f | PFRKE_FLAG_MARK
+        } else {
+            f & !PFRKE_FLAG_MARK
+        });
+    }
+
+    /// The interface members of a route or cost entry.
+    pub(super) fn route(&self) -> Option<&PfrKentryIf> {
+        match &self.ext {
+            PfrKentryExt::Plain => None,
+            PfrKentryExt::Route(r) | PfrKentryExt::Cost(r, _) => Some(r),
+        }
+    }
+
+    /// `weight`, of a cost entry.
+    pub(super) fn weight(&self) -> Option<u16> {
+        match self.ext {
+            PfrKentryExt::Cost(_, w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// `pfrke_counters`, when something was counted since it was last cleared.
+    pub fn counters(&self) -> Option<&PfrKcounters> {
+        let c = self.pfrke_counters.get()?;
+        c.used.load(Ordering::Relaxed).then_some(&**c)
+    }
+}
+
+hal::pin_adapter!(
+    /// `pfrke_workq`: a request's work queue (`struct pfr_kentryworkq`, PF).
+    pub PfrKentryWorkq: PfrKentry, pfrke_workq
+);
+
+hal::pin_adapter!(
+    /// `pfrke_ioq`: the entries `pfr_add_addrs` made before it took the locks.
+    pub PfrKentryIoq: PfrKentry, pfrke_ioq
+);
+
+/// `SLIST_HEAD(pfr_kentryworkq, pfr_kentry)` and `SLIST_HEAD(pfr_ktableworkq, pfr_ktable)`: a
+/// request's queue of entries or tables, last in first out. Every element has a reference
+/// parked for the queue, taken back by [`PfrQueue::pop`]; a queue is popped empty on every
+/// path (dropping one with elements is `panic(9)`). Its lock is the first witness's: `PF_LOCK`
+/// for what other CPUs can reach, a lock of the request's own for a queue built before it.
+pub struct PfrQueue<A: PinAdapter>(PinList<A>)
+where
+    A::Elem: Homed;
+
+impl<A: PinAdapter> PfrQueue<A>
+where
+    A::Elem: Homed,
+{
+    /// `SLIST_INIT`.
+    pub const fn new() -> Self {
+        Self(PinList::new())
+    }
+
+    /// `SLIST_INSERT_HEAD`: `false`, nothing changed, when `e` is queued through this entry
+    /// already.
+    pub fn push<W: Divisible + ?Sized>(&self, w: &mut W, e: &PoolArc<A::Elem>) -> bool {
+        if A::entry(e).is_linked() {
+            return false;
+        }
+        PoolArc::park(e);
+        self.0.insert_head(w, e.as_pin());
+        true
+    }
+
+    /// `SLIST_FIRST` and `SLIST_REMOVE_HEAD`: the first element with the queue's reference.
+    pub fn pop<W: Divisible + ?Sized>(&self, w: &mut W) -> Option<PoolArc<A::Elem>> {
+        // Every element was pushed, with a reference parked.
+        let e = PoolArc::adopt(self.0.first(&*w)?)?;
+        self.0.remove(w, &e);
+        Some(e)
+    }
+
+    /// `SLIST_FOREACH`.
+    pub fn iter<'a, W: Witness + ?Sized>(&'a self, w: &'a W) -> ListIter<'a, A> {
+        self.0.iter(w)
+    }
+
+    /// The elements off the queue, their references given back.
+    pub fn clear<W: Divisible + ?Sized>(&self, w: &mut W) {
+        while let Some(e) = self.pop(w) {
+            drop(e);
+        }
+    }
+}
+
+impl<A: PinAdapter> Default for PfrQueue<A>
+where
+    A::Elem: Homed,
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A request's entries (`struct pfr_kentryworkq`).
+pub type PfrKentryq = PfrQueue<PfrKentryWorkq>;
+
+/// `struct pfr_addr` as [`pfr_validate_addr`] accepted it.
+#[derive(Clone, Copy)]
+pub struct PfrValidAddr(PfrAddr);
+
+impl PfrValidAddr {
+    /// The address with `pfra_fback` set to `fb`, for the way out.
+    pub fn with_fback(&self, fb: u8) -> PfrAddr {
+        PfrAddr {
+            pfra_fback: fb,
+            ..self.0
+        }
+    }
+
+    /// `ADDR_NETWORK`: it names a network, not one address.
+    pub fn is_network(&self) -> bool {
+        self.0.pfra_net < af_bits(self.0.pfra_af)
+    }
+
+    /// "Set weight allowing implicit weights": the weight of an entry made from this, 1 when
+    /// none was given, in the request's copy too, which the feedback shows.
+    fn implicit_weight(&mut self) -> u16 {
+        if self.0.pfra_weight == 0 {
+            self.0.pfra_weight = 1;
+        }
+        self.0.pfra_weight
+    }
+}
+
+impl Deref for PfrValidAddr {
+    type Target = PfrAddr;
+
+    fn deref(&self) -> &PfrAddr {
+        &self.0
+    }
+}
+
+/// `pfr_kentry_pl[PFRKE_MAX]`: one pool per type.
+pub static PFR_KENTRY_PL: [TypedPool<PfrKentry>; PFRKE_MAX as usize] =
+    [const { TypedPool::new() }; PFRKE_MAX as usize];
+/// `pfr_kcounters_pl`.
+pub static PFR_KCOUNTERS_PL: BoxPool<PfrKcounters> = BoxPool::new();
+
+/// `AF_BITS`.
+#[inline]
+fn af_bits(af: u8) -> u8 {
+    if af == AF_INET { 32 } else { 128 }
+}
+
+/// The address whose first `net` bits are ones.
+fn pfr_mask(net: u8) -> PfAddr {
+    let mut left = u32::from(net);
+    let mut m = PfAddr::zeroed();
+    for b in &mut m.addr8 {
+        *b = !(0xffu8.checked_shr(left).unwrap_or(0));
+        left = left.saturating_sub(8);
+    }
+    m
+}
+
+/// An empty tree for a table's addresses of `af`.
+pub(super) fn pfr_radix(af: u8) -> PfrRadix {
+    let off = if af == AF_INET { PFR_OFF4 } else { PFR_OFF6 };
+    PfrRadix::new(off, M_RTABLE)
+}
+
+/// `pfrkt_ip4` or `pfrkt_ip6`, by the family; `panic(9)` for another one.
+#[inline]
+pub(super) fn pfr_tree(kt: &PfrKtable, af: u8) -> &Rwlocked<PfrRadix> {
+    match af {
+        AF_INET => &kt.pfrkt_ip4,
+        AF_INET6 => &kt.pfrkt_ip6,
+        _ => unhandled_af(i32::from(af)),
+    }
+}
+
+/// `rn_walktree`: the entries of a tree in its order, one `rn_walktree` step each. The next
+/// entry is found before the current one is lent.
+pub(super) fn pfr_entries(t: &PfrRadix) -> impl Iterator<Item = &PfrKentryRef> {
+    successors(t.first(), |l| t.next(*l)).filter_map(|l| t.get(l))
+}
+
+/// `YIELD(ok)`.
+#[inline]
+pub(super) fn pfr_yield(ok: bool) {
+    if ok {
+        sched_pause();
+    }
+}
+
+/// `pfr_gcd`.
+fn pfr_gcd(mut m: u16, mut n: u16) -> u16 {
+    while m > 0 {
+        (m, n) = (n % m, m);
+    }
+    n
+}
+
+/// `pfr_initialize`: the entries' and the counters' pools (the tables' is made with the
+/// anchors', `pf_pools_init`). A second call leaves them as they are.
+pub fn pfr_initialize() -> Result<(), Errno> {
+    let names = ["pfrke_plain", "pfrke_route", "pfrke_cost"];
+    for (pl, name) in PFR_KENTRY_PL.iter().zip(names) {
+        made(pl.init_recorded(IPL_SOFTNET, 0, name))?;
+    }
+    made(PFR_KCOUNTERS_PL.init(IPL_SOFTNET, 0, "pfrkcounters"))?;
+    pf_pool_limit_set(
+        PF_LIMIT_TABLE_ENTRIES,
+        &PFR_KENTRY_PL[usize::from(PFRKE_PLAIN)],
+    );
+    Ok(())
+}
+
+/// `pfr_validate_addr`: `ad` when its family is known, its prefix length fits it, no bit past
+/// the prefix is set, and its negation, feedback and type are what a request may give.
+pub fn pfr_validate_addr(ad: PfrAddr) -> Option<PfrValidAddr> {
+    if !matches!(ad.pfra_af, AF_INET | AF_INET6) || ad.pfra_net > af_bits(ad.pfra_af) {
+        return None;
+    }
+    // Past an IPv4 address's 32 bits the union's other bytes must be zero too.
+    let m = pfr_mask(ad.pfra_net);
+    let clean = ad
+        .pfra_u
+        .addr8
+        .iter()
+        .zip(&m.addr8)
+        .all(|(a, m)| a & !m == 0);
+    let sane = ad.pfra_not <= 1 && ad.pfra_fback == PFR_FB_NONE && ad.pfra_type < PFRKE_MAX;
+    (clean && sane).then_some(PfrValidAddr(ad))
+}
+
+/// `pfr_enqueue_addrs`: every entry of `kt`, or only those without the mark, on `workq`; how
+/// many.
+pub(super) fn pfr_enqueue_addrs(
+    w: &mut PfWrite,
+    kt: &PfrKtable,
+    workq: &PfrKentryq,
+    unmarked_only: bool,
+) -> i32 {
+    let mut n = 0;
+    for tree in [&kt.pfrkt_ip4, &kt.pfrkt_ip6] {
+        for ke in pfr_entries(&tree.read()) {
+            if !(unmarked_only && ke.is_marked()) && workq.push(&mut **w, ke) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// `pfr_mark_addrs`: the mark off every entry of `kt` (PF).
+pub(super) fn pfr_mark_addrs(_w: &PfWrite, kt: &PfrKtable) {
+    for tree in [&kt.pfrkt_ip4, &kt.pfrkt_ip6] {
+        for ke in pfr_entries(&tree.read()) {
+            ke.set_mark(false);
+        }
+    }
+}
+
+/// The entry of `sa`, a network looked up as itself (`rn_lookup`) and an address by its best
+/// match (`rn_match`); with `exact`, no network for an address.
+fn pfr_find<'t>(
+    t: &'t PfrRadix,
+    sa: &PfrKey,
+    af: u8,
+    net: u8,
+    exact: bool,
+) -> Option<&'t PfrKentryRef> {
+    if net < af_bits(af) {
+        t.lookup(&sa.0, Some(&PfrKey::mask(af, net).0))
+    } else {
+        t.matches(&sa.0).filter(|ke| !(exact && ke.is_network()))
+    }
+}
+
+/// `pfr_lookup_addr`: the entry of `ad` in `kt`.
+pub(super) fn pfr_lookup_addr(
+    kt: &PfrKtable,
+    ad: &PfrValidAddr,
+    exact: bool,
+) -> Option<PfrKentryRef> {
+    let sa = PfrKey::of(ad.pfra_af, &ad.pfra_u);
+    let t = pfr_tree(kt, ad.pfra_af).read();
+    pfr_find(&t, &sa, ad.pfra_af, ad.pfra_net, exact).cloned()
+}
+
+/// `pfr_lookup_kentry`: the entry of `key`'s address in `kt`.
+pub(super) fn pfr_lookup_kentry(
+    kt: &PfrKtable,
+    key: &PfrKentry,
+    exact: bool,
+) -> Option<PfrKentryRef> {
+    let t = pfr_tree(kt, key.pfrke_af).read();
+    pfr_find(&t, &key.pfrke_sa, key.pfrke_af, key.pfrke_net, exact).cloned()
+}
+
+/// The entry `ad` describes, in no table, its route's name `rifname`; `None` when its pool has
+/// no item, and `ad` is as it was.
+fn pfr_make_kentry(
+    ad: &mut PfrValidAddr,
+    rifname: [u8; IFNAMSIZ],
+    flags: i32,
+) -> Option<PfrKentryRef> {
+    let pl = &PFR_KENTRY_PL[usize::from(ad.pfra_type)];
+    pl.get_homed(flags, || {
+        let weight = ad.implicit_weight();
+        let route = || PfrKentryIf {
+            pfrke_rifname: rifname,
+            pfrke_rkif: ExclGuarded::keyed(pf_lock_id(), PF_PART_RUN, Cell::new(None)),
+        };
+        let ext = match ad.pfra_type {
+            PFRKE_COST => PfrKentryExt::Cost(route(), weight),
+            PFRKE_ROUTE => PfrKentryExt::Route(route()),
+            _ => PfrKentryExt::Plain,
+        };
+        let sa = PfrKey::of(ad.pfra_af, &ad.pfra_u);
+        PfrKentry::new(sa, ad.pfra_af, ad.pfra_net, ad.pfra_not != 0, ext)
+    })
+}
+
+/// `pfr_create_kentry`: the entry `ad` describes, made without sleeping, with a count on the
+/// interface it names.
+pub(super) fn pfr_create_kentry(w: &mut PfWrite, ad: &mut PfrValidAddr) -> Option<PfrKentryRef> {
+    let ke = pfr_make_kentry(ad, [0; IFNAMSIZ], PR_NOWAIT)?;
+    pfr_kentry_set_kif(w, &ke, &ad.pfra_ifname);
+    Some(ke)
+}
+
+/// `pfr_create_kentry_unlocked`: the entry `ad` describes, before any lock is taken (waiting
+/// for memory when `flags` has `PFR_FLAG_USERIOCTL`): the interface stays a name until
+/// [`pfr_kentry_kif_ref`]. The name is what is before its NUL, 15 bytes at most: userland may
+/// give one without a NUL.
+pub(super) fn pfr_create_kentry_unlocked(
+    ad: &mut PfrValidAddr,
+    flags: i32,
+) -> Option<PfrKentryRef> {
+    let mut rifname = [0; IFNAMSIZ];
+    for (d, &s) in rifname[..IFNAMSIZ - 1]
+        .iter_mut()
+        .zip(cstr(&ad.pfra_ifname))
+    {
+        *d = s;
+    }
+    pfr_make_kentry(ad, rifname, pfr_wait(flags))
+}
+
+/// `(flags & PFR_FLAG_USERIOCTL ? PR_WAITOK : PR_NOWAIT)`.
+pub(super) fn pfr_wait(flags: i32) -> i32 {
+    if flags & PFR_FLAG_USERIOCTL != 0 {
+        PR_WAITOK
+    } else {
+        PR_NOWAIT
+    }
+}
+
+/// The interface `name` (none when it is empty) for a route or cost entry, with a count of
+/// its own. As in the C, an interface there is no memory for is left out silently.
+fn pfr_kentry_set_kif(w: &mut PfWrite, ke: &PfrKentry, name: &[u8; IFNAMSIZ]) {
+    let Some(r) = ke.route() else { return };
+    if name[0] == 0 {
+        return;
+    }
+    if let Some(kif) = pfi_kif_get(w, name) {
+        pfi_kif_ref(w, &kif, PFI_KIF_REF_ROUTE);
+        r.pfrke_rkif.get(&**w).set(Some(kif));
+    }
+}
+
+/// `pfr_kentry_kif_ref`: the interface an entry made unlocked names, now that `PF_LOCK` is held.
+pub(super) fn pfr_kentry_kif_ref(w: &mut PfWrite, ke: &PfrKentry) {
+    if let Some(r) = ke.route() {
+        pfr_kentry_set_kif(w, ke, &r.pfrke_rifname);
+    }
+}
+
+/// `pfr_destroy_kentries`.
+pub(super) fn pfr_destroy_kentries(w: &mut PfWrite, workq: &PfrKentryq) {
+    while let Some(ke) = workq.pop(&mut **w) {
+        sched_pause();
+        pfr_destroy_kentry(w, ke);
+    }
+}
+
+/// `pfr_destroy_kentry`: the count on its interface given back; the entry goes with its last
+/// handle.
+pub(super) fn pfr_destroy_kentry(w: &mut PfWrite, ke: PfrKentryRef) {
+    if let Some(r) = ke.route()
+        && let Some(kif) = r.pfrke_rkif.get(&**w).take()
+    {
+        pfi_kif_unref(w, &kif, PFI_KIF_REF_ROUTE);
+    }
+}
+
+/// `pfr_insert_kentries`: the queue's entries into `kt`. When one cannot be put in the tree the
+/// rest stays out, and they are freed.
+pub(super) fn pfr_insert_kentries(w: &mut PfWrite, kt: &PfrKtable, workq: &PfrKentryq, tzero: i64) {
+    let mut n = 0;
+    let mut failed = false;
+    while let Some(ke) = workq.pop(&mut **w) {
+        if failed {
+            pfr_destroy_kentry(w, ke);
+            continue;
+        }
+        ke.pfrke_tzero.set(tzero);
+        if !pfr_route_kentry(kt, &ke) {
+            dpfprintf(
+                LOG_ERR,
+                format_args!("pfr_insert_kentries: cannot route entry (code=-1)."),
+            );
+            failed = true;
+            pfr_destroy_kentry(w, ke);
+            continue;
+        }
+        n += 1;
+        if ke.weight().is_some() {
+            kt.pfrkt_refcntcost.fetch_add(1, Ordering::Relaxed);
+        }
+        pfr_ktable_winfo_update(kt, &ke);
+        sched_pause();
+    }
+    kt.pfrkt_cnt.fetch_add(n, Ordering::Relaxed);
+}
+
+/// `pfr_remove_kentries`: the queue's entries out of `kt` and destroyed, then the greatest and
+/// common weights of what is left.
+pub(super) fn pfr_remove_kentries(w: &mut PfWrite, kt: &PfrKtable, workq: &PfrKentryq) {
+    let mut n = 0;
+    for ke in workq.iter(&**w) {
+        pfr_unroute_kentry(kt, ke);
+        n += 1;
+        sched_pause();
+        if ke.weight().is_some() {
+            // Never below 0: an entry of a cost was counted when it went in.
+            kt.pfrkt_refcntcost.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    kt.pfrkt_cnt.fetch_sub(n, Ordering::Relaxed);
+    pfr_destroy_kentries(w, workq);
+
+    if kt.pfrkt_refcntcost.load(Ordering::Relaxed) > 0 {
+        kt.pfrkt_gcdweight.set(0);
+        kt.pfrkt_maxweight.set(1);
+        for tree in [&kt.pfrkt_ip4, &kt.pfrkt_ip6] {
+            for ke in pfr_entries(&tree.read()) {
+                pfr_ktable_winfo_update(kt, ke);
+            }
+        }
+    }
+}
+
+/// `pfr_clean_node_mask`: the queue's entries out of `kt`, a table of the request's own; they
+/// stay on the queue.
+pub(super) fn pfr_clean_node_mask(w: &PfWrite, kt: &PfrKtable, workq: &PfrKentryq) {
+    for ke in workq.iter(&**w) {
+        pfr_unroute_kentry(kt, ke);
+    }
+}
+
+/// `pfr_clstats_kentries`: the counters of the queue's entries, all of `kt`, back to nothing
+/// from `tzero` on, with `negchange` their negation turned; the queue is emptied.
+pub(super) fn pfr_clstats_kentries(
+    w: &mut PfWrite,
+    kt: &PfrKtable,
+    workq: &PfrKentryq,
+    tzero: i64,
+    negchange: bool,
+) {
+    while let Some(ke) = workq.pop(&mut **w) {
+        if negchange {
+            ke.pfrke_flags.set(ke.pfrke_flags.get() ^ PFRKE_FLAG_NOT);
+        }
+        if let Some(c) = ke.pfrke_counters.get() {
+            // The packet path counts under the tree's lock, shared.
+            let _t = pfr_tree(kt, ke.pfrke_af).write();
+            c.clear();
+        }
+        ke.pfrke_tzero.set(tzero);
+    }
+}
+
+/// `pfr_route_kentry`: `ke` into its tree of `kt`; `false` when the tree has its address or no
+/// memory (the C's -1).
+pub(super) fn pfr_route_kentry(kt: &PfrKtable, ke: &PfrKentryRef) -> bool {
+    pfr_route_in(&mut pfr_tree(kt, ke.pfrke_af).write(), ke)
+}
+
+/// [`pfr_route_kentry`] in the tree itself.
+fn pfr_route_in(t: &mut PfrRadix, ke: &PfrKentryRef) -> bool {
+    let mask = ke
+        .is_network()
+        .then(|| PfrKey::mask(ke.pfrke_af, ke.pfrke_net));
+    t.add(&ke.pfrke_sa.0, mask.as_ref().map(|m| &m.0[..]), ke.clone())
+        .is_ok()
+}
+
+/// `pfr_unroute_kentry`: `ke` out of its tree of `kt`; `false` when it was not there.
+pub(super) fn pfr_unroute_kentry(kt: &PfrKtable, ke: &PfrKentry) -> bool {
+    let mask = ke
+        .is_network()
+        .then(|| PfrKey::mask(ke.pfrke_af, ke.pfrke_net));
+    let gone = pfr_tree(kt, ke.pfrke_af)
+        .write()
+        .delete(&ke.pfrke_sa.0, mask.as_ref().map(|m| &m.0[..]));
+    if gone.is_none() {
+        dpfprintf(
+            LOG_ERR,
+            format_args!("pfr_unroute_kentry: delete failed.\n"),
+        );
+    }
+    gone.is_some()
+}
+
+/// `pfr_copyout_addr`: the entry as userland sees it; all zero for none.
+pub(super) fn pfr_copyout_addr(w: &PfWrite, ke: Option<&PfrKentry>) -> PfrAddr {
+    let mut ad = PfrAddr::default();
+    let Some(ke) = ke else { return ad };
+    ad.pfra_af = ke.pfrke_af;
+    ad.pfra_net = ke.pfrke_net;
+    ad.pfra_type = ke.pfrke_type();
+    ad.pfra_not = u8::from(ke.is_not());
+    ad.pfra_u = ke.pfrke_sa.addr();
+    if let Some(c) = ke.counters() {
+        // The C's assignment of a 64-bit count to the member's 32 bits.
+        ad.pfra_states = c.states.load(Ordering::Relaxed) as u32;
+    }
+    if let Some(weight) = ke.weight() {
+        ad.pfra_weight = weight;
+    }
+    if let Some(kif) = pfr_kentry_kif(w, ke) {
+        // A kif's name is NUL-terminated in its 16 bytes.
+        ad.pfra_ifname = kif.pfik_name;
+    }
+    ad
+}
+
+/// The interface of a route or cost entry, with a handle of the caller's.
+pub(super) fn pfr_kentry_kif(w: &PfWrite, ke: &PfrKentry) -> Option<PfiKifRef> {
+    cell_get(ke.route()?.pfrke_rkif.get(&**w))
+}
+
+/// A copy of the handle a cell holds.
+pub(super) fn cell_get<T: Clone>(c: &Cell<Option<T>>) -> Option<T> {
+    let v = c.take();
+    c.set(v.clone());
+    v
+}
+
+/// `pfr_create_ktable` without a ruleset: an empty table from `tbl`, no live flag but those
+/// `tbl` gives, on no tree. `None` when there is no memory or the tables' limit is reached.
+/// `aux_root` is the root `pfr_add_tables` makes beside it.
+pub(super) fn pfr_create_ktable(
+    tbl: &PfrTable,
+    tzero: i64,
+    aux_root: Option<PfrKtableRef>,
+    wait: i32,
+) -> Option<PfrKtableRef> {
+    let mut heads = true;
+    let kt = PFR_KTABLE_PL.get_homed(wait | PR_LIMITFAIL, || {
+        let mut kt = PfrKtable::new(tbl);
+        kt.pfrkt_flags.set(tbl.pfrt_flags);
+        let run = kt.run.get_mut_owned();
+        run.pfrkt_tzero.set(tzero);
+        run.aux_root.set(aux_root);
+        heads = kt.pfrkt_ip4.get_mut().inithead() && kt.pfrkt_ip6.get_mut().inithead();
+        kt
+    })?;
+    heads.then_some(kt)
+}
+
+/// `pfr_create_ktable` with `attachruleset`: the table counts on its anchor's ruleset, made
+/// when there is none.
+pub(super) fn pfr_create_ktable_attached(
+    w: &mut PfWrite,
+    tbl: &PfrTable,
+    tzero: i64,
+    wait: i32,
+) -> Option<PfrKtableRef> {
+    let kt = pfr_create_ktable(tbl, tzero, None, wait)?;
+    pfr_ktable_attach_ruleset(w, &kt).then_some(kt)
+}
+
+/// `kt->pfrkt_rs = rs; rs->tables++`, `rs` its anchor's ruleset: `false` when it cannot be made.
+pub(super) fn pfr_ktable_attach_ruleset(w: &mut PfWrite, kt: &PfrKtable) -> bool {
+    let Some(rs) = pf_find_or_create_ruleset(w, kt.anchor()) else {
+        return false;
+    };
+    let tables = &rs.ruleset.rules.get(&**w).tables;
+    tables.set(tables.get() + 1);
+    kt.run.get(&**w).pfrkt_rs.set(Some(rs));
+    true
+}
+
+/// `pfr_destroy_ktable`: `kt`, off every tree, gives back its shadow and its ruleset, with
+/// `flushaddr` its entries too, and answers no packet from now on: a rule may still hold it.
+/// Its memory goes with the last handle.
+pub(super) fn pfr_destroy_ktable(w: &mut PfWrite, kt: &PfrKtable, flushaddr: bool) {
+    kt.pfrkt_flags.set(0);
+    if flushaddr {
+        let addrq = PfrKentryq::new();
+        pfr_enqueue_addrs(w, kt, &addrq, false);
+        pfr_clean_node_mask(w, kt, &addrq);
+        pfr_destroy_kentries(w, &addrq);
+        kt.pfrkt_cnt.store(0, Ordering::Relaxed);
+    }
+    // One level: a shadow has no shadow.
+    if let Some(shadow) = kt.run.get(&**w).pfrkt_shadow.take() {
+        pfr_destroy_ktable(w, &shadow, flushaddr);
+    }
+    if let Some(rs) = kt.run.get(&**w).pfrkt_rs.take() {
+        let tables = &rs.ruleset.rules.get(&**w).tables;
+        tables.set(tables.get() - 1);
+        pf_remove_if_empty_ruleset(w, rs);
+    }
+}
+
+/// `pfr_ktable_winfo_update`: the greatest and the common weight of a table with entries of a
+/// cost, `ke` counted in.
+pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
+    if kt.pfrkt_refcntcost.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let weight = ke.weight().unwrap_or(1);
+    let gcd = match kt.pfrkt_gcdweight.get() {
+        0 => weight,
+        g => g,
+    };
+    kt.pfrkt_gcdweight.set(pfr_gcd(weight, gcd));
+    if kt.pfrkt_maxweight.get() < weight {
+        kt.pfrkt_maxweight.set(weight);
+    }
+}
+/* </CODE> */
