@@ -1790,6 +1790,8 @@ pub(super) mod testtable {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
+    use hal::mem::pool::PR_NOWAIT;
+
     use super::*;
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pf_table::pfr_initialize;
@@ -1823,6 +1825,16 @@ pub(super) mod testtable {
             let rules = pf_main_ruleset().unwrap().ruleset.rules.get(&**w);
             rules.tables.get()
         })
+    }
+
+    /// The table `name` of the main ruleset with a rule's count, and active, as one a
+    /// `table <name>` defines is.
+    pub(crate) fn attached(w: &mut PfWrite, name: &[u8]) -> PfrKtableRef {
+        let rs = pf_main_ruleset().unwrap();
+        let kt = pfr_attach_table(w, rs, name, PR_NOWAIT).unwrap();
+        let flags = kt.pfrkt_flags.get() | PFR_TFLAG_ACTIVE;
+        pfr_setflags_ktable(w, &kt, flags);
+        kt
     }
 
     /// A table description `name` in `anchor`, with `flags`.

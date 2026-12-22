@@ -62,9 +62,14 @@
 //! handle. A user holds both: its handle keeps the memory, its count keeps the kif known.
 //!
 //! What is here is the life of one kif, what a rule asks of one ([`pfi_kif_match`]), its flags,
-//! its counters and its copies for user space. The attach and detach of interfaces and groups
-//! and the dynamic addresses (all but [`pfi_dynaddr_copyout`]) are N8.5c's run B. Until N8.7
-//! `bsd`'s file runs.
+//! its counters and its copies for user space, and the end of a dynamic address
+//! ([`pfi_dynaddr_remove`]) with its copy out ([`pfi_dynaddr_copyout`]). The attach and detach
+//! of interfaces and groups and the rest of the dynamic addresses are N8.5c's run B. Until
+//! N8.7 `bsd`'s file runs.
+//!
+//! A dynamic address is on its kif's list with a reference of the list's own, parked
+//! (`PoolArc::park`) by who puts it there (`pfi_dynaddr_setup`), beside the handle the rule
+//! keeps: [`pfi_dynaddr_remove`] gives the list's back.
 //!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
@@ -90,6 +95,8 @@
 //!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
 //! - [`pfi_clear_flags`] holds a handle to the next kif while it clears one, the C's
 //!   `RB_FOREACH_SAFE`.
+//! - [`pfi_dynaddr_remove`] takes the operand's handle and leaves it in the rule, whose drop
+//!   gives it back; the C clears the pointers one by one and frees the record there.
 //! - [`pfi_dynaddr_copyout`] writes the count into the operand's wire image, given the handle
 //!   the rule keeps beside it; the C finds the pointer in the copy and overwrites it.
 //!
@@ -102,6 +109,9 @@
 //! - `pfi_set_flags` and `pfi_clear_flags` take any bits userland gives, `PFI_IFLAG_ANY`
 //!   among them, as the C (`docs/OPENBSD_BUGS.md`).
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
+//! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
+//!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
+//!   (`docs/OPENBSD_BUGS.md` 650).
 
 use core::cell::Cell;
 
@@ -123,6 +133,7 @@ use crate::base::log::LOG_ERR;
 use crate::base::prf::Str;
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::pf::pf_ruleset::dpfprintf;
+use crate::net::pf::pf_table_ioctl::pfr_detach_table;
 use crate::net::pf::pfvar::{
     M_PF, PF_PART_RUN, PFI_ALL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfiKif, PfiKifRef, PfiKifRun,
     cstr, made,
@@ -287,7 +298,8 @@ pub fn pfi_kif_ref(w: &mut PfWrite, kif: &PfiKif, what: PfiKifRefs) {
 
 /// `pfi_kif_unref`: one user of kind `what` less (none for `PFI_KIF_REF_NONE`), and the kif
 /// off the tree when nothing is left that needs it: no count, no interface, no group, and not
-/// `PFI_ALL`. A kind that has no user is logged and changes nothing.
+/// `PFI_ALL`. A kind that has no user is logged and changes nothing. One that is off the tree
+/// already is left as it is (Deviations).
 pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
     let run = kif.run.get(&**w);
     if what != PFI_KIF_REF_NONE {
@@ -323,7 +335,7 @@ pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
         &run.pfik_srcnodes,
         &run.pfik_flagrefs,
     ];
-    if counts.iter().any(|n| n.get() != 0) {
+    if counts.iter().any(|n| n.get() != 0) || !kif.pfik_tree.is_linked() {
         return;
     }
 
@@ -351,6 +363,21 @@ pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif
         return true;
     }
     rule_kif.pfik_flags.get() & PFI_IFLAG_ANY != 0 && ifp.if_flags.get() & IFF_LOOPBACK == 0
+}
+
+/// `pfi_dynaddr_remove`: ends the dynamic address the operand `h` of a rule names, if it
+/// names one: off its kif's list, the kif's count of a rule and the table's given back. Once
+/// for each `pfi_dynaddr_setup` (a second panics: it is on no list then); the memory goes with
+/// the rule's handle.
+pub fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+    let PfAddrHandle::Dyn(d) = h else {
+        return;
+    };
+    d.pfid_kif.pfik_dynaddrs.remove(&mut **w, d);
+    // The list's reference: never the last, the rule holds `d`.
+    drop(PoolArc::drop_parked(&**d));
+    pfi_kif_unref(w, &d.pfid_kif, PFI_KIF_REF_RULE);
+    pfr_detach_table(w, &d.pfid_kt);
 }
 
 /// `pfi_dynaddr_copyout`: the addresses `h` stands for now, counted into the image `aw` of
@@ -805,6 +832,11 @@ mod tests {
             assert_eq!((PoolArc::count(&k), PFI_KIF_PL.nout()), (1, nout + 1));
             let other = get(w, b"tref0");
             assert!(!PoolArc::ptr_eq(&other, &k));
+            // Counted on again, the first one is left alone, and so is the other.
+            pfi_kif_ref(w, &k, what);
+            pfi_kif_unref(w, &k, what);
+            assert!(pfi_kif_find(w, b"tref0").is_some_and(|f| core::ptr::eq(f, &*other)));
+            assert_eq!((counts(w, &k), PoolArc::count(&k)), ([0; 5], 1));
             pfi_kif_unref(w, &other, PFI_KIF_REF_NONE);
         }
         assert_eq!(PFI_KIF_PL.nout(), nout);
