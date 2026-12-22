@@ -309,7 +309,6 @@ impl ProcGlue for BenchGlue {
         &SCHED
     }
 
-    fn session_hangup(_sess: &Session<Self>) {}
     fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
         f(None)
     }

@@ -99,7 +99,7 @@
 //! [`BsdThreadG`], [`BsdPgrpG`], [`BsdSessionG`], which the kernel's types dereference to, so
 //! `pr.ps_fd` names the glue's member as LZ named its own), the tables `bsd`'s processes live
 //! in ([`proc_tables`]), and the calls `kern_proc.c` makes into `bsd` (`pgsignal`,
-//! `prsignal`, `pgdelete`'s sigio and terminal, `killjobc`'s terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
+//! `prsignal`, `pgdelete`'s sigio and terminal). The names `kern_proc.rs` exported (`prfind`, `pgfind`, `tfind`,
 //! `procinit`, ...) are here, over the kernel's, with the kernel lock's witness the C's
 //! `[K]` annotation asks for.
 //!
@@ -159,7 +159,6 @@ use kernel::proc::{
 };
 
 use crate::conf::param::{MAXPROCESS, MAXTHREAD};
-use crate::kern::vfs_vops::VOP_REVOKE;
 use crate::machine::Machine;
 use crate::machine::cpu::{Cpu, curcpu};
 use crate::sys::_time::Itimerspec;
@@ -172,8 +171,6 @@ use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::time::Timespec;
 use crate::sys::timeout::Timeout;
 use crate::sys::types::{Pid, Register};
-use crate::sys::vnode::REVOKEALL;
-use crate::sys::vnode::vrele;
 
 pub use kernel::proc::inferior;
 pub use kernel::sig::{SigaltstackWord, SigvalWord};
@@ -514,26 +511,6 @@ impl ProcGlue for BsdProcGlue {
 
     fn stathz() -> i32 {
         crate::kern::kern_clock::STATHZ.load(Ordering::Relaxed)
-    }
-
-    /// `killjobc`'s controlling process: signal the foreground group, drain the controlling
-    /// terminal (`kernel::tty::session_hangup_tty`) and revoke access to it; the vnode's use
-    /// count dropped. `s_ttyp` is not zeroed: it says the session once had a controlling
-    /// terminal (for logging and informational purposes).
-    fn session_hangup(sp: &Session) {
-        if sp.ttyvp.get().is_none() {
-            return;
-        }
-        if kernel::tty::session_hangup_tty(sp) {
-            // The tty could have been revoked if we blocked.
-            if let Some(vp) = sp.ttyvp.get() {
-                let _ = VOP_REVOKE(vp, REVOKEALL);
-            }
-        }
-        let ovp = sp.ttyvp.replace(None);
-        if let Some(ovp) = ovp {
-            vrele(ovp);
-        }
     }
 
     fn with_curproc<R>(f: impl FnOnce(Option<&Proc>) -> R) -> R {

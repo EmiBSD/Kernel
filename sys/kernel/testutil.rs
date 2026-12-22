@@ -2217,7 +2217,6 @@ macro_rules! test_proc_glue {
                 static SCHED: $crate::sched::SchedTables<$name> = $crate::sched::SchedTables::new();
                 &SCHED
             }
-            fn session_hangup(_sess: &$crate::proc::Session<Self>) {}
             fn with_curproc<R>(f: impl FnOnce(Option<&$crate::proc::Thread<Self>>) -> R) -> R {
                 f(CURPROC.with(core::cell::Cell::get))
             }

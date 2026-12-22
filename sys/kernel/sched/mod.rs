@@ -2582,8 +2582,6 @@ pub(crate) mod tests {
             &SCHED
         }
 
-        fn session_hangup(_sess: &crate::proc::Session<Self>) {}
-
         fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
             hal::cpu::thread::try_with_current::<Thread<Self>, R>(|p| f(p.map(Pin::get_ref)))
         }

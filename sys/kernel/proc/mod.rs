@@ -204,7 +204,8 @@
 //! - N8.8c: `s_verauthto` is the session's own [`Timeout`], set with a counted handle to its
 //!   session when it is armed and cleared when it fires or is taken back ([`verauth_set`],
 //!   [`verauth_clear`]): no lookup of the session by address at the fire, and `SESSRELE`'s
-//!   `timeout_del` has nothing left to do.
+//!   `timeout_del` has nothing left to do. The hang-up of the session's terminal is
+//!   [`killjobc`]'s own work (the glue's `session_hangup` is gone).
 
 pub mod acct;
 pub mod cred;
@@ -244,6 +245,9 @@ use crate::assert::kpanic;
 use crate::file::FileGlue;
 use crate::file::descrip::{FdRef, Filedesc};
 use crate::file::event::{Klist, Knote, KqPools, KqRef, Kqueue};
+use crate::fs::subr::vrele;
+use crate::fs::vnode::REVOKEALL;
+use crate::fs::vops::vop_revoke;
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::resource::{LimitCache, PlimitRef, Rusage, TimespecWord, Tusage};
 use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
@@ -888,10 +892,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn stathz() -> i32 {
         100
     }
-    /// `killjobc`'s controlling-terminal part, for a session leader whose session has a
-    /// terminal vnode: the foreground group hung up, the terminal drained and revoked, the
-    /// vnode released and `s_ttyvp` cleared. It may sleep: no witness is out.
-    fn session_hangup(sess: &Session<Self>);
     /// `curproc`, lent to `f`: the thread running on this CPU (`None` before the first one,
     /// and on a host test thread that set none). The kernel's glue reads hal's
     /// (`hal::cpu::thread::try_with_current`, the thread type `kernel::sched` switches); the test
@@ -3149,8 +3149,8 @@ fn jobc_adjust<G: ProcGlue, W: Witness + ?Sized>(w: &W, pg: &Pgrp<G>, entering: 
 }
 
 /// `killjobc(pr)`: an exiting process: as a session leader, its controlling terminal's
-/// foreground group hung up and the terminal revoked (the glue: it may sleep, no witness is
-/// out), the session left without a leader; then it leaves job control.
+/// foreground group hung up and the terminal revoked ([`session_hangup`]), the session left
+/// without a leader; then it leaves job control.
 pub fn killjobc<G: ProcGlue>(pr: &ProcessRef<G>) {
     let sess = {
         let r = klock::reader();
@@ -3161,12 +3161,32 @@ pub fn killjobc<G: ProcGlue>(pr: &ProcessRef<G>) {
         }
     };
     if let Some(sp) = sess {
-        G::session_hangup(&sp);
+        session_hangup(&sp);
         sp.set_leader(None);
     }
     let r = klock::reader();
     if let Some(pg) = pr.pgrp(&r) {
         fixjobc(&r, pr, pg, false);
+    }
+}
+
+/// `killjobc`'s controlling process: signal the foreground group, drain the controlling
+/// terminal ([`crate::tty::session_hangup_tty`]) and revoke access to it, then give back the
+/// session's use count of its vnode. `s_ttyp` is not cleared: it says the session once had a
+/// controlling terminal (for logging and informational purposes). It may sleep, in the drain,
+/// the revoke and the release: no witness of the kernel lock is out.
+fn session_hangup<G: ProcGlue>(sess: &Session<G>) {
+    if sess.ttyvp.is_none() {
+        return;
+    }
+    if crate::tty::session_hangup_tty(sess)
+        // The tty could have been revoked if we blocked.
+        && let Some(vp) = sess.ttyvp.get()
+    {
+        let _ = vop_revoke(vp, REVOKEALL);
+    }
+    if let Some(ovp) = sess.ttyvp.replace(None) {
+        let _ = vrele(ovp);
     }
 }
 
@@ -3230,7 +3250,6 @@ mod tests {
             &SCHED
         }
 
-        fn session_hangup(_sess: &Session<Self>) {}
         fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R {
             f(None)
         }
