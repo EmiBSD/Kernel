@@ -462,3 +462,6 @@ metadata:
 - A test that spins keeps the machine lock for the whole session: run `cargo test` through a wrapper with a time limit; `sample <pid> 1` names the spinning function in one second (N8.5e).
 - pf's key lists put if-bound states at the head, so with `testpf::kif` (never `PFI_ALL`) the last state attached is the first found (N8.5e).
 - macOS `std` rounds a thread's stack up (16 KB asked is 28 KB, 32 is 44): a "no recursion" test adds a `black_box` pad above the call, and is tried once with the recursion put back; without that it passed both ways (N8.5b).
+- Every `stoeplitz_*` hash is 0 until the system key is drawn, so a test that compares flow hashes compares 0 with 0: call `testutil::stoeplitz_key()` first (never `stoeplitz_init`, the boot CPU's: a concurrent caller goes on without the key) and assert that a changed input changes the hash (N8.5e review).
+- A differential or round-trip test over a pure function also asserts that some answer is not the default value; equal defaults on both sides pass for ever (N8.5e review S1).
+- Mbuf code under test needs a chain fixture (`MChainBuilder`, first mbuf with no leading space, the headers cut at odd bytes), not only one mbuf with room before it (N8.5e review S6).

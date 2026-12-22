@@ -728,3 +728,5 @@ metadata:
 - `just clippy` lints `kernel`'s lib with `-D warnings`, not its tests: to see your files' lints early, `just cargo clippy -p kernel --features doubles --tests -- --cap-lints warn` and grep the paths (N8.5b).
 - `bsd` is edited only in the places the brief names, its tests included: a mirror check added to `bsd` had to be taken back out (N8.5b).
 - A wait for the machine lock polls every second (`until mkdir <lock>; do sleep 1; done`): at 60 s it lost every release to the agents that poll faster; and every run goes in one script, one hold (N8.5b).
+- Clippy of one crate whose dependency already fails: `just cargo clippy -p kernel --no-deps -- -D warnings` (host and `--target aarch64-emibsd-none-softfloat`) reaches the crate's own findings; report the dependency's (N8.5e).
+- Clippy's fix for `|p| match p { &E::A(ref x) => .. }` (drop `&` and `ref`) does not infer in a closure: write a nested `fn f(p: &E) -> Option<&T>`; `core::ptr::eq(&**h, x)` is `&raw const **h` (N8.5e).
