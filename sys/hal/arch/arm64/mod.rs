@@ -42,6 +42,8 @@ pub mod pmap;
 // The emulator exit under feature `qemu`, `hal::cpu::qemu::exit`'s (N7.boot9).
 #[cfg(feature = "qemu")]
 pub(crate) mod qemu;
+// A thread's user-visible registers (N8.9d), `hal::cpu::thread::read_regs`'s.
+pub(crate) mod process_machdep;
 // The SMCCC conduit, `hal::cpu::smccc`'s instruction (N7.2b2a).
 pub(crate) mod smccc;
 // The MMU bring-up and the secondary CPUs' entry and start, `hal::cpu::start`'s (N7.2c c1).
