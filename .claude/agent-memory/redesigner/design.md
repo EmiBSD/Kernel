@@ -574,3 +574,7 @@ metadata:
 - A C "still alive" panic in a free function becomes a newtype of the not yet shared handle (`PfiKifNew`), taken by the insert and by the free (N8.5b).
 - An "immutable" list the C still unlinks from under lock-free readers (a state's `src_nodes`): keep the item, mark it with an `AtomicBool` set under the lock's witness, make the field private and give readers one iterator that skips marked items, so no later slice can miss the mark (N8.5e).
 - Marking instead of freeing keeps the named object's pool item: check whether a limit or an ioctl counts that pool's `nout` (pf's `src-nodes` limit), and say so before the slice that writes the ioctl (N8.5e).
+- A C error that means "processed, and something more" (`ESTALE`, `ECONNRESET` of `noise_remote_encrypt`/`_decrypt`) is an `Ok` variant: `Err` keeps only the refusals, so no caller can drop a good packet (N8.4a).
+- A free list of a few fixed slots whose users are named by roles needs no list: roles are `Option<Slot>`, a free slot is one no role names, a rotation moves names and never the items (N8.4a).
+- A mutex the C nests inside another one that is always held where it is taken goes: its data joins the outer lock's (`c_mtx` in `r_keypair_mtx`); check every caller first (N8.4a).
+- A kernel type that is not valid all zero inside `bsd`'s zero-filled object is written with `addr_of_mut!(..).write(..)` in the block that already makes the first reference: no `unsafe` is added, and a constructor that can fail runs before the block (N8.4a).

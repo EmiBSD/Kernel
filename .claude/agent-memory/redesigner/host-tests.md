@@ -469,3 +469,7 @@ metadata:
 - Every `stoeplitz_*` hash is 0 until the system key is drawn, so a test that compares flow hashes compares 0 with 0: call `testutil::stoeplitz_key()` first (never `stoeplitz_init`, the boot CPU's: a concurrent caller goes on without the key) and assert that a changed input changes the hash (N8.5e review).
 - A differential or round-trip test over a pure function also asserts that some answer is not the default value; equal defaults on both sides pass for ever (N8.5e review S1).
 - Mbuf code under test needs a chain fixture (`MChainBuilder`, first mbuf with no leading space, the headers cut at odd bytes), not only one mbuf with room before it (N8.5e review S6).
+- A random-sequence property test counts what it reached (a confirmation, a refusal) over all its seeds, not per seed: one seed of 60 steps may miss an outcome with every invariant right (N8.4a).
+- Test helpers another module's tests use live in `pub(crate) mod tests`: `lz check` knows `mod tests` and `pub(crate) mod tests`, not `pub(super) mod tests` (N8.4a).
+- Before a copy of a protocol is deleted, a differential with each end on a different copy is the only test that sees a symmetric slip (a label, a KDF order); both ends on one copy always agree (N8.4a).
+- A fixture that takes the timecounter's lock but does not wind the uptime passes or fails by test order (a birthdate of 0 reads as unset): run each new test alone (`--lib -- --exact <path>`) as well as in its module, and prove such a diagnosis with the old test alone before touching the fixture (N8.4a).
