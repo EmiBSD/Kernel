@@ -24386,7 +24386,7 @@ rust = "sys/kernel/proc/exec_elf.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_elf.rs"]
 status = "redesigned"
-notes = "N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf stays unported (N8.9d)"
+notes = "N8.9b: the first command of the base segment alone is VMCMD_BASE (docs/OPENBSD_BUGS.md 642); N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf stays unported (N8.9d)"
 
 [[module.fn]]
 lz = "sys/kern/exec_elf.rs::elf_read_from"

@@ -105,6 +105,8 @@
 //! - `elf_load_file` does not `VOP_CLOSE` the interpreter, which nothing opened, and reads its
 //!   attributes into a local; the C closes it and overwrites the package's
 //!   (docs/OPENBSD_BUGS.md 644).
+//! - The first command of the base segment is the base of the relative ones; the C marks every
+//!   command of that segment `VMCMD_BASE` and counts from the last (docs/OPENBSD_BUGS.md 642).
 //!
 //! ## Redesign
 //! - The file is read through one function, [`read_at`], whole or `ENOEXEC`, into a buffer of
@@ -390,14 +392,17 @@ fn elf_load_psection<P: ProcGlue>(
 
     let offset = ph.p_offset.wrapping_sub(bdiff);
     let lsize = ph.p_filesz.wrapping_add(bdiff);
+    // The segment's first command starts where the segment does: it alone is the base.
+    let mut mark = flags & VMCMD_BASE;
     let mut push = |ev_proc, len: u64, addr: u64, offset: u64| {
+        let ev_flags = (flags & !VMCMD_BASE) | core::mem::take(&mut mark);
         vcset.push(ExecVmcmd {
             ev_proc,
             ev_len: len as usize,
             ev_addr: addr as usize,
             ev_offset: offset as usize,
             ev_prot: prot,
-            ev_flags: flags,
+            ev_flags,
         })
     };
 
@@ -1319,8 +1324,9 @@ mod tests {
     use super::testelf::{Image, Rng, dynamic_pie, fixed, mutate, note, pairs, phdr, static_pie};
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
-    use crate::proc::exec::testexec::Fx;
+    use crate::proc::exec::testexec::{Fx, nid};
     use crate::proc::exec::testimage;
+    use crate::proc::resource::RLIMIT_STACK;
 
     type T = Thread<TestGlue>;
 
@@ -1911,6 +1917,52 @@ mod tests {
             assert_eq!(check(fx.p, &whole[..len]).0, Err(ENOEXEC), "{len} bytes");
         }
         assert_eq!(check(fx.p, &whole).0, Ok(()));
+    }
+
+    /// Row 642: the segments of a program whose base segment takes two commands (here one of
+    /// the file and one of zeros) go to their distance from its start: the entry point is in
+    /// the text, the data at `ep_daddr`.
+    #[test]
+    fn the_base_segment_s_first_command_is_the_base() {
+        let fx = Fx::with_vm();
+        let mut image = static_pie();
+        image.phdrs.retain(|pp| match pp.p_type {
+            PT_GNU_RELRO | PT_OPENBSD_RANDOMIZE | PT_OPENBSD_MUTABLE => false,
+            _ => true,
+        });
+        image.phdrs[1].p_memsz = 0x4800;
+        image.phdrs[2].p_vaddr = 0x5000;
+        image.phdrs[3].p_vaddr = 0x6000;
+        // no byte of the file to copy to the host's few user pages
+        image.phdrs[3].p_filesz = 0;
+        image.e_entry = 0x5100;
+        fx.limit(RLIMIT_STACK, 0x20_0000);
+        set_contents(F, &image.bytes());
+        let mut nd = nid(fx.p, b"/f");
+        let mut pack = ExecPackage::new(b"/f").unwrap();
+        crate::proc::exec::check_exec(fx.p, &mut pack, &mut nd).unwrap();
+        let base = pack.ep_interpaddr;
+        let marks: Vec<_> = cmds(&pack)
+            .iter()
+            .map(|c| (c.0, c.1, c.5 & (VMCMD_BASE | VMCMD_RELATIVE)))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("paged", base, VMCMD_BASE),
+                ("zero", base + 0x1000, 0),
+                ("paged", 0x5000, VMCMD_RELATIVE),
+                ("zero", 0x6000, VMCMD_RELATIVE),
+            ]
+        );
+        assert_eq!(exec_process_vmcmds(fx.p, &mut pack.ep_vmcmds), Ok(()));
+        let g = fx.vm().vm_map.lock_read();
+        let prot = |at: usize| g.lookup(at).map(|e| (e.start(), e.protection()));
+        assert_eq!(pack.ep_entry, base + 0x5100);
+        assert_eq!(prot(pack.ep_entry), Some((base + 0x5000, RX)));
+        assert_eq!(pack.ep_daddr, base + 0x6000);
+        assert_eq!(prot(pack.ep_daddr), Some((base + 0x6000, RW)));
+        assert_eq!(prot(base + 0x4000).map(|(_, prot)| prot), Some(R));
     }
 
     /// Row 646: a base segment whose size wraps to nothing leaves no command, so the segments
