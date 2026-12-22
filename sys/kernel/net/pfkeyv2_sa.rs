@@ -126,9 +126,10 @@
 
 /* <CODE> */
 //! `PF_KEY`'s messages about security associations (the SA half of `net/pfkeyv2.c`): the
-//! requests that reserve, add, change, delete, flush and bundle them, over the SA database
-//! (`ip_ipsp.rs`). [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message and sends
-//! what it leaves in the [`Reply`].
+//! requests that reserve, add, change, read, delete, flush, dump and bundle them, over the SA
+//! database (`ip_ipsp.rs`). [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message
+//! and sends what it leaves in the [`Reply`]. The dump of `sysctl(2)` walks the same list of
+//! what a message tells ([`pfkeyv2_sysctl_walker`]).
 //!
 //! Upstream: sys/net/pfkeyv2.h @ 3ce1f3f79392
 //! Upstream: sys/net/pfkeyv2.c @ 3ce1f3f79392
@@ -151,7 +152,7 @@
 //!   `ENOSYS` in `sadb_msg_errno`, and nothing was changed.
 //! - The answer to a `SADB_GETSPI` says the SA is mature, though it is larval until its
 //!   `SADB_UPDATE`: the C exports an SA of its own making, all zero but the SPI
-//!   (`pfkeyv2.c:1233-1240`; docs/OPENBSD_BUGS.md row 782).
+//!   (`pfkeyv2.c:1232-1237`; docs/OPENBSD_BUGS.md row 782).
 //! - A `SADB_UPDATE` that gives a mature SA a lifetime counted from its first use does not
 //!   start its timeout when the SA was used already (`:1392`), as in the C: `tdb_addtimeouts`
 //!   arms the two that are counted from now (docs/OPENBSD_BUGS.md row 581, the user's to
@@ -163,7 +164,10 @@
 //! The parser lets some extensions into a `SADB_ADD` or a `SADB_UPDATE` that their answer may
 //! not carry (`SADB_X_EXT_REPLAY`, `X_COUNTER`): the SA is installed or changed, the
 //! `write(2)` says `EPERM` and nobody is told, here as in the C (docs/OPENBSD_BUGS.md row
-//! 781).
+//! 781). So is the answer to the `SADB_GET` of an SA bundled with a next one, whose three
+//! extensions the table does not let out (row 780). The message that ends a `SADB_DUMP`, the
+//! one numbered 0, does not come when the last SA walked is of another type than the one
+//! asked for, nor from an empty database (row 783).
 //!
 //! ## Redesign
 //! - The arms of `pfkeyv2_dosend`'s `switch` are functions of the request, the routing domain
@@ -177,6 +181,16 @@
 //! - The keys are lent from the message to the transform and copied once, into the SA's own
 //!   `SaKey`; the [`Reply`], which starts as the request, loses its key extensions before the
 //!   SA is on a table, so no path answers with them.
+//! - `pfkeyv2_get`'s two lists of the same extensions, their sizes and then their bytes, are
+//!   one, [`export_tdb`], run twice over an `ExtSink`; its callers get the message as an
+//!   `ExtWriter`, whose buffer is the caller's and wipes itself (the C's `explicit_bzero` in
+//!   each). [`GetSizer`] keeps the one size that the C's first list has of its own, a tag's.
+//! - `struct dump_state` is the walk's closure; the sequence number that the C writes into the
+//!   request's own header is written into the [`Reply`]'s, since a dump cut short by a want
+//!   of memory echoes it.
+//! - The walker of the `sysctl(2)` copies a message out in one `copyout(9)`, header and
+//!   extensions, where the C takes two: the process sees the same bytes, and after a fault
+//!   the same error.
 //! - `struct tdb *sa1`, an SA allocated to carry a `SADB_GETSPI`'s SPI into its answer, is the
 //!   extension itself, written by hand.
 //! - The bundle of `SADB_X_GRPSPIS` is `tdb_bundle` (`ip_ipsp.rs`), which gives back the
@@ -187,23 +201,31 @@ use core::sync::atomic::Ordering;
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PoolArc;
 use hal::sync::netlock::{NETLOCK, NetHeld, NetWriter};
+use hal::sync::rwlock::Witness;
+use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::{
-    SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT,
-    SADB_EXT_SA, SADB_EXT_SENSITIVITY, SADB_EXT_SPIRANGE, SADB_SASTATE_MATURE, SADB_SATYPE_AH,
-    SADB_SATYPE_ESP, SADB_SATYPE_UNSPEC, SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_REMOTE_AUTH,
-    SADB_X_EXT_UDPENCAP, SADB_X_SATYPE_IPCOMP, SADB_X_SATYPE_IPIP, SADB_X_SATYPE_TCPSIGNATURE,
-    SadbMsg, SadbSa,
+    PF_KEY_V2, SADB_DUMP, SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_EXT_IDENTITY_DST,
+    SADB_EXT_IDENTITY_SRC, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT, SADB_EXT_SA,
+    SADB_EXT_SENSITIVITY, SADB_EXT_SPIRANGE, SADB_SASTATE_MATURE, SADB_SATYPE_AH, SADB_SATYPE_ESP,
+    SADB_SATYPE_UNSPEC, SADB_X_EXT_DST2, SADB_X_EXT_LOCAL_AUTH, SADB_X_EXT_REMOTE_AUTH,
+    SADB_X_EXT_TAG, SADB_X_EXT_UDPENCAP, SADB_X_SATYPE_IPCOMP, SADB_X_SATYPE_IPIP,
+    SADB_X_SATYPE_TCPSIGNATURE, SadbMsg, SadbSa,
 };
+use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP, IPPROTO_TCP};
-use sysdefs::netinet::ip_ipsp::{SockaddrUnion, TDBF_INVALID, XF_ESP, XF_IP4, XF_TCPSIGNATURE};
+use sysdefs::netinet::ip_ipsp::{
+    IPSP_IPSEC_USE, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, XF_ESP, XF_IP4, XF_TCPSIGNATURE,
+};
 
 use super::ipsec_hooks::{ESP_ENABLE, UDPENCAP_ENABLE};
-use super::pfkeyv2::Reply;
+use super::pfkeyv2::{Mode, Pkpcb, Reply, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
-    ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, import_address, import_flow, import_identities,
-    import_iface, import_key, import_lifetime, import_rdomain, import_sa, import_tag, import_tap,
-    import_udpencap, put, sunion_of,
+    ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_counter, export_flow,
+    export_identities, export_iface, export_key, export_lifetime, export_mtu, export_rdomain,
+    export_replay, export_sa, export_satype, export_tag, export_tap, export_udpencap,
+    import_address, import_flow, import_identities, import_iface, import_key, import_lifetime,
+    import_rdomain, import_sa, import_tag, import_tap, import_udpencap, put, sunion_of,
 };
 use super::pfkeyv2_parsemessage::{
     AddrSlot, AddressExt, BITMAP_X_FLOW, Headers, KeySlot, LifetimeSlot, ProtocolSlot, SaSlot,
@@ -212,8 +234,9 @@ use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::netinet::ip_ipsp::{
     IpsecInit, Tdb, gettdb, puttdb, reserve_spi, tdb_addtimeouts, tdb_alloc, tdb_bundle,
-    tdb_delete, tdb_init, tdb_readdress, tdb_walk,
+    tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_walk,
 };
+use crate::proc::ProcGlue;
 
 /// The lifetimes a request sets, in the C's order.
 const LIFETIMES: [LifetimeSlot; 3] = [
@@ -221,6 +244,42 @@ const LIFETIMES: [LifetimeSlot; 3] = [
     LifetimeSlot::Soft,
     LifetimeSlot::Hard,
 ];
+
+/// The size of [`pfkeyv2_get`]'s buffer: [`ExtSizer`]'s, but a tag counts as one of the
+/// longest name whatever its own (`pfkeyv2.c:838`). The `sysctl(2)` that asks how much room a
+/// dump needs is told this one.
+struct GetSizer(ExtSizer);
+
+impl ExtSink for GetSizer {
+    fn ext(&mut self, t: u16, fixed: &[u8], tail: &[&[u8]]) -> Result<(), Errno> {
+        if t == SADB_X_EXT_TAG {
+            return self.0.ext(t, fixed, &[&[0; PF_TAG_NAME_SIZE]]);
+        }
+        self.0.ext(t, fixed, tail)
+    }
+}
+
+/// `struct pfkeyv2_sysctl_walk`: how far the dump that a `sysctl(2)` asked for got.
+pub struct SysctlWalk {
+    /// `w_where`: the user address that the next message goes to; 0 to count alone.
+    pub w_where: usize,
+    /// `w_len`: the room left there; without one, the room the messages need so far.
+    pub w_len: usize,
+    /// `w_satype`: the type of the SAs wanted, `SADB_SATYPE_UNSPEC` for every one.
+    pub w_satype: u8,
+}
+
+impl SysctlWalk {
+    /// The next message copied out whole, or `ENOMEM` and nothing written when the room left
+    /// is less.
+    pub(super) fn copyout(&mut self, message: &[u8]) -> Result<(), Errno> {
+        let left = self.w_len.checked_sub(message.len()).ok_or(Errno::ENOMEM)?;
+        UserPtr::<u8>::new(self.w_where).copyout_slice(message)?;
+        self.w_where += message.len();
+        self.w_len = left;
+        Ok(())
+    }
+}
 
 /// `f` with the net lock written (`NET_LOCK()` .. `NET_UNLOCK()`).
 fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
@@ -242,6 +301,129 @@ pub const fn sadb_x_getsproto(satype: u8) -> u8 {
         _ => IPPROTO_IPIP,
     };
     proto as u8
+}
+
+/// All that a message tells of `tdb`, keys included, and of `onext`, the SA bundled after it:
+/// the one list that [`pfkeyv2_get`] sizes and writes, in the C's order. `EINVAL` for an SA
+/// whose flow is of no family.
+fn export_tdb<S: ExtSink, W: Witness + ?Sized>(
+    s: &mut S,
+    net: &W,
+    tdb: &Tdb,
+    onext: Option<&Tdb>,
+) -> Result<(), Errno> {
+    let n = tdb.n.get(net);
+    export_sa(s, net, tdb, SaSlot::Sa)?;
+
+    // Lifetimes where applicable: the values count, not whether the SA checks them.
+    export_lifetime(s, net, tdb, LifetimeSlot::Current)?;
+    if n.tdb_soft_allocations != 0
+        || n.tdb_soft_bytes != 0
+        || n.tdb_soft_first_use != 0
+        || n.tdb_soft_timeout != 0
+    {
+        export_lifetime(s, net, tdb, LifetimeSlot::Soft)?;
+    }
+    if n.tdb_exp_allocations != 0
+        || n.tdb_exp_bytes != 0
+        || n.tdb_exp_first_use != 0
+        || n.tdb_exp_timeout != 0
+    {
+        export_lifetime(s, net, tdb, LifetimeSlot::Hard)?;
+    }
+    if tdb.tdb_last_used.load(Ordering::Relaxed) != 0 {
+        export_lifetime(s, net, tdb, LifetimeSlot::LastUse)?;
+    }
+
+    export_address(s, SADB_EXT_ADDRESS_SRC, &n.tdb_src)?;
+    export_address(s, SADB_EXT_ADDRESS_DST, &n.tdb_dst)?;
+    if let Some(ids) = &n.tdb_ids {
+        export_identities(s, ids, n.tdb_ids_swapped)?;
+    }
+    if n.tdb_amxkey.is_some() {
+        export_key(s, net, tdb, KeySlot::Auth)?;
+    }
+    if n.tdb_emxkey.is_some() {
+        export_key(s, net, tdb, KeySlot::Encrypt)?;
+    }
+    if n.tdb_filter.sen_type() != 0 {
+        export_flow(s, IPSP_IPSEC_USE, &n.tdb_filter, &n.tdb_filtermask)?;
+    }
+
+    if let Some(onext) = onext {
+        export_sa(s, net, onext, SaSlot::Sa2)?;
+        export_address(s, SADB_X_EXT_DST2, &onext.n.get(net).tdb_dst)?;
+        export_satype(s, net, onext)?;
+    }
+
+    if n.tdb_udpencap_port != 0 {
+        export_udpencap(s, net, tdb)?;
+    }
+    export_replay(s, tdb)?;
+    if tdb.tdb_mtu.load(Ordering::Relaxed) > 0 {
+        export_mtu(s, tdb)?;
+    }
+    if tdb.tdb_rdomain != n.tdb_rdomain_post {
+        export_rdomain(s, net, tdb)?;
+    }
+    if n.tdb_tag() != 0 {
+        export_tag(s, net, tdb)?;
+    }
+    if n.tdb_tap != 0 {
+        export_tap(s, net, tdb)?;
+    }
+    if tdb.has_flags(TDBF_IFACE) {
+        export_iface(s, net, tdb)?;
+    }
+    export_counter(s, tdb)
+}
+
+/// `pfkeyv2_get(tdb, headers, buffer, ..)`: all the information contained in `tdb`, keys
+/// included, in `buffer`, which the caller keeps for as long as it reads the message and whose
+/// drop wipes it. `ENOMEM` without the memory.
+///
+/// The exclusive net lock keeps what is exported still between the two passes; an SA that
+/// changed all the same could not write past the buffer (`ENOBUFS`).
+fn pfkeyv2_get<'b>(
+    net: &NetWriter<'_>,
+    tdb: &Tdb,
+    buffer: &'b mut Option<PfkeyBuf>,
+) -> Result<ExtWriter<'b>, Errno> {
+    let onext = tdb_onext(tdb);
+
+    // Find how much space we need.
+    let mut size = GetSizer(ExtSizer::new());
+    export_tdb(&mut size, net, tdb, onext.as_deref())?;
+
+    let buffer = buffer.insert(PfkeyBuf::new(size.0.total(), M_NOWAIT)?);
+    let mut out = ExtWriter::new(buffer)?;
+    export_tdb(&mut out, net, tdb, onext.as_deref())?;
+    Ok(out)
+}
+
+/// `pfkeyv2_dump_walker(tdb, state, last)`: `tdb` sent to the socket `kp` when it is of the
+/// type the request `reply` asks for (0: any), numbered as the request, but for the last SA of
+/// the walk, whose message says 0.
+fn pfkeyv2_dump_walker<G: ProcGlue>(
+    net: &NetWriter<'_>,
+    tdb: &Tdb,
+    kp: &Pkpcb<G>,
+    reply: &mut Reply<'_>,
+    last: bool,
+) -> Result<(), Errno> {
+    // If no satype was specified, dump all TDBs.
+    let satype = reply.msg.sadb_msg_satype;
+    if satype != SADB_SATYPE_UNSPEC && tdb.n.get(net).tdb_satype != satype {
+        return Ok(());
+    }
+
+    let mut buffer = None;
+    let out = pfkeyv2_get(net, tdb, &mut buffer)?;
+    if last {
+        reply.msg.sadb_msg_seq = 0;
+    }
+    let sa = Reply::of(&out.finish(&reply.msg));
+    pfkeyv2_sendmessage(&sa, &Mode::Unicast(kp), tdb.tdb_rdomain)
 }
 
 /// `pfkeyv2_get_proto_alg(satype, sproto, alg)`: the IPsec protocol and the transform (`XF_*`)
@@ -563,6 +745,21 @@ pub(super) fn pfkeyv2_delete(request: &Headers<'_>, rdomain: u32) -> Result<(), 
     })
 }
 
+/// `SADB_GET`: the answer tells all of the SA, its keys too; `ESRCH` when there is none.
+pub(super) fn pfkeyv2_get_sa<'a>(
+    request: &Headers<'a>,
+    rdomain: u32,
+    reply: &mut Reply<'a>,
+    freeme: &'a mut Option<PfkeyBuf>,
+) -> Result<(), Errno> {
+    net_locked(|net| {
+        let tdb = find_requested(net, request, rdomain)?.ok_or(Errno::ESRCH)?;
+        let out = pfkeyv2_get(net, &tdb, freeme)?;
+        reply.take(&out.finish(&SadbMsg::default()));
+        Ok(())
+    })
+}
+
 /// `SADB_FLUSH`: deletes the SAs of type `satype` of `rdomain`, and for `SADB_SATYPE_UNSPEC`
 /// its policies and then every SA; `EINVAL` for a type that has none.
 pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
@@ -595,6 +792,22 @@ fn pfkeyv2_sa_flush(net: &NetWriter<'_>, tdb: &Tdb, satype: u8) {
     }
 }
 
+/// `SADB_DUMP`: every SA of `rdomain`, or those of the request's type, each in a message of
+/// its own to the socket `kp` alone, and then no answer. A failure stops it, the messages sent
+/// so far staying sent; the request in `reply` is then answered as any other (`ENOMEM`: with
+/// itself).
+pub(super) fn pfkeyv2_dump<G: ProcGlue>(
+    kp: &Pkpcb<G>,
+    rdomain: u32,
+    reply: &mut Reply<'_>,
+) -> Result<(), Errno> {
+    net_locked(|net| {
+        tdb_walk(net, rdomain, |net, tdb, last| {
+            pfkeyv2_dump_walker(net, tdb, kp, reply, last)
+        })
+    })
+}
+
 /// `SADB_X_GRPSPIS`: bundles two SAs, the second to be applied after the first on output. The
 /// second is looked up in the message's second routing domain, when it names them. `ESRCH`
 /// without either, or when the first comes after the second already.
@@ -613,6 +826,36 @@ pub(super) fn pfkeyv2_grpspis(request: &Headers<'_>, rdomain: u32) -> Result<(),
         tdb_bundle(net, &tdb1, &tdb2)
     })
 }
+/// `pfkeyv2_sysctl_walker(tdb, w, last)`: one SA of `net.key.sadb_dump`, for [`tdb_walk`]: its
+/// message copied out, the extensions in the order [`pfkeyv2_get`] writes them, or its size
+/// added when the `sysctl(2)` only asks how much room it needs. `ENOMEM` when it does not fit.
+pub fn pfkeyv2_sysctl_walker(
+    net: &NetWriter<'_>,
+    tdb: &Tdb,
+    w: &mut SysctlWalk,
+) -> Result<(), Errno> {
+    let satype = tdb.n.get(net).tdb_satype;
+    if w.w_satype != SADB_SATYPE_UNSPEC && w.w_satype != satype {
+        return Ok(());
+    }
+
+    if w.w_where == 0 {
+        let mut size = GetSizer(ExtSizer::new());
+        export_tdb(&mut size, net, tdb, tdb_onext(tdb).as_deref())?;
+        w.w_len += size.0.total();
+        return Ok(());
+    }
+
+    let msg = SadbMsg {
+        sadb_msg_version: PF_KEY_V2,
+        sadb_msg_type: SADB_DUMP,
+        sadb_msg_satype: satype,
+        ..SadbMsg::default()
+    };
+    let mut buffer = None;
+    let out = pfkeyv2_get(net, tdb, &mut buffer)?;
+    w.copyout(out.finish(&msg).bytes())
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -628,26 +871,28 @@ mod tests {
 
     use sysdefs::base::endian::htonl;
     use sysdefs::net::pfkeyv2::{
-        SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_PROXY, SADB_EXT_ADDRESS_SRC,
-        SADB_EXT_LIFETIME_CURRENT, SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_FLUSH,
-        SADB_GETSPI, SADB_IDENTTYPE_FQDN, SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_DST_FLOW,
-        SADB_X_EXT_DST_MASK, SADB_X_EXT_DST2, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE,
-        SADB_X_EXT_PROTOCOL, SADB_X_EXT_RDOMAIN, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2,
-        SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SADB_X_EXT_TAG, SADB_X_EXT_TAP, SADB_X_GRPSPIS,
-        SadbAddress, SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXIface,
-        SadbXRdomain, SadbXTag, SadbXTap, SadbXUdpencap,
+        SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_PROXY, SADB_EXT_LIFETIME_CURRENT,
+        SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_FLUSH, SADB_GET, SADB_GETSPI,
+        SADB_IDENTTYPE_FQDN, SADB_SASTATE_LARVAL, SADB_UPDATE, SADB_X_EXT_DST_FLOW,
+        SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_PROTOCOL,
+        SADB_X_EXT_RDOMAIN, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW,
+        SADB_X_EXT_SRC_MASK, SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAddress,
+        SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXIface, SadbXRdomain,
+        SadbXTag, SadbXTap, SadbXUdpencap,
     };
-    use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
-    use sysdefs::netinet::ip_ipsp::{SENT_IP4, TDBF_IFACE, TDBF_TIMER};
+    use sysdefs::netinet::ip_ipsp::{
+        SENT_IP4, TDBF_SOFT_BYTES, TDBF_TIMER, TDBF_TUNNELING, TdbCounters,
+    };
 
-    use super::super::pfkeyv2::tests::{Fix, drain, header};
+    use super::super::pfkeyv2::tests::{Fix, drain, header, wrap};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::*;
+    use crate::crypto::xform::{auth_hash_hmac_sha2_256_128, enc_xform_aes};
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
     use crate::net::unix::tests::{So, send};
     use crate::netinet::ip_ipsp::testipsec::su;
-    use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_onext, tdb_test_reset};
-    use crate::testutil::fail_pages;
+    use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_set_tag, tdb_test_reset, tdbstat_add};
+    use crate::testutil::{fail_pages, user_bytes};
 
     const A: u32 = 0x0a00_0001;
     const B: u32 = 0x0a00_0002;
@@ -1491,6 +1736,418 @@ mod tests {
         p.refused(udpencap(add(&p, ESP, 0x1001)), Errno::EINVAL);
         UDPENCAP_ENABLE.store(on, Ordering::Relaxed);
         drop(tdb);
+        empty(0);
+        p.done();
+    }
+
+    /// Where the dumps of `net.key` go in the double's user memory: bpf(4)'s tests' range,
+    /// under the memory lock that the fixture holds too.
+    const UDUMP: usize = crate::testutil::USER_BASE + 0x2_8000;
+    /// `SADB_X_AALG_SHA2_256`, `SADB_X_EALG_AES`.
+    const ALGS: [u8; 2] = [5, 12];
+
+    /// An SA `spi` of type ESP to `dst` with everything a message may tell of it but
+    /// identities and a flow ([`an_added_sa_is_told_back`]).
+    fn put_full(spi: u32, dst: u32, tag: u16) -> PoolArc<Tdb> {
+        let tdb = put_sa(0, ESP, spi, dst);
+        net_locked(|net| {
+            {
+                let mut g = tdb.lock();
+                g.tdb_rpl = 0x1111_2222_3333;
+                // SADB_X_SAFLAGS_TUNNEL is 0x4.
+                g.set_flags(TDBF_IFACE | TDBF_TUNNELING | TDBF_SOFT_BYTES | TDBF_TIMER);
+            }
+            tdb.tdb_cur_allocations.store(3, Ordering::Relaxed);
+            tdb.tdb_cur_bytes.store(1 << 33, Ordering::Relaxed);
+            tdb.tdb_first_use.store(1_600_000_100, Ordering::Relaxed);
+            tdb.tdb_last_used.store(1_700_000_001, Ordering::Relaxed);
+            tdb.tdb_mtu.store(1280, Ordering::Relaxed);
+            tdbstat_add(&tdb, TdbCounters::TdbIpackets, 2);
+            tdbstat_add(&tdb, TdbCounters::TdbOdrops, 9);
+            tdb_set_tag(net, &tdb, tag);
+            let n = tdb.n.get_mut(net);
+            n.tdb_established = 1_600_000_000;
+            n.tdb_wnd = 64;
+            n.tdb_soft_bytes = 1 << 40;
+            // A bound that the SA does not check is told as 0.
+            n.tdb_soft_timeout = 77;
+            n.tdb_exp_timeout = 3600;
+            n.tdb_authalgxform = Some(&auth_hash_hmac_sha2_256_128);
+            n.tdb_encalgxform = Some(&enc_xform_aes);
+            n.tdb_amxkey = SaKey::new(&[0x61; 32], M_NOWAIT);
+            n.tdb_emxkey = SaKey::new(&[0x62; 20], M_NOWAIT);
+            n.tdb_udpencap_port = 4500u16.to_be();
+            n.tdb_rdomain_post = 1;
+            n.tdb_tap = 7;
+            n.tdb_iface = 8;
+            n.tdb_iface_dir = 1;
+        });
+        tdb
+    }
+
+    /// A lifetime extension of a message.
+    fn lt_ext(t: u16, allocations: u32, [bytes, addtime, usetime]: [u64; 3]) -> Vec<u8> {
+        ext(
+            t,
+            &[
+                &allocations.to_ne_bytes(),
+                &bytes.to_ne_bytes(),
+                &addtime.to_ne_bytes(),
+                &usetime.to_ne_bytes(),
+            ],
+        )
+    }
+
+    fn replay_ext(count: u64) -> Vec<u8> {
+        ext(39, &[&[0; 4], &count.to_ne_bytes()])
+    }
+
+    /// The counters' extension: packets in, and packets dropped on output.
+    fn counter_ext(ipackets: u64, odrops: u64) -> Vec<u8> {
+        let mut c = [0; 8];
+        c[0] = ipackets;
+        c[5] = odrops;
+        let c: Vec<u8> = c.iter().flat_map(|v: &u64| v.to_ne_bytes()).collect();
+        ext(36, &[&[0; 4], &c])
+    }
+
+    /// The extensions of [`put_full`]'s SA in the order [`pfkeyv2_get`] writes them, with the
+    /// tag `web`: numbers and layouts of `net/pfkeyv2.h`.
+    fn full_exts(spi: u32, dst: u32) -> Vec<Vec<u8>> {
+        vec![
+            sa_ext(1, spi, [64, 1, ALGS[0], ALGS[1]], 0x4),
+            lt_ext(2, 3, [1 << 33, 1_600_000_000, 1_600_000_100]),
+            lt_ext(4, 0, [1 << 40, 0, 0]),
+            lt_ext(3, 0, [0, 3600, 0]),
+            lt_ext(32, 0, [0, 0, 1_700_000_001]),
+            addr_ext(5, A),
+            addr_ext(6, dst),
+            ext(8, &[&256u16.to_ne_bytes(), &[0; 2], &[0x61; 32]]),
+            ext(9, &[&160u16.to_ne_bytes(), &[0; 2], &[0x62; 20], &[0; 4]]),
+            ext(31, &[&4500u16.to_be_bytes(), &[0; 2]]),
+            replay_ext(0x1111_2222_3333),
+            ext(38, &[&1280u32.to_ne_bytes()]),
+            ext(37, &[&0u16.to_ne_bytes(), &1u16.to_ne_bytes()]),
+            ext(33, &[&4u32.to_ne_bytes(), b"web\0", &[0; 4]]),
+            ext(34, &[&7u32.to_ne_bytes()]),
+            ext(40, &[&8u32.to_ne_bytes(), &[1], &[0; 7]]),
+            counter_ext(2, 9),
+        ]
+    }
+
+    /// The extensions of an SA that [`put_sa`] made.
+    fn plain_exts(spi: u32, dst: u32) -> Vec<Vec<u8>> {
+        vec![
+            sa_ext(1, spi, [0, 1, 0, 0], 0),
+            lt_ext(2, 0, [0; 3]),
+            addr_ext(5, A),
+            addr_ext(6, dst),
+            replay_ext(0),
+            counter_ext(0, 0),
+        ]
+    }
+
+    /// In the order of their types, as a message to a socket has them.
+    fn by_type(mut exts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        exts.sort_by_key(|e| u16::from_ne_bytes([e[2], e[3]]));
+        exts
+    }
+
+    /// The tag `name` of pf's, with a reference.
+    fn pf_tag(name: &[u8]) -> u16 {
+        let mut n = [0; PF_TAG_NAME_SIZE];
+        n[..name.len()].copy_from_slice(name);
+        pf_tagname2tag(&n, true)
+    }
+
+    fn get(p: &Proc, satype: u8, spi: u32, dst: u32) -> Builder {
+        let b = sa(p.msg(SADB_GET, satype), SADB_EXT_SA, spi);
+        addr(b, SADB_EXT_ADDRESS_DST, dst)
+    }
+
+    /// `SADB_GET`: every byte of the answer, against the C's structures.
+    #[test]
+    fn a_get_tells_all_of_an_sa() {
+        let p = Proc::new();
+        let _tags = pf_tag_test_setup();
+        let out = TDB_POOL.nout();
+        let gone = p.answer(SADB_GET, E_SRCH, ESP, &[]);
+        p.answered(get(&p, ESP, 0x1000, B), gone.clone());
+
+        let full = put_full(0x1000, B, pf_tag(b"web"));
+        let want = p.answer(SADB_GET, 0, ESP, &by_type(full_exts(0x1000, B)));
+        p.answered(get(&p, ESP, 0x1000, B), want.clone());
+        // The C sends the keys to every socket of the domain (docs/OPENBSD_BUGS.md row 615).
+        let other = p.f.open(0);
+        p.answered(get(&p, ESP, 0x1000, B), want);
+        assert_eq!(drain(&p.f, &other).len(), 1);
+
+        // What is not there is not told.
+        drop(put_sa(0, TCP, 0x1000, B));
+        let plain = by_type(plain_exts(0x1000, B));
+        p.answered(get(&p, TCP, 0x1000, B), p.answer(SADB_GET, 0, TCP, &plain));
+        // What the message said and the SA does not stays in the answer: its two domains.
+        drop(put_sa(1, TCP, 0x1000, C));
+        let mut far = plain_exts(0x1000, C);
+        far.push(ext(37, &[&1u16.to_ne_bytes(), &3u16.to_ne_bytes()]));
+        p.answered(
+            rdomain(get(&p, TCP, 0x1000, C), 1, 3),
+            p.answer(SADB_GET, 0, TCP, &by_type(far)),
+        );
+        drain(&p.f, &other);
+
+        // No memory for the answer, then a flow of no family: the write's own error.
+        fail_pages(1, 1);
+        p.refused(get(&p, ESP, 0x1000, B), Errno::ENOMEM);
+        fail_pages(0, 0);
+        net_locked(|net| full.n.get_mut(net).tdb_filter.set_sen_type(77));
+        p.refused(get(&p, ESP, 0x1000, B), Errno::EINVAL);
+        net_locked(|net| full.n.get_mut(net).tdb_filter.set_sen_type(0));
+
+        // An SA bundled with another is told to nobody: its answer has three extensions that
+        // the C's own table does not let out (docs/OPENBSD_BUGS.md row 780).
+        let next = put_sa(0, ESP, 0x1001, B);
+        net_locked(|net| tdb_bundle(net, &full, &next)).expect("a bundle");
+        p.refused(get(&p, ESP, 0x1000, B), Errno::EPERM);
+        p.answered(
+            get(&p, ESP, 0x1001, B),
+            p.answer(SADB_GET, 0, ESP, &by_type(plain_exts(0x1001, B))),
+        );
+        // Deleted, it is not found any more.
+        drop((full, next));
+        empty(0);
+        empty(1);
+        drain(&p.f, &other);
+        p.answered(get(&p, ESP, 0x1000, B), gone);
+        assert_eq!(TDB_POOL.nout(), out);
+        let Proc { f, so } = p;
+        drain(&f, &other);
+        f.done(vec![so, other]);
+    }
+
+    /// What a `SADB_ADD` said comes back in the answer to a `SADB_GET`, keys, identities and
+    /// the masked flow with it.
+    #[test]
+    fn an_added_sa_is_told_back() {
+        let p = Proc::new();
+        let b = sa(p.msg(SADB_ADD, TCP), SADB_EXT_SA, 0x1000);
+        let b = lifetime(b, SADB_EXT_LIFETIME_CURRENT, [3, 5, 1_600_000_000, 0]);
+        let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 1 << 33, 3600, 0]);
+        let b = lifetime(b, SADB_EXT_LIFETIME_SOFT, [7, 0, 0, 60]);
+        let b = addr(addr(b, SADB_EXT_ADDRESS_SRC, A), SADB_EXT_ADDRESS_DST, B);
+        let b = key(b, SADB_EXT_KEY_AUTH, b"a secret");
+        let m = flow(identities(b, b"left\0", b"right\0"), 0).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        let told = drain(&p.f, &p.so).remove(0);
+
+        // The ADD's own answer, the keys and what every SA has added.
+        let mut want: Vec<Vec<u8>> = Vec::new();
+        let mut rest = &told[16..];
+        while !rest.is_empty() {
+            let len = 8 * usize::from(u16::from_ne_bytes([rest[0], rest[1]]));
+            let (e, after) = rest.split_at(len);
+            want.push(e.to_vec());
+            rest = after;
+        }
+        want.push(ext(8, &[&64u16.to_ne_bytes(), &[0; 2], b"a secret"]));
+        want.push(replay_ext(0));
+        want.push(counter_ext(0, 0));
+        p.answered(
+            get(&p, TCP, 0x1000, B),
+            p.answer(SADB_GET, 0, TCP, &by_type(want)),
+        );
+        empty(0);
+        tdb_test_reset();
+        p.done();
+    }
+
+    /// The SPIs of the SAs on the tables of domain 0, in the order a walk meets them.
+    fn walked() -> Vec<u32> {
+        let mut v = Vec::new();
+        net_locked(|net| {
+            tdb_walk(net, 0, |net, tdb, _| {
+                v.push(u32::from_be(tdb.n.get(net).tdb_spi));
+                Ok(())
+            })
+        })
+        .expect("a walk that refuses nothing");
+        v
+    }
+
+    /// `SADB_DUMP`: a message for each SA, to the socket that asked and, wrapped, to the
+    /// promiscuous ones; no answer of its own.
+    #[test]
+    fn a_dump_sends_an_sa_a_message() {
+        let p = Proc::new();
+        let _tags = pf_tag_test_setup();
+        let (other, promisc) = (p.f.open(0), p.f.open(0));
+        let on = p.msg(SADB_X_PROMISC, 1).build();
+        assert_eq!(send(p.f.p, &promisc, &on, 0), Ok(16));
+        let quiet = || {
+            for so in [&p.so, &other, &promisc] {
+                drain(&p.f, so);
+            }
+        };
+        quiet();
+        let pid = p.f.p.process().ps_pid.cast_unsigned();
+        let dump = |satype: u8| {
+            let m = p.msg(SADB_DUMP, satype).build();
+            assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(16));
+            let got = drain(&p.f, &p.so);
+            assert!(drain(&p.f, &other).is_empty());
+            // The request, then each message, wrapped with number 0.
+            let mut wrapped = vec![wrap(&m, pid)];
+            wrapped.extend(got.iter().map(|g| wrap(g, 0)));
+            assert_eq!(drain(&p.f, &promisc), wrapped);
+            p.f.no_buffers();
+            got
+        };
+        // An empty database says nothing (docs/OPENBSD_BUGS.md row 783).
+        assert!(dump(0).is_empty());
+
+        drop(put_full(0x1000, B, pf_tag(b"web")));
+        for (satype, spi) in [(ESP, 0x1001), (TCP, 0x1002), (TCP, 0x1003)] {
+            drop(put_sa(0, satype, spi, B));
+        }
+        drop(put_sa(1, ESP, 0x1004, B));
+        // The answer to the request for `satype`: the SAs in the walk's order, each numbered
+        // as the request but the walk's last one. The messages carry the request's type.
+        let want = |satype: u8, keep: &dyn Fn(u32) -> bool| {
+            let order = walked();
+            let last = order.last().copied();
+            let kept = order.iter().filter(|spi| keep(**spi));
+            kept.map(|&spi| {
+                let exts = by_type(if spi == 0x1000 {
+                    full_exts(spi, B)
+                } else {
+                    plain_exts(spi, B)
+                });
+                let len = 16 + exts.iter().map(Vec::len).sum::<usize>();
+                let seq = if Some(spi) == last { 0 } else { 7 };
+                let mut v = header(SADB_DUMP, 0, satype, len, seq, pid);
+                v.extend(exts.concat());
+                v
+            })
+            .collect::<Vec<_>>()
+        };
+        let all = dump(0);
+        assert_eq!(all, want(0, &|_| true));
+        assert_eq!(all.len(), 4);
+        // Of one type: the mark of the end is lost when the walk ends with another's SA (row
+        // 783 too).
+        assert_eq!(dump(ESP), want(ESP, &|spi| spi < 0x1002));
+        assert_eq!(dump(TCP), want(TCP, &|spi| spi >= 0x1002));
+        assert!(dump(9).is_empty());
+
+        // Short of memory the dump stops where it is, and the request is echoed to every
+        // socket; the write says ENOMEM only when it was its own buffer.
+        let m = p.msg(SADB_DUMP, 0).build();
+        let mut stopped = 0;
+        for skip in 0.. {
+            fail_pages(skip, 1);
+            let r = send(p.f.p, &p.so, &m, 0);
+            fail_pages(0, 0);
+            let mut got = drain(&p.f, &p.so);
+            quiet();
+            p.f.no_buffers();
+            if r.is_err() {
+                assert_eq!(r, Err(Errno::ENOMEM));
+                assert!(got.is_empty(), "{skip}");
+                continue;
+            }
+            if got == all {
+                break;
+            }
+            stopped += 1;
+            let echo = got.pop().expect("the echo");
+            assert_eq!(echo.len(), 16, "{skip}");
+            assert!(echo == m || without_seq(&echo) == without_seq(&m));
+            assert_eq!(got, all[..got.len()], "{skip}");
+        }
+        assert!(stopped > 0, "no allocation of the dump failed");
+
+        // An SA that cannot be told ends the dump with its error.
+        net_locked(|net| {
+            tdb_walk(net, 0, |net, tdb, _| {
+                tdb.n.get_mut(net).tdb_filter.set_sen_type(77);
+                Ok(())
+            })
+        })
+        .expect("a walk that refuses nothing");
+        p.refused(p.msg(SADB_DUMP, 0), Errno::EINVAL);
+        quiet();
+        empty(0);
+        empty(1);
+        let Proc { f, so } = p;
+        f.done(vec![so, other, promisc]);
+    }
+
+    /// `m` with its number 0.
+    fn without_seq(m: &[u8]) -> Vec<u8> {
+        let mut v = m.to_vec();
+        v[8..12].fill(0);
+        v
+    }
+
+    /// `net.key.sadb_dump`'s walk: the size asked first, then the messages whole and in the
+    /// order the C lays them out, or `ENOMEM` and not a byte of the one that does not fit.
+    #[test]
+    fn the_sysctl_s_walk_copies_whole_messages() {
+        let p = Proc::new();
+        let _tags = pf_tag_test_setup();
+        let walk = |w_where: usize, w_len: usize, w_satype: u8| {
+            let mut w = SysctlWalk {
+                w_where,
+                w_len,
+                w_satype,
+            };
+            let r = net_locked(|net| {
+                tdb_walk(net, 0, |net, tdb, _| {
+                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
+                })
+            });
+            (r, w.w_where, w.w_len)
+        };
+        assert_eq!(walk(0, 0, 0), (Ok(()), 0, 0));
+        drop(put_full(0x1000, B, pf_tag(b"web")));
+        drop(put_sa(0, TCP, 0x1001, B));
+        let message = |satype: u8, exts: &[Vec<u8>]| {
+            let exts = exts.concat();
+            let mut v = header(SADB_DUMP, 0, satype, 16 + exts.len(), 0, 0);
+            v.extend(exts);
+            v
+        };
+        let full = message(ESP, &full_exts(0x1000, B));
+        let plain = message(TCP, &plain_exts(0x1001, B));
+
+        // The tag counts as the longest: 72 bytes for the 16 of `web`.
+        assert_eq!(walk(0, 0, ESP), (Ok(()), 0, full.len() + 72 - 16));
+        assert_eq!(walk(0, 0, TCP), (Ok(()), 0, plain.len()));
+        let both = full.len() + plain.len();
+        assert_eq!(walk(0, 0, 0), (Ok(()), 0, both + 72 - 16));
+
+        for (satype, m) in [(ESP, &full), (TCP, &plain)] {
+            assert_eq!(
+                walk(UDUMP, m.len() + 3, satype),
+                (Ok(()), UDUMP + m.len(), 3)
+            );
+            assert_eq!(user_bytes(UDUMP, m.len()), Some(m.clone()));
+            // A byte short: nothing is written.
+            let room = vec![0xaa; m.len()];
+            assert_eq!(UserPtr::<u8>::new(UDUMP).copyout_slice(&room), Ok(()));
+            assert_eq!(
+                walk(UDUMP, m.len() - 1, satype),
+                (Err(Errno::ENOMEM), UDUMP, m.len() - 1)
+            );
+            assert_eq!(user_bytes(UDUMP, m.len()), Some(room));
+        }
+        assert_eq!(walk(UDUMP, both, 0), (Ok(()), UDUMP + both, 0));
+        let first = walked()[0] == 0x1000;
+        let want = if first { [full, plain] } else { [plain, full] };
+        assert_eq!(user_bytes(UDUMP, both), Some(want.concat()));
+        // An address that is not the process's.
+        assert_eq!(walk(8, both, 0), (Err(Errno::EFAULT), 8, both));
+        p.f.no_buffers();
         empty(0);
         p.done();
     }

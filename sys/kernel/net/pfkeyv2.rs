@@ -152,10 +152,9 @@
 //!   wiped, as in the C.
 //! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
 //!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
-//! - Not here yet, each a visible `unported!`: `SADB_GET` and `DUMP` (the next commit of
-//!   N8.6d's run B), the messages about policies (`SADB_X_ADDFLOW`, `X_DELFLOW`,
-//!   `X_ASKPOLICY`) and `pfkeyv2_sysctl` (its run C). Such a message is answered with
-//!   `ENOSYS` in `sadb_msg_errno`.
+//! - Not here yet, each a visible `unported!` of N8.6d's run C: the messages about policies
+//!   (`SADB_X_ADDFLOW`, `X_DELFLOW`, `X_ASKPOLICY`), answered with `ENOSYS` in
+//!   `sadb_msg_errno`, and `pfkeyv2_sysctl`.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -232,7 +231,8 @@ use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
 use super::pfkeyv2_sa::{
-    pfkeyv2_add, pfkeyv2_delete, pfkeyv2_flush, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_update,
+    pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush, pfkeyv2_get_sa, pfkeyv2_getspi,
+    pfkeyv2_grpspis, pfkeyv2_update,
 };
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
@@ -410,7 +410,7 @@ pub enum Mode<'k, G: ProcGlue> {
 /// not carry and takes what it adds.
 pub struct Reply<'a> {
     /// `headers[0]`: the message header; its length is written when the message is sent.
-    msg: SadbMsg,
+    pub(super) msg: SadbMsg,
     /// `headers[t]`: the whole extension of type `t`.
     ext: [Option<&'a [u8]>; SADB_EXT_MAX + 1],
 }
@@ -844,9 +844,14 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         SADB_UPDATE => pfkeyv2_update(&request, rdomain, &mut reply, &mut freeme),
         SADB_ADD => pfkeyv2_add(&request, rdomain, &mut reply, &mut freeme),
         SADB_DELETE => pfkeyv2_delete(&request, rdomain),
-        SADB_GET => Err(unported!("pfkeyv2: SADB_GET")),
+        SADB_GET => pfkeyv2_get_sa(&request, rdomain, &mut reply, &mut freeme),
         SADB_FLUSH => pfkeyv2_flush(smsg.sadb_msg_satype, rdomain),
-        SADB_DUMP => Err(unported!("pfkeyv2: SADB_DUMP")),
+        SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &mut reply) {
+            // The SAs were the answer.
+            Ok(()) => return Ok(()),
+            Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
+            Err(e) => Err(e),
+        },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
         // N8.6d's run C: the policies.
         SADB_X_ADDFLOW => Err(unported!("pfkeyv2: SADB_X_ADDFLOW")),
@@ -1811,8 +1816,7 @@ pub(crate) mod tests {
         let mut rng = Rng(0x6d);
         for (ty, errno) in [
             (SADB_UPDATE, 3),
-            (SADB_GET, 78),
-            (SADB_DUMP, 78),
+            (SADB_GET, 3),
             (SADB_X_ADDFLOW, 78),
             (SADB_X_DELFLOW, 78),
             (SADB_X_ASKPOLICY, 78),

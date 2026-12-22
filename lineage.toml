@@ -12953,7 +12953,7 @@ rust = "sys/kernel/net/pfkeyv2_sa.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, FLUSH and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; FLUSH of every type (the policies first, run C) and new SAs of type AH and IPComp (their switches, N8.6c2c) are visible unported! arms"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; FLUSH of every type (the policies first, run C) and new SAs of type AH and IPComp (their switches, N8.6c2c) are visible unported! arms"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
@@ -12962,7 +12962,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
-native = ["pfkeyv2_getspi", "pfkeyv2_update", "pfkeyv2_add", "pfkeyv2_delete", "pfkeyv2_flush", "pfkeyv2_grpspis"]
+native = ["pfkeyv2_getspi", "pfkeyv2_update", "pfkeyv2_add", "pfkeyv2_delete", "pfkeyv2_get_sa", "pfkeyv2_flush", "pfkeyv2_dump", "pfkeyv2_grpspis"]
 kind = "split"
 
 [[module.fn]]
@@ -12974,6 +12974,16 @@ kind = "renamed"
 lz = "sys/net/pfkeyv2.rs::flow_all_or_none"
 native = ["check_sa_request"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::Pfkeyv2SysctlWalk"
+native = ["SysctlWalk"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sysctl_copyout"
+native = ["SysctlWalk::copyout"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
