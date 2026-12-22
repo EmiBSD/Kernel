@@ -172,7 +172,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Guarded, RawRwlock, Rwlocked, SharedRwlock, WriteWitness};
 use hal::sync::smr::{self, SmrArcLink, SmrArcWord, SmrCounted, SmrRead, SmrRef};
 use hal::user::{UserPtr, bytes_of, zeroed};
-use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
+use libkern::hash::siphash::{AtomicSiphashKey, SiphashKey};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
@@ -1057,8 +1057,8 @@ struct WgSockets {
 pub struct WgSoftc {
     /// `sc_if`.
     sc_if: Ifnet,
-    /// `sc_secret`: the key of the peers' hash.
-    sc_secret: SiphashKey,
+    /// `sc_secret`: the key of the peers' hash, made and wiped where it is.
+    sc_secret: AtomicSiphashKey,
 
     /// `sc_lock`: the configuration.
     sc_lock: SharedRwlock,
@@ -1315,9 +1315,7 @@ fn peer_ref(p: &WgPeer) -> PeerRef {
 
 /// The bucket of `public` in the peers' table, which has `n` of them, a power of two.
 fn wg_peer_bucket(sc: &WgSoftc, public: &[u8; WG_KEY_LEN], n: usize) -> usize {
-    let mut ctx = SipHash24Ctx::new(&sc.sc_secret);
-    ctx.update(public);
-    ctx.end() as usize & (n - 1)
+    sc.sc_secret.hash24(public) as usize & (n - 1)
 }
 
 /// `ENXIO`, the answer for an interface that does not exist, once [`wg_close`] has begun its
@@ -3714,7 +3712,7 @@ fn wg_softc(tqs: WgTaskqs) -> Option<MBox<WgSoftc>> {
         WgSoftc {
             // A constant: 3 KB less in this function's frame.
             sc_if: const { Ifnet::new() },
-            sc_secret: siphash_key(),
+            sc_secret: AtomicSiphashKey::zeroed(),
             sc_conf: Guarded::new(
                 &sc_lock,
                 WgConf {
@@ -3773,6 +3771,7 @@ fn wg_clone_create(unit: i32) -> Result<(), Errno> {
     };
     // Leaked: the deviation in the module's docs.
     let sc: &'static WgSoftc = MBox::leak(b);
+    sc.sc_secret.store(siphash_key());
     sc.sc_handshake.set_ref(wg_handshake_worker, sc);
 
     // We've setup the softc, now we can setup the ifnet
@@ -3846,6 +3845,7 @@ fn wg_clone_destroy(ifp: &'static Ifnet) {
     let index = sc.sc_index.lock().buckets.take();
     let peers = sc.sc_peer.get_mut(&mut sc.sc_peer_lock.write()).take();
     drop((index, peers));
+    sc.sc_secret.store(SiphashKey::default());
     // The trees' tables went with their last allowed IP.
     cookie_checker_deinit(&sc.sc_cookie);
     // explicit_bzero of our private key, which the C leaves in the memory it frees (row 545).
@@ -5712,6 +5712,8 @@ mod tests {
             Ok(())
         );
         assert_ne!(private, [0; WG_KEY_LEN]);
+        let zeroed = AtomicSiphashKey::zeroed().hash24(b"a peer");
+        assert_ne!(sc0.sc_secret.hash24(b"a peer"), zeroed);
 
         destroy_all(&[sc0, sc1]);
         {
@@ -5725,8 +5727,9 @@ mod tests {
             assert_eq!(sc.sc_aip_num.load(Ordering::Relaxed), 0);
             assert_eq!(sc.sc_encap_waiting.load(Ordering::Relaxed), 0);
             assert_eq!(sc.sc_decap_waiting.load(Ordering::Relaxed), 0);
-            // The private key is not in what stays (row 545).
+            // The private key is not in what stays (row 545), nor the peers' hash key.
             assert!(noise_local_keys(&sc.sc_local, None, Some(&mut private)).is_err());
+            assert_eq!(sc.sc_secret.hash24(b"a peer"), zeroed);
             assert!(lookup(sc, TA).is_none() && lookup(sc, TB).is_none());
         }
 
