@@ -74,7 +74,6 @@ use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, uprintf};
-use crate::kern::tty_pty::ptmopen;
 use crate::machine::conf::{bdevsw, cdevsw};
 use crate::machine::copy::copyinstr;
 use crate::machine::cpu::{CPU_CHR2BLK, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_SSE};
@@ -156,7 +155,7 @@ use crate::sys::vnode::{VBAD, VBLK, VCHR, VDIR, VISTTY, Vnode};
 use hal::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 use kernel::dev::audio::AudioDev;
 use kernel::dev::conf::CharDevice;
-use kernel::tty::pty::PtcDev;
+use kernel::tty::pty::{PtcDev, PtmDev};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
     AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
@@ -1240,7 +1239,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
         let rwpath = pledge & PLEDGE_RPATH != 0 && pledge & PLEDGE_WPATH != 0;
         match com {
             // NPTY > 0
-            PTMGET if rwpath && vchr.is_some_and(|vp| cdev_is(vp, ptmopen as DevTypeOpen)) => {
+            PTMGET if rwpath && vchr.is_some_and(cdev_role_is::<PtmDev<BsdProcGlue>>) => {
                 return Ok(());
             }
             // vmd
@@ -2083,6 +2082,34 @@ mod tests {
         ] {
             assert_eq!(
                 pledge_ioctl(pledged(promises), TIOCUCNTL, &ptc),
+                Err(Errno::ENOSYS),
+                "{promises:#x}"
+            );
+        }
+    }
+
+    /// The ptm arm (N8.8b: `d_open == ptmopen` made the type test for `PtmDev`): `PTMGET`
+    /// is allowed with "tty rpath wpath" on `/dev/ptm` only, never on a pty's nodes, and
+    /// never without the three promises.
+    #[test]
+    fn the_ptm_arm_allows_dev_ptm_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let sshd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
+        drop(sshd.set_cred(kernel::proc::cred::crget()));
+        let ptm = device_file(sshd, makedev(81, 0));
+        let ptc = device_file(sshd, makedev(6, 0));
+        let pts = device_file(sshd, makedev(5, 0));
+        assert_eq!(pledge_ioctl(sshd, PTMGET, &ptm), Ok(()));
+        for other in [&ptc, &pts] {
+            assert_eq!(pledge_ioctl(sshd, PTMGET, other), Err(Errno::ENOSYS));
+        }
+        for promises in [
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH,
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_WPATH,
+            PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH,
+        ] {
+            assert_eq!(
+                pledge_ioctl(pledged(promises), PTMGET, &ptm),
                 Err(Errno::ENOSYS),
                 "{promises:#x}"
             );

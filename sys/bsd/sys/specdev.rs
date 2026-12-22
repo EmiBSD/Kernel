@@ -87,7 +87,7 @@ use kernel::dev::cons::{CONSMAJOR, CnDev};
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::tty::TtyRef;
-use kernel::tty::pty::{PtcDev, PtsDev};
+use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
 
 pub use kernel::fs::spec::{CLONE_MAPSZ, CLONE_SHIFT, SPECHSZ, spechash};
 
@@ -248,6 +248,8 @@ static CN_ROW: CnDev<BsdProcGlue> = CnDev::NEW;
 static PTS_ROW: PtsDev<BsdProcGlue> = PtsDev::NEW;
 /// The pseudo-terminals' masters, `cdev_ptc_init(NPTY,ptc)`.
 static PTC_ROW: PtcDev<BsdProcGlue> = PtcDev::NEW;
+/// `/dev/ptm`, `cdev_ptm_init(NPTY,ptm)`.
+static PTM_ROW: PtmDev<BsdProcGlue> = PtmDev::NEW;
 
 /// The role of character major `maj` on a machine whose native rows are this tree's: the
 /// row of each driver the kernel has, by the major both machines' `conf.c` give it; every
@@ -265,6 +267,7 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
             None => legacy_cdev(maj),
         },
         AUDIO_MAJOR if crate::dev::audio::NAUDIO > 0 => &crate::dev::audio::AUDIO_ROW,
+        81 => &PTM_ROW,
         _ => legacy_cdev(maj),
     }
 }
@@ -565,6 +568,8 @@ mod tests {
         Own,
         /// `ttkqfilter`: the filter of the tty `d_tty` finds.
         Tty,
+        /// NULL (`0`): `spec_kqfilter` answers `EOPNOTSUPP`.
+        Null,
     }
 
     /// The `cdev_*_init` macros of `<sys/conf.h>` the native rows are written with: the
@@ -576,6 +581,7 @@ mod tests {
         ("cdev_cn_init", "ocrwis", "", DevKind::Tty, 0, Kq::Own),
         ("cdev_tty_init", "ocrwist", "", DevKind::Tty, 0, Kq::Tty),
         ("cdev_ptc_init", "ocrwit", "s", DevKind::Tty, 0, Kq::Own),
+        ("cdev_ptm_init", "oci", "", DevKind::Other, 0, Kq::Null),
         ("cdev_audio_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
     ];
 
@@ -610,6 +616,7 @@ mod tests {
         native::<PtsDev<BsdProcGlue>>(5, "cdev_tty_init", "pts"),
         native::<PtcDev<BsdProcGlue>>(6, "cdev_ptc_init", "ptc"),
         native::<kernel::dev::audio::AudioDev<BsdProcGlue>>(42, "cdev_audio_init", "audio"),
+        native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
     ];
 
     fn macro_of(init: &str) -> &'static Macro {
@@ -703,6 +710,11 @@ mod tests {
             Kq::Tty => assert_eq!(
                 kqfilter_of(row, dev, p),
                 Err(Errno::ENXIO),
+                "{init} {maj}: d_kqfilter"
+            ),
+            Kq::Null => assert_eq!(
+                kqfilter_of(row, dev, p),
+                Err(Errno::EOPNOTSUPP),
                 "{init} {maj}: d_kqfilter"
             ),
         }

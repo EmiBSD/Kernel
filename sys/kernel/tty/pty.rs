@@ -89,8 +89,12 @@
 //!   `cdevsw[major(dev)].d_open` with `ptcopen`: the rows are two types (N8.8b), [`PtsDev`]
 //!   (`cdev_tty_init(NPTY,pts)`) and [`PtcDev`] (`cdev_ptc_init(NPTY,ptc)`), and each names
 //!   its side. Their `d_tty` (`ptstty`, `ptctty`) answers a counted handle.
-//! - `ptmattach`'s scan of `cdevsw` for `ptsopen` stays `bsd`'s; it hands the major to
-//!   [`set_pts_major`].
+//! - `/dev/ptm` ([`PtmDev`], `cdev_ptm_init(NPTY,ptm)`) is here whole since N8.8b
+//!   (LZ's N4.7b left `PTMGET`'s file and vnode work in `bsd`): [`ptmioctl`] holds the two
+//!   descriptors and undoes them in one place, [`ptm_open_pair`] is the C's body between
+//!   `retry:` and the names, its `goto bad` a `?`. The root credentials of the two opens and
+//!   of the slave's `VOP_SETATTR` live for that one call each, as the C's `crget`/`crfree`.
+//!   [`ptmattach`] finds the slaves' major by their row's type (`chr_major_of`).
 
 use core::marker::PhantomData;
 use core::ptr;
@@ -105,20 +109,33 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Dev, major, makedev, minor};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::FIONREAD;
+use sysdefs::file::stat::{ALLPERMS, S_IRUSR, S_IWGRP, S_IWUSR};
+use sysdefs::fs::mount::MNT_RDONLY;
+use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
 use sysdefs::sig::signal::{NSIG, SIGINFO, SIGTTIN};
 
 use crate::assert::kpanic;
 use crate::base::sysctl::SysctlReq;
 use crate::dev::conf::{CharDevice, DevKind};
+use crate::file::descrip::{closef, falloc, fdinsert, fdplock, fdpunlock, fdremove};
 use crate::file::event::{
     __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
     FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_OOB,
 };
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::{Uio, UioMove};
+use crate::file::{DTYPE_VNODE, FileGlue, FileRef};
+use crate::fs::lookup::{namei, ndinit};
+use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, NOFOLLOW, Nameidata, NiDirp};
+use crate::fs::spec::chr_major_of;
+use crate::fs::subr::{vattr_null, vput, vrele};
+use crate::fs::vnode::{REVOKEALL, VA_UTIMES_NULL, VALIASED, VCHR, Vattr, Vnode};
+use crate::fs::vops::{Cred, vop_open, vop_revoke, vop_setattr, vop_unlock};
+use crate::proc::cred::crget;
 use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
 use crate::sig::sigio::TIOCGPGRP;
 use crate::sig::{pgsignal, sigismasked};
+use crate::time::tc::getnanotime;
 use crate::tty::termios::{
     B115200, EXTPROC, ICANON, IXON, NOFLSH, NOKERNINFO, TIOCCBRK, TIOCEXT, TIOCPKT, TIOCPKT_DOSTOP,
     TIOCPKT_IOCTL, TIOCPKT_NOSTOP, TIOCPKT_START, TIOCPKT_STOP, TIOCREMOTE, TIOCSBRK, TIOCSETA,
@@ -126,10 +143,10 @@ use crate::tty::termios::{
     TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, VSTART, VSTOP, cceq, ctrl, uioccmd,
 };
 use crate::tty::{
-    IO_NDELAY, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPEN, TTOPRI,
-    TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl, ttkqfilter_row,
-    ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo, ttymalloc, ttysleep,
-    ttysleep_nsec,
+    IO_NDELAY, PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
+    TTOPEN, TTOPRI, TTY_GID, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw,
+    ttioctl, ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush,
+    ttyinfo, ttymalloc, ttysleep, ttysleep_nsec,
 };
 
 /// Chunk size iomoved to/from user.
@@ -232,6 +249,14 @@ impl<G> PtsDev<G> {
 pub struct PtcDev<G>(PhantomData<fn() -> G>);
 
 impl<G> PtcDev<G> {
+    /// The row (zero-sized), for the machine's table.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+/// `/dev/ptm`'s row of the device switch, `cdev_ptm_init(NPTY,ptm)`: the ioctl that opens a pair.
+pub struct PtmDev<G>(PhantomData<fn() -> G>);
+
+impl<G> PtmDev<G> {
     /// The row (zero-sized), for the machine's table.
     pub const NEW: Self = Self(PhantomData);
 }
@@ -355,17 +380,14 @@ pub fn check_pty<G: ProcGlue>(dev: Dev) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `ptyattach`: establish `n` (or default if `n` is 1) ptys in the system (`ptmattach`, the
-/// device switch's part, is `bsd`'s).
+/// `ptyattach`: establish `n` (or default if `n` is 1) ptys in the system.
 pub fn ptyattach<G: ProcGlue>(n: i32) {
     // maybe should allow 0 => none?
     let n = if n <= 1 { NPTY_MIN } else { n };
     tables::<G>().npty.store(n.min(MAXPTYS), Ordering::Release);
-}
 
-/// `pts_major = maj` (`ptmattach`'s scan of the device switch).
-pub fn set_pts_major<G: ProcGlue>(maj: i32) {
-    tables::<G>().pts_major.store(maj, Ordering::Relaxed);
+    // If we have pty, we need ptm too.
+    ptmattach::<G>(1);
 }
 
 /// `ptsopen`: open the slave side.
@@ -1293,6 +1315,259 @@ pub fn pty_getfree<G: ProcGlue>() -> Dev {
     makedev(t.pts_major.load(Ordering::Relaxed) as u32, i)
 }
 
+/// `ptm_vn_open`: hacked up version of `vn_open`. We _only_ handle ptys and only open them
+/// with `FREAD|FWRITE` and never deal with creat or stuff like that. The vnode is returned
+/// locked, its write count taken.
+///
+/// We need it because we have to fake up root credentials to open the pty.
+fn ptm_vn_open<G: ProcGlue>(
+    ndp: &mut Nameidata<'_, G>,
+    p: &Thread<G>,
+) -> Result<&'static Vnode<G>, Errno> {
+    let vp = namei_vnode(ndp)?;
+    if vp.vtype() != VCHR {
+        vput(vp);
+        return Err(Errno::EINVAL);
+    }
+
+    // Get us a fresh cred with root privileges: for the open alone.
+    let cred = crget();
+    let error = vop_open(vp, FREAD | FWRITE, Cred::real(&cred), p);
+    if error.is_ok() {
+        // update atime/mtime, as the caller
+        let mut vattr = Vattr::new();
+        vattr_null(&mut vattr);
+        vattr.va_atime = getnanotime();
+        vattr.va_mtime = vattr.va_atime;
+        vattr.va_vaflags |= VA_UTIMES_NULL;
+        let _ = vop_setattr(vp, &mut vattr, Cred::real(p.ucred()), p);
+    }
+    drop(cred);
+
+    if let Err(e) = error {
+        vput(vp);
+        return Err(e);
+    }
+
+    vp.set_writecount(vp.writecount() + 1);
+
+    Ok(vp)
+}
+
+/// `namei(ndp)` of a `LOOKUP | LOCKLEAF`: the vnode, referenced and locked.
+fn namei_vnode<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<&'static Vnode<G>, Errno> {
+    namei(ndp)?;
+    match ndp.ni_vp {
+        Some(vp) => Ok(vp),
+        // A LOOKUP that succeeded names a vnode; the C reads it without a test.
+        None => kpanic(format_args!("ptm: namei gave no vnode")),
+    }
+}
+
+/// `NDINIT(&nd, LOOKUP, NOFOLLOW|LOCKLEAF|KERNELPATH, UIO_SYSSPACE, path, p)` with the pledge
+/// the pty nodes ask.
+fn pty_nd<'a, G: ProcGlue>(path: &'a [u8], p: &'a Thread<G>) -> Nameidata<'a, G> {
+    let mut nd = ndinit(
+        LOOKUP,
+        NOFOLLOW | LOCKLEAF | KERNELPATH,
+        NiDirp::Sys(path),
+        p,
+    );
+    nd.ni_pledge = PLEDGE_RPATH | PLEDGE_WPATH;
+    nd
+}
+
+/// `ptmattach`: find the major of the pty devices, the slaves' (their row's type, where the
+/// C compares `d_open` with `ptsopen`).
+pub fn ptmattach<G: ProcGlue>(_n: i32) {
+    let Some(maj) = chr_major_of::<G, PtsDev<G>>() else {
+        kpanic(format_args!("ptmattach: Can't find pty slave in cdevsw"));
+    };
+
+    tables::<G>().pts_major.store(maj as i32, Ordering::Relaxed);
+}
+
+/// `ptmopen`.
+pub fn ptmopen<G: ProcGlue>(
+    _dev: Dev,
+    _flag: i32,
+    _mode: i32,
+    _p: &Thread<G>,
+) -> Result<(), Errno> {
+    Ok(())
+}
+
+/// `ptmclose`.
+pub fn ptmclose<G: ProcGlue>(
+    _dev: Dev,
+    _flag: i32,
+    _mode: i32,
+    _p: Option<&Thread<G>>,
+) -> Result<(), Errno> {
+    Ok(())
+}
+
+/// `ptmioctl`: `PTMGET` hands out a free master/slave pair, opened, at two new descriptors.
+pub fn ptmioctl<G: ProcGlue>(
+    _dev: Dev,
+    cmd: u64,
+    data: &mut [u8],
+    _flag: i32,
+    p: &Thread<G>,
+) -> Result<(), Errno> {
+    if cmd != PTMGET {
+        return Err(Errno::EINVAL);
+    }
+
+    let fdp = p.fd();
+    let mut g = fdplock(fdp);
+    // Grab two filedescriptors.
+    let (cfp, cindx) = falloc(p, &mut g)?;
+    let (sfp, sindx) = match falloc(p, &mut g) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fdremove(&mut g, cindx);
+            fdpunlock(g);
+            let _ = closef(cfp, Some(p));
+            return Err(e);
+        }
+    };
+    fdpunlock(g);
+
+    let done = ptm_open_pair(p, &cfp, &sfp).and_then(|pti| {
+        // now, put the indexen and names into struct ptmget
+        let mut ptm = Ptmget {
+            cfd: cindx,
+            sfd: sindx,
+            ..Ptmget::default()
+        };
+        ptm.cn[..pti.pty_pn.len()].copy_from_slice(&pti.pty_pn);
+        ptm.sn[..pti.pty_sn.len()].copy_from_slice(&pti.pty_sn);
+        if pod_to_bytes(&ptm, data) {
+            Ok(())
+        } else {
+            Err(Errno::EINVAL)
+        }
+    });
+
+    let mut g = fdplock(fdp);
+    if done.is_ok() {
+        // insert files now that we've passed all errors
+        fdinsert(&mut g, cindx, 0, &cfp);
+        fdinsert(&mut g, sindx, 0, &sfp);
+        fdpunlock(g);
+        let _ = cfp.frele(Some(p));
+        let _ = sfp.frele(Some(p));
+    } else {
+        // bad:
+        let _ = fdremove(&mut g, cindx);
+        let _ = fdremove(&mut g, sindx);
+        fdpunlock(g);
+        let _ = closef(cfp, Some(p));
+        let _ = closef(sfp, Some(p));
+    }
+    done
+}
+
+/// `PTMGET`'s two opens: a free pty's master becomes the file `cfp`, its slave, given to the
+/// caller and taken from everyone else, the file `sfp`. An error leaves in the files what
+/// was opened, for the caller's `closef`.
+fn ptm_open_pair<G: ProcGlue>(
+    p: &Thread<G>,
+    cfp: &FileRef<G::FileGlue>,
+    sfp: &FileRef<G::FileGlue>,
+) -> Result<&'static PtSoftc<G>, Errno> {
+    let (pti, cvp) = loop {
+        // Find and open a free master pty.
+        let newdev = pty_getfree::<G>();
+        check_pty::<G>(newdev)?;
+        let (pti, _) = pty_of::<G>(newdev)?;
+        match ptm_vn_open(&mut pty_nd(&pti.pty_pn, p), p) {
+            Ok(vp) => break (pti, vp),
+            // Check if the master open failed because we lost the race to grab it.
+            Err(Errno::EIO) if !pty_isfree::<G>(minor(newdev)) => {}
+            Err(e) => return Err(e),
+        }
+    };
+    ptm_file(cfp, cvp);
+
+    // Open the slave.
+    // namei -> setattr -> unlock -> revoke -> vrele -> namei -> open -> unlock
+    // Three stage rocket:
+    // 1. Change the owner and permissions on the slave.
+    // 2. Revoke all the users of the slave.
+    // 3. open the slave.
+    let svp = namei_vnode(&mut pty_nd(&pti.pty_sn, p))?;
+    if svp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY == 0) {
+        let mut vattr = Vattr::new();
+        vattr_null(&mut vattr);
+        // get real uid
+        vattr.va_uid = p.ucred().cr_ruid.get();
+        vattr.va_gid = TTY_GID;
+        vattr.va_mode = (S_IRUSR | S_IWUSR | S_IWGRP) & ALLPERMS;
+        // Get a fake cred to pretend we're root.
+        let cred = crget();
+        let error = vop_setattr(svp, &mut vattr, Cred::real(&cred), p);
+        drop(cred);
+        if let Err(e) = error {
+            vput(svp);
+            return Err(e);
+        }
+    }
+    let _ = vop_unlock(svp);
+    if svp.usecount() > 1 || svp.flag() & VALIASED != 0 {
+        let _ = vop_revoke(svp, REVOKEALL);
+    }
+
+    // The vnode is useless after the revoke, we need to namei again.
+    vrele(svp);
+
+    // now open it
+    let svp = ptm_vn_open(&mut pty_nd(&pti.pty_sn, p), p)?;
+    ptm_file(sfp, svp);
+    Ok(pti)
+}
+
+/// Makes `fp` the file of the opened pty node `vp` (locked, unlocked here), read and write.
+fn ptm_file<G: ProcGlue>(fp: &FileRef<G::FileGlue>, vp: &'static Vnode<G>) {
+    fp.f_flag.store((FREAD | FWRITE) as u32, Ordering::SeqCst);
+    let (ops, data) = <G::FileGlue as FileGlue>::vnode_file(vp);
+    fp.install(DTYPE_VNODE, ops, data);
+    let _ = vop_unlock(vp);
+}
+
+impl<G: ProcGlue> CharDevice<G> for PtmDev<G> {
+    fn open(&self, dev: Dev, oflags: i32, devtype: i32, p: &Thread<G>) -> Result<(), Errno> {
+        ptmopen(dev, oflags, devtype, p)
+    }
+
+    fn close(
+        &self,
+        dev: Dev,
+        fflag: i32,
+        devtype: i32,
+        p: Option<&Thread<G>>,
+    ) -> Result<(), Errno> {
+        ptmclose(dev, fflag, devtype, p)
+    }
+
+    fn ioctl(
+        &self,
+        dev: Dev,
+        cmd: u64,
+        data: &mut [u8],
+        fflag: i32,
+        p: &Thread<G>,
+    ) -> Result<(), Errno> {
+        ptmioctl(dev, cmd, data, fflag, p)
+    }
+
+    /// NULL in the C's row: what `spec_kqfilter` answers for it.
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+}
+
 /// `pts_major`'s value (`ptmattach` set it).
 pub fn pts_major<G: ProcGlue>() -> i32 {
     tables::<G>().pts_major.load(Ordering::Relaxed)
@@ -1331,8 +1606,9 @@ mod tests {
         crate::sig::test_sigacts(p.process());
         Kg::set_curproc(Some(p));
         RowSwitch::register(&[(5, &PTS_ROW), (6, &PTC_ROW)]);
+        // ptmattach finds the slaves' row: major 5.
         ptyattach::<Kg>(1);
-        set_pts_major::<Kg>(5);
+        assert_eq!(pts_major::<Kg>(), 5);
         p
     }
 
@@ -1397,6 +1673,133 @@ mod tests {
         let mut d = v.to_ne_bytes();
         let r = ptyioctl::<Kg>(dev, master, cmd, &mut d, 0, p);
         (r, i32::from_ne_bytes(d))
+    }
+
+    /// `PTMGET` over the kernel's test file system: `/dev/ptyp0` and `/dev/ttyp0`, the first
+    /// pair, opened as root for a caller who is not; the slave given to the caller's real uid,
+    /// group tty, mode 620, before it is opened; two descriptors and the two names.
+    #[test]
+    fn ptmget_opens_a_pair_at_two_descriptors() {
+        use crate::fs::testfs::{self, DEV, Kind, NodeOp, TTY, TestFiles, TestGlue};
+        let (_g, p) = testfs::test_thread();
+        ptyattach::<TestGlue>(1);
+        assert_eq!(pts_major::<TestGlue>(), 5);
+        let ptyp0 = testfs::tree_add(b"ptyp0", DEV, Kind::Chr, Some(makedev(6, 0)));
+        let mut ids = crate::proc::cred::Ucred::new();
+        ids.cr_uid.set(1000);
+        ids.cr_ruid.set(1001);
+        let root = p.set_cred(crate::proc::cred::CredRef::new(ids));
+        let row: &dyn CharDevice<TestGlue> = &PtmDev::<TestGlue>::NEW;
+        let ptm = makedev(81, 0);
+        let mut data = [0u8; size_of::<Ptmget>()];
+        let _ = testfs::take_ops();
+
+        assert_eq!(row.open(ptm, FREAD | FWRITE, 0, p), Ok(()));
+        assert_eq!(
+            row.ioctl(ptm, PTMGET + 1, &mut data, 0, p),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(row.ioctl(ptm, PTMGET, &mut data, 0, p), Ok(()));
+        let got: Ptmget = pod_from_bytes(&data).expect("a ptmget");
+        assert_eq!((got.cfd, got.sfd), (0, 1));
+        assert_eq!(&got.cn, b"/dev/ptyp0\0\0\0\0\0\0");
+        assert_eq!(&got.sn, b"/dev/ttyp0\0\0\0\0\0\0");
+        for (fd, node) in [(0, ptyp0), (1, TTY)] {
+            let fp = crate::file::descrip::fd_getfile::<TestFiles>(p.fd(), fd).expect("inserted");
+            assert_eq!(fp.f_type(), DTYPE_VNODE);
+            assert_eq!(
+                fp.f_flag.load(Ordering::SeqCst) as i32 & (FREAD | FWRITE),
+                FREAD | FWRITE
+            );
+            assert_eq!(fp.count(), 2, "the slot's and this one");
+            let vp = testfs::vnode_of(node).expect("open");
+            assert_eq!((vp.writecount(), vp.usecount()), (1, 1));
+            drop(fp);
+        }
+        assert!(!testfs::any_locked());
+
+        // The order and the credentials: root's for the opens and the owner's change, the
+        // caller's for the times.
+        let ops = testfs::take_ops();
+        let seen: Vec<(&str, usize, u32)> = ops.iter().map(|o| (o.op, o.idx, o.uid)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("open", ptyp0, 0),
+                ("setattr", ptyp0, 1000),
+                ("setattr", TTY, 0),
+                ("open", TTY, 0),
+                ("setattr", TTY, 1000),
+            ]
+        );
+        let given = |o: &NodeOp| o.vattr.map(|a| (a.va_uid, a.va_gid, a.va_mode));
+        assert_eq!(given(&ops[2]), Some((1001, TTY_GID, 0o620)));
+        let times = ops[1].vattr.expect("setattr");
+        assert_eq!(times.va_vaflags & VA_UTIMES_NULL, VA_UTIMES_NULL);
+
+        for fd in [0, 1] {
+            assert_eq!(crate::file::descrip::sys_close(p, fd), Ok(()));
+        }
+        assert_eq!(row.close(ptm, FREAD | FWRITE, 0, Some(p)), Ok(()));
+        drop(p.set_cred(root.expect("root's")));
+    }
+
+    /// `PTMGET`'s errors (`bad:`): the open's comes back, both descriptors are free again and
+    /// no vnode stays referenced; a slave another file holds is revoked; a read-only `/dev`
+    /// keeps the slave's owner.
+    #[test]
+    fn ptmget_undoes_what_it_opened() {
+        use crate::fs::testfs::{self, DEV, Kind, TTY, TestGlue};
+        let (_g, p) = testfs::test_thread();
+        ptyattach::<TestGlue>(1);
+        let mut data = [0u8; size_of::<Ptmget>()];
+        let ask = |data: &mut [u8]| ptmioctl::<TestGlue>(makedev(81, 0), PTMGET, data, 0, p);
+        // No /dev/ptyp0 at all.
+        assert_eq!(ask(&mut data), Err(Errno::ENOENT));
+        let ptyp0 = testfs::tree_add(b"ptyp0", DEV, Kind::Chr, Some(makedev(6, 0)));
+        // As the create that makes the node: the name cache forgets that it was missing.
+        crate::fs::cache::cache_purge(testfs::vnode_of(DEV).expect("looked up"));
+        // The master's open fails and the pty is free: no race, no retry.
+        testfs::set_open_error(Errno::EIO, None);
+        assert_eq!(ask(&mut data), Err(Errno::EIO));
+        assert!(!testfs::any_locked());
+        assert_eq!(testfs::vnode_of(ptyp0).map_or(0, |v| v.usecount()), 0);
+        assert_eq!(data, [0u8; size_of::<Ptmget>()]);
+
+        // Someone has the slave: revoked before it is handed out.
+        let vp = testfs::vnode_of(TTY).unwrap_or_else(|| {
+            let mut nd = pty_nd(b"/dev/ttyp0", p);
+            let vp = namei_vnode(&mut nd).expect("ttyp0");
+            let _ = vop_unlock(vp);
+            vp
+        });
+        let _ = testfs::take_ops();
+        assert_eq!(ask(&mut data), Ok(()));
+        let ops: Vec<(&str, usize)> = testfs::take_ops().iter().map(|o| (o.op, o.idx)).collect();
+        assert_eq!(
+            ops,
+            [
+                ("open", ptyp0),
+                ("setattr", ptyp0),
+                ("setattr", TTY),
+                ("revoke", TTY),
+                ("open", TTY),
+                ("setattr", TTY),
+            ]
+        );
+        // The failed asks left no descriptor behind: these are the first two.
+        let got: Ptmget = pod_from_bytes(&data).expect("a ptmget");
+        assert_eq!((got.cfd, got.sfd), (0, 1));
+        let mp = vp.mount().expect("mounted");
+        mp.flag_set(MNT_RDONLY);
+        assert_eq!(ask(&mut data), Ok(()));
+        let owners = testfs::take_ops()
+            .iter()
+            .filter(|o| o.op == "setattr")
+            .count();
+        assert_eq!(owners, 2, "the two times, no owner");
+        mp.flag_clr(MNT_RDONLY);
+        vrele(vp);
     }
 
     /// The two rows of the switch: each names its side to `ptyioctl` (an ioctl only the

@@ -200,7 +200,22 @@ pub struct TestNode {
     pub lockf: super::lockf::LockfSlot,
 }
 
+/// A vnode operation that changes who can use a node, as this thread's file system saw it.
+#[derive(Clone, Copy)]
+pub struct NodeOp {
+    /// `open`, `setattr` or `revoke`.
+    pub op: &'static str,
+    /// The node.
+    pub idx: usize,
+    /// The effective uid of the credentials it came with (`VOP_REVOKE` has none: 0).
+    pub uid: Uid,
+    /// `VOP_SETATTR`'s attributes.
+    pub vattr: Option<Vattr>,
+}
+
 std::thread_local! {
+    /// This thread's opens, attribute changes and revokes, in order ([`take_ops`]).
+    static OPS: RefCell<Vec<NodeOp>> = const { RefCell::new(Vec::new()) };
     /// This thread's nodes, by vnode address (the "inode hash"), with their mounts' addresses.
     static NODES: RefCell<Vec<(usize, &'static TestNode, &'static Vnode<TestGlue>, usize)>> =
         const { RefCell::new(Vec::new()) };
@@ -429,6 +444,26 @@ pub static INACTIVE: AtomicUsize = AtomicUsize::new(0);
 pub static RECLAIM: AtomicUsize = AtomicUsize::new(0);
 /// How many times a node was unlocked.
 pub static UNLOCKS: AtomicUsize = AtomicUsize::new(0);
+/// Records `op` on `vp` for [`take_ops`].
+fn note_op(op: &'static str, vp: &Vnode<TestGlue>, cred: Cred<'_>, vattr: Option<Vattr>) {
+    if let Some(n) = node_of(vp) {
+        let uid = cred.ucred().map_or(0, |c| c.cr_uid.get());
+        OPS.with(|o| {
+            o.borrow_mut().push(NodeOp {
+                op,
+                idx: n.idx,
+                uid,
+                vattr,
+            });
+        });
+    }
+}
+
+/// This thread's opens, attribute changes and revokes since the last call, in order.
+pub fn take_ops() -> Vec<NodeOp> {
+    OPS.with(|o| core::mem::take(&mut *o.borrow_mut()))
+}
+
 /// How many times `VOP_SETATTR` ran (`vn_open`'s `O_TRUNC`).
 pub static SETATTRS: AtomicUsize = AtomicUsize::new(0);
 /// How many times `VOP_OPEN` ran.
@@ -696,11 +731,12 @@ impl Vnops<TestGlue> for TestVops {
     }
     fn open(
         &self,
-        _vp: &'static Vnode<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
         _mode: i32,
-        _cred: Cred<'_>,
+        cred: Cred<'_>,
         p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
+        note_op("open", vp, cred, None);
         VOPENS.fetch_add(1, Ordering::SeqCst);
         if let Some((e, dupfd)) = OPEN_ERROR.with(core::cell::Cell::take) {
             if let Some(fd) = dupfd {
@@ -712,11 +748,12 @@ impl Vnops<TestGlue> for TestVops {
     }
     fn setattr(
         &self,
-        _vp: &'static Vnode<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
         vap: &mut Vattr,
-        _cred: Cred<'_>,
+        cred: Cred<'_>,
         _p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
+        note_op("setattr", vp, cred, Some(*vap));
         SETATTRS.fetch_add(1, Ordering::SeqCst);
         LAST_SETATTR.with(|c| c.set(Some(*vap)));
         Ok(())
@@ -1073,7 +1110,8 @@ impl Vnops<TestGlue> for TestVops {
         Ok(())
     }
     /// `vop_generic_revoke`, counted ([`REVOKES`]): nothing to revoke here.
-    fn revoke(&self, _vp: &'static Vnode<TestGlue>, _flags: i32) -> Result<(), Errno> {
+    fn revoke(&self, vp: &'static Vnode<TestGlue>, _flags: i32) -> Result<(), Errno> {
+        note_op("revoke", vp, Cred::Null, None);
         REVOKES.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -1462,6 +1500,8 @@ impl Devsw<TestGlue> for TestDevsw {
             1 => &TEST_TTY,
             2 => &TEST_DISK,
             3 => &TEST_CLONE,
+            5 => &TEST_PTS,
+            6 => &TEST_PTC,
             7 => &TEST_LEGACY,
             _ => &TEST_CDEV,
         }
@@ -1482,6 +1522,11 @@ impl Devsw<TestGlue> for TestDevsw {
         None
     }
 }
+
+/// Major 5's row: the pseudo-terminals' slaves, the kernel's (`ptmattach` finds it by type).
+pub static TEST_PTS: crate::tty::pty::PtsDev<TestGlue> = crate::tty::pty::PtsDev::NEW;
+/// Major 6's row: their masters, the kernel's.
+pub static TEST_PTC: crate::tty::pty::PtcDev<TestGlue> = crate::tty::pty::PtcDev::NEW;
 
 /// The device switch.
 pub static TEST_DEVSW: TestDevsw = TestDevsw;

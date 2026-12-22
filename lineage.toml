@@ -11886,7 +11886,7 @@ notes = "N4.7b: struct linesw is kernel::tty::LineDiscipline; LINESW stays a tab
 rust = "sys/bsd/kern/tty_pty.rs"
 lz = ["sys/kern/tty_pty.rs"]
 status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty::pty (0 unsafe, forbid): the cdevsw entry names of pts/ptc, ptyioctl's master test over cdevsw, ptmattach's scan, PTMGET's file and vnode work with ptm_vn_open taking the thread (no detached &Proc); LZ's eight unsafe went with the softc array"
+notes = "N4.7b: the glue of kernel::tty::pty (0 unsafe, forbid): the cdevsw entry names of pts/ptc/ptm over the kernel's functions and the legacy ptyioctl's master test, until the legacy table goes; LZ's eight unsafe went with the softc array; N8.8b: PTMGET, ptm_vn_open and ptmattach are the kernel's"
 
 [[module]]
 rust = "sys/bsd/kern/tty_subr.rs"
@@ -21834,7 +21834,11 @@ rust = "sys/kernel/tty/pty.rs"
 crate = "kernel"
 lz = ["sys/kern/tty_pty.rs"]
 status = "redesigned"
-notes = "N4.7b: tty_pty.c's kernel half: pt_softc[] a table of NPTY_MAX OnceStatic slots in ProcTables::pty (npty still grows by powers of two for pty_getfree, the array's reallocation gone), each softc an MBox of M_DEVBUF leaked for the kernel's life with a counted TtyRef and atomic flag words; t_oproc = ptsstart is PtsDriver (TtyDriver); the master's three filterops Filter impls, the hook the minor; ptyioctl told its side by the switch's row (N8.8b: PtsDev and PtcDev); PTMGET's file and vnode work, ptm_vn_open and ptmattach's cdevsw scan stay bsd's (sys/kern/tty_pty.rs, N5/N7)"
+notes = "N4.7b: tty_pty.c's kernel half: pt_softc[] a table of NPTY_MAX OnceStatic slots in ProcTables::pty (npty still grows by powers of two for pty_getfree, the array's reallocation gone), each softc an MBox of M_DEVBUF leaked for the kernel's life with a counted TtyRef and atomic flag words; t_oproc = ptsstart is PtsDriver (TtyDriver); the master's three filterops Filter impls, the hook the minor; ptyioctl told its side by the switch's row (N8.8b: PtsDev and PtcDev); N8.8b: PTMGET whole (ptmioctl holds the two descriptors, ptm_open_pair the vnode work, ptm_vn_open the root credentials), ptmattach's scan by the slaves' row type, and the three rows of the device switch, PtsDev, PtcDev and PtmDev"
+[[module.fn]]
+lz = "sys/kern/tty_pty.rs::TTY_GID_"
+native = ["sys/kernel/tty/mod.rs::TTY_GID"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PtArray"
 native = ["PtyTables"]
@@ -21845,7 +21849,7 @@ native = ["PtyTables"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PTS_MAJOR"
-native = ["PtyTables", "set_pts_major", "pts_major"]
+native = ["PtyTables", "ptmattach", "pts_major"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PT_SOFTC_LOCK"
