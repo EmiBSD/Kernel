@@ -1249,10 +1249,13 @@ fn pfr_islinklocal(af: u8, a: &PfAddr) -> bool {
 }
 
 /// `PF_AZERO`.
+#[inline]
 pub(super) fn pf_azero(a: &PfAddr, af: u8) -> bool {
-    a.addr8[..usize::from(af_bits(af) / 8)]
-        .iter()
-        .all(|&b| b == 0)
+    match af {
+        AF_INET => a.addr32(0) == 0,
+        AF_INET6 => a.addr8 == [0; 16],
+        _ => false,
+    }
 }
 
 /// `pfr_pool_get`: the next address of the table or the interface `rpool` is over, round robin:
@@ -1988,6 +1991,21 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
         drop(kt);
         assert_eq!(out(), before);
+    }
+
+    /// `PF_AZERO`: the words of the address's own family decide, and a family pf does not know
+    /// has no zero address.
+    #[test]
+    fn azero_reads_the_words_of_the_family() {
+        let zero = PfAddr::zeroed();
+        assert!(pf_azero(&zero, AF_INET) && pf_azero(&zero, AF_INET6));
+        assert!(!pf_azero(&zero, AF_UNSPEC));
+        for i in 0..16 {
+            let mut a = zero;
+            a.addr8[i] = 1;
+            assert_eq!(pf_azero(&a, AF_INET), i >= 4, "byte {i}");
+            assert!(!pf_azero(&a, AF_INET6), "byte {i}");
+        }
     }
 }
 /* </TESTS> */

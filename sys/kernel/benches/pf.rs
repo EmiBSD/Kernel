@@ -180,10 +180,24 @@ impl FreeList {
         if free.is_empty() {
             let per = (64 * 1024 / self.stride).max(1);
             let slab = fresh(per * self.stride);
+            // As pool(9) lists a page's items (`subr_pool.c:962-972`): each at the head or at
+            // the tail, by chance. In one direction alone the addresses would favour or defeat
+            // the CPU's prefetcher in a walk of the items (`pf.purge.scan-1k`: 4.6 or 8.4 us).
+            let mut chance = 0x9e37_79b9_7f4a_7c15u64;
+            let mut page = std::collections::VecDeque::new();
             for item in slab.chunks_exact_mut(self.stride) {
                 let p = NonNull::from(item).cast::<u8>();
-                free.push(p.as_ptr().expose_provenance());
+                let p = p.as_ptr().expose_provenance();
+                chance ^= chance << 13;
+                chance ^= chance >> 7;
+                chance ^= chance << 17;
+                if chance & 1 == 0 {
+                    page.push_front(p);
+                } else {
+                    page.push_back(p);
+                }
             }
+            free.extend(page);
         }
         NonNull::new(std::ptr::with_exposed_provenance_mut::<u8>(free.pop()?))
     }
