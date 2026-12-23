@@ -60,7 +60,7 @@
 //!   bridge's leg, `ip6_output_ipsec_lookup`/`_send` the `Ipsec` bridge's
 //!   `ip6_output_lookup`/`ip6_output_send` (D-18, `bsd`'s until N8).
 //! - The `IPV6_FORWARDING_IPSEC` check frees the packet before `goto senderr`; the C leaves it
-//!   allocated there (a leak).
+//!   allocated there (a leak; docs/OPENBSD_BUGS.md, 962).
 //! - `ip6_output_ipsec_lookup`'s errors (`SpdError::Drop` is the C's `-EINVAL`, silently
 //!   drop) all lead to `freecopy`, as the C's `error` is not read after it.
 //!
@@ -530,7 +530,7 @@ mod tests {
 
     use super::*;
     use crate::net::if_var::Ifnet;
-    use crate::net::mbuf::m_devget;
+    use crate::net::mbuf::{MBUFPL, m_devget};
     use crate::net::route::tests::{take_icmp6_errors, take_icmp6_params};
     use crate::netinet6::icmp6::tests::{gw_route, net6, packet};
     use crate::netinet6::ip6_var::IP6COUNTERS;
@@ -679,6 +679,32 @@ mod tests {
             "another interface"
         );
         assert!(take_icmp6_errors().is_empty());
+    }
+
+    /// Where only what IPsec brought is forwarded, a packet in clear is answered, and freed, which
+    /// the C forgets (docs/OPENBSD_BUGS.md, 962): one whose copy is on the stack, and one whose
+    /// copy shares its cluster.
+    #[test]
+    fn a_packet_in_clear_is_refused_and_freed_where_ipsec_alone_is_forwarded() {
+        let (_g, ifp) = net6();
+        let other = ether_bare(b"tfw4");
+        let _ = take_icmp6_errors();
+        gw_route(ifp, far(1), peer6());
+        let fwd = stat(Ip6statCounters::Ip6sForward);
+        let out = MBUFPL.nout();
+        for (nxt, len) in [(IPPROTO_UDP, 8), (IPPROTO_NONE, 1200)] {
+            for _ in 0..4 {
+                let m = rx(other, far(9), far(1), nxt, 64, len);
+                forward(m, IPV6_FORWARDING | IPV6_FORWARDING_IPSEC);
+                assert_eq!(
+                    take_icmp6_errors(),
+                    [(ICMP6_DST_UNREACH, ICMP6_DST_UNREACH_ADDR)]
+                );
+                assert_eq!(MBUFPL.nout(), out, "{nxt}");
+            }
+        }
+        assert_eq!(stat(Ip6statCounters::Ip6sForward), fwd);
+        assert!(sent6(ifp).is_empty());
     }
 
     #[test]
