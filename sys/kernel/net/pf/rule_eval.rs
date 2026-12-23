@@ -116,6 +116,10 @@
 //! - A translated packet whose first mbuf cannot be made writable, or its header not written
 //!   back, for want of memory is dropped (`PFRES_MEMORY`), its state kept. The C writes the
 //!   header where it is, into a shared cluster too, which cannot fail.
+//! - The first packet of an `af-to` state goes out in the other family whatever it is, and an
+//!   ICMP message that the other family does not have is dropped, with no state made: the C sends
+//!   on as it came, by the ordinary route, a packet in which it rewrote no port and no ICMP
+//!   header (`docs/OPENBSD_BUGS.md` 868).
 //! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
 //!   for which a packet of a carp interface came in on its parent, is left out.
 //! - pfsync(4)'s two calls are written behind the crate's `pfsync` feature, off until N8.5j's
@@ -155,7 +159,7 @@ use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::rwlock::Guarded;
 use hal::sync::smr;
-use sysdefs::base::endian::{htonl, ntohl, ntohs};
+use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::types::SaFamily;
 #[cfg(feature = "pflog")]
 use sysdefs::net::pfvar::PF_LOG_MATCHES;
@@ -180,6 +184,7 @@ use sysdefs::net::pfvar::{PF_DEFER, PF_OUT};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, ND_NEIGHBOR_ADVERT, ND_REDIRECT};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
+use sysdefs::netinet::ip_icmp::ICMP_ECHO;
 use sysdefs::netinet::ip_icmp::icmp_infotype;
 use sysdefs::netinet::tcp::{TH_ACK, TH_FIN, TH_RST, TH_SYN};
 use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_SYN_SENT};
@@ -1288,6 +1293,19 @@ fn apply_rule<G: ProcGlue>(
     keep_state(w, net, ctx, r, found, st)
 }
 
+/// The other family has the ICMP message that `af-to` gives it: of those that make a state, the
+/// echo alone. Asked before anything is made for the packet, which otherwise left with neither
+/// its header nor its addresses changed, and a state behind it (docs/OPENBSD_BUGS.md, 868).
+fn has_counterpart(ctx: &PfTestCtx<'_, '_>) -> bool {
+    let echo = match i32::from(ctx.pd.proto) {
+        _ if ctx.pd.af == ctx.pd.naf => return true,
+        IPPROTO_ICMP => ICMP_ECHO,
+        IPPROTO_ICMPV6 => ICMP6_ECHO_REQUEST,
+        _ => return true,
+    };
+    ctx.virtual_type == htons(u16::from(echo))
+}
+
 /// The rule `r` keeps state: the packet's is made, and the packet leaves as the state says.
 fn keep_state(
     w: &mut PfWrite,
@@ -1297,6 +1315,9 @@ fn keep_state(
     found: Option<&PfFound>,
     out: &mut Option<PfStateRef>,
 ) -> u8 {
+    if !has_counterpart(ctx) {
+        return PF_DROP;
+    }
     if flag(r, PFRULE_SRCTRACK) {
         let src = ctx.pd.ld_addr(ctx.pd.src);
         let node = &mut ctx.sns[PF_SN_NONE];
@@ -1348,11 +1369,9 @@ fn keep_state(
             ctx.icmp_dir,
         ) != 0;
     }
-    let action = if rewrite && skw.af != sks.af {
-        PF_AFRT
-    } else {
-        PF_PASS
-    };
+    // Whether or not the header above the addresses changed: a tunnel's packet has nothing there
+    // to rewrite, nor a connection that keeps its ports (docs/OPENBSD_BUGS.md, 868).
+    let action = if skw.af != sks.af { PF_AFRT } else { PF_PASS };
 
     // copy back packet headers if needed
     if rewrite && write_back(pd).is_none() {
@@ -2170,7 +2189,7 @@ mod tests {
     };
     use sysdefs::netinet::icmp6::ICMP6_ECHO_REPLY;
     use sysdefs::netinet::ip::IP_MF;
-    use sysdefs::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMP_UNREACH};
+    use sysdefs::netinet::ip_icmp::{ICMP_ECHOREPLY, ICMP_UNREACH};
     use sysdefs::netinet::tcp::{TH_PUSH, TH_URG};
 
     use super::testrules::*;
