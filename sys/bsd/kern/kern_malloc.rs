@@ -69,8 +69,6 @@
 //!   released, as in C.
 //! - `poison_mem`/`poison_check`/`poison_value` (`subr_poison.c`) and the `uvm_map_checkprot`
 //!   freelist check under `DIAGNOSTIC` are reported where the C calls them.
-//! - `malloc_lasterr`/`ratecheck` (time) are not here: the "allocation too large" message is
-//!   printed every time.
 //! - `sysctl_malloc` copies `kmembuckets`/`kmemstats` out through their `to_bytes` (the C
 //!   layout, freelist head zeroed) under `malloc_mtx`. `BUCKETINDX` of a negative bucket
 //!   number is the smallest bucket, as the C's `int` comparisons make it.
@@ -106,12 +104,15 @@ use crate::sys::mutex::Mutex;
 use crate::sys::param::{PAGE_SHIFT, PAGE_SIZE};
 use crate::sys::queue::XsimpleqEntry;
 use crate::sys::systm::PHYSMEM;
+use crate::sys::time::Timeval;
 use crate::sys::types::Paddr;
 #[cfg(feature = "diagnostic")]
 use crate::unported;
 use crate::{kassert, kprintf, queue_adapter};
+use hal::sync::mutex::Mutexed;
 use hal::vm::param::{atop, ptoa, round_page};
 use hal::vm::uvmexp::UVMEXP;
+use kernel::time::ratecheck;
 use kernel::vm::km::VM_KERNEL_SPACE_SIZE;
 use kernel::vm::km::{
     KD_NOWAIT, KD_WAITOK, KP_DIRTY, KP_ZERO, KV_ANY, KV_INTRSAFE, KvMap, install_submap,
@@ -277,6 +278,16 @@ fn btokup(addr: usize) -> &'static Kmemusage {
     unsafe { &*usage.add(idx) }
 }
 
+/// `malloc_errintvl`: the least time between two "allocation too large" lines.
+const MALLOC_ERRINTVL: Timeval = Timeval::new(5, 0);
+/// `malloc_lasterr`: when the last one was printed.
+static MALLOC_LASTERR: Mutexed<Timeval> = Mutexed::new(IPL_VM, Timeval::new(0, 0));
+
+/// `ratecheck(&malloc_lasterr, &malloc_errintvl)`: whether a request too large is told now.
+fn says_too_large(last: &Mutexed<Timeval>) -> bool {
+    ratecheck(&mut last.lock(), &MALLOC_ERRINTVL)
+}
+
 /// `malloc`: allocate a block of memory.
 pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     #[cfg(feature = "kmemstats")]
@@ -304,12 +315,13 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
 
     if size > MALLOC_MAX {
         if flags & M_CANFAIL != 0 {
-            // ratecheck(&malloc_lasterr, &malloc_errintvl): see the module's deviations.
-            kprintf!(
-                "malloc(): allocation too large, type = {}, size = {}\n",
-                type_,
-                size
-            );
+            if says_too_large(&MALLOC_LASTERR) {
+                kprintf!(
+                    "malloc(): allocation too large, type = {}, size = {}\n",
+                    type_,
+                    size
+                );
+            }
             return None;
         }
         #[allow(clippy::panic)] // the C panics here too
@@ -945,6 +957,8 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq};
 
+    use kernel::time::tc::getmicrouptime;
+
     use super::*;
     use crate::kern::subr_pool::tests::setup_real_memory;
     use crate::sys::malloc::{M_DEVBUF, M_TEMP};
@@ -1041,6 +1055,19 @@ mod tests {
         let r = mallocarray(3, 8, M_TEMP, M_NOWAIT).expect("a block");
         free(r, M_TEMP, 24);
         assert!(malloc(MALLOC_MAX + 1, M_TEMP, M_NOWAIT | M_CANFAIL).is_none());
+    }
+
+    #[test]
+    fn a_request_too_large_is_told_once_an_interval() {
+        // Never told yet, told long ago, told a moment ago (ahead of the clock, which another
+        // test may move on).
+        let far = Timeval::new(1000, 0);
+        let last = Mutexed::new(IPL_VM, Timeval::new(0, 0));
+        assert!(says_too_large(&last));
+        *last.lock() = getmicrouptime().sub(far);
+        assert!(says_too_large(&last));
+        *last.lock() = getmicrouptime().add(far);
+        assert!(!says_too_large(&last));
     }
 }
 /* </TESTS> */
