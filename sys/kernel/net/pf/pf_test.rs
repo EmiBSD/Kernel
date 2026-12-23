@@ -1280,10 +1280,13 @@ mod whole {
     use crate::net::pf::pfvar::PfiKif;
     use crate::net::pf::purge::teststate::{end_all, listed};
     use crate::net::pf::route::testwire::{Wire, wire};
-    use crate::net::pf::rule_eval::testrules::{Spec, World, block, load, out, pass, sent, unload};
+    use crate::net::pf::rule_eval::testrules::{
+        Spec, World, addr4, block, load, out, pass, sent, unload,
+    };
     use crate::netinet::in_pcb::testinet;
     use crate::netinet::ip_divert::{DIVCOUNTERS, DivstatCounters};
     use crate::netinet::ip_var::IPCOUNTERS;
+    use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::testutil::fail_pool;
 
     type G = testinet::G;
@@ -1771,6 +1774,140 @@ mod whole {
             end_all();
             unload(b"");
         }
+    }
+
+    /// The rules may refuse the SYN that a cookie brings back: then nothing opens, and the ACK is a
+    /// segment of no connection, which they judge for itself.
+    #[test]
+    fn a_cookie_s_connection_may_be_refused() {
+        let n = Net::new();
+        pf_syncookies_init();
+        pf_syncookies_setmode(PF_SYNCOOKIES_ALWAYS).unwrap();
+        let syn = block().with(|w| (w.flags, w.flagset) = (TH_SYN, TH_SYN | TH_ACK));
+        for (rules, ack_passes) in [(&[pass(), syn][..], true), (&[block()], false)] {
+            let r = load(b"", rules);
+            assert!(refused(n.test(PF_IN, &tcp(1000, 0, TH_SYN, &[]))));
+            let b = contents(&sent()[0]);
+            let iss = u32::from_be_bytes(b[24..28].try_into().unwrap());
+            let before = n.counts(0, 0);
+            let v = n.test(PF_IN, &tcp(1001, iss.wrapping_add(1), TH_ACK, &[]));
+            assert_eq!((v.0 == PF_PASS, v.1.is_some()), (ack_passes, ack_passes));
+            assert!(listed().is_empty() && sent().is_empty());
+            // The SYN by the last rule, the ACK by the first.
+            let seen: Vec<u64> = r.iter().map(|r| r.packets[0].get()).collect();
+            let (want, passes) = if ack_passes {
+                (std::vec![1, 1], 1)
+            } else {
+                (std::vec![2], 0)
+            };
+            assert_eq!(seen, want);
+            assert_eq!(n.counts(0, 0), [before[0] + passes, before[1] + 2 - passes]);
+            unload(b"");
+        }
+        pf_syncookies_setmode(PF_SYNCOOKIES_NEVER).unwrap();
+    }
+
+    /// A segment that its own state refuses is dropped by it, not shown to the rules, and counts on
+    /// the interface alone.
+    #[test]
+    fn a_state_refuses_a_segment_out_of_its_window() {
+        let n = Net::new();
+        let r = load(b"", &[keep(pass())]);
+        passed(n.test(PF_IN, &tcp(1000, 0, TH_SYN, &[])));
+        let st = listed().pop().unwrap();
+        st.src
+            .state
+            .set(sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED as u8);
+        st.dst
+            .state
+            .set(sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED as u8);
+        let far = tcp(0x4000_0000, 0x7000_0000, TH_ACK, &[]);
+        let before = counted(sysdefs::net::pfvar::PFRES_BADSTATE);
+        assert!(refused(n.test(PF_IN, &far)));
+        assert_eq!(counted(sysdefs::net::pfvar::PFRES_BADSTATE), before + 1);
+        assert_eq!(n.counts(0, 0), [1, 1]);
+        assert_eq!(r[0].packets[0].get(), 1);
+        assert_eq!(st.packets.each_ref().map(|c| c.get()), [1, 0]);
+        assert_eq!(listed().len(), 1);
+    }
+
+    /// `dup-to` sends a copy of every packet of the state to its next hop, and the packet goes on
+    /// as it was.
+    #[test]
+    fn dup_to_sends_a_copy_and_leaves_the_packet() {
+        let n = Net::new();
+        let gw = [10, 7, 0, 9];
+        load(
+            b"",
+            &[keep(pass()).with(|w| {
+                w.rt = sysdefs::net::pfvar::PF_DUPTO;
+                (w.af, w.route.addr.type_) = (AF_INET, PF_ADDR_ADDRMASK);
+                w.route.addr.v.set_addr(&addr4(gw));
+                w.route.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+            })],
+        );
+        let (query, answer) = (udp(&HOST, PA, &US, PB), udp(&US, PB, &HOST, PA));
+        for (dir, b, ttl) in [
+            (PF_IN, &query, 63),
+            (PF_IN, &query, 63),
+            (PF_OUT, &answer, 64),
+        ] {
+            let m = passed(n.test(dir, b));
+            assert_eq!(contents(&m), *b);
+            let got = n.wire.take();
+            assert_eq!((got.len(), &got[0].1[4..8]), (1, &gw[..]));
+            let mut copy = b.clone();
+            copy[8] = ttl;
+            sum4(&mut copy);
+            assert_eq!(got[0].0, copy);
+        }
+        assert_eq!(listed()[0].packets.each_ref().map(|c| c.get()), [2, 1]);
+    }
+
+    /// `af-to` from IPv4 to IPv6: the address is put after the first 96 bits of the rule's.
+    #[test]
+    fn af_to_sends_an_ipv4_packet_on_as_ipv6() {
+        let n = Net::new();
+        load(
+            b"",
+            &[keep(way(pass(), PF_IN)).with(|w| {
+                (w.af, w.naf, w.rule_flag) = (AF_INET, AF_INET6, PFRULE_AFTO);
+                w.nat.addr.type_ = PF_ADDR_ADDRMASK;
+                w.nat.addr.v.set_addr(&PfAddr { addr8: US6 });
+                w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+            })],
+        );
+        let b = udp(
+            &HOST,
+            PA,
+            &[10, 7, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            PB,
+        );
+        let mut to = US6;
+        to[12..].copy_from_slice(&[10, 7, 0, 77]);
+        let refusals = || IP6COUNTERS.read()[Ip6statCounters::Ip6sCantforward as usize];
+        let before = refusals();
+        let was = IP6_FORWARDING.swap(0, Ordering::Relaxed);
+        let v = n.test(PF_IN, &b);
+        assert_eq!(
+            (v.0, v.1.is_some(), refusals()),
+            (PF_DROP, true, before + 1)
+        );
+        assert!(n.wire.take().is_empty());
+        IP6_FORWARDING.store(1, Ordering::Relaxed);
+        let v = n.test(PF_IN, &b);
+        IP6_FORWARDING.store(was, Ordering::Relaxed);
+        assert!(taken(v));
+        let got = n.wire.take();
+        assert_eq!(got.len(), 1);
+        let p = &got[0].0;
+        assert_eq!((p[0] >> 4, p[6], p[7]), (6, UDP, 63));
+        assert_eq!((&p[8..24], &p[24..40]), (&US6[..], &to[..]));
+        assert_eq!(
+            (&p[42..44], &p[48..]),
+            (&PB.to_be_bytes()[..], &b"data"[..])
+        );
+        assert_eq!(listed()[0].packets.each_ref().map(|c| c.get()), [2, 0]);
     }
 
     /// A fragment that is not reassembled is for the rules, and says so when it is refused.
