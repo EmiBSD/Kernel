@@ -100,12 +100,12 @@ use crate::net::pf::pfvar_priv::PfWrite;
 
 /// The interface of `q`, if it is there.
 fn queue_ifp(w: &PfWrite, q: &PfQueuespec) -> Option<&'static Ifnet> {
-    q.kif.as_ref().and_then(|kif| *kif.pfik_ifp.get(&**w))
+    *q.kif().pfik_ifp.get(&**w)
 }
 
 /// The interface `q` is the root queue of, if it is there.
 fn root_ifp(w: &PfWrite, q: &PfQueuespec) -> Option<&'static Ifnet> {
-    if q.wire.parent_qid != 0 {
+    if q.wire().parent_qid != 0 {
         return None;
     }
     queue_ifp(w, q)
@@ -114,14 +114,9 @@ fn root_ifp(w: &PfWrite, q: &PfQueuespec) -> Option<&'static Ifnet> {
 /// The end of `DIOCADDQUEUE`: `q` is the last queue of the transaction, and counts as a rule on
 /// its interface's kif. `EINVAL` for a root queue where the transaction has one already.
 pub fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), Errno> {
-    let Some(kif) = &q.kif else {
-        kpanic(format_args!("pf: a queue on no interface"));
-    };
-    if q.wire.parent_qid == 0 {
-        let there = |o: &PfQueuespec| {
-            let same = o.kif.as_ref().is_some_and(|k| PoolArc::ptr_eq(k, kif));
-            same && o.wire.parent_qid == 0
-        };
+    let kif = q.kif();
+    if q.wire().parent_qid == 0 {
+        let there = |o: &PfQueuespec| PoolArc::ptr_eq(o.kif(), kif) && o.wire().parent_qid == 0;
         if PF_QUEUES_INACTIVE.iter(&**w).any(there) {
             return Err(Errno::EINVAL);
         }
@@ -136,9 +131,7 @@ pub fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), E
 pub fn pf_free_queues(w: &mut PfWrite, from: &PinList<PfQueueEntries>) {
     while let Some(q) = from.first(&**w).and_then(PoolArc::from_ref) {
         from.remove(&mut **w, &q);
-        if let Some(kif) = &q.kif {
-            pfi_kif_unref(w, kif, PFI_KIF_REF_RULE);
-        }
+        pfi_kif_unref(w, q.kif(), PFI_KIF_REF_RULE);
         drop(PoolArc::drop_parked(&*q));
     }
 }
@@ -214,7 +207,7 @@ pub fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
     let list = MArray::new(M_PF, M_WAITOK, roots().count(), |_| match left.next() {
         Some((q, ifp)) => PfQueueIf {
             ifp,
-            disc: Some(Conditioner::new(&q.wire, ifp)),
+            disc: Some(Conditioner::new(q.wire(), ifp)),
         },
         None => kpanic(format_args!("pf_create_queues: a queue went under PF_LOCK")),
     });
@@ -226,7 +219,7 @@ pub fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
             continue;
         };
         let disc = pf_ifp2q(&mut list, ifp).and_then(|qif| qif.disc.as_mut());
-        disc.ok_or(Errno::EINVAL)?.addqueue(&q.wire, ifp)?;
+        disc.ok_or(Errno::EINVAL)?.addqueue(q.wire(), ifp)?;
     }
 
     // The root queues of the old list that have to go.
@@ -353,8 +346,10 @@ mod tests {
         /// The queue `wire` on the interface `i`, in the transaction.
         fn add(&self, i: usize, wire: PfQueuespecWire) -> Result<(), Errno> {
             let kif = (*self.ifs[i].1).clone();
-            let q = PF_QUEUE_PL.get_homed(PR_NOWAIT, || PfQueuespec::new(wire, Some(kif)));
-            pf_queue_insert(&mut pf_lock(), q.unwrap())
+            let q = PF_QUEUE_PL.get_homed(PR_NOWAIT, PfQueuespec::new);
+            let q = q.unwrap();
+            q.set(wire, kif);
+            pf_queue_insert(&mut pf_lock(), q)
         }
     }
 
@@ -381,7 +376,8 @@ mod tests {
     /// The queue ids of the active queues and of the transaction's.
     fn qids() -> [Vec<u32>; 2] {
         let w = pf_lock();
-        [&PF_QUEUES_ACTIVE, &PF_QUEUES_INACTIVE].map(|l| l.iter(&*w).map(|q| q.wire.qid).collect())
+        [&PF_QUEUES_ACTIVE, &PF_QUEUES_INACTIVE]
+            .map(|l| l.iter(&*w).map(|q| q.wire().qid).collect())
     }
 
     /// Each interface has what its root queue says after a commit, and the default conditioner

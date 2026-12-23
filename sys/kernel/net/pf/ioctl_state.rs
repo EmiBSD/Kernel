@@ -89,9 +89,8 @@
 //!   C's `_SAFE` walks keep a pointer to it.
 //! - `DIOCGETSRCNODES` builds a node's image from its fields; the C copies the node and clears
 //!   its pointers.
-//! - A queue is made whole, once its ids and its interface are known, with the locks held, as a
-//!   rule is (`net::pf::ioctl_rule`). The C makes it before it takes them, for a pool that may
-//!   sleep; this one has no limit either, so neither fails for want of memory.
+//! - A queue's item is taken before the locks, as in the C, and what is in it is set once, under
+//!   them, when its ids and its interface are known.
 //! - The sixteen table commands share their checks and their locks, which the C repeats.
 
 use hal::mem::malloc::{M_WAITOK, MArray};
@@ -336,7 +335,8 @@ fn kill_connection(psk: &mut PfiocStateKill) -> Result<(), Errno> {
 }
 
 /// The first state of the key `sk` that [`kill_connection`] takes in the direction `dir`: on
-/// the interface `ifname`, which a state bound to none is not, or on any when that is empty.
+/// the interface `ifname`, which a state bound to none is not, or on any when that is empty. One
+/// that is no state any more is left to whoever ends it: its removal would leave it here.
 fn first_of_key(w: &StWrite<'_>, sk: &PfStateKeyRef, dir: u8, ifname: &[u8]) -> Option<PfStateRef> {
     let floating = |st: &PfState| {
         let all = PFI_ALL.get();
@@ -344,7 +344,9 @@ fn first_of_key(w: &StWrite<'_>, sk: &PfStateKeyRef, dir: u8, ifname: &[u8]) -> 
     };
     let mut states = sk.sk_states.get(&**w).iter().map(|si| &*si.si_st);
     let st = states.find(|st| {
-        is_seen_by(st, sk, dir) && (ifname.is_empty() || !floating(st) && is_on(st, ifname))
+        is_linked(st)
+            && is_seen_by(st, sk, dir)
+            && (ifname.is_empty() || !floating(st) && is_on(st, ifname))
     });
     st.map(held)
 }
@@ -612,7 +614,7 @@ pub(super) fn queues_get(pq: &mut PfiocQueue) {
 /// `DIOCGETQUEUE`.
 pub(super) fn queue_get(pq: &mut PfiocQueue) -> Result<(), Errno> {
     let w = pf_lock();
-    pq.queue = active_queue(&w, pq.ticket, pq.nr)?.wire;
+    pq.queue = *active_queue(&w, pq.ticket, pq.nr)?.wire();
     Ok(())
 }
 
@@ -621,15 +623,15 @@ pub(super) fn queue_get(pq: &mut PfiocQueue) -> Result<(), Errno> {
 pub(super) fn queue_stats(pq: &mut PfiocQstats) -> Result<(), Errno> {
     under_net(|w, _| {
         let q = active_queue(w, pq.ticket, pq.nr)?;
-        pq.queue = q.wire;
-        let ifp = q.kif.as_ref().and_then(|kif| *kif.pfik_ifp.get(&**w));
-        let flags = q.wire.flags & (PFQS_FLOWQUEUE | PFQS_ROOTCLASS);
-        pq.nbytes = if flags == PFQS_FLOWQUEUE && q.wire.parent_qid == 0 {
+        let (wire, ifp) = (q.wire(), *q.kif().pfik_ifp.get(&**w));
+        pq.queue = *wire;
+        let flags = wire.flags & (PFQS_FLOWQUEUE | PFQS_ROOTCLASS);
+        pq.nbytes = if flags == PFQS_FLOWQUEUE && wire.parent_qid == 0 {
             let stats = fqcodel_pf_qstats(ifp, pq.nbytes)?;
             UserPtr::new(pq.buf).copyout(&stats)?;
             size_of::<FqcodelStats>()
         } else {
-            let stats = hfsc_pf_qstats(ifp, q.wire.qid, pq.nbytes)?;
+            let stats = hfsc_pf_qstats(ifp, wire.qid, pq.nbytes)?;
             UserPtr::new(pq.buf).copyout(&stats)?;
             size_of::<HfscClassStats>()
         } as i32;
@@ -639,10 +641,14 @@ pub(super) fn queue_stats(pq: &mut PfiocQstats) -> Result<(), Errno> {
 
 /// `DIOCADDQUEUE`: a queue at the end of the transaction `ticket`. `EBUSY` when that is not the
 /// open one or when there is no id for the queue's name, `ESRCH` for a parent nobody named.
+/// Sleeps for the queue, before the locks.
 pub(super) fn queue_add(pq: &PfiocQueue) -> Result<(), Errno> {
     named(&pq.queue.qname)?;
     named(&pq.queue.parent)?;
     let ifname = named(&pq.queue.ifname)?;
+    let q = PF_QUEUE_PL
+        .get_homed(PR_WAITOK | PR_LIMITFAIL, PfQueuespec::new)
+        .ok_or(Errno::ENOMEM)?;
 
     under_net(|w, _| {
         if pq.ticket != main_ticket(w) {
@@ -666,10 +672,8 @@ pub(super) fn queue_add(pq: &PfiocQueue) -> Result<(), Errno> {
             }
         }
         let kif = pfi_kif_get(w, ifname).ok_or(Errno::ESRCH)?;
-        let q = PF_QUEUE_PL.get_homed(PR_WAITOK | PR_LIMITFAIL, || {
-            PfQueuespec::new(wire, Some(kif))
-        });
-        pf_queue_insert(w, q.ok_or(Errno::ENOMEM)?)
+        q.set(wire, kif);
+        pf_queue_insert(w, q)
     })
 }
 
@@ -770,13 +774,21 @@ pub(super) fn ifaces_get(io: &mut PfiocIface) -> Result<(), Errno> {
     }
     let room = usize::try_from(io.pfiio_size).map_err(|_| Errno::EINVAL)?;
 
-    let (kifs, n) = {
-        let _net = NETLOCK.read();
-        let w = pf_lock();
-        let n = PFI_IFS.iter(&*w).count().min(room);
-        let mut kifs = MArray::new(M_PF, M_WAITOK, n, |_| zeroed()).ok_or(Errno::ENOMEM)?;
-        let n = pfi_get_ifaces(&w, name, &mut kifs);
-        (kifs, n)
+    // Room for those there are, made without the locks: again if more came meanwhile.
+    let mut kifs = MArray::<PfiKifWire>::new(M_PF, M_WAITOK, 0, |_| zeroed());
+    let (kifs, n) = loop {
+        let mut have = kifs.ok_or(Errno::ENOMEM)?;
+        let there = {
+            let _net = NETLOCK.read();
+            let w = pf_lock();
+            let there = PFI_IFS.iter(&*w).count().min(room);
+            if there <= have.len() {
+                let n = pfi_get_ifaces(&w, name, &mut have);
+                break (have, n);
+            }
+            there
+        };
+        kifs = MArray::new(M_PF, M_WAITOK, there, |_| zeroed());
     };
     UserPtr::new(io.pfiio_buffer)
         .copyout_slice(&kifs[..n])
@@ -840,7 +852,7 @@ mod tests {
     use crate::net::pf::purge::teststate;
     use crate::net::pf::rule::pf_default_rule_init;
     use crate::net::pf::src_node::pf_insert_src_node;
-    use crate::net::pf::state::pf_test_reset;
+    use crate::net::pf::state::{pf_detach_state, pf_test_reset};
     use crate::net::pf::tag::pf_tag_test_setup;
     use crate::time::timeout;
 
@@ -1288,6 +1300,17 @@ mod tests {
         assert_eq!(ids(), [other, any]);
         assert_eq!(kill_(&conn), Ok(1));
 
+        // One that translates between the families is of the key of either, once.
+        let v6 = [1, 2].map(|n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]));
+        let mut of6 = conn;
+        of6.psk_af = AF_INET6;
+        (of6.psk_src, of6.psk_dst) = (host(v6[0], 7), host(v6[1], 80));
+        for psk in [&of6, &conn] {
+            let wire = key(TCP, 0, [(v6[0], 7), (v6[1], 80)], AF_INET6);
+            add(f.kif(0), &r, PF_IN, [wire, tcp(C, 1, P, 80)], &[]);
+            assert_eq!(kill_(psk), Ok(1));
+        }
+
         // The protocol's low byte.
         let icmp = |ends| key(IPPROTO_ICMP as u8, 0, ends, AF_INET);
         plain(f.kif(0), &r, PF_IN, icmp([(pf4(C), 1), (pf4(P), 80)]));
@@ -1308,6 +1331,29 @@ mod tests {
         psk.psk_dst.port[0] = 2;
         assert_eq!(kill_(&psk), Ok(1));
         assert_eq!(ids(), [other]);
+        teststate::end_all();
+    }
+
+    /// One that another ends has its mark before it leaves its keys: it is not ours to end, nor to
+    /// wait for.
+    #[test]
+    fn a_state_that_is_going_is_not_killed_twice() {
+        let f = setup();
+        plain(f.kif(0), &testpf::rule(), PF_IN, tcp(C, 1, P, 80));
+        let st = teststate::listed().pop().unwrap();
+        assert!(st.mtx_enter().set_unlinked());
+        let mut psk = kill();
+        (psk.psk_af, psk.psk_proto, psk.psk_killed) = (AF_INET, 6, 77);
+        (psk.psk_src, psk.psk_dst) = (host(pf4(C), 1), host(pf4(P), 80));
+        assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
+        assert_eq!(psk.psk_killed, 77);
+        {
+            let mut pf = pf_lock();
+            let mut w = pf.state_write();
+            TREE_ID.remove(&mut *w, &st);
+            drop(pf_detach_state(&mut w, &st));
+        }
+        drop(st);
         teststate::end_all();
     }
 
@@ -1821,6 +1867,17 @@ mod tests {
         assert_eq!((root.qname, std_.qname), (name("rootq"), name("std")));
         assert_eq!((root.parent_qid, std_.parent_qid), (0, root.qid));
         assert_ne!(root.qid, std_.qid);
+
+        // An interface has one root queue (`docs/OPENBSD_BUGS.md` 523).
+        let out = PF_QUEUE_PL.nout();
+        let mut one = queue("one", "");
+        one.queue.flags = PFQS_ROOTCLASS;
+        assert_eq!(run(DIOCADDQUEUE, &mut one), Ok(()));
+        let mut two = queue("two", "");
+        two.queue.flags = PFQS_ROOTCLASS;
+        assert_eq!(run(DIOCADDQUEUE, &mut two), Err(Errno::EINVAL));
+        assert_eq!(PF_QUEUE_PL.nout(), out + 1);
+        pf_free_queues(&mut pf_lock(), &PF_QUEUES_INACTIVE);
 
         // `docs/OPENBSD_BUGS.md` 906: a name has its number for ever.
         commit();

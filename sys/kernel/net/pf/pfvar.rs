@@ -176,6 +176,7 @@ use sysdefs::net::if_::IFNAMSIZ;
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
+use crate::assert::kpanic;
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
@@ -920,25 +921,53 @@ hal::pin_adapter!(
 /// `struct pf_queuespec`.
 pub struct PfQueuespec {
     home: PoolHome<PfQueuespec>,
-    /// Every member the ioctl gives, `[I]`.
-    pub wire: PfQueuespecWire,
+    /// What the ioctl gives, with the queue's ids, and `kif`: set once ([`PfQueuespec::set`]).
+    spec: OnceStatic<(PfQueuespecWire, PfiKifRef)>,
     /// `entries`: [`PF_QUEUES_ACTIVE`] or [`PF_QUEUES_INACTIVE`] (PF).
     pub entries: PinEntry<PfQueuespec>,
-    /// `kif`.
-    pub kif: Option<PfiKifRef>,
 }
 
 hal::pool_home!(PfQueuespec, home);
 
 impl PfQueuespec {
-    /// A queue from its wire image and its interface.
-    pub fn new(wire: PfQueuespecWire, kif: Option<PfiKifRef>) -> Self {
+    /// A queue that is none yet: it is made where `pool_get(9)` may sleep, before the locks that
+    /// say what is in it.
+    pub fn new() -> Self {
         Self {
             home: PoolHome::new(),
-            wire,
+            spec: OnceStatic::new(),
             entries: PinEntry::new(),
-            kif,
         }
+    }
+
+    /// The queue is `wire`, on the interface `kif`, for ever.
+    pub fn set(&self, wire: PfQueuespecWire, kif: PfiKifRef) {
+        if self.spec.set((wire, kif)).is_err() {
+            kpanic(format_args!("pf: a queue is set twice"));
+        }
+    }
+
+    fn spec(&self) -> &(PfQueuespecWire, PfiKifRef) {
+        match self.spec.get() {
+            Some(spec) => spec,
+            None => kpanic(format_args!("pf: a queue that was never set")),
+        }
+    }
+
+    /// Every member the ioctl gives.
+    pub fn wire(&self) -> &PfQueuespecWire {
+        &self.spec().0
+    }
+
+    /// `kif`.
+    pub fn kif(&self) -> &PfiKifRef {
+        &self.spec().1
+    }
+}
+
+impl Default for PfQueuespec {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
