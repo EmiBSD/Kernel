@@ -173,6 +173,10 @@ use hal::sync::rwlock::{ExclGuarded, LockId, Rwlocked};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::net::if_::IFNAMSIZ;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
@@ -1639,6 +1643,8 @@ mod tests {
 
     #[test]
     fn the_limits_are_the_cs_defaults() {
+        // The process's: the device's tests change them, and put them back at their end.
+        let _t = testpf::setup();
         let want = [
             PFSTATE_HIWAT,
             PFSNODE_HIWAT,

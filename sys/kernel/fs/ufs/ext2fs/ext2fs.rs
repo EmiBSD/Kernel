@@ -1346,6 +1346,7 @@ mod tests {
 
     #[test]
     fn sector_and_block_arithmetic() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = fs();
         assert_eq!(fsbtodb(&fs, 7), 14);
         assert_eq!(dbtofsb(&fs, 14), 7);
@@ -1368,6 +1369,7 @@ mod tests {
 
     #[test]
     fn inode_numbers_map_to_groups_and_blocks() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = fs();
         let mut gds = [Ext2Gd::default(); 3];
         gds[0].ext2bgd_i_tables = 10;
@@ -1402,6 +1404,7 @@ mod tests {
 
     #[test]
     fn super_block_load_save_round_trip() {
+        let _locked = crate::testutil::kernel_locked();
         let mut img = [0u8; SBSIZE];
         img[0..4].copy_from_slice(&1234u32.to_le_bytes());
         img[56..58].copy_from_slice(&E2FS_MAGIC.to_le_bytes());
@@ -1434,6 +1437,7 @@ mod tests {
 
     #[test]
     fn the_accessors_read_and_write_each_member_at_its_offset() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = fs();
         let mut want = Ext2fs::new();
         macro_rules! check {
@@ -1497,6 +1501,7 @@ mod tests {
 
     #[test]
     fn group_descriptors_load_save_round_trip() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = fs();
         let mut img = [0u8; 1024];
         for (i, b) in img.iter_mut().enumerate() {
@@ -1540,6 +1545,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "group descriptor 3 of 3")]
     fn a_descriptor_past_the_groups_panics() {
+        let _locked = crate::testutil::kernel_locked();
         let fs = fs();
         let _ = fs.gd(3);
     }

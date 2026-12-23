@@ -183,7 +183,7 @@ impl fmt::Display for Hosts<'_> {
 
 /// The side of the state's keys whose port is the message's id (`iidx`): the source's of a
 /// query, the destination's of its answer. The other side's is the query's type.
-fn id_side(pd: &PfPdesc<'_>, of: &PfIcmpMapping) -> usize {
+fn id_side(pd: &PfPdesc<'_>, of: PfIcmpMapping) -> usize {
     usize::from(if of.icmp_dir == PF_IN {
         pd.sidx
     } else {
@@ -193,7 +193,7 @@ fn id_side(pd: &PfPdesc<'_>, of: &PfIcmpMapping) -> usize {
 
 /// Whether `of` is an echo's or its reply's in the family `af`: the messages whose id pf
 /// translates.
-fn is_echo(af: SaFamily, of: &PfIcmpMapping) -> bool {
+fn is_echo(af: SaFamily, of: PfIcmpMapping) -> bool {
     let echo = if af == AF_INET {
         ICMP_ECHO
     } else {
@@ -204,7 +204,7 @@ fn is_echo(af: SaFamily, of: &PfIcmpMapping) -> bool {
 
 /// Whether `of` is a neighbor advertisement's: `pf_icmp_mapping` has it among the errors, so
 /// that one nobody asked for makes no state, but it quotes nothing and answers a solicitation.
-fn is_advert(of: &PfIcmpMapping) -> bool {
+fn is_advert(of: PfIcmpMapping) -> bool {
     of.other_state && of.virtual_type == htons(u16::from(ND_NEIGHBOR_SOLICIT))
 }
 
@@ -223,7 +223,7 @@ fn pf_icmp_state_lookup<I: PfInp>(
 ) -> Result<PfStateRef, Option<PfStateRef>> {
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
     let mut port = [of.virtual_type; 2];
-    port[id_side(pd, of)] = of.virtual_id;
+    port[id_side(pd, *of)] = of.virtual_id;
     let (src, dst) = (pd.ld_addr(pd.src), pd.ld_addr(pd.dst));
     let addr = pf_state_key_addr_setup(pd, sidx, &src, didx, &dst, pd.af, multi).ok_or(None)?;
     let key = PfStateKeyCmp {
@@ -248,10 +248,10 @@ fn pf_icmp_state_lookup<I: PfInp>(
     } else {
         PF_OUT
     };
-    let way = if (direction == pd.dir) != inner {
-        PF_IN
-    } else {
+    let way = if (direction == pd.dir) == inner {
         PF_OUT
+    } else {
+        PF_IN
     };
     if way != of.icmp_dir {
         dpfprintf(
@@ -274,12 +274,12 @@ fn find_icmp<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,
-    of: &PfIcmpMapping,
+    of: PfIcmpMapping,
     inner: bool,
 ) -> Result<PfStateRef, Option<PfStateRef>> {
-    match pf_icmp_state_lookup::<I>(rd, m, pd, of, false, inner) {
+    match pf_icmp_state_lookup::<I>(rd, m, pd, &of, false, inner) {
         Err(first) if pd.af == AF_INET6 && of.icmp_dir == PF_OUT => {
-            pf_icmp_state_lookup::<I>(rd, m, pd, of, true, inner).map_err(|st| st.or(first))
+            pf_icmp_state_lookup::<I>(rd, m, pd, &of, true, inner).map_err(|st| st.or(first))
         }
         r => r,
     }
@@ -318,7 +318,7 @@ fn set_rtable(pd: &PfPdesc<'_>, nk: &PfStateKey) {
 
 /// The query or answer `pd`, of the type, id and way `of`, keeps its state `st` alive and is
 /// translated as it says. The verdict; none when there was no mbuf to write it in.
-fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
+fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: PfIcmpMapping) -> Option<u8> {
     st.expire.set(getuptime() as i32);
     pf_update_state_timeout(st, PFTM_ICMP_ERROR_REPLY as u8);
 
@@ -477,11 +477,11 @@ fn find_quoted<I: PfInp>(
 
     if icmp {
         let of = pf_icmp_mapping(pd2, pd2.ld8(TYPE));
-        if is_echo(pd2.af, &of) {
+        if is_echo(pd2.af, of) {
             pd2.sport = ID;
         }
-        let st = find_icmp::<I>(rd, m, pd2, &of, true)?;
-        return Ok((st, id_side(pd2, &of)));
+        let st = find_icmp::<I>(rd, m, pd2, of, true)?;
+        return Ok((st, id_side(pd2, of)));
     }
 
     let mut ports = [0; 2];
@@ -708,7 +708,7 @@ pub fn pf_test_state_icmp<I: PfInp>(
         kpanic(format_args!("unhandled proto {}", pd.proto));
     }
     let of = pf_icmp_mapping(pd, pd.ld8(TYPE));
-    let (v, st) = if of.other_state && !is_advert(&of) {
+    let (v, st) = if of.other_state && !is_advert(of) {
         // An error: the quoted headers tell its state.
         let Some((mut pd2, ipoff2)) = quoted_ip(pd, reason) else {
             return (PF_DROP, None);
@@ -735,11 +735,11 @@ pub fn pf_test_state_icmp<I: PfInp>(
         let Some(m) = pd.m.as_deref() else {
             return (PF_DROP, None);
         };
-        let st = match find_icmp::<I>(rd, m, pd, &of, false) {
+        let st = match find_icmp::<I>(rd, m, pd, of, false) {
             Ok(st) => st,
             Err(st) => return (PF_DROP, st),
         };
-        (query(pd, &st, &of), st)
+        (query(pd, &st, of), st)
     };
     let v = v.unwrap_or_else(|| refuse(reason, PFRES_MEMORY, PF_DROP));
     (v, Some(st))

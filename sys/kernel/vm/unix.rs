@@ -363,7 +363,7 @@ pub fn uvm_coredump_walkmap<G: ProcGlue>(
     let guard = vm.vm_map.lock_read();
     let mut nsegment = 0;
 
-    for e in guard.state().addr.iter() {
+    for e in &guard.state().addr {
         let seg = Seg::of(&guard, e);
         // should never happen for a user process
         if seg.submap {
@@ -638,7 +638,7 @@ mod tests {
             let mut want = Vec::new();
             {
                 let guard = vm.vm_map.lock_read();
-                for e in guard.state().addr.iter() {
+                for e in &guard.state().addr {
                     let (start, end, prot) = (e.start(), e.end(), e.protection());
                     if start == end || start < VA || start >= va {
                         continue;

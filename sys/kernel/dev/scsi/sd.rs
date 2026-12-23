@@ -2318,7 +2318,7 @@ impl<G: ProcGlue> BlockDevice<G> for SdDev<G> {
     }
 
     fn strategy(&self, bp: IoBuf) {
-        sdstrategy(bp.into_owned())
+        sdstrategy(bp.into_owned());
     }
 
     fn ioctl(
@@ -2887,6 +2887,8 @@ mod tests {
 
     #[test]
     fn a_buffer_goes_through_sdstart_and_sd_buf_done() {
+        // The label is stored under the kernel lock, as `sdgetdisklabel`'s callers hold it.
+        let _locked = crate::testutil::kernel_locked();
         let (st, owner) = fake_sd(b"sdb0", 0, T_DIRECT);
         let sc = sd_owner(&owner);
         let mut lp = Disklabel::zeroed();

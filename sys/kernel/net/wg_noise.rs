@@ -1185,7 +1185,7 @@ fn noise_kdf(
     let mut out = Secret::<{ NOISE_HASH_LEN + 1 }>::zeroed();
 
     // Extract entropy from "x" into sec
-    blake2s_hmac(&mut *sec, x, ck.unwrap_or(a));
+    blake2s_hmac(&mut sec, x, ck.unwrap_or(a));
 
     // Expand first key: key = sec, data = 0x1
     out[0] = 1;
@@ -1195,7 +1195,7 @@ fn noise_kdf(
     // Expand the others: key = sec, data = the one before || its number
     for (number, next) in (2u8..).zip(more) {
         out[NOISE_HASH_LEN] = number;
-        blake2s_hmac(*next, &*out, &*sec);
+        blake2s_hmac(next, &*out, &*sec);
         out[..NOISE_HASH_LEN].copy_from_slice(&**next);
     }
 }

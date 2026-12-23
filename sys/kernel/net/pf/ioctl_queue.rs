@@ -124,6 +124,8 @@ pub fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), E
     pfi_kif_ref(w, kif, PFI_KIF_REF_RULE);
     PF_QUEUES_INACTIVE.insert_tail(&mut **w, q.as_pin());
     PoolArc::park(&q);
+    // The list holds its own reference now; the caller's handle ends here.
+    drop(q);
     Ok(())
 }
 

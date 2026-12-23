@@ -161,6 +161,8 @@
 //!   for ever (`docs/OPENBSD_BUGS.md` 969).
 //! - The search for a port looks among the states of the packet's own routing domain, kept as
 //!   the C, though a rule's `rtable` may give the state another (`docs/OPENBSD_BUGS.md` 970).
+//! - Kept as the C too (`docs/OPENBSD_BUGS.md` 990): a network of a `least-states` table ends a
+//!   connection's first pick with no address, since only an entry of the address itself counts.
 //! - A `least-states` pool counts, for each address, the states that have it (decision 69,
 //!   `docs/OPENBSD_BUGS.md` 738). The C counts one at the pick and forgets it for an address
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
@@ -853,7 +855,7 @@ fn least(
     let mut best: Option<(PfLeast, PfAddr, u64, u16, _)> = None;
     let mut look = |next: &Next| {
         // A network gives no address, since no entry is any of its own: it ends a pick with no
-        // search, as in the C, but a search goes on past it.
+        // search, as in the C (`docs/OPENBSD_BUGS.md` 990), but a search goes on past it.
         if last.is_some() && pf_aneq(&next.mask, &ONES, af) {
             return false;
         }

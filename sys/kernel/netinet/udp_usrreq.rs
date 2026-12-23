@@ -649,7 +649,7 @@ pub fn udp_input<G: ProcGlue>(
             (Some(ip), None) => Ends::V4(ip.ip_src, ip.ip_dst),
             (None, None) => return IPPROTO_DONE,
         };
-        pf_link(&m, &inp, &ends, &uh);
+        pf_link(&m, &inp, &ends, uh);
     }
 
     // PIPEX: pipex_l2tp_lookup_session and pipex_l2tp_input; not configured.
@@ -687,7 +687,7 @@ enum Ends {
 /// The lock is tried when it looks free, and only then: a try of a busy one polls it a thousand
 /// times first, and one of a lock that this thread holds is a panic. The next datagram links. A pcb
 /// that is linked, or a datagram that pf did not see, costs none.
-fn pf_link<G: ProcGlue>(m: &Mbuf, inp: &Inpcb<G>, ends: &Ends, uh: &Udphdr) {
+fn pf_link<G: ProcGlue>(m: &Mbuf, inp: &Inpcb<G>, ends: &Ends, uh: Udphdr) {
     let hdr = &m.m_pkthdr().pf;
     let Some(sk) = hdr.take_statekey() else {
         return;
@@ -2926,7 +2926,7 @@ mod tests {
                 } else {
                     Ends::V4(v4(from), v4(to))
                 };
-                pf_link(&m, &inp, &ends, &uh);
+                pf_link(&m, &inp, &ends, uh);
                 assert!(m.m_pkthdr().pf.take_statekey().is_none());
                 linked(sk)
             };

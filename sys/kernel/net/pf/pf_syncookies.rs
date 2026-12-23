@@ -409,7 +409,7 @@ fn pf_syncookie_mac(pd: &PfPdesc<'_>, cookie: PfSyncookie, seq: u32) -> u32 {
 }
 
 /// The last of `tab`'s values that is not above `v`; the first when all are.
-fn round_down<T: PartialOrd>(tab: &[T], v: T) -> usize {
+fn round_down<T: PartialOrd + Copy>(tab: &[T], v: T) -> usize {
     tab.iter().rposition(|t| *t <= v).unwrap_or(0)
 }
 

@@ -368,6 +368,8 @@ mod tests {
 
     /// [`terminal`] of the pty `slave` and `master`.
     fn terminal_of(p: T, slave: Dev, master: Dev) -> V {
+        // `VOP_OPEN` and `VOP_IOCTL` are `p`'s own calls (vfs_vops.c's `p == curproc`).
+        TestGlue::set_curproc(Some(p));
         assert_eq!(PtcDev::<G>::NEW.open(master, FREAD | FWRITE, 0, p), Ok(()));
         let vp = cdevvp::<G>(slave).unwrap().unwrap();
         open(vp, p);

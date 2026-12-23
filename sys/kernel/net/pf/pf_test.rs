@@ -558,17 +558,14 @@ fn apply(pd: &mut PfPdesc<'_>, j: &mut Judged, default: &PfRule, reason: &mut u1
             format_args!("dropping packet with ip/ipv6 options in pf_test()"),
         );
     }
-    let (flags, min_ttl, tos, qids, prio, delay) = match &j.st {
-        Some(st) => {
-            let c = &st.conf;
-            let (qids, prio) = ([c.qid, c.pqid].map(u32::from), c.set_prio);
-            (st.state_flags(), c.min_ttl, c.set_tos, qids, prio, c.delay)
-        }
-        None => {
-            let r = &j.rule(default).0.wire;
-            let (qids, prio) = ([r.qid, r.pqid], r.set_prio);
-            (r.scrub_flags, r.min_ttl, r.set_tos, qids, prio, r.delay)
-        }
+    let (flags, min_ttl, tos, qids, prio, delay) = if let Some(st) = &j.st {
+        let c = &st.conf;
+        let (qids, prio) = ([c.qid, c.pqid].map(u32::from), c.set_prio);
+        (st.state_flags(), c.min_ttl, c.set_tos, qids, prio, c.delay)
+    } else {
+        let r = &j.rule(default).0.wire;
+        let (qids, prio) = ([r.qid, r.pqid], r.set_prio);
+        (r.scrub_flags, r.min_ttl, r.set_tos, qids, prio, r.delay)
     };
     let Some(m) = pd.m.as_mut() else {
         return;

@@ -845,7 +845,7 @@ pub fn read_regs<T: ThreadLayout>(t: &T) -> Option<(Reg, Fpreg)> {
 pub fn set_thread_regs<T: ThreadLayout>(t: &T, reg: Reg, fpreg: Fpreg) {
     let slot = slot_of(t);
     slot.ctx.store(CTX_LIVE, AtomicOrdering::Release);
-    crate::arch::current::switch::set_regs(slot, (reg, fpreg));
+    crate::arch::current::switch::set_regs(slot, &(reg, fpreg));
 }
 
 /// `TCB_SET(p, addr)`: `addr` is the TCB of `t` from now on: saved in its pcb under the

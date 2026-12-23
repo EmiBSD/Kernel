@@ -658,7 +658,7 @@ impl<G: ProcGlue> BlockDevice<G> for RdDev<G> {
     }
 
     fn strategy(&self, bp: IoBuf) {
-        rdstrategy(bp.into_owned())
+        rdstrategy(bp.into_owned());
     }
 
     fn ioctl(

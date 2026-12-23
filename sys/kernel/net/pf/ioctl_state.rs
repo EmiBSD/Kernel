@@ -109,6 +109,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::fq_codel::FqcodelStats;
 use sysdefs::net::hfsc::HfscClassStats;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6, RT_TABLEID_MAX};
 use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP};
@@ -118,6 +122,7 @@ use crate::net::fq_codel::fqcodel_pf_qstats;
 use crate::net::hfsc::hfsc_pf_qstats;
 #[cfg(feature = "pfsync")]
 use crate::net::if_pfsync::pfsync_clear_states;
+use crate::net::if_var::AtomicCell;
 use crate::net::pf::export::pf_state_export;
 #[cfg(any(feature = "pfsync", test))]
 use crate::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok, pf_state_import};
@@ -504,8 +509,8 @@ fn src_node_image(w: &PfWrite, now: i64, sn: &PfSrcNode) -> PfSrcNodeWire {
         raddr: run.raddr.get(),
         rule: u64::from(sn.rule.nr.get()),
         kif: 0,
-        bytes: sn.bytes.each_ref().map(|n| n.get()),
-        packets: sn.packets.each_ref().map(|n| n.get()),
+        bytes: sn.bytes.each_ref().map(AtomicCell::get),
+        packets: sn.packets.each_ref().map(AtomicCell::get),
         states: run.states.get(),
         conn: sn.conn.load(core::sync::atomic::Ordering::Relaxed),
         conn_rate: PfThreshold {

@@ -543,6 +543,10 @@ struct PfsyncBulkSnd {
 
 /// `struct pfsync_deferral`: a new state's first packet, held back until the peers know the
 /// state, since the answer to it may come to one of them.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pfsync_deferral's pd_* names so the C can be grepped"
+)]
 pub(crate) struct PfsyncDeferral {
     /// `pd_entry`.
     pd_entry: OwnedEntry<PfsyncDeferral>,
@@ -575,6 +579,10 @@ type SliceGuard<'a> = MutexedGuard<'a, SliceM>;
 /// when it is full, a second after the first of them, or when something in it changed
 /// `sc_maxupdates` times. Each slice has its lock, so that CPUs that work for different
 /// connections do not meet.
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields keep the C struct pfsync_slice's s_* names so the C can be grepped"
+)]
 pub(crate) struct PfsyncSlice {
     /// `s_pfsync`: the interface it is of.
     s_pfsync: OnceStatic<&'static Pfsync>,
@@ -1762,11 +1770,10 @@ pub(super) fn pfsync_bulk_req_evt(sc: &'static Pfsync, evt: PfsyncBulkReqEvent, 
         // ignore this
         (S::Start | S::Sent | S::Done, E::BusEnd)
         | (S::Bulk | S::Done, E::BusStart)
-        | (S::Sent | S::Bulk | S::Done, E::Link) => {}
-
+        | (S::Sent | S::Bulk | S::Done, E::Link)
         // The timeout had started, and waited for the net lock while the request ended or the
         // interface went down (row 743).
-        (S::None | S::Done, E::Tmo) => {}
+        | (S::None | S::Done, E::Tmo) => {}
 
         (state, evt) => pfsync_bulk_req_invstate(sc, state, evt),
     }
@@ -2626,10 +2633,10 @@ pub(super) fn pfsync_deferred(sc: &'static Pfsync, st: &PfStateRef, net: &NetHel
 
 /// `pfsync_deferrals_tmo(arg)`: the first of the slice's packets waited long enough.
 fn pfsync_deferrals_tmo(v: &AnyArc) {
-    if let Some(SliceArg { s }) = v.downcast_ref::<SliceArg>() {
-        if s.s_deferred.get() > 0 {
-            let _ = task_add(s.softnet(), Pin::static_ref(&s.s_deferrals_task));
-        }
+    if let Some(SliceArg { s }) = v.downcast_ref::<SliceArg>()
+        && s.s_deferred.get() > 0
+    {
+        let _ = task_add(s.softnet(), Pin::static_ref(&s.s_deferrals_task));
     }
 }
 
@@ -2707,6 +2714,8 @@ fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
         AF_INET6 => ip6_output(m, None, None, 0, None, None, net),
         af => unhandled_af(i32::from(af)),
     };
+    // The deferral ends here, its state's reference with it.
+    drop(pd);
 }
 
 /// `pfsync_update_state_req(sc, st)`: a peer asked for the state, whole. The C panics when the
