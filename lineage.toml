@@ -12765,7 +12765,7 @@ rust = "sys/kernel/net/pfkeyv2.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs (run B) and the policies, ACQUIRE and the sysctl (run C) are visible unported! arms"
+notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; pfkeyv2_sysctl dumps the SAs and the policies"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::Pkptable"
@@ -12938,7 +12938,7 @@ rust = "sys/kernel/net/pfkeyv2_sa.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; pfkeyv2_expire, which ip_ipsp's KeyEvents calls once run C implements it; FLUSH of every type (the policies first, run C) is a visible unported! arm"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of pfkeyv2.rs's pfkeyv2_sysctl; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type takes the policies first, in the same hold of the lock (run C)"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
@@ -13008,6 +13008,43 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::PFKEYV2_AUTHENTICATION_KEY"
 native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/pfkeyv2_spd.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; the dump of the policies for pfkeyv2.rs's pfkeyv2_sysctl, whole messages alone (OPENBSD_BUGS 790); each message's extensions one list run twice over an ExtSink"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_flow", "pfkeyv2_askpolicy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_policy"
+native = ["export_acquire"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dump_policy"
+native = ["export_policy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::policy_sunion"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sunion_in"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sunion_in6"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
 kind = "merged"
 
 [[module]]
@@ -13494,7 +13531,7 @@ notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the
 rust = "sys/bsd/netinet/ipsec_input.rs"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
+adapted_by = ["sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet/ipsec_input.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet/ipsec_output.rs"
@@ -18799,7 +18836,7 @@ reason = "the walk's buffer is an MArray<u8> (Walkarg::w_tmem), lent as a slice 
 [[extra]]
 rust = "sys/kernel/net/ipsec_hooks.rs"
 crate = "kernel"
-reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP; N8.6c2c: AH_ENABLE and IPCOMP_ENABLE (ah_enable, ipcomp_enable: ipsec_input.c's globals, their `moved` rows under sys/kernel/netinet/ipsec_input.rs; bsd re-exports both), for the kernel's ipsp_process_packet"
+reason = "the Ipsec bridge (bridges.toml, paid by N8): the trait the kernel's network code calls IPsec through: rtsock.c's enc_getifa for rtm_getifa's PF_KEY destinations (if_enc.c's, under #ifdef IPSEC), and since N6.4a ip_output's #ifdef IPSEC points (ipsec_in_use, ip_output_ipsec_lookup, ip_output_ipsec_send, tdb_unref, ipsec_adjust_mtu) with their types (struct ipsec_level, LZ item sys/netinet/ip_ipsp.rs::IpsecLevel, whose `moved` row is under sys/lib/sysdefs/netinet/ip_ipsp.rs since N8.0d (bsd's ip_ipsp.rs is adapted and re-exports it); the SPD's verdict; an opaque SA reference, keyed and neither Copy nor Clone, and its holder), its OnceStatic slot and register_ipsec, which gives the registrant the key; N6.4c1: UDPENCAP_PORT (udpencap_port, net.inet.esp.udpencap_port's value, read by in_pcbbind's port check; bsd re-exports it, R7); N6.5c: ip6_output's #ifdef IPSEC points, ip6_output_lookup and ip6_output_send (bsd's ip6_output_ipsec_lookup and ip6_output_ipsec_send with its pmtu update, D-18); N6.6a0: spd_check_in (tcp_input's #ifdef IPSEC block), tcp_signature_tdb (gettdbbysrcdst over two whole sockaddr_unions, SOCKADDR_UNION_LEN) and tdb_amxkey (the SA's MD5 key lent to a closure), defaults the C without IPSEC, for the kernel's TCP; N6.6b0 (D-4): spd_check_in_flow (udp_input's #ifdef IPSEC block with the SA's id_flow), udpencap_input (the UDP-encapsulated ESP input, mp handed back as ipsec_common_input answers) and udpencap_ctlinput (over the ICMP message's bytes), defaults the C without IPSEC, and UDPENCAP_ENABLE and ESP_ENABLE (udpencap_enable, esp_enable: LZ items sys/netinet/ipsec_output.rs::UDPENCAP_ENABLE and sys/netinet/ipsec_input.rs::ESP_ENABLE, whose `moved` rows wait for IPsec's move at N8; bsd re-exports both), for the kernel's UDP; N8.6c2c: AH_ENABLE and IPCOMP_ENABLE (ah_enable, ipcomp_enable: ipsec_input.c's globals, their `moved` rows under sys/kernel/netinet/ipsec_input.rs; bsd re-exports both), for the kernel's ipsp_process_packet; N8.6c2b: the other thirteen variables of ipsec_input.c (ENCDEBUG, IPSEC_REQUIRE_PFS, the lifetimes and the three default algorithms; `moved` rows in the same place), for PF_KEY's proposals and the kernel's sysctls"
 
 [[module]]
 rust = "sys/kernel/net/if_wg.rs"
@@ -29865,7 +29902,7 @@ rust = "sys/kernel/netinet/ipsec_input.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "redesigned"
-notes = "N8.6c2a: ipsec_protoff alone (the walk over IPv6's extension headers, the bound checked before each copy), unwired until N8.7; the input of ESP, AH and IPComp and its sysctls are bsd's until N8.6c2b"
+notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them; the functions unwired until N8.7)"
 
 [[module.fn]]
 lz = "sys/netinet/ipsec_input.rs::AH_ENABLE"
@@ -29890,6 +29927,71 @@ kind = "moved"
 [[module.fn]]
 lz = "sys/netinet/ipsec_input.rs::IPSEC_KEEP_INVALID"
 native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_KEEP_INVALID"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::ENCDEBUG"
+native = ["sys/kernel/net/ipsec_hooks.rs::ENCDEBUG"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_AUTH"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_AUTH"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_COMP"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_COMP"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_DEF_ENC"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_DEF_ENC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_ALLOCATIONS"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_ALLOCATIONS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_BYTES"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_BYTES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_FIRST_USE"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_FIRST_USE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_EXP_TIMEOUT"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_EXP_TIMEOUT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_REQUIRE_PFS"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_REQUIRE_PFS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_ALLOCATIONS"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_ALLOCATIONS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_BYTES"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_BYTES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_FIRST_USE"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_FIRST_USE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/ipsec_input.rs::IPSEC_SOFT_TIMEOUT"
+native = ["sys/kernel/net/ipsec_hooks.rs::IPSEC_SOFT_TIMEOUT"]
 kind = "moved"
 
 [[module]]

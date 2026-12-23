@@ -486,12 +486,6 @@ impl IpsecPolicy {
             home: PoolHome::new(),
         }
     }
-
-    /// `ipo->ipo_tdb != NULL`, read without [`IPO_TDB_MTX`]: a hint, which only its holder may
-    /// act on.
-    pub fn has_cached_tdb(&self) -> bool {
-        self.ipo_tdb_next.is_linked()
-    }
 }
 
 /// `struct ipsec_acquire`: a request for an SA sent to key management, pending until its timer
@@ -1143,8 +1137,8 @@ pub trait IpsecXform: Sync {
     ) -> Result<MbufBox, Errno>;
 }
 
-/// PF_KEY's two upcalls (`netinet/ip_ipsp.h:660-662`), until PF_KEY itself moves (N8.6d;
-/// `docs/SCAFFOLDING.md`).
+/// PF_KEY's two upcalls (`netinet/ip_ipsp.h:660-662`), which `pfkey_init` registers: the SA
+/// database does not know the glue of the sockets they write to (`docs/SCAFFOLDING.md`).
 pub trait KeyEvents: Sync {
     /// `pfkeyv2_expire(tdb, exttype)`: tells key management that the hard
     /// (`SADB_EXT_LIFETIME_HARD`) or soft lifetime of `tdb` ran out. The C's answer is not
@@ -2641,6 +2635,12 @@ pub(crate) mod testipsec {
         }
     }
 
+    /// The upcalls are the double's in every test of the process: called too before
+    /// `pfkey_init`, which registers the real ones (the first call wins).
+    pub(crate) fn record_key_events() {
+        let _ = KEY_EVENTS.set(&Recorder);
+    }
+
     /// The host doubles, the pool and empty tables, under the tests' turn.
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
         clock();
@@ -2651,7 +2651,7 @@ pub(crate) mod testipsec {
         let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
         let _ = IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
         let _ = IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire");
-        let _ = KEY_EVENTS.set(&Recorder);
+        record_key_events();
         spd_test_reset();
         super::tdb_test_reset();
         expired();

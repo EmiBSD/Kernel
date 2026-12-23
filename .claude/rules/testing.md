@@ -117,7 +117,8 @@ Four tiers. Every change lands with the tier it belongs to.
    takes a pf tag takes pf's turn after it (`pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
-   `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
+   `testipsec::setup` before `tdb_test_reset` and (N8.6d) by `bsd`'s `pfkey_diff` before and after
+   each test, `pub` under `doubles` for it; ip_spd's tests take the timeouts' lock
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
    tests assert that the wheel is empty;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
