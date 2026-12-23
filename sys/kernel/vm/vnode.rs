@@ -1874,7 +1874,17 @@ mod tests {
         let ps = PAGE_SIZE as Voff;
         let (_g, vp) = setup(8 * PAGE_SIZE);
         let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
+        // Pages 1 and 2 are written together, and the host maps no window: their frames follow
+        // each other. The allocator hands frames out in one direction, which 0 and 3 tell.
+        let ends = resident(&uobj, &[0, 3]);
+        let up = ends[0].phys_addr() < ends[1].phys_addr();
+        let _ = resident(&uobj, if up { &[1, 2] } else { &[2, 1] });
         let pages = resident(&uobj, &[0, 1, 2, 3, 4, 6, 7]);
+        assert_eq!(
+            pages[2].phys_addr().as_usize(),
+            pages[1].phys_addr().as_usize() + PAGE_SIZE,
+            "the frames of pages 1 and 2"
+        );
         let was = vp.contents();
         for (i, pg) in pages.iter().enumerate() {
             write_page(pg, &[b'A' + i as u8; 4]);

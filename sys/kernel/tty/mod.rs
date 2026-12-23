@@ -5055,6 +5055,8 @@ mod tests {
             for key in [VKILL, VWERASE] {
                 let tp = ttymalloc::<Kg>(230_400);
                 ttychars(&tp);
+                tp.set_t_iflag(TTYDEF_IFLAG);
+                tp.set_t_cflag(TTYDEF_CFLAG); // CREAD: the key is read
                 tp.set_t_lflag(TTYDEF_LFLAG | modes.lflag);
                 tp.set_t_oflag(modes.oflag);
                 let line = 8191;

@@ -1336,6 +1336,16 @@ mod tests {
         receive(&mut st, &fragment(2, true), 3);
         assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
         assert_eq!(records(&st), [vec![3, 3, 3, 2, 2]]);
+
+        // Before a fragment still to come, whose bytes stay where they are, too: the marks'
+        // mbufs go when the marks are read, not with that fragment.
+        let mut s = fragment(0, false).repeat(50);
+        s.extend(&fragment(10, true)[..7]);
+        let mut st = stream(&s, 4);
+        assert_eq!(st.ns_raw.iter().count(), 52);
+        assert_eq!(nfsrv_getstream(&slp, &mut st, M_WAIT), Ok(()));
+        assert_eq!(raw_bytes(&st), [10, 10, 10]);
+        assert_eq!(st.ns_raw.iter().count(), 1);
     }
 
     #[test]
