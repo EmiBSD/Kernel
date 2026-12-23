@@ -55,7 +55,7 @@
 //! pf_osfp_ioctl`), the state as `pfsync(4)` and `DIOCGETSTATE(S)` carry it (`struct
 //! pfsync_state` and its parts), the
 //! `struct pfioc_*` arguments whose members are integers, the constants their members need,
-//! and the `DIOC*` numbers whose argument is one of them, an integer or none; and (N8.5a) the
+//! and the `DIOC*` numbers; and (N8.5a) the
 //! header's constants and the wire images of the five structures that are also kernel objects
 //! (`struct pf_rule`, `pf_src_node`, `pfi_kif`, `pf_status`, `pf_queuespec`, with the parts
 //! they embed). See `pf(4)`.
@@ -91,8 +91,8 @@
 //!   `rate`), the types `pf_osfp_t` and `pf_tcpopts_t`, the constants their members need (the
 //!   name sizes, `PFR_DIR_*`, `PFR_OP_*`, the state and source limiter bounds) and 41 `DIOC*`
 //!   numbers. Nothing was renamed and no size, offset or number changed. The 13 structures
-//!   that hold `Cell`s or kernel objects (`PfAbi`) and their 28 `DIOC*` numbers stay in `bsd`
-//!   until N8.5a types their payloads.
+//!   that hold `Cell`s or kernel objects (`PfAbi`) and their 28 `DIOC*` numbers came later
+//!   (N8.5a, N8.5h).
 //! - The 21 `unsafe impl AbiPod` are `abi_pod!`, which proves at compile time that the listed
 //!   fields tile each structure; the five embedded structures are `abi_pod!` too. Compile-time
 //!   checks of every structure's size, alignment and field offsets and of the 41 numbers, the
@@ -106,12 +106,14 @@
 //!   parts they embed: `PfAddrWrapWire`, `PfRuleAddrWire`, `PfPoolWire`, `PfThreshold`,
 //!   `PfRuleUid`, `PfRuleGid`, ...), `abi_pod!` with the C's sizes and offsets checked at
 //!   compile time; the kernel's objects (`kernel::net::pf`) hold one or translate to and from
-//!   it. The `struct pfioc_*` that carry them and their `DIOC*` numbers move with pf's ioctl
-//!   (N8.5h).
+//!   it.
 //! - N8.5b: `struct pfr_table` and `struct pfr_tstats` ([`PfrTable`], [`PfrTstats`]) as plain
 //!   images, what the kernel's tables (`kernel::net::pf`) copy in and out whole; `bsd`'s, which
 //!   its `struct pfr_ktable` embeds with `Cell`s and atomics, stay beside them until N8.7.
-//!   `struct pfioc_table` and the 16 `DIOCR*` numbers that carry them are pf's ioctl's (N8.5h).
+//! - N8.5h: the seven structures left (`struct pfioc_rule`, `pfioc_state_kill` with its `struct
+//!   pf_state_cmp`, `pfioc_src_node_kill`, `pfioc_queue`, `pfioc_qstats`, `pfioc_table`) over the
+//!   wire images, and the 28 numbers that carry them or `struct pf_status`: the 69 `DIOC*` of
+//!   `pf(4)` are all here. `bsd`'s own copies, over its kernel objects, stay until N8.7.
 
 use crate::base::ioccom::{_io, _iow, _iowr};
 use crate::base::syslimits::PATH_MAX;
@@ -3385,6 +3387,213 @@ impl Default for PfQueuespecWire {
     }
 }
 
+/// `struct pf_state_cmp`: the key of a state by id, as `struct pfioc_state_kill` carries it.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfStateCmp {
+    /// `id`.
+    pub id: u64,
+    /// `creatorid`.
+    pub creatorid: u32,
+    /// `direction`.
+    pub direction: u8,
+    /// `pad[3]`.
+    pub pad: [u8; 3],
+}
+
+crate::abi_pod!(PfStateCmp {
+    id: u64,
+    creatorid: u32,
+    direction: u8,
+    pad: [u8; 3],
+});
+
+/// `struct pfioc_rule`: a rule and where it goes. Its two paths and its rule make 3,424
+/// bytes: never a local of the kernel.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PfiocRule {
+    /// `action`: `PF_CHANGE_*`, `PF_GET_*`.
+    pub action: u32,
+    /// `ticket`.
+    pub ticket: u32,
+    /// `nr`.
+    pub nr: u32,
+    /// `anchor`.
+    pub anchor: [u8; PATH_MAX],
+    /// `anchor_call`.
+    pub anchor_call: [u8; PATH_MAX],
+    /// A hole the C compiler leaves.
+    pub _pad: [u8; 4],
+    /// `rule`.
+    pub rule: PfRuleWire,
+}
+
+crate::abi_pod!(PfiocRule {
+    action: u32,
+    ticket: u32,
+    nr: u32,
+    anchor: [u8; PATH_MAX],
+    anchor_call: [u8; PATH_MAX],
+    _pad: [u8; 4],
+    rule: PfRuleWire,
+});
+
+/// `struct pfioc_src_node_kill`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfiocSrcNodeKill {
+    /// `psnk_af`.
+    pub psnk_af: SaFamily,
+    /// A hole the C compiler leaves.
+    pub _pad0: [u8; 7],
+    /// `psnk_src`.
+    pub psnk_src: PfRuleAddrWire,
+    /// `psnk_dst`.
+    pub psnk_dst: PfRuleAddrWire,
+    /// `psnk_killed`.
+    pub psnk_killed: u32,
+    /// A hole the C compiler leaves.
+    pub _pad1: [u8; 4],
+}
+
+crate::abi_pod!(PfiocSrcNodeKill {
+    psnk_af: SaFamily,
+    _pad0: [u8; 7],
+    psnk_src: PfRuleAddrWire,
+    psnk_dst: PfRuleAddrWire,
+    psnk_killed: u32,
+    _pad1: [u8; 4],
+});
+
+/// `struct pfioc_state_kill`.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfiocStateKill {
+    /// `psk_pfcmp`.
+    pub psk_pfcmp: PfStateCmp,
+    /// `psk_af`.
+    pub psk_af: SaFamily,
+    /// A hole the C compiler leaves.
+    pub _pad0: [u8; 3],
+    /// `psk_proto`.
+    pub psk_proto: i32,
+    /// `psk_src`.
+    pub psk_src: PfRuleAddrWire,
+    /// `psk_dst`.
+    pub psk_dst: PfRuleAddrWire,
+    /// `psk_ifname`.
+    pub psk_ifname: [u8; IFNAMSIZ],
+    /// `psk_label`.
+    pub psk_label: [u8; PF_RULE_LABEL_SIZE],
+    /// `psk_killed`.
+    pub psk_killed: u32,
+    /// `psk_rdomain`.
+    pub psk_rdomain: u16,
+    /// A hole the C compiler leaves.
+    pub _pad1: [u8; 2],
+}
+
+crate::abi_pod!(PfiocStateKill {
+    psk_pfcmp: PfStateCmp,
+    psk_af: SaFamily,
+    _pad0: [u8; 3],
+    psk_proto: i32,
+    psk_src: PfRuleAddrWire,
+    psk_dst: PfRuleAddrWire,
+    psk_ifname: [u8; IFNAMSIZ],
+    psk_label: [u8; PF_RULE_LABEL_SIZE],
+    psk_killed: u32,
+    psk_rdomain: u16,
+    _pad1: [u8; 2],
+});
+
+/// `struct pfioc_queue`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfiocQueue {
+    /// `ticket`.
+    pub ticket: u32,
+    /// `nr`.
+    pub nr: u32,
+    /// `queue`.
+    pub queue: PfQueuespecWire,
+}
+
+crate::abi_pod!(PfiocQueue {
+    ticket: u32,
+    nr: u32,
+    queue: PfQueuespecWire,
+});
+
+/// `struct pfioc_qstats`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct PfiocQstats {
+    /// `ticket`.
+    pub ticket: u32,
+    /// `nr`.
+    pub nr: u32,
+    /// `queue`.
+    pub queue: PfQueuespecWire,
+    /// `buf`: a user address.
+    pub buf: usize,
+    /// `nbytes`.
+    pub nbytes: i32,
+    /// A hole the C compiler leaves.
+    pub _pad: [u8; 4],
+}
+
+crate::abi_pod!(PfiocQstats {
+    ticket: u32,
+    nr: u32,
+    queue: PfQueuespecWire,
+    buf: usize,
+    nbytes: i32,
+    _pad: [u8; 4],
+});
+
+/// `struct pfioc_table`. The header names three members twice or more: the other names are in
+/// each member's line.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PfiocTable {
+    /// `pfrio_table`.
+    pub pfrio_table: PfrTable,
+    /// `pfrio_buffer`: a user address.
+    pub pfrio_buffer: usize,
+    /// `pfrio_esize`.
+    pub pfrio_esize: i32,
+    /// `pfrio_size`.
+    pub pfrio_size: i32,
+    /// `pfrio_size2`, also `pfrio_naddr` and `pfrio_setflag`.
+    pub pfrio_size2: i32,
+    /// `pfrio_nadd`, also `pfrio_exists`, `pfrio_nzero`, `pfrio_nmatch` and
+    /// `pfrio_clrflag`.
+    pub pfrio_nadd: i32,
+    /// `pfrio_ndel`.
+    pub pfrio_ndel: i32,
+    /// `pfrio_nchange`.
+    pub pfrio_nchange: i32,
+    /// `pfrio_flags`.
+    pub pfrio_flags: i32,
+    /// `pfrio_ticket`.
+    pub pfrio_ticket: u32,
+}
+
+crate::abi_pod!(PfiocTable {
+    pfrio_table: PfrTable,
+    pfrio_buffer: usize,
+    pfrio_esize: i32,
+    pfrio_size: i32,
+    pfrio_size2: i32,
+    pfrio_nadd: i32,
+    pfrio_ndel: i32,
+    pfrio_nchange: i32,
+    pfrio_flags: i32,
+    pfrio_ticket: u32,
+});
+
 /// `_IO('D', n)`.
 const fn dio(n: u8) -> u64 {
     _io(b'D', n)
@@ -3406,11 +3615,26 @@ pub const DIOCSTART: u64 = dio(1);
 /// `DIOCSTOP`.
 pub const DIOCSTOP: u64 = dio(2);
 
+/// `DIOCADDRULE`.
+pub const DIOCADDRULE: u64 = diowr::<PfiocRule>(4);
+
+/// `DIOCGETRULES`.
+pub const DIOCGETRULES: u64 = diowr::<PfiocRule>(6);
+
+/// `DIOCGETRULE`.
+pub const DIOCGETRULE: u64 = diowr::<PfiocRule>(7);
+
+/// `DIOCCLRSTATES`.
+pub const DIOCCLRSTATES: u64 = diowr::<PfiocStateKill>(18);
+
 /// `DIOCGETSTATE`.
 pub const DIOCGETSTATE: u64 = diowr::<PfiocState>(19);
 
 /// `DIOCSETSTATUSIF`.
 pub const DIOCSETSTATUSIF: u64 = diowr::<PfiocIface>(20);
+
+/// `DIOCGETSTATUS`.
+pub const DIOCGETSTATUS: u64 = diowr::<PfStatusWire>(21);
 
 /// `DIOCCLRSTATUS`.
 pub const DIOCCLRSTATUS: u64 = diowr::<PfiocIface>(22);
@@ -3423,6 +3647,9 @@ pub const DIOCSETDEBUG: u64 = diowr::<u32>(24);
 
 /// `DIOCGETSTATES`.
 pub const DIOCGETSTATES: u64 = diowr::<PfiocStates>(25);
+
+/// `DIOCCHANGERULE`.
+pub const DIOCCHANGERULE: u64 = diowr::<PfiocRule>(26);
 
 /// `DIOCSETTIMEOUT`.
 pub const DIOCSETTIMEOUT: u64 = diowr::<PfiocTm>(29);
@@ -3439,11 +3666,62 @@ pub const DIOCGETLIMIT: u64 = diowr::<PfiocLimit>(39);
 /// `DIOCSETLIMIT`.
 pub const DIOCSETLIMIT: u64 = diowr::<PfiocLimit>(40);
 
+/// `DIOCKILLSTATES`.
+pub const DIOCKILLSTATES: u64 = diowr::<PfiocStateKill>(41);
+
 /// `DIOCGETRULESETS`.
 pub const DIOCGETRULESETS: u64 = diowr::<PfiocRuleset>(58);
 
 /// `DIOCGETRULESET`.
 pub const DIOCGETRULESET: u64 = diowr::<PfiocRuleset>(59);
+
+/// `DIOCRCLRTABLES`.
+pub const DIOCRCLRTABLES: u64 = diowr::<PfiocTable>(60);
+
+/// `DIOCRADDTABLES`.
+pub const DIOCRADDTABLES: u64 = diowr::<PfiocTable>(61);
+
+/// `DIOCRDELTABLES`.
+pub const DIOCRDELTABLES: u64 = diowr::<PfiocTable>(62);
+
+/// `DIOCRGETTABLES`.
+pub const DIOCRGETTABLES: u64 = diowr::<PfiocTable>(63);
+
+/// `DIOCRGETTSTATS`.
+pub const DIOCRGETTSTATS: u64 = diowr::<PfiocTable>(64);
+
+/// `DIOCRCLRTSTATS`.
+pub const DIOCRCLRTSTATS: u64 = diowr::<PfiocTable>(65);
+
+/// `DIOCRCLRADDRS`.
+pub const DIOCRCLRADDRS: u64 = diowr::<PfiocTable>(66);
+
+/// `DIOCRADDADDRS`.
+pub const DIOCRADDADDRS: u64 = diowr::<PfiocTable>(67);
+
+/// `DIOCRDELADDRS`.
+pub const DIOCRDELADDRS: u64 = diowr::<PfiocTable>(68);
+
+/// `DIOCRSETADDRS`.
+pub const DIOCRSETADDRS: u64 = diowr::<PfiocTable>(69);
+
+/// `DIOCRGETADDRS`.
+pub const DIOCRGETADDRS: u64 = diowr::<PfiocTable>(70);
+
+/// `DIOCRGETASTATS`.
+pub const DIOCRGETASTATS: u64 = diowr::<PfiocTable>(71);
+
+/// `DIOCRCLRASTATS`.
+pub const DIOCRCLRASTATS: u64 = diowr::<PfiocTable>(72);
+
+/// `DIOCRTSTADDRS`.
+pub const DIOCRTSTADDRS: u64 = diowr::<PfiocTable>(73);
+
+/// `DIOCRSETTFLAGS`.
+pub const DIOCRSETTFLAGS: u64 = diowr::<PfiocTable>(74);
+
+/// `DIOCRINADEFINE`.
+pub const DIOCRINADEFINE: u64 = diowr::<PfiocTable>(77);
 
 /// `DIOCOSFPFLUSH`.
 pub const DIOCOSFPFLUSH: u64 = dio(78);
@@ -3481,8 +3759,23 @@ pub const DIOCSETIFFLAG: u64 = diowr::<PfiocIface>(89);
 /// `DIOCCLRIFFLAG`.
 pub const DIOCCLRIFFLAG: u64 = diowr::<PfiocIface>(90);
 
+/// `DIOCKILLSRCNODES`.
+pub const DIOCKILLSRCNODES: u64 = diowr::<PfiocSrcNodeKill>(91);
+
 /// `DIOCSETREASS`.
 pub const DIOCSETREASS: u64 = diowr::<u32>(92);
+
+/// `DIOCADDQUEUE`.
+pub const DIOCADDQUEUE: u64 = diowr::<PfiocQueue>(93);
+
+/// `DIOCGETQUEUES`.
+pub const DIOCGETQUEUES: u64 = diowr::<PfiocQueue>(94);
+
+/// `DIOCGETQUEUE`.
+pub const DIOCGETQUEUE: u64 = diowr::<PfiocQueue>(95);
+
+/// `DIOCGETQSTATS`.
+pub const DIOCGETQSTATS: u64 = diowr::<PfiocQstats>(96);
 
 /// `DIOCSETSYNFLWATS`.
 pub const DIOCSETSYNFLWATS: u64 = diowr::<PfiocSynflwats>(97);
@@ -3940,5 +4233,101 @@ const _: () = {
     assert!(offset_of!(PfQueuespecWire, kif) == 296);
     assert!(offset_of!(PfQueuespecWire, flags) == 304);
     assert!(offset_of!(PfQueuespecWire, qid) == 312);
+};
+// The seven structures of pf's ioctls that carry a wire image, and the 28 `DIOC*` numbers of
+// them and of `struct pf_status` (N8.5h), complete: every member's offset, the literals of the C
+// header on LP64 (checked against it with clang).
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+
+    assert!(size_of::<PfStateCmp>() == 16 && align_of::<PfStateCmp>() == 8);
+    assert!(offset_of!(PfStateCmp, id) == 0);
+    assert!(offset_of!(PfStateCmp, creatorid) == 8);
+    assert!(offset_of!(PfStateCmp, direction) == 12);
+    assert!(offset_of!(PfStateCmp, pad) == 13);
+
+    assert!(size_of::<PfiocRule>() == 3424 && align_of::<PfiocRule>() == 8);
+    assert!(offset_of!(PfiocRule, action) == 0);
+    assert!(offset_of!(PfiocRule, ticket) == 4);
+    assert!(offset_of!(PfiocRule, nr) == 8);
+    assert!(offset_of!(PfiocRule, anchor) == 12);
+    assert!(offset_of!(PfiocRule, anchor_call) == 1036);
+    assert!(offset_of!(PfiocRule, _pad) == 2060);
+    assert!(offset_of!(PfiocRule, rule) == 2064);
+
+    assert!(size_of::<PfiocSrcNodeKill>() == 128 && align_of::<PfiocSrcNodeKill>() == 8);
+    assert!(offset_of!(PfiocSrcNodeKill, psnk_af) == 0);
+    assert!(offset_of!(PfiocSrcNodeKill, _pad0) == 1);
+    assert!(offset_of!(PfiocSrcNodeKill, psnk_src) == 8);
+    assert!(offset_of!(PfiocSrcNodeKill, psnk_dst) == 64);
+    assert!(offset_of!(PfiocSrcNodeKill, psnk_killed) == 120);
+    assert!(offset_of!(PfiocSrcNodeKill, _pad1) == 124);
+
+    assert!(size_of::<PfiocStateKill>() == 224 && align_of::<PfiocStateKill>() == 8);
+    assert!(offset_of!(PfiocStateKill, psk_pfcmp) == 0);
+    assert!(offset_of!(PfiocStateKill, psk_af) == 16);
+    assert!(offset_of!(PfiocStateKill, _pad0) == 17);
+    assert!(offset_of!(PfiocStateKill, psk_proto) == 20);
+    assert!(offset_of!(PfiocStateKill, psk_src) == 24);
+    assert!(offset_of!(PfiocStateKill, psk_dst) == 80);
+    assert!(offset_of!(PfiocStateKill, psk_ifname) == 136);
+    assert!(offset_of!(PfiocStateKill, psk_label) == 152);
+    assert!(offset_of!(PfiocStateKill, psk_killed) == 216);
+    assert!(offset_of!(PfiocStateKill, psk_rdomain) == 220);
+    assert!(offset_of!(PfiocStateKill, _pad1) == 222);
+
+    assert!(size_of::<PfiocQueue>() == 328 && align_of::<PfiocQueue>() == 8);
+    assert!(offset_of!(PfiocQueue, ticket) == 0);
+    assert!(offset_of!(PfiocQueue, nr) == 4);
+    assert!(offset_of!(PfiocQueue, queue) == 8);
+
+    assert!(size_of::<PfiocQstats>() == 344 && align_of::<PfiocQstats>() == 8);
+    assert!(offset_of!(PfiocQstats, ticket) == 0);
+    assert!(offset_of!(PfiocQstats, nr) == 4);
+    assert!(offset_of!(PfiocQstats, queue) == 8);
+    assert!(offset_of!(PfiocQstats, buf) == 328);
+    assert!(offset_of!(PfiocQstats, nbytes) == 336);
+    assert!(offset_of!(PfiocQstats, _pad) == 340);
+
+    assert!(size_of::<PfiocTable>() == 1104 && align_of::<PfiocTable>() == 8);
+    assert!(offset_of!(PfiocTable, pfrio_table) == 0);
+    assert!(offset_of!(PfiocTable, pfrio_buffer) == 1064);
+    assert!(offset_of!(PfiocTable, pfrio_esize) == 1072);
+    assert!(offset_of!(PfiocTable, pfrio_size) == 1076);
+    assert!(offset_of!(PfiocTable, pfrio_size2) == 1080);
+    assert!(offset_of!(PfiocTable, pfrio_nadd) == 1084);
+    assert!(offset_of!(PfiocTable, pfrio_ndel) == 1088);
+    assert!(offset_of!(PfiocTable, pfrio_nchange) == 1092);
+    assert!(offset_of!(PfiocTable, pfrio_flags) == 1096);
+    assert!(offset_of!(PfiocTable, pfrio_ticket) == 1100);
+
+    assert!(DIOCADDRULE == 0xcd604404);
+    assert!(DIOCGETRULES == 0xcd604406);
+    assert!(DIOCGETRULE == 0xcd604407);
+    assert!(DIOCCLRSTATES == 0xc0e04412);
+    assert!(DIOCGETSTATUS == 0xc2084415);
+    assert!(DIOCCHANGERULE == 0xcd60441a);
+    assert!(DIOCKILLSTATES == 0xc0e04429);
+    assert!(DIOCRCLRTABLES == 0xc450443c);
+    assert!(DIOCRADDTABLES == 0xc450443d);
+    assert!(DIOCRDELTABLES == 0xc450443e);
+    assert!(DIOCRGETTABLES == 0xc450443f);
+    assert!(DIOCRGETTSTATS == 0xc4504440);
+    assert!(DIOCRCLRTSTATS == 0xc4504441);
+    assert!(DIOCRCLRADDRS == 0xc4504442);
+    assert!(DIOCRADDADDRS == 0xc4504443);
+    assert!(DIOCRDELADDRS == 0xc4504444);
+    assert!(DIOCRSETADDRS == 0xc4504445);
+    assert!(DIOCRGETADDRS == 0xc4504446);
+    assert!(DIOCRGETASTATS == 0xc4504447);
+    assert!(DIOCRCLRASTATS == 0xc4504448);
+    assert!(DIOCRTSTADDRS == 0xc4504449);
+    assert!(DIOCRSETTFLAGS == 0xc450444a);
+    assert!(DIOCRINADEFINE == 0xc450444d);
+    assert!(DIOCKILLSRCNODES == 0xc080445b);
+    assert!(DIOCADDQUEUE == 0xc148445d);
+    assert!(DIOCGETQUEUES == 0xc148445e);
+    assert!(DIOCGETQUEUE == 0xc148445f);
+    assert!(DIOCGETQSTATS == 0xc1584460);
 };
 /* </CODE> */

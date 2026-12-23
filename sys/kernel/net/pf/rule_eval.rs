@@ -1918,11 +1918,12 @@ pub(crate) mod testrules {
 
     impl World {
         pub(crate) fn new() -> Self {
+            // The tags' turn, pf's and the memory's, in every test's order.
+            let tags = pf_tag_test_setup();
             let turn = testtable::setup();
             let (net, _) = testtcp::setup();
             // `user` looks for the packet's socket in the UDP tables too.
             udp_init::<testinet::G>();
-            let tags = pf_tag_test_setup();
             pf_test_reset();
             teststate::none();
             // A stale node's end is at second 1: a clock no test has started is at 0.
@@ -1935,7 +1936,7 @@ pub(crate) mod testrules {
             Self {
                 kif: TreeKif::new("em0"),
                 before: out(),
-                _turns: [turn, net, tags],
+                _turns: [tags, turn, net],
             }
         }
     }

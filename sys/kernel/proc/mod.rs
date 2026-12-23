@@ -215,6 +215,8 @@
 //!   [`killjobc`]'s own work (the glue's `session_hangup` is gone).
 
 pub mod acct;
+pub mod coredump;
+mod coredump_elf;
 pub mod cred;
 pub mod exec;
 pub mod exec_elf;
@@ -934,10 +936,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// exits; never returns.
     fn exit1(p: &Thread<Self>, xexit: i32, xsig: i32, flags: i32) -> ! {
         crate::proc::exit::exit1(p, xexit, xsig, flags)
-    }
-    /// `coredump(p)` (the file systems, N5): whether a core was written.
-    fn coredump(_p: &Thread<Self>) -> Result<(), Errno> {
-        Err(Errno::ENOSYS)
     }
 
     // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
