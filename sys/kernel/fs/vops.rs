@@ -994,11 +994,18 @@ pub fn vop_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Er
     if VNODE_MTX.owned() {
         kpanic(format_args!("mutex {:p} held in VOP_LOCK", &VNODE_MTX));
     }
-    vp.ops().lock(vp, flags)
+    #[cfg(test)]
+    super::testfs::lock_wanted(vp.addr());
+    vp.ops().lock(vp, flags)?;
+    #[cfg(test)]
+    super::testfs::lock_had(vp.addr());
+    Ok(())
 }
 
 /// `VOP_UNLOCK(vp)`.
 pub fn vop_unlock<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
+    #[cfg(test)]
+    super::testfs::lock_left(vp.addr());
     vp.ops().unlock(vp)
 }
 

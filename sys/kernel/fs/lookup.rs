@@ -70,6 +70,9 @@
 //!   relative path) `namei` fails with `ENOENT`, where the C cannot get there (`main`
 //!   panics first when it cannot mount root) (LZ's).
 //! - `KTRACE` is not configured; `NAMEI_DIAGNOSTIC` neither (LZ's).
+//! - [`vfs_rename_source`] and [`vfs_rename_target`] are not in the C: its file systems'
+//!   renames call `vfs_relookup` themselves and use what `namei` found before they slept, or
+//!   panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016 and 1017).
 //!
 //! ## Redesign
 //! - The pathname buffer is the componentname's own ([`super::namei::PathBuf`]): the walk is
@@ -91,6 +94,9 @@
 //!   the `nameidata` mutably, so the buffer is lent to it out of the componentname (a move
 //!   of the box, put back after). The C's `!cn_cred || !cn_proc` panic is a type: `cn_proc`
 //!   is a reference and `namei` sets `cn_cred` from it.
+//! - The two relookups of a rename are functions of their own that leave the caller's
+//!   references as they were on every exit, where each file system's C pairs `vfs_relookup`'s
+//!   (`SAVESTART`'s extra one, the one its error exit releases) by hand.
 
 use core::ptr;
 
@@ -106,18 +112,59 @@ use super::mount::{Mount, vfs_busy, vfs_unbusy};
 use super::namei::{
     BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, CREATE, Componentname, DELETE, EXECPATH, FOLLOW,
     HASBUF, ISDOTDOT, ISLASTCN, ISSYMLINK, KERNELPATH, LOCKLEAF, LOCKPARENT, MAKEENTRY, MAXPATHLEN,
-    NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY, REALPATH,
-    RENAME, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
+    MODMASK, NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY,
+    REALPATH, RENAME, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
 };
 use super::subr::{vput, vref, vrele};
 use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
-use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock};
+use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VBAD, VDIR, VLNK, VREG, VROOT, Vnode, vn_lock};
 use super::vops::{Cred, VFS_ROOT, vop_lookup, vop_readlink, vop_unlock};
 use crate::assert::kpanic;
+use crate::base::prf::printf;
 use crate::file::descrip::fd_getfile;
 use crate::file::uio::{Iovec, Uio, UioSeg};
 use crate::file::{DTYPE_VNODE, FileGlue};
 use crate::proc::{ProcGlue, Thread};
+
+/// Tells a walk up the `..` entries of a file system that they form a cycle, which a damaged or
+/// a crafted disk may hold and which would never reach the root: the directory the walk was
+/// at after 1, 2, 4, 8, ... steps is remembered, and a cycle of any length brings the walk back
+/// to the last one remembered (Brent's algorithm). Two words, one comparison a step.
+pub(crate) struct DotdotGuard {
+    /// The directory remembered.
+    mark: u32,
+    /// The steps until the next one is.
+    left: u32,
+    /// The steps from the last one to the next.
+    span: u32,
+}
+
+impl DotdotGuard {
+    /// A walk that starts at the directory `start` (its inode number, its first cluster: what
+    /// a `..` entry names it by).
+    pub(crate) const fn new(start: u32) -> Self {
+        Self {
+            mark: start,
+            left: 1,
+            span: 1,
+        }
+    }
+
+    /// The walk goes up to `parent`: `EINVAL` when it has come back to where it was.
+    pub(crate) fn step(&mut self, parent: u32) -> Result<(), Errno> {
+        if parent == self.mark {
+            printf(format_args!("checkpath: .. cycle at {parent}\n"));
+            return Err(Errno::EINVAL);
+        }
+        self.left -= 1;
+        if self.left == 0 {
+            self.span = self.span.saturating_mul(2);
+            self.left = self.span;
+            self.mark = parent;
+        }
+        Ok(())
+    }
+}
 
 /// The pathname buffer of a componentname being walked (`namei` gave it one): `panic(9)`
 /// without one.
@@ -1039,6 +1086,95 @@ pub fn vfs_relookup<G: ProcGlue>(
     }
     Ok(())
 }
+
+/// [`vfs_relookup`] of one name of a rename, `dvp` and its child left locked: the child has a
+/// reference of its own, `dvp`'s are what they were, with an error too.
+fn rename_relookup<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    op: u64,
+    cnp: &mut Componentname<'_, G>,
+) -> Result<Option<&'static Vnode<G>>, Errno> {
+    cnp.cn_nameiop = op;
+    cnp.cn_flags &= !MODMASK;
+    cnp.cn_flags |= LOCKPARENT | LOCKLEAF;
+    if cnp.cn_flags & SAVESTART == 0 {
+        kpanic(format_args!("rename: lost startdir"));
+    }
+    // vfs_relookup gives a reference to the directory back when it fails, and takes one
+    // (SAVESTART's) when it does not.
+    let mut vp = None;
+    vref(dvp);
+    vfs_relookup(dvp, &mut vp, cnp)?;
+    vrele(dvp);
+    vrele(dvp);
+    Ok(vp)
+}
+
+/// Looks up again the name a rename moves away (`fcnp` in `fdvp`), which `namei` found as
+/// `fvp` before the caller slept with nothing locked. `Ok`: `fdvp` and `fvp` are locked and
+/// the name is `fvp`'s. Any error leaves both unlocked: the lookup's own (`ENOENT` when the
+/// name is gone), or `ERESTART` when the name is another vnode's by now, which runs the
+/// system call again from its start (nfsd runs its body again).
+///
+/// The caller holds references to both, `fcnp`'s starting directory's among them
+/// (`SAVESTART`), and no vnode lock; its references are the same on every exit. `fcnp` is not
+/// `..` and `fvp` is of `fdvp`'s mount: the lookup does not cross mounts, and a mount point
+/// would never match.
+pub(crate) fn vfs_rename_source<G: ProcGlue>(
+    fdvp: &'static Vnode<G>,
+    fvp: &'static Vnode<G>,
+    fcnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
+    let vp = rename_relookup(fdvp, DELETE, fcnp)?;
+    rename_match(fdvp, vp, Some(fvp))
+}
+
+/// [`vfs_rename_source`] for the name a rename gives (`tcnp` in `tdvp`), which `namei` found
+/// as `hint` (`None`: no such name). `Ok`: `tdvp` is locked, and `hint` too when there is
+/// one, and the name is still `hint`'s. `EINVAL` for `..`, which cannot be looked up again.
+pub(crate) fn vfs_rename_target<G: ProcGlue>(
+    tdvp: &'static Vnode<G>,
+    hint: Option<&'static Vnode<G>>,
+    tcnp: &mut Componentname<'_, G>,
+) -> Result<(), Errno> {
+    if tcnp.cn_flags & ISDOTDOT != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let vp = rename_relookup(tdvp, RENAME, tcnp)?;
+    rename_match(tdvp, vp, hint)
+}
+
+/// Locks a vnode a rename holds a reference to but let go of: `ENOENT` when a forced unmount
+/// reclaimed it meanwhile, since it has no node of its file system any more.
+pub(crate) fn vfs_rename_lock<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
+    vn_lock(vp, LK_EXCLUSIVE)?;
+    if vp.vtype() == VBAD {
+        let _ = vop_unlock(vp);
+        return Err(Errno::ENOENT);
+    }
+    Ok(())
+}
+
+/// What a relookup found under a name of `dvp` against what the caller holds a reference to:
+/// both stay locked when they are the same vnode (or both none), else nothing does and the
+/// call runs again.
+fn rename_match<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    found: Option<&'static Vnode<G>>,
+    held: Option<&'static Vnode<G>>,
+) -> Result<(), Errno> {
+    if opt_eq(found, held) {
+        if let Some(vp) = found {
+            vrele(vp);
+        }
+        return Ok(());
+    }
+    let _ = vop_unlock(dvp);
+    if let Some(vp) = found {
+        vput(vp);
+    }
+    Err(Errno::ERESTART)
+}
 /* </CODE> */
 /* <TESTS> */
 #[cfg(test)]
@@ -1285,6 +1421,171 @@ mod tests {
         assert_eq!(idx(dvp), D);
         vput(dvp);
         assert!(!any_locked());
+    }
+
+    /// A chain of `..` that ends is walked to its end; one that comes back is refused, whatever
+    /// the length of the way into the cycle and of the cycle, within a few turns of it.
+    #[test]
+    fn a_walk_up_a_dotdot_cycle_ends() {
+        let mut g = DotdotGuard::new(1000);
+        for i in 0..1000 {
+            assert_eq!(g.step(999 - i), Ok(()), "step {i}");
+        }
+        for tail in 0..20u32 {
+            for cycle in 1..20u32 {
+                // Directories 0..tail lead into tail..tail+cycle, the last one's parent the first.
+                let up = |at: u32| if at + 1 == tail + cycle { tail } else { at + 1 };
+                let (mut g, mut at, mut steps) = (DotdotGuard::new(0), 0, 0);
+                loop {
+                    at = up(at);
+                    steps += 1;
+                    if let Err(e) = g.step(at) {
+                        assert_eq!(e, Errno::EINVAL);
+                        break;
+                    }
+                    assert!(steps < 4 * (tail + cycle) + 4, "tail {tail}, cycle {cycle}");
+                }
+            }
+        }
+    }
+
+    /// The two lookups `rename(2)` makes of `from` and `to`, and everything unlocked, as a file
+    /// system's rename leaves it before it looks them up again.
+    fn rename_names(
+        p: &'static Thread<G>,
+        from: &[u8],
+        to: &[u8],
+    ) -> (Nameidata<'static, G>, Nameidata<'static, G>) {
+        let f = lookup(p, from, DELETE, WANTPARENT | SAVESTART).unwrap();
+        let flags = LOCKPARENT | LOCKLEAF | NOCACHE | SAVESTART;
+        let t = lookup(p, to, RENAME, flags).unwrap();
+        for vp in [t.ni_dvp, t.ni_vp].into_iter().flatten() {
+            let _ = vop_unlock(vp);
+        }
+        (f, t)
+    }
+
+    /// Gives back what [`rename_names`] took, all of it unlocked.
+    fn rename_done(names: (Nameidata<'static, G>, Nameidata<'static, G>)) {
+        for nd in [names.0, names.1] {
+            for vp in [nd.ni_vp, nd.ni_dvp, nd.ni_startdir].into_iter().flatten() {
+                vrele(vp);
+            }
+        }
+    }
+
+    /// The names a rename looks up again are the ones it holds: both vnodes of each side
+    /// locked, one directory at a time, and no reference gained or lost.
+    #[test]
+    fn a_rename_s_names_are_locked_when_they_are_still_the_same() {
+        let (_g, p) = test_thread();
+        let before = usecounts();
+        let (mut f, mut t) = rename_names(p, b"/a/b", b"/f");
+        let held = usecounts();
+        let (fdvp, fvp) = (f.ni_dvp.unwrap(), f.ni_vp.unwrap());
+        testfs::watch_locks(&[]);
+        vfs_rename_source(fdvp, fvp, &mut f.ni_cnd).unwrap();
+        assert!(vop_islocked(fdvp) != 0 && vop_islocked(fvp) != 0);
+        assert_eq!(usecounts(), held);
+        let _ = vop_unlock(fdvp);
+        let _ = vop_unlock(fvp);
+        let (tdvp, tvp) = (t.ni_dvp.unwrap(), t.ni_vp.unwrap());
+        vfs_rename_target(tdvp, Some(tvp), &mut t.ni_cnd).unwrap();
+        assert!(vop_islocked(tdvp) != 0 && vop_islocked(tvp) != 0);
+        assert_eq!(usecounts(), held);
+        let _ = vop_unlock(tdvp);
+        let _ = vop_unlock(tvp);
+        // Each lock waited for with another held was a child's under its directory.
+        assert_eq!(
+            testfs::lock_pairs(),
+            [(fdvp.addr(), fvp.addr()), (tdvp.addr(), tvp.addr())]
+        );
+        assert!(!any_locked());
+        rename_done((f, t));
+
+        // A target that is not there, twice.
+        let (f, mut t) = rename_names(p, b"/a/b", b"/new");
+        assert!(t.ni_vp.is_none());
+        let tdvp = t.ni_dvp.unwrap();
+        vfs_rename_target(tdvp, None, &mut t.ni_cnd).unwrap();
+        assert_ne!(vop_islocked(tdvp), 0);
+        let _ = vop_unlock(tdvp);
+        rename_done((f, t));
+        assert!(!any_locked());
+        assert_eq!(usecounts()[ROOT], before[ROOT]);
+    }
+
+    /// A name that changed while the rename held nothing: `ENOENT` for a source that is gone,
+    /// `ERESTART` for any name that is another vnode's, was made or is gone; nothing locked
+    /// and no reference gained or lost.
+    #[test]
+    fn a_rename_s_name_that_changed_runs_the_call_again() {
+        let (_g, p) = test_thread();
+        let before = usecounts();
+        let (mut f, mut t) = rename_names(p, b"/a/b", b"/f");
+        let (fdvp, fvp) = (f.ni_dvp.unwrap(), f.ni_vp.unwrap());
+        let (tdvp, tvp) = (t.ni_dvp.unwrap(), t.ni_vp.unwrap());
+        let held = usecounts();
+        let gone = |vp: &'static Vnode<G>| {
+            testfs::tree_unlink(idx(vp));
+            crate::fs::cache::cache_purge(vp);
+        };
+        // The source removed.
+        gone(fvp);
+        assert_eq!(
+            vfs_rename_source(fdvp, fvp, &mut f.ni_cnd),
+            Err(Errno::ENOENT)
+        );
+        assert!(!any_locked());
+        assert_eq!(usecounts(), held);
+        // And made again: the name is not the vnode's that was looked up.
+        testfs::tree_add(b"b", A, testfs::Kind::Reg, None);
+        assert_eq!(
+            vfs_rename_source(fdvp, fvp, &mut f.ni_cnd),
+            Err(Errno::ERESTART)
+        );
+        assert!(!any_locked());
+        assert_eq!(usecounts(), held);
+        // The target removed, then replaced.
+        gone(tvp);
+        assert_eq!(
+            vfs_rename_target(tdvp, Some(tvp), &mut t.ni_cnd),
+            Err(Errno::ERESTART)
+        );
+        assert!(!any_locked());
+        testfs::tree_add(b"f", ROOT, testfs::Kind::Reg, None);
+        assert_eq!(
+            vfs_rename_target(tdvp, Some(tvp), &mut t.ni_cnd),
+            Err(Errno::ERESTART)
+        );
+        assert!(!any_locked());
+        // Made where there was none.
+        assert_eq!(
+            vfs_rename_target(tdvp, None, &mut t.ni_cnd),
+            Err(Errno::ERESTART)
+        );
+        assert!(!any_locked());
+        assert_eq!(usecounts(), held);
+        rename_done((f, t));
+        assert_eq!(usecounts()[ROOT], before[ROOT]);
+
+        // `..` cannot be looked up again (vfs_relookup is a panic(9) for it).
+        let (f, mut t) = rename_names(p, b"/a/abs", b"/new");
+        t.ni_cnd.cn_flags |= ISDOTDOT;
+        assert_eq!(
+            vfs_rename_target(t.ni_dvp.unwrap(), None, &mut t.ni_cnd),
+            Err(Errno::EINVAL)
+        );
+        assert!(!any_locked());
+
+        // A vnode that a forced unmount reclaimed is not locked.
+        let fvp = f.ni_vp.unwrap();
+        vfs_rename_lock(fvp).unwrap();
+        assert_ne!(vop_islocked(fvp), 0);
+        let _ = vop_unlock(fvp);
+        crate::fs::subr::vgone(fvp);
+        assert_eq!(vfs_rename_lock(fvp), Err(Errno::ENOENT));
+        rename_done((f, t));
     }
 
     #[test]

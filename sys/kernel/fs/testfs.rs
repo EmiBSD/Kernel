@@ -40,6 +40,10 @@
 //! records its arguments and may be made to fail ([`last_mount`], [`set_mount_error`]),
 //! `unmount` flushes the mount's vnodes (`vflush`, `FORCECLOSE` under `MNT_FORCE`), `statfs`
 //! and `sync` are counted, and file handles name a node of a mount (`vptofh`, `fhtovp`).
+//!
+//! The vnode locks a thread takes, of any file system's tests, can be recorded with the ones it
+//! holds at that moment ([`watch_locks`], [`lock_pairs`]), and a test can do what another
+//! thread would while this one waits for a lock ([`on_lock`]): the renames' tests.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -430,7 +434,7 @@ pub fn tree_add(name: &[u8], parent: usize, kind: Kind, rdev: Option<Dev>) -> us
 }
 
 /// Unlinks node `idx` of this thread's tree.
-fn tree_unlink(idx: usize) {
+pub fn tree_unlink(idx: usize) {
     TREE.with(|t| {
         if let Some(n) = t.borrow_mut().get_mut(idx) {
             n.live = false;
@@ -588,6 +592,81 @@ pub fn take_ops() -> Vec<NodeOp> {
 pub static SETATTRS: AtomicUsize = AtomicUsize::new(0);
 /// How many times `VOP_OPEN` ran.
 pub static VOPENS: AtomicUsize = AtomicUsize::new(0);
+
+/// Records this thread's vnode locks from now on, none held: call it with every vnode the test
+/// knows unlocked, or name the ones that are locked in `held`.
+#[cfg(test)]
+pub(crate) fn watch_locks(held: &[usize]) {
+    LOCKS.with(|l| {
+        *l.borrow_mut() = LockWatch {
+            on: true,
+            held: held.to_vec(),
+            ..LockWatch::default()
+        }
+    });
+}
+
+/// Ends [`watch_locks`]: every (held, wanted) pair of vnodes it saw, in order. A thread that
+/// only ever waits for a child with its directory locked shows only such pairs.
+#[cfg(test)]
+pub(crate) fn lock_pairs() -> Vec<(usize, usize)> {
+    LOCKS.with(|l| core::mem::take(&mut *l.borrow_mut()).pairs)
+}
+
+/// `f` runs whenever this thread is about to wait for a vnode's lock (given that vnode), from
+/// [`watch_locks`] to [`lock_pairs`]: what another thread may do there. Its own locks are not
+/// recorded and do not call it again.
+#[cfg(test)]
+pub(crate) fn on_lock(f: impl FnMut(usize) + 'static) {
+    LOCKS.with(|l| l.borrow_mut().before = Some(Box::new(f)));
+}
+
+/// A vnode's lock is about to be asked for (`vn_lock`, `VOP_LOCK`).
+#[cfg(test)]
+pub(super) fn lock_wanted(vp: usize) {
+    let hook = LOCKS.with(|l| {
+        let l = &mut *l.borrow_mut();
+        if !l.on {
+            return None;
+        }
+        l.pairs.extend(l.held.iter().map(|&h| (h, vp)));
+        let hook = l.before.take()?;
+        l.on = false;
+        Some(hook)
+    });
+    if let Some(mut hook) = hook {
+        hook(vp);
+        LOCKS.with(|l| {
+            let l = &mut *l.borrow_mut();
+            l.on = true;
+            l.before.get_or_insert(hook);
+        });
+    }
+}
+
+/// A vnode's lock was had.
+#[cfg(test)]
+pub(super) fn lock_had(vp: usize) {
+    LOCKS.with(|l| {
+        let l = &mut *l.borrow_mut();
+        if l.on {
+            l.held.push(vp);
+        }
+    });
+}
+
+/// A vnode's lock was left (`VOP_UNLOCK`; `VOP_INACTIVE` leaves it through that).
+#[cfg(test)]
+pub(super) fn lock_left(vp: usize) {
+    LOCKS.with(|l| {
+        let l = &mut *l.borrow_mut();
+        if l.on
+            && let Some(i) = l.held.iter().rposition(|&h| h == vp)
+        {
+            l.held.remove(i);
+        }
+    });
+}
 
 /// The node of a test vnode, if it has one.
 pub fn node_of(vp: &Vnode<TestGlue>) -> Option<&'static TestNode> {
@@ -767,6 +846,26 @@ fn rw_flags(flags: i32) -> i32 {
 /// The test file system's vnode operations (a field, so its address is its own).
 pub struct TestVops {
     _id: u8,
+}
+
+/// The vnode locks of a test thread, by vnode address ([`watch_locks`]).
+#[cfg(test)]
+#[derive(Default)]
+struct LockWatch {
+    /// Whether the locks are recorded.
+    on: bool,
+    /// The vnodes locked now, a recursive lock once per entry.
+    held: Vec<usize>,
+    /// Every lock taken while another was held: the held one, the wanted one.
+    pairs: Vec<(usize, usize)>,
+    /// What runs before each lock is asked for ([`on_lock`]), given the vnode wanted.
+    before: Option<Box<dyn FnMut(usize)>>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// This thread's.
+    static LOCKS: RefCell<LockWatch> = RefCell::new(LockWatch::default());
 }
 
 /// The table.
@@ -1769,6 +1868,8 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
+    #[cfg(test)]
+    drop(lock_pairs());
     crate::testutil::pledge_answers_reset();
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();

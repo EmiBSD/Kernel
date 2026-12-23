@@ -100,6 +100,9 @@
 //!
 //! ## Deviations
 //! - `struct vfsconf`'s `vfc_refcount` is atomic (`atomic_inc_int` in C; LZ's deviation).
+//! - A mount has a rename lock ([`vfs_rename_enter`]), which the C does not (OpenBSD's own is
+//!   an `#if 0` of `tmpfs_vnops.c`): two renames of directories at once each pass the other's
+//!   ancestor check and detach a cycle from the tree (docs/OPENBSD_BUGS.md, row 1019).
 //!
 //! ## Redesign
 //! - A mount is never freed (D-N5.2-2, the user's): `vfs_mount_alloc` takes a mount from the
@@ -279,6 +282,9 @@ pub struct Mount<G: ProcGlue> {
     pub(super) vnodelist: Mutexed<List<ByMntvnodes<G>>>,
     /// `mnt_lock`: mount structure lock (`vfs_busy`).
     lock: SplitRwlock,
+    /// The rename lock ([`vfs_rename_enter`]): written only, held by a rename that moves a
+    /// directory to another one, while the file system's tree may not change shape.
+    rename: SplitRwlock,
     /// `mnt_refs`: the references that keep the mount off the free list.
     refs: Refcnt,
     /// `mnt_flag`: flags.
@@ -313,6 +319,7 @@ impl<G: ProcGlue> Mount<G> {
             syncer: Link::new(),
             vnodelist: Mutexed::new(IPL_NONE, List::new()),
             lock: SplitRwlock::new("vfslock"),
+            rename: SplitRwlock::new("vfsren"),
             refs: Refcnt::new(),
             flag: AtomicI32::new(0),
             stat: Mutexed::new(IPL_NONE, Statfs::new()),
@@ -660,7 +667,7 @@ impl<G: ProcGlue> Mount<G> {
                 "vfs_mount_alloc: reused mount {self:p} has vnodes"
             ));
         }
-        if self.lock.status() != 0 {
+        if self.lock.status() != 0 || self.rename.status() != 0 {
             kpanic(format_args!(
                 "vfs_mount_alloc: reused mount {self:p} is busy"
             ));
@@ -744,6 +751,41 @@ pub fn vfs_unbusy<G: ProcGlue>(mp: &Mount<G>) {
 /// `vfs_isbusy(mp)`: whether the mount is busied.
 pub fn vfs_isbusy<G: ProcGlue>(mp: &Mount<G>) -> bool {
     mp.lock.status() != 0
+}
+
+/// A mount's rename lock, held; its drop leaves the lock and gives the mount's reference
+/// back.
+#[must_use = "the lock is left when the guard is dropped"]
+pub(crate) struct RenameGuard<G: ProcGlue> {
+    mp: &'static Mount<G>,
+}
+
+impl<G: ProcGlue> Drop for RenameGuard<G> {
+    fn drop(&mut self) {
+        self.mp.rename.exit();
+        vfs_mount_rele(self.mp);
+    }
+}
+
+/// Takes `mp`'s rename lock: until the guard is dropped no other rename of the file system
+/// moves a directory to another one, so what an ancestor check (`ufs_checkpath` and its
+/// likes) found stays true until the entry is written.
+///
+/// The lock is above every vnode's: it is taken with none held, and by nothing but rename.
+/// `unlock` leaves the ones the caller still holds. It runs after the mount's reference is
+/// taken, since a vnode that is not locked may leave its mount (a forced unmount), and before
+/// the sleep.
+pub(crate) fn vfs_rename_enter<G: ProcGlue>(
+    mp: &'static Mount<G>,
+    unlock: impl FnOnce(),
+) -> RenameGuard<G> {
+    vfs_mount_take(mp);
+    unlock();
+    if let Err(error) = mp.rename.enter(RW_WRITE) {
+        // Neither RW_NOSLEEP nor RW_INTR: rw_enter(9) sleeps until it has the lock.
+        kpanic(format_args!("vfs_rename_enter: error {error:?}"));
+    }
+    RenameGuard { mp }
 }
 
 /// `TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list)`: a new mount joins the list.
@@ -1124,6 +1166,34 @@ mod tests {
             Vfsconf::new(&crate::fs::testfs::TEST_VFS, b"testfs", 99, 0, 0);
         assert_eq!(c.name(), b"testfs");
         assert_eq!(c.vfc_typenum, 99);
+    }
+
+    /// The rename lock: the caller's vnode locks are left before it is taken, the mount keeps
+    /// a reference while it is held, and the guard's drop undoes both.
+    #[test]
+    fn the_rename_lock_is_taken_after_the_vnodes_are_unlocked() {
+        let _g = crate::fs::testfs::setup();
+        let mp = vfs_mount_alloc::<TestGlue>(None, &crate::fs::testfs::TEST_CONF[0]);
+        vfs_unbusy(mp);
+        let mut unlocked = false;
+        let guard = vfs_rename_enter(mp, || {
+            assert_eq!(mp.rename.status(), 0, "not taken yet");
+            unlocked = true;
+        });
+        assert!(unlocked);
+        assert_eq!(mp.rename.status(), RW_WRITE);
+        assert!(!vfs_isbusy(mp), "it is not vfs_busy's lock");
+        // Unmounted by force meanwhile: the reference keeps the mount off the free list.
+        vfs_mount_free(mp);
+        assert!(mounts::<TestGlue>().lock().free.is_empty());
+        drop(guard);
+        assert_eq!(mp.rename.status(), 0);
+        assert!(!mounts::<TestGlue>().lock().free.is_empty());
+        // And the next one is free to take it.
+        let again = vfs_mount_alloc::<TestGlue>(None, &crate::fs::testfs::TEST_CONF[0]);
+        assert!(ptr::eq(again, mp), "the mount is handed out again");
+        drop(vfs_rename_enter(again, || ()));
+        assert_eq!(again.rename.status(), 0);
     }
 
     /// A per-mount structure whose drop is counted.
