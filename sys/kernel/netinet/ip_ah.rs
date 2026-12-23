@@ -1851,9 +1851,8 @@ mod tests {
             let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
             tx.lock().tdb_rpl = 0xffff_ffff;
             let clear = s.packet(&pattern(40));
-            let m = send(&tx, s, chain(&[&clear])).expect("the last");
-            let m = chain(&[&s.arrived(&contents(&m))]);
-            assert!(receive(&rx, s, m).is_some());
+            let last = contents(&send(&tx, s, chain(&[&clear])).expect("the last"));
+            assert!(receive(&rx, s, chain(&[&s.arrived(&last)])).is_some());
             for _ in 0..2 {
                 let (got, moved) = counted(&AHCOUNTERS, || send(&tx, s, chain(&[&clear])));
                 assert_eq!(got.err(), Some(Errno::EINVAL));
