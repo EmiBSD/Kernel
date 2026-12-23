@@ -119,9 +119,13 @@
 //! - The first packet of an `af-to` state goes out in the other family whatever it is, and an
 //!   ICMP message that the other family does not have is dropped, with no state made: the C sends
 //!   on as it came, by the ordinary route, a packet in which it rewrote no port and no ICMP
-//!   header (`docs/OPENBSD_BUGS.md` 868). As in the C, what such a rule passes without a state still
-//!   goes on in its own family: an ICMP error or an echo reply that nobody asked for, a fragment
-//!   that is not joined, and any packet when the rule says `no state`.
+//!   header (`docs/OPENBSD_BUGS.md` 868). What such a rule passes without making a state is
+//!   dropped (decision 70, the same row), since a state alone translates a packet to the other
+//!   family: an ICMP error that nobody asked for, a fragment that is not joined, and any packet
+//!   when the rule says `no state`, an echo reply among them (one that nobody asked for matches
+//!   no rule that keeps state, unless it is `sloppy`). The C sends those on as they came. As of
+//!   the message with no counterpart, the reason counted here is the rule's `match` alone;
+//!   pf_test counts `fragment` too, as for every fragment that the rules drop.
 //! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
 //!   for which a packet of a carp interface came in on its parent, is left out.
 //! - pfsync(4)'s two calls are behind the crate's `pfsync` feature, on by default (N8.5j): the
@@ -1136,8 +1140,8 @@ fn pf_match_rule<G: ProcGlue>(
         match walk.run::<G>(w, net, nr, ctx) {
             Run::Done(rv) => break rv,
             Run::Translate(r) => {
-                let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-                if pf_get_transaddr(w, &r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+                let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+                if pf_get_transaddr(w, &r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
                     ctx.reason_set(PFRES_TRANSLATE);
                     break PfTestRv::Fail;
                 }
@@ -1255,8 +1259,8 @@ fn apply_rule<G: ProcGlue>(
     if flag(r, PFRULE_AFTO) {
         ctx.pd.naf = r.wire.naf;
     }
-    let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-    if pf_get_transaddr(w, r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+    let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+    if pf_get_transaddr(w, r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
         ctx.reason_set(PFRES_TRANSLATE);
         return PF_DROP;
     }
@@ -1299,7 +1303,12 @@ fn apply_rule<G: ProcGlue>(
     }
 
     if ctx.pd.virtual_proto == PF_VPROTO_FRAGMENT || ctx.state_icmp || r.wire.keep_state == 0 {
-        return PF_PASS;
+        // Without a state nothing takes it to the other family (docs/OPENBSD_BUGS.md, 868).
+        return if ctx.pd.af == ctx.pd.naf {
+            PF_PASS
+        } else {
+            PF_DROP
+        };
     }
     keep_state(w, net, ctx, r, found, st)
 }

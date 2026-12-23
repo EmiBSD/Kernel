@@ -1410,7 +1410,7 @@ mod whole {
     use sysdefs::base::errno::Errno;
     use sysdefs::net::pfvar::{
         PF_ADDR_ADDRMASK, PF_STATE_NORMAL, PF_STATE_SYNPROXY, PF_SYNCOOKIES_ALWAYS,
-        PF_SYNCOOKIES_NEVER, PFRES_MATCH, PFRES_SYNPROXY, PFRULE_AFTO, PFRULE_FRAGMENT,
+        PF_SYNCOOKIES_NEVER, PFRES_MATCH, PFRES_MAX, PFRES_SYNPROXY, PFRULE_AFTO, PFRULE_FRAGMENT,
         PFRULE_SETDELAY, PFRULE_SRCTRACK, PfAddr,
     };
     use sysdefs::netinet::ip::IP_MF;
@@ -2350,6 +2350,78 @@ mod whole {
         let st = listed();
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].packets.each_ref().map(|c| c.get()), [1, 1]);
+    }
+
+    /// What an af-to rule passes without making a state is dropped, and does not go on in the
+    /// family it came in (docs/OPENBSD_BUGS.md, 868): by the reason `match` alone, or, of a
+    /// fragment, `fragment` after it, as every one that the rules drop. The same rule without
+    /// af-to passes it. An echo reply is the `no state` rule's alone: one that keeps state does
+    /// not match an answer, and the default rule passes it.
+    #[test]
+    fn af_to_drops_what_makes_no_state() {
+        const FRAGMENT: u8 = 44;
+        let n = Net::new();
+        let mut to = US6;
+        to[12..].copy_from_slice(&[10, 7, 0, 5]);
+        let six = |proto, data: &[u8]| ip(AF_INET6, proto, &HOST6, &to, data);
+        let datagram = udp(&HOST6, PA, &to, PB);
+        // About a datagram that no state has.
+        let mut error = std::vec![1, 0, 0, 0, 0, 0, 0, 0];
+        error.extend(udp(&to, PB, &HOST6, PA));
+        let mut first = std::vec![17, 0, 0, 1, 0, 0, 0, 9];
+        first.extend(&datagram[40..]);
+        let mut next = first.clone();
+        next[3] = 16;
+        let kept = [
+            ("an ICMP error", six(ICMP6, &error)),
+            ("a first fragment", six(FRAGMENT, &first)),
+            ("a last fragment", six(FRAGMENT, &next)),
+        ];
+        let echo = |t: u8| six(ICMP6, &[t, 0, 0, 0, 0, 7, 0, 1]);
+        let all = kept.clone().into_iter().chain([
+            ("a datagram", datagram),
+            ("an echo", echo(128)),
+            ("an echo reply", echo(129)),
+            ("a tunnel's", six(47, &[0, 0, 8, 0, 1, 2, 3, 4])),
+        ]);
+        let all: Vec<_> = all.collect();
+        ip_forwarding.store(1, Ordering::Relaxed);
+        for afto in [true, false] {
+            for (rule, packets) in [
+                (keep(way(pass(), PF_IN)), &kept[..]),
+                (way(pass(), PF_IN), &all[..]),
+            ] {
+                load(
+                    b"",
+                    &[rule.with(|w| {
+                        w.af = AF_INET6;
+                        if afto {
+                            (w.naf, w.rule_flag) = (AF_INET, PFRULE_AFTO);
+                            w.nat.addr.type_ = PF_ADDR_ADDRMASK;
+                            w.nat.addr.v.set_addr(&PfAddr { addr8: US });
+                            w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+                        }
+                    })],
+                );
+                for (what, b) in packets {
+                    let reasons = || core::array::from_fn::<_, PFRES_MAX, _>(|i| counted(i as u16));
+                    let (mut before, [passes, drops]) = (reasons(), n.counts(1, 0));
+                    let v = n.test(PF_IN, b);
+                    assert_eq!(v.1.is_none(), afto, "{what}");
+                    assert_eq!(v.0, if afto { PF_DROP } else { PF_PASS }, "{what}");
+                    before[usize::from(PFRES_MATCH)] += 1;
+                    let fragment = what.ends_with("fragment");
+                    before[usize::from(PFRES_FRAG)] += u64::from(afto && fragment);
+                    assert_eq!(reasons(), before, "{what}");
+                    let is = [passes + u64::from(!afto), drops + u64::from(afto)];
+                    assert_eq!(n.counts(1, 0), is, "{what}");
+                    assert!(n.wire.take().is_empty(), "{what}");
+                    assert!(listed().is_empty(), "{what}");
+                }
+                unload(b"");
+            }
+        }
+        ip_forwarding.store(0, Ordering::Relaxed);
     }
 
     /// `reply-to` sends a state's answers to its next hop, but not a neighbor advertisement, which

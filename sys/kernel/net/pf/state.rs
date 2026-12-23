@@ -785,6 +785,12 @@ pub fn pf_state_key_addr_setup(
     Some(addr)
 }
 
+/// `wrdom` of `pf_state_key_setup`: the routing domain that the translated key of a state of the
+/// packet `pd` has, by the routing table `rtableid` its rules gave it (its own below 0).
+pub fn pf_far_rdomain(pd: &PfPdesc<'_>, rtableid: i32) -> u16 {
+    u32::try_from(rtableid).map_or(pd.rdomain, |id| rtable_l2(id) as u16)
+}
+
 /// `pf_state_key_setup`: the wire and stack keys (`PF_SK_WIRE`, `PF_SK_STACK`) of the state
 /// that the packet `pd` makes: one key for both, unless the packet is translated, its routing
 /// domain by `rtableid` (none below 0) included. `ENOMEM` when there is no memory.
@@ -819,15 +825,12 @@ pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKey
         pd.proto,
         pd.rdomain,
     )?;
-    let wrdom = match u32::try_from(rtableid) {
-        Ok(id) => rtable_l2(id),
-        Err(_) => u32::from(pd.rdomain),
-    };
+    let wrdom = pf_far_rdomain(pd, rtableid);
 
     let sk2 = if pf_aneq(&pd.nsaddr, &src, pd.af)
         || pf_aneq(&pd.ndaddr, &dst, pd.af)
         || [pd.nsport, pd.ndport] != ports
-        || wrdom != u32::from(pd.rdomain)
+        || wrdom != pd.rdomain
         || afto
     {
         // NAT or NAT64, whose key runs the other way.
@@ -843,7 +846,7 @@ pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKey
             [pd.nsport, pd.ndport],
             pd.naf,
             proto,
-            wrdom as u16,
+            wrdom,
         )?
     } else {
         sk1.clone()
@@ -911,26 +914,34 @@ pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
     Some(first)
 }
 
-/// Whether a new state of `af-to` cannot have the translated key `key`, on the stack's side of
-/// one of the direction `dir` on `kif`: an answer that comes in by it belongs to another state,
-/// whose wire key it is, or which is of `af-to` itself (`pf_find_state`); or the state's
-/// insertion would refuse it. Under the state lock held either way (`w`).
+/// Whether a new state cannot have the translated key `key`, since an answer by it, which goes
+/// the way `dir`, belongs to another state (`pf_find_state`): one that has the key on the side
+/// such a packet comes to, or, of the answers that come in, one of `af-to` that has it on
+/// either; the C's search asks for the first alone (`docs/OPENBSD_BUGS.md` 958). Or since the
+/// insertion would refuse a state of the interface and the direction `beside`, when it is given.
+/// Under the state lock held either way (`w`).
 pub fn pf_state_key_taken<W: Witness + ?Sized>(
     w: &W,
     key: &PfStateKeyCmp,
-    kif: Option<&PfiKif>,
     dir: u8,
+    beside: Option<(&PfiKif, u8)>,
 ) -> bool {
     PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
     let Some(sk) = PF_STATETBL.find_by(w, |e| key.order(e)) else {
         return false;
     };
+    let to = if dir == PF_IN {
+        PF_SK_WIRE
+    } else {
+        PF_SK_STACK
+    };
     sk.sk_states.get(w).iter().any(|si| {
         let sist = &si.si_st;
         let side = |i: usize| sist.key[i].get();
-        side(PF_SK_WIRE).is_some_and(|k| core::ptr::eq(&raw const **k, sk))
-            || side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af)
-            || kif.is_some_and(|kif| pf_state_key_collides(sist, kif, dir, key.af))
+        let afto = side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af);
+        side(to).is_some_and(|k| core::ptr::eq(&raw const **k, sk))
+            || afto && dir == PF_IN
+            || beside.is_some_and(|(kif, dir)| pf_state_key_collides(sist, kif, dir, key.af))
                 && !pf_state_key_reusable(sist, key.proto)
     })
 }
