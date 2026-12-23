@@ -26,12 +26,18 @@
  * were ported. Every check prints one line; the last is
  * "thrtest: all ok" or "thrtest: N failures".
  *
+ * As root it then races fork(2) and execve(2) against a setresuid(2)
+ * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027): whoever knows
+ * that the call returned must not have an id of root's.
+ *
  * usage: thrtest [rounds]   (300 when not given)
  */
 
 #include <sys/time.h>
+#include <sys/wait.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -52,6 +58,9 @@ int	__thrwakeup(const volatile void *, int);
 #define NWORKERS	4
 #define NWRITES		50
 #define TRIES		20000	/* 1 ms apart: 20 s before giving up */
+#define NDROPS		200	/* rounds of forkdrop and of execdrop */
+#define NOBODY		1000	/* any user but root */
+#define IDS		"-ids"	/* what execdrop's new program is asked */
 
 static int failures;
 
@@ -291,17 +300,150 @@ stress(int rounds)
 	check(what, total == (long)rounds * NWORKERS * NWRITES, 1);
 }
 
+/* Set by dropper() once its process is not root's any more. */
+static volatile int dropped;
+
+struct drop {
+	int	 spin;		/* how long to wait before the call */
+	int	 fd;		/* told when it has returned, or -1 */
+};
+
+static void *
+dropper(void *arg)
+{
+	struct drop *d = arg;
+	volatile int i;
+
+	for (i = 0; i < d->spin; i++)
+		;
+	if (setresuid(NOBODY, NOBODY, NOBODY) != 0)
+		_exit(2);
+	dropped = 1;
+	if (d->fd != -1)
+		(void)write(d->fd, "d", 1);
+	return NULL;
+}
+
+static int
+has_root(void)
+{
+	uid_t r, e, s;
+
+	return getresuid(&r, &e, &s) != 0 || r == 0 || e == 0 || s == 0;
+}
+
+/* The status pid exits with, -1 when it does not exit. */
+static int
+status_of(pid_t pid)
+{
+	int status;
+
+	if (pid == -1 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return -1;
+	return WEXITSTATUS(status);
+}
+
+/*
+ * A process of root forks while its other thread gives root up. A child
+ * whose memory says so must not be root: 1 if one is.
+ */
+static int
+forkdrop_subject(int spin)
+{
+	struct drop d = { spin, -1 };
+	pthread_t t;
+	pid_t pid;
+	int last, r;
+
+	if (pthread_create(&t, NULL, dropper, &d) != 0)
+		return 2;
+	do {
+		last = dropped;
+		if ((pid = fork()) == 0)
+			_exit(dropped && has_root());
+		if ((r = status_of(pid)) != 0)
+			return r == 1 ? 1 : 2;
+	} while (!last);
+	pthread_join(t, NULL);
+	return 0;
+}
+
+/*
+ * A process of root executes this program, with IDS and the pipe, while
+ * its other thread gives root up and then writes to the pipe.
+ */
+static int
+execdrop_subject(char *prog, int spin)
+{
+	struct drop d = { spin, -1 };
+	char fd[16], *argv[] = { prog, IDS, fd, NULL };
+	pthread_t t;
+	int p[2];
+
+	if (pipe2(p, O_NONBLOCK) != 0)
+		return 2;
+	d.fd = p[1];
+	snprintf(fd, sizeof(fd), "%d", p[0]);
+	if (pthread_create(&t, NULL, dropper, &d) != 0)
+		return 2;
+	execvp(prog, argv);
+	return 2;
+}
+
+/* The new program: 1 if root was given up before it and it has it. */
+static int
+execdrop_ids(int fd)
+{
+	char c;
+
+	return read(fd, &c, 1) == 1 && has_root();
+}
+
+static void
+drops(char *prog)
+{
+	char what[64];
+	int bad[2] = { 0, 0 }, broken = 0, i, r;
+	pid_t pid;
+
+	if (geteuid() != 0) {
+		printf("thrtest: forkdrop, execdrop skipped: not root\n");
+		return;
+	}
+	for (i = 0; i < 2 * NDROPS; i++) {
+		/* the two take turns, each over the same delays */
+		int spin = (i / 2 % 50) * 2000;
+
+		if ((pid = fork()) == 0)
+			_exit(i % 2 == 0 ? forkdrop_subject(spin) :
+			    execdrop_subject(prog, spin));
+		r = status_of(pid);
+		if (r == 1)
+			bad[i % 2]++;
+		else if (r != 0)
+			broken++;
+	}
+	check("drops ran", broken, 0);
+	snprintf(what, sizeof(what), "forkdrop %d rounds", NDROPS);
+	check(what, bad[0], 0);
+	snprintf(what, sizeof(what), "execdrop %d rounds", NDROPS);
+	check(what, bad[1], 0);
+}
+
 int
 main(int argc, char *argv[])
 {
 	int rounds = 300;
 
+	if (argc > 2 && strcmp(argv[1], IDS) == 0)
+		return execdrop_ids(atoi(argv[2]));
 	if (argc > 1)
 		rounds = atoi(argv[1]);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	calls();
 	stress(rounds);
+	drops(argv[0]);
 
 	if (failures == 0)
 		printf("thrtest: all ok\n");

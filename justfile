@@ -3166,7 +3166,9 @@ fuse_steps := disk_login + " " + \
 # half, 300 rounds of four threads that create and join threads while they share one FILE lock,
 # is a libpthread stress test: being static it holds no `_rthread_dl_lock` (the one compiled
 # caller of __thrsleep at the pin, shared librthread only), and FILE locks and the pthread
-# mutexes are futex(2)'s, so that half does not reach these calls. MP, `{{smp}}`; LZ's
+# mutexes are futex(2)'s, so that half does not reach these calls. Last, as root, 200 rounds each
+# of a fork(2) and of an execve(2) against another thread's setresuid(2) (docs/OPENBSD_BUGS.md 1022
+# and 1027): a child or a program that knows the call returned must not be root. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
 smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
@@ -3181,7 +3183,8 @@ thrsleep_steps := disk_login + " " + \
     "--expect 'thrtest: thrsleep past EWOULDBLOCK ok' --expect 'thrtest: thrsleep timeout slept ok' " + \
     "--expect 'thrtest: thrsleep abort EINTR ok' --expect 'thrtest: thrsleep woken 0 ok' " + \
     "--expect 'thrtest: thrwakeup n=1 each ok' --expect 'thrtest: thrwakeup -1 broadcast ok' " + \
-    "--expect 'thrtest: 300 rounds' --expect 'thrtest: stress 300 rounds ok' --expect 'thrtest: all ok' " + \
+    "--expect 'thrtest: 300 rounds' --expect 'thrtest: stress 300 rounds ok' " + \
+    "--expect 'thrtest: forkdrop 200 rounds ok' --expect 'thrtest: execdrop 200 rounds ok' --expect 'thrtest: all ok' " + \
     "--expect 'thrtest-done-42' --reject 'Bad system call' --reject ' FAILED: '"
 
 # M10d: NTFS, read-only, amd64 only (OpenBSD builds ntfs and mount_ntfs(8) for alpha, amd64 and
