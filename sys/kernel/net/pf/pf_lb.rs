@@ -178,9 +178,9 @@
 //!   still where the search has no port to choose, under `static-port` and in a protocol
 //!   without ports, and for one port of a `match` rule. That rule cannot know whether the state
 //!   will be of the packet's interface alone (`if-bound`) or of any: of more ports it gives one
-//!   that is free for both, or else the first that is free for either, or else, when no other
-//!   address of its pool has any of these, the C's, which the insertion alone minds: a later rule
-//!   may translate the packet again, or make no state.
+//!   that is free for both, on any address of its pool, or else the first that is free for
+//!   either, or else the C's, which the insertion alone minds: a later rule may translate the
+//!   packet again, or make no state.
 //!   Of `af-to` a `match` rule asks more: a port that the insertion refuses for both is none, as
 //!   for the last rule. A last rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
@@ -977,8 +977,11 @@ struct PfFar {
 /// may depend on the source found, once for each; `rdomain` is the routing domain that the
 /// state's key has there.
 ///
-/// A port that the insertion would refuse a `match` rule's state is given only when no address of
-/// the pool has another, in a second round of it (`docs/OPENBSD_BUGS.md` 992).
+/// A port that the insertion might refuse a `match` rule's state is kept aside while the pool has
+/// another address to look at, and given when none has a better one ([`PfPortRank`],
+/// `docs/OPENBSD_BUGS.md` 992): one round of the pool in all, as when no address has a port. The
+/// rank cannot be asked of `r`, whose state is a later rule's: that rule's `if-bound` says of
+/// which interface it is, and nobody knows yet which rule it will be.
 ///
 /// The caller holds `PF_LOCK` and not the state lock, which this takes, shared, once for each
 /// address.
@@ -990,14 +993,106 @@ fn pf_get_sport(
     sns: &mut PfSns,
     counted: &mut PfCounted,
 ) -> Result<(PfAddr, u16, PfFar), PfNoAddr> {
-    // A pool of one address has no other to look at first.
-    let mut refused = next_type(r.wire.nat.opts).then_some(false);
-    let found = pool_sport(w, pd, r, rdomain, sns, counted, refused.as_mut());
-    if found.is_ok() || refused != Some(true) {
-        return found;
+    let mut aside = None;
+    let found = pool_sport(w, pd, r, rdomain, sns, counted, &mut aside);
+    match aside {
+        Some(aside) if found.is_err() => {
+            for (sel, kept) in [PfPoolSel::Nat, PfPoolSel::Rdr].into_iter().zip(aside.kept) {
+                if let Some(kept) = kept {
+                    kept.put_back(w, r, sel, sns, counted)?;
+                }
+            }
+            Ok(aside.found)
+        }
+        _ => found,
     }
-    counted.give_back(w, PfPoolSel::Nat);
-    pool_sport(w, pd, r, rdomain, sns, counted, None)
+}
+
+/// The best port of a search for one, on an address it has left.
+struct PfAside {
+    rank: PfPortRank,
+    found: (PfAddr, u16, PfFar),
+    /// What the `nat` and `rdr` pools had for it.
+    kept: [Option<PfKept>; 2],
+}
+
+/// What a pool has for the address it gave: its place, the source's node, and the address it
+/// counts a state for.
+struct PfKept {
+    counter: PfAddr,
+    tblidx: i32,
+    curweight: i32,
+    node: Option<PfSrcNodeRef>,
+    counted: Option<(SaFamily, PfAddr)>,
+}
+
+impl PfKept {
+    /// Of the pool `sel` of `r`, if it has one.
+    fn of(
+        w: &PfWrite,
+        r: &PfRuleRef,
+        sel: PfPoolSel,
+        sns: &PfSns,
+        counted: &PfCounted,
+    ) -> Option<Self> {
+        let (conf, pool) = used(sel.of(r))?;
+        let run = pool.run.get(&**w);
+        let sticky = conf.opts & PF_POOL_STICKYADDR != 0;
+        Some(Self {
+            counter: run.counter.get(),
+            tblidx: run.tblidx.get(),
+            curweight: run.curweight.get(),
+            // Without `sticky-address` it is an earlier rule's.
+            node: sns[sel.sn()].clone().filter(|_| sticky),
+            counted: counted.0[sel as usize].as_ref().map(|c| (c.af, c.addr)),
+        })
+    }
+
+    /// The pool is as it was when it gave the address, in the place of the last it gave.
+    /// [`PfNoAddr`] when there is no room for the source's node any more, or for the count.
+    fn put_back(
+        self,
+        w: &mut PfWrite,
+        r: &PfRuleRef,
+        sel: PfPoolSel,
+        sns: &mut PfSns,
+        counted: &mut PfCounted,
+    ) -> Result<(), PfNoAddr> {
+        let (conf, pool) = sel.of(r);
+        let run = pool.run.get(&**w);
+        run.counter.set(self.counter);
+        run.tblidx.set(self.tblidx);
+        run.curweight.set(self.curweight);
+
+        let slot = sel.sn();
+        if conf.opts & PF_POOL_STICKYADDR != 0
+            && let Some(last) = sns[slot].take()
+        {
+            pf_remove_src_node(w, &last);
+        }
+        match self.node {
+            // One with states, or with time left, never went.
+            Some(sn) if sn.entry.is_linked() => sns[slot] = Some(sn),
+            Some(sn) => {
+                pool.run.get(&**w).kif.set(sn.kif.clone());
+                let kif = pool.chosen_kif(w);
+                let to = sn.run.get(&**w).raddr.get();
+                let (node, to) = (&mut sns[slot], Some(&to));
+                if !pf_insert_src_node(w, node, r, slot, sn.af, &sn.addr, to, kif.as_ref()) {
+                    return Err(PfNoAddr);
+                }
+            }
+            None => {}
+        }
+        counted.give_back(w, sel);
+        if let Some((af, addr)) = self.counted {
+            if !pf_map_addr_states_increase(w, &pool.addr, af, &addr) {
+                return Err(PfNoAddr);
+            }
+            counted.hold(w, r, sel, af, &addr);
+        }
+        Ok(())
+    }
 }
 
 /// Whether a pool of these options has a next address for a search for a port.
@@ -1008,8 +1103,9 @@ fn next_type(opts: u8) -> bool {
     )
 }
 
-/// One round of the pool for [`pf_get_sport`]. `refused` becomes true when an address is left that
-/// has only ports the insertion would refuse; without it such a port is as good as any.
+/// The round of the pool for [`pf_get_sport`]: the first port that is free for any state, or, of
+/// a pool that has no other address, the best there is. `aside` gets the best of those it left,
+/// and is of use when no address has one.
 fn pool_sport(
     w: &mut PfWrite,
     pd: &PfPdesc<'_>,
@@ -1017,7 +1113,7 @@ fn pool_sport(
     rdomain: u16,
     sns: &mut PfSns,
     counted: &mut PfCounted,
-    mut refused: Option<&mut bool>,
+    aside: &mut Option<PfAside>,
 ) -> Result<(PfAddr, u16, PfFar), PfNoAddr> {
     // The redirect's pool that gives no address says nothing, as in the C.
     let failed = |_: &PfNoAddr| {
@@ -1047,12 +1143,19 @@ fn pool_sport(
     loop {
         let far = far(w, pd, r, &naddr, sns, counted)?;
         let port = free_port(pd, r, &naddr, &far, rdomain, ports).inspect_err(failed)?;
-        match (port, refused.as_deref_mut()) {
-            (PfPort::Free(port), _) | (PfPort::Refused(port), None) => {
-                return Ok((naddr, port, far));
+        if let Some((port, rank)) = port {
+            let found = (naddr, port, far);
+            if rank == PfPortRank::Free || !next_type(r.wire.nat.opts) {
+                return Ok(found);
             }
-            (PfPort::Refused(_), Some(refused)) => *refused = true,
-            (PfPort::None, _) => {}
+            if aside.as_ref().is_none_or(|best| rank < best.rank) {
+                let kept = [PfPoolSel::Nat, PfPoolSel::Rdr];
+                *aside = Some(PfAside {
+                    rank,
+                    found,
+                    kept: kept.map(|sel| PfKept::of(w, r, sel, sns, counted)),
+                });
+            }
         }
         leave_far(w, r, sns, counted);
         counted.give_back(w, nat);
@@ -1062,8 +1165,7 @@ fn pool_sport(
             Err(PfNoAddr)
         }
         .inspect_err(|e| {
-            // There is another round.
-            if refused.as_deref() != Some(&true) {
+            if aside.is_none() {
                 failed(e);
             }
         })?;
@@ -1122,15 +1224,15 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
     }
 }
 
-/// What [`free_port`] finds on an address, network order.
-#[derive(Clone, Copy)]
-enum PfPort {
-    /// A port for the packet.
-    Free(u16),
-    /// One that no answer would find taken, but that the insertion of a state would refuse
-    /// whichever the state is of: the C's, for a `match` rule.
-    Refused(u16),
-    None,
+/// How good a port that no answer would find taken is for the packet's state, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PfPortRank {
+    Free,
+    /// For the state after a `match` rule, if it is of the packet's interface alone, or if it is
+    /// of any: the insertion refuses the other.
+    Either,
+    /// The insertion refuses both: the C's port, for the `nat-to` of a `match` rule.
+    Refused,
 }
 
 /// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far` in the
@@ -1139,7 +1241,7 @@ enum PfPort {
 /// would reach it, or when the insertion of the packet's state would find it in the way
 /// ([`pf_state_key_free`]). For a `nat-to` of a `match` rule, whose packet may get one of two
 /// states, or none, or another translation, a port that only one of the two can have is the second
-/// choice, and one that neither can the last ([`PfPort::Refused`]). [`PfNoAddr`] when no address
+/// choice, and one that neither can the last ([`PfPortRank`]). [`PfNoAddr`] when no address
 /// can have a port of the range, since dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
@@ -1148,7 +1250,7 @@ fn free_port(
     far: &PfFar,
     rdomain: u16,
     ports: Option<(u16, u16)>,
-) -> Result<PfPort, PfNoAddr> {
+) -> Result<Option<(u16, PfPortRank)>, PfNoAddr> {
     // The state would be found from the other side. One of `af-to` has its far key the other
     // way round (`pf_state_key_setup`), as a connection from here has both of its.
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
@@ -1206,8 +1308,9 @@ fn free_port(
         pf_state_key_free(&*states, &key, dir, kifs, pd.dir)
     };
     let mut alone = |port| match free(port) {
-        PfKeyFree::Yes | PfKeyFree::Some => Ok(PfPort::Free(port)),
-        PfKeyFree::Refused | PfKeyFree::No => Ok(PfPort::None),
+        PfKeyFree::Yes => Ok(Some((port, PfPortRank::Free))),
+        PfKeyFree::Some => Ok(Some((port, PfPortRank::Either))),
+        PfKeyFree::Refused | PfKeyFree::No => Ok(None),
     };
     let (low, high) = match ports {
         None => return alone(pd.nsport),
@@ -1234,13 +1337,14 @@ fn free_port(
         }
         false
     });
-    match (port.or(perhaps), refused) {
-        // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
-        _ if !any => Err(PfNoAddr),
-        (Some(port), _) => Ok(PfPort::Free(htons(port))),
-        (None, Some(port)) => Ok(PfPort::Refused(htons(port))),
-        (None, None) => Ok(PfPort::None),
+    // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
+    if !any {
+        return Err(PfNoAddr);
     }
+    let of = |port: Option<u16>, rank| port.map(|port| (htons(port), rank));
+    Ok(of(port, PfPortRank::Free)
+        .or(of(perhaps, PfPortRank::Either))
+        .or(of(refused, PfPortRank::Refused)))
 }
 
 /// `pf_get_transaddr`: the packet's addresses and ports as `r` translates them, in `nsaddr`,
@@ -3344,7 +3448,7 @@ mod tests {
         let far = far.unwrap();
         let naddr = pf4([10, 0, 0, 1]);
         let port = free_port(&echo(AF_INET6, v6), &r([0; 2]), &naddr, &far, 0, used);
-        assert!(matches!(port, Ok(PfPort::None)));
+        assert_eq!(port, Ok(None));
         teststate::end_all();
     }
 
@@ -3895,34 +3999,165 @@ mod tests {
         unload(b"");
     }
 
-    /// Two addresses (`docs/OPENBSD_BUGS.md` 992): one whose ports the insertion refuses is left
-    /// for the other, whichever comes first, and gives one of them, as in the C, only when the
-    /// other has no port at all.
+    /// Connections of 10.0.0.`n` itself from its ports 4000 and 4001 to port 53 of `to`, which
+    /// leave from 10.0.0.9: a state of each for each of `bounds`, of the interface alone or of
+    /// any. The insertion refuses those ports to another state of the kind.
+    fn own_connections(k: &World, n: u8, to: [u8; 4], bounds: &[bool]) {
+        for (i, &bound) in (0..).zip(bounds) {
+            for port in [4000, 4001] {
+                let own = datagram(pf4([10, 0, 0, n]), pf4(to), AF_INET, [port, 53]);
+                let other = pass().state(PF_STATE_NORMAL).nat([10, 0, 0, 9], 0);
+                let other = other.with(|w| {
+                    w.nat.proxy_port = [port + 1000 * u16::from(n) + 10 * i; 2];
+                    if bound {
+                        w.rule_flag |= PFRULE_IFBOUND;
+                    }
+                });
+                load(b"", &[other]);
+                let got = judge(&k.kif, PF_OUT, &own);
+                assert_eq!(got, (PF_PASS, PFRES_MATCH, true), "{n} {port}");
+                unload(b"");
+            }
+        }
+    }
+
+    /// A port kept aside comes back with what its pools had for it (`docs/OPENBSD_BUGS.md` 992).
+    /// Of four addresses the second and the last have ports for a state of any interface, the
+    /// others for none: the first of the two is given, the pool goes on after it, the source's
+    /// nodes remember it and its redirect, and they alone count a state.
+    #[test]
+    fn a_port_kept_aside_comes_with_what_its_pools_had() {
+        let k = World::new();
+        let (from, to) = (hosts("from", &[4, 5, 6, 7]), hosts("servers", &[8]));
+        for (n, bounds) in [
+            (4, &[true, false][..]),
+            (5, &[true]),
+            (6, &[true, false]),
+            (7, &[true]),
+        ] {
+            own_connections(&k, n, [10, 0, 0, 8], bounds);
+        }
+        let states = |w: &PfWrite, kt, n| {
+            let a = pf4([10, 0, 0, n]);
+            let one = pfr_states_increase(w, kt, &a, AF_INET).unwrap();
+            pfr_states_decrease(w, kt, &a, AF_INET).unwrap();
+            one - 1
+        };
+        let all = |w: &PfWrite| [4, 5, 6, 7].map(|n| states(w, &from, n));
+        for (type_, table) in [
+            (PF_POOL_ROUNDROBIN, false),
+            (PF_POOL_ROUNDROBIN, true),
+            (PF_POOL_RANDOM, false),
+            (PF_POOL_RANDOM, true),
+            (PF_POOL_LEASTSTATES, true),
+        ] {
+            for sticky in [false, true] {
+                let what = std::format!("{type_} {table} {sticky}");
+                let more = if sticky { PF_POOL_STICKYADDR } else { 0 };
+                let nat = || {
+                    if table {
+                        tbl(&from)
+                    } else {
+                        net4([10, 0, 0, 4], 30)
+                    }
+                };
+                let ports = [4000, 4001];
+                let mut wire = pool_rule(PfPoolSel::Nat, nat(), type_ | more, ports, |_| {}).wire;
+                let opts = PF_POOL_LEASTSTATES | PF_POOL_STICKYADDR;
+                wire.rdr = pool_rule(PfPoolSel::Rdr, tbl(&to), opts, [0, 0], |_| {})
+                    .wire
+                    .rdr;
+                wire.action = PF_MATCH;
+                let r = testpf::rule_of(wire, |h| {
+                    h.nat = PfPool::new(nat().0, None, 0);
+                    h.rdr = PfPool::new(tbl(&to).0, None, 0);
+                });
+                let given: Vec<u8> = (0..8)
+                    .map(|_| {
+                        let mut pd = udp();
+                        pd.kif = Some(&k.kif);
+                        let w = &mut pf_lock();
+                        let (sns, counted) = (&mut PfSns::default(), &mut PfCounted::default());
+                        let got = pf_get_sport(w, &pd, &r, 0, sns, counted);
+                        let (naddr, port, far) = got.unwrap();
+                        assert!((4000..=4001).contains(&ntohs(port)), "{what}");
+                        assert_eq!(far.addr.addr8[..4], [10, 0, 0, 8], "{what}");
+                        let n = naddr.addr8[3];
+
+                        let least = type_ == PF_POOL_LEASTSTATES;
+                        let one = [4, 5, 6, 7].map(|a| u64::from(least && a == n));
+                        assert_eq!((all(w), states(w, &to, 8)), (one, 1), "{what}");
+                        assert_eq!(sns[PF_SN_NAT].is_some(), sticky, "{what}");
+                        if let Some(sn) = &sns[PF_SN_NAT] {
+                            let raddr = sn.run.get(&**w).raddr.get();
+                            assert!(sn.entry.is_linked(), "{what}");
+                            assert_eq!(raddr.addr8[3], n, "{what}");
+                        }
+                        let sn = sns[PF_SN_RDR].take().unwrap();
+                        assert!(sn.entry.is_linked(), "{what}");
+                        assert_eq!(sn.addr.addr8[3], n, "{what}");
+                        assert_eq!(sn.run.get(&**w).raddr.get().addr8[3], 8, "{what}");
+                        let nodes = 1 + u32::from(sticky);
+                        assert_eq!(r.run.get(&**w).src_nodes.get(), nodes as _, "{what}");
+
+                        pf_remove_src_node(w, &sn);
+                        counted.give_back_all(w);
+                        assert_eq!((all(w), states(w, &to, 8)), ([0; 4], 0), "{what}");
+                        n
+                    })
+                    .collect();
+                if sticky {
+                    assert_eq!(given, [given[0]; 8], "{what}");
+                    forget(&r);
+                } else if type_ == PF_POOL_ROUNDROBIN {
+                    assert_eq!(given, [5, 7, 5, 7, 5, 7, 5, 7], "{what}");
+                }
+                assert!(given.iter().all(|n| [5, 7].contains(n)), "{what} {given:?}");
+            }
+        }
+        teststate::end_all();
+        let names = ["from", "servers"].map(|n| table(n, "", 0));
+        assert_eq!(del_tables(&names), Ok(2));
+    }
+
+    /// Two addresses (`docs/OPENBSD_BUGS.md` 992): one whose ports the insertion refuses, for a
+    /// state of any interface or for every state, is left for the other, whichever comes first,
+    /// and gives one of them, as in the C, only when the other has no better.
     #[test]
     fn a_match_rule_looks_at_the_whole_pool_before_a_refused_port() {
         #[derive(Clone, Copy, Debug)]
         enum Has {
             Free,
+            /// By a state of the interface alone, of any, or by both.
+            Bound,
+            Floating,
             Refused,
             Taken,
         }
-        use Has::{Free, Refused, Taken};
+        use Has::{Bound, Floating, Free, Refused, Taken};
         let k = World::new();
         let (yes, late, none) = (
             (PF_PASS, PFRES_MATCH, true),
             (PF_DROP, PFRES_STATEINS, false),
             (PF_DROP, PFRES_TRANSLATE, false),
         );
-        let keep = || pass().state(PF_STATE_NORMAL);
         let types = [
             PF_POOL_ROUNDROBIN,
             PF_POOL_ROUNDROBIN | PF_POOL_STICKYADDR,
             PF_POOL_RANDOM,
             PF_POOL_LEASTSTATES,
         ];
+        // The packet's state is of any interface.
         for (held, want) in [
             ([Refused, Free], yes),
             ([Free, Refused], yes),
+            ([Floating, Free], yes),
+            ([Free, Floating], yes),
+            ([Refused, Bound], yes),
+            ([Bound, Refused], yes),
+            ([Bound, Taken], yes),
+            ([Floating, Taken], late),
+            ([Taken, Floating], late),
             ([Refused, Taken], late),
             ([Taken, Refused], late),
             ([Refused, Refused], late),
@@ -3930,29 +4165,25 @@ mod tests {
         ] {
             for opts in types.into_iter().cycle().take(16) {
                 for (n, has) in [2, 3].into_iter().zip(held) {
-                    for port in [4000, 4001] {
-                        match has {
-                            Free => {}
-                            Taken => take(&k.kif, n, port),
-                            Refused => {
-                                // The connection of 10.0.0.`n` itself, from another address.
-                                let (from, to) = (pf4([10, 0, 0, n]), pf4([8, 8, 8, 8]));
-                                let own = datagram(from, to, AF_INET, [port, 53]);
-                                let other = keep().nat([10, 0, 0, 9], 0);
-                                let out = [1000 * u16::from(n) + port; 2];
-                                load(b"", &[other.with(|w| w.nat.proxy_port = out)]);
-                                assert_eq!(judge(&k.kif, PF_OUT, &own), yes, "{held:?}");
-                                unload(b"");
-                            }
+                    let own: &[bool] = match has {
+                        Free => &[],
+                        Bound => &[true],
+                        Floating => &[false],
+                        Refused => &[true, false],
+                        Taken => {
+                            take(&k.kif, n, 4000);
+                            take(&k.kif, n, 4001);
+                            &[]
                         }
-                    }
+                    };
+                    own_connections(&k, n, [8, 8, 8, 8], own);
                 }
                 let pool = nat_to(matching(), [4000, 4001]).with(|w| {
                     w.nat.addr.v.set_addr(&pf4([10, 0, 0, 2]));
                     w.nat.addr.v.set_mask(&pf4([255, 255, 255, 254]));
                     w.nat.opts = opts;
                 });
-                load(b"", &[pool, keep()]);
+                load(b"", &[pool, pass().state(PF_STATE_NORMAL)]);
                 let got = judge(&k.kif, PF_OUT, &asks(1, [8, 8, 8, 8]));
                 assert_eq!(got, want, "{held:?} {opts:#x}");
                 teststate::end_all();
