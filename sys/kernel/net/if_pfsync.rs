@@ -2823,6 +2823,15 @@ pub fn pfsync_test_reset() {
     let w = PFSYNCIF_LK.lock();
     core::mem::forget(PFSYNCIF.take(&w));
 }
+
+/// The next packet of the bulk update sent, if its timeout is over: the thread that runs it is
+/// down in the host tests. Whether it was. `bsd`'s differential test calls this.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfsync_test_bulk_again() -> bool {
+    let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
+    let due = sc.and_then(|sc| crate::time::timeout::take_due_proc(&sc.snd_tmo));
+    due.map(|run| run()).is_some()
+}
 /* </CODE> */
 
 /* <TESTS> */
