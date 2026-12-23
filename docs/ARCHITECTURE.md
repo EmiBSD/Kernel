@@ -419,7 +419,7 @@ missing; decision 47 records what went with it. The pieces now:
   Errnos cross `hal` as `i32`.
 - **The boot line.** `abi: 331 syscalls, 193 native` (the module's line, which named its file,
   until the N5 close; the count has followed every `Native` flip: 2, 17, 37, 44, 94, 105,
-  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
+  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b, 193 with pledge(2) at N8.9c). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).

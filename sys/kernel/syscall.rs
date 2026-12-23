@@ -508,10 +508,12 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil;
+    use hal::arch::current::param::PAGE_SIZE;
     use hal::ds::pin::pin_static;
     use hal::mem::malloc::{M_WAITOK, MArray};
     use hal::mem::pool::PoolBox;
-    use sysdefs::proc::syscall::{SYS_getpid, SYS_read};
+    use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
+    use sysdefs::proc::syscall::{SYS_getpid, SYS_open, SYS_read};
 
     crate::test_file_glue!(Yf, Yg);
     crate::test_proc_glue!(Yg, Yf);
@@ -677,18 +679,29 @@ mod tests {
     }
     use vmglue::{VG_VM, Vg};
 
-    /// The prologue's `MAP_STACK` check on the thread's own map: a stack pointer in a
-    /// `MAP_STACK` mapping passes to the body; one in a plain anonymous mapping is `EPERM`
-    /// before the body, with `uvm_map_inentry`'s `SIGSEGV` (syscall_mi.h:158-162).
-    #[test]
-    fn the_map_stack_check_reads_the_threads_map() {
+    /// A thread that the whole prologue lets by: the `curproc`, alone in its process, with
+    /// `getpid(2)` pinned at [`PC_GETPID`] and `open(2)` at [`PC_OPEN`].
+    struct OnStack {
+        _pages: std::sync::MutexGuard<'static, ()>,
+        p: Pin<&'static Thread<Vg>>,
+        /// A `MAP_STACK` mapping of four pages.
+        stk: usize,
+        /// Another, a plain one.
+        plain: usize,
+    }
+
+    /// Where the program's `getpid(2)` instruction is.
+    const PC_GETPID: usize = 0x1000_0040;
+    /// Where its `open(2)` instruction is.
+    const PC_OPEN: usize = 0x1000_0048;
+
+    fn on_stack(pid: sysdefs::base::types::Pid) -> OnStack {
         use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
         use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
-        use hal::arch::current::param::PAGE_SIZE;
         use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
         use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 
-        let _pages = testutil::pages_install(1024 * 4096);
+        let pages = testutil::pages_install(1024 * 4096);
         testutil::init_shared_once();
         let _ = crate::vm::anon::uvm_anon_init(0);
         let _ = crate::vm::amap::amap_init(0);
@@ -726,17 +739,17 @@ mod tests {
 
         hal::sync::klock::kernel_lock();
         procinit::<Vg>(64, 64);
-        let pr = process_alloc::<Vg>(4343, ());
+        let pr = process_alloc::<Vg>(pid, ());
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         crate::sig::test_sigacts(&pr);
         let t = thread_alloc::<Vg>(&pr, ());
         drop(t.set_cred(pr.ucred()));
         hal::sync::klock::kernel_unlock();
-        // libc's pins: getpid at its + 0x40, where the thread's pc is.
+        // libc's pins.
         let mut pins = [0u32; 32];
         pins[SYS_getpid as usize] = 0x40;
+        pins[SYS_open as usize] = 0x48;
         drop(pr.ps_libcpin.replace(table(0x1000_0000, &pins)));
-        let pc = 0x1000_0040;
         let t: &'static PoolBox<Thread<Vg>> = std::boxed::Box::leak(std::boxed::Box::new(t));
         let p = pin_static::<Thread<Vg>>(t);
         {
@@ -751,6 +764,88 @@ mod tests {
             ..Default::default()
         };
         crate::sig::setsigvec(&p, sysdefs::sig::signal::SIGSEGV, &mut sa);
+        core::mem::forget(pr);
+        OnStack {
+            _pages: pages,
+            p,
+            stk,
+            plain,
+        }
+    }
+
+    impl Drop for OnStack {
+        fn drop(&mut self) {
+            hal::cpu::trap::set_user_regs(0, 0);
+            VG_VM.with(|c| c.set(None));
+            Vg::set_curproc(None);
+        }
+    }
+
+    /// `pledge_syscall` and `pledge_fail` at their place in the prologue (syscall_mi.h:167-172):
+    /// a call the promises do not cover fails there and its body does not run; a covered one
+    /// goes on to it, and so does either in a process that is not pledged.
+    #[test]
+    fn a_call_not_promised_runs_nothing() {
+        let w = on_stack(4344);
+        let sp = w.stk + 2 * PAGE_SIZE;
+        // What the call answers, and whether its body ran, with the lock its row asks for.
+        let call = |code: i32, pc: usize, lock: bool| {
+            hal::cpu::trap::set_user_regs(pc, sp);
+            let mut ran = None;
+            let r = mi_syscall(w.p, code as Register, lock, &[0; 6], &mut [0; 2], |_, _| {
+                ran = Some(hal::sync::klock::kernel_lock_held());
+                Ok(())
+            });
+            assert!(
+                !hal::sync::klock::kernel_lock_held(),
+                "the lock was left taken"
+            );
+            (r, ran)
+        };
+        for lock in [false, true] {
+            testutil::with_pledge(&w.p, PLEDGE_STDIO, || {
+                // The thread's copy is the prologue's to take.
+                w.p.p_pledge.set(None);
+                assert_eq!(
+                    call(SYS_open, PC_OPEN, lock),
+                    (Err(Errno::ENOSYS), None),
+                    "refused, under \"error\""
+                );
+                assert_eq!(w.p.p_pledge_syscall.get(), SYS_open);
+                assert_eq!(call(SYS_getpid, PC_GETPID, lock), (Ok(()), Some(lock)));
+                assert_eq!(w.p.p_pledge.get(), Some(PLEDGE_STDIO | PLEDGE_ERROR));
+            });
+            assert_eq!(
+                call(SYS_open, PC_OPEN, lock),
+                (Ok(()), Some(lock)),
+                "not pledged"
+            );
+        }
+        // The stack comes first: no promise is asked about.
+        w.p.p_pledge_syscall.set(0);
+        testutil::with_pledge(&w.p, PLEDGE_STDIO, || {
+            hal::cpu::trap::set_user_regs(PC_OPEN, w.plain + PAGE_SIZE);
+            let r = mi_syscall(
+                w.p,
+                SYS_open as Register,
+                false,
+                &[0; 6],
+                &mut [0; 2],
+                |_, _| Ok(()),
+            );
+            assert_eq!(r, Err(Errno::EPERM));
+        });
+        assert_eq!(w.p.p_pledge_syscall.get(), 0);
+        let _ = hal::cpu::sig::take_sent();
+    }
+
+    /// The prologue's `MAP_STACK` check on the thread's own map: a stack pointer in a
+    /// `MAP_STACK` mapping passes to the body; one in a plain anonymous mapping is `EPERM`
+    /// before the body, with `uvm_map_inentry`'s `SIGSEGV` (syscall_mi.h:158-162).
+    #[test]
+    fn the_map_stack_check_reads_the_threads_map() {
+        let w = on_stack(4343);
+        let (p, stk, plain, pc) = (w.p, w.stk, w.plain, PC_GETPID);
         let _ = hal::cpu::sig::take_sent();
         let getpid = SYS_getpid as Register;
 
@@ -775,11 +870,6 @@ mod tests {
         let sent = hal::cpu::sig::take_sent();
         assert_eq!(sent.len(), 1, "SIGSEGV");
         assert_eq!(sent[0].sig, sysdefs::sig::signal::SIGSEGV);
-
-        hal::cpu::trap::set_user_regs(0, 0);
-        VG_VM.with(|c| c.set(None));
-        Vg::set_curproc(None);
-        core::mem::forget(pr);
     }
 
     /// A fault from user mode on a thread with no address space cannot be: `panic(9)`, not a

@@ -81,6 +81,9 @@ crate::test_proc_glue!(TestGlue, TestFiles, {
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
         LOG.with(|l| l.borrow_mut().push((level, std::format!("{args}"))));
     }
+    fn thread_pin(p: &Thread<Self>) -> Option<core::pin::Pin<&Thread<Self>>> {
+        crate::testutil::pinned_thread(p)
+    }
 });
 
 /// What a node is: a directory, a regular file or a socket.

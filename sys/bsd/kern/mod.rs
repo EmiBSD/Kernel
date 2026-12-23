@@ -50,7 +50,6 @@ pub mod kern_kthread;
 pub mod kern_lock;
 pub mod kern_malloc;
 #[forbid(unsafe_code)]
-#[forbid(unsafe_code)]
 pub mod kern_prot;
 #[forbid(unsafe_code)]
 pub mod kern_resource;

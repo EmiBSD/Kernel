@@ -1596,7 +1596,7 @@ mod tests {
         SOL_SOCKET, cmsg_len, cmsg_space,
     };
     use sysdefs::netinet::in_::{IP_TTL, IPPROTO_IP};
-    use sysdefs::proc::pledge::{PLEDGE_INET, PLEDGE_STDIO, PLEDGE_UNIX};
+    use sysdefs::proc::pledge::{PLEDGE_DNS, PLEDGE_INET, PLEDGE_STDIO, PLEDGE_UNIX};
 
     use super::*;
     use crate::file::DTYPE_VNODE;
@@ -2415,6 +2415,63 @@ mod tests {
             sockargs(UserPtr::new(USER_BASE + USER_LEN - 4), 16, MT_SONAME).err(),
             Some(Errno::EFAULT)
         );
+        teardown();
+    }
+
+    /// `dns_portcheck` where connect(2) and sendto(2) make it: a socket of `SOCK_DNS` that
+    /// names another port than 53 kills a pledged process, for "dns" and with `EPERM`, whatever
+    /// it promised; without a pledge it is `EINVAL`. Port 53 goes by.
+    #[test]
+    fn a_dns_socket_to_another_port_kills_a_pledged_process() {
+        use crate::proc::pledge::tests::Met::{Killed, Refused};
+        use crate::proc::pledge::tests::World;
+
+        let (_g, p) = crate::netinet::udp_usrreq::testudp::setup();
+        let before = sockets();
+        let w = World::over(p);
+        let fd = sys_socket(p, i32::from(AF_INET), SOCK_DGRAM | SOCK_DNS, 0).expect("a socket");
+        let name = |port: u16| {
+            let mut sin = [0u8; SOCKADDR_IN_SIZE];
+            sin[0] = SOCKADDR_IN_SIZE as u8;
+            sin[1] = AF_INET;
+            sin[SIN_PORT_OFFSET..SIN_PORT_OFFSET + 2].copy_from_slice(&port.to_be_bytes());
+            // 192.0.2.1, which no interface reaches.
+            sin[4..8].copy_from_slice(&[192, 0, 2, 1]);
+            put_bytes(UNAME, &sin);
+        };
+        let namelen = SOCKADDR_IN_SIZE as u32;
+        put_bytes(USEND, b"query");
+        let connect = |p| sys_connect(p, fd, UserPtr::new(UNAME), namelen);
+        let send = |p| sys_sendto(p, fd, USEND, 5, 0, UserPtr::new(UNAME), namelen).map(|_| ());
+
+        name(5353);
+        for promises in [PLEDGE_DNS, PLEDGE_DNS | PLEDGE_INET | PLEDGE_STDIO] {
+            w.pledged(promises);
+            assert_eq!(w.ask(connect), Killed(Errno::EPERM, "dns"));
+            assert_eq!(w.ask(send), Killed(Errno::EPERM, "dns"));
+        }
+        w.unpledged();
+        assert_eq!(w.ask(connect), Refused(Errno::EINVAL));
+        assert_eq!(w.ask(send), Refused(Errno::EINVAL));
+
+        // Port 53: what the network answers, which has no route.
+        name(53);
+        for pledged in [true, false] {
+            if pledged {
+                w.pledged(PLEDGE_DNS);
+            } else {
+                w.unpledged();
+            }
+            for met in [w.ask(connect), w.ask(send)] {
+                assert!(
+                    !matches!(met, Killed(..) | Refused(Errno::EINVAL)),
+                    "port 53, pledged {pledged}: {met:?}"
+                );
+            }
+        }
+        w.unpledged();
+        close(p, &[fd]);
+        assert_eq!(sockets(), before);
         teardown();
     }
 

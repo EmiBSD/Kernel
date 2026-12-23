@@ -29,7 +29,9 @@ cmd = "difftest syscalls pledgeold 2>&1"
 reason = """a bug of OpenBSD's pledge(2), fixed here (decision 71, the user, 2026-12-23; \
 docs/OPENBSD_BUGS.md, row 1000): a thread asleep in recvmsg(2) when its process pledges for the \
 first time is held to the promises of the process, "error" among them, where OpenBSD holds it to \
-none and kills the process"""
+none and kills the process. Seen on OpenBSD 8.0 for "stdio rpath sendfd recvfd" when it was a \
+case of `difftest syscalls pledge`; this step has not run yet, and its two cases with "error" are \
+read from the C"""
 
 [[difference]]
 step = "syscalls/probes#16"

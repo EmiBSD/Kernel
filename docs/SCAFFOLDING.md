@@ -410,11 +410,6 @@ N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s
 | amd64's paths into `bsd`'s PCI edge and ofw adapter, deleted at N7.14a: `crate::dev::pci::pcivar`'s `PciAttachArgs`, `PcibusAttachArgs` (whose lineage note said "kept for amd64 (N10)") and `Pcireg` and `crate::dev::ofw::fdt`'s `FdtNode` (the `*const u32` node of amd64's `fdt_find_cons`, which `machine::fdt` declares under `machine_x86` as that pointer), named by amd64's machine files, the `machine_x86` contracts `machine::pci_machdep` and `machine::pciide_machdep`, and the 17 `machine_x86` drivers under `sys/bsd/dev/pci/` (auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn, pciide, pciide_sii3112_reg, pciidevar, piixpm, puc, siop_pci, siop_pci_common, vga_pci, vga_pcivar, vmwpvs) | `sys/bsd/arch/amd64/mod.rs:40`, `:1024`, `:1261`, `sys/bsd/arch/amd64/amd64/efifb.rs:86`, `:90`, `sys/bsd/arch/amd64/amd64/mainbus.rs:111-112`, `sys/bsd/arch/amd64/pci/acpipci.rs:77`, `:85`, `sys/bsd/arch/amd64/pci/pci_machdep.rs:146-149`, `sys/bsd/arch/amd64/pci/pciide_machdep.rs:70`, `sys/bsd/machine/pci_machdep.rs:40`, `sys/bsd/machine/pciide_machdep.rs:31`, the 17 drivers' imports | Decision 44: nothing of amd64 is touched before N10; every user is `cfg(machine_x86)` and not built, and N10's compile-and-fix pass is against the kernel's `PciArgs` and `kernel::dev::ofw::fdt` | N10 |
 | `struct audio_attach_args` (`AudioAttachArgs`, raw `hwif`, `hdl` and `cookie` pointers) kept in midi(4) when the edge went (N7.12c): what a hardware driver hands to midi through `config_found` | `sys/bsd/dev/midi.rs:99` | midi(4) and its one parent here, eap (x86's), are `bsd`'s; arm64 configures no MIDI parent (umidi is not ported) | N10, with eap (midi's own move) |
 
-## bio(4)'s legacy edge (N7.7f)
-
-| What | Where | Why | Removed by |
-|---|---|---|---|
-
 ## softraid's scaffolding (N7.7f part B)
 
 | What | Where | Why | Removed by |

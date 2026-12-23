@@ -1611,6 +1611,32 @@ pub fn with_pledge<G: ProcGlue, R>(p: &Thread<G>, promises: u64, f: impl FnOnce(
     r
 }
 
+std::thread_local! {
+    /// The threads [`pin_thread`] was told of, each a `Pin<&'static Thread<G>>` of its glue.
+    static PINNED: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `p` is found by [`pinned_thread`] on this test thread from now on.
+pub fn pin_thread<G: ProcGlue>(p: &'static Thread<G>) {
+    PINNED.with(|all| {
+        all.borrow_mut()
+            .push(Box::new(hal::ds::pin::pin_static::<Thread<G>>(p)));
+    });
+}
+
+/// A test glue's `thread_pin`: `None` but for the threads of [`pin_thread`], so that every
+/// other test of the glue meets a glue that pins none.
+pub fn pinned_thread<G: ProcGlue>(p: &Thread<G>) -> Option<core::pin::Pin<&'static Thread<G>>> {
+    PINNED.with(|all| {
+        all.borrow()
+            .iter()
+            .filter_map(|t| t.downcast_ref::<core::pin::Pin<&'static Thread<G>>>())
+            .find(|t| core::ptr::eq(&***t, p))
+            .copied()
+    })
+}
+
 /// Makes the `n`th iovec leg the test glues' `uiomove` and `uiomove_out` move on this thread
 /// from now on (0 the next one) fault: `EFAULT` with that iovec untouched and the earlier legs
 /// moved, as `uiomove(9)` answers a user page that is not mapped (nfs's tests of the C's

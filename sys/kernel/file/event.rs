@@ -141,6 +141,9 @@
 //!   the host tests' failing doubles), where the C cannot fail (LZ's).
 //! - `kqpoll_init`, `kqpoll_done` and `kqpoll_exit` take the thread (the C reads `curproc`);
 //!   `filt_procattach` and `filt_sigattach` read it through the glue ([`ProcGlue::curproc`]).
+//! - `filt_procattach` asks the promises that hold the thread for "proc": in a call older than
+//!   the first `pledge(2)` those of its process, where the C reads a copy that was never taken
+//!   and kills a process that promised it (`docs/OPENBSD_BUGS.md` 1000).
 //! - `KQUEUE_DEBUG` (`kqueue_check`) and `KTRACE` (`ktrevent`, `ktrreltimespec`) are not
 //!   configured. `KLIST_ASSERT_LOCKED` is the witness each klist operation takes.
 //! - A thread's poll kqueue stays allocated, emptied and terminated, from `kqpoll_exit` until
@@ -3952,7 +3955,11 @@ pub(crate) mod tests {
     use sysdefs::proc::pledge::PLEDGE_STDIO;
 
     crate::test_file_glue!(Kf, Kg);
-    crate::test_proc_glue!(Kg, Kf);
+    crate::test_proc_glue!(Kg, Kf, {
+        fn thread_pin(p: &Thread<Self>) -> Option<core::pin::Pin<&Thread<Self>>> {
+            crate::testutil::pinned_thread(p)
+        }
+    });
 
     pub(crate) type T = &'static Thread<Kg>;
 
@@ -4963,6 +4970,28 @@ pub(crate) mod tests {
             });
             assert_eq!(r, Err(met));
         }
+        Kg::set_curproc(None);
+        kqueue_purge(Some(p), &kq);
+    }
+
+    /// `filt_procattach` without "proc": the kill, for that promise, and `EPERM`.
+    #[test]
+    fn a_watch_of_a_process_without_proc_kills() {
+        use crate::proc::pledge::tests::Met::{Killed, Refused};
+        use crate::proc::pledge::tests::World;
+
+        let p = setup(31);
+        Kg::set_curproc(Some(p));
+        let (_kfd, kq) = new_kqueue(p);
+        let w = World::over(p);
+        // No process 4242: ESRCH is what the promise leads to.
+        let watch = |p| reg(p, &kq, ev_set(4242, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0));
+        w.pledged(PLEDGE_STDIO);
+        assert_eq!(w.ask(watch), Killed(Errno::EPERM, "proc"));
+        w.pledged(PLEDGE_STDIO | PLEDGE_PROC);
+        assert_eq!(w.ask(watch), Refused(Errno::ESRCH));
+        w.unpledged();
+        assert_eq!(w.ask(watch), Refused(Errno::ESRCH));
         Kg::set_curproc(None);
         kqueue_purge(Some(p), &kq);
     }

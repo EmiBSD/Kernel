@@ -1419,7 +1419,7 @@ pub fn pledge_protexec<G: ProcGlue>(p: &Thread<G>, prot: VmProt) -> Result<(), E
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests for `kern_pledge.c`. The checks are asked through `World::ask`, which says
     // what the program meets: the call goes on, it fails, or the program is killed, with the
     // error and the promise that its terminal shows; a kill is only one when all that
@@ -1483,32 +1483,16 @@ mod tests {
 
     /// A glue that pins its threads, as `bsd`'s does.
     mod glue {
-        use core::cell::RefCell;
         use core::pin::Pin;
-        use std::vec::Vec;
 
         use crate::proc::Thread;
 
         crate::test_file_glue!(Pf, Pg);
         crate::test_proc_glue!(Pg, Pf, {
             fn thread_pin(p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
-                PINNED.with(|all| {
-                    let all = all.borrow();
-                    all.iter().copied().find(|t| core::ptr::eq(&**t, p))
-                })
+                crate::testutil::pinned_thread(p)
             }
         });
-
-        std::thread_local! {
-            /// The test thread's threads.
-            static PINNED: RefCell<Vec<Pin<&'static Thread<Pg>>>> =
-                const { RefCell::new(Vec::new()) };
-        }
-
-        /// `p` is found by `thread_pin` from now on.
-        pub(super) fn pin(p: Pin<&'static Thread<Pg>>) {
-            PINNED.with(|all| all.borrow_mut().push(p));
-        }
     }
 
     /// A glue that pins none.
@@ -1550,7 +1534,7 @@ mod tests {
 
     /// What a program meets where it is checked.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum Met {
+    pub(crate) enum Met {
         /// The call goes on.
         Allowed,
         /// The call fails, and the program lives.
@@ -1562,9 +1546,9 @@ mod tests {
     use Met::{Allowed, Killed, Refused};
 
     /// A process of one thread, the `curproc`, that leads a session with a terminal.
-    struct World {
-        p: &'static Thread<Pg>,
-        tp: TtyRef<Pg>,
+    pub(crate) struct World<G: ProcGlue = Pg> {
+        p: &'static Thread<G>,
+        tp: TtyRef<G>,
     }
 
     impl World {
@@ -1572,10 +1556,26 @@ mod tests {
             testutil::install();
             let _k = testutil::kernel_locked();
             let p = thread::<Pg>();
-            glue::pin(pin_static(p));
             Pg::set_curproc(Some(p));
+            Self::with_terminal(p)
+        }
+    }
 
-            let tp = ttymalloc::<Pg>(9600);
+    impl<G: ProcGlue<PgrpG = ()>> World<G> {
+        /// The world of `p`, the `curproc` of another module's fixture, whose glue takes
+        /// `thread_pin` from [`testutil::pinned_thread`]: what a check at its place in a system
+        /// call does to the program.
+        pub(crate) fn over(p: &'static Thread<G>) -> Self {
+            test_sigacts(p.process());
+            siginit(p.process());
+            Self::with_terminal(p)
+        }
+
+        /// `p` pinned, and its process, which has its signal actions, given the terminal.
+        fn with_terminal(p: &'static Thread<G>) -> Self {
+            let _k = testutil::kernel_locked();
+            testutil::pin_thread(p);
+            let tp = ttymalloc::<G>(9600);
             ttychars(&tp);
             tp.set_t_iflag(TTYDEF_IFLAG);
             tp.set_t_oflag(TTYDEF_OFLAG);
@@ -1585,22 +1585,22 @@ mod tests {
             tp.t_state_set(TS_ISOPEN | TS_CARR_ON);
             enternewpgrp(
                 p.process_ref(),
-                pgrp_alloc::<Pg>(()),
-                Some(session_alloc::<Pg>()),
+                pgrp_alloc::<G>(()),
+                Some(session_alloc::<G>()),
             );
             assert_eq!(ttioctl(&tp, TIOCSCTTY, &mut [0; 4], 0, p), Ok(true));
             let r = klock::reader();
             let sess = p.process().session(&r).unwrap();
-            sess.ttyvp.set(Some(test_vnode::<Pg>(VCHR, VISTTY)));
+            sess.ttyvp.set(Some(test_vnode::<G>(VCHR, VISTTY)));
             Self { p, tp }
         }
 
-        fn process(&self) -> &'static Process<Pg> {
+        fn process(&self) -> &'static Process<G> {
             self.p.process()
         }
 
         /// The process pledged to `promises`, and its thread in a system call since.
-        fn pledged(&self, promises: u64) -> &Self {
+        pub(crate) fn pledged(&self, promises: u64) -> &Self {
             let pr = self.process();
             pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
@@ -1609,7 +1609,7 @@ mod tests {
         }
 
         /// The process as before any `pledge(2)`.
-        fn unpledged(&self) -> &Self {
+        pub(crate) fn unpledged(&self) -> &Self {
             let gone = PS_PLEDGE | PS_EXECPLEDGE;
             self.process().ps_flags.fetch_and(!gone, Ordering::Relaxed);
             self.process().ps_pledge.store(0, Ordering::Relaxed);
@@ -1629,12 +1629,16 @@ mod tests {
 
         /// What the program meets in `check`. A process that is killed is brought back, with
         /// the promises it had, for the next question.
-        fn ask(&self, check: impl FnOnce(&'static Thread<Pg>) -> Result<(), Errno>) -> Met {
+        pub(crate) fn ask(
+            &self,
+            check: impl FnOnce(&'static Thread<G>) -> Result<(), Errno>,
+        ) -> Met {
             let (p, pr) = (self.p, self.process());
             let promises = pr.ps_pledge.load(Ordering::Relaxed);
-            assert!(!kernel_lock_held());
+            // Another module's fixture may hold it for the whole test.
+            let held = kernel_lock_held();
             let r = check(p);
-            assert!(!kernel_lock_held(), "the kernel lock was left taken");
+            assert_eq!(kernel_lock_held(), held, "the kernel lock was left taken");
 
             let shown = self.shown();
             let left = pr.ps_pledge.load(Ordering::Relaxed);
@@ -1649,9 +1653,10 @@ mod tests {
             // Killed: all of `pledge_fail`, or it is none.
             assert!(accounted);
             assert_eq!(left, 0, "no promise is left");
+            let who = format!("{}[{}]: pledge \"", Str(&pr.comm()), pr.ps_pid);
             let name = shown
                 .trim_end()
-                .strip_prefix("prog[77]: pledge \"")
+                .strip_prefix(&who)
                 .and_then(|s| s.strip_suffix(&format!("\", syscall {}", p.p_pledge_syscall.get())))
                 .unwrap_or_else(|| std::panic!("the terminal shows {shown:?}"));
             let name = PLEDGENAMES
@@ -1674,7 +1679,7 @@ mod tests {
         fn call(
             &self,
             code: i32,
-            body: impl FnOnce(&'static Thread<Pg>) -> Result<(), Errno>,
+            body: impl FnOnce(&'static Thread<G>) -> Result<(), Errno>,
         ) -> Met {
             self.ask(|p| match pledge_syscall(p, code) {
                 Ok(()) => body(p),
@@ -2324,6 +2329,34 @@ mod tests {
         w.pledged(PLEDGE_STDIO | PLEDGE_RECVFD);
         w.p.p_pledge.set(Some(0));
         assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), killed);
+    }
+
+    /// A refusal waits for the promises: a prologue that met the flag of the first `pledge(2)`
+    /// before its promises looks again under the lock that `pledge(2)` holds over both.
+    #[test]
+    fn a_refusal_is_decided_under_the_lock() {
+        let w = World::new();
+        let (p, pr) = (w.p, w.process());
+        for (promises, met) in [
+            (PLEDGE_STDIO | PLEDGE_RPATH, Ok(())),
+            (PLEDGE_STDIO, Err(Errno::EPERM)),
+        ] {
+            w.unpledged();
+            let g = pr.ps_mtx.lock();
+            pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
+            let call = std::thread::spawn(move || pledge_syscall(p, SYS_open));
+            // Its look without the lock found no promise.
+            while p.p_pledge.get() != Some(0) {
+                assert!(!call.is_finished(), "refused without a look");
+                std::thread::yield_now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!call.is_finished(), "refused without the lock");
+            pr.ps_pledge.store(promises, Ordering::Relaxed);
+            drop(g);
+            assert_eq!(call.join().unwrap().map_err(|(error, _)| error), met);
+            assert_eq!(p.p_pledge.get(), Some(promises));
+        }
     }
 
     /// The flag of the first `pledge(2)` is never met without its promises: not by a check of a
