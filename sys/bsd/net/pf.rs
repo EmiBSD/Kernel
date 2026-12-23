@@ -10667,6 +10667,21 @@ impl PfPoolLimit {
         }
     }
 }
+
+/// Host tests: the states and the source nodes of an earlier test forgotten, not freed: they
+/// are items of that test's memory, and a purge or a walk would read them there.
+#[cfg(test)]
+pub(crate) fn pf_state_test_reset() {
+    PF_STATE_LIST.pfs_list.init();
+    PF_PURGE_GCL.init();
+    PF_PURGE_CUR.set(None);
+    TREE_ID.init();
+    PF_STATETBL.init();
+    TREE_SRC_TRACKING.init();
+    PF_STATUS.states.set(0);
+    PF_STATUS.states_halfopen.set(0);
+    PF_STATUS.src_nodes.set(0);
+}
 /* </CODE> */
 
 /* <TESTS> */
