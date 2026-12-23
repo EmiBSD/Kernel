@@ -620,7 +620,7 @@ mod tests {
         // Two pages, so that one goes to the file as the other's cluster.
         let _g = setup();
         let _ = uvn_init();
-        super::super::pager::tests::seed_psegs();
+        super::super::pager::tests::seed_segments();
         kernel_lock();
         let vp = testutil::mem_vnode(std::vec![b'.'; 2 * PAGE_SIZE]);
         let rw = PROT_READ | PROT_WRITE;
@@ -671,7 +671,9 @@ mod tests {
         assert_eq!(clean(), [false, false]);
         device(b"full");
         drop(lock);
+        let writes = vp.nwrites();
         msync();
+        assert_eq!(vp.nwrites(), writes + 1, "both pages at once");
         assert_eq!(
             file(),
             [b"full", b"full"],

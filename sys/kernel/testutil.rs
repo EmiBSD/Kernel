@@ -705,6 +705,7 @@ pub struct MemVnode {
     vtext: std::sync::atomic::AtomicBool,
     nlocked: std::sync::atomic::AtomicU32,
     fail: std::sync::atomic::AtomicBool,
+    nwrites: std::sync::atomic::AtomicU32,
     last_read: Mutex<Option<ReadSeen>>,
     /// Run by the next read inside the "VOP_READ", as another process might meanwhile.
     during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -736,6 +737,11 @@ impl MemVnode {
     /// Makes the reads and writes fail with `EIO` (or work again).
     pub fn fail_io(&self, fail: bool) {
         self.fail.store(fail, Ordering::Relaxed);
+    }
+
+    /// How many writes the file has taken.
+    pub fn nwrites(&self) -> u32 {
+        self.nwrites.load(Ordering::Relaxed)
     }
 
     /// Sets `VTEXT`.
@@ -858,6 +864,7 @@ impl VnodeOps for MemVnode {
             data.resize(off + buf.len(), 0);
         }
         data[off..off + buf.len()].copy_from_slice(buf);
+        self.nwrites.fetch_add(1, Ordering::Relaxed);
         Ok(buf.len())
     }
 }
@@ -871,6 +878,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         vtext: std::sync::atomic::AtomicBool::new(false),
         nlocked: std::sync::atomic::AtomicU32::new(0),
         fail: std::sync::atomic::AtomicBool::new(false),
+        nwrites: std::sync::atomic::AtomicU32::new(0),
         last_read: Mutex::new(None),
         during_read: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),

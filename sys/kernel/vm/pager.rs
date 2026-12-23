@@ -856,13 +856,12 @@ pub(crate) mod tests {
     fn setup() -> MutexGuard<'static, ()> {
         let guard = testutil::pages_install(256 * 4096);
         crate::testutil::init_shared_once();
-        seed_psegs();
+        seed_segments();
         guard
     }
 
-    /// Psegs 0 and 1 seeded and free, for a test that holds the memory's lock and whose pager
-    /// writes more than one page at once.
-    pub(crate) fn seed_psegs() {
+    /// Psegs 0 and 1 seeded, for a test that has its memory already (vnode's clusters).
+    pub(in crate::vm) fn seed_segments() {
         let mut psegs = PSEGS.lock();
         for (i, p) in psegs.iter_mut().enumerate().take(2) {
             p.start = SEEDED + i * MAX_PAGER_SEGS * MAXBSIZE;
