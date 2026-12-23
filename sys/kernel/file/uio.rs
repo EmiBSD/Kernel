@@ -728,7 +728,8 @@ fn uiomove_walk<G: ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as Off;
+        // The C's sum, which wraps past the greatest offset.
+        uio.uio_offset = uio.uio_offset.wrapping_add(cnt as Off);
         done += cnt;
         n -= cnt;
     }
@@ -1148,6 +1149,12 @@ mod tests {
         );
         assert_eq!((rd.uio_resid, rd.uio_offset), (0, 8));
         assert_eq!(rd.uio_iov[0].iov_len, 59);
+
+        // Past the greatest offset the count wraps, as the C's.
+        rd.uio_resid = 4;
+        rd.uio_offset = Off::MAX - 1;
+        uiomove_user_out(b"abcd", &mut rd).unwrap();
+        assert_eq!((rd.uio_resid, rd.uio_offset), (0, Off::MIN + 2));
 
         let mut iovs = [Iovec {
             iov_base: core::ptr::without_provenance_mut(8),

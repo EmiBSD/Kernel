@@ -997,7 +997,9 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())
@@ -1048,7 +1050,9 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
         uio.uio_resid -= cnt;
-        uio.uio_offset += cnt as sysdefs::base::types::Off;
+        uio.uio_offset = uio
+            .uio_offset
+            .wrapping_add(cnt as sysdefs::base::types::Off);
         done += cnt;
     }
     Ok(())
