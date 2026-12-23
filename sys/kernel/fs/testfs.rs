@@ -629,7 +629,10 @@ pub(super) fn lock_wanted(vp: usize) {
         if !l.on {
             return None;
         }
-        l.pairs.extend(l.held.iter().map(|&h| (h, vp)));
+        // A lock this thread has already is not waited for.
+        if !l.held.contains(&vp) {
+            l.pairs.extend(l.held.iter().map(|&h| (h, vp)));
+        }
         let hook = l.held.is_empty().then(|| l.before.take())??;
         l.on = false;
         Some(hook)
@@ -2055,7 +2058,9 @@ pub(crate) mod races {
     use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
     use crate::fs::namei::{FOLLOW, LOOKUP, NOFOLLOW, NiDirp};
     use crate::fs::subr::vrele;
-    use crate::fs::syscalls::{dounmount, sys_mkdir, sys_open, sys_rename, sys_rmdir, sys_unlink};
+    use crate::fs::syscalls::{
+        dounmount, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir, sys_unlink,
+    };
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
     use crate::fs::vnops::{RdwrBuf, vn_rdwr};
@@ -2078,9 +2083,11 @@ pub(crate) mod races {
         Unlink(&'static str),
         /// `open(path, O_CREAT | O_EXCL)`, and its `close`.
         Create(&'static str),
+        /// `link(file, name)`.
+        Link(&'static str, &'static str),
     }
 
-    use Call::{Create, Mkdir, Rename, Rmdir, Unlink};
+    use Call::{Create, Link, Mkdir, Rename, Rmdir, Unlink};
 
     impl Call {
         /// Makes the call, its paths in the user slots `slot` and `slot + 1`.
@@ -2091,6 +2098,7 @@ pub(crate) mod races {
                 Mkdir(s) => sys_mkdir(p, path(0, s), 0o755),
                 Rmdir(s) => sys_rmdir(p, path(0, s)),
                 Unlink(s) => sys_unlink(p, path(0, s)),
+                Link(file, name) => sys_link(p, path(0, file), path(1, name)),
                 Create(s) => sys_open(p, path(0, s), O_CREAT | O_EXCL | O_WRONLY, 0o644)
                     .and_then(|fd| sys_close(p, fd)),
             }
@@ -2158,7 +2166,11 @@ pub(crate) mod races {
                 }
                 at += reclen;
             }
-            assert!(next > off || eof != 0, "readdir stands still at {off}");
+            // Nothing read is the end too: msdosfs stops at a directory's first free entry.
+            if got == 0 {
+                break;
+            }
+            assert!(next > off, "readdir stands still at {off}");
             off = next;
         }
         let _ = vop_unlock(vp);
@@ -2170,8 +2182,6 @@ pub(crate) mod races {
     struct Tree {
         /// Every path, directories before what they hold, and its vnode.
         paths: Vec<(String, &'static Vnode<TestGlue>)>,
-        /// The directory each vnode is in, by address (the last one found).
-        parent: BTreeMap<usize, usize>,
         /// The subdirectories of each directory, by address.
         subdirs: BTreeMap<usize, u32>,
         /// The names of each vnode, by address.
@@ -2195,7 +2205,6 @@ pub(crate) mod races {
             }
             let vp = node(p, &at, NOFOLLOW).unwrap_or_else(|| std::panic!("{at}: no such file"));
             t.paths.push((at.clone(), vp));
-            t.parent.insert(vp.addr(), dvp.addr());
             *t.names.entry(vp.addr()).or_default() += 1;
             if vp.vtype() == VDIR {
                 assert_eq!(t.names[&vp.addr()], 1, "{at}: a directory with two names");
@@ -2207,6 +2216,56 @@ pub(crate) mod races {
             }
             vrele(vp);
         }
+    }
+
+    /// The directories each vnode has a name in, by address.
+    type Parents = BTreeMap<usize, BTreeSet<usize>>;
+
+    /// Adds the names below `dvp` as they are now to `up`, with no other check: another process
+    /// may be in the middle of a rename.
+    fn parents(p: P, path: &str, dvp: &'static Vnode<TestGlue>, up: &mut Parents) {
+        for name in names(p, dvp) {
+            let at = format!("{path}/{name}");
+            let Some(vp) = node(p, &at, NOFOLLOW) else {
+                continue;
+            };
+            up.entry(vp.addr()).or_default().insert(dvp.addr());
+            if vp.vtype() == VDIR {
+                parents(p, &at, vp, up);
+            }
+            vrele(vp);
+        }
+    }
+
+    /// Whether `at` is `dir` or is below it by any of its names.
+    fn below(up: &Parents, at: usize, dir: usize) -> bool {
+        at == dir
+            || up
+                .get(&at)
+                .is_some_and(|dirs| dirs.iter().any(|&d| below(up, d, dir)))
+    }
+
+    /// Whether some state of the tree in `states` has the vnode `held` locked while `wanted` is
+    /// waited for in the order of its file system: a child under its directory, or, with `both`
+    /// directories locked, anything but one above what is held. A vnode that is in no state, as
+    /// the disk's, has no order here.
+    fn in_order(
+        states: &[Parents],
+        root: usize,
+        (held, wanted): (usize, usize),
+        both: bool,
+    ) -> bool {
+        let known = |a: usize| a == root || states.iter().any(|s| s.contains_key(&a));
+        if !known(held) || !known(wanted) {
+            return true;
+        }
+        states.iter().any(|s| {
+            if both {
+                !below(s, held, wanted)
+            } else {
+                s.get(&wanted).is_some_and(|dirs| dirs.contains(&held))
+            }
+        })
     }
 
     /// What a run left: how each call ended and the tree, each file named by the path it had
@@ -2241,6 +2300,7 @@ pub(crate) mod races {
 
         /// [`World::new`] of a file system whose renames lock both directories, and which has
         /// link counts or not (msdosfs).
+        #[cfg(any(feature = "msdosfs", feature = "tmpfs"))]
         pub(crate) fn across(p: P, mp: &'static Mount<TestGlue>, links: bool) -> Self {
             World::made(p, mp, links, true)
         }
@@ -2305,15 +2365,30 @@ pub(crate) mod races {
                 }
             }
             let before = self.tree();
+            let root = node(p, "/", FOLLOW).unwrap();
+            vrele(root);
+            let now = move || {
+                let mut up = Parents::new();
+                parents(p, "", root, &mut up);
+                up
+            };
+            let states = Rc::new(RefCell::new(std::vec![now()]));
             let uses: Vec<u32> = kept.iter().map(|(_, vp)| vp.usecount()).collect();
 
             struct Other {
+                states: Rc<RefCell<Vec<Parents>>>,
                 point: usize,
                 todo: Vec<(usize, Call)>,
                 done: Vec<String>,
             }
             impl Other {
-                fn go(&mut self, p: P, last: bool, busy: impl Fn() -> bool) {
+                fn go(
+                    &mut self,
+                    p: P,
+                    last: bool,
+                    busy: impl Fn() -> bool,
+                    now: impl Fn() -> Parents,
+                ) {
                     while let Some(&(at, call)) = self.todo.first() {
                         let waits = matches!(call, Rename(..)) && busy();
                         if !last && (at > self.point || waits) {
@@ -2326,11 +2401,13 @@ pub(crate) mod races {
                             r = call.run(p, 2);
                         }
                         self.done.push(result(call, r));
+                        self.states.borrow_mut().push(now());
                     }
                     self.point += 1;
                 }
             }
             let o = Rc::new(RefCell::new(Other {
+                states: Rc::clone(&states),
                 point: 0,
                 todo: at.iter().copied().zip(other.iter().copied()).collect(),
                 done: Vec::new(),
@@ -2338,7 +2415,7 @@ pub(crate) mod races {
             let (o2, mp) = (Rc::clone(&o), self.mp);
             let mut rounds = 0;
             watch_locks(&[]);
-            on_lock(move || o2.borrow_mut().go(p, false, || vfs_rename_busy(mp)));
+            on_lock(move || o2.borrow_mut().go(p, false, || vfs_rename_busy(mp), now));
             let r = loop {
                 match rename.run(p, 0) {
                     Err(Errno::ERESTART) => {
@@ -2355,26 +2432,10 @@ pub(crate) mod races {
             assert!(!vfs_rename_busy(self.mp), "the rename lock was left held");
             let mut o = o.borrow_mut();
             let points = o.point;
-            o.go(p, true, || false);
+            o.go(p, true, || false, now);
 
             let after = self.tree();
-            // A child under its directory; or, with both directories locked, anything but one
-            // above what is held.
-            let under = |t: &Tree, held: usize, wanted: usize| {
-                if self.both {
-                    let mut up = Some(&held);
-                    while let Some(&at) = up {
-                        if at == wanted {
-                            return false;
-                        }
-                        up = t.parent.get(&at);
-                    }
-                    return true;
-                }
-                t.parent.get(&wanted) == Some(&held)
-                    || !t.parent.contains_key(&wanted)
-                    || !(t.parent.contains_key(&held) || t.subdirs.contains_key(&held))
-            };
+            states.borrow_mut().push(now());
             for &(held, wanted) in &pairs {
                 let name = |a: usize| {
                     let all = before.paths.iter().chain(&after.paths);
@@ -2383,7 +2444,7 @@ pub(crate) mod races {
                         .map_or("?", |(path, _)| path.as_str())
                 };
                 assert!(
-                    held == wanted || under(&before, held, wanted) || under(&after, held, wanted),
+                    in_order(&states.borrow(), root.addr(), (held, wanted), self.both),
                     "{rename:?} holds {} and waits for {} ({other:?} at {at:?})",
                     name(held),
                     name(wanted)
@@ -2587,6 +2648,19 @@ pub(crate) mod races {
                 "ok ok: d=d e/g=e/g e=e",
             ],
         },
+        // The file to replace is a directory by now, with another name of the source in it.
+        Case {
+            make: &[Create("/x"), Create("/y")],
+            rename: Rename("/x", "/y"),
+            other: &[Unlink("/y"), Mkdir("/y"), Link("/x", "/y/g")],
+            ends: &[
+                "EISDIR ok ok ok: x=x y/g=x y=new",
+                "ok ok EEXIST ENOENT: y=x",
+                "ok ok EEXIST ENOTDIR: y=x",
+                "ok ok ok ENOENT: y=new",
+                "ok ok ok ok: y/g=x y=new",
+            ],
+        },
         // A directory into itself.
         Case {
             make: &[Mkdir("/a"), Mkdir("/a/b")],
@@ -2614,6 +2688,14 @@ pub(crate) mod races {
             other: &[Rename("/d/e", "/x")],
             ends: &["ENOENT ok: d=d x=d/e", "refused ok: d=d x=d/e"],
         },
+        // The same on the way to a name: the parent has no name left, but its number is not free
+        // while someone (here the test) has it.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/e")],
+            rename: Create("/d/e/../f"),
+            other: &[Rmdir("/d/e"), Rmdir("/d")],
+            ends: &["ENOENT ok ok:", "ok ok refused: d/f=new d=d"],
+        },
         // The names that cannot be renamed.
         Case {
             make: &[Mkdir("/d")],
@@ -2626,20 +2708,22 @@ pub(crate) mod races {
     /// Runs every case on `w`. With `every`, each outcome is seen as well: ffs's run, which
     /// has a point between any two steps; another file system may take several at once.
     pub(crate) fn check_all(w: &World, every: bool) {
+        let mut wrong = Vec::new();
         for c in CASES {
+            // msdosfs has no links.
+            if w.base.is_none() && c.other.iter().any(|c| matches!(c, Link(..))) {
+                continue;
+            }
             let got = w.outcomes(c.make, c.rename, c.other);
             let ends: BTreeSet<String> = c.ends.iter().map(ToString::to_string).collect();
-            let wrong: Vec<&String> = got.difference(&ends).collect();
-            assert!(
-                wrong.is_empty(),
-                "{:?} against {:?}: {wrong:?}",
-                c.rename,
-                c.other
-            );
-            if every {
-                assert_eq!(got, ends, "{:?} against {:?}", c.rename, c.other);
+            if !got.is_subset(&ends) || (every && got != ends) {
+                wrong.push(format!(
+                    "{:?} against {:?}\n   got {got:#?}\n  want {ends:#?}",
+                    c.rename, c.other
+                ));
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The root of a file system mounted in the source's directory is no name of that

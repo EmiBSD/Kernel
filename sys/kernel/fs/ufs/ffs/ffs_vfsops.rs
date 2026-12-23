@@ -1355,7 +1355,7 @@ pub fn ffs_vget<G: ProcGlue>(mp: &'static Mount<G>, ino: Ino) -> Result<&'static
     let tables = &vfs::<G>().ufs;
     loop {
         // retry:
-        if let Some(vp) = ufs_ihashget::<G>(dev, ino) {
+        if let Some(vp) = ufs_ihashget::<G>(dev, ino)? {
             return Ok(vp);
         }
 

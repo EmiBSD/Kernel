@@ -219,7 +219,7 @@ fn mount() -> &'static Mount<TestGlue> {
 
 /// `ffs_vget` of the double: the vnode of inode `ino`, locked and referenced.
 fn vget(mp: &'static Mount<TestGlue>, ino: Ufsino) -> Result<&'static Vnode<TestGlue>, Errno> {
-    if let Some(vp) = ufs_ihashget::<TestGlue>(TEST_DEV, ino) {
+    if let Some(vp) = ufs_ihashget::<TestGlue>(TEST_DEV, ino)? {
         return Ok(vp);
     }
     let f = fsys();

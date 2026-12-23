@@ -2835,6 +2835,7 @@ mod tests {
                 vput(vp);
             }
             let vp = crate::fs::ufs::ufs::ufs_ihash::ufs_ihashget::<TestGlue>(dev, ino as Ufsino)
+                .unwrap()
                 .expect("in the hash");
             vput(vp);
             unmount_root(p, mp);

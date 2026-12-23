@@ -195,7 +195,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{vfs_rename_lock, vfs_rename_source, vfs_rename_target};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{Componentname, DELETE, ISDOTDOT, MAXPATHLEN, SAVESTART};
+use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -2463,7 +2463,7 @@ mod tests {
     use crate::fs::testfs::TestGlue;
 
     use crate::file::uio::Iovec;
-    use crate::fs::namei::{CREATE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, WANTPARENT};
+    use crate::fs::namei::{CREATE, DELETE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, WANTPARENT};
     use crate::fs::subr::vgone;
     use crate::fs::ufs::ufs::testufs::{self, BSIZE, cn, create, lookup, setup, vattr};
     use crate::fs::vops::{

@@ -73,6 +73,13 @@
 //!   and a caller that slept in `vget` on it meanwhile wakes with that inode (the kernel
 //!   would panic in [`Inode::din`]). The `vput` recycles it as `ufs_inactive` and
 //!   `ext2fs_inactive` do for a NULL dinode (docs/OPENBSD_BUGS.md, row 66).
+//! - `ufs_ihashget` answers `ENOENT` for an inode that has no name left but whose number is not
+//!   free yet, since another thread has it open or as its current directory. The C (:104-125)
+//!   gives it back and looks again until that thread lets it go, which may be never: a lookup of
+//!   `..` in a directory removed with its parent meanwhile, and an NFS request for a file
+//!   removed while open on the server, spin in the kernel (docs/OPENBSD_BUGS.md, row 1032).
+//!   Only an inode that was freed is waited for, as there: the number may be a new file's by
+//!   then. `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
 //! - `arc4random_buf(&ihashkey, ..)` is four `arc4random()` words of the same generator (the
 //!   kernel reaches `rnd.c` a word at a time, `hal::random`): `fs::subr::siphash_key`, shared
 //!   with msdosfs's denode hash since N5.7c2.
@@ -173,8 +180,13 @@ pub fn ufs_ihashinit<G: ProcGlue>(initialvnodes: i32) {
 }
 
 /// `ufs_ihashget(dev, inum)`: use the device/inum pair to find the incore inode, and return
-/// its vnode, referenced and locked. If it is in core, but locked, wait for it.
-pub fn ufs_ihashget<G: ProcGlue>(dev: Dev, inum: Ufsino) -> Option<&'static Vnode<G>> {
+/// its vnode, referenced and locked. If it is in core, but locked, wait for it. `ENOENT` when
+/// its last name is gone: another thread may keep it open for ever (the module's
+/// `## Deviations`).
+pub fn ufs_ihashget<G: ProcGlue>(
+    dev: Dev,
+    inum: Ufsino,
+) -> Result<Option<&'static Vnode<G>>, Errno> {
     'retry: loop {
         // XXXLOCKING lock hash list
         let found = with_ihash::<G, _>(|ih| {
@@ -185,21 +197,29 @@ pub fn ufs_ihashget<G: ProcGlue>(dev: Dev, inum: Ufsino) -> Option<&'static Vnod
                 .map(Inode::itov)
         });
         // XXXLOCKING unlock hash list?
-        let vp = found?;
+        let Some(vp) = found else {
+            return Ok(None);
+        };
         if vget(vp, LK_EXCLUSIVE).is_err() {
             continue 'retry;
         }
         // Check if the inode is valid.
-        if inode_invalid(vp, &super::inode::vtoi(vp)) {
+        let ip = super::inode::vtoi(vp);
+        if inode_invalid(vp, &ip) {
+            let unlinked = !(ip.din_is_null() || inode_freed(vp, &ip));
+            drop(ip);
+            vput(vp);
+            if unlinked {
+                return Err(Errno::ENOENT);
+            }
             // This should recycle the inode immediately, unless there are other threads
             // that try to access it. Pause to give the threads a chance to finish with the
             // inode.
-            vput(vp);
             crate::sched::r#yield::<G>();
             continue 'retry;
         }
 
-        return Some(vp);
+        return Ok(Some(vp));
     }
 }
 
@@ -211,6 +231,20 @@ pub fn ufs_ihashget<G: ProcGlue>(dev: Dev, inum: Ufsino) -> Option<&'static Vnod
 /// still NULL, which the C's test then reads.
 fn inode_invalid<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
     ip.din_is_null() || unlinked_and_writable(vp, ip)
+}
+
+/// Whether the last reference to an unlinked inode is gone, so that its number is free for a
+/// new file while its vnode is recycled: `ufs_inactive`'s mark (no mode) and
+/// `ext2fs_inactive`'s (a deletion time).
+fn inode_freed<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
+    #[cfg(feature = "ext2fs")]
+    if is_ext2_vnode(vp) {
+        let d = ip.i_e2din();
+        return d.i_e2fs_mode() == 0 || d.i_e2fs_dtime() != 0;
+    }
+    #[cfg(not(feature = "ext2fs"))]
+    let _ = vp;
+    ip.dip_mode() == 0
 }
 
 /// `ufs_ihashget`'s test of a found inode: unlinked on a writable mount, so that the caller
@@ -350,13 +384,16 @@ mod tests {
             let dev = 5 + (i % 3) as Dev;
             let ino = 100 + i as Ufsino;
             let got = ufs_ihashget::<TestGlue>(dev, ino);
-            assert!(got.is_some_and(|v| core::ptr::eq(v, *vp)), "inode {i}");
+            assert!(
+                got.unwrap().is_some_and(|v| core::ptr::eq(v, *vp)),
+                "inode {i}"
+            );
             assert_eq!(vp.usecount(), 2, "vget took a reference");
             vput(*vp);
             // The same number on another device is another file.
-            assert!(ufs_ihashget::<TestGlue>(dev + 3, ino).is_none());
+            assert!(ufs_ihashget::<TestGlue>(dev + 3, ino).unwrap().is_none());
         }
-        assert!(ufs_ihashget::<TestGlue>(5, 99).is_none());
+        assert!(ufs_ihashget::<TestGlue>(5, 99).unwrap().is_none());
         for (_, ip) in &made {
             ufs_ihashrem(ip);
         }
@@ -373,16 +410,34 @@ mod tests {
         assert_eq!(ip2.i_flag.get() & IN_HASHED, 0);
         // Never hashed: nothing to do (the C's `le_prev == NULL`).
         ufs_ihashrem(&ip2);
-        assert!(ufs_ihashget::<TestGlue>(7, 2).is_some_and(|v| core::ptr::eq(v, vp)));
+        let got = ufs_ihashget::<TestGlue>(7, 2).unwrap();
+        assert!(got.is_some_and(|v| core::ptr::eq(v, vp)));
         vput(vp);
         // ufs_reclaim's removal: the pair is no longer found, the flag is clear, and the
         // inode can go once its handles do.
         ufs_ihashrem(&ip);
         assert_eq!(ip.i_flag.get() & IN_HASHED, 0);
-        assert!(ufs_ihashget::<TestGlue>(7, 2).is_none());
+        assert!(ufs_ihashget::<TestGlue>(7, 2).unwrap().is_none());
         assert!(!ip.i_hash.is_linked());
         drop(vp.take_node());
         assert_eq!(PoolArc::count(&ip), 1, "the test's handle alone");
+    }
+
+    /// An inode with no name left that someone has open is not waited for: `ENOENT`, with
+    /// the other's reference alone (row 1032).
+    #[test]
+    fn an_unlinked_inode_in_use_is_no_inode() {
+        let _g = hash_setup();
+        let (vp, ip) = inode(7, 2, 0);
+        ufs_ihashins(ip.as_pin()).unwrap();
+        assert_eq!(vp.usecount(), 1);
+        assert_eq!(ufs_ihashget::<TestGlue>(7, 2).err(), Some(Errno::ENOENT));
+        assert_eq!(vp.usecount(), 1, "the reference taken is given back");
+        // Freed: its number may be a new file's, so that one is waited for.
+        assert!(!inode_freed(vp, &ip));
+        ip.dip_set_mode(0);
+        assert!(inode_freed(vp, &ip));
+        ufs_ihashrem(&ip);
     }
 
     #[test]
@@ -521,7 +576,7 @@ mod tests {
         mp.set_flag(mp.flag() | MNT_RDONLY);
         // ufs_inactive does not recycle there: the C hands the vnode over.
         let got = ufs_ihashget::<TestGlue>(12, B as Ufsino);
-        assert!(got.is_some_and(|v| core::ptr::eq(v, vp)));
+        assert!(got.unwrap().is_some_and(|v| core::ptr::eq(v, vp)));
         assert_eq!(vp.usecount(), 1);
         vput(vp);
         mp.set_flag(mp.flag() & !MNT_RDONLY);

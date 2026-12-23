@@ -3105,6 +3105,41 @@ mod tests {
         assert_eq!(stat(p, b"/").expect("stat /").va_nlink, 4);
     }
 
+    /// The two nodes of a rename are locked in one order whichever of them moves (row 1034): two
+    /// files, since each may have a name in the directories of another rename, and a directory
+    /// before a file, which may have a name in it.
+    #[test]
+    fn the_nodes_of_a_rename_are_locked_in_one_order() {
+        use crate::fs::testfs::{lock_pairs, watch_locks};
+        let (_g, p, mp) = setup_root();
+        // A directory made before the files and one after: at both sides of them in memory.
+        sys_mkdir(p, c("/a"), 0o755).expect("mkdir /a");
+        close(p, create(p, b"/f", 0o644));
+        close(p, create(p, b"/g", 0o644));
+        sys_mkdir(p, c("/z"), 0o755).expect("mkdir /z");
+        let vps = [&b"/f"[..], b"/g", b"/a", b"/z"].map(|s| lookup(p, s).expect("lookup"));
+        let [f, g, a, z] = vps.map(vptonode);
+        let locked = |a: &TmpfsNodeRef<TestGlue>, b: &TmpfsNodeRef<TestGlue>| {
+            watch_locks(&[]);
+            let (a, b) = tmpfs_rename_vnodes(mp, Some(a), Some(b)).expect("lock both");
+            for vp in [a, b].into_iter().flatten() {
+                vput(vp);
+            }
+            lock_pairs()
+        };
+        let pairs = locked(&f, &g);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs, locked(&g, &f));
+        for (dir, vp) in [(&a, vps[2]), (&z, vps[3])] {
+            let dir_first = [(vp.addr(), vps[0].addr())];
+            assert_eq!(locked(dir, &f), dir_first);
+            assert_eq!(locked(&f, dir), dir_first);
+        }
+        for vp in vps {
+            vrele(vp);
+        }
+    }
+
     /// Renames against another process's calls: what ffs's answer (`ufs_vnops.rs`), and no
     /// node of the run left behind.
     #[test]
