@@ -1148,7 +1148,7 @@ impl<G: ProcGlue> BlockDevice<G> for VndDev<G> {
     }
 
     fn strategy(&self, bp: IoBuf) {
-        vndstrategy::<G>(bp.into_owned())
+        vndstrategy::<G>(bp.into_owned());
     }
 
     fn ioctl(

@@ -2318,7 +2318,7 @@ impl<G: ProcGlue> BlockDevice<G> for SdDev<G> {
     }
 
     fn strategy(&self, bp: IoBuf) {
-        sdstrategy(bp.into_owned())
+        sdstrategy(bp.into_owned());
     }
 
     fn ioctl(
