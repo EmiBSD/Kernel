@@ -175,13 +175,15 @@ $ sysctl kern.nosuidcoredump; ls -1a
 # each promise reads and a write of one, socket(2)'s domains, the socket options of each promise,
 # sendto(2) with an address, the descriptors sendmsg(2) and recvmsg(2) pass (a directory is
 # refused, by the kill or by EPERM), ioctl(2) by command and by what the descriptor is, and the
-# paths __pledge_open(2) opens. The last two are a thread that sleeps in recvmsg(2) while its
-# process pledges for the first time. "video", "drm", "audio" and "vmm" have no device here;
-# "pf" and /dev/ptm are `pledgedev`'s. A set of its own at the end, so no step id of
-# expected.toml moves.
+# paths __pledge_open(2) opens. The last three are a thread that sleeps in recvmsg(2) while its
+# process pledges for the first time, and its control, a thread that calls it after
+# (docs/OPENBSD_BUGS.md, 1000). "video", "drm", "audio" and "vmm" have no device here; "pf" and
+# /dev/ptm are `pledgedev`'s. mkfifo(2) with "dpath" is a step of its own (expected.toml: no
+# fifofs). A set of its own at the end, so no step id of expected.toml moves.
 ! mkdir /mnt/pledge
 ! cd /mnt/pledge
 $ difftest syscalls pledge 2>&1
 $ ls -1a
+$ difftest syscalls pledgefifo
 ! cd /
 ! rm -rf /mnt/pledge

@@ -18,6 +18,12 @@ EOPNOTSUPP, the C's answer without option FIFO (ffs_vinit and domknodat; ports.t
 of ufs_vnops.c, ffs_subr.c, vfs_syscalls.c)"""
 
 [[difference]]
+step = "syscalls/pledge#5"
+cmd = "difftest syscalls pledgefifo"
+reason = """unported: the same gap as syscalls/probes#6 (option FIFO): mkfifo(2) passes \
+pledge(2) with "dpath" on both, and gets EOPNOTSUPP here"""
+
+[[difference]]
 step = "syscalls/probes#16"
 cmd = "difftest syscalls ostype"
 reason = """branding: kern.ostype is EmiBSD (the user's decision of 2026-10-03; \

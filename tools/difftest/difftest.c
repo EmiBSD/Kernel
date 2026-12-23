@@ -6309,6 +6309,7 @@ pl_ioctl(void)
 		struct winsize w;
 		struct ifreq ifr;
 		struct ifgroupreq ifg;
+		struct disklabel dl;
 		char c[1024];
 	} u;
 
@@ -6334,14 +6335,19 @@ pl_open_ptc(void)
 	return tty_pair() == -1 ? -1 : tty_pm.cfd;
 }
 
-/* The disk this directory's file system is on, and its raw device. */
+/*
+ * The disk this directory's file system is on, and its raw device. The block
+ * device is the whole disk's, since that of a mounted partition is EBUSY.
+ */
 static int
 pl_open_disk(void)
 {
 	struct statfs sfs;
+	size_t n;
 
-	if (statfs(".", &sfs) == -1)
+	if (statfs(".", &sfs) == -1 || (n = strlen(sfs.f_mntfromname)) == 0)
 		return -1;
+	sfs.f_mntfromname[n - 1] = 'c';
 	return open(sfs.f_mntfromname, O_RDONLY);
 }
 
@@ -6512,27 +6518,32 @@ pl_paths(void)
  * first time, and is then sent a file. Its call began with no promises, and
  * that is what its checks go by: with a path promise the call goes on and
  * is refused; without one pledge(2) stops the threads to give the unveils
- * back, which makes the call begin again, with the promises.
+ * back, which makes the call begin again, with the promises. The control is
+ * the same thread, whose call begins after the pledge(2). Nothing is printed
+ * until the thread is done, since a kill would race with it.
  */
-static volatile int pl_ready, pl_done;
+static volatile int pl_ready, pl_go, pl_done;
 
 static void
 pl_receiver(void *arg)
 {
 	pl_ready = 1;
+	while (!pl_go)
+		sched_yield();
 	pl_done = pl_msg(pl_sv[1], -1) == 1 ? 1 : 2;
 	for (;;)
 		sched_yield();
 }
 
 static void
-pl_first(void)
+pl_receive(int asleep)
 {
 	static char tcb[1024] __aligned(64);
 	static pid_t tid;
 	struct __tfork tf;
 	char *stk;
-	int i;
+	long rv;
+	int error, i;
 
 	pl_open = pl_open_file;
 	pl_pair();
@@ -6547,13 +6558,42 @@ pl_first(void)
 		_exit(3);
 	while (!pl_ready)
 		sched_yield();
+	pl_go = asleep;
 	usleep(300000);
 	pl_enter();
-	R("sendmsg", pl_msg(pl_sv[0], pl_fd));
+	pl_go = 1;
+	rv = pl_msg(pl_sv[0], pl_fd);
+	error = errno;
 	for (i = 0; i < 200 && pl_done == 0; i++)
 		usleep(10000);
+	errno = error;
+	report("sendmsg", rv);
 	printf("the thread: %s\n", pl_done == 1 ? "received it" :
 	    pl_done == 2 ? "failed" : "still there");
+}
+
+static void
+pl_first(void)
+{
+	pl_receive(1);
+}
+
+static void
+pl_before(void)
+{
+	pl_receive(0);
+}
+
+/*
+ * mkfifo(2) with its promise, a section of its own: EmiBSD has no fifofs yet
+ * (option FIFO).
+ */
+static void
+t_pledgefifo(void)
+{
+	section("pledgefifo");
+	pl_case("mkfifo", "stdio dpath", pl_mkfifo);
+	unlink("fifo");
 }
 
 static void
@@ -6589,8 +6629,7 @@ t_pledge(void)
 	pl_case("names", "stdio rpath cpath", pl_names);
 	pl_case("rename", "stdio rpath", pl_rename);
 	pl_case("rename", "stdio cpath", pl_rename);
-	pl_both("mkfifo", "stdio cpath", "stdio dpath", pl_mkfifo);
-	unlink("fifo");
+	pl_case("mkfifo", "stdio cpath", pl_mkfifo);
 	unlink("new");
 	pl_case("attributes", "stdio rpath", pl_attr);
 	pl_case("attributes", "stdio fattr", pl_attr);
@@ -6628,6 +6667,8 @@ t_pledge(void)
 	    pl_first);
 	pl_case("a first pledge under recvmsg", "stdio sendfd recvfd",
 	    pl_first);
+	pl_case("a first pledge before recvmsg", "stdio rpath sendfd recvfd",
+	    pl_before);
 	unlink("file");
 }
 
@@ -6668,6 +6709,7 @@ static const struct {
 	{ "crashids", t_crashids },
 	{ "realcore", t_realcore },
 	{ "pledge", t_pledge },
+	{ "pledgefifo", t_pledgefifo },
 };
 
 /*
