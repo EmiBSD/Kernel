@@ -60,10 +60,6 @@
 //! LZ: sys/net/pf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - `pf_find_state` neither reads nor makes the link between a key and a pcb
-//!   (`inp->inp_pf_sk`, `pf.c:1440-1462`, and `pf_state_key_link_inpcb`, `:1474`): the shape of
-//!   the pcb's word waits for the user (BRIEF-N8.7's U3), and with it the links' own run. Until
-//!   then no pcb names a key, and with none the C does what is here: it looks the key up.
 //! - A header is written into a copy of the packet's own when another mbuf shares its cluster;
 //!   the C changes the shared bytes. So a packet to translate, or whose sequence numbers move,
 //!   can want an mbuf that there is not, and is then dropped, counted as `memory`: the C's
@@ -90,8 +86,12 @@
 //! - `pf_find_state` gives back a counted handle, taken where the C's callers take theirs
 //!   (`pf_state_ref`, `pf.c:8518`), or none for the C's `PF_DROP`: the packet then goes to the
 //!   rules. It takes the packet beside its descriptor (a quoted packet's has none) and the
-//!   state lock shared as its witness; the packet's own key is taken out of its header at the
-//!   start, and put back only when the packet matches no key.
+//!   state lock shared as its witness; the packet's own key and pcb are taken out of its header
+//!   at the start, and put back only when the packet matches no key. It is generic over the pcb
+//!   ([`PfInp`]), which the mbuf names erased.
+//! - The state of a packet that a socket sends is found in the pcb's key while that key is lent
+//!   ([`pf_inp_with_key`]), so its handle is taken before the two last tests of
+//!   `pf_find_state`: a state refused there costs a count that the C does not take.
 //! - The first packet of a connection that goes out counts its key once more than the C's
 //!   while the two keys are linked (`pf_state_key_link_reverse` takes handles).
 //! - The tracking runs with none of pf's locks, as the C's: the peers are relaxed words
@@ -109,7 +109,7 @@
 use core::fmt;
 use core::mem::offset_of;
 
-use hal::mem::pool::PoolArc;
+use hal::mem::pool::{PoolArc, ThinArc};
 use sysdefs::base::endian::{htonl, ntohl, ntohs};
 use sysdefs::net::pfvar::{
     FCNT_STATE_SEARCH, PF_AFRT, PF_DROP, PF_IN, PF_OUT, PF_PASS, PF_PEER_BOTH, PF_PEER_DST,
@@ -130,7 +130,7 @@ use crate::base::log::{LOG_DEBUG, LOG_ERR, LOG_NOTICE};
 use crate::dev::rnd::arc4random;
 use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_copyback};
 use crate::net::pf::cksum::{pf_patch_16, pf_patch_32};
-use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::link::{PfInp, pf_inp_with_key, pf_pkt_addr_changed, pf_state_key_link_inpcb};
 use crate::net::pf::pd::{PfLoc, PfPdesc, pf_aneq, reason_set};
 use crate::net::pf::pf_norm::{pf_normalize_tcp_init, pf_normalize_tcp_stateful};
 use crate::net::pf::pf_ruleset::dpfprintf;
@@ -212,7 +212,7 @@ pub fn pf_compare_state_keys(
 /// `None` also for a state whose socket pf was told to forget, and for a packet over the
 /// `max-pkt-rate` of its state's rule: like a packet without a state it is then for the rules
 /// to judge, of which that one no longer matches (pf.conf(5)).
-pub fn pf_find_state(
+pub fn pf_find_state<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,
@@ -231,33 +231,58 @@ pub fn pf_find_state(
     let out = pd.dir == PF_OUT;
     let hdr = &m.m_pkthdr().pf;
     // The key an outbound forwarded packet matched on its way in, unless it left the tree
-    // since.
-    let pkt_sk = if out {
-        hdr.take_statekey()
-            .filter(|k| pf_state_key_isvalid(Some(k)))
-    } else {
-        None
-    };
-    let reverse = pkt_sk
-        .as_ref()
-        .and_then(|k| k.sk_reverse.get(&**rd))
-        .filter(|k| pf_state_key_isvalid(Some(k)));
-    let sk = match reverse {
-        Some(sk) => sk,
-        None => {
-            let Some(sk) = PF_STATETBL.find_by(&**rd, |e| key.order(e)) else {
-                if let Some(k) = pkt_sk {
-                    hdr.put_statekey(k);
-                }
-                return None;
-            };
-            if let Some(pkt_sk) = &pkt_sk
-                && !pf_compare_state_keys(pkt_sk, sk, pd.kif, pd.dir)
-                && let Some(sk) = PoolArc::from_ref(sk)
-            {
-                pf_state_key_link_reverse(&**rd, &sk, pkt_sk);
+    // since; and the pcb a local one leaves from.
+    let (mut pkt_sk, mut inp) = (None, None);
+    if out {
+        pkt_sk = hdr
+            .take_statekey()
+            .filter(|k| pf_state_key_isvalid(Some(k)));
+        inp = match hdr.take_inp().map(ThinArc::downcast::<I>) {
+            Some(Ok(inp)) => Some(inp),
+            Some(Err(other)) => {
+                hdr.put_inp(other);
+                None
             }
-            sk
+            None => None,
+        };
+    }
+    let by_inp = match &inp {
+        Some(inp) if pkt_sk.is_none() => {
+            pf_inp_with_key(inp.inp_pf_sk(), |sk| state_of(rd, sk, pd).cloned())
+        }
+        _ => None,
+    };
+    let st = match by_inp {
+        Some(st) => st,
+        None => {
+            let reverse = pkt_sk
+                .as_ref()
+                .and_then(|k| k.sk_reverse.get(&**rd))
+                .filter(|k| pf_state_key_isvalid(Some(k)));
+            let sk = match reverse {
+                Some(sk) => sk,
+                None => {
+                    let Some(sk) = PF_STATETBL.find_by(&**rd, |e| key.order(e)) else {
+                        if let Some(k) = pkt_sk {
+                            hdr.put_statekey(k);
+                        }
+                        if let Some(inp) = inp {
+                            hdr.put_inp(ThinArc::new(inp));
+                        }
+                        return None;
+                    };
+                    if let Some(pkt_sk) = &pkt_sk
+                        && !pf_compare_state_keys(pkt_sk, sk, pd.kif, pd.dir)
+                        && let Some(sk) = PoolArc::from_ref(sk)
+                    {
+                        pf_state_key_link_reverse(&**rd, &sk, pkt_sk);
+                    } else if let Some(inp) = &inp {
+                        pf_state_key_link_inpcb(sk, &**inp);
+                    }
+                    sk
+                }
+            };
+            state_of(rd, sk, pd).cloned()
         }
     };
 
@@ -266,6 +291,25 @@ pub fn pf_find_state(
         pf_pkt_addr_changed(hdr);
     }
 
+    let st = st?;
+    if st.state_flags() & PFSTATE_INP_UNLINKED != 0 {
+        return None;
+    }
+
+    // Kept (OPENBSD_BUGS 863): the replies of an af-to state come in too, and are counted.
+    let rate = &st.rule.pktrate;
+    if rate.limit.get() != 0 && pd.dir == st.conf.direction {
+        pf_add_threshold(rate);
+        if pf_check_threshold(rate) {
+            return None;
+        }
+    }
+    Some(st)
+}
+
+/// The state of the key `sk` that the packet described by `pd` belongs to, by the side of the
+/// stack it is on and its interface (`pf_find_state`'s walk of `sk_states`).
+fn state_of<'a>(rd: &'a StRead, sk: &'a PfStateKey, pd: &PfPdesc<'_>) -> Option<&'a PfStateRef> {
     let side = if pd.dir == PF_IN {
         PF_SK_WIRE
     } else {
@@ -278,8 +322,7 @@ pub fn pf_find_state(
             || pd.kif.is_some_and(|k| core::ptr::eq(&raw const *st.kif, k))
     };
     // The list is sorted, if-bound states before floating ones.
-    let st = sk
-        .sk_states
+    sk.sk_states
         .get(&**rd)
         .iter()
         .map(|si| &si.si_st)
@@ -296,20 +339,7 @@ pub fn pf_find_state(
                 // sides of the stack, and only on the way in.
                 pd.dir == PF_IN
             }
-        })?;
-    if st.state_flags() & PFSTATE_INP_UNLINKED != 0 {
-        return None;
-    }
-
-    // Kept (OPENBSD_BUGS 863): the replies of an af-to state come in too, and are counted.
-    let rate = &st.rule.pktrate;
-    if rate.limit.get() != 0 && pd.dir == st.conf.direction {
-        pf_add_threshold(rate);
-        if pf_check_threshold(rate) {
-            return None;
-        }
-    }
-    Some(st.clone())
+        })
 }
 
 /// `PF_REVERSED_KEY(st->key, af)`: a packet of family `af` comes from the stack side of the
@@ -1147,13 +1177,14 @@ mod tests {
     use super::*;
     use crate::net::mbuf::{M_COPYALL, MbufBox, PF_TAG_GENERATED, m_copym, ml_dequeue};
     use crate::net::pf::hdr::pf_setup_pdesc;
+    use crate::net::pf::link::testinp::{self, TestInp};
     use crate::net::pf::link::{pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
     use crate::net::pf::pd::testpd::{self, TCP, UDP, cksum, contents, ip, mbuf, port};
     use crate::net::pf::pfvar::{
         PF_SN_ITEM_PL, PF_STATE_SCRUB_PL, PfRuleRef, PfSnHead, PfSnItem, PfiKifRef,
     };
     use crate::net::pf::pfvar_priv::{
-        PF_STATE_PL, PfStateConf, PfStateHandles, pf_lock, pf_state_read, testpf,
+        PF_INP, PF_STATE_PL, PfStateConf, PfStateHandles, pf_lock, pf_state_read, testpf,
     };
     use crate::net::pf::purge::teststate::{self, end_all, insert, none, remove};
     use crate::net::pf::src_node::{pf_insert_src_node, pf_remove_src_node};
@@ -1387,7 +1418,7 @@ mod tests {
     fn find(pd: &mut PfPdesc<'_>, key: &PfStateKeyCmp) -> Option<PfStateRef> {
         let r = pf_state_read();
         let m = pd.m.take().unwrap();
-        let st = pf_find_state(&r, &m, pd, key);
+        let st = pf_find_state::<TestInp>(&r, &m, pd, key);
         pd.m = Some(m);
         st
     }
@@ -1528,6 +1559,63 @@ mod tests {
         insert(&st, sk.clone(), sk).unwrap();
         assert!(!look(PF_IN) && !look(PF_OUT));
         end_all();
+    }
+
+    /// A socket's packet: the first finds its key in the table and links the pcb to it, the next
+    /// ones look nothing up; a pcb linked to a key that left the table is linked anew. A state that
+    /// does not answer (its socket is gone) answers no more by the pcb than by the key.
+    #[test]
+    fn a_socket_s_packet_finds_its_key_by_its_pcb() {
+        let _s = teststate::setup();
+        let _g = crate::net::mbuf::tests::setup();
+        let em0 = testpf::TreeKif::new("em0");
+        let out = key(AF_INET, TCP, &B4, PB, &A4, PA);
+        let nowhere = key(AF_INET, TCP, &B4, PB, &A4, 7);
+        let bytes = ip(AF_INET, TCP, &A4, &B4, &tcp(PA, PB, T::default()));
+        let inp = testinp::inp();
+        let new = |flags| {
+            let st = state_of(PF_OUT, testpf::rule(), &em0, flags, OwnedList::new());
+            let sk = made(&out);
+            insert(&st, sk.clone(), sk).unwrap();
+            st
+        };
+        // What a packet of the socket finds by `k`, and whether it still names its pcb.
+        let sent = |k: &PfStateKeyCmp| {
+            let m = mbuf(&bytes, true);
+            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, ThinArc::new(inp.clone()));
+            let mut pd = pf_setup_pdesc(AF_INET, PF_OUT, Some(&em0), m, &mut 0).1;
+            let st = find(&mut pd, k);
+            let named = pd.m.as_ref().unwrap().m_pkthdr().pf.take_inp();
+            (st, named.is_some())
+        };
+        let linked = |st: &PfStateRef| {
+            let sk = st.key[0].get().unwrap();
+            inp.inp_pf_sk()
+                .get(&PF_INP.lock())
+                .is_some_and(|k| core::ptr::eq(k, &raw const **sk))
+        };
+
+        let st = new(0);
+        let (none, named) = sent(&nowhere);
+        assert!(none.is_none() && named && !linked(&st), "for the rules");
+        let (found, named) = sent(&out);
+        assert!(is(found.as_ref(), &st) && !named && linked(&st));
+        drop(found);
+        let count = PoolArc::count(&inp);
+        let (found, named) = sent(&nowhere);
+        assert!(is(found.as_ref(), &st) && !named, "not looked up");
+        assert_eq!(PoolArc::count(&inp), count);
+        drop(found);
+
+        // Its state ends and another takes the key's place.
+        end_all();
+        assert_eq!(PoolArc::count(&inp), 1);
+        let st = new(PFSTATE_INP_UNLINKED);
+        assert!(sent(&nowhere).0.is_none() && !linked(&st));
+        assert!(sent(&out).0.is_none() && linked(&st));
+        assert!(sent(&nowhere).0.is_none() && linked(&st));
+        end_all();
+        assert_eq!(PoolArc::count(&inp), 1);
     }
 
     /// The key a forwarded packet matched on its way in: its first packet links the two, the

@@ -17891,7 +17891,7 @@ rust = "sys/kernel/net/pf/link.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
+notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half); N8.5g2 run 4 (unwired until N8.7): a key's and a pcb's link to each other over the pcb's slot (pf_state_key_link_inpcb, pf_inp_lookup, pf_inp_link, pf_inp_unlink, pf_state_key_unlink_inpcb, pf_remove_divert_state), pf_find_state's look at the pcb's key a function that lends it"
 
 [[module]]
 rust = "sys/kernel/net/pf/purge.rs"

@@ -49,6 +49,7 @@ use sysdefs::base::types::SaFamily;
 use crate::assert::kpanic;
 use crate::net::if_var::{IfgGroup, Ifnet};
 use crate::net::mbuf::{Mbuf, MbufBox, PkthdrPf};
+use crate::net::pf::link;
 
 /// `PF_IN`: the packet comes in (`pfvar.h`'s direction).
 pub const PF_IN: u8 = 1;
@@ -79,7 +80,7 @@ pub trait Pf: Sync {
         drop(m);
         kpanic(format_args!("pf_delay_pkt({ifidx}): no pf"))
     }
-    /// `pf_pkt_addr_changed(m)`: the packet's addresses changed (its state key forgotten).
+    /// `pf_pkt_addr_changed(m)` for `bsd`'s words, called by [`pf_pkt_addr_changed`] alone.
     fn pkt_addr_changed(&self, _m: &Mbuf) {}
     /// `pfi_attach_ifnet(ifp)`.
     fn attach_ifnet(&self, _ifp: &'static Ifnet) {}
@@ -229,6 +230,18 @@ pub fn register_pf(imp: &'static dyn Pf) -> Result<&'static PfKey, AlreadyRegist
 #[inline]
 pub(crate) fn pf() -> Option<&'static dyn Pf> {
     PF.get().copied()
+}
+
+/// `pf_pkt_addr_changed(m)`, at every place where the C calls it outside pf: the packet, given to a
+/// driver's queue or addressed anew, names no state key and no pcb any more. The kernel's handles go
+/// here ([`crate::net::pf::link::pf_pkt_addr_changed`]), and until N8.7 `bsd`'s pf clears its own
+/// words by its leg ([`Pf::pkt_addr_changed`], docs/SCAFFOLDING.md).
+#[inline]
+pub(crate) fn pf_pkt_addr_changed(m: &Mbuf) {
+    link::pf_pkt_addr_changed(&m.m_pkthdr().pf);
+    if let Some(pf) = pf() {
+        pf.pkt_addr_changed(m);
+    }
 }
 
 /// `pf_tag_packet(m, tag, rtableid)`: the packet's pf tag, when there is one (`tag > 0`), and
