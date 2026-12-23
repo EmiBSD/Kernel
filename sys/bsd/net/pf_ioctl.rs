@@ -5364,8 +5364,7 @@ mod tests {
         use hal::arch::host::copy::USER_BASE;
         use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
         use kernel::dev::conf::CharDevice;
-        use kernel::net::pf::export::pf_state_import as native_import;
-        use kernel::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok};
+        use kernel::net::pf::export::pf_state_image_ok;
         use kernel::net::pf::pf_ioctl::{self as native, PfDev};
         use kernel::net::pf::pfvar_priv::{PF_STATE_PL as NATIVE_STATES, pf_lock as native_lock};
         use kernel::net::pf::{purge, rule::PF_DEFAULT_RULE as NATIVE_DEFAULT, src_node};
@@ -5625,13 +5624,9 @@ mod tests {
                             _ => s.timeout = PFTM_MAX as u8,
                         }
                     }
-                    let theirs = ioctl(DIOCADDSTATE, bytes_of_mut(from_mut(&mut *ps)), p);
-                    // The kernel's arm is `pfsync`'s, which this kernel is built without.
+                    let [theirs, ours] = both(DIOCADDSTATE, &mut [*ps; 2], p);
                     let s = &ps.state;
                     if pf_state_image_ok(s) {
-                        net_lock();
-                        let ours = native_import(&mut native_lock(), s, PFSYNC_SI_IOCTL);
-                        net_unlock();
                         assert_eq!(ours, theirs, "{step}");
                         if ours.is_ok() {
                             last = *s;
@@ -5639,6 +5634,7 @@ mod tests {
                     } else {
                         // `EINVAL`, where the C asks for the timeout alone, and takes an image of
                         // no family for nothing.
+                        assert_eq!(ours, Err(Errno::EINVAL), "{step}");
                         met[0] += i32::from(theirs.is_ok());
                         if usize::from(s.timeout) >= PFTM_MAX {
                             assert_eq!(theirs, Err(Errno::EINVAL));
@@ -6161,8 +6157,8 @@ mod tests {
         assert!(taken.iter().all(|&n| n != 0), "{taken:?}");
         assert!(met.iter().all(|&n| n != 0), "{met:?}");
 
-        // Both as they were: no state, queue, table or flag. The TCP states loaded half open were
-        // never counted as such, and each copy takes them off all the same.
+        // Both as they were: no state, queue, table or flag. The TCP states loaded half open this
+        // copy never counts as such, and takes off all the same; the kernel's counts them.
         let mut psk = [zeroed::<PfiocStateKill>(); 2];
         assert_eq!(alike(DIOCCLRSTATES, &mut psk, p), Ok(()));
         assert!(states(p).is_empty());
@@ -6170,14 +6166,11 @@ mod tests {
         while NATIVE_STATES.nout() != nout {
             purge::pf_purge_expired_states::<G>(1 << 20, 64);
         }
-        let left = [
-            PF_STATUS.states_halfopen.replace(half[0]),
-            native_status
-                .states_halfopen
-                .swap(half[1], AtomicOrdering::Relaxed),
-        ];
-        assert_ne!(left[0], half[0]);
-        assert_eq!(left[0].wrapping_sub(half[0]), left[1].wrapping_sub(half[1]));
+        // Every state is over: the kernel's half open count is back; this copy's drifts
+        // (OPENBSD_BUGS 908), and is not left to another test.
+        assert_ne!(PF_STATUS.states_halfopen.replace(half[0]), half[0]);
+        let left = native_status.states_halfopen.load(AtomicOrdering::Relaxed);
+        assert_eq!(left, half[1]);
         let mut io = Box::new([zeroed::<PfiocTable>(); 2]);
         for io in io.iter_mut() {
             io.pfrio_flags = PFR_FLAG_ALLRSETS;

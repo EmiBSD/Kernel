@@ -1035,7 +1035,7 @@ pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolA
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
 /// the acquires an earlier test left are unlinked and forgotten, never freed. `bsd`'s
-/// differential test of `PF_KEY` calls it too.
+/// differential tests (`PF_KEY`'s and IPsec's input's) call it too.
 #[cfg(any(test, feature = "doubles"))]
 pub fn spd_test_reset() {
     let mut a = IPSEC_ACQUIRE_MTX.lock();

@@ -66,10 +66,15 @@
 //!   (`m_copyback`, row 493), so here the write can find none: the packet is then dropped
 //!   (`ipcomps_hdrops`). The C writes into the shared cluster, which cannot fail.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
-//! - Kept as the C has them, each peer or statistics visible: `ipcomps_wrap` counts a header
-//!   there was no mbuf for (row 753); behind IPv6 extension headers the next protocol taken and
-//!   replaced is the fixed header's (row 755); and a payload that compresses to between its
-//!   length and 4 bytes less goes out compressed without the header that says so (row 756).
+//! - The next protocol of a packet to send is the byte at `protoff`, as for ESP and AH; the C
+//!   takes and replaces the fixed header's, which behind an IPv6 extension header names that
+//!   header and not the payload, so no receiver can take the packet apart (row 755, decision
+//!   67).
+//! - A payload that compression makes no shorter than the header costs goes out as it was. The C
+//!   sends one that compresses to between its length and 4 bytes less compressed, without the
+//!   header that says so (row 756, decision 67).
+//! - Kept as the C has it, since the statistics show it: `ipcomps_wrap` counts a header there
+//!   was no mbuf for (row 753).
 //!
 //! ## Redesign
 //! - The transform is an [`IpsecXform`]: it takes the packet and gives it back, and the caller
@@ -77,27 +82,25 @@
 //!   is counted where it is found, and the packet dropped with its owner.
 //! - The header is read with `m_copydata` wherever it lies: the C's `m_pullup` of the IP and
 //!   IPComp headers, which could fail, is not needed. The packet's own protocol byte too.
-//! - What the family of the SA's destination decides, the longest packet and the place of the
-//!   protocol's byte, is looked up once; the C switches on it twice, the second time with an
-//!   error that cannot be.
+//! - What the family of the SA's destination decides, the longest packet, is looked up once;
+//!   the C switches on it again for the place of the protocol's byte, with an error that cannot
+//!   be.
+//! - What the header costs is asked of the compression (`Cryptodesc::crd_save`), so the packet
+//!   needs no copy to go back to.
 //! - `struct ipcomp` is the four bytes that go on the wire: the C fills the structure in the
 //!   mbuf through `mtod`, LZ through a raw pointer.
 //! - `ipcompcounters` is the per-CPU [`IPCOMPCOUNTERS`] (LZ: an array of atomics in
 //!   `ipsec_input.rs`).
 
-use core::mem::offset_of;
 use core::sync::atomic::AtomicU64;
 
 use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::SADB_X_CALG_DEFLATE;
-use sysdefs::net::socket::AF_INET;
 use sysdefs::netinet::in_::IPPROTO_IPCOMP;
-use sysdefs::netinet::ip::Ip;
 use sysdefs::netinet::ip_ipcomp::{IPCOMP_HLENGTH, IpcompCounters, Ipcompstat};
 use sysdefs::netinet::ip_ipsp::{TdbCounters, XF_IPCOMP};
-use sysdefs::netinet::ip6::Ip6Hdr;
 
 use crate::crypto::crypto::crypto_getreq;
 use crate::crypto::cryptodev::{CRD_F_COMP, Cryptoini};
@@ -114,10 +117,6 @@ pub const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
 
 /// The header's length, as a packet's lengths are counted.
 const HLEN: i32 = IPCOMP_HLENGTH as i32;
-
-/// Where the fixed header of each IP names the next protocol: `ip_p` and `ip6_nxt`.
-const IP_P: i32 = offset_of!(Ip, ip_p) as i32;
-const IP6_NXT: i32 = offset_of!(Ip6Hdr, ip6_nxt) as i32;
 
 /// `XF_IPCOMP` of `xformsw`: the IP payload compression protocol.
 pub struct IpcompXform;
@@ -173,8 +172,9 @@ fn ipcomp_init(net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result
 
 /// Runs the SA's algorithm over all that follows the first `at` bytes of the packet `m`, whose
 /// IP headers take `skip`, compressing with [`CRD_F_COMP`] in `flags`, and answers the length of
-/// the result, which took the place of what it read. A failure is counted, and the packet's
-/// owner drops it.
+/// the result, which took the place of what it read; not that of a payload to send which it
+/// makes no shorter than the header costs. A failure is counted, and the packet's owner drops
+/// it.
 fn ipcomp_crypt(m: &mut Mbuf, n: &TdbN, skip: i32, at: i32, flags: i32) -> Result<i32, Errno> {
     let mut crp = crypto_getreq(1)
         .ok_or_else(|| drop_output(IpcompCounters::IpcompsCrypto, Errno::ENOBUFS))?;
@@ -189,6 +189,7 @@ fn ipcomp_crypt(m: &mut Mbuf, n: &TdbN, skip: i32, at: i32, flags: i32) -> Resul
     if let Some(d) = crp.desc_mut().first_mut() {
         d.crd_alg = n.tdb_compalgxform.map_or(0, |c| c.type_);
         d.crd_flags = flags;
+        d.crd_save = IPCOMP_HLENGTH as u8 + 1;
         d.crd_skip = at;
         d.crd_len = len;
         d.crd_inject = skip;
@@ -230,18 +231,23 @@ fn ipcomp_input(
 }
 
 /// `ipcomp_output`: the payload of the packet `m`, which follows the `skip` bytes of its IP
-/// headers, compressed behind an IPComp header; or the packet without one when that would make
-/// it no shorter (`ipcomps_minlen`). The IP header's protocol then names IPComp. On an error the
-/// packet is counted and dropped.
-fn ipcomp_output(m: MbufBox, tdb: &Tdb, skip: i32, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
+/// headers, compressed behind an IPComp header, and IPComp named by the byte at `protoff`, which
+/// named the payload's protocol; or the packet as it was when that would make it no shorter
+/// (`ipcomps_minlen`). On an error the packet is counted and dropped.
+fn ipcomp_output(
+    m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    net: &NetReader<'_>,
+) -> Result<MbufBox, Errno> {
     let n = tdb.n.get(net);
     ipsec_output_tap(net, tdb, &m, 0);
     ipcompstat_inc(IpcompCounters::IpcompsOutput);
 
     // Check for the family's maximum packet size violations. Since compression is going to
     // reduce the size, no need to worry
-    let af = n.tdb_dst.sa_family();
-    let maxpacket = ipsec_maxpacket(af)
+    let maxpacket = ipsec_maxpacket(n.tdb_dst.sa_family())
         .ok_or_else(|| drop_output(IpcompCounters::IpcompsNopf, Errno::EPFNOSUPPORT))?;
     if plen(&m) + HLEN > maxpacket {
         return Err(drop_output(IpcompCounters::IpcompsToobig, Errno::EMSGSIZE));
@@ -262,15 +268,14 @@ fn ipcomp_output(m: MbufBox, tdb: &Tdb, skip: i32, net: &NetReader<'_>) -> Resul
         return Ok(m);
     }
 
-    // The next protocol moves from the IP header to the IPCOMP header.
-    let nxt = if af == AF_INET { IP_P } else { IP6_NXT };
+    // The next protocol moves from the IP headers to the IPCOMP header.
     let mut nh = [0u8; 1];
-    m_copydata(&m, nxt, &mut nh);
+    m_copydata(&m, protoff, &mut nh);
     let no_space = || drop_output(IpcompCounters::IpcompsWrap, Errno::ENOBUFS);
     ipsec_makespace(&mut m, skip, HLEN)
         .ok_or_else(no_space)?
         .copy_from_slice(&ipcomp_header(nh[0], n.tdb_spi));
-    m_copyback(&mut m, nxt, &[IPPROTO_IPCOMP as u8], M_DONTWAIT).map_err(|_| no_space())?;
+    m_copyback(&mut m, protoff, &[IPPROTO_IPCOMP as u8], M_DONTWAIT).map_err(|_| no_space())?;
     Ok(m)
 }
 
@@ -299,17 +304,15 @@ impl IpsecXform for IpcompXform {
         ipcomp_input(m, tdb, skip, protoff, net)
     }
 
-    /// The byte that names the payload's protocol is the IP header's own, not the one at
-    /// `protoff` (`docs/OPENBSD_BUGS.md` row 755).
     fn output(
         &self,
         m: MbufBox,
         tdb: &Tdb,
         skip: i32,
-        _protoff: i32,
+        protoff: i32,
         net: &NetReader<'_>,
     ) -> Result<MbufBox, Errno> {
-        ipcomp_output(m, tdb, skip, net)
+        ipcomp_output(m, tdb, skip, protoff, net)
     }
 }
 
@@ -327,8 +330,8 @@ const _: () = assert!(size_of::<Ipcompstat>() == IPCOMPS_NCOUNTERS * size_of::<u
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The header; and the whole transform: what compresses, what does not and what the C sends
-    // in between (row 756), what is refused and what a refusal leaves, `init`, enc(4)'s copy.
+    // The header; and the whole transform: what compresses, what does not and what saves too
+    // little (row 756), what is refused and what a refusal leaves, `init`, enc(4)'s copy.
     // `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares both directions with the running one.
 
     use core::sync::atomic::Ordering;
@@ -499,11 +502,11 @@ mod tests {
         all_back();
     }
 
-    /// Row 756 of `docs/OPENBSD_BUGS.md`, kept as the C has it: a payload that compresses to
-    /// its own length or up to 4 bytes less has already been replaced when the header is found
-    /// not to pay, and goes out compressed under the name of its protocol.
+    /// Row 756 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: a payload that compresses to
+    /// its own length or up to 4 bytes less goes out as it was, with its protocol's name and
+    /// the peer's answer to it; the C sends it compressed.
     #[test]
-    fn a_payload_that_saves_no_more_than_the_header_goes_out_wrong() {
+    fn a_payload_that_saves_no_more_than_the_header_goes_out_as_it_was() {
         let _t = setup();
         let mut rng = XorShift::new(5);
         let tdb = comp(su(2));
@@ -520,7 +523,7 @@ mod tests {
                 let (got, moved) = counted(&IPCOMPCOUNTERS, || send(&tdb, chain(&[&clear]), 20));
                 let got = contents(&got.expect("sent"));
                 if less <= 4 {
-                    assert_eq!(got, [&clear[..20], &small].concat());
+                    assert_eq!(got, clear, "{less} bytes saved");
                     assert_eq!(moved.last(), Some(&(MINLEN, 1)));
                 } else {
                     assert_eq!(got[9], 108);
@@ -535,11 +538,11 @@ mod tests {
         all_back();
     }
 
-    /// Row 755, kept too: behind an IPv6 extension header the protocol taken is the one of the
-    /// fixed header, which then names IPComp where the extension header was. A received packet
-    /// is put right at `protoff`, wherever it is.
+    /// Row 755, fixed by decision 67: behind an IPv6 extension header it is that one that names
+    /// IPComp, and IPComp's header the payload; the C takes the protocol of the fixed header,
+    /// and no receiver finds IPComp where it is.
     #[test]
-    fn behind_an_extension_header_the_fixed_header_names_ipcomp() {
+    fn behind_an_extension_header_that_one_names_ipcomp() {
         let _t = setup();
         let (tx, rx) = (comp(su6(2)), comp(su6(2)));
         let mut clear = pattern(48);
@@ -547,16 +550,14 @@ mod tests {
         // The extension header's first byte, at 40, names the payload.
         let out = |m| shared(|net| IpcompXform.output(m, &tx, 48, 40, net));
         let sealed = contents(&out(chain(&[&clear])).expect("sent"));
-        assert_eq!((sealed[6], sealed[40]), (108, clear[40]));
-        assert_eq!(sealed[48..52], [clear[6], 0, 0x12, 0x34]);
-
         let mut wire = clear[..48].to_vec();
         wire[40] = 108;
-        wire.extend([17, 0, 0x12, 0x34]);
+        wire.extend([clear[40], 0, 0x12, 0x34]);
         wire.extend(deflate(&clear[48..]));
+        assert_eq!(sealed, wire);
+
         let input = |m| shared(|net| IpcompXform.input(m, &rx, 48, 40, net));
-        let got = contents(&input(chain(&[&wire])).expect("received"));
-        clear[40] = 17;
+        let got = contents(&input(chain(&[&sealed])).expect("received"));
         assert_eq!(got, clear);
         all_back();
     }

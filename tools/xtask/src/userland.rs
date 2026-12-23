@@ -213,6 +213,8 @@ const VARIANTS: &[Variant] = &[
     Variant::statically("usr.bin/fstat"),
     Variant::statically("usr.bin/vmstat"),
     Variant::statically("usr.bin/netstat"),
+    // N8.0b2: traceroute(8) through pf's nat (`smoke-pfx`).
+    Variant::statically("usr.sbin/traceroute"),
     // M10e: the NFS userland. portmap and showmount are in dynamic directories; mountd and
     // nfsd are in /sbin but their Makefiles end with `LDSTATIC=` (not static by default).
     Variant::statically("usr.sbin/portmap"),
@@ -366,6 +368,8 @@ const PROGRAMS: &[&str] = &[
     "usr.bin/vmstat",
     // N6.8 (the user, 2026-11-26): netstat(1) for smoke-net, over libkvm and libutil.
     "usr.bin/netstat",
+    // N8.0b2: ICMP errors through a nat rule; also on the OpenBSD side of diff-openbsd.
+    "usr.sbin/traceroute",
     // M9+: over libpcap (LIBRARIES); `iapp.h` from usr.sbin/hostapd (-I../hostapd).
     "usr.sbin/tcpdump",
     // M10b: disk quotas (quota(1) over librpcsvc, LIBRARIES) and su(1) to write as a user

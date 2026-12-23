@@ -3001,7 +3001,6 @@ mod tests {
                 natrule: None,
                 kif: testpf::kif("em0"),
                 match_rules: OwnedList::new(),
-                src_nodes: OwnedList::new(),
             };
             let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
             let (st, mods) = (st.unwrap(), [0x1111_1111, 0xf000_0000]);

@@ -570,7 +570,8 @@ const ETC_FILES: &[(&str, u32, &str)] = &[
     ("login.conf", 0o644, LOGIN_CONF),
     ("rc", 0o644, RC),
     ("pf.conf", 0o600, PF_CONF),
-    ("pf.os", 0o444, PF_OS),
+    // Empty here: `build_ramdisk` writes OpenBSD's `etc/pf.os` from the reference clone.
+    ("pf.os", 0o444, ""),
     ("protocols", 0o644, PROTOCOLS),
     ("resolv.conf", 0o644, RESOLV_CONF),
     ("hosts", 0o644, HOSTS),
@@ -633,9 +634,9 @@ pass
 block drop quick inet proto icmp from any to 10.0.2.2
 ";
 
-/// `pf.os(5)`: pfctl(8) loads the passive OS fingerprints from it with every ruleset; the
-/// ramdisk has none (OpenBSD's `etc/pf.os` is not in the reference clone).
-const PF_OS: &str = "# pf.os(5) of the EmiBSD ramdisk: no fingerprints.\n";
+/// `pf.os(5)`, the passive OS fingerprints pfctl(8) loads with every ruleset: OpenBSD's own,
+/// read from the reference clone when the image is made, never copied into this tree.
+const PF_OS_SOURCE: &str = "etc/pf.os";
 
 /// `fstab(5)`: `mount -uw /` finds the root's entry here (`mount.c` looks the root up by its
 /// mount point because the kernel names it `root_device`). The `sd0a` line (M10b) is how
@@ -1023,6 +1024,8 @@ pub(super) fn build_ramdisk(ctx: &Ctx<'_>) -> Result<()> {
         let p = etc.join(name);
         fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     }
+    let pf_os = ctx.src.join(PF_OS_SOURCE);
+    fs::copy(&pf_os, etc.join("pf.os")).map_err(|e| format!("{}: {e}", pf_os.display()))?;
     passwd::make_databases(&pwd_mkdb, &etc)?;
     // /etc/ssl (M9+): LibreSSL's CA bundle and the test CA (`testca.rs`).
     let ssl = testca::ssl_files(ctx)?;
