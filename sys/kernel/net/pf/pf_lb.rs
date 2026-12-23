@@ -892,6 +892,7 @@ pub fn pf_get_transaddr(
     nr: &mut Option<PfRuleRef>,
 ) -> Result<(), PfNoAddr> {
     if pd.af != pd.naf {
+        // Also when a `match` rule before `r` did it already (`docs/OPENBSD_BUGS.md` 942).
         return pf_get_transaddr_af(w, r, pd, sns);
     }
     // `r` is the packet's translation; the address the one before gave is `old`.

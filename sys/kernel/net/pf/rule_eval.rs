@@ -3692,12 +3692,7 @@ mod tests {
             ),
         ];
         let six_to_four = matching().with(af_to_inet);
-        let four_to_six = matching().with(|w| {
-            (w.af, w.naf, w.rule_flag) = (AF_INET, AF_INET6, PFRULE_AFTO);
-            pool(&mut w.nat, N, 50001);
-            w.nat.addr.v.set_addr(&PfAddr { addr8: A6 });
-            w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
-        });
+        let four_to_six = matching().with(af_to_inet6);
         for (what, f, is) in cases {
             for (i, (rule, af)) in [(&six_to_four, AF_INET6), (&four_to_six, AF_INET)]
                 .into_iter()
@@ -3718,6 +3713,111 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `inet .. af-to inet6 from A6`.
+    fn af_to_inet6(w: &mut PfRuleWire) {
+        (w.af, w.naf, w.rule_flag) = (AF_INET, AF_INET6, PFRULE_AFTO);
+        pool(&mut w.nat, N, 50001);
+        w.nat.addr.v.set_addr(&PfAddr { addr8: A6 });
+        w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+    }
+
+    /// After such a rule, one that decides and has pools of its own translates the packet as if
+    /// it were still of the old family, as the C (`docs/OPENBSD_BUGS.md` 942): its source is the
+    /// new pool's and its destination may be nobody's. Whatever the pools' masks and the packet,
+    /// that is all that happens.
+    #[test]
+    fn a_second_translation_between_families_only_gets_the_address_wrong() {
+        let k = World::new();
+        const M: [u8; 4] = [203, 0, 113, 9];
+        const M6: [u8; 16] = [0x20, 1, 0xd, 0xb8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
+        let first = [matching().with(af_to_inet), matching().with(af_to_inet6)];
+        let second = |i: usize| {
+            let s = pass().state(PF_STATE_NORMAL).nat(M, 50002);
+            if i == 0 {
+                return s;
+            }
+            s.with(|w| {
+                w.nat.addr.v.set_addr(&PfAddr { addr8: M6 });
+                w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+            })
+        };
+        let ours = |i: usize| if i == 0 { &M[..] } else { &M6[..] };
+
+        // The IPv4 destination is where the IPv6 one had it, by the bytes left there; an IPv6
+        // one gets the first 4 bytes of an IPv6 address for an IPv4 one. RFC 6052 has byte 8
+        // zero.
+        let mut wrong = M6;
+        wrong[8] = 0;
+        wrong[12..].copy_from_slice(&A6[..4]);
+        for (i, (af, to)) in [(AF_INET6, &B[..4]), (AF_INET, &wrong[..])]
+            .into_iter()
+            .enumerate()
+        {
+            load(b"", &[first[i].clone(), second(i)]);
+            let mut pd = describe(&k.kif, PF_IN, &tcp_of(af, TH_SYN, &[], b""));
+            let got = judge(&mut pd);
+            assert_eq!((got.action, got.reason), (PF_AFRT, PFRES_MATCH), "{i}");
+            assert_eq!(got.rule, Some((Vec::new(), 1)));
+            assert_eq!(&pd.nsaddr.addr8[..to.len()], ours(i), "{i}");
+            assert_eq!(&pd.ndaddr.addr8[..to.len()], to, "{i}");
+            assert_eq!(pd.nsport, port(50002));
+            drop(got);
+            teststate::end_all();
+            unload(b"");
+        }
+
+        let (mut passed, mut refused) = (0, 0);
+        let packets = [
+            [
+                tcp_of(AF_INET6, TH_SYN, &[], b""),
+                icmp(ICMP6, ICMP6_ECHO_REQUEST, 0),
+            ],
+            [udp(PB), icmp(ICMP, 8, 0)],
+        ];
+        for len in [0, 1, 31, 32, 33, 40, 48, 56, 64, 80, 96, 97, 128, 129] {
+            // 129: a mask with a hole, which has no length.
+            let mask = PfAddr {
+                addr8: core::array::from_fn(|n| match len {
+                    129 => [0xff, 0x0f][n % 2],
+                    len => (0xff00u32 >> (len - n as i32 * 8).clamp(0, 8)) as u8,
+                }),
+            };
+            for n in 0..32 {
+                let (i, dir) = (n & 1, [PF_IN, PF_OUT][n >> 1 & 1]);
+                let (to_pool, nat, b) = (n & 4 != 0, n & 8 != 0, &packets[i][n >> 4]);
+                let s = second(i).with(|w| {
+                    if nat {
+                        w.nat.addr.v.set_mask(&mask);
+                    }
+                    if to_pool {
+                        w.rdr = w.nat;
+                        w.rdr.addr.v.set_mask(&mask);
+                    } else {
+                        // All of the destination that the mask asks for is as it is.
+                        w.dst.addr.v.set_mask(&mask);
+                        w.dst.neg = 1;
+                        w.dst.addr.v.set_addr(&PfAddr { addr8: [0x55; 16] });
+                    }
+                });
+                load(b"", &[first[i].clone(), s]);
+                let mut pd = describe(&k.kif, dir, b);
+                let got = judge(&mut pd);
+                if got.action == PF_DROP {
+                    refused += 1;
+                } else {
+                    passed += 1;
+                    assert_eq!(got.rule.as_ref().map(|r| r.1), Some(1));
+                    assert_eq!(&pd.nsaddr.addr8[..ours(i).len()], ours(i));
+                }
+                assert_ne!(pd.af, pd.naf);
+                drop(got);
+                teststate::end_all();
+                unload(b"");
+            }
+        }
+        assert!(passed > 200 && refused > 20, "{passed} {refused}");
     }
 
     /// 10.0.0.1 in the network of `A6`, as `af-to` makes it.
@@ -3818,9 +3918,8 @@ mod tests {
                     TCP => {
                         assert_eq!(a[off + 13], TH_RST | TH_ACK);
                         assert_eq!(a[off + 4..off + 8], 7000u32.to_be_bytes());
-                        // `return-rst (ttl 33)`, which the C heeds in IPv4 alone
-                        // (`docs/OPENBSD_BUGS.md` 939).
-                        assert_eq!(a[if v6 { 7 } else { 8 }], if v6 { 64 } else { 33 });
+                        // `return-rst (ttl 33)`, in either family (`docs/OPENBSD_BUGS.md` 939).
+                        assert_eq!(a[if v6 { 7 } else { 8 }], 33);
                         Rst(u32::from_be_bytes(a[off + 8..off + 12].try_into().unwrap()))
                     }
                     _ => Icmp(a[off], a[off + 1]),

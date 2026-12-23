@@ -11279,6 +11279,17 @@ mod tests {
         v
     }
 
+    /// The packet `b` that this copy sent, with the time to live `ttl` its caller asked for (0
+    /// for the default): this copy, as the C, heeds it over IPv4 alone (docs/OPENBSD_BUGS.md,
+    /// 939).
+    fn diff_with_ttl(mut b: Vec<u8>, ttl: u8) -> Vec<u8> {
+        if b[0] >> 4 == 6 && ttl != 0 {
+            assert_eq!(b[7], 64);
+            b[7] = ttl;
+        }
+        b
+    }
+
     #[test]
     fn diff_pf_tcp_options() {
         use kernel::net::pf::rule_aux as ka;
@@ -11931,7 +11942,7 @@ mod tests {
             let (mut why, mut lz_why) = (0, 0);
             let k = ks::pf_syncookie_recreate_syn(&kd, &mut why).unwrap();
             let l = lz::pf_syncookie_recreate_syn(&mut pd, &mut lz_why).unwrap();
-            let (kb, lb) = (diff_bytes(&k), diff_bytes(l));
+            let (kb, lb) = (diff_bytes(&k), diff_with_ttl(diff_bytes(l), pd.ttl));
             // pf never sets the cookie's bit for SACK: one that has it is wrong, and this copy
             // builds its option past the header's length (docs/OPENBSD_BUGS.md, 498).
             let iss = ack.wrapping_sub(1);
@@ -12271,11 +12282,12 @@ mod tests {
     /// the peers' numbers, the timeout, the packet and what pf sends are the same. A modulator
     /// that would be random is not left to choose.
     ///
-    /// Two differences. This copy, as the C, takes a reply of an af-to state for its client's
+    /// Three differences. This copy, as the C, takes a reply of an af-to state for its client's
     /// packet wherever the full TCP tracking is not reached (docs/OPENBSD_BUGS.md, 857): its
     /// state is turned round for such a packet, and must then do all that the kernel's does.
-    /// And what synproxy sends to the far side of such a state has the wrong family (856):
-    /// `DiffStates::to_far_side` says how it is to be.
+    /// What synproxy sends to the far side of such a state has the wrong family (856):
+    /// `DiffStates::to_far_side` says how it is to be. And over IPv6 a RST and the ACK that
+    /// answers a SYN of a known connection do not have the rule's `ttl` (939).
     #[test]
     fn diff_pf_test_state() {
         use kernel::net::pf::pfvar as kv;
@@ -12366,13 +12378,27 @@ mod tests {
                 let (mut lz_st, mut lz_why) = (Some(sts.lz), 0);
                 let lz = pf_test_state(&mut pd, &mut lz_st, &mut lz_why);
                 sts.lz.direction.set(dir);
-                let lz_sent = diff_sent();
+                let proxied = matches!(before, PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST);
+                let ttl = |b: &[u8]| {
+                    // What synproxy sends has the default one.
+                    let flags = b[if b[0] >> 4 == 4 { 20 } else { 40 } + 13];
+                    if flags & TH_RST != 0 || flags == TH_ACK && !proxied {
+                        33
+                    } else {
+                        0
+                    }
+                };
+                let mut lz_sent = diff_sent();
+                for (b, ..) in &mut lz_sent {
+                    let ttl = ttl(b);
+                    *b = diff_with_ttl(core::mem::take(b), ttl);
+                }
                 let (mut st, mut why) = (Some(sts.ours.clone()), 0);
                 let ours = ours_test(&mut kd, &mut st, &mut why);
                 assert_eq!((ours, why), (lz, lz_why), "{what}");
                 assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
                 answers += lz_sent.len();
-                let ours_sent = if afto && matches!(before, PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST) {
+                let ours_sent = if afto && proxied {
                     let v = sts.to_far_side(lz_sent, af);
                     crossed += v.iter().filter(|p| p.0[0] >> 4 != b[0] >> 4).count();
                     v
