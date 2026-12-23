@@ -995,7 +995,7 @@ pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Res
         NET_KEY_SADB_DUMP => {
             G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
             net_locked(|net| {
-                tdb_walk(net, rdomain, |net, tdb, _last| {
+                tdb_walk(net, rdomain, |net, tdb| {
                     pfkeyv2_sysctl_walker(net, tdb, &mut w)
                 })
             })

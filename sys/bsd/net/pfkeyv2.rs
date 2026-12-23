@@ -5097,7 +5097,7 @@ mod tests {
                         Err(Errno::EAGAIN)
                     });
                     assert_eq!(r, Ok(()));
-                    let r = ki::tdb_walk(&mut held.writer(), rdomain, |net, tdb, _| {
+                    let r = ki::tdb_walk(&mut held.writer(), rdomain, |net, tdb| {
                         ki::tdb_delete(net, tdb);
                         Ok(())
                     });

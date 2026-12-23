@@ -171,11 +171,14 @@
 //!   lifetime it had when it was first used, however long the update made it. So that request
 //!   also calls [`tdb_update_firstuse`], which the C does not have (decision 68, the same
 //!   row): what is left of the new lifetime, counted from the first use.
+//! - A lifetime's handler that waited for the net lock while a `SADB_UPDATE` armed its timeout
+//!   again does nothing: the lifetime has not run out. The C deletes the SA, or warns, all the
+//!   same (969).
 //! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
 //!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
 //!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
 //!   tables' mutex, or while somebody waits for the net lock (to let go of it then would wake
-//!   him from inside ddb): it says that they are held.
+//!   him from inside ddb): it says so.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
 //! - An SA is taken off the chains it is on, whatever its flags say since; one that
@@ -1760,7 +1763,7 @@ pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fm
         NETLOCK.try_read()
     };
     let Some(net) = w.as_ref().and_then(NetHeld::of) else {
-        return pr.write_str("net lock held\n");
+        return pr.write_str("net lock held or waited for\n");
     };
     let net = net.reader();
     let Some(g) = db_try_lock(&TDB_SADB) else {
@@ -1920,14 +1923,14 @@ pub fn ipsp_is_unspecified(addr: &SockaddrUnion) -> bool {
     }
 }
 
-/// `tdb_walk`: calls `walker` on every SA of `rdomain`, in the tables' order, with whether it is
-/// the last one, until it refuses; its answer. The walker may sleep and may delete SAs, so the
+/// `tdb_walk`: calls `walker` on every SA of `rdomain`, in the tables' order, until it refuses;
+/// its answer. The walker may sleep and may delete SAs, so the
 /// SAs are taken first, each with a reference: the exclusive net lock keeps others from adding
 /// any meanwhile.
 pub fn tdb_walk(
     net: &mut NetWriter<'_>,
     rdomain: u32,
-    mut walker: impl FnMut(&mut NetWriter<'_>, &PoolArc<Tdb>, bool) -> Result<(), Errno>,
+    mut walker: impl FnMut(&mut NetWriter<'_>, &PoolArc<Tdb>) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let count = TDB_COUNT.load(Ordering::Relaxed) as usize;
     let Some(mut tdblist) = MArray::new(M_TDB, M_WAITOK, count, |_| None::<PoolArc<Tdb>>) else {
@@ -1948,11 +1951,11 @@ pub fn tdb_walk(
     }
 
     let mut rval = Ok(());
-    for (i, slot) in tdblist[..found].iter_mut().enumerate() {
+    for slot in &mut tdblist[..found] {
         // Each reference is given back before the next SA is walked.
         let Some(tdb) = slot.take() else { continue };
         if rval.is_ok() {
-            rval = walker(net, &tdb, i + 1 == found);
+            rval = walker(net, &tdb);
         }
     }
     rval
@@ -2140,8 +2143,13 @@ fn tdb_arm(m: &mut TdbGuard<'_>, to: fn(&Tdb) -> &Timeout, func: SharedFn, secs:
 }
 
 /// The body of a lifetime's handler: `f` with the TDB `arg` names, under the exclusive net
-/// lock, then the timeout's own handle given back, unless the timeout was armed again
-/// meanwhile. The last handle may go with it, or with the caller's `arg`.
+/// lock, then the timeout's own handle given back. The last handle may go with it, or with the
+/// caller's `arg`.
+///
+/// A timeout that was armed again while its handler waited for the net lock (a `SADB_UPDATE`
+/// gave the lifetime anew) has not run out: nothing is done, and the handle is the new
+/// arming's. The C deletes the SA all the same (docs/OPENBSD_BUGS.md row 969). Whoever arms a
+/// timeout of an SA on the tables has the net lock, so the answer holds for the whole of `f`.
 fn tdb_expired(arg: &AnyArc, to: fn(&Tdb) -> &Timeout, f: impl FnOnce(&NetReader<'_>, &Tdb)) {
     let Some(tdb) = arg.downcast_ref::<Tdb>() else {
         kpanic(format_args!("tdb timeout: not a tdb"));
@@ -2150,6 +2158,9 @@ fn tdb_expired(arg: &AnyArc, to: fn(&Tdb) -> &Timeout, f: impl FnOnce(&NetReader
     let Some(net) = NetHeld::of(&w) else {
         kpanic(format_args!("tdb timeout: no net lock"));
     };
+    if to(tdb).pending() {
+        return;
+    }
     f(&net.reader(), tdb);
 
     // decrement refcount of the timeout argument
@@ -2231,33 +2242,36 @@ pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     {
         return;
     }
-    tdb_addtimeouts_firstuse(net, tdb, 0);
+    tdb_addtimeouts_firstuse(net, tdb, TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE, 0);
 }
 
 /// The lifetimes that a `SADB_UPDATE` gave `tdb` and that count from its first use, when it was
 /// used already: each runs out that long after that use, at once when that is past. One that is
 /// not used yet starts them with its first packet ([`tdb_arm_firstuse`]).
 ///
+/// `given` names those the message brought (`TDBF_FIRSTUSE`, `TDBF_SOFT_FIRSTUSE`): another one
+/// runs on as it was armed, whatever was done to the clock since.
+///
 /// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
-pub fn tdb_update_firstuse(net: &NetWriter<'_>, tdb: &Tdb) {
+pub fn tdb_update_firstuse(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
     let first = tdb.tdb_first_use.load(Ordering::Relaxed);
     if first != 0 {
         // A first use in the future (the message's, or a clock set back) counts as now.
         let used = gettime().saturating_sub(first).max(0).cast_unsigned();
-        tdb_addtimeouts_firstuse(net, tdb, used);
+        tdb_addtimeouts_firstuse(net, tdb, given, used);
     }
 }
 
-/// Starts the lifetimes counted from the SA's first use, `used` seconds ago, when
-/// `TDBF_FIRSTUSE` and `TDBF_SOFT_FIRSTUSE` say it has them.
-fn tdb_addtimeouts_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb, used: u64) {
-    if !tdb.has_flags(TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE) {
+/// Starts the lifetimes counted from the SA's first use, `used` seconds ago: those of `which`
+/// (`TDBF_FIRSTUSE`, `TDBF_SOFT_FIRSTUSE`) that its flags say it has.
+fn tdb_addtimeouts_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb, which: u32, used: u64) {
+    if !tdb.has_flags(which) {
         return;
     }
     let n = tdb.n.get(net);
     // The flags are read again under the mutex: an SA deleted meanwhile has none of them.
     let mut m = tdb.lock();
-    if m.has_flags(TDBF_FIRSTUSE) {
+    if m.has_flags(which & TDBF_FIRSTUSE) {
         tdb_arm(
             &mut m,
             |t| &t.tdb_first_tmo,
@@ -2265,7 +2279,7 @@ fn tdb_addtimeouts_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb, used: u64) 
             n.tdb_exp_first_use.saturating_sub(used),
         );
     }
-    if m.has_flags(TDBF_SOFT_FIRSTUSE) {
+    if m.has_flags(which & TDBF_SOFT_FIRSTUSE) {
         tdb_arm(
             &mut m,
             |t| &t.tdb_sfirst_tmo,
@@ -2821,7 +2835,7 @@ mod tests {
     /// The SPIs in the order `tdb_walk` shows them.
     fn dump(net: &mut NetWriter<'_>) -> Vec<u32> {
         let mut v = Vec::new();
-        tdb_walk(net, 0, |net, t, _| {
+        tdb_walk(net, 0, |net, t| {
             v.push(ntohl(t.n.get(net).tdb_spi));
             Ok(())
         })
@@ -3340,6 +3354,8 @@ mod tests {
                 tdb_addtimeouts(net, &t);
                 t
             });
+            // As the wheel runs it: off its queue first.
+            t.tdb_timer_tmo.del();
             tdb_timeout(&arg(&t));
             assert_eq!(expired(), told);
             assert!(t.has_flags(TDBF_DELETED) && !t.tdb_timer_tmo.pending());
@@ -3385,10 +3401,12 @@ mod tests {
             });
             assert_eq!(t.tdb_first_tmo.pending(), used);
             if flags & TDBF_SOFT_FIRSTUSE != 0 {
+                t.tdb_sfirst_tmo.del();
                 tdb_soft_firstuse(&arg(&t));
                 assert!(!t.has_flags(TDBF_SOFT_FIRSTUSE));
                 assert!(!t.has_flags(TDBF_DELETED), "a soft lifetime only warns");
             }
+            t.tdb_first_tmo.del();
             tdb_firstuse(&arg(&t));
             assert_eq!(expired(), told, "{flags:#x} {used}");
             assert!(t.has_flags(TDBF_DELETED));
@@ -3490,25 +3508,50 @@ mod tests {
         assert_eq!(TDB_POOL.nout(), nout);
     }
 
-    /// A handler that ends after its timeout was armed again leaves the new arming its handle.
+    /// A handler that waited for the net lock while an update armed its timeout again finds a
+    /// lifetime that has not run out (docs/OPENBSD_BUGS.md row 969).
     #[test]
-    fn a_handler_s_end_keeps_a_new_arming() {
+    fn a_lifetime_given_again_before_its_handler_runs_has_not_run_out() {
         let _t = setup();
-        net(|net| {
-            let t = put(net, 1, A, B, IPPROTO_ESP);
-            t.n.get_mut(net).tdb_soft_timeout = 100;
-            t.lock().set_flags(TDBF_SOFT_TIMER);
-            tdb_addtimeouts(net, &t);
-            t
-        });
-        let t = net(|net| gettdb(net, 0, htonl(1), &su(B), ESP)).unwrap();
-        // Pending when the handler ends: armed by a PF_KEY update meanwhile.
-        tdb_soft_timeout(&arg(&t));
-        assert!(t.tdb_stimer_tmo.pending());
-        assert_eq!(PoolArc::count(&t), 3, "ours, the tables', the new arming's");
-        net(|net| tdb_delete(net, &t));
-        assert_eq!(PoolArc::count(&t), 1);
-        expired();
+        type Life = (u32, fn(&Tdb) -> &Timeout, fn(&AnyArc));
+        let lives: [Life; 4] = [
+            (TDBF_TIMER, |t| &t.tdb_timer_tmo, tdb_timeout),
+            (TDBF_SOFT_TIMER, |t| &t.tdb_stimer_tmo, tdb_soft_timeout),
+            (TDBF_FIRSTUSE, |t| &t.tdb_first_tmo, tdb_firstuse),
+            (TDBF_SOFT_FIRSTUSE, |t| &t.tdb_sfirst_tmo, tdb_soft_firstuse),
+        ];
+        for (flag, to, handler) in lives {
+            let start = |net: &mut NetWriter<'_>, t: &PoolArc<Tdb>| {
+                tdb_addtimeouts(net, t);
+                tdb_addtimeouts_firstuse(net, t, flag, 0);
+            };
+            let t = net(|net| {
+                let t = put(net, 1, A, B, IPPROTO_ESP);
+                let n = t.n.get_mut(net);
+                (n.tdb_exp_timeout, n.tdb_soft_timeout) = (100, 100);
+                (n.tdb_exp_first_use, n.tdb_soft_first_use) = (100, 100);
+                t.tdb_first_use.store(1, Ordering::Relaxed);
+                t.lock().set_flags(flag);
+                start(net, &t);
+                t
+            });
+            // The wheel took it off and cloned its argument; then the update armed it.
+            to(&t).del();
+            let fired = arg(&t);
+            net(|net| start(net, &t));
+            handler(&fired);
+            assert_eq!(expired(), [], "{flag:#x}");
+            assert!(t.has_flags(flag) && !t.has_flags(TDBF_DELETED));
+            assert!(to(&t).pending(), "the new arming stands");
+            drop(fired);
+            assert_eq!(PoolArc::count(&t), 3, "ours, the tables', the new arming's");
+            // And runs out when its own time comes.
+            to(&t).del();
+            handler(&arg(&t));
+            assert_eq!(expired().len(), 1, "{flag:#x}");
+            net(|net| tdb_delete(net, &t));
+            assert_eq!(PoolArc::count(&t), 1);
+        }
     }
 
     /// The wheel's own run of a lifetime: the deletion frees the SA with the last handle, the
@@ -3526,6 +3569,7 @@ mod tests {
             arg(&t)
         });
         keys_dropped();
+        held.downcast_ref::<Tdb>().unwrap().tdb_timer_tmo.del();
         tdb_timeout(&held);
         assert_eq!(TDB_POOL.nout(), nout + 1);
         assert_eq!(keys_dropped(), []);
@@ -3897,7 +3941,7 @@ mod tests {
         let _t = setup();
         let nout = TDB_POOL.nout();
         net(|net| {
-            assert_eq!(tdb_walk(net, 0, |_, _, _| Err(Errno::EIO)), Ok(()));
+            assert_eq!(tdb_walk(net, 0, |_, _| Err(Errno::EIO)), Ok(()));
             for s in 1..=20 {
                 put(net, s, A, B, IPPROTO_ESP);
             }
@@ -3905,19 +3949,17 @@ mod tests {
             let far = tdb_alloc(3);
             puttdb(net, &far);
             let mut seen = Vec::new();
-            tdb_walk(net, 0, |net, t, last| {
-                seen.push((ntohl(t.n.get(net).tdb_spi), last));
+            tdb_walk(net, 0, |net, t| {
+                seen.push(ntohl(t.n.get(net).tdb_spi));
                 Ok(())
             })
             .unwrap();
-            assert_eq!(seen.iter().filter(|s| s.1).count(), 1);
-            assert!(seen[19].1);
             seen.sort_unstable();
-            assert!(seen.iter().map(|s| s.0).eq(1..=20));
+            assert!(seen.into_iter().eq(1..=20));
 
             // The first refusal ends the calls and is the answer.
             let mut calls = 0;
-            let r = tdb_walk(net, 0, |net, t, _| {
+            let r = tdb_walk(net, 0, |net, t| {
                 calls += 1;
                 tdb_delete(net, t);
                 if calls == 5 {
@@ -3929,7 +3971,7 @@ mod tests {
             assert_eq!((r, calls), (Err(Errno::EINTR), 5));
             assert_eq!(TDB_POOL.nout(), nout + 16);
             // pfkeyv2_flush_walker's.
-            tdb_walk(net, 0, |net, t, _| {
+            tdb_walk(net, 0, |net, t| {
                 tdb_delete(net, t);
                 Ok(())
             })
@@ -4085,7 +4127,7 @@ mod tests {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 let s = ask();
-                if s != "net lock held\n" || std::time::Instant::now() > end {
+                if s != "net lock held or waited for\n" || std::time::Instant::now() > end {
                     return s;
                 }
                 std::thread::yield_now();
@@ -4113,7 +4155,7 @@ mod tests {
         }
 
         // A lock that somebody has is said, not waited for, and one that was had is let go.
-        net(|_| assert_eq!(once(None, false), "net lock held\n"));
+        net(|_| assert_eq!(once(None, false), "net lock held or waited for\n"));
         // Nor is one that is only read, while somebody waits to write it.
         std::thread::scope(|s| {
             let read = NETLOCK.read();
@@ -4121,7 +4163,7 @@ mod tests {
             while !NETLOCK.has_waiters() {
                 std::thread::yield_now();
             }
-            assert_eq!(once(None, false), "net lock held\n");
+            assert_eq!(once(None, false), "net lock held or waited for\n");
             assert!(!writer.is_finished());
             drop(read);
         });

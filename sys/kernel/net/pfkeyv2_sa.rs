@@ -166,7 +166,10 @@
 //!   message it read (`import_flow`), which is only lent here.
 //!
 //! Kept as the C, though a key manager can see it: a `SADB_DUMP` cut short by a want of memory
-//! ends with the request echoed, and no error says that SAs are missing (row 783); a
+//! ends with the request echoed, and no error says that SAs are missing; nor does one say so of
+//! the messages that found the socket's receive buffer full (8,192 bytes unless `SO_RCVBUF`
+//! says more), which a reader that writes the request and only then reads loses, the one
+//! numbered 0 among them (both row 783); a
 //! `SADB_UPDATE` starts a mature SA's lifetimes counted from now again, whole, whatever it
 //! changes (row 878); one whose message says that it was used already never starts those
 //! counted from its first use (row 964); the last SPI of a range is never tried (row 879); an
@@ -219,8 +222,8 @@ use sysdefs::net::pfkeyv2::{
 use sysdefs::net::pfvar::PF_TAG_NAME_SIZE;
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP, IPPROTO_TCP};
 use sysdefs::netinet::ip_ipsp::{
-    IPSP_IPSEC_USE, SockaddrUnion, TDBF_IFACE, TDBF_INVALID, XF_AH, XF_ESP, XF_IP4, XF_IPCOMP,
-    XF_TCPSIGNATURE,
+    IPSP_IPSEC_USE, SockaddrUnion, TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_FIRSTUSE,
+    XF_AH, XF_ESP, XF_IP4, XF_IPCOMP, XF_TCPSIGNATURE,
 };
 
 use super::ipsec_hooks::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE};
@@ -695,8 +698,16 @@ pub(super) fn pfkeyv2_update<'a>(
         import_iface(net, &tdb, request);
 
         tdb_addtimeouts(net, &tdb);
-        // And those counted from the first use (docs/OPENBSD_BUGS.md row 581).
-        tdb_update_firstuse(net, &tdb);
+        // And those counted from the first use, which the message brings with the lifetime they
+        // are part of (docs/OPENBSD_BUGS.md row 581).
+        let given = [
+            (LifetimeSlot::Hard, TDBF_FIRSTUSE),
+            (LifetimeSlot::Soft, TDBF_SOFT_FIRSTUSE),
+        ]
+        .into_iter()
+        .filter(|(which, _)| request.lifetime(*which).is_some())
+        .fold(0, |given, (_, flag)| given | flag);
+        tdb_update_firstuse(net, &tdb, given);
 
         if src.is_some() || dst.is_some() {
             tdb_readdress(net, &tdb, src.as_ref(), dst.as_ref());
@@ -777,7 +788,7 @@ pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
         if satype == SADB_SATYPE_UNSPEC {
             let _ = spd_table_walk(net, rdomain, |net, ipo| pfkeyv2_policy_flush(net, ipo));
         }
-        let _ = tdb_walk(net, rdomain, |net, tdb, _last| {
+        let _ = tdb_walk(net, rdomain, |net, tdb| {
             pfkeyv2_sa_flush(net, tdb, satype);
             Ok(())
         });
@@ -810,7 +821,7 @@ pub(super) fn pfkeyv2_dump<G: ProcGlue>(
     net_locked(|net| {
         // The SA met last, sent once it is known whether another one comes.
         let mut held: Option<PoolArc<Tdb>> = None;
-        tdb_walk(net, rdomain, |net, tdb, _last| {
+        tdb_walk(net, rdomain, |net, tdb| {
             // If no satype was specified, dump all TDBs.
             let satype = msg.sadb_msg_satype;
             if satype != SADB_SATYPE_UNSPEC && tdb.n.get(net).tdb_satype != satype {
@@ -1144,7 +1155,7 @@ pub(crate) mod tests {
     pub(crate) fn spis(domain: u32) -> Vec<u32> {
         let mut v = Vec::new();
         net_locked(|net| {
-            tdb_walk(net, domain, |net, tdb, _| {
+            tdb_walk(net, domain, |net, tdb| {
                 v.push(u32::from_be(tdb.n.get(net).tdb_spi));
                 Ok(())
             })
@@ -1157,7 +1168,7 @@ pub(crate) mod tests {
     /// Every SA of `domain` deleted.
     pub(crate) fn empty(domain: u32) {
         net_locked(|net| {
-            let _ = tdb_walk(net, domain, |net, tdb, _| {
+            let _ = tdb_walk(net, domain, |net, tdb| {
                 tdb_delete(net, tdb);
                 Ok(())
             });
@@ -1967,6 +1978,11 @@ pub(crate) mod tests {
         tc::tc_setrealtimeclock(&Timespec::new(NOW - 100, 0));
         bound([0, 50], [0, 20]);
         assert_eq!(first(), (Some(50), Some(20)));
+        // An update that names no lifetime leaves them as they run, though the clock was put
+        // long past the first use since.
+        tc::tc_setrealtimeclock(&Timespec::new(NOW + 86_400, 0));
+        p.echoed(update(&p, ESP, 0x1000));
+        assert_eq!(first(), (Some(50), Some(20)));
 
         // The two that count from now, and an update that names no lifetime, as iked's of an
         // address: whole again.
@@ -2426,7 +2442,7 @@ pub(crate) mod tests {
     fn walked() -> Vec<u32> {
         let mut v = Vec::new();
         net_locked(|net| {
-            tdb_walk(net, 0, |net, tdb, _| {
+            tdb_walk(net, 0, |net, tdb| {
                 v.push(u32::from_be(tdb.n.get(net).tdb_spi));
                 Ok(())
             })
@@ -2527,7 +2543,7 @@ pub(crate) mod tests {
 
         // An SA that cannot be told ends the dump with its error.
         net_locked(|net| {
-            tdb_walk(net, 0, |net, tdb, _| {
+            tdb_walk(net, 0, |net, tdb| {
                 tdb.n.get_mut(net).tdb_filter.set_sen_type(77);
                 Ok(())
             })
@@ -2555,9 +2571,7 @@ pub(crate) mod tests {
                 w_satype,
             };
             let r = net_locked(|net| {
-                tdb_walk(net, 0, |net, tdb, _| {
-                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
-                })
+                tdb_walk(net, 0, |net, tdb| pfkeyv2_sysctl_walker(net, tdb, &mut w))
             });
             (r, w.w_where, w.w_len)
         };
