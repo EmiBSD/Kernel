@@ -2523,7 +2523,7 @@ mod tests {
             let (_g, p, mp) = setup_root(256);
             let w = races::World::new(p, mp);
             races::check_all(&w, true);
-            races::check_mount_point(&w);
+            races::check_mount_point(&w, Errno::EINVAL);
             races::check_cycle(&w, races::ufs_dotdot);
             unmount_root(p, mp);
             fsck();

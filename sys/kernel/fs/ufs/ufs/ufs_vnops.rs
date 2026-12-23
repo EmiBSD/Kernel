@@ -2665,7 +2665,7 @@ mod tests {
         let mp = testffs::mount_root(p, 0);
         let w = races::World::new(p, mp);
         races::check_all(&w, true);
-        races::check_mount_point(&w);
+        races::check_mount_point(&w, Errno::EINVAL);
         races::check_cycle(&w, races::ufs_dotdot);
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);

@@ -3219,9 +3219,9 @@ mod tests {
             };
             for params in [mkfat::FAT16_4M, mkfat::FAT32_1M] {
                 let (_g, p, mp) = setup_root(Image::new(params).finish());
-                let w = races::World::across(p, mp);
+                let w = races::World::across(p, mp, false);
                 races::check_all(&w, false);
-                races::check_mount_point(&w);
+                races::check_mount_point(&w, Errno::EINVAL);
                 races::check_cycle(&w, dotdot);
                 unmount_root(p, mp);
             }

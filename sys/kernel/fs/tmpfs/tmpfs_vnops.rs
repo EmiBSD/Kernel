@@ -121,6 +121,16 @@
 //!   `KASSERT(fvp != tvp)` (tmpfs_vnops.c:2518) stops a `DIAGNOSTIC` kernel after the branch
 //!   made for that case (`:1476-1494`) has done its work (docs/OPENBSD_BUGS.md, row 968). What
 //!   is purged is the same: the node is no directory there.
+//! - A rename across directories holds the mount's rename lock (`vfs_rename_enter`) from
+//!   before [`tmpfs_rename_genealogy`] to [`tmpfs_rename_exit`], where the C has its
+//!   `tm_rename_lock` under `#if 0`: without it two such renames can each move a directory
+//!   below the other, and the next genealogy never ends (docs/OPENBSD_BUGS.md, row 1019).
+//! - The two names' nodes are locked in an order: a directory before a file, and two files by
+//!   their addresses ([`tmpfs_rename_vnodes`]); a file, only after both directories. The C
+//!   locks the source's before the target's in one directory, and in two the first
+//!   directory's node before the second directory. A file may have names in both, so a lookup
+//!   of one of them, or another rename, can hold what this one waits for and wait for what it
+//!   holds (row 1034).
 //! - `tmpfs_strategy`, `tmpfs_ioctl` and `tmpfs_bwrite` take no arguments (LZ's).
 //!
 //! ## Redesign
@@ -175,7 +185,7 @@ use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::cache::{cache_enter, cache_lookup, cache_purge};
 use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
-use crate::fs::mount::Mount;
+use crate::fs::mount::{Mount, RenameGuard, vfs_rename_enter};
 use crate::fs::namei::{
     CREATE, DELETE, HASBUF, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, MAXPATHLEN, PDIRUNLOCK,
     RENAME, SAVENAME,
@@ -234,6 +244,8 @@ struct RenameEntered<G: ProcGlue> {
     tde: Option<TmpfsDirentRef<G>>,
     /// The target vnode, locked and referenced, when the target exists.
     tvp: Option<&'static Vnode<G>>,
+    /// The mount's rename lock, for two directories.
+    moving: Option<RenameGuard<G>>,
 }
 
 /// What `tmpfs_rename_lock` looked up and locked: the C's `*a_dirent_ret`, `*a_vp_ret`,
@@ -1299,7 +1311,13 @@ fn tmpfs_sane_rename<G: ProcGlue>(
 
     let error: Result<(), Errno> = 'out_unlocked: {
         // Lock and look up everything. GCC is not very clever.
-        let RenameEntered { fde, fvp, tde, tvp } = match tmpfs_rename_enter(
+        let RenameEntered {
+            fde,
+            fvp,
+            tde,
+            tvp,
+            moving,
+        } = match tmpfs_rename_enter(
             mount, &tmpfs, cred, p, fdvp, &fdnode, fcnp, tdvp, &tdnode, tcnp,
         ) {
             Ok(entered) => entered,
@@ -1415,7 +1433,7 @@ fn tmpfs_sane_rename<G: ProcGlue>(
         };
 
         // out_locked:
-        tmpfs_rename_exit(fdvp, fvp, tdvp, tvp);
+        tmpfs_rename_exit(fdvp, fvp, tdvp, tvp, moving);
         error
     };
 
@@ -1478,7 +1496,9 @@ fn tmpfs_rename_enter<G: ProcGlue>(
         tmpfs_rename_enter_separate(mount, cred, p, fdvp, fdnode, fcnp, tdvp, tdnode, tcnp)?
     };
 
-    let RenameEntered { fde, fvp, tde, tvp } = &entered;
+    let RenameEntered {
+        fde, fvp, tde, tvp, ..
+    } = &entered;
     kassert!(tde.is_none() == tvp.is_none());
     kassert!(tde.as_ref().is_none_or(|tde| !tde.td_node_is_none()));
     kassert!(
@@ -1512,94 +1532,41 @@ fn tmpfs_rename_enter_common<G: ProcGlue>(
     fcnp: &Cn<'_, G>,
     tcnp: &Cn<'_, G>,
 ) -> Result<RenameEntered<G>, Errno> {
-    tmpfs_rename_lock_directory(dvp, dnode)?; // fail0
-
-    let parent = dnode.dir().tn_parent.get();
-    let entered: Result<RenameEntered<G>, Errno> = 'fail1: {
-        // Did we lose a race with mount?
-        if dvp.mountedhere().is_some() {
-            break 'fail1 Err(Errno::EBUSY);
-        }
-
-        // Make sure the caller may read the directory.
-        if let Err(e) = vop_access(dvp, VEXEC, cred, p) {
-            break 'fail1 Err(e);
-        }
-
-        // The order in which we lock the source and target nodes is irrelevant because
-        // there can only be one rename on this directory in flight at a time, and we have
-        // it locked.
-
-        let Some(fde) = tmpfs_dir_lookup(dnode, fcnp) else {
-            break 'fail1 Err(Errno::ENOENT);
-        };
-
-        let fnode = fde.node();
-        // We ruled out `.' earlier.
-        kassert!(!TmpfsNodeRef::ptr_eq(&fnode, dnode));
-        // We ruled out `..' earlier.
-        kassert!(!is_node(&fnode, parent.as_ref()));
-        let nlock = fnode.tn_nlock.write();
-        let fvp = match tmpfs_vnode_get(mount, &fnode, nlock) {
-            Ok(fvp) => fvp,
-            Err(e) => break 'fail1 Err(e),
-        };
-        kassert!(vop_islocked(fvp) == LK_EXCLUSIVE);
-        kassert!(!ptr::eq(fvp, dvp));
-        kassert!(same(fvp.mount(), Some(mount)));
-
-        let entered: Result<RenameEntered<G>, Errno> = 'fail2: {
-            // Refuse to rename a mount point.
-            if fvp.vtype() == VDIR && fvp.mountedhere().is_some() {
-                break 'fail2 Err(Errno::EBUSY);
-            }
-
+    // The order in which we lock two directories below this one is irrelevant because there
+    // can only be one rename on this directory in flight at a time, and we have it locked.
+    let fde = tmpfs_rename_lock_name(cred, p, dvp, dnode, fcnp)?;
+    let vps = match &fde {
+        // The source: rename needs one.
+        None => Err(Errno::ENOENT),
+        Some(fde) => {
             let tde = tmpfs_dir_lookup(dnode, tcnp);
-            let tvp = match &tde {
-                None => None,
-                Some(tde) => {
-                    let tnode = tde.node();
-                    // We ruled out `.' earlier.
-                    kassert!(!TmpfsNodeRef::ptr_eq(&tnode, dnode));
-                    // We ruled out `..' earlier.
-                    kassert!(!is_node(&tnode, parent.as_ref()));
-                    let tvp = if TmpfsNodeRef::ptr_eq(&tnode, &fnode) {
-                        vref(fvp);
-                        fvp
-                    } else {
-                        let nlock = tnode.tn_nlock.write();
-                        let tvp = match tmpfs_vnode_get(mount, &tnode, nlock) {
-                            Ok(tvp) => tvp,
-                            Err(e) => break 'fail2 Err(e),
-                        };
-                        kassert!(same(tvp.mount(), Some(mount)));
-                        // Refuse to rename over a mount point.
-                        if tvp.vtype() == VDIR && tvp.mountedhere().is_some() {
-                            // fail3: tvp is not fvp here.
-                            vput(tvp);
-                            break 'fail2 Err(Errno::EBUSY);
-                        }
-                        tvp
-                    };
-                    kassert!(vop_islocked(tvp) == LK_EXCLUSIVE);
-                    Some(tvp)
-                }
-            };
-            kassert!(!same(tvp, Some(dvp)));
-
-            Ok(RenameEntered { fde, fvp, tde, tvp })
-        };
-        if entered.is_err() {
-            // fail2:
-            vput(fvp);
+            // We ruled out `.' and `..' earlier.
+            kassert!(tde.as_ref().is_none_or(|tde| !tde.td_node_is(dnode)));
+            let tnode = tde.as_ref().map(|tde| tde.node());
+            tmpfs_rename_vnodes(mount, Some(&fde.node()), tnode.as_ref()).map(|vps| (vps, tde))
         }
-        entered
     };
-    if entered.is_err() {
-        // fail1:
-        let _ = vop_unlock(dvp);
+    match (fde, vps) {
+        (Some(fde), Ok(((Some(fvp), tvp), tde))) => {
+            kassert!(!ptr::eq(fvp, dvp));
+            kassert!(!same(tvp, Some(dvp)));
+            Ok(RenameEntered {
+                fde,
+                fvp,
+                tde,
+                tvp,
+                moving: None,
+            })
+        }
+        (_, vps) => {
+            // fail1:
+            let _ = vop_unlock(dvp);
+            match vps {
+                Err(e) => Err(e),
+                Ok(_) => kpanic(format_args!("tmpfs_rename_enter_common: no source")),
+            }
+        }
     }
-    entered
 }
 
 /// `tmpfs_rename_enter_separate`: lock and look up with separate source and target
@@ -1622,7 +1589,7 @@ fn tmpfs_rename_enter_separate<G: ProcGlue>(
     kassert!(!ptr::eq(fdvp, tdvp));
     kassert!(!TmpfsNodeRef::ptr_eq(fdnode, tdnode));
 
-    // #if 0 XXX: mutex_enter(&tmpfs->tm_rename_lock);
+    let moving = Some(vfs_rename_enter(mount, || ()));
 
     let intermediate_node = tmpfs_rename_genealogy(fdnode, tdnode)?;
 
@@ -1660,13 +1627,17 @@ fn tmpfs_rename_enter_separate<G: ProcGlue>(
         .as_ref()
         .is_some_and(|i| fde.td_node_is(i))
     {
-        tmpfs_rename_exit(fdvp, fvp, tdvp, tvp);
+        tmpfs_rename_exit(fdvp, fvp, tdvp, tvp, moving);
         return Err(Errno::EINVAL);
     }
 
-    Ok(RenameEntered { fde, fvp, tde, tvp })
-
-    // fail: #if 0 XXX: mutex_exit(&tmpfs->tm_rename_lock);
+    Ok(RenameEntered {
+        fde,
+        fvp,
+        tde,
+        tvp,
+        moving,
+    })
 }
 
 /// `tmpfs_rename_exit`: unlock everything we locked for rename.
@@ -1675,12 +1646,14 @@ fn tmpfs_rename_enter_separate<G: ProcGlue>(
 ///
 /// On entry, everything is locked, and `fvp` and `tvp` referenced.
 ///
-/// On exit, everything is unlocked, and `fvp` and `tvp` are released.
+/// On exit, everything is unlocked, the rename lock (`moving`) last, and `fvp` and `tvp` are
+/// released.
 fn tmpfs_rename_exit<G: ProcGlue>(
     fdvp: &'static Vnode<G>,
     fvp: &'static Vnode<G>,
     tdvp: &'static Vnode<G>,
     tvp: Option<&'static Vnode<G>>,
+    moving: Option<RenameGuard<G>>,
 ) {
     kassert!(!ptr::eq(fdvp, fvp));
     kassert!(!same(Some(fdvp), tvp));
@@ -1704,7 +1677,7 @@ fn tmpfs_rename_exit<G: ProcGlue>(
         let _ = vop_unlock(fdvp);
     }
 
-    // #if 0 XXX: if (fdvp != tdvp) mutex_exit(&tmpfs->tm_rename_lock);
+    drop(moving);
 }
 
 /// `tmpfs_rename_lock_directory`: lock a directory, but fail if it has been rmdir'd.
@@ -1784,7 +1757,9 @@ fn tmpfs_rename_genealogy<G: ProcGlue>(
 /// lock nodes a and b. Do a first and then b. Directory b may not be an ancestor of
 /// directory a, although directory a may be an ancestor of directory b. Fail with
 /// `overlap_error` if node a is directory b. Neither componentname may be `.` or `..`.
-/// Each side is the C's `(x_dvp, x_dnode, x_cnp, x_missing_ok)`.
+/// Each side is the C's `(x_dvp, x_dnode, x_cnp, x_missing_ok)`. Node a is locked before
+/// directory b when it is a directory, which may be above b; a file waits until both
+/// directories are locked, since it may have a name in b as well.
 ///
 /// `a_dvp` and `b_dvp` must be referenced.
 ///
@@ -1819,161 +1794,171 @@ fn tmpfs_rename_lock<G: ProcGlue>(
     kassert!(b_dnode.tn_type == VDIR);
     kassert!(a_missing_ok != b_missing_ok);
 
-    tmpfs_rename_lock_directory(a_dvp, a_dnode)?; // fail0
+    let a_dirent = tmpfs_rename_lock_name(cred, p, a_dvp, a_dnode, a_cnp)?;
+    let a_node = a_dirent.as_ref().map(|de| de.node());
 
     let locked: Result<RenameLocked<G>, Errno> = 'fail1: {
-        // Did we lose a race with mount?
-        if a_dvp.mountedhere().is_some() {
-            break 'fail1 Err(Errno::EBUSY);
-        }
-
-        // Make sure the caller may read the directory.
-        if let Err(e) = vop_access(a_dvp, VEXEC, cred, p) {
-            break 'fail1 Err(e);
-        }
-
-        let a_dirent = tmpfs_dir_lookup(a_dnode, a_cnp);
-        let a_node = a_dirent.as_ref().map(|de| de.node());
-        let a_vp = match &a_node {
-            Some(a_node) => {
-                // We ruled out `.' earlier.
-                kassert!(!TmpfsNodeRef::ptr_eq(a_node, a_dnode));
-                // We ruled out `..' earlier.
-                kassert!(!a_dnode.dir().tn_parent.points_to(a_node));
-                if TmpfsNodeRef::ptr_eq(a_node, b_dnode) {
-                    break 'fail1 Err(overlap_error);
-                }
-                let nlock = a_node.tn_nlock.write();
-                let a_vp = match tmpfs_vnode_get(mount, a_node, nlock) {
-                    Ok(a_vp) => a_vp,
-                    Err(e) => break 'fail1 Err(e),
-                };
-                kassert!(same(a_vp.mount(), Some(mount)));
-                // Refuse to rename (over) a mount point.
-                if a_vp.vtype() == VDIR && a_vp.mountedhere().is_some() {
-                    // fail2:
-                    kassert!(vop_islocked(a_vp) == LK_EXCLUSIVE);
-                    vput(a_vp);
-                    break 'fail1 Err(Errno::EBUSY);
-                }
-                Some(a_vp)
-            }
+        let a_dir = match &a_node {
             None if !a_missing_ok => break 'fail1 Err(Errno::ENOENT),
-            None => None,
+            Some(a_node) if TmpfsNodeRef::ptr_eq(a_node, b_dnode) => {
+                break 'fail1 Err(overlap_error);
+            }
+            Some(a_node) if a_node.tn_type == VDIR => match tmpfs_rename_vnode(mount, a_node) {
+                Ok(a_vp) => Some(a_vp),
+                Err(e) => break 'fail1 Err(e),
+            },
+            _ => None,
         };
-        kassert!(!same(a_vp, Some(a_dvp)));
-        kassert!(!same(a_vp, Some(b_dvp)));
 
         let locked: Result<RenameLocked<G>, Errno> = 'fail2: {
-            if let Err(e) = tmpfs_rename_lock_directory(b_dvp, b_dnode) {
-                break 'fail2 Err(e);
-            }
-
-            let locked: Result<RenameLocked<G>, Errno> = 'fail3: {
-                // Did we lose a race with mount?
-                if b_dvp.mountedhere().is_some() {
-                    break 'fail3 Err(Errno::EBUSY);
-                }
-
-                // Make sure the caller may read the directory.
-                if let Err(e) = vop_access(b_dvp, VEXEC, cred, p) {
-                    break 'fail3 Err(e);
-                }
-
-                let b_dirent = tmpfs_dir_lookup(b_dnode, b_cnp);
-                let b_vp = match &b_dirent {
-                    Some(b_de) => {
-                        let b_node = b_de.node();
-                        // We ruled out `.' earlier.
-                        kassert!(!TmpfsNodeRef::ptr_eq(&b_node, b_dnode));
-                        // We ruled out `..' earlier.
-                        kassert!(!b_dnode.dir().tn_parent.points_to(&b_node));
-                        // b is not an ancestor of a.
-                        kassert!(!TmpfsNodeRef::ptr_eq(&b_node, a_dnode));
-                        // But the source and target nodes might be the same.
-                        if is_node(&b_node, a_node.as_ref()) {
-                            // a_dirent names the node, which tmpfs_vnode_get gave a vnode.
-                            let Some(a_vp) = a_vp else {
-                                kpanic(format_args!("tmpfs_rename_lock: no vnode for a"));
-                            };
-                            vref(a_vp);
-                            Some(a_vp)
-                        } else {
-                            let nlock = b_node.tn_nlock.write();
-                            let b_vp = match tmpfs_vnode_get(mount, &b_node, nlock) {
-                                Ok(b_vp) => b_vp,
-                                Err(e) => break 'fail3 Err(e),
-                            };
-                            kassert!(same(b_vp.mount(), Some(mount)));
-                            kassert!(!same(a_vp, Some(b_vp)));
-                            // Refuse to rename (over) a mount point.
-                            if b_vp.vtype() == VDIR && b_vp.mountedhere().is_some() {
-                                // fail4: b_vp is not a_vp here.
-                                kassert!(vop_islocked(b_vp) == LK_EXCLUSIVE);
-                                vput(b_vp);
-                                break 'fail3 Err(Errno::EBUSY);
-                            }
-                            Some(b_vp)
-                        }
-                    }
-                    None if !b_missing_ok => break 'fail3 Err(Errno::ENOENT),
-                    None => None,
-                };
-                kassert!(!same(b_vp, Some(a_dvp)));
-                kassert!(!same(b_vp, Some(b_dvp)));
-
-                kassert!(vop_islocked(a_dvp) == LK_EXCLUSIVE);
-                kassert!(vop_islocked(b_dvp) == LK_EXCLUSIVE);
-                kassert!(a_missing_ok || a_dirent.is_some());
-                kassert!(b_missing_ok || b_dirent.is_some());
-                kassert!(
-                    a_dirent
-                        .as_ref()
-                        .is_none_or(|de| same(de.node().vnode(), a_vp))
-                );
-                kassert!(
-                    b_dirent
-                        .as_ref()
-                        .is_none_or(|de| same(de.node().vnode(), b_vp))
-                );
-                kassert!(a_vp.is_none_or(|vp| vop_islocked(vp) == LK_EXCLUSIVE));
-                kassert!(b_vp.is_none_or(|vp| vop_islocked(vp) == LK_EXCLUSIVE));
-
-                Ok(RenameLocked {
-                    a_dirent,
-                    a_vp,
-                    b_dirent,
-                    b_vp,
-                })
+            let b_dirent = match tmpfs_rename_lock_name(cred, p, b_dvp, b_dnode, b_cnp) {
+                Ok(b_dirent) => b_dirent,
+                Err(e) => break 'fail2 Err(e),
             };
-            if locked.is_err() {
-                // fail3:
-                kassert!(vop_islocked(b_dvp) == LK_EXCLUSIVE);
-                let _ = vop_unlock(b_dvp);
+            let b_node = b_dirent.as_ref().map(|de| de.node());
+            // b is not an ancestor of a.
+            kassert!(!is_node(a_dnode, b_node.as_ref()));
+
+            let vps = match (a_dir, &b_node) {
+                (_, None) if !b_missing_ok => Err(Errno::ENOENT),
+                (None, _) => tmpfs_rename_vnodes(mount, a_node.as_ref(), b_node.as_ref()),
+                (Some(_), None) => Ok((a_dir, None)),
+                // The source and target nodes might be the same.
+                (Some(a_vp), Some(b_node)) if is_node(b_node, a_node.as_ref()) => {
+                    vref(a_vp);
+                    Ok((a_dir, a_dir))
+                }
+                (Some(_), Some(b_node)) => {
+                    tmpfs_rename_vnode(mount, b_node).map(|b_vp| (a_dir, Some(b_vp)))
+                }
+            };
+            match vps {
+                Ok((a_vp, b_vp)) => {
+                    kassert!(!same(a_vp, Some(a_dvp)) && !same(a_vp, Some(b_dvp)));
+                    kassert!(b_vp.is_none_or(|vp| !ptr::eq(vp, a_dvp) && !ptr::eq(vp, b_dvp)));
+                    kassert!(vop_islocked(a_dvp) == LK_EXCLUSIVE);
+                    kassert!(vop_islocked(b_dvp) == LK_EXCLUSIVE);
+                    Ok(RenameLocked {
+                        a_dirent,
+                        a_vp,
+                        b_dirent,
+                        b_vp,
+                    })
+                }
+                Err(e) => {
+                    // fail3:
+                    let _ = vop_unlock(b_dvp);
+                    Err(e)
+                }
             }
-            locked
         };
         if locked.is_err()
-            && let Some(a_vp) = a_vp
+            && let Some(a_vp) = a_dir
         {
             // fail2:
-            kassert!(vop_islocked(a_vp) == LK_EXCLUSIVE);
             vput(a_vp);
         }
         locked
     };
     if locked.is_err() {
         // fail1:
-        kassert!(vop_islocked(a_dvp) == LK_EXCLUSIVE);
         let _ = vop_unlock(a_dvp);
     }
 
     // fail0:
     // KASSERT(VOP_ISLOCKED(a_dvp) != LK_EXCLUSIVE);
     // KASSERT(VOP_ISLOCKED(b_dvp) != LK_EXCLUSIVE);
-    // KASSERT((a_vp == NULL) || (VOP_ISLOCKED(a_vp) != LK_EXCLUSIVE));
-    // KASSERT((b_vp == NULL) || (VOP_ISLOCKED(b_vp) != LK_EXCLUSIVE));
     locked
+}
+
+/// Locks the directory `dvp` for a rename, unless it was removed or something was mounted on
+/// it meanwhile or the caller may not read it, and looks `cnp`, neither `.` nor `..`, up in it.
+/// On failure it is unlocked; a name that is not there is `None` and no failure.
+fn tmpfs_rename_lock_name<G: ProcGlue>(
+    cred: Cred<'_>,
+    p: &Thread<G>,
+    dvp: &'static Vnode<G>,
+    dnode: &TmpfsNodeRef<G>,
+    cnp: &Cn<'_, G>,
+) -> Result<Option<TmpfsDirentRef<G>>, Errno> {
+    tmpfs_rename_lock_directory(dvp, dnode)?;
+
+    // Did we lose a race with mount?
+    let checked = if dvp.mountedhere().is_some() {
+        Err(Errno::EBUSY)
+    } else {
+        // Make sure the caller may read the directory.
+        vop_access(dvp, VEXEC, cred, p)
+    };
+    if let Err(e) = checked {
+        let _ = vop_unlock(dvp);
+        return Err(e);
+    }
+
+    let dirent = tmpfs_dir_lookup(dnode, cnp);
+    if let Some(de) = &dirent {
+        // We ruled out `.' and `..' earlier.
+        kassert!(!de.td_node_is(dnode));
+        kassert!(!dnode.dir().tn_parent.points_to(&de.node()));
+    }
+    Ok(dirent)
+}
+
+/// The vnode of `node`, which a name of a locked directory has, locked and referenced; `EBUSY`
+/// when something is mounted on it, which refuses to be renamed and renamed over.
+fn tmpfs_rename_vnode<G: ProcGlue>(
+    mount: &'static Mount<G>,
+    node: &TmpfsNodeRef<G>,
+) -> Result<&'static Vnode<G>, Errno> {
+    let vp = tmpfs_vnode_get(mount, node, node.tn_nlock.write())?;
+    kassert!(vop_islocked(vp) == LK_EXCLUSIVE);
+    kassert!(same(vp.mount(), Some(mount)));
+    if vp.vtype() == VDIR && vp.mountedhere().is_some() {
+        vput(vp);
+        return Err(Errno::EBUSY);
+    }
+    Ok(vp)
+}
+
+/// [`tmpfs_rename_vnode`] of the nodes of a rename's two names, whose directories are locked:
+/// a directory before a file, which may have another name in it, and two files by their
+/// addresses, since another rename may be locking the same two. One node under both names is
+/// locked once and referenced twice. On failure neither is locked.
+#[allow(
+    clippy::type_complexity,
+    reason = "the vnode of each node, in the arguments' order"
+)]
+fn tmpfs_rename_vnodes<G: ProcGlue>(
+    mount: &'static Mount<G>,
+    a: Option<&TmpfsNodeRef<G>>,
+    b: Option<&TmpfsNodeRef<G>>,
+) -> Result<(Option<&'static Vnode<G>>, Option<&'static Vnode<G>>), Errno> {
+    let (Some(a_node), Some(b_node)) = (a, b) else {
+        let vp = a.or(b).map(|node| tmpfs_rename_vnode(mount, node));
+        let vp = vp.transpose()?;
+        return Ok(if a.is_some() { (vp, None) } else { (None, vp) });
+    };
+    if TmpfsNodeRef::ptr_eq(a_node, b_node) {
+        let vp = tmpfs_rename_vnode(mount, a_node)?;
+        vref(vp);
+        return Ok((Some(vp), Some(vp)));
+    }
+    let key = |node: &TmpfsNodeRef<G>| (node.tn_type != VDIR, PoolArc::as_ptr(node).addr());
+    let swap = key(b_node) < key(a_node);
+    let (first, second) = if swap {
+        (b_node, a_node)
+    } else {
+        (a_node, b_node)
+    };
+    let first = tmpfs_rename_vnode(mount, first)?;
+    match tmpfs_rename_vnode(mount, second) {
+        Ok(second) if swap => Ok((Some(second), Some(first))),
+        Ok(second) => Ok((Some(first), Some(second))),
+        Err(e) => {
+            vput(first);
+            Err(e)
+        }
+    }
 }
 
 /// `tmpfs_rename_attachdetach`: shuffle the directory entries to move `fvp` from the
@@ -3118,6 +3103,18 @@ mod tests {
         sys_rename(p, c("/e"), c2("/f")).expect("rename");
         assert_eq!(names(p, b"/"), [&b"."[..], b"..", b"d2", b"f"]);
         assert_eq!(stat(p, b"/").expect("stat /").va_nlink, 4);
+    }
+
+    /// Renames against another process's calls: what ffs's answer (`ufs_vnops.rs`), and no
+    /// node of the run left behind.
+    #[test]
+    fn a_rename_and_another_process_s_calls_leave_a_whole_tree() {
+        use crate::fs::testfs::races;
+        let (_g, p, mp) = setup_root();
+        let w = races::World::across(p, mp, true);
+        races::check_all(&w, false);
+        races::check_mount_point(&w, Errno::EXDEV);
+        crate::fs::ufs::ffs::testffs::unmount_root(p, mp);
     }
 
     /// Rename's `fvp == tvp` branch (the C's tmpfs_vnops.c:1478-1494), which rename(2) never

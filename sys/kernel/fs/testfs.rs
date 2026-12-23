@@ -2239,10 +2239,10 @@ pub(crate) mod races {
             World::made(p, mp, true, false)
         }
 
-        /// [`World::new`] of a msdosfs: it has no link counts, and its renames lock both
-        /// directories.
-        pub(crate) fn across(p: P, mp: &'static Mount<TestGlue>) -> Self {
-            World::made(p, mp, false, true)
+        /// [`World::new`] of a file system whose renames lock both directories, and which has
+        /// link counts or not (msdosfs).
+        pub(crate) fn across(p: P, mp: &'static Mount<TestGlue>, links: bool) -> Self {
+            World::made(p, mp, links, true)
         }
 
         fn made(p: P, mp: &'static Mount<TestGlue>, links: bool, both: bool) -> Self {
@@ -2623,12 +2623,12 @@ pub(crate) mod races {
     }
 
     /// The root of a file system mounted in the source's directory is no name of that
-    /// directory's file system: `EINVAL` (row 1020), with everything given back.
-    pub(crate) fn check_mount_point(w: &World) {
+    /// directory's file system: `error` (row 1020), with everything given back.
+    pub(crate) fn check_mount_point(w: &World, error: Errno) {
         let p = w.p;
         assert_eq!(Mkdir("/m").run(p, 0), Ok(()));
         let mp = mount_on(node(p, "/m", NOFOLLOW).unwrap());
-        assert_eq!(Rename("/m", "/m/a/x").run(p, 0), Err(Errno::EINVAL));
+        assert_eq!(Rename("/m", "/m/a/x").run(p, 0), Err(error));
         vfs_busy(mp, VB_WRITE | VB_WAIT).unwrap();
         dounmount(mp, 0, p).unwrap();
         assert_eq!(Rmdir("/m").run(p, 0), Ok(()));
