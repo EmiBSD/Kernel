@@ -1285,7 +1285,9 @@ fn parse_extension(msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Refusal> {
             // `sadb_supported_len - 1` algorithms: the extension's 8-byte units after its
             // 8-byte header, each a `struct sadb_alg` of 8 bytes.
             for alg in ext[size_of::<SadbSupported>()..]
-                .chunks_exact(size_of::<SadbAlg>())
+                .as_chunks::<{ size_of::<SadbAlg>() }>()
+                .0
+                .iter()
                 .filter_map(|a| pod::at::<SadbAlg>(a, 0))
             {
                 if alg.sadb_alg_id > max_alg {

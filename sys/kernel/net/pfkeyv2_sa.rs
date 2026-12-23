@@ -769,7 +769,7 @@ pub(super) fn pfkeyv2_update<'a>(
         // The destination, the SPI and the protocol name one SA (docs/OPENBSD_BUGS.md row 785).
         if let Some(dst) = &dst
             && gettdb(net, rdomain, n.tdb_spi, dst, n.tdb_sproto)
-                .is_some_and(|there| !core::ptr::eq(&*there, &*tdb))
+                .is_some_and(|there| !core::ptr::eq(&raw const *there, &raw const *tdb))
         {
             return Err(Errno::EEXIST);
         }
