@@ -955,10 +955,11 @@ impl SaWords {
         }
     }
 
-    /// A copy of the socket address the words hold: its `sa_len` bytes cut at `cap`, the size of the image stored (`size_of` of the
-    /// family's `sockaddr`, taken between 2 and [`SA_READ_MAX`]), and its two header bytes
-    /// whatever `sa_len` says. Atomic loads only: a copy racing a store may mix two images
-    /// word by word (the type's docs), never read past the storage.
+    /// A copy of the socket address the words hold: its `sa_len` bytes cut at `cap`, the size of
+    /// the image stored (`size_of` of the family's `sockaddr`, taken between 2 and
+    /// [`SA_READ_MAX`]), and its two header bytes whatever `sa_len` says. Atomic loads only: a
+    /// copy racing a store may mix two images word by word (the type's docs), never read past
+    /// the storage.
     #[inline]
     pub fn read(&self, cap: usize) -> SaBytes {
         let cap = cap.clamp(2, SA_READ_MAX);

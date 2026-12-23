@@ -54,8 +54,9 @@
 //! Upstream: sys/sys/socketvar.h @ 3ce1f3f79392
 //!
 //! `bsd`'s pf, pcb adapters and tests (its protocols until N8.7: pfkey's was the last) reach the
-//! kernel's socket through this adapter: the types and constants re-exported, the header's inline functions
-//! over the kernel's, and the `&'static Socket` LZ's code keeps ([`as_static`]).
+//! kernel's socket through this adapter: the types and constants re-exported, the header's
+//! inline functions over the kernel's, and the `&'static Socket` LZ's code keeps
+//! ([`as_static`]).
 //!
 //! ## Deviations
 //! - A [`Socket`] `bsd` holds by `&'static` is counted by its holder, as the C's convention

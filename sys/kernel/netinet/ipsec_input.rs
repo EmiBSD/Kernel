@@ -242,7 +242,8 @@ pub static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
 /// \[a\] `ipcomp_enable`: IPComp allowed, not by default (`net.inet.ipcomp.enable`).
 pub static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
 
-/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds (`net.inet.ip.ipsec-invalid-life`).
+/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds
+/// (`net.inet.ip.ipsec-invalid-life`).
 pub static IPSEC_KEEP_INVALID: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
 
 /// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds

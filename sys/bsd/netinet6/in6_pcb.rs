@@ -304,7 +304,7 @@ pub(crate) mod tests {
     }
 
     /// A data-only raw IPv6 row of the inet6 domain for these tests, by their row and not by
-    /// an index of `INET6SW` (N6.6b0); a raw row (`pr_rip`, N6.6b1), its sockets held by a
+    /// an index of a table (N6.6b0); a raw row (`pr_rip`, N6.6b1), its sockets held by a
     /// witness as every internet socket's.
     static RAW6_ROW: crate::sys::protosw::Protosw = crate::sys::protosw::Protosw {
         pr_type: SOCK_RAW as i16,

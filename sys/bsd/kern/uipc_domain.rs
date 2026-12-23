@@ -60,9 +60,10 @@
 //! calling the table's entry with the C's arguments; a NULL entry answers what the C's
 //! `pru_*` wrapper answers (`EOPNOTSUPP`, 0), and an entry the C calls unchecked is
 //! `panic(9)` when NULL, as the C's call through NULL. A raw row (`pr_rip`: pfsync's, the last
-//! row of `bsd` since N8.7, whose C entry names `rip_usrreqs` and `rip_ctloutput`) answers `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family
-//! (N6.6b1, D-2: its sockets are the kernel's, held by a witness). [`NET_DOMAINS`] is the kernel's
-//! `domains[]` (the UNIX domain is the kernel's own), which [`domaininit`] hands over.
+//! row of `bsd` since N8.7, whose C entry names `rip_usrreqs` and `rip_ctloutput`) answers
+//! `usrreqs`, `legacy` and `ctloutput` with the kernel's raw IP of its family (N6.6b1, D-2: its
+//! sockets are the kernel's, held by a witness). [`NET_DOMAINS`] is the kernel's `domains[]`
+//! (the UNIX domain is the kernel's own), which [`domaininit`] hands over.
 //!
 //! ## Deviations
 //! - `domains[]` is a slice without the C's NULL terminator. It holds `inetdomain` and
@@ -70,8 +71,9 @@
 //!   `inet6sw[]` assembled here of the kernel's entries and `bsd`'s row of
 //!   `netinet/in_proto.rs`), `unixdomain` and `routedomain` (the kernel's), with `pfkeydomain`
 //!   (the kernel's, `IPSEC`) first and `inet6domain` (`INET6`: the `inet6` feature) before
-//!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW`
-//!   goes to `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
+//!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so
+//!   are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW` goes to
+//!   `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
 //! - `pffinddomain`, `pffindtype`, `pffindproto` and `pfctlinput` are the kernel's
 //!   (`kernel::net::domain`, over its `domains[]`; `bsd`'s finders over its own tables went
 //!   with their last caller, `bsd`'s `ip6_init`, at N6.5d): these tables' `pr_ctlinput` is
@@ -940,10 +942,8 @@ mod tests {
     }
 
     /// The IPv6 domain the kernel's socket layer walks: the kernel's `Inet6Domain`, its table
-    /// the kernel's ten entries among `bsd`'s five rows in the C's order, found by the
-    /// kernel's `pffindproto`/`pffindtype` (`bsd`'s rows are its `INET6SW` itself, raw sockets
-    /// of the kernel's raw IPv6 requests), and `ip6_init`'s `ip6_protox[]`
-    /// over it.
+    /// the kernel's fifteen entries in the C's order, found by the kernel's
+    /// `pffindproto`/`pffindtype`, and `ip6_init`'s `ip6_protox[]` over it.
     #[cfg(feature = "inet6")]
     #[test]
     fn the_inet6_table_is_the_kernel_s() {
