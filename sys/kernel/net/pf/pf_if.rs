@@ -129,6 +129,9 @@
 //! - [`pfi_set_flags`] takes `pfik_flagrefs`' count for `PFI_IFLAG_SKIP` when the kif has none,
 //!   so there is one or none of them. The C takes it when neither word of the flags has the
 //!   bit, which can take a second one, and can take none (`docs/OPENBSD_BUGS.md` 909).
+//! - [`pfi_set_flags`] answers `ENOMEM` when there is no memory for a new kif; the C panics
+//!   (`docs/OPENBSD_BUGS.md` 996). [`pfi_attach_ifnet`], [`pfi_attach_ifgroup`] and
+//!   [`pfi_group_change`] panic as the C's do: they have no error to give.
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
 //! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
 //!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
@@ -1018,7 +1021,8 @@ fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
 
 /// `pfi_set_flags`: `flags` added to those of the kif `name`, made if there is none, or of
 /// every kif when `name` is empty, from the next [`pfi_xcommit`] on. `EINVAL` when a kif would
-/// have to be made for a name that is too long or does not begin with a letter.
+/// have to be made for a name that is too long or does not begin with a letter, `ENOMEM` when
+/// there is no memory for it (the C panics; Deviations, `docs/OPENBSD_BUGS.md` 996).
 ///
 /// `pfik_flagrefs` keeps a kif skipped by name: one count, however often `set skip` names it
 /// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one. It is taken when there is
@@ -1048,9 +1052,7 @@ pub fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Err
     if name.len() >= IFNAMSIZ || !first.is_ascii_alphabetic() {
         return Err(Errno::EINVAL);
     }
-    let Some(p) = pfi_kif_get(w, name) else {
-        kpanic(format_args!("pfi_set_flags pfi_kif_get() returned NULL\n"));
-    };
+    let p = pfi_kif_get(w, name).ok_or(Errno::ENOMEM)?;
     let new = pending(w, &p);
     kassert!(p.run.get(&**w).pfik_flagrefs.get() == 0);
     if new & PFI_IFLAG_SKIP != 0 {
@@ -1596,6 +1598,33 @@ mod tests {
         assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
         pfi_xcommit(w);
         drop(k);
+        assert!(alone(w));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+    }
+
+    /// Without memory for its kif a name is not skipped, and nothing is left of it; the next
+    /// request makes it. The C panics (`docs/OPENBSD_BUGS.md` 996).
+    #[test]
+    fn a_skip_without_memory_is_refused() {
+        let _turn = setup();
+        let nout = PFI_KIF_PL.nout();
+        let mut w = pf_lock();
+        let w = &mut w;
+        fail_pool("pfikif", 1);
+        let without = pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP);
+        fail_pool("pfikif", 0);
+        assert_eq!(without, Err(Errno::ENOMEM));
+        assert!(alone(w));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+
+        assert_eq!(pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        assert_eq!(names(w), [&b"all"[..], b"tskip"]);
+        // One that is there needs no memory.
+        fail_pool("pfikif", 1);
+        let there = pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP);
+        fail_pool("pfikif", 0);
+        assert_eq!(there, Ok(()));
+        assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
         assert!(alone(w));
         assert_eq!(PFI_KIF_PL.nout(), nout);
     }
