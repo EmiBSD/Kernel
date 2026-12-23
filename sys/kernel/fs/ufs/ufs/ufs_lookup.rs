@@ -72,6 +72,9 @@
 //! - `dirchk` is the atomic [`DIRCHK`].
 //! - `ufs_dirbadentry` returns `bool` (`true` for the C's 1, a bad entry) and takes the block
 //!   and the entry's offset; `ufs_dirempty` returns `bool`.
+//! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
+//!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
+//!   (docs/OPENBSD_BUGS.md, row 1019).
 //!
 //! ## Redesign
 //! - LZ's `ufs_lookup(&mut VopLookupArgs)` over `bsd`'s vnode and `VOP_*` adapters -> the
@@ -119,6 +122,7 @@ use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
+use crate::fs::lookup::DotdotGuard;
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
@@ -1056,6 +1060,7 @@ pub fn ufs_checkpath<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vp = Some(target.itov());
     let rootino = ROOTINO;
+    let mut guard = DotdotGuard::new(target.i_number);
     let error: Result<(), Errno> = 'out: {
         if target.i_number == source.i_number {
             break 'out Err(Errno::EEXIST);
@@ -1095,6 +1100,9 @@ pub fn ufs_checkpath<G: ProcGlue>(
             }
             if t.dotdot_ino == rootino {
                 break 'out Ok(());
+            }
+            if let Err(e) = guard.step(t.dotdot_ino) {
+                break 'out Err(e);
             }
             let _ = vop_unlock(cur);
             let next = VFS_VGET(vmount(cur), u64::from(t.dotdot_ino));

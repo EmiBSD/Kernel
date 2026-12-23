@@ -788,6 +788,12 @@ pub(crate) fn vfs_rename_enter<G: ProcGlue>(
     RenameGuard { mp }
 }
 
+/// Whether a rename holds `mp`'s rename lock (the renames' tests).
+#[cfg(test)]
+pub(crate) fn vfs_rename_busy<G: ProcGlue>(mp: &Mount<G>) -> bool {
+    mp.rename.status() != 0
+}
+
 /// `TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list)`: a new mount joins the list.
 pub fn mountlist_insert_tail<G: ProcGlue>(mp: &'static Mount<G>) {
     let g = mounts::<G>().lock();

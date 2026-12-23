@@ -613,11 +613,11 @@ pub(crate) fn lock_pairs() -> Vec<(usize, usize)> {
     LOCKS.with(|l| core::mem::take(&mut *l.borrow_mut()).pairs)
 }
 
-/// `f` runs whenever this thread is about to wait for a vnode's lock (given that vnode), from
-/// [`watch_locks`] to [`lock_pairs`]: what another thread may do there. Its own locks are not
-/// recorded and do not call it again.
+/// `f` runs whenever this thread is about to wait for a vnode's lock and holds no other, from
+/// [`watch_locks`] to [`lock_pairs`]: what another thread may do there. The locks `f` takes
+/// itself are not recorded and do not call it again.
 #[cfg(test)]
-pub(crate) fn on_lock(f: impl FnMut(usize) + 'static) {
+pub(crate) fn on_lock(f: impl FnMut() + 'static) {
     LOCKS.with(|l| l.borrow_mut().before = Some(Box::new(f)));
 }
 
@@ -630,12 +630,12 @@ pub(super) fn lock_wanted(vp: usize) {
             return None;
         }
         l.pairs.extend(l.held.iter().map(|&h| (h, vp)));
-        let hook = l.before.take()?;
+        let hook = l.held.is_empty().then(|| l.before.take())??;
         l.on = false;
         Some(hook)
     });
     if let Some(mut hook) = hook {
-        hook(vp);
+        hook();
         LOCKS.with(|l| {
             let l = &mut *l.borrow_mut();
             l.on = true;
@@ -858,8 +858,8 @@ struct LockWatch {
     held: Vec<usize>,
     /// Every lock taken while another was held: the held one, the wanted one.
     pairs: Vec<(usize, usize)>,
-    /// What runs before each lock is asked for ([`on_lock`]), given the vnode wanted.
-    before: Option<Box<dyn FnMut(usize)>>,
+    /// What runs before a lock is asked for with none held ([`on_lock`]).
+    before: Option<Box<dyn FnMut()>>,
 }
 
 #[cfg(test)]
@@ -2024,5 +2024,660 @@ pub fn up(i: usize, s: &[u8]) -> UserPtr<u8> {
         std::panic!("testfs: up: {e:?}");
     }
     UserPtr::new(at)
+}
+
+/// Renames against another process's system calls, on the mounted root of any file system: the
+/// other calls are made at every point where the rename holds no vnode and is about to wait for
+/// one, which is where another thread may do anything ([`on_lock`]).
+///
+/// After each run the tree is checked as `fsck` would (each directory has one name, its `..`
+/// and its link count are right, a file's link count is the number of its names), no reference
+/// is lost or kept, no lock is waited for but a child's under its directory, and everything can
+/// be removed again (a rename's mark left on a directory would refuse it).
+#[cfg(test)]
+pub(crate) mod races {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::format;
+    use std::rc::Rc;
+    use std::string::{String, ToString};
+    use std::vec::Vec;
+
+    use sysdefs::base::errno::Errno;
+    use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
+    use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
+
+    use super::{TestGlue, lock_pairs, mount_on, on_lock, up, watch_locks};
+    use crate::file::descrip::sys_close;
+    use crate::file::uio::{Iovec, Uio, UioRw};
+    use crate::fs::cache::cache_purge;
+    use crate::fs::lookup::{namei, ndinit};
+    use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
+    use crate::fs::namei::{FOLLOW, LOOKUP, NOFOLLOW, NiDirp};
+    use crate::fs::subr::vrele;
+    use crate::fs::syscalls::{dounmount, sys_mkdir, sys_open, sys_rename, sys_rmdir, sys_unlink};
+    use crate::fs::ufs::ufs::inode::vtoi;
+    use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
+    use crate::fs::vnops::{RdwrBuf, vn_rdwr};
+    use crate::fs::vops::{Cred, vop_getattr, vop_readdir, vop_unlock};
+    use crate::proc::{ProcGlue, Thread};
+
+    /// The test's thread.
+    pub(crate) type P = &'static Thread<TestGlue>;
+
+    /// A system call of a script.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Call {
+        /// `rename(from, to)`.
+        Rename(&'static str, &'static str),
+        /// `mkdir(path, 0755)`.
+        Mkdir(&'static str),
+        /// `rmdir(path)`.
+        Rmdir(&'static str),
+        /// `unlink(path)`.
+        Unlink(&'static str),
+        /// `open(path, O_CREAT | O_EXCL)`, and its `close`.
+        Create(&'static str),
+    }
+
+    use Call::{Create, Mkdir, Rename, Rmdir, Unlink};
+
+    impl Call {
+        /// Makes the call, its paths in the user slots `slot` and `slot + 1`.
+        fn run(self, p: P, slot: usize) -> Result<(), Errno> {
+            let path = |i: usize, s: &str| up(slot + i, s.as_bytes());
+            match self {
+                Rename(from, to) => sys_rename(p, path(0, from), path(1, to)),
+                Mkdir(s) => sys_mkdir(p, path(0, s), 0o755),
+                Rmdir(s) => sys_rmdir(p, path(0, s)),
+                Unlink(s) => sys_unlink(p, path(0, s)),
+                Create(s) => sys_open(p, path(0, s), O_CREAT | O_EXCL | O_WRONLY, 0o644)
+                    .and_then(|fd| sys_close(p, fd)),
+            }
+        }
+
+        /// The path the call makes, if it makes one.
+        fn makes(self) -> Option<&'static str> {
+            match self {
+                Mkdir(s) | Create(s) => Some(s),
+                _ => None,
+            }
+        }
+    }
+
+    /// How `call` ended, as the outcomes write it. A directory in use is not removed for a
+    /// reason of the file system's own (ext2fs tells one being renamed by its link count).
+    fn result(call: Call, r: Result<(), Errno>) -> String {
+        match (call, r) {
+            (_, Ok(())) => "ok".to_string(),
+            (Rmdir(_), Err(Errno::EINVAL | Errno::ENOTEMPTY)) => "refused".to_string(),
+            (_, Err(e)) => format!("{e:?}"),
+        }
+    }
+
+    /// The vnode of `path`, referenced and unlocked.
+    fn node(p: P, path: &str, follow: u64) -> Option<&'static Vnode<TestGlue>> {
+        let path: &'static [u8] =
+            std::boxed::Box::leak(path.as_bytes().to_vec().into_boxed_slice());
+        let mut nd = ndinit(LOOKUP, follow, NiDirp::Sys(path), p);
+        namei(&mut nd).ok()?;
+        nd.ni_vp
+    }
+
+    /// `vp`'s link count.
+    fn nlink(p: P, vp: &'static Vnode<TestGlue>) -> u32 {
+        let mut va = Vattr::default();
+        vn_lock(vp, LK_EXCLUSIVE).unwrap();
+        let r = vop_getattr(vp, &mut va, Cred::real(p.ucred()), p);
+        let _ = vop_unlock(vp);
+        r.unwrap();
+        va.va_nlink
+    }
+
+    /// The names in the directory `vp`, but the dots.
+    fn names(p: P, vp: &'static Vnode<TestGlue>) -> Vec<String> {
+        let mut out = Vec::new();
+        let (mut off, mut eof) = (0, 0);
+        vn_lock(vp, LK_EXCLUSIVE).unwrap();
+        while eof == 0 {
+            let mut buf = [0u8; 1024];
+            let mut iov = [Iovec::new()];
+            let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
+            uio.uio_offset = off;
+            vop_readdir(vp, &mut uio, Cred::real(p.ucred()), &mut eof).unwrap();
+            let got = 1024 - uio.uio_resid;
+            let next = uio.uio_offset;
+            drop(uio);
+            let mut at = 0;
+            while at < got {
+                let reclen = usize::from(u16::from_ne_bytes([buf[at + 16], buf[at + 17]]));
+                let len = usize::from(buf[at + 19]);
+                let name = std::str::from_utf8(&buf[at + 24..at + 24 + len]).unwrap();
+                if name != "." && name != ".." {
+                    out.push(name.to_string());
+                }
+                at += reclen;
+            }
+            assert!(next > off || eof != 0, "readdir stands still at {off}");
+            off = next;
+        }
+        let _ = vop_unlock(vp);
+        out
+    }
+
+    /// The tree below the root as [`walk`] found it.
+    #[derive(Default)]
+    struct Tree {
+        /// Every path, directories before what they hold, and its vnode.
+        paths: Vec<(String, &'static Vnode<TestGlue>)>,
+        /// The directory each vnode is in, by address (the last one found).
+        parent: BTreeMap<usize, usize>,
+        /// The subdirectories of each directory, by address.
+        subdirs: BTreeMap<usize, u32>,
+        /// The names of each vnode, by address.
+        names: BTreeMap<usize, u32>,
+    }
+
+    /// Reads the directory `path` (its vnode `dvp`) and everything below it into `t`, checking
+    /// each directory's one name and its `..`. The names of `skip` (the image's own) are left
+    /// out. The vnodes are not kept referenced: nothing recycles them meanwhile.
+    fn walk(
+        p: P,
+        path: &str,
+        dvp: &'static Vnode<TestGlue>,
+        skip: &BTreeSet<String>,
+        t: &mut Tree,
+    ) {
+        for name in names(p, dvp) {
+            let at = format!("{path}/{name}");
+            if skip.contains(&at) {
+                continue;
+            }
+            let vp = node(p, &at, NOFOLLOW).unwrap_or_else(|| std::panic!("{at}: no such file"));
+            t.paths.push((at.clone(), vp));
+            t.parent.insert(vp.addr(), dvp.addr());
+            *t.names.entry(vp.addr()).or_default() += 1;
+            if vp.vtype() == VDIR {
+                assert_eq!(t.names[&vp.addr()], 1, "{at}: a directory with two names");
+                *t.subdirs.entry(dvp.addr()).or_default() += 1;
+                let up = node(p, &format!("{at}/.."), FOLLOW).unwrap();
+                assert_eq!(up.addr(), dvp.addr(), "{at}/..");
+                vrele(up);
+                walk(p, &at, vp, skip, t);
+            }
+            vrele(vp);
+        }
+    }
+
+    /// What a run left: how each call ended and the tree, each file named by the path it had
+    /// before the run (`new` for one the other process made).
+    struct Run {
+        /// The outcome, as the tables write it.
+        outcome: String,
+        /// The points where the other calls could be made.
+        points: usize,
+    }
+
+    /// A mounted root and its file system's own names.
+    pub(crate) struct World {
+        /// The thread that makes every call.
+        p: P,
+        /// The mount.
+        mp: &'static Mount<TestGlue>,
+        /// The names the image came with.
+        skip: BTreeSet<String>,
+        /// The root's link count but its subdirectories; `None` for a file system without link
+        /// counts (msdosfs).
+        base: Option<u32>,
+        /// Whether a rename locks two directories at once (msdosfs, tmpfs).
+        both: bool,
+    }
+
+    impl World {
+        /// The root file system `mp` of `p`, whose renames lock one directory at a time.
+        pub(crate) fn new(p: P, mp: &'static Mount<TestGlue>) -> Self {
+            World::made(p, mp, true, false)
+        }
+
+        /// [`World::new`] of a msdosfs: it has no link counts, and its renames lock both
+        /// directories.
+        pub(crate) fn across(p: P, mp: &'static Mount<TestGlue>) -> Self {
+            World::made(p, mp, false, true)
+        }
+
+        fn made(p: P, mp: &'static Mount<TestGlue>, links: bool, both: bool) -> Self {
+            let root = node(p, "/", FOLLOW).unwrap();
+            let mut t = Tree::default();
+            walk(p, "", root, &BTreeSet::new(), &mut t);
+            let own = t.subdirs.get(&root.addr()).copied().unwrap_or(0);
+            let base = links.then(|| nlink(p, root) - own);
+            vrele(root);
+            let skip = t.paths.into_iter().map(|(path, _)| path).collect();
+            World {
+                p,
+                mp,
+                skip,
+                base,
+                both,
+            }
+        }
+
+        /// The tree now, checked.
+        fn tree(&self) -> Tree {
+            let root = node(self.p, "/", FOLLOW).unwrap();
+            let mut t = Tree::default();
+            walk(self.p, "", root, &self.skip, &mut t);
+            if let Some(base) = self.base {
+                let own = |vp: &Vnode<TestGlue>| t.subdirs.get(&vp.addr()).copied().unwrap_or(0);
+                // The image's own subdirectories of the root are in its count, not in the walk.
+                let kept = self.skip.iter().filter(|s| s.matches('/').count() == 1);
+                let kept = kept
+                    .filter(|s| {
+                        let vp = node(self.p, s, NOFOLLOW).unwrap();
+                        vrele(vp);
+                        vp.vtype() == VDIR
+                    })
+                    .count() as u32;
+                assert_eq!(nlink(self.p, root), base + kept + own(root), "/: links");
+                for (path, vp) in &t.paths {
+                    let want = if vp.vtype() == VDIR {
+                        2 + own(vp)
+                    } else {
+                        t.names[&vp.addr()]
+                    };
+                    assert_eq!(nlink(self.p, vp), want, "{path}: links");
+                }
+            }
+            vrele(root);
+            t
+        }
+
+        /// One run: `make` builds the tree; `rename` runs, and each of `other` at the point of
+        /// that rename whose number `at` gives (past the last: after it), or at the next one
+        /// where no rename lock is held if it is a rename itself, which would wait for it.
+        fn run(&self, make: &[Call], rename: Call, other: &[Call], at: &[usize]) -> Run {
+            let p = self.p;
+            let mut kept: Vec<(&'static str, &'static Vnode<TestGlue>)> = Vec::new();
+            for c in make {
+                assert_eq!(c.run(p, 0), Ok(()), "{c:?}");
+                if let Some(path) = c.makes() {
+                    kept.push((path, node(p, path, NOFOLLOW).unwrap()));
+                }
+            }
+            let before = self.tree();
+            let uses: Vec<u32> = kept.iter().map(|(_, vp)| vp.usecount()).collect();
+
+            struct Other {
+                point: usize,
+                todo: Vec<(usize, Call)>,
+                done: Vec<String>,
+            }
+            impl Other {
+                fn go(&mut self, p: P, last: bool, busy: impl Fn() -> bool) {
+                    while let Some(&(at, call)) = self.todo.first() {
+                        let waits = matches!(call, Rename(..)) && busy();
+                        if !last && (at > self.point || waits) {
+                            break;
+                        }
+                        self.todo.remove(0);
+                        // Two renames that pass each other: this one starts again as well.
+                        let mut r = call.run(p, 2);
+                        if r == Err(Errno::ERESTART) {
+                            r = call.run(p, 2);
+                        }
+                        self.done.push(result(call, r));
+                    }
+                    self.point += 1;
+                }
+            }
+            let o = Rc::new(RefCell::new(Other {
+                point: 0,
+                todo: at.iter().copied().zip(other.iter().copied()).collect(),
+                done: Vec::new(),
+            }));
+            let (o2, mp) = (Rc::clone(&o), self.mp);
+            let mut rounds = 0;
+            watch_locks(&[]);
+            on_lock(move || o2.borrow_mut().go(p, false, || vfs_rename_busy(mp)));
+            let r = loop {
+                match rename.run(p, 0) {
+                    Err(Errno::ERESTART) => {
+                        rounds += 1;
+                        assert!(
+                            rounds <= other.len(),
+                            "{rename:?} runs again with nothing changed ({other:?} at {at:?})"
+                        );
+                    }
+                    r => break r,
+                }
+            };
+            let pairs = lock_pairs();
+            assert!(!vfs_rename_busy(self.mp), "the rename lock was left held");
+            let mut o = o.borrow_mut();
+            let points = o.point;
+            o.go(p, true, || false);
+
+            let after = self.tree();
+            // A child under its directory; or, with both directories locked, anything but one
+            // above what is held.
+            let under = |t: &Tree, held: usize, wanted: usize| {
+                if self.both {
+                    let mut up = Some(&held);
+                    while let Some(&at) = up {
+                        if at == wanted {
+                            return false;
+                        }
+                        up = t.parent.get(&at);
+                    }
+                    return true;
+                }
+                t.parent.get(&wanted) == Some(&held)
+                    || !t.parent.contains_key(&wanted)
+                    || !(t.parent.contains_key(&held) || t.subdirs.contains_key(&held))
+            };
+            for &(held, wanted) in &pairs {
+                let name = |a: usize| {
+                    let all = before.paths.iter().chain(&after.paths);
+                    all.clone()
+                        .find(|(_, vp)| vp.addr() == a)
+                        .map_or("?", |(path, _)| path.as_str())
+                };
+                assert!(
+                    held == wanted || under(&before, held, wanted) || under(&after, held, wanted),
+                    "{rename:?} holds {} and waits for {} ({other:?} at {at:?})",
+                    name(held),
+                    name(wanted)
+                );
+            }
+            for ((path, vp), n) in kept.iter().zip(&uses) {
+                assert_eq!(
+                    vp.usecount(),
+                    *n,
+                    "references of {path} ({other:?} at {at:?})"
+                );
+            }
+
+            let label = |vp: &Vnode<TestGlue>| {
+                let old = kept.iter().find(|(_, k)| k.addr() == vp.addr());
+                old.map_or("new", |(path, _)| &path[1..])
+            };
+            let mut out: Vec<String> = after
+                .paths
+                .iter()
+                .map(|(path, vp)| format!("{}={}", &path[1..], label(vp)))
+                .collect();
+            out.sort();
+            let mut ends = std::vec![result(rename, r)];
+            ends.extend(o.done.iter().cloned());
+            let outcome = format!("{}: {}", ends.join(" "), out.join(" "));
+            let outcome = outcome.trim_end().to_string();
+
+            for (_, vp) in kept {
+                vrele(vp);
+            }
+            for (path, vp) in after.paths.iter().rev() {
+                let path = up(0, path.as_bytes());
+                let r = if vp.vtype() == VDIR {
+                    sys_rmdir(p, path)
+                } else {
+                    sys_unlink(p, path)
+                };
+                assert_eq!(r, Ok(()), "{outcome}: cleaning up");
+            }
+            Run { outcome, points }
+        }
+
+        /// Every way `rename` and the calls of `other`, made at any of its points, may end.
+        pub(crate) fn outcomes(
+            &self,
+            make: &[Call],
+            rename: Call,
+            other: &[Call],
+        ) -> BTreeSet<String> {
+            let points = self.run(make, rename, &[], &[]).points;
+            let mut all = BTreeSet::new();
+            let mut at = std::vec![0; other.len()];
+            loop {
+                all.insert(self.run(make, rename, other, &at).outcome);
+                // The next non-decreasing choice of points.
+                let Some(i) = at.iter().rposition(|&a| a < points) else {
+                    return all;
+                };
+                let next = at[i] + 1;
+                at[i..].fill(next);
+            }
+        }
+    }
+
+    /// A rename, what another process does meanwhile and every way the two may end: how the
+    /// rename ended, how the others did, and the tree, each file with the name it had before.
+    struct Case {
+        /// What makes the tree.
+        make: &'static [Call],
+        /// The rename.
+        rename: Call,
+        /// The other process's calls.
+        other: &'static [Call],
+        /// The outcomes, in order.
+        ends: &'static [&'static str],
+    }
+
+    /// The cases of docs/OPENBSD_BUGS.md, rows 1016, 1017 and 1019, and their neighbours.
+    const CASES: &[Case] = &[
+        // A directory's name is another directory's, or no one's, by the time it is looked up again.
+        Case {
+            make: &[Mkdir("/a")],
+            rename: Rename("/a", "/b"),
+            other: &[Rmdir("/a"), Mkdir("/a")],
+            ends: &[
+                "ENOENT ok ok: a=new",
+                "ok ENOENT ok: a=new b=a",
+                "ok ok ok: b=new",
+                "ok refused EEXIST: b=a",
+                "ok refused ok: a=new b=a",
+            ],
+        },
+        // Two renames of one directory.
+        Case {
+            make: &[Mkdir("/a")],
+            rename: Rename("/a", "/b"),
+            other: &[Rename("/a", "/c")],
+            ends: &["ENOENT ok: c=a", "ok EINVAL: b=a", "ok ENOENT: b=a"],
+        },
+        // The new name is made.
+        Case {
+            make: &[Mkdir("/a")],
+            rename: Rename("/a", "/b"),
+            other: &[Mkdir("/b")],
+            ends: &["ok EEXIST: b=a", "ok ok: b=a"],
+        },
+        // The new name is made, a file's.
+        Case {
+            make: &[Mkdir("/a")],
+            rename: Rename("/a", "/b"),
+            other: &[Create("/b")],
+            ends: &["ENOTDIR ok: a=a b=new", "ok EEXIST: b=a"],
+        },
+        // The directory to replace is removed.
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/b")],
+            rename: Rename("/a", "/b"),
+            other: &[Rmdir("/b")],
+            ends: &["ok ok:", "ok ok: b=a", "ok refused: b=a"],
+        },
+        // The file to replace is another one.
+        Case {
+            make: &[Create("/f"), Create("/g")],
+            rename: Rename("/f", "/g"),
+            other: &[Unlink("/g"), Create("/g")],
+            ends: &["ok ok EEXIST: g=f", "ok ok ok: g=f", "ok ok ok: g=new"],
+        },
+        // The file is unlinked.
+        Case {
+            make: &[Mkdir("/d"), Create("/f")],
+            rename: Rename("/f", "/d/g"),
+            other: &[Unlink("/f")],
+            ends: &["ENOENT ok: d=d", "ok ENOENT: d/g=f d=d", "ok ok: d/g=f d=d"],
+        },
+        // Each directory into the other (row 1017).
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/b")],
+            rename: Rename("/a", "/b/c"),
+            other: &[Rename("/b", "/a/d")],
+            ends: &["ENOENT ok: a/d=b a=a", "ok ENOENT: b/c=a b=b"],
+        },
+        // The same, one level down.
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/b"), Mkdir("/b/c")],
+            rename: Rename("/a", "/b/c/x"),
+            other: &[Rename("/b/c", "/a/c")],
+            ends: &[
+                "ENOENT ok: a/c=b/c a=a b=b",
+                "ok ENOENT: b/c/x=a b/c=b/c b=b",
+            ],
+        },
+        // The directory to move into is removed.
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/d")],
+            rename: Rename("/a", "/d/x"),
+            other: &[Rmdir("/d")],
+            ends: &["ENOENT ok: a=a", "ok refused: d/x=a d=d"],
+        },
+        // The same, for a file.
+        Case {
+            make: &[Create("/f"), Mkdir("/d")],
+            rename: Rename("/f", "/d/x"),
+            other: &[Rmdir("/d")],
+            ends: &["ENOENT ok: f=f", "ok refused: d/x=f d=d"],
+        },
+        // The directory to replace and the one it is in are removed.
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/d"), Mkdir("/d/b")],
+            rename: Rename("/a", "/d/b"),
+            other: &[Rmdir("/d/b"), Rmdir("/d")],
+            ends: &[
+                "ENOENT ok ok: a=a",
+                "ok ok ok:",
+                "ok ok refused: d/b=a d=d",
+                "ok refused refused: d/b=a d=d",
+            ],
+        },
+        // The directory to move out of is moved.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/d/a"), Mkdir("/e")],
+            rename: Rename("/d/a", "/e/a"),
+            other: &[Rename("/d", "/e/d")],
+            ends: &["ENOENT ok: e/d/a=d/a e/d=d e=e", "ok ok: e/a=d/a e/d=d e=e"],
+        },
+        // Two renames of one file: both names are left, as in the C (row 1031).
+        Case {
+            make: &[Create("/f")],
+            rename: Rename("/f", "/g"),
+            other: &[Rename("/f", "/h")],
+            ends: &["ENOENT ok: h=f", "ok ENOENT: g=f", "ok ok: g=f h=f"],
+        },
+        // Each file over the other.
+        Case {
+            make: &[Mkdir("/d"), Mkdir("/e"), Create("/d/f"), Create("/e/g")],
+            rename: Rename("/d/f", "/e/g"),
+            other: &[Rename("/e/g", "/d/f")],
+            ends: &[
+                "ok ok: d/f=d/f d=d e=e",
+                "ok ok: d=d e/g=d/f e=e",
+                "ok ok: d=d e/g=e/g e=e",
+            ],
+        },
+        // A directory into itself.
+        Case {
+            make: &[Mkdir("/a"), Mkdir("/a/b")],
+            rename: Rename("/a", "/a/b/c"),
+            other: &[],
+            ends: &["EINVAL: a/b=a/b a=a"],
+        },
+        // The names that cannot be renamed.
+        Case {
+            make: &[Mkdir("/d")],
+            rename: Rename("/d/.", "/x"),
+            other: &[],
+            ends: &["EINVAL: d=d"],
+        },
+    ];
+
+    /// Runs every case on `w`. With `every`, each outcome is seen as well: ffs's run, which
+    /// has a point between any two steps; another file system may take several at once.
+    pub(crate) fn check_all(w: &World, every: bool) {
+        for c in CASES {
+            let got = w.outcomes(c.make, c.rename, c.other);
+            let ends: BTreeSet<String> = c.ends.iter().map(ToString::to_string).collect();
+            let wrong: Vec<&String> = got.difference(&ends).collect();
+            assert!(
+                wrong.is_empty(),
+                "{:?} against {:?}: {wrong:?}",
+                c.rename,
+                c.other
+            );
+            if every {
+                assert_eq!(got, ends, "{:?} against {:?}", c.rename, c.other);
+            }
+        }
+    }
+
+    /// The root of a file system mounted in the source's directory is no name of that
+    /// directory's file system: `EINVAL` (row 1020), with everything given back.
+    pub(crate) fn check_mount_point(w: &World) {
+        let p = w.p;
+        assert_eq!(Mkdir("/m").run(p, 0), Ok(()));
+        let mp = mount_on(node(p, "/m", NOFOLLOW).unwrap());
+        assert_eq!(Rename("/m", "/m/a/x").run(p, 0), Err(Errno::EINVAL));
+        vfs_busy(mp, VB_WRITE | VB_WAIT).unwrap();
+        dounmount(mp, 0, p).unwrap();
+        assert_eq!(Rmdir("/m").run(p, 0), Ok(()));
+        w.tree();
+    }
+
+    /// A target whose `..` entries go round for ever, as a damaged disk's may, is `EINVAL`
+    /// (row 1019), and the source is as it was. `dotdot(dir, parent)` writes the entry.
+    pub(crate) fn check_cycle(
+        w: &World,
+        dotdot: impl Fn(&'static Vnode<TestGlue>, &'static Vnode<TestGlue>),
+    ) {
+        let p = w.p;
+        for c in [Mkdir("/a"), Mkdir("/a/b"), Mkdir("/s")] {
+            assert_eq!(c.run(p, 0), Ok(()));
+        }
+        let [root, a, b] = ["/", "/a", "/a/b"].map(|s| node(p, s, FOLLOW).unwrap());
+        dotdot(a, b);
+        assert_eq!(Rename("/s", "/a/b/x").run(p, 0), Err(Errno::EINVAL));
+        dotdot(a, root);
+        for vp in [root, a, b] {
+            vrele(vp);
+        }
+        w.tree();
+        for c in [Rmdir("/a/b"), Rmdir("/a"), Rmdir("/s")] {
+            assert_eq!(c.run(p, 0), Ok(()));
+        }
+    }
+
+    /// [`check_cycle`]'s `dotdot` for the 4.2BSD directory format (ffs, ext2fs): the inode of
+    /// the second entry, after a first one of twelve bytes.
+    pub(crate) fn ufs_dotdot(dir: &'static Vnode<TestGlue>, parent: &'static Vnode<TestGlue>) {
+        let ino = vtoi(parent).i_number.to_le_bytes();
+        vn_lock(dir, LK_EXCLUSIVE).unwrap();
+        TestGlue::with_curproc(|p| {
+            vn_rdwr(
+                UioRw::UIO_WRITE,
+                dir,
+                RdwrBuf::KernelRead(&ino),
+                12,
+                IO_NODELOCKED | IO_SYNC,
+                Cred::real(p.unwrap().ucred()),
+                None,
+                p,
+            )
+        })
+        .unwrap();
+        let _ = vop_unlock(dir);
+        cache_purge(dir);
+    }
 }
 /* </CODE> */
