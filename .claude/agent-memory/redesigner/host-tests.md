@@ -712,3 +712,5 @@ metadata:
 - Prove mutants with one build: patch the sources so each mutant is behind an environment variable, copy the test binary aside, restore the sources, then run one test per `MUT=n`; also run `MUT=0`, which must pass (n8h limits).
 - To get a page two address spaces read (an anon with two references) while a third shares it, a plain `uvmspace_fork` is not enough (it shares the amap, each anon keeps one reference): inherit SHARE, fork a sharer, set its entry to COPY and fork the sharer (n8h limits).
 - After adding a test for a surviving mutant, run it on the clean binary with a filter that names its module before reading the mutant's failure: a wrong test fails under both and looks like a kill (n8h limits).
+- A host test that flushes two pages of a file at once needs `vm::pager::tests::seed_segments` and frames that follow each other (the allocator hands them out downwards: fault the higher offset first); without the seed the write sleeps for ever on "pagerseg" (n8h limits).
+- A hung host test: `sample <pid> 1` names the sleep in seconds; the alarm alone names only the tests over 60 s (n8h limits).
