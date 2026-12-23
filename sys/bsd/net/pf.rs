@@ -11204,6 +11204,36 @@ mod tests {
         b
     }
 
+    /// The packet `b` with something between its fixed IP header and the next one: IPv4 options
+    /// or an authentication header; an IPv6 header of options or a first fragment's.
+    fn diff_longer(r: &mut DiffRng, b: &mut Vec<u8>) {
+        let v4 = b[0] >> 4 == 4;
+        let (at, len, next) = if v4 { (20, 2, 9) } else { (40, 4, 6) };
+        let proto = b[next];
+        let ext = r.next() as u8;
+        let more = match (r.next().is_multiple_of(2), v4) {
+            (true, true) => {
+                b[0] = 0x46;
+                std::vec![1, 1, 1, 0]
+            }
+            (false, true) => {
+                b[next] = 51;
+                std::vec![proto, 1, 0, 0, 0, 0, 0, ext, 0, 0, 0, 1]
+            }
+            (true, false) => {
+                b[next] = 60;
+                std::vec![proto, 0, 1, 4, 0, 0, 0, 0]
+            }
+            (false, false) => {
+                b[next] = 44;
+                std::vec![proto, 0, 0, 1, 0, 0, 0, ext]
+            }
+        };
+        let n = u16::from_be_bytes([b[len], b[len + 1]]) + more.len() as u16;
+        b[len..len + 2].copy_from_slice(&n.to_be_bytes());
+        b.splice(at..at, more);
+    }
+
     /// A TCP header with room for `opts`, then `opts` and `data`; the destination port is one.
     fn diff_segment(r: &mut DiffRng, opts: &[u8], data: &[u8]) -> Vec<u8> {
         let mut s: Vec<u8> = (0..size_of::<Tcphdr>()).map(|_| r.next() as u8).collect();
@@ -12373,8 +12403,6 @@ mod tests {
         assert!(answers > 1000 && reused > 100, "{answers} {reused}");
     }
 
-    /// The network test lock with fresh memory, the process tables and pf attached, and one
-    /// interface `pf6test0` attached to pf.
     /// The two copies' tracking of ICMP over the same states, in their tables, and the same
     /// packets: the verdict, the reason, the state or none, what the state and the descriptor
     /// hold after, and the whole packet; one for the other family as `pf_translate_af` leaves
@@ -12414,6 +12442,8 @@ mod tests {
 
         let mut r = DiffRng(17);
         let mut met = std::collections::BTreeMap::<(u8, u16, bool, bool), u32>::new();
+        // The answers of another host than the one asked, and the errors that quote one.
+        let mut others = [0; 2];
         for round in 0..30_000 {
             let af = [AF_INET, AF_INET6][round % 2];
             let icmp = |af| {
@@ -12484,12 +12514,12 @@ mod tests {
                 }
                 keys[usize::from(dir == PF_IN)].rdomain = (r.next() % 8 / 7) as u16;
             }
-            if r.next().is_multiple_of(8) && is_icmp && af == AF_INET6 {
-                // The query went to every node of the link.
-                let mut all = PfAddr::zeroed();
-                (all.addr8[0], all.addr8[1], all.addr8[15]) = (0xff, 2, 1);
+            // The query went to every node of the link.
+            let mut nodes = PfAddr::zeroed();
+            (nodes.addr8[0], nodes.addr8[1], nodes.addr8[15]) = (0xff, 2, 1);
+            if r.next().is_multiple_of(4) && is_icmp && af == AF_INET6 {
                 for k in keys.iter_mut().filter(|k| k.af == af) {
-                    k.addr[1 - first] = all;
+                    k.addr[1 - first] = nodes;
                 }
             }
             for k in &mut keys {
@@ -12533,9 +12563,17 @@ mod tests {
                     b
                 };
                 let state_is_icmp = i32::from(k.proto) == i32::from(iproto);
-                let (src, dst, mut pay);
+                // Another host than the one asked, for a query to all of them.
+                let one_of = |r: &mut DiffRng, a: PfAddr| {
+                    if k.af == AF_INET6 && a == nodes {
+                        (r.addr(), true)
+                    } else {
+                        (a, false)
+                    }
+                };
+                let (src, dst, other, mut pay);
                 if state_is_icmp && r.next().is_multiple_of(3) {
-                    (src, dst) = (k.addr[sidx], k.addr[didx]);
+                    ((src, other), dst) = (one_of(&mut r, k.addr[sidx]), k.addr[didx]);
                     pay = query(&mut r, sidx);
                     pay.extend((0..r.next() % 24).map(|_| r.next() as u8));
                 } else {
@@ -12546,7 +12584,7 @@ mod tests {
                     } else {
                         k.addr[sidx]
                     };
-                    dst = k.addr[didx];
+                    (dst, other) = one_of(&mut r, k.addr[didx]);
                     let mut head: Vec<u8> = (0..28).map(|_| r.next() as u8).collect();
                     if state_is_icmp {
                         head[..8].copy_from_slice(&query(&mut r, didx));
@@ -12566,7 +12604,10 @@ mod tests {
                     if r.next().is_multiple_of(4) {
                         head.truncate(r.next() as usize % 29);
                     }
-                    let q = diff_ip(k.af, k.proto, &dst, &k.addr[sidx], &head);
+                    let mut q = diff_ip(k.af, k.proto, &dst, &k.addr[sidx], &head);
+                    if r.next().is_multiple_of(3) {
+                        diff_longer(&mut r, &mut q);
+                    }
                     let t: [u8; 4] = match (k.af, r.next() % 8) {
                         (AF_INET, 0) => [3, 4, 0, 0],
                         (AF_INET, 1) => [11, 0, 0, 0],
@@ -12644,6 +12685,9 @@ mod tests {
                 let found = lz_st.is_some();
                 let of_error = b.len() > if k.af == AF_INET { 48 } else { 88 };
                 *met.entry((lz, lz_why, found, of_error)).or_default() += 1;
+                if other && found && lz != PF_DROP {
+                    others[usize::from(of_error)] += 1;
+                }
                 if found {
                     pf_state_unref(lz_st);
                 }
@@ -12664,8 +12708,11 @@ mod tests {
         ] {
             assert!(met.get(&k).is_some_and(|&n| n > 50), "{k:?} {met:?}");
         }
+        assert!(others.iter().all(|&n| n > 20), "{others:?}");
     }
 
+    /// The network test lock with fresh memory, the process tables and pf attached, and one
+    /// interface `pf6test0` attached to pf.
     fn setup() -> (
         MutexGuard<'static, ()>,
         MutexGuard<'static, ()>,

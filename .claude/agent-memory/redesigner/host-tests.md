@@ -580,3 +580,4 @@ metadata:
 - A bench row is run once, not only compiled (`just cargo bench -p kernel --features doubles --bench pf --profile dev -- <row>`): the cloner's kernel lock was missing and nothing but the run said so (N8.5i).
 - `testpd::setup` holds the memory lock (`net::mbuf::tests::setup`), and so does `testinet::setup`: a pf test that needs a pcb takes `testpf::setup` or `teststate::setup`, then `testinet::setup`, or it waits for itself (N8.5g2).
 - `AtomicSiphashKey::words()` exists only with libkern's `doubles`: a test compares two keys by `hash24` of the same bytes (N8.5g2).
+- A differential pf test that needs lookups puts its states on the kif of `all` in both copies (`PFI_ALL`): no packet descriptor then needs a kif, and it is never freed; give the shared rule one state of its own first, or the last `pf_free_state` hands a rule on no ruleset to `pf_rm_rule` (N8.5g2 run 3).

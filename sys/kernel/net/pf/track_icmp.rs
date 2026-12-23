@@ -74,7 +74,9 @@
 //!   - the second word of a translated message takes the state's id in every type, not only
 //!     in those that have one there (883);
 //!   - an error that quotes a packet of an `af-to` state of another protocol than TCP, UDP or
-//!     ICMP is not translated to the other family, but given its addresses (884).
+//!     ICMP is not translated to the other family, but given its addresses (884);
+//!   - the checksum of a quoted UDP header stays as it was when the error goes on in the other
+//!     family, though its addresses and ports have changed (885).
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -660,6 +662,8 @@ fn quoted_to_other_family(
         return Some(PF_DROP);
     }
     let (sport, dport) = (pd2.sport, pd2.dport);
+    // A quoted UDP checksum is left as it was, where the C clears it in the same family: kept
+    // (docs/OPENBSD_BUGS.md, 885).
     patch_quoted(pd, pd2, sport, nk.port[1 - port]);
     patch_quoted(pd, pd2, dport, nk.port[sidx]);
     write_quoted_hdr(pd, pd2)?;
@@ -940,6 +944,41 @@ mod tests {
         b
     }
 
+    /// `q`, a packet quoted, with something between its fixed IP header and the next one: `ext`
+    /// 1 is IPv4's options or an IPv6 options header, 2 an IPv4 authentication header or the
+    /// header of an IPv6 packet's first fragment; 0 leaves it as it is.
+    fn longer(ext: usize, mut q: Vec<u8>) -> Vec<u8> {
+        let v4 = q[0] >> 4 == 4;
+        let (at, len, next) = if v4 { (20, 2, 9) } else { (40, 4, 6) };
+        let proto = q[next];
+        let more: &[u8] = match (ext, v4) {
+            (0, _) => return q,
+            (1, true) => &[1, 1, 1, 0],
+            (1, false) => &[proto, 0, 1, 4, 0, 0, 0, 0],
+            (_, true) => &[proto, 1, 0, 0, 0, 0, 0, 9, 0, 0, 0, 1],
+            (_, false) => &[proto, 0, 0, 1, 0, 0, 0, 9],
+        };
+        match (ext, v4) {
+            (1, true) => q[0] = 0x46,
+            (1, false) => q[next] = 60,
+            (_, true) => q[next] = 51,
+            (_, false) => q[next] = 44,
+        }
+        let n = u16::from_be_bytes([q[len], q[len + 1]]) + more.len() as u16;
+        q[len..len + 2].copy_from_slice(&n.to_be_bytes());
+        q.splice(at..at, more.iter().copied());
+        q
+    }
+
+    /// `q`, a packet quoted that ends with a UDP header when `p` says so, with a checksum in it.
+    fn summed(p: u8, mut q: Vec<u8>) -> Vec<u8> {
+        if p == UDP {
+            let at = q.len() - 2;
+            q[at..].copy_from_slice(&[0xbe, 0xef]);
+        }
+        q
+    }
+
     /// The error "port unreachable" from `x` to `y` about the packet `q`.
     fn error(af: u8, x: &Addr, y: &Addr, q: &[u8]) -> Vec<u8> {
         let mut b = if af == AF_INET {
@@ -1070,50 +1109,60 @@ mod tests {
         judged(&test(&em0, PF_IN, &reply).0, PF_DROP, 0, Some(&wrong));
         let st = state(&em0, PF_OUT, 0, &key(AF_INET6, ICMP6, (&all, t), me), None);
         judged(&test(&em0, PF_IN, &reply).0, PF_PASS, 0, Some(&st));
+        // The answer quoted in A's error about it.
+        let q = quote(
+            AF_INET6,
+            ICMP6,
+            &h.b,
+            &h.a,
+            &head(AF_INET6, ICMP6, PB, PA, 0),
+        );
+        let b = error(AF_INET6, &h.a, &h.b, &q);
+        judged(&test(&em0, PF_OUT, &b).0, PF_PASS, 0, Some(&st));
         end_all();
     }
 
     /// An error about a translated connection, from each side and of each protocol: the whole
-    /// packet, its quotation included, is the one that the host it goes to knows.
+    /// packet, its quotation included, is the one that the host it goes to knows, whatever the
+    /// quoted packet has before its protocol's header.
     #[test]
     fn an_error_is_translated_with_the_packet_it_quotes() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
-        for af in [AF_INET, AF_INET6] {
+        for (af, ext) in [AF_INET, AF_INET6]
+            .map(|af| [0, 1, 2].map(|n| (af, n)))
+            .concat()
+        {
             let h = net(af);
             for p in protos(af) {
                 let st = nat_state(&em0, af, p);
                 let was = st.timeout();
                 let first = |x: &Addr, sp| quote(af, p, x, &h.b, &head(af, p, sp, PB, 1500));
                 let back = |y: &Addr, dp| quote(af, p, &h.b, y, &head(af, p, PB, dp, 5500));
-                // A quoted UDP checksum is not computed again, but taken away.
-                let summed = |mut q: Vec<u8>| {
-                    if p == UDP {
-                        let at = q.len() - 2;
-                        q[at..].copy_from_slice(&[0xbe, 0xef]);
-                    }
-                    q
-                };
+                let err = |x: &Addr, y: &Addr, q| error(af, x, y, &longer(ext, q));
+                // GRE has no port to change.
+                let (pa, pn) = if p == GRE { (PN, PA) } else { (PA, PN) };
                 for (dir, b, want, destchg) in [
-                    // A router's, about what A sent.
+                    // A router's, about what A sent. A quoted UDP checksum is not computed
+                    // again, but taken away.
                     (
                         PF_IN,
-                        error(af, &h.r, &h.n, &summed(first(&h.n, PN))),
-                        error(af, &h.r, &h.a, &first(&h.a, if p == GRE { PN } else { PA })),
+                        err(&h.r, &h.n, summed(p, first(&h.n, PN))),
+                        err(&h.r, &h.a, first(&h.a, pa)),
                         0,
                     ),
                     // A's own, about what B sent. OPENBSD_BUGS 881: this one's destination is
                     // the one that has not changed.
                     (
                         PF_OUT,
-                        error(af, &h.a, &h.b, &summed(back(&h.a, PA))),
-                        error(af, &h.n, &h.b, &back(&h.n, if p == GRE { PA } else { PN })),
+                        err(&h.a, &h.b, summed(p, back(&h.a, PA))),
+                        err(&h.n, &h.b, back(&h.n, pn)),
                         1,
                     ),
                 ] {
                     let (got, pd) = test(&em0, dir, &b);
                     judged(&got, PF_PASS, 0, Some(&st));
-                    assert_eq!(bytes(&pd), want, "{af} {p} {dir}");
+                    assert_eq!(bytes(&pd), want, "{af} {p} {dir} {ext}");
                     assert_eq!(pd.destchg, destchg);
                     let m = pd.m.as_ref().unwrap();
                     assert_eq!(cksum(m, af, pd.proto, pd.off as usize), 0);
@@ -1326,12 +1375,18 @@ mod tests {
     }
 
     /// An error about a connection of two families, from either side: a whole packet of the
-    /// other family that quotes one of the other family.
+    /// other family that quotes one of the other family, without the options and the headers
+    /// that the quoted one had before its protocol's. OPENBSD_BUGS 885: a quoted UDP checksum
+    /// stays, though all that it covers has changed.
     #[test]
     fn an_error_goes_on_in_the_other_family() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
-        for (af, naf) in [(AF_INET, AF_INET6), (AF_INET6, AF_INET)] {
+        for (af, ext) in [AF_INET, AF_INET6]
+            .map(|af| [0, 1, 2].map(|n| (af, n)))
+            .concat()
+        {
+            let naf = if af == AF_INET { AF_INET6 } else { AF_INET };
             let (h, o) = (net(af), net(naf));
             for p in [TCP, UDP, icmp_of(af)] {
                 let np = if is_icmp(p) { icmp_of(naf) } else { p };
@@ -1343,44 +1398,36 @@ mod tests {
                     }
                     b
                 };
-                let seqs = (1500, 5500);
+                // What A sent and what B sent, as each side knows them.
+                let q = |af, p, x, y, (sp, dp, seq)| {
+                    summed(p, quote(af, p, x, y, &head(af, p, sp, dp, seq)))
+                };
+                let sent = [
+                    q(af, p, &h.a, &h.b, (PA, PB, 1500)),
+                    q(naf, np, &o.n, &o.b, (PN, PB, 1500)),
+                ];
+                let back = [
+                    q(af, p, &h.b, &h.a, (PB, PA, 5500)),
+                    q(naf, np, &o.b, &o.n, (PB, PN, 5500)),
+                ];
+                let long = |q: &Vec<u8>| longer(ext, q.clone());
                 for (b, want) in [
-                    // About what A sent, from the far side.
+                    // From the far side.
                     (
-                        error(
-                            naf,
-                            &o.r,
-                            &o.n,
-                            &quote(naf, np, &o.n, &o.b, &head(naf, np, PN, PB, seqs.0)),
-                        ),
-                        error(
-                            af,
-                            &hop(af, &o.r, h.b),
-                            &h.a,
-                            &own(quote(af, p, &h.a, &h.b, &head(af, p, PA, PB, seqs.0))),
-                        ),
+                        error(naf, &o.r, &o.n, &long(&sent[1])),
+                        error(af, &hop(af, &o.r, h.b), &h.a, &own(sent[0].clone())),
                     ),
-                    // About what B sent, from A's.
+                    // From A's.
                     (
-                        error(
-                            af,
-                            &h.r,
-                            &h.b,
-                            &quote(af, p, &h.b, &h.a, &head(af, p, PB, PA, seqs.1)),
-                        ),
-                        error(
-                            naf,
-                            &hop(naf, &h.r, o.n),
-                            &o.b,
-                            &own(quote(naf, np, &o.b, &o.n, &head(naf, np, PB, PN, seqs.1))),
-                        ),
+                        error(af, &h.r, &h.b, &long(&back[0])),
+                        error(naf, &hop(naf, &h.r, o.n), &o.b, &own(back[1].clone())),
                     ),
                 ] {
                     let (got, mut pd) = test(&em0, PF_IN, &b);
                     judged(&got, PF_AFRT, 0, Some(&st));
                     assert_eq!(pd.destchg, 1);
                     // The checksum a quoted echo carries is its sender's: it follows nothing.
-                    assert_eq!(other_family(&mut pd), masked(own(want)), "{af} {p}");
+                    assert_eq!(other_family(&mut pd), masked(own(want)), "{af} {p} {ext}");
                 }
                 end_all();
             }
