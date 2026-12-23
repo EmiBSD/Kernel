@@ -64,9 +64,10 @@
 //! - `pf_routable` of a kif without an interface (a group's) answers that the address is not
 //!   routable when it has a route; the C reads `kif->pfik_ifp->if_type` before it tests
 //!   `pfik_ifp` (`pf.c:7240, 7249`; docs/OPENBSD_BUGS.md, 859). No packet comes in on one.
-//! - "IPv6 missing jumbo" drops the packet that has a jumbo option and no payload length, and
-//!   lets the one without the option go on (`pf.c:7946`): kept, a verdict (docs/OPENBSD_BUGS.md,
-//!   850). Only a quoted packet gets there: `pf_pull_hdr` finds one of its own short before.
+//! - "IPv6 missing jumbo" drops the packet with hop-by-hop options and no payload length that
+//!   has no jumbo option to excuse it; the C drops the one that has it (`pf.c:7946`;
+//!   docs/OPENBSD_BUGS.md, 850; decision 68). Only a packet quoted in an ICMPv6 error gets
+//!   there: `pf_pull_hdr` finds one of its own short before.
 //! - A packet whose first mbuf does not hold its IP header is dropped with `PFRES_SHORT`; the
 //!   C tests the packet's length alone and reads through `mtod` (its callers pull the header
 //!   up).
@@ -471,8 +472,7 @@ pub fn pf_walk_header6(m: &Mbuf, pd: &mut PfPdesc<'_>, h: &Ip6Hdr, reason: &mut 
                 if pd.fragoff == 0 {
                     // Reassembly needs the extension header before the fragment's.
                     pd.extoff = pd.off;
-                    // The C's test, kept: the packet dropped is the one that has the option.
-                    if proto == IPPROTO_HOPOPTS && h.ip6_plen == 0 && pd.jumbolen != 0 {
+                    if proto == IPPROTO_HOPOPTS && h.ip6_plen == 0 && pd.jumbolen == 0 {
                         return refuse(reason, PFRES_IPOPTIONS, "IPv6 missing jumbo");
                     }
                 }
@@ -1327,6 +1327,46 @@ mod tests {
         assert_eq!(verdict(&jumbo(28, 70000)), dropped(PFRES_IPOPTIONS));
         // Without one the IPv6 header ends the packet before the options (`pf_pull_hdr`).
         assert_eq!(verdict(&jumbo(0, 70000)), dropped(PFRES_SHORT));
+    }
+
+    /// A packet quoted in an ICMPv6 error, measured against the packet that quotes it: hop-by-hop
+    /// options may go with a payload length of 0 only when one of them is the jumbo's
+    /// (docs/OPENBSD_BUGS.md, 850).
+    #[test]
+    fn a_quoted_packet_without_a_length_needs_a_jumbo_option() {
+        let _s = pd_setup();
+        let l = 70_000u32.to_be_bytes();
+        let jumbo = [IP6OPT_JUMBO, 4, l[0], l[1], l[2], l[3]];
+        let missing = (false, PFRES_IPOPTIONS, 0);
+        for (opts, plen, want) in [
+            (jumbo, 0u16, (true, 77, 70_000)),
+            (PADN, 0, missing),
+            (ALERT, 0, missing),
+            (PADN, 28, (true, 77, 0)),
+        ] {
+            let mut q = v6pkt(
+                IPPROTO_HOPOPTS,
+                64,
+                &cat(&[&ext(IPPROTO_TCP, opts), &tcp()]),
+            );
+            q[4..6].copy_from_slice(&plen.to_be_bytes());
+            let outer = mbuf(
+                &v6pkt(IPPROTO_ICMPV6, 64, &cat(&[&[1, 0, 0, 0, 0, 0, 0, 0], &q])),
+                true,
+            );
+            let mut pd = PfPdesc {
+                af: AF_INET6,
+                off: 48,
+                ..PfPdesc::default()
+            };
+            let h = pod_from_bytes::<Ip6Hdr>(&q).unwrap();
+            let mut why = 77;
+            let passes = pf_walk_header6(&outer, &mut pd, &h, &mut why).is_some();
+            assert_eq!((passes, why, pd.jumbolen), want, "{opts:?} {plen}");
+            if passes {
+                assert_eq!((pd.proto, pd.off), (TCP, 96));
+            }
+        }
     }
 
     #[test]
