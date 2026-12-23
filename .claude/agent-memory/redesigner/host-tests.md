@@ -700,3 +700,5 @@ metadata:
 - (N8, no-stop) A tty made by hand with `ttymalloc` needs `set_t_cflag(TTYDEF_CFLAG)`: without `CREAD` `ttyinput` drops every key and the test measures nothing.
 - (N8, no-stop) A host test whose pager writes a cluster needs its frames to follow each other (`map_frames` refuses others without an MMU), and `uvm_pagealloc` hands a magazine's frames out in one direction, often down: fault two pages apart first to learn it, then the cluster's in that order.
 - (N8, no-stop) A mutant is run beside its clean test: a test that fails clean "kills" every mutant, and one that times out proves nothing.
+- Counting an amap walk's steps needs an amap whose buckets hold many chunks: `UVM_FLAG_OVERLAY` makes one bucket a chunk; `uvm_map_inherit(SHARE)`, fork and free the child makes the lazy one (hashshift up to 5) with one reference again.
+- Mbufs "short of memory" in a test: `nmbclust_update(1)` around a call that asks for no new pool page, then the old limit and one `sbchecklowmem()` to clear its hysteresis flag.
