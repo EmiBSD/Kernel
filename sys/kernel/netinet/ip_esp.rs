@@ -314,8 +314,14 @@ pub fn ipsec_crypto_invoke(
 /// The anti-replay check of the received packet `m` against the window of its SA, `tdb`, under
 /// the SA's mutex: `off` is where the packet has its 32-bit sequence number, which the caller
 /// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
-/// after it with it.
-pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result<u32, Replay> {
+/// after it with it. pfsync(4) is told of a number taken, with the net lock's witness `net`.
+pub fn ipsec_check_replay(
+    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    tdb: &Tdb,
+    m: &Mbuf,
+    off: i32,
+    commit: bool,
+) -> Result<u32, Replay> {
     let mut seq = [0u8; 4];
     m_copydata(m, off, &mut seq);
 
@@ -333,7 +339,7 @@ pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result
 
     #[cfg(feature = "pfsync")]
     if commit {
-        crate::net::if_pfsync::pfsync_update_tdb(tdb, false);
+        crate::net::if_pfsync::pfsync_update_tdb(net, tdb, false);
     }
     Ok(seqh)
 }
@@ -342,8 +348,13 @@ pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result
 /// `wnd` (`tdb_rpl++` under its mutex): the header carries the low half, the authenticator covers
 /// the high one with ESN, and the counter-mode ciphers make their IV of the whole. No two packets
 /// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
-/// low half would be 0 again: its numbers are spent.
-pub fn ipsec_next_seq(tdb: &Tdb, wnd: u8) -> Option<u64> {
+/// low half would be 0 again: its numbers are spent. pfsync(4) is told of one taken, with the
+/// net lock's witness `net`.
+pub fn ipsec_next_seq(
+    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    tdb: &Tdb,
+    wnd: u8,
+) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
     if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
@@ -353,7 +364,7 @@ pub fn ipsec_next_seq(tdb: &Tdb, wnd: u8) -> Option<u64> {
     drop(g);
 
     #[cfg(feature = "pfsync")]
-    crate::net::if_pfsync::pfsync_update_tdb(tdb, true);
+    crate::net::if_pfsync::pfsync_update_tdb(net, tdb, true);
     Some(seq)
 }
 
@@ -722,7 +733,7 @@ fn esp_input(
     // Replay window checking, if appropriate -- no value commitment.
     let mut seqh = 0;
     if n.tdb_wnd > 0 {
-        match ipsec_check_replay(tdb, &m, skip + ESP_SEQ, false) {
+        match ipsec_check_replay(net, tdb, &m, skip + ESP_SEQ, false) {
             Ok(h) => seqh = h,
             Err(r) => return drop_input(r.espstat()),
         }
@@ -768,7 +779,7 @@ fn esp_input(
 
     // Replay window checking, if appropriate: the number is taken.
     if n.tdb_wnd > 0
-        && let Err(r) = ipsec_check_replay(tdb, &m, skip + ESP_SEQ, true)
+        && let Err(r) = ipsec_check_replay(net, tdb, &m, skip + ESP_SEQ, true)
     {
         return drop_input(r.espstat());
     }
@@ -836,7 +847,7 @@ fn esp_output(
 
     // Inject and initialize the ESP header. The number is taken once there is room for it.
     let hdr = ipsec_makespace(&mut m, skip, hlen).ok_or_else(no_space)?;
-    let seq = ipsec_next_seq(tdb, n.tdb_wnd) // used for both header and ESN
+    let seq = ipsec_next_seq(net, tdb, n.tdb_wnd) // used for both header and ESN
         .ok_or_else(|| drop_output(EspstatCounters::EspsWrap, Errno::EINVAL))?;
     hdr[..4].copy_from_slice(&n.tdb_spi.to_ne_bytes());
     hdr[4..8].copy_from_slice(&(seq as u32).to_be_bytes());
@@ -1735,31 +1746,29 @@ mod tests {
             );
             m
         };
+        let check = |tdb: &Tdb, m: &Mbuf, off, commit| {
+            testxform::shared(|net| ipsec_check_replay(net, tdb, m, off, commit))
+        };
+        let next = || testxform::shared(|net| ipsec_next_seq(net, &tdb, 64));
         let m = with_seq(7);
-        assert_eq!(ipsec_check_replay(&tdb, &m, 24, false), Ok(0));
+        assert_eq!(check(&tdb, &m, 24, false), Ok(0));
         assert_eq!(tdb.lock().tdb_rpl, 1, "only looked at");
-        assert_eq!(ipsec_check_replay(&tdb, &m, 24, true), Ok(0));
+        assert_eq!(check(&tdb, &m, 24, true), Ok(0));
         assert_eq!(tdb.lock().tdb_rpl, 7);
         for commit in [false, true] {
-            assert_eq!(
-                ipsec_check_replay(&tdb, &m, 24, commit),
-                Err(Replay::Duplicate)
-            );
-            assert_eq!(
-                ipsec_check_replay(&tdb, &with_seq(0), 24, commit),
-                Err(Replay::Wrapped)
-            );
+            assert_eq!(check(&tdb, &m, 24, commit), Err(Replay::Duplicate));
+            assert_eq!(check(&tdb, &with_seq(0), 24, commit), Err(Replay::Wrapped));
         }
 
         // With ESN the answer is the high half the packet does not carry.
         tdb.lock().set_flags(TDBF_ESN);
         tdb.lock().tdb_rpl = 0x4_ffff_fff0;
-        assert_eq!(ipsec_check_replay(&tdb, &with_seq(3), 24, true), Ok(5));
+        assert_eq!(check(&tdb, &with_seq(3), 24, true), Ok(5));
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0003);
 
         // Sending: each number once, the counter one past it.
-        assert_eq!(ipsec_next_seq(&tdb, 64), Some(0x5_0000_0003));
-        assert_eq!(ipsec_next_seq(&tdb, 64), Some(0x5_0000_0004));
+        assert_eq!(next(), Some(0x5_0000_0003));
+        assert_eq!(next(), Some(0x5_0000_0004));
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
     }
 
@@ -1771,17 +1780,18 @@ mod tests {
         let _t = testxform::setup();
         let tdb = testxform::net(|net| sa(net, 1, su(1), su(2), IPPROTO_ESP));
         const LAST: u64 = 0xffff_ffff;
+        let next = |wnd| testxform::shared(|net| ipsec_next_seq(net, &tdb, wnd));
         for wnd in [1, 64, u8::MAX] {
             tdb.lock().tdb_rpl = LAST;
-            assert_eq!(ipsec_next_seq(&tdb, wnd), Some(LAST));
+            assert_eq!(next(wnd), Some(LAST));
             for _ in 0..3 {
-                assert_eq!(ipsec_next_seq(&tdb, wnd), None);
+                assert_eq!(next(wnd), None);
                 assert_eq!(tdb.lock().tdb_rpl, LAST + 1, "none taken");
             }
         }
-        assert_eq!(ipsec_next_seq(&tdb, 0), Some(LAST + 1));
+        assert_eq!(next(0), Some(LAST + 1));
         tdb.lock().set_flags(TDBF_ESN);
-        assert_eq!(ipsec_next_seq(&tdb, 64), Some(LAST + 2));
+        assert_eq!(next(64), Some(LAST + 2));
     }
 
     #[test]

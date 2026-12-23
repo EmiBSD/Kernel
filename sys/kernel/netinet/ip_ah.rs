@@ -573,7 +573,7 @@ fn ah_input(
     // Replay window checking, if applicable -- no value commitment.
     let mut seqh = 0;
     if n.tdb_wnd > 0 {
-        match ipsec_check_replay(tdb, &m, skip + AH_RPL, false) {
+        match ipsec_check_replay(net, tdb, &m, skip + AH_RPL, false) {
             Ok(h) => seqh = h,
             Err(r) => return drop_replay(r),
         }
@@ -629,7 +629,7 @@ fn ah_input(
 
     // Replay window checking, if applicable: the number is taken.
     if n.tdb_wnd > 0
-        && let Err(r) = ipsec_check_replay(tdb, &m, skip + AH_RPL, true)
+        && let Err(r) = ipsec_check_replay(net, tdb, &m, skip + AH_RPL, true)
     {
         return drop_replay(r);
     }
@@ -683,7 +683,7 @@ fn ah_output(
     let mut nxt = [0u8; 1];
     m_copydata(&m, protoff, &mut nxt);
     let ah = ipsec_makespace(&mut m, skip, ahlen).ok_or_else(no_space)?;
-    let seq = ipsec_next_seq(tdb, n.tdb_wnd)
+    let seq = ipsec_next_seq(net, tdb, n.tdb_wnd)
         .ok_or_else(|| drop_output(AhstatCounters::AhsWrap, Errno::EINVAL))?;
     ah.fill(0);
     ah[0] = nxt[0];
