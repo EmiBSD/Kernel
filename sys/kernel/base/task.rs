@@ -886,6 +886,39 @@ pub(crate) fn taskq_init_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(taskq_init);
 }
+
+/// Test hook: `systqmp` held at a task of its own until this is dropped.
+#[cfg(test)]
+pub(crate) struct SystqmpHeld(
+    #[expect(dead_code, reason = "held")] std::sync::MutexGuard<'static, ()>,
+);
+
+/// What the holder keeps, and its task waits for.
+#[cfg(test)]
+static SYSTQMP_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Test hook: the tasks added to `systqmp` from now on stay pending until the holder is
+/// dropped. Its thread, which runs once any test of the process has called
+/// [`taskq_init_once`], takes them in their order and waits at the holder's: a test that asks
+/// whether a task of the kernel's is pending gets the same answer with that thread and without.
+#[cfg(test)]
+pub(crate) fn systqmp_hold() -> SystqmpHeld {
+    fn gate(_null: *mut c_void) {
+        drop(
+            SYSTQMP_GATE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+    static GATE: Task = Task::new(gate, ptr::null_mut());
+
+    let held = SYSTQMP_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Still pending from an earlier holder when no thread runs: before all that follows, too.
+    let _ = task_add(&SYSTQMP, hal::ds::pin::pin_static(&GATE));
+    SystqmpHeld(held)
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1015,6 +1048,25 @@ mod tests {
 
         assert!(task_del(&TQ, &B));
         assert!(worklist_is_empty(&TQ));
+    }
+
+    /// A task added to `systqmp` while a test holds it waits, though the queue's thread runs,
+    /// and runs once the holder is gone.
+    #[test]
+    fn a_held_systqmp_runs_nothing() {
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        fn count(_arg: *mut c_void) {
+            RUNS.fetch_add(1, Ordering::Relaxed);
+        }
+        static A: Task = Task::new(count, ptr::null_mut());
+        init();
+        let held = systqmp_hold();
+        assert!(task_add(&SYSTQMP, pinned(&A)));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(A.pending());
+        assert_eq!(RUNS.load(Ordering::Relaxed), 0);
+        drop(held);
+        assert!(eventually(|| RUNS.load(Ordering::Relaxed) == 1));
     }
 
     /// N6.7a1: the test hook forgets what is pending without running it, and the tasks it

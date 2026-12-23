@@ -518,7 +518,7 @@ mod tests {
     use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT, TCPS_TIME_WAIT};
 
     use super::*;
-    use crate::base::task::task_del;
+    use crate::base::task::{systqmp_hold, task_del};
     use crate::net::pf::limiter::testlim;
     use crate::net::pf::pd::PfPdesc;
     use crate::net::pf::pd::testpd::{self, Rng};
@@ -1109,6 +1109,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
         let _s = testpd::setup();
+        let _queue = systqmp_hold();
         pf_normalize_init(64 * 1024).unwrap();
         pf_default_rule_init(&mut pf_lock()).unwrap();
         pf_norm_test_reset();

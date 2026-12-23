@@ -1636,6 +1636,8 @@ mod tests {
 
     #[test]
     fn the_limits_are_the_cs_defaults() {
+        // The process's: the device's tests change them, and put them back at their end.
+        let _t = testpf::setup();
         let want = [
             PFSTATE_HIWAT,
             PFSNODE_HIWAT,

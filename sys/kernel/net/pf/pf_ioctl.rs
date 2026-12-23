@@ -1175,6 +1175,7 @@ mod tests {
 
     use super::*;
     use crate::base::task::task_del;
+    use crate::base::task::{SystqmpHeld, systqmp_hold};
     use crate::net::pf::ioctl_rule::pf_ioctl_test_reset;
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pf_table::PFR_KENTRY_PL;
@@ -1462,6 +1463,8 @@ mod tests {
         ifname: [u8; IFNAMSIZ],
         wats: (u32, u32),
         out: [i64; 11],
+        /// What asks for a purge finds it pending, whether or not `systqmp` has a thread.
+        _queue: SystqmpHeld,
         _setup: testrule::Setup,
         _wheel: MutexGuard<'static, ()>,
     }
@@ -1520,6 +1523,7 @@ mod tests {
             ifname: s.ifname.get(),
             wats: pf_syncookies_getwats(),
             out: [0; 11],
+            _queue: systqmp_hold(),
             _setup: setup,
             _wheel: wheel,
         };
