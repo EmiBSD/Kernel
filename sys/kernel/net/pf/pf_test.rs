@@ -2732,13 +2732,15 @@ mod whole {
             (a[0], a[1], a[15]) = (0xfe, 0x80, last);
             a
         };
+        let mut ll4 = HOST;
+        (ll4[0], ll4[1]) = (0xfe, 0x80);
         for (a, b, want) in [
             (US6, near(5), false),
             (near(1), HOST6, false),
             (near(1), near(5), false),
             (US6, HOST6, true),
-            // The same bytes are no address of that kind in IPv4's.
-            (US, HOST, true),
+            // The same first bytes are no address of that kind in IPv4's.
+            (US, ll4, true),
         ] {
             let m = mbuf(&udp(&a, PA, &b, PB), true);
             assert_eq!(waits(&g, PF_OUT, m), want, "{a:?} {b:?}");
