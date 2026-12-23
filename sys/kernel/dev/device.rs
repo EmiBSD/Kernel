@@ -812,9 +812,7 @@ mod tests {
     #[test]
     fn a_unit_table_starts_without_units() {
         static UT: UnitTable = UnitTable::new();
-        let _mem = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = crate::testutil::memory();
         crate::testutil::install();
         assert!(UT.is_empty());
         assert!(UT.get(0).is_none());
@@ -823,9 +821,7 @@ mod tests {
 
     #[test]
     fn a_unit_table_grows_as_the_c_array() {
-        let _mem = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = crate::testutil::memory();
         crate::testutil::install();
         let ut = UnitTable::new();
         let mut w = TREE.lock();
@@ -942,9 +938,7 @@ mod tests {
 
     #[test]
     fn a_typed_softc_is_allocated_and_lent_back() {
-        let _mem = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = crate::testutil::memory();
         crate::testutil::install();
         let id = tst3(&TST3);
         let sc = TEST.make_softc(&id);
@@ -978,9 +972,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "tst3: not a test bus's arguments")]
     fn a_typed_attach_of_another_bus_panics_with_the_bus_text() {
-        let _mem = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = crate::testutil::memory();
         crate::testutil::install();
         let id = tst3(&TST3);
         let dev = Device::new(&id, 0, TEST.make_softc(&id));
@@ -990,9 +982,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "tst3: not a tst")]
     fn a_typed_attach_of_another_softc_panics() {
-        let _mem = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = crate::testutil::memory();
         crate::testutil::install();
         let id = tst3(&TST3);
         let Some(other) = MArc::new(M_DEVBUF, M_NOWAIT, 0u8) else {

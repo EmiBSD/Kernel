@@ -922,9 +922,7 @@ mod tests {
 
     #[test]
     fn the_rw_commands_are_decoded() {
-        let _mem = testutil::MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _mem = testutil::memory();
         testutil::install();
         let link = link_with(1, None, Box::new(NoAdapter), b"sdmmcfake", 0);
         // READ(6): the address's top byte holds five bits; a length of 0 is 256 blocks.

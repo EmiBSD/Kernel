@@ -2531,9 +2531,7 @@ pub(crate) mod tests {
     /// Loads a fresh block of host memory as the physical memory, brings the page system up and
     /// `kmeminit`; holds the page system's lock for the test.
     pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
-        let guard = kernel::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = kernel::testutil::memory();
         uvm_page_test_reset();
         // hal::sync::smr's queues may name links in the memory replaced here: forgotten.
         hal::sync::smr::smr_test_reset();

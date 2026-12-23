@@ -2322,7 +2322,7 @@ mod tests {
     }
 
     fn rig(ncmds: usize, cap: i32, types: &[(usize, usize, AtaPortType)], id: &AtaIdentify) -> Rig {
-        let mem = lock(&testutil::MEMORY);
+        let mem = testutil::memory();
         testutil::install();
         scsi_init();
         let nports = 2;
