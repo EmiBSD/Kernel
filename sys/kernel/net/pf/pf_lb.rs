@@ -230,6 +230,7 @@
 use core::fmt;
 use core::sync::atomic::Ordering;
 
+use hal::mem::pool::PoolArc;
 use hal::random::{arc4random, arc4random_uniform};
 use libkern::hash::siphash::{SipHash24, SiphashKey};
 use sysdefs::base::endian::{htons, ntohs};
@@ -258,7 +259,9 @@ use crate::net::pf::pfvar::{
     pf_addrcpy, pf_match_addr, pf_poolmask,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfStateRt, PfWrite, TREE_ID, pf_state_read};
-use crate::net::pf::src_node::{pf_find_src_node, pf_insert_src_node, pf_remove_src_node};
+use crate::net::pf::src_node::{
+    pf_find_src_node, pf_insert_src_node, pf_link_src_node, pf_remove_src_node,
+};
 use crate::net::pf::state::{PfHost, PfKeyFree, PfStateKeyCmp, pf_far_rdomain, pf_state_key_free};
 use crate::netinet::in_::in_mask2len;
 use crate::netinet::in_pcb::in_baddynamic;
@@ -999,7 +1002,7 @@ fn pf_get_sport(
         Some(aside) if found.is_err() => {
             for (sel, kept) in [PfPoolSel::Nat, PfPoolSel::Rdr].into_iter().zip(aside.kept) {
                 if let Some(kept) = kept {
-                    kept.put_back(w, r, sel, sns, counted)?;
+                    kept.put_back(w, r, sel, sns, counted);
                 }
             }
             Ok(aside.found)
@@ -1048,8 +1051,9 @@ impl PfKept {
         })
     }
 
-    /// The pool is as it was when it gave the address, in the place of the last it gave.
-    /// [`PfNoAddr`] when there is no room for the source's node any more, or for the count.
+    /// The pool is as it was when it gave the address, in the place of the last it gave. Nothing
+    /// can refuse it: the lock has been held since, so the source's node comes back in its own
+    /// room and the address still has its count.
     fn put_back(
         self,
         w: &mut PfWrite,
@@ -1057,41 +1061,32 @@ impl PfKept {
         sel: PfPoolSel,
         sns: &mut PfSns,
         counted: &mut PfCounted,
-    ) -> Result<(), PfNoAddr> {
+    ) {
         let (conf, pool) = sel.of(r);
         let run = pool.run.get(&**w);
         run.counter.set(self.counter);
         run.tblidx.set(self.tblidx);
         run.curweight.set(self.curweight);
 
-        let slot = sel.sn();
-        if conf.opts & PF_POOL_STICKYADDR != 0
-            && let Some(last) = sns[slot].take()
-        {
-            pf_remove_src_node(w, &last);
-        }
-        match self.node {
-            // One with states, or with time left, never went.
-            Some(sn) if sn.entry.is_linked() => sns[slot] = Some(sn),
-            Some(sn) => {
-                pool.run.get(&**w).kif.set(sn.kif.clone());
-                let kif = pool.chosen_kif(w);
-                let to = sn.run.get(&**w).raddr.get();
-                let (node, to) = (&mut sns[slot], Some(&to));
-                if !pf_insert_src_node(w, node, r, slot, sn.af, &sn.addr, to, kif.as_ref()) {
-                    return Err(PfNoAddr);
-                }
+        if conf.opts & PF_POOL_STICKYADDR != 0 {
+            if let Some(last) = sns[sel.sn()].take()
+                && !self
+                    .node
+                    .as_ref()
+                    .is_some_and(|sn| PoolArc::ptr_eq(sn, &last))
+            {
+                pf_remove_src_node(w, &last);
             }
-            None => {}
+            // One with states, or with time left, never went.
+            sns[sel.sn()] =
+                (self.node).filter(|sn| sn.entry.is_linked() || pf_link_src_node(w, sn));
         }
         counted.give_back(w, sel);
-        if let Some((af, addr)) = self.counted {
-            if !pf_map_addr_states_increase(w, &pool.addr, af, &addr) {
-                return Err(PfNoAddr);
-            }
+        if let Some((af, addr)) = self.counted
+            && pf_map_addr_states_increase(w, &pool.addr, af, &addr)
+        {
             counted.hold(w, r, sel, af, &addr);
         }
-        Ok(())
     }
 }
 
@@ -4068,6 +4063,8 @@ mod tests {
                     .wire
                     .rdr;
                 wire.action = PF_MATCH;
+                // Room for the nodes of one address and no more.
+                wire.max_src_nodes = 1 + u32::from(sticky);
                 let r = testpf::rule_of(wire, |h| {
                     h.nat = PfPool::new(nat().0, None, 0);
                     h.rdr = PfPool::new(tbl(&to).0, None, 0);

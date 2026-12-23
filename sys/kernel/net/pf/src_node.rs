@@ -248,23 +248,35 @@ pub(crate) fn pf_insert_src_node(
         pf_addrcpy(&mut a, raddr, af);
         new.run.get(&**w).raddr.set(a);
     }
-    if TREE_SRC_TRACKING.insert(&mut **w, new.as_pin()).is_some() {
+    if !pf_link_src_node(w, &new) {
+        return false;
+    }
+    *sn = Some(new);
+    true
+}
+
+/// `sn`, new or taken off by [`pf_remove_src_node`], onto the tree, counted in its rule and its
+/// interface. `false`, and nothing done, when the tree has another node of its key.
+///
+/// One that was taken off since the caller took `PF_LOCK` comes back in its own room: no limit
+/// is asked again and no memory.
+pub(crate) fn pf_link_src_node(w: &mut PfWrite, sn: &PfSrcNodeRef) -> bool {
+    if TREE_SRC_TRACKING.insert(&mut **w, sn.as_pin()).is_some() {
         dpfprintf(
             LOG_NOTICE,
-            format_args!("src_tree insert failed: {}", PfHost(&new.addr, 0, af)),
+            format_args!("src_tree insert failed: {}", PfHost(&sn.addr, 0, sn.af)),
         );
         return false;
     }
     // The tree's reference; the caller's is its own.
-    PoolArc::park(&new);
-    let nodes = &rule.run.get(&**w).src_nodes;
+    PoolArc::park(sn);
+    let nodes = &sn.rule.run.get(&**w).src_nodes;
     nodes.set(nodes.get().wrapping_add(1));
-    if let Some(kif) = kif {
+    if let Some(kif) = &sn.kif {
         pfi_kif_ref(w, kif, PFI_KIF_REF_SRCNODE);
     }
     count(&PF_STATUS.scounters[SCNT_SRC_NODE_INSERT]);
     PF_STATUS.src_nodes_inc(w);
-    *sn = Some(new);
     true
 }
 

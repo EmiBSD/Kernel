@@ -2488,10 +2488,8 @@ mod tests {
             assert_eq!(there(), N as i32);
         }
         // Room for one less: how many it takes, and nothing done.
-        assert_eq!(
-            (replace(N).unwrap().pfrio_size2, there()),
-            (N as i32 + 1, N as i32)
-        );
+        assert_eq!(replace(N).map(|io| io.pfrio_size2), Ok(N as i32 + 1));
+        assert_eq!(there(), N as i32);
         put(&[0x5au8; (N + 2) * size_of::<PfrAddr>()]);
         let io = replace(N + 1).unwrap();
         assert_eq!(
