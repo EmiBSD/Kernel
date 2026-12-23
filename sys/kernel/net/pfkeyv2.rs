@@ -416,12 +416,17 @@ pub struct Reply<'a> {
 }
 
 impl<'a> Reply<'a> {
+    /// The message that is `msg` alone.
+    pub fn header(msg: SadbMsg) -> Reply<'a> {
+        Reply {
+            msg,
+            ext: [None; SADB_EXT_MAX + 1],
+        }
+    }
+
     /// The message `h`, to send it on or to answer it.
     pub fn of(h: &Headers<'a>) -> Reply<'a> {
-        let mut r = Reply {
-            msg: h.msg(),
-            ext: [None; SADB_EXT_MAX + 1],
-        };
+        let mut r = Reply::header(h.msg());
         r.take(h);
         r
     }
@@ -849,7 +854,7 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         SADB_DELETE => pfkeyv2_delete(&request, rdomain),
         SADB_GET => pfkeyv2_get_sa(&request, rdomain, &mut reply, &mut freeme),
         SADB_FLUSH => pfkeyv2_flush(smsg.sadb_msg_satype, rdomain),
-        SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &mut reply) {
+        SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &smsg) {
             // The SAs were the answer.
             Ok(()) => return Ok(()),
             Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
