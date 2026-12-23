@@ -23,6 +23,9 @@
 //! tree is reached only through a registered bridge (docs/ZERO_UNSAFE.md, section 0).
 #![no_std]
 #![forbid(unsafe_code)]
+// Whether an mbuf may cross CPUs is proved through the state key its header names, so through all
+// of pf's objects; behind a socket or a process that proof is deeper than the default, 128.
+#![recursion_limit = "256"]
 // `clippy::pedantic` is on in this crate (the user's decision of 2026-10-29, measured first:
 // docs/JOURNAL.md). What it asks and this crate declines, each with its reason; the three cast
 // lints are allowed until N11 types their sites one by one (docs/ROADMAP.md, N11).

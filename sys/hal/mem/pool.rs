@@ -160,15 +160,13 @@
 //!   read-modify-write at each end (the C's `pf_state_ref`/`pf_state_unref` around the state
 //!   list and table), where [`PoolArc::forget`] of a clone and an [`PoolArc::adopt`] then a
 //!   drop cost two. The brief's "consuming `forget`" is [`PoolArc::forget`] itself.
-//! - N8.5g0: [`HandleWord`], one word that holds a counted handle or nothing, taken and put
-//!   through `&self` by the one owner of the structure it is in (the packet header's `statekey`
-//!   and `inp`, a pointer and a hand-made count in the C and in LZ), and [`ThinArc`], an
-//!   [`AnyArc`] of a pool item in one word (the pcb, whose type the mbuf does not know). The
-//!   handle is told from an empty word by the bit the item's alignment leaves free,
-//!   so the header keeps the C's 80 bytes.
+//! - N8.5g0: [`ThinArc`], an [`AnyArc`] of a pool item in one word: the packet header's `inp`, a
+//!   pointer in the C, whose pcb's type the mbuf does not know. (`HandleWord`, the word that held
+//!   it and the header's `statekey`, went at N8.7: a `Cell` of an `Option` of the handle is that
+//!   word, now that no code of `bsd` keeps a raw one there.)
 
 use core::any::TypeId;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::hint;
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit, offset_of};
@@ -223,20 +221,14 @@ const _: () = assert!(
     "the count's two halves need a 64-bit word"
 );
 
-/// Bit 0 of a [`HandleWord`]'s word: set exactly while the word holds a handle.
-const HANDLE_TAG: usize = 1;
-
 /// How many types of value one system's [`ThinArc`]s erase. The kernel's image has one, the
 /// protocol control block of its process glue; `kernel`'s host tests link two (the network
 /// tests' glue and the nfs tests' one, `sys/kernel/fs/nfs/testnfs.rs`).
 const THIN_TYPES: usize = 4;
 
-/// Where a [`ThinArc`]'s word keeps its type's entry of [`THIN_VTS`]: bits 1 and 2, above the
-/// bit [`HandleWord`] keeps for itself.
-const THIN_SHIFT: u32 = 1;
-
-/// Those bits.
-const THIN_MASK: usize = (THIN_TYPES - 1) << THIN_SHIFT;
+/// Where a [`ThinArc`]'s word keeps its type's entry of [`THIN_VTS`]: bits 0 and 1, which the
+/// item's alignment leaves free.
+const THIN_MASK: usize = THIN_TYPES - 1;
 
 /// One pool of `bsd`'s `pool(9)`, as [`PoolBackend::create`] returns it.
 ///
@@ -1238,6 +1230,10 @@ unsafe impl<T: Send + Sync + 'static> Send for PoolArc<T> {}
 // across CPUs is sound, and a clone moved elsewhere is covered by `Send` above.
 unsafe impl<T: Send + Sync + 'static> Sync for PoolArc<T> {}
 
+/// A handle that moves leaves its item where it is, as an `Arc`: a structure that holds one (an
+/// mbuf, whose header names a state key) moves whatever the item itself allows.
+impl<T: Send + Sync + 'static> Unpin for PoolArc<T> {}
+
 /// One word that holds a [`PoolArc`] or nothing, set once while a lock is held shared and
 /// cleared only while it is held exclusively: pf's `sk_reverse`, which `pf_state_key_link_reverse`
 /// sets with `atomic_cas_ptr` under the state lock read-locked (two packets of one connection
@@ -1365,194 +1361,6 @@ impl<T: Send + Sync + 'static> Drop for ArcSlot<T> {
     }
 }
 
-/// The word form of a handle, for [`HandleWord`] alone: in a private module, its methods
-/// taking what only this file makes, so no code outside it implements the trait or turns a
-/// handle into its word.
-mod word_form {
-    /// The argument that keeps [`WordForm`]'s methods to `hal::mem::pool` (a generic caller
-    /// bounded by [`super::WordHandle`] could name them otherwise).
-    pub struct Seal(pub(super) ());
-
-    /// A counted handle as one word and back.
-    pub trait WordForm: Sized {
-        /// Gives the handle up for its word, the reference it counts kept. The word is never
-        /// 0 and its bit 0 ([`super::HANDLE_TAG`]) is clear: checked per type when compiled.
-        fn into_word(self, seal: Seal) -> usize;
-
-        /// The handle [`WordForm::into_word`] gave up, back: the reference it counted, this
-        /// handle's again.
-        ///
-        /// # Safety
-        ///
-        /// `word` was returned by `into_word` of a handle of this very type, and the
-        /// reference that call kept has not been taken back yet: one `from_word` per
-        /// `into_word`, so the item is still counted by it (alive, the handle type's
-        /// invariant) and this handle becomes the one that counts it.
-        unsafe fn from_word(word: usize, seal: Seal) -> Self;
-    }
-}
-
-/// A handle a [`HandleWord`] holds: a [`PoolArc`] (its value's address) or a [`ThinArc`].
-/// Sealed: those two. `Send`, since a word is: the structure it is in crosses CPUs with it.
-pub trait WordHandle: word_form::WordForm + Send + 'static {}
-
-impl<T: Send + Sync + 'static> WordHandle for PoolArc<T> {}
-
-impl WordHandle for ThinArc {}
-
-/// One word that holds a counted handle or nothing, taken and put through `&self` by the one
-/// owner of the structure it is in: the two pf words of a packet header, `struct pkthdr_pf`'s
-/// `statekey` and `inp`, a pointer each in the C, whose reference `pf_mbuf_link_state_key`
-/// takes and `pf_mbuf_unlink_state_key` drops. No lock guards it and it counts nothing of its
-/// own (`!Sync`: the packet has one owner at a time), and it is as wide as the C's pointer.
-///
-/// `Cell<Option<PoolArc<T>>>` is the same word with no `unsafe`, and is to take this one's place
-/// (docs/SCAFFOLDING.md, with what it needs).
-///
-/// Invariant: the word is 0 (empty), or odd, and then it is `h.into_word() | HANDLE_TAG` of
-/// one `H` whose reference this word owns. The field is private to this module, where an odd
-/// word is written by [`HandleWord::put`] alone, from the handle it consumes;
-/// [`HandleWord::take`] writes 0 as it gives the handle back, and no method tells the word. The
-/// type is neither `Clone` nor `Copy`, so a word is moved with the structure it is in and never
-/// doubled; a structure whose bytes are zeroed once moved out (the mbuf's overlay) leaves an
-/// empty word.
-///
-/// The marker makes the type invariant in `H`, which the word gives and takes by `&self` (a
-/// covariant one would let a put of one type be taken as another). The word is `Send` because
-/// every [`WordHandle`] is, a bound of the trait, checked where the word's type is written and
-/// not again in every type that holds an mbuf (from `PfStateKey` that proof runs through all
-/// of pf's objects, past the compiler's recursion limit once a socket or a process stands
-/// before it); it is not `Sync`, by its `Cell`.
-///
-/// ```
-/// use hal::mem::pool::{HandleWord, PoolArc};
-/// fn send<T: Send>() {}
-/// send::<HandleWord<PoolArc<u64>>>();
-/// ```
-/// Shared between CPUs it is refused: two of them could take one reference.
-/// ```compile_fail,E0277
-/// use hal::mem::pool::{HandleWord, PoolArc};
-/// fn sync<T: Sync>() {}
-/// sync::<HandleWord<PoolArc<u64>>>();
-/// ```
-/// So is a value whose address may be odd, whose own bit the tag would hide:
-/// ```compile_fail,E0080
-/// use hal::mem::pool::{HandleWord, PoolArc};
-/// fn put(w: &HandleWord<PoolArc<u8>>, h: PoolArc<u8>) {
-///     w.put(h);
-/// }
-/// # let _: fn(&HandleWord<PoolArc<u8>>, PoolArc<u8>) = put;
-/// ```
-#[repr(transparent)]
-pub struct HandleWord<H: WordHandle> {
-    word: Cell<usize>,
-    _handle: PhantomData<fn(H) -> H>,
-}
-
-impl<H: WordHandle> HandleWord<H> {
-    /// An empty word.
-    pub const fn new() -> Self {
-        Self {
-            word: Cell::new(0),
-            _handle: PhantomData,
-        }
-    }
-
-    /// The handle the word holds, given back with its reference, the word empty; `None` for an
-    /// empty word.
-    #[inline]
-    pub fn take(&self) -> Option<H> {
-        let w = self.word.get();
-        if w & HANDLE_TAG == 0 {
-            return None;
-        }
-        self.word.set(0);
-        // SAFETY: an odd word is `h.into_word() | HANDLE_TAG` of a handle `h: H` that `put`
-        // consumed, and this word owns its reference (the type's invariant: the field is
-        // private to this module, `put` is the one writer of an odd word, `new` writes 0). It
-        // is taken back here once: the word was set to 0 just above, before the handle exists,
-        // so no later `take`, `put`, `clone_out` or drop of `self` finds it; nothing ran in
-        // between (two accesses of a `Cell`); no other CPU reads the word (`Cell`: `!Sync`);
-        // and no copy of it exists, since the type is not `Clone` and a move leaves no value
-        // behind. The word may have been put on another CPU and moved here with its structure:
-        // `H: Send` (`WordHandle`'s bound). `into_word` leaves bit 0 clear (checked per type
-        // when compiled), so clearing the tag gives exactly the word it returned.
-        Some(unsafe { H::from_word(w & !HANDLE_TAG, word_form::Seal(())) })
-    }
-
-    /// Puts `h` in the empty word, which owns its reference from here on. A word that holds a
-    /// handle is `panic(9)`: the C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`.
-    #[inline]
-    pub fn put(&self, h: H) {
-        if self.word.get() != 0 {
-            hal_panic(format_args!("HandleWord::put: the word is not empty"));
-        }
-        self.word.set(h.into_word(word_form::Seal(())) | HANDLE_TAG);
-    }
-
-    /// One more handle to what the word holds, counted once, for a copy of the structure the
-    /// word is in (`m_dup_pkthdr`); `None` as [`HandleWord::take`].
-    #[inline]
-    pub fn clone_out(&self) -> Option<H>
-    where
-        H: Clone,
-    {
-        // Taken for the clone and put back: the word is empty in between, which nobody sees
-        // (one owner; a clone runs no code but the count's), and a count that overflows
-        // stops the kernel with the handle dropped, not doubled.
-        let h = self.take()?;
-        let one_more = h.clone();
-        self.put(h);
-        Some(one_more)
-    }
-}
-
-impl<H: WordHandle> Default for HandleWord<H> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<H: WordHandle> Drop for HandleWord<H> {
-    /// The reference the word holds, released.
-    #[inline]
-    fn drop(&mut self) {
-        drop(self.take());
-    }
-}
-
-impl<T: Send + Sync + 'static> word_form::WordForm for PoolArc<T> {
-    #[inline]
-    fn into_word(self, _seal: word_form::Seal) -> usize {
-        const {
-            assert!(
-                align_of::<T>() > HANDLE_TAG,
-                "HandleWord: a value whose address may be odd"
-            );
-        }
-        let this = ManuallyDrop::new(self);
-        // The value's address, as the C's pointer names it: at least 2-aligned (asserted
-        // above) and inside the item, so neither odd nor 0. The item's whole provenance is
-        // exposed (`get_shared` did already), for `from_word`'s step back.
-        this.inner
-            .as_ptr()
-            .wrapping_byte_add(offset_of!(Inner<T>, value))
-            .expose_provenance()
-    }
-
-    #[inline]
-    unsafe fn from_word(word: usize, _seal: word_form::Seal) -> Self {
-        let item = ptr::with_exposed_provenance_mut(word - offset_of!(Inner<T>, value));
-        match NonNull::new(item) {
-            Some(inner) => PoolArc {
-                inner,
-                _owns: PhantomData,
-            },
-            None => hal_panic(format_args!("HandleWord: a null item")),
-        }
-    }
-}
-
 /// The vtable of each type a [`ThinArc`] erased, each entry set once, by the first handle of
 /// its type, and never changed: what an entry's number means is fixed before a word carries
 /// it.
@@ -1589,9 +1397,9 @@ fn thin_index(entries: &[OnceStatic<&'static ErasedVt>], own: &'static ErasedVt)
 
 /// An [`AnyArc`] of a [`PoolArc`] in one word, where a structure of the C's has one pointer
 /// (`pkthdr_pf.inp`, whose pcb's type `hal` and the mbuf do not know): the item's address and,
-/// in the two bits above bit 0 that its alignment leaves, which of [`THIN_VTS`] is its vtable.
+/// in the two low bits that its alignment leaves, which of [`THIN_VTS`] is its vtable.
 ///
-/// Invariant: `word` is `item | i << THIN_SHIFT` where `item` is the address of the `Inner<T>`
+/// Invariant: `word` is `item | i` where `item` is the address of the `Inner<T>`
 /// of a live [`PoolArc<T>`]'s reference that this value owns (one count, given up by the
 /// handle [`ThinArc::new`] consumed, or counted by a clone), aligned to 8 (checked per `T`
 /// when compiled) and with its provenance exposed, and entry `i` of [`THIN_VTS`] holds the
@@ -1609,11 +1417,11 @@ impl ThinArc {
     pub fn new<T: Send + Sync + 'static>(h: PoolArc<T>) -> Self {
         const {
             assert!(
-                align_of::<Inner<T>>() > (THIN_MASK | HANDLE_TAG),
+                align_of::<Inner<T>>() > THIN_MASK,
                 "ThinArc: an item with no room for the type's bits"
             );
         }
-        let bits = thin_index(&THIN_VTS, &Erased::<T>::VT) << THIN_SHIFT;
+        let bits = thin_index(&THIN_VTS, &Erased::<T>::VT);
         let this = ManuallyDrop::new(h);
         Self::of_word(this.inner.as_ptr().expose_provenance() | bits)
     }
@@ -1638,15 +1446,14 @@ impl ThinArc {
     fn view(&self) -> ManuallyDrop<AnyArc> {
         let word = self.word.get();
         let item = NonNull::new(ptr::with_exposed_provenance_mut::<()>(word & !THIN_MASK));
-        let vt = THIN_VTS[(word & THIN_MASK) >> THIN_SHIFT].get();
+        let vt = THIN_VTS[word & THIN_MASK].get();
         let (Some(item), Some(vt)) = (item, vt) else {
             hal_panic(format_args!("ThinArc: a word that names no item"));
         };
-        // SAFETY: `from_raw`'s contract is `AnyArc`'s invariant. `word` is `item | i <<
-        // THIN_SHIFT` for the `Inner<T>` of a live `PoolArc<T>`'s reference this value owns
+        // SAFETY: `from_raw`'s contract is `AnyArc`'s invariant. `word` is `item | i`
+        // for the `Inner<T>` of a live `PoolArc<T>`'s reference this value owns
         // (the type's invariant: the field is private to this module, and made only by `new`
-        // from the handle it consumes, by `clone` with the reference it counted, and by
-        // `from_word` from the word of a `ThinArc` given up), so clearing the two bits, which
+        // from the handle it consumes, and by `clone` with the reference it counted), so clearing the two bits, which
         // the item's alignment leaves 0 (checked in `new` per `T` when compiled), gives the
         // item's own address, whose provenance `new` exposed; and entry `i`, set before `new`
         // made the word and never changed, holds a vtable whose `TypeId` is `T`'s, made by
@@ -1697,20 +1504,6 @@ impl Drop for ThinArc {
     fn drop(&mut self) {
         // The value's reference given up once, as `self` is not used after its drop.
         drop(ManuallyDrop::into_inner(self.view()));
-    }
-}
-
-impl word_form::WordForm for ThinArc {
-    #[inline]
-    fn into_word(self, _seal: word_form::Seal) -> usize {
-        // Bit 0 is clear: the item's address is a multiple of 8 and the type's bits are 1
-        // and 2.
-        ManuallyDrop::new(self).word.get()
-    }
-
-    #[inline]
-    unsafe fn from_word(word: usize, _seal: word_form::Seal) -> Self {
-        Self::of_word(word)
     }
 }
 
@@ -4166,97 +3959,6 @@ mod tests {
         assert_eq!(pool.nout(), 0);
     }
 
-    /// `pf_mbuf_link_state_key` and `_unlink_state_key`'s word: a handle put is the word's
-    /// reference, taken back once; the counts end where they began.
-    #[test]
-    fn a_handle_word_gives_back_the_handle_it_was_given() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        let pool = made(&P);
-        let drops = Arc::new(AtomicU32::new(0));
-        let h = pair(pool, 1, &drops);
-        let w: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        assert!(w.take().is_none(), "an empty word");
-        w.put(h.clone());
-        assert_eq!(PoolArc::count(&h), 2, "the word keeps the reference");
-        let back = w.take().unwrap();
-        assert!(PoolArc::ptr_eq(&back, &h));
-        assert_eq!(PoolArc::count(&h), 2, "the same reference, not one more");
-        assert!(w.take().is_none(), "taken once");
-        drop(back);
-        w.put(h);
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
-        assert_eq!(w.take().unwrap().a, 1, "the word was the last holder");
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(pool.nout(), 0);
-    }
-
-    /// `m_dup_pkthdr`'s reference: one count a copy, the word still full; a word dropped or
-    /// moved with its structure releases its reference once.
-    #[test]
-    fn a_handle_word_counts_one_for_a_copy_and_drops_what_it_holds() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        let pool = made(&P);
-        let drops = Arc::new(AtomicU32::new(0));
-        let h = pair(pool, 2, &drops);
-        let w: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        assert!(w.clone_out().is_none(), "nothing to copy");
-        w.put(h);
-        let copy: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        let one = w.clone_out().unwrap();
-        assert_eq!(PoolArc::count(&one), 2, "one more");
-        copy.put(one);
-        // Moved with its structure, as a header between two mbufs.
-        let header = std::boxed::Box::new((7u8, w));
-        let moved = *header;
-        drop(copy);
-        assert_eq!(drops.load(Ordering::Relaxed), 0, "one reference is left");
-        assert_eq!(moved.1.clone_out().unwrap().a, 2);
-        drop(moved);
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(pool.nout(), 0);
-    }
-
-    /// The C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`: a put over a handle stops the
-    /// kernel, and neither reference is lost.
-    #[test]
-    fn a_put_over_a_full_word_is_refused() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        let pool = made(&P);
-        let drops = Arc::new(AtomicU32::new(0));
-        let w: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        let refused = |h: PoolArc<Pair>| {
-            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| w.put(h))).is_err()
-        };
-        w.put(pair(pool, 1, &drops));
-        assert!(refused(pair(pool, 2, &drops)), "over a handle");
-        assert_eq!(drops.load(Ordering::Relaxed), 1, "the refused handle's");
-        assert_eq!(w.take().unwrap().a, 1, "the word kept its own");
-        assert_eq!(drops.load(Ordering::Relaxed), 2);
-        assert_eq!(pool.nout(), 0);
-    }
-
-    /// A clone the count refuses in the middle of `clone_out` (the handle taken, not yet put
-    /// back) drops that handle once: the word is empty, not left naming a lost reference.
-    #[test]
-    fn a_clone_out_that_panics_gives_its_handle_up_once() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        let pool = made(&P);
-        let drops = Arc::new(AtomicU32::new(0));
-        let h = pair(pool, 3, &drops);
-        let w: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        w.put(h.clone());
-        h.inner().refs.store(MAX_REFS, Ordering::Relaxed);
-        let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| w.clone_out().is_some()));
-        assert!(r.is_err(), "the count is full");
-        assert!(w.take().is_none(), "and the word empty");
-        // One added by the refused clone, one given up by the handle that was in the word.
-        assert_eq!(h.inner().refs.load(Ordering::Relaxed), MAX_REFS);
-        h.inner().refs.store(1, Ordering::Relaxed);
-        drop(h);
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!(pool.nout(), 0);
-    }
-
     /// The types [`ThinArc`]'s tests erase, in an entry each of the four a process has: the
     /// tests of this binary share them, so every test erases these alone.
     struct Other(u64);
@@ -4305,34 +4007,6 @@ mod tests {
         assert_eq!((pool.nout(), O.nout()), (0, 0));
     }
 
-    /// The header's second word: a thin handle in a [`HandleWord`], its two type bits and the
-    /// word's own kept apart.
-    #[test]
-    fn a_handle_word_holds_a_thin_handle() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        static O: TypedPool<Other> = TypedPool::new();
-        let pool = made(&P);
-        assert_eq!(O.init(0, PR_WAITOK, "testthin"), Ok(()));
-        let drops = Arc::new(AtomicU32::new(0));
-        let h = pair(pool, 5, &drops);
-        let o = O.get_shared(PR_WAITOK, || Other(6)).unwrap();
-        for _ in 0..2 {
-            let (w, x): (HandleWord<ThinArc>, HandleWord<ThinArc>) = Default::default();
-            w.put(ThinArc::new(h.clone()));
-            x.put(ThinArc::new(o.clone()));
-            let copy = w.clone_out().unwrap();
-            assert_eq!(PoolArc::count(&h), 3);
-            assert_eq!(copy.downcast::<Pair>().ok().unwrap().a, 5);
-            assert_eq!(x.take().unwrap().downcast::<Other>().ok().unwrap().0, 6);
-            assert_eq!((PoolArc::count(&h), PoolArc::count(&o)), (2, 1));
-            drop(w);
-            assert_eq!(PoolArc::count(&h), 1);
-        }
-        drop((h, o));
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
-        assert_eq!((pool.nout(), O.nout()), (0, 0));
-    }
-
     /// A fifth type is refused, and a type found again by its `TypeId` whatever its vtable's
     /// address (a table of the test's own: the process's has four entries for ever).
     #[test]
@@ -4372,11 +4046,7 @@ mod tests {
         let words: Vec<_> = (0..4)
             .map(|_| {
                 let h = h.clone();
-                thread::spawn(move || {
-                    let w: HandleWord<ThinArc> = HandleWord::new();
-                    w.put(ThinArc::new(h));
-                    w
-                })
+                thread::spawn(move || ThinArc::new(h))
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -4385,7 +4055,7 @@ mod tests {
         assert_eq!(PoolArc::count(&h), 5);
         for w in &words {
             assert!(PoolArc::ptr_eq(
-                &w.clone_out().unwrap().downcast::<Pair>().ok().unwrap(),
+                &w.clone().downcast::<Pair>().ok().unwrap(),
                 &h
             ));
         }

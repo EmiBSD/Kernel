@@ -271,8 +271,8 @@
 //!   constraint `m_pool_noconstraints` lifts for every pool at once, as the C does pool by
 //!   pool).
 //! - The pf hooks of `m_free`, `m_clearhdr` and `m_dup_pkthdr` are the header's own (N8.5g0):
-//!   `pkthdr_pf`'s two pointers are `hal::mem::pool::HandleWord`s, a counted handle of the
-//!   state key and one of the pcb (`ThinArc`), linked by `kernel::net::pf::link`, copied with
+//!   `pkthdr_pf`'s two pointers are a counted handle of the state key and one of the pcb
+//!   (`ThinArc`), or none, each a word in a `Cell` (the packet has one owner), linked by `kernel::net::pf::link`, copied with
 //!   one count each by `m_dup_pkthdr`, moved with the header and given back by its drop.
 //! - `struct mbuf_list` is `OwnedSlist<MPkt>` ([`MbufList`]: head, tail, length);
 //!   `ml_dechain` hands the list itself over.
@@ -296,8 +296,8 @@ use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK};
 use hal::mem::overlay::{Body, Bytes};
 use hal::mem::pool::{
-    BoxPool, HandleWord, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox,
-    Pooled, ThinArc, TypedPool,
+    BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox, Pooled,
+    ThinArc, TypedPool,
 };
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -651,10 +651,10 @@ impl MTag {
 #[repr(C)]
 pub struct PkthdrPf {
     /// `statekey`: pf stackside statekey.
-    statekey: HandleWord<PfStateKeyRef>,
+    statekey: Cell<Option<PfStateKeyRef>>,
     /// `inp`: connected pcb for outgoing packet, its type erased (`Inpcb<G>`: the header is
     /// not generic over the process glue).
-    inp: HandleWord<ThinArc>,
+    inp: Cell<Option<ThinArc>>,
     /// `qid`: queue id.
     pub qid: Cell<u32>,
     /// `tag`: tag id.
@@ -676,8 +676,8 @@ impl PkthdrPf {
     /// priority).
     const fn new(prio: u8) -> Self {
         Self {
-            statekey: HandleWord::new(),
-            inp: HandleWord::new(),
+            statekey: Cell::new(None),
+            inp: Cell::new(None),
             qid: Cell::new(0),
             tag: Cell::new(0),
             delay: Cell::new(0),
@@ -691,7 +691,7 @@ impl PkthdrPf {
     /// The state key the header names, `sk`'s reference the header's from here on; a header
     /// that names one already is `panic(9)`, as the C's `KASSERT`.
     pub(crate) fn put_statekey(&self, sk: PfStateKeyRef) {
-        self.statekey.put(sk);
+        name(&self.statekey, sk);
     }
 
     /// The state key the header names, given up with its reference.
@@ -701,7 +701,7 @@ impl PkthdrPf {
 
     /// The pcb the header names, as [`PkthdrPf::put_statekey`].
     pub(crate) fn put_inp(&self, inp: ThinArc) {
-        self.inp.put(inp);
+        name(&self.inp, inp);
     }
 
     /// The pcb the header names, given up with its reference.
@@ -711,25 +711,45 @@ impl PkthdrPf {
 
     /// The address of the state key the header names, 0 without one: for ddb's print.
     fn statekey_addr(&self) -> usize {
-        let sk = self.statekey.clone_out();
+        let sk = named(&self.statekey);
         sk.map_or(0, |sk| core::ptr::from_ref(&*sk).addr())
     }
 
     /// The address of the pcb the header names, as [`PkthdrPf::statekey_addr`].
     fn inp_addr(&self) -> usize {
-        self.inp.clone_out().map_or(0, |inp| inp.widen().addr())
+        named(&self.inp).map_or(0, |inp| inp.widen().addr())
     }
 
     /// `m_dup_pkthdr`'s `NPF > 0` block: this header, a copy whose two words are empty, takes
     /// a reference of its own to the state key and to the pcb `from` names.
     fn link_copy_of(&self, from: &PkthdrPf) {
-        if let Some(sk) = from.statekey.clone_out() {
+        if let Some(sk) = named(&from.statekey) {
             self.put_statekey(sk);
         }
-        if let Some(inp) = from.inp.clone_out() {
+        if let Some(inp) = named(&from.inp) {
             self.put_inp(inp);
         }
     }
+}
+
+/// `word` names `h`, whose reference is the word's from here on; one that names something is
+/// `panic(9)`: the C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`, made in every build.
+fn name<H>(word: &Cell<Option<H>>, h: H) {
+    let before = word.take();
+    if before.is_some() {
+        word.set(before);
+        kpanic(format_args!("a packet header's reference over another"));
+    }
+    word.set(Some(h));
+}
+
+/// One more handle to what `word` names, for a copy of its header. The word is empty while the
+/// clone is made, which nobody sees: the packet has one owner.
+fn named<H: Clone>(word: &Cell<Option<H>>) -> Option<H> {
+    let h = word.take();
+    let one_more = h.clone();
+    word.set(h);
+    one_more
 }
 
 /// `struct pkthdr`: record/packet header in first mbuf of chain; live while `M_PKTHDR` is set.

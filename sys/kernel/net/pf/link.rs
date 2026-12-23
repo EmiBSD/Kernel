@@ -79,8 +79,8 @@
 //!   `pf_state_key_ref` is the caller's clone, so one that is done with its own handle gives it
 //!   without a count. An unlink drops the handle, where the C clears the word and
 //!   calls `pf_state_key_unref` or `in_pcbunref`.
-//! - The `KASSERT` that the word is empty is `HandleWord::put`'s check, made in every build
-//!   (the C's under `DIAGNOSTIC`): a link over a reference would lose it.
+//! - The `KASSERT` that the word is empty is made in every build (`kernel::net::mbuf`'s
+//!   `PkthdrPf`; the C's under `DIAGNOSTIC`): a link over a reference would lose it.
 //! - A header that goes needs no call: its words drop what they hold (the C's
 //!   `pf_mbuf_unlink_*` in `m_free` and `m_clearhdr`, `kernel::net::mbuf`'s `PkthdrPf`).
 //! - The pcb is a `ThinArc`: a pcb is `Inpcb<G>`, and the mbuf is not generic over the glue.

@@ -43,6 +43,8 @@
 //!   both numbers) and `close(2)` of both descriptors.
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::boxed::Box;
 use std::hint::black_box;

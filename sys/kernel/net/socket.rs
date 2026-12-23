@@ -604,20 +604,14 @@ impl<G: ProcGlue> Socket<G> {
         self.state.fetch_and(!bits, Ordering::Relaxed);
     }
 
-    /// `so->so_state |= bits` by `bsd`'s internet protocols, which hold the socket's lock by
-    /// their own conventions (`udp_connect`, `tcp_usrreq`'s connect and disconnect).
+    /// `so->so_state |= bits` by `bsd`'s pcb tests, which hold the socket's lock by the C's
+    /// conventions.
     pub fn set_state_legacy(&self, bits: u32) {
         self.state.fetch_or(bits, Ordering::Relaxed);
     }
 
-    /// `so->so_state &= ~bits` by `bsd`'s internet protocols.
-    pub fn clear_state_legacy(&self, bits: u32) {
-        self.state.fetch_and(!bits, Ordering::Relaxed);
-    }
-
-    /// `so_lock`, for `bsd`'s C-style holdings of it (`solock`/`sounlock` of the domains
-    /// still in `bsd`, `in_pcbsolock`, `sonewconn`'s returned socket): detached holdings
-    /// only, which open no cell.
+    /// `so_lock`: for the C-style holdings of `bsd`'s `solock` and `sounlock` (detached ones,
+    /// which open no cell), and to ask who holds it.
     #[inline]
     pub fn so_lock_legacy(&self) -> &hal::sync::rwlock::DetachableRwlock {
         &self.so_lock
