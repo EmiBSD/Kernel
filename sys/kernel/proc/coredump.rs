@@ -76,7 +76,9 @@
 //!   that is root by its effective id, under `kern.nosuidcoredump` 0, has its core there. A
 //!   file system that gives every file an owner of its own (msdosfs) still refuses it and
 //!   keeps the empty file, as the C.
-//! - Kept as the C, a row of docs/OPENBSD_BUGS.md: the truncation's error is ignored (808).
+//! - An older core that cannot be cut to nothing ends the dump and stays as it was (row 808;
+//!   decision 69): the C ignores the error and writes over it, and what was longer follows
+//!   the new core.
 //! - A dump under `/var/crash` says in its first note which effective ids the process had
 //!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
@@ -269,13 +271,13 @@ fn core_cred<G: ProcGlue>(p: &Thread<G>, place: CorePlace) -> CredRef {
 }
 
 /// Whether `vp`, open and locked, may be the core file: a regular file, with one name, that
-/// `cred` owns and nobody else may read or write (`EACCES`). Nothing of the file is changed
-/// before this.
+/// `cred` owns and nobody else may read or write (`EACCES`); the answer is its size. Nothing
+/// of the file is changed before this.
 fn core_file_check<G: ProcGlue>(
     vp: &'static Vnode<G>,
     cred: &CredRef,
     p: &Thread<G>,
-) -> Result<(), Errno> {
+) -> Result<u64, Errno> {
     const OTHERS: i32 = ((VREAD | VWRITE) >> 3) | ((VREAD | VWRITE) >> 6);
     let mut vattr = Vattr::new();
     vop_getattr(vp, &mut vattr, Cred::real(cred), p)?;
@@ -286,7 +288,25 @@ fn core_file_check<G: ProcGlue>(
     {
         return Err(Errno::EACCES);
     }
-    Ok(())
+    Ok(vattr.va_size)
+}
+
+/// `VOP_SETATTR` of the size alone: cuts `vp`, open and locked, which holds `size` bytes, to
+/// nothing. An error where there was nothing to cut is none: no old bytes are left, and a
+/// fuse(4) file system without truncate(2) answers `ENOSYS`.
+fn core_file_cut<G: ProcGlue>(
+    vp: &'static Vnode<G>,
+    size: u64,
+    cred: &CredRef,
+    p: &Thread<G>,
+) -> Result<(), Errno> {
+    let mut vattr = Vattr::new();
+    vattr_null(&mut vattr);
+    vattr.va_size = 0;
+    match vop_setattr(vp, &mut vattr, Cred::real(cred), p) {
+        Err(error) if size != 0 => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// `coredump`: dump core, into a file named "progname.core", unless the process was
@@ -340,16 +360,14 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
         return Err(Errno::EIO);
     };
 
-    // Don't dump to non-regular files, files with links, or files owned by someone else.
-    if let Err(error) = core_file_check(vp, &cred, p) {
+    // Don't dump to non-regular files, files with links, or files owned by someone else, nor
+    // over an older core whose end would stay.
+    let ready = core_file_check(vp, &cred, p).and_then(|size| core_file_cut(vp, size, &cred, p));
+    if let Err(error) = ready {
         let _ = vop_unlock(vp);
         let _ = vn_close(vp, FWRITE, Cred::real(&cred), Some(p));
         return Err(error);
     }
-    let mut vattr = Vattr::new();
-    vattr_null(&mut vattr);
-    vattr.va_size = 0;
-    let _ = vop_setattr(vp, &mut vattr, Cred::real(&cred), p);
     pr.ps_acflag.set(pr.ps_acflag.get() | ACORE);
 
     let _ = vop_unlock(vp);
@@ -664,6 +682,29 @@ pub(crate) mod tests {
         assert_eq!(core.dump(), Ok(()));
         assert_eq!(testfs::contents(idx), Some(bytes));
         assert_eq!(testfs::take_log(), []);
+    }
+
+    /// Row 808: an older core that cannot be cut is left as it was and there is no new one; a
+    /// new file has nothing to cut.
+    #[test]
+    fn an_older_core_that_cannot_be_cut_is_left_alone() {
+        let core = Core::new();
+        testfs::set_setattr_error(Errno::ENOSYS);
+        assert_eq!(core.dump(), Ok(()));
+        let idx = core.file(ROOT).expect("the file");
+        let bytes = testfs::contents(idx).expect("written");
+
+        core.again();
+        let older = vec![0xee; bytes.len() + 5000];
+        testfs::set_contents(idx, &older);
+        testfs::set_setattr_error(Errno::EIO);
+        assert_eq!(core.dump(), Err(Errno::EIO));
+        assert_eq!(testfs::contents(idx), Some(older));
+        assert_eq!(core.p().process().ps_acflag.get() & ACORE, 0);
+
+        core.again();
+        assert_eq!(core.dump(), Ok(()));
+        assert_eq!(testfs::contents(idx), Some(bytes));
     }
 
     /// `sigexit` says that a core was left only when one was, and a signal that leaves none

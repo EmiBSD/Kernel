@@ -26243,7 +26243,7 @@ rust = "sys/kernel/proc/coredump.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sig.rs"]
 status = "redesigned"
-notes = "N8.9d: coredump, which LZ stopped at unported!, written from the C: where the file goes is a pure function of three facts (core_place, a type for the C's incrash), segflg and isvnode one enum with the address (CoreData), the vnode's reference a guard (CoreVnode); PS_SUGIDEXEC counts as PS_SUGID (decision 66, OPENBSD_BUGS 803); 0 unsafe"
+notes = "N8.9d: coredump, which LZ stopped at unported!, written from the C: where the file goes is a pure function of three facts (core_place, a type for the C's incrash), segflg and isvnode one enum with the address (CoreData), the vnode's reference a guard (CoreVnode); PS_SUGIDEXEC counts as PS_SUGID (decision 66, OPENBSD_BUGS 803); decision 69 (rows 805-808): the limit is the file's size, the notes have the process's ids, the lookup is the real user's, an older core that cannot be cut ends the dump; 0 unsafe"
 
 [[extra]]
 rust = "sys/kernel/proc/coredump_elf.rs"
