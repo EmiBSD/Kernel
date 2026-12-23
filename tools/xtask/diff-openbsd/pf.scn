@@ -187,7 +187,9 @@ $ ping -q -R -c 1 -w 2 127.0.0.1 | grep transmitted
 
 ## sticky
 # N8.0b2: a round-robin rdr-to pool with sticky-address: two connections from one source
-# reach the same pool address, which `-s Sources` names.
+# reach the same pool address, which `-s Sources` names. The source nodes come out in the
+# order of their rules' kernel addresses (pf_src_compare), so the rdr-to node is printed last
+# (the ramdisk has no sort(1)).
 ! ifconfig lo0 inet 127.0.0.2/32 alias
 ! ifconfig lo0 inet 127.0.0.3/32 alias
 ! nc -lk 7021 </dev/null >/dev/null 2>&1 & echo $! >/tmp/nc.pid
@@ -196,32 +198,35 @@ $ ping -q -R -c 1 -w 2 127.0.0.1 | grep transmitted
 ! echo 'pass in on lo0 proto tcp to port 7021 rdr-to { 127.0.0.2 127.0.0.3 } round-robin sticky-address' >>/tmp/dv.pf
 $ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
 $ nc -z -w 2 127.0.0.1 7021; echo rc=$?; nc -z -w 2 127.0.0.1 7021; echo rc=$?
-$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
-$ pfctl -s Sources -vv | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
+$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|' >/tmp/src; grep -v rdr-to /tmp/src; grep rdr-to /tmp/src
+$ pfctl -s Sources -vv | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|' | sed '$!N;s/\n/ /' >/tmp/src; grep -v rdr-to /tmp/src; grep rdr-to /tmp/src
 $ pfctl -K 127.0.0.1; echo rc=$?
 $ pfctl -s Sources
 ! pfctl -f /etc/pf.conf
 ! ifconfig lo0 inet 127.0.0.2 delete
 ! ifconfig lo0 inet 127.0.0.3 delete
 ! kill $(cat /tmp/nc.pid)
-! rm -f /tmp/dv.pf /tmp/nc.pid
+! rm -f /tmp/dv.pf /tmp/nc.pid /tmp/src
 
 ## counters
 # N8.0b2: the counts of a fixed traffic, compared as numbers: three echoes on lo0 (vio0 is
 # skipped, so nothing else reaches pf), the states they insert, the icmp rule's packets,
-# bytes and states, and the states a flush removes.
+# bytes and states, and the states a flush removes (counted when the purge, run every
+# second, frees them).
 ! ifconfig lo0 inet 127.0.0.1/8 up
 ! echo 'set skip on vio0' >/tmp/dc.pf
 ! echo 'pass' >>/tmp/dc.pf
 ! echo 'pass quick on lo0 inet proto icmp' >>/tmp/dc.pf
 ! pfctl -f /tmp/dc.pf
 ! pfctl -F states >/dev/null 2>&1
+! sleep 3
 ! st() { pfctl -si | sed -n "/^State Table/,/removals/s/^ *$1 *\([0-9]*\).*/\1/p"; }
 ! i0=$(st inserts); r0=$(st removals)
 $ ping -q -c 3 -w 1 127.0.0.1 | grep transmitted
 $ echo inserts=$(($(st inserts) - i0))
 $ pfctl -vsr | grep -A1 'proto icmp' | grep -o 'Packets: [0-9]* *Bytes: [0-9]* *States: [0-9]*'
 ! pfctl -F states >/dev/null 2>&1
+! sleep 3
 $ echo removals=$(($(st removals) - r0))
 ! pfctl -F all >/dev/null 2>&1; pfctl -f /etc/pf.conf
 ! rm -f /tmp/dc.pf
