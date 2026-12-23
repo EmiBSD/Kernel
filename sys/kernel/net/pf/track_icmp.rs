@@ -63,11 +63,6 @@
 //! - A message whose cluster another mbuf shares is written in a copy of its own, and dropped,
 //!   counted as `memory`, when there is no mbuf for the copy; the C writes in the shared
 //!   cluster, under the other holder.
-//! - Kept as the C, each marked at its site, since the fix changes bytes on the wire, a
-//!   verdict or a counter (docs/OPENBSD_BUGS.md):
-//!   - a translated message whose state's key holds another address than the message's own is
-//!     given the key's: the answer to a query to all the nodes' address, and a solicitation
-//!     (886).
 //! - Fixed, though seen from outside (decision 68; docs/OPENBSD_BUGS.md): a query, an answer
 //!   or an error is routed again when the address it goes to changes. The C compares the first
 //!   two's with itself, once it is rewritten (880), and of an error the address it comes from
@@ -80,6 +75,10 @@
 //!   other's addresses in it (884). A neighbor advertisement is of the state of the
 //!   solicitation it answers, or of none; the C reads what follows its first eight bytes, the
 //!   sender's to choose, as a quoted packet, and passes it by that one's state (882).
+//! - Fixed too, and seen from outside (docs/OPENBSD_BUGS.md, 886): a message, or the packet it
+//!   quotes, keeps an address that its state does not translate, which its key may not have:
+//!   the host that answers a query to all the nodes, the group that a solicitation is sent to.
+//!   The C gives it the key's.
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -293,6 +292,14 @@ fn two_keys(st: &PfState) -> Option<[&PfStateKeyRef; 2]> {
     (!PoolArc::ptr_eq(wire, stack)).then_some([wire, stack])
 }
 
+/// Whether a state with the keys `keys`, of one family, translates the address at `side`: they
+/// have it otherwise. A packet's own is not asked, since a key does not always have that one:
+/// it holds a solicitation's target for the group the solicitation is sent to, and all the
+/// nodes' address for whoever answers a query to them (docs/OPENBSD_BUGS.md, 886).
+fn moves(keys: [&PfStateKeyRef; 2], side: usize) -> bool {
+    pf_aneq(&keys[0].addr[side], &keys[1].addr[side], keys[0].af)
+}
+
 /// The protocol of family `af`'s ICMP.
 fn icmp_of(af: SaFamily) -> u8 {
     if af == AF_INET {
@@ -328,22 +335,13 @@ fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
         pf_addrcpy(&mut pd.ndaddr, &nk.addr[didx], nk.af);
         pd.naf = nk.af;
     } else {
-        // Whether the state translates the address at `side`: the two keys have it otherwise.
-        // The packet's own is not asked, since a key does not always have that one: the
-        // target of a solicitation is in it for the group the solicitation is sent to.
-        let moves = |side: usize| pf_aneq(&keys[0].addr[side], &keys[1].addr[side], nk.af);
-        destchg |= moves(didx);
+        destchg |= moves(keys, didx);
         pd.make_writable().ok()?;
         let (src, dst) = (pd.src, pd.dst);
-        // Both are rewritten all the same, as in the C: that group becomes the target, and the
-        // source of an answer to all the nodes' address that address: kept
-        // (docs/OPENBSD_BUGS.md, 886). Not in an advertisement, which the C never translates
-        // and whose source need not be its target.
-        let all = !is_advert(of);
-        if all || moves(sidx) {
+        if moves(keys, sidx) {
             pf_translate_a(pd, src, &nk.addr[sidx]);
         }
-        if all || moves(didx) {
+        if moves(keys, didx) {
             pf_translate_a(pd, dst, &nk.addr[didx]);
         }
     }
@@ -598,7 +596,7 @@ fn translate_quoted(
     moved: bool,
     reason: &mut u16,
 ) -> Option<u8> {
-    let Some((nk, ..)) = two_keys(st).and_then(|_| far_key(pd, st)) else {
+    let (Some(keys), Some((nk, ..))) = (two_keys(st), far_key(pd, st)) else {
         if moved {
             write_error(pd, pd2, ipoff2)?;
         }
@@ -626,14 +624,15 @@ fn translate_quoted(
     let (src, sport) = (pd2.src, pd2.sport);
     // The error goes to the host that sent the quoted packet, and so where that one's address
     // goes.
-    let changed = pf_aneq(&pd2.ld_addr(src), &nk.addr[sidx], pd2.af);
+    let changed = moves(keys, sidx);
     if changed || pd2.rdomain != nk.rdomain {
         pd.destchg = 1;
     }
     set_rtable(pd, nk);
     if changed || differs(pd2, sport, port) {
-        let dst = pd.dst;
-        pf_translate_icmp(pd, pd2, src, sport, dst, &nk.addr[sidx], nk.port[port]);
+        let (dst, own) = (pd.dst, pd2.ld_addr(src));
+        let to = if changed { &nk.addr[sidx] } else { &own };
+        pf_translate_icmp(pd, pd2, src, sport, dst, to, nk.port[port]);
     }
 
     let (dst, dport) = (pd2.dst, pd2.dport);
@@ -1031,7 +1030,19 @@ mod tests {
         dir: u8,
         b: &[u8],
     ) -> ((u8, u16, Option<PfStateRef>), PfPdesc<'a>) {
+        test_in(kif, dir, 0, b)
+    }
+
+    /// [`test`] of a packet in the routing domain `rd`.
+    fn test_in<'a>(
+        kif: &'a PfiKifRef,
+        dir: u8,
+        rd: u16,
+        b: &[u8],
+    ) -> ((u8, u16, Option<PfStateRef>), PfPdesc<'a>) {
         let mut pd = describe(kif, dir, b);
+        pd.rdomain = rd;
+        table(&pd).set(u32::from(rd));
         let mut why = 0;
         let (v, st) = pf_test_state_icmp::<TestInp>(&pf_state_read(), &mut pd, &mut why);
         ((v, why, st), pd)
@@ -1040,6 +1051,18 @@ mod tests {
     fn bytes(pd: &PfPdesc<'_>) -> Vec<u8> {
         contents(pd.m.as_ref().unwrap())
     }
+
+    /// The routing table that the packet goes on by.
+    fn table<'a>(pd: &'a PfPdesc<'_>) -> &'a core::cell::Cell<u32> {
+        &pd.m.as_ref().unwrap().m_pkthdr().ph_rtableid
+    }
+
+    /// The link's address of all its nodes, ff02::1.
+    const NODES: Addr = {
+        let mut a = [0; 16];
+        (a[0], a[1], a[15]) = (0xff, 2, 1);
+        a
+    };
 
     /// The verdict is `v` for `why`, and it is the state `st`'s, or none's.
     #[track_caller]
@@ -1088,6 +1111,73 @@ mod tests {
         }
     }
 
+    /// OPENBSD_BUGS 880, 881: a message is routed again when the address it goes to changes, or
+    /// its routing domain, and only then: an echo that comes in, its reply that goes out, and
+    /// an error about each from the other side.
+    #[test]
+    fn what_is_translated_says_whether_to_route_again() {
+        let _s = setup();
+        let em0 = testpf::TreeKif::new("em0");
+        for af in [AF_INET, AF_INET6] {
+            let (h, p) = (net(af), icmp_of(af));
+            let other = &net(af).n;
+            let nat = if af == AF_INET {
+                v4([198, 51, 100, 7])
+            } else {
+                v6(0xbb)
+            };
+            // The echo as it comes in, from A with the id PA, and as it goes on.
+            for (to, from2, id2, to2, rd) in [
+                // rdr-to
+                (other, &h.a, PA, &h.b, 0),
+                // rdr-to and nat-to
+                (other, &nat, PN, &h.b, 0),
+                // to another routing domain
+                (&h.b, &h.a, PA, &h.b, 1),
+            ] {
+                let t = far_port(af, p);
+                let wire = key(af, p, (&h.a, PA), (to, t));
+                let mut stack = key(af, p, (from2, id2), (to2, t));
+                stack.rdomain = rd;
+                let st = state(&em0, PF_IN, 0, &wire, Some(&stack));
+                let (src, dst) = (*from2 != h.a, to != to2);
+                let echo = |x: &Addr, y: &Addr, id| (*x, *y, head(af, p, id, 0, 0));
+                let reply = |x: &Addr, y: &Addr, id| (*x, *y, head(af, p, PB, id, 0));
+                let whole = |(x, y, m): &(Addr, Addr, Vec<u8>)| ip(af, p, x, y, m);
+                // From a router about it, or from the address `x` that hides the router.
+                let about = |x: Option<&Addr>, (a, b, m): &(Addr, Addr, Vec<u8>)| {
+                    error(af, x.unwrap_or(&h.r), a, &quote(af, p, a, b, m))
+                };
+                let (asked, asks) = (echo(&h.a, to, PA), echo(from2, to2, id2));
+                let (answers, answered) = (reply(to2, from2, id2), reply(to, &h.a, PA));
+                for (dir, b, want, again) in [
+                    (PF_IN, whole(&asked), whole(&asks), dst),
+                    (PF_OUT, whole(&answers), whole(&answered), src),
+                    (
+                        PF_IN,
+                        about(None, &answered),
+                        about(src.then_some(from2), &answers),
+                        dst,
+                    ),
+                    (
+                        PF_OUT,
+                        about(None, &asks),
+                        about(dst.then_some(to), &asked),
+                        src,
+                    ),
+                ] {
+                    let (rd1, rd2) = if dir == PF_IN { (0, rd) } else { (rd, 0) };
+                    let (got, pd) = test_in(&em0, dir, rd1, &b);
+                    judged(&got, PF_PASS, 0, Some(&st));
+                    assert_eq!(bytes(&pd), want, "{af} {dir} {src} {dst} {rd}");
+                    assert_eq!(pd.destchg, u8::from(again || rd != 0));
+                    assert_eq!(table(&pd).get(), u32::from(rd2));
+                }
+                end_all();
+            }
+        }
+    }
+
     /// A query that goes against its state is refused by it, unless the state is sloppy.
     #[test]
     fn a_query_goes_its_state_s_way() {
@@ -1119,8 +1209,6 @@ mod tests {
     fn an_answer_to_a_multicast_query_finds_its_state() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
-        let mut all = [0u8; 16];
-        (all[0], all[1], all[15]) = (0xff, 2, 1);
         let (h, t) = (&NET6, u16::from(ICMP6_ECHO_REQUEST));
         let reply = ip(
             AF_INET6,
@@ -1135,7 +1223,13 @@ mod tests {
         let own = key(AF_INET6, ICMP6, (&h.b, t), me);
         let wrong = state(&em0, PF_IN, 0, &own, None);
         judged(&test(&em0, PF_IN, &reply).0, PF_DROP, 0, Some(&wrong));
-        let st = state(&em0, PF_OUT, 0, &key(AF_INET6, ICMP6, (&all, t), me), None);
+        let st = state(
+            &em0,
+            PF_OUT,
+            0,
+            &key(AF_INET6, ICMP6, (&NODES, t), me),
+            None,
+        );
         judged(&test(&em0, PF_IN, &reply).0, PF_PASS, 0, Some(&st));
         // The answer quoted in A's error about it.
         let q = quote(
@@ -1650,9 +1744,7 @@ mod tests {
         }
         // Another target's, and one that nobody asked for.
         judged(&test(&em0, PF_IN, &tell(&h.b, &h.r)).0, PF_DROP, 0, None);
-        let mut all = [0u8; 16];
-        (all[0], all[1], all[15]) = (0xff, 2, 1);
-        let b = nd(ND_NEIGHBOR_ADVERT, &h.b, &all, &h.b);
+        let b = nd(ND_NEIGHBOR_ADVERT, &h.b, &NODES, &h.b);
         judged(&test(&em0, PF_IN, &b).0, PF_DROP, 0, None);
         // The wrong way.
         let b = tell(&h.b, &h.b);
@@ -1692,35 +1784,94 @@ mod tests {
         end_all();
     }
 
-    /// OPENBSD_BUGS 886: a translated message is given both addresses of its state's key, also
-    /// the one that never was its own: the answer to a query to all the nodes comes from their
-    /// address, and a solicitation goes to its target. Neither is routed again for that.
+    /// Duplicate address detection: a solicitation without a source is answered to all the
+    /// nodes, and the answer is of its state, also when that one is of two routing domains;
+    /// another address's is not.
     #[test]
-    fn a_translated_message_is_given_its_key_s_addresses() {
+    fn an_advertisement_to_all_the_nodes_answers_a_solicitation_without_a_source() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
-        let h = &NET6;
-        let mut all = [0u8; 16];
-        (all[0], all[1], all[15]) = (0xff, 2, 1);
-        let t = u16::from(ICMP6_ECHO_REQUEST);
-        let side = |x, id| key(AF_INET6, ICMP6, (&all, t), (x, id));
-        let st = state(&em0, PF_OUT, 0, &side(&h.n, PN), Some(&side(&h.a, PA)));
-        let reply =
-            |x: &Addr, y: &Addr, id| ip(AF_INET6, ICMP6, x, y, &head(AF_INET6, ICMP6, PB, id, 0));
-        let (got, pd) = test(&em0, PF_IN, &reply(&h.b, &h.n, PN));
-        judged(&got, PF_PASS, 0, Some(&st));
-        assert_eq!((bytes(&pd), pd.destchg), (reply(&all, &h.a, PA), 1));
-        end_all();
+        let (h, none) = (&NET6, [0; 16]);
+        let ask = nd(ND_NEIGHBOR_SOLICIT, &none, &group(&h.b), &h.b);
+        let tell = |target| nd(ND_NEIGHBOR_ADVERT, &h.b, &NODES, target);
+        for rd in [0, 1] {
+            let wire = nd_key(&em0, &none, &h.b);
+            let stack = PfStateKeyCmp {
+                rdomain: rd,
+                ..nd_key(&em0, &none, &h.b)
+            };
+            let st = state(&em0, PF_OUT, 0, &wire, (rd != 0).then_some(&stack));
+            for (dir, from, to, b) in [(PF_OUT, rd, 0, ask.clone()), (PF_IN, 0, rd, tell(&h.b))] {
+                let (got, pd) = test_in(&em0, dir, from, &b);
+                judged(&got, PF_PASS, 0, Some(&st));
+                assert_eq!((bytes(&pd), table(&pd).get()), (b, u32::from(to)));
+                assert_eq!(u16::from(pd.destchg), rd);
+            }
+            judged(&test(&em0, PF_IN, &tell(&h.r)).0, PF_DROP, 0, None);
+            end_all();
+        }
+    }
 
-        let mut group = [0u8; 16];
-        group[..2].copy_from_slice(&[0xff, 2]);
-        group[11..].copy_from_slice(&[1, 0xff, 0, 0, h.b[15]]);
+    /// The group that a solicitation of `target` is sent to.
+    fn group(target: &Addr) -> Addr {
+        let mut g = [0u8; 16];
+        g[..2].copy_from_slice(&[0xff, 2]);
+        g[11..13].copy_from_slice(&[1, 0xff]);
+        g[13..].copy_from_slice(&target[13..]);
+        g
+    }
+
+    /// OPENBSD_BUGS 886: a translated message, and the packet that an error quotes, keep an
+    /// address that their state does not translate, though its key has another in its place: the
+    /// host that answers a query to all the nodes, and the group that a solicitation goes to.
+    #[test]
+    fn a_translated_message_keeps_the_address_its_state_does_not_translate() {
+        let _s = setup();
+        let em0 = testpf::TreeKif::new("em0");
+        let (h, t) = (&NET6, u16::from(ICMP6_ECHO_REQUEST));
+        let answer = |id| head(AF_INET6, ICMP6, PB, id, 0);
+        let reply = |x: &Addr, y: &Addr, id| ip(AF_INET6, ICMP6, x, y, &answer(id));
+        // From `x`, about B's answer to `y`.
+        let about = |x: &Addr, y: &Addr, id| {
+            error(
+                AF_INET6,
+                x,
+                &h.b,
+                &quote(AF_INET6, ICMP6, &h.b, y, &answer(id)),
+            )
+        };
+        // A's ping of all the nodes, with nat-to; its id is often translated too.
+        for id in [PN, PA] {
+            let side = |x, id| key(AF_INET6, ICMP6, (&NODES, t), (x, id));
+            let st = state(&em0, PF_OUT, 0, &side(&h.n, id), Some(&side(&h.a, PA)));
+            for (dir, b, want, destchg) in [
+                (PF_IN, reply(&h.b, &h.n, id), reply(&h.b, &h.a, PA), 1),
+                // A router's on A's side goes on to B, from A's new address.
+                (PF_OUT, about(&h.r, &h.a, PA), about(&h.n, &h.n, id), 0),
+            ] {
+                let (got, pd) = test(&em0, dir, &b);
+                judged(&got, PF_PASS, 0, Some(&st));
+                assert_eq!((bytes(&pd), pd.destchg), (want, destchg));
+            }
+            end_all();
+        }
+
         let [wire, stack] = [&h.n, &h.a].map(|x| nd_key(&em0, x, &h.b));
         let st = state(&em0, PF_OUT, 0, &wire, Some(&stack));
-        let ask = |x, y| nd(ND_NEIGHBOR_SOLICIT, x, y, &h.b);
-        let (got, pd) = test(&em0, PF_OUT, &ask(&h.a, &group));
+        let ask = |x| nd(ND_NEIGHBOR_SOLICIT, x, &group(&h.b), &h.b);
+        let (got, pd) = test(&em0, PF_OUT, &ask(&h.a));
         judged(&got, PF_PASS, 0, Some(&st));
-        assert_eq!((bytes(&pd), pd.destchg), (ask(&h.n, &h.b), 0));
+        assert_eq!((bytes(&pd), pd.destchg), (ask(&h.n), 0));
+        end_all();
+
+        // The address is the state's to translate: a query to all the nodes that rdr-to sends
+        // to one is answered from where it was sent to, as in the C.
+        let wire = key(AF_INET6, ICMP6, (&h.a, PA), (&NODES, t));
+        let stack = key(AF_INET6, ICMP6, (&h.a, PA), (&h.b, t));
+        let st = state(&em0, PF_IN, 0, &wire, Some(&stack));
+        let (got, pd) = test(&em0, PF_OUT, &reply(&h.b, &h.a, PA));
+        judged(&got, PF_PASS, 0, Some(&st));
+        assert_eq!((bytes(&pd), pd.destchg), (reply(&NODES, &h.a, PA), 0));
         end_all();
     }
 
