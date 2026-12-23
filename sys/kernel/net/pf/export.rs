@@ -526,12 +526,12 @@ mod tests {
     use hal::ds::owned::OwnedList;
     use hal::user::bytes_of;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NONE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfAddr,
-        PfRuleWire,
+        PF_OUT, PF_SN_NONE, PFI_IFLAG_SKIP, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED,
+        PfAddr, PfRuleWire,
     };
 
     use super::*;
-    use crate::net::pf::pf_if::pfi_kif_find;
+    use crate::net::pf::pf_if::{pfi_clear_flags, pfi_kif_find, pfi_set_flags};
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::{
         PF_SN_ITEM_PL, PF_SRC_TREE_PL, PF_STATE_SCRUB_PL, PFI_KIF_PL, PfSnHead, PfSnItem,
@@ -1205,10 +1205,14 @@ mod tests {
                 assert!(!has_kif(b"em7"), "{why}");
                 assert_eq!(PFI_KIF_PL.nout(), kifs, "{why}");
                 // A name of `set skip`, whose count is not the image's to take.
-                let skipped = testpf::TreeKif::new("em7");
+                pfi_set_flags(&mut pf_lock(), b"em7", PFI_IFLAG_SKIP).unwrap();
                 refused(sp, flags, *want, &why);
-                assert!(has_kif(b"em7"), "{why}");
-                assert_eq!(skipped.run.get(&*pf_lock()).pfik_flagrefs.get(), 1);
+                {
+                    let w = pf_lock();
+                    let skipped = pfi_kif_find(&w, b"em7").expect(&why);
+                    assert_eq!(skipped.run.get(&*w).pfik_flagrefs.get(), 1, "{why}");
+                }
+                pfi_clear_flags(&mut pf_lock(), b"em7", PFI_IFLAG_SKIP).unwrap();
             }
         }
 

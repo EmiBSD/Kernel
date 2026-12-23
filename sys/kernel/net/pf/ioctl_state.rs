@@ -852,7 +852,6 @@ mod tests {
     use crate::net::pf::ioctl_queue::{pf_commit_queues, pf_free_queues};
     use crate::net::pf::ioctl_rule::PF_IOCTL;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_if::pfi_kif_unref;
     use crate::net::pf::pf_ioctl::{PfCaller, pfioctl_locked};
     use crate::net::pf::pf_osfp::{pf_osfp_initialize, pf_osfp_test_reset};
     use crate::net::pf::pf_table::PFR_KENTRY_PL;
@@ -2362,12 +2361,6 @@ mod tests {
             DIOCSETIFFLAG,
             DIOCCLRIFFLAG,
         ];
-        let kifs = || -> Vec<PfiKifRef> {
-            let w = pf_lock();
-            let there = PFI_IFS.iter(&*w);
-            there.map(|k| PoolArc::from_ref(k).unwrap()).collect()
-        };
-        let names: Vec<_> = kifs().iter().map(|k| k.pfik_name).collect();
         let half = PF_STATUS.states_halfopen.load(Ordering::Relaxed);
         // The pages of the objects there are, by which an address of any part of them is known.
         fn page<T: ?Sized>(p: &T) -> u64 {
@@ -2486,21 +2479,13 @@ mod tests {
         let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
         io.pfrio_flags = PFR_FLAG_ALLRSETS;
         run(DIOCRCLRTABLES, &mut io).unwrap();
-        // An interface made for a flag that is not `skip` has no count to go with, as in the C.
-        let mut io = ifaces("", 0);
-        io.pfiio_flags = !0;
-        run(DIOCCLRIFFLAG, &mut io).unwrap();
-        for kif in kifs() {
-            if !names.contains(&kif.pfik_name) {
-                pfi_kif_unref(&mut pf_lock(), &kif, PFI_KIF_REF_NONE);
-            }
-        }
         PF_STATUS.states_halfopen.store(half, Ordering::Relaxed);
         under_net(|w, net| {
             pf_statelim_rollback(w, net);
             pf_sourcelim_rollback(w, net);
             pf_free_queues(w, &PF_QUEUES_INACTIVE);
         });
+        testpf::end_flags(&["tst0", "tst1"]);
     }
 }
 /* </TESTS> */

@@ -1191,18 +1191,21 @@ pub fn pf_state_pools_init() -> Result<(), Errno> {
 #[cfg(test)]
 pub(crate) mod testpf {
     use hal::ds::owned::OwnedList;
-    use hal::mem::pool::PR_NOWAIT;
-    use sysdefs::net::if_::IFNAMSIZ;
-    use sysdefs::net::pfvar::{PFI_KIF_REF_FLAG, PfAddr, PfRuleWire};
+    use hal::mem::pool::{PR_NOWAIT, PoolArc};
+    use std::vec::Vec;
+    use sysdefs::net::if_::{IFG_ALL, IFNAMSIZ};
+    use sysdefs::net::pfvar::{PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PfAddr, PfRuleWire};
 
     use super::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
         PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
     };
-    use crate::net::pf::pf_if::{pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref};
+    use crate::net::pf::pf_if::{
+        pfi_clear_flags, pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_xcommit,
+    };
     use crate::net::pf::pfvar::{
-        PF_RULE_PL, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
-        PfiKifRef, pf_pools_init,
+        PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
+        PfiKif, PfiKifRef, cstr, pf_pools_init,
     };
 
     /// One pf test at a time: the tests count the pools' items (`nout`), which every test
@@ -1255,14 +1258,15 @@ pub(crate) mod testpf {
     }
 
     /// The kif `name` of the interfaces' tree, kept there by a count of its own: with its last
-    /// count a kif leaves the tree, and the states and nodes of a test come and go on it.
+    /// count a kif leaves the tree, and the states and nodes of a test come and go on it. The
+    /// count is a route's: a skipped name's is `DIOCCLRIFFLAG`'s to give back.
     pub(crate) struct TreeKif(PfiKifRef);
 
     impl TreeKif {
         pub(crate) fn new(name: &str) -> Self {
             let mut w = pf_lock();
             let kif = pfi_kif_get(&mut w, name.as_bytes()).unwrap();
-            pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_FLAG);
+            pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_ROUTE);
             Self(kif)
         }
     }
@@ -1279,8 +1283,33 @@ pub(crate) mod testpf {
         fn drop(&mut self) {
             // A test that failed may hold the lock.
             if !std::thread::panicking() {
-                pfi_kif_unref(&mut pf_lock(), &self.0, PFI_KIF_REF_FLAG);
+                let mut w = pf_lock();
+                assert!(self.run.get(&*w).pfik_routes.get() > 0, "its count is gone");
+                pfi_kif_unref(&mut w, &self.0, PFI_KIF_REF_ROUTE);
             }
+        }
+    }
+
+    /// The end of a test that set flags of interfaces by any name: every flag cleared, as
+    /// `DIOCCLRIFFLAG` and a commit do, and the kifs that `DIOCSETIFFLAG` made off the tree. One
+    /// made for `skip` goes with that flag's count; one made for another flag has no count to
+    /// go with, as in the C (`docs/OPENBSD_BUGS.md` 534), and is let go here. Only `all` and
+    /// `stay` are left: a kif that anything else still needs fails the test.
+    pub(crate) fn end_flags(stay: &[&str]) {
+        let mut w = pf_lock();
+        pfi_clear_flags(&mut w, b"", !0).unwrap();
+        pfi_xcommit(&w);
+        let there: Vec<_> = PFI_IFS
+            .iter(&*w)
+            .map(|k| PoolArc::from_ref(k).unwrap())
+            .collect();
+        for kif in there {
+            let name = cstr(&kif.pfik_name);
+            if name == IFG_ALL || stay.iter().any(|s| s.as_bytes() == name) {
+                continue;
+            }
+            pfi_kif_unref(&mut w, &kif, PFI_KIF_REF_NONE);
+            assert!(!kif.pfik_tree.is_linked(), "{name:?} is needed");
         }
     }
 
