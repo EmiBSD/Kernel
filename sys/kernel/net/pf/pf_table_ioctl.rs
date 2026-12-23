@@ -3169,8 +3169,7 @@ mod tests {
         let mut v = [PfrAddr::default(); 4];
         let r = locked(|w| {
             let mut n = 8;
-            let b = &mut PfrBuf::Kernel(&mut v);
-            let r = pfr_set_addrs(w, &mut t, b, -1, &mut n, PFR_FLAG_FEEDBACK, 0);
+            let r = pfr_set_addrs(w, &mut t, &mut v[..], -1, &mut n, PFR_FLAG_FEEDBACK, 0);
             (r, n)
         });
         assert_eq!(r, (Err(Errno::EFAULT), 8));
