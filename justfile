@@ -4815,6 +4815,8 @@ test:
     cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     cargo test -p hal --features diagnostic
     cargo test -p crypto --features diagnostic
+    # The kernel's own checks (`option DIAGNOSTIC`), and the kernel without the test doubles' feature.
+    cargo test -p kernel --lib --features kernel/diagnostic
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.
     cargo test -p bsd --features qemu --lib kern::selftest
     cargo test -p libsa -p loader -p efi
