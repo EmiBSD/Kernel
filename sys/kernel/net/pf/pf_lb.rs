@@ -1087,8 +1087,8 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
 /// `far` would reach it, or when the insertion of the packet's state would find it in the way
 /// ([`pf_state_key_free`]). For a `nat-to` of a `match` rule, whose packet may get one of two
 /// states, or none, or another translation, a port that only one of the two can have is the second
-/// choice, and one that neither can the last. [`PfNoAddr`] when no address can have a port of the range, since
-/// dynamic use may take none of them (`in_baddynamic`).
+/// choice, and one that neither can the last. [`PfNoAddr`] when no address can have a port of
+/// the range, since dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
     r: &PfRule,

@@ -82,8 +82,8 @@
 //!   `DIOCGETRULES` is not; `DIOCSTART` runs pf without the queues that could not be made;
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
-//!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls of settings answer
-//!   0 and stage what no commit may apply (875, decision 71).
+//!   the anchor a transaction's rules made outlives it (873); above `securelevel` 1 the ioctls
+//!   of settings answer 0 and stage what no commit may apply (875, decision 71).
 //! - `DIOCCHANGERULE` refuses a rule whose source or destination is of no kind (`PF_ADDR_NONE`),
 //!   as `DIOCADDRULE` does; the C's takes it, and it matches every address (OPENBSD_BUGS 876,
 //!   decision 71).

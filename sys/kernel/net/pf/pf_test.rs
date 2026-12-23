@@ -92,11 +92,13 @@
 //!   in clear, past the check that refuses it (954); one on enc(4), whose SA is found already and
 //!   which pfsync would send by a new look at the policies, in clear when `nat-to` left it no flow
 //!   (961); one of a link-local address, which pfsync would look a route up for without its
-//!   interface (993); one to be forwarded that is longer than the interface takes, or that pf
-//!   joined from IPv6 fragments, which pfsync would drop without a word to the sender or cut to
-//!   another length (994); and one of this host's own while IPsec has flows, which pfsync would
+//!   interface (993); one to be forwarded that is longer than the interface takes and may not be
+//!   cut (of IPv4, with `IP_DF`), or that pf joined from IPv6 fragments, which pfsync would drop
+//!   without a word to the sender or cut to another length (994); and one of this host's own while IPsec has flows, which pfsync would
 //!   send by them although its socket bypasses them (995). Kept as the C's: a forwarded packet's
-//!   route and policy are looked up again by the addresses that `nat-to` gave it (995).
+//!   route and policy are looked up again by the addresses that `nat-to` gave it (995); and one
+//!   longer than its route takes, but not than its interface, waits, so an IPv4 one with `IP_DF`
+//!   has no answer (994).
 //! - The C's `NCARP` arm waits for carp(4), which is not configured.
 //!
 //! ## Redesign
@@ -116,7 +118,7 @@ use core::sync::atomic::Ordering;
 use hal::mem::pool::{PoolArc, ThinArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::once::OnceStatic;
-use sysdefs::base::endian::ntohl;
+use sysdefs::base::endian::{htons, ntohl};
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
 use sysdefs::net::pfvar::{
@@ -131,7 +133,7 @@ use sysdefs::netinet::icmp6::ND_NEIGHBOR_ADVERT;
 use sysdefs::netinet::in_::{
     IN_CLASSA_NSHIFT, IN_LOOPBACKNET, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP,
 };
-use sysdefs::netinet::ip::IPTOS_LOWDELAY;
+use sysdefs::netinet::ip::{IP_DF, IPTOS_LOWDELAY};
 use sysdefs::netinet::tcp::{TH_ACK, TH_RST, TH_SYN};
 use sysdefs::netinet::tcp_fsm::TCPS_FIN_WAIT_2;
 use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_addr_loopback};
@@ -153,7 +155,8 @@ use crate::net::pf::hdr::pf_setup_pdesc;
 use crate::net::pf::link::{PfInp, pf_mbuf_link_state_key, pf_state_key_link_inpcb};
 use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfLoc, PfPdesc, PfPdescLookup, reason_set};
 use crate::net::pf::pf_norm::{
-    pf_normalize_ip, pf_normalize_ip6, pf_normalize_mss, pf_normalize_tcp, pf_refragment6, pf_scrub,
+    ip_of, pf_normalize_ip, pf_normalize_ip6, pf_normalize_mss, pf_normalize_tcp, pf_refragment6,
+    pf_scrub,
 };
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_syncookies::{
@@ -759,8 +762,9 @@ fn is_advert(pd: &PfPdesc<'_>) -> bool {
 ///   (993);
 /// - one to be forwarded in clear where this host forwards nothing but what IPsec brought, since
 ///   the test for that is behind this one: its caller refuses it (954);
-/// - one to be forwarded that `ifp` does not take whole, or that pf joined from IPv6 fragments:
-///   its caller tells the sender, or cuts it as it came (994);
+/// - one to be forwarded that `ifp` does not take whole and no router may cut (any of IPv6; of
+///   IPv4, one with `IP_DF`), or that pf joined from IPv6 fragments: its caller tells the sender,
+///   or cuts it as it came (994). Any other of IPv4 waits: who sends it cuts it, now or later;
 /// - one of this host's own while there are flows: its caller knows whether its socket bypasses
 ///   them, as an IKE daemon's does (995). The packet does not say: it names the pcb of a connected
 ///   socket alone, which that one is not.
@@ -773,8 +777,9 @@ fn may_wait(pd: &PfPdesc<'_>, ifp: &Ifnet, fwdir: u8, routed: bool) -> bool {
     let its_caller_s = if fwdir == PF_FWD {
         let forwarding = if v6 { &IP6_FORWARDING } else { &ip_forwarding };
         let of_ipsec = ph.ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
+        let whole = v6 || ip_of(m).is_some_and(|h| h.ip_off & htons(IP_DF) != 0);
         (forwarding.load(Ordering::Relaxed) == 2 && !of_ipsec)
-            || ph.len.get().cast_unsigned() > ifp.if_mtu.get()
+            || (whole && ph.len.get().cast_unsigned() > ifp.if_mtu.get())
             || (v6 && m_tag_find(m, PACKET_TAG_PF_REASSEMBLED, None).is_some())
     } else {
         IPSEC_IN_USE.load(Ordering::Relaxed) != 0
@@ -2748,19 +2753,29 @@ mod whole {
         assert_eq!(listed().len(), 5);
     }
 
-    /// A packet to be forwarded that is longer than the interface takes does not wait, nor one that
-    /// pf joined from IPv6 fragments: its caller answers the sender, or cuts it as it came, which
-    /// pfsync does not (docs/OPENBSD_BUGS.md, 994). This host's own do.
+    /// A packet to be forwarded that is longer than the interface takes does not wait, unless it is
+    /// of IPv4 without `IP_DF`, which who sends it cuts, nor one that pf joined from IPv6
+    /// fragments: its caller answers the sender, or cuts it as it came, which pfsync does not
+    /// (docs/OPENBSD_BUGS.md, 994). This host's own do.
     #[test]
     fn a_forwarded_packet_too_long_for_the_way_out_does_not_wait() {
         let g = Deferring::new();
         load(b"", &[keep(pass())]);
         let mut port = PA;
         let was = g.n.ifp.if_mtu.get();
-        for (a, b) in [(&US, &HOST), (&US6, &HOST6)] {
-            for (over, fwdir, want) in [(0, PF_FWD, true), (1, PF_FWD, false), (1, PF_OUT, true)] {
+        for (a, b, df) in [
+            (&US, &HOST, false),
+            (&US, &HOST, true),
+            (&US6, &HOST6, false),
+        ] {
+            let cut = af_of(a) == AF_INET && !df;
+            for (over, fwdir, want) in [(0, PF_FWD, true), (1, PF_FWD, cut), (1, PF_OUT, true)] {
                 port += 1;
-                let b = udp(a, port, b, PB);
+                let mut b = udp(a, port, b, PB);
+                if df {
+                    b[6] |= 0x40;
+                    sum4(&mut b);
+                }
                 g.n.ifp.if_mtu.set(b.len() as u32 - over);
                 assert_eq!(waits(&g, fwdir, mbuf(&b, true)), want, "{over} {fwdir}");
             }
@@ -2778,7 +2793,7 @@ mod whole {
             m_tag_prepend(&mut m, tag);
             assert_eq!(waits(&g, fwdir, m), want, "{fwdir}");
         }
-        assert_eq!(listed().len(), 9);
+        assert_eq!(listed().len(), 12);
     }
 
     /// This host's own packet does not wait while IPsec has flows: its socket may bypass them, as

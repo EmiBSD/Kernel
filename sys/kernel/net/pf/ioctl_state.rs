@@ -1035,9 +1035,10 @@ mod tests {
         (DIOCRINADEFINE, size_of::<PfrAddr>()),
     ];
 
-    /// The turns of what an ioctl of these reaches (the clock's, the timeouts for HFSC's, the queue ids', pf's
-    /// and the network's with the user memory), two interfaces, no state, node, table or queue,
-    /// and the kernel lock, which an ioctl has. What a test takes from the pools it gives back.
+    /// The turns of what an ioctl of these reaches (the clock's, the timeouts for HFSC's, the
+    /// queue ids', pf's and the network's with the user memory), two interfaces, no state, node,
+    /// table or queue, and the kernel lock, which an ioctl has. What a test takes from the pools
+    /// it gives back.
     struct Fix {
         out: [u64; 7],
         ifs: [(&'static Ifnet, testpf::TreeKif); 2],

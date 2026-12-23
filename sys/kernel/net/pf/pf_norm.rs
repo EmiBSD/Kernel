@@ -1087,7 +1087,7 @@ fn pf_join_fragment(g: &mut FragHeld<'_>, frag: PfFragRef) -> MbufBox {
 
 /// The IPv4 header at the start of `m`; none when its first mbuf does not have it whole,
 /// which the input and the output paths make sure of before pf.
-fn ip_of(m: &Mbuf) -> Option<Ip> {
+pub(super) fn ip_of(m: &Mbuf) -> Option<Ip> {
     pod::at(m.data(), 0)
 }
 
