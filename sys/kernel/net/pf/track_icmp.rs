@@ -66,9 +66,6 @@
 //! - Kept as the C, each marked at its site, since the fix changes bytes on the wire, a
 //!   verdict or a counter (docs/OPENBSD_BUGS.md):
 //!   - the id of a quoted ICMPv6 echo is compared with the port of the wrong side (853);
-//!   - an error is routed again when the address it comes from changes, not when the one it
-//!     goes to does (881), and a query or an answer never is, whose new destination is
-//!     compared with itself (880);
 //!   - a neighbor advertisement is read as an error: what follows its first eight bytes is
 //!     taken for a quoted packet (882);
 //!   - the second word of a translated message takes the state's id in every type, not only
@@ -76,7 +73,14 @@
 //!   - an error that quotes a packet of an `af-to` state of another protocol than TCP, UDP or
 //!     ICMP is not translated to the other family, but given its addresses (884);
 //!   - the checksum of a quoted UDP header stays as it was when the error goes on in the other
-//!     family, though its addresses and ports have changed (885).
+//!     family, though its addresses and ports have changed (885);
+//!   - a translated message whose state's key holds another address than the message's own is
+//!     given the key's: the answer to a query to all the nodes' address, and a solicitation
+//!     (886).
+//! - Fixed, though seen from outside (decision 68; docs/OPENBSD_BUGS.md): a query, an answer
+//!   or an error is routed again when the address it goes to changes. The C compares the first
+//!   two's with itself, once it is rewritten (880), and of an error the address it comes from
+//!   (881).
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -124,11 +128,11 @@ use crate::net::pf::pd::{
 };
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::pf_addrcpy;
-use crate::net::pf::pfvar_priv::{PfState, PfStateKey, PfStateRef, StRead};
+use crate::net::pf::pfvar_priv::{PfState, PfStateKey, PfStateKeyRef, PfStateRef, StRead};
 use crate::net::pf::state::{
     PfHost, PfStateKeyCmp, pf_print_state, pf_state_key_addr_setup, pf_update_state_timeout,
 };
-use crate::net::pf::track::{pf_find_state, pf_reversed_key, refuse, write_back};
+use crate::net::pf::track::{far_key, forward, pf_find_state, refuse, write_back};
 use crate::net::pf::translate::{
     PfIcmpMapping, pf_change_icmp_af, pf_icmp_mapping, pf_translate_a, pf_translate_icmp,
     pf_translate_icmp_af,
@@ -265,20 +269,11 @@ fn find_icmp(
     }
 }
 
-/// The key of `st` at `side`, for a packet that is to be translated to it; none for a state
-/// with one key for its two sides.
-fn key_at(st: &PfState, side: u8) -> Option<&PfStateKey> {
-    let keys = [st.key[PF_SK_WIRE].get()?, st.key[PF_SK_STACK].get()?];
-    (!PoolArc::ptr_eq(keys[0], keys[1])).then(|| &**keys[usize::from(side)])
-}
-
-/// The side of `st`'s keys that the packet `pd` is translated to.
-fn far_side(st: &PfState, pd: &PfPdesc<'_>) -> u8 {
-    if pf_reversed_key(st, pd.af) {
-        pd.sidx
-    } else {
-        pd.didx
-    }
+/// The two keys of `st`; none for a state with one key for its two sides, whose packets are not
+/// translated.
+fn two_keys(st: &PfState) -> Option<[&PfStateKeyRef; 2]> {
+    let (wire, stack) = (st.key[PF_SK_WIRE].get()?, st.key[PF_SK_STACK].get()?);
+    (!PoolArc::ptr_eq(wire, stack)).then_some([wire, stack])
 }
 
 /// The protocol of family `af`'s ICMP.
@@ -304,26 +299,32 @@ fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
     pf_update_state_timeout(st, PFTM_ICMP_ERROR_REPLY as u8);
 
     // translate source/destination address, if necessary
-    let Some(nk) = key_at(st, far_side(st, pd)) else {
+    let (Some(keys), Some((nk, sidx, didx))) = (two_keys(st), far_key(pd, st)) else {
         return Some(PF_PASS);
     };
-    let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
     let mut iidx = id_side(pd, of);
     let afto = pd.af != nk.af;
+    let mut destchg = pd.rdomain != nk.rdomain;
     if afto {
         iidx = 1 - iidx;
-        pf_addrcpy(&mut pd.nsaddr, &nk.addr[didx], nk.af);
-        pf_addrcpy(&mut pd.ndaddr, &nk.addr[sidx], nk.af);
+        pf_addrcpy(&mut pd.nsaddr, &nk.addr[sidx], nk.af);
+        pf_addrcpy(&mut pd.ndaddr, &nk.addr[didx], nk.af);
         pd.naf = nk.af;
     } else {
+        // Whether the state translates the address at `side`: the two keys have it otherwise.
+        // The packet's own is not asked, since a key does not always have that one: the
+        // target of a solicitation is in it for the group the solicitation is sent to.
+        let moves = |side: usize| pf_aneq(&keys[0].addr[side], &keys[1].addr[side], pd.af);
+        destchg |= moves(didx);
         pd.make_writable().ok()?;
         let (src, dst) = (pd.src, pd.dst);
+        // Both are rewritten all the same, as in the C: that group becomes the target, and the
+        // source of an answer to all the nodes' address that address: kept
+        // (docs/OPENBSD_BUGS.md, 886).
         pf_translate_a(pd, src, &nk.addr[sidx]);
         pf_translate_a(pd, dst, &nk.addr[didx]);
     }
-    // The C's test of the destination comes after its rewrite and never finds it changed: kept
-    // (docs/OPENBSD_BUGS.md, 880).
-    if pd.rdomain != nk.rdomain {
+    if destchg {
         pd.destchg = 1;
     }
     set_rtable(pd, nk);
@@ -490,11 +491,10 @@ fn find_quoted(
 /// moved back by its sender's modulation.
 fn tcp_is_in_window(pd: &mut PfPdesc<'_>, pd2: &mut PfPdesc<'_>, st: &PfState) -> bool {
     // An error that goes the state's way quotes a segment that went against it.
-    let fwd = (pd2.dir == st.conf.direction) == pf_reversed_key(st, pd.af);
-    let (src, dst) = if fwd {
-        (&st.src, &st.dst)
-    } else {
+    let (src, dst) = if forward(st, pd) {
         (&st.dst, &st.src)
+    } else {
+        (&st.src, &st.dst)
     };
     let dws = if src.wscale.get() != 0 && dst.wscale.get() != 0 {
         dst.wscale.get() & PF_WSCALE_MASK
@@ -569,8 +569,12 @@ fn translate_quoted(
 ) -> Option<u8> {
     // A protocol without ports or ids of its own.
     let other = pd2.hdrlen == 0;
-    let side = if other { pd.didx } else { far_side(st, pd) };
-    let Some(nk) = key_at(st, side) else {
+    let nk = if other {
+        two_keys(st).map(|k| k[usize::from(pd.didx)])
+    } else {
+        two_keys(st).and_then(|_| far_key(pd, st)).map(|(k, ..)| k)
+    };
+    let Some(nk) = nk else {
         if moved {
             write_error(pd, pd2, ipoff2)?;
         }
@@ -596,20 +600,20 @@ fn translate_quoted(
         port
     };
     let (src, sport) = (pd2.src, pd2.sport);
-    if pf_aneq(&pd2.ld_addr(src), &nk.addr[sidx], pd2.af) || differs(pd2, sport, seen) {
+    // The error goes to the host that sent the quoted packet, and so where that one's address
+    // goes.
+    let changed = pf_aneq(&pd2.ld_addr(src), &nk.addr[sidx], pd2.af);
+    if changed || pd2.rdomain != nk.rdomain {
+        pd.destchg = 1;
+    }
+    set_rtable(pd, nk);
+    if changed || differs(pd2, sport, seen) {
         let dst = pd.dst;
         pf_translate_icmp(pd, pd2, src, sport, dst, &nk.addr[sidx], nk.port[port]);
     }
 
     let (dst, dport) = (pd2.dst, pd2.dport);
-    let changed = pf_aneq(&pd2.ld_addr(dst), &nk.addr[didx], pd2.af);
-    // The C looks at the address the error comes from; the one it goes to changed above: kept
-    // (docs/OPENBSD_BUGS.md, 881).
-    if changed || pd2.rdomain != nk.rdomain {
-        pd.destchg = 1;
-    }
-    set_rtable(pd, nk);
-    if changed || differs(pd2, dport, didx) {
+    if pf_aneq(&pd2.ld_addr(dst), &nk.addr[didx], pd2.af) || differs(pd2, dport, didx) {
         let src = pd.src;
         pf_translate_icmp(pd, pd2, dst, dport, src, &nk.addr[didx], nk.port[didx]);
     }
@@ -1044,15 +1048,15 @@ mod tests {
             let st = nat_state(&em0, af, p);
             let echo = |x: &Addr, id| ip(af, p, x, &h.b, &head(af, p, id, 0, 0));
             let reply = |y: &Addr, id| ip(af, p, &h.b, y, &head(af, p, PB, id, 0));
-            for (dir, b, want) in [
-                (PF_OUT, echo(&h.a, PA), echo(&h.n, PN)),
-                (PF_IN, reply(&h.n, PN), reply(&h.a, PA)),
+            for (dir, b, want, destchg) in [
+                (PF_OUT, echo(&h.a, PA), echo(&h.n, PN), 0),
+                (PF_IN, reply(&h.n, PN), reply(&h.a, PA), 1),
             ] {
                 let (got, pd) = test(&em0, dir, &b);
                 judged(&got, PF_PASS, 0, Some(&st));
                 assert_eq!(bytes(&pd), want);
-                // OPENBSD_BUGS 880: the reply's destination has changed.
-                assert_eq!(pd.destchg, 0);
+                // OPENBSD_BUGS 880: the reply goes to another host than it said.
+                assert_eq!(pd.destchg, destchg);
                 assert_eq!(usize::from(st.timeout()), PFTM_ICMP_ERROR_REPLY);
             }
             // Each the other way: its state refuses it.
@@ -1154,15 +1158,15 @@ mod tests {
                         PF_IN,
                         err(&h.r, &h.n, summed(p, first(&h.n, PN))),
                         err(&h.r, &h.a, first(&h.a, pa)),
-                        0,
+                        1,
                     ),
-                    // A's own, about what B sent. OPENBSD_BUGS 881: this one's destination is
-                    // the one that has not changed.
+                    // A's own, about what B sent. OPENBSD_BUGS 881: this one goes where it
+                    // said, from another address.
                     (
                         PF_OUT,
                         err(&h.a, &h.b, summed(p, back(&h.a, PA))),
                         err(&h.n, &h.b, back(&h.n, pn)),
-                        1,
+                        0,
                     ),
                 ] {
                     let (got, pd) = test(&em0, dir, &b);

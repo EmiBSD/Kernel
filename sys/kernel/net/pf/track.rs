@@ -321,7 +321,7 @@ pub(super) fn pf_reversed_key(st: &PfState, af: u8) -> bool {
 
 /// Whether the packet `pd` of `st` goes the way of the state's first. The stack side of an
 /// af-to state comes in as the wire side does: its family tells it.
-fn forward(st: &PfState, pd: &PfPdesc<'_>) -> bool {
+pub(super) fn forward(st: &PfState, pd: &PfPdesc<'_>) -> bool {
     (pd.dir == st.conf.direction) != pf_reversed_key(st, pd.af)
 }
 
@@ -960,7 +960,10 @@ pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
 /// The key of `st` on the far side of the packet `pd`, and which of its addresses and ports the
 /// packet goes on from and to: the other two in a key of the other family, which is that of a
 /// packet that comes in on that side.
-fn far_key<'a>(pd: &PfPdesc<'_>, st: &'a PfState) -> Option<(&'a PfStateKeyRef, usize, usize)> {
+pub(super) fn far_key<'a>(
+    pd: &PfPdesc<'_>,
+    st: &'a PfState,
+) -> Option<(&'a PfStateKeyRef, usize, usize)> {
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
     let side = if pf_reversed_key(st, pd.af) {
         sidx
