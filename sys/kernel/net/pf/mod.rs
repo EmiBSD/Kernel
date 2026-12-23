@@ -33,6 +33,7 @@ pub mod limiter;
 pub mod link;
 pub mod pd;
 pub mod pf_if;
+pub mod pf_ioctl;
 pub mod pf_lb;
 pub mod pf_norm;
 pub mod pf_osfp;

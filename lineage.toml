@@ -17824,6 +17824,38 @@ native = ["sys/kernel/net/hfsc.rs::flow_queue", "sys/bsd/net/pf_ioctl.rs::pf_que
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/net/pf/pf_ioctl.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), and the dispatch under pfioctl_rw"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfopen"
+native = ["PfDev::open", "sys/bsd/net/pf_ioctl.rs::pfopen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfclose"
+native = ["PfDev::close", "sys/kernel/net/pf/ioctl_rule.rs::pf_close_trans", "sys/bsd/net/pf_ioctl.rs::pfclose"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl"
+native = ["PfDev::ioctl", "pf_ioctl_permitted", "sys/bsd/net/pf_ioctl.rs::pfioctl"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioc_table_flags"
+native = ["PfPass::lets", "sys/bsd/net/pf_ioctl.rs::pfioc_table_flags"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioc_rule_action"
+native = ["PfPass::lets", "sys/bsd/net/pf_ioctl.rs::pfioc_rule_action"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/net/pf/ioctl_rule.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
