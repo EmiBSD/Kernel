@@ -142,6 +142,7 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
+    static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
     static PLEDGE_REFUSE: Cell<Option<(i32, Errno, u64)>> = const { Cell::new(None) };
     /// The error the test glues' `pledge_recvfd` and `pledge_sendfd` answer.
     static PLEDGE_FD: Cell<Option<Errno>> = const { Cell::new(None) };
@@ -519,7 +520,7 @@ struct TestMalloc;
 // bytes out counted per thread and type.
 impl Malloc for TestMalloc {
     fn malloc(&self, size: usize, ty: i32, _flags: i32) -> Option<(NonNull<u8>, usize)> {
-        if page_fails() {
+        if malloc_fails(ty) || page_fails() {
             return None;
         }
         let p = pages(size.max(1))?;
@@ -1172,6 +1173,23 @@ pub fn fail_pool(wchan: &'static str, n: u32) {
 /// that runs out in the middle of a chain (N6.1's `m_copym` without its third mbuf).
 pub fn fail_pool_after(wchan: &'static str, skip: u32, n: u32) {
     FAIL_POOL.with(|f| f.set((n != 0).then_some((wchan, skip, n))));
+}
+
+/// Makes this thread's next `n` `malloc(9)` blocks of type `ty` fail (`fail_malloc(ty, 0)` clears
+/// it): N8.5g1's counts of a pf state.
+pub fn fail_malloc(ty: i32, n: u32) {
+    FAIL_MALLOC.with(|f| f.set((n != 0).then_some((ty, n))));
+}
+
+/// Whether this block of type `ty` is one [`fail_malloc`] asked to fail (and count it).
+fn malloc_fails(ty: i32) -> bool {
+    FAIL_MALLOC.with(|f| {
+        let left = f.get().filter(|&(of, _)| of == ty);
+        if let Some((_, n)) = left {
+            f.set((n > 1).then_some((ty, n - 1)));
+        }
+        left.is_some()
+    })
 }
 
 /// Whether this item of the pool named `wchan` is one [`fail_pool`] asked to fail (and count

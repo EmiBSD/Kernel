@@ -1466,14 +1466,16 @@ mod tests {
     use hal::mem::pool::{PR_WAITOK, PoolArc};
     use hal::sync::netlock::{NETLOCK, NetHeld};
     use sysdefs::net::pfvar::{
-        PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_TABLE, PF_AFRT, PF_DROP, PF_PASS, PF_ROUTETO,
-        PF_STATE_NORMAL, PFR_TFLAG_ACTIVE, PFR_TFLAG_COUNTERS, PFR_TFLAG_PERSIST, PFRES_MATCH,
-        PFRES_MAXSTATES, PFRES_STATEINS, PFRES_TRANSLATE, PFRKE_ROUTE, PFRULE_AFTO, PfRuleWire,
+        PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_TABLE, PF_AFRT, PF_DROP, PF_LIMITER_BLOCK,
+        PF_PASS, PF_ROUTETO, PF_STATE_NORMAL, PFR_TFLAG_ACTIVE, PFR_TFLAG_COUNTERS,
+        PFR_TFLAG_PERSIST, PFRES_MATCH, PFRES_MAXSTATES, PFRES_MEMORY, PFRES_STATEINS,
+        PFRES_TRANSLATE, PFRKE_ROUTE, PFRULE_AFTO, PFRULE_SRCTRACK, PfRuleLimiter, PfRuleWire,
         PfrTable,
     };
 
     use super::*;
     use crate::net::pf::hdr::pf_setup_pdesc;
+    use crate::net::pf::limiter::testlim;
     use crate::net::pf::pd::testpd::{Rng, ip, mbuf};
     use crate::net::pf::pf_ruleset::{pf_find_or_create_ruleset, pf_main_ruleset};
     use crate::net::pf::pf_table::pfr_insert_kentry;
@@ -1494,10 +1496,12 @@ mod tests {
     use crate::net::pf::purge::teststate;
     use crate::net::pf::rule::pf_calc_skip_steps;
     use crate::net::pf::rule_eval::pf_test_rule;
-    use crate::net::pf::rule_eval::testrules::{Spec, World, block, load, matching, pass, unload};
+    use crate::net::pf::rule_eval::testrules::{
+        Spec, World, block, load, matching, out, pass, purge, settle, unload,
+    };
     use crate::net::pf::state::{pf_state_key_setup, pf_test_reset};
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPBITS, dp_set, testinet};
-    use crate::testutil::{fail_pool, malloc_out};
+    use crate::testutil::{fail_malloc, fail_pool, malloc_out};
     use crate::time::tc::TIME_UPTIME;
 
     /// The wire key's addresses (1.0.0.1, 1.0.0.2) and the stack key's (2.0.0.1, 2.0.0.2).
@@ -3981,6 +3985,81 @@ mod tests {
         let names = ["t", "far", "v6srv"].map(|n| table(n, "", 0));
         assert_eq!(del_tables(&names), Ok(3));
         drop((kt, far, v6srv));
+    }
+
+    /// Without memory for the block in which a state keeps the addresses that `least-states`
+    /// pools count it for there is no state: the packet is dropped (`memory`), and the pool's
+    /// count, the limiters', the source node and every item are back, each once.
+    #[test]
+    fn a_state_that_cannot_keep_its_addresses_is_not_made() {
+        let k = World::new();
+        let kt = hosts("t", &[1, 2]);
+        let (st, src) = {
+            let w = &mut pf_lock();
+            let (st, src) = (testlim::statelim(w, 3), testlim::sourcelim(w, 5));
+            st.run.get(&**w).pfstlim_limit.set(9);
+            st.run.get(&**w).pfstlim_rate_token.set(7);
+            src.run.get(&**w).pfsrlim_entries.set(9);
+            src.run.get(&**w).pfsrlim_limit.set(9);
+            (st, src)
+        };
+        let limiter = |id| PfRuleLimiter {
+            id,
+            _pad: [0; 3],
+            limiter_action: PF_LIMITER_BLOCK,
+        };
+        let rule = pass().state(PF_STATE_NORMAL).with(|w| {
+            w.rule_flag = PFRULE_SRCTRACK;
+            (w.statelim, w.sourcelim) = (limiter(3), limiter(5));
+        });
+        load_over(&[], rule, &[(PfPoolSel::Rdr, &kt)]);
+
+        let states = || {
+            locked(|w| {
+                [1, 2].map(|n| {
+                    let a = pf4([10, 0, 0, n]);
+                    let one = pfr_states_increase(w, &kt, &a, AF_INET).unwrap();
+                    pfr_states_decrease(w, &kt, &a, AF_INET).unwrap();
+                    one - 1
+                })
+            })
+        };
+        let numbers = || {
+            let w = pf_lock();
+            let (a, b) = (st.run.get(&*w), src.run.get(&*w));
+            [
+                u64::from(a.pfstlim_inuse.get()),
+                a.pfstlim_rate_ts.get(),
+                u64::from(b.pfsrlim_counters.inuse.get() as u32),
+                u64::from(PF_STATUS.states()),
+                u64::from(PF_STATUS.src_nodes()),
+            ]
+        };
+        let memory = || PF_STATUS.counters[usize::from(PFRES_MEMORY)].get();
+        let ask = |n| judge(&k.kif, PF_IN, &asks(n, [8, 8, 8, 8]));
+        let made = (PF_PASS, PFRES_MATCH, true);
+        // One on each address, so that a count given back twice would show.
+        assert_eq!((ask(1), ask(2)), (made, made));
+        let before = (states(), numbers(), out(), malloc_out(M_PF), memory());
+        assert_eq!(before.0, [1, 1]);
+
+        fail_malloc(M_PF, 1);
+        let got = ask(3);
+        fail_malloc(M_PF, 0);
+        assert_eq!(got, (PF_DROP, PFRES_MEMORY, false));
+        purge();
+        let after = (states(), numbers(), out(), malloc_out(M_PF), memory() - 1);
+        assert_eq!(after, before);
+
+        // With memory the same packet has its state.
+        assert_eq!(ask(3), made);
+        assert_eq!(states().iter().sum::<u64>(), 3);
+        settle();
+        assert_eq!(states(), [0; 2]);
+        unload(b"");
+        testlim::gone(&mut pf_lock(), &st, &src);
+        assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
+        drop(kt);
     }
 }
 /* </TESTS> */
