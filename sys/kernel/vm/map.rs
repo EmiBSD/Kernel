@@ -10068,7 +10068,6 @@ pub(crate) mod tests {
         write(&vm, va);
         let vslock = |addr, len, access| uvm_vslock_device(map, addr, len, access, None).map(drop);
         assert_eq!(vslock(va, 0, RW), Err(Errno::EINVAL));
-        assert_eq!(vslock(va, 1 << 20, RW), Err(Errno::EINVAL), "over MAXPHYS");
         assert_eq!(
             vslock(va, 3 * PAGE_SIZE, RW),
             Err(Errno::EFAULT),
