@@ -85,13 +85,18 @@
 //!   state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip on lo`.
 //! - A packet that is held back for pfsync(4) (`ifconfig pfsync0 defer`) is put in its rule's
 //!   queue, and goes to divert(4) and not to pfsync when a `divert-packet` rule says so (923); a
-//!   `dup-to` copies it, once, before it waits (924). Three packets that the C holds back are not,
+//!   `dup-to` copies it, once, before it waits (924). Six packets that the C holds back are not,
 //!   and pfsync tells of their states at once: the one that `route-to` sends on from the interface
 //!   it came in by, which pfsync would send by the routing table instead (953); one to be
 //!   forwarded that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send
-//!   in clear, past the check that refuses it (954); and one on enc(4), whose SA is found already
-//!   and which pfsync would send by a new look at the policies, in clear when `nat-to` left it no
-//!   flow (961).
+//!   in clear, past the check that refuses it (954); one on enc(4), whose SA is found already and
+//!   which pfsync would send by a new look at the policies, in clear when `nat-to` left it no flow
+//!   (961); one of a link-local address, which pfsync would look a route up for without its
+//!   interface (993); one to be forwarded that is longer than the interface takes, or that pf
+//!   joined from IPv6 fragments, which pfsync would drop without a word to the sender or cut to
+//!   another length (994); and one of this host's own while IPsec has flows, which pfsync would
+//!   send by them although its socket bypasses them (995). Kept as the C's: a forwarded packet's
+//!   route and policy are looked up again by the addresses that `nat-to` gave it (995).
 //! - The C's `NCARP` arm waits for carp(4), which is not configured.
 //!
 //! ## Redesign
@@ -118,7 +123,8 @@ use sysdefs::net::pfvar::{
     PF_AFRT, PF_DEFER, PF_DIVERT, PF_DIVERT_PACKET, PF_DIVERT_REPLY, PF_DIVERT_TO, PF_DROP,
     PF_DUPTO, PF_FWD, PF_IN, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC,
     PF_SK_STACK, PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PFI_IFLAG_SKIP, PFRES_FRAG,
-    PFRES_IPOPTIONS, PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfRuleAddrWire,
+    PFRES_IPOPTIONS, PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfAddr,
+    PfRuleAddrWire,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::ND_NEIGHBOR_ADVERT;
@@ -128,7 +134,7 @@ use sysdefs::netinet::in_::{
 use sysdefs::netinet::ip::IPTOS_LOWDELAY;
 use sysdefs::netinet::tcp::{TH_ACK, TH_RST, TH_SYN};
 use sysdefs::netinet::tcp_fsm::TCPS_FIN_WAIT_2;
-use sysdefs::netinet6::in6::in6_is_addr_loopback;
+use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_addr_loopback};
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kassert;
@@ -166,6 +172,7 @@ use crate::net::pf::translate::pf_translate_af;
 use crate::netinet::in_pcb::Inpcb;
 use crate::netinet::ip_divert::divert_packet;
 use crate::netinet::ip_input::{IP_DIRECTEDBCAST, ip_forward, ip_forwarding};
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{
     IP_ALLOWBROADCAST, IP_FORWARDING, IP_FORWARDING_IPSEC, IP_REDIRECT, IpstatCounters, ipstat_inc,
@@ -741,23 +748,41 @@ fn is_advert(pd: &PfPdesc<'_>) -> bool {
 }
 
 /// Whether the packet `pd`, the first one of its state, on its way out by `ifp`, may wait until
-/// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. Three may
-/// not, which the C lets wait (docs/OPENBSD_BUGS.md):
+/// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. What waits is
+/// sent later as a packet of this host's own, by its addresses alone, with nobody to hear what
+/// became of it. So these may not, which the C lets wait (docs/OPENBSD_BUGS.md):
 /// - one that pf itself is sending, since pfsync would send it by the routing table and not where
 ///   its rule says (953);
-/// - one that comes to be forwarded in clear where this host forwards nothing but what IPsec
-///   brought, since the test for that is behind this one: its caller refuses it (954);
 /// - one on enc(4): its caller has its SA, and pfsync, which has not, would send it by whatever
-///   policy its addresses have now, or by none, in clear (961).
+///   policy its addresses have now, or by none, in clear (961);
+/// - one of a link-local address, whose interface its caller knows and the address no longer says
+///   (993);
+/// - one to be forwarded in clear where this host forwards nothing but what IPsec brought, since
+///   the test for that is behind this one: its caller refuses it (954);
+/// - one to be forwarded that `ifp` does not take whole, or that pf joined from IPv6 fragments:
+///   its caller tells the sender, or cuts it as it came (994);
+/// - one of this host's own while there are flows: its caller knows whether its socket bypasses
+///   them, as an IKE daemon's does (995). The packet does not say: it names the pcb of a connected
+///   socket alone, which that one is not.
 fn may_wait(pd: &PfPdesc<'_>, ifp: &Ifnet, fwdir: u8, routed: bool) -> bool {
-    let forwarding = if pd.af == AF_INET {
-        &ip_forwarding
-    } else {
-        &IP6_FORWARDING
+    let Some(m) = &pd.m else {
+        return false;
     };
-    let ipsec_only = fwdir == PF_FWD && forwarding.load(Ordering::Relaxed) == 2;
-    let of_ipsec = |m: &MbufBox| m.m_pkthdr().ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
-    !routed && ifp.if_type.get() != IFT_ENC && (!ipsec_only || pd.m.as_ref().is_some_and(of_ipsec))
+    let (ph, v6) = (m.m_pkthdr(), pd.af == AF_INET6);
+    let link_local = |a: &PfAddr| in6_is_addr_linklocal(&a.v6());
+    let its_caller_s = if fwdir == PF_FWD {
+        let forwarding = if v6 { &IP6_FORWARDING } else { &ip_forwarding };
+        let of_ipsec = ph.ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
+        (forwarding.load(Ordering::Relaxed) == 2 && !of_ipsec)
+            || ph.len.get().cast_unsigned() > ifp.if_mtu.get()
+            || (v6 && m_tag_find(m, PACKET_TAG_PF_REASSEMBLED, None).is_some())
+    } else {
+        IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+    };
+    !(routed
+        || ifp.if_type.get() == IFT_ENC
+        || (v6 && (link_local(&pd.nsaddr) || link_local(&pd.ndaddr)))
+        || its_caller_s)
 }
 
 /// The packet `pd` that passes sent where its state says, if it says so, or left in `pd`; one that
@@ -1392,6 +1417,7 @@ mod tests {
 mod whole {
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_NOWAIT;
     use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NETLOCK;
     use sysdefs::base::errno::Errno;
@@ -1404,6 +1430,7 @@ mod whole {
 
     use super::*;
     use crate::net::if_::{if_detach, test_ifnet, with_smr_thread};
+    use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
     use crate::net::pf::divert::pf_find_divert;
     use crate::net::pf::link::pf_mbuf_link_inpcb;
     use crate::net::pf::link::testinp::{self, TestInp};
@@ -2676,6 +2703,101 @@ mod whole {
             }
         }
         assert_eq!(listed().len(), 8);
+    }
+
+    /// The verdict on `m`, a first packet that passes: whether it waits, or is its caller's with
+    /// its state told at once. Nothing waits after it.
+    fn waits(g: &Deferring, fwdir: u8, m: MbufBox) -> bool {
+        m.m_pkthdr().ph_ifidx.set(g.n.ifp.if_index.get());
+        g.sync.soon();
+        let v = g.n.give(fwdir, m);
+        assert_eq!(v.0, PF_PASS);
+        let waits = v.1.is_none();
+        assert_eq!(g.sync.waiting().len(), usize::from(waits));
+        assert!(g.sync.soon());
+        assert!(g.n.wire.take().is_empty());
+        drop(v);
+        g.release();
+        waits
+    }
+
+    /// A packet to or from a link-local address does not wait: pfsync would look for its route
+    /// without the interface, which the address no longer says (docs/OPENBSD_BUGS.md, 993).
+    #[test]
+    fn a_packet_of_a_link_local_address_does_not_wait() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let near = |last| {
+            let mut a = [0; 16];
+            (a[0], a[1], a[15]) = (0xfe, 0x80, last);
+            a
+        };
+        for (a, b, want) in [
+            (US6, near(5), false),
+            (near(1), HOST6, false),
+            (near(1), near(5), false),
+            (US6, HOST6, true),
+            // The same bytes are no address of that kind in IPv4's.
+            (US, HOST, true),
+        ] {
+            let m = mbuf(&udp(&a, PA, &b, PB), true);
+            assert_eq!(waits(&g, PF_OUT, m), want, "{a:?} {b:?}");
+        }
+        assert_eq!(listed().len(), 5);
+    }
+
+    /// A packet to be forwarded that is longer than the interface takes does not wait, nor one that
+    /// pf joined from IPv6 fragments: its caller answers the sender, or cuts it as it came, which
+    /// pfsync does not (docs/OPENBSD_BUGS.md, 994). This host's own do.
+    #[test]
+    fn a_forwarded_packet_too_long_for_the_way_out_does_not_wait() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let mut port = PA;
+        let was = g.n.ifp.if_mtu.get();
+        for (a, b) in [(&US, &HOST), (&US6, &HOST6)] {
+            for (over, fwdir, want) in [(0, PF_FWD, true), (1, PF_FWD, false), (1, PF_OUT, true)] {
+                port += 1;
+                let b = udp(a, port, b, PB);
+                g.n.ifp.if_mtu.set(b.len() as u32 - over);
+                assert_eq!(waits(&g, fwdir, mbuf(&b, true)), want, "{over} {fwdir}");
+            }
+        }
+        g.n.ifp.if_mtu.set(was);
+        for (a, b, fwdir, want) in [
+            (&US6, &HOST6, PF_FWD, false),
+            (&US6, &HOST6, PF_OUT, true),
+            // One of IPv4 is cut by who sends it, whoever that is.
+            (&US, &HOST, PF_FWD, true),
+        ] {
+            port += 1;
+            let mut m = mbuf(&udp(a, port, b, PB), true);
+            let tag = m_tag_get(PACKET_TAG_PF_REASSEMBLED, 8, M_NOWAIT).expect("a tag");
+            m_tag_prepend(&mut m, tag);
+            assert_eq!(waits(&g, fwdir, m), want, "{fwdir}");
+        }
+        assert_eq!(listed().len(), 9);
+    }
+
+    /// This host's own packet does not wait while IPsec has flows: its socket may bypass them, as
+    /// an IKE daemon's does, and pfsync would not know (docs/OPENBSD_BUGS.md, 995). One that is
+    /// forwarded has no socket, and waits.
+    #[test]
+    fn a_packet_of_this_host_does_not_wait_while_there_are_flows() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let mut port = PA;
+        for (flows, fwdir, want) in [(0, PF_OUT, true), (1, PF_OUT, false), (1, PF_FWD, true)] {
+            for (a, b) in [(&US, &HOST), (&US6, &HOST6)] {
+                port += 1;
+                let m = mbuf(&udp(a, port, b, PB), true);
+                IPSEC_IN_USE.fetch_add(flows, Ordering::Relaxed);
+                let waited = waits(&g, fwdir, m);
+                IPSEC_IN_USE.fetch_sub(flows, Ordering::Relaxed);
+                assert_eq!(waited, want, "{flows} {fwdir}");
+            }
+        }
+        assert_eq!(listed().len(), 6);
     }
 
     /// A datagram that pf joined is cut again, as it came, when it is forwarded.
