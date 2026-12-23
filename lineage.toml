@@ -13010,6 +13010,13 @@ native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/net/pfkeyv2_spd.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock"
+
+[[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"

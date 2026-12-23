@@ -152,9 +152,8 @@
 //!   wiped, as in the C.
 //! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
 //!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
-//! - Not here yet, each a visible `unported!` of N8.6d's run C: the messages about policies
-//!   (`SADB_X_ADDFLOW`, `X_DELFLOW`, `X_ASKPOLICY`), answered with `ENOSYS` in
-//!   `sadb_msg_errno`, and `pfkeyv2_sysctl`.
+//! - Not here yet, each a visible `unported!` of N8.6d's run C: `SADB_X_ASKPOLICY`, answered
+//!   with `ENOSYS` in `sadb_msg_errno`, and `pfkeyv2_sysctl`.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -234,6 +233,7 @@ use super::pfkeyv2_sa::{
     pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush, pfkeyv2_get_sa, pfkeyv2_getspi,
     pfkeyv2_grpspis, pfkeyv2_update,
 };
+use super::pfkeyv2_spd::pfkeyv2_flow;
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
@@ -853,9 +853,9 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
             Err(e) => Err(e),
         },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
-        // N8.6d's run C: the policies.
-        SADB_X_ADDFLOW => Err(unported!("pfkeyv2: SADB_X_ADDFLOW")),
-        SADB_X_DELFLOW => Err(unported!("pfkeyv2: SADB_X_DELFLOW")),
+        SADB_X_ADDFLOW => pfkeyv2_flow(&request, rdomain, false, &mut reply, &mut freeme),
+        SADB_X_DELFLOW => pfkeyv2_flow(&request, rdomain, true, &mut reply, &mut freeme),
+        // N8.6d's run C.
         SADB_X_ASKPOLICY => Err(unported!("pfkeyv2: SADB_X_ASKPOLICY")),
         SADB_REGISTER => pfkeyv2_register(&kp, smsg.sadb_msg_satype, &mut reply, &mut freeme),
         // Nothing to handle: the message goes to every socket.
@@ -1117,6 +1117,7 @@ pub(crate) mod tests {
     use crate::net::socket::{SoInit, soalloc, soclose, socreate, sofree, soshutdown};
     use crate::net::unix::tests::{G, So, recvc, send};
     use crate::netinet::ip_ipsp::{TDB_POOL, testipsec};
+    use crate::netinet::ip_spd::{IPSEC_ACQUIRE_POOL, IPSEC_POLICY_POOL};
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
     use crate::time::timeout;
@@ -1133,8 +1134,9 @@ pub(crate) mod tests {
         mbufs: (u64, u64),
         /// The bytes of `M_PFKEY` out.
         pfkey: i64,
-        /// The SAs out.
+        /// The SAs out, the policies and the acquires.
         tdbs: u64,
+        flows: (u64, u64),
         /// `nregistered`, `npromisc`.
         counts: (u32, u32),
     }
@@ -1149,6 +1151,7 @@ pub(crate) mod tests {
                 mbufs: (MBUFPL.nout(), mcl_nout()),
                 pfkey: malloc_out(M_PFKEY),
                 tdbs: TDB_POOL.nout(),
+                flows: (IPSEC_POLICY_POOL.nout(), IPSEC_ACQUIRE_POOL.nout()),
                 counts,
             }
         }
@@ -1814,13 +1817,7 @@ pub(crate) mod tests {
         // Each with the extensions it must have: an SA that is not there, and the messages
         // that nobody answers yet (`pfkeyv2_sa.rs` tests the others).
         let mut rng = Rng(0x6d);
-        for (ty, errno) in [
-            (SADB_UPDATE, 3),
-            (SADB_GET, 3),
-            (SADB_X_ADDFLOW, 78),
-            (SADB_X_DELFLOW, 78),
-            (SADB_X_ASKPOLICY, 78),
-        ] {
+        for (ty, errno) in [(SADB_UPDATE, 3), (SADB_GET, 3), (SADB_X_ASKPOLICY, 78)] {
             let mut b = new(ty);
             for t in 1..=SADB_EXT_MAX as u16 {
                 if SADB_EXTS_REQUIRED_IN[usize::from(ty)] & 1 << t != 0 {

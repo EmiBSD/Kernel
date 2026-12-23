@@ -282,7 +282,7 @@ impl SysctlWalk {
 }
 
 /// `f` with the net lock written (`NET_LOCK()` .. `NET_UNLOCK()`).
-fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+pub(super) fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
     let w = NETLOCK.write();
     let Some(net) = NetHeld::of(&w) else {
         kpanic(format_args!("pfkeyv2: no net lock"));
@@ -537,7 +537,7 @@ fn check_sa_request(request: &Headers<'_>) -> Result<(), Errno> {
 
 /// The two addresses of the flow that `request` carries, as the C answers them: `import_flow`
 /// masks them in place in the message, `sa_len` bytes of each, and leaves the bytes after.
-fn export_masked_flow<S: ExtSink>(
+pub(super) fn export_masked_flow<S: ExtSink>(
     s: &mut S,
     request: &Headers<'_>,
     flow: &Flow,
@@ -924,7 +924,7 @@ pub fn pfkeyv2_sysctl_walker(
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The messages as a process writes them to a `PF_KEY` socket, over the socket's fixture
     //! ([`Fix`]) and an empty SA database: what each answers, byte by byte from the C's
     //! structures, and what it leaves on the tables. Every test gives back the SAs, the mbufs
@@ -960,39 +960,39 @@ mod tests {
     use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_set_tag, tdb_test_reset, tdbstat_add};
     use crate::testutil::{fail_pages, user_bytes};
 
-    const A: u32 = 0x0a00_0001;
-    const B: u32 = 0x0a00_0002;
+    pub(crate) const A: u32 = 0x0a00_0001;
+    pub(crate) const B: u32 = 0x0a00_0002;
     const C: u32 = 0x0a00_0003;
     /// The SA type whose transform the kernel has whatever slice is merged.
-    const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
-    const ESP: u8 = SADB_SATYPE_ESP;
+    pub(crate) const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
+    pub(crate) const ESP: u8 = SADB_SATYPE_ESP;
 
     /// `EEXIST`, `ESRCH`, `EOPNOTSUPP` and `ENOSYS` in `sadb_msg_errno`.
     const E_EXIST: u8 = 17;
-    const E_SRCH: u8 = 3;
+    pub(crate) const E_SRCH: u8 = 3;
     const E_OPNOTSUPP: u8 = 45;
     const E_NOSYS: u8 = 78;
 
     /// A process of routing table 0 with one socket.
-    struct Proc {
-        f: Fix,
-        so: So,
+    pub(crate) struct Proc {
+        pub(crate) f: Fix,
+        pub(crate) so: So,
     }
 
     impl Proc {
-        fn new() -> Proc {
+        pub(crate) fn new() -> Proc {
             let f = Fix::new();
             let so = f.open(0);
             Proc { f, so }
         }
 
         /// A message of this process's, numbered 7.
-        fn msg(&self, ty: u8, satype: u8) -> Builder {
+        pub(crate) fn msg(&self, ty: u8, satype: u8) -> Builder {
             Builder::new(ty, satype, self.f.p.process().ps_pid)
         }
 
         /// The answer to a message of type `ty`: its header with `errno`, then `exts`.
-        fn answer(&self, ty: u8, errno: u8, satype: u8, exts: &[Vec<u8>]) -> Vec<u8> {
+        pub(crate) fn answer(&self, ty: u8, errno: u8, satype: u8, exts: &[Vec<u8>]) -> Vec<u8> {
             let len = 16 + exts.iter().map(Vec::len).sum::<usize>();
             let pid = self.f.p.process().ps_pid.cast_unsigned();
             let mut v = header(ty, errno, satype, len, 7, pid);
@@ -1002,7 +1002,7 @@ mod tests {
 
         /// `m` written, whose answer is `want`.
         #[track_caller]
-        fn answered(&self, m: Builder, want: Vec<u8>) {
+        pub(crate) fn answered(&self, m: Builder, want: Vec<u8>) {
             let m = m.build();
             assert_eq!(send(self.f.p, &self.so, &m, 0), Ok(m.len()));
             assert_eq!(drain(&self.f, &self.so), vec![want]);
@@ -1011,7 +1011,7 @@ mod tests {
 
         /// `m` written, answered with itself.
         #[track_caller]
-        fn echoed(&self, m: Builder) {
+        pub(crate) fn echoed(&self, m: Builder) {
             let m = m.build();
             assert_eq!(send(self.f.p, &self.so, &m, 0), Ok(m.len()));
             assert_eq!(drain(&self.f, &self.so), vec![m]);
@@ -1029,24 +1029,24 @@ mod tests {
 
         /// `m` written, refused with `e` and not answered.
         #[track_caller]
-        fn refused(&self, m: Builder, e: Errno) {
+        pub(crate) fn refused(&self, m: Builder, e: Errno) {
             assert_eq!(send(self.f.p, &self.so, &m.build(), 0), Err(e));
             assert!(drain(&self.f, &self.so).is_empty());
             self.f.no_buffers();
         }
 
-        fn done(self) {
+        pub(crate) fn done(self) {
             self.f.done(vec![self.so]);
         }
     }
 
     /// The `sockaddr_in` of the address `a`.
-    fn sin(a: u32) -> Vec<u8> {
+    pub(crate) fn sin(a: u32) -> Vec<u8> {
         su(a).sa_bytes().to_vec()
     }
 
     /// An extension by its bytes after `sadb_ext_len` and `sadb_ext_type`.
-    fn ext(t: u16, parts: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn ext(t: u16, parts: &[&[u8]]) -> Vec<u8> {
         let body = parts.concat();
         assert_eq!((4 + body.len()) % 8, 0);
         let units = u16::try_from((4 + body.len()) / 8).expect("a short extension");
@@ -1060,11 +1060,11 @@ mod tests {
     }
 
     /// An address extension of the address `a`.
-    fn addr_ext(t: u16, a: u32) -> Vec<u8> {
+    pub(crate) fn addr_ext(t: u16, a: u32) -> Vec<u8> {
         ext(t, &[&[0; 4], &sin(a)])
     }
 
-    fn addr(b: Builder, t: u16, a: u32) -> Builder {
+    pub(crate) fn addr(b: Builder, t: u16, a: u32) -> Builder {
         b.ext(t, &SadbAddress::default(), &sin(a))
     }
 
@@ -1078,7 +1078,7 @@ mod tests {
         b.ext(t, &sa, &[])
     }
 
-    fn rdomain(b: Builder, dom1: u16, dom2: u16) -> Builder {
+    pub(crate) fn rdomain(b: Builder, dom1: u16, dom2: u16) -> Builder {
         let r = SadbXRdomain {
             sadb_x_rdomain_dom1: dom1,
             sadb_x_rdomain_dom2: dom2,
@@ -1089,7 +1089,7 @@ mod tests {
 
     /// An SA `spi` to `dst` put on the tables of `domain` without a message, made at the epoch,
     /// whatever the tests' clock says.
-    fn put_sa(domain: u32, satype: u8, spi: u32, dst: u32) -> PoolArc<Tdb> {
+    pub(crate) fn put_sa(domain: u32, satype: u8, spi: u32, dst: u32) -> PoolArc<Tdb> {
         net_locked(|net| {
             let tdb = tdb_alloc(domain);
             let n = tdb.n.get_mut(net);
@@ -1105,7 +1105,7 @@ mod tests {
     }
 
     /// The SPIs on the tables of `domain`, in order.
-    fn spis(domain: u32) -> Vec<u32> {
+    pub(crate) fn spis(domain: u32) -> Vec<u32> {
         let mut v = Vec::new();
         net_locked(|net| {
             tdb_walk(net, domain, |net, tdb, _| {
@@ -1119,7 +1119,7 @@ mod tests {
     }
 
     /// Every SA of `domain` deleted.
-    fn empty(domain: u32) {
+    pub(crate) fn empty(domain: u32) {
         net_locked(|net| {
             let _ = tdb_walk(net, domain, |net, tdb, _| {
                 tdb_delete(net, tdb);
