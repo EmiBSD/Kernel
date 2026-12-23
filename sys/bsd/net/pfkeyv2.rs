@@ -4870,7 +4870,7 @@ mod tests {
         }
 
         /// The rows that [`mended`] tells.
-        const MENDED: [u16; 1] = [911];
+        const MENDED: [u16; 2] = [911, 912];
 
         /// The policies and the acquires the kernel's pools lend.
         fn flows_out() -> (u64, u64) {
@@ -5147,7 +5147,7 @@ mod tests {
         /// The row of OPENBSD_BUGS that `h`, written on socket `i`, meets among the ones of the
         /// flows that decision 69 mends in the kernel and not here; the flows are the same on
         /// both sides before it. A static request that changes a flow leaves it static there
-        /// (911).
+        /// (911); a wrong one leaves it as it was (912).
         fn mended(i: usize, h: &parser::Headers<'_>) -> Option<u16> {
             let ftype = h.protocol(parser::ProtocolSlot::FlowType)?;
             if !(1..=2).contains(&ftype.sadb_protocol_direction) {
@@ -5162,9 +5162,20 @@ mod tests {
                 .map_or(TABLES[i], |r| r.sadb_x_rdomain_dom1.into());
             let shared = NETLOCK.read();
             let held = NetHeld::of(&shared).expect("the net lock");
-            kspd::spd_table_get(&held.reader(), rdomain)?
+            let net = held.reader();
+            let ipo = kspd::spd_table_get(&net, rdomain)?
                 .lookup(flow.flow.as_bytes(), Some(flow.flowmask.as_bytes()))?;
-            (ftype.sadb_protocol_flags & SADB_X_POLICYFLAGS_POLICY != 0).then_some(911)
+            let is_static = ftype.sadb_protocol_flags & SADB_X_POLICYFLAGS_POLICY != 0;
+            if ipo.n.get(&net).ipo_flags & IPSP_POLICY_STATIC != 0 && !is_static {
+                return None;
+            }
+            let ids = [parser::IdentSlot::Src, parser::IdentSlot::Dst].map(|s| h.ident(s));
+            let nobody = ids.iter().all(Option::is_some)
+                && ids.iter().flatten().any(|id| id.ident_type() == 0);
+            if !(1..=6).contains(&ftype.sadb_protocol_proto) || nobody {
+                return Some(912);
+            }
+            is_static.then_some(911)
         }
 
         /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the kernel has no transform
@@ -5903,6 +5914,34 @@ mod tests {
                 let end = about(SADB_X_DELFLOW, of(3, SADB_X_POLICYFLAGS_POLICY));
                 assert_eq!(p.apart(&end), [Ok(gone), Ok(0)]);
                 assert_eq!(spd_dumps(), [vec![], vec![]]);
+            }
+            p.close();
+            teardown();
+        }
+
+        /// A wrong request about a flow there is: refused alike on both sides, and on this one
+        /// the flow is gone (OPENBSD_BUGS row 912).
+        #[test]
+        fn a_wrong_request_about_a_flow() {
+            let _g = both();
+            let p = Pair::open();
+            let flow = AFlow::of(2);
+            let mut nobody = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, PID);
+            for t in [SADB_EXT_IDENTITY_SRC, SADB_EXT_IDENTITY_DST] {
+                nobody = nobody.ext(t, &SadbIdent::default(), &[]);
+            }
+            let no_type = about(SADB_X_ADDFLOW, AFlow { ftype: 7, ..flow });
+            for (m, e) in [
+                (no_type, Errno::EINVAL),
+                (flow.on(nobody).build(), Errno::ENOBUFS),
+            ] {
+                assert_eq!(p.apart(&about(SADB_X_ADDFLOW, flow)), [Ok(0); 2]);
+                let [ours, native] = spd_dumps();
+                assert_eq!(ours, native);
+                assert_eq!(p.apart(&m), [Err(e); 2]);
+                assert_eq!(spd_dumps(), [vec![], native]);
+                let end = p.apart(&about(SADB_X_DELFLOW, flow));
+                assert_eq!(end, [Ok(Errno::ESRCH as i32), Ok(0)]);
             }
             p.close();
             teardown();

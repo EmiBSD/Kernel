@@ -169,9 +169,11 @@
 //! so a static flow changed by a static request may then be changed or deleted by any
 //! (docs/OPENBSD_BUGS.md row 911, decision 69).
 //!
-//! A flow that is there is deleted when the request that changes it is refused for its type of
-//! flow or its identities (docs/OPENBSD_BUGS.md row 912), as in the C. So is
-//! a `SADB_X_ADDFLOW` for TCP signatures whose addresses are of family 0 taken for the flow of
+//! A request that is refused for its type of flow or its identities leaves the flow that is there
+//! as it was: the C, which has written a part of it by then, deletes it, and the flow's traffic
+//! goes in the clear (docs/OPENBSD_BUGS.md row 912, decision 69).
+//!
+//! As in the C, a `SADB_X_ADDFLOW` for TCP signatures whose addresses are of family 0 taken for the flow of
 //! every packet of its routing domain, in and out, that no other flow matches; while that one is
 //! there, no dump of the flows gets to its end (row 913).
 //!
@@ -364,8 +366,9 @@ pub(super) fn pfkeyv2_flow<'a>(
             return ipsec_delete_policy(net, &*ipo.ok_or(Errno::ESRCH)?);
         }
 
+        // Nothing is made or changed before the whole of the request is known to be right.
+        let n = requested_policy(request, satype)?;
         let Some(ipo) = ipo else {
-            let n = requested_policy(request, satype)?;
             let ipo = IPSEC_POLICY_POOL
                 .get_homed(PR_NOWAIT, || {
                     IpsecPolicy::new(flow.flow, flow.flowmask, rdomain, n)
@@ -373,17 +376,9 @@ pub(super) fn pfkeyv2_flow<'a>(
                 .ok_or(Errno::ENOMEM)?;
             return ipsec_policy_insert(net, ipo);
         };
-        match requested_policy(request, satype) {
-            Ok(n) => {
-                *ipo.n.get_mut(net) = n;
-                ipsec_policy_changed(net, &ipo);
-                Ok(())
-            }
-            Err(e) => {
-                ipsec_delete_policy(net, &ipo)?;
-                Err(e)
-            }
-        }
+        *ipo.n.get_mut(net) = n;
+        ipsec_policy_changed(net, &ipo);
+        Ok(())
     })
 }
 
@@ -981,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_request_leaves_no_policy() {
+    fn a_wrong_request_changes_no_policy() {
         let p = Proc::new();
         let ask = Ask::v4(OUT, 16);
         for dir in [0, 3, 255] {
@@ -997,13 +992,29 @@ mod tests {
         p.refused(nobody(&p), Errno::ENOBUFS);
         assert!(policies(0).is_empty());
 
-        // The same requests about a flow there is take it away (docs/OPENBSD_BUGS.md row 912).
-        p.echoed(ask.add(&p));
-        p.refused(ask.of_type(7).add(&p), Errno::EINVAL);
-        assert!(policies(0).is_empty());
-        p.echoed(ask.add(&p));
-        p.refused(nobody(&p), Errno::ENOBUFS);
-        assert!(policies(0).is_empty());
+        // The same requests about a flow there is leave it as it was, all of it, static or not
+        // (docs/OPENBSD_BUGS.md row 912).
+        for flags in [0, STATIC] {
+            let ask = ask.of_type(REQUIRE).with(flags);
+            let ends = |a: u32, b: u32| {
+                let m = addr(p.msg(SADB_X_ADDFLOW, ESP), SADB_EXT_ADDRESS_SRC, a);
+                addr(m, SADB_EXT_ADDRESS_DST, b)
+            };
+            let who = |ty: u16, m: Builder| ids(m, ty, b"here.org\0\0\0\0\0\0\0\0", b"there.x\0");
+            p.echoed(ask.on(who(SADB_IDENTTYPE_FQDN, ends(A, B))));
+            let was = policies(0);
+            assert_eq!(
+                (was.len(), was[0].dst, was[0].ids.is_some()),
+                (1, su(B), true)
+            );
+            for wrong in [0, 7, 255] {
+                p.refused(ask.of_type(wrong).on(ends(B, A)), Errno::EINVAL);
+                assert_eq!(policies(0), was);
+            }
+            p.refused(ask.of_type(USE).on(who(0, ends(B, A))), Errno::ENOBUFS);
+            assert_eq!(policies(0), was);
+            p.echoed(ask.del(&p));
+        }
         // A wrong direction names no flow.
         p.echoed(ask.add(&p));
         p.refused(
