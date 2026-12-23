@@ -4594,6 +4594,12 @@ pub(crate) mod tests {
     /// Real memory, a fresh index map, an empty `ifnetlist` and no group.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {
         let g = crate::net::mbuf::tests::setup();
+        fresh();
+        g
+    }
+
+    /// The rest of [`setup`], over the memory of a fixture that has made it.
+    pub(crate) fn fresh() {
         softnet_test_install();
         if_idxmap_test_reset();
         ifnet_test_reset();
@@ -4606,7 +4612,6 @@ pub(crate) mod tests {
         crate::netinet6::ip6_input::ip6_test_reset();
         crate::net::if_vlan::vlan_test_reset();
         crate::net::if_enc::enc_test_reset();
-        g
     }
 
     fn map_limit() -> u32 {

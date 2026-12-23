@@ -948,19 +948,22 @@ pub(crate) mod tests {
     //! structures, and what it leaves on the tables. Every test gives back the SAs, the mbufs
     //! and the message buffers it took ([`Fix::done`]).
 
+    use std::sync::MutexGuard;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
     use sysdefs::base::endian::htonl;
     use sysdefs::net::pfkeyv2::{
         SADB_ADD, SADB_DELETE, SADB_EXT_ADDRESS_PROXY, SADB_EXT_LIFETIME_CURRENT,
         SADB_EXT_LIFETIME_HARD, SADB_FLUSH, SADB_GET, SADB_GETSPI, SADB_IDENTTYPE_FQDN,
-        SADB_UPDATE, SADB_X_EXT_COUNTER, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK,
-        SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE, SADB_X_EXT_LIFETIME_LASTUSE, SADB_X_EXT_PROTOCOL,
-        SADB_X_EXT_RDOMAIN, SADB_X_EXT_REPLAY, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2,
-        SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC,
-        SadbAddress, SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXCounter,
-        SadbXIface, SadbXRdomain, SadbXReplay, SadbXTag, SadbXTap, SadbXUdpencap,
+        SADB_UPDATE, SADB_X_AALG_SHA2_256, SADB_X_EALG_AES, SADB_X_EXT_COUNTER,
+        SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_IFACE,
+        SADB_X_EXT_LIFETIME_LASTUSE, SADB_X_EXT_PROTOCOL, SADB_X_EXT_RDOMAIN, SADB_X_EXT_REPLAY,
+        SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK,
+        SADB_X_EXT_TAP, SADB_X_GRPSPIS, SADB_X_PROMISC, SADB_X_SAFLAGS_TUNNEL, SadbAddress,
+        SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXCounter, SadbXIface,
+        SadbXRdomain, SadbXReplay, SadbXTag, SadbXTap, SadbXUdpencap,
     };
     use sysdefs::netinet::ip_ipsp::{
         SENT_IP4, TDBF_SOFT_BYTES, TDBF_SOFT_FIRSTUSE, TDBF_TIMER, TDBF_TUNNELING, TdbCounters,
@@ -969,6 +972,9 @@ pub(crate) mod tests {
     use super::super::pfkeyv2::tests::{Fix, drain, header, wrap};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::*;
+    use crate::crypto::crypto::{crypto_test_reset, crypto_unregister};
+    use crate::crypto::cryptodev::CRYPTO_AES_CBC;
+    use crate::crypto::cryptosoft::swcr_init;
     use crate::crypto::xform::{auth_hash_hmac_sha2_256_128, enc_xform_aes};
     use crate::net::pf::tag::{pf_tag_unref, pf_tagname2tag};
     use crate::net::socket::soclose;
@@ -978,7 +984,7 @@ pub(crate) mod tests {
         SaKey, TDB_POOL, gettdbbydst, gettdbbysrc, gettdbbysrcdst, tdb_arm_firstuse, tdb_set_tag,
         tdb_test_reset, tdbstat_add,
     };
-    use crate::testutil::{fail_pages, user_bytes};
+    use crate::testutil::{crypto_serial, fail_pages, user_bytes};
     use crate::time::clock::{TICKS, Timespec, ticks};
     use crate::time::tc;
     use crate::time::timeout::{self, Timeout};
@@ -991,7 +997,7 @@ pub(crate) mod tests {
     pub(crate) const ESP: u8 = SADB_SATYPE_ESP;
 
     /// `EEXIST`, `ESRCH` and `EOPNOTSUPP` in `sadb_msg_errno`.
-    const E_EXIST: u8 = 17;
+    pub(crate) const E_EXIST: u8 = 17;
     pub(crate) const E_SRCH: u8 = 3;
     const E_OPNOTSUPP: u8 = 45;
 
@@ -1050,7 +1056,7 @@ pub(crate) mod tests {
 
         /// `m` written, answered with itself without its extensions of the types `ts`.
         #[track_caller]
-        fn stripped(&self, m: Builder, ts: &[u16]) {
+        pub(crate) fn stripped(&self, m: Builder, ts: &[u16]) {
             let m = m.build();
             assert_eq!(send(self.f.p, &self.so, &m, 0), Ok(m.len()));
             assert_eq!(drain(&self.f, &self.so), vec![without(&m, ts)]);
@@ -1099,7 +1105,7 @@ pub(crate) mod tests {
     }
 
     /// The SA extension of a request about the SA `spi`.
-    fn sa(b: Builder, t: u16, spi: u32) -> Builder {
+    pub(crate) fn sa(b: Builder, t: u16, spi: u32) -> Builder {
         let sa = SadbSa {
             sadb_sa_spi: htonl(spi),
             sadb_sa_state: SADB_SASTATE_MATURE,
@@ -1525,7 +1531,7 @@ pub(crate) mod tests {
         add(p, satype, spi).msg(|m| m.sadb_msg_type = SADB_UPDATE)
     }
 
-    const KEYS: [u16; 2] = [SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT];
+    pub(crate) const KEYS: [u16; 2] = [SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT];
 
     #[test]
     fn a_new_sa_is_added_and_its_key_never_told() {
@@ -1673,6 +1679,111 @@ pub(crate) mod tests {
         p.done();
     }
 
+    /// The keys of [`esp`].
+    pub(crate) const ENCKEY: [u8; 16] = *b"0123456789abcdef";
+    pub(crate) const AUTHKEY: [u8; 32] = *b"an authentication key, 32 bytes.";
+
+    /// `SADB_ADD` of the ESP tunnel SA `spi` between the socket addresses `ends` (source,
+    /// destination), as ipsecctl(8) asks for one: AES-128-CBC with HMAC-SHA2-256.
+    pub(crate) fn esp(p: &Proc, spi: u32, ends: [&[u8]; 2], replay: u8) -> Builder {
+        let sa = SadbSa {
+            sadb_sa_spi: htonl(spi),
+            sadb_sa_replay: replay,
+            sadb_sa_state: SADB_SASTATE_MATURE,
+            sadb_sa_auth: SADB_X_AALG_SHA2_256,
+            sadb_sa_encrypt: SADB_X_EALG_AES,
+            sadb_sa_flags: SADB_X_SAFLAGS_TUNNEL,
+            ..SadbSa::default()
+        };
+        let a = SadbAddress::default();
+        let b = p.msg(SADB_ADD, ESP).ext(SADB_EXT_SA, &sa, &[]);
+        let b = b
+            .ext(SADB_EXT_ADDRESS_SRC, &a, ends[0])
+            .ext(SADB_EXT_ADDRESS_DST, &a, ends[1]);
+        key(
+            key(b, SADB_EXT_KEY_AUTH, &AUTHKEY),
+            SADB_EXT_KEY_ENCRYPT,
+            &ENCKEY,
+        )
+    }
+
+    /// The software crypto driver alone, for a test whose SAs have keys. After [`Fix`].
+    pub(crate) fn software_crypto() -> MutexGuard<'static, ()> {
+        let turn = crypto_serial();
+        crypto_test_reset();
+        kernel_lock();
+        swcr_init();
+        kernel_unlock();
+        turn
+    }
+
+    /// An SA refused by crypto(9), once its keys were copied: they are wiped, and the message
+    /// with them ([`Proc::refused`]).
+    #[test]
+    fn a_refused_sa_leaves_no_key() {
+        let p = Proc::new();
+        let _crypto = software_crypto();
+        let out = TDB_POOL.nout();
+        kernel_lock();
+        assert_eq!(crypto_unregister(0, CRYPTO_AES_CBC), Ok(()));
+        kernel_unlock();
+        testipsec::keys_dropped();
+        p.refused(esp(&p, 0x1000, [&sin(A), &sin(B)], 0), Errno::EINVAL);
+        let mut keys = testipsec::keys_dropped();
+        keys.sort_unstable();
+        assert_eq!(keys, [(16, true), (32, true)]);
+        assert!(spis(0).is_empty());
+        assert_eq!(TDB_POOL.nout(), out);
+        p.done();
+    }
+
+    /// The parser lets an address of no family through in a message about TCP signatures, as
+    /// long as the longest there is: a longer one is refused before anything is done.
+    #[test]
+    fn an_sa_may_be_between_addresses_of_no_family() {
+        let p = Proc::new();
+        let zero = |fill: u8, len: u8| {
+            let mut a = vec![fill; usize::from(len)];
+            (a[0], a[1]) = (len, 0);
+            a
+        };
+        let a = SadbAddress::default();
+        let ask = |src: &[u8], dst: &[u8]| {
+            let r = SadbSpirange {
+                sadb_spirange_min: 0x1000,
+                sadb_spirange_max: 0x1000,
+                ..SadbSpirange::default()
+            };
+            let b = p.msg(SADB_GETSPI, TCP).ext(SADB_EXT_ADDRESS_SRC, &a, src);
+            b.ext(SADB_EXT_ADDRESS_DST, &a, dst)
+                .ext(SADB_EXT_SPIRANGE, &r, &[])
+        };
+        let (src, dst) = (zero(0x51, 28), zero(0xd5, 28));
+        for long in [29, 56, 200, u8::MAX] {
+            let bad = zero(0x99, long);
+            p.refused(ask(&bad, &dst), Errno::EINVAL);
+            p.refused(ask(&src, &bad), Errno::EINVAL);
+        }
+        assert!(spis(0).is_empty());
+
+        let padded = |t: u16, a: &[u8]| ext(t, &[&[0; 4], a, &[0; 4]]);
+        let told = [
+            sa_ext(1, 0x1000, [0, 0, 0, 0], 0),
+            padded(5, &src),
+            padded(6, &dst),
+        ];
+        p.answered(ask(&src, &dst), p.answer(SADB_GETSPI, 0, TCP, &told));
+        let one =
+            |ty: u8| sa(p.msg(ty, TCP), SADB_EXT_SA, 0x1000).ext(SADB_EXT_ADDRESS_DST, &a, &dst);
+        let m = one(SADB_GET).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        let got = exts(&drain(&p.f, &p.so)[0]);
+        assert!(told[1..].iter().all(|e| got.contains(e)), "{got:?}");
+        p.echoed(one(SADB_DELETE));
+        assert!(spis(0).is_empty());
+        p.done();
+    }
+
     /// The `SADB_UPDATE` of a mature SA: what it may change, and what it may not.
     #[test]
     fn a_mature_sa_is_changed_in_place() {
@@ -1794,7 +1905,7 @@ pub(crate) mod tests {
         drop(put_sa(0, TCP, 0x1000, B));
         drop(put_sa(1, ESP, 0x1000, B));
         let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
-        let b = addr(b, SADB_EXT_ADDRESS_DST, C);
+        let b = addr(addr(b, SADB_EXT_ADDRESS_SRC, A), SADB_EXT_ADDRESS_DST, C);
         p.echoed(addr(b, SADB_EXT_ADDRESS_PROXY, C));
         p.echoed(to_b());
         let n = net_locked(|net| (tdb.n.get(net).tdb_src, tdb.n.get(net).tdb_dst));
@@ -1836,6 +1947,7 @@ pub(crate) mod tests {
             let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
             let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 0, hard, first]);
             let b = lifetime(b, SADB_EXT_LIFETIME_SOFT, [0, 0, soft, sfirst]);
+            let b = addr(b, SADB_EXT_ADDRESS_SRC, A);
             p.echoed(addr(b, SADB_EXT_ADDRESS_DST, B));
         };
         bound([0, 60], [0, 40]);
@@ -1927,6 +2039,7 @@ pub(crate) mod tests {
         for (n, more) in (1..).zip([&replay as &dyn Fn(Builder) -> Builder, &counter]) {
             let b = sa(p.msg(SADB_UPDATE, TCP), SADB_EXT_SA, 0x1000);
             let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [n, 0, 0, 0]);
+            let b = addr(b, SADB_EXT_ADDRESS_SRC, A);
             p.echoed(more(addr(b, SADB_EXT_ADDRESS_DST, B)));
             let tdb = found(0, TCP, 0x1000, B).expect("the SA");
             let bound = net_locked(|net| tdb.n.get(net).tdb_exp_allocations);
@@ -2182,8 +2295,21 @@ pub(crate) mod tests {
         ]
     }
 
+    /// The extensions of the message `m`.
+    pub(crate) fn exts(m: &[u8]) -> Vec<Vec<u8>> {
+        let mut v = Vec::new();
+        let mut rest = &m[16..];
+        while !rest.is_empty() {
+            let len = 8 * usize::from(u16::from_ne_bytes([rest[0], rest[1]]));
+            let (e, after) = rest.split_at(len);
+            v.push(e.to_vec());
+            rest = after;
+        }
+        v
+    }
+
     /// In the order of their types, as a message to a socket has them.
-    fn by_type(mut exts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    pub(crate) fn by_type(mut exts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         exts.sort_by_key(|e| u16::from_ne_bytes([e[2], e[3]]));
         exts
     }
@@ -2283,14 +2409,7 @@ pub(crate) mod tests {
         let told = drain(&p.f, &p.so).remove(0);
 
         // The ADD's own answer, the keys and what every SA has added.
-        let mut want: Vec<Vec<u8>> = Vec::new();
-        let mut rest = &told[16..];
-        while !rest.is_empty() {
-            let len = 8 * usize::from(u16::from_ne_bytes([rest[0], rest[1]]));
-            let (e, after) = rest.split_at(len);
-            want.push(e.to_vec());
-            rest = after;
-        }
+        let mut want = exts(&told);
         want.push(ext(8, &[&64u16.to_ne_bytes(), &[0; 2], b"a secret"]));
         want.push(replay_ext(0));
         want.push(counter_ext(0, 0));

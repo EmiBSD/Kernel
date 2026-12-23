@@ -738,6 +738,7 @@ mod tests {
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP};
     use sysdefs::netinet::ip_ipip::IpipstatCounters as C;
     use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+    use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
     use super::*;
     use crate::net::if_::if_test_reset;
@@ -748,6 +749,7 @@ mod tests {
     use crate::netinet::ip_ipsp::tdb_init;
     use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet6::in6::tests::a6;
+    use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::testutil::{USER_BASE, user_bytes};
 
     const V4: i32 = AF_INET as i32;
@@ -887,9 +889,15 @@ mod tests {
 
     #[test]
     fn an_inner_ipv6_packet_reaches_ipv6_input() {
+        use sysdefs::netinet6::in6_var::IN6_IFF_TENTATIVE;
+
         let _g = setup();
         let (ifp, _) = crate::netinet6::in6::tests::iface(b"tst0", [2, 0, 0, 0, 0, 1]);
         crate::netinet6::in6::tests::add(ifp, a6("fd00::15"), 64).expect("an address");
+        // Duplicate address detection has found it unique.
+        let ifa = crate::netinet6::in6::tests::withaddr(ifp, &a6("fd00::15")).expect("ours");
+        let ia6 = crate::netinet6::in6_var::ifatoia6(&ifa);
+        ia6.ia6_flags.set(ia6.ia6_flags.get() & !IN6_IFF_TENTATIVE);
         ifp.if_flags.set(ifp.if_flags.get() & !IFF_LOOPBACK);
         for oaf in [V4, V6] {
             // From itself: a spoofed source; from another host: taken.
@@ -907,6 +915,27 @@ mod tests {
                     assert_eq!(stats, [(C::IpipsIbytes as usize, 20)]);
                 }
             }
+            // The whole input: IPv6's takes it, for one of our addresses.
+            let inner = v6(0, "fd00::77", IPPROTO_TCP, &[9; 20]);
+            let (p, mut off) = tunnel(oaf, 0, IPPROTO_IPV6, &inner);
+            let mut mp = Some(chain(&p, &[]));
+            let total = || IP6COUNTERS.read()[Ip6statCounters::Ip6sTotal as usize];
+            let before = total();
+            let (nxt, stats) = counted(|| {
+                locked(|net| {
+                    ipip_input_if::<G>(&mut mp, &mut off, IPPROTO_IPV6, oaf, 0, ifp, None, net)
+                })
+            });
+            assert_eq!((nxt, off), (IPPROTO_TCP, 40));
+            assert_eq!(bytes(&mp.expect("the inner packet")), inner);
+            assert_eq!(
+                stats,
+                [
+                    (C::IpipsIpackets as usize, 1),
+                    (C::IpipsIbytes as usize, 20)
+                ]
+            );
+            assert_eq!(total(), before + 1, "an input of its own");
         }
     }
 

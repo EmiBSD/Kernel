@@ -682,30 +682,36 @@ mod tests {
     //! from the C's structures, and the policies it leaves. Every test gives back the policies,
     //! the mbufs and the message buffers it took.
 
+    use std::net::IpAddr;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
     use hal::mem::pool::PoolArc;
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::user::UserPtr;
     use sysdefs::net::pfkeyv2::{
-        SADB_FLUSH, SADB_IDENTTYPE_FQDN, SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
-        SADB_X_DELFLOW, SADB_X_EXT_POLICY, SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent,
-        SadbXPolicy,
+        SADB_ADD, SADB_DELETE, SADB_EXT_SA, SADB_FLUSH, SADB_GET, SADB_IDENTTYPE_FQDN,
+        SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY, SADB_X_DELFLOW, SADB_X_EXT_POLICY,
+        SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent, SadbXPolicy,
     };
+    use sysdefs::netinet::ip_ipsp::{TDBF_INVALID, TDBF_TUNNELING, XF_ESP};
 
     use super::super::pfkeyv2::pfkeyv2_sysctl;
     use super::super::pfkeyv2::tests::{drain, header};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{
-        A, B, E_SRCH, ESP, Proc, TCP, UDUMP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
+        A, AUTHKEY, B, E_EXIST, E_SRCH, ENCKEY, ESP, KEYS, Proc, TCP, UDUMP, addr, addr_ext,
+        by_type, empty, esp, ext, exts, put_sa, rdomain, sa, sin, software_crypto, spis,
     };
     use super::*;
     use crate::base::sysctl::SysctlReq;
+    use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_SHA2_256_HMAC};
     use crate::net::if_::tests::as_user;
+    use crate::net::ipsec_hooks::SpdError;
     use crate::net::mbuf::m_devget;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
-    use crate::netinet::ip_ipsp::{IPO_TDB_MTX, ipsp_ids_lookup};
+    use crate::netinet::ip_ipsp::{IPO_TDB_MTX, IPSEC_IN_USE, gettdb, ipsp_ids_lookup};
     use crate::netinet::ip_spd::{ipsp_acquire_sa, ipsp_spd_lookup};
     use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
@@ -1870,6 +1876,390 @@ mod tests {
         assert!(unanswered >= 1, "the answer's");
         assert!(done >= 1, "all of them");
         p.done();
+    }
+
+    /// The IP header of an empty UDP datagram from `src` to `dst`, and the datagram.
+    fn udp(src: &str, dst: &str) -> Vec<u8> {
+        let udp = [0, 9, 0, 9, 0, 8, 0, 0];
+        match (src.parse(), dst.parse()) {
+            (Ok(IpAddr::V4(s)), Ok(IpAddr::V4(d))) => {
+                let h = [0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0];
+                [&h[..], &s.octets(), &d.octets(), &udp].concat()
+            }
+            (Ok(IpAddr::V6(s)), Ok(IpAddr::V6(d))) => {
+                let h = [0x60, 0, 0, 0, 0, 8, 17, 64];
+                [&h[..], &s.octets(), &d.octets(), &udp].concat()
+            }
+            _ => std::panic!("{src} to {dst}"),
+        }
+    }
+
+    /// The SPI of the SA that the policies have the packet `b` take in direction `dir`.
+    fn taken(dir: u8, b: &[u8]) -> Result<Option<u32>, SpdError> {
+        let (af, hlen) = match b[0] >> 4 {
+            4 => (AF_INET, 20),
+            _ => (AF_INET6, 40),
+        };
+        let m = m_devget(b, 0).expect("a packet");
+        shared(|net| {
+            let tdb = ipsp_spd_lookup(net, &m, af.into(), hlen, dir, None, None, true, None)?;
+            Ok(tdb.map(|t| u32::from_be(t.n.get(net).tdb_spi)))
+        })
+    }
+
+    /// What ipsecctl(8) loads for a rule, with one SA: an `SADB_ADD` of an ESP SA between
+    /// `ends`, and an `SADB_X_ADDFLOW` of `ask` through the second. The first of `packets` is
+    /// one of the flow's; the others are not.
+    fn an_sa_and_its_flow(ends: [Vec<u8>; 2], (ask, len): (Ask, u32), packets: [Vec<u8>; 3]) {
+        const SPI: u32 = 0x1000;
+        let p = Proc::new();
+        let _crypto = software_crypto();
+        let ask = ask.of_type(REQUIRE).with(STATIC);
+        let far = SadbAddress::default();
+        let add = || esp(&p, SPI, [&ends[0], &ends[1]], 64);
+
+        p.stripped(add(), &KEYS);
+        let union = |sa: &[u8]| {
+            let mut u = SockaddrUnion::new();
+            let len = usize::from(sa[0]);
+            u.as_bytes_mut()[..len].copy_from_slice(&sa[..len]);
+            u
+        };
+        let (src, dst) = (union(&ends[0]), union(&ends[1]));
+        let tdb = net_locked(|net| gettdb(net, 0, SPI.to_be(), &dst, 50)).expect("the SA");
+        assert!(tdb.has_flags(TDBF_TUNNELING) && !tdb.has_flags(TDBF_INVALID));
+        shared(|net| {
+            let n = tdb.n.get(net);
+            assert_eq!(n.tdb_xform.map(|x| x.xf_type()), Some(XF_ESP));
+            assert_eq!((n.tdb_src, n.tdb_dst, n.tdb_wnd), (src, dst, 64));
+            let algs = (n.tdb_encalgxform, n.tdb_authalgxform);
+            assert_eq!(
+                (algs.0.map(|x| x.type_), algs.1.map(|x| x.type_)),
+                (Some(CRYPTO_AES_CBC), Some(CRYPTO_SHA2_256_HMAC))
+            );
+            assert_eq!(n.tdb_emxkey.as_deref(), Some(&ENCKEY[..]));
+            assert_eq!(n.tdb_amxkey.as_deref(), Some(&AUTHKEY[..]));
+        });
+        drop(tdb);
+        p.answered(add(), p.answer(SADB_ADD, E_EXIST, ESP, &[]));
+
+        // Without a policy no packet takes it.
+        assert_eq!(taken(OUT, &packets[0]), Ok(None));
+        let through = p.msg(SADB_X_ADDFLOW, ESP);
+        p.echoed(ask.on(through.ext(SADB_EXT_ADDRESS_DST, &far, &ends[1])));
+        let want = Policy {
+            flags: IPSP_POLICY_STATIC,
+            dst,
+            ..Policy::of(&ask, len)
+        };
+        assert_eq!(policies(0), [want]);
+        assert_eq!(IPSEC_IN_USE.load(Ordering::Relaxed), 1);
+        assert_eq!(taken(OUT, &packets[0]), Ok(Some(SPI)));
+        assert_eq!(taken(IN, &packets[0]), Ok(None));
+        for other in &packets[1..] {
+            assert_eq!(taken(OUT, other), Ok(None));
+        }
+
+        // The SA told back, keys and all, to a socket as in the dump.
+        let one =
+            |ty: u8| sa(p.msg(ty, ESP), SADB_EXT_SA, SPI).ext(SADB_EXT_ADDRESS_DST, &far, &ends[1]);
+        let m = one(SADB_GET).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        let told = drain(&p.f, &p.so).remove(0);
+        let got = exts(&told);
+        for e in [
+            sa_ext(SADB_EXT_ADDRESS_SRC, &ends[0]),
+            sa_ext(SADB_EXT_ADDRESS_DST, &ends[1]),
+            ext(8, &[&256u16.to_ne_bytes(), &[0; 2], &AUTHKEY]),
+            ext(9, &[&128u16.to_ne_bytes(), &[0; 2], &ENCKEY]),
+        ] {
+            assert!(got.contains(&e), "{e:?} in {got:?}");
+        }
+        let (r, size) = sysctl(&[SADB], Some(8192));
+        assert_eq!((r, size), (Ok(()), told.len()));
+        let dump = user_bytes(UDUMP, size).expect("the dump");
+        // `sysctl(2)` copies the extensions as they are written, a socket has them by type.
+        assert_eq!(by_type(exts(&dump)), exts(&told));
+
+        // The SA deleted, the flow's packets wait for another; the flow goes with everything.
+        p.echoed(one(SADB_DELETE));
+        assert!(spis(0).is_empty());
+        assert_ne!(taken(OUT, &packets[0]), Ok(Some(SPI)));
+        assert_eq!(acquired().len(), 1, "key management asked for one");
+        p.echoed(p.msg(SADB_FLUSH, 0));
+        assert!(policies(0).is_empty());
+        assert_eq!(IPSEC_IN_USE.load(Ordering::Relaxed), 0);
+        p.done();
+    }
+
+    #[test]
+    fn an_added_sa_protects_the_packets_of_an_added_flow() {
+        an_sa_and_its_flow(
+            [sin(A), sin(B)],
+            (Ask::v4(OUT, 16), 16),
+            [
+                udp("10.1.0.5", "10.2.0.9"),
+                udp("10.3.0.5", "10.2.0.9"),
+                udp("2001:db8:1::5", "2001:db8:2::9"),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_added_ipv6_sa_protects_the_packets_of_an_added_flow() {
+        let end = |n: u8| {
+            let mut a = [0; 16];
+            a[..4].copy_from_slice(&[0x20, 1, 0xd, 0xb8]);
+            a[15] = n;
+            sin6(a)
+        };
+        an_sa_and_its_flow(
+            [end(1), end(2)],
+            (Ask::v6(OUT, 6), 48),
+            [
+                udp("2001:db8:1::5", "2001:db8:2::9"),
+                udp("2001:db8:3::5", "2001:db8:2::9"),
+                udp("10.1.0.5", "10.2.0.9"),
+            ],
+        );
+    }
+
+    /// The far end of a tunnel: this host, 10.0.2.15 on an Ethernet and 10.77.2.1 on lo0, its
+    /// default route through 10.0.2.2, the peer, behind which 10.77.1.0/24 is. The SAs and the
+    /// flows are the ones `PF_KEY` messages make.
+    mod tunnel {
+        use sysdefs::net::if_arp::ARPOP_REQUEST;
+        use sysdefs::net::sockio::SIOCAIFADDR;
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
+
+        use super::*;
+        use crate::net::if_::{if_get, if_put};
+        use crate::net::if_ethersubr::ether_input;
+        use crate::net::if_loop::LOOP_CLONER;
+        use crate::net::if_var::{Cloner, Ifnet};
+        use crate::net::ifq::ifiq_test_take;
+        use crate::net::ipsec_hooks::testlegs;
+        use crate::net::mbuf::{MbufBox, ml_dequeue};
+        use crate::net::rtable::rtable_loindex;
+        use crate::netinet::if_ether::arpinit;
+        use crate::netinet::if_ether::tests::{
+            ADDR, GATEWAY, OURS, PEER, arp_bytes, ether, receive, sent,
+        };
+        use crate::netinet::ip_input::tests::{bytes, cksum, ips};
+        use crate::netinet::ip_input::{ip_forwarding, ip_send_test_run_held, ipintr};
+        use crate::netinet::ip_var::IpstatCounters;
+        use crate::netinet::ipsec_input::esp46_input;
+        use crate::netinet::ipsec_output::{ipsp_process_packet, testout};
+
+        const HERE: [u8; 4] = [10, 77, 2, 1];
+        const THERE: [u8; 4] = [10, 77, 1, 1];
+
+        struct Host {
+            eth: &'static Ifnet,
+            lo: &'static Ifnet,
+            enc: &'static Ifnet,
+        }
+
+        /// `net.inet.ip.forwarding` 1 while it lives.
+        struct Gateway(());
+
+        impl Gateway {
+            fn on() -> Gateway {
+                ip_forwarding.store(1, Ordering::Relaxed);
+                Gateway(())
+            }
+        }
+
+        impl Drop for Gateway {
+            fn drop(&mut self) {
+                ip_forwarding.store(0, Ordering::Relaxed);
+            }
+        }
+
+        /// The interfaces, their addresses and the default route, in the memory of a [`Proc`].
+        fn host() -> Host {
+            crate::net::if_::tests::fresh();
+            crate::net::route::tests::fresh();
+            crate::netinet::ip_input::tests::fresh();
+            crate::netinet::if_ether::arp_test_reset();
+            arpinit::<G>();
+            let (eth, _) = ether(b"vio0");
+            kernel_lock();
+            assert_eq!(LOOP_CLONER.create(0), Ok(()));
+            kernel_unlock();
+            let lo = if_get(rtable_loindex(0)).expect("lo0");
+            if_put(Some(lo));
+            // ifconfig lo0 inet alias 10.77.2.1/32
+            let mut req = [0; 64];
+            req[16..18].copy_from_slice(&[16, AF_INET]);
+            req[20..24].copy_from_slice(&HERE);
+            req[48..50].copy_from_slice(&[16, AF_INET]);
+            req[52..56].copy_from_slice(&[255; 4]);
+            crate::netinet::in_::in_ioctl(SIOCAIFADDR, &mut req, Some(lo), true)
+                .expect("the address");
+            let enc = testout::enc(0);
+            let gw = su(u32::from_be_bytes(GATEWAY));
+            testout::route_add(&su(0), 0, &gw);
+            // The peer asks who we are, so that we know who it is.
+            receive(eth, &arp_bytes(ARPOP_REQUEST, PEER, GATEWAY, [0; 6], ADDR));
+            assert_eq!(sent(eth).len(), 1, "our answer");
+            Host { eth, lo, enc }
+        }
+
+        /// An echo request from behind the peer to lo0's address.
+        fn echo(seq: u8) -> Vec<u8> {
+            let mut p = vec![0; 44];
+            p[0] = 0x45;
+            p[3] = 44;
+            p[8..10].copy_from_slice(&[64, 1]);
+            p[12..16].copy_from_slice(&THERE);
+            p[16..20].copy_from_slice(&HERE);
+            let sum = cksum(&p[..20]);
+            p[10..12].copy_from_slice(&sum.to_be_bytes());
+            p[20] = 8;
+            p[24..28].copy_from_slice(&[0x12, 0x34, 0, seq]);
+            p[28..].copy_from_slice(b"through the tun!");
+            let sum = cksum(&p[20..]);
+            p[22..24].copy_from_slice(&sum.to_be_bytes());
+            p
+        }
+
+        /// Checks that the packet `p` is the answer to [`echo`]`(seq)`.
+        #[track_caller]
+        fn answers(p: &[u8], seq: u8) {
+            let ask = echo(seq);
+            assert_eq!((p.len(), p[9], p[20]), (44, 1, 0), "an echo reply");
+            assert_eq!((&p[12..16], &p[16..20]), (&HERE[..], &THERE[..]));
+            assert_eq!(p[24..], ask[24..]);
+            assert_eq!((cksum(&p[..20]), cksum(&p[20..])), (0, 0));
+        }
+
+        impl Host {
+            /// The packet `ip` received from the peer over the Ethernet, as `if_input_process`
+            /// and `if_netisr` have it done, and what ICMP then has to send sent.
+            fn wire(&self, ip: &[u8]) {
+                let frame = [&OURS[..], &PEER, &[8, 0], ip].concat();
+                let m = m_devget(&frame, 0).expect("a frame");
+                m.m_pkthdr().ph_ifidx.set(self.eth.if_index.get());
+                testlegs::net(|net| {
+                    ether_input(self.eth, m, None, Some(net));
+                    ipintr::<G>(net);
+                });
+                testlegs::net(ip_send_test_run_held);
+            }
+
+            /// The IP packet of the one frame sent to the peer.
+            #[track_caller]
+            fn out(&self) -> Vec<u8> {
+                let v = sent(self.eth);
+                assert_eq!(v.len(), 1, "one frame sent");
+                assert_eq!(v[0][..14], [&PEER[..], &OURS, &[8, 0]].concat());
+                v[0][14..].to_vec()
+            }
+
+            /// [`echo`]`(seq)` as the peer sends it through the SA `tdb`: applied here, where
+            /// it is looped to lo0 (its destination is ours).
+            fn protected(&self, tdb: &Tdb, seq: u8) -> Vec<u8> {
+                let m = m_devget(&echo(seq), 0).expect("a packet");
+                testlegs::net(|net| {
+                    kernel_lock();
+                    let r = ipsp_process_packet(m, tdb, AF_INET.into(), false, 1, net);
+                    kernel_unlock();
+                    assert_eq!(r, Ok(()));
+                });
+                let mut queued = ifiq_test_take(self.lo.ifiq(0));
+                let m: MbufBox = ml_dequeue(&mut queued).expect("the ESP packet");
+                assert!(ml_dequeue(&mut queued).is_none());
+                let mut b = bytes(&m);
+                assert_eq!(b[9], 50);
+                // Its header's checksum was left to the interface.
+                b[10..12].fill(0);
+                let sum = cksum(&b[..20]);
+                b[10..12].copy_from_slice(&sum.to_be_bytes());
+                b
+            }
+        }
+
+        /// The ESP packet `b` opened by its SA, the tunnel's header left out.
+        fn opened(h: &Host, b: &[u8]) -> Vec<u8> {
+            assert_eq!(
+                (b[9], &b[12..16], &b[16..20]),
+                (50, &ADDR[..], &GATEWAY[..])
+            );
+            let m = m_devget(b, 0).expect("a packet");
+            m.m_pkthdr().ph_ifidx.set(h.eth.if_index.get());
+            let (mut mp, mut off) = (Some(m), 20);
+            let nxt = testlegs::net(|net| {
+                esp46_input::<G>(&mut mp, &mut off, 50, AF_INET.into(), None, net)
+            });
+            assert_eq!((nxt, off), (4, 20));
+            bytes(&mp.expect("the packet"))[20..].to_vec()
+        }
+
+        /// An echo request comes in through ESP, is decapsulated, moves to enc0, passes the
+        /// inbound policy and is answered through the reverse SA, on a host as on a gateway;
+        /// in the clear it is refused as long as the policy wants ESP.
+        #[test]
+        fn an_echo_request_is_answered_through_the_reverse_sa() {
+            let p = Proc::new();
+            let _crypto = software_crypto();
+            let _legs = testlegs::on();
+            let h = host();
+            let [us, gw] = [ADDR, GATEWAY].map(|a| sin(u32::from_be_bytes(a)));
+            p.stripped(esp(&p, 0x1001, [&gw, &us], 0), &KEYS);
+            p.stripped(esp(&p, 0x1002, [&us, &gw], 0), &KEYS);
+            let [here, there] = [0x0a4d_0200, 0x0a4d_0100].map(sin);
+            for (dir, src, dst) in [(OUT, &here, &there), (IN, &there, &here)] {
+                let ask = Ask {
+                    src: src.clone(),
+                    dst: dst.clone(),
+                    mask: sin(0xffff_ff00),
+                    ..Ask::v4(dir, 24).of_type(REQUIRE)
+                };
+                let b = p.msg(SADB_X_ADDFLOW, ESP);
+                p.echoed(ask.on(b.ext(SADB_EXT_ADDRESS_DST, &SadbAddress::default(), &gw)));
+            }
+            let sa = |spi: u32, dst: [u8; 4]| {
+                let dst = su(u32::from_be_bytes(dst));
+                net_locked(|net| gettdb(net, 0, spi.to_be(), &dst, 50)).expect("the SA")
+            };
+            let (to_us, to_gw) = (sa(0x1001, ADDR), sa(0x1002, GATEWAY));
+            let packets = || {
+                (
+                    to_us.counter(TdbCounters::TdbIpackets),
+                    to_gw.counter(TdbCounters::TdbOpackets),
+                )
+            };
+            let on_enc = || (h.enc.if_ipackets().get(), h.enc.if_opackets().get());
+            let wrongif = ips(IpstatCounters::IpsWrongif);
+
+            // A host: what comes out of the tunnel is enc0's, which is not vio0's, so lo0's
+            // address is not "the wrong interface". enc0 counts the request made here too.
+            h.wire(&h.protected(&to_us, 1));
+            assert_eq!((packets(), on_enc()), ((1, 1), (1, 2)));
+            assert_eq!(ips(IpstatCounters::IpsWrongif), wrongif);
+            answers(&opened(&h, &h.out()), 1);
+
+            let gateway = Gateway::on();
+            h.wire(&h.protected(&to_us, 2));
+            assert_eq!(packets(), (2, 2));
+            answers(&opened(&h, &h.out()), 2);
+
+            // The same request in the clear: a packet of the inbound flow that no SA brought.
+            let refused = ips(IpstatCounters::IpsCantforward);
+            h.wire(&echo(3));
+            assert!(sent(h.eth).is_empty());
+            assert_eq!(ips(IpstatCounters::IpsCantforward), refused + 1);
+            assert_eq!(packets(), (2, 2));
+
+            // Without the flows and the SAs it is any request, answered as it came.
+            drop((to_us, to_gw));
+            p.echoed(p.msg(SADB_FLUSH, 0));
+            h.wire(&echo(4));
+            answers(&h.out(), 4);
+            drop(gateway);
+            p.done();
+        }
     }
 }
 /* </TESTS> */
