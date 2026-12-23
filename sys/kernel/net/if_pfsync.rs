@@ -164,6 +164,9 @@
 //! - A bulk update leaves out the states that are not told of (`no-sync`, and pfsync's own) and
 //!   those that ended and wait for the purge, as the answer to a peer that asks for one state
 //!   does; the C sends every state of the list (row 769; decision 68).
+//! - A state that a peer ends, or `pfctl -F states`, while its insert or its update waits to be
+//!   sent leaves the queue with it; the C sends the peers a state that is over, which they
+//!   refuse (row 920).
 //! - The interface's name in a `CLR` message ends in zeroes; in the C, in what the mbuf had
 //!   (row 764).
 //! - The delete of an SA never waits for a slice ([`pfsync_delete_tdb`]; the C sleeps on
@@ -2208,7 +2211,14 @@ fn pfsync_hook(
     {
         return true;
     }
+    pfsync_with_slice(st, f)
+}
 
+/// `f` with the state's slice, its mutex held, if pfsync runs, which is the answer.
+fn pfsync_with_slice(
+    st: &PfState,
+    f: impl FnOnce(&'static Pfsync, &'static PfsyncSlice, &mut SliceGuard<'static>),
+) -> bool {
     let section = smr::read();
     let Some(sc) = PFSYNCIF.load(&section).map(|e| e.get().sc) else {
         return false;
@@ -2322,6 +2332,22 @@ pub fn pfsync_update_state(st: &PfStateRef) {
 
 /// `pfsync_delete_state(st)`: the state is out of the state table. Called without its mutex.
 pub fn pfsync_delete_state(st: &PfStateRef) {
+    // Ended by who marks it so (a peer, `pfctl -F states`), so nobody is told of the end; nor
+    // of what it had to say before that. The C says it, with a timeout that the peers refuse
+    // (row 920). An ack goes all the same: the peer's packet waits for it.
+    let queued = |st: &PfState| {
+        let q = st.sync.state.load(Ordering::Relaxed);
+        matches!(q, PFSYNC_S_UPD_C | PFSYNC_S_INS | PFSYNC_S_UPD)
+    };
+    if st.state_flags() & PFSTATE_NOSYNC != 0 && queued(st) {
+        let _ = pfsync_with_slice(st, |_, s, m| {
+            if queued(st) {
+                pfsync_q_del(s, m, st);
+            }
+        });
+        return;
+    }
+
     let _ = pfsync_hook(st, |_, s, m| {
         match st.sync.state.load(Ordering::Relaxed) {
             // let's pretend this never happened
@@ -3923,6 +3949,48 @@ pub(crate) mod tests {
         g.end();
     }
 
+    /// One whose end nobody is told of takes with it what was to be said of it, but for an ack.
+    #[test]
+    fn a_state_that_ends_unsaid_leaves_its_queue() {
+        let g = states();
+        for (q, n) in [UPD_C, INS, UPD, IACK, NONE]
+            .into_iter()
+            .flat_map(|q| [(q, 1), (q, 2)])
+        {
+            let v = g.bares([2, 4].into_iter());
+            for st in &v[..n] {
+                match q {
+                    UPD_C => pfsync_update_state(st),
+                    INS => pfsync_insert_state(st),
+                    UPD => pfsync_update_state_req(g.sc, st),
+                    IACK => {
+                        set_mark(st, SYNC);
+                        pfsync_insert_state(st);
+                    }
+                    _ => {}
+                }
+                assert_eq!(mark(st), q);
+            }
+            g.no_sync(&v[0]);
+            pfsync_delete_state(&v[0]);
+
+            let mut left = Vec::new();
+            if q == IACK {
+                left.push((q, 2));
+            }
+            if n == 2 && q != NONE {
+                left.push((q, 4));
+            }
+            let first = if q == IACK { (IACK, 2) } else { (NONE, 1) };
+            assert_eq!((mark(&v[0]), PoolArc::count(&v[0])), first, "{q} {n}");
+            assert_eq!(g.queue(0), left, "{q} {n}");
+            let s = &g.sc.sc_slices[0];
+            let _ = task_del(s.softnet(), &s.s_task);
+            pfsync_slice_drop(s, &mut s.s_mtx.lock());
+        }
+        g.end();
+    }
+
     #[test]
     fn a_state_a_peer_inserts_while_it_goes_down() {
         let g = states();
@@ -4283,6 +4351,7 @@ pub(crate) mod tests {
         assert_eq!(sending(g.sc), IDLE);
         v.iter().for_each(|st| g.purge(st));
         g.settle();
+        drop(v);
 
         // Nor when the purge took the last one, as it may while the interface goes down: there
         // is nothing to say.

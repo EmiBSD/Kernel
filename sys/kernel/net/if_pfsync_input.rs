@@ -1651,6 +1651,39 @@ mod tests {
         assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
     }
 
+    /// A state with something to be said of it ends here because a peer says so: nothing is
+    /// said (row 920).
+    #[test]
+    fn a_peer_ends_a_state_that_is_queued() {
+        let g = table();
+        let del_c = PfsyncDelC {
+            id: 1u64.to_be(),
+            creatorid: htonl(PEER),
+        };
+        let clr = PfsyncClr {
+            ifname: [0; 16],
+            creatorid: htonl(PEER),
+        };
+        for b in [
+            msgs(PFSYNC_ACT_DEL, &[image(1)]),
+            msgs(PFSYNC_ACT_DEL_C, &[del_c]),
+            msgs(PFSYNC_ACT_CLR, &[clr]),
+        ] {
+            assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1)])), one(&[]));
+            let st = state_of(1).expect("inserted");
+            pfsync_update_state(&st);
+            assert_eq!([g.queue(0), g.queue(1)].concat(), [(1, 1)]);
+            assert_eq!(tell(&g, &b), one(&[]));
+            #[cfg(not(feature = "pfsync"))]
+            crate::net::if_pfsync::pfsync_delete_state(&st);
+            quiet(&g);
+            assert_eq!(g.softnet(), 0);
+            assert_eq!(here(PEER), [0; 0]);
+            g.purge(&st);
+        }
+        g.end();
+    }
+
     #[test]
     fn states_that_are_not_here_are_asked_for() {
         let g = table();
