@@ -141,10 +141,10 @@
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
 //!
 //! ## Deviations
-//! - An existing flow is found by the longest match of its addresses and then compared, as in
-//!   the C: of two flows of one address and two masks only the narrower is found, and the
-//!   second policy that a repeated `SADB_X_ADDFLOW` then makes of the other is refused by the
-//!   tree, which nobody is told (docs/OPENBSD_BUGS.md row 791).
+//! - An existing flow is looked up by its addresses and its masks. The C looks for the longest
+//!   match and compares it, so of two flows of one address it finds only the one with the
+//!   longer mask; and a policy that could not be inserted is told, `ENOMEM`, where the C answers
+//!   that all went well (docs/OPENBSD_BUGS.md row 791, decision 65).
 //! - A request about a flow is refused with `ENOMEM`, nothing done, when there is no memory for
 //!   the flow's masked addresses, which go back in the answer: the C masks them where they lie,
 //!   in the message it read, which is only lent here (as `pfkeyv2_sa.rs`'s new SAs).
@@ -279,8 +279,7 @@ pub(super) fn pfkeyv2_flow<'a>(
 
         // Determine whether the exact same SPD entry already exists.
         let ipo = rnh
-            .matches(flow.flow.as_bytes())
-            .filter(|ipo| ipo.ipo_addr == flow.flow && ipo.ipo_mask == flow.flowmask)
+            .lookup(flow.flow.as_bytes(), Some(flow.flowmask.as_bytes()))
             .cloned();
 
         // If the existing policy is static, only delete or update it if the new one is also
@@ -303,9 +302,7 @@ pub(super) fn pfkeyv2_flow<'a>(
                     IpsecPolicy::new(flow.flow, flow.flowmask, rdomain, n)
                 })
                 .ok_or(Errno::ENOMEM)?;
-            // As the C, that it was not inserted is nobody's to know (`## Deviations`).
-            let _ = ipsec_policy_insert(net, ipo);
-            return Ok(());
+            return ipsec_policy_insert(net, ipo);
         };
         match requested_policy(request, satype) {
             Ok(n) => {
@@ -335,18 +332,23 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use sysdefs::net::pfkeyv2::{
-        SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_IDENTTYPE_FQDN, SADB_X_ADDFLOW,
-        SADB_X_DELFLOW, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE,
-        SADB_X_EXT_PROTOCOL, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SadbAddress, SadbIdent,
-        SadbProtocol,
+        SADB_IDENTTYPE_FQDN, SADB_X_ADDFLOW, SADB_X_DELFLOW, SADB_X_EXT_PROTOCOL, SadbAddress,
+        SadbIdent,
     };
-    use sysdefs::netinet::ip_ipsp::{SENT_IP4, SENT_IP6};
 
+    use super::super::pfkeyv2::tests::drain;
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{A, B, E_SRCH, ESP, Proc, addr, rdomain, sin};
     use super::*;
+    use crate::net::unix::tests::send;
     use crate::netinet::ip_ipsp::testipsec::su;
     use crate::netinet::ip_spd::spd_table_walk;
+    use crate::testutil::{fail_pages, fail_pool};
+    use sysdefs::net::pfkeyv2::{
+        SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK,
+        SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SadbProtocol,
+    };
+    use sysdefs::netinet::ip_ipsp::{SENT_IP4, SENT_IP6};
 
     const IN: u8 = IPSP_DIRECTION_IN;
     const OUT: u8 = IPSP_DIRECTION_OUT;
@@ -362,6 +364,8 @@ mod tests {
         ftype: u8,
         dir: u8,
         flags: u8,
+        /// The transport protocol, 0 for any.
+        proto: u8,
         src: Vec<u8>,
         dst: Vec<u8>,
         mask: Vec<u8>,
@@ -375,6 +379,7 @@ mod tests {
                 ftype: USE,
                 dir,
                 flags: 0,
+                proto: 0,
                 src: sin(0x0a01_0000 & mask),
                 dst: sin(0x0a02_0000 & mask),
                 mask: sin(mask),
@@ -395,6 +400,7 @@ mod tests {
                 ftype: USE,
                 dir,
                 flags: 0,
+                proto: 0,
                 src: sin6(net(1)),
                 dst: sin6(net(2)),
                 mask: sin6(mask),
@@ -424,9 +430,13 @@ mod tests {
                 sadb_protocol_flags: self.flags,
                 ..SadbProtocol::default()
             };
+            let transport = SadbProtocol {
+                sadb_protocol_proto: self.proto,
+                ..SadbProtocol::default()
+            };
             b.ext(SADB_X_EXT_SRC_MASK, &a, &self.mask)
                 .ext(SADB_X_EXT_DST_MASK, &a, &self.mask)
-                .ext(SADB_X_EXT_PROTOCOL, &SadbProtocol::default(), &[])
+                .ext(SADB_X_EXT_PROTOCOL, &transport, &[])
                 .ext(SADB_X_EXT_FLOW_TYPE, &ftype, &[])
                 .ext(SADB_X_EXT_SRC_FLOW, &a, &self.src)
                 .ext(SADB_X_EXT_DST_FLOW, &a, &self.dst)
@@ -720,6 +730,95 @@ mod tests {
         sent.dst[20] = 0x99;
         p.answered(sent.add(&p), masked.add(&p).build());
         p.answered(sent.del(&p), masked.del(&p).build());
+        p.done();
+    }
+
+    /// Of two flows of one address and two masks each is found by its own, whichever came first
+    /// (docs/OPENBSD_BUGS.md row 791).
+    #[test]
+    fn two_flows_of_one_address_are_two() {
+        const DENY: u8 = 5;
+        let p = Proc::new();
+        for [wide, narrow] in [
+            [(Ask::v4(OUT, 16), 16), (Ask::v4(OUT, 24), 24)],
+            [(Ask::v6(IN, 6), 48), (Ask::v6(IN, 7), 56)],
+        ] {
+            let there = |wide_type: u8, narrow_type: u8| {
+                [(&wide, wide_type), (&narrow, narrow_type)]
+                    .map(|((ask, len), ftype)| Policy::of(&ask.of_type(ftype), *len))
+            };
+            for order in [[&wide, &narrow], [&narrow, &wide]] {
+                for wide_first in [true, false] {
+                    for (ask, _) in order {
+                        p.echoed(ask.add(&p));
+                    }
+                    assert_eq!(policies(0), there(USE, USE));
+                    // Asked again, each changes alone.
+                    p.echoed(wide.0.of_type(REQUIRE).add(&p));
+                    assert_eq!(policies(0), there(REQUIRE, USE));
+                    p.echoed(narrow.0.of_type(DENY).add(&p));
+                    assert_eq!(policies(0), there(REQUIRE, DENY));
+                    // Each goes alone.
+                    let (gone, left) = if wide_first {
+                        (&wide.0, &narrow.0)
+                    } else {
+                        (&narrow.0, &wide.0)
+                    };
+                    p.echoed(gone.del(&p));
+                    let [w, n] = there(REQUIRE, DENY);
+                    assert_eq!(policies(0), [if wide_first { n } else { w }]);
+                    p.answered(gone.del(&p), p.answer(SADB_X_DELFLOW, E_SRCH, ESP, &[]));
+                    p.echoed(left.del(&p));
+                    assert!(policies(0).is_empty());
+                }
+            }
+        }
+        p.done();
+    }
+
+    /// Without memory nothing is done, or all of it is and the answer is missing.
+    #[test]
+    fn a_want_of_memory_leaves_a_flow_or_none() {
+        let p = Proc::new();
+        let ask = Ask::v4(OUT, 16);
+        // The policies' pool has none to give, though the request is right.
+        fail_pool("ipsec policy", 1);
+        p.refused(ask.add(&p), Errno::ENOMEM);
+        fail_pool("ipsec policy", 0);
+        assert!(policies(0).is_empty());
+
+        let m = ask.add(&p).build();
+        let (mut refused, mut unanswered, mut done) = (0, 0, 0);
+        for skip in 0..12 {
+            fail_pages(skip, 1);
+            let r = send(p.f.p, &p.so, &m, 0);
+            fail_pages(0, 0);
+            let answer = drain(&p.f, &p.so);
+            p.f.no_buffers();
+            let there = !policies(0).is_empty();
+            match r {
+                // A pool may do without the page it asked for.
+                Ok(_) => {
+                    assert!(there, "{skip}");
+                    assert_eq!(answer, [m.clone()], "{skip}");
+                    done += 1;
+                }
+                Err(e) => {
+                    assert_eq!((e, answer), (Errno::ENOMEM, vec![]), "{skip}");
+                    if there {
+                        unanswered += 1;
+                    } else {
+                        refused += 1;
+                    }
+                }
+            }
+            if there {
+                p.echoed(ask.del(&p));
+            }
+        }
+        assert!(refused >= 2, "the message's buffer and the flow's");
+        assert!(unanswered >= 1, "the answer's");
+        assert!(done >= 1, "all of them");
         p.done();
     }
 }
