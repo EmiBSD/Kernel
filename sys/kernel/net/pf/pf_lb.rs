@@ -191,6 +191,8 @@
 //!   be made. And it looks for the redirect of a `match` rule before an `af-to` one among the
 //!   addresses of the new family, so it keeps that state for ever; and takes one from the
 //!   route's pool at the end of a state that pfsync(4) brought, which none counted.
+//!   A state keeps them in a block of its own (`M_PF`), and with no memory for it there is no
+//!   state and the packet is dropped, as with none for the state (`memory`).
 //! - A redirect to a range gives a port of it also to a packet whose port is under the rule's
 //!   first (`port < 1024`), as far round the range (decision 69, `docs/OPENBSD_BUGS.md` 739).
 //!   The C gives one under the range.
@@ -329,6 +331,11 @@ impl PfCounted {
         if let Some(c) = self.0[sel as usize].take() {
             pf_pool_states_decrease_addr(w, &sel.of(&c.r).1.addr, c.af, &c.addr);
         }
+    }
+
+    /// Whether a pool counts a state for the packet.
+    pub fn any(&self) -> bool {
+        self.0.iter().any(Option::is_some)
     }
 
     /// The packet has no state, or its state has ended: no pool counts one for it.
@@ -899,8 +906,13 @@ fn least(
     loop {
         let next = table_next(w, pool, af)?;
         none = none || look(&next);
+        // A second time past the end is the end too, should the entry it began in give no
+        // address any more.
+        if none || (round && next.again) {
+            break;
+        }
         round |= next.again;
-        if none || (round && run.tblidx.get() >= start) {
+        if round && run.tblidx.get() >= start {
             break;
         }
         next_entry(w, pool);
@@ -1392,8 +1404,10 @@ pub fn pf_set_rt_ifp(
 /// it, its translations' and its route's, have one state less, once: those it holds
 /// ([`PfState::counted`]), so none for a state of pfsync(4)'s.
 pub fn pf_postprocess_addr(w: &mut PfWrite, st: &PfState) {
-    let mut counted = core::mem::take(st.counted.get_mut(&mut **w));
-    counted.give_back_all(w);
+    let counted = st.counted.get_mut(&mut **w).take();
+    if let Some(mut counted) = counted {
+        counted.give_back_all(w);
+    }
 }
 
 /// `pf_pool_states_decrease_addr`: the address `addr` of the pool whose address is `h` has
@@ -1428,6 +1442,7 @@ mod tests {
     use std::vec::Vec;
 
     use hal::ds::owned::OwnedList;
+    use hal::mem::malloc::{M_NOWAIT, MBox};
     use hal::mem::pool::{PR_WAITOK, PoolArc};
     use hal::sync::netlock::{NETLOCK, NetHeld};
     use sysdefs::net::pfvar::{
@@ -1449,8 +1464,8 @@ mod tests {
         PfrBuf, pfr_attach_table, pfr_del_addrs, pfr_detach_table,
     };
     use crate::net::pf::pfvar::{
-        PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfSnItem, PfiDynaddr, PfrKtableRef,
-        pf_rule_link,
+        M_PF, PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfSnItem, PfiDynaddr,
+        PfrKtableRef, pf_rule_link,
     };
     use crate::net::pf::pfvar_priv::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, PfStateRef, pf_lock,
@@ -1462,7 +1477,7 @@ mod tests {
     use crate::net::pf::rule_eval::testrules::{Spec, World, block, load, matching, pass, unload};
     use crate::net::pf::state::{pf_state_key_setup, pf_test_reset};
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPBITS, dp_set, testinet};
-    use crate::testutil::fail_pool;
+    use crate::testutil::{fail_pool, malloc_out};
     use crate::time::tc::TIME_UPTIME;
 
     /// The wire key's addresses (1.0.0.1, 1.0.0.2) and the stack key's (2.0.0.1, 2.0.0.2).
@@ -1531,7 +1546,8 @@ mod tests {
         for &(sel, (net, n)) in at {
             counted.hold(w, r, sel, AF_INET, &addr(net, n));
         }
-        *st.counted.get_mut(&mut **w) = counted;
+        *st.counted.get_mut(&mut **w) = MBox::new(M_PF, M_NOWAIT, counted);
+        assert!(st.counted.get(&**w).is_some());
         st
     }
 
@@ -3808,8 +3824,11 @@ mod tests {
                     u64::from(want.2) * u64::from(tables.iter().any(|x| core::ptr::eq(x.1, t)))
                 };
                 let once = [n(&kt), 0, n(&far), 0];
+                let blocks = malloc_out(M_PF);
                 assert_eq!(judge(dir, &b(80)), want, "{what}");
                 assert_eq!(states(), once, "{what}");
+                // The state keeps its addresses apart, and nobody else keeps any.
+                assert_eq!(malloc_out(M_PF) > blocks, want.2, "{what}");
                 // The least loaded is the other one, unless there is no second state.
                 let (again, twice) = if s.wire.max_states == 0 {
                     (want, [once[0], once[0], once[2], once[2]])
@@ -3820,6 +3839,7 @@ mod tests {
                 assert_eq!(states(), twice, "{what}");
                 teststate::end_all();
                 assert_eq!(states(), [0; 4], "{what}");
+                assert_eq!(malloc_out(M_PF), blocks, "{what}");
                 if want.2 {
                     for full in ["pfstate", "pfstkey", "pfstitem"] {
                         fail_pool(full, 1);

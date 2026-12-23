@@ -158,6 +158,7 @@ use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, Secon
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
+use hal::mem::malloc::MBox;
 use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
@@ -563,9 +564,10 @@ pub struct PfState {
     /// [`PfState::uncount_half_open`]). In no image of the state.
     half_open: AtomicBool,
     /// The addresses that `least-states` pools gave the state and count it for (PF), from its
-    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`). In no
-    /// image of the state.
-    pub counted: ExclGuarded<PfCounted>,
+    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`), nor for
+    /// one no such pool counts, so a word and not the 96 bytes of the addresses. In no image
+    /// of the state.
+    pub counted: ExclGuarded<Option<MBox<PfCounted>>>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -607,7 +609,7 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             half_open: AtomicBool::new(false),
-            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, PfCounted::default()),
+            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, None),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);

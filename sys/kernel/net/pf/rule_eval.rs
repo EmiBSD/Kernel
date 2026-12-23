@@ -161,6 +161,7 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 use hal::ds::owned::{Member, OwnedEntry, OwnedList, SecondaryEntry};
+use hal::mem::malloc::{M_NOWAIT, MBox};
 use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::rwlock::Guarded;
@@ -219,8 +220,8 @@ use crate::net::pf::pf_table::{pf_azero, pfr_match_addr};
 #[cfg(feature = "pflog")]
 use crate::net::pf::pfvar::PfAnchor;
 use crate::net::pf::pfvar::{
-    PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ALL, PfAddrHandle, PfAnchorRef,
-    PfRule, PfRuleItem, PfRuleRef, PfRuleSlist, PfSnItem, PfiKif, pf_match_addr,
+    M_PF, PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ALL, PfAddrHandle,
+    PfAnchorRef, PfRule, PfRuleItem, PfRuleRef, PfRuleSlist, PfSnItem, PfiKif, pf_match_addr,
 };
 use crate::net::pf::pfvar_priv::{
     PF_LOCK, PF_SOURCE_GC, PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_LINK_TYPE_SOURCELIM,
@@ -1649,6 +1650,15 @@ fn fill_state(
     if !count_in_statelim(w, st, &ctx.limits) || !count_in_source(w, ctx.pd, st, &mut ctx.limits) {
         return ctx.refuse(PFRES_MEMORY);
     }
+    // Before the insertion, after which the state may no longer be refused.
+    let held = if ctx.counted.any() {
+        match MBox::new(M_PF, M_NOWAIT, PfCounted::default()) {
+            None => return ctx.refuse(PFRES_MEMORY),
+            held => held,
+        }
+    } else {
+        None
+    };
 
     #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_init_state(st, &skw, 0);
@@ -1657,7 +1667,10 @@ fn fill_state(
         return ctx.refuse(PFRES_STATEINS);
     }
     // Its end, which gives them back, takes `PF_LOCK`.
-    *st.counted.get_mut(&mut **w) = core::mem::take(&mut ctx.counted);
+    if let Some(mut held) = held {
+        *held = core::mem::take(&mut ctx.counted);
+        *st.counted.get_mut(&mut **w) = Some(held);
+    }
 
     // STATE_INC_COUNTERS
     for rule in core::iter::once(&st.rule).chain(&st.anchor) {
