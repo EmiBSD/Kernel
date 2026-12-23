@@ -171,6 +171,9 @@
 //!   tables' mutex: it says so.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
+//! - An SA is taken off the chains it is on, whatever its flags say since; one that
+//!   `SADB_UPDATE` gives an interface while it is on the tables stays, freed, on two of the C's
+//!   (784).
 //! - A lifetime in seconds is cut to `int` as the C's call does, but one that comes out
 //!   negative waits for `INT_MAX` ticks, the longest a timeout waits (about 248 days at 100 Hz),
 //!   instead of failing `timeout_add_sec`'s `KASSERT` (583).
@@ -207,7 +210,7 @@ use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray};
 use hal::mem::pool::{AnyArc, ArcSlot, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::random::arc4random_uniform;
 use hal::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
-use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter, write_held};
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
 use hal::sync::rwlock::{Guarded, Witness};
@@ -1733,7 +1736,8 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
 /// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
 /// compared, never followed.
 pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
-    let w = NETLOCK.try_read();
+    // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
+    let w = (!write_held()).then(|| NETLOCK.try_read()).flatten();
     let Some(net) = w.as_ref().and_then(NetHeld::of) else {
         return pr.write_str("net lock held\n");
     };
