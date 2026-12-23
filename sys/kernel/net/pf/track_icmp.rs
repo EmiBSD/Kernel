@@ -699,7 +699,7 @@ fn quoted_to_other_family(
 /// found. `PF_PASS` for a message of it, translated as it says, and `PF_AFRT` for one that goes
 /// on in the other family. `PF_DROP` with a state is its refusal of the message; without one
 /// the rules are to judge it.
-pub fn pf_test_state_icmp<I: PfInp>(
+pub(crate) fn pf_test_state_icmp<I: PfInp>(
     rd: &StRead,
     pd: &mut PfPdesc<'_>,
     reason: &mut u16,

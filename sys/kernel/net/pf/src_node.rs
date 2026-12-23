@@ -124,7 +124,7 @@ use crate::net::pf::state::{PfHost, pf_set_protostate, pf_update_state_timeout};
 use crate::time::tc::{gettime, getuptime};
 
 /// `pf_init_threshold`: `t` a rate of `limit` events in `seconds`, none counted.
-pub fn pf_init_threshold(t: &PfThresholdCell, limit: u32, seconds: u32) {
+pub(crate) fn pf_init_threshold(t: &PfThresholdCell, limit: u32, seconds: u32) {
     t.limit.set(limit.wrapping_mul(PF_THRESHOLD_MULT));
     t.seconds.set(seconds);
     t.count.set(0);
@@ -133,7 +133,7 @@ pub fn pf_init_threshold(t: &PfThresholdCell, limit: u32, seconds: u32) {
 
 /// What is left at `now` of the `count` a threshold of `seconds` had at its last event,
 /// `last`: gone after its window (`pf_add_threshold`'s arithmetic, and `DIOCGETSRCNODES`').
-pub fn pf_threshold_decayed(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
+pub(crate) fn pf_threshold_decayed(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
     let diff = now.wrapping_sub(last);
     if diff >= seconds {
         return 0;
@@ -148,7 +148,7 @@ fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
 }
 
 /// `pf_add_threshold`: one event more, now.
-pub fn pf_add_threshold(t: &PfThresholdCell) {
+pub(crate) fn pf_add_threshold(t: &PfThresholdCell) {
     let now = getuptime() as u32;
     t.count.set(pf_threshold_count(
         t.seconds.get(),
@@ -160,7 +160,7 @@ pub fn pf_add_threshold(t: &PfThresholdCell) {
 }
 
 /// `pf_check_threshold`: whether `t` is over its limit.
-pub fn pf_check_threshold(t: &PfThresholdCell) -> bool {
+pub(crate) fn pf_check_threshold(t: &PfThresholdCell) -> bool {
     t.count.get() > t.limit.get()
 }
 
@@ -195,7 +195,7 @@ pub(super) fn pf_find_src_node(
 /// that was there has as many states as the rule allows one (`sn` is that node then).
 #[must_use]
 #[allow(clippy::too_many_arguments)]
-pub fn pf_insert_src_node(
+pub(crate) fn pf_insert_src_node(
     w: &mut PfWrite,
     sn: &mut Option<PfSrcNodeRef>,
     rule: &PfRuleRef,
@@ -273,7 +273,7 @@ pub fn pf_insert_src_node(
 /// an `overload` table the source is blocked there, its other states killed too if the rule
 /// says `flush`. Whether it was over. Called with none of pf's locks held, on the packet path:
 /// the ones it needs it takes itself, for a source over its limit alone.
-pub fn pf_src_connlimit(st: &PfState) -> bool {
+pub(crate) fn pf_src_connlimit(st: &PfState) -> bool {
     let Some(sn) = pf_get_src_node(st, PF_SN_NONE) else {
         return false;
     };
@@ -361,7 +361,7 @@ fn is_over(w: &PfWrite, now: i64, sn: &PfSrcNode) -> bool {
 /// `pf_remove_src_node`: `sn` off the tree, unless it has a state or time left; with it go its
 /// count in its rule, and the rule if that was the last thing that kept it, and its count in
 /// its interface.
-pub fn pf_remove_src_node(w: &mut PfWrite, sn: &PfSrcNodeRef) {
+pub(crate) fn pf_remove_src_node(w: &mut PfWrite, sn: &PfSrcNodeRef) {
     if !is_over(w, getuptime(), sn) {
         return;
     }
@@ -395,7 +395,7 @@ fn first_over(w: &PfWrite, now: i64, sn: Option<&PfSrcNode>) -> Option<PfSrcNode
 }
 
 /// `pf_purge_expired_src_nodes`: removes every node with no state left whose time is over.
-pub fn pf_purge_expired_src_nodes(w: &mut PfWrite) {
+pub(crate) fn pf_purge_expired_src_nodes(w: &mut PfWrite) {
     let now = getuptime();
     let mut next = first_over(w, now, TREE_SRC_TRACKING.min(&**w));
     while let Some(sn) = next {
@@ -406,7 +406,7 @@ pub fn pf_purge_expired_src_nodes(w: &mut PfWrite) {
 
 /// `pf_src_tree_remove_state`: `st` counts no more in its source nodes; one it was the last
 /// state of keeps its place for the `src.track` time of the state's rule.
-pub fn pf_src_tree_remove_state(w: &PfWrite, st: &PfState) {
+pub(crate) fn pf_src_tree_remove_state(w: &PfWrite, st: &PfState) {
     for sn in st.take_src_nodes(w) {
         if st.src.tcp_est.get() != 0 {
             sn.conn.fetch_sub(1, Ordering::Relaxed);

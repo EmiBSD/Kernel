@@ -191,7 +191,7 @@ use crate::netinet6::ip6_var::IP6_DEFHLIM;
 use crate::proc::ProcGlue;
 
 /// `ipips_ncounters`.
-pub const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;
+pub(crate) const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;
 
 /// `sizeof(struct ip)`, as `m_pullup` takes it.
 const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
@@ -199,28 +199,28 @@ const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
 const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
 
 /// `ipipcounters`: the IP-in-IP statistics, per CPU.
-pub static IPIPSTAT: Counters<IPIPS_NCOUNTERS> = Counters::new();
+pub(crate) static IPIPSTAT: Counters<IPIPS_NCOUNTERS> = Counters::new();
 
 /// \[a\] `ipip_allow`: we can control the acceptance of IP4 packets by altering the sysctl
 /// `net.inet.ipip.allow` value. Zero means drop them, all else is acceptance; 2 accepts a
 /// local address as the inner source too.
-pub static IPIP_ALLOW: AtomicI32 = AtomicI32::new(0);
+pub(crate) static IPIP_ALLOW: AtomicI32 = AtomicI32::new(0);
 
 /// `ipipstat_inc(c)`.
 #[inline]
-pub fn ipipstat_inc(c: IpipstatCounters) {
+pub(crate) fn ipipstat_inc(c: IpipstatCounters) {
     IPIPSTAT.inc(c as usize);
 }
 
 /// `ipipstat_add(c, v)`.
 #[inline]
-pub fn ipipstat_add(c: IpipstatCounters, v: u64) {
+pub(crate) fn ipipstat_add(c: IpipstatCounters, v: u64) {
     IPIPSTAT.add(c as usize, v);
 }
 
 /// `ipipstat_pkt(pcounter, bcounter, v)`: a packet of `v` bytes.
 #[inline]
-pub fn ipipstat_pkt(p: IpipstatCounters, b: IpipstatCounters, v: u64) {
+pub(crate) fn ipipstat_pkt(p: IpipstatCounters, b: IpipstatCounters, v: u64) {
     IPIPSTAT.pkt(p as usize, b as usize, v);
 }
 
@@ -232,7 +232,7 @@ fn from_ipsec(m: &Mbuf) -> bool {
 /// `ipip_input(mp, offp, nxt, af, ns)`: really only a wrapper for [`ipip_input_if`], for use
 /// with `pr_input`: an IP-in-IP packet no IPsec processing brought is dropped unless
 /// `net.inet.ipip.allow` accepts it.
-pub fn ipip_input<G: ProcGlue>(
+pub(crate) fn ipip_input<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     nxt: i32,
@@ -270,7 +270,7 @@ pub fn ipip_input<G: ProcGlue>(
     clippy::too_many_arguments,
     reason = "the C's arguments and the net lock's proof"
 )]
-pub fn ipip_input_if<G: ProcGlue>(
+pub(crate) fn ipip_input_if<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     proto: i32,
@@ -488,7 +488,7 @@ fn is_local(m: &Mbuf, proto: i32, net: &NetHeld<'_>) -> bool {
 /// `EINVAL` when the SA has no source or no destination to put there, `EAFNOSUPPORT` for a
 /// packet that is neither IPv4 nor IPv6, `EPFNOSUPPORT` for an SA of another family,
 /// `ENOBUFS` without an mbuf for the header: the packet freed and counted.
-pub fn ipip_output(m: MbufBox, tdb: &Tdb, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
+pub(crate) fn ipip_output(m: MbufBox, tdb: &Tdb, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
     let n = tdb.n.get(net);
     let done = match n.tdb_dst.sa_family() {
         AF_INET => outer4(m, n).map(|m| (m, IP_HDR_LEN)),
@@ -656,10 +656,10 @@ fn clear_scopes(m: &mut Mbuf) -> Result<(), Refused> {
 /// `XF_IP4`, the transform of an SA that is a tunnel of IP in IP and protects nothing: a
 /// packet leaves through [`ipip_output`] and comes in through [`ipip_input`], so neither of
 /// its packet entries is ever called.
-pub struct Ipe4;
+pub(crate) struct Ipe4;
 
 /// `xformsw`'s row of `XF_IP4`.
-pub static IPE4: Ipe4 = Ipe4;
+pub(crate) static IPE4: Ipe4 = Ipe4;
 
 impl IpsecXform for Ipe4 {
     fn xf_type(&self) -> u16 {
@@ -717,7 +717,7 @@ fn ipip_sysctl_ipipstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 }
 
 /// `ipip_sysctl(name, ..)`: `net.inet.ipip`: `allow`, 0 to 2, and `stats`.
-pub fn ipip_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn ipip_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     // All sysctl names at this level are terminal.
     let [name] = name else {
         return Err(Errno::ENOTDIR);

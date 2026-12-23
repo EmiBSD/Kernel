@@ -180,7 +180,7 @@ use crate::time::tc::{gettime, getuptime};
 
 /// Whether one of `pfioctl`'s two filters lets a command by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PfPass {
+pub(crate) enum PfPass {
     /// Always.
     Yes,
     /// Never.
@@ -209,7 +209,7 @@ impl PfPass {
 
 /// Who may run the ioctl `cmd`.
 #[derive(Clone, Copy, Debug)]
-pub struct PfPerm {
+pub(crate) struct PfPerm {
     /// `DIOC*`.
     pub cmd: u64,
     /// Anyone, once `securelevel` is above 1.
@@ -228,7 +228,7 @@ const fn perm(cmd: u64, secured: PfPass, reader: PfPass) -> PfPerm {
 }
 
 /// `pfioctl`'s two filters: every command of the device, by number.
-pub const PF_IOCTLS: [PfPerm; 69] = {
+pub(crate) const PF_IOCTLS: [PfPerm; 69] = {
     use PfPass::{Dummy, No, NoClear, Yes};
     [
         perm(DIOCSTART, No, No),
@@ -306,7 +306,7 @@ pub const PF_IOCTLS: [PfPerm; 69] = {
 /// `pfioctl`'s filters: whether `cmd` with the argument `data` may run at `securelevel` for an
 /// opener of `flags`. `EPERM`, then `EACCES`; a command that is not pf's fails them both, and
 /// is `ENODEV` past them.
-pub fn pf_ioctl_permitted(
+pub(crate) fn pf_ioctl_permitted(
     cmd: u64,
     data: &[u8],
     securelevel: i32,
@@ -385,7 +385,7 @@ impl<G: ProcGlue> CharDevice<G> for PfDev<G> {
 }
 
 /// Who runs an ioctl, for the rules it loads.
-pub struct PfCaller {
+pub(crate) struct PfCaller {
     /// `p->p_ucred->cr_ruid`.
     pub uid: Uid,
     /// `p->p_p->ps_pid`.

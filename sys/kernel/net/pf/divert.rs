@@ -75,7 +75,7 @@ use crate::net::mbuf2::{m_tag_find, m_tag_find_mut, m_tag_get, m_tag_prepend};
 /// `struct pf_divert`, what the pcb lookups read: the address (an IPv4 one in its first four bytes),
 /// the port (network order), the routing domain and the type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PfDivert {
+pub(crate) struct PfDivert {
     /// `addr`.
     pub addr: [u8; 16],
     /// `port`.
@@ -100,7 +100,7 @@ fn to_bytes(d: &PfDivert) -> [u8; LEN] {
 }
 
 /// `pf_find_divert`: where the packet `m` is diverted to, if a rule said so.
-pub fn pf_find_divert(m: &Mbuf) -> Option<PfDivert> {
+pub(crate) fn pf_find_divert(m: &Mbuf) -> Option<PfDivert> {
     let b = m_tag_find(m, PACKET_TAG_PF_DIVERT, None)?.bytes();
     let mut addr = [0; 16];
     addr.copy_from_slice(&b[..16]);
@@ -114,7 +114,7 @@ pub fn pf_find_divert(m: &Mbuf) -> Option<PfDivert> {
 
 /// `pf_get_divert` and what its caller stores: `m` is diverted to `d`, and to nowhere it was
 /// before. `None` without memory for the tag.
-pub fn pf_set_divert(m: &mut Mbuf, d: &PfDivert) -> Option<()> {
+pub(crate) fn pf_set_divert(m: &mut Mbuf, d: &PfDivert) -> Option<()> {
     let b = to_bytes(d);
     if let Some(t) = m_tag_find_mut(m, PACKET_TAG_PF_DIVERT) {
         t.data_mut()[..LEN].copy_from_slice(&b);
@@ -128,7 +128,7 @@ pub fn pf_set_divert(m: &mut Mbuf, d: &PfDivert) -> Option<()> {
 
 /// `pf_ouraddr`: 1 for a packet that is for this host, being diverted or of a connection that a
 /// socket here took; -1 when pf does not know.
-pub fn pf_ouraddr(pf: &PkthdrPf) -> i32 {
+pub(crate) fn pf_ouraddr(pf: &PkthdrPf) -> i32 {
     if pf.flags.get() & PF_TAG_DIVERTED != 0 {
         return 1;
     }
@@ -142,7 +142,7 @@ pub fn pf_ouraddr(pf: &PkthdrPf) -> i32 {
 
 /// `pf_tag_packet`: the packet's pf tag, when there is one (`tag > 0`), and its routing table
 /// (`rtableid >= 0`). IPsec tags with it too, whether pf runs or not (`ipsp_process_done`).
-pub fn pf_tag_packet(m: &Mbuf, tag: i32, rtableid: i32) {
+pub(crate) fn pf_tag_packet(m: &Mbuf, tag: i32, rtableid: i32) {
     if tag > 0 {
         m.m_pkthdr().pf.tag.set(tag as u16);
     }

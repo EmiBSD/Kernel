@@ -97,56 +97,56 @@ use crate::time::clock::{Timespec, TimespecExt};
 use crate::time::tc::getnanouptime;
 
 /// `COOKIE_MAC_SIZE`.
-pub const COOKIE_MAC_SIZE: usize = 16;
+pub(crate) const COOKIE_MAC_SIZE: usize = 16;
 /// `COOKIE_KEY_SIZE`.
-pub const COOKIE_KEY_SIZE: usize = 32;
+pub(crate) const COOKIE_KEY_SIZE: usize = 32;
 /// `COOKIE_NONCE_SIZE`.
-pub const COOKIE_NONCE_SIZE: usize = XCHACHA20POLY1305_NONCE_SIZE;
+pub(crate) const COOKIE_NONCE_SIZE: usize = XCHACHA20POLY1305_NONCE_SIZE;
 /// `COOKIE_COOKIE_SIZE`.
-pub const COOKIE_COOKIE_SIZE: usize = 16;
+pub(crate) const COOKIE_COOKIE_SIZE: usize = 16;
 /// `COOKIE_SECRET_SIZE`.
-pub const COOKIE_SECRET_SIZE: usize = 32;
+pub(crate) const COOKIE_SECRET_SIZE: usize = 32;
 /// `COOKIE_INPUT_SIZE`.
-pub const COOKIE_INPUT_SIZE: usize = 32;
+pub(crate) const COOKIE_INPUT_SIZE: usize = 32;
 /// `COOKIE_ENCRYPTED_SIZE`.
-pub const COOKIE_ENCRYPTED_SIZE: usize = COOKIE_COOKIE_SIZE + COOKIE_MAC_SIZE;
+pub(crate) const COOKIE_ENCRYPTED_SIZE: usize = COOKIE_COOKIE_SIZE + COOKIE_MAC_SIZE;
 
 /// `COOKIE_MAC1_KEY_LABEL`.
-pub const COOKIE_MAC1_KEY_LABEL: &[u8] = b"mac1----";
+pub(crate) const COOKIE_MAC1_KEY_LABEL: &[u8] = b"mac1----";
 /// `COOKIE_COOKIE_KEY_LABEL`.
-pub const COOKIE_COOKIE_KEY_LABEL: &[u8] = b"cookie--";
+pub(crate) const COOKIE_COOKIE_KEY_LABEL: &[u8] = b"cookie--";
 /// `COOKIE_SECRET_MAX_AGE` (seconds).
-pub const COOKIE_SECRET_MAX_AGE: i64 = 120;
+pub(crate) const COOKIE_SECRET_MAX_AGE: i64 = 120;
 /// `COOKIE_SECRET_LATENCY` (seconds).
-pub const COOKIE_SECRET_LATENCY: i64 = 5;
+pub(crate) const COOKIE_SECRET_LATENCY: i64 = 5;
 
 // Constants for initiation rate limiting
 
 /// `RATELIMIT_SIZE`.
-pub const RATELIMIT_SIZE: usize = 1 << 13;
+pub(crate) const RATELIMIT_SIZE: usize = 1 << 13;
 /// `RATELIMIT_SIZE_MAX`.
-pub const RATELIMIT_SIZE_MAX: usize = RATELIMIT_SIZE * 8;
+pub(crate) const RATELIMIT_SIZE_MAX: usize = RATELIMIT_SIZE * 8;
 /// `NSEC_PER_SEC`.
-pub const NSEC_PER_SEC: u64 = 1_000_000_000;
+pub(crate) const NSEC_PER_SEC: u64 = 1_000_000_000;
 /// `INITIATIONS_PER_SECOND`.
-pub const INITIATIONS_PER_SECOND: u64 = 20;
+pub(crate) const INITIATIONS_PER_SECOND: u64 = 20;
 /// `INITIATIONS_BURSTABLE`.
-pub const INITIATIONS_BURSTABLE: u64 = 5;
+pub(crate) const INITIATIONS_BURSTABLE: u64 = 5;
 /// `INITIATION_COST`.
-pub const INITIATION_COST: u64 = NSEC_PER_SEC / INITIATIONS_PER_SECOND;
+pub(crate) const INITIATION_COST: u64 = NSEC_PER_SEC / INITIATIONS_PER_SECOND;
 /// `TOKEN_MAX`.
-pub const TOKEN_MAX: u64 = INITIATION_COST * INITIATIONS_BURSTABLE;
+pub(crate) const TOKEN_MAX: u64 = INITIATION_COST * INITIATIONS_BURSTABLE;
 /// `ELEMENT_TIMEOUT` (seconds).
-pub const ELEMENT_TIMEOUT: i64 = 1;
+pub(crate) const ELEMENT_TIMEOUT: i64 = 1;
 /// `IPV4_MASK_SIZE`: use all 4 bytes of IPv4 address.
-pub const IPV4_MASK_SIZE: usize = 4;
+pub(crate) const IPV4_MASK_SIZE: usize = 4;
 /// `IPV6_MASK_SIZE`: use top 8 bytes (/64) of IPv6 address.
-pub const IPV6_MASK_SIZE: usize = 8;
+pub(crate) const IPV6_MASK_SIZE: usize = 8;
 
 /// `struct cookie_macs`: the two MACs at the end of a handshake message.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CookieMacs {
+pub(crate) struct CookieMacs {
     /// `mac1`.
     pub mac1: [u8; COOKIE_MAC_SIZE],
     /// `mac2`.
@@ -214,7 +214,7 @@ struct MakerState {
 
 /// `struct cookie_maker`: the sender's side: the keys derived from the peer's public key and
 /// the last cookie the peer sent.
-pub struct CookieMaker {
+pub(crate) struct CookieMaker {
     /// `cp_lock` and what it guards.
     state: Rwlocked<MakerState>,
 }
@@ -257,7 +257,7 @@ struct CheckerSecret {
 
 /// `struct cookie_checker`: the receiver's side: the keys derived from our public key, the
 /// rotating cookie secret and the rate limiters.
-pub struct CookieChecker {
+pub(crate) struct CookieChecker {
     /// `cc_ratelimit_v4`.
     ratelimit_v4: Ratelimit,
     /// `cc_ratelimit_v6`.
@@ -304,7 +304,7 @@ static RATELIMIT_POOL: BoxPool<RatelimitEntry> = BoxPool::new();
 
 /// Makes the rate limiters' pool, before the first [`CookieChecker`] (`wgattach`'s `pool_init`).
 /// A pool made already stays (the host tests call this once each).
-pub fn cookie_init() -> Result<(), Errno> {
+pub(crate) fn cookie_init() -> Result<(), Errno> {
     match RATELIMIT_POOL.init(IPL_NET, 0, "wgratelimit") {
         Ok(()) | Err(Errno::EBUSY) => Ok(()),
         Err(e) => Err(e),
@@ -313,7 +313,7 @@ pub fn cookie_init() -> Result<(), Errno> {
 
 /// `cookie_checker_update`: the MAC and cookie keys for our public key `key`, or none (no
 /// identity: the keys are zero, as in a new checker, [`CookieChecker::new`]).
-pub fn cookie_checker_update(cc: &CookieChecker, key: Option<&[u8; COOKIE_INPUT_SIZE]>) {
+pub(crate) fn cookie_checker_update(cc: &CookieChecker, key: Option<&[u8; COOKIE_INPUT_SIZE]>) {
     let mut keys = cc.keys.write();
     if let Some(key) = key {
         cookie_precompute_key(&mut keys.mac1, key, COOKIE_MAC1_KEY_LABEL);
@@ -326,7 +326,7 @@ pub fn cookie_checker_update(cc: &CookieChecker, key: Option<&[u8; COOKIE_INPUT_
 
 /// `cookie_checker_deinit`: frees the rate limiters' entries and tables, and wipes the keys and
 /// the cookies' secret, which the C leaves in the memory it frees.
-pub fn cookie_checker_deinit(cc: &CookieChecker) {
+pub(crate) fn cookie_checker_deinit(cc: &CookieChecker) {
     ratelimit_deinit(&cc.ratelimit_v4);
     ratelimit_deinit(&cc.ratelimit_v6);
     cookie_checker_update(cc, None);
@@ -336,7 +336,7 @@ pub fn cookie_checker_deinit(cc: &CookieChecker) {
 /// `cookie_checker_create_payload`: the body of a cookie message for the sender at `src`: a
 /// random `nonce` and the cookie sealed under our cookie key, with the sender's `mac1` as
 /// associated data.
-pub fn cookie_checker_create_payload(
+pub(crate) fn cookie_checker_create_payload(
     cc: &CookieChecker,
     cm: &CookieMacs,
     nonce: &mut [u8; COOKIE_NONCE_SIZE],
@@ -355,7 +355,7 @@ pub fn cookie_checker_create_payload(
 /// `cookie_maker_consume_payload`: opens a cookie message answering our last MAC'd message
 /// and keeps the cookie for `mac2`. `ETIMEDOUT` when no message waits for one (or the cookie
 /// was already taken), `EINVAL` when it does not open.
-pub fn cookie_maker_consume_payload(
+pub(crate) fn cookie_maker_consume_payload(
     cp: &CookieMaker,
     nonce: &[u8; COOKIE_NONCE_SIZE],
     ecookie: &[u8; COOKIE_ENCRYPTED_SIZE],
@@ -384,7 +384,7 @@ pub fn cookie_maker_consume_payload(
 
 /// `cookie_maker_mac`: the MACs of `buf` (a handshake message up to its MACs): `mac1` always,
 /// `mac2` with the peer's cookie while it is fresh, zero otherwise.
-pub fn cookie_maker_mac(cp: &CookieMaker, cm: &mut CookieMacs, buf: &[u8]) {
+pub(crate) fn cookie_maker_mac(cp: &CookieMaker, cm: &mut CookieMacs, buf: &[u8]) {
     let mut state = cp.state.write();
 
     cookie_macs_mac1(cm, buf, &state.mac1_key);
@@ -407,7 +407,7 @@ pub fn cookie_maker_mac(cp: &CookieMaker, cm: &mut CookieMacs, buf: &[u8]) {
 /// `src`. `EINVAL`: a bad `mac1` (drop it). Under load (`busy`): `EAGAIN` for a bad `mac2`
 /// (send a cookie), `ECONNREFUSED` when the source is over its rate, `EAFNOSUPPORT` for an
 /// address family without a rate limiter.
-pub fn cookie_checker_validate_macs(
+pub(crate) fn cookie_checker_validate_macs(
     cc: &CookieChecker,
     cm: &CookieMacs,
     buf: &[u8],

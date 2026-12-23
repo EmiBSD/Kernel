@@ -202,14 +202,14 @@ pub fn pf_init_ruleset() -> Result<(), Errno> {
 }
 
 /// `pf_find_anchor`: the anchor at `path`, lent under `PF_LOCK`.
-pub fn pf_find_anchor<'a>(w: &'a PfWrite, path: &[u8]) -> Option<&'a PfAnchor> {
+pub(crate) fn pf_find_anchor<'a>(w: &'a PfWrite, path: &[u8]) -> Option<&'a PfAnchor> {
     let path = cut(path);
     PF_ANCHORS.find_by(&**w, |a| path.cmp(cstr(&a.path)))
 }
 
 /// `pf_find_ruleset`: the anchor whose ruleset `path` names, leading slashes skipped; the main
 /// one for an empty path.
-pub fn pf_find_ruleset(w: &PfWrite, path: &[u8]) -> Option<PfAnchorRef> {
+pub(crate) fn pf_find_ruleset(w: &PfWrite, path: &[u8]) -> Option<PfAnchorRef> {
     let path = skip_slashes(cstr(path));
     if path.is_empty() {
         return pf_main_ruleset().cloned();
@@ -323,7 +323,7 @@ pub fn pf_find_or_create_ruleset(w: &mut PfWrite, path: &[u8]) -> Option<PfAncho
 /// `pf_remove_if_empty_ruleset`: takes the anchor off the trees when nothing uses its
 /// ruleset, then its parent when that left it unused, and so on up. The main ruleset stays, and
 /// one that is off the trees already is left as it is (Deviations).
-pub fn pf_remove_if_empty_ruleset(w: &mut PfWrite, mut rs: PfAnchorRef) {
+pub(crate) fn pf_remove_if_empty_ruleset(w: &mut PfWrite, mut rs: PfAnchorRef) {
     while !is_main(&rs) && rs.entry_global.is_linked() && !pf_anchor_in_use(w, &rs) {
         PF_ANCHORS.remove(&mut **w, &rs);
         // The trees' reference: never the last, `rs` is held.
@@ -424,7 +424,7 @@ fn join(base: &[u8], name: &[u8]) -> Option<MArray<u8>> {
 /// `pf_anchor_copyout`: the name by which the rule `r` of the ruleset `rs` calls its anchor,
 /// into `call`, as [`pf_anchor_setup`] was given it; empty when it calls none. `EBUSY`, the
 /// errno the C's caller gives its 1, when the anchor is not where the rule's `../` say.
-pub fn pf_anchor_copyout(
+pub(crate) fn pf_anchor_copyout(
     rs: &PfAnchor,
     r: &PfRule,
     call: &mut [u8; PATH_MAX],
@@ -472,7 +472,7 @@ pub fn pf_anchor_copyout(
 /// `pf_remove_anchor`: ends a rule's call of `anchor`, and takes the anchor off the trees when
 /// that left it empty. A count that is not there is logged and changes nothing. Once for a
 /// call, by `pf_rm_rule`, or by the maker of a call no rule took (the module's documentation).
-pub fn pf_remove_anchor(w: &mut PfWrite, anchor: &PfAnchorRef) {
+pub(crate) fn pf_remove_anchor(w: &mut PfWrite, anchor: &PfAnchorRef) {
     let refcnt = &anchor.run.get(&**w).refcnt;
     if refcnt.get() <= 0 {
         dpfprintf(

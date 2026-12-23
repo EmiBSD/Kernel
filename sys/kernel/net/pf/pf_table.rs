@@ -157,7 +157,7 @@ use crate::net::radix::RadixTree;
 use crate::net::rtable::M_RTABLE;
 
 /// `sizeof(struct sockaddr_in6)`: the length `pfr_initialize` gives `rn_init`.
-pub const PFR_KEYLEN: usize = 28;
+pub(crate) const PFR_KEYLEN: usize = 28;
 /// `offsetof(struct sockaddr_in, sin_addr)`: where an IPv4 tree compares from.
 const PFR_OFF4: usize = 4;
 /// `offsetof(struct sockaddr_in6, sin6_addr)`: where an IPv6 tree compares from.
@@ -167,9 +167,9 @@ const PFR_OFF6: usize = 8;
 const PFR_FFADDR: PfAddr = PfAddr { addr8: [0xff; 16] };
 
 /// An entry: `PoolArc` of one of [`PFR_KENTRY_PL`].
-pub type PfrKentryRef = PoolArc<PfrKentry>;
+pub(crate) type PfrKentryRef = PoolArc<PfrKentry>;
 /// `struct radix_node_head` of a table: one handle per entry.
-pub type PfrRadix = RadixTree<PfrKentryRef, PFR_KEYLEN>;
+pub(crate) type PfrRadix = RadixTree<PfrKentryRef, PFR_KEYLEN>;
 
 /// `pfsockaddr_union`: the address or the mask as the radix code reads it, a `sockaddr_in` or a
 /// `sockaddr_in6` with zeros to the longer one's length.
@@ -323,7 +323,7 @@ impl PfrKentry {
     }
 
     /// `pfrke_type`.
-    pub fn pfrke_type(&self) -> u8 {
+    pub(crate) fn pfrke_type(&self) -> u8 {
         match self.ext {
             PfrKentryExt::Plain => PFRKE_PLAIN,
             PfrKentryExt::Route(_) => PFRKE_ROUTE,
@@ -333,13 +333,13 @@ impl PfrKentry {
 
     /// `KENTRY_NETWORK`: it is a network, not one address.
     #[inline]
-    pub fn is_network(&self) -> bool {
+    pub(crate) fn is_network(&self) -> bool {
         self.pfrke_net < af_bits(self.pfrke_af)
     }
 
     /// `PFRKE_FLAG_NOT`: a negated entry (`!10.0.0.1`).
     #[inline]
-    pub fn is_not(&self) -> bool {
+    pub(crate) fn is_not(&self) -> bool {
         self.pfrke_flags.get() & PFRKE_FLAG_NOT != 0
     }
 
@@ -404,7 +404,7 @@ hal::pin_adapter!(
 /// parked for the queue, taken back by [`PfrQueue::pop`]; a queue is popped empty on every
 /// path (dropping one with elements is `panic(9)`). Its lock is the first witness's: `PF_LOCK`
 /// for what other CPUs can reach, a lock of the request's own for a queue built before it.
-pub struct PfrQueue<A: PinAdapter>(PinList<A>)
+pub(crate) struct PfrQueue<A: PinAdapter>(PinList<A>)
 where
     A::Elem: Homed;
 
@@ -459,15 +459,15 @@ where
 }
 
 /// A request's entries (`struct pfr_kentryworkq`).
-pub type PfrKentryq = PfrQueue<PfrKentryWorkq>;
+pub(crate) type PfrKentryq = PfrQueue<PfrKentryWorkq>;
 
 /// `struct pfr_addr` as [`pfr_validate_addr`] accepted it.
 #[derive(Clone, Copy)]
-pub struct PfrValidAddr(PfrAddr);
+pub(crate) struct PfrValidAddr(PfrAddr);
 
 impl PfrValidAddr {
     /// The address with `pfra_fback` set to `fb`, for the way out.
-    pub fn with_fback(&self, fb: u8) -> PfrAddr {
+    pub(crate) fn with_fback(&self, fb: u8) -> PfrAddr {
         PfrAddr {
             pfra_fback: fb,
             ..self.0
@@ -475,7 +475,7 @@ impl PfrValidAddr {
     }
 
     /// `ADDR_NETWORK`: it names a network, not one address.
-    pub fn is_network(&self) -> bool {
+    pub(crate) fn is_network(&self) -> bool {
         self.0.pfra_net < af_bits(self.0.pfra_af)
     }
 
@@ -499,7 +499,7 @@ impl Deref for PfrValidAddr {
 
 /// What [`pfr_pool_get`] answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PfrPoolGet {
+pub(crate) enum PfrPoolGet {
     /// 0: the pool's `counter` is the address to use, inside this block, as `*raddr` and
     /// `*rmask` give it.
     Found {
@@ -519,7 +519,7 @@ pub enum PfrPoolGet {
 }
 
 /// `pfr_kentry_pl[PFRKE_MAX]`: one pool per type.
-pub static PFR_KENTRY_PL: [TypedPool<PfrKentry>; PFRKE_MAX as usize] =
+pub(crate) static PFR_KENTRY_PL: [TypedPool<PfrKentry>; PFRKE_MAX as usize] =
     [const { TypedPool::new() }; PFRKE_MAX as usize];
 /// `pfr_kcounters_pl`.
 static PFR_KCOUNTERS_PL: BoxPool<PfrKcounters> = BoxPool::new();
@@ -596,7 +596,7 @@ pub fn pfr_initialize() -> Result<(), Errno> {
 
 /// `pfr_validate_addr`: `ad` when its family is known, its prefix length fits it, no bit past
 /// the prefix is set, and its negation, feedback and type are what a request may give.
-pub fn pfr_validate_addr(ad: PfrAddr) -> Option<PfrValidAddr> {
+pub(crate) fn pfr_validate_addr(ad: PfrAddr) -> Option<PfrValidAddr> {
     if !matches!(ad.pfra_af, AF_INET | AF_INET6) || ad.pfra_net > af_bits(ad.pfra_af) {
         return None;
     }
@@ -1019,7 +1019,7 @@ pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
 /// both callers hold it (`pf_src_connlimit`, `pf_source_used`). Its entry is a plain one, which
 /// names no interface: they ask for nothing else. `EINVAL` without memory for the entry and the
 /// C's -1 (`ERESTART`'s number) when the tree has none.
-pub fn pfr_insert_kentry(
+pub(crate) fn pfr_insert_kentry(
     kt: &PfrKtable,
     af: u8,
     a: &PfAddr,
@@ -1031,7 +1031,7 @@ pub fn pfr_insert_kentry(
 
 /// [`pfr_insert_kentry`] for a source limiter: an entry it makes is the limiters' alone, for
 /// [`pfr_remove_limiter_kentry`] to take out; one that is there stays whose it was.
-pub fn pfr_insert_limiter_kentry(
+pub(crate) fn pfr_insert_limiter_kentry(
     kt: &PfrKtable,
     af: u8,
     a: &PfAddr,
@@ -1076,7 +1076,13 @@ fn insert_kentry(
 /// prefix of `net` bits out of `kt`, when only they have named it (decision 69,
 /// `docs/OPENBSD_BUGS.md` 830, 839). The mark that a request left on it does not keep it, as it
 /// does in the C (510).
-pub fn pfr_remove_limiter_kentry(w: &mut PfWrite, kt: &PfrKtable, af: u8, a: &PfAddr, net: u8) {
+pub(crate) fn pfr_remove_limiter_kentry(
+    w: &mut PfWrite,
+    kt: &PfrKtable,
+    af: u8,
+    a: &PfAddr,
+    net: u8,
+) {
     let sa = PfrKey::of(af, a);
     let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
     if let Some(ke) = ke.filter(|ke| ke.pfrke_limiter.load(Ordering::Relaxed)) {
@@ -1116,7 +1122,7 @@ fn pfr_match<'t>(t: &'t PfrRadix, a: &PfAddr, af: u8, exact: bool) -> Option<&'t
 
 /// `pfr_kentry_byaddr`: whether the table has an entry for `a`, negated ones too; with `exact`,
 /// one that is no network.
-pub fn pfr_kentry_byaddr(kt: &PfrKtable, a: &PfAddr, af: u8, exact: bool) -> bool {
+pub(crate) fn pfr_kentry_byaddr(kt: &PfrKtable, a: &PfAddr, af: u8, exact: bool) -> bool {
     pfr_ktable_select_active(kt)
         .is_some_and(|kt| pfr_match(&pfr_tree(kt, af).read(), a, af, exact).is_some())
 }
@@ -1195,7 +1201,7 @@ pub fn pfr_update_stats(
 
 /// `pfr_states_increase`: one state more on the entry that is `a`, for a least-states pool; the
 /// count then, `None` (the C's -1) when there is no such entry or no memory.
-pub fn pfr_states_increase(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
+pub(crate) fn pfr_states_increase(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
     let kt = pfr_ktable_select_active(kt)?;
     let t = pfr_tree(kt, af).read();
     let c = pfr_kcounters_get(pfr_match(&t, a, af, true)?)?;
@@ -1203,7 +1209,7 @@ pub fn pfr_states_increase(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> 
 }
 
 /// `pfr_states_decrease`: one state less, never below none; as [`pfr_states_increase`].
-pub fn pfr_states_decrease(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
+pub(crate) fn pfr_states_decrease(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> Option<u64> {
     let kt = pfr_ktable_select_active(kt)?;
     let t = pfr_tree(kt, af).read();
     let c = pfr_kcounters_get(pfr_match(&t, a, af, true)?)?;
@@ -1222,7 +1228,7 @@ pub fn pfr_states_decrease(_w: &PfWrite, kt: &PfrKtable, a: &PfAddr, af: u8) -> 
 
 /// `pfr_ktable_select_active`: `kt` when it is active, else its root when that is.
 #[inline]
-pub fn pfr_ktable_select_active(kt: &PfrKtable) -> Option<&PfrKtable> {
+pub(crate) fn pfr_ktable_select_active(kt: &PfrKtable) -> Option<&PfrKtable> {
     let active = |kt: &PfrKtable| kt.pfrkt_flags.get() & PFR_TFLAG_ACTIVE != 0;
     if active(kt) {
         return Some(kt);
@@ -1248,7 +1254,7 @@ pub(super) fn pf_azero(a: &PfAddr, af: u8) -> bool {
 /// The entry's weight, interface and states go to the pool too, but not `curweight`, which is
 /// `round-robin`'s alone and its own to move (`pf_lb`). The tree's lock is held throughout,
 /// shared, once; a step to an entry walks the tree to it, as the C's.
-pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
+pub(crate) fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
     let (kt, dynif) = match &rpool.addr {
         PfAddrHandle::Tbl(kt) => (kt, false),
         PfAddrHandle::Dyn(d) => (&d.pfid_kt, true),
@@ -1369,7 +1375,7 @@ fn pfr_kentry_byidx(t: &PfrRadix, idx: i32) -> Option<&PfrKentryRef> {
 
 /// `pfr_dynaddr_update`: the first address and the count of each family `dyn_` wants of its
 /// table `kt`.
-pub fn pfr_dynaddr_update(w: &PfWrite, kt: &PfrKtable, dyn_: &PfiDynaddr) {
+pub(crate) fn pfr_dynaddr_update(w: &PfWrite, kt: &PfrKtable, dyn_: &PfiDynaddr) {
     let run = dyn_.run.get(&**w);
     let families = [
         (AF_INET, &run.pfid_addr4, &run.pfid_mask4, &run.pfid_acnt4),

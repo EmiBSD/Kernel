@@ -612,7 +612,7 @@ impl Fqcodel {
     }
 
     /// [`Fqcodel::enq`] at `now` (ns of uptime).
-    pub fn enq_at(&mut self, now: u64, m: MbufBox) -> Option<MbufBox> {
+    pub(crate) fn enq_at(&mut self, now: u64, m: MbufBox) -> Option<MbufBox> {
         let Some(ix) = self.classify_flow(&m) else {
             return Some(m);
         };
@@ -728,7 +728,7 @@ impl Fqcodel {
     }
 
     /// [`Fqcodel::deq`] at `now` (ns of uptime).
-    pub fn deq_at(
+    pub(crate) fn deq_at(
         &mut self,
         now: u64,
         free_ml: &mut MbufList,
@@ -868,7 +868,10 @@ fn mtu_quantum(ifp: &Ifnet) -> i32 {
 /// copies them out and sets `nbytes` to their size). `EBADF` without an interface, `EINVAL` when
 /// `nbytes` is too small, `EBADF` when the interface's queue is no flow queue. `nbytes` is
 /// compared as a `size_t`, so a negative one passes, as in the C (docs/OPENBSD_BUGS.md 522).
-pub fn fqcodel_pf_qstats(ifp: Option<&'static Ifnet>, nbytes: i32) -> Result<FqcodelStats, Errno> {
+pub(crate) fn fqcodel_pf_qstats(
+    ifp: Option<&'static Ifnet>,
+    nbytes: i32,
+) -> Result<FqcodelStats, Errno> {
     let ifp = ifp.ok_or(Errno::EBADF)?;
 
     if (nbytes as usize) < size_of::<FqcodelStats>() {
