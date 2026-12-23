@@ -13490,7 +13490,8 @@ mod tests {
         /// - 930: the state that is not made stays in this copy's half open count;
         /// - 939: a RST over IPv6 does not have the rule's `ttl`;
         /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
-        ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`).
+        ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
+        /// - 738: a state of `af-to` does not name the rule that translates it.
         ///
         /// Each picks at random its own port, when the one a packet has is taken on the new
         /// address, and its own ICMP identifier: the round ends there.
@@ -13523,7 +13524,7 @@ mod tests {
             let mut verdicts = BTreeMap::<(u8, u16), u32>::new();
             let (mut states, mut answers, mut twice) = (0, 0, 0);
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
-            let (mut hopped, mut late, mut reused) = (0, 0, 0);
+            let (mut hopped, mut families, mut late, mut reused) = (0, 0, 0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -13728,7 +13729,15 @@ mod tests {
 
                     assert_eq!(got.st.is_some(), sm.is_some(), "{what}");
                     if let (Some(st), Some(lz)) = (&got.st, sm) {
-                        assert_eq!(state_ours(st), state(lz), "{what}");
+                        let mut theirs = state(lz);
+                        if kd.af != kd.naf {
+                            // 738: this copy has none, or the one that translated before.
+                            let by = st.natrule.as_ref().unwrap();
+                            assert_ne!(by.wire.rule_flag & PFRULE_AFTO, 0, "{what}");
+                            theirs[17] = u64::from(by.nr.get());
+                            families += 1;
+                        }
+                        assert_eq!(state_ours(st), theirs, "{what}");
                         states += 1;
                     }
                 }
@@ -13795,8 +13804,8 @@ mod tests {
                 "{nested} {elsewhere} {lost} {random}"
             );
             assert!(
-                hopped > 20 && late > 20 && reused > 0,
-                "{hopped} {late} {reused}"
+                hopped > 20 && families > 20 && late > 20 && reused > 0,
+                "{hopped} {families} {late} {reused}"
             );
         }
     }

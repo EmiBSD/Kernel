@@ -93,6 +93,11 @@
 //! - `pfr_pool_get` ends the search of a block at the last address there is: in the C a table
 //!   of `0/0` with smaller entries that cover everything makes it go round for ever, with
 //!   `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 512).
+//! - `pfr_pool_get` leaves `curweight`, the weight whose turn it is, to `round-robin` in
+//!   `pf_lb`, and says when it went past the table's last entry; the C lowers it at every look
+//!   at the first entry (decision 69, `docs/OPENBSD_BUGS.md` 771).
+//!   `pfrkt_gcdweight` counts an entry without a weight, which is of 1, also when it was there
+//!   before the first with one; the C leaves it out, and it gets no connection.
 //!
 //! ## Redesign
 //! - `struct pfr_kentry`, `pfr_kentry_route` and `pfr_kentry_cost`, prefixes of each other cast
@@ -504,6 +509,10 @@ pub enum PfrPoolGet {
         addr: PfAddr,
         /// Its mask.
         mask: PfAddr,
+        /// The entry's weight: 1 when it has none.
+        weight: u16,
+        /// The turn went past the table's last entry to come to this one.
+        again: bool,
     },
     /// 1: no address left.
     Exhausted,
@@ -993,11 +1002,9 @@ pub(super) fn pfr_destroy_ktable(w: &mut PfWrite, kt: &PfrKtable, flushaddr: boo
 }
 
 /// `pfr_ktable_winfo_update`: the greatest and the common weight of a table with entries of a
-/// cost, `ke` counted in.
+/// cost, `ke` counted in. Also before the first of a cost is there: the C forgets the weight of
+/// those, 1 (`docs/OPENBSD_BUGS.md` 771).
 pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
-    if kt.pfrkt_refcntcost.load(Ordering::Relaxed) == 0 {
-        return;
-    }
     let weight = ke.weight().unwrap_or(1);
     let gcd = match kt.pfrkt_gcdweight.get() {
         0 => weight,
@@ -1249,8 +1256,9 @@ pub(super) fn pf_azero(a: &PfAddr, af: u8) -> bool {
 
 /// `pfr_pool_get`: the next address of the table or the interface `rpool` is over, round robin:
 /// from `tblidx`, the entry whose turn it is, and `counter`, the address in it, both moved on.
-/// The entry's weight, interface and states go to the pool too. The tree's lock is held
-/// throughout, shared, once; a step to an entry walks the tree to it, as the C's.
+/// The entry's weight, interface and states go to the pool too, but not `curweight`, which is
+/// `round-robin`'s alone and its own to move (`pf_lb`). The tree's lock is held throughout,
+/// shared, once; a step to an entry walks the tree to it, as the C's.
 pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
     let (kt, dynif) = match &rpool.addr {
         PfAddrHandle::Tbl(kt) => (kt, false),
@@ -1268,7 +1276,8 @@ pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
     if !use_counter {
         idx = 0;
     }
-    let (start, mut looped) = (idx, false);
+    // A place that is not in the table any more begins it again.
+    let (start, mut looped, mut again) = (idx, false, !use_counter);
     let found = loop {
         if looped && start == idx {
             break None;
@@ -1282,20 +1291,10 @@ pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
                     break None;
                 };
                 idx = 0;
-                looped = true;
+                (looped, again) = (true, true);
                 ke
             }
         };
-        // The current weight of a weighted round robin goes down once a turn.
-        if idx == 0 && use_counter && kt.pfrkt_refcntcost.load(Ordering::Relaxed) > 0 {
-            let gcd = i32::from(kt.pfrkt_gcdweight.get());
-            let cur = run.curweight.get().wrapping_sub(gcd);
-            run.curweight.set(if cur < 1 {
-                i32::from(kt.pfrkt_maxweight.get())
-            } else {
-                cur
-            });
-        }
         let block = (ke.pfrke_sa.addr(), pfr_mask(ke.pfrke_net));
         let counter = run.counter.get();
         let resume = use_counter && !pf_azero(&counter, af);
@@ -1333,7 +1332,12 @@ pub fn pfr_pool_get(w: &PfWrite, rpool: &PfPool, af: u8) -> PfrPoolGet {
     } else {
         run.weight.set(1);
     }
-    PfrPoolGet::Found { addr, mask }
+    PfrPoolGet::Found {
+        addr,
+        mask,
+        weight: ke.weight().unwrap_or(1),
+        again,
+    }
 }
 
 /// The first address of `ke`'s block (`net`: its address and mask) from `addr` on that is in
@@ -1513,7 +1517,7 @@ mod tests {
     /// The next `n` addresses `p` gives, the counter moved past each as pf_lb does.
     fn turns(p: &PfPool, af: u8, n: usize) -> Vec<PfAddr> {
         let step = |w: &mut PfWrite| {
-            let PfrPoolGet::Found { addr, mask } = pfr_pool_get(w, p, af) else {
+            let PfrPoolGet::Found { addr, mask, .. } = pfr_pool_get(w, p, af) else {
                 panic!("an address");
             };
             let run = p.run.get(&**w);
@@ -1657,6 +1661,7 @@ mod tests {
     /// goes down once a turn round the table; a least-states pool sees the entry's states.
     #[test]
     fn a_pool_takes_the_weight_the_interface_and_the_states() {
+        // `curweight`, the weight whose turn it is, stays: `pf_lb`'s round robin moves it.
         let _g = setup();
         let kt = filled(
             "w",
@@ -1684,10 +1689,10 @@ mod tests {
         assert_eq!(
             seen,
             [
-                (1, b'0', (2, 4, 0)),
-                (2, b'1', (4, 2, 1)),
-                (1, b'0', (2, 2, 0)),
-                (2, b'1', (4, 4, 1)),
+                (1, b'0', (2, 0, 0)),
+                (2, b'1', (4, 0, 1)),
+                (1, b'0', (2, 0, 0)),
+                (2, b'1', (4, 0, 1)),
             ]
         );
         drop(p);

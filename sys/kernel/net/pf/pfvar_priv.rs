@@ -558,6 +558,9 @@ pub struct PfState {
     /// The state counts in `states_halfopen` ([`PfState::count_half_open`],
     /// [`PfState::uncount_half_open`]). In no image of the state.
     half_open: AtomicBool,
+    /// Which `least-states` pools count the state ([`PfState::set_counted`]) (PF). In no image
+    /// of the state.
+    counted: AtomicCell<u8>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -599,6 +602,7 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             half_open: AtomicBool::new(false),
+            counted: AtomicCell::new(),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
@@ -618,6 +622,20 @@ impl PfState {
     /// given no route.
     pub fn rt(&self) -> PfStateRt {
         self.rt.get().copied().unwrap_or_default()
+    }
+
+    /// The pools of the state's rules that count it for the address they gave it
+    /// (`PfCounted::pools`), given by its creator before it shares it. No pool counts a state
+    /// whose creator says nothing: one of a peer's (`pfsync(4)`).
+    pub fn set_counted(&self, pools: u8) {
+        self.counted.set(pools);
+    }
+
+    /// Those pools, for the state's end to take it off them: none from then on.
+    pub fn take_counted(&self) -> u8 {
+        let pools = self.counted.get();
+        self.counted.set(0);
+        pools
     }
 
     /// The state's source nodes, each already counting it, given once by the state's creator

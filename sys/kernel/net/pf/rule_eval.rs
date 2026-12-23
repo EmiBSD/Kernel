@@ -199,7 +199,7 @@ use crate::net::pf::limiter::{
 };
 use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfLoc, PfPdesc, reason_set};
 use crate::net::pf::pf_if::{pfi_kif_match, pfi_match_addr};
-use crate::net::pf::pf_lb::{PfSns, pf_get_transaddr, pf_set_rt_ifp, pf_translates};
+use crate::net::pf::pf_lb::{PfCounted, PfSns, pf_get_transaddr, pf_set_rt_ifp, pf_translates};
 use crate::net::pf::pf_norm::{pf_normalize_tcp_init, pf_normalize_tcp_stateful};
 use crate::net::pf::pf_osfp::{pf_osfp_fingerprint, pf_osfp_match};
 use crate::net::pf::pf_ruleset::dpfprintf;
@@ -440,6 +440,8 @@ struct PfTestCtx<'p, 'k> {
     nr: Option<PfRuleRef>,
     /// `sns`: the source nodes its state will count in.
     sns: PfSns,
+    /// The addresses that `least-states` pools count a state for, its own or not yet.
+    counted: PfCounted,
     /// `*rm`, `*am` and `*rsm`; none while only the default rule stands.
     found: Option<PfFound>,
     /// `statelim`, `sourcelim` and `source`.
@@ -466,6 +468,7 @@ impl<'p, 'k> PfTestCtx<'p, 'k> {
             rules: OwnedList::new(),
             nr: None,
             sns: PfSns::default(),
+            counted: PfCounted::default(),
             found: None,
             limits: Limits::default(),
         }
@@ -1126,7 +1129,8 @@ fn pf_match_rule<G: ProcGlue>(
         match walk.run::<G>(w, net, nr, ctx) {
             Run::Done(rv) => break rv,
             Run::Translate(r) => {
-                if pf_get_transaddr(w, &r, ctx.pd, &mut ctx.sns, &mut ctx.nr).is_err() {
+                let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
+                if pf_get_transaddr(w, &r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
                     ctx.reason_set(PFRES_TRANSLATE);
                     break PfTestRv::Fail;
                 }
@@ -1181,6 +1185,10 @@ pub fn pf_test_rule<G: ProcGlue>(
             apply_rule::<G>(w, net, &mut ctx, found.as_ref(), &mut st)
         }
     };
+    if st.is_none() {
+        // The C's pools count a state that is not there (`docs/OPENBSD_BUGS.md` 738).
+        ctx.counted.give_back_all(w);
+    }
     let out = match found {
         Some(f) => PfTestOut {
             r: Some(f.r),
@@ -1240,7 +1248,8 @@ fn apply_rule<G: ProcGlue>(
     if flag(r, PFRULE_AFTO) {
         ctx.pd.naf = r.wire.naf;
     }
-    if pf_get_transaddr(w, r, ctx.pd, &mut ctx.sns, &mut ctx.nr).is_err() {
+    let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
+    if pf_get_transaddr(w, r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
         ctx.reason_set(PFRES_TRANSLATE);
         return PF_DROP;
     }
@@ -1599,7 +1608,7 @@ fn fill_state(
         return ctx.refuse(PFRES_MEMORY);
     };
     let src = ctx.pd.ld_addr(ctx.pd.src);
-    match pf_set_rt_ifp(w, r, &src, skw.af, &mut ctx.sns) {
+    match pf_set_rt_ifp(w, r, &src, skw.af, &mut ctx.sns, &mut ctx.counted) {
         Ok(Some(rt)) => st.set_rt(rt),
         Ok(None) => {}
         Err(_) => return ctx.refuse(PFRES_NOROUTE),
@@ -1612,6 +1621,7 @@ fn fill_state(
     #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_init_state(st, &skw, 0);
 
+    st.set_counted(ctx.counted.pools());
     if pf_state_insert(w, skw, sks, st).is_err() {
         return ctx.refuse(PFRES_STATEINS);
     }

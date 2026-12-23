@@ -1495,21 +1495,29 @@ mod tests {
             }
         }
 
-        /// A pool over an address and mask of `af`, or none, in both copies' rules.
-        fn pool(r: &mut Rng, ours: &mut PfPoolWire, lz: &PfPool, af: SaFamily, nat: bool) {
-            // At random, a redirect's pool goes in order, as one that searches no port.
+        /// A pool over an address and mask of `af`, or none, in both copies' rules. `alike`: the
+        /// source it is asked for is the same in both.
+        fn pool(
+            r: &mut Rng,
+            ours: &mut PfPoolWire,
+            lz: &PfPool,
+            af: SaFamily,
+            nat: bool,
+            alike: bool,
+        ) {
+            // The last two not by the source; a source's pool is not drawn at random.
             let types = [
-                PF_POOL_NONE,
                 PF_POOL_BITMASK,
                 PF_POOL_SRCHASH,
+                PF_POOL_NONE,
                 PF_POOL_ROUNDROBIN,
                 PF_POOL_LEASTSTATES,
                 PF_POOL_RANDOM,
             ];
-            ours.opts = r.pick(&types[..6 - usize::from(nat)]);
+            ours.opts = r.pick(&types[2 * usize::from(!alike)..6 - usize::from(nat)]);
             // What `least-states` gives here is no address of the pool, so its node is stale at
             // once (`docs/OPENBSD_BUGS.md` 733); the kernel's tests have it.
-            if ours.opts != PF_POOL_LEASTSTATES && r.below(2) == 0 {
+            if alike && ours.opts != PF_POOL_LEASTSTATES && r.below(2) == 0 {
                 ours.opts |= PF_POOL_STICKYADDR;
             }
             ours.addr.type_ = PF_ADDR_ADDRMASK;
@@ -1547,6 +1555,22 @@ mod tests {
             }
         }
 
+        /// Whether the kernel's copy gives another address of the pool than this one: at random
+        /// where this goes in order (`docs/OPENBSD_BUGS.md` 732), or in turn where this gives
+        /// the bare count (733).
+        fn apart(p: &PfPoolWire) -> bool {
+            p.addr.type_ == PF_ADDR_ADDRMASK
+                && matches!(
+                    p.opts & PF_POOL_TYPEMASK,
+                    PF_POOL_RANDOM | PF_POOL_LEASTSTATES
+                )
+        }
+
+        /// Whether `a` is of the network of `p`.
+        fn of(p: &PfPoolWire, a: &PfAddr, af: SaFamily) -> bool {
+            pf_match_addr(0, &p.addr.v.addr(), &p.addr.v.mask(), a, af)
+        }
+
         #[test]
         fn the_kernels_copy_translates_the_same() {
             let _g = crate::net::pf_ruleset::tests::setup();
@@ -1571,12 +1595,14 @@ mod tests {
                 // Few sources, so that some come again.
                 let from = [r.addr(af), r.addr(af)];
                 let mut nodes: Vec<(&'static PfSrcNode, kv::PfSrcNodeRef)> = Vec::new();
+                let mut alike = true;
                 for (nat, ours, lz) in [
                     (true, &mut wire.nat, &lz.nat),
                     (false, &mut wire.rdr, &lz.rdr),
                 ] {
                     if nat && afto || r.below(3) != 0 {
-                        pool(r, ours, lz, naf, nat);
+                        pool(r, ours, lz, naf, nat, alike);
+                        alike = !apart(ours);
                     } else {
                         ours.addr.type_ = PF_ADDR_NONE;
                         lz.addr.type_.set(PF_ADDR_NONE);
@@ -1607,8 +1633,8 @@ mod tests {
                     .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
                     .unwrap();
 
-                let (mut lz_nr, mut nr) = (None, None);
                 for turn in 0..5 {
+                    let (mut lz_nr, mut nr) = (None, None);
                     let mut pd = PfPdesc::new();
                     (pd.af, pd.naf) = (af, naf);
                     pd.proto = r.pick(&[6, 17, 1, 58, 47]);
@@ -1652,17 +1678,28 @@ mod tests {
 
                     let mut lz_sns = [None; PF_SN_MAX];
                     let lz_ok = pf_get_transaddr(lz, &mut pd, &mut lz_sns, &mut lz_nr);
-                    let mut sns = kl::PfSns::default();
-                    let ok = kl::pf_get_transaddr(&mut w, &ours, &mut kd, &mut sns, &mut nr);
+                    let (sns, held) = (&mut kl::PfSns::default(), &mut kl::PfCounted::default());
+                    let ok = kl::pf_get_transaddr(&mut w, &ours, &mut kd, sns, held, &mut nr);
                     let run = |p: &kv::PfPool| p.run.get(&*w).counter.get();
-                    assert_eq!(run(&ours.nat), lz.nat.counter.get(), "{what}");
-                    assert_eq!(run(&ours.rdr), lz.rdr.counter.get(), "{what}");
-                    for (theirs, sn) in lz_sns.into_iter().zip(sns) {
+                    for (wire, ours, lz) in [
+                        (&wire.nat, &ours.nat, &lz.nat),
+                        (&wire.rdr, &ours.rdr, &lz.rdr),
+                    ] {
+                        if !apart(wire) {
+                            assert_eq!(run(ours), lz.counter.get(), "{what}");
+                        }
+                    }
+                    for (theirs, sn) in lz_sns.into_iter().zip(core::mem::take(sns)) {
                         assert_eq!(sn.is_some(), theirs.is_some(), "{what}");
                         let Some((theirs, sn)) = theirs.zip(sn) else {
                             continue;
                         };
-                        assert_eq!(sn.run.get(&*w).raddr.get(), theirs.raddr.get(), "{what}");
+                        let raddr = sn.run.get(&*w).raddr.get();
+                        if usize::from(sn.type_) == PF_SN_RDR && apart(&wire.rdr) {
+                            assert!(of(&wire.rdr, &raddr, naf), "{what}");
+                        } else {
+                            assert_eq!(raddr, theirs.raddr.get(), "{what}");
+                        }
                         assert_eq!((sn.addr, sn.type_), (theirs.addr.get(), theirs.type_.get()));
                         let is = |(a, b): &(&'static PfSrcNode, kv::PfSrcNodeRef)| {
                             let was = core::ptr::eq(*a, theirs);
@@ -1685,13 +1722,42 @@ mod tests {
                         continue;
                     }
                     assert_eq!(ok.is_ok(), lz_ok, "{what}");
-                    assert_eq!(kd.nsaddr, pd.nsaddr, "{what}");
-                    assert_eq!(kd.ndaddr, pd.ndaddr, "{what}");
+                    if !lz_ok {
+                        *done.entry("refused").or_insert(0) += 1;
+                        continue;
+                    }
+                    if apart(&wire.nat) {
+                        assert!(of(&wire.nat, &kd.nsaddr, naf), "{what}");
+                        let other = kd.nsaddr != pd.nsaddr;
+                        *done.entry("least-states, a source").or_insert(0) += u32::from(other);
+                    } else {
+                        assert_eq!(kd.nsaddr, pd.nsaddr, "{what}");
+                    }
+                    if apart(&wire.rdr) {
+                        let mut to = kd.ndaddr;
+                        if afto && naf == AF_INET6 {
+                            // Octet 8 is none of a prefix's (RFC 6052): `inet_nat64` clears it.
+                            to.addr8[8] = wire.rdr.addr.v.addr().addr8[8];
+                        }
+                        assert!(of(&wire.rdr, &to, naf), "{what}");
+                        let kind = if wire.rdr.opts & PF_POOL_TYPEMASK == PF_POOL_RANDOM {
+                            "at random"
+                        } else {
+                            "least-states"
+                        };
+                        *done.entry(kind).or_insert(0) += u32::from(kd.ndaddr != pd.ndaddr);
+                    } else if naf == af
+                        || wire.rdr.addr.type_ != PF_ADDR_NONE
+                        || naf == AF_INET
+                        || !apart(&wire.nat)
+                    {
+                        // Else it has the new source's prefix.
+                        assert_eq!(kd.ndaddr, pd.ndaddr, "{what}");
+                    }
                     let [low, high] = wire.rdr.proxy_port.map(i32::from);
                     let div = ((high - low + 1) as u16).max(1);
                     let under = u16::from_be(wire.dst.port[0]).saturating_sub(asked) % div;
-                    let redirected = lz_ok && !afto && wire.rdr.addr.type_ != PF_ADDR_NONE;
-                    if redirected && high != 0 && under != 0 {
+                    if !afto && wire.rdr.addr.type_ != PF_ADDR_NONE && high != 0 && under != 0 {
                         // Under the rule's first port: under the range here, round it there
                         // (`docs/OPENBSD_BUGS.md` 739).
                         let port = low + i32::from(div - under);
@@ -1708,22 +1774,22 @@ mod tests {
                     let range = a != b && matches!(pd.proto, 6 | 17);
                     if wire.nat.addr.type_ == PF_ADDR_NONE || !(echo || range) {
                         assert_eq!(kd.nsport, pd.nsport, "{what}");
-                    } else if range && lz_ok {
+                    } else if range {
                         for port in [kd.nsport, pd.nsport].map(u16::from_be) {
                             assert!((a.min(b)..=a.max(b)).contains(&port), "{what}");
                             assert!(!in_baddynamic(port, u16::from(pd.proto)), "{what}");
                         }
                         *done.entry("a range").or_insert(0) += 1;
                     }
-                    let by = (
-                        lz_nr.is_some(),
-                        nr.as_ref().map(|r| PoolArc::ptr_eq(r, &ours)),
-                    );
-                    assert!(matches!(by, (true, Some(true)) | (false, None)), "{what}");
-                    let kind = match (lz_ok, afto, naf == AF_INET) {
-                        (false, ..) => "refused",
-                        (_, false, _) => "same family",
-                        (_, _, true) => "to IPv4",
+                    // This copy forgets whose the translation of `af-to` is
+                    // (`docs/OPENBSD_BUGS.md` 738).
+                    let by = nr.as_ref().map(|r| PoolArc::ptr_eq(r, &ours));
+                    let used = lz_nr.is_some() || afto;
+                    assert!(!(afto && lz_nr.is_some()), "{what}");
+                    assert_eq!(by, used.then_some(true), "{what}");
+                    let kind = match (afto, naf == AF_INET) {
+                        (false, _) => "same family",
+                        (_, true) => "to IPv4",
                         _ => "to IPv6",
                     };
                     *done.entry(kind).or_insert(0) += 1;
@@ -1736,7 +1802,8 @@ mod tests {
             assert_eq!(TREE_SRC_TRACKING.iter().count(), 0);
             let kinds = ["no mapping", "refused", "same family", "to IPv4", "to IPv6"];
             let more = ["remembered", "a range", "under the first port"];
-            for kind in kinds.into_iter().chain(more) {
+            let other = ["at random", "least-states", "least-states, a source"];
+            for kind in kinds.into_iter().chain(more).chain(other) {
                 assert!(done.get(kind).is_some_and(|n| *n > 100), "{kind}: {done:?}");
             }
         }
