@@ -119,7 +119,9 @@
 //! - The first packet of an `af-to` state goes out in the other family whatever it is, and an
 //!   ICMP message that the other family does not have is dropped, with no state made: the C sends
 //!   on as it came, by the ordinary route, a packet in which it rewrote no port and no ICMP
-//!   header (`docs/OPENBSD_BUGS.md` 868).
+//!   header (`docs/OPENBSD_BUGS.md` 868). As in the C, what such a rule passes without a state still
+//!   goes on in its own family: an ICMP error or an echo reply that nobody asked for, a fragment
+//!   that is not joined, and any packet when the rule says `no state`.
 //! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
 //!   for which a packet of a carp interface came in on its parent, is left out.
 //! - pfsync(4)'s two calls are written behind the crate's `pfsync` feature, off until N8.5j's

@@ -79,6 +79,10 @@
 //!   on the shared storage.
 //! - A neighbor advertisement has its solicitation's state here (882), and is not sent where the
 //!   state's `rt` says ([`is_advert`]); its other options apply to it.
+//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; open, for the user): the check of the cookies comes
+//!   before the lookup of the state, with no exception for the SYN that pf itself sends to a daemon
+//!   of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with `synproxy
+//!   state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip on lo`.
 //! - pfsync(4) is not told of the state that a packet changed (`pfsync_update_state`), nor given
 //!   the packet that the rules hold back for it (`PF_DEFER`, which goes on here): both come with
 //!   its half of the states, N8.5j. The C's `NCARP` arm waits for carp(4), which is not configured.
