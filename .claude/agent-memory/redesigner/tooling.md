@@ -812,3 +812,5 @@ metadata:
 - Count the `#[test]`s before the commit message is used, not in the same call: a wrong count in a message can only be corrected in a later one (N8.5i).
 - `cargo clippy -p kernel --tests` stops at another crate's errors; `--no-deps` lints the kernel's tests alone; `just clippy` lints no test (N8.5i).
 - A hold of the machine lock is a runner that ends itself: the script in its own process group, killed after ten minutes without output in any of its logs, the lock freed in a `finally`; and only what has passed alone without the lock is queued (N8.5i, a hung test held it for 19 minutes).
+- The guard hook reads the whole command: a heredoc that writes a script naming the C reference tree beside any `>` is refused; let the script call a recipe that sets the path itself (`just test-ref`) (N8.9d).
+- An `inherited` file's comment that a slice makes stale stays stale: one changed line makes it `adapted`; say it in the module that closed the gap instead (N8.9d).
