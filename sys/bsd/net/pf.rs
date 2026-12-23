@@ -15004,9 +15004,9 @@ mod tests {
         /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
         ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
         /// - 958: `nat-to` finds that a port is taken by the states to the packet's destination,
-        ///   and the kernel's by those to the one `rdr-to` gives it, and also by a state of
-        ///   `af-to` to the same server: one of them refuses it (`translate`) where the other
-        ///   goes on, and the round ends there;
+        ///   and the kernel's by those to the one `rdr-to` gives it: it refuses the port
+        ///   (`translate`) where this file goes on, and the round ends there. No round has the
+        ///   opposite, nor a port that a state of `af-to` has: the kernel's own tests do;
         /// - 738: a state of `af-to` does not name the rule that translates it.
         ///
         /// By chance each gives an ICMP echo whose source it translates an identifier of its
@@ -15042,8 +15042,7 @@ mod tests {
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
             let (mut hopped, mut turned, mut alone, mut own) = (0, 0, 0, 0);
             let (mut families, mut late, mut reused) = (0, 0, 0);
-            let mut stateless_af = 0;
-            let mut held_by = BTreeMap::<&str, u32>::new();
+            let (mut stateless_af, mut redirected) = (0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -15117,71 +15116,43 @@ mod tests {
                     };
                     let sent = diff_sent();
 
-                    // 958: a port that is taken for one of them. By what: a state of another
-                    // packet with the key that one looked for, on the side of the answers.
-                    let translate = usize::from(PFRES_TRANSLATE);
+                    // 958: a port that the kernel's finds taken, by a state of another packet to
+                    // the new destination, on the side of the answers.
                     let refused = {
-                        let now = reasons();
-                        [0, 1].map(|c| now[c][translate] - before[c][translate])
+                        let (now, i) = (reasons(), usize::from(PFRES_TRANSLATE));
+                        [0, 1].map(|c| now[c][i] - before[c][i]) == [0, 1] && kd.af == kd.naf
                     };
-                    let held = |rdr: bool, far: ([u64; 2], u16)| {
+                    let held = || {
                         let (src, dst) = (usize::from(dir == PF_OUT), usize::from(dir == PF_IN));
                         let to = |p: &PfPoolWire| (addr(&p.addr.v.addr(), af), p.proxy_port[0]);
                         let pools = sets.iter().flatten().map(|r| &r.wire).filter(|w| {
                             let some = |p: &PfPoolWire| p.addr.type_ != PF_ADDR_NONE;
-                            w.af == af && w.naf == 0 && some(&w.nat) && (!rdr || some(&w.rdr))
+                            w.af == af && w.naf == 0 && some(&w.nat) && some(&w.rdr)
                         });
                         let live =
                             |st: &&kp::PfStateRef| usize::from(st.timeout()) != PFTM_UNLINKED;
                         let live: Vec<_> = made.iter().filter(live).collect();
+                        // Only these have a source port of the rule's.
+                        let ported = matches!(i32::from(pd.proto), IPPROTO_TCP | IPPROTO_UDP);
                         pools.into_iter().any(|w| {
-                            let near = to(&w.nat);
-                            let port = if near.1 == 0 {
-                                pd.osport
-                            } else {
-                                near.1.to_be()
-                            };
-                            // The kernel's looks for the new destination.
-                            let mut far = far;
-                            if rdr && refused == [0, 1] {
-                                let (a, port) = to(&w.rdr);
-                                far = (a, if port == 0 { far.1 } else { port.to_be() });
-                            }
+                            let (near, far) = (to(&w.nat), to(&w.rdr));
+                            let own = near.1 == 0 || !ported;
+                            let port = if own { pd.osport } else { near.1.to_be() };
+                            let same = far.1 == 0;
+                            let far_port = if same { kd.ndport } else { far.1.to_be() };
                             live.iter().any(|st| {
-                                let keys = [0, 1].map(|i| st.key[i].get().unwrap());
-                                let is = keys.map(|k| {
-                                    let end = |i: usize| (addr(&k.addr[i], k.af), k.port[i]);
-                                    (k.af, k.proto) == (af, pd.proto)
-                                        && end(src) == (near.0, port)
-                                        && end(dst) == far
-                                });
-                                let afto = keys[0].af != keys[1].af;
-                                if rdr {
-                                    is[usize::from(dir == PF_IN)]
-                                } else {
-                                    afto && dir == PF_OUT && (is[0] || is[1])
-                                }
+                                let k = st.key[usize::from(dir == PF_IN)].get().unwrap();
+                                let end = |i: usize| (addr(&k.addr[i], k.af), k.port[i]);
+                                (k.af, k.proto) == (af, pd.proto)
+                                    && end(src) == (near.0, port)
+                                    && end(dst) == (far.0, far_port)
                             })
                         })
                     };
-                    let old = (addr(&pd.ndaddr, af), pd.ndport);
-                    let new = (addr(&kd.ndaddr, af), kd.ndport);
-                    let other = match refused {
-                        [1, 0] => held(true, old).then_some("the old destination"),
-                        [0, 1] if kd.naf != kd.af => None,
-                        [0, 1] if held(true, new) => Some("the new destination"),
-                        [0, 1] => held(false, new).then_some("a state of af-to"),
-                        _ => None,
-                    };
-                    if let Some(other) = other {
-                        let (v, st, sent, by) = if refused == [1, 0] {
-                            (lz, sm.is_some(), &lz_sent, "this copy")
-                        } else {
-                            (v, got.st.is_some(), &sent, "the kernel")
-                        };
-                        assert_eq!((v, st, sent.len()), (PF_DROP, false, 0), "{what}: {by}");
-                        *held_by.entry(other).or_insert(0) += 1;
-                        made.extend(got.st.clone());
+                    if refused && held() {
+                        let got = (v, got.st.is_some(), sent.len());
+                        assert_eq!(got, (PF_DROP, false, 0), "{what}");
+                        redirected += 1;
                         crate::kern::uipc_mbuf::m_freem(pd.m);
                         apart = true;
                         break;
@@ -15278,16 +15249,22 @@ mod tests {
                     // 868.
                     let turns = pd.af != pd.naf;
                     let request = i32::from(pd.proto) == IPPROTO_ICMP && pd.hdr_bytes()[0] == 13;
-                    let icmp = matches!(i32::from(pd.proto), IPPROTO_ICMP | IPPROTO_ICMPV6);
                     let stateless = rm.unwrap().keep_state == 0
                         || pd.virtual_proto == PF_VPROTO_FRAGMENT
-                        || icmp && matches!(pd.hdr_bytes()[0], 3 | 1);
+                        || match i32::from(pd.proto) {
+                            IPPROTO_ICMP => pd.hdr_bytes()[0] == 3,
+                            // No route, and a packet too big.
+                            IPPROTO_ICMPV6 => matches!(pd.hdr_bytes()[0], 1 | 2),
+                            _ => false,
+                        };
                     if turns && stateless && v == PF_DROP && lz == PF_PASS {
                         assert!(sent.is_empty() && lz_sent.is_empty(), "{what}");
                         assert!(got.st.is_none() && sm.is_none(), "{what}");
                         let now = reasons();
                         let matched = usize::from(PFRES_MATCH);
-                        assert_eq!(now[1][matched], before[1][matched] + 1, "{what}");
+                        // One for the rule, and one for each `match` before it.
+                        let [lz_n, n] = [0, 1].map(|c| now[c][matched] - before[c][matched]);
+                        assert!(n == lz_n && n > 0, "{what}: {n} {lz_n}");
                         assert_eq!((why, lz_why), (PFRES_MATCH, 0), "{what}");
                         stateless_af += 1;
                         crate::kern::uipc_mbuf::m_freem(pd.m);
@@ -15515,10 +15492,7 @@ mod tests {
                 turned > 20 && alone > 5 && stateless_af > 20,
                 "{turned} {alone} {stateless_af}"
             );
-            assert!(
-                held_by.len() == 3 && held_by.values().all(|&n| n > 2),
-                "{held_by:?}"
-            );
+            assert!(redirected > 20, "{redirected}");
             // By chance an echo keeps its identifier, once in 65,535.
             assert!(own < 4, "{own} of {random}");
         }

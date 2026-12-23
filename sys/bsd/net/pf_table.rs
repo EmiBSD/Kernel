@@ -5276,7 +5276,12 @@ mod tests {
                     let bits = if af == AF_INET { 32 } else { 128 };
                     let networks = kt::pfr_ktable_select_active(kt_).is_some_and(|kt| {
                         let of = |a: &PfrAddr| (a.pfra_af, a.pfra_not) == (af, 0);
-                        let mut nets = there(&kt.pfrkt_t).into_iter().filter(of);
+                        // The kernel's own flags are none of a request's.
+                        let asked = w::PfrTable {
+                            pfrt_flags: 0,
+                            ..kt.pfrkt_t
+                        };
+                        let mut nets = there(&asked).into_iter().filter(of);
                         nets.any(|a| a.pfra_net != bits)
                     });
                     for turn in 0..4 {
@@ -5287,6 +5292,14 @@ mod tests {
                             pf_map_addr(af, lz, &src, &mut naddr, None, sns, &lz.nat, PF_SN_NAT);
                         let (mut done, mut past, mut ended) = ((false, false), false, false);
                         let mut by_root = false;
+                        // The state that the kernel's alone counted goes, and the counters of
+                        // its address stay, in both.
+                        let undo = |l: &mut PfWrite, a: &PfAddr| {
+                            assert!(kt::pfr_kentry_byaddr(kt_, a, af, true));
+                            kt::pfr_states_decrease(l, kt_, a, af).unwrap();
+                            assert!(pfr_states_increase(bt, a, af) > 0);
+                            assert!(pfr_states_decrease(bt, a, af) >= 0);
+                        };
                         k(|l| {
                             let what = std::format!("pool {opts}, {af}, turn {turn}");
                             let (sns, sel) = (&mut kl::PfSns::default(), kl::PfPoolSel::Nat);
@@ -5326,8 +5339,7 @@ mod tests {
                                 // an address that counts states, if there is any
                                 // (`docs/OPENBSD_BUGS.md` 990).
                                 if let Ok(a) = ours {
-                                    assert!(kt::pfr_kentry_byaddr(kt_, &a, af, true), "{what}");
-                                    kt::pfr_states_decrease(l, kt_, &a, af).unwrap();
+                                    undo(l, &a);
                                     past = true;
                                 }
                                 let kt_ = kt::pfr_ktable_select_active(kt_).unwrap();
@@ -5340,8 +5352,7 @@ mod tests {
                             let other = ours.as_ref().ok().filter(|&&a| hit && a != naddr);
                             if let Some(a) = other.filter(|_| root && opts == PF_POOL_LEASTSTATES) {
                                 // Another load is the least: the state is this file's again.
-                                assert!(kt::pfr_kentry_byaddr(kt_, a, af, true), "{what}");
-                                kt::pfr_states_decrease(l, kt_, a, af).unwrap();
+                                undo(l, a);
                                 kt::pfr_states_increase(l, kt_, &naddr, af).unwrap();
                                 by_root = true;
                             } else {

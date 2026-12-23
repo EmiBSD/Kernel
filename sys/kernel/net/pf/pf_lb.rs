@@ -1419,8 +1419,9 @@ mod tests {
     use hal::sync::netlock::{NETLOCK, NetHeld};
     use sysdefs::net::pfvar::{
         PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_TABLE, PF_AFRT, PF_DROP, PF_PASS, PF_ROUTETO,
-        PF_STATE_NORMAL, PFR_TFLAG_ACTIVE, PFR_TFLAG_COUNTERS, PFRES_MATCH, PFRES_MAXSTATES,
-        PFRES_STATEINS, PFRES_TRANSLATE, PFRKE_ROUTE, PFRULE_AFTO, PfRuleWire, PfrTable,
+        PF_STATE_NORMAL, PFR_TFLAG_ACTIVE, PFR_TFLAG_COUNTERS, PFR_TFLAG_PERSIST, PFRES_MATCH,
+        PFRES_MAXSTATES, PFRES_STATEINS, PFRES_TRANSLATE, PFRKE_ROUTE, PFRULE_AFTO, PfRuleWire,
+        PfrTable,
     };
 
     use super::*;
@@ -2108,7 +2109,8 @@ mod tests {
     fn an_anchor_shares_by_the_weights_of_its_root() {
         let _t = setup();
         let t = table("w", "", 0);
-        let kt = made_table("w", 0);
+        // Kept when the anchor lets go of it, as pfctl's `persist` asks.
+        let kt = made_table("w", PFR_TFLAG_PERSIST);
         let v = [
             cost4([10, 0, 0, 1], "vio0", 1),
             cost4([10, 0, 0, 2], "vio0", 3),
@@ -2262,7 +2264,8 @@ mod tests {
                 }
                 let opts = PF_POOL_LEASTSTATES;
                 let r = pool_rule(PfPoolSel::Nat, tbl(&kt), opts, [0; 2], |_| {});
-                let w = &mut pf_lock();
+                let mut held = pf_lock();
+                let w = &mut held;
                 let mut got: Vec<u8> = (0..30)
                     .map(|n| {
                         let (sns, looks) = (&mut PfSns::default(), kt.pfrkt_match.get());
@@ -2274,6 +2277,7 @@ mod tests {
                         a.addr8[usize::from(one / 8) - 1]
                     })
                     .collect();
+                drop(held);
                 got.sort_unstable();
                 let share = [1, 2, 3].map(|n| got.iter().filter(|&&g| g == n).count());
                 assert_eq!(share, [10; 3], "{af}");
@@ -3274,8 +3278,16 @@ mod tests {
             }
             let (mut pd, mut sns) = (udp6(), PfSns::default());
             let counted = &mut PfCounted::default();
-            let w = &mut pf_lock();
-            pf_get_transaddr(w, &r, &mut pd, -1, &mut sns, counted, &mut None).unwrap();
+            let done = pf_get_transaddr(
+                &mut pf_lock(),
+                &r,
+                &mut pd,
+                -1,
+                &mut sns,
+                counted,
+                &mut None,
+            );
+            done.unwrap();
             assert_eq!(pd.nsaddr.addr8[..4], [10, 0, 0, 2]);
             let mut held = pf_lock();
             let w = &mut held;
