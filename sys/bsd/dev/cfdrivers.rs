@@ -53,7 +53,8 @@
 //! - N8.8b: one file, machine-independent, in place of the per-driver shims of `dev/`,
 //!   `dev/usb/`, `dev/wscons/`, `dev/ic/pluart.rs` and `scsi/` (docs/SCAFFOLDING.md: it
 //!   goes when the machine's table is the kernel's, N9). amd64 re-points its `ioconf.rs`
-//!   to it at N10.
+//!   to it at N10. Since N8.3 also softraid(4)'s two names, which kept a file of their own
+//!   while CRYPTO and RAID 1C were `bsd`'s.
 
 use alloc::vec::Vec;
 
@@ -62,6 +63,7 @@ use kernel::dev::device::Typed;
 use kernel::dev::ic::pluart as kpluart;
 use kernel::dev::scsi::cd::CdDriver;
 use kernel::dev::scsi::sd::SdDriver;
+use kernel::dev::softraid::SoftraidDriver;
 use kernel::dev::usb::ucom as kucom;
 use kernel::dev::usb::ucom::UcomDriver;
 use kernel::dev::usb::uftdi::UftdiDriver;
@@ -129,6 +131,10 @@ pub static CD: Typed<CdDriver<BsdProcGlue>> = Typed::NEW;
 pub static SD_CD: Cfdriver = Cfdriver::new(b"sd", DV_DISK, CD_COCOVM);
 /// sd(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.
 pub static SD: Typed<SdDriver<BsdProcGlue>> = Typed::NEW;
+/// `softraid_cd`.
+pub static SOFTRAID_CD: Cfdriver = Cfdriver::new(b"softraid", DV_DULL, CD_COCOVM);
+/// softraid(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.
+pub static SOFTRAID: Typed<SoftraidDriver<BsdProcGlue>> = Typed::NEW;
 /// `ucom_cd`.
 pub static UCOM_CD: Cfdriver = Cfdriver::new(b"ucom", DV_TTY, 0);
 /// ucom(4), the kernel's driver over `bsd`'s glue: `cfdata[]`'s row.

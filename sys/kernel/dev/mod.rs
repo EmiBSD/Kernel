@@ -26,7 +26,8 @@
 //! wire formats (`scsi`, N7.4d); audio(4) (`audio`, N7.12a), its mu-law conversions (`mulaw`) and its hardware interface
 //! (`audio_if`); mii(4) and its PHYs (`mii`, N7.8a); bio(4) (`bio`) and softraid(4)'s metadata area and types (`softraidvar`), core (`softraid`) and its
 //! RAID 0, RAID 1, RAID 5, RAID 6 and CONCAT disciplines (`softraid_raid0`, `softraid_raid1`,
-//! `softraid_raid5`, `softraid_raid6`, `softraid_concat`, N7.7f); the SATA port multiplier's registers
+//! `softraid_raid5`, `softraid_raid6`, `softraid_concat`, N7.7f), CRYPTO and RAID 1C
+//! (`softraid_crypto`, `softraid_raid1c`, N8.3); the SATA port multiplier's registers
 //! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
 //! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b).
 
@@ -70,8 +71,10 @@ pub mod sdmmc;
 pub mod sensors;
 pub mod softraid;
 pub mod softraid_concat;
+pub mod softraid_crypto;
 pub mod softraid_raid0;
 pub mod softraid_raid1;
+pub mod softraid_raid1c;
 pub mod softraid_raid5;
 pub mod softraid_raid6;
 pub mod softraidvar;

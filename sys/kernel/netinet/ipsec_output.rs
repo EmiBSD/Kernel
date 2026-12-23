@@ -60,7 +60,8 @@
 //! - Kept as the C, a peer would see the fix: the UDP header's place behind options or
 //!   extension headers, its IPv6 checksum inside a bundle, an IPv4 length over 65535
 //!   (docs/OPENBSD_BUGS.md, rows 702, 703 and 704). So is an MTU smaller than the headers,
-//!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705).
+//!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705). And
+//!   [`ipsec_hdrsz`] counts one byte too few of ESP's longest padding (row 820).
 //!
 //! ## Redesign
 //! - `struct mbuf *`, freed at a `drop:` label -> the packet by value (`MbufBox`): each
@@ -529,8 +530,9 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
     ip6_store(m, ip6).then_some(()).ok_or(Errno::ENOBUFS)
 }
 
-/// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included. `None` (the
-/// C's -1): nothing says how many, for an SA without its algorithm or of another protocol.
+/// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
+/// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
+/// nothing says how many, for an SA without its algorithm or of another protocol.
 pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
     let own = match i32::from(n.tdb_sproto) {
@@ -2662,6 +2664,389 @@ mod tests {
             );
             assert_eq!(bytes(&copy), *p);
             assert!(idents(&copy).is_empty());
+        }
+    }
+
+    /// The real transforms behind `ipsp_process_packet` (N8.6c1b's and N8.6c2c's ends meet).
+    /// The sender's SA is on no table and the receiver's is, with the same SPI, so that what
+    /// reached the wire finds it as `ipsec_common_input` does, and that function's work before
+    /// and after `xf_input` is written out in [`end_to_end::arrive`]: it is N8.6c2b's.
+    mod end_to_end {
+        use std::sync::MutexGuard;
+
+        use ::crypto::base::testutil::XorShift;
+        use hal::sync::klock::{kernel_lock, kernel_unlock};
+        use sysdefs::net::pfkeyv2::{
+            SADB_X_AALG_SHA2_256, SADB_X_CALG_DEFLATE, SADB_X_EALG_AES, SADB_X_EALG_AESGCM16,
+        };
+        use sysdefs::netinet::ip_ipsp::{TDBF_ESN, XF_ESP, XF_IPCOMP};
+        use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
+
+        use super::super::testout::Sent;
+        use super::*;
+        use crate::crypto::crypto::crypto_test_reset;
+        use crate::crypto::cryptosoft::swcr_init;
+        use crate::netinet::ip_ipsp::testipsec;
+        use crate::netinet::ip_ipsp::{IpsecInit, tdb_init, tdb_unbundle};
+        use crate::testutil::crypto_serial;
+
+        const SPI: u32 = 0x4321;
+        const TCP: u8 = IPPROTO_TCP as u8;
+
+        /// The output's fixture, with the software crypto driver; the kernel lock is held, as
+        /// the framework is called.
+        struct Host {
+            _crypto: MutexGuard<'static, ()>,
+            _g: (MutexGuard<'static, ()>, MutexGuard<'static, ()>),
+        }
+
+        impl Drop for Host {
+            fn drop(&mut self) {
+                IPCOMP_ENABLE.store(0, Ordering::Relaxed);
+                kernel_unlock();
+            }
+        }
+
+        fn host() -> Host {
+            let _g = setup();
+            let _crypto = crypto_serial();
+            crypto_test_reset();
+            kernel_lock();
+            swcr_init();
+            IPCOMP_ENABLE.store(1, Ordering::Relaxed);
+            Host { _crypto, _g }
+        }
+
+        /// What protects the packets of an SA.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum How {
+            /// ESP with AES-128-GCM.
+            Gcm,
+            /// ESP with AES-128-CBC and HMAC-SHA2-256.
+            CbcSha2,
+            /// IPComp with deflate.
+            Deflate,
+        }
+
+        /// One end of an SA from us to the gateway, over the outer family `oaf`.
+        fn end(how: How, oaf: i32, esn: bool) -> PoolArc<Tdb> {
+            let (src, dst) = if oaf == INET {
+                (su(US), su(GW))
+            } else {
+                (su6("2001:db8::1"), su6("2001:db8::2"))
+            };
+            let key: [u8; 52] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x5a);
+            let (sproto, alg, ii) = match how {
+                How::Gcm => (
+                    IPPROTO_ESP,
+                    XF_ESP,
+                    IpsecInit {
+                        ii_encalg: SADB_X_EALG_AESGCM16,
+                        ii_enckey: &key[..20],
+                        ..IpsecInit::default()
+                    },
+                ),
+                How::CbcSha2 => (
+                    IPPROTO_ESP,
+                    XF_ESP,
+                    IpsecInit {
+                        ii_encalg: SADB_X_EALG_AES,
+                        ii_enckey: &key[..16],
+                        ii_authalg: SADB_X_AALG_SHA2_256,
+                        ii_authkey: &key[20..],
+                        ..IpsecInit::default()
+                    },
+                ),
+                How::Deflate => (
+                    IPPROTO_IPCOMP,
+                    XF_IPCOMP,
+                    IpsecInit {
+                        ii_compalg: SADB_X_CALG_DEFLATE,
+                        ..IpsecInit::default()
+                    },
+                ),
+            };
+            writing(|w| {
+                let tdb = testipsec::sa(w, SPI, src, dst, sproto);
+                tdb.n.get_mut(w).tdb_wnd = 64;
+                if esn {
+                    tdb.lock().set_flags(TDBF_ESN);
+                }
+                assert_eq!(tdb_init(w, &tdb, alg, &ii), Ok(()), "{how:?}");
+                tdb
+            })
+        }
+
+        /// The sender's end, and the receiver's on the tables.
+        fn pair(how: How, oaf: i32, esn: bool) -> (PoolArc<Tdb>, PoolArc<Tdb>) {
+            let (tx, rx) = (end(how, oaf, esn), end(how, oaf, esn));
+            writing(|w| puttdb(w, &rx));
+            (tx, rx)
+        }
+
+        /// Why a packet did not come through.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Refused {
+            NoSa,
+            ByTransform,
+        }
+
+        /// The packet `b` received: the SA that its addresses, protocol and SPI name, and what
+        /// the SA's transform gives back, its IP header with the new length.
+        fn arrive(b: &[u8]) -> Result<Vec<u8>, Refused> {
+            let (skip, protoff) = if b[0] >> 4 == 4 { (20, 9) } else { (40, 6) };
+            let dst = if skip == 20 {
+                su(u32::from_be_bytes([b[16], b[17], b[18], b[19]]))
+            } else {
+                let addr = core::array::from_fn(|i| b[24 + i]);
+                SockaddrUnion::from_sin6(&SockaddrIn6::with_addr(In6Addr::new(addr)))
+            };
+            let sproto = b[protoff];
+            let spi = if i32::from(sproto) == IPPROTO_IPCOMP {
+                u32::from(u16::from_be_bytes([b[skip + 2], b[skip + 3]])).to_be()
+            } else {
+                u32::from_ne_bytes([b[skip], b[skip + 1], b[skip + 2], b[skip + 3]])
+            };
+            let m = packet(b, skip);
+            let m = sending(|net| {
+                let r = net.reader();
+                let tdb = gettdb(&r, 0, spi, &dst, sproto).ok_or(Refused::NoSa)?;
+                let xf = tdb.n.get(&r).tdb_xform.expect("a transform");
+                xf.input(m, &tdb, skip as i32, protoff as i32, &r)
+                    .ok_or(Refused::ByTransform)
+            })?;
+
+            let mut b = bytes(&m);
+            if skip == 20 {
+                let len = b.len() as u16;
+                b[2..4].copy_from_slice(&len.to_be_bytes());
+                b[10..12].fill(0);
+                let sum = cksum(&b[..20]);
+                b[10..12].copy_from_slice(&sum.to_be_bytes());
+            } else {
+                let len = (b.len() - skip) as u16;
+                b[4..6].copy_from_slice(&len.to_be_bytes());
+            }
+            Ok(b)
+        }
+
+        /// The families of the packet and of the SA, and whether it needs a tunnel.
+        const PATHS: [(i32, i32, bool); 6] = [
+            (INET, INET, false),
+            (INET6, INET6, false),
+            (INET, INET, true),
+            (INET6, INET6, true),
+            (INET, INET6, true),
+            (INET6, INET, true),
+        ];
+
+        /// A packet of `payload` for the gateway, or for a host behind it.
+        fn clear(af: i32, tunnel: bool, payload: &[u8]) -> Vec<u8> {
+            match (af == INET, tunnel) {
+                (true, false) => v4(GW, 0x4000, payload),
+                (true, true) => v4(FAR, 0x4000, payload),
+                (false, false) => v6("2001:db8::2", IPPROTO_TCP, payload),
+                (false, true) => v6("fd00::9", IPPROTO_TCP, payload),
+            }
+        }
+
+        /// What the one packet `s` on the wire says without a key: that it is whole, goes to
+        /// the gateway, carries `proto` and was protected by `done`. Its header's length.
+        fn on_the_wire(s: &Sent, oaf: i32, proto: i32, done: &[(u32, u8)]) -> usize {
+            assert_eq!((i32::from(s.family), &s.done[..]), (oaf, done));
+            if oaf == INET {
+                check4(&s.bytes);
+                assert_eq!(s.bytes[9], proto as u8);
+                assert_eq!(s.bytes[12..16], US.to_be_bytes());
+                assert_eq!(s.bytes[16..20], GW.to_be_bytes());
+                20
+            } else {
+                let plen = usize::from(u16::from_be_bytes([s.bytes[4], s.bytes[5]]));
+                assert_eq!((plen, s.bytes[6]), (s.bytes.len() - 40, proto as u8));
+                assert_eq!(s.bytes[8..24], a6("2001:db8::1").s6_addr);
+                assert_eq!(s.bytes[24..40], a6("2001:db8::2").s6_addr);
+                40
+            }
+        }
+
+        /// `got`, what came out of the SA, is the packet `p`, behind the outer header (`hdr`
+        /// bytes) that a tunnel leaves for `ipip_input` to take off.
+        fn is_the_packet(got: &[u8], p: &[u8], af: i32, tunnel: bool, hdr: usize) {
+            if !tunnel {
+                assert!(got == p);
+                return;
+            }
+            let proto = if af == INET {
+                IPPROTO_IPIP
+            } else {
+                IPPROTO_IPV6
+            };
+            assert_eq!(got[if hdr == 20 { 9 } else { 6 }], proto as u8);
+            assert!(got[hdr..] == *p);
+        }
+
+        /// A bit of `b` turned.
+        fn altered(b: &[u8], bit: usize) -> Vec<u8> {
+            let mut b = b.to_vec();
+            b[bit / 8] ^= 1 << (bit % 8);
+            b
+        }
+
+        #[test]
+        fn esp_brings_the_packet_back_and_refuses_an_altered_one() {
+            let _h = host();
+            let (_, d) = wire(1500);
+            let mut rng = XorShift::new(11);
+            let mbufs = MBUFPL.nout();
+            for how in [How::Gcm, How::CbcSha2] {
+                for esn in [false, true] {
+                    for (af, oaf, tunnel) in PATHS {
+                        let what = (how, esn, af, oaf, tunnel);
+                        let (tx, rx) = pair(how, oaf, esn);
+                        for (seq, len) in (1u32..).zip([1usize, 64, 1300]) {
+                            let payload = rng.bytes(len);
+                            let p = clear(af, tunnel, &payload);
+                            let r = process(&p, &tx, af, IPSP_DF_INHERIT);
+                            assert_eq!(r, Ok(()), "{what:?}");
+                            let s = d.one();
+                            let hdr =
+                                on_the_wire(&s, oaf, IPPROTO_ESP, &[(SPI, IPPROTO_ESP as u8)]);
+                            assert_eq!(s.bytes[hdr..hdr + 4], SPI.to_be_bytes());
+                            assert_eq!(s.bytes[hdr + 4..hdr + 8], seq.to_be_bytes());
+                            if len >= 16 {
+                                let shown = s.bytes.windows(16).any(|w| *w == payload[..16]);
+                                assert!(!shown, "{what:?}: in the clear");
+                            }
+
+                            // Each bit of ESP's part, the authenticator's too.
+                            let took = || {
+                                let bytes = rx.tdb_cur_bytes.load(Ordering::Relaxed);
+                                (rx.lock().tdb_rpl, bytes)
+                            };
+                            if len == 64 {
+                                let before = took();
+                                let bad = esp(EspstatCounters::EspsBadauth);
+                                for bit in hdr * 8..s.bytes.len() * 8 {
+                                    let got = arrive(&altered(&s.bytes, bit));
+                                    let want = if bit < (hdr + 4) * 8 {
+                                        Refused::NoSa
+                                    } else {
+                                        Refused::ByTransform
+                                    };
+                                    assert_eq!(got, Err(want), "{what:?} bit {bit}");
+                                }
+                                assert_eq!(took(), before, "{what:?}");
+                                // Behind the number, which the window may refuse first.
+                                let covered = (s.bytes.len() - hdr - 8) * 8;
+                                let bad = esp(EspstatCounters::EspsBadauth) - bad;
+                                assert!(bad >= covered as u64, "{what:?}: {bad}");
+                            }
+
+                            let got = arrive(&s.bytes).expect("received");
+                            is_the_packet(&got, &p, af, tunnel, hdr);
+                            assert_eq!(took().0, u64::from(seq), "{what:?}");
+                            let again = arrive(&s.bytes);
+                            assert_eq!(again, Err(Refused::ByTransform), "{what:?}: replayed");
+                        }
+                        assert_eq!(tx.has_flags(TDBF_USEDTUNNEL), tunnel);
+                        writing(|w| tdb_delete(w, &rx));
+                    }
+                }
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        #[test]
+        fn ipcomp_brings_back_what_it_made_smaller_and_leaves_the_rest() {
+            let _h = host();
+            let (_, d) = wire(1500);
+            let mut rng = XorShift::new(12);
+            let mbufs = MBUFPL.nout();
+            let done = [(SPI, IPPROTO_IPCOMP as u8)];
+            for (af, oaf, tunnel) in PATHS {
+                let what = (af, oaf, tunnel);
+                let (tx, rx) = pair(How::Deflate, oaf, false);
+                let text: Vec<u8> = b"the quick brown fox; ".repeat(50);
+                let p = clear(af, tunnel, &text);
+                assert_eq!(process(&p, &tx, af, IPSP_DF_INHERIT), Ok(()), "{what:?}");
+                let s = d.one();
+                let hdr = on_the_wire(&s, oaf, IPPROTO_IPCOMP, &done);
+                assert!(s.bytes.len() < p.len() / 2, "{what:?}: smaller");
+                // The next header, no flags and the CPI.
+                let nxt = match (tunnel, af == INET) {
+                    (false, _) => TCP,
+                    (true, true) => IPPROTO_IPIP as u8,
+                    (true, false) => IPPROTO_IPV6 as u8,
+                };
+                assert_eq!(s.bytes[hdr..hdr + 4], [nxt, 0, 0x43, 0x21]);
+                let got = arrive(&s.bytes).expect("received");
+                is_the_packet(&got, &p, af, tunnel, hdr);
+
+                // There is no authenticator: a bit changed is refused when the rest does not
+                // inflate, and gives another packet when it does.
+                let mut refused = 0;
+                for bit in hdr * 8..s.bytes.len() * 8 {
+                    match arrive(&altered(&s.bytes, bit)) {
+                        Err(Refused::NoSa) => assert!((16..32).contains(&(bit - hdr * 8))),
+                        Err(Refused::ByTransform) => refused += 1,
+                        Ok(b) => assert!(b.len() >= hdr),
+                    }
+                }
+                assert!(refused > 0, "{what:?}");
+                let got = arrive(&s.bytes).expect("received still");
+                is_the_packet(&got, &p, af, tunnel, hdr);
+
+                // What does not get smaller, or is short, leaves as it came: no IPComp in it.
+                for payload in [rng.bytes(1200), text[..10].to_vec()] {
+                    let p = clear(af, tunnel, &payload);
+                    assert_eq!(process(&p, &tx, af, IPSP_DF_INHERIT), Ok(()), "{what:?}");
+                    let s = d.one();
+                    let hdr = on_the_wire(&s, oaf, i32::from(nxt), &done);
+                    is_the_packet(&s.bytes, &p, af, tunnel, hdr);
+                }
+                writing(|w| tdb_delete(w, &rx));
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
+        }
+
+        /// The bundle that `ipcomp` with `esp` makes: the packet compressed, then encrypted.
+        #[test]
+        fn a_compressed_packet_goes_through_esp() {
+            let _h = host();
+            let (_, d) = wire(1500);
+            let mbufs = MBUFPL.nout();
+            for how in [How::Gcm, How::CbcSha2] {
+                for (af, oaf, tunnel) in PATHS {
+                    let what = (how, af, oaf, tunnel);
+                    let (comp_tx, comp_rx) = pair(How::Deflate, oaf, false);
+                    let (esp_tx, esp_rx) = pair(how, oaf, false);
+                    writing(|w| tdb_bundle(w, &comp_tx, &esp_tx)).expect("a bundle");
+                    let p = clear(af, tunnel, &b"the quick brown fox; ".repeat(50));
+                    let r = process(&p, &comp_tx, af, IPSP_DF_INHERIT);
+                    assert_eq!(r, Ok(()), "{what:?}");
+                    let s = d.one();
+                    let done = [(SPI, IPPROTO_ESP as u8), (SPI, IPPROTO_IPCOMP as u8)];
+                    let hdr = on_the_wire(&s, oaf, IPPROTO_ESP, &done);
+                    assert!(s.bytes.len() < p.len() / 2, "{what:?}: smaller");
+
+                    let bit = (s.bytes.len() - 40) * 8;
+                    let got = arrive(&altered(&s.bytes, bit));
+                    assert_eq!(got, Err(Refused::ByTransform), "{what:?}");
+                    let inside = arrive(&s.bytes).expect("decrypted");
+                    let at = if hdr == 20 { 9 } else { 6 };
+                    assert_eq!(inside[at], IPPROTO_IPCOMP as u8, "{what:?}");
+                    let got = arrive(&inside).expect("decompressed");
+                    is_the_packet(&got, &p, af, tunnel, hdr);
+
+                    writing(|w| {
+                        tdb_unbundle(&comp_tx);
+                        tdb_unbundle(&esp_tx);
+                        tdb_delete(w, &comp_rx);
+                        tdb_delete(w, &esp_rx);
+                    });
+                }
+            }
+            assert_eq!(MBUFPL.nout(), mbufs);
         }
     }
 }

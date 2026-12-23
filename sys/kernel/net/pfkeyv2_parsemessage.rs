@@ -249,8 +249,8 @@ const BITMAP_X_SA2: u64 = bit(SADB_X_EXT_SA2);
 const BITMAP_X_DST2: u64 = bit(SADB_X_EXT_DST2);
 /// `BITMAP_X_POLICY`.
 const BITMAP_X_POLICY: u64 = bit(SADB_X_EXT_POLICY);
-/// `BITMAP_X_FLOW`.
-const BITMAP_X_FLOW: u64 = BITMAP_X_SRC_MASK
+/// `BITMAP_X_FLOW`: the six extensions of a flow.
+pub(super) const BITMAP_X_FLOW: u64 = BITMAP_X_SRC_MASK
     | BITMAP_X_DST_MASK
     | BITMAP_X_PROTOCOL
     | BITMAP_X_SRC_FLOW

@@ -3490,10 +3490,16 @@ pub(crate) mod tests {
         testutil::kernel_maps_install();
         mbinit(&TEST_NMBCLUST);
         nmbclust_update(NMBCLUSTERS_TEST).expect("the limit");
+        count_from_here();
+        g
+    }
+
+    /// The items out now are what [`all_back`] wants back: for a fixture that sets the mbufs up
+    /// without [`setup`].
+    pub(crate) fn count_from_here() {
         for (base, n) in OUT_AT_SETUP.iter().zip(items_out()) {
             base.store(n, Ordering::Relaxed);
         }
-        g
     }
 
     /// The items out when the running test's [`setup`] ended: an earlier test of the process
