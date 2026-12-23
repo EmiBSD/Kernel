@@ -85,11 +85,13 @@
 //!   state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip on lo`.
 //! - A packet that is held back for pfsync(4) (`ifconfig pfsync0 defer`) is put in its rule's
 //!   queue, and goes to divert(4) and not to pfsync when a `divert-packet` rule says so (923); a
-//!   `dup-to` copies it, once, before it waits (924). Two packets that the C holds back are not:
-//!   the one that `route-to` sends on from the interface it came in by, which pfsync would send
-//!   by the routing table instead (953); and one to be forwarded that no IPsec brought where
-//!   `net.inet.ip.forwarding` is 2, which pfsync would send in clear, past the check that refuses
-//!   it (954).
+//!   `dup-to` copies it, once, before it waits (924). Three packets that the C holds back are not,
+//!   and pfsync tells of their states at once: the one that `route-to` sends on from the interface
+//!   it came in by, which pfsync would send by the routing table instead (953); one to be
+//!   forwarded that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send
+//!   in clear, past the check that refuses it (954); and one on enc(4), whose SA is found already
+//!   and which pfsync would send by a new look at the policies, in clear when `nat-to` left it no
+//!   flow (961).
 //! - The C's `NCARP` arm waits for carp(4), which is not configured.
 //!
 //! ## Redesign
@@ -110,6 +112,7 @@ use hal::mem::pool::{PoolArc, ThinArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use sysdefs::base::endian::ntohl;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
+use sysdefs::net::if_::IFT_ENC;
 #[cfg(feature = "pflog")]
 use sysdefs::net::pfvar::PF_LOG_ALL;
 use sysdefs::net::pfvar::{
@@ -134,7 +137,7 @@ use crate::base::log::{LOG_ERR, LOG_NOTICE};
 #[cfg(feature = "pflog")]
 use crate::net::if_pflog::pflog_packet;
 #[cfg(feature = "pfsync")]
-use crate::net::if_pfsync::{pfsync_defer, pfsync_update_state};
+use crate::net::if_pfsync::{pfsync_defer, pfsync_tell, pfsync_update_state};
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
     M_FLOWID, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PACKET_TAG_PF_REASSEMBLED, PF_TAG_DIVERTED,
@@ -749,13 +752,16 @@ fn is_advert(pd: &PfPdesc<'_>) -> bool {
     i32::from(pd.virtual_proto) == IPPROTO_ICMPV6 && pd.ld8(PfLoc::Hdr(0)) == ND_NEIGHBOR_ADVERT
 }
 
-/// Whether the packet `pd`, the first one of its state, may wait until pfsync(4)'s peers know the
-/// state, `routed` when it is [`pf_route`] that sends it. Two may not, which the C lets wait: one
-/// that pf itself is sending, since pfsync would send it by the routing table and not where its
-/// rule says (docs/OPENBSD_BUGS.md, 953); and one that comes to be forwarded in clear where this
-/// host forwards nothing but what IPsec brought, since the test for that is behind this one
-/// (954): it goes back to its caller, who refuses it, or sends it at once if it leaves by IPsec.
-fn may_wait(pd: &PfPdesc<'_>, fwdir: u8, routed: bool) -> bool {
+/// Whether the packet `pd`, the first one of its state, on its way out by `ifp`, may wait until
+/// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. Three may
+/// not, which the C lets wait (docs/OPENBSD_BUGS.md):
+/// - one that pf itself is sending, since pfsync would send it by the routing table and not where
+///   its rule says (953);
+/// - one that comes to be forwarded in clear where this host forwards nothing but what IPsec
+///   brought, since the test for that is behind this one: its caller refuses it (954);
+/// - one on enc(4): its caller has its SA, and pfsync, which has not, would send it by whatever
+///   policy its addresses have now, or by none, in clear (961).
+fn may_wait(pd: &PfPdesc<'_>, ifp: &Ifnet, fwdir: u8, routed: bool) -> bool {
     let forwarding = if pd.af == AF_INET {
         &ip_forwarding
     } else {
@@ -763,7 +769,7 @@ fn may_wait(pd: &PfPdesc<'_>, fwdir: u8, routed: bool) -> bool {
     };
     let ipsec_only = fwdir == PF_FWD && forwarding.load(Ordering::Relaxed) == 2;
     let of_ipsec = |m: &MbufBox| m.m_pkthdr().ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
-    !routed && (!ipsec_only || pd.m.as_ref().is_some_and(of_ipsec))
+    !routed && ifp.if_type.get() != IFT_ENC && (!ipsec_only || pd.m.as_ref().is_some_and(of_ipsec))
 }
 
 /// The packet `pd` that passes sent where its state says, if it says so, or left in `pd`; one that
@@ -904,8 +910,12 @@ fn verdict<G: ProcGlue, I: PfInp>(
             PF_DROP
         }
         action => {
-            let waits = action == PF_DEFER && may_wait(pd, fwdir, routed);
+            let waits = action == PF_DEFER && may_wait(pd, ifp, fwdir, routed);
             if let Some(st) = &j.st {
+                #[cfg(feature = "pfsync")]
+                if action == PF_DEFER && !waits {
+                    pfsync_tell(st);
+                }
                 send_on::<G, I>(pd, st, waits, net);
             }
             if action == PF_DEFER { PF_PASS } else { action }
@@ -2365,8 +2375,9 @@ mod whole {
             ],
         );
         let far = [10, 9, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        g.sync.soon();
         assert!(taken(g.n.test(PF_IN, &udp(&HOST, PA, &far, PB))));
-        assert!(g.sync.waiting().is_empty());
+        assert!(g.sync.waiting().is_empty() && g.sync.soon());
         let sent = g.n.wire.take();
         assert_eq!((sent.len(), &sent[0].1[4..8]), (1, &[10, 7, 0, 9][..]));
         assert_eq!(listed().len(), 2);
@@ -2398,12 +2409,52 @@ mod whole {
                 if ipsec {
                     m.m_pkthdr().ph_tagsset.set(PACKET_TAG_IPSEC_IN_DONE);
                 }
+                g.sync.soon();
                 let v = g.n.give(fwdir, m);
+                assert!(g.sync.soon());
                 assert_eq!((v.0, v.1.is_none()), (PF_PASS, waits));
                 assert_eq!(g.sync.waiting().len(), usize::from(waits));
                 g.release();
             }
             sysctl.store(was, Ordering::Relaxed);
+        }
+        assert_eq!(listed().len(), 8);
+    }
+
+    /// A packet on enc(4) does not wait, this host's or one it forwards: its caller has the SA that
+    /// protects it, and pfsync would look for another by the source that `nat-to` gave it, and
+    /// send it in clear for want of one (docs/OPENBSD_BUGS.md, 961). pfsync tells of its state.
+    #[cfg(feature = "pfsync")]
+    #[test]
+    fn a_packet_on_enc_does_not_wait() {
+        let g = Deferring::new();
+        let was = g.n.ifp.if_type.get();
+        let nat = keep(way(pass(), PF_OUT)).nat([10, 10, 10, 1], 0);
+        load(b"", &[keep(pass()), nat.with(|w| w.af = AF_INET)]);
+        let mut port = PA;
+        for (type_, waits) in [(IFT_ENC, false), (was, true)] {
+            g.n.ifp.if_type.set(type_);
+            for (a, b) in [(&US, &HOST), (&US6, &HOST6)] {
+                for fwdir in [PF_OUT, PF_FWD] {
+                    port += 1;
+                    g.sync.soon();
+                    let v = g.n.test(fwdir, &udp(a, port, b, PB));
+                    assert_eq!((v.0, v.1.is_none()), (PF_PASS, waits));
+                    assert_eq!(g.sync.waiting().len(), usize::from(waits));
+                    let st = listed().pop().unwrap();
+                    assert!(g.sync.tells(&st) && g.sync.soon());
+                    if let Some(m) = &v.1 {
+                        // Its caller's, for the SA it has: as pf changed it, and not pf's own.
+                        assert_eq!(m.m_pkthdr().pf.flags.get() & PF_TAG_GENERATED, 0);
+                        if af_of(a) == AF_INET {
+                            assert_eq!(m.data()[12..16], [10, 10, 10, 1]);
+                        }
+                    }
+                    assert!(g.n.wire.take().is_empty());
+                    drop((v, st));
+                    g.release();
+                }
+            }
         }
         assert_eq!(listed().len(), 8);
     }

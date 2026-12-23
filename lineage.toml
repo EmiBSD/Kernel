@@ -18164,7 +18164,7 @@ rust = "sys/kernel/net/pf/pf_test.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869 and 945 fixed"
+notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869, 923, 924, 945, 953, 954 and 961 fixed"
 
 [[module]]
 rust = "sys/kernel/net/pf/route.rs"

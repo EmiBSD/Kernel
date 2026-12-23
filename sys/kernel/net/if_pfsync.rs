@@ -2286,11 +2286,16 @@ fn pfsync_slice_enter(
     sc: &'static Pfsync,
     st: &PfState,
 ) -> (&'static PfsyncSlice, SliceGuard<'static>) {
+    let s = pfsync_slice(sc, st);
+    (s, s.s_mtx.lock())
+}
+
+/// The slice of the state `st`.
+fn pfsync_slice(sc: &'static Pfsync, st: &PfState) -> &'static PfsyncSlice {
     let Some(key) = st.key[PF_SK_WIRE].get() else {
         kpanic(format_args!("pfsync_slice_enter: a state with no key"));
     };
-    let s = &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES];
-    (s, s.s_mtx.lock())
+    &sc.sc_slices[usize::from(key.hash) % PFSYNC_NSLICES]
 }
 
 /// `panic(9)`: a hook found the state on a queue it cannot be on.
@@ -2578,6 +2583,17 @@ pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 
     pfsync_slice_sched(s);
     Ok(())
+}
+
+/// The peers are told of the new state `st` as soon as they can be, not within the second that a
+/// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
+/// pf must not leave here, and an answer to it may come back through a peer. In the C such a
+/// packet waits (docs/OPENBSD_BUGS.md, 953, 954 and 961).
+pub fn pfsync_tell(st: &PfState) {
+    let section = smr::read();
+    if let Some(e) = PFSYNCIF.load(&section) {
+        pfsync_slice_sched(pfsync_slice(e.get().sc, st));
+    }
 }
 
 /// The slice's oldest deferral, taken off it and off its state, to which it still refers.
@@ -3019,6 +3035,12 @@ pub(crate) mod tests {
         /// A peer has the state: its packet, if one waits, goes.
         pub(crate) fn acked(&self, st: &PfStateRef) {
             net_locked(|net| pfsync_deferred(self.0, st, net));
+        }
+
+        /// Whether a slice was to be sent at once; none is now.
+        pub(crate) fn soon(&self) -> bool {
+            let off = |s: &'static PfsyncSlice| task_del(s.softnet(), &s.s_task);
+            self.0.sc_slices.iter().filter(|s| off(s)).count() != 0
         }
 
         /// Whether the change of `st` is to be told.
