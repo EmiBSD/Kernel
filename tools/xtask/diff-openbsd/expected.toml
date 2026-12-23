@@ -24,6 +24,14 @@ reason = """unported: the same gap as syscalls/probes#6 (option FIFO): mkfifo(2)
 pledge(2) with "dpath" on both, and gets EOPNOTSUPP here"""
 
 [[difference]]
+step = "syscalls/pledge#6"
+cmd = "difftest syscalls pledgeold 2>&1"
+reason = """a bug of OpenBSD's pledge(2), fixed here (decision 71, the user, 2026-12-23; \
+docs/OPENBSD_BUGS.md, row 1000): a thread asleep in recvmsg(2) when its process pledges for the \
+first time is held to the promises of the process, "error" among them, where OpenBSD holds it to \
+none and kills the process"""
+
+[[difference]]
 step = "syscalls/probes#16"
 cmd = "difftest syscalls ostype"
 reason = """branding: kern.ostype is EmiBSD (the user's decision of 2026-10-03; \

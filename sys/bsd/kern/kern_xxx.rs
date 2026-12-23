@@ -247,7 +247,7 @@ mod tests {
         if let Some(promises) = promises {
             pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
-            p.p_pledge.set(promises);
+            p.p_pledge.set(Some(promises));
         }
         p
     }

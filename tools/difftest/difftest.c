@@ -6516,9 +6516,10 @@ pl_paths(void)
 /*
  * A thread already asleep in recvmsg(2) when the process pledges for the
  * first time, and is then sent a file. Its call began with no promises, and
- * that is what its checks go by: with a path promise the call goes on and
- * is refused; without one pledge(2) stops the threads to give the unveils
- * back, which makes the call begin again, with the promises. The control is
+ * that is what OpenBSD's checks go by: with a path promise the call goes on
+ * and is refused, whatever was promised (`pledgeold`: here it is held to the
+ * process's promises); without one pledge(2) stops the threads to give the
+ * unveils back, which makes the call begin again, with them. The control is
  * the same thread, whose call begins after the pledge(2). Nothing is printed
  * until the thread is done, since a kill would race with it.
  */
@@ -6596,6 +6597,29 @@ t_pledgefifo(void)
 	unlink("fifo");
 }
 
+/*
+ * The calls older than the first pledge(2) that it covers, a section of their
+ * own: OpenBSD kills the process, and does not hear "error" either
+ * (docs/OPENBSD_BUGS.md, 1000).
+ */
+static void
+t_pledgeold(void)
+{
+	int fd;
+
+	section("pledgeold");
+	if ((fd = open("file", O_WRONLY | O_CREAT | O_TRUNC, 0644)) == -1)
+		printf("file: -1 %s\n", ename(errno));
+	close(fd);
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd recvfd",
+	    pl_first);
+	pl_case("a first pledge under recvmsg",
+	    "stdio rpath sendfd recvfd error", pl_first);
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd error",
+	    pl_first);
+	unlink("file");
+}
+
 static void
 t_pledge(void)
 {
@@ -6663,7 +6687,7 @@ t_pledge(void)
 	pl_rights();
 	pl_ioctls();
 	pl_paths();
-	pl_case("a first pledge under recvmsg", "stdio rpath sendfd recvfd",
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd",
 	    pl_first);
 	pl_case("a first pledge under recvmsg", "stdio sendfd recvfd",
 	    pl_first);
@@ -6710,6 +6734,7 @@ static const struct {
 	{ "realcore", t_realcore },
 	{ "pledge", t_pledge },
 	{ "pledgefifo", t_pledgefifo },
+	{ "pledgeold", t_pledgeold },
 };
 
 /*

@@ -247,10 +247,10 @@ use crate::file::descrip::{
     FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
 };
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
-use crate::proc::pledge::pledge_fail;
+use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
-    I16Word, I64Word, PID_MAX, PS_EXITING, PS_PLEDGE, ProcGlue, Process, ProcessRef, Thread,
-    U16Word, U32Word, UsizeWord, prfind,
+    I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
+    UsizeWord, prfind,
 };
 use crate::time::clock::{self, Timespec};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -1858,9 +1858,7 @@ impl<G: ProcGlue> Filter<G> for ProcFilter {
             let Some(cp) = cp else {
                 kpanic(format_args!("filt_procattach: no curproc"));
             };
-            if cp.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0
-                && cp.p_pledge.get() & PLEDGE_PROC == 0
-            {
+            if pledged(cp).is_some_and(|pledge| pledge & PLEDGE_PROC == 0) {
                 return Err(pledge_fail(cp, Errno::EPERM, PLEDGE_PROC));
             }
             Ok(())
@@ -4956,6 +4954,15 @@ pub(crate) mod tests {
         };
         assert_eq!(watch(21, PLEDGE_STDIO), Err(Errno::ENOSYS));
         assert_eq!(watch(21, PLEDGE_PROC), Err(Errno::ESRCH));
+        // A call older than the first pledge(2) has no copy of the promises: the process's
+        // hold it (docs/OPENBSD_BUGS.md 1000).
+        for (promises, met) in [(PLEDGE_STDIO, Errno::ENOSYS), (PLEDGE_PROC, Errno::ESRCH)] {
+            let r = crate::testutil::with_pledge(p, promises, || {
+                p.p_pledge.set(None);
+                reg(p, &kq, ev_set(21, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0))
+            });
+            assert_eq!(r, Err(met));
+        }
         Kg::set_curproc(None);
         kqueue_purge(Some(p), &kq);
     }

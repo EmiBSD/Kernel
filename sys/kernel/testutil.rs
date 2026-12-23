@@ -1599,7 +1599,7 @@ pub fn with_pledge<G: ProcGlue, R>(p: &Thread<G>, promises: u64, f: impl FnOnce(
     let flags = pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
     let of_process = pr.ps_pledge.swap(promises, Ordering::Relaxed);
     let of_thread = p.p_pledge.get();
-    p.p_pledge.set(promises);
+    p.p_pledge.set(Some(promises));
 
     let r = f();
 

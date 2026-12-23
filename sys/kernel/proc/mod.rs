@@ -263,6 +263,7 @@ use crate::fs::subr::vrele;
 use crate::fs::vnode::REVOKEALL;
 use crate::fs::vops::vop_revoke;
 use crate::proc::cred::{CredRef, Ucred};
+use crate::proc::pledge::PledgeWord;
 use crate::proc::resource::{LimitCache, PlimitRef, Rusage, TimespecWord, Tusage};
 use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
@@ -2285,7 +2286,7 @@ pub struct Thread<G: ProcGlue> {
     /// `p_pledge_syscall`.
     pub p_pledge_syscall: I32Word,
     /// \[o\] `p_pledge`.
-    pub p_pledge: U64Word,
+    pub p_pledge: PledgeWord,
     /// `p_prof_addr`.
     pub p_prof_addr: U64Word,
     /// `p_prof_ticks`.
@@ -2373,7 +2374,7 @@ impl<G: ProcGlue> Thread<G> {
             p_usrpri: U8Word::new(0),
             p_estcpu: U32Word::new(0),
             p_pledge_syscall: I32Word::new(0),
-            p_pledge: U64Word::new(0),
+            p_pledge: PledgeWord::new(),
             p_prof_addr: U64Word::new(0),
             p_prof_ticks: U64Word::new(0),
             p_oldmask: U32Word::new(0),

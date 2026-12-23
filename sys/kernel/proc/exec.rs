@@ -1124,12 +1124,12 @@ fn reset_process<P: ProcGlue>(
 
     if pr.ps_flags.load(Ordering::Relaxed) & PS_EXECPLEDGE != 0 {
         let pledge = pr.ps_execpledge.get();
-        p.p_pledge.set(pledge);
+        p.p_pledge.set(Some(pledge));
         pr.ps_pledge.store(pledge, Ordering::Relaxed);
         pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
     } else {
         pr.ps_flags.fetch_and(!PS_PLEDGE, Ordering::Relaxed);
-        p.p_pledge.set(0);
+        p.p_pledge.set(None);
         pr.ps_pledge.store(0, Ordering::Relaxed);
         // Clear our unveil paths out so the child starts afresh
         unveil_destroy(pr);
@@ -2099,7 +2099,7 @@ mod tests {
         pr.ps_iflags.set(PSI_NOBTCFI | PSI_PROFILE | PSI_WXNEEDED);
         pr.ps_sigcookie.set(0);
         pr.ps_pledge.store(PLEDGE_EXEC, Ordering::Relaxed);
-        fx.p.p_pledge.set(PLEDGE_EXEC);
+        fx.p.p_pledge.set(Some(PLEDGE_EXEC));
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_SUGIDEXEC, Ordering::Relaxed);
         testfs::unveil(fx.p, b"/f", b"x");
@@ -2131,7 +2131,7 @@ mod tests {
         assert_eq!(flags & (PS_EXEC | PS_PLEDGE | PS_SUGIDEXEC), PS_EXEC);
         assert_eq!(
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
-            (0, 0)
+            (None, 0)
         );
         assert!(!pr.ps_uvdone.get() && !pr.ps_uvactive.get());
         let root = testfs::vnode_of(testfs::ROOT).unwrap();
@@ -2148,7 +2148,7 @@ mod tests {
         assert_eq!(testfs::usecounts()[F], counts[F] + 1);
         assert_eq!(
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
-            (execpromises, execpromises)
+            (Some(execpromises), execpromises)
         );
         assert!(pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0);
         assert!(pr.ps_uvdone.get() && pr.ps_uvactive.get());

@@ -1453,7 +1453,7 @@ mod tests {
         pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
         pr.ps_pledge
             .store(promises | PLEDGE_ERROR, Ordering::Relaxed);
-        p.p_pledge.set(promises | PLEDGE_ERROR);
+        p.p_pledge.set(Some(promises | PLEDGE_ERROR));
         p
     }
 

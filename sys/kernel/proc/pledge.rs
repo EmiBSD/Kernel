@@ -48,10 +48,11 @@
 //! under the "error" promise.
 //!
 //! ## Deviations
-//! - A bug of the C is kept, since programs would see its mending (`docs/OPENBSD_BUGS.md`
-//!   1000): a thread asleep in a system call while a sibling makes the process's first
-//!   `pledge(2)` has no copy of the promises, so a narrow check it meets later in that call
-//!   kills a process that keeps them.
+//! - A bug of the C is fixed (`docs/OPENBSD_BUGS.md` 1000, the user's decision 71): a thread
+//!   asleep in a system call while a sibling makes the process's first `pledge(2)` has no copy
+//!   of the promises, and the C reads that as no promise at all: a narrow check that it meets
+//!   later in the call kills a process that keeps them. Here such a thread is held to the
+//!   promises of the process.
 //! - `KTRACE` is not configured: nothing is traced of the promises nor of a violation.
 //! - The devices this kernel does not configure have no class in [`pledge_ioctl`], as the C
 //!   built with a count of zero: `NVIDEO`, `NDRM`, `NVMM` and `NPSP`. The promises exist.
@@ -78,6 +79,8 @@
 //!   `EINVAL` (LZ skipped it). Its buffer is a typed `malloc(9)` block, freed by its drop.
 //! - `sys_pledge` decides and stores under one hold of `ps_mtx` (`restrict`), and answers
 //!   there whether the unveils are to go.
+//! - A thread's copy of the promises is a [`PledgeWord`], none or some: the C's 0 is both the
+//!   thread that has none yet and the one that may do nothing (`pledge("")`).
 //! - A violation needs the thread pinned, for the signal: [`pledge_fail`] pins through the
 //!   glue and [`pledge_fail_pinned`] is for a caller that holds the pin. A glue that cannot
 //!   pin its threads panics: the kill is never skipped.
@@ -155,7 +158,8 @@ use super::acct::APLEDGE;
 use super::cred::groupmember;
 use super::exec::M_TEMP;
 use super::{
-    PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread,
+    BoolWord, PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND,
+    Thread, U64Word,
 };
 use crate::assert::kpanic;
 use crate::base::prf::Str;
@@ -587,11 +591,57 @@ static PLEDGE_SYSCALLS: [u64; SYS_MAXSYSCALL] = {
     table
 };
 
-/// The promises of `p` when its process is pledged, `None` when there is nothing to check.
-/// They are those of the system call it is in (`p_pledge`), not the process's of this moment.
+/// `p_pledge`: a thread's own copy of its process's promises, taken at every system call that
+/// they cover. `None` until the first one since the process pledged, which a copy of no promise
+/// at all is not. Only the thread itself writes and reads it (\[o\]), and its parent before it
+/// runs.
+#[derive(Debug, Default)]
+pub struct PledgeWord {
+    promises: U64Word,
+    taken: BoolWord,
+}
+
+impl PledgeWord {
+    /// No copy yet.
+    pub const fn new() -> Self {
+        Self {
+            promises: U64Word::new(0),
+            taken: BoolWord::new(false),
+        }
+    }
+
+    /// The promises copied, if any were.
+    #[inline]
+    pub fn get(&self) -> Option<u64> {
+        self.taken.get().then(|| self.promises.get())
+    }
+
+    /// Copies `promises`, or forgets the copy.
+    #[inline]
+    pub fn set(&self, promises: Option<u64>) {
+        self.promises.set(promises.unwrap_or(0));
+        self.taken.set(promises.is_some());
+    }
+}
+
+/// The promises that hold `p` when its process is pledged, `None` when there is nothing to
+/// check. They are those of the system call it is in (`p_pledge`), not the process's of this
+/// moment, unless the call is older than any promise: then the process's are all there is.
 #[inline]
-fn pledged<G: ProcGlue>(p: &Thread<G>) -> Option<u64> {
-    (p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0).then(|| p.p_pledge.get())
+pub(crate) fn pledged<G: ProcGlue>(p: &Thread<G>) -> Option<u64> {
+    let pr = p.process();
+    if pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE == 0 {
+        return None;
+    }
+    Some(p.p_pledge.get().unwrap_or_else(|| in_force(pr)))
+}
+
+/// The promises of the process `pr`, whose `PS_PLEDGE` the caller saw: `restrict` stores them
+/// and then the flag under `ps_mtx`, so whoever saw the flag finds them here.
+#[cold]
+fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
+    let _g = pr.ps_mtx.lock();
+    pr.ps_pledge.load(Ordering::Relaxed)
 }
 
 /// `parsepledges`: the flags of the promises at the user address `promises`; `EINVAL` for a
@@ -717,9 +767,14 @@ pub fn pledge_syscall<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<(), (Errn
     }
 
     // The checks are per thread: a sibling's pledge(2) counts from the next system call.
-    let pledge = p.process().ps_pledge.load(Ordering::Relaxed);
-    p.p_pledge.set(pledge);
-    if pledge & covers != 0 {
+    let pr = p.process();
+    let covered = |pledge: u64| {
+        p.p_pledge.set(Some(pledge));
+        pledge & covers != 0
+    };
+    // Refused only by what `in_force` says: with no lock, the flag of the first pledge(2) can
+    // be seen before its promises.
+    if covered(pr.ps_pledge.load(Ordering::Relaxed)) || covered(in_force(pr)) {
         return Ok(());
     }
     Err((Errno::EPERM, covers))
@@ -730,13 +785,18 @@ pub fn pledge_syscall<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<(), (Errn
 /// answer "error"; `panic(9)` for a glue that cannot, since the process must not go on.
 #[cold]
 pub fn pledge_fail<G: ProcGlue>(p: &Thread<G>, error: Errno, code: u64) -> Errno {
-    if p.p_pledge.get() & PLEDGE_ERROR != 0 {
+    if promised_error(p) {
         return Errno::ENOSYS;
     }
     match G::thread_pin(p) {
         Some(p) => pledge_fail_pinned(p, error, code),
         None => kpanic(format_args!("pledge_fail: the glue pins no thread")),
     }
+}
+
+/// Whether the process of `p` asked, with "error", for an error instead of the kill.
+fn promised_error<G: ProcGlue>(p: &Thread<G>) -> bool {
+    pledged(p).is_some_and(|pledge| pledge & PLEDGE_ERROR != 0)
 }
 
 /// `pledge_fail` over the pinned thread. With "error" the answer is `ENOSYS` and nothing more
@@ -752,7 +812,7 @@ pub fn pledge_fail_pinned<G: ProcGlue>(p: Pin<&Thread<G>>, error: Errno, code: u
         .map_or(&b""[..], |&(_, name)| name);
     // KTRACE: not configured.
 
-    if p.p_pledge.get() & PLEDGE_ERROR != 0 {
+    if promised_error(&p) {
         return Errno::ENOSYS;
     }
 
@@ -810,11 +870,12 @@ pub fn pledge_namei<G: ProcGlue>(
     ni: &mut Nameidata<'_, G>,
     path: &[u8],
 ) -> Result<(), Errno> {
-    let flags = p.process().ps_flags.load(Ordering::Relaxed);
-    if flags & PS_PLEDGE == 0 || flags & PS_COREDUMP != 0 {
+    let Some(ple) = pledged(p) else {
+        return Ok(());
+    };
+    if p.process().ps_flags.load(Ordering::Relaxed) & PS_COREDUMP != 0 {
         return Ok(());
     }
-    let ple = p.p_pledge.get();
     let nip = ni.ni_pledge;
 
     if nip == 0 {
@@ -1543,7 +1604,7 @@ mod tests {
             let pr = self.process();
             pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
-            self.p.p_pledge.set(promises);
+            self.p.p_pledge.set(Some(promises));
             self
         }
 
@@ -1553,7 +1614,7 @@ mod tests {
             self.process().ps_flags.fetch_and(!gone, Ordering::Relaxed);
             self.process().ps_pledge.store(0, Ordering::Relaxed);
             self.process().ps_execpledge.set(0);
-            self.p.p_pledge.set(0);
+            self.p.p_pledge.set(None);
             self
         }
 
@@ -2044,9 +2105,13 @@ mod tests {
             .ps_pledge
             .store(PLEDGE_STDIO | PLEDGE_RPATH, Ordering::Relaxed);
         assert_eq!(pledge_syscall(w.p, SYS_exit), Ok(()));
-        assert_eq!(w.p.p_pledge.get(), PLEDGE_STDIO, "not read for this one");
+        assert_eq!(
+            w.p.p_pledge.get(),
+            Some(PLEDGE_STDIO),
+            "not read for this one"
+        );
         assert_eq!(pledge_syscall(w.p, SYS_open), Ok(()));
-        assert_eq!(w.p.p_pledge.get(), PLEDGE_STDIO | PLEDGE_RPATH);
+        assert_eq!(w.p.p_pledge.get(), Some(PLEDGE_STDIO | PLEDGE_RPATH));
 
         let covers = |code: i32| PLEDGE_SYSCALLS[code as usize];
         assert_eq!(covers(SYS_kbind), PLEDGE_ALWAYS);
@@ -2128,7 +2193,11 @@ mod tests {
         assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), bit);
         assert_eq!(pr.ps_acflag.get(), 1 | APLEDGE);
         assert_eq!(pr.ps_pledge.load(Ordering::Relaxed), 0);
-        assert_eq!(p.p_pledge.get(), PLEDGE_STDIO, "the call's own are kept");
+        assert_eq!(
+            p.p_pledge.get(),
+            Some(PLEDGE_STDIO),
+            "the call's own are kept"
+        );
         // What still runs of the process on its way out may do nothing.
         assert!(pledge_syscall(p, SYS_write).is_err());
         assert_eq!(pledge_syscall(p, SYS_exit), Ok(()));
@@ -2181,22 +2250,128 @@ mod tests {
         let _ = pledge_flock(p);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1000, kept: a thread that entered its call before the process
-    /// had any promise has none for the checks that come later in it.
+    /// `docs/OPENBSD_BUGS.md` 1000, fixed: a thread that entered its call before the process
+    /// had any promise is held to the process's by the checks that come later in it, to all of
+    /// them and to nothing more.
     #[test]
-    fn a_call_older_than_the_first_pledge_has_no_promises() {
-        let w = World::new();
+    fn a_call_older_than_the_first_pledge_is_held_to_it() {
+        let (_m, w) = (memory(), World::new());
         let sock = file(&w, DTYPE_SOCKET);
-        // Not even "error" is among them.
-        for promises in [PLEDGE_USERSET & !PLEDGE_ERROR, PLEDGE_USERSET] {
-            w.pledged(promises);
-            w.p.p_pledge.set(0);
-            assert_eq!(
-                w.ask(|p| pledge_recvfd(p, &sock)),
-                Killed(Errno::EPERM, "recvfd")
-            );
+        let killed = Killed(Errno::EPERM, "recvfd");
+        let spared = Refused(Errno::ENOSYS);
+        // `pledge(2)` itself, as a sibling makes it: the thread is told nothing.
+        let first = |promises: &str| {
+            assert_eq!(pledge(w.unpledged().p, Some(promises), None), Ok(()));
+            assert_eq!(w.p.p_pledge.get(), None);
+        };
+        for (promises, met) in [
+            ("stdio recvfd", Allowed),
+            ("stdio recvfd error", Allowed),
+            ("stdio rpath", killed),
+            ("stdio rpath error", spared),
+            // No promise at all is a promise too.
+            ("", killed),
+            ("error", spared),
+        ] {
+            first(promises);
+            assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), met, "{promises:?}");
         }
+
+        // A lookup, whose check reads the promises itself.
+        first("stdio rpath");
+        assert_eq!(w.look("/f", PLEDGE_RPATH, false).0, Allowed);
+        assert_eq!(
+            w.look("/f", PLEDGE_RPATH | PLEDGE_WPATH, false).0,
+            Killed(Errno::EPERM, "wpath")
+        );
+        first("");
+        assert_eq!(
+            w.look("/f", PLEDGE_RPATH, false).0,
+            Killed(Errno::EPERM, "rpath")
+        );
+
+        // A second pledge(2) meanwhile: it has no older copy to keep, so the new ones hold it.
+        first("stdio recvfd");
+        assert_eq!(pledge(w.p, Some("stdio"), None), Ok(()));
+        assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), killed);
+
+        // A call that no promise is asked for brings no copy, the next one does.
+        first("stdio recvfd");
+        assert_eq!(
+            w.call(SYS_kbind, |p| pledge_recvfd(p, &sock)),
+            Allowed,
+            "still the process's"
+        );
+        assert_eq!(w.p.p_pledge.get(), None);
         assert_eq!(w.call(SYS_recvmsg, |p| pledge_recvfd(p, &sock)), Allowed);
+        assert_eq!(w.p.p_pledge.get(), Some(PLEDGE_STDIO | PLEDGE_RECVFD));
+        first("error");
+        assert_eq!(w.call(-1, |_| Ok(())), spared);
+    }
+
+    /// A thread that has a copy keeps it until its next call, as in the C, whatever the process
+    /// promises meanwhile; and a copy of no promise is one.
+    #[test]
+    fn a_copy_of_the_promises_lasts_until_the_next_call() {
+        let (_m, w) = (memory(), World::new());
+        let sock = file(&w, DTYPE_SOCKET);
+        let killed = Killed(Errno::EPERM, "recvfd");
+        w.pledged(PLEDGE_STDIO | PLEDGE_RECVFD);
+        assert_eq!(pledge(w.p, Some("stdio"), None), Ok(()));
+        assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), Allowed);
+        assert_eq!(w.call(SYS_recvmsg, |p| pledge_recvfd(p, &sock)), killed);
+
+        w.pledged(PLEDGE_STDIO | PLEDGE_RECVFD);
+        w.p.p_pledge.set(Some(0));
+        assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), killed);
+    }
+
+    /// The flag of the first `pledge(2)` is never met without its promises: not by a check of a
+    /// call older than it, nor by the prologue of the next call.
+    #[test]
+    fn the_first_pledge_is_seen_whole() {
+        const ROUNDS: u32 = 20_000;
+        let w = World::new();
+        let pr = w.process();
+        let promises = PLEDGE_STDIO | PLEDGE_RPATH;
+        let turn: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(0)));
+        let wait_for = |at: u32| {
+            let mut turns = 0u32;
+            while turn.load(Ordering::Acquire) != at {
+                turns += 1;
+                if turns % 1024 == 0 {
+                    std::thread::yield_now();
+                }
+                core::hint::spin_loop();
+            }
+        };
+        let sibling = std::thread::spawn(move || {
+            for i in 0..ROUNDS {
+                wait_for(2 * i + 1);
+                assert_eq!(restrict(pr, Some(promises), None), Ok(false));
+                turn.store(2 * i + 2, Ordering::Release);
+            }
+        });
+        for i in 0..ROUNDS {
+            w.unpledged();
+            turn.store(2 * i + 1, Ordering::Release);
+            let mut turns = 0u32;
+            while pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE == 0 {
+                turns += 1;
+                if turns % 1024 == 0 {
+                    std::thread::yield_now();
+                }
+                core::hint::spin_loop();
+            }
+            if i % 2 == 0 {
+                assert_eq!(pledged(w.p), Some(promises));
+            } else {
+                assert_eq!(pledge_syscall(w.p, SYS_open), Ok(()));
+                assert_eq!(w.p.p_pledge.get(), Some(promises));
+            }
+            wait_for(2 * i + 2);
+        }
+        sibling.join().unwrap();
     }
 
     // The paths.
