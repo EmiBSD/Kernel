@@ -99,6 +99,9 @@
 //! - `quick` on an anchor's rule ends the evaluation when a `pass` or `block` rule matched
 //!   anywhere within the anchor, as pf.conf(5) has it. In the C one in an anchor inside it does
 //!   not (`docs/OPENBSD_BUGS.md` 934).
+//! - After a `match` rule with `af-to` the rules see the packet in its new family, of which
+//!   both its addresses are; the C asks for the family it came with and compares the new
+//!   destination as one of that (`docs/OPENBSD_BUGS.md` 935). pfctl(8) makes no such rule.
 //! - A reason to drop is counted once, when it is found. The C counts it again as it hands it
 //!   to its caller (`docs/OPENBSD_BUGS.md` 931).
 //! - A packet with no kif matches no rule and is dropped: the C reads through the null pointer.
@@ -502,7 +505,9 @@ fn skip_attribs(
         e.onrdomain >= 0 && (e.onrdomain == i32::from(pd.rdomain)) == (e.ifnot != 0),
         Miss::Skip(PF_SKIP_RDOM),
     )?;
-    unless(e.af != 0 && e.af != pd.af, Miss::Skip(PF_SKIP_AF))?;
+    // The packet as the rules before translated it, its family too (`docs/OPENBSD_BUGS.md`
+    // 935).
+    unless(e.af != 0 && e.af != pd.naf, Miss::Skip(PF_SKIP_AF))?;
     unless(
         e.proto != 0 && e.proto != pd.proto,
         Miss::Skip(PF_SKIP_PROTO),
@@ -522,8 +527,6 @@ fn skip_attribs(
         ),
         Miss::Skip(PF_SKIP_SRC_ADDR),
     )?;
-    // The destination is asked about in the family the packet came with, also after a
-    // `match .. af-to` gave it an address of the other, as the C (`docs/OPENBSD_BUGS.md` 935).
     let neg = e.dst.neg != 0;
     unless(
         pf_mismatchaw(
@@ -532,7 +535,7 @@ fn skip_attribs(
             &e.dst.addr,
             &r.dst,
             &pd.ndaddr,
-            pd.af,
+            pd.naf,
             neg,
             None,
             rtid,
