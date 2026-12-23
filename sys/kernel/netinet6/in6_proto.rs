@@ -1211,10 +1211,6 @@ mod tests {
         assert_eq!((dom.family(), dom.name()), (i32::from(AF_INET6), "inet6"));
         assert_eq!((dom.sasize(), dom.rtoffset(), dom.maxplen()), (28, 8, 128));
         assert!(dom.rights().is_none());
-        assert!(
-            !icmp6.legacy(),
-            "raw IPv6's, the kernel's: held by a witness"
-        );
         assert_eq!(dom.protocols().len(), SW6.len());
         for pr in [ip6 as &dyn Protocol<G>, icmp6, dest6, route6, frag6] {
             assert_eq!(pr.domain().family(), i32::from(AF_INET6));
@@ -1411,7 +1407,7 @@ mod tests {
             let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
             assert_eq!(row, (SOCK_RAW, number, flags));
             assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
-            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET6));
         }
     }

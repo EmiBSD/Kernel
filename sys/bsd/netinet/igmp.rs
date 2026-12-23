@@ -151,8 +151,8 @@ mod tests {
     use crate::netinet::igmp_var::IgmpstatCounters;
     use crate::netinet::in_::{IPPROTO_IGMP, InAddr, in_lookupmulti};
     use crate::sys::errno::Errno;
-    use crate::sys::protosw::PR_FASTHZ;
     use crate::sys::socket::AF_INET;
+    use kernel::net::proto::PR_FASTHZ;
 
     use crate::net::if_::tests::{ifq_dequeue, test_packet};
     use crate::net::if_ethersubr::ether_ioctl;

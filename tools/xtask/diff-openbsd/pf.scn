@@ -87,6 +87,7 @@ $[numbers] pfctl -sI -i lo0 -vv | grep -v Cleared
 $ pfctl -so | grep -c .
 $ pfctl -so | sed -n '1,25p'
 $ sysctl net.pflow | sed 's/=.*/=X/'
+$ netstat -s -p pflow
 $[numbers] sysctl kern.pfstatus | sed 's/[0-9a-f]\{16,\}/X/g'
 $ pfctl -x debug; echo rc=$?; pfctl -x err; echo rc=$?
 $ pfctl -sa | grep '^[A-Z][A-Z ]*:' | grep -v '^STATES:'

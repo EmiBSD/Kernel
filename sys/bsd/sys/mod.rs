@@ -39,8 +39,6 @@ pub mod disk;
 pub mod disklabel;
 #[forbid(unsafe_code)]
 pub mod dkio;
-#[forbid(unsafe_code)]
-pub mod domain;
 pub use sysdefs::base::endian;
 pub use sysdefs::base::errno;
 pub mod evcount;
@@ -87,7 +85,6 @@ pub use sysdefs::proc::pledge;
 pub mod poll;
 pub mod pool;
 pub mod proc;
-pub mod protosw;
 pub mod queue;
 pub use sysdefs::proc::reboot;
 pub mod refcnt;

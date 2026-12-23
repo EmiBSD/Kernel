@@ -1567,7 +1567,6 @@ mod tests {
     // has "error", so a violation answers `ENOSYS` instead of sending the (host) thread a
     // `SIGABRT`.
 
-    use std::boxed::Box;
     use std::{assert, assert_eq};
 
     use super::*;
@@ -1916,24 +1915,16 @@ mod tests {
         assert_eq!(pledge_sysctl(unp, &kproc, 1), Ok(()));
     }
 
-    use crate::sys::protosw::Protosw;
-
-    /// A protocol of `domain` (`pr_protocol` = `proto`), as `pledge_sockopt` sees it.
-    fn proto_of(domain: &'static crate::sys::domain::Domain, proto: i32) -> &'static Protosw {
-        Box::leak(Box::new(Protosw {
-            pr_protocol: proto as i16,
-            ..Protosw::new(domain)
-        }))
-    }
-
     #[test]
     fn ipv6_socket_options() {
-        use crate::netinet::in_::{IPPROTO_ICMPV6, IPPROTO_UDP};
+        use crate::kern::proc_glue::BsdProcGlue as G;
+        use crate::netinet::in_::IPPROTO_ICMPV6;
         use crate::netinet6::in6::{ICMP6_FILTER, IPV6_PKTINFO, IPV6_RECVHOPOPTS};
-        use crate::netinet6::in6_proto::INET6DOMAIN;
-        let raw6 = proto_of(&INET6DOMAIN, IPPROTO_ICMPV6);
-        let udp6 = proto_of(&INET6DOMAIN, IPPROTO_UDP);
-        let tcp6 = proto_of(&INET6DOMAIN, IPPROTO_TCP);
+        use kernel::net::proto::Protocol;
+        use kernel::netinet6::in6_proto::{Icmp6Protocol, Tcp6Protocol, Udp6Protocol};
+        let raw6: &dyn Protocol<G> = &Icmp6Protocol::<G>::NEW;
+        let udp6: &dyn Protocol<G> = &Udp6Protocol::<G>::NEW;
+        let tcp6: &dyn Protocol<G> = &Tcp6Protocol::<G>::NEW;
 
         // ping6's "stdio inet dns": what it may still set or get once pledged.
         let ping6 = pledged(PLEDGE_STDIO | PLEDGE_INET | PLEDGE_DNS);

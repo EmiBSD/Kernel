@@ -75,8 +75,8 @@
 //! [`m_data_add`], [`m_set_data`], [`m_ext_size`] and [`m_ext_buf`].
 //!
 //! ## Deviations
-//! - `struct pf_state_key *` and `struct inpcb *` in `struct pkthdr_pf` are words pf reads
-//!   and writes through the `Pf` bridge (`kernel::net::pf_hooks`, LZ: untyped pointers).
+//! - `struct pf_state_key *` and `struct inpcb *` in `struct pkthdr_pf` are the kernel's
+//!   counted words (`kernel::net::mbuf::PkthdrPf`; LZ: untyped pointers).
 //! - `MGET`, `MGETHDR` and `M_PREPEND` only assign the result of `m_get`, `m_gethdr` and
 //!   `m_prepend` to their argument; Rust callers write the assignment (LZ's).
 //! - A free of an mbuf that is in a link (not parked) is `panic(9)`: the C would leave its

@@ -36,12 +36,9 @@ pub use kernel::netinet6::{
 pub mod icmp6;
 pub mod in6;
 pub mod in6_pcb;
-#[forbid(unsafe_code)]
-pub mod in6_proto;
 pub mod in6_src;
 pub mod in6_var;
 pub mod ip6_input;
-pub mod ip6_output;
 pub mod ip6_var;
 pub mod mld6;
 pub mod nd6;

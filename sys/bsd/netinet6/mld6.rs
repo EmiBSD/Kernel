@@ -156,8 +156,8 @@ mod tests {
     use crate::sys::endian::htons;
     use crate::sys::errno::Errno;
     use crate::sys::mbuf::{M_LOOP, Mbuf, unpark};
-    use crate::sys::protosw::PR_FASTHZ;
     use crate::sys::systm::{net_lock, net_unlock};
+    use kernel::net::proto::PR_FASTHZ;
     use kernel::netinet6::icmp6::icmp6_init;
 
     /// `mld6_input(m, off)` under the net lock, as `icmp6_input` calls it.

@@ -2708,7 +2708,6 @@ mod tests {
             assert_eq!(i32::from(pr.protocol()), IPPROTO_TCP);
             assert_eq!(pr.flags(), flags);
             assert_eq!(pr.domain().family(), family);
-            assert!(!pr.legacy(), "a kernel protocol: so_lock by a witness");
             assert!(pr.has_ctloutput() && pr.has_sysctl() && pr.usrreqs().is_some());
             let mut len = 0;
             let mut r = SysctlReq {

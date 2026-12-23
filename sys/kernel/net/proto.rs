@@ -83,10 +83,9 @@
 //!   `soo_ioctl` calls `pru_control` unlocked); the mbufs are owned
 //!   ([`MbufBox`]) where the protocol disposes of them and borrowed where the caller keeps
 //!   them (the address of `connect`, `bind`, `send`).
-//! - `bsd`'s protocols implement the traits over their old tables (`bsd`'s `protosw` and
-//!   `pr_usrreqs` themselves, in `sys/kern/uipc_domain.rs`; the `Protocol` row of
-//!   `bridges.toml`) until each
-//!   moves: inet at N6.4-N6.6, route at N6.3b, pfkey with IPsec at N8.
+//! - Every protocol is the kernel's since N8.7 (pfsync's was the last of `bsd`'s), so a
+//!   protocol says nothing about how its sockets are locked: by a witness of `so_lock`
+//!   (`crate::net::socket`).
 
 use sysdefs::base::errno::Errno;
 use sysdefs::file::stat::Stat;
@@ -290,16 +289,6 @@ pub trait Protocol<G: ProcGlue>: Sync + 'static {
     /// `pr_usrreqs`: the user requests; `None` for an entry sockets cannot be made of
     /// (`socreate`'s `EPROTONOSUPPORT`).
     fn usrreqs(&self) -> Option<&'static dyn Usrreqs<G>>;
-    /// Whether the protocol's requests are `bsd`'s (its `struct protosw`'s impl; since N6.6b1
-    /// only pfkey's, `bsd`'s raw rows answering with the kernel's raw IP): they release and
-    /// take the socket lock again C-style (`pfkeyv2_send`), so the kernel holds a socket of the
-    /// protocol by a detached holding of `so_lock`, never a witness. A socket records it at
-    /// `soalloc` ([`Socket`]'s `legacy_lock`), for its life.
-    /// The kernel's own protocols answer `false`: their sockets are held by a witness of
-    /// `so_lock`, an internet one's under either holding of the net lock (D-1, N6.6a0).
-    fn legacy(&self) -> bool {
-        false
-    }
     /// `pr_ctlinput(cmd, sa, rdomain, arg)`: control input (from below), the argument by its
     /// family ([`CtlArg`]), the caller's proof of the net lock `net` (its callers hold it:
     /// ICMP's and ICMPv6's input, `pfctlinput`; TCP's control input locks sockets under it,

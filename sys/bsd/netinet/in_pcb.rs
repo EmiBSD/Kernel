@@ -618,6 +618,7 @@ pub(crate) mod tests {
     use crate::sys::mbuf::{M_DONTWAIT, MT_SONAME};
     use crate::sys::socket::{SO_REUSEPORT, SOCK_DGRAM};
     use crate::sys::socketvar::{SS_NOFDREF, soref};
+    use kernel::netinet::in_proto::UdpProtocol;
 
     /// The network setup, a `curproc` with credentials, sockets and control blocks.
     pub(crate) fn setup() -> (
@@ -662,22 +663,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A data-only UDP row of the internet domain for the adapters' tests, since the
-    /// kernel's UDP is the table's entry (N6.6b0, `kernel::netinet::in_proto::UdpProtocol`);
-    /// `kern_descrip`'s socket file too, whatever `INETSW` still holds. A raw row (`pr_rip`,
-    /// N6.6b1): its sockets are held by a witness, as every internet socket since raw IP
-    /// moved, so the socket layer keeps no C-style arm for an internet socket.
-    pub(crate) static UDP_ROW: crate::sys::protosw::Protosw = crate::sys::protosw::Protosw {
-        pr_type: SOCK_DGRAM as i16,
-        pr_protocol: IPPROTO_UDP as i16,
-        pr_flags: crate::sys::protosw::PR_ATOMIC | crate::sys::protosw::PR_ADDR,
-        pr_rip: true,
-        ..crate::sys::protosw::Protosw::new(&crate::netinet::in_proto::INETDOMAIN)
-    };
-
     /// A UDP socket with a control block in `table`.
     fn pcb(table: &'static Inpcbtable) -> &'static Inpcb {
-        let so = soalloc(&UDP_ROW, SOCK_DGRAM, M_WAIT).expect("socket");
+        let so = soalloc(&UdpProtocol::<BsdProcGlue>::NEW, SOCK_DGRAM, M_WAIT).expect("socket");
         in_pcballoc(so, table, M_WAIT).expect("in_pcballoc");
         sotoinpcb(so).expect("attached")
     }

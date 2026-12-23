@@ -204,15 +204,16 @@ pub(crate) mod tests {
     use crate::netinet::in_var::InAliasreq;
     use crate::netinet::in4_cksum::in4_cksum;
     use crate::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMPCOUNTERS, IcmpPkt, icmp_init};
-    use crate::netinet::ip_output::ip_output;
     use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters, mtod_ip, mtod_ip_store};
     use crate::sys::endian::htons;
     use crate::sys::errno::Errno;
     use crate::sys::mbuf::{M_DONTWAIT, m_data_add};
-    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN};
+    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN, unpark};
     use crate::sys::socket::AF_INET;
     use crate::sys::sockio::{SIOCAIFADDR, SIOCDIFADDR, SIOCSIFADDR};
     use crate::sys::systm::{net_lock, net_unlock};
+
+    use kernel::netinet::ip_output::ip_output;
 
     pub(crate) const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
@@ -504,7 +505,11 @@ pub(crate) mod tests {
         icp.set_icmp_id(htons(7));
         icp.set_icmp_seq(htons(1));
         m.m_pkthdr().csum_flags.set(M_ICMP_CSUM_OUT);
-        locked(|| ip_output(m, None, None, 0, None, None, 0)).expect("held by ARP");
+        locked(|| {
+            let lend = crate::net::if_::net_held("ip_output");
+            ip_output(unpark(m), None, None, 0, None, None, 0, lend.net())
+        })
+        .expect("held by ARP");
 
         let req = ifq_dequeue(ifp.if_snd()).expect("ARP request");
         let b = bytes(req);

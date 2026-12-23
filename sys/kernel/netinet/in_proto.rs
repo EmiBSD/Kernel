@@ -1047,16 +1047,14 @@ mod tests {
             (SOCK_RAW as i16, 240, PR_ATOMIC | PR_ADDR | PR_MPSYSCTL)
         );
         assert!(pfsync.has_sysctl() && pfsync.has_ctloutput());
-        assert!(pfsync.usrreqs().is_some() && !pfsync.legacy());
+        assert!(pfsync.usrreqs().is_some());
         assert_eq!(pfsync.domain().family(), i32::from(AF_INET));
 
         let dom = &InetDomain::<G>::NEW;
         assert_eq!((dom.family(), dom.name()), (i32::from(AF_INET), "inet"));
         assert_eq!((dom.sasize(), dom.rtoffset(), dom.maxplen()), (16, 4, 32));
         assert_eq!(dom.protocols().len(), SW.len());
-        // ICMP's and IGMP's sockets are raw IP's, the kernel's (N6.6b1): held by a witness.
-        assert!(!ip.legacy());
-        assert!(!icmp.legacy() && !igmp.legacy());
+        // ICMP's and IGMP's sockets are raw IP's, the kernel's (N6.6b1).
         assert!(icmp.usrreqs().is_some() && igmp.usrreqs().is_some());
         assert!(icmp.has_ctloutput() && igmp.has_ctloutput());
         assert_eq!(ip.domain().family(), i32::from(AF_INET));
@@ -1093,7 +1091,7 @@ mod tests {
             let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
             assert_eq!(row, (SOCK_RAW, number, flags));
             assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
-            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET));
         }
     }

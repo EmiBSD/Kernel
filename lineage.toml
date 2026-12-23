@@ -13071,12 +13071,6 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/net/mbuf.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet/in_proto.rs"
-lz = ["sys/netinet/in_proto.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet/ip_divert.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet/in_var.rs"
 lz = ["sys/netinet/in_var.rs"]
 status = "adapted"
@@ -13336,12 +13330,6 @@ native = ["IPSEC_IDS_FLOWS"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/netinet/ip_output.rs"
-lz = ["sys/netinet/ip_output.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_var.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/netinet/raw_ip.rs"]
-
-[[module]]
 rust = "sys/kernel/netinet/ip_spd.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_spd.rs"]
@@ -13465,12 +13453,6 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/lib/sysdefs/netinet6/in6.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/if_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet6/ip6_divert.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet6/in6_proto.rs"
-lz = ["sys/netinet6/in6_proto.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/dest6.rs", "sys/kernel/netinet6/route6.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet6/ip6_divert.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet6/in6_src.rs"
 lz = ["sys/netinet6/in6_src.rs"]
 status = "adapted"
@@ -13487,12 +13469,6 @@ rust = "sys/bsd/netinet6/ip6_input.rs"
 lz = ["sys/netinet6/ip6_input.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet6/raw_ip6.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/ip6_output.rs"
-lz = ["sys/netinet6/ip6_output.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/mld6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/netinet6/raw_ip6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet6/ip6_var.rs"
@@ -14859,11 +14835,6 @@ lz = ["sys/sys/dkio.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/sysdefs/dev/dkio.rs"]
 notes = "N7.1d: hal::sys::dkio re-exported. N7.4d: DIOCGPART re-exported too (sysdefs' partinfo; bsd's drivers keep sys/disklabel.rs's pointer form, the same size)"
-
-[[module]]
-rust = "sys/bsd/sys/domain.rs"
-lz = ["sys/sys/domain.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/endian.rs"
@@ -21162,12 +21133,6 @@ lz = ["sys/sys/proc.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/vm/map.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/sched/mod.rs", "sys/hal/cpu/thread.rs", "sys/kernel/file/event.rs"]
 notes = "M5-b1: session, pgrp, tusage, process and proc (the members the scheduler, the sleep queues and the kernel threads use; the sigio/ptrace/unveil/pinsyscall/vnode/ucred/filedesc/plimit/vmspace/sigacts members are opaque pointers or left out, each named in a comment), the S* states, P_*/PS_* flags with their %b strings, THREAD_PID_OFFSET, uidinfo, PID_MAX/TID_MASK/NO_PID, SESS_LEADER, FORK_*/EXIT_*/SINGLE_*, cond, cpuset, tu_enter/tu_leave; the function prototypes live with their .c files; M8: s_ttyvp/s_ttyp are Cell<*const Vnode>/Cell<*const Tty>, SESSHOLD/SESSRELE are sesshold/sessrele; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_prot.c (N4.2, replacing the *const Ucred of M6-a): ps_ucred is the process's counted kernel::proc::cred::CredRef under ps_mtx (Process::ucred, set_ucred), p_ucred the thread's own copy (Thread::ucred, ucred_ptr), refreshcreds calls dorefreshcreds when the process's credential word changed; kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M8: ps_opptr (null: no ptrace); M6-a: refreshcreds (dorefreshcreds reported); M6-b2: ps_vmspace/p_vmspace are *const Vmspace with vmspace() accessors, ps_strings, Proc::set_name; M7a: ps_lock (an Rwlock); M7a-3b: ps_limit/p_limit typed (struct plimit), ps_kbind_cookie/ps_kbind_addr, struct pinsyscall with ps_pin/ps_libcpin, ps_auxinfo/ps_timekeep/ps_sigcode/ps_sigcoderet/ps_sigcookie (zero until exec sets them); kern_descrip.c: ps_fd/p_fd are *const Filedesc (the fd() accessors live in sys/sys/filedesc.rs); kern_sig.c: ps_sigacts typed (sigacts() accessor), ps_sigiolst/pg_sigiolst, p_sigstk, p_sigval, p_sitrapno u_long; p_siglist/ps_siglist are AtomicU32 (sigset_t) where the C has int; M8: ps_textvp is Option<&'static Vnode>; PSI_WXNEEDED/NOBTCFI/PROFILE and BOGO_PC; M8: ps_opptr (null: no ptrace); M8: ps_timer[3] (Itimerspec Cells); kern_unveil.c: ps_uvpaths (*mut Unveil, the malloc'ed table), ps_uvvcount (isize), ps_uvncount, ps_uvdone; kern_event.c: ps_klist (struct klist, klist_init_mutex'd in process_initialize), p_kq (raw pointer, Proc::kq() in eventvar.rs) and p_kq_serial (u64); M11a: the Sync notes of Proc and Process name the C's locks ([S] sched_lock, [o], [K], [m], [a]) instead of the one-CPU argument; ; M11e: ps_pledge is an AtomicU64 (written under ps_mtx, read unlocked by pledge_syscall: the C's READ_ONCE); N3.5 S2 (adapted at the edge, by sys/kernel/vm/map.rs's VmspaceRef): ps_vmspace is the kernel's counted handle in the pointer's word (Cell<Option<VmspaceRef>>), with its own API: vmspace_opt, vmspace_share, vmspace_ptr, set_vmspace, take_vmspace (and vmspace() over them), the slot's one unsafe deref; p_vmspace stays the raw address of the kernel's Vmspace; Pinsyscall::install takes the kernel's MArray table (MArray::into_raw); PInentry (LZ's struct) is now an alias of kernel::vm::map::InentryCache, whose fields are start, end, serial (the C's ie_start, ie_end, ie_serial)"
-
-[[module]]
-rust = "sys/bsd/sys/protosw.rs"
-lz = ["sys/sys/protosw.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/proto.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs"]
 
 [[module]]
 rust = "sys/bsd/sys/queue.rs"
@@ -28912,12 +28877,22 @@ lz = "sys/kern/uipc_domain.rs::DOMAINS"
 native = ["sys/bsd/kern/uipc_domain.rs::NET_DOMAINS"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/sys/domain.rs::DomExternalizeFn"
+native = ["DomRights"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/domain.rs::DomDisposeFn"
+native = ["DomRights"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/net/proto.rs"
 crate = "kernel"
 lz = ["sys/sys/protosw.rs"]
 status = "redesigned"
-notes = "N6.2a: struct protosw and struct pr_usrreqs as the traits Protocol<G> and Usrreqs<G> (decision 46): the NULL entries default methods answering what the C's pru_* wrappers answer, every request taking the socket and its lock's witness (SoLocked), owned mbufs where the protocol disposes of them; pr_input and pru_control's ifp wait for N6.3a/N6.4's types (D-N6.2-4); SockaddrView over an address's bytes; PR_* and PRCO_* constants; N6.6a0: Protocol::legacy (default false; bsd's Protosw true), the socket lock's form per protocol, replacing Domain::legacy"
+notes = "N6.2a: struct protosw and struct pr_usrreqs as the traits Protocol<G> and Usrreqs<G> (decision 46): the NULL entries default methods answering what the C's pru_* wrappers answer, every request taking the socket and its lock's witness (SoLocked), owned mbufs where the protocol disposes of them; pr_input and pru_control's ifp wait for N6.3a/N6.4's types (D-N6.2-4); SockaddrView over an address's bytes; PR_* and PRCO_* constants; N6.6a0: Protocol::legacy (default false; bsd's Protosw true), the socket lock's form per protocol, replacing Domain::legacy; N8.7: Protocol::legacy goes with the last protocol of bsd's"
 
 [[module.fn]]
 lz = "sys/sys/protosw.rs::usrreqs"
@@ -28926,8 +28901,9 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/protosw.rs::hook"
-native = ["sys/bsd/kern/uipc_domain.rs::need"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "the panic(9) for a NULL entry that the C calls unchecked: such an entry of Usrreqs has no default body, so a protocol without it does not compile"
 
 [[module.fn]]
 lz = "sys/sys/protosw.rs::pru_attach"
@@ -29023,6 +28999,150 @@ kind = "merged"
 lz = "sys/sys/protosw.rs::pru_connect2"
 native = ["Usrreqs"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_CONNECT2"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_FASTTIMO"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_SLOWTIMO"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_PROTORCV"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_PROTOSEND"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRU_NREQ"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRC_IFDOWN"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PRCO_NCMDS"
+native = []
+kind = "dropped"
+reason = "no protocol makes or answers it, in the C either: the value is checked absent by values_match_the_c_header"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrInputFn"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrCtlinputFn"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrSysctlFn"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrCtloutputFn"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruSendFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruControlFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruSoFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruNamFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruVoidFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruAttachFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruBindFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruSenseFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruRcvoobFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruFlowidFn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PruConnect2Fn"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrUsrreqs"
+native = ["Usrreqs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::PrUsrreqs::NONE"
+native = ["Usrreqs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::Protosw"
+native = ["Protocol"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/protosw.rs::Protosw::new"
+native = ["Protocol"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/net/socket.rs"
 crate = "kernel"
@@ -31218,6 +31338,11 @@ native = []
 kind = "dropped"
 reason = "each row is a Protocol of the kernel's (this module), and the table is sys/bsd/kern/uipc_domain.rs's INET6_PROTOS"
 
+[[module.fn]]
+lz = "sys/netinet6/in6_proto.rs::INET6DOMAIN"
+native = ["Inet6Domain"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/netinet6/raw_ip6.rs"
 crate = "kernel"
@@ -31295,6 +31420,11 @@ kind = "renamed"
 lz = "sys/netinet/in_proto.rs::IP_PROTOX"
 native = ["InetTables"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/in_proto.rs::INETDOMAIN"
+native = ["InetDomain"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/netinet/raw_ip.rs"

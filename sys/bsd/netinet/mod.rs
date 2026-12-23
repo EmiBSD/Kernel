@@ -46,13 +46,10 @@ pub mod igmp;
 pub mod igmp_var;
 pub mod in_;
 pub mod in_pcb;
-#[forbid(unsafe_code)]
-pub mod in_proto;
 pub mod in_var;
 #[forbid(unsafe_code)]
 pub mod ip6;
 pub mod ip_icmp;
 pub mod ip_input;
-pub mod ip_output;
 pub mod ip_var;
 /* </CODE> */
