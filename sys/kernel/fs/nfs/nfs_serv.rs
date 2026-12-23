@@ -103,6 +103,10 @@
 //! - Before the second `vfs_lookup` of `nfsrv_create`'s device path, `nfsrv_mknod` and
 //!   `nfsrv_symlink`, `ni_pathlen` is set to the length of the name looked up again: the
 //!   lookup subtracts it a second time, which the C's `size_t` survives by wrapping (LZ's).
+//! - [`nfsrv_rename`] runs its body again when `VOP_RENAME` answers `ERESTART`, before it
+//!   replies: another call changed one of the two names between the lookup and the file
+//!   system's lock (docs/OPENBSD_BUGS.md, rows 1016 and 1017). The C goes on with what it
+//!   found.
 //! - Readdir: a directory entry with a zero `d_reclen`, or one that does not fit the buffer,
 //!   ends the walk (the C would loop or read past the buffer; LZ's).
 //!
@@ -196,7 +200,7 @@ use crate::time::tc::microboottime;
 use crate::vm::vnode::uvm_vnp_uncache;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Dev, Mode, Off, Register, makedev};
+use sysdefs::base::types::{Dev, Mode, Off, Register, Uid, makedev};
 use sysdefs::file::dirent::Dirent;
 use sysdefs::fs::mount::{Fhandle, Fid, MNT_RDONLY, MNT_WAIT, Statfs};
 use sysdefs::net::socket::SOCK_DGRAM;
@@ -212,6 +216,9 @@ const VNOVAL_SIZE: u64 = u64::MAX;
 /// What a procedure answers (`NfsrvProc`'s result): the reply (the C's `*mrq`, `None` for
 /// none) and the C's `int` (0, or the error of a request dropped without a reply).
 type Answer = (Option<MbufBox>, i32);
+
+/// Of a round without a reply that is to run again: an error no procedure drops a request with.
+const NFSRV_AGAIN: i32 = Errno::ERESTART.as_i32();
 
 /// `nfsd_dissect()`'s `goto nfsmout` with the value or the error: the procedure returns the
 /// error with the request freed, as `nfsd_dissect` frees it (no reply).
@@ -1799,10 +1806,32 @@ fn nfsrv_rename_nfsmout<G: ProcGlue>(
 }
 
 /// nfs rename service
+///
+/// Another call may change a name after its lookup here; the file system then answers
+/// `ERESTART`, and the service looks both up again, as the system call does.
 pub fn nfsrv_rename<G: ProcGlue>(
     nd: &mut NfsrvDescript,
     slp: &NfssvcSock<G>,
     p: &Thread<G>,
+) -> Answer {
+    // Remember our original uid so that we can reset cr_uid before each nfs_namei() call but
+    // the first, in case it is remapped.
+    let saved_uid = nd.nd_cr.cr_uid.get();
+    loop {
+        match nfsrv_rename_once(nd, slp, p, saved_uid) {
+            (None, NFSRV_AGAIN) => nd.nd_cr.set_uid(saved_uid),
+            answer => return answer,
+        }
+    }
+}
+
+/// One round of [`nfsrv_rename`]: its answer, or [`NFSRV_AGAIN`] and no reply, with the request
+/// still there and nothing held.
+fn nfsrv_rename_once<G: ProcGlue>(
+    nd: &mut NfsrvDescript,
+    slp: &NfssvcSock<G>,
+    p: &Thread<G>,
+    saved_uid: Uid,
 ) -> Answer {
     let v3 = nd.nd_flag & ND_NFSV3 != 0;
     let (mut r, ffh) = match srv_args(nd.nd_mrep.as_ref(), nd.nd_off, v3) {
@@ -1817,10 +1846,6 @@ pub fn nfsrv_rename<G: ProcGlue>(
         // NFSERR_NAMETOL.
         return nfsm_reply_only(nd, slp, error, 0);
     }
-
-    // Remember our original uid so that we can reset cr_uid before the second nfs_namei()
-    // call, in case it is remapped.
-    let saved_uid = nd.nd_cr.cr_uid.get();
 
     let mut fromnd = ndinit(DELETE, WANTPARENT | SAVESTART, NiDirp::Sys(&[]), p);
     let mut fdirp = None;
@@ -1893,6 +1918,7 @@ pub fn nfsrv_rename<G: ProcGlue>(
         }
     }
     let fdvp = ni_dvp(&fromnd);
+    let mut again = false;
     let error = if let Err(error) = res {
         let _ = vop_abortop(fdvp, &mut fromnd.ni_cnd);
         vrele(fdvp);
@@ -1940,14 +1966,10 @@ pub fn nfsrv_rename<G: ProcGlue>(
             if let Some(tvp) = tvp {
                 let _ = uvm_vnp_uncache(tvp);
             }
-            error = status_of(&vop_rename(
-                fdvp,
-                fvp,
-                &mut fromnd.ni_cnd,
-                tdvp,
-                tvp,
-                &mut tond.ni_cnd,
-            ));
+            let renamed = vop_rename(fdvp, fvp, &mut fromnd.ni_cnd, tdvp, tvp, &mut tond.ni_cnd);
+            // Told from the -1 above, which is the same number.
+            again = renamed == Err(Errno::ERESTART);
+            error = status_of(&renamed);
         } else {
             let _ = vop_abortop(tdvp, &mut tond.ni_cnd);
             if same_vnode(Some(tdvp), tvp) {
@@ -1986,6 +2008,9 @@ pub fn nfsrv_rename<G: ProcGlue>(
     pnbuf_put(&mut fromnd.ni_cnd);
     drop(tond);
     drop(fromnd);
+    if again {
+        return (None, NFSRV_AGAIN);
+    }
     let mut mb = match nfsm_reply(nd, slp, error, 2 * nfsx_wccdata(v3)) {
         Ok(mb) => mb,
         Err(done) => return done,
@@ -3276,20 +3301,25 @@ mod tests {
     // flrep, the null/no-op/bad requests, every procedure in both versions with a clean
     // unmount at the end, which a leaked vnode would refuse), then the C's checks one at a
     // time (a read-only and a mapall export, the owner override, the name, count and write
-    // bounds, the stable modes, rename's rules, an unreserved port), and random requests to
-    // every procedure (a reply or a drop, never a panic, the unmount still clean).
+    // bounds, the stable modes, rename's rules and its second round, an unreserved port), and
+    // random requests to every procedure (a reply or a drop, never a panic, the unmount still
+    // clean).
 
+    use core::cell::Cell;
     use core::mem::offset_of;
+    use std::rc::Rc;
     use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
     use sysdefs::base::syslimits::NGROUPS_MAX as XNGROUPS;
+    use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
     use sysdefs::fs::mount::{
         ExportArgs, MNT_DELEXPORT, MNT_EXPORTANON, MNT_EXPORTED, MNT_EXRDONLY, Xucred,
     };
 
     use super::*;
+    use crate::file::descrip::sys_close;
     use crate::fs::export::vfs_export;
     use crate::fs::nfs::nfsm_subs::{test_bytes, test_chain};
     use crate::fs::nfs::nfsproto::{
@@ -3304,7 +3334,8 @@ mod tests {
     };
     use crate::fs::nfs::rpcv2::{AUTH_TOOWEAK, RPC_GARBAGE, RPC_PROCUNAVAIL};
     use crate::fs::nfs::xdr_subs::xdr_get;
-    use crate::fs::testfs::TestGlue;
+    use crate::fs::syscalls::{sys_open, sys_rename, sys_unlink};
+    use crate::fs::testfs::{TestGlue, lock_pairs, on_lock, up, watch_locks};
     use crate::fs::ufs::ffs::testffs::{self, newfs};
     use crate::fs::vops::VFS_ROOT;
     use crate::net::mbuf::{m_devget, mbinit, nmbclust_update};
@@ -4757,6 +4788,62 @@ mod tests {
         let mut r = Rd::status(w, NFSERR_EXIST);
         r.wcc();
         r.done();
+        testffs::unmount_root(s.p, s.mp);
+    }
+
+    /// Another process takes the source's name for a new file at each point of the service
+    /// where a lock could be waited for: one answer, 0, for what the name was or is, and
+    /// nothing left held (the unmount). At some of the points the service has looked the
+    /// name up already, and runs again.
+    #[test]
+    fn a_rename_whose_source_changes_runs_again_and_answers_once() {
+        let (_g, s) = served(MNT_EXPORTED, 0);
+        let (p, root) = (s.p, s.root);
+        fn create(p: &'static Thread<G>, slot: usize) -> Result<(), Errno> {
+            let flags = O_CREAT | O_EXCL | O_WRONLY;
+            sys_open(p, up(slot, b"/a"), flags, 0o644).and_then(|fd| sys_close(p, fd))
+        }
+        for v3 in [false, true] {
+            // Run 0 is left alone.
+            let (mut alone, mut again) = (0, 0);
+            for run in 0.. {
+                assert_eq!(create(p, 0), Ok(()));
+                let old = lookup(&s, &root, b"a").expect("a");
+                let points = Rc::new(Cell::new(0));
+                let seen = Rc::clone(&points);
+                watch_locks(&[]);
+                on_lock(move || {
+                    seen.set(seen.get() + 1);
+                    if seen.get() == run && sys_rename(p, up(2, b"/a"), up(3, b"/b")).is_ok() {
+                        assert_eq!(create(p, 2), Ok(()));
+                    }
+                });
+                let rq = Req::default()
+                    .fh(&root, v3)
+                    .name(b"a")
+                    .fh(&root, v3)
+                    .name(b"c");
+                let w = reply(&s, NFSPROC_RENAME, &rq, v3);
+                lock_pairs();
+                assert_eq!(Rd::accepted(w, 0).u(), 0, "at point {run}");
+                let c = lookup(&s, &root, b"c").expect("c");
+                if lookup(&s, &root, b"b").is_err() {
+                    assert!(c == old, "nobody else renamed it");
+                } else if c != old {
+                    assert!(lookup(&s, &root, b"b") == Ok(old), "b");
+                    again += u32::from(points.get() > alone);
+                }
+                for name in [&b"/a"[..], b"/b", b"/c"] {
+                    let _ = sys_unlink(p, up(0, name));
+                }
+                if run == 0 {
+                    alone = points.get();
+                } else if run >= points.get() {
+                    break;
+                }
+            }
+            assert!(again > 0, "no round was repeated");
+        }
         testffs::unmount_root(s.p, s.mp);
     }
 
