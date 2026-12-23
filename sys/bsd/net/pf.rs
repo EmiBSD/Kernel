@@ -13097,7 +13097,8 @@ mod tests {
                 pool(&mut w.rdr, w.naf, r.host(w.naf, 4), 0);
             } else if w.af != 0 {
                 if r.one_in(if w.action == PF_MATCH { 2 } else { 3 }) {
-                    // One port of its own, or the packet's: neither is by chance.
+                    // One port of its own, or the packet's: neither is by chance, and a state
+                    // that has it already fails the translation. An echo's identifier is.
                     let port = r.pick(&[0, 50001, 50001, 50002]);
                     pool(&mut w.nat, w.af, r.host(w.af, 3), port);
                 }
@@ -13457,6 +13458,40 @@ mod tests {
             v
         }
 
+        /// Where [`state`] says the port `j` of the key `i`.
+        const fn port_at(i: usize, j: usize) -> usize {
+            37 + 9 * i + 3 * j
+        }
+
+        /// The ICMP message `b` without the identifier that chance gave its header, and the
+        /// checksum that goes with it; and the sum of all of it, which is the same whatever the
+        /// identifier is.
+        fn without_id(b: &[u8]) -> (Vec<u8>, u16) {
+            let mut v = b.to_vec();
+            v[2..6].fill(0);
+            (v, sum(b, 0))
+        }
+
+        /// How often each rule of the rulesets was asked: the kernel's, and this copy's.
+        fn asked(ours: &[Vec<kv::PfRuleRef>], lz: &[Vec<&PfRule>]) -> [Vec<Vec<u64>>; 2] {
+            let w = kp::pf_lock();
+            let of = |r: &kv::PfRuleRef| r.run.get(&*w).evaluations.get();
+            [
+                ours.iter().map(|v| v.iter().map(of).collect()).collect(),
+                lz.iter()
+                    .map(|v| v.iter().map(|r| r.evaluations.get()).collect())
+                    .collect(),
+            ]
+        }
+
+        /// The TCP states half open, by this copy's count and by the kernel's.
+        fn half_open() -> [u32; 2] {
+            [
+                PF_STATUS.states_halfopen.get(),
+                kv::PF_STATUS.states_halfopen.load(AtomicOrdering::Relaxed),
+            ]
+        }
+
         /// The kif of `ifp` in this copy.
         fn kif_of(name: &[u8]) -> &'static PfiKif {
             crate::net::pf_if::pfi_kif_get(name, None).unwrap()
@@ -13475,23 +13510,35 @@ mod tests {
         /// sends, every word of the state, how often each rule was asked and the reasons
         /// counted.
         ///
-        /// Left to the kernel's own tests: what chance decides (a modulator, synproxy's number, a
-        /// port out of a range, a probability), the limiters and the source nodes, whose
-        /// arithmetic `diff_pf_thresholds` and `limiter`'s tests compare, tables, `user`, and
-        /// the rows that need them or a rule pfctl(8) does not make (`docs/OPENBSD_BUGS.md` 933,
-        /// 935 and 938).
+        /// The rulesets reach: anchors within anchors, by name and by wildcard, `quick`, tags,
+        /// what a rule asks of a packet's header, `nat-to`, `rdr-to`, `af-to` and `route-to` of
+        /// one address and at most one port, `max` states, `if-bound`, `sloppy`, the scrub
+        /// options and `block return`; the packets: TCP, UDP, ICMP, its errors and another
+        /// protocol, IPv4's fragments and options, bad checksums and connections that are there
+        /// already.
         ///
-        /// Where the two differ, as `docs/OPENBSD_BUGS.md` says:
+        /// Not reached here, and left to the kernel's own tests or to the smokes: what chance
+        /// decides (a modulator, `synproxy`'s number, a port out of a range, `probability`), the
+        /// limiters, `max-pkt-rate` and the source nodes, whose arithmetic `diff_pf_thresholds`
+        /// and `limiter`'s tests compare, tables, dynamic interfaces, `no-route` and
+        /// `urpf-failed`, the kinds of pools, `once`, `os`, `user` and `group`, `received-on`,
+        /// `rtable`, `reassemble tcp`, an anchor by wildcard inside an anchor, a stack of anchors
+        /// that is full, IPv6's fragments and extension headers, pflog's records, pfsync's
+        /// deferral, and the rows that need one of them or a rule pfctl(8) does not make
+        /// (`docs/OPENBSD_BUGS.md` 933, 935 and 938).
+        ///
+        /// Where the two differ, as `docs/OPENBSD_BUGS.md` says, and nowhere else:
         /// - 934: a rule that matches in an anchor inside a `quick` one ends the evaluation,
-        ///   where this copy goes on, and perhaps ends elsewhere;
+        ///   where this copy goes on to the rules after it, and perhaps ends elsewhere: the
+        ///   round ends there;
         /// - 931: what a rule drops for its reason this copy counts twice;
         /// - 932: that reason is the only one its caller gets; the kernel's gets the last one
         ///   that was counted, whatever it is;
-        /// - 930: the state that is not made stays in this copy's half open count;
+        /// - 930: a TCP state that its key keeps out stays in this copy's half open count;
         /// - 939: a RST over IPv6 does not have the rule's `ttl`.
         ///
-        /// Each picks at random its own port, when the one a packet has is taken on the new
-        /// address, and its own ICMP identifier: the round ends there.
+        /// By chance each gives an ICMP echo whose source it translates an identifier of its
+        /// own: that alone, and the checksum with it, may differ in the packet and in the state.
         #[test]
         fn diff_pf_test_rule() {
             let (_g, _t, _ifp) = setup();
@@ -13521,7 +13568,7 @@ mod tests {
             let mut verdicts = BTreeMap::<(u8, u16), u32>::new();
             let (mut states, mut answers, mut twice) = (0, 0, 0);
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
-            let mut hopped = 0;
+            let (mut hopped, mut own) = (0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -13534,11 +13581,10 @@ mod tests {
                     .collect();
                 load(&sets, p);
                 let ours = load_ours(&sets);
+                let theirs = PATHS.map(rules);
+                let mut times = asked(&ours, &theirs)[0].clone();
                 let mut made = Vec::new();
-                let half = [
-                    PF_STATUS.states_halfopen.get(),
-                    kv::PF_STATUS.states_halfopen.load(AtomicOrdering::Relaxed),
-                ];
+                let (half, mut left) = (half_open(), 0);
                 let (mut apart, mut last) = (false, None);
 
                 for step in 0..6 {
@@ -13570,7 +13616,7 @@ mod tests {
                         m.m_pkthdr().pf.prio.set(prio);
                     }
 
-                    let before = reasons();
+                    let (before, open) = (reasons(), half_open());
                     let (mut rm, mut sm) = (Some(&PF_DEFAULT_RULE), None);
                     let (mut am, mut rsm, mut lz_why) = (None, None, 0);
                     crate::sys::systm::net_lock();
@@ -13606,21 +13652,27 @@ mod tests {
                         let at = rsm.and_then(|rs| rs.anchor.get()).map(|a| path(&a.path));
                         (at.unwrap_or_default(), r.nr.get())
                     });
-                    let quick = |r: &Rule| r.call == b"a" && r.wire.quick != 0;
-                    if rule.as_ref().is_some_and(|(at, _)| at == b"a/b")
-                        && ours[0].iter().zip(&sets[0]).any(|(r, s)| {
-                            // A quick caller of the anchor around it that was asked, now or
-                            // before: the evaluation may have ended there.
-                            quick(s) && r.run.get(&*kp::pf_lock()).evaluations.get() != 0
-                        })
-                    {
-                        // 934.
+                    let now = asked(&ours, &theirs);
+                    if now[0] != now[1] {
+                        // 934: a rule of `a/b` ended the evaluation as the `quick` anchor around
+                        // it was left, and this copy asked the main rules after that one too.
+                        let [got, lz] = [0, 1].map(|c: usize| -> Vec<u64> {
+                            let all = now[c][0].iter().zip(&times[0]);
+                            all.map(|(n, was)| n - was).collect()
+                        });
+                        let end = got.iter().rposition(|&n| n != 0).unwrap();
+                        let caller = &sets[0][end];
+                        assert!(caller.call == b"a" && caller.wire.quick != 0, "{what}");
+                        assert!(rule.as_ref().is_some_and(|r| r.0 == b"a/b"), "{what}");
+                        assert_eq!(got[..=end], lz[..=end], "{what}");
+                        assert!(lz[end + 1..].iter().any(|&n| n != 0), "{what}");
                         nested += 1;
                         elsewhere += u32::from(lz_rule != rule);
                         crate::kern::uipc_mbuf::m_freem(pd.m);
                         apart = true;
                         break;
                     }
+                    times.clone_from(&now[0]);
                     assert_eq!(rule, lz_rule, "{what}");
                     assert_eq!((v, sent.len()), (lz, lz_sent.len()), "{what}: {rule:?}");
                     // 939.
@@ -13651,6 +13703,11 @@ mod tests {
                         let [theirs, ours] = counted(i);
                         let again = u64::from(lz_why != 0 && i == usize::from(lz_why));
                         assert_eq!(ours + again, theirs, "{what}: reason {i}");
+                        // No other reason than the one its caller gets.
+                        assert!(
+                            ours == 0 || [PFRES_MATCH, why].map(usize::from).contains(&i),
+                            "{what}: {why}, and {i} was counted"
+                        );
                     }
                     assert_ne!(counted(usize::from(why))[1], 0, "{what}: {why}");
                     if lz_why != 0 {
@@ -13659,17 +13716,27 @@ mod tests {
                     }
                     *verdicts.entry((v, why)).or_default() += 1;
 
-                    if kd.nsport != pd.nsport && kd.nsport != kd.osport && pd.nsport != pd.osport {
-                        // A port or an ICMP identifier picked at random, by each its own.
-                        assert_eq!((kd.naf, kd.ndport), (pd.naf, pd.ndport), "{what}");
+                    // 930.
+                    let count = half_open();
+                    let tcp = |yes: bool| u32::from(yes && pd.proto == IPPROTO_TCP as u8);
+                    let refused = tcp(why == PFRES_STATEINS);
+                    let opened = tcp(got.st.is_some());
+                    assert_eq!(count[1] - open[1], opened, "{what}: {why}");
+                    assert_eq!(count[0] - open[0], opened + refused, "{what}: {why}");
+                    left += refused;
+
+                    // An echo's identifier, by each its own.
+                    let chance = kd.nsport != pd.nsport && matches!(kd.proto, 1 | 58);
+                    if chance {
                         random += 1;
-                        crate::kern::uipc_mbuf::m_freem(pd.m);
-                        apart = true;
-                        break;
+                        own += u32::from(kd.nsport == kd.osport);
+                        own += u32::from(pd.nsport == pd.osport);
+                    } else {
+                        assert_eq!(kd.nsport, pd.nsport, "{what}");
                     }
                     assert_eq!(
-                        (kd.naf, kd.destchg, kd.nsport, kd.ndport),
-                        (pd.naf, pd.destchg, pd.nsport, pd.ndport),
+                        (kd.naf, kd.destchg, kd.osport, kd.ndport),
+                        (pd.naf, pd.destchg, pd.osport, pd.ndport),
                         "{what}"
                     );
                     assert_eq!(kd.pflog, pd.pflog, "{what}");
@@ -13677,8 +13744,17 @@ mod tests {
                     assert_eq!(addr(&kd.ndaddr, kd.naf), addr(&pd.ndaddr, pd.naf), "{what}");
                     let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
                     let n = kd.hdr.bytes().len();
-                    assert_eq!(kd.hdr.bytes(), &pd.hdr_bytes()[..n], "{what}");
-                    assert_eq!(diff_bytes(m), diff_bytes(lz_m), "{what}");
+                    let (hdr, lz_hdr) = (kd.hdr.bytes(), &pd.hdr_bytes()[..n]);
+                    let (b, lz_b) = (diff_bytes(m), diff_bytes(lz_m));
+                    if chance {
+                        assert_eq!(without_id(hdr).0, without_id(lz_hdr).0, "{what}");
+                        let off = kd.off as usize;
+                        assert_eq!(b[..off], lz_b[..off], "{what}");
+                        assert_eq!(without_id(&b[off..]), without_id(&lz_b[off..]), "{what}");
+                    } else {
+                        assert_eq!(hdr, lz_hdr, "{what}");
+                        assert_eq!(b, lz_b, "{what}");
+                    }
                     let marks = |m: &Mbuf| {
                         let h = m.m_pkthdr();
                         (h.pf.tag.get(), h.pf.flags.get(), h.ph_rtableid.get())
@@ -13688,24 +13764,30 @@ mod tests {
 
                     assert_eq!(got.st.is_some(), sm.is_some(), "{what}");
                     if let (Some(st), Some(lz)) = (&got.st, sm) {
-                        assert_eq!(state_ours(st), state(lz), "{what}");
+                        let (mut s, mut lz) = (state_ours(st), state(lz));
+                        if chance {
+                            // The source's port in the key after the translation.
+                            let (key, side) = if dir == PF_IN { (1, 0) } else { (0, 1) };
+                            let afto = usize::from(kd.af != kd.naf);
+                            let at = port_at(key, side ^ afto);
+                            for (v, id) in [(&mut s, kd.nsport), (&mut lz, pd.nsport)] {
+                                assert_eq!(v[at], u64::from(id), "{what}");
+                                v[at] = 0;
+                            }
+                        }
+                        assert_eq!(s, lz, "{what}");
                         states += 1;
                     }
                 }
 
-                // How often each rule was asked.
+                // How many states each rule made and has.
                 if !apart {
-                    for (at, set) in PATHS.iter().zip(&ours) {
-                        for (r, lz) in set.iter().zip(rules(at)) {
+                    for (at, (set, lz)) in PATHS.iter().zip(ours.iter().zip(&theirs)) {
+                        for (r, lz) in set.iter().zip(lz) {
                             let w = kp::pf_lock();
-                            let run = r.run.get(&*w);
                             assert_eq!(
-                                (run.evaluations.get(), run.states_tot.get(), r.states_cur()),
-                                (
-                                    lz.evaluations.get(),
-                                    lz.states_tot.get(),
-                                    lz.states_cur.get()
-                                ),
+                                (r.run.get(&*w).states_tot.get(), r.states_cur()),
+                                (lz.states_tot.get(), lz.states_cur.get()),
                                 "round {round}: {at:?} {}",
                                 r.nr.get()
                             );
@@ -13721,10 +13803,11 @@ mod tests {
                     kpurge::pf_free_state(w.pf_mut(), &mut links, &st);
                 }
                 end_states();
-                // 930.
-                let open = kv::PF_STATUS.states_halfopen.load(AtomicOrdering::Relaxed);
-                assert_eq!(open, half[1], "round {round}");
-                lost += PF_STATUS.states_halfopen.get() - half[0];
+                // 930: of the states that went only those that were never made are counted yet.
+                let count = half_open();
+                assert_eq!(count[1], half[1], "round {round}");
+                assert!(apart || count[0] == half[0] + left, "round {round}");
+                lost += left;
                 unload_ours(ours);
                 drop(diff_sent());
             }
@@ -13754,6 +13837,8 @@ mod tests {
                 nested > 20 && elsewhere > 5 && lost > 5 && random > 20 && hopped > 20,
                 "{nested} {elsewhere} {lost} {random} {hopped}"
             );
+            // By chance an echo keeps its identifier, once in 65,535.
+            assert!(own < 4, "{own} of {random}");
         }
     }
 }
