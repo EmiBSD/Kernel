@@ -79,7 +79,7 @@ pub fn try_mount(p: &Thread<TestGlue>, lastblock: u32) -> Result<&'static Mount<
 /// `udf_unmount` released taken again (the fixture's, which stands for `namei`'s).
 pub fn unmount(p: &'static Thread<TestGlue>, mp: &'static Mount<TestGlue>) {
     testffs::unmount_root(p, mp);
-    vref(testffs::devvp());
+    testffs::hold_devvp();
 }
 
 /// [`try_mount`] at `/`, made the root as `main` mounts it (`testffs::make_root`;

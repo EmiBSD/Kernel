@@ -45,7 +45,7 @@ use crate::fs::init::{rootvnode, set_rootvnode};
 use crate::fs::mount::{
     Mount, Vfsconf, mountlist_insert_tail, vfs_busy, vfs_mount_alloc, vfs_mount_free, vfs_unbusy,
 };
-use crate::fs::subr::{bdevvp, vflushbuf, vput, vref, vrele};
+use crate::fs::subr::{bdevvp, vflushbuf, vget, vput, vref, vrele};
 use crate::fs::syscalls::dounmount;
 use crate::fs::testfs::{TestGlue, set_bdev_strategy, test_thread_cached};
 use crate::fs::ufs::ufs::dinode::*;
@@ -847,6 +847,19 @@ pub fn devvp() -> &'static Vnode<TestGlue> {
     }
 }
 
+/// The device's reference a mount keeps, which `namei` takes for `mount(2)` and the unmount
+/// gives back: [`attach`]'s for the first mount, taken here (`vget`: the vnode may be on the
+/// free list) when an unmount has given that one back.
+pub fn hold_devvp() -> &'static Vnode<TestGlue> {
+    let vp = devvp();
+    if vp.usecount() == 0
+        && let Err(e) = vget(vp, 0)
+    {
+        std::panic!("testffs: the device vnode: {e:?}");
+    }
+    vp
+}
+
 /// Writes the delayed writes of `vps` (files whose indirect blocks are in their own
 /// buffers) and of the device out to the disk.
 pub fn sync(vps: &[&'static Vnode<TestGlue>]) {
@@ -896,7 +909,8 @@ pub fn attach(image: Vec<u8>) -> (MutexGuard<'static, ()>, &'static Thread<TestG
 /// A new mount of the disk for the configuration `conf` with the flags `flags`
 /// (`MNT_RDONLY`, `MNT_FORCE`, ...), `onname` in its `f_mntonname`, as the file system's
 /// `mount` makes one: `mountfs` on the device vnode, the statistics (`VFS_STATFS`), the mount
-/// unbusied, not on the mount list; `Err` freed the mount. The one body of the ffs, ext2fs
+/// unbusied, not on the mount list; `Err` freed the mount. The device's reference is
+/// [`hold_devvp`]'s, which a refused mount leaves for the next. The one body of the ffs, ext2fs
 /// and msdosfs fixtures' mounts ([`mount`], `testext2fs::try_mount`,
 /// `testmsdosfs::try_mount`).
 pub fn mount_conf(
@@ -909,7 +923,7 @@ pub fn mount_conf(
     let mp = vfs_mount_alloc(None, conf);
     mp.set_flag(mp.flag() | flags);
     mp.with_stat(|sp| sp.f_mntonname[..onname.len()].copy_from_slice(onname));
-    let r = mountfs(devvp(), mp);
+    let r = mountfs(hold_devvp(), mp);
     if r.is_ok() {
         let mut st = mp.stat();
         let _ = VFS_STATFS(mp, &mut st, p);

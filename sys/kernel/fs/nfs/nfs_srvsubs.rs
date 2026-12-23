@@ -1616,9 +1616,9 @@ mod tests {
                     b.len(),
                     "the cursor past the name and its padding"
                 );
-                if let Some(dvp) = nd.ni_dvp.take() {
-                    vrele(dvp);
-                }
+                // A lookup without LOCKPARENT or WANTPARENT has released the parent
+                // already (vfs_lookup): `ni_dvp` is no reference, as `nfsrv_lookup` knows.
+                nd.ni_dvp = None;
             }
             (res, nd.ni_vp.take(), flags)
         }

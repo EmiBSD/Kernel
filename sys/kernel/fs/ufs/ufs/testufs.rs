@@ -57,7 +57,7 @@ use crate::fs::bio::{biodone, bread, brelse, bwrite, getblk};
 use crate::fs::buf::{B_CLRBUF, B_READ, BufRef};
 use crate::fs::mount::{Mount, Vfsconf, vfs_mount_alloc, vfs_unbusy};
 use crate::fs::namei::{CREATE, Componentname, ISLASTCN, LOCKPARENT, LOOKUP};
-use crate::fs::subr::{bdevvp, getnewvnode};
+use crate::fs::subr::{bdevvp, getnewvnode, vref};
 use crate::fs::testfs::{TestGlue, set_bdev_strategy, setup_root_cached, test_thread_cached};
 use crate::fs::vnode::{VBLK, VCHR, VREG, VT_UFS, Vattr, Vnode, iftovt};
 use crate::fs::vops::{Cred, IoBuf, Nd, Vfs, vop_create, vop_lookup};
@@ -245,6 +245,8 @@ fn vget(mp: &'static Mount<TestGlue>, ino: Ufsino) -> Result<&'static Vnode<Test
     let Some(din) = DINO2.get(PR_WAITOK, || Ufs2Din::new(&d)) else {
         return Err(Errno::ENOMEM);
     };
+    // The inode's reference to the device, which `ufs_reclaim` gives back.
+    vref(f.devvp);
     ip.set_din(Dinode::Ufs2(din));
     ip.i_effnlink.set(i32::from(d.di_nlink));
     vp.set_node(PoolArc::erase(ip.clone()));
