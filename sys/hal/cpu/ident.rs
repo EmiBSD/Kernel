@@ -100,12 +100,13 @@
 //! - N7.2c c2: LZ's `cpu.rs` read every identification and control register itself
 //!   (`READ_SPECIALREG`/`WRITE_SPECIALREG` over `unsafe` blocks, a dozen `asm!` of its own).
 //!   The kernel's driver, which holds no `unsafe`, reads them here: [`read`] is the thirteen
-//!   registers `cpu_identify` and `cpu_attach` read, as one value ([`IdRegs`]); the C's three
-//!   `cpu_init` decisions that read the kernel's views (pointer authentication, BTI, SVE) are
-//!   its [`Enable`] argument, every other bit `hal` decides from the running CPU's own
-//!   registers, and a wanted feature the running CPU lacks is not set (P79: no caller can
-//!   set a reserved bit). The Spectre-BHB choice moves here from `arch/arm64/exception.rs`
-//!   ([`BhbMitigation`], host-compiled), whose `set_bhb_mitigation` stays the machine's. The
+//!   registers `cpu_identify` and `cpu_attach` read, as one value ([`IdRegs`]); the C's
+//!   decisions that read the kernel's views (`cpu_init`'s pointer authentication, BTI and SVE,
+//!   `pmap_setpauthkeys`'s generic key) are its [`Enable`] argument, every other bit `hal`
+//!   decides from the running CPU's own registers, and a wanted feature the running CPU
+//!   lacks is not set (P79: no caller can set a reserved bit). The Spectre-BHB choice moves
+//!   here from `arch/arm64/exception.rs` ([`BhbMitigation`], host-compiled), whose
+//!   `set_bhb_mitigation` stays the machine's. The
 //!   `AT_HWCAP` bits are arm64's `<machine/elf.h>` ([`hwcap`]), which the host compiles too,
 //!   as `hal::cpu::timer` re-exports `<machine/timetc.h>`.
 
@@ -235,14 +236,18 @@ impl IdRegs {
     };
 }
 
-/// `cpu_init`'s three decisions that the C takes from the kernel's views of the boot CPU's
-/// registers (`cpu_id_aa64isar1`/`isar2`, `pfr1`, `pfr0`, after `cpu_attach`'s masks: the
-/// Lenovo X13s's pointer authentication is off there, `cpu.c:1748`): what the kernel wants
+/// The decisions that the C takes from the kernel's views of the boot CPU's registers, in
+/// `cpu_init` and, for the generic key, at every `pmap_setpauthkeys`
+/// (`cpu_id_aa64isar1`/`isar2`, `pfr1`, `pfr0`, after `cpu_attach`'s masks: the Lenovo X13s's
+/// pointer authentication is off there, `cpu.c:1748`): what the kernel wants
 /// switched on. `hal` switches each on only where the running CPU has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Enable {
     /// Pointer authentication's keys (`SCTLR_EnIA`, `EnDA`, `EnIB`, `EnDB`).
     pub pauth: bool,
+    /// The generic key, which `PACGA` signs data with (no enable bit: its registers are loaded
+    /// at each switch or left alone).
+    pub pacga: bool,
     /// BTI's strict `PACIxSP` (`SCTLR_BT0`, `BT1`).
     pub bti: bool,
     /// SVE's default vector length (`ZCR_EL1`).
@@ -293,20 +298,26 @@ pub struct InitPlan {
     pub dit: bool,
     /// `ZCR_EL1`'s default vector length.
     pub sve: bool,
+    /// The four address keys' registers are there and enabled: the pmap's switch loads them.
+    pub addr_keys: bool,
+    /// The generic key's registers are there and wanted: the same.
+    pub generic_key: bool,
 }
 
 /// `cpu_init`'s choices for the CPU whose registers are `id`, under the kernel's `want`
 /// (P79): PAN and EPAN, and DIT, from `id` alone (`cpu.c:1812-1821`); pointer authentication,
 /// BTI and SVE only when wanted (the C's test of the kernel's views, `cpu.c:1822-1856`) **and**
-/// present in `id` (any of the three PAC algorithms, `BT`, `SVE`).
+/// present in `id` (any of the three PAC algorithms, `BT`, `SVE`), and so the generic key (any
+/// of the three algorithms' `GPA`, `GPI`, `GPA3`: `pmap_setpauthkeys`'s second test).
 pub fn init_plan(id: &IdRegs, want: Enable) -> InitPlan {
     use armreg::{
         ID_AA64ISAR1_APA_MASK, ID_AA64ISAR1_APA_PAC, ID_AA64ISAR1_API_MASK, ID_AA64ISAR1_API_PAC,
-        ID_AA64ISAR2_APA3_MASK, ID_AA64ISAR2_APA3_PAC, ID_AA64MMFR1_PAN_EPAN,
-        ID_AA64MMFR1_PAN_IMPL, ID_AA64MMFR1_PAN_MASK, ID_AA64PFR0_DIT_IMPL, ID_AA64PFR0_DIT_MASK,
-        ID_AA64PFR0_SVE_IMPL, ID_AA64PFR0_SVE_MASK, ID_AA64PFR1_BT_IMPL, ID_AA64PFR1_BT_MASK,
-        SCTLR_BT0, SCTLR_BT1, SCTLR_EPAN, SCTLR_EnDA, SCTLR_EnDB, SCTLR_EnIA, SCTLR_EnIB,
-        SCTLR_SPAN,
+        ID_AA64ISAR1_GPA_IMPL, ID_AA64ISAR1_GPA_MASK, ID_AA64ISAR1_GPI_IMPL, ID_AA64ISAR1_GPI_MASK,
+        ID_AA64ISAR2_APA3_MASK, ID_AA64ISAR2_APA3_PAC, ID_AA64ISAR2_GPA3_IMPL,
+        ID_AA64ISAR2_GPA3_MASK, ID_AA64MMFR1_PAN_EPAN, ID_AA64MMFR1_PAN_IMPL,
+        ID_AA64MMFR1_PAN_MASK, ID_AA64PFR0_DIT_IMPL, ID_AA64PFR0_DIT_MASK, ID_AA64PFR0_SVE_IMPL,
+        ID_AA64PFR0_SVE_MASK, ID_AA64PFR1_BT_IMPL, ID_AA64PFR1_BT_MASK, SCTLR_BT0, SCTLR_BT1,
+        SCTLR_EPAN, SCTLR_EnDA, SCTLR_EnDB, SCTLR_EnIA, SCTLR_EnIB, SCTLR_SPAN,
     };
     let mut p = InitPlan::default();
     let pan = id.mmfr1 & ID_AA64MMFR1_PAN_MASK;
@@ -321,7 +332,12 @@ pub fn init_plan(id: &IdRegs, want: Enable) -> InitPlan {
         || id.isar2 & ID_AA64ISAR2_APA3_MASK >= ID_AA64ISAR2_APA3_PAC;
     if want.pauth && pauth {
         p.sctlr_set |= SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB;
+        p.addr_keys = true;
     }
+    let pacga = id.isar1 & ID_AA64ISAR1_GPA_MASK >= ID_AA64ISAR1_GPA_IMPL
+        || id.isar1 & ID_AA64ISAR1_GPI_MASK >= ID_AA64ISAR1_GPI_IMPL
+        || id.isar2 & ID_AA64ISAR2_GPA3_MASK >= ID_AA64ISAR2_GPA3_IMPL;
+    p.generic_key = want.pacga && pacga;
     if want.bti && id.pfr1 & ID_AA64PFR1_BT_MASK >= ID_AA64PFR1_BT_IMPL {
         p.sctlr_set |= SCTLR_BT0 | SCTLR_BT1;
     }
@@ -461,7 +477,9 @@ pub fn rndr(reseeded: bool) -> Option<u64> {
 /// half's table and size (`TTBR0_EL1`, `TCR_EL1`'s `T0SZ` and `A1`) and a TLB flush; then
 /// [`init_plan`]'s bits (PAN and EPAN and DIT when this CPU has them; pointer
 /// authentication, BTI and SVE's default vector length when `want` asks for them and this
-/// CPU has them); the debug registers' reset state and the OS lock released.
+/// CPU has them); the debug registers' reset state and the OS lock released. The pointer
+/// authentication keys themselves are a process's: the pmap's switch loads those the plan
+/// says this CPU has.
 pub fn cpu_init(want: Enable) -> Result<(), InitRefused> {
     crate::arch::current::ident::cpu_init(want)
 }
@@ -671,6 +689,7 @@ mod tests {
         assert_eq!(regs().enabled, None);
         let want = Enable {
             pauth: true,
+            pacga: false,
             bti: false,
             sve: true,
         };
@@ -690,6 +709,7 @@ mod tests {
         use armreg::*;
         let all = Enable {
             pauth: true,
+            pacga: true,
             bti: true,
             sve: true,
         };
@@ -726,6 +746,46 @@ mod tests {
             p.sctlr_set,
             SCTLR_EnIA | SCTLR_EnDA | SCTLR_EnIB | SCTLR_EnDB
         );
+    }
+
+    /// The keys the pmap's switch loads: the address keys and the generic one, each only when
+    /// wanted and in this CPU's own registers, by any of its three algorithms, and neither
+    /// from the other's field.
+    #[test]
+    fn the_keys_loaded_are_the_wanted_ones_the_cpu_has() {
+        use armreg::*;
+        let isar = |isar1, isar2| IdRegs {
+            isar1,
+            isar2,
+            ..IdRegs::ZERO
+        };
+        // (ISAR1, ISAR2, the address keys, the generic key)
+        let rows = [
+            (0, 0, false, false),
+            (ID_AA64ISAR1_APA_PAC, 0, true, false),
+            (ID_AA64ISAR1_API_PAC, 0, true, false),
+            (0, ID_AA64ISAR2_APA3_PAC, true, false),
+            (ID_AA64ISAR1_GPA_IMPL, 0, false, true),
+            (ID_AA64ISAR1_GPI_IMPL, 0, false, true),
+            (0, ID_AA64ISAR2_GPA3_IMPL, false, true),
+            (ID_AA64ISAR1_API_PAC | ID_AA64ISAR1_GPI_IMPL, 0, true, true),
+        ];
+        for (isar1, isar2, addr, generic) in rows {
+            let id = isar(isar1, isar2);
+            for (pauth, pacga) in [(false, false), (false, true), (true, false), (true, true)] {
+                let want = Enable {
+                    pauth,
+                    pacga,
+                    ..Enable::default()
+                };
+                let p = init_plan(&id, want);
+                let row = std::format!("{isar1:#x} {isar2:#x} {want:?}");
+                assert_eq!(p.addr_keys, addr && pauth, "{row}");
+                assert_eq!(p.generic_key, generic && pacga, "{row}");
+                // The registers are loaded exactly where the instructions are enabled.
+                assert_eq!(p.sctlr_set != 0, p.addr_keys, "{row}");
+            }
+        }
     }
 
     /// A core's Spectre-BHB table reads back as set; none before.

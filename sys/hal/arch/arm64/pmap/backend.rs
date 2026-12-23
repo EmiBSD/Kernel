@@ -132,10 +132,9 @@
 //!   early console frame buffer larger than the window's room maps); the C's steal is open
 //!   only around `consinit`, this one until uvm takes the range, and nothing else maps a
 //!   device in between.
-//! - Pointer authentication (`pm_api*key`, `pmap_setpauthkeys`) and the tail of
-//!   `pmap_postinit` (the `pmap_kvp_map` submap reserved for growing the kernel's tables) are
-//!   not configured, as in LZ (`pmap_tramp`, the head of `pmap_postinit`, is: N4.8d, see the
-//!   redesign);
+//! - The tail of `pmap_postinit` (the `pmap_kvp_map` submap reserved for growing the
+//!   kernel's tables) is not configured, as in LZ (`pmap_tramp`, the head of
+//!   `pmap_postinit`, is: N4.8d, see the redesign);
 //!   `pmap_vp_populate`/`__HAVE_PMAP_POPULATE` stays unconfigured (uvm_fault's slice decides,
 //!   N3.6): `uvm_fault` never calls it here.
 //! - `pmap_proc_iflush` syncs every page through its direct-map alias (the C syncs the user
@@ -166,6 +165,15 @@
 //!   same.
 //!
 //! ## Redesign
+//! - The pointer authentication keys (LZ enabled the feature and set no key): the C's
+//!   `pm_ap{ia,da,ib,db,ga}key` are the generic `Pmap`'s ten words (`hal::vm::pmap`).
+//!   `pmap_setpauthkeys` ([`pmap_setpauthkeys`]) is `Backend::load`'s at the C's place, for
+//!   every pmap but the kernel's. Which registers it writes is a byte per CPU ([`PAUTH`]) that
+//!   `cpu_init` settles on that CPU ([`pauth_claim`]) from the kernel's wishes and the CPU's own
+//!   identification registers, where the C tests the boot CPU's views at every switch: a
+//!   CPU without the registers is never asked to write them, and a machine without the feature
+//!   pays one load and one branch. `setregs` loads the keys it has just stored
+//!   ([`setpauthkeys_current`]); the last drop wipes them, which the C does not.
 //! - N4.8d: `pmap_tramp` ([`PMAP_TRAMP`]) is built as the C's: its root stolen with the
 //!   kernel's ([`pmap_steal_roots`], the hardware pages [`TRAMP_ROOT_OFFSET`] apart, where the
 //!   C's `2 * PAGE_SIZE` is a hardware and a software page each), configured by the
@@ -244,7 +252,7 @@
 
 use core::ops::Range;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::exception::trampoline_range;
 use super::super::include::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
@@ -279,8 +287,8 @@ use super::vp::{
     direct_unmap, pted_page, pv_insert, pv_unlink, set_direct_map, words, zero_frame,
 };
 use crate::assert::{hal_panic, kassert};
-use crate::cpu::IntrGuard;
 use crate::cpu::intr::{IPL_NONE, IPL_VM, splraise};
+use crate::cpu::{IntrGuard, MAXCPUS, cpu_number, intr_disable};
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
@@ -317,6 +325,11 @@ const KERNEL_VA_TOP: usize = !((1 << 48) - 1);
 const MAIR_SET: u64 = mair_attr(MAIR_DEV_NGNRNE, 2) | mair_attr(MAIR_CI, 3) | mair_attr(MAIR_WT, 4);
 /// The `MAIR_EL1` fields of the boot loader that stay (indices 0, 1, 5, 6, 7).
 const MAIR_KEEP: u64 = !(mair_attr(0xff, 2) | mair_attr(0xff, 3) | mair_attr(0xff, 4));
+
+/// [`PAUTH`]: this CPU has the four address keys (`APIA`, `APDA`, `APIB`, `APDB`), enabled.
+const PAUTH_ADDR: u8 = 1 << 0;
+/// [`PAUTH`]: this CPU has the generic key (`APGA`, `PACGA`'s).
+const PAUTH_GENERIC: u8 = 1 << 1;
 
 /// The machine part of `struct pmap`.
 ///
@@ -469,6 +482,10 @@ static SWITCH_IDENTITY: AtomicU64 = AtomicU64::new(0);
 /// The physical address of the switch routine (`cpufunc.rs`'s `hal_switch_mmu_kernel`), the
 /// one page the identity table maps; 0 before the bootstrap.
 static SWITCH_ROUTINE_PA: AtomicU64 = AtomicU64::new(0);
+/// The pointer authentication keys each CPU loads ([`PAUTH_ADDR`], [`PAUTH_GENERIC`]), by its
+/// number: 0 until its `cpu_init` ([`pauth_claim`]), its one writer. `Relaxed`: a CPU reads
+/// what it wrote itself.
+static PAUTH: [AtomicU8; MAXCPUS] = [const { AtomicU8::new(0) }; MAXCPUS];
 
 /// arm64's pmap backend.
 pub(crate) struct Backend;
@@ -1694,6 +1711,93 @@ fn steal_va(len: usize) -> Option<usize> {
         .ok()
 }
 
+/// Records which pointer authentication keys the running CPU has and the kernel wants, for
+/// [`pmap_setpauthkeys`]: `cpu_init`'s, once on each CPU, with `init_plan`'s answers, which are
+/// true only for registers this CPU's own identification registers name.
+pub(crate) fn pauth_claim(addr: bool, generic: bool) {
+    let have = if addr { PAUTH_ADDR } else { 0 } | if generic { PAUTH_GENERIC } else { 0 };
+    PAUTH[cpu_number()].store(have, Ordering::Relaxed);
+}
+
+/// `pmap_setpauthkeys(pm)`: `pm`'s pointer authentication keys into the running CPU's key
+/// registers, those it has ([`PAUTH`]). No barrier: the exception return to EL0 synchronises
+/// the writes, and nothing at EL1 computes with the keys.
+fn pmap_setpauthkeys(pm: &Pmap) {
+    let have = PAUTH[cpu_number()].load(Ordering::Relaxed);
+    if have == 0 {
+        return;
+    }
+    let [
+        ia_lo,
+        ia_hi,
+        da_lo,
+        da_hi,
+        ib_lo,
+        ib_hi,
+        db_lo,
+        db_hi,
+        ga_lo,
+        ga_hi,
+    ] = pm.exec_keys();
+    if have & PAUTH_ADDR != 0 {
+        // SAFETY: `APIAKey`, `APDAKey`, `APIBKey` and `APDBKey`, low and high, by encoding (the
+        // assembler wants the pauth extension for the names). They exist on this CPU, so no
+        // write is undefined: the bit was set by `pauth_claim`, which `cpu_init` alone calls,
+        // on the CPU it initialises, with an answer `init_plan` gives only when that CPU's own
+        // `ID_AA64ISAR1`/`ISAR2` name an address authentication algorithm. The bit read is
+        // this CPU's and stays so until the last write: a thread leaves its CPU only through
+        // the context switch, and nothing between the read and the writes sleeps or switches.
+        // The registers change only what the `PAC*` and `AUT*` instructions compute, and the
+        // kernel executes none: it is built without branch protection and no assembly of the
+        // image has one; so no address or return of EL1 is signed under the old key. No memory
+        // is touched, no stack, no flag.
+        unsafe {
+            core::arch::asm!(
+                "msr s3_0_c2_c1_0, {ia_lo}",
+                "msr s3_0_c2_c1_1, {ia_hi}",
+                "msr s3_0_c2_c2_0, {da_lo}",
+                "msr s3_0_c2_c2_1, {da_hi}",
+                "msr s3_0_c2_c1_2, {ib_lo}",
+                "msr s3_0_c2_c1_3, {ib_hi}",
+                "msr s3_0_c2_c2_2, {db_lo}",
+                "msr s3_0_c2_c2_3, {db_hi}",
+                ia_lo = in(reg) ia_lo,
+                ia_hi = in(reg) ia_hi,
+                da_lo = in(reg) da_lo,
+                da_hi = in(reg) da_hi,
+                ib_lo = in(reg) ib_lo,
+                ib_hi = in(reg) ib_hi,
+                db_lo = in(reg) db_lo,
+                db_hi = in(reg) db_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+    if have & PAUTH_GENERIC != 0 {
+        // SAFETY: `APGAKey`, low and high, by encoding. The argument of the block above with
+        // the generic key's bit, which `init_plan` gives only when this CPU's `ID_AA64ISAR1`/
+        // `ISAR2` name a generic authentication algorithm, and with `PACGA`, the one
+        // instruction that computes with it, which the kernel does not execute either.
+        unsafe {
+            core::arch::asm!(
+                "msr s3_0_c2_c3_0, {ga_lo}",
+                "msr s3_0_c2_c3_1, {ga_hi}",
+                ga_lo = in(reg) ga_lo,
+                ga_hi = in(reg) ga_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+}
+
+/// `setregs`' `pmap_setpauthkeys(pm)`: the running process's new keys on this CPU, whose
+/// interrupts are masked meanwhile. A switch before or after it loads the same keys, from
+/// `pm`.
+pub(crate) fn setpauthkeys_current(pm: &Pmap) {
+    let _off = intr_disable();
+    pmap_setpauthkeys(pm);
+}
+
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free
 /// kernel virtual range, for the boot glue's `uvm_pageboot_alloc`, which steals before uvm
 /// takes the range (`pmap_virtual_space` forbids further stealing of vp tables). The range is
@@ -2075,8 +2179,9 @@ impl PmapBackend for Backend {
     }
 
     /// `pmap_setttb`'s body: if the generation of the ASID for the new pmap doesn't match the
-    /// current generation, allocate a new ASID; then the empty table first, so no translation
-    /// of the old address space is cached under the new ASID, and `cpu_setttb`.
+    /// current generation, allocate a new ASID; the pointer authentication keys, for every pmap
+    /// but the kernel's; then the empty table first, so no translation of the old address space
+    /// is cached under the new ASID, and `cpu_setttb`.
     fn load(pmap: &Pmap) {
         if pmap.md.root().is_none() {
             hal_panic(format_args!("pmap_setttb: a pmap without tables"));
@@ -2090,7 +2195,9 @@ impl PmapBackend for Backend {
         if !pmap.is_kernel() && pmap.md.asid() & !PMAP_ASID_MASK != asid::generation() {
             pmap_allocate_asid(pmap);
         }
-        // pmap_setpauthkeys: not configured (see the deviations).
+        if !pmap.is_kernel() {
+            pmap_setpauthkeys(pmap);
+        }
         ttbr0_empty();
         cpu_setttb(pmap);
         asid::set_curpm(pmap);

@@ -105,6 +105,9 @@
 //!   names it (LZ's `thread_join` made the box's address a `&'static Proc`).
 //! - `process_new` is two functions: `process_copy`, all that is copied from the parent, its
 //!   memory last, and `process_show`, what must be read after that, up to `allprocess`.
+//! - The process's machine secret (arm64's pointer authentication keys, in the pmap) is copied
+//!   here with the memory, where both pmaps are at hand; the C's `cpu_fork` copies it at every
+//!   fork, onto itself for a thread, which shares its pmap.
 //! - `oldpids[128]` is a ring of atomics with an atomic index (the C's racy ring under no lock,
 //!   kept racy: a heuristic that delays a pid's reuse); the two `lasttfm` rate limiters are
 //!   `Mutexed<Timespec>`s (cold).
@@ -612,7 +615,10 @@ fn process_copy<G: ProcGlue>(
     let vm = if flags & FORK_SHAREVM != 0 {
         crate::vm::map::uvmspace_share(&pvm)
     } else {
-        crate::vm::map::uvmspace_fork(&pvm)
+        let vm = crate::vm::map::uvmspace_fork(&pvm);
+        // cpu_fork's copy of the keys: what the parent signed is in the child's memory
+        vm.vm_map.pmap().inherit_exec_seed(pvm.vm_map.pmap());
+        vm
     };
     drop(pvm);
     let prev = pr.set_vmspace(Some(vm));
@@ -1306,7 +1312,9 @@ mod tests {
         let pr = crate::proc::process_alloc::<Kg>(pid, ());
         let t = thread_new(p, &pr, UArea::alloc().expect("a u-area"));
         process_copy(t.as_pin(), &pr, parent, flags);
-        assert!(![0, parent.vmspace_word()].contains(&pr.vmspace_word()));
+        assert_ne!(pr.vmspace_word(), 0);
+        let shared = pr.vmspace_word() == parent.vmspace_word();
+        assert_eq!(shared, flags & FORK_SHAREVM != 0);
         lands(parent);
         process_show(&pr, parent, flags);
         core::mem::forget(pr);
@@ -1387,6 +1395,43 @@ mod tests {
                 .set(true))));
             assert!(locked(forked(p, pid + 2, flags, |_| ())));
         }
+    }
+
+    /// `cpu_fork`'s copy of the pointer authentication keys (`vm_machdep.c:79-83`): a child whose
+    /// memory is a copy, `vfork(2)`'s too, has its parent's, and they stay when its parent
+    /// execs; one that shares the memory shares the pmap. Two draws are two secrets.
+    #[test]
+    fn a_child_has_the_keys_its_memory_was_signed_with() {
+        let (_g, p) = forking(703);
+        let exec = |t: T| {
+            let vm = t.process().vmspace_share().expect("memory");
+            let mut seed = hal::cpu::trap::ExecSeed::new();
+            seed.draw(crate::dev::rnd::arc4random_buf);
+            hal::cpu::trap::set_exec_regs(vm.vm_map.pmap(), 0, 0, true, &seed);
+        };
+        let pmap = |t: T| {
+            let vm = t.process().vmspace_share().expect("memory");
+            let pm = vm.vm_map.pmap();
+            (pm.as_ptr(), pm.exec_seed_words())
+        };
+        exec(p);
+        let (parent, first) = pmap(p);
+        assert!(first.iter().all(|&w| w != 0));
+        let children = [0, 1].map(|i| forked(p, 760 + i, FORKS[i as usize], |_| ()));
+        for child in children {
+            let (pm, keys) = pmap(child);
+            assert_ne!(pm, parent);
+            assert_eq!(keys, first);
+        }
+        assert_eq!(
+            pmap(forked(p, 762, FORK_FORK | FORK_SHAREVM, |_| ())),
+            (parent, first)
+        );
+
+        exec(p);
+        let (_, second) = pmap(p);
+        assert!(first.iter().zip(&second).all(|(a, b)| a != b));
+        assert_eq!(pmap(children[0]).1, first, "the child's stay");
     }
 
     /// A thread and a child of a thread that has no copy of the promises have none either:

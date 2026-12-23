@@ -2145,9 +2145,14 @@ fn capture_views(id: &IdRegs) {
         Ordering::Relaxed,
     );
 
-    // Lenovo X13s ships with broken EL2 firmware that hangs the machine if we enable PAuth.
     // `hw_vendor`/`hw_prod` are set by mainbus's attach, which precedes the CPUs'.
-    if lenovo_x13s(hw_vendor.read(), hw_prod.read()) {
+    mask_pauth(hw_vendor.read(), hw_prod.read());
+}
+
+/// The end of the capture: on the Lenovo X13s ([`lenovo_x13s`]) the views lose the address
+/// and the generic authentication of the architected algorithm.
+fn mask_pauth(vendor: Option<&[u8]>, prod: Option<&[u8]>) {
+    if lenovo_x13s(vendor, prod) {
         CPU_ID_AA64ISAR1.fetch_and(
             !(ID_AA64ISAR1_APA_MASK | ID_AA64ISAR1_GPA_MASK),
             Ordering::Relaxed,
@@ -2297,8 +2302,9 @@ fn cpu_attach_secondary<G: ProcGlue>(
 }
 
 /// `cpu_init`: the running CPU's MMU and control registers (`hal::cpu::ident::cpu_init`),
-/// with the C's three decisions taken from the kernel's views (`cpu.c:1822-1856`): pointer
-/// authentication from `cpu_id_aa64isar1`/`isar2`, BTI from `cpu_id_aa64pfr1`, SVE from
+/// with the C's decisions taken from the kernel's views (`cpu.c:1822-1856`; the generic key's is
+/// `pmap_setpauthkeys`'s, `pmap.c:2387-2389`): pointer authentication and its generic key from
+/// `cpu_id_aa64isar1`/`isar2`, BTI from `cpu_id_aa64pfr1`, SVE from
 /// `cpu_id_aa64pfr0`.
 pub fn cpu_init() {
     if ident::cpu_init(init_wants()).is_err() {
@@ -2314,6 +2320,9 @@ fn init_wants() -> Enable {
         pauth: isar1 & ID_AA64ISAR1_APA_MASK >= ID_AA64ISAR1_APA_PAC
             || isar1 & ID_AA64ISAR1_API_MASK >= ID_AA64ISAR1_API_PAC
             || isar2 & ID_AA64ISAR2_APA3_MASK >= ID_AA64ISAR2_APA3_PAC,
+        pacga: isar1 & ID_AA64ISAR1_GPA_MASK >= ID_AA64ISAR1_GPA_IMPL
+            || isar1 & ID_AA64ISAR1_GPI_MASK >= ID_AA64ISAR1_GPI_IMPL
+            || isar2 & ID_AA64ISAR2_GPA3_MASK >= ID_AA64ISAR2_GPA3_IMPL,
         bti: CPU_ID_AA64PFR1.load(Ordering::Relaxed) & ID_AA64PFR1_BT_MASK >= ID_AA64PFR1_BT_IMPL,
         sve: CPU_ID_AA64PFR0.load(Ordering::Relaxed) & ID_AA64PFR0_SVE_MASK >= ID_AA64PFR0_SVE_IMPL,
     }
@@ -3573,7 +3582,7 @@ mod tests {
     fn cpu_init_wants_follow_the_views() {
         let _g = ident_lock();
         let mut r = HostIdRegs::INIT;
-        r.id.isar1 = ID_AA64ISAR1_API_PAC;
+        r.id.isar1 = ID_AA64ISAR1_API_PAC | ID_AA64ISAR1_GPI_IMPL;
         r.id.pfr1 = ID_AA64PFR1_BT_IMPL;
         r.id.pfr0 = ID_AA64PFR0_SVE_IMPL;
         set_regs(r);
@@ -3583,6 +3592,7 @@ mod tests {
             hal::cpu::ident::regs().enabled,
             Some(Enable {
                 pauth: true,
+                pacga: true,
                 bti: true,
                 sve: true
             })
@@ -3591,6 +3601,40 @@ mod tests {
         capture_views(&IdRegs::ZERO);
         cpu_init();
         assert_eq!(hal::cpu::ident::regs().enabled, Some(Enable::default()));
+    }
+
+    /// The address keys and the generic key are two wishes, each by any of its three
+    /// algorithms; on the Lenovo X13s (`cpu.c:1744-1753`), whose CPUs have the architected
+    /// ones, both are false, so `hal` enables nothing and writes no key register there.
+    #[test]
+    fn the_keys_wanted_are_the_views_and_none_on_the_x13s() {
+        let _g = ident_lock();
+        let wants = |isar1, isar2| {
+            capture_views(&IdRegs {
+                isar1,
+                isar2,
+                ..IdRegs::ZERO
+            });
+            let w = init_wants();
+            (w.pauth, w.pacga)
+        };
+        for (isar1, isar2, want) in [
+            (0, 0, (false, false)),
+            (ID_AA64ISAR1_APA_PAC, 0, (true, false)),
+            (ID_AA64ISAR1_API_PAC, 0, (true, false)),
+            (0, ID_AA64ISAR2_APA3_PAC, (true, false)),
+            (ID_AA64ISAR1_GPA_IMPL, 0, (false, true)),
+            (ID_AA64ISAR1_GPI_IMPL, 0, (false, true)),
+            (0, ID_AA64ISAR2_GPA3_IMPL, (false, true)),
+        ] {
+            assert_eq!(wants(isar1, isar2), want, "{isar1:#x} {isar2:#x}");
+        }
+        let architected = ID_AA64ISAR1_APA_PAC | ID_AA64ISAR1_GPA_IMPL;
+        assert_eq!(wants(architected, 0), (true, true));
+        mask_pauth(Some(b"LENOVO\0"), Some(b"21BXCTO1WW\0"));
+        let x13s = init_wants();
+        assert_eq!((x13s.pauth, x13s.pacga), (false, false));
+        capture_views(&IdRegs::ZERO);
     }
 
     /// `ci_cputype`, which `bsd`'s arm64 `Machine::ci_cputype` forwards to the scheduler's

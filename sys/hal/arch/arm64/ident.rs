@@ -52,7 +52,10 @@
 //!   the caller wants them (the C's test of the kernel's views, `cpu.c:1823-1856`) **and**
 //!   the running CPU's own `ID_AA64ISAR1`/`ISAR2`/`PFR1`/`PFR0` has them; the C sets them on
 //!   every CPU from the boot CPU's views, so on a CPU without the feature it writes bits that
-//!   are reserved there.
+//!   are reserved there. The keys follow the same rule: the C's `pmap_setpauthkeys` tests
+//!   those views at every switch, so a CPU without the registers executes an undefined `msr`
+//!   (`docs/OPENBSD_BUGS.md`, row 1041); here `cpu_init` records what this CPU has
+//!   (`pauth_claim`).
 //! - [`rndr`] answers `None` without trapping when the running CPU's `ID_AA64ISAR0` has no
 //!   `RNDR` (the C arms its timeout only when the boot CPU has it, and the timeout runs on
 //!   whichever CPU it fires).
@@ -268,8 +271,9 @@ pub(crate) fn cpu_init(want: Enable) -> Result<(), InitRefused> {
     // `ldtr`/`sttr` of the user copies (`copy.S`), which PAN does not stop; `EPAN` extends
     // PAN to execute-only user pages; the pointer authentication keys' enables change only
     // what the `PAC*`/`AUT*` instructions do, and the kernel is built without pointer
-    // authentication (the keys matter to userland); `BT0`/`BT1` only make `PACIxSP`
-    // stricter branch targets. No memory the compiler knows of, no stack, the flags alone.
+    // authentication (the keys are each process's, loaded by the pmap's switch); `BT0`/`BT1`
+    // only make `PACIxSP` stricter branch targets. No memory the compiler knows of, no stack,
+    // the flags alone.
     unsafe {
         asm!(
             "mrs {s}, sctlr_el1",
@@ -327,6 +331,9 @@ pub(crate) fn cpu_init(want: Enable) -> Result<(), InitRefused> {
             );
         }
     }
+
+    // The keys this CPU has, for the pmap's switch (`pmap_setpauthkeys`).
+    super::pmap::pauth_claim(plan.addr_keys, plan.generic_key);
 
     // The debug registers.
     // SAFETY: the monitor debug registers' reset state with EL0 accesses to the debug

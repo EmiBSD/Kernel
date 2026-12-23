@@ -867,3 +867,5 @@ metadata:
 - (N8, no-stop) A `git archive` copy of the tree to build elsewhere needs `init` and `rust-toolchain.toml` beside `sys tools docs Cargo.* justfile lineage.toml .cargo` (`init` is a workspace member); keep its `target/` between two copies (`tar -xm`), and the second build is minutes shorter.
 - (N8, no-stop) Many mutants, one build: append a `pub fn mutant(n) -> bool` reading `MUTANT` from the environment to each crate root of a throwaway copy, guard each mutation with it, and run the binaries by name; type-check the mutated copy without the machine lock first.
 - (N8, no-stop) The guard hook also refuses a `sed -i` on a scratchpad file when the same command names `reference/` anywhere (a grep of the C beside it): one command for each.
+- `EMIBSD_CPU=neoverse-n2,sve=off` boots a CPU with pointer authentication (EPAC2, FPAC, GPI) and BTI; the default cortex-a72 has neither, so a green smoke says nothing of them. (N8 PAuth keys)
+- An on-image mutant should leave the system able to log in, or it proves only that the boot dies: break the generic key (no program of the image uses `PACGA`), not the instruction key that signs every return. (N8 PAuth keys)

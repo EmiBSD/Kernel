@@ -726,3 +726,5 @@ metadata:
 - (N8, no-stop) A tty made by hand with `ttymalloc` needs `set_t_cflag(TTYDEF_CFLAG)`: without `CREAD` `ttyinput` drops every key and the test measures nothing.
 - (N8, no-stop) A host test whose pager writes a cluster needs its frames to follow each other (`map_frames` refuses others without an MMU), and `uvm_pagealloc` hands a magazine's frames out in one direction, often down: fault two pages apart first to learn it, then the cluster's in that order.
 - (N8, no-stop) A mutant is run beside its clean test: a test that fails clean "kills" every mutant, and one that times out proves nothing.
+- A test that needs `hw_vendor` or `hw_prod` set races the tests that read them: split the decision into a function that takes them as arguments (`mask_pauth`). (N8 PAuth keys)
+- A pmap of the recorded pool gives no `get_mut`: what its drop does is tested as a private method on a `ManuallyDrop<Pmap>` of no pool. (N8 PAuth keys)
