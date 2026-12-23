@@ -4761,7 +4761,7 @@ mod tests {
         }
 
         /// What must have been done, each at least once.
-        const DONE: [&str; 44] = [
+        const DONE: [&str; 45] = [
             "add_tables",
             "add_tables, a process's",
             "del_tables",
@@ -4803,6 +4803,7 @@ mod tests {
             "a weight's turn, moved by this file alone",
             "map_addr by weights, another address",
             "map_addr by weights, fewer matches",
+            "map_addr past a network",
             "states_increase",
             "states_decrease",
             "dynaddr_update",
@@ -5265,13 +5266,19 @@ mod tests {
                         .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
                         .unwrap();
                     let weights = kt_.pfrkt_refcntcost.load(AtomicOrdering::Relaxed) > 0;
+                    let bits = if af == AF_INET { 32 } else { 128 };
+                    let networks = kt::pfr_ktable_select_active(kt_).is_some_and(|kt| {
+                        let of = |a: &PfrAddr| (a.pfra_af, a.pfra_not) == (af, 0);
+                        let mut nets = there(&kt.pfrkt_t).into_iter().filter(of);
+                        nets.any(|a| a.pfra_net != bits)
+                    });
                     for turn in 0..4 {
                         let (_, src) = r.host();
                         let mut naddr = PfAddr::zeroed();
                         let sns = &mut [None; PF_SN_MAX];
                         let hit =
                             pf_map_addr(af, lz, &src, &mut naddr, None, sns, &lz.nat, PF_SN_NAT);
-                        let mut done = (false, false);
+                        let (mut done, mut past, mut ended) = ((false, false), false, false);
                         k(|l| {
                             let what = std::format!("pool {opts}, {af}, turn {turn}");
                             let (sns, sel) = (&mut kl::PfSns::default(), kl::PfPoolSel::Nat);
@@ -5305,6 +5312,22 @@ mod tests {
                                 done.1 |= fewer;
                                 return;
                             }
+                            if opts == PF_POOL_LEASTSTATES && networks && !hit {
+                                // The kernel's passes over the network that ended this one, to
+                                // an address that counts states, if there is any
+                                // (`docs/OPENBSD_BUGS.md` 990).
+                                if let Ok(a) = ours {
+                                    assert!(kt::pfr_kentry_byaddr(kt_, &a, af, true), "{what}");
+                                    kt::pfr_states_decrease(l, kt_, &a, af).unwrap();
+                                    past = true;
+                                }
+                                let kt_ = kt::pfr_ktable_select_active(kt_).unwrap();
+                                let bt = pfr_ktable_select_active(bt).unwrap();
+                                kt_.pfrkt_match.set(bt.pfrkt_match().get());
+                                kt_.pfrkt_nomatch.set(bt.pfrkt_nomatch().get());
+                                ended = true;
+                                return;
+                            }
                             assert_eq!(ours.ok(), hit.then_some(naddr), "{what}");
                             let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
                             assert_eq!(kif, lz.nat.kif().map(|k| k.pfik_name), "{what}");
@@ -5320,6 +5343,11 @@ mod tests {
                         r.did("map_addr", hit);
                         r.did("map_addr by weights, another address", done.0);
                         r.did("map_addr by weights, fewer matches", done.1);
+                        r.did("map_addr past a network", past);
+                        // The places of the two are apart from there on.
+                        if ended {
+                            break;
+                        }
                     }
                 }
             }

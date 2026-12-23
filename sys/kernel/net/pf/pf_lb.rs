@@ -169,8 +169,10 @@
 //!   earlier `match` rule's search cannot know, as in the C.
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 992): `nat-to` may give a port that the state's
 //!   insertion refuses, for another state that has it before its own translation.
-//! - Kept as the C too (`docs/OPENBSD_BUGS.md` 990): a network of a `least-states` table ends a
-//!   connection's first pick with no address, since only an entry of the address itself counts.
+//! - `least-states` passes over a network of its table whole and goes on to the next entry
+//!   (decision 70, `docs/OPENBSD_BUGS.md` 990): only the entry of an address itself counts
+//!   states, so a network gives none. In the C it looks like the least loaded and ends the pick
+//!   with no address. A table with no other entries still gives none.
 //! - A `least-states` pool counts, for each address, the states that have it (decision 69,
 //!   `docs/OPENBSD_BUGS.md` 738). The C counts one at the pick and forgets it for an address
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
@@ -862,9 +864,9 @@ fn least(
     let start = run.tblidx.get();
     let mut best: Option<(PfLeast, PfAddr, u64, u16, _)> = None;
     let mut look = |next: &Next| {
-        // A network gives no address, since no entry is any of its own: it ends a pick with no
-        // search, as in the C (`docs/OPENBSD_BUGS.md` 990), but a search goes on past it.
-        if last.is_some() && pf_aneq(&next.mask, &ONES, af) {
+        // A network gives no address, since no entry is any of its own, whose states it could
+        // count: the C's pick ends there (`docs/OPENBSD_BUGS.md` 990).
+        if pf_aneq(&next.mask, &ONES, af) {
             return false;
         }
         let (a, states) = (&next.addr, run.states.get());
@@ -2186,8 +2188,54 @@ mod tests {
             [0, 0],
             |_| {},
         );
+        // No entry counts the states of an address of a network, and there is no other.
         assert_eq!(map(&mut pf_lock(), &r, PfPoolSel::Nat, pf4([1; 4])), None);
         assert_eq!(del_tables(&[table("n", "", 0)]), Ok(1));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 990: the hosts of a `least-states` table share the connections,
+    /// and a network in it is passed over whole. In the C each that comes to the network gets no
+    /// address, one after another through all of its addresses.
+    #[test]
+    fn a_network_gives_no_address_by_its_states() {
+        let _t = setup();
+        for af in [AF_INET, AF_INET6] {
+            let host = |n: u8| match af {
+                AF_INET => pf4([10, 0, 0, n]),
+                _ => pf6([0xfd00, 0, 0, 0, 0, 0, 0, u16::from(n)]),
+            };
+            let (one, wide) = if af == AF_INET { (32, 16) } else { (128, 64) };
+            let far = match af {
+                AF_INET => pf4([10, 1, 0, 0]),
+                _ => pf6([0xfd00, 0, 0, 1, 0, 0, 0, 0]),
+            };
+            // After the hosts in the table, and before them, with them in it.
+            for net in [far, host(0)] {
+                let kt = made_table("t", 0);
+                pfr_insert_kentry(&kt, af, &net, wide, 0).unwrap();
+                for n in 1..=3 {
+                    pfr_insert_kentry(&kt, af, &host(n), one, 0).unwrap();
+                }
+                let opts = PF_POOL_LEASTSTATES;
+                let r = pool_rule(PfPoolSel::Nat, tbl(&kt), opts, [0; 2], |_| {});
+                let w = &mut pf_lock();
+                let mut got: Vec<u8> = (0..30)
+                    .map(|n| {
+                        let (sns, looks) = (&mut PfSns::default(), kt.pfrkt_match.get());
+                        let a = pf_map_addr(w, af, &r, &host(9), None, sns, PfPoolSel::Nat);
+                        // The place, the address after it, and the four entries.
+                        let looks = kt.pfrkt_match.get() - looks;
+                        assert!(looks <= 6, "{looks}");
+                        let a = a.unwrap_or_else(|_| panic!("{af}, connection {n}: no address"));
+                        a.addr8[usize::from(one / 8) - 1]
+                    })
+                    .collect();
+                got.sort_unstable();
+                let share = [1, 2, 3].map(|n| got.iter().filter(|&&g| g == n).count());
+                assert_eq!(share, [10; 3], "{af}");
+                assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
+            }
+        }
     }
 
     /// `docs/OPENBSD_BUGS.md` 734: an entry of an interface alone, before any with a weight.
@@ -2672,8 +2720,6 @@ mod tests {
                 let search = |first: u8| {
                     let (w, sns) = (&mut pf_lock(), &mut PfSns::default());
                     let run = r.nat.run.get(&**w);
-                    // The network counts no states and gives no address: a pick that begins or
-                    // comes there ends, as in the C, so each begins at a host with no state.
                     run.counter.set(host(first));
                     run.tblidx.set(i32::from(first) - 1 + before);
                     let (counted, looks) = (&mut PfCounted::default(), kt.pfrkt_match.get());
