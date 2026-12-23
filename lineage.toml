@@ -17935,6 +17935,13 @@ status = "redesigned"
 notes = "N8.5g2 run 1 (unwired until N8.7): the descriptor of a packet filled from its headers (pf_setup_pdesc and the IPv4 and IPv6 header walks); whether an address has a route, and out of which interface (pf_routable), and the route's label (pf_rtlabel_match), under the witnesses of pf's lock and the network's"
 
 [[module]]
+rust = "sys/kernel/net/pf/track.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 2 (unwired until N8.7): the packet against its state, pf_find_state, the full and sloppy TCP trackers, synproxy and pf_test_state; the pcb's link (inp_pf_sk) waits for its shape (run 4)"
+
+[[module]]
 rust = "sys/kernel/net/pf/pf_syncookies.rs"
 crate = "kernel"
 lz = ["sys/net/pf_syncookies.rs"]

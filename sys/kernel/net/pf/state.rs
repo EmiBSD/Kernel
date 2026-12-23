@@ -235,6 +235,19 @@ impl fmt::Display for PfHost<'_> {
     }
 }
 
+/// A key's protocol as pf's debug lines print it.
+fn fmt_proto(f: &mut fmt::Formatter<'_>, proto: u8) -> fmt::Result {
+    match i32::from(proto) {
+        IPPROTO_IPV4 => f.write_str("IPv4"),
+        IPPROTO_IPV6 => f.write_str("IPv6"),
+        IPPROTO_TCP => f.write_str("TCP"),
+        IPPROTO_UDP => f.write_str("UDP"),
+        IPPROTO_ICMP => f.write_str("ICMP"),
+        IPPROTO_ICMPV6 => f.write_str("ICMPv6"),
+        _ => write!(f, "{proto}"),
+    }
+}
+
 /// `pf_print_state_parts(st, skw, sks)`: a state and its keys as pf's debug lines print them;
 /// a key not given is the state's own.
 pub struct PfStateParts<'a> {
@@ -252,15 +265,7 @@ impl fmt::Display for PfStateParts<'_> {
         let skw = self.skw.or_else(|| own(PF_SK_WIRE));
         let sks = self.sks.or_else(|| own(PF_SK_STACK));
         let proto = skw.or(sks).map_or(0, |k| k.proto);
-        match i32::from(proto) {
-            IPPROTO_IPV4 => f.write_str("IPv4")?,
-            IPPROTO_IPV6 => f.write_str("IPv6")?,
-            IPPROTO_TCP => f.write_str("TCP")?,
-            IPPROTO_UDP => f.write_str("UDP")?,
-            IPPROTO_ICMP => f.write_str("ICMP")?,
-            IPPROTO_ICMPV6 => f.write_str("ICMPv6")?,
-            _ => write!(f, "{proto}")?,
-        }
+        fmt_proto(f, proto)?;
         match self.st.map_or(0, |s| s.conf.direction) {
             PF_IN => f.write_str(" in")?,
             PF_OUT => f.write_str(" out")?,
@@ -381,7 +386,7 @@ fn pf_state_key_collides(sist: &PfState, st: &PfState, sk: &PfStateKey) -> bool 
 }
 
 /// An interface's name as pf's debug lines print it (`%s` of `pfik_name`).
-struct PfIfName<'a>(&'a [u8]);
+pub(super) struct PfIfName<'a>(pub(super) &'a [u8]);
 
 impl fmt::Display for PfIfName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -711,7 +716,7 @@ pub struct PfStateKeyCmp {
 
 impl PfStateKeyCmp {
     /// `pf_state_compare_key`'s order of this key against the key `e` of the tree.
-    fn order(&self, e: &PfStateKey) -> CmpOrdering {
+    pub(super) fn order(&self, e: &PfStateKey) -> CmpOrdering {
         self.hash
             .cmp(&e.hash)
             .then(self.proto.cmp(&e.proto))
@@ -721,6 +726,20 @@ impl PfStateKeyCmp {
             .then(self.port[0].cmp(&e.port[0]))
             .then(self.port[1].cmp(&e.port[1]))
             .then(self.rdomain.cmp(&e.rdomain))
+    }
+}
+
+/// `pf_print_state_parts(NULL, key, NULL)` of a lookup's key.
+impl fmt::Display for PfStateKeyCmp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_proto(f, self.proto)?;
+        write!(
+            f,
+            " wire: ({}) {} {}",
+            self.rdomain,
+            PfHost(&self.addr[0], self.port[0], self.af),
+            PfHost(&self.addr[1], self.port[1], self.af)
+        )
     }
 }
 
