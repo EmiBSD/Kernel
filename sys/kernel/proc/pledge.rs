@@ -66,8 +66,8 @@
 //!   promises of a pledged thread, or nothing to check.
 //! - The C's `d_open == xxopen` and `d_ioctl == diskmapioctl` tests ask the type of the
 //!   device's row (`fs::spec::cdev_is`), and `d_type == D_DISK` its kind; the test that the
-//!   vnode is a character device stays beside each. "bpf" still asks that the file's
-//!   operations are the vnodes' (the C's `fo_ioctl == vn_ioctl`).
+//!   vnode is a character device stays beside each. "bpf" also compares the file's operations
+//!   with the table its glue gives a vnode's file (`is_vnops`; the C's `fo_ioctl == vn_ioctl`).
 //! - [`pledge_ioctl`] is one dispatch over the request and [`pledge_sysctl`] one over the
 //!   name, each class with the promises that open it, where the C has a sequence of tests by
 //!   promise: the classes share no request and no name (`each_request_is_in_one_class`,
@@ -153,6 +153,7 @@ use sysdefs::vm::swap::{SWAP_NSWAP, SWAP_STATS};
 
 use super::acct::APLEDGE;
 use super::cred::groupmember;
+use super::exec::M_TEMP;
 use super::{
     PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread,
 };
@@ -184,9 +185,6 @@ use crate::tty::termios::{
     TIOCSWINSZ, TIOCUCNTL,
 };
 use crate::vm::types::VmProt;
-
-/// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
-const M_TEMP: i32 = 127;
 
 /// `AF_INET` as the checks take a family (an `int`).
 const INET: i32 = AF_INET as i32;
@@ -1056,6 +1054,13 @@ fn is_node_of<G: ProcGlue, D: CharDevice<G>>(vp: Option<&Vnode<G>>) -> bool {
     vp.is_some_and(|vp| vp.vtype() == VCHR && cdev_is::<G, D>(major(vp.rdev())))
 }
 
+/// Whether the operations of `fp`, a file on `vp`, are `vnops`: the C's `fp->f_ops->fo_ioctl ==
+/// vn_ioctl`, since no other table has that function.
+fn is_vnops<F: FileGlue>(fp: &File<F>, vp: &'static Vnode<F::Proc>) -> bool {
+    let (vnops, _) = F::vnode_file(vp);
+    core::ptr::addr_eq(fp.ops(), vnops)
+}
+
 /// Whether `vp` is a disk, by its character or its block device (`d_type == D_DISK`).
 fn is_disk<G: ProcGlue>(vp: &Vnode<G>) -> bool {
     let Some(sw) = try_devsw::<G>() else {
@@ -1101,8 +1106,8 @@ pub fn pledge_ioctl<G: ProcGlue>(
         // tcpdump(8)'s child, on ^C.
         BIOCGSTATS => {
             has(PLEDGE_BPF)
-                && fp.data().and_then(G::FileGlue::vnode_ops).is_some()
                 && is_node_of::<G, BpfDev<G>>(vp)
+                && vp.is_some_and(|vp| is_vnops(fp, vp))
         }
 
         // pax(1) and others ask whether a file is a tape.
@@ -1358,10 +1363,13 @@ mod tests {
     // `pledge_sockopt` are compared, name by name and promise by promise, with the C's tests
     // written as data; the tables of OpenBSD's regress (`sys/kern/pledge`: `generic`, `open`,
     // `sockopt`, `sendrecvfd`, `execpromise`, `ioctl`) are run over the checks. The
-    // reference-backed tests read the C's own tables.
+    // reference-backed tests read the C's own tables, and run its three long checks as they
+    // are written (`mod c`).
 
     use core::ops::RangeInclusive;
+    use core::sync::atomic::AtomicU32;
     use std::boxed::Box;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::string::{String, ToString};
     use std::sync::{MutexGuard, PoisonError};
@@ -1374,6 +1382,7 @@ mod tests {
     use sysdefs::base::types::{Dev, makedev};
     use sysdefs::dev::mtio::{MTIOCGET, MTIOCTOP};
     use sysdefs::file::filio::FIOASYNC;
+    use sysdefs::file::stat::Stat;
     use sysdefs::net::pfvar::DIOCSTART;
     use sysdefs::net::sockio::SIOCSIFFLAGS;
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_UDP};
@@ -1383,7 +1392,9 @@ mod tests {
     use super::*;
     use crate::dev::conf::{BlockDevice, NotDef};
     use crate::file::descrip::filedesc_init;
-    use crate::file::{FileRef, fnew};
+    use crate::file::event::Knote;
+    use crate::file::uio::Uio;
+    use crate::file::{FileOps, FileRef, fnew};
     use crate::fs::lookup::ndinit;
     use crate::fs::namei::{LOOKUP, NiDirp};
     use crate::fs::spec::{CLONE_SHIFT, Devsw, register_devsw};
@@ -1395,8 +1406,8 @@ mod tests {
     use crate::net::proto::Usrreqs;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{
-        P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSTOP, enternewpgrp, pgrp_alloc, process_alloc,
-        procinit, session_alloc, thread_alloc,
+        P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP, enternewpgrp, pgrp_alloc,
+        process_alloc, procinit, session_alloc, thread_alloc,
     };
     use crate::sig::{setsigvec, siginit, test_sigacts};
     use crate::testutil::{self, TestFileData, test_vnode};
@@ -1607,9 +1618,14 @@ mod tests {
         /// What the lookup of `path` for `nip` meets, as `__pledge_open(2)`'s when
         /// `pledge_open`, and the flags it is left with.
         fn look(&self, path: &str, nip: u64, pledge_open: bool) -> (Met, u64) {
+            self.look_with(0, path, nip, pledge_open)
+        }
+
+        /// [`World::look`] of a lookup that has the flags `given` already.
+        fn look_with(&self, given: u64, path: &str, nip: u64, pledge_open: bool) -> (Met, u64) {
             let mut left = 0;
             let met = self.ask(|p| {
-                let mut ni = ndinit(LOOKUP, 0, NiDirp::Sys(path.as_bytes()), p);
+                let mut ni = ndinit(LOOKUP, given, NiDirp::Sys(path.as_bytes()), p);
                 ni.ni_pledge = nip;
                 if pledge_open {
                     ni.ni_unveil = UNVEIL_PLEDGEOPEN;
@@ -1888,6 +1904,115 @@ mod tests {
         assert_eq!(pledge(p, Some("stdio"), None), Ok(()));
     }
 
+    std::thread_local! {
+        /// What [`look_around`] saw.
+        static SEEN: RefCell<Vec<(bool, bool, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Whether the kernel lock is held, whether the process of `p` runs `p` alone, and how
+    /// many of its threads are held for that.
+    fn look_around(p: Option<&Thread<testfs::TestGlue>>) {
+        let p = p.unwrap();
+        let pr = p.process();
+        let g = pr.ps_mtx.lock();
+        let alone = core::ptr::eq(pr.ps_single.get(), p);
+        let held = pr
+            .ps_threads
+            .iter(&g)
+            .filter(|t| t.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE != 0)
+            .count();
+        drop(g);
+        SEEN.with(|s| s.borrow_mut().push((kernel_lock_held(), alone, held)));
+    }
+
+    /// The unveils go with the kernel lock held, which `pledge(2)` does not come with, and
+    /// while the process has one thread: another may be asleep in `namei` with one of their
+    /// vnodes. The others go on afterwards.
+    #[test]
+    fn the_unveils_go_while_one_thread_runs() {
+        let (_g, p) = testfs::test_thread();
+        let pr = p.process();
+        // Asleep in `namei` when it was stopped, so that nothing is waited for.
+        let sibling = Box::leak(Box::new(thread_alloc::<testfs::TestGlue>(
+            p.process_ref(),
+            (),
+        )));
+        sibling.set_stat(SSTOP);
+        sibling.p_wchan.set(1);
+        let sibling: Pin<&'static Thread<testfs::TestGlue>> = pin_static(&**sibling);
+        pr.ps_threads.insert_tail(&mut pr.ps_mtx.lock(), sibling);
+        pr.ps_threadcnt.set(2);
+        testfs::unveil(p, b"/a/c", b"r");
+
+        testfs::set_inactive_probe(Some(look_around));
+        klock::kernel_unlock();
+        assert!(!kernel_lock_held());
+        let r = pledge(p, Some("stdio"), None);
+        assert!(!kernel_lock_held());
+        klock::kernel_lock();
+
+        assert_eq!(r, Ok(()));
+        assert_eq!(SEEN.with(RefCell::take), [(true, true, 1)]);
+        assert!(pr.ps_single.get().is_null());
+        assert_eq!(pr.ps_flags.load(Ordering::Relaxed) & PS_SINGLEUNWIND, 0);
+        assert_eq!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
+        assert_eq!(sibling.stat(), SSLEEP);
+    }
+
+    /// Two threads that pledge at once do it one after the other: the check and the store are
+    /// one hold of `ps_mtx`, so neither gives back a promise that the other gave up.
+    #[test]
+    fn two_pledges_at_once_only_reduce() {
+        let w = World::new();
+        let pr = w.process();
+        let [all, a, b] = ["stdio rpath inet", "stdio rpath", "stdio inet"].map(flags);
+
+        // The second looks at the promises after the first stored its own.
+        w.pledged(all);
+        let g = pr.ps_mtx.lock();
+        let second = std::thread::spawn(move || restrict(pr, Some(a), None));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        pr.ps_pledge.store(b, Ordering::Relaxed);
+        drop(g);
+        assert_eq!(second.join().unwrap(), Err(Errno::EPERM));
+        assert_eq!(pr.ps_pledge.load(Ordering::Relaxed), b);
+
+        // Each round starts at once on both sides, and one of them loses.
+        const ROUNDS: u32 = 20_000;
+        static ROUND: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+        let meet = |side: usize, at: u32| {
+            ROUND[side].store(at, Ordering::Release);
+            let mut turns = 0u32;
+            while ROUND[1 - side].load(Ordering::Acquire) < at {
+                turns += 1;
+                if turns % 1024 == 0 {
+                    std::thread::yield_now();
+                }
+                core::hint::spin_loop();
+            }
+        };
+        let other = std::thread::spawn(move || {
+            (0..ROUNDS)
+                .map(|i| {
+                    meet(1, 2 * i + 1);
+                    let won = restrict(pr, Some(b), None).is_ok();
+                    meet(1, 2 * i + 2);
+                    won
+                })
+                .collect::<Vec<bool>>()
+        });
+        let mut won = Vec::new();
+        for i in 0..ROUNDS {
+            w.pledged(all);
+            meet(0, 2 * i + 1);
+            won.push(restrict(pr, Some(a), None).is_ok());
+            meet(0, 2 * i + 2);
+        }
+        for (ours, theirs) in won.into_iter().zip(other.join().unwrap()) {
+            assert!(ours != theirs, "one wins and the other is refused");
+        }
+    }
+
     // The system calls.
 
     #[test]
@@ -2055,12 +2180,15 @@ mod tests {
     fn a_call_older_than_the_first_pledge_has_no_promises() {
         let w = World::new();
         let sock = file(&w, DTYPE_SOCKET);
-        w.pledged(PLEDGE_USERSET & !PLEDGE_ERROR);
-        w.p.p_pledge.set(0);
-        assert_eq!(
-            w.ask(|p| pledge_recvfd(p, &sock)),
-            Killed(Errno::EPERM, "recvfd")
-        );
+        // Not even "error" is among them.
+        for promises in [PLEDGE_USERSET & !PLEDGE_ERROR, PLEDGE_USERSET] {
+            w.pledged(promises);
+            w.p.p_pledge.set(0);
+            assert_eq!(
+                w.ask(|p| pledge_recvfd(p, &sock)),
+                Killed(Errno::EPERM, "recvfd")
+            );
+        }
         assert_eq!(w.call(SYS_recvmsg, |p| pledge_recvfd(p, &sock)), Allowed);
     }
 
@@ -2209,6 +2337,27 @@ mod tests {
         assert_eq!(w.unpledged().look("/etc/spwd.db", 0, true), (Allowed, 0));
     }
 
+    /// `BYPASSUNVEIL` that the caller of `namei` set is an answer too, whether
+    /// `__pledge_open(2)` asks or not; but the lookup says what it is for, and a path off the
+    /// list is refused before it.
+    #[test]
+    fn a_lookup_past_the_unveils_needs_no_promise() {
+        let w = World::new();
+        w.pledged(PLEDGE_STDIO);
+        let (given, read) = (BYPASSUNVEIL, PLEDGE_RPATH);
+        let looks = |path, nip, pledge_open| w.look_with(given, path, nip, pledge_open);
+        assert_eq!(looks("/etc/motd", read, false), (Allowed, given));
+        assert_eq!(looks("/etc/hosts", read, true), (Allowed, given));
+        assert_eq!(
+            looks("/etc/motd", 0, false),
+            (Killed(Errno::EPERM, ""), given)
+        );
+        assert_eq!(
+            looks("/etc/motd", read, true),
+            (Killed(Errno::EACCES, "rpath"), given)
+        );
+    }
+
     // The files.
 
     /// A file of `w`'s thread that is no vnode.
@@ -2354,11 +2503,38 @@ mod tests {
         }
     }
 
+    /// Operations of a vnode's file that are not `vnops`. Of a size, so that a table of them
+    /// has an address of its own.
+    struct NotVnops(#[allow(dead_code, reason = "its size")] u8);
+
+    impl FileOps<Pf> for NotVnops {
+        fn read(&self, _: &File<Pf>, _: &mut Uio<'_, Pg>, _: i32) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn write(&self, _: &File<Pf>, _: &mut Uio<'_, Pg>, _: i32) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn ioctl(&self, _: &File<Pf>, _: u64, _: &mut [u8], _: &Thread<Pg>) -> Result<(), Errno> {
+            Err(Errno::ENOTTY)
+        }
+        fn kqfilter(&self, _: &File<Pf>, _: &Knote<Pg>) -> Result<(), Errno> {
+            Err(Errno::EINVAL)
+        }
+        fn stat(&self, _: &File<Pf>, _: &mut Stat, _: &Thread<Pg>) -> Result<(), Errno> {
+            Err(Errno::ENXIO)
+        }
+        fn close(&self, _: &File<Pf>, _: Option<&Thread<Pg>>) -> Result<(), Errno> {
+            Ok(())
+        }
+    }
+
     /// An open file, and what the C's tests see of it.
     struct Open {
         fp: FileRef<Pf>,
         /// `fp->f_type`.
         ty: i32,
+        /// `fp->f_ops` is `vnops`.
+        vnops: bool,
         /// A vnode's type and the major of its device.
         vnode: Option<(Vtype, u32)>,
         /// `VISTTY`.
@@ -2370,8 +2546,20 @@ mod tests {
             Self {
                 fp: vnode_file(w, vp),
                 ty: DTYPE_VNODE,
+                vnops: true,
                 vnode: Some((vp.vtype(), major)),
                 tty: vp.flag() & VISTTY != 0,
+            }
+        }
+        /// As [`Open::on`], with operations that are not `vnops`.
+        fn on_others(w: &World, vp: &'static Vnode<Pg>, major: u32) -> Self {
+            let fp = fresh_file(w);
+            let (_, data) = <Pf as FileGlue>::vnode_file(vp);
+            fp.install(DTYPE_VNODE, Box::leak(Box::new(NotVnops(0))), data);
+            Self {
+                fp,
+                vnops: false,
+                ..Self::on(w, vp, major)
             }
         }
         /// A character device of the major `maj`.
@@ -2393,6 +2581,7 @@ mod tests {
             .map(|ty| Open {
                 fp: file(w, ty),
                 ty,
+                vnops: true,
                 vnode: None,
                 tty: false,
             })
@@ -2410,6 +2599,9 @@ mod tests {
         {
             let vp = cdevvp::<Pg>(dev).unwrap().unwrap();
             files.push(Open::on(w, vp, major(dev)));
+            if major(dev) == BPF {
+                files.push(Open::on_others(w, vp, BPF));
+            }
         }
         for maj in [SD_BLOCK, SD, PTS, 9] {
             let vp = bdevvp::<Pg>(makedev(maj, 0)).unwrap().unwrap();
@@ -2429,7 +2621,24 @@ mod tests {
 
     /// A class of `pledge_ioctl`'s requests: the promises it needs, all of them, the files
     /// it is allowed on, and those that are told that they are no terminal.
-    struct Class(u64, &'static [u64], fn(&Open) -> bool, fn(&Open) -> bool);
+    struct Class(
+        u64,
+        &'static [(&'static str, u64)],
+        fn(&Open) -> bool,
+        fn(&Open) -> bool,
+    );
+
+    /// Constants with their names, as the C has them.
+    macro_rules! named {
+        ($($name:ident),* $(,)?) => { &[$((stringify!($name), $name)),*] };
+    }
+
+    impl Class {
+        /// Whether `com` is one of its requests.
+        fn has(&self, com: u64) -> bool {
+            self.1.iter().any(|&(_, c)| c == com)
+        }
+    }
 
     /// The C's classes, in its order.
     fn ioctl_classes() -> Vec<Class> {
@@ -2439,17 +2648,22 @@ mod tests {
         let no_tty = |f: &Open| !f.tty;
         let pty = PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH;
         vec![
-            Class(PLEDGE_INET, &[SIOCATMARK, SIOCGIFGROUP], socket, never),
-            Class(PLEDGE_BPF, &[BIOCGSTATS], |f| f.chr(BPF), never),
+            Class(PLEDGE_INET, named![SIOCATMARK, SIOCGIFGROUP], socket, never),
+            Class(
+                PLEDGE_BPF,
+                named![BIOCGSTATS],
+                |f| f.chr(BPF) && f.vnops,
+                never,
+            ),
             Class(
                 PLEDGE_TAPE,
-                &[MTIOCGET, MTIOCTOP],
+                named![MTIOCGET, MTIOCTOP],
                 |f| f.any_chr() && !f.tty,
                 |f| f.any_chr() && f.tty,
             ),
             Class(
                 PLEDGE_AUDIO,
-                &[
+                named![
                     AUDIO_GETDEV,
                     AUDIO_GETPOS,
                     AUDIO_GETPAR,
@@ -2465,7 +2679,7 @@ mod tests {
             ),
             Class(
                 PLEDGE_DISKLABEL,
-                &[
+                named![
                     DIOCGDINFO,
                     DIOCGPDINFO,
                     DIOCRLDINFO,
@@ -2479,10 +2693,10 @@ mod tests {
                 |f| f.chr(SD) || f.chr(DISKMAP) || f.vnode == Some((VBLK, SD_BLOCK)),
                 never,
             ),
-            Class(PLEDGE_DISKLABEL, &[DIOCMAP], |f| f.chr(DISKMAP), never),
+            Class(PLEDGE_DISKLABEL, named![DIOCMAP], |f| f.chr(DISKMAP), never),
             Class(
                 PLEDGE_PF,
-                &[
+                named![
                     DIOCADDRULE,
                     DIOCGETSTATUS,
                     DIOCNATLOOK,
@@ -2499,12 +2713,12 @@ mod tests {
                 |f| f.chr(PF),
                 never,
             ),
-            Class(pty, &[PTMGET], |f| f.chr(PTM), never),
-            Class(pty, &[TIOCUCNTL], |f| f.chr(PTC), never),
-            Class(PLEDGE_TTY | PLEDGE_PROC, &[TIOCSPGRP], tty, no_tty),
+            Class(pty, named![PTMGET], |f| f.chr(PTM), never),
+            Class(pty, named![TIOCUCNTL], |f| f.chr(PTC), never),
+            Class(PLEDGE_TTY | PLEDGE_PROC, named![TIOCSPGRP], tty, no_tty),
             Class(
                 PLEDGE_TTY,
-                &[
+                named![
                     TIOCFLUSH, TIOCSTART, TIOCGPGRP, TIOCGETA, TIOCGWINSZ, TIOCSTAT,
                 ],
                 tty,
@@ -2512,7 +2726,7 @@ mod tests {
             ),
             Class(
                 PLEDGE_TTY,
-                &[
+                named![
                     TIOCSWINSZ, TIOCEXT, TIOCCBRK, TIOCSBRK, TIOCCDTR, TIOCSDTR, TIOCEXCL,
                     TIOCSETA, TIOCSETAW, TIOCSETAF, TIOCSCTTY,
                 ],
@@ -2521,7 +2735,7 @@ mod tests {
             ),
             Class(
                 PLEDGE_ROUTE,
-                &[
+                named![
                     SIOCGIFADDR,
                     SIOCGIFAFLAG_IN6,
                     SIOCGIFALIFETIME_IN6,
@@ -2543,7 +2757,7 @@ mod tests {
             ),
             Class(
                 PLEDGE_WROUTE,
-                &[
+                named![
                     SIOCAIFADDR,
                     SIOCDIFADDR,
                     SIOCAIFADDR_IN6,
@@ -2557,14 +2771,20 @@ mod tests {
     }
 
     /// The requests that every file has always.
-    const ALWAYS: [u64; 4] = [FIONREAD, FIONBIO, FIOCLEX, FIONCLEX];
+    const ALWAYS: &[(&str, u64)] = named![FIONREAD, FIONBIO, FIOCLEX, FIONCLEX];
+
+    /// Every request that a class or [`ALWAYS`] has.
+    fn requests() -> Vec<(&'static str, u64)> {
+        let mut all: Vec<_> = ioctl_classes().iter().flat_map(|c| c.1).copied().collect();
+        all.extend(ALWAYS);
+        all
+    }
 
     /// No request is in two classes, so `pledge_ioctl`'s one dispatch finds what the C's
     /// sequence of tests finds.
     #[test]
     fn each_request_is_in_one_class() {
-        let mut all: Vec<u64> = ioctl_classes().iter().flat_map(|c| c.1).copied().collect();
-        all.extend(ALWAYS);
+        let mut all: Vec<u64> = requests().iter().map(|r| r.1).collect();
         let n = all.len();
         all.sort_unstable();
         all.dedup();
@@ -2572,15 +2792,10 @@ mod tests {
     }
 
     /// Every request, on every kind of file, under every promise alone, the sets that a class
-    /// asks for, those sets less one promise, and some at random: what the C's classes
-    /// answer in their order. So are the devices' rows told by their types.
-    #[test]
-    fn ioctl_is_the_c_s_sequence() {
-        let w = World::new();
-        let files = open_files(&w);
-        let classes = ioctl_classes();
-        let mut requests: Vec<u64> = classes.iter().flat_map(|c| c.1).copied().collect();
-        requests.extend(ALWAYS);
+    /// asks for, those sets less one promise, and some at random: `pledge_ioctl` answers what
+    /// `c` does.
+    fn ioctl_against(w: &World, files: &[Open], c: impl Fn(u64, u64, &Open) -> Met) {
+        let mut requests: Vec<u64> = requests().iter().map(|r| r.1).collect();
         // Some of nobody's.
         requests.extend([0, u64::MAX, FIOASYNC, TIOCOUTQ, DIOCSTART, SIOCSIFFLAGS]);
         let mut sets = each_alone();
@@ -2600,15 +2815,36 @@ mod tests {
             sets.push(bits & PLEDGE_USERSET & !PLEDGE_ERROR);
         }
 
-        let c = |pledge: u64, com: u64, f: &Open| {
-            if ALWAYS.contains(&com) {
+        let mut allowed = 0;
+        for &pledge in &sets {
+            w.pledged(pledge);
+            for &com in &requests {
+                for f in files {
+                    let met = w.ask(|p| pledge_ioctl(p, com, &f.fp));
+                    assert_eq!(met, c(pledge, com, f), "{com:#x} {:?} {pledge:#x}", f.vnode);
+                    allowed += usize::from(met == Allowed);
+                }
+            }
+        }
+        assert!(allowed > ALWAYS.len() * sets.len() * files.len() + 1000);
+    }
+
+    /// The C's classes, in their order. So are the devices' rows told by their types.
+    #[test]
+    fn ioctl_is_the_c_s_sequence() {
+        let w = World::new();
+        let files = open_files(&w);
+        let classes = ioctl_classes();
+        ioctl_against(&w, &files, |pledge, com, f| {
+            if ALWAYS.iter().any(|&(_, c)| c == com) {
                 return Allowed;
             }
             if matches!(f.vnode, Some((VBAD, _))) {
                 return Refused(Errno::ENOTTY);
             }
-            for Class(promises, requests, allowed, no_tty) in &classes {
-                if pledge & promises == *promises && requests.contains(&com) {
+            for class in &classes {
+                let &Class(promises, _, allowed, no_tty) = class;
+                if pledge & promises == promises && class.has(com) {
                     if allowed(f) {
                         return Allowed;
                     }
@@ -2618,19 +2854,7 @@ mod tests {
                 }
             }
             Killed(Errno::EPERM, "tty")
-        };
-        let mut allowed = 0;
-        for &pledge in &sets {
-            w.pledged(pledge);
-            for &com in &requests {
-                for f in &files {
-                    let met = w.ask(|p| pledge_ioctl(p, com, &f.fp));
-                    assert_eq!(met, c(pledge, com, f), "{com:#x} {:?} {pledge:#x}", f.vnode);
-                    allowed += usize::from(met == Allowed && !ALWAYS.contains(&com));
-                }
-            }
-        }
-        assert!(allowed > 1000, "{allowed}");
+        });
         // An unpledged process is asked nothing.
         w.unpledged();
         for f in &files {
@@ -2830,38 +3054,47 @@ mod tests {
         mibs
     }
 
-    #[test]
-    fn sysctl_is_the_c_s_sequence() {
-        let every = MachdepNames {
-            cpu_chr2blk: Some(12),
-            cpu_sse: Some(5),
-            cpu_id_aa64isar0: Some(2),
-            cpu_id_aa64isar1: Some(3),
-        };
+    /// A machine that defines each of the four names.
+    const EVERY: MachdepNames = MachdepNames {
+        cpu_chr2blk: Some(12),
+        cpu_sse: Some(5),
+        cpu_id_aa64isar0: Some(2),
+        cpu_id_aa64isar1: Some(3),
+    };
+
+    /// Each name of [`sysctl_mibs`] is readable under each of the promises `sets` where `c`
+    /// says so, on this machine and on [`EVERY`].
+    fn sysctl_against(sets: &[u64], c: impl Fn(&MachdepNames, u64, &[i32]) -> bool) {
         let mibs = sysctl_mibs();
-        let mut rng = Random(0x5c);
-        let mut sets = each_alone();
-        for _ in 0..8 {
-            sets.push((0..64).fold(0, |m, bit| m | (rng.below(2) as u64) << bit));
-        }
-        for machdep in [MACHDEP, every] {
+        for machdep in [MACHDEP, EVERY] {
             let mut open = 0;
             for mib in &mibs {
-                for &pledge in &sets {
+                for &pledge in sets {
                     let readable = sysctl_readable(&machdep, pledge, mib);
                     assert_eq!(
                         readable,
-                        c_sysctl(&machdep, pledge, mib),
-                        "{mib:?} {pledge:#x}"
+                        c(&machdep, pledge, mib),
+                        "{mib:?} {pledge:#x} {machdep:?}"
                     );
                     open += usize::from(readable);
                 }
             }
             assert!(open > 1000, "{open}");
-            // Every test of the C was met.
-            for name in SYSCTL_NAMES {
-                assert!(mibs.iter().any(|mib| name.is(mib)));
-            }
+        }
+    }
+
+    #[test]
+    fn sysctl_is_the_c_s_sequence() {
+        let mut rng = Random(0x5c);
+        let mut sets = each_alone();
+        for _ in 0..8 {
+            sets.push((0..64).fold(0, |m, bit| m | (rng.below(2) as u64) << bit));
+        }
+        sysctl_against(&sets, c_sysctl);
+        // Every test of the C was met.
+        let mibs = sysctl_mibs();
+        for name in SYSCTL_NAMES {
+            assert!(mibs.iter().any(|mib| name.is(mib)));
         }
     }
 
@@ -3013,10 +3246,14 @@ mod tests {
         if allowed { Allowed } else { lacks_inet }
     }
 
-    /// Every option of every level, on a socket of each family, under every set of the
-    /// promises that `pledge_sockopt` asks about.
     #[test]
     fn sockopt_is_the_c_s_sequence() {
+        sockopt_against(c_sockopt);
+    }
+
+    /// Every option of every level, on a socket of each family, under every set of the
+    /// promises that `pledge_sockopt` asks about: it answers what `c` does.
+    fn sockopt_against(c: impl Fn(u64, bool, i32, i32, i32, i32) -> Met) {
         let w = World::new();
         let levels = [
             SOL_SOCKET,
@@ -3058,7 +3295,7 @@ mod tests {
                             }
                             assert_eq!(
                                 w.ask(|p| pledge_sockopt(p, set, pr, level, opt)),
-                                c_sockopt(pledge, set, af, proto, level, opt),
+                                c(pledge, set, af, proto, level, opt),
                                 "{pledge:#x} {af} {proto} {level} {opt} {set}"
                             );
                         }
@@ -3542,8 +3779,13 @@ mod tests {
         let text = std::fs::read_to_string(path).unwrap();
         let (_, table) = text.split_once(start).unwrap();
         let (table, _) = table.split_once("\n};").unwrap();
+        without_comments(table)
+    }
+
+    /// `text` without its comments.
+    fn without_comments(text: &str) -> String {
         let mut out = String::new();
-        for (i, piece) in table.split("/*").enumerate() {
+        for (i, piece) in text.split("/*").enumerate() {
             out.push_str(if i == 0 {
                 piece
             } else {
@@ -3644,6 +3886,575 @@ mod tests {
             })
             .collect();
         assert_eq!(ours, theirs);
+    }
+
+    /// The C's own long checks, run: `pledge_sysctl`, `pledge_ioctl` and `pledge_sockopt` are
+    /// read out of `kern_pledge.c` and evaluated, so nothing of them is copied by hand. Only
+    /// what the three are written in is known; anything else panics, and so does a name that
+    /// the test does not give.
+    mod c {
+        use std::boxed::Box;
+        use std::collections::BTreeMap;
+        use std::string::{String, ToString};
+        use std::vec::Vec;
+
+        enum Expr {
+            Int(i64),
+            /// A variable with its members and indexes, without blanks: `vp->v_type`.
+            Name(String),
+            Not(Box<Expr>),
+            Two(Op, Box<Expr>, Box<Expr>),
+        }
+
+        #[derive(Clone, Copy)]
+        enum Op {
+            Or,
+            And,
+            BitOr,
+            BitAnd,
+            Eq,
+            Ne,
+            Ge,
+        }
+
+        enum Stmt {
+            Block(Vec<Stmt>),
+            If(Expr, Box<Stmt>, Option<Box<Stmt>>),
+            /// The labels are statements among the others: a case falls into the next.
+            Switch(Expr, Vec<Stmt>),
+            Case(Option<Expr>),
+            Break,
+            Set(String, Expr),
+            Return(Expr),
+            /// `return pledge_fail(p, error, code)`.
+            Fail(Expr, Expr),
+        }
+
+        /// What a check returned.
+        #[derive(Debug)]
+        pub(super) enum Answer {
+            /// `return (0)`, or another error number.
+            Error(i64),
+            /// `pledge_fail` of the error and the promises.
+            Fail(i64, i64),
+        }
+
+        /// A check of the C.
+        pub(super) struct Check {
+            body: Stmt,
+            /// Its text, without comments and what is not configured.
+            pub(super) text: String,
+        }
+
+        impl Check {
+            /// The function `name`, with the `#if`s that `configured` says are on.
+            pub(super) fn read(name: &str, configured: impl Fn(&str) -> bool) -> Self {
+                let path = crate::reftest::openbsd_src().join("sys/kern/kern_pledge.c");
+                let file = std::fs::read_to_string(path).unwrap();
+                let (_, from) = file
+                    .split_once(&std::format!("\nint\n{name}(struct proc *p"))
+                    .unwrap();
+                let from = &from[from.find("\n{\n").unwrap()..];
+                let body = &from[..from.find("\n}\n").unwrap() + 2];
+
+                let mut kept = String::new();
+                let mut on = Vec::new();
+                for line in super::without_comments(body).lines() {
+                    match line.strip_prefix('#') {
+                        Some(rest) if rest.trim_end() == "endif" => assert!(on.pop().is_some()),
+                        Some(rest) => on.push(configured(rest.trim())),
+                        None if on.iter().all(|&on| on) => {
+                            kept.push_str(line);
+                            kept.push('\n');
+                        }
+                        None => {}
+                    }
+                }
+                assert!(on.is_empty());
+
+                let mut parser = Parser {
+                    tokens: tokens(&kept),
+                    at: 0,
+                };
+                let body = parser.stmt();
+                assert_eq!(parser.at, parser.tokens.len());
+                Self { body, text: kept }
+            }
+
+            /// What the function returns where `names` gives the value of everything that is
+            /// not a variable of its own.
+            pub(super) fn run(&self, names: &dyn Fn(&str) -> i64) -> Answer {
+                let mut run = Run {
+                    vars: BTreeMap::new(),
+                    names,
+                };
+                match run.stmt(&self.body) {
+                    Flow::Return(answer) => answer,
+                    _ => std::panic!("no return"),
+                }
+            }
+        }
+
+        fn tokens(text: &str) -> Vec<String> {
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let mut out = Vec::new();
+            let mut rest = text.trim_start();
+            while let Some(first) = rest.chars().next() {
+                let len = if word(first) {
+                    rest.find(|c| !word(c)).unwrap_or(rest.len())
+                } else if ["->", "||", "&&", "==", "!=", ">="]
+                    .iter()
+                    .any(|op| rest.starts_with(op))
+                {
+                    2
+                } else {
+                    1
+                };
+                out.push(rest[..len].to_string());
+                rest = rest[len..].trim_start();
+            }
+            out
+        }
+
+        struct Parser {
+            tokens: Vec<String>,
+            at: usize,
+        }
+
+        impl Parser {
+            fn peek(&self) -> &str {
+                self.tokens.get(self.at).map_or("", |t| t)
+            }
+            fn next(&mut self) -> String {
+                self.at += 1;
+                self.tokens[self.at - 1].clone()
+            }
+            fn eat(&mut self, token: &str) -> bool {
+                let is = self.peek() == token;
+                self.at += usize::from(is);
+                is
+            }
+            fn expect(&mut self, token: &str) {
+                let from = self.at.saturating_sub(8);
+                assert!(
+                    self.eat(token),
+                    "{token:?} after {:?}",
+                    &self.tokens[from..self.at]
+                );
+            }
+
+            fn stmt(&mut self) -> Stmt {
+                match self.next().as_str() {
+                    "{" => {
+                        let mut all = Vec::new();
+                        while !self.eat("}") {
+                            all.push(self.stmt());
+                        }
+                        Stmt::Block(all)
+                    }
+                    "if" => {
+                        let test = self.in_parens();
+                        let then = Box::new(self.stmt());
+                        let other = self.eat("else").then(|| Box::new(self.stmt()));
+                        Stmt::If(test, then, other)
+                    }
+                    "switch" => {
+                        let on = self.in_parens();
+                        let Stmt::Block(all) = self.stmt() else {
+                            std::panic!("a switch without a block")
+                        };
+                        Stmt::Switch(on, all)
+                    }
+                    "case" => {
+                        let label = self.expr(0);
+                        self.expect(":");
+                        Stmt::Case(Some(label))
+                    }
+                    "default" => {
+                        self.expect(":");
+                        Stmt::Case(None)
+                    }
+                    "break" => {
+                        self.expect(";");
+                        Stmt::Break
+                    }
+                    "return" if self.eat("pledge_fail") => {
+                        self.expect("(");
+                        self.expect("p");
+                        self.expect(",");
+                        let error = self.expr(0);
+                        self.expect(",");
+                        let code = self.expr(0);
+                        self.expect(")");
+                        self.expect(";");
+                        Stmt::Fail(error, code)
+                    }
+                    "return" => {
+                        let value = self.expr(0);
+                        self.expect(";");
+                        Stmt::Return(value)
+                    }
+                    // A declaration: what it sets.
+                    "struct" | "int" | "short" | "uint64_t" => {
+                        let mut all = Vec::new();
+                        while !self.eat(";") {
+                            let name = self.next();
+                            if self.eat("=") {
+                                all.push(Stmt::Set(name, self.expr(0)));
+                            }
+                        }
+                        Stmt::Block(all)
+                    }
+                    name => {
+                        self.expect("=");
+                        let value = self.expr(0);
+                        self.expect(";");
+                        Stmt::Set(name.to_string(), value)
+                    }
+                }
+            }
+
+            fn in_parens(&mut self) -> Expr {
+                self.expect("(");
+                let e = self.expr(0);
+                self.expect(")");
+                e
+            }
+
+            /// An expression of operators that bind as tightly as `least`, or more.
+            fn expr(&mut self, least: u8) -> Expr {
+                let mut left = if self.eat("!") {
+                    Expr::Not(Box::new(self.operand()))
+                } else {
+                    self.operand()
+                };
+                loop {
+                    let (op, binds) = match self.peek() {
+                        "||" => (Op::Or, 0),
+                        "&&" => (Op::And, 1),
+                        "|" => (Op::BitOr, 2),
+                        "&" => (Op::BitAnd, 3),
+                        "==" => (Op::Eq, 4),
+                        "!=" => (Op::Ne, 4),
+                        ">=" => (Op::Ge, 5),
+                        _ => return left,
+                    };
+                    if binds < least {
+                        return left;
+                    }
+                    self.at += 1;
+                    let right = self.expr(binds + 1);
+                    left = Expr::Two(op, Box::new(left), Box::new(right));
+                }
+            }
+
+            fn operand(&mut self) -> Expr {
+                if self.peek() == "(" {
+                    return self.in_parens();
+                }
+                let mut name = self.next();
+                if let Some(n) = crate::reftest::parse_int(&name) {
+                    return Expr::Int(n);
+                }
+                loop {
+                    let part = match self.peek() {
+                        "->" | "." => self.next() + &self.next(),
+                        "[" => {
+                            let mut index = String::new();
+                            while self.peek() != "]" {
+                                index += &self.next();
+                            }
+                            index + &self.next()
+                        }
+                        _ => return Expr::Name(name),
+                    };
+                    name += &part;
+                }
+            }
+        }
+
+        enum Flow {
+            On,
+            Break,
+            Return(Answer),
+        }
+
+        struct Run<'a> {
+            vars: BTreeMap<&'a str, i64>,
+            names: &'a dyn Fn(&str) -> i64,
+        }
+
+        impl<'a> Run<'a> {
+            fn stmts(&mut self, all: &'a [Stmt]) -> Flow {
+                for s in all {
+                    match self.stmt(s) {
+                        Flow::On => {}
+                        out => return out,
+                    }
+                }
+                Flow::On
+            }
+
+            fn stmt(&mut self, s: &'a Stmt) -> Flow {
+                match s {
+                    Stmt::Block(all) => self.stmts(all),
+                    Stmt::If(test, then, other) => {
+                        if self.value(test) != 0 {
+                            self.stmt(then)
+                        } else {
+                            other.as_ref().map_or(Flow::On, |s| self.stmt(s))
+                        }
+                    }
+                    Stmt::Switch(on, all) => {
+                        let on = self.value(on);
+                        let is =
+                            |s: &'a Stmt| matches!(s, Stmt::Case(Some(l)) if self.value(l) == on);
+                        let from = all
+                            .iter()
+                            .position(is)
+                            .or_else(|| all.iter().position(|s| matches!(s, Stmt::Case(None))));
+                        match from.map_or(Flow::On, |from| self.stmts(&all[from..])) {
+                            Flow::Break => Flow::On,
+                            out => out,
+                        }
+                    }
+                    Stmt::Case(_) => Flow::On,
+                    Stmt::Break => Flow::Break,
+                    Stmt::Set(name, value) => {
+                        let value = self.value(value);
+                        self.vars.insert(name, value);
+                        Flow::On
+                    }
+                    Stmt::Return(value) => Flow::Return(Answer::Error(self.value(value))),
+                    Stmt::Fail(error, code) => {
+                        Flow::Return(Answer::Fail(self.value(error), self.value(code)))
+                    }
+                }
+            }
+
+            fn value(&self, e: &Expr) -> i64 {
+                match e {
+                    Expr::Int(n) => *n,
+                    Expr::Name(name) => match self.vars.get(name.as_str()) {
+                        Some(&value) => value,
+                        None => (self.names)(name),
+                    },
+                    Expr::Not(e) => i64::from(self.value(e) == 0),
+                    Expr::Two(Op::Or, a, b) => i64::from(self.value(a) != 0 || self.value(b) != 0),
+                    Expr::Two(Op::And, a, b) => i64::from(self.value(a) != 0 && self.value(b) != 0),
+                    Expr::Two(op, a, b) => {
+                        let (a, b) = (self.value(a), self.value(b));
+                        match op {
+                            Op::BitOr => a | b,
+                            Op::BitAnd => a & b,
+                            Op::Ne => i64::from(a != b),
+                            Op::Ge => i64::from(a >= b),
+                            _ => i64::from(a == b),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `#define`s of `headers` that are numbers, and the promises.
+    fn c_constants(headers: &[&str]) -> BTreeMap<String, i64> {
+        let mut defines = BTreeMap::new();
+        for header in headers {
+            defines.extend(crate::reftest::defines(header));
+        }
+        let mut all: BTreeMap<String, i64> = defines
+            .keys()
+            .filter_map(|name| Some((name.clone(), crate::reftest::int(&defines, name)?)))
+            .collect();
+        all.extend(
+            c_promises()
+                .into_iter()
+                .map(|(name, bits)| (name, bits as i64)),
+        );
+        all
+    }
+
+    /// What the program meets when the C's check returns `answer`.
+    fn met(answer: &c::Answer) -> Met {
+        let errno = |n: i64| {
+            [Errno::EPERM, Errno::EFAULT, Errno::EINVAL, Errno::ENOTTY]
+                .into_iter()
+                .find(|&e| e as i64 == n)
+                .unwrap()
+        };
+        match *answer {
+            c::Answer::Error(0) => Allowed,
+            c::Answer::Error(n) => Refused(errno(n)),
+            c::Answer::Fail(n, code) => {
+                let name = PLEDGENAMES
+                    .iter()
+                    .find(|&&(bits, _)| bits & code as u64 != 0);
+                let name = name.map_or("", |&(_, name)| core::str::from_utf8(name).unwrap());
+                Killed(errno(n), name)
+            }
+        }
+    }
+
+    /// The names that every check of the C starts with, over a thread with the promises
+    /// `pledge`, and the constants.
+    fn c_name(constants: &BTreeMap<String, i64>, pledge: u64, name: &str) -> i64 {
+        match name {
+            "p->p_p->ps_flags" => i64::from(PS_PLEDGE),
+            "p->p_pledge" => pledge as i64,
+            _ => *constants
+                .get(name)
+                .unwrap_or_else(|| std::panic!("{name}: not known")),
+        }
+    }
+
+    const PROC_H: &str = "sys/sys/proc.h";
+    const ERRNO_H: &str = "sys/sys/errno.h";
+    const SOCKET_H: &str = "sys/sys/socket.h";
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_sysctl_check_is_the_c_s() {
+        let here = c_constants(&[
+            PROC_H,
+            ERRNO_H,
+            SOCKET_H,
+            "sys/sys/sysctl.h",
+            "sys/sys/mount.h",
+            "sys/net/route.h",
+            "sys/uvm/uvmexp.h",
+            "sys/arch/arm64/include/cpu.h",
+        ]);
+        let mut every = here.clone();
+        for (name, value) in [
+            ("CPU_CHR2BLK", EVERY.cpu_chr2blk),
+            ("CPU_SSE", EVERY.cpu_sse),
+            ("CPU_ID_AA64ISAR0", EVERY.cpu_id_aa64isar0),
+            ("CPU_ID_AA64ISAR1", EVERY.cpu_id_aa64isar1),
+        ] {
+            every.insert(name.to_string(), value.unwrap().into());
+        }
+        let machines = [here, every].map(|constants| {
+            let defined = |cond: &str| constants.contains_key(cond.strip_prefix("ifdef ").unwrap());
+            let check = c::Check::read("pledge_sysctl", defined);
+            (constants, check)
+        });
+
+        // Each promise that the C asks about alone, the others together, and all.
+        let text = &machines[1].1.text;
+        let mut sets = vec![0, u64::MAX];
+        sets.extend(c_promises().into_iter().filter_map(|(name, bits)| {
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| word == name)
+                .then_some(bits)
+        }));
+        assert_eq!(sets.len(), 2 + 7);
+        sets.push(!sets[2..].iter().fold(0, |m, bits| m | bits));
+
+        sysctl_against(&sets, |machdep, pledge, mib| {
+            let (constants, check) = &machines[usize::from(*machdep == EVERY)];
+            let answer = check.run(&|name| match name {
+                "new" => 0,
+                "miblen" => mib.len() as i64,
+                _ => match name.strip_prefix("mib[").and_then(|n| n.strip_suffix(']')) {
+                    // A name past the end is not looked at.
+                    Some(i) => mib[i.parse::<usize>().unwrap()].into(),
+                    None => c_name(constants, pledge, name),
+                },
+            });
+            match met(&answer) {
+                Allowed => true,
+                refused => {
+                    assert_eq!(refused, Killed(Errno::EINVAL, ""));
+                    false
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_ioctl_check_is_the_c_s() {
+        // The devices of this kernel, and those that no promise opens yet.
+        let check = c::Check::read("pledge_ioctl", |cond| match cond {
+            "if NBPFILTER > 0" | "if NAUDIO > 0" | "if NPF > 0" | "if NPTY > 0" => true,
+            "if NDRM > 0" | "if NVIDEO > 0" | "if NVMM > 0" | "if NPSP > 0" => false,
+            _ => std::panic!("{cond}"),
+        });
+        let mut constants = c_constants(&[
+            PROC_H,
+            ERRNO_H,
+            "sys/sys/file.h",
+            "sys/sys/vnode.h",
+            "sys/sys/conf.h",
+        ]);
+        for (name, com) in requests() {
+            constants.insert(name.to_string(), com as i64);
+        }
+        for (name, value) in [("VBAD", VBAD), ("VCHR", VCHR), ("VBLK", VBLK)] {
+            constants.insert(name.to_string(), value as i64);
+        }
+        for (name, major) in [
+            ("bpfopen", BPF),
+            ("audioopen", AUDIO),
+            ("pfopen", PF),
+            ("ptmopen", PTM),
+            ("ptcopen", PTC),
+            ("diskmapioctl", DISKMAP),
+            ("vn_ioctl", 1),
+            ("NULL", 0),
+        ] {
+            constants.insert(name.to_string(), major.into());
+        }
+
+        let w = World::new();
+        let files = open_files(&w);
+        ioctl_against(&w, &files, |pledge, com, f| {
+            // A file that is no vnode has none to look at.
+            let vnode = || f.vnode.unwrap();
+            let answer = check.run(&|name| match name {
+                "com" => com as i64,
+                "fp->f_type" => f.ty.into(),
+                "fp->f_data" => 1,
+                "fp->f_ops->fo_ioctl" => f.vnops.into(),
+                "vp->v_type" => vnode().0 as i64,
+                "vp->v_flag" => {
+                    let _ = vnode();
+                    if f.tty { VISTTY.into() } else { 0 }
+                }
+                "cdevsw[major(vp->v_rdev)].d_open" | "cdevsw[major(vp->v_rdev)].d_ioctl" => {
+                    vnode().1.into()
+                }
+                "cdevsw[major(vp->v_rdev)].d_type" => [SD, DISKMAP].contains(&vnode().1).into(),
+                "bdevsw[major(vp->v_rdev)].d_type" => (vnode().1 == SD_BLOCK).into(),
+                _ => c_name(&constants, pledge, name),
+            });
+            met(&answer)
+        });
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_sockopt_check_is_the_c_s() {
+        let check = c::Check::read("pledge_sockopt", |cond| std::panic!("{cond}"));
+        let constants = c_constants(&[
+            PROC_H,
+            ERRNO_H,
+            SOCKET_H,
+            "sys/netinet/in.h",
+            "sys/netinet/tcp.h",
+            "sys/netinet6/in6.h",
+        ]);
+        sockopt_against(|pledge, set, af, proto, level, opt| {
+            met(&check.run(&|name| match name {
+                "set" => set.into(),
+                "level" => level.into(),
+                "optname" => opt.into(),
+                "pr->pr_domain->dom_family" => af.into(),
+                "pr->pr_protocol" => proto.into(),
+                _ => c_name(&constants, pledge, name),
+            }))
+        });
     }
 }
 /* </TESTS> */
