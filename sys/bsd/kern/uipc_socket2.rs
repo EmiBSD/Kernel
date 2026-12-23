@@ -362,10 +362,4 @@ pub fn sbdrop(g: &mut SbGuard<'_>, len: i32) {
 pub fn sbdroprecord(g: &mut SbGuard<'_>) {
     g.sbdroprecord();
 }
-
-/// `sbcreatecontrol(p, size, type, level)`: a control message of `p`'s bytes, parked for
-/// the caller.
-pub fn sbcreatecontrol(p: &[u8], type_: i32, level: i32) -> Option<&'static Mbuf> {
-    kernel::net::sockbuf::sbcreatecontrol(p, type_, level).map(park)
-}
 /* </CODE> */

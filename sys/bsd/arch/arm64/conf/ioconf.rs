@@ -79,13 +79,13 @@
 use crate::sys::staticcell::StaticCell;
 
 use crate::dev::cfdrivers::{
-    AUDIO, AUDIO_CD, CD, CD_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD, UCOM, UCOM_CD,
-    UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD, UKBD_CD, UMS, UMS_CD, UWACOM, UWACOM_CD,
-    WSDISPLAY, WSDISPLAY_CD, WSKBD, WSKBD_CD, WSMOUSE, WSMOUSE_CD, bioattach,
+    AUDIO, AUDIO_CD, CD, CD_CD, NVND, PLUART_ACPI, PLUART_CD, PLUART_FDT, SD, SD_CD, SOFTRAID,
+    SOFTRAID_CD, UCOM, UCOM_CD, UFTDI, UFTDI_CD, UGEN, UGEN_CD, UHID, UHID_CD, UKBD, UKBD_CD, UMS,
+    UMS_CD, UWACOM, UWACOM_CD, WSDISPLAY, WSDISPLAY_CD, WSKBD, WSKBD_CD, WSMOUSE, WSMOUSE_CD,
+    bioattach,
 };
 use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
-use crate::dev::softraid::{SOFTRAID, SOFTRAID_CD};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::net::bpf::bpfilterattach;
 use crate::net::if_enc::encattach;
@@ -93,7 +93,6 @@ use crate::net::if_loop::loopattach;
 use crate::net::if_pflog::pflogattach;
 use crate::net::if_pflow::pflowattach;
 use crate::net::if_pfsync::pfsyncattach;
-use crate::net::if_wg::wgattach;
 use crate::net::pf_ioctl::pfattach;
 use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
@@ -159,6 +158,7 @@ use kernel::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use kernel::net::if_vlan::vlanattach;
+use kernel::net::if_wg::wgattach;
 use kernel::tty::pty::ptyattach;
 
 /// `mainbus_cd`: the name `cfdata[0]` prints in UKC's listings and the driver
@@ -1701,7 +1701,7 @@ pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
         pdev_count: 1,
     },
     Pdevinit {
-        pdev_attach: wgattach,
+        pdev_attach: wgattach::<BsdProcGlue>,
         pdev_count: 1,
     },
     Pdevinit {

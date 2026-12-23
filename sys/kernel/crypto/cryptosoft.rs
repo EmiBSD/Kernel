@@ -111,6 +111,10 @@
 //!   are `EINVAL`.
 //! - `swcr_freesession` refuses the session number `swcr_sesnum`, which the C reads past the
 //!   table (row 494).
+//! - Kept as the C has it, since a peer sees it: with ESN the loop over a combined mode's
+//!   additional data steps over eight bytes after the first block. AES-GCM's and
+//!   ChaCha20-Poly1305's data ends before them; AES-GMAC's does not, and the first four bytes
+//!   of an ESP payload are left out of the hash (row 759, the user's decision).
 //! - The `hmac_ipad_buffer` and `hmac_opad_buffer` tables are arrays of the pad byte, and
 //!   `swcr_id`, which only `swcr_init` uses, a local of it.
 

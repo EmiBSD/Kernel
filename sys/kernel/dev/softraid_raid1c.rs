@@ -41,8 +41,8 @@
 //! discipline's encryption: every chunk holds the same AES-XTS encrypted data. Writes are
 //! encrypted once into the work unit's buffer, which is written to every working chunk;
 //! reads are interleaved over the chunks and decrypted when done. The chunk and volume
-//! state machines and the completion of work units are RAID 1's (the kernel's
-//! `softraid_raid1.rs`); the keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`),
+//! state machines and the completion of work units are RAID 1's
+//! (`softraid_raid1.rs`); the keys, metadata and ioctls are CRYPTO's (`softraid_crypto.rs`),
 //! on the `sr1c_crypto` half of the discipline.
 //!
 //! Upstream: sys/dev/softraid_raid1c.c @ 3ce1f3f79392
@@ -51,9 +51,9 @@
 //! A rebuild (`SR_WUF_REBUILD`) copies the encrypted sectors from a working chunk to the
 //! one being rebuilt: its writes are not encrypted again and its reads not decrypted.
 //!
-//! Since N7.7f part D the discipline is an implementer of the kernel's
-//! [`kernel::dev::softraidvar::SrDiscipline`] ([`Raid1c`], `mdd_raid1c`), made by `bsd`'s
-//! factory (`softraid.rs`, the `SrLegacyDisciplines` bridge) until crypto(9) moves (N8).
+//! The discipline is an implementer of [`crate::dev::softraidvar::SrDiscipline`]
+//! ([`Raid1c`], `mdd_raid1c`), which `sr_discipline_init` (`softraid.rs`) makes for level
+//! `0x1C`.
 //!
 //! ## Deviations
 //! - The work units' extensions are `softraid_crypto.rs`'s (`struct sr_crypto_wu`, see that
@@ -89,26 +89,16 @@
 //!   functions; the read's chunk and the write's action per chunk are pure functions over
 //!   the states ([`raid1c_read_chunk`], [`raid1c_write_action`]). LZ's 7 `unsafe` are gone
 //!   and the module is `forbid`.
+//! - N8.3: the module is the kernel's, made by `sr_discipline_init` by name (the factory
+//!   `bsd` registered, with its bridge, is gone), and generic over the
+//!   process glue ([`Raid1c`]`<G>`), which its `create`, `assemble` and ioctl hand to
+//!   CRYPTO's functions.
 
 use alloc::boxed::Box;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::sync::mutex::MutexedGuard;
-use kernel::base::prf::Str;
-use kernel::dev::disk::DiskRef;
-use kernel::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
-use kernel::dev::softraid::{
-    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
-};
-use kernel::dev::softraid_raid1::{
-    sr_raid1_assemble, sr_raid1_init, sr_raid1_set_chunk_state, sr_raid1_set_vol_state,
-    sr_raid1_wu_done,
-};
-use kernel::dev::softraidvar::{
-    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
-    SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
-    SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
-};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
 use sysdefs::dev::biovar::{
@@ -116,14 +106,29 @@ use sysdefs::dev::biovar::{
     BiocDiscipline,
 };
 
+use crate::base::prf::{Str, printf};
+use crate::dev::disk::DiskRef;
+use crate::dev::scsi::scsiconf::{SCSI_DATA_IN, SCSI_DATA_OUT};
+use crate::dev::softraid::{
+    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
+};
 use crate::dev::softraid_crypto::{
     SrCrypto, sr_crypto_alloc_resources_internal, sr_crypto_done,
     sr_crypto_free_resources_internal, sr_crypto_hotplug, sr_crypto_ioctl_internal,
     sr_crypto_meta_create, sr_crypto_meta_opt_handler_internal, sr_crypto_read_prepare,
     sr_crypto_set_key, sr_crypto_write_prepare,
 };
-use crate::kern::subr_prf::printf;
-use crate::sys::param::NODEV;
+use crate::dev::softraid_raid1::{
+    sr_raid1_assemble, sr_raid1_init, sr_raid1_set_chunk_state, sr_raid1_set_vol_state,
+    sr_raid1_wu_done,
+};
+use crate::dev::softraidvar::{
+    CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
+    SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
+    SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
+};
+use crate::fs::bio::NODEV;
+use crate::proc::ProcGlue;
 
 /// What a RAID 1C write does to a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,20 +141,23 @@ enum Raid1cWrite {
     Bad,
 }
 
-/// The RAID 1C discipline (`mdd_raid1c`).
-pub struct Raid1c {
+/// The RAID 1C discipline (`mdd_raid1c`), over the process glue `G` as CRYPTO's.
+pub(crate) struct Raid1c<G: ProcGlue> {
     /// `sr1c_raid1.sr1_counter`: the next read's chunk, interleaving the reads.
     counter: AtomicU32,
     /// `sr1c_crypto`.
     crypto: SrCrypto,
+    /// `G`.
+    glue: PhantomData<fn() -> G>,
 }
 
 /// `sr_raid1c_discipline_init`: RAID 1C's functions and words.
-pub fn sr_raid1c_discipline_init() -> DisciplineKind {
+pub(crate) fn sr_raid1c_discipline_init<G: ProcGlue>() -> DisciplineKind {
     DisciplineKind {
-        dis: Box::new(Raid1c {
+        dis: Box::new(Raid1c::<G> {
             counter: AtomicU32::new(0),
             crypto: SrCrypto::new(),
+            glue: PhantomData,
         }),
         name: "RAID 1C",
         r#type: SR_MD_RAID1C,
@@ -160,7 +168,7 @@ pub fn sr_raid1c_discipline_init() -> DisciplineKind {
 
 /// `sr_raid1c_create`: a new RAID 1C volume of `no_chunk` (two or more) chunks of
 /// `coerced_size` blocks, with CRYPTO's metadata and keys.
-pub fn sr_raid1c_create(
+pub(crate) fn sr_raid1c_create<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -179,16 +187,16 @@ pub fn sr_raid1c_create(
     {
         let mut m = sd.meta.write();
         m.md.ssdi_mut().ssd_size = coerced_size;
-        sr_raid1_init(sd, &m.md)?;
+        sr_raid1_init(sd, &m.md);
     }
 
-    sr_crypto_meta_create(sd, ss, crypto, bc)
+    sr_crypto_meta_create::<G>(sd, ss, crypto, bc)
 }
 
 /// `sr_raid1c_add_offline_chunks`: grows the chunks of the volume's metadata `m` from the
 /// `no_chunk` found to its `ssd_chunk_no`, the missing ones offline place-holders (`NODEV`)
 /// after the last chunk found.
-pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(), Errno> {
+pub(crate) fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(), Errno> {
     let chunk_no = m.md.ssdi().ssd_chunk_no as usize;
     if no_chunk == 0 || no_chunk > chunk_no {
         return Err(Errno::EINVAL);
@@ -209,7 +217,7 @@ pub fn sr_raid1c_add_offline_chunks(m: &mut SdMeta, no_chunk: usize) -> Result<(
 
 /// `sr_raid1c_assemble`: brings up an existing volume, with place-holders for the chunks
 /// that are missing, once its mask key is known.
-pub fn sr_raid1c_assemble(
+pub(crate) fn sr_raid1c_assemble<G: ProcGlue>(
     sd: &SdRef,
     ss: &mut ScState,
     crypto: &SrCrypto,
@@ -225,9 +233,9 @@ pub fn sr_raid1c_assemble(
         }
     }
 
-    sr_raid1_assemble(sd)?;
+    sr_raid1_assemble(sd);
 
-    sr_crypto_set_key(sd, ss, crypto, bc, data)
+    sr_crypto_set_key::<G>(sd, ss, crypto, bc, data)
 }
 
 /// The chunk a read goes to: the next of the interleave (`sr1_counter`, which wraps) that is
@@ -276,7 +284,7 @@ fn raid1c_write_action(status: i32, rebuild: bool) -> Raid1cWrite {
 /// ccb on the next readable chunk, a write one ccb on every working chunk, all moving the
 /// bytes at `data` (a read's transfer; a write's encrypted buffer, or the data a rebuild
 /// read, as it is); unit `w` is then scheduled.
-pub fn sr_raid1c_dev_rw(
+pub(crate) fn sr_raid1c_dev_rw(
     sd: &SdRef,
     mut st: MutexedGuard<'_, SdState>,
     counter: &AtomicU32,
@@ -350,7 +358,7 @@ pub fn sr_raid1c_dev_rw(
 
 /// `sr_raid1c_rw`: a write (other than a rebuild's) is encrypted into the work unit's buffer
 /// first; see [`sr_raid1c_dev_rw`].
-pub fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errno> {
+pub(crate) fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errno> {
     // DNPRINTF(SR_D_DIS, "%s: sr_raid1c_rw wu %p\n")
 
     let mut st = sd.state.lock();
@@ -388,7 +396,7 @@ pub fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(), Errn
     }
 }
 
-impl SrDiscipline for Raid1c {
+impl<G: ProcGlue> SrDiscipline for Raid1c<G> {
     /// `sr_raid1c_create`.
     fn create(
         &self,
@@ -398,7 +406,7 @@ impl SrDiscipline for Raid1c {
         no_chunk: usize,
         coerced_size: i64,
     ) -> Result<(), Errno> {
-        sr_raid1c_create(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
+        sr_raid1c_create::<G>(sd, ss, &self.crypto, bc, no_chunk, coerced_size)
     }
 
     /// `sr_raid1c_assemble`.
@@ -410,7 +418,7 @@ impl SrDiscipline for Raid1c {
         no_chunk: usize,
         data: Option<&[u8]>,
     ) -> Result<(), Errno> {
-        sr_raid1c_assemble(sd, ss, &self.crypto, bc, no_chunk, data)
+        sr_raid1c_assemble::<G>(sd, ss, &self.crypto, bc, no_chunk, data)
     }
 
     /// `sr_raid1c_alloc_resources`.
@@ -430,7 +438,7 @@ impl SrDiscipline for Raid1c {
         ss: &mut ScState,
         bd: &mut BiocDiscipline,
     ) -> Result<(), Errno> {
-        sr_crypto_ioctl_internal(sd, ss, &self.crypto, bd)
+        sr_crypto_ioctl_internal::<G>(sd, ss, &self.crypto, bd)
     }
 
     /// `sr_raid1_set_chunk_state`.
@@ -493,7 +501,12 @@ mod tests {
 
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
 
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::dev::scsi::scsiconf::XS_NOERROR;
+    use crate::dev::softraid::testsr::{Rng, run_done, rw_unit};
+    use crate::dev::softraid::{sr_wu_get, sr_wu_put};
+    use crate::dev::softraid_crypto::testcrypto::{Volume, with_crypto, xts};
+    use crate::dev::softraidvar::CcbBuf;
+    use crate::fs::testfs::{TestGlue, setup};
 
     const SD_STATES: [i32; 8] = [
         BIOC_SDONLINE,
@@ -576,7 +589,7 @@ mod tests {
 
     #[test]
     fn missing_chunks_become_offline_place_holders() {
-        let _g = setup_real_memory();
+        let _g = setup();
         let mut m = volume(3, 1);
         sr_raid1c_add_offline_chunks(&mut m, 1).unwrap();
 
@@ -600,7 +613,7 @@ mod tests {
 
     #[test]
     fn discipline_init_combines_raid1_and_crypto() {
-        let k = sr_raid1c_discipline_init();
+        let k = sr_raid1c_discipline_init::<TestGlue>();
         assert_eq!(k.r#type, SR_MD_RAID1C);
         assert_eq!(k.name, "RAID 1C");
         assert_eq!(
@@ -608,10 +621,124 @@ mod tests {
             SR_CAP_SYSTEM_DISK | SR_CAP_AUTO_ASSEMBLE | SR_CAP_REBUILD | SR_CAP_REDUNDANT
         );
         assert_eq!(k.max_wu, SR_RAID1C_NOWU);
-        // CRYPTO's completion, and its extensions made with the resources
+        // CRYPTO's completion
         assert!(k.dis.scsi_done().is_some());
-        assert!(k.dis.wu_ext().is_none());
         assert!(k.dis.key_disk().is_none());
+    }
+
+    /// A volume of three chunks in `states`, 64 blocks each, and its first data key.
+    fn volume_up(states: [i32; 3]) -> (Volume, Vec<u8>) {
+        let kind = sr_raid1c_discipline_init::<TestGlue>();
+        let v = Volume::new(kind, &[BIOC_SDONLINE; 3], 64);
+        for (c, &s) in states.iter().enumerate() {
+            v.sd.state.lock().io.set_status(c, s);
+        }
+        let keys = v.data_keys();
+        (v, keys)
+    }
+
+    /// A write is encrypted once and the same cipher text goes to every chunk that takes
+    /// writes; a read from any readable chunk gives the plain text back, also when the chunk
+    /// it was sent to fails and another has to serve it.
+    #[test]
+    fn every_working_chunk_gets_the_same_cipher_text() {
+        let _g = setup();
+        with_crypto(|| {
+            let mut r = Rng(0x1c1c);
+            for states in [
+                [BIOC_SDONLINE, BIOC_SDONLINE, BIOC_SDONLINE],
+                [BIOC_SDONLINE, BIOC_SDOFFLINE, BIOC_SDSCRUB],
+                [BIOC_SDHOTSPARE, BIOC_SDONLINE, BIOC_SDREBUILD],
+            ] {
+                let (mut v, keys) = volume_up(states);
+                let data: Vec<u8> = (0..5 * 512).map(|_| r.next() as u8).collect();
+                let w = v.send(false, 9, &data).unwrap();
+                let started = v.dbl.take();
+                let takes = |s: i32| [BIOC_SDONLINE, BIOC_SDSCRUB, BIOC_SDREBUILD].contains(&s);
+                let want: Vec<i32> = (0..3).filter(|&c| takes(states[c as usize])).collect();
+                let devs: Vec<i32> = started.iter().map(|s| s.dev).collect();
+                assert_eq!(devs, want, "{states:?}");
+                assert!(
+                    started.iter().all(|s| s.addr == started[0].addr),
+                    "one buffer"
+                );
+                for s in started {
+                    v.answer(s);
+                }
+                sr_wu_put(&v.sd, w);
+                let d = crate::dev::softraid_crypto::testcrypto::done();
+                assert_eq!((d.len(), d[0].0), (1, XS_NOERROR), "done once");
+
+                let mut cipher = data.clone();
+                xts(&keys, 9, &mut cipher, true);
+                let at = 9 * 512..14 * 512;
+                for (c, disk) in v.disk.iter().enumerate() {
+                    if takes(states[c]) {
+                        assert_eq!(disk[at.clone()], cipher[..], "chunk {c}");
+                    } else {
+                        assert!(disk.iter().all(|&b| b == 0), "chunk {c}");
+                    }
+                }
+                // four reads: every readable chunk of the interleave serves some
+                for _ in 0..4 {
+                    assert_eq!(v.read(9, data.len()), data, "{states:?}");
+                }
+            }
+
+            // a chunk that fails: the read goes to another, decrypted all the same
+            let (mut v, _) = volume_up([BIOC_SDONLINE; 3]);
+            let data: Vec<u8> = (0..512).map(|_| r.next() as u8).collect();
+            v.write(0, &data);
+            v.fail[0] = true;
+            for _ in 0..3 {
+                assert_eq!(v.read(0, 512), data);
+            }
+            assert_eq!(v.sd.state.lock().io.chunks[0].status, BIOC_SDOFFLINE);
+        });
+    }
+
+    /// A rebuild copies the cipher text as it is: its write goes only to the chunk being
+    /// rebuilt, with the bytes its read brought, neither encrypted nor through the unit's
+    /// buffer; the unit keeps its extension.
+    #[test]
+    fn a_rebuild_writes_the_cipher_text_as_it_is() {
+        let _g = setup();
+        with_crypto(|| {
+            let (v, _) = volume_up([BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDONLINE]);
+            let bytes: Vec<u8> = (0..1024).map(|i| (i * 7) as u8).collect();
+            let addr = bytes.as_ptr().addr();
+            for read in [true, false] {
+                let w = rw_unit(&v.sd, read, 5, addr, bytes.len());
+                v.sd.state.lock().unit(w).flags |= SR_WUF_REBUILD;
+                v.sd.dis.scsi_rw(&v.sd, w).unwrap();
+                let started = v.dbl.take();
+                assert_eq!(started.len(), 1);
+                assert_eq!((started[0].addr, started[0].read), (addr, read));
+                if !read {
+                    assert_eq!(started[0].dev, 1, "the chunk being rebuilt");
+                }
+                for s in started {
+                    let mut st = v.sd.state.lock();
+                    let c = st
+                        .unit(w)
+                        .ccbs
+                        .first()
+                        .map(crate::dev::softraidvar::CcbId)
+                        .unwrap();
+                    st.ccb_mut(c).buf = CcbBuf::Parked(s.tok);
+                    let _ = v.sd.dis.scsi_intr(&v.sd, &mut st, c);
+                    let _ = st.take_kicks();
+                }
+                run_done(&v.sd);
+                assert!(v.sd.state.lock().unit(w).ext.is_some());
+                sr_wu_put(&v.sd, w);
+            }
+            assert_eq!(bytes, (0..1024).map(|i| (i * 7) as u8).collect::<Vec<_>>());
+            // the units are all back
+            let w = sr_wu_get(&v.sd).unwrap();
+            sr_wu_put(&v.sd, w);
+            assert_eq!(v.sd.state.lock().wu_pending, 0);
+        });
     }
 }
 /* </TESTS> */

@@ -437,8 +437,8 @@ impl EntropyPool {
 
 /// A buffer of secrets, wiped when it drops: the C's `explicit_bzero` before a return,
 /// which no return path here can skip (`hal::mem::explicit_bzero`'s stores, which the
-/// compiler keeps).
-struct Wiped<B: AsRef<[u8]> + AsMut<[u8]>>(B);
+/// compiler keeps). Filled where it is, never moved once it holds a secret.
+pub(crate) struct Wiped<B: AsRef<[u8]> + AsMut<[u8]>>(pub(crate) B);
 
 impl<B: AsRef<[u8]> + AsMut<[u8]>> Deref for Wiped<B> {
     type Target = [u8];

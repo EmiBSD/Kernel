@@ -1697,7 +1697,7 @@ mod tests {
             for _ in 0..60 {
                 let t = window(esn, start);
                 let mut rpl = start;
-                let mut seen: [u32; kernel::netinet::ip_esp::SEEN_SIZE] = [0; SEEN_SIZE];
+                let mut seen = [0u32; TDB_SEEN_WORDS];
                 for _ in 0..400 {
                     let seq = match below(16) {
                         0..5 => rpl.wrapping_add(1 + below(4)),
@@ -1774,6 +1774,521 @@ mod tests {
                     m_freem(b);
                 }
             }
+        }
+    }
+
+    mod ipsec_diff {
+        // The kernel's ESP and IPComp (`kernel::netinet::{ip_esp, ip_ipcomp}`, unwired until
+        // N8.7) beside the running ones, on SAs with the same algorithms, keys and numbers: the
+        // same bytes on the wire where nothing is random in them, each side's packets received
+        // by the other, and the same verdict, packet, counters and window for damaged ones. The
+        // differences are the ones decided for N8.6c1: a forged packet's bytes are not counted
+        // (U1, row 750 of `docs/OPENBSD_BUGS.md`).
+
+        use core::sync::atomic::{AtomicU64, Ordering};
+
+        use hal::cpu::intr::IPL_SOFTNET;
+        use hal::mem::pool::PoolArc;
+        use hal::sync::netlock::{NETLOCK, NetHeld, NetReader};
+        use hal::sync::percpu::Counters;
+        use kernel::netinet::ip_ipsp::{self as native, IpsecXform};
+        use kernel::netinet::{ip_esp, ip_ipcomp};
+        use sysdefs::net::pfkeyv2::{
+            SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_EALG_3DESCBC, SADB_EALG_NULL,
+            SADB_X_AALG_SHA2_512, SADB_X_CALG_DEFLATE, SADB_X_EALG_AESCTR, SADB_X_EALG_AESGMAC,
+            SADB_X_EALG_BLF, SADB_X_EALG_CHACHA20POLY1305,
+        };
+
+        use super::*;
+        use crate::net::if_var::Ifnet;
+        use crate::netinet::in_::{IPPROTO_DONE, IPPROTO_IPCOMP, IPPROTO_UDP};
+        use crate::netinet::ip_ipcomp::{ipcomp_input, ipcomp_output};
+        use crate::netinet::ip_ipsp::XF_IPCOMP;
+        use crate::netinet::ipsec_input::{ESPCOUNTERS, IPCOMPCOUNTERS, IPSECCOUNTERS};
+        use crate::sys::mbuf::{MHLEN, park, unpark};
+
+        const SPI: u32 = 0x4321;
+        const IBYTES: usize = EspstatCounters::EspsIbytes as usize;
+        const BADAUTH: usize = EspstatCounters::EspsBadauth as usize;
+
+        /// xorshift64: the same numbers in every run.
+        struct Rng(u64);
+
+        impl Rng {
+            fn below(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+
+            fn bytes(&mut self, n: usize) -> Vec<u8> {
+                (0..n).map(|_| self.below(256) as u8).collect()
+            }
+        }
+
+        /// A packet of `p`: what its first mbuf does not hold follows in others.
+        fn long_packet(p: &[u8]) -> &'static Mbuf {
+            let (first, rest) = p.split_at(p.len().min(MHLEN));
+            let m = test_packet(first);
+            m_copyback(m, first.len() as i32, rest, M_DONTWAIT).expect("mbufs");
+            m
+        }
+
+        /// The algorithms of an SA: a cipher and an authenticator with their keys' lengths, or
+        /// neither for IPComp.
+        #[derive(Clone, Copy, Debug)]
+        struct Algs {
+            enc: (u8, usize),
+            auth: (u8, usize),
+        }
+
+        /// The same SA on both sides.
+        struct Pair {
+            sproto: i32,
+            here: &'static Tdb,
+            there: PoolArc<native::Tdb>,
+        }
+
+        /// The counters one packet moved: the transform's own, and IPsec's `ipsec_noxform`.
+        type Moved = (Vec<(usize, u64)>, u64);
+
+        /// What a received packet came to: its protocol and its payload, or nothing.
+        type Verdict = Option<(u8, Vec<u8>)>;
+
+        fn witness<R>(f: impl FnOnce(&NetReader<'_>) -> R) -> R {
+            let r = NETLOCK.read();
+            let held = NetHeld::of(&r).expect("the net lock's witness");
+            kernel_lock();
+            let r = f(&held.reader());
+            kernel_unlock();
+            r
+        }
+
+        impl Pair {
+            /// An SA from us to the gateway, on no table, with a window and, with `esn`,
+            /// extended sequence numbers, the next or the last of which is `rpl`.
+            fn new(sproto: i32, a: Algs, esn: bool, rpl: u64) -> Self {
+                // Made once for the process, as the kernel's own tests do.
+                let _ = native::TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
+                let key = |seed: u8, len: usize| -> Vec<u8> {
+                    (0..len)
+                        .map(|i| (i as u8).wrapping_mul(31) ^ seed)
+                        .collect()
+                };
+                let (enckey, authkey) = (key(0x3c, a.enc.1), key(0x96, a.auth.1));
+                let (xf, comp) = if sproto == IPPROTO_ESP {
+                    (XF_ESP, 0)
+                } else {
+                    (XF_IPCOMP, SADB_X_CALG_DEFLATE)
+                };
+                let (src, dst) = (sin(ADDR), sin(GATEWAY));
+                let (src, dst) = (SockaddrUnion::from_sin(&src), SockaddrUnion::from_sin(&dst));
+
+                let here = tdb_alloc(0);
+                here.tdb_spi.set(htonl(SPI));
+                here.tdb_sproto.set(sproto as u8);
+                here.tdb_src.set(src);
+                here.tdb_dst.set(dst);
+                here.tdb_wnd.set(64);
+                // The caller of the transform then hands the packet back as it is.
+                here.set_flags(TDBF_TUNNELING | if esn { TDBF_ESN } else { 0 });
+                let mut ii = IpsecInit {
+                    ii_encalg: a.enc.0,
+                    ii_enckey: &enckey,
+                    ii_enckeylen: a.enc.1 as u16,
+                    ii_authalg: a.auth.0,
+                    ii_authkey: &authkey,
+                    ii_authkeylen: a.auth.1 as u16,
+                    ii_compalg: comp,
+                };
+                tdb_init(here, xf, &mut ii).expect("the running init");
+                here.tdb_rpl.set(rpl);
+
+                let there = native::tdb_alloc(0);
+                let ii = native::IpsecInit {
+                    ii_encalg: a.enc.0,
+                    ii_enckey: &enckey,
+                    ii_authalg: a.auth.0,
+                    ii_authkey: &authkey,
+                    ii_compalg: comp,
+                };
+                {
+                    let w = NETLOCK.write();
+                    let held = NetHeld::of(&w).expect("the net lock's witness");
+                    let net = &mut held.writer();
+                    let n = there.n.get_mut(net);
+                    n.tdb_spi = htonl(SPI);
+                    n.tdb_sproto = sproto as u8;
+                    (n.tdb_src, n.tdb_dst) = (src, dst);
+                    n.tdb_wnd = 64;
+                    if esn {
+                        there.lock().set_flags(TDBF_ESN);
+                    }
+                    native::tdb_init(net, &there, xf, &ii).expect("the kernel's init");
+                }
+                there.lock().tdb_rpl = rpl;
+                Self {
+                    sproto,
+                    here,
+                    there,
+                }
+            }
+
+            /// The packet `p` through the running transform, off the wire of `ifp`.
+            fn send_here(&self, ifp: &'static Ifnet, p: &[u8]) -> Vec<u8> {
+                let m = long_packet(p);
+                locked(|| {
+                    kernel_lock();
+                    let r = if self.sproto == IPPROTO_ESP {
+                        esp_output(m, self.here, 20, 9)
+                    } else {
+                        ipcomp_output(m, self.here, 20, 9)
+                    };
+                    kernel_unlock();
+                    r
+                })
+                .expect("sent");
+                sent(ifp)
+            }
+
+            /// The same through the kernel's.
+            fn send_there(&self, p: &[u8]) -> Vec<u8> {
+                let m = unpark(long_packet(p));
+                let m = witness(|net| {
+                    if self.sproto == IPPROTO_ESP {
+                        ip_esp::EspXform.output(m, &self.there, 20, 9, net)
+                    } else {
+                        ip_ipcomp::IpcompXform.output(m, &self.there, 20, 9, net)
+                    }
+                });
+                let m = park(m.expect("sent"));
+                let b = bytes(m);
+                m_freem(m);
+                b
+            }
+
+            /// The packet `p`, received on `ifp`, through the running transform.
+            fn receive_here(&self, ifp: &'static Ifnet, p: &[u8]) -> (Verdict, Moved) {
+                let m = long_packet(p);
+                m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+                let mut mp = Some(m);
+                let read = |c: &[AtomicU64]| -> Vec<u64> {
+                    c.iter().map(|c| c.load(Ordering::Relaxed)).collect()
+                };
+                let own = || match self.sproto {
+                    IPPROTO_ESP => read(&ESPCOUNTERS),
+                    _ => read(&IPCOMPCOUNTERS),
+                };
+                let noxform = || read(&IPSECCOUNTERS)[IpsecCounters::IpsecNoxform as usize];
+                let before = (own(), noxform());
+                let prot = locked(|| {
+                    kernel_lock();
+                    let prot = if self.sproto == IPPROTO_ESP {
+                        esp_input(&mut mp, self.here, 20, 9, None)
+                    } else {
+                        ipcomp_input(&mut mp, self.here, 20, 9, None)
+                    };
+                    kernel_unlock();
+                    prot
+                });
+                let moved = (moved(&before.0, &own()), noxform() - before.1);
+                let got = mp.map(|m| {
+                    let b = bytes(m);
+                    m_freem(m);
+                    assert_eq!(prot, i32::from(b[9]));
+                    (b[9], b[20..].to_vec())
+                });
+                assert!(got.is_some() || prot == IPPROTO_DONE);
+                (got, moved)
+            }
+
+            /// The same through the kernel's.
+            fn receive_there(&self, p: &[u8]) -> (Verdict, Moved) {
+                let m = unpark(long_packet(p));
+                let own = || match self.sproto {
+                    IPPROTO_ESP => all(&ip_esp::ESPCOUNTERS),
+                    _ => all(&ip_ipcomp::IPCOMPCOUNTERS),
+                };
+                let noxform = || all(&native::IPSEC_COUNTERS)[IpsecCounters::IpsecNoxform as usize];
+                let before = (own(), noxform());
+                let got = witness(|net| {
+                    if self.sproto == IPPROTO_ESP {
+                        ip_esp::EspXform.input(m, &self.there, 20, 9, net)
+                    } else {
+                        ip_ipcomp::IpcompXform.input(m, &self.there, 20, 9, net)
+                    }
+                });
+                let moved = (moved(&before.0, &own()), noxform() - before.1);
+                let got = got.map(|m| {
+                    let m = park(m);
+                    let b = bytes(m);
+                    m_freem(m);
+                    (b[9], b[20..].to_vec())
+                });
+                (got, moved)
+            }
+
+            /// Both sides' window and count of bytes.
+            fn state(&self) -> [(u64, u64); 2] {
+                let (h, t) = (self.here, &self.there);
+                let g = t.lock();
+                assert!(
+                    g.tdb_seen
+                        .iter()
+                        .zip(&h.tdb_seen)
+                        .all(|(n, b)| *n == b.get())
+                );
+                [
+                    (h.tdb_rpl.get(), h.tdb_cur_bytes.get()),
+                    (g.tdb_rpl, t.tdb_cur_bytes.load(Ordering::Relaxed)),
+                ]
+            }
+
+            fn end(self) {
+                tdb_delete(self.here);
+            }
+        }
+
+        fn all<const N: usize>(c: &Counters<N>) -> Vec<u64> {
+            c.read().to_vec()
+        }
+
+        fn moved(before: &[u64], after: &[u64]) -> Vec<(usize, u64)> {
+            let d = after.iter().zip(before).map(|(a, b)| a - b);
+            d.enumerate().filter(|(_, n)| *n != 0).collect()
+        }
+
+        /// An IPv4 packet of ours to the gateway with this payload of UDP's.
+        fn datagram(payload: &[u8]) -> Vec<u8> {
+            let mut p = icmp_packet(ADDR, GATEWAY)[..20].to_vec();
+            p[2..4].copy_from_slice(&(20 + payload.len() as u16).to_be_bytes());
+            p[9] = IPPROTO_UDP as u8;
+            p.extend(payload);
+            p
+        }
+
+        const NONE: (u8, usize) = (0, 0);
+        const SHA1: (u8, usize) = (SADB_AALG_SHA1HMAC, 20);
+
+        /// The suites with nothing random on the wire.
+        const COUNTED: [Algs; 7] = [
+            Algs {
+                enc: (SADB_X_EALG_AESCTR, 36),
+                auth: SHA1,
+            },
+            Algs {
+                enc: (SADB_X_EALG_AESGCM16, 20),
+                auth: NONE,
+            },
+            Algs {
+                enc: (SADB_X_EALG_AESGMAC, 28),
+                auth: NONE,
+            },
+            Algs {
+                enc: (SADB_X_EALG_CHACHA20POLY1305, 36),
+                auth: NONE,
+            },
+            Algs {
+                enc: (SADB_EALG_NULL, 0),
+                auth: (SADB_AALG_MD5HMAC, 16),
+            },
+            Algs {
+                enc: NONE,
+                auth: (SADB_X_AALG_SHA2_256, 32),
+            },
+            Algs {
+                enc: (SADB_X_EALG_AESCTR, 20),
+                auth: NONE,
+            },
+        ];
+
+        /// The ones whose IV is random.
+        const RANDOM: [Algs; 4] = [
+            Algs {
+                enc: (SADB_X_EALG_AES, 32),
+                auth: (SADB_X_AALG_SHA2_256, 32),
+            },
+            Algs {
+                enc: (SADB_EALG_3DESCBC, 24),
+                auth: (SADB_X_AALG_SHA2_512, 64),
+            },
+            Algs {
+                enc: (SADB_X_EALG_BLF, 16),
+                auth: SHA1,
+            },
+            Algs {
+                enc: (SADB_X_EALG_AES, 16),
+                auth: NONE,
+            },
+        ];
+
+        #[test]
+        fn the_kernels_esp_writes_what_this_one_writes() {
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(7);
+            for a in COUNTED {
+                for (esn, rpl) in [(false, 1), (true, 0x2_ffff_fffc)] {
+                    let sa = Pair::new(IPPROTO_ESP, a, esn, rpl);
+                    for len in [1usize, 2, 7, 14, 16, 30, 100, 255, 1300] {
+                        let p = datagram(&rng.bytes(len));
+                        let (here, there) = (sa.send_here(ifp, &p), sa.send_there(&p));
+                        assert_eq!((here[9], there[9]), (50, 50));
+                        assert!(here[20..] == there[20..], "{a:?} {len} bytes");
+                    }
+                    let [here, there] = sa.state();
+                    assert_eq!(here, there);
+                    assert_eq!(here.0, rpl + 9);
+                    sa.end();
+                }
+            }
+        }
+
+        #[test]
+        fn each_side_reads_the_others_packets() {
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(8);
+            for a in RANDOM.into_iter().chain(COUNTED) {
+                for (esn, rpl) in [(false, 1), (true, 0x2_ffff_fffc)] {
+                    let tx = Pair::new(IPPROTO_ESP, a, esn, rpl);
+                    let rx = Pair::new(IPPROTO_ESP, a, esn, rpl.saturating_sub(1).max(1));
+                    for len in [1usize, 14, 15, 64, 1300] {
+                        let payload = rng.bytes(len);
+                        let p = datagram(&payload);
+                        let want = Some((IPPROTO_UDP as u8, payload));
+                        let (here, there) = (tx.send_here(ifp, &p), tx.send_there(&p));
+                        assert_eq!(here.len(), there.len());
+                        // The one of each side that did not make it.
+                        let (got, _) = rx.receive_there(&here);
+                        assert!(got == want, "{a:?} {len} bytes, the kernel's");
+                        let (got, _) = rx.receive_here(ifp, &there);
+                        assert!(got == want, "{a:?} {len} bytes, the running one's");
+                    }
+                    let [here, there] = rx.state();
+                    assert_eq!(here, there);
+                    tx.end();
+                    rx.end();
+                }
+            }
+        }
+
+        /// Packets as they were sent, sent again, late, and damaged in every way: bits changed,
+        /// bytes put or taken at the end, random ones.
+        #[test]
+        fn the_kernels_esp_judges_a_packet_as_this_one_does() {
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(9);
+            let mut verdicts = std::collections::BTreeMap::new();
+            for a in RANDOM.into_iter().chain(COUNTED) {
+                for (esn, rpl) in [(false, 1), (true, 0x2_ffff_ffe0)] {
+                    let tx = Pair::new(IPPROTO_ESP, a, esn, rpl);
+                    let rx = Pair::new(IPPROTO_ESP, a, esn, rpl.saturating_sub(1).max(1));
+                    let sealed: Vec<Vec<u8>> = (0..96)
+                        .map(|_| {
+                            let len = 1 + rng.below(90);
+                            tx.send_there(&datagram(&rng.bytes(len)))
+                        })
+                        .collect();
+                    let mut forged = 0;
+                    for _ in 0..400 {
+                        let mut p = sealed[rng.below(sealed.len())].clone();
+                        match rng.below(6) {
+                            0 | 1 => {}
+                            2 | 3 => {
+                                for _ in 0..=rng.below(3) {
+                                    let at = 20 + rng.below(p.len() - 20);
+                                    p[at] ^= 1 << rng.below(8);
+                                }
+                            }
+                            4 => p.truncate(28 + rng.below(p.len() - 28)),
+                            _ => {
+                                let n = 1 + rng.below(40);
+                                p.extend(rng.bytes(n));
+                            }
+                        }
+                        let (here, mut moved_here) = rx.receive_here(ifp, &p);
+                        let (there, moved_there) = rx.receive_there(&p);
+                        assert!(here == there, "{a:?} esn {esn}: {p:x?}");
+                        // U1: the C counts the bytes of a packet before it verifies it.
+                        if moved_here.0.iter().any(|(c, _)| *c == BADAUTH) {
+                            forged += moved_here
+                                .0
+                                .iter()
+                                .map(|(c, n)| if *c == IBYTES { *n } else { 0 })
+                                .sum::<u64>();
+                            moved_here.0.retain(|(c, _)| *c != IBYTES);
+                        }
+                        assert_eq!(moved_here, moved_there, "{a:?}");
+                        let [here, there] = rx.state();
+                        assert_eq!(here, (there.0, there.1 + forged), "{a:?}");
+                        for (c, _) in moved_there.0 {
+                            *verdicts.entry(c).or_insert(0u32) += 1;
+                        }
+                    }
+                    tx.end();
+                    rx.end();
+                }
+            }
+            for c in [
+                EspstatCounters::EspsBadilen,
+                EspstatCounters::EspsBadenc,
+                EspstatCounters::EspsBadauth,
+                EspstatCounters::EspsReplay,
+                EspstatCounters::EspsIbytes,
+            ] {
+                assert!(
+                    verdicts.get(&(c as usize)).is_some_and(|n| *n > 20),
+                    "{verdicts:?}"
+                );
+            }
+        }
+
+        /// IPComp both ways: the same bytes, the ones row 756 of `docs/OPENBSD_BUGS.md` sends
+        /// wrong among them, and the same verdict for a damaged stream.
+        #[test]
+        fn the_kernels_ipcomp_is_this_one() {
+            let (_g, _s, ifp) = setup();
+            let mut rng = Rng(10);
+            let a = Algs {
+                enc: NONE,
+                auth: NONE,
+            };
+            let sa = Pair::new(IPPROTO_IPCOMP, a, false, 0);
+            let (mut compressed, mut wrong, mut dropped) = (0, 0, 0);
+            for i in 0..600 {
+                let noise = 1 + rng.below(120);
+                let run = rng.below(if i % 3 == 0 { 1000 } else { 24 });
+                let mut payload = rng.bytes(noise);
+                payload.resize(noise + run, 7);
+                let p = datagram(&payload);
+                let (here, there) = (sa.send_here(ifp, &p), sa.send_there(&p));
+                assert_eq!(here[9], there[9]);
+                assert!(here[20..] == there[20..], "{noise} and {run} bytes");
+                if there[9] != IPPROTO_IPCOMP as u8 {
+                    wrong += u32::from(there[20..] != payload);
+                    continue;
+                }
+                compressed += 1;
+
+                let want = Some((IPPROTO_UDP as u8, payload));
+                assert!(sa.receive_here(ifp, &there).0 == want);
+                assert!(sa.receive_there(&here).0 == want);
+                let mut bad = there;
+                match rng.below(3) {
+                    0 => bad.truncate(24 + rng.below(bad.len() - 24)),
+                    _ => {
+                        let at = 20 + rng.below(bad.len() - 20);
+                        bad[at] ^= 1 << rng.below(8);
+                    }
+                }
+                let (here, there) = (sa.receive_here(ifp, &bad), sa.receive_there(&bad));
+                assert!(here == there, "{bad:x?}");
+                dropped += u32::from(there.0.is_none());
+            }
+            assert!(compressed > 100 && wrong > 5 && dropped > 20);
+            let [here, there] = sa.state();
+            assert_eq!(here, there);
+            sa.end();
         }
     }
 }

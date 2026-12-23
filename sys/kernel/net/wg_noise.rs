@@ -82,7 +82,9 @@
 //! - `struct noise_upcall` is the trait [`NoiseUpcall`], given to each call that needs it: the
 //!   remote keeps no `r_local` and the local no `l_upcall`. Its `Peer` type is who holds a
 //!   remote, so `u_index_set` receives the peer instead of a remote to go back from with
-//!   `CONTAINER_OF`.
+//!   `CONTAINER_OF`. The identity a handshake uses is not an argument beside the peer: it is
+//!   [`NoiseUpcall::local`] of that peer (the C's `r_local`), so a peer cannot be paired with
+//!   the identity of another interface (N8.4b).
 //! - [`noise_local_lock_identity`] answers a guard, [`NoiseIdentity`], whose drop is
 //!   `noise_local_unlock_identity`; what the C asserts with `rw_assert_wrlock` is an argument of
 //!   that type.
@@ -433,6 +435,10 @@ impl NoiseRemote {
     /// The first half of `noise_remote_init`: a remote for the peer whose static key is
     /// `public`, without handshake, pre-shared key or key pairs. [`noise_remote_init`]
     /// completes it once it is where it will live.
+    ///
+    /// Inlined, the key pairs a constant: they are 3.4 KB of replay windows, which go from the
+    /// constant to the owner's value without a copy in this function's frame.
+    #[inline(always)]
     pub const fn new(public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Self {
         Self {
             public: *public,
@@ -446,7 +452,7 @@ impl NoiseRemote {
                     last_init: Timespec::ZERO,
                 },
             ),
-            kp: Mutexed::new(IPL_NET, Keypairs::new()),
+            kp: const { Mutexed::new(IPL_NET, Keypairs::new()) },
         }
     }
 }
@@ -526,6 +532,14 @@ pub trait NoiseUpcall {
     /// `&peer->p_remote`.
     fn remote(peer: &Self::Peer) -> &NoiseRemote;
 
+    /// `r->r_local`: the identity of the interface `peer` belongs to. A call that needs both a
+    /// peer and an identity takes the peer alone, so no peer is ever used with the identity of
+    /// another interface.
+    fn local(peer: &Self::Peer) -> &NoiseLocal;
+
+    /// The interface's own identity: [`NoiseUpcall::local`] of every peer of its.
+    fn identity(&self) -> &NoiseLocal;
+
     /// `u_remote_get`: the peer whose static public key is `public`, if the interface knows it.
     /// Called with the identity locked for reading.
     fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<Self::Peer>;
@@ -584,9 +598,11 @@ pub fn noise_local_keys(
     Ok(())
 }
 
-/// The second half of `noise_remote_init`: completes the new remote `r`, seen from `l`.
-pub fn noise_remote_init<U: NoiseUpcall>(up: &U, r: &NoiseRemote, l: &NoiseLocal) {
-    noise_remote_precompute(up, r, &noise_local_lock_identity(l));
+/// The second half of `noise_remote_init`: completes the remote of the new `peer`, seen from
+/// its interface's identity.
+pub fn noise_remote_init<U: NoiseUpcall>(up: &U, peer: &U::Peer) {
+    let id = noise_local_lock_identity(U::local(peer));
+    noise_remote_precompute(up, U::remote(peer), &id);
 }
 
 /// `noise_remote_set_psk`: sets the pre-shared key; `EEXIST` when it is the one already set.
@@ -650,7 +666,6 @@ pub fn noise_remote_precompute<U: NoiseUpcall>(up: &U, r: &NoiseRemote, id: &Noi
 /// Diffie-Hellman gives zero.
 pub fn noise_create_initiation<U: NoiseUpcall>(
     up: &U,
-    l: &NoiseLocal,
     peer: &U::Peer,
     s_idx: &mut u32,
     ue: &mut [u8; NOISE_PUBLIC_KEY_LEN],
@@ -660,7 +675,7 @@ pub fn noise_create_initiation<U: NoiseUpcall>(
     let r = U::remote(peer);
     let mut key = Secret::<NOISE_SYMMETRIC_KEY_LEN>::zeroed();
 
-    let id = l.id.read();
+    let id = U::local(peer).id.read();
     let mut guard = r.hs.write();
     let RemoteHs {
         handshake: hs, ss, ..
@@ -705,7 +720,6 @@ pub fn noise_create_initiation<U: NoiseUpcall>(
 /// is a replay or comes too soon.
 pub fn noise_consume_initiation<U: NoiseUpcall>(
     up: &U,
-    l: &NoiseLocal,
     s_idx: u32,
     ue: &[u8; NOISE_PUBLIC_KEY_LEN],
     es: &[u8; NOISE_PUBLIC_KEY_LEN + NOISE_AUTHTAG_LEN],
@@ -716,7 +730,7 @@ pub fn noise_consume_initiation<U: NoiseUpcall>(
     let mut r_public = [0u8; NOISE_PUBLIC_KEY_LEN];
     let mut timestamp = [0u8; NOISE_TIMESTAMP_LEN];
 
-    let id = l.id.read();
+    let id = up.identity().id.read();
     if !id.has_identity {
         return Err(Errno::EINVAL);
     }
@@ -774,9 +788,8 @@ pub fn noise_consume_initiation<U: NoiseUpcall>(
 /// `noise_create_response`: the responder's message after a consumed initiation: our
 /// ephemeral public key `ue` and the empty encrypted payload `en`; `s_idx` is our session
 /// index, `r_idx` the initiator's. `EINVAL` when no initiation was consumed.
-pub fn noise_create_response(
-    l: &NoiseLocal,
-    r: &NoiseRemote,
+pub fn noise_create_response<U: NoiseUpcall>(
+    peer: &U::Peer,
     s_idx: &mut u32,
     r_idx: &mut u32,
     ue: &mut [u8; NOISE_PUBLIC_KEY_LEN],
@@ -784,8 +797,9 @@ pub fn noise_create_response(
 ) -> Result<(), Errno> {
     let mut key = Secret::<NOISE_SYMMETRIC_KEY_LEN>::zeroed();
     let mut e = Secret::<NOISE_PUBLIC_KEY_LEN>::zeroed();
+    let r = U::remote(peer);
 
-    let _id = l.id.read();
+    let _id = U::local(peer).id.read();
     let mut guard = r.hs.write();
     let RemoteHs {
         handshake: hs, psk, ..
@@ -823,9 +837,8 @@ pub fn noise_create_response(
 /// `noise_consume_response`: the initiator's processing of a response to the initiation whose
 /// index is `r_idx`; `s_idx` is the responder's index. `EINVAL` for a message that does not
 /// answer it.
-pub fn noise_consume_response(
-    l: &NoiseLocal,
-    r: &NoiseRemote,
+pub fn noise_consume_response<U: NoiseUpcall>(
+    peer: &U::Peer,
     s_idx: u32,
     r_idx: u32,
     ue: &[u8; NOISE_PUBLIC_KEY_LEN],
@@ -834,8 +847,9 @@ pub fn noise_consume_response(
     let mut hs = NoiseHandshake::new();
     let mut key = Secret::<NOISE_SYMMETRIC_KEY_LEN>::zeroed();
     let mut preshared_key = Secret::<NOISE_SYMMETRIC_KEY_LEN>::zeroed();
+    let r = U::remote(peer);
 
-    let id = l.id.read();
+    let id = U::local(peer).id.read();
     if !id.has_identity {
         return Err(Errno::EINVAL);
     }
@@ -959,28 +973,6 @@ pub fn noise_remote_clear<U: NoiseUpcall>(up: &U, r: &NoiseRemote) {
     for kp in [kps.next.take(), kps.current.take(), kps.previous.take()] {
         noise_remote_keypair_free(up, kps, kp);
     }
-}
-
-/// `explicit_bzero` of `p_remote` before `wg_peer_destroy` frees the peer: every secret of `r`,
-/// its handshake and its key pairs wiped in place, with no index given back
-/// ([`noise_remote_clear`] did that). `bsd`'s `pool_put` runs no drop; the kernel's `wg(4)`
-/// (N8.4b) drops the peer and has no use for this. The peer's public key stays.
-pub fn noise_remote_wipe(r: &NoiseRemote) {
-    {
-        let mut hs = r.hs.write();
-        hs.handshake.clear();
-        hs.psk.clear();
-        hs.ss.clear();
-        hs.timestamp = [0; NOISE_TIMESTAMP_LEN];
-        hs.last_init = Timespec::ZERO;
-    }
-    let mut kps = r.kp.lock();
-    for slot in [Slot::A, Slot::B, Slot::C] {
-        let kp = kps.at_mut(slot);
-        kp.send.clear();
-        kp.recv.clear();
-    }
-    (kps.next, kps.current, kps.previous) = (None, None, None);
 }
 
 /// `noise_remote_expire_current`: invalidates the next and current key pairs (the identity
@@ -1350,9 +1342,9 @@ const _: () = {
 };
 
 /// Which key pairs `r` has: the next, the current and the previous one (the host tests of
-/// `if_wg`, `bsd`'s until N8.4b).
-#[cfg(any(test, feature = "doubles"))]
-pub fn noise_remote_test_roles(r: &NoiseRemote) -> [bool; 3] {
+/// `if_wg`).
+#[cfg(test)]
+pub(super) fn noise_remote_test_roles(r: &NoiseRemote) -> [bool; 3] {
     let kps = r.kp.lock();
     [kps.next, kps.current, kps.previous].map(|slot| slot.is_some())
 }
@@ -1598,22 +1590,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// A peer of the tests: the identity it is seen from, and its remote.
+    type TestPeer<'a> = (&'a NoiseLocal, &'a NoiseRemote);
+
     /// `upcall_get`, `upcall_set`, `upcall_drop`: the remote is the upcall's argument, every
     /// index is 5.
-    struct TestUpcall<'a>(&'a NoiseRemote);
+    struct TestUpcall<'a>(&'a NoiseLocal, &'a NoiseRemote);
 
     impl<'a> NoiseUpcall for TestUpcall<'a> {
-        type Peer = &'a NoiseRemote;
+        type Peer = TestPeer<'a>;
 
-        fn remote<'p>(peer: &'p &'a NoiseRemote) -> &'p NoiseRemote {
-            peer
+        fn remote<'p>(peer: &'p TestPeer<'a>) -> &'p NoiseRemote {
+            peer.1
         }
 
-        fn remote_get(&self, _public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<&'a NoiseRemote> {
-            Some(self.0)
+        fn local<'p>(peer: &'p TestPeer<'a>) -> &'p NoiseLocal {
+            peer.0
         }
 
-        fn index_set(&self, _peer: &&'a NoiseRemote) -> u32 {
+        fn identity(&self) -> &NoiseLocal {
+            self.0
+        }
+
+        fn remote_get(&self, _public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<TestPeer<'a>> {
+            Some((self.0, self.1))
+        }
+
+        fn index_set(&self, _peer: &TestPeer<'a>) -> u32 {
             5
         }
 
@@ -1649,8 +1652,8 @@ pub(crate) mod tests {
             NoiseRemote::new(&public(&al)),
         );
         let p = Box::new(Peers { al, ar, bl, br });
-        noise_remote_init(&TestUpcall(&p.ar), &p.ar, &p.al);
-        noise_remote_init(&TestUpcall(&p.br), &p.br, &p.bl);
+        noise_remote_init(&TestUpcall(&p.al, &p.ar), &(&p.al, &p.ar));
+        noise_remote_init(&TestUpcall(&p.bl, &p.br), &(&p.bl, &p.br));
 
         let mut psk = [0u8; NOISE_SYMMETRIC_KEY_LEN];
         arc4random_buf(&mut psk);
@@ -1668,23 +1671,19 @@ pub(crate) mod tests {
     }
 
     impl Initiation {
-        fn create<U: NoiseUpcall>(
-            up: &U,
-            l: &NoiseLocal,
-            peer: &U::Peer,
-        ) -> Result<Initiation, Errno> {
+        fn create<U: NoiseUpcall>(up: &U, peer: &U::Peer) -> Result<Initiation, Errno> {
             let mut m = Initiation {
                 s_idx: 0,
                 ue: [0; NOISE_PUBLIC_KEY_LEN],
                 es: [0; NOISE_PUBLIC_KEY_LEN + NOISE_AUTHTAG_LEN],
                 ets: [0; NOISE_TIMESTAMP_LEN + NOISE_AUTHTAG_LEN],
             };
-            noise_create_initiation(up, l, peer, &mut m.s_idx, &mut m.ue, &mut m.es, &mut m.ets)
+            noise_create_initiation(up, peer, &mut m.s_idx, &mut m.ue, &mut m.es, &mut m.ets)
                 .map(|()| m)
         }
 
-        fn consume<U: NoiseUpcall>(&self, up: &U, l: &NoiseLocal) -> Result<U::Peer, Errno> {
-            noise_consume_initiation(up, l, self.s_idx, &self.ue, &self.es, &self.ets)
+        fn consume<U: NoiseUpcall>(&self, up: &U) -> Result<U::Peer, Errno> {
+            noise_consume_initiation(up, self.s_idx, &self.ue, &self.es, &self.ets)
         }
     }
 
@@ -1700,28 +1699,37 @@ pub(crate) mod tests {
     impl Response {
         fn create(l: &NoiseLocal, r: &NoiseRemote) -> Result<Response, Errno> {
             let mut m = Response::default();
-            noise_create_response(l, r, &mut m.s_idx, &mut m.r_idx, &mut m.ue, &mut m.en)
-                .map(|()| m)
+            noise_create_response::<TestUpcall<'_>>(
+                &(l, r),
+                &mut m.s_idx,
+                &mut m.r_idx,
+                &mut m.ue,
+                &mut m.en,
+            )
+            .map(|()| m)
         }
 
         fn consume(&self, l: &NoiseLocal, r: &NoiseRemote) -> Result<(), Errno> {
-            noise_consume_response(l, r, self.s_idx, self.r_idx, &self.ue, &self.en)
+            noise_consume_response::<TestUpcall<'_>>(
+                &(l, r),
+                self.s_idx,
+                self.r_idx,
+                &self.ue,
+                &self.en,
+            )
         }
     }
 
     /// The four messages' work and both sessions: `i` (over `il`, `ir`) initiates, `r` answers.
     fn sessions<'a, I, R>(
-        (i, il, ir): (&I, &NoiseLocal, &'a NoiseRemote),
-        (r, rl, rr): (&R, &NoiseLocal, &'a NoiseRemote),
+        (i, il, ir): (&I, &'a NoiseLocal, &'a NoiseRemote),
+        (r, rl, rr): (&R, &'a NoiseLocal, &'a NoiseRemote),
     ) where
-        I: NoiseUpcall<Peer = &'a NoiseRemote>,
-        R: NoiseUpcall<Peer = &'a NoiseRemote>,
+        I: NoiseUpcall<Peer = TestPeer<'a>>,
+        R: NoiseUpcall<Peer = TestPeer<'a>>,
     {
-        let init = Initiation::create(i, il, &ir).expect("create_initiation");
-        assert!(ptr::eq(
-            init.consume(r, rl).expect("consume_initiation"),
-            rr
-        ));
+        let init = Initiation::create(i, &(il, ir)).expect("create_initiation");
+        assert!(ptr::eq(init.consume(r).expect("consume_initiation").1, rr));
         let resp = Response::create(rl, rr).expect("create_response");
         resp.consume(il, ir).expect("consume_response");
         noise_remote_begin_session(i, ir).expect("initiator's session");
@@ -1751,17 +1759,17 @@ pub(crate) mod tests {
     fn noise_handshake_test() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
 
         // Create initiation
-        let mut init = Initiation::create(&au, &p.al, &&p.ar).expect("create_initiation");
+        let mut init = Initiation::create(&au, &(&p.al, &p.ar)).expect("create_initiation");
         assert_eq!(init.s_idx, 5);
 
         // Check encrypted (es) validation
         for i in 0..init.es.len() {
             init.es[i] = !init.es[i];
             assert_eq!(
-                init.consume(&bu, &p.bl).err(),
+                init.consume(&bu).err(),
                 Some(Errno::EINVAL),
                 "consume_initiation_es"
             );
@@ -1772,7 +1780,7 @@ pub(crate) mod tests {
         for i in 0..init.ets.len() {
             init.ets[i] = !init.ets[i];
             assert_eq!(
-                init.consume(&bu, &p.bl).err(),
+                init.consume(&bu).err(),
                 Some(Errno::EINVAL),
                 "consume_initiation_ets"
             );
@@ -1783,12 +1791,12 @@ pub(crate) mod tests {
         assert_eq!(Response::create(&p.bl, &p.br).err(), Some(Errno::EINVAL));
 
         // Consume initiation properly
-        let r = init.consume(&bu, &p.bl).expect("consume_initiation");
-        assert!(ptr::eq(r, &raw const p.br), "remote_lookup");
+        let r = init.consume(&bu).expect("consume_initiation");
+        assert!(ptr::eq(r.1, &raw const p.br), "remote_lookup");
 
         // Replay initiation
         assert_eq!(
-            init.consume(&bu, &p.bl).err(),
+            init.consume(&bu).err(),
             Some(Errno::EINVAL),
             "consume_initiation_replay"
         );
@@ -1895,17 +1903,18 @@ pub(crate) mod tests {
         let l = NoiseLocal::new();
         assert_eq!(noise_local_keys(&l, None, None), Err(Errno::ENXIO));
         let r = NoiseRemote::new(&public(&p.al));
-        let up = TestUpcall(&r);
-        noise_remote_init(&up, &r, &l);
+        let up = TestUpcall(&l, &r);
+        noise_remote_init(&up, &(&l, &r));
         assert_eq!(*r.hs.read().ss, [0; NOISE_PUBLIC_KEY_LEN]);
         assert_eq!(
-            Initiation::create(&up, &l, &&r).err(),
+            Initiation::create(&up, &(&l, &r)).err(),
             Some(Errno::EINVAL),
             "no identity"
         );
         // Neither does it answer one, or take a response.
-        let init = Initiation::create(&TestUpcall(&p.ar), &p.al, &&p.ar).expect("initiation");
-        assert_eq!(init.consume(&up, &l).err(), Some(Errno::EINVAL));
+        let init =
+            Initiation::create(&TestUpcall(&p.al, &p.ar), &(&p.al, &p.ar)).expect("initiation");
+        assert_eq!(init.consume(&up).err(), Some(Errno::EINVAL));
         assert_eq!(
             Response::default().consume(&l, &r).err(),
             Some(Errno::EINVAL)
@@ -1922,11 +1931,11 @@ pub(crate) mod tests {
             Ok(())
         );
         let low = NoiseRemote::new(&[0; NOISE_PUBLIC_KEY_LEN]);
-        let up = TestUpcall(&low);
-        noise_remote_init(&up, &low, &l);
+        let up = TestUpcall(&l, &low);
+        noise_remote_init(&up, &(&l, &low));
         assert_eq!(*low.hs.read().ss, [0; NOISE_PUBLIC_KEY_LEN]);
         assert_eq!(
-            Initiation::create(&up, &l, &&low).err(),
+            Initiation::create(&up, &(&l, &low)).err(),
             Some(Errno::EINVAL)
         );
         assert_eq!(
@@ -1967,10 +1976,10 @@ pub(crate) mod tests {
     fn a_wrong_preshared_key_ends_at_the_response() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
         noise_remote_set_psk(&p.br, &[9; NOISE_SYMMETRIC_KEY_LEN]).expect("psk");
-        let init = Initiation::create(&au, &p.al, &&p.ar).expect("create_initiation");
-        init.consume(&bu, &p.bl).expect("consume_initiation");
+        let init = Initiation::create(&au, &(&p.al, &p.ar)).expect("create_initiation");
+        init.consume(&bu).expect("consume_initiation");
         let resp = Response::create(&p.bl, &p.br).expect("create_response");
         assert_eq!(resp.consume(&p.al, &p.ar), Err(Errno::EINVAL));
     }
@@ -1979,19 +1988,19 @@ pub(crate) mod tests {
     fn initiations_too_close_are_refused_after_their_timestamp_is_kept() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
-        let first = Initiation::create(&au, &p.al, &&p.ar).expect("first");
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
+        let first = Initiation::create(&au, &(&p.al, &p.ar)).expect("first");
         // The clock's label is rounded to 2^24 ns: 17 ms later it is another one.
         advance_uptime(17_000_000);
-        let second = Initiation::create(&au, &p.al, &&p.ar).expect("second");
+        let second = Initiation::create(&au, &(&p.al, &p.ar)).expect("second");
         let third_timestamp = {
-            second.consume(&bu, &p.bl).expect("the newer one, first");
-            assert_eq!(first.consume(&bu, &p.bl).err(), Some(Errno::EINVAL), "old");
+            second.consume(&bu).expect("the newer one, first");
+            assert_eq!(first.consume(&bu).err(), Some(Errno::EINVAL), "old");
             advance_uptime(17_000_000);
-            let third = Initiation::create(&au, &p.al, &&p.ar).expect("third");
+            let third = Initiation::create(&au, &(&p.al, &p.ar)).expect("third");
             let before = p.br.hs.read().timestamp;
             assert_eq!(
-                third.consume(&bu, &p.bl).err(),
+                third.consume(&bu).err(),
                 Some(Errno::EINVAL),
                 "17 ms after the second: a flood"
             );
@@ -1999,24 +2008,26 @@ pub(crate) mod tests {
             assert!(after > before, "the refused one's timestamp is kept");
             // Later the same message is a replay, not a flood.
             advance_uptime(2 * REJECT_INTERVAL);
-            assert_eq!(third.consume(&bu, &p.bl).err(), Some(Errno::EINVAL));
+            assert_eq!(third.consume(&bu).err(), Some(Errno::EINVAL));
             after
         };
-        let fourth = Initiation::create(&au, &p.al, &&p.ar).expect("fourth");
-        fourth.consume(&bu, &p.bl).expect("a new one");
+        let fourth = Initiation::create(&au, &(&p.al, &p.ar)).expect("fourth");
+        fourth.consume(&bu).expect("a new one");
         assert!(p.br.hs.read().timestamp > third_timestamp);
     }
 
     /// An interface that keeps count of its session indices.
     struct Indices<'a> {
+        local: &'a NoiseLocal,
         remote: &'a NoiseRemote,
         next: Cell<u32>,
         live: RefCell<BTreeSet<u32>>,
     }
 
     impl<'a> Indices<'a> {
-        fn new(remote: &'a NoiseRemote, first: u32) -> Self {
+        fn new((local, remote): TestPeer<'a>, first: u32) -> Self {
             Self {
+                local,
                 remote,
                 next: Cell::new(first),
                 live: RefCell::default(),
@@ -2053,18 +2064,26 @@ pub(crate) mod tests {
     }
 
     impl<'a> NoiseUpcall for Indices<'a> {
-        type Peer = &'a NoiseRemote;
+        type Peer = TestPeer<'a>;
 
-        fn remote<'p>(peer: &'p &'a NoiseRemote) -> &'p NoiseRemote {
-            peer
+        fn remote<'p>(peer: &'p TestPeer<'a>) -> &'p NoiseRemote {
+            peer.1
         }
 
-        fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<&'a NoiseRemote> {
-            (*public == self.remote.public).then_some(self.remote)
+        fn local<'p>(peer: &'p TestPeer<'a>) -> &'p NoiseLocal {
+            peer.0
         }
 
-        fn index_set(&self, peer: &&'a NoiseRemote) -> u32 {
-            assert!(ptr::eq(*peer, self.remote));
+        fn identity(&self) -> &NoiseLocal {
+            self.local
+        }
+
+        fn remote_get(&self, public: &[u8; NOISE_PUBLIC_KEY_LEN]) -> Option<TestPeer<'a>> {
+            (*public == self.remote.public).then_some((self.local, self.remote))
+        }
+
+        fn index_set(&self, peer: &TestPeer<'a>) -> u32 {
+            assert!(ptr::eq(peer.1, self.remote));
             let index = self.next.get();
             self.next.set(index + 1);
             assert!(self.live.borrow_mut().insert(index));
@@ -2084,7 +2103,10 @@ pub(crate) mod tests {
         for seed in 1..=8u64 {
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
             let p = noise_handshake_init();
-            let (au, bu) = (Indices::new(&p.ar, 1), Indices::new(&p.br, 1_000_000));
+            let (au, bu) = (
+                Indices::new((&p.al, &p.ar), 1),
+                Indices::new((&p.bl, &p.br), 1_000_000),
+            );
             for _ in 0..60 {
                 // One side of the two does it.
                 let (a, b) = ((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
@@ -2097,9 +2119,9 @@ pub(crate) mod tests {
                     }
                     3 => {
                         advance_uptime(2 * REJECT_INTERVAL);
-                        let init = Initiation::create(iu, il, &ir).expect("initiation");
+                        let init = Initiation::create(iu, &(il, ir)).expect("initiation");
                         if rng.below(2) == 0 {
-                            init.consume(ru, rl).expect("consume");
+                            init.consume(ru).expect("consume");
                         }
                         "a handshake left halfway"
                     }
@@ -2156,7 +2178,10 @@ pub(crate) mod tests {
     fn a_rotation_keeps_the_pairs_of_packets_on_their_way() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (Indices::new(&p.ar, 1), Indices::new(&p.br, 1_000_000));
+        let (au, bu) = (
+            Indices::new((&p.al, &p.ar), 1),
+            Indices::new((&p.bl, &p.br), 1_000_000),
+        );
         let (a, b) = ((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
         sessions(a, b);
         assert_eq!(carry(&p.ar, &bu, &p.br), NoiseRecv::Confirmed);
@@ -2211,7 +2236,7 @@ pub(crate) mod tests {
     fn a_key_pair_asks_for_a_new_one_and_then_expires() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
         sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
         assert_eq!(carry(&p.ar, &bu, &p.br), NoiseRecv::Confirmed);
         let encrypt = |r| {
@@ -2259,7 +2284,7 @@ pub(crate) mod tests {
     fn the_last_nonce_is_the_one_before_the_limit() {
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
         sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
         assert_eq!(carry(&p.ar, &bu, &p.br), NoiseRecv::Confirmed);
 
@@ -2329,7 +2354,7 @@ pub(crate) mod tests {
 
         // A finished handshake leaves nothing behind, and neither does a clear.
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
         sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
         assert_eq!(carry(&p.ar, &bu, &p.br), NoiseRecv::Confirmed);
         let wiped = |r: &NoiseRemote| {
@@ -2341,7 +2366,7 @@ pub(crate) mod tests {
         assert!(wiped(&p.ar) && wiped(&p.br));
         advance_uptime(2 * REJECT_INTERVAL);
         sessions((&bu, &p.bl, &p.br), (&au, &p.al, &p.ar));
-        Initiation::create(&au, &p.al, &&p.ar).expect("initiation");
+        Initiation::create(&au, &(&p.al, &p.ar)).expect("initiation");
         assert!(!wiped(&p.ar));
         noise_remote_clear(&au, &p.ar);
         assert!(wiped(&p.ar));
@@ -2351,39 +2376,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_peer_about_to_go_keeps_no_secret() {
-        let _g = setup();
-        let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
-        sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
-        assert_eq!(noise_remote_test_roles(&p.ar), [false, true, false]);
-        assert_eq!(noise_remote_test_roles(&p.br), [true, false, false]);
-        advance_uptime(2 * REJECT_INTERVAL);
-        Initiation::create(&bu, &p.bl, &&p.br).expect("initiation");
-
-        for r in [&p.ar, &p.br] {
-            assert_ne!(*r.hs.read().psk, [0; 32]);
-            assert_ne!(*r.hs.read().ss, [0; 32]);
-            noise_remote_wipe(r);
-            assert_eq!(noise_remote_test_roles(r), [false; 3]);
-            for kp in &r.kp.lock().slots {
-                assert_eq!((*kp.send, *kp.recv), ([0; 32], [0; 32]));
-            }
-            let hs = r.hs.read();
-            let secrets = [&hs.handshake.e, &hs.handshake.hash, &hs.handshake.ck];
-            assert!(secrets.iter().all(|s| ***s == [0; 32]));
-            assert_eq!((*hs.psk, *hs.ss), ([0; 32], [0; 32]));
-            assert_eq!(hs.timestamp, [0; NOISE_TIMESTAMP_LEN]);
-        }
-    }
-
-    #[test]
     #[ignore = "WGTEST noise_speed_test: timings only"]
     fn noise_speed_test() {
         const SPEED_ITER: u32 = 1 << 16;
         let _g = setup();
         let p = noise_handshake_init();
-        let (au, bu) = (TestUpcall(&p.ar), TestUpcall(&p.br));
+        let (au, bu) = (TestUpcall(&p.al, &p.ar), TestUpcall(&p.bl, &p.br));
         sessions((&au, &p.al, &p.ar), (&bu, &p.bl, &p.br));
 
         for len in [MESSAGE_LEN, LARGE_MESSAGE_LEN] {
@@ -2512,9 +2510,9 @@ pub(crate) mod tests {
             NoiseRemote::new(&public(&al)),
         );
         // Bob's upcall knows Alice by her static key, which only `es` carries.
-        let (au, bu) = (TestUpcall(&ar), Indices::new(&br, B_IDX));
-        noise_remote_init(&au, &ar, &al);
-        noise_remote_init(&bu, &br, &bl);
+        let (au, bu) = (TestUpcall(&al, &ar), Indices::new((&bl, &br), B_IDX));
+        noise_remote_init(&au, &(&al, &ar));
+        noise_remote_init(&bu, &(&bl, &br));
         for r in [&ar, &br] {
             assert_eq!(*r.hs.read().ss, arr(SHARED));
             noise_remote_set_psk(r, &arr(PSK)).expect("psk");
@@ -2528,13 +2526,13 @@ pub(crate) mod tests {
             ets: arr(ets),
         };
         for (swapped, es, ets) in SWAPPED_INITIATIONS {
-            let r = initiation(es, ets).consume(&bu, &bl);
+            let r = initiation(es, ets).consume(&bu);
             assert_eq!(r.err(), Some(Errno::EINVAL), "{swapped}");
             let hs = br.hs.read();
             assert_eq!(hs.handshake.state, NoiseStateHs::HsZeroed, "{swapped}");
             assert_eq!(hs.timestamp, [0; NOISE_TIMESTAMP_LEN], "{swapped}");
         }
-        initiation(ES, ETS).consume(&bu, &bl).expect("initiation");
+        initiation(ES, ETS).consume(&bu).expect("initiation");
         {
             let mut guard = br.hs.write();
             assert_eq!(guard.timestamp, arr(STAMP));
