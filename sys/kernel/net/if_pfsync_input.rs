@@ -185,7 +185,7 @@ use sysdefs::netinet::ip_ipsp::{SPI_RESERVED_MAX, SockaddrUnion};
 use crate::base::log::LOG_WARNING;
 use crate::net::if_pfsync::{
     PFSYNC_MINPKT, PFSYNCIF, Pfsync, PfsyncBulkReqEvent, PfsyncCounters, pfsync_bulk_req_evt,
-    pfsync_bulk_snd_start, pfsync_bytes, pfsync_encap, pfsync_mbuf, pfsync_sendout,
+    pfsync_bulk_snd_start, pfsync_bytes, pfsync_encap, pfsync_mbuf, pfsync_sendout, pfsync_told,
     pfsync_update_state, pfsync_update_state_req, pfsyncstat_inc,
 };
 use crate::net::if_var::{IfCounters, counters_pkt};
@@ -698,10 +698,7 @@ fn pfsync_in_ureq(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
             continue;
         }
 
-        let st = pfsync_find_state(ur.id, ur.creatorid).filter(|st| {
-            usize::from(st.timeout()) < PFTM_MAX && st.state_flags() & PFSTATE_NOSYNC == 0
-        });
-        match st {
+        match pfsync_find_state(ur.id, ur.creatorid).filter(|st| pfsync_told(st)) {
             Some(st) => pfsync_update_state_req(sc, &st),
             None => pfsyncstat_inc(PfsyncCounters::PfsyncsBadstate),
         }
@@ -1743,7 +1740,7 @@ mod tests {
         );
         let said = device::said(g.d);
         let n: Vec<_> = said.iter().map(|(act, m)| (*act, m.len())).collect();
-        assert_eq!(n, [(BUS, 1), (PFSYNC_ACT_UPD, 3), (BUS, 1)]);
+        assert_eq!(n, [(BUS, 1), (PFSYNC_ACT_UPD, 2), (BUS, 1)]);
         drop(v);
         g.end();
     }

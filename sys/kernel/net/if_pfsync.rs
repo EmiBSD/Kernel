@@ -161,8 +161,9 @@
 //! - The end of a bulk update is said once, by the update it is of. In the C the timeout that
 //!   finds the update cut short by `pfsync_down`, or ended by another that fitted one packet,
 //!   says it too, and the peer takes it that it has all the states (row 768; decision 68).
-//! - The states that are not told of (`no-sync`) are sent with the others, as in the C, since a
-//!   peer sees them (row 769).
+//! - A bulk update leaves out the states that are not told of (`no-sync`, and pfsync's own) and
+//!   those that ended and wait for the purge, as the answer to a peer that asks for one state
+//!   does; the C sends every state of the list (row 769; decision 68).
 //! - The interface's name in a `CLR` message ends in zeroes; in the C, in what the mbuf had
 //!   (row 764).
 //! - The delete of an SA never waits for a slice ([`pfsync_delete_tdb`]; the C sleeps on
@@ -226,7 +227,8 @@
 //! ever had takes its own mutex and nothing else. Each packet of a bulk update after the first
 //! takes `pfs_mtx` once, to go on from its cursor (the C reads the link with the list's other
 //! lock alone); the purge takes `snd_lock` shared once for each state that it frees while
-//! pfsync is up. The first packet of a bulk update is sent after the locks of the state list
+//! pfsync is up. The states that a bulk update leaves out cost a look each before its packet
+//! goes, all of them in one hold of the locks if there is nothing else to send. The first packet of a bulk update is sent after the locks of the state list
 //! are let go, not before.
 
 use core::any::Any;
@@ -263,7 +265,9 @@ use sysdefs::net::if_pfsync::{
     PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq, Pfsyncreq, Pfsyncstats,
 };
 use sysdefs::net::mbuf::MT_DATA;
-use sysdefs::net::pfvar::{PF_LIMIT_STATES, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PfsyncState};
+use sysdefs::net::pfvar::{
+    PF_LIMIT_STATES, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PFTM_MAX, PfsyncState,
+};
 use sysdefs::net::sockio::{
     SIOCDIFPARENT, SIOCGETPFSYNC, SIOCGIFPARENT, SIOCSETPFSYNC, SIOCSIFADDR, SIOCSIFFLAGS,
     SIOCSIFMTU, SIOCSIFPARENT,
@@ -1748,9 +1752,9 @@ impl BulkPkt {
         true
     }
 
-    /// `pfsync_bulk_snd_states` and `pfsync_bulk_snd_sub`: the states of `span` that fit, up to
-    /// the update's last, after which its end is said if there is room. What is left is the next
-    /// packet's, in [`PFSYNC_BULK_SND_IVAL_MS`].
+    /// `pfsync_bulk_snd_states` and `pfsync_bulk_snd_sub`: the states of `span` that fit and
+    /// that a peer may be told of, up to the update's last, after which its end is said if there
+    /// is room. What is left is the next packet's, in [`PFSYNC_BULK_SND_IVAL_MS`].
     fn states(
         &mut self,
         sc: &'static Pfsync,
@@ -1759,27 +1763,30 @@ impl BulkPkt {
     ) {
         const LEN: usize = size_of::<PfsyncState>();
 
-        // The state that found no room, and whether the last one did.
+        // The state that found no room, and whether the last one was reached.
         let mut next = None;
         let mut last = false;
         let buf = pfsync_bytes(&mut self.m);
         self.len = pfsync_slice_msgs(buf, self.len, PFSYNC_ACT_UPD, LEN, |b| {
-            if last {
-                return false;
+            while !last {
+                next = span.next();
+                let Some(st) = next else {
+                    return false;
+                };
+                let told = pfsync_told(&st);
+                if told && b.is_empty() {
+                    return false;
+                }
+                last = snd
+                    .tail
+                    .as_ref()
+                    .is_some_and(|tail| core::ptr::eq(&raw const **tail, &raw const *st));
+                if told {
+                    pfsync_out_state(&st, b);
+                    return true;
+                }
             }
-            next = span.next();
-            let Some(st) = next else {
-                return false;
-            };
-            if b.is_empty() {
-                return false;
-            }
-            pfsync_out_state(&st, b);
-            last = snd
-                .tail
-                .as_ref()
-                .is_some_and(|tail| core::ptr::eq(&raw const **tail, &raw const *st));
-            true
+            false
         });
 
         if last && self.bus(PFSYNC_BUS_END) {
@@ -1803,8 +1810,12 @@ impl BulkPkt {
         pfsync_bulk_snd_again(sc);
     }
 
-    /// The packet with its headers, as long as what it says; `None` without memory.
+    /// The packet with its headers, as long as what it says; `None` without memory, or when it
+    /// says nothing: no state was left that a peer may be told of, nor the update's last.
     fn finish(self, sc: &Pfsync) -> Option<MbufBox> {
+        if self.len == 0 {
+            return None;
+        }
         self.m.m_len().set(self.len as u32);
         self.m.m_pkthdr().len.set(self.len as i32);
         pfsync_encap(sc, self.m)
@@ -1829,6 +1840,11 @@ impl PfsyncBulkSnd {
         }
         fits
     }
+}
+
+/// Whether a peer that asks for a state may be told of it: one that is, and that did not end.
+pub(super) fn pfsync_told(st: &PfState) -> bool {
+    usize::from(st.timeout()) < PFTM_MAX && st.state_flags() & PFSTATE_NOSYNC == 0
 }
 
 /// `space`: how many bytes of messages a datagram has.
@@ -3443,6 +3459,18 @@ pub(crate) mod tests {
             pf_free_state(w.pf_mut(), &mut links, st);
         }
 
+        /// The state is one of a rule that says `no-sync`.
+        fn no_sync(&self, st: &PfState) {
+            st.or_state_flags(&pf_lock().state_write(), PFSTATE_NOSYNC);
+        }
+
+        /// The state is over, and waits for the purge.
+        fn remove(&self, st: &PfStateRef) {
+            #[cfg(not(feature = "pfsync"))]
+            pfsync_delete_state(st);
+            pf_remove_state(&mut pf_lock().state_write(), st);
+        }
+
         /// The softnets have nothing left to do; how many datagrams left.
         pub(crate) fn softnet(&self) -> u32 {
             let before = sent(self.d);
@@ -4171,11 +4199,10 @@ pub(crate) mod tests {
         }
         let on = |n: usize| v[n - 1].entry_list.is_linked();
         assert_eq!([1, 6, 8, 12].map(on), [false, true, false, true]);
+        // They ended, so they are not sent (the C sends them); the last is the last still.
         assert_eq!(again(&g), 1);
-        assert_eq!(bulk_said(&g), "6 7 9 10 11");
-        assert_eq!(in_use(&v), [12]);
-        assert_eq!(again(&g), 1);
-        assert_eq!(bulk_said(&g), "12 E");
+        assert_eq!(bulk_said(&g), "7 9 10 11 E");
+        assert_eq!(sending(g.sc), IDLE);
         assert_eq!(in_use(&v), [0; 0]);
         for n in [6, 12] {
             g.purge(&v[n - 1]);
@@ -4200,6 +4227,74 @@ pub(crate) mod tests {
         late();
         assert_eq!((sent(g.d), sending(g.sc)), (before, IDLE));
         drop((live, v));
+        g.end();
+    }
+
+    /// Only what a peer may be told of is sent, and the update ends with its last state, sent or
+    /// not.
+    #[test]
+    fn a_bulk_update_leaves_out_what_is_not_told_of() {
+        let g = states();
+        // `n`: no-sync; `u`: it ended, and the purge did not come yet; `.`: any other.
+        for (bytes, list, want) in [
+            (1500, "n", &["S E"][..]),
+            (1500, "nun", &["S E"]),
+            (1500, ".n.", &["S 1 3 E"]),
+            (1500, "n.u", &["S 2 E"]),
+            (1500, "nn....un.", &["S 3 4 5 6 9 E"]),
+            (1500, "......nu", &["S 1 2 3 4 5", "6 E"]),
+            // The rest is not told of: the first packet sees it, and says the end.
+            (1500, ".....nun", &["S 1 2 3 4 5 E"]),
+            // Nor where there is no room for the end behind the last that is sent.
+            (324, ".n", &["S 1", "E"]),
+            (308, "n.nn.u", &["S", "2", "5", "E"]),
+        ] {
+            let v = g.inserted(list.len() as u16);
+            for (st, c) in v.iter().zip(list.chars()) {
+                match c {
+                    'n' => g.no_sync(st),
+                    'u' => g.remove(st),
+                    _ => {}
+                }
+            }
+            g.settle();
+            assert_eq!(mtu(g.sc, bytes), Ok(()));
+            for (i, want) in want.iter().enumerate() {
+                assert_eq!(if i == 0 { ask(&g) } else { again(&g) }, 1);
+                assert_eq!(bulk_said(&g), *want, "{bytes} {list}");
+            }
+            assert_eq!(sending(g.sc), IDLE, "{bytes} {list}");
+            assert_eq!(mtu(g.sc, 1500), Ok(()));
+            v.iter().for_each(|st| g.purge(st));
+            g.settle();
+        }
+        g.end();
+    }
+
+    /// What was left ends before its packet: one more says the end, and none is empty.
+    #[test]
+    fn a_bulk_update_whose_rest_ended() {
+        let g = states();
+        let v = g.inserted(8);
+        assert_eq!(ask(&g), 1);
+        v[5..].iter().for_each(|st| g.no_sync(st));
+        assert_eq!(again(&g), 1);
+        assert_eq!(bulk_said(&g), "E");
+        assert_eq!(sending(g.sc), IDLE);
+        v.iter().for_each(|st| g.purge(st));
+        g.settle();
+
+        // Nor when the purge took the last one, as it may while the interface goes down: there
+        // is nothing to say.
+        let v = g.inserted(8);
+        assert_eq!(ask(&g), 1);
+        let late = bulk_due(g.sc).expect("armed");
+        going_down(g.sc, || g.purge(&v[7]));
+        v[5..7].iter().for_each(|st| g.no_sync(st));
+        let before = sent(g.d);
+        late();
+        assert_eq!((sent(g.d), sending(g.sc)), (before, IDLE));
+        drop(v);
         g.end();
     }
 
