@@ -73,6 +73,9 @@
 //!   which is what LZ's walk answered with no anon on swap (`swapctl` is `sys_nosys` at the
 //!   pin). `AMAP_SWAPOFF` is kept and tested where the C tests it; nothing sets it.
 //! - `UVM_PAGE_OWN` is not configured.
+//! - [`amap_copy_from`] with `M_WAITOK` waits for a chunk that is not there at once, where the
+//!   C gives up whatever `waitf` says, and a fork's child went on without its copy
+//!   (docs/OPENBSD_BUGS.md row 1043).
 //! - [`amap_cow_now`] also serves a child whose parent goes on sharing its amap
 //!   ([`CowNow::Wired`]): the C has no such walk, and its parent stopped sharing or was left
 //!   as an entry the next `fork` panics on (docs/OPENBSD_BUGS.md row 1043).
@@ -750,6 +753,11 @@ fn amap_free(mut st: AmapState) {
 /// shares the source's anons (each one more reference, and one more handle in the copy's
 /// slot) and its lock while any anon is shared, and `src` loses the entry's reference. `src`
 /// must be unlocked.
+///
+/// With `M_WAITOK` the copy is always made: a chunk that is not there at once is waited for
+/// with nothing locked, and the copy goes on from the slot it had reached. What it has by then
+/// it keeps, so each wait brings it further; and nothing is lost by the gap, since a slot's
+/// anon has two references from its copy on, as after it. Without `M_WAITOK`, `NoMemory`.
 pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) -> CopyOutcome {
     // First check and see if we are the only map entry referencing the amap we currently
     // have. If so, then just take it over instead of copying it. Note that we are reading
@@ -769,29 +777,25 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
     // Lock the source (hence the new amap: the same lock).
     let mut w = src.lock.write();
 
-    // Re-check the reference count with the lock held. If it has dropped to one - we can
-    // take over the existing map.
-    if src.refs() == 1 {
-        // Just take over the existing amap.
-        drop(w);
-        // Destroy the new (unused) amap: its memory and its lock reference go with the
-        // handle.
-        amap.refs.store(0, Ordering::Relaxed);
-        drop(amap);
-        return CopyOutcome::TakeOver;
-    }
+    let mut lcv = 0;
+    let nused = loop {
+        // Re-check the reference count with the lock held (each time it is taken). If it has
+        // dropped to one - we can take over the existing map.
+        if src.refs() == 1 {
+            // Just take over the existing amap; the new one goes, with what it has.
+            amap.refs.store(0, Ordering::Relaxed);
+            amap_wipeout(&amap, w);
+            return CopyOutcome::TakeOver;
+        }
 
-    // Copy the slots, into the new amap through its one handle.
-    let copied = {
+        // Copy the slots, into the new amap through its one handle.
         let Some(dst) = PoolArc::get_mut(&mut amap) else {
             kpanic(format_args!("amap_copy: a fresh amap is shared"));
         };
         let dst_geom = dst.geom;
         let dst_st = dst.state.get_mut_owned();
         let src_st = src.state.get(&w);
-        let mut nused = 0;
         let mut ok = true;
-        let mut lcv = 0;
         while lcv < slots {
             let srcslot = src_pageoff as usize + lcv;
             let i = uvm_amap_slotidx(lcv);
@@ -823,17 +827,26 @@ pub fn amap_copy_from(src: &Amap, src_pageoff: i32, slots: usize, waitf: i32) ->
                 chunk.usedmap |= 1 << i;
                 anon.set_refs(anon.refs() + 1);
                 kassert!(anon.refs() as usize <= PoolArc::count(anon));
-                nused += 1;
+                dst_st.nused += 1;
             }
             lcv += n;
         }
-        dst_st.nused += nused;
-        ok.then_some(dst_st.nused)
-    };
+        if ok {
+            break dst_st.nused;
+        }
 
-    let Some(nused) = copied else {
-        // No chunk for the copy: amap_wipeout() drops what was copied and releases the
-        // shared lock.
+        // No chunk for the copy.
+        if waitf & M_WAITOK != 0 {
+            drop(w);
+            let off = lcv << PAGE_SHIFT;
+            let spare = amap_chunk_alloc(&amap, 0, off, PR_WAITOK);
+            w = src.lock.write();
+            if let Some(spare) = spare {
+                amap_populate_with(&amap, &mut w, 0, off, spare);
+                continue;
+            }
+        }
+        // amap_wipeout() drops what was copied and releases the shared lock.
         amap.refs.store(0, Ordering::Relaxed);
         amap_wipeout(&amap, w);
         return CopyOutcome::NoMemory;
@@ -1997,6 +2010,59 @@ mod tests {
             drop(shared);
             amap_unref(&amap, 0, 2, true);
         }
+    }
+
+    #[test]
+    fn a_copy_that_may_wait_gets_its_chunks() {
+        // A lazily made source with anons in three chunks, and the pool without a chunk at
+        // each of them in turn: the copy is whole all the same when it may sleep, and not made,
+        // with nothing changed, when it may not.
+        let _g = setup();
+        const AT: [usize; 4] = [0, 1, 40, UVM_AMAP_LARGE];
+        let slots = UVM_AMAP_LARGE + 5;
+        let src = amap_alloc(slots * PAGE_SIZE, M_WAITOK, true).expect("an amap");
+        assert_ne!(src.geom.hashshift, 0, "lazy");
+        let anons = AT.map(|slot| {
+            let mut w = src.lock().write();
+            let anon = anon_for(&src);
+            let a = anon.clone();
+            assert!(amap_add(&src, &mut w, 0, slot * PAGE_SIZE, anon, false).is_ok());
+            a
+        });
+        let before = amaps_out();
+        for skip in 0..3 {
+            for waitf in [M_NOWAIT, M_WAITOK] {
+                src.set_refs(2); // the entry that copies, and another's
+                testutil::fail_pool_after("amapchunkpl", skip, 1);
+                let copy = amap_copy_from(&src, 0, slots, waitf);
+                testutil::fail_pool("amapchunkpl", 0);
+                if waitf == M_NOWAIT {
+                    assert!(matches!(copy, CopyOutcome::NoMemory));
+                    assert_eq!(amaps_out(), before);
+                    assert_eq!(src.refs(), 2, "the entry keeps its reference");
+                    assert!(anons.iter().all(|a| a.refs() == 1));
+                    continue;
+                }
+                let CopyOutcome::New(copy) = copy else {
+                    panic!("chunk {skip}: no copy, though it may wait");
+                };
+                assert_eq!(src.refs(), 1);
+                assert_eq!(amaps_out(), (before.0 + 1, before.1 + 3));
+                {
+                    let w = copy.lock().read();
+                    assert_eq!(copy.state(&w).nused(), AT.len() as i32);
+                    for (a, slot) in anons.iter().zip(AT) {
+                        let c = amap_lookup(&copy, &w, 0, slot * PAGE_SIZE).expect("copied");
+                        assert!(PoolArc::ptr_eq(c, a), "slot {slot}");
+                        assert_eq!(a.refs(), 2, "slot {slot}: one more, once");
+                    }
+                }
+                amap_unref(&copy, 0, slots, true);
+                assert!(anons.iter().all(|a| a.refs() == 1));
+            }
+        }
+        drop(anons);
+        amap_unref(&src, 0, slots, true);
     }
 
     #[test]

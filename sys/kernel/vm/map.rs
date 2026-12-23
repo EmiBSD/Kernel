@@ -357,8 +357,10 @@
 //!   ([`uvm_mapent_forkcopy`]). The C marks it: its next write then took a private amap, and
 //!   what it shared with others stopped being shared; and a second `fork` met an entry
 //!   needs_copy and not copy-on-write, which is `panic(9)`. The child's copy is also safe
-//!   from the writes of the others that share, whose mappings the C leaves writable
-//!   (docs/OPENBSD_BUGS.md row 1043, decision 72).
+//!   from the writes of all who share, the parent among them: their pages leave every map,
+//!   where the C leaves the others' writable, and the copy waits for its memory, where the C
+//!   gives up and the child then reads what the others write (docs/OPENBSD_BUGS.md row 1043,
+//!   decision 72).
 //! - `mlockall(MCL_CURRENT)` takes a RLIMIT_MEMLOCK of 0 for a limit, as `mlock` does, where
 //!   the C takes it for none; and over a limit it is `ENOMEM` with nothing changed, where the
 //!   C leaves `MCL_FUTURE`'s wiring on (row 1037, decision 72).
@@ -6003,7 +6005,9 @@ fn uvm_mapent_forkcopy(
         // child's map through its write lock)
         held.set(Some(ne));
         amap_copy(new.map, new.st, new.ew, &mut held, M_WAITOK, false, 0, 0);
-        held.entry("uvm_mapent_forkcopy")
+        let ne = held.entry("uvm_mapent_forkcopy");
+        kassert!(!uvm_et_isneedscopy(ne));
+        ne
     } else {
         ne
     };
@@ -6014,21 +6018,25 @@ fn uvm_mapent_forkcopy(
     // faults now, using amap_cow_now. note that we have already allocated any needed amap
     // (above).
     //
-    // with no memory for that amap the child still needs a copy and holds the parent's own:
-    // there is nothing to resolve in it (it sees the parent's writes until its first one).
-    let copied = !uvm_et_isneedscopy(ne);
+    // in both cases the child has its amap by now (M_WAITOK: the copy waits for the memory),
+    // so the walk is over the child's own slots, never the parent's.
+    //
+    // between that copy and the walk the amap is unlocked, as in the C, and somebody who
+    // shares it may write: directly to a page that is still mapped for writing, or by a fault
+    // that puts a new page in the shared amap and leaves the old one, wired or not, to the
+    // child. it is a write before the fork ended or after it: either is an answer.
     if o.wired {
         // resolve all copy-on-write faults now (note that there is nothing to do if the
         // old mapping does not have an amap).
-        if copied && let Some(amap) = &ne.handles(new.ew.witness()).amap {
+        if let Some(amap) = &ne.handles(new.ew.witness()).amap {
             // the child's map is write-locked (amap_cow_now(new_map, new_entry)).
             amap_cow_now(amap, CowNow::All);
         }
     } else if sharing {
-        // the child has its own amap over the parent's anons. write-protect their pages in
-        // every map that has them, the parent's among them, so that a write by anybody copies
-        // the page into the amap it writes through (the child's pmap has nothing yet).
-        if copied && let Some(amap) = &ne.handles(new.ew.witness()).amap {
+        // the child has its own amap over the parent's anons. their pages leave every map
+        // that has them, the parent's among them, so that a write by anybody copies the page
+        // into the amap it writes through (the child's pmap has nothing yet).
+        if let Some(amap) = &ne.handles(new.ew.witness()).amap {
             amap_cow_now(amap, CowNow::Wired);
         }
     } else {
@@ -9741,6 +9749,44 @@ pub(crate) mod tests {
                 writes_reach(&vm, va, N, &[&sib], &[]);
                 uvmspace_free(sib);
             }
+            uvmspace_free(vm);
+        }
+    }
+
+    #[test]
+    fn a_child_s_copy_waits_for_its_memory() {
+        // Row 1043 with no chunk at hand for the child's amap, which a large shared mapping
+        // makes as it fills: the child has its own copy all the same, whoever wired what.
+        let _g = setup();
+        let (va, pages) = (0x4600_0000, UVM_AMAP_LARGE + 5);
+        let at = |i: usize| va + [0, 40, UVM_AMAP_LARGE][i] * PAGE_SIZE;
+        for lock in [false, true] {
+            let vm = user_vmspace();
+            let map = &vm.vm_map;
+            anon_at(map, va, pages * PAGE_SIZE, RW, false);
+            uvm_map_inherit(map, va, va + pages * PAGE_SIZE, MAP_INHERIT_SHARE).expect("share");
+            let sibling = uvmspace_fork(&vm); // makes the amap both share, whole
+            for i in 0..3 {
+                write(&vm, at(i));
+            }
+            if lock {
+                uvm_map_pageable(map, at(1), at(1) + PAGE_SIZE, false, None).expect("mlock");
+            }
+            uvm_map_inherit(map, va, va + pages * PAGE_SIZE, MAP_INHERIT_COPY).expect("copy");
+            for skip in 0..3 {
+                testutil::fail_pool_after("amapchunkpl", skip, 1);
+                let kid = uvmspace_fork(&vm);
+                testutil::fail_pool("amapchunkpl", 0);
+                for i in 0..3 {
+                    assert!(!marked(&kid, at(i)), "chunk {skip}: the child has its amap");
+                    writes_reach(&vm, at(i), 1, &[&sibling], &[&kid]);
+                    writes_reach(&sibling, at(i), 1, &[&vm], &[&kid]);
+                }
+                sane(&kid.vm_map);
+                uvmspace_free(kid);
+            }
+            sane(map);
+            uvmspace_free(sibling);
             uvmspace_free(vm);
         }
     }
