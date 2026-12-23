@@ -1303,6 +1303,9 @@ pub(crate) mod testpf {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::testutil::install();
+        // The states' keys keep their hash: another test's draw between two of them would part
+        // what one key joins.
+        crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
         pfi_initialize();

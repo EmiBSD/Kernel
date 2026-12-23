@@ -155,6 +155,10 @@ Four tiers. Every change lands with the tier it belongs to.
    called by the rules' and the device's tests' `setup` under the pf tests' lock; the device's
    (`pf_ioctl.rs`) runs `pfattach`, so it holds the timeouts' lock before that one and its end
    puts back pf's settings, timeouts and limits, which are the process's;
+   (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
+   drawn once for the process, and before it every hash is 0, so every fixture whose records
+   keep a hash (`testpf::setup`, `bsd`'s `setup_net`) draws it first: drawn by another test in
+   the middle of `diff_pfsync`, it put the two copies of one state in two slices;
    (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
    off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
    `testtable::setup` after `testpf::setup` under `testpf::TURN`;

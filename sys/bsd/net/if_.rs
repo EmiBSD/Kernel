@@ -895,6 +895,9 @@ pub(crate) mod tests {
     /// from it.
     pub(crate) fn setup_net() -> MutexGuard<'static, ()> {
         let guard = crate::kern::uipc_mbuf::tests::setup();
+        // Before any hash is kept: a differential test that drew it under another's feet gave
+        // the two copies' states of one packet two hashes.
+        kernel::testutil::stoeplitz_key();
         ifinit();
         // A fresh index map, no interfaces or groups from earlier tests (the kernel's), nor pf
         // kifs (pfi_attach_ifgroup).
