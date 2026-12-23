@@ -92,9 +92,9 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
-    PF_SK_STACK, PF_SK_WIRE, PFI_KIF_REF_NONE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSTATE_SETPRIO,
-    PFSYNC_FLAG_SRCNODE, PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX,
-    PfsyncState, PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
+    PF_OUT, PF_SK_STACK, PF_SK_WIRE, PF_TCPS_PROXY_DST, PFI_KIF_REF_NONE, PFSS_TIMESTAMP,
+    PFSTATE_ACK, PFSTATE_SETPRIO, PFSYNC_FLAG_SRCNODE, PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END,
+    PFTM_ADAPTIVE_START, PFTM_MAX, PfsyncState, PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6};
@@ -330,6 +330,20 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
         skw.clone()
     };
     Ok([skw, sks])
+}
+
+/// Whether the image `sp` is of a state that may be here: what `pfsync_in_ins` asks of a peer's
+/// before `pf_state_import`, and `DIOCADDSTATE` of a program's (`docs/OPENBSD_BUGS.md` 903).
+pub fn pf_state_image_ok(sp: &PfsyncState) -> bool {
+    let known = |af: SaFamily| af == AF_INET || af == AF_INET6;
+    let (keys, src, dst) = (sp.key, sp.src, sp.dst);
+    let [a, b] = [keys[0].af, keys[1].af];
+    usize::from(sp.timeout) < PFTM_MAX
+        && src.state <= PF_TCPS_PROXY_DST
+        && dst.state <= PF_TCPS_PROXY_DST
+        && sp.direction <= PF_OUT
+        && known(sp.af)
+        && (a == 0 && b == 0 || known(a) && known(b))
 }
 
 /// `pf_state_import`: a state as its image `sp` has it, into the state table: a pfsync(4)

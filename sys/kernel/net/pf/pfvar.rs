@@ -83,8 +83,8 @@
 //! `fetch_add`; decision 59's rule), `[I]` immutable once the object is shared (set in the
 //! constructor, plain).
 //! - `pf_rule` ([`PfRule`]): the configuration (every member the ioctl gives) is `wire`, a
-//!   [`PfRuleWire`] never written after `DIOCADDRULE` (`[I]`; N8.5h's `from_wire`/`to_wire`
-//!   patch the counters and the pointer words on the way out); `entries` a `PinEntry` of its
+//!   [`PfRuleWire`] never written after `DIOCADDRULE` (`[I]`; `pf_rule_copyin` makes it, and
+//!   `pf_rule_copyout` puts the counters in the copy that goes out); `entries` a `PinEntry` of its
 //!   ruleset's queue (PF); `skip[]` nine `ExclGuarded<Option<PfRuleRef>>` cells of `PF_LOCK`'s
 //!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
 //!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
@@ -176,6 +176,7 @@ use sysdefs::net::if_::IFNAMSIZ;
 use sysdefs::net::pfvar::*;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 
+use crate::assert::kpanic;
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
@@ -228,7 +229,7 @@ pub struct PfPoolRun {
     /// `states`.
     pub states: Cell<u64>,
     /// `curweight`.
-    pub curweight: Cell<u16>,
+    pub curweight: Cell<i32>,
     /// `kif`: the rule's, then the picked table entry's or the source node's. A handle with no
     /// count: [`PfPool::chosen_kif`] reads it.
     pub kif: Cell<Option<PfiKifRef>>,
@@ -920,25 +921,53 @@ hal::pin_adapter!(
 /// `struct pf_queuespec`.
 pub struct PfQueuespec {
     home: PoolHome<PfQueuespec>,
-    /// Every member the ioctl gives, `[I]`.
-    pub wire: PfQueuespecWire,
-    /// `entries`: `pf_queues[0]` or `[1]` (PF).
+    /// What the ioctl gives, with the queue's ids, and `kif`: set once ([`PfQueuespec::set`]).
+    spec: OnceStatic<(PfQueuespecWire, PfiKifRef)>,
+    /// `entries`: [`PF_QUEUES_ACTIVE`] or [`PF_QUEUES_INACTIVE`] (PF).
     pub entries: PinEntry<PfQueuespec>,
-    /// `kif`.
-    pub kif: Option<PfiKifRef>,
 }
 
 hal::pool_home!(PfQueuespec, home);
 
 impl PfQueuespec {
-    /// A queue from its wire image and its interface.
-    pub fn new(wire: PfQueuespecWire, kif: Option<PfiKifRef>) -> Self {
+    /// A queue that is none yet: it is made where `pool_get(9)` may sleep, before the locks that
+    /// say what is in it.
+    pub fn new() -> Self {
         Self {
             home: PoolHome::new(),
-            wire,
+            spec: OnceStatic::new(),
             entries: PinEntry::new(),
-            kif,
         }
+    }
+
+    /// The queue is `wire`, on the interface `kif`, for ever.
+    pub fn set(&self, wire: PfQueuespecWire, kif: PfiKifRef) {
+        if self.spec.set((wire, kif)).is_err() {
+            kpanic(format_args!("pf: a queue is set twice"));
+        }
+    }
+
+    fn spec(&self) -> &(PfQueuespecWire, PfiKifRef) {
+        match self.spec.get() {
+            Some(spec) => spec,
+            None => kpanic(format_args!("pf: a queue that was never set")),
+        }
+    }
+
+    /// Every member the ioctl gives.
+    pub fn wire(&self) -> &PfQueuespecWire {
+        &self.spec().0
+    }
+
+    /// `kif`.
+    pub fn kif(&self) -> &PfiKifRef {
+        &self.spec().1
+    }
+}
+
+impl Default for PfQueuespec {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1252,8 +1281,11 @@ pub static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
 /// `pfr_ktables`: the tables (PF).
 pub static PFR_KTABLES: PinTree<PfrKtables> = PinTree::new();
 
-/// `pf_queues[2]`: the active and inactive queue lists (PF).
-pub static PF_QUEUES: [PinList<PfQueueEntries>; 2] = [PinList::new(), PinList::new()];
+/// `pf_queues_active`: the queues of the rule set that runs (PF).
+pub static PF_QUEUES_ACTIVE: PinList<PfQueueEntries> = PinList::new();
+
+/// `pf_queues_inactive`: the open transaction's (PF).
+pub static PF_QUEUES_INACTIVE: PinList<PfQueueEntries> = PinList::new();
 
 /// `pf_pool_limits[PF_LIMIT_MAX]`: the pools' limits, the C's defaults (`pf.c:271-279`);
 /// the fragments' and the table entries' are set by [`pf_pool_limits_init`], from the
@@ -1267,6 +1299,50 @@ pub static PF_POOL_LIMITS: [PfPoolLimit; PF_LIMIT_MAX] = [
     PfPoolLimit::new(PF_PKTDELAY_MAXPKTS),
     PfPoolLimit::new(PF_ANCHOR_HIWAT),
 ];
+
+/// `PF_ANCHOR_PL` as `PF_LIMIT_ANCHORS` counts it: the main ruleset's anchor, a static of the
+/// C's, is an item of the pool and none of the limit's.
+struct PfAnchorLimit;
+
+impl PfLimitedPool for PfAnchorLimit {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        PF_ANCHOR_PL.set_hardlimit(n.saturating_add(1))
+    }
+
+    fn nout(&self) -> u64 {
+        let main = u64::from(PF_MAIN_ANCHOR.get().is_some());
+        PF_ANCHOR_PL.nout().saturating_sub(main)
+    }
+}
+
+/// `PF_LIMIT_SRC_NODES`: how many source nodes there may be. The C's hard limit is the pool's,
+/// whose items and nodes are the same; here a node taken off the tree is an item for as long as
+/// something holds it, and `pf_status.src_nodes` counts those that track.
+pub struct PfSrcNodeLimit(AtomicU32);
+
+/// The one there is; without limit until `DIOCSETLIMIT` sets one, as the C's pool.
+pub static PF_SRC_NODE_LIMIT: PfSrcNodeLimit = PfSrcNodeLimit(AtomicU32::new(u32::MAX));
+
+impl PfSrcNodeLimit {
+    /// Whether another node may come, under `PF_LOCK`.
+    pub fn has_room(&self, _pf: &PfWrite) -> bool {
+        PF_STATUS.src_nodes() < self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PfLimitedPool for PfSrcNodeLimit {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        if self.nout() > u64::from(n) {
+            return Err(Errno::EINVAL);
+        }
+        self.0.store(n, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn nout(&self) -> u64 {
+        u64::from(PF_STATUS.src_nodes())
+    }
+}
 
 /// A pool `pf_pool_limits` names: `pool_sethardlimit` and `pr_nout`, what `DIOCSETLIMIT`
 /// and `pfattach` ask of it, over pools of different item types.
@@ -1307,6 +1383,40 @@ pub fn cstr(name: &[u8]) -> &[u8] {
     match name.iter().position(|&b| b == 0) {
         Some(n) => &name[..n],
         None => name,
+    }
+}
+
+/// A name from userland, checked once to hold a NUL in its `N` bytes (the `strnlen(..) >=
+/// sizeof` of `pf_ioctl.c`), with nothing after it, as `strlcpy` into a zeroed member leaves
+/// it. What takes one cannot read past it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PfName<const N: usize>([u8; N]);
+
+impl<const N: usize> PfName<N> {
+    /// The name in `a`; `ENAMETOOLONG` when it has no NUL.
+    pub fn new(a: &[u8; N]) -> Result<Self, Errno> {
+        let len = cstr(a).len();
+        if len >= N {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        let mut name = [0; N];
+        name[..len].copy_from_slice(&a[..len]);
+        Ok(Self(name))
+    }
+
+    /// The name without its NUL.
+    pub fn as_bytes(&self) -> &[u8] {
+        cstr(&self.0)
+    }
+
+    /// The array, zero from the NUL on.
+    pub fn array(&self) -> &[u8; N] {
+        &self.0
+    }
+
+    /// Whether there is no name (`name[0] == 0`).
+    pub fn is_empty(&self) -> bool {
+        self.as_bytes().is_empty()
     }
 }
 
@@ -1489,9 +1599,9 @@ pub fn pf_pools_init() -> Result<(), Errno> {
     made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
     made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
-    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
+    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_NODE_LIMIT);
     pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
-    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PF_ANCHOR_PL);
+    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PfAnchorLimit);
     Ok(())
 }
 
@@ -1513,6 +1623,16 @@ mod tests {
     use super::*;
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf::{self, rule};
+
+    #[test]
+    fn a_name_from_userland_ends_inside_its_field() {
+        assert_eq!(PfName::new(b"abcd").err(), Some(Errno::ENAMETOOLONG));
+        let n = PfName::new(b"abc\0").unwrap();
+        assert_eq!((n.as_bytes(), n.is_empty()), (&b"abc"[..], false));
+        // What follows the NUL is not kept.
+        let n = PfName::new(b"\0bcd").unwrap();
+        assert_eq!((n.array(), n.is_empty()), (&[0; 4], true));
+    }
 
     #[test]
     fn the_limits_are_the_cs_defaults() {

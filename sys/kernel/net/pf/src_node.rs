@@ -74,7 +74,9 @@
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that
 //!   may be reading them (`docs/OPENBSD_BUGS.md` 500). The counts (`states`, the rule's
-//!   `src_nodes`, `pf_status`) are the C's; `pf_src_tree_pl` holds such a node longer.
+//!   `src_nodes`, `pf_status`) are the C's; `pf_src_tree_pl` holds such a node longer, so
+//!   `DIOCSETLIMIT`'s limit of source nodes is of those that `pf_status` counts
+//!   ([`PF_SRC_NODE_LIMIT`]), not the pool's.
 //! - `pf_src_connlimit` takes `PF_LOCK` to add to the overload table and the state lock,
 //!   shared, to look for the source's other states. The C takes neither: its callers hold no
 //!   lock of pf's, so it walks `tree_id` while other CPUs insert and remove states in it
@@ -113,8 +115,8 @@ use crate::net::pf::pf_if::{pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_table::pfr_insert_kentry;
 use crate::net::pf::pfvar::{
-    PF_SRC_TREE_PL, PF_STATUS, PfRuleRef, PfSrcNode, PfSrcNodeKey, PfSrcNodeRef, PfThresholdCell,
-    PfiKifRef, PfrKtable, TREE_SRC_TRACKING, pf_addrcpy, pf_src_order,
+    PF_SRC_NODE_LIMIT, PF_SRC_TREE_PL, PF_STATUS, PfRuleRef, PfSrcNode, PfSrcNodeKey, PfSrcNodeRef,
+    PfThresholdCell, PfiKifRef, PfrKtable, TREE_SRC_TRACKING, pf_addrcpy, pf_src_order,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfWrite, TREE_ID, pf_lock, pf_state_read};
 use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, pf_rm_rule, pf_rule_timeout};
@@ -218,6 +220,9 @@ pub fn pf_insert_src_node(
     let max = rule.wire.max_src_nodes;
     if max != 0 && rule.run.get(&**w).src_nodes.get() >= max {
         count(&PF_STATUS.lcounters[LCNT_SRCNODES]);
+        return false;
+    }
+    if !PF_SRC_NODE_LIMIT.has_room(w) {
         return false;
     }
     let mut addr = PfAddr::zeroed();
@@ -432,9 +437,10 @@ mod tests {
     use std::vec::Vec;
 
     use hal::ds::owned::OwnedList;
+    use sysdefs::base::errno::Errno;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFR_REFCNT_RULE, PFTM_TCP_ESTABLISHED,
-        PfRuleWire,
+        PF_LIMIT_SRC_NODES, PF_OUT, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFR_REFCNT_RULE,
+        PFTM_TCP_ESTABLISHED, PfRuleWire,
     };
     use sysdefs::net::socket::AF_INET;
     use sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED;
@@ -443,7 +449,7 @@ mod tests {
     use crate::net::pf::pf_ruleset::pf_main_ruleset;
     use crate::net::pf::pf_table::pfr_kentry_byaddr;
     use crate::net::pf::pf_table_ioctl::testtable;
-    use crate::net::pf::pfvar::{PF_SN_ITEM_PL, PfSnItem};
+    use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_SN_ITEM_PL, PfSnItem};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKeyRef, PfStateRef, testpf,
     };
@@ -702,6 +708,29 @@ mod tests {
         drop((states, sn));
         unlink(&mut w, one);
         unlink(&mut w, two);
+    }
+
+    /// `set limit src-nodes`: judged on the nodes that track, whatever a gone one is held by.
+    #[test]
+    fn the_limit_of_source_nodes_counts_those_that_track() {
+        let _t = testpf::setup();
+        let limit = PF_POOL_LIMITS[PF_LIMIT_SRC_NODES].pp.get().unwrap();
+        let there = u32::try_from(limit.nout()).unwrap();
+        let r = rule(0, 0);
+        let mut w = pf_lock();
+        let one = insert(&mut w, &r, PF_SN_NONE, &v4(1, 0)).unwrap();
+        assert_eq!(limit.nout(), u64::from(there) + 1);
+        assert_eq!(limit.set_hardlimit(there), Err(Errno::EINVAL));
+        limit.set_hardlimit(there + 1).unwrap();
+        assert!(insert(&mut w, &r, PF_SN_NONE, &v4(2, 0)).is_none());
+        // The one there is found, not made.
+        assert!(insert(&mut w, &r, PF_SN_NONE, &v4(1, 0)).is_some());
+        let held = one.clone();
+        unlink(&mut w, one);
+        let two = insert(&mut w, &r, PF_SN_NONE, &v4(2, 0)).unwrap();
+        limit.set_hardlimit(u32::MAX).unwrap();
+        unlink(&mut w, two);
+        drop(held);
     }
 
     #[test]
