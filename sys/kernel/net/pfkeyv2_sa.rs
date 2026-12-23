@@ -1619,8 +1619,8 @@ mod tests {
     /// The `SADB_UPDATE` of a mature SA: what it may change, and what it may not.
     #[test]
     fn a_mature_sa_is_changed_in_place() {
-        let p = Proc::new();
         let _tags = pf_tag_test_setup();
+        let p = Proc::new();
         let out = TDB_POOL.nout();
         let tdb = put_sa(0, ESP, 0x1000, B);
         net_locked(|net| tdb.n.get_mut(net).tdb_amxkey = SaKey::new(b"mine", M_NOWAIT));
@@ -2015,8 +2015,8 @@ mod tests {
     /// `SADB_GET`: every byte of the answer, against the C's structures.
     #[test]
     fn a_get_tells_all_of_an_sa() {
-        let p = Proc::new();
         let _tags = pf_tag_test_setup();
+        let p = Proc::new();
         let out = TDB_POOL.nout();
         let gone = p.answer(SADB_GET, E_SRCH, ESP, &[]);
         p.answered(get(&p, ESP, 0x1000, B), gone.clone());
@@ -2126,8 +2126,8 @@ mod tests {
     /// promiscuous ones; no answer of its own.
     #[test]
     fn a_dump_sends_an_sa_a_message() {
-        let p = Proc::new();
         let _tags = pf_tag_test_setup();
+        let p = Proc::new();
         let (other, promisc) = (p.f.open(0), p.f.open(0));
         let on = p.msg(SADB_X_PROMISC, 1).build();
         assert_eq!(send(p.f.p, &promisc, &on, 0), Ok(16));
@@ -2243,8 +2243,8 @@ mod tests {
     /// order the C lays them out, or `ENOMEM` and not a byte of the one that does not fit.
     #[test]
     fn the_sysctl_s_walk_copies_whole_messages() {
-        let p = Proc::new();
         let _tags = pf_tag_test_setup();
+        let p = Proc::new();
         let walk = |w_where: usize, w_len: usize, w_satype: u8| {
             let mut w = SysctlWalk {
                 w_where,
@@ -2305,8 +2305,8 @@ mod tests {
     /// `SADB_EXPIRE`: the bytes of the message, who gets it and its number.
     #[test]
     fn an_expired_sa_is_told_to_key_management() {
-        let p = Proc::new();
         let _tags = pf_tag_test_setup();
+        let p = Proc::new();
         let far = p.f.open(1);
         let expire =
             |tdb: &Tdb, exttype: u16| net_locked(|net| pfkeyv2_expire::<G, _>(net, tdb, exttype));
