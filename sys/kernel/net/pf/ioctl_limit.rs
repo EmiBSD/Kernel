@@ -104,8 +104,10 @@
 //! ## Deviations
 //! - A source limiter's IPv4 mask for the prefix length 0 is 0. The C shifts a 32-bit value by
 //!   32 (`docs/OPENBSD_BUGS.md` 474).
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` 830, 832): a source that `DIOCCLRSOURCE` or a commit
-//!   takes away stays in its limiter's overload table.
+//! - The address of a source that `DIOCCLRSOURCE` or a commit takes away leaves its limiter's
+//!   overload table with it, unless somebody else wants it there ([`pf_source_untable`];
+//!   decision 68, `docs/OPENBSD_BUGS.md` 830, 832). The C forgets the source and leaves the
+//!   address, which nothing takes out any more.
 //! - The limiters' `kstat(4)` is absent (`NKSTAT` 0).
 //!
 //! ## Redesign
@@ -143,7 +145,7 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::dev::rnd::arc4random;
 use crate::net::if_var::AtomicCell;
-use crate::net::pf::limiter::{pf_sourcelim_find, pf_statelim_find};
+use crate::net::pf::limiter::{pf_source_untable, pf_sourcelim_find, pf_statelim_find};
 use crate::net::pf::pf_if::pfi_update_status;
 use crate::net::pf::pf_norm::pf_frag_lock;
 use crate::net::pf::pf_ruleset::pf_main_ruleset;
@@ -477,6 +479,7 @@ fn pf_sourcelim_unlink(
     let w = st.pf_mut();
     while let Some(sr) = lim.pfsrlim_sources.min(&**w).map(held) {
         unlink_source(w, &sr);
+        pf_source_untable(w, &sr);
         unwire_links(w, &sr.pfsr_states, garbage);
         drop(PoolArc::drop_parked(&*sr));
     }
@@ -695,6 +698,7 @@ pub fn pf_source_clr(ioc: &PfiocSourceKill) -> Result<(), Errno> {
         let sr = held(sr.ok_or(Errno::ENOENT)?);
 
         unlink_source(w, &sr);
+        pf_source_untable(w, &sr);
         let run = lim.run.get(&**w);
         run.pfsrlim_nsources.update(|n| n.wrapping_sub(1));
         let states = u64::from(sr.run.get(&**w).pfsr_inuse.get());
@@ -785,13 +789,15 @@ mod tests {
     use hal::ds::owned::OwnedList;
     use hal::mem::pool::PR_NOWAIT;
     use hal::user::zeroed;
-    use sysdefs::net::pfvar::{PF_OUT, PF_TABLE_NAME_SIZE};
+    use sysdefs::net::pfvar::{PF_OUT, PF_TABLE_NAME_SIZE, PFR_FLAG_DUMMY};
     use sysdefs::net::socket::{AF_INET, AF_INET6};
 
     use super::*;
-    use crate::net::pf::limiter::testlim;
+    use crate::net::pf::limiter::{pf_source_used, testlim};
+    use crate::net::pf::pf_table::pfr_insert_kentry;
     use crate::net::pf::pf_table_ioctl::testtable::{self, locked, main_tables, pf4, pf6};
-    use crate::net::pf::pfvar::{PFR_KTABLE_PL, PfiKifRef};
+    use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_del_addrs, pfr_set_addrs};
+    use crate::net::pf::pfvar::{PFR_KTABLE_PL, PfiKifRef, PfrKtable};
     use crate::net::pf::pfvar_priv::{
         PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_PL, PfSourceRef, PfState, PfStateConf,
         PfStateHandles, PfStateRef, testpf,
@@ -1352,12 +1358,28 @@ mod tests {
         commit();
     }
 
-    /// Kept as the C (`docs/OPENBSD_BUGS.md` 830): what goes with its source or its limiter is
-    /// the mark that would take the entry out of the table, not the entry.
-    #[test]
-    fn a_cleared_source_stays_in_the_overload_table() {
-        use crate::net::pf::pf_table::{pfr_kentry_byaddr, pfr_remove_kentry};
+    /// The prefix lengths of the addresses in `kt`.
+    fn nets(kt: &PfrKtable) -> Vec<u8> {
+        let e = testtable::entries(kt);
+        assert!(e.iter().all(|a| a.pfra_u == pf4([10, 0, 0, 0])));
+        e.iter().map(|a| a.pfra_net).collect()
+    }
 
+    /// The source 10.0.0.0 in `rdomain` of the limiter `id`.
+    fn kill(id: u32, rdomain: u16) -> PfiocSourceKill {
+        PfiocSourceKill {
+            id,
+            rdomain: u32::from(rdomain),
+            af: AF_INET,
+            addr: pf4([10, 0, 0, 0]),
+            ..PfiocSourceKill::default()
+        }
+    }
+
+    /// Decision 68 (`docs/OPENBSD_BUGS.md` 830, 832): a source that `DIOCCLRSOURCE` or a
+    /// commit takes away takes its address out of the overload table.
+    #[test]
+    fn a_source_s_end_takes_its_address_out_of_the_overload_table() {
         let _f = setup();
         let kif = testpf::TreeKif::new("lim0");
         let kt = locked(|w| testtable::attached(w, b"over"));
@@ -1365,30 +1387,141 @@ mod tests {
         (ioc.overload_hwm, ioc.overload_lwm) = (1, 1);
         pf_sourcelim_add(&ioc).unwrap();
         commit();
-        let st = [state(&kif), state(&kif)];
-        let sr = locked(|w| {
-            let lim = active_src(w, 9);
-            let sr = testlim::source(w, &lim, AF_INET, 0, &pf4([10, 0, 0, 0]));
-            st.iter().for_each(|s| testlim::wire_source(w, &sr, s));
-            sr
-        });
-        let there = || pfr_kentry_byaddr(&kt, &pf4([10, 0, 0, 1]), AF_INET, false);
-        assert!(there());
-        let ioc = PfiocSourceKill {
-            id: 9,
-            af: AF_INET,
-            addr: sr.pfsr_addr,
-            ..PfiocSourceKill::default()
-        };
-        pf_source_clr(&ioc).unwrap();
-        assert!(there());
-        drop((sr, st));
+        for cleared in [true, false] {
+            let st = [state(&kif), state(&kif)];
+            let sr = locked(|w| {
+                let lim = active_src(w, 9);
+                let sr = testlim::source(w, &lim, AF_INET, 0, &pf4([10, 0, 0, 0]));
+                st.iter().for_each(|s| testlim::wire_source(w, &sr, s));
+                sr
+            });
+            assert_eq!(nets(&kt), [24]);
+            if cleared {
+                pf_source_clr(&kill(9, 0)).unwrap();
+            } else {
+                commit();
+            }
+            assert_eq!(nets(&kt), []);
+            assert_eq!(locked(|w| sr.run.get(&**w).pfsr_intable.get()), 0);
+            drop((sr, st));
+        }
+        locked(|w| pfr_detach_table(w, &kt));
+        drop(kt);
+    }
+
+    /// The limiters `ids`, with a mark of one state, are the active ones; 7's prefix is another.
+    fn over_limiters(ids: &[u32]) {
+        for &id in ids {
+            let mut ioc = srlim(id, ["seven", "eight", "nine"][id as usize - 7], "over");
+            (ioc.overload_hwm, ioc.overload_lwm) = (1, 1);
+            if id == 7 {
+                ioc.inet_prefix = 16;
+            }
+            pf_sourcelim_add(&ioc).unwrap();
+        }
         commit();
-        assert!(there());
+    }
+
+    /// A source `a` in `rdomain` of the limiter `id`, with `states` states.
+    fn used(id: u32, rdomain: u16, a: [u8; 4], states: usize) {
         locked(|w| {
-            pfr_remove_kentry(w, &kt, AF_INET, &pf4([10, 0, 0, 0]), 24).unwrap();
-            pfr_detach_table(w, &kt);
+            let lim = active_src(w, id);
+            let sr = testlim::source(w, &lim, AF_INET, rdomain, &pf4(a));
+            (0..states).for_each(|_| pf_source_used(w, &sr));
         });
+    }
+
+    /// The address stays when somebody besides the source put it there or wants it there.
+    #[test]
+    fn an_address_somebody_else_wants_stays_in_the_overload_table() {
+        const NET: [u8; 4] = [10, 0, 0, 0];
+        let _f = setup();
+        let kt = locked(|w| testtable::attached(w, b"over"));
+        let tbl = testtable::table("over", "", 0);
+        let one = [testtable::addr4(NET, 24, false)];
+        let add = |flags| {
+            testtable::add_with(&tbl, &one, flags).unwrap();
+        };
+        // The requests on the table that name the address.
+        let set = |flags| {
+            locked(|w| {
+                let (mut t, mut v) = (tbl, one);
+                pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, flags, 0).unwrap();
+            });
+        };
+        let del = |flags| {
+            locked(|w| {
+                let (mut t, mut v) = (tbl, one);
+                pfr_del_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, flags).unwrap();
+            });
+        };
+        let rule = || pfr_insert_kentry(&kt, AF_INET, &pf4(NET), 24, 0).unwrap();
+        let clear = |id, rdomain| {
+            pf_source_clr(&kill(id, rdomain)).unwrap();
+            nets(&kt)
+        };
+        over_limiters(&[7, 8, 9]);
+
+        // Named before the source went over its mark.
+        add(0);
+        used(9, 0, NET, 2);
+        assert_eq!(clear(9, 0), [24], "the administrator's");
+        del(0);
+        // Named after.
+        let dummy = PFR_FLAG_DUMMY;
+        let named: [(&str, &dyn Fn(), bool); 6] = [
+            ("an add", &|| add(0), true),
+            ("a replace", &|| set(0), true),
+            ("a rule's overload", &rule, true),
+            ("a dummy add", &|| add(dummy), false),
+            ("a dummy replace", &|| set(dummy), false),
+            // It leaves its mark on the entry (`docs/OPENBSD_BUGS.md` 510).
+            ("a dummy delete", &|| del(dummy), false),
+        ];
+        for (what, name, stays) in named {
+            used(9, 0, NET, 2);
+            assert_eq!(nets(&kt), [24], "{what}");
+            name();
+            assert_eq!(clear(9, 0).len(), usize::from(stays), "{what}");
+            del(0);
+        }
+        // Deleted, and put there again by the administrator.
+        used(9, 0, NET, 2);
+        del(0);
+        add(0);
+        assert_eq!(clear(9, 0), [24]);
+        del(0);
+
+        // Another limiter's source, over its mark; one that is not is nobody.
+        used(9, 0, NET, 2);
+        used(8, 0, NET, 2);
+        used(8, 4, NET, 1);
+        assert_eq!(clear(9, 0), [24], "limiter 8 has it");
+        assert_eq!(clear(8, 0), []);
+        // The same limiter's in another routing domain, with others between them.
+        for (rdomain, a) in [(0, [10, 0, 1, 0]), (2, [10, 0, 1, 0]), (2, [9, 0, 0, 0])] {
+            used(9, rdomain, a, 1);
+        }
+        used(9, 1, NET, 2);
+        used(9, u16::MAX, NET, 2);
+        assert_eq!(clear(9, 1), [24], "routing domain 65535 has it");
+        assert_eq!(clear(9, u16::MAX), []);
+        // A limiter with another prefix has another entry.
+        used(9, 0, NET, 2);
+        used(7, 0, NET, 2);
+        assert_eq!(nets(&kt).len(), 2);
+        assert_eq!(clear(9, 0), [16]);
+        assert_eq!(clear(7, 0), []);
+
+        // A commit: what the limiters that stay have over their marks stays.
+        for id in 7..=9 {
+            used(id, 0, NET, 2);
+        }
+        over_limiters(&[8]);
+        assert_eq!(nets(&kt), [24]);
+        commit();
+        assert_eq!(nets(&kt), []);
+        locked(|w| pfr_detach_table(w, &kt));
         drop(kt);
     }
 

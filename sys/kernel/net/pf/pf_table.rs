@@ -88,6 +88,8 @@
 //! - `pfr_remove_kentry` answers success and leaves the entry when `PFRKE_FLAG_MARK` is on it,
 //!   as the C, whose replace and commit leave the mark on every entry they keep (kept,
 //!   `docs/OPENBSD_BUGS.md` 510).
+//! - An entry knows whether only source limiters have named its address, for them to take it out
+//!   with their last source (decision 68, `docs/OPENBSD_BUGS.md` 830).
 //! - `pfr_pool_get` ends the search of a block at the last address there is: in the C a table
 //!   of `0/0` with smaller entries that cover everything makes it go round for ever, with
 //!   `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 512).
@@ -276,6 +278,12 @@ pub struct PfrKentry {
     pub pfrke_flags: AtomicCell<u8>,
     /// `pfrke_fb`: the feedback of the request that made it.
     pub pfrke_fb: AtomicCell<u8>,
+    /// Only source limiters have named the address: it is in the table for their sources over
+    /// the mark and goes with the last of them ([`pfr_remove_limiter_kentry`]). Set when the
+    /// entry is made, off for good once a request, a rule set or a rule names it. Not a bit of
+    /// `pfrke_flags`, whose writers read it first, under PF: `pf_src_connlimit` has no
+    /// `PF_LOCK`.
+    pfrke_limiter: AtomicBool,
     /// `pfrke_tzero`.
     pub pfrke_tzero: AtomicCell<i64>,
     /// `pfrke_counters`: installed once, by the first to count.
@@ -299,6 +307,7 @@ impl PfrKentry {
             ext,
             pfrke_flags: AtomicCell::new(),
             pfrke_fb: AtomicCell::new(),
+            pfrke_limiter: AtomicBool::new(false),
             pfrke_tzero: AtomicCell::new(),
             pfrke_counters: OnceStatic::new(),
             pfrke_workq: PinEntry::new(),
@@ -329,6 +338,14 @@ impl PfrKentry {
     #[inline]
     pub fn is_not(&self) -> bool {
         self.pfrke_flags.get() & PFRKE_FLAG_NOT != 0
+    }
+
+    /// Somebody who is no source limiter wants the address in the table: it stays when their
+    /// sources go.
+    pub(super) fn set_named(&self) {
+        if self.pfrke_limiter.load(Ordering::Relaxed) {
+            self.pfrke_limiter.store(false, Ordering::Relaxed);
+        }
     }
 
     /// `PFRKE_FLAG_MARK`.
@@ -1004,9 +1021,35 @@ pub fn pfr_insert_kentry(
     net: u8,
     tzero: i64,
 ) -> Result<(), Errno> {
+    insert_kentry(kt, af, a, net, tzero, false)
+}
+
+/// [`pfr_insert_kentry`] for a source limiter: an entry it makes is the limiters' alone, for
+/// [`pfr_remove_limiter_kentry`] to take out; one that is there stays whose it was.
+pub fn pfr_insert_limiter_kentry(
+    kt: &PfrKtable,
+    af: u8,
+    a: &PfAddr,
+    net: u8,
+    tzero: i64,
+) -> Result<(), Errno> {
+    insert_kentry(kt, af, a, net, tzero, true)
+}
+
+fn insert_kentry(
+    kt: &PfrKtable,
+    af: u8,
+    a: &PfAddr,
+    net: u8,
+    tzero: i64,
+    limiter: bool,
+) -> Result<(), Errno> {
     let sa = PfrKey::of(af, a);
     let mut t = pfr_tree(kt, af).write();
-    if pfr_find(&t, &sa, af, net, true).is_some() {
+    if let Some(ke) = pfr_find(&t, &sa, af, net, true) {
+        if !limiter {
+            ke.set_named();
+        }
         return Ok(());
     }
     let ke = PFR_KENTRY_PL[usize::from(PFRKE_PLAIN)]
@@ -1015,6 +1058,7 @@ pub fn pfr_insert_kentry(
         })
         .ok_or(Errno::EINVAL)?;
     ke.pfrke_tzero.set(tzero);
+    ke.pfrke_limiter.store(limiter, Ordering::Relaxed);
     if !pfr_route_in(&mut t, &ke) {
         return Err(Errno::ERESTART);
     }
@@ -1035,14 +1079,28 @@ pub fn pfr_remove_kentry(
     let sa = PfrKey::of(af, a);
     let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
     let ke = ke.filter(|ke| !ke.is_not()).ok_or(Errno::ESRCH)?;
-    if ke.is_marked() {
-        return Ok(());
+    if !ke.is_marked() {
+        remove_one(w, kt, &ke);
     }
+    Ok(())
+}
+
+/// The address `a` of `af` with a prefix of `net` bits out of `kt`, when only source limiters
+/// have named it. The mark a request left on it (`docs/OPENBSD_BUGS.md` 510) does not keep it.
+pub fn pfr_remove_limiter_kentry(w: &mut PfWrite, kt: &PfrKtable, af: u8, a: &PfAddr, net: u8) {
+    let sa = PfrKey::of(af, a);
+    let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
+    if let Some(ke) = ke.filter(|ke| ke.pfrke_limiter.load(Ordering::Relaxed)) {
+        remove_one(w, kt, &ke);
+    }
+}
+
+/// `ke`, an entry of `kt` on no queue, out of it.
+fn remove_one(w: &mut PfWrite, kt: &PfrKtable, ke: &PfrKentryRef) {
     ke.set_mark(true);
     let workq = PfrKentryq::new();
-    workq.push(&mut **w, &ke);
+    workq.push(&mut **w, ke);
     pfr_remove_kentries(w, kt, &workq);
-    Ok(())
 }
 
 /// `pfr_match_addr`: whether the table holds `a`, by its most specific entry; counted.
