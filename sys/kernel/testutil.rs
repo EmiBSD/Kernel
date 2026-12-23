@@ -1372,7 +1372,7 @@ pub static MEMORY: Mutex<()> = Mutex::new(());
 /// [`MEMORY`] for this test; one that holds it already (a pf test, whose fixture takes it before
 /// the network's does) goes on, with a guard of nothing.
 pub fn memory() -> MutexGuard<'static, ()> {
-    // Who holds MEMORY, written by whoever takes it before anybody else can ask.
+    // Who took MEMORY last, written before anybody else can ask: while MEMORY is taken, its holder.
     static HOLDER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
     let me = std::thread::current().id();
     loop {
@@ -1382,8 +1382,10 @@ pub fn memory() -> MutexGuard<'static, ()> {
                 return lock(Box::leak(Box::new(Mutex::new(()))));
             }
             Err(std::sync::TryLockError::WouldBlock) => {
+                // Never by a lock of MEMORY: that would be a holder that HOLDER does not name, and
+                // the one it names, who let go, would go on beside the next.
                 drop(holder);
-                drop(lock(&MEMORY));
+                std::thread::sleep(std::time::Duration::from_micros(200));
             }
             Ok(g) => {
                 *holder = Some(me);
