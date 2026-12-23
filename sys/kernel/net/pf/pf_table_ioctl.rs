@@ -119,6 +119,10 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::syslimits::PATH_MAX;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 
 use crate::assert::{kassert, kpanic};

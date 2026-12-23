@@ -116,6 +116,10 @@ use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, Pid, Uid, minor};
 use sysdefs::file::fcntl::FWRITE;
 use sysdefs::net::if_::IFNAMSIZ;
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pfvar.h's constants and structures, named as the C names them"
+)]
 use sysdefs::net::pfvar::*;
 use sysdefs::netinet::ip_icmp::ICMP_MAXTYPE;
 

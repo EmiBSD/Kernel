@@ -187,13 +187,13 @@ pub(super) fn main_ticket(w: &PfWrite) -> u32 {
 }
 
 /// A rate's `limit` states each `seconds`: both given or neither.
-fn rate_is_whole(rate: &PfiocRate) -> bool {
+fn rate_is_whole(rate: PfiocRate) -> bool {
     (rate.limit == 0) == (rate.seconds == 0)
 }
 
 /// Sets `to` as `rate`, a whole one: the bucket (its seconds, in ns) and a state's token of it,
 /// both 0 without a rate.
-fn set_rate(to: &PfLimiterRate, rate: &PfiocRate) -> (u64, u64) {
+fn set_rate(to: &PfLimiterRate, rate: PfiocRate) -> (u64, u64) {
     to.limit.set(rate.limit);
     to.seconds.set(rate.seconds);
     let bucket = sec_to_nsec(u64::from(rate.seconds));
@@ -207,7 +207,7 @@ pub fn pf_statelim_add(ioc: &PfiocStatelim) -> Result<(), Errno> {
     let name = PfName::new(&ioc.name)?;
     if !(PF_STATELIM_ID_MIN..=PF_STATELIM_ID_MAX).contains(&ioc.id)
         || !(PF_STATELIM_LIMIT_MIN..=PF_STATELIM_LIMIT_MAX).contains(&ioc.limit)
-        || !rate_is_whole(&ioc.rate)
+        || !rate_is_whole(ioc.rate)
     {
         return Err(Errno::EINVAL);
     }
@@ -217,7 +217,7 @@ pub fn pf_statelim_add(ioc: &PfiocStatelim) -> Result<(), Errno> {
         lim.pfstlim_nm.set(*name.array());
         let run = lim.run.get_mut_owned();
         run.pfstlim_limit.set(ioc.limit);
-        let (bucket, token) = set_rate(&run.pfstlim_rate, &ioc.rate);
+        let (bucket, token) = set_rate(&run.pfstlim_rate, ioc.rate);
         if ioc.rate.limit != 0 {
             // A whole bucket to spend. Wraps in the first seconds after boot, as what is
             // compared with it does.
@@ -378,7 +378,7 @@ pub fn pf_sourcelim_add(ioc: &PfiocSourcelim) -> Result<(), Errno> {
     if !(PF_SOURCELIM_ID_MIN..=PF_SOURCELIM_ID_MAX).contains(&ioc.id)
         || ioc.entries < 1
         || ioc.limit < 1
-        || !rate_is_whole(&ioc.rate)
+        || !rate_is_whole(ioc.rate)
         || ioc.inet_prefix > 32
         || ioc.inet6_prefix > 128
     {
@@ -398,7 +398,7 @@ pub fn pf_sourcelim_add(ioc: &PfiocSourcelim) -> Result<(), Errno> {
         run.pfsrlim_ipv6_prefix.set(ioc.inet6_prefix);
         run.pfsrlim_ipv4_mask.set(prefix_mask(ioc.inet_prefix));
         run.pfsrlim_ipv6_mask.set(prefix_mask(ioc.inet6_prefix));
-        let (bucket, token) = set_rate(&run.pfsrlim_rate, &ioc.rate);
+        let (bucket, token) = set_rate(&run.pfsrlim_rate, ioc.rate);
         run.pfsrlim_rate_token.set(token);
         run.pfsrlim_rate_bucket.set(bucket);
         run.pfsrlim_overload.name.set(*overload.array());

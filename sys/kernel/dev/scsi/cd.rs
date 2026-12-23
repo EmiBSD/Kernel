@@ -3065,7 +3065,7 @@ impl<G: ProcGlue> BlockDevice<G> for CdDev<G> {
     }
 
     fn strategy(&self, bp: IoBuf) {
-        cdstrategy(bp.into_owned())
+        cdstrategy(bp.into_owned());
     }
 
     fn ioctl(

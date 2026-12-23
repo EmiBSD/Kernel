@@ -388,7 +388,7 @@ fn pf_walk_option6(
 /// Whether the MLD message `icmp6` in a packet with the header `h` is one a node may send:
 /// RFC 2710 has them all with a hop limit of 1 and a link-local source; RFC 3590 lets a node
 /// without an address yet send its Report and Done from the unspecified one.
-fn mld_is_valid(h: &Ip6Hdr, icmp6: &Icmp6Hdr) -> bool {
+fn mld_is_valid(h: &Ip6Hdr, icmp6: Icmp6Hdr) -> bool {
     h.ip6_hlim == 1
         && (in6_is_addr_linklocal(&h.ip6_src)
             || icmp6.icmp6_type != MLD_LISTENER_QUERY && in6_is_addr_unspecified(&h.ip6_src))
@@ -502,7 +502,7 @@ pub fn pf_walk_header6(m: &Mbuf, pd: &mut PfPdesc<'_>, h: &Ip6Hdr, reason: &mut 
                         | MLD_LISTENER_DONE
                         | MLDV2_LISTENER_REPORT
                 ) {
-                    if !mld_is_valid(h, &icmp6) {
+                    if !mld_is_valid(h, icmp6) {
                         return refuse(reason, PFRES_IPOPTIONS, "Invalid MLD");
                     }
                     pd.badopts &= !PF_OPT_ROUTER_ALERT;
