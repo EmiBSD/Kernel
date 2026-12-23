@@ -65,8 +65,6 @@
 //!   cluster, under the other holder.
 //! - Kept as the C, each marked at its site, since the fix changes bytes on the wire, a
 //!   verdict or a counter (docs/OPENBSD_BUGS.md):
-//!   - a neighbor advertisement is read as an error: what follows its first eight bytes is
-//!     taken for a quoted packet (882);
 //!   - a translated message whose state's key holds another address than the message's own is
 //!     given the key's: the answer to a query to all the nodes' address, and a solicitation
 //!     (886).
@@ -79,7 +77,9 @@
 //!   taken away in an error that changes family too (885). An error about a packet of an
 //!   `af-to` state of another protocol than TCP, UDP or ICMP goes on in the other family too,
 //!   when it quotes eight bytes of it, as those must; the C keeps it in its own, with the
-//!   other's addresses in it (884).
+//!   other's addresses in it (884). A neighbor advertisement is of the state of the
+//!   solicitation it answers, or of none; the C reads what follows its first eight bytes, the
+//!   sender's to choose, as a quoted packet, and passes it by that one's state (882).
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -108,7 +108,7 @@ use sysdefs::net::pfvar::{
     PFRES_BADSTATE, PFRES_FRAG, PFRES_MEMORY, PFRES_NORM, PFSTATE_SLOPPY, PFTM_ICMP_ERROR_REPLY,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, Icmp6Hdr};
+use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, Icmp6Hdr, ND_NEIGHBOR_SOLICIT};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
 use sysdefs::netinet::ip::{IP_OFFMASK, Ip};
 use sysdefs::netinet::ip_icmp::{ICMP_ECHO, ICMP_MINLEN, Icmp};
@@ -200,6 +200,12 @@ fn is_echo(af: SaFamily, of: &PfIcmpMapping) -> bool {
         ICMP6_ECHO_REQUEST
     };
     of.virtual_type == htons(u16::from(echo))
+}
+
+/// Whether `of` is a neighbor advertisement's: `pf_icmp_mapping` has it among the errors, so
+/// that one nobody asked for makes no state, but it quotes nothing and answers a solicitation.
+fn is_advert(of: &PfIcmpMapping) -> bool {
+    of.other_state && of.virtual_type == htons(u16::from(ND_NEIGHBOR_SOLICIT))
 }
 
 /// `pf_icmp_state_lookup`: the state that the ICMP message `pd`, of the type, id and way `of`,
@@ -324,15 +330,21 @@ fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
         // Whether the state translates the address at `side`: the two keys have it otherwise.
         // The packet's own is not asked, since a key does not always have that one: the
         // target of a solicitation is in it for the group the solicitation is sent to.
-        let moves = |side: usize| pf_aneq(&keys[0].addr[side], &keys[1].addr[side], pd.af);
+        let moves = |side: usize| pf_aneq(&keys[0].addr[side], &keys[1].addr[side], nk.af);
         destchg |= moves(didx);
         pd.make_writable().ok()?;
         let (src, dst) = (pd.src, pd.dst);
         // Both are rewritten all the same, as in the C: that group becomes the target, and the
         // source of an answer to all the nodes' address that address: kept
-        // (docs/OPENBSD_BUGS.md, 886).
-        pf_translate_a(pd, src, &nk.addr[sidx]);
-        pf_translate_a(pd, dst, &nk.addr[didx]);
+        // (docs/OPENBSD_BUGS.md, 886). Not in an advertisement, which the C never translates
+        // and whose source need not be its target.
+        let all = !is_advert(of);
+        if all || moves(sidx) {
+            pf_translate_a(pd, src, &nk.addr[sidx]);
+        }
+        if all || moves(didx) {
+            pf_translate_a(pd, dst, &nk.addr[didx]);
+        }
     }
     if destchg {
         pd.destchg = 1;
@@ -694,9 +706,8 @@ pub fn pf_test_state_icmp(
         kpanic(format_args!("unhandled proto {}", pd.proto));
     }
     let of = pf_icmp_mapping(pd, pd.ld8(TYPE));
-    let (v, st) = if of.other_state {
-        // An error: the quoted headers tell its state. A neighbor advertisement comes this way
-        // too, as in the C: kept (docs/OPENBSD_BUGS.md, 882).
+    let (v, st) = if of.other_state && !is_advert(&of) {
+        // An error: the quoted headers tell its state.
         let Some((mut pd2, ipoff2)) = quoted_ip(pd, reason) else {
             return (PF_DROP, None);
         };
@@ -743,7 +754,6 @@ mod tests {
     use sysdefs::net::pfvar::{PF_WSCALE_FLAG, PFRES_SHORT, PfAddr};
     use sysdefs::netinet::icmp6::{
         ICMP6_DST_UNREACH, ICMP6_DST_UNREACH_NOPORT, ICMP6_ECHO_REPLY, ND_NEIGHBOR_ADVERT,
-        ND_NEIGHBOR_SOLICIT,
     };
     use sysdefs::netinet::ip_icmp::{ICMP_ECHOREPLY, ICMP_UNREACH, ICMP_UNREACH_PORT};
 
@@ -1569,32 +1579,126 @@ mod tests {
         }
     }
 
-    /// OPENBSD_BUGS 882: an advertisement that answers a solicitation is not of its state.
+    /// The neighbor discovery message `type_` from `x` to `y` about `target`.
+    fn nd(type_: u8, x: &Addr, y: &Addr, target: &Addr) -> Vec<u8> {
+        let b = [
+            &[type_, 0, 0, 0, 0, 0, 0, 0][..],
+            target,
+            &[2, 1, 2, 3, 4, 5, 6, 7],
+        ]
+        .concat();
+        near(ip(AF_INET6, ICMP6, x, y, &b))
+    }
+
+    /// The packet with the hop limit of a neighbor's.
+    fn near(mut b: Vec<u8>) -> Vec<u8> {
+        b[7] = 255;
+        b
+    }
+
+    /// The key of the solicitation of `target` by `x`, which goes out.
+    fn nd_key(kif: &PfiKifRef, x: &Addr, target: &Addr) -> PfStateKeyCmp {
+        let ask = nd(ND_NEIGHBOR_SOLICIT, x, target, target);
+        let of = pf_icmp_mapping(&describe(kif, PF_OUT, &ask), ND_NEIGHBOR_SOLICIT);
+        let mut k = key(AF_INET6, ICMP6, (target, 0), (x, 0));
+        k.port = [of.virtual_type, of.virtual_id];
+        k
+    }
+
+    /// OPENBSD_BUGS 882: an advertisement is of the state of the solicitation it answers, and
+    /// of no other: not of another target's, nor of the state of a packet that its target and
+    /// its options look like.
     #[test]
-    fn a_neighbor_advertisement_is_read_as_an_error() {
+    fn a_neighbor_advertisement_answers_its_solicitation() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
         let h = &NET6;
-        let nd = |type_: u8| {
-            [
-                &[type_, 0, 0, 0, 0, 0, 0, 0][..],
-                &h.b,
-                &[2, 1, 2, 3, 4, 5, 6, 7],
-            ]
-            .concat()
-        };
-        let hop = |mut b: Vec<u8>| {
-            b[7] = 255;
-            b
-        };
-        let ask = hop(ip(AF_INET6, ICMP6, &h.a, &h.b, &nd(ND_NEIGHBOR_SOLICIT)));
-        let of = pf_icmp_mapping(&describe(&em0, PF_OUT, &ask), ND_NEIGHBOR_SOLICIT);
-        let mut k = key(AF_INET6, ICMP6, (&h.b, 0), (&h.a, 0));
-        k.port = [of.virtual_type, of.virtual_id];
-        let st = state(&em0, PF_OUT, 0, &k, None);
-        judged(&test(&em0, PF_OUT, &ask).0, PF_PASS, 0, Some(&st));
-        let tell = hop(ip(AF_INET6, ICMP6, &h.b, &h.a, &nd(ND_NEIGHBOR_ADVERT)));
-        judged(&test(&em0, PF_IN, &tell).0, PF_DROP, PFRES_SHORT, None);
+        let st = state(&em0, PF_OUT, 0, &nd_key(&em0, &h.a, &h.b), None);
+        let tell = |x, target| nd(ND_NEIGHBOR_ADVERT, x, &h.a, target);
+        let ask = nd(ND_NEIGHBOR_SOLICIT, &h.a, &h.b, &h.b);
+        // From the target, or from another address of its host.
+        for (dir, b) in [
+            (PF_OUT, ask),
+            (PF_IN, tell(&h.b, &h.b)),
+            (PF_IN, tell(&h.r, &h.b)),
+        ] {
+            let (got, pd) = test(&em0, dir, &b);
+            judged(&got, PF_PASS, 0, Some(&st));
+            assert_eq!(bytes(&pd), b);
+        }
+        // Another target's, and one that nobody asked for.
+        judged(&test(&em0, PF_IN, &tell(&h.b, &h.r)).0, PF_DROP, 0, None);
+        let mut all = [0u8; 16];
+        (all[0], all[1], all[15]) = (0xff, 2, 1);
+        let b = nd(ND_NEIGHBOR_ADVERT, &h.b, &all, &h.b);
+        judged(&test(&em0, PF_IN, &b).0, PF_DROP, 0, None);
+        // The wrong way.
+        let b = tell(&h.b, &h.b);
+        judged(&test(&em0, PF_OUT, &b).0, PF_DROP, 0, None);
+
+        // An error about a live connection passes; its bytes as an advertisement do not.
+        let live = state(
+            &em0,
+            PF_OUT,
+            0,
+            &key(AF_INET6, UDP, (&h.b, PB), (&h.a, PA)),
+            None,
+        );
+        let q = quote(AF_INET6, UDP, &h.a, &h.b, &head(AF_INET6, UDP, PA, PB, 0));
+        let mut b = near(error(AF_INET6, &h.r, &h.a, &q));
+        judged(&test(&em0, PF_IN, &b).0, PF_PASS, 0, Some(&live));
+        b[40] = ND_NEIGHBOR_ADVERT;
+        judged(&test(&em0, PF_IN, &b).0, PF_DROP, 0, None);
+        end_all();
+    }
+
+    /// An advertisement to a translated address goes to the host that asked, from the address
+    /// that it came from.
+    #[test]
+    fn a_neighbor_advertisement_is_translated_as_its_solicitation() {
+        let _s = setup();
+        let em0 = testpf::TreeKif::new("em0");
+        let h = &NET6;
+        let [wire, stack] = [&h.n, &h.a].map(|x| nd_key(&em0, x, &h.b));
+        let st = state(&em0, PF_OUT, 0, &wire, Some(&stack));
+        for x in [&h.b, &h.r] {
+            let tell = |y| nd(ND_NEIGHBOR_ADVERT, x, y, &h.b);
+            let (got, pd) = test(&em0, PF_IN, &tell(&h.n));
+            judged(&got, PF_PASS, 0, Some(&st));
+            assert_eq!((bytes(&pd), pd.destchg), (tell(&h.a), 1));
+        }
+        end_all();
+    }
+
+    /// OPENBSD_BUGS 886: a translated message is given both addresses of its state's key, also
+    /// the one that never was its own: the answer to a query to all the nodes comes from their
+    /// address, and a solicitation goes to its target. Neither is routed again for that.
+    #[test]
+    fn a_translated_message_is_given_its_key_s_addresses() {
+        let _s = setup();
+        let em0 = testpf::TreeKif::new("em0");
+        let h = &NET6;
+        let mut all = [0u8; 16];
+        (all[0], all[1], all[15]) = (0xff, 2, 1);
+        let t = u16::from(ICMP6_ECHO_REQUEST);
+        let side = |x, id| key(AF_INET6, ICMP6, (&all, t), (x, id));
+        let st = state(&em0, PF_OUT, 0, &side(&h.n, PN), Some(&side(&h.a, PA)));
+        let reply =
+            |x: &Addr, y: &Addr, id| ip(AF_INET6, ICMP6, x, y, &head(AF_INET6, ICMP6, PB, id, 0));
+        let (got, pd) = test(&em0, PF_IN, &reply(&h.b, &h.n, PN));
+        judged(&got, PF_PASS, 0, Some(&st));
+        assert_eq!((bytes(&pd), pd.destchg), (reply(&all, &h.a, PA), 1));
+        end_all();
+
+        let mut group = [0u8; 16];
+        group[..2].copy_from_slice(&[0xff, 2]);
+        group[11..].copy_from_slice(&[1, 0xff, 0, 0, h.b[15]]);
+        let [wire, stack] = [&h.n, &h.a].map(|x| nd_key(&em0, x, &h.b));
+        let st = state(&em0, PF_OUT, 0, &wire, Some(&stack));
+        let ask = |x, y| nd(ND_NEIGHBOR_SOLICIT, x, y, &h.b);
+        let (got, pd) = test(&em0, PF_OUT, &ask(&h.a, &group));
+        judged(&got, PF_PASS, 0, Some(&st));
+        assert_eq!((bytes(&pd), pd.destchg), (ask(&h.n, &h.b), 0));
         end_all();
     }
 
