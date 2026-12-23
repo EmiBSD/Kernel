@@ -516,8 +516,9 @@ const AFTERINSTALL_SCRIPTS: &[(&str, &[&str])] = &[(
 /// (N3.4e) races msync(2) against madvise(2) on a shared file mapping (`just smoke-mmap`);
 /// `tools/bench` (N3) holds the micro-benchmarks `cargo xtask bench` runs on both;
 /// `tools/thrtest` (LZ 7f3d210b570c) checks `__thrsleep(2)`/`__thrwakeup(2)` and stresses
-/// libpthread (`just smoke-thrsleep`). Their sources are not OpenBSD's, so the licence report
-/// (which lists only the reference tree's files) does not name them.
+/// libpthread (`just smoke-thrsleep`); `tools/limits` takes all the knotes and all the socket
+/// buffer memory a user may have (`just smoke-limits`). Their sources are not OpenBSD's, so the
+/// licence report (which lists only the reference tree's files) does not name them.
 const OWN_PROGRAMS: &[&str] = &[
     "tools/sr6create",
     "tools/fusehello",
@@ -525,6 +526,7 @@ const OWN_PROGRAMS: &[&str] = &[
     "tools/mmapstress",
     "tools/bench",
     "tools/thrtest",
+    "tools/limits",
 ];
 
 /// Programs whose Makefile embeds their manual page in a generated `manual.c` (`disklabel`'s
