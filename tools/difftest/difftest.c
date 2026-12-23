@@ -4523,9 +4523,26 @@ cr_fpregs(const struct fpreg *f)
 }
 #endif
 
-/* The notes; `threads`: only each thread's x19. */
+/* What cr_notes prints: everything, only each thread's x19, everything but the
+ * effective ids, or only the ids. */
+enum { CR_ALL, CR_X19, CR_NOEFFECTIVE, CR_IDS };
+
 static void
-cr_notes(int threads)
+cr_ids(const struct elfcore_procinfo *pi, int effective)
+{
+	char euid[12] = "-", egid[12] = "-";
+
+	if (effective) {
+		snprintf(euid, sizeof(euid), "%u", pi->cpi_euid);
+		snprintf(egid, sizeof(egid), "%u", pi->cpi_egid);
+	}
+	printf(" uid %u %s %u gid %u %s %u", pi->cpi_ruid, euid, pi->cpi_svuid,
+	    pi->cpi_rgid, egid, pi->cpi_svgid);
+}
+
+/* The notes. */
+static void
+cr_notes(int what)
 {
 	Elf64_Phdr *n = &cf.ph[cf.nseg];
 	char *b = cf.b + n->p_offset, *end = b + n->p_filesz, *name, *desc;
@@ -4547,8 +4564,17 @@ cr_notes(int threads)
 		}
 		thread = strncmp(name, "OpenBSD@", 8) == 0;
 		tid = thread ? atoi(name + 8) : 0;
+		if (what == CR_IDS) {
+			if (nh.n_type != NT_OPENBSD_PROCINFO)
+				continue;
+			memcpy(&pi, desc, sizeof(pi));
+			printf("   ");
+			cr_ids(&pi, 1);
+			printf("\n");
+			continue;
+		}
 #ifdef __aarch64__
-		if (threads) {
+		if (what == CR_X19) {
 			struct reg r;
 
 			if (nh.n_type != NT_OPENBSD_REGS)
@@ -4583,12 +4609,10 @@ cr_notes(int threads)
 			    pi.cpi_version, pi.cpi_cpisize, pi.cpi_signo,
 			    code, pi.cpi_sigpend, pi.cpi_sigmask,
 			    pi.cpi_sigignore, pi.cpi_sigcatch);
-			printf("    ppid %s uid %u %u %u gid %u %u %u "
-			    "name %.32s\n",
-			    (pid_t)pi.cpi_ppid == getpid() ? "ok" : "differs",
-			    pi.cpi_ruid, pi.cpi_euid, pi.cpi_svuid,
-			    pi.cpi_rgid, pi.cpi_egid, pi.cpi_svgid,
-			    pi.cpi_name);
+			printf("    ppid %s",
+			    (pid_t)pi.cpi_ppid == getpid() ? "ok" : "differs");
+			cr_ids(&pi, what != CR_NOEFFECTIVE);
+			printf(" name %.32s\n", pi.cpi_name);
 			printf("    pgrp %s sid %s\n",
 			    (pid_t)pi.cpi_pgrp == getpgrp() ? "ok" : "differs",
 			    (pid_t)pi.cpi_sid == getsid(0) ? "ok" : "differs");
@@ -4834,8 +4858,18 @@ cr_setid(void)
 		cr_child(what, cr_setuid);
 		cr_stat(CR_NAME);
 		cr_stat("/var/crash/" CR_NAME);
+		/* its effective ids are the section coreids' */
 		if (i == 2 && cr_read("/var/crash/" CR_NAME))
-			cr_notes(0);
+			cr_notes(CR_NOEFFECTIVE);
+		unlink(CR_NAME);
+		unlink("/var/crash/" CR_NAME);
+		if (i == 0)
+			continue;	/* the section coreids' */
+		snprintf(what, sizeof(what),
+		    "root by the effective id, policy %d", i);
+		cr_child(what, cr_seteuid);
+		cr_stat(CR_NAME);
+		cr_stat("/var/crash/" CR_NAME);
 		unlink(CR_NAME);
 		unlink("/var/crash/" CR_NAME);
 	}
@@ -4848,9 +4882,6 @@ cr_setid(void)
 
 	/* policy 0: root's own go where it stands */
 	cr_policy(0);
-	cr_child("root by the effective id, policy 0", cr_seteuid);
-	cr_stat(CR_NAME);
-	unlink(CR_NAME);
 	cr_child("root with another saved id, policy 0", cr_setsvuid);
 	cr_stat(CR_NAME);
 	unlink(CR_NAME);
@@ -4861,22 +4892,65 @@ cr_setid(void)
 	R("nosuidcoredump after", cr_policy(-1));
 }
 
-static void
-t_core(void)
+/* What the sections of the core dumps start with. */
+static int
+cr_init(void)
 {
-	char *shared, *big;
-
-	section("core");
 	umask(022);
 	/* so that only the policy keeps another user from a core */
 	if (chmod(".", 0777) == -1)
 		printf("chmod: -1 %s\n", ename(errno));
 	cr = mmap(NULL, CR_PAGE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED,
 	    -1, 0);
-	if (cr == MAP_FAILED) {
+	if (cr == MAP_FAILED)
 		printf("mmap: -1 %s\n", ename(errno));
+	return cr != MAP_FAILED;
+}
+
+/*
+ * The two answers about a process whose ids differ that are bugs of OpenBSD's
+ * and are not kept (docs/OPENBSD_BUGS.md, rows 806 and 807), and nothing else:
+ * the effective ids in a core under /var/crash, and the core of a process that
+ * is root by its effective id alone, where it stands.
+ */
+static void
+t_coreids(void)
+{
+	int old, made;
+
+	section("coreids");
+	if (!cr_init())
+		return;
+	if ((old = cr_policy(-1)) == -1) {
+		printf("nosuidcoredump: -1 %s\n", ename(errno));
 		return;
 	}
+	made = mkdir("/var/crash", 0770) == 0;
+	cr_policy(2);
+	cr_child("setuid, policy 2", cr_setuid);
+	if (cr_read("/var/crash/" CR_NAME))
+		cr_notes(CR_IDS);
+	unlink("/var/crash/" CR_NAME);
+	if (made)
+		rmdir("/var/crash");
+
+	cr_policy(0);
+	cr_child("root by the effective id, policy 0", cr_seteuid);
+	cr_stat(CR_NAME);
+	if (cr_read(CR_NAME))
+		cr_notes(CR_IDS);
+	unlink(CR_NAME);
+	cr_policy(old);
+}
+
+static void
+t_core(void)
+{
+	char *shared, *big;
+
+	section("core");
+	if (!cr_init())
+		return;
 	cr_file("file", 2);
 	cr_file("short", 1);
 	/* the parent keeps it, so the child's memory there is both's */
@@ -4889,14 +4963,14 @@ t_core(void)
 	cr_stat(CR_NAME);
 	if (cr_read(CR_NAME)) {
 		cr_header();
-		cr_notes(0);
+		cr_notes(CR_ALL);
 		cr_segments();
 	}
 #ifdef __aarch64__
 	/* over the last one, which was longer or shorter */
 	cr_child("threads", cr_threads);
 	if (cr_read(CR_NAME))
-		cr_notes(1);
+		cr_notes(CR_X19);
 #endif
 	unlink(CR_NAME);
 
@@ -4974,6 +5048,7 @@ static const struct {
 	{ "execlim", t_execlim },
 	{ "unveil", t_unveil },
 	{ "core", t_core },
+	{ "coreids", t_coreids },
 };
 
 /*
@@ -5033,7 +5108,7 @@ main(int argc, char *argv[])
 	struct rlimit nocore = { 0, 0 };
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	/* The children killed by signals must not dump core, except in the section of the core dumps. */
+	/* The children killed by signals must not dump core, except in the sections of the core dumps. */
 	if (setrlimit(RLIMIT_CORE, &nocore) == -1)
 		printf("setrlimit RLIMIT_CORE: -1 %s\n", ename(errno));
 	if (argc < 2)

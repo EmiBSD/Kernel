@@ -127,7 +127,8 @@ $ difftest syscalls unveil
 # end, the text, the signal trampoline); the order of three threads' notes; RLIMIT_CORE 0;
 # a pledged and an unveiled process; what stands at the core's name (a symbolic link, a second
 # name, a directory, a file others may read, another user's, an older core); and
-# kern.nosuidcoredump 0 to 3 for a process that changed its ids, put back at the end. No
+# kern.nosuidcoredump 0 to 3 for a process that changed its ids, put back at the end (what
+# differs of it is `coreids`' alone). No
 # address and no count of segments is printed. A set of its own at the end, so no step id of
 # expected.toml moves.
 ! mkdir /mnt/crash
@@ -136,3 +137,16 @@ $ difftest syscalls core
 $ ls -1a
 ! cd /
 ! rm -rf /mnt/crash
+
+## coreids
+# The two answers about the core of a process whose ids differ that are bugs of OpenBSD's C and
+# fixed here (docs/OPENBSD_BUGS.md, rows 806 and 807; decision 69), alone, so that their
+# difference (expected.toml) cannot hide another one of `core`: the effective ids in the first
+# note of a core under /var/crash, and the core of a process that is root by its effective id
+# alone under kern.nosuidcoredump 0. A set of its own at the end, so no step id of expected.toml
+# moves.
+! mkdir /mnt/coreids
+! cd /mnt/coreids
+$ difftest syscalls coreids
+! cd /
+! rm -rf /mnt/coreids
