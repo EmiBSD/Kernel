@@ -25,14 +25,21 @@
 
 pub mod cksum;
 pub mod export;
+pub mod hdr;
+pub mod ioctl_limit;
+pub mod ioctl_queue;
+pub mod ioctl_rule;
+pub mod ioctl_state;
 pub mod limiter;
 pub mod link;
 pub mod pd;
 pub mod pf_if;
+pub mod pf_ioctl;
 pub mod pf_lb;
 pub mod pf_norm;
 pub mod pf_osfp;
 pub mod pf_ruleset;
+pub mod pf_syncookies;
 pub mod pf_table;
 pub mod pf_table_ioctl;
 pub mod pfvar;
@@ -43,5 +50,6 @@ pub mod rule_aux;
 pub mod src_node;
 pub mod state;
 pub mod tag;
+pub mod track;
 pub mod translate;
 /* </CODE> */

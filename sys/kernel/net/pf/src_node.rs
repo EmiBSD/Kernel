@@ -74,7 +74,9 @@
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that
 //!   may be reading them (`docs/OPENBSD_BUGS.md` 500). The counts (`states`, the rule's
-//!   `src_nodes`, `pf_status`) are the C's; `pf_src_tree_pl` holds such a node longer.
+//!   `src_nodes`, `pf_status`) are the C's; `pf_src_tree_pl` holds such a node longer, so
+//!   `DIOCSETLIMIT`'s limit of source nodes is of those that `pf_status` counts
+//!   ([`PF_SRC_NODE_LIMIT`]), not the pool's.
 //! - `pf_src_connlimit` takes `PF_LOCK` to add to the overload table and the state lock,
 //!   shared, to look for the source's other states. The C takes neither: its callers hold no
 //!   lock of pf's, so it walks `tree_id` while other CPUs insert and remove states in it
@@ -85,10 +87,9 @@
 //!
 //! ## Redesign
 //! - A threshold's decay is one function of its values ([`pf_threshold_decayed`], what the
-//!   ioctl shows) and the event added to it another ([`pf_threshold_count`]), since a source
-//!   node's `conn_rate` (words written with no lock, [`PfThresholdCell`]) and a rule's
-//!   `pktrate` (its configuration in the rule's wire image, its count under `PF_LOCK`) are
-//!   kept apart here.
+//!   ioctl shows) and the event added to it another ([`pf_threshold_count`]). A source
+//!   node's `conn_rate` and a rule's `pktrate` are both a [`PfThresholdCell`], words written
+//!   with no lock.
 //! - `pf_src_connlimit` says which address it blocked in one line, once it is done; the C
 //!   builds the same line with `addlog(9)` as it goes.
 //! - A node is made whole, its key and its interface set before it is on the tree. The lookup
@@ -114,8 +115,8 @@ use crate::net::pf::pf_if::{pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_table::pfr_insert_kentry;
 use crate::net::pf::pfvar::{
-    PF_SRC_TREE_PL, PF_STATUS, PfRuleRef, PfSrcNode, PfSrcNodeKey, PfSrcNodeRef, PfThresholdCell,
-    PfiKifRef, PfrKtable, TREE_SRC_TRACKING, pf_addrcpy, pf_src_order,
+    PF_SRC_NODE_LIMIT, PF_SRC_TREE_PL, PF_STATUS, PfRuleRef, PfSrcNode, PfSrcNodeKey, PfSrcNodeRef,
+    PfThresholdCell, PfiKifRef, PfrKtable, TREE_SRC_TRACKING, pf_addrcpy, pf_src_order,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfWrite, TREE_ID, pf_lock, pf_state_read};
 use crate::net::pf::rule::{PF_DEFAULT_TIMEOUT, pf_rm_rule, pf_rule_timeout};
@@ -168,6 +169,23 @@ pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> 
     st.src_nodes().find(|sn| usize::from(sn.type_) == type_)
 }
 
+/// `RB_FIND` of `pf_src_tree`: the node that tracks the source `src` of family `af` for `rule`
+/// and the kind `type_` (`PF_SN_*`).
+pub(super) fn pf_find_src_node(
+    w: &PfWrite,
+    rule: &PfRuleRef,
+    type_: PfSnTypes,
+    af: SaFamily,
+    src: &PfAddr,
+) -> Option<PfSrcNodeRef> {
+    count(&PF_STATUS.scounters[SCNT_SRC_NODE_SEARCH]);
+    // Every node of the tree is an item of `PF_SRC_TREE_PL`, which is recorded. The kind is
+    // below `PF_SN_MAX`.
+    TREE_SRC_TRACKING
+        .find_by(&**w, |e| pf_src_order(rule, type_ as u8, af, src, e))
+        .and_then(PoolArc::from_ref)
+}
+
 /// `pf_insert_src_node`: `sn` the node that tracks the source `src` of family `af` for
 /// `rule` and the kind `type_` (`PF_SN_*`): the one given, or the tree's, or a new one, with
 /// the address `raddr` the source is mapped to and the interface `kif` it goes out of (a
@@ -187,16 +205,8 @@ pub fn pf_insert_src_node(
     raddr: Option<&PfAddr>,
     kif: Option<&PfiKifRef>,
 ) -> bool {
-    // Below `PF_SN_MAX`.
-    let type_ = type_ as u8;
-    let mut addr = PfAddr::zeroed();
-    pf_addrcpy(&mut addr, src, af);
     if sn.is_none() {
-        count(&PF_STATUS.scounters[SCNT_SRC_NODE_SEARCH]);
-        // Every node of the tree is an item of `PF_SRC_TREE_PL`, which is recorded.
-        *sn = TREE_SRC_TRACKING
-            .find_by(&**w, |e| pf_src_order(rule, type_, af, &addr, e))
-            .and_then(PoolArc::from_ref);
+        *sn = pf_find_src_node(w, rule, type_, af, src);
     }
     if let Some(sn) = sn {
         let max = rule.wire.max_src_states;
@@ -212,6 +222,11 @@ pub fn pf_insert_src_node(
         count(&PF_STATUS.lcounters[LCNT_SRCNODES]);
         return false;
     }
+    if !PF_SRC_NODE_LIMIT.has_room(w) {
+        return false;
+    }
+    let mut addr = PfAddr::zeroed();
+    pf_addrcpy(&mut addr, src, af);
     let Some(new) = PF_SRC_TREE_PL.get_homed(PR_NOWAIT, || {
         PfSrcNode::new(PfSrcNodeKey {
             addr,
@@ -220,7 +235,8 @@ pub fn pf_insert_src_node(
             creation: getuptime() as i32,
             af,
             naf: 0,
-            type_,
+            // Below `PF_SN_MAX`.
+            type_: type_ as u8,
         })
     }) else {
         return false;
@@ -410,7 +426,7 @@ pub fn pf_src_tree_remove_state(w: &PfWrite, st: &PfState) {
 }
 
 /// `(*c)++` on one of `pf_status`' words.
-fn count(c: &AtomicCell<u64>) {
+pub(super) fn count(c: &AtomicCell<u64>) {
     c.set(c.get().wrapping_add(1));
 }
 /* </CODE> */
@@ -421,9 +437,10 @@ mod tests {
     use std::vec::Vec;
 
     use hal::ds::owned::OwnedList;
+    use sysdefs::base::errno::Errno;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFR_REFCNT_RULE, PFTM_TCP_ESTABLISHED,
-        PfRuleWire,
+        PF_LIMIT_SRC_NODES, PF_OUT, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFR_REFCNT_RULE,
+        PFTM_TCP_ESTABLISHED, PfRuleWire,
     };
     use sysdefs::net::socket::AF_INET;
     use sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED;
@@ -432,7 +449,7 @@ mod tests {
     use crate::net::pf::pf_ruleset::pf_main_ruleset;
     use crate::net::pf::pf_table::pfr_kentry_byaddr;
     use crate::net::pf::pf_table_ioctl::testtable;
-    use crate::net::pf::pfvar::{PF_SN_ITEM_PL, PfSnItem};
+    use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_SN_ITEM_PL, PfSnItem};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKeyRef, PfStateRef, testpf,
     };
@@ -476,6 +493,25 @@ mod tests {
         // A limit past 32 bits wraps, as the C's: the ioctl refuses one (PF_THRESHOLD_MAX).
         pf_init_threshold(&t, u32::MAX, 1);
         assert_eq!(t.limit.get(), u32::MAX - 999);
+    }
+
+    /// A rule's `max-pkt-rate` is a cell of its own, begun by the numbers it was given, which
+    /// stay as the ioctl gave them.
+    #[test]
+    fn a_rule_begins_its_packet_rate() {
+        let _t = testpf::setup();
+        let mut wire = PfRuleWire::zeroed();
+        (wire.pktrate.limit, wire.pktrate.seconds) = (5, 20);
+        (wire.pktrate.count, wire.pktrate.last) = (77, 88);
+        let r = testpf::rule_of(wire, |_| {});
+        let t = &r.pktrate;
+        assert_eq!(
+            (t.limit.get(), t.seconds.get(), t.count.get()),
+            (5000, 20, 0)
+        );
+        assert_eq!((r.wire.pktrate.limit, r.wire.pktrate.seconds), (5, 20));
+        let none = testpf::rule();
+        assert_eq!(none.pktrate.limit.get(), 0);
     }
 
     /// An IPv4 address, the words after its first set to `junk`.
@@ -672,6 +708,29 @@ mod tests {
         drop((states, sn));
         unlink(&mut w, one);
         unlink(&mut w, two);
+    }
+
+    /// `set limit src-nodes`: judged on the nodes that track, whatever a gone one is held by.
+    #[test]
+    fn the_limit_of_source_nodes_counts_those_that_track() {
+        let _t = testpf::setup();
+        let limit = PF_POOL_LIMITS[PF_LIMIT_SRC_NODES].pp.get().unwrap();
+        let there = u32::try_from(limit.nout()).unwrap();
+        let r = rule(0, 0);
+        let mut w = pf_lock();
+        let one = insert(&mut w, &r, PF_SN_NONE, &v4(1, 0)).unwrap();
+        assert_eq!(limit.nout(), u64::from(there) + 1);
+        assert_eq!(limit.set_hardlimit(there), Err(Errno::EINVAL));
+        limit.set_hardlimit(there + 1).unwrap();
+        assert!(insert(&mut w, &r, PF_SN_NONE, &v4(2, 0)).is_none());
+        // The one there is found, not made.
+        assert!(insert(&mut w, &r, PF_SN_NONE, &v4(1, 0)).is_some());
+        let held = one.clone();
+        unlink(&mut w, one);
+        let two = insert(&mut w, &r, PF_SN_NONE, &v4(2, 0)).unwrap();
+        limit.set_hardlimit(u32::MAX).unwrap();
+        unlink(&mut w, two);
+        drop(held);
     }
 
     #[test]

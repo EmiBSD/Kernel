@@ -68,18 +68,10 @@
 //! - the names the rest of `bsd` calls, with their LZ signatures over `bsd`'s `Proc`
 //!   (`psignal`, `ptsignal`, `trapsignal`, `userret`, `sigabort`, `sigonstack`, ...),
 //!   which pin a thread where the kernel makes it runnable;
-//! - `coredump` (the file systems), reached by the kernel through `BsdProcGlue`;
 //! - the `sigio` functions' LZ signatures (`sigio_setown(sir, cmd, &data)`, ...) over
 //!   `kernel::sig::sigio`.
 //!
 //! ## Deviations
-//! - Calls into subsystems that are not ported are reported with `unported!`: in
-//!   `coredump`, the filesystem half: `vn_open` of the core file and everything after it
-//!   (`VOP_GETATTR`/`VOP_SETATTR`, `coredump_elf`, `vn_close`) is reported and the dump fails
-//!   with `ENOSYS`, so `sigexit` never sets `WCOREFLAG`; `coredump_write`'s `vn_rdwr` is
-//!   reported likewise. `coredump` builds the core file name in a stack buffer instead of a
-//!   `namei_pool` item, and `KERNELPATH` (`<sys/namei.h>`) is the boolean `incrash`; with no
-//!   file descriptor table there is no `fd_rdir` to release.
 //! - `KTRACE` is not configured.
 //! - `sys_sigreturn` lives in `machdep.c` (amd64) and `sig_machdep.c` (arm64); the system
 //!   call table finds `pub fn sys_*` only under `sys/kern` and `sys/uvm`, so the entry here
@@ -92,43 +84,32 @@
 //! - N4.5b: the module is `bsd`'s edge of `kernel::sig` and `kernel::sig::sigio` (LZ: the whole of
 //!   `kern_sig.c`, 17 `unsafe`: the `sigacts` pool item written in place, `initprocess`'s
 //!   pointer, the sigio links); what it keeps is listed above, with 0 `unsafe`.
+//! - N8.9d: `coredump`, a stub that stopped before the file, is `kernel::proc::coredump`, whole.
 
 use core::pin::Pin;
-use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::kern::kern_pledge::pledge_kill;
-use crate::kern::kern_prot::suser;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::sched_bsd::r#yield;
-use crate::kern::subr_prf::{Str, log, snprintf};
 use crate::machine::Machine;
 use crate::machine::signal::MachineSignal;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_SIGIO;
-use crate::sys::param::{MAXPATHLEN, MAXPHYS, USPACE};
 use crate::sys::proc::ProcExt;
-use crate::sys::proc::{PS_COREDUMP, PS_SUGID, Pgrp, Proc, Process};
-use crate::sys::resource::RLIMIT_CORE;
-use crate::sys::resourcevar::lim_cur;
+use crate::sys::proc::{Pgrp, Proc, Process};
 use crate::sys::siginfo::{Siginfo, Sigval};
 use crate::sys::sigio::SigioRef;
-use crate::sys::signal::{SIGKILL, Sigaction, Sigaltstack, Sigset, sigmask};
+use crate::sys::signal::{Sigaction, Sigaltstack, Sigset};
 use crate::sys::signalvar::SignalType;
 use crate::sys::syscallargs::{
     SysKillArgs, SysSigactionArgs, SysSigaltstackArgs, SysSigprocmaskArgs, SysSigsuspendArgs,
     SysThrkillArgs, SysThrsigdivertArgs,
 };
-use crate::sys::syslog::LOG_ERR;
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::ttycom::{TIOCGPGRP, TIOCSPGRP};
 use crate::sys::types::Register;
-use crate::sys::ucred::{CredRef, Ucred};
-use crate::unported;
 use hal::ds::pin::pin_static;
 use hal::user::UserPtr;
-use hal::vm::param::ptoa;
 use kernel::sig::UserTimespec;
-use kernel::vm::map::uvm_unmap;
 
 pub use kernel::sig::sigio::{sigio_copy, sigio_free, sigio_freelist_process};
 pub use kernel::sig::{
@@ -138,21 +119,6 @@ pub use kernel::sig::{
     setsigctx, setsigvec, siginit, sigismasked, signal_init, sigstkinit, single_thread_clear,
     single_thread_set,
 };
-
-/// `struct coredump_iostate`: what `coredump_write` and `coredump_unmap` work on.
-pub struct CoredumpIostate<'a> {
-    /// `io_proc`.
-    pub io_proc: &'a Proc,
-    /// `io_vp`: the core file (`struct vnode`, not ported).
-    pub io_vp: *const (),
-    /// `io_cred`.
-    pub io_cred: &'static Ucred,
-    /// `io_offset`.
-    pub io_offset: i64,
-}
-
-/// `nosuidcoredump` \[a\].
-pub static NOSUIDCOREDUMP: AtomicI32 = AtomicI32::new(1);
 
 /// The thread `p`, pinned, for the kernel's calls that make it runnable: a thread of `bsd`
 /// is a `procpl` box its process owns (or `proc0`), at its address until `proc_free`
@@ -329,165 +295,4 @@ const _: () = {
     assert!(kernel::sig::sigio::TIOCGPGRP == TIOCGPGRP);
     assert!(kernel::sig::sigio::M_SIGIO == M_SIGIO);
 };
-
-/// `coredump`: dump core, into a file named "progname.core", unless the process was
-/// setuid/setgid. The file is written by the filesystems, which are not ported: see the
-/// module's deviations.
-pub fn coredump(p: &Proc) -> Result<(), Errno> {
-    // SMALL_KERNEL: not configured.
-    let pr = p.process();
-    let vm = p.vmspace();
-    let dir = "/var/crash";
-    let nosuidcoredump_local = NOSUIDCOREDUMP.load(Ordering::Relaxed);
-
-    pr.ps_flags.fetch_or(PS_COREDUMP, Ordering::Relaxed);
-
-    // PMAP_CHECK_COPYIN: not configured.
-
-    // Don't dump if will exceed file size limit.
-    let size = USPACE
-        + ptoa(
-            vm.vm_dsize.load(Ordering::Relaxed) as usize
-                + vm.vm_ssize.load(Ordering::Relaxed) as usize,
-        );
-    if size as u64 >= lim_cur(RLIMIT_CORE) {
-        return Err(Errno::EFBIG);
-    }
-
-    // name = pool_get(&namei_pool, PR_WAITOK): a stack buffer (see the module's deviations).
-    let mut name = [0u8; MAXPATHLEN];
-    let incrash: bool;
-    let len;
-
-    // If the process has inconsistent uids, nosuidcoredump determines coredump placement
-    // policy.
-    let sugid = pr.ps_flags.load(Ordering::Relaxed) & PS_SUGID != 0;
-    if (sugid && suser(p).is_err()) || (sugid && nosuidcoredump_local != 0) {
-        if nosuidcoredump_local == 3 {
-            // If the program directory does not exist, dumps of that core will silently
-            // fail.
-            len = snprintf(
-                &mut name,
-                format_args!("{}/{}/{}.core", dir, Str(&pr.comm()), pr.ps_pid as u32),
-            );
-            incrash = true; // KERNELPATH
-        } else if nosuidcoredump_local == 2 {
-            len = snprintf(&mut name, format_args!("{}/{}.core", dir, Str(&pr.comm())));
-            incrash = true; // KERNELPATH
-        } else {
-            return Err(Errno::EPERM);
-        }
-    } else {
-        len = snprintf(&mut name, format_args!("{}.core", Str(&pr.comm())));
-        incrash = false;
-    }
-
-    if len >= MAXPATHLEN {
-        return Err(Errno::EACCES);
-    }
-
-    // Control the UID used to write out. The normal case uses the real UID. If the sugid
-    // case is going to write into the controlled directory, we do so as root.
-    let cred: CredRef = if !incrash {
-        let mut c = (*p.ucred()).clone();
-        let (ruid, rgid) = (c.cr_ruid.get(), c.cr_rgid.get());
-        c.cr_uid.set(ruid);
-        c.cr_gid.set(rgid);
-        CredRef::new(c)
-    } else {
-        // p->p_fd->fd_rdir: no file descriptor table, so no root directory to release.
-        // The thread's own credentials become a copy with root's user and group
-        // (`p->p_ucred = crdup(p->p_ucred)` and the stores through it).
-        let mut c = (*p.ucred()).clone();
-        c.cr_uid.set(0);
-        c.cr_gid.set(0);
-        let c = CredRef::new(c);
-        drop(p.set_cred(c.clone()));
-        c
-    };
-
-    // incrash should be 0 or KERNELPATH only
-    // NDINIT(&nd, 0, BYPASSUNVEIL | incrash, UIO_SYSSPACE, name, p) and vn_open(&nd,
-    // O_CREAT | FWRITE | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR); then the regular-file,
-    // link-count, mode and owner checks (VOP_GETATTR), the truncation (VOP_SETATTR), ACORE,
-    // vn_close and coredump_elf(p, &io), which sets ACORE: the filesystems (see the module's
-    // deviations).
-    let error = unported!("coredump: vn_open of the core file (vfs)");
-
-    // out:
-    drop(cred);
-    Err(error)
-}
-
-/// `coredump_write`: writes `len` bytes at `data` (kernel or user space, as `segflg` says)
-/// to the core file, in `MAXPHYS` chunks, giving up when `SIGKILL` arrives.
-pub fn coredump_write(
-    io: &mut CoredumpIostate<'_>,
-    _segflg: i32,
-    _data: *const u8,
-    len: usize,
-    isvnode: bool,
-) -> Result<(), Errno> {
-    let mut coffset = 0usize;
-    let mut csize = len;
-
-    loop {
-        if sigmask(SIGKILL)
-            & (io.io_proc.p_siglist.load(Ordering::Relaxed)
-                | io.io_proc.process().ps_siglist.load(Ordering::Relaxed))
-            != 0
-        {
-            return Err(Errno::EINTR);
-        }
-
-        // Rest of the loop sleeps with lock held, so...
-        r#yield();
-
-        let chunk = csize.min(MAXPHYS);
-        // vn_rdwr(UIO_WRITE, io->io_vp, data + coffset, chunk, io->io_offset + coffset,
-        // segflg, IO_UNIT, io->io_cred, NULL, io->io_proc): the filesystems.
-        let error = unported!("coredump_write: vn_rdwr (vfs)");
-        if error != Errno::EFAULT || !isvnode {
-            let pr = io.io_proc.process();
-
-            if error == Errno::ENOSPC {
-                log(
-                    LOG_ERR,
-                    format_args!(
-                        "coredump of {}({}) failed, filesystem full\n",
-                        Str(&pr.comm()),
-                        pr.ps_pid
-                    ),
-                );
-            } else {
-                log(
-                    LOG_ERR,
-                    format_args!(
-                        "coredump of {}({}), write failed: errno {}\n",
-                        Str(&pr.comm()),
-                        pr.ps_pid,
-                        error as i32
-                    ),
-                );
-            }
-            return Err(error);
-        }
-
-        coffset += chunk;
-        csize -= chunk;
-        if csize == 0 {
-            break;
-        }
-    }
-
-    let _ = coffset;
-    io.io_offset += len as i64;
-    Ok(())
-}
-
-/// `coredump_unmap`: unmaps what `coredump_elf` is done with.
-pub fn coredump_unmap(io: &CoredumpIostate<'_>, start: usize, end: usize) {
-    uvm_unmap(&io.io_proc.vmspace().vm_map, start, end);
-}
-
 /* </CODE> */

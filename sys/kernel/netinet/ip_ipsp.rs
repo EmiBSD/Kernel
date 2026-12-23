@@ -148,6 +148,8 @@
 //!   `ipsp_ids_free`. `id_refcount` and `id_gc_ttl` stay the C's words (a record outlives its
 //!   last user by `ipsec_ids_idle` seconds, so its flow id is stable); the trees' and the list's
 //!   reference is a handle the record holds on itself while it is on the trees.
+//! - The byte lifetime, which the C writes out six times in the transforms, is
+//!   [`tdb_account_bytes`], one atomic addition for an SA without one.
 //! - The bundle links are handles under `tdb_mtx` behind one atomic word ([`Tdb`]'s
 //!   `bundled`), which the output path tests first: an SA without a bundle costs the C's one
 //!   load.
@@ -157,16 +159,26 @@
 //!   list, and the policy's one reference is its tree's handle.
 //!
 //! ## Deviations
+//! - A received packet's bytes count in the SA's lifetime ([`tdb_account_bytes`]) once its
+//!   authenticator was verified, if the SA has one; the C counts them before
+//!   (`docs/OPENBSD_BUGS.md`, 750).
 //! - [`tdb_firstuse`](tdb_addtimeouts) tests `TDBF_FIRSTUSE`; the C tests
 //!   `TDBF_SOFT_FIRSTUSE` (`ip_ipsp.c:704`), which the soft handler clears, so a hard first-use
 //!   lifetime behind a soft one never ran out (decision 61; `docs/OPENBSD_BUGS.md`, 581).
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
 //!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
 //!   two counted from the establishment, so an SA already in use is deleted at the lifetime it
-//!   had when it was first used, however long the update made it. N8.6d, which moves
-//!   `SADB_UPDATE`, decides whether the update arms the first-use timers again.
+//!   had when it was first used, however long the update made it. PF_KEY's `SADB_UPDATE`
+//!   (`net/pfkeyv2_sa.rs`) does as the C until the user settles whether it arms them again.
+//! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
+//!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
+//!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
+//!   tables' mutex: it says so.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
+//! - An SA is taken off the chains it is on, whatever its flags say since; one that
+//!   `SADB_UPDATE` gives an interface while it is on the tables stays, freed, on two of the C's
+//!   (784).
 //! - A lifetime in seconds is cut to `int` as the C's call does, but one that comes out
 //!   negative waits for `INT_MAX` ticks, the longest a timeout waits (about 248 days at 100 Hz),
 //!   instead of failing `timeout_add_sec`'s `KASSERT` (583).
@@ -181,11 +193,11 @@
 //! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
 //!   where the C reads without them.
 //! - `NSEC` is not configured: `sec(4)`'s calls are named where the C makes them.
-//! - `tdb_free` has no `pfsync_delete_tdb` (`net/if_pfsync.c:2527-2559`), which takes the SA
-//!   off pfsync's queue and may sleep while a slice is written. The last reference's drop can do
-//!   neither: a queued entry dropped stops the kernel. So pfsync's queue (N8.5j) owns a
-//!   counted handle of each SA on it, given back when the slice is written or at
-//!   [`tdb_delete`], so an SA that is freed is on no queue.
+//! - `pfsync_delete_tdb` (`net/if_pfsync.c:2522-2559`) is called by [`tdb_delete`], not by
+//!   `tdb_free`, and never sleeps. The C's queue holds no reference, so its free takes the SA
+//!   off the queue and waits for a slice that is being written; pfsync(4)'s queue here owns a
+//!   reference to each SA on it, given back when the slice is written or at that call, and
+//!   takes no deleted SA. So an SA that is freed is on no queue.
 
 use core::cmp::Ordering as CmpOrdering;
 use core::ffi::c_void;
@@ -203,7 +215,7 @@ use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray};
 use hal::mem::pool::{AnyArc, ArcSlot, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::random::arc4random_uniform;
 use hal::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
-use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter, write_held};
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
 use hal::sync::rwlock::{Guarded, Witness};
@@ -215,9 +227,9 @@ use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_IPCOMP};
 use sysdefs::netinet::ip_ipsp::{
     CPI_PRIVATE_MIN, CPI_RESERVED_MAX, IpsecCounters, SPI_RESERVED_MAX, SPI_RESERVED_MIN,
-    SockaddrEncap, SockaddrUnion, TDB_NCOUNTERS, TDB_SEEN_WORDS, TDBF_BITS, TDBF_DELETED,
-    TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_FIRSTUSE, TDBF_SOFT_TIMER, TDBF_TIMER,
-    TDBF_TUNNELING, TdbCounters, TdbIdent,
+    SockaddrEncap, SockaddrUnion, TDB_NCOUNTERS, TDB_SEEN_WORDS, TDBF_BITS, TDBF_BYTES,
+    TDBF_DELETED, TDBF_FIRSTUSE, TDBF_IFACE, TDBF_INVALID, TDBF_SOFT_BYTES, TDBF_SOFT_FIRSTUSE,
+    TDBF_SOFT_TIMER, TDBF_TIMER, TDBF_TUNNELING, TdbCounters, TdbIdent,
 };
 use sysdefs::netinet6::in6::in6_is_addr_unspecified;
 
@@ -225,10 +237,13 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::Bitmask;
 use crate::crypto::xform::{AuthHash, CompAlgo, EncXform};
 use crate::fs::subr::{hashinit, siphash_key};
+use crate::net::if_pfsync::TdbSync;
 use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::ip_esp::EspXform;
+use crate::netinet::ip_ipcomp::IpcompXform;
 use crate::netinet::ip_ipip::IPE4;
 use crate::netinet::tcp_subr::TcpSignatureXform;
 use crate::netinet6::nd6::In6Ntop;
@@ -471,12 +486,6 @@ impl IpsecPolicy {
             home: PoolHome::new(),
         }
     }
-
-    /// `ipo->ipo_tdb != NULL`, read without [`IPO_TDB_MTX`]: a hint, which only its holder may
-    /// act on.
-    pub fn has_cached_tdb(&self) -> bool {
-        self.ipo_tdb_next.is_linked()
-    }
 }
 
 /// `struct ipsec_acquire`: a request for an SA sent to key management, pending until its timer
@@ -697,6 +706,8 @@ pub struct TdbM {
     tdb_onext: Option<PoolArc<Tdb>>,
     /// `tdb_inext`: the SA applied before this one on input (bundles).
     tdb_inext: Option<PoolArc<Tdb>>,
+    /// What pfsync(4) sends of the SA besides its counters, once it has queued it.
+    pub(crate) tdb_sync: Option<TdbSync>,
 }
 
 impl Drop for TdbM {
@@ -759,6 +770,10 @@ pub struct Tdb {
 
     /// \[P\] `tdb_policy_head`: the policies that cache this SA, each with a handle to it.
     pub tdb_policy_head: PinList<IpoTdbNext>,
+    /// `tdb_sync_entry`: pfsync(4)'s queue, under the mutex of its slice.
+    tdb_sync_entry: PinEntry<Tdb>,
+    /// \[a\] `tdb_updates`: pfsync(4)'s update counter, written under the mutex of its slice.
+    pub(crate) tdb_updates: AtomicU32,
     /// \[I\] `tdb_rdomain`: routing domain.
     pub tdb_rdomain: u32,
     home: PoolHome<Tdb>,
@@ -779,6 +794,11 @@ hal::pin_adapter!(
 hal::pin_adapter!(
     /// A bucket of `tdbsrc`, through `tdb_snext`.
     TdbS: Tdb, tdb_snext
+);
+
+hal::pin_adapter!(
+    /// pfsync(4)'s `s_tdb_q`, through `tdb_sync_entry`.
+    pub(crate) TdbSyncQ: Tdb, tdb_sync_entry
 );
 
 /// `mtx_enter(&tdb->tdb_mtx)`: the members the mutex guards, and the right to write
@@ -846,6 +866,7 @@ impl Tdb {
                     tdb_seen: [0; TDB_SEEN_WORDS],
                     tdb_onext: None,
                     tdb_inext: None,
+                    tdb_sync: None,
                 },
             ),
             tdb_flags: AtomicU32::new(0),
@@ -863,6 +884,8 @@ impl Tdb {
             tdb_mtutimeout: AtomicI64::new(0),
             tdb_counters: [const { AtomicU64::new(0) }; TDB_NCOUNTERS],
             tdb_policy_head: PinList::new(),
+            tdb_sync_entry: PinEntry::new(),
+            tdb_updates: AtomicU32::new(0),
             tdb_rdomain: rdomain,
             home: PoolHome::new(),
         }
@@ -1057,10 +1080,12 @@ static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
-/// `xformsw`: the transforms, `ip_esp.c`'s, `ip_ah.c`'s and `ip_ipcomp.c`'s from N8.6c on.
+/// `xformsw`: the transforms, `ip_ah.c`'s from N8.6c1c on.
 static XFORMSW: &[&dyn IpsecXform] = &[
     &IPE4,
-    // N8.6c: XF_AH, XF_ESP, XF_IPCOMP.
+    // N8.6c1c: XF_AH.
+    &EspXform,
+    &IpcompXform,
     &TcpSignatureXform,
 ];
 
@@ -1112,8 +1137,8 @@ pub trait IpsecXform: Sync {
     ) -> Result<MbufBox, Errno>;
 }
 
-/// PF_KEY's two upcalls (`netinet/ip_ipsp.h:660-662`), until PF_KEY itself moves (N8.6d;
-/// `docs/SCAFFOLDING.md`).
+/// PF_KEY's two upcalls (`netinet/ip_ipsp.h:660-662`), which `pfkey_init` registers: the SA
+/// database does not know the glue of the sockets they write to (`docs/SCAFFOLDING.md`).
 pub trait KeyEvents: Sync {
     /// `pfkeyv2_expire(tdb, exttype)`: tells key management that the hard
     /// (`SADB_EXT_LIFETIME_HARD`) or soft lifetime of `tdb` ran out. The C's answer is not
@@ -1723,10 +1748,55 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
     r.map_or(core::ptr::null(), |r| core::ptr::from_ref(r).cast())
 }
 
+/// ddb's `show tdb[/f] addr` (`at`) and `show all tdbs[/f]` (`None`): the SA at the address
+/// `at`, or every one, looked for on the tables and printed as [`tdb_printit`] does.
+///
+/// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
+/// compared, never followed.
+pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+    // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
+    let w = (!write_held()).then(|| NETLOCK.try_read()).flatten();
+    let Some(net) = w.as_ref().and_then(NetHeld::of) else {
+        return pr.write_str("net lock held\n");
+    };
+    let net = net.reader();
+    let Some(g) = db_try_lock(&TDB_SADB) else {
+        return pr.write_str("tdb hash table locked\n");
+    };
+    let mut found = false;
+    for tdb in g
+        .chains
+        .iter()
+        .flat_map(|c| c.h.iter())
+        .flat_map(|b| b.iter(&g))
+    {
+        if at.is_none_or(|at| core::ptr::from_ref(tdb).addr() == at) {
+            tdb_print(&net, tdb, Some(*tdb.slots.get(&g)), full, pr)?;
+            found = true;
+        }
+    }
+    if at.is_some() && !found {
+        pr.write_str("not found\n")?;
+    }
+    Ok(())
+}
+
 /// `tdb_printit`: the SA for ddb, all of it (`full`) or one line. No key byte is printed.
 pub fn tdb_printit<W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
+    full: bool,
+    pr: &mut dyn fmt::Write,
+) -> fmt::Result {
+    let slots = db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g));
+    tdb_print(net, tdb, slots, full, pr)
+}
+
+/// [`tdb_printit`] with the buckets of `tdb`, `None` when another holds the tables' mutex.
+fn tdb_print<W: Witness + ?Sized>(
+    net: &W,
+    tdb: &Tdb,
+    slots: Option<TdbSlots>,
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
@@ -1757,7 +1827,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     let relaxed = Ordering::Relaxed;
 
     writeln!(pr, "tdb at {tdb:p}")?;
-    match db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g)) {
+    match slots {
         Some(s) => {
             for (name, slot) in [("hnext", s.h), ("dnext", s.d), ("snext", s.s)] {
                 match slot {
@@ -1815,7 +1885,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     dump!("sproto", "{}", n.tdb_sproto);
     dump!("wnd", "{}", n.tdb_wnd);
     dump!("satype", "{}", n.tdb_satype);
-    // N8.5j: updates, pfsync's.
+    dump!("updates", "{}", tdb.tdb_updates.load(relaxed));
     dump!("dst", "{}", IpspAddress(&n.tdb_dst));
     dump!("src", "{}", IpspAddress(&n.tdb_src));
     dump!("amxkey", "{:p}", key_ptr(&n.tdb_amxkey));
@@ -2022,6 +2092,9 @@ pub fn tdb_readdress(
     }
     if let Some(dst) = dst {
         n.tdb_dst = *dst;
+        if let Some(sync) = &mut tdb.lock().tdb_sync {
+            sync.dst = *dst;
+        }
     }
     if linked {
         puttdb_locked(&mut g, net, tdb);
@@ -2187,6 +2260,44 @@ fn tdb_take_flag(tdb: &Tdb, flag: u32) -> bool {
         m.clr_flags(flag);
     }
     had
+}
+
+/// Counts `bytes` more of payload in the SA's byte lifetime, which every transform does for
+/// every packet (`ip_esp.c:424-447`, `:774-798`, and the same code in `ip_ah.c` and
+/// `ip_ipcomp.c`): at the hard limit key management is told, the SA is deleted and the packet
+/// that reached it is refused (`EINVAL`: the caller drops it); at the soft one key management
+/// is told, once.
+///
+/// The statistics (`tdb_ibytes`, `*_ibytes`, `*_obytes`) are the transform's to count. On input
+/// it calls this once the packet's authenticator was verified, if the SA has one: a forged
+/// packet spends nothing of the lifetime (`docs/OPENBSD_BUGS.md` row 750).
+///
+/// `tdb_mtx` is taken only by the packet that finds the soft limit reached; the C takes it for
+/// every packet.
+pub fn tdb_account_bytes(net: &NetReader<'_>, tdb: &Tdb, bytes: u64) -> Result<(), Errno> {
+    let cur = tdb
+        .tdb_cur_bytes
+        .fetch_add(bytes, Ordering::Relaxed)
+        .wrapping_add(bytes);
+    let flags = tdb.tdb_flags();
+    if flags & (TDBF_BYTES | TDBF_SOFT_BYTES) == 0 {
+        return Ok(());
+    }
+
+    let n = tdb.n.get(net);
+    // Hard expiration
+    if flags & TDBF_BYTES != 0 && cur >= n.tdb_exp_bytes {
+        tdb_hard_expire(net, tdb, false);
+        return Err(Errno::EINVAL);
+    }
+    // Notify on soft expiration. The upcall may sleep, so it goes after the mutex.
+    if flags & TDBF_SOFT_BYTES != 0
+        && cur >= n.tdb_soft_bytes
+        && tdb_take_flag(tdb, TDBF_SOFT_BYTES)
+    {
+        key_events().expire(net, tdb, SADB_EXT_LIFETIME_SOFT);
+    }
+    Ok(())
 }
 
 /// `tdb_soft_timeout`: the SA's soft lifetime.
@@ -2368,6 +2479,9 @@ pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_unbundle(tdb);
     // delete timeouts and release references
     tdb_deltimeouts(tdb);
+    // NPFSYNC > 0
+    #[cfg(any(test, feature = "pfsync"))]
+    crate::net::if_pfsync::pfsync_delete_tdb(tdb);
     // release the reference of the tables
     if linked {
         drop(PoolArc::drop_parked(tdb));
@@ -2390,8 +2504,9 @@ pub fn tdb_init(
 
 /// The database as after [`ipsp_init`], for the tests (testing.md): what an earlier test left
 /// on the tables, the timeouts and the identity trees is unlinked and forgotten, never freed.
-#[cfg(test)]
-pub(crate) fn tdb_test_reset() {
+/// `bsd`'s differential test of `PF_KEY` calls it too.
+#[cfg(any(test, feature = "doubles"))]
+pub fn tdb_test_reset() {
     let mut g = TDB_SADB.lock();
     while let Some(tdb) = g
         .chains
@@ -2507,25 +2622,36 @@ pub(crate) mod testipsec {
         }
     }
 
-    /// The host doubles, the pool and empty tables, under the tests' turn.
-    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// The time set, if no test has. An SA's first use is a time, and 0, the time of a host no
+    /// test set the clock of, is "never used": a booted kernel never sees it. It takes the
+    /// clock's lock, so a test that takes that one, or the wheel's, calls this before them.
+    pub(crate) fn clock() {
         crate::testutil::install();
-        // An SA's first use is a time, and 0, the time of a host no test set the clock of, is
-        // "never used": a booted kernel never sees it.
         if crate::time::tc::gettime() == 0 {
             let _tc = crate::time::tc::tests::LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
         }
+    }
+
+    /// The upcalls are the double's in every test of the process: called too before
+    /// `pfkey_init`, which registers the real ones (the first call wins).
+    pub(crate) fn record_key_events() {
+        let _ = KEY_EVENTS.set(&Recorder);
+    }
+
+    /// The host doubles, the pool and empty tables, under the tests' turn.
+    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
+        clock();
+        let turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Made once for the process: a later call's EBUSY leaves the pool as it is.
         let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
         let _ = IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
         let _ = IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire");
-        let _ = KEY_EVENTS.set(&Recorder);
+        record_key_events();
         spd_test_reset();
         super::tdb_test_reset();
         expired();
@@ -2551,6 +2677,12 @@ pub(crate) mod testipsec {
     /// What key management was told on this thread since the last call.
     pub(crate) fn expired() -> Vec<(u32, u16)> {
         EXPIRED.with(|e| core::mem::take(&mut *e.borrow_mut()))
+    }
+
+    /// The keys dropped on this thread since the last call: the length, and whether every byte
+    /// was 0 by then.
+    pub(crate) fn keys_dropped() -> Vec<(usize, bool)> {
+        super::tests::keys_dropped()
     }
 
     /// The IPv4 address `a` as a `sockaddr_in`.
@@ -2629,7 +2761,7 @@ mod tests {
         KEYS.with(|k| k.borrow_mut().push((key.len(), zero)));
     }
 
-    fn keys_dropped() -> Vec<(usize, bool)> {
+    pub(super) fn keys_dropped() -> Vec<(usize, bool)> {
         KEYS.with(|k| core::mem::take(&mut *k.borrow_mut()))
     }
 
@@ -3255,6 +3387,74 @@ mod tests {
         net(|net| tdb_delete(net, &t));
     }
 
+    /// The byte lifetime as every transform accounts it: told once at the soft limit, over at
+    /// the hard one with the packet that reaches it.
+    #[test]
+    fn a_byte_lifetime_warns_once_and_ends_with_the_packet_that_reaches_it() {
+        let _t = setup();
+        let nout = TDB_POOL.nout();
+        let add = |t: &PoolArc<Tdb>, bytes| {
+            let w = NETLOCK.write();
+            let held = NetHeld::of(&w).unwrap();
+            tdb_account_bytes(&held.reader(), t, bytes)
+        };
+        let limited = |flags, soft, hard| {
+            net(|net| {
+                let t = put(net, 1, A, B, IPPROTO_ESP);
+                let n = t.n.get_mut(net);
+                (n.tdb_soft_bytes, n.tdb_exp_bytes) = (soft, hard);
+                t.lock().set_flags(flags);
+                t
+            })
+        };
+
+        // No lifetime: the bytes are counted, whatever the limits' members hold.
+        let t = limited(0, 1, 1);
+        assert_eq!((add(&t, 100), add(&t, 50)), (Ok(()), Ok(())));
+        assert_eq!(t.tdb_cur_bytes.load(Ordering::Relaxed), 150);
+        assert_eq!(expired(), []);
+        net(|net| tdb_delete(net, &t));
+        drop(t);
+
+        // Both: a byte short of each limit, at it, past it.
+        let t = limited(TDBF_BYTES | TDBF_SOFT_BYTES, 1000, 2000);
+        assert_eq!((add(&t, 999), expired()), (Ok(()), vec![]));
+        assert_eq!((add(&t, 1), expired()), (Ok(()), vec![(1, SOFT)]));
+        assert!(!t.has_flags(TDBF_SOFT_BYTES), "told once");
+        assert_eq!((add(&t, 999), expired()), (Ok(()), vec![]));
+        assert!(!t.has_flags(TDBF_DELETED));
+        let before = IPSEC_COUNTERS.read()[IpsecCounters::IpsecExctdb as usize];
+        assert_eq!(
+            (add(&t, 1), expired()),
+            (Err(Errno::EINVAL), vec![(1, HARD)])
+        );
+        assert!(IPSEC_COUNTERS.read()[IpsecCounters::IpsecExctdb as usize] > before);
+        assert!(t.has_flags(TDBF_DELETED));
+        assert_eq!(PoolArc::count(&t), 1, "off the tables");
+        drop(t);
+
+        // One packet past both limits ends the SA: there is nothing left to warn of.
+        let t = limited(TDBF_BYTES | TDBF_SOFT_BYTES, 1000, 2000);
+        assert_eq!(
+            (add(&t, 5000), expired()),
+            (Err(Errno::EINVAL), vec![(1, HARD)])
+        );
+        drop(t);
+
+        // The hard limit alone, and the soft one alone.
+        let t = limited(TDBF_BYTES, 1, 10);
+        assert_eq!((add(&t, 9), expired()), (Ok(()), vec![]));
+        assert_eq!(add(&t, 9), Err(Errno::EINVAL));
+        drop(t);
+        let t = limited(TDBF_SOFT_BYTES, 10, 1);
+        expired();
+        assert_eq!((add(&t, 10), expired()), (Ok(()), vec![(1, SOFT)]));
+        assert_eq!((add(&t, 10), expired()), (Ok(()), vec![]));
+        net(|net| tdb_delete(net, &t));
+        drop(t);
+        assert_eq!(TDB_POOL.nout(), nout);
+    }
+
     /// A handler that ends after its timeout was armed again leaves the new arming its handle.
     #[test]
     fn a_handler_s_end_keeps_a_new_arming() {
@@ -3834,6 +4034,60 @@ mod tests {
             tdb_delete(net, &t);
             assert_eq!(PoolArc::count(&t), 1);
         });
+    }
+
+    #[test]
+    fn ddb_finds_an_sa_on_the_tables_and_follows_no_address() {
+        let _t = setup();
+        let once = |at: Option<usize>, full: bool| {
+            let mut s = String::new();
+            db_show_tdb(at, full, &mut s).unwrap();
+            s
+        };
+        // The net lock is the process's: a test beside this one may have it for a moment, and
+        // ddb then says so. Asked again until it is free, for a minute at most.
+        let free = |ask: &dyn Fn() -> String| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let s = ask();
+                if s != "net lock held\n" || std::time::Instant::now() > end {
+                    return s;
+                }
+                std::thread::yield_now();
+            }
+        };
+        let show = |at: Option<usize>, full: bool| free(&|| once(at, full));
+        assert_eq!(show(None, false), "");
+        let sas = net(|net| [0xa1, 0xa2].map(|spi| put(net, spi, A, B, IPPROTO_ESP)));
+        let at = |t: &Tdb| core::ptr::from_ref(t).addr();
+
+        let all = show(None, false);
+        assert_eq!(all.lines().count(), 2);
+        assert!(all.contains(": 000000a1 10.0.0.1->") && all.contains(": 000000a2 10.0.0.1->"));
+        let one = show(Some(at(&sas[1])), false);
+        assert!(
+            one.contains(": 000000a2 ") && one.lines().count() == 1,
+            "{one}"
+        );
+        // All of it, its buckets too, though the tables are held for the walk.
+        let full = show(Some(at(&sas[0])), true);
+        assert!(full.contains("           tdb_spi: 000000a1\n"), "{full}");
+        assert!(full.contains("             hnext: bucket "), "{full}");
+        for wrong in [0, 1, at(&sas[0]) + 8, usize::MAX] {
+            assert_eq!(show(Some(wrong), true), "not found\n");
+        }
+
+        // A lock that somebody has is said, not waited for, and one that was had is let go.
+        net(|_| assert_eq!(once(None, false), "net lock held\n"));
+        // The table's lock is let go between two tries: who has the net lock may want it.
+        let locked = free(&|| {
+            let _g = TDB_SADB.lock();
+            once(None, false)
+        });
+        assert_eq!(locked, "tdb hash table locked\n");
+        net(|net| sas.iter().for_each(|t| tdb_delete(net, t)));
+        assert_eq!(show(Some(at(&sas[0])), false), "not found\n");
+        assert_eq!(show(None, false), "");
     }
 
     #[test]

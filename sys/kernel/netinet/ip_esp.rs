@@ -89,29 +89,51 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The parts of ESP that read no security association (`netinet/ip_esp.c`, RFC 4303): the
-//! anti-replay window ([`checkreplaywindow`], AH's too), the padding of an outgoing packet
-//! ([`esp_padding`]) and the trailer of an incoming one ([`esp_trailer`]), the removal of a
-//! header from the middle of a packet ([`ipsec_strip_header`]) and the retry of a crypto
-//! request whose session moved ([`ipsec_crypto_invoke`]), both shared with AH and IPComp; and
-//! ESP's counters. The transform itself is N8.6c1b's.
+//! ESP (`netinet/ip_esp.c`, RFC 4303): the transform [`EspXform`], which encrypts and
+//! authenticates the payload of a packet to send, with the padding ([`esp_padding`]) and the
+//! trailer ([`esp_trailer`]) it asks for, and undoes it for a received one that proves to be its
+//! peer's; and ESP's counters. And what the three transforms share, ESP's, AH's and IPComp's:
+//! their crypto sessions ([`ipsec_newsession`], [`ipsec_freesession`]), the anti-replay window ([`checkreplaywindow`], [`ipsec_check_replay`]) and the
+//! number of an outgoing packet ([`ipsec_next_seq`]), the comparison of an authenticator
+//! ([`ipsec_icv_matches`]), a crypto request run over a packet ([`ipsec_crypt`]) and again when
+//! its session moved ([`ipsec_crypto_invoke`]), the copy of a packet with a shared cluster
+//! ([`ipsec_unshare`]), the room for a header or a trailer ([`ipsec_makespace`]), the removal of
+//! a header from the middle of a packet ([`ipsec_strip_header`]), the longest packet of a family
+//! ([`ipsec_maxpacket`]) and enc(4)'s sight of an outgoing packet ([`ipsec_output_tap`]).
 //!
 //! Upstream: sys/netinet/ip_esp.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1a): nothing calls it until
+//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
 //! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_esp.rs` hold the two windows and the two strips to the same results.
+//! `sys/bsd/netinet/ip_esp.rs` hold the two windows, the two strips and the two transforms to
+//! the same results.
 //!
 //! ## Deviations
+//! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
+//!   authenticator was found right; the C counts them first, so a forger ends an SA
+//!   (`docs/OPENBSD_BUGS.md` row 750). An SA without an authenticator keeps the C's order.
+//! - An SA whose session the framework refused is as it was before `init`: it has no transform,
+//!   so its end does not end session 0 (row 754).
+//! - The next protocol of a received packet is written back in a cluster of the packet's own
+//!   (`m_copyback`, row 493), so here the write can find none: the packet is then dropped
+//!   (`esps_hdrops`). The C writes into the shared cluster, which cannot fail.
 //! - A crypto request is invoked again after `EAGAIN` only when the framework gave it a new
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
 //!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
+//! - Kept as the C has it, since a peer sees it: without ESN the sender's 32-bit number goes
+//!   back to 0 after 2^32 - 1 packets, and the SA with it is of no more use (row 758).
+//! - Kept too, a gap in what is authenticated: with AES-GMAC and ESN the software driver
+//!   (`crypto/cryptosoft.rs`) leaves the first four bytes of the payload out of the hash, on
+//!   both sides, so whoever is on the path can change them (row 759, the user's decision).
 //! - The header strip writes a shared cluster only after taking a copy of its own
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
+//! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
+//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, off until N8.5j
+//!   writes that device (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
@@ -138,32 +160,89 @@
 //!   chain to trim one mbuf's tail; here its length is set, so nothing is unlinked.
 //! - `espcounters` is the per-CPU [`ESPCOUNTERS`] (LZ: an array of atomics in
 //!   `ipsec_input.rs`), beside the functions that count in it.
-//! - No key passes here. The three bytes `esp_trailer` reads are decrypted plaintext, copied to
-//!   the caller's stack; a cluster that the strip replaces, and its copy, hold the plaintext of
-//!   the packet and are freed as any packet's (the C's rule: a packet is not wiped).
+//! - What the C writes out in each transform's input and output is one function here:
+//!   [`ipsec_check_replay`], [`ipsec_next_seq`] (each with the mutex and pfsync's call in it),
+//!   [`ipsec_icv_matches`], [`ipsec_unshare`], [`ipsec_crypt`], [`ipsec_output_tap`] and, in
+//!   `ip_ipsp.rs`, `tdb_account_bytes`.
+//! - The transform is an [`IpsecXform`]: it takes the packet and gives it back, and the caller
+//!   goes on with it (the C ends in `ipsec_common_input_cb` or `ipsp_process_done`, and `goto
+//!   drop` frees it). A refusal is counted where it is found and drops the packet with its
+//!   owner; so an unverified packet has one way out, and it is not to the caller.
+//! - `init` finds the algorithms and checks the keys before it touches the SA, copies the keys
+//!   and makes the session next, and writes the SA last. A key is a `SaKey`, wiped when it is
+//!   dropped, so no error path has one to remember.
+//! - The two descriptors of a request are built by one function each, for both directions
+//!   (the C writes them four times).
+//! - The authenticator computed for a received packet is compared through a copy that is wiped
+//!   (the C leaves it on the stack): for a forged packet it is the right answer.
+//! - The three bytes `esp_trailer` reads are decrypted plaintext, copied to the caller's stack;
+//!   a cluster that the strip replaces, and its copy, hold the plaintext of the packet and are
+//!   freed as any packet's (the C's rule: a packet is not wiped).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use hal::mem::malloc::M_WAITOK;
+use hal::random::arc4random_buf;
+use hal::sync::klock;
+use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::percpu::Counters;
-
+use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
+use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::SaFamily;
+use sysdefs::net::bpf::BPF_DIRECTION_OUT;
+use sysdefs::net::if_enc::Enchdr;
+use sysdefs::net::pfkeyv2::{
+    SADB_AALG_MD5HMAC, SADB_AALG_NONE, SADB_AALG_SHA1HMAC, SADB_EALG_3DESCBC, SADB_EALG_NONE,
+    SADB_EALG_NULL, SADB_X_AALG_AES128GMAC, SADB_X_AALG_AES192GMAC, SADB_X_AALG_AES256GMAC,
+    SADB_X_AALG_CHACHA20POLY1305, SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256,
+    SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_EALG_AES, SADB_X_EALG_AESCTR,
+    SADB_X_EALG_AESGCM16, SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST,
+    SADB_X_EALG_CHACHA20POLY1305,
+};
+use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::netinet::in_::IPPROTO_ESP;
+use sysdefs::netinet::ip::IP_MAXPACKET;
 use sysdefs::netinet::ip_esp::{Espstat, EspstatCounters};
+use sysdefs::netinet::ip_ipsp::{
+    AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, IpsecCounters, TDB_REPLAYMAX, TDB_REPLAYWASTE,
+    TDB_SEEN_WORDS, TDBF_ESN, TdbCounters, XF_ESP,
+};
+use sysdefs::netinet::ip6::IPV6_MAXPACKET;
 
-use crate::crypto::crypto::crypto_invoke;
-use crate::crypto::cryptodev::{CrpData, Cryptop};
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_adj, m_getptr_mut, m_writable};
+use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
+use crate::crypto::cryptodev::{
+    CRD_F_ENCRYPT, CRD_F_ESN, CRD_F_IV_EXPLICIT, CRYPTO_AES_CTR, CRYPTO_AES_GCM_16,
+    CRYPTO_AES_GMAC, CRYPTO_CHACHA20_POLY1305, CRYPTO_ESN, CRYPTO_F_IMBUF, CrpData, CrpKey,
+    CryptoBuf, Cryptodesc, Cryptoini, Cryptop,
+};
+use crate::crypto::xform::{
+    AuthHash, EncXform, auth_hash_chacha20_poly1305, auth_hash_gmac_aes_128,
+    auth_hash_gmac_aes_192, auth_hash_gmac_aes_256, auth_hash_hmac_md5_96,
+    auth_hash_hmac_ripemd_160_96, auth_hash_hmac_sha1_96, auth_hash_hmac_sha2_256_128,
+    auth_hash_hmac_sha2_384_192, auth_hash_hmac_sha2_512_256, enc_xform_3des, enc_xform_aes,
+    enc_xform_aes_ctr, enc_xform_aes_gcm, enc_xform_aes_gmac, enc_xform_blf, enc_xform_cast5,
+    enc_xform_chacha20_poly1305, enc_xform_null,
+};
+use crate::dev::rnd::Wiped;
+use crate::net::bpf::bpf_mtap_hdr;
+use crate::net::if_enc::enc_getif;
+use crate::net::mbuf::{
+    M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_dup_pkt,
+    m_getptr_mut, m_makespace, m_writable,
+};
+use crate::netinet::ip_ipsp::{
+    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes, tdbstat_add,
+};
 
 /// `ESPS_NCOUNTERS`: the number of ESP's counters.
 pub const ESPS_NCOUNTERS: usize = EspstatCounters::EspsNcounters as usize;
 
-/// `TDB_REPLAYMAX`: the numbers the anti-replay bitmap has room for (`ip_ipsp.h`).
-const TDB_REPLAYMAX: u32 = 2100 + TDB_REPLAYWASTE;
-/// `TDB_REPLAYWASTE`: a word of them, being cleared while the window enters it (`ip_ipsp.h`).
-const TDB_REPLAYWASTE: u32 = 32;
-/// `SEEN_SIZE`: the words of the anti-replay bitmap, `tdb_seen`.
-pub const SEEN_SIZE: usize = (TDB_REPLAYMAX as usize).div_ceil(32);
-/// `AH_HMAC_INITIAL_RPL`: the replay counter of a new SA (`ip_ipsp.h`).
-const AH_HMAC_INITIAL_RPL: u64 = 1;
+/// The ESP header before the IV: the SPI and, at [`ESP_SEQ`], the sequence number.
+const ESP_HLEN: i32 = 8;
+
+/// Where the header has the 32-bit sequence number.
+const ESP_SEQ: i32 = 4;
 
 /// Why [`checkreplaywindow`] refuses a sequence number; the C's codes 1, 2 and 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +254,19 @@ pub enum Replay {
     /// Inside the window and received already (`*_replay`).
     Duplicate,
 }
+
+impl Replay {
+    /// ESP's counter of the refusal.
+    fn espstat(self) -> EspstatCounters {
+        match self {
+            Self::Wrapped => EspstatCounters::EspsWrap,
+            Self::Old | Self::Duplicate => EspstatCounters::EspsReplay,
+        }
+    }
+}
+
+/// `XF_ESP` of `xformsw`: the encapsulating security payload.
+pub struct EspXform;
 
 /// `espcounters`: ESP's statistics, per CPU.
 pub static ESPCOUNTERS: Counters<ESPS_NCOUNTERS> = Counters::new();
@@ -213,6 +305,122 @@ pub fn ipsec_crypto_invoke(
     }
 }
 
+/// The anti-replay check of the received packet `m` against the window of its SA, `tdb`, under
+/// the SA's mutex: `off` is where the packet has its 32-bit sequence number, which the caller
+/// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
+/// after it with it.
+pub fn ipsec_check_replay(tdb: &Tdb, m: &Mbuf, off: i32, commit: bool) -> Result<u32, Replay> {
+    let mut seq = [0u8; 4];
+    m_copydata(m, off, &mut seq);
+
+    let mut g = tdb.lock();
+    let esn = g.has_flags(TDBF_ESN);
+    let w = &mut *g;
+    let seqh = checkreplaywindow(
+        esn,
+        &mut w.tdb_rpl,
+        &mut w.tdb_seen,
+        u32::from_be_bytes(seq),
+        commit,
+    )?;
+    drop(g);
+
+    #[cfg(feature = "pfsync")]
+    if commit {
+        crate::net::if_pfsync::pfsync_update_tdb(tdb, false);
+    }
+    Ok(seqh)
+}
+
+/// The 64-bit sequence number of the next packet sent on the SA `tdb` (`tdb_rpl++` under its
+/// mutex): the header carries the low half, the authenticator covers the high one with ESN, and
+/// the counter-mode ciphers make their IV of the whole. No two packets of an SA have the same.
+pub fn ipsec_next_seq(tdb: &Tdb) -> u64 {
+    let mut g = tdb.lock();
+    let seq = g.tdb_rpl;
+    g.tdb_rpl = seq.wrapping_add(1);
+    drop(g);
+
+    #[cfg(feature = "pfsync")]
+    crate::net::if_pfsync::pfsync_update_tdb(tdb, true);
+    seq
+}
+
+/// Whether the authenticator the crypto framework computed, which it left at `off` of `m`, is
+/// `icv`, the one the packet came with: compared in constant time (`timingsafe_bcmp`), whole.
+/// Never for an empty `icv` or one longer than any authenticator. The copy of the one computed
+/// is wiped: for a packet that was forged it is the answer its sender looks for.
+pub fn ipsec_icv_matches(m: &Mbuf, off: i32, icv: &[u8]) -> bool {
+    let mut calc = Wiped([0u8; AH_HMAC_MAX_HASHLEN]);
+    match calc.get_mut(..icv.len()) {
+        Some(calc) if !calc.is_empty() => {
+            m_copydata(m, off, calc);
+            !timingsafe_bcmp(icv, calc)
+        }
+        _ => false,
+    }
+}
+
+/// The packet `m`, about to be encapsulated in place, with no mbuf that is read-only: itself,
+/// or a copy when a cluster of it is shared. `None` when there is no memory for the copy; the
+/// packet is freed then.
+pub fn ipsec_unshare(m: MbufBox) -> Option<MbufBox> {
+    let mut next = Some(&*m);
+    while let Some(mi) = next {
+        if mi.is_readonly() {
+            return m_dup_pkt(&m, 0, M_DONTWAIT);
+        }
+        next = mi.m_next().get();
+    }
+    Some(m)
+}
+
+/// Makes room for `len` bytes at `at` of the packet `m`, which shares no cluster, and lends
+/// them; what they hold is whatever the mbuf held. `None` when there is no mbuf for them.
+pub fn ipsec_makespace(m: &mut Mbuf, at: i32, len: i32) -> Option<&mut [u8]> {
+    let (mo, roff) = m_makespace(m, at, len)?;
+    let (start, len) = (usize::try_from(roff).ok()?, usize::try_from(len).ok()?);
+    mo.data_mut()?.get_mut(start..start + len)
+}
+
+/// The longest packet of the address family `af`; `None` for one IPsec does not have.
+pub fn ipsec_maxpacket(af: SaFamily) -> Option<i32> {
+    Some(match af {
+        AF_INET => IP_MAXPACKET as i32,
+        AF_INET6 => IPV6_MAXPACKET as i32,
+        _ => return None,
+    })
+}
+
+/// Shows enc(4) the packet `m`, which the SA `tdb` is about to encapsulate: counted on the
+/// interface of the SA's routing domain, and tapped behind a `struct enchdr` with `flags`, the
+/// protection it gets (`M_CONF`, `M_AUTH`) in the byte order each caller's C has (ESP the
+/// host's, AH the network's: `docs/OPENBSD_BUGS.md` row 752).
+pub fn ipsec_output_tap(net: &NetReader<'_>, tdb: &Tdb, m: &Mbuf, flags: u32) {
+    let n = tdb.n.get(net);
+    let Some(encif) = enc_getif(net, tdb.tdb_rdomain, n.tdb_tap) else {
+        return;
+    };
+    let (packets, bytes) = (encif.if_opackets(), encif.if_obytes());
+    packets.set(packets.get().wrapping_add(1));
+    bytes.set(bytes.get().wrapping_add(plen(m) as u64));
+
+    if encif.if_bpf.is_set() {
+        let hdr = Enchdr {
+            af: htonl(u32::from(n.tdb_dst.sa_family())),
+            spi: n.tdb_spi,
+            flags,
+        };
+        // Whether a filter wants the packet dropped does not count here, as in the C.
+        let _ = bpf_mtap_hdr(&encif.if_bpf, &hdr.to_bytes(), m, BPF_DIRECTION_OUT);
+    }
+}
+
+/// `m->m_pkthdr.len`.
+fn plen(m: &Mbuf) -> i32 {
+    m.m_pkthdr().len.get()
+}
+
 /// Removes the `hlen` bytes at `skip` of the packet `m`: the header of ESP, AH or IPComp, once
 /// its transform is done with it. The bytes may start an mbuf, end one and go on in the next
 /// ones, or lie inside one, whose rest is then moved down over them.
@@ -220,7 +428,7 @@ pub fn ipsec_crypto_invoke(
 /// `EINVAL` when they are not inside the packet, `ENOBUFS` when the mbuf's cluster is shared
 /// and there is none for a copy; the packet is as it was then, and the caller drops it.
 pub fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errno> {
-    let plen = m.m_pkthdr().len.get();
+    let plen = plen(m);
     if skip < 0 || hlen < 0 || skip.checked_add(hlen).is_none_or(|end| end > plen) {
         return Err(Errno::EINVAL);
     }
@@ -245,6 +453,450 @@ pub fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errn
     }
     m.m_pkthdr().len.set(plen - hlen);
     Ok(())
+}
+
+/// Makes a crypto(9) session of the algorithms `cri`, under the kernel lock.
+pub fn ipsec_newsession(cri: &[Cryptoini<'_>]) -> Result<u64, Errno> {
+    klock::kernel_lock();
+    let sid = crypto_newsession(cri, 0);
+    klock::kernel_unlock();
+    sid
+}
+
+/// Ends the crypto(9) session of an SA, whose id is 0 from then on, under the kernel lock.
+pub fn ipsec_freesession(n: &mut TdbN) -> Result<(), Errno> {
+    let sid = core::mem::take(n.tdb_cryptoid.get_mut());
+    klock::kernel_lock();
+    let r = crypto_freesession(sid);
+    klock::kernel_unlock();
+    r
+}
+
+/// The bits of `key`, as crypto(9) counts them. No key is longer than an algorithm's.
+fn klen(key: &[u8]) -> i32 {
+    key.len() as i32 * 8
+}
+
+/// The cipher PF_KEY names `alg`, if ESP has it.
+fn esp_cipher(alg: u8) -> Option<&'static EncXform> {
+    Some(match alg {
+        SADB_EALG_NULL => &enc_xform_null,
+        SADB_EALG_3DESCBC => &enc_xform_3des,
+        SADB_X_EALG_AES => &enc_xform_aes,
+        SADB_X_EALG_AESCTR => &enc_xform_aes_ctr,
+        SADB_X_EALG_AESGCM16 => &enc_xform_aes_gcm,
+        SADB_X_EALG_AESGMAC => &enc_xform_aes_gmac,
+        SADB_X_EALG_CHACHA20POLY1305 => &enc_xform_chacha20_poly1305,
+        SADB_X_EALG_BLF => &enc_xform_blf,
+        SADB_X_EALG_CAST => &enc_xform_cast5,
+        _ => return None,
+    })
+}
+
+/// The authenticator PF_KEY names `alg`, if ESP has it.
+fn esp_authenticator(alg: u8) -> Option<&'static AuthHash> {
+    Some(match alg {
+        SADB_AALG_MD5HMAC => &auth_hash_hmac_md5_96,
+        SADB_AALG_SHA1HMAC => &auth_hash_hmac_sha1_96,
+        SADB_X_AALG_RIPEMD160HMAC => &auth_hash_hmac_ripemd_160_96,
+        SADB_X_AALG_SHA2_256 => &auth_hash_hmac_sha2_256_128,
+        SADB_X_AALG_SHA2_384 => &auth_hash_hmac_sha2_384_192,
+        SADB_X_AALG_SHA2_512 => &auth_hash_hmac_sha2_512_256,
+        SADB_X_AALG_AES128GMAC => &auth_hash_gmac_aes_128,
+        SADB_X_AALG_AES192GMAC => &auth_hash_gmac_aes_192,
+        SADB_X_AALG_AES256GMAC => &auth_hash_gmac_aes_256,
+        SADB_X_AALG_CHACHA20POLY1305 => &auth_hash_chacha20_poly1305,
+        _ => return None,
+    })
+}
+
+/// `esp_init`: sets the SA up with a cipher, an authenticator or both. `EINVAL` for neither,
+/// for one ESP does not have and for a key it does not take; the session's error otherwise.
+/// The SA is as it was then.
+fn esp_init(net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno> {
+    if ii.ii_encalg == SADB_EALG_NONE && ii.ii_authalg == SADB_AALG_NONE {
+        return Err(Errno::EINVAL);
+    }
+
+    let espx = match ii.ii_encalg {
+        SADB_EALG_NONE => None,
+        alg => Some(esp_cipher(alg).ok_or(Errno::EINVAL)?),
+    };
+    let enckey = ii.ii_enckey;
+    if let Some(x) = espx
+        && !(usize::from(x.minkey)..=usize::from(x.maxkey)).contains(&enckey.len())
+    {
+        return Err(Errno::EINVAL);
+    }
+
+    // A combined mode authenticates with the key it encrypts with, whatever the message says.
+    let (authalg, authkey) = match ii.ii_encalg {
+        SADB_X_EALG_AESGCM16 | SADB_X_EALG_AESGMAC => {
+            let alg = match enckey.len() {
+                20 => SADB_X_AALG_AES128GMAC,
+                28 => SADB_X_AALG_AES192GMAC,
+                36 => SADB_X_AALG_AES256GMAC,
+                _ => ii.ii_authalg,
+            };
+            (alg, enckey)
+        }
+        SADB_X_EALG_CHACHA20POLY1305 => (SADB_X_AALG_CHACHA20POLY1305, enckey),
+        _ => (ii.ii_authalg, ii.ii_authkey),
+    };
+    let esph = match authalg {
+        SADB_AALG_NONE => None,
+        alg => Some(esp_authenticator(alg).ok_or(Errno::EINVAL)?),
+    };
+    if esph.is_some_and(|h| authkey.len() != usize::from(h.keysize)) {
+        return Err(Errno::EINVAL);
+    }
+
+    // Save the raw keys: PF_KEY gives them back.
+    let save = |key: &[u8]| SaKey::new(key, M_WAITOK).ok_or(Errno::ENOMEM);
+    let emxkey = espx.map(|_| save(enckey)).transpose()?;
+    let amxkey = esph.map(|_| save(authkey)).transpose()?;
+
+    // Initialize crypto session: the cipher, the authenticator, and ESN for the latter.
+    let n = tdb.n.get_mut(net);
+    let mut cri = [Cryptoini::default(); 3];
+    let mut ncri = 0;
+    let esn = esph.is_some() && n.tdb_wnd > 0 && tdb.has_flags(TDBF_ESN);
+    for ini in [
+        espx.map(|x| Cryptoini::new(x.type_, klen(enckey), enckey)),
+        esph.map(|h| Cryptoini::new(h.type_, klen(authkey), authkey)),
+        esn.then(|| Cryptoini::new(CRYPTO_ESN, 0, &[])),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        cri[ncri] = ini;
+        ncri += 1;
+    }
+    let sid = ipsec_newsession(&cri[..ncri])?;
+
+    n.tdb_xform = Some(&EspXform);
+    n.tdb_cryptoid = AtomicU64::new(sid);
+    n.tdb_encalgxform = espx;
+    n.tdb_authalgxform = esph;
+    n.tdb_ivlen = espx.map_or(0, |x| x.ivsize);
+    n.tdb_emxkey = emxkey;
+    n.tdb_amxkey = amxkey;
+    tdb.lock().tdb_rpl = AH_HMAC_INITIAL_RPL;
+    Ok(())
+}
+
+/// `esp_zeroize`: the keys wiped ([`SaKey`]'s drop) and the session, with its schedules, ended.
+fn esp_zeroize(n: &mut TdbN) -> Result<(), Errno> {
+    drop(n.tdb_amxkey.take());
+    drop(n.tdb_emxkey.take());
+    ipsec_freesession(n)
+}
+
+/// The sizes of an SA's encapsulation: the header (SPI, sequence number and IV) and the
+/// authenticator.
+fn esp_sizes(n: &TdbN) -> (i32, i32) {
+    let alen = n.tdb_authalgxform.map_or(0, |h| i32::from(h.authsize));
+    (ESP_HLEN + i32::from(n.tdb_ivlen), alen)
+}
+
+/// The descriptor of the cipher `x` for a packet of `len` bytes, from its header at `skip` to
+/// its authenticator: what is between the IV and the authenticator.
+fn esp_cipher_desc(n: &TdbN, x: &EncXform, len: i32, skip: i32) -> Cryptodesc {
+    let (hlen, alen) = esp_sizes(n);
+    let mut d = Cryptodesc::EMPTY;
+    d.crd_alg = x.type_;
+    d.crd_key = CrpKey::First;
+    d.crd_klen = n.tdb_emxkey.as_deref().map_or(0, klen);
+    d.crd_skip = skip + hlen;
+    d.crd_inject = d.crd_skip - i32::from(n.tdb_ivlen);
+    // GMAC encrypts nothing.
+    if x.type_ != CRYPTO_AES_GMAC {
+        d.crd_len = len - (skip + hlen + alen);
+    }
+    d
+}
+
+/// The descriptor of the authenticator `h` for the same packet, whose sequence number is
+/// `seqh` in its high half: all but the authenticator itself, which goes last.
+fn esp_auth_desc(tdb: &Tdb, n: &TdbN, h: &AuthHash, len: i32, skip: i32, seqh: u32) -> Cryptodesc {
+    let alen = i32::from(h.authsize);
+    let mut d = Cryptodesc::EMPTY;
+    d.crd_alg = h.type_;
+    d.crd_key = CrpKey::Second;
+    d.crd_klen = n.tdb_amxkey.as_deref().map_or(0, klen);
+    d.crd_skip = skip;
+    d.crd_inject = len - alen;
+    d.crd_len = match n.tdb_encalgxform {
+        // The cipher's descriptor covers the rest, which is authenticated encrypted.
+        Some(x) if matches!(x.type_, CRYPTO_AES_GCM_16 | CRYPTO_CHACHA20_POLY1305) => ESP_HLEN,
+        _ => len - (skip + alen),
+    };
+    if n.tdb_wnd > 0 && tdb.has_flags(TDBF_ESN) {
+        d.set_crd_esn(seqh.to_be_bytes());
+        d.crd_flags |= CRD_F_ESN;
+    }
+    d
+}
+
+/// Runs the request `crp`, its descriptors filled, over the packet `m` on the SA's session.
+/// `ipsec_noxform` counts a failure.
+pub fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errno> {
+    crp.crp_flags = CRYPTO_F_IMBUF;
+    crp.crp_sid = n.tdb_cryptoid.load(Ordering::Relaxed);
+    let mut d = CrpData {
+        buf: CryptoBuf::Mbuf(m),
+        mac: None,
+        keys: [&n.tdb_emxkey, &n.tdb_amxkey].map(|k| k.as_deref().unwrap_or_default()),
+    };
+    ipsec_crypto_invoke(crp, &mut d, &n.tdb_cryptoid)
+        .inspect_err(|_| ipsecstat_inc(IpsecCounters::IpsecNoxform))
+}
+
+/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime.
+fn esp_account_input(net: &NetReader<'_>, tdb: &Tdb, bytes: i32) -> Result<(), Errno> {
+    let bytes = u64::from(bytes.unsigned_abs());
+    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
+    espstat_add(EspstatCounters::EspsIbytes, bytes);
+    tdb_account_bytes(net, tdb, bytes)
+}
+
+/// Counts the refusal of a received packet, which its owner drops.
+fn drop_input(c: EspstatCounters) -> Option<MbufBox> {
+    espstat_inc(c);
+    None
+}
+
+/// Counts the refusal of a packet to send, which its owner drops, for the caller's `e`.
+fn drop_output(c: EspstatCounters, e: Errno) -> Errno {
+    espstat_inc(c);
+    e
+}
+
+/// `esp_input`: the packet `m` out of its ESP header and trailer, which follow the `skip`
+/// bytes of its IP headers; the byte at `protoff`, which named ESP, names the payload's
+/// protocol again. `None` when it is refused, counted and dropped.
+///
+/// The framework computes the authenticator over the packet as it came and decrypts it in
+/// one request, as in the C (a combined mode knows no other way); nothing looks at a decrypted
+/// byte, and no one gets the packet, before the authenticator is found right.
+fn esp_input(
+    mut m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    net: &NetReader<'_>,
+) -> Option<MbufBox> {
+    let n = tdb.n.get(net);
+    let (esph, espx) = (n.tdb_authalgxform, n.tdb_encalgxform);
+    let (hlen, alen) = esp_sizes(n);
+    let len = plen(&m);
+
+    let paylen = len - (skip + hlen + alen);
+    if paylen <= 0 {
+        return drop_input(EspstatCounters::EspsBadilen);
+    }
+    // Verify payload length is multiple of encryption algorithm block size.
+    if espx.is_some_and(|x| paylen % i32::from(x.blocksize) != 0) {
+        return drop_input(EspstatCounters::EspsBadilen);
+    }
+
+    // Replay window checking, if appropriate -- no value commitment.
+    let mut seqh = 0;
+    if n.tdb_wnd > 0 {
+        match ipsec_check_replay(tdb, &m, skip + ESP_SEQ, false) {
+            Ok(h) => seqh = h,
+            Err(r) => return drop_input(r.espstat()),
+        }
+    }
+
+    // The counters: without an authenticator every packet is taken for its sender's. A packet
+    // that has one is counted below, once it proved to be.
+    if esph.is_none() {
+        esp_account_input(net, tdb, paylen).ok()?;
+    }
+
+    let Some(mut crp) = crypto_getreq(i32::from(esph.is_some()) + i32::from(espx.is_some())) else {
+        return drop_input(EspstatCounters::EspsCrypto);
+    };
+    crp.crp_ilen = len; // Total input length
+    let mut icv = [0u8; AH_HMAC_MAX_HASHLEN];
+    let icv = &mut icv[..alen as usize];
+    let mut desc = crp.desc_mut().iter_mut();
+    if let Some(h) = esph
+        && let Some(d) = desc.next()
+    {
+        *d = esp_auth_desc(tdb, n, h, len, skip, seqh);
+        // Copy the authenticator: the one computed takes its place.
+        m_copydata(&m, len - alen, icv);
+    }
+    if let Some(x) = espx
+        && let Some(d) = desc.next()
+    {
+        *d = esp_cipher_desc(n, x, len, skip);
+    }
+    ipsec_crypt(&mut m, n, &mut crp).ok()?;
+    drop(crp);
+
+    // If authentication was performed, check now.
+    if esph.is_some() {
+        if !ipsec_icv_matches(&m, len - alen, icv) {
+            return drop_input(EspstatCounters::EspsBadauth);
+        }
+        // Remove trailing authenticator
+        m_adj(&m, -alen);
+        esp_account_input(net, tdb, paylen).ok()?;
+    }
+
+    // Replay window checking, if appropriate: the number is taken.
+    if n.tdb_wnd > 0
+        && let Err(r) = ipsec_check_replay(tdb, &m, skip + ESP_SEQ, true)
+    {
+        return drop_input(r.espstat());
+    }
+
+    // Remove the ESP header and IV from the mbuf.
+    if ipsec_strip_header(&mut m, skip, hlen).is_err() {
+        return drop_input(EspstatCounters::EspsHdrops);
+    }
+
+    // The last three bytes of decrypted data tell the padding and the next protocol.
+    let mut lastthree = [0u8; 3];
+    m_copydata(&m, plen(&m) - 3, &mut lastthree);
+    let (trim, nxt) = match esp_trailer(lastthree, plen(&m), skip) {
+        Ok(t) => t,
+        Err(c) => return drop_input(c),
+    };
+
+    // Trim the mbuf chain to remove the padding, and restore the Next Protocol field.
+    m_adj(&m, -trim);
+    if m_copyback(&mut m, protoff, &[nxt], M_DONTWAIT).is_err() {
+        return drop_input(EspstatCounters::EspsHdrops);
+    }
+    Some(m)
+}
+
+/// `esp_output`: the payload of the packet `m`, which follows the `skip` bytes of its IP
+/// headers, inside ESP: a header before it, the padding, the next protocol and the
+/// authenticator after it. The byte at `protoff`, which named the payload's protocol, names ESP.
+/// On an error the packet is counted and dropped.
+fn esp_output(
+    m: MbufBox,
+    tdb: &Tdb,
+    skip: i32,
+    protoff: i32,
+    net: &NetReader<'_>,
+) -> Result<MbufBox, Errno> {
+    let n = tdb.n.get(net);
+    let (esph, espx) = (n.tdb_authalgxform, n.tdb_encalgxform);
+
+    let conf = if espx.is_some() { M_CONF } else { 0 };
+    let auth = if esph.is_some() { M_AUTH } else { 0 };
+    ipsec_output_tap(net, tdb, &m, u32::from(conf | auth));
+
+    let (hlen, alen) = esp_sizes(n);
+    let rlen = plen(&m) - skip; // Raw payload length.
+    // If no encryption, we have to be 4-byte aligned.
+    let blks = espx.map_or(4, |x| usize::from(x.blocksize).max(4));
+    let padding = esp_padding(blks, rlen.unsigned_abs() as usize) as i32;
+    espstat_inc(EspstatCounters::EspsOutput);
+
+    // Check for IP maximum packet size violations.
+    let maxpacket = ipsec_maxpacket(n.tdb_dst.sa_family())
+        .ok_or_else(|| drop_output(EspstatCounters::EspsNopf, Errno::EPFNOSUPPORT))?;
+    if skip + hlen + rlen + padding + alen > maxpacket {
+        return Err(drop_output(EspstatCounters::EspsToobig, Errno::EMSGSIZE));
+    }
+
+    // Update the counters.
+    let bytes = u64::from(rlen.unsigned_abs());
+    espstat_add(EspstatCounters::EspsObytes, bytes);
+    tdb_account_bytes(net, tdb, bytes)?;
+
+    let no_space = || drop_output(EspstatCounters::EspsHdrops, Errno::ENOBUFS);
+    let mut m = ipsec_unshare(m).ok_or_else(no_space)?;
+
+    // Inject and initialize the ESP header. The number is taken once there is room for it.
+    let hdr = ipsec_makespace(&mut m, skip, hlen).ok_or_else(no_space)?;
+    let seq = ipsec_next_seq(tdb); // used for both header and ESN
+    hdr[..4].copy_from_slice(&n.tdb_spi.to_ne_bytes());
+    hdr[4..8].copy_from_slice(&(seq as u32).to_be_bytes());
+
+    // Add padding -- better to do it ourselves than use the crypto engine -- which describes
+    // itself (1, 2, 3, ..), its length and the next protocol, which the IP header still has.
+    let mut nxt = [0u8; 1];
+    m_copydata(&m, protoff, &mut nxt);
+    let end = plen(&m);
+    let tail = ipsec_makespace(&mut m, end, padding + alen).ok_or_else(no_space)?;
+    for (b, i) in tail.iter_mut().zip(1..padding - 1) {
+        *b = i as u8;
+    }
+    tail[padding as usize - 2] = (padding - 2) as u8;
+    tail[padding as usize - 1] = nxt[0];
+    // Fix Next Protocol in IPv4/IPv6 header.
+    m_copyback(&mut m, protoff, &[IPPROTO_ESP as u8], M_DONTWAIT).map_err(|_| no_space())?;
+
+    let ndesc = i32::from(esph.is_some()) + i32::from(espx.is_some());
+    let mut crp = crypto_getreq(ndesc)
+        .ok_or_else(|| drop_output(EspstatCounters::EspsCrypto, Errno::ENOBUFS))?;
+    let len = plen(&m);
+    crp.crp_ilen = len; // Total input length.
+    let mut desc = crp.desc_mut().iter_mut();
+    if let Some(x) = espx
+        && let Some(d) = desc.next()
+    {
+        *d = esp_cipher_desc(n, x, len, skip);
+        d.crd_flags = CRD_F_ENCRYPT | CRD_F_IV_EXPLICIT;
+        match x.type_ {
+            // GCM & friends just require a NONCE (non-repeating!)
+            CRYPTO_AES_CTR | CRYPTO_AES_GCM_16 | CRYPTO_AES_GMAC | CRYPTO_CHACHA20_POLY1305 => {
+                d.crd_iv_mut()[..8].copy_from_slice(&seq.to_ne_bytes());
+            }
+            _ => arc4random_buf(&mut d.crd_iv_mut()[..usize::from(x.ivsize)]),
+        }
+    }
+    if let Some(h) = esph
+        && let Some(d) = desc.next()
+    {
+        *d = esp_auth_desc(tdb, n, h, len, skip, (seq >> 32) as u32);
+    }
+    ipsec_crypt(&mut m, n, &mut crp)?;
+    Ok(m)
+}
+
+impl IpsecXform for EspXform {
+    fn xf_type(&self) -> u16 {
+        XF_ESP
+    }
+
+    fn init(&self, net: &mut NetWriter<'_>, tdb: &Tdb, ii: &IpsecInit<'_>) -> Result<(), Errno> {
+        esp_init(net, tdb, ii)
+    }
+
+    fn zeroize(&self, n: &mut TdbN) -> Result<(), Errno> {
+        esp_zeroize(n)
+    }
+
+    fn input(
+        &self,
+        m: MbufBox,
+        tdb: &Tdb,
+        skip: i32,
+        protoff: i32,
+        net: &NetReader<'_>,
+    ) -> Option<MbufBox> {
+        esp_input(m, tdb, skip, protoff, net)
+    }
+
+    fn output(
+        &self,
+        m: MbufBox,
+        tdb: &Tdb,
+        skip: i32,
+        protoff: i32,
+        net: &NetReader<'_>,
+    ) -> Result<MbufBox, Errno> {
+        esp_output(m, tdb, skip, protoff, net)
+    }
 }
 
 /// Reads the ESP trailer of a decrypted packet of `pktlen` bytes (the authenticator gone)
@@ -291,7 +943,7 @@ pub const fn esp_padding(blks: usize, rlen: usize) -> usize {
 pub fn checkreplaywindow(
     esn: bool,
     rpl: &mut u64,
-    seen: &mut [u32; SEEN_SIZE],
+    seen: &mut [u32; TDB_SEEN_WORDS],
     seq: u32,
     commit: bool,
 ) -> Result<u32, Replay> {
@@ -351,7 +1003,7 @@ pub fn checkreplaywindow(
             } else {
                 let mut i = word(last);
                 while i != idx {
-                    i = (i + 1) % SEEN_SIZE;
+                    i = (i + 1) % TDB_SEEN_WORDS;
                     seen[i] = 0;
                 }
             }
@@ -371,6 +1023,199 @@ pub fn checkreplaywindow(
 
 // The counters are the structure's words, in its order.
 const _: () = assert!(size_of::<Espstat>() == ESPS_NCOUNTERS * size_of::<u64>());
+
+/// The transforms' tests' fixture, ESP's, IPComp's and AH's: the mbufs' memory, the software
+/// crypto driver, the SAs' tables, enc(4), and a bpf(4) descriptor that listens on it.
+#[cfg(test)]
+pub(crate) mod testxform {
+    use std::sync::{MutexGuard, PoisonError};
+    use std::vec;
+    use std::vec::Vec;
+
+    use hal::sync::klock;
+    use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+    use hal::sync::percpu::Counters;
+    use sysdefs::base::types::{Dev, makedev};
+    use sysdefs::net::bpf::{
+        BIOCGBLEN, BIOCIMMEDIATE, BIOCSBLEN, BIOCSETIF, BpfHdr, bpf_wordalign,
+    };
+    use sysdefs::netinet::ip_ipsp::SockaddrUnion;
+    use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
+
+    use crate::crypto::crypto::crypto_test_reset;
+    use crate::crypto::cryptosoft::swcr_init;
+    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::fs::spec::CLONE_SHIFT;
+    use crate::fs::vnode::IO_NDELAY;
+    use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
+    use crate::net::if_::tests::ioctl_setup;
+    use crate::net::if_enc::{enc_clone_create, enc_getif};
+    use crate::net::if_var::Ifnet;
+    use crate::net::mbuf::tests::packet;
+    use crate::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback};
+    use crate::net::unix::tests::G;
+    use crate::netinet::ip_ipsp::testipsec;
+    use crate::proc::Thread;
+    use crate::testutil::{USER_BASE, crypto_serial, user_bytes};
+    use crate::time::timeout;
+
+    /// The tests' turns, taken in the order every test takes them, and the kernel lock, under
+    /// which the framework calls a transform.
+    pub(crate) struct Turn {
+        p: &'static Thread<G>,
+        _turns: [MutexGuard<'static, ()>; 4],
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            klock::kernel_unlock();
+        }
+    }
+
+    /// Empty tables of SAs and of enc(4) interfaces, and a software driver without sessions.
+    pub(crate) fn setup() -> Turn {
+        // Before the others: it takes the clock's lock, which ND's fixture holds as it waits
+        // for the memory's.
+        testipsec::clock();
+        let wheel = timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        timeout::startup(100, 10_000, 10_000_000);
+        let (memory, p) = ioctl_setup();
+        bpf_test_reset();
+        let sas = testipsec::setup();
+        let crypto = crypto_serial();
+        crypto_test_reset();
+        klock::kernel_lock();
+        swcr_init();
+        crate::net::mbuf::tests::count_from_here();
+        Turn {
+            p,
+            _turns: [crypto, sas, memory, wheel],
+        }
+    }
+
+    /// `f` with the exclusive net lock's writer, as PF_KEY has it.
+    pub(crate) fn net<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+        let w = NETLOCK.write();
+        let held = NetHeld::of(&w).expect("the net lock's witness");
+        f(&mut held.writer())
+    }
+
+    /// `f` with a shared holder's reader, as a packet has it.
+    pub(crate) fn shared<R>(f: impl FnOnce(&NetReader<'_>) -> R) -> R {
+        let r = NETLOCK.read();
+        let held = NetHeld::of(&r).expect("the net lock's witness");
+        f(&held.reader())
+    }
+
+    /// What `f` answers, and by how much it moved which counters of `c`.
+    pub(crate) fn counted<const N: usize, R>(
+        c: &Counters<N>,
+        f: impl FnOnce() -> R,
+    ) -> (R, Vec<(usize, u64)>) {
+        let before = c.read();
+        let r = f();
+        let after = c.read();
+        let moved = after.iter().zip(before).map(|(now, b)| now - b);
+        (r, moved.enumerate().filter(|(_, n)| *n != 0).collect())
+    }
+
+    /// A packet of `data`, an mbuf for each of its `pieces` (one that is empty too).
+    pub(crate) fn chain(pieces: &[&[u8]]) -> MbufBox {
+        let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
+        let mut m = packet(&lens);
+        m_copyback(&mut m, 0, &pieces.concat(), M_DONTWAIT).expect("the bytes");
+        assert_eq!(m.m_pkthdr().len.get() as usize, lens.iter().sum::<usize>());
+        m
+    }
+
+    /// The IPv6 address `::<a>` as a `sockaddr_in6`.
+    pub(crate) fn su6(a: u8) -> SockaddrUnion {
+        let mut addr = [0; 16];
+        addr[15] = a;
+        SockaddrUnion::from_sin6(&SockaddrIn6::with_addr(In6Addr::new(addr)))
+    }
+
+    /// `enc<unit>`, made in routing domain 0, and a descriptor that listens on it.
+    pub(crate) fn enc_tapped(t: &Turn, unit: u8) -> (&'static Ifnet, Tap) {
+        enc_clone_create(i32::from(unit)).expect("enc(4)");
+        let ifp = shared(|net| enc_getif(net, 0, u32::from(unit))).expect("attached");
+        (ifp, Tap::on(t, &[b'e', b'n', b'c', b'0' + unit]))
+    }
+
+    /// A bpf(4) descriptor on an interface.
+    pub(crate) struct Tap {
+        d: Dev,
+        p: &'static Thread<G>,
+    }
+
+    impl Tap {
+        /// The descriptor's buffer, and where in the user double it is read to.
+        const BLEN: usize = 8192;
+        const UBUF: usize = USER_BASE + 0x2_9000;
+
+        fn on(t: &Turn, name: &[u8]) -> Self {
+            let tap = Self {
+                d: makedev(23, 9 << CLONE_SHIFT),
+                p: t.p,
+            };
+            bpfopen::<G>(tap.d, 0, 0, tap.p).expect("a descriptor");
+            tap.ioctl(BIOCSBLEN, &(Self::BLEN as u32).to_ne_bytes());
+            tap.ioctl(BIOCSETIF, name);
+            tap.ioctl(BIOCIMMEDIATE, &1u32.to_ne_bytes());
+            let mut blen = [0u8; 32];
+            bpfioctl::<G>(tap.d, BIOCGBLEN, &mut blen, 0, tap.p).expect("BIOCGBLEN");
+            assert_eq!(blen[..4], (Self::BLEN as u32).to_ne_bytes());
+            tap
+        }
+
+        fn ioctl(&self, cmd: u64, arg: &[u8]) {
+            let mut data = [0u8; 32];
+            data[..arg.len()].copy_from_slice(arg);
+            bpfioctl::<G>(self.d, cmd, &mut data, 0, self.p).expect("the request");
+        }
+
+        /// The packets captured since the last call, each behind its `struct enchdr`.
+        pub(crate) fn packets(&self) -> Vec<Vec<u8>> {
+            let mut iov = [Iovec {
+                iov_base: core::ptr::without_provenance_mut(Self::UBUF),
+                iov_len: Self::BLEN,
+            }];
+            let mut u = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 0,
+                uio_resid: Self::BLEN,
+                uio_segflg: UioSeg::UIO_USERSPACE,
+                uio_rw: UioRw::UIO_READ,
+                uio_procp: Some(self.p),
+            };
+            bpfread::<G>(self.d, &mut u, IO_NDELAY).expect("bpfread");
+            let got = Self::BLEN - u.uio_resid;
+            let mut buf = vec![0u8; 0];
+            if got > 0 {
+                buf = user_bytes(Self::UBUF, got).expect("the buffer");
+            }
+
+            let mut packets = Vec::new();
+            let mut at = 0;
+            while at < buf.len() {
+                let bh: BpfHdr = hal::mem::pod::at(&buf, at).expect("a header");
+                assert_eq!(bh.bh_caplen, bh.bh_datalen, "whole");
+                let (hdr, len) = (usize::from(bh.bh_hdrlen), bh.bh_caplen as usize);
+                packets.push(buf[at + hdr..at + hdr + len].to_vec());
+                at += bpf_wordalign(hdr + len);
+            }
+            packets
+        }
+    }
+
+    impl Drop for Tap {
+        fn drop(&mut self) {
+            let _ = bpfclose::<G>(self.d, 0, 0, None);
+        }
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -380,17 +1225,21 @@ mod tests {
     // shuffled, replayed, at both edges, far ahead, over the wrap of the low half with ESN);
     // the padding and the trailer over all their inputs; the header strip over every place in
     // chains of several shapes, shared clusters included, with and without a new one; the
-    // retry of a crypto request over drivers that move, refuse or keep its session; and the
-    // counters. `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the
+    // retry of a crypto request over drivers that move, refuse or keep its session; the whole
+    // transform (`mod transform`); and the counters. `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the
     // running ones.
 
     use std::collections::BTreeSet;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::mem::pool::PoolBox;
+    use sysdefs::netinet::in_::IPPROTO_ESP;
+
     use super::*;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern, setup};
-    use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::net::mbuf::{M_COPYALL, m_copyback, m_copym};
+    use crate::netinet::ip_ipsp::testipsec::{sa, su};
     use crate::testutil::fail_pool;
 
     const WINDOW: u64 = 2100;
@@ -416,7 +1265,7 @@ mod tests {
     struct Model {
         esn: bool,
         rpl: u64,
-        seen: [u32; SEEN_SIZE],
+        seen: [u32; TDB_SEEN_WORDS],
         got: BTreeSet<u64>,
     }
 
@@ -425,7 +1274,7 @@ mod tests {
             Self {
                 esn,
                 rpl,
-                seen: [0; SEEN_SIZE],
+                seen: [0; TDB_SEEN_WORDS],
                 got: BTreeSet::new(),
             }
         }
@@ -856,8 +1705,137 @@ mod tests {
     }
 
     #[test]
+    fn the_window_of_an_sa_is_checked_and_committed_under_its_mutex() {
+        let _t = testxform::setup();
+        let tdb = testxform::net(|net| sa(net, 1, su(1), su(2), IPPROTO_ESP));
+        tdb.lock().tdb_rpl = AH_HMAC_INITIAL_RPL;
+        // The sequence number at 24, over the end of the first mbuf.
+        let with_seq = |seq: u32| {
+            let mut m = packet(&[26, 40]);
+            assert_eq!(
+                m_copyback(&mut m, 24, &seq.to_be_bytes(), M_DONTWAIT),
+                Ok(())
+            );
+            m
+        };
+        let m = with_seq(7);
+        assert_eq!(ipsec_check_replay(&tdb, &m, 24, false), Ok(0));
+        assert_eq!(tdb.lock().tdb_rpl, 1, "only looked at");
+        assert_eq!(ipsec_check_replay(&tdb, &m, 24, true), Ok(0));
+        assert_eq!(tdb.lock().tdb_rpl, 7);
+        for commit in [false, true] {
+            assert_eq!(
+                ipsec_check_replay(&tdb, &m, 24, commit),
+                Err(Replay::Duplicate)
+            );
+            assert_eq!(
+                ipsec_check_replay(&tdb, &with_seq(0), 24, commit),
+                Err(Replay::Wrapped)
+            );
+        }
+
+        // With ESN the answer is the high half the packet does not carry.
+        tdb.lock().set_flags(TDBF_ESN);
+        tdb.lock().tdb_rpl = 0x4_ffff_fff0;
+        assert_eq!(ipsec_check_replay(&tdb, &with_seq(3), 24, true), Ok(5));
+        assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0003);
+
+        // Sending: each number once, the counter one past it.
+        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0003);
+        assert_eq!(ipsec_next_seq(&tdb), 0x5_0000_0004);
+        assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
+    }
+
+    #[test]
+    fn an_authenticator_matches_whole_or_not_at_all() {
+        let _g = setup();
+        let data = pattern(100);
+        for lens in [&[100usize][..], &[60, 40], &[50, 20, 5, 25]] {
+            let m = packet(lens);
+            for (off, len) in [(0usize, 12usize), (52, 16), (68, 32), (60, 24)] {
+                let icv = &data[off..off + len];
+                assert!(ipsec_icv_matches(&m, off as i32, icv));
+                for i in 0..len * 8 {
+                    let mut bad = icv.to_vec();
+                    bad[i / 8] ^= 1 << (i % 8);
+                    assert!(!ipsec_icv_matches(&m, off as i32, &bad), "bit {i}");
+                }
+            }
+            assert!(!ipsec_icv_matches(&m, 0, &[]), "nothing proves nothing");
+            assert!(
+                !ipsec_icv_matches(&m, 0, &data[..33]),
+                "no such authenticator"
+            );
+        }
+        all_back();
+    }
+
+    #[test]
+    fn a_packet_to_encapsulate_shares_no_cluster() {
+        let _g = setup();
+        // Nothing shared: the packet itself.
+        let m0 = packet(&[40, 1000, 30]);
+        let at = PoolBox::as_ptr(&m0);
+        let m0 = ipsec_unshare(m0).expect("the packet");
+        assert!(core::ptr::eq(PoolBox::as_ptr(&m0), at));
+
+        // A shared cluster anywhere in the chain: a copy, the other holder left alone.
+        for lens in [&[1000usize][..], &[40, 1000], &[40, 30, 1000, 20]] {
+            let mut m = packet(lens);
+            m.m_pkthdr().ph_ifidx.set(5);
+            let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+            let mut n = ipsec_unshare(m).expect("a copy of its own");
+            let total = lens.iter().sum();
+            assert_eq!(contents(&n), pattern(total));
+            assert_eq!(n.m_pkthdr().len.get() as usize, total);
+            assert_eq!(n.m_pkthdr().ph_ifidx.get(), 5, "the header came along");
+            for byte in 0..total as i32 {
+                assert_eq!(m_copyback(&mut n, byte, &[0], M_DONTWAIT), Ok(()));
+            }
+            assert_eq!(contents(&other), pattern(total));
+        }
+
+        // No memory: the packet is gone, and nothing with it.
+        let mut m = packet(&[1000]);
+        let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+        fail_pool("mbufpl", 1);
+        assert!(ipsec_unshare(m).is_none());
+        fail_pool("mbufpl", 0);
+        assert_eq!(contents(&other), pattern(1000));
+        drop((m0, other));
+        all_back();
+    }
+
+    #[test]
+    fn enc_shows_an_outgoing_packet_behind_its_header() {
+        let t = testxform::setup();
+        let (enc0, tap) = testxform::enc_tapped(&t, 0);
+        let tdb = testxform::net(|net| sa(net, 0x1234_5678, su(1), su(2), IPPROTO_ESP));
+        let m = packet(&[20, 40]);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0x0c00));
+        assert_eq!((enc0.if_opackets().get(), enc0.if_obytes().get()), (1, 60));
+
+        let mut want = vec![0, 0, 0, 2, 0x12, 0x34, 0x56, 0x78];
+        want.extend_from_slice(&0x0c00u32.to_ne_bytes());
+        want.extend_from_slice(&pattern(60));
+        assert_eq!(tap.packets(), [want]);
+
+        // Another enc(4) interface than the SA's, and none at all.
+        testxform::net(|net| tdb.n.get_mut(net).tdb_tap = 3);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0));
+        assert_eq!(enc0.if_opackets().get(), 1);
+        assert!(tap.packets().is_empty());
+        // No listener: counted alone.
+        drop(tap);
+        testxform::net(|net| tdb.n.get_mut(net).tdb_tap = 0);
+        testxform::shared(|net| ipsec_output_tap(net, &tdb, &m, 0));
+        assert_eq!((enc0.if_opackets().get(), enc0.if_obytes().get()), (2, 120));
+    }
+
+    #[test]
     fn the_counters_index_the_structure_in_the_c_order() {
-        assert_eq!((ESPS_NCOUNTERS, SEEN_SIZE), (24, 67));
+        let _t = testxform::setup();
+        assert_eq!((ESPS_NCOUNTERS, TDB_SEEN_WORDS), (24, 67));
         let before = ESPCOUNTERS.read();
         espstat_inc(EspstatCounters::EspsHdrops);
         espstat_add(EspstatCounters::EspsObytes, 1400);
@@ -865,6 +1843,1043 @@ mod tests {
         let up: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
         // `esps_hdrops` is the first member, `esps_obytes` the sixteenth.
         assert!(up[0] >= 1 && up[15] >= 1400);
+    }
+
+    mod transform {
+        // ESP itself: the vectors of its RFCs and of the drafts the C's regress has, every suite
+        // out and in again, what is refused and what a refusal leaves, and `init`. `bsd`'s
+        // `sys/bsd/netinet/ip_esp.rs` compares both directions with the running transform.
+
+        use ::crypto::aead::chachapoly_vectors::CHACHAPOLY_VECTORS;
+        use ::crypto::base::testutil::{XorShift, hex};
+        use ::crypto::mac::gmac_vectors::GMAC_VECTORS;
+        use hal::mem::pool::PoolArc;
+        use sysdefs::net::pfkeyv2::{SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT};
+        use sysdefs::netinet::ip_ipsp::{
+            SockaddrUnion, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES, XF_AH,
+        };
+
+        use super::testxform::{chain, counted, enc_tapped, net, setup, shared, su6};
+        use super::*;
+        use crate::crypto::crypto::{crypto_get_driverid, crypto_unregister};
+        use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_ALGORITHM_MAX};
+        use crate::netinet::ip_ipsp::testipsec::{expired, keys_dropped, put};
+        use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_init};
+        use crate::testutil::fail_pool_after;
+
+        const SPI: u32 = 0x4321;
+        const HDROPS: usize = EspstatCounters::EspsHdrops as usize;
+        const BADILEN: usize = EspstatCounters::EspsBadilen as usize;
+        const BADAUTH: usize = EspstatCounters::EspsBadauth as usize;
+        const BADENC: usize = EspstatCounters::EspsBadenc as usize;
+        const REPLAY: usize = EspstatCounters::EspsReplay as usize;
+        const WRAP: usize = EspstatCounters::EspsWrap as usize;
+        const OUTPUT: usize = EspstatCounters::EspsOutput as usize;
+        const IBYTES: usize = EspstatCounters::EspsIbytes as usize;
+        const OBYTES: usize = EspstatCounters::EspsObytes as usize;
+        const NOPF: usize = EspstatCounters::EspsNopf as usize;
+        const TOOBIG: usize = EspstatCounters::EspsToobig as usize;
+        const CRYPTO: usize = EspstatCounters::EspsCrypto as usize;
+        const NOXFORM: usize = IpsecCounters::IpsecNoxform as usize;
+
+        /// A cipher and an authenticator as PF_KEY names them, and their keys' lengths.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct Suite {
+            enc: (u8, usize),
+            auth: (u8, usize),
+        }
+
+        const fn suite(enc: u8, enclen: usize, auth: u8, authlen: usize) -> Suite {
+            Suite {
+                enc: (enc, enclen),
+                auth: (auth, authlen),
+            }
+        }
+
+        const NO: (u8, usize) = (0, 0);
+        const AES_SHA256: Suite = suite(SADB_X_EALG_AES, 16, SADB_X_AALG_SHA2_256, 32);
+        const CTR_SHA1: Suite = suite(SADB_X_EALG_AESCTR, 20, SADB_AALG_SHA1HMAC, 20);
+        const GCM: Suite = suite(SADB_X_EALG_AESGCM16, 20, 0, 0);
+        const GMAC: Suite = suite(SADB_X_EALG_AESGMAC, 36, 0, 0);
+        const CHACHA: Suite = suite(SADB_X_EALG_CHACHA20POLY1305, 36, 0, 0);
+        const ONLY_SHA1: Suite = suite(0, 0, SADB_AALG_SHA1HMAC, 20);
+        const NULL_MD5: Suite = suite(SADB_EALG_NULL, 0, SADB_AALG_MD5HMAC, 16);
+        const NULL_ALONE: Suite = suite(SADB_EALG_NULL, 0, 0, 0);
+
+        /// Every cipher with every authenticator, one of them missing too, and the combined
+        /// modes.
+        fn suites() -> Vec<Suite> {
+            let ciphers = [
+                NO,
+                (SADB_EALG_NULL, 0),
+                (SADB_EALG_3DESCBC, 24),
+                (SADB_X_EALG_AES, 16),
+                (SADB_X_EALG_AES, 24),
+                (SADB_X_EALG_AES, 32),
+                (SADB_X_EALG_AESCTR, 20),
+                (SADB_X_EALG_AESCTR, 28),
+                (SADB_X_EALG_AESCTR, 36),
+                (SADB_X_EALG_BLF, 5),
+                (SADB_X_EALG_BLF, 56),
+                (SADB_X_EALG_CAST, 5),
+                (SADB_X_EALG_CAST, 16),
+            ];
+            let hashes = [
+                NO,
+                (SADB_AALG_MD5HMAC, 16),
+                (SADB_AALG_SHA1HMAC, 20),
+                (SADB_X_AALG_RIPEMD160HMAC, 20),
+                (SADB_X_AALG_SHA2_256, 32),
+                (SADB_X_AALG_SHA2_384, 48),
+                (SADB_X_AALG_SHA2_512, 64),
+            ];
+            let mut v: Vec<Suite> = ciphers
+                .iter()
+                .flat_map(|enc| hashes.iter().map(|auth| (*enc, *auth)))
+                .filter(|(enc, auth)| (*enc, *auth) != (NO, NO))
+                .map(|(enc, auth)| Suite { enc, auth })
+                .collect();
+            for alg in [SADB_X_EALG_AESGCM16, SADB_X_EALG_AESGMAC] {
+                v.extend([20, 28, 36].map(|len| suite(alg, len, 0, 0)));
+            }
+            v.push(CHACHA);
+            v
+        }
+
+        /// `len` bytes of a key, no two keys of a test the same.
+        fn key(seed: u8, len: usize) -> Vec<u8> {
+            (0..len)
+                .map(|i| (i as u8).wrapping_mul(29) ^ seed)
+                .collect()
+        }
+
+        /// The SA `tdb` set up with the algorithms of `s` and these keys.
+        fn init(tdb: &Tdb, s: Suite, enckey: &[u8], authkey: &[u8]) -> Result<(), Errno> {
+            let ii = IpsecInit {
+                ii_encalg: s.enc.0,
+                ii_authalg: s.auth.0,
+                ii_enckey: enckey,
+                ii_authkey: authkey,
+                ..IpsecInit::default()
+            };
+            net(|net| tdb_init(net, tdb, XF_ESP, &ii))
+        }
+
+        /// An SA to `dst` on no table, with these keys, a replay window of `wnd` and, with
+        /// `esn`, extended sequence numbers.
+        fn keyed(
+            s: Suite,
+            enckey: &[u8],
+            authkey: &[u8],
+            dst: SockaddrUnion,
+            wnd: u8,
+            esn: bool,
+        ) -> PoolArc<Tdb> {
+            let tdb = net(|net| {
+                let tdb = sa(net, SPI, su(1), dst, IPPROTO_ESP);
+                tdb.n.get_mut(net).tdb_wnd = wnd;
+                tdb
+            });
+            if esn {
+                tdb.lock().set_flags(TDBF_ESN);
+            }
+            assert_eq!(init(&tdb, s, enckey, authkey), Ok(()), "{s:?}");
+            assert_eq!(tdb.lock().tdb_rpl, 1);
+            tdb
+        }
+
+        /// As [`keyed`], over IPv4 with the test's keys and a window.
+        fn esp(s: Suite, esn: bool) -> PoolArc<Tdb> {
+            keyed(s, &key(0x11, s.enc.1), &key(0xa5, s.auth.1), su(2), 64, esn)
+        }
+
+        fn send(tdb: &Tdb, m: MbufBox, skip: i32) -> Result<MbufBox, Errno> {
+            shared(|net| EspXform.output(m, tdb, skip, protoff(skip), net))
+        }
+
+        fn receive(tdb: &Tdb, m: MbufBox, skip: i32) -> Option<MbufBox> {
+            shared(|net| EspXform.input(m, tdb, skip, protoff(skip), net))
+        }
+
+        /// Where a header of `skip` bytes, IPv4's or IPv6's, names the next protocol.
+        fn protoff(skip: i32) -> i32 {
+            if skip == 40 { 6 } else { 9 }
+        }
+
+        /// The sizes the wire shows: the IV, the authenticator and what a payload is padded to.
+        fn wire(s: Suite) -> (usize, usize, usize) {
+            let (iv, blks) = match s.enc.0 {
+                SADB_EALG_NONE | SADB_EALG_NULL => (0, 4),
+                SADB_EALG_3DESCBC | SADB_X_EALG_BLF | SADB_X_EALG_CAST => (8, 8),
+                SADB_X_EALG_AES => (16, 16),
+                SADB_X_EALG_AESCTR => (8, 16),
+                _ => (8, 4),
+            };
+            let icv = match (s.enc.0, s.auth.0) {
+                (SADB_X_EALG_AESGCM16 | SADB_X_EALG_AESGMAC | SADB_X_EALG_CHACHA20POLY1305, _) => {
+                    16
+                }
+                (_, SADB_AALG_NONE) => 0,
+                (_, SADB_X_AALG_SHA2_256) => 16,
+                (_, SADB_X_AALG_SHA2_384) => 24,
+                (_, SADB_X_AALG_SHA2_512) => 32,
+                _ => 12,
+            };
+            (iv, icv, blks)
+        }
+
+        /// The bytes of `sealed`, whose clear packet was `clear`: everything of the layout that
+        /// needs no key.
+        fn check_layout(s: Suite, sealed: &[u8], clear: &[u8], skip: usize, seq: u64) {
+            let (iv, icv, blks) = wire(s);
+            let proto = protoff(skip as i32) as usize;
+            let mut ip = clear[..skip].to_vec();
+            ip[proto] = 50;
+            assert_eq!(sealed[..skip], ip, "the IP header but for the protocol");
+            assert_eq!(sealed[skip..skip + 4], SPI.to_be_bytes());
+            assert_eq!(sealed[skip + 4..skip + 8], (seq as u32).to_be_bytes());
+            if iv == 8 && blks != 8 {
+                assert_eq!(sealed[skip + 8..skip + 16], seq.to_ne_bytes(), "the nonce");
+            }
+
+            let rlen = clear.len() - skip;
+            let body = &sealed[skip + 8 + iv..sealed.len() - icv];
+            assert_eq!(body.len() % blks, 0);
+            assert!((2..blks + 2).contains(&(body.len() - rlen)), "{s:?} {rlen}");
+            if matches!(
+                s.enc.0,
+                SADB_EALG_NONE | SADB_EALG_NULL | SADB_X_EALG_AESGMAC
+            ) {
+                let pad = body.len() - rlen - 2;
+                let mut want = clear[skip..].to_vec();
+                want.extend(1..=pad as u8);
+                want.extend([pad as u8, clear[proto]]);
+                assert_eq!(body, want, "in the clear");
+            } else if rlen >= 8 {
+                assert!(!body.windows(8).any(|w| w == &clear[skip..skip + 8]));
+            }
+        }
+
+        #[test]
+        fn every_suite_gives_the_packet_back() {
+            let _t = setup();
+            let mut rng = XorShift::new(1);
+            for s in suites() {
+                for (skip, dst) in [(20usize, su(2)), (40, su6(2))] {
+                    for esn in [false, true] {
+                        let (enckey, authkey) = (key(0x11, s.enc.1), key(0xa5, s.auth.1));
+                        let sa = || keyed(s, &enckey, &authkey, dst, 64, esn);
+                        let (tx, rx) = (sa(), sa());
+                        for (seq, len) in (1u64..).zip([0usize, 1, 2, 3, 13, 14, 15, 16, 61, 700]) {
+                            let clear = pattern(skip + len);
+                            let sealed =
+                                send(&tx, chain(&rng.split(&clear)), skip as i32).expect("sent");
+                            let bytes = contents(&sealed);
+                            assert_eq!(sealed.m_pkthdr().len.get() as usize, bytes.len());
+                            check_layout(s, &bytes, &clear, skip, seq);
+                            // As the wire brings it: cut anywhere.
+                            drop(sealed);
+                            let m = chain(&rng.split(&bytes));
+                            let m = receive(&rx, m, skip as i32)
+                                .unwrap_or_else(|| panic!("{s:?} {len} bytes"));
+                            assert!(contents(&m) == clear, "{s:?} {len} bytes");
+                            assert_eq!(m.m_pkthdr().len.get() as usize, clear.len());
+                        }
+                        assert_eq!((tx.lock().tdb_rpl, rx.lock().tdb_rpl), (11, 10));
+                    }
+                }
+            }
+            all_back();
+        }
+
+        /// RFC 7634 appendix A; the ESP packets of draft-mcgrew-gcm-test-01, with and without
+        /// extended sequence numbers, of all three key sizes, and of AES-GMAC (page 18).
+        #[test]
+        fn the_combined_modes_published_packets_are_received() {
+            let _t = setup();
+            let ip = pattern(20);
+            let mut ran = 0;
+            let mut run = |name: &str, alg, k: &[u8], header: &[u8], body: &[u8], tag: &[u8]| {
+                // The additional data is the SPI, the high half with ESN, and the low half.
+                let esn = header.len() == 12;
+                let low = &header[header.len() - 4..];
+                let be = |b: &[u8]| u64::from(u32::from_be_bytes(b.try_into().unwrap()));
+                let high = if esn { be(&header[4..8]) } else { 0 };
+                let seq = high << 32 | be(low);
+                let tdb = keyed(suite(alg, k.len(), 0, 0), k, &[], su(2), 64, esn);
+                tdb.lock().tdb_rpl = (seq - 1).max(1);
+                let pieces = [&ip[..], &header[..4], low, body, tag];
+                for i in 0..tag.len() {
+                    let mut bad = tag.to_vec();
+                    bad[i] ^= 0x80;
+                    let m = chain(&[&ip, &header[..4], low, body, &bad]);
+                    let (got, moved) = counted(&ESPCOUNTERS, || receive(&tdb, m, 20));
+                    assert!(got.is_none() && moved == [(BADAUTH, 1)], "{name}");
+                }
+                let m = receive(&tdb, chain(&pieces), 20).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(tdb.lock().tdb_rpl, seq.max(1), "{name}");
+                ran += 1;
+                contents(&m)
+            };
+
+            for v in &GMAC_VECTORS {
+                if !v.name.starts_with("draft-mcgrew-gcm-test-01") {
+                    continue;
+                }
+                let (k, iv, aad) = (hex(v.key), hex(v.iv), hex(v.aad));
+                let (cipher, tag) = (hex(v.cipher), hex(v.tag));
+                let got = if cipher.is_empty() {
+                    // The additional data goes on with the IV and the payload.
+                    run(v.name, SADB_X_EALG_AESGMAC, &k, &aad[..8], &aad[8..], &tag)
+                } else {
+                    let body = [iv, cipher].concat();
+                    run(v.name, SADB_X_EALG_AESGCM16, &k, &aad, &body, &tag)
+                };
+                // The draft's DNS query from 192.168.1.2, 4 bytes shorter than its own IP header
+                // says, before a padding of 1, 2 and the next header 1.
+                if v.name.ends_with("page 6") {
+                    let want = "45000048699a000080114db7c0a80102c0a801010a9bf15638d3010000010000
+                                00000000045f736970045f756470037369700963796265726369747902646b00
+                                00210001";
+                    assert_eq!(got[20..], hex(want));
+                    assert_eq!(got[9], 1);
+                }
+            }
+            let v = CHACHAPOLY_VECTORS
+                .iter()
+                .find(|v| v.name == "RFC 7634 Appendix A")
+                .expect("the vector");
+            let body = [hex(v.iv), hex(v.cipher)].concat();
+            let tag = hex(v.tag.expect("a tag"));
+            let alg = SADB_X_EALG_CHACHA20POLY1305;
+            let got = run(v.name, alg, &hex(v.key), &hex(v.aad), &body, &tag);
+            // An echo request of 84 bytes; the padding is 1, 2 and the next header IPv4.
+            assert_eq!(got[20..], hex(v.plain)[..84]);
+            assert_eq!(got[9], 4);
+            assert_eq!(ran, 18, "the 17 of the draft and the RFC's");
+            all_back();
+        }
+
+        /// RFC 3602 section 4, cases 5 and 7: ESP with AES-CBC and no authenticator, in
+        /// transport and in tunnel mode.
+        #[test]
+        fn the_aes_cbc_published_packets_are_received() {
+            let _t = setup();
+            let suite = suite(SADB_X_EALG_AES, 16, 0, 0);
+            for (k, wire, clear, nxt) in [
+                (
+                    "90d382b410eeba7ad938c46cec1a82bf",
+                    "4500007c08f200004032f9a5c0a87b03c0a87b640000432100000001
+                     e96e8c08ab465763fd098d45dd3ff893
+                     f663c25d325c18c6a9453e194e120849a4870b66cc6b9965330013b4898dc856
+                     a4699e523a55db080b59ec3a8e4b7e52775b07d1db34ed9c538ab50c551b874a
+                     a269add047ad2d5913ac19b7cfbad4a6",
+                    "08000ebda70a00008e9c083db95b070008090a0b0c0d0e0f1011121314151617
+                     18191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f3031323334353637",
+                    1,
+                ),
+                (
+                    "0123456789abcdef0123456789abcdef",
+                    "4500008c090500004032f91ec0a87b03c0a87bc80000876500000002
+                     f4e765244f6407adf13dc1380f673f37
+                     773b5241a4c449225e4f3ce5ed611b0c237ca96cf74a93013c1b0ea1a0cf70f8
+                     e4ecaec78ac53aad7a0f022b859243c647752e94a859352b8a4d4d2decd136e5
+                     c177f132ad3fbfb2201ac9904c74ee0a109e0ca1e4dfe9d5a100b842f1c22f0d",
+                    "45000054090400004001f988c0a87b03c0a87bc808009f76a90a0100b49c083d
+                     02a2040008090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
+                     2425262728292a2b2c2d2e2f3031323334353637",
+                    4,
+                ),
+            ] {
+                let tdb = keyed(suite, &hex(k), &[], su(2), 64, false);
+                let wire = hex(wire);
+                let m = receive(&tdb, chain(&[&wire[..70], &wire[70..]]), 20).expect("received");
+                let mut want = wire[..20].to_vec();
+                want[9] = nxt;
+                want.extend(hex(clear));
+                assert_eq!(contents(&m), want);
+            }
+            all_back();
+        }
+
+        /// A bit changed anywhere from the SPI to the authenticator, and the packet cut short:
+        /// nothing is delivered, and neither the window nor (U1, row 750 of
+        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it. The one gap, which is the
+        /// C's, has the next test.
+        #[test]
+        fn a_forged_packet_is_dropped_and_leaves_the_sa_as_it_was() {
+            let _t = setup();
+            for s in [
+                AES_SHA256,
+                CTR_SHA1,
+                ONLY_SHA1,
+                NULL_MD5,
+                suite(SADB_EALG_3DESCBC, 24, SADB_X_AALG_SHA2_512, 64),
+                GCM,
+                GMAC,
+                CHACHA,
+            ] {
+                for esn in [false, true] {
+                    let (tx, rx) = (esp(s, esn), esp(s, esn));
+                    tx.lock().tdb_rpl = 5;
+                    let clear = pattern(20 + 37);
+                    let sealed = contents(&send(&tx, chain(&[&clear]), 20).expect("sent"));
+                    let untouched = || {
+                        let g = rx.lock();
+                        assert!((g.tdb_rpl, g.tdb_seen) == (1, [0; TDB_SEEN_WORDS]));
+                        drop(g);
+                        assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+                        assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
+                    };
+                    for bit in 20 * 8..sealed.len() * 8 {
+                        if s == GMAC && esn && UNCOVERED.contains(&(bit / 8)) {
+                            continue;
+                        }
+                        let mut bad = sealed.clone();
+                        bad[bit / 8] ^= 1 << (bit % 8);
+                        let m = chain(&[&bad[..50], &bad[50..]]);
+                        let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                        assert!(got.is_none(), "{s:?} bit {bit}");
+                        assert_eq!(moved, [(BADAUTH, 1)], "{s:?} bit {bit}");
+                        untouched();
+                    }
+                    for len in 28..sealed.len() {
+                        let m = chain(&[&sealed[..len]]);
+                        let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                        assert!(got.is_none(), "{s:?} cut to {len}");
+                        assert!(moved == [(BADAUTH, 1)] || moved == [(BADILEN, 1)]);
+                        untouched();
+                    }
+
+                    // The packet itself, once.
+                    let (iv, icv, _) = wire(s);
+                    let paylen = (sealed.len() - 28 - iv - icv) as u64;
+                    let (got, moved) =
+                        counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));
+                    assert_eq!(contents(&got.expect("the sender's")), clear);
+                    assert_eq!(moved, [(IBYTES, paylen)]);
+                    assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
+                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), paylen);
+                    assert_eq!(rx.lock().tdb_rpl, 5);
+                    let (got, moved) =
+                        counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));
+                    assert!(got.is_none() && moved == [(REPLAY, 1)]);
+                    assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
+                }
+            }
+            all_back();
+        }
+
+        /// Where a packet of 20 bytes of IP header, sealed with AES-GMAC and extended sequence
+        /// numbers, is not authenticated: the first four bytes of its payload.
+        const UNCOVERED: core::ops::Range<usize> = 36..40;
+
+        /// Row 759 of `docs/OPENBSD_BUGS.md`, kept as the C has it until the user decides: with
+        /// AES-GMAC and extended sequence numbers the software driver's hash steps over eight
+        /// bytes, the last four of the IV, which the nonce covers, and the first four of the
+        /// payload, which nothing does. Without extended numbers there is no gap, and the other
+        /// combined modes encrypt the payload under the authenticator.
+        #[test]
+        fn aes_gmac_with_extended_numbers_leaves_four_bytes_open() {
+            let _t = setup();
+            for len in [20usize, 28, 36] {
+                let s = suite(SADB_X_EALG_AESGMAC, len, 0, 0);
+                let clear = pattern(20 + 37);
+                for esn in [false, true] {
+                    let sealed = contents(&send(&esp(s, esn), chain(&[&clear]), 20).expect("sent"));
+                    for bit in UNCOVERED.start * 8..UNCOVERED.end * 8 {
+                        let (at, flip) = (bit / 8, 1 << (bit % 8));
+                        let mut bad = sealed.clone();
+                        bad[at] ^= flip;
+                        let rx = esp(s, esn);
+                        let (got, moved) =
+                            counted(&ESPCOUNTERS, || receive(&rx, chain(&[&bad]), 20));
+                        if !esn {
+                            assert!(got.is_none() && moved == [(BADAUTH, 1)]);
+                            continue;
+                        }
+                        let mut forged = clear.clone();
+                        forged[at - 16] ^= flip;
+                        assert_eq!(contents(&got.expect("the C takes it")), forged);
+                    }
+                }
+            }
+            all_back();
+        }
+
+        /// Without an authenticator the C's order stays: the bytes are counted first, and the
+        /// trailer alone says whether the packet makes sense.
+        #[test]
+        fn without_an_authenticator_the_trailer_is_the_only_judge() {
+            let _t = setup();
+            let rx = esp(NULL_ALONE, false);
+            let ip = pattern(20);
+            for (seq, body, want) in [
+                (1u32, &[9u8, 9, 9, 9, 1, 2, 2, 6][..], Ok(4usize)),
+                (2, &[1, 2, 3, 4, 5, 6, 6, 17], Ok(0)),
+                // No padding: the byte before the length is the payload's.
+                (3, &[7, 7, 0, 17], Ok(2)),
+                (4, &[1, 2, 3, 4, 5, 9, 6, 17], Err(BADENC)),
+                (5, &[1, 2, 3, 4, 5, 6, 7, 17], Err(BADILEN)),
+                (6, &[1, 1, 255, 17], Err(BADILEN)),
+            ] {
+                let hdr = [SPI.to_be_bytes(), seq.to_be_bytes()].concat();
+                let bytes = rx.tdb_cur_bytes.load(Ordering::Relaxed);
+                let m = chain(&[&ip, &hdr, body]);
+                let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                let len = body.len() as u64;
+                match want {
+                    Ok(n) => {
+                        let mut clear = ip.clone();
+                        clear[9] = body[body.len() - 1];
+                        clear.extend(&body[..n]);
+                        assert_eq!(contents(&got.expect("received")), clear);
+                        assert_eq!(moved, [(IBYTES, len)]);
+                    }
+                    Err(c) => {
+                        assert!(got.is_none());
+                        assert_eq!(moved, [(c, 1), (IBYTES, len)]);
+                    }
+                }
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), bytes + len);
+                assert_eq!(rx.lock().tdb_rpl, u64::from(seq), "decrypted: received");
+            }
+
+            // Not whole blocks, nothing but the header, less than the header.
+            for len in [9usize, 7, 6, 5, 3, 2, 1, 0] {
+                let hdr = [SPI.to_be_bytes(), 9u32.to_be_bytes()].concat();
+                let m = chain(&[&ip, &hdr, &vec![0; len]]);
+                let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                assert!(got.is_none() && moved == [(BADILEN, 1)], "{len} bytes");
+                assert_eq!(rx.lock().tdb_rpl, 6, "{len} bytes: not received");
+            }
+            let m = chain(&[&ip, &SPI.to_be_bytes()]);
+            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+            assert!(got.is_none() && moved == [(BADILEN, 1)]);
+            all_back();
+        }
+
+        /// The header, the IV and the authenticator with no payload between them: refused for
+        /// its length, before anybody computes an authenticator.
+        #[test]
+        fn a_packet_without_a_payload_is_too_short() {
+            let _t = setup();
+            for s in [AES_SHA256, ONLY_SHA1, GCM, GMAC, CHACHA] {
+                let rx = esp(s, false);
+                let (iv, icv, _) = wire(s);
+                let hdr = [SPI.to_be_bytes(), 1u32.to_be_bytes()].concat();
+                let m = chain(&[&pattern(20), &hdr, &vec![0; iv + icv]]);
+                let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                assert!(got.is_none() && moved == [(BADILEN, 1)], "{s:?}: {moved:?}");
+            }
+            all_back();
+        }
+
+        /// A CBC cipher has a random IV for each packet: the same bytes sent again and again
+        /// show no IV and no block of ciphertext twice.
+        #[test]
+        fn the_same_packet_in_cbc_never_looks_the_same() {
+            let _t = setup();
+            let clear = pattern(20 + 64);
+            for enc in [
+                (SADB_EALG_3DESCBC, 24),
+                (SADB_X_EALG_AES, 16),
+                (SADB_X_EALG_BLF, 16),
+                (SADB_X_EALG_CAST, 16),
+            ] {
+                let s = Suite { enc, auth: NO };
+                let tdb = esp(s, false);
+                // The IV is as long as a block.
+                let (block, _, _) = wire(s);
+                let sent: Vec<Vec<u8>> = (0..16)
+                    .map(|_| contents(&send(&tdb, chain(&[&clear]), 20).expect("sent")))
+                    .collect();
+                let mut seen: Vec<&[u8]> = sent
+                    .iter()
+                    .flat_map(|p| p[28..].chunks_exact(block))
+                    .collect();
+                let n = seen.len();
+                assert!(n >= 16 * (1 + 64 / block));
+                seen.sort_unstable();
+                seen.dedup();
+                assert_eq!(seen.len(), n, "{s:?}: a block twice");
+            }
+            all_back();
+        }
+
+        #[test]
+        fn extended_numbers_go_over_the_wrap_of_the_low_half() {
+            let _t = setup();
+            for s in [AES_SHA256, ONLY_SHA1, GCM, GMAC, CHACHA] {
+                let (tx, rx) = (esp(s, true), esp(s, true));
+                tx.lock().tdb_rpl = 0x3_ffff_fffe;
+                rx.lock().tdb_rpl = 0x3_ffff_ff00;
+                let clear = pattern(60);
+                let sent: Vec<Vec<u8>> = (0..5)
+                    .map(|_| contents(&send(&tx, chain(&[&clear]), 20).expect("sent")))
+                    .collect();
+                assert_eq!(tx.lock().tdb_rpl, 0x4_0000_0003);
+                // Late ones among them.
+                for i in [1usize, 3, 0, 2, 4] {
+                    let m = receive(&rx, chain(&[&sent[i]]), 20).expect("received");
+                    assert_eq!(contents(&m), clear);
+                }
+                assert_eq!(rx.lock().tdb_rpl, 0x4_0000_0002);
+
+                // A receiver that takes the numbers for others, or for short ones, finds the
+                // authenticator wrong: the high half is under it.
+                let other = esp(s, true);
+                other.lock().tdb_rpl = 0x9_ffff_ff00;
+                let short = esp(s, false);
+                for (rx, m) in [(&other, &sent[1]), (&short, &sent[4])] {
+                    let (got, moved) = counted(&ESPCOUNTERS, || receive(rx, chain(&[m]), 20));
+                    assert!(got.is_none() && moved == [(BADAUTH, 1)], "{s:?}");
+                }
+            }
+
+            // Without them the sender's low half comes to 0, which every window refuses.
+            let (tx, rx) = (esp(AES_SHA256, false), esp(AES_SHA256, false));
+            tx.lock().tdb_rpl = 1 << 32;
+            let sealed = send(&tx, packet(&[60]), 20).expect("sent");
+            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, sealed, 20));
+            assert!(got.is_none() && moved == [(WRAP, 1)]);
+            all_back();
+        }
+
+        /// Without a window (`tdb_wnd` 0) every packet that verifies is taken, however old, and
+        /// the extended numbers count for nothing.
+        #[test]
+        fn an_sa_without_a_window_takes_a_packet_twice() {
+            let _t = setup();
+            for s in [AES_SHA256, GCM, NULL_ALONE] {
+                let sa = || keyed(s, &key(1, s.enc.1), &key(2, s.auth.1), su(2), 0, true);
+                let (tx, rx) = (sa(), sa());
+                tx.lock().tdb_rpl = 0x7_0000_0000;
+                let sealed = contents(&send(&tx, packet(&[60]), 20).expect("sent"));
+                for _ in 0..2 {
+                    let m = receive(&rx, chain(&[&sealed]), 20).expect("received");
+                    assert_eq!(contents(&m), pattern(60));
+                }
+                assert_eq!(rx.lock().tdb_rpl, 1);
+            }
+            all_back();
+        }
+
+        /// The hard limit of bytes ends the SA at a packet of its peer's, and only at one (U1,
+        /// row 750 of `docs/OPENBSD_BUGS.md`); without an authenticator, at any.
+        #[test]
+        fn the_byte_lifetime_ends_the_sa_at_a_packet_that_verified() {
+            let _t = setup();
+            let limited = |s: Suite, soft, hard| {
+                let tdb = net(|net| {
+                    let tdb = put(net, SPI, 1, 2, IPPROTO_ESP);
+                    let n = tdb.n.get_mut(net);
+                    (n.tdb_soft_bytes, n.tdb_exp_bytes, n.tdb_wnd) = (soft, hard, 64);
+                    tdb.lock().set_flags(TDBF_BYTES | TDBF_SOFT_BYTES);
+                    tdb
+                });
+                init(&tdb, s, &key(0x11, s.enc.1), &key(0xa5, s.auth.1)).expect("set up");
+                tdb
+            };
+            expired();
+
+            // 60 bytes of payload and 4 of trailer a packet: soft at the first, hard at the
+            // second.
+            let (tx, rx) = (esp(CTR_SHA1, false), limited(CTR_SHA1, 60, 100));
+            let mut sealed = Vec::new();
+            for _ in 0..2 {
+                sealed.push(contents(&send(&tx, packet(&[20, 60]), 20).expect("sent")));
+            }
+            let mut forged = sealed[1].clone();
+            forged[50] ^= 1;
+            for _ in 0..5 {
+                assert!(receive(&rx, chain(&[&forged]), 20).is_none());
+            }
+            assert_eq!(expired(), [], "a forger does not end an SA");
+            assert!(receive(&rx, chain(&[&sealed[0]]), 20).is_some());
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_SOFT)]);
+            assert!(!rx.has_flags(TDBF_DELETED));
+            let m = chain(&[&sealed[1]]);
+            let (got, moved) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+            assert!(got.is_none() && moved == [(IBYTES, 64)]);
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
+            assert!(rx.has_flags(TDBF_DELETED));
+            drop(rx);
+
+            // No authenticator: any packet of a good size counts.
+            let rx = limited(NULL_ALONE, 1, 8);
+            let bad = [&pattern(20)[..], &SPI.to_be_bytes(), &[0, 0, 0, 1], &[9; 8]].concat();
+            assert!(receive(&rx, chain(&[&bad]), 20).is_none());
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
+            drop(rx);
+
+            // And the sender's side, whose payload counts without the padding.
+            let tx = limited(CTR_SHA1, 60, 100);
+            assert!(send(&tx, packet(&[20, 60]), 20).is_ok());
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_SOFT)]);
+            let (got, moved) = counted(&ESPCOUNTERS, || send(&tx, packet(&[20, 60]), 20));
+            assert_eq!(got.err(), Some(Errno::EINVAL));
+            assert_eq!(moved, [(OUTPUT, 1), (OBYTES, 60)]);
+            assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
+            drop((tx, sealed));
+            all_back();
+        }
+
+        #[test]
+        fn a_packet_too_big_for_its_family_is_refused() {
+            let _t = setup();
+            let s = CTR_SHA1;
+            // A header of 16 bytes, blocks of 16 and an authenticator of 12.
+            for (skip, dst) in [(20usize, su(2)), (40, su6(2))] {
+                let tdb = keyed(s, &key(1, 20), &key(2, 20), dst, 64, false);
+                let most = (IP_MAXPACKET - skip - 16 - 12) / 16 * 16 - 2;
+                let lens = |rlen: usize| [skip, 30_000, rlen - 30_000];
+                let m = send(&tdb, packet(&lens(most)), skip as i32).expect("the biggest");
+                assert!((IP_MAXPACKET - 15..=IP_MAXPACKET).contains(&(plen(&m) as usize)));
+                drop(m);
+                let m = packet(&lens(most + 1));
+                let (got, moved) = counted(&ESPCOUNTERS, || send(&tdb, m, skip as i32));
+                assert_eq!(got.err(), Some(Errno::EMSGSIZE));
+                assert_eq!(moved, [(OUTPUT, 1), (TOOBIG, 1)]);
+                assert_eq!(tdb.lock().tdb_rpl, 2, "no number spent");
+            }
+
+            // No such family.
+            let tdb = esp(s, false);
+            net(|net| tdb.n.get_mut(net).tdb_dst = SockaddrUnion::new());
+            let (got, moved) = counted(&ESPCOUNTERS, || send(&tdb, packet(&[60]), 20));
+            assert_eq!(got.err(), Some(Errno::EPFNOSUPPORT));
+            assert_eq!(moved, [(NOPF, 1), (OUTPUT, 1)]);
+            assert_eq!(tdb.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+            all_back();
+        }
+
+        /// Every item of every pool a packet to send takes, refused in turn: the packet is
+        /// dropped and counted, nothing leaks, and the number spent is never sent again.
+        #[test]
+        fn a_packet_to_send_without_memory_is_dropped() {
+            let _t = setup();
+            for s in [AES_SHA256, GCM, ONLY_SHA1] {
+                let (tx, rx) = (esp(s, false), esp(s, false));
+                for (lens, share) in [
+                    (&[60usize][..], false),
+                    (&[20, 40], false),
+                    (&[20, 1400, 200], false),
+                    (&[1500], true),
+                ] {
+                    let clear = pattern(lens.iter().sum());
+                    for pool in ["mbufpl", "mcl2k", "cryptop"] {
+                        let mut refused = 0;
+                        loop {
+                            let mut m = packet(lens);
+                            let other =
+                                share.then(|| m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).unwrap());
+                            fail_pool_after(pool, refused, 1);
+                            let (got, moved) = counted(&ESPCOUNTERS, || send(&tx, m, 20));
+                            fail_pool(pool, 0);
+                            if let Some(other) = &other {
+                                assert_eq!(contents(other), clear);
+                            }
+                            match got {
+                                Ok(m) => {
+                                    let m = receive(&rx, m, 20).expect("a number never sent");
+                                    assert_eq!(contents(&m), clear);
+                                    break;
+                                }
+                                Err(e) => {
+                                    let c = if pool == "cryptop" { CRYPTO } else { HDROPS };
+                                    assert_eq!(e, Errno::ENOBUFS);
+                                    assert!(moved.contains(&(c, 1)), "{pool} {refused}");
+                                    drop(other);
+                                    all_back();
+                                }
+                            }
+                            refused += 1;
+                        }
+                        assert!(refused > 0 || pool != "cryptop");
+                    }
+                }
+            }
+            all_back();
+        }
+
+        /// The same of a received packet, whose cluster another holder has too.
+        #[test]
+        fn a_received_packet_without_memory_is_dropped() {
+            let _t = setup();
+            for s in [AES_SHA256, GCM, ONLY_SHA1, NULL_MD5] {
+                let tx = esp(s, false);
+                let clear = pattern(1000);
+                let sealed = contents(&send(&tx, chain(&[&clear]), 20).expect("sent"));
+                for pool in ["mbufpl", "mcl2k", "cryptop"] {
+                    let mut refused = 0;
+                    loop {
+                        let rx = esp(s, false);
+                        let mut m = chain(&[&sealed]);
+                        let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).expect("a copy");
+                        assert!(m.is_readonly(), "shared");
+                        fail_pool_after(pool, refused, 1);
+                        let mut moved = Vec::new();
+                        let (got, noxform) = counted(&IPSEC_COUNTERS, || {
+                            let (got, esps) = counted(&ESPCOUNTERS, || receive(&rx, m, 20));
+                            moved = esps;
+                            got
+                        });
+                        fail_pool(pool, 0);
+                        assert!(contents(&other) == sealed, "the other holder's bytes");
+                        drop(other);
+                        if let Some(m) = got {
+                            assert_eq!(contents(&m), clear);
+                            break;
+                        }
+                        // One counter tells which: the request, its run, or the header's strip.
+                        let c = if pool == "cryptop" { CRYPTO } else { HDROPS };
+                        let once = moved.contains(&(c, 1)) != (noxform == [(NOXFORM, 1)]);
+                        assert!(once, "{s:?} {pool} {refused}: {moved:?} {noxform:?}");
+                        all_back();
+                        refused += 1;
+                    }
+                }
+            }
+            all_back();
+        }
+
+        /// A session the framework does not have (any more): `ipsec_noxform`, both ways.
+        #[test]
+        fn a_request_that_fails_drops_the_packet() {
+            let _t = setup();
+            for s in [AES_SHA256, GCM, ONLY_SHA1] {
+                let (tx, rx) = (esp(s, false), esp(s, false));
+                let sealed = send(&tx, packet(&[60]), 20).expect("sent");
+                for tdb in [&tx, &rx] {
+                    let sid = shared(|net| tdb.n.get(net).tdb_cryptoid.load(Ordering::Relaxed));
+                    assert_eq!(crypto_freesession(sid), Ok(()));
+                }
+                let (got, moved) = counted(&IPSEC_COUNTERS, || receive(&rx, sealed, 20));
+                assert!(got.is_none() && moved == [(NOXFORM, 1)]);
+                assert_eq!(rx.lock().tdb_rpl, 1);
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 0);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || send(&tx, packet(&[60]), 20));
+                assert_eq!(got.err(), Some(Errno::ENOENT));
+                assert_eq!(moved, [(NOXFORM, 1)]);
+            }
+            all_back();
+        }
+
+        #[test]
+        fn enc_is_told_what_protects_a_packet() {
+            let t = setup();
+            let (_, tap) = enc_tapped(&t, 0);
+            for (s, flags) in [
+                (AES_SHA256, M_CONF | M_AUTH),
+                (GCM, M_CONF | M_AUTH),
+                // The C asks whether there is a cipher, not whether it hides anything.
+                (NULL_MD5, M_CONF | M_AUTH),
+                (NULL_ALONE, M_CONF),
+                (ONLY_SHA1, M_AUTH),
+            ] {
+                let tdb = esp(s, false);
+                drop(send(&tdb, packet(&[60]), 20).expect("sent"));
+                let mut want = vec![0, 0, 0, 2];
+                want.extend(SPI.to_be_bytes());
+                want.extend(u32::from(flags).to_ne_bytes());
+                want.extend(pattern(60));
+                assert_eq!(tap.packets(), [want], "the packet in the clear");
+            }
+            drop(tap);
+            all_back();
+        }
+
+        #[test]
+        fn init_takes_what_the_c_takes() {
+            let _t = setup();
+            let try_init = |s: Suite| {
+                let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_ESP));
+                let r = init(&tdb, s, &key(1, s.enc.1), &key(2, s.auth.1));
+                shared(|net| {
+                    let n = tdb.n.get(net);
+                    assert_eq!(n.tdb_xform.is_some(), r.is_ok(), "{s:?}");
+                    assert_eq!(n.tdb_cryptoid.load(Ordering::Relaxed) != 0, r.is_ok());
+                    assert_eq!(n.tdb_encalgxform.is_some(), r.is_ok() && s.enc.0 != 0);
+                    assert_eq!(n.tdb_emxkey.is_some(), n.tdb_encalgxform.is_some());
+                    assert_eq!(n.tdb_amxkey.is_some(), n.tdb_authalgxform.is_some());
+                    if let (Some(k), true) = (&n.tdb_emxkey, r.is_ok()) {
+                        assert_eq!(**k, key(1, s.enc.1));
+                    }
+                });
+                r
+            };
+
+            // Nothing, no such cipher, no such authenticator (AH's keyed ones among them).
+            let sha1 = (SADB_AALG_SHA1HMAC, 20);
+            assert_eq!(try_init(suite(0, 0, 0, 0)), Err(Errno::EINVAL));
+            for alg in 1..=u8::MAX {
+                let known = [
+                    SADB_EALG_3DESCBC,
+                    SADB_EALG_NULL,
+                    SADB_X_EALG_AES,
+                    SADB_X_EALG_AESCTR,
+                    SADB_X_EALG_AESGCM16,
+                    SADB_X_EALG_AESGMAC,
+                    SADB_X_EALG_CHACHA20POLY1305,
+                    SADB_X_EALG_BLF,
+                    SADB_X_EALG_CAST,
+                ]
+                .contains(&alg);
+                // Every length some key has.
+                let any = [0, 16, 24, 36]
+                    .iter()
+                    .any(|len| try_init(suite(alg, *len, sha1.0, sha1.1)).is_ok());
+                assert_eq!(any, known, "cipher {alg}");
+                let known = [
+                    SADB_AALG_MD5HMAC,
+                    SADB_AALG_SHA1HMAC,
+                    SADB_X_AALG_RIPEMD160HMAC,
+                    SADB_X_AALG_SHA2_256,
+                    SADB_X_AALG_SHA2_384,
+                    SADB_X_AALG_SHA2_512,
+                    // A combined mode's without its cipher: below.
+                    SADB_X_AALG_AES128GMAC,
+                    SADB_X_AALG_AES192GMAC,
+                    SADB_X_AALG_AES256GMAC,
+                    SADB_X_AALG_CHACHA20POLY1305,
+                ]
+                .contains(&alg);
+                let any = [16, 20, 28, 32, 36, 48, 64]
+                    .iter()
+                    .any(|len| try_init(suite(0, 0, alg, *len)).is_ok());
+                assert_eq!(any, known, "authenticator {alg}");
+            }
+
+            // The keys' lengths: a cipher's range, whose holes the framework refuses, and an
+            // authenticator's one length.
+            for (alg, good) in [
+                (SADB_EALG_3DESCBC, vec![24]),
+                (SADB_X_EALG_AES, vec![16, 24, 32]),
+                (SADB_X_EALG_AESCTR, vec![20, 28, 36]),
+                (SADB_X_EALG_AESGCM16, vec![20, 28, 36]),
+                (SADB_X_EALG_CHACHA20POLY1305, vec![36]),
+                (SADB_X_EALG_BLF, (5..=56).collect()),
+                (SADB_X_EALG_CAST, (5..=16).collect()),
+            ] {
+                for len in 0..80 {
+                    let r = try_init(suite(alg, len, 0, 0));
+                    let want = if good.contains(&len) {
+                        Ok(())
+                    } else {
+                        Err(Errno::EINVAL)
+                    };
+                    assert_eq!(r, want, "cipher {alg} with {len} bytes");
+                }
+            }
+            for s in suites().iter().filter(|s| s.enc == NO) {
+                for len in 0..80 {
+                    let ok = try_init(suite(0, 0, s.auth.0, len)).is_ok();
+                    assert_eq!(ok, len == s.auth.1, "authenticator {}", s.auth.0);
+                }
+            }
+
+            // A combined mode's authenticator is its own, whatever is asked for with it.
+            for s in [GCM, GMAC, CHACHA] {
+                let s = Suite {
+                    auth: (SADB_AALG_MD5HMAC, 3),
+                    ..s
+                };
+                assert_eq!(try_init(s), Ok(()));
+            }
+            // AES-GMAC with a length no authenticator has is taken, as in the C, which looks at
+            // no key of a cipher that has none to set; no packet goes through it.
+            assert_eq!(
+                try_init(suite(SADB_X_EALG_AESGMAC, 19, 0, 0)),
+                Err(Errno::EINVAL)
+            );
+            assert_eq!(try_init(suite(SADB_X_EALG_AESGMAC, 21, 0, 0)), Ok(()));
+            let tdb = esp(suite(SADB_X_EALG_AESGMAC, 21, 0, 0), false);
+            assert!(send(&tdb, packet(&[60]), 20).is_err());
+
+            // Nor does any through the authenticator of a combined mode alone, which the C's
+            // `init` and the framework's session take too: the request has no cipher to go with.
+            for (alg, len) in [
+                (SADB_X_AALG_AES128GMAC, 20),
+                (SADB_X_AALG_AES192GMAC, 28),
+                (SADB_X_AALG_AES256GMAC, 36),
+                (SADB_X_AALG_CHACHA20POLY1305, 36),
+            ] {
+                let tdb = esp(suite(0, 0, alg, len), false);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || send(&tdb, packet(&[60]), 20));
+                assert_eq!(got.err(), Some(Errno::EINVAL));
+                assert_eq!(moved, [(NOXFORM, 1)]);
+                let (got, moved) = counted(&IPSEC_COUNTERS, || receive(&tdb, packet(&[80]), 20));
+                assert!(got.is_none() && moved == [(NOXFORM, 1)]);
+            }
+
+            // No transform has the number.
+            let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_ESP));
+            let r = net(|net| tdb_init(net, &tdb, XF_AH + 100, &IpsecInit::default()));
+            assert_eq!(r, Err(Errno::EINVAL));
+        }
+
+        /// Row 754 of `docs/OPENBSD_BUGS.md`: an SA whose session could not be made has no
+        /// transform to end it. The C's then ends session 0, which counts one off the first
+        /// driver's.
+        #[test]
+        fn a_failed_session_leaves_the_sa_and_the_driver_alone() {
+            let _t = setup();
+            let s = suite(SADB_X_EALG_AES, 16, SADB_AALG_SHA1HMAC, 20);
+            let (tx, rx) = (esp(s, false), esp(s, false));
+            // The driver has AES no more, for a new session.
+            assert_eq!(crypto_unregister(0, CRYPTO_AES_CBC), Ok(()));
+            keys_dropped();
+            let tdb = net(|net| sa(net, SPI, su(1), su(2), IPPROTO_ESP));
+            for _ in 0..5 {
+                let r = init(&tdb, s, &key(1, 16), &key(2, 20));
+                assert_eq!(r, Err(Errno::EINVAL));
+                assert_eq!(keys_dropped(), [(20, true), (16, true)], "wiped");
+            }
+            shared(|net| {
+                let n = tdb.n.get(net);
+                assert!(n.tdb_xform.is_none() && n.tdb_encalgxform.is_none());
+                assert!(n.tdb_authalgxform.is_none() && n.tdb_emxkey.is_none());
+                assert_eq!((n.tdb_ivlen, tdb.lock().tdb_rpl), (0, 0));
+            });
+            drop(tdb);
+
+            let sealed = send(&tx, packet(&[60]), 20).expect("the old sessions work");
+            assert!(receive(&rx, sealed, 20).is_some());
+
+            // Both still count: the slot of a driver that left is free with the last of them.
+            assert_eq!(
+                crypto_unregister(0, CRYPTO_ALGORITHM_MAX as i32 + 1),
+                Ok(())
+            );
+            drop(tx);
+            assert_eq!(crypto_get_driverid(0), Ok(1));
+            drop(rx);
+            assert_eq!(crypto_get_driverid(0), Ok(0));
+            all_back();
+        }
+
+        #[test]
+        fn the_keys_are_wiped_and_the_session_ends_with_the_sa() {
+            let _t = setup();
+            for s in [AES_SHA256, GCM, ONLY_SHA1, NULL_ALONE] {
+                let tdb = esp(s, false);
+                let sid = shared(|net| tdb.n.get(net).tdb_cryptoid.load(Ordering::Relaxed));
+                assert_ne!(sid, 0);
+                keys_dropped();
+                drop(tdb);
+                let mut want = Vec::new();
+                if wire(s).1 != 0 {
+                    // A combined mode authenticates with the cipher's.
+                    want.push((if s.auth == NO { s.enc.1 } else { s.auth.1 }, true));
+                }
+                if s.enc.0 != SADB_EALG_NONE {
+                    want.push((s.enc.1, true));
+                }
+                assert_eq!(keys_dropped(), want, "{s:?}");
+                assert_eq!(crypto_freesession(sid), Err(Errno::EINVAL), "ended");
+            }
+        }
     }
 
     mod invoke {

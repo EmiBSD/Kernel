@@ -119,10 +119,10 @@
 //!   one or does not call.
 //! - `anchor_relative` is 8 bits and wraps, as the C's: a name with 255 or more `../` is given
 //!   back as another, or not at all (`docs/OPENBSD_BUGS.md`).
-//! - `PF_MAIN_ANCHOR` is an item of `PF_ANCHOR_PL` where the C's is a static: the pool's
-//!   `nout`, which `DIOCGETLIMIT`'s caller and `vmstat -m` see, counts one more than the C's,
-//!   and the hard limit of `PF_LIMIT_ANCHORS` leaves one anchor less. N8.5h, which wires the
-//!   limits, answers for it before N8.7's flip.
+//! - `PF_MAIN_ANCHOR` is an item of `PF_ANCHOR_PL` where the C's is a static. The limit of
+//!   `PF_LIMIT_ANCHORS` (`pfctl -s memory`, `set limit anchors`) leaves it out, so it lets as
+//!   many anchors be as the C's; `vmstat -m`'s `pfanchor` shows it: one more item in use, and
+//!   a hard limit one higher.
 //! - `pf_remove_if_empty_ruleset` of an anchor that is off the trees does nothing. The end of a
 //!   rule's call of an anchor under the rule's own ruleset can take that ruleset away while
 //!   `DIOCCHANGERULE` still holds it, and it goes on to call this; the C has freed it by then
@@ -157,7 +157,7 @@ pub struct PfAnchorCall {
 }
 
 /// `DPFPRINTF(n, ...)`: one line of `log(9)` at level `n` when `pf_status.debug` asks for it.
-pub(super) fn dpfprintf(n: i32, args: fmt::Arguments<'_>) {
+pub(crate) fn dpfprintf(n: i32, args: fmt::Arguments<'_>) {
     if i64::from(PF_STATUS.debug.get()) >= i64::from(n) {
         hal::prf::log(n, format_args!("pf: {args}\n"));
     }
@@ -169,7 +169,7 @@ pub fn pf_main_ruleset() -> Option<&'static PfAnchorRef> {
 }
 
 /// Whether `a` is the main ruleset's anchor.
-fn is_main(a: &PfAnchorRef) -> bool {
+pub(super) fn is_main(a: &PfAnchorRef) -> bool {
     pf_main_ruleset().is_some_and(|m| PoolArc::ptr_eq(m, a))
 }
 
@@ -425,7 +425,7 @@ fn join(base: &[u8], name: &[u8]) -> Option<MArray<u8>> {
 /// into `call`, as [`pf_anchor_setup`] was given it; empty when it calls none. `EBUSY`, the
 /// errno the C's caller gives its 1, when the anchor is not where the rule's `../` say.
 pub fn pf_anchor_copyout(
-    rs: &PfAnchorRef,
+    rs: &PfAnchor,
     r: &PfRule,
     call: &mut [u8; PATH_MAX],
 ) -> Result<(), Errno> {
@@ -500,10 +500,10 @@ mod tests {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
-    use sysdefs::net::pfvar::PfRuleWire;
+    use sysdefs::net::pfvar::{PF_LIMIT_ANCHORS, PfRuleWire};
 
     use super::*;
-    use crate::net::pf::pfvar::PfRuleRef;
+    use crate::net::pf::pfvar::{PF_POOL_LIMITS, PfRuleRef};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::net::pf::pfvar_priv::testpf;
 
@@ -776,6 +776,24 @@ mod tests {
         drop(t);
         pf_remove_if_empty_ruleset(w, again);
         assert_eq!(PF_ANCHOR_PL.nout(), nout);
+    }
+
+    /// The anchors' limit counts what the C's counts, the main ruleset's anchor left out.
+    #[test]
+    fn the_main_anchor_is_none_of_the_limit_s() {
+        let _turn = setup();
+        let limit = PF_POOL_LIMITS[PF_LIMIT_ANCHORS].pp.get().unwrap();
+        let out = u32::try_from(limit.nout()).unwrap();
+        assert_eq!(u64::from(out) + 1, PF_ANCHOR_PL.nout());
+        limit.set_hardlimit(out + 2).unwrap();
+        let mut w = pf_lock();
+        let made = pf_find_or_create_ruleset(&mut w, b"a/b").is_some();
+        let over = pf_find_or_create_ruleset(&mut w, b"c").is_some();
+        let under = limit.set_hardlimit(out + 1);
+        clear(&mut w);
+        limit.set_hardlimit(u32::MAX).unwrap();
+        assert_eq!((made, over, under), (true, false, Err(Errno::EINVAL)));
+        assert_eq!(limit.nout(), u64::from(out));
     }
 
     /// The deepest path pf accepts goes on a stack of the kernel's size, with a handle of its

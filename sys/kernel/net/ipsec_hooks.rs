@@ -47,7 +47,13 @@ use core::any::Any;
 use hal::bridges::AlreadyRegistered;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
-use sysdefs::netinet::ip_ipsp::{IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE};
+use sysdefs::netinet::ip_ipsp::{
+    IPSEC_AUTH_HMAC_SHA1, IPSEC_COMP_DEFLATE, IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT,
+    IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES, IPSEC_DEFAULT_EXP_FIRST_USE,
+    IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE, IPSEC_DEFAULT_PFS,
+    IPSEC_DEFAULT_SOFT_ALLOCATIONS, IPSEC_DEFAULT_SOFT_BYTES, IPSEC_DEFAULT_SOFT_FIRST_USE,
+    IPSEC_DEFAULT_SOFT_TIMEOUT, IPSEC_ENC_AES,
+};
 
 use crate::assert::kpanic;
 use crate::net::if_var::{IfaddrRef, Netstack};
@@ -316,6 +322,69 @@ pub static IPSEC_KEEP_INVALID: core::sync::atomic::AtomicI32 =
 /// `ip_spd`).
 pub static IPSEC_EXPIRE_ACQUIRE: core::sync::atomic::AtomicI32 =
     core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
+
+// The rest of `ipsec_input.c`'s variables, which PF_KEY's proposals (`pfkeyv2_acquire`) and the
+// sysctls of the kernel's `ipsec_input` read and `bsd`'s copies re-export until N8.7 (N8.6c2b).
+
+/// \[a\] `encdebug`: IPsec's messages, of a kernel with `option ENCDEBUG` only
+/// (`net.inet.ip.encdebug`).
+pub static ENCDEBUG: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy (`net.inet.ip.ipsec-pfs`).
+pub static IPSEC_REQUIRE_PFS: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_PFS);
+
+/// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation
+/// (`net.inet.ip.ipsec-soft-allocs`).
+pub static IPSEC_SOFT_ALLOCATIONS: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
+
+/// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires
+/// (`net.inet.ip.ipsec-allocs`).
+pub static IPSEC_EXP_ALLOCATIONS: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
+
+/// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation (`net.inet.ip.ipsec-soft-bytes`).
+pub static IPSEC_SOFT_BYTES: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
+
+/// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires (`net.inet.ip.ipsec-bytes`).
+pub static IPSEC_EXP_BYTES: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
+
+/// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation
+/// (`net.inet.ip.ipsec-soft-timeout`).
+pub static IPSEC_SOFT_TIMEOUT: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
+
+/// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires (`net.inet.ip.ipsec-timeout`).
+pub static IPSEC_EXP_TIMEOUT: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);
+
+/// \[a\] `ipsec_soft_first_use`: seconds between 1st asso & renego
+/// (`net.inet.ip.ipsec-soft-firstuse`).
+pub static IPSEC_SOFT_FIRST_USE: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
+
+/// \[a\] `ipsec_exp_first_use`: seconds between 1st asso & expire
+/// (`net.inet.ip.ipsec-firstuse`).
+pub static IPSEC_EXP_FIRST_USE: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
+
+/// \[a\] `ipsec_def_enc`: the cipher proposed, an `IPSEC_ENC_*`
+/// (`net.inet.ip.ipsec-enc-alg`, by name).
+pub static IPSEC_DEF_ENC: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_ENC_AES);
+
+/// \[a\] `ipsec_def_auth`: the authenticator proposed, an `IPSEC_AUTH_*`
+/// (`net.inet.ip.ipsec-auth-alg`, by name).
+pub static IPSEC_DEF_AUTH: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_AUTH_HMAC_SHA1);
+
+/// \[a\] `ipsec_def_comp`: the compressor proposed, an `IPSEC_COMP_*`
+/// (`net.inet.ip.ipsec-comp-alg`, by name).
+pub static IPSEC_DEF_COMP: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(IPSEC_COMP_DEFLATE);
 
 /// The one [`TdbKey`], given to the legs' registrant.
 static TDB_KEY: TdbKey = TdbKey(());

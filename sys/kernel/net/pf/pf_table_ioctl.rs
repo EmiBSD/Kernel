@@ -403,7 +403,12 @@ fn pfr_add_kentries(
                 _ if twice => PFR_FB_DUPLICATE,
                 None => PFR_FB_ADDED,
                 Some(p) if p.is_not() != ke.is_not() => PFR_FB_CONFLICT,
-                Some(_) => PFR_FB_NONE,
+                Some(p) => {
+                    if !dummy(flags) {
+                        p.set_named();
+                    }
+                    PFR_FB_NONE
+                }
             });
             if !new {
                 continue;
@@ -629,6 +634,9 @@ fn pfr_set_step(
             Some(p) if p.is_marked() => PFR_FB_DUPLICATE,
             Some(p) => {
                 p.set_mark(true);
+                if !dummy(flags) {
+                    p.set_named();
+                }
                 if u8::from(p.is_not()) == ad.pfra_not {
                     PFR_FB_NONE
                 } else {
@@ -1546,6 +1554,7 @@ fn pfr_merge_ktable(w: &mut PfWrite, kt: &PfrKtable, shadow: &PfrKtable, tzero: 
                 changeq.push(&mut **w, &q);
             }
             q.set_mark(true);
+            q.set_named();
             garbageq.push(&mut **w, &p);
         } else {
             p.pfrke_tzero.set(tzero);
@@ -2002,8 +2011,9 @@ mod tests {
     use crate::net::pf::pf_if::pfi_kif_find;
     use crate::net::pf::pf_ruleset::pf_find_anchor;
     use crate::net::pf::pf_table::{
-        PFR_KENTRY_PL, pfr_insert_kentry, pfr_kentry_byaddr, pfr_ktable_select_active,
-        pfr_match_addr, pfr_remove_kentry, pfr_update_stats,
+        PFR_KENTRY_PL, pfr_insert_kentry, pfr_insert_limiter_kentry, pfr_kentry_byaddr,
+        pfr_ktable_select_active, pfr_match_addr, pfr_remove_kentry, pfr_remove_limiter_kentry,
+        pfr_update_stats,
     };
     use crate::net::pf::pfvar::{PF_ANCHORS, PFR_KTABLE_PL};
     use crate::testutil::MEMORY;
@@ -2467,6 +2477,28 @@ mod tests {
         assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
     }
 
+    /// Decision 68 (`docs/OPENBSD_BUGS.md` 830): an address a rule set's own table names is no
+    /// more the source limiters' to take out; one it does not name goes with the load.
+    #[test]
+    fn a_loaded_table_s_address_is_not_the_limiters() {
+        let _g = setup();
+        let kt = made_table("ov", PFR_TFLAG_PERSIST);
+        let (trs, mine) = (table("", "", 0), addr4([10, 0, 0, 0], 24, false));
+        locked(|w| {
+            for net in [16, 24] {
+                pfr_insert_limiter_kentry(&kt, AF_INET, &mine.pfra_u, net, 0).unwrap();
+            }
+            let ticket = pfr_ina_begin(w, &trs, 0).unwrap().0.unwrap();
+            let ov = table("ov", "", PFR_TFLAG_PERSIST);
+            define(w, ov, &[mine], ticket, PFR_FLAG_ADDRSTOO).unwrap();
+            pfr_ina_commit(w, &trs, ticket, 0).unwrap();
+            assert_eq!(cnt(&kt), 1);
+            pfr_remove_limiter_kentry(w, &kt, AF_INET, &mine.pfra_u, 24);
+            assert_eq!(cnt(&kt), 1);
+        });
+        assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
+    }
+
     #[test]
     fn validate_and_fix() {
         let _g = setup();
@@ -2825,10 +2857,11 @@ mod tests {
     /// and one whose kind the flags contradict has none.
     #[test]
     fn an_array_is_read_and_written_inside_its_bounds() {
+        let _g = setup();
+        // After pf's turn, as every pf test that needs the memory takes them.
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _g = setup();
         let ad = addr4([1, 2, 3, 4], 32, false);
         let user = PFR_FLAG_USERIOCTL;
         let mut v = [ad; 2];
@@ -2862,10 +2895,11 @@ mod tests {
     /// count alone when there is not, and the fault of an element.
     #[test]
     fn addresses_reach_a_process_when_they_fit() {
+        let _g = setup();
+        // After pf's turn, as every pf test that needs the memory takes them.
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _g = setup();
         let kt = made_table("get", 0);
         let mut t = table("get", "", 0);
         let v = [

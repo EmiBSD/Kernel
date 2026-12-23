@@ -1680,9 +1680,13 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # `raid` lines: a, b, d, e), then creates one volume per discipline: RAID 0, 1, 5, concat,
 # RAID 1C and CRYPTO with bioctl(8) (the last two keyed from a root-owned passphrase file with
 # `-p`), and RAID 6 with our own sr6create (tools/sr6create: bioctl refuses `-c 6`,
-# "unsupported RAID level"); it puts an ffs on each and writes a file naming it. Boot 2
+# "unsupported RAID level"); it puts an ffs on each and writes a file naming it. Then the
+# CRYPTO volume's passphrase is changed (`bioctl -P`, N8.3; with `-p` the old and the new one
+# are the same file's, so the KDF's salt, the mask key and the masked keys on the disk change
+# and boot 2 unlocks the volume with what the change wrote). Boot 2
 # reuses the disks: the kernel assembles the five unencrypted volumes at boot
-# (sr_boot_assembly), `-p` unlocks the two encrypted ones, every file reads back, and the
+# (sr_boot_assembly); a wrong passphrase is refused and makes no volume (`wrong-0`: `v CRYPTO`
+# finds none, N8.3); `-p` unlocks the two encrypted ones, every file reads back, and the
 # first volume's sensor reads online (`hw.sensors.softraid0.drive0`). Boot 3 runs with sd3
 # missing (`--disks 3`): the RAID 1 volume (sd2a, sd3a) and the RAID 6 volume (sd0d..sd3d)
 # are assembled degraded and their files still read; no chunk may come up under another
@@ -1692,7 +1696,8 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # read back (`wr`, not `r`: ksh(1) predefines `r` as an alias of `fc -s`, so `r() {..}` is a
 # syntax error and a bare `r` runs the previous command again). Then sd2a, the RAID 1's other
 # chunk, is taken offline (`bioctl -O`) and the file read once more, from sd0e alone, so the
-# rebuild's copy is what is read. `v LEVEL` prints the sd unit
+# rebuild's copy is what is read. Last (N8.3) the RAID 1C volume is unlocked from sd2e, the one
+# chunk left of its two: degraded, and its file still reads. `v LEVEL` prints the sd unit
 # and status of the volume of that level (bioctl's volume line: name and number, status,
 # size, unit, level, then a rebuild's percentage or the cache mode). The volumes' sd units differ per arch
 # (arm64's boot disk is a vioblk too: sd4), so the scripts find them in `hw.disknames`. The
@@ -1719,7 +1724,8 @@ smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") 
 
 # `smoke-softraid`'s three boots. `sr_pass` writes the passphrase file (the ramdisk root is
 # rebuilt every boot); `sr_cat` mounts every disk's `a` partition read-only and prints its
-# file (the RAID chunks and arm64's FAT boot disk do not mount, silently). `sr_mk` defines
+# file (the RAID chunks and arm64's FAT boot disk do not mount, silently); `sr_v` defines
+# `v LEVEL` (above) for boots 2 and 3. `sr_mk` defines
 # `mk name bioctl-args...`: create the volume, label it, newfs, write m10f.txt; `m6` is the
 # same through sr6create, for RAID 6 on the four `d` partitions. `f` zeroes the volume's first
 # megabyte first, as bioctl(8) and softraid(4) say to: a new CRYPTO or RAID 1C volume reads as
@@ -1735,6 +1741,7 @@ sr_pass := "--send-after '# ' --send 'print emibsd-m10f-passphrase >/etc/m10f.pa
     "--send-after '# ' --send 'chmod 600 /etc/m10f.pass && echo pass-$((40+2))\\n' "
 sr_cat := "--send-after '# ' --send 'c() { mount -r /dev/$1a /mnt 2>/dev/null && echo \"$1: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
     "--send-after '# ' --send 'sr_cat() { IFS=,; for e in $(sysctl -n hw.disknames); do c ${e%%:*}; done; IFS=\" \"; echo cat-done-$((40+2)); }\\n' "
+sr_v := "--send-after '# ' --send 'v() { bioctl softraid0 | while read a b c d e f g; do [ \"$f\" = $1 ] && echo $e $c; done; }\\n' "
 sr_mk := "--send-after '# ' --send 'h() { echo m10f-$1-$((40+2)) >/mnt/m10f.txt && umount /mnt; }\\n' " + \
     "--send-after '# ' --send 'g() { newfs -q $1a && mount /dev/$1a /mnt && h $2 && echo made-$2-$((40+2)); }\\n' " + \
     "--send-after '# ' --send 'f() { dd if=/dev/zero of=/dev/r$1c bs=1m count=1 2>/dev/null && fdisk -iy -f /dev/r$1c $1 >/dev/null && disklabel -w -A $1 && g $1 $2; }\\n' " + \
@@ -1752,7 +1759,8 @@ softraid_make := disk_login + " " + sr_pass + \
     "--send-after 'made-concat-42' --send 'm6 -l /dev/sd0d,/dev/sd1d,/dev/sd2d,/dev/sd3d\\n' " + \
     "--send-after 'made-raid6-42' --send 'mk raid1c -c 1C -r 16 -p /etc/m10f.pass -l /dev/sd2e,/dev/sd3e\\n' " + \
     "--send-after 'made-raid1c-42' --send 'mk crypto -c C -r 16 -p /etc/m10f.pass -l /dev/sd3b\\n' " + \
-    "--send-after 'made-crypto-42' --send 'bioctl softraid0; echo bioctl-$((40+2))\\n' " + \
+    "--send-after 'made-crypto-42' --send 'bioctl -P -r 16 -p /etc/m10f.pass ${o##* } && echo rekey-$((40+2))\\n' " + \
+    "--send-after 'rekey-42' --send 'bioctl softraid0; echo bioctl-$((40+2))\\n' " + \
     sr_keydisk + \
     "--expect 'sd3 at scsibus3 targ 0 lun 0: <VirtIO, Block Device, >' --expect 'softraid0 at root' " + \
     "--expect 'pass-42' --expect 'labels-42' --expect '  a:            28672' --expect 'RAID' " + \
@@ -1761,7 +1769,7 @@ softraid_make := disk_login + " " + sr_pass + \
     "--expect 'softraid0: CONCAT volume attached as sd' " + \
     "--expect 'softraid0: RAID 1C volume attached as sd' --expect 'softraid0: CRYPTO volume attached as sd' " + \
     "--expect 'made-raid0-42' --expect 'made-raid1-42' --expect 'made-raid5-42' --expect 'made-raid6-42' --expect 'made-concat-42' " + \
-    "--expect 'made-raid1c-42' --expect 'made-crypto-42' --expect 'bioctl-42' " + \
+    "--expect 'made-raid1c-42' --expect 'made-crypto-42' --expect 'rekey-42' --expect 'bioctl-42' " + \
     "--reject 'label-fail0ed-' --reject 'disklabels not read: '"
 # N8.0b: boot 1 ends with a CRYPTO volume keyed by a key disk (bioctl(8) `-k`, softraid(4)
 # "key disk"), on two vnd(4) disks over files in a tmpfs(5), so nothing of it survives into
@@ -1778,20 +1786,23 @@ sr_keydisk := "--send-after 'bioctl-42' --send 'mkdir /kd; mount_tmpfs tmpfs /kd
     "--send-after 'kd-det-42' --send 'o=$(bioctl -c C -k /dev/vnd0a -l /dev/vnd1a softraid0) && echo \"$o\"; s=${o##* }\\n' " + \
     "--send-after '# ' --send 'mount -r /dev/${s}a /mnt && echo \"kd: $(cat /mnt/m10f.txt)\" && umount /mnt\\n' " + \
     "--expect 'kd-disks-42' --expect 'made-keydisk-42' --expect 'kd-det-42' --expect 'kd: m10f-keydisk-42' "
-softraid_check := disk_login + " " + sr_pass + sr_cat + \
+softraid_check := disk_login + " " + sr_pass + sr_cat + sr_v + \
     "--send-after '# ' --send 'bioctl softraid0; sr_cat\\n' " + \
-    "--send-after 'cat-done-42' --send 'bioctl -c 1C -p /etc/m10f.pass -l /dev/sd2e,/dev/sd3e softraid0\\n' " + \
+    "--send-after 'cat-done-42' --send 'umask 077; print not-the-passphrase >/etc/no.pass\\n' " + \
+    "--send-after '# ' --send 'bioctl -c C -p /etc/no.pass -l /dev/sd3b softraid0\\n' " + \
+    "--send-after '# ' --send 'set -- $(v CRYPTO); echo wrong-$#-$((40+2))\\n' " + \
+    "--send-after 'wrong-0-42' --send 'bioctl -c 1C -p /etc/m10f.pass -l /dev/sd2e,/dev/sd3e softraid0\\n' " + \
     "--send-after '# ' --send 'bioctl -c C -p /etc/m10f.pass -l /dev/sd3b softraid0\\n' " + \
     "--send-after '# ' --send 'sr_cat; echo unlocked-$((40+2))\\n' " + \
     "--send-after 'unlocked-42' --send 'sysctl hw.sensors.softraid0\\n' " + \
     "--expect ': m10f-raid0-42' --expect ': m10f-raid1-42' --expect ': m10f-raid5-42' " + \
     "--expect ': m10f-raid6-42' --expect ': m10f-concat-42' --expect ': m10f-raid1c-42' --expect ': m10f-crypto-42' " + \
     "--expect 'softraid0: RAID 1C volume attached as sd' --expect 'softraid0: CRYPTO volume attached as sd' " + \
+    "--expect 'softraid0: incorrect key or passphrase' --expect 'wrong-0-42' " + \
     "--expect 'unlocked-42' --expect 'hw.sensors.softraid0.drive0=online'"
-softraid_degraded := disk_login + " --timeout 300 " + sr_cat + \
+softraid_degraded := disk_login + " --timeout 300 " + sr_pass + sr_cat + sr_v + \
     "--send-after '# ' --send 'bioctl softraid0; sr_cat\\n' " + \
-    "--send-after 'cat-done-42' --send 'v() { bioctl softraid0 | while read a b c d e f g; do [ \"$f\" = $1 ] && echo $e $c; done; }\\n' " + \
-    "--send-after '# ' --send 'c2() { mount -r /dev/$1a /mnt && echo \"$2: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
+    "--send-after 'cat-done-42' --send 'c2() { mount -r /dev/$1a /mnt && echo \"$2: $(cat /mnt/m10f.txt)\" && umount /mnt; }\\n' " + \
     "--send-after '# ' --send 'w1() { set -- $(v RAID1); [ \"$2\" = Online ]; }\\n' " + \
     "--send-after '# ' --send 'wr() { i=0; until w1 || [ $i -ge 200 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
     "--send-after '# ' --send 'set -- $(v CONCAT); bioctl -d $1 && echo del-$((40+2))\\n' " + \
@@ -1799,9 +1810,13 @@ softraid_degraded := disk_login + " --timeout 300 " + sr_cat + \
     "--send-after 'rb-42' --send 'wr; set -- $(v RAID1); echo r1-$2-$((40+2)); c2 $1 rebuilt\\n' " + \
     "--send-after 'rebuilt: m10f-raid1-42' --send 'set -- $(v RAID1); bioctl -O /dev/sd2a $1 && echo off-$((40+2))\\n' " + \
     "--send-after 'off-42' --send 'set -- $(v RAID1); c2 $1 sd0e-alone\\n' " + \
+    "--send-after 'sd0e-alone: m10f-raid1-42' --send 'bioctl -c 1C -p /etc/m10f.pass -l /dev/sd2e softraid0\\n' " + \
+    "--send-after '# ' --send 'set -- $(v RAID1C); echo 1c-$2-$((40+2)); c2 $1 1c-alone\\n' " + \
     "--expect 'trying to bring up' --expect 'Degraded' --expect ': m10f-raid1-42' --expect ': m10f-raid6-42' --expect 'cat-done-42' " + \
     "--expect 'del-42' --expect 'rb-42' --expect 'r1-Online-42' --expect 'rebuilt: m10f-raid1-42' " + \
     "--expect 'off-42' --expect 'sd0e-alone: m10f-raid1-42' " + \
+    "--expect 'softraid0: RAID 1C volume attached as sd' " + \
+    "--expect '1c-Degraded-42' --expect '1c-alone: m10f-raid1c-42' " + \
     "--reject 'roaming device'"
 
 # M9+: IPv6 between the two VMs of `smoke-link` (option INET6, sys/netinet6). Bringing lo0

@@ -77,6 +77,9 @@ crate::test_proc_glue!(TestGlue, TestFiles, {
     fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
         USER_VM.with(core::cell::Cell::get)
     }
+    fn log(level: i32, args: core::fmt::Arguments<'_>) {
+        LOG.with(|l| l.borrow_mut().push((level, std::format!("{args}"))));
+    }
 });
 
 /// What a node is: a directory, a regular file or a socket.
@@ -232,6 +235,17 @@ std::thread_local! {
     static DENY_MODE: core::cell::Cell<i32> = const { core::cell::Cell::new(0) };
     /// The nodes' contents ([`set_contents`]); a node without an entry reads as 'x' bytes.
     static CONTENTS: RefCell<Vec<(usize, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// The mode, the owner and the link count of the nodes that have their own
+    /// ([`set_node_attr`]); the others answer [`ATTR`]'s.
+    static NODE_ATTR: RefCell<Vec<(usize, (Mode, Uid, u32))>> = const { RefCell::new(Vec::new()) };
+    /// Whether this thread's file system keeps what is written ([`keep_files`]).
+    static KEEP: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The size no file of this thread's grows past, and the error of the write that would
+    /// ([`set_file_end`]).
+    static FILE_END: core::cell::Cell<(usize, Option<Errno>)> =
+        const { core::cell::Cell::new((usize::MAX, None)) };
+    /// What the glue's `log` was given on this thread ([`take_log`]).
+    static LOG: RefCell<Vec<(i32, std::string::String)>> = const { RefCell::new(Vec::new()) };
     /// The address space of the thread's test threads ([`set_user_vmspace`]).
     static USER_VM: core::cell::Cell<Option<&'static crate::vm::map::Vmspace>> =
         const { core::cell::Cell::new(None) };
@@ -463,6 +477,59 @@ pub fn set_contents(idx: usize, bytes: &[u8]) {
         c.retain(|(i, _)| *i != idx);
         c.push((idx, bytes.to_vec()));
     });
+}
+
+/// What node `idx` holds ([`set_contents`], or a write under [`keep_files`]).
+pub fn contents(idx: usize) -> Option<Vec<u8>> {
+    contents_at(idx, 0, usize::MAX)
+}
+
+/// This thread's file system keeps its files from now on, until the next [`setup`]: a new one
+/// is empty and its creator's, with the mode it was created with, a write puts its bytes in
+/// it, and `VOP_SETATTR` cuts it to a size.
+pub fn keep_files() {
+    KEEP.with(|k| k.set(true));
+}
+
+/// Node `idx` has the mode `mode`, the owner `uid` and `nlink` names from now on.
+pub fn set_node_attr(idx: usize, mode: Mode, uid: Uid, nlink: u32) {
+    NODE_ATTR.with(|a| {
+        let mut a = a.borrow_mut();
+        a.retain(|(i, _)| *i != idx);
+        a.push((idx, (mode, uid, nlink)));
+    });
+}
+
+/// The mode, the owner and the link count of node `idx`.
+pub fn node_attr(idx: usize) -> (Mode, Uid, u32) {
+    let own = NODE_ATTR.with(|a| a.borrow().iter().find(|(i, _)| *i == idx).map(|e| e.1));
+    own.unwrap_or_else(|| {
+        let (mode, uid) = ATTR.with(core::cell::Cell::get);
+        (mode, uid, 1)
+    })
+}
+
+/// Under [`keep_files`], no file grows past `end` bytes: the write that would is `error`
+/// with nothing written, or stops there without an error (`None`).
+pub fn set_file_end(end: usize, error: Option<Errno>) {
+    FILE_END.with(|e| e.set((end, error)));
+}
+
+/// The lines the glue's `log(9)` was given on this thread since the last call, each with its
+/// level.
+pub fn take_log() -> Vec<(i32, std::string::String)> {
+    LOG.with(|l| core::mem::take(&mut *l.borrow_mut()))
+}
+
+/// Puts `bytes` at `off` of node `idx`, zeros before them where the file ended sooner.
+fn keep_bytes(idx: usize, off: usize, bytes: &[u8]) {
+    let mut all = contents(idx).unwrap_or_default();
+    let end = off + bytes.len();
+    if all.len() < end {
+        all.resize(end, 0);
+    }
+    all[off..end].copy_from_slice(bytes);
+    set_contents(idx, &all);
 }
 
 /// At most `len` bytes of node `idx`'s contents from `off` on, none past their end; `None`
@@ -739,13 +806,13 @@ impl Vnops<TestGlue> for TestVops {
         _cred: Cred<'_>,
         _p: &Thread<TestGlue>,
     ) -> Result<(), Errno> {
-        let (mode, uid) = ATTR.with(core::cell::Cell::get);
+        let (mode, uid, nlink) = node_attr(node_of(vp).map_or(usize::MAX, |n| n.idx));
         vap.va_type = vp.vtype();
         vap.va_size = 512;
         vap.va_mode = mode;
         vap.va_uid = uid;
         vap.va_gen = 7;
-        vap.va_nlink = 1;
+        vap.va_nlink = nlink;
         vap.va_fsid = 99;
         vap.va_fileid = 100 + node_of(vp).map_or(0, |n| n.idx as u64);
         vap.va_blocksize = 512;
@@ -803,6 +870,14 @@ impl Vnops<TestGlue> for TestVops {
         note_op("setattr", vp, cred, Some(*vap));
         SETATTRS.fetch_add(1, Ordering::SeqCst);
         LAST_SETATTR.with(|c| c.set(Some(*vap)));
+        if KEEP.with(core::cell::Cell::get)
+            && vap.va_size != super::vnode::VNOVAL as u64
+            && let Some(n) = node_of(vp)
+        {
+            let mut all = contents(n.idx).unwrap_or_default();
+            all.resize(vap.va_size as usize, 0);
+            set_contents(n.idx, &all);
+        }
         Ok(())
     }
     fn abortop(
@@ -859,16 +934,29 @@ impl Vnops<TestGlue> for TestVops {
     }
     fn write(
         &self,
-        _vp: &'static Vnode<TestGlue>,
+        vp: &'static Vnode<TestGlue>,
         uio: &mut Uio<'_, TestGlue>,
         ioflag: i32,
         _cred: Cred<'_>,
     ) -> Result<(), Errno> {
-        // The bytes go nowhere; the call is recorded (`last_write`).
-        let n = uio.uio_resid;
+        // The bytes go nowhere but under `keep_files`; the call is recorded (`last_write`).
+        let mut n = uio.uio_resid;
         LAST_WRITE.with(|w| w.set(Some((n, ioflag))));
+        let kept = node_of(vp).filter(|_| KEEP.with(core::cell::Cell::get));
+        let off = uio.uio_offset as usize;
+        let (end, error) = FILE_END.with(core::cell::Cell::get);
+        if kept.is_some() && off + n > end {
+            if let Some(e) = error {
+                return Err(e);
+            }
+            n = end.saturating_sub(off);
+        }
         let mut buf = std::vec![0u8; n];
-        <TestFiles as crate::file::FileGlue>::uiomove(&mut buf, uio)
+        <TestFiles as crate::file::FileGlue>::uiomove(&mut buf, uio)?;
+        if let Some(node) = kept {
+            keep_bytes(node.idx, off, &buf);
+        }
+        Ok(())
     }
     fn fsync(
         &self,
@@ -930,7 +1018,15 @@ impl Vnops<TestGlue> for TestVops {
         } else {
             Kind::Reg
         };
-        *vpp = Some(make_node(dvp, cnp.name(), kind, None)?);
+        let vp = make_node(dvp, cnp.name(), kind, None)?;
+        if KEEP.with(core::cell::Cell::get)
+            && let Some(n) = node_of(vp)
+        {
+            let uid = cnp.cn_cred.ucred().map_or(0, |c| c.cr_uid.get());
+            set_node_attr(n.idx, vap.va_mode, uid, 1);
+            set_contents(n.idx, &[]);
+        }
+        *vpp = Some(vp);
         Ok(())
     }
     /// `ufs_mknod`: a node of `vap`'s type, the attributes recorded ([`last_mknod`]); no
@@ -1609,6 +1705,10 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     DENY_ACCESS.with(|d| d.set(false));
     DENY_MODE.with(|d| d.set(0));
     CONTENTS.with(|c| c.borrow_mut().clear());
+    NODE_ATTR.with(|a| a.borrow_mut().clear());
+    KEEP.with(|k| k.set(false));
+    FILE_END.with(|e| e.set((usize::MAX, None)));
+    LOG.with(|l| l.borrow_mut().clear());
     USER_VM.with(|c| c.set(None));
     TREE.with(|t| {
         *t.borrow_mut() = (0..N)

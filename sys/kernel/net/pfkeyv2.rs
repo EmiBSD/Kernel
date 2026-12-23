@@ -150,12 +150,8 @@
 //!   (`pfkeyv2.c:352`, `:408`; `sys/protosw.h:381`; docs/OPENBSD_BUGS.md row 616). What
 //!   `sosend` frees before it asks the protocol, the part copied in before a fault, is not
 //!   wiped, as in the C.
-//! - `pfkey_init` makes the control blocks' pool alone: the pools of policies and acquires
-//!   are N8.6b2's and `rn_init` has no global here (each radix tree keeps its masks).
-//! - Not here yet, each a visible `unported!`: the messages about SAs (`SADB_GETSPI`,
-//!   `UPDATE`, `ADD`, `DELETE`, `GET`, `FLUSH`, `DUMP`, `X_GRPSPIS`; N8.6d's run B), the ones
-//!   about policies (`SADB_X_ADDFLOW`, `X_DELFLOW`, `X_ASKPOLICY`) and `pfkeyv2_sysctl` (its
-//!   run C). Such a message is answered with `ENOSYS` in `sadb_msg_errno`.
+//! - `pfkey_init` does no `rn_init`, which has no global here (each radix tree keeps its
+//!   masks); it also registers what IPsec calls ([`PfkeyEvents`]), the C's direct calls.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -185,9 +181,9 @@
 //!   the sockets are `sendup_all`, each with its test, and `pfkey_sendup`'s `more` is the copy
 //!   that function makes for each receiver.
 //! - `pfkeyv2_dosend`'s frame is one function and each message type it handles another, which
-//!   changes the [`Reply`] and says how it went; `goto ret` and `goto realret` are the one
-//!   `match` after them. `freeme`, `freeme2` and `freeme3` are one buffer, which the frame
-//!   owns and lends to the handler and the reply.
+//!   changes the [`Reply`] and says how it went (the ones about SAs in `pfkeyv2_sa.rs`);
+//!   `goto ret` and `goto realret` are the one `match` after them. `freeme`, `freeme2` and
+//!   `freeme3` are one buffer, which the frame owns and lends to the handler and the reply.
 //!
 //! The locks an operation takes, against the C's (each a pair of `spl` changes where it is a
 //! mutex):
@@ -219,21 +215,26 @@ use sysdefs::net::pfkeyv2::{
     PF_KEY_V2, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_ACQUIRE, SADB_ADD, SADB_DELETE,
     SADB_DUMP, SADB_EALG_3DESCBC, SADB_EALG_NULL, SADB_EXPIRE, SADB_EXT_MAX,
     SADB_EXT_SUPPORTED_AUTH, SADB_EXT_SUPPORTED_ENCRYPT, SADB_FLUSH, SADB_GET, SADB_GETSPI,
-    SADB_REGISTER, SADB_UPDATE, SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256,
-    SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
-    SADB_X_CALG_DEFLATE, SADB_X_DELFLOW, SADB_X_EALG_AES, SADB_X_EALG_AESCTR, SADB_X_EALG_AESGCM16,
-    SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST, SADB_X_EALG_CHACHA20POLY1305,
-    SADB_X_EXT_SUPPORTED_COMP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAlg, SadbMsg, SadbSupported,
+    SADB_REGISTER, SADB_SATYPE_UNSPEC, SADB_UPDATE, SADB_X_AALG_RIPEMD160HMAC,
+    SADB_X_AALG_SHA2_256, SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_ADDFLOW,
+    SADB_X_ASKPOLICY, SADB_X_CALG_DEFLATE, SADB_X_DELFLOW, SADB_X_EALG_AES, SADB_X_EALG_AESCTR,
+    SADB_X_EALG_AESGCM16, SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST,
+    SADB_X_EALG_CHACHA20POLY1305, SADB_X_EXT_SUPPORTED_COMP, SADB_X_GRPSPIS, SADB_X_PROMISC,
+    SadbAlg, SadbMsg, SadbSupported,
 };
-use sysdefs::net::socket::{PF_KEY, SO_USELOOPBACK, SOCK_RAW};
+use sysdefs::net::socket::{NET_KEY_SADB_DUMP, NET_KEY_SPD_DUMP, PF_KEY, SO_USELOOPBACK, SOCK_RAW};
 
 use super::pfkeyv2_convert::{ExtSink, ExtSizer, ExtWriter, PfkeyBuf, put};
 use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
+use super::pfkeyv2_sa::{
+    SysctlWalk, net_locked, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush,
+    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_sysctl_walker, pfkeyv2_update,
+};
+use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_dump_policies, pfkeyv2_flow};
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
-use crate::base::prf::unported;
 use crate::base::sysctl::SysctlReq;
 use crate::net::domain::{Domain, net};
 use crate::net::mbuf::{
@@ -246,7 +247,9 @@ use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
 };
-use crate::proc::ProcGlue;
+use crate::netinet::ip_ipsp::{KEY_EVENTS, tdb_walk};
+use crate::netinet::ip_spd::spd_init;
+use crate::proc::{ProcGlue, suser};
 
 /// `PFKEYSNDQ`: a socket's send buffer.
 const PFKEYSNDQ: u64 = 8192;
@@ -281,7 +284,7 @@ const AALGS: [SadbAlg; 6] = [
 const CALGS: [SadbAlg; 1] = [alg(SADB_X_CALG_DEFLATE, 0, 0, 0)];
 
 /// `BLF_MAXKEYLEN * 8`: Blowfish's longest key, in bits.
-const BLF_MAXBITS: u16 = ::crypto::cipher::blf::BLF_MAXKEYLEN as u16 * 8;
+pub(super) const BLF_MAXBITS: u16 = ::crypto::cipher::blf::BLF_MAXKEYLEN as u16 * 8;
 
 /// `PFKEY_MSG_MAXSZ`: the longest message a process may write.
 const PFKEY_MSG_MAXSZ: i32 = 4096;
@@ -407,7 +410,7 @@ pub enum Mode<'k, G: ProcGlue> {
 /// not carry and takes what it adds.
 pub struct Reply<'a> {
     /// `headers[0]`: the message header; its length is written when the message is sent.
-    msg: SadbMsg,
+    pub(super) msg: SadbMsg,
     /// `headers[t]`: the whole extension of type `t`.
     ext: [Option<&'a [u8]>; SADB_EXT_MAX + 1],
 }
@@ -538,7 +541,7 @@ fn tables<G: ProcGlue>() -> &'static PfkeyTables<G> {
 
 /// `sadb_msg_len` of a message of `len` bytes, in 8-byte units. A message is a request of at
 /// most `PFKEY_MSG_MAXSZ` bytes and what a handler adds, far below the 512 KB that fit.
-fn msg_len(len: usize) -> u16 {
+pub(super) fn msg_len(len: usize) -> u16 {
     (len / size_of::<u64>()) as u16
 }
 
@@ -569,11 +572,14 @@ fn pfdatatopacket(data: &[u8]) -> Result<MbufBox, Errno> {
     Ok(packet)
 }
 
-/// `pfkey_init()`: the control blocks' pool (a second call, a test's, keeps it).
+/// `pfkey_init()`: the pools of the control blocks, the policies and the acquires, and
+/// `PF_KEY`'s two upcalls for IPsec (a second call, a test's, keeps them).
 pub fn pfkey_init<G: ProcGlue>() {
     let _ = tables::<G>()
         .pool
         .init_recorded(IPL_SOFTNET, PR_WAITOK, "pkpcb");
+    spd_init();
+    let _ = KEY_EVENTS.set(PfkeyEvents::<G>::EVENTS);
 }
 
 /// `pfkeyv2_attach(so, proto, wait)`: a socket opened by root only (`EACCES`, before
@@ -822,13 +828,14 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         });
     }
 
-    // The routing domain an SA or a policy is looked up in is the one the message names (its
-    // first), else the sender's: the arms of runs B and C read it. Both have to exist.
-    if let Some(r) = request.rdomain()
-        && !(rtable_exists(r.sadb_x_rdomain_dom1.into())
-            && rtable_exists(r.sadb_x_rdomain_dom2.into()))
-    {
-        return Err(Errno::EINVAL);
+    // The routing domain an SA or a policy is looked up in: the first one the message names,
+    // else the sender's. Both have to exist.
+    let mut rdomain = kp.kcb_rdomain;
+    if let Some(r) = request.rdomain() {
+        rdomain = r.sadb_x_rdomain_dom1.into();
+        if !(rtable_exists(rdomain) && rtable_exists(r.sadb_x_rdomain_dom2.into())) {
+            return Err(Errno::EINVAL);
+        }
     }
 
     let smsg = request.msg();
@@ -836,19 +843,22 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
     let mut freeme = None;
     let mut reply = Reply::of(&request);
     let handled = match smsg.sadb_msg_type {
-        // N8.6d's run B: the SAs.
-        SADB_GETSPI => Err(unported!("pfkeyv2: SADB_GETSPI")),
-        SADB_UPDATE => Err(unported!("pfkeyv2: SADB_UPDATE")),
-        SADB_ADD => Err(unported!("pfkeyv2: SADB_ADD")),
-        SADB_DELETE => Err(unported!("pfkeyv2: SADB_DELETE")),
-        SADB_GET => Err(unported!("pfkeyv2: SADB_GET")),
-        SADB_FLUSH => Err(unported!("pfkeyv2: SADB_FLUSH")),
-        SADB_DUMP => Err(unported!("pfkeyv2: SADB_DUMP")),
-        SADB_X_GRPSPIS => Err(unported!("pfkeyv2: SADB_X_GRPSPIS")),
-        // Its run C: the policies.
-        SADB_X_ADDFLOW => Err(unported!("pfkeyv2: SADB_X_ADDFLOW")),
-        SADB_X_DELFLOW => Err(unported!("pfkeyv2: SADB_X_DELFLOW")),
-        SADB_X_ASKPOLICY => Err(unported!("pfkeyv2: SADB_X_ASKPOLICY")),
+        SADB_GETSPI => pfkeyv2_getspi(&request, rdomain, &mut reply, &mut freeme),
+        SADB_UPDATE => pfkeyv2_update(&request, rdomain, &mut reply, &mut freeme),
+        SADB_ADD => pfkeyv2_add(&request, rdomain, &mut reply, &mut freeme),
+        SADB_DELETE => pfkeyv2_delete(&request, rdomain),
+        SADB_GET => pfkeyv2_get_sa(&request, rdomain, &mut reply, &mut freeme),
+        SADB_FLUSH => pfkeyv2_flush(smsg.sadb_msg_satype, rdomain),
+        SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &mut reply) {
+            // The SAs were the answer.
+            Ok(()) => return Ok(()),
+            Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
+            Err(e) => Err(e),
+        },
+        SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
+        SADB_X_ADDFLOW => pfkeyv2_flow(&request, rdomain, false, &mut reply, &mut freeme),
+        SADB_X_DELFLOW => pfkeyv2_flow(&request, rdomain, true, &mut reply, &mut freeme),
+        SADB_X_ASKPOLICY => pfkeyv2_askpolicy(&request, &mut reply, &mut freeme),
         SADB_REGISTER => pfkeyv2_register(&kp, smsg.sadb_msg_satype, &mut reply, &mut freeme),
         // Nothing to handle: the message goes to every socket.
         SADB_ACQUIRE | SADB_EXPIRE => Ok(()),
@@ -947,6 +957,55 @@ pub fn pfkeyv2_next_seq() -> (u32, u32) {
     (seq, c.nregistered)
 }
 
+/// `pfkeyv2_sysctl(name, namelen, oldp, oldlenp, new, newlen)`: the dumps of `net.key`, each a
+/// run of whole `PF_KEY` messages: `sadb_dump` the SAs, which only root may read (`EPERM`), with
+/// their keys, and `spd_dump` the policies, which anybody may. `name[1]` is the SA type wanted of
+/// the first (0: any) and `name[2]` the routing table (`ENOENT` for none), else the caller's
+/// own. Without room given the answer is the room it takes; what does not fit is `ENOMEM`, and
+/// `*oldlenp` says how much was written before it, as after any error of the walk.
+pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    if req.newp != 0 {
+        return Err(Errno::EPERM);
+    }
+    let Some(&op) = name.first() else {
+        return Err(Errno::EINVAL);
+    };
+    let mut w = SysctlWalk {
+        w_where: req.oldp,
+        w_len: if req.oldp != 0 { *req.oldlenp } else { 0 },
+        w_satype: name.get(1).map_or(SADB_SATYPE_UNSPEC, |t| *t as u8),
+    };
+    let tableid = if let &[_, _, table] = name {
+        let table = table.cast_unsigned();
+        if !rtable_exists(table) {
+            return Err(Errno::ENOENT);
+        }
+        table
+    } else {
+        currtable::<G>()
+    };
+    let rdomain = rtable_l2(tableid);
+
+    let dumped = match op {
+        NET_KEY_SADB_DUMP => {
+            G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
+            net_locked(|net| {
+                tdb_walk(net, rdomain, |net, tdb, _last| {
+                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
+                })
+            })
+        }
+        NET_KEY_SPD_DUMP => pfkeyv2_dump_policies::<G>(rdomain, &mut w),
+        _ => return Err(Errno::EINVAL),
+    };
+    *req.oldlenp = if req.oldp != 0 {
+        w.w_where - req.oldp
+    } else {
+        w.w_len
+    };
+    dumped
+}
+
 impl<G: ProcGlue> Domain<G> for PfkeyDomain<G> {
     fn family(&self) -> i32 {
         i32::from(PF_KEY)
@@ -982,9 +1041,8 @@ impl<G: ProcGlue> Protocol<G> for PfkeyProto<G> {
     fn has_sysctl(&self) -> bool {
         true
     }
-    /// The dumps of the SAs and of the policies: N8.6d's run C.
-    fn sysctl(&self, _name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        Err(unported!("pfkeyv2_sysctl"))
+    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        pfkeyv2_sysctl::<G>(name, req)
     }
 }
 
@@ -1083,7 +1141,7 @@ pub(crate) mod tests {
     //! and read with `soreceive`; every test ends with the pools, the message buffers and the
     //! two counters as it found them ([`Fix::done`]).
 
-    use std::sync::MutexGuard;
+    use std::sync::{MutexGuard, PoisonError};
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
@@ -1108,8 +1166,11 @@ pub(crate) mod tests {
     use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
     use crate::net::socket::{SoInit, soalloc, soclose, socreate, sofree, soshutdown};
     use crate::net::unix::tests::{G, So, recvc, send};
+    use crate::netinet::ip_ipsp::{TDB_POOL, testipsec};
+    use crate::netinet::ip_spd::{IPSEC_ACQUIRE_POOL, IPSEC_POLICY_POOL};
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
+    use crate::time::timeout;
 
     /// `M_PFKEY`.
     const M_PFKEY: i32 = 74;
@@ -1123,6 +1184,9 @@ pub(crate) mod tests {
         mbufs: (u64, u64),
         /// The bytes of `M_PFKEY` out.
         pfkey: i64,
+        /// The SAs out, the policies and the acquires.
+        tdbs: u64,
+        flows: (u64, u64),
         /// `nregistered`, `npromisc`.
         counts: (u32, u32),
     }
@@ -1136,22 +1200,34 @@ pub(crate) mod tests {
                 pcbs: (tables::<G>().pool.nout(), net::<G>().sockpl.nout()),
                 mbufs: (MBUFPL.nout(), mcl_nout()),
                 pfkey: malloc_out(M_PFKEY),
+                tdbs: TDB_POOL.nout(),
+                flows: (IPSEC_POLICY_POOL.nout(), IPSEC_ACQUIRE_POOL.nout()),
                 counts,
             }
         }
     }
 
     /// The fixture: root's thread, the routing tables 0, 1 and 3 (1 and 3 of domain 1; there
-    /// is no table 2), and what was out at the start.
+    /// is no table 2), no SA and no policy, and what was out at the start. Its locks are taken
+    /// in every test's order: the timeouts', which an SA's lifetimes arm, the memory's, then
+    /// IPsec's (a test that names a pf tag takes that turn after it).
     pub(crate) struct Fix {
-        _g: MutexGuard<'static, ()>,
+        _locks: [MutexGuard<'static, ()>; 3],
         pub(crate) p: &'static Thread<G>,
         held: Held,
     }
 
     impl Fix {
         pub(crate) fn new() -> Fix {
-            let (g, p) = crate::net::unix::tests::setup();
+            // Before the others: it takes the clock's lock, which ND's fixture holds as it
+            // waits for the memory's.
+            testipsec::clock();
+            let wheel = timeout::tests::LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            timeout::startup(100, 10_000, 10_000_000);
+            let (memory, p) = crate::net::unix::tests::setup();
+            let ipsec = testipsec::setup();
             rtable_test_reset();
             crate::net::route::route_init();
             rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
@@ -1163,7 +1239,7 @@ pub(crate) mod tests {
             hal::sync::klock::kernel_unlock();
             pfkey_test_reset::<G>();
             Fix {
-                _g: g,
+                _locks: [ipsec, memory, wheel],
                 p,
                 held: Held::now(),
             }
@@ -1183,7 +1259,7 @@ pub(crate) mod tests {
         }
 
         /// No mbuf and no message buffer is left, the sockets still open.
-        fn no_buffers(&self) {
+        pub(crate) fn no_buffers(&self) {
             let now = Held::now();
             assert_eq!((now.mbufs, now.pfkey), (self.held.mbufs, self.held.pfkey));
         }
@@ -1765,9 +1841,10 @@ pub(crate) mod tests {
             (new(SADB_ACQUIRE).build(), Answer(answer(6, 0, 16))),
             (expire.clone(), Answer(expire.clone())),
             (sa(src(dst(new(SADB_EXPIRE)))).build(), Answer(expire)),
-            // The routing domains a message names: both have to exist, 0, 1 and 3 do.
-            (domains(1, 0), Answer(answer(4, 78, 16))),
-            (domains(0, 3), Answer(answer(4, 78, 16))),
+            // The routing domains a message names: both have to exist, 0, 1 and 3 do (and no
+            // SA is there to delete).
+            (domains(1, 0), Answer(answer(4, 3, 16))),
+            (domains(0, 3), Answer(answer(4, 3, 16))),
             (domains(2, 0), Seen),
             (domains(0, 2), Seen),
             (domains(2, 2), Seen),
@@ -1790,28 +1867,17 @@ pub(crate) mod tests {
             (dst(src(new(SADB_EXPIRE))).build(), Refused),
             (sa(new(SADB_REGISTER)).build(), Refused),
         ];
-        // The messages of runs B and C, each with the extensions it must have.
+        // Each with the extensions it must have: an SA or an acquire that is not there
+        // (`pfkeyv2_sa.rs` and `pfkeyv2_spd.rs` test the rest).
         let mut rng = Rng(0x6d);
-        for ty in [
-            SADB_GETSPI,
-            SADB_UPDATE,
-            SADB_ADD,
-            SADB_DELETE,
-            SADB_GET,
-            SADB_FLUSH,
-            SADB_DUMP,
-            SADB_X_GRPSPIS,
-            SADB_X_ADDFLOW,
-            SADB_X_DELFLOW,
-            SADB_X_ASKPOLICY,
-        ] {
+        for (ty, errno) in [(SADB_UPDATE, 3), (SADB_GET, 3), (SADB_X_ASKPOLICY, 3)] {
             let mut b = new(ty);
             for t in 1..=SADB_EXT_MAX as u16 {
                 if SADB_EXTS_REQUIRED_IN[usize::from(ty)] & 1 << t != 0 {
                     b = valid_ext(&mut rng, b, t, ty, SADB_SATYPE_ESP);
                 }
             }
-            rows.push((b.build(), Answer(answer(ty, 78, 16))));
+            rows.push((b.build(), Answer(answer(ty, errno, 16))));
         }
 
         for (msg, want) in rows {

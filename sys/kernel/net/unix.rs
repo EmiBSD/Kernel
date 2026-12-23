@@ -2850,6 +2850,8 @@ pub(crate) mod tests {
         mbinit(&crate::net::mbuf::tests::TEST_NMBCLUST);
         nmbclust_update(256 * 1024).expect("the limit");
         soinit::<G>();
+        // Before PF_KEY's domain registers the upcalls that IPsec's tests have a double of.
+        crate::netinet::ip_ipsp::testipsec::record_key_events();
         domaininit::<G>(&DOMS);
         unp_init::<G>();
         testutil::set_pledge_fd(None);

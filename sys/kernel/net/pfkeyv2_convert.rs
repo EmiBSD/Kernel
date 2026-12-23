@@ -542,7 +542,7 @@ impl Drop for PfkeyBuf {
 
 /// The socket address of an address extension as a `union sockaddr_union` (the C's
 /// `(union sockaddr_union *)(sadb_address + 1)`): its first bytes, at most the union's.
-fn sunion_of(a: &AddressExt<'_>) -> SockaddrUnion {
+pub(super) fn sunion_of(a: &AddressExt<'_>) -> SockaddrUnion {
     let mut u = SockaddrUnion::new();
     let src = a.sockaddr();
     let n = src.len().min(SIZEOF_SOCKADDR_IN6);
@@ -887,12 +887,17 @@ pub fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
     }))
 }
 
-/// `export_encap(p, encap, type)`: address extension `t` from the source half (for
-/// `SADB_X_EXT_SRC_FLOW` and `SADB_X_EXT_SRC_MASK`) or the destination half of `encap`;
+/// `export_encap(p, encap, type)`: address extension `t` from the source half of `encap`
+/// (`src_half`) or its destination half: `export_flow` tells each half as what it is, the
+/// answer to a `SADB_X_ASKPOLICY` about a flow in the other way round;
 /// `EINVAL` for a `sen_type` neither `SENT_IP4` nor `SENT_IP6`, which the C's size list
 /// refuses before (`pfkeyv2.c:800-814`).
-fn export_encap<S: ExtSink>(s: &mut S, encap: &SockaddrEncap, t: u16) -> Result<(), Errno> {
-    let src_half = t == SADB_X_EXT_SRC_FLOW || t == SADB_X_EXT_SRC_MASK;
+pub(super) fn export_encap<S: ExtSink>(
+    s: &mut S,
+    encap: &SockaddrEncap,
+    t: u16,
+    src_half: bool,
+) -> Result<(), Errno> {
     let hdr = SadbAddress::default();
     match encap.sen_type() {
         SENT_IP4 => {
@@ -963,10 +968,10 @@ pub fn export_flow<S: ExtSink>(
         ..SadbProtocol::default()
     };
     put(s, SADB_X_EXT_PROTOCOL, &p, &[])?;
-    export_encap(s, flow, SADB_X_EXT_SRC_FLOW)?;
-    export_encap(s, flowmask, SADB_X_EXT_SRC_MASK)?;
-    export_encap(s, flow, SADB_X_EXT_DST_FLOW)?;
-    export_encap(s, flowmask, SADB_X_EXT_DST_MASK)
+    export_encap(s, flow, SADB_X_EXT_SRC_FLOW, true)?;
+    export_encap(s, flowmask, SADB_X_EXT_SRC_MASK, true)?;
+    export_encap(s, flow, SADB_X_EXT_DST_FLOW, false)?;
+    export_encap(s, flowmask, SADB_X_EXT_DST_MASK, false)
 }
 
 /// `import_address(sa, sadb_address)`: the extension's socket address copied over `sa`,

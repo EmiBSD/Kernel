@@ -124,9 +124,9 @@
 //!   the C's `child_return` writes them when the child first runs: nothing reads a thread's
 //!   frame before it stopped itself (ptrace's `PT_GETREGS` needs `SSTOP`, a core dump waits
 //!   for each thread to suspend itself, `kern.proc` names no frame), so userland cannot tell
-//!   the two, and the first run calls nothing upward for it. The ports of ptrace and core
-//!   dumps keep that invariant: another thread's registers are read only once it stopped,
-//!   never from a `CTX_FRESH` slot.
+//!   the two, and the first run calls nothing upward for it. Core dumps keep that invariant,
+//!   and ptrace's port will through the same reader: another thread's registers are read
+//!   only once it stopped, never from a `CTX_FRESH` slot (`hal::cpu::thread::read_regs`).
 //! - Decision 56 (E1): a new thread's start returns the exit gate's token
 //!   (`hal::cpu::usertrap::UserExit`) once the kernel ran its AST loop, and
 //!   `hal_proc_trampoline` branches to `hal_user_first_return` (`exception.S`: the restore and
@@ -212,7 +212,7 @@ unsafe extern "C" {
 
 /// The u-area of the thread whose slot is `slot` and the pcb at its bottom
 /// (`p->p_addr->u_pcb`), for `f`; `None` when the slot has no u-area (`p_addr` 0).
-fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) -> R) -> R {
+pub(super) fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) -> R) -> R {
     let addr = slot.addr.load(Ordering::Relaxed);
     let pcb = ptr::with_exposed_provenance::<Pcb>(addr);
     // SAFETY: `p_addr` is 0 or the exposed address of the u-area the slot owns (E4: a
@@ -221,8 +221,9 @@ fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) -> R) -> R {
     // stores another address there), whose bottom is a `struct user` with the pcb first (zero
     // bytes are `Pcb::new()`). It is given back only by `take_uarea`, under the scheduler's
     // lock and for a thread with no live context (E6: none running, none suspended in a
-    // switch); the callers here hold the lock or run the thread (`thread_setup`,
-    // `thread_restart`, the switch's old thread), so the u-area is alive for `f`. A pcb is
+    // switch); the callers hold the lock or run the thread (`thread_setup`,
+    // `thread_restart`, the switch's old thread, `process_machdep.rs`'s `parked_regs`), so the
+    // u-area is alive for `f`. A pcb is
     // only ever shared (`&Pcb`, its members cells written by the thread, its switch and
     // `cpu_fork` before it runs), so this reference aliases no `&mut`; it ends with `f`.
     let pcb = unsafe { pcb.as_ref() };
