@@ -937,7 +937,9 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # rule has it) and af-to; A loads route-to, dup-to and nat-to, then pings, traceroutes (the
 # ICMP errors come back through the nat), pings IPv4 through af-to from IPv6 and connects
 # twice to each limited port (`cnPORT-0`, then `cnPORT-1`). The two VMs wait for each other
-# with one-shot listeners on B (7998, 7999) and A's last line to 7997. B ends with `-s Sources`,
+# with one-shot listeners on B (7998, 7999) that send "ready" (a connection
+# alone proves nothing while B answers every SYN with a cookie) and A's last line to 7997.
+# B ends with `-s Sources`,
 # the overload table, `-si -v` and `-ss`. Part of `smoke`.
 smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
@@ -951,7 +953,7 @@ smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; ifconfig vio1 inet6 fd00:79::1 prefixlen 64\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.89.0.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
-    "--a-send-after '# ' --a-send 'wb(){ rt 120 nc -z -w 1 192.168.77.2 $1 >/dev/null 2>&1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'g(){ nc -w 2 192.168.77.2 $1 </dev/null 2>/dev/null | grep -q ready; }; wb(){ rt 120 g $1; }\\n' " + \
     "--a-send-after '# ' --a-send 'c(){ nc -z -w 3 192.168.77.2 $1 >/dev/null 2>&1; echo cn$1-$?; }\\n' " + \
     "--a-send-after '# ' --a-send 'wb 7998; echo sync-cookie-$((1+1)) | nc -N -w 10 192.168.77.2 7075\\n' " + \
     "--a-send-after '# ' --a-send 'wb 7999; echo phase2-$((2+2))\\n' " + \
@@ -982,9 +984,8 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'echo \"set syncookies always\" >/tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass\" >>/tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass in log on vio1 proto tcp to port 7075\" >>/tmp/c.pf\\n' " + \
-    "--b-send-after '# ' --b-send 'pfctl -e -f /tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -v -c 2 -i pflog0 tcp and port 7075 >/tmp/pl 2>&1 & t=$!\\n' " + \
-    "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; nc -l 7998 </dev/null >/dev/null & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; pfctl -e -f /tmp/c.pf; echo ready | nc -N -l 7998 >/dev/null & wait $l\\n' " + \
     "--b-send-after '# ' --b-send 'cat /tmp/ck; cat /tmp/pl; kill $t 2>/dev/null; pfctl -si -v | grep -i -A3 syncook; pfctl -si -v | grep -q \"syncookies validated  *[1-9]\" && echo cookie-ok-$((6+3))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"table <bad> persist\" >/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"state limiter \\\"t\\\" id 1 limit 1\" >>/tmp/b.pf\\n' " + \
@@ -1006,7 +1007,7 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/b.pf; pfctl -sr\\n' " + \
     "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
-    "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; nc -l 7999 </dev/null >/dev/null & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; echo ready | nc -N -l 7999 >/dev/null & wait $l\\n' " + \
     "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -s Sources\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss\\n'"
 pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
