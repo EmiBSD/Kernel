@@ -5293,6 +5293,14 @@ mod tests {
                                 assert!(ours.is_ok() || !hit, "{what}");
                                 let Ok(a) = ours else { return };
                                 assert!(kt::pfr_kentry_byaddr(kt_, &a, af, false), "{what}");
+                                if hit && a == naddr {
+                                    // The entry is the same, so what it says of itself is too.
+                                    let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
+                                    let lz_kif = lz.nat.kif().map(|k| k.pfik_name);
+                                    assert_eq!(kif, lz_kif, "{what}");
+                                    let run = rule.nat.run.get(&**l);
+                                    assert_eq!(run.weight.get(), lz.nat.weight.get(), "{what}");
+                                }
                                 done.0 |= hit && a != naddr;
                                 done.1 |= fewer;
                                 return;
