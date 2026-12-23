@@ -4761,7 +4761,7 @@ mod tests {
         }
 
         /// What must have been done, each at least once.
-        const DONE: [&str; 45] = [
+        const DONE: [&str; 46] = [
             "add_tables",
             "add_tables, a process's",
             "del_tables",
@@ -4804,6 +4804,7 @@ mod tests {
             "map_addr by weights, another address",
             "map_addr by weights, fewer matches",
             "map_addr past a network",
+            "map_addr by the weights of the root",
             "states_increase",
             "states_decrease",
             "dynaddr_update",
@@ -5265,7 +5266,13 @@ mod tests {
                     let rule = kv::PF_RULE_PL
                         .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
                         .unwrap();
-                    let weights = kt_.pfrkt_refcntcost.load(AtomicOrdering::Relaxed) > 0;
+                    // The kernel's asks the table that the addresses come from, the root of an
+                    // anchor's inactive one; this file the rule's own
+                    // (`docs/OPENBSD_BUGS.md` 959).
+                    let cost =
+                        |kt: &kv::PfrKtable| kt.pfrkt_refcntcost.load(AtomicOrdering::Relaxed) > 0;
+                    let weights = kt::pfr_ktable_select_active(kt_).is_some_and(cost);
+                    let root = weights && !cost(kt_);
                     let bits = if af == AF_INET { 32 } else { 128 };
                     let networks = kt::pfr_ktable_select_active(kt_).is_some_and(|kt| {
                         let of = |a: &PfrAddr| (a.pfra_af, a.pfra_not) == (af, 0);
@@ -5279,6 +5286,7 @@ mod tests {
                         let hit =
                             pf_map_addr(af, lz, &src, &mut naddr, None, sns, &lz.nat, PF_SN_NAT);
                         let (mut done, mut past, mut ended) = ((false, false), false, false);
+                        let mut by_root = false;
                         k(|l| {
                             let what = std::format!("pool {opts}, {af}, turn {turn}");
                             let (sns, sel) = (&mut kl::PfSns::default(), kl::PfPoolSel::Nat);
@@ -5309,6 +5317,7 @@ mod tests {
                                     assert_eq!(run.weight.get(), lz.nat.weight.get(), "{what}");
                                 }
                                 done.0 |= hit && a != naddr;
+                                by_root = root && done.0;
                                 done.1 |= fewer;
                                 return;
                             }
@@ -5328,9 +5337,18 @@ mod tests {
                                 ended = true;
                                 return;
                             }
-                            assert_eq!(ours.ok(), hit.then_some(naddr), "{what}");
-                            let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
-                            assert_eq!(kif, lz.nat.kif().map(|k| k.pfik_name), "{what}");
+                            let other = ours.as_ref().ok().filter(|&&a| hit && a != naddr);
+                            if let Some(a) = other.filter(|_| root && opts == PF_POOL_LEASTSTATES) {
+                                // Another load is the least: the state is this file's again.
+                                assert!(kt::pfr_kentry_byaddr(kt_, a, af, true), "{what}");
+                                kt::pfr_states_decrease(l, kt_, a, af).unwrap();
+                                kt::pfr_states_increase(l, kt_, &naddr, af).unwrap();
+                                by_root = true;
+                            } else {
+                                assert_eq!(ours.ok(), hit.then_some(naddr), "{what}");
+                                let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
+                                assert_eq!(kif, lz.nat.kif().map(|k| k.pfik_name), "{what}");
+                            }
                             let (run, was) = (rule.nat.run.get(&**l), &lz.nat);
                             assert_eq!(run.counter.get(), was.counter.get(), "{what}");
                             assert_eq!(run.tblidx.get(), was.tblidx.get(), "{what}");
@@ -5344,6 +5362,7 @@ mod tests {
                         r.did("map_addr by weights, another address", done.0);
                         r.did("map_addr by weights, fewer matches", done.1);
                         r.did("map_addr past a network", past);
+                        r.did("map_addr by the weights of the root", by_root);
                         // The places of the two are apart from there on.
                         if ended {
                             break;

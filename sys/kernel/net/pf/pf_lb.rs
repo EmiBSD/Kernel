@@ -128,6 +128,10 @@
 //!   where the C goes through its addresses, or round for ever when the table's first entry has
 //!   none to give, with `PF_LOCK` held (774): the addresses are the same, and the table counts
 //!   fewer matches (`pfctl -vvsT`).
+//! - Whether a table has weights is asked of the one the addresses come from, the main
+//!   ruleset's for an anchor's rule whose own is not active (decision 70,
+//!   `docs/OPENBSD_BUGS.md` 959). The C asks the rule's own table, which is empty then, so those
+//!   weights count for nothing.
 //! - `least-states` over weights: an entry whose pool has no weight yet has load 0, the C's
 //!   result on arm64; on amd64 the C divides by it and the kernel stops. The line that names
 //!   the pick of a `random` or `source-hash` pool prints its entry's weight, where the C
@@ -565,7 +569,7 @@ const ONES: PfAddr = PfAddr { addr8: [0xff; 16] };
 
 /// What a pick goes over.
 enum Source<'a> {
-    /// A table, or an interface's addresses.
+    /// A table, or an interface's addresses: the active one, as `pfr_pool_get` goes over it.
     Table(&'a PfrKtable),
     /// An address and a mask.
     Net(PfAddr, PfAddr),
@@ -579,9 +583,14 @@ fn source<'a>(w: &PfWrite, (conf, pool): Pool<'a>, af: SaFamily) -> Result<Sourc
         conf.opts & PF_POOL_TYPEMASK,
         PF_POOL_RANDOM | PF_POOL_SRCHASH | PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES
     );
+    let table = |kt: &'a PfrKtable| {
+        pfr_ktable_select_active(kt)
+            .map(Source::Table)
+            .ok_or(PfNoAddr)
+    };
     match &pool.addr {
-        PfAddrHandle::Tbl(kt) if over_table => Ok(Source::Table(kt)),
-        PfAddrHandle::Dyn(d) if over_table => Ok(Source::Table(&d.pfid_kt)),
+        PfAddrHandle::Tbl(kt) if over_table => table(kt),
+        PfAddrHandle::Dyn(d) if over_table => table(&d.pfid_kt),
         PfAddrHandle::Tbl(_) => Err(PfNoAddr),
         PfAddrHandle::Dyn(d) => {
             let run = d.run.get(&**w);
@@ -686,7 +695,6 @@ fn weighted_next(
     af: SaFamily,
     any: bool,
 ) -> Result<PfAddr, PfNoAddr> {
-    let kt = pfr_ktable_select_active(kt).ok_or(PfNoAddr)?;
     let (common, greatest) = (
         i32::from(kt.pfrkt_gcdweight.get()),
         i32::from(kt.pfrkt_maxweight.get()),
@@ -727,7 +735,6 @@ fn table_entry(
     af: SaFamily,
     index: impl FnOnce(u32) -> Option<i32>,
 ) -> Result<PfAddr, PfNoAddr> {
-    let kt = pfr_ktable_select_active(kt).ok_or(PfNoAddr)?;
     let run = pool.run.get(&**w);
     run.tblidx.set(match kt.pfrkt_cnt.load(Ordering::Relaxed) {
         cnt @ 1.. => index(cnt as u32).ok_or(PfNoAddr)?,
@@ -837,8 +844,9 @@ fn least(
     turn: Option<&mut PfPoolTurn>,
 ) -> Result<Picked, PfNoAddr> {
     let run = pool.run.get(&**w);
+    let weighted = weighted(kt);
     let load = |states: u64| {
-        if !weighted(kt) {
+        if !weighted {
             return states;
         }
         // An entry of an interface alone has no weight and leaves the pool's as it was, 0 until
@@ -904,7 +912,7 @@ fn least(
     Ok(Picked {
         addr: naddr,
         states: Some(states),
-        weight: weighted(kt).then_some(weight),
+        weight: weighted.then_some(weight),
     })
 }
 
@@ -1413,12 +1421,14 @@ mod tests {
     use super::*;
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::pd::testpd::{Rng, ip, mbuf};
-    use crate::net::pf::pf_ruleset::pf_main_ruleset;
+    use crate::net::pf::pf_ruleset::{pf_find_or_create_ruleset, pf_main_ruleset};
     use crate::net::pf::pf_table::pfr_insert_kentry;
     use crate::net::pf::pf_table_ioctl::testtable::{
         self, add_addrs, addr4, cost4, del_tables, locked, made_table, pf4, pf6, table,
     };
-    use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_del_addrs};
+    use crate::net::pf::pf_table_ioctl::{
+        PfrBuf, pfr_attach_table, pfr_del_addrs, pfr_detach_table,
+    };
     use crate::net::pf::pfvar::{
         PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfSnItem, PfiDynaddr, PfrKtableRef,
         pf_rule_link,
@@ -2084,6 +2094,35 @@ mod tests {
                 assert_eq!(pfr_states_increase(w, &kt, &a, AF_INET), Some(states + 1));
             }
         });
+        assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 959: a rule in an anchor shares out the addresses of the main
+    /// ruleset's table by their weights, 1 and 3; the C gives each 20.
+    #[test]
+    fn an_anchor_shares_by_the_weights_of_its_root() {
+        let _t = setup();
+        let t = table("w", "", 0);
+        let kt = made_table("w", 0);
+        let v = [
+            cost4([10, 0, 0, 1], "vio0", 1),
+            cost4([10, 0, 0, 2], "vio0", 3),
+        ];
+        add_addrs(&t, &v).unwrap();
+        // The table of a rule in an anchor that defines none.
+        let own = locked(|w| {
+            let rs = pf_find_or_create_ruleset(w, b"a").unwrap();
+            pfr_attach_table(w, &rs, b"w", PR_WAITOK).unwrap()
+        });
+        assert_eq!(own.pfrkt_flags.get() & PFR_TFLAG_ACTIVE, 0);
+        assert!(PoolArc::ptr_eq(own.pfrkt_root.get().unwrap(), &kt));
+        for opts in [PF_POOL_ROUNDROBIN, PF_POOL_LEASTSTATES] {
+            let r = pool_rule(PfPoolSel::Nat, tbl(&own), opts, [0, 0], |_| {});
+            let got = picks(&r, 40);
+            let share = [1, 2].map(|n| got.iter().filter(|&&g| g == n).count());
+            assert_eq!(share, [10, 30], "{opts}");
+        }
+        locked(|w| pfr_detach_table(w, &own));
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
