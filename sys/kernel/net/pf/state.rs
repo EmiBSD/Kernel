@@ -913,36 +913,61 @@ pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
     Some(first)
 }
 
-/// Whether a new state cannot have the translated key `key`, since an answer by it, which goes
-/// the way `dir`, belongs to another state (`pf_find_state`): one that has the key on the side
-/// such a packet comes to, or, of the answers that come in, one of `af-to` that has it on
-/// either; the C's search asks for the first alone (`docs/OPENBSD_BUGS.md` 958). Or since the
-/// insertion would refuse a state of the interface and the direction `beside`, when it is given.
+/// Whether a new state can have a translated key ([`pf_state_key_free`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PfKeyFree {
+    /// Of any interface asked for.
+    Yes,
+    /// Of one of them, and not of another.
+    Some,
+    /// Of none.
+    No,
+}
+
+/// Whether a new state can have the translated key `key`. It cannot when an answer by it, which
+/// goes the way `dir`, belongs to another state (`pf_find_state`): one that has the key on the
+/// side such a packet comes to, or, of the answers that come in, one of `af-to` that has it on
+/// either; the C's search asks for the first alone (`docs/OPENBSD_BUGS.md` 958). Nor when the
+/// insertion would refuse a state of the direction `way` and of each interface of `kifs`: the
+/// one the state will be of, the two it may be of, or none to ask nothing of the insertion.
 /// Under the state lock held either way (`w`).
-pub fn pf_state_key_taken<W: Witness + ?Sized>(
+pub fn pf_state_key_free<W: Witness + ?Sized>(
     w: &W,
     key: &PfStateKeyCmp,
     dir: u8,
-    beside: Option<(&PfiKif, u8)>,
-) -> bool {
+    kifs: &[&PfiKif],
+    way: u8,
+) -> PfKeyFree {
     PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
     let Some(sk) = PF_STATETBL.find_by(w, |e| key.order(e)) else {
-        return false;
+        return PfKeyFree::Yes;
     };
     let to = if dir == PF_IN {
         PF_SK_WIRE
     } else {
         PF_SK_STACK
     };
-    sk.sk_states.get(w).iter().any(|si| {
+    // A bit for each of `kifs`, those the insertion refuses.
+    let (mut refused, all) = (0u8, (1u8 << kifs.len()) - 1);
+    let taken = sk.sk_states.get(w).iter().any(|si| {
         let sist = &si.si_st;
         let side = |i: usize| sist.key[i].get();
         let afto = side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af);
-        side(to).is_some_and(|k| core::ptr::eq(&raw const **k, sk))
-            || afto && dir == PF_IN
-            || beside.is_some_and(|(kif, dir)| pf_state_key_collides(sist, kif, dir, key.af))
+        side(to).is_some_and(|k| core::ptr::eq(&raw const **k, sk)) || afto && dir == PF_IN || {
+            let kif = |kif: &&PfiKif| pf_state_key_collides(sist, kif, way, key.af);
+            if let Some(i) = kifs.iter().position(kif)
                 && !pf_state_key_reusable(sist, key.proto)
-    })
+            {
+                refused |= 1 << i;
+            }
+            all != 0 && refused == all
+        }
+    });
+    match refused {
+        _ if taken => PfKeyFree::No,
+        0 => PfKeyFree::Yes,
+        _ => PfKeyFree::Some,
+    }
 }
 
 /// `pf_print_state`: a state as pf's debug lines print it.

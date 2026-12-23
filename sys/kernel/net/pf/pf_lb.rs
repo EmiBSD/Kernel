@@ -160,7 +160,7 @@
 //!   to the destination the packet leaves with, by its protocol there (737), which is found
 //!   first, once for each source address tried; the C looks for the untranslated one's. A port
 //!   is taken there when an answer to it belongs to another state, or when the new state could
-//!   not be inserted beside one ([`pf_state_key_taken`]).
+//!   not be inserted beside one ([`pf_state_key_free`]).
 //! - A pool over a table goes to the next entry after the last address there is,
 //!   255.255.255.255 or IPv6's; the C's place goes back to the beginning of the same entry,
 //!   for ever (`docs/OPENBSD_BUGS.md` 969).
@@ -176,9 +176,12 @@
 //!   direction and interface that has it before its own translation (the user, 2026-12-23,
 //!   `docs/OPENBSD_BUGS.md` 992). The C gives it, and drops the packet at the insertion. So it is
 //!   still where the search has no port to choose, under `static-port` and in a protocol
-//!   without ports, and for one port of a `match` rule, which cannot know whether the state will
-//!   be of the interface alone (`if-bound`): with more ports it takes it for one of any. A
-//!   rule that keeps no state asks nothing of the insertion.
+//!   without ports, and for one port of a `match` rule. That rule cannot know whether the state
+//!   will be of the packet's interface alone (`if-bound`) or of any: of more ports it gives one
+//!   that is free for both, or else the first that is free for either, which the insertion may
+//!   still refuse, and none when each is refused for both. There, with a last rule that makes no
+//!   state, the C passes the packet or answers it, and this drops it. Of `af-to` a `match` rule asks the same,
+//!   for one port too. A last rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
 //!   (decision 70, `docs/OPENBSD_BUGS.md` 990): only the entry of an address itself counts
 //!   states, so a network gives none. In the C it looks like the least loaded and ends the pick
@@ -250,12 +253,12 @@ use crate::net::pf::pf_table::{
     pfr_states_decrease, pfr_states_increase,
 };
 use crate::net::pf::pfvar::{
-    PFI_ALL, PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfrKtable, pf_addr_inc,
+    PFI_ALL, PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfiKif, PfrKtable, pf_addr_inc,
     pf_addrcpy, pf_match_addr, pf_poolmask,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfStateRt, PfWrite, TREE_ID, pf_state_read};
 use crate::net::pf::src_node::{pf_find_src_node, pf_insert_src_node, pf_remove_src_node};
-use crate::net::pf::state::{PfHost, PfStateKeyCmp, pf_far_rdomain, pf_state_key_taken};
+use crate::net::pf::state::{PfHost, PfKeyFree, PfStateKeyCmp, pf_far_rdomain, pf_state_key_free};
 use crate::netinet::in_::in_mask2len;
 use crate::netinet::in_pcb::in_baddynamic;
 use crate::netinet::inet_nat64::{inet_nat46, inet_nat64};
@@ -1082,9 +1085,9 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
 /// the routing domain `rdomain`, network order: from one at random up, then from there down. The
 /// packet's own port, if it is free, without a range. A state has a port when an answer from
 /// `far` would reach it, or when the insertion of the packet's state would find it in the way
-/// ([`pf_state_key_taken`]). [`PfNoAddr`] when no
-/// address can have a port of the range, since dynamic use may take none of them
-/// (`in_baddynamic`).
+/// ([`pf_state_key_free`]); a port that only one of the two states a `match` rule's packet may get
+/// can have is the last choice. [`PfNoAddr`] when no address can have a port of the range, since
+/// dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
     r: &PfRule,
@@ -1115,46 +1118,63 @@ fn free_port(
     pf_addrcpy(&mut key.addr[dst], &far.addr, key.af);
     pf_addrcpy(&mut key.addr[src], naddr, key.af);
     key.port[dst] = far.port;
-    // The interface that the state will be of, if `r` makes it.
-    let bound = r.wire.rule_flag & PFRULE_IFBOUND != 0;
-    let kif = if bound {
-        pd.kif
-    } else {
-        PFI_ALL.get().map(|all| &**all)
-    };
     // `nat-to` asks the insertion to choose among ports (`docs/OPENBSD_BUGS.md` 992). It leaves
-    // the packet's own port to it, and one port of a `match` rule: the state is a later rule's,
-    // which may bind it where this one does not, so the answer could be wrong and the last. A
-    // rule that keeps no state inserts none.
-    let inserts = |(low, high)| match r.wire.action {
-        PF_MATCH => low != high,
-        _ => r.wire.keep_state != 0,
+    // the packet's own port to it, and one port of a `match` rule. A rule that keeps no state
+    // inserts none.
+    let by_match = r.wire.action == PF_MATCH;
+    let inserts = |(low, high)| {
+        if by_match {
+            low != high
+        } else {
+            r.wire.keep_state != 0
+        }
     };
-    let asks = afto || ports.is_some_and(inserts);
-    let beside = kif.filter(|_| asks).map(|kif| (kif, pd.dir));
+    // The interface that the state will be of. After a `match` rule it is a later one's, which
+    // alone says which of the two.
+    let (one, two);
+    let kifs: &[&PfiKif] = match (pd.kif, PFI_ALL.get()) {
+        _ if !afto && !ports.is_some_and(inserts) => &[],
+        (Some(own), Some(all)) if by_match => {
+            two = [own, &**all];
+            &two
+        }
+        (own, all) => {
+            let bound = r.wire.rule_flag & PFRULE_IFBOUND != 0;
+            one = if bound { own } else { all.map(|all| &**all) };
+            one.as_slice()
+        }
+    };
     // Once for all the ports: `PF_LOCK` keeps every state where it is meanwhile.
     let states = pf_state_read();
     let mut free = |port: u16| {
         key.port[src] = port;
         let ([a, b], [ap, bp]) = (&key.addr, key.port);
         key.hash = pf_pkt_hash(key.af, key.proto, a, b, ap, bp);
-        !pf_state_key_taken(&*states, &key, dir, beside)
+        pf_state_key_free(&*states, &key, dir, kifs, pd.dir)
     };
+    let mut alone = |port| Ok((free(port) != PfKeyFree::No).then_some(port));
     let (low, high) = match ports {
-        None => return Ok(free(pd.nsport).then_some(pd.nsport)),
-        Some((low, high)) if low == high => return Ok(free(htons(low)).then_some(htons(low))),
+        None => return alone(pd.nsport),
+        Some((low, high)) if low == high => return alone(htons(low)),
         Some(ports) => ports,
     };
     // At most 65,536 of them, and `low` more is at most `high`.
     let cut = low + arc4random_uniform(1 + u32::from(high - low)) as u16;
     let mut any = false;
+    // The first that one of the two interfaces of a `match` rule's state could have.
+    let mut perhaps = None;
     let port = (cut..=high).chain((low..cut).rev()).find(|&port| {
         let kept = in_baddynamic(port, u16::from(pd.proto));
         any |= !kept;
         // Every port is looked up, as in the C: `pfctl -si` counts the searches.
-        free(htons(port)) && !kept
+        match free(htons(port)) {
+            PfKeyFree::Yes => return !kept,
+            PfKeyFree::Some if !kept => perhaps = perhaps.or(Some(port)),
+            PfKeyFree::Some | PfKeyFree::No => {}
+        }
+        false
     });
-    match port {
+    match port.or(perhaps) {
         // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
         None if !any => Err(PfNoAddr),
         port => Ok(port.map(htons)),
@@ -3707,6 +3727,65 @@ mod tests {
                         let got = judge(&k.kif, dir, &asks(1, [8, 8, 8, 8]));
                         assert_eq!(got, (PF_PASS, PFRES_MATCH, false), "{dir}");
                     }
+                    teststate::end_all();
+                    unload(b"");
+                }
+            }
+        }
+    }
+
+    /// The same for `match .. nat-to` over two ports (`docs/OPENBSD_BUGS.md` 992): the rule that
+    /// makes the state comes later and says whether it is of the interface alone. A port that is
+    /// free for both comes first, one that is free for either is given, which only the insertion
+    /// can tell, and none when both are refused for both.
+    #[test]
+    fn a_match_rule_gives_a_port_free_for_either_state() {
+        let k = World::new();
+        let (yes, no, late) = (
+            (PF_PASS, PFRES_MATCH, true),
+            (PF_DROP, PFRES_TRANSLATE, false),
+            (PF_DROP, PFRES_STATEINS, false),
+        );
+        let keep = |bound: bool| {
+            pass().state(PF_STATE_NORMAL).with(|w| {
+                if bound {
+                    w.rule_flag |= PFRULE_IFBOUND;
+                }
+            })
+        };
+        let (em0, any) = (true, false);
+        let all = [(4000, em0), (4000, any), (4001, em0), (4001, any)];
+        // The states that have the ports, and what a state of the interface and one of any get.
+        for (held, bound, floating) in [
+            (&[(4000, em0)][..], yes, yes),
+            (&[(4000, any)], yes, yes),
+            (&[(4001, em0), (4001, any)], yes, yes),
+            // One free for either before one refused for both.
+            (&[(4000, em0), (4000, any), (4001, em0)], late, yes),
+            (&[(4000, em0), (4000, any), (4001, any)], yes, late),
+            (&[(4000, em0), (4001, em0)], late, yes),
+            (&[(4000, any), (4001, any)], yes, late),
+            (&all[..], no, no),
+        ] {
+            for (dir, last, want) in [
+                (PF_OUT, em0, bound),
+                (PF_IN, em0, bound),
+                (PF_OUT, any, floating),
+                (PF_IN, any, floating),
+            ] {
+                // By chance the search begins at either port.
+                for _ in 0..12 {
+                    for (i, &(port, bound)) in (5000..).zip(held) {
+                        let (from, to) = (pf4([10, 0, 0, 1]), pf4([8, 8, 8, 8]));
+                        let own = datagram(from, to, AF_INET, [port, 53]);
+                        let other = keep(bound).nat([10, 0, 0, 2], 0);
+                        load(b"", &[other.with(|w| w.nat.proxy_port = [i; 2])]);
+                        assert_eq!(judge(&k.kif, dir, &own), yes, "{held:?}");
+                        unload(b"");
+                    }
+                    load(b"", &[nat_to(matching(), [4000, 4001]), keep(last)]);
+                    let got = judge(&k.kif, dir, &asks(1, [8, 8, 8, 8]));
+                    assert_eq!(got, want, "{held:?}, {dir} {last}");
                     teststate::end_all();
                     unload(b"");
                 }
