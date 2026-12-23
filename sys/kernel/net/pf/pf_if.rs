@@ -275,7 +275,8 @@ pub(crate) fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
     Some(PfiKifNew(kif))
 }
 
-/// `pfi_initialize`: the kifs' pool, the address buffer and the kif of `all`, once.
+/// `pfi_initialize`: the dynamic addresses' pool, the address buffer, the kifs' pool (the C
+/// `malloc`s them) and the kif of `all`, once.
 ///
 /// It takes `PF_LOCK` itself, for the tree, the first time, and nothing later, so it is
 /// called before the lock is taken. The C's takes none: `pfattach` calls it without
@@ -291,10 +292,11 @@ pub(crate) fn pfi_initialize() {
         return;
     }
 
+    let addrs = made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"));
     // Under `M_WAITOK` neither comes back empty: `malloc(9)` panics first.
     let buffer = PfiBuffer::new(PFI_BUFFER_MIN, M_WAITOK);
-    let made = made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif"));
-    if made.is_err() || buffer.is_none() {
+    let kifs = made(PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif"));
+    if addrs.is_err() || kifs.is_err() || buffer.is_none() {
         kpanic(format_args!("pfi_initialize: out of memory"));
     }
     let buffer = PFI_BUFFER.set(ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, buffer));

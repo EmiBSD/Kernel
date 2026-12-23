@@ -417,9 +417,8 @@ use kernel::net::mbuf::{
 };
 use kernel::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use kernel::net::pf::link::{PfInp, pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
-use kernel::net::pf::pfvar_priv::{
-    PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef, pf_state_pools_init,
-};
+use kernel::net::pf::pfvar::pf_pools_init;
+use kernel::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef};
 use kernel::net::unix::Unix;
 use kernel::net::wg_noise;
 use kernel::testutil;
@@ -5769,7 +5768,7 @@ fn mbuf_pf_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
     }
     drop(from);
     if wanted(MBUF_PF_ROWS[2]) {
-        need(pf_state_pools_init().ok(), "no state key pool");
+        need(pf_pools_init().ok(), "no state key pool");
         let from = need(m_gethdr(M_DONTWAIT, MT_DATA), "no mbuf");
         pf_mbuf_link_state_key(&from.m_pkthdr().pf, bench_state_key());
         need(
