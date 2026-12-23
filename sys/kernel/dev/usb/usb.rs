@@ -1867,9 +1867,7 @@ mod tests {
     /// attaches usb(4), and so makes its threads, holds), the threads told to stop, the
     /// queues empty, nothing running.
     fn tasks() -> std::sync::MutexGuard<'static, ()> {
-        let m = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let m = crate::testutil::memory();
         let mut g = USB_TASKQ.lock();
         g.run_tasks = false;
         g.run_abort_tasks = false;

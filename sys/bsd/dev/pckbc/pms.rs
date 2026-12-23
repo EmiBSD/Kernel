@@ -3318,9 +3318,7 @@ mod tests {
         std::sync::MutexGuard<'static, ()>,
         std::sync::MutexGuard<'static, ()>,
     ) {
-        let m = kernel::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let m = kernel::testutil::memory();
         let g = crate::kern::kern_timeout::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());

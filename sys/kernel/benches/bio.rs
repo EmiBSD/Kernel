@@ -70,6 +70,8 @@
 //!   section) and `brelse_parked` (taken back in brelse's).
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::boxed::Box;
 use std::hint::black_box;

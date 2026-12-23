@@ -139,42 +139,42 @@ pub const NOISE_TIMESTAMP_LEN: usize = size_of::<u64>() + size_of::<u32>();
 /// `NOISE_AUTHTAG_LEN`.
 pub const NOISE_AUTHTAG_LEN: usize = CHACHA20POLY1305_AUTHTAG_SIZE;
 /// `NOISE_HASH_LEN`.
-pub const NOISE_HASH_LEN: usize = BLAKE2S_HASH_SIZE;
+pub(crate) const NOISE_HASH_LEN: usize = BLAKE2S_HASH_SIZE;
 
 // Protocol string constants
 
 /// `NOISE_HANDSHAKE_NAME`: the Noise protocol name, the construction string.
-pub const NOISE_HANDSHAKE_NAME: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+pub(crate) const NOISE_HANDSHAKE_NAME: &[u8] = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 /// `NOISE_IDENTIFIER_NAME`: the WireGuard identifier.
-pub const NOISE_IDENTIFIER_NAME: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
+pub(crate) const NOISE_IDENTIFIER_NAME: &[u8] = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
 
 // Constants for the counter
 
 /// `COUNTER_BITS_TOTAL`.
-pub const COUNTER_BITS_TOTAL: u64 = 8192;
+pub(crate) const COUNTER_BITS_TOTAL: u64 = 8192;
 /// `COUNTER_BITS`: the bits of one word of the window (`unsigned long`, 64 on both machines).
-pub const COUNTER_BITS: u64 = u64::BITS as u64;
+pub(crate) const COUNTER_BITS: u64 = u64::BITS as u64;
 /// `COUNTER_NUM`: the words of the window.
-pub const COUNTER_NUM: usize = (COUNTER_BITS_TOTAL / COUNTER_BITS) as usize;
+pub(crate) const COUNTER_NUM: usize = (COUNTER_BITS_TOTAL / COUNTER_BITS) as usize;
 /// `COUNTER_WINDOW_SIZE`.
-pub const COUNTER_WINDOW_SIZE: u64 = COUNTER_BITS_TOTAL - COUNTER_BITS;
+pub(crate) const COUNTER_WINDOW_SIZE: u64 = COUNTER_BITS_TOTAL - COUNTER_BITS;
 
 // Constants for the keypair
 
 /// `REKEY_AFTER_MESSAGES`.
-pub const REKEY_AFTER_MESSAGES: u64 = 1 << 60;
+pub(crate) const REKEY_AFTER_MESSAGES: u64 = 1 << 60;
 /// `REJECT_AFTER_MESSAGES`.
-pub const REJECT_AFTER_MESSAGES: u64 = u64::MAX - COUNTER_WINDOW_SIZE - 1;
+pub(crate) const REJECT_AFTER_MESSAGES: u64 = u64::MAX - COUNTER_WINDOW_SIZE - 1;
 /// `REKEY_AFTER_TIME` (seconds).
-pub const REKEY_AFTER_TIME: i64 = 120;
+pub(crate) const REKEY_AFTER_TIME: i64 = 120;
 /// `REKEY_AFTER_TIME_RECV` (seconds).
-pub const REKEY_AFTER_TIME_RECV: i64 = 165;
+pub(crate) const REKEY_AFTER_TIME_RECV: i64 = 165;
 /// `REJECT_AFTER_TIME` (seconds).
-pub const REJECT_AFTER_TIME: i64 = 180;
+pub(crate) const REJECT_AFTER_TIME: i64 = 180;
 /// `REJECT_INTERVAL` (nanoseconds): fifty times per sec.
 pub const REJECT_INTERVAL: i64 = 1_000_000_000 / 50;
 /// `REJECT_INTERVAL_MASK`: 24 = floor(log2(`REJECT_INTERVAL`)).
-pub const REJECT_INTERVAL_MASK: u64 = !((1u64 << 24) - 1);
+pub(crate) const REJECT_INTERVAL_MASK: u64 = !((1u64 << 24) - 1);
 
 /// `N` bytes of secret, wiped when they drop: the C's `explicit_bzero` before each `return`,
 /// which no path can skip here. Not `Copy`, and filled in place: a move leaves the bytes behind
@@ -620,7 +620,7 @@ pub fn noise_remote_set_psk(
 
 /// `noise_remote_keys`: copies out the peer's public key and the pre-shared key; `ENOENT`
 /// when there is no pre-shared key (it is all zero).
-pub fn noise_remote_keys(
+pub(crate) fn noise_remote_keys(
     r: &NoiseRemote,
     public: Option<&mut [u8; NOISE_PUBLIC_KEY_LEN]>,
     psk: Option<&mut [u8; NOISE_SYMMETRIC_KEY_LEN]>,
@@ -645,7 +645,11 @@ pub fn noise_remote_keys(
 /// `noise_remote_precompute`: the static-static DH with the identity `id`, and the end of any
 /// handshake in progress. To be called for every remote after [`noise_local_set_private`],
 /// before the identity is unlocked.
-pub fn noise_remote_precompute<U: NoiseUpcall>(up: &U, r: &NoiseRemote, id: &NoiseIdentity<'_>) {
+pub(crate) fn noise_remote_precompute<U: NoiseUpcall>(
+    up: &U,
+    r: &NoiseRemote,
+    id: &NoiseIdentity<'_>,
+) {
     let id = &*id.0;
     let mut ss = Secret::<NOISE_PUBLIC_KEY_LEN>::zeroed();
     if !id.has_identity || !curve25519(&mut ss, &id.private, &r.public) {
@@ -961,7 +965,7 @@ pub fn noise_remote_begin_session<U: NoiseUpcall>(up: &U, r: &NoiseRemote) -> Re
 }
 
 /// `noise_remote_clear`: forgets the handshake and every key pair.
-pub fn noise_remote_clear<U: NoiseUpcall>(up: &U, r: &NoiseRemote) {
+pub(crate) fn noise_remote_clear<U: NoiseUpcall>(up: &U, r: &NoiseRemote) {
     {
         let mut hs = r.hs.write();
         noise_remote_handshake_index_drop(up, &hs.handshake);
@@ -977,7 +981,7 @@ pub fn noise_remote_clear<U: NoiseUpcall>(up: &U, r: &NoiseRemote) {
 
 /// `noise_remote_expire_current`: invalidates the next and current key pairs (the identity
 /// changed).
-pub fn noise_remote_expire_current(r: &NoiseRemote) {
+pub(crate) fn noise_remote_expire_current(r: &NoiseRemote) {
     let mut guard = r.kp.lock();
     let kps = &mut *guard;
     for slot in [kps.next, kps.current].into_iter().flatten() {
@@ -986,7 +990,7 @@ pub fn noise_remote_expire_current(r: &NoiseRemote) {
 }
 
 /// `noise_remote_ready`: may we send with the current key pair? `EINVAL` when not.
-pub fn noise_remote_ready(r: &NoiseRemote) -> Result<(), Errno> {
+pub(crate) fn noise_remote_ready(r: &NoiseRemote) -> Result<(), Errno> {
     let kps = r.kp.lock();
     match kps.current.map(|slot| kps.at(slot)) {
         Some(kp)

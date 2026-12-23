@@ -117,8 +117,7 @@
 //! Upstream: sys/net/pfkeyv2_convert.c @ 3ce1f3f79392
 //! LZ: sys/net/pfkeyv2_convert.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet: nothing calls it until N8.7's flip
-//! (`docs/SCAFFOLDING.md`). N8.6a wrote the writer, the buffer and the address and flow
+//! N8.6a wrote the writer, the buffer and the address and flow
 //! conversions; N8.6b3 the ones bound to an SA (a [`Tdb`]: its algorithms and flags,
 //! lifetimes, identities, keys, tag, interfaces and counters).
 //!
@@ -340,7 +339,7 @@ struct LifetimeFlags {
 /// The first pass of a reply: the padded total of its extensions, the message header
 /// included (the C's size list, `pfkeyv2.c:769-850` and its siblings).
 #[derive(Clone, Copy, Debug)]
-pub struct ExtSizer {
+pub(crate) struct ExtSizer {
     len: usize,
     seen: u64,
 }
@@ -368,7 +367,7 @@ impl Default for ExtSizer {
 
 /// The second pass of a reply: the extensions written into a [`PfkeyBuf`] after a message
 /// header it writes last ([`ExtWriter::finish`]), each recorded where it lies.
-pub struct ExtWriter<'b> {
+pub(crate) struct ExtWriter<'b> {
     buf: &'b mut [u8],
     off: usize,
     ext: [ExtSpan; SADB_EXT_MAX + 1],
@@ -396,6 +395,7 @@ impl<'b> ExtWriter<'b> {
     }
 
     /// The bytes written so far, the header's included.
+    #[cfg(test)]
     pub const fn written(&self) -> usize {
         self.off
     }
@@ -424,7 +424,7 @@ impl<'b> ExtWriter<'b> {
 
 /// A `PF_KEY` message buffer: a zeroed `M_PFKEY` block whose drop wipes it before it is
 /// freed (the C's `explicit_bzero(buf, len); free(buf, M_PFKEY, len)`, made a type).
-pub struct PfkeyBuf(MArray<u8>);
+pub(crate) struct PfkeyBuf(MArray<u8>);
 
 impl PfkeyBuf {
     /// `malloc(len, M_PFKEY, flags | M_ZERO)`: `ENOMEM` when `malloc` answers `NULL`
@@ -453,7 +453,7 @@ impl PfkeyBuf {
 /// left as sent, and its sockaddr can be shorter than the union (16 bytes in a 24-byte
 /// extension): its unused bytes here are zeros, not the message's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Flow {
+pub(crate) struct Flow {
     /// The flow (`tdb_filter`, `encapdst`).
     pub flow: SockaddrEncap,
     /// Its mask (`tdb_filtermask`, `encapnetmask`).
@@ -575,7 +575,7 @@ fn embed_scope(sa: &mut SockaddrUnion) {
 /// Parsed: the exact length, a state no later than dying (mature in `SADB_UPDATE` and
 /// `SADB_ADD`), algorithms no greater than the last ones, a window of at most 64
 /// (`pfkeyv2_parsemessage.c:376-424`).
-pub fn import_sa(
+pub(crate) fn import_sa(
     net: &mut NetWriter<'_>,
     tdb: &Tdb,
     h: &Headers<'_>,
@@ -641,7 +641,7 @@ fn sadb_ealg(crypto: i32) -> Option<u8> {
 /// `export_sa(p, tdb)`: what a `struct sadb_sa` says of `tdb`, as `which`
 /// ([`SaSlot::Sa2`] for the SA bundled with the one a reply is about). IPComp's algorithm
 /// goes where the cipher's does; a cipher, if the SA has one, wins.
-pub fn export_sa<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_sa<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -687,7 +687,12 @@ pub fn export_sa<S: ExtSink, W: Witness + ?Sized>(
 /// Parsed: the exact length (`pfkeyv2_parsemessage.c:444-454`). The values are the process's:
 /// a time longer than a timeout holds is the timeouts' to clamp (`docs/OPENBSD_BUGS.md` row
 /// 583).
-pub fn import_lifetime(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>, which: LifetimeSlot) {
+pub(crate) fn import_lifetime(
+    net: &mut NetWriter<'_>,
+    tdb: &Tdb,
+    h: &Headers<'_>,
+    which: LifetimeSlot,
+) {
     let Some(lt) = h.lifetime(which) else {
         return;
     };
@@ -738,7 +743,7 @@ pub fn import_lifetime(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>, whic
 /// `export_lifetime(p, tdb, type)`: lifetime `which` of `tdb`: a hard or a soft one with the
 /// bounds the SA checks and 0 for the others, the current one with its counters and times,
 /// the last use with that time alone.
-pub fn export_lifetime<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_lifetime<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -793,7 +798,7 @@ pub fn export_lifetime<S: ExtSink, W: Witness + ?Sized>(
 /// its outputs untouched), `EINVAL` when the four addresses' families differ, and (where
 /// the C relies on its callers) when one of the other three addresses is missing, or the flow
 /// type for `AF_INET` and `AF_INET6`.
-pub fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
+pub(crate) fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
     let Some(ssrc) = h.address(AddrSlot::SrcFlow) else {
         return Ok(None);
     };
@@ -937,7 +942,7 @@ pub(super) fn export_encap<S: ExtSink>(
 /// `export_flow(p, ftype, flow, flowmask, headers)`: the flow type (`ftype`, an `IPSP_*`
 /// policy type, as its `SADB_X_FLOW_TYPE_*`), the transport protocol and the four flow
 /// addresses, in the C's order.
-pub fn export_flow<S: ExtSink>(
+pub(crate) fn export_flow<S: ExtSink>(
     s: &mut S,
     ftype: u8,
     flow: &SockaddrEncap,
@@ -979,7 +984,7 @@ pub fn export_flow<S: ExtSink>(
 /// count; `sa` untouched for an `sa_len` of 0 and another family. The parser accepts no
 /// `sa_len` above the union's 28 bytes (`Refusal::FamilyZeroSaLen`, the deviations); the
 /// count is held to them here too, so the union's `sa_len` never says more than it holds.
-pub fn import_address(sa: &mut SockaddrUnion, addr: &AddressExt<'_>) {
+pub(crate) fn import_address(sa: &mut SockaddrUnion, addr: &AddressExt<'_>) {
     let salen = match (addr.sa_len(), addr.sa_family()) {
         (0, AF_INET) => size_of::<SockaddrIn>() as u8,
         (0, AF_INET6) => size_of::<SockaddrIn6>() as u8,
@@ -994,7 +999,11 @@ pub fn import_address(sa: &mut SockaddrUnion, addr: &AddressExt<'_>) {
 
 /// `export_address(p, sa)`: address extension `t` holding `sa`'s `sa_len` bytes, padded, and
 /// never a byte past the union ([`SockaddrUnion::sa_bytes`]).
-pub fn export_address<S: ExtSink>(s: &mut S, t: u16, sa: &SockaddrUnion) -> Result<(), Errno> {
+pub(crate) fn export_address<S: ExtSink>(
+    s: &mut S,
+    t: u16,
+    sa: &SockaddrUnion,
+) -> Result<(), Errno> {
     // The C stores `sa_family` after the copy: for an `sa_len` of 1 it lands in the padding.
     let bytes = if sa.sa_len() == 1 {
         &sa.as_bytes()[..2]
@@ -1029,7 +1038,7 @@ fn import_identity(h: &Headers<'_>, which: IdentSlot) -> Option<IpsecId> {
 /// one string whose NUL and padding fill the extension (`pfkeyv2_parsemessage.c:636-687`). The
 /// payload is copied whole, padding included, as the C does: it is what a later message's
 /// identity is compared with.
-pub fn import_identities(h: &Headers<'_>, swapped: bool) -> Option<IdsRef> {
+pub(crate) fn import_identities(h: &Headers<'_>, swapped: bool) -> Option<IdsRef> {
     let (local, remote) = if swapped {
         (IdentSlot::Dst, IdentSlot::Src)
     } else {
@@ -1059,7 +1068,7 @@ fn export_identity<S: ExtSink>(s: &mut S, which: IdentSlot, id: &IpsecId) -> Res
 
 /// `export_identities(p, ids, swapped, headers)`: the local identity as the source's and the
 /// remote one as the destination's, the other way round with `swapped`.
-pub fn export_identities<S: ExtSink>(
+pub(crate) fn export_identities<S: ExtSink>(
     s: &mut S,
     ids: &IpsecIds,
     swapped: bool,
@@ -1078,7 +1087,7 @@ pub fn export_identities<S: ExtSink>(
 ///
 /// Parsed: a count of bits, not 0, whose bytes rounded up to 8 are what follows the header
 /// (`pfkeyv2_parsemessage.c:602-634`), so all the `bits / 8` bytes of the key are there.
-pub fn import_key<'m>(ii: &mut IpsecInit<'m>, h: &Headers<'m>, which: KeySlot) {
+pub(crate) fn import_key<'m>(ii: &mut IpsecInit<'m>, h: &Headers<'m>, which: KeySlot) {
     let Some(k) = h.key(which) else {
         return;
     };
@@ -1094,7 +1103,7 @@ pub fn import_key<'m>(ii: &mut IpsecInit<'m>, h: &Headers<'m>, which: KeySlot) {
 /// [`SaKey`](crate::netinet::ip_ipsp::SaKey) straight into the reply, whose buffer wipes itself
 /// ([`PfkeyBuf`]). An SA without that key gives one of 0 bits, as the C would: the caller asks
 /// first (`pfkeyv2.c:898-907`).
-pub fn export_key<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_key<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1116,14 +1125,14 @@ pub fn export_key<S: ExtSink, W: Witness + ?Sized>(
 
 /// `import_udpencap(tdb, sadb_udpencap)`: the remote port of the UDP encapsulation. Parsed: the
 /// exact length (`pfkeyv2_parsemessage.c:842-847`).
-pub fn import_udpencap(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
+pub(crate) fn import_udpencap(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
     if let Some(u) = h.udpencap() {
         tdb.n.get_mut(net).tdb_udpencap_port = u.sadb_x_udpencap_port;
     }
 }
 
 /// `export_udpencap(p, tdb)`: the remote port of the UDP encapsulation.
-pub fn export_udpencap<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_udpencap<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1136,7 +1145,7 @@ pub fn export_udpencap<S: ExtSink, W: Witness + ?Sized>(
 }
 
 /// `export_replay(p, tdb)`: the replay counter's last sequence number.
-pub fn export_replay<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
+pub(crate) fn export_replay<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
     let count = tdb.lock().tdb_rpl;
     let r = SadbXReplay {
         sadb_x_replay_count: count,
@@ -1146,7 +1155,7 @@ pub fn export_replay<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
 }
 
 /// `export_mtu(p, tdb)`: the path MTU the SA learned.
-pub fn export_mtu<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
+pub(crate) fn export_mtu<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
     let m = SadbXMtu {
         sadb_x_mtu_mtu: tdb.tdb_mtu.load(Ordering::Relaxed),
         ..SadbXMtu::default()
@@ -1157,14 +1166,14 @@ pub fn export_mtu<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
 /// `import_rdomain(tdb, srdomain)`: the routing domain the SA's packets go on in. Parsed: the
 /// exact length (`pfkeyv2_parsemessage.c:848-853`); that the domain exists is the caller's
 /// check (`pfkeyv2.c:1185-1193`), before it touches any SA.
-pub fn import_rdomain(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
+pub(crate) fn import_rdomain(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
     if let Some(r) = h.rdomain() {
         tdb.n.get_mut(net).tdb_rdomain_post = u32::from(r.sadb_x_rdomain_dom2);
     }
 }
 
 /// `export_rdomain(p, tdb)`: the SA's routing domain and the one its packets go on in.
-pub fn export_rdomain<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_rdomain<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1184,7 +1193,7 @@ pub fn export_rdomain<S: ExtSink, W: Witness + ?Sized>(
 /// Parsed: at most `PF_TAG_NAME_SIZE` bytes after the header, maybe none, and nothing about a
 /// NUL (`pfkeyv2_parsemessage.c:868-878`). So they are copied over a zeroed name first: a name
 /// without a NUL ends where its extension does, where the C reads on (the deviations).
-pub fn import_tag(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
+pub(crate) fn import_tag(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
     if let Some(tag) = h.tag() {
         let mut name = [0; PF_TAG_NAME_SIZE];
         let n = tag.len().min(PF_TAG_NAME_SIZE);
@@ -1195,7 +1204,7 @@ pub fn import_tag(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
 
 /// `export_tag(p, tdb)`: the name of the SA's pf tag, its NUL included; an empty one for a tag
 /// that is not on pf's list.
-pub fn export_tag<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_tag<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1213,14 +1222,14 @@ pub fn export_tag<S: ExtSink, W: Witness + ?Sized>(
 
 /// `import_tap(tdb, stap)`: the `enc(4)` unit the SA's packets are seen on. Parsed: the exact
 /// length (`pfkeyv2_parsemessage.c:879-888`).
-pub fn import_tap(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
+pub(crate) fn import_tap(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
     if let Some(t) = h.tap() {
         tdb.n.get_mut(net).tdb_tap = t.sadb_x_tap_unit;
     }
 }
 
 /// `export_tap(p, tdb)`: the `enc(4)` unit the SA's packets are seen on.
-pub fn export_tap<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_tap<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1235,7 +1244,7 @@ pub fn export_tap<S: ExtSink, W: Witness + ?Sized>(
 /// `import_iface(tdb, siface)`: the `sec(4)` interface the SA belongs to and its direction on
 /// it. Parsed: the exact length (`pfkeyv2_parsemessage.c:890-895`); the direction is any byte,
 /// as in the C.
-pub fn import_iface(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
+pub(crate) fn import_iface(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
     if let Some(i) = h.iface() {
         tdb.lock().set_flags(TDBF_IFACE);
         let n = tdb.n.get_mut(net);
@@ -1246,7 +1255,7 @@ pub fn import_iface(net: &mut NetWriter<'_>, tdb: &Tdb, h: &Headers<'_>) {
 
 /// `export_iface(p, tdb)`: the `sec(4)` interface and the direction; the caller asks for
 /// `TDBF_IFACE` first (`pfkeyv2.c:958-961`).
-pub fn export_iface<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_iface<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1262,7 +1271,7 @@ pub fn export_iface<S: ExtSink, W: Witness + ?Sized>(
 
 /// `export_satype(p, tdb)`: the type of an SA bundled with the one a reply is about, as
 /// `SADB_X_EXT_SATYPE2`.
-pub fn export_satype<S: ExtSink, W: Witness + ?Sized>(
+pub(crate) fn export_satype<S: ExtSink, W: Witness + ?Sized>(
     s: &mut S,
     net: &W,
     tdb: &Tdb,
@@ -1275,7 +1284,7 @@ pub fn export_satype<S: ExtSink, W: Witness + ?Sized>(
 }
 
 /// `export_counter(p, tdb)`: the SA's counters.
-pub fn export_counter<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
+pub(crate) fn export_counter<S: ExtSink>(s: &mut S, tdb: &Tdb) -> Result<(), Errno> {
     let c = SadbXCounter {
         sadb_x_counter_ipackets: tdb.counter(TdbCounters::TdbIpackets),
         sadb_x_counter_opackets: tdb.counter(TdbCounters::TdbOpackets),

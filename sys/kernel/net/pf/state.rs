@@ -164,7 +164,7 @@ use crate::net::rtable::rtable_l2;
 
 /// A key attached to a state ([`pf_state_key_attach`]).
 #[must_use = "a reused state (`oldst`) must be removed before any further attach"]
-pub struct PfAttached<'s> {
+pub(crate) struct PfAttached<'s> {
     /// The key the state now names (the given one, or the existing key it collided with).
     pub sk: &'s PfStateKeyRef,
     /// The state of that key whose TCP connection had closed and which the new state
@@ -175,7 +175,7 @@ pub struct PfAttached<'s> {
 
 /// `pf_print_host`: an address and a port (network order, 0 for none) as pf's debug lines
 /// print them.
-pub struct PfHost<'a>(pub &'a PfAddr, pub u16, pub u8);
+pub(crate) struct PfHost<'a>(pub &'a PfAddr, pub u16, pub u8);
 
 impl fmt::Display for PfHost<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -256,7 +256,7 @@ fn fmt_proto(f: &mut fmt::Formatter<'_>, proto: u8) -> fmt::Result {
 
 /// `pf_print_state_parts(st, skw, sks)`: a state and its keys as pf's debug lines print them;
 /// a key not given is the state's own.
-pub struct PfStateParts<'a> {
+pub(crate) struct PfStateParts<'a> {
     /// The state, if any.
     pub st: Option<&'a PfState>,
     /// The wire key, if any.
@@ -328,7 +328,7 @@ impl fmt::Display for PfStateParts<'_> {
 /// `pf_set_protostate`: a state's peers' TCP states, `which` of them (`PF_PEER_SRC`,
 /// `PF_PEER_DST`, `PF_PEER_BOTH`), set to `newstate`; a half open connection that becomes
 /// established or closed leaves `states_halfopen`.
-pub fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
+pub(crate) fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
     if which == PF_PEER_DST || which == PF_PEER_BOTH {
         st.dst.state.set(newstate);
     }
@@ -343,7 +343,7 @@ pub fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
 
 /// `pf_state_list_insert`: `st` at the state list's tail, the list's reference parked (the
 /// C's `pf_state_ref`), under the list's ends lock (`pfs_mtx`).
-pub fn pf_state_list_insert(st: &PfStateRef) {
+pub(crate) fn pf_state_list_insert(st: &PfStateRef) {
     PoolArc::park(st);
     let mut ends = PF_STATE_LIST_MTX.lock();
     PF_STATE_LIST.insert_tail(&mut ends, st.as_pin());
@@ -353,7 +353,10 @@ pub fn pf_state_list_insert(st: &PfStateRef) {
 /// (`links`, the C's `rw_assert_wrlock`) and its ends lock; the list's reference given
 /// back, the last handle returned when it was the last (the C's `pf_state_unref`), for the
 /// caller to drop once it no longer reads `st`.
-pub fn pf_state_list_remove(links: &mut WriteWitness<'_>, st: &PfState) -> Option<PfStateRef> {
+pub(crate) fn pf_state_list_remove(
+    links: &mut WriteWitness<'_>,
+    st: &PfState,
+) -> Option<PfStateRef> {
     {
         let mut ends = PF_STATE_LIST_MTX.lock();
         PF_STATE_LIST.remove(links, &mut ends, st);
@@ -363,7 +366,7 @@ pub fn pf_state_list_remove(links: &mut WriteWitness<'_>, st: &PfState) -> Optio
 
 /// `pf_update_state_timeout`: `st`'s timeout `to` under its `mtx`, unless it is unlinked
 /// ([`PfStateMtx::update_timeout`](crate::net::pf::pfvar_priv::PfStateMtx::update_timeout)).
-pub fn pf_update_state_timeout(st: &PfState, to: u8) {
+pub(crate) fn pf_update_state_timeout(st: &PfState, to: u8) {
     st.mtx_enter().update_timeout(to);
 }
 
@@ -416,7 +419,7 @@ fn parts_with<'a>(st: &'a PfState, sk: &'a PfStateKey, idx: usize) -> PfStatePar
 /// replaces is returned in [`PfAttached::oldst`]. `None` too when no item can be had
 /// (`PR_NOWAIT`); a new key then leaves the tree.
 #[must_use = "a reused state (`oldst`) must be removed before any further attach"]
-pub fn pf_state_key_attach<'s>(
+pub(crate) fn pf_state_key_attach<'s>(
     w: &mut StWrite<'_>,
     sk: PfStateKeyRef,
     st: &'s PfStateRef,
@@ -506,7 +509,10 @@ pub fn pf_state_key_attach<'s>(
 /// `pf_detach_state`: `st` off both its keys (the stack key once when it is the wire key);
 /// the items, whose state handles are the C's `pf_state_unref`s, returned for the caller to
 /// drop once it no longer reads `st`.
-pub fn pf_detach_state(w: &mut StWrite<'_>, st: &PfState) -> [Option<PoolBox<PfStateItem>>; 2] {
+pub(crate) fn pf_detach_state(
+    w: &mut StWrite<'_>,
+    st: &PfState,
+) -> [Option<PoolBox<PfStateItem>>; 2] {
     kassert!(st.key[PF_SK_WIRE].get().is_some());
     let wire = pf_state_key_detach(w, st, PF_SK_WIRE);
     kassert!(st.key[PF_SK_STACK].get().is_some());
@@ -526,7 +532,7 @@ pub fn pf_detach_state(w: &mut StWrite<'_>, st: &PfState) -> [Option<PoolBox<PfS
 /// leaves the tree, is marked removed and unlinked from its reverse key and its pcb, and
 /// the tree's reference is given back. The item is returned (its state handle the C's
 /// `pf_state_unref`), `None` when `st` has no such key or is not on its list.
-pub fn pf_state_key_detach(
+pub(crate) fn pf_state_key_detach(
     w: &mut StWrite<'_>,
     st: &PfState,
     idx: usize,
@@ -556,7 +562,7 @@ pub fn pf_state_key_detach(
 }
 
 /// `pf_state_key_isvalid`: a key that is on the tree (not marked removed).
-pub fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
+pub(crate) fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
     sk.is_some_and(|k| !k.sk_removed.load(Ordering::Relaxed))
 }
 
@@ -564,7 +570,7 @@ pub fn pf_state_key_isvalid(sk: Option<&PfStateKey>) -> bool {
 /// directions, linked to each other, each slot holding a handle of the other, under the
 /// state lock shared (`w`). A slot linked already keeps its key, which must be the one
 /// given (the C's `KASSERT(old_reverse == skrev)` and `== sk`, on the slot's value).
-pub fn pf_state_key_link_reverse<W: Witness + ?Sized>(
+pub(crate) fn pf_state_key_link_reverse<W: Witness + ?Sized>(
     w: &W,
     sk: &PfStateKeyRef,
     skrev: &PfStateKeyRef,
@@ -600,7 +606,7 @@ fn pf_state_key_set_reverse<W: Witness + ?Sized>(
 /// the state lock exclusive, their handles given back. `sk` may be its own reverse: one
 /// slot, one handle, so the second slot read is the first, empty by then; any other reverse
 /// key's slot must name `sk` (the C's `KASSERT(skrev->sk_reverse == sk)`).
-pub fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
+pub(crate) fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
     if let Some(skrev) = sk.sk_reverse.take(&mut **w) {
         if core::ptr::eq(&raw const *skrev, sk) {
             drop(skrev);
@@ -624,7 +630,7 @@ pub fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
 ///
 /// `EEXIST` when a state on one of the keys collides, when there is no memory for the state's
 /// place on a key, and when its id is taken: `st` is then in none of them, its keys spent.
-pub fn pf_state_insert(
+pub(crate) fn pf_state_insert(
     w: &mut PfWrite,
     skw: PfStateKeyRef,
     sks: PfStateKeyRef,
@@ -680,14 +686,13 @@ pub fn pf_state_insert(
     PF_STATUS.states_inc(sw.pf());
     pfi_kif_ref(sw.pf_mut(), &st.kif, PFI_KIF_REF_STATE);
     drop(sw);
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_insert_state(st);
     Ok(())
 }
 
 /// `struct pf_state_key_cmp`: what a state key is looked up by.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PfStateKeyCmp {
+pub(crate) struct PfStateKeyCmp {
     /// `addr[2]`.
     pub addr: [PfAddr; 2],
     /// `port[2]`.
@@ -733,7 +738,7 @@ impl fmt::Display for PfStateKeyCmp {
 
 /// `pf_alloc_state_key`: a key of what `k` gives, on no tree, with no states; `flags` are the
 /// pool's. `None` when there is no memory.
-pub fn pf_alloc_state_key(flags: i32, k: &PfStateKeyCmp) -> Option<PfStateKeyRef> {
+pub(crate) fn pf_alloc_state_key(flags: i32, k: &PfStateKeyCmp) -> Option<PfStateKeyRef> {
     PF_STATE_KEY_PL.get_homed(flags, || {
         PfStateKey::new(k.addr, k.port, k.rdomain, k.hash, k.af, k.proto)
     })
@@ -745,7 +750,7 @@ pub fn pf_alloc_state_key(flags: i32, k: &PfStateKeyCmp) -> Option<PfStateKeyRef
 /// multicast), so that one state holds the question and its answer; with `multi`, another
 /// ICMPv6 message comes from the link's all-nodes address. `None` for neighbor discovery with
 /// `multi`: it has no such key.
-pub fn pf_state_key_addr_setup(
+pub(crate) fn pf_state_key_addr_setup(
     pd: &PfPdesc<'_>,
     sidx: usize,
     saddr: &PfAddr,
@@ -785,10 +790,19 @@ pub fn pf_state_key_addr_setup(
     Some(addr)
 }
 
+/// `wrdom` of `pf_state_key_setup`: the routing domain that the translated key of a state of the
+/// packet `pd` has, by the routing table `rtableid` its rules gave it (its own below 0).
+pub(crate) fn pf_far_rdomain(pd: &PfPdesc<'_>, rtableid: i32) -> u16 {
+    u32::try_from(rtableid).map_or(pd.rdomain, |id| rtable_l2(id) as u16)
+}
+
 /// `pf_state_key_setup`: the wire and stack keys (`PF_SK_WIRE`, `PF_SK_STACK`) of the state
 /// that the packet `pd` makes: one key for both, unless the packet is translated, its routing
 /// domain by `rtableid` (none below 0) included. `ENOMEM` when there is no memory.
-pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKeyRef; 2], Errno> {
+pub(crate) fn pf_state_key_setup(
+    pd: &PfPdesc<'_>,
+    rtableid: i32,
+) -> Result<[PfStateKeyRef; 2], Errno> {
     let key = |(sidx, didx), [saddr, daddr]: [&PfAddr; 2], ports: [u16; 2], af, proto, rdomain| {
         // Without `multi` there are always addresses.
         let addr =
@@ -819,15 +833,12 @@ pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKey
         pd.proto,
         pd.rdomain,
     )?;
-    let wrdom = match u32::try_from(rtableid) {
-        Ok(id) => rtable_l2(id),
-        Err(_) => u32::from(pd.rdomain),
-    };
+    let wrdom = pf_far_rdomain(pd, rtableid);
 
     let sk2 = if pf_aneq(&pd.nsaddr, &src, pd.af)
         || pf_aneq(&pd.ndaddr, &dst, pd.af)
         || [pd.nsport, pd.ndport] != ports
-        || wrdom != u32::from(pd.rdomain)
+        || wrdom != pd.rdomain
         || afto
     {
         // NAT or NAT64, whose key runs the other way.
@@ -843,7 +854,7 @@ pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKey
             [pd.nsport, pd.ndport],
             pd.naf,
             proto,
-            wrdom as u16,
+            wrdom,
         )?
     } else {
         sk1.clone()
@@ -870,7 +881,11 @@ pub fn pf_state_key_setup(pd: &PfPdesc<'_>, rtableid: i32) -> Result<[PfStateKey
 
 /// `pf_find_state_byid`: the state of `id` and `creatorid` (network order both), under the
 /// state lock held either way (`w`).
-pub fn pf_find_state_byid<W: Witness + ?Sized>(w: &W, id: u64, creatorid: u32) -> Option<&PfState> {
+pub(crate) fn pf_find_state_byid<W: Witness + ?Sized>(
+    w: &W,
+    id: u64,
+    creatorid: u32,
+) -> Option<&PfState> {
     PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
     TREE_ID.find_by(w, |e| pf_state_id_order(id, creatorid, e))
 }
@@ -878,7 +893,7 @@ pub fn pf_find_state_byid<W: Witness + ?Sized>(w: &W, id: u64, creatorid: u32) -
 /// `pf_find_state_all`: the first state of the key `key`, seen on the side `dir` gives (the
 /// wire key for `PF_IN`, the stack key for `PF_OUT`, either for `PF_INOUT`), under the state
 /// lock held either way (`w`); `more`, when given, grows by the states after it.
-pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
+pub(crate) fn pf_find_state_all<'a, W: Witness + ?Sized>(
     w: &'a W,
     key: &PfStateKeyCmp,
     dir: u8,
@@ -911,32 +926,68 @@ pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
     Some(first)
 }
 
-/// Whether a new state of `af-to` cannot have the translated key `key`, on the stack's side of
-/// one of the direction `dir` on `kif`: an answer that comes in by it belongs to another state,
-/// whose wire key it is, or which is of `af-to` itself (`pf_find_state`); or the state's
-/// insertion would refuse it. Under the state lock held either way (`w`).
-pub fn pf_state_key_taken<W: Witness + ?Sized>(
+/// Whether a new state can have a translated key ([`pf_state_key_free`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PfKeyFree {
+    /// Of any interface asked for.
+    Yes,
+    /// Of one of them, and not of another.
+    Some,
+    /// Of none, which only the insertion minds.
+    Refused,
+    /// An answer to it would belong to another state.
+    No,
+}
+
+/// Whether a new state can have the translated key `key`. It cannot when an answer by it, which
+/// goes the way `dir`, belongs to another state (`pf_find_state`): one that has the key on the
+/// side such a packet comes to, or, of the answers that come in, one of `af-to` that has it on
+/// either; the C's search asks for the first alone (`docs/OPENBSD_BUGS.md` 958). Nor when the
+/// insertion would refuse a state of the direction `way` and of each interface of `kifs`: the
+/// one the state will be of, the two it may be of, or none to ask nothing of the insertion.
+/// Under the state lock held either way (`w`).
+pub(crate) fn pf_state_key_free<W: Witness + ?Sized>(
     w: &W,
     key: &PfStateKeyCmp,
-    kif: Option<&PfiKif>,
     dir: u8,
-) -> bool {
+    kifs: &[&PfiKif],
+    way: u8,
+) -> PfKeyFree {
     PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
     let Some(sk) = PF_STATETBL.find_by(w, |e| key.order(e)) else {
-        return false;
+        return PfKeyFree::Yes;
     };
-    sk.sk_states.get(w).iter().any(|si| {
+    let to = if dir == PF_IN {
+        PF_SK_WIRE
+    } else {
+        PF_SK_STACK
+    };
+    // A bit for each of `kifs`, those the insertion refuses.
+    let (mut refused, all) = (0u8, (1u8 << kifs.len()) - 1);
+    let taken = sk.sk_states.get(w).iter().any(|si| {
         let sist = &si.si_st;
         let side = |i: usize| sist.key[i].get();
-        side(PF_SK_WIRE).is_some_and(|k| core::ptr::eq(&raw const **k, sk))
-            || side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af)
-            || kif.is_some_and(|kif| pf_state_key_collides(sist, kif, dir, key.af))
+        let afto = side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af);
+        side(to).is_some_and(|k| core::ptr::eq(&raw const **k, sk)) || afto && dir == PF_IN || {
+            let kif = |kif: &&PfiKif| pf_state_key_collides(sist, kif, way, key.af);
+            if let Some(i) = kifs.iter().position(kif)
                 && !pf_state_key_reusable(sist, key.proto)
-    })
+            {
+                refused |= 1 << i;
+            }
+            false
+        }
+    });
+    match refused {
+        _ if taken => PfKeyFree::No,
+        0 => PfKeyFree::Yes,
+        _ if refused == all => PfKeyFree::Refused,
+        _ => PfKeyFree::Some,
+    }
 }
 
 /// `pf_print_state`: a state as pf's debug lines print it.
-pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
+pub(crate) fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
     PfStateParts {
         st: Some(st),
         skw: None,
@@ -949,8 +1000,8 @@ pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
 /// to drop their links (a pinned index panics before it lets an element go unlinked), so
 /// every test takes off what it put on, which the fixture checks. And the ids begin somewhere,
 /// as `DIOCSTART` has them begin: a state of id 0 and creator 0 is one that has none yet.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_test_reset() {
     core::mem::forget(crate::net::pf::pfvar_priv::PF_PURGE.lock().take());
     if PF_STATUS.stateid() == 0 {
         PF_STATUS.set_stateid(&crate::net::pf::pfvar_priv::pf_lock(), 1 << 32);

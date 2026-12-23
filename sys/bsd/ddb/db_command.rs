@@ -153,9 +153,11 @@
 //!   `kernel::fs::nfs::nfs_debug`'s printers.
 //! - U34 (the user, 2026-11-28): the module is redesigned but not `forbid`; `lineage.toml`
 //!   lists what still holds `unsafe` (`unsafe_left`): `db_addr_as` and its callers' typed
-//!   views of an operator's address (`show mbuf`, `socket`, `route`, `tdb`),
-//!   `db_tdb_walk`'s view of a `tdb_pool` item and `DB_LAST_COMMAND`, all until ddb moves
-//!   (N9).
+//!   views of an operator's address (`show mbuf`, `socket`, `route`) and
+//!   `DB_LAST_COMMAND`, all until ddb moves (N9).
+//! - `show tdb` and `show all tdbs` (N8.7) are the kernel's `db_show_tdb`, which looks for the
+//!   operator's address among the SAs on the tables and never follows it: an address that is
+//!   no SA's prints nothing where the C reads what is there.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -182,7 +184,6 @@ use crate::kern::kern_subr::{held_token, take_token};
 use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
-use crate::kern::subr_pool::{PoolWalkPr, pool_walk};
 use crate::kern::subr_prf::{Str, db_printf, panicstr_message};
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
@@ -193,7 +194,6 @@ use crate::machine::db_machdep::{
 };
 use crate::machine::intr::spl0;
 use crate::net::route::{db_show_rtable, db_show_rtentry};
-use crate::netinet::ip_ipsp::{TDB_POOL, Tdb, tdb_printit};
 use crate::sys::mbuf::Mbuf;
 use crate::sys::reboot::{
     RB_AUTOBOOT, RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
@@ -202,6 +202,7 @@ use crate::sys::socket::{AF_INET, AF_INET6};
 use crate::sys::socketvar::Socket;
 use crate::unported;
 use kernel::base::log::{msgbuf_header, msgbuf_read};
+use kernel::netinet::ip_ipsp::db_show_tdb;
 use kernel::vm::meter::uvmexp_print;
 
 /// `CS_OWN`: non-standard syntax.
@@ -539,18 +540,12 @@ fn db_show_all_bufs(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) -
     db_stub!("vfs_buf_print (vfs_subr.c)")
 }
 
-/// `pool_walk`'s printer for `show all tdbs`: `tdb_printit` on an item of `tdb_pool`.
-fn db_tdb_walk(v: *const u8, full: bool, _pr: PoolWalkPr) {
-    // SAFETY: pool_walk hands over the items of tdb_pool that are in use: whole TDBs.
-    let tdb = unsafe { &*v.cast::<Tdb>() };
-    tdb_printit(tdb, full, db_pr);
-}
-
 /// `db_show_all_tdbs`: `show all tdbs[/f]`.
 fn db_show_all_tdbs(_addr: DbExpr, _have: bool, _count: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
 
-    pool_walk(&TDB_POOL, full, db_printf, db_tdb_walk);
+    // The printer never fails.
+    let _ = db_show_tdb(None, full, &mut DbOut);
     Ok(())
 }
 
@@ -602,10 +597,8 @@ fn db_vnode_print_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8])
 }
 
 /// The ddb console as a `core::fmt::Write`, for the kernel's printers.
-#[cfg(feature = "nfsclient")]
 struct DbOut;
 
-#[cfg(feature = "nfsclient")]
 impl fmt::Write for DbOut {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         db_printf(format_args!("{s}"));
@@ -716,10 +709,7 @@ fn db_proc_print_cmd(addr: DbExpr, have_addr: bool, _count: DbExpr, modif: &[u8]
 fn db_tdb_print_cmd(addr: DbExpr, _have_addr: bool, _count: DbExpr, modif: &[u8]) -> DbResult {
     let full = modif.first() == Some(&b'f');
 
-    // SAFETY: the user named a TDB (db_addr_as).
-    if let Some(tdb) = unsafe { db_addr_as::<Tdb>(addr) } {
-        tdb_printit(tdb, full, db_pr);
-    }
+    let _ = db_show_tdb(Some(addr as usize), full, &mut DbOut);
     Ok(())
 }
 

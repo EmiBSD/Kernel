@@ -73,7 +73,6 @@ use crate::machine::intr::{IPL_NONE, splassert};
 use crate::sys::conf::Bdevsw;
 use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
-use crate::sys::smr::smr_assert_noncritical;
 use crate::sys::types::{Dev, major, makedev, minor};
 
 /// `enodev`: unsupported device function (e.g. writing to read-only device).
@@ -136,7 +135,7 @@ pub fn assertwaitok() {
     }
 
     splassert(IPL_NONE, "assertwaitok");
-    smr_assert_noncritical(); // SMR_ASSERT_NONCRITICAL()
+    hal::sync::smr::assert_noncritical(); // SMR_ASSERT_NONCRITICAL()
     #[cfg(feature = "diagnostic")]
     if Machine::curcpu_mutex_level() != 0 {
         crate::kern::subr_prf::panic(format_args!(

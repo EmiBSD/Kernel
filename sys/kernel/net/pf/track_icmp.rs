@@ -213,7 +213,7 @@ fn is_advert(of: PfIcmpMapping) -> bool {
 /// message sent to the link's all-nodes address. `Err` without one, and `Err` with the state
 /// when the message goes the wrong way for it: a query goes as the state's first packet did,
 /// an answer against it, and a quoted one was on its way back. A sloppy state does not ask.
-pub fn pf_icmp_state_lookup<I: PfInp>(
+fn pf_icmp_state_lookup<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,
@@ -699,7 +699,7 @@ fn quoted_to_other_family(
 /// found. `PF_PASS` for a message of it, translated as it says, and `PF_AFRT` for one that goes
 /// on in the other family. `PF_DROP` with a state is its refusal of the message; without one
 /// the rules are to judge it.
-pub fn pf_test_state_icmp<I: PfInp>(
+pub(crate) fn pf_test_state_icmp<I: PfInp>(
     rd: &StRead,
     pd: &mut PfPdesc<'_>,
     reason: &mut u16,

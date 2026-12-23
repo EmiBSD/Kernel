@@ -101,12 +101,10 @@
 //!   destination options, routing header, fragment header, divert and the raw wildcard
 //!   ([`Ip6Protocol`], [`Udp6Protocol`], [`Tcp6Protocol`], [`Rip6Protocol`] and
 //!   [`Divert6Protocol`] (N6.6b1), [`Icmp6Protocol`], [`Dest6Protocol`], [`Route6Protocol`],
-//!   [`Frag6Protocol`]) and `bsd`'s AH, ESP, IPComp, IPv4 and IPv6 in IPv6 rows (`bsd`'s
-//!   `inet6sw[]` rows through the `Protocol` bridge impl, their sockets served by the kernel's
-//!   raw IPv6 requests: `pr_rip`) in the C's order; `bsd` assembles the slice and records it
-//!   ([`inet6sw_set`], `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's
-//!   are written (N8.6c2b: [`Encap6Protocol`]) and take their place at N8.7.
-//!   `IPSEC` is configured (AH, ESP and IPComp after the fragment header, `bsd`'s); so is
+//!   [`Frag6Protocol`]) and, since N8.7, AH's, ESP's, IPComp's, IPv4's and IPv6's in IPv6
+//!   ([`Encap6Protocol`]), in the C's order; `bsd` assembles the slice and records it
+//!   ([`inet6sw_set`], `sys/bsd/kern/uipc_domain.rs`).
+//!   `IPSEC` is configured (AH, ESP and IPComp after the fragment header); so is
 //!   `NPF` (divert's entry, the kernel's). `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and
 //!   `IPPROTO_IPV6`); `MPLS`, `NCARP`, `NETHERIP` and `NGRE` are not configured, their entries
 //!   absent as LZ's. `SMALL_KERNEL` is not set: the sysctl handlers are in the table.
@@ -996,10 +994,10 @@ pub(crate) mod testsw6 {
     );
     /// The raw wildcard.
     pub(crate) static WILD6: Row6 = Row6::new(0, SOCK_RAW, PR_ATOMIC | PR_ADDR | PR_MPINPUT);
-    /// An entry of another family's domain, of number 50 (no table of the C has one: it shows
+    /// An entry of another family's domain, IGMP's (no table of the C has one: it shows
     /// `ip6_init`'s check of the family).
     pub(crate) static FOREIGN6: Row6 = Row6::new(
-        sysdefs::netinet::in_::IPPROTO_ESP,
+        sysdefs::netinet::in_::IPPROTO_IGMP,
         SOCK_RAW,
         PR_ATOMIC | PR_ADDR,
     )
@@ -1020,8 +1018,9 @@ pub(crate) mod testsw6 {
         }
     }
 
-    /// The tests' `inet6sw[]`, in the C's order of the entries it has.
-    pub(crate) static SW6: [&dyn Protocol<G>; 12] = [
+    /// The tests' `inet6sw[]`, in the C's order of the entries it has: with the kernel's ESP,
+    /// which takes a packet from the wire to what it carries.
+    pub(crate) static SW6: [&dyn Protocol<G>; 13] = [
         &Ip6Protocol::<G>::NEW,
         &UDP6,
         &TCP6,
@@ -1030,6 +1029,7 @@ pub(crate) mod testsw6 {
         &Dest6Protocol::<G>::NEW,
         &Route6Protocol::<G>::NEW,
         &Frag6Protocol::<G>::NEW,
+        &Encap6Protocol::<G>::ESP,
         &IPIP6,
         &FOREIGN6,
         &DIVERT6,
@@ -1131,7 +1131,9 @@ mod tests {
     use std::sync::MutexGuard;
 
     use hal::sync::netlock::NETLOCK;
-    use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_ESP, IPPROTO_TCP, IPPROTO_UDP};
+    use sysdefs::netinet::in_::{
+        IPPROTO_DONE, IPPROTO_ESP, IPPROTO_IGMP, IPPROTO_TCP, IPPROTO_UDP,
+    };
     use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
     use super::testsw6::{FOREIGN6, G, IPIP6, RAW6, Row6, SW6, TCP6, UDP6, install};
@@ -1209,10 +1211,6 @@ mod tests {
         assert_eq!((dom.family(), dom.name()), (i32::from(AF_INET6), "inet6"));
         assert_eq!((dom.sasize(), dom.rtoffset(), dom.maxplen()), (28, 8, 128));
         assert!(dom.rights().is_none());
-        assert!(
-            !icmp6.legacy(),
-            "raw IPv6's, the kernel's: held by a witness"
-        );
         assert_eq!(dom.protocols().len(), SW6.len());
         for pr in [ip6 as &dyn Protocol<G>, icmp6, dest6, route6, frag6] {
             assert_eq!(pr.domain().family(), i32::from(AF_INET6));
@@ -1245,6 +1243,11 @@ mod tests {
             SOCK_RAW,
             IPPROTO_FRAGMENT
         ));
+        assert!(is_entry(
+            inet6_protocol::<G>(IPPROTO_ESP),
+            SOCK_RAW,
+            IPPROTO_ESP
+        ));
         // Number 41: IPv6 in IPv6, the later of its two entries (the IPv6 entry has no input).
         assert!(is_row(inet6_protocol::<G>(IPPROTO_IPV6), &IPIP6));
         // Every number without an entry, the raw protocol's own and 0: the raw protocol,
@@ -1253,8 +1256,8 @@ mod tests {
             assert!(is_row(inet6_protocol::<G>(nxt), &RAW6), "{nxt}");
         }
         // An entry of another family's domain is no IPv6 protocol.
-        assert!(FOREIGN6.protocol() == IPPROTO_ESP as i16);
-        assert!(is_row(inet6_protocol::<G>(IPPROTO_ESP), &RAW6));
+        assert!(FOREIGN6.protocol() == IPPROTO_IGMP as i16);
+        assert!(is_row(inet6_protocol::<G>(IPPROTO_IGMP), &RAW6));
         // Past the table's numbers: none.
         assert!(inet6_protocol::<G>(IPPROTO_MAX).is_none());
         assert!(inet6_protocol::<G>(sysdefs::netinet::in_::IPPROTO_DIVERT).is_none());
@@ -1404,7 +1407,7 @@ mod tests {
             let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
             assert_eq!(row, (SOCK_RAW, number, flags));
             assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
-            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET6));
         }
     }

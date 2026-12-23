@@ -19,9 +19,9 @@
 //! pf, the packet filter, as the kernel's own (N8.5): its data model first (N8.5a), the anchors,
 //! the interface records and the address tables (N8.5b), the OS fingerprints (N8.5c), the packet
 //! descriptor, translation, rules, limiters, source nodes, the states and their purge (N8.5e),
-//! the normalizer (N8.5f), compiled beside `bsd`'s running pf and reached by nothing outside this
-//! directory until N8.7's flip (docs/SCAFFOLDING.md), but by the tests of `bsd`'s copies that
-//! compare the two.
+//! the normalizer (N8.5f), the packet path and its links to the sockets (N8.5g2). The stack calls
+//! it directly (N8.7): `pf_test` at the head of input, forwarding and output, and the legs of
+//! `mbuf.rs`, `if_.rs` and `in_pcb.rs`.
 
 pub mod cksum;
 pub mod delay;

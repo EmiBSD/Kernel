@@ -175,6 +175,7 @@ use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::socket::AF_INET6;
 use sysdefs::netinet::icmp6::{
     ICMP6_PARAM_PROB, ICMP6_PARAMPROB_NEXTHEADER, Icmp6Hdr, Icmp6statCounters,
@@ -199,7 +200,8 @@ use crate::net::mbuf::{
     m_pullup,
 };
 use crate::net::mbuf2::m_pulldown;
-use crate::net::pf_hooks::{PF_DIVERT_REPLY, PF_DIVERT_TO, pf};
+use crate::net::pf::divert::pf_find_divert;
+use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::proto::{
     CtlArg, PRC_HOSTDEAD, PRC_MSGSIZE, PRC_NCMDS, SockaddrView, Usrreqs, prc_is_redirect,
 };
@@ -352,7 +354,7 @@ pub fn rip6_input<G: ProcGlue>(
 
     let mut key = ip6.ip6_dst;
     if m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0 {
-        let divert = pf().and_then(|p| p.find_divert(&m));
+        let divert = pf_find_divert(&m);
         kassert!(divert.is_some());
         if let Some(divert) = divert {
             match divert.type_ {
@@ -705,12 +707,8 @@ pub fn rip6_output<G: ProcGlue>(
         // force routing table
         m.m_pkthdr().ph_rtableid.set(inp.inp_rtableid.get());
 
-        if inp.socket().has_state(SS_ISCONNECTED)
-            && proto != IPPROTO_ICMPV6
-            && let Some(pf) = pf()
-        {
-            let a: &(dyn core::any::Any + Sync) = inp;
-            pf.mbuf_link_inpcb_of(&m, a);
+        if inp.socket().has_state(SS_ISCONNECTED) && proto != IPPROTO_ICMPV6 {
+            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, inp);
         }
 
         let seclevel = inp.inp_seclevel.get();

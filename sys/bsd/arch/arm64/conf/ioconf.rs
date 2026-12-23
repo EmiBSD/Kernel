@@ -88,12 +88,7 @@ use crate::dev::ipmi::IPMI_CD;
 use crate::dev::rd::rdattach;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::net::bpf::bpfilterattach;
-use crate::net::if_enc::encattach;
 use crate::net::if_loop::loopattach;
-use crate::net::if_pflog::pflogattach;
-use crate::net::if_pflow::pflowattach;
-use crate::net::if_pfsync::pfsyncattach;
-use crate::net::pf_ioctl::pfattach;
 use crate::sys::device::{
     CD_COCOVM, CD_SKIPHIBERNATE, CFATTACH_NATIVE, Cfdata, Cfdriver, DV_DULL, DV_IFNET,
     FSTATE_NOTFOUND, FSTATE_STAR, Pdevinit,
@@ -157,8 +152,14 @@ use kernel::dev::vnd::vndattach;
 use kernel::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use kernel::fs::fuse::fuse_device::{NFUSE, fuseattach};
+use kernel::net::if_enc::encattach;
+use kernel::net::if_pflog::pflogattach;
+use kernel::net::if_pflow::pflowattach;
+use kernel::net::if_pfsync::pfsyncattach;
 use kernel::net::if_vlan::vlanattach;
 use kernel::net::if_wg::wgattach;
+use kernel::net::pf::pf_ioctl::pfattach;
+use kernel::netinet::in_pcb::Inpcb;
 use kernel::tty::pty::ptyattach;
 
 /// `mainbus_cd`: the name `cfdata[0]` prints in UKC's listings and the driver
@@ -1661,7 +1662,7 @@ const NPDEVINIT: usize = 14 + cfg!(feature = "fuse") as usize;
 /// from rd0a (M8).
 pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
     Pdevinit {
-        pdev_attach: pfattach,
+        pdev_attach: pfattach::<BsdProcGlue>,
         pdev_count: 1,
     },
     Pdevinit {
@@ -1669,11 +1670,11 @@ pub static PDEVINIT: StaticCell<[Pdevinit; NPDEVINIT]> = StaticCell::new([
         pdev_count: 1,
     },
     Pdevinit {
-        pdev_attach: pfsyncattach,
+        pdev_attach: pfsyncattach::<BsdProcGlue, Inpcb<BsdProcGlue>>,
         pdev_count: 1,
     },
     Pdevinit {
-        pdev_attach: pflowattach,
+        pdev_attach: pflowattach::<BsdProcGlue>,
         pdev_count: 1,
     },
     Pdevinit {

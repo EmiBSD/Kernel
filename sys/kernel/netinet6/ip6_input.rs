@@ -116,14 +116,9 @@
 //!   kernel's keeps the byte [`ip6_hopopts_input`] read from the same contiguous region, so
 //!   that second failure, which cannot happen, has no branch.
 //! - `ip6_init`'s protocol switch (`ip6_protox[]` from `inet6sw[]`, IPv6's raw entry for
-//!   the rest) is `kernel::netinet6::in6_proto::inet6sw_init`, the table's (N6.5d); the
-//!   fragment identifiers' generator (`ip6_randomid_init`, `idgen32` over `bsd`'s crypto
-//!   until N8) is seeded by `bsd`'s `domaininit` just before the domains' initialisations
-//!   (the C seeds it in `ip6_init`, after the switch; nothing draws an identifier before the
-//!   first output).
-//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_IN, ..)` and `pf_ouraddr` are the
-//!   `Pf` bridge's legs. `IPSEC` is configured: `ipsec_in_use` and `ipsec_forward_check`
-//!   are the `Ipsec` bridge's (`bsd`'s until N8).
+//!   the rest) is `kernel::netinet6::in6_proto::inet6sw_init`, the table's (N6.5d).
+//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_IN, ..)` and `pf_ouraddr` are
+//!   `kernel::net::pf`'s, called directly (N8.7). `IPSEC` is configured.
 //! - Not configured, each a comment at its site: `NCARP` (`carp_lsdrop`,
 //!   `carp_strict_addr_chk`) and `MROUTING` (`ip6_mforward`, `ip6_mrouter_active`,
 //!   `mrt6_init`; the `mrt` sysctls answer `EOPNOTSUPP` as the C's `#else` does). The
@@ -190,6 +185,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
+use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET6, AF_UNSPEC, SCM_TIMESTAMP, SO_TIMESTAMP, SOL_SOCKET};
 use sysdefs::netinet::icmp6::{ICMP6_PARAM_PROB, ICMP6_PARAMPROB_HEADER, ICMP6_PARAMPROB_OPTION};
@@ -223,7 +219,6 @@ use crate::base::sysctl::{SYSCTL_LOCK, SysctlReq, bounded_arr, int_bounded, rdst
 use crate::base::task::{Task, task_add};
 use crate::net::if_::{niq_enqueue, sysctl_niq};
 use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
-use crate::net::ipsec_hooks::ipsec;
 use crate::net::mbuf::{
     M_BCAST, M_DONTWAIT, M_EXT, M_LOOP, M_MCAST, M_PKTHDR, MLEN, MT_DATA, Mbuf, MbufBox,
     PACKET_TAG_IP6_OFFNXT, PF_TAG_PROCESSED, PF_TAG_TRANSLATE_LOCALHOST, m_adj, m_copyback,
@@ -232,7 +227,8 @@ use crate::net::mbuf::{
 use crate::net::mbuf::{MbufQueue, ml_dequeue, ml_empty, mq_delist, mq_enqueue};
 use crate::net::mbuf2::{m_pulldown, m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::netisr::NETISR_IPV6;
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf};
+use crate::net::pf::divert::pf_ouraddr;
+use crate::net::pf::pf_test::pf_test;
 use crate::net::proto::PRC_NCMDS;
 use crate::net::route::{RTGENERATION, Route, rt_timer_queue_change};
 use crate::net::sockbuf::sbcreatecontrol;
@@ -240,14 +236,16 @@ use crate::netinet::in_pcb::{
     IN6P_DSTOPTS, IN6P_HOPLIMIT, IN6P_HOPOPTS, IN6P_PKTINFO, IN6P_RTHDR, IN6P_TCLASS, Inpcb,
 };
 use crate::netinet::ip_input::ip_deliver;
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_var::Ipoffnxt;
+use crate::netinet::ipsec_input::ipsec_forward_check;
 use crate::netinet6::frag6::frag6_init;
 use crate::netinet6::icmp6::{ICMP6_MTUDISC_TIMEOUT_Q, icmp6_error};
 use crate::netinet6::in6::in6_hasmulti;
 use crate::netinet6::in6_proto::inet6sw_init;
 use crate::netinet6::in6_var::In6Ifaddr;
 use crate::netinet6::ip6_forward::ip6_forward;
-use crate::netinet6::ip6_output::{ip6_load, ip6_store};
+use crate::netinet6::ip6_output::{ip6_load, ip6_randomid_init, ip6_store};
 use crate::netinet6::ip6_var::{
     IP6_DAD_COUNT, IP6_DAD_PENDING, IP6_DEFHLIM, IP6_DEFMCASTHLIM, IP6_FORWARDING,
     IP6_HDRNESTLIMIT, IP6_MAXDYNROUTES, IP6_MAXFRAGPACKETS, IP6_MAXFRAGS, IP6_MCAST_PMTU,
@@ -416,12 +414,12 @@ pub fn ip6_set_bytes(m: &mut Mbuf, off: i32, v: &[u8]) -> bool {
 
 /// `ip6_init`: IP6 initialization: fill in the IP6 protocol switch table (the glue's
 /// `inet6sw[]`; all protocols not implemented in the kernel go to the raw IP6 protocol
-/// handler), ND's and reassembly's initialisation and the receive entry point published (a
-/// second call keeps the pools, the timeout and the entry point). The fragment identifiers'
-/// generator is `idgen32`'s, seeded by the glue's boot (`bsd`'s `domaininit`).
+/// handler), the fragment identifiers' generator seeded, ND's and reassembly's initialisation
+/// and the receive entry point published (a second call keeps the pools, the timeout and the
+/// entry point).
 pub fn ip6_init<G: ProcGlue>() {
     inet6sw_init::<G>();
-    // ip6_randomid_init(): bsd's domaininit, before the domains' initialisations.
+    ip6_randomid_init();
     nd6_init();
     frag6_init();
     // mq_init(&ip6send_mq, 64, IPL_SOFTNET): its initialiser.
@@ -717,18 +715,16 @@ pub fn ip6_input_if<G: ProcGlue>(
 
         // Packet filter
         let odst = ip6.ip6_dst;
-        if let Some(p) = pf() {
-            let (action, mm) = p.test(AF_INET6, PF_IN, ifp, m);
-            if action != PF_PASS {
-                drop(mm);
-                break 'bad;
-            }
-            let Some(mm) = mm else {
-                break 'bad;
-            };
-            m = mm;
-            ip6 = ip6_load(&m);
+        let (action, mm) = pf_test::<G, Inpcb<G>>(AF_INET6, PF_IN, ifp, m, net);
+        if action != PF_PASS {
+            drop(mm);
+            break 'bad;
         }
+        let Some(mm) = mm else {
+            break 'bad;
+        };
+        m = mm;
+        ip6 = ip6_load(&m);
         if odst != ip6.ip6_dst {
             flags |= IPV6_REDIRECT;
         }
@@ -772,7 +768,7 @@ pub fn ip6_input_if<G: ProcGlue>(
         }
 
         // NPF > 0
-        if pf().is_some_and(|p| p.ouraddr(&m) == 1) {
+        if pf_ouraddr(&m.m_pkthdr().pf) == 1 {
             *mp = Some(m);
             return ip6_ours::<G>(mp, offp, nxt, af, flags, &ip6, ns, net);
         }
@@ -873,9 +869,8 @@ pub fn ip6_input_if<G: ProcGlue>(
             break 'bad;
         };
         // IPSEC
-        if let Some(i) = ipsec()
-            && i.in_use()
-            && i.forward_check(&m, *offp, i32::from(AF_INET6))
+        if IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+            && ipsec_forward_check(&m, *offp, i32::from(AF_INET6), net).is_err()
         {
             ip6stat_inc(Ip6statCounters::Ip6sCantforward);
             break 'bad;

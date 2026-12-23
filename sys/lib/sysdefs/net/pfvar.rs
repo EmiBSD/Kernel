@@ -98,9 +98,8 @@
 //!   checks of every structure's size, alignment and field offsets and of the 41 numbers, the
 //!   literals of the C header on LP64 (checked against it with clang; the three alignments
 //!   above excepted, as the deviation says).
-//! - N8.5a: the constants of LZ's `sys/net/pfvar.rs` that `bsd` still defines move here, one
-//!   definition for both pfs (`bsd`'s copies stay until N8.7's flip; `bsd`'s `<TESTS>` checks
-//!   that each equals this one). The five structures that are both an ioctl payload and a
+//! - N8.5a: the constants of LZ's `sys/net/pfvar.rs` move here (`bsd`'s copies went with its
+//!   pf at N8.7). The five structures that are both an ioctl payload and a
 //!   kernel object (`PfAbi`'s dual types) split: their wire images are plain structures here
 //!   (`PfRuleWire`, `PfSrcNodeWire`, `PfiKifWire`, `PfStatusWire`, `PfQueuespecWire`, and the
 //!   parts they embed: `PfAddrWrapWire`, `PfRuleAddrWire`, `PfPoolWire`, `PfThreshold`,
@@ -108,12 +107,11 @@
 //!   compile time; the kernel's objects (`kernel::net::pf`) hold one or translate to and from
 //!   it.
 //! - N8.5b: `struct pfr_table` and `struct pfr_tstats` ([`PfrTable`], [`PfrTstats`]) as plain
-//!   images, what the kernel's tables (`kernel::net::pf`) copy in and out whole; `bsd`'s, which
-//!   its `struct pfr_ktable` embeds with `Cell`s and atomics, stay beside them until N8.7.
+//!   images, what the kernel's tables (`kernel::net::pf`) copy in and out whole.
 //! - N8.5h: the seven structures left (`struct pfioc_rule`, `pfioc_state_kill` with its `struct
 //!   pf_state_cmp`, `pfioc_src_node_kill`, `pfioc_queue`, `pfioc_qstats`, `pfioc_table`) over the
 //!   wire images, and the 28 numbers that carry them or `struct pf_status`: the 69 `DIOC*` of
-//!   `pf(4)` are all here. `bsd`'s own copies, over its kernel objects, stay until N8.7.
+//!   `pf(4)` are all here.
 
 use crate::base::ioccom::{_io, _iow, _iowr};
 use crate::base::syslimits::PATH_MAX;

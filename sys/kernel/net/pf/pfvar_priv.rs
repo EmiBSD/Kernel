@@ -158,16 +158,16 @@ use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, Secon
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
+use hal::mem::malloc::MBox;
 use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
 use hal::sync::slot::LoanSlot;
-use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
-    PFTM_UNLINKED, PfAddr,
+    PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE, PFTM_UNLINKED,
+    PfAddr,
 };
 use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
@@ -179,7 +179,7 @@ use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pf_lb::PfCounted;
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
-    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
+    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, pf_addr_compare,
 };
 use crate::netinet::tcp_fsm::tcps_haveestablished;
 
@@ -261,7 +261,7 @@ impl DerefMut for StWrite<'_> {
 
 /// The witness of `PF_STATE_ENTER_READ()`, made by [`pf_state_read`]; its drop is
 /// `PF_STATE_EXIT_READ()`.
-pub struct StRead(ReadWitness<'static>);
+pub(crate) struct StRead(ReadWitness<'static>);
 
 impl Deref for StRead {
     type Target = ReadWitness<'static>;
@@ -272,9 +272,9 @@ impl Deref for StRead {
 }
 
 /// `PF_STATE_LINK_TYPE_STATELIM`.
-pub const PF_STATE_LINK_TYPE_STATELIM: u32 = 1;
+pub(crate) const PF_STATE_LINK_TYPE_STATELIM: u32 = 1;
 /// `PF_STATE_LINK_TYPE_SOURCELIM`.
-pub const PF_STATE_LINK_TYPE_SOURCELIM: u32 = 2;
+pub(crate) const PF_STATE_LINK_TYPE_SOURCELIM: u32 = 2;
 
 /// `struct pf_state_link`: a state wired into a state or source limiter. Owned by its
 /// state's `linkage` list; the limiter's list (`pfl_link`) is a second membership of the
@@ -563,9 +563,10 @@ pub struct PfState {
     /// [`PfState::uncount_half_open`]). In no image of the state.
     half_open: AtomicBool,
     /// The addresses that `least-states` pools gave the state and count it for (PF), from its
-    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`). In no
-    /// image of the state.
-    pub counted: ExclGuarded<PfCounted>,
+    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`), nor for
+    /// one no such pool counts, so a word and not the 96 bytes of the addresses. In no image
+    /// of the state.
+    pub counted: ExclGuarded<Option<MBox<PfCounted>>>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -607,7 +608,7 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             half_open: AtomicBool::new(false),
-            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, PfCounted::default()),
+            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, None),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
@@ -617,7 +618,7 @@ impl PfState {
 
     /// `st->rt` and `st->rt_addr`, given once by the state's creator before it shares it;
     /// `panic(9)` for a second time.
-    pub fn set_rt(&self, rt: PfStateRt) {
+    pub(crate) fn set_rt(&self, rt: PfStateRt) {
         if self.rt.set(rt).is_err() {
             kpanic(format_args!("pf: a state's route set twice"));
         }
@@ -631,7 +632,7 @@ impl PfState {
 
     /// The state's source nodes, each already counting it, given once by the state's creator
     /// before it shares it; `panic(9)` for a second time.
-    pub fn set_src_nodes(&self, nodes: OwnedList<PfSnHead>) {
+    pub(crate) fn set_src_nodes(&self, nodes: OwnedList<PfSnHead>) {
         if self.src_nodes.set(nodes).is_err() {
             kpanic(format_args!("pf: a state's source nodes set twice"));
         }
@@ -651,7 +652,7 @@ impl PfState {
     /// `pf_state_rm_src_node`: the state no longer has the source node `sn`, if it had it,
     /// and the node counts one state less. The state's list is this module's own, so that no
     /// reader of it can miss the mark.
-    pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
+    pub(crate) fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
         for sni in self.src_node_items() {
             if sni
                 .live()
@@ -666,7 +667,7 @@ impl PfState {
 
     /// The state gives up its source nodes, one a step, each still counting it: the caller's
     /// (`pf_src_tree_remove_state`) to count down. A node is given once, whoever asks.
-    pub fn take_src_nodes(&self, pf: &PfWrite) -> impl Iterator<Item = &PfSrcNodeRef> {
+    pub(crate) fn take_src_nodes(&self, pf: &PfWrite) -> impl Iterator<Item = &PfSrcNodeRef> {
         self.src_node_items().filter_map(|sni| {
             let sn = sni.live()?;
             sni.set_gone(pf);
@@ -705,7 +706,7 @@ impl PfState {
     /// Takes the state out of `states_halfopen`, if it counts there and is half open no more:
     /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
     /// writes the source's `state` in another way (pfsync's updates), after it.
-    pub fn uncount_half_open(&self) {
+    pub(crate) fn uncount_half_open(&self) {
         if self.half_open.load(Ordering::Relaxed) && !self.is_half_open() {
             self.end_half_open();
         }
@@ -733,14 +734,14 @@ impl PfState {
     /// (its witness), the C's hold, without `mtx`: every writer after the state is shared
     /// (`pf_remove_divert_state`, pfsync's `CLR` and `DEL`; the module's `## Deviations`) comes
     /// through here with that lock exclusive, so the load and store lose no update.
-    pub fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
+    pub(crate) fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
         self.state_flags.set(self.state_flags.get() | f);
     }
 
     /// `st->state_flags = (st->state_flags | set) & ~clear` by the state's creator, before
     /// `pf_state_insert` (`pfsync_init_state`): the state is on no index, which a
     /// `diagnostic` kernel asserts.
-    pub fn new_state_flags(&self, set: u16, clear: u16) {
+    pub(crate) fn new_state_flags(&self, set: u16, clear: u16) {
         kassert!(!self.entry_list.is_linked() && !self.entry_id.is_linked());
         self.state_flags
             .set((self.state_flags.get() | set) & !clear);
@@ -758,7 +759,7 @@ pub struct PfStateMtx<'a> {
 impl PfStateMtx<'_> {
     /// `pf_update_state_timeout`'s body (`pf.c:745-752`, and pfsync's `if_pfsync.c:2961`):
     /// `to`, unless the state is unlinked.
-    pub fn update_timeout(&self, to: u8) {
+    pub(crate) fn update_timeout(&self, to: u8) {
         if self.st.timeout.get() != PFTM_UNLINKED_U8 {
             self.st.timeout.set(to);
         }
@@ -766,7 +767,7 @@ impl PfStateMtx<'_> {
 
     /// `pf_remove_state`'s mark (`pf.c:2083-2089`): the state unlinked; `false` when it
     /// already was, and its remover is another.
-    pub fn set_unlinked(&self) -> bool {
+    pub(crate) fn set_unlinked(&self) -> bool {
         if self.st.timeout.get() == PFTM_UNLINKED_U8 {
             return false;
         }
@@ -845,7 +846,7 @@ pub struct PfStatelimRun {
 }
 
 /// A counted handle of a state limiter.
-pub type PfStatelimRef = PoolArc<PfStatelim>;
+pub(crate) type PfStatelimRef = PoolArc<PfStatelim>;
 
 /// `struct pf_statelim`: a state limiter (`state limiter` in pf.conf(5)).
 pub struct PfStatelim {
@@ -917,7 +918,7 @@ pub struct PfSourceRun {
 }
 
 /// A counted handle of a source.
-pub type PfSourceRef = PoolArc<PfSource>;
+pub(crate) type PfSourceRef = PoolArc<PfSource>;
 
 /// `struct pf_source`: an address entry of a source limiter.
 pub struct PfSource {
@@ -1043,7 +1044,7 @@ pub struct PfSourcelimRun {
 }
 
 /// A counted handle of a source limiter.
-pub type PfSourcelimRef = PoolArc<PfSourcelim>;
+pub(crate) type PfSourcelimRef = PoolArc<PfSourcelim>;
 
 /// `struct pf_sourcelim`: a source address limiter (`source limiter` in pf.conf(5)).
 pub struct PfSourcelim {
@@ -1114,10 +1115,10 @@ pub(in crate::net::pf) static PF_STATE_LOCK: RawRwlock = RawRwlock::new("pf_stat
 pub static PF_STATE_LIST_RWL: RawRwlock = RawRwlock::new("pfstates");
 
 /// `pf_state_list.pfs_mtx`: the state list's head and tail (`IPL_SOFTNET`).
-pub static PF_STATE_LIST_MTX: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
+pub(crate) static PF_STATE_LIST_MTX: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 
 /// `pf_inp_mtx`: a state key's and a pcb's links to each other (`IPL_SOFTNET`, `pf.c:107`).
-pub static PF_INP: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
+pub(crate) static PF_INP: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 
 /// The purge's cursor and its lock: the C's `static cur` of `pf_purge_expired_states`
 /// (`pf.c:2274`), a state of the list the next call resumes from, has no lock since one task
@@ -1126,57 +1127,57 @@ pub static PF_INP: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
 /// state; `IPL_NONE`: taken in a task only), so the mutex is never held across the sleeping
 /// locks of the scan, and a second caller finds no cursor and starts at the head. It
 /// witnesses nothing else: the states a call collects are its own local handles.
-pub static PF_PURGE: Mutexed<Option<PfStateRef>> = Mutexed::new(IPL_NONE, None);
+pub(crate) static PF_PURGE: Mutexed<Option<PfStateRef>> = Mutexed::new(IPL_NONE, None);
 
 /// `pf_statetbl`: the state keys (ST, bound to [`PF_STATE_LOCK`] at its first use).
-pub static PF_STATETBL: PinTree<PfStateTree> = PinTree::new();
+pub(crate) static PF_STATETBL: PinTree<PfStateTree> = PinTree::new();
 
 /// `tree_id`: the states by id (ST).
-pub static TREE_ID: PinTree<PfStateTreeId> = PinTree::new();
+pub(crate) static TREE_ID: PinTree<PfStateTreeId> = PinTree::new();
 
 /// `pf_state_list.pfs_list`: every inserted state, in insertion order (links
 /// [`PF_STATE_LIST_RWL`], ends [`PF_STATE_LIST_MTX`]).
-pub static PF_STATE_LIST: PinQueue<PfStateQueue> = PinQueue::new();
+pub(crate) static PF_STATE_LIST: PinQueue<PfStateQueue> = PinQueue::new();
 
 /// `pf_state_pl` (`"pfstate"`).
-pub static PF_STATE_PL: TypedPool<PfState> = TypedPool::new();
+pub(crate) static PF_STATE_PL: TypedPool<PfState> = TypedPool::new();
 /// `pf_state_key_pl` (`"pfstkey"`).
 pub static PF_STATE_KEY_PL: TypedPool<PfStateKey> = TypedPool::new();
 /// `pf_state_item_pl` (`"pfstitem"`).
-pub static PF_STATE_ITEM_PL: BoxPool<PfStateItem> = BoxPool::new();
+pub(crate) static PF_STATE_ITEM_PL: BoxPool<PfStateItem> = BoxPool::new();
 /// `pf_state_link_pl` (`"pfslink"`).
-pub static PF_STATE_LINK_PL: BoxPool<PfStateLink> = BoxPool::new();
+pub(crate) static PF_STATE_LINK_PL: BoxPool<PfStateLink> = BoxPool::new();
 /// `pf_statelim_pl` (`"pfstlim"`).
-pub static PF_STATELIM_PL: TypedPool<PfStatelim> = TypedPool::new();
+pub(crate) static PF_STATELIM_PL: TypedPool<PfStatelim> = TypedPool::new();
 /// `pf_sourcelim_pl` (`"pfsrclim"`).
-pub static PF_SOURCELIM_PL: TypedPool<PfSourcelim> = TypedPool::new();
+pub(crate) static PF_SOURCELIM_PL: TypedPool<PfSourcelim> = TypedPool::new();
 /// `pf_source_pl` (`"pfsrc"`).
-pub static PF_SOURCE_PL: TypedPool<PfSource> = TypedPool::new();
+pub(crate) static PF_SOURCE_PL: TypedPool<PfSource> = TypedPool::new();
 
 /// `pf_statelim_id_tree_active` (PF).
-pub static PF_STATELIM_ID_TREE_ACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
+pub(crate) static PF_STATELIM_ID_TREE_ACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
 /// `pf_statelim_list_active` (PF).
-pub static PF_STATELIM_LIST_ACTIVE: PinList<PfStatelimList> = PinList::new();
+pub(crate) static PF_STATELIM_LIST_ACTIVE: PinList<PfStatelimList> = PinList::new();
 /// `pf_statelim_id_tree_inactive` (PF).
-pub static PF_STATELIM_ID_TREE_INACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
+pub(crate) static PF_STATELIM_ID_TREE_INACTIVE: PinTree<PfStatelimIdTree> = PinTree::new();
 /// `pf_statelim_nm_tree_inactive` (PF).
-pub static PF_STATELIM_NM_TREE_INACTIVE: PinTree<PfStatelimNmTree> = PinTree::new();
+pub(crate) static PF_STATELIM_NM_TREE_INACTIVE: PinTree<PfStatelimNmTree> = PinTree::new();
 /// `pf_statelim_list_inactive` (PF).
-pub static PF_STATELIM_LIST_INACTIVE: PinList<PfStatelimList> = PinList::new();
+pub(crate) static PF_STATELIM_LIST_INACTIVE: PinList<PfStatelimList> = PinList::new();
 
 /// `pf_sourcelim_id_tree_active` (PF).
-pub static PF_SOURCELIM_ID_TREE_ACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
+pub(crate) static PF_SOURCELIM_ID_TREE_ACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
 /// `pf_sourcelim_list_active` (PF).
-pub static PF_SOURCELIM_LIST_ACTIVE: PinList<PfSourcelimList> = PinList::new();
+pub(crate) static PF_SOURCELIM_LIST_ACTIVE: PinList<PfSourcelimList> = PinList::new();
 /// `pf_sourcelim_id_tree_inactive` (PF).
-pub static PF_SOURCELIM_ID_TREE_INACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
+pub(crate) static PF_SOURCELIM_ID_TREE_INACTIVE: PinTree<PfSourcelimIdTree> = PinTree::new();
 /// `pf_sourcelim_nm_tree_inactive` (PF).
-pub static PF_SOURCELIM_NM_TREE_INACTIVE: PinTree<PfSourcelimNmTree> = PinTree::new();
+pub(crate) static PF_SOURCELIM_NM_TREE_INACTIVE: PinTree<PfSourcelimNmTree> = PinTree::new();
 /// `pf_sourcelim_list_inactive` (PF).
-pub static PF_SOURCELIM_LIST_INACTIVE: PinList<PfSourcelimList> = PinList::new();
+pub(crate) static PF_SOURCELIM_LIST_INACTIVE: PinList<PfSourcelimList> = PinList::new();
 
 /// `pf_source_gc`: the sources with no state left, waiting out their rate window (PF).
-pub static PF_SOURCE_GC: PinList<PfSourceList> = PinList::new();
+pub(crate) static PF_SOURCE_GC: PinList<PfSourceList> = PinList::new();
 
 /// `PF_LOCK()`.
 pub fn pf_lock() -> PfWrite {
@@ -1184,13 +1185,13 @@ pub fn pf_lock() -> PfWrite {
 }
 
 /// `PF_STATE_ENTER_READ()`.
-pub fn pf_state_read() -> StRead {
+pub(crate) fn pf_state_read() -> StRead {
     StRead(PF_STATE_LOCK.read())
 }
 
 /// `pf_state_compare_key`: the hash, the protocol, the family, the two addresses, the two
 /// ports, the routing domain.
-pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
+pub(crate) fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
     a.hash
         .cmp(&b.hash)
         .then(a.proto.cmp(&b.proto))
@@ -1203,7 +1204,7 @@ pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
 }
 
 /// `pf_state_compare_id`: the id, then the creator.
-pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
+fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
     pf_state_id_order(a.id.get(), a.creatorid.get(), b)
 }
 
@@ -1212,36 +1213,36 @@ pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
 /// builds a `pf_state` on the stack): `TREE_ID.find_by(w, |e| pf_state_id_order(id,
 /// creatorid, e))`. The tree's own comparator is written through it, so the two cannot
 /// disagree (`PinTree::find_by`'s contract).
-pub fn pf_state_id_order(id: u64, creatorid: u32, e: &PfState) -> CmpOrdering {
+pub(crate) fn pf_state_id_order(id: u64, creatorid: u32, e: &PfState) -> CmpOrdering {
     id.cmp(&e.id.get())
         .then_with(|| creatorid.cmp(&e.creatorid.get()))
 }
 
 /// `pf_statelim_id_cmp`.
-pub fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     a.pfstlim_id.cmp(&b.pfstlim_id)
 }
 
 /// `pf_statelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     let (x, y) = (a.pfstlim_nm.get(), b.pfstlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
 
 /// `pf_sourcelim_id_cmp`.
-pub fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     a.pfsrlim_id.cmp(&b.pfsrlim_id)
 }
 
 /// `pf_sourcelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     let (x, y) = (a.pfsrlim_nm.get(), b.pfsrlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
 
 /// `pf_source_cmp`: the family, the routing domain, then the address
 /// (`pf_addr_compare`'s order).
-pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+pub(crate) fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
     a.pfsr_af
         .cmp(&b.pfsr_af)
         .then(a.pfsr_rdomain.cmp(&b.pfsr_rdomain))
@@ -1250,31 +1251,22 @@ pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 
 /// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
 /// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
-pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
     pf_source_ioc_order(a.pfsr_af, a.pfsr_rdomain, &a.pfsr_addr, b)
 }
 
 /// `pf_source_ioc_cmp`'s order of a key that is not a source against the source `e`, for a
 /// lookup by what userland names.
-pub fn pf_source_ioc_order(af: SaFamily, rdomain: u16, addr: &PfAddr, e: &PfSource) -> CmpOrdering {
+pub(crate) fn pf_source_ioc_order(
+    af: SaFamily,
+    rdomain: u16,
+    addr: &PfAddr,
+    e: &PfSource,
+) -> CmpOrdering {
     let words = |a: &PfAddr| -> [u32; 4] { core::array::from_fn(|i| u32::from_be(a.addr32(i))) };
     af.cmp(&e.pfsr_af)
         .then(rdomain.cmp(&e.pfsr_rdomain))
         .then_with(|| words(addr).cmp(&words(&e.pfsr_addr)))
-}
-
-/// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
-/// the states' entry of `pf_pool_limits`. A second call leaves them as they are.
-pub fn pf_state_pools_init() -> Result<(), Errno> {
-    made(PF_STATE_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstate", CACHELINESIZE))?;
-    made(PF_STATE_KEY_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstkey", CACHELINESIZE))?;
-    made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
-    made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
-    made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
-    made(PF_SOURCELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfsrclim"))?;
-    made(PF_SOURCE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrc"))?;
-    pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
-    Ok(())
 }
 
 /// The pf tests' fixtures: the pools made, a rule, a kif and a state to build on.
@@ -1288,30 +1280,45 @@ pub(crate) mod testpf {
 
     use super::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
-        PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
+        PfStateKeyRef, PfStateRef, pf_lock,
     };
     use crate::net::pf::pf_if::{
-        pfi_clear_flags, pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_xcommit,
+        pfi_clear_flags, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_test_reset, pfi_xcommit,
     };
+    use crate::net::pf::pf_ioctl::pf_attach_pools;
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
-        PfiKif, PfiKifRef, cstr, pf_pools_init,
+        PfiKif, PfiKifRef, cstr,
     };
 
-    /// One pf test at a time: the tests count the pools' items (`nout`), which every test
-    /// that makes a rule or a state moves.
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// The host doubles, every pool the tests take items from and the kif of `all`, under the
-    /// tests' turn; made once for the process.
+    /// The host doubles, every pool the tests take items from and the kif of `all`, made once for
+    /// the process, under the tests' turn: that of the memory's tests (`testutil::memory`), since
+    /// every test with an interface puts kifs on pf's tree, and the pf tests count the pools'
+    /// items (`nout`). A network fixture may be set up after this one, by the same test.
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let turn = crate::testutil::memory();
         crate::testutil::install();
-        pf_pools_init().unwrap();
-        pf_state_pools_init().unwrap();
-        pfi_initialize();
+        // The states' keys keep their hash: another test's draw between two of them would part
+        // what one key joins.
+        crate::testutil::stoeplitz_key();
+        pf_attach_pools().unwrap();
+        // One test's failure is not the next one's. The flag is set for a `should_panic` test too:
+        // the harness alone knows which test may panic, and by the time the next one finds the
+        // lock poisoned the panic is over and tells nothing. An earlier test's leak would then
+        // end here unseen, so what ends is said, past the harness's capture, in every run.
+        if crate::testutil::a_holder_failed() {
+            let n = crate::net::pf::purge::teststate::end_all();
+            if n > 0 {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "testpf::setup: {n} pf states left by a test that panicked, or by one before it"
+                );
+            }
+        }
+        pfi_test_reset();
+        // Who sends a packet on while pf runs asks this: without it `pf_test_net` drops all.
+        crate::net::pf::pf_test::pf_test_attach::<crate::netinet::in_pcb::testinet::G>();
         turn
     }
 

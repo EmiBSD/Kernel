@@ -85,7 +85,7 @@
 //! deferred queue, which runs it once every CPU has passed a quiescent state (a context
 //! switch or the idle loop: [`idle`]) after the release was queued, so no read section that
 //! could have seen the object is still open. The protocol of `kern_smr.c` and `<sys/smr.h>`:
-//! the read sections ([`read`], [`read_enter`]/[`read_leave`]), the per-CPU queues and the
+//! the read sections ([`read`]), the per-CPU queues and the
 //! system's ([`defer_link`], `smr_dispatch`), the grace period (`grace_wait`, which only
 //! [`Batch::run`] calls, before it runs anything), the barrier ([`barrier`]); the SMR thread
 //! that drives it is `kernel::base::smr`'s (it needs the kernel's clock, `ratecheck` and
@@ -116,15 +116,10 @@
 //! section open at the announcement has ended. It runs only inside [`Batch::run`], before the
 //! batch's calls, so no release can be run without one.
 //!
-//! **Two read-section counts.** [`read`]'s guards count in one per-CPU word, the C-style
-//! sections of [`read_enter`]/[`read_leave`] (`bsd`'s) in another, so a stray
-//! [`read_leave`] can end only a C-style section, never a guard's that a loaded reference
-//! rests on. [`idle`] refuses either.
-//!
 //! ## Soundness
 //!
 //! - S1, links: a pointer on a list names a queued [`SmrLink`] that stays valid until the
-//!   thread marks it run: one of `bsd`'s `'static` entries ([`defer_link`]), the link of an
+//!   thread marks it run: a `'static` entry ([`defer_link`]), the link of an
 //!   item a [`SmrRetired`] gave up to the queue (the item freed only by its release, after
 //!   the mark), or [`barrier`]'s own link on its frame (which returns only once it sees the
 //!   mark). A list changes only under its owner (the CPU at `splhigh`, the mutex, the
@@ -193,9 +188,10 @@
 //!   lifetime ([`SmrPtr::load`]) or under the writer's lock, which the pointer is keyed to as
 //!   a `Guarded` cell is ([`SmrPtr::load_locked`]); a store gives the old target back as an
 //!   [`SmrRetired`], whose only way out is the deferred release (its drop defers it), so an
-//!   object can be neither freed early nor leaked by accident. `bsd`'s `SmrSlistHead` and
-//!   `SmrSlistEntry` (`sys/sys/smr.rs`) stay for their user, pflow(4), until it moves (N8.7);
-//!   its `SmrPtr` went with its last, `bsd`'s art (N8.4b).
+//!   object can be neither freed early nor leaked by accident. `bsd`'s
+//!   `SmrPtr` went with its last user, `bsd`'s art (N8.4b), and its `SmrSlistHead` with pflow(4)
+//!   (N8.7), whose list, as bpf(4)'s, is of `SmrArcWord`s. So did the C-style read sections
+//!   (`read_enter`, `read_leave`), which it alone still opened, and their own count.
 //! - N6.3b: `SMR_PTR_GET`/`SMR_PTR_SET_LOCKED` over a pointer to a *counted* object that
 //!   several words name at once (`rt_next` and `an_value` of the routing table's `rtentry`,
 //!   whose `rt_refcnt` the table holds; the ART's heap entries, one node named by every
@@ -383,11 +379,9 @@ struct SmrCpu {
     deferred: Chain,
     /// `spc_ndeferred`.
     ndeferred: AtomicU32,
-    /// `spc_smrdepth`, the guards' half: the [`SmrRead`] sections open on this CPU (counted
+    /// `spc_smrdepth`: the [`SmrRead`] sections open on this CPU (counted
     /// always: S3).
     depth: AtomicU32,
-    /// `spc_smrdepth`, the C-style half: the [`read_enter`] sections open on this CPU.
-    cdepth: AtomicU32,
     /// `spc_smrexpedite`.
     expedite: AtomicU8,
     /// `spc_smrgp`: this CPU's view of the grace period, read by [`grace_wait`] elsewhere.
@@ -401,7 +395,6 @@ impl PerCpuInit for SmrCpu {
         deferred: Chain::new(),
         ndeferred: AtomicU32::new(0),
         depth: AtomicU32::new(0),
-        cdepth: AtomicU32::new(0),
         expedite: AtomicU8::new(0),
         gp: AtomicU8::new(0),
         idle: AtomicUsize::new(0),
@@ -1088,26 +1081,9 @@ fn leave(c: &SmrCpu) {
     }
 }
 
-/// `smr_read_enter()`: opens a C-style read section on this CPU (a section begun in one
-/// function and ended in another, `bsd`'s); new code takes [`read`].
-pub fn read_enter() {
-    let c = &CPUS.get().cdepth;
-    c.store(c.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-}
-
-/// `smr_read_leave()`: ends a C-style read section opened on this CPU ([`read_enter`]'s; a
-/// guard's is ended only by its drop). `panic(9)` when none is open.
-pub fn read_leave() {
-    let c = &CPUS.get().cdepth;
-    match c.load(Ordering::Relaxed).checked_sub(1) {
-        Some(n) => c.store(n, Ordering::Relaxed),
-        None => hal_panic(format_args!("smr_read_leave: no read section")),
-    }
-}
-
-/// The read sections of both kinds open on `c`.
+/// The read sections open on `c`.
 fn sections(c: &SmrCpu) -> u32 {
-    c.depth.load(Ordering::Relaxed) + c.cdepth.load(Ordering::Relaxed)
+    c.depth.load(Ordering::Relaxed)
 }
 
 /// `smr_read_enter()` .. `smr_read_leave()` as a guard.
@@ -1566,30 +1542,14 @@ mod tests {
         let gp = me.gp.load(Ordering::SeqCst);
         GRACE_PERIOD.store(gp.wrapping_add(1), Ordering::SeqCst);
         let g = read();
-        read_enter(); // nested, as an interrupt's
-        read_leave();
+        drop(read()); // nested, as an interrupt's
         assert!(std::panic::catch_unwind(idle).is_err());
         assert_eq!(
             me.gp.load(Ordering::SeqCst),
             gp,
             "no quiescent state under a section"
         );
-        // A C-style leave cannot end the guard's section (two counts).
-        assert!(
-            std::panic::catch_unwind(read_leave).is_err(),
-            "no C-style section"
-        );
-        assert!(
-            std::panic::catch_unwind(idle).is_err(),
-            "the guard's section still open"
-        );
         drop(g);
-        read_enter();
-        assert!(
-            std::panic::catch_unwind(idle).is_err(),
-            "a C-style section open"
-        );
-        read_leave();
         idle();
         assert_eq!(me.gp.load(Ordering::SeqCst), gp.wrapping_add(1));
     }

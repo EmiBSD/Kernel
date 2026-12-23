@@ -58,7 +58,7 @@
 //! ([`PfFrent`]) wait on its queue by offset; sixteen entry points into the queue
 //! (`fr_firstoff`) keep the search for a fragment's neighbours short and its length bounded.
 //! Everything is protected by `pf_frag_mtx`, whose guard ([`FragHeld`]) every function of the
-//! queues takes. Nothing outside this file calls it before N8.7's flip.
+//! queues takes.
 //!
 //! ## Deviations
 //! - A pool's failure to be made is an error of `pf_normalize_init`; the C's `pool_init`
@@ -455,7 +455,7 @@ impl PfFragmentTag {
 
 /// Where a refragmented packet goes: the interface, the address of the next hop on it and
 /// the route.
-pub type PfOut6<'a> = (&'static Ifnet, &'a SockaddrIn6, Option<&'a Rtentry>);
+pub(crate) type PfOut6<'a> = (&'static Ifnet, &'a SockaddrIn6, Option<&'a Rtentry>);
 
 /// A timestamp option of a TCP header (RFC 1323) in the copy of its options.
 struct TcpTimestamp<'a> {
@@ -469,7 +469,7 @@ struct TcpTimestamp<'a> {
 
 /// `pf_frag_mtx` held: what every function of the fragment queues takes, and what opens
 /// their records' cells.
-pub type FragHeld<'a> = MutexedGuard<'a, ()>;
+pub(crate) type FragHeld<'a> = MutexedGuard<'a, ()>;
 
 /// `pf_frag_mtx`: protects the fragment queues (`PF_FRAG_LOCK`).
 static PF_FRAG_MTX: Mutexed<()> = Mutexed::new(IPL_SOFTNET, ());
@@ -489,22 +489,29 @@ static PF_FRNODE_PL: TypedPool<PfFrnode> = TypedPool::new();
 
 /// `PF_FRAG_LOCK()`: also held by who copies or clears the counters the fragments keep
 /// (`pf_status.fragments`, `pf_status.ncounters`).
-pub fn pf_frag_lock() -> FragHeld<'static> {
+pub(crate) fn pf_frag_lock() -> FragHeld<'static> {
     PF_FRAG_MTX.lock()
+}
+
+/// `pf_normalize_init`'s four pools, the states' scrub records' among them, in its order. A
+/// second call leaves them as they are.
+pub(crate) fn pf_normalize_pools_init() -> Result<(), Errno> {
+    made(PF_FRENT_PL.init_recorded(IPL_SOFTNET, 0, "pffrent"))?;
+    made(PF_FRNODE_PL.init_recorded(IPL_SOFTNET, 0, "pffrnode"))?;
+    made(PF_FRAG_PL.init_recorded(IPL_SOFTNET, 0, "pffrag"))?;
+    made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_pool_limit_set(PF_LIMIT_FRAGS, &PF_FRENT_PL);
+    Ok(())
 }
 
 /// `pf_normalize_init`: the pools and their bounds on a machine of `nmbclusters` mbuf
 /// clusters: a fragment holds a cluster, so a sixteenth of them may wait here
 /// (`PFFRAG_FRENT_HIWAT`), of half as many datagrams (`PFFRAG_FRAG_HIWAT`).
-pub fn pf_normalize_init(nmbclusters: u32) -> Result<(), Errno> {
-    made(PF_FRENT_PL.init_recorded(IPL_SOFTNET, 0, "pffrent"))?;
-    made(PF_FRNODE_PL.init_recorded(IPL_SOFTNET, 0, "pffrnode"))?;
-    made(PF_FRAG_PL.init_recorded(IPL_SOFTNET, 0, "pffrag"))?;
+pub(crate) fn pf_normalize_init(nmbclusters: u32) -> Result<(), Errno> {
+    pf_normalize_pools_init()?;
 
     PF_FRAG_PL.set_hiwat(nmbclusters / 32);
-    PF_FRENT_PL.set_hardlimit(nmbclusters / 16)?;
-    pf_pool_limit_set(PF_LIMIT_FRAGS, &PF_FRENT_PL);
-    Ok(())
+    PF_FRENT_PL.set_hardlimit(nmbclusters / 16)
 }
 
 /// `pf_frnode_compare`.
@@ -547,7 +554,7 @@ fn get_or_flush<T>(g: &mut FragHeld<'_>, mut get: impl FnMut() -> Option<T>) -> 
 
 /// `pf_purge_expired_fragments`: frees the datagrams whose first fragment came more than the
 /// `frag` timeout ago.
-pub fn pf_purge_expired_fragments() {
+pub(crate) fn pf_purge_expired_fragments() {
     kassert!(PF_LOCK.status() != RW_WRITE); // PF_ASSERT_UNLOCKED()
     let now = getuptime();
     pf_purge_expired_fragments_at(&mut pf_frag_lock(), now);
@@ -1087,7 +1094,7 @@ fn pf_join_fragment(g: &mut FragHeld<'_>, frag: PfFragRef) -> MbufBox {
 
 /// The IPv4 header at the start of `m`; none when its first mbuf does not have it whole,
 /// which the input and the output paths make sure of before pf.
-fn ip_of(m: &Mbuf) -> Option<Ip> {
+pub(super) fn ip_of(m: &Mbuf) -> Option<Ip> {
     pod::at(m.data(), 0)
 }
 
@@ -1337,7 +1344,7 @@ fn store_ip(pd: &mut PfPdesc<'_>, h: &Ip, reason: &mut u16) -> Result<(), u8> {
 /// A fragment waits for the rest of its datagram (`set reassemble`, the default): `PF_PASS`
 /// with no packet left in `pd` then. A whole packet, or a datagram made whole, goes on with
 /// no more than `IP_DF` in its offset field.
-pub fn pf_normalize_ip(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
+pub(crate) fn pf_normalize_ip(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
     normalize_ip(pd, reason).err().unwrap_or(PF_PASS)
 }
 
@@ -1382,7 +1389,7 @@ fn normalize_ip(pd: &mut PfPdesc<'_>, reason: &mut u16) -> Result<(), u8> {
 
 /// `pf_normalize_ip6`: as [`pf_normalize_ip`] for an IPv6 packet, whose fragment header, if
 /// it has one, is at `pd.fragoff`.
-pub fn pf_normalize_ip6(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
+pub(crate) fn pf_normalize_ip6(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
     if pd.fragoff == 0 {
         return PF_PASS;
     }
@@ -1417,7 +1424,7 @@ pub fn pf_normalize_ip6(pd: &mut PfPdesc<'_>, reason: &mut u16) -> u8 {
 /// out of `out`, or, with none, forwarded (`ip6_forward`). Its callers look for the tag
 /// (`PACKET_TAG_PF_REASSEMBLED`) first: a packet that has none was never cut, and is dropped.
 /// The packet is consumed, whatever the verdict.
-pub fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetHeld<'_>) -> u8 {
+pub(crate) fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetHeld<'_>) -> u8 {
     let Some(mtag) = m_tag_find(&m, PACKET_TAG_PF_REASSEMBLED, None) else {
         return PF_DROP;
     };
@@ -1491,12 +1498,12 @@ pub fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetHeld<'_>
 }
 
 /// `pf_state_scrub_get`: a scrub record, zero; none when the pool has none.
-pub fn pf_state_scrub_get() -> Option<PoolBox<PfStateScrub>> {
+pub(crate) fn pf_state_scrub_get() -> Option<PoolBox<PfStateScrub>> {
     PF_STATE_SCRUB_PL.get(PR_NOWAIT, PfStateScrub::default)
 }
 
 /// `pf_normalize_tcp_alloc`: gives the peer `src`, which has none, its scrub record.
-pub fn pf_normalize_tcp_alloc(src: &PfStatePeer) -> Result<(), Errno> {
+pub(crate) fn pf_normalize_tcp_alloc(src: &PfStatePeer) -> Result<(), Errno> {
     let scrub = pf_state_scrub_get().ok_or(Errno::ENOMEM)?;
     // One that has it already keeps it.
     drop(src.scrub.set(scrub));
@@ -1540,7 +1547,7 @@ fn ttl_loc(af: SaFamily) -> PfLoc {
 /// `pf_normalize_tcp`: a TCP header with no contradictory flags nor bits that mean nothing
 /// (`match .. scrub (reassemble tcp)`): an impossible set of flags is `PF_DROP`, a FIN beside
 /// a SYN, the reserved bits and an urgent pointer without its flag are cleared.
-pub fn pf_normalize_tcp(pd: &mut PfPdesc<'_>) -> u8 {
+pub(crate) fn pf_normalize_tcp(pd: &mut PfPdesc<'_>) -> u8 {
     const OFF: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_x2_off) as u8);
     const FLAGS: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_flags) as u8);
     const URP: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_urp) as u8);
@@ -1581,7 +1588,7 @@ pub fn pf_normalize_tcp(pd: &mut PfPdesc<'_>) -> u8 {
 /// `pf_normalize_tcp_init`: the scrub record of `src`, the peer that sent the first packet
 /// `pd` of its connection: its hop limit and, when it is a SYN with timestamps, those and the
 /// number they will be moved by.
-pub fn pf_normalize_tcp_init(pd: &PfPdesc<'_>, src: &PfStatePeer) -> Result<(), Errno> {
+pub(crate) fn pf_normalize_tcp_init(pd: &PfPdesc<'_>, src: &PfStatePeer) -> Result<(), Errno> {
     kassert!(!src.scrub.is_set());
     pf_normalize_tcp_alloc(src)?;
     let scrub = src.scrub.get().ok_or(Errno::ENOMEM)?;
@@ -1645,7 +1652,7 @@ fn with_flags(s: Option<&PfStateScrub>, flags: u16) -> Option<&PfStateScrub> {
 /// peer's highest, timestamps moved by the peer's number, and PAWS (RFC 1323) stricter than
 /// the hosts'. `writeback` is set when the TCP header must go back into the packet. `PF_DROP`
 /// with the reason for timestamps that cannot be the peer's, or missing where they are due.
-pub fn pf_normalize_tcp_stateful(
+pub(crate) fn pf_normalize_tcp_stateful(
     pd: &mut PfPdesc<'_>,
     reason: &mut u16,
     st: &PfState,
@@ -1984,7 +1991,7 @@ fn update_paws(s: &PfStateScrub, (tsval, tsecr): (u32, u32)) {
 
 /// `pf_normalize_mss`: no maximum segment size option of the TCP header of `pd` above
 /// `maxmss` (`scrub (max-mss ..)`). `ENOBUFS` when the packet cannot be written.
-pub fn pf_normalize_mss(pd: &mut PfPdesc<'_>, maxmss: u16) -> Result<(), Errno> {
+pub(crate) fn pf_normalize_mss(pd: &mut PfPdesc<'_>, maxmss: u16) -> Result<(), Errno> {
     let mut b = [0; MAX_TCPOPTLEN];
     let Some(opts) = tcp_opts(pd, &mut b, TCPOLEN_MAXSEG) else {
         return Ok(());
@@ -2011,7 +2018,13 @@ pub fn pf_normalize_mss(pd: &mut PfPdesc<'_>, maxmss: u16) -> Result<(), Errno> 
 /// none; may cause endless packet loops), the type of service `tos` (`PFSTATE_SETTOS`, the
 /// ECN bits kept) and a random id for a packet that is no fragment (`PFSTATE_RANDOMID`), the
 /// IPv4 header's checksum kept right. `ENOBUFS` when the packet cannot be written.
-pub fn pf_scrub(m: &mut Mbuf, flags: u16, af: SaFamily, min_ttl: u8, tos: u8) -> Result<(), Errno> {
+pub(crate) fn pf_scrub(
+    m: &mut Mbuf,
+    flags: u16,
+    af: SaFamily,
+    min_ttl: u8,
+    tos: u8,
+) -> Result<(), Errno> {
     if flags & (PFSTATE_NODF | PFSTATE_SETTOS | PFSTATE_RANDOMID) == 0 && min_ttl == 0 {
         return Ok(());
     }
@@ -2082,8 +2095,8 @@ fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
 
 /// Frees the datagrams an earlier test left waiting: the lists are pinned to the records'
 /// entries and cannot forget them, and the pools are the process's.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_norm_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_norm_test_reset() {
     let g = &mut pf_frag_lock();
     while let Some(frag) = PF_FRAGQUEUE.first(g).map(counted) {
         pf_free_fragment(g, frag);
@@ -2096,7 +2109,7 @@ pub fn pf_norm_test_reset() {
 mod tests {
     // The reassembly, by the packets it takes and gives: what the C's tests would be, the
     // edges of every length and offset, and seeded random cuts; `check` holds the queues to
-    // their invariants after each packet. `bsd`'s tests compare the two copies.
+    // their invariants after each packet.
 
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};

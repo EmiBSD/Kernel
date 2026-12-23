@@ -135,7 +135,7 @@
 //!   no cluster can be had for the copy the byte stays in the data, unrecorded (the C cannot
 //!   fail there).
 //! - `tcp_dooptions` returns `false` for the C's -1 and takes the options as a slice (NULL
-//!   is the empty one); the signature's SA is held by a `TdbHold`, given back by its drop on
+//!   is the empty one); the signature's SA is a counted handle, given back by its drop on
 //!   both of the C's paths. The SA's addresses are unions read whole (`sig_union`).
 //! - `tcp_rst_ppslim_count`/`_last` and `tcp_ackdrop_ppslim_count`/`_last` are cells of
 //!   `ppsratecheck_mtx`, read and written in one section of it (`pps_ok`, the `icmperrppslim`
@@ -192,13 +192,13 @@
 //! - `tcp_dooptions` works on the control block's state (`TcpState`), so `syn_cache_add`'s
 //!   `struct tcpcb tb` is a `TcpState` on the stack (344 bytes, the C's 736).
 //! - Costs against the C (docs/ROADMAP.md's N12 row): the attach and detach of a kept
-//!   socket per segment of a run; pf's link and lookup through the `Pf` legs (one dynamic
-//!   call each); the SPD check through the `Ipsec` leg; `syn_cache_get`'s new socket detached
+//!   socket per segment of a run; `syn_cache_get`'s new socket detached
 //!   and attached again once to be handed to the frame (per connection).
 
 use core::mem::size_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Guarded;
@@ -208,6 +208,7 @@ use sysdefs::net::if_::IFF_LOOPBACK;
 use sysdefs::net::socket::{AF_INET, AF_INET6, SO_ACCEPTCONN, SO_DEBUG, SO_OOBINLINE};
 use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::{IPTOS_ECN_CE, IPTOS_ECN_MASK, Ip};
+use sysdefs::netinet::ip_ipsp::SockaddrUnion;
 use sysdefs::netinet::ip6::{IPV6_MMTU, Ip6Frag, Ip6Hdr};
 use sysdefs::netinet::tcp::{
     MAX_TCPOPTLEN, TCP_MAX_WINSHIFT, TCP_MAXWIN, TCPOLEN_MAXSEG, TCPOLEN_SACK_PERMITTED,
@@ -223,14 +224,12 @@ use sysdefs::netinet6::in6::{
 use crate::assert::{kassert, kpanic};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::Netstack;
-use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, Mbuf, MbufBox,
     MbufList, m_adj, m_copyback, ml_dequeue, ml_enqueue,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf::link::{PfInp, pf_inp_link, pf_inp_lookup, pf_inp_unlink};
 use crate::net::route::Rtentry;
-use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_CANTRCVMORE, SS_NOFDREF, SS_RCVATMARK};
 use crate::net::socket::{
     SoLocked, socantrcvmore, sohasoutofband, soisconnected, soisdisconnected, solock_attach,
@@ -240,8 +239,10 @@ use crate::netinet::in_pcb::{
     InpHold, Inpcb, InpcbRef, in_pcblookup, in_pcblookup_listen, in_pcbrtentry, in_pcbsolock,
 };
 use crate::netinet::in4_cksum::in4_cksum;
+use crate::netinet::ip_ipsp::{IPSEC_IN_USE, Tdb};
 use crate::netinet::ip_output::ip_load;
 use crate::netinet::ip_var::ip_mtudisc;
+use crate::netinet::ipsec_input::spd_check_in;
 use crate::netinet::tcp_debug::{TA_DROP, TA_INPUT, tcp_trace};
 use crate::netinet::tcp_fsm::{
     TCPS_CLOSE_WAIT, TCPS_CLOSED, TCPS_CLOSING, TCPS_ESTABLISHED, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2,
@@ -256,8 +257,8 @@ use crate::netinet::tcp_sack::{
 };
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_leq, seq_lt, tcp_rcvseqinit};
 use crate::netinet::tcp_subr::{
-    Closed, TCP_ACK_ON_PUSH, TCP_DO_ECN, TCP_DO_RFC3390, TCP_MSSDFLT, tcp_close, tcp_drop,
-    tcp_free, tcp_respond, tcp_signature,
+    Closed, TCP_ACK_ON_PUSH, TCP_DO_ECN, TCP_DO_RFC3390, TCP_MSSDFLT, sig_sin, sig_sin6, tcp_close,
+    tcp_drop, tcp_free, tcp_respond, tcp_signature, tcp_signature_tdb,
 };
 use crate::netinet::tcp_syncache::{SynCacheGet, syn_cache_add, syn_cache_get, syn_cache_reset};
 use crate::netinet::tcp_timer::{
@@ -637,10 +638,10 @@ fn tcp_input_solocked<G: ProcGlue>(
 
     // Locate pcb for segment.
     // NPF > 0
-    let mut pfinp: Option<InpHold<G>> = match (pf(), s.m.as_deref()) {
-        (Some(pf), Some(m)) => pf.inp_lookup(m).and_then(InpHold::pf),
-        _ => None,
-    };
+    let mut pfinp: Option<InpHold<G>> =
+        s.m.as_deref()
+            .and_then(|m| pf_inp_lookup(&m.m_pkthdr().pf))
+            .and_then(InpHold::pf);
     'findpcb: loop {
         let mut inp = pfinp.take().or_else(|| s.lookup::<G>());
         if inp.is_none() {
@@ -650,14 +651,12 @@ fn tcp_input_solocked<G: ProcGlue>(
             // segment is discarded. If the TCB exists but is in CLOSED state, it is
             // embryonic, but should either do a listen or a connect soon.
         }
-        // IPSEC: while IPsec is in use, the inbound policy (the leg's sequence: the innermost
-        // IPsec tag's SA, ipsp_spd_lookup, tdb_unref); a refusal drops the segment.
-        if let (Some(legs), Some(m)) = (ipsec(), s.m.as_deref()) {
+        // IPSEC: while IPsec is in use, the inbound policy; a refusal drops the segment.
+        if IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+            && let Some(m) = s.m.as_deref()
+        {
             let seclevel = inp.as_deref().map(|i| i.inp_seclevel.get());
-            if legs
-                .spd_check_in(m, s.af, s.iphlen, seclevel.as_ref())
-                .is_err()
-            {
+            if spd_check_in(m, s.af, s.iphlen, seclevel.as_ref(), net).is_err() {
                 tcpstat_inc(TcpstatCounters::TcpsRcvnosec);
                 let _ = s.finish_notp::<G>(NoTpExit::Drop, None, net);
                 return;
@@ -1132,8 +1131,8 @@ impl TcpInputState {
     /// The SYN cache's `src` and `dst` of the segment: each `union syn_cache_sa` zeroed, then
     /// its `sin` or `sin6` member's length, family, address and port.
     fn sa_pair(&self) -> (SynCacheSa, SynCacheSa) {
-        let mut src: SynCacheSa = [0; SOCKADDR_UNION_LEN];
-        let mut dst: SynCacheSa = [0; SOCKADDR_UNION_LEN];
+        let mut src: SynCacheSa = [0; _];
+        let mut dst: SynCacheSa = [0; _];
         match (&self.ip, &self.ip6) {
             (None, Some(ip6)) => {
                 for (sa, addr, port) in [
@@ -1365,10 +1364,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     }
 
     // NPF > 0
-    if let Some(pf) = pf() {
-        let a: &(dyn core::any::Any + Sync) = inp;
-        pf.inp_link(s.seg(), a);
-    }
+    pf_inp_link(&s.seg().m_pkthdr().pf, inp);
 
     // Segment received on connection. Reset idle time and keep-alive timer.
     tp.st.t_rcvtime = now;
@@ -1400,6 +1396,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             &mut s.opti,
             s.rtableid,
             now,
+            tp.net,
         ) {
             return T(Drop, tp);
         }
@@ -1721,9 +1718,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
         {
             // NPF > 0: The socket will be recreated but the new state has already been linked
             // to the socket. Remove the link between old socket and new state.
-            if let Some(pf) = pf() {
-                pf.inp_unlink(&inp.inp_pf_sk);
-            }
+            pf_inp_unlink(inp.inp_pf_sk());
             // Advance the iss by at least 32768, but clear the msb in order to make sure that
             // SEG_LT(snd_nxt, iss).
             let iss = tp
@@ -2470,17 +2465,6 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     T(Done, tp)
 }
 
-/// The `union sockaddr_union` of an address `tcp_dooptions` asks IPsec's SA for: the C's
-/// `memset` of the union and the stores of `sa_len`, `sa_family` and the address (`sin_addr` at
-/// 4, `sin6_addr` at 8).
-fn sig_union(len: usize, family: u8, at: usize, addr: &[u8]) -> [u8; SOCKADDR_UNION_LEN] {
-    let mut u = [0u8; SOCKADDR_UNION_LEN];
-    u[0] = len as u8;
-    u[1] = family;
-    u[at..at + addr.len()].copy_from_slice(addr);
-    u
-}
-
 /// `tcp_dooptions`: parses the options `cp` (the C's pointer and count; NULL is the empty
 /// slice) of segment `th` (host order) for the control block whose state is `st` into `oi`
 /// (and the window scale, timestamp and SACK permitted flags of `st`), feeds the SACK blocks
@@ -2502,6 +2486,7 @@ pub fn tcp_dooptions(
     oi: &mut TcpOptInfo,
     rtableid: u32,
     now: u64,
+    net: &NetHeld<'_>,
 ) -> bool {
     // TCP_SIGNATURE: the signature option's 16 bytes, where they lie in `cp`.
     let mut sigp: Option<&[u8]> = None;
@@ -2593,34 +2578,22 @@ pub fn tcp_dooptions(
         }
     }
 
-    // TCP_SIGNATURE: the SA's reference, given back by the hold's drop (`tdb_unref`, on the
-    // `bad:` path and after the check alike).
-    let mut tdb: Option<TdbHold> = None;
+    // TCP_SIGNATURE: the SA, whose reference goes with the handle (`tdb_unref`, on the `bad:`
+    // path and after the check alike).
+    let mut tdb: Option<PoolArc<Tdb>> = None;
     if st.has_flags(TF_SIGNATURE) {
-        let (src, dst) = match st.pf {
+        let ends = match st.pf {
             0 | AF_INET_I32 => {
                 let ip = ip_load(m);
-                let sin = size_of::<SockaddrIn>();
-                (
-                    sig_union(sin, AF_INET, 4, &ip.ip_src.s_addr.to_ne_bytes()),
-                    sig_union(sin, AF_INET, 4, &ip.ip_dst.s_addr.to_ne_bytes()),
-                )
+                [ip.ip_src, ip.ip_dst].map(sig_sin)
             }
             AF_INET6_I32 => {
                 let ip6 = ip6_load(m);
-                let sin6 = size_of::<SockaddrIn6>();
-                (
-                    sig_union(sin6, AF_INET6, 8, &ip6.ip6_src.s6_addr),
-                    sig_union(sin6, AF_INET6, 8, &ip6.ip6_dst.s6_addr),
-                )
+                [ip6.ip6_src, ip6.ip6_dst].map(sig_sin6)
             }
-            _ => ([0; SOCKADDR_UNION_LEN], [0; SOCKADDR_UNION_LEN]),
+            _ => [SockaddrUnion::new(); 2],
         };
-
-        tdb = ipsec().and_then(|legs| {
-            legs.tcp_signature_tdb(rtable_l2(rtableid), &src, &dst)
-                .map(|t| TdbHold::new(legs, t))
-        });
+        tdb = tcp_signature_tdb(&net.reader(), rtableid, &ends);
 
         // We don't have an SA for this peer, so we turn off TF_SIGNATURE on the listen
         // socket
@@ -2642,7 +2615,7 @@ pub fn tcp_dooptions(
         };
 
         let mut sig = [0u8; MD5_DIGEST_LENGTH];
-        if !tcp_signature(t.tdb(), st.pf, m, th, iphlen, true, &mut sig) {
+        if !tcp_signature(t, st.pf, m, th, iphlen, true, &mut sig, &net.reader()) {
             return false;
         }
 
@@ -2655,7 +2628,7 @@ pub fn tcp_dooptions(
         tcpstat_inc(TcpstatCounters::TcpsRcvgoodsig);
     }
 
-    // tdb_unref(tdb): the hold's drop.
+    // tdb_unref(tdb): the handle's drop.
     true
 }
 
@@ -3046,6 +3019,7 @@ mod tests {
     // ACK.
 
     use super::*;
+    use crate::netinet::ipsec_output::testout;
     use crate::netinet::tcp_subr::testtcp::{self, estab, last, pattern, queue, sent};
     use crate::netinet::tcp_var::TF_RCVD_TSTMP;
 
@@ -3266,10 +3240,9 @@ mod tests {
     use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NetWriter;
     use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_TCP, InAddr};
-    use sysdefs::netinet::ip_ipsp::XF_TCPSIGNATURE;
+    use sysdefs::netinet::ip_ipsp::{IPSP_DENY, XF_TCPSIGNATURE};
     use sysdefs::netinet::tcp::{TCPOLEN_SACK, TH_ACK};
 
-    use crate::net::ipsec_hooks::testlegs;
     use crate::net::mbuf::{M_COPYALL, MT_DATA, MbufBox, m_clget, m_copym, m_gethdr};
     use crate::netinet::ip_ipsp::{IpsecInit, Tdb, puttdb, tdb_delete, tdb_init, testipsec};
     use crate::netinet::tcp_fsm::{
@@ -3391,7 +3364,8 @@ mod tests {
         let th = hdr(flags);
         let m = seg4([10, 9, 100, 2], [10, 9, 100, 1], th, &[], &[]);
         let mut oi = TcpOptInfo::default();
-        let ok = tcp_dooptions(&mut st, opts, &host(&th, 20), &m, 20, &mut oi, 0, 777);
+        let th = host(&th, 20);
+        let ok = netted(|net| tcp_dooptions(&mut st, opts, &th, &m, 20, &mut oi, 0, 777, net));
         (ok, st, oi)
     }
 
@@ -3426,16 +3400,10 @@ mod tests {
         let th = hdr(TH_SYN);
         let m = seg4([10, 9, 100, 2], [10, 9, 100, 1], th, &[], &[]);
         let mut oi = TcpOptInfo::default();
-        assert!(tcp_dooptions(
-            &mut st,
-            &SACKP,
-            &host(&th, 20),
-            &m,
-            20,
-            &mut oi,
-            0,
-            1
-        ));
+        let th = host(&th, 20);
+        assert!(netted(|net| {
+            tcp_dooptions(&mut st, &SACKP, &th, &m, 20, &mut oi, 0, 1, net)
+        }));
         assert!(!st.has_flags(TF_SACK_PERMIT));
     }
 
@@ -3591,10 +3559,16 @@ mod tests {
         o
     }
 
+    /// `f` with the net lock shared, as a softnet holds it.
+    fn netted<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+        let w = NETLOCK.read();
+        f(&NetHeld::of(&w).expect("the net lock"))
+    }
+
     #[test]
     fn dooptions_checks_the_signature_and_gives_the_sa_back() {
         let (_g, _p) = testtcp::setup();
-        let legs = testtcp::sig_legs();
+        let sas = testtcp::sig_sas(&_g, testtcp::end4(SIG_NET, 1), testtcp::end4(SIG_NET, 2));
         let src = [10, 9, SIG_NET, 2];
         let dst = [10, 9, SIG_NET, 1];
         let good = digest4(src, dst, &hdr(TH_ACK), 40, b"signed");
@@ -3607,25 +3581,24 @@ mod tests {
                 st.set_flags(TF_SIGNATURE);
             }
             let mut oi = TcpOptInfo::default();
-            let unrefs = legs.unrefs.load(Ordering::Relaxed);
             let (bad, goodc) = (stat(C::TcpsRcvbadsig), stat(C::TcpsRcvgoodsig));
-            let ok = tcp_dooptions(&mut st, opts, &th, &m, 20, &mut oi, 0, 1);
+            let ok = netted(|net| tcp_dooptions(&mut st, opts, &th, &m, 20, &mut oi, 0, 1, net));
+            assert!(sas.given_back());
             (
                 ok,
                 stat(C::TcpsRcvbadsig) - bad,
                 stat(C::TcpsRcvgoodsig) - goodc,
-                legs.unrefs.load(Ordering::Relaxed) - unrefs,
             )
         };
-        // The right digest: accepted, counted good, the SA given back.
-        let (ok, bad, goodc, unrefs) = check(&sig_opt(&good), true, TCPS_ESTABLISHED);
-        assert!(ok && bad == 0 && goodc == 1 && unrefs == 1);
-        // One bit off in the first byte, or in the last: refused, counted bad, given back.
+        // The right digest: accepted, counted good.
+        let (ok, bad, goodc) = check(&sig_opt(&good), true, TCPS_ESTABLISHED);
+        assert!(ok && bad == 0 && goodc == 1);
+        // One bit off in the first byte, or in the last: refused, counted bad.
         for at in [0, 15] {
             let mut d = good;
             d[at] ^= 0x01;
-            let (ok, bad, _, unrefs) = check(&sig_opt(&d), true, TCPS_ESTABLISHED);
-            assert!(!ok && bad == 1 && unrefs == 1, "byte {at}");
+            let (ok, bad, _) = check(&sig_opt(&d), true, TCPS_ESTABLISHED);
+            assert!(!ok && bad == 1, "byte {at}");
         }
         // A signed connection's segment without the option, or an option where none is
         // expected: refused and counted.
@@ -3646,17 +3619,21 @@ mod tests {
         let mut d = goodsig;
         d[7] ^= 0x80;
         two[20..36].copy_from_slice(&d);
-        let (ok, _, _, unrefs) = check(&two, true, TCPS_ESTABLISHED);
-        assert!(!ok);
-        assert_eq!(unrefs, 0, "no SA taken");
+        assert_eq!(check(&two, true, TCPS_ESTABLISHED), (false, 0, 0));
     }
 
     #[test]
     fn dooptions_turns_the_signature_off_on_a_listener_without_an_sa() {
         let (_g, _p) = testtcp::setup();
-        let _legs = testtcp::sig_legs();
-        // Between addresses the legs have no SA for: a listener's TF_SIGNATURE goes, the
-        // unsigned SYN is accepted; an established connection keeps it and refuses.
+        // SAs of other hosts of the subnet, and the other direction's: none for these segments.
+        // A listener's TF_SIGNATURE goes, the unsigned SYN is accepted; an established
+        // connection keeps it and refuses.
+        let _sas = testtcp::sig_sas(&_g, testtcp::end4(100, 1), testtcp::end4(100, 3));
+        let _ours = testtcp::sig_sa(
+            0x1003,
+            [testtcp::end4(100, 1), testtcp::end4(100, 2)],
+            SIG_KEY,
+        );
         let th = hdr(TH_SYN);
         let m = seg4([10, 9, 100, 2], [10, 9, 100, 1], th, &[], &[]);
         for (state, ok_want, flag_want) in
@@ -3667,7 +3644,8 @@ mod tests {
             st.pf = AF_INET_I32;
             st.set_flags(TF_SIGNATURE);
             let mut oi = TcpOptInfo::default();
-            let ok = tcp_dooptions(&mut st, &[], &host(&th, 20), &m, 20, &mut oi, 0, 1);
+            let th = host(&th, 20);
+            let ok = netted(|net| tcp_dooptions(&mut st, &[], &th, &m, 20, &mut oi, 0, 1, net));
             assert_eq!((ok, st.has_flags(TF_SIGNATURE)), (ok_want, flag_want));
         }
     }
@@ -3690,16 +3668,10 @@ mod tests {
         th.th_ack = 1000u32.to_be();
         let m = seg4([10, 9, 100, 2], [10, 9, 100, 1], th, &opts, &[]);
         let mut oi = TcpOptInfo::default();
-        assert!(tcp_dooptions(
-            &mut st,
-            &opts,
-            &host(&th, 32),
-            &m,
-            20,
-            &mut oi,
-            0,
-            1
-        ));
+        let th = host(&th, 32);
+        assert!(netted(|net| {
+            tcp_dooptions(&mut st, &opts, &th, &m, 20, &mut oi, 0, 1, net)
+        }));
         let h = st.snd_holes.get().expect("a hole");
         assert_eq!((h.start, h.end), (1000, 2000));
         assert_eq!(st.snd_numholes, 1);
@@ -3787,7 +3759,7 @@ mod tests {
     use crate::net::socket::Socket;
     use crate::netinet::in_pcb::sotoinpcb;
     use crate::netinet::tcp_fsm::{TCPS_CLOSE_WAIT, TCPS_TIME_WAIT};
-    use crate::netinet::tcp_subr::testtcp::{G, estab6, last6, listener, sig_legs, tcpcbs};
+    use crate::netinet::tcp_subr::testtcp::{G, estab6, last6, listener, tcpcbs};
 
     /// The header of a segment from the peer of `estab`'s connection (port 80 to 7000),
     /// network order.
@@ -3822,7 +3794,7 @@ mod tests {
     fn deliver_af(m: MbufBox, af: i32) {
         let mut off = if af == AF_INET6_I32 { 40 } else { 20 };
         let mut mp = Some(m);
-        let r = testlegs::net(|net| tcp_input::<G>(&mut mp, &mut off, IPPROTO_TCP, af, None, net));
+        let r = netted(|net| tcp_input::<G>(&mut mp, &mut off, IPPROTO_TCP, af, None, net));
         assert_eq!(r, IPPROTO_DONE);
         assert!(mp.is_none(), "the segment consumed");
     }
@@ -4633,7 +4605,7 @@ mod tests {
     #[test]
     fn input_checks_a_signed_connection_s_segments() {
         let (_g, _p) = testtcp::setup();
-        let _legs = sig_legs();
+        let sas = testtcp::sig_sas(&_g, testtcp::end4(SIG_NET, 1), testtcp::end4(SIG_NET, 2));
         let (so, inp, _d) = estab(b"tiab", SIG_NET);
         testtcp::with_tp(&inp, |tp| {
             tp.st.sack_enable = 0;
@@ -4655,6 +4627,7 @@ mod tests {
         deliver(csum_ok(seg4(src, dst, th, &[TCPOPT_NOP; 4], b"forged")));
         assert_eq!(received(&so), b"signed");
         assert_eq!(stat(C::TcpsRcvbadsig), badc + 2);
+        assert!(sas.given_back());
         assert_eq!(peek(&inp, |st| st.rcv_nxt), 5006);
         testtcp::close(so, inp);
     }
@@ -4669,9 +4642,8 @@ mod tests {
 
         testipsec::clock();
         let (_g, _p) = testtcp::setup();
-        let _turn = testipsec::setup();
+        let _turn = testipsec::setup_held(&_g);
         let (so, inp, d) = estab(b"tias", 73);
-        let _legs = testlegs::on();
         let (us, peer) = ([10, 9, 73, 1], [10, 9, 73, 2]);
         let writing = |f: &mut dyn FnMut(&mut NetWriter<'_>)| {
             let w = NETLOCK.write();
@@ -4753,9 +4725,12 @@ mod tests {
     #[test]
     fn input_drops_what_the_inbound_policy_refuses() {
         let (_g, _p) = testtcp::setup();
-        let _legs = sig_legs();
-        // A connection with the refused source: 10.9.72.1:7000 to SPD_DENY:80.
-        let (so, inp, d) = testtcp::estab_to(b"tiac", 72, testtcp::SPD_DENY);
+        const DENIED: [u8; 4] = [10, 9, 72, 66];
+
+        let _turn = testipsec::setup_held(&_g);
+        // A connection with the refused source: 10.9.72.1:7000 to DENIED:80.
+        let (so, inp, d) = testtcp::estab_to(b"tiac", 72, DENIED);
+        testout::policy_from(testtcp::end4(72, 66), IPSP_DENY);
         let (nosec, noport, miss) = (
             stat(C::TcpsRcvnosec),
             stat(C::TcpsNoport),
@@ -4765,13 +4740,7 @@ mod tests {
         // before the missing port is counted or reset.
         let mut th = peer_th(TH_SYN, 1, 0, 4096);
         th.th_dport = 7001u16.to_be();
-        deliver(csum_ok(seg4(
-            testtcp::SPD_DENY,
-            [10, 9, 72, 1],
-            th,
-            &[],
-            &[],
-        )));
+        deliver(csum_ok(seg4(DENIED, [10, 9, 72, 1], th, &[], &[])));
         assert_eq!(stat(C::TcpsRcvnosec), nosec + 1);
         assert_eq!(stat(C::TcpsPcbhashmiss), miss + 1);
         assert_eq!(
@@ -4782,7 +4751,7 @@ mod tests {
         assert_eq!(sent(d), 0, "no reset");
         // With the connection's pcb: found, refused all the same, its data not taken.
         let m = csum_ok(seg4(
-            testtcp::SPD_DENY,
+            DENIED,
             [10, 9, 72, 1],
             peer_th(TH_ACK | TH_PUSH, 5000, 1000, 65535),
             &[],
@@ -5130,7 +5099,7 @@ mod tests {
     #[test]
     fn input_checks_a_signed_ipv6_connection_s_segments() {
         let (_g, _p) = testtcp::setup();
-        let _legs = sig_legs();
+        let sas = testtcp::sig_sas(&_g, testtcp::end6(SIG_NET, 1), testtcp::end6(SIG_NET, 2));
         let (so, inp, _d) = estab6(b"tid6", SIG_NET);
         testtcp::with_tp(&inp, |tp| {
             tp.st.sack_enable = 0;
@@ -5156,6 +5125,7 @@ mod tests {
         deliver_af(seg6(peer, us, th, &sig_opt(&bad), b"forged"), AF_INET6_I32);
         assert_eq!(received(&so), b"signed6");
         assert_eq!(stat(C::TcpsRcvbadsig), badc + 1);
+        assert!(sas.given_back());
         testtcp::close(so, inp);
     }
 

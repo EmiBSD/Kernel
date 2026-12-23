@@ -186,30 +186,32 @@ use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::delay::PF_PKTDELAY_PL;
 use crate::net::pf::pf_table::PfrRadix;
-use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
+use crate::net::pf::pfvar_priv::{
+    CACHELINESIZE, PF_LOCK, PF_SOURCE_PL, PF_SOURCELIM_PL, PF_STATE_ITEM_PL, PF_STATE_KEY_PL,
+    PF_STATE_LINK_PL, PF_STATE_PL, PF_STATELIM_PL, PfWrite,
+};
 use crate::net::pf::src_node::pf_init_threshold;
+use crate::net::pf::tag::pf_tag_init;
 
 /// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
 pub(super) const M_PF: i32 = 6;
 /// The part of `PF_LOCK`'s witness that opens a rule's `run` (the walk's).
-pub const PF_PART_RUN: u8 = 0;
+pub(crate) const PF_PART_RUN: u8 = 0;
 /// The part of `PF_LOCK`'s witness that opens a rule's `skip[]` (`pf_calc_skip_steps`').
-pub const PF_PART_SKIP: u8 = 1;
+pub(crate) const PF_PART_SKIP: u8 = 1;
 
 /// A rule: `PoolArc` of the `pfrule` pool.
 pub type PfRuleRef = PoolArc<PfRule>;
 /// An anchor: `PoolArc` of the `pfanchor` pool.
-pub type PfAnchorRef = PoolArc<PfAnchor>;
+pub(crate) type PfAnchorRef = PoolArc<PfAnchor>;
 /// An interface: `PoolArc` of the kifs' pool.
-pub type PfiKifRef = PoolArc<PfiKif>;
+pub(crate) type PfiKifRef = PoolArc<PfiKif>;
 /// A dynamic address: `PoolArc` of the `pfiaddrpl` pool.
-pub type PfiDynaddrRef = PoolArc<PfiDynaddr>;
+pub(crate) type PfiDynaddrRef = PoolArc<PfiDynaddr>;
 /// A source node: `PoolArc` of the `pfsrctr` pool.
-pub type PfSrcNodeRef = PoolArc<PfSrcNode>;
+pub(crate) type PfSrcNodeRef = PoolArc<PfSrcNode>;
 /// A table: `PoolArc` of the `pfrktable` pool.
-pub type PfrKtableRef = PoolArc<PfrKtable>;
-/// A queue: `PoolArc` of the `pfqueue` pool.
-pub type PfQueuespecRef = PoolArc<PfQueuespec>;
+pub(crate) type PfrKtableRef = PoolArc<PfrKtable>;
 
 /// `pf_addr_wrap`'s union `p` in the kernel: the object an operand names besides its wire
 /// image.
@@ -273,7 +275,7 @@ impl PfPool {
     /// picked entry's or source node's, `None` if that has none. The pick has no count of its
     /// own, so one that pf let go since (its entry deleted, nothing else naming it) is not
     /// answered: the pool is then on the rule's own, as before the first pick.
-    pub fn chosen_kif(&self, w: &PfWrite) -> Option<PfiKifRef> {
+    pub(crate) fn chosen_kif(&self, w: &PfWrite) -> Option<PfiKifRef> {
         let picked = &self.run.get(&**w).kif;
         let kif = picked.take()?;
         if !kif.pfik_tree.is_linked() {
@@ -408,18 +410,18 @@ impl PfRule {
     }
 
     /// `states_cur++` (`STATE_INC_COUNTERS`), under `PF_LOCK`.
-    pub fn states_inc(&self, _pf: &PfWrite) {
+    pub(crate) fn states_inc(&self, _pf: &PfWrite) {
         self.states_cur.set(self.states_cur.get().wrapping_add(1));
     }
 
     /// `states_cur--` (`STATE_DEC_COUNTERS`, `pf_free_state`), under `PF_LOCK`.
-    pub fn states_dec(&self, _pf: &PfWrite) {
+    pub(crate) fn states_dec(&self, _pf: &PfWrite) {
         self.states_cur.set(self.states_cur.get().wrapping_sub(1));
     }
 
     /// `atomic_cas_uint(&r->rule_flag, flag, flag | PFRULE_EXPIRED)` (`pf.c:4779`): whether
     /// this caller expired the rule (the one that then stamps `exptime`).
-    pub fn set_expired(&self) -> bool {
+    pub(crate) fn set_expired(&self) -> bool {
         let flag = self.rule_flag.load(Ordering::Relaxed);
         flag & PFRULE_EXPIRED == 0
             && self
@@ -434,7 +436,7 @@ impl PfRule {
     }
 
     /// `rule_flag & PFRULE_EXPIRED`.
-    pub fn is_expired(&self) -> bool {
+    pub(crate) fn is_expired(&self) -> bool {
         self.rule_flag.load(Ordering::Relaxed) & PFRULE_EXPIRED != 0
     }
 }
@@ -869,7 +871,12 @@ impl PfrKtable {
     /// and a greatest weight of 1, its cells on `PF_LOCK`. The trees come in with their roots
     /// made: a pool's `init` that made them in the table would keep a second one, 2,328 bytes,
     /// on its stack.
-    pub fn with_trees(t: &PfrTable, ip4: PfrRadix, ip6: PfrRadix, run: PfrKtableRun) -> Self {
+    pub(crate) fn with_trees(
+        t: &PfrTable,
+        ip4: PfrRadix,
+        ip6: PfrRadix,
+        run: PfrKtableRun,
+    ) -> Self {
         let kt = Self {
             home: PoolHome::new(),
             pfrkt_tree: PinTreeEntry::new(),
@@ -1027,7 +1034,7 @@ impl PfSnItem {
     }
 
     /// Takes the node from the state, under `PF_LOCK`.
-    pub fn set_gone(&self, _pf: &PfWrite) {
+    pub(crate) fn set_gone(&self, _pf: &PfWrite) {
         // Relaxed: what the mark guards against is counting, not memory; the handle keeps
         // that.
         self.gone.store(true, Ordering::Relaxed);
@@ -1174,14 +1181,14 @@ impl PfStatus {
 
     /// `pf_status.stateid++` (`pf_state_insert`, `pf.c:1338`): the id handed out, the next
     /// one kept, under `PF_LOCK`; 64 bits wrap as the C's.
-    pub fn stateid_next(&self, _pf: &PfWrite) -> u64 {
+    pub(crate) fn stateid_next(&self, _pf: &PfWrite) -> u64 {
         let id = self.stateid.get();
         self.stateid.set(id.wrapping_add(1));
         id
     }
 
     /// `DIOCSTART`'s seed of the ids (`pf_ioctl.c:2074-2077`), under `PF_LOCK`.
-    pub fn set_stateid(&self, _pf: &PfWrite, id: u64) {
+    pub(crate) fn set_stateid(&self, _pf: &PfWrite, id: u64) {
         self.stateid.set(id);
     }
 
@@ -1191,12 +1198,12 @@ impl PfStatus {
     }
 
     /// `pf_status.states++` (`pf_state_insert`, `pf.c:1354`), under `PF_LOCK`.
-    pub fn states_inc(&self, _pf: &PfWrite) {
+    pub(crate) fn states_inc(&self, _pf: &PfWrite) {
         self.states.set(self.states.get().wrapping_add(1));
     }
 
     /// `pf_status.states--` (`pf_free_state`, `pf.c:2270`), under `PF_LOCK`.
-    pub fn states_dec(&self, _pf: &PfWrite) {
+    pub(crate) fn states_dec(&self, _pf: &PfWrite) {
         self.states.set(self.states.get().wrapping_sub(1));
     }
 
@@ -1206,12 +1213,12 @@ impl PfStatus {
     }
 
     /// `pf_status.src_nodes++` (`pf_insert_src_node`, `pf.c:912`), under `PF_LOCK`.
-    pub fn src_nodes_inc(&self, _pf: &PfWrite) {
+    pub(crate) fn src_nodes_inc(&self, _pf: &PfWrite) {
         self.src_nodes.set(self.src_nodes.get().wrapping_add(1));
     }
 
     /// `pf_status.src_nodes--` (`pf_remove_src_node`, `pf.c:935`), under `PF_LOCK`.
-    pub fn src_nodes_dec(&self, _pf: &PfWrite) {
+    pub(crate) fn src_nodes_dec(&self, _pf: &PfWrite) {
         self.src_nodes.set(self.src_nodes.get().wrapping_sub(1));
     }
 }
@@ -1223,7 +1230,7 @@ impl Default for PfStatus {
 }
 
 /// `struct pf_pool_limit`.
-pub struct PfPoolLimit {
+pub(crate) struct PfPoolLimit {
     /// `pp`: set once by the pool's owner.
     pub pp: OnceStatic<&'static dyn PfLimitedPool>,
     /// `limit`: read with no lock by pfsync (`if_pfsync.c:940`).
@@ -1246,56 +1253,56 @@ impl PfPoolLimit {
 /// `pf_rule_pl`.
 pub static PF_RULE_PL: TypedPool<PfRule> = TypedPool::new();
 /// `pf_src_tree_pl`.
-pub static PF_SRC_TREE_PL: TypedPool<PfSrcNode> = TypedPool::new();
+pub(crate) static PF_SRC_TREE_PL: TypedPool<PfSrcNode> = TypedPool::new();
 /// `pf_sn_item_pl`.
-pub static PF_SN_ITEM_PL: BoxPool<PfSnItem> = BoxPool::new();
+pub(crate) static PF_SN_ITEM_PL: BoxPool<PfSnItem> = BoxPool::new();
 /// `pf_rule_item_pl`.
-pub static PF_RULE_ITEM_PL: BoxPool<PfRuleItem> = BoxPool::new();
+pub(crate) static PF_RULE_ITEM_PL: BoxPool<PfRuleItem> = BoxPool::new();
 /// `pf_queue_pl`.
-pub static PF_QUEUE_PL: TypedPool<PfQueuespec> = TypedPool::new();
+pub(crate) static PF_QUEUE_PL: TypedPool<PfQueuespec> = TypedPool::new();
 /// `pf_anchor_pl`.
-pub static PF_ANCHOR_PL: TypedPool<PfAnchor> = TypedPool::new();
+pub(crate) static PF_ANCHOR_PL: TypedPool<PfAnchor> = TypedPool::new();
 /// The kifs' pool (the C `malloc`s them), made by `pfi_initialize`.
-pub static PFI_KIF_PL: TypedPool<PfiKif> = TypedPool::new();
+pub(crate) static PFI_KIF_PL: TypedPool<PfiKif> = TypedPool::new();
 /// `pfi_addr_pl`.
-pub static PFI_ADDR_PL: TypedPool<PfiDynaddr> = TypedPool::new();
+pub(crate) static PFI_ADDR_PL: TypedPool<PfiDynaddr> = TypedPool::new();
 /// `pfr_ktable_pl`.
-pub static PFR_KTABLE_PL: TypedPool<PfrKtable> = TypedPool::new();
+pub(crate) static PFR_KTABLE_PL: TypedPool<PfrKtable> = TypedPool::new();
 /// `pf_state_scrub_pl` (`pf_norm.c`).
-pub static PF_STATE_SCRUB_PL: BoxPool<PfStateScrub> = BoxPool::new();
+pub(crate) static PF_STATE_SCRUB_PL: BoxPool<PfStateScrub> = BoxPool::new();
 
 /// `pf_status`.
 pub static PF_STATUS: PfStatus = PfStatus::new();
 
 /// `pf_main_anchor`: the anchor whose ruleset is `pf_main_ruleset`, set once by `pfattach`.
-pub static PF_MAIN_ANCHOR: OnceStatic<PfAnchorRef> = OnceStatic::new();
+pub(crate) static PF_MAIN_ANCHOR: OnceStatic<PfAnchorRef> = OnceStatic::new();
 
 /// `pf_anchors`: every anchor but the main one, by path (PF).
-pub static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
+pub(crate) static PF_ANCHORS: PinTree<PfAnchorGlobal> = PinTree::new();
 
 /// `pfi_ifs`: the interfaces pf knows, by name (PF).
-pub static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
+pub(crate) static PFI_IFS: PinTree<PfiIfs> = PinTree::new();
 
 /// `pfi_all`: the kif of `all`, which floating states are bound to; set once by
 /// `pfi_initialize`.
-pub static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
+pub(crate) static PFI_ALL: OnceStatic<PfiKifRef> = OnceStatic::new();
 
 /// `tree_src_tracking`: the source nodes (PF).
-pub static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
+pub(crate) static TREE_SRC_TRACKING: PinTree<PfSrcTree> = PinTree::new();
 
 /// `pfr_ktables`: the tables (PF).
-pub static PFR_KTABLES: PinTree<PfrKtables> = PinTree::new();
+pub(crate) static PFR_KTABLES: PinTree<PfrKtables> = PinTree::new();
 
 /// `pf_queues_active`: the queues of the rule set that runs (PF).
-pub static PF_QUEUES_ACTIVE: PinList<PfQueueEntries> = PinList::new();
+pub(crate) static PF_QUEUES_ACTIVE: PinList<PfQueueEntries> = PinList::new();
 
 /// `pf_queues_inactive`: the open transaction's (PF).
-pub static PF_QUEUES_INACTIVE: PinList<PfQueueEntries> = PinList::new();
+pub(crate) static PF_QUEUES_INACTIVE: PinList<PfQueueEntries> = PinList::new();
 
 /// `pf_pool_limits[PF_LIMIT_MAX]`: the pools' limits, the C's defaults (`pf.c:271-279`);
 /// the fragments' and the table entries' are set by [`pf_pool_limits_init`], from the
 /// machine's cluster count and memory, as `pfattach` does.
-pub static PF_POOL_LIMITS: [PfPoolLimit; PF_LIMIT_MAX] = [
+pub(crate) static PF_POOL_LIMITS: [PfPoolLimit; PF_LIMIT_MAX] = [
     PfPoolLimit::new(PFSTATE_HIWAT),
     PfPoolLimit::new(PFSNODE_HIWAT),
     PfPoolLimit::new(0),
@@ -1323,14 +1330,14 @@ impl PfLimitedPool for PfAnchorLimit {
 /// `PF_LIMIT_SRC_NODES`: how many source nodes there may be. The C's hard limit is the pool's,
 /// whose items and nodes are the same; here a node taken off the tree is an item for as long as
 /// something holds it, and `pf_status.src_nodes` counts those that track.
-pub struct PfSrcNodeLimit(AtomicU32);
+pub(crate) struct PfSrcNodeLimit(AtomicU32);
 
 /// The one there is; without limit until `DIOCSETLIMIT` sets one, as the C's pool.
-pub static PF_SRC_NODE_LIMIT: PfSrcNodeLimit = PfSrcNodeLimit(AtomicU32::new(u32::MAX));
+pub(crate) static PF_SRC_NODE_LIMIT: PfSrcNodeLimit = PfSrcNodeLimit(AtomicU32::new(u32::MAX));
 
 impl PfSrcNodeLimit {
     /// Whether another node may come, under `PF_LOCK`.
-    pub fn has_room(&self, _pf: &PfWrite) -> bool {
+    pub(crate) fn has_room(&self, _pf: &PfWrite) -> bool {
         PF_STATUS.src_nodes() < self.0.load(Ordering::Relaxed)
     }
 }
@@ -1351,7 +1358,7 @@ impl PfLimitedPool for PfSrcNodeLimit {
 
 /// A pool `pf_pool_limits` names: `pool_sethardlimit` and `pr_nout`, what `DIOCSETLIMIT`
 /// and `pfattach` ask of it, over pools of different item types.
-pub trait PfLimitedPool: Sync {
+pub(crate) trait PfLimitedPool: Sync {
     /// `pool_sethardlimit(pp, n, NULL, 0)`.
     fn set_hardlimit(&self, n: u32) -> Result<(), Errno>;
     /// `pp->pr_nout`.
@@ -1395,7 +1402,7 @@ pub fn cstr(name: &[u8]) -> &[u8] {
 /// sizeof` of `pf_ioctl.c`), with nothing after it, as `strlcpy` into a zeroed member leaves
 /// it. What takes one cannot read past it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct PfName<const N: usize>([u8; N]);
+pub(crate) struct PfName<const N: usize>([u8; N]);
 
 impl<const N: usize> PfName<N> {
     /// The name in `a`; `ENAMETOOLONG` when it has no NUL.
@@ -1426,23 +1433,23 @@ impl<const N: usize> PfName<N> {
 }
 
 /// `pf_anchor_compare`: `strcmp` of the paths.
-pub fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
+fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
     cstr(&a.path).cmp(cstr(&b.path))
 }
 
 /// `pfi_if_compare`: `strncmp` of the names over `IFNAMSIZ`.
-pub fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
+fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
     cstr(&a.pfik_name).cmp(cstr(&b.pfik_name))
 }
 
 /// `pfr_ktable_compare`: the names (`strncmp` over `PF_TABLE_NAME_SIZE`), then the anchors.
-pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
+fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
     pfr_table_compare(&a.pfrkt_t, b)
 }
 
 /// `pfr_ktable_compare` with a `struct pfr_table` for the first table (the C casts it to a
 /// `struct pfr_ktable`, which starts with one).
-pub fn pfr_table_compare(t: &PfrTable, b: &PfrKtable) -> CmpOrdering {
+pub(crate) fn pfr_table_compare(t: &PfrTable, b: &PfrKtable) -> CmpOrdering {
     cstr(&t.pfrt_name)
         .cmp(b.name())
         .then_with(|| cstr(&t.pfrt_anchor).cmp(b.anchor()))
@@ -1450,12 +1457,12 @@ pub fn pfr_table_compare(t: &PfrTable, b: &PfrKtable) -> CmpOrdering {
 
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
 /// family, then the address.
-pub fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
+fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
     pf_src_order(&a.rule, a.type_, a.af, &a.addr, b)
 }
 
 /// The same order for a node that is only looked for, against the node `b`.
-pub fn pf_src_order(
+pub(crate) fn pf_src_order(
     rule: &PfRuleRef,
     type_: u8,
     af: u8,
@@ -1472,7 +1479,7 @@ pub fn pf_src_order(
 
 /// `pf_addr_compare`: IPv4 by its word, IPv6 by its four words from the last, each an
 /// unsigned host word; another family compares equal.
-pub fn pf_addr_compare(a: &PfAddr, b: &PfAddr, af: u8) -> CmpOrdering {
+pub(crate) fn pf_addr_compare(a: &PfAddr, b: &PfAddr, af: u8) -> CmpOrdering {
     let words: &[usize] = match af {
         AF_INET => &[0],
         AF_INET6 => &[3, 2, 1, 0],
@@ -1508,7 +1515,7 @@ fn pf_addr_words_or_panic(af: u8) -> core::ops::Range<usize> {
 
 /// `pf_match_addr`: whether `a` and `b` are the same address under the mask `m`, or, with
 /// `neg`, whether they differ. Addresses of a family pf does not know always differ.
-pub fn pf_match_addr(neg: bool, a: &PfAddr, m: &PfAddr, b: &PfAddr, af: u8) -> bool {
+pub(crate) fn pf_match_addr(neg: bool, a: &PfAddr, m: &PfAddr, b: &PfAddr, af: u8) -> bool {
     let mut words = pf_addr_words(af);
     let same = !words.is_empty() && words.all(|i| (a.addr32(i) ^ b.addr32(i)) & m.addr32(i) == 0);
     same != neg
@@ -1516,7 +1523,7 @@ pub fn pf_match_addr(neg: bool, a: &PfAddr, m: &PfAddr, b: &PfAddr, af: u8) -> b
 
 /// `pf_addrcpy`: an address of `af` from `src`. An IPv4 address is one word: the rest of
 /// `dst` stays as it was, as in the C, whose callers clear what they compare or hash whole.
-pub fn pf_addrcpy(dst: &mut PfAddr, src: &PfAddr, af: u8) {
+pub(crate) fn pf_addrcpy(dst: &mut PfAddr, src: &PfAddr, af: u8) {
     for i in pf_addr_words_or_panic(af) {
         dst.set_addr32(i, src.addr32(i));
     }
@@ -1524,7 +1531,13 @@ pub fn pf_addrcpy(dst: &mut PfAddr, src: &PfAddr, af: u8) {
 
 /// `pf_poolmask`: `naddr` takes the network bits (`rmask`) of `raddr` and the host bits of
 /// `saddr`.
-pub fn pf_poolmask(naddr: &mut PfAddr, raddr: &PfAddr, rmask: &PfAddr, saddr: &PfAddr, af: u8) {
+pub(crate) fn pf_poolmask(
+    naddr: &mut PfAddr,
+    raddr: &PfAddr,
+    rmask: &PfAddr,
+    saddr: &PfAddr,
+    af: u8,
+) {
     for i in pf_addr_words_or_panic(af) {
         let m = rmask.addr32(i);
         naddr.set_addr32(i, (raddr.addr32(i) & m) | (saddr.addr32(i) & !m));
@@ -1533,7 +1546,7 @@ pub fn pf_poolmask(naddr: &mut PfAddr, raddr: &PfAddr, rmask: &PfAddr, saddr: &P
 
 /// `pf_addr_inc`: the next address, from the last word up while it carries; the address
 /// after the last is the first.
-pub fn pf_addr_inc(addr: &mut PfAddr, af: u8) {
+pub(crate) fn pf_addr_inc(addr: &mut PfAddr, af: u8) {
     for i in pf_addr_words_or_panic(af).rev() {
         let (v, carry) = u32::from_be(addr.addr32(i)).overflowing_add(1);
         addr.set_addr32(i, v.to_be());
@@ -1546,7 +1559,7 @@ pub fn pf_addr_inc(addr: &mut PfAddr, af: u8) {
 /// `pfattach`'s part of the limits: the fragments' from the cluster count
 /// (`PFFRAG_FRENT_HIWAT`, `NMBCLUSTERS / 16`), and the table entries' lowered on a machine
 /// of 100 MB or less (`PFR_KENTRY_HIWAT_SMALL`).
-pub fn pf_pool_limits_init(nmbclusters: u32, small_memory: bool) {
+pub(crate) fn pf_pool_limits_init(nmbclusters: u32, small_memory: bool) {
     let frags = &PF_POOL_LIMITS[PF_LIMIT_FRAGS];
     frags.limit.store(nmbclusters / 16, Ordering::Relaxed);
     frags.limit_new.store(nmbclusters / 16, Ordering::Relaxed);
@@ -1570,7 +1583,7 @@ pub fn pf_rule_link(pf: &mut PfWrite, q: &PinList<PfRuleEntries>, r: &PfRuleRef)
 /// caller to drop once it no longer reads `r`. `r` is a handle the caller holds: a rule a
 /// borrow of `q` lends cannot be named across the witness's `&mut` (`PoolArc::from_ref`
 /// first, a count pair the C does not take).
-pub fn pf_rule_unlink(
+pub(crate) fn pf_rule_unlink(
     pf: &mut PfWrite,
     q: &PinList<PfRuleEntries>,
     r: &PfRuleRef,
@@ -1590,32 +1603,37 @@ pub(crate) fn made(r: Result<(), Errno>) -> Result<(), Errno> {
     }
 }
 
-/// `pfattach`'s `pool_init`s of this file's pools (the state's are `pfvar_priv`'s, the
-/// tags' `tag`'s, the kifs' `pfi_initialize`'s), each at `IPL_SOFTNET`, with `pfi_initialize`'s,
-/// `pfr_initialize`'s and `pf_normalize_init`'s that the objects here need. A second call
-/// leaves them as they are.
+/// The fifteen `pool_init`s that `pfattach` writes itself (`pf_ioctl.c:203-233`), in its order,
+/// which `vmstat -m` shows: each pool is listed as it was made. Each is at `IPL_SOFTNET`. A
+/// second call leaves them as they are.
 pub fn pf_pools_init() -> Result<(), Errno> {
     made(PF_RULE_PL.init_recorded(IPL_SOFTNET, 0, "pfrule"))?;
     made(PF_SRC_TREE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrctr"))?;
     made(PF_SN_ITEM_PL.init(IPL_SOFTNET, 0, "pfsnitem"))?;
+    made(PF_STATE_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstate", CACHELINESIZE))?;
+    made(PF_STATE_KEY_PL.init_recorded_aligned(IPL_SOFTNET, 0, "pfstkey", CACHELINESIZE))?;
+    made(PF_STATE_ITEM_PL.init(IPL_SOFTNET, 0, "pfstitem"))?;
     made(PF_RULE_ITEM_PL.init(IPL_SOFTNET, 0, "pfruleitem"))?;
     made(PF_QUEUE_PL.init_recorded(IPL_SOFTNET, 0, "pfqueue"))?;
-    made(PF_ANCHOR_PL.init_recorded(IPL_SOFTNET, 0, "pfanchor"))?;
-    made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
-    made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
-    made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    pf_tag_init()?;
     made(PF_PKTDELAY_PL.init_recorded(IPL_SOFTNET, 0, "pfpktdelay"))?;
+    made(PF_ANCHOR_PL.init_recorded(IPL_SOFTNET, 0, "pfanchor"))?;
+
+    made(PF_STATELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfstlim"))?;
+    made(PF_SOURCELIM_PL.init_recorded(IPL_SOFTNET, 0, "pfsrclim"))?;
+    made(PF_SOURCE_PL.init_recorded(IPL_SOFTNET, 0, "pfsrc"))?;
+    made(PF_STATE_LINK_PL.init(IPL_SOFTNET, 0, "pfslink"))?;
+
+    pf_pool_limit_set(PF_LIMIT_STATES, &PF_STATE_PL);
     pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_NODE_LIMIT);
-    pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(PF_LIMIT_ANCHORS, &PfAnchorLimit);
     pf_pool_limit_set(PF_LIMIT_PKTDELAY_PKTS, &PF_PKTDELAY_PL);
     Ok(())
 }
 
-/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by the pool's owner (this
-/// file's, `pfvar_priv`'s, and the fragments', table entries' and delays' slices); a second
-/// call keeps the first.
-pub fn pf_pool_limit_set(i: usize, pp: &'static dyn PfLimitedPool) {
+/// `pf_pool_limits[i].pp`, the C's static initialiser: set once by who makes the pool; a
+/// second call keeps the first.
+pub(crate) fn pf_pool_limit_set(i: usize, pp: &'static dyn PfLimitedPool) {
     if PF_POOL_LIMITS[i].pp.set(pp).is_err() {
         // Set already, by an earlier `pfattach` of the tests: the same pool.
     }

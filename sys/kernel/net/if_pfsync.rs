@@ -113,8 +113,7 @@
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
-//! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
+//! Of the
 //! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks,
 //! what it sends of the states and of the IPsec SAs (the slices, with their queues) and the
 //! first packets it holds back (`ifconfig pfsync0 defer`); what comes in is
@@ -391,7 +390,7 @@ pub enum PfsyncCounters {
 }
 
 /// `pfsyncs_ncounters`.
-pub const PFSYNCS_NCOUNTERS: usize = PfsyncCounters::PfsyncsNcounters as usize;
+pub(crate) const PFSYNCS_NCOUNTERS: usize = PfsyncCounters::PfsyncsNcounters as usize;
 
 const _: () = assert!(size_of::<Pfsyncstats>() == PFSYNCS_NCOUNTERS * size_of::<u64>());
 
@@ -399,26 +398,26 @@ const _: () = assert!(size_of::<Pfsyncstats>() == PFSYNCS_NCOUNTERS * size_of::<
 pub(super) const PFSYNC_MINPKT: usize = size_of::<Ip>() + size_of::<PfsyncHeader>();
 
 /// `PFSYNC_S_IACK`: of the states a peer inserted, which wants to know that they are here.
-pub const PFSYNC_S_IACK: u8 = 0x00;
+pub(crate) const PFSYNC_S_IACK: u8 = 0x00;
 /// `PFSYNC_S_UPD_C`: of the states that changed.
-pub const PFSYNC_S_UPD_C: u8 = 0x01;
+pub(crate) const PFSYNC_S_UPD_C: u8 = 0x01;
 /// `PFSYNC_S_DEL`: of the states that ended.
-pub const PFSYNC_S_DEL: u8 = 0x02;
+pub(crate) const PFSYNC_S_DEL: u8 = 0x02;
 /// `PFSYNC_S_INS`: of the new states.
-pub const PFSYNC_S_INS: u8 = 0x03;
+pub(crate) const PFSYNC_S_INS: u8 = 0x03;
 /// `PFSYNC_S_UPD`: of the states a peer asked for.
-pub const PFSYNC_S_UPD: u8 = 0x04;
+pub(crate) const PFSYNC_S_UPD: u8 = 0x04;
 /// `PFSYNC_S_COUNT`: how many queues of states a slice has.
-pub const PFSYNC_S_COUNT: usize = 0x05;
+pub(crate) const PFSYNC_S_COUNT: usize = 0x05;
 
 /// `PFSYNC_S_NONE`: on no queue.
-pub const PFSYNC_S_NONE: u8 = 0xd0;
+pub(crate) const PFSYNC_S_NONE: u8 = 0xd0;
 /// `PFSYNC_S_SYNC`: being inserted by a peer that waits for the acknowledgement.
-pub const PFSYNC_S_SYNC: u8 = 0xd1;
+pub(crate) const PFSYNC_S_SYNC: u8 = 0xd1;
 /// `PFSYNC_S_PFSYNC`: being inserted by a peer.
-pub const PFSYNC_S_PFSYNC: u8 = 0xd2;
+pub(crate) const PFSYNC_S_PFSYNC: u8 = 0xd2;
 /// `PFSYNC_S_DEAD`: never told of (again): not synchronised, or its end was sent.
-pub const PFSYNC_S_DEAD: u8 = 0xde;
+pub(crate) const PFSYNC_S_DEAD: u8 = 0xde;
 
 /// `struct pfsync_q`: what the states of a queue are sent as.
 struct PfsyncQ {
@@ -692,7 +691,7 @@ struct PfsyncN {
     clippy::struct_field_names,
     reason = "the fields keep the C struct pfsync_softc's sc_* names so the C can be grepped"
 )]
-pub struct Pfsync {
+pub(crate) struct Pfsync {
     /// `sc_if`.
     pub(super) sc_if: Ifnet,
     /// `sc_dead`, `sc_up`, `sc_syncpeer`, `sc_inm`.
@@ -790,10 +789,10 @@ impl SmrCounted for PfsyncEntry {
 }
 
 /// `struct if_clone pfsync_cloner`: the `pfsync` cloner.
-pub struct PfsyncCloner;
+pub(crate) struct PfsyncCloner;
 
 /// `pfsync_cloner`.
-pub static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
+static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
 
 /// `pfsyncif`: the interface while it runs.
 pub(super) static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcWord::new();
@@ -802,14 +801,14 @@ pub(super) static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcW
 static PFSYNCIF_LK: Mutexed<()> = Mutexed::new(IPL_NONE, ());
 
 /// `pfsynccounters`.
-pub static PFSYNC_COUNTERS: Counters<PFSYNCS_NCOUNTERS> = Counters::new();
+pub(crate) static PFSYNC_COUNTERS: Counters<PFSYNCS_NCOUNTERS> = Counters::new();
 
 /// `pfsync_deferrals_pool`, made with the first interface.
 pub(crate) static PFSYNC_DEFERRALS_POOL: BoxPool<PfsyncDeferral> = BoxPool::new();
 
 /// `pf_route` or `pf_route6`, by the packet's family: the packet of a `route-to` state on its
 /// way.
-pub type PfsyncRouteFn = fn(&mut PfPdesc<'_>, &PfState, &NetHeld<'_>);
+pub(crate) type PfsyncRouteFn = fn(&mut PfPdesc<'_>, &PfState, &NetHeld<'_>);
 
 /// The [`PfsyncRouteFn`] of the kernel's process glue, which pf's functions are generic over, once
 /// [`pfsyncattach`] has run. Read by [`pfsync_route`].
@@ -2344,7 +2343,7 @@ fn pfsync_with_slice(
 
 /// `pfsync_init_state(st, skw, sks, flags)`: called before `pf_state_insert`, with `skw` the
 /// key of the state on the wire and `flags` how it came to be (`PFSYNC_SI_*`).
-pub fn pfsync_init_state(st: &PfState, skw: &PfStateKeyRef, flags: i32) {
+pub(crate) fn pfsync_init_state(st: &PfState, skw: &PfStateKeyRef, flags: i32) {
     if i32::from(skw.proto) == IPPROTO_PFSYNC {
         st.new_state_flags(PFSTATE_NOSYNC, 0);
     }
@@ -2373,7 +2372,7 @@ pub fn pfsync_init_state(st: &PfState, skw: &PfStateKeyRef, flags: i32) {
 }
 
 /// `pfsync_insert_state(st)`: the state is in the state table. Called without its mutex.
-pub fn pfsync_insert_state(st: &PfStateRef) {
+pub(crate) fn pfsync_insert_state(st: &PfStateRef) {
     let up = pfsync_hook(st, |_, s, m| {
         match st.sync.state.load(Ordering::Relaxed) {
             q @ (PFSYNC_S_UPD_C | PFSYNC_S_NONE) => {
@@ -2410,7 +2409,7 @@ pub fn pfsync_insert_state(st: &PfStateRef) {
 /// `pfsync_update_state(st)`: a packet changed the state, which the peers are told of within a
 /// second; at once when it did so `sc_maxupdates` times, or when a peer spoke of the state in
 /// the last two seconds, which means that both see its packets. Called without its mutex.
-pub fn pfsync_update_state(st: &PfStateRef) {
+pub(crate) fn pfsync_update_state(st: &PfStateRef) {
     let _ = pfsync_hook(st, |sc, s, m| {
         let mut sync = false;
 
@@ -2445,7 +2444,7 @@ pub fn pfsync_update_state(st: &PfStateRef) {
 }
 
 /// `pfsync_delete_state(st)`: the state is out of the state table. Called without its mutex.
-pub fn pfsync_delete_state(st: &PfStateRef) {
+pub(crate) fn pfsync_delete_state(st: &PfStateRef) {
     // Ended by who marks it so (a peer, `pfctl -F states`), so nobody is told of the end; nor
     // of what it had to say before that. The C says it, with a timeout that the peers refuse
     // (row 920). An ack goes all the same: the peer's packet waits for it.
@@ -2484,7 +2483,7 @@ pub fn pfsync_delete_state(st: &PfStateRef) {
 /// `pfsync_clear_states(creatorid, ifname)`: `pfctl -F states`: the peers forget the states
 /// that `creatorid` made on the interface `ifname`, on any if it is empty. Called without pf's
 /// locks.
-pub fn pfsync_clear_states(creatorid: u32, ifname: &[u8], net: &NetHeld<'_>) {
+pub(crate) fn pfsync_clear_states(creatorid: u32, ifname: &[u8], net: &NetHeld<'_>) {
     let section = smr::read();
     let Some(sc) = PFSYNCIF.load(&section).map(|e| e.get().sc) else {
         return;
@@ -2525,7 +2524,7 @@ pub fn pfsync_clear_states(creatorid: u32, ifname: &[u8], net: &NetHeld<'_>) {
 /// the update moves with it held shared, so the answer stays true for as long as the caller
 /// needs it. An interface that is going down asks for nothing: its update ends at the next
 /// packet, and the handles it has keep the two states.
-pub fn pfsync_state_in_use(st: &PfStateRef) -> bool {
+pub(crate) fn pfsync_state_in_use(st: &PfStateRef) -> bool {
     let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
     sc.is_some_and(|sc| {
         let snd = sc.sc_bulk_snd.read();
@@ -2538,7 +2537,7 @@ pub fn pfsync_state_in_use(st: &PfStateRef) -> bool {
 /// state: `pf_test_rule`'s question for a packet that goes out, and what `pfsync_defer` asks
 /// first in the C. The packet stays pf's, which has not done with it: it is
 /// [`pfsync_defer`]'s when pf would send it.
-pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
+pub(crate) fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
     if st.state_flags() & PFSTATE_NOSYNC != 0 || m.m_flags().get() & (M_BCAST | M_MCAST) != 0 {
         return false;
     }
@@ -2551,7 +2550,7 @@ pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
 /// until a peer says that it has the state `st` or says anything else of it, for
 /// [`PFSYNC_DEFER_NSEC`] at most. The packet back, to be sent now, when pfsync went down
 /// meanwhile, or without memory.
-pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
+pub(crate) fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
     let section = smr::read();
     let sc = PFSYNCIF.load(&section).map(|e| e.get().sc);
     let Some(sc) = sc.filter(|sc| sc.sc_defer.get() != 0) else {
@@ -2595,8 +2594,8 @@ pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 /// The peers are told of the new state `st` as soon as they can be, not within the second that a
 /// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
 /// pf must not leave here, and an answer to it may come back through a peer. In the C such a
-/// packet waits (docs/OPENBSD_BUGS.md, 953, 954 and 961).
-pub fn pfsync_tell(st: &PfState) {
+/// packet waits (docs/OPENBSD_BUGS.md, 953, 954, 961 and 993 to 995).
+pub(crate) fn pfsync_tell(st: &PfState) {
     let section = smr::read();
     if let Some(e) = PFSYNCIF.load(&section) {
         pfsync_slice_sched(pfsync_slice(e.get().sc, st));
@@ -2775,7 +2774,7 @@ fn pfsync_tdb_del(s: &PfsyncSlice, m: &mut SliceGuard<'_>, tdb: &Tdb) {
 /// told of within a second. Called with the net lock and without the SA's mutex. `output` is
 /// whether the packet left, for [`pfsync_out_tdb`]: an SA goes one way, so what it was queued
 /// with holds until it is sent. The C does not read it (OPENBSD_BUGS row 748).
-pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, output: bool) {
+pub(crate) fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, output: bool) {
     let section = smr::read();
     let Some(sc) = PFSYNCIF.load(&section).map(|e| e.get().sc) else {
         return;
@@ -2814,7 +2813,7 @@ pub fn pfsync_update_tdb<W: Witness + ?Sized>(net: &W, tdb: &Tdb, output: bool) 
 /// `pfsync_delete_tdb(tdb)`: the SA, marked `TDBF_DELETED`, leaves pfsync's queue, and no
 /// slice holds it when this returns. It is found through the SA, so an interface that is going
 /// down makes no difference.
-pub fn pfsync_delete_tdb(tdb: &Tdb) {
+pub(crate) fn pfsync_delete_tdb(tdb: &Tdb) {
     let Some(s) = tdb.lock().tdb_sync.as_ref().map(|sync| sync.s) else {
         return;
     };
@@ -2840,7 +2839,7 @@ fn pfsync_sysctl_pfsyncstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 }
 
 /// `pfsync_sysctl(name, namelen, ...)`: `net.inet.pfsync`.
-pub fn pfsync_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn pfsync_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     // All sysctl names at this level are terminal.
     let [n] = *name else {
         return Err(Errno::ENOTDIR);
@@ -2853,43 +2852,10 @@ pub fn pfsync_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno>
 }
 
 /// Forgets the running interface of an earlier test, whose record lives in that test's memory.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_reset() {
+#[cfg(test)]
+pub(crate) fn pfsync_test_reset() {
     let w = PFSYNCIF_LK.lock();
     core::mem::forget(PFSYNCIF.take(&w));
-}
-
-/// The next packet of the bulk update sent, if its timeout is over: the thread that runs it is
-/// down in the host tests. Whether it was. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_bulk_again() -> bool {
-    let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
-    let due = sc.and_then(|sc| crate::time::timeout::take_due_proc(&sc.snd_tmo));
-    due.map(|run| run()).is_some()
-}
-
-/// First packets are held back from now on (`ifconfig pfsync0 defer`). `bsd`'s differential
-/// test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_defer() {
-    if let Some(e) = PFSYNCIF.load(&smr::read()) {
-        e.get().sc.sc_defer.set(1);
-    }
-}
-
-/// The first packets that wait have waited long enough: the clock stands still in the host
-/// tests. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_late() {
-    let section = smr::read();
-    for s in PFSYNCIF
-        .load(&section)
-        .iter()
-        .flat_map(|e| &e.get().sc.sc_slices)
-    {
-        let m = s.s_mtx.lock();
-        m.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
-    }
 }
 /* </CODE> */
 
@@ -2922,6 +2888,7 @@ pub(crate) mod tests {
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::link::testinp::TestInp;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, PfStateRt, pf_lock,
@@ -2956,6 +2923,14 @@ pub(crate) mod tests {
         _locks: [MutexGuard<'static, ()>; 4],
     }
 
+    impl Held {
+        /// The memory's lock, the last taken.
+        pub(crate) fn memory(&self) -> &MutexGuard<'static, ()> {
+            let [.., memory] = &self._locks;
+            memory
+        }
+    }
+
     impl Drop for Held {
         fn drop(&mut self) {
             // A test that fails under the net lock or the kernel lock lets them go: no guard
@@ -2969,6 +2944,7 @@ pub(crate) mod tests {
             timeout::timeout_test_reset();
             pfsync_test_reset();
             PF_STATUS.running.set(0);
+            testverdict::answer(None);
         }
     }
 
@@ -3015,10 +2991,8 @@ pub(crate) mod tests {
 
     /// `pfsync0` up over `em9` with `defer`, its bulk update over, for a test of pf's that holds
     /// [`turns`], pf's and the memory's.
-    #[cfg(feature = "pfsync")]
     pub(crate) struct Deferring(&'static Pfsync);
 
-    #[cfg(feature = "pfsync")]
     impl Deferring {
         pub(crate) fn new() -> Self {
             start();
@@ -3058,7 +3032,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "pfsync")]
     impl Drop for Deferring {
         fn drop(&mut self) {
             if !std::thread::panicking() {
@@ -3216,14 +3189,14 @@ pub(crate) mod tests {
         sc: &'static Pfsync,
         s: &'static PfsyncSlice,
         d: &'static InetDriver,
-        _turn: MutexGuard<'static, ()>,
+        _turn: testipsec::Turn,
         _held: Held,
     }
 
     fn sas() -> Sas {
         testipsec::clock();
         let held = setup();
-        let turn = testipsec::setup();
+        let turn = testipsec::setup_held(held.memory());
         let (sc, _, d) = synced();
         assert_eq!(up(sc), Ok(()));
         evt(sc, E::BusStart);
@@ -3857,8 +3830,6 @@ pub(crate) mod tests {
         pub(crate) fn insert(&self, n: u16) -> PfStateRef {
             let (st, key) = self.fresh(n);
             assert_eq!(teststate::insert(&st, key.clone(), key), Ok(()));
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_insert_state(&st);
             st
         }
 
@@ -3872,16 +3843,10 @@ pub(crate) mod tests {
         /// The state is over and pfsync told of it, as the purge ends one: off the list, but
         /// for one that the bulk update needs.
         pub(crate) fn purge(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             let mut links = PF_STATE_LIST_RWL.write();
             let mut pf = pf_lock();
             let mut w = pf.state_write();
             pf_remove_state(&mut w, st);
-            #[cfg(not(feature = "pfsync"))]
-            if pfsync_state_in_use(st) {
-                return;
-            }
             pf_free_state(w.pf_mut(), &mut links, st);
         }
 
@@ -3892,8 +3857,6 @@ pub(crate) mod tests {
 
         /// The state is over, and waits for the purge.
         fn remove(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             pf_remove_state(&mut pf_lock().state_write(), st);
         }
 

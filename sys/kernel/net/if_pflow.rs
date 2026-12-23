@@ -67,9 +67,7 @@
 //! Upstream: sys/net/if_pflow.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pflow.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image; its `pflowattach`,
-//! its `net.pflow` and its pf's `export_pflow` are this module's callers then. The records,
-//! headers and templates, `struct pflowreq` and `struct pflowstats` are
+//! The records, headers and templates, `struct pflowreq` and `struct pflowstats` are
 //! `sysdefs::net::if_pflow`'s.
 //!
 //! ## Deviations
@@ -292,7 +290,7 @@ static PFLOW_TMPL_IPFIX: PflowIpfixTmpl = PflowIpfixTmpl {
 
 /// `enum pflowstat_counters`: the counters `net.pflow.stats` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PflowstatCounters {
+pub(crate) enum PflowstatCounters {
     /// `pflow_flows`: records put in a packet.
     PflowFlows,
     /// `pflow_packets`: packets sent on.
@@ -376,7 +374,7 @@ struct PflowP {
     clippy::struct_field_names,
     reason = "the fields keep the C struct pflow_softc's sc_* names so the C can be grepped"
 )]
-pub struct Pflow {
+pub(crate) struct Pflow {
     /// `sc_if`.
     sc_if: Ifnet,
     /// `sc_mtx`.
@@ -485,7 +483,7 @@ impl Dir {
 }
 
 /// `struct if_clone pflow_cloner`: the `pflow` cloner.
-pub struct PflowCloner;
+pub(crate) struct PflowCloner;
 
 /// The sockets of `G`: the one [`PflowGlue`].
 struct PflowSockets<G>(PhantomData<fn() -> G>);
@@ -496,7 +494,7 @@ impl<G: ProcGlue> PflowSockets<G> {
 }
 
 /// `pflow_cloner`.
-pub static PFLOW_CLONER: PflowCloner = PflowCloner;
+static PFLOW_CLONER: PflowCloner = PflowCloner;
 
 /// `pflowif_list`: the interfaces, the newest first.
 static PFLOWIF_LIST: SmrArcWord<PflowEntry, MArc<PflowEntry>> = SmrArcWord::new();
@@ -505,14 +503,14 @@ static PFLOWIF_LIST: SmrArcWord<PflowEntry, MArc<PflowEntry>> = SmrArcWord::new(
 static PFLOWIF_LK: Mutexed<()> = Mutexed::new(IPL_NONE, ());
 
 /// `pflow_counters`.
-pub static PFLOW_COUNTERS: Counters<PFLOW_NCOUNTERS> = Counters::new();
+static PFLOW_COUNTERS: Counters<PFLOW_NCOUNTERS> = Counters::new();
 
 /// The process glue's sockets, once [`pflowattach`] has run.
 static PFLOW_GLUE: OnceStatic<&'static dyn PflowGlue> = OnceStatic::new();
 
 /// What pflow does with the running thread and with sockets, whose types the process glue
 /// gives: one implementation, [`pflowattach`]'s, until the glue goes (N9).
-pub trait PflowGlue: Send + Sync {
+pub(crate) trait PflowGlue: Send + Sync {
     /// `suser(curproc)`.
     fn suser(&self) -> Result<(), Errno>;
     /// `socreate` of a datagram socket of `dst`'s family, bound to `src` when there is one.
@@ -1165,7 +1163,7 @@ fn copy_flow_ipfix_6_data(
 
 /// `export_pflow(st)`: the flows of a state pf is done with, on every pflow interface. Called
 /// under pf's locks or none; it never sleeps.
-pub fn export_pflow(st: &PfState) {
+pub(crate) fn export_pflow(st: &PfState) {
     let key = |wire: bool| st.key[if wire { PF_SK_WIRE } else { PF_SK_STACK }].get();
     let (Some(sk), Some(skw)) = (
         key(st.conf.direction == PF_IN),
@@ -1523,8 +1521,8 @@ pub fn pflow_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
 
 /// The interfaces an earlier test left listed forgotten, never retired: their records live in
 /// that test's memory (`testing.md`, the test resets).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pflow_test_reset() {
+#[cfg(test)]
+pub(crate) fn pflow_test_reset() {
     let w = PFLOWIF_LK.lock();
     core::mem::forget(PFLOWIF_LIST.take(&w));
 }
@@ -2319,7 +2317,6 @@ mod tests {
 
     /// pf's removal of a state (`pf_remove_state`) hands its flow over when its rule says
     /// `pflow`, once, and not otherwise.
-    #[cfg(feature = "pflow")]
     #[test]
     fn a_state_pf_removes_is_exported_if_its_rule_says_pflow() {
         use sysdefs::net::pfvar::PFSTATE_PFLOW;
@@ -2870,6 +2867,46 @@ mod tests {
         assert_eq!(d.sent.load(core::sync::atomic::Ordering::Relaxed), 1);
         let c = counted(ifp);
         assert_eq!(c.0, 2);
+    }
+
+    /// The list's exporters: head insertions, and a removal in the middle that leaves the
+    /// removed record's own link.
+    #[test]
+    fn an_exporter_on_a_destroyed_interface_walks_on() {
+        let (_g, p) = setup();
+        for unit in 0..3 {
+            create(unit);
+        }
+        let listed = || {
+            let r = smr::read();
+            let mut v = Vec::new();
+            let mut word = &PFLOWIF_LIST;
+            while let Some(e) = word.load(&r) {
+                v.push(ptr::from_ref(e.get().sc));
+                word = &e.get().next;
+            }
+            v
+        };
+        let all = listed();
+        assert_eq!(all.len(), 3);
+        let middle = {
+            let r = smr::read();
+            let head = PFLOWIF_LIST.load(&r).expect("three").get();
+            head.next.load(&r).map(SmrRef::arc).expect("two after it")
+        };
+        assert!(ptr::eq(middle.sc, all[1]));
+        assert_eq!(destroy(1, p), Ok(()));
+        assert_eq!(listed(), [all[0], all[2]]);
+        let after = middle
+            .next
+            .load(&smr::read())
+            .map(|e| ptr::from_ref(e.get().sc));
+        assert_eq!(after, Some(all[2]));
+        drop(middle);
+        assert_eq!(destroy(2, p), Ok(()));
+        assert_eq!(listed(), [all[2]]);
+        assert_eq!(destroy(0, p), Ok(()));
+        assert!(listed().is_empty());
     }
 
     #[test]

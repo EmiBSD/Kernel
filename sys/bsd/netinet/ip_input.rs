@@ -49,21 +49,24 @@
 
 /* <CODE> */
 //! IPv4 input (`netinet/ip_input.c`), the kernel's since N6.4c2 (`kernel::netinet::ip_input`):
-//! the kernel's items under LZ's path for `bsd`'s importers, and LZ's signatures over parked
-//! mbufs (`&'static Mbuf`) for `bsd`'s callers (the transports, pf, divert, IP-in-IP,
-//! IPv6's `ip6_input` and the protocol table's entries), each unparking the packet, taking the
-//! net lock's proof through the `SaToken` (`bsd` holds the lock C-style) and calling the
-//! kernel's.
+//! the set-up of `bsd`'s protocol tests, which run the kernel's input over `bsd`'s glue and
+//! parked mbufs (`&'static Mbuf`), with the net lock's proof taken through the `SaToken`
+//! (`bsd` holds the lock C-style). The wrappers for `bsd`'s own callers went with them (pf and
+//! IPsec, the last, at N8.7).
 //!
 //! Upstream: sys/netinet/ip_input.c @ 3ce1f3f79392
 
+#[cfg(test)]
 use hal::sync::netlock::NetLend;
 
+#[cfg(test)]
 use crate::kern::proc_glue::BsdProcGlue as G;
+#[cfg(test)]
 use crate::net::if_::net_held;
+#[cfg(test)]
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::route::Route;
-use crate::sys::mbuf::{Mbuf, park, unpark};
+#[cfg(test)]
+use crate::sys::mbuf::{Mbuf, unpark};
 
 pub use kernel::netinet::ip_input::{
     INETCTLERRMAP, IP_DIRECTEDBCAST, IP_DOSOURCEROUTE, IP_MAXQUEUE, IP_MTUDISC_TIMEOUT,
@@ -71,7 +74,8 @@ pub use kernel::netinet::ip_input::{
 };
 pub use kernel::netinet::ip_var::{IP_DEFTTL, IPMULTIPATH, ip_mtudisc};
 
-/// The proof that `bsd`'s caller holds the net lock, lent for one call into the kernel.
+/// The proof that a test holds the net lock, lent for one call into the kernel.
+#[cfg(test)]
 fn held(what: &str) -> NetLend {
     net_held(what)
 }
@@ -97,70 +101,6 @@ fn ipv4_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) 
     kernel::netinet::ip_input::ipv4_input::<G>(ifp, unpark(m), ns, held("ipv4_input").net());
 }
 
-/// `ip_input_if(mp, offp, nxt, af, ifp, ns)` of a parked packet (IP-in-IP).
-pub fn ip_input_if(
-    mp: &mut Option<&'static Mbuf>,
-    offp: &mut i32,
-    nxt: i32,
-    af: i32,
-    ifp: &'static Ifnet,
-    ns: Option<&mut Netstack>,
-) -> i32 {
-    let mut m = mp.take().map(unpark);
-    let nxt = kernel::netinet::ip_input::ip_input_if::<G>(
-        &mut m,
-        offp,
-        nxt,
-        af,
-        ifp,
-        ns,
-        held("ip_input_if").net(),
-    );
-    *mp = m.map(park);
-    nxt
-}
-
-/// `ip_deliver(mp, offp, nxt, af, shared, ns)` of a parked packet (IPv6's `ip6_input`).
-pub fn ip_deliver(
-    mp: &mut Option<&'static Mbuf>,
-    offp: &mut i32,
-    nxt: i32,
-    af: i32,
-    shared: bool,
-    ns: Option<&mut Netstack>,
-) -> i32 {
-    let mut m = mp.take().map(unpark);
-    let nxt = kernel::netinet::ip_input::ip_deliver::<G>(
-        &mut m,
-        offp,
-        nxt,
-        af,
-        shared,
-        ns,
-        held("ip_deliver").net(),
-    );
-    *mp = m.map(park);
-    nxt
-}
-
-/// `ip_srcroute(m0)`: the kernel's, the options mbuf parked.
-pub fn ip_srcroute(m0: &'static Mbuf) -> Option<&'static Mbuf> {
-    let mut m = unpark(m0);
-    let r = kernel::netinet::ip_input::ip_srcroute(&mut m);
-    let _ = park(m);
-    r.map(park)
-}
-
-/// `ip_forward(m, ifp, ro, flags)` of a parked packet (pf's route-to).
-pub fn ip_forward(m: &'static Mbuf, ifp: &Ifnet, ro: Option<&mut Route>, flags: i32) {
-    kernel::netinet::ip_input::ip_forward(unpark(m), ifp, ro, flags, held("ip_forward").net());
-}
-
-/// `ip_send(m)` of a parked packet.
-pub fn ip_send(m: &'static Mbuf) {
-    kernel::netinet::ip_input::ip_send(unpark(m));
-}
-
 /* </CODE> */
 
 /* <TESTS> */
@@ -183,14 +123,13 @@ pub(crate) mod tests {
     use crate::kern::uipc_mbuf::m_copydata;
     use crate::kern::uipc_mbuf::{m_freem, m_gethdr};
     use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
-    use crate::net::if_::tests::{setup_net, test_packet, zeroed_static};
+    use crate::net::if_::tests::{ifq_dequeue, setup_net, test_packet, zeroed_static};
     use crate::net::if_::{
         IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_SIMPLEX, IFF_UP, IFNAMSIZ, if_attach,
     };
     use crate::net::if_arp::{ARPOP_REPLY, ARPOP_REQUEST};
     use crate::net::if_ethersubr::{ether_ifattach, ether_input, ether_ioctl};
     use crate::net::if_var::Ifnet;
-    use crate::net::ifq::ifq_dequeue;
     use crate::net::route::{
         RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_BROADCAST, RTF_CLONED, RTF_CLONING,
         RTF_CONNECTED, RTF_GATEWAY, RTF_LLINFO, RTF_LOCAL, RTF_STATIC, RTM_ADD, RtAddrinfo,
@@ -205,15 +144,16 @@ pub(crate) mod tests {
     use crate::netinet::in_var::InAliasreq;
     use crate::netinet::in4_cksum::in4_cksum;
     use crate::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMPCOUNTERS, IcmpPkt, icmp_init};
-    use crate::netinet::ip_output::ip_output;
     use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters, mtod_ip, mtod_ip_store};
     use crate::sys::endian::htons;
     use crate::sys::errno::Errno;
     use crate::sys::mbuf::{M_DONTWAIT, m_data_add};
-    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN};
+    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN, unpark};
     use crate::sys::socket::AF_INET;
     use crate::sys::sockio::{SIOCAIFADDR, SIOCDIFADDR, SIOCSIFADDR};
     use crate::sys::systm::{net_lock, net_unlock};
+
+    use kernel::netinet::ip_output::ip_output;
 
     pub(crate) const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
@@ -505,7 +445,11 @@ pub(crate) mod tests {
         icp.set_icmp_id(htons(7));
         icp.set_icmp_seq(htons(1));
         m.m_pkthdr().csum_flags.set(M_ICMP_CSUM_OUT);
-        locked(|| ip_output(m, None, None, 0, None, None, 0)).expect("held by ARP");
+        locked(|| {
+            let lend = crate::net::if_::net_held("ip_output");
+            ip_output(unpark(m), None, None, 0, None, None, 0, lend.net())
+        })
+        .expect("held by ARP");
 
         let req = ifq_dequeue(ifp.if_snd()).expect("ARP request");
         let b = bytes(req);
@@ -618,11 +562,6 @@ pub(crate) mod tests {
         let sum = in4_cksum(m, 0, hlen as i32, (len - hlen) as i32);
         IcmpPkt::of(m, hlen).set_icmp_cksum(sum);
         m
-    }
-
-    /// Runs `ipsend_task` as the softnet thread would: `ip_output` of what `ip_send` queued.
-    pub(crate) fn run_ip_send() {
-        kernel::netinet::ip_input::ip_send_test_run();
     }
 
     /// The packets `ip_send` queued, freed after `check` looked at each.

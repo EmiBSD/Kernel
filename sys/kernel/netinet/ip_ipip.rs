@@ -100,19 +100,19 @@
 //! Upstream: sys/netinet/ip_ipip.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ipip.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy serves the image's `inetsw[]`,
-//! its IPsec output and its `xformsw`.
-//!
 //! ## Deviations
 //! - A packet whose outer mbuf is a shared cluster that cannot be copied is dropped and
 //!   counted in `ipips_hdrops` when the inner header's type of service must change: the C
 //!   writes into the shared data. No input path hands such a packet over (`ipv4_check` and
 //!   `ip6_input_if` give the packet a cluster of its own; IPsec decrypts into one).
-//! - Kept as the C, docs/OPENBSD_BUGS.md row 572: the mark of a verified outer IPv4 header
-//!   (`M_IPV4_CSUM_IN_OK`) stays on the packet, so the inner IPv4 header's checksum is not
-//!   verified. Row 573: the inner IPv6 header takes the outer's ECN field by the rule of a
-//!   plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701: the embedded scope of an inner
-//!   IPv6 header's addresses is cleared under an outer IPv6 header, not under an IPv4 one.
+//! - Fixed, docs/OPENBSD_BUGS.md row 572 (decision 71): what the interface or `ipv4_check` found
+//!   of the outer headers' checksums ([`CSUM_IN`]) goes with them, as in wg(4). In the C the mark
+//!   of a verified outer IPv4 header stays on the packet and the inner header is never summed,
+//!   nor, with a network card that verifies UDP, a datagram that came by ESP in UDP.
+//! - Kept as the C, docs/OPENBSD_BUGS.md row 573 (decision 71): the inner IPv6 header takes the
+//!   outer's ECN field by the rule of a plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701:
+//!   the embedded scope of an inner IPv6 header's addresses is cleared under an outer IPv6
+//!   header, not under an IPv4 one.
 //! - Fixed, docs/OPENBSD_BUGS.md row 700: the inner IPv6 header's scopes are cleared through
 //!   the mbuf chain (`m_copydata`, `m_copyback`), not through `mtod`, whatever the first mbuf
 //!   holds and whoever shares its cluster. So two refusals the C does not have, both counted
@@ -168,9 +168,11 @@ use crate::base::sysctl::{SysctlReq, int_bounded, rdstruct};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{
-    M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
+    M_AUTH, M_CONF, M_DONTWAIT, M_ICMP_CSUM_IN_BAD, M_ICMP_CSUM_IN_OK, M_IPV4_CSUM_IN_BAD,
+    M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
+    Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
 };
-use crate::net::pf_hooks::pf_pkt_addr_changed;
+use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::route::rtalloc;
 use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
 use crate::netinet::ip_ecn::{
@@ -189,7 +191,7 @@ use crate::netinet6::ip6_var::IP6_DEFHLIM;
 use crate::proc::ProcGlue;
 
 /// `ipips_ncounters`.
-pub const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;
+pub(crate) const IPIPS_NCOUNTERS: usize = IpipstatCounters::IpipsNcounters as usize;
 
 /// `sizeof(struct ip)`, as `m_pullup` takes it.
 const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
@@ -197,28 +199,28 @@ const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
 const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
 
 /// `ipipcounters`: the IP-in-IP statistics, per CPU.
-pub static IPIPSTAT: Counters<IPIPS_NCOUNTERS> = Counters::new();
+pub(crate) static IPIPSTAT: Counters<IPIPS_NCOUNTERS> = Counters::new();
 
 /// \[a\] `ipip_allow`: we can control the acceptance of IP4 packets by altering the sysctl
 /// `net.inet.ipip.allow` value. Zero means drop them, all else is acceptance; 2 accepts a
 /// local address as the inner source too.
-pub static IPIP_ALLOW: AtomicI32 = AtomicI32::new(0);
+pub(crate) static IPIP_ALLOW: AtomicI32 = AtomicI32::new(0);
 
 /// `ipipstat_inc(c)`.
 #[inline]
-pub fn ipipstat_inc(c: IpipstatCounters) {
+pub(crate) fn ipipstat_inc(c: IpipstatCounters) {
     IPIPSTAT.inc(c as usize);
 }
 
 /// `ipipstat_add(c, v)`.
 #[inline]
-pub fn ipipstat_add(c: IpipstatCounters, v: u64) {
+pub(crate) fn ipipstat_add(c: IpipstatCounters, v: u64) {
     IPIPSTAT.add(c as usize, v);
 }
 
 /// `ipipstat_pkt(pcounter, bcounter, v)`: a packet of `v` bytes.
 #[inline]
-pub fn ipipstat_pkt(p: IpipstatCounters, b: IpipstatCounters, v: u64) {
+pub(crate) fn ipipstat_pkt(p: IpipstatCounters, b: IpipstatCounters, v: u64) {
     IPIPSTAT.pkt(p as usize, b as usize, v);
 }
 
@@ -230,7 +232,7 @@ fn from_ipsec(m: &Mbuf) -> bool {
 /// `ipip_input(mp, offp, nxt, af, ns)`: really only a wrapper for [`ipip_input_if`], for use
 /// with `pr_input`: an IP-in-IP packet no IPsec processing brought is dropped unless
 /// `net.inet.ipip.allow` accepts it.
-pub fn ipip_input<G: ProcGlue>(
+pub(crate) fn ipip_input<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     nxt: i32,
@@ -268,7 +270,7 @@ pub fn ipip_input<G: ProcGlue>(
     clippy::too_many_arguments,
     reason = "the C's arguments and the net lock's proof"
 )]
-pub fn ipip_input_if<G: ProcGlue>(
+pub(crate) fn ipip_input_if<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     proto: i32,
@@ -299,6 +301,17 @@ pub fn ipip_input_if<G: ProcGlue>(
         ip6_input_if::<G>(mp, offp, proto, oaf, ifp, ns, net)
     }
 }
+
+/// The marks of a packet's received checksums, verified or bad: they speak of its outermost
+/// headers.
+const CSUM_IN: u16 = M_IPV4_CSUM_IN_OK
+    | M_IPV4_CSUM_IN_BAD
+    | M_TCP_CSUM_IN_OK
+    | M_TCP_CSUM_IN_BAD
+    | M_UDP_CSUM_IN_OK
+    | M_UDP_CSUM_IN_BAD
+    | M_ICMP_CSUM_IN_OK
+    | M_ICMP_CSUM_IN_BAD;
 
 /// The body of [`ipip_input_if`] up to the inner packet: the first `off` bytes of `m` (its
 /// outer header of family `oaf` first) stripped and the inner header checked, or the packet
@@ -332,6 +345,8 @@ fn decapsulate(
     // Remove outer IP header
     kassert!(off > 0);
     m_adj(&m, off);
+    let csum = &m.m_pkthdr().csum_flags;
+    csum.set(csum.get() & !CSUM_IN);
 
     let hlen = match proto {
         IPPROTO_IPV4 => IP_HDR_LEN,
@@ -378,7 +393,7 @@ fn decapsulate(
     );
 
     // NBPFILTER > 0 && NGIF > 0: bpf_mtap_af on a gif(4) interface; not configured.
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     Some(m)
 }
@@ -473,7 +488,7 @@ fn is_local(m: &Mbuf, proto: i32, net: &NetHeld<'_>) -> bool {
 /// `EINVAL` when the SA has no source or no destination to put there, `EAFNOSUPPORT` for a
 /// packet that is neither IPv4 nor IPv6, `EPFNOSUPPORT` for an SA of another family,
 /// `ENOBUFS` without an mbuf for the header: the packet freed and counted.
-pub fn ipip_output(m: MbufBox, tdb: &Tdb, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
+pub(crate) fn ipip_output(m: MbufBox, tdb: &Tdb, net: &NetReader<'_>) -> Result<MbufBox, Errno> {
     let n = tdb.n.get(net);
     let done = match n.tdb_dst.sa_family() {
         AF_INET => outer4(m, n).map(|m| (m, IP_HDR_LEN)),
@@ -641,10 +656,10 @@ fn clear_scopes(m: &mut Mbuf) -> Result<(), Refused> {
 /// `XF_IP4`, the transform of an SA that is a tunnel of IP in IP and protects nothing: a
 /// packet leaves through [`ipip_output`] and comes in through [`ipip_input`], so neither of
 /// its packet entries is ever called.
-pub struct Ipe4;
+pub(crate) struct Ipe4;
 
 /// `xformsw`'s row of `XF_IP4`.
-pub static IPE4: Ipe4 = Ipe4;
+pub(crate) static IPE4: Ipe4 = Ipe4;
 
 impl IpsecXform for Ipe4 {
     fn xf_type(&self) -> u16 {
@@ -702,7 +717,7 @@ fn ipip_sysctl_ipipstat(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 }
 
 /// `ipip_sysctl(name, ..)`: `net.inet.ipip`: `allow`, 0 to 2, and `stats`.
-pub fn ipip_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn ipip_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     // All sysctl names at this level are terminal.
     let [name] = name else {
         return Err(Errno::ENOTDIR);
@@ -882,6 +897,50 @@ mod tests {
                 total + 1,
                 "the inner packet is an input of its own"
             );
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 572: what was found of the outer headers' checksums says nothing of
+    /// the inner ones, which are summed.
+    #[test]
+    fn the_marks_of_the_outer_checksums_go_with_its_header() {
+        use crate::netinet::ip_var::IpstatCounters::{IpsBadsum, IpsInswcsum};
+
+        let _g = setup();
+        let (ifp, _) = crate::netinet::ip_output::tests::iface();
+        let good = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 8]);
+        let mut bad = good.clone();
+        // The time to live, changed on the way to the tunnel.
+        bad[8] ^= 1;
+        for oaf in [V4, V6] {
+            for (inner, taken) in [(&good, true), (&bad, false)] {
+                let (p, mut off) = tunnel(oaf, 0, IPPROTO_IPV4, inner);
+                let m = chain(&p, &[]);
+                m.m_pkthdr()
+                    .csum_flags
+                    .set(M_IPV4_CSUM_IN_OK | M_UDP_CSUM_IN_OK);
+                let mut mp = Some(m);
+                let (summed, wrong) = (ips(IpsInswcsum), ips(IpsBadsum));
+                let nxt = locked(|net| {
+                    ipip_input_if::<G>(&mut mp, &mut off, IPPROTO_IPV4, oaf, 0, ifp, None, net)
+                });
+                assert_eq!(nxt, if taken { IPPROTO_UDP } else { IPPROTO_DONE });
+                assert_eq!(ips(IpsInswcsum), summed + 1, "{oaf} {taken}");
+                assert_eq!(ips(IpsBadsum), wrong + u64::from(!taken), "{oaf} {taken}");
+                // The header's mark is the inner one's; the datagram has none.
+                let marks = mp.map(|m| m.m_pkthdr().csum_flags.get());
+                assert_eq!(marks, taken.then_some(M_IPV4_CSUM_IN_OK));
+            }
+            // Whatever is inside, those marks and no other.
+            let inner = v6(0, "fd00::77", IPPROTO_UDP, &[0; 8]);
+            for (proto, inner) in [(IPPROTO_IPV4, &good), (IPPROTO_IPV6, &inner)] {
+                let (p, off) = tunnel(oaf, 0, proto, inner);
+                let m = chain(&p, &[]);
+                m.m_pkthdr().csum_flags.set(u16::MAX);
+                let m = locked(|net| decapsulate(m, off, proto, oaf, false, net));
+                let left = m.expect("kept").m_pkthdr().csum_flags.get();
+                assert_eq!(left, 0xf207, "mbuf.h's eight flags with IN in their name");
+            }
         }
     }
 
@@ -1271,7 +1330,7 @@ mod tests {
     #[test]
     fn the_output_puts_an_outer_header_of_the_sa_s_family_in_front() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let mut reserved = v4(0x28, [192, 168, 9, 9], IPPROTO_UDP, &[5; 9]);
         // Every bit of ip_off: the reserved one alone is copied out.
         reserved[6..8].copy_from_slice(&[0xff, 0xff]);
@@ -1303,7 +1362,7 @@ mod tests {
     #[test]
     fn an_ip_in_ip_sa_counts_the_bytes_it_carries() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let inner = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 80]);
         for oaf in [V4, V6] {
             let (src, dst) = ends(oaf);
@@ -1334,7 +1393,7 @@ mod tests {
     #[test]
     fn each_refusal_of_the_output_is_counted_and_frees_the_packet() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let (any, any6) = (su(0), su6("::"));
         let ((s4, d4), (s6, d6)) = (ends(V4), ends(V6));
         let mut other = SockaddrUnion::new();
@@ -1411,7 +1470,7 @@ mod tests {
     #[test]
     fn an_ipv6_tunnel_takes_the_scope_off_the_inner_addresses() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         // (source, destination, both as they leave)
         let cases = [
             ("fe80:3::1", "fe80:3::2", "fe80::1", "fe80::2"),
@@ -1465,7 +1524,7 @@ mod tests {
     #[test]
     fn random_packets_leave_behind_the_model_s_header() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let mut x = 0x6c2c_u64;
         let mut rnd = |n: usize| {
             x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);

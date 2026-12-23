@@ -84,7 +84,7 @@
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 837): the checksum takes the id of a rule's route
 //!   label with its name.
 //! - Kept as the C: a rule's queue ids are counted when it names them and never given back
-//!   (`pf_qid_unref` has no caller).
+//!   (the C's `pf_qid_unref` has no caller, so it is not here).
 //!
 //! ## Redesign
 //! - The C fills an item of the rules' pool in steps, sharing it at the last. A kernel rule is
@@ -184,7 +184,7 @@ impl Drop for TagHold {
 
 /// A rule on its way in: its image, checked, and what [`pf_rule_copyin`] took for it. Its drop
 /// is `pf_rule_free`, and gives the tags back too.
-pub struct PfRuleNew {
+pub(crate) struct PfRuleNew {
     wire: MBox<PfRuleWire>,
     kif: Option<PfiKifNew>,
     rcv_kif: Option<PfiKifNew>,
@@ -202,7 +202,7 @@ impl PfRuleNew {
     }
 
     /// `rule->cuid`, `rule->cpid`: who loads the rule.
-    pub fn set_owner(&mut self, cuid: Uid, cpid: Pid) {
+    pub(crate) fn set_owner(&mut self, cuid: Uid, cpid: Pid) {
         self.wire.cuid = cuid;
         self.wire.cpid = cpid;
     }
@@ -225,7 +225,7 @@ fn pf_pool_copyin(from: &PfPoolWire) -> PfPoolWire {
 
 /// `pf_validate_range`: whether some port can be in the range `port`, in host order, under
 /// `op`; for `<>`, whether some port is not. The C answers the opposite.
-pub fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
+fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
     let [a, b] = port;
     match op {
         PF_OP_RRG | PF_OP_XRG => a <= b,
@@ -235,7 +235,7 @@ pub fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
 }
 
 /// `pf_chk_limiter_action`: whether pf knows `action`. The C answers the opposite.
-pub fn pf_chk_limiter_action(action: i32) -> bool {
+fn pf_chk_limiter_action(action: i32) -> bool {
     matches!(action, PF_LIMITER_NOMATCH | PF_LIMITER_BLOCK)
 }
 
@@ -251,7 +251,7 @@ fn kif_alloc(name: &[u8]) -> Result<Option<PfiKifNew>, Errno> {
 /// `pf_rule_copyin`: the rule `from` of userland, checked, with its interfaces, its queues' ids
 /// and its tags. What the kernel alone writes in a rule is zero, whatever `from` says. The
 /// errors are the C's, and so is their order. May sleep; no lock is held.
-pub fn pf_rule_copyin(from: &PfRuleWire) -> Result<PfRuleNew, Errno> {
+pub(crate) fn pf_rule_copyin(from: &PfRuleWire) -> Result<PfRuleNew, Errno> {
     let prio = from.set_prio.map(u32::from);
     if from.scrub_flags & PFSTATE_SETPRIO != 0 && prio.iter().any(|&p| p > IFQ_MAXPRIO) {
         return Err(Errno::EINVAL);
@@ -394,7 +394,7 @@ fn qid(name: &[u8; PF_TAG_NAME_SIZE]) -> Result<u32, Errno> {
 
 /// `pf_rule_checkaf`: `EPFNOSUPPORT` for a family pf does not know, and for `af-to` but from
 /// one family to the other.
-pub fn pf_rule_checkaf(r: &PfRuleWire) -> Result<(), Errno> {
+pub(crate) fn pf_rule_checkaf(r: &PfRuleWire) -> Result<(), Errno> {
     let naf = match r.af {
         _ if r.rule_flag & PFRULE_AFTO == 0 => 0,
         AF_INET => AF_INET6,
@@ -409,7 +409,7 @@ pub fn pf_rule_checkaf(r: &PfRuleWire) -> Result<(), Errno> {
 
 /// `pf_kif_setup`: the interface of `kif`'s name, `kif` itself when it is new, counted as a
 /// rule's.
-pub fn pf_kif_setup(w: &mut PfWrite, kif: Option<PfiKifNew>) -> Option<PfiKifRef> {
+pub(crate) fn pf_kif_setup(w: &mut PfWrite, kif: Option<PfiKifNew>) -> Option<PfiKifRef> {
     let kif = pfi_kif_insert(w, kif?);
     pfi_kif_ref(w, &kif, PFI_KIF_REF_RULE);
     Some(kif)
@@ -481,7 +481,7 @@ fn pool_new(w: &PfWrite, p: &PfPoolWire, addr: PfAddrHandle, kif: Option<PfiKifR
 /// queue yet, with its interfaces, its overload table, its addresses and its call of the anchor
 /// `anchor_call`. Everything is tried, as the C does, and one failure is `EINVAL`: what the rule
 /// took goes back. May sleep with the locks held.
-pub fn pf_rule_setup(
+pub(crate) fn pf_rule_setup(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
     rs: &PfAnchorRef,
@@ -561,7 +561,7 @@ pub fn pf_rule_setup(
 
 /// The end of `DIOCADDRULE`: `rule` is the last of the inactive rules of `rs`, numbered after
 /// the one before it.
-pub fn pf_rule_append(w: &mut PfWrite, rs: &PfAnchorRef, rule: &PfRuleRef) {
+pub(crate) fn pf_rule_append(w: &mut PfWrite, rs: &PfAnchorRef, rule: &PfRuleRef) {
     let inactive = &rs.ruleset.rules.get(&**w).inactive;
     let q = &rs.ruleset.queues[usize::from(inactive.ptr.get())];
     let nr = q.last(&**w).map_or(0, |tail| tail.nr.get().wrapping_add(1));
@@ -573,7 +573,7 @@ pub fn pf_rule_append(w: &mut PfWrite, rs: &PfAnchorRef, rule: &PfRuleRef) {
 /// `DIOCGETRULE`'s answer: `rule`, of the ruleset `rs`, as userland reads it, in `pr`, with its
 /// number and its call of an anchor; then its counters zeroed when `clear`. `EBUSY` when the
 /// anchor is not where the rule's `../` say.
-pub fn pf_rule_copyout(
+pub(crate) fn pf_rule_copyout(
     w: &PfWrite,
     rs: &PfAnchor,
     rule: &PfRule,
@@ -647,7 +647,11 @@ fn empty_queue(w: &mut PfWrite, rs: &PfAnchorRef, i: u8) {
 /// `pf_begin_rules`: opens a transaction on the ruleset at `anchor`, made when there is none, its
 /// inactive rules emptied; its ticket. `EINVAL` for a path that cannot be. On the main ruleset it
 /// forgets the limiters and the queues of a transaction nobody ended, as its rollback does.
-pub fn pf_begin_rules(w: &mut PfWrite, net: &NetHeld<'_>, anchor: &[u8]) -> Result<u32, Errno> {
+pub(crate) fn pf_begin_rules(
+    w: &mut PfWrite,
+    net: &NetHeld<'_>,
+    anchor: &[u8],
+) -> Result<u32, Errno> {
     let rs = pf_find_or_create_ruleset(w, anchor).ok_or(Errno::EINVAL)?;
     let inactive = &rs.ruleset.rules.get(&**w).inactive;
     // First, so that the last rule cannot take the ruleset off the trees with it.
@@ -682,7 +686,7 @@ fn open_ruleset(w: &PfWrite, version: u32, anchor: &[u8]) -> Option<PfAnchorRef>
 /// `pf_rollback_rules`: ends the transaction `version` of the ruleset at `anchor`, its rules
 /// gone, and for the main one its limiters and queues. Nothing for a ticket that is not the
 /// open transaction's.
-pub fn pf_rollback_rules(w: &mut PfWrite, net: &NetHeld<'_>, version: u32, anchor: &[u8]) {
+pub(crate) fn pf_rollback_rules(w: &mut PfWrite, net: &NetHeld<'_>, version: u32, anchor: &[u8]) {
     let Some(rs) = open_ruleset(w, version, anchor) else {
         return;
     };
@@ -702,7 +706,7 @@ pub fn pf_rollback_rules(w: &mut PfWrite, net: &NetHeld<'_>, version: u32, ancho
 /// old ones go; for the main ruleset the limiters and the queues follow. `EBUSY` when `version`
 /// is not the ticket of its open transaction, and when a source limiter in use would change,
 /// with nothing done; an error of the queues leaves the rules and the limiters committed.
-pub fn pf_commit_rules(
+pub(crate) fn pf_commit_rules(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
     version: u32,
@@ -767,7 +771,7 @@ fn pf_hash_rule_addr(ctx: &mut Md5Ctx, a: &PfRuleAddrWire) {
 
 /// `pf_hash_rule`: the bytes of a rule that `pfsync(4)`'s peers must have alike, in the order
 /// every OpenBSD hashes them.
-pub fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
+fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
     let r = &rule.wire;
     pf_hash_rule_addr(ctx, &r.src);
     pf_hash_rule_addr(ctx, &r.dst);
@@ -796,7 +800,7 @@ pub fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
 
 /// `pf_calc_chksum`: the MD5 of the inactive rules of `rs` is pf's checksum (`pfctl -s info -v`),
 /// by which pfsync's peers know they have the same rules.
-pub fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
+fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
     let mut ctx = Md5Ctx::new();
     let inactive = &rs.rules.get(&**w).inactive;
     for rule in rs.queues[usize::from(inactive.ptr.get())].iter(&**w) {
@@ -808,7 +812,7 @@ pub fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
 }
 
 /// What a transaction of `/dev/pf` is (`pft_type` and the union it tells apart).
-pub enum PfTransKind {
+pub(crate) enum PfTransKind {
     /// `PF_TRANS_GETRULE`.
     GetRule(PfRuleWalk),
 }
@@ -816,7 +820,7 @@ pub enum PfTransKind {
 /// A walk of `DIOCGETRULE` over the active rules of a ruleset. Its handles have their types
 /// erased: a typed one of a pinned item would pin the transaction it is in, which its list
 /// (`MBox`es, each owning the next) has to change.
-pub struct PfRuleWalk {
+pub(crate) struct PfRuleWalk {
     /// `pftgr_anchor`: whose rules, the main ruleset's anchor included.
     anchor: AnyArc,
     /// `pftgr_version`: `rules.active.version` when the walk began.
@@ -855,13 +859,13 @@ impl PfRuleWalk {
     }
 
     /// The walk goes on from `rule`.
-    pub fn set_rule(&mut self, rule: Option<PfRuleRef>) {
+    pub(crate) fn set_rule(&mut self, rule: Option<PfRuleRef>) {
         self.rule = rule.map(PoolArc::erase);
     }
 }
 
 /// `struct pf_trans`. Its drop is `pf_free_trans`.
-pub struct PfTrans {
+pub(crate) struct PfTrans {
     /// `pft_entry`.
     next: Option<MBox<PfTrans>>,
     /// `pft_unit`: the minor of the device it was opened by.
@@ -873,7 +877,7 @@ pub struct PfTrans {
 }
 
 /// Transactions, the latest first. The drop takes them one by one: 512 of them do not nest.
-pub struct PfTransList(Option<MBox<PfTrans>>);
+pub(crate) struct PfTransList(Option<MBox<PfTrans>>);
 
 impl PfTransList {
     const fn new() -> Self {
@@ -904,7 +908,7 @@ impl Drop for PfTransList {
 }
 
 /// What `pfioctl_rw` guards.
-pub struct PfIoctl {
+pub(crate) struct PfIoctl {
     /// `pf_ioctl_trans`.
     trans: PfTransList,
     /// `pf_tcount`: the transactions of each clone of the device.
@@ -916,7 +920,7 @@ pub struct PfIoctl {
 }
 
 /// `pfioctl_rw`, every ioctl's lock: one that changes something holds it for writing.
-pub static PF_IOCTL: Rwlocked<PfIoctl> = Rwlocked::new(
+pub(crate) static PF_IOCTL: Rwlocked<PfIoctl> = Rwlocked::new(
     "pfioctl_rw",
     PfIoctl {
         trans: PfTransList::new(),
@@ -938,7 +942,7 @@ impl PfIoctl {
     /// `pf_open_trans` with `pf_init_tgetrule`: a new transaction `kind` of the minor `unit`;
     /// its ticket. `None` when the unit has 512 open; `kind` is dropped then, its handles with
     /// it. May sleep.
-    pub fn open_trans(&mut self, unit: u32, kind: PfTransKind) -> Option<u64> {
+    pub(crate) fn open_trans(&mut self, unit: u32, kind: PfTransKind) -> Option<u64> {
         if *self.count(unit) >= PF_TRANS_MAX {
             return None;
         }
@@ -957,7 +961,7 @@ impl PfIoctl {
 
     /// `pf_find_trans`: the transaction `ticket` of the minor `unit`; another unit's is not
     /// found.
-    pub fn find_trans(&mut self, unit: u32, ticket: u64) -> Option<&mut PfTrans> {
+    pub(crate) fn find_trans(&mut self, unit: u32, ticket: u64) -> Option<&mut PfTrans> {
         let mut p = self.trans.0.as_deref_mut();
         while let Some(t) = p {
             if t.ticket == ticket && t.unit == unit {
@@ -970,7 +974,7 @@ impl PfIoctl {
 
     /// `pf_find_trans`, then `pf_rollback_trans` (`DIOCXEND`): ends the transaction `ticket` of
     /// the minor `unit`; whether there was one.
-    pub fn rollback_trans(&mut self, unit: u32, ticket: u64) -> bool {
+    pub(crate) fn rollback_trans(&mut self, unit: u32, ticket: u64) -> bool {
         let ours = |t: &PfTrans| t.ticket == ticket && t.unit == unit;
         let found = self.trans.take(ours).is_some();
         if found {
@@ -1003,15 +1007,15 @@ impl PfIoctl {
 
 /// `pfclose`: the transactions of the minor `unit` end with its last close, once the lock is
 /// free.
-pub fn pf_close_trans(unit: u32) {
+pub(crate) fn pf_close_trans(unit: u32) {
     let dead = PF_IOCTL.write().take_unit(unit);
     drop(dead);
 }
 
 /// No transaction is open: those an earlier test left are forgotten, never freed (`testing.md`'s
 /// reset rule: what they hold is that test's memory). The next ticket goes on.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_ioctl_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_ioctl_test_reset() {
     let mut g = PF_IOCTL.write();
     core::mem::forget(core::mem::replace(&mut g.trans, PfTransList::new()));
     g.tcount.fill(0);
@@ -1021,9 +1025,6 @@ pub fn pf_ioctl_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_take_the_same_rules` compares the copy-in, the checks and the
-    // checksum with the running copy's.
-
     use std::boxed::Box;
     use std::vec::Vec;
 

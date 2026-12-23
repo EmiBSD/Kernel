@@ -78,28 +78,13 @@
 
 /* <CODE> */
 //! The routing socket for `bsd`'s callers: the route domain, its messages and the `net.route`
-//! sysctl are the kernel's (`kernel::net::rtsock`, N6.3b); this module is the adapter, of no
-//! logic, of the announcements `bsd`'s protocols make (the net lock's proof made through the
-//! `SaToken`, as `sys/net/route.rs` does), and the routing socket's end-to-end tests over
-//! `bsd`'s protocols.
+//! sysctl are the kernel's (`kernel::net::rtsock`, N6.3b); this module is the routing
+//! socket's end-to-end tests over `bsd`'s glue.
 //!
 //! Upstream: sys/net/rtsock.c @ 3ce1f3f79392
 
 pub use kernel::net::rtsock::{ROUTERCVQ, ROUTESNDQ, rtm_ifannounce, rtm_ifchg, rtm_miss};
 
-use crate::net::if_::net_held;
-use crate::net::if_var::IfaddrRef;
-use crate::net::route::Rtentry;
-
-/// `rtm_send(rt, cmd, error, rtableid)`.
-pub fn rtm_send(rt: &Rtentry, cmd: u8, error: i32, rtableid: u32) {
-    kernel::net::rtsock::rtm_send(rt, cmd, error, rtableid, net_held("rtm_send").net());
-}
-
-/// `rtm_addr(cmd, ifa)`.
-pub fn rtm_addr(cmd: u8, ifa: &IfaddrRef) {
-    kernel::net::rtsock::rtm_addr(cmd, ifa, net_held("rtm_addr").net());
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -336,7 +321,7 @@ mod tests {
         // As in C, deleting the default route leaves the egress group until the next rebuild;
         // rebuild it now (empty) so no group of this test outlives its memory.
         net_lock();
-        crate::net::if_::if_group_egress_build().expect("egress");
+        hal::sync::netlock::lend_detached(crate::net::if_::if_group_egress_build).expect("egress");
         net_unlock();
         assert!(
             kernel::net::if_::ifg_head()
@@ -642,7 +627,7 @@ mod tests {
 
         send(a, &request(RTM_DELETE, 17, 0, &changed)).expect("RTM_DELETE");
         net_lock();
-        crate::net::if_::if_group_egress_build().expect("egress");
+        hal::sync::netlock::lend_detached(crate::net::if_::if_group_egress_build).expect("egress");
         net_unlock();
         soclose(a, 0).expect("close");
         soclose(b, 0).expect("close");

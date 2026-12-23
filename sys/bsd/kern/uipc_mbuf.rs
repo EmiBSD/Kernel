@@ -96,31 +96,26 @@
 //! Every function keeps LZ's name and signature over `&'static Mbuf`, so its callers compile
 //! unchanged, and forwards to the kernel's: an mbuf the kernel consumes is taken back from
 //! `bsd` (`unpark`), one it returns is handed to `bsd` (`park`), one it changes in place is
-//! lent mutably (`mut_of`); the boundary's protocol is `sys/sys/mbuf.rs`'s. `mbuf_list` and
-//! `mbuf_queue` keep LZ's shape over the kernel's list (`sys/sys/mbuf.rs`'s `MbufList` and
-//! `MbufQueue`), an mbuf parked when it leaves a list and unparked when it enters one.
+//! lent mutably (`mut_of`); the boundary's protocol is `sys/sys/mbuf.rs`'s. `mbuf_list`
+//! keeps LZ's shape over the kernel's list (`sys/sys/mbuf.rs`'s `MbufList`), an mbuf parked
+//! when it leaves a list and unparked when it enters one; `mbuf_queue` is the kernel's alone.
 //!
 //! ## Deviations
 //! - Each crossing costs a compare-and-swap of the mbuf's parked mark (`unpark` where the
 //!   kernel consumes the head, `park` where it hands one back): legacy paths only; the
 //!   kernel's own paths own their boxes.
-//! - `m_makespace` and `m_pulldown` find the mbuf the kernel names by its index in the
-//!   chain: a second walk the C does not make (N6.2 and N6.3 move their callers).
+//! - `m_pulldown` finds the mbuf the kernel names by its index in the chain: a second walk
+//!   the C does not make (only the inherited `netinet/ip6.rs` names it).
 //! - `mbuf_dma_64bit_enable` stays here (amd64's `autoconf` calls it; it walks `ifnetlist`).
 
 use core::fmt;
-use core::sync::atomic::Ordering;
 
 use kernel::net::mbuf as k;
 
-use crate::kern::kern_lock::{mtx_enter, mtx_init, mtx_leave};
 use crate::kern::subr_prf::printf;
 use crate::machine::db_machdep::PrFn;
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::{
-    Mbuf, MbufList, MbufQueue, lend, m_take_nextpkt, ml_len, mq_len, mut_of, park, unpark,
-};
-use crate::sys::time::Timeval;
+use crate::sys::mbuf::{Mbuf, MbufList, lend, m_take_nextpkt, ml_len, mut_of, park, unpark};
 
 pub use kernel::net::mbuf::{
     M_TYPES, MAX_HDR, MAX_LINKHDR, MAX_PROTOHDR, MBS_NCOUNTERS, MBUF_MEM_ALLOC, MBUF_MEM_LIMIT,
@@ -132,18 +127,6 @@ pub use kernel::net::mbuf::{
 /// `mbinit`: initialize the mbuf allocator, its cluster limit `nmbclust` (`conf/param.c`).
 pub fn mbinit() {
     k::mbinit(&crate::conf::param::NMBCLUST);
-    // pf's legs of the mbuf (the C's `NPF > 0` blocks), bridges.toml's `Pf` row: `bsd`'s pf
-    // registers once; a second `mbinit` (the host tests') keeps the first.
-    match kernel::net::pf_hooks::register_pf(&crate::net::pf::BSD_PF) {
-        Ok(k) => {
-            let _ = crate::net::pf::PF_KEY.set(k);
-        }
-        // A second mbinit (the host tests') finds its own registration.
-        Err(_) if crate::net::pf::PF_KEY.get().is_some() => {}
-        Err(e) => crate::kern::subr_prf::panic(format_args!(
-            "mbinit: pf's legs registered by another ({e:?}): no key for the pcbs' pf words"
-        )),
-    }
 }
 
 /// `mbcpuinit`: the pool caches per CPU.
@@ -159,27 +142,6 @@ pub fn m_get(nowait: i32, type_: i32) -> Option<&'static Mbuf> {
 /// `m_gethdr`.
 pub fn m_gethdr(nowait: i32, type_: i32) -> Option<&'static Mbuf> {
     k::m_gethdr(nowait, type_).map(park)
-}
-
-/// `m_inithdr`: makes `m` the first mbuf of an empty packet.
-pub fn m_inithdr(m: &'static Mbuf) -> &'static Mbuf {
-    k::m_inithdr(mut_of(m));
-    m
-}
-
-/// `m_removehdr`: makes the first mbuf of a packet a plain one.
-pub fn m_removehdr(m: &Mbuf) {
-    k::m_removehdr(mut_of(m));
-}
-
-/// `m_resethdr`: like `m_inithdr()`, but keep any associated data and mbufs.
-pub fn m_resethdr(m: &Mbuf) {
-    k::m_resethdr(mut_of(m));
-}
-
-/// `m_getclr`: an mbuf with its data area zeroed.
-pub fn m_getclr(nowait: i32, type_: i32) -> Option<&'static Mbuf> {
-    k::m_getclr(nowait, type_).map(park)
 }
 
 /// `m_clget`: adds a cluster of at least `pktlen` bytes to `m`, or to a new packet header mbuf
@@ -219,11 +181,6 @@ pub fn m_purge<'a>(m: impl Into<Option<&'a Mbuf>>) {
 /// `m_defrag`: the chain defragmented into one buffer, the head mbuf kept.
 pub fn m_defrag(m: &Mbuf, how: i32) -> Result<(), Errno> {
     k::m_defrag(mut_of(m), how)
-}
-
-/// `m_prepend`: ensure `len` bytes of contiguous space at the beginning of the mbuf chain.
-pub fn m_prepend(m: &'static Mbuf, len: i32, how: i32) -> Option<&'static Mbuf> {
-    k::m_prepend(unpark(m), len, how).map(park)
 }
 
 /// `m_copym`: a copy of `len` bytes of the chain from `off` (`M_COPYALL`: to the end); the
@@ -276,41 +233,14 @@ pub fn m_split(m0: &'static Mbuf, len0: i32, wait: i32) -> Option<&'static Mbuf>
     k::m_split(mut_of(m0), len0, wait).map(park)
 }
 
-/// `m_makespace`: space for a header of `hlen` bytes at `skip`; the mbuf where it goes and
-/// the offset there.
-pub fn m_makespace(m0: &'static Mbuf, skip: i32, hlen: i32) -> Option<(&'static Mbuf, i32)> {
-    let (n, off) = k::m_makespace(mut_of(m0), skip, hlen)?;
-    Some((lend(n), off))
-}
-
 /// `m_devget`: a packet copied from device memory.
 pub fn m_devget(buf: &[u8], off: i32) -> Option<&'static Mbuf> {
     k::m_devget(buf, off).map(park)
 }
 
-/// `m_zero`: zeroes the mbuf's storage, or marks a shared cluster to be zeroed.
-pub fn m_zero(m: &Mbuf) {
-    k::m_zero(mut_of(m));
-}
-
-/// `m_dup_pkthdr`: duplicate mbuf pkthdr from `from` to `to`.
-pub fn m_dup_pkthdr(to: &Mbuf, from: &Mbuf, wait: i32) -> Result<(), Errno> {
-    k::m_dup_pkthdr(mut_of(to), from, wait)
-}
-
 /// `m_dup_pkt`: a copy of the packet in one mbuf (or cluster), `adj` bytes in.
 pub fn m_dup_pkt(m0: &Mbuf, adj: u32, wait: i32) -> Option<&'static Mbuf> {
     k::m_dup_pkt(m0, adj, wait).map(park)
-}
-
-/// `m_microtime`: the packet's timestamp, or the current time.
-pub fn m_microtime(m: &Mbuf) -> Timeval {
-    k::m_microtime(m)
-}
-
-/// `m_clpool`: the index in `mclpools` of the smallest cluster pool for `pktlen` bytes.
-pub fn m_clpool(pktlen: u32) -> Option<usize> {
-    k::m_clpool(pktlen)
 }
 
 /// `mbuf_dma_64bit_enable`: lifts the DMA constraint when every interface can reach all of
@@ -357,16 +287,6 @@ pub fn m_print_packet(v: Option<&Mbuf>, deep: bool, pr: PrFn) {
 
 // mbuf lists
 
-/// `ml_init`: an empty list; the packets it held stay where `bsd` holds them (parked), as the
-/// C forgets them.
-pub fn ml_init(ml: &MbufList) {
-    ml.change(|l| {
-        while let Some(m) = l.pop_head() {
-            let _ = park(m);
-        }
-    });
-}
-
 /// `ml_enqueue`: appends the packet `m`. A packet `m->m_nextpkt` held is parked (the C's
 /// overwrite forgets it).
 pub fn ml_enqueue(ml: &MbufList, m: &'static Mbuf) {
@@ -400,11 +320,6 @@ pub fn ml_dechain(ml: &MbufList) -> Option<&'static Mbuf> {
     ml.change(core::mem::take).into_head().map(park)
 }
 
-/// `ml_purge`: frees every packet; returns how many there were.
-pub fn ml_purge(ml: &MbufList) -> u32 {
-    ml.change(k::ml_purge)
-}
-
 /// `ml_hdatalen`: the length of the first packet.
 pub fn ml_hdatalen(ml: &MbufList) -> u32 {
     ml.change(|l| k::ml_hdatalen(l))
@@ -412,136 +327,6 @@ pub fn ml_hdatalen(ml: &MbufList) -> u32 {
 
 // mbuf queues
 
-/// `mq_init`.
-pub fn mq_init(mq: &MbufQueue, maxlen: u32, ipl: i32) {
-    mtx_init(&mq.mq_mtx, ipl);
-    ml_init(&mq.mq_list);
-    mq.mq_maxlen.store(maxlen, Ordering::Relaxed);
-}
-
-/// `mq_enqueue`: enqueues `m`, or drops it when full; `true` when it was dropped.
-pub fn mq_enqueue(mq: &MbufQueue, m: &'static Mbuf) -> bool {
-    let mut dropped = false;
-
-    mtx_enter(&mq.mq_mtx);
-    if mq_len(mq) < mq.mq_maxlen.load(Ordering::Relaxed) {
-        ml_enqueue(&mq.mq_list, m);
-    } else {
-        mq.mq_drops.fetch_add(1, Ordering::Relaxed);
-        dropped = true;
-    }
-    mtx_leave(&mq.mq_mtx);
-
-    if dropped {
-        m_freem(m);
-    }
-
-    dropped
-}
-
-/// `mq_dequeue`.
-pub fn mq_dequeue(mq: &MbufQueue) -> Option<&'static Mbuf> {
-    mtx_enter(&mq.mq_mtx);
-    let m = mq.mq_list.change(|l| l.pop_head());
-    mtx_leave(&mq.mq_mtx);
-
-    m.map(park)
-}
-
-/// `mq_enlist`: appends `ml`, or drops all of it when the queue is full; returns how many
-/// packets were dropped.
-pub fn mq_enlist(mq: &MbufQueue, ml: &MbufList) -> u32 {
-    let mut dropped = 0;
-
-    mtx_enter(&mq.mq_mtx);
-    if mq_len(mq) < mq.mq_maxlen.load(Ordering::Relaxed) {
-        ml_enlist(&mq.mq_list, ml);
-    } else {
-        dropped = ml_len(ml);
-        mq.mq_drops.fetch_add(dropped, Ordering::Relaxed);
-    }
-    mtx_leave(&mq.mq_mtx);
-
-    if dropped != 0 {
-        ml_purge(ml);
-    }
-
-    dropped
-}
-
-/// `mq_delist`: moves the whole queue to `ml`.
-pub fn mq_delist(mq: &MbufQueue, ml: &MbufList) {
-    mtx_enter(&mq.mq_mtx);
-    ml_enlist(ml, &mq.mq_list);
-    mtx_leave(&mq.mq_mtx);
-}
-
-/// `mq_purge`: frees every queued packet; returns how many there were.
-pub fn mq_purge(mq: &MbufQueue) -> u32 {
-    let ml = MbufList::new();
-
-    mq_delist(mq, &ml);
-
-    ml_purge(&ml)
-}
-
-/// `mq_hdatalen`: the length of the first queued packet.
-pub fn mq_hdatalen(mq: &MbufQueue) -> u32 {
-    mtx_enter(&mq.mq_mtx);
-    let hdatalen = ml_hdatalen(&mq.mq_list);
-    mtx_leave(&mq.mq_mtx);
-
-    hdatalen
-}
-
-/// `mq_set_maxlen`.
-pub fn mq_set_maxlen(mq: &MbufQueue, maxlen: u32) {
-    mtx_enter(&mq.mq_mtx);
-    mq.mq_maxlen.store(maxlen, Ordering::Relaxed);
-    mtx_leave(&mq.mq_mtx);
-}
-
-/// `IFQCTL_LEN` (`<net/if.h>`, not moved yet).
-const IFQCTL_LEN: i32 = 1;
-/// `IFQCTL_MAXLEN` (`<net/if.h>`, not moved yet).
-const IFQCTL_MAXLEN: i32 = 2;
-/// `IFQCTL_DROPS` (`<net/if.h>`, not moved yet).
-const IFQCTL_DROPS: i32 = 3;
-
-/// `sysctl_mq` (`!SMALL_KERNEL`): the `IFQCTL_*` nodes of a queue. `oldp` and `newp` are user
-/// addresses, 0 for NULL (`kern/kern_sysctl.rs`).
-pub fn sysctl_mq(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    mq: &MbufQueue,
-) -> Result<(), Errno> {
-    use crate::kern::kern_sysctl::{sysctl_int, sysctl_rdint};
-    use core::sync::atomic::AtomicI32;
-
-    // All sysctl names at this level are terminal.
-    let [mib] = name else {
-        return Err(Errno::ENOTDIR);
-    };
-
-    match *mib {
-        IFQCTL_LEN => sysctl_rdint(oldp, oldlenp, newp, mq_len(mq) as i32),
-        IFQCTL_MAXLEN => {
-            let oldval = mq.mq_maxlen.load(Ordering::Relaxed);
-            let newval = AtomicI32::new(oldval as i32);
-            let error = sysctl_int(oldp, oldlenp, newp, newlen, &newval);
-            let newval = newval.into_inner() as u32;
-            if error.is_ok() && oldval != newval {
-                mq_set_maxlen(mq, newval);
-            }
-            error
-        }
-        IFQCTL_DROPS => sysctl_rdint(oldp, oldlenp, newp, crate::sys::mbuf::mq_drops(mq) as i32),
-        _ => Err(Errno::EOPNOTSUPP),
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -615,7 +400,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lists_and_queues_park_what_leaves_them() {
+    fn lists_park_what_leaves_them() {
         let _g = setup();
         let out = MBUFPL.nout();
 
@@ -644,21 +429,6 @@ pub(crate) mod tests {
         assert!(chain.m_nextpkt().get().is_some(), "still linked");
         m_purge(chain);
         m_freem(first);
-
-        let mq = MbufQueue::new(0, 0);
-        mq_init(&mq, 1, crate::machine::intr::IPL_NET);
-        assert!(!mq_enqueue(
-            &mq,
-            m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf")
-        ));
-        assert!(mq_enqueue(
-            &mq,
-            m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf")
-        ));
-        assert_eq!(crate::sys::mbuf::mq_len(&mq), 1);
-        let m = mq_dequeue(&mq).expect("the one accepted");
-        m_freem(m);
-        assert_eq!(mq_purge(&mq), 0);
         assert_eq!(MBUFPL.nout(), out);
     }
 }

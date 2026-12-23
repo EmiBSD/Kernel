@@ -67,7 +67,9 @@
 //!   59, 5a-D5): the C takes no lock in these functions while its callers hold different ones
 //!   (`pfioctl`'s, `pf_free_state`'s, `tdb_free` at `ip_ipsp.c:1133`, PF_KEY at
 //!   `pfkeyv2_convert.c:907`), so two of them can race on the list and on `ref`
-//!   (docs/OPENBSD_BUGS.md). Off the packet path: one mutex pair per call.
+//!   (docs/OPENBSD_BUGS.md, row 484). One mutex pair per call: at a rule's load and at its
+//!   end, and on the packet path only for the first packet of a flow that a `tag` rule takes
+//!   (its state takes a reference), never per packet of a state.
 //! - A name is the bytes of its array up to the first NUL, or the whole array without one
 //!   (the C's `strcmp` would read past an unterminated array); the stored name is `strlcpy`'s
 //!   cut, so an unterminated 64-byte name never matches the 63 bytes stored for it, and a
@@ -95,7 +97,7 @@ use crate::net::if_var::AtomicCell;
 use crate::net::pf::pfvar::cstr;
 
 /// `TAGID_MAX`: the highest id a table hands out.
-pub const TAGID_MAX: u16 = 50000;
+pub(crate) const TAGID_MAX: u16 = 50000;
 
 /// `struct pf_tagname`: one name of a table, its id and its references.
 pub struct PfTagname {
@@ -118,7 +120,7 @@ hal::owned_adapter!(
 );
 
 /// `struct pf_tags`: one table.
-pub struct PfTagTable {
+pub(crate) struct PfTagTable {
     list: OwnedList<PfTagLink>,
 }
 
@@ -133,7 +135,7 @@ impl PfTagTable {
     /// `tagname2tag`: the id of `name`, one more reference to it; when it is not there and
     /// `create`, a new entry with the first free id. 0 when it is not there and not `create`,
     /// when every id up to `TAGID_MAX` is taken, or when no item is left.
-    pub fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
+    fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
         let wanted = cstr(name);
         if let Some(t) = self.list.iter().find(|t| cstr(&t.name) == wanted) {
             t.refs.set(t.refs.get() + 1);
@@ -174,21 +176,21 @@ impl PfTagTable {
     }
 
     /// `tag2tagname`: `tagid`'s name into `p`; `p` untouched when the id is not there.
-    pub fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
+    fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
         if let Some(t) = self.list.iter().find(|t| t.tag == tagid) {
             strlcpy(p, &t.name);
         }
     }
 
     /// `pf_tag_ref`'s walk: one more reference to `tag`, nothing when it is not there.
-    pub fn tag_ref(&self, tag: u16) {
+    pub(crate) fn tag_ref(&self, tag: u16) {
         if let Some(t) = self.list.iter().find(|t| t.tag == tag) {
             t.refs.set(t.refs.get() + 1);
         }
     }
 
     /// `tag_unref`: one reference less to `tag` (0 is no tag), the entry gone at the last.
-    pub fn tag_unref(&mut self, tag: u16) {
+    fn tag_unref(&mut self, tag: u16) {
         if tag == 0 {
             return;
         }
@@ -253,14 +255,14 @@ impl Default for PfTagTable {
 static PF_TAG_PL: BoxPool<PfTagname> = BoxPool::new();
 
 /// `pf_tags`: the packet tags (D5: behind its own mutex).
-pub static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pf_qids`: the queue ids (D5: behind its own mutex).
-pub static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pfattach`'s `pool_init(&pf_tag_pl, ..., IPL_SOFTNET, 0, "pftag", NULL)`. A second call
 /// (a test's) leaves the pool as it is.
-pub fn pf_tag_init() -> Result<(), Errno> {
+pub(crate) fn pf_tag_init() -> Result<(), Errno> {
     match PF_TAG_PL.init(IPL_SOFTNET, 0, "pftag") {
         Ok(()) | Err(Errno::EBUSY) => Ok(()),
         Err(e) => Err(e),
@@ -276,38 +278,28 @@ fn qids() -> MutexedGuard<'static, PfTagTable> {
 }
 
 /// `pf_tagname2tag`.
-pub fn pf_tagname2tag(tagname: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
+pub(crate) fn pf_tagname2tag(tagname: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
     tags().tagname2tag(tagname, create)
 }
 
 /// `pf_tag2tagname`.
-pub fn pf_tag2tagname(tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
+pub(crate) fn pf_tag2tagname(tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
     tags().tag2tagname(tagid, p);
 }
 
 /// `pf_tag_ref`.
-pub fn pf_tag_ref(tag: u16) {
+pub(crate) fn pf_tag_ref(tag: u16) {
     tags().tag_ref(tag);
 }
 
 /// `pf_tag_unref`.
-pub fn pf_tag_unref(tag: u16) {
+pub(crate) fn pf_tag_unref(tag: u16) {
     tags().tag_unref(tag);
 }
 
 /// `pf_qname2qid`.
-pub fn pf_qname2qid(qname: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
+pub(crate) fn pf_qname2qid(qname: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
     qids().tagname2tag(qname, create)
-}
-
-/// `pf_qid2qname`.
-pub fn pf_qid2qname(qid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
-    qids().tag2tagname(qid, p);
-}
-
-/// `pf_qid_unref`.
-pub fn pf_qid_unref(qid: u16) {
-    qids().tag_unref(qid);
 }
 
 /// The two tables forgotten, their entries never given back (testing.md's reset rule: a
@@ -332,7 +324,8 @@ pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::testutil::install();
-    pf_tag_init().unwrap();
+    // Not `pf_tag_init` alone: the first test to make a pool sets its place in the order.
+    crate::net::pf::pfvar::pf_pools_init().unwrap();
     pf_tag_test_reset();
     turn
 }
@@ -419,12 +412,12 @@ mod tests {
         assert_eq!(pf_qname2qid(&name("last"), true), TAGID_MAX);
         assert_eq!(pf_qname2qid(&name("one-too-many"), true), 0);
         assert_eq!(pf_qname2qid(&name("one-too-many"), false), 0);
-        pf_qid_unref(TAGID_MAX);
+        qids().tag_unref(TAGID_MAX);
         assert_eq!(pf_qname2qid(&name("fits"), true), TAGID_MAX);
         // The packet tags are another table.
         assert_eq!(pf_tagname2tag(&name("q1"), true), 1);
         let mut out = name("");
-        pf_qid2qname(TAGID_MAX, &mut out);
+        qids().tag2tagname(TAGID_MAX, &mut out);
         assert_eq!(out, name("fits"));
         pf_tag_test_reset();
     }

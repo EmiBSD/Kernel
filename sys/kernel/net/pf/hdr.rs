@@ -163,7 +163,7 @@ fn route_to(
 /// multipath routing on for the family, any of its equals'.
 ///
 /// An IPv6 address with its scope in it, and one seen on an enc(4) interface, always is.
-pub fn pf_routable(
+pub(crate) fn pf_routable(
     w: &PfWrite,
     addr: &PfAddr,
     af: SaFamily,
@@ -202,7 +202,7 @@ pub fn pf_routable(
 
 /// `pf_rtlabel_match`: the route to `addr` in table `rtableid` has the label the operand `aw`
 /// (`PF_ADDR_RTLABEL`) names.
-pub fn pf_rtlabel_match(
+pub(crate) fn pf_rtlabel_match(
     addr: &PfAddr,
     af: SaFamily,
     aw: &PfAddrWrapWire,
@@ -214,7 +214,7 @@ pub fn pf_rtlabel_match(
 }
 
 /// `pf_hdr_limit`: arbitrary limit of the extension headers walked.
-pub static PF_HDR_LIMIT: AtomicI32 = AtomicI32::new(20);
+static PF_HDR_LIMIT: AtomicI32 = AtomicI32::new(20);
 
 /// The first of the header walk's drops: `what` logged, the reason `why` set.
 fn refuse<T>(reason: &mut u16, why: u16, what: &str) -> Option<T> {
@@ -289,7 +289,12 @@ fn pf_walk_option(
 /// authentication headers after it, to the protocol header: `pd.off` and `pd.proto` are its
 /// own, `pd.badopts` what the options hold. `None` when the packet is to be dropped, for
 /// `reason`.
-pub fn pf_walk_header(m: &Mbuf, pd: &mut PfPdesc<'_>, h: &Ip, reason: &mut u16) -> Option<()> {
+pub(crate) fn pf_walk_header(
+    m: &Mbuf,
+    pd: &mut PfPdesc<'_>,
+    h: &Ip,
+    reason: &mut u16,
+) -> Option<()> {
     const FIXED: u32 = size_of::<Ip>() as u32;
     let hlen = u32::from(h.ip_hl()) << 2;
     let ip_len = u32::from(ntohs(h.ip_len));
@@ -399,7 +404,12 @@ fn mld_is_valid(h: &Ip6Hdr, icmp6: Icmp6Hdr) -> bool {
 /// fragment header's when the fragment ends before it; `pd.fragoff` is the fragment header of
 /// a packet to reassemble, `pd.extoff` the last header before it. `None` when the packet is to
 /// be dropped, for `reason`.
-pub fn pf_walk_header6(m: &Mbuf, pd: &mut PfPdesc<'_>, h: &Ip6Hdr, reason: &mut u16) -> Option<()> {
+pub(crate) fn pf_walk_header6(
+    m: &Mbuf,
+    pd: &mut PfPdesc<'_>,
+    h: &Ip6Hdr,
+    reason: &mut u16,
+) -> Option<()> {
     const EXT: u32 = size_of::<Ip6Ext>() as u32;
     let (mut fraghdr, mut rthdr) = (false, false);
     pd.off += size_of::<Ip6Hdr>() as u32;

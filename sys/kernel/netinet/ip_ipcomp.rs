@@ -53,9 +53,7 @@
 //! Upstream: sys/netinet/ip_ipcomp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ipcomp.rs@e8249449d905
 //!
-//! The two C files carry the same licence, kept once above. Written beside `bsd`'s running copy
-//! and not wired yet (N8.6c1): nothing calls it until N8.7's flip (`docs/SCAFFOLDING.md`);
-//! differential tests in `bsd`'s `sys/bsd/netinet/ip_esp.rs` hold the two to the same results.
+//! The two C files carry the same licence, kept once above.
 //!
 //! ## Deviations
 //! - enc(4) gets an outgoing packet on the interface of the SA's routing domain, as from ESP and
@@ -100,7 +98,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::SADB_X_CALG_DEFLATE;
 use sysdefs::netinet::in_::IPPROTO_IPCOMP;
 use sysdefs::netinet::ip_ipcomp::{IPCOMP_HLENGTH, IpcompCounters, Ipcompstat};
-use sysdefs::netinet::ip_ipsp::{TdbCounters, XF_IPCOMP};
+use sysdefs::netinet::ip_ipsp::XF_IPCOMP;
 
 use crate::crypto::crypto::crypto_getreq;
 use crate::crypto::cryptodev::{CRD_F_COMP, Cryptoini};
@@ -110,29 +108,29 @@ use crate::netinet::ip_esp::{
     ipsec_crypt, ipsec_freesession, ipsec_makespace, ipsec_maxpacket, ipsec_newsession,
     ipsec_output_tap, ipsec_strip_header, ipsec_unshare,
 };
-use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, tdb_account_bytes, tdbstat_add};
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, tdb_account_bytes};
 
 /// `IPCOMPS_NCOUNTERS`: the number of IPComp's counters.
-pub const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
+pub(crate) const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
 
 /// The header's length, as a packet's lengths are counted.
 const HLEN: i32 = IPCOMP_HLENGTH as i32;
 
 /// `XF_IPCOMP` of `xformsw`: the IP payload compression protocol.
-pub struct IpcompXform;
+pub(crate) struct IpcompXform;
 
 /// `ipcompcounters`: IPComp's statistics, per CPU.
-pub static IPCOMPCOUNTERS: Counters<IPCOMPS_NCOUNTERS> = Counters::new();
+pub(crate) static IPCOMPCOUNTERS: Counters<IPCOMPS_NCOUNTERS> = Counters::new();
 
 /// `ipcompstat_inc(c)`.
 #[inline]
-pub fn ipcompstat_inc(c: IpcompCounters) {
+pub(crate) fn ipcompstat_inc(c: IpcompCounters) {
     IPCOMPCOUNTERS.inc(c as usize);
 }
 
 /// `ipcompstat_add(c, v)`.
 #[inline]
-pub fn ipcompstat_add(c: IpcompCounters, v: u64) {
+pub(crate) fn ipcompstat_add(c: IpcompCounters, v: u64) {
     IPCOMPCOUNTERS.add(c as usize, v);
 }
 
@@ -210,9 +208,9 @@ fn ipcomp_input(
 ) -> Option<MbufBox> {
     let clen = ipcomp_crypt(&mut m, tdb.n.get(net), skip, skip + HLEN, 0).ok()?;
 
-    // update the counters: what counts is the payload decompressed
+    // update the counters: what counts is the payload decompressed. The SA's own `tdb_ibytes`
+    // has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
     let ibytes = u64::from((plen(&m) - (skip + HLEN)).unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, ibytes);
     ipcompstat_add(IpcompCounters::IpcompsIbytes, ibytes);
     tdb_account_bytes(net, tdb, ibytes).ok()?;
 
@@ -318,7 +316,7 @@ impl IpsecXform for IpcompXform {
 
 /// The IPComp header of a packet whose payload was the protocol `nh`: `nh`, a zero of flags and
 /// the 16-bit CPI, which is the low half of the SA's `spi` (network order, as `tdb_spi`).
-pub const fn ipcomp_header(nh: u8, spi: u32) -> [u8; IPCOMP_HLENGTH] {
+pub(crate) const fn ipcomp_header(nh: u8, spi: u32) -> [u8; IPCOMP_HLENGTH] {
     let [_, _, hi, lo] = spi.to_ne_bytes();
     [nh, 0, hi, lo]
 }
@@ -344,6 +342,8 @@ mod tests {
     use sysdefs::netinet::ip_ipsp::{
         IpsecCounters, SockaddrUnion, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES,
     };
+
+    use sysdefs::netinet::ip_ipsp::TdbCounters;
 
     use super::*;
     use crate::crypto::crypto::{crypto_freesession, crypto_unregister};
@@ -476,7 +476,8 @@ mod tests {
             }
             let bytes = tx.tdb_cur_bytes.load(Ordering::Relaxed);
             assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), bytes);
-            assert_eq!(rx.counter(TdbCounters::TdbIbytes), bytes);
+            // The whole packet is `ipsec_common_input`'s to count (row 963).
+            assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
         }
         all_back();
     }

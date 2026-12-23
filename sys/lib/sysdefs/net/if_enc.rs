@@ -60,9 +60,8 @@
 //!
 //! ## Redesign
 //! - N8.6c2a: `struct enchdr`, `ENC_HDRLEN` and `ENCMTU` moved here from `bsd`'s
-//!   `sys/bsd/net/if_enc.rs`, which re-exports them, so that the kernel's IPsec (N8.6) and
-//!   `bsd`'s write one header. No name, size, offset or value changed. The structure is an
-//!   `abi_pod!` with its layout checked at compile time.
+//!   `sys/bsd/net/if_enc.rs`, gone since N8.7. No name, size, offset or value changed. The
+//!   structure is an `abi_pod!` with its layout checked at compile time.
 
 /// `ENCMTU`: XXX should be bigger, maybe `LOMTU`.
 pub const ENCMTU: u32 = 1536;

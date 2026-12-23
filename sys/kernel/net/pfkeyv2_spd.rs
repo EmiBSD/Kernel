@@ -141,8 +141,6 @@
 //! `NET_LOCK()` around each. What a handler takes for granted is what the parser checked; an
 //! extension that is missing all the same is `EINVAL`, as in `pfkeyv2_sa.rs`.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - An existing flow is looked up by its addresses and its masks. The C looks for the longest
 //!   match and compares it, so of two flows of one address it finds only the one with the
@@ -229,11 +227,6 @@ use sysdefs::netinet::ip_ipsp::{
     IPSP_PERMIT, IPSP_POLICY_STATIC, SENT_IP4, SENT_IP6, SockaddrEncap, SockaddrUnion,
 };
 
-use super::ipsec_hooks::{
-    IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC, IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES,
-    IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
-    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT,
-};
 use super::pfkeyv2::{BLF_MAXBITS, Mode, Reply, msg_len, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
     ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_encap, export_flow,
@@ -249,11 +242,16 @@ use crate::netinet::ip_spd::{
     IPSEC_POLICY_POOL, ipsec_delete_policy, ipsec_get_acquire, ipsec_policy_changed,
     ipsec_policy_insert, spd_table_add, spd_table_walk,
 };
+use crate::netinet::ipsec_input::{
+    IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC, IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES,
+    IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
+    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT,
+};
 use crate::proc::{ProcGlue, suser};
 
 /// `pfkeyv2_expire` and `pfkeyv2_acquire`, the two that IPsec calls, for a glue whose `PF_KEY`
 /// sockets get what they send: the object `pfkey_init` registers (`KEY_EVENTS`).
-pub struct PfkeyEvents<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyEvents<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfkeyEvents<G> {
     /// The object.
@@ -532,7 +530,7 @@ fn export_wanted<S: ExtSink>(
 /// registered at all; `ENOMEM` without memory for the message.
 ///
 /// The C is given the packet's flow, `ddst`, too, and never reads it.
-pub fn pfkeyv2_acquire<G: ProcGlue>(
+pub(crate) fn pfkeyv2_acquire<G: ProcGlue>(
     net: &NetReader<'_>,
     ipo: &IpsecPolicy,
     gw: &SockaddrUnion,
@@ -707,11 +705,11 @@ mod tests {
     use crate::base::sysctl::SysctlReq;
     use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_SHA2_256_HMAC};
     use crate::net::if_::tests::as_user;
-    use crate::net::ipsec_hooks::SpdError;
     use crate::net::mbuf::m_devget;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
     use crate::netinet::ip_ipsp::{IPO_TDB_MTX, IPSEC_IN_USE, gettdb, ipsp_ids_lookup};
+    use crate::netinet::ip_spd::SpdError;
     use crate::netinet::ip_spd::{ipsp_acquire_sa, ipsp_spd_lookup};
     use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
@@ -1160,6 +1158,11 @@ mod tests {
         assert_eq!(policies(0), [Policy::of(&ask.of_type(REQUIRE), 16)]);
         p.echoed(ask.del(&p));
         assert_eq!(policies(1).len(), 1);
+        p.echoed(rdomain(ask.del(&p), 1, 0));
+        assert!(policies(1).is_empty());
+        // Table 3 is no domain but domain 1's: the flow is of it (docs/OPENBSD_BUGS.md row 966).
+        p.echoed(rdomain(ask.add(&p), 3, 0));
+        assert_eq!(policies(1), [Policy::of(&ask, 16)]);
         p.echoed(rdomain(ask.del(&p), 1, 0));
         assert!(policies(1).is_empty());
         p.done();
@@ -2038,7 +2041,6 @@ mod tests {
         use crate::net::if_loop::LOOP_CLONER;
         use crate::net::if_var::{Cloner, Ifnet};
         use crate::net::ifq::ifiq_test_take;
-        use crate::net::ipsec_hooks::testlegs;
         use crate::net::mbuf::{MbufBox, ml_dequeue};
         use crate::net::rtable::rtable_loindex;
         use crate::netinet::if_ether::arpinit;
@@ -2058,6 +2060,12 @@ mod tests {
             eth: &'static Ifnet,
             lo: &'static Ifnet,
             enc: &'static Ifnet,
+        }
+
+        /// `f` with the net lock shared, as a softnet has it.
+        fn softnet<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+            let w = NETLOCK.read();
+            f(&NetHeld::of(&w).expect("the net lock"))
         }
 
         /// `net.inet.ip.forwarding` 1 while it lives.
@@ -2141,11 +2149,11 @@ mod tests {
                 let frame = [&OURS[..], &PEER, &[8, 0], ip].concat();
                 let m = m_devget(&frame, 0).expect("a frame");
                 m.m_pkthdr().ph_ifidx.set(self.eth.if_index.get());
-                testlegs::net(|net| {
+                softnet(|net| {
                     ether_input(self.eth, m, None, Some(net));
                     ipintr::<G>(net);
                 });
-                testlegs::net(ip_send_test_run_held);
+                softnet(ip_send_test_run_held);
             }
 
             /// The IP packet of the one frame sent to the peer.
@@ -2161,7 +2169,7 @@ mod tests {
             /// it is looped to lo0 (its destination is ours).
             fn protected(&self, tdb: &Tdb, seq: u8) -> Vec<u8> {
                 let m = m_devget(&echo(seq), 0).expect("a packet");
-                testlegs::net(|net| {
+                softnet(|net| {
                     kernel_lock();
                     let r = ipsp_process_packet(m, tdb, AF_INET.into(), false, 1, net);
                     kernel_unlock();
@@ -2189,9 +2197,8 @@ mod tests {
             let m = m_devget(b, 0).expect("a packet");
             m.m_pkthdr().ph_ifidx.set(h.eth.if_index.get());
             let (mut mp, mut off) = (Some(m), 20);
-            let nxt = testlegs::net(|net| {
-                esp46_input::<G>(&mut mp, &mut off, 50, AF_INET.into(), None, net)
-            });
+            let nxt =
+                softnet(|net| esp46_input::<G>(&mut mp, &mut off, 50, AF_INET.into(), None, net));
             assert_eq!((nxt, off), (4, 20));
             bytes(&mp.expect("the packet"))[20..].to_vec()
         }
@@ -2203,7 +2210,6 @@ mod tests {
         fn an_echo_request_is_answered_through_the_reverse_sa() {
             let p = Proc::new();
             let _crypto = software_crypto();
-            let _legs = testlegs::on();
             let h = host();
             let [us, gw] = [ADDR, GATEWAY].map(|a| sin(u32::from_be_bytes(a)));
             p.stripped(esp(&p, 0x1001, [&gw, &us], 0), &KEYS);

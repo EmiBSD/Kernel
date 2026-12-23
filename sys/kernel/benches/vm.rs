@@ -66,6 +66,8 @@
 //! - Primitives: `prim.*`, the pieces the paths are made of, one by one.
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::boxed::Box;
 use std::collections::BTreeMap;

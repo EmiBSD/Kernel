@@ -79,19 +79,27 @@
 //!   on the shared storage.
 //! - A neighbor advertisement has its solicitation's state here (882), and is not sent where the
 //!   state's `rt` says ([`is_advert`]); its other options apply to it.
-//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; open, for the user): the check of the cookies comes
-//!   before the lookup of the state, with no exception for the SYN that pf itself sends to a daemon
-//!   of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with `synproxy
-//!   state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip on lo`.
+//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; open, for the user): the check of the cookies
+//!   comes before the lookup of the state, with no exception for the SYN that pf itself sends to a
+//!   daemon of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with
+//!   `synproxy state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip
+//!   on lo`.
 //! - A packet that is held back for pfsync(4) (`ifconfig pfsync0 defer`) is put in its rule's
 //!   queue, and goes to divert(4) and not to pfsync when a `divert-packet` rule says so (923); a
-//!   `dup-to` copies it, once, before it waits (924). Three packets that the C holds back are not,
+//!   `dup-to` copies it, once, before it waits (924). Six packets that the C holds back are not,
 //!   and pfsync tells of their states at once: the one that `route-to` sends on from the interface
-//!   it came in by, which pfsync would send by the routing table instead (953); one to be
-//!   forwarded that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send
-//!   in clear, past the check that refuses it (954); and one on enc(4), whose SA is found already
-//!   and which pfsync would send by a new look at the policies, in clear when `nat-to` left it no
-//!   flow (961).
+//!   it came in by, which pfsync would send by the routing table instead (953); one to be forwarded
+//!   that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send in clear,
+//!   past the check that refuses it (954); one on enc(4), whose SA is found already and which
+//!   pfsync would send by a new look at the policies, in clear when `nat-to` left it no flow (961);
+//!   one of a link-local address, which pfsync would look a route up for without its interface
+//!   (993); one to be forwarded that is longer than the interface takes and may not be cut (of
+//!   IPv4, with `IP_DF`), or that pf joined from IPv6 fragments, which pfsync would drop without a
+//!   word to the sender or cut to another length (994); and one of this host's own while IPsec has
+//!   flows, which pfsync would send by them although its socket bypasses them (995). Kept as the
+//!   C's: a forwarded packet's route and policy are looked up again by the addresses that `nat-to`
+//!   gave it (995); and one longer than its route takes, but not than its interface, waits, so an
+//!   IPv4 one with `IP_DF` has no answer (994).
 //! - The C's `NCARP` arm waits for carp(4), which is not configured.
 //!
 //! ## Redesign
@@ -110,33 +118,31 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::pool::{PoolArc, ThinArc};
 use hal::sync::netlock::{NetHeld, NetReader};
-use sysdefs::base::endian::ntohl;
+use hal::sync::once::OnceStatic;
+use sysdefs::base::endian::{htons, ntohl};
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
-#[cfg(feature = "pflog")]
-use sysdefs::net::pfvar::PF_LOG_ALL;
 use sysdefs::net::pfvar::{
     PF_AFRT, PF_DEFER, PF_DIVERT, PF_DIVERT_PACKET, PF_DIVERT_REPLY, PF_DIVERT_TO, PF_DROP,
-    PF_DUPTO, PF_FWD, PF_IN, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC, PF_SK_STACK,
-    PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PFI_IFLAG_SKIP, PFRES_FRAG, PFRES_IPOPTIONS,
-    PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfRuleAddrWire,
+    PF_DUPTO, PF_FWD, PF_IN, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC,
+    PF_SK_STACK, PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PFI_IFLAG_SKIP, PFRES_FRAG,
+    PFRES_IPOPTIONS, PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfAddr,
+    PfRuleAddrWire,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::ND_NEIGHBOR_ADVERT;
 use sysdefs::netinet::in_::{
     IN_CLASSA_NSHIFT, IN_LOOPBACKNET, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP,
 };
-use sysdefs::netinet::ip::IPTOS_LOWDELAY;
+use sysdefs::netinet::ip::{IP_DF, IPTOS_LOWDELAY};
 use sysdefs::netinet::tcp::{TH_ACK, TH_RST, TH_SYN};
 use sysdefs::netinet::tcp_fsm::TCPS_FIN_WAIT_2;
-use sysdefs::netinet6::in6::in6_is_addr_loopback;
+use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_addr_loopback};
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kassert;
 use crate::base::log::{LOG_ERR, LOG_NOTICE};
-#[cfg(feature = "pflog")]
 use crate::net::if_pflog::pflog_packet;
-#[cfg(feature = "pfsync")]
 use crate::net::if_pfsync::{pfsync_defer, pfsync_tell, pfsync_update_state};
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
@@ -145,12 +151,13 @@ use crate::net::mbuf::{
     PF_TAG_REROUTE, PF_TAG_TRANSLATE_LOCALHOST,
 };
 use crate::net::mbuf2::m_tag_find;
-use crate::net::pf::divert::pf_set_divert;
+use crate::net::pf::divert::{PfDivert, pf_set_divert, pf_tag_packet};
 use crate::net::pf::hdr::pf_setup_pdesc;
 use crate::net::pf::link::{PfInp, pf_mbuf_link_state_key, pf_state_key_link_inpcb};
 use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfLoc, PfPdesc, PfPdescLookup, reason_set};
 use crate::net::pf::pf_norm::{
-    pf_normalize_ip, pf_normalize_ip6, pf_normalize_mss, pf_normalize_tcp, pf_refragment6, pf_scrub,
+    ip_of, pf_normalize_ip, pf_normalize_ip6, pf_normalize_mss, pf_normalize_tcp, pf_refragment6,
+    pf_scrub,
 };
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_syncookies::{
@@ -166,9 +173,10 @@ use crate::net::pf::state::{PfIfName, PfStateKeyCmp, pf_set_protostate};
 use crate::net::pf::track::{forward, pf_find_state, pf_test_state};
 use crate::net::pf::track_icmp::pf_test_state_icmp;
 use crate::net::pf::translate::pf_translate_af;
-use crate::net::pf_hooks::{PfDivert, pf_tag_packet};
+use crate::netinet::in_pcb::Inpcb;
 use crate::netinet::ip_divert::divert_packet;
 use crate::netinet::ip_input::{IP_DIRECTEDBCAST, ip_forward, ip_forwarding};
+use crate::netinet::ip_ipsp::IPSEC_IN_USE;
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{
     IP_ALLOWBROADCAST, IP_FORWARDING, IP_FORWARDING_IPSEC, IP_REDIRECT, IpstatCounters, ipstat_inc,
@@ -230,7 +238,7 @@ fn count_tables(pd: &PfPdesc<'_>, st: Option<&PfState>, r: &PfRule) {
 /// `pf_counters_inc`: the packet that `pd` describes, on which the verdict is `action`, counted on
 /// its interface; and, when it passes or a rule blocks it, on the rule `r`, the anchor's rule `a`,
 /// and its state with the state's source nodes and `match` rules, and on the tables of those rules.
-pub fn pf_counters_inc(
+pub(crate) fn pf_counters_inc(
     action: u8,
     pd: &PfPdesc<'_>,
     st: Option<&PfState>,
@@ -319,9 +327,7 @@ impl Judged {
 
 /// The packet is logged whatever its rule says: pf itself refused it.
 fn force_log(pd: &mut PfPdesc<'_>) {
-    if cfg!(feature = "pflog") {
-        pd.pflog |= PF_LOG_FORCE;
-    }
+    pd.pflog |= PF_LOG_FORCE;
 }
 
 /// The verdict of the rules on a packet with no state.
@@ -354,11 +360,8 @@ fn by_state<G: ProcGlue>(
     };
     let by_state = matches!(action, PF_PASS | PF_AFRT);
     if by_state {
-        #[cfg(feature = "pfsync")]
         pfsync_update_state(&st);
-        if cfg!(feature = "pflog") {
-            pd.pflog |= st.conf.log;
-        }
+        pd.pflog |= st.conf.log;
     }
     Judged {
         action,
@@ -666,7 +669,6 @@ fn mark(pd: &mut PfPdesc<'_>, mut action: u8, r: &PfRule, reason: &mut u16) -> u
 }
 
 /// The packet shown to pflog(4) by its rule and by the `match` rules of its state, as they ask.
-#[cfg(feature = "pflog")]
 fn log<G: ProcGlue>(
     net: &NetHeld<'_>,
     pd: &mut PfPdesc<'_>,
@@ -750,23 +752,43 @@ fn is_advert(pd: &PfPdesc<'_>) -> bool {
 }
 
 /// Whether the packet `pd`, the first one of its state, on its way out by `ifp`, may wait until
-/// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. Three may
-/// not, which the C lets wait (docs/OPENBSD_BUGS.md):
+/// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. What waits is
+/// sent later as a packet of this host's own, by its addresses alone, with nobody to hear what
+/// became of it. So these may not, which the C lets wait (docs/OPENBSD_BUGS.md):
 /// - one that pf itself is sending, since pfsync would send it by the routing table and not where
 ///   its rule says (953);
-/// - one that comes to be forwarded in clear where this host forwards nothing but what IPsec
-///   brought, since the test for that is behind this one: its caller refuses it (954);
 /// - one on enc(4): its caller has its SA, and pfsync, which has not, would send it by whatever
-///   policy its addresses have now, or by none, in clear (961).
+///   policy its addresses have now, or by none, in clear (961);
+/// - one of a link-local address, whose interface its caller knows and the address no longer says
+///   (993);
+/// - one to be forwarded in clear where this host forwards nothing but what IPsec brought, since
+///   the test for that is behind this one: its caller refuses it (954);
+/// - one to be forwarded that `ifp` does not take whole and no router may cut (any of IPv6; of
+///   IPv4, one with `IP_DF`), or that pf joined from IPv6 fragments: its caller tells the sender,
+///   or cuts it as it came (994). Any other of IPv4 waits: who sends it cuts it, now or later;
+/// - one of this host's own while there are flows: its caller knows whether its socket bypasses
+///   them, as an IKE daemon's does (995). The packet does not say: it names the pcb of a connected
+///   socket alone, which that one is not.
 fn may_wait(pd: &PfPdesc<'_>, ifp: &Ifnet, fwdir: u8, routed: bool) -> bool {
-    let forwarding = if pd.af == AF_INET {
-        &ip_forwarding
-    } else {
-        &IP6_FORWARDING
+    let Some(m) = &pd.m else {
+        return false;
     };
-    let ipsec_only = fwdir == PF_FWD && forwarding.load(Ordering::Relaxed) == 2;
-    let of_ipsec = |m: &MbufBox| m.m_pkthdr().ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
-    !routed && ifp.if_type.get() != IFT_ENC && (!ipsec_only || pd.m.as_ref().is_some_and(of_ipsec))
+    let (ph, v6) = (m.m_pkthdr(), pd.af == AF_INET6);
+    let link_local = |a: &PfAddr| in6_is_addr_linklocal(&a.v6());
+    let its_caller_s = if fwdir == PF_FWD {
+        let forwarding = if v6 { &IP6_FORWARDING } else { &ip_forwarding };
+        let of_ipsec = ph.ph_tagsset.get() & PACKET_TAG_IPSEC_IN_DONE != 0;
+        let whole = v6 || ip_of(m).is_some_and(|h| h.ip_off & htons(IP_DF) != 0);
+        (forwarding.load(Ordering::Relaxed) == 2 && !of_ipsec)
+            || (whole && ph.len.get().cast_unsigned() > ifp.if_mtu.get())
+            || (v6 && m_tag_find(m, PACKET_TAG_PF_REASSEMBLED, None).is_some())
+    } else {
+        IPSEC_IN_USE.load(Ordering::Relaxed) != 0
+    };
+    !(routed
+        || ifp.if_type.get() == IFT_ENC
+        || (v6 && (link_local(&pd.nsaddr) || link_local(&pd.ndaddr)))
+        || its_caller_s)
 }
 
 /// The packet `pd` that passes sent where its state says, if it says so, or left in `pd`; one that
@@ -784,7 +806,6 @@ fn send_on<G: ProcGlue, I: PfInp>(
     if routed && (copied || !waits) {
         pf_route_state::<G, I>(pd, st, net);
     }
-    #[cfg(feature = "pfsync")]
     if waits
         && let Some(m) = pd.m.take()
         && let Err(m) = pfsync_defer(st, m)
@@ -811,6 +832,77 @@ pub fn pf_test<G: ProcGlue, I: PfInp>(
     net: &NetHeld<'_>,
 ) -> (u8, Option<MbufBox>) {
     verdict::<G, I>(af, fwdir, ifp, m, net, false)
+}
+
+/// [`pf_test`] for the kernel's process glue and its pcb.
+type PfTestFn = fn(SaFamily, u8, &'static Ifnet, MbufBox, &NetHeld<'_>) -> (u8, Option<MbufBox>);
+
+/// The [`PfTestFn`] once [`pf_test_attach`] has run.
+static PF_TEST: OnceStatic<PfTestFn> = OnceStatic::new();
+
+/// `pfattach`'s part: what [`pf_test_net`] calls.
+pub(super) fn pf_test_attach<G: ProcGlue>() {
+    // Set once: there is one glue.
+    let _ = PF_TEST.set(pf_test::<G, Inpcb<G>>);
+}
+
+/// [`pf_test`] for who does not know the process glue (`ip_output`, `ip6_output`, `ip6_forward` and
+/// IPsec, docs/SCAFFOLDING.md): the function `pfattach` left here. pf cannot run before that.
+pub(crate) fn pf_test_net(
+    af: SaFamily,
+    fwdir: u8,
+    ifp: &'static Ifnet,
+    m: MbufBox,
+    net: &NetHeld<'_>,
+) -> (u8, Option<MbufBox>) {
+    #[cfg(test)]
+    let m = match testverdict::asked(af, fwdir, ifp, m) {
+        Ok(answer) => return answer,
+        Err(m) => m,
+    };
+    if PF_STATUS.running.get() == 0 {
+        return (PF_PASS, Some(m));
+    }
+    match PF_TEST.get() {
+        Some(test) => test(af, fwdir, ifp, m, net),
+        None => (PF_DROP, Some(m)),
+    }
+}
+
+/// A verdict that a host test gives in pf's place, to who asks by [`pf_test_net`].
+#[cfg(test)]
+pub(crate) mod testverdict {
+    use std::boxed::Box;
+    use std::cell::RefCell;
+
+    use super::{Ifnet, MbufBox, SaFamily};
+
+    /// What answers for a test.
+    pub(crate) type Verdict =
+        Box<dyn FnMut(SaFamily, u8, &'static Ifnet, MbufBox) -> (u8, Option<MbufBox>)>;
+
+    std::thread_local! {
+        /// What answers on this thread; none leaves the packet to pf.
+        static VERDICT: RefCell<Option<Verdict>> = const { RefCell::new(None) };
+    }
+
+    /// `verdict` answers on this thread, until the next call.
+    pub(crate) fn answer(verdict: Option<Verdict>) {
+        VERDICT.with(|v| *v.borrow_mut() = verdict);
+    }
+
+    /// The answer, or the packet back.
+    pub(super) fn asked(
+        af: SaFamily,
+        dir: u8,
+        ifp: &'static Ifnet,
+        m: MbufBox,
+    ) -> Result<(u8, Option<MbufBox>), MbufBox> {
+        VERDICT.with(|v| match &mut *v.borrow_mut() {
+            Some(verdict) => Ok(verdict(af, dir, ifp, m)),
+            None => Err(m),
+        })
+    }
 }
 
 /// [`pf_test`], `routed` when it is [`pf_route`] that sends the packet.
@@ -873,7 +965,6 @@ fn verdict<G: ProcGlue, I: PfInp>(
         link::<I>(pd, st);
     }
     let action = mark(pd, j.action, j.rule(default).0, &mut reason);
-    #[cfg(feature = "pflog")]
     log::<G>(net, pd, reason, &j, default);
     let (r, a, _) = j.rule(default);
     let st = j.st.as_deref();
@@ -909,7 +1000,6 @@ fn verdict<G: ProcGlue, I: PfInp>(
         action => {
             let waits = action == PF_DEFER && may_wait(pd, ifp, fwdir, routed);
             if let Some(st) = &j.st {
-                #[cfg(feature = "pfsync")]
                 if action == PF_DEFER && !waits {
                     pfsync_tell(st);
                 }
@@ -945,9 +1035,9 @@ fn verdict<G: ProcGlue, I: PfInp>(
     (action, pd.m.take())
 }
 
-/// The packet `pd` sent where its state `st` says ([`pf_route`], [`pf_route6`]), judged again on the
-/// interface it leaves by.
-pub fn pf_route_state<G: ProcGlue, I: PfInp>(
+/// The packet `pd` sent where its state `st` says ([`pf_route`], [`pf_route6`]), judged again on
+/// the interface it leaves by.
+pub(crate) fn pf_route_state<G: ProcGlue, I: PfInp>(
     pd: &mut PfPdesc<'_>,
     st: &PfState,
     net: &NetHeld<'_>,
@@ -1333,17 +1423,20 @@ mod tests {
 mod whole {
     use std::vec::Vec;
 
+    use hal::mem::malloc::M_NOWAIT;
     use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NETLOCK;
+    use sysdefs::base::errno::Errno;
     use sysdefs::net::pfvar::{
         PF_ADDR_ADDRMASK, PF_STATE_NORMAL, PF_STATE_SYNPROXY, PF_SYNCOOKIES_ALWAYS,
-        PF_SYNCOOKIES_NEVER, PFRES_MATCH, PFRES_SYNPROXY, PFRULE_AFTO, PFRULE_FRAGMENT,
+        PF_SYNCOOKIES_NEVER, PFRES_MATCH, PFRES_MAX, PFRES_SYNPROXY, PFRULE_AFTO, PFRULE_FRAGMENT,
         PFRULE_SETDELAY, PFRULE_SRCTRACK, PfAddr,
     };
     use sysdefs::netinet::ip::IP_MF;
 
     use super::*;
     use crate::net::if_::{if_detach, test_ifnet, with_smr_thread};
+    use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
     use crate::net::pf::divert::pf_find_divert;
     use crate::net::pf::link::pf_mbuf_link_inpcb;
     use crate::net::pf::link::testinp::{self, TestInp};
@@ -1380,7 +1473,6 @@ mod whole {
     struct Net {
         ifp: &'static Ifnet,
         wire: &'static Wire,
-        #[cfg_attr(not(feature = "pflog"), expect(dead_code))]
         world: World,
     }
 
@@ -1599,7 +1691,7 @@ mod whole {
         load(b"", &[keep(pass())]);
         let inp = testinp::inp();
         let m = mbuf(&udp(&US, PA, &HOST, PB), true);
-        pf_mbuf_link_inpcb(&m.m_pkthdr().pf, ThinArc::new(inp.clone()));
+        pf_mbuf_link_inpcb(&m.m_pkthdr().pf, &*inp);
         let m = passed(n.give(PF_OUT, m));
         let sts = listed();
         let sk = sts[0].key[PF_SK_STACK].get().unwrap();
@@ -1747,7 +1839,6 @@ mod whole {
     /// pflog(4) has the packet that makes a state once, as its rule asks; the next ones for
     /// `log (all)` alone, said by the state's rule or by one that only matched; and, whatever the
     /// rules say, one that pf itself refuses.
-    #[cfg(feature = "pflog")]
     #[test]
     fn the_log_has_what_the_rules_ask_and_what_pf_refuses() {
         use crate::net::if_pflog::tests::Log;
@@ -1905,6 +1996,58 @@ mod whole {
         assert_eq!(r[0].packets[0].get(), 1);
         assert_eq!(st.packets.each_ref().map(|c| c.get()), [1, 0]);
         assert_eq!(listed().len(), 1);
+    }
+
+    /// What this host sends and forwards is judged by the pf that `pfattach` left for those who do
+    /// not know the process glue, while it runs: `ip_output`, `ip6_output` and `ip6_forward`.
+    #[test]
+    fn the_stack_asks_pf_of_what_goes_out() {
+        let n = Net::new();
+        pf_test_attach::<G>();
+        let far6 = {
+            let mut a = HOST6;
+            a[15] = 9;
+            a
+        };
+        let out4 = || {
+            let m = mbuf(&udp(&US, PA, &HOST, PB), true);
+            held(|net| ip_output(m, None, None, 0, None, None, 0, net))
+        };
+        let out6 = || {
+            let m = mbuf(&udp(&US6, PA, &HOST6, PB), true);
+            held(|net| ip6_output(m, None, None, 0, None, None, net))
+        };
+        let through6 = || {
+            let m = mbuf(&udp(&HOST6, PA, &far6, PB), true);
+            m.m_pkthdr().ph_ifidx.set(n.ifp.if_index.get());
+            held(|net| ip6_forward(m, None, IPV6_FORWARDING, net));
+        };
+        let sent_by_all = || {
+            let r = (out4(), out6());
+            through6();
+            let of = |p: &(Vec<u8>, _)| p.0[0] >> 4;
+            // A redirect to the host, which goes out by the same way, is not the packet.
+            let went = n.wire.take();
+            let went = went.iter().filter(|p| p.0[6] != 58 || of(p) == 4);
+            (r, went.map(of).collect::<Vec<_>>())
+        };
+
+        load(b"", &[block()]);
+        assert_eq!(
+            sent_by_all(),
+            ((Err(Errno::EACCES), Err(Errno::EACCES)), std::vec![])
+        );
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([0, 1], [0, 2]));
+        load(b"", &[pass()]);
+        let all = ((Ok(()), Ok(())), std::vec![4, 6, 6]);
+        assert_eq!(sent_by_all(), all);
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([1, 1], [2, 2]));
+        // pf stopped judges nothing.
+        load(b"", &[block()]);
+        PF_STATUS.running.set(0);
+        assert_eq!(sent_by_all(), all);
+        PF_STATUS.running.set(1);
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([1, 1], [2, 2]));
     }
 
     /// `dup-to` sends a copy of every packet of the state to its next hop, and the packet goes on
@@ -2179,6 +2322,126 @@ mod whole {
         assert_eq!(made(), after);
     }
 
+    /// IPv6 rules by the source's prefix, and an echo's state: a reply comes in after its
+    /// request went out, and only the one with its identifier.
+    #[test]
+    fn ipv6_rules_by_prefix_and_the_state_of_an_echo() {
+        let n = Net::new();
+        let mut prefix = [0; 16];
+        prefix[..6].copy_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 1]);
+        let mut mask = [0; 16];
+        mask[..6].fill(0xff);
+        let quick6 = |s: Spec| {
+            s.with(|w| {
+                w.quick = 1;
+                w.af = AF_INET6;
+            })
+        };
+        load(
+            b"",
+            &[
+                quick6(way(pass(), PF_IN)).with(|w| {
+                    w.src.addr.type_ = PF_ADDR_ADDRMASK;
+                    w.src.addr.v.set_addr(&PfAddr { addr8: prefix });
+                    w.src.addr.v.set_mask(&PfAddr { addr8: mask });
+                }),
+                quick6(keep(way(pass(), PF_OUT))).with(|w| w.proto = ICMP6),
+                quick6(way(block(), PF_IN)),
+            ],
+        );
+        let echo = |t: u8, id: u8, a, b| ip(AF_INET6, ICMP6, a, b, &[t, 0, 0, 0, 0, id, 0, 1]);
+
+        let mut inside = prefix;
+        inside[15] = 5;
+        let mut outside = inside;
+        outside[5] = 2;
+        passed(n.test(PF_IN, &echo(128, 7, &inside, &US6)));
+        assert!(refused(n.test(PF_IN, &echo(128, 7, &outside, &US6))));
+
+        let reply = echo(129, 9, &HOST6, &US6);
+        assert!(refused(n.test(PF_IN, &reply)));
+        assert!(listed().is_empty());
+        passed(n.test(PF_OUT, &echo(128, 9, &US6, &HOST6)));
+        assert_eq!(listed().len(), 1);
+        passed(n.test(PF_IN, &reply));
+        assert!(refused(n.test(PF_IN, &echo(129, 8, &HOST6, &US6))));
+        let st = listed();
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].packets.each_ref().map(|c| c.get()), [1, 1]);
+    }
+
+    /// What an af-to rule passes without making a state is dropped, and does not go on in the
+    /// family it came in (docs/OPENBSD_BUGS.md, 868): by the reason `match` alone, or, of a
+    /// fragment, `fragment` after it, as every one that the rules drop. The same rule without
+    /// af-to passes it. An echo reply is the `no state` rule's alone: one that keeps state does
+    /// not match an answer, and the default rule passes it.
+    #[test]
+    fn af_to_drops_what_makes_no_state() {
+        const FRAGMENT: u8 = 44;
+        let n = Net::new();
+        let mut to = US6;
+        to[12..].copy_from_slice(&[10, 7, 0, 5]);
+        let six = |proto, data: &[u8]| ip(AF_INET6, proto, &HOST6, &to, data);
+        let datagram = udp(&HOST6, PA, &to, PB);
+        // About a datagram that no state has.
+        let mut error = std::vec![1, 0, 0, 0, 0, 0, 0, 0];
+        error.extend(udp(&to, PB, &HOST6, PA));
+        let mut first = std::vec![17, 0, 0, 1, 0, 0, 0, 9];
+        first.extend(&datagram[40..]);
+        let mut next = first.clone();
+        next[3] = 16;
+        let kept = [
+            ("an ICMP error", six(ICMP6, &error)),
+            ("a first fragment", six(FRAGMENT, &first)),
+            ("a last fragment", six(FRAGMENT, &next)),
+        ];
+        let echo = |t: u8| six(ICMP6, &[t, 0, 0, 0, 0, 7, 0, 1]);
+        let all = kept.clone().into_iter().chain([
+            ("a datagram", datagram),
+            ("an echo", echo(128)),
+            ("an echo reply", echo(129)),
+            ("a tunnel's", six(47, &[0, 0, 8, 0, 1, 2, 3, 4])),
+        ]);
+        let all: Vec<_> = all.collect();
+        ip_forwarding.store(1, Ordering::Relaxed);
+        for afto in [true, false] {
+            for (rule, packets) in [
+                (keep(way(pass(), PF_IN)), &kept[..]),
+                (way(pass(), PF_IN), &all[..]),
+            ] {
+                load(
+                    b"",
+                    &[rule.with(|w| {
+                        w.af = AF_INET6;
+                        if afto {
+                            (w.naf, w.rule_flag) = (AF_INET, PFRULE_AFTO);
+                            w.nat.addr.type_ = PF_ADDR_ADDRMASK;
+                            w.nat.addr.v.set_addr(&PfAddr { addr8: US });
+                            w.nat.addr.v.set_mask(&PfAddr { addr8: [0xff; 16] });
+                        }
+                    })],
+                );
+                for (what, b) in packets {
+                    let reasons = || core::array::from_fn::<_, PFRES_MAX, _>(|i| counted(i as u16));
+                    let (mut before, [passes, drops]) = (reasons(), n.counts(1, 0));
+                    let v = n.test(PF_IN, b);
+                    assert_eq!(v.1.is_none(), afto, "{what}");
+                    assert_eq!(v.0, if afto { PF_DROP } else { PF_PASS }, "{what}");
+                    before[usize::from(PFRES_MATCH)] += 1;
+                    let fragment = what.ends_with("fragment");
+                    before[usize::from(PFRES_FRAG)] += u64::from(afto && fragment);
+                    assert_eq!(reasons(), before, "{what}");
+                    let is = [passes + u64::from(!afto), drops + u64::from(afto)];
+                    assert_eq!(n.counts(1, 0), is, "{what}");
+                    assert!(n.wire.take().is_empty(), "{what}");
+                    assert!(listed().is_empty(), "{what}");
+                }
+                unload(b"");
+            }
+        }
+        ip_forwarding.store(0, Ordering::Relaxed);
+    }
+
     /// `reply-to` sends a state's answers to its next hop, but not a neighbor advertisement, which
     /// goes to who asked (docs/OPENBSD_BUGS.md, 882).
     #[test]
@@ -2227,7 +2490,6 @@ mod whole {
     }
 
     /// pf with pfsync(4), which holds back the first packet of each state that goes out.
-    #[cfg(feature = "pfsync")]
     struct Deferring {
         // It goes down before pf's end.
         sync: crate::net::if_pfsync::tests::Deferring,
@@ -2235,7 +2497,6 @@ mod whole {
         _turns: [std::sync::MutexGuard<'static, ()>; 2],
     }
 
-    #[cfg(feature = "pfsync")]
     impl Deferring {
         fn new() -> Self {
             let _turns = crate::net::if_pfsync::tests::turns();
@@ -2264,7 +2525,6 @@ mod whole {
     }
 
     /// The rule `s` that sends its packets, or copies of them, to 10.7.0.9.
-    #[cfg(feature = "pfsync")]
     fn to_gateway(s: Spec, rt: u8) -> Spec {
         s.with(|w| {
             (w.rt, w.af, w.route.addr.type_) = (rt, AF_INET, PF_ADDR_ADDRMASK);
@@ -2276,7 +2536,6 @@ mod whole {
     /// The first packet of a state waits for pfsync's peers with its rule's queue, counted as the
     /// one that passes that it is; one for divert(4) goes there, and does not wait
     /// (docs/OPENBSD_BUGS.md, 923). The packets after it do not wait, and pfsync is told of them.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_first_packet_waits_as_one_that_passes() {
         let g = Deferring::new();
@@ -2320,7 +2579,6 @@ mod whole {
     /// `dup-to` copies the first packet too, once, at once, also when there is no memory for it
     /// to wait (docs/OPENBSD_BUGS.md, 924); `route-to` sends it when it has waited, or at once
     /// when it cannot.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_first_packet_that_waits_goes_where_its_state_says() {
         use sysdefs::net::pfvar::{PF_DUPTO, PF_ROUTETO};
@@ -2359,7 +2617,6 @@ mod whole {
 
     /// The first packet that an inbound `route-to` sends on does not wait at the interface it
     /// leaves by: pfsync would send it by the routing table (docs/OPENBSD_BUGS.md, 953).
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_that_pf_routes_does_not_wait() {
         use sysdefs::net::pfvar::PF_ROUTETO;
@@ -2383,7 +2640,6 @@ mod whole {
     /// Where nothing is forwarded but what IPsec brought, a packet that came in clear does not
     /// wait: it is its caller's, who refuses it, and pfsync would send it
     /// (docs/OPENBSD_BUGS.md, 954).
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_that_is_not_to_be_forwarded_does_not_wait() {
         let g = Deferring::new();
@@ -2421,7 +2677,6 @@ mod whole {
     /// A packet on enc(4) does not wait, this host's or one it forwards: its caller has the SA that
     /// protects it, and pfsync would look for another by the source that `nat-to` gave it, and
     /// send it in clear for want of one (docs/OPENBSD_BUGS.md, 961). pfsync tells of its state.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_on_enc_does_not_wait() {
         let g = Deferring::new();
@@ -2454,6 +2709,113 @@ mod whole {
             }
         }
         assert_eq!(listed().len(), 8);
+    }
+
+    /// The verdict on `m`, a first packet that passes: whether it waits, or is its caller's with
+    /// its state told at once. Nothing waits after it.
+    fn waits(g: &Deferring, fwdir: u8, m: MbufBox) -> bool {
+        m.m_pkthdr().ph_ifidx.set(g.n.ifp.if_index.get());
+        g.sync.soon();
+        let v = g.n.give(fwdir, m);
+        assert_eq!(v.0, PF_PASS);
+        let waits = v.1.is_none();
+        assert_eq!(g.sync.waiting().len(), usize::from(waits));
+        assert!(g.sync.soon());
+        assert!(g.n.wire.take().is_empty());
+        drop(v);
+        g.release();
+        waits
+    }
+
+    /// A packet to or from a link-local address does not wait: pfsync would look for its route
+    /// without the interface, which the address no longer says (docs/OPENBSD_BUGS.md, 993).
+    #[test]
+    fn a_packet_of_a_link_local_address_does_not_wait() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let near = |last| {
+            let mut a = [0; 16];
+            (a[0], a[1], a[15]) = (0xfe, 0x80, last);
+            a
+        };
+        let mut ll4 = HOST;
+        (ll4[0], ll4[1]) = (0xfe, 0x80);
+        for (a, b, want) in [
+            (US6, near(5), false),
+            (near(1), HOST6, false),
+            (near(1), near(5), false),
+            (US6, HOST6, true),
+            // The same first bytes are no address of that kind in IPv4's.
+            (US, ll4, true),
+        ] {
+            let m = mbuf(&udp(&a, PA, &b, PB), true);
+            assert_eq!(waits(&g, PF_OUT, m), want, "{a:?} {b:?}");
+        }
+        assert_eq!(listed().len(), 5);
+    }
+
+    /// A packet to be forwarded that is longer than the interface takes does not wait, unless it is
+    /// of IPv4 without `IP_DF`, which who sends it cuts, nor one that pf joined from IPv6
+    /// fragments: its caller answers the sender, or cuts it as it came, which pfsync does not
+    /// (docs/OPENBSD_BUGS.md, 994). This host's own do.
+    #[test]
+    fn a_forwarded_packet_too_long_for_the_way_out_does_not_wait() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let mut port = PA;
+        let was = g.n.ifp.if_mtu.get();
+        for (a, b, df) in [
+            (&US, &HOST, false),
+            (&US, &HOST, true),
+            (&US6, &HOST6, false),
+        ] {
+            let cut = af_of(a) == AF_INET && !df;
+            for (over, fwdir, want) in [(0, PF_FWD, true), (1, PF_FWD, cut), (1, PF_OUT, true)] {
+                port += 1;
+                let mut b = udp(a, port, b, PB);
+                if df {
+                    b[6] |= 0x40;
+                    sum4(&mut b);
+                }
+                g.n.ifp.if_mtu.set(b.len() as u32 - over);
+                assert_eq!(waits(&g, fwdir, mbuf(&b, true)), want, "{over} {fwdir}");
+            }
+        }
+        g.n.ifp.if_mtu.set(was);
+        for (a, b, fwdir, want) in [
+            (&US6, &HOST6, PF_FWD, false),
+            (&US6, &HOST6, PF_OUT, true),
+            // One of IPv4 is cut by who sends it, whoever that is.
+            (&US, &HOST, PF_FWD, true),
+        ] {
+            port += 1;
+            let mut m = mbuf(&udp(a, port, b, PB), true);
+            let tag = m_tag_get(PACKET_TAG_PF_REASSEMBLED, 8, M_NOWAIT).expect("a tag");
+            m_tag_prepend(&mut m, tag);
+            assert_eq!(waits(&g, fwdir, m), want, "{fwdir}");
+        }
+        assert_eq!(listed().len(), 12);
+    }
+
+    /// This host's own packet does not wait while IPsec has flows: its socket may bypass them, as
+    /// an IKE daemon's does, and pfsync would not know (docs/OPENBSD_BUGS.md, 995). One that is
+    /// forwarded has no socket, and waits.
+    #[test]
+    fn a_packet_of_this_host_does_not_wait_while_there_are_flows() {
+        let g = Deferring::new();
+        load(b"", &[keep(pass())]);
+        let mut port = PA;
+        for (flows, fwdir, want) in [(0, PF_OUT, true), (1, PF_OUT, false), (1, PF_FWD, true)] {
+            for (a, b) in [(&US, &HOST), (&US6, &HOST6)] {
+                port += 1;
+                let m = mbuf(&udp(a, port, b, PB), true);
+                IPSEC_IN_USE.fetch_add(flows, Ordering::Relaxed);
+                let waited = waits(&g, fwdir, m);
+                IPSEC_IN_USE.fetch_sub(flows, Ordering::Relaxed);
+                assert_eq!(waited, want, "{flows} {fwdir}");
+            }
+        }
+        assert_eq!(listed().len(), 6);
     }
 
     /// A datagram that pf joined is cut again, as it came, when it is forwarded.

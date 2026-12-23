@@ -113,17 +113,17 @@ use crate::time::tc::{gettime, getuptime};
 
 /// `pf_statelim_find`: the active state limiter of `id`, under `PF_LOCK`'s witness or a part
 /// of it.
-pub fn pf_statelim_find<W: Witness + ?Sized>(pf: &W, id: u32) -> Option<&PfStatelim> {
+pub(crate) fn pf_statelim_find<W: Witness + ?Sized>(pf: &W, id: u32) -> Option<&PfStatelim> {
     PF_STATELIM_ID_TREE_ACTIVE.find_by(pf, |e| id.cmp(&e.pfstlim_id))
 }
 
 /// `pf_sourcelim_find`: the active source limiter of `id`.
-pub fn pf_sourcelim_find(pf: &PfWrite, id: u32) -> Option<&PfSourcelim> {
+pub(crate) fn pf_sourcelim_find(pf: &PfWrite, id: u32) -> Option<&PfSourcelim> {
     PF_SOURCELIM_ID_TREE_ACTIVE.find_by(&**pf, |e| id.cmp(&e.pfsrlim_id))
 }
 
 /// `pf_source_pfr_addr`: the source's network as an address of its limiter's overload table.
-pub fn pf_source_pfr_addr(pf: &PfWrite, sr: &PfSource) -> PfrAddr {
+fn pf_source_pfr_addr(pf: &PfWrite, sr: &PfSource) -> PfrAddr {
     let lim = sr.pfsr_parent.run.get(&**pf);
     let mut p = PfrAddr {
         pfra_af: sr.pfsr_af,
@@ -146,7 +146,7 @@ pub fn pf_source_pfr_addr(pf: &PfWrite, sr: &PfSource) -> PfrAddr {
 
 /// What `pf_source_key` fills: a source's place in its limiter's tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfSourceKey {
+pub(crate) struct PfSourceKey {
     /// `pfsr_af`.
     pub af: SaFamily,
     /// `pfsr_rdomain`.
@@ -167,7 +167,7 @@ impl PfSourceKey {
 
 /// `pf_source_key`: the key of the entry of `srlim` that counts `addr` in `rdomain`: the
 /// address under the limiter's mask of its family.
-pub fn pf_source_key(
+pub(crate) fn pf_source_key(
     pf: &PfWrite,
     srlim: &PfSourcelim,
     af: SaFamily,
@@ -194,7 +194,7 @@ pub fn pf_source_key(
 }
 
 /// `pf_source_find`: the entry of `srlim` for `key`.
-pub fn pf_source_find<'a>(
+pub(crate) fn pf_source_find<'a>(
     pf: &'a PfWrite,
     srlim: &'a PfSourcelim,
     key: &PfSourceKey,
@@ -204,7 +204,7 @@ pub fn pf_source_find<'a>(
 
 /// `pf_source_used`: one state more in `sr`, which owes the rate one token more. A source with
 /// the overload mark's states goes into the limiter's table.
-pub fn pf_source_used(w: &mut PfWrite, sr: &PfSourceRef) {
+pub(crate) fn pf_source_used(w: &mut PfWrite, sr: &PfSourceRef) {
     let run = sr.run.get(&**w);
     let lim = sr.pfsr_parent.run.get(&**w);
     let used = run.pfsr_inuse.get();
@@ -234,7 +234,7 @@ pub fn pf_source_used(w: &mut PfWrite, sr: &PfSourceRef) {
 /// `pf_source_rele`: one state less in `sr`. Under the lower mark its address leaves the overload
 /// table, unless somebody else wants it there; with no state left it waits for
 /// [`pf_source_purge`].
-pub fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
+pub(crate) fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
     let lim = &sr.pfsr_parent;
     let run = sr.run.get(&**w);
     let used = run.pfsr_inuse.get().wrapping_sub(1);
@@ -257,7 +257,7 @@ pub fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
 /// of the overload table it went in (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 832 and
 /// 839). It stays when somebody else wants it there: another source over its mark, or whoever
 /// named the address besides the limiters.
-pub fn pf_source_untable(w: &mut PfWrite, sr: &PfSource) {
+pub(crate) fn pf_source_untable(w: &mut PfWrite, sr: &PfSource) {
     if sr.run.get(&**w).pfsr_intable.replace(0) == 0 {
         return;
     }
@@ -329,7 +329,7 @@ fn first_over(w: &PfWrite, now: i64, sr: Option<&PfSource>) -> Option<PfSourceRe
 
 /// `pf_source_purge`: frees the sources that have had no state for longer than their
 /// limiter's rate remembers.
-pub fn pf_source_purge(w: &mut PfWrite) {
+pub(crate) fn pf_source_purge(w: &mut PfWrite) {
     let now = getuptime();
     let mut next = first_over(w, now, PF_SOURCE_GC.first(&**w));
     while let Some(sr) = next {
@@ -347,7 +347,7 @@ pub fn pf_source_purge(w: &mut PfWrite) {
 
 /// `pf_remove_state`'s part over the state's links: `st` counts no more in the limiters it was
 /// wired to, and its links are freed. A state with none (or unwired already) is left.
-pub fn pf_unwire_limiters(w: &mut PfWrite, st: &PfState) {
+pub(crate) fn pf_unwire_limiters(w: &mut PfWrite, st: &PfState) {
     let mut links = core::mem::take(st.linkage.get_mut(&mut **w));
     while let Some(pfl) = links.first() {
         match pfl.pfl_type {
@@ -517,7 +517,7 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr, pfr_remove_kentry};
+    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr, pfr_remove_limiter_kentry};
     use crate::net::pf::pf_table_ioctl::pfr_detach_table;
     use crate::net::pf::pf_table_ioctl::testtable::{self, pf4};
     use crate::net::pf::pfvar::{PfiKifRef, PfrKtableRef};
@@ -727,7 +727,7 @@ mod tests {
         pf_source_used(&mut w, &sr);
         assert!(intable(&w));
         // An entry `pfctl` deleted meanwhile is no error.
-        pfr_remove_kentry(&mut w, &kt, AF_INET, &pf4([10, 0, 0, 0]), 24).unwrap();
+        pfr_remove_limiter_kentry(&mut w, &kt, AF_INET, &pf4([10, 0, 0, 0]), 24);
         for _ in 0..5 {
             pf_source_rele(&mut w, &sr);
         }

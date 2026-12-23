@@ -195,17 +195,17 @@ pub static PF_DEFAULT_RULE: OnceStatic<PfRuleRef> = OnceStatic::new();
 
 /// `pf_default_rule.timeout[PFTM_MAX]`: the timeouts of `set timeout`, written under
 /// `PF_LOCK` ([`pf_default_timeout_set`]), read with none.
-pub static PF_DEFAULT_TIMEOUT: [AtomicCell<u32>; PFTM_MAX] =
+pub(crate) static PF_DEFAULT_TIMEOUT: [AtomicCell<u32>; PFTM_MAX] =
     [const { AtomicCell::new() }; PFTM_MAX];
 
 /// `pf_default_rule.timeout[i] = secs`, under `PF_LOCK`.
-pub fn pf_default_timeout_set(_pf: &PfWrite, i: usize, secs: u32) {
+pub(crate) fn pf_default_timeout_set(_pf: &PfWrite, i: usize, secs: u32) {
     PF_DEFAULT_TIMEOUT[i].set(secs);
 }
 
 /// `r->timeout[i]`, `r` perhaps the default rule (whose timeouts are
 /// [`PF_DEFAULT_TIMEOUT`]).
-pub fn pf_rule_timeout(r: &PfRule, i: usize) -> u32 {
+pub(crate) fn pf_rule_timeout(r: &PfRule, i: usize) -> u32 {
     if PF_DEFAULT_RULE
         .get()
         .is_some_and(|d| core::ptr::eq(&raw const **d, r))
@@ -276,7 +276,7 @@ pub fn pf_default_rule_init(pf: &mut PfWrite) -> Result<(), Errno> {
 
 /// `pf_print_flags`: a TCP header's flags as pf's debug lines print them, a space first;
 /// nothing for none.
-pub struct PfTcpFlags(pub u8);
+pub(crate) struct PfTcpFlags(pub u8);
 
 impl fmt::Display for PfTcpFlags {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -312,7 +312,7 @@ fn handle_neq<T: Send + Sync>(a: Option<&PoolArc<T>>, b: Option<&PoolArc<T>>) ->
 
 /// `pf_addr_wrap_neq`: whether two address operands, each with the object it names, match
 /// different addresses.
-pub fn pf_addr_wrap_neq(
+fn pf_addr_wrap_neq(
     aw1: &PfAddrWrapWire,
     p1: &PfAddrHandle,
     aw2: &PfAddrWrapWire,
@@ -424,7 +424,7 @@ pub fn pf_calc_skip_steps(pf: &mut PfWrite, rules: &PinList<PfRuleEntries>) {
 
 /// `pf_match_addr_range`: whether `b <= a <= e` in host order; true for a family pf does not
 /// know, as the C's.
-pub fn pf_match_addr_range(b: &PfAddr, e: &PfAddr, a: &PfAddr, af: SaFamily) -> bool {
+pub(crate) fn pf_match_addr_range(b: &PfAddr, e: &PfAddr, a: &PfAddr, af: SaFamily) -> bool {
     let words = |x: &PfAddr| -> [u32; 4] { core::array::from_fn(|i| ntohl(x.addr32(i))) };
     let (b, e, a) = (words(b), words(e), words(a));
     match af {
@@ -436,7 +436,7 @@ pub fn pf_match_addr_range(b: &PfAddr, e: &PfAddr, a: &PfAddr, af: SaFamily) -> 
 
 /// `pf_match`: whether `p` satisfies `op` over `a1` and `a2` (`PF_OP_*`); an unknown operator
 /// matches nothing.
-pub fn pf_match(op: u8, a1: u32, a2: u32, p: u32) -> bool {
+fn pf_match(op: u8, a1: u32, a2: u32, p: u32) -> bool {
     match op {
         PF_OP_IRG => p > a1 && p < a2,
         PF_OP_XRG => p < a1 || p > a2,
@@ -452,7 +452,7 @@ pub fn pf_match(op: u8, a1: u32, a2: u32, p: u32) -> bool {
 }
 
 /// `pf_match_port`: [`pf_match`] of ports in network order.
-pub fn pf_match_port(op: u8, a1: u16, a2: u16, p: u16) -> bool {
+pub(crate) fn pf_match_port(op: u8, a1: u16, a2: u16, p: u16) -> bool {
     pf_match(
         op,
         u32::from(ntohs(a1)),
@@ -462,12 +462,12 @@ pub fn pf_match_port(op: u8, a1: u16, a2: u16, p: u16) -> bool {
 }
 
 /// `pf_match_uid`: [`pf_match`] of a user; an unknown one (-1) only equals or differs.
-pub fn pf_match_uid(op: u8, a1: Uid, a2: Uid, u: Uid) -> bool {
+pub(crate) fn pf_match_uid(op: u8, a1: Uid, a2: Uid, u: Uid) -> bool {
     (u != Uid::MAX || op == PF_OP_EQ || op == PF_OP_NE) && pf_match(op, a1, a2, u)
 }
 
 /// `pf_match_gid`: [`pf_match`] of a group; an unknown one (-1) only equals or differs.
-pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
+pub(crate) fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
     (g != Gid::MAX || op == PF_OP_EQ || op == PF_OP_NE) && pf_match(op, a1, a2, g)
 }
 
@@ -475,7 +475,7 @@ pub fn pf_match_gid(op: u8, a1: Gid, a2: Gid, g: Gid) -> bool {
 /// attached to it, made when there is none (`wait`: `PR_WAITOK` or `PR_NOWAIT`); no object
 /// for an operand of another kind. `None` when there is no memory.
 #[must_use = "a table is attached: a rule takes it, or `pf_tbladdr_remove` ends it"]
-pub fn pf_tbladdr_setup(
+pub(crate) fn pf_tbladdr_setup(
     w: &mut PfWrite,
     rs: &PfAnchorRef,
     aw: &PfAddrWrapWire,
@@ -489,7 +489,7 @@ pub fn pf_tbladdr_setup(
 
 /// `pf_tbladdr_remove`: detaches the table the operand `h` names, if it names one. Once for
 /// each [`pf_tbladdr_setup`].
-pub fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
     if let PfAddrHandle::Tbl(kt) = h {
         pfr_detach_table(w, kt);
     }
@@ -497,7 +497,7 @@ pub fn pf_tbladdr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
 
 /// `pf_tbladdr_copyout`: the addresses of the table the operand `h` names, counted into its
 /// image `aw` (`p.tblcnt`); -1 for a table that is not active, nor its root.
-pub fn pf_tbladdr_copyout(h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
+pub(crate) fn pf_tbladdr_copyout(h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
     if let PfAddrHandle::Tbl(kt) = h {
         let n = pfr_ktable_select_active(kt).map(|kt| kt.pfrkt_cnt.load(Ordering::Relaxed));
         aw.set_cnt(n.unwrap_or(-1));
@@ -505,7 +505,7 @@ pub fn pf_tbladdr_copyout(h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
 }
 
 /// `pf_rtlabel_remove`: gives back the route label the operand `aw` names, if it names one.
-pub fn pf_rtlabel_remove(aw: &PfAddrWrapWire) {
+fn pf_rtlabel_remove(aw: &PfAddrWrapWire) {
     if aw.type_ == PF_ADDR_RTLABEL {
         // An id: `rtlabel_name2id`'s, 16 bits.
         rtlabel_unref(aw.v.rtlabel() as u16);

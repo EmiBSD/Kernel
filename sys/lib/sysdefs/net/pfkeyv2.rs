@@ -142,12 +142,11 @@
 //! - N8.0d: the header's message and extension structures (the 23 `struct sadb_*`) and its
 //!   constants (`PF_KEY_V2`, `PFKEYV2_REVISION`, `_OPENBSD_IPSEC_API_VERSION`, the message
 //!   types and `SADB_MAX`, the extension, SA type, SA state, algorithm, flag, identity type
-//!   and flow type numbers) moved here from `bsd`'s `sys/bsd/net/pfkeyv2.rs`, which
-//!   re-exports them under LZ's path, so that the kernel's PF_KEY (N8.6a) and `bsd`'s speak
-//!   one ABI. Nothing was renamed and no size, offset or value changed. `SADB_X_GETSPROTO`
+//!   and flow type numbers) moved here from `bsd`'s `sys/bsd/net/pfkeyv2.rs`, gone
+//!   since N8.7. Nothing was renamed and no size, offset or value changed. `SADB_X_GETSPROTO`
 //!   (a mapping, not data) and the `_KERNEL` constants (`PFKEYV2_LIFETIME_*`,
 //!   `PFKEYV2_IDENTITY_*`, the key, socket flag and send message numbers, which userland never
-//!   sees) stay in `bsd`'s file.
+//!   sees) are the kernel's `pfkeyv2.rs`'s.
 //! - Every structure is `abi_pod!` (LZ had no `AbiPod` impl for them; the message code copies
 //!   them with `unsafe` unaligned reads and writes): the compile-time proof that the fields
 //!   tile each one, and compile-time checks of every size, alignment and field offset, the

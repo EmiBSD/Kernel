@@ -53,8 +53,6 @@
 //! `ip_ipsp.rs`'s: the net lock, `tdb_sadb_mtx`, `ipo_tdb_mtx`. An SA's last handle never goes
 //! under `ipo_tdb_mtx` ([`CacheHold`]): its free may take the kernel lock.
 //!
-//! Nothing calls this module yet: the running IPsec is `bsd`'s until N8.7.
-//!
 //! ## Redesign
 //! - `spd_tables`/`spd_table_max` (LZ: a `Vec` in a `StaticCell`, lent as `&'static` by two
 //!   `unsafe` functions) -> one net cell, [`SPD_TABLES`]: a tree is lent only for as long as the
@@ -138,15 +136,15 @@ use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
-use crate::net::ipsec_hooks::{IPSEC_EXPIRE_ACQUIRE, IpsecLevel, SpdError};
 use crate::net::mbuf::{Mbuf, m_copydata};
 use crate::net::radix::RadixTree;
 use crate::net::rtable::{M_RTABLE, rtable_l2};
 use crate::netinet::ip_ipsp::{
     IPO_TDB_MTX, IPSEC_ACQUIRE_MTX, IPSEC_IN_USE, IPSEC_LAST_ADDED, IdsRef, IpaNext, IpoN,
-    IpsecAcquire, IpsecPolicy, Tdb, gettdbbydst, gettdbbysrc, ipsp_aux_match, ipsp_ids_match,
-    ipsp_is_unspecified, key_events, su_matches, tdb_inext,
+    IpsecAcquire, IpsecLevel, IpsecPolicy, Tdb, gettdbbydst, gettdbbysrc, ipsp_aux_match,
+    ipsp_ids_match, ipsp_is_unspecified, key_events, su_matches, tdb_inext,
 };
+use crate::netinet::ipsec_input::IPSEC_EXPIRE_ACQUIRE;
 use crate::netinet6::in6_src::in6_recoverscope;
 use crate::time::tc::getuptime;
 use crate::time::timeout::KCLOCK_NONE;
@@ -155,11 +153,21 @@ use crate::time::timeout::KCLOCK_NONE;
 const SEN_TYPE_OFF: usize = 2;
 
 /// The SPD of one routing domain (`struct radix_node_head`): the policies by flow and mask.
-pub type SpdTree = RadixTree<PoolArc<IpsecPolicy>, SENT_LEN>;
+pub(crate) type SpdTree = RadixTree<PoolArc<IpsecPolicy>, SENT_LEN>;
 
 /// `spd_tables`: the SPD of each routing domain, its index; an empty tree, which has allocated
 /// nothing, where the C has `NULL`.
 type SpdTables = MArray<SpdTree>;
+
+/// The SPD's refusal of a packet (`ipsp_spd_lookup`'s error): the C's `-EINVAL`, a silent
+/// drop, or an error the caller returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpdError {
+    /// The C's `-EINVAL`: silently drop the packet.
+    Drop,
+    /// Drop the packet and return this error.
+    Errno(Errno),
+}
 
 /// What the SPD reads of a packet.
 struct Flow {
@@ -452,7 +460,7 @@ impl<'a> Match<'a> {
 /// `ipsec_policy_pool`.
 pub static IPSEC_POLICY_POOL: TypedPool<IpsecPolicy> = TypedPool::new();
 /// `ipsec_acquire_pool`.
-pub static IPSEC_ACQUIRE_POOL: TypedPool<IpsecAcquire> = TypedPool::new();
+pub(crate) static IPSEC_ACQUIRE_POOL: TypedPool<IpsecAcquire> = TypedPool::new();
 /// \[N\] `spd_tables`, `spd_table_max + 1` slots.
 static SPD_TABLES: Guarded<Option<SpdTables>> = Guarded::new_net(None);
 /// \[A\] `ipsec_acquire_head`: every pending acquire.
@@ -483,7 +491,7 @@ fn spd_tree_mut<'a>(net: &'a mut NetWriter<'_>, rdomain: u32) -> Option<&'a mut 
 }
 
 /// `spd_table_get`: the SPD of the routing domain of `rtableid`, if there is one.
-pub fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&SpdTree> {
+pub(crate) fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&SpdTree> {
     // Nothing to ask the routing tables for while there is no flow anywhere.
     SPD_TABLES.get(net).as_ref()?;
     spd_tree(net, rtable_l2(rtableid))
@@ -491,7 +499,10 @@ pub fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&Spd
 
 /// `spd_table_add`: the SPD of the routing domain of `rtableid`, made if missing; `None` without
 /// memory (`M_NOWAIT`), nothing changed.
-pub fn spd_table_add<'a>(net: &'a mut NetWriter<'_>, rtableid: u32) -> Option<&'a mut SpdTree> {
+pub(crate) fn spd_table_add<'a>(
+    net: &'a mut NetWriter<'_>,
+    rtableid: u32,
+) -> Option<&'a mut SpdTree> {
     let rdomain = rtable_l2(rtableid) as usize;
     spd_tables_make(SPD_TABLES.get_mut(net), rdomain)
 }
@@ -517,7 +528,7 @@ fn spd_tables_make(tables: &mut Option<SpdTables>, rdomain: usize) -> Option<&mu
 /// `spd_table_walk`: calls `walker` on every policy of the SPD of `rtableid` until it refuses;
 /// its answer. The walker has the witness, and may delete the policy it is shown; if it deletes
 /// another it answers `EAGAIN`, "the tree changed", and the walk starts over.
-pub fn spd_table_walk<W: Witness + ?Sized>(
+pub(crate) fn spd_table_walk<W: Witness + ?Sized>(
     net: &mut W,
     rtableid: u32,
     mut walker: impl FnMut(&mut W, &PoolArc<IpsecPolicy>) -> Result<(), Errno>,
@@ -804,7 +815,7 @@ pub fn ipsec_policy_insert(
 /// The end of `SADB_X_ADDFLOW` for a flow the SPD had (`pfkeyv2.c:2009`), whose configuration
 /// the caller has just written: the SA that is cached is forgotten, and the next packet searches
 /// for one again.
-pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
+pub(crate) fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
     let mut c = CacheHold::enter(ipo);
     c.forget();
     c.set_last_searched(0);
@@ -813,7 +824,7 @@ pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>
 /// `ipsec_delete_policy`: deletes the policy of `ipo`'s flow and mask from the SPD, with its
 /// acquires. `ESRCH` when there is none. The policy is freed with its last handle, here unless
 /// the caller has one, or an acquire's timer that is giving up on it.
-pub fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
+pub(crate) fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
     let ipo = spd_tree_mut(net, rtable_l2(ipo.ipo_rdomain))
         .and_then(|rnh| rnh.delete(ipo.ipo_addr.as_bytes(), Some(ipo.ipo_mask.as_bytes())))
         .ok_or(Errno::ESRCH)?;
@@ -955,7 +966,7 @@ fn acquire_flow(
 /// the policy is deleted. `ENOMEM`, or what the message's sending failed with.
 ///
 /// XXX For outgoing policies, we could try to hold on to the mbuf.
-pub fn ipsp_acquire_sa(
+pub(crate) fn ipsp_acquire_sa(
     net: &NetReader<'_>,
     ipo: &PoolArc<IpsecPolicy>,
     gw: &SockaddrUnion,
@@ -1023,7 +1034,10 @@ fn ipsp_spd_inp(
 /// `ipsec_get_acquire`: the pending acquire of sequence number `seq`, with a handle: the timer
 /// may give up on it at any time.
 /// XXX Need to use a better data structure.
-pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolArc<IpsecAcquire>> {
+pub(crate) fn ipsec_get_acquire<W: Witness + ?Sized>(
+    net: &W,
+    seq: u32,
+) -> Option<PoolArc<IpsecAcquire>> {
     let _ = SPD_TABLES.get(net); // NET_ASSERT_LOCKED()
 
     let a = IPSEC_ACQUIRE_MTX.lock();
@@ -1034,10 +1048,9 @@ pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolA
 }
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
-/// the acquires an earlier test left are unlinked and forgotten, never freed. `bsd`'s
-/// differential tests (`PF_KEY`'s and IPsec's input's) call it too.
-#[cfg(any(test, feature = "doubles"))]
-pub fn spd_test_reset() {
+/// the acquires an earlier test left are unlinked and forgotten, never freed.
+#[cfg(test)]
+pub(crate) fn spd_test_reset() {
     let mut a = IPSEC_ACQUIRE_MTX.lock();
     while let Some(ipa) = IPSEC_ACQUIRE_HEAD.first(&a).and_then(PoolArc::from_ref) {
         core::mem::forget(ipsp_unlink_acquire(&mut a, &ipa));
@@ -1094,14 +1107,14 @@ mod tests {
     /// The wheel is the process's, and tests of others look whether it is empty: these arm
     /// timeouts, so they take its lock, first as everybody does; then the mbufs' memory, then
     /// IPsec's turn.
-    fn setup() -> [MutexGuard<'static, ()>; 3] {
+    fn setup() -> (testipsec::Turn, [MutexGuard<'static, ()>; 2]) {
         testipsec::clock();
         let wheel = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
         let memory = crate::net::mbuf::tests::setup();
-        [testipsec::setup(), memory, wheel]
+        (testipsec::setup_held(&memory), [memory, wheel])
     }
 
     /// `f` with the exclusive net lock's writer.

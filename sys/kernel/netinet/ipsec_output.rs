@@ -48,8 +48,6 @@
 //! Upstream: sys/netinet/ipsec_output.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ipsec_output.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy serves the image.
-//!
 //! ## Deviations
 //! - The outer header is brought into the first mbuf wherever it is read or written
 //!   (`ENOBUFS` without an mbuf for it); the C takes it for granted when `tunalready` is set
@@ -89,7 +87,7 @@
 //! the C's (decision D5), its depth what the administrator chained.
 
 use core::mem::{offset_of, size_of};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pod;
@@ -100,6 +98,7 @@ use hal::sync::netlock::{NetHeld, NetReader};
 use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::pfvar::{PF_FWD, PF_OUT, PF_PASS};
 use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
@@ -120,15 +119,14 @@ use sysdefs::netinet6::in6::{in6_are_addr_equal, in6_is_addr_unspecified};
 
 use crate::net::if_enc::enc_getif;
 use crate::net::if_var::Ifnet;
-use crate::net::ipsec_hooks::{
-    AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE, UDPENCAP_PORT,
-};
 use crate::net::mbuf::{
     M_BCAST, M_MCAST, M_TCP_TSO, M_UDP_CSUM_OUT, Mbuf, MbufBox, MbufList,
     PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup, ml_dequeue, ml_enqueue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
+use crate::net::pf::divert::pf_tag_packet;
+use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc};
 use crate::netinet::in_cksum::in_cksum;
 use crate::netinet::ip_ah::ahstat_inc;
@@ -142,10 +140,19 @@ use crate::netinet::ip_ipsp::{
 };
 use crate::netinet::ip_output::{in_proto_cksum_out, ip_load, ip_output, ip_store};
 use crate::netinet::ip_var::IP_RAWOUTPUT;
+use crate::netinet::ipsec_input::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE};
 use crate::netinet::tcp_tso::tcp_softtso_chop;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 use crate::netinet6::ip6_output::{in6_proto_cksum_out, ip6_load, ip6_output, ip6_store};
 use crate::time::tc::gettime;
+
+/// \[a\] `udpencap_enable`: the UDP encapsulation of ESP (`net.inet.esp.udpencap`), which
+/// `udp_input` and `udp_ctlinput` ask of each datagram.
+pub(crate) static UDPENCAP_ENABLE: AtomicI32 = AtomicI32::new(1);
+
+/// \[a\] `udpencap_port`: the port whose datagrams are opened (`net.inet.esp.udpencap_port`);
+/// `in_baddynamic` keeps it from being given out.
+pub(crate) static UDPENCAP_PORT: AtomicI32 = AtomicI32::new(4500);
 
 /// `AF_INET`, as `ip_output` names a family.
 const INET: i32 = AF_INET as i32;
@@ -165,7 +172,7 @@ const UDP_HDR_LEN: i32 = size_of::<Udphdr>() as i32;
 /// The caller keeps `tdb` and holds the kernel lock (the C's transforms run under it) and the
 /// net lock with no reader or writer of its cells out. `Err`: the packet was dropped, here
 /// (`EHOSTUNREACH`, `ENXIO`, `EPFNOSUPPORT`, `ENOBUFS`, `EINVAL`) or further on.
-pub fn ipsp_process_packet(
+pub(crate) fn ipsp_process_packet(
     m: MbufBox,
     tdb: &Tdb,
     af: i32,
@@ -440,7 +447,7 @@ pub fn ipsp_process_done(
 
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         m.m_pkthdr().ph_rtableid.set(n.tdb_rdomain_post);
     }
@@ -531,7 +538,7 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
 /// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
 /// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
 /// nothing says how many, for an SA without its algorithm or of another protocol.
-pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
+pub(crate) fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
     let own = match i32::from(n.tdb_sproto) {
         IPPROTO_IPIP => 0,
@@ -572,7 +579,7 @@ pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
 /// SAs made: each SA, the last one applied first, learns what it may be given for the packet
 /// to fit, and for how long to believe it. It stops at an SA that is gone or whose size
 /// nothing says.
-pub fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
+pub(crate) fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
     let r = net.reader();
     let mut from = None;
     while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_OUT_DONE, from) {
@@ -629,10 +636,8 @@ pub(crate) fn ipsec_out_filter(
         let r = net.reader();
         enc_getif(&r, tdb.tdb_rdomain, tdb.n.get(&r).tdb_tap).ok_or(Errno::EACCES)?
     };
-    let Some(p) = pf() else {
-        return Ok(Some((m, encif)));
-    };
-    match p.test(af, if fwd { PF_FWD } else { PF_OUT }, encif, m) {
+    let dir = if fwd { PF_FWD } else { PF_OUT };
+    match pf_test_net(af, dir, encif, m, net) {
         (PF_PASS, left) => Ok(left.map(|m| (m, encif))),
         _ => Err(Errno::EACCES),
     }
@@ -764,16 +769,16 @@ pub(crate) mod testout {
         IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT, SENT_IP4, SENT_IP6, SENT_LEN, SockaddrEncap,
         SockaddrUnion, TdbIdent, XF_ESP,
     };
+    use sysdefs::netinet6::in6::In6Addr;
 
     use crate::net::if_::{IFNETLIST, if_alloc_sadl, test_ifnet_with};
     use crate::net::if_enc::{ENC_CLONER, enc_getif};
     use crate::net::if_var::{Cloner, Ifnet, NetDriver};
-    use crate::net::ipsec_hooks::{
-        AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE, UDPENCAP_ENABLE, UDPENCAP_PORT,
+    use crate::net::mbuf::{
+        Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PACKET_TAG_IPSEC_OUT_DONE, m_copyback, m_makespace,
     };
-    use crate::net::mbuf::{Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copyback, m_makespace};
     use crate::net::mbuf2::{m_tag_first, m_tag_get, m_tag_next, m_tag_prepend};
-    use crate::net::pf_hooks::testpf;
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::proto::SockaddrView;
     use crate::net::route::{RT_RESOLVE, RtAddrinfo, Rtentry, rt_plentosa, rtalloc, rtrequest};
     use crate::net::rtable::SaCopy;
@@ -872,31 +877,50 @@ pub(crate) mod testout {
 
     /// `m` tagged as protected by the SA `id`.
     pub(crate) fn tag_ident(m: &mut MbufBox, id: &TdbIdent) {
+        tag(m, PACKET_TAG_IPSEC_OUT_DONE, id);
+    }
+
+    /// `m` marked as opened by the SA `id`.
+    pub(crate) fn tag_in(m: &mut MbufBox, id: &TdbIdent) {
+        tag(m, PACKET_TAG_IPSEC_IN_DONE, id);
+    }
+
+    fn tag(m: &mut MbufBox, what: u16, id: &TdbIdent) {
         let len = size_of::<TdbIdent>() as i32;
-        let mut t = m_tag_get(PACKET_TAG_IPSEC_OUT_DONE, len, M_NOWAIT).expect("a tag");
+        let mut t = m_tag_get(what, len, M_NOWAIT).expect("a tag");
         assert!(pod::put(t.data_mut(), 0, id));
         m_tag_prepend(m, t);
     }
 
     /// The internet's fixture, then IPsec's under its turn, the administrator's switches as
     /// the kernel boots with them.
-    pub(crate) fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+    pub(crate) fn setup() -> (testipsec::Turn, MutexGuard<'static, ()>) {
         // Before the others: it takes the clock's lock, which ND's fixture holds as it waits
         // for the memory's.
         testipsec::clock();
         let g = crate::netinet::ip_input::tests::setup();
-        let t = testipsec::setup();
-        ESP_ENABLE.store(1, Ordering::Relaxed);
-        AH_ENABLE.store(1, Ordering::Relaxed);
-        IPCOMP_ENABLE.store(0, Ordering::Relaxed);
-        UDPENCAP_ENABLE.store(1, Ordering::Relaxed);
-        UDPENCAP_PORT.store(4500, Ordering::Relaxed);
+        let t = testipsec::setup_held(&g);
         ip_mtudisc.store(1, Ordering::Relaxed);
         FAIL.set(None);
         calls();
         seen();
-        testpf::answer(None);
+        testverdict::answer(None);
         (t, g)
+    }
+
+    /// Path MTU discovery as the administrator has it, for one test: on again when it ends.
+    pub(crate) struct MtuDisc;
+
+    impl MtuDisc {
+        pub(crate) fn set(&self, on: i32) {
+            ip_mtudisc.store(on, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for MtuDisc {
+        fn drop(&mut self) {
+            self.set(1);
+        }
     }
 
     /// An interface of MTU `mtu` with 10.0.2.15/24 and 2001:db8::1/64, and its driver.
@@ -963,15 +987,26 @@ pub(crate) mod testout {
 
     /// A policy of type `ty` for ESP to `gw`, for every packet of `af` sent.
     pub(crate) fn policy(af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
-        policy_of(IPSP_DIRECTION_OUT, af, ty, gw)
+        policy_of(IPSP_DIRECTION_OUT, af, None, ty, gw)
     }
 
     /// As [`policy`], for every packet of `af` received, from `gw`.
     pub(crate) fn policy_in(af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
-        policy_of(IPSP_DIRECTION_IN, af, ty, gw)
+        policy_of(IPSP_DIRECTION_IN, af, None, ty, gw)
     }
 
-    fn policy_of(dir: u8, af: SaFamily, ty: u8, gw: SockaddrUnion) -> PoolArc<IpsecPolicy> {
+    /// A policy of type `ty` for every packet received from the host `src`.
+    pub(crate) fn policy_from(src: SockaddrUnion, ty: u8) -> PoolArc<IpsecPolicy> {
+        policy_of(IPSP_DIRECTION_IN, src.sa_family(), Some(src), ty, src)
+    }
+
+    fn policy_of(
+        dir: u8,
+        af: SaFamily,
+        src: Option<SockaddrUnion>,
+        ty: u8,
+        gw: SockaddrUnion,
+    ) -> PoolArc<IpsecPolicy> {
         let (mut addr, mut mask) = (SockaddrEncap::new(), SockaddrEncap::new());
         for (sen, dir) in [(&mut addr, dir), (&mut mask, 0xff)] {
             sen.set_sen_len(SENT_LEN as u8);
@@ -983,6 +1018,17 @@ pub(crate) mod testout {
                 sen.set_sen_type(SENT_IP6);
                 sen.set_sen_ip6_direction(dir);
             }
+        }
+        match src {
+            Some(src) if af == AF_INET => {
+                addr.set_sen_ip_src(src.sin_addr());
+                mask.set_sen_ip_src(InAddr { s_addr: u32::MAX });
+            }
+            Some(src) => {
+                addr.set_sen_ip6_src(src.sin6_addr());
+                mask.set_sen_ip6_src(In6Addr::new([0xff; 16]));
+            }
+            None => {}
         }
         let n = IpoN {
             ipo_src: SockaddrUnion::new(),
@@ -1171,14 +1217,16 @@ mod tests {
     use hal::mem::pool::PoolArc;
     use sysdefs::net::pfvar::{PF_DROP, PF_TAG_NAME_SIZE};
     use sysdefs::net::route::{RTF_DYNAMIC, RTV_MTU};
-    use sysdefs::netinet::in_::{IPPROTO_IPIP, IPPROTO_IPV6, IPPROTO_TCP};
+    use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPIP, IPPROTO_IPV6, IPPROTO_TCP};
     use sysdefs::netinet::ip_ipsp::{
-        IPSP_DENY, IPSP_DF_OFF, IPSP_IDENTITY_FQDN, IPSP_IPSEC_DONTACQ, SockaddrUnion,
+        IPSP_DENY, IPSP_DF_OFF, IPSP_IDENTITY_FQDN, IPSP_IPSEC_DONTACQ, IPSP_IPSEC_REQUIRE,
+        SockaddrUnion,
     };
+    use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
     use super::testout::{
-        ADDED, bytes, calls, edit, enc, idents, policy, refuse_after, refuse_next, route_add, sa,
-        seen, sending, setup, su6, tag_done, tag_ident, wire, writing,
+        ADDED, MtuDisc, bytes, calls, edit, enc, idents, policy, policy_in, refuse_after,
+        refuse_next, route_add, sa, seen, sending, setup, su6, tag_done, tag_ident, wire, writing,
     };
     use super::*;
     use crate::crypto::xform::{
@@ -1187,28 +1235,33 @@ mod tests {
         enc_xform_3des as TDES, enc_xform_aes as AES, enc_xform_aes_gcm as GCM,
         enc_xform_null as NULL,
     };
-    use crate::net::ipsec_hooks::{IpsecLevel, SpdError};
     use crate::net::mbuf::{
         M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT, MBUFPL, m_copyback, m_copym,
     };
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tagname2tag};
-    use crate::net::pf_hooks::testpf;
     use crate::netinet::ip_ah::AHCOUNTERS;
     use crate::netinet::ip_esp::ESPCOUNTERS;
-    use crate::netinet::ip_input::tests::{cksum, header, packet};
+    use crate::netinet::ip_input::tests::{G, cksum, header, ips, packet};
+    use crate::netinet::ip_input::{ip_forwarding, ip_input_if};
     use crate::netinet::ip_ipcomp::IPCOMPCOUNTERS;
     use crate::netinet::ip_ipip::IPE4;
+    use crate::netinet::ip_ipsp::IpsecLevel;
     use crate::netinet::ip_ipsp::testipsec::su;
     use crate::netinet::ip_ipsp::{
         IPSEC_COUNTERS, IpsecId, IpsecIdsNew, ipsp_ids_insert, ipsp_ids_lookup, puttdb, tdb_bundle,
         tdb_delete, tdb_set_tag,
     };
-    use crate::netinet::ip_output::{ip_output_ipsec_lookup, ip_output_ipsec_send};
+    use crate::netinet::ip_output::{ip_output, ip_output_ipsec_lookup, ip_output_ipsec_send};
+    use crate::netinet::ip_spd::SpdError;
     use crate::netinet::ip_spd::ipsec_delete_policy;
-    use crate::netinet::ip_var::ip_mtudisc;
+    use crate::netinet::ip_var::IpstatCounters;
     use crate::netinet::tcp_var::TCPCOUNTERS;
     use crate::netinet6::in6::tests::a6;
-    use crate::netinet6::ip6_output::{ip6_output_ipsec_lookup, ip6_output_ipsec_send};
+    use crate::netinet6::in6_proto::testsw6;
+    use crate::netinet6::ip6_input::ip6_input_if;
+    use crate::netinet6::ip6_output::{ip6_output, ip6_output_ipsec_lookup, ip6_output_ipsec_send};
+    use crate::netinet6::ip6_var::{IP6_FORWARDING, IP6COUNTERS};
     use crate::testutil::fail_pool;
 
     const INET6: i32 = AF_INET6 as i32;
@@ -2130,6 +2183,7 @@ mod tests {
     type Send = fn(&Tdb, MbufBox, &mut Route, u32, bool, &NetHeld<'_>) -> Result<(), Errno>;
     type Lookup =
         fn(&Mbuf, Option<&IpsecLevel>, &NetHeld<'_>) -> Result<Option<PoolArc<Tdb>>, SpdError>;
+    type Output = fn(MbufBox, &NetHeld<'_>) -> Result<(), Errno>;
 
     /// One family's functions, and the addresses its tests use.
     struct Side {
@@ -2143,6 +2197,9 @@ mod tests {
         hlen: usize,
         send: Send,
         lookup: Lookup,
+        output: Output,
+        /// The counters of the packets not forwarded and forwarded.
+        forwards: fn() -> [u64; 2],
     }
 
     fn inet() -> Side {
@@ -2155,6 +2212,8 @@ mod tests {
             hlen: 20,
             send: ip_output_ipsec_send,
             lookup: |m, sl, net| ip_output_ipsec_lookup(m, 20, sl, 0, net),
+            output: |m, net| ip_output(m, None, None, 0, None, None, 0, net),
+            forwards: || [IpstatCounters::IpsCantforward, IpstatCounters::IpsForward].map(ips),
         }
     }
 
@@ -2168,6 +2227,15 @@ mod tests {
             hlen: 40,
             send: ip6_output_ipsec_send,
             lookup: ip6_output_ipsec_lookup,
+            output: |m, net| ip6_output(m, None, None, 0, None, None, net),
+            forwards: || {
+                let c = IP6COUNTERS.read();
+                [
+                    Ip6statCounters::Ip6sCantforward,
+                    Ip6statCounters::Ip6sForward,
+                ]
+                .map(|i| c[i as usize])
+            },
         }
     }
 
@@ -2193,6 +2261,31 @@ mod tests {
             let m = packet(&b, self.hlen + 20);
             m.m_pkthdr().csum_flags.set(M_TCP_CSUM_OUT);
             m
+        }
+
+        /// A packet for [`Side::far`] from a network that is not ours nor the interface's
+        /// arrives on `ifp`.
+        fn arrives(&self, ifp: &'static Ifnet) {
+            let mut b = bytes(&self.tcp(&self.far, 100, false));
+            if self.af == AF_INET {
+                b[12..16].copy_from_slice(&[192, 168, 7, 7]);
+                b[10..12].fill(0);
+                let sum = cksum(&b[..20]);
+                b[10..12].copy_from_slice(&sum.to_be_bytes());
+            } else {
+                b[8..24].copy_from_slice(&a6("2001:db8:7::7").s6_addr);
+            }
+            let m = packet(&b, self.hlen);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let (mut mp, mut off) = (Some(m), 0);
+            let r = sending(|net| {
+                if self.af == AF_INET {
+                    ip_input_if::<G>(&mut mp, &mut off, IPPROTO_IPIP, 0, ifp, None, net)
+                } else {
+                    ip6_input_if::<G>(&mut mp, &mut off, IPPROTO_IPV6, 0, ifp, None, net)
+                }
+            });
+            assert_eq!((r, mp.is_none()), (IPPROTO_DONE, true));
         }
 
         /// The packet inside what was sent through a tunnel of `testout`'s transform.
@@ -2249,6 +2342,94 @@ mod tests {
         }
     }
 
+    /// The host is a router while this lives.
+    struct Router;
+
+    impl Router {
+        fn new() -> Self {
+            Self::set(1);
+            Self
+        }
+
+        fn set(on: i32) {
+            ip_forwarding.store(on, Ordering::Relaxed);
+            IP6_FORWARDING.store(on, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for Router {
+        fn drop(&mut self) {
+            Self::set(0);
+        }
+    }
+
+    #[test]
+    fn a_forwarded_packet_is_checked_and_then_protected() {
+        for side in sides() {
+            let _g = setup();
+            testsw6::install();
+            let (ifp, d) = wire(1500);
+            enc(0);
+            route_add(&side.far, side.plen, &side.gw);
+            let _router = Router::new();
+            let was = (side.forwards)();
+            let counts = || {
+                let now = (side.forwards)();
+                [now[0] - was[0], now[1] - was[1]]
+            };
+
+            side.arrives(ifp);
+            let clear = d.one();
+            assert_eq!((clear.done.len(), counts()), (0, [0, 1]), "no policy");
+
+            // What comes from there must have been protected.
+            let ipo = policy_in(side.af, IPSP_IPSEC_REQUIRE, side.gw);
+            side.arrives(ifp);
+            assert_eq!((d.take(), counts()), (vec![], [1, 1]), "refused");
+            writing(|w| ipsec_delete_policy(w, &ipo)).expect("in the SPD");
+            side.arrives(ifp);
+            assert_eq!(d.one().bytes, clear.bytes, "the policy is gone");
+
+            // What goes there must be.
+            policy(side.af, IPSP_IPSEC_DONTACQ, side.gw);
+            side.arrives(ifp);
+            assert_eq!(d.take(), vec![], "no SA to go through");
+            let tdb = side.sa(9, &side.gw);
+            writing(|w| puttdb(w, &tdb));
+            side.arrives(ifp);
+            let sent = d.one();
+            assert_eq!(sent.done, [(9, IPPROTO_ESP as u8)]);
+            assert_eq!(side.inner(&sent.bytes), clear.bytes);
+        }
+    }
+
+    #[test]
+    fn what_is_sent_asks_for_its_sa() {
+        for side in sides() {
+            let _g = setup();
+            let (_, d) = wire(1500);
+            enc(0);
+            let send = || {
+                let m = side.tcp(&side.gw, 100, false);
+                assert_eq!(sending(|net| (side.output)(m, net)), Ok(()));
+                d.take()
+            };
+            let clear = send();
+            assert_eq!((clear.len(), clear[0].done.len()), (1, 0), "no policy");
+            policy(side.af, IPSP_IPSEC_DONTACQ, side.gw);
+            assert_eq!(send(), vec![], "dropped without a word");
+            let tdb = side.sa(9, &side.gw);
+            writing(|w| puttdb(w, &tdb));
+            let sent = send();
+            assert_eq!(
+                (sent.len(), &sent[0].done),
+                (1, &vec![(9, IPPROTO_ESP as u8)])
+            );
+            let tcp = &side.inner(&sent[0].bytes)[..];
+            assert_eq!(tcp, &clear[0].bytes[side.hlen..], "transport mode");
+        }
+    }
+
     /// The SAs learnt `mtu`, to be believed for `secs` more.
     fn learns(tdb: &Tdb, mtu: u32, secs: i64) {
         tdb.tdb_mtu.store(mtu, Ordering::Relaxed);
@@ -2288,7 +2469,7 @@ mod tests {
                 let at = side.hlen as i32 + 20;
                 let asked = Rc::new(RefCell::new(Vec::new()));
                 let log = asked.clone();
-                testpf::answer(Some(Box::new(move |af, d, ifp, mut m| {
+                testverdict::answer(Some(Box::new(move |af, d, ifp, mut m| {
                     let on = ifp.if_index.get();
                     log.borrow_mut().push((af, d, on));
                     if on == encif {
@@ -2309,13 +2490,13 @@ mod tests {
                 (PF_DROP, false, Err(Errno::EACCES)),
                 (PF_PASS, false, Ok(())),
             ] {
-                testpf::answer(Some(Box::new(move |_, _, _, m| {
+                testverdict::answer(Some(Box::new(move |_, _, _, m| {
                     (verdict, left.then_some(m))
                 })));
                 assert_eq!(send(false), want);
                 assert!(d.take().is_empty());
             }
-            testpf::answer(None);
+            testverdict::answer(None);
             assert_eq!(MBUFPL.nout(), mbufs, "every packet freed");
             assert_eq!(dropped(&tdb), before, "none of these is counted");
         }
@@ -2329,8 +2510,9 @@ mod tests {
             enc(0);
             route_add(&side.far, side.plen, &side.gw);
             let tdb = side.sa(1, &side.gw);
+            let discovery = MtuDisc;
             for (mtudisc, df) in [(1, true), (1, false), (0, true)] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 let m = side.tcp(&side.far, 101, df);
                 m.m_flags().set(m.flags() | M_BCAST | M_MCAST);
                 let ph = m.m_pkthdr();
@@ -2435,6 +2617,7 @@ mod tests {
 
             // The administrator's switch, IP_DF, the MTU learnt and for how long; whether the
             // packet goes on.
+            let discovery = MtuDisc;
             for (mtudisc, df, mtu, secs, goes) in [
                 (1, true, 0, 60, true),
                 (1, true, mtu, 60, true),
@@ -2443,7 +2626,7 @@ mod tests {
                 (1, false, mtu - 1, 60, side.af == AF_INET),
                 (1, true, mtu - 1, 60, false),
             ] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 learns(&tdb, mtu, secs);
                 inner.tdb_mtu.store(0, Ordering::Relaxed);
                 let mut m = side.tcp(&side.far, 700, df);
@@ -2512,12 +2695,13 @@ mod tests {
 
             // The packet was small enough, but did not go through further on.
             learns(&tdb, 650, 0);
+            let discovery = MtuDisc;
             for (mtudisc, error, want) in [
                 (1, Errno::ENOBUFS, 600),
                 (0, Errno::EMSGSIZE, 600),
                 (1, Errno::EMSGSIZE, 650),
             ] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 refuse_after(0, error);
                 let m = side.tcp(&other, 1000, true);
                 assert_eq!(side.send(&tdb, m, &mut ro), Err(error));
@@ -2718,7 +2902,7 @@ mod tests {
         /// the framework is called.
         struct Host {
             _crypto: MutexGuard<'static, ()>,
-            _g: (MutexGuard<'static, ()>, MutexGuard<'static, ()>),
+            _g: (testipsec::Turn, MutexGuard<'static, ()>),
         }
 
         impl Drop for Host {

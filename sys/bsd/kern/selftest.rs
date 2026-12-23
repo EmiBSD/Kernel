@@ -1618,12 +1618,12 @@ pub fn ping_gateway() {
     use crate::netinet::in_var::InAliasreq;
     use crate::netinet::ip::{Ip, MAXTTL};
     use crate::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY, ICMPCOUNTERS, IcmpPkt};
-    use crate::netinet::ip_output::ip_output;
     use crate::netinet::ip_var::mtod_ip_store;
     use crate::sys::endian::htons;
-    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN};
+    use crate::sys::mbuf::{M_ICMP_CSUM_OUT, MHLEN, unpark};
     use crate::sys::sockio::{SIOCAIFADDR, SIOCSIFFLAGS};
     use crate::sys::systm::{net_lock, net_unlock};
+    use kernel::netinet::ip_output::ip_output;
 
     let Some(ifp) = IFNETLIST
         .0
@@ -1742,7 +1742,16 @@ pub fn ping_gateway() {
     m.m_pkthdr().csum_flags.set(M_ICMP_CSUM_OUT);
 
     net_lock();
-    let error = ip_output(m, None, None, 0, None, None, 0);
+    let error = ip_output(
+        unpark(m),
+        None,
+        None,
+        0,
+        None,
+        None,
+        0,
+        crate::net::if_::net_held("selftest_ping").net(),
+    );
     net_unlock();
     if let Err(e) = error {
         kprintf!(

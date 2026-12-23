@@ -101,11 +101,6 @@
 //! Upstream: sys/netinet/ip_ah.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ah.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_ah.rs` (the headers) and `ip_esp.rs` (the transform) hold the two to the
-//! same packets.
-//!
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
@@ -188,9 +183,7 @@ use sysdefs::netinet::ip::{
     IPOPT_EOL, IPOPT_LSRR, IPOPT_NOP, IPOPT_RA, IPOPT_SECURITY, IPOPT_SSRR, Ip,
 };
 use sysdefs::netinet::ip_ah::{AH_FLENGTH, Ahstat, AhstatCounters};
-use sysdefs::netinet::ip_ipsp::{
-    AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDBF_ESN, TdbCounters, XF_AH,
-};
+use sysdefs::netinet::ip_ipsp::{AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDBF_ESN, XF_AH};
 use sysdefs::netinet::ip6::{IP6OPT_MUTABLE, IP6OPT_PAD1, IPV6_VERSION, Ip6Ext, Ip6Hdr, Ip6Rthdr0};
 use sysdefs::netinet6::in6::{IPV6_RTHDR_TYPE_0, In6Addr, in6_is_scope_embed};
 
@@ -205,15 +198,13 @@ use crate::netinet::ip_esp::{
     ipsec_makespace, ipsec_maxpacket, ipsec_newsession, ipsec_next_seq, ipsec_output_tap,
     ipsec_strip_header, ipsec_unshare, klen,
 };
-use crate::netinet::ip_ipsp::{
-    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes, tdbstat_add,
-};
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes};
 
 /// `M_XDATA`: IPsec data (`malloc.h`).
 const M_XDATA: i32 = 76;
 
 /// `AHS_NCOUNTERS`: the number of AH's counters.
-pub const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;
+pub(crate) const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;
 
 /// AH's header before the authenticator (the C's `rplen`): the next protocol, the length at
 /// [`AH_HL`], two bytes reserved, the SPI and, at [`AH_RPL`], the sequence number.
@@ -231,20 +222,20 @@ const IPOPT_CIPSO: u8 = 0x86;
 const IPOPT_SDMDD: u8 = 0x95;
 
 /// `XF_AH` of `xformsw`: the authentication header.
-pub struct AhXform;
+pub(crate) struct AhXform;
 
 /// `ahcounters`: AH's statistics, per CPU.
-pub static AHCOUNTERS: Counters<AHS_NCOUNTERS> = Counters::new();
+pub(crate) static AHCOUNTERS: Counters<AHS_NCOUNTERS> = Counters::new();
 
 /// `ahstat_inc(c)`.
 #[inline]
-pub fn ahstat_inc(c: AhstatCounters) {
+pub(crate) fn ahstat_inc(c: AhstatCounters) {
     AHCOUNTERS.inc(c as usize);
 }
 
 /// `ahstat_add(c, v)`.
 #[inline]
-pub fn ahstat_add(c: AhstatCounters, v: u64) {
+pub(crate) fn ahstat_add(c: AhstatCounters, v: u64) {
     AHCOUNTERS.add(c as usize, v);
 }
 
@@ -320,7 +311,7 @@ fn ah_zeroize(n: &mut TdbN) -> Result<(), Errno> {
 ///
 /// On an error the packet is gone and `ahs_hdrops` counted: `EINVAL` for headers that are not
 /// well formed, `EMSGSIZE` for a jumbogram, `ENOBUFS` without memory.
-pub fn ah_massage_headers(
+pub(crate) fn ah_massage_headers(
     m: MbufBox,
     af: SaFamily,
     skip: i32,
@@ -614,9 +605,9 @@ fn ah_input(
     }
 
     // Update the counters: the payload's bytes, as the output counts them. The header and the
-    // authenticator are inside the packet, checked above.
+    // authenticator are inside the packet, checked above. The SA's own `tdb_ibytes` has counted
+    // the whole packet already (docs/OPENBSD_BUGS.md row 963).
     let bytes = u64::from((len - skip - AH_HLEN - alen).unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     ahstat_add(AhstatCounters::AhsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes).ok()?;
 
@@ -1285,6 +1276,8 @@ mod tests {
             IpsecCounters, SockaddrUnion, TDB_SEEN_WORDS, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES,
         };
 
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
+
         use super::*;
         use crate::crypto::crypto::{crypto_freesession, crypto_get_driverid, crypto_unregister};
         use crate::crypto::cryptodev::{CRYPTO_ALGORITHM_MAX, CRYPTO_SHA1_HMAC};
@@ -1673,7 +1666,8 @@ mod tests {
                             assert_eq!(moved, want, "{what}");
                             let bytes = |t: &Tdb| t.tdb_cur_bytes.load(Ordering::Relaxed);
                             assert_eq!(bytes(&rx), bytes(&tx), "{what}");
-                            assert_eq!(bytes(&rx), rx.counter(TdbCounters::TdbIbytes));
+                            // The whole packet is `ipsec_common_input`'s to count (row 963).
+                            assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                         }
                         let sum = 1 + 13 + 64 + 700;
                         assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), sum);
@@ -1818,7 +1812,6 @@ mod tests {
                 assert!(receive(&rx, s, chain(&[&arrived])).is_some());
                 assert_eq!(rx.lock().tdb_rpl, 1);
                 assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 9);
-                assert_eq!(rx.counter(TdbCounters::TdbIbytes), 9);
                 let m = chain(&[&arrived]);
                 let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
                 assert!(got.is_none() && moved == [(REPLAY, 1)]);

@@ -75,16 +75,15 @@
 //! [`m_data_add`], [`m_set_data`], [`m_ext_size`] and [`m_ext_buf`].
 //!
 //! ## Deviations
-//! - `struct pf_state_key *` and `struct inpcb *` in `struct pkthdr_pf` are words pf reads
-//!   and writes through the `Pf` bridge (`kernel::net::pf_hooks`, LZ: untyped pointers).
+//! - `struct pf_state_key *` and `struct inpcb *` in `struct pkthdr_pf` are the kernel's
+//!   counted words (`kernel::net::mbuf::PkthdrPf`; LZ: untyped pointers).
 //! - `MGET`, `MGETHDR` and `M_PREPEND` only assign the result of `m_get`, `m_gethdr` and
 //!   `m_prepend` to their argument; Rust callers write the assignment (LZ's).
 //! - A free of an mbuf that is in a link (not parked) is `panic(9)`: the C would leave its
 //!   predecessor pointing at freed memory; the caller takes it off its link first
 //!   ([`m_take_next`]).
-//! - `struct mbuf_queue` stays `bsd`'s here ([`MbufQueue`], LZ's shape over [`MbufList`]):
-//!   `bsd`'s softcs are zero-allocated and `mq_init` sets the queue's mutex level at run
-//!   time, which `hal::sync::mutex::Mutexed` (the kernel's `MbufQueue`) fixes at construction.
+//! - `struct mbuf_queue` is the kernel's alone (`kernel::net::mbuf::MbufQueue`) since N8.7: no
+//!   `bsd` code has a queue left.
 
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
@@ -108,9 +107,6 @@ pub use kernel::net::mbuf::{
     PF_TAG_SYNCOOKIE_RECREATED, PF_TAG_TRANSLATE_LOCALHOST, Pkthdr, PkthdrPf, mbstat_inc,
 };
 
-use crate::kern::uipc_mbuf::{m_clget, m_freem};
-use crate::sys::mutex::Mutex;
-
 /// The `&'static T` of an item `bsd` holds by address: a parked mbuf or tag
 /// (`PoolBox::park`'s pointer), or one inside a chain, a packet list or a tag list whose
 /// owner `bsd`'s caller keeps ([`lend`]: LZ's `&'static Mbuf`, valid until `m_free`).
@@ -128,7 +124,7 @@ pub(crate) fn of_parked<T: Parkable>(p: NonNull<T>) -> &'static T {
     // `Send` but not `Sync` (its cells), and a `&Mbuf` is shared across CPUs as the C hands
     // a packet over: one CPU uses a packet at a time, and the handover is a lock or a queue
     // whose release and acquire order every access of the giver before the taker's
-    // (`mq_mtx`, `sb_mtx`, the interface queues' mutexes, the softnet task's queue). The
+    // (`sb_mtx`, the interface queues' mutexes, the softnet task's queue). The
     // reference is shared; `mut_of`'s `&mut` is the convention's other half.
     unsafe { p.as_ref() }
 }
@@ -139,15 +135,9 @@ pub(crate) fn mut_of(m: &Mbuf) -> &'static mut Mbuf {
     // SAFETY: the C's one-owner convention (LZ's `Cell` writes through `&'static`): `bsd`'s
     // caller owns the packet `m` belongs to (one CPU at a time, as `of_parked` argues),
     // and nothing else uses `m` from this call to the `&mut`'s last use. The
-    // type (`'static`) does not hold a caller to that; each one keeps it, in one of two ways.
-    // An adapter uses the `&mut` within its own body, mostly as the argument of one kernel
-    // function, which has no other reference to `m` and keeps none. The six IPsec transforms
-    // (`ip_esp`, `ip_ah` and `ip_ipcomp`, input and output) put it in a local `CrpData` that
-    // they lend to `ipsec_crypto_invoke` alone, which may run the request more than once
-    // (`EAGAIN`, the session made again): those calls get the TDB, the request and the
-    // `CrpData`, none of which reaches `m` another way, the driver keeps no part of them when
-    // it returns, and the transform uses its own `m` again only after its last use of the
-    // `CrpData`. `m` may be inside a
+    // type (`'static`) does not hold a caller to that; each one keeps it. An adapter uses the
+    // `&mut` within its own body, mostly as the argument of one kernel function, which has no
+    // other reference to `m` and keeps none. `m` may be inside a
     // packet an `MbufList` holds (`tcp_softlro_concat` appends to the last mbuf of a packet
     // still on its list, as the C's `tcp_softlro_concat` does): the list's chain is the
     // elements' `m_nextpkt` links, plus its `head` and `tail`, and no write through
@@ -270,7 +260,7 @@ pub fn m_take_nextpkt(m: &Mbuf) -> Option<&'static Mbuf> {
 /// `struct mbuf_list`: packets linked through `m_nextpkt`, the kernel's list
 /// (`OwnedSlist<MPkt>`) in a cell `bsd`'s callers change through `&MbufList` under the
 /// list's lock, as the C changes its `struct mbuf_list` through a pointer; its length
-/// mirrored in an atomic for the readers that take no lock (`ifiq_len`'s and `mq_len`'s
+/// mirrored in an atomic for the readers that take no lock (`ifiq_len`'s
 /// `READ_ONCE`, LZ's `ml_len: AtomicU32`).
 pub struct MbufList {
     /// The list. Reached only through [`MbufList::change`], under the list's lock.
@@ -281,13 +271,13 @@ pub struct MbufList {
 
 // SAFETY: the only access to `list` is `change`, which builds the one `&mut` to it for one
 // closure and drops it before returning. Its callers are this file's `mbuf_list_first` and
-// `kern/uipc_mbuf.rs`'s `ml_*` and `mq_*` (no other caller exists today),
+// `kern/uipc_mbuf.rs`'s `ml_*` (no other caller exists today),
 // and those are called as the C calls them: under the lock the C names for the list
-// (`mq_mtx` inside the `mq_*`, `sb_mtx`, `ifq_mtx` and `ifiq_mtx` for the interface queues
+// (`sb_mtx`, `ifq_mtx` and `ifiq_mtx` for the interface queues
 // and their disciplines, a pf queue's `ifq_mtx`), or on a list the caller
-// owns alone (a local `MbufList` on its stack: `if_input_process`'s, `tcp_softlro`'s,
-// `mq_purge`'s). So no two CPUs, and no two calls, hold a `&mut` to one list at once; the
-// readers that take no lock (`ml_len`, `ml_empty`, `mq_len`, `ifiq_len`) read `len`, an
+// owns alone (a local `MbufList` on its stack: a driver's receive
+// interrupt's). So no two CPUs, and no two calls, hold a `&mut` to one list at once; the
+// readers that take no lock (`ml_len`, `ml_empty`, `ifiq_len`) read `len`, an
 // atomic, never `list`. The elements are `Send` (the kernel's `Mbuf`), so a list handed
 // between CPUs under its lock is sound.
 unsafe impl Sync for MbufList {}
@@ -357,81 +347,6 @@ impl Iterator for MbufListIter {
     }
 }
 
-/// `struct mbuf_queue`: a locked, bounded `mbuf_list` (LZ's shape: see the module's
-/// deviations).
-pub struct MbufQueue {
-    /// `mq_mtx`.
-    pub mq_mtx: Mutex,
-    /// `mq_list`. Protected by: `mq_mtx`.
-    pub mq_list: MbufList,
-    /// `mq_maxlen`. Written under `mq_mtx`, read with `READ_ONCE`.
-    pub mq_maxlen: AtomicU32,
-    /// `mq_drops`. Written under `mq_mtx`, read with `READ_ONCE`.
-    pub mq_drops: AtomicU32,
-}
-
-impl MbufQueue {
-    /// `MBUF_QUEUE_INITIALIZER(maxlen, ipl)`.
-    pub const fn new(maxlen: u32, ipl: i32) -> Self {
-        Self {
-            mq_mtx: Mutex::new(ipl),
-            mq_list: MbufList::new(),
-            mq_maxlen: AtomicU32::new(maxlen),
-            mq_drops: AtomicU32::new(0),
-        }
-    }
-}
-
-/// `MCLGET(m, how)`: allocates and adds an mbuf cluster to a normal mbuf; the flag `M_EXT` is
-/// set upon success.
-pub fn mclget(m: &'static Mbuf, how: i32) {
-    let _ = m_clget(Some(m), how, MCLBYTES as u32);
-}
-
-/// `MCLGETL(m, how, l)`: as `MCLGET`, for a cluster of at least `l` bytes.
-pub fn mclgetl(m: &'static Mbuf, how: i32, l: u32) -> Option<&'static Mbuf> {
-    m_clget(Some(m), how, l)
-}
-
-/// `m_extreferenced`: whether the cluster is shared with another mbuf; `false` for a plain
-/// mbuf.
-#[inline]
-pub fn m_extreferenced(m: &Mbuf) -> bool {
-    m.ext().is_some_and(Ext::is_shared)
-}
-
-/// `MCLISREFERENCED(m)`.
-#[inline]
-pub fn mclisreferenced(m: &Mbuf) -> bool {
-    m_extreferenced(m)
-}
-
-/// `M_MOVE_HDR(to, from)`: move just `m_pkthdr` from `from` to `to`, remove `M_PKTHDR` and
-/// clean flags/tags for `from`.
-pub fn m_move_hdr(to: &Mbuf, from: &Mbuf) {
-    kernel::net::mbuf::m_move_hdr(mut_of(to), mut_of(from));
-}
-
-/// `M_MOVE_PKTHDR(to, from)`: move mbuf pkthdr from `from` to `to`. `from` must have
-/// `M_PKTHDR` set, and `to` must be empty.
-pub fn m_move_pkthdr(to: &Mbuf, from: &Mbuf) {
-    kernel::net::mbuf::m_move_pkthdr(mut_of(to), mut_of(from));
-}
-
-/// `M_READONLY(m)`: determine if an mbuf's data area is read-only. This is true for
-/// non-cluster external storage and for clusters that are being referenced by more than one
-/// mbuf.
-#[inline]
-pub fn m_readonly(m: &Mbuf) -> bool {
-    m.is_readonly()
-}
-
-/// `m_freemp`: frees the packet `*mp` and clears the caller's pointer.
-pub fn m_freemp(mp: &mut Option<&'static Mbuf>) -> Option<&'static Mbuf> {
-    let m = mp.take();
-    m_freem(m)
-}
-
 /// `ml_len(ml)`: the mirrored length, without the list's lock (`READ_ONCE`).
 #[inline]
 pub fn ml_len(ml: &MbufList) -> u32 {
@@ -456,23 +371,6 @@ pub fn mbuf_list_next(m: &Mbuf) -> Option<&'static Mbuf> {
     m.m_nextpkt().get().map(lend)
 }
 
-/// `mq_len(mq)`: the list's mirrored length, without `mq_mtx` (`READ_ONCE`).
-#[inline]
-pub fn mq_len(mq: &MbufQueue) -> u32 {
-    mq.mq_list.len()
-}
-
-/// `mq_full(mq)`.
-#[inline]
-pub fn mq_full(mq: &MbufQueue) -> bool {
-    mq_len(mq) >= mq.mq_maxlen.load(Ordering::Relaxed)
-}
-
-/// `mq_drops(mq)`.
-#[inline]
-pub fn mq_drops(mq: &MbufQueue) -> u32 {
-    mq.mq_drops.load(Ordering::Relaxed)
-}
 /* </CODE> */
 
 /* <TESTS> */

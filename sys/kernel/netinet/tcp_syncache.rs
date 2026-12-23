@@ -226,12 +226,11 @@ use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::domain::net;
-use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, ipsec};
 use crate::net::mbuf::{
     M_DONTWAIT, M_TCP_CSUM_OUT, MAX_LINKHDR, MCLBYTES, MHLEN, Mbuf, MbufBox, PF_TAG_DIVERTED,
     m_clget, m_gethdr,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf::divert::pf_find_divert;
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_ISCONNECTED};
 use crate::net::socket::{Onq, SoLocked, Socket, soabort, solock_attach, sonewconn, soqremque};
@@ -243,8 +242,8 @@ use crate::netinet::tcp_fsm::{TCPS_LISTEN, TCPS_SYN_RECEIVED};
 use crate::netinet::tcp_input::{tcp_dooptions, tcp_mss, tcp_mss_adv, tcp_mss_update};
 use crate::netinet::tcp_seq::{seq_gt, seq_leq, seq_lt, tcp_rcvseqinit, tcp_sendseqinit};
 use crate::netinet::tcp_subr::{
-    TCP_DO_ECN, TCP_DO_RFC1323, put_hdr, tcp_drop, tcp_free, tcp_respond, tcp_signature,
-    tcp_template,
+    TCP_DO_ECN, TCP_DO_RFC1323, put_hdr, sig_sin, sig_sin6, tcp_drop, tcp_free, tcp_respond,
+    tcp_signature, tcp_signature_tdb, tcp_template,
 };
 use crate::netinet::tcp_timer::{
     TCP_BACKOFF, TCP_KEEPINIT, TCP_MAXRXTSHIFT, TCPT_KEEP, TCPT_REXMT, TCPTV_MIN, TCPTV_REXMTMAX,
@@ -317,7 +316,7 @@ fn sa_family(sa: &SynCacheSa) -> u8 {
 /// `sa_len` of a `union syn_cache_sa`, bounded by the union's size (see the deviations).
 #[inline]
 fn sa_len(sa: &SynCacheSa) -> usize {
-    usize::from(sa[0]).min(SOCKADDR_UNION_LEN)
+    usize::from(sa[0]).min(sa.len())
 }
 
 /// The port of a `sockaddr_in` or `sockaddr_in6` (the same offset), network order.
@@ -955,7 +954,7 @@ pub fn syn_cache_get<G: ProcGlue>(
                     let mut rtableid = i.sc_rtableid;
                     // NPF > 0
                     if m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0 {
-                        let divert = pf().and_then(|p| p.find_divert(&m));
+                        let divert = pf_find_divert(&m);
                         kassert!(divert.is_some());
                         if let Some(d) = divert {
                             rtableid = u32::from(d.rdomain);
@@ -1221,6 +1220,7 @@ pub fn syn_cache_add<G: ProcGlue>(
             oi,
             rtableid,
             now,
+            tp.net,
         ) {
             return Err(m);
         }
@@ -1560,22 +1560,14 @@ fn syn_cache_respond_with<G: ProcGlue>(
     }
 
     if i.sc_fixflags & SCF_SIGNATURE != 0 {
-        // The SA between the addresses the reply carries: two unions zeroed but for their
-        // length, family and address.
-        let mut src = [0u8; SOCKADDR_UNION_LEN];
-        let mut dst = [0u8; SOCKADDR_UNION_LEN];
-        src[..2].copy_from_slice(&i.sc_src[..2]);
-        dst[..2].copy_from_slice(&i.sc_dst[..2]);
-        if af == AF_INET {
-            src[4..8].copy_from_slice(&ip.ip_src.s_addr.to_ne_bytes());
-            dst[4..8].copy_from_slice(&ip.ip_dst.s_addr.to_ne_bytes());
+        // The SA between the addresses the reply carries.
+        let ends = if af == AF_INET {
+            [ip.ip_src, ip.ip_dst].map(sig_sin)
         } else {
-            src[8..24].copy_from_slice(&ip6.ip6_src.s6_addr);
-            dst[8..24].copy_from_slice(&ip6.ip6_dst.s6_addr);
-        }
-        let Some(tdb) =
-            ipsec().and_then(|s| s.tcp_signature_tdb(rtable_l2(i.sc_rtableid), &src, &dst))
-        else {
+            [ip6.ip6_src, ip6.ip6_dst].map(sig_sin6)
+        };
+        let r = net.reader();
+        let Some(tdb) = tcp_signature_tdb(&r, i.sc_rtableid, &ends) else {
             return Err(Errno::EPERM);
         };
 
@@ -1585,10 +1577,17 @@ fn syn_cache_respond_with<G: ProcGlue>(
         o += 2;
 
         let mut sig = [0u8; 16];
-        let ok = tcp_signature(&tdb, i32::from(af), &m, &th, hlen as i32, false, &mut sig);
-        if let Some(s) = ipsec() {
-            s.tdb_unref(tdb);
-        }
+        let ok = tcp_signature(
+            &tdb,
+            i32::from(af),
+            &m,
+            &th,
+            hlen as i32,
+            false,
+            &mut sig,
+            &r,
+        );
+        drop(tdb);
         if !ok {
             return Err(Errno::EINVAL);
         }
@@ -1699,7 +1698,7 @@ mod tests {
 
     /// A `sockaddr_in` of `a`:`port` as the union's bytes.
     fn sa(a: [u8; 4], port: u16) -> SynCacheSa {
-        let mut s = [0u8; SOCKADDR_UNION_LEN];
+        let mut s = [0u8; size_of::<SynCacheSa>()];
         s[0] = 16;
         s[1] = AF_INET;
         s[2..4].copy_from_slice(&port.to_be_bytes());
@@ -1726,7 +1725,7 @@ mod tests {
             syn_cache_hash(&src, &other, &rand)
         );
         // IPv6: the four words of the source address.
-        let mut s6 = [0u8; SOCKADDR_UNION_LEN];
+        let mut s6 = [0u8; size_of::<SynCacheSa>()];
         s6[0] = 28;
         s6[1] = AF_INET6;
         s6[2..4].copy_from_slice(&1234u16.to_be_bytes());
@@ -2082,8 +2081,7 @@ mod tests {
         let th: Tcphdr = pod::at(&p, 20).expect("the TCP header");
         assert_eq!((th.th_off(), th.th_flags), (6, TH_SYN | TH_ACK));
 
-        // A signed entry with no IPsec to give its SA: EPERM, nothing sent (the kernel's
-        // tests register no Ipsec legs, so the EINVAL and tdb_unref path has no double).
+        // A signed entry with no SA to sign with: EPERM, nothing sent.
         let signed = syn_cache_alloc(&inp, || {
             (
                 SynCacheInit {
@@ -2100,7 +2098,31 @@ mod tests {
         });
         assert_eq!(r, Err(Errno::EPERM));
         assert_eq!(d.sent.load(Ordering::Relaxed), sent);
-        drop((sc, bare, signed));
+
+        // With the peer's SAs, the digest of the segment (RFC 2385) under the one from us to
+        // the peer: the pseudo header, the TCP header without its checksum, the key.
+        let sas = testtcp::sig_sas(&_g, testtcp::end4(4, 1), testtcp::end4(4, 2));
+        let r = testtcp::with_lock(&inp, |_, il| {
+            syn_cache_respond(&signed, None, 500, false, &mut il.syn, &il.net)
+        });
+        assert_eq!(r, Ok(()));
+        assert_eq!(d.sent.load(Ordering::Relaxed), sent + 1);
+        assert!(sas.given_back(), "the SA's reference");
+        let p = d.last.lock().expect("the capture").clone();
+        let at = p[40..]
+            .windows(2)
+            .position(|w| w == [TCPOPT_SIGNATURE, TCPOLEN_SIGNATURE])
+            .expect("the option");
+        let mut bytes = [&p[12..20], &[0, 6], &((p.len() - 20) as u16).to_be_bytes()].concat();
+        bytes.extend_from_slice(&p[20..40]);
+        bytes[12 + 16..12 + 18].fill(0);
+        bytes.extend_from_slice(testtcp::SIG_KEY);
+        let mut md5 = ::crypto::hash::md5::Md5Ctx::new();
+        md5.update(&bytes);
+        let mut digest = [0; 16];
+        md5.finalize(&mut digest);
+        assert_eq!(p[42 + at..58 + at], digest);
+        drop((sc, bare, signed, sas));
         testtcp::close(so, inp);
         assert_eq!(entries(), base);
     }

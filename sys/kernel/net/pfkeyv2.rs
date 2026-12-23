@@ -142,8 +142,6 @@
 //! \[s\] the socket's lock. The order is the socket's lock, then `pkp_lk` or `pfkeyv2_mtx`;
 //! the senders take `pkp_lk` with no socket's lock, then each receiver's buffer mutex.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - The sender's mbuf chain, which holds the keys as `sosend` copied them in, is freed with
 //!   `M_ZEROIZE` whatever the request answers, one with `MSG_OOB` too; the C frees it as it is
@@ -229,8 +227,8 @@ use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
 use super::pfkeyv2_sa::{
-    SysctlWalk, net_locked, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush,
-    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_sysctl_walker, pfkeyv2_update,
+    SysctlWalk, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_dump_sadb, pfkeyv2_flush,
+    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_update,
 };
 use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_dump_policies, pfkeyv2_flow};
 use super::rtsock::{curpid, currtable};
@@ -247,7 +245,7 @@ use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
 };
-use crate::netinet::ip_ipsp::{KEY_EVENTS, tdb_walk};
+use crate::netinet::ip_ipsp::KEY_EVENTS;
 use crate::netinet::ip_spd::spd_init;
 use crate::proc::{ProcGlue, suser};
 
@@ -366,7 +364,7 @@ impl<G: ProcGlue> LockedPcb<'_, G> {
 }
 
 /// `struct pkptable` and `pkpcb_pool` of one glue (a member of its `NetTables`).
-pub struct PfkeyTables<G: ProcGlue> {
+pub(crate) struct PfkeyTables<G: ProcGlue> {
     /// `pkpcb_pool`.
     pool: TypedPool<Pkpcb<G>>,
     /// `pkp_lk`: the list's lock.
@@ -408,7 +406,7 @@ pub enum Mode<'k, G: ProcGlue> {
 /// most one extension of each type, lent by the messages they were taken from. It starts as
 /// a request, or as a message of the kernel's own, and a handler clears what the answer must
 /// not carry and takes what it adds.
-pub struct Reply<'a> {
+pub(crate) struct Reply<'a> {
     /// `headers[0]`: the message header; its length is written when the message is sent.
     pub(super) msg: SadbMsg,
     /// `headers[t]`: the whole extension of type `t`.
@@ -465,7 +463,7 @@ impl<'a> Reply<'a> {
 
     /// Whether the message has no extension that an answer of its type may not carry and
     /// every one that it must (`sadb_exts_allowed_out`, `sadb_exts_required_out`).
-    pub fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         let (ty, seen) = (usize::from(self.msg.sadb_msg_type), self.seen());
         SADB_EXTS_ALLOWED_OUT
             .get(ty)
@@ -518,10 +516,10 @@ impl<G: ProcGlue> PfkeyDomain<G> {
 }
 
 /// `pfkeysw[0]`: the raw protocol `PF_KEY_V2`.
-pub struct PfkeyProto<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyProto<G>(core::marker::PhantomData<fn() -> G>);
 
 /// `pfkeyv2_usrreqs`: a `PF_KEY` socket's requests.
-pub struct PfkeyUsrreqs<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyUsrreqs<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfkeyUsrreqs<G> {
     /// `&pfkeyv2_usrreqs`.
@@ -579,7 +577,7 @@ fn pfdatatopacket(data: &[u8]) -> Result<MbufBox, Errno> {
 
 /// `pfkey_init()`: the pools of the control blocks, the policies and the acquires, and
 /// `PF_KEY`'s two upcalls for IPsec (a second call, a test's, keeps them).
-pub fn pfkey_init<G: ProcGlue>() {
+pub(crate) fn pfkey_init<G: ProcGlue>() {
     let _ = tables::<G>()
         .pool
         .init_recorded(IPL_SOFTNET, PR_WAITOK, "pkpcb");
@@ -768,7 +766,7 @@ fn promisc_wrap(buffer: &mut PfkeyBuf, seq: u32) -> Result<MbufBox, Errno> {
 /// `pfkeyv2_sendmessage(headers, mode, so, satype, count, rdomain)`: the message `r` sent to
 /// the sockets of routing domain `rdomain` that `mode` names. `ENOMEM` when the message, or
 /// the copy the promiscuous sockets get, cannot be built.
-pub fn pfkeyv2_sendmessage<G: ProcGlue>(
+pub(crate) fn pfkeyv2_sendmessage<G: ProcGlue>(
     r: &Reply<'_>,
     mode: &Mode<'_, G>,
     rdomain: u32,
@@ -833,14 +831,17 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         });
     }
 
-    // The routing domain an SA or a policy is looked up in: the first one the message names,
-    // else the sender's. Both have to exist.
+    // The routing domain an SA or a policy is of, and is looked up in: that of the first table
+    // the message names, else the sender's. Both tables have to exist, and the first need not be
+    // a domain of its own (docs/OPENBSD_BUGS.md row 966); the second is the one an SA's packets
+    // go on in, whatever its domain.
     let mut rdomain = kp.kcb_rdomain;
     if let Some(r) = request.rdomain() {
         rdomain = r.sadb_x_rdomain_dom1.into();
         if !(rtable_exists(rdomain) && rtable_exists(r.sadb_x_rdomain_dom2.into())) {
             return Err(Errno::EINVAL);
         }
+        rdomain = rtable_l2(rdomain);
     }
 
     let smsg = request.msg();
@@ -857,7 +858,8 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &smsg) {
             // The SAs were the answer.
             Ok(()) => return Ok(()),
-            Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
+            // The C forgets a want of memory here and answers as if nothing had failed
+            // (docs/OPENBSD_BUGS.md row 783).
             Err(e) => Err(e),
         },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
@@ -955,7 +957,7 @@ fn pfkeyv2_promisc<G: ProcGlue>(
 /// `pfkeyv2_acquire` reads both in (`pfkeyv2.c:2163-2168`; `pfkeyv2_expire` wants the number
 /// alone, `:2413`): the number of a message of the kernel's own, and how many sockets are
 /// registered to get it.
-pub fn pfkeyv2_next_seq() -> (u32, u32) {
+pub(crate) fn pfkeyv2_next_seq() -> (u32, u32) {
     let mut c = PFKEYV2.lock();
     let seq = c.seq;
     c.seq = seq.wrapping_add(1);
@@ -968,7 +970,10 @@ pub fn pfkeyv2_next_seq() -> (u32, u32) {
 /// the first (0: any) and `name[2]` the routing table (`ENOENT` for none), else the caller's
 /// own. Without room given the answer is the room it takes; what does not fit is `ENOMEM`, and
 /// `*oldlenp` says how much was written before it, as after any error of the walk.
-pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn pfkeyv2_sysctl<G: ProcGlue>(
+    name: &[i32],
+    req: &mut SysctlReq<'_>,
+) -> Result<(), Errno> {
     if req.newp != 0 {
         return Err(Errno::EPERM);
     }
@@ -994,11 +999,7 @@ pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Res
     let dumped = match op {
         NET_KEY_SADB_DUMP => {
             G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
-            net_locked(|net| {
-                tdb_walk(net, rdomain, |net, tdb, _last| {
-                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
-                })
-            })
+            pfkeyv2_dump_sadb(rdomain, &mut w)
         }
         NET_KEY_SPD_DUMP => pfkeyv2_dump_policies::<G>(rdomain, &mut w),
         _ => return Err(Errno::EINVAL),
@@ -1126,8 +1127,8 @@ impl<G: ProcGlue> Usrreqs<G> for PfkeyUsrreqs<G> {
 
 /// The sockets an earlier test left open (it panicked) off the list and out of the counters:
 /// forgotten, never freed (`testing.md`'s reset rule: they are that test's memory).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfkey_test_reset<G: ProcGlue>() {
+#[cfg(test)]
+pub(crate) fn pfkey_test_reset<G: ProcGlue>() {
     let t = tables::<G>();
     let mut g = t.pkp_lk.write();
     while t.pkp_list.remove_first(&mut g) {}
@@ -1219,7 +1220,8 @@ pub(crate) mod tests {
     /// IPsec's; [`Fix::tagged`] takes the pf tags' turn after the timeouts'.
     pub(crate) struct Fix {
         _tags: Option<MutexGuard<'static, ()>>,
-        _locks: [MutexGuard<'static, ()>; 3],
+        _ipsec: testipsec::Turn,
+        _locks: [MutexGuard<'static, ()>; 2],
         pub(crate) p: &'static Thread<G>,
         held: Held,
     }
@@ -1244,7 +1246,7 @@ pub(crate) mod tests {
             timeout::startup(100, 10_000, 10_000_000);
             let tags = tags();
             let (memory, p) = crate::net::unix::tests::setup();
-            let ipsec = testipsec::setup();
+            let ipsec = testipsec::setup_held(&memory);
             rtable_test_reset();
             crate::net::route::route_init();
             rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
@@ -1257,7 +1259,8 @@ pub(crate) mod tests {
             pfkey_test_reset::<G>();
             Fix {
                 _tags: tags,
-                _locks: [ipsec, memory, wheel],
+                _ipsec: ipsec,
+                _locks: [memory, wheel],
                 p,
                 held: Held::now(),
             }

@@ -56,7 +56,9 @@ $ difftest syscalls pfioc
 # back: limiters, sticky addresses, max-src limits and overload, max-pkt-rate, allow-opts,
 # route-to, reply-to, dup-to, af-to, user and group, modulate and synproxy state, an OS
 # fingerprint (both systems read OpenBSD's pf.os) and log (user). -vv's counters and ids
-# are normalised to N.
+# are normalised to N. -vv's line of the af-to rule is a step of its own: how many addresses
+# of IPv4 its pool knows on vio0 is a bug of OpenBSD's C, fixed here (docs/OPENBSD_BUGS.md, row
+# 952). It counts the line as it is here, so a fix that is lost counts 0 as OpenBSD does.
 ! echo 'set limit states 5000' >/tmp/dr.pf
 ! echo 'state limiter "dtsl" id 1 limit 10' >>/tmp/dr.pf
 ! echo 'source limiter "dtsrc" id 1 entries 10 limit 5' >>/tmp/dr.pf
@@ -81,12 +83,14 @@ $ difftest syscalls pfioc
 ! echo 'block out log (user) proto udp to port 7011' >>/tmp/dr.pf
 $ pfctl -f /tmp/dr.pf; echo rc=$?
 $ pfctl -sr | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
-$[numbers] pfctl -sr -vv | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
+$[numbers] pfctl -sr -vv | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/' | grep -v af-to
+$ pfctl -sr -vv | grep -c 'to 64:ff9b::/96 af-to inet from (vio0:1) round-robin$'
 $ pfctl -sT | sed 's/__automatic_[0-9a-f]*_/__automatic_X_/'
 $[numbers] pfctl -sI -i lo0 -vv | grep -v Cleared
 $ pfctl -so | grep -c .
 $ pfctl -so | sed -n '1,25p'
 $ sysctl net.pflow | sed 's/=.*/=X/'
+$ netstat -s -p pflow
 $[numbers] sysctl kern.pfstatus | sed 's/[0-9a-f]\{16,\}/X/g'
 $ pfctl -x debug; echo rc=$?; pfctl -x err; echo rc=$?
 $ pfctl -sa | grep '^[A-Z][A-Z ]*:' | grep -v '^STATES:'
@@ -319,6 +323,9 @@ $ ifconfig vlan9 destroy; echo rc=$?; pfctl -sr
 $ pfctl -sI -i vlan9 -vv | grep -v -e Cleared -e Packets
 $ ifconfig enc1 destroy; echo rc=$?; pfctl -sr | grep enc1
 $ ifconfig enc1 create; ifconfig enc1 destroy; echo rc=$?
-$ vmstat -m | grep -o '^pf[a-z_]* '
+# pf's pools, in the order they were made in; the kifs' is EmiBSD's alone, so it is counted in
+# a step of its own.
+$ vmstat -m | grep -o '^pf[a-z_]* ' | grep -v pfikif
+$ vmstat -m | grep -c '^pfikif '
 ! pfctl -f /etc/pf.conf
 ! rm -f /tmp/di.pf

@@ -973,7 +973,7 @@ pub fn swcr_init() {
 }
 
 /// The sessions forgotten, never freed (`crypto_test_reset`).
-#[cfg(any(test, feature = "doubles"))]
+#[cfg(test)]
 pub(super) fn swcr_test_reset(w: &mut KernelWitness) {
     core::mem::forget(SWCR.sessions.get_mut(w).take());
 }

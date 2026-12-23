@@ -223,7 +223,7 @@ pub fn pf_syncookies_init() {
 }
 
 /// `pf_syncookies_setmode`: `EINVAL` for a mode there is not.
-pub fn pf_syncookies_setmode(mode: u8) -> Result<(), Errno> {
+pub(crate) fn pf_syncookies_setmode(mode: u8) -> Result<(), Errno> {
     if mode > PF_SYNCOOKIES_MODE_MAX {
         return Err(Errno::EINVAL);
     }
@@ -240,7 +240,7 @@ pub fn pf_syncookies_setmode(mode: u8) -> Result<(), Errno> {
 }
 
 /// `pf_syncookies_setwats`: `EINVAL` for a low water mark above the high one.
-pub fn pf_syncookies_setwats(hiwat: u32, lowat: u32) -> Result<(), Errno> {
+pub(crate) fn pf_syncookies_setwats(hiwat: u32, lowat: u32) -> Result<(), Errno> {
     if lowat > hiwat {
         return Err(Errno::EINVAL);
     }
@@ -250,7 +250,7 @@ pub fn pf_syncookies_setwats(hiwat: u32, lowat: u32) -> Result<(), Errno> {
 }
 
 /// `pf_syncookies_getwats`: the high and the low water mark.
-pub fn pf_syncookies_getwats() -> (u32, u32) {
+pub(crate) fn pf_syncookies_getwats() -> (u32, u32) {
     let st = &PF_SYNCOOKIE_STATUS;
     (
         st.hiwat.load(Ordering::Relaxed),
@@ -260,7 +260,7 @@ pub fn pf_syncookies_getwats() -> (u32, u32) {
 
 /// `pf_synflood_check`: the SYN in `pd` is to be answered with a cookie: always, or while a
 /// flood is on, which this call may find out. Never the SYN pf made again from one.
-pub fn pf_synflood_check(pd: &PfPdesc<'_>) -> bool {
+pub(crate) fn pf_synflood_check(pd: &PfPdesc<'_>) -> bool {
     kassert!(i32::from(pd.proto) == IPPROTO_TCP);
 
     if let Some(m) = &pd.m
@@ -290,7 +290,7 @@ pub fn pf_synflood_check(pd: &PfPdesc<'_>) -> bool {
 
 /// `pf_syncookie_send`: answers the SYN in `pd` with a SYN|ACK whose sequence number is its
 /// cookie.
-pub fn pf_syncookie_send(_w: &PfWrite, pd: &PfPdesc<'_>, reason: &mut u16) {
+pub(crate) fn pf_syncookie_send(_w: &PfWrite, pd: &PfPdesc<'_>, reason: &mut u16) {
     let mssdflt = TCP_MSSDFLT.load(Ordering::Relaxed) as u16;
     let mss = pf_get_mss(pd, mssdflt).max(mssdflt);
     let t = PfTcpSeg {
@@ -430,7 +430,7 @@ fn pf_syncookie_generate(pd: &PfPdesc<'_>, mss: u16) -> u32 {
 
 /// `pf_syncookie_recreate_syn`: the SYN whose cookie the ACK in `pd` carries, as far as the
 /// cookie remembers it; `None`, with `PFRES_MEMORY`, without an mbuf.
-pub fn pf_syncookie_recreate_syn(pd: &PfPdesc<'_>, reason: &mut u16) -> Option<MbufBox> {
+pub(crate) fn pf_syncookie_recreate_syn(pd: &PfPdesc<'_>, reason: &mut u16) -> Option<MbufBox> {
     let (seq, iss) = handshake(pd);
     let cookie = PfSyncookie::of(iss);
     let t = PfTcpSeg {
@@ -457,8 +457,8 @@ pub fn pf_syncookie_recreate_syn(pd: &PfPdesc<'_>, reason: &mut u16) -> Option<M
 
 /// Gives the module the secrets `keys` (their two words), the slot `oddeven` current, for the
 /// tests that need to know them.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_syncookie_test_keys(keys: [[u64; 2]; 2], oddeven: u32) {
+#[cfg(test)]
+pub(crate) fn pf_syncookie_test_keys(keys: [[u64; 2]; 2], oddeven: u32) {
     for (key, [k0, k1]) in PF_SYNCOOKIE_STATUS.key.iter().zip(keys) {
         key.store(SiphashKey { k0, k1 });
     }

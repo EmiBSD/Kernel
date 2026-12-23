@@ -132,7 +132,7 @@
 //! - `TCP_SACK_DEBUG` (not in GENERIC) is the cargo feature `tcp_sack_debug`:
 //!   `tcp_print_holes` and its call in [`tcp_sack_output`]. `TCPDEBUG` is not configured
 //!   (the `SO_DEBUG` trace calls `tcp_trace`, as the C does without it). Configured:
-//!   `TCP_ECN`, `TCP_SIGNATURE` (the SA through IPsec's leg), `NPF` (`pf_mbuf_link_inpcb`,
+//!   `TCP_ECN`, `TCP_SIGNATURE`, `NPF` (`pf_mbuf_link_inpcb`,
 //!   pf's leg), `NSTOEPLITZ` (the flow id). `DIAGNOSTIC` is the feature `diagnostic`.
 //!
 //! ## Redesign
@@ -180,13 +180,11 @@ use sysdefs::netinet::tcp::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_DONTWAIT, M_FLOWID, M_PKTHDR, M_TCP_CSUM_OUT, M_TCP_TSO, MAX_LINKHDR, MAXMCLBYTES, MCLBYTES,
     MHLEN, Mbuf, MbufBox, m_clget, m_gethdr, m_trailingspace,
 };
-use crate::net::pf_hooks::pf;
-use crate::net::rtable::rtable_l2;
+use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::socket::soissending;
 use crate::netinet::in_pcb::{INP_IPV6, Inpcb};
 use crate::netinet::ip_output::ip_output;
@@ -196,7 +194,10 @@ use crate::netinet::tcp_fsm::{TCP_OUTFLAGS, TCPS_ESTABLISHED, tcps_havercvdsyn};
 use crate::netinet::tcp_input::{tcp_mss, tcp_mss_update};
 use crate::netinet::tcp_sack::TCPREXMTTHRESH;
 use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_lt};
-use crate::netinet::tcp_subr::{TCP_DO_ECN, TCP_DO_TSO, put_hdr, tcp_mtudisc, tcp_signature};
+use crate::netinet::tcp_subr::{
+    TCP_DO_ECN, TCP_DO_TSO, put_hdr, sig_sin, sig_sin6, tcp_mtudisc, tcp_signature,
+    tcp_signature_tdb,
+};
 use crate::netinet::tcp_timer::{
     TCP_BACKOFF, TCP_MAXRXTSHIFT, TCPT_DELACK, TCPT_PERSIST, TCPT_REXMT, TCPTV_PERSMAX,
     TCPTV_PERSMIN, tcp_delack_msecs, tcp_timer_arm, tcp_timer_disarm, tcp_timer_isarmed,
@@ -1099,50 +1100,33 @@ fn tcp_output_pass<G: ProcGlue>(
 
     // TCP_SIGNATURE
     if st.has_flags(TF_SIGNATURE) {
-        // The SA between the packet's addresses: two unions zeroed but for their length,
-        // family and address (`af` is 0, AF_INET or AF_INET6: the switch above refused any
-        // other).
-        let mut src = [0u8; SOCKADDR_UNION_LEN];
-        let mut dst = [0u8; SOCKADDR_UNION_LEN];
-        let iphlen = if af == AF_INET6_I32 {
+        // The SA between the packet's addresses (`af` is 0, AF_INET or AF_INET6: the switch
+        // above refused any other).
+        let (ends, iphlen) = if af == AF_INET6_I32 {
             let Some(ip6) = pod::at::<Ip6Hdr>(d, 0) else {
                 kpanic(format_args!("tcp_output: no IPv6 header"));
             };
-            for (u, a) in [
-                (&mut src, ip6.ip6_src.s6_addr),
-                (&mut dst, ip6.ip6_dst.s6_addr),
-            ] {
-                u[0] = 28; // sizeof(struct sockaddr_in6)
-                u[1] = AF_INET6;
-                u[8..24].copy_from_slice(&a);
-            }
-            size_of::<Ip6Hdr>() as i32
+            let ends = [ip6.ip6_src, ip6.ip6_dst].map(sig_sin6);
+            (ends, size_of::<Ip6Hdr>() as i32)
         } else {
             let Some(ip) = pod::at::<Ip>(d, 0) else {
                 kpanic(format_args!("tcp_output: no IP header"));
             };
-            for (u, a) in [(&mut src, ip.ip_src), (&mut dst, ip.ip_dst)] {
-                u[0] = 16; // sizeof(struct sockaddr_in)
-                u[1] = AF_INET;
-                u[4..8].copy_from_slice(&a.s_addr.to_ne_bytes());
-            }
-            size_of::<Ip>() as i32
+            let ends = [ip.ip_src, ip.ip_dst].map(sig_sin);
+            (ends, size_of::<Ip>() as i32)
         };
 
-        // The lookup's reference to the SA, given back by the hold's drop on every way out
-        // of this block (the C's tdb_unref after the digest, or after m_freem on EINVAL).
-        let Some(hold) = ipsec().and_then(|s| {
-            s.tcp_signature_tdb(rtable_l2(inp.inp_rtableid.get()), &src, &dst)
-                .map(|t| TdbHold::new(s, t))
-        }) else {
+        // The lookup's reference to the SA goes with the handle on every way out of this
+        // block (the C's tdb_unref after the digest, or after m_freem on EINVAL).
+        let net = tp.net.reader();
+        let Some(tdb) = tcp_signature_tdb(&net, inp.inp_rtableid.get(), &ends) else {
             drop(m);
             return Pass::Done(Err(Errno::EPERM));
         };
 
         let mut sig = [0u8; MD5_DIGEST_LENGTH];
-        if !tcp_signature(hold.tdb(), af, &m, &th, iphlen, false, &mut sig) {
+        if !tcp_signature(&tdb, af, &m, &th, iphlen, false, &mut sig, &net) {
             drop(m);
-            drop(hold);
             return Pass::Done(Err(Errno::EINVAL));
         }
         let at = hdrlen as usize - optlen + sigoff;
@@ -1150,7 +1134,6 @@ fn tcp_output_pass<G: ProcGlue>(
             kpanic(format_args!("tcp_output: a new header mbuf is read-only"));
         };
         d[at..at + MD5_DIGEST_LENGTH].copy_from_slice(&sig);
-        drop(hold);
     }
 
     // Defer checksumming until later (ip_output() or hardware)
@@ -1268,11 +1251,8 @@ fn tcp_output_pass<G: ProcGlue>(
     // force routing table
     ph.ph_rtableid.set(inp.inp_rtableid.get());
 
-    // NPF: the packet names its pcb (pf's own reference, pf's leg).
-    if let Some(pf) = pf() {
-        let a: &(dyn core::any::Any + Sync) = inp;
-        pf.mbuf_link_inpcb_of(&m, a);
-    }
+    // NPF > 0: the packet names its pcb.
+    pf_mbuf_link_inpcb(&ph.pf, inp);
     // NSTOEPLITZ
     let ph = m.m_pkthdr();
     ph.ph_flowid.set(inp.inp_flowid.get());
@@ -1401,11 +1381,11 @@ mod tests {
     // Host tests of the kernel's `tcp_output`: the segments as the wire sees them (headers,
     // options, payload, the state after them) over a test interface, the SACK hole's
     // retransmission and its list back in the control block, TSO's cut, the persist state,
-    // and the signature: refused without an SA, and with one (`testtcp::SigLegs`, IPsec's
-    // legs with one SA for the test subnet) the digest checked against an independent MD5 of
+    // and the signature: refused without an SA, and with one (`testtcp`'s, for the test's two
+    // addresses) the digest checked against an independent MD5 of
     // the packet. The signature's EINVAL path (`tcp_signature` failing: `m_apply` cannot walk
     // the chain) cannot be reached from `tcp_output`, which builds the chain it signs; the
-    // `TdbHold` gives the SA's reference back on it by construction.
+    // `PoolArc` gives the SA's reference back on it by construction.
 
     use super::*;
     use crate::netinet::tcp_fsm::TCPS_SYN_SENT;
@@ -1798,10 +1778,13 @@ mod tests {
         let (so, inp, d) = estab(b"tout8", 28);
         queue(&so, &pattern(10));
         let before = sent(d);
-        // IPsec's legs present, with no SA between these addresses (the run's other tests
-        // may have registered them already: the same answer).
-        let legs = testtcp::sig_legs();
-        let unrefs = legs.unrefs.load(Ordering::Relaxed);
+        // An SA from us to another host, and one from the peer to us.
+        let sas = testtcp::sig_sas(&_g, testtcp::end4(28, 1), testtcp::end4(28, 3));
+        let _theirs = testtcp::sig_sa(
+            0x1003,
+            [testtcp::end4(28, 2), testtcp::end4(28, 1)],
+            testtcp::SIG_KEY,
+        );
         let (r, nxt) = output(
             &inp,
             |tp| {
@@ -1811,12 +1794,11 @@ mod tests {
             },
             |tp| tp.st.snd_nxt,
         );
-        // gettdbbysrcdst finds none: EPERM before the segment leaves, the state as it was, no
-        // reference taken or given back.
+        // gettdbbysrcdst finds none: EPERM before the segment leaves, the state as it was.
         assert_eq!(r, Err(Errno::EPERM));
         assert_eq!(sent(d), before);
         assert_eq!(nxt, 1000);
-        assert_eq!(legs.unrefs.load(Ordering::Relaxed), unrefs);
+        assert!(sas.given_back());
         testtcp::close(so, inp);
     }
 
@@ -1825,11 +1807,11 @@ mod tests {
         use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET};
         use ::crypto::hash::md5::Md5Ctx;
         let (_g, _p) = testtcp::setup();
-        let legs = testtcp::sig_legs();
+        let sas = testtcp::sig_sas(&_g, testtcp::end4(SIG_NET, 1), testtcp::end4(SIG_NET, 2));
         let (so, inp, d) = estab(b"toutb", SIG_NET);
         let data = pattern(100);
         queue(&so, &data);
-        let (before, unrefs) = (sent(d), legs.unrefs.load(Ordering::Relaxed));
+        let before = sent(d);
         let (r, ()) = output(
             &inp,
             |tp| {
@@ -1840,11 +1822,7 @@ mod tests {
         );
         assert_eq!(r, Ok(()));
         assert_eq!(sent(d), before + 1);
-        assert_eq!(
-            legs.unrefs.load(Ordering::Relaxed),
-            unrefs + 1,
-            "the SA's reference given back once"
-        );
+        assert!(sas.given_back(), "the SA's reference");
         let raw = d.last.lock().expect("the capture").clone();
         let (ip, th, opts, payload) = last(d);
         // The option: kind 19, length 18, the digest, two NOPs; th_off counts it.

@@ -65,9 +65,9 @@
 //!   was not ported) -> [`IPCOUNTERS`], a `hal::sync::percpu::Counters` here beside the enum that
 //!   indexes it (`rtcounters`' shape, `kernel::net::route`): per CPU, as the C's `cpumem`, read
 //!   whole by `net.inet.ip.stats` (`Counters::read`). `ipstat_inc`, `ipstat_add` and
-//!   `ipstat_dec` are `#[inline]`: called per packet from `bsd`'s protocols across the crate
-//!   boundary (N6.3c1's R12). `bsd` reaches all of it under LZ's path through its own
-//!   `sys/netinet/ip_var.rs`, which re-exports it.
+//!   `ipstat_dec` are `#[inline]` (N6.3c1's R12: `bsd`'s protocols called them per packet).
+//!   `bsd` reaches all of it under LZ's path through its own `sys/netinet/ip_var.rs`, which
+//!   re-exports it.
 //! - N6.4a: `ip_mtudisc` and `ipmultipath` (`ip_input.c`'s, `extern` here as in the C's
 //!   header), atomics in LZ's `bsd` `ip_input.rs`, are [`ip_mtudisc`] and [`IPMULTIPATH`] here:
 //!   the kernel's `ip_output` and routes read them (the `Inet` leg `ip_multipath` goes), `bsd`'s

@@ -108,6 +108,18 @@ fn range(
 }
 
 /// The range of the user address space at `uaddr`, `EFAULT` outside it.
+///
+/// Every user copy comes here, so none is made with the net lock held through a witness, or lent:
+/// on the machine a fault on a page of a file would then panic (`uvn_io`).
+fn user_copy(uaddr: usize, len: usize) -> Result<core::ops::Range<usize>, Errno> {
+    assert!(
+        !crate::sync::netlock::held_fast(),
+        "a user copy with the net lock held through a witness, or lent"
+    );
+    user_range(uaddr, len)
+}
+
+/// The range of the user address space at `uaddr`, `EFAULT` outside it.
 fn user_range(uaddr: usize, len: usize) -> Result<core::ops::Range<usize>, Errno> {
     range(USER_BASE, USER_LEN, uaddr, len)
 }
@@ -124,14 +136,14 @@ fn is_foreign(kva: usize) -> bool {
 
 /// `copyin`: `EFAULT` outside the user address space.
 pub(crate) fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
-    let r = user_range(uaddr, kbuf.len())?;
+    let r = user_copy(uaddr, kbuf.len())?;
     kbuf.copy_from_slice(&lock(&USER)[r]);
     Ok(())
 }
 
 /// `copyout`.
 pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
-    let r = user_range(uaddr, kbuf.len())?;
+    let r = user_copy(uaddr, kbuf.len())?;
     lock(&USER)[r].copy_from_slice(kbuf);
     Ok(())
 }
@@ -141,7 +153,7 @@ pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
     if !uaddr.is_multiple_of(4) {
         return Err(Errno::EFAULT);
     }
-    let r = user_range(uaddr, 4)?;
+    let r = user_copy(uaddr, 4)?;
     let mut w = [0u8; 4];
     w.copy_from_slice(&lock(&USER)[r]);
     Ok(u32::from_ne_bytes(w))
@@ -152,7 +164,7 @@ pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
 pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
     let user = lock(&USER);
     for (i, b) in kbuf.iter_mut().enumerate() {
-        let r = user_range(uaddr.wrapping_add(i), 1)?;
+        let r = user_copy(uaddr.wrapping_add(i), 1)?;
         *b = user[r.start];
         if *b == 0 {
             return Ok(i + 1);
@@ -166,7 +178,7 @@ pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
 pub(crate) fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
     let mut user = lock(&USER);
     for (i, &b) in kbuf.iter().enumerate() {
-        let r = user_range(uaddr.wrapping_add(i), 1)?;
+        let r = user_copy(uaddr.wrapping_add(i), 1)?;
         user[r.start] = b;
         if b == 0 {
             return Ok(i + 1);

@@ -142,6 +142,7 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
+    static FAIL_MALLOC: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
     static PLEDGE_REFUSE: Cell<Option<(i32, Errno, u64)>> = const { Cell::new(None) };
     /// The error the test glues' `pledge_recvfd` and `pledge_sendfd` answer.
     static PLEDGE_FD: Cell<Option<Errno>> = const { Cell::new(None) };
@@ -420,6 +421,8 @@ fn pool_recycles() -> bool {
 
 /// Each pool's last high-water mark and whether its cache was asked for, by the pool's name.
 static POOL_KNOBS: Mutex<BTreeMap<&'static str, (u32, bool)>> = Mutex::new(BTreeMap::new());
+/// The names of the pools made, in the order of their first making ([`pools_made`]).
+static POOLS_MADE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 // The registration contract: a fresh block of the pool's size, page-aligned (which covers any
 // item alignment up to a page; `create` refuses more), the caller's alone.
@@ -519,7 +522,7 @@ struct TestMalloc;
 // bytes out counted per thread and type.
 impl Malloc for TestMalloc {
     fn malloc(&self, size: usize, ty: i32, _flags: i32) -> Option<(NonNull<u8>, usize)> {
-        if page_fails() {
+        if malloc_fails(ty) || page_fails() {
             return None;
         }
         let p = pages(size.max(1))?;
@@ -534,6 +537,15 @@ impl Malloc for TestMalloc {
 
     fn free(&self, _ptr: NonNull<u8>, ty: i32, size: usize) {
         MALLOC_OUT.with(|m| *m.borrow_mut().entry(ty).or_insert(0) -= size as i64);
+    }
+}
+
+/// Notes a new pool of the name `wchan`.
+fn pool_made(wchan: &'static str) {
+    lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+    let mut made = lock(&POOLS_MADE);
+    if !made.contains(&wchan) {
+        made.push(wchan);
     }
 }
 
@@ -552,7 +564,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -578,7 +590,7 @@ impl PoolBackend for TestPools {
         if align > TEST_PAGE {
             return None;
         }
-        lock(&POOL_KNOBS).entry(wchan).or_insert((0, false));
+        pool_made(wchan);
         Some(Box::leak(Box::new(TestPool {
             size: size.max(1),
             nout: AtomicU64::new(0),
@@ -1174,6 +1186,23 @@ pub fn fail_pool_after(wchan: &'static str, skip: u32, n: u32) {
     FAIL_POOL.with(|f| f.set((n != 0).then_some((wchan, skip, n))));
 }
 
+/// Makes this thread's next `n` `malloc(9)` blocks of type `ty` fail (`fail_malloc(ty, 0)` clears
+/// it): N8.5g1's counts of a pf state.
+pub fn fail_malloc(ty: i32, n: u32) {
+    FAIL_MALLOC.with(|f| f.set((n != 0).then_some((ty, n))));
+}
+
+/// Whether this block of type `ty` is one [`fail_malloc`] asked to fail (and count it).
+fn malloc_fails(ty: i32) -> bool {
+    FAIL_MALLOC.with(|f| {
+        let left = f.get().filter(|&(of, _)| of == ty);
+        if let Some((_, n)) = left {
+            f.set((n > 1).then_some((ty, n - 1)));
+        }
+        left.is_some()
+    })
+}
+
 /// Whether this item of the pool named `wchan` is one [`fail_pool`] asked to fail (and count
 /// it).
 fn pool_fails(wchan: &str) -> bool {
@@ -1244,6 +1273,12 @@ pub fn pool_requests() -> u64 {
 /// its `cache_init` was asked for; `None` for a pool the double never made.
 pub fn pool_knobs(wchan: &str) -> Option<(u32, bool)> {
     lock(&POOL_KNOBS).get(wchan).copied()
+}
+
+/// The names of the process's pools as they were made, each at its first making: the order
+/// `vmstat -m` has on the machine.
+pub fn pools_made() -> Vec<&'static str> {
+    lock(&POOLS_MADE).clone()
 }
 
 /// Makes this thread see `cold || panicstr` as `cold` says (the sleeps' early return).
@@ -1382,13 +1417,58 @@ pub fn km_map_calls() -> u32 {
 }
 
 /// Serialises the tests that use the page system (`vm::page`, `vm::pmemrange`: one set of
-/// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it.
+/// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it. Taken by [`memory`]
+/// alone.
 pub static MEMORY: Mutex<()> = Mutex::new(());
+
+/// A test panicked while it held [`MEMORY`], since the last [`a_holder_failed`]: one that failed,
+/// or a `should_panic` one.
+static A_HOLDER_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a test panicked while it held [`MEMORY`] since this was last asked: what it did not put
+/// back (pf's states, on trees that lend no way to forget them) is still there. By the holder.
+#[cfg(test)]
+pub(crate) fn a_holder_failed() -> bool {
+    A_HOLDER_FAILED.swap(false, Ordering::Relaxed)
+}
+
+/// [`MEMORY`] for this test; one that holds it already (a pf test, whose fixture takes it before
+/// the network's does) goes on, with a guard of nothing.
+pub fn memory() -> MutexGuard<'static, ()> {
+    // Who took MEMORY last, written before anybody else can ask: while MEMORY is taken, its holder.
+    static HOLDER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+    let me = std::thread::current().id();
+    loop {
+        let mut holder = lock(&HOLDER);
+        match MEMORY.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) if *holder == Some(me) => {
+                return lock(Box::leak(Box::new(Mutex::new(()))));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                // Never by a lock of MEMORY: that would be a holder that HOLDER does not name, and
+                // the one it names, who let go, would go on beside the next.
+                drop(holder);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            Ok(g) => {
+                *holder = Some(me);
+                return g;
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                *holder = Some(me);
+                MEMORY.clear_poison();
+                A_HOLDER_FAILED.store(true, Ordering::Relaxed);
+                return e.into_inner();
+            }
+        }
+    }
+}
 
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
 /// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
 /// [`MEMORY`] by a test that takes both.
-pub fn crypto_serial() -> MutexGuard<'static, ()> {
+#[cfg(test)]
+pub(crate) fn crypto_serial() -> MutexGuard<'static, ()> {
     static CRYPTO: Mutex<()> = Mutex::new(());
     lock(&CRYPTO)
 }
@@ -1446,7 +1526,7 @@ pub fn pmap_boot() -> &'static LegacyLend {
 /// device window too (`device_window_test_reset`), and the page size set, [`MEMORY`] held:
 /// segments may be loaded next.
 pub fn pages_reset() -> MutexGuard<'static, ()> {
-    let guard = lock(&MEMORY);
+    let guard = memory();
     pages_reset_held(&guard);
     guard
 }
@@ -1486,7 +1566,7 @@ pub fn pages_setup(
 /// one segment, no constraint: its frames are memory through the host pmap's identity direct
 /// map, for the tests that write the pages they get (`vm::km`). [`MEMORY`] held.
 pub fn pages_install(bytes: usize) -> MutexGuard<'static, ()> {
-    let guard = lock(&MEMORY);
+    let guard = memory();
     pages_install_held(&guard, bytes);
     guard
 }

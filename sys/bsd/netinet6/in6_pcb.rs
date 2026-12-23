@@ -278,6 +278,7 @@ pub(crate) mod tests {
     use core::ptr;
 
     use super::*;
+    use crate::kern::proc_glue::BsdProcGlue;
     use crate::kern::uipc_mbuf::m_get;
     use crate::kern::uipc_socket::soalloc;
     use crate::kern::uipc_socket::sorele;
@@ -292,9 +293,10 @@ pub(crate) mod tests {
     use crate::sys::endian::htons;
     use crate::sys::mbuf::mtod;
     use crate::sys::mbuf::{M_DONTWAIT, M_WAIT, MT_SONAME};
-    use crate::sys::protosw::{PRC_HOSTDEAD, PRC_MSGSIZE, PRC_UNREACH_PORT};
     use crate::sys::socket::{AF_INET6, SO_BINDANY, SOCK_RAW};
     use crate::sys::socketvar::{SS_NOFDREF, soref};
+    use kernel::net::proto::{PRC_HOSTDEAD, PRC_MSGSIZE, PRC_UNREACH_PORT};
+    use kernel::netinet6::in6_proto::Rip6Protocol;
 
     /// A table of `hashsize` buckets.
     fn table(hashsize: i32) -> &'static Inpcbtable {
@@ -303,20 +305,9 @@ pub(crate) mod tests {
         t
     }
 
-    /// A data-only raw IPv6 row of the inet6 domain for these tests, by their row and not by
-    /// an index of `INET6SW` (N6.6b0); a raw row (`pr_rip`, N6.6b1), its sockets held by a
-    /// witness as every internet socket's.
-    static RAW6_ROW: crate::sys::protosw::Protosw = crate::sys::protosw::Protosw {
-        pr_type: SOCK_RAW as i16,
-        pr_protocol: crate::netinet::in_::IPPROTO_RAW as i16,
-        pr_flags: crate::sys::protosw::PR_ATOMIC | crate::sys::protosw::PR_ADDR,
-        pr_rip: true,
-        ..crate::sys::protosw::Protosw::new(&crate::netinet6::in6_proto::INET6DOMAIN)
-    };
-
     /// An `INP_IPV6` control block of a raw IPv6 socket in `table`.
     fn pcb6(table: &'static Inpcbtable) -> &'static Inpcb {
-        let so = soalloc(&RAW6_ROW, SOCK_RAW, M_WAIT).expect("socket");
+        let so = soalloc(&Rip6Protocol::<BsdProcGlue>::RAW, SOCK_RAW, M_WAIT).expect("socket");
         in_pcballoc(so, table, M_WAIT).expect("in_pcballoc");
         let inp = pcb_of(so);
         assert!(inp.has_flags(INP_IPV6), "in_pcballoc marks PF_INET6 pcbs");
@@ -676,9 +667,9 @@ pub(crate) mod tests {
     fn in6_pcbnotify_reads_a_route_cache_under_its_socket_lock() {
         use crate::kern::uipc_socket::{soclose, socreate};
         use crate::netinet::in_pcb::tests::inet6::{take_sent6, test_if6};
-        use crate::sys::protosw::PRC_REDIRECT_HOST;
         use crate::sys::socket::SOCK_DGRAM;
         use crate::sys::systm::{net_lock_shared, net_unlock_shared};
+        use kernel::net::proto::PRC_REDIRECT_HOST;
 
         let (_g, _t, _p) = setup();
         kernel::netinet::udp_usrreq::udp_init::<crate::kern::proc_glue::BsdProcGlue>();

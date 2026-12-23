@@ -124,14 +124,11 @@
 //! - The table's entries are the kernel's IP, UDP, TCP, raw IP, ICMP, IGMP, divert and the raw
 //!   wildcard ([`IpProtocol`], [`UdpProtocol`] since N6.6b0, [`TcpProtocol`] since N6.6a5,
 //!   [`IcmpProtocol`], [`IgmpProtocol`], [`RipProtocol`] and [`DivertProtocol`] since N6.6b1)
-//!   and `bsd`'s IP-in-IP, IPsec and pfsync rows (`bsd`'s `inetsw[]` rows through the
-//!   `Protocol` bridge impl, their sockets served by the kernel's raw requests: `pr_rip`) in
-//!   the C's order; `bsd` assembles the slice and records it ([`inetsw_set`],
-//!   `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's rows of IP in IP
-//!   and IPsec are written (N8.6c2b: [`EncapProtocol`]) and take their place at N8.7.
-//!   `IPSEC` is configured (AH, ESP and IPComp after IGMP, `bsd`'s), `NPFSYNC` (pfsync's
-//!   entry, `bsd`'s; the kernel's own, [`PfsyncProtocol`], takes its place at N8.7) and `NPF`
-//!   (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
+//!   and IP in IP's, IPsec's ([`EncapProtocol`]) and pfsync's ([`PfsyncProtocol`]) since N8.7,
+//!   in the C's order; `bsd` assembles the slice and records it ([`inetsw_set`],
+//!   `sys/bsd/kern/uipc_domain.rs`).
+//!   `IPSEC` is configured (AH, ESP and IPComp after IGMP), `NPFSYNC` (pfsync's entry) and
+//!   `NPF` (divert's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
 //!   `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and `NETHERIP` are not configured,
 //!   their entries absent as LZ's. `SMALL_KERNEL` is not set: the sysctl handlers are in the
 //!   table.
@@ -651,7 +648,7 @@ impl<G: ProcGlue> Protocol<G> for DivertProtocol<G> {
 }
 
 /// `inetsw[]`'s pfsync(4) entry (`NPFSYNC`): `pfsync_input4`, `rip_ctloutput`, `rip_usrreqs`,
-/// `pfsync_sysctl`. On no table until N8.7 (the module's deviations).
+/// `pfsync_sysctl`.
 pub struct PfsyncProtocol<G: ProcGlue>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfsyncProtocol<G> {
@@ -1050,16 +1047,14 @@ mod tests {
             (SOCK_RAW as i16, 240, PR_ATOMIC | PR_ADDR | PR_MPSYSCTL)
         );
         assert!(pfsync.has_sysctl() && pfsync.has_ctloutput());
-        assert!(pfsync.usrreqs().is_some() && !pfsync.legacy());
+        assert!(pfsync.usrreqs().is_some());
         assert_eq!(pfsync.domain().family(), i32::from(AF_INET));
 
         let dom = &InetDomain::<G>::NEW;
         assert_eq!((dom.family(), dom.name()), (i32::from(AF_INET), "inet"));
         assert_eq!((dom.sasize(), dom.rtoffset(), dom.maxplen()), (16, 4, 32));
         assert_eq!(dom.protocols().len(), SW.len());
-        // ICMP's and IGMP's sockets are raw IP's, the kernel's (N6.6b1): held by a witness.
-        assert!(!ip.legacy());
-        assert!(!icmp.legacy() && !igmp.legacy());
+        // ICMP's and IGMP's sockets are raw IP's, the kernel's (N6.6b1).
         assert!(icmp.usrreqs().is_some() && igmp.usrreqs().is_some());
         assert!(icmp.has_ctloutput() && igmp.has_ctloutput());
         assert_eq!(ip.domain().family(), i32::from(AF_INET));
@@ -1096,7 +1091,7 @@ mod tests {
             let row = (i32::from(pr.ty()), pr.protocol(), pr.flags());
             assert_eq!(row, (SOCK_RAW, number, flags));
             assert_eq!(pr.has_sysctl(), flags == mp, "{number}");
-            assert!(pr.has_ctloutput() && pr.usrreqs().is_some() && !pr.legacy());
+            assert!(pr.has_ctloutput() && pr.usrreqs().is_some());
             assert_eq!(pr.domain().family(), i32::from(AF_INET));
         }
     }

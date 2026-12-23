@@ -91,7 +91,7 @@ use crate::assert::kpanic;
 use crate::net::fq_codel::Fqcodel;
 use crate::net::hfsc::HfscIf;
 use crate::net::if_var::Ifnet;
-use crate::net::ifq::{Discipline, ifq_attach_disc, ifq_attach_priq};
+use crate::net::ifq::{Discipline, ifq_attach, ifq_attach_priq};
 use crate::net::pf::pf_if::{pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf::pfvar::{
     M_PF, PF_QUEUES_ACTIVE, PF_QUEUES_INACTIVE, PfQueueEntries, PfQueuespec,
@@ -113,7 +113,7 @@ fn root_ifp(w: &PfWrite, q: &PfQueuespec) -> Option<&'static Ifnet> {
 
 /// The end of `DIOCADDQUEUE`: `q` is the last queue of the transaction, and counts as a rule on
 /// its interface's kif. `EINVAL` for a root queue where the transaction has one already.
-pub fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), Errno> {
+pub(crate) fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), Errno> {
     let kif = q.kif();
     if q.wire().parent_qid == 0 {
         let there = |o: &PfQueuespec| PoolArc::ptr_eq(o.kif(), kif) && o.wire().parent_qid == 0;
@@ -130,7 +130,7 @@ pub fn pf_queue_insert(w: &mut PfWrite, q: PoolArc<PfQueuespec>) -> Result<(), E
 }
 
 /// `pf_free_queues`: the queues of `from`, one of pf's two lists, are forgotten.
-pub fn pf_free_queues(w: &mut PfWrite, from: &PinList<PfQueueEntries>) {
+pub(crate) fn pf_free_queues(w: &mut PfWrite, from: &PinList<PfQueueEntries>) {
     while let Some(q) = from.first(&**w).and_then(PoolArc::from_ref) {
         from.remove(&mut **w, &q);
         pfi_kif_unref(w, q.kif(), PFI_KIF_REF_RULE);
@@ -140,7 +140,7 @@ pub fn pf_free_queues(w: &mut PfWrite, from: &PinList<PfQueueEntries>) {
 
 /// `pf_remove_queues` (`DIOCSTOP`): the default conditioner back on the interfaces with a root
 /// queue. The kernel lock is held, as for [`pf_create_queues`].
-pub fn pf_remove_queues(w: &PfWrite) {
+pub(crate) fn pf_remove_queues(w: &PfWrite) {
     for ifp in PF_QUEUES_ACTIVE.iter(&**w).filter_map(|q| root_ifp(w, q)) {
         ifq_attach_priq(ifp.if_snd());
     }
@@ -199,7 +199,7 @@ fn pf_ifp2q<'a>(list: &'a mut [PfQueueIf], ifp: &Ifnet) -> Option<&'a mut PfQueu
 /// configured and attached, and the default one on each interface whose root queue is of the
 /// other list alone. On an error nothing was attached. The kernel lock is held: an HFSC
 /// conditioner is freed under it.
-pub fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
+pub(crate) fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
     let roots = || {
         let q = PF_QUEUES_ACTIVE.iter(&**w);
         q.filter_map(|q| root_ifp(w, q).map(|ifp| (q, ifp)))
@@ -233,7 +233,7 @@ pub fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
 
     for qif in list.iter_mut() {
         if let Some(disc) = qif.disc.take() {
-            ifq_attach_disc(qif.ifp.if_snd(), disc.into());
+            ifq_attach(qif.ifp.if_snd(), disc.into());
         }
     }
     Ok(())
@@ -249,7 +249,7 @@ fn swap_queues(w: &mut PfWrite) {
 
 /// `pf_commit_queues` (`DIOCXCOMMIT`): the transaction's queues are the active ones and the old
 /// ones are forgotten. On an error both stay as they were.
-pub fn pf_commit_queues(w: &mut PfWrite) -> Result<(), Errno> {
+pub(crate) fn pf_commit_queues(w: &mut PfWrite) -> Result<(), Errno> {
     swap_queues(w);
     if let Err(e) = pf_create_queues(w) {
         swap_queues(w);

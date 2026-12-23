@@ -71,11 +71,7 @@ Four tiers. Every change lands with the tier it belongs to.
    (`in_ifdetach`, `in6_ifdetach`) and runs SMR's releases (the mbuf pools' `nout`, `rttrash`
    and routing table 0 outlive every test), and registers the TCP tests' glue for the
    softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); in `setup_net`,
-   `pfi_test_reset`, (N8.5h) `pf_state_test_reset` (`bsd`'s `net::pf`: the state list, the id and
-   key trees, the source nodes' tree, the purge's cursor and garbage list and the three counts
-   forgotten: the tests of if_pflow and if_pfsync leave states in an earlier memory, and a later
-   purge walked them and died with the net lock, which hung the next `setup_net`; gone with
-   `bsd`'s pf at N8.7), `bpf_test_reset`, `enc_reset`, the interface lists and (N6.4) the
+   `pfi_test_reset`, `bpf_test_reset`, `enc_test_reset`, the interface lists and (N6.4) the
    kernel's `igmp_test_reset` and `arp_test_reset`, (N6.5b) `nd6_test_reset` (the neighbor
    cache list, the hold total, ND's timeouts) and `dad_test_reset` (the DAD records' lists),
    (N6.5d) `frag6_test_reset` (IPv6 reassembly), `icmp6_test_reset` (the error rate limiter,
@@ -93,8 +89,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.5i) the kernel's `pflog_test_reset` (`kernel::net::if_pflog`: the table of units
    emptied, its softcs' handles never dropped), called by pflog(4)'s tests' `setup`, and
    `pflow_test_reset` (`kernel::net::if_pflow`: the list of interfaces forgotten, its records
-   never retired), called by pflow(4)'s, both under the pf tests' lock and then the network
-   fixture's; pflow's `setup` takes the clock's and the timeout wheel's locks before them
+   never retired), called by pflow(4)'s, both under pf's turn and the network
+   fixture's (one lock since N8.7, `testutil::memory()`); pflow's `setup` takes the clock's and the timeout wheel's locks before them
    (`kernel::time::tc::tests::LOCK`, `kernel::time::timeout::tests::LOCK`); only a test that
    failed leaves an interface to forget: the end of any other destroys its own and asserts
    that their mbufs are back, since `net::mbuf`'s tests read the pools' counts of the whole
@@ -107,79 +103,97 @@ Four tiers. Every change lands with the tier it belongs to.
    not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches;
    (N8.5a) the kernel's `pf_tag_test_reset` (`kernel::net::pf::tag`: the tag and queue-id
    tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
-   tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
+   tests' `setup` under their own lock and, since N8.7 made it `bsd`'s table too, by
+   `setup_net`; (N8.5a) the kernel's `pf_test_reset`
    (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
    never dropped; since N8.5g1 also the state ids started as `DIOCSTART` starts them, since a
    state of id 0 and creator 0 is one that has none yet), called by the state tests' `setup`,
    and by the rules' (`rule_eval`'s `testrules::World`), after `pfvar_priv`'s `testpf::setup`
-   (which makes pf's pools once for the process under the pf tests' lock, `testpf::TURN`: a
+   (which makes pf's pools once for the process under the pf tests' lock, which since N8.7 is
+   `testutil::memory()`: a
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
-   `tree_id` and the state list empty (the setup asserts all three); a test that uses the pf
+   `tree_id` and the state list empty (the setup asserts all three); after a test that panicked
+   while it held `testutil::MEMORY`, one that failed or a `should_panic` one
+   (`testutil::a_holder_failed`, set where the lock is found poisoned), the next
+   `testpf::setup` ends the states that are left, once, so that one failure is not
+   every later pf test's, and says on the run's standard error how many: in a green run that
+   line is a leak to look for (N8.7); a test that uses the pf
    tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
    more than one of these locks takes them in one order, the clock's
-   (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', pf's
-   (`testpf::TURN`), `testutil::MEMORY`, IPsec's (`testipsec::setup`); what pf sent is in the process's send queues and in the test's own
+   (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then
+   `testutil::memory()` (`testutil::MEMORY`, which is pf's turn too and which the thread that
+   holds it may take again: `testpf::setup` and the network fixtures each take it); IPsec has no lock of
+   its own since N8.7 (below); (N8.7) the kernel's `pfi_test_reset` (`kernel::net::pf::pf_if`: the
+   records of interfaces and groups that an earlier test's memory left on the tree forgotten,
+   `all`'s kept and cleared), called by `testpf::setup`, by the
+   interface tests' `fresh` and `ioctl_setup` and by `testinet::setup`; what pf sent is in the process's send queues and in the test's own
    memory, so the test that made it send takes it (`testrules::sent`);
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
-   log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
-   tests' turn, and by `bsd`'s differential tests under `testutil::MEMORY`: (N8.6c2b)
-   `ipsec_diff` of `ipsec_input.rs`, (N8.6d) `pfkey_diff`; a test that also takes a pf tag takes
-   the tags' turn before both (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and
-   then `pf_tag_test_setup`);
+   log emptied), called by `testipsec::setup`, which every IPsec test uses, and by its `Turn`'s
+   drop. Since N8.7 every packet asks the SA tables and the policies, so an IPsec test's turn is
+   the memory's lock, `testutil::MEMORY`, which every fixture that sends or receives a packet
+   holds: a policy of one test never refuses another's packet. `testipsec::setup()` takes that
+   lock for a test with no other fixture; one with a fixture that holds it (`testinet::setup`,
+   `testtcp::setup`, `testudp::setup`, ip_input's) calls `testipsec::setup_held(&guard)` after
+   it; and the `Turn` either gives empties the tables, the policies and the protocols' switches
+   (`net.inet.esp.enable` and its kin) when it is dropped, a failed test's too, before the lock
+   goes. So the order is the clock's, the wheel's, the tags', the memory's (pf's turn too) and, after it,
+   `testutil::crypto_serial`; a test that also takes a pf tag takes the tags' turn before
+   (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and then `pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
-   `testipsec::setup` before `tdb_test_reset` and (N8.6d) by `bsd`'s `pfkey_diff` before and after
-   each test, `pub` under `doubles` for it; ip_spd's tests take the timeouts' lock
+   `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
-   tests assert that the wheel is empty; and (N8.6c2b) by `bsd`'s `ipsec_diff` of
-   `ipsec_input.rs`, whose policies ask for no SA, before and after its own;
+   tests assert that the wheel is empty;
    (N8.6d) a test of IPsec's whole path (PF_KEY's SA and flow, the packet, the answer) takes
    its memory and its locks once (pfkeyv2_spd's `Proc`) and then calls the `fresh()` of the
    fixtures it needs (`kernel::net::if_::tests`, `kernel::net::route::tests`,
    `kernel::netinet::ip_input::tests`), in that order: their `setup()` without the memory and the locks;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
-   called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
-   differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
-   `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
+   called by the fingerprint tests' `setup` under pf's turn; since N8.5c `testpf::setup` also calls
+   `pfi_initialize` (through `pfi_test_reset`), so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
    (N8.5h) the kernel's `pf_ioctl_test_reset` (`kernel::net::pf::ioctl_rule`: the transactions
    of `/dev/pf`'s openers forgotten, what they hold never given back, and their counts zeroed),
    called by the rules' and the device's tests' `setup` under the pf tests' lock; the device's
    (`pf_ioctl.rs`) runs `pfattach`, so it holds the timeouts' lock before that one and its end
    puts back pf's settings, timeouts and limits, which are the process's;
+   (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
+   drawn once for the process, and before it every hash is 0, so every fixture whose records
+   keep a hash (`testpf::setup`, `bsd`'s `setup_net`) draws it first: drawn by another test in
+   the middle of `diff_pfsync`, it put the two copies of one state in two slices;
    (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
    off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
-   `testtable::setup` after `testpf::setup` under `testpf::TURN`;
+   `testtable::setup` after `testpf::setup` under pf's turn;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
-   process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
-   `bsd`'s `ip_esp` and `pfkeyv2` tests, which then hold the kernel lock around `swcr_init` and
-   the transforms, as their real callers do (since N8.3 softraid's tests are the kernel's);
+   process), called under `kernel::testutil::crypto_serial` by the kernel's crypto,
+   softraid, `ip_esp` and `pfkeyv2` tests, which then hold the kernel lock around `swcr_init` and
+   the transforms, as their real callers do;
    (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
    running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
    if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
-   wheel's, pf's and the network fixture's locks, taken in that order (with states or without:
+   wheel's and the memory's locks (pf's turn and the network fixture's), taken in that order (with states or without:
    another test's states would be told to this one's `pfsync0`), and its drop sets
    `PF_STATUS.running` back to 0; pf_test's tests with `defer` (N8.5g2) take
    `if_pfsync::tests::turns` before their own setup and hold its `Deferring`, whose start and
    drop call this reset; the pool `pfdefer` is made once for the process; a test that needs SAs too
    calls `testipsec::clock()` before them (it takes the clock's lock to set the time, once)
-   and `testipsec::setup()` after them;
+   and `testipsec::setup_held` after them;
    (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout
    calls it again;
    (N8.5f) the kernel's `pf_norm_test_reset` (`kernel::net::pf::pf_norm`: the datagrams an
    earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
-   their pools are the process's), called by its tests' `setup` under the pf tests' lock and
-   by `bsd`'s `net::pf_norm` tests that compare the two copies;
+   their pools are the process's), called by its tests' `setup` under the pf tests' lock;
    (N8.6d) the kernel's `pfkey_test_reset` (`kernel::net::pfkeyv2`: the `PF_KEY` sockets a
    test that panicked left open off the list, forgotten, not freed, and the registered and
-   promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new` and
-   by `bsd`'s `pfkey_diff`, both under `testutil::MEMORY`;
+   promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new`
+   under `testutil::MEMORY`;
    (N8.4a) WireGuard's pool of rate limiter entries (`kernel::net::wg_cookie::RATELIMIT_POOL`)
    has no reset: it is made once for the process (`cookie_init`, whose later calls answer
    `EBUSY` and leave it as it is), each entry is owned by its `CookieChecker`, which gives it
@@ -231,7 +245,8 @@ Four tiers. Every change lands with the tier it belongs to.
    stays on `-smp 4` (`smp4`) to stress MP whatever `ncpu` says, with literal 4-CPU
    expectations: `smoke-mp` (mpstress, the kthread ping-pong), the multi-queue network
    smokes (`smoke-vmx`, `smoke-net-mp`, whose `-smp 8` boot stays as is) and
-   `smoke-softraid` (the disk smoke under load). `smoke-up` is the one single-processor boot
+   `smoke-softraid` (the disk smoke under load) and `smoke-pfstress` (pf and IPsec reloaded under
+   load; decision 71). `smoke-up` is the one single-processor boot
    per arch, kept to catch a dependency on a second CPU: since decision 40 it boots that same
    MP kernel with `--smp 1` (no longer a kernel built without the feature), and its
    expectations are the uniprocessor boot's, except any that names the CPU count. New smokes

@@ -49,7 +49,7 @@
 //! them. All of it is under `PF_LOCK`; the three functions of the ioctls take it themselves.
 //!
 //! The C file is also compiled into `tcpdump(8)`: what it has outside `_KERNEL` (its pools
-//! over `malloc`, `getnameinfo`) is userland's. Until N8.7 `bsd`'s file runs.
+//! over `malloc`, `getnameinfo`) is userland's.
 //!
 //! ## Redesign
 //! - The members a lookup compares are one value, [`PfOsfpKey`]: a SYN's, an ioctl's and a
@@ -74,7 +74,8 @@
 //! - The bytes of the header that a `th_off` under 5 leaves out are 0, where the C's array is
 //!   not initialised. No packet shows it: `pf_setup_pdesc` drops such a segment before any
 //!   rule sees it (`docs/OPENBSD_BUGS.md` 680, withdrawn).
-//! - `PFDEBUG` is not configured, so nothing calls [`pf_osfp_validate`], as in the C.
+//! - `PFDEBUG` is not configured, so nothing calls `pf_osfp_validate`, as in the C: it is
+//!   compiled for the tests alone.
 
 use core::fmt;
 
@@ -102,7 +103,9 @@ use sysdefs::netinet::tcp::{
     TCPOPT_TIMESTAMP, TCPOPT_WINDOW, TH_ACK, TH_SYN, Tcphdr,
 };
 
-use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE};
+#[cfg(test)]
+use crate::base::log::LOG_NOTICE;
+use crate::base::log::{LOG_DEBUG, LOG_INFO};
 use crate::base::prf::Str;
 use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_pull_hdr};
 use crate::net::pf::pf_ruleset::dpfprintf;
@@ -127,7 +130,7 @@ const PART_OSES: u8 = 1;
 /// What identifies a fingerprint: the members of `struct pf_os_fingerprint` that come from a
 /// SYN or from the ioctl.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct PfOsfpKey {
+pub(crate) struct PfOsfpKey {
     /// `fp_tcpopts`: the kinds of the TCP options, `PF_OSFP_TCPOPT_BITS` each, the last one
     /// lowest; past 21 options the first ones are shifted out.
     pub fp_tcpopts: PfTcpopts,
@@ -357,6 +360,7 @@ pub struct PfOsFingerprint {
 
 impl PfOsFingerprint {
     /// The names of its first system, for the log lines.
+    #[cfg(test)]
     fn first_names<'a>(&'a self, w: &'a PfWrite) -> [Str<'a>; 3] {
         match self.fp_oses.get(&**w).first() {
             Some(e) => [Str(&e.class_nm), Str(&e.version_nm), Str(&e.subtype_nm)],
@@ -372,7 +376,7 @@ hal::slist_adapter!(
 
 /// The systems a SYN's fingerprint identifies (`&fpresult->fp_oses`), lent under `PF_LOCK`.
 #[derive(Clone, Copy)]
-pub struct PfOsfpEnlist<'a>(&'a OwnedSlist<PfOsfpEntries>);
+pub(crate) struct PfOsfpEnlist<'a>(&'a OwnedSlist<PfOsfpEntries>);
 
 /// `pf_osfp_entry_pl`.
 static PF_OSFP_ENTRY_PL: BoxPool<PfOsfpEntry> = BoxPool::new();
@@ -444,7 +448,10 @@ impl fmt::Display for Tail<'_> {
 /// `pf_osfp_fingerprint`: the systems whose fingerprint the TCP SYN of `pd` matches, its header
 /// read again from the packet, options and all. `None` for any other packet, and for one that
 /// ends before its options do.
-pub fn pf_osfp_fingerprint<'a>(w: &'a PfWrite, pd: &PfPdesc<'_>) -> Option<PfOsfpEnlist<'a>> {
+pub(crate) fn pf_osfp_fingerprint<'a>(
+    w: &'a PfWrite,
+    pd: &PfPdesc<'_>,
+) -> Option<PfOsfpEnlist<'a>> {
     if i32::from(pd.proto) != IPPROTO_TCP {
         return None;
     }
@@ -472,7 +479,7 @@ pub fn pf_osfp_fingerprint<'a>(w: &'a PfWrite, pd: &PfPdesc<'_>) -> Option<PfOsf
 /// packet of `ip` or, without one, of `ip6`; `tcp` is its TCP header, options included
 /// (`th_off << 2` bytes). `None` for a segment that is no plain SYN and for one that matches
 /// no fingerprint.
-pub fn pf_osfp_fingerprint_hdr<'a>(
+fn pf_osfp_fingerprint_hdr<'a>(
     w: &'a PfWrite,
     ip: Option<&Ip>,
     ip6: Option<&Ip6Hdr>,
@@ -518,7 +525,7 @@ pub fn pf_osfp_fingerprint_hdr<'a>(
 
 /// `pf_osfp_match`: whether the packed id `os`, a rule's, is one of the systems of `list`, a
 /// part that is `PF_OSFP_ANY` matching any. Without a list only `PF_OSFP_UNKNOWN` matches.
-pub fn pf_osfp_match(list: Option<PfOsfpEnlist<'_>>, os: PfOsfp) -> bool {
+pub(crate) fn pf_osfp_match(list: Option<PfOsfpEnlist<'_>>, os: PfOsfp) -> bool {
     if os == PF_OSFP_ANY {
         return true;
     }
@@ -550,7 +557,7 @@ pub fn pf_osfp_match(list: Option<PfOsfpEnlist<'_>>, os: PfOsfp) -> bool {
 
 /// `pf_osfp_initialize`: the two pools and the empty list, once (a second call, a test's,
 /// changes nothing). `ENOMEM` when a pool cannot be made.
-pub fn pf_osfp_initialize() -> Result<(), Errno> {
+pub(crate) fn pf_osfp_initialize() -> Result<(), Errno> {
     made(PF_OSFP_ENTRY_PL.init(IPL_NONE, PR_WAITOK, "pfosfpen"))?;
     made(PF_OSFP_PL.init(IPL_NONE, PR_WAITOK, "pfosfp"))?;
     // Refused when it was set before: the list stays.
@@ -560,7 +567,7 @@ pub fn pf_osfp_initialize() -> Result<(), Errno> {
 }
 
 /// `pf_osfp_flush` (`DIOCOSFPFLUSH`): frees every fingerprint, with its systems.
-pub fn pf_osfp_flush() {
+pub(crate) fn pf_osfp_flush() {
     let Some(list) = PF_OSFP.get() else {
         return;
     };
@@ -573,7 +580,7 @@ pub fn pf_osfp_flush() {
 /// `pf_osfp_add` (`DIOCOSFPADD`): the system `fpioc` carries put on its fingerprint, which is
 /// listed last when it is new. `ENAMETOOLONG` for a name without a NUL, `ENOMEM` at a pool's
 /// limit, `EEXIST` when the fingerprint has the system already. May sleep, before the lock.
-pub fn pf_osfp_add(fpioc: &PfOsfpIoctl) -> Result<(), Errno> {
+pub(crate) fn pf_osfp_add(fpioc: &PfOsfpIoctl) -> Result<(), Errno> {
     let os = &fpioc.fp_os;
     for name in [&os.fp_class_nm, &os.fp_version_nm, &os.fp_subtype_nm] {
         if !name.contains(&0) {
@@ -658,7 +665,7 @@ fn pf_osfp_find_exact<'a>(
 /// `pf_osfp_get` (`DIOCOSFPGET`): the system of number `fp_getnum`, counted over every
 /// fingerprint in the list's order, with its fingerprint; `EBUSY` for a number past the last
 /// or below 0. The options and their count stay 0, as in the C (`docs/OPENBSD_BUGS.md`).
-pub fn pf_osfp_get(fpioc: &mut PfOsfpIoctl) -> Result<(), Errno> {
+pub(crate) fn pf_osfp_get(fpioc: &mut PfOsfpIoctl) -> Result<(), Errno> {
     let num = fpioc.fp_getnum;
     *fpioc = PfOsfpIoctl::default();
     let nth = usize::try_from(num).map_err(|_| Errno::EBUSY)?;
@@ -686,7 +693,8 @@ pub fn pf_osfp_get(fpioc: &mut PfOsfpIoctl) -> Result<(), Errno> {
 
 /// `pf_osfp_validate`: the first fingerprint that no SYN reaches, because one listed before
 /// it matches what it would; its line logged. O(n^2), for `PFDEBUG`.
-pub fn pf_osfp_validate(w: &PfWrite) -> Option<&PfOsFingerprint> {
+#[cfg(test)]
+pub(crate) fn pf_osfp_validate(w: &PfWrite) -> Option<&PfOsFingerprint> {
     for f in PF_OSFP.get()?.get(&**w) {
         // A SYN of this fingerprint, with a window that is what the flags make of it.
         let mut find = f.key;
@@ -732,8 +740,8 @@ pub fn pf_osfp_validate(w: &PfWrite) -> Option<&PfOsFingerprint> {
 
 /// The list empty again, its fingerprints forgotten, never given back (`testing.md`'s reset
 /// rule: they are an earlier test's memory).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_osfp_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_osfp_test_reset() {
     if let Some(list) = PF_OSFP.get() {
         core::mem::forget(core::mem::take(list.get_mut(&mut *pf_lock())));
     }

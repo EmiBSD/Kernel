@@ -552,7 +552,7 @@ mod tests {
     /// The user memory's lock, a link (target 2, LUN 1) on bus 3 of the scripted adapter,
     /// and what the adapter saw.
     fn setup() -> (MutexGuard<'static, ()>, LinkRef, Arc<Seen>) {
-        let mem = lock(&testutil::MEMORY);
+        let mem = testutil::memory();
         testutil::install();
         scsi_init();
         let seen = Arc::new(Seen::default());

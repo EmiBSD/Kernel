@@ -835,32 +835,6 @@ impl DetachableRwlock {
         // writing, with `me` the writer word in the lock's word, which the witness releases.
         WriteWitness::new(&self.lock, me)
     }
-
-    /// `rwsleep_nsec(ident, lock, prio, wmesg, nsecs)` of the running process's detached
-    /// holding: queued on `ident`, released, asleep, then taken again detached before the
-    /// sleep's result is returned. `panic(9)` without such a holding.
-    pub fn sleep_detached<I: ?Sized>(
-        &self,
-        ident: *const I,
-        prio: i32,
-        wmesg: &'static str,
-        nsecs: u64,
-    ) -> Result<(), Errno> {
-        let me = rw_self();
-        if self
-            .detached
-            .compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            self.lock
-                .panic(format_args!("sleep when not held detached by this process"));
-        }
-        let r = self
-            .lock
-            .sleep_released(ident, prio, wmesg, nsecs, || self.lock.exit_write(me));
-        self.enter_write_detached();
-        r
-    }
 }
 
 /// A reader-writer lock that owns the `T` it protects (`struct rwlock` with its data).

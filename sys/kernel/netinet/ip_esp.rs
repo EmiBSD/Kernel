@@ -107,11 +107,6 @@
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_esp.rs` hold the two windows, the two strips and the two transforms to
-//! the same results.
-//!
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
@@ -137,8 +132,6 @@
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
-//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, on by default since
-//!   N8.5j (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
@@ -212,7 +205,7 @@ use sysdefs::netinet::ip::IP_MAXPACKET;
 use sysdefs::netinet::ip_esp::{Espstat, EspstatCounters};
 use sysdefs::netinet::ip_ipsp::{
     AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, IpsecCounters, TDB_REPLAYMAX, TDB_REPLAYWASTE,
-    TDB_SEEN_WORDS, TDBF_ESN, TdbCounters, XF_ESP,
+    TDB_SEEN_WORDS, TDBF_ESN, XF_ESP,
 };
 use sysdefs::netinet::ip6::IPV6_MAXPACKET;
 
@@ -238,11 +231,11 @@ use crate::net::mbuf::{
     m_getptr_mut, m_makespace, m_writable,
 };
 use crate::netinet::ip_ipsp::{
-    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes, tdbstat_add,
+    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes,
 };
 
 /// `ESPS_NCOUNTERS`: the number of ESP's counters.
-pub const ESPS_NCOUNTERS: usize = EspstatCounters::EspsNcounters as usize;
+pub(crate) const ESPS_NCOUNTERS: usize = EspstatCounters::EspsNcounters as usize;
 
 /// The ESP header before the IV: the SPI and, at [`ESP_SEQ`], the sequence number.
 const ESP_HLEN: i32 = 8;
@@ -252,7 +245,7 @@ const ESP_SEQ: i32 = 4;
 
 /// Why [`checkreplaywindow`] refuses a sequence number; the C's codes 1, 2 and 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Replay {
+pub(crate) enum Replay {
     /// The number is 0, or the 64-bit counter would wrap (`*_wrap`).
     Wrapped,
     /// Older than the window (`*_replay`).
@@ -275,24 +268,24 @@ impl Replay {
 pub struct EspXform;
 
 /// `espcounters`: ESP's statistics, per CPU.
-pub static ESPCOUNTERS: Counters<ESPS_NCOUNTERS> = Counters::new();
+pub(crate) static ESPCOUNTERS: Counters<ESPS_NCOUNTERS> = Counters::new();
 
 /// `espstat_inc(c)`.
 #[inline]
-pub fn espstat_inc(c: EspstatCounters) {
+pub(crate) fn espstat_inc(c: EspstatCounters) {
     ESPCOUNTERS.inc(c as usize);
 }
 
 /// `espstat_add(c, v)`.
 #[inline]
-pub fn espstat_add(c: EspstatCounters, v: u64) {
+pub(crate) fn espstat_add(c: EspstatCounters, v: u64) {
     ESPCOUNTERS.add(c as usize, v);
 }
 
 /// Runs `crp` over `d`, again whenever the framework moved it to a new session, which is stored
 /// in the SA's `cryptoid` unless that is 0 (an SA being torn down). The caller holds the
 /// kernel lock, as `crypto_invoke` asserts.
-pub fn ipsec_crypto_invoke(
+pub(crate) fn ipsec_crypto_invoke(
     crp: &mut Cryptop,
     d: &mut CrpData<'_>,
     cryptoid: &AtomicU64,
@@ -315,8 +308,8 @@ pub fn ipsec_crypto_invoke(
 /// the SA's mutex: `off` is where the packet has its 32-bit sequence number, which the caller
 /// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
 /// after it with it. pfsync(4) is told of a number taken, with the net lock's witness `net`.
-pub fn ipsec_check_replay(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+pub(crate) fn ipsec_check_replay(
+    net: &NetReader<'_>,
     tdb: &Tdb,
     m: &Mbuf,
     off: i32,
@@ -337,7 +330,6 @@ pub fn ipsec_check_replay(
     )?;
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     if commit {
         crate::net::if_pfsync::pfsync_update_tdb(net, tdb, false);
     }
@@ -350,11 +342,7 @@ pub fn ipsec_check_replay(
 /// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
 /// low half would be 0 again: its numbers are spent. pfsync(4) is told of one taken, with the
 /// net lock's witness `net`.
-pub fn ipsec_next_seq(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
-    tdb: &Tdb,
-    wnd: u8,
-) -> Option<u64> {
+pub(crate) fn ipsec_next_seq(net: &NetReader<'_>, tdb: &Tdb, wnd: u8) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
     if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
@@ -363,7 +351,6 @@ pub fn ipsec_next_seq(
     g.tdb_rpl = seq.wrapping_add(1);
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_update_tdb(net, tdb, true);
     Some(seq)
 }
@@ -372,7 +359,7 @@ pub fn ipsec_next_seq(
 /// `icv`, the one the packet came with: compared in constant time (`timingsafe_bcmp`), whole.
 /// Never for an empty `icv` or one longer than any authenticator. The copy of the one computed
 /// is wiped: for a packet that was forged it is the answer its sender looks for.
-pub fn ipsec_icv_matches(m: &Mbuf, off: i32, icv: &[u8]) -> bool {
+pub(crate) fn ipsec_icv_matches(m: &Mbuf, off: i32, icv: &[u8]) -> bool {
     let mut calc = Wiped([0u8; AH_HMAC_MAX_HASHLEN]);
     match calc.get_mut(..icv.len()) {
         Some(calc) if !calc.is_empty() => {
@@ -386,7 +373,7 @@ pub fn ipsec_icv_matches(m: &Mbuf, off: i32, icv: &[u8]) -> bool {
 /// The packet `m`, about to be encapsulated in place, with no mbuf that is read-only: itself,
 /// or a copy when a cluster of it is shared. `None` when there is no memory for the copy; the
 /// packet is freed then.
-pub fn ipsec_unshare(m: MbufBox) -> Option<MbufBox> {
+pub(crate) fn ipsec_unshare(m: MbufBox) -> Option<MbufBox> {
     let mut next = Some(&*m);
     while let Some(mi) = next {
         if mi.is_readonly() {
@@ -399,14 +386,14 @@ pub fn ipsec_unshare(m: MbufBox) -> Option<MbufBox> {
 
 /// Makes room for `len` bytes at `at` of the packet `m`, which shares no cluster, and lends
 /// them; what they hold is whatever the mbuf held. `None` when there is no mbuf for them.
-pub fn ipsec_makespace(m: &mut Mbuf, at: i32, len: i32) -> Option<&mut [u8]> {
+pub(crate) fn ipsec_makespace(m: &mut Mbuf, at: i32, len: i32) -> Option<&mut [u8]> {
     let (mo, roff) = m_makespace(m, at, len)?;
     let (start, len) = (usize::try_from(roff).ok()?, usize::try_from(len).ok()?);
     mo.data_mut()?.get_mut(start..start + len)
 }
 
 /// The longest packet of the address family `af`; `None` for one IPsec does not have.
-pub fn ipsec_maxpacket(af: SaFamily) -> Option<i32> {
+pub(crate) fn ipsec_maxpacket(af: SaFamily) -> Option<i32> {
     Some(match af {
         AF_INET => IP_MAXPACKET as i32,
         AF_INET6 => IPV6_MAXPACKET as i32,
@@ -418,7 +405,7 @@ pub fn ipsec_maxpacket(af: SaFamily) -> Option<i32> {
 /// interface of the SA's routing domain, and tapped behind a `struct enchdr` with `flags`, the
 /// protection it gets (`M_CONF`, `M_AUTH`) in the byte order each caller's C has (ESP the
 /// host's, AH the network's: `docs/OPENBSD_BUGS.md` row 752).
-pub fn ipsec_output_tap(net: &NetReader<'_>, tdb: &Tdb, m: &Mbuf, flags: u32) {
+pub(crate) fn ipsec_output_tap(net: &NetReader<'_>, tdb: &Tdb, m: &Mbuf, flags: u32) {
     let n = tdb.n.get(net);
     let Some(encif) = enc_getif(net, tdb.tdb_rdomain, n.tdb_tap) else {
         return;
@@ -449,7 +436,7 @@ fn plen(m: &Mbuf) -> i32 {
 ///
 /// `EINVAL` when they are not inside the packet, `ENOBUFS` when the mbuf's cluster is shared
 /// and there is none for a copy; the packet is as it was then, and the caller drops it.
-pub fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errno> {
+pub(crate) fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errno> {
     let plen = plen(m);
     if skip < 0 || hlen < 0 || skip.checked_add(hlen).is_none_or(|end| end > plen) {
         return Err(Errno::EINVAL);
@@ -478,7 +465,7 @@ pub fn ipsec_strip_header(m: &mut Mbuf, skip: i32, hlen: i32) -> Result<(), Errn
 }
 
 /// Makes a crypto(9) session of the algorithms `cri`, under the kernel lock.
-pub fn ipsec_newsession(cri: &[Cryptoini<'_>]) -> Result<u64, Errno> {
+pub(crate) fn ipsec_newsession(cri: &[Cryptoini<'_>]) -> Result<u64, Errno> {
     klock::kernel_lock();
     let sid = crypto_newsession(cri, 0);
     klock::kernel_unlock();
@@ -486,7 +473,7 @@ pub fn ipsec_newsession(cri: &[Cryptoini<'_>]) -> Result<u64, Errno> {
 }
 
 /// Ends the crypto(9) session of an SA, whose id is 0 from then on, under the kernel lock.
-pub fn ipsec_freesession(n: &mut TdbN) -> Result<(), Errno> {
+pub(crate) fn ipsec_freesession(n: &mut TdbN) -> Result<(), Errno> {
     let sid = core::mem::take(n.tdb_cryptoid.get_mut());
     klock::kernel_lock();
     let r = crypto_freesession(sid);
@@ -517,7 +504,7 @@ fn esp_cipher(alg: u8) -> Option<&'static EncXform> {
 
 /// The HMAC PF_KEY names `alg`: AH's authenticators, all of them, and ESP's but for the ones
 /// of its combined modes.
-pub fn ipsec_hmac(alg: u8) -> Option<&'static AuthHash> {
+pub(crate) fn ipsec_hmac(alg: u8) -> Option<&'static AuthHash> {
     Some(match alg {
         SADB_AALG_MD5HMAC => &auth_hash_hmac_md5_96,
         SADB_AALG_SHA1HMAC => &auth_hash_hmac_sha1_96,
@@ -670,7 +657,7 @@ fn esp_auth_desc(tdb: &Tdb, n: &TdbN, h: &AuthHash, len: i32, skip: i32, seqh: u
 
 /// Runs the request `crp`, its descriptors filled, over the packet `m` on the SA's session.
 /// `ipsec_noxform` counts a failure.
-pub fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errno> {
+pub(crate) fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errno> {
     crp.crp_flags = CRYPTO_F_IMBUF;
     crp.crp_sid = n.tdb_cryptoid.load(Ordering::Relaxed);
     let mut d = CrpData {
@@ -682,10 +669,10 @@ pub fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errn
         .inspect_err(|_| ipsecstat_inc(IpsecCounters::IpsecNoxform))
 }
 
-/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime.
+/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime. The
+/// SA's own `tdb_ibytes` has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
 fn esp_account_input(net: &NetReader<'_>, tdb: &Tdb, bytes: i32) -> Result<(), Errno> {
     let bytes = u64::from(bytes.unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     espstat_add(EspstatCounters::EspsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes)
 }
@@ -936,7 +923,7 @@ impl IpsecXform for EspXform {
 /// tail (padding, length and protocol) and the protocol; or the counter of the refusal:
 /// `esps_badilen` when the padding is longer than the payload, `esps_badenc` when its last byte
 /// is not its length, which says that the packet was not decrypted with the right key.
-pub fn esp_trailer(
+pub(crate) fn esp_trailer(
     lastthree: [u8; 3],
     pktlen: i32,
     skip: i32,
@@ -959,7 +946,7 @@ pub fn esp_trailer(
 /// The bytes ESP appends to a payload of `rlen` bytes, so that it fills blocks of `blks`: the
 /// padding, its length and the next protocol, so from 2 to `blks + 1`. `blks` is the cipher's
 /// block size, at least 4.
-pub const fn esp_padding(blks: usize, rlen: usize) -> usize {
+pub(crate) const fn esp_padding(blks: usize, rlen: usize) -> usize {
     (blks - (rlen + 2) % blks) % blks + 2
 }
 
@@ -971,7 +958,7 @@ pub const fn esp_padding(blks: usize, rlen: usize) -> usize {
 /// Answers the high half of the 64-bit number (`seqh`), which with `esn` is not in the packet
 /// and which the authenticator then covers: the check goes before the authentication without
 /// `commit` and after it with it.
-pub fn checkreplaywindow(
+pub(crate) fn checkreplaywindow(
     esn: bool,
     rpl: &mut u64,
     seen: &mut [u32; TDB_SEEN_WORDS],
@@ -1100,7 +1087,8 @@ pub(crate) mod testxform {
     /// which the framework calls a transform.
     pub(crate) struct Turn {
         p: &'static Thread<G>,
-        _turns: [MutexGuard<'static, ()>; 4],
+        _sas: testipsec::Turn,
+        _turns: [MutexGuard<'static, ()>; 3],
     }
 
     impl Drop for Turn {
@@ -1120,7 +1108,7 @@ pub(crate) mod testxform {
         timeout::startup(100, 10_000, 10_000_000);
         let (memory, p) = ioctl_setup();
         bpf_test_reset();
-        let sas = testipsec::setup();
+        let sas = testipsec::setup_held(&memory);
         let crypto = crypto_serial();
         crypto_test_reset();
         klock::kernel_lock();
@@ -1128,7 +1116,8 @@ pub(crate) mod testxform {
         crate::net::mbuf::tests::count_from_here();
         Turn {
             p,
-            _turns: [crypto, sas, memory, wheel],
+            _sas: sas,
+            _turns: [crypto, memory, wheel],
         }
     }
 
@@ -1977,6 +1966,8 @@ mod tests {
         };
 
         use super::testxform::{Slow, chain, counted, enc_tapped, net, setup, shared, su6};
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
+
         use super::*;
         use crate::crypto::crypto::{crypto_get_driverid, crypto_unregister};
         use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_ALGORITHM_MAX};
@@ -2372,7 +2363,8 @@ mod tests {
                     assert_eq!(contents(&got.expect("the sender's")), clear);
                     assert_eq!(moved, [(IBYTES, paylen)]);
                     assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
-                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), paylen);
+                    // The whole packet is `ipsec_common_input`'s to count (row 963).
+                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                     assert_eq!(rx.lock().tdb_rpl, 5);
                     let (got, moved) =
                         counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));

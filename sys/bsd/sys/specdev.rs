@@ -108,6 +108,7 @@ use kernel::fs::fuse::fuse_device::FuseDev;
 use kernel::fs::spec::{self, Devsw};
 use kernel::fs::vops::IoBuf;
 use kernel::net::bpf::BpfDev;
+use kernel::net::pf::pf_ioctl::PfDev;
 use kernel::tty::pty::{PtcDev, PtmDev, PtsDev};
 use kernel::tty::tty_tty::CttyDev;
 
@@ -294,6 +295,8 @@ static FILEDESC_ROW: FiledescDev<BsdProcGlue> = FiledescDev::NEW;
 static BPF_ROW: BpfDev<BsdProcGlue> = BpfDev::NEW;
 /// `/dev/random`, `cdev_random_init(1,random)`.
 static RANDOM_ROW: RandomDev<BsdProcGlue> = RandomDev::NEW;
+/// `/dev/pf`, `cdev_pf_init(NPF,pf)`.
+static PF_ROW: PfDev<BsdProcGlue> = PfDev::NEW;
 /// `/dev/bio`, `cdev_bio_init(NBIO,bio)`.
 static BIO_ROW: BioDev<BsdProcGlue> = BioDev::NEW;
 /// `/dev/fuse0`, `cdev_fuse_init(NFUSE,fuse)`.
@@ -351,6 +354,7 @@ pub fn cdev_role_native(maj: u32) -> &'static dyn CharDevice<BsdProcGlue> {
         67 => &WSKBD_ROW,
         68 => &WSMOUSE_ROW,
         69 => &WSMUX_ROW,
+        73 => &PF_ROW,
         79 => &BIO_ROW,
         81 => &PTM_ROW,
         90 => &DISKMAP_ROW,
@@ -647,6 +651,7 @@ mod tests {
             D_CLONE,
             Kq::Own,
         ),
+        ("cdev_pf_init", "oci", "", DevKind::Other, D_CLONE, Kq::Null),
         ("cdev_random_init", "ocrwi", "", DevKind::Other, 0, Kq::Own),
         ("cdev_bio_init", "oci", "", DevKind::Other, 0, Kq::Null),
         (
@@ -721,6 +726,7 @@ mod tests {
         native::<WskbdDev<BsdProcGlue>>(67, "cdev_mouse_init", "wskbd"),
         native::<WsmouseDev<BsdProcGlue>>(68, "cdev_mouse_init", "wsmouse"),
         native::<WsmuxDev<BsdProcGlue>>(69, "cdev_mouse_init", "wsmux"),
+        native::<PfDev<BsdProcGlue>>(73, "cdev_pf_init", "pf"),
         native::<BioDev<BsdProcGlue>>(79, "cdev_bio_init", "bio"),
         native::<PtmDev<BsdProcGlue>>(81, "cdev_ptm_init", "ptm"),
         native::<DiskmapDev<BsdProcGlue>>(90, "cdev_disk_init", "diskmap"),
@@ -926,6 +932,7 @@ mod tests {
     const EIO: Want = Want::Is(Err(Errno::EIO));
     const EINVAL: Want = Want::Is(Err(Errno::EINVAL));
     const ENOTTY: Want = Want::Is(Err(Errno::ENOTTY));
+    const EACCES: Want = Want::Is(Err(Errno::EACCES));
     const OWN: Want = Want::Own;
 
     /// Every entry conf.h's macro names, by row: the major, the member (`o`pen, `c`lose,
@@ -1067,6 +1074,10 @@ mod tests {
         (69, 'i', 0, OWN),   // 373
         (69, 'k', 0, OWN),   // 561
         (69, 'c', 2, OWN),   // 288
+        // pf (net/pf_ioctl.c): closing a unit nobody opened is 0.
+        (73, 'o', 1, ENXIO),  // 315-316
+        (73, 'i', 0, EACCES), // 2052: no such request without FWRITE
+        (73, 'c', 1, OK),     // 324-343
         // bio (dev/bio.c).
         (79, 'o', 1, OK),    // 77-79
         (79, 'i', 0, ENOTTY), // 124-125

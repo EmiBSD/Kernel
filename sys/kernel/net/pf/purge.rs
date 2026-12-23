@@ -70,8 +70,6 @@
 //!   stopped at, so with one state and `set timeout interval 1` its scan of one state answers 0,
 //!   and `pf_purge_states`, which has one left to scan, runs again at once, for ever
 //!   (`docs/OPENBSD_BUGS.md` 653).
-//! - The calls into pfsync(4) and pflow(4) are behind the features `pfsync` and `pflow`, as the
-//!   C's `NPFSYNC` and `NPFLOW`, both on by default (N8.5i, N8.5j).
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
@@ -143,11 +141,9 @@ pub fn pf_remove_state(w: &mut StWrite<'_>, st: &PfStateRef) {
     pf_unwire_limiters(w.pf_mut(), st);
 
     TREE_ID.remove(&mut **w, st);
-    #[cfg(feature = "pflow")]
     if st.state_flags() & sysdefs::net::pfvar::PFSTATE_PFLOW != 0 {
         crate::net::if_pflow::export_pflow(st);
     }
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_delete_state(st);
     pf_src_tree_remove_state(w.pf(), st);
     // The keys' references of the state: never the last, the caller holds `st`.
@@ -181,7 +177,6 @@ fn reset_proxied(st: &PfState) {
 /// links lock written), and its counts given back: its rules', any of which goes if `st` was
 /// all that kept it, its interface's and its tag's. Its memory goes with its last handle.
 pub fn pf_free_state(w: &mut PfWrite, links: &mut WriteWitness<'_>, st: &PfStateRef) {
-    #[cfg(feature = "pfsync")]
     if crate::net::if_pfsync::pfsync_state_in_use(st) {
         return;
     }
@@ -298,11 +293,11 @@ static PF_PURGE_STATES_LIMIT: AtomicU32 = AtomicU32::new(0);
 pub(super) static PF_PURGE_STATES_TASK: Task = Task::unset();
 
 /// `pf_purge_states_to`: the purge's every second, which `DIOCSTART` starts.
-pub static PF_PURGE_STATES_TO: Timeout = Timeout::new(pf_purge_states_tick, ptr::null_mut());
+pub(crate) static PF_PURGE_STATES_TO: Timeout = Timeout::new(pf_purge_states_tick, ptr::null_mut());
 
 /// The purge's task, made ready for `G`'s threads (`pf_purge_states_task`'s
 /// `TASK_INITIALIZER`), before pf is first enabled.
-pub fn pf_purge_init<G: ProcGlue>() {
+pub(crate) fn pf_purge_init<G: ProcGlue>() {
     PF_PURGE_STATES_TASK.set(pf_purge_states::<G>, ptr::null_mut());
 }
 
@@ -351,11 +346,11 @@ fn again_in_a_second() {
 
 /// `pf_purge_to`: the end of the time between two runs of [`PF_PURGE_TASK`]. `DIOCSTART`
 /// starts it.
-pub static PF_PURGE_TO: Timeout = Timeout::new(pf_purge_tick, ptr::null_mut());
+pub(crate) static PF_PURGE_TO: Timeout = Timeout::new(pf_purge_tick, ptr::null_mut());
 
 /// `pf_purge_task`: the purge of what is not a state, which a shorter interval brings forward
 /// (`DIOCXCOMMIT`).
-pub static PF_PURGE_TASK: Task = Task::new(pf_purge, ptr::null_mut());
+pub(crate) static PF_PURGE_TASK: Task = Task::new(pf_purge, ptr::null_mut());
 
 /// `pf_purge_tick`.
 fn pf_purge_tick(_null: *mut c_void) {
@@ -487,16 +482,20 @@ pub(crate) mod teststate {
         pf_remove_state(&mut pf.state_write(), st);
     }
 
-    /// Ends every state of the list.
-    pub(crate) fn end_all() {
-        for st in listed() {
+    /// Ends every state of the list; how many there were.
+    pub(crate) fn end_all() -> usize {
+        let left = listed();
+        for st in &left {
             let mut links = PF_STATE_LIST_RWL.write();
             let mut pf = pf_lock();
             let mut w = pf.state_write();
-            pf_remove_state(&mut w, &st);
-            pf_free_state(w.pf_mut(), &mut links, &st);
+            pf_remove_state(&mut w, st);
+            pf_free_state(w.pf_mut(), &mut links, st);
         }
+        let n = left.len();
+        drop(left);
         none();
+        n
     }
 }
 /* </CODE> */
@@ -650,6 +649,21 @@ mod tests {
         assert_eq!(count(FCNT_STATE_REMOVALS), rem + 2);
         drop(rules);
         assert_eq!(nouts(), nout);
+    }
+
+    /// The states of a test that fails end with the next one's setup, and are not its failure.
+    #[test]
+    fn a_failed_test_leaves_its_states_to_no_other() {
+        let failed = std::thread::spawn(|| {
+            let _t = setup();
+            let kif = testpf::TreeKif::new("em0");
+            let st = state(&kif, &testpf::rule(), None, &[], 100);
+            insert(&st, key(1), key(2)).unwrap();
+            panic!("a test that fails, as this one is asked to");
+        });
+        assert!(failed.join().is_err());
+        let _t = setup();
+        none();
     }
 
     /// The rules a state holds go with it when they are on no ruleset any more: its rule, its

@@ -86,9 +86,8 @@
 //! Upstream: sys/net/if_pflog.c @ 3ce1f3f79392, sys/net/if_pflog.h @ 3ce1f3f79392
 //! LZ: sys/net/if_pflog.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
-//! `pflogattach` and its pf's `PFLOG_PACKET`s are this module's callers then. The header a
-//! listener reads (`struct pfloghdr`, `PFLOG_HDRLEN`) is `sysdefs::net::if_pflog`'s.
+//! The header a listener reads (`struct pfloghdr`, `PFLOG_HDRLEN`) is
+//! `sysdefs::net::if_pflog`'s.
 //!
 //! ## Deviations
 //! - A destroyed interface's softc is not freed (the C frees it, if_pflog.c:134): the interface
@@ -158,7 +157,7 @@ const PFLOGMTU: u32 = (32768 + MHLEN + MLEN) as u32;
 const PFLOG_UNITS: usize = u8::MAX as usize + 1;
 
 /// `struct pflog_softc`: one pflog interface, its own driver.
-pub struct Pflog {
+pub(crate) struct Pflog {
     /// `sc_if`.
     sc_if: Ifnet,
     /// `sc_unit`.
@@ -429,8 +428,8 @@ pub fn pflog_packet<G: ProcGlue>(
 
 /// The pflog interfaces forgotten: they live in an earlier test's memory (`testing.md`, the
 /// test resets).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pflog_test_reset() {
+#[cfg(test)]
+pub(crate) fn pflog_test_reset() {
     net_locked(|net| *PFLOG_IFS.get_mut(&mut net.writer()) = [None; PFLOG_UNITS]);
 }
 /* </CODE> */
@@ -504,10 +503,8 @@ pub(crate) mod tests {
 
     /// `pflog0` with somebody who listens, for a test that holds the turns that [`setup`] takes;
     /// both go with it.
-    #[cfg(feature = "pflog")]
     pub(crate) struct Log(Option<Listener>);
 
-    #[cfg(feature = "pflog")]
     impl Log {
         pub(crate) fn new(p: &'static Thread<G>) -> Self {
             reset();
@@ -521,7 +518,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "pflog")]
     impl Drop for Log {
         fn drop(&mut self) {
             self.0 = None;

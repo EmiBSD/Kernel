@@ -102,7 +102,7 @@
 //!
 //!   | member | type | all zero is |
 //!   |---|---|---|
-//!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp`, `if_pf_kif` | `PtrWord` | NULL (an `AtomicPtr`) |
+//!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp` | `PtrWord` | NULL (an `AtomicPtr`) |
 //!   | `if_nd` | [`NdIfinfoCell`](crate::netinet6::nd6::NdIfinfoCell) | `nd6_ifattach` not run (two atomics) |
 //!   | `if_bpf` | [`BpfTap`](crate::net::bpf::BpfTap) (`hal::sync::smr::SmrArcWord`) | no tap (an `AtomicPtr`: `hal::sync::smr`'s `an_all_zero_counted_word_is_null`) |
 //!   | `if_xname`, `if_description` | [`AtomicBytes`] | the empty string |
@@ -146,7 +146,7 @@
 //!   metric); the family is the arm, so `ifatoia`'s cast is a match and no record links to
 //!   itself. `ifaref` is a clone, `ifafree` a drop: the handles' count is `ifa_refcnt`
 //!   (D-5). The three addresses are read through the handle ([`IfaddrRef::ifa_addr`]): the
-//!   family record's own words, or a linked address's `SaLink`.
+//!   family record's own words, or, for enc(4)'s, its interface's link name.
 //! - `if_addrlist` (a `TAILQ` of the records, `[N]`) -> [`IfaList`] in [`IfRt`]: a chain of
 //!   handles in net cells (`hal::sync::rwlock::Guarded::new_net`), the head's and each record's
 //!   `ia_list`, read under a `hal::sync::netlock::NetReader` and changed under the `NetWriter`
@@ -168,8 +168,8 @@
 //!   **T3** the predecessor that [`IfaList::insert_tail`] and [`IfaList::remove`] open
 //!   through a clone (a reference `get` lends cannot be held while `get_mut` borrows the
 //!   witness); **T4** a counted record handed to `bsd`'s legacy code (`bsd`'s
-//!   `ifa_ifwithaddr`, `ifa_ifwithdstaddr` and `ifaof_ifpforaddr` wrappers, enc(4)'s
-//!   `enc_getifa` through the `Ipsec` leg), until those callers move (N6.6, N8). Each is
+//!   `ifa_ifwithaddr`, `ifa_ifwithdstaddr` and `ifaof_ifpforaddr` wrappers), until those
+//!   callers move (N8), and enc(4)'s, which `enc_getifa` hands to the route's request. Each is
 //!   dropped before the function that took it returns, and a clone that may be a linked
 //!   (enc(4)) address before the net lock holding it was taken under ends: enc(4)'s destroy
 //!   checks that address's count once the lock is free (`refcnt_rele` after `if_detach`), so
@@ -237,7 +237,7 @@ use core::sync::atomic::{
 };
 
 use hal::cpu::intr::IPL_NET;
-use hal::ds::link::{Link, PtrWord, SaBytes, SaLink, SaWords};
+use hal::ds::link::{Link, PtrWord, SaBytes, SaWords};
 use hal::ds::list::ListEntry;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{MArc, MArray, MBox};
@@ -833,11 +833,10 @@ pub struct IfRt {
     pub(crate) iqs: OnceStatic<MArray<MBox<Ifiqueue>>>,
     /// \[N\] `if_addrlist`: list of addresses per if ([`Ifnet::if_addrlist`]).
     pub(crate) if_addrlist: IfaList,
-    /// \[N\] `if_pf_kif` for the kernel's pf: a handle of the interface's kif, put here by
-    /// pf's attach and taken by its detach, a net cell since every packet reads it under the
-    /// net lock alone ([`Ifnet::pf_kif`]). Empty until N8.7, whose switch deletes
-    /// [`Ifnet::if_pf_kif`] (`docs/SCAFFOLDING.md`).
-    pub(crate) if_pf_kif_n: Guarded<Option<PfiKifRef>>,
+    /// \[N\] `if_pf_kif`: pf interface abstraction, a handle of the interface's kif, put here
+    /// by pf's attach and taken by its detach, a net cell since every packet reads it under the
+    /// net lock alone ([`Ifnet::pf_kif`]).
+    pub(crate) if_pf_kif: Guarded<Option<PfiKifRef>>,
     /// `if_maddrlock`: keeps [`IfRt::if_maddrlist()`] and the `[m]` members of its records, taken
     /// through its witnesses (`rw_enter_write` is [`hal::sync::rwlock::RawRwlock::write`], the
     /// witness's drop `rw_exit_write`); the functions the C calls holding it take the
@@ -901,8 +900,6 @@ pub struct Ifnet {
     pub if_mcast: PtrWord<core::ffi::c_void>,
     /// `if_mcast6`: used by IPv6 multicast code (`struct mif6 *`, not configured).
     pub if_mcast6: PtrWord<core::ffi::c_void>,
-    /// `if_pf_kif`: pf interface abstraction (pf's word).
-    pub if_pf_kif: PtrWord<u8>,
     /// `if_carp` (`if_carp_ptr.carp_s`): carp if list (used by `IFT_ETHER`), its first
     /// pointer.
     pub if_carp: PtrWord<core::ffi::c_void>,
@@ -1001,7 +998,6 @@ impl Ifnet {
             if_bpf: crate::net::bpf::BpfTap::new(),
             if_mcast: PtrWord::new(),
             if_mcast6: PtrWord::new(),
-            if_pf_kif: PtrWord::new(),
             if_carp: PtrWord::new(),
             if_carpdevidx: AtomicCell::new(),
             if_index: AtomicCell::new(),
@@ -1085,11 +1081,10 @@ impl Ifnet {
     }
 
     /// `ifp->if_pf_kif`: the interface's kif, for as long as the reader of the net cells is
-    /// out; `None` while pf does not know the interface (and until N8.7,
-    /// [`IfRt::if_pf_kif_n`]). `panic(9)` before attach.
+    /// out; `None` while pf does not know the interface. `panic(9)` before attach.
     #[inline]
     pub fn pf_kif<'a>(&'a self, nr: &'a NetReader<'_>) -> Option<&'a PfiKif> {
-        self.rt().if_pf_kif_n.get(nr).as_deref()
+        self.rt().if_pf_kif.get(nr).as_deref()
     }
 
     /// `&ifp->if_maddrlist`: the interface's multicast records (in [`IfRt`], keyed to its
@@ -1235,22 +1230,15 @@ impl Default for Ifaddr {
 /// address (`sc_ifa`), embedded in its zeroed softc, whose memory the softc owns. Its
 /// references are counted in `ifa_refcnt`: the softc's own (`refcnt_init`) and one per
 /// [`LinkedIfa`]; `enc_clone_destroy` frees the softc only after its own release was the
-/// last (`panic(9)` otherwise), so no handle outlives it. Its addresses are `SaLink`s to
-/// `bsd`'s storage, published with the `SaToken`; the kernel's enc(4) links none, and its
-/// `ifa_addr` is its interface's link-level name, as the C's points at `if_sadl`. Never on
-/// an interface's list (enc(4)'s is not, if_enc.c:103-106). Valid all zero: every member is
-/// a `hal` link, a count or an atomic.
+/// last (`panic(9)` otherwise), so no handle outlives it. Its `ifa_addr` is its
+/// interface's link-level name, as the C's points at `if_sadl`; it has no other address.
+/// Never on an interface's list (enc(4)'s is not, if_enc.c:103-106). Valid all zero: every
+/// member is a `hal` link, a count or an atomic.
 pub struct IfaddrLinked {
     /// The generic part.
     pub ifa: Ifaddr,
     /// `ifa_refcnt`: the owner's reference and the handles'.
     pub ifa_refcnt: Refcnt,
-    /// `ifa_addr`: address of interface.
-    pub ifa_addr: SaLink,
-    /// `ifa_dstaddr`: other end of p-to-p link (`ifa_broadaddr`: broadcast address).
-    pub ifa_dstaddr: SaLink,
-    /// `ifa_netmask`: used to determine subnet.
-    pub ifa_netmask: SaLink,
 }
 
 impl IfaddrLinked {
@@ -1260,22 +1248,16 @@ impl IfaddrLinked {
         Self {
             ifa: Ifaddr::new(),
             ifa_refcnt: Refcnt::new(),
-            ifa_addr: SaLink::new(),
-            ifa_dstaddr: SaLink::new(),
-            ifa_netmask: SaLink::new(),
         }
     }
 
-    /// `ifa_addr`: the storage its owner linked, or, with none, what enc(4)'s points at
-    /// (`sdltosa(ifp->if_sadl)`, if_enc.c:105): its interface's link-level name, `None` while
-    /// there is neither.
-    fn addr(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
-        self.ifa_addr.read(net).or_else(|| {
-            let sadl = self.ifa.ifa_ifp.get()?.sadl();
-            let words = SaWords::new();
-            words.set::<SockaddrDl>(sadl.as_deref()?);
-            Some(words.read(size_of::<SockaddrDl>()))
-        })
+    /// `ifa_addr`, what enc(4)'s points at (`sdltosa(ifp->if_sadl)`, if_enc.c:105): its
+    /// interface's link-level name, `None` while there is none.
+    fn addr(&self) -> Option<SaBytes> {
+        let sadl = self.ifa.ifa_ifp.get()?.sadl();
+        let words = SaWords::new();
+        words.set::<SockaddrDl>(sadl.as_deref()?);
+        Some(words.read(size_of::<SockaddrDl>()))
     }
 }
 
@@ -1365,14 +1347,14 @@ impl IfaddrRef {
     }
 
     /// `ifa->ifa_addr`: a copy of the address (`sa_len` bytes cut at its storage), `None`
-    /// where the C's pointer is NULL. A family record's is its own words; a linked address's
-    /// is read under the net lock `net` proves.
+    /// where the C's pointer is NULL, for a holder of the net lock, as the C's readers
+    /// (`NET_ASSERT_LOCKED()`).
     #[inline]
-    pub fn ifa_addr(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
+    pub fn ifa_addr(&self, _net: &NetHeld<'_>) -> Option<SaBytes> {
         match self {
             IfaddrRef::In(ia) => Some(ia.ia_addr.read()),
             IfaddrRef::In6(ia6) => Some(ia6.ia_addr.read()),
-            IfaddrRef::Linked(l) => l.0.addr(net),
+            IfaddrRef::Linked(l) => l.0.addr(),
         }
     }
 
@@ -1380,11 +1362,11 @@ impl IfaddrRef {
     /// address's always (its `ia_dstaddr`), an IPv6 address's only on a point-to-point or
     /// loopback interface (`in6_update_ifa`'s NULL elsewhere).
     #[inline]
-    pub fn ifa_dstaddr(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
+    pub fn ifa_dstaddr(&self, _net: &NetHeld<'_>) -> Option<SaBytes> {
         match self {
             IfaddrRef::In(ia) => Some(ia.ia_dstaddr.read()),
             IfaddrRef::In6(ia6) => ia6.ia_dstaddr_linked.then(|| ia6.ia_dstaddr.read()),
-            IfaddrRef::Linked(l) => l.0.ifa_dstaddr.read(net),
+            IfaddrRef::Linked(_) => None,
         }
     }
 
@@ -1396,11 +1378,11 @@ impl IfaddrRef {
 
     /// `ifa->ifa_netmask`, as [`IfaddrRef::ifa_addr`].
     #[inline]
-    pub fn ifa_netmask(&self, net: &NetHeld<'_>) -> Option<SaBytes> {
+    pub fn ifa_netmask(&self, _net: &NetHeld<'_>) -> Option<SaBytes> {
         match self {
             IfaddrRef::In(ia) => Some(ia.ia_sockmask.read()),
             IfaddrRef::In6(ia6) => Some(ia6.ia_prefixmask.read()),
-            IfaddrRef::Linked(l) => l.0.ifa_netmask.read(net),
+            IfaddrRef::Linked(_) => None,
         }
     }
 
@@ -1730,12 +1712,9 @@ pub struct IfgGroup {
     pub ifg_group: [u8; IFNAMSIZ],
     /// \[N\] `ifg_refcnt`: the members, the creator's one counted until the first joins.
     pub(crate) ifg_refcnt: AtomicU32,
-    /// `ifg_pf_kif`: pf's kif of the group (pf's word).
-    pub ifg_pf_kif: PtrWord<u8>,
-    /// `ifg_pf_kif` for the kernel's pf: a handle of the group's kif, under `PF_LOCK` (no
-    /// packet reads it, as one reads its interface's, [`IfRt::if_pf_kif_n`]). Empty until
-    /// N8.7, which leaves it alone here.
-    pub ifg_pf_kif_n: ArcSlot<PfiKif>,
+    /// `ifg_pf_kif`: a handle of the group's kif, under `PF_LOCK` (no packet reads it, as one
+    /// reads its interface's, [`IfRt::if_pf_kif`]).
+    pub ifg_pf_kif: ArcSlot<PfiKif>,
     /// `ifg_carp_demoted`.
     pub ifg_carp_demoted: AtomicCell<i32>,
     /// \[N\] `ifg_members`: the member interfaces, a snapshot replaced whole by each change.
@@ -1856,17 +1835,6 @@ pub fn if_rxr_inuse(r: &IfRxring) -> u32 {
 pub fn if_rxr_cwm(r: &IfRxring) -> u32 {
     r.rxr_cwm
 }
-
-/// `hal`'s one `SaToken`, for the kernel's tests (whose binary has no `bsd` to take it at
-/// boot): they publish their interface addresses as `bsd`'s protocols do.
-#[cfg(test)]
-pub(crate) fn sa_test_token() -> &'static hal::ds::link::SaToken {
-    static TOKEN: std::sync::OnceLock<&'static hal::ds::link::SaToken> = std::sync::OnceLock::new();
-    TOKEN.get_or_init(|| match hal::ds::link::SaToken::take() {
-        Some(t) => t,
-        None => panic!("the SaToken was taken outside sa_test_token"),
-    })
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1938,7 +1906,8 @@ mod tests {
     }
 
     /// An address its owner embeds (enc(4)'s): counted by its own `ifa_refcnt` (the owner's
-    /// reference and one per handle), its address read through its link under the net lock.
+    /// reference and one per handle); on no interface it has no address (if_enc's tests read
+    /// enc(4)'s).
     #[test]
     fn a_linked_address_is_counted_by_its_own_refcnt() {
         let ifa: &'static IfaddrLinked =
@@ -1951,18 +1920,10 @@ mod tests {
         drop(c);
         assert_eq!(l.count(), 2);
         assert!(l.is(&ifa.ifa));
-        let sdl: &'static core::cell::Cell<[u8; 8]> =
-            std::boxed::Box::leak(std::boxed::Box::new(core::cell::Cell::new([
-                8, 18, 1, 0, 0, 0, 0, 0,
-            ])));
-        ifa.ifa_addr.set(sa_test_token(), Some(sdl));
         {
             let w = hal::sync::netlock::NETLOCK.read();
             let net = NetHeld::of(&w).expect("the net lock's witness");
-            assert_eq!(
-                l.ifa_addr(&net).map(|b| (b.family(), b.len())),
-                Some((18, 8))
-            );
+            assert!(l.ifa_addr(&net).is_none());
             assert!(l.ifa_netmask(&net).is_none() && l.ifa_dstaddr(&net).is_none());
         }
         drop(l);
@@ -1990,8 +1951,7 @@ mod tests {
         assert!(ifp.if_link.get().is_none());
         assert!(!hal::ds::list::List::<IfnetList>::is_linked(&ifp));
         let ifa = IfaddrLinked::new();
-        assert!(ifa.ifa_addr.is_none() && ifa.ifa_dstaddr.is_none());
-        assert!(ifa.ifa_netmask.is_none() && ifa.ifa.ifa_ifp.get().is_none());
+        assert!(ifa.ifa.ifa_ifp.get().is_none());
         // The owner's one reference (`refcnt_init`, enc_clone_create's), no flags.
         assert_eq!((ifa.ifa.ifa_flags.get(), ifa.ifa_refcnt.read()), (0, 1));
     }

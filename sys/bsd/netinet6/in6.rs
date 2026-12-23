@@ -146,17 +146,12 @@
 //! Upstream: sys/netinet6/in6.c @ 3ce1f3f79392
 //!
 //! ## Deviations
-//! - `satosin6`, `satosin6_const`, `sin6tosa` and `sin6tosa_const` are pointer casts
-//!   (`docs/C_TO_RUST.md`) for `bsd`'s raw socket addresses (`in6_nam2sin6`'s adapter went
-//!   with its last callers, raw IPv6 and divert, at N6.6b1: the kernel's is
-//!   `kernel::netinet6::in6::in6_nam2sin6`).
-//! - `in6_control` has the `pru_control` signature (`sys/protosw.rs`): the socket's
-//!   `SS_PRIV` and the kernel copy of the request, handed whole to the kernel's `in6_control`
-//!   (ND's two requests included since N6.5b; `bsd`'s tests call the kernel's `in6_ioctl` over
-//!   the request's bytes).
-//! - `in6_addmulti` and `in6_delmulti` keep LZ's arguments, the net lock's proof made through
-//!   the `SaToken` (their callers hold it: the MLD tests of `netinet6/mld6.rs`); the record is
-//!   the kernel's counted handle (N6.5e: the membership's, answered and taken back). The socket
+//! - `sin6tosa` is a pointer cast (`docs/C_TO_RUST.md`) for the raw socket addresses of the
+//!   tests. `in6_control` is the kernel's alone (the tests call its `in6_ioctl` over the
+//!   request's bytes).
+//! - `in6_addmulti` keeps LZ's arguments, the net lock's proof made through the `SaToken`
+//!   (its callers hold it: the MLD tests of `netinet6/mld6.rs`); the record is the kernel's
+//!   counted handle (N6.5e: the membership's). The socket
 //!   options' `in6_joingroup` and `in6_leavegroup` are the kernel's since N6.5c
 //!   (`kernel::netinet6::ip6_output`, over `In6Memberships`).
 
@@ -165,7 +160,6 @@ use crate::net::if_var::Ifnet;
 use crate::netinet6::in6_var::In6Multi;
 use crate::sys::errno::Errno;
 use crate::sys::socket::Sockaddr;
-use crate::sys::socketvar::{SS_PRIV, Socket};
 use hal::mem::malloc::MArc;
 
 pub use kernel::netinet6::in6::{
@@ -175,36 +169,9 @@ pub use kernel::netinet6::in6::{
 pub use kernel::netinet6::in6_var::ifatoia6;
 pub use sysdefs::netinet6::in6::*;
 
-/// `satosin6(sa)`: a generic `sockaddr` seen as a `sockaddr_in6`.
-pub const fn satosin6(sa: *mut Sockaddr) -> *mut SockaddrIn6 {
-    sa.cast()
-}
-
-/// `satosin6_const(sa)`: a generic `sockaddr` seen as a `sockaddr_in6`, read-only.
-pub const fn satosin6_const(sa: *const Sockaddr) -> *const SockaddrIn6 {
-    sa.cast()
-}
-
 /// `sin6tosa(sin6)`: a `sockaddr_in6` seen as a generic `sockaddr`.
 pub const fn sin6tosa(sin6: *mut SockaddrIn6) -> *mut Sockaddr {
     sin6.cast()
-}
-
-/// `sin6tosa_const(sin6)`: a `sockaddr_in6` seen as a generic `sockaddr`, read-only.
-pub const fn sin6tosa_const(sin6: *const SockaddrIn6) -> *const Sockaddr {
-    sin6.cast()
-}
-
-/// `in6_control(so, cmd, data, ifp)`: the `pru_control` of the IPv6 protocols: the address
-/// `ioctl`s on interface `ifp` and ND's two requests (the kernel's), privileged as the socket
-/// is.
-pub fn in6_control(
-    so: &'static Socket,
-    cmd: u64,
-    data: &mut [u8],
-    ifp: Option<&'static Ifnet>,
-) -> Result<(), Errno> {
-    kernel::netinet6::in6::in6_control(so.has_state(SS_PRIV), cmd, data, ifp)
 }
 
 /// `in6_addmulti(addr, ifp, &error)`: the kernel's, under the net lock the caller holds; the
@@ -213,11 +180,6 @@ pub fn in6_addmulti(addr: &In6Addr, ifp: &'static Ifnet) -> Result<MArc<In6Multi
     kernel::netinet6::in6::in6_addmulti(addr, ifp, net_held("in6_addmulti").net())
 }
 
-/// `in6_delmulti(in6m)`: the kernel's, under the net lock the caller holds; the membership's
-/// handle given back.
-pub fn in6_delmulti(in6m: MArc<In6Multi>) {
-    kernel::netinet6::in6::in6_delmulti(in6m, net_held("in6_delmulti").net());
-}
 /* </CODE> */
 
 /* <TESTS> */
