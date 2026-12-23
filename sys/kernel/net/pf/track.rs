@@ -75,8 +75,9 @@
 //!   (`pf.c:5898, 6121`): the replies of a UDP state were its client's, those of a sloppy
 //!   connection established it alone, and a challenge ACK had the two ends' numbers in each
 //!   other's place (857; decision 68).
-//! - The replies of an af-to state count in its rule's `max-pkt-rate` for the same reason
-//!   (`pf.c:1521`): kept, the user has not been asked (863).
+//! - So the replies of an af-to state do not count in its rule's `max-pkt-rate`, of which
+//!   pf.conf(5) says that "requests are counted and replies are not"; the C counts them
+//!   (`pf.c:1521`; 863; decision 69).
 //! - The RST that answers a mismatch in the handshake of a modulated connection carries the ACK
 //!   as its receiver sent it; the C reads it from the header after it moved it (`pf.c:5863`,
 //!   where `th` points into `pd->hdr`), and so sends a number that only the other end knows
@@ -296,9 +297,9 @@ pub fn pf_find_state<I: PfInp>(
         return None;
     }
 
-    // Kept (OPENBSD_BUGS 863): the replies of an af-to state come in too, and are counted.
+    // The requests count, the replies do not.
     let rate = &st.rule.pktrate;
-    if rate.limit.get() != 0 && pd.dir == st.conf.direction {
+    if rate.limit.get() != 0 && forward(&st, pd) {
         pf_add_threshold(rate);
         if pf_check_threshold(rate) {
             return None;
@@ -351,7 +352,7 @@ fn pf_reversed_key(st: &PfState, af: u8) -> bool {
 
 /// Whether the packet `pd` of `st` goes the way of the state's first. The stack side of an
 /// af-to state comes in as the wire side does: its family tells it.
-fn forward(st: &PfState, pd: &PfPdesc<'_>) -> bool {
+pub(super) fn forward(st: &PfState, pd: &PfPdesc<'_>) -> bool {
     (pd.dir == st.conf.direction) != pf_reversed_key(st, pd.af)
 }
 
@@ -1558,6 +1559,34 @@ mod tests {
         let sk = made(&k);
         insert(&st, sk.clone(), sk).unwrap();
         assert!(!look(PF_IN) && !look(PF_OUT));
+        end_all();
+    }
+
+    /// The replies of an af-to state, which come in as its requests do, do not count in the
+    /// `max-pkt-rate` of its rule (docs/OPENBSD_BUGS.md, 863).
+    #[test]
+    fn the_replies_of_two_families_are_not_in_the_packet_rate() {
+        let _s = setup();
+        let em0 = testpf::TreeKif::new("em0");
+        let wire = key(AF_INET6, UDP, &A6, PA, &B6, PB);
+        let stack = key(AF_INET, UDP, &B4, PB, &N4, PA);
+        let mut limit = PfRuleWire::zeroed();
+        (limit.pktrate.limit, limit.pktrate.seconds) = (3, 1_000_000);
+        let rule = testpf::rule_of(limit, |_| {});
+        let st = state_of(PF_IN, rule.clone(), &em0, 0, OwnedList::new());
+        insert(&st, made(&wire), made(&stack)).unwrap();
+        let udp = |from: u16, to: u16| [from.to_be_bytes(), to.to_be_bytes(), [0, 8], [0, 0]];
+        let request = ip(AF_INET6, UDP, &A6, &B6, &udp(PA, PB).concat());
+        let reply = ip(AF_INET, UDP, &B4, &N4, &udp(PB, PA).concat());
+        let look = |af, b: &[u8], k: &PfStateKeyCmp| {
+            let (_, mut pd) = pf_setup_pdesc(af, PF_IN, Some(&em0), mbuf(b, true), &mut 0);
+            find(&mut pd, k).is_some()
+        };
+        for (requests, there) in [(1, true), (2, true), (3, true), (4, false)] {
+            assert_eq!(look(AF_INET6, &request, &wire), there);
+            assert!(look(AF_INET, &reply, &stack) && look(AF_INET, &reply, &stack));
+            assert_eq!(rule.pktrate.count.get(), requests * 1000);
+        }
         end_all();
     }
 
