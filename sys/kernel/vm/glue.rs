@@ -435,8 +435,13 @@ pub fn default_limits() -> Limits {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ};
+
     use super::*;
     use crate::testutil;
+    use crate::vm::map::tests::{setup, user_vmspace};
+    use crate::vm::map::{uvm_mapanon, uvmspace_fork, uvmspace_free};
+    use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
 
     #[test]
     fn the_range_is_the_pages_of_the_bytes() {
@@ -445,6 +450,46 @@ mod tests {
         assert_eq!(page_range(0x1fff, 2), Some((0x1000, 0x3000)));
         assert_eq!(page_range(0x1000, 0), None, "EINVAL: empty");
         assert_eq!(page_range(usize::MAX - 10, 100), None, "EINVAL: wraps");
+    }
+
+    #[test]
+    fn only_a_page_the_transfer_may_use_is_pinned() {
+        // What may change between the fault and the pin: another address space gets the page as
+        // its own copy (a sharer's fork), or it leaves the map (a sharer's write).
+        let _g = setup();
+        let vm = user_vmspace();
+        let (mut va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(
+            rw,
+            rw,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
+        );
+        uvm_mapanon(&vm.vm_map, &mut va, len, 0, flags).expect("mapanon");
+        for a in [va, va + PAGE_SIZE] {
+            uvm_fault(&vm.vm_map, a, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+        }
+        let pmap = vm.vm_map.pmap();
+        let page = |a| pmap.extract(Vaddr::new(a)).and_then(PHYS_TO_VM_PAGE);
+        let first = page(va).expect("a page");
+        let pins = |writes| {
+            let g = FaultMap::lock(&vm.vm_map, RwMode::Read);
+            Pins::new(&g, va, va + len, writes).map(|p| (p.frames().len(), first.is_held()))
+        };
+        assert_eq!(
+            (pins(true), pins(false)),
+            (Some((2, true)), Some((2, true)))
+        );
+        let kid = uvmspace_fork(&vm);
+        assert_eq!((pins(true), pins(false)), (None, Some((2, true))));
+        uvmspace_free(kid);
+        assert_eq!(pins(true), Some((2, true)));
+        pmap.remove(Vaddr::new(va + PAGE_SIZE), Vaddr::new(va + len));
+        assert_eq!((pins(true), pins(false)), (None, None));
+        assert!(!first.is_held(), "the first page is let go");
+        uvmspace_free(vm);
     }
 
     #[test]
