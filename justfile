@@ -1078,11 +1078,10 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # it any more leaves FIN_WAIT_2 during the settle.
 # Both set keepinittime to 5 s, so that a connect whose SYNs were lost to a reload gives up
 # and its load goes on to the next connection instead of waiting out the backoff.
-# Why they are lost so often is inferred from the times, not proven: between the table's
-# replacement and the reload of s.pf, 1 to 2 s of a turn of 5 to 6 s, the peer may start no new
-# connection (one with a state goes on, as the pings do), and a SYN is sent again after about
-# 6, 12 and 24 s, near a multiple of the turn, so it meets the same step again. Both print at
-# the end their packets blocked on vio1.
+# Why they are lost so often is not known.  The times suggest one churn step that each new SYN
+# meets again (inferred, not proven); replacing the table does not explain it by itself, since
+# "pass" admits what "pass in from <t>" no longer matches.  Both print at the end their
+# packets blocked on vio1.
 # For a red run to say why, VM A prints after the churn a line per run of each load, the send
 # queues of its tcpbench connections every 5 s, and each churn step's start and time.
 # A run still going 200 s after its churn began prints ps(1). `kernel=<ELF>` (or the path
