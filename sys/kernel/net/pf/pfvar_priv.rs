@@ -112,7 +112,7 @@
 //!   collected states, at most 64, are a local array of handles; `src`, `dst` relaxed words
 //!   (`pf_tcp_track` writes them under ST shared); `key[2]` set once each by
 //!   `pf_state_key_attach` (`OnceStatic`: one load-acquire a read where the C's is a plain
-//!   load); `packets`, `bytes`, `expire` none; `timeout` and `state_flags` private relaxed
+//!   load); `packets`, `bytes`, `expire`, `if_index_in`, `if_index_out` none; `timeout` and `state_flags` private relaxed
 //!   words read with no lock (a lock on every read would be above the C), given their first
 //!   values by the constructor, `timeout` changed only under the state's own `mtx`, private
 //!   and entered only by [`PfState::mtx_enter`], whose guard ([`PfStateMtx`]) names its
@@ -431,10 +431,6 @@ pub struct PfStateConf {
     pub set_prio: [u8; 2],
     /// `max_mss`.
     pub max_mss: u16,
-    /// `if_index_in`.
-    pub if_index_in: u16,
-    /// `if_index_out`.
-    pub if_index_out: u16,
     /// `delay`.
     pub delay: u16,
     /// `rt`.
@@ -510,6 +506,10 @@ pub struct PfState {
     pub bytes: [AtomicCell<u64>; 2],
     /// `expire` (none).
     pub expire: AtomicCell<i32>,
+    /// `if_index_in` (none: `pf_test`'s tail, `pf.c:8813`).
+    pub if_index_in: AtomicCell<u16>,
+    /// `if_index_out` (none).
+    pub if_index_out: AtomicCell<u16>,
     /// `timeout`: changed under `mtx`, read with none ([`PfState::timeout`]).
     timeout: AtomicCell<u8>,
     /// `state_flags`: or-ed under the state lock exclusive, read with none
@@ -549,6 +549,8 @@ impl PfState {
             packets: Default::default(),
             bytes: Default::default(),
             expire: AtomicCell::new(),
+            if_index_in: AtomicCell::new(),
+            if_index_out: AtomicCell::new(),
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),

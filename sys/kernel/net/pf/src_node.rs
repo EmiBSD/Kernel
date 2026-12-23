@@ -85,10 +85,9 @@
 //!
 //! ## Redesign
 //! - A threshold's decay is one function of its values ([`pf_threshold_decayed`], what the
-//!   ioctl shows) and the event added to it another ([`pf_threshold_count`]), since a source
-//!   node's `conn_rate` (words written with no lock, [`PfThresholdCell`]) and a rule's
-//!   `pktrate` (its configuration in the rule's wire image, its count under `PF_LOCK`) are
-//!   kept apart here.
+//!   ioctl shows) and the event added to it another ([`pf_threshold_count`]). A source
+//!   node's `conn_rate` and a rule's `pktrate` are both a [`PfThresholdCell`], words written
+//!   with no lock.
 //! - `pf_src_connlimit` says which address it blocked in one line, once it is done; the C
 //!   builds the same line with `addlog(9)` as it goes.
 //! - A node is made whole, its key and its interface set before it is on the tree. The lookup
@@ -410,7 +409,7 @@ pub fn pf_src_tree_remove_state(w: &PfWrite, st: &PfState) {
 }
 
 /// `(*c)++` on one of `pf_status`' words.
-fn count(c: &AtomicCell<u64>) {
+pub(super) fn count(c: &AtomicCell<u64>) {
     c.set(c.get().wrapping_add(1));
 }
 /* </CODE> */
@@ -476,6 +475,25 @@ mod tests {
         // A limit past 32 bits wraps, as the C's: the ioctl refuses one (PF_THRESHOLD_MAX).
         pf_init_threshold(&t, u32::MAX, 1);
         assert_eq!(t.limit.get(), u32::MAX - 999);
+    }
+
+    /// A rule's `max-pkt-rate` is a cell of its own, begun by the numbers it was given, which
+    /// stay as the ioctl gave them.
+    #[test]
+    fn a_rule_begins_its_packet_rate() {
+        let _t = testpf::setup();
+        let mut wire = PfRuleWire::zeroed();
+        (wire.pktrate.limit, wire.pktrate.seconds) = (5, 20);
+        (wire.pktrate.count, wire.pktrate.last) = (77, 88);
+        let r = testpf::rule_of(wire, |_| {});
+        let t = &r.pktrate;
+        assert_eq!(
+            (t.limit.get(), t.seconds.get(), t.count.get()),
+            (5000, 20, 0)
+        );
+        assert_eq!((r.wire.pktrate.limit, r.wire.pktrate.seconds), (5, 20));
+        let none = testpf::rule();
+        assert_eq!(none.pktrate.limit.get(), 0);
     }
 
     /// An IPv4 address, the words after its first set to `junk`.
