@@ -115,8 +115,9 @@
 //!   takes eight bytes of the packet, and its loop then goes on sixteen further: the eight in
 //!   between are left out. AES-GCM's and ChaCha20-Poly1305's data ends before them; AES-GMAC's
 //!   does not, and the first four bytes of an ESP payload were anybody's to change (row 759,
-//!   decision 67). So a system with the C's driver and this one refuse each other's packets of
-//!   an SA with AES-GMAC and extended sequence numbers, and of no other.
+//!   decision 67). So a system on OpenBSD's software driver and this one refuse each other's
+//!   packets of an SA with AES-GMAC and extended sequence numbers, and of no other. OpenBSD's
+//!   AES-NI driver hashes every byte (`aesni.c:509-535`), so with it the two now agree.
 //! - The `hmac_ipad_buffer` and `hmac_opad_buffer` tables are arrays of the pad byte, and
 //!   `swcr_id`, which only `swcr_init` uses, a local of it.
 
