@@ -2285,8 +2285,31 @@ fn cmsg_type_of(m: &Mbuf) -> i32 {
 pub fn sosend<G: ProcGlue>(
     so: &Socket<G>,
     addr: Option<&Mbuf>,
-    mut uio: Option<&mut crate::file::uio::Uio<'_, G>>,
+    uio: Option<&mut crate::file::uio::Uio<'_, G>>,
     mut top: Option<MbufBox>,
+    control: Option<MbufBox>,
+    flags: i32,
+) -> Result<(), Errno> {
+    sosend_top(so, addr, uio, &mut top, control, flags)
+}
+
+/// [`sosend`] of the packet `m` alone, which comes back with the error when nothing of it was
+/// sent: the protocol takes it whole, so either it never had it or it keeps it (`None`).
+pub fn sosend_packet<G: ProcGlue>(
+    so: &Socket<G>,
+    m: MbufBox,
+    flags: i32,
+) -> Result<(), (Errno, Option<MbufBox>)> {
+    let mut top = Some(m);
+    sosend_top(so, None, None, &mut top, None, flags).map_err(|e| (e, top))
+}
+
+/// [`sosend`]'s body: `top` is taken as it is handed to the protocol.
+fn sosend_top<G: ProcGlue>(
+    so: &Socket<G>,
+    addr: Option<&Mbuf>,
+    mut uio: Option<&mut crate::file::uio::Uio<'_, G>>,
+    top: &mut Option<MbufBox>,
     mut control: Option<MbufBox>,
     flags: i32,
 ) -> Result<(), Errno> {
@@ -2380,7 +2403,7 @@ pub fn sosend<G: ProcGlue>(
                             // Data is prepackaged in "top".
                             resid = 0;
                             if flags & MSG_EOR != 0
-                                && let Some(t) = &top
+                                && let Some(t) = top.as_ref()
                             {
                                 t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
                             }
@@ -2398,13 +2421,13 @@ pub fn sosend<G: ProcGlue>(
                             if flags & MSG_EOR != 0 {
                                 t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
                             }
-                            top = Some(t);
+                            *top = Some(t);
                         }
                     }
                     if resid == 0 {
                         g.clear_state(crate::net::sockbuf::SS_ISSENDING);
                     }
-                    if let Some(t) = &top
+                    if let Some(t) = top.as_ref()
                         && so.has_options(SO_ZEROIZE)
                     {
                         t.m_flags().set(t.flags() | crate::net::mbuf::M_ZEROIZE);
@@ -2438,7 +2461,8 @@ pub fn sosend<G: ProcGlue>(
         g.clear_state(crate::net::sockbuf::SS_ISSENDING);
         drop(g);
         drop(sbl);
-        // out: the data and the control not handed over are freed with `top` and `control`.
+        // out: the data and the control not handed over are freed with the callers' `top` and
+        // with `control`.
         return error;
     }
 }
