@@ -98,6 +98,7 @@ compare-and-swap (`Acquire`) and `remove` gives it back by one `Release` store, 
 | `span(links, ends)` | `mtx_enter`, `TAILQ_FIRST`, `TAILQ_LAST`, `mtx_leave` (`pf_purge_expired_states`' fresh snapshot, `pfsync_bulk_snd_start`) | O(1) to make: two loads |
 | `span_from(links, ends, cur)` | the purge's static `cur` and pfsync's `snd_next` resumed with a fresh tail | O(1): one identity compare, two loads |
 | `Span::next` | `TAILQ_NEXT` until `state == tail` | O(1) a step, two plain loads (the entry's `next`, and its `this`, the element it was linked for, checked non-null), where the C's macro is one load; O(k) the walk; no count taken per step, as the C takes none under `pfs_rwl` |
+| `Span::tail` | `TAILQ_LAST` of the snapshot (`pfsync_bulk_snd_start`'s `snd_tail`) | O(1): one plain load (the element's `this`); its `next` is not read |
 | `remove(links, ends, e)` | `pf_state_list_remove`'s `TAILQ_REMOVE` under `pfs_rwl` written and `pfs_mtx` | O(1): the C's pointer writes, plus the ends' fix when `e` is the head or the tail, the identity check before and the identity's `Release` store after |
 
 The C's `pf_state_ref` at insert and `pf_state_unref` at removal are the caller's: N8.5a keeps
