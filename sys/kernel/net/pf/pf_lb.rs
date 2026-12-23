@@ -1404,7 +1404,7 @@ mod tests {
     use crate::net::pf::rule_eval::testrules::{Spec, World, block, load, matching, pass, unload};
     use crate::net::pf::state::{pf_state_key_setup, pf_test_reset};
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPBITS, dp_set, testinet};
-    use crate::testutil::{MEMORY, fail_pool};
+    use crate::testutil::fail_pool;
     use crate::time::tc::TIME_UPTIME;
 
     /// The wire key's addresses (1.0.0.1, 1.0.0.2) and the stack key's (2.0.0.1, 2.0.0.2).
@@ -2443,12 +2443,8 @@ mod tests {
     #[test]
     fn a_range_with_no_port_for_anyone_ends_the_search() {
         let _t = setup();
-        // `ip_init` empties this map and fills it again, under this lock: after pf's turn, as
-        // every pf test that needs the memory takes them. The ports, of its defaults, share a
-        // word, which is put back at the end.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `ip_init` empties this map and fills it again, under the lock this test holds. The
+        // ports, of its defaults, share a word, which is put back at the end.
         let word = &BADDYNAMICPORTS.tcp[6000 / DP_MAPBITS];
         let before = word.load(Ordering::Relaxed);
         (6000..=6010).for_each(|p| dp_set(&BADDYNAMICPORTS.tcp, p));

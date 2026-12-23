@@ -153,6 +153,7 @@ use hal::sync::netlock::NetHeld;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::socket::{AF_INET, SO_BINDANY, SO_TIMESTAMP};
 use sysdefs::netinet::in_::{
     INADDR_ANY, INADDR_BROADCAST, IP_HDRINCL, IPPROTO_DONE, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_MAX,
@@ -174,7 +175,8 @@ use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{
     M_COPYALL, M_DONTWAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, m_copym, m_prepend, m_pullup,
 };
-use crate::net::pf_hooks::{PF_DIVERT_REPLY, PF_DIVERT_TO, pf};
+use crate::net::pf::divert::pf_find_divert;
+use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::proto::{PRCO_SETOPT, Usrreqs};
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SS_CANTRCVMORE, SS_ISCONNECTED, SS_PRIV};
@@ -268,7 +270,7 @@ pub fn rip_input<G: ProcGlue>(
 
     let mut key = ip.ip_dst;
     if m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0 {
-        let divert = pf().and_then(|p| p.find_divert(&m));
+        let divert = pf_find_divert(&m);
         kassert!(divert.is_some());
         if let Some(divert) = divert {
             match divert.type_ {
@@ -452,12 +454,8 @@ pub fn rip_output<G: ProcGlue>(
     // force routing table
     m.m_pkthdr().ph_rtableid.set(inp.inp_rtableid.get());
 
-    if inp.socket().has_state(SS_ISCONNECTED)
-        && i32::from(ip.ip_p) != IPPROTO_ICMP
-        && let Some(pf) = pf()
-    {
-        let a: &(dyn core::any::Any + Sync) = inp;
-        pf.mbuf_link_inpcb_of(&m, a);
+    if inp.socket().has_state(SS_ISCONNECTED) && i32::from(ip.ip_p) != IPPROTO_ICMP {
+        pf_mbuf_link_inpcb(&m.m_pkthdr().pf, inp);
     }
 
     let seclevel = inp.inp_seclevel.get();

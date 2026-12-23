@@ -154,7 +154,7 @@
 //!
 //! ## Deviations
 //! - `NPF` is configured: `PF_TAG_DIVERTED` is honoured on input and `pf_pkt_addr_changed`
-//!   is the `Pf` bridge's leg. `NCARP` (`carp_lsdrop` on echo requests) is not configured.
+//!   is called. `NCARP` (`carp_lsdrop` on echo requests) is not configured.
 //! - The raw sockets' input is `rip6_input` itself, the C's tail call (N6.6b1; until then the
 //!   IPv6 domain's raw entry's `Protocol::input`, `bsd`'s); the upper layer's control input
 //!   (`inet6sw[ip6_protox[nxt]].pr_ctlinput`) is the entry's `Protocol::ctlinput`.
@@ -264,7 +264,7 @@ use crate::net::mbuf::{
     Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_GENERATED, m_adj, m_cat, m_copym, m_gethdr,
     m_move_pkthdr, m_prepend, m_pullup, m_resethdr, m_trailingspace, mclget,
 };
-use crate::net::pf_hooks::pf_pkt_addr_changed;
+use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::proto::{
     CtlArg, PRC_HOSTDEAD, PRC_MSGSIZE, PRC_NCMDS, PRC_PARAMPROB, PRC_REDIRECT_HOST,
     PRC_TIMXCEED_INTRANS, PRC_TIMXCEED_REASS, PRC_UNREACH_NET, PRC_UNREACH_PORT,
@@ -1104,7 +1104,7 @@ fn icmp6_notify_error<G: ProcGlue>(
     icmp6src.sin6_flowinfo = eip6.ip6_flow & IPV6_FLOWLABEL_MASK;
 
     // NPF > 0
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     // The final destination is the quoted header's unless a type 0 routing header named
     // another (the C's `finaldst = &eip6->ip6_dst` or the pointer into the routing header):

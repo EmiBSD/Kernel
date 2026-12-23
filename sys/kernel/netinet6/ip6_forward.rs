@@ -56,9 +56,9 @@
 //! LZ: sys/netinet6/ip6_forward.rs@3c62ede68802
 //!
 //! ## Deviations
-//! - `NPF` (pf(4)) and `IPSEC` are configured: `pf_test(AF_INET6, PF_FWD, ..)` is the `Pf`
-//!   bridge's leg, `ip6_output_ipsec_lookup`/`_send` the `Ipsec` bridge's
-//!   `ip6_output_lookup`/`ip6_output_send` (D-18, `bsd`'s until N8).
+//! - `NPF` (pf(4)) and `IPSEC` are configured: `pf_test(AF_INET6, PF_FWD, ..)` is
+//!   `kernel::net::pf`'s (`pf_test_net`, N8.7), `ip6_output_ipsec_lookup`/`_send` the `Ipsec`
+//!   bridge's `ip6_output_lookup`/`ip6_output_send` (D-18, `bsd`'s until N8).
 //! - The `IPV6_FORWARDING_IPSEC` check frees the packet before `goto senderr`; the C leaves it
 //!   allocated there (a leak; docs/OPENBSD_BUGS.md, 962).
 //! - `ip6_output_ipsec_lookup`'s errors (`SpdError::Drop` is the C's `-EINVAL`, silently
@@ -89,6 +89,7 @@ use hal::mem::pod;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_POINTOPOINT;
+use sysdefs::net::pfvar::{PF_FWD, PF_PASS};
 use sysdefs::net::route::{RTF_DYNAMIC, RTF_GATEWAY, RTF_MODIFIED};
 use sysdefs::net::socket::AF_INET6;
 use sysdefs::netinet::icmp6::{
@@ -111,7 +112,7 @@ use crate::net::mbuf::{
     M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_MCAST, MHLEN, MT_DATA, MbufBox, PACKET_TAG_IPSEC_IN_DONE,
     PF_TAG_GENERATED, PF_TAG_REROUTE, m_copydata, m_copym, m_gethdr,
 };
-use crate::net::pf_hooks::{PF_FWD, PF_PASS, pf};
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::SockaddrView;
 use crate::net::route::Route;
 use crate::netinet6::icmp6::{icmp6_error, icmp6_redirect_output};
@@ -367,33 +368,29 @@ pub fn ip6_forward(m: MbufBox, ro: Option<&mut Route>, flags: i32, net: &NetHeld
         }
 
         // NPF > 0: Packet filter
-        if let Some(p) = pf() {
-            let (action, mm) = p.test(AF_INET6, PF_FWD, i, m);
-            if action != PF_PASS {
-                drop(mm);
-                break 'reroute Exit::Senderr;
-            }
-            let Some(mm) = mm else {
-                break 'reroute Exit::Senderr;
-            };
-            m = mm;
-            ip6 = ip6_load(&m);
-            let pff = &m.m_pkthdr().pf.flags;
-            if pff.get() & (PF_TAG_REROUTE | PF_TAG_GENERATED)
-                == (PF_TAG_REROUTE | PF_TAG_GENERATED)
-            {
-                // already rerun the route lookup, go on
-                pff.set(pff.get() & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
-            } else if pff.get() & PF_TAG_REROUTE != 0 {
-                // tag as generated to skip over pf_test on rerun
-                pff.set(pff.get() | PF_TAG_GENERATED);
-                flags |= IPV6_REDIRECT;
-                // iproute's route given back (rtfree), the caller's left to the caller.
-                drop(iproute.take_rt());
-                ro = None;
-                if_put(ifp.take());
-                continue 'reroute;
-            }
+        let (action, mm) = pf_test_net(AF_INET6, PF_FWD, i, m, net);
+        if action != PF_PASS {
+            drop(mm);
+            break 'reroute Exit::Senderr;
+        }
+        let Some(mm) = mm else {
+            break 'reroute Exit::Senderr;
+        };
+        m = mm;
+        ip6 = ip6_load(&m);
+        let pff = &m.m_pkthdr().pf.flags;
+        if pff.get() & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
+            // already rerun the route lookup, go on
+            pff.set(pff.get() & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
+        } else if pff.get() & PF_TAG_REROUTE != 0 {
+            // tag as generated to skip over pf_test on rerun
+            pff.set(pff.get() | PF_TAG_GENERATED);
+            flags |= IPV6_REDIRECT;
+            // iproute's route given back (rtfree), the caller's left to the caller.
+            drop(iproute.take_rt());
+            ro = None;
+            if_put(ifp.take());
+            continue 'reroute;
         }
 
         // IPSEC

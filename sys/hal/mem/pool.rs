@@ -1406,20 +1406,16 @@ impl WordHandle for ThinArc {}
 /// takes and `pf_mbuf_unlink_state_key` drops. No lock guards it and it counts nothing of its
 /// own (`!Sync`: the packet has one owner at a time), and it is as wide as the C's pointer.
 ///
-/// Until N8.7 the word may hold instead an address of `bsd`'s pf, a number to this type
-/// ([`HandleWord::raw`], [`HandleWord::set_raw`]; docs/SCAFFOLDING.md): never read through
-/// here, never counted, never a handle. That second meaning is why the type exists: without
-/// it `Cell<Option<PoolArc<T>>>` is the same word with no `unsafe`, and N8.7 puts that in its
-/// place (docs/SCAFFOLDING.md, with what it needs).
+/// `Cell<Option<PoolArc<T>>>` is the same word with no `unsafe`, and is to take this one's place
+/// (docs/SCAFFOLDING.md, with what it needs).
 ///
 /// Invariant: the word is 0 (empty), or odd, and then it is `h.into_word() | HANDLE_TAG` of
-/// one `H` whose reference this word owns, or even and not 0, and then a raw word, which means
-/// nothing here. The field is private to this module, where an odd word is written by
-/// [`HandleWord::put`] alone, from the handle it consumes; [`HandleWord::take`] writes 0 as it
-/// gives the handle back, `set_raw` refuses an odd word and a held handle, and no method tells
-/// an odd word. The type is neither `Clone` nor `Copy`, so a word is moved with the structure
-/// it is in and never doubled; a structure whose bytes are zeroed once moved out (the mbuf's
-/// overlay) leaves an empty word.
+/// one `H` whose reference this word owns. The field is private to this module, where an odd
+/// word is written by [`HandleWord::put`] alone, from the handle it consumes;
+/// [`HandleWord::take`] writes 0 as it gives the handle back, and no method tells the word. The
+/// type is neither `Clone` nor `Copy`, so a word is moved with the structure it is in and never
+/// doubled; a structure whose bytes are zeroed once moved out (the mbuf's overlay) leaves an
+/// empty word.
 ///
 /// The marker makes the type invariant in `H`, which the word gives and takes by `&self` (a
 /// covariant one would let a put of one type be taken as another). The word is `Send` because
@@ -1439,7 +1435,7 @@ impl WordHandle for ThinArc {}
 /// fn sync<T: Sync>() {}
 /// sync::<HandleWord<PoolArc<u64>>>();
 /// ```
-/// So is a value whose address may be odd, which the word could not tell from a raw one:
+/// So is a value whose address may be odd, whose own bit the tag would hide:
 /// ```compile_fail,E0080
 /// use hal::mem::pool::{HandleWord, PoolArc};
 /// fn put(w: &HandleWord<PoolArc<u8>>, h: PoolArc<u8>) {
@@ -1463,7 +1459,7 @@ impl<H: WordHandle> HandleWord<H> {
     }
 
     /// The handle the word holds, given back with its reference, the word empty; `None` for an
-    /// empty word and for a raw one, which stays.
+    /// empty word.
     #[inline]
     pub fn take(&self) -> Option<H> {
         let w = self.word.get();
@@ -1473,21 +1469,19 @@ impl<H: WordHandle> HandleWord<H> {
         self.word.set(0);
         // SAFETY: an odd word is `h.into_word() | HANDLE_TAG` of a handle `h: H` that `put`
         // consumed, and this word owns its reference (the type's invariant: the field is
-        // private to this module, `put` is the one writer of an odd word, `set_raw` refuses
-        // one, `new` writes 0). It is taken back here once: the word was set to 0 just above,
-        // before the handle exists, so no later `take`, `put`, `clone_out` or drop of `self`
-        // finds it; nothing ran in between (two accesses of a `Cell`); no other CPU reads
-        // the word (`Cell`: `!Sync`); and no copy of it exists, since the type is not `Clone`
-        // and a move leaves no value behind. The word may have been put on another CPU and
-        // moved here with its structure: `H: Send` (`WordHandle`'s bound). `into_word` leaves
-        // bit 0 clear (checked per type when compiled), so clearing the tag gives exactly the
-        // word it returned.
+        // private to this module, `put` is the one writer of an odd word, `new` writes 0). It
+        // is taken back here once: the word was set to 0 just above, before the handle exists,
+        // so no later `take`, `put`, `clone_out` or drop of `self` finds it; nothing ran in
+        // between (two accesses of a `Cell`); no other CPU reads the word (`Cell`: `!Sync`);
+        // and no copy of it exists, since the type is not `Clone` and a move leaves no value
+        // behind. The word may have been put on another CPU and moved here with its structure:
+        // `H: Send` (`WordHandle`'s bound). `into_word` leaves bit 0 clear (checked per type
+        // when compiled), so clearing the tag gives exactly the word it returned.
         Some(unsafe { H::from_word(w & !HANDLE_TAG, word_form::Seal(())) })
     }
 
     /// Puts `h` in the empty word, which owns its reference from here on. A word that holds a
-    /// handle or a raw word is `panic(9)`: the C's
-    /// `KASSERT(m->m_pkthdr.pf.statekey == NULL)`.
+    /// handle is `panic(9)`: the C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`.
     #[inline]
     pub fn put(&self, h: H) {
         if self.word.get() != 0 {
@@ -1511,27 +1505,6 @@ impl<H: WordHandle> HandleWord<H> {
         self.put(h);
         Some(one_more)
     }
-
-    /// The raw word of `bsd`'s pf; 0 while the word is empty or holds a handle. Scaffolding
-    /// until N8.7.
-    #[inline]
-    pub fn raw(&self) -> usize {
-        let w = self.word.get();
-        if w & HANDLE_TAG == 0 { w } else { 0 }
-    }
-
-    /// Stores the raw word `w`, or empties the word of one (`w` 0). A word that holds a
-    /// handle, whose reference would be lost, and an odd `w`, which would be read back as a
-    /// handle, are `panic(9)`. Scaffolding until N8.7.
-    #[inline]
-    pub fn set_raw(&self, w: usize) {
-        if (self.word.get() | w) & HANDLE_TAG != 0 {
-            hal_panic(format_args!(
-                "HandleWord::set_raw: an odd word, or a word that holds a handle"
-            ));
-        }
-        self.word.set(w);
-    }
 }
 
 impl<H: WordHandle> Default for HandleWord<H> {
@@ -1541,7 +1514,7 @@ impl<H: WordHandle> Default for HandleWord<H> {
 }
 
 impl<H: WordHandle> Drop for HandleWord<H> {
-    /// The reference the word holds, released; a raw word is its writer's to release.
+    /// The reference the word holds, released.
     #[inline]
     fn drop(&mut self) {
         drop(self.take());
@@ -4205,7 +4178,6 @@ mod tests {
         assert!(w.take().is_none(), "an empty word");
         w.put(h.clone());
         assert_eq!(PoolArc::count(&h), 2, "the word keeps the reference");
-        assert_eq!(w.raw(), 0, "a handle is no raw word");
         let back = w.take().unwrap();
         assert!(PoolArc::ptr_eq(&back, &h));
         assert_eq!(PoolArc::count(&h), 2, "the same reference, not one more");
@@ -4244,8 +4216,8 @@ mod tests {
         assert_eq!(pool.nout(), 0);
     }
 
-    /// The C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`: a put over a handle or over a raw
-    /// word stops the kernel, and neither reference is lost.
+    /// The C's `KASSERT(m->m_pkthdr.pf.statekey == NULL)`: a put over a handle stops the
+    /// kernel, and neither reference is lost.
     #[test]
     fn a_put_over_a_full_word_is_refused() {
         static P: TypedPool<Pair> = TypedPool::new();
@@ -4259,51 +4231,7 @@ mod tests {
         assert!(refused(pair(pool, 2, &drops)), "over a handle");
         assert_eq!(drops.load(Ordering::Relaxed), 1, "the refused handle's");
         assert_eq!(w.take().unwrap().a, 1, "the word kept its own");
-        w.set_raw(0x1000);
-        assert!(refused(pair(pool, 3, &drops)), "over a raw word");
-        assert_eq!(w.raw(), 0x1000);
-        assert_eq!(drops.load(Ordering::Relaxed), 3);
-        assert_eq!(pool.nout(), 0);
-    }
-
-    /// The legacy half: a raw word is a number the handle half never sees, and cannot be made
-    /// to look like a handle or to lose one.
-    #[test]
-    fn a_raw_word_is_left_alone_and_never_becomes_a_handle() {
-        static P: TypedPool<Pair> = TypedPool::new();
-        let pool = made(&P);
-        let drops = Arc::new(AtomicU32::new(0));
-        let w: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        let refused = |raw: usize| {
-            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| w.set_raw(raw))).is_err()
-        };
-        assert_eq!(w.raw(), 0);
-        w.set_raw(0x1000);
-        w.set_raw(0x2000);
-        assert!(w.take().is_none(), "no handle");
-        assert!(w.clone_out().is_none());
-        assert_eq!(w.raw(), 0x2000, "and the word stays");
-        for odd in [1, 0x2001, usize::MAX] {
-            assert!(refused(odd), "{odd:#x}");
-        }
-        assert_eq!(w.raw(), 0x2000);
-        w.set_raw(0);
-        let h = pair(pool, 1, &drops);
-        // A live handle's own word, tagged by hand, is refused like any other odd one.
-        assert!(refused(ptr::from_ref(&*h).addr() | 1));
-        w.put(h.clone());
-        assert!(refused(0), "a handle is not emptied by a raw word");
-        assert!(refused(0x3000), "nor replaced");
-        assert_eq!(PoolArc::count(&h), 2);
-        drop(w);
-        assert_eq!(PoolArc::count(&h), 1);
-        // A raw word dropped frees nothing.
-        let raw: HandleWord<PoolArc<Pair>> = HandleWord::new();
-        raw.set_raw(ptr::from_ref(&*h).addr());
-        drop(raw);
-        assert_eq!(PoolArc::count(&h), 1);
-        drop(h);
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
         assert_eq!(pool.nout(), 0);
     }
 
@@ -4392,7 +4320,6 @@ mod tests {
             let (w, x): (HandleWord<ThinArc>, HandleWord<ThinArc>) = Default::default();
             w.put(ThinArc::new(h.clone()));
             x.put(ThinArc::new(o.clone()));
-            assert_eq!((w.raw(), x.raw()), (0, 0));
             let copy = w.clone_out().unwrap();
             assert_eq!(PoolArc::count(&h), 3);
             assert_eq!(copy.downcast::<Pair>().ok().unwrap().a, 5);

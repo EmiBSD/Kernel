@@ -383,39 +383,6 @@ trait = "ProcGlue"
 for = ["sys/kernel/proc/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sched/mod.rs", "sys/kernel/sig/mod.rs", "sys/kernel/proc/fork.rs", "sys/kernel/proc/exit.rs", "sys/kernel/proc/acct.rs", "sys/kernel/proc/prot.rs", "sys/kernel/proc/resource.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/syscalls.rs", "sys/kernel/net/unix.rs", "sys/kernel/net/syscalls.rs", "sys/kernel/proc/sysarch.rs", "sys/kernel/proc/exec.rs", "sys/kernel/proc/exec_elf.rs", "sys/kernel/proc/exec_subr.rs"]
 paid_by = "N9"
 
-# bsd: pf(4)'s mbuf legs (net/pf.c's pf_mbuf_link_state_key, pf_mbuf_link_inpcb,
-# pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), implemented by sys/net/pf.rs (BsdPf) over the
-# two words of pkthdr_pf and registered by sys/kern/uipc_mbuf.rs's mbinit (bsd's adapter, the
-# first mbuf code to run; a second call keeps the first), for kernel::net::mbuf's
-# m_free, m_clearhdr (the header's drop) and m_dup_pkthdr (N6.1); no-ops before registration (the
-# C with NPF == 0). Since N8.5g0 those four serve only a header that holds a raw word of bsd's pf
-# (the kernel's pf keeps counted handles in the same words). N6.3a adds if.c's legs (pf_delay_pkt and pf_pkt_addr_changed for if_enqueue
-# and if_vinput, pfi_attach_ifnet/pfi_detach_ifnet for if_attachsetup/if_detach, and the
-# groups' pfi_attach_ifgroup, pfi_detach_ifgroup, pfi_group_addmember, pfi_group_delmember),
-# default methods doing what the C without pf does until BsdPf overrides them (N6.3a1's adapter
-# commit). N6.4a adds ip_output.c's pf_test (test: the verdict and the packet as pf left it,
-# BsdPf parking it for pf_test; the default passes it, NPF == 0); N6.4c the input path's and
-# the pcb's legs (the N6 plan's section 5; N6.3c's bpf, Ethernet and loopback call none):
-# N6.4c1 find_divert, inp_remove_divert_state and inp_unlink, N6.4c2 ouraddr and ip_input.c's
-# pf_test and pf_find_divert; N6.5c ip6_output.c's pf_test, N6.5d ip6_input.c's (pf_test,
-# ouraddr), ip6_forward.c's (pf_test in the forward direction) and icmp6.c's
-# (pkt_addr_changed). N6.6a0, for the kernel's TCP (its callers from N6.6a3/a4): inp_lookup
-# (pf_inp_lookup: pf's count turned into an erased kernel handle, AnyArc), inp_link
-# (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the kernel's pcb erased as
-# &(dyn Any + Sync) (the trait is not generic over the glue); bsd keeps its legacy counts of
-# the pcb for sk_inp and pkthdr_pf.inp until pf moves (docs/SCAFFOLDING.md). N6.6b0: the
-# kernel's UDP calls inp_lookup, inp_link and mbuf_link_inpcb_of as TCP does, and the `for`
-# list names the TCP files that call the legs since N6.6a (D-12's correction). N6.6b1: the
-# kernel's raw IP and raw IPv6 call find_divert (rip_input's and rip6_input's divert key) and
-# mbuf_link_inpcb_of (rip_output's and rip6_output's link of a connected socket's packets);
-# pf's PF_DIVERT calls the kernel's divert_packet/divert6_packet directly (bsd calling the
-# kernel, no leg). Paid when pf moves (N8).
-# kernel::net::pf_hooks::Pf
-[[bridge]]
-trait = "Pf"
-for = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/udp6_output.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/net/if_wg.rs"]
-paid_by = "N8"
-
 # bsd: the protocols still in bsd (inet's inetsw[], inet6's, route's, pfkey's), implemented
 # directly on bsd's struct domain, protosw and pr_usrreqs (Domain, Protocol and Usrreqs impls
 # in sys/kern/uipc_domain.rs, the tables as they are) and handed to

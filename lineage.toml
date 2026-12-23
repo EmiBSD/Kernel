@@ -28687,11 +28687,6 @@ lz = ["sys/net/toeplitz.rs"]
 status = "redesigned"
 notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cache a hal::sync::once::OnceStatic set once by stoeplitz_init (LZ's StaticCell and its two unsafe go), read by stoeplitz_cache (an all-zero cache before, as the C's static); the flow ids set by the kernel's in_pcbconnect, in_pcbset_addr, in6_pcbconnect and in6_pcbset_addr (in6_pcb_newflow, LZ's item, back in the kernel); bsd's sys/net/toeplitz.rs deleted, its importers (pf, if_vmx, main) reach this one through sys/net/mod.rs's re-export"
 
-[[extra]]
-rust = "sys/kernel/net/pf_hooks.rs"
-crate = "kernel"
-reason = "the Pf bridge (bridges.toml, paid by N8): the trait the mbuf calls pf(4) through at uipc_mbuf.c's NPF > 0 points (pf_mbuf_link_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_state_key, pf_mbuf_unlink_inpcb), if.c's (pf_delay_pkt, pf_pkt_addr_changed, pfi_attach_ifnet, pfi_detach_ifnet, the groups' pfi_* legs, N6.3a) and ip_output.c's pf_test (N6.4a, with the PF_IN/PF_OUT/PF_FWD and PF_PASS values), its OnceStatic slot and register_pf; N6.4c1: the pcb's legs (find_divert for in_pcblookup_listen's and in6_pcblookup_listen's divert keys, inp_remove_divert_state and inp_unlink at in_pcbdisconnect and in_pcbdetach), PfSlot (inp_pf_sk, pf's word in the pcb) and PfKey (register_pf's capability to write it, review 1's S2); N6.6a0: inp_lookup (pf_inp_lookup, an erased counted handle), inp_link (pf_inp_link) and mbuf_link_inpcb_of (pf_mbuf_link_inpcb), the pcb erased as &(dyn Any + Sync), defaults the C without pf, for the kernel's TCP; N8.6c2a: pf_tag_packet (pf.c's four lines over the packet's pf header), for IPsec, until pf's packet path takes it; N8.5g0: the four mbuf legs serve the raw words of bsd's pf alone, which PfKey now writes too (PkthdrPf::set_raw_statekey, set_raw_inp)"
-
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
 crate = "kernel"

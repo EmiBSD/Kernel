@@ -130,8 +130,8 @@
 //! licence of the pinned OpenBSD tree is.
 //!
 //! ## Deviations
-//! - `NPF`: the divert keys of [`in6_pcblookup_listen`] come through the `Pf` bridge
-//!   (`find_divert`); before pf registers, no packet carries `PF_TAG_DIVERTED`.
+//! - `NPF`: the divert keys of [`in6_pcblookup_listen`] are pf's
+//!   (`pf_find_divert`, called directly since N8.7).
 //! - The `DIAGNOSTIC` `in_pcbnotifymiss` printfs are not made.
 //! - `NSTOEPLITZ`: the flow id of a connected or accepted pcb is set at the end of
 //!   [`in6_pcbconnect`] and [`in6_pcbset_addr`] with the flow label, after the table mutex
@@ -178,6 +178,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{SO_BINDANY, SO_REUSEADDR, SO_REUSEPORT};
 use sysdefs::netinet::ip6::{IPV6_FLOWLABEL_MASK, Ip6Hdr};
@@ -193,7 +194,7 @@ use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::net::if_::ifa_ifwithaddr;
 use crate::net::mbuf::{Mbuf, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
-use crate::net::pf_hooks::{PF_DIVERT_REPLY, PF_DIVERT_TO, pf};
+use crate::net::pf::divert::pf_find_divert;
 use crate::net::proto::{PRC_HOSTDEAD, PRC_NCMDS, prc_is_redirect};
 use crate::net::route::Rtentry;
 use crate::net::rtable::rtable_l2;
@@ -766,7 +767,7 @@ pub fn in6_pcblookup_listen_keys<G: ProcGlue, A: Addr6>(
     if let Some(m) = m
         && m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0
     {
-        let divert = pf().and_then(|pf| pf.find_divert(m));
+        let divert = pf_find_divert(m);
         kassert!(divert.is_some());
         let divert = divert?;
         match divert.type_ {

@@ -1619,7 +1619,7 @@ mod tests {
         // What a packet of the socket finds by `k`, and whether it still names its pcb.
         let sent = |k: &PfStateKeyCmp| {
             let m = mbuf(&bytes, true);
-            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, ThinArc::new(inp.clone()));
+            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, &*inp);
             let mut pd = pf_setup_pdesc(AF_INET, PF_OUT, Some(&em0), m, &mut 0).1;
             let st = find(&mut pd, k);
             let named = pd.m.as_ref().unwrap().m_pkthdr().pf.take_inp();
@@ -1689,7 +1689,7 @@ mod tests {
             if let Some(sk) = sk {
                 pf_mbuf_link_state_key(hdr, sk.clone());
             }
-            pf_mbuf_link_inpcb(hdr, hal::mem::pool::ThinArc::new(inp.clone()));
+            pf_mbuf_link_inpcb(hdr, &*inp);
             pf_setup_pdesc(AF_INET, PF_OUT, Some(&em1), m, &mut 0).1
         };
         let names = |pd: &PfPdesc<'_>| {

@@ -185,7 +185,7 @@ use crate::net::mbuf::{
     M_DONTWAIT, M_FLOWID, M_PKTHDR, M_TCP_CSUM_OUT, M_TCP_TSO, MAX_LINKHDR, MAXMCLBYTES, MCLBYTES,
     MHLEN, Mbuf, MbufBox, m_clget, m_gethdr, m_trailingspace,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::rtable::rtable_l2;
 use crate::net::socket::soissending;
 use crate::netinet::in_pcb::{INP_IPV6, Inpcb};
@@ -1268,11 +1268,8 @@ fn tcp_output_pass<G: ProcGlue>(
     // force routing table
     ph.ph_rtableid.set(inp.inp_rtableid.get());
 
-    // NPF: the packet names its pcb (pf's own reference, pf's leg).
-    if let Some(pf) = pf() {
-        let a: &(dyn core::any::Any + Sync) = inp;
-        pf.mbuf_link_inpcb_of(&m, a);
-    }
+    // NPF > 0: the packet names its pcb.
+    pf_mbuf_link_inpcb(&ph.pf, inp);
     // NSTOEPLITZ
     let ph = m.m_pkthdr();
     ph.ph_flowid.set(inp.inp_flowid.get());

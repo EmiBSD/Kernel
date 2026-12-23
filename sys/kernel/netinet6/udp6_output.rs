@@ -88,7 +88,7 @@
 //! checksum left to `in6_proto_cksum_out` (`M_UDP_CSUM_OUT`).
 //!
 //! ## Deviations
-//! - `NPF` and `NSTOEPLITZ` are configured: `pf_mbuf_link_inpcb` (the `Pf` bridge) and the
+//! - `NPF` and `NSTOEPLITZ` are configured: `pf_mbuf_link_inpcb` and the
 //!   flow id of a connected socket.
 //!
 //! ## Redesign
@@ -121,7 +121,7 @@ use sysdefs::netinet6::in6::{
 
 use crate::assert::kpanic;
 use crate::net::mbuf::{M_DONTWAIT, M_FLOWID, M_UDP_CSUM_OUT, Mbuf, MbufBox, m_prepend};
-use crate::net::pf_hooks::pf;
+use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::sockbuf::{SS_ISCONNECTED, SS_PRIV};
 use crate::netinet::in_pcb::{IN6P_MINMTU, Inpcb, in_pcbbind, with_curproc};
 use crate::netinet::udp_var::{UdpstatCounters, udpstat_inc};
@@ -277,11 +277,8 @@ fn udp6_send<G: ProcGlue>(
     ph.ph_rtableid.set(inp.inp_rtableid.get());
 
     if inp.socket().has_state(SS_ISCONNECTED) {
-        // NPF > 0: the packet names its pcb (pf's own reference, pf's leg).
-        if let Some(pf) = pf() {
-            let a: &(dyn core::any::Any + Sync) = inp;
-            pf.mbuf_link_inpcb_of(&m, a);
-        }
+        // NPF > 0: the packet names its pcb.
+        pf_mbuf_link_inpcb(&ph.pf, inp);
         // NSTOEPLITZ
         let ph = m.m_pkthdr();
         ph.ph_flowid.set(inp.inp_flowid.get());

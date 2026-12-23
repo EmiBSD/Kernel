@@ -170,7 +170,7 @@ use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{
     M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
 };
-use crate::net::pf_hooks::pf_pkt_addr_changed;
+use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::route::rtalloc;
 use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
 use crate::netinet::ip_ecn::{
@@ -378,7 +378,7 @@ fn decapsulate(
     );
 
     // NBPFILTER > 0 && NGIF > 0: bpf_mtap_af on a gif(4) interface; not configured.
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     Some(m)
 }

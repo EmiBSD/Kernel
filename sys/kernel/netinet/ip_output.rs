@@ -71,9 +71,9 @@
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and an SA is told the
 //!   interface's MTU where the route's was too small (docs/OPENBSD_BUGS.md, rows 706 and
 //!   708).
-//! - `NPF` (pf(4)) is configured: `pf_test` through the `Pf` bridge's `test`, which passes
-//!   every packet before registration (`NPF == 0`); a packet pf tagged `PF_TAG_REROUTE`
-//!   reruns the route lookup (the C's `goto reroute` is a labelled loop).
+//! - `NPF` (pf(4)) is configured: `pf_test` is `kernel::net::pf::pf_test`'s, called through
+//!   `pf_test_net`, which tests `PF_STATUS.running` for each packet (N8.7); a packet pf tagged
+//!   `PF_TAG_REROUTE` reruns the route lookup (the C's `goto reroute` is a labelled loop).
 //! - Not configured, a comment at its site: `MROUTING` (`ip_mforward`).
 //! - The counters of software checksums are the kernel's: UDP's (`udps_outswcsum`)
 //!   `udpstat_inc` since N6.6b0 (the `Inet` leg `udpstat_outswcsum` before it), TCP's
@@ -125,8 +125,8 @@
 //!   `kernel::netinet::ipsec_output` (`ipsec_out_*`). The SA is a counted handle that the
 //!   lookup answers; `ro` is never `NULL`, as no caller passes that. Against the C: the same
 //!   lookups and allocations, one reader of the net cells more, no lock more.
-//! - The packet filter's verdict: `pf_test(af, dir, ifp, &m)` -> `Pf::test`, the verdict and
-//!   the packet as pf left it.
+//! - The packet filter's verdict: `pf_test(af, dir, ifp, &m)` -> `pf_test_net`, which takes
+//!   the packet and answers the verdict and the packet as pf left it.
 //! - N6.4c1, the socket options: LZ's `ip_ctloutput(op, so, level, optname, m)` read the
 //!   option values with unaligned raw reads at `mtod(m)` and wrote the answers the same way
 //!   (`mtod_int`, `set_mtod_int`, `mtod_bytes`, `mtod_mreqn`: four `unsafe`), kept the
@@ -179,6 +179,7 @@ use sysdefs::net::if_::{
     IFCAP_CSUM_IPv4, IFCAP_CSUM_TCPv4, IFCAP_CSUM_UDPv4, IFCAP_TSOv4, IFF_BROADCAST, IFF_LOOPBACK,
     IFF_MULTICAST, IFF_SIMPLEX,
 };
+use sysdefs::net::pfvar::{PF_FWD, PF_OUT, PF_PASS};
 use sysdefs::net::route::{RTF_BROADCAST, RTF_GATEWAY, RTF_HOST, RTF_LOCAL, RTV_MTU};
 use sysdefs::net::socket::{AF_INET, SO_RTABLE};
 use sysdefs::netinet::in_::{
@@ -212,7 +213,7 @@ use crate::net::mbuf::{
     PACKET_TAG_IPSEC_IN_DONE, PF_TAG_GENERATED, PF_TAG_REROUTE, m_adj, m_copyback, m_copym,
     m_dup_pkt, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr, ml_enlist, ml_enqueue, ml_init, ml_len,
 };
-use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf};
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, SockaddrView};
 use crate::net::route::{RT_RESOLVE, Route, rtalloc, rtalloc_mpath, rtisvalid};
 use crate::net::rtable::{rtable_l2, rtable_loindex};
@@ -581,40 +582,38 @@ pub fn ip_output(
         }
 
         // Packet filter
-        if let Some(p) = pf() {
-            let dir = if flags & IP_FORWARDING != 0 {
-                PF_FWD
-            } else {
-                PF_OUT
-            };
-            let (action, left) = p.test(AF_INET, dir, ifn, m);
-            if action != PF_PASS {
-                // `goto bad` frees the packet as pf left it.
-                drop(left);
-                return Err(Errno::EACCES);
-            }
-            let Some(mm) = left else {
-                return Ok(());
-            };
-            m = mm;
-            ip = ip_load(&m);
-            // The C recomputes `hlen` here; nothing reads it below.
-            let pfh = &m.m_pkthdr().pf;
-            let tags = pfh.flags.get();
-            if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
-                // already rerun the route lookup, go on
-                pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
-            } else if tags & PF_TAG_REROUTE != 0 {
-                // tag as generated to skip over pf_test on rerun
-                pfh.flags.set(tags | PF_TAG_GENERATED);
-                // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our
-                // route given back (`rtfree`), the caller's left to the caller.
-                caller_ro = None;
-                iproute.ro_rt = None;
-                // drop reference since target changed (`if_put(ifp); ifp = NULL`)
-                drop(ifp.take());
-                continue;
-            }
+        let dir = if flags & IP_FORWARDING != 0 {
+            PF_FWD
+        } else {
+            PF_OUT
+        };
+        let (action, left) = pf_test_net(AF_INET, dir, ifn, m, net);
+        if action != PF_PASS {
+            // `goto bad` frees the packet as pf left it.
+            drop(left);
+            return Err(Errno::EACCES);
+        }
+        let Some(mm) = left else {
+            return Ok(());
+        };
+        m = mm;
+        ip = ip_load(&m);
+        // The C recomputes `hlen` here; nothing reads it below.
+        let pfh = &m.m_pkthdr().pf;
+        let tags = pfh.flags.get();
+        if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
+            // already rerun the route lookup, go on
+            pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
+        } else if tags & PF_TAG_REROUTE != 0 {
+            // tag as generated to skip over pf_test on rerun
+            pfh.flags.set(tags | PF_TAG_GENERATED);
+            // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our
+            // route given back (`rtfree`), the caller's left to the caller.
+            caller_ro = None;
+            iproute.ro_rt = None;
+            // drop reference since target changed (`if_put(ifp); ifp = NULL`)
+            drop(ifp.take());
+            continue;
         }
 
         if flags & IP_FORWARDING != 0

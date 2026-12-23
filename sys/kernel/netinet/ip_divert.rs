@@ -89,6 +89,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::pfvar::{PF_IN, PF_OUT};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::AF_INET;
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, SockaddrIn};
@@ -110,7 +111,7 @@ use crate::net::mbuf::{
     M_ICMP_CSUM_OUT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, Mbuf, MbufBox, PF_TAG_DIVERTED_PACKET,
     m_pullup,
 };
-use crate::net::pf_hooks::{PF_IN, PF_OUT};
+
 use crate::net::proto::{SockaddrView, Usrreqs};
 use crate::net::route::{rtalloc, rtisvalid};
 use crate::net::rtable::rtable_l2;

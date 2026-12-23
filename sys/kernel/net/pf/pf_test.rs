@@ -110,6 +110,7 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::pool::{PoolArc, ThinArc};
 use hal::sync::netlock::{NetHeld, NetReader};
+use hal::sync::once::OnceStatic;
 use sysdefs::base::endian::ntohl;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
@@ -145,7 +146,7 @@ use crate::net::mbuf::{
     PF_TAG_REROUTE, PF_TAG_TRANSLATE_LOCALHOST,
 };
 use crate::net::mbuf2::m_tag_find;
-use crate::net::pf::divert::pf_set_divert;
+use crate::net::pf::divert::{PfDivert, pf_set_divert, pf_tag_packet};
 use crate::net::pf::hdr::pf_setup_pdesc;
 use crate::net::pf::link::{PfInp, pf_mbuf_link_state_key, pf_state_key_link_inpcb};
 use crate::net::pf::pd::{PF_VPROTO_FRAGMENT, PfLoc, PfPdesc, PfPdescLookup, reason_set};
@@ -166,7 +167,7 @@ use crate::net::pf::state::{PfIfName, PfStateKeyCmp, pf_set_protostate};
 use crate::net::pf::track::{forward, pf_find_state, pf_test_state};
 use crate::net::pf::track_icmp::pf_test_state_icmp;
 use crate::net::pf::translate::pf_translate_af;
-use crate::net::pf_hooks::{PfDivert, pf_tag_packet};
+use crate::netinet::in_pcb::Inpcb;
 use crate::netinet::ip_divert::divert_packet;
 use crate::netinet::ip_input::{IP_DIRECTEDBCAST, ip_forward, ip_forwarding};
 use crate::netinet::ip_output::ip_output;
@@ -816,6 +817,77 @@ pub fn pf_test<G: ProcGlue, I: PfInp>(
     verdict::<G, I>(af, fwdir, ifp, m, net, false)
 }
 
+/// [`pf_test`] for the kernel's process glue and its pcb.
+type PfTestFn = fn(SaFamily, u8, &'static Ifnet, MbufBox, &NetHeld<'_>) -> (u8, Option<MbufBox>);
+
+/// The [`PfTestFn`] once [`pf_test_attach`] has run.
+static PF_TEST: OnceStatic<PfTestFn> = OnceStatic::new();
+
+/// `pfattach`'s part: what [`pf_test_net`] calls.
+pub(super) fn pf_test_attach<G: ProcGlue>() {
+    // Set once: there is one glue.
+    let _ = PF_TEST.set(pf_test::<G, Inpcb<G>>);
+}
+
+/// [`pf_test`] for who does not know the process glue (`ip_output`, `ip6_output`, `ip6_forward` and
+/// IPsec, docs/SCAFFOLDING.md): the function `pfattach` left here. pf cannot run before that.
+pub fn pf_test_net(
+    af: SaFamily,
+    fwdir: u8,
+    ifp: &'static Ifnet,
+    m: MbufBox,
+    net: &NetHeld<'_>,
+) -> (u8, Option<MbufBox>) {
+    #[cfg(test)]
+    let m = match testverdict::asked(af, fwdir, ifp, m) {
+        Ok(answer) => return answer,
+        Err(m) => m,
+    };
+    if PF_STATUS.running.get() == 0 {
+        return (PF_PASS, Some(m));
+    }
+    match PF_TEST.get() {
+        Some(test) => test(af, fwdir, ifp, m, net),
+        None => (PF_DROP, Some(m)),
+    }
+}
+
+/// A verdict that a host test gives in pf's place, to who asks by [`pf_test_net`].
+#[cfg(test)]
+pub(crate) mod testverdict {
+    use std::boxed::Box;
+    use std::cell::RefCell;
+
+    use super::{Ifnet, MbufBox, SaFamily};
+
+    /// What answers for a test.
+    pub(crate) type Verdict =
+        Box<dyn FnMut(SaFamily, u8, &'static Ifnet, MbufBox) -> (u8, Option<MbufBox>)>;
+
+    std::thread_local! {
+        /// What answers on this thread; none leaves the packet to pf.
+        static VERDICT: RefCell<Option<Verdict>> = const { RefCell::new(None) };
+    }
+
+    /// `verdict` answers on this thread, until the next call.
+    pub(crate) fn answer(verdict: Option<Verdict>) {
+        VERDICT.with(|v| *v.borrow_mut() = verdict);
+    }
+
+    /// The answer, or the packet back.
+    pub(super) fn asked(
+        af: SaFamily,
+        dir: u8,
+        ifp: &'static Ifnet,
+        m: MbufBox,
+    ) -> Result<(u8, Option<MbufBox>), MbufBox> {
+        VERDICT.with(|v| match &mut *v.borrow_mut() {
+            Some(verdict) => Ok(verdict(af, dir, ifp, m)),
+            None => Err(m),
+        })
+    }
+}
+
 /// [`pf_test`], `routed` when it is [`pf_route`] that sends the packet.
 fn verdict<G: ProcGlue, I: PfInp>(
     af: SaFamily,
@@ -1338,6 +1410,7 @@ mod whole {
 
     use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NETLOCK;
+    use sysdefs::base::errno::Errno;
     use sysdefs::net::pfvar::{
         PF_ADDR_ADDRMASK, PF_STATE_NORMAL, PF_STATE_SYNPROXY, PF_SYNCOOKIES_ALWAYS,
         PF_SYNCOOKIES_NEVER, PFRES_MATCH, PFRES_SYNPROXY, PFRULE_AFTO, PFRULE_FRAGMENT,
@@ -1602,7 +1675,7 @@ mod whole {
         load(b"", &[keep(pass())]);
         let inp = testinp::inp();
         let m = mbuf(&udp(&US, PA, &HOST, PB), true);
-        pf_mbuf_link_inpcb(&m.m_pkthdr().pf, ThinArc::new(inp.clone()));
+        pf_mbuf_link_inpcb(&m.m_pkthdr().pf, &*inp);
         let m = passed(n.give(PF_OUT, m));
         let sts = listed();
         let sk = sts[0].key[PF_SK_STACK].get().unwrap();
@@ -1908,6 +1981,58 @@ mod whole {
         assert_eq!(r[0].packets[0].get(), 1);
         assert_eq!(st.packets.each_ref().map(|c| c.get()), [1, 0]);
         assert_eq!(listed().len(), 1);
+    }
+
+    /// What this host sends and forwards is judged by the pf that `pfattach` left for those who do
+    /// not know the process glue, while it runs: `ip_output`, `ip6_output` and `ip6_forward`.
+    #[test]
+    fn the_stack_asks_pf_of_what_goes_out() {
+        let n = Net::new();
+        pf_test_attach::<G>();
+        let far6 = {
+            let mut a = HOST6;
+            a[15] = 9;
+            a
+        };
+        let out4 = || {
+            let m = mbuf(&udp(&US, PA, &HOST, PB), true);
+            held(|net| ip_output(m, None, None, 0, None, None, 0, net))
+        };
+        let out6 = || {
+            let m = mbuf(&udp(&US6, PA, &HOST6, PB), true);
+            held(|net| ip6_output(m, None, None, 0, None, None, net))
+        };
+        let through6 = || {
+            let m = mbuf(&udp(&HOST6, PA, &far6, PB), true);
+            m.m_pkthdr().ph_ifidx.set(n.ifp.if_index.get());
+            held(|net| ip6_forward(m, None, IPV6_FORWARDING, net));
+        };
+        let sent_by_all = || {
+            let r = (out4(), out6());
+            through6();
+            let of = |p: &(Vec<u8>, _)| p.0[0] >> 4;
+            // A redirect to the host, which goes out by the same way, is not the packet.
+            let went = n.wire.take();
+            let went = went.iter().filter(|p| p.0[6] != 58 || of(p) == 4);
+            (r, went.map(of).collect::<Vec<_>>())
+        };
+
+        load(b"", &[block()]);
+        assert_eq!(
+            sent_by_all(),
+            ((Err(Errno::EACCES), Err(Errno::EACCES)), std::vec![])
+        );
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([0, 1], [0, 2]));
+        load(b"", &[pass()]);
+        let all = ((Ok(()), Ok(())), std::vec![4, 6, 6]);
+        assert_eq!(sent_by_all(), all);
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([1, 1], [2, 2]));
+        // pf stopped judges nothing.
+        load(b"", &[block()]);
+        PF_STATUS.running.set(0);
+        assert_eq!(sent_by_all(), all);
+        PF_STATUS.running.set(1);
+        assert_eq!((n.counts(0, 1), n.counts(1, 1)), ([1, 1], [2, 2]));
     }
 
     /// `dup-to` sends a copy of every packet of the state to its next hop, and the packet goes on

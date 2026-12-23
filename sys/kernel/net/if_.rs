@@ -135,8 +135,8 @@
 //! What `if.c` asks of the subsystems that have not moved goes through two bridges
 //! (bridges.toml), registered by `bsd` at boot, each answering as the C compiled without the
 //! subsystem before registration: [`Inet`] (netinet, netinet6: the protocols' software
-//! interrupts) and [`Link`] (bpf(4) and `if_ethersubr.c`); pf's legs are the `Pf` bridge's
-//! (`kernel::net::pf_hooks`). The routing code is the kernel's (`kernel::net::{route,
+//! interrupts) and [`Link`] (bpf(4) and `if_ethersubr.c`). pf(4) is called directly
+//! (`kernel::net::pf`, N8.7). The routing code is the kernel's (`kernel::net::{route,
 //! rtable, rtsock}`, N6.3b). TCP is the kernel's (N6.6a5): the softnet hands its segments to
 //! `tcp_input_mlist` through the glue's registration (`tcp_input::tcp_input_mlist_softnet`).
 //!
@@ -386,7 +386,12 @@ use crate::net::mbuf::{
     M_UDP_CSUM_OUT, MbufBox, MbufList, m_resethdr, ml_dequeue, ml_empty, ml_enqueue, ml_len,
     ml_purge, mq_enqueue, sysctl_mq,
 };
-use crate::net::pf_hooks::{pf, pf_pkt_addr_changed};
+use crate::net::pf::delay::pf_delay_pkt;
+use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::pf_if::{
+    pfi_attach_ifgroup, pfi_attach_ifnet, pfi_detach_ifgroup, pfi_detach_ifnet,
+    pfi_group_addmember, pfi_group_delmember,
+};
 use crate::net::proto::SockaddrView;
 use crate::net::rtable::{self, rtable_l2, rtable_loindex};
 use crate::net::socket::Socket;
@@ -1828,9 +1833,7 @@ fn if_attachsetup(ifp: &'static Ifnet, net: &NetHeld<'_>) {
 
     crate::netinet6::nd6::nd6_ifattach(ifp);
 
-    if let Some(pf) = pf() {
-        pf.attach_ifnet(ifp, net);
-    }
+    pfi_attach_ifnet(net, ifp);
 
     if_idxmap_insert(ifp);
     kassert!(if_get(0).is_none());
@@ -1914,16 +1917,14 @@ pub fn if_enqueue(ifp: &'static Ifnet, m: MbufBox) -> Result<(), Errno> {
     let ph = m.m_pkthdr();
     ph.csum_flags.set(ph.csum_flags.get() & !M_TIMESTAMP);
 
-    if m.m_pkthdr().pf.delay.get() > 0
-        && let Some(pf) = pf()
-    {
-        return pf.delay_pkt(m, ifp.if_index.get());
+    if m.m_pkthdr().pf.delay.get() > 0 {
+        return pf_delay_pkt(m, ifp.if_index.get());
     }
 
     // NBRIDGE > 0: a bridge port (if_bridgeidx) hands the packet to bridge_enqueue
     // unless it has M_PROTO1; bridge(4) is not configured.
 
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     ifp.driver().enqueue(ifp, m)
 }
@@ -2182,7 +2183,7 @@ pub fn if_output_local(ifp: &'static Ifnet, m: MbufBox, af: SaFamily) -> Result<
 /// `if_rcv` when there is no softnet stack, otherwise stamped, counted, tapped and given to
 /// the interface's input again through `ns_input` (dropped by a monitor interface).
 pub fn if_vinput(ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     let Some(ns) = ns else {
         let _ = ifiq_enqueue(ifp.if_rcv(), m);
@@ -2278,9 +2279,7 @@ pub fn if_detach(ifp: &'static Ifnet) {
         // MROUTING: vif_delete(ifp); not configured.
         crate::netinet::in_::in_ifdetach(ifp, &net_held(&net));
         crate::netinet6::in6_ifattach::in6_ifdetach(ifp, &net_held(&net));
-        if let Some(pf) = pf() {
-            pf.detach_ifnet(ifp, &net_held(&net));
-        }
+        pfi_detach_ifnet(&net_held(&net), ifp);
         // splnet ends here (the C's ends with the block): removing a member allocates the
         // group's smaller array `M_WAITOK`, which needs IPL_NONE, and no interrupt handler
         // reads the groups, the link name or the address list (review 1's S2).
@@ -4002,9 +4001,7 @@ pub fn if_creategroup(groupname: &[u8]) -> Option<IfgRef> {
     let ifg = ifg_new(groupname)?;
     let head = ifg_set_with(&IFG_HEAD.read(), &ifg, M_NOWAIT)?;
 
-    if let Some(pf) = pf() {
-        pf.attach_ifgroup(&ifg);
-    }
+    pfi_attach_ifgroup(&ifg);
     drop(IFG_HEAD.replace(head));
 
     Some(ifg)
@@ -4050,9 +4047,7 @@ pub fn if_addgroup(ifp: &'static Ifnet, groupname: &[u8], net: &NetHeld<'_>) -> 
     if created {
         // if_creategroup
         let head = ifg_set_with(&IFG_HEAD.read(), &ifg, M_NOWAIT).ok_or(Errno::ENOMEM)?;
-        if let Some(pf) = pf() {
-            pf.attach_ifgroup(&ifg);
-        }
+        pfi_attach_ifgroup(&ifg);
         drop(IFG_HEAD.replace(head));
     } else {
         ifg.ifg_refcnt.fetch_add(1, Ordering::Relaxed);
@@ -4062,9 +4057,7 @@ pub fn if_addgroup(ifp: &'static Ifnet, groupname: &[u8], net: &NetHeld<'_>) -> 
     drop(ifg.ifg_members.replace(members));
     drop(ifp.if_groups.replace(groups));
 
-    if let Some(pf) = pf() {
-        pf.group_addmember(groupname, net);
-    }
+    pfi_group_addmember(net, groupname);
 
     Ok(())
 }
@@ -4088,17 +4081,13 @@ pub fn if_delgroup(ifp: &Ifnet, groupname: &[u8], net: &NetHeld<'_>) -> Result<(
     let members = ifg_members_without(&ifg.members(), ifp);
     drop(ifg.ifg_members.replace(members));
 
-    if let Some(pf) = pf() {
-        pf.group_delmember(cstr(groupname), net);
-    }
+    pfi_group_delmember(net, cstr(groupname));
 
     kassert!(ifg.refcnt() != 0);
     if ifg.ifg_refcnt.fetch_sub(1, Ordering::Relaxed) == 1 {
         let head = ifg_set_without(&IFG_HEAD.read(), &ifg);
         drop(IFG_HEAD.replace(head));
-        if let Some(pf) = pf() {
-            pf.detach_ifgroup(&ifg);
-        }
+        pfi_detach_ifgroup(&ifg);
     }
 
     // The last reference (the group's own, when it left ifg_head) goes here.
@@ -4567,12 +4556,18 @@ pub(crate) mod tests {
     // counts are each test's own; interfaces are leaked, as a softc's lives for ever.
 
     use std::boxed::Box;
+    use std::string::String;
     use std::sync::MutexGuard;
     use std::sync::atomic::AtomicU32;
     use std::vec::Vec;
 
+    use sysdefs::net::pfvar::PFI_IFLAG_SKIP;
+
     use super::*;
     pub(crate) use super::{with_smr_thread, with_softnets};
+    use crate::net::pf::pf_if::{pfi_clear_flags, pfi_kif_find, pfi_set_flags};
+    use crate::net::pf::pfvar::PFI_IFS;
+    use crate::net::pf::pfvar_priv::pf_lock;
 
     fn proto_other(
         _ifp: &'static Ifnet,
@@ -4593,6 +4588,7 @@ pub(crate) mod tests {
     /// The rest of [`setup`], over the memory of a fixture that has made it.
     pub(crate) fn fresh() {
         softnet_test_install();
+        crate::net::pf::pf_if::pfi_test_reset();
         if_idxmap_test_reset();
         ifnet_test_reset();
         crate::netinet::igmp::igmp_test_reset();
@@ -4835,6 +4831,22 @@ pub(crate) mod tests {
         })
     }
 
+    /// The names of the interfaces and groups that pf knows.
+    fn pf_knows() -> Vec<String> {
+        let w = pf_lock();
+        PFI_IFS
+            .iter(&*w)
+            .map(|k| String::from_utf8_lossy(cstr(&k.pfik_name)).into_owned())
+            .collect()
+    }
+
+    /// Whether pf skips `ifp` (`set skip on`); none of an interface that pf does not know.
+    fn pf_skips(ifp: &Ifnet) -> Option<bool> {
+        let w = pf_lock();
+        let kif = pfi_kif_find(&w, &ifp.if_xname.get())?;
+        Some(kif.pfik_flags.get() & PFI_IFLAG_SKIP != 0)
+    }
+
     #[test]
     fn an_interface_attaches_with_its_early_settings_and_detaches_whole() {
         let _g = setup();
@@ -4862,27 +4874,26 @@ pub(crate) mod tests {
         {
             let w = NETLOCK.write();
             let net = &net_held(&w);
-            // pf hears of a join once, under the caller's lock; a refused one it does not.
-            crate::net::pf_hooks::testpf::register();
-            crate::net::pf_hooks::testpf::groups_told();
+            // pf knows each group from its first member to its last, and tells its flags to the
+            // interfaces that join; of a refused one it does not hear.
+            pfi_set_flags(&mut pf_lock(), b"grp", PFI_IFLAG_SKIP).expect("set skip on");
+            assert_eq!(pf_skips(ifp), Some(false));
             assert_eq!(if_addgroup(ifp, b"grp", net), Ok(()));
+            assert_eq!(pf_skips(ifp), Some(true));
             assert_eq!(if_addgroup(ifp, b"grp", net), Err(Errno::EEXIST));
             assert_eq!(if_addgroup(ifp, b"grp1", net), Err(Errno::EINVAL));
             assert_eq!(if_addgroup(ifp, b"", net), Err(Errno::EINVAL));
             assert_eq!(if_delgroup(ifp, b"none", net), Err(Errno::ENOENT));
         }
-        assert_eq!(
-            crate::net::pf_hooks::testpf::groups_told(),
-            [(true, b"grp".to_vec())]
-        );
+        assert_eq!(pf_knows(), ["all", "grp", "tst0", "tst1"]);
         assert_eq!(groups_of(ifp), [b"all".to_vec(), b"grp".to_vec()]);
         assert_eq!(group(b"grp"), Some((1, std::vec![ifidx])));
 
         with_smr_thread(|| detach_locked(ifp));
-        assert_eq!(
-            crate::net::pf_hooks::testpf::groups_told(),
-            [(false, b"all".to_vec()), (false, b"grp".to_vec())]
-        );
+        // `set skip on grp` keeps the group's kif.
+        assert_eq!(pf_knows(), ["all", "grp", "tst1"]);
+        pfi_clear_flags(&mut pf_lock(), b"grp", PFI_IFLAG_SKIP).expect("cleared");
+        assert_eq!(pf_knows(), ["all", "tst1"]);
         assert!(if_get(ifidx).is_none());
         let listed: Vec<u32> = IFNETLIST.iter().map(|i| i.if_index.get()).collect();
         assert_eq!(listed, [other.if_index.get()]);
@@ -4898,6 +4909,7 @@ pub(crate) mod tests {
         with_smr_thread(|| detach_locked(other));
         assert!(IFNETLIST.is_empty());
         assert_eq!(group(IFG_ALL), None);
+        assert_eq!(pf_knows(), ["all"]);
     }
 
     /// D-9 of N6.5e: a detach takes the list's handles of the multicast records off; a record
@@ -5513,6 +5525,7 @@ pub(crate) mod tests {
     pub(crate) fn ioctl_setup() -> (MutexGuard<'static, ()>, &'static Thread<Tg>) {
         let (g, p) = crate::net::unix::tests::setup();
         softnet_test_install();
+        crate::net::pf::pf_if::pfi_test_reset();
         if_idxmap_test_reset();
         ifnet_test_reset();
         // The routing tables of table 0 (the requests that make a routing domain).

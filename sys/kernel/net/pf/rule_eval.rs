@@ -199,6 +199,7 @@ use crate::net::if_::{if_congested, if_get_smr};
 use crate::net::if_pflog::pflog_packet;
 use crate::net::mbuf::Mbuf;
 use crate::net::pf::cksum::pf_patch_32;
+use crate::net::pf::divert::pf_tag_packet;
 use crate::net::pf::hdr::{pf_routable, pf_rtlabel_match};
 use crate::net::pf::limiter::{
     pf_source_find, pf_source_key, pf_source_rele, pf_source_used, pf_sourcelim_find,
@@ -238,7 +239,6 @@ use crate::net::pf::state::{pf_set_protostate, pf_state_insert, pf_state_key_set
 use crate::net::pf::tag::pf_tag_ref;
 use crate::net::pf::track::{TH_SEQ, write_back};
 use crate::net::pf::translate::{PfTcpSeg, pf_icmp_mapping, pf_send_icmp, pf_send_tcp};
-use crate::net::pf_hooks::pf_tag_packet;
 use crate::net::rtable::rtable_l2;
 use crate::netinet::tcp_subr::TCP_MSSDFLT;
 use crate::proc::ProcGlue;

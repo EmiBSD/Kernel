@@ -100,6 +100,7 @@ use hal::sync::netlock::{NetHeld, NetReader};
 use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::pfvar::{PF_FWD, PF_OUT, PF_PASS};
 use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
@@ -128,7 +129,9 @@ use crate::net::mbuf::{
     PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup, ml_dequeue, ml_enqueue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
+use crate::net::pf::divert::pf_tag_packet;
+use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc};
 use crate::netinet::in_cksum::in_cksum;
 use crate::netinet::ip_ah::ahstat_inc;
@@ -440,7 +443,7 @@ pub fn ipsp_process_done(
 
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         m.m_pkthdr().ph_rtableid.set(n.tdb_rdomain_post);
     }
@@ -629,10 +632,8 @@ pub(crate) fn ipsec_out_filter(
         let r = net.reader();
         enc_getif(&r, tdb.tdb_rdomain, tdb.n.get(&r).tdb_tap).ok_or(Errno::EACCES)?
     };
-    let Some(p) = pf() else {
-        return Ok(Some((m, encif)));
-    };
-    match p.test(af, if fwd { PF_FWD } else { PF_OUT }, encif, m) {
+    let dir = if fwd { PF_FWD } else { PF_OUT };
+    match pf_test_net(af, dir, encif, m, net) {
         (PF_PASS, left) => Ok(left.map(|m| (m, encif))),
         _ => Err(Errno::EACCES),
     }
@@ -773,7 +774,7 @@ pub(crate) mod testout {
     };
     use crate::net::mbuf::{Mbuf, MbufBox, PACKET_TAG_IPSEC_OUT_DONE, m_copyback, m_makespace};
     use crate::net::mbuf2::{m_tag_first, m_tag_get, m_tag_next, m_tag_prepend};
-    use crate::net::pf_hooks::testpf;
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::proto::SockaddrView;
     use crate::net::route::{RT_RESOLVE, RtAddrinfo, Rtentry, rt_plentosa, rtalloc, rtrequest};
     use crate::net::rtable::SaCopy;
@@ -895,7 +896,7 @@ pub(crate) mod testout {
         FAIL.set(None);
         calls();
         seen();
-        testpf::answer(None);
+        testverdict::answer(None);
         (t, g)
     }
 
@@ -1191,8 +1192,8 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT, MBUFPL, m_copyback, m_copym,
     };
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tagname2tag};
-    use crate::net::pf_hooks::testpf;
     use crate::netinet::ip_ah::AHCOUNTERS;
     use crate::netinet::ip_esp::ESPCOUNTERS;
     use crate::netinet::ip_input::tests::{cksum, header, packet};
@@ -2288,7 +2289,7 @@ mod tests {
                 let at = side.hlen as i32 + 20;
                 let asked = Rc::new(RefCell::new(Vec::new()));
                 let log = asked.clone();
-                testpf::answer(Some(Box::new(move |af, d, ifp, mut m| {
+                testverdict::answer(Some(Box::new(move |af, d, ifp, mut m| {
                     let on = ifp.if_index.get();
                     log.borrow_mut().push((af, d, on));
                     if on == encif {
@@ -2309,13 +2310,13 @@ mod tests {
                 (PF_DROP, false, Err(Errno::EACCES)),
                 (PF_PASS, false, Ok(())),
             ] {
-                testpf::answer(Some(Box::new(move |_, _, _, m| {
+                testverdict::answer(Some(Box::new(move |_, _, _, m| {
                     (verdict, left.then_some(m))
                 })));
                 assert_eq!(send(false), want);
                 assert!(d.take().is_empty());
             }
-            testpf::answer(None);
+            testverdict::answer(None);
             assert_eq!(MBUFPL.nout(), mbufs, "every packet freed");
             assert_eq!(dropped(&tdb), before, "none of these is counted");
         }

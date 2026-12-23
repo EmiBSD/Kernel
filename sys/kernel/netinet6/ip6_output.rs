@@ -104,9 +104,9 @@
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and into the peer's
 //!   own route when an SA in transport mode finds the way too small (docs/OPENBSD_BUGS.md,
 //!   rows 706 and 707).
-//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` through the `Pf` bridge's
-//!   `test`, which passes every packet before registration; a packet pf tagged
-//!   `PF_TAG_REROUTE` reruns the route lookup (the C's `goto reroute` is a labelled loop).
+//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` is `kernel::net::pf`'s, called
+//!   through `pf_test_net` (N8.7); a packet pf tagged `PF_TAG_REROUTE` reruns the route lookup (the
+//!   C's `goto reroute` is a labelled loop).
 //! - Not configured, a comment at its site: `MROUTING` (`ip6_mforward`).
 //! - `ip6_id_ctx` sits inside a mutex (IPL_SOFTNET), as LZ's: the C calls `idgen32` with no
 //!   lock from senders that share the net lock (`solock_shared`, UDP's), where two CPUs that
@@ -224,6 +224,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{
     IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv6, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST,
 };
+use sysdefs::net::pfvar::{PF_OUT, PF_PASS};
 use sysdefs::net::route::{RTF_GATEWAY, RTF_LOCAL, RTV_MTU};
 use sysdefs::net::socket::{AF_INET6, Cmsghdr, SO_RTABLE, cmsg_align, cmsg_len};
 use sysdefs::netinet::icmp6::Icmp6Hdr;
@@ -265,7 +266,7 @@ use crate::net::mbuf::{
     m_copyback, m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_move_pkthdr, m_pullup,
     m_trailingspace, mclget, ml_enqueue, ml_init, ml_len, ml_purge,
 };
-use crate::net::pf_hooks::{PF_OUT, PF_PASS, pf};
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, SockaddrView};
 use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc, rtisvalid};
 use crate::net::rtable::{rtable_l2, rtable_loindex};
@@ -805,40 +806,38 @@ pub fn ip6_output(
         }
 
         // Packet filter.
-        if let Some(p) = pf() {
-            if dirty {
-                store(&mut m, &ip6)?;
-            }
-            let (action, left) = p.test(AF_INET6, PF_OUT, i, m);
-            if action != PF_PASS {
-                // `goto bad` frees the packet as pf left it.
-                drop(left);
-                return Err(Errno::EACCES);
-            }
-            let Some(mm) = left else {
-                return Ok(());
-            };
-            m = mm;
-            // `ip6 = mtod(m, struct ip6_hdr *)`: pf may have rewritten the header.
-            ip6 = ip6_load(&m);
-            dirty = false;
-            let pfh = &m.m_pkthdr().pf;
-            let tags = pfh.flags.get();
-            if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
-                // already rerun the route lookup, go on
-                pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
-            } else if tags & PF_TAG_REROUTE != 0 {
-                // tag as generated to skip over pf_test on rerun
-                pfh.flags.set(tags | PF_TAG_GENERATED);
-                // `finaldst = ip6->ip6_dst`: unread (above).
-                // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our route
-                // given back (`rtfree`), the caller's left to the caller.
-                caller_ro = None;
-                iproute.ro_rt = None;
-                // drop reference since destination changed (`if_put(ifp); ifp = NULL`)
-                drop(ifp.take());
-                continue;
-            }
+        if dirty {
+            store(&mut m, &ip6)?;
+        }
+        let (action, left) = pf_test_net(AF_INET6, PF_OUT, i, m, net);
+        if action != PF_PASS {
+            // `goto bad` frees the packet as pf left it.
+            drop(left);
+            return Err(Errno::EACCES);
+        }
+        let Some(mm) = left else {
+            return Ok(());
+        };
+        m = mm;
+        // `ip6 = mtod(m, struct ip6_hdr *)`: pf may have rewritten the header.
+        ip6 = ip6_load(&m);
+        dirty = false;
+        let pfh = &m.m_pkthdr().pf;
+        let tags = pfh.flags.get();
+        if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
+            // already rerun the route lookup, go on
+            pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
+        } else if tags & PF_TAG_REROUTE != 0 {
+            // tag as generated to skip over pf_test on rerun
+            pfh.flags.set(tags | PF_TAG_GENERATED);
+            // `finaldst = ip6->ip6_dst`: unread (above).
+            // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our route
+            // given back (`rtfree`), the caller's left to the caller.
+            caller_ro = None;
+            iproute.ro_rt = None;
+            // drop reference since destination changed (`if_put(ifp); ifp = NULL`)
+            drop(ifp.take());
+            continue;
         }
 
         if flags & IPV6_FORWARDING != 0

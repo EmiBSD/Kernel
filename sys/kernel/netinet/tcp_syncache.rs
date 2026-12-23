@@ -231,7 +231,7 @@ use crate::net::mbuf::{
     M_DONTWAIT, M_TCP_CSUM_OUT, MAX_LINKHDR, MCLBYTES, MHLEN, Mbuf, MbufBox, PF_TAG_DIVERTED,
     m_clget, m_gethdr,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf::divert::pf_find_divert;
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_ISCONNECTED};
 use crate::net::socket::{Onq, SoLocked, Socket, soabort, solock_attach, sonewconn, soqremque};
@@ -955,7 +955,7 @@ pub fn syn_cache_get<G: ProcGlue>(
                     let mut rtableid = i.sc_rtableid;
                     // NPF > 0
                     if m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0 {
-                        let divert = pf().and_then(|p| p.find_divert(&m));
+                        let divert = pf_find_divert(&m);
                         kassert!(divert.is_some());
                         if let Some(d) = divert {
                             rtableid = u32::from(d.rdomain);

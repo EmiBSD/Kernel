@@ -155,6 +155,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::bpf::BPF_DIRECTION_IN;
 use sysdefs::net::if_enc::Enchdr;
+use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
     IPCTL_IPSEC_AUTH_ALGORITHM, IPCTL_IPSEC_ENC_ALGORITHM, IPCTL_IPSEC_IPCOMP_ALGORITHM,
@@ -198,7 +199,9 @@ use crate::net::mbuf::{
     m_copyback, m_copydata,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
+use crate::net::pf::divert::pf_tag_packet;
+use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{CtlArg, PRC_MSGSIZE, SockaddrView};
 use crate::net::rtable::rtable_l2;
 use crate::netinet::in4_cksum::in4_cksum;
@@ -390,7 +393,7 @@ pub fn ipsec_common_input(
     // Call appropriate transform; the callback takes care of everything else.
     let opened = xf
         .input(m, &tdb, skip, protoff, &r)
-        .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r));
+        .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r, net));
     let prot = if let Some((m, prot)) = opened {
         *mp = Some(m);
         i32::from(prot)
@@ -529,6 +532,7 @@ fn ipsec_common_input_cb(
     skip: i32,
     protoff: i32,
     r: NetReader<'_>,
+    net: &NetHeld<'_>,
 ) -> Option<(MbufBox, u8)> {
     let n = tdb.n.get(&r);
     let af = n.tdb_dst.sa_family();
@@ -586,7 +590,7 @@ fn ipsec_common_input_cb(
     let ph = m.m_pkthdr();
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         ph.ph_rtableid.set(n.tdb_rdomain_post);
     }
@@ -627,11 +631,8 @@ fn ipsec_common_input_cb(
     }
     // This is the enc0 interface unless for ipcomp.
     let ifp = IfRef::get(ph.ph_ifidx.get())?;
-    let Some(p) = pf() else {
-        return Some((m, prot));
-    };
     drop(r);
-    match p.test(af, PF_IN, ifp.ifp(), m) {
+    match pf_test_net(af, PF_IN, ifp.ifp(), m, net) {
         // Return to the appropriate protocol handler in deliver loop.
         (PF_PASS, left) => left.map(|m| (m, prot)),
         _ => None,
@@ -1256,8 +1257,10 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
     };
+    use crate::net::pf::link::pf_mbuf_link_state_key;
+    use crate::net::pf::pf_test::testverdict;
+    use crate::net::pf::pfvar_priv::testpf;
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
-    use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRC_UNREACH_PORT, Protocol};
     use crate::net::rtable::{rtable_add, rtable_l2set};
     use crate::net::unix::tests::G as U;
@@ -2529,7 +2532,7 @@ mod tests {
             let on = if sproto == IPCOMP { ifp } else { enc0 }.if_index.get();
             let judge = |verdict: u8, keep: bool, new_len: i32| {
                 let calls = Rc::clone(&calls);
-                testpf::answer(Some(Box::new(move |af, dir, ifp, m| {
+                testverdict::answer(Some(Box::new(move |af, dir, ifp, m| {
                     let idx = ifp.if_index.get();
                     calls.borrow_mut().push((af, dir, idx, whole(&m).len()));
                     m_adj(&m, new_len);
@@ -2561,7 +2564,7 @@ mod tests {
             judge(PF_DROP, false, 0);
             assert_eq!(run().0.0, i32::from(OTHER));
             assert_eq!(calls.borrow().len(), 0);
-            testpf::answer(None);
+            testverdict::answer(None);
 
             // An SA of sec(4), which is not configured: in either mode there is no way on.
             tdb.lock().set_flags(TDBF_IFACE);
@@ -2577,6 +2580,7 @@ mod tests {
     fn pf_finds_the_sa_s_tag_and_no_state_of_the_sealed_packet() {
         crate::netinet::ip_ipsp::testipsec::clock();
         let _tags = pf_tag_test_setup();
+        let _pf = testpf::setup();
         let _g = setup();
         let (ifp, _) = wire(1500);
         enc(0);
@@ -2597,29 +2601,32 @@ mod tests {
                 for want in [3, tag] {
                     let own = if want == tag { named() } else { 0 };
                     writing(|w| tdb_set_tag(w, &tdb, own));
-                    // In transport mode pf is told before it is asked.
                     let asked = Rc::new(RefCell::new(Vec::new()));
                     let asks = Rc::clone(&asked);
-                    testpf::answer(Some(Box::new(move |_, _, _, m| {
+                    // The sealed packet's state key, which it lets go before pf has it again.
+                    let sk = testpf::key(1, 2, 3, 4, 5);
+                    let of = sk.clone();
+                    testverdict::answer(Some(Box::new(move |_, _, _, m| {
                         let tag = m.m_pkthdr().pf.tag.get();
-                        asks.borrow_mut().push((tag, testpf::addr_changed()));
+                        asks.borrow_mut().push((tag, PoolArc::count(&of)));
                         (PF_PASS, Some(m))
                     })));
-                    testpf::addr_changed();
                     let m = packet(&b);
+                    pf_mbuf_link_state_key(&m.m_pkthdr().pf, sk.clone());
+                    assert_eq!(PoolArc::count(&sk), 3);
                     m.m_pkthdr().pf.tag.set(3);
                     // Where an IPComp packet stays: pf is asked on it.
                     m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
                     let (r, m) = input(m, (skip, protoff), af, sproto, false);
                     assert_eq!(r, i32::from(OTHER));
-                    let left = testpf::addr_changed();
-                    testpf::answer(None);
+                    assert_eq!(PoolArc::count(&sk), 2, "the packet names it no more");
+                    testverdict::answer(None);
                     assert_eq!(m.expect("a packet").m_pkthdr().pf.tag.get(), want);
                     let asked = core::mem::take(&mut *asked.borrow_mut());
                     if tunnel {
-                        assert_eq!((asked, left), (std::vec![], 1));
+                        assert_eq!(asked, []);
                     } else {
-                        assert_eq!((asked, left), (std::vec![(want, 1)], 0));
+                        assert_eq!(asked, [(want, 2)]);
                     }
                     writing(|w| tdb_set_tag(w, &tdb, 0));
                 }
@@ -2636,7 +2643,7 @@ mod tests {
         let _tdb = sa_in(AF_INET, ESP, 0xad, |_| {});
         let (b, skip, protoff) = sealed(AF_INET, None, &[], (ESP, 0xad, OTHER), &[1; 16]);
         // pf may answer the packet itself, and what it sends writes under the net lock.
-        testpf::answer(Some(Box::new(|_, _, _, m| {
+        testverdict::answer(Some(Box::new(|_, _, _, m| {
             lend_detached(|net| drop(net.writer()));
             (PF_PASS, Some(m))
         })));
@@ -2644,7 +2651,7 @@ mod tests {
         let (r, _) =
             lend_detached(|net| input_held(packet(&b), (skip, protoff), AF_INET, ESP, false, net));
         netlock::unlock();
-        testpf::answer(None);
+        testverdict::answer(None);
         assert_eq!(r, i32::from(OTHER));
     }
 
@@ -2662,7 +2669,7 @@ mod tests {
         testipsec::clock();
         let (_g, p) = ioctl_setup();
         let _t = testipsec::setup();
-        testpf::answer(None);
+        testverdict::answer(None);
         klocked(bpf_test_reset);
         let (enc0, enc7) = (enc(0), enc(7));
         let dev = makedev(23, 9 << CLONE_SHIFT);
@@ -2953,7 +2960,7 @@ mod tests {
             // What pf gets on enc(4), before the packet goes on.
             let seen = Rc::new(RefCell::new(Vec::new()));
             let saw = Rc::clone(&seen);
-            testpf::answer(Some(Box::new(move |_, _, _, m| {
+            testverdict::answer(Some(Box::new(move |_, _, _, m| {
                 saw.borrow_mut().push(by_its_headers(&whole(&m)));
                 (PF_PASS, Some(m))
             })));
@@ -2961,7 +2968,7 @@ mod tests {
             let net = NetHeld::of(&lock).expect("the net lock's witness");
             let mut mp = Some(packet(&b));
             let r = udpencap_input(&mut mp, skip, V6, &net);
-            testpf::answer(None);
+            testverdict::answer(None);
             assert_eq!(r, IPPROTO_TCP);
             assert_eq!(seen.borrow()[..], [(IPPROTO_TCP, 22)]);
 

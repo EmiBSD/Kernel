@@ -66,8 +66,8 @@
 //! operations.
 //!
 //! ## Deviations
-//! - `NPF` (pf(4)) is configured: `pf_test`, `pf_ouraddr` and `pf_find_divert` are the `Pf`
-//!   bridge's legs, which answer as the C without pf before pf registers.
+//! - `NPF` (pf(4)) is configured: `pf_test`, `pf_ouraddr` and `pf_find_divert` are
+//!   `kernel::net::pf`'s, called directly (N8.7).
 //! - `IPSEC` is configured: `ipsec_in_use`, `ipsec_forward_check`, `ipsec_local_check`,
 //!   `ipsec_init` and `ipsec_sysctl` are the `Ipsec` bridge's legs (`bsd`'s until N8); any
 //!   refusal of the checks drops the packet, as the C's non-zero.
@@ -153,6 +153,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
+use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, AF_LINK, AF_UNSPEC, SCM_TIMESTAMP, SO_TIMESTAMP, SOL_SOCKET,
 };
@@ -199,7 +200,8 @@ use crate::net::mbuf::{
 };
 use crate::net::mbuf2::{m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::netisr::NETISR_IP;
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf};
+use crate::net::pf::divert::{pf_find_divert, pf_ouraddr};
+use crate::net::pf::pf_test::pf_test;
 use crate::net::proto::{PR_MPINPUT, PRC_NCMDS};
 use sysdefs::net::route::{RTF_BROADCAST, RTF_DYNAMIC, RTF_GATEWAY, RTF_LOCAL, RTF_MODIFIED};
 
@@ -699,21 +701,15 @@ pub fn ip_input_if<G: ProcGlue>(
 
         // Packet filter.
         let odst = ip.ip_dst;
-        let mut m = match pf() {
-            Some(p) => {
-                let (action, m) = p.test(AF_INET, PF_IN, ifp, m);
-                if action != PF_PASS {
-                    drop(m);
-                    break 'bad;
-                }
-                let Some(m) = m else {
-                    break 'bad;
-                };
-                ip = ip_load(&m);
-                m
-            }
-            None => m,
+        let (action, m) = pf_test::<G, Inpcb<G>>(AF_INET, PF_IN, ifp, m, net);
+        if action != PF_PASS {
+            drop(m);
+            break 'bad;
+        }
+        let Some(mut m) = m else {
+            break 'bad;
         };
+        ip = ip_load(&m);
 
         if odst.s_addr != ip.ip_dst.s_addr {
             flags |= IP_REDIRECT;
@@ -1120,7 +1116,7 @@ pub fn in_ouraddr(
     let mut match_ = 0;
 
     // NPF > 0
-    match pf().map_or(-1, |p| p.ouraddr(m)) {
+    match pf_ouraddr(&m.m_pkthdr().pf) {
         0 => return 0,
         1 => return 1,
         _ => {} // pf does not know it
@@ -2256,7 +2252,7 @@ pub fn ip_savecontrol<G: ProcGlue>(inp: &Inpcb<G>, ip: &Ip, m: &Mbuf) -> Option<
 
         // NPF > 0
         if m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0 {
-            let divert = pf().and_then(|p| p.find_divert(m));
+            let divert = pf_find_divert(m);
             kassert!(divert.is_some());
             if let Some(d) = divert {
                 rtableid = u32::from(d.rdomain);

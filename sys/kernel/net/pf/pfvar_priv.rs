@@ -1291,27 +1291,23 @@ pub(crate) mod testpf {
         PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
     };
     use crate::net::pf::pf_if::{
-        pfi_clear_flags, pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_xcommit,
+        pfi_clear_flags, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_test_reset, pfi_xcommit,
     };
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
         PfiKif, PfiKifRef, cstr, pf_pools_init,
     };
 
-    /// One pf test at a time: the tests count the pools' items (`nout`), which every test
-    /// that makes a rule or a state moves.
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// The host doubles, every pool the tests take items from and the kif of `all`, under the
-    /// tests' turn; made once for the process.
+    /// The host doubles, every pool the tests take items from and the kif of `all`, made once for
+    /// the process, under the tests' turn: that of the memory's tests (`testutil::memory`), since
+    /// every test with an interface puts kifs on pf's tree, and the pf tests count the pools'
+    /// items (`nout`). A network fixture may be set up after this one, by the same test.
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let turn = crate::testutil::memory();
         crate::testutil::install();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
-        pfi_initialize();
+        pfi_test_reset();
         turn
     }
 

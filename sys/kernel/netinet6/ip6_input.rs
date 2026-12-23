@@ -117,8 +117,8 @@
 //!   that second failure, which cannot happen, has no branch.
 //! - `ip6_init`'s protocol switch (`ip6_protox[]` from `inet6sw[]`, IPv6's raw entry for
 //!   the rest) is `kernel::netinet6::in6_proto::inet6sw_init`, the table's (N6.5d).
-//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_IN, ..)` and `pf_ouraddr` are the
-//!   `Pf` bridge's legs. `IPSEC` is configured: `ipsec_in_use` and `ipsec_forward_check`
+//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_IN, ..)` and `pf_ouraddr` are
+//!   `kernel::net::pf`'s, called directly (N8.7). `IPSEC` is configured: `ipsec_in_use` and `ipsec_forward_check`
 //!   are the `Ipsec` bridge's (`bsd`'s until N8).
 //! - Not configured, each a comment at its site: `NCARP` (`carp_lsdrop`,
 //!   `carp_strict_addr_chk`) and `MROUTING` (`ip6_mforward`, `ip6_mrouter_active`,
@@ -186,6 +186,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
+use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET6, AF_UNSPEC, SCM_TIMESTAMP, SO_TIMESTAMP, SOL_SOCKET};
 use sysdefs::netinet::icmp6::{ICMP6_PARAM_PROB, ICMP6_PARAMPROB_HEADER, ICMP6_PARAMPROB_OPTION};
@@ -228,7 +229,8 @@ use crate::net::mbuf::{
 use crate::net::mbuf::{MbufQueue, ml_dequeue, ml_empty, mq_delist, mq_enqueue};
 use crate::net::mbuf2::{m_pulldown, m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::netisr::NETISR_IPV6;
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf};
+use crate::net::pf::divert::pf_ouraddr;
+use crate::net::pf::pf_test::pf_test;
 use crate::net::proto::PRC_NCMDS;
 use crate::net::route::{RTGENERATION, Route, rt_timer_queue_change};
 use crate::net::sockbuf::sbcreatecontrol;
@@ -713,18 +715,16 @@ pub fn ip6_input_if<G: ProcGlue>(
 
         // Packet filter
         let odst = ip6.ip6_dst;
-        if let Some(p) = pf() {
-            let (action, mm) = p.test(AF_INET6, PF_IN, ifp, m);
-            if action != PF_PASS {
-                drop(mm);
-                break 'bad;
-            }
-            let Some(mm) = mm else {
-                break 'bad;
-            };
-            m = mm;
-            ip6 = ip6_load(&m);
+        let (action, mm) = pf_test::<G, Inpcb<G>>(AF_INET6, PF_IN, ifp, m, net);
+        if action != PF_PASS {
+            drop(mm);
+            break 'bad;
         }
+        let Some(mm) = mm else {
+            break 'bad;
+        };
+        m = mm;
+        ip6 = ip6_load(&m);
         if odst != ip6.ip6_dst {
             flags |= IPV6_REDIRECT;
         }
@@ -768,7 +768,7 @@ pub fn ip6_input_if<G: ProcGlue>(
         }
 
         // NPF > 0
-        if pf().is_some_and(|p| p.ouraddr(&m) == 1) {
+        if pf_ouraddr(&m.m_pkthdr().pf) == 1 {
             *mp = Some(m);
             return ip6_ours::<G>(mp, offp, nxt, af, flags, &ip6, ns, net);
         }

@@ -113,14 +113,20 @@ Four tiers. Every change lands with the tier it belongs to.
    never dropped; since N8.5g1 also the state ids started as `DIOCSTART` starts them, since a
    state of id 0 and creator 0 is one that has none yet), called by the state tests' `setup`,
    and by the rules' (`rule_eval`'s `testrules::World`), after `pfvar_priv`'s `testpf::setup`
-   (which makes pf's pools once for the process under the pf tests' lock, `testpf::TURN`: a
+   (which makes pf's pools once for the process under the pf tests' lock, which since N8.7 is
+   `testutil::memory()`: a
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
    `tree_id` and the state list empty (the setup asserts all three); a test that uses the pf
    tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
    more than one of these locks takes them in one order, the clock's
-   (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', pf's
-   (`testpf::TURN`), `testutil::MEMORY`, IPsec's (`testipsec::setup`); what pf sent is in the process's send queues and in the test's own
+   (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then
+   `testutil::memory()` (`testutil::MEMORY`, which is pf's turn too and which the thread that
+   holds it may take again: `testpf::setup` and the network fixtures each take it), IPsec's
+   (`testipsec::setup`); (N8.7) the kernel's `pfi_test_reset` (`kernel::net::pf::pf_if`: the
+   records of interfaces and groups that an earlier test's memory left on the tree forgotten,
+   `all`'s kept and cleared), called by `testpf::setup`, by the
+   interface tests' `fresh` and `ioctl_setup` and by `testinet::setup`; what pf sent is in the process's send queues and in the test's own
    memory, so the test that made it send takes it (`testrules::sent`);
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
@@ -153,7 +159,7 @@ Four tiers. Every change lands with the tier it belongs to.
    puts back pf's settings, timeouts and limits, which are the process's;
    (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
    off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
-   `testtable::setup` after `testpf::setup` under `testpf::TURN`;
+   `testtable::setup` after `testpf::setup` under pf's turn;
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by

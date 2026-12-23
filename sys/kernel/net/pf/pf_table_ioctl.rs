@@ -2016,7 +2016,6 @@ mod tests {
         pfr_update_stats,
     };
     use crate::net::pf::pfvar::{PF_ANCHORS, PFR_KTABLE_PL};
-    use crate::testutil::MEMORY;
 
     /// Where the tests that need a user address have theirs, under the memory lock (bpf(4)'s
     /// range, whose tests hold it too).
@@ -2858,10 +2857,6 @@ mod tests {
     #[test]
     fn an_array_is_read_and_written_inside_its_bounds() {
         let _g = setup();
-        // After pf's turn, as every pf test that needs the memory takes them.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ad = addr4([1, 2, 3, 4], 32, false);
         let user = PFR_FLAG_USERIOCTL;
         let mut v = [ad; 2];
@@ -2896,10 +2891,6 @@ mod tests {
     #[test]
     fn addresses_reach_a_process_when_they_fit() {
         let _g = setup();
-        // After pf's turn, as every pf test that needs the memory takes them.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let kt = made_table("get", 0);
         let mut t = table("get", "", 0);
         let v = [

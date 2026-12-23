@@ -320,6 +320,33 @@ pub fn pfi_initialize() {
     PoolArc::park(&all);
 }
 
+/// The host tests' reset, with the memory's lock held (`testutil::memory`): the kifs of an earlier
+/// test's interfaces and groups off the tree, forgotten and never given back, and `all`, made here
+/// for the process, a kif of no group. What still names such a kif keeps it.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfi_test_reset() {
+    pfi_initialize();
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    let all = PFI_ALL.get();
+    loop {
+        let earlier = PFI_IFS
+            .iter(&**w)
+            .find(|k| !all.is_some_and(|a| core::ptr::eq(&raw const **a, *k)))
+            .map(held);
+        let Some(kif) = earlier else {
+            break;
+        };
+        PFI_IFS.remove(&mut **w, &kif);
+        core::mem::forget(kif);
+    }
+    if let Some(all) = all {
+        core::mem::forget(all.pfik_group.get_mut(&mut **w).take());
+        core::mem::forget(all.pfik_ah_cookie.get_mut(&mut **w).take());
+        *all.pfik_ifp.get_mut(&mut **w) = None;
+    }
+}
+
 /// A handle of its own to a kif the tree lends: every kif is an item of `PFI_KIF_PL`, which
 /// is recorded.
 fn held(kif: &PfiKif) -> PfiKifRef {

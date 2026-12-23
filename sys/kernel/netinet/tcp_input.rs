@@ -192,8 +192,7 @@
 //! - `tcp_dooptions` works on the control block's state (`TcpState`), so `syn_cache_add`'s
 //!   `struct tcpcb tb` is a `TcpState` on the stack (344 bytes, the C's 736).
 //! - Costs against the C (docs/ROADMAP.md's N12 row): the attach and detach of a kept
-//!   socket per segment of a run; pf's link and lookup through the `Pf` legs (one dynamic
-//!   call each); the SPD check through the `Ipsec` leg; `syn_cache_get`'s new socket detached
+//!   socket per segment of a run; the SPD check through the `Ipsec` leg; `syn_cache_get`'s new socket detached
 //!   and attached again once to be handed to the frame (per connection).
 
 use core::mem::size_of;
@@ -228,7 +227,7 @@ use crate::net::mbuf::{
     M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, Mbuf, MbufBox,
     MbufList, m_adj, m_copyback, ml_dequeue, ml_enqueue,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf::link::{PfInp, pf_inp_link, pf_inp_lookup, pf_inp_unlink};
 use crate::net::route::Rtentry;
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_CANTRCVMORE, SS_NOFDREF, SS_RCVATMARK};
@@ -637,10 +636,10 @@ fn tcp_input_solocked<G: ProcGlue>(
 
     // Locate pcb for segment.
     // NPF > 0
-    let mut pfinp: Option<InpHold<G>> = match (pf(), s.m.as_deref()) {
-        (Some(pf), Some(m)) => pf.inp_lookup(m).and_then(InpHold::pf),
-        _ => None,
-    };
+    let mut pfinp: Option<InpHold<G>> =
+        s.m.as_deref()
+            .and_then(|m| pf_inp_lookup(&m.m_pkthdr().pf))
+            .and_then(InpHold::pf);
     'findpcb: loop {
         let mut inp = pfinp.take().or_else(|| s.lookup::<G>());
         if inp.is_none() {
@@ -1365,10 +1364,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     }
 
     // NPF > 0
-    if let Some(pf) = pf() {
-        let a: &(dyn core::any::Any + Sync) = inp;
-        pf.inp_link(s.seg(), a);
-    }
+    pf_inp_link(&s.seg().m_pkthdr().pf, inp);
 
     // Segment received on connection. Reset idle time and keep-alive timer.
     tp.st.t_rcvtime = now;
@@ -1721,9 +1717,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
         {
             // NPF > 0: The socket will be recreated but the new state has already been linked
             // to the socket. Remove the link between old socket and new state.
-            if let Some(pf) = pf() {
-                pf.inp_unlink(&inp.inp_pf_sk);
-            }
+            pf_inp_unlink(inp.inp_pf_sk());
             // Advance the iss by at least 32768, but clear the msb in order to make sure that
             // SEG_LT(snd_nxt, iss).
             let iss = tp
