@@ -2683,10 +2683,9 @@ mod ipsec_diff {
                 0 => (rnd(5) as i32 - 1).to_ne_bytes().to_vec(),
                 1 => (rnd(1 << 32) as u32).to_ne_bytes().to_vec(),
                 2 => (0..rnd(24)).map(|_| rnd(256) as u8).collect(),
-                // A name, or the beginning of one, in capitals or not, with its NUL or not.
+                // A name, in capitals or not, with its NUL or not.
                 _ => {
-                    let of = names[rnd(names.len() as u64) as usize];
-                    let mut v = of[..rnd(of.len() as u64 + 1) as usize].to_vec();
+                    let mut v = names[rnd(names.len() as u64) as usize].to_vec();
                     if rnd(4) == 0 {
                         v.make_ascii_uppercase();
                     }
@@ -2694,6 +2693,16 @@ mod ipsec_diff {
                     v
                 }
             };
+            // The beginning of a name is one for `bsd` alone (docs/OPENBSD_BUGS.md, row 713).
+            let given = value.split(|b| *b == 0).next().unwrap();
+            let begins = |n: &&[u8]| {
+                n.get(..given.len())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(given))
+            };
+            let whole = |n: &&[u8]| n.eq_ignore_ascii_case(given);
+            if !given.is_empty() && names.iter().any(begins) && !names.iter().any(whole) {
+                continue;
+            }
             // Always memory of the process or none: `bsd`'s host `copyout` faults for real.
             let newp = match rnd(16) {
                 n if n < 9 => 0,

@@ -99,8 +99,8 @@
 //! - sec(4) is not configured (`NSEC` 0): a packet of an SA with `TDBF_IFACE` is dropped once
 //!   opened, as the C without it does.
 //! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC.
-//! - Kept as the C, docs/OPENBSD_BUGS.md row 713: the name of an algorithm given to a sysctl
-//!   may be cut short, the first that begins with it is taken.
+//! - Fixed, row 713: a sysctl takes the whole name of an algorithm, in capitals or not; the C
+//!   takes any beginning of one for the first in its list that begins so.
 //!
 //! ## Redesign
 //! - `struct mbuf **`, freed at a `drop:` or `baddone:` label -> the packet taken out of `*mp`
@@ -148,7 +148,6 @@ use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::percpu::Counters;
 use libkern::string::strlcpy::strlcpy;
-use libkern::string::strncasecmp::strncasecmp;
 use libkern::string::strnlen::strnlen;
 use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
@@ -738,13 +737,10 @@ fn algorithm_sysctl(
         return Ok(());
     }
 
-    let len = strnlen(&buf, buf.len());
-    if len == 0 {
-        return Err(Errno::EINVAL);
-    }
+    let given = &buf[..strnlen(&buf, buf.len())];
     let (_, new) = algs
         .iter()
-        .find(|(name, _)| strncasecmp(&buf, name, len) == 0)
+        .find(|(name, _)| name.eq_ignore_ascii_case(given))
         .ok_or(Errno::EINVAL)?;
     if *new != old {
         var.store(*new, Ordering::Relaxed);
@@ -1424,7 +1420,62 @@ mod tests {
     }
 
     #[test]
-    fn an_algorithm_is_named_by_the_beginning_of_its_name() {
+    fn a_wrong_address_is_efault_and_nothing_changes() {
+        let _g = setup();
+        // No memory of the process is there.
+        const BAD: usize = 8;
+        let name: &[u8] = b"cast128\0";
+        let nodes: [(Node, i32, &AtomicI32, &[u8], usize); 5] = [
+            (ipsec_sysctl, 16, &IPSEC_REQUIRE_PFS, &[0; 4], 4),
+            (ipsec_sysctl, 25, &IPSEC_DEF_ENC, name, 20),
+            (esp_sysctl, 1, &ESP_ENABLE, &[0; 4], 4),
+            (ah_sysctl, 1, &AH_ENABLE, &[0; 4], 4),
+            (ipcomp_sysctl, 1, &IPCOMP_ENABLE, &1i32.to_ne_bytes(), 4),
+        ];
+        let call = |node: Node, mib, (oldp, room), (newp, newlen)| {
+            let mut len = room;
+            let mut req = SysctlReq {
+                oldp,
+                oldlenp: &mut len,
+                newp,
+                newlen,
+            };
+            node(&[mib], &mut req)
+        };
+        for (node, mib, var, new, room) in nodes {
+            UserPtr::<u8>::new(NEW)
+                .copyout_slice(new)
+                .expect("user memory");
+            let was = var.load(Ordering::Relaxed);
+            let (none, good) = ((0, 0), (NEW, new.len()));
+            for (old, new) in [
+                ((BAD, room), none),
+                ((BAD, room), good),
+                (none, (BAD, new.len())),
+                ((OLD, room), (BAD, new.len())),
+            ] {
+                assert_eq!(call(node, mib, old, new), Err(Errno::EFAULT), "{mib}");
+                assert_eq!(var.load(Ordering::Relaxed), was, "{mib}");
+            }
+            // The same with the right ones is taken.
+            assert_eq!(call(node, mib, (OLD, room), good), Ok(()), "{mib}");
+            assert_ne!(var.swap(was, Ordering::Relaxed), was, "{mib}");
+        }
+        // And each structure of counters.
+        for (node, mib) in [
+            (ipsec_sysctl as Node, 13),
+            (esp_sysctl, 4),
+            (ah_sysctl, 2),
+            (ipcomp_sysctl, 2),
+        ] {
+            let r = call(node, mib, (BAD, 0x400), (0, 0));
+            assert_eq!(r, Err(Errno::EFAULT), "{mib}");
+        }
+    }
+
+    // Row 713: the C takes the beginning of a name too.
+    #[test]
+    fn an_algorithm_is_set_by_its_whole_name() {
         let _g = setup();
         let set = |mib: i32, name: &[u8]| ask(ipsec_sysctl, &[mib], 0, Some(name)).map(|_| ());
         let get = |mib: i32| ask(ipsec_sysctl, &[mib], 20, None).expect("a name");
@@ -1441,10 +1492,9 @@ mod tests {
                     (b"blowfish", 3),
                     (b"cast128", 4),
                     (b"aes", 0),
-                    // The first that begins so, whatever the case.
-                    (b"AESC", 1),
-                    (b"a", 0),
-                    (b"C", 4),
+                    // Whatever the case.
+                    (b"AesCTR", 1),
+                    (b"AES", 0),
                 ],
             ),
             (
@@ -1458,15 +1508,14 @@ mod tests {
                     (b"hmac-sha2-384", 4),
                     (b"hmac-sha2-512", 5),
                     (b"hmac-sha1", 0),
-                    (b"hmac-sha2", 3),
-                    (b"HMAC-", 0),
+                    (b"HMAC-SHA2-256", 3),
                 ],
             ),
             (
                 29,
                 &IPSEC_DEF_COMP,
                 b"deflate\0",
-                &[(b"deflate", 0), (b"d", 0)],
+                &[(b"deflate", 0), (b"Deflate", 0)],
             ),
         ];
         for (mib, var, default, names) in tables {
@@ -1478,7 +1527,8 @@ mod tests {
                 assert!(shown.len() > name.len() && shown.last() == Some(&0));
                 assert!(shown[..name.len()].eq_ignore_ascii_case(name));
             }
-            // None, one longer than any, one of another list, one with no room for its NUL.
+            // None, one longer than any, one of another list, one with no room for its NUL, and
+            // the beginnings of names.
             let was = var.load(Ordering::Relaxed);
             for name in [
                 &b""[..],
@@ -1487,6 +1537,12 @@ mod tests {
                 b"deflate-9",
                 b"lzs",
                 &[b'a'; 20],
+                b"a",
+                b"AESC",
+                b"hmac-",
+                b"hmac-sha2",
+                b"hmac-sha2-25",
+                b"deflat",
             ] {
                 assert_eq!(set(mib, name), Err(Errno::EINVAL), "{name:?}");
                 assert_eq!(var.load(Ordering::Relaxed), was);
