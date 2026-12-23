@@ -174,7 +174,8 @@
 //! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
 //!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
 //!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
-//!   tables' mutex: it says so.
+//!   tables' mutex, or while somebody waits for the net lock (to let go of it then would wake
+//!   him from inside ddb): it says that they are held.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
 //! - An SA is taken off the chains it is on, whatever its flags say since; one that
@@ -1748,11 +1749,16 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
 /// ddb's `show tdb[/f] addr` (`at`) and `show all tdbs[/f]` (`None`): the SA at the address
 /// `at`, or every one, looked for on the tables and printed as [`tdb_printit`] does.
 ///
-/// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
-/// compared, never followed.
+/// For a kernel that is stopped: it waits for no lock, wakes nobody and takes no memory, and
+/// `at` is only compared, never followed.
 pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
     // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
-    let w = (!write_held()).then(|| NETLOCK.try_read()).flatten();
+    // And letting go of a lock that somebody waits for wakes him.
+    let w = if write_held() || NETLOCK.has_waiters() {
+        None
+    } else {
+        NETLOCK.try_read()
+    };
     let Some(net) = w.as_ref().and_then(NetHeld::of) else {
         return pr.write_str("net lock held\n");
     };
@@ -4108,6 +4114,17 @@ mod tests {
 
         // A lock that somebody has is said, not waited for, and one that was had is let go.
         net(|_| assert_eq!(once(None, false), "net lock held\n"));
+        // Nor is one that is only read, while somebody waits to write it.
+        std::thread::scope(|s| {
+            let read = NETLOCK.read();
+            let writer = s.spawn(|| drop(NETLOCK.write()));
+            while !NETLOCK.has_waiters() {
+                std::thread::yield_now();
+            }
+            assert_eq!(once(None, false), "net lock held\n");
+            assert!(!writer.is_finished());
+            drop(read);
+        });
         // The table's lock is let go between two tries: who has the net lock may want it.
         let locked = free(&|| {
             let _g = TDB_SADB.lock();
