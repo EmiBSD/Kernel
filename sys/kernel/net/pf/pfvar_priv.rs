@@ -1313,6 +1313,8 @@ pub(crate) mod testpf {
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
         pfi_test_reset();
+        // Who sends a packet on while pf runs asks this: without it `pf_test_net` drops all.
+        crate::net::pf::pf_test::pf_test_attach::<crate::netinet::in_pcb::testinet::G>();
         turn
     }
 
