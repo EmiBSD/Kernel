@@ -11943,7 +11943,12 @@ mod tests {
                     h.csum_flags.get(),
                 )
             };
-            assert_eq!(marks(&k), marks(l));
+            // The mark is in this copy's tag, as the C's, and in the kernel's flags
+            // (docs/OPENBSD_BUGS.md, 852).
+            let mark = kernel::net::mbuf::PF_TAG_SYNCOOKIE_RECREATED;
+            let (tag, flags, rdomain, sums) = marks(l);
+            assert_eq!((tag, flags & mark), (mark.into(), 0));
+            assert_eq!(marks(&k), (0, flags | mark, rdomain, sums));
             crate::kern::uipc_mbuf::m_freem(Some(l));
             crate::kern::uipc_mbuf::m_freem(pd.m);
         }
