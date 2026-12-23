@@ -3763,8 +3763,9 @@ fn ttyrub_s<G: ProcGlue>(c: i32, s: &mut Sect<'_, G>, cols: Option<&mut EchoColu
                         let _ = tp.t_outq.putc(i32::from(b'\\'));
                     }
 
-                    // savecol will now be length of the tab.
-                    let mut savecol = s.st().column.wrapping_sub(echoed.column);
+                    // savecol will now be length of the tab: a C int, of two columns that wrap
+                    // as shorts, so a tab across the wrap has none.
+                    let mut savecol = i32::from(s.st().column) - i32::from(echoed.column);
                     if savecol > 8 {
                         savecol = 8; // overflow screw
                     }
@@ -4877,7 +4878,7 @@ mod tests {
         {
             return ttyrub_s(c, s, None);
         }
-        let mut savecol = st.column;
+        let mut savecol = i32::from(st.column);
         st.column = st.rocol;
         tp.t_lflag_set(FLUSHO);
         let (mut tabc, mut cc) = (0, 0);
@@ -4888,8 +4889,8 @@ mod tests {
         }
         tp.t_lflag_clr(FLUSHO);
         let st = s.st();
-        savecol = savecol.wrapping_sub(st.column);
-        st.column = st.column.wrapping_add(savecol);
+        savecol -= i32::from(st.column);
+        st.column = (i32::from(st.column) + savecol) as i16;
         for _ in 0..savecol.min(8) {
             let _ = ttyoutput_s(0o10, s);
         }
@@ -4998,7 +4999,7 @@ mod tests {
                 // Blanks to erase before the word.
                 line.extend((0..next(400)).map(|_| i32::from(b"\t\t "[next(3)])));
             }
-            let col = [0, 5, 79][next(3)];
+            let col = [0, 5, 79, 32_760, -4][next(5)];
             let room = [1024, 1024, 60, 3, 0][next(5)];
             let (new, old) = (
                 typed(modes, col, &line, room),
@@ -5017,6 +5018,24 @@ mod tests {
             erased += line.len();
         }
         assert!(erased > 50_000);
+
+        // A TAB that takes the column past the greatest short: nothing goes back over it.
+        let modes = EchoModes {
+            lflag: ECHOCTL,
+            oflag: TTYDEF_OFLAG,
+        };
+        for (col, back) in [(32_752, 8), (32_759, 1), (32_760, 0)] {
+            let line = [i32::from(b'\t')];
+            let (new, old) = (
+                typed(modes, col, &line, 1024),
+                typed(modes, col, &line, 1024),
+            );
+            ttyinput(i32::from(new.t_cc(VKILL)), &new);
+            c_erase(&old, false);
+            let got = left(&new);
+            assert_eq!(got.0, [0x08].repeat(back), "column {col}");
+            assert_eq!(got, left(&old), "column {col}");
+        }
     }
 
     /// The work of `^U` over a line of TABs, and of `^W`, follows its length: each character is
