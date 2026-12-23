@@ -4818,11 +4818,10 @@ mod tests {
     /// N8.6d's differential test: this socket (LZ's port, the running one until N8.7) and the
     /// kernel's (`kernel::net::pfkeyv2`) given the same messages, four sockets a side: the same
     /// answer of `write(2)` and the same bytes on every socket. A difference is the C's to
-    /// decide. Not compared, until its slice is in: a new SA of type AH (N8.6c1c, whose transform
-    /// the kernel's `tdb_init` does not have). Where the C's bug is mended in the kernel the
-    /// difference has its own test ([`two_flows_of_one_address`], [`the_same_dumps`]), which says
-    /// what each side does; rows 625, 627 and 628 are about packets, not messages, and are
-    /// `ip_spd.rs`'s tests'. Deleted with this file at N8.7.
+    /// decide. Where the C's bug is mended in the kernel the difference has its own test
+    /// ([`two_flows_of_one_address`], [`the_same_dumps`]), which says what each side does;
+    /// rows 625, 627 and 628 are about packets, not messages, and are `ip_spd.rs`'s tests'.
+    /// Deleted with this file at N8.7.
     mod pfkey_diff {
         use core::cell::RefCell;
         use std::collections::BTreeSet;
@@ -5308,10 +5307,9 @@ mod tests {
         }
 
         /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the
-        /// kernel has no transform for the SA yet (AH's), when the SPI is drawn at random, when
-        /// two SAs would have one name ([`makes_a_twin`]), or when the C's bug is mended here
-        /// (OPENBSD_BUGS rows 583, a lifetime that stops the kernel, 631, a tag's name without
-        /// its end, and 784, an SA given an interface while it is on the tables, which damages
+        /// SPI is drawn at random, when two SAs would have one name ([`makes_a_twin`]), or when
+        /// the C's bug is mended here (OPENBSD_BUGS rows 583, a lifetime that stops the
+        /// kernel, 631, a tag's name without its end, and 784, an SA given an interface while it is on the tables, which damages
         /// this side's; the flows that row 791 is about have a test of their own,
         /// [`two_flows_of_one_address`], and no generated message makes one; those of
         /// [`mended`] have theirs too, and [`the_same_answers_to_generated_messages`] counts the
@@ -5326,7 +5324,6 @@ mod tests {
             {
                 return true;
             }
-            let satype = h.msg().sadb_msg_satype;
             match h.msg().sadb_msg_type {
                 SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
                 | SADB_DELETE | SADB_GET | SADB_DUMP | SADB_X_GRPSPIS | SADB_FLUSH
@@ -5338,8 +5335,7 @@ mod tests {
                 }),
                 SADB_ADD | SADB_UPDATE => {
                     let bounds = [parser::LifetimeSlot::Hard, parser::LifetimeSlot::Soft];
-                    satype != SADB_SATYPE_AH
-                        && (h.msg().sadb_msg_type == SADB_ADD || h.iface().is_none())
+                    (h.msg().sadb_msg_type == SADB_ADD || h.iface().is_none())
                         && !makes_a_twin(&h)
                         && h.tag().is_none_or(|name| name.contains(&0))
                         && bounds.iter().all(|&l| {
@@ -5410,7 +5406,8 @@ mod tests {
                 SADB_X_GRPSPIS,
             ];
             const ESP: u8 = SADB_SATYPE_ESP;
-            const SATYPES: [u8; 8] = [TCP, TCP, TCP, ESP, ESP, IPIP, IPIP, 3];
+            const AH: u8 = SADB_SATYPE_AH;
+            const SATYPES: [u8; 8] = [TCP, TCP, AH, ESP, ESP, IPIP, IPIP, 3];
             // `SADB_*AALG_*` and the bits of its key, `SADB_*EALG_*` and those of its own.
             const ALGS: [(u8, u16, u8, u16); 8] = [
                 (3, 160, 12, 128),
@@ -5422,7 +5419,7 @@ mod tests {
                 (0, 0, 20, 288),
                 (0, 0, 22, 288),
             ];
-            const ANY: [u8; 4] = [SADB_SATYPE_AH, SADB_SATYPE_AH, SADB_X_SATYPE_IPCOMP, 0];
+            const ANY: [u8; 4] = [AH, AH, SADB_X_SATYPE_IPCOMP, 0];
             let ty = REQUESTS[r.below(16) as usize];
             let satype = if r.one_in(16) {
                 ANY[r.below(4) as usize]
@@ -5432,8 +5429,16 @@ mod tests {
             let seq = r.next_u64() as u32;
             let has = |of: &[u64], t: u16| of[usize::from(ty)] >> t & 1 != 0;
             let (flow, flow6) = (r.one_in(4), r.one_in(4));
-            // Most of the new ESP SAs have algorithms with their own keys; the others are refused.
-            let algs = (satype == ESP && !r.one_in(8)).then(|| ALGS[r.below(8) as usize]);
+            // Most of the new ESP and AH SAs have algorithms with their own keys (AH's encrypts
+            // nothing); the others are refused.
+            let algs = ([ESP, AH].contains(&satype) && !r.one_in(8)).then(|| {
+                let (auth, bits, encrypt, key) = ALGS[r.below(8) as usize];
+                if satype == ESP {
+                    (auth, bits, encrypt, key)
+                } else {
+                    (auth, bits, 0, 0)
+                }
+            });
             let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
             for t in 1..=SADB_EXT_MAX as u16 {
                 let odds = match t {
