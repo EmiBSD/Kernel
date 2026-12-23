@@ -5333,7 +5333,8 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     set_max: bool,
     checkimmutable: bool,
 ) -> (MapWriteGuard<'a>, Result<(), Errno>, i32) {
-    let mut dused = 0;
+    let mut dused = 0; // the pages vm_dused will count from now on
+    let mut opens = false; // whether anything closed becomes accessible
     let mut wiring = 0; // the bytes the second pass wires (VM_MAP_WIREFUTURE)
     let wirefuture = map.flags() & VM_MAP_WIREFUTURE != 0;
     let mut error = Ok(());
@@ -5365,12 +5366,14 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
             }
             let old_prot = e.protection();
             // What becomes accessible has to fit under the data limit, a file's mapping too, as
-            // in the C; what vm_dused counts already is in the sum it is added to.
-            if old_prot == PROT_NONE
-                && new_prot != old_prot
-                && !dused_counts(e.handles(w), false, old_prot)
-            {
-                dused += uvmspace_dused(map, start.max(e.start()), end.min(e.end()));
+            // in the C. A closed entry with an amap is in vm_dused already, perhaps past the
+            // limit (a fork that shares it counts it unasked): nothing to add, but asked for.
+            if old_prot == PROT_NONE && new_prot != old_prot {
+                let n = uvmspace_dused(map, start.max(e.start()), end.min(e.end()));
+                opens |= n > 0;
+                if !dused_counts(e.handles(w), false, old_prot) {
+                    dused += n;
+                }
             }
             if wirefuture
                 && !vm_mapent_iswired(e)
@@ -5405,7 +5408,7 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     }
 
     // Check limits.
-    if dused > 0
+    if opens
         && map.is_vmspace()
         && !data_limit_ok(
             p.lim_cur(RLIMIT_DATA as usize),
@@ -8203,7 +8206,7 @@ pub(crate) mod tests {
             mprotect(p, &vm, va + len, PAGE_SIZE, RW),
             Err(Errno::ENOMEM)
         );
-        mprotect(p, &vm, va, len, RW).expect("what is counted opens again without a check");
+        mprotect(p, &vm, va, len, RW).expect("what is counted already adds nothing: 4 pages of 4");
         uvm_unmap(map, va, va + len);
         mprotect(p, &vm, va + len, len, RW).expect("munmap gave the room back");
         assert_eq!(dused(&vm), 4);
@@ -8261,6 +8264,38 @@ pub(crate) mod tests {
         sane(&child.vm_map);
         uvm_unmap(map, va, va + 2 * len);
         assert_eq!(dused(&vm), 0);
+        uvmspace_free(child);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_reservation_counted_by_a_fork_is_not_opened_over_the_limit() {
+        // Reserve far more than the limit, share it across a fork (whose amap vm_dused counts
+        // with nobody asked), open it: ENOMEM, as in the C, though the count does not move.
+        let _g = setup();
+        let p = thread(213);
+        data_limit(p, 4 * PAGE_SIZE as u64);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 64 * PAGE_SIZE);
+        anon_at(map, va, len, PROT_NONE, false);
+        uvm_map_inherit(map, va, va + len, MAP_INHERIT_SHARE).expect("share");
+        let child = uvmspace_fork(&vm);
+        assert_eq!((dused(&vm), dused(&child)), (64, 64));
+        let before = dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+        for vm in [&vm, &child] {
+            assert_eq!(mprotect(p, vm, va, len, RW), Err(Errno::ENOMEM));
+            assert_eq!(
+                mprotect(p, vm, va, PAGE_SIZE, PROT_READ),
+                Err(Errno::ENOMEM),
+                "one page either: the process is over its limit"
+            );
+        }
+        assert_eq!(dump(map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS), before);
+        data_limit(p, 64 * PAGE_SIZE as u64);
+        mprotect(p, &vm, va, len, RW).expect("the whole of it under a limit it fits");
+        assert_eq!(dused(&vm), 64);
+        sane(map);
         uvmspace_free(child);
         uvmspace_free(vm);
     }

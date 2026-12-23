@@ -179,6 +179,8 @@ data_limits(size_t data, int fd)
 {
 	char *p, *q;
 	size_t i;
+	pid_t pid;
+	int status;
 
 	/* A private reservation is free of charge, and opens up to the limit. */
 	p = must_map("reserve", 4 * data, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1);
@@ -207,6 +209,19 @@ data_limits(size_t data, int fd)
 	must("unmap shared", munmap(p, data / 2));
 	p = must_map("room back", data * 3 / 4, RW, MAP_PRIVATE | MAP_ANON, -1);
 	must("unmap room", munmap(p, data * 3 / 4));
+
+	/* A reservation shared across a fork is held; opening it asks too. */
+	p = must_map("reserve to share", 4 * data, PROT_NONE,
+	    MAP_PRIVATE | MAP_ANON, -1);
+	must("minherit", minherit(p, 4 * data, MAP_INHERIT_SHARE));
+	pid = fork();
+	must("fork", pid);
+	if (pid == 0)
+		_exit(0);
+	must("waitpid", waitpid(pid, &status, 0));
+	no_open("open shared by a fork", p, 4 * data);
+	no_open("open a page of it", p, pagesz);
+	must("unmap reserve", munmap(p, 4 * data));
 }
 
 /* The ways around RLIMIT_MEMLOCK (rows 1006, 1035 and 1036). */
