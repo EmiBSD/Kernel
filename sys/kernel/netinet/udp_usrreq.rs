@@ -2861,9 +2861,15 @@ mod tests {
                     dgram4([10, 9, n, 2], 53, [10, 9, n, 1], lport, b"x", None, None)
                 }
             };
+            // A key marked as the state table marks one that it takes: no other is linked.
+            let tabled = |port| {
+                let sk = testpf::key(1, port, 3, 4, 5);
+                sk.sk_removed.store(false, Ordering::Relaxed);
+                sk
+            };
             // A datagram that matched a key of the state table, which no socket took yet.
             let keyed = || {
-                let (m, sk) = (plain(), testpf::key(1, 2, 3, 4, 5));
+                let (m, sk) = (plain(), tabled(2));
                 pf_mbuf_link_state_key(&m.m_pkthdr().pf, sk.clone());
                 (m, sk)
             };
@@ -2893,6 +2899,11 @@ mod tests {
             assert_eq!((linked(sk), records(&so).len()), (true, 1));
             give(plain());
             assert_eq!((inp.inp_pf_sk().is_empty(), records(&so).len()), (true, 2));
+            // Of a state that ended meanwhile: nothing is linked to it.
+            let (m, sk) = keyed();
+            sk.sk_removed.store(true, Ordering::Relaxed);
+            give(m);
+            assert_eq!((linked(sk), records(&so).len()), (false, 3));
             {
                 // The lock is another's, and this thread's own.
                 let _busy = so.so_lock_legacy().lock().try_write().expect("free");
@@ -2900,18 +2911,18 @@ mod tests {
                 std::thread::scope(|s| {
                     s.spawn(|| give(m));
                 });
-                assert_eq!((linked(sk), records(&so).len()), (false, 3));
+                assert_eq!((linked(sk), records(&so).len()), (false, 4));
                 let (m, sk) = keyed();
                 give(m);
-                assert_eq!((linked(sk), records(&so).len()), (false, 4));
+                assert_eq!((linked(sk), records(&so).len()), (false, 5));
             }
             // A pcb that is linked stays as it is.
-            let (first, (m, sk)) = (testpf::key(1, 9, 3, 4, 5), keyed());
+            let (first, (m, sk)) = (tabled(9), keyed());
             pf_state_key_link_inpcb(&first, &*inp);
             give(m);
             assert_eq!(PoolArc::count(&sk), 1);
             assert!(!sk.sk_inp_set.load(Ordering::Relaxed) && linked(first));
-            assert_eq!(records(&so).len(), 5);
+            assert_eq!(records(&so).len(), 6);
 
             // The datagram found the pcb, and then the socket went on to another peer, and closed.
             let late = |[from, to]: [u8; 2], [sport, dport]: [u16; 2]| {

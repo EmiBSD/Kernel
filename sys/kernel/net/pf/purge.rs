@@ -647,6 +647,21 @@ mod tests {
         assert_eq!(nouts(), nout);
     }
 
+    /// The states of a test that fails end with the next one's setup, and are not its failure.
+    #[test]
+    fn a_failed_test_leaves_its_states_to_no_other() {
+        let failed = std::thread::spawn(|| {
+            let _t = setup();
+            let kif = testpf::TreeKif::new("em0");
+            let st = state(&kif, &testpf::rule(), None, &[], 100);
+            insert(&st, key(1), key(2)).unwrap();
+            panic!("a test that fails, as this one is asked to");
+        });
+        assert!(failed.join().is_err());
+        let _t = setup();
+        none();
+    }
+
     /// The rules a state holds go with it when they are on no ruleset any more: its rule, its
     /// anchor's and the ones it matched on the way.
     #[test]

@@ -2888,6 +2888,7 @@ pub(crate) mod tests {
     use crate::net::mbuf::{MBUFPL, m_copyback, mq_len};
     use crate::net::pf::link::testinp::TestInp;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, PfStateRt, pf_lock,
@@ -2943,6 +2944,7 @@ pub(crate) mod tests {
             timeout::timeout_test_reset();
             pfsync_test_reset();
             PF_STATUS.running.set(0);
+            testverdict::answer(None);
         }
     }
 

@@ -1317,6 +1317,10 @@ pub(crate) mod testpf {
         crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
+        // One test's failure is not the next one's.
+        if crate::testutil::a_holder_failed() {
+            crate::net::pf::purge::teststate::end_all();
+        }
         pfi_test_reset();
         // Who sends a packet on while pf runs asks this: without it `pf_test_net` drops all.
         crate::net::pf::pf_test::pf_test_attach::<crate::netinet::in_pcb::testinet::G>();
