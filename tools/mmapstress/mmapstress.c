@@ -243,6 +243,9 @@ lock_limits(size_t lock, int fd)
 	must("limit of 0", setrlimit(RLIMIT_MEMLOCK, &zero));
 	no_map("map at limit 0", pagesz, RW, MAP_PRIVATE);
 	no_open("open at limit 0", p + lock, pagesz);
+	errno = 0;
+	if (mlockall(MCL_CURRENT) != -1 || errno != ENOMEM)
+		failed("mlockall at limit 0");
 	must("limit back", setrlimit(RLIMIT_MEMLOCK, &rl));
 	must("munlockall", munlockall());
 	must("unmap", munmap(p, 2 * lock));

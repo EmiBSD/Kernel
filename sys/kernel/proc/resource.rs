@@ -147,6 +147,8 @@
 //!   and that would pass RLIMIT_MEMLOCK or `wiredmax`. The C ignores `uvm_map_protect`'s error
 //!   and raises the limit alone (docs/OPENBSD_BUGS.md row 1036, decision 72). Its other errors
 //!   are ignored, as in the C.
+//!   When the limits allow the wiring and the memory for it runs out, the limit stays too but
+//!   the part opened is not closed again: it may hold pages the program opened itself before.
 //!
 //! ## Redesign
 //! - `struct plimit` handed around as LZ's `&'static Plimit` (`lim_copy` returns it,

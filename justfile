@@ -3072,7 +3072,7 @@ abi_steps := "--expect 'abi: 331 syscalls, 192 native' " + \
 # loop; on tmpfs, then on the ramdisk's FFS root. Each round checks both resident set sizes are
 # not negative; the mapping and the file must hold the last round's pattern. MP, `{{smp}}`.
 # Then its `limits` mode under a small `ulimit -d` and `-l`: each way around RLIMIT_DATA and
-# RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007, 1035 and 1036) must be ENOMEM.
+# RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007 and 1035 to 1037) must be ENOMEM.
 smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }

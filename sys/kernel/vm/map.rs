@@ -351,6 +351,9 @@
 //!   is `ENOMEM`, with nothing changed, over `wiredmax` or RLIMIT_MEMLOCK, which the C does not
 //!   ask there; and an entry it closes is unwired, whose pages the C leaves wired for ever
 //!   (docs/OPENBSD_BUGS.md row 1006, decision 72).
+//! - `mlockall(MCL_CURRENT)` takes a RLIMIT_MEMLOCK of 0 for a limit, as `mlock` does, where
+//!   the C takes it for none; and over a limit it is `ENOMEM` with nothing changed, where the
+//!   C leaves `MCL_FUTURE`'s wiring on (row 1037, decision 72).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
 //!   nor drop its pmap (`pmap_destroy`, uvm_map.c:3996: the pmap is the map's `[I]` field,
 //!   which lives with the block): a map made by [`uvm_map_create`] is a leaked `M_VMMAP`
@@ -4785,10 +4788,13 @@ pub fn uvm_map_pageable_all(
         return Ok(());
     }
 
-    if flags & MCL_FUTURE != 0 {
-        map.modflags(VM_MAP_WIREFUTURE, 0);
-    }
+    let future = || {
+        if flags & MCL_FUTURE != 0 {
+            map.modflags(VM_MAP_WIREFUTURE, 0);
+        }
+    };
     if flags & MCL_CURRENT == 0 {
+        future();
         return Ok(());
     }
 
@@ -4803,18 +4809,12 @@ pub fn uvm_map_pageable_all(
         size += iter.end() - iter.start();
     }
 
-    if atop(size) as i64 + i64::from(UVMEXP.wired.load(Mem::Relaxed))
-        > i64::from(UVMEXP.wiredmax.load(Mem::Relaxed))
-    {
-        return Err(Errno::ENOMEM);
-    }
-
     // XXX non-pmap_wired_count case must be handled by caller (pmap_wired_count is defined
     // on amd64 and arm64).
-    let wired = usize::try_from(map.pmap().wired_count()).unwrap_or(0);
-    if limit != 0 && size + ptoa(wired) > limit {
+    if !wire_limits_ok(size, map.pmap().wired_count(), limit as Rlim) {
         return Err(Errno::ENOMEM);
     }
+    future();
 
     // uvm_map_pageable_wire will release lock
     let first = Held::of(map, g.state().addr.min());
@@ -9533,7 +9533,16 @@ pub(crate) mod tests {
             Err(Errno::ENOMEM),
             "two pages over a one-page limit"
         );
-        uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, 0, None).expect("wire all");
+        // Row 1037: a limit of 0 is a limit; and refused, it leaves nothing on (the C leaves
+        // the wiring of what comes next).
+        for limit in [0, PAGE_SIZE] {
+            assert_eq!(
+                uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, limit, None),
+                Err(Errno::ENOMEM)
+            );
+            assert_eq!(map.flags() & VM_MAP_WIREFUTURE, 0, "limit {limit}");
+        }
+        uvm_map_pageable_all(map, MCL_CURRENT | MCL_FUTURE, 2 * PAGE_SIZE, None).expect("wire all");
         assert_ne!(map.flags() & VM_MAP_WIREFUTURE, 0);
         assert_eq!(entry_holding(map, a).map(|e| e.0), Some(a));
         {
