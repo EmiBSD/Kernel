@@ -4730,6 +4730,7 @@ interop-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") 
         { echo "interop-pfsync: no ramdisk image; run just userland first"; exit 1; }
     @test -f target/openbsd/arm64/installed || \
         { echo "interop-pfsync: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
+    @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
         --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_pfsync}} \
@@ -4748,6 +4749,7 @@ interop-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         { echo "interop-esp: no ramdisk image; run just userland first"; exit 1; }
     @test -f target/openbsd/arm64/installed || \
         { echo "interop-esp: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
+    @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
         --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_esp1}} {{esp2_a}} {{esp2_b}} {{interop_esp3}} \
@@ -4763,6 +4765,7 @@ interop-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         { echo "interop-wg: no ramdisk image; run just userland first"; exit 1; }
     @test -f target/openbsd/arm64/installed || \
         { echo "interop-wg: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
+    @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
         --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_wg}} \
