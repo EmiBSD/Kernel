@@ -828,7 +828,9 @@ pf3_steps := "--send-after '# ' --send 'n=$(dd if=/dev/klog bs=64 count=1 2>/dev
 # (pf_normalize_mss; `scrub-mss-13`). Last `pfctl -sq -v`, with a marker only if the fq_codel
 # class `fl` counted packets (`fl-queued-11`), `-ss` and `-si` (the baseline). The long
 # helpers are split over several sends: the arm64 console can drop characters of a long
-# line under load (see `esp_keys`). `synproxy state` acts on inbound SYNs only, which one
+# line under load (see `esp_keys`). Then, under a plain
+# `pass` that filters lo0 too, a connected UDP pair: nc(1) `-u` on both ends, a line each
+# way (`udp-c-4`, `udp-s-2`), and the state `-ss` shows. `synproxy state` acts on inbound SYNs only, which one
 # VM cannot send itself (on lo0 the passive end's SYN-ACK comes in on the same interface and
 # matches no state): `smoke-tcp` covers it between two VMs (`tcpsyn_a`, `tcpsyn_b`).
 pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $q on vio0 bandwidth 10M max 10M\" >$f\\n' " + \
@@ -854,7 +856,13 @@ pf2_steps := "--send-after '# ' --send 'q=rootq; f=/tmp/pf2.conf; echo \"queue $
     "--send-after '# ' --send 'pfctl -ss; pfctl -si; echo pf2-done-$((2+2))\\n' " + \
     "--expect 'queue rootq on vio0 bandwidth 10M, max 10M' --expect 'queue std parent rootq bandwidth 8M default' " + \
     "--expect 'queue fl parent rootq flows 64 bandwidth 1M' --expect 'nat-ok-6' --expect ' (10.77.1.1:' " + \
-    "--expect 'pf-rdr-14' --expect 'scrub-mss-13' --expect 'fl-queued-11' --expect 'pf2-done-4'"
+    "--expect 'pf-rdr-14' --expect 'scrub-mss-13' --expect 'fl-queued-11' --expect 'pf2-done-4' " + \
+    "--send-after '# ' --send 'echo pass >/tmp/up.conf; pfctl -f /tmp/up.conf\\n' " + \
+    "--send-after '# ' --send 's(){ sleep 3; echo udp-s-$((1+1)); sleep 3; }\\n' " + \
+    "--send-after '# ' --send 's | nc -u -l 127.0.0.1 7031 >/tmp/us & l=$!; sleep 1\\n' " + \
+    "--send-after '# ' --send '(echo udp-c-$((2+2)); sleep 5) | nc -u -w 3 127.0.0.1 7031 >/tmp/uc\\n' " + \
+    "--send-after '# ' --send 'kill $l; cat /tmp/us /tmp/uc; pfctl -ss | grep 7031; echo udp-done-$((3+4))\\n' " + \
+    "--expect 'udp-c-4' --expect 'udp-s-2' --expect 'udp 127.0.0.1:7031' --expect 'udp-done-7'"
 
 # M9c: OpenBSD's ipsecctl(8) loads a static ESP tunnel through PF_KEY and reads it back.
 # Logged in as root (`smoke-login`'s sends), the session writes the keys and an ipsec.conf(5)
@@ -948,6 +956,10 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # (a connection alone proves nothing while B answers every SYN with a cookie) and A's last
 # line to 7997. B ends with `-s Sources`, the overload table, `-si -v` and `-ss`. Part of
 # `smoke`.
+# Also: 3000-byte echoes, IPv4 and IPv6, fragmented through both pfs (`3008 bytes from`);
+# B's inet6 rules block port 7060 and pass 7061 (`cn7060-1`, `cn7061-0`); and, through A's
+# nat-to, B's two ICMP errors: a TTL of 1 towards an address B would forward (hop 1 is B)
+# and a DF echo longer than the MTU of 1000 B sets on its vio0.
 smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pfx: no ramdisk image; run just userland first"; exit 1; }
@@ -971,6 +983,9 @@ pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; i
     "--a-send-after '# ' --a-send 'echo \"pass out on vio1 inet from 10.89.0.1 to 10.90.0.1 nat-to (vio1:0)\" >>/tmp/a.pf\\n' " + \
     "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.1 192.168.77.2; route -qn add -inet6 -net 64:ff9b:: -prefixlen 96 fd00:79::2\\n' " + \
     "--a-send-after '# ' --a-send 'route -qn add -host 10.88.0.3 192.168.77.2; route -qn add -host 10.88.0.4 192.168.77.2\\n' " + \
+    "--a-send-after '# ' --a-send 't=\"{ 10.90.0.9 10.0.2.99 }\"\\n' " + \
+    "--a-send-after '# ' --a-send 'echo \"pass out on vio1 inet from 10.89.0.1 to $t nat-to (vio1:0)\" >>/tmp/a.pf\\n' " + \
+    "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.9 192.168.77.2; route -qn add -host 10.0.2.99 192.168.77.2\\n' " + \
     "--a-send-after '# ' --a-send 'sysctl net.inet.ip.forwarding=1\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -e -f /tmp/a.pf\\n' " + \
     "--a-send-after '# ' --a-send 'ping -c 2 -w 2 -I 192.168.77.1 10.88.0.1\\n' " + \
@@ -983,8 +998,14 @@ pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; i
     "--a-send-after '# ' --a-send 'c 7051; c 7051; c 7053; c 7053; c 7054; c 7054\\n' " + \
     "--a-send-after '# ' --a-send 'sleep 15 | nc 192.168.77.2 7052 & sleep 2; c 7052; sleep 1; c 7052\\n' " + \
     "--a-send-after '# ' --a-send 'nc -z -w 2 192.168.77.2 7055; echo st1-$?; nc -z -w 2 192.168.77.2 7055; echo st2-$?\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -c 1 -w 3 -s 3000 10.88.0.4; ping6 -c 1 -w 3 -s 3000 fd00:79::2\\n' " + \
+    "--a-send-after '# ' --a-send 'k(){ nc -6 -z -w 3 fd00:79::2 $1 >/dev/null 2>&1; echo cn$1-$?; }\\n' " + \
+    "--a-send-after '# ' --a-send 'k 7060; k 7061\\n' " + \
+    "--a-send-after '# ' --a-send 'sleep 2; traceroute -n -q 1 -w 2 -m 1 -s 10.89.0.1 10.90.0.9\\n' " + \
+    "--a-send-after '# ' --a-send 'ping -v -D -s 1400 -c 1 -w 2 -I 10.89.0.1 10.0.2.99\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -ss; echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997; echo a-end-$((6+6))\\n'"
 pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; ifconfig vio1 inet6 fd00:79::2 prefixlen 64\\n' " + \
+    "--b-send-after '# ' --b-send 'ifconfig vio0 mtu 1000\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.88.0.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'for h in 2 3 4; do ifconfig lo1 inet 10.88.0.$h/32 alias; done\\n' " + \
     "--b-send-after '# ' --b-send 'for h in 1 2 3; do ifconfig lo1 inet 10.90.0.$h/32 alias; done\\n' " + \
@@ -1015,10 +1036,12 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.3 max-pkt-rate 1/30 no state\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"block in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"block return in on vio1 inet6 proto tcp to port 7060\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'a=\"af-to inet from (vio0)\"\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet6 proto icmp6 from fd00:79::1 to 64:ff9b::/96 $a\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/b.pf; pfctl -sr\\n' " + \
     "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
+    "--b-send-after '# ' --b-send 'for p in 7060 7061; do nc -6 -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; while :; do echo ready | nc -N -l 7999 >/dev/null 2>&1; sleep 1; done & wait $l\\n' " + \
     "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -s Sources\\n' " + \
@@ -1026,6 +1049,9 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
 pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
     "--a-expect 'duplicates' --a-expect ' 1  10.90.0.1' " + \
     "--a-expect 'bytes from 64:ff9b::a00:202' --a-expect 'opts-blocked-6' " + \
+    "--a-expect '3008 bytes from 10.88.0.4' --a-expect '3008 bytes from fd00:79::2' " + \
+    "--a-expect 'cn7060-1' --a-expect 'cn7061-0' " + \
+    "--a-expect ' 1  192.168.77.2' --a-expect 'frag needed and DF set (MTU 1000)' " + \
     "--a-expect 'bytes from 10.88.0.4' --a-expect '3 packets transmitted, 1 packets received' " + \
     "--a-expect 'cn7051-0' --a-expect 'cn7051-1' --a-expect 'cn7052-0' --a-expect 'cn7052-1' " + \
     "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
