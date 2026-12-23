@@ -26516,6 +26516,103 @@ status = "redesigned"
 notes = "lz-sync of LZ 0925b8a94390 (sysarch(2), arm64's sys_machdep.c) into the kernel crate, 0 unsafe (LZ 0): sys_sysarch generic over ProcGlue with the arguments typed (op, parms as an address), a pledged process refused first through ProcGlue::pledge_fail(p, EINVAL, 0) (kern_pledge is bsd's until N8), then EINVAL for every op (arm64 has none; parms never read); bsd's sysent row 165 is a forward in sys/kern/kern_xxx.rs (Legacy in the ABI); LZ's MachineSysarch trait, machine::sys_sysarch and its host double are not taken (the C links one function by name; the pledge test is the same in both machines' C, written once here); amd64's AMD64_IOPL is N10's (LZ's amd64 file is kept frozen, sys/arch/amd64/amd64/sys_machdep.rs)"
 
 [[module]]
+rust = "sys/kernel/proc/pledge.rs"
+crate = "kernel"
+lz = ["sys/kern/kern_pledge.rs"]
+status = "redesigned"
+notes = "N8.9c: pledge(2) beside bsd's running copy, unwired until the commit that turns the call sites (after N8.7): the checks as plain functions over any ProcGlue, no glue method; pledge_syscalls[] built at compile time from the C's classes; pledge_ioctl and pledge_sysctl one dispatch each; the device tests ask the row's type (fs::spec::cdev_is), pf's arm included; pledge_fail pins the thread through ProcGlue::thread_pin and panics for a glue that cannot; the machine's sysctl names from sysdefs::proc::machdep; a leading blank in a promise string is EINVAL again as in the C (LZ skipped it); 0 unsafe (LZ 0)"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_NULL"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_TTY"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_SPWD"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_PWD"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_GROUP"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_NETID"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_RESOLVCONF"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_HOSTS"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_SERVICES"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_PROTOCOLS"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_LOCALTIME"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::PLEDGEPATH_ZONEINFO"
+native = ["PledgePath"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::parsepledges_buf"
+native = ["parse_promises"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::sys_pledge"
+native = ["sys_pledge", "restrict"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::pledge_fail"
+native = ["pledge_fail", "pledge_fail_pinned"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::pledge_safefd"
+native = ["is_passable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::pledge_sysctl"
+native = ["pledge_sysctl", "sysctl_readable"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/kern_pledge.rs::cdev_is"
+native = ["is_node_of"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/proc/coredump.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sig.rs"]

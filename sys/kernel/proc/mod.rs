@@ -224,6 +224,7 @@ pub mod exec_script;
 pub mod exec_subr;
 pub mod exit;
 pub mod fork;
+pub mod pledge;
 pub mod prot;
 pub mod resource;
 pub mod sysarch;
