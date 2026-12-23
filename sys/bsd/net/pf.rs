@@ -11185,8 +11185,13 @@ mod tests {
     /// A packet of `af` from and to random addresses, carrying `pay` of protocol `proto`.
     fn diff_packet(r: &mut DiffRng, af: SaFamily, proto: u8, pay: &[u8]) -> Vec<u8> {
         let (src, dst) = (r.addr(), r.addr());
+        diff_ip(af, proto, &src, &dst, pay)
+    }
+
+    /// A packet of `af` from `src` to `dst`, carrying `pay` of protocol `proto`.
+    fn diff_ip(af: SaFamily, proto: u8, src: &PfAddr, dst: &PfAddr, pay: &[u8]) -> Vec<u8> {
         if af == AF_INET6 {
-            let mut b = ip6_packet(src, dst, proto, pay);
+            let mut b = ip6_packet(*src, *dst, proto, pay);
             b[7] = 255; // what a neighbour's message must have
             return b;
         }
@@ -11954,7 +11959,8 @@ mod tests {
         assert!((500..2_000).contains(&refused), "{refused}");
     }
 
-    /// A state of this copy and the kernel's, with the same numbers, for `diff_pf_test_state`.
+    /// A state of this copy and the kernel's, with the same numbers, for `diff_pf_test_state`
+    /// and `diff_pf_test_state_icmp`.
     struct DiffStates {
         lz: &'static PfState,
         ours: kernel::net::pf::pfvar_priv::PfStateRef,
@@ -11971,33 +11977,9 @@ mod tests {
         ) -> Self {
             use kernel::net::pf::pfvar as kv;
             use kernel::net::pf::pfvar_priv as kp;
-            let lz = pf_pool_get::<PfState>(&PF_STATE_PL, PR_NOWAIT).unwrap();
-            refcnt_init(&lz.refcnt);
-            lz.rule.set_ptr(Some(rule.0));
-            lz.direction.set(dir);
-            lz.state_flags.set(flags);
-            let conf = kp::PfStateConf {
-                direction: dir,
-                tag: 5,
-                ..kp::PfStateConf::default()
-            };
-            lz.tag.set(5);
             let kif = kv::PFI_KIF_PL.get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]));
-            let h = kp::PfStateHandles {
-                rule: rule.1.clone(),
-                anchor: None,
-                natrule: None,
-                kif: kif.unwrap(),
-                match_rules: hal::ds::owned::OwnedList::new(),
-                src_nodes: hal::ds::owned::OwnedList::new(),
-            };
-            let ours = kp::PF_STATE_PL
-                .get_homed(PR_NOWAIT, || kp::PfState::new(conf, h, 0, flags))
-                .unwrap();
-            // Of another machine: the half-open connections are not theirs to count.
-            lz.creatorid.set(!PF_STATUS.hostid.get());
-            ours.creatorid
-                .set(!kernel::net::pf::pfvar::PF_STATUS.hostid.get());
+            let sts = Self::keyless((dir, flags), rule, kif.unwrap());
+            let Self { lz, ours } = &sts;
 
             let mut last = None;
             for (i, af) in afs.into_iter().enumerate() {
@@ -12022,7 +12004,49 @@ mod tests {
                 assert!(ours.key[i].set(k.clone()).is_ok());
                 last = Some((sk, k));
             }
+            sts.numbers(r);
+            sts
+        }
 
+        /// Of direction `dir`, `flags` and `rule`, on the kernel's `kif`, without keys yet.
+        fn keyless(
+            (dir, flags): (u8, u16),
+            rule: (&'static PfRule, &kernel::net::pf::pfvar::PfRuleRef),
+            kif: kernel::net::pf::pfvar::PfiKifRef,
+        ) -> Self {
+            use kernel::net::pf::pfvar_priv as kp;
+            let lz = pf_pool_get::<PfState>(&PF_STATE_PL, PR_NOWAIT).unwrap();
+            refcnt_init(&lz.refcnt);
+            lz.rule.set_ptr(Some(rule.0));
+            lz.direction.set(dir);
+            lz.state_flags.set(flags);
+            let conf = kp::PfStateConf {
+                direction: dir,
+                tag: 5,
+                ..kp::PfStateConf::default()
+            };
+            lz.tag.set(5);
+            let h = kp::PfStateHandles {
+                rule: rule.1.clone(),
+                anchor: None,
+                natrule: None,
+                kif,
+                match_rules: hal::ds::owned::OwnedList::new(),
+                src_nodes: hal::ds::owned::OwnedList::new(),
+            };
+            let ours = kp::PF_STATE_PL
+                .get_homed(PR_NOWAIT, || kp::PfState::new(conf, h, 0, flags))
+                .unwrap();
+            // Of another machine: the half-open connections are not theirs to count.
+            lz.creatorid.set(!PF_STATUS.hostid.get());
+            ours.creatorid
+                .set(!kernel::net::pf::pfvar::PF_STATUS.hostid.get());
+            Self { lz, ours }
+        }
+
+        /// The peers' numbers at random, the same in the two.
+        fn numbers(&self, r: &mut DiffRng) {
+            let Self { lz, ours } = self;
             let modulated = r.next().is_multiple_of(3);
             for (n, (l, o)) in [(&lz.src, &ours.src), (&lz.dst, &ours.dst)]
                 .into_iter()
@@ -12058,7 +12082,63 @@ mod tests {
                 (l.wscale.set(ws), o.wscale.set(ws));
                 (l.mss.set(mss), o.mss.set(mss));
             }
-            Self { lz, ours }
+        }
+
+        /// In the state tables, by the keys `wire` and `stack` or by one for both sides.
+        fn insert(&self, wire: &PfStateKeyCmp, stack: Option<&PfStateKeyCmp>) {
+            use kernel::net::pf::state as ks;
+            let sk = |k: &PfStateKeyCmp| {
+                let sk = pf_alloc_state_key(PR_NOWAIT).unwrap();
+                for n in 0..2 {
+                    sk.addr[n].set(k.addr[n]);
+                    sk.port[n].set(k.port[n]);
+                }
+                (sk.af.set(k.af), sk.proto.set(k.proto));
+                (sk.rdomain.set(k.rdomain), sk.hash.set(k.hash));
+                sk
+            };
+            let w = sk(wire);
+            let s = stack.map_or_else(|| pf_state_key_ref(w), sk);
+            crate::net::pfvar_priv::pf_lock();
+            let all = crate::net::pf_if::PFI_ALL.get().unwrap();
+            assert!(pf_state_insert(all, &mut Some(w), &mut Some(s), self.lz));
+            crate::net::pfvar_priv::pf_unlock();
+
+            let k = |k: &PfStateKeyCmp| {
+                let k = ks::PfStateKeyCmp {
+                    addr: k.addr,
+                    port: k.port,
+                    rdomain: k.rdomain,
+                    hash: k.hash,
+                    af: k.af,
+                    proto: k.proto,
+                };
+                ks::pf_alloc_state_key(PR_NOWAIT, &k).unwrap()
+            };
+            let w = k(wire);
+            let s = stack.map_or_else(|| w.clone(), k);
+            let mut pf = kernel::net::pf::pfvar_priv::pf_lock();
+            self.ours.rule.states_inc(&pf);
+            ks::pf_state_insert(&mut pf, w, s, &self.ours).unwrap();
+        }
+
+        /// Out of the tables and off the lists.
+        fn end(self) {
+            use kernel::net::pf::purge as kq;
+            crate::net::pfvar_priv::pf_lock();
+            pf_state_enter_write();
+            pf_remove_state(self.lz);
+            let rule = self.lz.rule.ptr().unwrap();
+            rule.states_cur.set(rule.states_cur.get() + 1);
+            pf_free_state(self.lz);
+            pf_state_exit_write();
+            crate::net::pfvar_priv::pf_unlock();
+
+            let mut links = kernel::net::pf::pfvar_priv::PF_STATE_LIST_RWL.write();
+            let mut pf = kernel::net::pf::pfvar_priv::pf_lock();
+            let mut w = pf.state_write();
+            kq::pf_remove_state(&mut w, &self.ours);
+            kq::pf_free_state(w.pf_mut(), &mut links, &self.ours);
         }
 
         /// A TCP segment of the first peer (`fwd`) or of the other, about the numbers that the
@@ -12295,6 +12375,297 @@ mod tests {
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one
     /// interface `pf6test0` attached to pf.
+    /// The two copies' tracking of ICMP over the same states, in their tables, and the same
+    /// packets: the verdict, the reason, the state or none, what the state and the descriptor
+    /// hold after, and the whole packet; one for the other family as `pf_translate_af` leaves
+    /// it too.
+    #[test]
+    fn diff_pf_test_state_icmp() {
+        use kernel::net::pf::pfvar as kv;
+        use kernel::net::pf::pfvar_priv as kp;
+        let (_g, _t, _ifp) = setup();
+        kv::pf_pools_init().unwrap();
+        kp::pf_state_pools_init().unwrap();
+        kernel::net::pf::pf_if::pfi_initialize();
+        crate::net::pf_if::pfi_initialize();
+        kernel::netinet::ip_id::ip_randomid_init();
+
+        let wire = sysdefs::net::pfvar::PfRuleWire::zeroed();
+        let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+        let handles = kv::PfRuleHandles {
+            src: kv::PfAddrHandle::None,
+            dst: kv::PfAddrHandle::None,
+            nat: none(),
+            rdr: none(),
+            route: none(),
+            kif: None,
+            rcv_kif: None,
+            anchor: None,
+            overload_tbl: None,
+        };
+        let rule = kv::PF_RULE_PL
+            .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
+            .unwrap();
+        // Never the last state of its rule, which is on no ruleset.
+        rule.states_inc(&kp::pf_lock());
+        let lz_rule: &'static PfRule = Box::leak(Box::new(PfRule::zeroed()));
+        lz_rule.states_cur.set(1);
+        let all = kv::PFI_ALL.get().unwrap();
+
+        let mut r = DiffRng(17);
+        let mut met = std::collections::BTreeMap::<(u8, u16, bool, bool), u32>::new();
+        for round in 0..30_000 {
+            let af = [AF_INET, AF_INET6][round % 2];
+            let icmp = |af| {
+                if af == AF_INET {
+                    (IPPROTO_ICMP as u8, 8u16)
+                } else {
+                    (crate::netinet::in_::IPPROTO_ICMPV6 as u8, 128)
+                }
+            };
+            let proto = [6, 6, 17, icmp(af).0, icmp(af).0, 47][r.next() as usize % 6];
+            let is_icmp = proto == icmp(af).0;
+            let afto = r.next().is_multiple_of(3);
+            let nat = afto || r.next().is_multiple_of(2);
+            let dir = if afto {
+                PF_IN
+            } else {
+                [PF_IN, PF_OUT][r.next() as usize % 2]
+            };
+            let flags = if r.next().is_multiple_of(3) {
+                PFSTATE_SLOPPY
+            } else {
+                0
+            };
+
+            // The two keys. The first packet came from the first peer: its side is 0 in the key
+            // of a packet that comes in, 1 in that of one that goes out.
+            let mut type_ = icmp(af).1;
+            if is_icmp && r.next().is_multiple_of(4) {
+                // A query of another type, whose second word is no id.
+                type_ = if af == AF_INET { 13 } else { 133 };
+            }
+            let first = usize::from(dir == PF_OUT);
+            let mut keys = [0, 1].map(|side| {
+                let mut k = PfStateKeyCmp {
+                    addr: [r.addr(), r.addr()],
+                    port: [r.word(), r.word()],
+                    rdomain: 0,
+                    hash: 0,
+                    af,
+                    proto,
+                    ..PfStateKeyCmp::default()
+                };
+                let mut first = first;
+                if afto && side == PF_SK_STACK {
+                    k.af = if af == AF_INET { AF_INET6 } else { AF_INET };
+                    first = 1;
+                    if is_icmp {
+                        k.proto = icmp(k.af).0;
+                    }
+                }
+                if is_icmp {
+                    k.port[1 - first] = if k.af == af { type_ } else { icmp(k.af).1 }.to_be();
+                }
+                if proto == 47 {
+                    k.port = [0; 2];
+                }
+                k
+            });
+            // One peer's address, or its port, is often the same on both sides.
+            if nat && !afto {
+                for n in 0..2 {
+                    if r.next().is_multiple_of(2) {
+                        keys[1].addr[n] = keys[0].addr[n];
+                    }
+                    if r.next().is_multiple_of(2) {
+                        keys[1].port[n] = keys[0].port[n];
+                    }
+                }
+                keys[usize::from(dir == PF_IN)].rdomain = (r.next() % 8 / 7) as u16;
+            }
+            if r.next().is_multiple_of(8) && is_icmp && af == AF_INET6 {
+                // The query went to every node of the link.
+                let mut all = PfAddr::zeroed();
+                (all.addr8[0], all.addr8[1], all.addr8[15]) = (0xff, 2, 1);
+                for k in keys.iter_mut().filter(|k| k.af == af) {
+                    k.addr[1 - first] = all;
+                }
+            }
+            for k in &mut keys {
+                k.hash = pf_pkt_hash(k.af, k.proto, &k.addr[0], &k.addr[1], k.port[0], k.port[1]);
+            }
+            let sts = DiffStates::keyless((dir, flags), (lz_rule, &rule), all.clone());
+            sts.numbers(&mut r);
+            // Two equal keys are one.
+            let [a, b] = &keys;
+            let nat = nat && (a.af, a.rdomain, a.port, a.addr) != (b.af, b.rdomain, b.port, b.addr);
+            sts.insert(a, nat.then_some(b));
+
+            for step in 0..4 {
+                let way = if afto {
+                    PF_IN
+                } else {
+                    [PF_IN, PF_OUT][r.next() as usize % 2]
+                };
+                // The key that a packet going `way` is looked up by.
+                let k = match (afto, way) {
+                    (true, _) => &keys[r.next() as usize % 2],
+                    (false, PF_OUT) if nat => &keys[1],
+                    _ => &keys[0],
+                };
+                let (iproto, echo) = icmp(k.af);
+                let (sidx, didx) = if way == PF_IN { (0, 1) } else { (1, 0) };
+                // The first eight bytes of a message of the state, from the key's side `s`.
+                let query = |r: &mut DiffRng, s: usize| {
+                    let from_first =
+                        k.port[1 - s] == echo.to_be() || k.port[1 - s] == type_.to_be();
+                    let id = k.port[if from_first { s } else { 1 - s }];
+                    let t = match (k.port[usize::from(from_first) ^ s] == type_.to_be(), type_) {
+                        (true, 13) => [14, 13][usize::from(from_first)],
+                        (true, 133) => [134, 133][usize::from(from_first)],
+                        _ if echo == 8 => [0, 8][usize::from(from_first)],
+                        _ => [129, 128][usize::from(from_first)],
+                    };
+                    let mut b = std::vec![t, 0, r.next() as u8, r.next() as u8];
+                    b.extend_from_slice(&id.to_ne_bytes());
+                    b.extend_from_slice(&(r.next() as u16).to_ne_bytes());
+                    b
+                };
+                let state_is_icmp = i32::from(k.proto) == i32::from(iproto);
+                let (src, dst, mut pay);
+                if state_is_icmp && r.next().is_multiple_of(3) {
+                    (src, dst) = (k.addr[sidx], k.addr[didx]);
+                    pay = query(&mut r, sidx);
+                    pay.extend((0..r.next() % 24).map(|_| r.next() as u8));
+                } else {
+                    // An error, from a router or from the peer, about a packet that went the
+                    // other way.
+                    src = if r.next().is_multiple_of(2) {
+                        r.addr()
+                    } else {
+                        k.addr[sidx]
+                    };
+                    dst = k.addr[didx];
+                    let mut head: Vec<u8> = (0..28).map(|_| r.next() as u8).collect();
+                    if state_is_icmp {
+                        head[..8].copy_from_slice(&query(&mut r, didx));
+                    } else if k.proto != 47 {
+                        head[..2].copy_from_slice(&k.port[didx].to_ne_bytes());
+                        head[2..4].copy_from_slice(&k.port[sidx].to_ne_bytes());
+                        // About the numbers of one of the peers.
+                        let p = [&sts.lz.src, &sts.lz.dst][r.next() as usize % 2];
+                        let seq = match r.next() % 4 {
+                            0 => p.seqhi.get().wrapping_add((r.next() % 3) as u32),
+                            1 => p.seqlo.get().wrapping_sub(u32::from(p.max_win.get())),
+                            _ => p.seqlo.get(),
+                        };
+                        let seq = seq.wrapping_add(p.seqdiff.get());
+                        head[4..8].copy_from_slice(&seq.to_be_bytes());
+                    }
+                    if r.next().is_multiple_of(4) {
+                        head.truncate(r.next() as usize % 29);
+                    }
+                    let q = diff_ip(k.af, k.proto, &dst, &k.addr[sidx], &head);
+                    let t: [u8; 4] = match (k.af, r.next() % 8) {
+                        (AF_INET, 0) => [3, 4, 0, 0],
+                        (AF_INET, 1) => [11, 0, 0, 0],
+                        (AF_INET, 2) => [r.next() as u8, r.next() as u8, 0, 0],
+                        (AF_INET, n) => [3, n as u8, 0, 0],
+                        (_, 0) => [2, 0, 0, 0],
+                        (_, 1) => [3, 0, 0, 0],
+                        (_, 2) => [r.next() as u8, r.next() as u8, 0, 0],
+                        (_, n) => [1, n as u8, 0, 0],
+                    };
+                    pay = Vec::from(t);
+                    pay.extend((0..4).map(|_| r.word() as u8));
+                    pay.extend(q);
+                }
+                // A byte changed, now and then.
+                if r.next().is_multiple_of(5) {
+                    let at = r.next() as usize % pay.len();
+                    pay[at] = r.next() as u8;
+                }
+                pay[2..4].copy_from_slice(&r.word().to_ne_bytes());
+                let b = diff_ip(k.af, iproto, &src, &dst, &pay);
+                let Some(mut pd) = diff_lz_pd(&b, k.af, way) else {
+                    continue;
+                };
+                let mut kd = diff_kernel_pd(&mut pd);
+                (kd.sidx, kd.didx, kd.p_len) = (pd.sidx, pd.didx, pd.p_len);
+                (kd.tos, kd.ttl) = (pd.tos, pd.ttl);
+                let what = std::format!(
+                    "round {round} step {step}: {} {proto} {afto} {way} {b:02x?}",
+                    k.af
+                );
+
+                let (mut lz_st, mut lz_why) = (None, 0);
+                pf_state_enter_read();
+                let lz = pf_test_state_icmp(&mut pd, &mut lz_st, &mut lz_why);
+                pf_state_exit_read();
+                let mut why = 0;
+                let (ours, st) = kernel::net::pf::track_icmp::pf_test_state_icmp(
+                    &kp::pf_state_read(),
+                    &mut kd,
+                    &mut why,
+                );
+                assert_eq!((ours, why), (lz, lz_why), "{what}");
+                assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
+                let [lz_words, words] = sts.words();
+                assert_eq!(words, lz_words, "{what}");
+                assert_eq!(kd.hdr.bytes()[..8], pd.hdr_bytes()[..8], "{what}");
+                assert_eq!((kd.naf, kd.destchg), (pd.naf, pd.destchg), "{what}");
+                assert_eq!(kd.proto, pd.proto, "{what}");
+                assert_eq!((kd.nsaddr, kd.ndaddr), (pd.nsaddr, pd.ndaddr), "{what}");
+                let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
+                let ids = |mut b: Vec<u8>| {
+                    // The id of an IPv4 header made here, quoted or not, is random.
+                    for at in [0, 28] {
+                        if b[0] >> 4 == 4 && b.get(at) == Some(&0x45) {
+                            b[at + 4..at + 6].fill(0);
+                            b[at + 10..at + 12].fill(0);
+                        }
+                    }
+                    b
+                };
+                if ours != PF_AFRT {
+                    assert_eq!(diff_bytes(m), diff_bytes(lz_m), "{what}");
+                }
+                let table = |m: &Mbuf| m.m_pkthdr().ph_rtableid.get();
+                assert_eq!(table(m), table(lz_m), "{what}");
+                if ours == PF_AFRT {
+                    assert_eq!(pf_translate_af(&mut pd), 0, "{what}");
+                    kernel::net::pf::translate::pf_translate_af(&mut kd).unwrap();
+                    let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
+                    assert_eq!(ids(diff_bytes(m)), ids(diff_bytes(lz_m)), "{what}");
+                }
+                crate::kern::uipc_mbuf::m_freem(pd.m);
+
+                let found = lz_st.is_some();
+                let of_error = b.len() > if k.af == AF_INET { 48 } else { 88 };
+                *met.entry((lz, lz_why, found, of_error)).or_default() += 1;
+                if found {
+                    pf_state_unref(lz_st);
+                }
+            }
+            sts.end();
+        }
+        for k in [
+            (PF_PASS, 0, true, true),
+            (PF_PASS, 0, true, false),
+            (PF_AFRT, 0, true, true),
+            (PF_AFRT, 0, true, false),
+            // The wrong way, or a type the other family does not have.
+            (PF_DROP, 0, true, true),
+            (PF_DROP, PFRES_BADSTATE, true, true),
+            (PF_DROP, PFRES_BADSTATE, false, true),
+            (PF_DROP, PFRES_SHORT, false, true),
+            (PF_DROP, 0, false, true),
+        ] {
+            assert!(met.get(&k).is_some_and(|&n| n > 50), "{k:?} {met:?}");
+        }
+    }
+
     fn setup() -> (
         MutexGuard<'static, ()>,
         MutexGuard<'static, ()>,
