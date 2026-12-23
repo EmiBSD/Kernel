@@ -4084,7 +4084,8 @@ mod tests {
                         let least = type_ == PF_POOL_LEASTSTATES;
                         let one = [4, 5, 6, 7].map(|a| u64::from(least && a == n));
                         assert_eq!((all(w), states(w, &to, 8)), (one, 1), "{what}");
-                        assert_eq!(sns[PF_SN_NAT].is_some(), sticky, "{what}");
+                        let nodes = [PF_SN_NAT, PF_SN_RDR].map(|i| sns[i].is_some());
+                        assert_eq!(nodes, [sticky, true], "{what}");
                         if let Some(sn) = &sns[PF_SN_NAT] {
                             let raddr = sn.run.get(&**w).raddr.get();
                             assert!(sn.entry.is_linked(), "{what}");

@@ -2491,11 +2491,9 @@ mod tests {
         assert_eq!(replace(N).map(|io| io.pfrio_size2), Ok(N as i32 + 1));
         assert_eq!(there(), N as i32);
         put(&[0x5au8; (N + 2) * size_of::<PfrAddr>()]);
-        let io = replace(N + 1).unwrap();
-        assert_eq!(
-            (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_size2),
-            (1, N as i32 - 1, N as i32 + 1)
-        );
+        let told = |io: PfiocTable| (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_size2);
+        let all = (1, N as i32 - 1, N as i32 + 1);
+        assert_eq!(replace(N + 1).map(told), Ok(all));
         assert_eq!(there(), 2);
         let fb = |i| at::<PfrAddr>(i).pfra_fback;
         assert_eq!([fb(0), fb(1)], [PFR_FB_NONE, PFR_FB_ADDED]);
