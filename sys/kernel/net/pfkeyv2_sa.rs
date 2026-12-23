@@ -167,7 +167,9 @@
 //! - The user's decision 70, each a row too:
 //!   - The lifetimes counted from an SA's establishment run out when the two say, however often
 //!     a `SADB_UPDATE` changes it: only those the message brings start again, for what is left
-//!     of them. The C starts both whole at every update (`:1399`; row 878).
+//!     of them. The C starts both whole at every update (`:1399`; row 878). So a message that
+//!     brings a current lifetime without the time of the establishment, 0, leaves the SA's as
+//!     it was, where the C stores the 0.
 //!   - An SA added, or made mature, by a message that says when it was first used starts its
 //!     lifetimes counted from that time ([`tdb_addtimeouts`]); the C never does (row 964).
 //!   - The last SPI of a range that a `SADB_GETSPI` asks for is tried too (row 879).
@@ -697,9 +699,15 @@ pub(super) fn pfkeyv2_update<'a>(
             return Err(Errno::EEXIST);
         }
 
+        let established = n.tdb_established;
         import_sa(net, &tdb, request, None);
         for which in LIFETIMES {
             import_lifetime(net, &tdb, request, which);
+        }
+        // A current lifetime of 0 does not say when the SA was established: it is as it was.
+        let n = tdb.n.get_mut(net);
+        if n.tdb_established == 0 {
+            n.tdb_established = established;
         }
         import_udpencap(net, &tdb, request);
         import_tag(net, &tdb, request);
@@ -2182,7 +2190,10 @@ pub(crate) mod tests {
         p.echoed(update(&p, ESP, 0x1000));
         assert_eq!(first(), (Some(50), Some(20)));
 
-        // The two that count from the establishment, a hundred seconds ago.
+        // The two that count from the establishment: whole when the SA has none, 0.
+        bound([600, 0], [300, 0]);
+        assert_eq!(now(), (Some(600), Some(300)));
+        // A hundred seconds ago.
         net_locked(|net| tdb.n.get_mut(net).tdb_established = NOW);
         tc::tc_setrealtimeclock(&Timespec::new(NOW + 100, 0));
         bound([600, 0], [300, 0]);
@@ -2219,6 +2230,11 @@ pub(crate) mod tests {
         since(NOW + 80, 0);
         assert_eq!(now(), (Some(580), Some(280)));
         assert_eq!(first(), (Some(60), Some(50)), "as they were armed");
+        // One that says neither, 0, leaves the establishment as it was.
+        since(0, 0);
+        assert_eq!(now(), (Some(580), Some(280)));
+        let established = net_locked(|net| tdb.n.get(net).tdb_established);
+        assert_eq!(established, NOW + 80);
 
         drop(tdb);
         empty(0);

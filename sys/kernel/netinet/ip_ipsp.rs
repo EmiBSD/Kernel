@@ -2251,11 +2251,14 @@ pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
 ///
 /// `given` names those the message brought (`TDBF_TIMER`, `TDBF_SOFT_TIMER`, `TDBF_FIRSTUSE`,
 /// `TDBF_SOFT_FIRSTUSE`): another one runs on as it was armed, whatever was done to the clock
-/// since.
+/// since. An SA whose establishment is 0 was never told when it was, and has them whole.
 ///
 /// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
 pub fn tdb_update_timeouts(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
-    let old = seconds_since(tdb.n.get(net).tdb_established);
+    let old = match tdb.n.get(net).tdb_established {
+        0 => 0,
+        then => seconds_since(then),
+    };
     tdb_addtimeouts_established(net, tdb, given, old);
     tdb_firstuse_was(net, tdb, given);
 }
