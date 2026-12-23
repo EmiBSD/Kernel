@@ -392,7 +392,7 @@ impl<const N: usize> Blake2sState<N> {
             *bytes = word.to_le_bytes();
         }
         // The front of the next word, for a digest that is not a whole number of them.
-        if N % 4 != 0 {
+        if !N.is_multiple_of(4) {
             for (i, byte) in tail.iter_mut().enumerate() {
                 *byte = (self.h[N / 4] >> (8 * i)) as u8;
             }
