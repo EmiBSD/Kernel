@@ -49,21 +49,24 @@
 
 /* <CODE> */
 //! IPv4 input (`netinet/ip_input.c`), the kernel's since N6.4c2 (`kernel::netinet::ip_input`):
-//! the kernel's items under LZ's path for `bsd`'s importers, and LZ's signatures over parked
-//! mbufs (`&'static Mbuf`) for `bsd`'s callers (the transports, pf, divert, IP-in-IP,
-//! IPv6's `ip6_input` and the protocol table's entries), each unparking the packet, taking the
-//! net lock's proof through the `SaToken` (`bsd` holds the lock C-style) and calling the
-//! kernel's.
+//! the set-up of `bsd`'s protocol tests, which run the kernel's input over `bsd`'s glue and
+//! parked mbufs (`&'static Mbuf`), with the net lock's proof taken through the `SaToken`
+//! (`bsd` holds the lock C-style). The wrappers for `bsd`'s own callers went with them (pf and
+//! IPsec, the last, at N8.7).
 //!
 //! Upstream: sys/netinet/ip_input.c @ 3ce1f3f79392
 
+#[cfg(test)]
 use hal::sync::netlock::NetLend;
 
+#[cfg(test)]
 use crate::kern::proc_glue::BsdProcGlue as G;
+#[cfg(test)]
 use crate::net::if_::net_held;
+#[cfg(test)]
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::route::Route;
-use crate::sys::mbuf::{Mbuf, park, unpark};
+#[cfg(test)]
+use crate::sys::mbuf::{Mbuf, unpark};
 
 pub use kernel::netinet::ip_input::{
     INETCTLERRMAP, IP_DIRECTEDBCAST, IP_DOSOURCEROUTE, IP_MAXQUEUE, IP_MTUDISC_TIMEOUT,
@@ -71,7 +74,8 @@ pub use kernel::netinet::ip_input::{
 };
 pub use kernel::netinet::ip_var::{IP_DEFTTL, IPMULTIPATH, ip_mtudisc};
 
-/// The proof that `bsd`'s caller holds the net lock, lent for one call into the kernel.
+/// The proof that a test holds the net lock, lent for one call into the kernel.
+#[cfg(test)]
 fn held(what: &str) -> NetLend {
     net_held(what)
 }
@@ -95,70 +99,6 @@ pub(crate) fn ipintr() {
 #[cfg(test)]
 fn ipv4_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
     kernel::netinet::ip_input::ipv4_input::<G>(ifp, unpark(m), ns, held("ipv4_input").net());
-}
-
-/// `ip_input_if(mp, offp, nxt, af, ifp, ns)` of a parked packet (IP-in-IP).
-pub fn ip_input_if(
-    mp: &mut Option<&'static Mbuf>,
-    offp: &mut i32,
-    nxt: i32,
-    af: i32,
-    ifp: &'static Ifnet,
-    ns: Option<&mut Netstack>,
-) -> i32 {
-    let mut m = mp.take().map(unpark);
-    let nxt = kernel::netinet::ip_input::ip_input_if::<G>(
-        &mut m,
-        offp,
-        nxt,
-        af,
-        ifp,
-        ns,
-        held("ip_input_if").net(),
-    );
-    *mp = m.map(park);
-    nxt
-}
-
-/// `ip_deliver(mp, offp, nxt, af, shared, ns)` of a parked packet (IPv6's `ip6_input`).
-pub fn ip_deliver(
-    mp: &mut Option<&'static Mbuf>,
-    offp: &mut i32,
-    nxt: i32,
-    af: i32,
-    shared: bool,
-    ns: Option<&mut Netstack>,
-) -> i32 {
-    let mut m = mp.take().map(unpark);
-    let nxt = kernel::netinet::ip_input::ip_deliver::<G>(
-        &mut m,
-        offp,
-        nxt,
-        af,
-        shared,
-        ns,
-        held("ip_deliver").net(),
-    );
-    *mp = m.map(park);
-    nxt
-}
-
-/// `ip_srcroute(m0)`: the kernel's, the options mbuf parked.
-pub fn ip_srcroute(m0: &'static Mbuf) -> Option<&'static Mbuf> {
-    let mut m = unpark(m0);
-    let r = kernel::netinet::ip_input::ip_srcroute(&mut m);
-    let _ = park(m);
-    r.map(park)
-}
-
-/// `ip_forward(m, ifp, ro, flags)` of a parked packet (pf's route-to).
-pub fn ip_forward(m: &'static Mbuf, ifp: &Ifnet, ro: Option<&mut Route>, flags: i32) {
-    kernel::netinet::ip_input::ip_forward(unpark(m), ifp, ro, flags, held("ip_forward").net());
-}
-
-/// `ip_send(m)` of a parked packet.
-pub fn ip_send(m: &'static Mbuf) {
-    kernel::netinet::ip_input::ip_send(unpark(m));
 }
 
 /* </CODE> */

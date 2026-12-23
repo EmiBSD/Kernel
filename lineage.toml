@@ -11979,7 +11979,7 @@ rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs"]
-notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
+notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign; N8.7: pool_walk and its types are gone, the nfs client's ddb printers walk its own lists (kernel::fs::nfs::nfs_debug)"
 
 [[module]]
 rust = "sys/bsd/kern/subr_prf.rs"
@@ -13435,12 +13435,6 @@ adapted_by = ["sys/kernel/netinet/ip_var.rs", "sys/lib/sysdefs/netinet/ip_var.rs
 notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the counters and ip_output flags from kernel::netinet::ip_var; ipqent, ipq, ipoffnxt and LZ's mtod_ip (safe now, over hal::mem::pod::at) and mtod_ip_store stay until their slices; N6.4c1: ip_moptions the kernel's, re-exported; N6.4c2: ipqent, ipq and ipoffnxt the kernel's (re-exported), mtod_ip and mtod_ip_store stay for bsd's own readers (pf, the transports)"
 
 [[module]]
-rust = "sys/bsd/netinet6/icmp6.rs"
-lz = ["sys/netinet6/icmp6.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_icmp.rs", "sys/kernel/net/domain.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/mld6.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/nd6_nbr.rs", "sys/kernel/netinet6/nd6_rtr.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet6/raw_ip6.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet6/in6.rs"
 lz = ["sys/netinet6/in6.rs"]
 status = "adapted"
@@ -13453,28 +13447,10 @@ status = "adapted"
 adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_pcb.rs", "sys/lib/sysdefs/netinet6/in6.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/if_var.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet6/raw_ip6.rs", "sys/kernel/netinet6/ip6_divert.rs"]
 
 [[module]]
-rust = "sys/bsd/netinet6/in6_src.rs"
-lz = ["sys/netinet6/in6_src.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/in6_src.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/hal/sync/netlock.rs"]
-
-[[module]]
 rust = "sys/bsd/netinet6/in6_var.rs"
 lz = ["sys/netinet6/in6_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/ip6_output.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/ip6_input.rs"
-lz = ["sys/netinet6/ip6_input.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet6/raw_ip6.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet6/ip6_var.rs"
-lz = ["sys/netinet6/ip6_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_src.rs", "sys/kernel/netinet6/frag6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet6/mld6.rs"
@@ -15177,6 +15153,31 @@ lz = "sys/net/if_var.rs::Ifaddr::ifa_broadaddr"
 native = ["IfaddrRef::ifa_broadaddr"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfClone"
+native = ["Cloner"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfClone::new"
+native = ["Cloner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfcCreateFn"
+native = ["Cloner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::IfcDestroyFn"
+native = ["Cloner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_var.rs::sysctl_niq"
+native = ["sys/kernel/net/if_.rs::sysctl_niq"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/net/fq_codel.rs"
 crate = "kernel"
@@ -16093,6 +16094,23 @@ lz = "sys/net/if_.rs::if_attach_ifq"
 native = []
 kind = "dropped"
 reason = "nothing calls it, in the C either: pf puts its conditioner on an interface's first send queue itself, `ifq_attach(ifp.if_snd(), ..)`"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::ifp_output"
+native = ["if_output_ml", "if_output_tso"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::p2p_input"
+native = []
+kind = "dropped"
+reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::p2p_bpf_mtap"
+native = []
+kind = "dropped"
+reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
 
 [[module]]
 rust = "sys/kernel/net/if_ethersubr.rs"
@@ -17065,6 +17083,16 @@ kind = "renamed"
 lz = "sys/net/rtable.rs::sa_equal"
 native = ["sys/kernel/net/route.rs::Rtentry::gateway_is"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/rtable.rs::rt_key"
+native = ["sys/kernel/net/route.rs::Rtentry::dest"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/rtable.rs::rt_plen"
+native = ["sys/kernel/net/route.rs::Rtentry::rt_plen"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_if.rs"
@@ -20007,6 +20035,28 @@ kind = "merged"
 lz = "sys/net/route.rs::rtlabel_id2name_locked"
 native = ["rtlabel_find"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/route.rs::route_cache"
+native = ["Route::cache4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/route.rs::route_mpath"
+native = ["Route::mpath4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/route.rs::route6_cache"
+native = ["Route::cache6"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/route.rs::rtref"
+native = []
+kind = "dropped"
+reason = "a counted reference of a route is a clone of its handle (hal::mem::pool::PoolArc)"
+
 [[module]]
 rust = "sys/kernel/net/rtsock.rs"
 crate = "kernel"
@@ -20836,6 +20886,18 @@ native = []
 kind = "dropped"
 reason = "`struct if_nameindex` is if_nameindex(3)'s (libc builds it from the routing socket's messages); the kernel never makes one"
 
+[[module.fn]]
+lz = "sys/net/if_dl.rs::satosdl"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
+[[module.fn]]
+lz = "sys/net/if_dl.rs::satosdl_const"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
 [[module]]
 rust = "sys/lib/sysdefs/net/route.rs"
 lz = ["sys/net/route.rs"]
@@ -20922,6 +20984,16 @@ rust = "sys/lib/sysdefs/netinet/icmp6.rs"
 lz = ["sys/netinet/icmp6.rs"]
 status = "redesigned"
 notes = "N6.5a: netinet/icmp6.h's userland part (bsd's icmp6.rs re-exports it): the ICMP6_*, MLD*, ND_*, NI_*, RPM_*, ICMPV6CTL_* constants with ICMPV6CTL_NAMES, RTF_PROBEMTU, and the 24 structures as abi_pod! images with LZ's size asserts (icmp6_hdr 8 with icmp6_dataun as its four bytes, no union and no unsafe; mld_hdr, the five nd_* messages, the seven nd_opt_*, the node-information and router-renumbering images, icmp6_filter 32, icmp6stat 541 u64), LZ's accessor names and enum icmp6stat_counters; LZ's four tests"
+
+[[module.fn]]
+lz = "sys/netinet/icmp6.rs::icmp6stat_inc"
+native = ["sys/kernel/netinet6/ip6_var.rs::icmp6stat_inc"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/netinet/icmp6.rs::icmp6stat_inc_hist"
+native = ["sys/kernel/netinet6/ip6_var.rs::icmp6stat_inc_hist"]
+kind = "moved"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip.rs"
@@ -29276,6 +29348,24 @@ kind = "merged"
 lz = "sys/sys/socketvar.rs::Sosplice::default"
 native = ["sosplice"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sounlock_nonet"
+native = ["sounlock_detached", "SoLocked"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sounlock_pair"
+native = []
+kind = "dropped"
+reason = "the drop of the two holdings solock_pair answers"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::soassertlocked_readonly"
+native = []
+kind = "dropped"
+reason = "the holding is a type: a reader of the state has the witness SoLocked"
+
 [[module]]
 rust = "sys/kernel/net/sockbuf.rs"
 crate = "kernel"
@@ -29377,6 +29467,77 @@ lz = "sys/sys/socketvar.rs::sb_empty_fixup"
 native = []
 kind = "dropped"
 reason = "SB_EMPTY_FIXUP clears sb_mbtail and sb_lastrecord of an empty chain: SbData owns its records, so an empty one has no tail by construction"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbwait"
+native = ["SbGuard::sbwait"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbreserve"
+native = ["SbGuard::sbreserve"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbrelease"
+native = ["SbGuard::sbrelease"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbappend"
+native = ["SbGuard::sbappend"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbappendstream"
+native = ["SbGuard::sbappendstream"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbappendrecord"
+native = ["SbGuard::sbappendrecord"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbappendaddr"
+native = ["SbGuard::sbappendaddr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbappendcontrol"
+native = ["SbGuard::sbappendcontrol"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbflush"
+native = ["SbGuard::sbflush"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbdrop"
+native = ["SbGuard::sbdrop"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sbdroprecord"
+native = ["SbGuard::sbdroprecord"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/socketvar.rs::sb_notify"
+native = ["Sockbuf::sb_notify"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/socketvar.rs::sbspace"
+native = ["Sockbuf::sbspace"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/socketvar.rs::sbspace_locked"
+native = ["SbGuard::space"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/unix.rs"
 crate = "kernel"
@@ -30008,6 +30169,48 @@ kind = "renamed"
 lz = "sys/kern/uipc_mbuf.rs::m_pool_free"
 native = ["MbufPages::free"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::IFQCTL_LEN"
+native = ["sys/lib/sysdefs/net/if_.rs::IFQCTL_LEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::IFQCTL_MAXLEN"
+native = ["sys/lib/sysdefs/net/if_.rs::IFQCTL_MAXLEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::IFQCTL_DROPS"
+native = ["sys/lib/sysdefs/net/if_.rs::IFQCTL_DROPS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::m_extreferenced"
+native = ["Ext::is_shared"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::mclisreferenced"
+native = ["Ext::is_shared"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::m_readonly"
+native = ["Mbuf::is_readonly"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::m_freemp"
+native = []
+kind = "dropped"
+reason = "the caller takes the box out of its slot (Option::take) and its drop frees the chain"
+
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::mq_init"
+native = ["MbufQueue::new"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/mbuf2.rs"
 crate = "kernel"
@@ -30724,6 +30927,16 @@ lz = "sys/netinet/in_pcb.rs::inpcb_of"
 native = ["pcb_of"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::in_pcbref"
+native = ["Inpcb::legacy_ref"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/in_pcb.rs::in_flowid"
+native = ["sys/kernel/netinet/tcp_usrreq.rs::TcpUsrreqs::flowid", "sys/kernel/netinet/udp_usrreq.rs::UdpUsrreqs::flowid"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/netinet6/in6_cksum.rs"
 crate = "kernel"
@@ -30749,6 +30962,18 @@ crate = "kernel"
 lz = ["sys/netinet6/ip6_var.rs"]
 status = "redesigned"
 notes = "N6.5a: netinet6/ip6_var.h's kernel half: IP6COUNTERS and ICMP6COUNTERS as hal::sync::percpu::Counters (LZ: static atomic arrays in bsd's ip6_input.rs and icmp6.rs; their rows go under the kernel modules that list those files, N6.5d), ip6stat_inc/add/dec/inc_idx and icmp6stat_inc/inc_hist #[inline], the IP6PO_* and ip6_output flags, and the header's externs defined by in6_proto.c (ip6_forwarding .. ip6_dad_pending, ip6_mtudisc_timeout) as atomics (LZ's in bsd's in6_proto.rs, which re-exports them; their moved rows at N6.5d); struct ip6q/ip6asfrag and mtod_ip6 stay bsd's until N6.5d; N6.5c: struct ip6_moptions and ip6_pktopts as Ip6Moptions (the memberships an In6Memberships) and Ip6Pktopts (the extension headers and packet info owned: MArray<u8>, MBox<In6Pktinfo>; D-4's sizes in a test), with the borrowed Ip6OutOpts view ip6_output takes (D-10), M_IP6OPT; struct ip6stat and enum ip6stat_counters are hal::sys::netinet6_ip6_var's"
+
+[[module.fn]]
+lz = "sys/netinet6/ip6_var.rs::mtod_ip6"
+native = []
+kind = "dropped"
+reason = "the kernel reads and writes the header as bytes of the mbuf (Ip6Hdr::from_bytes, m_copydata, m_copyback); its last bsd caller went at N8.7"
+
+[[module.fn]]
+lz = "sys/netinet6/ip6_var.rs::mtod_ip6_store"
+native = []
+kind = "dropped"
+reason = "the kernel reads and writes the header as bytes of the mbuf (Ip6Hdr::from_bytes, m_copydata, m_copyback); its last bsd caller went at N8.7"
 
 [[module]]
 rust = "sys/kernel/netinet6/mld6_var.rs"
@@ -30791,6 +31016,24 @@ lz = "sys/netinet6/in6.rs::ifa_family"
 native = []
 kind = "dropped"
 reason = "the family test of an interface address is In6Ifaddr::of's presence (only in6.c makes AF_INET6 records); no raw read of ifa_addr's family"
+
+[[module.fn]]
+lz = "sys/netinet6/in6.rs::satosin6"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
+[[module.fn]]
+lz = "sys/netinet6/in6.rs::satosin6_const"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
+[[module.fn]]
+lz = "sys/netinet6/in6.rs::sin6tosa_const"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
 
 [[module]]
 rust = "sys/kernel/netinet6/in6_var.rs"
@@ -30943,7 +31186,7 @@ notes = "N6.5a: in6_src.c in the kernel: in6_pcbselsrc (generic over the glue: t
 
 [[module.fn]]
 lz = "sys/netinet6/in6_src.rs::pktinfo"
-native = ["sys/bsd/netinet6/in6_src.rs::in6_pcbselsrc"]
+native = ["in6_pcbselsrc"]
 kind = "merged"
 
 [[module]]
@@ -31884,6 +32127,18 @@ lz = "sys/netinet/in_.rs::ifa_family"
 native = ["sys/kernel/netinet/in_var.rs::InIfaddr::of"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/netinet/in_.rs::satosin"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
+[[module.fn]]
+lz = "sys/netinet/in_.rs::satosin_const"
+native = []
+kind = "dropped"
+reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+
 [[module]]
 rust = "sys/kernel/netinet/igmp_var.rs"
 crate = "kernel"
@@ -31950,6 +32205,11 @@ kind = "merged"
 lz = "sys/netinet/if_ether.rs::ifp_output"
 native = ["arp_output"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/netinet/if_ether.rs::EtherExtracted::default"
+native = ["sys/kernel/net/if_ethersubr.rs::EtherExtracted"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/igmp.rs"

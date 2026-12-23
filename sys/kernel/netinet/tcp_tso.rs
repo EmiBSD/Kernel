@@ -954,5 +954,45 @@ mod tests {
         assert_eq!(out[0].len(), 1340);
         assert_eq!(count(TcpstatCounters::TcpsOuthwtso) - hw, 1);
     }
+
+    /// `if_output_tso` past its TSO step: a packet that asks for none goes out whole when it
+    /// fits the MTU, its checksums finished in software for an interface without them, and
+    /// comes back untouched when it does not.
+    #[test]
+    fn if_output_tso_finishes_the_checksums_of_a_packet_that_fits() {
+        use crate::net::if_::if_output_tso;
+        use crate::net::mbuf::M_IPV4_CSUM_OUT;
+
+        let _g = setup();
+        let ifp = test_ifnet_with(b"ttso3", &REC);
+        let mut dst6 = [0u8; 28];
+        dst6[..2].copy_from_slice(&[28, sysdefs::net::socket::AF_INET6]);
+        dst6[8..24].copy_from_slice(&DST6);
+        for (v, flags, hdrs) in [
+            (4, M_IPV4_CSUM_OUT | M_TCP_CSUM_OUT, 40),
+            (6, M_TCP_CSUM_OUT, 60),
+        ] {
+            let send = |mp: &mut Option<MbufBox>, mtu| {
+                if v == 4 {
+                    with_dst(|d| if_output_tso(ifp, mp, d, None, mtu))
+                } else {
+                    let d = SockaddrView::new(&dst6).expect("a socket address");
+                    if_output_tso(ifp, mp, d, None, mtu)
+                }
+            };
+            let m = tso_packet(v, 100, 0, 5, 0);
+            m.m_pkthdr().csum_flags.set(flags);
+            let mut mp = Some(m);
+            // One byte over the MTU: left to the caller, the checksums still owed.
+            assert_eq!(send(&mut mp, hdrs + 99), Ok(()));
+            let left = mp.as_ref().expect("left to the caller");
+            assert_eq!(left.m_pkthdr().csum_flags.get(), flags, "IPv{v}");
+            assert!(sent_by(ifp).is_empty());
+            // At the MTU: sent.
+            assert_eq!(send(&mut mp, hdrs + 100), Ok(()));
+            assert!(mp.is_none(), "sent");
+            check_segments(v, &sent_by(ifp), 100, 500);
+        }
+    }
 }
 /* </TESTS> */

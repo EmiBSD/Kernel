@@ -69,7 +69,7 @@
 //! - `LLADDR(s)` is the `unsafe fn` [`lladdr`] over a raw pointer: a `sockaddr_dl` may be
 //!   longer than the structure (`if_alloc_sadl` allocates room for the name and the address),
 //!   so the result can point past the 24 bytes a reference would cover.
-//! - `satosdl`, `satosdl_const` and `sdltosa` are pointer casts (`docs/C_TO_RUST.md`).
+//! - `sdltosa` is a pointer cast (`docs/C_TO_RUST.md`).
 //! - `link_ntoa(3)` is userland.
 
 use core::mem::size_of;
@@ -91,16 +91,6 @@ pub unsafe fn lladdr(s: *mut SockaddrDl) -> *mut u8 {
     // SAFETY: `s` is valid, so the address of its field is computed in bounds.
     let data = unsafe { addr_of_mut!((*s).sdl_data) };
     data.cast::<u8>().wrapping_add(nlen)
-}
-
-/// `satosdl(sa)`: a generic `sockaddr` seen as a `sockaddr_dl`.
-pub const fn satosdl(sa: *mut Sockaddr) -> *mut SockaddrDl {
-    sa.cast()
-}
-
-/// `satosdl_const(sa)`: a generic `sockaddr` seen as a `sockaddr_dl`, read-only.
-pub const fn satosdl_const(sa: *const Sockaddr) -> *const SockaddrDl {
-    sa.cast()
 }
 
 /// `sdltosa(sdl)`: a `sockaddr_dl` seen as a generic `sockaddr`.

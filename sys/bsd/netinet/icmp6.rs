@@ -78,23 +78,11 @@
 
 /* <CODE> */
 //! Internet Control Message Protocol for IPv6: `<netinet/icmp6.h>`, `sysdefs::netinet::icmp6`
-//! re-exported whole (N6.5a); the counters' increments over `netinet6/icmp6.rs`'s
-//! `ICMP6COUNTERS`, which are the kernel's (`kernel::netinet6::ip6_var`, N6.5a).
+//! re-exported whole (N6.5a), for the MLD tests of `netinet6/mld6.rs`. The counters and their
+//! increments are the kernel's (`kernel::netinet6::ip6_var`).
 //!
 //! Upstream: sys/netinet/icmp6.h @ 3ce1f3f79392
 
 pub use sysdefs::netinet::icmp6::*;
 
-/// `icmp6stat_inc(c)`.
-#[inline]
-pub fn icmp6stat_inc(c: Icmp6statCounters) {
-    kernel::netinet6::ip6_var::icmp6stat_inc(c);
-}
-
-/// `icmp6stat_inc(icp6s_outhist + type)` / `icmp6stat_inc(icp6s_inhist + type)`: bumps entry
-/// `type_` of histogram `hist`.
-#[inline]
-pub fn icmp6stat_inc_hist(hist: Icmp6statCounters, type_: u8) {
-    kernel::netinet6::ip6_var::icmp6stat_inc_hist(hist, type_);
-}
 /* </CODE> */

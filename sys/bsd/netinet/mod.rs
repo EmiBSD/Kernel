@@ -23,18 +23,13 @@
 //! because `in` is a Rust keyword (`docs/C_TO_RUST.md`).
 //!
 //! The modules the kernel's `kernel::netinet` and `sysdefs::netinet::*` absorbed (N6.4a) keep
-//! their LZ paths here as re-exports, for `bsd`'s importers (docs/SCAFFOLDING.md); TCP is the
-//! kernel's since N6.6a5 (`tcp_seq` and `tcp_var` re-exported for pf, the drivers' TSO and
-//! LRO counters); UDP since N6.6b0 (`udp` and `udp_var` re-export `sysdefs`'s images for pf,
-//! pflow and the tests); raw IP and divert since N6.6b1 and IPsec since N8.7 (nothing
-//! re-exported).
+//! their LZ paths here as re-exports while something in `bsd` names them
+//! (docs/SCAFFOLDING.md). TCP is the kernel's since N6.6a5, UDP since N6.6b0, raw IP and
+//! divert since N6.6b1, IPsec, pf and the protocol tables since N8.7.
 
-pub use kernel::netinet::{
-    in_cksum, in_systm, in4_cksum, inet_nat64, ip_ecn, ip_id, tcp_fsm, tcp_seq, tcp_var,
-};
+pub use kernel::netinet::{in_cksum, in4_cksum};
 pub use sysdefs::netinet::ip;
 pub use sysdefs::netinet::tcp;
-pub use sysdefs::netinet::udp;
 pub use sysdefs::netinet::udp_var;
 
 pub mod icmp6;

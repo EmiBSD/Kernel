@@ -82,19 +82,13 @@
 //! Ethernet: `<netinet/if_ether.h>` and `netinet/if_ether.c` under LZ's path for `bsd`'s
 //! importers. The userland half of the header is `sysdefs::netinet::if_ether` (re-exported
 //! here), `struct arpcom` and the Ethernet layer are `kernel::net::if_ethersubr`, and ARP
-//! itself is `kernel::netinet::if_ether` since N6.4b (re-exported here); what is left of
-//! `bsd`'s own is the pointer view of `struct ether_extracted` (N6.3c2's R5) and ND's
-//! `ETHER_MAP_IPV6_MULTICAST` over `bsd`'s `struct in6_addr` (N6.5).
+//! itself is `kernel::netinet::if_ether` since N6.4b (re-exported here); nothing is left of
+//! `bsd`'s own but the tests' `arpintr`.
 //!
 //! Upstream: sys/netinet/if_ether.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/if_ether.c @ 3ce1f3f79392
 //!
 //! ## Deviations
-//! - `struct ether_extracted` points into the mbuf with raw pointers, as the C does (the
-//!   packet data has no alignment guarantee, so they are read unaligned); `tcphdr` and
-//!   `udphdr` are not ported, so `tcp` and `udp` are byte pointers.
-//! - `ETHER_MAP_IPV6_MULTICAST(ip6addr, enaddr)` is a function that returns the Ethernet
-//!   address.
 //! - `arpintr()` is the kernel's under the net lock `bsd` holds (its proof made through the
 //!   `SaToken`), for `bsd`'s tests that drive the ARP queue by hand.
 
@@ -109,67 +103,6 @@ pub use kernel::netinet::if_ether::{
     revarpwhoarewe,
 };
 pub use sysdefs::netinet::if_ether::*;
-
-use crate::netinet::ip::Ip;
-use crate::netinet::ip6::Ip6Hdr;
-use crate::netinet6::in6::In6Addr;
-
-/// `struct ether_extracted`: a quick view of the TCP/IP headers inside an Ethernet frame
-/// (`ether_extract_headers`); NULL members were not found.
-pub struct EtherExtracted {
-    /// `eh`.
-    pub eh: *mut EtherHeader,
-    /// `evh`.
-    pub evh: *mut EtherVlanHeader,
-    /// `ip4`.
-    pub ip4: *mut Ip,
-    /// `ip6`.
-    pub ip6: *mut Ip6Hdr,
-    /// `tcp` (`struct tcphdr *`, not ported).
-    pub tcp: *mut u8,
-    /// `udp` (`struct udphdr *`, not ported).
-    pub udp: *mut u8,
-    /// `iplen`.
-    pub iplen: u32,
-    /// `iphlen`.
-    pub iphlen: u32,
-    /// `tcphlen`.
-    pub tcphlen: u32,
-    /// `paylen`.
-    pub paylen: u32,
-}
-
-impl EtherExtracted {
-    /// `memset(ext, 0, sizeof(*ext))`.
-    pub const fn new() -> Self {
-        Self {
-            eh: core::ptr::null_mut(),
-            evh: core::ptr::null_mut(),
-            ip4: core::ptr::null_mut(),
-            ip6: core::ptr::null_mut(),
-            tcp: core::ptr::null_mut(),
-            udp: core::ptr::null_mut(),
-            iplen: 0,
-            iphlen: 0,
-            tcphlen: 0,
-            paylen: 0,
-        }
-    }
-}
-
-impl Default for EtherExtracted {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// `ETHER_MAP_IPV6_MULTICAST(ip6addr, enaddr)`: maps an IPv6 multicast address to an
-/// Ethernet multicast address. The high-order 16 bits of the Ethernet address are statically
-/// assigned, and the low-order 32 bits are taken from the low end of the IPv6 address.
-pub const fn ether_map_ipv6_multicast(ip6addr: &In6Addr) -> [u8; ETHER_ADDR_LEN] {
-    let a = &ip6addr.s6_addr;
-    [0x33, 0x33, a[12], a[13], a[14], a[15]]
-}
 
 /// `arpintr()`: the kernel's ARP soft interrupt, under the net lock a test holds
 /// (`net_lock()`; `if_netisr` calls the kernel's).
@@ -220,12 +153,6 @@ mod tests {
         assert_eq!(evl_vlanoftag(0x6064), 0x064);
         assert_eq!(evl_prioftag(0x6064), 3);
 
-        let mut ip6 = In6Addr::default();
-        ip6.s6_addr[12..].copy_from_slice(&[0xff, 0x00, 0x00, 0x01]);
-        assert_eq!(
-            ether_map_ipv6_multicast(&ip6),
-            [0x33, 0x33, 0xff, 0x00, 0x00, 0x01]
-        );
         assert_eq!(core::mem::offset_of!(EtherArp, arp_sha), 8);
     }
 

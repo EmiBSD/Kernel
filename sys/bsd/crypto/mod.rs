@@ -22,14 +22,12 @@
 //!
 //! The primitives are the leaf crate `crypto` since N8.1 (decision 59); crypto(9), its software
 //! driver and the transform tables are the kernel's (`kernel::crypto`, N8.2). The
-//! `pub use` lines below keep LZ's paths (`crate::crypto::sha2`, `crate::crypto::crypto`, ...)
-//! for pf and `init_main` (docs/SCAFFOLDING.md), and go as those files move (N8.7's step P,
-//! N9); softraid's went with it at N8.3, IPsec's at N8.7's step I.
+//! `pub use` lines below keep LZ's paths (`crate::crypto::crypto`, `crate::crypto::cryptosoft`)
+//! for `init_main` (docs/SCAFFOLDING.md), and go with it (N9); softraid's went at N8.3,
+//! IPsec's and pf's at N8.7.
 
 #[cfg(test)]
 pub(crate) use ::crypto::base::testutil;
-pub use ::crypto::hash::md5;
-pub use ::crypto::hash::sha2;
 pub use kernel::crypto::crypto;
 pub use kernel::crypto::cryptosoft;
 /* </CODE> */

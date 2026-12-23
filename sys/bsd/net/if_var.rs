@@ -53,7 +53,7 @@
 //! softnet stack are the kernel's (`kernel::net::if_var`, N6.3a), re-exported here under their
 //! LZ paths; what stays `bsd`'s is what names `bsd`'s types: the drivers' procedure handles
 //! (the `If*Fn` types, kept per interface in a [`LegacyNetDriver`], the kernel's driver of a
-//! `bsd` interface), the cloners' [`IfClone`] and the protocols' input queues ([`Niqueue`]).
+//! `bsd` interface). The cloners and the protocols' input queues are the kernel's.
 //!
 //! Upstream: sys/net/if_var.h @ 3ce1f3f79392
 //!
@@ -84,12 +84,10 @@ use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::once::OnceStatic;
 
 use crate::kern::subr_prf::{Str, panic};
-use crate::kern::uipc_mbuf::{mq_delist, mq_dequeue, sysctl_mq};
-use crate::machine::intr::IPL_NET;
 use crate::net::route::Rtentry;
 use crate::sys::errno::Errno;
 use crate::sys::malloc::M_DEVBUF;
-use crate::sys::mbuf::{Mbuf, MbufList, MbufQueue, mq_drops, mq_len};
+use crate::sys::mbuf::Mbuf;
 use crate::sys::socket::Sockaddr;
 use sysdefs::net::if_::SockaddrDl;
 
@@ -103,61 +101,6 @@ pub use kernel::net::if_var::{
     if_rxr_put,
 };
 pub use kernel::net::ifq::{Ifiqueue, Ifqueue};
-
-/// `int (*ifc_create)(struct if_clone *, int)`: creates unit `unit` of a cloner.
-pub type IfcCreateFn = fn(&'static IfClone, i32) -> Result<(), Errno>;
-/// `int (*ifc_destroy)(struct ifnet *)`: destroys a cloned interface.
-pub type IfcDestroyFn = fn(&'static Ifnet) -> Result<(), Errno>;
-
-/// `struct if_clone`: a "cloning" interface, the kernel's `Cloner` (registered by
-/// `if_clone_attach`, which keeps the list; `ifc_list` is the kernel's table).
-pub struct IfClone {
-    /// `ifc_name`: name of device, e.g. `gif` (no NUL).
-    pub ifc_name: &'static [u8],
-    /// `ifc_namelen`: length of name.
-    pub ifc_namelen: usize,
-    /// `ifc_create`.
-    pub ifc_create: IfcCreateFn,
-    /// `ifc_destroy`: NULL when the cloner's interfaces cannot be destroyed.
-    pub ifc_destroy: Option<IfcDestroyFn>,
-}
-
-impl IfClone {
-    /// `IF_CLONE_INITIALIZER(name, create, destroy)`.
-    pub const fn new(
-        name: &'static [u8],
-        create: IfcCreateFn,
-        destroy: Option<IfcDestroyFn>,
-    ) -> Self {
-        Self {
-            ifc_name: name,
-            ifc_namelen: name.len(),
-            ifc_create: create,
-            ifc_destroy: destroy,
-        }
-    }
-}
-
-impl kernel::net::if_var::Cloner for IfClone {
-    fn name(&self) -> &'static [u8] {
-        self.ifc_name
-    }
-
-    fn create(&'static self, unit: i32) -> Result<(), Errno> {
-        (self.ifc_create)(self, unit)
-    }
-
-    fn has_destroy(&self) -> bool {
-        self.ifc_destroy.is_some()
-    }
-
-    fn destroy(&self, ifp: &'static Ifnet) -> Result<(), Errno> {
-        match self.ifc_destroy {
-            Some(destroy) => destroy(ifp),
-            None => Err(Errno::EOPNOTSUPP),
-        }
-    }
-}
 
 /// `void (*if_rtrequest)(struct ifnet *, int, struct rtentry *)`.
 pub type IfRtrequestFn = fn(&'static Ifnet, i32, Option<&'static Rtentry>);
@@ -301,8 +244,6 @@ pub struct LegacyNetDriver {
     pub if_bpf_mtap: BpfMtapSlot,
     /// `if_output`.
     pub if_output: OutputSlot,
-    /// `if_ll_output`.
-    pub if_ll_output: OutputSlot,
     /// `if_enqueue`.
     pub if_enqueue: EnqueueSlot,
     /// `if_start`.
@@ -326,7 +267,6 @@ impl LegacyNetDriver {
             if_input: InputSlot::new(),
             if_bpf_mtap: BpfMtapSlot::new(),
             if_output: OutputSlot::new(),
-            if_ll_output: OutputSlot::new(),
             if_enqueue: EnqueueSlot::new(),
             if_start: StartSlot::new(),
             if_ioctl: IoctlSlot::new(),
@@ -361,10 +301,6 @@ pub trait IfnetLegacy {
     /// `ifp->if_output`.
     fn if_output(&self) -> &'static OutputSlot {
         &self.legacy().if_output
-    }
-    /// `ifp->if_ll_output`.
-    fn if_ll_output(&self) -> &'static OutputSlot {
-        &self.legacy().if_ll_output
     }
     /// `ifp->if_enqueue`.
     fn if_enqueue(&self) -> &'static EnqueueSlot {
@@ -492,56 +428,6 @@ pub(crate) fn if_sadl_test_set(ifp: &Ifnet, sdl: SockaddrDl) {
 
 /// `ifnetlist` as LZ's callers name it (`IFNETLIST.0.iter()`): the kernel's list.
 pub struct IfnetHead(pub &'static hal::ds::list::List<IfnetList>);
-
-/// `struct niqueue`: a network stack input queue.
-pub struct Niqueue {
-    /// `ni_q`.
-    pub ni_q: MbufQueue,
-    /// `ni_isr`: the `NETISR_*` bit to schedule.
-    pub ni_isr: i32,
-}
-
-impl Niqueue {
-    /// `NIQUEUE_INITIALIZER(len, isr)`.
-    pub const fn new(len: u32, isr: i32) -> Self {
-        Self {
-            ni_q: MbufQueue::new(len, IPL_NET),
-            ni_isr: isr,
-        }
-    }
-}
-
-/// `niq_dequeue(q)`.
-pub fn niq_dequeue(q: &Niqueue) -> Option<&'static Mbuf> {
-    mq_dequeue(&q.ni_q)
-}
-
-/// `niq_delist(q, ml)`.
-pub fn niq_delist(q: &Niqueue, ml: &MbufList) {
-    mq_delist(&q.ni_q, ml);
-}
-
-/// `niq_len(q)`.
-pub fn niq_len(q: &Niqueue) -> u32 {
-    mq_len(&q.ni_q)
-}
-
-/// `niq_drops(q)`.
-pub fn niq_drops(q: &Niqueue) -> u32 {
-    mq_drops(&q.ni_q)
-}
-
-/// `sysctl_niq(n, l, op, olp, np, nl, niq)`.
-pub fn sysctl_niq(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-    niq: &Niqueue,
-) -> Result<(), Errno> {
-    sysctl_mq(name, oldp, oldlenp, newp, newlen, &niq.ni_q)
-}
 
 /* </CODE> */
 

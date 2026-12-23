@@ -151,9 +151,9 @@
 //! Upstream: sys/netinet/in_pcb.c @ 3ce1f3f79392
 //!
 //! The control blocks are the kernel's since N6.4c1 (`kernel::netinet::in_pcb`): this module
-//! re-exports them for `bsd`'s importers and keeps the shape LZ's callers use until they move
-//! (tcp, udp, raw IP and divert at N6.6, pf at N8): a control block is a `&'static Inpcb` held
-//! by a count of the kernel's pcb (`in_pcbref`/`in_pcbunref`, the C's `inp_refcnt`), the
+//! re-exports them for `bsd`'s importers and keeps the shape LZ's callers used, for the
+//! `kern.file` sysctl and `bsd`'s own tests (the transports moved at N6.6, pf at N8.7): a control block is a `&'static Inpcb` held
+//! by a count of the kernel's pcb (`in_pcbunref` gives it back, the C's `inp_refcnt`), the
 //! kernel's counted answers (lookups, the iterator) become such references here, the
 //! kernel's functions choose the family themselves since N6.5c (`in_pcbbind_locked`,
 //! `in_pcbconnect`, `in_pcbrtentry`; the flow id too since N6.6a1), the
@@ -323,16 +323,6 @@ pub fn in_pcbbind(inp: &'static Inpcb, nam: Option<&Mbuf>, p: &Proc) -> Result<(
     in_pcbbind_locked(&mut g, inp, nam, &ZEROIN46_ADDR, p)
 }
 
-/// `in_pcbaddrisavail`: whether `inp` may bind to `sin`, taking the table mutex.
-pub fn in_pcbaddrisavail(
-    inp: &Inpcb,
-    sin: &mut SockaddrIn,
-    wild: i32,
-    _p: &Proc,
-) -> Result<(), Errno> {
-    k::in_pcbaddrisavail(inp, sin, wild, net_held("in_pcbaddrisavail").net())
-}
-
 /// `in_pcbconnect`: connects `inp` to the address in `nam`; both address and port must be
 /// specified. If the socket has no local address yet, one is picked. The kernel's, for both
 /// families (it sets the flow id, `NSTOEPLITZ`).
@@ -349,13 +339,6 @@ fn curproc_or_panic(func: &str) -> &'static Proc {
     }
 }
 
-/// `in_pcbdisconnect`: forgets the flow; a socket without a file reference goes too.
-pub fn in_pcbdisconnect(inp: &'static Inpcb) {
-    if k::in_pcbdisconnect(inp) {
-        in_pcbdetach(inp);
-    }
-}
-
 /// `in_pcbdetach`: unlinks `inp` from its socket and its table and drops the socket's
 /// reference.
 pub fn in_pcbdetach(inp: &'static Inpcb) {
@@ -363,13 +346,6 @@ pub fn in_pcbdetach(inp: &'static Inpcb) {
         panic(format_args!("in_pcbdetach: inpcb {inp:p} not a pool item"));
     };
     k::in_pcbdetach(h, net_held("in_pcbdetach").net());
-}
-
-/// `in_pcbref`: takes a reference to `inp`.
-pub fn in_pcbref(inp: Option<&'static Inpcb>) -> Option<&'static Inpcb> {
-    let inp = inp?;
-    inp.legacy_ref();
-    Some(inp)
 }
 
 /// `in_pcbunref`: drops a reference to `inp`; the last one releases the socket and the
@@ -433,39 +409,6 @@ pub fn in_setpeeraddr(inp: &Inpcb, nam: &Mbuf) {
         return;
     }
     set_nam(nam, k::in_setpeeraddr(inp));
-}
-
-/// `in_flowid`: the `pru_flowid` of the Internet protocols.
-pub fn in_flowid(so: &'static Socket) -> i32 {
-    match sotoinpcb(so) {
-        Some(inp) => i32::from(inp.inp_flowid.get()),
-        None => 0,
-    }
-}
-
-/// `in_pcbnotifyall`: passes some notification to all connections of a protocol associated
-/// with address `dst`, calling `notify` for each matching socket with the socket locked.
-pub fn in_pcbnotifyall(
-    table: &Inpcbtable,
-    dst: &SockaddrIn,
-    rtable: u32,
-    errno: Option<Errno>,
-    notify: Option<InpNotifyFn>,
-) {
-    let Some(notify) = notify else {
-        return;
-    };
-    // The caller's net lock, proved for the walk; each matching socket locked by the kernel
-    // (a detached holding: the protocols are `bsd`'s, which need no witness).
-    let lend = net_held("in_pcbnotifyall");
-    k::in_pcbnotifyall(table, dst, rtable, errno, lend.net(), |inp, _w, e| {
-        notify(inp_static(inp), e)
-    });
-}
-
-/// `in_losing`: invalidates the cached route (a dynamic one is deleted).
-pub fn in_losing(inp: &Inpcb) {
-    k::in_losing(inp, net_held("in_losing").net());
 }
 
 /// `in_pcblookup_local_lock`: the control block of `table` bound to local port `lport` and
@@ -540,11 +483,6 @@ pub fn in_pcblookup_listen(
     inp
 }
 
-/// `in_pcbset_rtableid`: moves an unbound `inp` to routing table `rtableid`.
-pub fn in_pcbset_rtableid(inp: &'static Inpcb, rtableid: u32) -> Result<(), Errno> {
-    k::in_pcbset_rtableid(inp, rtableid)
-}
-
 /// `in_pcbset_addr`: gives `inp` both addresses at once (a connection accepted from a
 /// listener), unless another control block has them.
 pub fn in_pcbset_addr(
@@ -574,11 +512,6 @@ fn su_sin6(su: &SockaddrUnion) -> crate::netinet6::in6::SockaddrIn6 {
             "su_sin6: a socket address union shorter than sockaddr_in6"
         )),
     }
-}
-
-/// `in_pcbunset_faddr`: forgets the foreign address.
-pub fn in_pcbunset_faddr(inp: &'static Inpcb) {
-    k::in_pcbunset_faddr(inp);
 }
 
 /// `in_pcbunset_laddr`: forgets both addresses (the local port stays).

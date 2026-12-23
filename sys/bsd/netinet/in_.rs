@@ -117,20 +117,16 @@
 //! `if.c` shares `if_`.
 //!
 //! ## Deviations
-//! - `satosin`, `satosin_const` and `sintosa` are pointer casts (`docs/C_TO_RUST.md`) for
-//!   `bsd`'s raw socket addresses. `in_nam2sin` went with its last `bsd` caller (the raw
-//!   and TCP sockets use the kernel's).
-//! - `in_control` has the `pru_control` signature (`sys/protosw.rs`): the socket's `SS_PRIV`
-//!   and the kernel copy of the request, handed to the kernel's `in_control`; `in_ioctl` is
-//!   the raw request of the kernel's own callers and tests.
+//! - `sintosa` is a pointer cast (`docs/C_TO_RUST.md`) for the raw socket addresses of the
+//!   boot self-test and the tests.
+//! - `in_ioctl` is the raw request of `ip_input`'s tests (`in_control` is the kernel's alone).
 //! - `in_addmulti` and `in_delmulti` keep LZ's arguments, the net lock's proof made through
-//!   the `SaToken` (their callers hold it: pfsync, the IGMP tests); the record is the kernel's
+//!   the `SaToken` (their callers hold it: the IGMP tests); the record is the kernel's
 //!   counted handle (N6.5e: `in_addmulti` answers the membership's, `in_delmulti` takes it
 //!   back), where LZ's answered and took a `&'static`.
 
 use crate::sys::errno::Errno;
 use crate::sys::socket::Sockaddr;
-use crate::sys::socketvar::{SS_PRIV, Socket};
 
 pub use kernel::netinet::in_::{
     in_broadcast, in_canforward, in_hasmulti, in_ifp2ia, in_len2mask, in_lookupmulti, in_mask2len,
@@ -138,30 +134,9 @@ pub use kernel::netinet::in_::{
 };
 pub use sysdefs::netinet::in_::*;
 
-/// `satosin(sa)`: a generic `sockaddr` seen as a `sockaddr_in`.
-pub const fn satosin(sa: *mut Sockaddr) -> *mut SockaddrIn {
-    sa.cast()
-}
-
-/// `satosin_const(sa)`: a generic `sockaddr` seen as a `sockaddr_in`, read-only.
-pub const fn satosin_const(sa: *const Sockaddr) -> *const SockaddrIn {
-    sa.cast()
-}
-
 /// `sintosa(sin)`: a `sockaddr_in` seen as a generic `sockaddr`.
 pub const fn sintosa(sin: *mut SockaddrIn) -> *mut Sockaddr {
     sin.cast()
-}
-
-/// `in_control(so, cmd, data, ifp)`: the `pru_control` of the Internet protocols: the
-/// address `ioctl`s on interface `ifp` (the kernel's), privileged as the socket is.
-pub fn in_control(
-    so: &'static Socket,
-    cmd: u64,
-    data: &mut [u8],
-    ifp: Option<&'static crate::net::if_var::Ifnet>,
-) -> Result<(), Errno> {
-    kernel::netinet::in_::in_control(so.has_state(SS_PRIV), cmd, data, ifp)
 }
 
 /// `in_ioctl(cmd, data, ifp, privileged)`: the Internet address `ioctl`s (the kernel's) over

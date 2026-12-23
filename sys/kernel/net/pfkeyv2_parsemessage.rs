@@ -924,7 +924,7 @@ impl<'m> IdentExt<'m> {
 /// Why a message was refused: one variant per check of `pfkeyv2_parsemessage`, in the C's
 /// order, each naming the line of `net/pfkeyv2_parsemessage.c` that makes it (`DPRINTF`'s
 /// message in the C); [`Refusal::FamilyZeroSaLen`] alone is not the C's. Every one is
-/// `EINVAL`. `pub` because `testmsg::check_table` names it, whose module is until N8.7's pf step;
+/// `EINVAL`. `pub` because `testmsg::check_table` names it, whose module is (for its `Rng`);
 /// its producer, `pfkeyv2_check`, is `pub(crate)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -1408,8 +1408,8 @@ fn parse_address(msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Refusal> {
 
 /// Messages for the tests of `PF_KEY`'s message layer: a seeded generator (no crate, U17) of
 /// valid messages of every type, of mutations of them and of random bytes. `pub`, and in
-/// `doubles`, for the generator's [`Rng`], which `bsd`'s HFSC test draws from until N8.7's pf
-/// step.
+/// `doubles`, for the generator's [`Rng`], which the exec bench reaches through
+/// `kernel::proc::exec_elf`'s `testelf`.
 #[cfg(any(test, feature = "doubles"))]
 pub mod testmsg {
     use alloc::vec::Vec;
