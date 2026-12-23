@@ -89,6 +89,7 @@ use core::sync::atomic::Ordering;
 
 use hal::arch::current::param::PAGE_SHIFT;
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
+use hal::sync::sleep::sched_pause;
 use hal::vm::param::{atop, ptoa, round_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
@@ -364,6 +365,8 @@ pub fn uvm_coredump_walkmap<G: ProcGlue>(
     let mut nsegment = 0;
 
     for e in &guard.state().addr {
+        // A map may have many large entries; the map's read lock may be slept with.
+        sched_pause();
         let seg = Seg::of(&guard, e);
         // should never happen for a user process
         if seg.submap {
@@ -410,10 +413,12 @@ mod tests {
     use super::super::fault::{VM_FAULT_INVALID, uvm_fault};
     use super::super::map::tests::{setup, thread, user_vmspace};
     use super::super::map::{
-        VmspaceRef, uvm_map_protect, uvm_mapanon, uvmspace_fork, uvmspace_free,
+        VmspaceRef, uvm_map_inherit, uvm_map_protect, uvm_mapanon, uvmspace_fork, uvmspace_free,
     };
     use super::super::types::{UVM_FLAG_CONCEAL, UVM_FLAG_OVERLAY};
     use super::*;
+
+    use sysdefs::vm::mman::MAP_INHERIT_SHARE;
 
     const PAGE: usize = 1 << PAGE_SHIFT;
     const VA: usize = 0x2000_0000;
@@ -493,9 +498,12 @@ mod tests {
     fn a_large_empty_mapping_costs_the_walk_what_it_holds() {
         let _g = setup();
         let p = thread(906);
-        // 64 MB: 16,384 pages.
-        const N: usize = 1 << 14;
-        let vm = vm_with(N);
+        // 4 GB in one amap: what a fork makes of a mapping that is shared.
+        const N: usize = 1 << 20;
+        let vm = user_vmspace();
+        map_anon(&vm, VA, N, 0);
+        uvm_map_inherit(&vm.vm_map, VA, VA + N * PAGE, MAP_INHERIT_SHARE).expect("inherit");
+        uvmspace_free(uvmspace_fork(&vm));
         let steps = || crate::vm::amap::tests::STEPS.with(core::cell::Cell::get);
         for page in [3, 5000, N - 1] {
             touch(&vm, VA + page * PAGE);
@@ -506,7 +514,7 @@ mod tests {
             [(0, 0, 3), (3, 4, 5000), (5000, 5001, N - 1), (N - 1, N, N)]
         );
         let cost = steps() - before;
-        assert!(cost <= N / 8, "{cost} steps for {N} pages");
+        assert!(cost < N / 100, "{cost} steps for {N} pages");
         uvmspace_free(vm);
     }
 

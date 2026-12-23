@@ -340,6 +340,10 @@
 //! - `uvm_map_clean` goes from one slot in use of an amap to the next (`amap_next_used`,
 //!   docs/OPENBSD_BUGS.md row 1010); the C looks up every page of the range, with the amap
 //!   locked, however few of them it holds.
+//! - The work on a user's range gives the CPU up when the scheduler asks (`sched_pause`), where
+//!   the C goes on to the end: `pmap_remove` and `pmap_protect` are called for a gibibyte at
+//!   most ([`pmap_pieces`]), so that the pmap's lock is let go between two, and
+//!   `uvm_map_clean` pauses at each entry and at every 16,384 pages of one.
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
 //! - [`uvm_map_deallocate`]'s last reference empties the map but cannot give its block back
@@ -2888,14 +2892,32 @@ pub fn uvm_map_findspace(
     }
 }
 
+/// The most of a user pmap one call works on: a gibibyte, 512 last-level tables. The pmap's
+/// lock (`IPL_VM`) is held for a call, and each table there is costs its 512 entries.
+const PMAP_PIECE: usize = 1 << 30;
+
+/// `[sva, eva)` in pieces of [`PMAP_PIECE`], with a [`sched_pause`] between two of them: the
+/// caller holds nothing but read-write locks, which a thread may sleep with.
+fn pmap_pieces(sva: usize, eva: usize) -> impl Iterator<Item = (Vaddr, Vaddr)> {
+    (sva..eva).step_by(PMAP_PIECE).map(move |va| {
+        if va != sva {
+            sched_pause();
+        }
+        let end = va.saturating_add(PMAP_PIECE).min(eva);
+        (Vaddr::new(va), Vaddr::new(end))
+    })
+}
+
 /// `pmap_remove(map->pmap, sva, eva)`: the kernel pmap through the kernel map's token, a user
-/// pmap through its handle.
+/// pmap through its handle, a piece at a time ([`pmap_pieces`]).
 fn map_pmap_remove(map: &VmMap, sva: usize, eva: usize) {
     let pm = map.pmap();
     if pm.is_kernel() {
         mapper().remove(Vaddr::new(sva), Vaddr::new(eva));
     } else {
-        pm.remove(Vaddr::new(sva), Vaddr::new(eva));
+        for (sva, eva) in pmap_pieces(sva, eva) {
+            pm.remove(sva, eva);
+        }
     }
 }
 
@@ -2905,7 +2927,9 @@ fn map_pmap_protect(map: &VmMap, sva: usize, eva: usize, prot: VmProt) {
     if pm.is_kernel() {
         mapper().protect(Vaddr::new(sva), Vaddr::new(eva), prot);
     } else {
-        pm.protect(Vaddr::new(sva), Vaddr::new(eva), prot);
+        for (sva, eva) in pmap_pieces(sva, eva) {
+            pm.protect(sva, eva, prot);
+        }
     }
 }
 
@@ -6627,6 +6651,10 @@ fn uvm_map_extract_locked(
     error
 }
 
+/// The chunks of an amap with pages [`uvm_map_clean`] treats between two pauses: 16,384
+/// pages (a few in the tests, whose memory holds no more).
+const CLEAN_CHUNKS: usize = if cfg!(test) { 4 } else { 1024 };
+
 /// `uvm_map_clean`: clean out a map range.
 ///
 /// - valid flags: if `PGO_CLEANIT`: dirty pages are cleaned first; if `PGO_SYNCIO`: dirty
@@ -6709,6 +6737,8 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
             let Some((es, ee, etype, maxprot, offset, amap, pageoff, uobj)) = step else {
                 break;
             };
+            // Only the busy mark is held here: a user's range may be of many large entries.
+            sched_pause();
 
             // No amap cleaning necessary if: there's no amap; we're not deactivating or freeing
             // pages.
@@ -6725,8 +6755,17 @@ pub fn uvm_map_clean(map: &VmMap, start: usize, end: usize, flags: i32) -> Resul
                 let mut w = amap.lock().write();
                 let mut chunk = 0;
                 let mut used = 0u16;
+                let mut chunks = 0;
                 loop {
                     if used == 0 {
+                        // The amap is the entry's while the map is busy; its slots are looked
+                        // up again after the pause.
+                        chunks += 1;
+                        if chunks % CLEAN_CHUNKS == 0 {
+                            drop(w);
+                            sched_pause();
+                            w = amap.lock().write();
+                        }
                         let Some(next) = amap_next_used(&amap, &w, slot, end_slot) else {
                             break;
                         };
@@ -8836,8 +8875,11 @@ pub(crate) mod tests {
             "{steps} steps for four pages of {PAGES}"
         );
         uvmspace_free(child);
+        let paused = testutil::sched_pauses();
         let steps = clean(0, PAGES, PGO_DEACTIVATE);
         assert_eq!(held.map(inactive), [true; 6]);
+        // One at the entry, one past the fourth chunk with pages.
+        assert_eq!(testutil::sched_pauses() - paused, 2);
         assert!(
             steps < PAGES / 100,
             "{steps} steps for six pages of {PAGES}"
@@ -8857,6 +8899,68 @@ pub(crate) mod tests {
             0,
             "an amap that holds none is not walked"
         );
+        sane(map);
+        uvmspace_free(vm);
+    }
+
+    /// Rows 1005 and 1010: the work on a user's range stops for the scheduler, the pmap's at
+    /// each gibibyte, with its lock let go, `madvise`'s at each entry.
+    #[test]
+    fn a_large_range_is_worked_in_pieces() {
+        let _g = setup();
+        let pauses = |f: &mut dyn FnMut()| {
+            let before = testutil::sched_pauses();
+            f();
+            testutil::sched_pauses() - before
+        };
+
+        // The pieces cover the range, in order, and a small range is one, with no pause.
+        let sva = 0x10_0000_3000;
+        for (len, n) in [
+            (0, 0u32),
+            (PAGE_SIZE, 1),
+            (PMAP_PIECE, 1),
+            (PMAP_PIECE + PAGE_SIZE, 2),
+            (3 * PMAP_PIECE, 3),
+        ] {
+            let mut at = sva;
+            let mut got = 0;
+            let paused = pauses(&mut || {
+                for (s, e) in pmap_pieces(sva, sva + len) {
+                    assert_eq!(s.as_usize(), at);
+                    assert!(e.as_usize() - at <= PMAP_PIECE);
+                    at = e.as_usize();
+                    got += 1;
+                }
+            });
+            assert_eq!((at, got), (sva + len, n));
+            assert_eq!(paused, n.saturating_sub(1), "{len:#x}");
+        }
+
+        // munmap(2) and mprotect(2) of four gibibytes, a page at each end.
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x10_0000_0000;
+        let len = 4 * PMAP_PIECE;
+        let mut addr = va;
+        uvm_mapanon(map, &mut addr, len, 0, anon_flags(UVM_FLAG_FIXED)).expect("mapanon");
+        let p = thread(907);
+        for page in [va, va + len - PAGE_SIZE] {
+            uvm_fault(map, page, VM_FAULT_INVALID, PROT_READ | PROT_WRITE, None).expect("a page");
+        }
+        let resident = || map.pmap().resident_count();
+        assert_eq!(resident(), 2);
+        let paused = pauses(&mut || {
+            uvm_map_protect(&p, map, va, va + len, PROT_READ, 0, false, false).expect("mprotect");
+        });
+        assert!(paused >= 3, "{paused} pauses in mprotect");
+        let paused = pauses(&mut || {
+            uvm_map_clean(map, va, va + len, PGO_DEACTIVATE).expect("madvise");
+        });
+        assert!(paused >= 1, "{paused} pauses in madvise");
+        let paused = pauses(&mut || uvm_unmap(map, va, va + len));
+        assert!(paused >= 3, "{paused} pauses in munmap");
+        assert_eq!(resident(), 0);
         sane(map);
         uvmspace_free(vm);
     }
