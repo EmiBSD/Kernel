@@ -192,9 +192,6 @@ pub static NCPUS: AtomicI32 = AtomicI32::new(1);
 /// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
 /// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::sysctl::NCPUSFOUND;
-/// `pdevinit_done` (`DIAGNOSTIC`): the pseudo-devices are attached; `if_clone_attach` checks
-/// it.
-pub static PDEVINIT_DONE: AtomicBool = AtomicBool::new(false);
 
 /// `proc0`: process slot for swapper (process 0's `static` thread, P4).
 pub static PROC0: Proc = Proc::new_static(&PROCESS0, BsdThreadG::new());
@@ -483,7 +480,7 @@ pub fn main() -> ! {
             (pdev.pdev_attach)(pdev.pdev_count);
         }
     }
-    PDEVINIT_DONE.store(true, Ordering::Relaxed);
+    kernel::net::if_::PDEVINIT_DONE.store(true, Ordering::Relaxed);
     #[cfg(feature = "qemu")]
     crate::kern::selftest::rd_check();
 

@@ -27401,6 +27401,11 @@ lz = ["sys/kern/kern_xxx.rs", "sys/sys/systm.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
 notes = "N4.8a: rebooting and reboot(): stop_periodic_resettodr, rebooting set, the machine's boot(9) through the MachineBoot bridge (bsd's machdep until N7); the power button's path (until N7.12b) and the SYSCALL_DEBUG printers stay bsd's kern_xxx.rs; N4.8 a6: sys_reboot (suser, sched_stop_secondary_cpus, the primary-CPU KASSERT, reboot) generic over ProcGlue; N7.boot9: cold (LZ's sys/sys/systm.rs static) and boothowto (LZ's sys/kern/init_main.rs static) are statics here, so both files join the lz list, re-exported by bsd under their old paths; N7.boot9: reboot<G> calls kernel::base::boot::boot::<G> on the arm64 target; MachineBoot, MACHINE_BOOT and install_machine_boot compiled elsewhere only (amd64 until N10, the host); reboot_flagging takes the machine's boot as a fn(i32) -> !, so its tests name their own; N7.12b: do_powerdown, powerdown_task and powerbutton_event are here, generic over ProcGlue for init's SIGUSR2: POWERDOWN_TASK's pair (powerdown_task::<G>, ALLOWPOWERDOWN) fixed by the first press through Task::set_ref, allowpowerdown's test and clear one compare_exchange, no signal while initprocess is unset"
 [[module.fn]]
+lz = "sys/kern/init_main.rs::PDEVINIT_DONE"
+native = ["sys/kernel/net/if_.rs::PDEVINIT_DONE"]
+kind = "moved"
+
+[[module.fn]]
 lz = "sys/kern/init_main.rs::NCPUSFOUND"
 native = ["sys/kernel/base/sysctl.rs::NCPUSFOUND"]
 kind = "moved"

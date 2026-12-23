@@ -314,7 +314,7 @@
 use core::any::Any;
 use core::mem::size_of;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::IPL_NET;
 use hal::ds::link::Link as HalLink;
@@ -2368,6 +2368,10 @@ static IF_CLONERS: [OnceStatic<&'static dyn Cloner>; 16] = [const { OnceStatic::
 /// `if_cloners_count`.
 static IF_CLONERS_COUNT: AtomicI32 = AtomicI32::new(0);
 
+/// `pdevinit_done` (`DIAGNOSTIC`, `kern/init_main.c`): the pseudo-devices are attached. `main()`
+/// sets it; [`if_clone_attach`] checks it.
+pub static PDEVINIT_DONE: AtomicBool = AtomicBool::new(false);
+
 /// `if_cloners_lock`: serialises clone creation and destruction.
 static IF_CLONERS_LOCK: RawRwlock = RawRwlock::new("clonelk");
 
@@ -2488,9 +2492,9 @@ pub fn if_clone_lookup(name: &[u8]) -> Option<(&'static dyn Cloner, i32)> {
 }
 
 /// `if_clone_attach(ifc)`: a cloner registered, at boot by `main()` while the pseudo-devices
-/// attach (the list is immutable afterwards: `bsd`'s caller asserts it). `panic(9)` past the
-/// table's 16 cloners.
+/// attach: the list is immutable afterwards. `panic(9)` past the table's 16 cloners.
 pub fn if_clone_attach(ifc: &'static dyn Cloner) {
+    kassert!(!PDEVINIT_DONE.load(Ordering::Relaxed));
     let n = IF_CLONERS_COUNT.load(Ordering::Acquire) as usize;
     match IF_CLONERS.get(n).map(|slot| slot.set(ifc)) {
         Some(Ok(())) => {

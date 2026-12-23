@@ -154,9 +154,7 @@
 use core::ffi::c_void;
 use core::pin::Pin;
 use core::slice;
-use core::sync::atomic::Ordering;
 
-use crate::kern::init_main::PDEVINIT_DONE;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, printf};
 use crate::kern::uipc_mbuf::{m_freem, ml_dequeue, ml_purge};
@@ -465,7 +463,6 @@ pub fn if_put<'a>(ifp: impl Into<Option<&'a Ifnet>>) {
 
 /// `if_clone_attach(ifc)`: a cloner registered, by `main()` while the pseudo-devices attach.
 pub fn if_clone_attach(ifc: &'static IfClone) {
-    kassert!(!PDEVINIT_DONE.load(Ordering::Relaxed));
     kernel::net::if_::if_clone_attach(ifc);
 }
 
