@@ -831,6 +831,7 @@ mod tests {
     // `sys_ioctl` gives them. `bsd`'s `both_copies_*` compare the answers with the running copy's.
 
     use core::slice::{from_mut, from_ref};
+    use core::sync::atomic::Ordering;
     use std::string::String;
     use std::sync::{MutexGuard, PoisonError};
     use std::vec::Vec;
@@ -868,7 +869,7 @@ mod tests {
     use crate::net::pf::src_node::pf_insert_src_node;
     use crate::net::pf::state::{pf_detach_state, pf_test_reset};
     use crate::net::pf::tag::pf_tag_test_setup;
-    use crate::time::timeout;
+    use crate::time::{tc, timeout};
 
     /// The user addresses of these tests, under the memory lock.
     const USER: usize = USER_BASE + 0x2_8000;
@@ -901,13 +902,13 @@ mod tests {
         (DIOCRINADEFINE, size_of::<PfrAddr>()),
     ];
 
-    /// The turns of what an ioctl of these reaches (the timeouts for HFSC's, the queue ids', pf's
+    /// The turns of what an ioctl of these reaches (the clock's, the timeouts for HFSC's, the queue ids', pf's
     /// and the network's with the user memory), two interfaces, no state, node, table or queue,
     /// and the kernel lock, which an ioctl has. What a test takes from the pools it gives back.
     struct Fix {
         out: [u64; 7],
         ifs: [(&'static Ifnet, testpf::TreeKif); 2],
-        _g: [MutexGuard<'static, ()>; 4],
+        _g: [MutexGuard<'static, ()>; 5],
     }
 
     fn nout() -> [u64; 7] {
@@ -924,6 +925,12 @@ mod tests {
     }
 
     fn setup() -> Fix {
+        crate::testutil::stoeplitz_key();
+        // A machine that runs has an uptime: a node of `expire` 1 has expired.
+        let clock = tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tc::TIME_UPTIME.fetch_max(1000, Ordering::Relaxed);
         let t = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -932,6 +939,13 @@ mod tests {
         let turn = testtable::setup();
         pf_test_reset();
         teststate::none();
+        {
+            // As `DIOCSTART` does: a state of id 0 is of no number.
+            let w = pf_lock();
+            if PF_STATUS.stateid() == 0 {
+                PF_STATUS.set_stateid(&w, 1 << 32);
+            }
+        }
         let g = crate::net::if_::tests::setup();
         timeout::timeout_test_reset();
         let _ = hfsc_initialize();
@@ -955,7 +969,7 @@ mod tests {
         Fix {
             out: nout(),
             ifs,
-            _g: [t, tags, turn, g],
+            _g: [clock, t, tags, turn, g],
         }
     }
 
@@ -1106,8 +1120,8 @@ mod tests {
             (DIOCGETSTATELIM, Err(Errno::ENOENT)),
             (DIOCGETNSTATELIM, Err(Errno::ENOENT)),
             (DIOCADDSOURCELIM, Err(Errno::EINVAL)),
-            (DIOCGETSOURCELIM, Err(Errno::ENOENT)),
-            (DIOCGETNSOURCELIM, Err(Errno::ENOENT)),
+            (DIOCGETSOURCELIM, Err(Errno::ESRCH)),
+            (DIOCGETNSOURCELIM, Err(Errno::ESRCH)),
             (DIOCGETSOURCE, Err(Errno::EINVAL)),
             (DIOCGETNSOURCE, Err(Errno::EINVAL)),
             (DIOCCLRSOURCE, Err(Errno::ESRCH)),
@@ -1142,7 +1156,7 @@ mod tests {
         let ids: Vec<u64> = (1..=3)
             .map(|n| plain(f.kif(0), &r, PF_IN, tcp(C, n, P, 80)))
             .collect();
-        // One the purge has yet to release is counted no more, nor listed.
+        // One the purge has yet to release is counted (`pf_free_state` does that), not listed.
         let gone = plain(f.kif(0), &r, PF_IN, tcp(C, 9, P, 80));
         let states = teststate::listed();
         teststate::remove(states.iter().find(|st| st.id.get() == gone).unwrap());
@@ -1152,7 +1166,7 @@ mod tests {
             let mut ps = PfiocStates { ps_len, ps_buf };
             run(DIOCGETSTATES, &mut ps).map(|()| ps.ps_len)
         };
-        assert_eq!(run_(0, 0), Ok(3 * ONE));
+        assert_eq!(run_(0, 0), Ok(4 * ONE));
         for (room, n) in [
             (1, 0),
             (ONE - 1, 0),
@@ -1280,18 +1294,22 @@ mod tests {
         let conn = of((C, 1), (P, 80));
 
         // One that comes in, one that goes out, on either interface; and another connection.
-        let all = |k: &dyn Fn() -> PfStateKeyRef| {
-            let k = k();
-            [0, 1].map(|i| plain(f.kif(i), &r, PF_IN, k.clone()))
-        };
+        let all = |k: &dyn Fn() -> PfStateKeyRef| [0, 1].map(|i| plain(f.kif(i), &r, PF_IN, k()));
         let other = plain(f.kif(0), &r, PF_IN, tcp(C, 2, P, 80));
-        all(&|| tcp(C, 1, P, 80));
-        let out = plain(f.kif(0), &r, PF_OUT, tcp(P, 80, C, 1));
-        assert_eq!(kill_(&of((C, 3), (P, 80))), Ok(0));
-        assert_eq!(kill_(&of((P, 80), (C, 1))), Ok(0));
-        assert_eq!(kill_(&conn), Ok(3));
-        assert!(!ids().contains(&out));
-        assert_eq!(ids(), [other]);
+        // The two ends are the same connection either way round.
+        let reversed = of((P, 80), (C, 1));
+        for psk in [&conn, &reversed] {
+            all(&|| tcp(C, 1, P, 80));
+            plain(f.kif(0), &r, PF_OUT, tcp(P, 80, C, 1));
+            assert_eq!(kill_(&of((C, 3), (P, 80))), Ok(0));
+            assert_eq!(kill_(psk), Ok(3));
+            assert_eq!(ids(), [other]);
+        }
+        // But for one that translates: each of its keys is seen from its own side.
+        let nat = [tcp(C, 1, P, 80), tcp(P, 9, P, 80)];
+        add(f.kif(0), &r, PF_IN, nat, &[]);
+        assert_eq!(kill_(&reversed), Ok(0));
+        assert_eq!(kill_(&conn), Ok(1));
 
         // On an interface; a routing domain is not left out.
         let [a, _] = all(&|| tcp(C, 1, P, 80));
@@ -1642,10 +1660,11 @@ mod tests {
 
         assert_eq!(state_add(&image), Ok(()));
         let mut back = get();
-        // Its rule is the default one, and its time is counted from now.
+        // Its rule is the default one, since the main ruleset has none of that number, and its
+        // time is counted from now.
         let state = &image.state;
-        assert_eq!({ back.rule }, { state.rule });
-        (back.expire, back.creation) = (state.expire, state.creation);
+        assert_eq!([back.rule, state.rule], [u32::MAX, 0]);
+        (back.rule, back.expire, back.creation) = (state.rule, state.expire, state.creation);
         assert_eq!(bytes_of(from_ref(&back)), bytes_of(from_ref(state)));
         teststate::end_all();
 
@@ -1759,7 +1778,7 @@ mod tests {
         );
         sn.bytes[1].set(u64::MAX);
         sn.packets[0].set(5);
-        sn.conn.store(6, core::sync::atomic::Ordering::Relaxed);
+        sn.conn.store(6, Ordering::Relaxed);
         for (expire, want) in [(now + 1000, 900..=1000), (now - 1000, 0..=0), (0, 0..=0)] {
             sn.run.get(&*pf_lock()).expire.set(expire);
             assert_eq!(get(ONE, USER), Ok(ONE));
@@ -1809,6 +1828,8 @@ mod tests {
                 )
             });
             let c = node(&r, AF_INET6, v6(1), v6(9), f.kif(0));
+            // Of no state, and not yet over: a purge leaves it.
+            c.run.get(&*pf_lock()).expire.set(i32::MAX);
             let k = tcp(C, port, P, 80);
             add(f.kif(0), &r, PF_IN, [k.clone(), k], &[&a, &b]);
             [a, b, c]
