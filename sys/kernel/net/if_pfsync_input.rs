@@ -826,6 +826,7 @@ mod tests {
     // Datagrams as they come off the wire, whole and hostile, through `inetsw[]`'s function on
     // an interface that is up; and the checks of a subheader by themselves.
 
+    use std::boxed::Box;
     use std::collections::{BTreeMap, BTreeSet};
     use std::vec;
     use std::vec::Vec;
@@ -834,7 +835,7 @@ mod tests {
     use sysdefs::base::endian::{htobe64, htonl, htons};
     use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_OINS};
     use sysdefs::net::pfvar::{
-        PF_OUT, PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING,
+        PF_OUT, PF_PASS, PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING,
         PFTM_TCP_ESTABLISHED, PFTM_UNLINKED, PfsyncStateKey,
     };
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
@@ -845,6 +846,7 @@ mod tests {
     use crate::net::mbuf::tests::packet;
     use crate::net::mbuf::{M_DONTWAIT, MBUFPL, m_copyback};
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::pfvar::PF_STATE_SCRUB_PL;
     use crate::net::pf::purge::teststate;
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
@@ -875,6 +877,12 @@ mod tests {
         shortest(act).unwrap_or(of_none)
     }
 
+    /// pf runs, and lets out what pfsync itself sends: these tests are of what pfsync hears.
+    fn pf_runs() {
+        testverdict::answer(Some(Box::new(|_, _, _, m| (PF_PASS, Some(m)))));
+        PF_STATUS.running.set(1);
+    }
+
     /// `pfsync0` up over `em9` with pf running, and no SA or no state.
     struct Up {
         sc: &'static Pfsync,
@@ -898,7 +906,7 @@ mod tests {
     fn start(held: Held, sas: Option<testipsec::Turn>) -> Up {
         let (sc, _, _) = device::synced();
         assert_eq!(device::up(sc), Ok(()));
-        PF_STATUS.running.set(1);
+        pf_runs();
         Up {
             sc,
             _sas: sas,
@@ -1314,7 +1322,7 @@ mod tests {
     /// `pfsync0` up over `em9` with pf running, and no state.
     fn table() -> States {
         let g = device::states();
-        PF_STATUS.running.set(1);
+        pf_runs();
         g
     }
 
@@ -1508,6 +1516,7 @@ mod tests {
         assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
         let st = state_of(11).expect("inserted");
         assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
+        drop(st);
         quiet(&g);
         g.end();
     }

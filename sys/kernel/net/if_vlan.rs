@@ -2165,10 +2165,12 @@ mod tests {
         let mut qs = PfQueuespecWire::zeroed();
         qs.flowqueue.flows = 4;
         let mut fqc = Fqcodel::new();
-        assert_eq!(fqc.addqueue(&qs, None), Ok(()));
+        assert_eq!(fqc.addqueue(&qs, Some(sc.ifp())), Ok(()));
         ifq_attach(sc.ifp().if_snd(), Discipline::FqCodel(fqc));
         assert_eq!(vlan_enqueue(sc, sc.ifp(), frame()), Ok(()));
         assert_eq!((lock(&d0.sent).len(), ifq_len(sc.ifp().if_snd())), (n, 1));
+        // It is not sent here, and the pool's count is every test's.
+        assert_eq!(ifq_purge(sc.ifp().if_snd()), 1);
     }
 
     #[test]

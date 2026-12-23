@@ -5112,17 +5112,15 @@ mod tests {
             // One packet: the handshake first, then it.
             let r = wg_output(sc0, &sc0.sc_if, packet(&inner(TA, TB, b"through")), AF_INET);
             assert_eq!(r, Ok(()));
-            let types = relay_until(&w, "the packet arrives", || {
-                stat(sc1, IfCounters::IfcIpackets) >= 1
-                    && alice1.p_timers.t_send_keepalive.pending()
-            });
+            // IPv4 has it, which the wire's own datagrams never go to here. Not by the keepalive
+            // that a received packet arms: wg1's empty answer to a new session may disarm it.
+            let types = relay_until(&w, "the packet arrives", || total() > before);
+            assert_eq!(stat(sc1, IfCounters::IfcIpackets), 1);
             assert_eq!(types[..3], [1, 2, 4], "initiation, response, data");
             assert_eq!(
                 wg_peer_get_sockaddr(&alice1),
                 Some(ep(ALICE_AT, ALICE_PORT))
             );
-            // It went to IPv4, which the wire's own datagrams never did here.
-            eventually("IPv4 has it", || total() > before);
 
             // And back, on the session there is.
             let r = wg_output(sc1, &sc1.sc_if, packet(&inner(TB, TA, b"back")), AF_INET);

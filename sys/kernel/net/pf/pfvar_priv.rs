@@ -1317,6 +1317,10 @@ pub(crate) mod testpf {
         crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
+        // One test's failure is not the next one's.
+        if crate::testutil::a_holder_failed() {
+            crate::net::pf::purge::teststate::end_all();
+        }
         pfi_test_reset();
         turn
     }

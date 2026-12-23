@@ -5306,8 +5306,11 @@ pub(crate) mod tests {
         let _g = setup();
         let mut ifps = Vec::new();
         let mut addrs = Vec::new();
-        for _ in 0..8 {
-            let (ifp, _) = fresh_ifnet(b"tst0");
+        // Of a name each, as interfaces are: pf knows them by it.
+        for name in [
+            b"tst0", b"tst1", b"tst2", b"tst3", b"tst4", b"tst5", b"tst6", b"tst7",
+        ] {
+            let (ifp, _) = fresh_ifnet(name);
             if_attach(ifp);
             ifps.push(ifp);
         }
