@@ -4776,7 +4776,8 @@ interop-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         {{interop_wg_expect}}
 
 # The recipes' sends and expectations.
-interop_pfsync := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
+interop_pfsync := "--b-send-after '# ' --b-send 'COLUMNS=250\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
     "--a-send-after '# ' --a-send 'hr(){ nc -l 7996 </dev/null >/tmp/h; }\\n' " + \
     "--a-send-after '# ' --a-send 'tl(){ until echo go | nc -N -w 3 $1 7996; do sleep 1; done 2>/dev/null; }\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n' " + \
@@ -4906,7 +4907,8 @@ interop_pfsync := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1
     "--a-send-after '# ' --a-send 'y \"short packet\" && z \"packets shorter than header\" && echo a-wire2-$((1+1))\\n' " + \
     "--a-send-after '# ' --a-send 'echo e-wire-clean-$((11+11))\\n'"
 interop_pfsync_expect := "--a-expect 'all icmp 192.168.77.2:' --a-expect 'e-got-state-15' --a-expect 'e-cleared-4' --a-expect 'e-has-nosync-16' --a-expect 'e-bulk-got-18' --a-expect 'e-tdb-synced-20' --a-expect 'a-wire1-2' --a-expect 'a-wire2-2' --a-expect 'e-wire-clean-22' --b-expect 'all icmp 192.168.77.1:' --b-expect 'o-got-state-14' --b-expect 'o-cleared-3' --b-expect 'b-has-nosync-16' --b-expect 'o-bulk-got-16' --b-expect 'o-nosync-absent-17' --b-expect 'o-rpl-ahead-19' --b-expect 'b-wire1-2' --b-expect 'b-wire2-2' --b-expect 'o-wire-clean-21'"
-interop_esp1 := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
+interop_esp1 := "--b-send-after '# ' --b-send 'COLUMNS=250\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
     "--a-send-after '# ' --a-send 'hr(){ nc -l 7996 </dev/null >/tmp/h; }\\n' " + \
     "--a-send-after '# ' --a-send 'tl(){ until echo go | nc -N -w 3 $1 7996; do sleep 1; done 2>/dev/null; }\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n' " + \
@@ -4945,6 +4947,10 @@ interop_esp3 := "--a-send-after '# ' --a-send 's=00112233; echo $k$k$s >gk; echo
     "--b-send-after '# ' --b-send 'rt(){ n=$1; shift; i=0; until \"$@\"; do i=$((i+1)); [ $i -ge $n ] && break; sleep 1; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'w4(){ rt 60 ping -c 1 -w 1 -I $1 $2 >/dev/null 2>&1; }\\n' " + \
     "--b-send-after '# ' --b-send 'p(){ w4 $1 $2; ping -c 2 -I $1 $2; }\\n' " + \
+    "--b-send-after '# ' --b-send 'mkdir -p /usr/local/bin; d=/usr/local/bin/difftest; nc -l 7999 </dev/null >$d; chmod 755 $d\\n' " + \
+    "--b-send-after '# ' --b-send 'echo dt-got-$((3+3))\\n' " + \
+    "--a-send-after '# ' --a-send 'until nc -N 192.168.77.2 7999 </usr/bin/difftest; do sleep 1; done\\n' " + \
+    "--a-send-after '# ' --a-send 'echo dt-sent-$((3+4))\\n' " + \
     "--b-send-after '# ' --b-send 'tl 192.168.77.1\\n' " + \
     "--a-send-after '# ' --a-send 'hr\\n' " + \
     "--a-send-after '# ' --a-send 'tl 192.168.77.2\\n' " + \
@@ -4952,33 +4958,33 @@ interop_esp3 := "--a-send-after '# ' --a-send 's=00112233; echo $k$k$s >gk; echo
     "--a-send-after '# ' --a-send 'ifconfig lo6 create; ifconfig lo6 inet 10.83.1.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.31/32 alias\\n' " + \
     "--a-send-after '# ' --a-send 'echo flow esp from 10.83.1.0/24 to 10.83.2.0/24 peer 192.168.77.32 >>ipsec3.conf\\n' " + \
-    "--a-send-after '# ' --a-send 'a=\"esp tunnel from 192.168.77.31 to 192.168.77.32 spi 0x1011:0x1012\"\\n' " + \
-    "--a-send-after '# ' --a-send 'echo $a enc aes-128-gcm enckey file gk:gk >>ipsec3.conf\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.31 192.168.77.32 0x1011 64 ak gk - none aes-gcm -\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.32 192.168.77.31 0x1012 64 ak gk - none aes-gcm -\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig lo7 create; ifconfig lo7 inet 10.84.1.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.41/32 alias\\n' " + \
     "--a-send-after '# ' --a-send 'echo flow esp from 10.84.1.0/24 to 10.84.2.0/24 peer 192.168.77.42 >>ipsec3.conf\\n' " + \
-    "--a-send-after '# ' --a-send 'a=\"esp tunnel from 192.168.77.41 to 192.168.77.42 spi 0x1013:0x1014\"\\n' " + \
-    "--a-send-after '# ' --a-send 'echo $a enc chacha20-poly1305 enckey file ck:ck >>ipsec3.conf\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.41 192.168.77.42 0x1013 64 ak ck - none chacha20-poly1305 -\\n' " + \
+    "--a-send-after '# ' --a-send 'difftest pfkey-sa 192.168.77.42 192.168.77.41 0x1014 64 ak ck - none chacha20-poly1305 -\\n' " + \
     "--a-send-after '# ' --a-send 'ipsecctl -f ipsec3.conf\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo6 create; ifconfig lo6 inet 10.83.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.32/32 alias\\n' " + \
     "--b-send-after '# ' --b-send 'echo flow esp from 10.83.2.0/24 to 10.83.1.0/24 peer 192.168.77.31 >>ipsec3.conf\\n' " + \
-    "--b-send-after '# ' --b-send 'a=\"esp tunnel from 192.168.77.31 to 192.168.77.32 spi 0x1011:0x1012\"\\n' " + \
-    "--b-send-after '# ' --b-send 'echo $a enc aes-128-gcm enckey file gk:gk >>ipsec3.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.31 192.168.77.32 0x1011 64 ak gk - none aes-gcm -\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.32 192.168.77.31 0x1012 64 ak gk - none aes-gcm -\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo7 create; ifconfig lo7 inet 10.84.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.42/32 alias\\n' " + \
     "--b-send-after '# ' --b-send 'echo flow esp from 10.84.2.0/24 to 10.84.1.0/24 peer 192.168.77.41 >>ipsec3.conf\\n' " + \
-    "--b-send-after '# ' --b-send 'a=\"esp tunnel from 192.168.77.41 to 192.168.77.42 spi 0x1013:0x1014\"\\n' " + \
-    "--b-send-after '# ' --b-send 'echo $a enc chacha20-poly1305 enckey file ck:ck >>ipsec3.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.41 192.168.77.42 0x1013 64 ak ck - none chacha20-poly1305 -\\n' " + \
+    "--b-send-after '# ' --b-send 'difftest pfkey-sa 192.168.77.42 192.168.77.41 0x1014 64 ak ck - none chacha20-poly1305 -\\n' " + \
     "--b-send-after '# ' --b-send 'ipsecctl -f ipsec3.conf\\n' " + \
+    "--b-send-after '# ' --b-send 'tl 192.168.77.1\\n' " + \
+    "--a-send-after '# ' --a-send 'hr\\n' " + \
+    "--a-send-after '# ' --a-send 'tl 192.168.77.2\\n' " + \
+    "--b-send-after '# ' --b-send 'hr\\n' " + \
     "--a-send-after '# ' --a-send 'p 10.83.1.1 10.83.2.1\\n' " + \
     "--b-send-after '# ' --b-send 'p 10.83.2.1 10.83.1.1\\n' " + \
     "--a-send-after '# ' --a-send 'p 10.84.1.1 10.84.2.1\\n' " + \
     "--b-send-after '# ' --b-send 'p 10.84.2.1 10.84.1.1\\n' " + \
-    "--b-send-after '# ' --b-send 'mkdir -p /usr/local/bin; d=/usr/local/bin/difftest; nc -l 7999 >$d; chmod 755 $d\\n' " + \
-    "--b-send-after '# ' --b-send 'echo dt-got-$((3+3))\\n' " + \
-    "--a-send-after '# ' --a-send 'until nc -N 192.168.77.2 7999 </usr/bin/difftest; do sleep 1; done\\n' " + \
-    "--a-send-after '# ' --a-send 'echo dt-sent-$((3+4))\\n' " + \
     "--b-send-after '# ' --b-send 'tl 192.168.77.1\\n' " + \
     "--a-send-after '# ' --a-send 'hr\\n' " + \
     "--a-send-after '# ' --a-send 'tl 192.168.77.2\\n' " + \
@@ -5043,8 +5049,9 @@ interop_esp3 := "--a-send-after '# ' --a-send 's=00112233; echo $k$k$s >gk; echo
     "--b-send-after '# ' --b-send 'grep -q \" 0 packets received\" p5 && echo r759-lost-$((12+11))\\n' " + \
     "--b-send-after '# ' --b-send 'netstat -s -p esp >es; grep verif es\\n' " + \
     "--b-send-after '# ' --b-send 'grep -Eq \"[^0-9][1-9][0-9]* packets? that failed verification\" es && echo r759-refused-$((12+12))\\n'"
-interop_esp_expect := "--a-expect 'bytes from 10.77.2.1' --a-expect 'bytes from 10.83.2.1' --a-expect 'bytes from 10.84.2.1' --a-expect 'bytes from 10.85.2.1' --a-expect 'bytes from 10.86.2.1' --a-expect 'dt-sent-7' --b-expect 'bytes from 10.77.1.1' --b-expect 'bytes from 10.83.1.1' --b-expect 'bytes from 10.84.1.1' --b-expect 'bytes from 10.85.1.1' --b-expect 'bytes from 10.86.1.1' --b-expect 'dt-got-6' --both-expect 'pfkey-sa 0x1015: 0' --both-expect 'pfkey-sa 0x1019: 0' --both-expect 'pfkey-sa 0x101a: 0' --both-expect 'pfkey-sa 0x1017: 0' --both-expect 'pfkey-sa 0x1018: 0' --both-expect 'verif0-2' --both-expect 'esn-ok-23' --both-expect 'r759-lost-23' --both-expect 'r759-refused-24'"
-interop_wg := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
+interop_esp_expect := "--a-expect 'bytes from 10.77.2.1' --a-expect 'bytes from 10.83.2.1' --a-expect 'bytes from 10.84.2.1' --a-expect 'bytes from 10.85.2.1' --a-expect 'bytes from 10.86.2.1' --a-expect 'dt-sent-7' --b-expect 'bytes from 10.77.1.1' --b-expect 'bytes from 10.83.1.1' --b-expect 'bytes from 10.84.1.1' --b-expect 'bytes from 10.85.1.1' --b-expect 'bytes from 10.86.1.1' --b-expect 'dt-got-6' --both-expect 'pfkey-sa 0x1011: 0' --both-expect 'pfkey-sa 0x1012: 0' --both-expect 'pfkey-sa 0x1013: 0' --both-expect 'pfkey-sa 0x1014: 0' --both-expect 'pfkey-sa 0x1015: 0' --both-expect 'pfkey-sa 0x1019: 0' --both-expect 'pfkey-sa 0x101a: 0' --both-expect 'pfkey-sa 0x1017: 0' --both-expect 'pfkey-sa 0x1018: 0' --both-expect 'verif0-2' --both-expect 'esn-ok-23' --both-expect 'r759-lost-23' --both-expect 'r759-refused-24'"
+interop_wg := "--b-send-after '# ' --b-send 'COLUMNS=250\\n' " + \
+    "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n' " + \
     "--a-send-after '# ' --a-send 'hr(){ nc -l 7996 </dev/null >/tmp/h; }\\n' " + \
     "--a-send-after '# ' --a-send 'tl(){ until echo go | nc -N -w 3 $1 7996; do sleep 1; done 2>/dev/null; }\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n' " + \
