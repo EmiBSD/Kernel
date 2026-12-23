@@ -79,8 +79,8 @@
 //! - Fixed, row 712: a transport checksum that cannot be written drops the packet
 //!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input refuses unless
 //!   the network card's mark for the outer UDP header is still on the packet (row 572).
-//! - Kept as the C, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0,
-//!   which `udp_input` takes for none and refuses.
+//! - Fixed, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0xffff (RFC
+//!   8200, 8.1); the C writes the 0, which `udp_input` takes for none and refuses.
 //! - Fixed, row 711: an ICMP message about an AH packet names the SA by AH's SPI, its second
 //!   word; the C reads the first, so an AH SA never learns the MTU of its path.
 //! - Kept as the C, row 714: a message about a UDP datagram lowers the MTU of every SA with
@@ -701,6 +701,11 @@ fn fix_transport_cksum(m: &mut Mbuf, af: SaFamily, prot: u8, skip: i32) -> Resul
         // UDP over IPv4 goes without one.
         (AF_INET, IPPROTO_UDP) => return Ok(()),
         (AF_INET, _) => in4_cksum(m, prot, skip, len),
+        // 0 would say that there is none, which UDP over IPv6 may not (RFC 8200, 8.1).
+        (_, IPPROTO_UDP) => match in6_cksum(m, prot, skip as u32, len as u32) {
+            0 => 0xffff,
+            sum => sum,
+        },
         _ => in6_cksum(m, prot, skip as u32, len as u32),
     };
     put(m, sum)
@@ -2431,22 +2436,24 @@ mod tests {
     }
 
     #[test]
-    fn a_checksum_of_udp_over_ipv6_that_is_zero_stays_zero() {
-        // Row 715: the C writes it as it is, and RFC 8200 8.1 has 0xffff there.
+    fn a_checksum_of_udp_over_ipv6_is_never_zero() {
+        // Row 715: the C writes a 0 as it is, and RFC 8200 8.1 has 0xffff there; for UDP alone.
         let _g = setup();
         let (ifp, _) = wire(1500);
         let _tdb = sa_flags(AF_INET6, ESP, 0x5000, TDBF_UDPENCAP);
-        let mut body = [0u8; 10];
-        let (b, ..) = sealed(AF_INET6, None, &[], (ESP, 0x5000, UDP), &body);
-        // The word that makes the sum of the rest 0xffff.
-        let sum = transport_sum(&b[..40], UDP, &body);
-        body[8..].copy_from_slice(&(0xffff - sum as u16).to_be_bytes());
-        let (b, skip, protoff) = sealed(AF_INET6, None, &[], (ESP, 0x5000, UDP), &body);
-        let m = packet(&b);
-        m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
-        let (r, m) = input(m, (skip, protoff), AF_INET6, ESP, true);
-        assert_eq!(r, IPPROTO_UDP);
-        assert_eq!(whole(&m.expect("a packet"))[46..48], [0, 0]);
+        for (prot, len, at, want) in [(UDP, 10, 46, [0xff; 2]), (TCP, 22, 56, [0; 2])] {
+            let mut body = std::vec![0u8; len];
+            let (b, ..) = sealed(AF_INET6, None, &[], (ESP, 0x5000, prot), &body);
+            // The word that makes the sum of the rest 0xffff.
+            let sum = transport_sum(&b[..40], prot, &body);
+            body[len - 2..].copy_from_slice(&(0xffff - sum as u16).to_be_bytes());
+            let (b, skip, protoff) = sealed(AF_INET6, None, &[], (ESP, 0x5000, prot), &body);
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let (r, m) = input(m, (skip, protoff), AF_INET6, ESP, true);
+            assert_eq!(r, i32::from(prot));
+            assert_eq!(whole(&m.expect("a packet"))[at..at + 2], want);
+        }
     }
 
     #[test]
