@@ -39,6 +39,7 @@ pub mod pf_ruleset;
 pub mod pf_syncookies;
 pub mod pf_table;
 pub mod pf_table_ioctl;
+pub mod pf_test;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod purge;

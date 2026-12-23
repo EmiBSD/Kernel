@@ -12414,6 +12414,195 @@ mod tests {
         assert!(crossed > 100, "{crossed}");
     }
 
+    /// A packet of a state counts the same in both on its rule, on the anchor's and on the state,
+    /// with two differences. This copy, as the C, counts it on a `match` rule as in or out by
+    /// whether it goes the state's way and not by its own (docs/OPENBSD_BUGS.md, 854), and gives
+    /// the replies of an af-to state to its client (864).
+    #[test]
+    fn diff_pf_counters_inc() {
+        use kernel::net::pf::pf_test::pf_counters_inc as ours_inc;
+        use kernel::net::pf::pfvar as kv;
+        use kernel::net::pf::pfvar_priv as kp;
+        let (_g, _t, ifp) = setup();
+        kv::pf_pools_init().unwrap();
+        kp::pf_state_pools_init().unwrap();
+        // Made already by an earlier test.
+        let _ = kv::PFI_KIF_PL.init_recorded(IPL_SOFTNET, 0, "pfikif");
+        let rule = |action| {
+            let mut wire = sysdefs::net::pfvar::PfRuleWire::zeroed();
+            wire.action = action;
+            let none = || kv::PfPool::new(kv::PfAddrHandle::None, None, 0);
+            let handles = kv::PfRuleHandles {
+                src: kv::PfAddrHandle::None,
+                dst: kv::PfAddrHandle::None,
+                nat: none(),
+                rdr: none(),
+                route: none(),
+                kif: None,
+                rcv_kif: None,
+                anchor: None,
+                overload_tbl: None,
+            };
+            let ours = kv::PF_RULE_PL.get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles));
+            let mut lz = Box::new(PfRule::zeroed());
+            lz.action = action;
+            let lz: &'static PfRule = Box::leak(lz);
+            (lz, ours.unwrap())
+        };
+        let key = |af| {
+            let lz = pf_alloc_state_key(PR_NOWAIT).unwrap();
+            lz.af.set(af);
+            let ours = kp::PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
+                kp::PfStateKey::new([PfAddr::zeroed(); 2], [0; 2], 0, 0, af, 17)
+            });
+            (lz, ours.unwrap())
+        };
+        let turn = |[a, b]: [u64; 2], when| if when { [b, a] } else { [a, b] };
+
+        let p = thread();
+        let (any, icmp6) = (PfAddr::zeroed(), IPPROTO_ICMPV6 as u8);
+        let mut rules = [
+            rule6(PF_MATCH, 0, icmp6, any, any, false),
+            rule6(PF_PASS, 0, icmp6, any, any, true),
+        ];
+        rules[0].rule.quick = 0;
+        load(&mut rules, p);
+        let host = |n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]);
+
+        let mut r = DiffRng(20);
+        let mut met = [0; 3];
+        // The direction of the state, and its families on the wire and on the stack.
+        for (dir, afs) in [
+            (PF_IN, [AF_INET6, AF_INET6]),
+            (PF_OUT, [AF_INET6, AF_INET6]),
+            (PF_IN, [AF_INET6, AF_INET]),
+            (PF_IN, [AF_INET, AF_INET6]),
+        ] {
+            let afto = afs[0] != afs[1];
+            let rules = [rule(PF_PASS), rule(PF_DROP), rule(PF_MATCH)];
+            let anchor = rule(PF_PASS);
+            // This copy's state of one family is made by its rules, its `match` rule with it.
+            let (lz_st, lz_match) = if afto {
+                let st = pf_pool_get::<PfState>(&PF_STATE_PL, PR_NOWAIT).unwrap();
+                st.direction.set(dir);
+                (st, rules[2].0)
+            } else {
+                let b = ip6_packet(host(1), host(2), icmp6, &echo6(128, u16::from(dir)));
+                assert_eq!(test6(dir, ifp, &b), PF_PASS);
+                let st = PF_STATE_LIST.pfs_list.last().unwrap();
+                assert_eq!(
+                    (st.direction.get(), st.match_rules.iter().count()),
+                    (dir, 1)
+                );
+                (st, st.match_rules.first().unwrap().r())
+            };
+            let mut match_rules = hal::ds::owned::OwnedList::new();
+            if !afto {
+                let item = kv::PF_RULE_ITEM_PL.get(PR_NOWAIT, || kv::PfRuleItem {
+                    entry: hal::ds::owned::OwnedEntry::new(),
+                    r: rules[2].1.clone(),
+                });
+                match_rules.push(item.unwrap());
+            }
+            let conf = kp::PfStateConf {
+                direction: dir,
+                ..kp::PfStateConf::default()
+            };
+            let kif = kv::PFI_KIF_PL.get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]));
+            let h = kp::PfStateHandles {
+                rule: rules[0].1.clone(),
+                anchor: None,
+                natrule: None,
+                kif: kif.unwrap(),
+                match_rules,
+                src_nodes: hal::ds::owned::OwnedList::new(),
+            };
+            let st = kp::PF_STATE_PL
+                .get_homed(PR_NOWAIT, || kp::PfState::new(conf, h, 0, 0))
+                .unwrap();
+            // The key's index is the side's: the wire is PF_SK_WIRE.
+            for (side, af) in [(PF_SK_WIRE, afs[0]), (PF_SK_STACK, afs[1])] {
+                let (lz, ours) = key(af);
+                if afto {
+                    lz_st.key[side as usize].set(Some(lz));
+                }
+                assert!(st.key[side as usize].set(ours).is_ok());
+            }
+
+            for _ in 0..400 {
+                let af = afs[r.next() as usize % 2];
+                let way = if afto {
+                    PF_IN
+                } else {
+                    [PF_IN, PF_OUT][r.next() as usize % 2]
+                };
+                let action = [PF_PASS, PF_AFRT, PF_DROP, PF_SYNPROXY_DROP][r.next() as usize % 4];
+                let len = r.next() % 1500;
+                let by = usize::from(r.next().is_multiple_of(4));
+                let mut pd = PfPdesc::new();
+                (pd.af, pd.dir, pd.tot_len) = (af, way, len);
+                let kd = kernel::net::pf::pd::PfPdesc {
+                    af,
+                    dir: way,
+                    tot_len: len,
+                    ..kernel::net::pf::pd::PfPdesc::default()
+                };
+                let lz_rule = |r: &PfRule| {
+                    let n = [&r.packets, &r.bytes].map(|c| c.each_ref().map(Cell::get));
+                    [n[0], n[1]]
+                };
+                let our_rule =
+                    |r: &kv::PfRule| [&r.packets, &r.bytes].map(|c| c.each_ref().map(|c| c.get()));
+                let lz_all = || {
+                    let n = [&lz_st.packets, &lz_st.bytes].map(|c| c.each_ref().map(Cell::get));
+                    [
+                        lz_rule(rules[by].0),
+                        lz_rule(anchor.0),
+                        lz_rule(lz_match),
+                        n,
+                    ]
+                };
+                let our_all = || {
+                    let n = [&st.packets, &st.bytes].map(|c| c.each_ref().map(|c| c.get()));
+                    [
+                        our_rule(&rules[by].1),
+                        our_rule(&anchor.1),
+                        our_rule(&rules[2].1),
+                        n,
+                    ]
+                };
+                let (lz_was, was) = (lz_all(), our_all());
+                pf_counters_inc(action, &mut pd, Some(lz_st), rules[by].0, Some(anchor.0));
+                ours_inc(action, &kd, Some(&st), &rules[by].1, Some(&anchor.1));
+                let added = |now: [[[u64; 2]; 2]; 4], was: [[[u64; 2]; 2]; 4]| {
+                    let mut d = now;
+                    for (d, w) in d.as_flattened_mut().iter_mut().zip(was.as_flattened()) {
+                        (d[0], d[1]) = (d[0] - w[0], d[1] - w[1]);
+                    }
+                    d
+                };
+                let (lz, ours) = (added(lz_all(), lz_was), added(our_all(), was));
+                assert_eq!(ours[..2], lz[..2]);
+                // 854: an outgoing connection's match rules have it the wrong way round.
+                let wrong = dir == PF_OUT;
+                assert_eq!(ours[2], lz[2].map(|n| turn(n, wrong)));
+                // 864: what the server of two families sends.
+                let reply = afto && af == afs[1];
+                assert_eq!(ours[3], lz[3].map(|n| turn(n, reply)));
+                let counted = lz[3][0] != [0, 0];
+                assert_eq!(counted, by == 1 || matches!(action, PF_PASS | PF_AFRT));
+                for (n, hit) in met
+                    .iter_mut()
+                    .zip([!counted, wrong && counted, reply && counted])
+                {
+                    *n += u32::from(hit);
+                }
+            }
+        }
+        unload(p);
+        assert!(met.iter().all(|&n| n > 100), "{met:?}");
+    }
+
     /// The network test lock with fresh memory, the process tables and pf attached, and one
     /// interface `pf6test0` attached to pf.
     fn setup() -> (
