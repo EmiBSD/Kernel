@@ -672,3 +672,4 @@ metadata:
 - What a wrong argument to a callee costs is read in the caller's next use of the answer: softraid lends key 0 to `crypto_invoke`, but forgets the session that key makes, so no data ever meets it (N8.3's review; OPENBSD_BUGS 817 and 870).
 - A number read from the disk meets checked arithmetic even where the C subtracts from it (`ssd_size - 1`): a dev kernel panics on the overflow that the C's `u_int` turns into a refusal (N8.3).
 - When the last user of a crate's item outside it goes (a factory, a shim), its `pub` goes in the same slice: the compiler then says what is dead (N8.3).
+- The C's branches by family and direction that write the same extensions in a different order are one export list with the half to read as an argument (`export_encap(.., src_half)`), run once over an `ExtSizer` and once over an `ExtWriter` (N8.6d C).

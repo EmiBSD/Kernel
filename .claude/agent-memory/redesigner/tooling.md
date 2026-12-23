@@ -828,3 +828,4 @@ metadata:
 - `docs/OPENBSD_BUGS.md`'s totals are counted from the Status column (split at a `|` with no backslash before it): the sum of two branches' own lines was one off after two merges (N8.3).
 - A script that waits for the machine lock sets its `EXIT` trap after its `mkdir` succeeds: stopped while it waits, it must not remove the owner's lock (N8.3).
 - A `pub(crate)` function called only under a feature that is off warns `dead_code` in the kernel that boots, and only there: before handing back, `just cargo check -p kernel` with no feature besides the tests' ones (N8.5j).
+- To commit a finished file step by step, keep the final text apart and derive each step from it by removing whole items (header to closing brace, doc lines with it) and pruning the `use` lists by script; each step is then checked by `cargo check --tests` before its commit (N8.6d C).
