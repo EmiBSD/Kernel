@@ -73,6 +73,9 @@
 //!   which is what LZ's walk answered with no anon on swap (`swapctl` is `sys_nosys` at the
 //!   pin). `AMAP_SWAPOFF` is kept and tested where the C tests it; nothing sets it.
 //! - `UVM_PAGE_OWN` is not configured.
+//! - The `ppref` array is asked for with `M_CANFAIL` (docs/OPENBSD_BUGS.md, row 1003): an amap
+//!   of more slots than `malloc(9)` gives in one piece (67,107,840: 256 GB) goes without it, as
+//!   when memory is short. The C asks with `M_NOWAIT` alone, and `malloc(9)` panics.
 //!
 //! ## Redesign
 //! - LZ's `amap_alloc() -> &'static VmAmap` (a pool item cast and written by hand, freed by
@@ -133,7 +136,7 @@ use core::mem;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK, MArray};
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, TypedPool};
 use hal::sync::rwlock::{Guarded, RW_WRITE, SharedRwlock, Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
@@ -1010,7 +1013,10 @@ fn amap_pp_establish(amap: &Amap, w: &mut WriteWitness<'_>) {
     let refs = amap.refs();
     let nslot = amap.nslot();
     let st = amap.state.get_mut(w);
-    st.ppref = match MArray::new(M_UVMAMAP, M_NOWAIT, nslot as usize, |_| 0) {
+    // M_CANFAIL: more slots than malloc(9) gives in one piece are a failure too (the module's
+    // deviations).
+    let flags = M_NOWAIT | M_CANFAIL;
+    st.ppref = match MArray::new(M_UVMAMAP, flags, nslot as usize, |_| 0) {
         // Failure - just do not use ppref.
         None => Ppref::Failed,
         Some(mut ppref) => {
@@ -1692,6 +1698,36 @@ mod tests {
         amap_unref(&amap, 0, 8, true);
         assert_eq!(amap.refs(), 1);
         amap_unref(&amap, 0, 8, true);
+    }
+
+    /// An amap whose `ppref` array is over what `malloc(9)` gives at once (its `panic(9)`
+    /// without `M_CANFAIL`, the double's too) goes without one, as when memory is short.
+    #[test]
+    fn an_amap_too_large_for_a_ppref_array_goes_without() {
+        let g = setup();
+        testutil::pages_install_held(&g, 1024 * PAGE_SIZE);
+        let largest = testutil::MALLOC_MAX / size_of::<i32>();
+        let sz = (largest + 1) * PAGE_SIZE;
+        let amap = amap_alloc(sz, M_WAITOK, true).expect("an amap");
+        let anon = anon_for(&amap);
+        {
+            let mut w = amap.lock().write();
+            assert!(amap_add(&amap, &mut w, 0, 0, anon.clone(), false).is_ok());
+        }
+        // A second reference to all of it (fork, with the inheritance shared), then each entry
+        // clipped at its first page (munmap).
+        amap_ref(&amap, 0, largest + 1, AMAP_SHARED | AMAP_REFALL);
+        assert_eq!(amap_splitref(&amap, 0, PAGE_SIZE), 1);
+        let w = amap.lock().read();
+        assert!(matches!(amap.state.get(&w).ppref, Ppref::Failed));
+        drop(w);
+        assert_eq!(amap.refs(), 3);
+        // Without the array a part's end frees nothing until the last reference goes.
+        amap_unref(&amap, 0, 1, false);
+        assert_eq!((amap.refs(), anon.refs()), (2, 1));
+        amap_unref(&amap, 1, largest, false);
+        amap_unref(&amap, 0, largest + 1, true);
+        assert_eq!((amap.refs(), anon.refs()), (0, 0));
     }
 
     #[test]
