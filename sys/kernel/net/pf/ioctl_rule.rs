@@ -75,8 +75,9 @@
 //! - A rule copied out carries no kernel address: the high halves of a skip step and of an
 //!   interface operand's count, where the C leaves its pointers', are the number's own
 //!   (`docs/OPENBSD_BUGS.md` 838).
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` 836): limiters and queues of a transaction nobody
-//!   ended wait for the next one, whose rules alone are emptied.
+//! - A transaction on the main ruleset starts with none of the limiters and queues of one that
+//!   nobody ended (decision 68, `docs/OPENBSD_BUGS.md` 836). The C empties the rules alone, and
+//!   the new load meets the rest.
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 837): the checksum takes the id of a rule's route
 //!   label with its name.
 //! - Kept as the C: a rule's queue ids are counted when it names them and never given back
@@ -637,8 +638,9 @@ fn empty_queue(w: &mut PfWrite, rs: &PfAnchorRef, i: u8) {
 }
 
 /// `pf_begin_rules`: opens a transaction on the ruleset at `anchor`, made when there is none, its
-/// inactive rules emptied; its ticket. `EINVAL` for a path that cannot be.
-pub fn pf_begin_rules(w: &mut PfWrite, anchor: &[u8]) -> Result<u32, Errno> {
+/// inactive rules emptied; its ticket. `EINVAL` for a path that cannot be. On the main ruleset it
+/// forgets the limiters and the queues of a transaction nobody ended, as its rollback does.
+pub fn pf_begin_rules(w: &mut PfWrite, net: &NetHeld<'_>, anchor: &[u8]) -> Result<u32, Errno> {
     let rs = pf_find_or_create_ruleset(w, anchor).ok_or(Errno::EINVAL)?;
     let inactive = &rs.ruleset.rules.get(&**w).inactive;
     // First, so that the last rule cannot take the ruleset off the trees with it.
@@ -648,7 +650,18 @@ pub fn pf_begin_rules(w: &mut PfWrite, anchor: &[u8]) -> Result<u32, Errno> {
     let inactive = &rs.ruleset.rules.get(&**w).inactive;
     inactive.rcount.set(0);
     inactive.version.set(inactive.version.get().wrapping_add(1));
-    Ok(inactive.version.get())
+    let version = inactive.version.get();
+    if PoolArc::ptr_eq(&rs, main_ruleset()) {
+        forget_main(w, net);
+    }
+    Ok(version)
+}
+
+/// The limiters and the queues of the main ruleset's transaction are forgotten.
+fn forget_main(w: &mut PfWrite, net: &NetHeld<'_>) {
+    pf_statelim_rollback(w, net);
+    pf_sourcelim_rollback(w, net);
+    pf_free_queues(w, &PF_QUEUES_INACTIVE);
 }
 
 /// The ruleset at `anchor`, when `version` is the ticket of its open transaction.
@@ -673,12 +686,9 @@ pub fn pf_rollback_rules(w: &mut PfWrite, net: &NetHeld<'_>, version: u32, ancho
     inactive.open.set(0);
 
     // The limiters and the queues are the main ruleset's.
-    if !cstr(anchor).is_empty() {
-        return;
+    if cstr(anchor).is_empty() {
+        forget_main(w, net);
     }
-    pf_statelim_rollback(w, net);
-    pf_sourcelim_rollback(w, net);
-    pf_free_queues(w, &PF_QUEUES_INACTIVE);
 }
 
 /// `pf_commit_rules`: the inactive rules of the ruleset at `anchor` are the active ones, and the
@@ -1136,9 +1146,10 @@ mod tests {
     }
 
     fn begin(anchor: &[u8]) -> (PfAnchorRef, u32) {
-        let mut w = pf_lock();
-        let version = pf_begin_rules(&mut w, anchor).unwrap();
-        (pf_find_ruleset(&w, anchor).unwrap(), version)
+        under(|w, net| {
+            let version = pf_begin_rules(w, net, anchor).unwrap();
+            (pf_find_ruleset(w, anchor).unwrap(), version)
+        })
     }
 
     fn commit(version: u32, anchor: &[u8]) -> Result<(), Errno> {
@@ -1457,7 +1468,7 @@ mod tests {
         assert!(pf_find_anchor(&pf_lock(), b"a").is_none());
         assert!(!tag_there("rt1"));
         assert_eq!(
-            pf_begin_rules(&mut pf_lock(), &[b'x'; 200]),
+            under(|w, net| pf_begin_rules(w, net, &[b'x'; 200])),
             Err(Errno::EINVAL)
         );
     }
@@ -1570,17 +1581,23 @@ mod tests {
         assert_ne!(load(&[&a, &b]), ab);
 
         let main = load(&[&a]);
-        let (rs, anchor) = begin(b"a");
+        let (rs, _) = begin(b"a");
         let (_, v) = begin(b"");
         limiter(v).unwrap();
-        // A transaction nobody ended: the next one finds its limiter (`docs/OPENBSD_BUGS.md`
-        // 836).
-        let v = {
-            let (_, again) = begin(b"");
-            assert_eq!(again, v + 1);
-            assert_eq!(limiter(again), Err(Errno::EBUSY));
-            again
-        };
+        assert_eq!(limiter(v), Err(Errno::EBUSY));
+        // A transaction nobody ended leaves the next one nothing (decision 68,
+        // `docs/OPENBSD_BUGS.md` 836); another ruleset's begin is none of its business.
+        let (_, anchor) = begin(b"a");
+        assert_eq!(limiters(), 1);
+        let (_, again) = begin(b"");
+        assert_eq!((again, limiters()), (v + 1, 0));
+        assert_eq!(
+            limiter(v),
+            Err(Errno::EBUSY),
+            "the ticket of the one before"
+        );
+        limiter(again).unwrap();
+        let v = again;
         // Another ruleset's end leaves the main one's.
         rollback(anchor, b"a");
         let (_, anchor) = begin(b"a");
@@ -1628,7 +1645,7 @@ mod tests {
         }
 
         // The rule goes while a walk holds it.
-        let v = pf_begin_rules(&mut pf_lock(), b"walked").unwrap();
+        let v = under(|w, net| pf_begin_rules(w, net, b"walked")).unwrap();
         {
             let mut g = PF_IOCTL.write();
             let PfTransKind::GetRule(walk) = &g.find_trans(a, ta).unwrap().kind;

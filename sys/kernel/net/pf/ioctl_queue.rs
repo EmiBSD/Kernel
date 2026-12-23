@@ -273,12 +273,15 @@ mod tests {
 
     use hal::mem::pool::PR_NOWAIT;
     use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use hal::sync::netlock::{NETLOCK, NetHeld};
     use sysdefs::net::pfvar::{PFQS_DEFAULT, PFQS_FLOWQUEUE};
 
     use super::*;
     use crate::net::fq_codel::fqcodel_pf_qstats;
     use crate::net::hfsc::{hfsc_initialize, hfsc_pf_qstats};
     use crate::net::if_::test_ifnet;
+    use crate::net::pf::ioctl_rule::pf_begin_rules;
+    use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::PF_QUEUE_PL;
     use crate::net::pf::pfvar_priv::{pf_lock, testpf};
     use crate::time::timeout;
@@ -328,6 +331,14 @@ mod tests {
             }
             kernel_unlock();
         }
+    }
+
+    /// `DIOCXBEGIN` on the main ruleset.
+    fn begin() {
+        pf_init_ruleset().unwrap();
+        let guard = NETLOCK.write();
+        let net = NetHeld::of(&guard).unwrap();
+        pf_begin_rules(&mut pf_lock(), &net, b"").unwrap();
     }
 
     impl Fix {
@@ -434,7 +445,10 @@ mod tests {
             assert_eq!(qids(), [std::vec![1, 2], std::vec![1, 5]]);
             assert_eq!(f.conditioners(), ["hfsc", "priq"]);
             assert!(hfsc_pf_qstats(Some(f.ifs[0].0), 2, -1).is_ok());
-            pf_free_queues(&mut pf_lock(), &PF_QUEUES_INACTIVE);
+            // Decision 68 (`docs/OPENBSD_BUGS.md` 836): the next transaction starts without
+            // what the failed one, or one nobody ended, leaves there.
+            begin();
+            assert_eq!(qids(), [std::vec![1, 2], std::vec![]]);
         }
         commit().unwrap();
     }

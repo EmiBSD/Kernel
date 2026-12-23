@@ -4692,12 +4692,14 @@ mod tests {
 
     /// The same limiters added, committed, forgotten and read through this copy's functions and
     /// the kernel's, which replace them at N8.7: every errno and every byte that is given back
-    /// the same. Seeded, from small sets, so that ids and names meet.
+    /// the same. Seeded, from small sets, so that ids and names meet. One difference, at the end:
+    /// what is left of a transaction nobody ended.
     #[test]
     fn both_copies_keep_the_same_limiters() {
         use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::pf::pf_ruleset as npf_ruleset;
-        use kernel::net::pf::{ioctl_limit as native, pf_table, pfvar, pfvar_priv};
+        use kernel::net::pf::{ioctl_limit as native, ioctl_rule as native_rule};
+        use kernel::net::pf::{pf_table, pfvar, pfvar_priv};
 
         fn name<const N: usize>(s: &[u8]) -> [u8; N] {
             let mut n = [0; N];
@@ -4811,6 +4813,40 @@ mod tests {
             }
         }
         assert!(added > 100 && found > 100, "{added} {found}");
+
+        // Decision 68 (docs/OPENBSD_BUGS.md 836): what a transaction nobody ended left is in the
+        // way of the next one here, as in the C, and gone in the kernel's copy. The tickets are
+        // the same.
+        let begin = || {
+            let guard = NETLOCK.write();
+            let net = NetHeld::of(&guard).unwrap();
+            let mut w = pfvar_priv::pf_lock();
+            pf_lock();
+            let mut ticket = 0;
+            pf_begin_rules(&mut ticket, b"\0").unwrap();
+            pf_unlock();
+            let r = native_rule::pf_begin_rules(&mut w, &net, b"");
+            assert_eq!(r, Ok(ticket));
+            ticket
+        };
+        let rate = PfiocRate {
+            limit: 10,
+            seconds: 1,
+        };
+        let mut st = pod_box::<PfiocStatelim>();
+        (st.id, st.name, st.limit, st.rate) = (9, name(b"killed"), 1, rate);
+        let mut src = pod_box::<PfiocSourcelim>();
+        (src.id, src.name, src.entries, src.limit) = (9, name(b"killed"), 1, 1);
+        src.rate = rate;
+        for n in 0..2 {
+            let ticket = begin();
+            (st.ticket, src.ticket) = (ticket, ticket);
+            let left = if n == 0 { Ok(()) } else { Err(Errno::EBUSY) };
+            assert_eq!(pf_statelim_add(&st), left);
+            assert_eq!(pf_sourcelim_add(&src), left);
+            assert_eq!(native::pf_statelim_add(&st), Ok(()));
+            assert_eq!(native::pf_sourcelim_add(&src), Ok(()));
+        }
 
         // Nothing is left in either.
         let guard = NETLOCK.write();
