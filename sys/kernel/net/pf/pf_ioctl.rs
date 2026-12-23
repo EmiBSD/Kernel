@@ -66,7 +66,8 @@
 //! ## Deviations
 //! - Not here yet, `ENOSYS` with a line on the console: the ioctls of states, `DIOCNATLOOK`,
 //!   source nodes, limiters and their sources, queues, tables, fingerprints and interfaces
-//!   (N8.5h's run 4), and `DIOCSETLIMIT` of the delayed packets, whose pool N8.5g2's run 4 makes.
+//!   (N8.5h's run 4), and `DIOCSETLIMIT` of the delayed packets, whose pool N8.5g2's run 4 makes
+//!   (docs/SCAFFOLDING.md: before the flip, or `pfctl -f` fails).
 //! - `DIOCGETRULE` answers `EBUSY` when the walk's rule has left its ruleset, whatever the
 //!   version says: the C reads the rule, and clears its counters, in memory a commit has freed
 //!   (OPENBSD_BUGS 890).
@@ -80,7 +81,10 @@
 //!   `DIOCGETRULES` is not; `DIOCSTART` runs pf without the queues that could not be made;
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
-//!   what a transaction loaded of limiters and queues outlives it (OPENBSD_BUGS 836).
+//!   what a transaction loaded of limiters and queues outlives it (OPENBSD_BUGS 836), and so
+//!   does the anchor its rules made (873); `DIOCCLRSTATUS` leaves the limits' counters (874);
+//!   above `securelevel` 1 the ioctls of settings answer 0 and stage what no commit may apply
+//!   (875); `DIOCCHANGERULE` takes an operand of no kind (876).
 //!
 //! ## Redesign
 //! - The two lists of commands `pfioctl` opens with are one table, a row per command.
@@ -1648,7 +1652,7 @@ mod tests {
             }
             (rs.nr, rs.name) = (want.len() as u32, name(""));
             assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::EBUSY));
-            // The caller's own name, as in the C.
+            // The caller's own name, as in the C (`docs/OPENBSD_BUGS.md` 896).
             rs.name = name("mine");
             assert_eq!(run(DIOCGETRULESET, &mut *rs), Ok(()));
             assert_eq!(text(&rs.name), "mine");
@@ -1660,7 +1664,10 @@ mod tests {
         assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::ENAMETOOLONG));
         assert_eq!(run(DIOCGETRULESETS, &mut *rs), Err(Errno::EINVAL));
         rs.path.fill(b'x');
-        assert_eq!(run(DIOCGETRULESETS, &mut *rs), Err(Errno::ENAMETOOLONG));
+        rs.name = name("");
+        for cmd in [DIOCGETRULESETS, DIOCGETRULESET] {
+            assert_eq!(run(cmd, &mut *rs), Err(Errno::ENAMETOOLONG));
+        }
 
         // A reader may clear nothing, a writer the counters of the rule it reads.
         let mut pr = walk(UNIT, "a/b").unwrap();
@@ -1788,7 +1795,7 @@ mod tests {
         let mut pr = rule(anchor, 0, label);
         pr.action = PF_CHANGE_GET_TICKET;
         run(DIOCCHANGERULE, &mut *pr)?;
-        // An address of no kind is not refused here.
+        // An address of no kind is not refused here (`docs/OPENBSD_BUGS.md` 876).
         pr.rule.src.addr.type_ = PF_ADDR_NONE;
         (pr.action, pr.nr) = (action, nr);
         run(DIOCCHANGERULE, &mut *pr)?;
@@ -1869,29 +1876,42 @@ mod tests {
         assert_eq!(end(UNIT, pr.ticket), Ok(()));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 890: a ticket for a change, a walk, then a commit: the version is
-    /// the walk's again, and its rule is gone.
+    /// `docs/OPENBSD_BUGS.md` 890: a ticket for a change, or a change, which raises the version
+    /// alone, a walk, then as many commits: the version is the walk's again, and its rule is
+    /// gone. The walk may be of another opener, that only reads.
     #[test]
     fn a_walk_does_not_read_a_rule_a_commit_freed() {
         let _fix = setup();
-        for action in [PF_GET_NONE, PF_GET_CLR_CNTR] {
-            load("", &["old", "older"]);
-            let mut pr = rule("", 0, "");
-            pr.action = PF_CHANGE_GET_TICKET;
-            assert_eq!(run(DIOCCHANGERULE, &mut *pr), Ok(()));
-            let version = pr.ticket;
-            let mut pr = walk(UNIT, "").unwrap();
-            assert_eq!(run(DIOCGETRULE, &mut *pr), Ok(()));
-            load("", &["new"]);
-            {
-                let w = pf_lock();
-                let rs = pf_find_ruleset(&w, b"").unwrap();
-                let now = rs.ruleset.rules.get(&*w).active.version.get();
-                assert_eq!(now, version, "the case");
+        let version = || {
+            let w = pf_lock();
+            let rs = pf_find_ruleset(&w, b"").unwrap();
+            rs.ruleset.rules.get(&*w).active.version.get()
+        };
+        for (action, unit, changed) in [
+            (PF_GET_NONE, UNIT, false),
+            (PF_GET_CLR_CNTR, UNIT, false),
+            (PF_GET_NONE, OTHER, false),
+            (PF_GET_NONE, UNIT, true),
+        ] {
+            load("", &["old", "older", "oldest"]);
+            if changed {
+                assert_eq!(change("", PF_CHANGE_REMOVE, 2, ""), Ok(()));
+            } else {
+                let mut pr = rule("", 0, "");
+                pr.action = PF_CHANGE_GET_TICKET;
+                assert_eq!(run(DIOCCHANGERULE, &mut *pr), Ok(()));
             }
+            let was = version();
+            let mut pr = walk(unit, "").unwrap();
+            assert_eq!(on(unit, DIOCGETRULE, &mut *pr), Ok(()));
+            // The change took a ticket and made a change: two.
+            for _ in 0..if changed { 2 } else { 1 } {
+                load("", &["new"]);
+            }
+            assert_eq!(version(), was, "the case");
             pr.action = action;
-            assert_eq!(run(DIOCGETRULE, &mut *pr), Err(Errno::EBUSY));
-            assert_eq!(end(UNIT, pr.ticket), Ok(()));
+            assert_eq!(on(unit, DIOCGETRULE, &mut *pr), Err(Errno::EBUSY));
+            assert_eq!(end(unit, pr.ticket), Ok(()));
         }
         clear("");
     }
@@ -2024,6 +2044,42 @@ mod tests {
         clear("");
         assert_eq!(run(DIOCXCOMMIT, &mut array(1)), Err(Errno::EBUSY));
         assert!(labels("").is_empty());
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 898: the array is read again to commit, and each ticket asked
+    /// again. What is no longer good stops the commit there, with what went before it in force
+    /// and the settings as they were.
+    #[test]
+    fn a_ticket_is_asked_again_at_its_commit() {
+        let _fix = setup();
+        load("a", &["old"]);
+        // The same transaction twice: open at both checks, over at its second commit.
+        let t = begin(&["a"])[0];
+        assert_eq!(run(DIOCADDRULE, &mut *rule("a", t, "new")), Ok(()));
+        put(1, PF_TRANS_RULESET, "a", t);
+        let debug = PF_STATUS.debug.get();
+        assert_eq!(run(DIOCSETDEBUG, &mut (debug + 1)), Ok(()));
+        assert_eq!(run(DIOCXCOMMIT, &mut array(2)), Err(Errno::EBUSY));
+        assert_eq!(labels("a"), ["new"]);
+        assert_eq!(PF_STATUS.debug.get(), debug);
+
+        // An array that changes between the two passes.
+        let t = begin(&["a"])[0];
+        let io = array(1);
+        let mut e = TransElem::new(&io).unwrap();
+        e.fetch(&io, 0).unwrap();
+        assert_eq!(under_net(|w, _| e.check(w)), Ok(()));
+        for (type_, anchor, ticket, errno) in [
+            (PF_TRANS_RULESET, "a", t + 1, Errno::EBUSY),
+            (PF_TRANS_RULESET, "none", t, Errno::EBUSY),
+            (9, "a", t, Errno::EINVAL),
+        ] {
+            put(0, type_, anchor, ticket);
+            e.fetch(&io, 0).unwrap();
+            assert_eq!(under_net(|w, net| e.commit(w, net)), Err(errno), "{anchor}");
+        }
+        assert_eq!(labels("a"), ["new"]);
+        clear("a");
     }
 
     /// The tables of a ruleset have a transaction and a ticket of their own.
@@ -2208,7 +2264,7 @@ mod tests {
         pi.pfiio_name = name("");
         s.since.set(-1);
         assert_eq!(run(DIOCCLRSTATUS, &mut pi), Ok(()));
-        assert_eq!(seen(), [0, 0, 0, 8], "the limits' stay, as in the C");
+        assert_eq!(seen(), [0, 0, 0, 8], "the limits' stay, as in the C (874)");
         assert_ne!(s.since.get(), -1);
         s.lcounters[1].set(0);
 
