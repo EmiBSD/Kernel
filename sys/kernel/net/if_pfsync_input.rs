@@ -128,8 +128,8 @@
 //!   with a negative one (row 746).
 //! - An SA's address is compared up to the 28 bytes a message has, whatever `sa_len` it says
 //!   (row 747).
-//! - Kept as the C's: an update that completes a half open state leaves `states_halfopen` as
-//!   it was, so the count stays one too high (row 908, open).
+//! - An update that completes or closes a half open state takes it out of `states_halfopen`;
+//!   the C leaves it counted until the system starts again (row 908).
 //! - The messages of an action that is stepped over are not made contiguous first, so a lack
 //!   of mbufs cannot end the datagram there.
 //!
@@ -538,8 +538,7 @@ fn pfsync_in_iack(sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
 /// window of a TCP one.
 ///
 /// As in the C, the peer's word is written as it is (`pf_state_peer_ntoh`), not through
-/// `pf_set_protostate`: a half open state of ours that a peer completes is not taken out of
-/// `states_halfopen` (docs/OPENBSD_BUGS.md, row 908, kept until the user decides).
+/// `pf_set_protostate`; [`pfsync_in_updates`] takes the state out of `states_halfopen` after.
 fn pfsync_upd_peer(tcp: bool, proxy: bool, ours: &PfStatePeer, theirs: &PfsyncStatePeer) -> bool {
     let (o, t) = (ours.state.get(), theirs.state);
     let from_proxy = proxy && o >= PF_TCPS_PROXY_SRC && t < PF_TCPS_PROXY_SRC;
@@ -597,6 +596,8 @@ fn pfsync_in_updates(
             pfsync_upd_peer(tcp, tcp, &st.src, src),
             pfsync_upd_peer(tcp, false, &st.dst, dst),
         ];
+        // The peer may have completed or closed what was half open here (row 908).
+        st.uncount_half_open();
 
         let now = getuptime();
         st.sync.time.set(now);
@@ -1630,6 +1631,53 @@ mod tests {
                     // Not one of the SYN proxy, whose end the server is told of.
                     st.src.state.set(4);
                     g.purge(&st);
+                    g.settle();
+                }
+            }
+        }
+        g.end();
+    }
+
+    /// A half open state counts in `states_halfopen` until a peer says that it is established
+    /// or closed, and its end here takes nothing more (docs/OPENBSD_BUGS.md, row 908).
+    #[test]
+    fn a_half_open_state_that_a_peer_completes_counts_no_more() {
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let g = table();
+        let none = open();
+        for whole in [false, true] {
+            for (theirs, counts) in [
+                // Behind, or as far as it is here.
+                ((1, 5000), 1),
+                ((2, 999), 1),
+                ((2, 1001), 1),
+                ((3, 1), 1),
+                ((4, 1), 0),
+                ((10, 1), 0),
+            ] {
+                for proto in [6, 17] {
+                    let counted = if proto == 6 { 1 } else { 0 };
+                    let mut sp = with(1, |sp| {
+                        sp.proto = proto;
+                        (sp.src, sp.dst) = (peer(2, 1000), peer(0, 0));
+                    });
+                    assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[sp])), one(&[]));
+                    assert_eq!(open(), none + counted);
+                    let st = state_of(1).expect("inserted");
+
+                    sp.src = peer(theirs.0, theirs.1);
+                    let b = if whole {
+                        msgs(PFSYNC_ACT_UPD, &[sp])
+                    } else {
+                        msgs(PFSYNC_ACT_UPD_C, &[changes(&sp)])
+                    };
+                    // However often it is said.
+                    for _ in 0..3 {
+                        let _ = tell(&g, &b);
+                        assert_eq!(open(), none + counts * counted, "{theirs:?} {whole}");
+                    }
+                    g.purge(&st);
+                    assert_eq!(open(), none, "{theirs:?} {whole}");
                     g.settle();
                 }
             }
