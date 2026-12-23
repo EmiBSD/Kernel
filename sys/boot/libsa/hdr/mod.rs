@@ -117,8 +117,8 @@ mod tests {
         use super::udp_var::Udpiphdr;
         use bsd::net::{ethertypes as k_et, if_arp as k_arp};
         use bsd::netinet::{if_ether as k_eth, in_ as k_in, ip as k_ip, ip_var as k_ipv};
-        use bsd::netinet::{udp as k_udp, udp_var as k_udpv};
         use bsd::sys::endian as k_end;
+        use sysdefs::netinet::{udp as k_udp, udp_var as k_udpv};
 
         assert_eq!(size_of::<InAddr>(), size_of::<k_in::InAddr>());
         assert_eq!(size_of::<EtherHeader>(), size_of::<k_eth::EtherHeader>());
