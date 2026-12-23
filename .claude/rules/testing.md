@@ -105,11 +105,16 @@ Four tiers. Every change lands with the tier it belongs to.
    tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
    tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
    (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
-   never dropped), called by the state tests' `setup` after `pfvar_priv`'s `testpf::setup`
+   never dropped; since N8.5g1 also the state ids started as `DIOCSTART` starts them, since a
+   state of id 0 and creator 0 is one that has none yet), called by the state tests' `setup`,
+   and by the rules' (`rule_eval`'s `testrules::World`), after `pfvar_priv`'s `testpf::setup`
    (which makes pf's pools once for the process under the pf tests' lock, `testpf::TURN`: a
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
-   `tree_id` and the state list empty (the setup asserts all three);
+   `tree_id` and the state list empty (the setup asserts all three); a test that uses the pf
+   tags too takes their lock (`pf_tag_test_setup`) last, after pf's turn and
+   `testutil::MEMORY`; what pf sent is in the process's send queues and in the test's own
+   memory, so the test that made it send takes it (`testrules::sent`);
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the

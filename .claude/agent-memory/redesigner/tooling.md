@@ -829,3 +829,4 @@ metadata:
 - A script that waits for the machine lock sets its `EXIT` trap after its `mkdir` succeeds: stopped while it waits, it must not remove the owner's lock (N8.3).
 - A `pub(crate)` function called only under a feature that is off warns `dead_code` in the kernel that boots, and only there: before handing back, `just cargo check -p kernel` with no feature besides the tests' ones (N8.5j).
 - The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
+- To split finished work into steps while a build reads the tree: keep each step's files in a copy, `git hash-object -w` and `git update-index --cacheinfo` them, commit, and check each step in an exported tree (`git archive`) with a target of its own (N8.5g1)

@@ -1354,7 +1354,7 @@ pub(crate) mod testpf {
 mod tests {
     use hal::mem::pool::PR_NOWAIT;
     use hal::sync::rwlock::{ExclGuarded, Guarded, Witness};
-    use sysdefs::net::pfvar::{PFSTATE_ALLOWOPTS, PFSTATE_INP_UNLINKED};
+    use sysdefs::net::pfvar::{PF_IN, PF_ROUTETO, PFSTATE_ALLOWOPTS, PFSTATE_INP_UNLINKED};
 
     use super::*;
 
@@ -1517,6 +1517,32 @@ mod tests {
             (other.timeout(), usize::from(st.timeout())),
             (1, PFTM_UNLINKED)
         );
+    }
+
+    /// What a state's creator writes before it shares the state is written once.
+    #[test]
+    #[should_panic(expected = "a state's route set twice")]
+    fn a_state_has_one_route() {
+        let _turn = testpf::setup();
+        let st = testpf::state(&testpf::kif("em0"), PF_IN, 1);
+        assert_eq!(st.rt().rt, 0);
+        let rt = PfStateRt {
+            rt: PF_ROUTETO,
+            addr: PfAddr::default(),
+        };
+        st.set_rt(rt);
+        assert_eq!(st.rt().rt, PF_ROUTETO);
+        st.set_rt(rt);
+    }
+
+    #[test]
+    #[should_panic(expected = "a state's source nodes set twice")]
+    fn a_state_has_its_source_nodes_once() {
+        let _turn = testpf::setup();
+        let st = testpf::state(&testpf::kif("em0"), PF_IN, 1);
+        assert_eq!(st.src_nodes().count(), 0);
+        st.set_src_nodes(OwnedList::new());
+        st.set_src_nodes(OwnedList::new());
     }
 
     /// `pf.c:2225`'s `|=` under the state lock exclusive keeps the creator's flags.

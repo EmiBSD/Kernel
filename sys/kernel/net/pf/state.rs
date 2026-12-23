@@ -928,10 +928,14 @@ pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
 /// What the pf tests leave in the state table's statics, forgotten (testing.md's reset
 /// rule): the purge cursor's handle, never dropped. The trees and the state list lend no way
 /// to drop their links (a pinned index panics before it lets an element go unlinked), so
-/// every test takes off what it put on, which the fixture checks.
+/// every test takes off what it put on, which the fixture checks. And the ids begin somewhere,
+/// as `DIOCSTART` has them begin: a state of id 0 and creator 0 is one that has none yet.
 #[cfg(any(test, feature = "doubles"))]
 pub fn pf_test_reset() {
     core::mem::forget(crate::net::pf::pfvar_priv::PF_PURGE.lock().take());
+    if PF_STATUS.stateid() == 0 {
+        PF_STATUS.set_stateid(&crate::net::pf::pfvar_priv::pf_lock(), 1 << 32);
+    }
 }
 /* </CODE> */
 
@@ -1769,6 +1773,10 @@ mod tests {
             for by in [0, 7] {
                 let st = made(src, by);
                 assert_eq!(open(), none + counts, "{src}");
+                if src == PF_TCPS_PROXY_DST {
+                    // Its removal would send the server a RST, and nobody here takes it.
+                    set(&st, EST);
+                }
                 remove(&st);
                 assert_eq!(open(), none, "{src}");
                 drop(st);
