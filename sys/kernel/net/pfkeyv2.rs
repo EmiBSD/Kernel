@@ -152,7 +152,7 @@
 //!   wiped, as in the C.
 //! - `pfkey_init` does no `rn_init`, which has no global here (each radix tree keeps its
 //!   masks); it also registers what IPsec calls ([`PfkeyEvents`]), the C's direct calls.
-//! - Not here yet, a visible `unported!` of N8.6d's run C: `pfkeyv2_sysctl`.
+//! - Not here yet, a visible `unported!` of N8.6d's run C: `net.key.spd_dump`.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -216,21 +216,22 @@ use sysdefs::net::pfkeyv2::{
     PF_KEY_V2, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_ACQUIRE, SADB_ADD, SADB_DELETE,
     SADB_DUMP, SADB_EALG_3DESCBC, SADB_EALG_NULL, SADB_EXPIRE, SADB_EXT_MAX,
     SADB_EXT_SUPPORTED_AUTH, SADB_EXT_SUPPORTED_ENCRYPT, SADB_FLUSH, SADB_GET, SADB_GETSPI,
-    SADB_REGISTER, SADB_UPDATE, SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256,
-    SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
-    SADB_X_CALG_DEFLATE, SADB_X_DELFLOW, SADB_X_EALG_AES, SADB_X_EALG_AESCTR, SADB_X_EALG_AESGCM16,
-    SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST, SADB_X_EALG_CHACHA20POLY1305,
-    SADB_X_EXT_SUPPORTED_COMP, SADB_X_GRPSPIS, SADB_X_PROMISC, SadbAlg, SadbMsg, SadbSupported,
+    SADB_REGISTER, SADB_SATYPE_UNSPEC, SADB_UPDATE, SADB_X_AALG_RIPEMD160HMAC,
+    SADB_X_AALG_SHA2_256, SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512, SADB_X_ADDFLOW,
+    SADB_X_ASKPOLICY, SADB_X_CALG_DEFLATE, SADB_X_DELFLOW, SADB_X_EALG_AES, SADB_X_EALG_AESCTR,
+    SADB_X_EALG_AESGCM16, SADB_X_EALG_AESGMAC, SADB_X_EALG_BLF, SADB_X_EALG_CAST,
+    SADB_X_EALG_CHACHA20POLY1305, SADB_X_EXT_SUPPORTED_COMP, SADB_X_GRPSPIS, SADB_X_PROMISC,
+    SadbAlg, SadbMsg, SadbSupported,
 };
-use sysdefs::net::socket::{PF_KEY, SO_USELOOPBACK, SOCK_RAW};
+use sysdefs::net::socket::{NET_KEY_SADB_DUMP, NET_KEY_SPD_DUMP, PF_KEY, SO_USELOOPBACK, SOCK_RAW};
 
 use super::pfkeyv2_convert::{ExtSink, ExtSizer, ExtWriter, PfkeyBuf, put};
 use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
 use super::pfkeyv2_sa::{
-    pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush, pfkeyv2_get_sa, pfkeyv2_getspi,
-    pfkeyv2_grpspis, pfkeyv2_update,
+    SysctlWalk, net_locked, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush,
+    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_sysctl_walker, pfkeyv2_update,
 };
 use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_flow};
 use super::rtsock::{curpid, currtable};
@@ -248,9 +249,9 @@ use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
 };
-use crate::netinet::ip_ipsp::KEY_EVENTS;
+use crate::netinet::ip_ipsp::{KEY_EVENTS, tdb_walk};
 use crate::netinet::ip_spd::spd_init;
-use crate::proc::ProcGlue;
+use crate::proc::{ProcGlue, suser};
 
 /// `PFKEYSNDQ`: a socket's send buffer.
 const PFKEYSNDQ: u64 = 8192;
@@ -958,6 +959,56 @@ pub fn pfkeyv2_next_seq() -> (u32, u32) {
     (seq, c.nregistered)
 }
 
+/// `pfkeyv2_sysctl(name, namelen, oldp, oldlenp, new, newlen)`: the dumps of `net.key`, each a
+/// run of whole `PF_KEY` messages: `sadb_dump` the SAs, which only root may read (`EPERM`), with
+/// their keys, and `spd_dump` the policies, which anybody may. `name[1]` is the SA type wanted of
+/// the first (0: any) and `name[2]` the routing table (`ENOENT` for none), else the caller's
+/// own. Without room given the answer is the room it takes; what does not fit is `ENOMEM`, and
+/// `*oldlenp` says how much was written before it, as after any error of the walk.
+pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    if req.newp != 0 {
+        return Err(Errno::EPERM);
+    }
+    let Some(&op) = name.first() else {
+        return Err(Errno::EINVAL);
+    };
+    let mut w = SysctlWalk {
+        w_where: req.oldp,
+        w_len: if req.oldp != 0 { *req.oldlenp } else { 0 },
+        w_satype: name.get(1).map_or(SADB_SATYPE_UNSPEC, |t| *t as u8),
+    };
+    let tableid = if let &[_, _, table] = name {
+        let table = table.cast_unsigned();
+        if !rtable_exists(table) {
+            return Err(Errno::ENOENT);
+        }
+        table
+    } else {
+        currtable::<G>()
+    };
+    let rdomain = rtable_l2(tableid);
+
+    let dumped = match op {
+        NET_KEY_SADB_DUMP => {
+            G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
+            net_locked(|net| {
+                tdb_walk(net, rdomain, |net, tdb, _last| {
+                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
+                })
+            })
+        }
+        // The next step of N8.6d's run C.
+        NET_KEY_SPD_DUMP => return Err(unported!("pfkeyv2_sysctl: net.key.spd_dump")),
+        _ => return Err(Errno::EINVAL),
+    };
+    *req.oldlenp = if req.oldp != 0 {
+        w.w_where - req.oldp
+    } else {
+        w.w_len
+    };
+    dumped
+}
+
 impl<G: ProcGlue> Domain<G> for PfkeyDomain<G> {
     fn family(&self) -> i32 {
         i32::from(PF_KEY)
@@ -993,9 +1044,8 @@ impl<G: ProcGlue> Protocol<G> for PfkeyProto<G> {
     fn has_sysctl(&self) -> bool {
         true
     }
-    /// The dumps of the SAs and of the policies: N8.6d's run C.
-    fn sysctl(&self, _name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        Err(unported!("pfkeyv2_sysctl"))
+    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        pfkeyv2_sysctl::<G>(name, req)
     }
 }
 

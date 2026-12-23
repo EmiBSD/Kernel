@@ -580,12 +580,15 @@ mod tests {
         SadbXPolicy,
     };
 
+    use super::super::pfkeyv2::pfkeyv2_sysctl;
     use super::super::pfkeyv2::tests::{drain, header};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{
-        A, B, E_SRCH, ESP, Proc, TCP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
+        A, B, E_SRCH, ESP, Proc, TCP, UDUMP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
     };
     use super::*;
+    use crate::base::sysctl::SysctlReq;
+    use crate::net::if_::tests::as_user;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
     use crate::netinet::ip_spd::ipsp_acquire_sa;
@@ -1330,6 +1333,90 @@ mod tests {
         assert!(policies(1).is_empty());
         let Proc { f, so } = p;
         f.done(vec![so, far]);
+    }
+
+    /// `sysctl(2)` below `net.key`, by a process that gives `room` bytes at [`UDUMP`], or none:
+    /// the answer, and `*oldlenp` after it.
+    fn sysctl(name: &[i32], room: Option<usize>) -> (Result<(), Errno>, usize) {
+        let mut len = room.unwrap_or(77);
+        let mut req = SysctlReq {
+            oldp: room.map_or(0, |_| UDUMP),
+            oldlenp: &mut len,
+            newp: 0,
+            newlen: 0,
+        };
+        let r = pfkeyv2_sysctl::<G>(name, &mut req);
+        (r, len)
+    }
+
+    const SADB: i32 = 1;
+    const SPD: i32 = 2;
+
+    #[test]
+    fn the_dumps_are_asked_as_the_c_does() {
+        let p = Proc::new();
+        drop(put_sa(0, ESP, 0x1000, B));
+        drop(put_sa(0, TCP, 0x1001, B));
+        drop(put_sa(1, TCP, 0x1002, B));
+        // A new value is refused before anything is looked at.
+        let mut len = 5;
+        let mut req = SysctlReq {
+            oldp: 0,
+            oldlenp: &mut len,
+            newp: UDUMP,
+            newlen: 4,
+        };
+        assert_eq!(pfkeyv2_sysctl::<G>(&[], &mut req), Err(Errno::EPERM));
+        assert_eq!(len, 5);
+        for (name, e) in [
+            (&[][..], Errno::EINVAL),
+            (&[0], Errno::EINVAL),
+            (&[3], Errno::EINVAL),
+            (&[3, 0, 0], Errno::EINVAL),
+            // There is no routing table 2, whatever is asked of it.
+            (&[SADB, 0, 2], Errno::ENOENT),
+            (&[SPD, 0, 2], Errno::ENOENT),
+            (&[3, 0, 2], Errno::ENOENT),
+        ] {
+            assert_eq!(sysctl(name, Some(64)), (Err(e), 64), "{name:?}");
+            assert_eq!(sysctl(name, None), (Err(e), 77), "{name:?}");
+        }
+
+        // The SAs: those of the type, of the domain of the table named or of the caller's.
+        let one = sysctl(&[SADB, 2], None).1;
+        assert!(one > 16);
+        for (name, n) in [
+            (&[SADB][..], 2),
+            (&[SADB, 0], 2),
+            (&[SADB, 2], 1),
+            (&[SADB, 9], 0),
+            (&[SADB, 0, 0], 2),
+            // Table 3 is of domain 1.
+            (&[SADB, 0, 3], 1),
+            (&[SADB, 2, 3], 0),
+            // A name of four parts names no table.
+            (&[SADB, 0, 3, 0], 2),
+        ] {
+            assert_eq!(sysctl(name, None), (Ok(()), n * one), "{name:?}");
+            assert_eq!(sysctl(name, Some(4096)), (Ok(()), n * one), "{name:?}");
+        }
+        let own = p.f.p.process().ps_rtableid.swap(3, Ordering::Relaxed);
+        assert_eq!(sysctl(&[SADB], None), (Ok(()), one));
+        p.f.p.process().ps_rtableid.store(own, Ordering::Relaxed);
+        // What did not fit is not told, and what did is counted.
+        assert_eq!(
+            sysctl(&[SADB], Some(2 * one - 1)),
+            (Err(Errno::ENOMEM), one)
+        );
+        assert_eq!(sysctl(&[SADB], Some(0)), (Err(Errno::ENOMEM), 0));
+        // Their keys are for root alone.
+        for room in [None, Some(4096)] {
+            let r = as_user(p.f.p, || sysctl(&[SADB], room));
+            assert_eq!(r, (Err(Errno::EPERM), room.unwrap_or(77)));
+        }
+        empty(0);
+        empty(1);
+        p.done();
     }
 
     /// Of two flows of one address and two masks each is found by its own, whichever came first

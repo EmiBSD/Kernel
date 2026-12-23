@@ -1886,7 +1886,7 @@ pub(crate) mod tests {
 
     /// Where the dumps of `net.key` go in the double's user memory: bpf(4)'s tests' range,
     /// under the memory lock that the fixture holds too.
-    const UDUMP: usize = crate::testutil::USER_BASE + 0x2_8000;
+    pub(crate) const UDUMP: usize = crate::testutil::USER_BASE + 0x2_8000;
     /// `SADB_X_AALG_SHA2_256`, `SADB_X_EALG_AES`.
     const ALGS: [u8; 2] = [5, 12];
 
