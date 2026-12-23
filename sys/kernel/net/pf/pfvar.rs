@@ -226,7 +226,7 @@ pub struct PfPoolRun {
     /// `states`.
     pub states: Cell<u64>,
     /// `curweight`.
-    pub curweight: Cell<u16>,
+    pub curweight: Cell<i32>,
     /// `kif`: the rule's, then the picked table entry's or the source node's. A handle with no
     /// count: [`PfPool::chosen_kif`] reads it.
     pub kif: Cell<Option<PfiKifRef>>,
@@ -1265,6 +1265,21 @@ pub static PF_POOL_LIMITS: [PfPoolLimit; PF_LIMIT_MAX] = [
     PfPoolLimit::new(PF_ANCHOR_HIWAT),
 ];
 
+/// `PF_ANCHOR_PL` as `PF_LIMIT_ANCHORS` counts it: the main ruleset's anchor, a static of the
+/// C's, is an item of the pool and none of the limit's.
+struct PfAnchorLimit;
+
+impl PfLimitedPool for PfAnchorLimit {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        PF_ANCHOR_PL.set_hardlimit(n.saturating_add(1))
+    }
+
+    fn nout(&self) -> u64 {
+        let main = u64::from(PF_MAIN_ANCHOR.get().is_some());
+        PF_ANCHOR_PL.nout().saturating_sub(main)
+    }
+}
+
 /// A pool `pf_pool_limits` names: `pool_sethardlimit` and `pr_nout`, what `DIOCSETLIMIT`
 /// and `pfattach` ask of it, over pools of different item types.
 pub trait PfLimitedPool: Sync {
@@ -1522,7 +1537,7 @@ pub fn pf_pools_init() -> Result<(), Errno> {
     made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
     pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
     pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
-    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PF_ANCHOR_PL);
+    pf_pool_limit_set(PF_LIMIT_ANCHORS, &PfAnchorLimit);
     Ok(())
 }
 

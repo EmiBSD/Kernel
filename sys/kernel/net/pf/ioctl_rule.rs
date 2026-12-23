@@ -72,8 +72,9 @@
 //! - A ruleset is open while [`pf_begin_rules`] empties it, so it stays on the trees when its
 //!   last rule called an anchor under it (`docs/OPENBSD_BUGS.md` 657). The C frees it and
 //!   goes on.
-//! - A rule copied out carries no kernel address: the high half of a skip step, where the C
-//!   leaves its pointer's, is zero.
+//! - A rule copied out carries no kernel address: the high halves of a skip step and of an
+//!   interface operand's count, where the C leaves its pointers', are the number's own
+//!   (`docs/OPENBSD_BUGS.md` 838).
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 836): limiters and queues of a transaction nobody
 //!   ended wait for the next one, whose rules alone are emptied.
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 837): the checksum takes the id of a rule's route
@@ -468,8 +469,7 @@ fn pool_new(w: &PfWrite, p: &PfPoolWire, addr: PfAddrHandle, kif: Option<PfiKifR
     run.counter.set(p.counter);
     run.tblidx.set(p.tblidx);
     run.states.set(p.states);
-    // The weights are 16 bits; the C's member is wider than any of them.
-    run.curweight.set(p.curweight as u16);
+    run.curweight.set(p.curweight);
     pool
 }
 
@@ -599,7 +599,7 @@ pub fn pf_rule_copyout(
         p.counter = run.counter.get();
         p.tblidx = run.tblidx.get();
         p.states = run.states.get();
-        p.curweight = i32::from(run.curweight.get());
+        p.curweight = run.curweight.get();
         p.weight = run.weight.get();
     }
 
@@ -988,6 +988,15 @@ pub fn pf_close_trans(unit: u32) {
     let dead = PF_IOCTL.write().take_unit(unit);
     drop(dead);
 }
+
+/// No transaction is open: those an earlier test left are forgotten, never freed (`testing.md`'s
+/// reset rule: what they hold is that test's memory). The next ticket goes on.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pf_ioctl_test_reset() {
+    let mut g = PF_IOCTL.write();
+    core::mem::forget(core::mem::replace(&mut g.trans, PfTransList::new()));
+    g.tcount.fill(0);
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1001,14 +1010,14 @@ mod tests {
 
     use hal::sync::netlock::NETLOCK;
     use hal::user::{bytes_of_mut, zeroed};
-    use sysdefs::net::pfvar::{PF_PASS, PF_SKIP_DIR, PfiocRate, PfiocStatelim};
+    use sysdefs::net::pfvar::{PF_PASS, PF_SKIP_DIR, PfAddr, PfiocRate, PfiocStatelim};
 
     use super::*;
     use crate::net::pf::ioctl_limit::pf_statelim_add;
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pf_ruleset::{pf_find_anchor, pf_main_ruleset};
     use crate::net::pf::pfvar::{PF_ANCHOR_PL, PF_ANCHORS, PFI_ADDR_PL, PFI_KIF_PL, PFR_KTABLE_PL};
-    use crate::net::pf::pfvar_priv::{PF_STATELIM_LIST_INACTIVE, pf_lock};
+    use crate::net::pf::pfvar_priv::{PF_STATELIM_LIST_INACTIVE, pf_lock, testpf};
     use crate::net::pf::rule::testrule;
     use crate::net::pf::tag::pf_tag2tagname;
 
@@ -1032,6 +1041,7 @@ mod tests {
 
     fn setup() -> Fix {
         let setup = testrule::setup();
+        pf_ioctl_test_reset();
         assert!(PF_ANCHORS.is_empty(&*pf_lock()));
         Fix {
             out: nout(),
@@ -1106,7 +1116,8 @@ mod tests {
         r.route.ifname = name("rif4");
         r.nat.counter.set_addr32(0, 7);
         (r.nat.tblidx, r.nat.states) = (3, 9);
-        (r.nat.curweight, r.nat.weight) = (2, 5);
+        (r.nat.curweight, r.nat.weight) = (0x1_0002, 5);
+        r.route.curweight = -3;
         r.af = AF_INET;
         r.states_tot = 11;
         (r.pktrate.limit, r.pktrate.seconds) = (10, 60);
@@ -1417,7 +1428,12 @@ mod tests {
         // The skip steps, as userland reads them: the direction differs, the rest does not.
         let skip = copyout(&rs, &first, false).unwrap().rule.skip;
         assert_eq!(skip[PF_SKIP_DIR], 1);
-        assert_eq!(skip.iter().filter(|&&n| n == 1).count(), 1);
+        // Whole words, and so is the count of an interface's addresses: in the C the high half
+        // of each is a kernel pointer's (`docs/OPENBSD_BUGS.md` 838).
+        let end = u64::from(u32::MAX);
+        assert_eq!(skip.iter().filter(|&&n| n == end).count(), skip.len() - 1);
+        assert!(matches!(first.src, PfAddrHandle::Dyn(_)));
+        assert_eq!(copyout(&rs, &first, false).unwrap().rule.src.addr.p, 0);
         drop(first);
         // Its transaction ended.
         assert_eq!(commit(v, b"a/b"), Err(Errno::EBUSY));
@@ -1464,6 +1480,55 @@ mod tests {
         drop((again, rs));
         let (_, v) = begin(b"a");
         commit(v, b"a").unwrap();
+    }
+
+    /// The digest of three rules, every member of the first distinct, against the MD5 of the
+    /// bytes `pf_hash_rule` and `pf_hash_rule_addr` of the C feed it (`pf_ioctl.c:803-871`),
+    /// written out by hand from the C and hashed by another program.
+    #[test]
+    fn the_checksum_is_of_the_c_s_bytes_in_the_c_s_order() {
+        let _fix = setup();
+        let mut a = PfRuleWire::zeroed();
+        a.src.addr = named(PF_ADDR_DYNIFTL, "em0");
+        a.src.addr.iflags = 3;
+        (a.src.port, a.src.neg, a.src.port_op) = ([80, 443].map(u16::to_be), 1, 2);
+        a.dst.addr.v.set_addr(&PfAddr {
+            addr8: core::array::from_fn(|i| i as u8 + 1),
+        });
+        a.dst.addr.v.set_mask(&PfAddr {
+            addr8: core::array::from_fn(|i| i as u8 + 17),
+        });
+        (a.dst.port, a.dst.port_op) = ([1024, 65535].map(u16::to_be), 9);
+        a.label = name("one");
+        a.ifname = name("em0");
+        a.rcv_ifname = name("em1");
+        a.match_tagname = name("mark");
+        (a.match_tag, a.os_fingerprint, a.prob) = (0x1234, 0x0102_0304, 0x0506_0708);
+        (a.uid.uid, a.uid.op) = ([1000, 2000], 3);
+        (a.gid.gid, a.gid.op) = ([3000, 4000], 4);
+        a.rule_flag = 0x0001_0001;
+        (a.action, a.direction, a.af, a.quick) = (11, 12, 13, 14);
+        (a.ifnot, a.rcvifnot, a.match_tag_not) = (15, 16, 17);
+        (a.keep_state, a.proto) = (18, 19);
+        (a.type_, a.code) = (0x0114, 0x0215);
+        (a.flags, a.flagset, a.allow_opts, a.rt, a.tos) = (22, 23, 24, 25, 26);
+        // What pfsync's peers may have different.
+        (a.nr, a.tag, a.cpid, a.log) = (7, 8, 9, 1);
+        let mut b = PfRuleWire::zeroed();
+        b.src.addr = named(PF_ADDR_TABLE, "tbl");
+        b.dst.addr = named(PF_ADDR_RTLABEL, "lab");
+        let mut c = PfRuleWire::zeroed();
+        c.src.addr = named(PF_ADDR_TABLE, "__automatic_1");
+        c.dst.addr = named(PF_ADDR_TABLE, "__automatic_2");
+
+        let mut ctx = Md5Ctx::new();
+        for wire in [a, b, c] {
+            pf_hash_rule(&mut ctx, &testpf::rule_of(wire, |_| {}));
+        }
+        let mut digest = [0; PF_MD5_DIGEST_LENGTH];
+        ctx.finalize(&mut digest);
+        let want = 0x8e39_6e09_42fd_f4d9_e7f8_55ba_afc2_0b25_u128;
+        assert_eq!(digest, want.to_be_bytes());
     }
 
     /// The checksum is the main ruleset's, and so are the limiters.
