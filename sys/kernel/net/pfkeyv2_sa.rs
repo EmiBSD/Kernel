@@ -159,10 +159,17 @@
 //!     the other two (`:1399`; row 581).
 //!   - The tables of what may go out let the C's own answers out (rows 780 and 781:
 //!     `pfkeyv2_parsemessage.rs`).
+//! - A message that names a routing table that is no domain of its own is about the SAs and the
+//!   flows of the domain the table belongs to, and an SA whose packets go on in such a table
+//!   tells its end to that domain's sockets. The C keeps such an SA under the table's number,
+//!   where no packet looks for it (`:1187-1193`), and tells its end to nobody there (`:2437`;
+//!   row 966, by the user's decision of 2026-12-23 on it).
 //! - The user's decision 70, each a row too:
 //!   - The lifetimes counted from an SA's establishment run out when the two say, however often
 //!     a `SADB_UPDATE` changes it: only those the message brings start again, for what is left
-//!     of them. The C starts both whole at every update (`:1399`; row 878).
+//!     of them. The C starts both whole at every update (`:1399`; row 878). So a message that
+//!     brings a current lifetime without the time of the establishment, 0, leaves the SA's as
+//!     it was, where the C stores the 0.
 //!   - An SA added, or made mature, by a message that says when it was first used starts its
 //!     lifetimes counted from that time ([`tdb_addtimeouts`]); the C never does (row 964).
 //!   - The last SPI of a range that a `SADB_GETSPI` asks for is tried too (row 879).
@@ -176,8 +183,7 @@
 //! Kept as the C, though a key manager can see it: no error says that a dump's messages found
 //! the socket's receive buffer full (8,192 bytes unless `SO_RCVBUF` says more), which a reader
 //! that writes the request and only then reads loses, the one numbered 0 among them (row 783);
-//! an SA added without a source is not found by one (row 965); a routing table that is no
-//! domain passes for one (row 966).
+//! an SA added without a source is not found by one (row 965).
 //!
 //! ## Redesign
 //! - The arms of `pfkeyv2_dosend`'s `switch` are functions of the request, the routing domain
@@ -242,6 +248,7 @@ use super::pfkeyv2_parsemessage::{
 };
 use super::pfkeyv2_spd::pfkeyv2_policy_flush;
 use crate::assert::kpanic;
+use crate::net::rtable::rtable_l2;
 use crate::netinet::ip_ipsp::{
     IpsecInit, Tdb, gettdb, puttdb, reserve_spi, tdb_addtimeouts, tdb_alloc, tdb_bundle,
     tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_update_timeouts, tdb_walk,
@@ -692,9 +699,15 @@ pub(super) fn pfkeyv2_update<'a>(
             return Err(Errno::EEXIST);
         }
 
+        let established = n.tdb_established;
         import_sa(net, &tdb, request, None);
         for which in LIFETIMES {
             import_lifetime(net, &tdb, request, which);
+        }
+        // A current lifetime of 0 does not say when the SA was established: it is as it was.
+        let n = tdb.n.get_mut(net);
+        if n.tdb_established == 0 {
+            n.tdb_established = established;
         }
         import_udpencap(net, &tdb, request);
         import_tag(net, &tdb, request);
@@ -845,7 +858,7 @@ pub(super) fn pfkeyv2_dump<G: ProcGlue>(
 }
 
 /// `SADB_X_GRPSPIS`: bundles two SAs, the second to be applied after the first on output. The
-/// second is looked up in the message's second routing domain, when it names them. `ESRCH`
+/// second is looked up in the domain of the message's second table, when it names them. `ESRCH`
 /// without either, or when the first comes after the second already.
 pub(super) fn pfkeyv2_grpspis(request: &Headers<'_>, rdomain: u32) -> Result<(), Errno> {
     let Some(satype2) = request.protocol(ProtocolSlot::Satype2) else {
@@ -853,7 +866,7 @@ pub(super) fn pfkeyv2_grpspis(request: &Headers<'_>, rdomain: u32) -> Result<(),
     };
     let rdomain2 = request
         .rdomain()
-        .map_or(rdomain, |r| r.sadb_x_rdomain_dom2.into());
+        .map_or(rdomain, |r| rtable_l2(r.sadb_x_rdomain_dom2.into()));
     let second = (SaSlot::Sa2, AddrSlot::Dst2, satype2.sadb_protocol_proto);
     net_locked(|net| {
         // Both are on the tables until this hold of the net lock ends, as `tdb_bundle` asks.
@@ -918,8 +931,10 @@ pub fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
     let expire = Reply::of(&out.finish(&msg));
 
     pfkeyv2_sendmessage(&expire, &Mode::<G>::Broadcast, tdb.tdb_rdomain)?;
-    if tdb.tdb_rdomain != n.tdb_rdomain_post {
-        pfkeyv2_sendmessage(&expire, &Mode::<G>::Broadcast, n.tdb_rdomain_post)?;
+    // The sockets are of a domain, and the packets may go on in a table that is none.
+    let post = rtable_l2(n.tdb_rdomain_post);
+    if tdb.tdb_rdomain != post {
+        pfkeyv2_sendmessage(&expire, &Mode::<G>::Broadcast, post)?;
     }
     Ok(())
 }
@@ -981,6 +996,7 @@ pub(crate) mod tests {
         SadbIdent, SadbKey, SadbLifetime, SadbProtocol, SadbSpirange, SadbXCounter, SadbXIface,
         SadbXRdomain, SadbXReplay, SadbXTag, SadbXTap, SadbXUdpencap,
     };
+    use sysdefs::net::socket::AF_INET;
     use sysdefs::netinet::ip_ipsp::{
         SENT_IP4, TDBF_SOFT_BYTES, TDBF_SOFT_FIRSTUSE, TDBF_TIMER, TDBF_TUNNELING, TdbCounters,
     };
@@ -995,11 +1011,13 @@ pub(crate) mod tests {
     use crate::net::pf::tag::{pf_tag_unref, pf_tagname2tag};
     use crate::net::socket::soclose;
     use crate::net::unix::tests::{G, So, send};
+    use crate::netinet::ip_esp::testxform::chain;
     use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet::ip_ipsp::{
         SaKey, TDB_POOL, gettdbbydst, gettdbbysrc, gettdbbysrcdst, tdb_arm_firstuse, tdb_set_tag,
         tdb_test_reset, tdbstat_add,
     };
+    use crate::netinet::ipsec_input::ipsec_common_input;
     use crate::testutil::{crypto_serial, fail_pages, user_bytes};
     use crate::time::clock::{TICKS, Timespec, ticks};
     use crate::time::tc;
@@ -1442,6 +1460,11 @@ pub(crate) mod tests {
         // The second SA in the message's second domain.
         p.echoed(rdomain(group((ESP, 0x1000), (1, 0x1002)), 0, 1));
         assert_eq!(next(&esp), Some(core::ptr::from_ref(&*far)));
+        // Named by a table of that domain which is none (docs/OPENBSD_BUGS.md row 966).
+        p.echoed(group((ESP, 0x1000), (1, 0x1001)));
+        assert_eq!(next(&esp), Some(core::ptr::from_ref(&*ah)));
+        p.echoed(rdomain(group((ESP, 0x1000), (1, 0x1002)), 0, 3));
+        assert_eq!(next(&esp), Some(core::ptr::from_ref(&*far)));
 
         drop((esp, ah, far));
         empty(0);
@@ -1702,6 +1725,115 @@ pub(crate) mod tests {
         assert_eq!(TDB_POOL.nout(), out);
         tdb_test_reset();
         p.done();
+    }
+
+    /// The SA of a message that names a routing table which is no domain of its own is of the
+    /// domain the table belongs to (docs/OPENBSD_BUGS.md row 966). It is iked's case, run in
+    /// such a table: its `SADB_GETSPI`, which names none, is of its socket's domain; the
+    /// `SADB_UPDATE` that names its own table finds the SPI reserved there, and a packet of the
+    /// table, or of the domain, finds the SA. Table 3 is of domain 1; there is no table 2.
+    #[test]
+    fn an_sa_is_of_the_domain_that_the_table_named_belongs_to() {
+        let p = Proc::new();
+        let _crypto = software_crypto();
+        let out = TDB_POOL.nout();
+        let iked = p.f.open(3);
+        let ends = [&sin(A)[..], &sin(B)[..]];
+        let one = SadbSpirange {
+            sadb_spirange_min: 0x1000,
+            sadb_spirange_max: 0x1000,
+            ..SadbSpirange::default()
+        };
+        let b = addr(p.msg(SADB_GETSPI, ESP), SADB_EXT_ADDRESS_SRC, A);
+        let b = addr(b, SADB_EXT_ADDRESS_DST, B).ext(SADB_EXT_SPIRANGE, &one, &[]);
+        let ask = |b: Builder| {
+            let m = b.build();
+            assert_eq!(send(p.f.p, &iked, &m, 0), Ok(m.len()));
+            let mut got = drain(&p.f, &iked);
+            assert_eq!(got.len(), 1);
+            // `sadb_msg_errno`.
+            assert_eq!(got.remove(0)[2], 0);
+        };
+        ask(b);
+        assert_eq!((spis(0), spis(1), spis(3)), (vec![], vec![0x1000], vec![]));
+        let update = |b: Builder| b.msg(|m| m.sadb_msg_type = SADB_UPDATE);
+        // Its packets go on in domain 0, where the policy's traffic is.
+        ask(rdomain(update(esp(&p, 0x1000, ends, 0)), 3, 0));
+        let tdb = found(1, ESP, 0x1000, B).expect("the SA");
+        assert!(!tdb.has_flags(TDBF_INVALID));
+        let domains = || {
+            (
+                tdb.tdb_rdomain,
+                net_locked(|net| tdb.n.get(net).tdb_rdomain_post),
+            )
+        };
+        assert_eq!(domains(), (1, 0));
+        // An SA added by the table and one by the domain are the same.
+        for table in [1, 3] {
+            let b = rdomain(esp(&p, 0x1000, ends, 0), table, 0);
+            p.answered(b, p.answer(SADB_ADD, E_EXIST, ESP, &[]));
+        }
+
+        // A packet too short for its transform, which drops it once the SA was found.
+        let received = || tdb.counter(TdbCounters::TdbIpackets);
+        let mut packet = [0u8; 36];
+        (packet[0], packet[3], packet[9]) = (0x45, 36, 50);
+        packet[12..16].copy_from_slice(&A.to_be_bytes());
+        packet[16..20].copy_from_slice(&B.to_be_bytes());
+        packet[20..24].copy_from_slice(&0x1000u32.to_be_bytes());
+        for (table, hit) in [(3, 1), (1, 1), (0, 0)] {
+            let m = chain(&[&packet]);
+            m.m_pkthdr().ph_rtableid.set(table);
+            let before = received();
+            let lock = NETLOCK.read();
+            let net = NetHeld::of(&lock).expect("the net lock's witness");
+            let (af, esp) = (
+                i32::from(AF_INET),
+                i32::from(tdb.n.get(&net.reader()).tdb_sproto),
+            );
+            let mut m = Some(m);
+            ipsec_common_input(&mut m, 20, 9, af, esp, false, &net);
+            drop(lock);
+            assert!(m.is_none());
+            assert_eq!(received() - before, hit, "{table}");
+        }
+
+        // The answers to a request by either say the SA's own domain, 1. A request by the
+        // sender's domain, 0, does not find it.
+        let by = |table: u16| {
+            let b = sa(p.msg(SADB_DELETE, ESP), SADB_EXT_SA, 0x1000);
+            rdomain(addr(b, SADB_EXT_ADDRESS_DST, B), table, 0)
+        };
+        p.answered(by(0), p.answer(SADB_DELETE, E_SRCH, ESP, &[]));
+        for table in [1, 3] {
+            let m = by(table).msg(|m| m.sadb_msg_type = SADB_GET).build();
+            assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+            let got = drain(&p.f, &p.so).remove(0);
+            let said = ext(37, &[&1u16.to_ne_bytes(), &0u16.to_ne_bytes()]);
+            assert!(got.windows(8).any(|w| w == said), "{table}");
+        }
+        p.echoed(by(3));
+        assert!(spis(1).is_empty());
+        drop(tdb);
+        assert_eq!(TDB_POOL.nout(), out);
+
+        // A second table that is no domain is kept as it is: the packets are routed by it. One
+        // that does not exist, first or second, is refused.
+        p.stripped(rdomain(esp(&p, 0x1000, ends, 0), 1, 3), &KEYS);
+        let tdb = found(1, ESP, 0x1000, B).expect("the SA");
+        assert_eq!(net_locked(|net| tdb.n.get(net).tdb_rdomain_post), 3);
+        drop(tdb);
+        empty(1);
+        for (first, second) in [(2, 0), (0, 2)] {
+            p.refused(
+                rdomain(esp(&p, 0x1000, ends, 0), first, second),
+                Errno::EINVAL,
+            );
+        }
+        assert_eq!(TDB_POOL.nout(), out);
+        drain(&p.f, &iked);
+        let Proc { f, so } = p;
+        f.done(vec![so, iked]);
     }
 
     /// The keys of [`esp`].
@@ -1981,18 +2113,21 @@ pub(crate) mod tests {
             ),
         ] {
             for larval in [false, true] {
-                let mut b = add(&p, TCP, 0x1000);
+                let mut ty = SADB_ADD;
                 if larval {
                     net_locked(|net| reserve_spi(net, 0, 0x1000, 0x1000, &su(A), &su(B), 6))
                         .expect("a reserved SPI");
-                    b = update(&p, TCP, 0x1000);
+                    ty = SADB_UPDATE;
                 }
+                // The extensions in the order of their types, as the answer has them.
+                let mut b = sa(p.msg(ty, TCP), SADB_EXT_SA, 0x1000);
                 if let Some(c) = current {
                     let [e, f] = c.map(i64::cast_unsigned);
                     b = lifetime(b, SADB_EXT_LIFETIME_CURRENT, [0, 0, e, f]);
                 }
                 let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 0, 600, 90]);
                 let b = lifetime(b, SADB_EXT_LIFETIME_SOFT, [0, 0, 300, 40]);
+                let b = addr(addr(b, SADB_EXT_ADDRESS_SRC, A), SADB_EXT_ADDRESS_DST, B);
                 p.stripped(key(b, SADB_EXT_KEY_AUTH, b"secret"), &KEYS);
                 let tdb = found(0, TCP, 0x1000, B).expect("the new SA");
                 let got = testipsec::timeouts(&tdb).map(left);
@@ -2055,7 +2190,10 @@ pub(crate) mod tests {
         p.echoed(update(&p, ESP, 0x1000));
         assert_eq!(first(), (Some(50), Some(20)));
 
-        // The two that count from the establishment, a hundred seconds ago.
+        // The two that count from the establishment: whole when the SA has none, 0.
+        bound([600, 0], [300, 0]);
+        assert_eq!(now(), (Some(600), Some(300)));
+        // A hundred seconds ago.
         net_locked(|net| tdb.n.get_mut(net).tdb_established = NOW);
         tc::tc_setrealtimeclock(&Timespec::new(NOW + 100, 0));
         bound([600, 0], [300, 0]);
@@ -2068,14 +2206,13 @@ pub(crate) mod tests {
         assert_eq!(now(), (Some(490), Some(190)));
         TICKS.fetch_sub(1000, Ordering::Relaxed);
         // The hard one alone: the soft one runs on.
-        let hard = |secs: u64| {
-            lifetime(
-                update(&p, ESP, 0x1000),
-                SADB_EXT_LIFETIME_HARD,
-                [0, 0, secs, 0],
-            )
+        let with = |t: u16, addtime: u64, usetime: u64| {
+            let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
+            let b = lifetime(b, t, [0, 0, addtime, usetime]);
+            let b = addr(b, SADB_EXT_ADDRESS_SRC, A);
+            p.echoed(addr(b, SADB_EXT_ADDRESS_DST, B));
         };
-        p.echoed(hard(1100));
+        with(SADB_EXT_LIFETIME_HARD, 1100, 0);
         assert_eq!(now(), (Some(1000), Some(200)));
         // A lifetime past already runs out at the next tick, by its own handler.
         bound([100, 0], [50, 0]);
@@ -2085,12 +2222,7 @@ pub(crate) mod tests {
         bound([600, 90], [300, 80]);
         let since = |established: i64, first: i64| {
             let was = [established, first].map(i64::cast_unsigned);
-            let b = lifetime(
-                update(&p, ESP, 0x1000),
-                SADB_EXT_LIFETIME_CURRENT,
-                [0, 0, was[0], was[1]],
-            );
-            p.echoed(b);
+            with(SADB_EXT_LIFETIME_CURRENT, was[0], was[1]);
         };
         since(NOW + 60, NOW + 70);
         assert_eq!(now(), (Some(560), Some(260)));
@@ -2098,6 +2230,11 @@ pub(crate) mod tests {
         since(NOW + 80, 0);
         assert_eq!(now(), (Some(580), Some(280)));
         assert_eq!(first(), (Some(60), Some(50)), "as they were armed");
+        // One that says neither, 0, leaves the establishment as it was.
+        since(0, 0);
+        assert_eq!(now(), (Some(580), Some(280)));
+        let established = net_locked(|net| tdb.n.get(net).tdb_established);
+        assert_eq!(established, NOW + 80);
 
         drop(tdb);
         empty(0);
@@ -2757,6 +2894,18 @@ pub(crate) mod tests {
             assert_eq!(drain(&p.f, &p.so), vec![want.clone()]);
             assert_eq!(drain(&p.f, &far), vec![want]);
         }
+
+        // The packets go on in table 3, which is none of its own but domain 1's: its sockets
+        // are told (docs/OPENBSD_BUGS.md row 966), once when that is the SA's domain too.
+        for domain in [0, 1] {
+            let tdb = put_sa(domain, TCP, 0x1002, B);
+            net_locked(|net| tdb.n.get_mut(net).tdb_rdomain_post = 3);
+            assert_eq!(expire(&tdb, SADB_EXT_LIFETIME_HARD), Ok(()));
+            seq += 1;
+            assert_eq!(drain(&p.f, &p.so).len(), usize::from(domain == 0));
+            assert_eq!(drain(&p.f, &far).len(), 1, "{domain}");
+        }
+        empty(1);
 
         // An SA whose packets stay in its domain is told there alone.
         let near = put_sa(0, TCP, 0x1001, B);

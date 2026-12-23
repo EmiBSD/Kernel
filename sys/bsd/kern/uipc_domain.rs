@@ -64,8 +64,9 @@
 //!   `inet6domain` (the kernel's `InetDomain` and `Inet6Domain`, their tables `inetsw[]` and
 //!   `inet6sw[]` assembled here of the kernel's entries), `unixdomain` and `routedomain` (the kernel's), with `pfkeydomain`
 //!   (the kernel's, `IPSEC`) first and `inet6domain` (`INET6`: the `inet6` feature) before
-//!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW`
-//!   goes to `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
+//!   `inetdomain`. `MPLS` and `NAF_FRAME` are not configured; their entries are comments, and so
+//!   are the `PIPEX` branches of `net_sysctl`. `NPFLOW` is configured: `PF_PFLOW` goes to
+//!   `pflow_sysctl`; so is `NBPFILTER`: `PF_BPF` goes to `bpf_sysctl`.
 //! - `pffinddomain`, `pffindtype`, `pffindproto` and `pfctlinput` are the kernel's
 //!   (`kernel::net::domain`, over its `domains[]`; `bsd`'s finders over its own tables went
 //!   with their last caller, `bsd`'s `ip6_init`, at N6.5d).

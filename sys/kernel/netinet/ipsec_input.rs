@@ -245,7 +245,8 @@ pub static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
 /// \[a\] `ipcomp_enable`: IPComp allowed, not by default (`net.inet.ipcomp.enable`).
 pub static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
 
-/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds (`net.inet.ip.ipsec-invalid-life`).
+/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds
+/// (`net.inet.ip.ipsec-invalid-life`).
 pub static IPSEC_KEEP_INVALID: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
 
 /// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
@@ -3397,10 +3398,18 @@ mod tests {
 
     #[test]
     fn a_packet_of_the_wire_reaches_what_it_carries() {
+        use sysdefs::netinet6::in6_var::IN6_IFF_TENTATIVE;
+
         for af in FAMILIES {
             let _g = setup();
             testsw6::install();
             let (ifp, _) = wire(1500);
+            // Duplicate address detection has found it unique: until then it takes nothing.
+            let ifa = crate::netinet6::in6::tests::withaddr(ifp, &a6("2001:db8::1"));
+            let ifa = ifa.expect("our address");
+            let ia6 = crate::netinet6::in6_var::ifatoia6(&ifa);
+            ia6.ia6_flags.set(ia6.ia6_flags.get() & !IN6_IFF_TENTATIVE);
+            drop(ifa);
             enc(0);
             let tdb = sa_in(af, ESP, 0x77, |_| {});
             let (b, skip, protoff) = sealed(af, None, &[], (ESP, 0x77, UDP), &[0; 16]);

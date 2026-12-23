@@ -1232,8 +1232,8 @@ impl Default for Ifaddr {
 /// [`LinkedIfa`]; `enc_clone_destroy` frees the softc only after its own release was the
 /// last (`panic(9)` otherwise), so no handle outlives it. Its `ifa_addr` is its
 /// interface's link-level name, as the C's points at `if_sadl`; it has no other address.
-/// Never on an interface's list (enc(4)'s is not, if_enc.c:103-106). Valid all zero: every member is
-/// a `hal` link, a count or an atomic.
+/// Never on an interface's list (enc(4)'s is not, if_enc.c:103-106). Valid all zero: every
+/// member is a `hal` link, a count or an atomic.
 pub struct IfaddrLinked {
     /// The generic part.
     pub ifa: Ifaddr,

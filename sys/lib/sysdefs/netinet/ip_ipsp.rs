@@ -122,18 +122,20 @@
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
 //! - N8.6a: [`SockaddrUnion`] (with `SIZEOF_SOCKADDR_IN6`), [`SockaddrEncap`] (with
 //!   `SENT_LEN`, its offsets and the `sen_*` accessor macros), `SENT_IP4`, `SENT_IP6`,
-//!   `IPSP_DIRECTION_*` and the six policy types moved here from `bsd`'s file. The union's `sa`, `sin` and `sin6` views, which LZ read and wrote with unaligned
-//!   pointer copies (`unsafe`), are assembled and taken apart field by field from the bytes at
-//!   the C offsets (no `unsafe`; the offsets are checked below against the structures').
-//!   LZ's `copy_from_sa`, an `unsafe fn` copying a socket address from a raw pointer, had no
-//!   caller and is gone (`lineage.toml`); its safe equivalent is a slice copy into
-//!   [`SockaddrUnion::as_bytes_mut`]. LZ's writable raw-pointer view, `as_sockaddr_mut_ptr`,
-//!   had no caller either and is gone (`lineage.toml`). The read-only one,
-//!   `as_sockaddr_ptr`, went with its last caller, `bsd`'s IPsec output (N8.7).
-//! - N8.6b1: the header's remaining plain constants moved here from `bsd`'s file: the authenticator lengths, the reserved SPIs and CPIs, the sysctl
-//!   defaults and names, `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the
-//!   anti-replay window's sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No
-//!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
+//!   `IPSP_DIRECTION_*` and the six policy types moved here from `bsd`'s file. The union's `sa`,
+//!   `sin` and `sin6` views, which LZ read and wrote with unaligned pointer copies (`unsafe`),
+//!   are assembled and taken apart field by field from the bytes at the C offsets (no `unsafe`;
+//!   the offsets are checked below against the structures'). LZ's `copy_from_sa`, an `unsafe fn`
+//!   copying a socket address from a raw pointer, had no caller and is gone (`lineage.toml`);
+//!   its safe equivalent is a slice copy into [`SockaddrUnion::as_bytes_mut`]. LZ's writable
+//!   raw-pointer view, `as_sockaddr_mut_ptr`, had no caller either and is gone (`lineage.toml`).
+//!   The read-only one, `as_sockaddr_ptr`, went with its last caller, `bsd`'s IPsec output
+//!   (N8.7).
+//! - N8.6b1: the header's remaining plain constants moved here from `bsd`'s file: the
+//!   authenticator lengths, the reserved SPIs and CPIs, the sysctl defaults and names,
+//!   `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the anti-replay window's
+//!   sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No name or value changed but
+//!   `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
 //! - N8.6c2c: [`TdbIdent`], the data of an `IPSEC_IN_DONE` or `IPSEC_OUT_DONE` packet tag, for
 //!   the kernel's IPsec input and output. LZ's three methods, two of them raw pointer copies
 //!   (`unsafe`), went with `bsd`'s own copy at N8.7: a tag's bytes are read and

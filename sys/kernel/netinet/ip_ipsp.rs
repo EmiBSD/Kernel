@@ -2251,11 +2251,14 @@ pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
 ///
 /// `given` names those the message brought (`TDBF_TIMER`, `TDBF_SOFT_TIMER`, `TDBF_FIRSTUSE`,
 /// `TDBF_SOFT_FIRSTUSE`): another one runs on as it was armed, whatever was done to the clock
-/// since.
+/// since. An SA whose establishment is 0 was never told when it was, and has them whole.
 ///
 /// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
 pub fn tdb_update_timeouts(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
-    let old = seconds_since(tdb.n.get(net).tdb_established);
+    let old = match tdb.n.get(net).tdb_established {
+        0 => 0,
+        then => seconds_since(then),
+    };
     tdb_addtimeouts_established(net, tdb, given, old);
     tdb_firstuse_was(net, tdb, given);
 }
@@ -3286,13 +3289,14 @@ mod tests {
             let t = put(net, 0x1000, A, B, IPPROTO_ESP);
             let r = |net: &mut NetWriter<'_>, s, t| reserve_spi(net, 0, s, t, &su(A), &su(B), ESP);
             assert_eq!(r(net, 0x1000, 0x1000), Err(Errno::EEXIST));
-            // A range of two holds the lower one only: `arc4random_uniform(tspi - sspi)`.
+            assert_eq!(TDB_POOL.nout(), nout + 1, "the refused one was given back");
+            // The upper one of a range of two is free, and tried (docs/OPENBSD_BUGS.md row
+            // 879); then the range is full.
+            let upper = htonl(0x1001);
+            assert_eq!(r(net, 0x1000, 0x1001), Ok(upper));
             assert_eq!(r(net, 0x1000, 0x1001), Err(Errno::EEXIST));
-            assert_eq!(
-                TDB_POOL.nout(),
-                nout + 1,
-                "the refused ones were given back"
-            );
+            tdb_delete(net, &gettdb(net, 0, upper, &su(B), ESP).expect("the SA"));
+            assert_eq!(TDB_POOL.nout(), nout + 1);
             // Without an embryonic life no timer.
             let old = IPSEC_KEEP_INVALID.swap(0, Ordering::Relaxed);
             let spi = r(net, 0x2000, 0x2fff).unwrap();
