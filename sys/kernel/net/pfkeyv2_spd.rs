@@ -173,9 +173,11 @@
 //! as it was: the C, which has written a part of it by then, deletes it, and the flow's traffic
 //! goes in the clear (docs/OPENBSD_BUGS.md row 912, decision 69).
 //!
-//! As in the C, a `SADB_X_ADDFLOW` for TCP signatures whose addresses are of family 0 taken for the flow of
-//! every packet of its routing domain, in and out, that no other flow matches; while that one is
-//! there, no dump of the flows gets to its end (row 913).
+//! A request for TCP signatures whose flow has addresses of family 0, which the parser lets through
+//! in any message about them, is refused with `EINVAL`. The C has no case for that family: it
+//! makes the flow of every packet of the routing domain, in and out, that no other flow matches,
+//! and no dump of the flows gets to its end while it is there (docs/OPENBSD_BUGS.md row 913,
+//! decision 69).
 //!
 //! ## Redesign
 //! - The arm that `SADB_X_ADDFLOW` and `SADB_X_DELFLOW` share in `pfkeyv2_dosend`'s `switch` is
@@ -318,8 +320,9 @@ fn answer_masked<'a>(
 /// names, in the routing domain `rdomain`, made, changed to what the request says, or deleted.
 /// A static policy is changed or deleted only by a request that says it is about one; to
 /// another the answer is that all went well, and nothing is done. `ESRCH` when there is no such
-/// flow to delete, `EINVAL` for a direction or a type of flow there is none of, `ENOBUFS` for
-/// identities that cannot be had, `ENOMEM` without memory for a new policy.
+/// flow to delete, `EINVAL` for a direction or a type of flow there is none of and for addresses
+/// of no family, `ENOBUFS` for identities that cannot be had, `ENOMEM` without memory for a new
+/// policy.
 pub(super) fn pfkeyv2_flow<'a>(
     request: &Headers<'a>,
     rdomain: u32,
@@ -346,6 +349,11 @@ pub(super) fn pfkeyv2_flow<'a>(
         let satype = reply.msg.sadb_msg_satype;
 
         let flow = import_flow(request)?.ok_or(Errno::EINVAL)?;
+        // An SA for TCP signatures may do without a flow, whose addresses are of family 0 then;
+        // a policy is of one.
+        if !matches!(flow.flow.sen_type(), SENT_IP4 | SENT_IP6) {
+            return Err(Errno::EINVAL);
+        }
         answer_masked(request, &flow, reply, freeme)?;
 
         // Determine whether the exact same SPD entry already exists.
@@ -687,7 +695,6 @@ mod tests {
 
     use super::super::pfkeyv2::pfkeyv2_sysctl;
     use super::super::pfkeyv2::tests::{drain, header};
-    use super::super::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::super::pfkeyv2_sa::tests::{
         A, B, E_SRCH, ESP, Proc, TCP, UDUMP, addr, addr_ext, empty, ext, put_sa, rdomain, sin, spis,
@@ -697,7 +704,7 @@ mod tests {
     use crate::net::if_::tests::as_user;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
-    use crate::netinet::ip_spd::{ipsp_acquire_sa, spd_table_get};
+    use crate::netinet::ip_spd::ipsp_acquire_sa;
     use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
     const IN: u8 = IPSP_DIRECTION_IN;
@@ -1030,13 +1037,11 @@ mod tests {
         p.done();
     }
 
-    /// The parser lets an address of family 0 through in a message about TCP signatures, and
-    /// `import_flow` has no case for it: the flow and its mask are zeros, which is the database's
-    /// default entry (docs/OPENBSD_BUGS.md row 913, kept as the C).
+    /// The parser lets an address of family 0 through in a message about TCP signatures; a flow
+    /// of that family is none (docs/OPENBSD_BUGS.md row 913), and the other addresses may be.
     #[test]
-    fn a_flow_without_a_family_is_every_packet_s() {
+    fn a_flow_without_a_family_is_refused() {
         let p = Proc::new();
-        let pid = p.f.p.process().ps_pid;
         let other = Ask::v4(IN, 16);
         p.echoed(other.add(&p));
         let none = Ask {
@@ -1045,46 +1050,26 @@ mod tests {
             mask: vec![0; 16],
             ..Ask::v4(OUT, 16)
         };
-        // For any other type of SA the parser refuses the family.
-        p.refused(none.add(&p), Errno::EINVAL);
-        let tcp = |ftype: u8, ty: u8| none.of_type(ftype).on(p.msg(ty, TCP));
-        p.echoed(tcp(USE, SADB_X_ADDFLOW));
-        p.echoed(tcp(REQUIRE, SADB_X_ADDFLOW));
-
-        // Both ways and both families, though the request said out.
-        let found = |ask: &Ask| {
-            let m = ask.add(&p).build();
-            let request = pfkeyv2_parsemessage(&m, pid).expect("a request");
-            let flow = import_flow(&request).expect("a flow").expect("a flow").flow;
-            net_locked(|net| {
-                let ipo = spd_table_get(net, 0)?.matches(flow.as_bytes())?;
-                Some((ipo.ipo_addr.sen_type(), ipo.n.get(net).ipo_type))
-            })
-        };
-        let default = Some((0, IPSP_IPSEC_REQUIRE));
-        for ask in [
-            Ask::v4(OUT, 16),
-            Ask {
-                src: sin(0x0a09_0000),
-                ..Ask::v4(IN, 16)
-            },
-            Ask::v6(OUT, 6),
-            Ask::v6(IN, 6),
-        ] {
-            assert_eq!(found(&ask), default);
+        for satype in [ESP, TCP] {
+            for ty in [SADB_X_ADDFLOW, SADB_X_DELFLOW] {
+                p.refused(none.on(p.msg(ty, satype)), Errno::EINVAL);
+            }
         }
-        // What has a flow of its own keeps it.
-        assert_eq!(found(&other), Some((SENT_IP4, IPSP_IPSEC_USE)));
-
-        // No message tells of it, so no dump of the flows gets to its end.
-        assert_eq!(sysctl(&[SPD], None).0, Err(Errno::EINVAL));
-        assert_eq!(sysctl(&[SPD], Some(4096)).0, Err(Errno::EINVAL));
-
-        p.echoed(tcp(USE, SADB_X_DELFLOW));
-        assert_eq!(found(&Ask::v4(OUT, 16)), None);
-        assert_eq!(sysctl(&[SPD], None).0, Ok(()));
         assert_eq!(policies(0), [Policy::of(&other, 16)]);
+        assert_eq!(sysctl(&[SPD], None).0, Ok(()));
         p.echoed(other.del(&p));
+
+        // A flow for TCP signatures of a known family, its gateway of none.
+        let ask = Ask::v4(OUT, 16);
+        let nowhere = |b: Builder, t: u16| b.ext(t, &SadbAddress::default(), &[0; 16]);
+        let b = nowhere(p.msg(SADB_X_ADDFLOW, TCP), SADB_EXT_ADDRESS_SRC);
+        p.echoed(ask.on(nowhere(b, SADB_EXT_ADDRESS_DST)));
+        let want = Policy {
+            sproto: 6,
+            ..Policy::of(&ask, 16)
+        };
+        assert_eq!(policies(0), [want]);
+        p.echoed(ask.on(p.msg(SADB_X_DELFLOW, TCP)));
         p.done();
     }
 

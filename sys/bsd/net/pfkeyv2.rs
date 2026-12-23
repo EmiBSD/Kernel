@@ -4870,7 +4870,7 @@ mod tests {
         }
 
         /// The rows that [`mended`] tells.
-        const MENDED: [u16; 2] = [911, 912];
+        const MENDED: [u16; 3] = [911, 912, 913];
 
         /// The policies and the acquires the kernel's pools lend.
         fn flows_out() -> (u64, u64) {
@@ -5147,13 +5147,17 @@ mod tests {
         /// The row of OPENBSD_BUGS that `h`, written on socket `i`, meets among the ones of the
         /// flows that decision 69 mends in the kernel and not here; the flows are the same on
         /// both sides before it. A static request that changes a flow leaves it static there
-        /// (911); a wrong one leaves it as it was (912).
+        /// (911); a wrong one leaves it as it was (912); one of no address family is refused
+        /// (913).
         fn mended(i: usize, h: &parser::Headers<'_>) -> Option<u16> {
             let ftype = h.protocol(parser::ProtocolSlot::FlowType)?;
             if !(1..=2).contains(&ftype.sadb_protocol_direction) {
                 return None;
             }
             let flow = native_convert::import_flow(h).ok()??;
+            if flow.flow.sen_type() == 0 {
+                return Some(913);
+            }
             if h.msg().sadb_msg_type != SADB_X_ADDFLOW {
                 return None;
             }
@@ -5441,6 +5445,8 @@ mod tests {
             v6: bool,
             net: u8,
             len: usize,
+            /// Its addresses are of family 0.
+            none: bool,
         }
 
         impl AFlow {
@@ -5455,11 +5461,15 @@ mod tests {
                     v6: false,
                     net: 0,
                     len,
+                    none: false,
                 }
             }
 
             /// The extension's socket address for the network `side`, 0 for its mask.
             fn sockaddr(&self, side: u8) -> Vec<u8> {
+                if self.none {
+                    return vec![0; 16];
+                }
                 let mut a = [0; 16];
                 if side == 0 {
                     a[..self.len].fill(0xff);
@@ -5536,6 +5546,7 @@ mod tests {
                 v6,
                 net,
                 len: usize::from(net) + if v6 { 6 } else { 2 },
+                none: satype == TCP && r.one_in(4),
             };
             let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
             for t in [SADB_EXT_ADDRESS_SRC, SADB_EXT_ADDRESS_DST] {
@@ -5943,6 +5954,35 @@ mod tests {
                 let end = p.apart(&about(SADB_X_DELFLOW, flow));
                 assert_eq!(end, [Ok(Errno::ESRCH as i32), Ok(0)]);
             }
+            p.close();
+            teardown();
+        }
+
+        /// A flow for TCP signatures whose addresses are of no family: this side has one of every
+        /// packet, which no dump of the flows can tell, and the kernel refuses it
+        /// (OPENBSD_BUGS row 913).
+        #[test]
+        fn a_flow_of_no_family() {
+            let _g = both();
+            let p = Pair::open();
+            let none = AFlow {
+                none: true,
+                ..AFlow::of(2)
+            };
+            let ask = |ty: u8| p.apart(&none.on(Builder::new(ty, TCP, PID)).build());
+            let size = |side: usize| dump(side, &[NET_KEY_SPD_DUMP], None);
+            assert_eq!(ask(SADB_X_ADDFLOW), [Ok(0), Err(Errno::EINVAL)]);
+            assert_eq!(size(0).0, Err(Errno::EINVAL));
+            assert_eq!(size(1), (Ok(()), 0));
+            assert_eq!(ask(SADB_X_DELFLOW), [Ok(0), Err(Errno::EINVAL)]);
+            assert_eq!(size(0), (Ok(()), 0));
+            let gone = Errno::ESRCH as i32;
+            assert_eq!(ask(SADB_X_DELFLOW), [Ok(gone), Err(Errno::EINVAL)]);
+            // For any other type of SA the parser refuses the family, on both sides.
+            assert_eq!(
+                p.apart(&about(SADB_X_ADDFLOW, none)),
+                [Err(Errno::EINVAL); 2]
+            );
             p.close();
             teardown();
         }
