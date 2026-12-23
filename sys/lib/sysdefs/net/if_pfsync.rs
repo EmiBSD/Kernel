@@ -626,3 +626,33 @@ const _: () = {
     assert!(size_of::<SockaddrIn6>() == 28);
 };
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::base::reftest::defines("sys/net/if_pfsync.h");
+        let ours = crate::base::reftest::assert_defines!(defs;
+            PFSYNC_VERSION, PFSYNC_DFLTTL, PFSYNC_ACT_CLR, PFSYNC_ACT_OINS, PFSYNC_ACT_INS_ACK,
+            PFSYNC_ACT_OUPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ, PFSYNC_ACT_DEL,
+            PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS_F, PFSYNC_ACT_DEL_F, PFSYNC_ACT_BUS, PFSYNC_ACT_OTDB,
+            PFSYNC_ACT_EOF, PFSYNC_ACT_INS, PFSYNC_ACT_UPD, PFSYNC_ACT_TDB, PFSYNC_ACT_MAX,
+            PFSYNC_BUS_START, PFSYNC_BUS_END, PFSYNCCTL_STATS, PFSYNCCTL_MAXID,
+        );
+        // The names tables and the header's length are no integers in the C. `PFSYNC_S_*` and
+        // `PFSYNC_SI_*` are the kernel's (`net::if_pfsync`, `net::pf::export`), whose tests
+        // check them.
+        let elsewhere: std::vec::Vec<&str> = defs
+            .keys()
+            .map(|name| name.as_str())
+            .filter(|name| name.starts_with("PFSYNC_S_") || name.starts_with("PFSYNC_SI_"))
+            .chain(["PFSYNC_ACTIONS", "PFSYNC_HDRLEN", "PFSYNCCTL_NAMES"])
+            .collect();
+        crate::base::reftest::assert_complete(&defs, "PFSYNC", &[&ours[..], &elsewhere].concat());
+    }
+}
+/* </TESTS> */

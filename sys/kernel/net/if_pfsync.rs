@@ -5915,5 +5915,16 @@ pub(crate) mod tests {
         assert_eq!(c, [0, 10, 15]);
         assert_eq!(PFSYNC_MINPKT, 40);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_queues_numbers_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/net/if_pfsync.h");
+        let ours = crate::reftest::assert_defines!(defs;
+            PFSYNC_S_IACK, PFSYNC_S_UPD_C, PFSYNC_S_DEL, PFSYNC_S_INS, PFSYNC_S_UPD,
+            PFSYNC_S_COUNT, PFSYNC_S_NONE, PFSYNC_S_SYNC, PFSYNC_S_PFSYNC, PFSYNC_S_DEAD,
+        );
+        crate::reftest::assert_complete(&defs, "PFSYNC_S_", &ours);
+    }
 }
 /* </TESTS> */

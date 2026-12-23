@@ -567,5 +567,45 @@ mod tests {
         assert!(STREAM.usrreqs().is_none());
         assert_eq!((DGRAM.ty(), RAW.ty(), STREAM.protocol()), (2, 3, 6));
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/sys/protosw.h");
+        let pr = crate::reftest::assert_defines!(defs;
+            PR_SLOWHZ, PR_FASTHZ, PR_ATOMIC, PR_ADDR, PR_CONNREQUIRED, PR_WANTRCVD, PR_RIGHTS,
+            PR_ABRTACPTDIS, PR_SPLICE, PR_MPINPUT, PR_MPSYSCTL,
+        );
+        crate::reftest::assert_complete(&defs, "PR_", &pr);
+        // Requests and commands of the C that no protocol of the kernel has: none is defined
+        // here. `PRC_IS_REDIRECT` is a macro with an argument, `prc_is_redirect`.
+        let pru = crate::reftest::assert_defines!(defs;
+            PRU_ATTACH, PRU_DETACH, PRU_BIND, PRU_LISTEN, PRU_CONNECT, PRU_ACCEPT, PRU_DISCONNECT,
+            PRU_SHUTDOWN, PRU_RCVD, PRU_SEND, PRU_ABORT, PRU_CONTROL, PRU_SENSE, PRU_RCVOOB,
+            PRU_SENDOOB, PRU_SOCKADDR, PRU_PEERADDR,
+        );
+        let no_pru = [
+            "PRU_CONNECT2",
+            "PRU_FASTTIMO",
+            "PRU_SLOWTIMO",
+            "PRU_PROTORCV",
+            "PRU_PROTOSEND",
+            "PRU_NREQ",
+        ];
+        crate::reftest::assert_complete(&defs, "PRU_", &[&pru[..], &no_pru].concat());
+        let prc = crate::reftest::assert_defines!(defs;
+            PRC_ROUTEDEAD, PRC_MTUINC, PRC_QUENCH2, PRC_QUENCH, PRC_MSGSIZE, PRC_HOSTDEAD,
+            PRC_HOSTUNREACH, PRC_UNREACH_NET, PRC_UNREACH_HOST, PRC_UNREACH_PROTOCOL,
+            PRC_UNREACH_PORT, PRC_UNREACH_SRCFAIL, PRC_REDIRECT_NET, PRC_REDIRECT_HOST,
+            PRC_REDIRECT_TOSNET, PRC_REDIRECT_TOSHOST, PRC_TIMXCEED_INTRANS, PRC_TIMXCEED_REASS,
+            PRC_PARAMPROB, PRC_NCMDS,
+        );
+        let no_prc = ["PRC_IFDOWN", "PRC_IS_REDIRECT"];
+        crate::reftest::assert_complete(&defs, "PRC_", &[&prc[..], &no_prc].concat());
+        let prco = crate::reftest::assert_defines!(defs;
+            PRCO_GETOPT, PRCO_SETOPT,
+        );
+        crate::reftest::assert_complete(&defs, "PRCO_", &[&prco[..], &["PRCO_NCMDS"]].concat());
+    }
 }
 /* </TESTS> */
