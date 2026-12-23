@@ -2307,6 +2307,54 @@ mod whole {
         assert_eq!(made(), after);
     }
 
+    /// IPv6 rules by the source's prefix, and an echo's state: a reply comes in after its
+    /// request went out, and only the one with its identifier.
+    #[test]
+    fn ipv6_rules_by_prefix_and_the_state_of_an_echo() {
+        let n = Net::new();
+        let mut prefix = [0; 16];
+        prefix[..6].copy_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 1]);
+        let mut mask = [0; 16];
+        mask[..6].fill(0xff);
+        let quick6 = |s: Spec| {
+            s.with(|w| {
+                w.quick = 1;
+                w.af = AF_INET6;
+            })
+        };
+        load(
+            b"",
+            &[
+                quick6(way(pass(), PF_IN)).with(|w| {
+                    w.src.addr.type_ = PF_ADDR_ADDRMASK;
+                    w.src.addr.v.set_addr(&PfAddr { addr8: prefix });
+                    w.src.addr.v.set_mask(&PfAddr { addr8: mask });
+                }),
+                quick6(keep(way(pass(), PF_OUT))).with(|w| w.proto = ICMP6),
+                quick6(way(block(), PF_IN)),
+            ],
+        );
+        let echo = |t: u8, id: u8, a, b| ip(AF_INET6, ICMP6, a, b, &[t, 0, 0, 0, 0, id, 0, 1]);
+
+        let mut inside = prefix;
+        inside[15] = 5;
+        let mut outside = inside;
+        outside[5] = 2;
+        passed(n.test(PF_IN, &echo(128, 7, &inside, &US6)));
+        assert!(refused(n.test(PF_IN, &echo(128, 7, &outside, &US6))));
+
+        let reply = echo(129, 9, &HOST6, &US6);
+        assert!(refused(n.test(PF_IN, &reply)));
+        assert!(listed().is_empty());
+        passed(n.test(PF_OUT, &echo(128, 9, &US6, &HOST6)));
+        assert_eq!(listed().len(), 1);
+        passed(n.test(PF_IN, &reply));
+        assert!(refused(n.test(PF_IN, &echo(129, 8, &HOST6, &US6))));
+        let st = listed();
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].packets.each_ref().map(|c| c.get()), [1, 1]);
+    }
+
     /// `reply-to` sends a state's answers to its next hop, but not a neighbor advertisement, which
     /// goes to who asked (docs/OPENBSD_BUGS.md, 882).
     #[test]
