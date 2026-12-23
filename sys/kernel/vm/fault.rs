@@ -154,6 +154,13 @@
 //! - `uvm_swapisfull` reads the two swap counters without `uvm_swap_data_lock` (`uvm_swap`'s,
 //!   `bsd`'s until N3.5): nothing writes them while `swapctl(2)` is `sys_nosys` at the pin, as
 //!   `bsd`'s copy says. With no swap configured it answers true (0 >= 0), as the C.
+//! - A page counts one wiring for a wired entry, on the page the entry maps, however often
+//!   it faults ([`Wiring`], [`uvm_fault_pagewire`]). The C wires the page again at every
+//!   fault, and a copy-on-write leaves the old page wired, while unwiring takes one off what
+//!   is mapped: a file's page stayed wired for ever (docs/OPENBSD_BUGS.md row 1051, decision
+//!   72). While `uvm_map_pageable` is still faulting an entry in, another thread's fault on it
+//!   is an ordinary one ([`FaultMapGuard::wiring`]); and [`uvm_fault_unwire_locked`] passes a
+//!   page nobody has wired, which it meets when a page wired for I/O was replaced meanwhile.
 //!
 //! ## Redesign
 //! - LZ's `UvmFaultinfo { map: *const VmMap, entry: *const VmMapEntry, .. }` with
@@ -464,6 +471,9 @@ pub trait FaultMapGuard: Sized {
     fn copy_amap(&mut self, va: usize, waitf: i32, canchunk: bool, start: usize, end: usize);
     /// `entry->object.sub_map` of a submap entry (submaps live for ever).
     fn submap(&self, entry: &Self::Entry) -> Option<&'static Self::Map>;
+    /// Whether `uvm_map_pageable` is faulting `entry` in now: its `wired_count` says it is
+    /// wired, but its pages are being wired one by one.
+    fn wiring(&self, entry: &Self::Entry) -> bool;
     /// `entry->aref`: the amap (a handle) and the reference's page offset, if any.
     fn aref(&self, entry: &Self::Entry) -> Option<(AmapRef, i32)>;
     /// `entry->object.uvm_obj` of an object entry (`UVM_ET_ISOBJ`), a handle.
@@ -598,6 +608,7 @@ struct EntryView<O> {
     offset: Voff,
     protection: VmProt,
     advice: i32,
+    /// The entry is wired, and its pages with it (not while [`FaultMapGuard::wiring`]).
     wired: bool,
     wc: bool,
     copyonwrite: bool,
@@ -622,7 +633,7 @@ impl<O: FaultObject> EntryView<O> {
             offset: e.offset(),
             protection: e.protection(),
             advice: e.advice(),
-            wired: e.is_wired(),
+            wired: e.is_wired() && !g.wiring(e),
             wc: e.is_wc(),
             copyonwrite: e.is_copyonwrite(),
             needscopy: e.is_needscopy(),
@@ -688,6 +699,22 @@ const fn uvmadvice_table() -> [UvmAdvice; MADV_MASK as usize + 1] {
     table
 }
 
+/// The wirings a fault settles on the page it maps (the C's `flt->wired`, either of them).
+#[derive(Clone, Copy, Default)]
+struct Wiring {
+    /// The entry's own: a wired entry has one on the page it maps at each address.
+    entry: bool,
+    /// The one this fault adds (`VM_FAULT_WIRE`), which its caller takes off again.
+    fault: bool,
+}
+
+impl Wiring {
+    /// Whether the mapping is entered as wired.
+    fn any(self) -> bool {
+        self.entry || self.fault
+    }
+}
+
 /// `struct uvm_faultctx`: the following members are set up by [`uvm_fault_check`] and
 /// read-only after that (but the lock modes, which the upgrades raise).
 struct FaultCtx {
@@ -697,7 +724,7 @@ struct FaultCtx {
     npages: usize,
     centeridx: usize,
     narrow: bool,
-    wired: bool,
+    wired: Wiring,
     pa_flags: usize,
     promote: bool,
     /// `upper_lock_type`: the mode the amap's lock is (to be) taken in.
@@ -1128,8 +1155,8 @@ pub fn uvm_fault<M: FaultMap>(
         startva: 0,
         npages: 0,
         centeridx: 0,
-        narrow: false, // assume normal fault for now
-        wired: false,  // assume non-wired fault for now
+        narrow: false,            // assume normal fault for now
+        wired: Wiring::default(), // assume non-wired fault for now
         pa_flags: 0,
         promote: false,
         // shared lock for now (amd64, arm64)
@@ -1216,8 +1243,11 @@ fn uvm_fault_check<'v, M: FaultMap>(
         // fault-wiring the pg.
         flt.enter_prot = view.protection;
         flt.pa_flags = if view.wc { PMAP_WC } else { 0 };
-        if view.wired || fault_type == VM_FAULT_WIRE {
-            flt.wired = true;
+        flt.wired = Wiring {
+            entry: view.wired,
+            fault: fault_type == VM_FAULT_WIRE,
+        };
+        if flt.wired.any() {
             flt.access_type = flt.enter_prot; // full access for wired
             // don't look for neighborhood pages on "wire" fault
             flt.narrow = true;
@@ -1469,7 +1499,7 @@ fn uvm_fault_upper_lookup<M: FaultMap>(
             counters_inc(UvmExpCounters::FltNamap);
 
             // No fault-ahead when wired.
-            kassert!(!flt.wired);
+            kassert!(!flt.wired.any());
 
             // Since this isn't the page that's actually faulting, ignore pmap_enter() failures;
             // it's not critical that we enter these right now.
@@ -1492,6 +1522,48 @@ fn uvm_fault_upper_lookup<M: FaultMap>(
     let _ = entered;
 
     shadowed
+}
+
+/// The page `pmap` maps at `va`, which carries the wiring of the wired entry there.
+fn mapped_page(pmap: &PmapRef, va: usize) -> Option<&'static VmPage> {
+    pmap.extract(Vaddr::new(va)).and_then(PHYS_TO_VM_PAGE)
+}
+
+/// `uvm_pagewire` for a wired fault that mapped `pg`, of `owner`: one wiring for the fault
+/// that asks for one, and the entry's own, which moves here from `old`, the page the entry
+/// mapped before (`None`: none, and it is new here); `owners` are those `old` may have. Their
+/// locks are held for writing.
+fn uvm_fault_pagewire(
+    wired: Wiring,
+    pg: &VmPage,
+    owner: Owner<'_>,
+    old: Option<&VmPage>,
+    owners: [Owner<'_>; 2],
+) {
+    if wired.fault {
+        uvm_pagewire(pg, owner);
+    }
+    if wired.entry {
+        match old {
+            // There already: another fault on it (a protection that changed, say).
+            Some(o) if ptr::eq(o, pg) && pg.wire_count() > u32::from(wired.fault) => return,
+            Some(o) if !ptr::eq(o, pg) => uvm_fault_unwire_old(o, owners),
+            _ => {}
+        }
+        uvm_pagewire(pg, owner);
+    }
+}
+
+/// Takes a wired entry's wiring off `old`, which it maps no more; `owners` are those it may
+/// have, their locks held for writing. (A page of neither is no page the entry maps.)
+fn uvm_fault_unwire_old(old: &VmPage, owners: [Owner<'_>; 2]) {
+    let owner = owners.into_iter().find(|o| o.tag() == old.owner_tag());
+    if let Some(owner) = owner
+        && old.has_owner()
+        && old.wire_count() != 0
+    {
+        uvm_pageunwire(old, owner);
+    }
 }
 
 /// `uvm_fault_upper`: handle upper fault.
@@ -1545,6 +1617,14 @@ fn uvm_fault_upper<'v, M: FaultMap>(
     kassert!(uw.mode() == flt.upper);
     kassert!(anon.shares_lock(amap.lock()));
 
+    // The page that has the entry's wiring, and its anon when this fault replaces it.
+    let mut old = if flt.wired.entry {
+        mapped_page(pmap, ufi.orig_rvaddr)
+    } else {
+        None
+    };
+    let mut oanon = None;
+
     // if we are case 1B then we will need to allocate a new blank anon to transfer the data
     // into. note that we have a lock on anon, so no one can busy or release the page until we
     // are done. also note that the ref count can't drop to zero here because it is > 1 and
@@ -1565,7 +1645,7 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         };
 
         counters_inc(UvmExpCounters::FltAcow);
-        let oanon = anon; // oanon = old
+        let oanon = oanon.insert(anon); // oanon = old
         let Some(opg) = oanon.page() else {
             kpanic(format_args!(
                 "uvm_fault_upper: anon without a page after anonget"
@@ -1584,14 +1664,17 @@ fn uvm_fault_upper<'v, M: FaultMap>(
                 "uvm_fault_upper: amap_add could not replace the anon"
             ))
         };
-        kassert!(AnonRef::ptr_eq(&replaced, &oanon));
+        kassert!(AnonRef::ptr_eq(&replaced, oanon));
+        if amap.flags() & AMAP_SHARED != 0 {
+            old = None; // amap_add took opg out of every map, ours too
+        }
 
         kassert!(SharedRwlock::same(nanon.lock(), oanon.lock()));
 
         // deref: can not drop to zero here by defn!
         kassert!(oanon.refs() > 1);
         oanon.set_refs(oanon.refs() - 1);
-        drop(replaced); // the slot's handle; ours (oanon) goes with this function
+        drop(replaced); // the slot's handle; ours goes with this function
 
         // note: oanon is still locked, as is the new anon (one lock, `ww`).
         kassert!(nanon.shares_lock(amap.lock()));
@@ -1612,6 +1695,11 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         }
         (anon, pg, uw)
     };
+    let owner = Owner::Anon(&*anon);
+    let owners = [
+        oanon.as_ref().map_or(Owner::None, |a| Owner::Anon(&**a)),
+        owner,
+    ];
 
     // now map the page in .
     if pmap_enter(
@@ -1619,7 +1707,7 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         ufi.orig_rvaddr,
         pa_with_flags(pg, flt.pa_flags),
         flt.enter_prot,
-        flt.access_type | PMAP_CANFAIL | if flt.wired { PMAP_WIRED } else { 0 },
+        flt.access_type | PMAP_CANFAIL | if flt.wired.any() { PMAP_WIRED } else { 0 },
     )
     .is_err()
     {
@@ -1628,6 +1716,11 @@ fn uvm_fault_upper<'v, M: FaultMap>(
         //
         // We do, however, have to go through the ReFault path, as the map may change while
         // we're asleep.
+        if let Some(old) = old
+            && mapped_page(pmap, ufi.orig_rvaddr).is_none()
+        {
+            uvm_fault_unwire_old(old, owners); // the entry maps it no more
+        }
         uvmfault_unlockall(ufi, Some(upper), None);
         if uvm_swapisfull() {
             // XXX instrumentation
@@ -1641,13 +1734,13 @@ fn uvm_fault_upper<'v, M: FaultMap>(
     }
 
     // ... update the page queues.
-    if flt.wired {
-        uvm_pagewire(pg, Owner::Anon(&*anon));
+    if flt.wired.any() {
+        uvm_fault_pagewire(flt.wired, pg, owner, old, owners);
     } else {
-        uvm_pageactivate(pg, Owner::Anon(&*anon));
+        uvm_pageactivate(pg, owner);
     }
 
-    if flt.wired {
+    if flt.wired.any() {
         // since the now-wired page cannot be paged out, release its swap resources for others
         // to use. since an anon with no swap cannot be PG_CLEAN, clear its clean flag now.
         pg.clear_bits(PG_CLEAN);
@@ -1726,7 +1819,7 @@ fn uvm_fault_lower_lookup<'v, M: FaultMap>(
         counters_inc(UvmExpCounters::FltNomap);
 
         // No fault-ahead when wired.
-        kassert!(!flt.wired);
+        kassert!(!flt.wired.any());
 
         // Since this page isn't the page that's actually faulting, ignore pmap_enter()
         // failures; it's not critical that we enter these right now. NOTE: page can't be
@@ -1858,6 +1951,16 @@ fn uvm_fault_lower<'v, M: FaultMap>(
     // notes:
     //  - at this point uobjpage can not be NULL
     //  - at this point uobjpage could be PG_WANTED (handle later)
+    //
+    // The page that has the entry's wiring, and the object it may be of.
+    let (mut old, old_owner) = if flt.wired.entry {
+        (
+            mapped_page(ufi.orig_map.pmap(), ufi.orig_rvaddr),
+            uobj.map_or(Owner::None, FaultObject::owner),
+        )
+    } else {
+        (None, Owner::None)
+    };
     let pg: &'static VmPage;
     let mut anon: Option<AnonRef> = None;
     if flt.promote {
@@ -1895,10 +1998,14 @@ fn uvm_fault_lower<'v, M: FaultMap>(
             // promote to shared amap? make sure all sharing procs see it
             if aref.amap.flags() & AMAP_SHARED != 0 {
                 hal::vm::pmap::page_protect(&src.mdpage, PROT_NONE);
+                old = None; // ours too
             }
             // MULTIPROCESSOR && !__HAVE_PMAP_MPSAFE_ENTER_COW: both machines define the latter.
-            // done with copied uobjpage.
-            drop(lower.take());
+            // done with copied uobjpage, unless the entry's wiring is on it: that moves with
+            // the mapping, below, under the object's lock.
+            if old.is_none() {
+                drop(lower.take());
+            }
             uobj = None;
         } else {
             counters_inc(UvmExpCounters::FltPrzero);
@@ -1960,6 +2067,14 @@ fn uvm_fault_lower<'v, M: FaultMap>(
             .is_none_or(|a| aref.is_some_and(|r| a.shares_lock(r.amap.lock())))
     );
 
+    // The page's owner: the new anon, or the object.
+    let owner = match (&anon, uobj) {
+        (Some(a), _) => Owner::Anon(&**a),
+        (None, Some(o)) => o.owner(),
+        (None, None) => kpanic(format_args!("uvm_fault_lower: a page without an owner")),
+    };
+    let owners = [old_owner, owner];
+
     // all resources are present. we can now map it in and free our resources.
     let pmap = ufi.orig_map.pmap();
     if pmap_enter(
@@ -1967,7 +2082,7 @@ fn uvm_fault_lower<'v, M: FaultMap>(
         ufi.orig_rvaddr,
         pa_with_flags(pg, flt.pa_flags),
         flt.enter_prot,
-        flt.access_type | PMAP_CANFAIL | if flt.wired { PMAP_WIRED } else { 0 },
+        flt.access_type | PMAP_CANFAIL | if flt.wired.any() { PMAP_WIRED } else { 0 },
     )
     .is_err()
     {
@@ -1976,6 +2091,11 @@ fn uvm_fault_lower<'v, M: FaultMap>(
         //
         // We do, however, have to go through the ReFault path, as the map may change while
         // we're asleep.
+        if let Some(old) = old
+            && mapped_page(pmap, ufi.orig_rvaddr).is_none()
+        {
+            uvm_fault_unwire_old(old, owners); // the entry maps it no more
+        }
         if pg.flags() & PG_WANTED != 0 {
             wakeup(pg.chan());
         }
@@ -1994,14 +2114,8 @@ fn uvm_fault_lower<'v, M: FaultMap>(
         return Err(Errno::ERESTART);
     }
 
-    // The page's owner: the new anon, or the object.
-    let owner = match (&anon, uobj) {
-        (Some(a), _) => Owner::Anon(&**a),
-        (None, Some(o)) => o.owner(),
-        (None, None) => kpanic(format_args!("uvm_fault_lower: a page without an owner")),
-    };
-    if flt.wired {
-        uvm_pagewire(pg, owner);
+    if flt.wired.any() {
+        uvm_fault_pagewire(flt.wired, pg, owner, old, owners);
         if pg.flags() & PQ_AOBJ != 0 {
             // since the now-wired page cannot be paged out, release its swap resources for
             // others to use. since an aobj page with no swap cannot be clean, mark it dirty
@@ -2336,7 +2450,11 @@ where
                     pmap.unwire(Vaddr::new(va));
                 }
 
-                if let Some(pg) = PHYS_TO_VM_PAGE(pa) {
+                // A page nobody has wired: it took the place of one that uvm_vslock wired in
+                // an entry that is not (a sharer's copy-on-write).
+                if let Some(pg) = PHYS_TO_VM_PAGE(pa)
+                    && pg.wire_count() != 0
+                {
                     // Owner::None only for a page neither the entry's anon at this address nor
                     // its object owns, which a wired mapping of the entry cannot be:
                     // uvm_pageunwire's owner assertion then fails under DIAGNOSTIC, as the C's
@@ -3001,6 +3119,9 @@ mod tests {
 
         fn submap(&self, e: &FakeEntry) -> Option<&'static FakeMap> {
             e.submap
+        }
+        fn wiring(&self, _e: &FakeEntry) -> bool {
+            false // no uvm_map_pageable here
         }
         fn aref(&self, e: &FakeEntry) -> Option<(AmapRef, i32)> {
             e.aref.borrow().clone()

@@ -230,6 +230,7 @@ lock_limits(size_t lock, int fd)
 {
 	struct rlimit rl, now, zero;
 	char *p;
+	size_t i;
 	int before;
 
 	/* A locked file that is closed leaves no page wired behind. */
@@ -241,6 +242,20 @@ lock_limits(size_t lock, int fd)
 	if (wired() - before > FLEN / pagesz / 2) {
 		errno = 0;
 		failed("pages left wired");
+	}
+
+	/* Nor one that is written to again after its protection went down. */
+	p = must_map("lock file again", FLEN, RW, MAP_SHARED, fd);
+	must("mlock again", mlock(p, FLEN));
+	must("protect locked", mprotect(p, FLEN, PROT_READ));
+	must("open locked", mprotect(p, FLEN, RW));
+	for (i = 0; i < FLEN; i += pagesz)
+		p[i] = 2;
+	must("munlock", munlock(p, FLEN));
+	must("unmap again", munmap(p, FLEN));
+	if (wired() - before > FLEN / pagesz / 2) {
+		errno = 0;
+		failed("pages left wired by faults");
 	}
 
 	must("mlockall", mlockall(MCL_FUTURE));

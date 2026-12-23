@@ -1558,6 +1558,9 @@ pub struct VmMap {
     sserial: AtomicU64,
     /// `size`: virtual size.
     size: AtomicUsize,
+    /// \[v\] The range [`uvm_map_pageable_wire`] is faulting in while the map is busy, empty
+    /// otherwise (not in the C): the wirings of its new entries are not on their pages yet.
+    wiring: [AtomicUsize; 2],
     /// \[a\] `ref_count`: reference count.
     ref_count: AtomicI32,
     /// \[f\] `flags` (the static ones are read without the lock).
@@ -1598,6 +1601,7 @@ impl VmMap {
             pmap: OnceStatic::new(),
             sserial: AtomicU64::new(0),
             size: AtomicUsize::new(0),
+            wiring: [const { AtomicUsize::new(0) }; 2],
             ref_count: AtomicI32::new(0),
             flags: AtomicI32::new(0),
             timestamp: AtomicU32::new(0),
@@ -1621,6 +1625,20 @@ impl VmMap {
     /// `vm_map_max(map)`.
     pub fn max_offset(&self) -> usize {
         self.max_offset.load(Mem::Relaxed)
+    }
+
+    /// Marks `[start, end)` as being wired (`0, 0`: nothing), under the map's write lock.
+    fn set_wiring(&self, start: usize, end: usize) {
+        self.wiring[0].store(start, Mem::Relaxed);
+        self.wiring[1].store(end, Mem::Relaxed);
+    }
+
+    /// Whether [`uvm_map_pageable_wire`] is faulting `e` in for its first wiring (one it had
+    /// before is on its pages already). The map is locked.
+    fn is_wiring(&self, e: &VmMapEntry) -> bool {
+        e.wired_count() == 1
+            && self.wiring[0].load(Mem::Relaxed) <= e.start()
+            && e.end() <= self.wiring[1].load(Mem::Relaxed)
     }
 
     /// `map->flags`.
@@ -2390,6 +2408,10 @@ impl FaultMapGuard for MapGuard<'_> {
         self.handles_of(entry).sub_map()
     }
 
+    fn wiring(&self, entry: &VmMapEntry) -> bool {
+        self.map.is_wiring(entry)
+    }
+
     fn aref(&self, entry: &VmMapEntry) -> Option<(AmapRef, i32)> {
         let h = self.handles_of(entry);
         h.amap.clone().map(|a| (a, h.pageoff))
@@ -2444,6 +2466,10 @@ impl FaultMapGuard for HeldView<'_, '_> {
 
     fn submap(&self, entry: &VmMapEntry) -> Option<&'static VmMap> {
         entry.handles(self.part).sub_map()
+    }
+
+    fn wiring(&self, entry: &VmMapEntry) -> bool {
+        self.map.is_wiring(entry)
     }
 
     fn aref(&self, entry: &VmMapEntry) -> Option<(AmapRef, i32)> {
@@ -4502,6 +4528,7 @@ fn uvm_map_pageable_wire<'a>(
     let timestamp_save = map.timestamp();
     let first_key = first.get().map(VmMapEntry::start);
     let mut iter = first;
+    map.set_wiring(start_addr, end_addr);
     let busy = g.into_busy();
 
     let mut error = Ok(());
@@ -4537,6 +4564,7 @@ fn uvm_map_pageable_wire<'a>(
     drop(iter);
 
     let mut g = busy.relock_unbusy();
+    map.set_wiring(0, 0);
 
     if error.is_err() {
         if cfg!(feature = "diagnostic") && timestamp_save != map.timestamp() {
@@ -9751,6 +9779,153 @@ pub(crate) mod tests {
             }
             uvmspace_free(vm);
         }
+    }
+
+    /// The page `vm` maps at `va`.
+    fn page_at(vm: &Vmspace, va: usize) -> &'static VmPage {
+        extract(&vm.vm_map, va)
+            .and_then(PHYS_TO_VM_PAGE)
+            .expect("a page")
+    }
+
+    /// A read of `vm` at `va` that faults, and the page it then reads.
+    fn read(vm: &Vmspace, va: usize) -> &'static VmPage {
+        uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_READ, None).expect("a read");
+        page_at(vm, va)
+    }
+
+    /// A private or shared mapping of `uobj` at `va` in `vm`.
+    fn map_object(vm: &Vmspace, va: usize, len: usize, uobj: &ObjRef, prot: VmProt, private: bool) {
+        let how = if private { UVM_FLAG_COPYONW } else { 0 };
+        let flags = uvm_mapflag(
+            prot,
+            RWX,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | how,
+        );
+        let mut at = va;
+        uobj.reference(); // the entry's
+        uvm_map(&vm.vm_map, &mut at, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+    }
+
+    #[test]
+    fn a_locked_page_is_wired_once_however_often_it_faults() {
+        // Row 1051: each fault on a locked entry wired its page once more, and munlock takes
+        // one off, so an object's page stayed wired for ever.
+        let _g = setup();
+        let p = thread(214);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4700_0000, PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
+
+        // A shared mapping, whose protection goes down and up again: the page stays.
+        map_object(&vm, va, len, &uobj, RW, false);
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        let pg = page_at(&vm, va);
+        for _ in 0..3 {
+            mprotect(p, &vm, va, len, PROT_READ).expect("down");
+            mprotect(p, &vm, va, len, RW).expect("up");
+            uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+            assert!(ptr::eq(page_at(&vm, va), pg));
+            assert_eq!(pg.wire_count(), 1);
+        }
+        // Wired for I/O meanwhile: that is another one, and comes off by itself.
+        uvm_fault_wire(map, va, va + len, RW, None).expect("vslock");
+        assert_eq!(pg.wire_count(), 2);
+        uvm_fault_unwire(map, va, va + len);
+        assert_eq!(pg.wire_count(), 1);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(pg.wire_count(), 0);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        uvm_unmap(map, va, va + len);
+
+        // A private one, locked while it could only be read: the write copies the page, and the
+        // wiring goes to the copy.
+        for io in [false, true] {
+            map_object(&vm, va, len, &uobj, PROT_READ, true);
+            uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+            assert!(ptr::eq(page_at(&vm, va), pg));
+            assert_eq!(pg.wire_count(), 1);
+            mprotect(p, &vm, va, len, RW).expect("up");
+            if io {
+                uvm_fault_wire(map, va, va + len, RW, None).expect("vslock");
+            } else {
+                uvm_fault(map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write");
+            }
+            let copy = page_at(&vm, va);
+            assert!(!ptr::eq(copy, pg));
+            assert_eq!((pg.wire_count(), copy.wire_count()), (0, 1 + u32::from(io)));
+            if io {
+                uvm_fault_unwire(map, va, va + len);
+            }
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 1);
+            uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+            assert_eq!((pg.wire_count(), copy.wire_count()), (0, 0));
+            assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+            uvm_unmap(map, va, va + len);
+        }
+
+        // Anonymous memory a child shares, locked while it could only be read.
+        anon_at(map, va, len, RW, false);
+        write(&vm, va);
+        let kid = uvmspace_fork(&vm);
+        mprotect(p, &vm, va, len, PROT_READ).expect("down");
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        let pg = page_at(&vm, va);
+        mprotect(p, &vm, va, len, RW).expect("up");
+        write(&vm, va);
+        let copy = page_at(&vm, va);
+        assert!(!ptr::eq(copy, pg));
+        assert_eq!((pg.wire_count(), copy.wire_count()), (0, 1));
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        uvmspace_free(kid);
+        uvmspace_free(vm);
+        uobj.detach();
+    }
+
+    #[test]
+    fn a_fault_while_the_entry_is_being_wired_leaves_the_wiring_to_mlock() {
+        // Another thread touches a page between mlock's marking of the entry and its fault
+        // there: one wiring in the end, not two.
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let wired = UVMEXP.wired.load(Mem::Relaxed);
+        let _max = WiredMax::set(wired + 100);
+        anon_at(map, va, len, RW, false);
+        // uvm_map_pageable_wire's first pass, by hand.
+        let count = |n: i32| {
+            let mut g = map.lock();
+            let mut sp = g.split();
+            let (st, ew) = sp.parts();
+            let e = uvm_map_lookup_entry(&st.addr, va).expect("the entry");
+            assert_eq!((e.start(), e.end()), (va, va + len));
+            e.set_wired_count(ew, n);
+        };
+        count(1);
+        map.set_wiring(va, va + len);
+        let pg = read(&vm, va);
+        assert_eq!(pg.wire_count(), 0, "mlock's fault will wire it");
+        uvm_fault_wire(map, va, va + len, RW, None).expect("mlock's faults");
+        map.set_wiring(0, 0);
+        assert_eq!((page_at(&vm, va).wire_count(), pg.wire_count()), (1, 1));
+        read(&vm, va);
+        assert_eq!(pg.wire_count(), 1);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired + 2);
+        uvm_map_pageable(map, va, va + len, true, None).expect("munlock");
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
+        // And mlock itself marks its range and clears it.
+        uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
+        read(&vm, va);
+        assert_eq!(pg.wire_count(), 1, "the mark is gone, the page is counted");
+        uvmspace_free(vm);
+        assert_eq!(UVMEXP.wired.load(Mem::Relaxed), wired);
     }
 
     #[test]
