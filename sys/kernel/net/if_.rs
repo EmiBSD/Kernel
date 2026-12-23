@@ -228,7 +228,7 @@
 //!   C, as an index into a table of the functions seen ([`proto_fn_id`]): a function pointer
 //!   is not made back from a word without `unsafe`.
 //! - `TAILQ_HEAD(, ifg_list) if_groups`, `ifg_head` and each group's `ifg_members` (lists of
-//!   `malloc`ed links the C walks under the net lock, `bsd`'s pf walking them too) -> arrays of
+//!   `malloc`ed links the C walks under the net lock, pf's walks among them) -> arrays of
 //!   counted references (`IfgSet`, `IfgMembers` in `ReadMostly` cells) replaced whole by
 //!   `if_addgroup` and `if_delgroup`: a reader borrows the array it finds (pf's walks hold the
 //!   net lock *detached*, which no `Guarded` keyed to the net lock can serve, D-N6.3a-2), a

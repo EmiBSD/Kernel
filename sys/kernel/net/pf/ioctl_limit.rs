@@ -778,9 +778,6 @@ fn status_image(pfs: &mut PfStatusWire) {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_keep_the_same_limiters` compares the adds, commits and reads with the
-    // running copy's; what needs a state or a source in a limiter is here alone.
-
     use std::sync::MutexGuard;
     use std::vec::Vec;
 

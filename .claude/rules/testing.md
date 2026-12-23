@@ -71,11 +71,7 @@ Four tiers. Every change lands with the tier it belongs to.
    (`in_ifdetach`, `in6_ifdetach`) and runs SMR's releases (the mbuf pools' `nout`, `rttrash`
    and routing table 0 outlive every test), and registers the TCP tests' glue for the
    softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); in `setup_net`,
-   `pfi_test_reset`, (N8.5h) `pf_state_test_reset` (`bsd`'s `net::pf`: the state list, the id and
-   key trees, the source nodes' tree, the purge's cursor and garbage list and the three counts
-   forgotten: the tests of if_pflow and if_pfsync leave states in an earlier memory, and a later
-   purge walked them and died with the net lock, which hung the next `setup_net`; gone with
-   `bsd`'s pf at N8.7), `bpf_test_reset`, `enc_reset`, the interface lists and (N6.4) the
+   `pfi_test_reset`, `bpf_test_reset`, `enc_reset`, the interface lists and (N6.4) the
    kernel's `igmp_test_reset` and `arp_test_reset`, (N6.5b) `nd6_test_reset` (the neighbor
    cache list, the hold total, ND's timeouts) and `dad_test_reset` (the DAD records' lists),
    (N6.5d) `frag6_test_reset` (IPv6 reassembly), `icmp6_test_reset` (the error rate limiter,
@@ -148,8 +144,7 @@ Four tiers. Every change lands with the tier it belongs to.
    `kernel::netinet::ip_input::tests`), in that order: their `setup()` without the memory and the locks;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
-   called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s
-   differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
+   called by the fingerprint tests' `setup` under the pf tests' lock; since N8.5c that lock's `testpf::setup` also calls
    `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
    (N8.5h) the kernel's `pf_ioctl_test_reset` (`kernel::net::pf::ioctl_rule`: the transactions
@@ -181,8 +176,7 @@ Four tiers. Every change lands with the tier it belongs to.
    calls it again;
    (N8.5f) the kernel's `pf_norm_test_reset` (`kernel::net::pf::pf_norm`: the datagrams an
    earlier test left in reassembly freed, not forgotten: their lists are pinned to them, and
-   their pools are the process's), called by its tests' `setup` under the pf tests' lock and
-   by `bsd`'s `net::pf_norm` tests that compare the two copies;
+   their pools are the process's), called by its tests' `setup` under the pf tests' lock;
    (N8.6d) the kernel's `pfkey_test_reset` (`kernel::net::pfkeyv2`: the `PF_KEY` sockets a
    test that panicked left open off the list, forgotten, not freed, and the registered and
    promiscuous counts zeroed; the message number goes on), called by its tests' `Fix::new` and

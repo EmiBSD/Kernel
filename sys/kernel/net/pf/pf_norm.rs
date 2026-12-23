@@ -2077,7 +2077,7 @@ pub(crate) fn pf_norm_test_reset() {
 mod tests {
     // The reassembly, by the packets it takes and gives: what the C's tests would be, the
     // edges of every length and offset, and seeded random cuts; `check` holds the queues to
-    // their invariants after each packet. `bsd`'s tests compare the two copies.
+    // their invariants after each packet.
 
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};

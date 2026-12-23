@@ -1021,9 +1021,6 @@ pub(crate) fn pf_ioctl_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_take_the_same_rules` compares the copy-in, the checks and the
-    // checksum with the running copy's.
-
     use std::boxed::Box;
     use std::vec::Vec;
 

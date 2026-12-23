@@ -92,10 +92,9 @@ wsemul_dumb = ["kernel/wsemul_dumb"]  # OpenBSD `option WSEMUL_DUMB` -> the kern
 wsemul_no_vt100 = ["kernel/wsemul_no_vt100"] # OpenBSD `option WSEMUL_NO_VT100` -> the kernel's wsemul table does not offer the vt100 emulation (compiled on every build for its host tests)
 wsdisplay_compat_usl = ["kernel/wsdisplay_compat_usl"] # OpenBSD `option WSDISPLAY_COMPAT_USL` -> wsdisplay(4)'s VT_*/KD* ioctls and process-controlled screen switching (kernel::dev::wscons::wsdisplay_compat_usl); default (both GENERICs have it)
 wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # OpenBSD `option WSDISPLAY_COMPAT_RAWKBD` -> raw scancodes through wsdisplay (WSKBDIO_SETMODE per screen), needed for X11; default (both GENERICs have it)
-# pf's devices in the kernel crate's pf, which is built and not wired until N8.7 (N8.5i, N8.5j);
-# bsd's own pflog(4), pflow(4) and pfsync(4), which run until then, are always compiled.
+# pf's devices, in the kernel crate's pf.
 pflog = ["kernel/pflog"] # OpenBSD `pseudo-device pflog` -> the kernel's net::pf fills what its pflog(4) logs (the `log` of a state's image and of the rules' actions); default (GENERIC has it)
-pflow = ["kernel/pflow"] # OpenBSD `pseudo-device pflow` -> the kernel's net::pf exports the states it removes to its pflow(4) (the call is N8.5e's); default (GENERIC has it)
+pflow = ["kernel/pflow"] # OpenBSD `pseudo-device pflow` -> the kernel's net::pf exports the states it removes to its pflow(4); default (GENERIC has it)
 pfsync = ["kernel/pfsync"] # OpenBSD `pseudo-device pfsync` -> the kernel's net::pf and IPsec tell its pfsync(4) of their states and SAs; default (GENERIC has it)
 viocon = []       # amd64 GENERIC's commented-out `#viocon* at virtio?`, uncommented -> viocon(4) in amd64's ioconf.rs and cdevsw 94 (NVIOCON 1); dev/pv/viocon.rs compiles for machine_x86 only since N7.3d (M16d; amd64's, N10)
 

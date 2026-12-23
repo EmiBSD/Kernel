@@ -832,7 +832,7 @@ pub(super) fn iface_clear_flags(io: &PfiocIface) -> Result<(), Errno> {
 #[cfg(test)]
 mod tests {
     // Everything here goes through the device's dispatch, with the argument's bytes, as
-    // `sys_ioctl` gives them. `bsd`'s `both_copies_*` compare the answers with the running copy's.
+    // `sys_ioctl` gives them.
 
     use core::slice::{from_mut, from_ref};
     use core::sync::atomic::Ordering;

@@ -164,8 +164,8 @@
 //!   through `&self` by the one owner of the structure it is in (the packet header's `statekey`
 //!   and `inp`, a pointer and a hand-made count in the C and in LZ), and [`ThinArc`], an
 //!   [`AnyArc`] of a pool item in one word (the pcb, whose type the mbuf does not know). The
-//!   handle is told from an empty word, and until N8.7 from a raw address of `bsd`'s pf, by the
-//!   bit the item's alignment leaves free, so the header keeps the C's 80 bytes.
+//!   handle is told from an empty word by the bit the item's alignment leaves free,
+//!   so the header keeps the C's 80 bytes.
 
 use core::any::TypeId;
 use core::cell::{Cell, UnsafeCell};

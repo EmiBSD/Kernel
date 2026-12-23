@@ -66,7 +66,7 @@
 //!
 //! ## Deviations
 //! - Each tree is inside a lock of its own, which the C does not have (the user's decision of
-//!   2026-11-24, as in `bsd`'s): `pfr_update_stats` looks its entry up after `PF_UNLOCK`, and
+//!   2026-11-24): `pfr_update_stats` looks its entry up after `PF_UNLOCK`, and
 //!   `pf_src_connlimit` inserts one under the state lock alone, while `PF_LOCK`'s holder
 //!   changes the tree. A lookup pays one shared pair the C does not.
 //! - What several softnets count at once counts exactly, by `fetch_add` (the user's decision

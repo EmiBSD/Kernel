@@ -72,7 +72,7 @@
 //!   root flow queues on one interface make one of each, by `DIOCADDQUEUE` alone: `pfctl`
 //!   refuses the second (docs/OPENBSD_BUGS.md 523).
 //! - [`Fqcodel::addqueue`] answers `EINVAL` for a queue that takes its quantum from an interface
-//!   it does not have (docs/OPENBSD_BUGS.md 482, `bsd`'s copy the same).
+//!   it does not have (docs/OPENBSD_BUGS.md 482).
 //! - `FQCODEL_DEBUG` (its `DPRINTF`s and `flow.id`) is not defined in the C and is left out.
 //!
 //! ## Redesign

@@ -69,7 +69,7 @@
 //!   (`pf.c:702`, and `pf_ioctl.c:3805`, what `DIOCGETSRCNODES` shows of it) is 32 bits: a
 //!   rate over a long window (`max-src-conn-rate 100/86400`, whose count reaches 100,000)
 //!   wraps the product after half a day and keeps events that should be gone, so a source is
-//!   held over its limit (`docs/OPENBSD_BUGS.md` 499; `bsd`'s copy has the same 64 bits).
+//!   held over its limit (`docs/OPENBSD_BUGS.md` 499).
 //! - A node taken from a state that lives on stays on the state's list, marked
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that

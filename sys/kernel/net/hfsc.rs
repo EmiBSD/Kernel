@@ -91,7 +91,7 @@
 //!   their upper limits waits with them for the first fit time, for its parent is not told that it
 //!   fits already (527).
 //! - [`HfscIf::addqueue`] answers `EINVAL` for a flow queue on no interface (482), and the image of
-//!   the statistics has no uninitialised padding (481); `bsd`'s copy the same.
+//!   the statistics has no uninitialised padding (481).
 //! - `hfsc_class_create`'s error path leaves the class counted in the C; nothing reaches it
 //!   there (the table grows before it is full) and it does not exist here.
 //!
