@@ -32561,7 +32561,7 @@ rust = "sys/kernel/fs/unveil.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_unveil.rs"]
 status = "redesigned"
-notes = "N8.9a: unveil(2)'s table (an owned array per process, OnceStatic<MArray<Unveil>>, the names a sorted array under each slot's lock, the lookup's match and the covers slot indices), its checks for namei, fork's copy, unmount's emptying; written from kern_unveil.c"
+notes = "N8.9c: whether the unveils are locked is read for a child in unveil_copy_vnodes, after its memory (OPENBSD_BUGS 1021); N8.9a: unveil(2)'s table (an owned array per process, OnceStatic<MArray<Unveil>>, the names a sorted array under each slot's lock, the lookup's match and the covers slot indices), its checks for namei, fork's copy, unmount's emptying; written from kern_unveil.c"
 
 [[module.fn]]
 lz = "sys/kern/kern_unveil.rs::Unveil::default"

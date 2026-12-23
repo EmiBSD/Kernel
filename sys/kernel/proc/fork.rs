@@ -84,7 +84,8 @@
 //!   without that lock: a sibling's first `pledge(2)` in between leaves a child with the flag
 //!   and no promise, which its first call that needs one kills, or a child that is not pledged
 //!   and has what the pledged process wrote (1018). It is one hold of that lock more than the
-//!   C's on `fork(2)`.
+//!   C's on `fork(2)`. Whether its parent's unveils are locked is read there too, for the same
+//!   reason (1021).
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -620,7 +621,8 @@ fn process_copy<G: ProcGlue>(
 /// among the others.
 ///
 /// A restriction only ever grows, so one read this late is never too wide: if the memory has
-/// what a sibling wrote after its `pledge(2)` had returned, that restriction is read here. A `vfork(2)`ed child shares the memory and sees what is written later too; what
+/// what a sibling wrote after its `pledge(2)` or `unveil(2)` had returned, that restriction is
+/// read here. A `vfork(2)`ed child shares the memory and sees what is written later too; what
 /// holds for it is that no restriction made before this point is missing, and one made later
 /// is, as in the C, its parent's alone.
 fn process_show<G: ProcGlue>(pr: &ProcessRef<G>, parent: &ProcessRef<G>, flags: i32) {
@@ -646,7 +648,8 @@ fn process_show<G: ProcGlue>(pr: &ProcessRef<G>, parent: &ProcessRef<G>, flags: 
     pr.ps_flags.fetch_or(PS_EMBRYO, Ordering::Relaxed);
 
     // The unveils' vnodes, in the hold of the kernel lock that lists the process: an unmount
-    // takes them from every process on allprocess, and must not find this one missing.
+    // takes them from every process on allprocess, and must not find this one missing. With
+    // them, whether the unveils are locked.
     let mut w = klock::witness();
     unveil_copy_vnodes(&w, parent, pr);
 
@@ -1364,6 +1367,25 @@ mod tests {
                 assert_eq!(restrict(pr, Some(0), None), Ok(true));
             });
             assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, 0, b));
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1021, fixed: a sibling's `unveil(NULL, NULL)` that lands before
+    /// the memory is made is the child's, though neither has unveiled a path. The C's child,
+    /// with that memory, may still unveil what it likes.
+    #[test]
+    fn a_child_has_its_unveils_locked_as_its_memory_was() {
+        let (_g, p) = forking(702);
+        let done = &p.process().ps_uvdone;
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let pid = 740 + 10 * i as Pid;
+            done.set(false);
+            let locked = |t: T| t.process().ps_uvdone.get();
+            assert!(!locked(forked(p, pid, flags, |_| ())));
+            assert!(locked(forked(p, pid + 1, flags, |pr| pr
+                .ps_uvdone
+                .set(true))));
+            assert!(locked(forked(p, pid + 2, flags, |_| ())));
         }
     }
 

@@ -67,6 +67,10 @@
 //! - A new process gets its slots' vnodes in the hold of the kernel lock that lists it, where
 //!   the C gives them to it and then sleeps (the descriptors, the address space) before
 //!   `allprocess` has it: an unmount in between does not find it (649).
+//! - Whether the unveils are locked (`ps_uvdone`) is read for a new process with those vnodes,
+//!   once its memory is made; the C reads it first. `unveil(NULL, NULL)`, unlike a call that
+//!   adds a path, does not wait for the other threads, so one in between left a child with the
+//!   memory of a process whose unveils are locked and its own open (1021).
 //!
 //! ## Redesign
 //! - LZ's `ps_uvpaths` was a raw pointer to an array from `mallocarray`, borrowed on the claim
@@ -318,7 +322,6 @@ pub fn unveil_destroy<G: ProcGlue>(ps: &Process<G>) {
 /// names in it. It sleeps in the allocations; the child's slots are none until
 /// [`unveil_copy_vnodes`].
 pub fn unveil_copy_names<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
-    child.ps_uvdone.set(parent.ps_uvdone.get());
     let from = slots(parent);
     if from.is_empty() {
         return;
@@ -330,15 +333,18 @@ pub fn unveil_copy_names<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
     }
 }
 
-/// `unveil_copy(parent, child)`, second half: the child's slots, with a use count and a
-/// `v_uvcount` of its own on each directory its parent still has unveiled. `_w` is the witness
-/// the child is put on `allprocess` with: nothing sleeps in between, so an unmount finds the
-/// child there or came before and took the directories from its parent.
+/// `unveil_copy(parent, child)`, second half: whether the parent's unveils are locked, and the
+/// child's slots, with a use count and a `v_uvcount` of its own on each directory its parent
+/// still has unveiled. `_w` is the witness the child is put on `allprocess` with: nothing
+/// sleeps in between, so an unmount finds the child there or came before and took the
+/// directories from its parent. The child has its memory by now, so a lock that was set before
+/// anything in it was written is the child's too.
 pub fn unveil_copy_vnodes<G: ProcGlue>(
     _w: &klock::KernelWitness,
     parent: &Process<G>,
     child: &Process<G>,
 ) {
+    child.ps_uvdone.set(parent.ps_uvdone.get());
     let from = slots(parent);
     let Some(to) = child.ps_uvpaths.get() else {
         return;
@@ -1364,12 +1370,15 @@ mod tests {
         unveil_copy_names(pr, &child);
         assert_eq!(sys_unmount(umount, up(2, b"/dev"), 0), Ok(()));
         assert!(!mp.is_listed());
+        // A sibling ends the unveils in that sleep too (1021): the child's end with them.
+        assert_eq!(unveil_lock(p), Ok(()));
         {
             let mut w = klock::witness();
             unveil_copy_vnodes(&w, pr, &child);
             all.insert_head(&mut w, child.as_pin());
         }
 
+        assert!(child.ps_uvdone.get());
         // Every slot as the parent's, the one the unmount emptied among them.
         assert_eq!(slots(&child).len(), 3);
         assert_eq!(child.ps_uvncount.get(), pr.ps_uvncount.get());
