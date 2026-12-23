@@ -82,16 +82,16 @@
 //!   rwlocks' `rwobjpl` items stay with it.
 //! - C bugs fixed, `docs/OPENBSD_BUGS.md`: 544 (`p_unused_index` changed without a lock from
 //!   the key pairs' mutex and the handshake's rwlock), 545 (the private key left in the freed
-//!   softc), 670 (`wg_aip_lookup` reads the allowed IP after its SMR section), 671 (a data
-//!   message queued on a peer after `wg_peer_destroy`'s barriers), 672 (the uncounted peer in
-//!   the tag of a packet in `if_snd`), 673 (`wg_clone_destroy` frees the softc with its tasks
-//!   and its handshake queue), 674 (a failed `wg_clone_create` leaves `wg_counter` raised), 675
-//!   (an `art_insert` without memory dereferenced), 676 (`wg_last_underload`
-//!   unlocked), 677 (a keepalive's timeout that arms itself again after `wg_timers_disable`
-//!   deleted it), 678 (a description without its NUL read past `struct wg_peer_io`), 679
-//!   (`wg_input` logs the tag of a handshake message the full queue has freed), 770 (a received
-//!   message decrypted in a cluster that another socket's queue shares), 772 (a peer made, or a
-//!   socket bound, while `wg_clone_destroy` takes the interface down).
+//!   softc), 670 (`wg_aip_lookup` reads the allowed IP after its SMR section), 671
+//!   (`wg_handshake` works on the peer of a response or a cookie message with no reference,
+//!   after `wg_peer_destroy` waited for its queue), 672 (the uncounted peer in the tag of a
+//!   packet in `if_snd`), 673 (`wg_clone_destroy` frees the softc with its tasks and its
+//!   handshake queue), 674 (a failed `wg_clone_create` leaves `wg_counter` raised), 675 (an
+//!   `art_insert` without memory dereferenced), 676 (`wg_last_underload` unlocked), 678 (a
+//!   description without its NUL read past `struct wg_peer_io`), 679 (`wg_input` logs the tag
+//!   of a handshake message the full queue has freed), 770 (a received message decrypted in a
+//!   cluster that another socket's queue shares), 772 (a peer made, or a socket bound, while
+//!   `wg_clone_destroy` takes the interface down).
 //! - `wg_index_drop` of an index that is not in the table is `panic(9)`, where the C
 //!   dereferences the NULL its search ends with.
 //! - `WGTEST` (`cookie_test`, `noise_test` in `wgattach`) is the test modules of
@@ -1922,8 +1922,9 @@ fn wg_timers_disable(t: &WgTimers) {
     for to in t.all() {
         to.del_barrier();
     }
-    // One that was running with another keepalive due armed itself again after its deletion
-    // (row 677); nothing arms it now.
+    // One that was running with another keepalive due may have armed itself again after its
+    // deletion; nothing arms it now. In the C the kernel lock keeps the two apart (row 677,
+    // withdrawn); here nothing leans on it.
     t.t_send_keepalive.del();
 }
 

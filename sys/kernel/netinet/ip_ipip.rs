@@ -755,6 +755,9 @@ mod tests {
 
     /// IP's fixture, the policy at its default.
     fn setup() -> MutexGuard<'static, ()> {
+        // Before the others: it takes the clock's lock, which ND's fixture holds as it waits
+        // for the memory's.
+        testipsec::clock();
         let g = crate::netinet::ip_input::tests::setup();
         IPIP_ALLOW.store(0, Ordering::Relaxed);
         g
