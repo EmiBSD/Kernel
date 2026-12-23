@@ -298,7 +298,7 @@ pub fn pf_find_state(
 
 /// `PF_REVERSED_KEY(st->key, af)`: a packet of family `af` comes from the stack side of the
 /// af-to state `st`.
-fn pf_reversed_key(st: &PfState, af: u8) -> bool {
+pub(super) fn pf_reversed_key(st: &PfState, af: u8) -> bool {
     let k = |i: usize| st.key[i].get().map(|k| k.af);
     k(PF_SK_WIRE) != k(PF_SK_STACK) && k(PF_SK_WIRE) != Some(af)
 }
@@ -364,7 +364,7 @@ fn tcp_expiry(st: &PfState, p: &Peers<'_>) {
 }
 
 /// The verdict `a`, for the reason `x`.
-fn refuse(reason: &mut u16, x: u16, a: u8) -> u8 {
+pub(super) fn refuse(reason: &mut u16, x: u16, a: u8) -> u8 {
     reason_set(Some(reason), x);
     a
 }
@@ -1086,7 +1086,7 @@ pub fn pf_test_state(pd: &mut PfPdesc<'_>, stp: &mut Option<PfStateRef>, reason:
 }
 
 /// The protocol header of `pd` written back into the packet; `None` without an mbuf for it.
-fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
+pub(super) fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
     if pd.hdrlen == 0 {
         return Some(());
     }

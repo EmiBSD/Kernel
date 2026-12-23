@@ -224,7 +224,13 @@ fn refuse<T>(reason: &mut u16, why: u16, what: &str) -> Option<T> {
 
 /// The header `T` at `off` of the packet; without it `what` is logged and `pf_pull_hdr`'s
 /// reason stands.
-fn pull<T: AbiPod>(m: &Mbuf, off: u32, reason: &mut u16, af: SaFamily, what: &str) -> Option<T> {
+pub(super) fn pull<T: AbiPod>(
+    m: &Mbuf,
+    off: u32,
+    reason: &mut u16,
+    af: SaFamily,
+    what: &str,
+) -> Option<T> {
     let mut h = zeroed::<T>();
     let b = bytes_of_mut(core::slice::from_mut(&mut h));
     if pf_pull_hdr(m, off as i32, b, Some(reason), af) {
