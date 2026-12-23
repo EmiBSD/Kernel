@@ -698,3 +698,4 @@ metadata:
 - Before a review's rule goes in, run its sequence to the end of the real path: for `af-to`'s port the insertion refused what the search would now give, so the search asks the insertion's own question too (N8.5g1 run 4, `pf_state_key_taken`).
 - Two crates that call each other through a trait flip with the one whose calls already have a path: IPsec went first (N8.7 I), since `kernel` cannot name `bsd` and pf's calls into IPsec had their own table; the halves of `ip_output` that pf's copy still calls stay until its step.
 - A lifetime armed again by a message is armed for what is left of it, and only when the message brings it: arming the rest from the clock too would tie a monotonic timeout to a clock that somebody set since (rows 581, 878; N8.7).
+- (N8.7 P) A `cdev_*_init` row whose `d_kqfilter` is NULL in the C becomes a `CharDevice::kqfilter` that answers `EOPNOTSUPP`, as `spec_kqfilter` does; the trait's default is `seltrue`'s and says ready.

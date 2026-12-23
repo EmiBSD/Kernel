@@ -856,3 +856,5 @@ metadata:
 - The guard hook reads a whole command line: `just fmt` beside a `grep` of `reference/` in one Bash call is refused as formatting the reference tree; put them in two calls.
 - docs/OPENBSD_BUGS.md's next free number is a race between open branches: grep every `n8/*` branch's copy (`git show <branch>:docs/OPENBSD_BUGS.md`) before writing it in a commit message, which cannot be amended.
 - Ending one's own hold script: kill the script first, then look for what it left (`ps` by working directory), since a step may start between listing the children and the kill (N8.7).
+- (N8.7 P) An "overflow evaluating" or a compiler panic after a deep generic chain is wired into the image: `#![recursion_limit = "256"]` goes into every bench and test root as well as the crate's, since each is its own crate; and an incremental cache made before can keep the panic (`rm` that crate's incremental directory).
+- (N8.7 P) Killing `cargo` leaves its `rustc` (parent 1) at work: end it too, after `lsof -a -p PID -d cwd` says it is your worktree's.
