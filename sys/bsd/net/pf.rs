@@ -12537,10 +12537,13 @@ mod tests {
         assert!(crossed > 100, "{crossed}");
     }
 
-    /// A packet of a state counts the same in both on its rule, on the anchor's and on the state,
-    /// with two differences. This copy, as the C, counts it on a `match` rule as in or out by
-    /// whether it goes the state's way and not by its own (docs/OPENBSD_BUGS.md, 854), and gives
-    /// the replies of an af-to state to its client (864).
+    /// A packet of a state counts the same in both on its interface, on its rule, on the anchor's
+    /// and on the state, but for four differences of docs/OPENBSD_BUGS.md. This copy, as the C:
+    /// - counts it on a `match` rule as in or out by whether it goes the state's way and not by its
+    ///   own (854), and gives the replies of an af-to state to its client (864);
+    /// - counts what is translated to the other family, diverted or held back for pfsync(4) as
+    ///   blocked on the interface (869), and the last two on nothing else unless the rule blocks
+    ///   (945).
     #[test]
     fn diff_pf_counters_inc() {
         use kernel::net::pf::pf_test::pf_counters_inc as ours_inc;
@@ -12593,7 +12596,7 @@ mod tests {
         let host = |n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]);
 
         let mut r = DiffRng(20);
-        let mut met = [0; 3];
+        let mut met = [0; 5];
         // The direction of the state, and its families on the wire and on the stack.
         for (dir, afs) in [
             (PF_IN, [AF_INET6, AF_INET6]),
@@ -12631,12 +12634,17 @@ mod tests {
                 direction: dir,
                 ..kp::PfStateConf::default()
             };
-            let kif = kv::PFI_KIF_PL.get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]));
+            let kif = kv::PFI_KIF_PL
+                .get_homed(PR_NOWAIT, || kv::PfiKif::new([0; 16]))
+                .unwrap();
+            crate::net::pfvar_priv::pf_lock();
+            let lz_kif = crate::net::pf_if::pfi_kif_get(b"diff0", None).unwrap();
+            crate::net::pfvar_priv::pf_unlock();
             let h = kp::PfStateHandles {
                 rule: rules[0].1.clone(),
                 anchor: None,
                 natrule: None,
-                kif: kif.unwrap(),
+                kif: kif.clone(),
                 match_rules,
             };
             let st = kp::PF_STATE_PL
@@ -12658,12 +12666,21 @@ mod tests {
                 } else {
                     [PF_IN, PF_OUT][r.next() as usize % 2]
                 };
-                let action = [PF_PASS, PF_AFRT, PF_DROP, PF_SYNPROXY_DROP][r.next() as usize % 4];
+                let action = [
+                    PF_PASS,
+                    PF_AFRT,
+                    PF_DROP,
+                    PF_SYNPROXY_DROP,
+                    PF_DIVERT,
+                    PF_DEFER,
+                ][r.next() as usize % 6];
                 let len = r.next() % 1500;
                 let by = usize::from(r.next().is_multiple_of(4));
                 let mut pd = PfPdesc::new();
                 (pd.af, pd.dir, pd.tot_len) = (af, way, len);
+                pd.kif = Some(lz_kif);
                 let kd = kernel::net::pf::pd::PfPdesc {
+                    kif: Some(&kif),
                     af,
                     dir: way,
                     tot_len: len,
@@ -12693,8 +12710,27 @@ mod tests {
                         n,
                     ]
                 };
-                let (lz_was, was) = (lz_all(), our_all());
+                // The packets and the bytes of the packet's family and way: passed, refused.
+                let (v6, out) = (usize::from(af == AF_INET6), usize::from(way == PF_OUT));
+                let on_kifs = || {
+                    [
+                        [&lz_kif.pfik_packets, &lz_kif.pfik_bytes]
+                            .map(|c| c[v6][out].each_ref().map(Cell::get)),
+                        [&kif.pfik_packets, &kif.pfik_bytes]
+                            .map(|c| c[v6][out].each_ref().map(|c| c.get())),
+                    ]
+                };
+                let kifs_were = on_kifs();
+                let held = matches!(action, PF_DIVERT | PF_DEFER);
+                let (mut lz_was, was) = (lz_all(), our_all());
                 pf_counters_inc(action, &mut pd, Some(lz_st), rules[by].0, Some(anchor.0));
+                let kifs_are = on_kifs();
+                if held && by == 0 {
+                    // 945: nothing here; the other counts what this one does of one that passes.
+                    assert_eq!(lz_all(), lz_was);
+                    lz_was = lz_all();
+                    pf_counters_inc(PF_PASS, &mut pd, Some(lz_st), rules[by].0, Some(anchor.0));
+                }
                 ours_inc(action, &kd, Some(&st), &rules[by].1, Some(&anchor.1));
                 let added = |now: [[[u64; 2]; 2]; 4], was: [[[u64; 2]; 2]; 4]| {
                     let mut d = now;
@@ -12705,6 +12741,21 @@ mod tests {
                 };
                 let (lz, ours) = (added(lz_all(), lz_was), added(our_all(), was));
                 assert_eq!(ours[..2], lz[..2]);
+                // 869: what is no plain pass is blocked here.
+                let kd_add = |k: usize, now: [[[u64; 2]; 2]; 2]| {
+                    [0, 1].map(|n| [0, 1].map(|d| now[k][n][d] - kifs_were[k][n][d]))
+                };
+                let blocked = kd_add(0, kifs_are);
+                assert_eq!(
+                    blocked,
+                    [1, len].map(|n| if action == PF_PASS { [n, 0] } else { [0, n] })
+                );
+                let passes = action == PF_AFRT || held;
+                assert_eq!(
+                    kd_add(1, on_kifs()),
+                    blocked.map(|n| turn(n, passes)),
+                    "{action}"
+                );
                 // 854: an outgoing connection's match rules have it the wrong way round.
                 let wrong = dir == PF_OUT;
                 assert_eq!(ours[2], lz[2].map(|n| turn(n, wrong)));
@@ -12712,17 +12763,456 @@ mod tests {
                 let reply = afto && af == afs[1];
                 assert_eq!(ours[3], lz[3].map(|n| turn(n, reply)));
                 let counted = lz[3][0] != [0, 0];
-                assert_eq!(counted, by == 1 || matches!(action, PF_PASS | PF_AFRT));
-                for (n, hit) in met
-                    .iter_mut()
-                    .zip([!counted, wrong && counted, reply && counted])
-                {
+                assert_eq!(
+                    counted,
+                    by == 1 || held || matches!(action, PF_PASS | PF_AFRT)
+                );
+                for (n, hit) in met.iter_mut().zip([
+                    !counted,
+                    wrong && counted,
+                    reply && counted,
+                    passes,
+                    held && by == 0,
+                ]) {
                     *n += u32::from(hit);
                 }
             }
         }
         unload(p);
         assert!(met.iter().all(|&n| n > 100), "{met:?}");
+    }
+
+    /// The checksum of `b`'s IPv4 header, if it has one, and of its segment, datagram or
+    /// message, written.
+    fn diff_sums(b: &mut [u8]) {
+        let sum = |words: &[u8]| -> u32 {
+            let words = words.chunks(2);
+            words
+                .map(|w| u32::from(u16::from_be_bytes([w[0], *w.get(1).unwrap_or(&0)])))
+                .sum()
+        };
+        let fold = |mut s: u32| {
+            while s >> 16 != 0 {
+                s = (s & 0xffff) + (s >> 16);
+            }
+            !(s as u16)
+        };
+        let v4 = b[0] >> 4 == 4;
+        let (at, proto, addrs) = if v4 {
+            (20, b[9], 12..20)
+        } else {
+            (40, b[6], 8..40)
+        };
+        if v4 {
+            b[10..12].fill(0);
+            let s = fold(sum(&b[..20]));
+            b[10..12].copy_from_slice(&s.to_be_bytes());
+        }
+        let field = match proto {
+            6 => 16,
+            17 => 6,
+            1 | 58 => 2,
+            _ => return,
+        } + at;
+        b[field..field + 2].fill(0);
+        let len = (b.len() - at) as u32;
+        let pseudo = if proto == 1 {
+            0
+        } else {
+            sum(&b[addrs]) + u32::from(proto) + len
+        };
+        let s = fold(pseudo + sum(&b[at..]));
+        b[field..field + 2].copy_from_slice(&s.to_be_bytes());
+    }
+
+    /// The whole of `pf_test`, over the same rules in both: packets of a few hosts and ports, of
+    /// connections that are tracked, redirected, reset, scrubbed, put in queues or refused, and
+    /// ICMP errors that quote them, coming in, going out and forwarded. The verdict, whether
+    /// there is a packet left, its bytes and its marks, what pf sends, the states, and what the
+    /// interface, the rules and the reasons count are the same.
+    ///
+    /// One difference of docs/OPENBSD_BUGS.md is met: which ICMP errors are routed again (881).
+    #[test]
+    fn diff_pf_test() {
+        use hal::sync::netlock::{NETLOCK, NetHeld};
+        use kernel::net::pf::pf_ruleset::pf_main_ruleset as our_main;
+        use kernel::net::pf::pf_test::pf_test as ours_test;
+        use kernel::net::pf::pfvar as kv;
+        use kernel::net::pf::pfvar_priv as kp;
+        use kernel::net::pf::rule as kr;
+        let (_g, _t, ifp) = setup();
+        kv::pf_pools_init().unwrap();
+        kp::pf_state_pools_init().unwrap();
+        kernel::net::pf::pf_ruleset::pf_init_ruleset().unwrap();
+        kr::pf_default_rule_init(&mut kp::pf_lock()).unwrap();
+        kernel::net::pf::pf_syncookies::pf_syncookies_init();
+        kernel::netinet::ip_id::ip_randomid_init();
+        kernel::testutil::stoeplitz_key();
+        drop(diff_sent());
+
+        let p = thread();
+        let any = PfAddr::zeroed();
+        let host = |af, n: u8| {
+            let mut a = PfAddr::zeroed();
+            if af == AF_INET {
+                a.addr8[..4].copy_from_slice(&[10, 1, 0, n]);
+            } else {
+                a = pf6([0xfd00, 0, 0, 0, 0, 0, 0, u16::from(n)]);
+            }
+            a
+        };
+        let rule = |action, dir, af, proto, port: u16, keep, f: &dyn Fn(&mut PfRule)| {
+            let mut pr = rule6(action, dir, proto, any, any, keep);
+            (pr.rule.quick, pr.rule.af) = (0, af);
+            if port != 0 {
+                for p in &pr.rule.dst.port {
+                    p.set(port.to_be());
+                }
+                pr.rule.dst.port_op.set(PF_OP_EQ);
+            }
+            f(&mut pr.rule);
+            pr
+        };
+        let queue = |r: &mut PfRule, names: [&[u8; 2]; 2]| {
+            r.qname[..2].copy_from_slice(names[0]);
+            r.pqname[..2].copy_from_slice(names[1]);
+            crate::net::pfvar_priv::pf_lock();
+            for q in [&r.qname, &r.pqname] {
+                assert_ne!(crate::net::pf_ioctl::pf_qname2qid(q, true), 0);
+            }
+            crate::net::pfvar_priv::pf_unlock();
+        };
+        let none: &dyn Fn(&mut PfRule) = &|_| {};
+        let mut rules = [
+            rule(PF_PASS, 0, 0, 0, 0, false, &|r| {
+                (r.min_ttl, r.set_tos) = (70, 0x20);
+                r.scrub_flags = PFSTATE_SETTOS | PFSTATE_SETPRIO;
+                r.set_prio = [2, 5];
+                queue(r, [b"qa", b"qb"]);
+            }),
+            rule(PF_PASS, 0, 0, 6, 80, true, &|r| {
+                (r.flags, r.flagset) = (TH_SYN, TH_SYN | TH_ACK);
+                r.scrub_flags = PFSTATE_SETPRIO;
+                r.set_prio = [1, 6];
+                queue(r, [b"qc", b"qd"]);
+                r.max_mss = 700;
+            }),
+            rule(PF_DROP, 0, 0, 6, 81, false, &|r| {
+                r.rule_flag.set(PFRULE_RETURNRST);
+                r.return_ttl = 33;
+            }),
+            rule(PF_PASS, 0, 0, 17, 80, true, &|r| r.delay = 9),
+            rule(PF_PASS, PF_IN, AF_INET, 17, 81, true, &|r| {
+                let mut v = r.rdr.addr.v.get();
+                v.set_addr(&host(AF_INET, 9));
+                let mut mask = PfAddr::zeroed();
+                mask.addr8[..4].fill(0xff);
+                v.set_mask(&mask);
+                r.rdr.addr.v.set(v);
+                r.rdr.addr.type_.set(PF_ADDR_ADDRMASK);
+                r.rdr.proxy_port.iter().for_each(|p| p.set(8080));
+            }),
+            rule(PF_PASS, 0, AF_INET, 1, 0, true, &|r| r.allow_opts = 1),
+            rule(PF_PASS, 0, AF_INET6, 58, 0, true, none),
+            rule(PF_DROP, PF_IN, 0, 47, 0, false, none),
+        ];
+        load(&mut rules, p);
+        let lz: Vec<&PfRule> = pf_main_ruleset().active_ptr().iter().collect();
+
+        // The same images in the kernel's main ruleset, as a commit leaves them.
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).unwrap();
+        kernel::net::pf::pf_if::pfi_attach_ifnet(&net, ifp);
+        let ours: Vec<kv::PfRuleRef> = {
+            let mut w = kp::pf_lock();
+            let main = our_main().unwrap();
+            let at = usize::from(main.ruleset.rules.get(&*w).active.ptr.get());
+            let q = &main.ruleset.queues[at];
+            let v = (0..).zip(&rules).map(|(n, pr)| {
+                let mut wire: sysdefs::net::pfvar::PfRuleWire =
+                    hal::user::pod_from_bytes(pf_abi_bytes(&pr.rule)).unwrap();
+                (wire.qid, wire.pqid) = (lz[n as usize].qid, lz[n as usize].pqid);
+                let pool = |p: &sysdefs::net::pfvar::PfPoolWire| {
+                    kv::PfPool::new(kv::PfAddrHandle::None, None, p.weight)
+                };
+                let h = kv::PfRuleHandles {
+                    src: kv::PfAddrHandle::None,
+                    dst: kv::PfAddrHandle::None,
+                    nat: pool(&wire.nat),
+                    rdr: pool(&wire.rdr),
+                    route: pool(&wire.route),
+                    kif: None,
+                    rcv_kif: None,
+                    anchor: None,
+                    overload_tbl: None,
+                };
+                let r = kv::PF_RULE_PL.get_homed(PR_NOWAIT, || kv::PfRule::new(wire, h));
+                let r = r.unwrap();
+                r.nr.set(n);
+                kv::pf_rule_link(&mut w, q, &r);
+                r
+            });
+            let v = v.collect();
+            kr::pf_calc_skip_steps(&mut w, q);
+            v
+        };
+        assert_eq!(lz.len(), ours.len());
+        kv::PF_STATUS.running.set(1);
+        (kv::PF_STATUS.reass.set(0), PF_STATUS.reass.set(0));
+
+        crate::net::pfvar_priv::pf_lock();
+        let lk = crate::net::pf_if::pfi_kif_find(&ifp.if_xname.get()).unwrap();
+        crate::net::pfvar_priv::pf_unlock();
+        // The packets and bytes of each rule, the reasons, and the interface's.
+        let counts = || {
+            let ok = net.reader();
+            let ok = ifp.pf_kif(&ok).unwrap();
+            let mut n = [Vec::new(), Vec::new()];
+            for (l, o) in lz.iter().zip(&ours) {
+                n[0].extend(
+                    [&l.packets, &l.bytes]
+                        .iter()
+                        .flat_map(|c| c.iter())
+                        .map(Cell::get),
+                );
+                n[1].extend(
+                    [&o.packets, &o.bytes]
+                        .iter()
+                        .flat_map(|c| c.iter())
+                        .map(|c| c.get()),
+                );
+            }
+            for i in 0..PFRES_MAX {
+                n[0].push(PF_STATUS.counters[i].get());
+                n[1].push(kv::PF_STATUS.counters[i].get());
+            }
+            for (l, o) in [
+                (&lk.pfik_packets, &ok.pfik_packets),
+                (&lk.pfik_bytes, &ok.pfik_bytes),
+            ] {
+                n[0].extend(l.iter().flatten().flatten().map(Cell::get));
+                n[1].extend(o.iter().flatten().flatten().map(|c| c.get()));
+            }
+            n
+        };
+        let states = || [PF_STATUS.states.get(), kv::PF_STATUS.states()];
+
+        let mut r = DiffRng(23);
+        let (was, states_were) = (counts(), states());
+        let mut met = std::collections::BTreeMap::<(u8, u8, bool), u32>::new();
+        let (mut sent, mut raised, mut routed) = (0, 0, 0);
+        let mut kept = Vec::<Vec<u8>>::new();
+        for round in 0..50_000 {
+            let mut af = [AF_INET, AF_INET6][round % 2];
+            let way = [PF_IN, PF_OUT, PF_FWD][r.next() as usize % 3];
+            let (one, two) = (1 + (r.next() % 3) as u8, 5 + (r.next() % 2) as u8);
+            let (cport, sport) = (4000 + (r.next() % 40) as u16, 80 + (r.next() % 3) as u16);
+            // The client's packets, or the server's.
+            let reply = r.next().is_multiple_of(3);
+            let (src, dst) = if reply { (two, one) } else { (one, two) };
+            let ports = if reply {
+                [sport, cport]
+            } else {
+                [cport, sport]
+            };
+            let proto = [6u8, 6, 6, 17, 17, 1, 1, 47][r.next() as usize % 8];
+            let mut b = if proto == 1 && r.next().is_multiple_of(2) && !kept.is_empty() {
+                // An error about one of the last packets, to who sent it.
+                let of: &Vec<u8> = &kept[r.next() as usize % kept.len()];
+                af = if of[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
+                let (mut pay, from, n) = if af == AF_INET {
+                    (std::vec![3, 1, 0, 0, 0, 0, 0, 0], 12..16, 28)
+                } else {
+                    (std::vec![1, 0, 0, 0, 0, 0, 0, 0], 8..24, 60)
+                };
+                let mut to = PfAddr::zeroed();
+                to.addr8[..from.len()].copy_from_slice(&of[from]);
+                pay.extend_from_slice(&of[..n.min(of.len())]);
+                let proto = if af == AF_INET { 1 } else { 58 };
+                diff_ip(af, proto, &host(af, 200), &to, &pay)
+            } else {
+                let mut pay = std::vec![0; 8];
+                pay[..2].copy_from_slice(&ports[0].to_be_bytes());
+                pay[2..4].copy_from_slice(&ports[1].to_be_bytes());
+                let mut proto = proto;
+                match proto {
+                    6 => {
+                        // The handshake of numbers that never change, and what follows it.
+                        let (mine, theirs) = if reply {
+                            (5000u32, 1000u32)
+                        } else {
+                            (1000, 5000)
+                        };
+                        let (flags, seq, ack) = match (r.next() % 8, reply) {
+                            (0..=3, false) => (TH_SYN, mine, 0),
+                            (0..=3, true) => (TH_SYN | TH_ACK, mine, theirs + 1),
+                            (4, _) => (TH_FIN | TH_ACK, mine + 1, theirs + 1),
+                            (5, _) => (TH_RST, mine + 1, 0),
+                            (6, _) => (TH_ACK, r.next() as u32, theirs + 1),
+                            _ => (TH_ACK, mine + 1, theirs + 1),
+                        };
+                        let opts: &[u8] = if flags & TH_SYN == 0 {
+                            &[]
+                        } else {
+                            &[2, 4, 5, 0xb4]
+                        };
+                        pay.truncate(4);
+                        pay.extend(seq.to_be_bytes());
+                        pay.extend(ack.to_be_bytes());
+                        pay.extend([((20 + opts.len()) as u8) << 2, flags, 0x40, 0, 0, 0, 0, 0]);
+                        pay.extend(opts);
+                        pay.resize(pay.len() + [0, 9][r.next() as usize % 2], 7);
+                    }
+                    17 => {
+                        pay[5] = 12;
+                        pay.extend(b"data");
+                    }
+                    1 => {
+                        let echo = if af == AF_INET { [8, 0] } else { [128, 129] };
+                        pay = std::vec![echo[usize::from(reply)], 0, 0, 0, 0, cport as u8, 0, 1];
+                        proto = if af == AF_INET { 1 } else { 58 };
+                    }
+                    _ => {}
+                }
+                diff_ip(af, proto, &host(af, src), &host(af, dst), &pay)
+            };
+            if af == AF_INET {
+                (b[1], b[8]) = (
+                    [0, 0x10][r.next() as usize % 2],
+                    [64, 200][r.next() as usize % 2],
+                );
+            }
+            diff_sums(&mut b);
+            let mut first = b.clone();
+            if r.next().is_multiple_of(10) {
+                diff_longer(&mut r, &mut b);
+                if af == AF_INET {
+                    let hl = usize::from(b[0] & 15) * 4;
+                    b[10..12].fill(0);
+                    let s: u32 = b[..hl]
+                        .chunks(2)
+                        .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+                        .sum();
+                    b[10..12].copy_from_slice(&(!((s & 0xffff) + (s >> 16)) as u16).to_be_bytes());
+                }
+            }
+            let what = std::format!("round {round}: {way} {b:02x?}");
+
+            let mut m = Some(test_packet(&b));
+            let verdict = pf_test(af, way, ifp, &mut m);
+            let lz_sent = diff_sent();
+            let k = kernel::net::mbuf::m_devget(&b, 0).unwrap();
+            let (ours_is, km) =
+                ours_test::<crate::kern::proc_glue::BsdProcGlue, NoInp>(af, way, ifp, k, &net);
+            assert_eq!(ours_is, verdict, "{what}");
+            assert_eq!(diff_sent(), lz_sent, "{what}");
+            assert_eq!(
+                states()[0] - states_were[0],
+                states()[1] - states_were[1],
+                "{what}"
+            );
+            sent += lz_sent.len();
+            // A packet refused is freed there, and here too.
+            if verdict == PF_PASS {
+                assert_eq!(km.is_some(), m.is_some(), "{what}");
+            }
+            if verdict == PF_PASS
+                && let (Some(l), Some(o)) = (m, &km)
+            {
+                let (lb, ob) = (diff_bytes(l), diff_bytes(o));
+                if af == AF_INET {
+                    // Whatever pf changed in the header but the addresses, which it leaves to
+                    // ip_output, its checksum is right.
+                    let hl = usize::from(ob[0] & 15) * 4;
+                    let s = ob[..hl].chunks(2);
+                    let s: u32 = s.map(|w| u32::from(u16::from_be_bytes([w[0], w[1]]))).sum();
+                    let right = (s & 0xffff) + (s >> 16) == 0xffff;
+                    assert!(right || ob[12..20] != b[12..20], "{what}");
+                    raised += u32::from(ob[8] != b[8]);
+                }
+                assert_eq!(ob, lb, "{what}");
+                // An error may quote it as it goes on.
+                if ob.len() == first.len() && !r.next().is_multiple_of(4) {
+                    first.clone_from(&ob);
+                }
+                let marks = |m: &Mbuf| {
+                    let h = m.m_pkthdr();
+                    (
+                        (h.pf.flags.get(), h.pf.tag.get(), h.pf.prio.get()),
+                        (h.pf.qid.get(), h.pf.delay.get(), h.pf.routed.get()),
+                        (h.ph_rtableid.get(), h.ph_flowid.get(), h.csum_flags.get()),
+                    )
+                };
+                // 881: an outgoing error is routed again here when its own destination was
+                // translated, and there when its source was.
+                let hl = usize::from(b[0] & 15) * 4;
+                let (proto, at) = if b[9] == 51 {
+                    (b[hl], hl + 12)
+                } else {
+                    (b[9], hl)
+                };
+                if way != PF_IN && af == AF_INET && (proto, b[at.min(b.len() - 1)]) == (1, 3) {
+                    let again = |m: &Mbuf| m.m_pkthdr().pf.flags.get() & PF_TAG_REROUTE != 0;
+                    let moved = |at: core::ops::Range<usize>| ob[at.clone()] != b[at];
+                    assert_eq!(
+                        [again(o), again(l)],
+                        [moved(16..20), moved(12..16)],
+                        "{what}"
+                    );
+                    routed += u32::from(again(o) != again(l));
+                    let f = &l.m_pkthdr().pf.flags;
+                    f.set(f.get() & !PF_TAG_REROUTE | o.m_pkthdr().pf.flags.get() & PF_TAG_REROUTE);
+                }
+                assert_eq!(marks(o), marks(l), "{what}");
+            }
+            crate::kern::uipc_mbuf::m_freem(m);
+            *met.entry((verdict, way, af == AF_INET)).or_default() += 1;
+            if kept.len() == 16 {
+                kept.remove(0);
+            }
+            kept.push(first);
+        }
+        let now = counts();
+        let since =
+            |i: usize| -> Vec<u64> { now[i].iter().zip(&was[i]).map(|(n, w)| n - w).collect() };
+        assert_eq!(since(1), since(0));
+        // Every rule counted, both verdicts were met each way, and pf answered.
+        assert!(
+            since(1)[..4 * ours.len()]
+                .chunks(4)
+                .all(|n| n.iter().any(|&n| n > 0))
+        );
+        assert_eq!(met.len(), 12, "{met:?}");
+        assert!(met.values().all(|&n| n > 50), "{met:?}");
+        assert!(sent > 100 && raised > 100, "{sent} {raised}");
+        assert!(routed > 10, "{routed}");
+        assert!(states()[1] - states_were[1] > 50, "{:?}", states());
+
+        kv::PF_STATUS.running.set(0);
+        let made: Vec<kp::PfStateRef> = {
+            let links = kp::PF_STATE_LIST_RWL.read();
+            let span = kp::PF_STATE_LIST.span(&links, &mut kp::PF_STATE_LIST_MTX.lock());
+            span.map(|st| hal::mem::pool::PoolArc::from_ref(&*st).unwrap())
+                .collect()
+        };
+        for st in made {
+            use kernel::net::pf::purge as kq;
+            let mut links = kp::PF_STATE_LIST_RWL.write();
+            let mut pf = kp::pf_lock();
+            let mut w = pf.state_write();
+            kq::pf_remove_state(&mut w, &st);
+            kq::pf_free_state(w.pf_mut(), &mut links, &st);
+        }
+        let mut pf = kp::pf_lock();
+        let main = our_main().unwrap();
+        let at = usize::from(main.ruleset.rules.get(&*pf).active.ptr.get());
+        for r in &ours {
+            kr::pf_rm_rule(&mut pf, Some(&main.ruleset.queues[at]), r);
+        }
+        drop(pf);
+        kernel::net::pf::pf_if::pfi_detach_ifnet(&net, ifp);
+        drop(w);
+        unload(p);
     }
 
     /// The two copies' tracking of ICMP over the same states, in their tables, and the same

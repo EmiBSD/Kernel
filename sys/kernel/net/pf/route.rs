@@ -352,47 +352,36 @@ pub fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: im
     ip6stat_inc(Ip6statCounters::Ip6sCantfrag);
     error(&mut m0, ICMP6_PACKET_TOO_BIG, 0, mtu);
 }
-/* </CODE> */
 
-/* <TESTS> */
+/// The host tests' interface that sends: a driver that keeps what it is given.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testwire {
     use std::boxed::Box;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::Mutex;
     use std::vec::Vec;
 
-    use hal::ds::owned::OwnedList;
     use hal::mem::pod;
-    use hal::mem::pool::PR_NOWAIT;
     use hal::sync::netlock::NETLOCK;
     use sysdefs::base::errno::Errno;
     use sysdefs::net::if_::{IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_UP, IFT_ETHER};
-    use sysdefs::net::pfvar::{PF_DROP, PF_OUT, PF_ROUTETO};
+    use sysdefs::net::pfvar::PfAddr;
     use sysdefs::net::sockio::SIOCAIFADDR;
-    use sysdefs::netinet::in_::SockaddrIn;
+    use sysdefs::netinet::in_::{InAddr, SockaddrIn};
 
-    use super::*;
+    use super::sin_of;
     use crate::net::if_::{IFNETLIST, if_alloc_sadl, if_sadl_set_lladdr, test_ifnet_with};
-    use crate::net::if_var::NetDriver;
-    use crate::net::mbuf::ml_dequeue;
-    use crate::net::pf::pd::testpd::{UDP, contents, ip, mbuf, sum4};
-    use crate::net::pf::pfvar_priv::{
-        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, PfStateRt, testpf,
-    };
+    use crate::net::if_var::{Ifnet, NetDriver};
+    use crate::net::mbuf::MbufBox;
+    use crate::net::pf::pd::testpd::contents;
     use crate::net::proto::SockaddrView;
     use crate::net::route::Rtentry;
-    use crate::net::route::tests::testroutes_setup;
-    use crate::netinet::ip_input::ip_send_test_take;
-    use crate::netinet::ip_var::IPCOUNTERS;
-    use crate::netinet6::icmp6::seen;
     use crate::netinet6::in6::tests::add;
-    use crate::netinet6::ip6_input::ip6_send_test_take;
 
     /// A driver that keeps what it is given to send, and for whom.
-    struct Wire(Mutex<Vec<(Vec<u8>, Vec<u8>)>>);
+    pub(crate) struct Wire(Mutex<Vec<(Vec<u8>, Vec<u8>)>>);
 
     impl Wire {
-        fn take(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        pub(crate) fn take(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
             core::mem::take(&mut *self.0.lock().unwrap())
         }
     }
@@ -413,6 +402,69 @@ mod tests {
             Ok(())
         }
     }
+
+    /// The Ethernet interface `name` over a [`Wire`], of 10.7.0.1/24 and fd07::1/64, on the
+    /// list of the network that the caller set up, whose turn it holds.
+    pub(crate) fn wire(name: &[u8]) -> (&'static Ifnet, &'static Wire) {
+        let d: &'static Wire = Box::leak(Box::new(Wire(Mutex::new(Vec::new()))));
+        let ifp = test_ifnet_with(name, d);
+        ifp.if_type.set(IFT_ETHER);
+        ifp.if_addrlen.set(6);
+        ifp.if_flags
+            .set(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST);
+        ifp.if_mtu.set(1500);
+        if_alloc_sadl(ifp);
+        if_sadl_set_lladdr(ifp, &[2, 0, 0, 0, 0, 1]);
+        {
+            let _w = NETLOCK.write();
+            IFNETLIST.insert_tail(ifp);
+        }
+        let mut r = [0u8; 64];
+        let sin = |a: [u8; 4]| -> SockaddrIn {
+            sin_of(
+                PfAddr::from_v4(InAddr {
+                    s_addr: u32::from_ne_bytes(a),
+                })
+                .v4(),
+            )
+        };
+        assert!(pod::put(&mut r, 16, &sin([10, 7, 0, 1])));
+        assert!(pod::put(&mut r, 48, &sin([255, 255, 255, 0])));
+        crate::netinet::in_::in_ioctl(SIOCAIFADDR, &mut r, Some(ifp), true).expect("an address");
+        add(ifp, PfAddr { addr8: US6 }.v6(), 64).expect("an IPv6 address");
+        d.take();
+        (ifp, d)
+    }
+
+    /// The interface's IPv6 address.
+    const US6: [u8; 16] = [0xfd, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use std::sync::MutexGuard;
+    use std::vec::Vec;
+
+    use hal::ds::owned::OwnedList;
+    use hal::mem::pool::PR_NOWAIT;
+    use hal::sync::netlock::NETLOCK;
+    use sysdefs::net::pfvar::{PF_DROP, PF_OUT, PF_ROUTETO};
+
+    use super::testwire::{Wire, wire};
+    use super::*;
+    use crate::net::mbuf::{M_COPYALL, m_copym, ml_dequeue};
+    use crate::net::pf::pd::testpd::{UDP, contents, ip, mbuf, sum4};
+    use crate::net::pf::pfvar_priv::{
+        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, PfStateRt, testpf,
+    };
+    use crate::net::route::tests::testroutes_setup;
+    use crate::netinet::ip_input::ip_send_test_take;
+    use crate::netinet::ip_var::IPCOUNTERS;
+    use crate::netinet6::icmp6::seen;
+    use crate::netinet6::ip6_input::ip6_send_test_take;
+    use crate::testutil::fail_pool;
 
     /// A network with one interface, 10.7.0.1/24 and fd07::1/64, pf's turn and the memory's.
     struct Net {
@@ -441,34 +493,8 @@ mod tests {
         static IDS: std::sync::Once = std::sync::Once::new();
         let g = (testpf::setup(), testroutes_setup());
         IDS.call_once(crate::netinet::ip_id::ip_randomid_init);
-        let d: &'static Wire = Box::leak(Box::new(Wire(Mutex::new(Vec::new()))));
-        let ifp = test_ifnet_with(b"rto0", d);
-        ifp.if_type.set(IFT_ETHER);
-        ifp.if_addrlen.set(6);
-        ifp.if_flags
-            .set(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST);
-        ifp.if_mtu.set(1500);
-        if_alloc_sadl(ifp);
-        if_sadl_set_lladdr(ifp, &[2, 0, 0, 0, 0, 1]);
-        {
-            let _w = NETLOCK.write();
-            IFNETLIST.insert_tail(ifp);
-        }
-        let mut r = [0u8; 64];
-        let sin = |a: [u8; 4]| -> SockaddrIn {
-            sin_of(
-                PfAddr::from_v4(sysdefs::netinet::in_::InAddr {
-                    s_addr: u32::from_ne_bytes(a),
-                })
-                .v4(),
-            )
-        };
-        assert!(pod::put(&mut r, 16, &sin([10, 7, 0, 1])));
-        assert!(pod::put(&mut r, 48, &sin([255, 255, 255, 0])));
-        crate::netinet::in_::in_ioctl(SIOCAIFADDR, &mut r, Some(ifp), true).expect("an address");
-        add(ifp, PfAddr { addr8: US[1] }.v6(), 64).expect("an IPv6 address");
+        let (ifp, d) = wire(b"rto0");
         let n = Net { ifp, d, _g: g };
-        n.d.take();
         let _ = errors();
         n
     }
@@ -599,13 +625,15 @@ mod tests {
                 let mut want = b.clone();
                 if dir == PF_IN {
                     want[[8, 7][i]] = 63;
+                    if i == 0 {
+                        sum4(&mut want);
+                    }
                 }
                 let got = n.d.take();
                 assert_eq!(got.len(), usize::from(sent), "{i} {rt} {st_dir} {dir}");
                 for (p, to) in got {
-                    // The header's own checksum is the interface's to make.
-                    let keep = |b: &[u8]| [&b[..10], &b[12..]].concat();
-                    assert_eq!(keep(&p), keep(&want));
+                    // The header's checksum too, which no interface makes for this one.
+                    assert_eq!(p, want);
                     let at = [4, 8][i];
                     assert_eq!(to[at..at + [4, 16][i]], GW[i][..[4, 16][i]]);
                 }
@@ -714,6 +742,38 @@ mod tests {
             let got = n.d.take();
             let (at, len) = [(12, 4), (8, 16)][i];
             assert_eq!(got[0].0[at..at + len], US[i][..len]);
+
+            // By a loopback interface it goes with the address it has.
+            n.ifp.if_flags.set(n.ifp.if_flags.get() | IFF_LOOPBACK);
+            let (_, mut pd) = packet(i, from, 64, 20, PF_OUT);
+            route(&n, &mut pd, &st, Out::Passes);
+            n.ifp.if_flags.set(n.ifp.if_flags.get() & !IFF_LOOPBACK);
+            assert_eq!(n.d.take()[0].0[at..at + len], from[..len]);
+        }
+    }
+
+    /// Somebody else who has the packet, bpf(4) for one, keeps it as it was; without memory for
+    /// a copy of the header it is not sent.
+    #[test]
+    fn a_shared_packet_is_written_in_a_copy() {
+        let n = network();
+        for i in [0, 1] {
+            let st = state(PF_ROUTETO, GW[i], PF_IN);
+            for room in [true, false] {
+                let (b, mut pd) = packet(i, &FROM[i], 64, 20, PF_IN);
+                let mut m = pd.m.take().unwrap();
+                let other = m_copym(&mut m, 0, M_COPYALL, M_DONTWAIT).unwrap();
+                pd.m = Some(m);
+                if !room {
+                    fail_pool("mcl2k", 1);
+                }
+                assert_eq!(route(&n, &mut pd, &st, Out::Passes), usize::from(room));
+                let got = n.d.take();
+                assert_eq!(got.len(), usize::from(room));
+                assert!(got.iter().all(|(p, _)| p[[8, 7][i]] == 63));
+                assert_eq!(contents(&other), b);
+                assert!(errors().is_empty());
+            }
         }
     }
 }

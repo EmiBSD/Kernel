@@ -80,6 +80,8 @@
 //!   states; `vmstat -m` shows the block still out of `pfrkcounters`. Of two CPUs that count a
 //!   new entry at once one installs its block and the other gives its own back
 //!   (`docs/OPENBSD_BUGS.md` 473: the C leaks it).
+//! - A packet of a translated state is counted by the address, before the translation or after it,
+//!   that the rule asked the table for ([`pfr_update_stats`]; `docs/OPENBSD_BUGS.md` 866).
 //! - The three entry pools have items of one size, the largest (`vmstat -m`).
 //! - `pf_pool_limits[PF_LIMIT_TABLE_ENTRIES]` names the first of the three, the plain entries',
 //!   alone, as the C's `(struct pool *)&pfr_kentry_pl` does: route and cost entries have no
@@ -1094,14 +1096,15 @@ fn pfr_kcounters_get(ke: &PfrKentry) -> Option<&PfrKcounters> {
     }
 }
 
-/// `pfr_update_stats`: a packet of `len` bytes to or from `a` counted on the table and, when it
-/// keeps counters, on the entry `a` falls under. `out`, `af` and `len` are the C's `pd->dir`,
-/// `pd->af` and `pd->tot_len`; `notrule` says the rule names the table negated. It runs after
-/// `PF_UNLOCK`, on every softnet at once.
+/// `pfr_update_stats`: a packet of `len` bytes counted on the table and, when it keeps counters,
+/// on the entry its address falls under. `addrs` are the addresses, each with its family, that the
+/// rule may have asked the table for: the first that the table answers as the rule asked counts,
+/// the others are not looked up; when it answers so for none, the packet is one of `XPass`.
+/// `out` and `len` are the C's `pd->dir` and `pd->tot_len`; `notrule` says the rule names the
+/// table negated. It runs after `PF_UNLOCK`, on every softnet at once.
 pub fn pfr_update_stats(
     kt: &PfrKtable,
-    a: &PfAddr,
-    af: u8,
+    addrs: &[(&PfAddr, u8)],
     out: bool,
     len: u64,
     op: u8,
@@ -1111,32 +1114,38 @@ pub fn pfr_update_stats(
         return;
     };
     let dir = if out { PFR_DIR_OUT } else { PFR_DIR_IN };
-    let t = pfr_tree(kt, af).read();
-    let ke = pfr_match(&t, a, af, false);
-    let mut op_idx = match op {
+    let op = match op {
         PF_PASS => PFR_OP_PASS,
         PF_MATCH => PFR_OP_MATCH,
         PF_DROP => PFR_OP_BLOCK,
         _ => kpanic(format_args!("unhandled op")),
     };
-    if ke.is_none_or(|ke| ke.is_not()) != notrule {
-        if op_idx != PFR_OP_PASS {
-            dpfprintf(
-                LOG_DEBUG,
-                format_args!("pfr_update_stats: assertion failed."),
-            );
+    let on_table = |op: usize| {
+        kt.pfrkt_packets[dir][op].fetch_add(1, Ordering::Relaxed);
+        kt.pfrkt_bytes[dir][op].fetch_add(len, Ordering::Relaxed);
+    };
+    for &(a, af) in addrs {
+        let t = pfr_tree(kt, af).read();
+        let ke = pfr_match(&t, a, af, false);
+        if ke.is_none_or(|ke| ke.is_not()) != notrule {
+            continue;
         }
-        op_idx = PFR_OP_XPASS;
+        on_table(op);
+        if kt.pfrkt_flags.get() & PFR_TFLAG_COUNTERS != 0
+            && let Some(c) = ke.and_then(|ke| pfr_kcounters_get(ke))
+        {
+            c.pfrkc_packets[dir][op].fetch_add(1, Ordering::Relaxed);
+            c.pfrkc_bytes[dir][op].fetch_add(len, Ordering::Relaxed);
+        }
+        return;
     }
-    kt.pfrkt_packets[dir][op_idx].fetch_add(1, Ordering::Relaxed);
-    kt.pfrkt_bytes[dir][op_idx].fetch_add(len, Ordering::Relaxed);
-    if op_idx != PFR_OP_XPASS
-        && kt.pfrkt_flags.get() & PFR_TFLAG_COUNTERS != 0
-        && let Some(c) = ke.and_then(|ke| pfr_kcounters_get(ke))
-    {
-        c.pfrkc_packets[dir][op_idx].fetch_add(1, Ordering::Relaxed);
-        c.pfrkc_bytes[dir][op_idx].fetch_add(len, Ordering::Relaxed);
+    if op != PFR_OP_PASS {
+        dpfprintf(
+            LOG_DEBUG,
+            format_args!("pfr_update_stats: assertion failed."),
+        );
     }
+    on_table(PFR_OP_XPASS);
 }
 
 /// `pfr_states_increase`: one state more on the entry that is `a`, for a least-states pool; the
@@ -1392,7 +1401,7 @@ mod tests {
         let net = addr4([10, 0, 0, 0], 8, false);
         add_addrs(&t, &[net]).unwrap();
 
-        let count = |a, out, op| pfr_update_stats(&kt, &pf4(a), AF_INET, out, 100, op, false);
+        let count = |a, out, op| pfr_update_stats(&kt, &[(&pf4(a), AF_INET)], out, 100, op, false);
         count([10, 2, 3, 4], true, PF_PASS);
         count([10, 2, 3, 4], true, PF_PASS);
         count([10, 9, 9, 9], false, PF_DROP);
@@ -1405,7 +1414,14 @@ mod tests {
         assert_eq!(packets(PFR_DIR_IN, PFR_OP_BLOCK), 1);
         assert_eq!(packets(PFR_DIR_IN, PFR_OP_XPASS), 1);
         // The rule names the table negated: a packet outside it is what it asked for.
-        pfr_update_stats(&kt, &pf4([1, 1, 1, 1]), AF_INET, false, 1, PF_PASS, true);
+        pfr_update_stats(
+            &kt,
+            &[(&pf4([1, 1, 1, 1]), AF_INET)],
+            false,
+            1,
+            PF_PASS,
+            true,
+        );
         assert_eq!(packets(PFR_DIR_IN, PFR_OP_PASS), 1);
 
         let st = astats(&t, 1);
@@ -1839,7 +1855,7 @@ mod tests {
                         start.wait();
                         for i in 0..PER_ROUND {
                             let a = pf4([10, (i % 64) as u8, 0, me as u8 + 1]);
-                            pfr_update_stats(kt, &a, AF_INET, true, LEN, PF_PASS, false);
+                            pfr_update_stats(kt, &[(&a, AF_INET)], true, LEN, PF_PASS, false);
                         }
                         end.wait();
                     }

@@ -3143,7 +3143,7 @@ mod tests {
                 let kt = made_table("neg", kept);
                 add_with(&t, &first, 0).unwrap();
                 for a in &first {
-                    pfr_update_stats(&kt, &a.pfra_u, AF_INET, true, 40, PF_PASS, false);
+                    pfr_update_stats(&kt, &[(&a.pfra_u, AF_INET)], true, 40, PF_PASS, false);
                 }
                 let changed = want.iter().sum::<i32>();
                 locked(|w| {
@@ -3285,7 +3285,14 @@ mod tests {
         let was = ke(&kept).unwrap();
         was.pfrke_tzero.set(77);
         for a in [&kept, &turned] {
-            crate::net::pf::pf_table::pfr_update_stats(&kt, a, AF_INET, true, 40, PF_PASS, false);
+            crate::net::pf::pf_table::pfr_update_stats(
+                &kt,
+                &[(a, AF_INET)],
+                true,
+                40,
+                PF_PASS,
+                false,
+            );
         }
         assert_eq!(PFR_KENTRY_PL[0].nout(), 3 + base_entries(&kt));
 
@@ -3528,7 +3535,12 @@ mod tests {
         let a = addr4([10, 0, 0, 1], 32, false);
         add_with(&t, &[a], 0).unwrap();
         crate::net::pf::pf_table::pfr_update_stats(
-            &kt, &a.pfra_u, AF_INET, false, 40, PF_PASS, false,
+            &kt,
+            &[(&a.pfra_u, AF_INET)],
+            false,
+            40,
+            PF_PASS,
+            false,
         );
         let count = |w: &mut PfWrite, t: &mut PfrTable| {
             let mut st = [PfrAstats::default()];
@@ -3567,7 +3579,12 @@ mod tests {
         let a = addr4([10, 0, 0, 1], 32, false);
         add_with(&t, &[a], 0).unwrap();
         crate::net::pf::pf_table::pfr_update_stats(
-            &kt, &a.pfra_u, AF_INET, true, 40, PF_DROP, false,
+            &kt,
+            &[(&a.pfra_u, AF_INET)],
+            true,
+            40,
+            PF_DROP,
+            false,
         );
         locked(|w| {
             let mut st = [PfrAstats::default()];

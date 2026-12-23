@@ -17915,12 +17915,17 @@ lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5g2 run 4 (unwired until N8.7): where a divert-to or divert-reply rule gives a packet (pf_find_divert, pf_set_divert, which is pf_get_divert with what its one caller stores), and pf_ouraddr"
 
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_get_divert"
+native = ["pf_set_divert", "sys/bsd/net/pf.rs::pf_get_divert"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_test.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): what a packet counts (pf_counters_inc), rows 854 and 864 fixed"
+notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869 and 945 fixed"
 
 [[module]]
 rust = "sys/kernel/net/pf/route.rs"
