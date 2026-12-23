@@ -22,3 +22,18 @@ step = "syscalls/probes#16"
 cmd = "difftest syscalls ostype"
 reason = """branding: kern.ostype is EmiBSD (the user's decision of 2026-10-03; \
 docs/ARCHITECTURE.md, deviations, "The system's identity"; sys/conf/vers.rs)"""
+
+[[difference]]
+step = "syscalls/coreids#3"
+cmd = "difftest syscalls crashids"
+reason = """a bug of OpenBSD's coredump, fixed here (decision 69, the user, 2026-12-23; \
+docs/OPENBSD_BUGS.md, row 806): the first note of a core under /var/crash names the process's \
+effective ids, where OpenBSD's says 0, root's, which the thread was made first"""
+
+[[difference]]
+step = "syscalls/coreids#4"
+cmd = "difftest syscalls realcore"
+reason = """a bug of OpenBSD's coredump, fixed here (decision 69, the user, 2026-12-23; \
+docs/OPENBSD_BUGS.md, row 807): a process that is root by its effective id alone, under \
+kern.nosuidcoredump 0, leaves its core as its real user's file, where OpenBSD leaves an empty \
+file of root's and no core"""

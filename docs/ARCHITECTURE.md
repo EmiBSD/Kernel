@@ -2425,7 +2425,9 @@ First results (2026-10-05): one stale stub fixed (`amap_copy` chunking, `uvm_ama
 ported); five expected differences on both archs: fifofs, `exec_script.c`, file `mmap`, core
 dumps (all visible EmiBSD stubs) and `kern.ostype` (branding). Since M14 `exec_script.c` and
 file `mmap` are ported, so their two entries are gone: three expected differences remain
-(fifofs, core dumps, branding); core dumps are written since N8.9d, and two remain.
+(fifofs, core dumps, branding). Core dumps are written since N8.9d, so the second is gone, and
+two steps of `syscalls/coreids` take its place, one for each bug of OpenBSD's core dumps that is
+fixed here and shows there (docs/OPENBSD_BUGS.md, rows 806 and 807): four expected differences.
 
 Timings on the M-series Mac with the other milestone agents running: download about 1 minute
 for both images (1.5 GB); install and first boot 272 s (amd64) and 426 s (arm64), once. A run

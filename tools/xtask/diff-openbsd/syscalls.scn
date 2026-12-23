@@ -137,7 +137,8 @@ $ sh -c 'exec 3>&-; cat /dev/fd/3' >/dev/null 2>&1; echo rc=$?
 # end, the text, the signal trampoline); the order of three threads' notes; RLIMIT_CORE 0;
 # a pledged and an unveiled process; what stands at the core's name (a symbolic link, a second
 # name, a directory, a file others may read, another user's, an older core); and
-# kern.nosuidcoredump 0 to 3 for a process that changed its ids, put back at the end. No
+# kern.nosuidcoredump 0 to 3 for a process that changed its ids, put back at the end (which
+# effective ids and whose core are `coreids`' alone). No
 # address and no count of segments is printed. A set of its own at the end, so no step id of
 # expected.toml moves.
 ! mkdir /mnt/crash
@@ -146,3 +147,20 @@ $ difftest syscalls core
 $ ls -1a
 ! cd /
 ! rm -rf /mnt/crash
+
+## coreids
+# Two answers about the core of a process whose ids differ that are bugs of OpenBSD's C and fixed
+# here (docs/OPENBSD_BUGS.md, rows 806 and 807; decision 69), a step each, so that their
+# differences (expected.toml) hide neither one another nor anything of `core`, which compares the
+# rest of the same two processes: whether a core under /var/crash has its process's effective
+# ids, and whether a process that is root by its effective id alone, under kern.nosuidcoredump
+# 0, leaves a core that is its real user's. Each step prints one yes or no; a fix that is lost
+# says no as OpenBSD does, and then its entry fails the run. After them, compared: the policy is
+# what it was and no file is left.
+! mkdir /mnt/coreids
+! cd /mnt/coreids
+$ difftest syscalls crashids
+$ difftest syscalls realcore
+$ sysctl kern.nosuidcoredump; ls -1a
+! cd /
+! rm -rf /mnt/coreids

@@ -67,11 +67,24 @@
 //!   (docs/OPENBSD_BUGS.md, row 803; decision 66): an exec takes `PS_SUGID` off a process
 //!   whose real and effective ids still differ and leaves the other flag, which only
 //!   `ptrace(2)` looks at.
-//! - Kept as the C, each a row of docs/OPENBSD_BUGS.md: `RLIMIT_CORE` is compared with the
-//!   stack and the data (805); a dump under `/var/crash` names root as the effective user in
-//!   its first note (806); a process whose effective ids differ from the real ones creates the
-//!   file as the first and is refused it as the second (807); the truncation's error is
-//!   ignored (808).
+//! - `RLIMIT_CORE` is the largest size of the file, as setrlimit(2) says (row 805; decision
+//!   69): the C compares it with the u-area, the data and the stack, whatever is written. A
+//!   core over it is not begun.
+//! - A core in the working directory is the real user's from the lookup on (row 807; decision
+//!   69): the C looks up and creates as the effective user, then wants a file of the real one
+//!   and refuses its own, which stays, empty. Of the processes whose ids differ, only one
+//!   that is root by its effective id, under `kern.nosuidcoredump` 0, has its core there. It
+//!   is stricter in one case: over a core the real user already owns, but in a directory he
+//!   may not search or of a mode that keeps him from writing it (0400), the C writes, since
+//!   root opened it, and here the answer is `EACCES`. msdosfs, where every file has the
+//!   mount's owner and mask, still refuses the new file and keeps it, empty, as the C, when
+//!   that owner is not the real user or the mask lets others read or write.
+//! - An older core that cannot be cut to nothing ends the dump and stays as it was (row 808;
+//!   decision 69): the C ignores the error and writes over it, and what was longer follows
+//!   the new core. The error may be the disk's, or `ENOSYS` from a fuse(4) file system
+//!   without setattr: a core there that is not empty is never replaced.
+//! - A dump under `/var/crash` says in its first note which effective ids the process had
+//!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
 //!   set to 0 so that the text can be read): amd64 is N10's.
 //!
@@ -84,7 +97,6 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::vm::param::ptoa;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
@@ -92,7 +104,7 @@ use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
 use sysdefs::sig::signal::{SIGKILL, sigmask};
 
 use super::acct::ACORE;
-use super::coredump_elf::coredump_elf;
+use super::coredump_elf::{CoreImage, coredump_elf};
 use super::cred::CredRef;
 use super::resource::RLIMIT_CORE;
 use super::{PS_COREDUMP, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Thread, suser};
@@ -106,7 +118,6 @@ use crate::fs::subr::{vattr_null, vref, vrele};
 use crate::fs::vnode::{IO_UNIT, VREAD, VREG, VWRITE, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, vop_getattr, vop_setattr, vop_unlock};
-use crate::vm::init::machine;
 use crate::vm::map::{Vmspace, uvm_unmap};
 
 /// Where a core dump under the system's control goes.
@@ -161,12 +172,7 @@ pub struct CoredumpIostate<'a, G: ProcGlue> {
     io_offset: Off,
 }
 
-impl<'a, G: ProcGlue> CoredumpIostate<'a, G> {
-    /// The dumping process's address space.
-    pub fn vm(&self) -> &'a Vmspace {
-        self.io_vm
-    }
-
+impl<G: ProcGlue> CoredumpIostate<'_, G> {
     /// How much of the file is written.
     pub fn offset(&self) -> Off {
         self.io_offset
@@ -247,9 +253,9 @@ fn core_name(name: &mut [u8], place: CorePlace, comm: &[u8], pid: Pid) -> Result
     Ok(len)
 }
 
-/// Whom the core file is written as. The normal case uses the real UID. If the sugid case is
-/// going to write into the controlled directory, we do so as root, from the system's root
-/// directory: the process's own is given up, and the thread is root from here on.
+/// Whom the core file is looked up, made and written as. The normal case uses the real UID.
+/// If the sugid case is going to write into the controlled directory, we do so as root, from
+/// the system's root directory: the process's own is given up.
 fn core_cred<G: ProcGlue>(p: &Thread<G>, place: CorePlace) -> CredRef {
     let mut cred = p.ucred().clone();
     if !place.in_crash() {
@@ -265,19 +271,17 @@ fn core_cred<G: ProcGlue>(p: &Thread<G>, place: CorePlace) -> CredRef {
     }
     cred.cr_uid.set(0);
     cred.cr_gid.set(0);
-    let cred = CredRef::new(cred);
-    drop(p.set_cred(cred.clone()));
-    cred
+    CredRef::new(cred)
 }
 
 /// Whether `vp`, open and locked, may be the core file: a regular file, with one name, that
-/// `cred` owns and nobody else may read or write (`EACCES`). Nothing of the file is changed
-/// before this.
+/// `cred` owns and nobody else may read or write (`EACCES`); the answer is its size. Nothing
+/// of the file is changed before this.
 fn core_file_check<G: ProcGlue>(
     vp: &'static Vnode<G>,
     cred: &CredRef,
     p: &Thread<G>,
-) -> Result<(), Errno> {
+) -> Result<u64, Errno> {
     const OTHERS: i32 = ((VREAD | VWRITE) >> 3) | ((VREAD | VWRITE) >> 6);
     let mut vattr = Vattr::new();
     vop_getattr(vp, &mut vattr, Cred::real(cred), p)?;
@@ -288,7 +292,25 @@ fn core_file_check<G: ProcGlue>(
     {
         return Err(Errno::EACCES);
     }
-    Ok(())
+    Ok(vattr.va_size)
+}
+
+/// `VOP_SETATTR` of the size alone: cuts `vp`, open and locked, which holds `size` bytes, to
+/// nothing. An error where there was nothing to cut is none: no old bytes are left, and a
+/// fuse(4) file system without truncate(2) answers `ENOSYS`.
+fn core_file_cut<G: ProcGlue>(
+    vp: &'static Vnode<G>,
+    size: u64,
+    cred: &CredRef,
+    p: &Thread<G>,
+) -> Result<(), Errno> {
+    let mut vattr = Vattr::new();
+    vattr_null(&mut vattr);
+    vattr.va_size = 0;
+    match vop_setattr(vp, &mut vattr, Cred::real(cred), p) {
+        Err(error) if size != 0 => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// `coredump`: dump core, into a file named "progname.core", unless the process was
@@ -303,10 +325,9 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     // A thread that runs user code has an address space.
     let vm = G::user_vmspace(p).ok_or(Errno::EINVAL)?;
 
-    // Don't dump if will exceed file size limit.
-    let pages =
-        vm.vm_dsize.load(Ordering::Relaxed) as usize + vm.vm_ssize.load(Ordering::Relaxed) as usize;
-    if (machine().uspace + ptoa(pages)) as u64 >= p.lim_cur(RLIMIT_CORE) {
+    // A limit of 0 is no core, whatever its size would be: the map is not walked for it.
+    let limit = p.lim_cur(RLIMIT_CORE);
+    if limit == 0 {
         return Err(Errno::EFBIG);
     }
 
@@ -314,29 +335,43 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     let sugid = pr.ps_flags.load(Ordering::Relaxed) & (PS_SUGID | PS_SUGIDEXEC) != 0;
     let place = core_place(sugid, suser(p).is_ok(), nosuidcoredump)?;
     let len = core_name(&mut name[..MAXPATHLEN], place, &pr.comm(), pr.ps_pid)?;
+    // What the file will say of the process, before the thread is somebody else.
+    let image = CoreImage::new(p, vm)?;
+    // Don't dump if will exceed file size limit.
+    if image.size() as u64 > limit {
+        return Err(Errno::EFBIG);
+    }
     let cred = core_cred(p, place);
 
     let kernelpath = if place.in_crash() { KERNELPATH } else { 0 };
+    // The lookup asks the thread who it is, so it is the file's user meanwhile: root's lookup
+    // would make a file, or open one, where the real user may not. Root under the system's
+    // directory it stays.
+    let own = p.set_cred(cred.clone());
     let mut nd = ndinit(0, BYPASSUNVEIL | kernelpath, NiDirp::Sys(&name[..len]), p);
-    vn_open(
+    let opened = vn_open(
         &mut nd,
         O_CREAT | FWRITE | O_NOFOLLOW | O_NONBLOCK,
         S_IRUSR | S_IWUSR,
-    )?;
+    );
+    if !place.in_crash()
+        && let Some(own) = own
+    {
+        drop(p.set_cred(own));
+    }
+    opened?;
     let Some(vp) = nd.ni_vp else {
         return Err(Errno::EIO);
     };
 
-    // Don't dump to non-regular files, files with links, or files owned by someone else.
-    if let Err(error) = core_file_check(vp, &cred, p) {
+    // Don't dump to non-regular files, files with links, or files owned by someone else, nor
+    // over an older core whose end would stay.
+    let ready = core_file_check(vp, &cred, p).and_then(|size| core_file_cut(vp, size, &cred, p));
+    if let Err(error) = ready {
         let _ = vop_unlock(vp);
         let _ = vn_close(vp, FWRITE, Cred::real(&cred), Some(p));
         return Err(error);
     }
-    let mut vattr = Vattr::new();
-    vattr_null(&mut vattr);
-    vattr.va_size = 0;
-    let _ = vop_setattr(vp, &mut vattr, Cred::real(&cred), p);
     pr.ps_acflag.set(pr.ps_acflag.get() | ACORE);
 
     let _ = vop_unlock(vp);
@@ -349,7 +384,7 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
         io_cred: cred,
         io_offset: 0,
     };
-    coredump_elf(p, &mut io)
+    coredump_elf(p, &image, &mut io)
 }
 
 /// `EINTR` once a `SIGKILL` is pending for the thread or its process: the only signal that
@@ -653,6 +688,29 @@ pub(crate) mod tests {
         assert_eq!(testfs::take_log(), []);
     }
 
+    /// Row 808: an older core that cannot be cut is left as it was and there is no new one; a
+    /// new file has nothing to cut.
+    #[test]
+    fn an_older_core_that_cannot_be_cut_is_left_alone() {
+        let core = Core::new();
+        testfs::set_setattr_error(Errno::ENOSYS);
+        assert_eq!(core.dump(), Ok(()));
+        let idx = core.file(ROOT).expect("the file");
+        let bytes = testfs::contents(idx).expect("written");
+
+        core.again();
+        let older = vec![0xee; bytes.len() + 5000];
+        testfs::set_contents(idx, &older);
+        testfs::set_setattr_error(Errno::EIO);
+        assert_eq!(core.dump(), Err(Errno::EIO));
+        assert_eq!(testfs::contents(idx), Some(older));
+        assert_eq!(core.p().process().ps_acflag.get() & ACORE, 0);
+
+        core.again();
+        assert_eq!(core.dump(), Ok(()));
+        assert_eq!(testfs::contents(idx), Some(bytes));
+    }
+
     /// `sigexit` says that a core was left only when one was, and a signal that leaves none
     /// tries nothing.
     #[test]
@@ -675,24 +733,31 @@ pub(crate) mod tests {
         assert_eq!(pr.ps_acflag.get(), AXSIG);
     }
 
-    /// `RLIMIT_CORE` is compared with the u-area, the data and the stack; at that size there
-    /// is no file, not even an empty one.
+    /// `RLIMIT_CORE` is the largest size of the file (row 805), whatever the data and the
+    /// stack are; over it there is no file, not even an empty one, and an older one stays.
     #[test]
     fn a_core_over_the_limit_makes_no_file() {
         let core = Core::new();
         let vm = core.fx.vm();
-        vm.vm_dsize.store(3, Ordering::Relaxed);
-        vm.vm_ssize.store(4, Ordering::Relaxed);
-        let size = (machine().uspace + ptoa(7)) as u64;
-        for limit in [0, size] {
-            core.fx.limit(RLIMIT_CORE, limit);
+        vm.vm_dsize.store(1 << 20, Ordering::Relaxed);
+        vm.vm_ssize.store(1 << 10, Ordering::Relaxed);
+        let size = CoreImage::new(core.p(), vm).expect("room").size();
+        for limit in [0, 1, size - 1] {
+            core.fx.limit(RLIMIT_CORE, limit as u64);
             assert_eq!(core.dump(), Err(Errno::EFBIG));
             assert_eq!(core.file(ROOT), None);
         }
         assert_eq!(core.p().process().ps_acflag.get() & ACORE, 0);
-        core.fx.limit(RLIMIT_CORE, size + 1);
+        core.fx.limit(RLIMIT_CORE, size as u64);
         assert_eq!(core.dump(), Ok(()));
-        assert!(core.file(ROOT).is_some());
+        let idx = core.file(ROOT).expect("the file");
+        assert_eq!(testfs::contents(idx).map(|b| b.len()), Some(size));
+
+        core.again();
+        testfs::set_contents(idx, b"older");
+        core.fx.limit(RLIMIT_CORE, size as u64 - 1);
+        assert_eq!(core.dump(), Err(Errno::EFBIG));
+        assert_eq!(testfs::contents(idx), Some(b"older".to_vec()));
     }
 
     /// What stands at the core's name and is not the process's own private file is left as it
@@ -805,16 +870,92 @@ pub(crate) mod tests {
         assert!(tree_find(dir, b"1.core").is_some());
     }
 
-    /// Kept as the C (row 807): the effective user makes the file and the real one is asked
-    /// for, so that a process that differs leaves an empty one.
+    /// Row 807: the core of a process that is root by its effective id alone is its real
+    /// user's, who makes the file, at 0 and at 0 only; at 1 it has none and at 2 and 3 it is
+    /// root's, in the system's directory. The thread has its own ids back after.
     #[test]
-    fn a_file_of_the_effective_user_is_refused_to_the_real_one() {
+    fn a_core_of_root_by_its_effective_id_is_its_real_user_s() {
+        for flag in [PS_SUGID, PS_SUGIDEXEC] {
+            let core = Core::new();
+            let p = core.p();
+            let var = tree_add(b"var", ROOT, Kind::Dir, None);
+            let crash = tree_add(b"crash", var, Kind::Dir, None);
+            let dir = tree_add(b"prog", crash, Kind::Dir, None);
+            let at = |policy| {
+                core.again();
+                core.ids(1000, 0);
+                core.flag(flag);
+                NOSUIDCOREDUMP.store(policy, Ordering::Relaxed);
+                core.dump()
+            };
+            assert_eq!(at(1), Err(Errno::EPERM));
+            assert_eq!(core.file(crash), None);
+            assert_eq!(at(2), Ok(()));
+            let idx = core.file(crash).expect("/var/crash/prog.core");
+            assert_eq!(testfs::node_attr(idx), (0o600, 0, 1));
+            assert_eq!(at(3), Ok(()));
+            let idx = tree_find(dir, b"1.core").expect("/var/crash/prog/1.core");
+            assert_eq!(testfs::node_attr(idx), (0o600, 0, 1));
+            assert_eq!(core.file(ROOT), None, "nothing where it stands");
+
+            assert_eq!(at(0), Ok(()));
+            let idx = core.file(ROOT).expect("prog.core");
+            assert_eq!(testfs::node_attr(idx), (0o600, 1000, 1));
+            assert!(testfs::contents(idx).is_some_and(|b| b.starts_with(b"\x7fELF")));
+            let ops = testfs::take_ops();
+            assert!(ops.iter().any(|o| o.op == "open"));
+            assert!(ops.iter().all(|o| o.uid == 1000), "nothing of it as root");
+            let c = p.ucred();
+            assert_eq!((c.cr_uid.get(), c.cr_gid.get()), (0, 100), "its own again");
+        }
+    }
+
+    /// Such a process gains no file that its real user could not write or make, and what is
+    /// refused to any other is refused to it.
+    #[test]
+    fn a_core_goes_nowhere_its_real_user_may_not_write() {
         let core = Core::new();
-        core.ids(1000, 2000);
-        assert_eq!(core.dump(), Err(Errno::EACCES));
-        let idx = core.file(ROOT).expect("made");
-        assert_eq!(testfs::node_attr(idx), (0o600, 2000, 1));
-        assert_eq!(testfs::contents(idx), Some(vec![]));
+        let p = core.p();
+        NOSUIDCOREDUMP.store(0, Ordering::Relaxed);
+        let dump = |comm: &[u8]| {
+            core.again();
+            core.ids(1000, 0);
+            core.flag(PS_SUGID);
+            p.process().set_comm(comm);
+            let r = core.dump();
+            let c = p.ucred();
+            assert_eq!((c.cr_uid.get(), c.cr_gid.get()), (0, 100), "its own again");
+            r
+        };
+        // a directory he may not write
+        testfs::set_create_error(Errno::EACCES);
+        assert_eq!(dump(b"none"), Err(Errno::EACCES));
+        assert_eq!(tree_find(ROOT, b"none.core"), None);
+        // root's file, another's, a second name, a link
+        let bad = Err(Errno::EACCES);
+        let cases = [
+            (Kind::Reg, 0, 1, bad),
+            (Kind::Reg, 1001, 1, bad),
+            (Kind::Reg, 1000, 2, bad),
+            (Kind::Lnk(b"/f"), 1000, 1, Err(Errno::ELOOP)),
+        ];
+        for (i, (kind, uid, nlink, want)) in cases.into_iter().enumerate() {
+            let comm = std::format!("q{i}");
+            let idx = tree_add(std::format!("{comm}.core").as_bytes(), ROOT, kind, None);
+            testfs::set_node_attr(idx, 0o600, uid, nlink);
+            testfs::set_contents(idx, b"theirs");
+            assert_eq!(dump(comm.as_bytes()), want, "case {i}");
+            assert_eq!(testfs::contents(idx), Some(b"theirs".to_vec()));
+        }
+        // his own, which he may not write now: it is he who is asked for
+        let idx = tree_add(b"mine.core", ROOT, Kind::Reg, None);
+        testfs::set_node_attr(idx, 0o400, 1000, 1);
+        testfs::set_contents(idx, b"mine");
+        testfs::set_deny_mode(VWRITE);
+        assert_eq!(dump(b"mine"), Err(Errno::EACCES));
+        assert_eq!(testfs::last_access_uid(), Some(1000));
+        testfs::set_deny_mode(0);
+        assert_eq!(testfs::contents(idx), Some(b"mine".to_vec()));
     }
 
     /// A process that hid its working directory from itself still leaves its core there.
