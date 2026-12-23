@@ -130,7 +130,7 @@ pub fn pf_remove_state(w: &mut StWrite<'_>, st: &PfStateRef) {
     if !st.mtx_enter().set_unlinked() {
         return;
     }
-    pf_postprocess_addr(w.pf(), st);
+    pf_postprocess_addr(w.pf_mut(), st);
 
     if st.src.state.get() == PF_TCPS_PROXY_DST {
         reset_proxied(st);

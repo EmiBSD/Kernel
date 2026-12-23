@@ -162,8 +162,9 @@
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
 //!   one has both pools, for the state of a `pass` rule with `af-to`, and for a packet that
 //!   gets no state after it: one that the rule blocks, one over `max`, one whose state cannot
-//!   be made. And it takes one from the route's pool at the end of a state that pfsync(4)
-//!   brought, which none counted.
+//!   be made. And it looks for the redirect of a `match` rule before an `af-to` one among the
+//!   addresses of the new family, so it keeps that state for ever; and takes one from the
+//!   route's pool at the end of a state that pfsync(4) brought, which none counted.
 //! - A redirect to a range gives a port of it also to a packet whose port is under the rule's
 //!   first (`port < 1024`), as far round the range (decision 69, `docs/OPENBSD_BUGS.md` 739).
 //!   The C gives one under the range.
@@ -172,8 +173,6 @@
 //! - `pf_postprocess_addr` and `pf_pool_states_decrease_addr` answer nothing: the C's 0 or 1
 //!   has no reader (`pf_remove_state` alone calls the first, and drops it). A count that was
 //!   not there is logged, as in the C.
-//! - The C walks a state's match rules from the last that matched, at the list's head; the
-//!   list has them in the order they matched, so the walk goes back from its tail.
 //! - The table of a pool is the handle its address holds, a table's or a dynamic address's:
 //!   the two copies of the C's code are one.
 //! - An address is the answer (`Result<PfAddr, PfNoAddr>`), not a parameter written on the
@@ -187,9 +186,10 @@
 //! - [`pf_get_sport`] reads its range of ports from the rule, where both callers took it, and
 //!   answers the address and the port. All its probes of one address are under one shared hold
 //!   of the state lock; the C makes them with `PF_LOCK` alone (as the stale node's walk).
-//! - The states that pools count for a packet are the packet's own ([`PfCounted`]) until it has
-//!   a state, which then says which of its rules' pools count it. The C finds them again from
-//!   the rules at each place that gives one back.
+//! - The states that pools count for a packet are the packet's own ([`PfCounted`]: the rule, the
+//!   family and the address of each) until it has a state, and then the state's. The C finds
+//!   them again when the state ends, from its rules, the last that matched first, and from its
+//!   keys.
 //! - The destination of `af-to` is a step of the search for a port, which needs it, and its
 //!   length of prefix is a line of the log of its own.
 //! - [`pf_set_rt_ifp`] answers how the state is routed ([`PfStateRt`]), which its creation
@@ -205,8 +205,8 @@ use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_INOUT, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
     PF_POOL_NONE, PF_POOL_RANDOM, PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_STICKYADDR,
-    PF_POOL_TYPEMASK, PF_SK_STACK, PF_SK_WIRE, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE,
-    PfAddr, PfPoolWire, PfPoolhashkey, PfSnTypes,
+    PF_POOL_TYPEMASK, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PfAddr, PfPoolWire,
+    PfPoolhashkey, PfSnTypes,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ICMP6_ECHO_REPLY, ICMP6_ECHO_REQUEST};
@@ -262,11 +262,6 @@ impl PfPoolSel {
         }
     }
 
-    /// Its bit among the pools that count a state ([`PfState::set_counted`]).
-    const fn bit(self) -> u8 {
-        1 << self as u8
-    }
-
     /// The kind of its source nodes.
     fn sn(self) -> PfSnTypes {
         match self {
@@ -278,9 +273,9 @@ impl PfPoolSel {
 }
 
 /// The addresses that `least-states` pools gave a packet and count a state for, one of each
-/// kind of pool at most. They are the state's once the packet has one, and it gives them back
-/// when it is removed ([`pf_postprocess_addr`]); without a state [`PfCounted::give_back_all`]
-/// does (`docs/OPENBSD_BUGS.md` 738).
+/// kind of pool at most. They are the state's once the packet has one ([`PfState::counted`]),
+/// and go back when it is removed ([`pf_postprocess_addr`]); without a state
+/// [`PfCounted::give_back_all`] gives them back (`docs/OPENBSD_BUGS.md` 738).
 #[derive(Default)]
 pub struct PfCounted([Option<PfCount>; 3]);
 
@@ -310,19 +305,11 @@ impl PfCounted {
         }
     }
 
-    /// The packet has no state: no pool counts one for it.
+    /// The packet has no state, or its state has ended: no pool counts one for it.
     pub fn give_back_all(&mut self, w: &PfWrite) {
         for sel in [PfPoolSel::Nat, PfPoolSel::Rdr, PfPoolSel::Route] {
             self.give_back(w, sel);
         }
-    }
-
-    /// The pools that count, for the packet's state ([`PfState::set_counted`]).
-    pub fn pools(&self) -> u8 {
-        [PfPoolSel::Nat, PfPoolSel::Rdr, PfPoolSel::Route]
-            .into_iter()
-            .filter(|&sel| self.0[sel as usize].is_some())
-            .fold(0, |all, sel| all | sel.bit())
     }
 }
 
@@ -1298,7 +1285,7 @@ fn af_far(
         return Err(PfNoAddr);
     }
     dpfprintf(LOG_INFO, format_args!("af-to: prefixlen {prefixlen}"));
-    if pf_aneq(&addr, &prefix, naf) {
+    if to_pool && pf_aneq(&addr, &prefix, naf) {
         // An address of an interface's network (`(em0)/24`) other than the one the pool gave,
         // which then has no state of this packet's.
         counted.give_back(w, PfPoolSel::Rdr);
@@ -1332,55 +1319,11 @@ pub fn pf_set_rt_ifp(
 }
 
 /// `pf_postprocess_addr`: `st` is being removed, so the addresses `least-states` pools gave
-/// it, its translations' and its route's, have one state less, once: those that count it
-/// ([`PfState::set_counted`]), so none for a state of pfsync(4)'s.
-pub fn pf_postprocess_addr(w: &PfWrite, st: &PfState) {
-    fn nat(r: &PfRule) -> Option<Pool<'_>> {
-        used((&r.wire.nat, &r.nat))
-    }
-    fn rdr(r: &PfRule) -> Option<Pool<'_>> {
-        used((&r.wire.rdr, &r.rdr))
-    }
-    let counted = st.take_counted();
-    if counted == 0 {
-        return;
-    }
-    let last = st.natrule.as_deref();
-    let (mut natpl, mut rdrpl) = (last.and_then(nat), last.and_then(rdr));
-    // The rest may come from `match` rules before the last one, the latest first.
-    let mut item = st.match_rules.last();
-    while let Some(ri) = item
-        && (natpl.is_none() || rdrpl.is_none())
-    {
-        natpl = natpl.or_else(|| nat(&ri.r));
-        rdrpl = rdrpl.or_else(|| rdr(&ri.r));
-        item = st.match_rules.prev(ri);
-    }
-
-    // `pf_state_insert` attached both keys to every state there is.
-    let (Some(wire), Some(stack)) = (st.key[PF_SK_WIRE].get(), st.key[PF_SK_STACK].get()) else {
-        return;
-    };
-    // The key of the side the translated packet is on, and where its source is in it: the other
-    // way round after `af-to` (`pf_state_key_setup`).
-    let (sk, src) = if st.conf.direction == PF_IN {
-        (stack, 0)
-    } else {
-        (wire, 1)
-    };
-    let src = if wire.af == stack.af { src } else { 1 - src };
-    let route = used((&st.rule.wire.route, &st.rule.route));
-    for (sel, pool, af, addr) in [
-        (PfPoolSel::Nat, natpl, sk.af, &sk.addr[src]),
-        (PfPoolSel::Rdr, rdrpl, sk.af, &sk.addr[1 - src]),
-        (PfPoolSel::Route, route, wire.af, &st.rt().addr),
-    ] {
-        if counted & sel.bit() != 0
-            && let Some(h) = pool.and_then(least_states)
-        {
-            pf_pool_states_decrease_addr(w, h, af, addr);
-        }
-    }
+/// it, its translations' and its route's, have one state less, once: those it holds
+/// ([`PfState::counted`]), so none for a state of pfsync(4)'s.
+pub fn pf_postprocess_addr(w: &mut PfWrite, st: &PfState) {
+    let mut counted = core::mem::take(st.counted.get_mut(&mut **w));
+    counted.give_back_all(w);
 }
 
 /// `pf_pool_states_decrease_addr`: the address `addr` of the pool whose address is `h` has
@@ -1414,7 +1357,7 @@ pub fn pf_pool_states_decrease_addr(w: &PfWrite, h: &PfAddrHandle, af: SaFamily,
 mod tests {
     use std::vec::Vec;
 
-    use hal::ds::owned::{OwnedEntry, OwnedList};
+    use hal::ds::owned::OwnedList;
     use hal::mem::pool::{PR_WAITOK, PoolArc};
     use hal::sync::netlock::{NETLOCK, NetHeld};
     use sysdefs::net::pfvar::{
@@ -1433,8 +1376,8 @@ mod tests {
     };
     use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_del_addrs};
     use crate::net::pf::pfvar::{
-        PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfRuleItem,
-        PfSnItem, PfiDynaddr, PfrKtableRef, pf_rule_link,
+        PF_SN_ITEM_PL, PF_STATUS, PFI_ADDR_PL, PFR_KTABLE_PL, PfSnItem, PfiDynaddr, PfrKtableRef,
+        pf_rule_link,
     };
     use crate::net::pf::pfvar_priv::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, PfStateRef, pf_lock,
@@ -1455,9 +1398,6 @@ mod tests {
         a.addr8[..4].copy_from_slice(&[net, 0, 0, n]);
         a
     }
-
-    /// Every pool of a state's.
-    const COUNTED: u8 = PfPoolSel::Nat.bit() | PfPoolSel::Rdr.bit() | PfPoolSel::Route.bit();
 
     /// The routed-to address.
     const RT: (u8, u8) = (3, 1);
@@ -1511,107 +1451,42 @@ mod tests {
         })
     }
 
-    /// A state of `rule`, its last translating rule `natrule`, and `matched` in the order they
-    /// matched.
-    fn state(
-        dir: u8,
-        rule: &PfRuleRef,
-        natrule: Option<&PfRuleRef>,
-        matched: &[&PfRuleRef],
-    ) -> PfStateRef {
-        let mut match_rules = OwnedList::new();
-        for r in matched {
-            let item = PF_RULE_ITEM_PL.get(PR_WAITOK, || PfRuleItem {
-                entry: OwnedEntry::new(),
-                r: (*r).clone(),
-            });
-            match_rules.push(item.unwrap());
+    /// A state that the pools of `r` count for the addresses `at`, one of each kind of pool.
+    fn state(w: &mut PfWrite, r: &PfRuleRef, at: &[(PfPoolSel, (u8, u8))]) -> PfStateRef {
+        let st = teststate::state(&testpf::kif("em0"), r, None, &[], 1000);
+        let mut counted = PfCounted::default();
+        for &(sel, (net, n)) in at {
+            counted.hold(w, r, sel, AF_INET, &addr(net, n));
         }
-        let conf = PfStateConf {
-            direction: dir,
-            ..PfStateConf::default()
-        };
-        let h = PfStateHandles {
-            rule: rule.clone(),
-            anchor: None,
-            natrule: natrule.cloned(),
-            kif: testpf::kif("em0"),
-            match_rules,
-        };
-        let st = PF_STATE_PL
-            .get_homed(PR_WAITOK, || PfState::new(conf, h, 0, 0))
-            .unwrap();
-        st.set_rt(PfStateRt {
-            rt: 0,
-            addr: addr(RT.0, RT.1),
-        });
-        for (side, net) in [(PF_SK_WIRE, 1), (PF_SK_STACK, 2)] {
-            let word = |n| addr(net, n).addr32(0);
-            let key = testpf::key(word(1), 10, word(2), 20, 0);
-            assert!(st.key[side].set(key).is_ok());
-        }
-        st.set_counted(COUNTED);
+        *st.counted.get_mut(&mut **w) = counted;
         st
     }
 
-    /// The addresses a removed state gives back are its translated packet's: the stack key's
-    /// of one that came in, the wire key's of one that went out, and its route's.
+    /// A removed state gives back the addresses it holds, each to the pool that gave it, once;
+    /// a peer's holds none (738).
     #[test]
     fn a_state_leaves_the_addresses_it_was_given() {
         let _t = testtable::setup();
-        let w = pf_lock();
-        let kts = [(); 3].map(|()| counting(&w));
+        let mut w = pf_lock();
+        let w = &mut w;
+        let kts = [(); 3].map(|()| counting(w));
         let tbl = |i: usize| Some(PfAddrHandle::Tbl(kts[i].clone()));
         let r = rule([tbl(0), tbl(1), tbl(2)]);
-        for (dir, nat, rdr) in [(PF_IN, (2, 1), (2, 2)), (PF_OUT, (1, 2), (1, 1))] {
-            pf_postprocess_addr(&w, &state(dir, &r, Some(&r), &[]));
-            let got = [0, 1, 2].map(|i| decreased(&w, &kts[i]));
-            assert_eq!(got, [[nat], [rdr], [RT]]);
+        let at = [
+            (PfPoolSel::Nat, (2, 1)),
+            (PfPoolSel::Rdr, (1, 2)),
+            (PfPoolSel::Route, RT),
+        ];
+        for n in 0..=at.len() {
+            let st = state(w, &r, &at[..n]);
+            pf_postprocess_addr(w, &st);
+            let got = [0, 1, 2].map(|i| decreased(w, &kts[i]));
+            let want: [Vec<_>; 3] =
+                [0, 1, 2].map(|i| at[..n].get(i).map(|a| a.1).into_iter().collect());
+            assert_eq!(got, want);
+            pf_postprocess_addr(w, &st);
+            assert_eq!([0, 1, 2].map(|i| decreased(w, &kts[i]).len()), [0; 3]);
         }
-        // The route is the state's own rule's: another rule's pools count for nothing.
-        let plain = rule([None, None, None]);
-        pf_postprocess_addr(&w, &state(PF_IN, &plain, None, &[]));
-        pf_postprocess_addr(&w, &state(PF_IN, &r, None, &[]));
-        let got = [0, 1, 2].map(|i| decreased(&w, &kts[i]));
-        assert_eq!(got, [Vec::new(), Vec::new(), std::vec![RT]]);
-
-        // Only the pools that count the state, and each once; none that of a peer's (738).
-        for (n, sel) in [PfPoolSel::Nat, PfPoolSel::Rdr, PfPoolSel::Route]
-            .into_iter()
-            .enumerate()
-        {
-            for (pools, times) in [(sel.bit(), 1), (0, 0)] {
-                let st = state(PF_IN, &r, Some(&r), &[]);
-                st.set_counted(pools);
-                pf_postprocess_addr(&w, &st);
-                pf_postprocess_addr(&w, &st);
-                let got = [0, 1, 2].map(|i| decreased(&w, &kts[i]).len());
-                assert_eq!(got, [0, 1, 2].map(|i| usize::from(i == n) * times));
-            }
-        }
-    }
-
-    /// Without a translation of the last rule, it is the latest `match` rule's that has one,
-    /// for `nat` and `rdr` each.
-    #[test]
-    fn the_latest_match_rule_translated() {
-        let _t = testtable::setup();
-        let w = pf_lock();
-        let kts = [(); 4].map(|()| counting(&w));
-        let tbl = |i: usize| Some(PfAddrHandle::Tbl(kts[i].clone()));
-        let first = rule([tbl(0), tbl(1), None]);
-        let second = rule([tbl(2), None, None]);
-        let none = rule([None, None, None]);
-        let got = |natrule: Option<&PfRuleRef>, matched: &[&PfRuleRef]| {
-            pf_postprocess_addr(&w, &state(PF_IN, &none, natrule, matched));
-            [0, 1, 2, 3].map(|i| !decreased(&w, &kts[i]).is_empty())
-        };
-        let matched = [&first, &second, &none];
-        assert_eq!(got(None, &matched), [false, true, true, false]);
-        assert_eq!(got(None, &[&second, &first]), [true, true, false, false]);
-        let last = rule([None, tbl(3), None]);
-        assert_eq!(got(Some(&last), &matched), [false, false, true, true]);
-        assert_eq!(got(None, &[]), [false; 4]);
     }
 
     /// Only `least-states` pools count, of a table or of a dynamic address's; a count that is
@@ -1619,15 +1494,18 @@ mod tests {
     #[test]
     fn a_pool_that_counts_no_states_is_left() {
         let _t = testtable::setup();
-        let w = pf_lock();
-        let kt = counting(&w);
+        let mut held = pf_lock();
+        let w = &mut held;
+        let kt = counting(w);
+        let at = [(PfPoolSel::Nat, (2, 1))];
         let mut wire = PfRuleWire::zeroed();
         wire.nat.addr.type_ = PF_ADDR_TABLE;
         wire.nat.opts = PF_POOL_LEASTSTATES - 1;
         let tbl = PfAddrHandle::Tbl(kt.clone());
         let r = testpf::rule_of(wire, |h| h.nat = PfPool::new(tbl, None, 0));
-        pf_postprocess_addr(&w, &state(PF_IN, &r, Some(&r), &[]));
-        assert_eq!(decreased(&w, &kt), []);
+        let st = state(w, &r, &at);
+        pf_postprocess_addr(w, &st);
+        assert_eq!(decreased(w, &kt), []);
 
         // The option is the pool's type, whatever its flags.
         wire.nat.opts = PF_POOL_LEASTSTATES | 0x20;
@@ -1636,17 +1514,18 @@ mod tests {
         });
         let d = PfAddrHandle::Dyn(d.unwrap());
         let r = testpf::rule_of(wire, |h| h.nat = PfPool::new(d, None, 0));
-        pf_postprocess_addr(&w, &state(PF_IN, &r, Some(&r), &[]));
-        assert_eq!(decreased(&w, &kt), [(2, 1)]);
+        let st = state(w, &r, &at);
+        pf_postprocess_addr(w, &st);
+        assert_eq!(decreased(w, &kt), [(2, 1)]);
 
         let tbl = PfAddrHandle::Tbl(kt.clone());
         // Not in the table, and one with no state left.
-        pf_pool_states_decrease_addr(&w, &tbl, AF_INET, &addr(9, 9));
+        pf_pool_states_decrease_addr(w, &tbl, AF_INET, &addr(9, 9));
         for _ in 0..7 {
-            pf_pool_states_decrease_addr(&w, &tbl, AF_INET, &addr(1, 1));
+            pf_pool_states_decrease_addr(w, &tbl, AF_INET, &addr(1, 1));
         }
-        assert_eq!(pfr_states_increase(&w, &kt, &addr(1, 1), AF_INET), Some(1));
-        pf_pool_states_decrease_addr(&w, &PfAddrHandle::None, AF_INET, &addr(1, 1));
+        assert_eq!(pfr_states_increase(w, &kt, &addr(1, 1), AF_INET), Some(1));
+        pf_pool_states_decrease_addr(w, &PfAddrHandle::None, AF_INET, &addr(1, 1));
     }
 
     /// The tests' turn, with no table and no state.
@@ -2940,6 +2819,13 @@ mod tests {
     fn a_later_translation_gives_the_state_back() {
         let _t = setup();
         let kt = hosts("t", &[1, 2]);
+        // The kind of pool that counts a state, if one alone does.
+        let held = |c: &PfCounted| match &c.0 {
+            [None, None, None] => None,
+            [Some(_), None, None] => Some(PfPoolSel::Nat),
+            [None, Some(_), None] => Some(PfPoolSel::Rdr),
+            _ => panic!("more than one"),
+        };
         let states = |n: u8| {
             let a = pf4([10, 0, 0, n]);
             locked(|w| {
@@ -2961,14 +2847,14 @@ mod tests {
                 let (sns, counted) = (&mut PfSns::default(), &mut PfCounted::default());
                 let mut then = |r: &PfRuleRef| {
                     pf_get_transaddr(&mut pf_lock(), r, &mut pd, sns, counted, &mut nr).unwrap();
-                    (states(1) + states(2), counted.pools())
+                    (states(1) + states(2), held(counted))
                 };
-                assert_eq!(then(&first), (1, sel.bit()), "{sel:?}");
-                assert_eq!(then(&first), (1, sel.bit()), "{sel:?}");
-                assert_eq!(then(&second), (0, 0), "{sel:?}");
-                assert_eq!(then(&first), (1, sel.bit()), "{sel:?}");
+                assert_eq!(then(&first), (1, Some(sel)));
+                assert_eq!(then(&first), (1, Some(sel)));
+                assert_eq!(then(&second), (0, None), "{sel:?}");
+                assert_eq!(then(&first), (1, Some(sel)));
                 counted.give_back_all(&pf_lock());
-                assert_eq!((states(1) + states(2), counted.pools()), (0, 0));
+                assert_eq!((states(1) + states(2), held(counted)), (0, None));
             }
         }
         assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
@@ -3345,6 +3231,36 @@ mod tests {
         pf_calc_skip_steps(w, q);
     }
 
+    /// The verdict of the rules on the packet `b` on `kif`, why, and whether it has a state.
+    fn judge(kif: &TreeKif, dir: u8, b: &[u8]) -> (u8, u16, bool) {
+        let af = if b[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
+        let (v, mut pd) = pf_setup_pdesc(af, dir, Some(kif), mbuf(b, true), &mut 0);
+        assert_eq!(v, PF_PASS);
+        let (n, mut reason) = (NETLOCK.write(), 0);
+        let net = NetHeld::of(&n).unwrap();
+        let (w, nr) = (&mut pf_lock(), net.reader());
+        let (action, out) = pf_test_rule::<testinet::G>(w, &net, &nr, &mut pd, &mut reason);
+        (action, reason, out.st.is_some())
+    }
+
+    /// A UDP packet with the ports `ports`.
+    fn datagram(src: PfAddr, dst: PfAddr, af: u8, ports: [u16; 2]) -> Vec<u8> {
+        let [s, d] = ports.map(u16::to_be_bytes);
+        let b = [s[0], s[1], d[0], d[1], 0, 12, 0, 0, 1, 2, 3, 4];
+        ip(af, IPPROTO_UDP as u8, &src.addr8, &dst.addr8, &b)
+    }
+
+    /// `af-to inet from 10.0.0.1` of the UDP packets of IPv6 to an Internet address.
+    fn af_to(ports: [u16; 2]) -> Spec {
+        pass()
+            .state(PF_STATE_NORMAL)
+            .nat([10, 0, 0, 1], 0)
+            .with(|w| {
+                (w.af, w.naf, w.rule_flag) = (AF_INET6, AF_INET, PFRULE_AFTO);
+                w.nat.proxy_port = ports;
+            })
+    }
+
     /// `docs/OPENBSD_BUGS.md` 738: an address of a `least-states` pool counts a state for each
     /// state there is, through the rules' whole evaluation: a packet that gets none, for any
     /// reason, leaves no count, and a state takes its own with it, `af-to`'s and a route's too.
@@ -3373,16 +3289,7 @@ mod tests {
             let dst = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]).addr8;
             ip(AF_INET6, IPPROTO_UDP as u8, &src, &dst, &b)
         };
-        let judge = |dir: u8, b: &[u8]| {
-            let af = if b[0] >> 4 == 4 { AF_INET } else { AF_INET6 };
-            let (v, mut pd) = pf_setup_pdesc(af, dir, Some(&k.kif), mbuf(b, true), &mut 0);
-            assert_eq!(v, PF_PASS);
-            let (n, mut reason) = (NETLOCK.write(), 0);
-            let net = NetHeld::of(&n).unwrap();
-            let (w, nr) = (&mut pf_lock(), net.reader());
-            let (action, out) = pf_test_rule::<testinet::G>(w, &net, &nr, &mut pd, &mut reason);
-            (action, reason, out.st.is_some())
-        };
+        let judge = |dir: u8, b: &[u8]| judge(&k.kif, dir, b);
         let keep = || pass().state(PF_STATE_NORMAL);
         let to_inet = |w: &mut PfRuleWire| {
             (w.af, w.naf, w.rule_flag) = (AF_INET6, AF_INET, PFRULE_AFTO);
@@ -3474,9 +3381,36 @@ mod tests {
             assert_eq!(states(), [0; 4]);
             unload(b"");
         }
-        let names = ["t", "far"].map(|n| table(n, "", 0));
-        assert_eq!(del_tables(&names), Ok(2));
-        drop((kt, far));
+
+        // The same, before an `af-to` rule: the redirect's address is not of the family that
+        // the packet leaves with.
+        let v6srv = made_table("v6srv", 0);
+        let servers = [1, 2].map(|n| pf6([0x64, 0xff9b, 0, 0, 0, 0, 0xc000, 0x200 + n]));
+        for a in &servers {
+            pfr_insert_kentry(&v6srv, AF_INET6, a, 128, 0).unwrap();
+        }
+        let states = || {
+            locked(|w| {
+                servers.map(|a| {
+                    let one = pfr_states_increase(w, &v6srv, &a, AF_INET6).unwrap();
+                    pfr_states_decrease(w, &v6srv, &a, AF_INET6).unwrap();
+                    one - 1
+                })
+            })
+        };
+        load_over(&[], matching().with(|w| w.af = AF_INET6), &[(rdr, &v6srv)]);
+        load(b"", &[af_to([50001, 65535])]);
+        for (port, left) in [(80, [1, 0]), (81, [1, 1])] {
+            assert_eq!(judge(PF_IN, &v6(port)), (PF_AFRT, PFRES_MATCH, true));
+            assert_eq!(states(), left);
+        }
+        teststate::end_all();
+        assert_eq!(states(), [0; 2]);
+        unload(b"");
+
+        let names = ["t", "far", "v6srv"].map(|n| table(n, "", 0));
+        assert_eq!(del_tables(&names), Ok(3));
+        drop((kt, far, v6srv));
     }
 }
 /* </TESTS> */

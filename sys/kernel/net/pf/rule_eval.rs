@@ -1644,10 +1644,11 @@ fn fill_state(
     #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_init_state(st, &skw, 0);
 
-    st.set_counted(ctx.counted.pools());
     if pf_state_insert(w, skw, sks, st).is_err() {
         return ctx.refuse(PFRES_STATEINS);
     }
+    // Its end, which gives them back, takes `PF_LOCK`.
+    *st.counted.get_mut(&mut **w) = core::mem::take(&mut ctx.counted);
 
     // STATE_INC_COUNTERS
     for rule in core::iter::once(&st.rule).chain(&st.anchor) {
