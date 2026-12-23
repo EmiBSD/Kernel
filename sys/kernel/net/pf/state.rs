@@ -680,7 +680,6 @@ pub fn pf_state_insert(
     PF_STATUS.states_inc(sw.pf());
     pfi_kif_ref(sw.pf_mut(), &st.kif, PFI_KIF_REF_STATE);
     drop(sw);
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_insert_state(st);
     Ok(())
 }

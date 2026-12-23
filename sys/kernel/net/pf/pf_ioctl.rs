@@ -143,7 +143,6 @@ use crate::net::pf::ioctl_rule::{
     pf_commit_rules, pf_rollback_rules, pf_rule_append, pf_rule_checkaf, pf_rule_copyin,
     pf_rule_copyout, pf_rule_setup,
 };
-#[cfg(feature = "pfsync")]
 use crate::net::pf::ioctl_state::state_add;
 use crate::net::pf::ioctl_state::{
     iface_clear_flags, iface_set_flags, ifaces_get, natlook, queue_add, queue_get, queue_stats,
@@ -475,7 +474,6 @@ pub(super) fn pfioctl_locked(
         DIOCKILLSTATES => states_kill(arg(data)?),
         DIOCGETSTATE => state_get(arg(data)?),
         DIOCGETSTATES => states_get(arg(data)?),
-        #[cfg(feature = "pfsync")]
         DIOCADDSTATE => state_add(arg(data)?),
         DIOCNATLOOK => natlook(arg(data)?),
         DIOCGETSRCNODES => src_nodes_get(arg(data)?),

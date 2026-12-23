@@ -2989,10 +2989,8 @@ pub(crate) mod tests {
 
     /// `pfsync0` up over `em9` with `defer`, its bulk update over, for a test of pf's that holds
     /// [`turns`], pf's and the memory's.
-    #[cfg(feature = "pfsync")]
     pub(crate) struct Deferring(&'static Pfsync);
 
-    #[cfg(feature = "pfsync")]
     impl Deferring {
         pub(crate) fn new() -> Self {
             start();
@@ -3032,7 +3030,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "pfsync")]
     impl Drop for Deferring {
         fn drop(&mut self) {
             if !std::thread::panicking() {
@@ -3831,8 +3828,6 @@ pub(crate) mod tests {
         pub(crate) fn insert(&self, n: u16) -> PfStateRef {
             let (st, key) = self.fresh(n);
             assert_eq!(teststate::insert(&st, key.clone(), key), Ok(()));
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_insert_state(&st);
             st
         }
 
@@ -3846,16 +3841,10 @@ pub(crate) mod tests {
         /// The state is over and pfsync told of it, as the purge ends one: off the list, but
         /// for one that the bulk update needs.
         pub(crate) fn purge(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             let mut links = PF_STATE_LIST_RWL.write();
             let mut pf = pf_lock();
             let mut w = pf.state_write();
             pf_remove_state(&mut w, st);
-            #[cfg(not(feature = "pfsync"))]
-            if pfsync_state_in_use(st) {
-                return;
-            }
             pf_free_state(w.pf_mut(), &mut links, st);
         }
 
@@ -3866,8 +3855,6 @@ pub(crate) mod tests {
 
         /// The state is over, and waits for the purge.
         fn remove(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             pf_remove_state(&mut pf_lock().state_write(), st);
         }
 

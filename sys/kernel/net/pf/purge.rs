@@ -70,8 +70,6 @@
 //!   stopped at, so with one state and `set timeout interval 1` its scan of one state answers 0,
 //!   and `pf_purge_states`, which has one left to scan, runs again at once, for ever
 //!   (`docs/OPENBSD_BUGS.md` 653).
-//! - The calls into pfsync(4) and pflow(4) are behind the features `pfsync` and `pflow`, as the
-//!   C's `NPFSYNC` and `NPFLOW`, both on by default (N8.5i, N8.5j).
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
@@ -143,11 +141,9 @@ pub fn pf_remove_state(w: &mut StWrite<'_>, st: &PfStateRef) {
     pf_unwire_limiters(w.pf_mut(), st);
 
     TREE_ID.remove(&mut **w, st);
-    #[cfg(feature = "pflow")]
     if st.state_flags() & sysdefs::net::pfvar::PFSTATE_PFLOW != 0 {
         crate::net::if_pflow::export_pflow(st);
     }
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_delete_state(st);
     pf_src_tree_remove_state(w.pf(), st);
     // The keys' references of the state: never the last, the caller holds `st`.
@@ -181,7 +177,6 @@ fn reset_proxied(st: &PfState) {
 /// links lock written), and its counts given back: its rules', any of which goes if `st` was
 /// all that kept it, its interface's and its tag's. Its memory goes with its last handle.
 pub fn pf_free_state(w: &mut PfWrite, links: &mut WriteWitness<'_>, st: &PfStateRef) {
-    #[cfg(feature = "pfsync")]
     if crate::net::if_pfsync::pfsync_state_in_use(st) {
         return;
     }

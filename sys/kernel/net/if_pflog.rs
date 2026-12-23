@@ -503,10 +503,8 @@ pub(crate) mod tests {
 
     /// `pflog0` with somebody who listens, for a test that holds the turns that [`setup`] takes;
     /// both go with it.
-    #[cfg(feature = "pflog")]
     pub(crate) struct Log(Option<Listener>);
 
-    #[cfg(feature = "pflog")]
     impl Log {
         pub(crate) fn new(p: &'static Thread<G>) -> Self {
             reset();
@@ -520,7 +518,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "pflog")]
     impl Drop for Log {
         fn drop(&mut self) {
             self.0 = None;

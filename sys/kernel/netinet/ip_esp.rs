@@ -132,8 +132,6 @@
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
-//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, on by default since
-//!   N8.5j (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
@@ -311,7 +309,7 @@ pub fn ipsec_crypto_invoke(
 /// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
 /// after it with it. pfsync(4) is told of a number taken, with the net lock's witness `net`.
 pub fn ipsec_check_replay(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    net: &NetReader<'_>,
     tdb: &Tdb,
     m: &Mbuf,
     off: i32,
@@ -332,7 +330,6 @@ pub fn ipsec_check_replay(
     )?;
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     if commit {
         crate::net::if_pfsync::pfsync_update_tdb(net, tdb, false);
     }
@@ -345,11 +342,7 @@ pub fn ipsec_check_replay(
 /// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
 /// low half would be 0 again: its numbers are spent. pfsync(4) is told of one taken, with the
 /// net lock's witness `net`.
-pub fn ipsec_next_seq(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
-    tdb: &Tdb,
-    wnd: u8,
-) -> Option<u64> {
+pub fn ipsec_next_seq(net: &NetReader<'_>, tdb: &Tdb, wnd: u8) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
     if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
@@ -358,7 +351,6 @@ pub fn ipsec_next_seq(
     g.tdb_rpl = seq.wrapping_add(1);
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_update_tdb(net, tdb, true);
     Some(seq)
 }

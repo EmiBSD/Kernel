@@ -106,9 +106,6 @@
 //!   length past the packet is always a bad checksum; the C's `int` sum could wrap
 //!   (`pf.c:7576`). Its one caller passes the descriptor's (`pf.c:5004`), which
 //!   `pf_setup_pdesc` has checked against the packet.
-//! - `PfRuleActions::log` is written only with the `pflog` feature, as the C's `NPFLOG > 0`
-//!   (`pf.c:4440`); LZ, whose pflog(4) is always there, always writes it. The feature is on by
-//!   default since the kernel's pflog(4) (N8.5i).
 //!
 //! ## Redesign
 //! - The options are pulled once into a slice of their own length ([`tcp_options`]), which
@@ -442,10 +439,7 @@ pub fn pf_rule_to_actions(r: &PfRule, a: &mut PfRuleActions) {
     if w.rtableid >= 0 {
         a.rtableid = w.rtableid;
     }
-    #[cfg(feature = "pflog")]
-    {
-        a.log |= w.log;
-    }
+    a.log |= w.log;
     if w.scrub_flags & PFSTATE_SETTOS != 0 {
         a.set_tos = w.set_tos;
     }
@@ -1253,7 +1247,6 @@ mod tests {
             }),
             &mut a,
         );
-        let log = |v| if cfg!(feature = "pflog") { v } else { 0 };
         let mut want = PfRuleActions {
             rtableid: 0,
             // Cut to 16 bits, as the C's member.
@@ -1263,7 +1256,7 @@ mod tests {
             // Only the flags a packet or a state acts on.
             flags: PFSTATE_SETTOS | PFSTATE_NODF,
             delay: 250,
-            log: log(1),
+            log: 1,
             set_tos: 0x10,
             min_ttl: 32,
             set_prio: [0, 0],
@@ -1277,7 +1270,7 @@ mod tests {
             }),
             &mut a,
         );
-        (want.qid, want.log, want.set_prio) = (9, log(5), [3, 5]);
+        (want.qid, want.log, want.set_prio) = (9, 5, [3, 5]);
         want.flags |= PFSTATE_SETPRIO | PFSTATE_SCRUB_TCP;
         assert_eq!(a, want);
         // A set TOS of 0 is one.

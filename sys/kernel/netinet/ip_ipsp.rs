@@ -2572,8 +2572,6 @@ pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_unbundle(tdb);
     // delete timeouts and release references
     tdb_deltimeouts(tdb);
-    // NPFSYNC > 0
-    #[cfg(any(test, feature = "pfsync"))]
     crate::net::if_pfsync::pfsync_delete_tdb(tdb);
     // release the reference of the tables
     if linked {

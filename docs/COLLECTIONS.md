@@ -262,7 +262,7 @@ under one hold of the three locks a call, as the C.
 | `tdb_firstuse`'s arming (`ipsec_input.c:343-355`) | a test of `tdb_first_use`, then `tdb_mtx` once | a relaxed load, then one compare-and-swap and `tdb_mtx` once | none after the first packet |
 | the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
 
-The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7) against
+The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2) against
 `ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same file.
 
 | Operation | C | Here | Extra against the C |

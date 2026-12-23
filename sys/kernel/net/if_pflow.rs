@@ -2317,7 +2317,6 @@ mod tests {
 
     /// pf's removal of a state (`pf_remove_state`) hands its flow over when its rule says
     /// `pflow`, once, and not otherwise.
-    #[cfg(feature = "pflow")]
     #[test]
     fn a_state_pf_removes_is_exported_if_its_rule_says_pflow() {
         use sysdefs::net::pfvar::PFSTATE_PFLOW;

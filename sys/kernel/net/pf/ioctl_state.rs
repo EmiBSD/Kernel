@@ -120,11 +120,9 @@ use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP};
 use crate::assert::kpanic;
 use crate::net::fq_codel::fqcodel_pf_qstats;
 use crate::net::hfsc::hfsc_pf_qstats;
-#[cfg(feature = "pfsync")]
 use crate::net::if_pfsync::pfsync_clear_states;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::export::pf_state_export;
-#[cfg(any(feature = "pfsync", test))]
 use crate::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok, pf_state_import};
 use crate::net::pf::ioctl_limit::{main_ruleset, main_ticket};
 use crate::net::pf::ioctl_queue::pf_queue_insert;
@@ -176,7 +174,6 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     named(&psk.psk_label)?;
 
     let net = NETLOCK.write();
-    #[cfg_attr(not(feature = "pfsync"), expect(unused_variables))]
     let Some(net) = NetHeld::of(&net) else {
         kpanic(format_args!("pf: the net lock is not the net lock"));
     };
@@ -195,7 +192,6 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
                 continue;
             }
             // pfsync tells its peers of all of them at once, below.
-            #[cfg(feature = "pfsync")]
             st.or_state_flags(&w, PFSTATE_NOSYNC);
             pf_remove_state(&mut w, &held(&st));
             killed += 1;
@@ -203,7 +199,6 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     }
     drop(links);
     psk.psk_killed = killed;
-    #[cfg(feature = "pfsync")]
     pfsync_clear_states(PF_STATUS.hostid.get(), ifname, &net);
     Ok(())
 }
@@ -262,7 +257,6 @@ pub(super) fn state_get(ps: &mut PfiocState) -> Result<(), Errno> {
 
 /// `DIOCADDSTATE`: a state made of its image, as `pfctl -L` loads them. `EINVAL` for one that
 /// pfsync(4) would not take of a peer.
-#[cfg(any(feature = "pfsync", test))]
 pub(super) fn state_add(ps: &PfiocState) -> Result<(), Errno> {
     if !pf_state_image_ok(&ps.state) {
         return Err(Errno::EINVAL);
@@ -1146,13 +1140,8 @@ mod tests {
         ] {
             assert_eq!(try_(cmd), want, "{cmd:#x}");
         }
-        // `case DIOCADDSTATE` is `#if NPFSYNC > 0`; an image of nobody is refused.
-        let want = if cfg!(feature = "pfsync") {
-            Errno::EINVAL
-        } else {
-            Errno::ENODEV
-        };
-        assert_eq!(try_(DIOCADDSTATE), Err(want));
+        // An image of nobody is refused.
+        assert_eq!(try_(DIOCADDSTATE), Err(Errno::EINVAL));
         // A short argument is no argument.
         assert_eq!(run(DIOCNATLOOK, &mut 0u32), Err(Errno::EINVAL));
     }

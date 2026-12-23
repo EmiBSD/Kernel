@@ -1503,13 +1503,11 @@ mod tests {
         // A peer that waits for the ack has it, once pf tells pfsync of its states.
         let ack = with(11, |sp| sp.state_flags = htons(PFSTATE_ACK));
         assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[ack])), one(&[]));
-        if cfg!(feature = "pfsync") {
-            assert_eq!(g.softnet(), 1);
-            let name = [&11u64.to_be_bytes()[..], &PEER.to_be_bytes()].concat();
-            assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
-            let st = state_of(11).expect("inserted");
-            assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
-        }
+        assert_eq!(g.softnet(), 1);
+        let name = [&11u64.to_be_bytes()[..], &PEER.to_be_bytes()].concat();
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
+        let st = state_of(11).expect("inserted");
+        assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
         quiet(&g);
         g.end();
     }
@@ -1807,8 +1805,6 @@ mod tests {
             pfsync_update_state(&st);
             assert_eq!([g.queue(0), g.queue(1)].concat(), [(1, 1)]);
             assert_eq!(tell(&g, &b), one(&[]));
-            #[cfg(not(feature = "pfsync"))]
-            crate::net::if_pfsync::pfsync_delete_state(&st);
             quiet(&g);
             assert_eq!(g.softnet(), 0);
             assert_eq!(here(PEER), [0; 0]);

@@ -114,13 +114,11 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::endian::ntohl;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
-#[cfg(feature = "pflog")]
-use sysdefs::net::pfvar::PF_LOG_ALL;
 use sysdefs::net::pfvar::{
     PF_AFRT, PF_DEFER, PF_DIVERT, PF_DIVERT_PACKET, PF_DIVERT_REPLY, PF_DIVERT_TO, PF_DROP,
-    PF_DUPTO, PF_FWD, PF_IN, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC, PF_SK_STACK,
-    PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PFI_IFLAG_SKIP, PFRES_FRAG, PFRES_IPOPTIONS,
-    PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfRuleAddrWire,
+    PF_DUPTO, PF_FWD, PF_IN, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC,
+    PF_SK_STACK, PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PFI_IFLAG_SKIP, PFRES_FRAG,
+    PFRES_IPOPTIONS, PFRES_MEMORY, PFRES_NORM, PFSTATE_ALLOWOPTS, PFSTATE_SETPRIO, PfRuleAddrWire,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::ND_NEIGHBOR_ADVERT;
@@ -135,9 +133,7 @@ use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kassert;
 use crate::base::log::{LOG_ERR, LOG_NOTICE};
-#[cfg(feature = "pflog")]
 use crate::net::if_pflog::pflog_packet;
-#[cfg(feature = "pfsync")]
 use crate::net::if_pfsync::{pfsync_defer, pfsync_tell, pfsync_update_state};
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
@@ -320,9 +316,7 @@ impl Judged {
 
 /// The packet is logged whatever its rule says: pf itself refused it.
 fn force_log(pd: &mut PfPdesc<'_>) {
-    if cfg!(feature = "pflog") {
-        pd.pflog |= PF_LOG_FORCE;
-    }
+    pd.pflog |= PF_LOG_FORCE;
 }
 
 /// The verdict of the rules on a packet with no state.
@@ -355,11 +349,8 @@ fn by_state<G: ProcGlue>(
     };
     let by_state = matches!(action, PF_PASS | PF_AFRT);
     if by_state {
-        #[cfg(feature = "pfsync")]
         pfsync_update_state(&st);
-        if cfg!(feature = "pflog") {
-            pd.pflog |= st.conf.log;
-        }
+        pd.pflog |= st.conf.log;
     }
     Judged {
         action,
@@ -667,7 +658,6 @@ fn mark(pd: &mut PfPdesc<'_>, mut action: u8, r: &PfRule, reason: &mut u16) -> u
 }
 
 /// The packet shown to pflog(4) by its rule and by the `match` rules of its state, as they ask.
-#[cfg(feature = "pflog")]
 fn log<G: ProcGlue>(
     net: &NetHeld<'_>,
     pd: &mut PfPdesc<'_>,
@@ -785,7 +775,6 @@ fn send_on<G: ProcGlue, I: PfInp>(
     if routed && (copied || !waits) {
         pf_route_state::<G, I>(pd, st, net);
     }
-    #[cfg(feature = "pfsync")]
     if waits
         && let Some(m) = pd.m.take()
         && let Err(m) = pfsync_defer(st, m)
@@ -945,7 +934,6 @@ fn verdict<G: ProcGlue, I: PfInp>(
         link::<I>(pd, st);
     }
     let action = mark(pd, j.action, j.rule(default).0, &mut reason);
-    #[cfg(feature = "pflog")]
     log::<G>(net, pd, reason, &j, default);
     let (r, a, _) = j.rule(default);
     let st = j.st.as_deref();
@@ -981,7 +969,6 @@ fn verdict<G: ProcGlue, I: PfInp>(
         action => {
             let waits = action == PF_DEFER && may_wait(pd, ifp, fwdir, routed);
             if let Some(st) = &j.st {
-                #[cfg(feature = "pfsync")]
                 if action == PF_DEFER && !waits {
                     pfsync_tell(st);
                 }
@@ -1453,7 +1440,6 @@ mod whole {
     struct Net {
         ifp: &'static Ifnet,
         wire: &'static Wire,
-        #[cfg_attr(not(feature = "pflog"), expect(dead_code))]
         world: World,
     }
 
@@ -1820,7 +1806,6 @@ mod whole {
     /// pflog(4) has the packet that makes a state once, as its rule asks; the next ones for
     /// `log (all)` alone, said by the state's rule or by one that only matched; and, whatever the
     /// rules say, one that pf itself refuses.
-    #[cfg(feature = "pflog")]
     #[test]
     fn the_log_has_what_the_rules_ask_and_what_pf_refuses() {
         use crate::net::if_pflog::tests::Log;
@@ -2472,7 +2457,6 @@ mod whole {
     }
 
     /// pf with pfsync(4), which holds back the first packet of each state that goes out.
-    #[cfg(feature = "pfsync")]
     struct Deferring {
         // It goes down before pf's end.
         sync: crate::net::if_pfsync::tests::Deferring,
@@ -2480,7 +2464,6 @@ mod whole {
         _turns: [std::sync::MutexGuard<'static, ()>; 2],
     }
 
-    #[cfg(feature = "pfsync")]
     impl Deferring {
         fn new() -> Self {
             let _turns = crate::net::if_pfsync::tests::turns();
@@ -2509,7 +2492,6 @@ mod whole {
     }
 
     /// The rule `s` that sends its packets, or copies of them, to 10.7.0.9.
-    #[cfg(feature = "pfsync")]
     fn to_gateway(s: Spec, rt: u8) -> Spec {
         s.with(|w| {
             (w.rt, w.af, w.route.addr.type_) = (rt, AF_INET, PF_ADDR_ADDRMASK);
@@ -2521,7 +2503,6 @@ mod whole {
     /// The first packet of a state waits for pfsync's peers with its rule's queue, counted as the
     /// one that passes that it is; one for divert(4) goes there, and does not wait
     /// (docs/OPENBSD_BUGS.md, 923). The packets after it do not wait, and pfsync is told of them.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_first_packet_waits_as_one_that_passes() {
         let g = Deferring::new();
@@ -2565,7 +2546,6 @@ mod whole {
     /// `dup-to` copies the first packet too, once, at once, also when there is no memory for it
     /// to wait (docs/OPENBSD_BUGS.md, 924); `route-to` sends it when it has waited, or at once
     /// when it cannot.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_first_packet_that_waits_goes_where_its_state_says() {
         use sysdefs::net::pfvar::{PF_DUPTO, PF_ROUTETO};
@@ -2604,7 +2584,6 @@ mod whole {
 
     /// The first packet that an inbound `route-to` sends on does not wait at the interface it
     /// leaves by: pfsync would send it by the routing table (docs/OPENBSD_BUGS.md, 953).
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_that_pf_routes_does_not_wait() {
         use sysdefs::net::pfvar::PF_ROUTETO;
@@ -2628,7 +2607,6 @@ mod whole {
     /// Where nothing is forwarded but what IPsec brought, a packet that came in clear does not
     /// wait: it is its caller's, who refuses it, and pfsync would send it
     /// (docs/OPENBSD_BUGS.md, 954).
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_that_is_not_to_be_forwarded_does_not_wait() {
         let g = Deferring::new();
@@ -2666,7 +2644,6 @@ mod whole {
     /// A packet on enc(4) does not wait, this host's or one it forwards: its caller has the SA that
     /// protects it, and pfsync would look for another by the source that `nat-to` gave it, and
     /// send it in clear for want of one (docs/OPENBSD_BUGS.md, 961). pfsync tells of its state.
-    #[cfg(feature = "pfsync")]
     #[test]
     fn a_packet_on_enc_does_not_wait() {
         let g = Deferring::new();
