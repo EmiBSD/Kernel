@@ -156,6 +156,9 @@
 //!   wraps here, two's complement, where the C's overflow is undefined; the conversions
 //!   between `int`, `u_int` and `u_long` are the C's, in the C's order (`max` and `min` are
 //!   libkern's `u_int` functions, `imin` and `imax` the `int` ones).
+//! - The receive window is 0 while the socket's user is over their share of the mbuf memory
+//!   (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014), as for a full buffer: data within
+//!   the window already offered is still taken, and the peer's probes find the window open again.
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -1512,7 +1515,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
             }
         } else if s.th.th_ack == tp.st.snd_una
             && !tp.st.t_segq.is_some()
-            && i64::from(s.tlen) <= so.so_rcv.sbspace()
+            && i64::from(s.tlen) <= so.so_rcv.rcv_space()
         {
             // This is a pure, in-sequence data packet with nothing on the reassembly queue
             // and we have enough buffer space to take it.
@@ -1574,7 +1577,7 @@ fn tcp_input_tcb<'a, 'w, G: ProcGlue>(
     // window is amount of space in rcv queue, but not less than advertised window.
     {
         // `int win = sbspace(..)`: the `long` truncated, then `imax` of `int`s.
-        let win = (so.so_rcv.sbspace() as i32).max(0);
+        let win = (so.so_rcv.rcv_space() as i32).max(0);
         let st = &mut *tp.st;
         st.rcv_wnd = win.max(st.rcv_adv.wrapping_sub(st.rcv_nxt) as i32) as u64;
     }
@@ -5355,6 +5358,85 @@ mod tests {
         assert_eq!(stat(C::TcpsPawsdrop), paws + 2);
         assert_eq!(received(&so), b"new");
         testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn input_takes_no_data_past_the_window_of_a_user_over_their_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_044;
+        let counts = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(counts.clone()));
+        let (so, inp, _d) = estab(b"ticw", 96);
+        testinet::count_sockets_for(None);
+        // An in-sequence segment with nothing of the window offered before.
+        let data = |at: u32| {
+            testtcp::with_tp(&inp, |tp| {
+                tp.st.rcv_adv = tp.st.rcv_nxt;
+                ((), None)
+            });
+            let th = peer_th(TH_ACK | TH_PUSH, at, 1000, 65535);
+            deliver(from_peer(96, th, &[], b"0123456789"));
+            (received(&so).len(), peek(&inp, |st| st.rcv_nxt))
+        };
+        testinet::at_share(uid, true, |_| {
+            assert_eq!(data(5000), (0, 5000), "no room, nothing taken");
+            assert_eq!(peek(&inp, |st| st.rcv_wnd), 0, "a closed window");
+        });
+        assert_eq!(data(5000), (10, 5010), "the peer's next try");
+        assert!(counts.sbmem.get() > 0, "the segment is counted");
+        // Within the share again, and what is queued is counted for the user until it goes.
+        testinet::at_share(uid, false, |c| {
+            let over = c.sbmem.get() - crate::net::sockbuf::uid_share();
+            assert_eq!(over, so.so_rcv.mbcnt() as i64);
+        });
+        testtcp::close(so, inp);
+        assert_eq!(counts.sbmem.get(), 0, "given back with the socket");
+    }
+
+    #[test]
+    fn a_syn_is_answered_with_no_window_for_a_user_over_their_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_046;
+        let counts = crate::proc::uid_counts::<testinet::G>(uid).expect("counts");
+        testinet::count_sockets_for(Some(counts.clone()));
+        let (lso, linp, d) = listener(b"tihw", 97, 80);
+        testinet::count_sockets_for(None);
+        let seg = |port: u16, flags, seq, ack, data: &[u8]| {
+            let mut th = peer_th(flags, seq, ack, 16384);
+            th.th_sport = port.to_be();
+            th.th_dport = 80u16.to_be();
+            csum_ok(seg4([10, 9, 97, 2], [10, 9, 97, 1], th, &[], data))
+        };
+        testinet::at_share(uid, true, |_| {
+            deliver(seg(5555, TH_SYN, 777, 0, &[]));
+            assert_eq!(u16::from_be(last(d).1.th_win), 0);
+        });
+        deliver(seg(5556, TH_SYN, 777, 0, &[]));
+        let (_ip, sa, _opts, _p) = last(d);
+        assert_eq!(u16::from_be(sa.th_win), 16384);
+        // What arrives before accept(2) is the listener's user's.
+        let iss = u32::from_be(sa.th_seq).wrapping_add(1);
+        deliver(seg(5556, TH_ACK, 778, iss, &[]));
+        let child = lso.queued_first().expect("a connection");
+        assert_eq!(counts.sbmem.get(), 0);
+        deliver(seg(5556, TH_ACK | TH_PUSH, 778, iss, b"early"));
+        assert_eq!(received(&child), b"early");
+        assert_eq!(counts.sbmem.get(), child.so_rcv.mbcnt() as i64);
+        assert!(counts.sbmem.get() > 0);
+        let cinp = {
+            let _w = crate::net::socket::solock(&child);
+            sotoinpcb(&child).expect("its pcb")
+        };
+        // Off the listener's queue, as accept(2) takes it.
+        drop(crate::net::socket::soqremque(
+            &child,
+            crate::net::socket::Onq::Q,
+        ));
+        testtcp::close(child, cinp);
+        testtcp::close_listener(lso, linp);
+        assert_eq!(counts.sbmem.get(), 0, "given back with the connection");
     }
 
     #[test]

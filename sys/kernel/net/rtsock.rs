@@ -116,6 +116,9 @@
 //!   mismatch (`EINVAL`) where the C would dereference NULL.
 //! - `route_output`'s answer waits for its buffer with the shared net lock let go, where the
 //!   C's `rtm_report` sleeps in `malloc(M_WAITOK)` holding it (docs/OPENBSD_BUGS.md, row 1011).
+//! - A message for a socket whose user is over their share of the mbuf memory is lost as one
+//!   for a full socket: `RTM_DESYNC` tells it (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row
+//!   1014).
 //!
 //! ## Redesign
 //! - `struct rtpcb` is [`Rtpcb`], an item of the pool `"rtpcb"` held by the socket's protocol
@@ -955,7 +958,7 @@ fn rtm_sendup<G: ProcGlue>(
     };
 
     let mut rg = so.so_rcv.lock();
-    let send_desync = if rg.space() < (2 * MSIZE) as i64 {
+    let send_desync = if rg.rcv_space() < (2 * MSIZE) as i64 {
         drop(m);
         true
     } else {
@@ -3446,6 +3449,68 @@ mod tests {
         assert_eq!(sysctl(&[0, NET_RT_SOURCE, 0], 0, 0), (Ok(()), 0));
         let _ = ifa;
         IFNETLIST.remove(ifp);
+    }
+
+    #[test]
+    fn a_message_for_a_user_over_their_share_is_lost_and_the_socket_told() {
+        use crate::net::mbuf::M_WAIT;
+        use crate::net::socket::{SoInit, soalloc_for, soclose};
+        use crate::netinet::in_pcb::testinet;
+        // The retry's timeout is on the wheel that other tests find empty.
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (_g, _p) = testinet::setup();
+        let _ = tables::<G>()
+            .rtpcbpl
+            .init_recorded(IPL_SOFTNET, PR_WAITOK, "rtpcb");
+        let uid = 64_048;
+        let init = SoInit {
+            so_type: SOCK_RAW,
+            state: 0,
+            options: 0,
+            linger: 0,
+            timeo: 0,
+            euid: uid,
+            ruid: uid,
+            egid: 0,
+            rgid: 0,
+            cpid: 1,
+        };
+        let counts = crate::proc::uid_counts::<G>(uid);
+        let proto = RouteDomain::<G>::PROTOSW[0];
+        let so = soalloc_for(proto, M_WAIT, init, counts).expect("a socket");
+        let mut w = solock(&so);
+        route_attach(&so, &mut w, 0, M_WAIT).expect("route_attach");
+        let rop = rtpcb_ref(&so).expect("its control block");
+        let mut m = rtm_msg1(RTM_GET, None).expect("a message");
+        let mut sendup = |w: &mut SoLocked<'_>| {
+            let r = rtm_sendup(&so, rop.as_pin(), w, &mut m);
+            (r, so.so_rcv.cc(), rop.state(w).rop_flags)
+        };
+
+        let lost = ROUTECB_FLAG_DESYNC | ROUTECB_FLAG_FLUSH;
+        testinet::at_share(uid, true, |_| {
+            assert_eq!(sendup(&mut w), (Err(Errno::ENOBUFS), 0, lost));
+        });
+        // Within the share again, the retry tells the socket.
+        rtm_senddesync(&so, rop.as_pin(), &mut w);
+        assert_eq!(rop.state(&w).rop_flags, ROUTECB_FLAG_FLUSH);
+        let told = so.so_rcv.cc();
+        assert!(told > 0, "RTM_DESYNC");
+        testinet::at_share(uid, false, |c| {
+            let over = c.sbmem.get() - crate::net::sockbuf::uid_share();
+            assert_eq!(over, so.so_rcv.mbcnt() as i64, "counted for the user");
+        });
+        let (r, cc, _) = sendup(&mut w);
+        assert_eq!(r, Ok(()));
+        assert!(cc > told);
+        drop(w);
+        drop(rop);
+        assert_eq!(soclose(&so, 0), Ok(()));
+        drop(so);
+        let left = crate::proc::uid_counts::<G>(uid).expect("counts");
+        assert_eq!(left.sbmem.get(), 0, "given back with the socket");
     }
 
     #[test]

@@ -133,6 +133,14 @@
 //!   `sbreserve` and `sbcheckreserve` return `Result` with `ENOBUFS` for the C's non-zero.
 //! - `sbappendaddr` takes the address as its bytes (`asa.sa_len` of them, the first byte
 //!   being `sa_len`), as the C copies them with `memcpy`.
+//! - The mbufs in the buffers of an ordinary user's sockets are counted for them, and past half
+//!   of the machine's mbuf memory ([`Sockbuf::over_share`]) `sosend` answers `ENOBUFS` and
+//!   their receive buffers have no room ([`Sockbuf::rcv_space`]): a datagram is dropped as by
+//!   a full buffer, TCP closes its window. In the C nothing charges a user and one process
+//!   takes it all (docs/OPENBSD_BUGS.md, row 1014). `sbspace` itself is the C's for a send
+//!   buffer, whose writers, pollers and splices would wait for a wakeup that never comes. A
+//!   stream already sent (a UNIX pair's, a segment within the window) is still appended: what
+//!   goes over is bounded by that connection's own buffer.
 //! - While a reader holds the first record out of the buffer for a copy with the mutex
 //!   released (`soreceive`, `somove`: [`SbGuard::take_first_record`]), the senders cannot
 //!   compress into that record's last mbuf, which the C may (`sbcompress` into a tail the
@@ -185,6 +193,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64,
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::ds::owned::{OwnedSlist, SlistIter};
+use hal::mem::malloc::MArc;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::rwlock::{RW_INTR, RW_NOSLEEP, RawRwlock, WriteWitness};
 use hal::sync::sleep::PCATCH;
@@ -195,11 +204,11 @@ use sysdefs::net::socket::{Cmsghdr, cmsg_align, cmsg_len, cmsg_space};
 use crate::assert::{kassert, kpanic};
 use crate::file::event::Klist;
 use crate::net::mbuf::{
-    Ext, M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MCLBYTES, MLEN, MNext, MSIZE,
-    MT_CONTROL, MT_SONAME, Mbuf, MbufBox, MbufList, m_free, m_get, m_pool_used, m_trailingspace,
-    mclget,
+    Ext, M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MBUF_MEM_LIMIT, MCLBYTES, MLEN, MNext,
+    MSIZE, MT_CONTROL, MT_SONAME, Mbuf, MbufBox, MbufList, m_free, m_get, m_pool_used,
+    m_trailingspace, mclget,
 };
-use crate::proc::ProcGlue;
+use crate::proc::{ProcGlue, UidCounts};
 
 /// `SB_MAX`: default for max chars in sockbuf.
 pub const SB_MAX: u64 = 2 * 1024 * 1024;
@@ -251,6 +260,14 @@ pub const SS_DNS: u32 = 0x4000;
 /// `SS_YP`: created using ypconnect(2).
 pub const SS_YP: u32 = 0x8000;
 
+/// The bytes of mbufs an ordinary user may have in the buffers of all their sockets: half of
+/// what the machine may use, so the other half is everybody else's (row 1014). Read at each
+/// test, since `kern.maxclusters` moves it.
+#[inline]
+pub(crate) fn uid_share() -> i64 {
+    (MBUF_MEM_LIMIT.load(Ordering::Relaxed) / 2) as i64
+}
+
 /// \[I\] `sb_max`: patchable.
 pub static SB_MAX_VAR: AtomicU64 = AtomicU64::new(SB_MAX);
 
@@ -294,6 +311,40 @@ enum Out {
         /// The continuation of the record, closed while it was out.
         pending: Option<(OwnedSlist<MNext>, Option<MbufBox>)>,
     },
+}
+
+/// What a buffer holds of its user's share of the mbuf memory (row 1014). The counts a UNIX
+/// domain sender mirrors from its peer (`set_cc_mbcnt`) are not in it, so it gives back what
+/// it took and nothing else.
+struct Charge {
+    /// \[I\] The counts of the user who made the socket; `None` for root's and the kernel's.
+    uid: Option<MArc<UidCounts>>,
+    /// \[m\] The bytes taken.
+    held: AtomicI64,
+}
+
+impl Charge {
+    /// `n` bytes more (or less) in the buffer, under its mutex.
+    #[inline]
+    fn add(&self, n: i64) {
+        if let Some(c) = &self.uid {
+            // One writer at a time: the mutex.
+            self.held
+                .store(self.held.load(Ordering::Relaxed) + n, Ordering::Relaxed);
+            c.sbmem.add(n);
+        }
+    }
+
+    /// Everything given back.
+    fn settle(&self) {
+        self.add(-self.held.load(Ordering::Relaxed));
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.settle();
+    }
 }
 
 /// What `sb_mtx` guards alone (\[m\]): the records, and the reader's record when it is out.
@@ -570,13 +621,24 @@ pub struct Sockbuf<G: ProcGlue> {
     spliced: AtomicBool,
     /// \[m\] `sb_klist`: list of knotes, under the mutex (`klist_init_mutex`).
     pub(crate) klist: Klist<G>,
+    /// What it holds of its user's share.
+    charge: Charge,
 }
 
 impl<G: ProcGlue> Sockbuf<G> {
     /// A zeroed `struct sockbuf` as `soalloc` leaves it: its locks made (`sbuf`, `sb_mtx` at
-    /// `IPL_MPFLOOR`), its klist of the mutex.
+    /// `IPL_MPFLOOR`), its klist of the mutex; its mbufs counted for nobody.
     pub const fn new() -> Self {
+        Self::counted_for(None)
+    }
+
+    /// [`Sockbuf::new`] whose mbufs are counted for a user, if one is given (row 1014).
+    pub(crate) const fn counted_for(uid: Option<MArc<UidCounts>>) -> Self {
         Self {
+            charge: Charge {
+                uid,
+                held: AtomicI64::new(0),
+            },
             sb_lock: RawRwlock::new("sbuf"),
             mtx: Mutexed::new(IPL_MPFLOOR, SbData::new()),
             cc: AtomicU64::new(0),
@@ -727,6 +789,29 @@ impl<G: ProcGlue> Sockbuf<G> {
         self.lock().space()
     }
 
+    /// Whose memory its mbufs are, for the socket a listener makes.
+    pub(crate) fn counted(&self) -> Option<&MArc<UidCounts>> {
+        self.charge.uid.as_ref()
+    }
+
+    /// Whether the user it is counted for holds more than their share: half of the mbuf
+    /// memory of the machine in the buffers of all their sockets. No lock: one load, and
+    /// nothing for root and the kernel.
+    #[inline]
+    pub fn over_share(&self) -> bool {
+        self.charge
+            .uid
+            .as_ref()
+            .is_some_and(|c| c.sbmem.get() > uid_share())
+    }
+
+    /// The room a receive buffer has for data that arrives: `sbspace`, but none when its user
+    /// is over their share. For a peer to send less or a datagram to be dropped; not for a
+    /// send buffer (see the module's deviations).
+    pub fn rcv_space(&self) -> i64 {
+        self.lock().rcv_space()
+    }
+
     /// `sb->sb_cc = cc; sb->sb_mbcnt = mbcnt` under the socket's lock alone, without
     /// `sb_mtx`: `unp_disconnect`'s plain stores into the send buffers of a UNIX domain
     /// stream pair, which hold no data (their counts mirror the peer's receive buffer).
@@ -837,12 +922,23 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             .store(self.sb.datacc().wrapping_add(n), Ordering::Relaxed);
     }
 
-    /// `sb->sb_mbcnt += n`.
+    /// `sb->sb_mbcnt += n`, for the buffer's user too.
     #[inline]
     fn add_mbcnt(&mut self, n: u64) {
         self.sb
             .mbcnt
             .store(self.sb.mbcnt().wrapping_add(n), Ordering::Relaxed);
+        self.sb.charge.add(n as i64);
+    }
+
+    /// [`Sockbuf::rcv_space`] under the mutex.
+    pub fn rcv_space(&self) -> i64 {
+        let space = self.space();
+        if self.sb.over_share() {
+            space.min(0)
+        } else {
+            space
+        }
     }
 
     /// `sb->sb_cc -= len; sb->sb_datacc -= len` of data trimmed from an mbuf (`sbdrop`'s
@@ -1019,6 +1115,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
             a.store(0, Ordering::Relaxed);
         }
         self.sb.lowat.store(0, Ordering::Relaxed);
+        self.sb.charge.settle();
         m
     }
 
@@ -1121,7 +1218,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
         space += chain(control.as_deref())
             .map(|n| i64::from(n.m_len().get()))
             .sum::<i64>();
-        if space > self.space() {
+        if space > self.rcv_space() {
             return Err((m0, control));
         }
         if sa_len > MLEN {
@@ -1177,7 +1274,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
                 }
             }
         }
-        if space > self.space() {
+        if space > self.rcv_space() {
             return Err((m0, control));
         }
         self.close_last();

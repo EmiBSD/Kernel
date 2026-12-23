@@ -134,6 +134,8 @@
 //!   (the `SO_DEBUG` trace calls `tcp_trace`, as the C does without it). Configured:
 //!   `TCP_ECN`, `TCP_SIGNATURE`, `NPF` (`pf_mbuf_link_inpcb`,
 //!   pf's leg), `NSTOEPLITZ` (the flow id). `DIAGNOSTIC` is the feature `diagnostic`.
+//! - The window offered is 0 while the socket's user is over their share of the mbuf memory
+//!   (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014).
 //!
 //! ## Redesign
 //! - N6.6a3: `tcp_output` is the kernel's, over the kernel's control block held as [`Tp`]
@@ -634,7 +636,7 @@ fn tcp_output_pass<G: ProcGlue>(
 
     let (mut win, rcv_hiwat) = {
         let g = so.so_rcv.lock();
-        (g.space(), so.so_rcv.hiwat() as i64)
+        (g.rcv_space(), so.so_rcv.hiwat() as i64)
     };
 
     'send: {
@@ -1946,6 +1948,32 @@ mod tests {
         // The receive buffer's 16384 free bytes, shifted by the scale the peer agreed to.
         assert_eq!(u16::from_be(th.th_win), 16384 >> 2);
         assert_eq!(adv, 5000 + 16384, "rcv_adv unscaled");
+        testtcp::close(so, inp);
+    }
+
+    #[test]
+    fn no_window_is_offered_while_the_user_is_over_their_share() {
+        use crate::netinet::in_pcb::testinet;
+        let (_g, _p) = testtcp::setup();
+        let uid = 64_042;
+        testinet::count_sockets_for(crate::proc::uid_counts::<testtcp::G>(uid));
+        let (so, inp, d) = estab(b"toutw", 95);
+        testinet::count_sockets_for(None);
+        // An ACK owed, with `adv` bytes of window offered before.
+        let window = |adv: u32| {
+            let prep = |tp: &mut Tp<'_, '_, testtcp::G>| {
+                tp.st.set_flags(TF_ACKNOW);
+                tp.st.rcv_adv = 5000 + adv;
+            };
+            assert_eq!(output(&inp, prep, |_| ()).0, Ok(()));
+            u16::from_be(last(d).1.th_win)
+        };
+        assert_eq!(window(0), 16384);
+        testinet::at_share(uid, true, |_| {
+            assert_eq!(window(0), 0);
+            assert_eq!(window(300), 300, "what was offered is not taken back");
+        });
+        assert_eq!(testinet::at_share(uid, false, |_| window(0)), 16384);
         testtcp::close(so, inp);
     }
 

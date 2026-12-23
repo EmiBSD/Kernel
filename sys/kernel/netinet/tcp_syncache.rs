@@ -164,6 +164,8 @@
 //!   (it makes both or fails, and `sonewconn` with it): a `kassert`, and in the other builds
 //!   the child is taken off the listener's queue and aborted by its protocol (`soabort`) and
 //!   the peer reset, where the C reads through NULL.
+//! - A SYN is answered with no window while the listener's user is over their share of the
+//!   mbuf memory (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014).
 //!
 //! ## Redesign
 //! - An entry is a counted "syncache" item (`PoolArc`, the C's `sc_refcnt`) whose `[S]`
@@ -1194,7 +1196,7 @@ pub fn syn_cache_add<G: ProcGlue>(
     // Note this check is performed in tcp_input() very early on.
 
     // Initialize some local state.
-    let win = so.so_rcv.sbspace().min(i64::from(TCP_MAXWIN));
+    let win = so.so_rcv.rcv_space().min(i64::from(TCP_MAXWIN));
 
     // `struct tcpcb tb`, zeroed on the stack: the option parser's view of the listener.
     let mut tb = TcpState::new();
