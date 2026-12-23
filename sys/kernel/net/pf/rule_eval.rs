@@ -107,17 +107,22 @@
 //! - A packet with no kif matches no rule and is dropped: the C reads through the null pointer.
 //!   pf_test drops such a packet before this.
 //! - There is one reason to drop, the caller's own: the C leaves the reasons found after the
-//!   walk in a variable of its own, and pflog's record says "match" (`docs/OPENBSD_BUGS.md` 932).
+//!   walk in a variable of its own, so pflog(4)'s record of a packet dropped for its IP options
+//!   says "match" (`docs/OPENBSD_BUGS.md` 932).
 //! - The keys of a state that is not made are given back: the C leaks them
 //!   (`docs/OPENBSD_BUGS.md` 937).
 //! - A state has its `match` rules and its tag before it is in the table; the C writes them
 //!   after, when another CPU may have found it (`docs/OPENBSD_BUGS.md` 936).
 //! - A translated packet whose first mbuf cannot be made writable, or its header not written
-//!   back, for want of memory is dropped (`PFRES_MEMORY`), its state kept: the C ignores what
-//!   `m_copyback` answers and lets the packet go half translated.
-//! - pfsync(4)'s two calls, for a new state and to hold its packet back until the other
-//!   firewall has it, are written behind the crate's `pfsync` feature, off until N8.5j's last
-//!   run has the functions.
+//!   back, for want of memory is dropped (`PFRES_MEMORY`), its state kept. The C writes the
+//!   header where it is, into a shared cluster too, which cannot fail.
+//! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
+//!   for which a packet of a carp interface came in on its parent, is left out.
+//! - pfsync(4)'s two calls are written behind the crate's `pfsync` feature, off until N8.5j's
+//!   last run has the functions: the new state's, and whether its packet waits until the other
+//!   firewall has it. Such a packet is `PF_DEFER`'s and stays in `pd.m`: pf_test, which still
+//!   changes it, gives it to `pfsync_defer` as the last thing it does. The C gives it away here
+//!   and goes on writing into it.
 //!
 //! ## Redesign
 //! - A `match` rule that translates changes the source nodes, the pools and perhaps the rules'
@@ -319,7 +324,7 @@ static PF_ANCHOR_STACK: Guarded<PfAnchorStack> =
 
 /// `pf_match_rcvif`: the packet `m` came in on the interface or the group that `r` names
 /// (`received-on`).
-pub fn pf_match_rcvif(w: &PfWrite, nr: &NetReader<'_>, m: &Mbuf, r: &PfRule) -> bool {
+fn pf_match_rcvif(w: &PfWrite, nr: &NetReader<'_>, m: &Mbuf, r: &PfRule) -> bool {
     let index = m.m_pkthdr().ph_ifidx.get();
     if index == 0 {
         return false;
@@ -345,7 +350,7 @@ pub fn pf_match_rcvif(w: &PfWrite, nr: &NetReader<'_>, m: &Mbuf, r: &PfRule) -> 
 /// object `h` it names, asks for, or is and the rule says `!` (`neg`). `kif`: the packet's
 /// interface, for the operand that asks for the way back to a source.
 #[allow(clippy::too_many_arguments)] // the C's six, the operand's object and the proof
-pub fn pf_mismatchaw(
+fn pf_mismatchaw(
     w: &PfWrite,
     net: &NetHeld<'_>,
     aw: &PfAddrWrapWire,
@@ -379,7 +384,7 @@ pub fn pf_mismatchaw(
 /// `enum pf_test_status`: how an evaluation ended. `Ok` and `Quick` leave the last rule that
 /// matched to decide, `Fail` drops the packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PfTestRv {
+enum PfTestRv {
     /// `PF_TEST_FAIL`.
     Fail,
     /// `PF_TEST_OK`.
@@ -389,54 +394,61 @@ pub enum PfTestRv {
 }
 
 /// The last `pass` or `block` rule that matched.
-pub struct PfFound {
+struct PfFound {
     /// `*rm`.
-    pub r: PfRuleRef,
+    r: PfRuleRef,
     /// `*am`: the rule that calls the anchor `r` is in; none for a rule of the main ruleset.
-    pub a: Option<PfRuleRef>,
+    a: Option<PfRuleRef>,
     /// `*rsm`: the anchor whose ruleset `r` is in; none for the main ruleset.
-    pub ruleset: Option<PfAnchorRef>,
-    /// `statelim`: the limiters the state of `r` counts in.
-    pub statelim: Option<PfStatelimRef>,
+    ruleset: Option<PfAnchorRef>,
+}
+
+/// The limiters that a state of the last rule that matched counts in.
+#[derive(Default)]
+struct Limits {
+    /// `statelim`.
+    statelim: Option<PfStatelimRef>,
     /// `sourcelim`.
-    pub sourcelim: Option<PfSourcelimRef>,
-    /// `source`: the packet's source in `sourcelim`, if that has it already.
-    pub source: Option<PfSourceRef>,
+    sourcelim: Option<PfSourcelimRef>,
+    /// `source`: the packet's source in `sourcelim`, once that has it.
+    source: Option<PfSourceRef>,
 }
 
 /// `struct pf_test_ctx`: a packet, and what its evaluation has found so far.
-pub struct PfTestCtx<'p, 'k> {
+struct PfTestCtx<'p, 'k> {
     /// `pd`.
-    pub pd: &'p mut PfPdesc<'k>,
+    pd: &'p mut PfPdesc<'k>,
     /// `reason`: the caller's own. Set and counted where the reason is found.
-    pub reason: &'p mut u16,
+    reason: &'p mut u16,
     /// `act`: what the matching rules ask for.
-    pub act: PfRuleActions,
+    act: PfRuleActions,
     /// `icmptype`, `icmpcode`: of an ICMP or ICMPv6 message.
-    pub icmptype: u8,
+    icmptype: u8,
     /// `icmpcode`.
-    pub icmpcode: u8,
+    icmpcode: u8,
     /// `icmp_dir`: `PF_IN` for a query, `PF_OUT` for an answer.
-    pub icmp_dir: u8,
+    icmp_dir: u8,
     /// `state_icmp`: the message keeps no state of its own.
-    pub state_icmp: bool,
+    state_icmp: bool,
     /// `virtual_type`: the type of the message's query, in network order.
-    pub virtual_type: u16,
+    virtual_type: u16,
     /// `tag`: the packet's pf tag; -1 until a rule asks for it or sets one.
-    pub tag: i32,
+    tag: i32,
     /// `rules`: the `match` rules that matched, the first one first.
-    pub rules: OwnedList<PfRuleSlist>,
+    rules: OwnedList<PfRuleSlist>,
     /// `nr`: the rule that translated the packet last.
-    pub nr: Option<PfRuleRef>,
+    nr: Option<PfRuleRef>,
     /// `sns`: the source nodes its state will count in.
-    pub sns: PfSns,
-    /// `*rm`, `*am`, `*rsm` and the limiters; none while only the default rule stands.
-    pub found: Option<PfFound>,
+    sns: PfSns,
+    /// `*rm`, `*am` and `*rsm`; none while only the default rule stands.
+    found: Option<PfFound>,
+    /// `statelim`, `sourcelim` and `source`.
+    limits: Limits,
 }
 
 impl<'p, 'k> PfTestCtx<'p, 'k> {
     /// The evaluation of `pd` begins: nothing matched, the routing table its domain's.
-    pub fn new(pd: &'p mut PfPdesc<'k>, reason: &'p mut u16) -> Self {
+    fn new(pd: &'p mut PfPdesc<'k>, reason: &'p mut u16) -> Self {
         let act = PfRuleActions {
             rtableid: i32::from(pd.rdomain),
             ..PfRuleActions::default()
@@ -455,6 +467,7 @@ impl<'p, 'k> PfTestCtx<'p, 'k> {
             nr: None,
             sns: PfSns::default(),
             found: None,
+            limits: Limits::default(),
         }
     }
 
@@ -817,7 +830,7 @@ enum Step {
 }
 
 /// What a [`PfWalk`] stopped for.
-pub enum Run {
+enum Run {
     /// The packet is to be translated by this `match` rule ([`pf_get_transaddr`]); the walk
     /// goes on at the next [`PfWalk::run`].
     Translate(PfRuleRef),
@@ -833,16 +846,18 @@ struct Hit<'a> {
 }
 
 impl Hit<'_> {
-    /// The rule and its limiters kept, past the lock's loan, with the ruleset's own.
-    fn keep(&self, cur: Option<&PfAnchorFrame>) -> PfFound {
-        PfFound {
+    /// The rule, its anchor and its limiters kept for `ctx`, past the lock's loan.
+    fn keep(&self, ctx: &mut PfTestCtx<'_, '_>, cur: Option<&PfAnchorFrame>) {
+        ctx.found = Some(PfFound {
             r: handle(self.r),
             a: cur.map(|f| f.r.clone()),
             ruleset: cur.and_then(PfAnchorFrame::anchor).cloned(),
+        });
+        ctx.limits = Limits {
             statelim: self.statelim.map(handle),
             sourcelim: self.source.map(|(lim, _)| handle(lim)),
             source: self.source.and_then(|(_, sr)| sr).map(handle),
-        }
+        };
     }
 }
 
@@ -850,7 +865,7 @@ impl Hit<'_> {
 /// has matched, with the rule `rm` that matches it now, in `anchor`, called by `am`. Such a
 /// rule itself has been logged already.
 #[cfg(feature = "pflog")]
-pub fn pf_log_matches<G: ProcGlue>(
+fn pf_log_matches<G: ProcGlue>(
     net: &NetHeld<'_>,
     pd: &mut PfPdesc<'_>,
     rm: &PfRule,
@@ -873,7 +888,7 @@ pub fn pf_log_matches<G: ProcGlue>(
 
 /// The walk over the rules, which can be left where a `match` rule translates and taken up
 /// after it. What it stands on while it is left is kept by handles, its own and the stack's.
-pub struct PfWalk {
+struct PfWalk {
     /// The anchor whose ruleset is evaluated; none for the main one.
     cur: Option<PfAnchorFrame>,
     /// Where the evaluation goes on in it.
@@ -882,7 +897,7 @@ pub struct PfWalk {
 
 impl PfWalk {
     /// `pf_anchor_stack_init`: the evaluation begins at the first rule of the main ruleset.
-    pub fn new(w: &mut PfWrite) -> Self {
+    fn new(w: &mut PfWrite) -> Self {
         debug_assert_eq!(PF_ANCHOR_STACK.get(&**w).top, 0);
         Self {
             cur: None,
@@ -892,7 +907,7 @@ impl PfWalk {
 
     /// Goes on with the evaluation of the packet of `ctx` until a rule translates it or the
     /// rules are over.
-    pub fn run<G: ProcGlue>(
+    fn run<G: ProcGlue>(
         &mut self,
         w: &mut PfWrite,
         net: &NetHeld<'_>,
@@ -951,7 +966,7 @@ impl PfWalk {
     }
 
     /// The evaluation is over: nothing of it is kept.
-    pub fn end(self, w: &mut PfWrite) {
+    fn end(self, w: &mut PfWrite) {
         while PF_ANCHOR_STACK.get_mut(&mut **w).pop().is_some() {}
     }
 }
@@ -976,6 +991,7 @@ fn level<G: ProcGlue>(
         let rv = if ctx.pd.kif.is_some() {
             PfTestRv::Ok
         } else {
+            ctx.reason_set(PFRES_MATCH);
             PfTestRv::Fail
         };
         return (Step::Done(rv), false);
@@ -1067,7 +1083,7 @@ fn level<G: ProcGlue>(
         next = queue.next(&**w, r);
     };
     if let Some(hit) = &hit {
-        ctx.found = Some(hit.keep(cur));
+        hit.keep(ctx, cur);
     }
     (step, hit.is_some())
 }
@@ -1099,7 +1115,7 @@ fn matched<G: ProcGlue>(
 
 /// `pf_match_rule`: which rule decides about the packet of `ctx` (`ctx.found`), and what the
 /// `match` rules before it did to the packet. The reason of a `Fail` is the caller's already.
-pub fn pf_match_rule<G: ProcGlue>(
+fn pf_match_rule<G: ProcGlue>(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
     nr: &NetReader<'_>,
@@ -1139,6 +1155,9 @@ pub struct PfTestOut {
 /// to come, an answer sent for one that is refused. `reason` gets why, counted.
 ///
 /// `nr`: the reader of the net cells that lends the packet's kif.
+///
+/// `PF_DEFER`: the caller gives the packet to pfsync(4) (`pfsync_defer`) as the last thing it does
+/// with it, and sends it on when pfsync refuses it.
 pub fn pf_test_rule<G: ProcGlue>(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
@@ -1341,13 +1360,12 @@ fn keep_state(
         return PF_DROP;
     }
 
+    // The state is wanted, but the packet waits until the partner firewall knows of it, so that
+    // the replies get through that one too. It stays in `pd.m` for the caller to hand over.
     #[cfg(feature = "pfsync")]
-    if st.state_flags() & PFSTATE_NOSYNC == 0
-        && pd.dir == PF_OUT
-        && crate::net::if_pfsync::pfsync_is_up()
-        // The state is wanted, but the packet waits until the partner firewall knows of it, so
-        // that the replies get through that one too.
-        && crate::net::if_pfsync::pfsync_defer(st, &mut pd.m)
+    if pd.dir == PF_OUT
+        && let Some(m) = pd.m.as_deref()
+        && crate::net::if_pfsync::pfsync_would_defer(st, m)
     {
         return PF_DEFER;
     }
@@ -1419,8 +1437,8 @@ fn answer_refused(net: &NetHeld<'_>, ctx: &mut PfTestCtx<'_, '_>, r: &PfRule) {
 
 /// `pf_create_state`: the state of the packet of `ctx`, which `r` passes, in the state table;
 /// `found` as [`apply_rule`]'s. `rewrite` is set when the packet's header changed with it. None,
-/// with the reason, when the packet is dropped instead: then nothing is left of the state but
-/// what the marked places below say.
+/// with the reason, when the packet is dropped instead: then nothing is left of the state. A
+/// source that was new to its limiter stays there with no state, for the purge.
 fn pf_create_state(
     w: &mut PfWrite,
     ctx: &mut PfTestCtx<'_, '_>,
@@ -1430,11 +1448,10 @@ fn pf_create_state(
 ) -> Option<PfStateRef> {
     let made = new_state(ctx, r, found);
     if let Some(st) = &made {
-        let mut limits = found.map(PfFound::limits).unwrap_or_default();
-        if fill_state(w, ctx, r, st, &mut limits, rewrite).is_some() {
+        if fill_state(w, ctx, r, st, rewrite).is_some() {
             return made;
         }
-        undo_limits(w, st, &limits);
+        undo_limits(w, st, &ctx.limits);
         pf_src_tree_remove_state(w, st);
     } else {
         ctx.reason_set(PFRES_MEMORY);
@@ -1443,25 +1460,6 @@ fn pf_create_state(
         pf_remove_src_node(w, sn);
     }
     None
-}
-
-/// The limiters a state counts in, and its source in the second.
-#[derive(Default)]
-struct Limits {
-    statelim: Option<PfStatelimRef>,
-    sourcelim: Option<PfSourcelimRef>,
-    source: Option<PfSourceRef>,
-}
-
-impl PfFound {
-    /// The limiters of a state of this rule.
-    fn limits(&self) -> Limits {
-        Limits {
-            statelim: self.statelim.clone(),
-            sourcelim: self.sourcelim.clone(),
-            source: self.source.clone(),
-        }
-    }
 }
 
 /// A state as the rule and the packet's direction have it, in no table; its first packet's
@@ -1506,11 +1504,15 @@ fn new_state(
         set_prio: act.set_prio,
         max_mss: act.max_mss,
         delay: act.delay,
-        statelim: found
-            .and_then(|f| f.statelim.as_ref())
+        statelim: ctx
+            .limits
+            .statelim
+            .as_ref()
             .map_or(0, |l| l.pfstlim_id as u8),
-        sourcelim: found
-            .and_then(|f| f.sourcelim.as_ref())
+        sourcelim: ctx
+            .limits
+            .sourcelim
+            .as_ref()
             .map_or(0, |l| l.pfsrlim_id as u8),
     };
     // A packet in evaluation has its kif ([`level`]).
@@ -1568,14 +1570,13 @@ fn begin_tcp(w: &mut PfWrite, pd: &mut PfPdesc<'_>, r: &PfRule, st: &PfState, re
 }
 
 /// Fills the state `st`, just made, from the packet, and puts it into the table; None, the
-/// reason set, where a step fails. `limits` gets the source the state counts in, when that is
-/// new too.
+/// reason set, where a step fails. `ctx.limits` gets the source the state counts in, when that
+/// is new too.
 fn fill_state(
     w: &mut PfWrite,
     ctx: &mut PfTestCtx<'_, '_>,
     r: &PfRuleRef,
     st: &PfStateRef,
-    limits: &mut Limits,
     rewrite: &mut bool,
 ) -> Option<()> {
     match i32::from(ctx.pd.proto) {
@@ -1604,7 +1605,7 @@ fn fill_state(
         Err(_) => return ctx.refuse(PFRES_NOROUTE),
     }
     count_in_nodes(w, ctx, st)?;
-    if !count_in_statelim(w, st, limits) || !count_in_source(w, ctx.pd, st, limits) {
+    if !count_in_statelim(w, st, &ctx.limits) || !count_in_source(w, ctx.pd, st, &mut ctx.limits) {
         return ctx.refuse(PFRES_MEMORY);
     }
 
