@@ -12274,6 +12274,27 @@ mod tests {
         v
     }
 
+    /// What the kernel's copy sends where this one sent `lz` for the segment `pay`, whose header
+    /// pf left as `hdr`: the same, but for the number of the RST that answers a mismatch in a
+    /// modulated handshake. The C reads the segment's ACK after it moved it (`pf.c:5863`, where
+    /// `th` points into `pd->hdr`; docs/OPENBSD_BUGS.md, 862); this copy reads it before. Also
+    /// whether they differ.
+    fn diff_c_sent(
+        mut lz: Vec<(Vec<u8>, u16, u8, u32)>,
+        pay: &[u8],
+        hdr: &[u8],
+        why: u16,
+    ) -> (Vec<(Vec<u8>, u16, u8, u32)>, bool) {
+        let mut moved = false;
+        if let ([(b, ..)], PFRES_BADSTATE) = (&mut lz[..], why) {
+            let th = if b[0] >> 4 == 4 { 20 } else { 40 };
+            assert_eq!((b[th + 13], &b[th + 4..th + 8]), (TH_RST, &pay[8..12]));
+            moved = pay[8..12] != hdr[8..12];
+            b[th + 4..th + 8].copy_from_slice(&hdr[8..12]);
+        }
+        (lz, moved)
+    }
+
     /// Packets of random states: TCP tracked in full, sloppily and behind synproxy, UDP and
     /// another protocol; translated, to the other family too, or not. The verdict, its reason,
     /// the peers' numbers, the timeout, the packet and what pf sends are the same. A modulator
@@ -12313,7 +12334,7 @@ mod tests {
 
         let mut r = DiffRng(16);
         let mut verdicts = std::collections::BTreeMap::<(u8, u16), u32>::new();
-        let (mut answers, mut reused) = (0, 0);
+        let (mut answers, mut reused, mut moved) = (0, 0, 0);
         for round in 0..40_000 {
             let af = [AF_INET, AF_INET6][round % 2];
             let other = if af == AF_INET { AF_INET6 } else { AF_INET };
@@ -12365,7 +12386,10 @@ mod tests {
                 let ours = ours_test(&mut kd, &mut st, &mut why);
                 assert_eq!((ours, why), (lz, lz_why), "{what}");
                 assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
-                assert_eq!(diff_sent(), lz_sent, "{what}");
+                answers += lz_sent.len();
+                let (c_sent, differs) = diff_c_sent(lz_sent, &pay, kd.hdr.bytes(), why);
+                assert_eq!(diff_sent(), c_sent, "{what}");
+                moved += u32::from(differs);
                 let [lz_words, words] = sts.words();
                 assert_eq!(words, lz_words, "{what}");
                 let n = kd.hdr.bytes().len();
@@ -12379,7 +12403,6 @@ mod tests {
                 crate::kern::uipc_mbuf::m_freem(Some(lz_m));
 
                 *verdicts.entry((lz, lz_why)).or_default() += 1;
-                answers += lz_sent.len();
                 if lz_st.is_none() {
                     reused += 1;
                     break;
@@ -12400,7 +12423,10 @@ mod tests {
         ] {
             assert!(verdicts.get(&k).is_some_and(|&n| n > 100), "{verdicts:?}");
         }
-        assert!(answers > 1000 && reused > 100, "{answers} {reused}");
+        assert!(
+            answers > 1000 && reused > 100 && moved > 10,
+            "{answers} {reused} {moved}"
+        );
     }
 
     /// The two copies' tracking of ICMP over the same states, in their tables, and the same
