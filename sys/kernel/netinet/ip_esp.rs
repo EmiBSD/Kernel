@@ -233,7 +233,7 @@ use crate::net::mbuf::{
     m_getptr_mut, m_makespace, m_writable,
 };
 use crate::netinet::ip_ipsp::{
-    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes, tdbstat_add,
+    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes,
 };
 
 /// `ESPS_NCOUNTERS`: the number of ESP's counters.
@@ -677,10 +677,10 @@ pub fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errn
         .inspect_err(|_| ipsecstat_inc(IpsecCounters::IpsecNoxform))
 }
 
-/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime.
+/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime. The
+/// SA's own `tdb_ibytes` has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
 fn esp_account_input(net: &NetReader<'_>, tdb: &Tdb, bytes: i32) -> Result<(), Errno> {
     let bytes = u64::from(bytes.unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     espstat_add(EspstatCounters::EspsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes)
 }
@@ -2369,7 +2369,8 @@ mod tests {
                     assert_eq!(contents(&got.expect("the sender's")), clear);
                     assert_eq!(moved, [(IBYTES, paylen)]);
                     assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
-                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), paylen);
+                    // The whole packet is `ipsec_common_input`'s to count (row 963).
+                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                     assert_eq!(rx.lock().tdb_rpl, 5);
                     let (got, moved) =
                         counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));

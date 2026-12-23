@@ -108,7 +108,7 @@ use crate::netinet::ip_esp::{
     ipsec_crypt, ipsec_freesession, ipsec_makespace, ipsec_maxpacket, ipsec_newsession,
     ipsec_output_tap, ipsec_strip_header, ipsec_unshare,
 };
-use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, tdb_account_bytes, tdbstat_add};
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, tdb_account_bytes};
 
 /// `IPCOMPS_NCOUNTERS`: the number of IPComp's counters.
 pub const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
@@ -208,9 +208,9 @@ fn ipcomp_input(
 ) -> Option<MbufBox> {
     let clen = ipcomp_crypt(&mut m, tdb.n.get(net), skip, skip + HLEN, 0).ok()?;
 
-    // update the counters: what counts is the payload decompressed
+    // update the counters: what counts is the payload decompressed. The SA's own `tdb_ibytes`
+    // has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
     let ibytes = u64::from((plen(&m) - (skip + HLEN)).unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, ibytes);
     ipcompstat_add(IpcompCounters::IpcompsIbytes, ibytes);
     tdb_account_bytes(net, tdb, ibytes).ok()?;
 
@@ -474,7 +474,8 @@ mod tests {
             }
             let bytes = tx.tdb_cur_bytes.load(Ordering::Relaxed);
             assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), bytes);
-            assert_eq!(rx.counter(TdbCounters::TdbIbytes), bytes);
+            // The whole packet is `ipsec_common_input`'s to count (row 963).
+            assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
         }
         all_back();
     }

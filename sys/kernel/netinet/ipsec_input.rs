@@ -87,6 +87,9 @@
 //! - Fixed, row 716 (decision 67): the protocol of ESP in UDP is written where the header chain
 //!   names ESP, as for the other three entries. The C writes it in the IPv6 header itself, over
 //!   the number of its first extension header, and pf then reads the ports from that header.
+//! - Fixed, row 963 (decision 70): the SA's `tdb_ibytes` counts a received packet once, whole,
+//!   here. The C's transforms add their payload to it again (`ip_esp.c:426`, `ip_ah.c:620`,
+//!   `ip_ipcomp.c:194`), which nothing does on output.
 //! - Fixed, row 950: the walk over the extension headers takes a fragment header for the 8 bytes
 //!   it always is, as `frag6_input` and pf do; the C reads its reserved byte as a length.
 //! - An ICMP message cut before the bytes read from it changes nothing: the C reads on.

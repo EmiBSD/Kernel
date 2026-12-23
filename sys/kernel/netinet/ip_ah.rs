@@ -200,9 +200,7 @@ use crate::netinet::ip_esp::{
     ipsec_makespace, ipsec_maxpacket, ipsec_newsession, ipsec_next_seq, ipsec_output_tap,
     ipsec_strip_header, ipsec_unshare, klen,
 };
-use crate::netinet::ip_ipsp::{
-    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes, tdbstat_add,
-};
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_account_bytes};
 
 /// `M_XDATA`: IPsec data (`malloc.h`).
 const M_XDATA: i32 = 76;
@@ -609,9 +607,9 @@ fn ah_input(
     }
 
     // Update the counters: the payload's bytes, as the output counts them. The header and the
-    // authenticator are inside the packet, checked above.
+    // authenticator are inside the packet, checked above. The SA's own `tdb_ibytes` has counted
+    // the whole packet already (docs/OPENBSD_BUGS.md row 963).
     let bytes = u64::from((len - skip - AH_HLEN - alen).unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     ahstat_add(AhstatCounters::AhsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes).ok()?;
 
@@ -1668,7 +1666,8 @@ mod tests {
                             assert_eq!(moved, want, "{what}");
                             let bytes = |t: &Tdb| t.tdb_cur_bytes.load(Ordering::Relaxed);
                             assert_eq!(bytes(&rx), bytes(&tx), "{what}");
-                            assert_eq!(bytes(&rx), rx.counter(TdbCounters::TdbIbytes));
+                            // The whole packet is `ipsec_common_input`'s to count (row 963).
+                            assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                         }
                         let sum = 1 + 13 + 64 + 700;
                         assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), sum);
@@ -1813,7 +1812,6 @@ mod tests {
                 assert!(receive(&rx, s, chain(&[&arrived])).is_some());
                 assert_eq!(rx.lock().tdb_rpl, 1);
                 assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 9);
-                assert_eq!(rx.counter(TdbCounters::TdbIbytes), 9);
                 let m = chain(&[&arrived]);
                 let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
                 assert!(got.is_none() && moved == [(REPLAY, 1)]);
