@@ -855,7 +855,8 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &smsg) {
             // The SAs were the answer.
             Ok(()) => return Ok(()),
-            Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
+            // The C forgets a want of memory here and answers as if nothing had failed
+            // (docs/OPENBSD_BUGS.md row 783).
             Err(e) => Err(e),
         },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),

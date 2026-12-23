@@ -164,11 +164,17 @@
 //!   `TDBF_SOFT_FIRSTUSE` (`ip_ipsp.c:704`), which the soft handler clears, so a hard first-use
 //!   lifetime behind a soft one never ran out (decision 61; `docs/OPENBSD_BUGS.md`, 581).
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
-//!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
+//!   first-use lifetime (`pfkeyv2.c:1382-1398`), but `tdb_addtimeouts` arms again only the
 //!   two counted from the establishment, so an SA already in use would be deleted at the
 //!   lifetime it had when it was first used, however long the update made it. So that request
-//!   also calls [`tdb_update_firstuse`], which the C does not have (decision 68, the same
-//!   row): what is left of the new lifetime, counted from the first use.
+//!   calls [`tdb_update_timeouts`], which the C does not have (decision 68, the same row): what
+//!   is left of the new lifetime, counted from the first use.
+//! - [`tdb_update_timeouts`] gives an updated SA what is left of its lifetimes counted from the
+//!   establishment too, where the C starts them whole at every update (decision 70; 878); and
+//!   [`tdb_addtimeouts`] starts those counted from the first use of an SA whose message says
+//!   that it was used, which the C never does (decision 70; 964).
+//! - [`reserve_spi`] tries the last SPI of its range too, which the C never does (decision 70;
+//!   879).
 //! - A lifetime's handler that waited for the net lock while a `SADB_UPDATE` armed its timeout
 //!   again does nothing: the lifetime has not run out. The C deletes the SA, or warns, all the
 //!   same (971).
@@ -634,7 +640,7 @@ pub struct TdbN {
     pub tdb_exp_bytes: u64,
     /// `tdb_soft_bytes`: expiration warning.
     pub tdb_soft_bytes: u64,
-    /// `tdb_exp_timeout`: when does the SPI expire (seconds from [`tdb_addtimeouts`]).
+    /// `tdb_exp_timeout`: when does the SPI expire (seconds from `tdb_established`).
     pub tdb_exp_timeout: u64,
     /// `tdb_soft_timeout`: send soft-expire warning.
     pub tdb_soft_timeout: u64,
@@ -1415,7 +1421,9 @@ pub fn reserve_spi(
         let spi = if sspi == tspi {
             tspi
         } else {
-            sspi + arc4random_uniform(tspi - sspi)
+            // The last SPI of the range too, which the C never tries (docs/OPENBSD_BUGS.md
+            // row 879). `sspi` is above the reserved ones, so the sum does not wrap.
+            sspi + arc4random_uniform(tspi - sspi + 1)
         };
 
         // Don't allocate reserved SPIs.
@@ -2225,20 +2233,58 @@ fn tdb_firstuse(arg: &AnyArc) {
     );
 }
 
-/// `tdb_addtimeouts`: starts the lifetimes counted from the SA's establishment, when
-/// `TDBF_TIMER` and `TDBF_SOFT_TIMER` say it has them.
+/// `tdb_addtimeouts`: starts the lifetimes of a new SA: those counted from its establishment for
+/// their whole length, and, when its message says that it was used already, those counted from
+/// its first use, as long after that use as each says (docs/OPENBSD_BUGS.md row 964: the C
+/// never starts them). An SA not used yet starts these with its first packet
+/// ([`tdb_arm_firstuse`]).
 pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
+    tdb_addtimeouts_established(net, tdb, TDBF_TIMER | TDBF_SOFT_TIMER, 0);
+    tdb_firstuse_was(net, tdb, TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE);
+}
+
+/// The lifetimes that a `SADB_UPDATE` gave the mature `tdb`: each runs out as long after the
+/// SA's establishment, or after its first use when it was used already, as it says, at once
+/// when that is past. The C arms the two counted from the establishment for their whole length
+/// at every update, whatever it brings, so that an SA updated often enough never runs out
+/// (docs/OPENBSD_BUGS.md row 878).
+///
+/// `given` names those the message brought (`TDBF_TIMER`, `TDBF_SOFT_TIMER`, `TDBF_FIRSTUSE`,
+/// `TDBF_SOFT_FIRSTUSE`): another one runs on as it was armed, whatever was done to the clock
+/// since.
+///
+/// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
+pub fn tdb_update_timeouts(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
+    let old = seconds_since(tdb.n.get(net).tdb_established);
+    tdb_addtimeouts_established(net, tdb, given, old);
+    tdb_firstuse_was(net, tdb, given);
+}
+
+/// How long ago `then` was, in seconds; a time in the future (a message's, or a clock set back)
+/// counts as now.
+fn seconds_since(then: i64) -> u64 {
+    gettime().saturating_sub(then).max(0).cast_unsigned()
+}
+
+/// Starts the lifetimes counted from the SA's establishment, `old` seconds ago: those of
+/// `which` (`TDBF_TIMER`, `TDBF_SOFT_TIMER`) that its flags say it has.
+fn tdb_addtimeouts_established<W: Witness + ?Sized>(net: &W, tdb: &Tdb, which: u32, old: u64) {
     let n = tdb.n.get(net);
     let mut m = tdb.lock();
-    if m.has_flags(TDBF_TIMER) {
-        tdb_arm(&mut m, |t| &t.tdb_timer_tmo, tdb_timeout, n.tdb_exp_timeout);
+    if m.has_flags(which & TDBF_TIMER) {
+        tdb_arm(
+            &mut m,
+            |t| &t.tdb_timer_tmo,
+            tdb_timeout,
+            n.tdb_exp_timeout.saturating_sub(old),
+        );
     }
-    if m.has_flags(TDBF_SOFT_TIMER) {
+    if m.has_flags(which & TDBF_SOFT_TIMER) {
         tdb_arm(
             &mut m,
             |t| &t.tdb_stimer_tmo,
             tdb_soft_timeout,
-            n.tdb_soft_timeout,
+            n.tdb_soft_timeout.saturating_sub(old),
         );
     }
 }
@@ -2259,20 +2305,12 @@ pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_addtimeouts_firstuse(net, tdb, TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE, 0);
 }
 
-/// The lifetimes that a `SADB_UPDATE` gave `tdb` and that count from its first use, when it was
-/// used already: each runs out that long after that use, at once when that is past. One that is
-/// not used yet starts them with its first packet ([`tdb_arm_firstuse`]).
-///
-/// `given` names those the message brought (`TDBF_FIRSTUSE`, `TDBF_SOFT_FIRSTUSE`): another one
-/// runs on as it was armed, whatever was done to the clock since.
-///
-/// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
-pub fn tdb_update_firstuse(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
+/// Starts the lifetimes `which` counted from the first use of an SA that a message says was
+/// used, or that was used before the message came: each runs out that long after that use.
+fn tdb_firstuse_was<W: Witness + ?Sized>(net: &W, tdb: &Tdb, which: u32) {
     let first = tdb.tdb_first_use.load(Ordering::Relaxed);
     if first != 0 {
-        // A first use in the future (the message's, or a clock set back) counts as now.
-        let used = gettime().saturating_sub(first).max(0).cast_unsigned();
-        tdb_addtimeouts_firstuse(net, tdb, given, used);
+        tdb_addtimeouts_firstuse(net, tdb, which, seconds_since(first));
     }
 }
 
@@ -2319,8 +2357,9 @@ fn tdb_take_flag(tdb: &Tdb, flag: u32) -> bool {
 /// that reached it is refused (`EINVAL`: the caller drops it); at the soft one key management
 /// is told, once.
 ///
-/// The statistics (`tdb_ibytes`, `*_ibytes`, `*_obytes`) are the transform's to count. On input
-/// it calls this once the packet's authenticator was verified, if the SA has one: a forged
+/// The transform's own counters (`*_ibytes`, `*_obytes`) are its to count, and the SA's
+/// (`tdb_ibytes`, `tdb_obytes`) `ipsec_common_input`'s and `ipsp_process_done`'s. On input it
+/// calls this once the packet's authenticator was verified, if the SA has one: a forged
 /// packet spends nothing of the lifetime (`docs/OPENBSD_BUGS.md` row 750).
 ///
 /// `tdb_mtx` is taken only by the packet that finds the soft limit reached; the C takes it for
