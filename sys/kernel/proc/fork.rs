@@ -92,6 +92,12 @@
 //!   `setuid(2)` meanwhile leaves a child with the privilege its memory was written without
 //!   (1022). The process counted for the old real uid is then counted for the new one, with no
 //!   look at `RLIMIT_NPROC`, as `setuid(2)` does with its own.
+//! - A new process gets the root and current directories of its parent, and `PS_CHROOT` with
+//!   them, in the hold of the kernel lock that puts it on `allprocess`; the C's `fdcopy` takes
+//!   the directories, before the memory and more sleeps, and the flag comes earlier still. A
+//!   sibling's `chroot(2)` meanwhile leaves a child outside the new root with what was written
+//!   inside it (1023), and a `mount(2)`, which moves every process of that list off a directory
+//!   it covers, leaves one below the mount (1026).
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -153,6 +159,7 @@ use sysdefs::base::types::{Pid, Uid};
 use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
+use crate::file::descrip::fdcopy_dirs;
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::pledge_fork;
@@ -160,9 +167,10 @@ use crate::proc::resource::RLIMIT_NPROC;
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
     FORK_SYSTEM, FORK_VFORK, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PID_MAX,
-    PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE,
-    PS_PLEDGE, PS_PPWAIT, PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED,
-    PinTable, Placed, ProcGlue, Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
+    PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT,
+    PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM,
+    PS_TRACED, PinTable, Placed, ProcGlue, Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK,
+    Thread,
 };
 use crate::time::clock::{self, Timespec};
 
@@ -571,11 +579,11 @@ fn process_new<G: ProcGlue>(
 }
 
 /// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
-/// may restrict the process at any time before that and write its memory after, so the promises
-/// of `pledge(2)` and the lock of `unveil(2)` are not read here ([`process_show`]), and the
-/// credentials the child has meanwhile, the forking thread's, are not its last. The root
-/// directory, the limits, the routing table and `kbind(2)`'s address are read here, as in the
-/// C (docs/OPENBSD_BUGS.md 1023 and 1024, open).
+/// may restrict the process at any time before that and write its memory after. So what
+/// restricts it is not read here but in [`process_show`]: the credentials the child has
+/// meanwhile are the forking thread's, and its table has no directories. The limits, the
+/// routing table and `kbind(2)`'s address are read here, as in the C (docs/OPENBSD_BUGS.md
+/// 1024, open).
 fn process_copy<G: ProcGlue>(
     p: Pin<&Thread<G>>,
     pr: &ProcessRef<G>,
@@ -619,13 +627,7 @@ fn process_copy<G: ProcGlue>(
     // copy unveil if unveil is active: the names now, the vnodes once nothing sleeps any more
     unveil_copy_names(parent, pr);
 
-    // The others come with what they say (process_show).
-    let inherited =
-        PS_FLAGS_INHERITED_ON_FORK & !(PS_PLEDGE | PS_EXECPLEDGE | PS_SUGID | PS_SUGIDEXEC);
-    pr.ps_flags.store(
-        parent.ps_flags.load(Ordering::Relaxed) & inherited,
-        Ordering::Relaxed,
-    );
+    // PS_FLAGS_INHERITED_ON_FORK come with what each of them says (process_show).
     let ctty = {
         let r = klock::reader();
         parent.session(&r).is_some_and(|s| !s.ttyvp.is_none())
@@ -716,10 +718,18 @@ fn process_show<G: ProcGlue>(
     // mark as embryo to protect against others
     pr.ps_flags.fetch_or(PS_EMBRYO, Ordering::Relaxed);
 
-    // The unveils' vnodes, in the hold of the kernel lock that lists the process: an unmount
-    // takes them from every process on allprocess, and must not find this one missing. With
-    // them, whether the unveils are locked.
+    // The directories and the unveils' vnodes, in the hold of the kernel lock that lists the
+    // process: a mount replaces the first and an unmount takes the second in every process on
+    // allprocess, and must not find this one missing. With them, whether the process is
+    // chrooted and whether its unveils are locked.
     let mut w = klock::witness();
+    if flags & FORK_SHAREFILES == 0 {
+        fdcopy_dirs(&w, parent.fd(), pr.fd());
+    }
+    pr.ps_flags.fetch_or(
+        parent.ps_flags.load(Ordering::Relaxed) & PS_CHROOT,
+        Ordering::Relaxed,
+    );
     unveil_copy_vnodes(&w, parent, pr);
 
     // Force visibility of all of the above changes
@@ -1159,6 +1169,9 @@ pub fn fork_test_reset() {
 const _: () = {
     assert!(size_of::<Tfork>() == 3 * size_of::<usize>());
     assert!(TAG_LEGACY > TAG_NFSIOD);
+    // process_show gives a child these and no other: one more has to be read there.
+    let given = PS_SUGID | PS_SUGIDEXEC | PS_PLEDGE | PS_EXECPLEDGE | PS_CHROOT;
+    assert!(given == PS_FLAGS_INHERITED_ON_FORK);
 };
 /* </CODE> */
 
@@ -1167,6 +1180,7 @@ const _: () = {
 mod tests {
     use super::*;
     use crate::file::event::tests::{Kg, T};
+    use crate::fs::vnode::{VDIR, Vnode};
     use crate::proc::chgproccnt;
     use crate::proc::cred::Ucred;
     use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
@@ -1561,6 +1575,55 @@ mod tests {
             reaped(child);
             reaped(p);
             assert_eq!((counted(0), counted(NOBODY)), (base.0 - 1, base.1));
+        }
+    }
+
+    /// A directory with one use, which a table's `fd_cdir` or `fd_rdir` holds.
+    fn directory() -> &'static Vnode<Kg> {
+        let vp = std::boxed::Box::leak(std::boxed::Box::new(Vnode::new_unpooled()));
+        vp.set_vtype(VDIR);
+        vp.set_usecount(1);
+        vp
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1023 and 1026, fixed: a sibling's `chroot(2)` that lands before
+    /// the memory is made is the child's, directories and flag, each directory with one use
+    /// more; so is a directory that a mount moved the parent off. The C's child is where its
+    /// parent was. A shared table has them already.
+    #[test]
+    fn a_child_is_inside_the_root_its_memory_was_copied_under() {
+        let (_g, p) = forking(706);
+        let same = |a: Option<&Vnode<Kg>>, b: &Vnode<Kg>| a.is_some_and(|a| ptr::eq(a, b));
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let (pid, pr) = (780 + 10 * i as Pid, p.process());
+            let chrooted = |t: T| t.process().ps_flags.load(Ordering::Relaxed) & PS_CHROOT != 0;
+            pr.ps_flags.fetch_and(!PS_CHROOT, Ordering::Relaxed);
+            let (cwd, root, above) = (directory(), directory(), directory());
+            p.fd().set_cdir(Some(cwd));
+            p.fd().set_rdir(None);
+
+            let child = forked(p, pid, flags, |_| ());
+            assert!(same(child.fd().cdir(), cwd) && child.fd().rdir().is_none());
+            assert!(!chrooted(child));
+            assert_eq!(cwd.usecount(), 2);
+
+            // chroot(2), as sys_chroot leaves the process.
+            let child = forked(p, pid + 1, flags, |pr| {
+                pr.fd().set_rdir(Some(root));
+                pr.ps_flags.fetch_or(PS_CHROOT, Ordering::SeqCst);
+            });
+            assert!(same(child.fd().rdir(), root), "outside the root");
+            assert!(same(child.fd().cdir(), cwd) && chrooted(child));
+            assert_eq!((cwd.usecount(), root.usecount()), (3, 2));
+
+            // mount(2), as checkdirs does with each process it finds.
+            let child = forked(p, pid + 2, flags, |pr| pr.fd().set_cdir(Some(above)));
+            assert!(same(child.fd().cdir(), above), "below the mount");
+            assert_eq!((cwd.usecount(), above.usecount()), (3, 2));
+
+            let child = forked(p, pid + 3, flags | FORK_SHAREFILES, |_| ());
+            assert!(ptr::eq(child.fd(), p.fd()) && chrooted(child));
+            assert_eq!((above.usecount(), root.usecount()), (2, 3));
         }
     }
 
