@@ -676,3 +676,7 @@ metadata:
 - A differential test can fail because the running copy reads freed memory: when the bytes that differ change from run to run, or are 0xdeadbeef or a pool's link, look for the free in the C before the kernel's copy (pf's row 943, N8.5g1)
 - Run a new test module by its own filter once, besides the subsystem's: a fixture that leans on a table another module's test made (`udp_init`) passes in the wide run and fails alone (N8.5g1)
 - A test that races a thread against the change it checks proves nothing until a mutant without that change fails it: the CPU reads its own last write from its store buffer, so the window never opens there. Build the state the race would leave and check it in one thread (N8.5j).
+- An `SADB_UPDATE` needs `SADB_EXT_ADDRESS_SRC` besides the SA and the destination (`sadb_exts_required_in`); an `SADB_ADD` does not: a test's `EINVAL` of an update is that first (N8.6d)
+- The SA's `sysctl(2)` dump has its extensions in the order `pfkeyv2_get` writes them (39 before 36), a message to a socket by type: compare them sorted (`by_type`) (N8.6d)
+- `in6::tests::add` on an interface up and running leaves the address tentative, and `ip6_input_if` drops what comes to it with no counter: clear `IN6_IFF_TENTATIVE` first (N8.6d)
+- `cp -Rc other/target target` when `target` exists makes `target/target`, 12 GB that nothing uses: remove or rename the old one first (N8.6d)
