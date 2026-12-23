@@ -11924,7 +11924,16 @@ mod tests {
             let (mut why, mut lz_why) = (0, 0);
             let k = ks::pf_syncookie_recreate_syn(&kd, &mut why).unwrap();
             let l = lz::pf_syncookie_recreate_syn(&mut pd, &mut lz_why).unwrap();
-            assert_eq!(diff_bytes(&k), diff_bytes(l));
+            let (kb, lb) = (diff_bytes(&k), diff_bytes(l));
+            // pf never sets the cookie's bit for SACK: one that has it is wrong, and this copy
+            // builds its option past the header's length (docs/OPENBSD_BUGS.md, 498).
+            let iss = ack.wrapping_sub(1);
+            if (iss ^ iss >> 24) & 2 == 0 {
+                assert_eq!(kb, lb);
+            } else {
+                assert!(!good);
+                assert_eq!(kb.len(), lb.len() + 2);
+            }
             let marks = |m: &Mbuf| {
                 let h = m.m_pkthdr();
                 (
@@ -12235,6 +12244,7 @@ mod tests {
                 pd.rdomain = (r.next() % 3) as u16;
                 let mut kd = diff_kernel_pd(&mut pd);
                 (kd.sidx, kd.didx, kd.p_len) = (pd.sidx, pd.didx, pd.p_len);
+                (kd.nsaddr, kd.ndaddr) = (pd.nsaddr, pd.ndaddr);
                 let what = std::format!("round {round} step {step}: {af} {proto} {afto} {flags}");
 
                 refcnt_take(&sts.lz.refcnt);
