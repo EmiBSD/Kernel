@@ -267,8 +267,9 @@ impl DeviceLock<'_> {
     /// `vmapbuf(bp, len)` over the pages this lock pinned (physio, when the device reaches the
     /// user's pages: no bounce): `phys_map` space with each of them entered, borrowing the
     /// lock, so it is gone before the pages may be. (The C asks the pmap again here: "unwise
-    /// to expect this in a multithreaded environment", its own comment says.) The kernel address of the user's
-    /// first byte is [`DeviceLock::window_addr`] of it (the C's `b_data` after `vmapbuf`).
+    /// to expect this in a multithreaded environment", its own comment says.) The kernel
+    /// address of the user's first byte is [`DeviceLock::window_addr`] of it (the C's `b_data`
+    /// after `vmapbuf`).
     pub fn vmapbuf(&self) -> PhysWindow<'_> {
         PhysWindow::map(self.start, self.pins.frames())
     }
@@ -435,12 +436,12 @@ pub fn default_limits() -> Limits {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ};
+    use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ};
 
     use super::*;
     use crate::testutil;
     use crate::vm::map::tests::{setup, user_vmspace};
-    use crate::vm::map::{uvm_mapanon, uvmspace_fork, uvmspace_free};
+    use crate::vm::map::{uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free};
     use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
 
     #[test]
@@ -454,8 +455,9 @@ mod tests {
 
     #[test]
     fn only_a_page_the_transfer_may_use_is_pinned() {
-        // What may change between the fault and the pin: another address space gets the page as
-        // its own copy (a sharer's fork), or it leaves the map (a sharer's write).
+        // What may change between the fault and the pin, by whoever shares the memory: its fork
+        // gives another address space the page as its own copy, or its write takes the page out
+        // of this map. (This map's own changes move its version, and the fault is taken again.)
         let _g = setup();
         let vm = user_vmspace();
         let (mut va, len) = (0x4600_0000, 2 * PAGE_SIZE);
@@ -463,7 +465,7 @@ mod tests {
         let flags = uvm_mapflag(
             rw,
             rw,
-            MAP_INHERIT_COPY,
+            MAP_INHERIT_SHARE,
             MADV_NORMAL,
             UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
         );
@@ -482,13 +484,17 @@ mod tests {
             (pins(true), pins(false)),
             (Some((2, true)), Some((2, true)))
         );
-        let kid = uvmspace_fork(&vm);
+        let sharer = uvmspace_fork(&vm);
+        assert_eq!(pins(true), Some((2, true)), "shared, not copied");
+        uvm_map_inherit(&sharer.vm_map, va, va + len, MAP_INHERIT_COPY).expect("copy");
+        let kid = uvmspace_fork(&sharer);
         assert_eq!((pins(true), pins(false)), (None, Some((2, true))));
         uvmspace_free(kid);
         assert_eq!(pins(true), Some((2, true)));
         pmap.remove(Vaddr::new(va + PAGE_SIZE), Vaddr::new(va + len));
         assert_eq!((pins(true), pins(false)), (None, None));
         assert!(!first.is_held(), "the first page is let go");
+        uvmspace_free(sharer);
         uvmspace_free(vm);
     }
 

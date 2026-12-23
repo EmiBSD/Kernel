@@ -33149,7 +33149,7 @@ rust = "sys/kernel/vm/glue.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_glue.rs"]
 status = "redesigned"
-notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits for bsd's uvm_init_limits (uvm_purge, uvm_exit, uvm_init_limits stay bsd's, sys/kern/vm_bsd.rs); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the range the lock wired, borrowing it, and window_addr, the C's b_data after vmapbuf"
+notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits for bsd's uvm_init_limits (uvm_purge, uvm_exit, uvm_init_limits stay bsd's, sys/kern/vm_bsd.rs); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the pages the lock holds, borrowing it, and window_addr, the C's b_data after vmapbuf; decision 72: those pages are pinned (Pins, VmPage::pin), not wired (OPENBSD_BUGS row 1055)"
 [[module.fn]]
 lz = "sys/uvm/uvm_glue.rs::KV_UAREA"
 native = ["kv_uarea"]

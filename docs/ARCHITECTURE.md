@@ -1490,7 +1490,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   either way the pages are faulted in by `uvm_fault`.
 - Raw disk I/O (M10a): `kern_physio.c` is OpenBSD's. A disk's character device (`rdread`/
   `rdwrite`, `sdread`/`sdwrite`) calls `physio(strategy, dev, B_READ|B_WRITE, minphys, uio)`,
-  which wires each `minphys`-sized piece of the user buffer with `uvm_vslock_device`
+  which pins the pages of each `minphys`-sized piece of the user buffer with
+  `uvm_vslock_device`
   (bouncing it through `dma_constraint` pages when the device cannot reach them), maps it
   into `phys_map` with the machine's `vmapbuf` (`machine::cpu::Cpu`, `vm_machdep.c` on each
   arch) and runs one private buffer through the strategy routine. `phys_map`, like
