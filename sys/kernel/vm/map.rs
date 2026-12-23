@@ -8094,6 +8094,7 @@ pub(crate) mod tests {
             MADV_NORMAL,
             UVM_FLAG_FIXED,
         );
+        uobj.reference(); // the entry's
         uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
         assert_eq!(dused(&vm), 2);
         mprotect(p, &vm, va, len, PROT_NONE).expect("close");
@@ -8114,7 +8115,8 @@ pub(crate) mod tests {
         uvm_unmap(map, va, va + len);
         assert_eq!(dused(&vm), 2);
         sane(map);
-        drop(uobj);
+        assert_eq!(uobj.refs(), 1, "the entry's reference is given back");
+        uobj.detach();
         uvmspace_free(vm);
     }
 
@@ -8237,6 +8239,13 @@ pub(crate) mod tests {
         uvmspace_free(vm);
     }
 
+    /// Whether every mapping of `[start, end)` is copy-on-write.
+    fn all_private(map: &VmMap, start: usize, end: usize) -> bool {
+        let g = map.lock_read();
+        let mut held = g.state().addr.iter().filter(|e| e.start() != e.end());
+        held.all(|e| e.end() <= start || e.start() >= end || uvm_et_iscopyonwrite(e))
+    }
+
     #[test]
     fn the_data_size_is_the_sum_after_any_sequence() {
         // mmap, mprotect, munmap, touch, extract, minherit and fork drawn at random over a
@@ -8269,6 +8278,7 @@ pub(crate) mod tests {
                         let how = UVM_FLAG_FIXED | UVM_FLAG_UNMAP | UVM_FLAG_COPYONW;
                         let flags = uvm_mapflag(prot, RWX, MAP_INHERIT_COPY, MADV_NORMAL, how);
                         let mut a = va;
+                        uobj.reference(); // the entry's
                         let uobj = Some(uobj.clone());
                         uvm_map(&vm.vm_map, &mut a, len, uobj, 0, 0, flags).expect("map");
                     }
@@ -8286,8 +8296,18 @@ pub(crate) mod tests {
                     }
                     _ => {
                         let inherit = [MAP_INHERIT_SHARE, MAP_INHERIT_COPY, MAP_INHERIT_ZERO];
-                        uvm_map_inherit(&vm.vm_map, va, va + len, inherit[draw(3)])
-                            .expect("minherit");
+                        let mut inherit = inherit[draw(3)];
+                        // Not drawn: a shared anonymous mapping forked as a copy. The first
+                        // fork leaves the parent's entry needs_copy and not copy-on-write,
+                        // and the next one panics on it, in the C too (uvm_map.c:3662, 3763).
+                        if inherit == MAP_INHERIT_COPY && !all_private(&vm.vm_map, va, va + len) {
+                            inherit = MAP_INHERIT_SHARE;
+                        }
+                        match uvm_map_inherit(&vm.vm_map, va, va + len, inherit) {
+                            Ok(()) => {}
+                            // Zeroing what may not be written is refused, as in the C.
+                            Err(e) => assert_eq!((e, inherit), (Errno::EPERM, MAP_INHERIT_ZERO)),
+                        }
                         let child = uvmspace_fork(&vm);
                         sane(&child.vm_map);
                         assert_eq!(dused(&child), held_pages(&child), "seed {seed} step {step}");
@@ -8309,8 +8329,13 @@ pub(crate) mod tests {
             uvm_unmap(&vm.vm_map, base, base + PAGES * PAGE_SIZE);
             assert_eq!(dused(&vm), 0, "seed {seed}: all given back");
             uvmspace_free(vm);
+            assert_eq!(
+                uobj.refs(),
+                1,
+                "seed {seed}: only this test holds the object"
+            );
         }
-        drop(uobj);
+        uobj.detach();
     }
 
     /// `p`'s limits: `RLIMIT_MEMLOCK` at `lock` bytes, the others none.
@@ -8409,6 +8434,7 @@ pub(crate) mod tests {
         anon_at(map, anon, len, RW, false);
         let uobj = uao_create(Vsize::new(len), 0).expect("an aobj");
         let flags = uvm_mapflag(RW, RWX, MAP_INHERIT_SHARE, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
         uvm_map(map, &mut obj, len, Some(uobj.clone()), 0, 0, flags).expect("map");
         for va in [anon, obj] {
             uvm_map_pageable(map, va, va + len, false, None).expect("mlock");
@@ -8429,7 +8455,8 @@ pub(crate) mod tests {
                 "as before the mlock"
             );
         }
-        drop(uobj);
+        assert_eq!(uobj.refs(), 1, "the object outlived its mapping");
+        uobj.detach();
         uvmspace_free(vm);
     }
 
