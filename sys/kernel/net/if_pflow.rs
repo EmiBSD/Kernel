@@ -473,7 +473,7 @@ impl Dir {
         } else {
             (1, 0)
         };
-        let (ifin, ifout) = (st.conf.if_index_in, st.conf.if_index_out);
+        let (ifin, ifout) = (st.if_index_in.get(), st.if_index_out.get());
         let (ifin, ifout) = if i == 0 { (ifin, ifout) } else { (ifout, ifin) };
         Self {
             src,
@@ -1877,8 +1877,6 @@ mod tests {
             let conf = PfStateConf {
                 direction: self.dir,
                 creation: self.times.0,
-                if_index_in: self.ifs.0,
-                if_index_out: self.ifs.1,
                 ..PfStateConf::default()
             };
             let mut rule = PfRuleWire::zeroed();
@@ -1901,6 +1899,8 @@ mod tests {
                 st.bytes[i].set(self.bytes[i]);
             }
             st.expire.set(self.times.1);
+            st.if_index_in.set(self.ifs.0);
+            st.if_index_out.set(self.ifs.1);
             st
         }
 
