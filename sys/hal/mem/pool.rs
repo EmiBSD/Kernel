@@ -154,7 +154,8 @@
 //!   under any witness of its lock, taken back under the exclusive one. Here, not in
 //!   `hal::sync::slot`, because it keeps the handle as its item pointer and builds it back as
 //!   the module's own code does (no raw form crosses a module), so its one `unsafe` is `get`'s
-//!   deref.
+//!   deref. N8.5g2: [`ArcSlot::is_empty`], the C's unlocked `READ_ONCE` of such a word before
+//!   it takes the lock (`inp->inp_pf_sk`, at every close of a socket): a hint, no reference.
 //! - N8.5a0: [`PoolArc::park`] and [`PoolArc::drop_parked`], an index's own reference in one
 //!   read-modify-write at each end (the C's `pf_state_ref`/`pf_state_unref` around the state
 //!   list and table), where [`PoolArc::forget`] of a clone and an [`PoolArc::adopt`] then a
@@ -1278,6 +1279,16 @@ impl<T: Send + Sync + 'static> ArcSlot<T> {
         if !LockId::bind_key(&self.key, id) {
             hal_panic(format_args!("ArcSlot: a witness of another lock"));
         }
+    }
+
+    /// Whether the slot holds nothing, asked with no lock: `READ_ONCE(inp->inp_pf_sk) == NULL`.
+    ///
+    /// A hint and no more: it may be stale as soon as it is read, and it orders nothing. Who
+    /// acts on "not empty" takes the lock and looks again ([`ArcSlot::get`], [`ArcSlot::take`]);
+    /// who returns on "empty" says why nobody can be filling the slot then.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.word.load(Ordering::Relaxed).is_null()
     }
 
     /// `atomic_cas_ptr(&sk->sk_reverse, NULL, skrev)`: puts `v` in the empty slot, under any
@@ -4042,8 +4053,11 @@ mod tests {
         {
             let r = rwl.read();
             assert!(slot.get(&r).is_none());
+            assert!(slot.is_empty());
             assert!(slot.set_if_none(&r, sk.clone()).is_ok());
             assert_eq!(PoolArc::count(&sk), 2, "the slot keeps one reference");
+            assert!(!slot.is_empty());
+            assert_eq!(PoolArc::count(&sk), 2, "asking counts nothing");
             let back = slot.set_if_none(&r, other.clone()).unwrap_err();
             assert!(
                 PoolArc::ptr_eq(&back, &other),
@@ -4058,6 +4072,7 @@ mod tests {
         let taken = slot.take(&mut w).unwrap();
         assert!(PoolArc::ptr_eq(&taken, &sk));
         assert!(slot.take(&mut w).is_none(), "taken once");
+        assert!(slot.is_empty());
         assert!(slot.get(&w).is_none());
         drop(w);
         drop(taken);

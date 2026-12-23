@@ -128,7 +128,7 @@ use crate::net::mbuf::{
     PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup, ml_dequeue, ml_enqueue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf, pf_tag_packet};
+use crate::net::pf_hooks::{PF_FWD, PF_OUT, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
 use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc};
 use crate::netinet::in_cksum::in_cksum;
 use crate::netinet::ip_ah::ahstat_inc;
@@ -440,9 +440,7 @@ fn ipsp_process_done(
 
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    if let Some(p) = pf() {
-        p.pkt_addr_changed(&m);
-    }
+    pf_pkt_addr_changed(&m);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         m.m_pkthdr().ph_rtableid.set(n.tdb_rdomain_post);
     }

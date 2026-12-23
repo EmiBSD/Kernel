@@ -2731,10 +2731,8 @@ fn wg_decap(sc: &WgSoftc, peer: &PeerRef, mut m: MbufBox) -> Option<MbufBox> {
     ph.ph_ifidx.set(ifp.if_index.get());
     ph.ph_rtableid.set(ifp.if_rdomain.get());
     m.m_flags().set(m.flags() & !(M_MCAST | M_BCAST));
-    // NPF > 0: pf_pkt_addr_changed(m)
-    if let Some(pf) = pf_hooks::pf() {
-        pf.pkt_addr_changed(&m);
-    }
+    // NPF > 0
+    pf_hooks::pf_pkt_addr_changed(&m);
 
     Some(m)
 }

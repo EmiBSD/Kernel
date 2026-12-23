@@ -198,7 +198,7 @@ use crate::net::mbuf::{
     m_copyback, m_copydata,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_tag_packet};
+use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
 use crate::net::proto::{CtlArg, PRC_MSGSIZE, SockaddrView};
 use crate::net::rtable::rtable_l2;
 use crate::netinet::in4_cksum::in4_cksum;
@@ -586,9 +586,7 @@ fn ipsec_common_input_cb(
     let ph = m.m_pkthdr();
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    if let Some(p) = pf() {
-        p.pkt_addr_changed(&m);
-    }
+    pf_pkt_addr_changed(&m);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         ph.ph_rtableid.set(n.tdb_rdomain_post);
     }

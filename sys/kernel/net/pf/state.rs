@@ -70,9 +70,6 @@
 //!   behaviour: the wire attach has closed the old state's peers, so a stack attach that
 //!   meets it on the stack key finds it no longer reusable and refuses the new state, which
 //!   the C accepts (`a_reused_state_is_removed_before_the_next_attach`).
-//! - `pf_state_key_unlink_inpcb` clears the key's half of the pcb link; the pcb's half
-//!   (`inp->inp_pf_sk`, under the same `pf_inp_mtx`) and the key reference it holds join at
-//!   N8.5g2 with the pcb's handle type (decision 59's D3). Nothing links a pcb before then.
 //! - `pf_state_key_unref`'s three `KASSERT`s (the key off the tree, no reverse, no pcb) have
 //!   no place: a key has no drop of its own (`hal`'s pinned elements refuse one). The tree
 //!   holds a parked reference while the key is valid, and the reverse and pcb links are
@@ -150,14 +147,15 @@ use sysdefs::netinet6::in6::{__IPV6_ADDR_INT32_MLL, __IPV6_ADDR_INT32_ONE};
 
 use crate::assert::kassert;
 use crate::base::log::{LOG_DEBUG, LOG_NOTICE};
+use crate::net::pf::link::pf_state_key_unlink_inpcb;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_if::pfi_kif_ref;
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare, pf_addrcpy};
 use crate::net::pf::pfvar_priv::{
-    PF_INP, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL,
-    PfState, PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, PfWrite, StWrite,
-    TREE_ID, pf_state_id_order,
+    PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL, PfState,
+    PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, PfWrite, StWrite, TREE_ID,
+    pf_state_id_order,
 };
 use crate::net::pf::purge::pf_remove_state;
 use crate::net::rtable::rtable_l2;
@@ -542,7 +540,7 @@ pub fn pf_state_key_detach(
         PF_STATETBL.remove(&mut **w, sk);
         sk.sk_removed.store(true, Ordering::Relaxed);
         pf_state_key_unlink_reverse(w, sk);
-        drop(pf_state_key_unlink_inpcb(sk));
+        pf_state_key_unlink_inpcb(sk);
         // The state still names the key: never its last reference.
         drop(PoolArc::drop_parked(&**sk));
     }
@@ -608,19 +606,6 @@ pub fn pf_state_key_unlink_reverse(w: &mut StWrite<'_>, sk: &PfStateKey) {
         drop(back);
         drop(skrev);
     }
-}
-
-/// `pf_state_key_unlink_inpcb`: the key's link to its pcb cleared under `pf_inp_mtx`, the
-/// pcb's handle returned for the caller to drop (`in_pcbunref`); nothing when the key names
-/// no pcb (the C's lock-free `READ_ONCE` first). The pcb's half is N8.5g2's (Deviations).
-pub fn pf_state_key_unlink_inpcb(sk: &PfStateKey) -> Option<hal::mem::pool::AnyArc> {
-    if !sk.sk_inp_set.load(Ordering::Relaxed) {
-        return None;
-    }
-    let mut g = PF_INP.lock();
-    let inp = sk.sk_inp.get_mut(&mut g).take();
-    sk.sk_inp_set.store(false, Ordering::Relaxed);
-    inp
 }
 
 /// `pf_state_insert`: `st` into the state table by its two keys, into the id tree and onto the

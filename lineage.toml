@@ -18141,6 +18141,39 @@ status = "redesigned"
 notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); run 2: the count of a source's states with its overload table and its wait when empty, the purge, and the part of pf_remove_state over the state's links as one function (pf_unwire_limiters)"
 
 [[module]]
+rust = "sys/kernel/net/pf/delay.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 4 (unwired until N8.7): the packets set delay holds back (pf_delay_pkt, pf_pktenqueue_delayed, struct pf_pktdelay a counted item its own timeout holds, its pool under the limit pktdelay-pkts)"
+
+[[module]]
+rust = "sys/kernel/net/pf/divert.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 4 (unwired until N8.7): where a divert-to or divert-reply rule gives a packet (pf_find_divert, pf_set_divert, which is pf_get_divert with what its one caller stores), and pf_ouraddr"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_get_divert"
+native = ["pf_set_divert", "sys/bsd/net/pf.rs::pf_get_divert"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/pf_test.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869, 923, 924, 945, 953, 954 and 961 fixed"
+
+[[module]]
+rust = "sys/kernel/net/pf/route.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 4 (unwired until N8.7): route-to, reply-to and dup-to (pf_route, pf_route6), pf_test on the way out given by the caller"
+
+[[module]]
 rust = "sys/kernel/net/pf/ioctl_limit.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs", "sys/net/pf.rs"]
@@ -18455,7 +18488,7 @@ rust = "sys/kernel/net/pf/link.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half)"
+notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into hal's HandleWord, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them in the booting kernel, nothing links one before N8.7 (bsd's copies link bsd's objects by the words' raw half); N8.5g2 run 4 (unwired until N8.7): a key's and a pcb's link to each other over the pcb's slot (pf_state_key_link_inpcb, pf_inp_lookup, pf_inp_link, pf_inp_unlink, pf_state_key_unlink_inpcb, pf_remove_divert_state), pf_find_state's look at the pcb's key a function that lends it"
 
 [[module]]
 rust = "sys/kernel/net/pf/purge.rs"
@@ -18698,6 +18731,13 @@ crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
 notes = "N8.5g2 run 2 (unwired until N8.7): the packet against its state, pf_find_state, the full and sloppy TCP trackers, synproxy and pf_test_state; the pcb's link (inp_pf_sk) waits for its shape (run 4)"
+
+[[module]]
+rust = "sys/kernel/net/pf/track_icmp.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs"]
+status = "redesigned"
+notes = "N8.5g2 run 3 (unwired until N8.7): an ICMP or ICMPv6 message against its state or that of the packet it quotes; the five quoted protocols one lookup and two translations over PfLoc; the quoted descriptor never owns the packet"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_syncookies.rs"

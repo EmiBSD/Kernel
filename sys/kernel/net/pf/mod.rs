@@ -24,6 +24,8 @@
 //! compare the two.
 
 pub mod cksum;
+pub mod delay;
+pub mod divert;
 pub mod export;
 pub mod hdr;
 pub mod ioctl_limit;
@@ -42,9 +44,11 @@ pub mod pf_ruleset;
 pub mod pf_syncookies;
 pub mod pf_table;
 pub mod pf_table_ioctl;
+pub mod pf_test;
 pub mod pfvar;
 pub mod pfvar_priv;
 pub mod purge;
+pub mod route;
 pub mod rule;
 pub mod rule_aux;
 pub mod rule_eval;
@@ -52,5 +56,6 @@ pub mod src_node;
 pub mod state;
 pub mod tag;
 pub mod track;
+pub mod track_icmp;
 pub mod translate;
 /* </CODE> */

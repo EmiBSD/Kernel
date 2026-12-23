@@ -65,8 +65,6 @@
 //! LZ: sys/net/pf_ioctl.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Not here yet, `ENOSYS` with a line on the console: `DIOCSETLIMIT` of the delayed packets,
-//!   whose pool N8.5g2's run 4 makes (docs/SCAFFOLDING.md: before the flip, or `pfctl -f` fails).
 //! - `DIOCGETRULE` answers `EBUSY` when the walk's rule has left its ruleset, whatever the
 //!   version says: the C reads the rule, and clears its counters, in memory a commit has freed
 //!   (OPENBSD_BUGS 890).
@@ -123,7 +121,6 @@ use sysdefs::netinet::ip_icmp::ICMP_MAXTYPE;
 
 use crate::assert::kpanic;
 use crate::base::log::LOG_NOTICE;
-use crate::base::prf::unported;
 use crate::base::sysctl::{SECURELEVEL, SysctlReq, physmem, rdstruct};
 use crate::base::task::{SYSTQMP, task_add};
 use crate::dev::conf::{CharDevice, D_CLONE};
@@ -1096,9 +1093,8 @@ fn limit_set(pl: &mut PfiocLimit) -> Result<(), Errno> {
     let i = limit_index(pl.index)?;
     let _w = pf_lock();
     let pool = &PF_POOL_LIMITS[i];
-    let Some(pp) = pool.pp.get() else {
-        return Err(unported!("pf: the limit of a pool nobody made"));
-    };
+    // `pf_pools_init` registers every pool before there is a device to open.
+    let pp = pool.pp.get().ok_or(Errno::EINVAL)?;
     if pp.nout() > u64::from(pl.limit) {
         return Err(Errno::EBUSY);
     }
@@ -2354,13 +2350,8 @@ mod tests {
             run(DIOCSETLIMIT, &mut pl)
         };
         for i in 0..PF_LIMIT_MAX {
-            let was = get(i);
-            // The pool of the delayed packets comes with N8.5g2's run 4.
-            let there = PF_POOL_LIMITS[i].pp.get().is_some();
-            assert_eq!(there, i != PF_LIMIT_PKTDELAY_PKTS);
-            let answer = if there { Ok(()) } else { Err(Errno::ENOSYS) };
-            assert_eq!(set(i, 1000), answer, "{i}");
-            assert_eq!(get(i), if there { 1000 } else { was });
+            assert_eq!(set(i, 1000), Ok(()), "{i}");
+            assert_eq!(get(i), 1000);
         }
         let clusters = u32::try_from(nmbclust()).unwrap();
         assert_eq!(set(PF_LIMIT_FRAGS, clusters + 1), Err(Errno::EINVAL));
