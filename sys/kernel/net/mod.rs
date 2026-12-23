@@ -34,6 +34,8 @@ pub mod if_loop;
 pub mod if_media;
 pub mod if_pflog;
 pub mod if_pflow;
+pub mod if_pfsync;
+pub mod if_pfsync_input;
 pub mod if_var;
 pub mod if_vlan;
 pub mod if_wg;
