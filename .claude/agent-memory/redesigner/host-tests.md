@@ -578,3 +578,5 @@ metadata:
 - `Timeout::clear` keeps the INITIALIZED flag: a test that asks whether a destroyed record's timeouts let go counts the record's handles (`MArc::count`), never `initialized()` (N8.5i).
 - A driver that keeps an mbuf while it is up (pflow's address and its waiting record) needs a fixture whose `Drop` destroys what a test left and asserts `MBUFPL.nout()` and `mcl_nout()` as at its start; run `net::mbuf::tests` in one process with the new module's before any whole run: `net::if_*` sorts before `net::mbuf` (N8.5i).
 - A bench row is run once, not only compiled (`just cargo bench -p kernel --features doubles --bench pf --profile dev -- <row>`): the cloner's kernel lock was missing and nothing but the run said so (N8.5i).
+- `testpd::setup` holds the memory lock (`net::mbuf::tests::setup`), and so does `testinet::setup`: a pf test that needs a pcb takes `testpf::setup` or `teststate::setup`, then `testinet::setup`, or it waits for itself (N8.5g2).
+- `AtomicSiphashKey::words()` exists only with libkern's `doubles`: a test compares two keys by `hash24` of the same bytes (N8.5g2).
