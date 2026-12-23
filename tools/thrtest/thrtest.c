@@ -27,12 +27,16 @@
  * "thrtest: all ok" or "thrtest: N failures".
  *
  * As root it then races fork(2) and execve(2) against a setresuid(2)
- * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027): whoever knows
- * that the call returned must not have an id of root's.
+ * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027), and execve(2)
+ * against a pledge(2) that drops "exec" (1044): whoever knows that the
+ * call returned must not have an id of root's, or must not run at all.
+ * A failure proves the bug. An "ok" says only that no round showed it;
+ * the line before it says in how many, at most, the two calls met.
  *
  * usage: thrtest [rounds]   (300 when not given)
  */
 
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -40,6 +44,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,9 +63,12 @@ int	__thrwakeup(const volatile void *, int);
 #define NWORKERS	4
 #define NWRITES		50
 #define TRIES		20000	/* 1 ms apart: 20 s before giving up */
-#define NDROPS		200	/* rounds of forkdrop and of execdrop */
+#define NDROPS		200	/* rounds of each of the three races */
+#define HIT		3	/* a subject's exit: the race was met, held */
 #define NOBODY		1000	/* any user but root */
 #define IDS		"-ids"	/* what execdrop's new program is asked */
+#define PROMISES	"-promises"	/* and execpledge's */
+#define SELF		"/usr/bin/thrtest"
 
 static int failures;
 
@@ -306,6 +314,7 @@ static volatile int dropped;
 struct drop {
 	int	 spin;		/* how long to wait before the call */
 	int	 fd;		/* told when it has returned, or -1 */
+	int	 pledge;	/* give up "exec", not root */
 };
 
 static void *
@@ -316,7 +325,8 @@ dropper(void *arg)
 
 	for (i = 0; i < d->spin; i++)
 		;
-	if (setresuid(NOBODY, NOBODY, NOBODY) != 0)
+	if (d->pledge ? pledge("stdio", NULL) != 0 :
+	    setresuid(NOBODY, NOBODY, NOBODY) != 0)
 		_exit(2);
 	dropped = 1;
 	if (d->fd != -1)
@@ -332,15 +342,17 @@ has_root(void)
 	return getresuid(&r, &e, &s) != 0 || r == 0 || e == 0 || s == 0;
 }
 
-/* The status pid exits with, -1 when it does not exit. */
+/* The status pid exits with, HIT when pledge(2) killed it, or -1. */
 static int
 status_of(pid_t pid)
 {
 	int status;
 
-	if (pid == -1 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+	if (pid == -1 || waitpid(pid, &status, 0) != pid)
 		return -1;
-	return WEXITSTATUS(status);
+	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
+		return HIT;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 /*
@@ -350,84 +362,105 @@ status_of(pid_t pid)
 static int
 forkdrop_subject(int spin)
 {
-	struct drop d = { spin, -1 };
+	struct drop d = { spin, -1, 0 };
 	pthread_t t;
 	pid_t pid;
-	int last, r;
+	int hit = 0, last, r;
 
 	if (pthread_create(&t, NULL, dropper, &d) != 0)
 		return 2;
 	do {
 		last = dropped;
 		if ((pid = fork()) == 0)
-			_exit(dropped && has_root());
-		if ((r = status_of(pid)) != 0)
+			_exit(!dropped ? 0 : has_root() ? 1 : HIT);
+		if ((r = status_of(pid)) != 0 && r != HIT)
 			return r == 1 ? 1 : 2;
+		/* the call returned after this fork(2) began */
+		if (r == HIT && !last)
+			hit = 1;
 	} while (!last);
 	pthread_join(t, NULL);
-	return 0;
+	return hit ? HIT : 0;
 }
 
 /*
  * A process of root executes this program, with IDS and the pipe, while
- * its other thread gives root up and then writes to the pipe.
+ * its other thread gives root up, or "exec", and then writes to the pipe.
  */
 static int
-execdrop_subject(char *prog, int spin)
+execdrop_subject(int spin, int pledged)
 {
-	struct drop d = { spin, -1 };
-	char fd[16], *argv[] = { prog, IDS, fd, NULL };
+	struct drop d = { spin, -1, pledged };
+	char fd[16], *argv[] = { SELF, pledged ? PROMISES : IDS, fd, NULL };
+	struct rlimit none = { 0, 0 };
 	pthread_t t;
 	int p[2];
 
+	/* the kill of pledge(2) leaves no core and no line on the terminal */
+	if (setrlimit(RLIMIT_CORE, &none) != 0 || setsid() == -1)
+		return 2;
 	if (pipe2(p, O_NONBLOCK) != 0)
 		return 2;
 	d.fd = p[1];
 	snprintf(fd, sizeof(fd), "%d", p[0]);
+	if (pledged && pledge("stdio rpath exec", NULL) != 0)
+		return 2;
 	if (pthread_create(&t, NULL, dropper, &d) != 0)
 		return 2;
-	execvp(prog, argv);
+	if (dropped)
+		return 0;	/* too early: no race */
+	execv(SELF, argv);
 	return 2;
 }
 
-/* The new program: 1 if root was given up before it and it has it. */
+/*
+ * The new program: 1 if root was given up before it and it has it, or if
+ * "exec" was and it runs.
+ */
 static int
-execdrop_ids(int fd)
+execdrop_new(int fd, int pledged)
 {
 	char c;
 
-	return read(fd, &c, 1) == 1 && has_root();
+	if (read(fd, &c, 1) != 1)
+		return 0;
+	return pledged || has_root() ? 1 : HIT;
 }
 
 static void
-drops(char *prog)
+drops(void)
 {
+	static const char *names[] = { "forkdrop", "execdrop", "execpledge" };
 	char what[64];
-	int bad[2] = { 0, 0 }, broken = 0, i, r;
+	int bad[3] = { 0 }, hit[3] = { 0 }, broken = 0, i, r;
 	pid_t pid;
 
 	if (geteuid() != 0) {
-		printf("thrtest: forkdrop, execdrop skipped: not root\n");
+		printf("thrtest: the drops skipped: not root\n");
 		return;
 	}
-	for (i = 0; i < 2 * NDROPS; i++) {
-		/* the two take turns, each over the same delays */
-		int spin = (i / 2 % 50) * 2000;
+	for (i = 0; i < 3 * NDROPS; i++) {
+		/* the three take turns, each over the same delays */
+		int spin = (i / 3 % 50) * 2000;
 
 		if ((pid = fork()) == 0)
-			_exit(i % 2 == 0 ? forkdrop_subject(spin) :
-			    execdrop_subject(prog, spin));
+			_exit(i % 3 == 0 ? forkdrop_subject(spin) :
+			    execdrop_subject(spin, i % 3 == 2));
 		r = status_of(pid);
 		if (r == 1)
-			bad[i % 2]++;
+			bad[i % 3]++;
+		else if (r == HIT)
+			hit[i % 3]++;
 		else if (r != 0)
 			broken++;
 	}
 	check("drops ran", broken, 0);
-	snprintf(what, sizeof(what), "forkdrop %d rounds", NDROPS);
-	check(what, bad[0], 0);
-	snprintf(what, sizeof(what), "execdrop %d rounds", NDROPS);
-	check(what, bad[1], 0);
+	for (i = 0; i < 3; i++) {
+		printf("thrtest: %s met the call in %d rounds at most, %d wrong\n",
+		    names[i], bad[i] + hit[i], bad[i]);
+		snprintf(what, sizeof(what), "%s %d rounds", names[i], NDROPS);
+		check(what, bad[i], 0);
+	}
 }
 
 int
@@ -436,14 +469,16 @@ main(int argc, char *argv[])
 	int rounds = 300;
 
 	if (argc > 2 && strcmp(argv[1], IDS) == 0)
-		return execdrop_ids(atoi(argv[2]));
+		return execdrop_new(atoi(argv[2]), 0);
+	if (argc > 2 && strcmp(argv[1], PROMISES) == 0)
+		return execdrop_new(atoi(argv[2]), 1);
 	if (argc > 1)
 		rounds = atoi(argv[1]);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	calls();
 	stress(rounds);
-	drops(argv[0]);
+	drops();
 
 	if (failures == 0)
 		printf("thrtest: all ok\n");
