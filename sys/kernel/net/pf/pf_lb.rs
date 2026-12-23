@@ -935,6 +935,14 @@ pub fn pf_get_transaddr(
     Ok(())
 }
 
+/// Whether [`pf_get_transaddr`] has anything to do for the rule `r` and the packet `pd`.
+pub fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
+    pd.af != pd.naf
+        || [&r.wire.nat, &r.wire.rdr]
+            .iter()
+            .any(|p| p.addr.type_ != PF_ADDR_NONE)
+}
+
 /// The port, in host order, that a redirect to the ports `low` to `high` (one port when `high`
 /// is 0) gives a packet to `dport`, of a rule whose own ports start at `first`: as far from
 /// `low` as `dport` is from `first`, round the range; 0 leaves the port as it is. A range that

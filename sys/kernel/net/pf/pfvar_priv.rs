@@ -51,8 +51,8 @@
 //! `<net/pfvar_priv.h>`: pf's kernel-private objects (N8.5a): the locks of pf's data and the
 //! witnesses that open it; the state, its keys, its items and limiter links, the three
 //! indices of the state table (the keys' tree, `tree_id`, the state list), the limiters and
-//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack goes with its only
-//! users, the rule walk (N8.5g1).
+//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack is its only user's,
+//! the rule walk (`rule_eval.rs`, N8.5g1).
 //!
 //! Upstream: sys/net/pfvar_priv.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar_priv.rs@e8249449d905

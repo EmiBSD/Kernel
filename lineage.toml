@@ -12703,7 +12703,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/pf.rs"
 lz = ["sys/net/pf.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs"]
+adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_if.rs"
@@ -12727,7 +12727,7 @@ adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/pf/pf_lb.rs"]
 rust = "sys/bsd/net/pf_norm.rs"
 lz = ["sys/net/pf_norm.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/net/pf/pf_norm.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/net/pf/pf_norm.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
@@ -18078,6 +18078,53 @@ kind = "renamed"
 lz = "sys/net/pf.rs::PF_TCP_SECRET"
 native = ["PF_TCP_ISS", "sys/bsd/net/pf.rs::PF_TCP_SECRET"]
 kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/net/pf/rule_eval.rs"
+crate = "kernel"
+lz = ["sys/net/pf.rs", "sys/net/pfvar_priv.rs"]
+status = "redesigned"
+notes = "N8.5g1 run 3 (unwired until N8.7): the walk over the rules as a value that stops at a match rule that translates and goes on after it, the lock lent whole between; a ruleset walked by reference, handles taken only where it is left; the anchor stack a cell of PF_LOCK, each frame a rule and the child evaluated; one reason, set and counted where it is found"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfAnchorStackframe"
+native = ["PfAnchorFrame", "sys/bsd/net/pfvar_priv.rs::PfAnchorStackframe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfTestStatus"
+native = ["PfTestRv", "sys/bsd/net/pf.rs::PfTestStatus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_push"
+native = ["PfAnchorStack::push", "sys/bsd/net/pf.rs::pf_anchor_stack_push"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_pop"
+native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_pop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_init"
+native = ["PfWalk::new", "PfWalk::end", "sys/bsd/net/pf.rs::pf_anchor_stack_init"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_is_full"
+native = ["PfAnchorStack::push", "sys/bsd/net/pf.rs::pf_anchor_stack_is_full"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_is_empty"
+native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_is_empty"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_anchor_stack_top"
+native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_top"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/pf/hdr.rs"
