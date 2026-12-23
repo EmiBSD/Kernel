@@ -1664,7 +1664,8 @@ mod tests {
     }
 
     /// The kernel's `ipsec_protoff` (`kernel::netinet::ipsec_input`, unwired until N8.7)
-    /// against this one: random chains, every offset a caller may ask for.
+    /// against this one: random chains, every offset a caller may ask for. But for a fragment
+    /// header, whose reserved byte this one takes for a length (docs/OPENBSD_BUGS.md, row 950).
     #[test]
     fn the_kernel_s_protoff_does_the_same() {
         let _g = setup();
@@ -1687,6 +1688,12 @@ mod tests {
                 if rnd(2) == 0 {
                     h[0] = kinds[rnd(4) as usize];
                     h[1] = rnd(3) as u8;
+                }
+            }
+            // Any of these bytes may be read as the number of a header.
+            for b in &mut exts {
+                if i32::from(*b) == IPPROTO_FRAGMENT {
+                    *b = IPPROTO_ESP as u8;
                 }
             }
             let m = packet(kinds[rnd(3) as usize], &exts);

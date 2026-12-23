@@ -88,6 +88,8 @@
 //! - Fixed, row 716 (decision 67): the protocol of ESP in UDP is written where the header chain
 //!   names ESP, as for the other three entries. The C writes it in the IPv6 header itself, over
 //!   the number of its first extension header, and pf then reads the ports from that header.
+//! - Fixed, row 950: the walk over the extension headers takes a fragment header for the 8 bytes
+//!   it always is, as `frag6_input` and pf do; the C reads its reserved byte as a length.
 //! - An ICMP message cut before the bytes read from it changes nothing: the C reads on.
 //!   `icmp_input` hands over none.
 //! - Four refusals the C does not write, of packets no caller hands over: an IP header not
@@ -1182,10 +1184,11 @@ pub fn ipsec_protoff(m: &Mbuf, off: i32, af: i32) -> i32 {
 
         // Never less than 8: the walk ends.
         let end = protoff
-            + if nxt == IPPROTO_AH {
-                (len + 2) << 2
-            } else {
-                (len + 1) << 3
+            + match nxt {
+                IPPROTO_AH => (len + 2) << 2,
+                // Its second byte is reserved, not a length (RFC 8200, 4.5; row 950).
+                IPPROTO_FRAGMENT => 8,
+                _ => (len + 1) << 3,
             };
         if end == off {
             return protoff + offset_of!(Ip6Ext, ip6e_nxt) as i32;
@@ -1290,6 +1293,12 @@ mod tests {
         e[0] = nxt as u8;
         e[1] = if ah { len / 4 - 2 } else { len / 8 - 1 } as u8;
         e
+    }
+
+    /// The header of a fragment that is the whole packet, before `nxt`, with `reserved` in the
+    /// byte where the other headers have their length.
+    fn fragment(nxt: i32, reserved: u8) -> [u8; 8] {
+        [nxt as u8, reserved, 0, 0, 1, 2, 3, 4]
     }
 
     /// `f` under the kernel lock.
@@ -1513,6 +1522,15 @@ mod tests {
         for off in [41, 44, 47, 52, 56, 63, 80, 95] {
             assert_eq!(ipsec_protoff(&m, off, V6), -1, "{off}");
         }
+        // Row 950: a fragment header is 8 bytes, whatever its reserved byte says.
+        for reserved in [0, 1, 255] {
+            let mut rest = fragment(IPPROTO_DSTOPTS, reserved).to_vec();
+            rest.extend(ext(IPPROTO_ESP, 8, false));
+            rest.extend([0; 16]);
+            let m = packet(&bytes(IPPROTO_FRAGMENT, &rest));
+            assert_eq!(ipsec_protoff(&m, 48, V6), 40, "{reserved}");
+            assert_eq!(ipsec_protoff(&m, 56, V6), 48, "{reserved}");
+        }
         // A chain that runs past the packet, which the C's m_copydata would panic on.
         let m = packet(&bytes(IPPROTO_HOPOPTS, &ext(IPPROTO_ESP, 8, false)));
         assert_eq!(ipsec_protoff(&m, 48, V6), 40);
@@ -1540,18 +1558,23 @@ mod tests {
                 IPPROTO_DSTOPTS,
                 IPPROTO_ROUTING,
                 IPPROTO_AH,
+                IPPROTO_FRAGMENT,
             ];
             let n = 1 + rnd(6);
-            let mut types: Vec<i32> = (0..n).map(|_| kinds[rnd(4)]).collect();
+            let mut types: Vec<i32> = (0..n).map(|_| kinds[rnd(5)]).collect();
             types.push(IPPROTO_ESP);
             // Where each header starts, and the field that names it.
             let mut rest = Vec::new();
             let mut at = std::vec![(40usize, 6i32)];
             for w in types.windows(2) {
                 let ah = w[0] == IPPROTO_AH;
-                let len = if ah { 8 + 4 * rnd(9) } else { 8 + 8 * rnd(5) };
                 let field = (40 + rest.len()) as i32;
-                rest.extend(ext(w[1], len, ah));
+                if w[0] == IPPROTO_FRAGMENT {
+                    rest.extend(fragment(w[1], rnd(256) as u8));
+                } else {
+                    let len = if ah { 8 + 4 * rnd(9) } else { 8 + 8 * rnd(5) };
+                    rest.extend(ext(w[1], len, ah));
+                }
                 at.push((40 + rest.len(), field));
             }
             rest.extend([0; 8]);
@@ -2786,15 +2809,27 @@ mod tests {
     /// transport protocol and its destination port (RFC 8200, 4).
     fn by_its_headers(b: &[u8]) -> (i32, u16) {
         let (mut nxt, mut off) = (i32::from(b[6]), 40);
-        while [IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, IPPROTO_ROUTING].contains(&nxt) {
+        let kinds = [
+            IPPROTO_HOPOPTS,
+            IPPROTO_DSTOPTS,
+            IPPROTO_ROUTING,
+            IPPROTO_FRAGMENT,
+        ];
+        while kinds.contains(&nxt) {
+            let units = if nxt == IPPROTO_FRAGMENT {
+                0
+            } else {
+                b[off + 1]
+            };
             nxt = b[off].into();
-            off += 8 * (usize::from(b[off + 1]) + 1);
+            off += 8 * (usize::from(units) + 1);
         }
         (nxt, u16::from_be_bytes([b[off + 2], b[off + 3]]))
     }
 
     // Row 716 (decision 67): the C names the IPv6 header's own protocol byte whatever comes
-    // between that header and UDP.
+    // between that header and UDP. Row 950: a fragment header's reserved byte does not hide
+    // the header that names UDP.
     #[test]
     fn esp_in_udp_behind_extension_headers_is_read_at_its_ports() {
         let _g = setup();
@@ -2802,6 +2837,12 @@ mod tests {
         let udp = IPPROTO_UDP;
         let hop = Some(IPPROTO_HOPOPTS as u8);
         let dst = Some(IPPROTO_DSTOPTS as u8);
+        let frag = Some(IPPROTO_FRAGMENT as u8);
+        let after = |reserved| {
+            let mut e = fragment(IPPROTO_DSTOPTS, reserved).to_vec();
+            e.extend(ext(udp, 8, false));
+            e
+        };
         // The extension headers before UDP, whose bytes the sender chooses.
         let chains = [
             (None, std::vec![]),
@@ -2811,6 +2852,9 @@ mod tests {
                 hop,
                 [ext(IPPROTO_DSTOPTS, 16, false), ext(udp, 8, false)].concat(),
             ),
+            (frag, after(0)),
+            (frag, after(1)),
+            (frag, fragment(udp, 1).to_vec()),
         ];
         let tcp = |port: u16| {
             let mut t = [0; 20];
