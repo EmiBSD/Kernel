@@ -1239,8 +1239,8 @@ mod tests {
     #[test]
     fn sources_are_read_from_one_on() {
         const ONE: usize = size_of::<PfiocSourceEntry>();
-        // pf's turn first, as every fixture that takes both.
         let _f = setup();
+        // After pf's turn, as every pf test that needs the memory takes them.
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

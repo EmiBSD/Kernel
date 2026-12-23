@@ -580,3 +580,6 @@ metadata:
 - A bench row is run once, not only compiled (`just cargo bench -p kernel --features doubles --bench pf --profile dev -- <row>`): the cloner's kernel lock was missing and nothing but the run said so (N8.5i).
 - `testpd::setup` holds the memory lock (`net::mbuf::tests::setup`), and so does `testinet::setup`: a pf test that needs a pcb takes `testpf::setup` or `teststate::setup`, then `testinet::setup`, or it waits for itself (N8.5g2).
 - `AtomicSiphashKey::words()` exists only with libkern's `doubles`: a test compares two keys by `hash24` of the same bytes (N8.5g2).
+- A whole `net::pf::` run that stalls: `sample <pid>` names every waiting test and its lock. It was a table test that took `testutil::MEMORY` before pf's turn; the order is clock, wheel, pf's turn, memory (N8.5g2)
+- A test that flips one bit of a number must start from the right number as the packet carries it (`5001 ^ 1 << bit`, not `5000 ^ ..`): one flip gave the right one back and read as a hole in the cookie's check (N8.5g2)
+- LZ's `let th = *pd.tcp()` is a copy where the C's `th` points into `pd->hdr`: after `pf_patch_32` the two differ, so a differential test that disagrees there is settled by the C's pointer, not by LZ (N8.5g2)

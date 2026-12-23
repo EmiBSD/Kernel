@@ -2825,8 +2825,8 @@ mod tests {
     /// and one whose kind the flags contradict has none.
     #[test]
     fn an_array_is_read_and_written_inside_its_bounds() {
-        // pf's turn first, as every fixture that takes both.
         let _g = setup();
+        // After pf's turn, as every pf test that needs the memory takes them.
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2863,8 +2863,8 @@ mod tests {
     /// count alone when there is not, and the fault of an element.
     #[test]
     fn addresses_reach_a_process_when_they_fit() {
-        // pf's turn first, as every fixture that takes both.
         let _g = setup();
+        // After pf's turn, as every pf test that needs the memory takes them.
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

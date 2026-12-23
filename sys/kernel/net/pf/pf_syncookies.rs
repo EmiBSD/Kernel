@@ -694,7 +694,7 @@ mod tests {
                 assert!(check(5001, iss.wrapping_add(1)));
                 for bit in 0..32 {
                     assert!(!check(5001, (iss ^ 1 << bit).wrapping_add(1)), "{bit}");
-                    assert!(!check(5000 ^ 1 << bit, iss.wrapping_add(1)), "{bit}");
+                    assert!(!check(5001 ^ 1 << bit, iss.wrapping_add(1)), "{bit}");
                 }
                 // Another connection's.
                 PF_STATUS.syncookies_inflight.iter().for_each(|n| n.set(1));
