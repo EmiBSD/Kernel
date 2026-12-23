@@ -12535,7 +12535,9 @@ mod tests {
     /// - 884: an error about GRE changes family;
     /// - 882: a neighbor advertisement has no state here, whatever it seems to quote;
     /// - 850: of a quoted packet that says no length, and has hop-by-hop options, the one with
-    ///   the jumbo option passes and not the other.
+    ///   the jumbo option passes and not the other;
+    /// - 886: the answer to a query to all the nodes, and one quoted, keeps its sender when the
+    ///   state does not translate that side.
     ///
     /// 853 takes a quoted id of 128 between two equal addresses, never drawn here. Of a quoted
     /// ICMPv6 reply that needs no change the C puts the same address and id again, and the
@@ -12577,8 +12579,9 @@ mod tests {
         let mut met = std::collections::BTreeMap::<(u8, u16, bool, bool), u32>::new();
         // The answers of another host than the one asked, and the errors that quote one.
         let mut others = [0; 2];
-        // The packets that rows 850, 882, 883, 884 and 885 are seen in.
-        let mut rows = [0; 5];
+        // The packets that rows 850, 882, 883, 884, 885 and 886 (an answer, and one quoted) are
+        // seen in.
+        let mut rows = [0; 7];
         // The ones' complement sum that a right checksum keeps, whatever it covers.
         let residue = |b: &[u8]| {
             let from = if b[0] >> 4 == 4 { 20 } else { 8 };
@@ -12658,12 +12661,15 @@ mod tests {
                 }
                 keys[usize::from(dir == PF_IN)].rdomain = (r.next() % 8 / 7) as u16;
             }
-            // The query went to every node of the link.
+            // The query went to every node of the link; now and then on one side of pf alone.
             let mut nodes = PfAddr::zeroed();
             (nodes.addr8[0], nodes.addr8[1], nodes.addr8[15]) = (0xff, 2, 1);
             if r.next().is_multiple_of(4) && is_icmp && af == AF_INET6 {
-                for k in keys.iter_mut().filter(|k| k.af == af) {
-                    k.addr[1 - first] = nodes;
+                let one = r.next() as usize % 8;
+                for (n, k) in keys.iter_mut().enumerate() {
+                    if k.af == af && (one > 1 || one == n) {
+                        k.addr[1 - first] = nodes;
+                    }
                 }
             }
             for k in &mut keys {
@@ -12720,6 +12726,8 @@ mod tests {
                     }
                 };
                 let (src, dst, other, mut pay);
+                // Where the keys have the address of that host.
+                let mut at_side = sidx;
                 if state_is_icmp && r.next().is_multiple_of(3) {
                     ((src, other), dst) = (one_of(&mut r, k.addr[sidx]), k.addr[didx]);
                     pay = query(&mut r, sidx);
@@ -12733,6 +12741,7 @@ mod tests {
                         k.addr[sidx]
                     };
                     (dst, other) = one_of(&mut r, k.addr[didx]);
+                    at_side = didx;
                     let mut head: Vec<u8> = (0..28).map(|_| r.next() as u8).collect();
                     if state_is_icmp {
                         head[..8].copy_from_slice(&query(&mut r, didx));
@@ -12796,6 +12805,11 @@ mod tests {
                 (kd.sidx, kd.didx, kd.p_len) = (pd.sidx, pd.didx, pd.p_len);
                 (kd.tos, kd.ttl) = (pd.tos, pd.ttl);
                 (kd.nsaddr, kd.ndaddr) = (pd.nsaddr, pd.ndaddr);
+                // It comes in the routing domain of its key.
+                (pd.rdomain, kd.rdomain) = (k.rdomain, k.rdomain);
+                for m in [pd.m.unwrap(), kd.m.as_ref().unwrap()] {
+                    m.m_pkthdr().ph_rtableid.set(u32::from(k.rdomain));
+                }
                 let what = std::format!(
                     "round {round} step {step}: {} {proto} {afto} {way} {b:02x?}",
                     k.af
@@ -12831,8 +12845,18 @@ mod tests {
                 } else if error && proto == 47 && afto && lz == PF_PASS {
                     assert!(matches!(ours, PF_AFRT | PF_DROP) && st.is_some(), "{what}");
                     if ours == PF_AFRT {
-                        assert_eq!((kd.naf != k.af, kd.destchg), (true, 1), "{what}");
+                        assert_eq!((kd.naf != k.af, kd.destchg, why), (true, 1, 0), "{what}");
                         kernel::net::pf::translate::pf_translate_af(&mut kd).unwrap();
+                    } else if why == 0 {
+                        // Long enough, but a message that the other family does not have.
+                        let mut pd = diff_lz_pd(&b, k.af, way).unwrap();
+                        let mut kd = diff_kernel_pd(&mut pd);
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        let naf = if k.af == AF_INET { AF_INET6 } else { AF_INET };
+                        use kernel::net::pf::translate::pf_translate_icmp_af as translate;
+                        assert!(!translate(&mut kd, naf, None), "{what}");
+                    } else {
+                        assert_eq!(why, PFRES_SHORT, "{what}");
                     }
                     Some(3)
                 } else {
@@ -12853,6 +12877,12 @@ mod tests {
                 // The second word is no id, and a checksum over a quoted one.
                 let word = found && ours == PF_PASS && !error && !is_echo;
                 let quoted_udp = found && ours == PF_AFRT && error && proto == 17;
+                // The C gives that host all the nodes' address, the kernel its own.
+                let kept = other
+                    && found
+                    && ours == PF_PASS
+                    && nat
+                    && keys[0].addr[at_side] == keys[1].addr[at_side];
                 let one_zero = |sum: &mut [u8]| {
                     if error && is_icmp && k.af == AF_INET6 && *sum == [0xff; 2] {
                         sum.fill(0);
@@ -12861,7 +12891,7 @@ mod tests {
                 let hide = |h: &[u8]| {
                     let mut h = h.to_vec();
                     one_zero(&mut h[2..4]);
-                    if word || quoted_udp {
+                    if word || quoted_udp || kept {
                         h[2..4].fill(0);
                     }
                     if word {
@@ -12892,15 +12922,30 @@ mod tests {
                 let mut destchg = pd.destchg;
                 if ours != PF_AFRT {
                     let (mut x, mut y) = (diff_bytes(m), diff_bytes(lz_m));
+                    let sum = residue(&x);
                     if found && ours == PF_PASS {
                         let to = if k.af == AF_INET { 16..20 } else { 24..40 };
-                        destchg = u8::from(x[to.clone()] != b[to] || table(m) != 0);
+                        destchg =
+                            u8::from(x[to.clone()] != b[to] || table(m) != u32::from(k.rdomain));
                     }
                     if word {
                         assert_eq!(x[at + 4..at + 6], b[at + 4..at + 6], "{what}");
                         assert_eq!(residue(&x), residue(&y), "{what}");
                         rows[2] += u32::from(x != y);
                         (x[at + 2..at + 6].fill(0), y[at + 2..at + 6].fill(0));
+                    }
+                    if kept {
+                        // Where an error goes to and whom it quotes, or where an answer is from.
+                        let sites: &[usize] = if error { &[24, 56] } else { &[8] };
+                        for &n in sites {
+                            assert_eq!(x[n..n + 16], (if error { dst } else { src }).addr8);
+                            assert_eq!(y[n..n + 16], nodes.addr8, "{what}");
+                            y[n..n + 16].copy_from_slice(&x[n..n + 16]);
+                        }
+                        // Its checksum followed what did change.
+                        assert_eq!(sum, residue(&b), "{what}");
+                        rows[5 + usize::from(error)] += 1;
+                        (x[at + 2..at + 4].fill(0), y[at + 2..at + 4].fill(0));
                     }
                     (
                         one_zero(&mut x[at + 2..at + 4]),
