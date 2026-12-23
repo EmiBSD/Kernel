@@ -125,6 +125,9 @@
 //!   to see it, where the C looks first.
 //! - `pfi_set_flags` and `pfi_clear_flags` take any bits userland gives, `PFI_IFLAG_ANY`
 //!   among them, as the C (`docs/OPENBSD_BUGS.md`).
+//! - [`pfi_set_flags`] takes `pfik_flagrefs`' count for `PFI_IFLAG_SKIP` when the kif has none,
+//!   so there is one or none of them. The C takes it when neither word of the flags has the
+//!   bit, which can take a second one, and can take none (`docs/OPENBSD_BUGS.md` 909).
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
 //! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
 //!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
@@ -978,7 +981,8 @@ pub fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
 /// have to be made for a name that is too long or does not begin with a letter.
 ///
 /// `pfik_flagrefs` keeps a kif skipped by name: one count, however often `set skip` names it
-/// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one.
+/// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one. It is taken when there is
+/// none, whatever the flags say: the C asks the flags (Deviations, `docs/OPENBSD_BUGS.md` 909).
 pub fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
     let name = cstr(name);
     let pending = |w: &PfWrite, p: &PfiKif| {
@@ -994,8 +998,7 @@ pub fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Err
     };
 
     if let Some(p) = pfi_kif_find(w, name).map(held) {
-        let skipped = p.pfik_flags.get() | p.run.get(&**w).pfik_flags_new.get();
-        if flags & PFI_IFLAG_SKIP != 0 && skipped & PFI_IFLAG_SKIP == 0 {
+        if flags & PFI_IFLAG_SKIP != 0 && p.run.get(&**w).pfik_flagrefs.get() == 0 {
             pfi_kif_ref(w, &p, PFI_KIF_REF_FLAG);
         }
         pending(w, &p);
@@ -1129,7 +1132,7 @@ mod tests {
     /// The pf tests' turn; every test leaves the tree with `all` alone.
     fn setup() -> MutexGuard<'static, ()> {
         let turn = testpf::setup();
-        assert!(alone(&pf_lock()), "an earlier test's");
+        assert_eq!(names(&pf_lock()), [IFG_ALL], "an earlier test's");
         turn
     }
 
@@ -1518,6 +1521,49 @@ mod tests {
         assert_eq!(PFI_KIF_PL.nout(), nout);
     }
 
+    /// The count of `set skip` is one or none, whatever became of the bit before the commit
+    /// (`docs/OPENBSD_BUGS.md` 909).
+    #[test]
+    fn a_skipped_kif_has_one_count_whatever_the_flags_say() {
+        let _turn = setup();
+        let nout = PFI_KIF_PL.nout();
+        let mut w = pf_lock();
+        let w = &mut w;
+        // Another flag set before the commit undoes `skip`, and leaves its count: `skip` again
+        // takes no second one, on which the clear's assertion would panic.
+        for (flag, new) in [
+            (PFI_IFLAG_SKIP, PFI_IFLAG_SKIP),
+            (1, 1),
+            (PFI_IFLAG_SKIP, PFI_IFLAG_SKIP),
+        ] {
+            assert_eq!(pfi_set_flags(w, b"tskip", flag), Ok(()));
+            let k = pfi_kif_find(w, b"tskip").unwrap();
+            assert_eq!((flags(w, k), counts(w, k)), ((0, new), [0, 0, 0, 0, 1]));
+        }
+        assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        assert!(alone(w));
+
+        // As a load of pf.conf does it, on a kif a rule of the one before names: cleared, and
+        // set again before the commit. It outlives the rule, skipped as it was told.
+        let k = get(w, b"tskip");
+        pfi_kif_ref(w, &k, PFI_KIF_REF_RULE);
+        assert_eq!(pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        pfi_xcommit(w);
+        assert_eq!(pfi_clear_flags(w, b"", PFI_IFLAG_SKIP), Ok(()));
+        assert_eq!(flags(w, &k), (PFI_IFLAG_SKIP, 0));
+        assert_eq!(pfi_set_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        assert_eq!(counts(w, &k), [0, 1, 0, 0, 1]);
+        pfi_kif_unref(w, &k, PFI_KIF_REF_RULE);
+        pfi_xcommit(w);
+        assert_eq!(names(w), [&b"all"[..], b"tskip"]);
+        assert_eq!(flags(w, &k), (PFI_IFLAG_SKIP, PFI_IFLAG_SKIP));
+        assert_eq!(pfi_clear_flags(w, b"tskip", PFI_IFLAG_SKIP), Ok(()));
+        pfi_xcommit(w);
+        drop(k);
+        assert!(alone(w));
+        assert_eq!(PFI_KIF_PL.nout(), nout);
+    }
+
     /// With no name every kif is set, with no count taken, and cleared, the ones `set skip`
     /// made freed under the walk.
     #[test]
@@ -1758,7 +1804,7 @@ mod tests {
     /// fixture, in the order every pf test takes the two.
     fn net_setup() -> [MutexGuard<'static, ()>; 2] {
         let turn = testtable::setup();
-        assert!(alone(&pf_lock()), "an earlier test's");
+        assert_eq!(names(&pf_lock()), [IFG_ALL], "an earlier test's");
         [turn, testroutes_setup()]
     }
 
