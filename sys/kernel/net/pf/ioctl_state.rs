@@ -74,9 +74,11 @@
 //! - `DIOCIGETIFACES` allocates for the interfaces there are, at most as many as the caller has
 //!   room for. The C allocates for as many as the caller says, and refuses a number too large
 //!   for its allocator, `EINVAL`, which here is only a negative one.
-//! - Kept as the C, each marked where it is: `DIOCNATLOOK` and `DIOCKILLSTATES` of one
-//!   connection look for a key with no hash and so find almost none (900); `DIOCNATLOOK`
-//!   answers for the first of two states (901); `DIOCADDSTATE` checks less than pfsync(4) does
+//! - `DIOCNATLOOK` and `DIOCKILLSTATES` of one connection find its states: the key they look for
+//!   has its hash, which the C leaves unset (`docs/OPENBSD_BUGS.md` 900, decision 68).
+//!   `DIOCNATLOOK` answers `E2BIG` for two states, where the C's count of them begins after the
+//!   first and that one answers (901, decision 68).
+//! - Kept as the C, each marked where it is: `DIOCADDSTATE` checks less than pfsync(4) does
 //!   (903); `psk_killed` keeps the caller's number when nothing was killed (904); a queue's id
 //!   is never given back (906); `DIOCKILLSRCNODES` takes nodes of either family (907).
 //!
@@ -116,6 +118,7 @@ use crate::net::pf::export::pf_state_export;
 use crate::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_import};
 use crate::net::pf::ioctl_limit::{main_ruleset, main_ticket};
 use crate::net::pf::ioctl_queue::pf_queue_insert;
+use crate::net::pf::pd::pf_pkt_hash;
 use crate::net::pf::pf_if::{pfi_clear_flags, pfi_get_ifaces, pfi_kif_get, pfi_set_flags};
 use crate::net::pf::pf_ioctl::{named, under_net};
 use crate::net::pf::pf_table::pf_azero;
@@ -258,14 +261,14 @@ fn lookup_key(af: SaFamily, proto: u8, rdomain: u16, ends: [(&PfAddr, u16); 2]) 
         rdomain,
         af,
         proto,
-        // Kept as the C (docs/OPENBSD_BUGS.md 900), which never sets it: it is `pf_pkt_hash` of
-        // the rest in the state table, so this finds a key only where that is 0.
-        hash: 0,
         ..PfStateKeyCmp::default()
     };
     for (to, (addr, _)) in key.addr.iter_mut().zip(ends) {
         pf_addrcpy(to, addr, af);
     }
+    // The state table compares it first.
+    let ([a, b], [pa, pb]) = (&key.addr, key.port);
+    key.hash = pf_pkt_hash(af, proto, a, b, pa, pb);
     key
 }
 
@@ -460,9 +463,8 @@ pub(super) fn natlook(pnl: &mut PfiocNatlook) -> Result<(), Errno> {
         let r = pf_state_read();
         pf_find_state_all(&*r, &key, pnl.direction, Some(&mut more)).map(held)
     };
-    // Kept as the C (docs/OPENBSD_BUGS.md 901): `more` leaves out the first, so of two states
-    // the first answers.
-    if more > 1 {
+    // Those past the first.
+    if more > 0 {
         return Err(Errno::E2BIG);
     }
     let sk = st.as_ref().and_then(|st| st.key[sidx].get());
@@ -991,13 +993,13 @@ mod tests {
         n
     }
 
-    /// A key of `proto` between the two ends of `ends`, with the hash 0 that a lookup without one
-    /// finds (`docs/OPENBSD_BUGS.md` 900).
+    /// A key of `proto` between the two ends of `ends`, with the hash a packet's has.
     fn key(proto: u8, rdomain: u16, ends: [(PfAddr, u16); 2], af: SaFamily) -> PfStateKeyRef {
         let (addr, port) = (ends.map(|e| e.0), ends.map(|e| e.1.to_be()));
+        let hash = pf_pkt_hash(af, proto, &addr[0], &addr[1], port[0], port[1]);
         PF_STATE_KEY_PL
             .get_homed(PR_NOWAIT, || {
-                PfStateKey::new(addr, port, rdomain, 0, af, proto)
+                PfStateKey::new(addr, port, rdomain, hash, af, proto)
             })
             .unwrap()
     }
@@ -1245,8 +1247,8 @@ mod tests {
         teststate::end_all();
     }
 
-    /// `pfctl -k key`, but that the table has them by a hash the kernel does not make
-    /// (`docs/OPENBSD_BUGS.md` 900).
+    /// Both ends with their ports, and the family, which `pfctl -k key` does not give: that one is
+    /// a walk.
     #[test]
     fn the_states_of_a_connection_are_killed() {
         let f = setup();
@@ -1318,7 +1320,7 @@ mod tests {
         psk.psk_proto = 0x100 + IPPROTO_ICMP;
         assert_eq!(kill_(&psk), Ok(1));
 
-        // Every port operator but `=` is a walk, which finds by any hash.
+        // Every port operator but `=` is a walk, which finds even a key whose hash is not its own.
         plain(f.kif(0), &r, PF_IN, testpf::key(1, 1, 2, 2, 0x1234));
         psk = conn;
         (psk.psk_src, psk.psk_dst) = (host(PfAddr::zeroed(), 1), host(PfAddr::zeroed(), 2));
@@ -1530,36 +1532,61 @@ mod tests {
             assert_eq!(bytes_of(from_ref(&pnl)), bytes_of(from_ref(&before)), "{n}");
         }
 
-        // Another client, by way of another interface, is the same from this side. The first
-        // answers for two; three are too many (`docs/OPENBSD_BUGS.md` 901).
-        let two = [tcp(C, 1000, P, 81), tcp(C, 1000, L, 8080)];
-        add(f.kif(1), &r, PF_IN, two, &[]);
-        let mut pnl = ask;
-        assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()));
-        assert_eq!(pnl.rdport, 80u16.to_be());
-        let three = [tcp(C, 1000, P, 82), tcp(C, 1000, L, 8080)];
-        add(PFI_ALL.get().unwrap(), &r, PF_IN, three, &[]);
-        assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::E2BIG));
+        // Another client, by way of another interface, is the same from this side: nobody can say
+        // which of two it is (`docs/OPENBSD_BUGS.md` 901), nor of three.
+        for (kif, port) in [(f.kif(1), 81), (PFI_ALL.get().unwrap(), 82)] {
+            let keys = [tcp(C, 1000, P, port), tcp(C, 1000, L, 8080)];
+            add(kif, &r, PF_IN, keys, &[]);
+            let mut pnl = ask;
+            assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::E2BIG), "{port}");
+            assert_eq!(bytes_of(from_ref(&pnl)), bytes_of(from_ref(&ask)));
+            // From the wire's side each has a key of its own.
+            let mut pnl = look(AF_INET, TCP, (pf4(P), port), (pf4(C), 1000), PF_IN);
+            assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()));
+            assert_eq!(pnl.rsport, 8080u16.to_be());
+        }
         teststate::end_all();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 900: a connection of a real packet, whose hash is not 0, is not
-    /// found.
+    /// `docs/OPENBSD_BUGS.md` 900: the state table has its keys by the hash of a packet of theirs,
+    /// and a connection is found whatever that is.
     #[test]
-    fn a_connection_with_a_hash_is_not_found() {
+    fn a_connection_is_found_by_its_ends() {
         let f = setup();
         let r = testpf::rule();
-        let (one, two) = (u32::from_ne_bytes(C), u32::from_ne_bytes(P));
-        let k = testpf::key(one, 1000u16.to_be(), two, 80u16.to_be(), 0x4242);
-        let id = plain(f.kif(0), &r, PF_OUT, k);
-        let mut pnl = look(AF_INET, TCP, (pf4(C), 1000), (pf4(P), 80), PF_OUT);
-        assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::ENOENT));
-        let mut psk = kill();
-        (psk.psk_af, psk.psk_proto, psk.psk_killed) = (AF_INET, 6, 77);
-        (psk.psk_src, psk.psk_dst) = (host(pf4(P), 80), host(pf4(C), 1000));
-        assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
-        assert_eq!((psk.psk_killed, ids()), (77, std::vec![id]));
-        teststate::end_all();
+        let mut rng = Rng(0x5a900);
+        let mut hashes = 0;
+        for n in 0..200 {
+            let af = [AF_INET, AF_INET6][n % 2];
+            let proto = [TCP, UDP, IPPROTO_ICMP as u8][n % 3];
+            let mut end = || {
+                let words = [0; 8].map(|_| rng.next() as u16 | 1);
+                let addr = match af {
+                    AF_INET6 => pf6(words),
+                    _ => pf4((u32::from(words[0]) << 16 | u32::from(words[1])).to_be_bytes()),
+                };
+                (addr, words[7])
+            };
+            let (a, b) = (end(), end());
+            let k = key(proto, 0, [a, b], af);
+            hashes += u32::from(k.hash != 0);
+            plain(f.kif(0), &r, PF_OUT, k);
+            let mut pnl = look(af, proto, a, b, PF_OUT);
+            assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()), "{n}");
+            assert_eq!((pnl.rsaddr, pnl.rdaddr), (a.0, b.0));
+            // The other way round it is no connection of pf's.
+            let mut pnl = look(af, proto, b, a, PF_OUT);
+            assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::ENOENT));
+
+            // One that goes out has who began it as its second end.
+            let mut psk = kill();
+            (psk.psk_af, psk.psk_proto) = (af, i32::from(proto));
+            (psk.psk_src, psk.psk_dst) = (host(b.0, b.1), host(a.0, a.1));
+            assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
+            assert_eq!((psk.psk_killed, ids().len()), (1, 0), "{n}");
+            teststate::end_all();
+        }
+        assert!(hashes > 190);
     }
 
     /// `pfctl -S` and `-L`: a state is what its image was.
