@@ -172,8 +172,13 @@
 //!   does not see. A translation that fails leaves the packet as it was, and may have moved the
 //!   place of the `rdr` pool. What a later rule changes, the domain or the destination, an
 //!   earlier `match` rule's search cannot know, as in the C.
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` 992): `nat-to` may give a port that the state's
-//!   insertion refuses, for another state that has it before its own translation.
+//! - `nat-to` gives no port that the state's insertion would refuse, for another state of its
+//!   direction and interface that has it before its own translation (the user, 2026-12-23,
+//!   `docs/OPENBSD_BUGS.md` 992). The C gives it, and drops the packet at the insertion. So it is
+//!   still where the search has no port to choose, under `static-port` and in a protocol
+//!   without ports, and for one port of a `match` rule, which cannot know whether the state will
+//!   be of the interface alone (`if-bound`): with more ports it takes it for one of any. A
+//!   rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
 //!   (decision 70, `docs/OPENBSD_BUGS.md` 990): only the entry of an address itself counts
 //!   states, so a network gives none. In the C it looks like the least loaded and ends the pick
@@ -224,7 +229,7 @@ use libkern::hash::siphash::{SipHash24, SiphashKey};
 use sysdefs::base::endian::{htons, ntohs};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
-    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
+    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_MATCH, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
     PF_POOL_NONE, PF_POOL_RANDOM, PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_STICKYADDR,
     PF_POOL_TYPEMASK, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFRULE_IFBOUND, PfAddr,
     PfPoolWire, PfPoolhashkey, PfSnTypes,
@@ -1064,8 +1069,8 @@ fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCo
 /// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far` in
 /// the routing domain `rdomain`, network order: from one at random up, then from there down. The
 /// packet's own port, if it is free, without a range. A state has a port when an answer from
-/// `far` would reach it; for `af-to` also when the insertion of a state of `r` would find it in
-/// the way ([`pf_state_key_taken`]). [`PfNoAddr`] when no
+/// `far` would reach it, or when the insertion of the packet's state would find it in the way
+/// ([`pf_state_key_taken`]). [`PfNoAddr`] when no
 /// address can have a port of the range, since dynamic use may take none of them
 /// (`in_baddynamic`).
 fn free_port(
@@ -1105,8 +1110,16 @@ fn free_port(
     } else {
         PFI_ALL.get().map(|all| &**all)
     };
-    // `nat-to` does not ask the insertion, as the C (`docs/OPENBSD_BUGS.md` 992).
-    let beside = kif.filter(|_| afto).map(|kif| (kif, pd.dir));
+    // `nat-to` asks the insertion to choose among ports (`docs/OPENBSD_BUGS.md` 992). It leaves
+    // the packet's own port to it, and one port of a `match` rule: the state is a later rule's,
+    // which may bind it where this one does not, so the answer could be wrong and the last. A
+    // rule that keeps no state inserts none.
+    let inserts = |(low, high)| match r.wire.action {
+        PF_MATCH => low != high,
+        _ => r.wire.keep_state != 0,
+    };
+    let asks = afto || ports.is_some_and(inserts);
+    let beside = kif.filter(|_| asks).map(|kif| (kif, pd.dir));
     // Once for all the ports: `PF_LOCK` keeps every state where it is meanwhile.
     let states = pf_state_read();
     let mut free = |port: u16| {
@@ -3593,11 +3606,19 @@ mod tests {
         let k = World::new();
         let v6 = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]);
         let client = pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 5]);
-        for (ports, want) in [
-            ([4000, 4000], (PF_DROP, PFRES_TRANSLATE, false)),
-            ([4000, 4001], (PF_PASS, PFRES_MATCH, true)),
+        // Also where the insertion would not see it: a state of the interface beside one of any.
+        let (no, yes) = (
+            (PF_DROP, PFRES_TRANSLATE, false),
+            (PF_PASS, PFRES_MATCH, true),
+        );
+        for (ports, flag, want) in [
+            ([4000, 4000], 0, no),
+            ([4000, 4000], PFRULE_IFBOUND, no),
+            ([4000, 4001], 0, yes),
+            ([4000, 4001], PFRULE_IFBOUND, yes),
         ] {
             let nat = nat_to(pass().state(PF_STATE_NORMAL), ports);
+            let nat = nat.with(|w| w.rule_flag |= flag);
             load(b"", &[af_to([4000; 2]), nat]);
             let first = datagram(client, v6, AF_INET6, [1234, 53]);
             assert_eq!(judge(&k.kif, PF_IN, &first), (PF_AFRT, PFRES_MATCH, true));
@@ -3608,26 +3629,74 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 992, as the C: a state that goes out has a port before its own
-    /// translation, which `nat-to` gives another packet, whose state the insertion refuses.
+    /// `docs/OPENBSD_BUGS.md` 992: a state of the same direction and interface has a port before
+    /// its own translation, and `nat-to` passes over it, since the insertion would refuse a second
+    /// one; a rule of that port alone has no translation. The C gives the port, and the packet is
+    /// then dropped with `state-insert`: so it still is where there is no port to choose.
     #[test]
-    fn nat_to_gives_a_port_that_the_insertion_refuses() {
+    fn nat_to_passes_over_a_port_that_the_insertion_refuses() {
         let k = World::new();
-        let to = |a: u8, port: u16| {
-            let s = pass().state(PF_STATE_NORMAL).nat([10, 0, 0, a], 0);
-            s.with(|w| (w.af, w.nat.proxy_port) = (AF_INET, [port; 2]))
+        let (yes, no, late) = (
+            (PF_PASS, PFRES_MATCH, true),
+            (PF_DROP, PFRES_TRANSLATE, false),
+            (PF_DROP, PFRES_STATEINS, false),
+        );
+        let keep = |bound: bool| {
+            pass().state(PF_STATE_NORMAL).with(|w| {
+                if bound {
+                    w.rule_flag |= PFRULE_IFBOUND;
+                }
+            })
         };
-        // The firewall's own connection, from 10.0.0.1, port 4000.
-        let own = datagram(pf4([10, 0, 0, 1]), pf4([8, 8, 8, 8]), AF_INET, [4000, 53]);
-        load(b"", &[to(2, 5000)]);
-        let first = (PF_PASS, PFRES_MATCH, true);
-        assert_eq!(judge(&k.kif, PF_OUT, &own), first);
-        unload(b"");
-        load(b"", &[to(1, 4000)]);
-        let got = judge(&k.kif, PF_OUT, &asks(1, [8, 8, 8, 8]));
-        assert_eq!(got, (PF_DROP, PFRES_STATEINS, false));
-        teststate::end_all();
-        unload(b"");
+        let one = [4000; 2];
+        for (what, by_match, bounds, ports, want) in [
+            ("one port", false, [false, false], one, no),
+            ("a range", false, [false, false], [4000, 4001], yes),
+            ("both of the interface", false, [true, true], one, no),
+            ("the first of any interface", false, [false, true], one, yes),
+            (
+                "the second of any interface",
+                false,
+                [true, false],
+                one,
+                yes,
+            ),
+            ("static-port", false, [false, false], [0; 2], late),
+            // The binding is a later rule's, which one port cannot wait for.
+            ("match, one port", true, [false, false], one, late),
+            ("match, one port, bound", true, [false, true], one, yes),
+            ("match, a range", true, [false, false], [4000, 4001], yes),
+        ] {
+            for dir in [PF_OUT, PF_IN] {
+                // By chance the search begins at the port that is refused, or at the other.
+                for _ in 0..if ports[0] == ports[1] { 1 } else { 12 } {
+                    // From 10.0.0.1 itself, the client's own port where `nat-to` keeps it.
+                    let port = if ports == [0; 2] { 1234 } else { 4000 };
+                    let (from, to) = (pf4([10, 0, 0, 1]), pf4([8, 8, 8, 8]));
+                    let own = datagram(from, to, AF_INET, [port, 53]);
+                    let other = keep(bounds[0]).nat([10, 0, 0, 2], 0);
+                    load(b"", &[other.with(|w| w.nat.proxy_port = [5000; 2])]);
+                    assert_eq!(judge(&k.kif, dir, &own), yes, "{what}");
+                    unload(b"");
+                    if by_match {
+                        load(b"", &[nat_to(matching(), ports), keep(bounds[1])]);
+                    } else {
+                        load(b"", &[nat_to(keep(bounds[1]), ports)]);
+                    }
+                    let got = judge(&k.kif, dir, &asks(1, [8, 8, 8, 8]));
+                    assert_eq!(got, want, "{what}, {dir}");
+                    if what == "one port" {
+                        // With no state to insert, nothing is in its way.
+                        unload(b"");
+                        load(b"", &[nat_to(pass(), ports)]);
+                        let got = judge(&k.kif, dir, &asks(1, [8, 8, 8, 8]));
+                        assert_eq!(got, (PF_PASS, PFRES_MATCH, false), "{dir}");
+                    }
+                    teststate::end_all();
+                    unload(b"");
+                }
+            }
+        }
     }
 
     /// `docs/OPENBSD_BUGS.md` 970: a rule whose `rtable` is of another routing domain finds a port
