@@ -65,7 +65,7 @@
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
 //! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
 //!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (off
-//!   until N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
+//!   until N8.5j's run C), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
 //! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
 //!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
 //! - `pf_state_import` refuses an image that sets a priority past `IFQ_MAXPRIO`, as
@@ -120,6 +120,10 @@ use crate::time::tc::getuptime;
 pub const PFSYNC_SI_IOCTL: i32 = 0x01;
 /// `PFSYNC_SI_CKSUM`: it is of a pfsync(4) peer whose ruleset has this one's checksum.
 pub const PFSYNC_SI_CKSUM: i32 = 0x02;
+/// `PFSYNC_SI_ACK`: nothing sets it nor reads it, in the C neither.
+pub const PFSYNC_SI_ACK: i32 = 0x04;
+/// `PFSYNC_SI_PFSYNC`: it is of a pfsync(4) peer.
+pub const PFSYNC_SI_PFSYNC: i32 = 0x08;
 
 /// `pf_state_peer_hton`: a state's peer into its wire image.
 pub fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
@@ -455,8 +459,9 @@ fn state_of_image(
     let tot = &st.rule.run.get(&**w).states_tot;
     tot.set(tot.get().wrapping_add(1));
 
+    st.sync.time.set(now);
     #[cfg(feature = "pfsync")]
-    crate::net::if_pfsync::pfsync_init_state(&st, &skw, &sks, flags);
+    crate::net::if_pfsync::pfsync_init_state(&st, &skw, flags);
 
     let inserted = pf_state_insert(w, skw, sks, &st);
     if inserted.is_err() {

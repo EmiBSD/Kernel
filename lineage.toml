@@ -16245,7 +16245,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; OPENBSD_BUGS 740-744 fixed, 748 kept"
+notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk update it asks for and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; OPENBSD_BUGS 740-744, 749, 761, 762, 764 fixed, 748 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16280,6 +16280,11 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::pfsync_tdb_leave"
 native = ["pfsync_slice_drop", "pfsync_slice_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_slice_leave"
+native = ["SliceGuard"]
 kind = "merged"
 
 [[module]]
