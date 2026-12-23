@@ -1100,6 +1100,9 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # down, which empties the receive rings), and no TCP connection counted half open at the end.
 # Both set keepidle and keepintvl to 2 s, so that a closed connection whose peer cannot reach
 # it any more leaves FIN_WAIT_2 during the settle.
+# At the end each waits for its TCP connections to drain, and for the other's word that its own
+# did (`drained-23`), before either flushes its SAs, without which what an ESP connection still
+# has to send never leaves.
 # Both set keepinittime to 5 s, so that a connect whose SYN is lost gives up and its load goes
 # on. A SYN is lost when either VM has its flows and SAs flushed, about a sixth of the time
 # (measured): without its flow the sender lets it out in the clear by the default route, and a
@@ -1227,6 +1230,11 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send '[ $(ipsecctl -sa | grep -c \"spi 0x0000100[12] \") -eq 2 ] && echo sa-back-$((1+1))\\n' " + \
     "--a-send-after '# ' --a-send 'echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -vvsI -i vio1 | grep In4/Block\\n' " + \
+    "--a-send-after '# ' --a-send 'q1(){ w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
+    "--a-send-after '# ' --a-send 'hr(){ nc -l 7995 </dev/null >/tmp/h; }\\n' " + \
+    "--a-send-after '# ' --a-send 'tl(){ until echo go | nc -N -w 3 $1 7995; do sleep 1; done 2>/dev/null; }\\n' " + \
+    "--a-send-after '# ' --a-send 'q1; hr\\n' " + \
+    "--a-send-after '# ' --a-send 'tl 192.168.77.2\\n' " + \
     "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g 2\\n' " + \
     "--a-send-after '# ' --a-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
@@ -1311,6 +1319,11 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send ': >/tmp/q; kill $s $n; kill -TERM -$r; echo jobs $s $n $r; P\\n' " + \
     "--b-send-after '# ' --b-send 'Y; if X $s $n -$r; then echo jobs-LE\"\"FT; P; else wait; echo jobs-done-$((1+2)); fi\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -vvsI -i vio1 | grep In4/Block\\n' " + \
+    "--b-send-after '# ' --b-send 'q1(){ w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
+    "--b-send-after '# ' --b-send 'hr(){ nc -l 7995 </dev/null >/tmp/h; }\\n' " + \
+    "--b-send-after '# ' --b-send 'tl(){ until echo go | nc -N -w 3 $1 7995; do sleep 1; done 2>/dev/null; }\\n' " + \
+    "--b-send-after '# ' --b-send 'q1; tl 192.168.77.1\\n' " + \
+    "--b-send-after '# ' --b-send 'hr\\n' " + \
     "--b-send-after '# ' --b-send 'F >/dev/null 2>&1; g 2\\n' " + \
     "--b-send-after '# ' --b-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
@@ -1318,7 +1331,7 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'e; if em && cmp -s /tmp/b /tmp/a; then echo pools-equal-$((3*7)); else f; fi\\n' " + \
     "--b-send-after '# ' --b-send 'H(){ pfctl -si | grep half-open; }\\n' " + \
     "--b-send-after '# ' --b-send 'H; H | grep -q \" 0 \" && echo half-open-$((0+0)); touch /tmp/end\\n'"
-pfs_expect := "--both-expect 'bsd: 4 processors' --both-expect 'tcp-gone1-0' --both-expect 'states1-0' --both-expect 'pools-base-12' --both-expect 'base-full-8' --both-expect 'stress-done-12' --both-expect 'reload-s2-12' --both-expect 'reload-s-12' --both-expect 'reload-sa-12' --both-expect 'tcp-gone2-0' --both-expect 'states2-0' --both-expect 'pools-equal-21' --both-expect 'half-open-0' --a-expect 'load-on-5' --a-expect 'load-nat-1' --a-expect 'load-esp-2' --a-expect 'ping-nat-3' --a-expect 'ping-esp-4' --a-expect 'nat-alive-7' --a-expect 'esp-alive-8' --a-expect 'nat-state-11' --a-expect 'q-used-10' --a-expect 'sa-back-2' --b-expect 'jobs-done-3' --b-expect 'saw-load-6' --b-expect 'tcp-nat-9' --b-expect 'a-done-8'"
+pfs_expect := "--both-expect 'bsd: 4 processors' --both-expect 'tcp-gone1-0' --both-expect 'states1-0' --both-expect 'pools-base-12' --both-expect 'base-full-8' --both-expect 'stress-done-12' --both-expect 'reload-s2-12' --both-expect 'reload-s-12' --both-expect 'reload-sa-12' --both-expect 'drained-23' --both-expect 'tcp-gone2-0' --both-expect 'states2-0' --both-expect 'pools-equal-21' --both-expect 'half-open-0' --a-expect 'load-on-5' --a-expect 'load-nat-1' --a-expect 'load-esp-2' --a-expect 'ping-nat-3' --a-expect 'ping-esp-4' --a-expect 'nat-alive-7' --a-expect 'esp-alive-8' --a-expect 'nat-state-11' --a-expect 'q-used-10' --a-expect 'sa-back-2' --b-expect 'jobs-done-3' --b-expect 'saw-load-6' --b-expect 'tcp-nat-9' --b-expect 'a-done-8'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
 # VMs of `smoke-link`. Both bring up pfsync0 on vio1 (the 224.0.0.240 group, IPPROTO_PFSYNC);
