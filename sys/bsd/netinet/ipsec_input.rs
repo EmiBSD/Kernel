@@ -134,9 +134,6 @@ use crate::netinet::ip_ipcomp::{
 use crate::netinet::ip_ipsp::{
     IPSEC_ALLOCATIONS, IPSEC_AUTH_HMAC_RIPEMD160, IPSEC_AUTH_HMAC_SHA1, IPSEC_AUTH_MD5,
     IPSEC_AUTH_SHA2_256, IPSEC_AUTH_SHA2_384, IPSEC_AUTH_SHA2_512, IPSEC_BYTES, IPSEC_COMP_DEFLATE,
-    IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES, IPSEC_DEFAULT_EXP_FIRST_USE,
-    IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_PFS, IPSEC_DEFAULT_SOFT_ALLOCATIONS,
-    IPSEC_DEFAULT_SOFT_BYTES, IPSEC_DEFAULT_SOFT_FIRST_USE, IPSEC_DEFAULT_SOFT_TIMEOUT,
     IPSEC_EMBRYONIC_SA_TIMEOUT, IPSEC_ENC_3DES, IPSEC_ENC_AES, IPSEC_ENC_AESCTR,
     IPSEC_ENC_BLOWFISH, IPSEC_ENC_CAST128, IPSEC_ENCDEBUG,
     IPSEC_EXPIRE_ACQUIRE as IPSEC_EXPIRE_ACQUIRE_MIB, IPSEC_FIRSTUSE,
@@ -185,29 +182,15 @@ const TH_SUM_OFFSET: usize = 16;
 
 // sysctl variables
 
-/// \[a\] `encdebug`.
-pub static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
-/// \[a\] `ipsec_keep_invalid` and `ipsec_expire_acquire`: the kernel's since N8.6b1 (its SA
-/// database reads them), re-exported.
-pub use kernel::net::ipsec_hooks::{IPSEC_EXPIRE_ACQUIRE, IPSEC_KEEP_INVALID};
-/// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy.
-pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
-/// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation.
-pub static IPSEC_SOFT_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
-/// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires.
-pub static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
-/// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation.
-pub static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
-/// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires.
-pub static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
-/// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation.
-pub static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
-/// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires.
-pub static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);
-/// \[a\] `ipsec_soft_first_use`: seconds between 1st asso & renego.
-pub static IPSEC_SOFT_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
-/// \[a\] `ipsec_exp_first_use`: seconds between 1st asso & expire.
-pub static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
+/// \[a\] The sysctls' words are the kernel's, re-exported: `ipsec_keep_invalid` and
+/// `ipsec_expire_acquire` since N8.6b1 (its SA database reads them), the others since N8.6c2b
+/// (its own sysctls and PF_KEY do).
+pub use kernel::net::ipsec_hooks::{
+    ENCDEBUG, IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC, IPSEC_EXP_ALLOCATIONS,
+    IPSEC_EXP_BYTES, IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT, IPSEC_EXPIRE_ACQUIRE,
+    IPSEC_KEEP_INVALID, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS, IPSEC_SOFT_BYTES,
+    IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT,
+};
 
 /// \[a\] `esp_enable`: the kernel's since N6.6b0 (its `udp_input` loads it), re-exported.
 pub use kernel::net::ipsec_hooks::ESP_ENABLE;
@@ -319,13 +302,6 @@ static IPSEC_SYSCTL_COMP_ALGS: [IpsecSysctlAlgorithm; 1] = [IpsecSysctlAlgorithm
     name: b"deflate",
     val: IPSEC_COMP_DEFLATE,
 }];
-
-/// \[a\] `ipsec_def_enc`.
-pub static IPSEC_DEF_ENC: AtomicI32 = AtomicI32::new(IPSEC_ENC_AES);
-/// \[a\] `ipsec_def_auth`.
-pub static IPSEC_DEF_AUTH: AtomicI32 = AtomicI32::new(IPSEC_AUTH_HMAC_SHA1);
-/// \[a\] `ipsec_def_comp`.
-pub static IPSEC_DEF_COMP: AtomicI32 = AtomicI32::new(IPSEC_COMP_DEFLATE);
 
 /// `ipsecctl_vars`.
 static IPSECCTL_VARS: [SysctlBoundedArgs; 12] = [

@@ -887,12 +887,17 @@ pub fn import_flow(h: &Headers<'_>) -> Result<Option<Flow>, Errno> {
     }))
 }
 
-/// `export_encap(p, encap, type)`: address extension `t` from the source half (for
-/// `SADB_X_EXT_SRC_FLOW` and `SADB_X_EXT_SRC_MASK`) or the destination half of `encap`;
+/// `export_encap(p, encap, type)`: address extension `t` from the source half of `encap`
+/// (`src_half`) or its destination half: `export_flow` tells each half as what it is, the
+/// answer to a `SADB_X_ASKPOLICY` about a flow in the other way round;
 /// `EINVAL` for a `sen_type` neither `SENT_IP4` nor `SENT_IP6`, which the C's size list
 /// refuses before (`pfkeyv2.c:800-814`).
-fn export_encap<S: ExtSink>(s: &mut S, encap: &SockaddrEncap, t: u16) -> Result<(), Errno> {
-    let src_half = t == SADB_X_EXT_SRC_FLOW || t == SADB_X_EXT_SRC_MASK;
+pub(super) fn export_encap<S: ExtSink>(
+    s: &mut S,
+    encap: &SockaddrEncap,
+    t: u16,
+    src_half: bool,
+) -> Result<(), Errno> {
     let hdr = SadbAddress::default();
     match encap.sen_type() {
         SENT_IP4 => {
@@ -963,10 +968,10 @@ pub fn export_flow<S: ExtSink>(
         ..SadbProtocol::default()
     };
     put(s, SADB_X_EXT_PROTOCOL, &p, &[])?;
-    export_encap(s, flow, SADB_X_EXT_SRC_FLOW)?;
-    export_encap(s, flowmask, SADB_X_EXT_SRC_MASK)?;
-    export_encap(s, flow, SADB_X_EXT_DST_FLOW)?;
-    export_encap(s, flowmask, SADB_X_EXT_DST_MASK)
+    export_encap(s, flow, SADB_X_EXT_SRC_FLOW, true)?;
+    export_encap(s, flowmask, SADB_X_EXT_SRC_MASK, true)?;
+    export_encap(s, flow, SADB_X_EXT_DST_FLOW, false)?;
+    export_encap(s, flowmask, SADB_X_EXT_DST_MASK, false)
 }
 
 /// `import_address(sa, sadb_address)`: the extension's socket address copied over `sa`,
@@ -1324,7 +1329,7 @@ mod tests {
         enc_xform_cast5, enc_xform_chacha20_poly1305, enc_xform_null,
     };
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref};
-    use crate::netinet::ip_ipsp::testipsec::{sa, setup, su};
+    use crate::netinet::ip_ipsp::testipsec::{clock, sa, setup, su};
     use crate::netinet::ip_ipsp::{
         SaKey, TDB_POOL, ipsp_ids_match, tdb_alloc, tdb_test_reset, tdbstat_add,
     };
@@ -2645,6 +2650,7 @@ mod tests {
             tail.resize(padup(tail.len()), 0);
             c_ext(SADB_X_EXT_TAG, &[&taglen.to_ne_bytes(), &tail])
         };
+        clock();
         let _tags = pf_tag_test_setup();
         let _t = setup();
         with_sa(|net, tdb| {
@@ -2755,6 +2761,7 @@ mod tests {
     /// back what the SA holds.
     #[test]
     fn a_whole_sa_fits_the_buffer_its_size_made_and_no_less() {
+        clock();
         let _tags = pf_tag_test_setup();
         let _t = setup();
         let id = |s: &[u8]| IpsecId::new(IPSP_IDENTITY_FQDN, s, M_WAITOK).unwrap();
@@ -2918,6 +2925,7 @@ mod tests {
         fn at<const N: usize>(e: &[u8], off: usize) -> [u8; N] {
             e[off..off + N].try_into().unwrap()
         }
+        clock();
         let _tags = pf_tag_test_setup();
         let _t = setup();
         let mut accepted = 0;

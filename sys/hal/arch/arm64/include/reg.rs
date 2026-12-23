@@ -36,12 +36,16 @@
 //! arm64 `<machine/reg.h>`: the register sets `ptrace(2)` and the pcb use.
 //!
 //! Upstream: sys/arch/arm64/include/reg.h @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/include/reg.rs@e8249449d905
 //!
-//! Status: `ported` (M5).
+//! ## Redesign
+//! - N8.9d: both are `AbiPod`, so a core dump's register notes are written as the bytes they
+//!   are; the eight bytes the C compiler leaves at the end of `struct fpreg` (it holds
+//!   16-byte integers) are a named zero member.
 
 /// `struct reg`.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reg {
     /// `r_reg`.
     pub r_reg: [u64; 30],
@@ -57,9 +61,18 @@ pub struct Reg {
     pub r_tpidr: u64,
 }
 
+sysdefs::abi_pod!(Reg {
+    r_reg: [u64; 30],
+    r_lr: u64,
+    r_sp: u64,
+    r_pc: u64,
+    r_spsr: u64,
+    r_tpidr: u64,
+});
+
 /// `struct fpreg`: the floating-point state.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fpreg {
     /// `fp_reg`.
     pub fp_reg: [u128; 32],
@@ -67,7 +80,16 @@ pub struct Fpreg {
     pub fp_sr: u32,
     /// `fp_cr`.
     pub fp_cr: u32,
+    /// The end of the last 16 bytes, zero.
+    pub _pad: [u32; 2],
 }
+
+sysdefs::abi_pod!(Fpreg {
+    fp_reg: [u128; 32],
+    fp_sr: u32,
+    fp_cr: u32,
+    _pad: [u32; 2],
+});
 
 impl Fpreg {
     /// All zero.
@@ -76,7 +98,13 @@ impl Fpreg {
             fp_reg: [0; 32],
             fp_sr: 0,
             fp_cr: 0,
+            _pad: [0; 2],
         }
     }
 }
+
+const _: () = {
+    assert!(size_of::<Reg>() == 280);
+    assert!(size_of::<Fpreg>() == 528);
+};
 /* </CODE> */

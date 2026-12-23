@@ -273,7 +273,7 @@ The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7)
 | the same, through another good SA | three times | once | none; two lock pairs less. A test of the deleted flag |
 | the same, in the clear or through an SA that does not serve | twice or three times (one more with a search), `gettdbbysrc` | once (twice), the search | none; one or two lock pairs less |
 | `ipsp_spd_lookup`, out, a `BYPASS` socket's packet to the gateway itself | once | once | none, and none less |
-| `ipsp_spd_lookup`, a flow of type bypass that still caches an SA (row 625 of `OPENBSD_BUGS.md`) | `ipo_tdb` read without the mutex | once | one lock pair, until N8.6d's run C (decision 62); a flow that caches none, the common one, takes none in either |
+| `ipsp_spd_lookup`, a flow of type bypass | `ipo_tdb` read without the mutex | none | none: a flow changed to bypass forgets its SA when it is changed (row 625 of `OPENBSD_BUGS.md`, decision 62) |
 | `ipsp_acquire_sa` | `ipsec_acquire_mtx` twice, the wheel's lock once | twice (the search and the insertion in one hold, the number's store in another), the wheel's twice | one lock pair of the wheel an acquire, as an SA's timeouts |
 | `ipsec_delete_policy` | `rn_delete`, both mutexes once | the same | none |
 | `spd_table_add`, a longer table | one allocation, the pointers copied | one allocation, the trees moved | none |

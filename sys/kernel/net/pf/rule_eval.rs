@@ -1915,7 +1915,7 @@ pub(crate) mod testrules {
 
     impl World {
         pub(crate) fn new() -> Self {
-            // The first of every test's turns.
+            // The tags' turn, pf's and the memory's, in every test's order.
             let tags = pf_tag_test_setup();
             let turn = testtable::setup();
             let (net, _) = testtcp::setup();

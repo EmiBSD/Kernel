@@ -1726,6 +1726,7 @@ mod tests {
 
     #[test]
     fn what_is_sent_has_the_sa_s_tags_and_routing_table() {
+        crate::netinet::ip_ipsp::testipsec::clock();
         let _tags = pf_tag_test_setup();
         let _g = setup();
         let (_, d) = wire(1500);

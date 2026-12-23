@@ -72,7 +72,10 @@
 
 #include <arpa/inet.h>
 
+#include <machine/reg.h>
+
 #include <dirent.h>
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -4092,6 +4095,853 @@ t_unveil(void)
 	in_child("unveil chroot", uv_chroot);
 }
 
+/*
+ * Core dumps (N8.9d): what a process killed by a signal leaves, read back
+ * by a reader of core(5) and elf(5). The addresses are the process's own
+ * and never printed: each is compared with the one the child recorded in a
+ * shared page. A page of a marked mapping is one letter: `m` its marker,
+ * `z` zeroes, `x` something else, `-` in a segment but not in the file,
+ * `.` in no segment.
+ */
+#define CR_NAME		"difftest.core"
+#define CR_PAGE		4096
+#define CR_MARK		0x636f7265206d6172ULL
+#define CR_REGPAT(n)	(0x5c00ULL + (n))
+#define CR_THREADS	2
+#ifndef PF_ISVNODE
+#define PF_ISVNODE	0x00100000	/* the kernel's alone in <sys/exec_elf.h> */
+#endif
+
+struct cr_range {
+	const char *name;
+	size_t npages;
+	char *addr;
+};
+
+enum { CR_HOLE, CR_UNTOUCHED, CR_FORK, CR_CONCEAL, CR_NONE, CR_RONLY,
+    CR_FILERO, CR_FILERW, CR_FILECOW, CR_FILESH, CR_FILEEOF, CR_NRANGES };
+
+/* What the child records for its parent, in a page both map. */
+static struct cr_shared {
+	uint64_t sp, pc, tcb;		/* where it faults */
+	uint64_t text, tramp, bss;	/* addresses in each */
+	int tid;
+	volatile int ready[CR_THREADS];
+	struct cr_range r[CR_NRANGES];
+} *cr;
+static volatile uint64_t cr_bss;
+
+/* `npages` pages of private anonymous memory with a guard on each side. */
+static char *
+cr_anon(size_t npages, int flags)
+{
+	char *p;
+
+	p = mmap(NULL, (npages + 2) * CR_PAGE, PROT_NONE,
+	    MAP_ANON | MAP_PRIVATE | flags, -1, 0);
+	if (p == MAP_FAILED || mprotect(p + CR_PAGE, npages * CR_PAGE,
+	    PROT_READ | PROT_WRITE) == -1)
+		_exit(3);
+	return p + CR_PAGE;
+}
+
+static void
+cr_mark(char *p, size_t page)
+{
+	*(volatile uint64_t *)(p + page * CR_PAGE) = CR_MARK;
+}
+
+static void
+cr_range(int i, const char *name, char *addr, size_t npages)
+{
+	cr->r[i].name = name;
+	cr->r[i].addr = addr;
+	cr->r[i].npages = npages;
+}
+
+/* `npages` pages of the file `path`, whose every page starts with a mark. */
+static char *
+cr_map(const char *path, size_t npages, int prot, int flags)
+{
+	char *p;
+	int fd;
+
+	if ((fd = open(path, O_RDWR)) == -1)
+		_exit(3);
+	p = mmap(NULL, npages * CR_PAGE, prot, flags, fd, 0);
+	if (p == MAP_FAILED)
+		_exit(3);
+	close(fd);
+	return p;
+}
+
+static void
+cr_file(const char *path, size_t npages)
+{
+	static char page[CR_PAGE];
+	uint64_t mark = CR_MARK;
+	size_t i;
+	int fd;
+
+	memcpy(page, &mark, sizeof(mark));
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	for (i = 0; i < npages; i++)
+		if (write(fd, page, sizeof(page)) != sizeof(page))
+			printf("%s: write: -1 %s\n", path, ename(errno));
+	close(fd);
+}
+
+static void
+cr_handler(int sig)
+{
+	(void)sig;
+	/* the trampoline's instruction after the call of the handler */
+	cr->tramp = (uint64_t)__builtin_return_address(0);
+}
+
+/* Faults with every register that a call keeps holding a pattern. */
+static void
+cr_fault(void)
+{
+#ifdef __aarch64__
+	__asm volatile(
+	    "mov x1, sp\n"
+	    "str x1, [%0]\n"
+	    "adr x1, 1f\n"
+	    "str x1, [%0, #8]\n"
+	    "mrs x1, tpidr_el0\n"
+	    "str x1, [%0, #16]\n"
+	    "mov x19, #0x5c13\n"
+	    "mov x20, #0x5c14\n"
+	    "mov x21, #0x5c15\n"
+	    "mov x22, #0x5c16\n"
+	    "mov x23, #0x5c17\n"
+	    "mov x24, #0x5c18\n"
+	    "mov x25, #0x5c19\n"
+	    "mov x26, #0x5c1a\n"
+	    "mov x27, #0x5c1b\n"
+	    "mov x28, #0x5c1c\n"
+	    "ins v8.d[0], x20\n"
+	    "ins v8.d[1], x21\n"
+	    "mov x0, xzr\n"
+	    "1: str xzr, [x0]\n"
+	    : : "r"(cr)
+	    : "x0", "x1", "x19", "x20", "x21", "x22", "x23", "x24", "x25",
+	    "x26", "x27", "x28", "v8", "memory");
+#else
+	*(volatile int *)NULL = 0;
+#endif
+	_exit(4);
+}
+
+static void
+cr_segv(void)
+{
+	size_t i;
+	char *p;
+
+	for (i = 1; i < NSIG; i++)
+		signal(i, SIG_DFL);
+	signal(SIGHUP, SIG_IGN);
+	cr->tid = getthrid();
+	cr->text = (uint64_t)cr_segv;
+	cr->bss = (uint64_t)&cr_bss;
+	cr_bss = CR_MARK;
+	signal(SIGUSR1, cr_handler);
+	raise(SIGUSR1);
+
+	p = cr_anon(8, 0);
+	cr_mark(p, 0);
+	cr_mark(p, 1);
+	cr_mark(p, 4);
+	cr_range(CR_HOLE, "holes", p, 8);
+	cr_range(CR_UNTOUCHED, "untouched", cr_anon(3, 0), 3);
+	p = cr_anon(1, MAP_CONCEAL);
+	cr_mark(p, 0);
+	cr_range(CR_CONCEAL, "concealed", p, 1);
+	p = cr_anon(1, 0);
+	cr_mark(p, 0);
+	if (mprotect(p, CR_PAGE, PROT_NONE) == -1)
+		_exit(3);
+	cr_range(CR_NONE, "unreadable", p, 1);
+	p = cr_anon(1, 0);
+	cr_mark(p, 0);
+	if (mprotect(p, CR_PAGE, PROT_READ) == -1)
+		_exit(3);
+	cr_range(CR_RONLY, "read-only", p, 1);
+	p = cr_map("file", 2, PROT_READ, MAP_PRIVATE);
+	cr_range(CR_FILERO, "file read-only", p, 2);
+	p = cr_map("file", 2, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	cr_range(CR_FILERW, "file private", p, 2);
+	p = cr_map("file", 2, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	cr_mark(p, 1);
+	cr_range(CR_FILECOW, "file private written", p, 2);
+	p = cr_map("file", 2, PROT_READ | PROT_WRITE, MAP_SHARED);
+	cr_range(CR_FILESH, "file shared", p, 2);
+	p = cr_map("short", 2, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+	cr_range(CR_FILEEOF, "file past its end", p, 2);
+
+	for (i = 0; i < CR_NRANGES; i++)
+		if (cr->r[i].addr == NULL)
+			_exit(3);
+	cr_fault();
+}
+
+/* Forks a child that may leave a core, runs `fn` and prints how it ended. */
+static void
+cr_child(const char *name, void (*fn)(void))
+{
+	struct rlimit lim = { RLIM_INFINITY, RLIM_INFINITY };
+	pid_t pid;
+	int status;
+
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		if (setrlimit(RLIMIT_CORE, &lim) == -1)
+			_exit(3);
+		fn();
+		_exit(9);
+	}
+	if (pid == -1 || waitpid(pid, &status, 0) != pid)
+		printf("%s: -1 %s\n", name, ename(errno));
+	else if (WIFSIGNALED(status))
+		printf("%s: signal %d%s\n", name, WTERMSIG(status),
+		    WCOREDUMP(status) ? " (core dumped)" : "");
+	else
+		printf("%s: exit %d\n", name, WEXITSTATUS(status));
+}
+
+/* The type, the mode, the names and the owner of `path`. */
+static void
+cr_stat(const char *path)
+{
+	struct stat st;
+
+	if (lstat(path, &st) == -1)
+		printf("  %s: -1 %s\n", path, ename(errno));
+	else
+		printf("  %s: %s %04o nlink %u uid %u%s\n", path,
+		    ftype(st.st_mode), (unsigned)(st.st_mode & 07777),
+		    (unsigned)st.st_nlink, (unsigned)st.st_uid,
+		    st.st_size == 0 ? " empty" : "");
+}
+
+/* A core file in memory. */
+static struct {
+	char *b;
+	size_t len;
+	Elf64_Ehdr *eh;
+	Elf64_Phdr *ph;
+	size_t nseg;			/* without the notes' header */
+} cf;
+
+static int
+cr_read(const char *path)
+{
+	struct stat st;
+	size_t i, off, end = 0;
+	int fd, ok;
+
+	free(cf.b);
+	memset(&cf, 0, sizeof(cf));
+	if ((fd = open(path, O_RDONLY)) == -1 || fstat(fd, &st) == -1) {
+		printf("  %s: -1 %s\n", path, ename(errno));
+		if (fd != -1)
+			close(fd);
+		return 0;
+	}
+	cf.len = st.st_size;
+	if ((cf.b = malloc(cf.len + 1)) == NULL ||
+	    read(fd, cf.b, cf.len) != (ssize_t)cf.len) {
+		printf("  %s: not read\n", path);
+		close(fd);
+		return 0;
+	}
+	close(fd);
+	cf.eh = (Elf64_Ehdr *)cf.b;
+	if (cf.len < sizeof(*cf.eh) || !IS_ELF(*cf.eh) ||
+	    cf.eh->e_phnum == 0 || cf.eh->e_phoff > cf.len ||
+	    cf.eh->e_phnum * sizeof(*cf.ph) > cf.len - cf.eh->e_phoff) {
+		printf("  %s: not an ELF file\n", path);
+		return 0;
+	}
+	cf.ph = (Elf64_Phdr *)(cf.b + cf.eh->e_phoff);
+	cf.nseg = cf.eh->e_phnum - 1;
+
+	/* the notes' header is the last, their bytes the first */
+	off = cf.eh->e_phoff + cf.eh->e_phnum * sizeof(*cf.ph);
+	ok = cf.ph[cf.nseg].p_type == PT_NOTE &&
+	    cf.ph[cf.nseg].p_offset == off;
+	off += cf.ph[cf.nseg].p_filesz;
+	for (i = 0; ok && i < cf.nseg; i++) {
+		ok = cf.ph[i].p_type == PT_LOAD && cf.ph[i].p_offset == off &&
+		    cf.ph[i].p_vaddr >= end && cf.ph[i].p_paddr == 0 &&
+		    cf.ph[i].p_filesz <= cf.ph[i].p_memsz &&
+		    cf.ph[i].p_align == CR_PAGE;
+		off += cf.ph[i].p_filesz;
+		end = cf.ph[i].p_vaddr + cf.ph[i].p_memsz;
+	}
+	ok = ok && off == cf.len;
+	printf("  layout: %s\n", ok ? "ok" : "wrong");
+	return ok;
+}
+
+static void
+cr_header(void)
+{
+	Elf64_Phdr *n = &cf.ph[cf.nseg];
+	int i;
+
+	printf("  ident:");
+	for (i = 0; i < EI_NIDENT; i++)
+		printf(" %02x", cf.eh->e_ident[i]);
+	printf("\n  type %d machine %d version %d entry %llu phoff %llu "
+	    "shoff %llu flags %u\n", cf.eh->e_type, cf.eh->e_machine,
+	    cf.eh->e_version, (unsigned long long)cf.eh->e_entry,
+	    (unsigned long long)cf.eh->e_phoff,
+	    (unsigned long long)cf.eh->e_shoff, cf.eh->e_flags);
+	printf("  ehsize %d phentsize %d shentsize %d shnum %d shstrndx %d\n",
+	    cf.eh->e_ehsize, cf.eh->e_phentsize, cf.eh->e_shentsize,
+	    cf.eh->e_shnum, cf.eh->e_shstrndx);
+	printf("  notes: flags %x vaddr %llu memsz %llu align %llu\n",
+	    n->p_flags, (unsigned long long)n->p_vaddr,
+	    (unsigned long long)n->p_memsz, (unsigned long long)n->p_align);
+}
+
+static Elf64_Phdr *
+cr_segment(uint64_t addr)
+{
+	size_t i;
+
+	for (i = 0; i < cf.nseg; i++)
+		if (addr >= cf.ph[i].p_vaddr &&
+		    addr - cf.ph[i].p_vaddr < cf.ph[i].p_memsz)
+			return &cf.ph[i];
+	return NULL;
+}
+
+/* The file's bytes for `addr`, or NULL. */
+static char *
+cr_bytes(uint64_t addr)
+{
+	Elf64_Phdr *ph = cr_segment(addr);
+
+	if (ph == NULL || addr - ph->p_vaddr >= ph->p_filesz)
+		return NULL;
+	return cf.b + ph->p_offset + (addr - ph->p_vaddr);
+}
+
+static void
+cr_flags(Elf64_Phdr *ph)
+{
+	if (ph == NULL)
+		printf(" none");
+	else
+		printf(" %c%c%c%s", ph->p_flags & PF_R ? 'r' : '-',
+		    ph->p_flags & PF_W ? 'w' : '-',
+		    ph->p_flags & PF_X ? 'x' : '-',
+		    ph->p_flags & PF_ISVNODE ? " vnode" : "");
+}
+
+static char
+cr_page(uint64_t addr)
+{
+	static const char zero[CR_PAGE];
+	uint64_t mark = CR_MARK;
+	char *b;
+
+	if (cr_segment(addr) == NULL)
+		return '.';
+	if ((b = cr_bytes(addr)) == NULL)
+		return '-';
+	if (memcmp(b, &mark, sizeof(mark)) == 0)
+		return 'm';
+	return memcmp(b, zero, CR_PAGE) == 0 ? 'z' : 'x';
+}
+
+static void
+cr_segments(void)
+{
+	static const uint32_t svc = 0xd4000001;	/* svc #0 */
+	uint64_t mark = CR_MARK;
+	size_t i, j;
+	char *b;
+
+	for (i = 0; i < CR_NRANGES; i++) {
+		struct cr_range *r = &cr->r[i];
+
+		printf("  %s: ", r->name);
+		for (j = 0; j < r->npages; j++)
+			putchar(cr_page((uint64_t)r->addr + j * CR_PAGE));
+		cr_flags(cr_segment((uint64_t)r->addr));
+		printf("\n");
+	}
+	printf("  text:");
+	cr_flags(cr_segment(cr->text));
+	b = cr_bytes(cr->bss);
+	printf("\n  bss: %s\n", b != NULL &&
+	    memcmp(b, &mark, sizeof(mark)) == 0 ? "ok" : "wrong");
+	/* the trampoline, which the process itself cannot read */
+	printf("  trampoline:");
+	cr_flags(cr_segment(cr->tramp));
+	b = cr_bytes(cr->tramp);
+#ifdef __aarch64__
+	for (i = 0; b != NULL && i < 8; i++)
+		if (memcmp(b + i * 4, &svc, 4) == 0)
+			break;
+	printf(" %s", b != NULL && i < 8 ? "sigreturn" : "no code");
+#else
+	(void)svc;
+#endif
+	printf("\n");
+}
+
+#ifdef __aarch64__
+static void
+cr_regs(const struct reg *r)
+{
+	int n;
+
+	for (n = 19; n <= 28; n++)
+		if (r->r_reg[n] != CR_REGPAT(n))
+			printf("    x%d differs\n", n);
+	printf("    pc %s, sp %s, tpidr %s, mode %llu\n",
+	    r->r_pc == cr->pc ? "ok" : "differs",
+	    r->r_sp == cr->sp ? "ok" : "differs",
+	    r->r_tpidr == cr->tcb ? "ok" : "differs",
+	    (unsigned long long)(r->r_spsr & 0xf));
+}
+
+static void
+cr_fpregs(const struct fpreg *f)
+{
+	uint64_t v[2];
+
+	memcpy(v, &f->fp_reg[8], sizeof(v));
+	printf("    v8 %s\n", v[0] == CR_REGPAT(20) && v[1] == CR_REGPAT(21) ?
+	    "ok" : "differs");
+}
+#endif
+
+/* The notes; `threads`: only each thread's x19. */
+static void
+cr_notes(int threads)
+{
+	Elf64_Phdr *n = &cf.ph[cf.nseg];
+	char *b = cf.b + n->p_offset, *end = b + n->p_filesz, *name, *desc;
+	int first = 1;
+
+	while (b < end) {
+		Elf64_Nhdr nh;
+		struct elfcore_procinfo pi;
+		char code[12];
+		int thread, tid;
+
+		memcpy(&nh, b, sizeof(nh));
+		name = b + sizeof(nh);
+		desc = name + (nh.n_namesz + 3) / 4 * 4;
+		b = desc + (nh.n_descsz + 3) / 4 * 4;
+		if (desc < name || b < desc || b > end) {
+			printf("  a note past the end\n");
+			return;
+		}
+		thread = strncmp(name, "OpenBSD@", 8) == 0;
+		tid = thread ? atoi(name + 8) : 0;
+#ifdef __aarch64__
+		if (threads) {
+			struct reg r;
+
+			if (nh.n_type != NT_OPENBSD_REGS)
+				continue;
+			memcpy(&r, desc, sizeof(r));
+			printf("  thread: x19 %llx%s\n",
+			    (unsigned long long)r.r_reg[19],
+			    tid == cr->tid ? " (the one that faulted)" : "");
+			continue;
+		}
+#endif
+		printf("  note %.8s%s type %u size %u%s\n", name,
+		    thread ? "tid" : "", nh.n_type, nh.n_descsz,
+		    thread && first && tid != cr->tid ? " not its tid" : "");
+		if (thread)
+			first = 0;
+		switch (nh.n_type) {
+		case NT_OPENBSD_PROCINFO:
+			memcpy(&pi, desc, sizeof(pi));
+			/*
+			 * Only a trap writes the code: after abort(3) OpenBSD's
+			 * is what the memory of the thread held before it
+			 * (docs/OPENBSD_BUGS.md, row 941).
+			 */
+			if (pi.cpi_signo == SIGSEGV)
+				snprintf(code, sizeof(code), "%u",
+				    pi.cpi_sigcode);
+			else
+				strlcpy(code, "of no trap", sizeof(code));
+			printf("    version %u size %u signal %u code %s "
+			    "pend %x mask %x ignore %x catch %x\n",
+			    pi.cpi_version, pi.cpi_cpisize, pi.cpi_signo,
+			    code, pi.cpi_sigpend, pi.cpi_sigmask,
+			    pi.cpi_sigignore, pi.cpi_sigcatch);
+			printf("    ppid %s uid %u %u %u gid %u %u %u "
+			    "name %.32s\n",
+			    (pid_t)pi.cpi_ppid == getpid() ? "ok" : "differs",
+			    pi.cpi_ruid, pi.cpi_euid, pi.cpi_svuid,
+			    pi.cpi_rgid, pi.cpi_egid, pi.cpi_svgid,
+			    pi.cpi_name);
+			printf("    pgrp %s sid %s\n",
+			    (pid_t)pi.cpi_pgrp == getpgrp() ? "ok" : "differs",
+			    (pid_t)pi.cpi_sid == getsid(0) ? "ok" : "differs");
+			break;
+		case NT_OPENBSD_AUXV: {
+			struct {
+				uint32_t au_id;
+				uint64_t au_v;
+			} a;
+			size_t i;
+
+			printf("    ids");
+			for (i = 0; i < nh.n_descsz / sizeof(a); i++) {
+				memcpy(&a, desc + i * sizeof(a), sizeof(a));
+				printf(" %lu", (unsigned long)a.au_id);
+				if (a.au_id == 0)
+					break;
+			}
+			printf("\n");
+			break;
+		}
+#ifdef __aarch64__
+		case NT_OPENBSD_REGS: {
+			struct reg r;
+
+			memcpy(&r, desc, sizeof(r));
+			cr_regs(&r);
+			break;
+		}
+		case NT_OPENBSD_FPREGS: {
+			struct fpreg f;
+
+			memcpy(&f, desc, sizeof(f));
+			cr_fpregs(&f);
+			break;
+		}
+		case NT_OPENBSD_PACMASK: {
+			uint64_t m[2];
+
+			memcpy(m, desc, sizeof(m));
+			printf("    code %016llx data %016llx\n",
+			    (unsigned long long)m[0], (unsigned long long)m[1]);
+			break;
+		}
+#endif
+		}
+	}
+}
+
+#ifdef __aarch64__
+static void
+cr_spin(void *arg)
+{
+	int n = (int)(intptr_t)arg;
+
+	__asm volatile(
+	    "mov x19, %0\n"
+	    "mov w1, #1\n"
+	    "str w1, [%1]\n"
+	    "1: yield\n"
+	    "b 1b\n"
+	    : : "r"((uint64_t)0x7000 + n), "r"(&cr->ready[n])
+	    : "x1", "x19", "memory");
+}
+
+static void
+cr_threads(void)
+{
+	static char tcb[CR_THREADS][256] __aligned(16);
+	static pid_t tids[CR_THREADS];
+	int i;
+
+	cr->tid = getthrid();
+	for (i = 0; i < CR_THREADS; i++) {
+		struct __tfork tf;
+		char *stk;
+
+		stk = mmap(NULL, 65536, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE | MAP_STACK, -1, 0);
+		if (stk == MAP_FAILED)
+			_exit(3);
+		tf.tf_tcb = tcb[i];
+		tf.tf_tid = &tids[i];
+		/* inside it, as librthread's: its end is no stack address */
+		tf.tf_stack = stk + 65536 - 16;
+		if (__tfork_thread(&tf, sizeof(tf), cr_spin,
+		    (void *)(intptr_t)i) == -1)
+			_exit(3);
+		while (cr->ready[i] == 0)
+			sched_yield();
+	}
+	cr_fault();
+}
+#endif
+
+static void
+cr_nolimit(void)
+{
+	struct rlimit lim = { 0, 0 };
+
+	if (setrlimit(RLIMIT_CORE, &lim) == -1)
+		_exit(3);
+	abort();
+}
+
+static void
+cr_pledged(void)
+{
+	if (pledge("stdio", NULL) == -1)
+		_exit(3);
+	abort();
+}
+
+static void
+cr_unveiled(void)
+{
+	if (unveil("/dev/null", "r") == -1 || unveil(NULL, NULL) == -1)
+		_exit(3);
+	abort();
+}
+
+/* No privilege left: a process that changed its ids. */
+static void
+cr_setuid(void)
+{
+	if (setresgid(32767, 32767, 32767) == -1 ||
+	    setresuid(32767, 32767, 32767) == -1)
+		_exit(3);
+	abort();
+}
+
+/* Root still, by the effective id alone, and by the real one too. */
+static void
+cr_seteuid(void)
+{
+	if (setresuid(32767, 0, 0) == -1)
+		_exit(3);
+	abort();
+}
+
+static void
+cr_setsvuid(void)
+{
+	if (setresuid(0, 0, 32767) == -1)
+		_exit(3);
+	abort();
+}
+
+/* What stood at the core's name before the crash, and what is there after. */
+static void
+cr_occupied(const char *name, int links)
+{
+	char b[8];
+	int fd;
+
+	cr_child(name, abort);
+	cr_stat(CR_NAME);
+	if (links) {
+		memset(b, 0, sizeof(b));
+		if ((fd = open("mine", O_RDONLY)) == -1 ||
+		    read(fd, b, sizeof(b) - 1) == -1)
+			printf("  mine: -1 %s\n", ename(errno));
+		else
+			printf("  mine: \"%s\"\n", b);
+		if (fd != -1)
+			close(fd);
+	}
+	if (unlink(CR_NAME) == -1 && rmdir(CR_NAME) == -1)
+		printf("  not removed: %s\n", ename(errno));
+}
+
+static void
+cr_put(const char *path, const char *text, mode_t mode)
+{
+	int fd;
+
+	if ((fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600)) == -1 ||
+	    write(fd, text, strlen(text)) == -1 || fchmod(fd, mode) == -1)
+		printf("%s: -1 %s\n", path, ename(errno));
+	if (fd != -1)
+		close(fd);
+}
+
+static int
+cr_policy(int new)
+{
+	int mib[2] = { CTL_KERN, KERN_NOSUIDCOREDUMP };
+	int old = -1;
+	size_t len = sizeof(old);
+
+	if (sysctl(mib, 2, &old, &len, new == -1 ? NULL : &new,
+	    new == -1 ? 0 : sizeof(new)) == -1)
+		return -1;
+	return old;
+}
+
+/* The core files of `dir`, whose names have a pid; they are removed. */
+static void
+cr_bypid(const char *path)
+{
+	struct dirent *d;
+	char file[PATH_MAX];
+	int n = 0;
+	DIR *dir;
+
+	if ((dir = opendir(path)) == NULL) {
+		printf("  %s: -1 %s\n", path, ename(errno));
+		return;
+	}
+	while ((d = readdir(dir)) != NULL) {
+		size_t len = strspn(d->d_name, "0123456789");
+
+		if (len == 0 || strcmp(d->d_name + len, ".core") != 0)
+			continue;
+		snprintf(file, sizeof(file), "%s/%s", path, d->d_name);
+		cr_read(file);
+		unlink(file);
+		n++;
+	}
+	closedir(dir);
+	printf("  %s: %d by pid\n", path, n);
+}
+
+static void
+cr_setid(void)
+{
+	char what[64];
+	int i, old, made;
+
+	if ((old = cr_policy(-1)) == -1) {
+		printf("nosuidcoredump: -1 %s\n", ename(errno));
+		return;
+	}
+	printf("nosuidcoredump: %d\n", old);
+	R("nosuidcoredump = 4", cr_policy(4));
+	R("nosuidcoredump = -2", cr_policy(-2));
+	made = mkdir("/var/crash", 0770) == 0;
+
+	for (i = 0; i <= 3; i++) {
+		if (cr_policy(i) == -1)
+			printf("nosuidcoredump = %d: -1 %s\n", i, ename(errno));
+		snprintf(what, sizeof(what), "setuid, policy %d", i);
+		cr_child(what, cr_setuid);
+		cr_stat(CR_NAME);
+		cr_stat("/var/crash/" CR_NAME);
+		if (i == 2 && cr_read("/var/crash/" CR_NAME))
+			cr_notes(0);
+		unlink(CR_NAME);
+		unlink("/var/crash/" CR_NAME);
+	}
+	/* policy 3 with the program's directory */
+	if (mkdir("/var/crash/difftest", 0700) == -1)
+		printf("/var/crash/difftest: -1 %s\n", ename(errno));
+	cr_child("setuid, policy 3, its directory", cr_setuid);
+	cr_bypid("/var/crash/difftest");
+	rmdir("/var/crash/difftest");
+
+	/* policy 0: root's own go where it stands */
+	cr_policy(0);
+	cr_child("root by the effective id, policy 0", cr_seteuid);
+	cr_stat(CR_NAME);
+	unlink(CR_NAME);
+	cr_child("root with another saved id, policy 0", cr_setsvuid);
+	cr_stat(CR_NAME);
+	unlink(CR_NAME);
+
+	cr_policy(old);
+	if (made)
+		rmdir("/var/crash");
+	R("nosuidcoredump after", cr_policy(-1));
+}
+
+static void
+t_core(void)
+{
+	char *shared, *big;
+
+	section("core");
+	umask(022);
+	/* so that only the policy keeps another user from a core */
+	if (chmod(".", 0777) == -1)
+		printf("chmod: -1 %s\n", ename(errno));
+	cr = mmap(NULL, CR_PAGE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED,
+	    -1, 0);
+	if (cr == MAP_FAILED) {
+		printf("mmap: -1 %s\n", ename(errno));
+		return;
+	}
+	cr_file("file", 2);
+	cr_file("short", 1);
+	/* the parent keeps it, so the child's memory there is both's */
+	shared = cr_anon(4, 0);
+	cr_mark(shared, 0);
+	cr_mark(shared, 2);
+	cr_range(CR_FORK, "the parent's too", shared, 4);
+
+	cr_child("segv", cr_segv);
+	cr_stat(CR_NAME);
+	if (cr_read(CR_NAME)) {
+		cr_header();
+		cr_notes(0);
+		cr_segments();
+	}
+#ifdef __aarch64__
+	/* over the last one, which was longer or shorter */
+	cr_child("threads", cr_threads);
+	if (cr_read(CR_NAME))
+		cr_notes(1);
+#endif
+	unlink(CR_NAME);
+
+	cr_child("no limit left", cr_nolimit);
+	cr_stat(CR_NAME);
+	cr_child("pledged", cr_pledged);
+	cr_stat(CR_NAME);
+	unlink(CR_NAME);
+	cr_child("unveiled", cr_unveiled);
+	cr_stat(CR_NAME);
+	unlink(CR_NAME);
+
+	cr_put("mine", "mine", 0600);
+	if (symlink("mine", CR_NAME) == -1)
+		printf("symlink: -1 %s\n", ename(errno));
+	cr_occupied("over a symbolic link", 1);
+	if (link("mine", CR_NAME) == -1)
+		printf("link: -1 %s\n", ename(errno));
+	cr_occupied("over a second name", 1);
+	if (mkdir(CR_NAME, 0700) == -1)
+		printf("mkdir: -1 %s\n", ename(errno));
+	cr_occupied("over a directory", 0);
+	cr_put(CR_NAME, "theirs", 0644);
+	cr_occupied("over a file others may read", 0);
+	cr_put(CR_NAME, "theirs", 0600);
+	if (chown(CR_NAME, 32767, 0) == -1)
+		printf("chown: -1 %s\n", ename(errno));
+	cr_occupied("over another user's", 0);
+	/* longer than any of these cores */
+	big = repeat('x', 1024);
+	cr_put(CR_NAME, big, 0600);
+	free(big);
+	if (truncate(CR_NAME, 64 << 20) == -1)
+		printf("truncate: -1 %s\n", ename(errno));
+	cr_child("over an older core", abort);
+	cr_stat(CR_NAME);
+	cr_read(CR_NAME);
+	unlink(CR_NAME);
+
+	cr_setid();
+	unlink("mine");
+	unlink("file");
+	unlink("short");
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -4123,6 +4973,7 @@ static const struct {
 	{ "pledgedev", t_pledgedev },
 	{ "execlim", t_execlim },
 	{ "unveil", t_unveil },
+	{ "core", t_core },
 };
 
 /*
@@ -4182,7 +5033,7 @@ main(int argc, char *argv[])
 	struct rlimit nocore = { 0, 0 };
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	/* The children killed by signals must not dump core: core dumps are a step of their own. */
+	/* The children killed by signals must not dump core, except in the section of the core dumps. */
 	if (setrlimit(RLIMIT_CORE, &nocore) == -1)
 		printf("setrlimit RLIMIT_CORE: -1 %s\n", ename(errno));
 	if (argc < 2)

@@ -5448,7 +5448,11 @@ mod tests {
             }
             assert_eq!(alike(DIOCGETSTATES, &mut ps, p), Ok(()));
             let there = ps[0].ps_len;
-            assert!(there <= room && ps[1].ps_len == there, "{there} {room}");
+            assert!(
+                there <= room && ps[1].ps_len == there,
+                "{there} {} {room}",
+                ps[1].ps_len
+            );
             let one = |i| {
                 let mut got = [0, 1].map(|copy| get::<PfsyncState>(copy, i));
                 let ages = got.map(|s| [s.creation, s.expire].map(u32::from_be));
@@ -5552,6 +5556,10 @@ mod tests {
             pf_purge_expired_states(1 << 20, 1 << 20);
             while purge::pf_purge_expired_states::<G>(1 << 20, 64) == 64 {}
         };
+
+        // Neither copy has a state of an earlier test.
+        bury();
+        assert!(states(p).is_empty());
 
         // How often each difference was met, and each kind of ioctl answered.
         let mut met = [0; 6];
