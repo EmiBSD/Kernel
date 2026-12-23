@@ -1883,8 +1883,10 @@ pub(crate) mod testrules {
     use crate::net::pf::src_node::pf_purge_expired_src_nodes;
     use crate::net::pf::state::pf_test_reset;
     use crate::net::pf::tag::pf_tag_test_setup;
+    use crate::netinet::in_pcb::testinet;
     use crate::netinet::ip_input::ip_send_test_take;
     use crate::netinet::tcp_subr::testtcp;
+    use crate::netinet::udp_usrreq::udp_init;
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use crate::time::clock::ticks;
     use crate::time::tc::TIME_UPTIME;
@@ -1918,6 +1920,8 @@ pub(crate) mod testrules {
         pub(crate) fn new() -> Self {
             let turn = testtable::setup();
             let (net, _) = testtcp::setup();
+            // `user` looks for the packet's socket in the UDP tables too.
+            udp_init::<testinet::G>();
             let tags = pf_tag_test_setup();
             pf_test_reset();
             teststate::none();
