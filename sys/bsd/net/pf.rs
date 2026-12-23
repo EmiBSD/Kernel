@@ -84,7 +84,7 @@
 //!   interface's queues by it (`docs/OPENBSD_BUGS.md` 658).
 //! - `pf_state_insert` hands back the stack key that the state has. The C hands back the one it
 //!   was given, which `pf_state_key_attach` freed if the table had an equal one, and
-//!   `pf_test_rule` translates the packet by it (`docs/OPENBSD_BUGS.md` 943).
+//!   `pf_test_rule` reads its addresses, ports and family (`docs/OPENBSD_BUGS.md` 943).
 //! - `pf_test`'s `struct mbuf **m0` is `&mut Option<&'static Mbuf>`, as `ip_input_if` passes
 //!   its packet; the action is returned as `u8` (`PF_PASS`, `PF_DROP`, ...).
 //! - The `STATE_INC_COUNTERS`, `BOUND_IFACE` and `REASON_SET` macros are functions.
