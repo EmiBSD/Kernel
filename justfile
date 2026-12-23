@@ -1078,6 +1078,11 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # it any more leaves FIN_WAIT_2 during the settle.
 # Both set keepinittime to 5 s, so that a connect whose SYNs were lost to a reload gives up
 # and its load goes on to the next connection instead of waiting out the backoff.
+# Why they are lost so often is inferred from the times, not proven: between the table's
+# replacement and the reload of s.pf, 1 to 2 s of a turn of 5 to 6 s, the peer may start no new
+# connection (one with a state goes on, as the pings do), and a SYN is sent again after about
+# 6, 12 and 24 s, near a multiple of the turn, so it meets the same step again. Both print at
+# the end their packets blocked on vio1.
 # For a red run to say why, VM A prints after the churn a line per run of each load, the send
 # queues of its tcpbench connections every 5 s, and each churn step's start and time.
 # A run still going 200 s after its churn began prints ps(1). `kernel=<ELF>` (or the path
@@ -1193,6 +1198,7 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'pfctl -sq -v | grep -A1 \"^queue sq \" | grep -Eq \"pkts: *[1-9]\" && echo q-used-$((4+6))\\n' " + \
     "--a-send-after '# ' --a-send '[ $(ipsecctl -sa | grep -c \"spi 0x0000100[12] \") -eq 2 ] && echo sa-back-$((1+1))\\n' " + \
     "--a-send-after '# ' --a-send 'echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997\\n' " + \
+    "--a-send-after '# ' --a-send 'pfctl -vsI -i vio1 | grep In4/Block\\n' " + \
     "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g 2\\n' " + \
     "--a-send-after '# ' --a-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
@@ -1276,6 +1282,7 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'Y(){ i=0; while X $s $n -$r && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done; }\\n' " + \
     "--b-send-after '# ' --b-send ': >/tmp/q; kill $s $n; kill -TERM -$r; echo jobs $s $n $r; P\\n' " + \
     "--b-send-after '# ' --b-send 'Y; if X $s $n -$r; then echo jobs-LE\"\"FT; P; else wait; echo jobs-done-$((1+2)); fi\\n' " + \
+    "--b-send-after '# ' --b-send 'pfctl -vsI -i vio1 | grep In4/Block\\n' " + \
     "--b-send-after '# ' --b-send 'F >/dev/null 2>&1; g 2\\n' " + \
     "--b-send-after '# ' --b-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
