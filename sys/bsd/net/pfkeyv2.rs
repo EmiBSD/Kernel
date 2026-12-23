@@ -4964,7 +4964,9 @@ mod tests {
                         met(783);
                     }
                     if end.len() == size_of::<SadbMsg>() {
-                        assert!(told.len() == 1 && socks[i].is_empty());
+                        // Before it, a promiscuous reader's copy of its own request alone.
+                        assert_eq!(told[..told.len() - 1], socks[i][..]);
+                        assert!(socks[i].len() <= 1);
                         for (j, (b, k)) in socks.iter_mut().zip(&k.1).enumerate() {
                             if k.len() == b.len() {
                                 assert_ne!(j, i);
@@ -5309,11 +5311,11 @@ mod tests {
         /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the
         /// SPI is drawn at random, when two SAs would have one name ([`makes_a_twin`]), or when
         /// the C's bug is mended here (OPENBSD_BUGS rows 583, a lifetime that stops the
-        /// kernel, 631, a tag's name without its end, and 784, an SA given an interface while it is on the tables, which damages
-        /// this side's; the flows that row 791 is about have a test of their own,
-        /// [`two_flows_of_one_address`], and no generated message makes one; those of
-        /// [`mended`] have theirs too, and [`the_same_answers_to_generated_messages`] counts the
-        /// ones it leaves out).
+        /// kernel, 631, a tag's name without its end, and 784, an SA given an interface while it
+        /// is on the tables, which damages this side's; the flows that row 791 is about have a
+        /// test of their own, [`two_flows_of_one_address`], and no generated message makes one;
+        /// those of [`mended`] have theirs too, and
+        /// [`the_same_answers_to_generated_messages`] counts the ones it leaves out).
         fn comparable(i: usize, m: &[u8]) -> bool {
             let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
                 return true;
@@ -5953,6 +5955,9 @@ mod tests {
                 };
                 let to = |a: u8| testmsg::pod_bytes(&sin([10, 0, 0, a]));
                 let mut b = Builder::new(ty, IPIP, PID).ext(SADB_EXT_SA, &sa, &[]);
+                if ty == SADB_UPDATE {
+                    b = b.ext(SADB_EXT_ADDRESS_SRC, &SadbAddress::default(), &to(9));
+                }
                 b = b.ext(SADB_EXT_ADDRESS_DST, &SadbAddress::default(), &to(dst));
                 if let Some(a) = proxy {
                     b = b.ext(SADB_EXT_ADDRESS_PROXY, &SadbAddress::default(), &to(a));
@@ -6432,8 +6437,9 @@ mod tests {
                 let mut r = Rng(seed);
                 let (mut answered, mut refused, mut n) = (0, 0, 0);
                 let mut done = [0; SADB_MAX as usize + 1];
+                let mut new_ah = 0;
                 let mut left = std::collections::BTreeMap::new();
-                while n < 6_000 {
+                while n < 9_000 {
                     let m = match r.below(10) {
                         0 => handled(&mut r),
                         1 | 2 => testmsg::message(&mut r, PID),
@@ -6456,6 +6462,7 @@ mod tests {
                     }
                     if o.0.is_ok() && !o.1[i].iter().any(|a| a[1] == m[1] && a[2] != 0) {
                         done[usize::from(m[1])] += 1;
+                        new_ah += u32::from(m[1] == SADB_ADD && m[3] == SADB_SATYPE_AH);
                     }
                 }
                 assert!(
@@ -6478,6 +6485,7 @@ mod tests {
                 ] {
                     assert!(done[usize::from(ty)] >= 40, "type {ty}: {done:?}");
                 }
+                assert!(new_ah >= 10, "{new_ah} new SAs of AH");
                 // Each mended bug of the flows was met, and only those were left out for one; so
                 // was each of the answers'.
                 assert!(left.keys().eq(&MENDED), "{left:?}");
