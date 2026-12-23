@@ -121,9 +121,11 @@
 //! - An SA with a replay window and without ESN sends 2^32 - 1 packets and no more, as in ESP:
 //!   the next one is refused and counted (`ahs_wrap`). The C goes on from 0, which the peer's
 //!   window drops (row 758, decision 67).
-//! - Kept as the C has them, each visible: AH counts 8 bytes more than the payload of a received
-//!   packet (row 821); and it does not pad its header to 64 bits over IPv6, which the
-//!   authenticators of SHA2 need there (row 822).
+//! - A received packet counts the bytes of its payload, as one that is sent does. The C takes
+//!   `ah_hl` words off for AH, two short of its length, and counts 8 bytes more (row 821,
+//!   decision 68).
+//! - Kept as the C has it, and visible to a peer: AH does not pad its header to 64 bits over
+//!   IPv6, which the authenticators of SHA2 need there (row 822, decision 68).
 //! - The length of an IPv4 option is checked against the header before the option is read or
 //!   zeroed. The C (`ip_ah.c:297-322`) zeroes it, and takes the last address of a source
 //!   route from it, before the check that then drops the packet (`docs/OPENBSD_BUGS.md` row
@@ -611,8 +613,9 @@ fn ah_input(
         return drop_input(AhstatCounters::AhsBadauth);
     }
 
-    // Update the counters: what the C counts, 8 bytes more than the payload.
-    let bytes = u64::from((len - skip - 4 * i32::from(hl[0])).unsigned_abs());
+    // Update the counters: the payload's bytes, as the output counts them. The header and the
+    // authenticator are inside the packet, checked above.
+    let bytes = u64::from((len - skip - AH_HLEN - alen).unsigned_abs());
     tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     ahstat_add(AhstatCounters::AhsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes).ok()?;
@@ -1287,7 +1290,7 @@ mod tests {
         use crate::crypto::cryptodev::{CRYPTO_ALGORITHM_MAX, CRYPTO_SHA1_HMAC};
         use crate::net::mbuf::tests::pattern;
         use crate::netinet::ip_esp::testxform::{
-            chain, counted, enc_tapped, net, setup, shared, su6,
+            Slow, chain, counted, enc_tapped, net, setup, shared, su6,
         };
         use crate::netinet::ip_ipsp::testipsec::{expired, keys_dropped, put, sa, su};
         use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_init};
@@ -1663,9 +1666,17 @@ mod tests {
                             let m = m.unwrap_or_else(|| panic!("{what}: {moved:?}"));
                             assert!(contents(&m) == s.delivered(&arrived, payload), "{what}");
                             assert_eq!(m.m_pkthdr().len.get() as usize, s.skip() + len);
-                            // Row 821 of `docs/OPENBSD_BUGS.md`.
-                            assert_eq!(moved, [(IBYTES, len as u64 + 8)], "{what}");
+                            // The payload alone (row 821 of `docs/OPENBSD_BUGS.md`), here and
+                            // in the SA, whose two ends agree.
+                            let mut want = vec![(IBYTES, len as u64)];
+                            want.retain(|(_, n)| *n != 0);
+                            assert_eq!(moved, want, "{what}");
+                            let bytes = |t: &Tdb| t.tdb_cur_bytes.load(Ordering::Relaxed);
+                            assert_eq!(bytes(&rx), bytes(&tx), "{what}");
+                            assert_eq!(bytes(&rx), rx.counter(TdbCounters::TdbIbytes));
                         }
+                        let sum = 1 + 13 + 64 + 700;
+                        assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), sum);
                         assert_eq!(tx.lock().tdb_rpl, base + 6);
                         assert_eq!(rx.lock().tdb_rpl, base + 5);
                     }
@@ -1806,12 +1817,12 @@ mod tests {
                 // The packet itself, once.
                 assert!(receive(&rx, s, chain(&[&arrived])).is_some());
                 assert_eq!(rx.lock().tdb_rpl, 1);
-                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 17);
-                assert_eq!(rx.counter(TdbCounters::TdbIbytes), 17);
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 9);
+                assert_eq!(rx.counter(TdbCounters::TdbIbytes), 9);
                 let m = chain(&[&arrived]);
                 let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
                 assert!(got.is_none() && moved == [(REPLAY, 1)]);
-                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 17);
+                assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), 9);
             }
             all_back();
         }
@@ -1875,6 +1886,29 @@ mod tests {
 
         /// Without a window (`tdb_wnd` 0) every packet that verifies is taken, however old, and
         /// the extended numbers count for nothing.
+        /// Two CPUs with a copy each of one packet: both find its number free, and it is good on
+        /// both. One takes it; the window is asked again once the authenticator is known.
+        #[test]
+        fn a_number_taken_while_a_packet_is_verified_is_not_taken_again() {
+            let _t = setup();
+            let slow = Slow::attach();
+            for s in &shapes() {
+                for copy in [false, true] {
+                    let (tx, rx) = (ah(SHA256, s, false), ah(SHA256, s, false));
+                    let m = send(&tx, s, chain(&[&s.packet(&pattern(40))])).expect("sent");
+                    let m = chain(&[&s.arrived(&contents(&m))]);
+                    if copy {
+                        slow.beside_a_copy(&rx);
+                    }
+                    let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
+                    assert_eq!(got.is_some(), !copy, "{}: {moved:?}", s.name);
+                    assert_eq!(moved.contains(&(REPLAY, 1)), copy, "{}: {moved:?}", s.name);
+                    assert_eq!(rx.lock().tdb_rpl, 1);
+                }
+            }
+            all_back();
+        }
+
         #[test]
         fn an_sa_without_a_window_takes_a_packet_twice() {
             let _t = setup();
@@ -1914,9 +1948,9 @@ mod tests {
             };
             expired();
 
-            // 60 bytes of payload count as 68 (row 821): soft at the first, hard at the second.
+            // 60 bytes of payload count as 60 (row 821): soft at the first, hard at the second.
             let clear = s.packet(&pattern(60));
-            let (tx, rx) = (ah(SHA1, s, false), limited(61, 130));
+            let (tx, rx) = (ah(SHA1, s, false), limited(60, 120));
             let arrived: Vec<Vec<u8>> = (0..2)
                 .map(|_| s.arrived(&contents(&send(&tx, s, chain(&[&clear])).expect("sent"))))
                 .collect();
@@ -1931,7 +1965,7 @@ mod tests {
             assert!(!rx.has_flags(TDBF_DELETED));
             let m = chain(&[&arrived[1]]);
             let (got, moved) = counted(&AHCOUNTERS, || receive(&rx, s, m));
-            assert!(got.is_none() && moved == [(IBYTES, 68)]);
+            assert!(got.is_none() && moved == [(IBYTES, 60)]);
             assert_eq!(expired(), [(SPI, SADB_EXT_LIFETIME_HARD)]);
             assert!(rx.has_flags(TDBF_DELETED));
 
@@ -2040,6 +2074,8 @@ mod tests {
                     // The headers in two mbufs.
                     (1400, s.skip() - 2, false),
                     (1400, 0, true),
+                    // The headers in an mbuf of their own, before the shared cluster.
+                    (1400, s.skip(), true),
                 ] {
                     let payload = pattern(len);
                     let clear = s.packet(&payload);
@@ -2052,6 +2088,12 @@ mod tests {
                         fed();
                         if let Some(other) = other {
                             assert!(contents(&other) == clear);
+                            // The rest of the sender may write in the packet: it is its own.
+                            let mut next = got.as_deref().ok();
+                            while let Some(m) = next {
+                                assert!(!m.is_readonly());
+                                next = m.m_next().get();
+                            }
                         }
                         let e = match got {
                             Ok(m) => {
