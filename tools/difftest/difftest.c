@@ -4109,8 +4109,8 @@ t_pfkey2(void)
  * `difftest syscalls pfkeyflows` (N8.0b2), apart from `pfkey2` so that a
  * difference in one does not hide the other: ADDFLOW and DELFLOW with two
  * flows of one network address, the longer mask first, then the shorter one
- * again and its deletion (the exact-match question of BRIEF-N8.6d's NEXT-3;
- * real OpenBSD decides), and the SPD and SADB sysctl dumps one byte short,
+ * again and its deletion (whether DELFLOW matches the mask exactly; real
+ * OpenBSD decides), and the SPD and SADB sysctl dumps one byte short,
  * with one SA and one flow to dump.
  */
 static void
@@ -4204,8 +4204,10 @@ pfkey_sa(int argc, char *argv[])
 	pk_addr(SADB_EXT_ADDRESS_SRC, argv[2]);
 	pk_addr(SADB_EXT_ADDRESS_DST, argv[3]);
 	if (pk_hexkey(SADB_EXT_KEY_AUTH, argv[6]) == -1 ||
-	    pk_hexkey(SADB_EXT_KEY_ENCRYPT, argv[7]) == -1)
+	    pk_hexkey(SADB_EXT_KEY_ENCRYPT, argv[7]) == -1) {
+		printf("pfkey-sa: cannot read the keys\n");
 		return 1;
+	}
 	if (argc == 9) {
 		len = strlen(argv[8]) + 1;
 		tag = pk_add(sizeof(*tag) + len);

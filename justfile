@@ -983,7 +983,7 @@ pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; i
     "--a-send-after '# ' --a-send 'c 7051; c 7051; c 7053; c 7053; c 7054; c 7054\\n' " + \
     "--a-send-after '# ' --a-send 'sleep 15 | nc 192.168.77.2 7052 & sleep 2; c 7052; sleep 1; c 7052\\n' " + \
     "--a-send-after '# ' --a-send 'nc -z -w 2 192.168.77.2 7055; echo st1-$?; nc -z -w 2 192.168.77.2 7055; echo st2-$?\\n' " + \
-    "--a-send-after '# ' --a-send 'pfctl -ss; echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997\\n'"
+    "--a-send-after '# ' --a-send 'pfctl -ss; echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997; echo a-end-$((6+6))\\n'"
 pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; ifconfig vio1 inet6 fd00:79::2 prefixlen 64\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.88.0.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'for h in 2 3 4; do ifconfig lo1 inet 10.88.0.$h/32 alias; done\\n' " + \
@@ -994,9 +994,9 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'echo \"set skip on lo\" >>/tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass\" >>/tmp/c.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass in log on vio1 proto tcp to port 7075\" >>/tmp/c.pf\\n' " + \
-    "--b-send-after '# ' --b-send 'tcpdump -n -l -v -c 2 -i pflog0 tcp and port 7075 >/tmp/pl 2>&1 & t=$!\\n' " + \
-    "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; pfctl -e -f /tmp/c.pf; echo ready | nc -N -l 7998 >/dev/null & wait $l\\n' " + \
-    "--b-send-after '# ' --b-send 'cat /tmp/ck; cat /tmp/pl; kill $t 2>/dev/null; pfctl -si -v | grep -i -A3 syncook; pfctl -si -v | grep -q \"syncookies validated  *[1-9]\" && echo cookie-ok-$((6+3))\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -l -v -c 1 -i pflog0 tcp and port 7075 >/tmp/pl 2>&1 & t=$!\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7075 >/tmp/ck </dev/null & l=$!; sleep 2; pfctl -e -f /tmp/c.pf; while :; do echo ready | nc -N -l 7998 >/dev/null 2>&1; sleep 1; done & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'sleep 2; kill $t 2>/dev/null; wait $t; cat /tmp/ck; cat /tmp/pl; pfctl -si -v | grep -i -A3 syncook; pfctl -si -v | grep -q \"syncookies validated  *[1-9]\" && echo cookie-ok-$((6+3))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"set syncookies never\" >/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"table <bad> persist\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"state limiter \\\"t\\\" id 1 limit 1\" >>/tmp/b.pf\\n' " + \
@@ -1020,9 +1020,9 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/b.pf; pfctl -sr\\n' " + \
     "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
-    "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; echo ready | nc -N -l 7999 >/dev/null & wait $l\\n' " + \
+    "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null & l=$!; sleep 2; while :; do echo ready | nc -N -l 7999 >/dev/null 2>&1; sleep 1; done & wait $l\\n' " + \
     "--b-send-after '# ' --b-send 'cat /tmp/done; cat /tmp/rt; pfctl -s Sources\\n' " + \
-    "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss\\n'"
+    "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss; echo b-end-$((5+5))\\n'"
 pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
     "--a-expect 'duplicates' --a-expect ' 1  10.90.0.1' " + \
     "--a-expect 'bytes from 64:ff9b::a00:202' --a-expect 'opts-blocked-6' " + \
@@ -1031,7 +1031,8 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
     "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
     "--a-expect 'st1-0' --a-expect 'st2-0' " + \
     "--b-expect 'sync-cookie-2' --b-expect 'cookie-ok-9' " + \
-    "--b-expect '192.168.77.1 rdr-to 10.90.0.' --b-expect '192.168.77.1' --b-expect 'a-done-8'"
+    "--b-expect '192.168.77.1 rdr-to 10.90.0.' --b-expect '   192.168.77.1' --b-expect 'a-done-8' " + \
+    "--a-expect 'a-end-12' --b-expect 'b-end-10' --b-expect '192.168.77.2.7075: S'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
 # VMs of `smoke-link`. Both bring up pfsync0 on vio1 (the 224.0.0.240 group, IPPROTO_PFSYNC);
@@ -1097,14 +1098,19 @@ tdbsync_b := "--b-send-after '# ' --b-send 'v(){ until case $(ipsecctl -sa -v) i
     "--b-expect 'esp tunnel from 192.168.77.1 to 192.168.77.9 spi 0x00001003 auth hmac-sha2-256 enc aes' " + \
     "--b-expect 'tdb-synced-18'"
 
-# N8.0b2: NetFlow version 5. After the TDB steps A sets pflow0 to version 5 and, ten times,
-# pings B and clears its states (each clear exports the flows); B captures one datagram to
-# port 9995 whose version word is 5 (`v5-seen-12`; `-T cnfp` prints it).
+# N8.0b2: NetFlow version 5. After the TDB steps A sets pflow0 to version 5 and pings B and
+# clears its states (each clear exports the flows) until B says, on port 7996, that it has
+# one (at most 90 times); B captures one datagram to port 9995 whose version word is 5
+# (`v5-seen-12`; `-T cnfp` prints it).
 pflow5_a := "--a-send-after '# ' --a-send 'ifconfig pflow0 pflowproto 5; ifconfig pflow0\\n' " + \
-    "--a-send-after '# ' --a-send 'i=0; while [ $i -lt 10 ]; do ping -c 1 192.168.77.2; pfctl -F states; sleep 2; i=$((i+1)); done\\n' " + \
-    "--a-expect 'version: 5'"
+    "--a-send-after '# ' --a-send 'nc -l 7996 >/tmp/v </dev/null &\\n' " + \
+    "--a-send-after '# ' --a-send 'e(){ ping -c 1 192.168.77.2; pfctl -F states; sleep 2; }\\n' " + \
+    "--a-send-after '# ' --a-send 'i=0; until grep -q got /tmp/v || [ $i -ge 90 ]; do e; i=$((i+1)); done\\n' " + \
+    "--a-send-after '# ' --a-send 'echo a-loop-$((5+5))\\n' " + \
+    "--a-expect 'version: 5' --a-expect 'a-loop-10'"
 pflow5_b := "--b-send-after '# ' --b-send 'f=\"udp dst port 9995 and udp[8:2]=5\"\\n' " + \
-    "--b-send-after '# ' --b-send 'tcpdump -n -l -T cnfp -c 1 -i vio1 $f; echo v5-seen-$((7+5))\\n' " + \
+    "--b-send-after '# ' --b-send 'tcpdump -n -l -T cnfp -c 1 -i vio1 $f && echo v5-seen-$((7+5))\\n' " + \
+    "--b-send-after '# ' --b-send 'echo got | nc -N -w 5 192.168.77.1 7996\\n' " + \
     "--b-expect 'v5-seen-12'"
 
 # N8.5i: pfsync(4)'s sync interface destroyed while pfsync0 runs. Last on B, once it has all it
@@ -1196,7 +1202,7 @@ esp3_a := "--a-send-after '# ' --a-send 'ifconfig lo4 create; ifconfig lo4 inet 
     "--a-send-after '# ' --a-send 'cat pl3; grep -q \"on enc0\" pl3 && echo enclog-$((6+6))\\n' " + \
     "--a-send-after '# ' --a-send 'ipsecctl -sa -v | grep -c \"replay 64\"; ipsecctl -sa -v | grep -q \"replay 64\" && echo replay-$((8*8))\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -sq -v | grep -A1 \"^queue ipq\" >qq; grep -Eq \"pkts: *[1-9]\" qq && echo ipq-$((3*3))\\n' " + \
-    "--a-send-after '# ' --a-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay\\n'"
+    "--a-send-after '# ' --a-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay; echo esp-end-$((2*9))\\n'"
 esp3_b := "--b-send-after '# ' --b-send 'ifconfig lo4 create; ifconfig lo4 inet 10.81.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo5 create; ifconfig lo5 inet 10.82.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.22/32 alias; ifconfig pflog0 create; ifconfig pflog0 up\\n' " + \
@@ -1222,11 +1228,11 @@ esp3_b := "--b-send-after '# ' --b-send 'ifconfig lo4 create; ifconfig lo4 inet 
     "--b-send-after '# ' --b-send 'cat pl3; grep -q \"on enc0\" pl3 && echo enclog-$((6+6))\\n' " + \
     "--b-send-after '# ' --b-send 'ipsecctl -sa -v | grep -c \"replay 64\"; ipsecctl -sa -v | grep -q \"replay 64\" && echo replay-$((8*8))\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -sq -v | grep -A1 \"^queue ipq\" >qq; grep -Eq \"pkts: *[1-9]\" qq && echo ipq-$((3*3))\\n' " + \
-    "--b-send-after '# ' --b-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay\\n'"
+    "--b-send-after '# ' --b-send 'pfctl -vsr | grep -A3 tagged; netstat -s -p esp | grep -i replay; echo esp-end-$((2*9))\\n'"
 esp3_expect := "--a-expect 'bytes from 10.81.2.1' --a-expect 'bytes from 10.82.2.1' " + \
     "--b-expect 'bytes from 10.81.1.1' --b-expect 'bytes from 10.82.1.1' " + \
     "--both-expect 'pfkey-sa 0x1007: 0' --both-expect 'pfkey-sa 0x1008: 0' " + \
-    "--both-expect 'replay-64' --both-expect 'enclog-12' --both-expect 'ipq-9'"
+    "--both-expect 'replay-64' --both-expect 'enclog-12' --both-expect 'ipq-9' --both-expect 'esp-end-18'"
 
 # The marker steps of `esp2_*`, the same on both VMs.
 esp2_count := "--send-after '# ' --send 'netstat -s -p esp >/tmp/es; grep UDP /tmp/es\\n' " + \
@@ -1527,8 +1533,9 @@ tcpdump_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 u
     "--b-send-after '# ' --b-send 'echo pflog-done-$((5+5))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass out log (user) proto tcp to port 7003\" >/tmp/u; pfctl -f /tmp/u\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -e -v -l -ttt -i pflog0 -c 1 >/tmp/u2 2>/dev/null & t=$!; sleep 2\\n' " + \
-    "--b-send-after '# ' --b-send 'nc -z -w 1 192.168.77.1 7003; sleep 2; kill $t 2>/dev/null; wait $t; cat /tmp/u2\\n'"
-tcpdump_expect := "--b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10' --b-expect 'out on vio1: [uid 0, pid '"
+    "--b-send-after '# ' --b-send 'j=0; while [ $j -lt 5 ]; do nc -z -w 1 192.168.77.1 7003; sleep 1; j=$((j+1)); done\\n' " + \
+    "--b-send-after '# ' --b-send 'kill $t 2>/dev/null; wait $t; cat /tmp/u2\\n'"
+tcpdump_expect := "--a-expect 'syn-done-8' --b-expect '192.168.77.2.7001: S ' --b-expect 'block in on vio1: 192.168.77.1.' --b-expect 'pflog-done-10' --b-expect 'out on vio1: [uid 0, pid '"
 
 # N7.8d: vlan(4) and svlan(4) between the two VMs of `smoke-link`. Each VM brings vio1 up and
 # makes two interfaces on it, vlan0 (802.1Q tag 5, 192.168.78.0/24) and svlan0 (802.1ad tag 6,
