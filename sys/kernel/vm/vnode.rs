@@ -1876,6 +1876,7 @@ mod tests {
         let uobj = uvn_attach(vp, PROT_READ | PROT_WRITE).expect("attached");
         // Pages 1 and 2 are written together, and the host maps no window: their frames follow
         // each other. The allocator hands frames out in one direction, which 0 and 3 tell.
+        super::super::pager::tests::seed_segments();
         let ends = resident(&uobj, &[0, 3]);
         let up = ends[0].phys_addr() < ends[1].phys_addr();
         let _ = resident(&uobj, if up { &[1, 2] } else { &[2, 1] });
