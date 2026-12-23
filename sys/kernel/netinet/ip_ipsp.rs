@@ -4035,11 +4035,24 @@ mod tests {
     #[test]
     fn ddb_finds_an_sa_on_the_tables_and_follows_no_address() {
         let _t = setup();
-        let show = |at: Option<usize>, full: bool| {
+        let once = |at: Option<usize>, full: bool| {
             let mut s = String::new();
             db_show_tdb(at, full, &mut s).unwrap();
             s
         };
+        // The net lock is the process's: a test beside this one may have it for a moment, and
+        // ddb then says so. Asked again until it is free, for a minute at most.
+        let free = |ask: &dyn Fn() -> String| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let s = ask();
+                if s != "net lock held\n" || std::time::Instant::now() > end {
+                    return s;
+                }
+                std::thread::yield_now();
+            }
+        };
+        let show = |at: Option<usize>, full: bool| free(&|| once(at, full));
         assert_eq!(show(None, false), "");
         let sas = net(|net| [0xa1, 0xa2].map(|spi| put(net, spi, A, B, IPPROTO_ESP)));
         let at = |t: &Tdb| core::ptr::from_ref(t).addr();
@@ -4061,10 +4074,13 @@ mod tests {
         }
 
         // A lock that somebody has is said, not waited for, and one that was had is let go.
-        net(|_| assert_eq!(show(None, false), "net lock held\n"));
-        let g = TDB_SADB.lock();
-        assert_eq!(show(None, false), "tdb hash table locked\n");
-        drop(g);
+        net(|_| assert_eq!(once(None, false), "net lock held\n"));
+        // The table's lock is let go between two tries: who has the net lock may want it.
+        let locked = free(&|| {
+            let _g = TDB_SADB.lock();
+            once(None, false)
+        });
+        assert_eq!(locked, "tdb hash table locked\n");
         net(|net| sas.iter().for_each(|t| tdb_delete(net, t)));
         assert_eq!(show(Some(at(&sas[0])), false), "not found\n");
         assert_eq!(show(None, false), "");

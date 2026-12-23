@@ -1105,6 +1105,9 @@ pub(crate) mod testxform {
 
     /// Empty tables of SAs and of enc(4) interfaces, and a software driver without sessions.
     pub(crate) fn setup() -> Turn {
+        // Before the others: it takes the clock's lock, which ND's fixture holds as it waits
+        // for the memory's.
+        testipsec::clock();
         let wheel = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
