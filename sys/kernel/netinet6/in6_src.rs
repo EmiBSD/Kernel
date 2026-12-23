@@ -537,9 +537,14 @@ mod tests {
         assert_eq!((sa.sin6_addr, sa.sin6_scope_id), (a6("fe80::9"), idx));
         in6_recoverscope(&mut sa, &a6("2001:db8::1"));
         assert_eq!((sa.sin6_addr, sa.sin6_scope_id), (a6("2001:db8::1"), 0));
-        let mut a = zoned(a6("ff02::1"), idx);
-        in6_clearscope(&mut a);
-        assert_eq!(a, a6("ff02::1"));
+        for scoped in ["fe80::1", "ff01::1", "ff02::1"] {
+            let mut a = zoned(a6(scoped), idx);
+            in6_clearscope(&mut a);
+            assert_eq!(a, a6(scoped));
+        }
+        let mut global = a6("2001:5::1");
+        in6_clearscope(&mut global);
+        assert_eq!(global, a6("2001:5::1"), "no scope in it");
     }
 
     #[test]
@@ -547,6 +552,7 @@ mod tests {
         let _g = setup();
         let (if1, _) = iface(b"tss0", [0x52, 0x54, 0, 0, 7, 1]);
         let (if2, _) = iface(b"tss1", [0x52, 0x54, 0, 0, 7, 2]);
+        let (bare, _) = iface(b"tss2", [0x52, 0x54, 0, 0, 7, 3]);
         let (i1, i2) = (if1.if_index.get(), if2.if_index.get());
         let ll1 = test_ia6(if1, zoned(a6("fe80::1"), i1), 0);
         let ll2 = test_ia6(if2, zoned(a6("fe80::2"), i2), 0);
@@ -560,6 +566,11 @@ mod tests {
         assert_eq!(
             in6_selectsrc(&sin6("fe80::99", 4000), None, 0, net),
             Err(Errno::ENXIO)
+        );
+        // One of an interface that has no address.
+        assert_eq!(
+            in6_selectsrc(&sin6("fe80::99", bare.if_index.get()), None, 0, net),
+            Err(Errno::EADDRNOTAVAIL)
         );
         // A multicast destination: the multicast interface's address.
         let src = in6_selectsrc(&sin6("ff05::1", 0), Some(i2 as u16), 0, net).expect("src");

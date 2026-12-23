@@ -200,6 +200,9 @@
 //!   socket it made would be (`SS_PRIV`; the boot self-test configures an interface that
 //!   way, nfs_boot through a socket of its own, `socreate`; LZ's made it privileged
 //!   always): the C's `pru_control` follows the socket.
+//! - `p2p_input` and `p2p_bpf_mtap` are not here: in the C only gif(4), gre(4), tun(4), pppoe(4),
+//!   sec(4), rport(4), mpe(4), mpip(4) and umb(4) call them, and the tree has none of the nine.
+//!   A driver written for one answers `NetDriver::input` itself, as wg(4) does.
 //! - `SIOCSIFXFLAGS`'s wake on LAN with a driver that has no `if_wol` answers `ENOTSUP` (the
 //!   C calls the handle unchecked once `IFCAP_WOL` is set; LZ's).
 //! - `ifconf` copies an address's `sa_len` bytes cut at its storage (`hal::ds::link::SaWords`'s
@@ -233,8 +236,8 @@
 //!   `if_addgroup` and `if_delgroup`: a reader borrows the array it finds (pf's walks hold the
 //!   net lock *detached*, which no `Guarded` keyed to the net lock can serve, D-N6.3a-2), a
 //!   writer installs a new one once no reader is inside, and a group is freed with its last
-//!   reference (`MArc`). D-N6.3a-6's owned chains under a net-lock `Guarded` assumed `bsd`
-//!   never walks the lists; `bsd`'s pf_if.rs does (six walks). Cost against the C: one
+//!   reference (`MArc`). D-N6.3a-6's owned chains under a net-lock `Guarded` assumed that
+//!   pf never walks the lists, and it does (`pf_if.rs`). Cost against the C: one
 //!   compare-and-swap per walk (pf's `pfi_kif_match` per rule with an interface group, the
 //!   ioctls), an O(n) copy per membership change where the C links in O(1); its removal by
 //!   name O(n) as the C's search (N12's row).
@@ -2110,8 +2113,7 @@ pub fn if_output_tso(
 /// `p2p_rtrequest(ifp, req, rt)`: the default action when a local route is installed on a
 /// point-to-point interface: the route loses `RTF_LLINFO` when the address is the
 /// interface's and the routing domain's loopback has an address of its family. Under the
-/// net lock (`net`). The link layer of the point-to-point drivers (`bsd`'s gif, gre, tun, ...:
-/// their `NetDriver::rtrequest`, N6.3b2).
+/// net lock (`net`). The point-to-point drivers' `NetDriver::rtrequest` (wg(4)'s).
 pub fn p2p_rtrequest(ifp: &Ifnet, req: u8, rt: &crate::net::route::Rtentry, net: &NetHeld<'_>) {
     use sysdefs::net::route::{RTF_LLINFO, RTF_LOCAL, RTM_ADD};
 

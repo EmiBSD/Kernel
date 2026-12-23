@@ -684,8 +684,9 @@ impl<G: ProcGlue> Socket<G> {
     }
 
     /// `TAILQ_FIRST(&so->so_q)`: the first complete connection still on the listener's
-    /// queue, counted (`bsd`'s protocol tests look at it before an `accept`).
-    pub fn queued_first(&self) -> Option<SocketRef<G>> {
+    /// queue, counted: the protocols' tests look at it before an `accept`.
+    #[cfg(any(test, feature = "doubles"))]
+    pub(crate) fn queued_first(&self) -> Option<SocketRef<G>> {
         let g = self.cq.lock();
         self.q.first(&g).map(soref)
     }

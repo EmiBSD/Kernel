@@ -2744,6 +2744,31 @@ mod tests {
         msg
     }
 
+    /// A quote holds the returned header whole, by the length it says (five words at least), and
+    /// 8 bytes after it, or it is none.
+    #[test]
+    fn a_quote_whose_header_length_lies_is_refused() {
+        for (vhl, len, holds) in [
+            (0x45, 36, true),
+            (0x45, 35, false),
+            (0x46, 40, true),
+            (0x46, 39, false),
+            (0x4f, 76, true),
+            (0x4f, 75, false),
+            (0x4f, 28, false),
+            (0x44, 64, false),
+            (0x40, 64, false),
+            (0x45, ICMP_MINLEN, false),
+            (0x45, 0, false),
+        ] {
+            let mut msg = std::vec![0u8; len];
+            if let Some(b) = msg.get_mut(ICMP_MINLEN) {
+                *b = vhl;
+            }
+            assert_eq!(tcp_quote(&msg).is_some(), holds, "{vhl:#x} {len}");
+        }
+    }
+
     /// `tcp_ctlinput(cmd, sin(peer), 0, msg)` under the shared net lock (`icmp_input`'s).
     fn ctl(cmd: i32, peer: [u8; 4], msg: Option<&[u8]>) {
         let mut sin = [0u8; 16];

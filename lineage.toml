@@ -16104,13 +16104,13 @@ kind = "merged"
 lz = "sys/net/if_.rs::p2p_input"
 native = []
 kind = "dropped"
-reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
+reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip, umb) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
 
 [[module.fn]]
 lz = "sys/net/if_.rs::p2p_bpf_mtap"
 native = []
 kind = "dropped"
-reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
+reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip, umb) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
 
 [[module]]
 rust = "sys/kernel/net/if_ethersubr.rs"

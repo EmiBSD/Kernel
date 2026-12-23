@@ -1503,6 +1503,18 @@ mod tests {
             false,
         ));
         assert_eq!(icps(IcmpstatCounters::IcpsBadlen), badlen + 3);
+        // One whose returned header says that it is longer than the message, or shorter than
+        // `struct ip`.
+        for (i, (vhl, len)) in [(0x4f, 36), (0x4f, 75), (0x46, 39), (0x44, 64), (0x40, 64)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut msg = std::vec![0u8; len];
+            (msg[0], msg[1], msg[8]) = (ICMP_UNREACH, 3, vhl);
+            let _ = input(icmp_packet(ifp, &msg, false));
+            let n = badlen + 4 + i as u64;
+            assert_eq!(icps(IcmpstatCounters::IcpsBadlen), n, "{vhl:#x} {len}");
+        }
         assert!(sent().is_empty(), "nothing answered");
     }
 

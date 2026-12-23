@@ -93,9 +93,8 @@
 //! A large send leaves TCP as one TSO packet (`M_TCP_TSO`, its segment size in `ph_mss`).
 //! [`tcp_if_output_tso`] hands it to an interface that cuts it in hardware (`IFCAP_TSOv4`,
 //! `IFCAP_TSOv6`), or cuts it here with [`tcp_softtso_chop`] and sends the segments; the
-//! kernel's `if_output_tso` asks it first for every packet it sends. `bsd`'s IPsec output
-//! halves (`sys/netinet/ip_output.rs`, `sys/netinet6/ip6_output.rs`, N8) call
-//! [`tcp_softtso_chop`] through `bsd`'s `tcp_output.rs`, which lends them its list.
+//! kernel's `if_output_tso` asks it first for every packet it sends. IPsec's output
+//! (`ip_output.rs`, `kernel::netinet6::ip6_output`) calls [`tcp_softtso_chop`] itself.
 //!
 //! ## Deviations
 //! - `tcp_softtso_chop` reads the IP header once as a copy (`ip_load`/`ip6_load`, which panic
