@@ -687,6 +687,8 @@ pub(super) fn pfkeyv2_update<'a>(
         // Deviations; docs/OPENBSD_BUGS.md row 581).
         tdb_addtimeouts(net, &tdb);
 
+        // Whether another SA has the new destination, number and protocol already, nobody looks
+        // (docs/OPENBSD_BUGS.md row 785).
         let (src, dst) = (
             request.address(AddrSlot::Src),
             request.address(AddrSlot::Proxy),
@@ -952,6 +954,7 @@ mod tests {
     use super::*;
     use crate::crypto::xform::{auth_hash_hmac_sha2_256_128, enc_xform_aes};
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
+    use crate::net::socket::soclose;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::su;
     use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_set_tag, tdb_test_reset, tdbstat_add};
@@ -1084,7 +1087,8 @@ mod tests {
         b.ext(SADB_X_EXT_RDOMAIN, &r, &[])
     }
 
-    /// An SA `spi` to `dst` put on the tables of `domain` without a message.
+    /// An SA `spi` to `dst` put on the tables of `domain` without a message, made at the epoch,
+    /// whatever the tests' clock says.
     fn put_sa(domain: u32, satype: u8, spi: u32, dst: u32) -> PoolArc<Tdb> {
         net_locked(|net| {
             let tdb = tdb_alloc(domain);
@@ -1094,6 +1098,7 @@ mod tests {
             n.tdb_spi = htonl(spi);
             n.tdb_src = su(A);
             n.tdb_dst = su(dst);
+            n.tdb_established = 0;
             puttdb(net, &tdb);
             tdb
         })
@@ -1681,8 +1686,9 @@ mod tests {
         assert_ne!(id, 0);
         p.echoed(tagged(b"mail\0"));
         assert_eq!(known(b"web"), 0);
-        assert_ne!(known(b"mail"), 0);
-        pf_tag_unref(known(b"mail"));
+        let mail = known(b"mail");
+        assert_ne!(mail, 0);
+        pf_tag_unref(mail);
 
         // A flow of a mature SA is looked at, and neither kept nor masked in the answer.
         p.echoed(flow(upd(), 0));
@@ -1696,7 +1702,16 @@ mod tests {
         let moved = found(0, ESP, 0x1000, C).expect("the SA by its new address");
         assert!(core::ptr::eq(&*moved, &*tdb));
         p.answered(upd(), p.answer(SADB_UPDATE, E_SRCH, ESP, &[]));
-        drop((moved, tdb));
+
+        // One of another SA with its number: two that no request can tell apart, as in the C
+        // (docs/OPENBSD_BUGS.md row 785).
+        let twin = put_sa(0, ESP, 0x1000, B);
+        let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
+        let b = addr(addr(b, SADB_EXT_ADDRESS_SRC, A), SADB_EXT_ADDRESS_DST, C);
+        p.echoed(addr(b, SADB_EXT_ADDRESS_PROXY, B));
+        net_locked(|net| assert!([&tdb, &twin].iter().all(|t| t.n.get(net).tdb_dst == su(B))));
+        assert_eq!(spis(0), [0x1000, 0x1000]);
+        drop((moved, tdb, twin));
         empty(0);
         assert_eq!(known(b"mail"), 0, "the SA's tag went with it");
         assert_eq!(TDB_POOL.nout(), out);
@@ -1815,9 +1830,10 @@ mod tests {
         assert_eq!(drain(&p.f, &p.so), vec![want.build()]);
         empty(0);
 
-        // No memory for the masked addresses, or for the SA's key: no SA, and nothing kept.
+        // No memory for the masked addresses, or for the SA's key: no SA, and nothing kept. None
+        // for the answer: the SA is there all the same, as in the C.
         let out = TDB_POOL.nout();
-        let mut failed = 0;
+        let (mut refused, mut unanswered) = (0, 0);
         for skip in 0.. {
             fail_pages(skip, 1);
             let r = send(p.f.p, &p.so, &sent, 0);
@@ -1825,16 +1841,23 @@ mod tests {
             if r.is_ok() {
                 break;
             }
-            failed += 1;
             assert!(
                 matches!(r, Err(Errno::ENOMEM | Errno::EINVAL | Errno::ENOBUFS)),
                 "{r:?}"
             );
-            assert_eq!(TDB_POOL.nout(), out, "{skip}: {r:?}");
             assert!(drain(&p.f, &p.so).is_empty());
             p.f.no_buffers();
+            if spis(0).is_empty() {
+                assert_eq!(unanswered, 0, "{skip}: {r:?}");
+                refused += 1;
+            } else {
+                unanswered += 1;
+                empty(0);
+            }
+            assert_eq!(TDB_POOL.nout(), out, "{skip}: {r:?}");
         }
-        assert!(failed >= 2, "the message's buffer and the flow's");
+        assert!(refused >= 2, "the message's buffer and the flow's");
+        assert!(unanswered >= 1, "the answer's");
         drain(&p.f, &p.so);
         empty(0);
         p.done();
@@ -2003,8 +2026,13 @@ mod tests {
         p.answered(get(&p, ESP, 0x1000, B), want.clone());
         // The C sends the keys to every socket of the domain (docs/OPENBSD_BUGS.md row 615).
         let other = p.f.open(0);
-        p.answered(get(&p, ESP, 0x1000, B), want);
-        assert_eq!(drain(&p.f, &other).len(), 1);
+        let m = get(&p, ESP, 0x1000, B).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        for so in [&p.so, &other] {
+            assert_eq!(drain(&p.f, so), vec![want.clone()]);
+        }
+        assert_eq!(soclose(&other, 0), Ok(()));
+        drop(other);
 
         // What is not there is not told.
         drop(put_sa(0, TCP, 0x1000, B));
@@ -2018,7 +2046,6 @@ mod tests {
             rdomain(get(&p, TCP, 0x1000, C), 1, 3),
             p.answer(SADB_GET, 0, TCP, &by_type(far)),
         );
-        drain(&p.f, &other);
 
         // No memory for the answer, then a flow of no family: the write's own error.
         fail_pages(1, 1);
@@ -2041,12 +2068,9 @@ mod tests {
         drop((full, next));
         empty(0);
         empty(1);
-        drain(&p.f, &other);
         p.answered(get(&p, ESP, 0x1000, B), gone);
         assert_eq!(TDB_POOL.nout(), out);
-        let Proc { f, so } = p;
-        drain(&f, &other);
-        f.done(vec![so, other]);
+        p.done();
     }
 
     /// What a `SADB_ADD` said comes back in the answer to a `SADB_GET`, keys, identities and
@@ -2198,8 +2222,10 @@ mod tests {
             })
         })
         .expect("a walk that refuses nothing");
-        p.refused(p.msg(SADB_DUMP, 0), Errno::EINVAL);
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Err(Errno::EINVAL));
+        assert!(drain(&p.f, &p.so).is_empty());
         quiet();
+        p.f.no_buffers();
         empty(0);
         empty(1);
         let Proc { f, so } = p;

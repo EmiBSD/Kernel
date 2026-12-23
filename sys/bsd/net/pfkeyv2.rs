@@ -4826,6 +4826,7 @@ mod tests {
         use kernel::net::domain::Domain as _;
         use kernel::net::pf::tag as ktag;
         use kernel::net::pfkeyv2 as native;
+        use kernel::net::pfkeyv2_convert as native_convert;
         use kernel::net::pfkeyv2_parsemessage as parser;
         use kernel::net::pfkeyv2_parsemessage::testmsg::{self, Builder, Rng};
         use kernel::net::socket as nsock;
@@ -4836,6 +4837,7 @@ mod tests {
             SADB_X_EXT_REPLAY, SADB_X_EXT_SA2, SADB_X_EXT_SATYPE2, SADB_X_EXT_TAG,
             SADB_X_EXT_UDPENCAP, SADB_X_SPDDUMP, SadbXRdomain, SadbXReplay, SadbXTag,
         };
+        use sysdefs::netinet::in_::IPPROTO_TCP;
 
         use super::*;
         use crate::kern::proc_glue::BsdProcGlue as G;
@@ -4873,7 +4875,7 @@ mod tests {
                 ki::tdb_test_reset();
                 native::pfkey_init::<G>();
                 native::pfkey_test_reset::<G>();
-                Pair {
+                let p = Pair {
                     nout: TDB_POOL.nout(),
                     bsd: TABLES.map(|t| {
                         in_table(t, || {
@@ -4882,7 +4884,12 @@ mod tests {
                         })
                     }),
                     kernel: TABLES.map(|t| in_table(t, native_socket)),
+                };
+                // Room for any dump: which messages of one a full buffer drops is its order's.
+                for so in p.bsd.into_iter().chain(p.kernel.iter().map(|so| &**so)) {
+                    nsock::soreserve(so, PFKEYSNDQ, 1 << 17).expect("a longer buffer");
                 }
+                p
             }
 
             /// `m` written on socket `i` of each side: the same outcome, which it returns as
@@ -5057,10 +5064,40 @@ mod tests {
             v
         }
 
+        /// Whether an update would give an SA the destination of another one of its number and
+        /// protocol, which the C does not look at (OPENBSD_BUGS row 785). Which of the two a
+        /// later request finds is then their order in a chain, which each side's rehash turns
+        /// round when its own random key has it run.
+        fn makes_a_twin(h: &parser::Headers<'_>) -> bool {
+            let (Some(sa), Some(to)) =
+                (h.sa(parser::SaSlot::Sa), h.address(parser::AddrSlot::Proxy))
+            else {
+                return false;
+            };
+            let from = h.address(parser::AddrSlot::Dst).expect("a destination");
+            if h.msg().sadb_msg_type != SADB_UPDATE || from.sockaddr() == to.sockaddr() {
+                return false;
+            }
+            let mut dst = SockaddrUnion::default();
+            native_convert::import_address(&mut dst, &to);
+            net_lock();
+            let there = [0, 1].into_iter().any(|rdomain| {
+                [IPPROTO_IPIP, IPPROTO_TCP].into_iter().any(|proto| {
+                    let tdb = gettdb(rdomain, sa.sadb_sa_spi, &dst, proto as u8);
+                    tdb_unref(tdb);
+                    tdb.is_some()
+                })
+            });
+            net_unlock();
+            there
+        }
+
         /// Whether the two copies should answer `m` alike: not when run C's part would, when
-        /// the kernel has no transform for the SA yet, when the SPI is drawn at random, or when
-        /// the C's bug is mended here (OPENBSD_BUGS rows 583, a lifetime that stops the kernel,
-        /// and 631, a tag's name without its end).
+        /// the kernel has no transform for the SA yet, when the SPI is drawn at random, when
+        /// two SAs would have one name ([`makes_a_twin`]), or when the C's bug is mended here
+        /// (OPENBSD_BUGS rows 583, a lifetime that stops the kernel, 631, a tag's name without
+        /// its end, and 784, an SA given an interface while it is on the tables, which damages
+        /// this side's).
         fn comparable(m: &[u8]) -> bool {
             let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
                 return true;
@@ -5084,6 +5121,8 @@ mod tests {
                     let bounds = [parser::LifetimeSlot::Hard, parser::LifetimeSlot::Soft];
                     satype != SADB_SATYPE_ESP
                         && satype != SADB_SATYPE_AH
+                        && (h.msg().sadb_msg_type == SADB_ADD || h.iface().is_none())
+                        && !makes_a_twin(&h)
                         && h.tag().is_none_or(|name| name.contains(&0))
                         && bounds.iter().all(|&l| {
                             h.lifetime(l)
@@ -5425,10 +5464,17 @@ mod tests {
                 assert_eq!(reserve(0x1000, 1), Err(Errno::EINVAL));
                 assert_eq!(reserve(0, 255), Err(Errno::EINVAL));
             }
-            // A larval SA filled in, changed, read, and refused another key.
+            // A larval SA filled in, with the interface that a mature one may not be given (row
+            // 784), changed, read, and refused another key.
+            let iface = SadbXIface {
+                sadb_x_iface_unit: 4,
+                sadb_x_iface_direction: IPSP_DIRECTION_OUT,
+                ..SadbXIface::default()
+            };
             for satype in [TCP, IPIP] {
                 let b = of(&mut r, SADB_UPDATE, satype, 0x1000);
                 let b = key(addr(&mut r, b, SADB_EXT_ADDRESS_SRC, A));
+                let b = b.ext(SADB_X_EXT_IFACE, &iface, &[]);
                 assert_eq!(ask(b, "a reserved SA's update"), done);
                 assert_eq!(ask(of(&mut r, SADB_GET, satype, 0x1000), "a get"), done);
                 let l = SadbLifetime {
@@ -5436,9 +5482,11 @@ mod tests {
                     ..SadbLifetime::default()
                 };
                 let b = of(&mut r, SADB_UPDATE, satype, 0x1000);
+                let b = addr(&mut r, b, SADB_EXT_ADDRESS_SRC, A);
                 let b = b.ext(SADB_EXT_LIFETIME_HARD, &l, &[]);
                 assert_eq!(ask(b, "a mature SA's update"), done);
-                let b = key(of(&mut r, SADB_UPDATE, satype, 0x1000));
+                let b = of(&mut r, SADB_UPDATE, satype, 0x1000);
+                let b = key(addr(&mut r, b, SADB_EXT_ADDRESS_SRC, A));
                 assert_eq!(ask(b, "another key"), Err(Errno::EINVAL));
                 assert_eq!(ask(of(&mut r, SADB_GET, satype, 0x1000), "a get"), done);
 
