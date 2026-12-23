@@ -75,6 +75,8 @@
 //!   anchor (OPENBSD_BUGS 891).
 //! - A commit purges at once when the interval itself fell; the C asks it of a timeout whose new
 //!   value is the interval's index (OPENBSD_BUGS 892).
+//! - `DIOCCLRSTATUS` clears the limits' counters with the others; the C leaves them
+//!   (OPENBSD_BUGS 874, decision 68).
 //! - `kern.pfstatus` tests no name (OPENBSD_BUGS 831).
 //! - Kept as the C: a transaction's ticket has 64 bits and the ioctls hold 32 of it, so after
 //!   2^32 of them none is found; `DIOCXEND` is refused above `securelevel` 1 though
@@ -82,7 +84,7 @@
 //!   `DIOCGETRULESET` past the last anchor answers a caller that gave a name with that name;
 //!   `DIOCXCOMMIT` reads its array twice, and a change in between leaves half of it committed;
 //!   what a transaction loaded of limiters and queues outlives it (OPENBSD_BUGS 836), and so
-//!   does the anchor its rules made (873); `DIOCCLRSTATUS` leaves the limits' counters (874);
+//!   does the anchor its rules made (873);
 //!   above `securelevel` 1 the ioctls of settings answer 0 and stage what no commit may apply
 //!   (875); `DIOCCHANGERULE` takes an operand of no kind (876).
 //!
@@ -988,7 +990,8 @@ fn status_set_if(ioc: &mut PfIoctl, pi: &mut PfiocIface) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `DIOCCLRSTATUS`: the counters of the interface named back to 0, or pf's own.
+/// `DIOCCLRSTATUS`: the counters of the interface named back to 0, or pf's own, the limits'
+/// among them (`docs/OPENBSD_BUGS.md` 874).
 fn status_clear(pi: &mut PfiocIface) -> Result<(), Errno> {
     let name = PfName::new(&pi.pfiio_name)?;
     under_net(|w, _| {
@@ -998,7 +1001,9 @@ fn status_clear(pi: &mut PfiocIface) -> Result<(), Errno> {
         }
         let s = &PF_STATUS;
         pf_status_clear(w);
-        s.counters.iter().chain(&s.scounters).for_each(|c| c.set(0));
+        let limits = s.lcounters.iter();
+        let counters = s.counters.iter().chain(limits).chain(&s.scounters);
+        counters.for_each(|c| c.set(0));
         {
             let _frag = pf_frag_lock();
             s.ncounters.iter().for_each(|c| c.set(0));
@@ -2242,7 +2247,7 @@ mod tests {
             s.counters[1].set(5);
             s.scounters[1].set(6);
             s.ncounters[1].set(7);
-            s.lcounters[1].set(8);
+            s.lcounters.iter().for_each(|c| c.set(8));
         };
         let seen = || {
             let s = status();
@@ -2264,9 +2269,9 @@ mod tests {
         pi.pfiio_name = name("");
         s.since.set(-1);
         assert_eq!(run(DIOCCLRSTATUS, &mut pi), Ok(()));
-        assert_eq!(seen(), [0, 0, 0, 8], "the limits' stay, as in the C (874)");
+        assert_eq!(seen(), [0; 4]);
+        assert_eq!(status().lcounters, [0; _], "decision 68: the C leaves them");
         assert_ne!(s.since.get(), -1);
-        s.lcounters[1].set(0);
 
         assert_eq!(run(DIOCSTOP, &mut 0u32), Ok(()));
         assert_eq!(status().running, 0);

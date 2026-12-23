@@ -5263,6 +5263,7 @@ mod tests {
             let mut ours = pfs.clone();
             assert_eq!(both(DIOCGETSTATUS, &mut *pfs, &mut *ours, p), Ok(()));
             for s in [&mut pfs, &mut ours] {
+                // The kernel's `DIOCCLRSTATUS` clears the limits' too (OPENBSD_BUGS 874).
                 (s.since, s.stateid, s.lcounters) = (0, 0, [0; _]);
                 // Each drew its own at the start; those of `DIOCSETHOSTID` are small.
                 if s.hostid > 1000 {
