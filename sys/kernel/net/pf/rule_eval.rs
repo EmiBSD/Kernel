@@ -96,6 +96,9 @@
 //! - A limiter's `block` ends the evaluation. The C's leaves the rules of the anchor it is in
 //!   and goes on with those after the anchor, which count, log and take from their limiters a
 //!   packet that is already dropped (`docs/OPENBSD_BUGS.md` 933).
+//! - `quick` on an anchor's rule ends the evaluation when a `pass` or `block` rule matched
+//!   anywhere within the anchor, as pf.conf(5) has it. In the C one in an anchor inside it does
+//!   not (`docs/OPENBSD_BUGS.md` 934).
 //! - A reason to drop is counted once, when it is found. The C counts it again as it hands it
 //!   to its caller (`docs/OPENBSD_BUGS.md` 931).
 //! - A packet with no kif matches no rule and is dropped: the C reads through the null pointer.
@@ -124,9 +127,9 @@
 //!   way in, and of the last rule that matched, if one did.
 //! - The anchor stack is a cell of `PF_LOCK`, not one per CPU: the lock is held for the whole
 //!   evaluation. A frame is where to go on in the ruleset it left, the rule that calls the
-//!   anchor and, for `anchor "a/*"`, the child evaluated; the ruleset and its own anchor follow
-//!   from the frame below, and no jump target is needed. It is left empty at the end, so that
-//!   it keeps no rule alive.
+//!   anchor, for `anchor "a/*"` the child evaluated, and whether a rule decided within it; the
+//!   ruleset and its own anchor follow from the frame below, and no jump target is needed. It
+//!   is left empty at the end, so that it keeps no rule alive.
 //! - `arsm` and `aruleset`, which the C sets and never reads, are gone.
 //! - A state is made in steps that each own what they took ([`pf_create_state`]): a failure
 //!   drops the state and its keys with their handles, and one place gives back what the
@@ -250,9 +253,21 @@ struct PfAnchorFrame {
     r: PfRuleRef,
     /// `sf_child`: which of the anchor's children, for a rule that calls them all.
     child: Option<PfAnchorRef>,
+    /// A `pass` or `block` rule has matched since the ruleset was entered, in it or in an
+    /// anchor it calls.
+    decided: bool,
 }
 
 impl PfAnchorFrame {
+    /// The evaluation enters the anchor that `r` calls, or `child` of it.
+    fn new(r: PfRuleRef, child: Option<PfAnchorRef>) -> Self {
+        Self {
+            r,
+            child,
+            decided: false,
+        }
+    }
+
     /// The anchor whose rules are evaluated.
     fn anchor(&self) -> Option<&PfAnchorRef> {
         self.child.as_ref().or(self.r.anchor.as_ref())
@@ -883,7 +898,11 @@ impl PfWalk {
     ) -> Run {
         loop {
             let from = core::mem::replace(&mut self.from, At::First);
-            match level::<G>(w, net, nr, ctx, self.cur.as_ref(), from) {
+            let (step, decided) = level::<G>(w, net, nr, ctx, self.cur.as_ref(), from);
+            if decided && let Some(f) = &mut self.cur {
+                f.decided = true;
+            }
+            match step {
                 Step::Done(rv) => return Run::Done(rv),
                 Step::Translate(r) => {
                     self.from = At::Translated(r.clone());
@@ -902,15 +921,17 @@ impl PfWalk {
                         return Run::Done(PfTestRv::Ok);
                     };
                     let done = core::mem::replace(&mut self.cur, below);
-                    let Some(PfAnchorFrame { r, child }) = done else {
+                    let Some(PfAnchorFrame { r, child, decided }) = done else {
                         kpanic(format_args!("pf_match_rule: an anchor without its rule"));
                     };
-                    // Any rule that matched ends the evaluation within a quick anchor, when it
-                    // is in that anchor itself: one in an anchor within it does not, as the C
-                    // (`docs/OPENBSD_BUGS.md` 934).
-                    let last = ctx.found.as_ref().and_then(|f| f.a.as_ref());
-                    if r.wire.quick != 0 && last.is_some_and(|a| PoolArc::ptr_eq(a, &r)) {
-                        return Run::Done(PfTestRv::Quick);
+                    if decided {
+                        if r.wire.quick != 0 {
+                            return Run::Done(PfTestRv::Quick);
+                        }
+                        // It was within the anchor below as well.
+                        if let Some(f) = &mut self.cur {
+                            f.decided = true;
+                        }
                     }
                     let all = child.as_ref().zip(r.anchor.as_ref());
                     let next = all.and_then(|(c, a)| a.children.next(&**w, c)).map(handle);
@@ -919,7 +940,7 @@ impl PfWalk {
                         continue;
                     }
                     // Where one was popped there is room for one.
-                    let below = self.cur.replace(PfAnchorFrame { r, child: next });
+                    let below = self.cur.replace(PfAnchorFrame::new(r, next));
                     let _ = PF_ANCHOR_STACK.get_mut(&mut **w).push(below);
                 }
             }
@@ -933,7 +954,8 @@ impl PfWalk {
 }
 
 /// Evaluates the ruleset of `cur`, the main one without, `from` where it was left, up to its
-/// end or to a rule that something else must be done for first.
+/// end or to a rule that something else must be done for first; and whether a `pass` or `block`
+/// rule matched in it meanwhile.
 fn level<G: ProcGlue>(
     w: &PfWrite,
     net: &NetHeld<'_>,
@@ -941,18 +963,19 @@ fn level<G: ProcGlue>(
     ctx: &mut PfTestCtx<'_, '_>,
     cur: Option<&PfAnchorFrame>,
     from: At,
-) -> Step {
+) -> (Step, bool) {
     let anchor = match cur {
         Some(f) => f.anchor(),
         None => PF_MAIN_ANCHOR.get(),
     };
     let (Some(anchor), Some(kif)) = (anchor, ctx.pd.kif) else {
         // No anchor: pf is not attached, and there are no rules. No kif: see the deviations.
-        return Step::Done(if ctx.pd.kif.is_some() {
+        let rv = if ctx.pd.kif.is_some() {
             PfTestRv::Ok
         } else {
             PfTestRv::Fail
-        });
+        };
+        return (Step::Done(rv), false);
     };
     let rules = anchor.ruleset.rules.get(&**w);
     let queue = &anchor.ruleset.queues[usize::from(rules.active.ptr.get())];
@@ -963,7 +986,7 @@ fn level<G: ProcGlue>(
         At::After(r) => queue.next(&**w, r),
         At::Translated(r) => {
             if matched::<G>(net, ctx, cur, r) {
-                return Step::Done(PfTestRv::Quick);
+                return (Step::Done(PfTestRv::Quick), false);
             }
             queue.next(&**w, r)
         }
@@ -1001,10 +1024,7 @@ fn level<G: ProcGlue>(
                 };
                 Some(handle(first))
             };
-            break Step::Enter(PfAnchorFrame {
-                r: handle(r),
-                child,
-            });
+            break Step::Enter(PfAnchorFrame::new(handle(r), child));
         }
         if flag(r, PFRULE_ONCE) {
             if !r.set_expired() {
@@ -1046,7 +1066,7 @@ fn level<G: ProcGlue>(
     if let Some(hit) = &hit {
         ctx.found = Some(hit.keep(cur));
     }
-    step
+    (step, hit.is_some())
 }
 
 /// What is left to do for `r`, which matched, and, when it is a `match` rule, translated: the
