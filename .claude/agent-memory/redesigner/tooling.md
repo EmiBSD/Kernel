@@ -856,3 +856,4 @@ metadata:
 - The guard hook reads a whole command line: `just fmt` beside a `grep` of `reference/` in one Bash call is refused as formatting the reference tree; put them in two calls.
 - docs/OPENBSD_BUGS.md's next free number is a race between open branches: grep every `n8/*` branch's copy (`git show <branch>:docs/OPENBSD_BUGS.md`) before writing it in a commit message, which cannot be amended.
 - Ending one's own hold script: kill the script first, then look for what it left (`ps` by working directory), since a step may start between listing the children and the kill (N8.7).
+- A script that writes mutants into sources first copies every file it edits, from its own list: copies made from `git diff --name-only` miss the one that had no change yet, which then stays mutated (N8 last rows).

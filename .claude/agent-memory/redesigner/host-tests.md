@@ -706,3 +706,4 @@ metadata:
 - A PF_KEY test that asks for its message echoed builds the extensions in the order of their types: the answer has them so, whatever the request's order (N8.7).
 - A state shared by the whole test process and drawn once (`testutil::stoeplitz_key`) belongs in the fixture, not in the tests that compare it: drawn halfway through another test it splits what that test built before and after (N8.7).
 - Run a new test alone as well as in its module: `pf_test_net` drops every packet until `pfattach`'s `pf_test_attach` has run, so three pfsync tests passed only after a `/dev/pf` test of the same process had attached it; `testpf::setup` does it now (N8 last rows).
+- A test that a count is given back once needs the count above 1 before: at 1 a second decrement stops at 0 and does not show (N8 last rows, the `least-states` counts). `testutil::fail_malloc(ty, n)` fails `malloc(9)` of one type.
