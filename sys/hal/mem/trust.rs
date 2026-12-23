@@ -122,40 +122,12 @@
 //! `panic(9)`; a skipped CPU that enters a section after the check is what the contract
 //! covers. The `// SAFETY:` of `hal::sync::smr::SmrPtr::load` rests on it.
 //!
-//! A socket address lent by an interface address (`hal::ds::link::SaLink`, N6.3a) is a fifth
-//! boundary: `struct ifaddr`'s `ifa_addr`, `ifa_dstaddr`, `ifa_netmask` name storage `bsd`
-//! owns (since N6.5e only enc(4)'s fake address's, `kernel::net::if_var::IfaddrLinked`: the
-//! internet records are the kernel's and read their own words), and the kernel copies their
-//! bytes (`IfaddrRef::ifa_addr` of a linked address) through `SaLink::read`. What the types give: a link names a
-//! storage only through `SaLink::set`, which takes a `&'static Cell<T>` of an `AbiPod` image
-//! (so the storage is `size_of::<T>()` initialised bytes that live for ever, and the copy is
-//! cut at that size whatever `sa_len` says) and the `hal::ds::link::SaToken`, taken once by
-//! `bsd`'s boot (`hal_bridges_register`'s first steps, before any code of the kernel or ABI
-//! crates runs; a later take is `None`, and `bsd`'s own take panics the boot if someone took
-//! it first, so no `forbid` crate can publish a storage); the storage's address and size
-//! change and are read as one pair (a sequence); and the copy takes a proof that the net lock
-//! is held (`hal::sync::netlock::NetHeld`, review 2's S-a): kernel code makes it from a witness of
-//! the lock (`NetHeld::of`, exact) or borrows it for a closure from its own detached write
-//! holding (`hal::sync::netlock::lend_detached`, exact, the holding kept until the closure returns:
-//! N6.3b2), and the token holder, for its holdings that no witness exists of, is lent one for
-//! a guard's life (`SaToken::lend_net`, N6.5e's review 1: before, a check of `rw_status` that
-//! made a `NetHeld<'static>` and that another process's read holding satisfied): of the
-//! running process's write holding, whose release paths refuse to run while it is lent, or
-//! of a read share the guard joins and owns, so every proof, the net cells' witnesses made from it
-//! included (`NetHeld::reader`, `NetHeld::writer`), lives no longer than a holding of the
-//! running process, by `hal::sync::netlock`'s own checks and with no premise. The token holder's
-//! contract, the C's own invariant: the bytes of a storage it published are written only
-//! while it holds the net lock exclusively (`in_ifinit`, `in6_update_ifa`; `bsd`'s
-//! `in_ifaddr`, `in_multi` and `in6_ifaddr` are `Sync` by `bsd`'s own `unsafe impl`, so this,
-//! not the cells' type, keeps writers out); and the storage behind its `&'static` lives while
-//! the interface address naming it lives (it is freed only after `ifa_del` has unlinked the
-//! address and its last reference is gone, `ifafree`: `bsd`'s `'static`, a lie of the family
-//! its `&'static Ifnet` belongs to).
-//! The `// SAFETY:` of `SaLink::read` rests on these; the boundary goes with enc(4)'s
-//! softc-embedded address (N8). Since N6.4a and N6.5a the internet records' storage is the
-//! kernel's (`hal::ds::link::SaWords`), and since N6.5e no link names it: the records are counted
-//! handles that copy their own words by atomic loads (`SaWords::read`), and `bsd`'s legacy
-//! readers take that copy, so no premise is left on that side.
+//! A socket address lent by an interface address was a fifth boundary (`hal::ds::link::SaLink`,
+//! N6.3a: storage `bsd` owned and published with the `hal::ds::link::SaToken`, written only
+//! under the exclusive net lock on its word). It is gone since N8.7, when enc(4), the last
+//! address `bsd` owned, became the kernel's: every record copies its own words by atomic loads
+//! (`SaWords::read`). The token is left for `SaToken::lend_net`, whose proofs are exact by
+//! `hal::sync::netlock`'s own checks and rest on no premise.
 //!
 //! A device mapping (`hal::dev::mmio::Mmio`, N7.0) is a sixth: the kernel map's token maps a
 //! physical range as device registers (`KernelMapper::map_device`) at a virtual range its

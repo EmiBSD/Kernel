@@ -314,7 +314,7 @@ use crate::sync::rwlock::{LockId, RW_READ, RW_WRITE, RawRwlock, ReadWitness, Wit
 use sysdefs::base::errno::Errno;
 
 /// The proof that the running process holds the net lock, for a reader of what it guards
-/// that is not a `Guarded` cell (`hal::ds::link::SaLink::read`, review 2's S-a): made from a
+/// that is not a `Guarded` cell (a linked interface address's bytes, review 2's S-a): made from a
 /// witness of [`NETLOCK`] ([`NetHeld::of`], borrowing the witness), or lent to a closure by
 /// [`lend_detached`] (the running process's detached write holding) or by
 /// `hal::ds::link::SaToken::lend_net` (`bsd`'s holdings, which no witness exists of: the running

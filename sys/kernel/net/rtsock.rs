@@ -140,7 +140,7 @@
 //!   `struct rt_addrinfo`'s addresses are `SockaddrView`s, so no function here reads past an
 //!   address: a gateway is copied out of its route whole (`sa_len` up to 255 bytes) before a
 //!   message is built from it, the interface addresses are copies read under the net lock
-//!   (`SaLink::read`, D-N6.3b-8).
+//!   (`IfaddrRef::ifa_addr`, D-N6.3b-8).
 //! - `struct walkarg`'s buffer is an `Option<MArray<u8>>` grown as the C's `w_tmem`; every
 //!   copy-out is the prefix `rtm_msg2` has just built in it under the lock the C holds there
 //!   (`rtable_read`'s, the shared net lock for the interface list), never more.

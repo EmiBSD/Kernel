@@ -202,7 +202,7 @@
 //!   always): the C's `pru_control` follows the socket.
 //! - `SIOCSIFXFLAGS`'s wake on LAN with a driver that has no `if_wol` answers `ENOTSUP` (the
 //!   C calls the handle unchecked once `IFCAP_WOL` is set; LZ's).
-//! - `ifconf` copies an address's `sa_len` bytes cut at its storage (`hal::ds::link::SaLink`'s
+//! - `ifconf` copies an address's `sa_len` bytes cut at its storage (`hal::ds::link::SaWords`'s
 //!   copy), which every interface address fills; the row's length is its `sa_len`, as the C's.
 //!
 //! ## Redesign
@@ -246,9 +246,9 @@
 //!   N6.3b (D-N6.3a-9); `if_output_local` is.
 //! - `ifa_ifwithaddr`, `ifa_ifwithdstaddr`, `ifaof_ifpforaddr` compare the addresses' bytes
 //!   where the C compares through pointers: each interface address is a copy
-//!   (`hal::ds::link::SaLink::read`, under the net lock it checks: `sa_len` bytes cut at the
+//!   (`hal::ds::link::SaWords::read`, under the net lock: `sa_len` bytes cut at the
 //!   storage, and the family whatever `sa_len` says); an address shorter than the other's
-//!   length never matches (the C reads past it). The copy and the lock check are one per
+//!   length never matches (the C reads past it). The copy is one per
 //!   address walked, beyond the C's loads (review 1's B2; the decision-43 row
 //!   `ifa_ifwithaddr.8x2`).
 //! - `if_detach`'s swap of `if_qstart` and `if_ioctl` for the detached stubs is two bits of
