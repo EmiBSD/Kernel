@@ -72,6 +72,9 @@
 //!   ported, so `uvm_mmapfile` reports it and fails with `ENOSYS`; `/dev/zero` becomes an
 //!   anonymous mapping as in the C, and block devices go through `uvn_attach` as in the C
 //!   (LZ's).
+//! - A shared anonymous mapping counts against RLIMIT_DATA from `mmap(2)` on, `PROT_NONE` or
+//!   not: the C checks its size each time and never adds it (docs/OPENBSD_BUGS.md row 1007;
+//!   `super::map`'s `vm_dused`).
 //! - `pmap_wired_count` exists on both machines, so the `suser` branches of `mlock(2)` and
 //!   friends are not compiled, as in the C.
 //!
@@ -137,8 +140,8 @@ use super::init::machine;
 use super::km::uvm_map_extract_window;
 use super::map::{
     DeadQueue, UVM_EXTRACT_FIXPROT, VM_MAP_PINSYSCALL_ONCE, VM_MAP_WIREFUTURE, VmMap, Vmspace,
-    uvm_map, uvm_map_advice, uvm_map_checkprot, uvm_map_clean, uvm_map_hint, uvm_map_immutable,
-    uvm_map_inherit, uvm_map_mquery, uvm_map_pageable, uvm_map_pageable_all,
+    data_limit_ok, uvm_map, uvm_map_advice, uvm_map_checkprot, uvm_map_clean, uvm_map_hint,
+    uvm_map_immutable, uvm_map_inherit, uvm_map_mquery, uvm_map_pageable, uvm_map_pageable_all,
     uvm_map_pageable_locked, uvm_map_protect, uvm_mapanon, uvm_unmap, uvm_unmap_detach,
     uvm_unmap_remove,
 };
@@ -259,9 +262,8 @@ fn align_range(addr: usize, size: usize) -> Result<(usize, usize), Errno> {
 /// cannot hold it beside what the process uses already (`vm_dused`, read without the map
 /// lock, as the C's).
 fn data_limit_check<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, size: usize) -> Result<(), Errno> {
-    let limit = p.lim_cur(RLIMIT_DATA as usize) as usize;
-    let dused = vm.vm_dused.load(Ordering::Relaxed);
-    if limit < size || limit - size < ptoa(dused as usize) {
+    let limit = p.lim_cur(RLIMIT_DATA as usize);
+    if !data_limit_ok(limit, size, vm.vm_dused.load(Ordering::Relaxed)) {
         return Err(Errno::ENOMEM);
     }
     Ok(())
@@ -1525,6 +1527,80 @@ mod tests {
             (qr.ps_kbind_addr.get(), qr.ps_kbind_cookie.get()),
             (0x4_1000, 77)
         );
+        hal::cpu::trap::set_user_regs(0, 0);
+        let _ = super::super::map::uvmspace_free(vm);
+    }
+
+    /// `p`'s soft limit `which` set to `cur`, the others none.
+    fn limit(p: &Thread<crate::file::event::tests::Kg>, which: u32, cur: u64) {
+        let mut l = crate::proc::resource::Plimit::new();
+        for r in &mut l.pl_rlimit {
+            r.rlim_cur = u64::MAX;
+        }
+        l.pl_rlimit[which as usize].rlim_cur = cur;
+        drop(
+            p.process()
+                .set_limit(crate::proc::resource::PlimitRef::new(l)),
+        );
+    }
+
+    /// Row 1007: a shared `PROT_NONE` mapping holds its amap from `mmap(2)` on, so it counts,
+    /// and the next one meets the limit; a private reservation is free of charge.
+    #[test]
+    fn mmap_counts_a_shared_reservation() {
+        let _g = crate::vm::map::tests::setup();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let p = crate::vm::map::tests::thread(96);
+        limit(p, RLIMIT_DATA as u32, 6 * PAGE_SIZE as u64);
+        let len = 4 * PAGE_SIZE;
+        let mmap = |prot, how| sys_mmap(p, &vm, args(0, len, prot, MAP_ANON | how, -1, 0));
+        let dused = || vm.vm_dused.load(Ordering::Relaxed);
+        mmap(PROT_NONE, MAP_PRIVATE).expect("a private reservation");
+        assert_eq!(dused(), 0);
+        let a = mmap(PROT_NONE, MAP_SHARED).expect("4 pages of 6");
+        assert_eq!(dused(), 4);
+        let size = vm.vm_map.size();
+        assert_eq!(
+            mmap(PROT_NONE, MAP_SHARED),
+            Err(Errno::ENOMEM),
+            "8 pages of 6"
+        );
+        assert_eq!((dused(), vm.vm_map.size()), (4, size), "nothing mapped");
+        mmap(PROT_NONE, MAP_PRIVATE).expect("a reservation needs no room");
+        assert_eq!(sys_munmap(&vm, a, len), Ok(()));
+        assert_eq!(dused(), 0);
+        mmap(PROT_NONE, MAP_SHARED).expect("the room is back");
+        let _ = super::super::map::uvmspace_free(vm);
+    }
+
+    /// `kbind(2)` into a private `PROT_NONE` reservation: the write fails, but the extract
+    /// gave the page's chunk its amap. `munmap(2)` takes off what was counted then and the
+    /// count is 0, not below it.
+    #[test]
+    fn kbind_into_a_reservation_counts_what_it_makes() {
+        let _g = crate::vm::map::tests::setup();
+        crate::testutil::kernel_maps_install();
+        let vm = crate::vm::map::tests::user_vmspace();
+        let p = crate::vm::map::tests::thread(97);
+        hal::cpu::trap::set_user_regs(0x4_2000, 0);
+        let anon = MAP_ANON | MAP_PRIVATE;
+        let len = 4 * PAGE_SIZE;
+        let a = sys_mmap(p, &vm, args(0, len, PROT_NONE, anon, -1, 0)).expect("a reservation");
+        let dused = || vm.vm_dused.load(Ordering::Relaxed);
+        assert_eq!(dused(), 0);
+        let (block, psize) = param(&[(a, 8)], 8);
+        let uaddr = testutil_user(0x100);
+        UserPtr::new(uaddr)
+            .copyout_slice(&block[..psize])
+            .expect("the parameter block");
+        assert_eq!(
+            sys_kbind(p, &vm, UserPtr::new(uaddr), psize, 7),
+            Err(Errno::EFAULT),
+            "a PROT_NONE page is not written"
+        );
+        assert_eq!(dused(), 4, "the entry has an amap now");
+        assert_eq!(sys_munmap(&vm, a, len), Ok(()));
+        assert_eq!(dused(), 0);
         hal::cpu::trap::set_user_regs(0, 0);
         let _ = super::super::map::uvmspace_free(vm);
     }
