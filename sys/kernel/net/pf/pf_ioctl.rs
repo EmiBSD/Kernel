@@ -1030,9 +1030,9 @@ fn status_set_if(ioc: &mut PfIoctl, pi: &mut PfiocIface) -> Result<(), Errno> {
 /// among them (`docs/OPENBSD_BUGS.md` 874).
 fn status_clear(pi: &mut PfiocIface) -> Result<(), Errno> {
     let name = PfName::new(&pi.pfiio_name)?;
-    under_net(|w, _| {
+    under_net(|w, net| {
         if !name.is_empty() {
-            pfi_update_status(w, name.array(), None);
+            pfi_update_status(w, net, name.array(), None);
             return;
         }
         let s = &PF_STATUS;

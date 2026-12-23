@@ -71,8 +71,7 @@
 //!   and `pf_purge_states`, which has one left to scan, runs again at once, for ever
 //!   (`docs/OPENBSD_BUGS.md` 653).
 //! - The calls into pfsync(4) and pflow(4) are behind the features `pfsync` and `pflow`, as the
-//!   C's `NPFSYNC` and `NPFLOW`: `pflow` is on by default since N8.5i, `pfsync` off until
-//!   N8.5j's run C.
+//!   C's `NPFSYNC` and `NPFLOW`, both on by default (N8.5i, N8.5j).
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
@@ -140,6 +139,7 @@ pub fn pf_remove_state(w: &mut StWrite<'_>, st: &PfStateRef) {
     if stack.is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP) {
         pf_set_protostate(st, PF_PEER_BOTH, TCPS_CLOSED as u8);
     }
+    st.end_half_open();
     pf_unwire_limiters(w.pf_mut(), st);
 
     TREE_ID.remove(&mut **w, st);
@@ -451,7 +451,6 @@ pub(crate) mod teststate {
             natrule: None,
             kif: kif.clone(),
             match_rules,
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
         let st = st.unwrap();
@@ -508,13 +507,15 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::vec::Vec;
 
+    use hal::mem::pool::PR_NOWAIT;
     use sysdefs::net::pfvar::{
         FCNT_STATE_INSERT, PF_IN, PF_PASS, PF_REASS_ENABLED, PF_SN_NONE, PFTM_FRAG,
         PFTM_TCP_FIRST_PACKET, PfAddr,
     };
     use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::in_::IPPROTO_UDP;
     use sysdefs::netinet::ip::IP_MF;
-    use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_TIME_WAIT};
+    use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT, TCPS_TIME_WAIT};
 
     use super::*;
     use crate::base::task::task_del;
@@ -526,7 +527,7 @@ mod tests {
     use crate::net::pf::pfvar::{PF_RULE_ITEM_PL, PF_RULE_PL};
     use crate::net::pf::pfvar_priv::{
         PF_SOURCELIM_ID_TREE_ACTIVE, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_PL, PF_STATETBL,
-        PfStateKeyRef, pf_state_read, testpf,
+        PfStateKey, PfStateKeyRef, pf_state_read, testpf,
     };
     use crate::net::pf::rule::{pf_default_rule_init, pf_default_timeout_set, testrule};
     use crate::net::pf::src_node::pf_insert_src_node;
@@ -869,6 +870,57 @@ mod tests {
         drop(PF_PURGE.lock().take());
         drop(rule);
         assert_eq!(nouts(), nout);
+    }
+
+    /// A state counts in `states_halfopen` no more once it is removed, whatever a peer's update
+    /// that had found it writes in it meanwhile (`docs/OPENBSD_BUGS.md` 908).
+    #[test]
+    fn a_removed_state_is_half_open_no_more() {
+        const SYN: u8 = TCPS_SYN_SENT as u8;
+        let _t = setup();
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
+        let made = || {
+            let st = state(&kif, &rule, None, &[], 100);
+            st.src.state.set(SYN);
+            insert(&st, key(1), key(2)).unwrap();
+            assert_eq!(open(), none + 1);
+            st
+        };
+
+        // The last word is the peer's.
+        let st = made();
+        st.uncount_half_open();
+        assert_eq!(open(), none + 1);
+        for _ in 0..2 {
+            st.end_half_open();
+            assert_eq!(open(), none);
+        }
+        drop(st);
+        end_all();
+        assert_eq!(open(), none);
+
+        // The removal asks nobody: a state that counts, and whose peers it does not write (it
+        // writes a TCP state's alone), is as one that a peer's update wrote after it. The race
+        // itself is a few instructions wide, and no thread beside the removal meets it.
+        let st = state(&kif, &rule, None, &[], 100);
+        st.src.state.set(SYN);
+        let udp = |n| {
+            let k = [PfAddr::default(); 2];
+            let k = PfStateKey::new(k, [n, 53], 0, n, AF_INET, IPPROTO_UDP as u8);
+            PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || k).unwrap()
+        };
+        insert(&st, udp(1), udp(2)).unwrap();
+        assert_eq!(open(), none);
+        testpf::count_half_open(&st);
+        assert_eq!(open(), none + 1);
+        remove(&st);
+        assert_eq!(st.src.state.get(), SYN);
+        assert_eq!(open(), none);
+        drop(st);
+        end_all();
+        assert_eq!(open(), none);
     }
 
     /// The states against a map: connections come, meet others on either key, close, are

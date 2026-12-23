@@ -2737,7 +2737,7 @@ mod tests {
         IPSP_IDENTITY_FQDN, SENT_IP4, TDBF_UDPENCAP, XF_ESP, XF_TCPSIGNATURE,
     };
 
-    use super::testipsec::{expired, put, sa, setup, su};
+    use super::testipsec::{clock, expired, put, sa, setup, su};
     use super::*;
     use crate::testutil::{self, fail_pages, malloc_out};
 
@@ -4157,8 +4157,9 @@ mod tests {
     #[test]
     fn a_new_tag_gives_the_old_one_back() {
         use crate::net::pf::tag::{pf_tag_test_setup, pf_tag2tagname, pf_tagname2tag};
-        let _t = setup();
+        clock();
         let _tags = pf_tag_test_setup();
+        let _t = setup();
         let name = |s: &str| {
             let mut n = [0; sysdefs::net::pfvar::PF_TAG_NAME_SIZE];
             n[..s.len()].copy_from_slice(s.as_bytes());

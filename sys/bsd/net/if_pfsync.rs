@@ -3738,13 +3738,24 @@ mod tests {
     // Host tests for `pfsync(4)`: the wire layout, the constants against the C header, the
     // interface, the sync state hooks and a frame's round trip through `pfsync_input`.
 
-    use super::*;
+    use std::boxed::Box;
     use std::sync::MutexGuard;
+    use std::vec::Vec;
 
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use kernel::net::if_var::NetDriver;
+    use kernel::net::mbuf::MbufBox;
+    use kernel::net::proto::SockaddrView;
+    use sysdefs::net::pfvar::PfsyncStateKey;
+
+    use super::*;
     use crate::net::if_::tests::setup_net;
     use crate::net::pf::PF_STATE_PL;
     use crate::net::pf_ioctl::pfattach;
+    use crate::net::pfvar::PF_IN;
+    use crate::netinet::in_::IPPROTO_UDP;
     use crate::reftest::{assert_complete, assert_defines};
+    use crate::sys::mbuf::unpark;
 
     /// The network test lock with fresh memory and pf attached; the timeout wheel reset under
     /// its lock too (`timeout_startup`'s precondition).
@@ -3755,6 +3766,11 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         crate::kern::kern_timeout::timeout_startup();
         pfattach(1);
+        // An earlier test's interface and counts.
+        PFSYNCIF.store(ptr::null_mut(), Ordering::Release);
+        PFSYNCCOUNTERS
+            .iter()
+            .for_each(|c| c.store(0, Ordering::Relaxed));
         (guard, wheel)
     }
 
@@ -4113,6 +4129,911 @@ mod tests {
 
         PF_STATUS.running.set(0);
         PFSYNCIF.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    /// An interface that keeps what it is given to send.
+    struct Wire(std::sync::Mutex<Vec<Vec<u8>>>);
+
+    impl NetDriver for Wire {
+        fn ioctl(&self, _: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
+            Ok(())
+        }
+
+        fn output(
+            &self,
+            _: &'static Ifnet,
+            m: MbufBox,
+            _: SockaddrView<'_>,
+            _: Option<&Rtentry>,
+        ) -> Result<(), Errno> {
+            let mut b = std::vec![0; m.m_pkthdr().len.get() as usize];
+            kernel::net::mbuf::m_copydata(&m, 0, &mut b);
+            self.0.lock().unwrap().push(b);
+            Ok(())
+        }
+    }
+
+    impl Wire {
+        /// The datagrams since the last call, but for the `ip_id` and what follows from it, and
+        /// for what the C leaves behind the name of a `CLR` (docs/OPENBSD_BUGS.md, 764).
+        fn take(&self) -> Vec<Vec<u8>> {
+            let mut v = core::mem::take(&mut *self.0.lock().unwrap());
+            for b in &mut v {
+                b[4..6].fill(0);
+                b[10..12].fill(0);
+                if b[40] == PFSYNC_ACT_CLR {
+                    let name = &mut b[44..44 + IFNAMSIZ];
+                    let n = name.iter().position(|&c| c == 0).unwrap();
+                    name[n..].fill(0);
+                }
+            }
+            v
+        }
+    }
+
+    /// A sync interface.
+    fn diff_wire(name: &[u8]) -> (&'static Ifnet, &'static Wire) {
+        let d: &'static Wire = Box::leak(Box::new(Wire(std::sync::Mutex::default())));
+        let ifp = kernel::net::if_::test_ifnet_fresh(name, d);
+        ifp.if_flags.set(IFF_UP | IFF_RUNNING | IFF_MULTICAST);
+        ifp.if_mtu.set(1500);
+        kernel_lock();
+        crate::net::if_::if_attach(ifp);
+        kernel_unlock();
+        (ifp, d)
+    }
+
+    /// The same generator for both copies.
+    struct DiffRng(u64);
+
+    impl DiffRng {
+        fn any(&mut self, n: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 32) as u32 % n
+        }
+
+        fn of<T: Copy>(&mut self, v: &[T]) -> T {
+            v[self.any(v.len() as u32) as usize]
+        }
+
+        /// One end of a connection.
+        fn peer(&mut self) -> PfsyncStatePeer {
+            PfsyncStatePeer {
+                seqlo: htonl(self.any(1 << 12)),
+                seqhi: htonl(self.any(1 << 12)),
+                seqdiff: htonl(self.any(3)),
+                max_win: htons(self.any(1 << 16) as u16),
+                mss: htons(self.any(1500) as u16),
+                state: self.any(12) as u8,
+                wscale: self.any(15) as u8,
+                ..PfsyncStatePeer::default()
+            }
+        }
+
+        /// The state `id` of `creatorid`, of the connection its number gives but for now and
+        /// then another's.
+        fn state(&mut self, id: u64, creatorid: u32) -> PfsyncState {
+            let n = if self.any(16) == 0 {
+                self.any(12)
+            } else {
+                id as u32
+            };
+            let af = [AF_INET, AF_INET6][n as usize % 2];
+            let mut key = PfsyncStateKey::default();
+            for (i, a) in key.addr.iter_mut().enumerate() {
+                a.set_addr32(0, htonl(0x0a00_0000 | n << 8 | i as u32));
+            }
+            key.port = [htons(1000 + n as u16), htons(53)];
+            key.af = af;
+            let mut ifname = [0; IFNAMSIZ];
+            let name: &[u8] = self.of(&[&b"all"[..], b"all", b"all", b"all", b"none9"]);
+            ifname[..name.len()].copy_from_slice(name);
+            PfsyncState {
+                id: htobe64(id),
+                ifname,
+                key: [key, key],
+                src: self.peer(),
+                dst: self.peer(),
+                rule: u32::MAX,
+                anchor: u32::MAX,
+                nat_rule: u32::MAX,
+                creation: htonl(self.any(100)),
+                expire: htonl(self.any(200)),
+                creatorid,
+                af,
+                proto: self.of(&[IPPROTO_TCP, IPPROTO_TCP, IPPROTO_UDP]) as u8,
+                direction: self.of(&[PF_IN, PF_OUT]),
+                timeout: self.any(PFTM_MAX as u32) as u8,
+                state_flags: htons(self.of(&[0, 0, 0, PFSTATE_ACK])),
+                max_mss: htons(self.any(1500) as u16),
+                rtableid: [htonl(0), htonl(u32::MAX)].map(u32::cast_signed),
+                ..PfsyncState::default()
+            }
+        }
+    }
+
+    /// What a peer's datagram is to the two copies.
+    #[derive(Default)]
+    struct Met {
+        /// It tells the end of states.
+        ends: bool,
+        /// It may leave something to be sent.
+        puts: bool,
+        /// It may load a state, whose connection another may have had, which ends.
+        loads: bool,
+        /// It asks for every state.
+        all: bool,
+        /// It meets something that only this copy does (docs/OPENBSD_BUGS.md, 496, 745-747 and
+        /// 767), or ends the state of a SYN proxy, whose server is told.
+        known: bool,
+    }
+
+    /// `b` is read as `pfsync_input` reads it, from its header on.
+    fn diff_met(b: &[u8]) -> Met {
+        let mut met = Met::default();
+        let Some((h, mut p)) = b.split_at_checked(PFSYNC_HDRLEN) else {
+            return met;
+        };
+        let len = usize::from(u16::from_be_bytes([h[2], h[3]]));
+        if h[0] != PFSYNC_VERSION || len > b.len() {
+            return met;
+        }
+        if len < PFSYNC_HDRLEN {
+            met.known = true;
+            return met;
+        }
+        p = &p[..len - PFSYNC_HDRLEN];
+        while let Some((h, rest)) = p.split_at_checked(4) {
+            let (mlen, count) = (
+                usize::from(h[1]) * 4,
+                usize::from(u16::from_be_bytes([h[2], h[3]])),
+            );
+            let row = PFSYNC_ACTS.get(usize::from(h[0]));
+            let known = row.is_some_and(|a| mlen >= a.len);
+            if !known && mlen * count == 0 {
+                break;
+            }
+            let Some((msgs, rest)) = rest.split_at_checked(mlen * count) else {
+                break;
+            };
+            p = rest;
+            if !known {
+                continue;
+            }
+            met.known |= h[0] == PFSYNC_ACT_BUS && count == 0;
+            for m in msgs.chunks(mlen.max(1)) {
+                match h[0] {
+                    PFSYNC_ACT_CLR => {
+                        met.ends = true;
+                        met.known |= !m[..IFNAMSIZ].contains(&0);
+                    }
+                    PFSYNC_ACT_DEL | PFSYNC_ACT_DEL_C => met.ends = true,
+                    PFSYNC_ACT_INS | PFSYNC_ACT_UPD => {
+                        let sp: PfsyncState = wire_get(m);
+                        (met.puts, met.loads) = (true, true);
+                        met.known |= !sp.ifname.contains(&0)
+                            || sp.src.state == PF_TCPS_PROXY_DST
+                            || sp.dst.state == PF_TCPS_PROXY_DST;
+                        // Refused for its timeout or its peers, or for what is not looked at.
+                        met.known |= h[0] == PFSYNC_ACT_UPD
+                            && !kernel::net::pf::export::pf_state_image_ok(&sp)
+                            && usize::from(sp.timeout) < PFTM_MAX
+                            && sp.src.state.max(sp.dst.state) <= PF_TCPS_PROXY_DST;
+                    }
+                    PFSYNC_ACT_UPD_C => {
+                        let up: PfsyncUpdC = wire_get(m);
+                        met.puts = true;
+                        met.known |=
+                            up.src.state == PF_TCPS_PROXY_DST || up.dst.state == PF_TCPS_PROXY_DST;
+                    }
+                    PFSYNC_ACT_UPD_REQ => {
+                        met.puts = true;
+                        met.all |= m[..12] == [0; 12];
+                    }
+                    PFSYNC_ACT_TDB => {
+                        let dst = wire_get::<PfsyncTdb>(m).dst;
+                        let want = [(AF_INET, 16), (AF_INET6, 28)];
+                        met.known |= want.iter().any(|w| w.0 == dst[1] && w.1 != dst[0]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        met
+    }
+
+    /// N8.5j's differential test: this copy of pfsync(4), which runs the image, and the
+    /// kernel's (`kernel::net::if_pfsync`, unwired until N8.7), each up over an interface of its
+    /// own. The same things happen to both: states loaded, changed and ended here, SAs used,
+    /// `pfctl -F states`, a second passed, and the datagrams of a peer, whole and hostile. What
+    /// each sends is the same to the byte but for the `ip_id`, and so are its statistics, every
+    /// state, and the counters of the SAs. A datagram that only this copy mistakes is left out
+    /// ([`Met`]). Nor does a state end while something of it waits to be sent, unless it ends
+    /// here: this copy goes on to send it (docs/OPENBSD_BUGS.md, 920); and no SA is told of as
+    /// used to send, which this copy does not see (748).
+    ///
+    /// Both hold back first packets, one for each copy of the same connection, which leave in
+    /// the same step and order, by a peer's word or after their time. They are IPv4's, of states
+    /// that go by the routing table, and good packets with no IP options, one a state at a
+    /// time. So of 921 to 925 one shows, 925: this copy's leave with another `ip_id`, the
+    /// kernel's with their own. The others are not met here: 921 needs `route-to`, 922 a down
+    /// beside the work, 923 and 924 are pf_test's. Deleted with this file at N8.7.
+    #[test]
+    fn diff_pfsync() {
+        use core::slice::from_mut;
+
+        use hal::mem::pool::{PoolArc, RawPool};
+        use hal::sync::netlock::lend_detached;
+        use hal::user::{bytes_of_mut, zeroed};
+        use kernel::base::task::{run_next_by_hand, worklist_is_empty};
+        use kernel::net::if_::{NET_TASKQ, if_ioctl, net_tq};
+        use kernel::net::if_pfsync as native;
+        use kernel::net::if_pfsync_input::pfsync_input4 as native_input4;
+        use kernel::net::if_var::Cloner;
+        use kernel::net::pf::export::{
+            PFSYNC_SI_IOCTL as SI_IOCTL, pf_state_export as native_export, pf_state_image_ok,
+            pf_state_import as native_import,
+        };
+        use kernel::net::pf::pfvar::PF_STATUS as NATIVE_STATUS;
+        use kernel::net::pf::pfvar_priv::{
+            PF_STATE_PL as NATIVE_STATES, PfState as NativeState, pf_lock as native_lock,
+            pf_state_read,
+        };
+        use kernel::net::pf::{pf_ioctl, purge, state::pf_find_state_byid as native_find};
+        use kernel::netinet::ip_ipsp as ki;
+        use kernel::time::tc::TIME_UPTIME;
+        use kernel::time::timeout::{hz, tick_once};
+        use sysdefs::net::if_::{IfParent, Ifreq};
+        use sysdefs::net::sockio::SIOCAIFADDR;
+        use sysdefs::netinet::in_::SockaddrIn;
+        use sysdefs::netinet::in_var::InAliasreq;
+
+        use crate::kern::proc_glue::BsdProcGlue as G;
+        use crate::net::pf::{pf_purge_expired_states, pf_remove_state};
+        use crate::net::route::route_init;
+        use crate::net::rtable::rtable_init;
+        use crate::netinet::ip_ipsp::{ipsp_reset, puttdb, tdb_alloc};
+
+        /// How many states each of two systems may have.
+        const IDS: u32 = 10;
+        const OURS: u32 = 0x0101_0101;
+        const PEER: u32 = 0x0202_0202;
+        /// The `ip_id` that a first packet comes with.
+        const FIRST_ID: u16 = 0xfe57;
+
+        /// The softnets have nothing left to do.
+        fn softnets() {
+            let all = || (0..NET_TASKQ as u32).filter_map(net_tq);
+            while let Some(tq) = all().find(|tq| !worklist_is_empty(tq)) {
+                run_next_by_hand(tq);
+            }
+        }
+        fn both_locks<R>(f: impl FnOnce() -> R) -> R {
+            kernel_lock();
+            net_lock();
+            let r = f();
+            net_unlock();
+            kernel_unlock();
+            r
+        }
+
+        let _g = setup();
+        crate::net::if_::softnet_init();
+        crate::netinet::ip_id::ip_randomid_init();
+        // An earlier test's routes are in the memory just reset.
+        kernel::net::rtable::rtable_test_reset();
+        kernel::net::route::rtlabel_test_reset();
+        rtable_init();
+        route_init();
+        pf_ioctl::pfattach::<G>(1);
+        PF_STATUS.running.set(1);
+        NATIVE_STATUS.running.set(1);
+        PF_STATUS.hostid.set(OURS);
+        NATIVE_STATUS.hostid.set(OURS);
+        TIME_UPTIME.fetch_max(1000, Ordering::Relaxed);
+        let nout = [crate::net::pf::PF_STATE_PL.nout(), NATIVE_STATES.nout()];
+        let half = [
+            PF_STATUS.states_halfopen.get(),
+            NATIVE_STATUS.states_halfopen.load(Ordering::Relaxed),
+        ];
+
+        // The kernel's first, under another name than the one it takes, which is this copy's.
+        let (_, ours) = diff_wire(b"osync0");
+        native::pfsync_test_reset();
+        kernel_lock();
+        assert_eq!(native::PFSYNC_CLONER.create(0), Ok(()));
+        let ifp = if_unit(b"pfsync0").expect("pfsync0");
+        if_put(ifp);
+        kernel_unlock();
+        ifp.if_xname.set(*b"opfsync0\0\0\0\0\0\0\0\0");
+        let mut parent = IfParent::default();
+        parent.ifp_parent[..6].copy_from_slice(b"osync0");
+        both_locks(|| {
+            let data = bytes_of_mut(from_mut(&mut parent));
+            assert_eq!(if_ioctl(ifp, SIOCSIFPARENT, data), Ok(()));
+            ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+            let mut ifr = zeroed::<Ifreq>();
+            let data = bytes_of_mut(from_mut(&mut ifr));
+            assert_eq!(if_ioctl(ifp, SIOCSIFFLAGS, data), Ok(()));
+        });
+        let (tsync, theirs) = diff_wire(b"tsync0");
+        kernel_lock();
+        assert_eq!(pfsync_clone_create(&PFSYNC_CLONER, 0), Ok(()));
+        let tifp = if_unit(b"pfsync0").expect("pfsync0");
+        if_put(tifp);
+        kernel_unlock();
+        let sc = PfsyncSoftc::of_ifp(tifp);
+        sc.sc_sync_ifidx.set(tsync.if_index.get());
+        tifp.if_flags.set(tifp.if_flags.get() | IFF_UP);
+        both_locks(|| assert_eq!(pfsync_up(sc), Ok(())));
+        let osync = if_unit_index(b"osync0");
+
+        // Where the first packets that waited go: 10.3.0.2 for this copy's, .3 for the kernel's.
+        let (dsync, held) = diff_wire(b"dsync0");
+        kernel::net::if_::if_alloc_sadl(dsync);
+        let sin = |a: [u8; 4]| SockaddrIn {
+            sin_len: 16,
+            sin_family: AF_INET,
+            sin_addr: InAddr {
+                s_addr: u32::from_ne_bytes(a),
+            },
+            ..SockaddrIn::default()
+        };
+        let mut ifra = zeroed::<InAliasreq>();
+        ifra.ifra_name = dsync.if_xname.get();
+        ifra.ifra_addr = sin([10, 3, 0, 1]);
+        ifra.ifra_mask = sin([255, 255, 255, 0]);
+        let data = bytes_of_mut(from_mut(&mut ifra));
+        kernel::netinet::in_::in_ioctl(SIOCAIFADDR, data, Some(dsync), true).expect("an address");
+        sc.sc_defer.set(1);
+        native::pfsync_test_defer();
+
+        // The same SAs, to 10.0.0.1 and so on.
+        ipsp_reset();
+        let _ = ki::TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
+        ki::tdb_test_reset();
+        let to = |i: u32| {
+            SockaddrUnion::from_sin(&SockaddrIn {
+                sin_len: 16,
+                sin_family: AF_INET,
+                sin_addr: InAddr {
+                    s_addr: htonl(0x0a00_0001 + i),
+                },
+                ..SockaddrIn::default()
+            })
+        };
+        let sas: Vec<_> = (0..4u32)
+            .map(|i| {
+                let (a, b) = (tdb_alloc(i % 2), ki::tdb_alloc(i % 2));
+                let spi = htonl(0x1000 + i);
+                a.tdb_spi.set(spi);
+                a.tdb_dst.set(to(i));
+                a.tdb_sproto.set(50);
+                net_lock();
+                puttdb(a);
+                lend_detached(|net| {
+                    let mut w = net.writer();
+                    let n = b.n.get_mut(&mut w);
+                    (n.tdb_spi, n.tdb_dst, n.tdb_sproto) = (spi, to(i), 50);
+                    ki::puttdb(&mut w, &b);
+                });
+                net_unlock();
+                (a, b)
+            })
+            .collect();
+
+        // The state `id` of `creator`, of each copy.
+        let export = |id: u64, creator: u32| {
+            let theirs = pfsync_find_state(htobe64(id), creator).map(|st| {
+                let mut sp = PfsyncState::default();
+                pf_state_export(&mut sp, st);
+                pf_state_unref(Some(st));
+                sp
+            });
+            let r = pf_state_read();
+            let ours = native_find(&*r, htobe64(id), creator).map(|st| {
+                let mut sp = PfsyncState::default();
+                native_export(&mut sp, st);
+                sp
+            });
+            [theirs, ours]
+        };
+        let no_sync = |id: u64, creator: u32| {
+            let [a, _] = export(id, creator);
+            a.is_some_and(|s| ntohs(s.state_flags) & PFSTATE_NOSYNC != 0)
+        };
+        // Both copies' of a state, if it is there.
+        let find = |id: u64, creator: u32| -> Option<(&'static PfState, PoolArc<NativeState>)> {
+            let theirs = pfsync_find_state(htobe64(id), creator)?;
+            let r = pf_state_read();
+            let st = native_find(&*r, htobe64(id), creator).and_then(PoolArc::from_ref);
+            Some((theirs, st.expect("the kernel's too")))
+        };
+        let remove = |st: (&'static PfState, PoolArc<NativeState>)| {
+            net_lock();
+            pf_lock();
+            pf_state_enter_write();
+            pf_remove_state(st.0);
+            pf_state_exit_write();
+            pf_unlock();
+            purge::pf_remove_state(&mut native_lock().state_write(), &st.1);
+            net_unlock();
+            pf_state_unref(Some(st.0));
+        };
+        let bury = || {
+            pf_purge_expired_states(1 << 20, 1 << 20);
+            while purge::pf_purge_expired_states::<G>(1 << 20, 64) == 64 {}
+        };
+        let second = || {
+            for s in &sc.sc_slices {
+                s.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
+            }
+            native::pfsync_test_late();
+            (0..hz() + 10).for_each(|_| tick_once());
+            softnets();
+            // The bulk updates go on to their end.
+            while timeout_del(&sc.sc_bulk_snd.snd_tmo) {
+                pfsync_bulk_snd_tmo(sc.arg());
+                assert!(native::pfsync_test_bulk_again());
+                (0..5).for_each(|_| tick_once());
+                softnets();
+            }
+            assert!(!native::pfsync_test_bulk_again());
+        };
+        let packet = |b: &[u8], ifidx: u32| {
+            let m = crate::kern::uipc_mbuf::m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
+            assert_eq!(
+                crate::kern::uipc_mbuf::m_copyback(m, 0, b, M_DONTWAIT),
+                Ok(())
+            );
+            m.m_pkthdr().ph_ifidx.set(ifidx);
+            m
+        };
+        let receive = |b: &[u8]| {
+            net_lock();
+            let mut mp = Some(packet(b, tsync.if_index.get()));
+            let r = pfsync_input4(&mut mp, &mut 20, IPPROTO_PFSYNC, 2, None);
+            assert_eq!(r, IPPROTO_DONE);
+            let mut mp = Some(unpark(packet(b, osync)));
+            let r = lend_detached(|net| native_input4(&mut mp, net));
+            assert_eq!(r, IPPROTO_DONE);
+            net_unlock();
+        };
+        let datagram = |msgs: &[u8]| {
+            let mut ip = Ip::default();
+            ip.set_ip_v(IPVERSION);
+            ip.set_ip_hl(5);
+            ip.ip_ttl = PFSYNC_DFLTTL;
+            ip.ip_p = IPPROTO_PFSYNC as u8;
+            let ph = PfsyncHeader {
+                version: PFSYNC_VERSION,
+                len: htons((PFSYNC_HDRLEN + msgs.len()) as u16),
+                ..PfsyncHeader::default()
+            };
+            [&ip_bytes(&ip)[..], wire_bytes(&ph), msgs].concat()
+        };
+        let message = |act: u8, mlen: usize, msgs: &[Vec<u8>]| {
+            let subh = PfsyncSubheader {
+                action: act,
+                len: (mlen >> 2) as u8,
+                count: htons(msgs.len() as u16),
+            };
+            [wire_bytes(&subh), &msgs.concat()].concat()
+        };
+
+        let stats = || {
+            let theirs = PFSYNCCOUNTERS.each_ref().map(|c| c.load(Ordering::Relaxed));
+            [theirs, native::PFSYNC_COUNTERS.read()]
+        };
+        let was = stats();
+        let since = || {
+            let now = stats();
+            [0, 1].map(|copy| -> Vec<u64> {
+                let pairs = now[copy].iter().zip(&was[copy]);
+                pairs.map(|(now, was)| now.wrapping_sub(*was)).collect()
+            })
+        };
+
+        // Both asked for the states; the peer has none.
+        let (a, b) = (theirs.take(), ours.take());
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 1);
+        let bus = |status| {
+            let bus = PfsyncBus {
+                status,
+                ..PfsyncBus::default()
+            };
+            message(PFSYNC_ACT_BUS, 12, &[wire_bytes(&bus).to_vec()])
+        };
+        receive(&datagram(
+            &[bus(PFSYNC_BUS_START), bus(PFSYNC_BUS_END)].concat(),
+        ));
+
+        let mut r = DiffRng(0x5f5c_9d03_11e7_a34b);
+        // The messages sent, by their action; the datagrams left out; the states
+        // that were there, and the times that each thing was done.
+        let mut sent = [0; PFSYNC_ACT_MAX as usize];
+        let (mut left_out, mut there) = (0, 0);
+        let mut done = [0; 12];
+        // The first packets that left, at once by a peer's word and in all.
+        let (mut told, mut left) = (0, 0);
+        // Whether something waits to be sent.
+        let mut waits = false;
+        for step in 0..12_000 {
+            let what = r.any(26);
+            let (id, creator) = (u64::from(1 + r.any(IDS)), r.of(&[OURS, PEER]));
+            let what = match what {
+                // One loaded, of a rule that says `no-sync` now and then.
+                0..=2 => {
+                    let mut sp = r.state(id, creator);
+                    if r.any(16) == 0 {
+                        sp.state_flags = htons(PFSTATE_NOSYNC);
+                    }
+                    if !pf_state_image_ok(&sp) {
+                        continue;
+                    }
+                    net_lock();
+                    pf_lock();
+                    let theirs = pf_state_import(&sp, PFSYNC_SI_IOCTL);
+                    pf_unlock();
+                    let ours = native_import(&mut native_lock(), &sp, SI_IOCTL);
+                    net_unlock();
+                    assert_eq!(ours, theirs, "{step}");
+                    waits = true;
+                    0
+                }
+                // One that a packet changes.
+                3..=7 => {
+                    let Some((a, b)) = find(id, creator) else {
+                        continue;
+                    };
+                    let (lo, hi) = (r.any(1 << 12), r.any(1 << 12));
+                    a.src.seqlo.set(lo);
+                    b.src.seqlo.set(lo);
+                    a.dst.seqhi.set(hi);
+                    b.dst.seqhi.set(hi);
+                    for _ in 0..r.of(&[1, 1, 1, 130]) {
+                        pfsync_update_state(a);
+                        native::pfsync_update_state(&b);
+                    }
+                    pf_state_unref(Some(a));
+                    waits = true;
+                    1
+                }
+                // One that ends.
+                8 | 9 => {
+                    let Some(st) = find(id, creator) else {
+                        continue;
+                    };
+                    remove(st);
+                    waits = true;
+                    2
+                }
+                // SAs that packets use.
+                10..=12 => {
+                    let (a, b) = &sas[r.any(4) as usize];
+                    let (rpl, bytes) = (u64::from(r.any(1 << 20)), u64::from(r.any(1 << 20)));
+                    a.tdb_rpl.set(rpl);
+                    b.lock().tdb_rpl = rpl;
+                    a.tdb_cur_bytes.set(bytes);
+                    b.tdb_cur_bytes.store(bytes, Ordering::Relaxed);
+                    net_lock();
+                    for _ in 0..r.of(&[1, 1, 130]) {
+                        pfsync_update_tdb(a, false);
+                        lend_detached(|net| {
+                            native::pfsync_update_tdb(&net.reader(), b, false);
+                        });
+                    }
+                    net_unlock();
+                    waits = true;
+                    3
+                }
+                13 | 14 => {
+                    second();
+                    waits = false;
+                    4
+                }
+                15 => {
+                    TIME_UPTIME.fetch_add(i64::from(r.any(4)), Ordering::Relaxed);
+                    softnets();
+                    5
+                }
+                16 => {
+                    bury();
+                    waits = true;
+                    6
+                }
+                17 if r.any(8) == 0 => {
+                    let name = r.of(&[&b"all"[..], b"", b"em0"]);
+                    let mut ifname = [0; IFNAMSIZ];
+                    ifname[..name.len()].copy_from_slice(name);
+                    net_lock();
+                    pfsync_clear_states(OURS, &ifname);
+                    lend_detached(|net| native::pfsync_clear_states(OURS, &ifname, net));
+                    net_unlock();
+                    7
+                }
+                // A peer asks for every state, and none is one that is not to be told of: this
+                // copy sends those too (769).
+                18 if r.any(4) == 0 => {
+                    for id in 1..=u64::from(IDS) {
+                        for creator in [OURS, PEER] {
+                            if no_sync(id, creator) {
+                                remove(find(id, creator).expect("there"));
+                            }
+                        }
+                    }
+                    bury();
+                    second();
+                    let all = std::vec![0; size_of::<PfsyncUpdReq>()];
+                    receive(&datagram(&message(PFSYNC_ACT_UPD_REQ, all.len(), &[all])));
+                    second();
+                    waits = false;
+                    10
+                }
+                // The first packet of a connection, numbered by the step.
+                24 | 25 => {
+                    let Some((a, b)) = find(id, creator) else {
+                        continue;
+                    };
+                    let v4 = a.key[PF_SK_WIRE]
+                        .get()
+                        .is_some_and(|k| k.af.get() == AF_INET);
+                    if !v4 || a.sync_defer.get().is_some() {
+                        pf_state_unref(Some(a));
+                        continue;
+                    }
+                    let first = |to: u8| {
+                        let mut p = [0; 28];
+                        (p[0], p[3], p[8], p[9]) = (0x45, 28, 64, IPPROTO_UDP as u8);
+                        p[4..6].copy_from_slice(&FIRST_ID.to_be_bytes());
+                        p[12..20].copy_from_slice(&[10, 3, 0, 1, 10, 3, 0, to]);
+                        (p[21], p[23], p[25]) = (1, 2, 8);
+                        p[26..].copy_from_slice(&(step as u16).to_be_bytes());
+                        packet(&p, 0)
+                    };
+                    let (m, n) = (first(2), unpark(first(3)));
+                    let theirs = pfsync_defer(a, m);
+                    if !theirs {
+                        m_freem(m);
+                    }
+                    let ours = native::pfsync_would_defer(&b, &n);
+                    assert_eq!(ours, theirs, "{step}");
+                    if ours {
+                        assert!(native::pfsync_defer(&b, n).is_ok());
+                    }
+                    pf_state_unref(Some(a));
+                    waits = true;
+                    // Every other time the peer says at once that it has the state.
+                    if r.any(2) == 0 {
+                        let ack = PfsyncInsAck {
+                            id: htobe64(id),
+                            creatorid: creator,
+                        };
+                        let ack = wire_bytes(&ack).to_vec();
+                        let m = message(PFSYNC_ACT_INS_ACK, ack.len(), &[ack]);
+                        receive(&datagram(&m));
+                    }
+                    11
+                }
+                // A peer's datagram.
+                _ => {
+                    let ends = r.any(4) == 0;
+                    let mut msgs = Vec::new();
+                    for _ in 0..1 + r.any(3) {
+                        let act = if ends {
+                            r.of(&[PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C])
+                        } else {
+                            r.of(&[
+                                PFSYNC_ACT_INS,
+                                PFSYNC_ACT_INS,
+                                PFSYNC_ACT_UPD,
+                                PFSYNC_ACT_UPD_C,
+                                PFSYNC_ACT_UPD_C,
+                                PFSYNC_ACT_UPD_REQ,
+                                PFSYNC_ACT_INS_ACK,
+                                PFSYNC_ACT_TDB,
+                                PFSYNC_ACT_BUS,
+                            ])
+                        };
+                        let mut v = Vec::new();
+                        for _ in 0..1 + r.any(3) {
+                            let (id, creatorid) = (u64::from(1 + r.any(IDS)), r.of(&[OURS, PEER]));
+                            let sp = r.state(id, creatorid);
+                            let id = sp.id;
+                            v.push(match act {
+                                PFSYNC_ACT_CLR => wire_bytes(&PfsyncClr {
+                                    ifname: if r.any(2) == 0 { sp.ifname } else { [0; 16] },
+                                    creatorid,
+                                })
+                                .to_vec(),
+                                PFSYNC_ACT_UPD_C => wire_bytes(&PfsyncUpdC {
+                                    id,
+                                    src: sp.src,
+                                    dst: sp.dst,
+                                    creatorid,
+                                    expire: sp.expire,
+                                    timeout: sp.timeout,
+                                    ..PfsyncUpdC::default()
+                                })
+                                .to_vec(),
+                                PFSYNC_ACT_UPD_REQ | PFSYNC_ACT_INS_ACK | PFSYNC_ACT_DEL_C => {
+                                    // The id of all the states, now and then.
+                                    let all = act == PFSYNC_ACT_UPD_REQ && r.any(16) == 0;
+                                    let (id, creatorid) =
+                                        if all { (0, 0) } else { (id, creatorid) };
+                                    wire_bytes(&PfsyncUpdReq { id, creatorid }).to_vec()
+                                }
+                                PFSYNC_ACT_TDB => {
+                                    let i = r.any(5);
+                                    wire_bytes(&PfsyncTdb {
+                                        spi: htonl(0x1000 + i),
+                                        dst: *to(i).as_bytes(),
+                                        rpl: htobe64(r.any(1 << 20).into()),
+                                        cur_bytes: htobe64(r.any(1 << 20).into()),
+                                        sproto: 50,
+                                        rdomain: htons(i as u16 % 2),
+                                        ..PfsyncTdb::default()
+                                    })
+                                    .to_vec()
+                                }
+                                PFSYNC_ACT_BUS => wire_bytes(&PfsyncBus {
+                                    creatorid,
+                                    endtime: 0,
+                                    status: 1 + r.any(3) as u8,
+                                    ..PfsyncBus::default()
+                                })
+                                .to_vec(),
+                                _ => wire_bytes(&sp).to_vec(),
+                            });
+                        }
+                        // Longer ones than this version's, now and then.
+                        let more = if r.any(8) == 0 { 4 } else { 0 };
+                        v.iter_mut().for_each(|m| m.resize(m.len() + more, 0xa5));
+                        msgs.extend(message(act, v[0].len(), &v));
+                    }
+                    let mut b = datagram(&msgs);
+                    // Every other one is not as it should be.
+                    if r.any(2) == 0 {
+                        for _ in 0..1 + r.any(3) {
+                            let at = 1 + r.any(b.len() as u32 - 1) as usize;
+                            b[at] = r.any(256) as u8;
+                        }
+                        if r.any(8) == 0 {
+                            b.truncate(20 + r.any(b.len() as u32 - 19) as usize);
+                        }
+                    }
+                    let mut met = diff_met(&b[20..]);
+                    if met.ends && !met.puts && waits {
+                        second();
+                        waits = false;
+                    }
+                    met.known |= met.ends && met.puts;
+                    if met.all {
+                        bury();
+                        second();
+                        // Nor is one that ended told of (769).
+                        met.known |= met.loads;
+                        met.known |= (1..=u64::from(IDS))
+                            .any(|id| [OURS, PEER].iter().any(|&c| no_sync(id, c)));
+                    }
+                    if met.known {
+                        left_out += 1;
+                        continue;
+                    }
+                    receive(&b);
+                    waits |= met.puts;
+                    if met.all && !met.known {
+                        // To its end: a state may be marked before.
+                        second();
+                    }
+                    if met.ends { 8 } else { 9 }
+                }
+            };
+            done[what] += 1;
+
+            let (a, b) = (theirs.take(), ours.take());
+            for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+                let at = a.iter().zip(b).position(|(a, b)| a != b);
+                assert!(a == b, "{step}: {what}: {i} at {at:?}\n{a:?}\n{b:?}");
+            }
+            assert_eq!(b.len(), a.len(), "{step}: {what}");
+            let out = held.0.lock().unwrap().split_off(0);
+            let [a2, b2] = [2, 3].map(|to| -> Vec<Vec<u8>> {
+                let its = out.iter().filter(|p| p[19] == to);
+                its.map(|p| {
+                    let mut p = p.clone();
+                    if to == 3 {
+                        assert_eq!(p[4..6], FIRST_ID.to_be_bytes(), "{step}");
+                    }
+                    // Row 925, the sum that has it, and the copy it is of.
+                    for i in [4, 5, 10, 11, 19] {
+                        p[i] = 0;
+                    }
+                    p
+                })
+                .collect()
+            });
+            assert_eq!(b2, a2, "{step}: {what}");
+            assert_eq!(a2.len() + b2.len(), out.len());
+            left += a2.len();
+            told += if matches!(what, 9 | 11) { a2.len() } else { 0 };
+            for b in &a {
+                let mut p = &b[40..];
+                while let [act, words, n, count, rest @ ..] = p {
+                    sent[usize::from(*act)] += 1;
+                    let count = usize::from(u16::from_be_bytes([*n, *count]));
+                    p = &rest[usize::from(*words) * 4 * count..];
+                }
+            }
+            let [a, b] = since();
+            assert_eq!(b, a, "{step}: {what}");
+            for id in 1..=u64::from(IDS) {
+                for creator in [OURS, PEER] {
+                    let [a, b] = export(id, creator);
+                    there += u32::from(a.is_some());
+                    let [a, b] = [&a, &b].map(|s| s.as_ref().map(wire_bytes));
+                    assert!(a == b, "{step}: {what}: {id} {creator:x}: {a:?} {b:?}");
+                }
+            }
+            for (a, b) in &sas {
+                let theirs = (a.tdb_rpl.get(), a.tdb_cur_bytes.get());
+                let ours = (b.lock().tdb_rpl, b.tdb_cur_bytes.load(Ordering::Relaxed));
+                assert_eq!(ours, theirs, "{step}: {what}");
+            }
+        }
+
+        // Each thing was done, each kind of message sent, and most datagrams were given.
+        assert!(done.iter().all(|&n| n > 50), "{done:?}");
+        for act in [
+            PFSYNC_ACT_CLR,
+            PFSYNC_ACT_INS_ACK,
+            PFSYNC_ACT_UPD_C,
+            PFSYNC_ACT_UPD_REQ,
+            PFSYNC_ACT_DEL_C,
+            PFSYNC_ACT_BUS,
+            PFSYNC_ACT_INS,
+            PFSYNC_ACT_UPD,
+            PFSYNC_ACT_TDB,
+        ] {
+            assert!(sent[usize::from(act)] > 10, "{act}: {sent:?}");
+        }
+        assert!(told > 50 && left > 100, "{told} {left}");
+        assert!(there > 10_000 && left_out < 1000, "{there} {left_out}");
+
+        // Nothing of either is left, no first packet, and no state, not even of a creator that a bad byte made.
+        second();
+        bury();
+        while let Some(st) = PF_STATE_LIST.pfs_list.first() {
+            let st = find(u64::from_be(st.id.get()), st.creatorid.get());
+            remove(st.expect("there"));
+            second();
+            bury();
+        }
+        assert_eq!(
+            [crate::net::pf::PF_STATE_PL.nout(), NATIVE_STATES.nout()],
+            nout
+        );
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+        // The half open connections: the kernel's count is back where it was. This copy's drifts
+        // (908), and is not left to another test.
+        let now = NATIVE_STATUS.states_halfopen.load(Ordering::Relaxed);
+        assert_eq!(now, half[1]);
+        PF_STATUS.states_halfopen.set(half[0]);
+        PF_STATUS.running.set(0);
+        NATIVE_STATUS.running.set(0);
+        native::pfsync_test_reset();
+    }
+
+    /// The index of the interface `name`.
+    fn if_unit_index(name: &[u8]) -> u32 {
+        kernel_lock();
+        let ifp = if_unit(name).expect("there");
+        if_put(ifp);
+        kernel_unlock();
+        ifp.if_index.get()
     }
 }
 /* </TESTS> */

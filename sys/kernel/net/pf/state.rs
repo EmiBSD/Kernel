@@ -87,6 +87,13 @@
 //! - A collision whose existing state has no stack key yet (its own `pf_state_insert` under
 //!   way) compares that key's family as absent where the C would read through NULL; the
 //!   C reaches that read only when the wire test fails, which it does not for such a state.
+//! - A half open TCP state counts in `states_halfopen` from its insertion, however it came,
+//!   until it is established or closed, or over, once ([`PfState::count_half_open`],
+//!   [`PfState::uncount_half_open`], [`PfState::end_half_open`]). The C counts it
+//!   before the steps that may fail, never counts an image in, and takes out by the creator
+//!   alone (`docs/OPENBSD_BUGS.md` 908, 930).
+//! - `pf_state_insert` gives its caller no key back: it reads the state's. The C gives back a
+//!   stack key that it freed when the table had an equal one (`docs/OPENBSD_BUGS.md` 943).
 //!
 //! ## Redesign
 //! - The references are the indices' own: the state list and the key tree each hold one
@@ -154,7 +161,6 @@ use crate::net::pf::pfvar_priv::{
 };
 use crate::net::pf::purge::pf_remove_state;
 use crate::net::rtable::rtable_l2;
-use crate::netinet::tcp_fsm::tcps_haveestablished;
 
 /// A key attached to a state ([`pf_state_key_attach`]).
 #[must_use = "a reused state (`oldst`) must be removed before any further attach"]
@@ -320,8 +326,8 @@ impl fmt::Display for PfStateParts<'_> {
 }
 
 /// `pf_set_protostate`: a state's peers' TCP states, `which` of them (`PF_PEER_SRC`,
-/// `PF_PEER_DST`, `PF_PEER_BOTH`), set to `newstate`; a local half-open connection that
-/// becomes established or closed leaves `states_halfopen`.
+/// `PF_PEER_DST`, `PF_PEER_BOTH`), set to `newstate`; a half open connection that becomes
+/// established or closed leaves `states_halfopen`.
 pub fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
     if which == PF_PEER_DST || which == PF_PEER_BOTH {
         st.dst.state.set(newstate);
@@ -329,22 +335,10 @@ pub fn pf_set_protostate(st: &PfState, which: i32, newstate: u8) {
     if which == PF_PEER_DST {
         return;
     }
-    let old = st.src.state.get();
-    if old == newstate {
-        return;
+    if st.src.state.get() != newstate {
+        st.src.state.set(newstate);
     }
-    let (o, n) = (i32::from(old), i32::from(newstate));
-    let tcp = st.key[PF_SK_STACK]
-        .get()
-        .is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP);
-    if st.creatorid.get() == PF_STATUS.hostid.get()
-        && tcp
-        && !(tcps_haveestablished(o) || o == TCPS_CLOSED)
-        && (tcps_haveestablished(n) || n == TCPS_CLOSED)
-    {
-        PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
-    }
-    st.src.state.set(newstate);
+    st.uncount_half_open();
 }
 
 /// `pf_state_list_insert`: `st` at the state list's tail, the list's reference parked (the
@@ -687,6 +681,7 @@ pub fn pf_state_insert(
         drop(pf_detach_state(&mut sw, st));
         return Err(Errno::EEXIST);
     }
+    st.count_half_open(&sw);
     pf_state_list_insert(st);
     PF_STATUS.fcounters.inc(FCNT_STATE_INSERT);
     PF_STATUS.states_inc(sw.pf());
@@ -935,10 +930,14 @@ pub fn pf_print_state(st: &PfState) -> PfStateParts<'_> {
 /// What the pf tests leave in the state table's statics, forgotten (testing.md's reset
 /// rule): the purge cursor's handle, never dropped. The trees and the state list lend no way
 /// to drop their links (a pinned index panics before it lets an element go unlinked), so
-/// every test takes off what it put on, which the fixture checks.
+/// every test takes off what it put on, which the fixture checks. And the ids begin somewhere,
+/// as `DIOCSTART` has them begin: a state of id 0 and creator 0 is one that has none yet.
 #[cfg(any(test, feature = "doubles"))]
 pub fn pf_test_reset() {
     core::mem::forget(crate::net::pf::pfvar_priv::PF_PURGE.lock().take());
+    if PF_STATUS.stateid() == 0 {
+        PF_STATUS.set_stateid(&crate::net::pf::pfvar_priv::pf_lock(), 1 << 32);
+    }
 }
 /* </CODE> */
 
@@ -950,8 +949,9 @@ mod tests {
     use std::vec::Vec;
 
     use hal::mem::pool::PoolArc;
+    use sysdefs::net::pfvar::{PF_PEER_SRC, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC};
     use sysdefs::netinet::icmp6::NdNeighborSolicit;
-    use sysdefs::netinet::tcp_fsm::TCPS_TIME_WAIT;
+    use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT, TCPS_TIME_WAIT};
 
     use super::*;
     use crate::net::pf::pd::{PfPdescHdr, testpd};
@@ -1735,25 +1735,154 @@ mod tests {
         );
     }
 
+    /// A TCP state counts in `states_halfopen` while it is in the table and half open,
+    /// whoever made it and whatever this system's id was or is; each way out takes it once
+    /// (`docs/OPENBSD_BUGS.md` 908, 930).
     #[test]
-    fn the_protostate_leaves_the_halfopen_count_once() {
+    fn a_half_open_state_counts_once_in_and_once_out() {
+        use crate::net::pf::purge::teststate::{end_all, insert, remove, state};
+        const EST: u8 = TCPS_ESTABLISHED as u8;
+        const SYN: u8 = TCPS_SYN_SENT as u8;
         let _turn = setup();
-        let kif = testpf::kif("em0");
-        let st = testpf::state(&kif, PF_IN, 1);
-        {
-            let mut pf = pf_lock();
-            let mut w = pf.state_write();
-            assert!(pf_state_key_attach(&mut w, testpf::key(1, 1, 9, 9, 9), &st, 0).is_some());
-            assert!(pf_state_key_attach(&mut w, testpf::key(1, 1, 9, 8, 9), &st, 1).is_some());
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let host = PF_STATUS.hostid.get();
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
+        let k = |n: u16| testpf::key(0x0a00_0001, n, 0x0a00_0002, 80, n);
+        // A state whose source is `src`, of the creator `by` (0 for this system).
+        let made = |src: u8, by: u32| {
+            let st = state(&kif, &rule, None, &[], 100);
+            st.src.state.set(src);
+            st.creatorid.set(by);
+            st.id.set(u64::from(by));
+            assert_eq!(open(), none, "not before the insertion");
+            insert(&st, k(1), k(2)).unwrap();
+            st
+        };
+        let set = |st: &PfState, s: u8| pf_set_protostate(st, PF_PEER_SRC, s);
+
+        // What is half open.
+        for (src, counts) in [
+            (TCPS_CLOSED as u8, 0),
+            (1, 1),
+            (SYN, 1),
+            (3, 1),
+            (EST, 0),
+            (TCPS_TIME_WAIT as u8, 0),
+            (PF_TCPS_PROXY_SRC, 0),
+            (PF_TCPS_PROXY_DST, 0),
+        ] {
+            for by in [0, 7] {
+                let st = made(src, by);
+                assert_eq!(open(), none + counts, "{src}");
+                if src == PF_TCPS_PROXY_DST {
+                    // Its removal would send the server a RST, and nobody here takes it.
+                    set(&st, EST);
+                }
+                remove(&st);
+                assert_eq!(open(), none, "{src}");
+                drop(st);
+                end_all();
+                assert_eq!(open(), none);
+            }
         }
-        st.creatorid.set(PF_STATUS.hostid.get());
-        st.src.state.set(1);
-        let before = PF_STATUS.states_halfopen.fetch_add(1, Ordering::Relaxed);
-        pf_set_protostate(&st, PF_PEER_BOTH, TCPS_CLOSED as u8);
-        pf_set_protostate(&st, PF_PEER_BOTH, TCPS_CLOSED as u8);
-        assert_eq!(PF_STATUS.states_halfopen.load(Ordering::Relaxed), before);
-        assert_eq!((st.src.state.get(), st.dst.state.get()), (0, 0));
-        detach(&st);
+
+        // How it ends, each with what a removal does after it.
+        type End<'a> = (&'a str, &'a dyn Fn(&PfState));
+        let ends: [End<'_>; 8] = [
+            ("established", &|st| set(st, EST)),
+            ("closed", &|st| {
+                pf_set_protostate(st, PF_PEER_BOTH, TCPS_CLOSED as u8);
+            }),
+            ("synproxy", &|st| set(st, PF_TCPS_PROXY_SRC)),
+            ("twice", &|st| {
+                set(st, EST);
+                set(st, TCPS_CLOSED as u8);
+            }),
+            ("half open again", &|st| {
+                set(st, EST);
+                set(st, SYN);
+                set(st, EST);
+            }),
+            ("the system has another id", &|st| {
+                PF_STATUS.hostid.set(!host);
+                set(st, EST);
+            }),
+            ("a peer's update", &|st| {
+                st.src.state.set(EST);
+                st.uncount_half_open();
+                st.uncount_half_open();
+            }),
+            ("a peer's update, and the same from a packet", &|st| {
+                st.src.state.set(EST);
+                set(st, EST);
+            }),
+        ];
+        for (why, end) in ends {
+            for by in [0, 7] {
+                let st = made(SYN, by);
+                // Neither the destination's side nor another half open state ends it.
+                pf_set_protostate(&st, PF_PEER_DST, EST);
+                set(&st, 3);
+                st.uncount_half_open();
+                assert_eq!(open(), none + 1, "{why}");
+                end(&st);
+                assert_eq!(open(), none, "{why}");
+                remove(&st);
+                remove(&st);
+                set(&st, SYN);
+                set(&st, EST);
+                assert_eq!(open(), none, "{why}");
+                PF_STATUS.hostid.set(host);
+                drop(st);
+                end_all();
+            }
+        }
+
+        // The states of other protocols have other numbers.
+        let st = state(&kif, &rule, None, &[], 100);
+        st.src.state.set(SYN);
+        let udp = PF_STATE_KEY_PL
+            .get_homed(PR_NOWAIT, || {
+                PfStateKey::new([PfAddr::default(); 2], [1, 2], 0, 3, AF_INET, 17)
+            })
+            .unwrap();
+        insert(&st, udp.clone(), udp).unwrap();
+        set(&st, 1);
+        assert_eq!(open(), none);
+        drop(st);
+        end_all();
+        assert_eq!(open(), none);
+    }
+
+    /// The CPUs that find a connection's end at once take it out of `states_halfopen` once.
+    #[test]
+    fn a_half_open_state_s_ends_race() {
+        use crate::net::pf::purge::teststate::{end_all, insert, state};
+        let _turn = setup();
+        let (kif, rule) = (testpf::TreeKif::new("em0"), testpf::rule());
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
+        for n in 1..=200 {
+            let st = state(&kif, &rule, None, &[], 100);
+            st.src.state.set(TCPS_SYN_SENT as u8);
+            let k = |p| testpf::key(0x0a00_0001, n, 0x0a00_0002, p, n);
+            insert(&st, k(80), k(81)).unwrap();
+            assert_eq!(open(), none + 1);
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                for to in [TCPS_ESTABLISHED, TCPS_CLOSED, TCPS_ESTABLISHED, TCPS_CLOSED] {
+                    let (st, start) = (&st, &start);
+                    s.spawn(move || {
+                        start.wait();
+                        pf_set_protostate(st, PF_PEER_BOTH, to as u8);
+                    });
+                }
+            });
+            assert_eq!(open(), none);
+        }
+        end_all();
+        assert_eq!(open(), none);
     }
 
     #[test]
@@ -1897,7 +2026,7 @@ mod tests {
 
     /// An insertion refused, for a key's collision, for want of memory or for an id that is
     /// taken, leaves the new state in nothing and the old one as it was; the counts do not
-    /// move.
+    /// move, the half open states' among them.
     #[test]
     fn a_refused_insertion_leaves_nothing() {
         use crate::net::pf::purge::teststate::{end_all, insert, listed, state};
@@ -1920,6 +2049,8 @@ mod tests {
         insert(&first, k(1), k(2)).unwrap();
         let id = (first.id.get(), first.creatorid.get());
         let before = nout();
+        let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        let none = open();
 
         let out = u32::try_from(PF_STATE_ITEM_PL.nout()).unwrap();
         // The keys, how many items there are to have, and the id asked for.
@@ -1936,6 +2067,7 @@ mod tests {
             let st = state(&kif, &rule, None, &[], 100);
             st.id.set(asked.0);
             st.creatorid.set(asked.1);
+            st.src.state.set(TCPS_SYN_SENT as u8);
             let skw = k(keys[0]);
             let sks = if keys[0] == keys[1] {
                 skw.clone()
@@ -1949,8 +2081,9 @@ mod tests {
             PF_STATE_ITEM_PL.set_hardlimit(u32::MAX).unwrap();
             assert_eq!(got, Err(Errno::EEXIST), "{keys:?} {room} {asked:?}");
             assert_eq!(PoolArc::count(&st), 1);
+            pf_set_protostate(&st, PF_PEER_BOTH, TCPS_CLOSED as u8);
             drop(st);
-            assert_eq!(nout(), before);
+            assert_eq!((nout(), open()), (before, none));
             assert_eq!((PF_STATUS.states(), rule.states_cur()), (1, 1));
             assert_eq!(kif.run.get(&*pf_lock()).pfik_states.get(), 1);
             assert!(PoolArc::ptr_eq(&listed()[0], &first));

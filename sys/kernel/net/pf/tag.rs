@@ -321,7 +321,8 @@ pub fn pf_tag_test_reset() {
 }
 
 /// The tag tests' fixture, for every test that makes tags (an SA's too): the pool made, the
-/// tables empty, under the tests' turn.
+/// tables empty, under the tests' turn. Every test that takes more than one of the tests' locks
+/// takes them in one order: the clock's, the wheel's, the tags', pf's, the memory's, IPsec's.
 #[cfg(test)]
 pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
     /// The tables are process globals: the tests take turns.
@@ -334,6 +335,13 @@ pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
     pf_tag_init().unwrap();
     pf_tag_test_reset();
     turn
+}
+
+/// The references of the tag `tagid`, for the tests of what takes and gives them back.
+#[cfg(test)]
+pub(crate) fn pf_tag_refs(tagid: u16) -> i32 {
+    let ids = tags().ids();
+    ids.iter().find(|t| t.0 == tagid).map_or(0, |t| t.1)
 }
 /* </CODE> */
 

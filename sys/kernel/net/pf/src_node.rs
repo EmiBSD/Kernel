@@ -568,11 +568,12 @@ mod tests {
             natrule: None,
             kif: testpf::kif("em0"),
             match_rules: OwnedList::new(),
-            src_nodes,
         };
-        PF_STATE_PL
+        let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
-            .unwrap()
+            .unwrap();
+        st.set_src_nodes(src_nodes);
+        st
     }
 
     /// The node of `src` for `r`, of kind `type_`.
