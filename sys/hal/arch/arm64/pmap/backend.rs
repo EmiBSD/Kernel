@@ -159,6 +159,9 @@
 //!   A table `pmap_vp_enter` would hang for the kernel pmap beyond `pmap_growkernel`'s reach
 //!   (uvm never asks) has no `Lx_PT_PXN`, but its leaves are refused `PROT_EXEC` all the
 //!   same.
+//! - `pmap_fault_fixup` holds the page's `pv_mtx` from its test of the mapping to the store of
+//!   the PTE; the C holds `pm_mtx` alone, and gives back a write access that
+//!   `pmap_page_protect` takes away on another CPU meanwhile (docs/OPENBSD_BUGS.md row 1052).
 //!
 //! ## Redesign
 //! - N4.8d: `pmap_tramp` ([`PMAP_TRAMP`]) is built as the C's: its root stolen with the
@@ -1315,6 +1318,11 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
 
 /// `pmap_fault_fixup`'s body under `pm_mtx`: software referenced/modified emulation; whether
 /// the fault was one (then it is handled) rather than a legit fault.
+///
+/// What the mapping allows is read, and given back to its PTE, inside the page's `pv_mtx`
+/// (after `pm_mtx`, as `pmap_enter`): `pmap_page_protect` and the clearing of the modified and
+/// referenced bits lower the page's mappings under that lock alone, and one that came between
+/// the C's test and its store was undone (docs/OPENBSD_BUGS.md row 1052).
 fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
     let locked = pmap_lock(pm);
     // Every VA needs a pted, even unmanaged ones.
@@ -1336,6 +1344,7 @@ fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
         return false;
     };
 
+    let pv = md.pv.lock();
     let pte_prot = pted.pte.load(Ordering::Relaxed) as usize;
     let va_prot = pted.va.load(Ordering::Relaxed);
     let (rd, wr, ex) = (PROT_READ as usize, PROT_WRITE as usize, PROT_EXEC as usize);
@@ -1384,6 +1393,7 @@ fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
 
     // We actually made a change, so flush it and sync.
     pmap_pte_update(pm, pted, l3.pte());
+    drop(pv);
     ttlb_flush(pm, va & !PAGE_MASK);
     true
 }
