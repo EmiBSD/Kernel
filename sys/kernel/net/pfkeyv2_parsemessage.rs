@@ -703,23 +703,6 @@ impl<'m> Headers<'m> {
         Some(IdentExt { hdr, payload })
     }
 
-    /// `SADB_EXT_SENSITIVITY`: its header and the bitmaps after it.
-    pub fn sensitivity(&self) -> Option<(SadbSens, &'m [u8])> {
-        self.split(SADB_EXT_SENSITIVITY)
-    }
-
-    /// `SADB_EXT_PROPOSAL`: its header and its combinations.
-    pub fn proposal(&self) -> Option<ProposalExt<'m>> {
-        let (hdr, combs) = self.split::<SadbProp>(SADB_EXT_PROPOSAL)?;
-        Some(ProposalExt { hdr, combs })
-    }
-
-    /// A list of supported algorithms: its header and its algorithms.
-    pub fn supported(&self, which: SupportedSlot) -> Option<SupportedExt<'m>> {
-        let (hdr, algs) = self.split::<SadbSupported>(which as u16)?;
-        Some(SupportedExt { hdr, algs })
-    }
-
     /// `SADB_EXT_SPIRANGE`.
     pub fn spirange(&self) -> Option<SadbSpirange> {
         self.fixed(SADB_EXT_SPIRANGE)
@@ -851,18 +834,6 @@ pub enum ProtocolSlot {
     Satype2 = SADB_X_EXT_SATYPE2,
 }
 
-/// The supported-algorithm slots (`struct sadb_supported` and its `struct sadb_alg`s).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u16)]
-pub enum SupportedSlot {
-    /// `SADB_EXT_SUPPORTED_AUTH`.
-    Auth = SADB_EXT_SUPPORTED_AUTH,
-    /// `SADB_EXT_SUPPORTED_ENCRYPT`.
-    Encrypt = SADB_EXT_SUPPORTED_ENCRYPT,
-    /// `SADB_X_EXT_SUPPORTED_COMP`.
-    Comp = SADB_X_EXT_SUPPORTED_COMP,
-}
-
 /// An address extension: its header and the socket address that follows it (the C's
 /// `(struct sockaddr *)(sadb_address + 1)`), padded to 8 bytes.
 #[derive(Clone, Copy, Debug)]
@@ -937,49 +908,6 @@ impl<'m> IdentExt<'m> {
     /// length is the extension's (the parser's checks).
     pub fn payload(&self) -> &'m [u8] {
         self.payload
-    }
-}
-
-/// A proposal: its header and its combinations.
-#[derive(Clone, Copy, Debug)]
-pub struct ProposalExt<'m> {
-    hdr: SadbProp,
-    combs: &'m [u8],
-}
-
-impl<'m> ProposalExt<'m> {
-    /// The extension's header.
-    pub fn header(&self) -> SadbProp {
-        self.hdr
-    }
-
-    /// The combinations, in order, each copied out.
-    pub fn combs(&self) -> impl Iterator<Item = SadbComb> + use<'m> {
-        let combs: &'m [u8] = self.combs;
-        combs
-            .chunks_exact(size_of::<SadbComb>())
-            .filter_map(|c| pod::at(c, 0))
-    }
-}
-
-/// A list of supported algorithms: its header and its algorithms.
-#[derive(Clone, Copy, Debug)]
-pub struct SupportedExt<'m> {
-    hdr: SadbSupported,
-    algs: &'m [u8],
-}
-
-impl<'m> SupportedExt<'m> {
-    /// The extension's header.
-    pub fn header(&self) -> SadbSupported {
-        self.hdr
-    }
-
-    /// The algorithms, in order, each copied out.
-    pub fn algs(&self) -> impl Iterator<Item = SadbAlg> + use<'m> {
-        let algs: &'m [u8] = self.algs;
-        algs.chunks_exact(size_of::<SadbAlg>())
-            .filter_map(|a| pod::at(a, 0))
     }
 }
 
@@ -3140,9 +3068,10 @@ mod tests {
                         })
                         .is_some()
                 }
-                SADB_EXT_PROPOSAL => h
-                    .proposal()
-                    .is_some_and(|p| p.combs().count() * size_of::<SadbComb>() + 8 == raw.len()),
+                SADB_EXT_PROPOSAL => {
+                    let combs = raw.len().checked_sub(size_of::<SadbProp>());
+                    combs.is_some_and(|n| n.is_multiple_of(size_of::<SadbComb>()))
+                }
                 SADB_EXT_SPIRANGE => h.spirange().is_some(),
                 SADB_X_EXT_PROTOCOL => h.protocol(ProtocolSlot::Protocol).is_some(),
                 SADB_X_EXT_FLOW_TYPE => h.protocol(ProtocolSlot::FlowType).is_some(),
