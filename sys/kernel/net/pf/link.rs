@@ -63,17 +63,17 @@
 //! - `pf_state_key_unref`'s three `KASSERT`s, on a key whose last reference goes, are made
 //!   neither by an unlink here nor by the header's drop: `kernel::net::pf::state`'s
 //!   `## Deviations` says what stands in their place.
-//! - `pf_pkt_addr_changed` is not here yet, and **the commit that first links a typed word
-//!   brings it**. The C clears both words before a packet reaches a driver's queue
+//! - [`pf_pkt_addr_changed`] serves `pf_find_state` alone until **the commit that first links a
+//!   typed word**. The C clears both words before a packet reaches a driver's queue
 //!   (`if_enqueue` and `if_vinput`, `net/if.c:772` and `:1102`) and where its addresses change.
-//!   The kernel's five places (two in `kernel::net::if_`, one in `kernel::netinet6::icmp6`, one
-//!   in `kernel::netinet::ip_ipip`, one in `kernel::net::if_wg`) call the `Pf` leg
-//!   `pkt_addr_changed`, whose `bsd` body sees
+//!   The kernel's six places (two in `kernel::net::if_`, one each in `kernel::netinet6::icmp6`,
+//!   `kernel::netinet::ip_ipip`, `kernel::netinet::ipsec_output` and `kernel::net::if_wg`) call
+//!   the `Pf` leg `pkt_addr_changed`, whose `bsd` body sees
 //!   the raw words alone. A typed word would pass it and reach the driver, which would free the
 //!   packet at `IPL_NET` and may give a last pcb or key back to a pool of `IPL_SOFTNET` there.
-//!   Nothing links one yet. That commit puts at the five places, in the leg's stead, a
-//!   `pf_pkt_addr_changed` that unlinks both handles (and calls the leg for the raw words until
-//!   N8.7), with a test that a packet given to a driver's queue names nothing.
+//!   Nothing links one yet. That commit puts at the six places, in the leg's stead, this
+//!   function (and calls the leg for the raw words until N8.7), with a test that a packet given
+//!   to a driver's queue names nothing.
 //! - The links between a key and a pcb (`pf_state_key_link_inpcb`, `pf_inp_link` and the rest
 //!   of `pf.c`'s `inp_pf_sk` functions) stay `bsd`'s until their slice.
 //!
@@ -113,6 +113,13 @@ pub fn pf_mbuf_link_inpcb(pf: &PkthdrPf, inp: ThinArc) {
 /// `pf_mbuf_unlink_inpcb`: the packet's pcb, if it names one, let go.
 pub fn pf_mbuf_unlink_inpcb(pf: &PkthdrPf) {
     drop(pf.take_inp());
+}
+
+/// `pf_pkt_addr_changed`: called whenever what addresses the packet (an address, a port, its
+/// protocol) has changed: it names no state key and no pcb any more.
+pub fn pf_pkt_addr_changed(pf: &PkthdrPf) {
+    pf_mbuf_unlink_state_key(pf);
+    pf_mbuf_unlink_inpcb(pf);
 }
 /* </CODE> */
 
@@ -236,6 +243,27 @@ mod tests {
         drop((last, inp));
         assert_eq!(PoolArc::count(&sk), k0);
         assert_eq!(asked(), before, "bsd's legs serve bsd's words alone");
+    }
+
+    /// A packet whose addresses changed names neither key nor pcb any more, and keeps the rest;
+    /// a word of `bsd`'s pf is not the kernel's to clear.
+    #[test]
+    fn a_packet_of_new_addresses_names_nothing() {
+        let _turn = testpf::setup();
+        let (_g, _p) = testinet::setup();
+        let (so, inp) = testinet::pcb(testinet::table(16));
+        let sk = testpf::key(1, 2, 3, 4, 5);
+        let base = counts(&sk, &inp);
+        let m = linked(&sk, &inp);
+        let pf = &m.m_pkthdr().pf;
+        pf.tag.set(6);
+        pf_pkt_addr_changed(pf);
+        assert_eq!(counts(&sk, &inp), base);
+        assert!(pf.take_statekey().is_none() && pf.take_inp().is_none());
+        assert_eq!(pf.tag.get(), 6);
+        pf_pkt_addr_changed(pf);
+        drop(m);
+        testinet::release(so, inp);
     }
 
     /// `KASSERT(m->m_pkthdr.pf.statekey == NULL)` and its twin: a second link is refused,
