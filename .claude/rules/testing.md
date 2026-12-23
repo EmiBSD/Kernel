@@ -189,7 +189,8 @@ Four tiers. Every change lands with the tier it belongs to.
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);
    in `ip_input`'s test setup, `ipq_test_reset` (reassembly) and
-   `icmp_test_reset`; (N6.6b1) `ipq_test_reset` also in the kernel's pcb fixture
+   `icmp_test_reset`; (N8.5g2) `ipq_test_reset` also in `bsd`'s `setup_net` (what pf's tests leave on
+   IPv4's send queue); (N6.6b1) `ipq_test_reset` also in the kernel's pcb fixture
    (`testinet::setup`: an earlier test's packets left on IPv4's send queue were freed into
    another test's memory by a UDP test's `ip_send_test_take`); (N6.6a2) `kernel::netinet::tcp_subr::tcp_test_reset` (the SYN cache's
    sets forgotten, the debug ring zeroed), called by the kernel's TCP fixture (`testtcp::setup`)

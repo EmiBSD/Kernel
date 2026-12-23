@@ -925,6 +925,9 @@ pub(crate) mod tests {
         kernel::netinet6::frag6::frag6_test_reset();
         kernel::netinet6::icmp6::icmp6_test_reset();
         kernel::netinet6::ip6_input::ip6_test_reset();
+        // And IPv4's, whose send queue has what an earlier test's pf answered (N8.5g2): the next
+        // `diff_sent` freed it into this test's memory.
+        kernel::netinet::ip_input::ipq_test_reset();
         // Nor vlan(4)'s tag tables (N7.8d): their records live in an earlier test's memory.
         kernel::net::if_vlan::vlan_test_reset();
         // Nor the kernel's enc(4) tables (N8.6c2a), which the differential tests fill.

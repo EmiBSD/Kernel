@@ -12881,8 +12881,9 @@ mod tests {
     /// what pf sends, and what the interface, the rules and the reasons count are the same, and
     /// so is all that the states hold.
     ///
-    /// Two differences of docs/OPENBSD_BUGS.md are met: which ICMP errors are routed again (881),
-    /// and the checksum of a datagram that pf joined (592).
+    /// Three differences of docs/OPENBSD_BUGS.md are met: which ICMP errors are routed again
+    /// (881), the checksum of a datagram that pf joined (592), and the hop limit of the RST that
+    /// the rule with a `ttl` answers with over IPv6 (939).
     #[test]
     fn diff_pf_test() {
         use hal::sync::netlock::{NETLOCK, NetHeld};
@@ -13103,7 +13104,7 @@ mod tests {
         let mut r = DiffRng(23);
         let (was, states_were) = (counts(), states());
         let mut met = std::collections::BTreeMap::<(u8, u8, bool), u32>::new();
-        let (mut sent, mut raised, mut routed, mut joined) = (0, 0, 0, 0);
+        let (mut sent, mut raised, mut routed, mut joined, mut hopped) = (0, 0, 0, 0, 0);
         let same_counts = |what: &str| {
             let now = counts();
             let mut n = now
@@ -13253,6 +13254,14 @@ mod tests {
                 }
             }
             (PF_STATUS.reass.set(0), kv::PF_STATUS.reass.set(0));
+            // 939: only the rule for port 81 refuses a segment with an answer.
+            for (b, ..) in &mut lz_sent {
+                if (b[0] >> 4, b[6]) == (6, 6) && b[40..42] == [0, 81] {
+                    assert_eq!((verdict, b[40 + 13]), (PF_DROP, TH_RST | TH_ACK), "{what}");
+                    *b = diff_with_ttl(core::mem::take(b), 33);
+                    hopped += 1;
+                }
+            }
             assert_eq!(ours_is, verdict, "{what}");
             assert_eq!(ours_sent, lz_sent, "{what}");
             // The rules', the interface's, and the reason of a packet refused.
@@ -13407,7 +13416,7 @@ mod tests {
         assert_eq!(met.len(), 12, "{met:?}");
         assert!(met.values().all(|&n| n > 50), "{met:?}");
         assert!(sent > 100 && raised > 100, "{sent} {raised}");
-        assert!(routed > 10, "{routed}");
+        assert!(routed > 10 && hopped > 10, "{routed} {hopped}");
         assert!(states()[1] - states_were[1] > 50, "{:?}", states());
 
         kv::PF_STATUS.running.set(0);
@@ -14939,7 +14948,10 @@ mod tests {
         /// - 932: that reason is the only one its caller gets; the kernel's gets the last one
         ///   that was counted, whatever it is;
         /// - 930: the state that is not made stays in this copy's half open count;
-        /// - 939: a RST over IPv6 does not have the rule's `ttl`.
+        /// - 939: a RST over IPv6 does not have the rule's `ttl`;
+        /// - 868: the first packet of an `af-to` state that has no port to change stays in its
+        ///   own family; an ICMP message that the other family does not have (a timestamp
+        ///   request) also does, with a state, where the kernel drops it and makes none.
         ///
         /// Each picks at random its own port, when the one a packet has is taken on the new
         /// address, and its own ICMP identifier: the round ends there.
@@ -14972,7 +14984,7 @@ mod tests {
             let mut verdicts = BTreeMap::<(u8, u16), u32>::new();
             let (mut states, mut answers, mut twice) = (0, 0, 0);
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
-            let mut hopped = 0;
+            let (mut hopped, mut turned, mut alone) = (0, 0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -15026,7 +15038,7 @@ mod tests {
                     let (mut am, mut rsm, mut lz_why) = (None, None, 0);
                     crate::sys::systm::net_lock();
                     pf_lock();
-                    let lz =
+                    let mut lz =
                         pf_test_rule(&mut pd, &mut rm, &mut sm, &mut am, &mut rsm, &mut lz_why);
                     pf_unlock();
                     crate::sys::systm::net_unlock();
@@ -15073,6 +15085,21 @@ mod tests {
                         break;
                     }
                     assert_eq!(rule, lz_rule, "{what}");
+                    // 868.
+                    let turns = pd.af != pd.naf;
+                    let request = i32::from(pd.proto) == IPPROTO_ICMP && pd.hdr_bytes()[0] == 13;
+                    if turns && request && v == PF_DROP && why == PFRES_MATCH {
+                        // Before its state's limits are asked, by which this copy may drop it.
+                        assert!(sent.is_empty() && got.st.is_none(), "{what}");
+                        alone += u32::from(lz == PF_PASS);
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
+                    if turns && lz == PF_PASS && sm.is_some() {
+                        turned += 1;
+                        lz = PF_AFRT;
+                    }
                     assert_eq!((v, sent.len()), (lz, lz_sent.len()), "{what}: {rule:?}");
                     // 939.
                     for (b, ..) in lz_sent
@@ -15205,6 +15232,7 @@ mod tests {
                 nested > 20 && elsewhere > 5 && lost > 5 && random > 20 && hopped > 20,
                 "{nested} {elsewhere} {lost} {random} {hopped}"
             );
+            assert!(turned > 20 && alone > 5, "{turned} {alone}");
         }
     }
 }
