@@ -512,9 +512,10 @@ pub fn proc_regs() -> (usize, usize) {
 /// address space; `EXEC_NOBTCFI` programs opt out; a machine without it ignores `btcfi`),
 /// `seed` as the process's machine secret (arm64: its pointer authentication keys, in `pm`
 /// and, where this CPU has them, in its registers; `panic(9)` for a seed not drawn or the
-/// kernel pmap), the thread's FP state forgotten, its user registers cleared, the stack pointer `sp`, the pc
-/// (and the link register) the program's entry point `entry`, the user mode (arm64: EL0 with
-/// data independent timing), the registers in one borrow of the frame (decision 56's U8).
+/// kernel pmap), the thread's FP state forgotten, its user registers cleared, the stack
+/// pointer `sp`, the pc (and the link register) the program's entry point `entry`, the user
+/// mode (arm64: EL0 with data independent timing), the registers in one borrow of the frame
+/// (decision 56's U8).
 /// Called outside any borrow of the frame (`exec` runs inside the system call's body); a
 /// nested borrow is `panic(9)`.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]

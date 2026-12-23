@@ -102,10 +102,11 @@
 //!   The kernel's driver, which holds no `unsafe`, reads them here: [`read`] is the thirteen
 //!   registers `cpu_identify` and `cpu_attach` read, as one value ([`IdRegs`]); the C's
 //!   decisions that read the kernel's views (`cpu_init`'s pointer authentication, BTI and SVE,
-//!   `pmap_setpauthkeys`'s generic key) are its [`Enable`] argument, every other bit `hal` decides from the running CPU's own
-//!   registers, and a wanted feature the running CPU lacks is not set (P79: no caller can
-//!   set a reserved bit). The Spectre-BHB choice moves here from `arch/arm64/exception.rs`
-//!   ([`BhbMitigation`], host-compiled), whose `set_bhb_mitigation` stays the machine's. The
+//!   `pmap_setpauthkeys`'s generic key) are its [`Enable`] argument, every other bit `hal`
+//!   decides from the running CPU's own registers, and a wanted feature the running CPU
+//!   lacks is not set (P79: no caller can set a reserved bit). The Spectre-BHB choice moves
+//!   here from `arch/arm64/exception.rs` ([`BhbMitigation`], host-compiled), whose
+//!   `set_bhb_mitigation` stays the machine's. The
 //!   `AT_HWCAP` bits are arm64's `<machine/elf.h>` ([`hwcap`]), which the host compiles too,
 //!   as `hal::cpu::timer` re-exports `<machine/timetc.h>`.
 
@@ -236,8 +237,9 @@ impl IdRegs {
 }
 
 /// The decisions that the C takes from the kernel's views of the boot CPU's registers, in
-/// `cpu_init` and, for the generic key, at every `pmap_setpauthkeys` (`cpu_id_aa64isar1`/`isar2`, `pfr1`, `pfr0`, after `cpu_attach`'s masks: the
-/// Lenovo X13s's pointer authentication is off there, `cpu.c:1748`): what the kernel wants
+/// `cpu_init` and, for the generic key, at every `pmap_setpauthkeys`
+/// (`cpu_id_aa64isar1`/`isar2`, `pfr1`, `pfr0`, after `cpu_attach`'s masks: the Lenovo X13s's
+/// pointer authentication is off there, `cpu.c:1748`): what the kernel wants
 /// switched on. `hal` switches each on only where the running CPU has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Enable {
