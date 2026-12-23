@@ -1160,6 +1160,11 @@ mod tests {
         assert_eq!(policies(1).len(), 1);
         p.echoed(rdomain(ask.del(&p), 1, 0));
         assert!(policies(1).is_empty());
+        // Table 3 is no domain but domain 1's: the flow is of it (docs/OPENBSD_BUGS.md row 966).
+        p.echoed(rdomain(ask.add(&p), 3, 0));
+        assert_eq!(policies(1), [Policy::of(&ask, 16)]);
+        p.echoed(rdomain(ask.del(&p), 1, 0));
+        assert!(policies(1).is_empty());
         p.done();
     }
 

@@ -831,14 +831,17 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         });
     }
 
-    // The routing domain an SA or a policy is looked up in: the first one the message names,
-    // else the sender's. Both have to exist.
+    // The routing domain an SA or a policy is of, and is looked up in: that of the first table
+    // the message names, else the sender's. Both tables have to exist, and the first need not be
+    // a domain of its own (docs/OPENBSD_BUGS.md row 966); the second is the one an SA's packets
+    // go on in, whatever its domain.
     let mut rdomain = kp.kcb_rdomain;
     if let Some(r) = request.rdomain() {
         rdomain = r.sadb_x_rdomain_dom1.into();
         if !(rtable_exists(rdomain) && rtable_exists(r.sadb_x_rdomain_dom2.into())) {
             return Err(Errno::EINVAL);
         }
+        rdomain = rtable_l2(rdomain);
     }
 
     let smsg = request.msg();
