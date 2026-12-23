@@ -75,8 +75,8 @@
 //!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
-//!   [`pfi_kif_free`] frees and [`pfi_kif_insert`] puts on the tree. The C's
-//!   `panic("kif is still alive")` in `pfi_kif_free` is that type: a kif is counted by its
+//!   [`pfi_kif_insert`] puts on the tree, and freed when it is dropped. The C's
+//!   `pfi_kif_free`, with its `panic("kif is still alive")`, is that type: a kif is counted by its
 //!   handle, and a `PfiKifNew` lends none.
 //! - The C's `pfi_kif_get(name, &prealloc)` is two functions: [`pfi_kif_get`] by name, and
 //!   [`pfi_kif_insert`], which takes the kif made beforehand. The C's one caller with a
@@ -186,11 +186,11 @@ const PFI_BUFFER_MIN: usize = 64;
 const PFI_BUFFER_MAX: usize = 0x10000;
 
 /// A kif [`pfi_kif_alloc`] made and nothing shares yet: no count, on no tree.
-pub struct PfiKifNew(PfiKifRef);
+pub(crate) struct PfiKifNew(PfiKifRef);
 
 /// `pfi_buffer`, `pfi_buffer_cnt` and `pfi_buffer_max` (the array's length): the addresses of
 /// a dynamic table while they are gathered ([`pfi_table_update`]).
-pub struct PfiBuffer {
+pub(crate) struct PfiBuffer {
     /// `pfi_buffer`.
     pub addrs: MArray<PfrAddr>,
     /// `pfi_buffer_cnt`.
@@ -255,7 +255,7 @@ fn cut(name: &[u8]) -> &[u8] {
 
 /// `pfi_kif_alloc`: a kif named `name`, its counters zero from now on. `flags` are the pool's
 /// (`PR_WAITOK` or `PR_NOWAIT`, the C's `mflags`); `None` when there is no memory.
-pub fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
+pub(crate) fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
     let name = cut(name);
     let kif = PFI_KIF_PL.get_homed(flags, || {
         let mut n = [0; IFNAMSIZ];
@@ -275,11 +275,6 @@ pub fn pfi_kif_alloc(name: &[u8], flags: i32) -> Option<PfiKifNew> {
     Some(PfiKifNew(kif))
 }
 
-/// `pfi_kif_free`: gives back a kif [`pfi_kif_insert`] did not take.
-pub fn pfi_kif_free(kif: Option<PfiKifNew>) {
-    drop(kif);
-}
-
 /// `pfi_initialize`: the kifs' pool, the address buffer and the kif of `all`, once.
 ///
 /// It takes `PF_LOCK` itself, for the tree, the first time, and nothing later, so it is
@@ -291,7 +286,7 @@ pub fn pfi_kif_free(kif: Option<PfiKifNew>) {
 /// while the first call is made at boot, on the one thread that attaches the first
 /// interface or group and runs `pfattach`; a caller that could be the first elsewhere may
 /// not be added.
-pub fn pfi_initialize() {
+pub(crate) fn pfi_initialize() {
     if PFI_ALL.is_set() {
         return;
     }
@@ -355,7 +350,7 @@ fn held(kif: &PfiKif) -> PfiKifRef {
 }
 
 /// `pfi_kif_find`: the kif named `name`, lent under `PF_LOCK`.
-pub fn pfi_kif_find<'a>(w: &'a PfWrite, name: &[u8]) -> Option<&'a PfiKif> {
+pub(crate) fn pfi_kif_find<'a>(w: &'a PfWrite, name: &[u8]) -> Option<&'a PfiKif> {
     let name = cut(name);
     PFI_IFS.find_by(&**w, |k| name.cmp(cstr(&k.pfik_name)))
 }
@@ -373,7 +368,7 @@ pub fn pfi_kif_get(w: &mut PfWrite, name: &[u8]) -> Option<PfiKifRef> {
 /// `pfi_kif_get` with a `prealloc`, as `pf_kif_setup` calls it: `kif` on the tree, or, when
 /// the tree has one of its name, that one, and `kif` is given back. No count, as
 /// [`pfi_kif_get`].
-pub fn pfi_kif_insert(w: &mut PfWrite, kif: PfiKifNew) -> PfiKifRef {
+pub(crate) fn pfi_kif_insert(w: &mut PfWrite, kif: PfiKifNew) -> PfiKifRef {
     let PfiKifNew(kif) = kif;
     if let Some((_, there)) = PFI_IFS.insert(&mut **w, kif.as_pin()) {
         return held(there);
@@ -408,7 +403,7 @@ pub fn pfi_kif_ref(w: &mut PfWrite, kif: &PfiKif, what: PfiKifRefs) {
 /// off the tree when nothing is left that needs it: no count, no interface, no group, and not
 /// `PFI_ALL`. A kind that has no user is logged and changes nothing. One that is off the tree
 /// already is left as it is (Deviations).
-pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
+pub(crate) fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
     let run = kif.run.get(&**w);
     if what != PFI_KIF_REF_NONE {
         let Some((n, kind)) = kif_count(run, what) else {
@@ -455,7 +450,7 @@ pub fn pfi_kif_unref(w: &mut PfWrite, kif: &PfiKifRef, what: PfiKifRefs) {
 /// `pfi_kif_match`: whether a rule on `rule_kif` (none: on any interface) applies to a packet
 /// on `packet_kif`: the same kif, a group the packet's interface is in, or `any` and an
 /// interface that is no loopback.
-pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif) -> bool {
+pub(crate) fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif) -> bool {
     let Some(rule_kif) = rule_kif else {
         return true;
     };
@@ -517,7 +512,7 @@ pub fn pfi_attach_ifnet(net: &NetHeld<'_>, ifp: &'static Ifnet) {
 /// are filled without it while the kif still names it (its addresses are gone already, its
 /// groups are not); then the kif goes too unless something else uses it. An interface pf does
 /// not know changes nothing. Under the net lock, `PF_LOCK` not held.
-pub fn pfi_detach_ifnet(net: &NetHeld<'_>, ifp: &Ifnet) {
+pub(crate) fn pfi_detach_ifnet(net: &NetHeld<'_>, ifp: &Ifnet) {
     let mut pf = pf_lock();
     let w = &mut pf;
     let Some(kif) = set_if_kif(net, ifp, None) else {
@@ -553,7 +548,7 @@ pub fn pfi_attach_ifgroup(ifg: &IfgRef) {
 
 /// `pfi_detach_ifgroup`: the group `ifg`, whose last member left it, goes, and its kif unless
 /// something else uses it. A group pf does not know changes nothing. `PF_LOCK` not held.
-pub fn pfi_detach_ifgroup(ifg: &IfgGroup) {
+pub(crate) fn pfi_detach_ifgroup(ifg: &IfgGroup) {
     let mut pf = pf_lock();
     let w = &mut pf;
     let Some(kif) = ifg.ifg_pf_kif.take(&mut **w) else {
@@ -576,7 +571,7 @@ fn pfi_group_change(w: &mut PfWrite, net: &NetHeld<'_>, group: &[u8]) {
 
 /// `pfi_group_delmember`: an interface left the group `group`: its addresses, and the flags it
 /// had of the group's (`set skip on` a group), go. Under the net lock, `PF_LOCK` not held.
-pub fn pfi_group_delmember(net: &NetHeld<'_>, group: &[u8]) {
+pub(crate) fn pfi_group_delmember(net: &NetHeld<'_>, group: &[u8]) {
     let mut pf = pf_lock();
     pfi_group_change(&mut pf, net, group);
     pfi_xcommit(&pf);
@@ -591,7 +586,7 @@ pub fn pfi_group_addmember(net: &NetHeld<'_>, group: &[u8]) {
 
 /// `pfi_match_addr`: whether `a`, of the family `af`, is one of the addresses `d` stands for:
 /// there may be none, one, kept beside its count, or a table of them.
-pub fn pfi_match_addr(w: &PfWrite, d: &PfiDynaddr, a: &PfAddr, af: u8) -> bool {
+pub(crate) fn pfi_match_addr(w: &PfWrite, d: &PfiDynaddr, a: &PfAddr, af: u8) -> bool {
     let run = d.run.get(&**w);
     let (cnt, addr, mask) = match af {
         AF_INET => (&run.pfid_acnt4, &run.pfid_addr4, &run.pfid_mask4),
@@ -612,7 +607,7 @@ pub fn pfi_match_addr(w: &PfWrite, d: &PfiDynaddr, a: &PfAddr, af: u8) -> bool {
 /// nothing left behind, when there is no memory (the C's 1, which its callers make `EINVAL`).
 /// Under the net lock.
 #[must_use = "a rule takes the dynamic address, or `pfi_dynaddr_remove` ends it"]
-pub fn pfi_dynaddr_setup(
+pub(crate) fn pfi_dynaddr_setup(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
     aw: &PfAddrWrapWire,
@@ -718,7 +713,7 @@ fn pfi_update_dynaddrs(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
 
 /// `pfi_dynaddr_update`: `d`'s table filled again when something changed since it was, by
 /// another operand's update even, and `d`'s first address and counts taken from it.
-pub fn pfi_dynaddr_update(w: &mut PfWrite, net: &NetHeld<'_>, d: &PfiDynaddr) {
+pub(crate) fn pfi_dynaddr_update(w: &mut PfWrite, net: &NetHeld<'_>, d: &PfiDynaddr) {
     let kt = &*d.pfid_kt;
     let now = PFI_UPDATE.load(Ordering::Relaxed);
     if kt.run.get(&**w).pfrkt_larg.get() != now {
@@ -732,7 +727,7 @@ pub fn pfi_dynaddr_update(w: &mut PfWrite, net: &NetHeld<'_>, d: &PfiDynaddr) {
 /// `pfi_table_update`: `kt` holds the addresses of `kif`'s interface, or of the members of its
 /// group, that `bits` and `flags` select ([`pfi_instance_add`]), and no others. When the table
 /// cannot be changed, which is logged, it stays as it was.
-pub fn pfi_table_update(
+pub(crate) fn pfi_table_update(
     w: &mut PfWrite,
     net: &NetHeld<'_>,
     kt: &PfrKtable,
@@ -861,7 +856,7 @@ fn pfi_address_add(buf: &mut PfiBuffer, mut addr: PfAddr, af: u8, net: u8) {
 /// names one: off its kif's list, the kif's count of a rule and the table's given back. Once
 /// for each `pfi_dynaddr_setup` (a second panics: it is on no list then); the memory goes with
 /// the rule's handle.
-pub fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
+pub(crate) fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
     let PfAddrHandle::Dyn(d) = h else {
         return;
     };
@@ -874,7 +869,7 @@ pub fn pfi_dynaddr_remove(w: &mut PfWrite, h: &PfAddrHandle) {
 
 /// `pfi_dynaddr_copyout`: the addresses `h` stands for now, counted into the image `aw` of
 /// its operand (`p.dyncnt`); an operand of another kind is left as it is.
-pub fn pfi_dynaddr_copyout(w: &PfWrite, h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
+pub(crate) fn pfi_dynaddr_copyout(w: &PfWrite, h: &PfAddrHandle, aw: &mut PfAddrWrapWire) {
     if let PfAddrHandle::Dyn(d) = h {
         let run = d.run.get(&**w);
         aw.set_cnt(run.pfid_acnt4.get().wrapping_add(run.pfid_acnt6.get()));
@@ -904,7 +899,7 @@ fn clear_counters(w: &PfWrite, kif: &PfiKif) {
 /// `pfi_update_status`: `pfs`'s packet and byte counters from the interface `name`, or summed
 /// over the members of the group `name`; without `pfs` theirs are cleared, and everybody's
 /// when `name` is empty too. A name no kif has changes nothing.
-pub fn pfi_update_status(
+pub(crate) fn pfi_update_status(
     w: &PfWrite,
     net: &NetHeld<'_>,
     name: &[u8],
@@ -980,7 +975,7 @@ fn kif_wire(w: &PfWrite, kif: &PfiKif) -> PfiKifWire {
 
 /// `pfi_get_ifaces`: the kifs `name` selects ([`pfi_skip_if`]), in the order of their names,
 /// into `buf` until it is full; how many.
-pub fn pfi_get_ifaces(w: &PfWrite, name: &[u8], buf: &mut [PfiKifWire]) -> usize {
+pub(crate) fn pfi_get_ifaces(w: &PfWrite, name: &[u8], buf: &mut [PfiKifWire]) -> usize {
     let mut slots = buf.iter_mut();
     let mut n = 0;
     for p in PFI_IFS.iter(&**w).filter(|p| !pfi_skip_if(w, name, p)) {
@@ -1023,7 +1018,7 @@ fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
 /// `pfik_flagrefs` keeps a kif skipped by name: one count, however often `set skip` names it
 /// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one. It is taken when there is
 /// none, whatever the flags say: the C asks the flags (Deviations, `docs/OPENBSD_BUGS.md` 909).
-pub fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
+pub(crate) fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
     let name = cstr(name);
     let pending = |w: &PfWrite, p: &PfiKif| {
         let new = p.pfik_flags.get() | flags;
@@ -1062,7 +1057,7 @@ pub fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Err
 /// `pfi_clear_flags`: `flags` taken from those of the kif `name` (`ESRCH` when there is none),
 /// or of every kif when `name` is empty, from the next [`pfi_xcommit`] on. A kif no longer
 /// skipped gives back the count [`pfi_set_flags`] took, and goes if that was all it had.
-pub fn pfi_clear_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
+pub(crate) fn pfi_clear_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
     let clear = |w: &mut PfWrite, p: &PfiKifRef| {
         let run = p.run.get(&**w);
         let new = p.pfik_flags.get() & !flags;
@@ -1091,7 +1086,7 @@ pub fn pfi_clear_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), E
 /// `pfi_xcommit`: the flags set and cleared since the last one take effect. An interface has
 /// its groups' too, read from their new ones: the tree is walked once, and a group may come
 /// after its interface.
-pub fn pfi_xcommit(w: &PfWrite) {
+pub(crate) fn pfi_xcommit(w: &PfWrite) {
     for p in PFI_IFS.iter(&**w) {
         let mut flags = p.run.get(&**w).pfik_flags_new.get();
         if let Some(ifp) = p.pfik_ifp.get(&**w) {
@@ -1279,8 +1274,7 @@ mod tests {
         assert!(PoolArc::ptr_eq(&again, &k1));
         assert_eq!(PFI_KIF_PL.nout(), nout + 2);
         // One never put on the tree is freed.
-        pfi_kif_free(pfi_kif_alloc(b"tkif2", PR_WAITOK));
-        pfi_kif_free(None);
+        drop(pfi_kif_alloc(b"tkif2", PR_WAITOK));
         assert_eq!(PFI_KIF_PL.nout(), nout + 2);
 
         // With no user, interface or group, a kif goes at the next unref.
@@ -1884,25 +1878,15 @@ mod tests {
         PFI_UPDATE.load(Ordering::Relaxed)
     }
 
-    /// `ifp` in the group `name`, pf told as `if_addgroup` tells it (the tests' pf legs do
-    /// nothing).
+    /// `ifp` in the group `name`, which `if_addgroup` tells pf.
     fn join(net: &NetHeld<'_>, ifp: &'static Ifnet, name: &[u8]) -> IfgRef {
         if_addgroup(ifp, name, net).unwrap();
-        let ifg = ifp.groups().refs().last().unwrap().clone();
-        if ifg.refcnt() == 1 {
-            pfi_attach_ifgroup(&ifg);
-        }
-        pfi_group_addmember(net, name);
-        ifg
+        ifp.groups().refs().last().unwrap().clone()
     }
 
-    /// `ifp` out of the group `ifg`, as [`join`].
+    /// `ifp` out of the group `ifg`, which `if_delgroup` tells pf.
     fn leave(net: &NetHeld<'_>, ifp: &Ifnet, ifg: &IfgRef) {
         if_delgroup(ifp, &ifg.ifg_group, net).unwrap();
-        pfi_group_delmember(net, &ifg.ifg_group);
-        if ifg.refcnt() == 0 {
-            pfi_detach_ifgroup(ifg);
-        }
     }
 
     /// The Internet address `a` with the mask `m` and the broadcast or far address `d`, added

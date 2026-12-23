@@ -212,7 +212,7 @@ fn pf_compare_state_keys(a: &PfStateKey, b: &PfStateKey, kif: Option<&PfiKif>, d
 /// `None` also for a state whose socket pf was told to forget, and for a packet over the
 /// `max-pkt-rate` of its state's rule: like a packet without a state it is then for the rules
 /// to judge, of which that one no longer matches (pf.conf(5)).
-pub fn pf_find_state<I: PfInp>(
+pub(crate) fn pf_find_state<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,
@@ -1083,7 +1083,11 @@ fn translate(pd: &mut PfPdesc<'_>, st: &PfState, copyback: &mut bool) -> Option<
 /// state says. `PF_AFRT` when it goes on in the other family; `PF_DROP` for a segment its
 /// connection has no place for, and, `*stp` then given up, for a SYN of a connection that is
 /// over: the rules may make another state for it. Called with none of pf's locks held.
-pub fn pf_test_state(pd: &mut PfPdesc<'_>, stp: &mut Option<PfStateRef>, reason: &mut u16) -> u8 {
+pub(crate) fn pf_test_state(
+    pd: &mut PfPdesc<'_>,
+    stp: &mut Option<PfStateRef>,
+    reason: &mut u16,
+) -> u8 {
     let Some(st) = stp.as_ref() else {
         return PF_DROP;
     };

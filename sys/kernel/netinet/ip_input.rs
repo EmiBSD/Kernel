@@ -3082,7 +3082,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             ips(IpstatCounters::IpsDelivered),
-            delivered + 1,
+            // An earlier test's count may be below zero: it had a packet taken back alone.
+            delivered.wrapping_add(1),
             "the queued one taken back"
         );
         let w = NETLOCK.write();

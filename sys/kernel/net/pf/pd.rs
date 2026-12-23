@@ -143,16 +143,16 @@ use crate::net::pf::pfvar::{PF_STATUS, PfiKif};
 use crate::net::toeplitz::stoeplitz_n32;
 
 /// `PF_OPT_OTHER`.
-pub const PF_OPT_OTHER: u32 = 0x0001;
+pub(crate) const PF_OPT_OTHER: u32 = 0x0001;
 /// `PF_OPT_JUMBO`.
-pub const PF_OPT_JUMBO: u32 = 0x0002;
+pub(crate) const PF_OPT_JUMBO: u32 = 0x0002;
 /// `PF_OPT_ROUTER_ALERT`.
-pub const PF_OPT_ROUTER_ALERT: u32 = 0x0004;
+pub(crate) const PF_OPT_ROUTER_ALERT: u32 = 0x0004;
 /// `PF_VPROTO_FRAGMENT`.
-pub const PF_VPROTO_FRAGMENT: u16 = 256;
+pub(crate) const PF_VPROTO_FRAGMENT: u16 = 256;
 
 /// `REASON_SET(a, x)`: records the reason `x` and counts it, when the caller asks for one.
-pub fn reason_set(a: Option<&mut u16>, x: u16) {
+pub(crate) fn reason_set(a: Option<&mut u16>, x: u16) {
     if let Some(a) = a {
         *a = x;
         if usize::from(x) < PFRES_MAX {
@@ -164,7 +164,7 @@ pub fn reason_set(a: Option<&mut u16>, x: u16) {
 
 /// `PF_ANEQ(a, b, c)`: the addresses differ in family `c`; `false` for any other family, as
 /// `PF_AEQ` is too (`!PF_ANEQ != PF_AEQ`, `pf.c:3150`).
-pub fn pf_aneq(a: &PfAddr, b: &PfAddr, c: SaFamily) -> bool {
+pub(crate) fn pf_aneq(a: &PfAddr, b: &PfAddr, c: SaFamily) -> bool {
     match c {
         AF_INET => a.addr32(0) != b.addr32(0),
         AF_INET6 => a != b,
@@ -422,38 +422,38 @@ impl PfPdesc<'_> {
     }
 
     /// `*(u_int8_t *)l`.
-    pub fn ld8(&self, l: PfLoc) -> u8 {
+    pub(crate) fn ld8(&self, l: PfLoc) -> u8 {
         u8::from_ne_bytes(self.ld(l))
     }
 
     /// `*(u_int8_t *)l = v`.
-    pub fn st8(&mut self, l: PfLoc, v: u8) {
+    pub(crate) fn st8(&mut self, l: PfLoc, v: u8) {
         self.at_mut(l, 1).copy_from_slice(&v.to_ne_bytes());
     }
 
     /// `*(u_int16_t *)l`, at any alignment.
-    pub fn ld16(&self, l: PfLoc) -> u16 {
+    pub(crate) fn ld16(&self, l: PfLoc) -> u16 {
         u16::from_ne_bytes(self.ld(l))
     }
 
     /// `*(u_int16_t *)l = v`, at any alignment.
-    pub fn st16(&mut self, l: PfLoc, v: u16) {
+    pub(crate) fn st16(&mut self, l: PfLoc, v: u16) {
         self.at_mut(l, 2).copy_from_slice(&v.to_ne_bytes());
     }
 
     /// `*(u_int32_t *)l`, at any alignment.
-    pub fn ld32(&self, l: PfLoc) -> u32 {
+    pub(crate) fn ld32(&self, l: PfLoc) -> u32 {
         u32::from_ne_bytes(self.ld(l))
     }
 
     /// `*(u_int32_t *)l = v`, at any alignment.
-    pub fn st32(&mut self, l: PfLoc, v: u32) {
+    pub(crate) fn st32(&mut self, l: PfLoc, v: u32) {
         self.at_mut(l, 4).copy_from_slice(&v.to_ne_bytes());
     }
 
     /// The address at `l`, of the packet's family `af`: an IPv4 address fills the first word
     /// and leaves the rest zero (the C reads no further than the family's bytes).
-    pub fn ld_addr(&self, l: PfLoc) -> PfAddr {
+    pub(crate) fn ld_addr(&self, l: PfLoc) -> PfAddr {
         let n = addr_len(self.af);
         let mut a = PfAddr::zeroed();
         a.addr8[..n].copy_from_slice(self.at(l, n));
@@ -461,13 +461,13 @@ impl PfPdesc<'_> {
     }
 
     /// `pf_addrcpy(l, a, af)`: the address `a` of family `af` stored at `l`.
-    pub fn st_addr(&mut self, l: PfLoc, a: &PfAddr, af: SaFamily) {
+    pub(crate) fn st_addr(&mut self, l: PfLoc, a: &PfAddr, af: SaFamily) {
         let n = addr_len(af);
         self.at_mut(l, n).copy_from_slice(&a.addr8[..n]);
     }
 
     /// Changes `*pd->pcksum` with `f` (`pf_cksum_fixup(pd->pcksum, ..)` and its siblings).
-    pub fn with_pcksum(&mut self, f: impl FnOnce(&mut u16)) {
+    pub(crate) fn with_pcksum(&mut self, f: impl FnOnce(&mut u16)) {
         let mut c = self.ld16(self.pcksum);
         f(&mut c);
         self.st16(self.pcksum, c);
@@ -489,7 +489,7 @@ impl PfPdesc<'_> {
 
     /// `pd->hdr.mld.mld_addr`, the same bytes as `pd->hdr.nd_ns.nd_ns_target`: zero when only
     /// the ICMPv6 header was pulled (a quoted packet's, whose descriptor the C had zeroed).
-    pub fn icmp6_addr(&self) -> PfAddr {
+    pub(crate) fn icmp6_addr(&self) -> PfAddr {
         match &self.hdr {
             PfPdescHdr::Mld(h) => PfAddr::from_v6(h.mld_addr),
             PfPdescHdr::NdNs(h) => PfAddr::from_v6(h.nd_ns_target),
@@ -499,7 +499,7 @@ impl PfPdesc<'_> {
 
     /// The packet given a first mbuf of its own when another shares its cluster: once before
     /// its first translation, so that every [`PfLoc::Pkt`] store lands in place.
-    pub fn make_writable(&mut self) -> Result<(), Errno> {
+    pub(crate) fn make_writable(&mut self) -> Result<(), Errno> {
         match self.m.as_mut() {
             Some(m) if m.is_readonly() => {
                 // `m_copyback` gives the mbuf it writes a cluster of its own, contents kept;
@@ -515,7 +515,7 @@ impl PfPdesc<'_> {
 }
 
 /// The offset of `icmp_id` in `struct icmp`, and of `icmp6_id` in `struct icmp6_hdr`.
-pub const HDR_ICMP_ID: u8 = 4;
+pub(crate) const HDR_ICMP_ID: u8 = 4;
 const _: () = {
     assert!(core::mem::offset_of!(Icmp, icmp_hun) == HDR_ICMP_ID as usize);
     assert!(core::mem::offset_of!(Icmp6Hdr, icmp6_dataun) == HDR_ICMP_ID as usize);
@@ -525,7 +525,7 @@ const _: () = {
 /// into `p`; `false`, with the reason, for a fragment that is not the first or a packet that
 /// ends before (by its mbufs or by its IP header). `off` is measured from the start of the
 /// chain, where the IP header of family `af` is.
-pub fn pf_pull_hdr(
+pub(crate) fn pf_pull_hdr(
     m: &Mbuf,
     off: i32,
     p: &mut [u8],
@@ -572,7 +572,7 @@ pub fn pf_pull_hdr(
 /// at least `min_typelen` bytes long (by its own length byte) at or after `opt` in `opts`, as
 /// an offset; at least `min_typelen` bytes follow it. The option's length may still pass the
 /// end of `opts`.
-pub fn pf_find_tcpopt(opts: &[u8], opt: usize, type_: u8, min_typelen: u8) -> Option<usize> {
+pub(crate) fn pf_find_tcpopt(opts: &[u8], opt: usize, type_: u8, min_typelen: u8) -> Option<usize> {
     if min_typelen < 2 {
         return None;
     }
@@ -596,7 +596,7 @@ pub fn pf_find_tcpopt(opts: &[u8], opt: usize, type_: u8, min_typelen: u8) -> Op
 
 /// `pf_pkt_hash`: the flow hash of a packet's addresses and, for TCP and UDP, its ports
 /// (network order), the same for both directions.
-pub fn pf_pkt_hash(
+pub(crate) fn pf_pkt_hash(
     af: SaFamily,
     proto: u8,
     src: &PfAddr,

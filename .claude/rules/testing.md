@@ -113,7 +113,10 @@ Four tiers. Every change lands with the tier it belongs to.
    `testutil::memory()`: a
    later call's `EBUSY` leaves each pool as it is, with its items, so a test counts its own
    items by `nout` before and after, never absolutely); the state tests leave the key tree,
-   `tree_id` and the state list empty (the setup asserts all three); a test that uses the pf
+   `tree_id` and the state list empty (the setup asserts all three); after a test that failed
+   while it held `testutil::MEMORY` (`testutil::a_holder_failed`, set where the lock is found
+   poisoned) the next `testpf::setup` ends the states it left, once, so that one failure is not
+   every later pf test's (N8.7); a test that uses the pf
    tags too takes their lock (`pf_tag_test_setup`) before pf's turn: every test that takes
    more than one of these locks takes them in one order, the clock's
    (`tc::tests::LOCK`), the wheel's (`timeout::tests::LOCK`), the tags', then

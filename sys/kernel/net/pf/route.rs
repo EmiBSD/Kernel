@@ -121,7 +121,7 @@ const MAX_ROUTED: u8 = 3;
 
 /// `pf_test(af, PF_OUT, ifp, &m0)` of the packet that leaves by `ifp`: its verdict, and the packet
 /// unless pf took it.
-pub trait OutTest:
+pub(crate) trait OutTest:
     FnOnce(SaFamily, &'static Ifnet, MbufBox, &NetHeld<'_>) -> (u8, Option<MbufBox>)
 {
 }
@@ -167,7 +167,7 @@ fn has_header(m: &Mbuf, len: usize, func: &str, what: &str) -> bool {
 
 /// `pf_route`: the IPv4 packet that `pd` describes sent, or a copy of it, to the address its state
 /// `st` names. `pd` may be left without its packet.
-pub fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: impl OutTest) {
+pub(crate) fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: impl OutTest) {
     let Some(mut m0) = elsewhere(pd, st) else {
         return;
     };
@@ -262,7 +262,7 @@ pub fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: imp
 }
 
 /// `pf_route6`: [`pf_route`] of an IPv6 packet. One that pf joined is cut again as it came.
-pub fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: impl OutTest) {
+pub(crate) fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: impl OutTest) {
     let Some(mut m0) = elsewhere(pd, st) else {
         return;
     };

@@ -112,16 +112,17 @@ use crate::net::pf::state::{PfStateKeyCmp, pf_alloc_state_key, pf_state_insert};
 use crate::time::tc::getuptime;
 
 /// `PFSYNC_SI_IOCTL`: [`pf_state_import`]'s image is `DIOCADDSTATE`'s.
-pub const PFSYNC_SI_IOCTL: i32 = 0x01;
+pub(crate) const PFSYNC_SI_IOCTL: i32 = 0x01;
 /// `PFSYNC_SI_CKSUM`: it is of a pfsync(4) peer whose ruleset has this one's checksum.
-pub const PFSYNC_SI_CKSUM: i32 = 0x02;
+pub(crate) const PFSYNC_SI_CKSUM: i32 = 0x02;
 /// `PFSYNC_SI_ACK`: nothing sets it nor reads it, in the C neither.
-pub const PFSYNC_SI_ACK: i32 = 0x04;
+#[cfg(test)]
+const PFSYNC_SI_ACK: i32 = 0x04;
 /// `PFSYNC_SI_PFSYNC`: it is of a pfsync(4) peer.
-pub const PFSYNC_SI_PFSYNC: i32 = 0x08;
+pub(crate) const PFSYNC_SI_PFSYNC: i32 = 0x08;
 
 /// `pf_state_peer_hton`: a state's peer into its wire image.
-pub fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
+pub(crate) fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
     d.seqlo = htonl(s.seqlo.get());
     d.seqhi = htonl(s.seqhi.get());
     d.seqdiff = htonl(s.seqdiff.get());
@@ -141,7 +142,7 @@ pub fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
 
 /// `pf_state_peer_ntoh`: a peer's wire image into a state's peer; its scrub part only when
 /// the peer has a record for it ([`pf_state_alloc_scrub_memory`]).
-pub fn pf_state_peer_ntoh(s: &PfsyncStatePeer, d: &PfStatePeer) {
+pub(crate) fn pf_state_peer_ntoh(s: &PfsyncStatePeer, d: &PfStatePeer) {
     d.seqlo.set(ntohl(s.seqlo));
     d.seqhi.set(ntohl(s.seqhi));
     d.seqdiff.set(ntohl(s.seqdiff));
@@ -170,7 +171,7 @@ fn rule_nr(r: Option<&PfRuleRef>) -> u32 {
 }
 
 /// `pf_state_export`: the wire image of `st` in `sp`, every byte of it.
-pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
+pub(crate) fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
     *sp = PfsyncState::default();
 
     let key = |i: usize| match st.key[i].get() {
@@ -327,7 +328,7 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
 
 /// Whether the image `sp` is of a state that may be here: what `pfsync_in_ins` asks of a peer's
 /// before `pf_state_import`, and `DIOCADDSTATE` of a program's (`docs/OPENBSD_BUGS.md` 903).
-pub fn pf_state_image_ok(sp: &PfsyncState) -> bool {
+pub(crate) fn pf_state_image_ok(sp: &PfsyncState) -> bool {
     let known = |af: SaFamily| af == AF_INET || af == AF_INET6;
     let (keys, src, dst) = (sp.key, sp.src, sp.dst);
     let [a, b] = [keys[0].af, keys[1].af];
@@ -349,7 +350,7 @@ pub fn pf_state_image_ok(sp: &PfsyncState) -> bool {
 /// priority there is no queue for, or with a key that is neither IPv4 nor IPv6; `ENOMEM` when
 /// the rule has all its states (`max`) or there is no memory; `EEXIST` when its place is
 /// taken. Nothing is left of an image skipped or refused.
-pub fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
+pub(crate) fn pf_state_import(w: &mut PfWrite, sp: &PfsyncState, flags: i32) -> Result<(), Errno> {
     if sp.creatorid == 0 {
         dpfprintf(
             LOG_NOTICE,
@@ -483,7 +484,7 @@ fn state_of_image(
 /// The purge reads a state while it changes, so the caller reads the state's timeout once,
 /// checks it and passes it here: a stale one only delays the state's removal to the purge's
 /// next pass.
-pub fn pf_state_expires(st: &PfState, stimeout: u8) -> i32 {
+pub(crate) fn pf_state_expires(st: &PfState, stimeout: u8) -> i32 {
     let i = usize::from(stimeout);
     if i >= PFTM_MAX {
         return 0;

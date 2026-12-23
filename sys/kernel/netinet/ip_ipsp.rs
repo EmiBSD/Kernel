@@ -199,8 +199,8 @@
 //! - `xf_attach`, which nothing calls, `xf_flags` and `xf_name`, which nothing reads, and `tdb_iv` and `tdb_last_marked`, which nothing in the
 //!   kernel writes, are not kept;
 //!   [`tdb_printit`] prints the latter as 0, and for the three hash links the buckets.
-//! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
-//!   where the C reads without them.
+//! - [`db_show_tdb`], ddb's `show tdb`, tries the locks it needs, and says so when one is held,
+//!   where the C reads without them. `tdb_hashstats`, which nothing calls in the C, is not kept.
 //! - `NSEC` is not configured: `sec(4)`'s calls are named where the C makes them.
 //! - `pfsync_delete_tdb` (`net/if_pfsync.c:2522-2559`) is called by [`tdb_delete`], not by
 //!   `tdb_free`, and never sleeps. The C's queue holds no reference, so its free takes the SA
@@ -272,8 +272,6 @@ const IPSEC_NCOUNTERS: usize = IpsecCounters::IpsecNcounters as usize;
 const TDB_HASHSIZE_INIT: i32 = 32;
 /// `sizeof(struct sockaddr)`.
 const SIZEOF_SOCKADDR: u8 = size_of::<sysdefs::net::socket::Sockaddr>() as u8;
-/// `NBUCKETS`: the bucket lengths [`tdb_hashstats`] tells apart.
-const NBUCKETS: usize = 16;
 
 /// `struct ipsec_level`: the security levels of a socket (`inp_seclevel`), an argument of the
 /// SPD's lookup.
@@ -290,13 +288,13 @@ pub struct IpsecLevel {
 }
 
 /// What `ipsec_flows_mtx` keeps by value.
-pub struct IdsFlow {
+pub(crate) struct IdsFlow {
     /// `ipsec_ids_next_flow`: may not be zero.
     ipsec_ids_next_flow: u32,
 }
 
 /// `struct ipsec_id` with the data that follows it: one identity.
-pub struct IpsecId {
+pub(crate) struct IpsecId {
     /// `type`: subtype of data (`IPSP_IDENTITY_*`).
     id_type: u16,
     /// The `len` bytes of data (`M_CREDENTIALS`).
@@ -312,7 +310,7 @@ impl IpsecId {
     }
 
     /// `type`.
-    pub fn id_type(&self) -> u16 {
+    pub(crate) fn id_type(&self) -> u16 {
         self.id_type
     }
 
@@ -331,7 +329,7 @@ impl IpsecId {
 }
 
 /// A pair of identities no table has seen: [`ipsp_ids_insert`]'s argument.
-pub struct IpsecIdsNew {
+pub(crate) struct IpsecIdsNew {
     /// `id_local`.
     pub id_local: IpsecId,
     /// `id_remote`.
@@ -388,17 +386,17 @@ hal::pin_adapter!(
 
 impl IpsecIds {
     /// `id_local`.
-    pub fn id_local(&self) -> &IpsecId {
+    pub(crate) fn id_local(&self) -> &IpsecId {
         &self.ids.id_local
     }
 
     /// `id_remote`.
-    pub fn id_remote(&self) -> &IpsecId {
+    pub(crate) fn id_remote(&self) -> &IpsecId {
         &self.ids.id_remote
     }
 
     /// `id_flow`: the flow number, never 0 for a pair a user holds.
-    pub fn id_flow(&self) -> u32 {
+    pub(crate) fn id_flow(&self) -> u32 {
         self.id_flow.load(Ordering::Relaxed)
     }
 }
@@ -696,7 +694,7 @@ pub struct TdbN {
 
 impl TdbN {
     /// `tdb_tag`: packet filter tag, 0 for none.
-    pub fn tdb_tag(&self) -> u16 {
+    pub(crate) fn tdb_tag(&self) -> u16 {
         self.tdb_tag
     }
 }
@@ -840,7 +838,7 @@ impl TdbGuard<'_> {
     }
 
     /// `tdb_flags &= ~f`.
-    pub fn clr_flags(&mut self, f: u32) {
+    pub(crate) fn clr_flags(&mut self, f: u32) {
         let flags = self.tdb.tdb_flags() & !f;
         self.tdb.tdb_flags.store(flags, Ordering::Relaxed);
     }
@@ -924,7 +922,7 @@ impl Tdb {
     }
 
     /// `tdb_flags`, a relaxed load.
-    pub fn tdb_flags(&self) -> u32 {
+    pub(crate) fn tdb_flags(&self) -> u32 {
         self.tdb_flags.load(Ordering::Relaxed)
     }
 
@@ -1035,7 +1033,7 @@ impl TdbTables {
 }
 
 /// `ipsp_address`: a printable address.
-pub struct IpspAddress<'a>(pub &'a SockaddrUnion);
+pub(crate) struct IpspAddress<'a>(pub &'a SockaddrUnion);
 
 impl fmt::Display for IpspAddress<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1051,7 +1049,7 @@ impl fmt::Display for IpspAddress<'_> {
 type Link = fn(&mut TdbM) -> &mut Option<PoolArc<Tdb>>;
 
 /// `ipsec_flows_mtx`: the identity trees, their garbage list and the next flow id (\[F\]).
-pub static IPSEC_FLOWS_MTX: Mutexed<IdsFlow> = Mutexed::new(
+pub(crate) static IPSEC_FLOWS_MTX: Mutexed<IdsFlow> = Mutexed::new(
     IPL_SOFTNET,
     IdsFlow {
         ipsec_ids_next_flow: 1,
@@ -1074,19 +1072,19 @@ static IPSP_IDS_GC_TIMEOUT: Timeout = Timeout::new_flags(
 );
 
 /// \[a\] `ipsec_ids_idle`: keep free ids for 100s.
-pub static IPSEC_IDS_IDLE: AtomicI32 = AtomicI32::new(100);
+pub(crate) static IPSEC_IDS_IDLE: AtomicI32 = AtomicI32::new(100);
 /// `ipo_tdb_mtx` (\[P\]): the links between the policies and the SAs they cache.
-pub static IPO_TDB_MTX: SharedMutex = Mutexed::new(IPL_SOFTNET, ());
+pub(crate) static IPO_TDB_MTX: SharedMutex = Mutexed::new(IPL_SOFTNET, ());
 /// `ipsec_acquire_mtx` (\[A\]): the acquires and their lists.
-pub static IPSEC_ACQUIRE_MTX: SharedMutex = Mutexed::new(IPL_SOFTNET, ());
+pub(crate) static IPSEC_ACQUIRE_MTX: SharedMutex = Mutexed::new(IPL_SOFTNET, ());
 /// `ipseccounters`: `struct ipsecstat`'s words (`net.inet.ip.ipsec-stats`).
-pub static IPSEC_COUNTERS: Counters<IPSEC_NCOUNTERS> = Counters::new();
+pub(crate) static IPSEC_COUNTERS: Counters<IPSEC_NCOUNTERS> = Counters::new();
 /// \[a\] `ipsec_in_use`: the number of flows in the SPD (no lookups when 0).
-pub static IPSEC_IN_USE: AtomicI32 = AtomicI32::new(0);
+pub(crate) static IPSEC_IN_USE: AtomicI32 = AtomicI32::new(0);
 /// \[a\] `ipsec_last_added`: uptime of the last [`puttdb`].
-pub static IPSEC_LAST_ADDED: AtomicI64 = AtomicI64::new(0);
+pub(crate) static IPSEC_LAST_ADDED: AtomicI64 = AtomicI64::new(0);
 /// `tdb_pool`.
-pub static TDB_POOL: TypedPool<Tdb> = TypedPool::new();
+pub(crate) static TDB_POOL: TypedPool<Tdb> = TypedPool::new();
 
 /// `tdb_sadb_mtx`: the SA database's mutex, with the tables.
 static TDB_SADB: Mutexed<TdbTables> = Mutexed::new(
@@ -1102,7 +1100,7 @@ static TDB_SADB: Mutexed<TdbTables> = Mutexed::new(
 /// [`tdb_walk`], whose exclusive net lock keeps it still.
 static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
-pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
+pub(crate) static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
 /// `xformsw`: the transforms, in the C's order.
 static XFORMSW: &[&dyn IpsecXform] =
@@ -1158,7 +1156,7 @@ pub trait IpsecXform: Sync {
 
 /// PF_KEY's two upcalls (`netinet/ip_ipsp.h:660-662`), which `pfkey_init` registers: the SA
 /// database does not know the glue of the sockets they write to (`docs/SCAFFOLDING.md`).
-pub trait KeyEvents: Sync {
+pub(crate) trait KeyEvents: Sync {
     /// `pfkeyv2_expire(tdb, exttype)`: tells key management that the hard
     /// (`SADB_EXT_LIFETIME_HARD`) or soft lifetime of `tdb` ran out. The C's answer is not
     /// used by any caller.
@@ -1183,14 +1181,14 @@ pub trait KeyEvents: Sync {
 }
 
 /// `ipsp_ids_match`: whether the two references name one pair.
-pub fn ipsp_ids_match(a: &IdsRef, b: &IdsRef) -> bool {
+pub(crate) fn ipsp_ids_match(a: &IdsRef, b: &IdsRef) -> bool {
     MArc::ptr_eq(&a.0, &b.0)
 }
 
 /// `ipsp_ids_insert`: a reference to the pair equal to `ids`, which the tables have already or
 /// get now with a flow number of its own. `None` without memory (`M_CREDENTIALS`, `flags`) or
 /// when every flow number is in use.
-pub fn ipsp_ids_insert(ids: IpsecIdsNew, flags: i32) -> Option<IdsRef> {
+pub(crate) fn ipsp_ids_insert(ids: IpsecIdsNew, flags: i32) -> Option<IdsRef> {
     let new = MArc::new(
         M_CREDENTIALS,
         flags,
@@ -1254,7 +1252,7 @@ fn next_flow(g: &mut MutexedGuard<'_, IdsFlow>) -> u32 {
 
 /// `ipsp_ids_lookup`: a reference to the pair of flow number `ipsecflowinfo`, if some user
 /// still holds it.
-pub fn ipsp_ids_lookup(ipsecflowinfo: u32) -> Option<IdsRef> {
+pub(crate) fn ipsp_ids_lookup(ipsecflowinfo: u32) -> Option<IdsRef> {
     let mut g = IPSEC_FLOWS_MTX.lock();
     let ids = {
         let f = IPSEC_IDS_FLOWS
@@ -1303,38 +1301,38 @@ fn ipsp_ids_gc(_arg: *mut c_void) {
 }
 
 /// `tdbstat_inc(tdb, c)`.
-pub fn tdbstat_inc(tdb: &Tdb, c: TdbCounters) {
+pub(crate) fn tdbstat_inc(tdb: &Tdb, c: TdbCounters) {
     tdbstat_add(tdb, c, 1);
 }
 
 /// `tdbstat_add(tdb, c, v)`.
-pub fn tdbstat_add(tdb: &Tdb, c: TdbCounters, v: u64) {
+pub(crate) fn tdbstat_add(tdb: &Tdb, c: TdbCounters, v: u64) {
     tdb.tdb_counters[c as usize].fetch_add(v, Ordering::Relaxed);
 }
 
 /// `tdbstat_pkt(tdb, pc, bc, bytes)`: one packet of `bytes` bytes.
-pub fn tdbstat_pkt(tdb: &Tdb, pc: TdbCounters, bc: TdbCounters, bytes: u64) {
+pub(crate) fn tdbstat_pkt(tdb: &Tdb, pc: TdbCounters, bc: TdbCounters, bytes: u64) {
     tdbstat_add(tdb, pc, 1);
     tdbstat_add(tdb, bc, bytes);
 }
 
 /// `ipsecstat_inc(c)`.
-pub fn ipsecstat_inc(c: IpsecCounters) {
+pub(crate) fn ipsecstat_inc(c: IpsecCounters) {
     IPSEC_COUNTERS.inc(c as usize);
 }
 
 /// `ipsecstat_dec(c)`.
-pub fn ipsecstat_dec(c: IpsecCounters) {
+pub(crate) fn ipsecstat_dec(c: IpsecCounters) {
     IPSEC_COUNTERS.dec(c as usize);
 }
 
 /// `ipsecstat_add(c, v)`.
-pub fn ipsecstat_add(c: IpsecCounters, v: u64) {
+pub(crate) fn ipsecstat_add(c: IpsecCounters, v: u64) {
     IPSEC_COUNTERS.add(c as usize, v);
 }
 
 /// `ipsecstat_pkt(p, b, v)`: one packet of `v` bytes.
-pub fn ipsecstat_pkt(p: IpsecCounters, b: IpsecCounters, v: u64) {
+pub(crate) fn ipsecstat_pkt(p: IpsecCounters, b: IpsecCounters, v: u64) {
     IPSEC_COUNTERS.pkt(p as usize, b as usize, v);
 }
 
@@ -1386,7 +1384,7 @@ pub fn tdb_alloc(rdomain: u32) -> PoolArc<Tdb> {
 /// `reserve_spi`: reserves an SPI of `[sspi, tspi]` for `dst` and `sproto`, in network order;
 /// its SA is not valid yet though (`TDBF_INVALID`). `EINVAL` for a range that encompasses only
 /// reserved SPIs, `EEXIST` when no free one was found. Sleeps for memory.
-pub fn reserve_spi(
+pub(crate) fn reserve_spi(
     net: &mut NetWriter<'_>,
     rdomain: u32,
     sspi: u32,
@@ -1466,7 +1464,7 @@ pub fn reserve_spi(
 ///
 /// `net` is any witness of the net cells, as in every lookup here: a packet's [`NetReader`], or
 /// the [`NetWriter`] of a PF_KEY request.
-pub fn gettdb_dir<W: Witness + ?Sized>(
+pub(crate) fn gettdb_dir<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     spi: u32,
@@ -1502,7 +1500,7 @@ pub fn gettdb<W: Witness + ?Sized>(
 }
 
 /// `gettdb_rev(rdomain, spi, dst, proto)`.
-pub fn gettdb_rev<W: Witness + ?Sized>(
+pub(crate) fn gettdb_rev<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     spi: u32,
@@ -1515,7 +1513,7 @@ pub fn gettdb_rev<W: Witness + ?Sized>(
 /// `gettdbbysrcdst_dir`: as [`gettdb_dir`], comparing the source as well (so through
 /// `tdbsrc`), first the SAs of source `src`, then those of any source. An `spi` of 0 matches
 /// every SPI; an SA without a destination matches every `dst`.
-pub fn gettdbbysrcdst_dir<W: Witness + ?Sized>(
+pub(crate) fn gettdbbysrcdst_dir<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     spi: u32,
@@ -1576,7 +1574,7 @@ fn is_unspec(su: &SockaddrUnion) -> bool {
 }
 
 /// `gettdbbysrcdst(rdomain, spi, src, dst, proto)`.
-pub fn gettdbbysrcdst<W: Witness + ?Sized>(
+pub(crate) fn gettdbbysrcdst<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     spi: u32,
@@ -1587,20 +1585,8 @@ pub fn gettdbbysrcdst<W: Witness + ?Sized>(
     gettdbbysrcdst_dir(net, rdomain, spi, src, dst, proto, false)
 }
 
-/// `gettdbbysrcdst_rev(rdomain, spi, src, dst, proto)`.
-pub fn gettdbbysrcdst_rev<W: Witness + ?Sized>(
-    net: &W,
-    rdomain: u32,
-    spi: u32,
-    src: &SockaddrUnion,
-    dst: &SockaddrUnion,
-    proto: u8,
-) -> Option<PoolArc<Tdb>> {
-    gettdbbysrcdst_dir(net, rdomain, spi, src, dst, proto, true)
-}
-
 /// The SA database, held by [`tdb_walk_srcdst`] for its `f`.
-pub struct TdbWalk<'g, 'm>(&'g SadbGuard<'m>);
+pub(crate) struct TdbWalk<'g, 'm>(&'g SadbGuard<'m>);
 
 impl TdbWalk<'_, '_> {
     /// `tdb->tdb_inext` for an `f` of the walk: a handle that cannot be the SA's last one while
@@ -1611,7 +1597,7 @@ impl TdbWalk<'_, '_> {
     /// Why: only an SA that is on the tables is given, and the tables' own reference goes in
     /// [`tdb_delete`] after it took the SA off them, which needs the mutex held here. An SA
     /// already off them is being deleted and its links are about to go: the chain ends there.
-    pub fn tdb_inext(&self, tdb: &Tdb) -> Option<PoolArc<Tdb>> {
+    pub(crate) fn tdb_inext(&self, tdb: &Tdb) -> Option<PoolArc<Tdb>> {
         if !tdb.bundled.load(Ordering::Relaxed) {
             return None;
         }
@@ -1622,13 +1608,13 @@ impl TdbWalk<'_, '_> {
 }
 
 /// `udpencap_ctlinput`'s walk (`ipsec_input.c:1012-1023`): `f` with every SA of `sproto`
-/// between `src` and `dst`, from the one [`gettdbbysrcdst_rev`] finds for them in `rdomain` to
+/// between `src` and `dst`, from the one `gettdbbysrcdst_rev` finds for them in `rdomain` to
 /// the end of its `tdbsrc` chain. The flags are `f`'s to test.
 ///
 /// The C drops the mutex between the lookup and the walk; here both are one hold. `f` runs
 /// under `tdb_sadb_mtx`, so it may take a TDB's mutex, but neither look an SA up nor delete
 /// one, and it follows a bundle with the [`TdbWalk`] it is given, never with [`tdb_inext`].
-pub fn tdb_walk_srcdst<W: Witness + ?Sized>(
+pub(crate) fn tdb_walk_srcdst<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     src: &SockaddrUnion,
@@ -1659,7 +1645,7 @@ pub fn tdb_walk_srcdst<W: Witness + ?Sized>(
 ///
 /// XXX We should really be doing a subnet check (whether the SA's filter is a subset of the
 /// policy's). For now an exact match solves most problems: every policy gets its own SAs.
-pub fn ipsp_aux_match<W: Witness + ?Sized>(
+pub(crate) fn ipsp_aux_match<W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
     ids: Option<&IdsRef>,
@@ -1685,7 +1671,7 @@ pub fn ipsp_aux_match<W: Witness + ?Sized>(
 
 /// `gettdbbydst`: a valid SA for the remote address `dst`, the security protocol `sproto` and
 /// the desired identities and filter, with a reference.
-pub fn gettdbbydst<W: Witness + ?Sized>(
+pub(crate) fn gettdbbydst<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     dst: &SockaddrUnion,
@@ -1712,7 +1698,7 @@ pub fn gettdbbydst<W: Witness + ?Sized>(
 }
 
 /// `gettdbbysrc`: as [`gettdbbydst`], for the source address `src`.
-pub fn gettdbbysrc<W: Witness + ?Sized>(
+pub(crate) fn gettdbbysrc<W: Witness + ?Sized>(
     net: &W,
     rdomain: u32,
     src: &SockaddrUnion,
@@ -1736,28 +1722,6 @@ pub fn gettdbbysrc<W: Witness + ?Sized>(
         },
     )
     .and_then(PoolArc::from_ref)
-}
-
-/// `tdb_hashstats`: how many buckets of `tdbh` hold how many SAs, for ddb.
-pub fn tdb_hashstats(pr: &mut dyn fmt::Write) -> fmt::Result {
-    let Some(g) = db_try_lock(&TDB_SADB) else {
-        return pr.write_str("tdb hash table locked\n");
-    };
-    let Some(chains) = &g.chains else {
-        return pr.write_str("no tdb hash table\n");
-    };
-
-    let mut buckets = [0i32; NBUCKETS];
-    for bucket in chains.h.iter() {
-        buckets[bucket.iter(&g).take(NBUCKETS - 1).count()] += 1;
-    }
-
-    pr.write_str("tdb cnt\t\tbucket cnt\n")?;
-    for (i, n) in buckets.iter().enumerate().filter(|(_, n)| **n > 0) {
-        let more = if i == NBUCKETS - 1 { "+" } else { "" };
-        writeln!(pr, "{i}{more}\t\t{n}")?;
-    }
-    Ok(())
 }
 
 /// The guard of `m` for a print of ddb, unless some CPU holds it: the one ddb runs on may have
@@ -1799,7 +1763,7 @@ pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fm
         .flat_map(|b| b.iter(&g))
     {
         if at.is_none_or(|at| core::ptr::from_ref(tdb).addr() == at) {
-            tdb_print(&net, tdb, Some(*tdb.slots.get(&g)), full, pr)?;
+            tdb_printit(&net, tdb, *tdb.slots.get(&g), full, pr)?;
             found = true;
         }
     }
@@ -1809,22 +1773,12 @@ pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fm
     Ok(())
 }
 
-/// `tdb_printit`: the SA for ddb, all of it (`full`) or one line. No key byte is printed.
-pub fn tdb_printit<W: Witness + ?Sized>(
+/// `tdb_printit`: the SA for ddb, all of it (`full`) or one line, its buckets `slots`. No key
+/// byte is printed.
+fn tdb_printit<W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
-    full: bool,
-    pr: &mut dyn fmt::Write,
-) -> fmt::Result {
-    let slots = db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g));
-    tdb_print(net, tdb, slots, full, pr)
-}
-
-/// [`tdb_printit`] with the buckets of `tdb`, `None` when another holds the tables' mutex.
-fn tdb_print<W: Witness + ?Sized>(
-    net: &W,
-    tdb: &Tdb,
-    slots: Option<TdbSlots>,
+    slots: TdbSlots,
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
@@ -1855,16 +1809,11 @@ fn tdb_print<W: Witness + ?Sized>(
     let relaxed = Ordering::Relaxed;
 
     writeln!(pr, "tdb at {tdb:p}")?;
-    match slots {
-        Some(s) => {
-            for (name, slot) in [("hnext", s.h), ("dnext", s.d), ("snext", s.s)] {
-                match slot {
-                    Some(i) => dump!(name, "bucket {i}"),
-                    None => dump!(name, "none"),
-                }
-            }
+    for (name, slot) in [("hnext", slots.h), ("dnext", slots.d), ("snext", slots.s)] {
+        match slot {
+            Some(i) => dump!(name, "bucket {i}"),
+            None => dump!(name, "none"),
         }
-        None => dump!("hnext", "(locked)"),
     }
     let m = db_try_lock(&tdb.tdb_mtx);
     match &m {
@@ -1937,7 +1886,7 @@ fn tdb_print<W: Witness + ?Sized>(
 }
 
 /// `ipsp_is_unspecified`: whether an IP{4,6} address is unspecified; one of no family is.
-pub fn ipsp_is_unspecified(addr: &SockaddrUnion) -> bool {
+pub(crate) fn ipsp_is_unspecified(addr: &SockaddrUnion) -> bool {
     match addr.sa_family() {
         AF_INET => addr.sin_addr().s_addr == INADDR_ANY,
         AF_INET6 => in6_is_addr_unspecified(&addr.sin6_addr()),
@@ -1949,7 +1898,7 @@ pub fn ipsp_is_unspecified(addr: &SockaddrUnion) -> bool {
 /// its answer. The walker may sleep and may delete SAs, so the
 /// SAs are taken first, each with a reference: the exclusive net lock keeps others from adding
 /// any meanwhile.
-pub fn tdb_walk(
+pub(crate) fn tdb_walk(
     net: &mut NetWriter<'_>,
     rdomain: u32,
     mut walker: impl FnMut(&mut NetWriter<'_>, &PoolArc<Tdb>) -> Result<(), Errno>,
@@ -2106,7 +2055,7 @@ fn tdb_unlink_locked(g: &mut SadbGuard<'_>, tdb: &Tdb) -> bool {
 /// `SADB_UPDATE`'s change of the addresses of a mature SA (`pfkeyv2.c:1402-1410`): `src` and
 /// `dst`, when given, become the SA's, and its place on the tables follows under one hold of
 /// their mutex, so no lookup finds it by an address it does not have.
-pub fn tdb_readdress(
+pub(crate) fn tdb_readdress(
     net: &mut NetWriter<'_>,
     tdb: &PoolArc<Tdb>,
     src: Option<&SockaddrUnion>,
@@ -2131,7 +2080,7 @@ pub fn tdb_readdress(
 
 /// `import_tag`'s store of the SA's packet filter tag, whose reference the SA takes over; the
 /// tag it had gives its own back (the C, `pfkeyv2.c:1394`, forgets that one).
-pub fn tdb_set_tag(net: &mut NetWriter<'_>, tdb: &Tdb, tag: u16) {
+pub(crate) fn tdb_set_tag(net: &mut NetWriter<'_>, tdb: &Tdb, tag: u16) {
     let old = core::mem::replace(&mut tdb.n.get_mut(net).tdb_tag, tag);
     if old != 0 {
         pf_tag_unref(old);
@@ -2139,7 +2088,7 @@ pub fn tdb_set_tag(net: &mut NetWriter<'_>, tdb: &Tdb, tag: u16) {
 }
 
 /// The upcalls.
-pub fn key_events() -> &'static dyn KeyEvents {
+pub(crate) fn key_events() -> &'static dyn KeyEvents {
     match KEY_EVENTS.get() {
         Some(k) => *k,
         None => kpanic(format_args!("ipsec: no PF_KEY")),
@@ -2238,7 +2187,7 @@ fn tdb_firstuse(arg: &AnyArc) {
 /// its first use, as long after that use as each says (docs/OPENBSD_BUGS.md row 964: the C
 /// never starts them). An SA not used yet starts these with its first packet
 /// ([`tdb_arm_firstuse`]).
-pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
+pub(crate) fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_addtimeouts_established(net, tdb, TDBF_TIMER | TDBF_SOFT_TIMER, 0);
     tdb_firstuse_was(net, tdb, TDBF_FIRSTUSE | TDBF_SOFT_FIRSTUSE);
 }
@@ -2254,7 +2203,7 @@ pub fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
 /// since. An SA whose establishment is 0 was never told when it was, and has them whole.
 ///
 /// The exclusive net lock keeps the packets, and so a first use, away meanwhile.
-pub fn tdb_update_timeouts(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
+pub(crate) fn tdb_update_timeouts(net: &NetWriter<'_>, tdb: &Tdb, given: u32) {
     let old = match tdb.n.get(net).tdb_established {
         0 => 0,
         then => seconds_since(then),
@@ -2296,7 +2245,7 @@ fn tdb_addtimeouts_established<W: Witness + ?Sized>(net: &W, tdb: &Tdb, which: u
 /// (`ipsec_output.c:146-158`) or bridged (`net/if_bridge.c:1569-1582`): the time is recorded
 /// and the lifetimes counted from it start.
 /// Every later call is one load.
-pub fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
+pub(crate) fn tdb_arm_firstuse<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     let first = &tdb.tdb_first_use;
     if first.load(Ordering::Relaxed) != 0
         || first
@@ -2367,7 +2316,7 @@ fn tdb_take_flag(tdb: &Tdb, flag: u32) -> bool {
 ///
 /// `tdb_mtx` is taken only by the packet that finds the soft limit reached; the C takes it for
 /// every packet.
-pub fn tdb_account_bytes(net: &NetReader<'_>, tdb: &Tdb, bytes: u64) -> Result<(), Errno> {
+pub(crate) fn tdb_account_bytes(net: &NetReader<'_>, tdb: &Tdb, bytes: u64) -> Result<(), Errno> {
     let cur = tdb
         .tdb_cur_bytes
         .fetch_add(bytes, Ordering::Relaxed)
@@ -2441,7 +2390,7 @@ fn tdb_assert_may_free() {
 
 /// `tdb->tdb_onext`: the SA to apply after `tdb` on output, with a reference. An SA out of any
 /// bundle costs one load.
-pub fn tdb_onext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
+pub(crate) fn tdb_onext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
     if !tdb.bundled.load(Ordering::Relaxed) {
         return None;
     }
@@ -2451,7 +2400,7 @@ pub fn tdb_onext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
 
 /// `tdb->tdb_inext`: as [`tdb_onext`], the SA of the bundle before `tdb`. Not under
 /// `tdb_sadb_mtx`, where the handle may turn out to be the last: [`TdbWalk::tdb_inext`].
-pub fn tdb_inext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
+pub(crate) fn tdb_inext(tdb: &Tdb) -> Option<PoolArc<Tdb>> {
     if !tdb.bundled.load(Ordering::Relaxed) {
         return None;
     }
@@ -2495,7 +2444,7 @@ fn link_cut(tdb: &Tdb, link: Link, back: Link) {
 
 /// `tdb_unbundle`: takes the SA out of its bundle, both ways, and gives the links' references
 /// back.
-pub fn tdb_unbundle(tdb: &Tdb) {
+pub(crate) fn tdb_unbundle(tdb: &Tdb) {
     link_cut(tdb, onext, inext);
     link_cut(tdb, inext, onext);
 }
@@ -2508,7 +2457,7 @@ pub fn tdb_unbundle(tdb: &Tdb) {
 /// this call (`pfkeyv2.c:1742-1793`). `TDBF_DELETED` is not tested here, as in the C: two SAs
 /// deleted before the call would get links that no [`tdb_delete`] takes off again, and hold
 /// each other for ever.
-pub fn tdb_bundle(
+pub(crate) fn tdb_bundle(
     net: &mut NetWriter<'_>,
     first: &PoolArc<Tdb>,
     second: &PoolArc<Tdb>,
@@ -2554,7 +2503,7 @@ fn tdb_deltimeouts(tdb: &Tdb) {
 
 /// `tdb_delete`: takes the SA out of everything that names it; it is freed with its last
 /// reference. The second of two calls does nothing.
-pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
+pub(crate) fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     let _ = tdb.n.get(net); // NET_ASSERT_LOCKED()
 
     {
@@ -2979,7 +2928,7 @@ mod tests {
             esp.n.get_mut(net).tdb_rdomain_post = 7;
             assert!(gettdb_rev(net, 0, htonl(0x1000), &su(B), ESP).is_none());
             assert!(gettdb_rev(net, 7, htonl(0x1000), &su(B), ESP).is_some());
-            assert!(gettdbbysrcdst_rev(net, 7, 0, &su(A), &su(B), ESP).is_some());
+            assert!(gettdbbysrcdst_dir(net, 7, 0, &su(A), &su(B), ESP, true).is_some());
 
             // By destination and by source, for the SPD.
             let t = gettdbbydst(net, 0, &su(C), ESP, None, None, None).unwrap();
@@ -4279,14 +4228,15 @@ mod tests {
             let t = put(net, 0xabcd, A, B, IPPROTO_ESP);
             t.lock().set_flags(TDBF_TUNNELING);
             t.n.get_mut(net).tdb_amxkey = SaKey::new(b"KEYBYTES", M_WAITOK);
+            let slots = *t.slots.get(&TDB_SADB.lock());
             let mut one = String::new();
-            tdb_printit(net, &t, false, &mut one).unwrap();
+            tdb_printit(net, &t, slots, false, &mut one).unwrap();
             assert!(
                 one.ends_with(": 0000abcd 10.0.0.1->10.0.0.2:50 #2 00001000\n"),
                 "{one}"
             );
             let mut full = String::new();
-            tdb_printit(net, &t, true, &mut full).unwrap();
+            tdb_printit(net, &t, slots, true, &mut full).unwrap();
             for line in [
                 "             flags: 1000<TUNNELING>\n",
                 "           tdb_spi: 0000abcd\n",
@@ -4299,16 +4249,6 @@ mod tests {
                 assert!(full.contains(line), "{line:?} in {full}");
             }
             assert!(!full.contains("KEYBYTES") && !full.contains("4b45"));
-
-            let mut s = String::new();
-            tdb_hashstats(&mut s).unwrap();
-            assert_eq!(s, "tdb cnt\t\tbucket cnt\n0\t\t31\n1\t\t1\n");
-            // A held mutex is said, not waited for.
-            let g = TDB_SADB.lock();
-            let mut s = String::new();
-            tdb_hashstats(&mut s).unwrap();
-            assert_eq!(s, "tdb hash table locked\n");
-            drop(g);
             tdb_delete(net, &t);
         });
     }

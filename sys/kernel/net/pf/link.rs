@@ -156,7 +156,7 @@ pub fn pf_mbuf_link_state_key(pf: &PkthdrPf, sk: PfStateKeyRef) {
 }
 
 /// `pf_mbuf_unlink_state_key`: the packet's state key, if it names one, let go.
-pub fn pf_mbuf_unlink_state_key(pf: &PkthdrPf) {
+pub(crate) fn pf_mbuf_unlink_state_key(pf: &PkthdrPf) {
     drop(pf.take_statekey());
 }
 
@@ -177,7 +177,7 @@ fn pf_mbuf_unlink_inpcb(pf: &PkthdrPf) {
 
 /// `pf_pkt_addr_changed`: called whenever what addresses the packet (an address, a port, its
 /// protocol) has changed: it names no state key and no pcb any more.
-pub fn pf_pkt_addr_changed(pf: &PkthdrPf) {
+pub(crate) fn pf_pkt_addr_changed(pf: &PkthdrPf) {
     pf_mbuf_unlink_state_key(pf);
     pf_mbuf_unlink_inpcb(pf);
 }
@@ -191,7 +191,7 @@ fn valid_statekey(pf: &PkthdrPf) -> Option<PfStateKeyRef> {
 /// `pf_inp_lookup`: the pcb that the packet's state key is linked to, a handle more of it for the
 /// caller, who names its type (`AnyArc::downcast_ref`). `None` when the packet names no key of the
 /// state table (one that left it is let go) and when no socket took its connection yet.
-pub fn pf_inp_lookup(pf: &PkthdrPf) -> Option<AnyArc> {
+pub(crate) fn pf_inp_lookup(pf: &PkthdrPf) -> Option<AnyArc> {
     let sk = valid_statekey(pf)?;
     let mut inp = None;
     if sk.sk_inp_set.load(Ordering::Relaxed) {
@@ -205,7 +205,7 @@ pub fn pf_inp_lookup(pf: &PkthdrPf) -> Option<AnyArc> {
 /// `pf_inp_link`: the socket of `inp` takes the packet, so the state key that the packet matched is
 /// linked to it, for the connection's next packets; the packet's own key has done its work and is
 /// let go.
-pub fn pf_inp_link<I: PfInp>(pf: &PkthdrPf, inp: &I) {
+pub(crate) fn pf_inp_link<I: PfInp>(pf: &PkthdrPf, inp: &I) {
     // No lock of pf's is wanted: at worst the key leaves the table now, and is not linked.
     if let Some(sk) = valid_statekey(pf) {
         pf_state_key_link_inpcb(&sk, inp);
@@ -214,7 +214,7 @@ pub fn pf_inp_link<I: PfInp>(pf: &PkthdrPf, inp: &I) {
 
 /// `pf_state_key_link_inpcb`: `sk` and `inp` linked to each other, unless one of them is linked
 /// already, to the other or not, or `sk` left the state table.
-pub fn pf_state_key_link_inpcb<I: PfInp>(sk: &PfStateKey, inp: &I) {
+pub(crate) fn pf_state_key_link_inpcb<I: PfInp>(sk: &PfStateKey, inp: &I) {
     if sk.sk_inp_set.load(Ordering::Relaxed) {
         return;
     }
@@ -275,7 +275,7 @@ fn unlink(g: &mut MutexedGuard<'_, ()>, slot: &ArcSlot<PfStateKey>) -> Unlinked 
 /// link that it makes to a closed pcb lasts until the key leaves the state table, which every key
 /// does ([`pf_state_key_unlink_inpcb`]); one to a pcb with another peer, until that sends its next
 /// packet ([`pf_inp_with_key`]).
-pub fn pf_inp_unlink(slot: &ArcSlot<PfStateKey>) {
+pub(crate) fn pf_inp_unlink(slot: &ArcSlot<PfStateKey>) {
     if slot.is_empty() {
         return;
     }
@@ -288,7 +288,7 @@ pub fn pf_inp_unlink(slot: &ArcSlot<PfStateKey>) {
 /// `pf_state_key_unlink_inpcb`: `sk` left the state table (it is marked): its pcb, if a socket took
 /// its connection, and it forget each other. A pcb that is being linked now sees the mark
 /// ([`pf_state_key_link_inpcb`]).
-pub fn pf_state_key_unlink_inpcb(sk: &PfStateKey) {
+pub(crate) fn pf_state_key_unlink_inpcb(sk: &PfStateKey) {
     fence(Ordering::SeqCst);
     if !sk.sk_inp_set.load(Ordering::Relaxed) {
         return;
@@ -341,7 +341,7 @@ pub(super) fn pf_inp_with_key<R>(
 /// `PF_LOCK` and the state lock are taken here; the caller holds neither. An empty slot is left with
 /// no lock taken: who could be filling it, [`pf_inp_unlink`] says, and the state then ends by its
 /// timeout.
-pub fn pf_remove_divert_state(slot: &ArcSlot<PfStateKey>) {
+pub(crate) fn pf_remove_divert_state(slot: &ArcSlot<PfStateKey>) {
     if slot.is_empty() {
         return;
     }

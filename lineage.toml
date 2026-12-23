@@ -12662,7 +12662,7 @@ rust = "sys/kernel/net/pfkeyv2.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; pfkeyv2_sysctl dumps the SAs and the policies; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6d run A: the PF_KEY socket, in the image since N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; pfkeyv2_sysctl dumps the SAs and the policies; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::Pkptable"
@@ -12840,7 +12840,7 @@ rust = "sys/kernel/net/pfkeyv2_sa.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of pfkeyv2.rs's pfkeyv2_sysctl; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type takes the policies first, in the same hold of the lock (run C); N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6d run B: PF_KEY's messages about SAs, in the image since N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of pfkeyv2.rs's pfkeyv2_sysctl; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type takes the policies first, in the same hold of the lock (run C); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
@@ -12922,7 +12922,7 @@ rust = "sys/kernel/net/pfkeyv2_spd.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; the dump of the policies for pfkeyv2.rs's pfkeyv2_sysctl, whole messages alone (OPENBSD_BUGS 790); each message's extensions one list run twice over an ExtSink; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6d run C: PF_KEY's messages about policies, in the image since N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; the dump of the policies for pfkeyv2.rs's pfkeyv2_sysctl, whole messages alone (OPENBSD_BUGS 790); each message's extensions one list run twice over an ExtSink; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
@@ -12959,7 +12959,7 @@ rust = "sys/kernel/net/pfkeyv2_convert.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_convert.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's reply writer beside bsd's running copy, unwired until N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2). N8.6b3: the 24 conversions bound to an SA (import_sa .. export_counter) over ip_ipsp's Tdb: an import reads its extension from Headers and takes the exclusive net lock's witness, an export either holding's; PFKEYV2_LIFETIME_* and PFKEYV2_*_KEY are LifetimeSlot and KeySlot; keys lent from the message to IpsecInit and from SaKey to the sink, never copied here; import_identities answers the counted IdsRef; import_tag over a bounded copy of the name (OPENBSD_BUGS 631, 632), import_iface's flag under tdb_mtx (OPENBSD_BUGS 630); compared byte by byte with bsd's running copy (diff_sa_conversions, in that file's TESTS); N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6a: PF_KEY's reply writer, in the image since N8.7: one export sequence against an ExtSink run twice, ExtSizer (the size) and ExtWriter (the bytes, bounded by the buffer: the C's unbounded export_* advance made a bound, ENOBUFS), ExtWriter::finish answering the reply's Headers; PfkeyBuf, a zeroed M_PFKEY MArray wiped by explicit_bzero on drop (the C's wipe before free made a type); import_flow over the message's Headers answering the flow pair and the masked src/dst the C leaves in the message (EINVAL for a missing piece, which the C's callers refuse before the call: OPENBSD_BUGS 489, withdrawn), export_flow and export_encap through the sink, import_address and export_address within the union (OPENBSD_BUGS 490: the parser refuses a longer address since N8.6a2). N8.6b3: the 24 conversions bound to an SA (import_sa .. export_counter) over ip_ipsp's Tdb: an import reads its extension from Headers and takes the exclusive net lock's witness, an export either holding's; PFKEYV2_LIFETIME_* and PFKEYV2_*_KEY are LifetimeSlot and KeySlot; keys lent from the message to IpsecInit and from SaKey to the sink, never copied here; import_identities answers the counted IdsRef; import_tag over a bounded copy of the name (OPENBSD_BUGS 631, 632), import_iface's flag under tdb_mtx (OPENBSD_BUGS 630); compared byte by byte with bsd's running copy (diff_sa_conversions, in that file's TESTS); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_convert.rs::put_adv"
@@ -12976,7 +12976,7 @@ rust = "sys/kernel/net/pfkeyv2_parsemessage.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2_parsemessage.rs"]
 status = "redesigned"
-notes = "N8.6a: PF_KEY's parser beside bsd's running copy, unwired until N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); N8.6a2: one refusal not the C's, FamilyZeroSaLen, a family-0 address longer than the union (OPENBSD_BUGS 490, decision 60); a seeded message generator (testmsg) shared with bsd's differential test; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6a: PF_KEY's parser, in the image since N8.7: the C's void *headers[] contract a type (Headers: the borrowed message and one 8-byte offset and length per extension type, made only by the parser and ExtWriter), typed getters per slot that copy the fixed header (pod::at) and lend the rest (a key never copied), a Refusal per C check in the C's order answered as EINVAL, the pid an argument; the proposal's single-comb loop and SUPPORTED's max_alg kept as the C (OPENBSD_BUGS 487, 488); N8.6a2: one refusal not the C's, FamilyZeroSaLen, a family-0 address longer than the union (OPENBSD_BUGS 490, decision 60); a seeded message generator (testmsg) shared with bsd's differential test; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2_parsemessage.rs::get"
@@ -13092,7 +13092,24 @@ rust = "sys/kernel/netinet/ip_ipsp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6b1: the SA database, in the image since N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync; N8.7: the image runs it and bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::gettdbbysrcdst_rev"
+native = ["tdb_walk_srcdst"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_hashstats"
+native = []
+kind = "dropped"
+reason = "a debugging print that nothing calls, in the C neither; ddb's show tdb is db_show_tdb"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::NBUCKETS"
+native = []
+kind = "dropped"
+reason = "tdb_hashstats's own"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
@@ -13328,7 +13345,7 @@ rust = "sys/kernel/netinet/ip_spd.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_spd.rs"]
 status = "redesigned"
-notes = "N8.6b2: the policy database beside bsd's running copy, unwired until N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62), 628 kept; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6b2: the policy database, in the image since N8.7: the trees in one net cell, each owning its policies' PoolArc; ipsp_spd_lookup answers a Result, its two halves methods of Match, the cached SA changed only through CacheHold (one hold of ipo_tdb_mtx, no SA freed in it); an acquire's lists share a parked reference and its unlinking is done once; spd_table_walk by the caller's witness, shared or exclusive; the ends of SADB_X_ADDFLOW (ipsec_policy_insert, ipsec_policy_changed) for N8.6d; OPENBSD_BUGS 620-624 and 626 fixed, 625 and 627 kept until N8.6d (decision 62), 628 kept; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_spd.rs::IPO_TDB_MTX"
@@ -14984,19 +15001,19 @@ notes = "N8.0d: <net/if_pflog.h>'s struct pfloghdr (abi_pod!, compile-time layou
 rust = "sys/lib/sysdefs/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked; bsd's types of the same names, embedded in its pfr_ktable, stay until N8.7"
+notes = "N8.0d: <net/pfvar.h>'s plain ioctl interface (pf_addr, pfr_addr, pfr_astats, pf_osfp_ioctl, pfsync_state and its parts, 16 pfioc_* structures, pf_osfp_t, pf_tcpopts_t, the name sizes, PFR_DIR_*, PFR_OP_*, the limiter bounds, 41 DIOC* numbers) moved from bsd's pfvar.rs, which re-exports it; abi_pod! for the 21 hand impls and the 5 embedded structures, compile-time layout and number checks verified against the C header; the 13 PfAbi structures and their DIOC* stay in bsd until N8.5a. N8.5a: the header's other constants (361, one definition for both pfs; bsd's copies checked equal in its tests) and the wire images of the five dual types (PfRuleWire, PfSrcNodeWire, PfiKifWire, PfStatusWire, PfQueuespecWire) with the parts they embed, abi_pod! and C layout checks; their pfioc_* and DIOC* move with pf's ioctl (N8.5h). N8.5b: the images of pfr_table and pfr_tstats (PfrTable, PfrTstats), abi_pod! with every offset checked"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/fq_codel.rs"
 lz = ["sys/net/fq_codel.rs"]
 status = "redesigned"
-notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel; bsd's types of the same names stay with its fq_codel.rs until N8.7"
+notes = "N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
 status = "redesigned"
-notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc; bsd's types of the same names stay with its hfsc.rs until N8.7"
+notes = "N8.5d: <net/hfsc.h>'s struct hfsc_class_stats, hfsc_sc and hfsc_pktcntr, abi_pod! with every offset checked, and the header's constants, for the kernel's hfsc"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::ifq_hif"
@@ -15008,7 +15025,7 @@ reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the ker
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec; bsd keeps its own copy, with its three methods, until N8.7; N8.7: bsd's copy is gone"
+notes = "N8.0d: <netinet/ip_ipsp.h>'s struct ipsecstat (abi_pod!, compile-time layout checks verified against the C header) and enum ipsec_counters, moved from bsd's ip_ipsp.rs, which re-exports them. N8.6a: union sockaddr_union (SockaddrUnion, SIZEOF_SOCKADDR_IN6; its sa/sin/sin6 views assembled from the bytes at the C offsets, no unsafe), struct sockaddr_encap (SockaddrEncap, SENT_LEN, sen_off, the sen_* accessor macros), SENT_IP4/6, IPSP_DIRECTION_* and the six IPSP_* policy types, moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's PF_KEY conversions. N8.6b1: the header's remaining plain constants (AH_*_ALEN, SPI_*, CPI_*, IPSEC_DEFAULT_*, IPSP_POLICY_*, IPSP_IDENTITY_*, TDBF_*, TDB_REPLAY*, TDB_SEEN_WORDS, TdbCounters, XF_*, XFT_*, the IPSEC_* sysctl names, IPSP_DF_*), moved from bsd's ip_ipsp.rs, which re-exports them, for the kernel's SA database. N8.6c2c: struct tdb_ident (TdbIdent, abi_pod!, its layout checked), the data of the IPSEC_IN_DONE and IPSEC_OUT_DONE tags, for the kernel's IPsec"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::SockaddrUnion::copy_from_sa"
@@ -15177,7 +15194,7 @@ rust = "sys/kernel/net/fq_codel.rs"
 crate = "kernel"
 lz = ["sys/net/fq_codel.rs"]
 status = "redesigned"
-notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval table, the flow queues linked by index, begin and commit one call; an arm of ifq's Discipline and of hfsc's HfscClassQ, attached by tests only until N8.7, when bsd's copy (the second target of the rows) goes"
+notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval table, the flow queues linked by index, begin and commit one call; an arm of ifq's Discipline and of hfsc's HfscClassQ, in the image since N8.7"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_initparams"
@@ -15409,7 +15426,7 @@ rust = "sys/kernel/net/hfsc.rs"
 crate = "kernel"
 lz = ["sys/net/hfsc.rs"]
 status = "redesigned"
-notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of slots, the tree and the sorted lists linked by slot, begin and commit one call; an arm of ifq's Discipline, attached by tests only until N8.7, when bsd's copy (the last target of the rows) goes; the statistics image is sysdefs'"
+notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of slots, the tree and the sorted lists linked by slot, begin and commit one call; an arm of ifq's Discipline, in the image since N8.7; the statistics image is sysdefs'"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::pktcntr_inc"
@@ -15927,8 +15944,9 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_mfreem"
-native = ["sys/kernel/net/ifq.rs::IfqLocked::mfreem"]
-kind = "renamed"
+native = []
+kind = "dropped"
+reason = "a conditioner drops a list (IfqLocked::mfreeml); nothing calls it, in the C neither"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_mfreeml"
@@ -16168,7 +16186,7 @@ rust = "sys/kernel/net/if_enc.rs"
 crate = "kernel"
 lz = ["sys/net/if_enc.rs"]
 status = "redesigned"
-notes = "N8.6c2a: enc(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image and its encattach and Ipsec::enc_getifa leg are this module's callers then): Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c2a: enc(4) written into the kernel, in the image since N8.7: Enc, the softc, is the interface's NetDriver, found by its driver's downcast; the default table per routing domain and the table of every unit one net cell of M_DEVBUF arrays (ENC_TABLES); the fake AF_LINK address an IfaddrLinked that reads its interface's if_sadl; EncCloner; OPENBSD_BUGS 570 and 571 fixed; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/net/if_enc.rs::EncSoftc"
@@ -16220,7 +16238,7 @@ rust = "sys/kernel/net/if_pflog.rs"
 crate = "kernel"
 lz = ["sys/net/if_pflog.rs"]
 status = "redesigned"
-notes = "N8.5i: pflog(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflogattach and its pf's pflog_packet are this module's callers then): Pflog, the softc, is the interface's NetDriver, found by its driver's downcast; pflog_ifs and its size one net cell of 256 slots, one per unit a rule can name (PFLOG_IFS); pflog_packet takes the net lock's proof and works with pf's lock or without it (OPENBSD_BUGS 600), its counters atomic (690)"
+notes = "N8.5i: pflog(4) written into the kernel, in the image since N8.7: Pflog, the softc, is the interface's NetDriver, found by its driver's downcast; pflog_ifs and its size one net cell of 256 slots, one per unit a rule can name (PFLOG_IFS); pflog_packet takes the net lock's proof and works with pf's lock or without it (OPENBSD_BUGS 600), its counters atomic (690)"
 
 [[module.fn]]
 lz = "sys/net/if_pflog.rs::PflogSoftc"
@@ -16247,7 +16265,7 @@ rust = "sys/kernel/net/if_pflow.rs"
 crate = "kernel"
 lz = ["sys/net/if_pflow.rs"]
 status = "redesigned"
-notes = "N8.5i: pflow(4) written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pflowattach, its net.pflow and its pf's export_pflow are this module's callers then): Pflow, the softc, is the interface's NetDriver; what sc_mtx and sc_lock guard are in them (PflowM, PflowP); one PflowBuf and one timeout for each of the three kinds of record; the interfaces an SMR chain of counted records (PflowEntry), which the timeouts hold too; the sockets behind PflowGlue; the templates one static; OPENBSD_BUGS 691 to 694 fixed (693 is decision 63), 695 to 697 kept"
+notes = "N8.5i: pflow(4) written into the kernel, in the image since N8.7: Pflow, the softc, is the interface's NetDriver; what sc_mtx and sc_lock guard are in them (PflowM, PflowP); one PflowBuf and one timeout for each of the three kinds of record; the interfaces an SMR chain of counted records (PflowEntry), which the timeouts hold too; the sockets behind PflowGlue; the templates one static; OPENBSD_BUGS 691 to 694 fixed (693 is decision 63), 695 to 697 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::PflowSoftc"
@@ -16398,7 +16416,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j: pfsync(4)'s interface, the bulk updates it asks for and it answers with, pf's hooks and the first packets it holds back, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals owned by their slice's list (OwnedList), each state's pointer to its own a lent handle (LoanSlot); OPENBSD_BUGS 740-744, 748, 749, 760-765, 768, 769, 921, 922 fixed, 923-925 open"
+notes = "N8.5j: pfsync(4)'s interface, the bulk updates it asks for and it answers with, pf's hooks and the first packets it holds back, written into the kernel, in the image since N8.7: Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals owned by their slice's list (OwnedList), each state's pointer to its own a lent handle (LoanSlot); OPENBSD_BUGS 740-744, 748, 749, 760-765, 768, 769, 921, 922 fixed, 923-925 open"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16631,7 +16649,7 @@ rust = "sys/kernel/net/if_pfsync_input.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request, on the SAs and on the deferrals (INS_ACK); OPENBSD_BUGS 745-747, 766, 767 fixed"
+notes = "N8.5j: what pfsync(4) receives, written into the kernel, in the image since N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with the actions on pf's states, on the bulk request, on the SAs and on the deferrals (INS_ACK); OPENBSD_BUGS 745-747, 766, 767 fixed"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncInFn"
@@ -17093,7 +17111,13 @@ rust = "sys/kernel/net/pf/pf_if.rs"
 crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
-notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; N8.5e run 2: pfi_dynaddr_remove"
+notes = "N8.5b: the life of one kif for the kernel's pf, in the image since N8.7: pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; N8.5e run 2: pfi_dynaddr_remove"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_free"
+native = []
+kind = "dropped"
+reason = "a kif that is not put on the tree is freed when its PfiKifNew is dropped"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -17204,7 +17228,7 @@ rust = "sys/kernel/net/pf/pf_osfp.rs"
 crate = "kernel"
 lz = ["sys/net/pf_osfp.rs"]
 status = "redesigned"
-notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8.7 (bsd's file runs until then): what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint reads the header of a packet descriptor's mbuf again, options and all"
+notes = "N8.5c: the passive OS fingerprints of the kernel's pf, in the image since N8.7: what a lookup compares is one value (PfOsfpKey), the two lists are owned (OwnedSlist of pool boxes) in cells of two parts of PF_LOCK, the list lent to a rule's evaluation borrows the witness; the entry's kernel link is 0 at copyout; pf_osfp_fingerprint reads the header of a packet descriptor's mbuf again, options and all"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
@@ -17278,7 +17302,7 @@ rust = "sys/kernel/net/pf/pf_ruleset.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ruleset.rs"]
 status = "redesigned"
-notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file runs until then): a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; N8.5c: pf_anchor_setup answers the anchor a rule calls and how it was named (PfAnchorCall) for the rule's maker, pf_anchor_copyout writes the name into the ioctl's array, pf_remove_anchor counts a call down"
+notes = "N8.5b: pf's anchors for the kernel's pf, in the image since N8.7: a ruleset is named by its anchor's counted handle, the two trees share one parked reference, paths are slices with no malloc'd copy or key, the climb of pf_remove_if_empty_ruleset frees one anchor at a time; N8.5c: pf_anchor_setup answers the anchor a rule calls and how it was named (PfAnchorCall) for the rule's maker, pf_anchor_copyout writes the name into the ioctl's array, pf_remove_anchor counts a call down"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
@@ -17372,7 +17396,7 @@ rust = "sys/kernel/net/pf/pf_table.rs"
 crate = "kernel"
 lz = ["sys/net/pf_table.rs"]
 status = "redesigned"
-notes = "N8.5b: pf's address tables for the kernel's pf, unwired until N8.7 (bsd's file runs until then): an entry is one counted item with an ext enum where the C casts three structures by type, its tree owns one handle of it, and a request's queue is a pinned list with a parked reference per element (PfrQueue), which refuses an element queued already; an address from userland is a PfrValidAddr; the walk's operation codes are loops over the tree's cursor; a counter block is zeroed in place, never freed under its readers"
+notes = "N8.5b: pf's address tables for the kernel's pf, in the image since N8.7: an entry is one counted item with an ext enum where the C casts three structures by type, its tree owns one handle of it, and a request's queue is a pinned list with a parked reference per element (PfrQueue), which refuses an element queued already; an address from userland is a PfrValidAddr; the walk's operation codes are loops over the tree's cursor; a counter block is zeroed in place, never freed under its readers"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PFR_KTABLE_PL"
@@ -17546,7 +17570,7 @@ rust = "sys/kernel/net/pf/pf_table_ioctl.rs"
 crate = "kernel"
 lz = ["sys/net/pf_table.rs"]
 status = "redesigned"
-notes = "N8.5b: the DIOCR* requests of pf's address tables, their transactions and the tables rules name, unwired until N8.7: a request's array is a PfrBuf (a user address or a kernel slice), results are returned, pfr_add_tables makes its tables on queues of its own before the locks, and a table that went with an earlier one of the same request is passed over where the C uses it after its pool_put"
+notes = "N8.5b: the DIOCR* requests of pf's address tables, their transactions and the tables rules name, in the image since N8.7: a request's array is a PfrBuf (a user address or a kernel slice), results are returned, pfr_add_tables makes its tables on queues of its own before the locks, and a table that went with an earlier one of the same request is passed over where the C uses it after its pool_put"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PfrIo"
@@ -18343,7 +18367,7 @@ rust = "sys/kernel/net/pf/pfvar_priv.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar_priv.rs"]
 status = "redesigned"
-notes = "N8.5a: pf's kernel-private objects beside bsd's running pf, unwired until N8.7: the locks as statics and their witnesses (PfWrite from pf_lock, StWrite only from PfWrite::state_write, StRead), every member in a cell keyed to its C lock; the state, its keys, items and limiter links as counted pool items, the keys' tree, tree_id and the state list as pinned indices holding parked references (hal's PinTree, PinQueue), sk_reverse an ArcSlot, the limiters' configuration and run state one cell of PF each (no pc_lock: kstat absent); pfstate and pfstkey items aligned to CACHELINESIZE by their pools as the C's (init_recorded_aligned)"
+notes = "N8.5a: pf's kernel-private objects, in the image since N8.7: the locks as statics and their witnesses (PfWrite from pf_lock, StWrite only from PfWrite::state_write, StRead), every member in a cell keyed to its C lock; the state, its keys, items and limiter links as counted pool items, the keys' tree, tree_id and the state list as pinned indices holding parked references (hal's PinTree, PinQueue), sk_reverse an ArcSlot, the limiters' configuration and run state one cell of PF each (no pc_lock: kstat absent); pfstate and pfstkey items aligned to CACHELINESIZE by their pools as the C's (init_recorded_aligned)"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_unlock"
@@ -18573,7 +18597,7 @@ rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 (the rest of pf.c stays bsd's until 5b-5h): pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); run 2: pf_state_insert, which removes a reused state between the two attaches"
+notes = "N8.5a: pf.c's index primitives for the kernel's pf, in the image since N8.7: pf_set_protostate, the state list's insert and remove (two locks, as the C), pf_state_key_attach/detach and pf_detach_state over the key tree (a parked handle per key, as the C's tree reference), the keys' state lists (OwnedLists of pfstitem boxes), the reverse link (ArcSlot) and the inpcb link's key half; the host and state printers as Display types (one log line); N8.5e run 1: the lookups pf_find_state_byid and pf_find_state_all over a plain key (PfStateKeyCmp, an id with its creator) pf_print_state, and a new state's keys (pf_alloc_state_key over that plain key, pf_state_key_addr_setup, pf_state_key_setup); run 2: pf_state_insert, which removes a reused state between the two attaches"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_PURGE_CUR"
@@ -19028,6 +19052,18 @@ status = "redesigned"
 notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C; since N8.7 bsd's pf, IPsec and PF_KEY use these tables too, their own gone"
 
 [[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_qid2qname"
+native = []
+kind = "dropped"
+reason = "nothing calls it, in the C neither; the table's tag2tagname stays, for the tags"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_qid_unref"
+native = []
+kind = "dropped"
+reason = "nothing calls it, in the C neither (docs/OPENBSD_BUGS.md 906, kept); the table's tag_unref stays, for the tags"
+
+[[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tagname2tag"
 native = ["PfTagTable::tagname2tag"]
 kind = "renamed"
@@ -19047,7 +19083,7 @@ rust = "sys/kernel/net/pf/pd.rs"
 crate = "kernel"
 lz = ["sys/net/pfvar_priv.rs", "sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): struct pf_pdesc with its pointers as locations (PfLoc: the header copy, the packet, the quoted IP header's copy inside the descriptor), its header union an enum read through bytes, m owned, kif borrowed and optional (pflog describes a packet with none); pf_pull_hdr, pf_find_tcpopt and pf_pkt_hash over slices; reason_set and pf_aneq, the C's REASON_SET and PF_ANEQ"
+notes = "N8.5e run 1 (in the image since N8.7): struct pf_pdesc with its pointers as locations (PfLoc: the header copy, the packet, the quoted IP header's copy inside the descriptor), its header union an enum read through bytes, m owned, kif borrowed and optional (pflog describes a packet with none); pf_pull_hdr, pf_find_tcpopt and pf_pkt_hash over slices; reason_set and pf_aneq, the C's REASON_SET and PF_ANEQ"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_ptr"
@@ -19138,7 +19174,7 @@ rust = "sys/kernel/net/pf/cksum.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the one's complement fixups and the patches of a field with its checksum; a field is a PfLoc or, in the _at forms, bytes the caller holds; the unaligned patches choose the word or the byte path by the offset's parity"
+notes = "N8.5e run 1 (in the image since N8.7): the one's complement fixups and the patches of a field with its checksum; a field is a PfLoc or, in the _at forms, bytes the caller holds; the unaligned patches choose the word or the byte path by the offset's parity"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_cksum_fixup_pd"
@@ -19161,14 +19197,14 @@ rust = "sys/kernel/net/pf/translate.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the ICMP query mapping (PfIcmpMapping), the translation of addresses, ports and address families over the packet's and the quoted packet's descriptors, the SACK option's sequence numbers, and the segments and errors pf sends (PfTcpSeg, the fifteen arguments); pf_build_tcp pads its options to whole words (OPENBSD_BUGS)"
+notes = "N8.5e run 1 (in the image since N8.7): the ICMP query mapping (PfIcmpMapping), the translation of addresses, ports and address families over the packet's and the quoted packet's descriptors, the SACK option's sequence numbers, and the segments and errors pf sends (PfTcpSeg, the fifteen arguments); pf_build_tcp pads its options to whole words (OPENBSD_BUGS)"
 
 [[module]]
 rust = "sys/kernel/net/pf/rule.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs", "sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display; run 2: a rule's release (pf_rm_rule, which ends the counts and leaves the memory to the last handle), a table operand's setup, removal and copy-out, a route label's removal"
+notes = "N8.5e run 1 (in the image since N8.7): the default rule an item of the pfrule pool with its timeouts apart (PF_DEFAULT_TIMEOUT), pf_addr_wrap_neq over an operand's image and handle, pf_calc_skip_steps in the C's one pass over the queue, the match operators, a rule's TCP flags as Display; run 2: a rule's release (pf_rm_rule, which ends the counts and leaves the memory to the last handle), a table operand's setup, removal and copy-out, a route label's removal"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_flags"
@@ -19180,7 +19216,7 @@ rust = "sys/kernel/net/pf/pf_lb.rs"
 crate = "kernel"
 lz = ["sys/net/pf_lb.rs", "sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739, 771, 773, 774); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least); N8.5g1 run 4: decision 69's fixes of 732, 733, 736-739, 771, 773 and 774: the states a packet's pools count a value of the packet's (PfCounted), the weighted turn moved here from pfr_pool_get (weighted_next), af-to's destination found within the search for a port (af_far)"
+notes = "N8.5e run 2 (in the image since N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739, 771, 773, 774); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least); N8.5g1 run 4: decision 69's fixes of 732, 733, 736-739, 771, 773 and 774: the states a packet's pools count a value of the packet's (PfCounted), the weighted turn moved here from pfr_pool_get (weighted_next), af-to's destination found within the search for a port (af_far)"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_get_transaddr_af"
@@ -19207,21 +19243,21 @@ rust = "sys/kernel/net/pf/limiter.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); run 2: the count of a source's states with its overload table and its wait when empty, the purge, and the part of pf_remove_state over the state's links as one function (pf_unwire_limiters)"
+notes = "N8.5e run 1 (in the image since N8.7): the limiters' lookups under PF_LOCK's witness, a source's key a value of its own (PfSourceKey); run 2: the count of a source's states with its overload table and its wait when empty, the purge, and the part of pf_remove_state over the state's links as one function (pf_unwire_limiters)"
 
 [[module]]
 rust = "sys/kernel/net/pf/delay.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): the packets set delay holds back (pf_delay_pkt, pf_pktenqueue_delayed, struct pf_pktdelay a counted item its own timeout holds, its pool under the limit pktdelay-pkts)"
+notes = "N8.5g2 run 4 (in the image since N8.7): the packets set delay holds back (pf_delay_pkt, pf_pktenqueue_delayed, struct pf_pktdelay a counted item its own timeout holds, its pool under the limit pktdelay-pkts)"
 
 [[module]]
 rust = "sys/kernel/net/pf/divert.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): where a divert-to or divert-reply rule gives a packet (pf_find_divert, pf_set_divert, which is pf_get_divert with what its one caller stores), and pf_ouraddr"
+notes = "N8.5g2 run 4 (in the image since N8.7): where a divert-to or divert-reply rule gives a packet (pf_find_divert, pf_set_divert, which is pf_get_divert with what its one caller stores), and pf_ouraddr"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_get_divert"
@@ -19233,21 +19269,21 @@ rust = "sys/kernel/net/pf/pf_test.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869, 923, 924, 945, 953, 954 and 961 fixed"
+notes = "N8.5g2 run 4 (in the image since N8.7): a packet's way through pf (pf_test, pf_counters_inc, and pf_route_state, the C's two calls of pf_route); rows 854, 861, 864, 866, 867, 869, 923, 924, 945, 953, 954 and 961 fixed"
 
 [[module]]
 rust = "sys/kernel/net/pf/route.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 4 (unwired until N8.7): route-to, reply-to and dup-to (pf_route, pf_route6), pf_test on the way out given by the caller"
+notes = "N8.5g2 run 4 (in the image since N8.7): route-to, reply-to and dup-to (pf_route, pf_route6), pf_test on the way out given by the caller"
 
 [[module]]
 rust = "sys/kernel/net/pf/ioctl_limit.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs", "sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5h run 1 (unwired until N8.7): the state and source limiters of a pf transaction (add, check, commit, rollback), the DIOC*LIM and DIOC*SOURCE readers and pf_status's start, clear and copy; a limiter in a set holds one parked reference, a name from userland is a PfName, and the links of the states that a commit leaves without a limiter are moved to one list of boxes (OPENBSD_BUGS 474, 830-832)"
+notes = "N8.5h run 1 (in the image since N8.7): the state and source limiters of a pf transaction (add, check, commit, rollback), the DIOC*LIM and DIOC*SOURCE readers and pf_status's start, clear and copy; a limiter in a set holds one parked reference, a name from userland is a PfName, and the links of the states that a commit leaves without a limiter are moved to one list of boxes (OPENBSD_BUGS 474, 830-832)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_statelim_rb_find"
@@ -19309,7 +19345,7 @@ rust = "sys/kernel/net/pf/ioctl_queue.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 1 (unwired until N8.7): pf's queues attached to the interfaces' send queues by a commit; the pfq_ops table and its void pointer an owned Conditioner that becomes ifq's Discipline when it is attached, the two lists' elements change place instead of two pointers (OPENBSD_BUGS 523, 833)"
+notes = "N8.5h run 1 (in the image since N8.7): pf's queues attached to the interfaces' send queues by a commit; the pfq_ops table and its void pointer an owned Conditioner that becomes ifq's Discipline when it is attached, the two lists' elements change place instead of two pointers (OPENBSD_BUGS 523, 833)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_queue_manager"
@@ -19321,7 +19357,7 @@ rust = "sys/kernel/net/pf/ioctl_state.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 4 (unwired until N8.7): /dev/pf's arms of states, DIOCNATLOOK, source nodes, queues, tables and interfaces, a function each; DIOCKILLSTATES's three forms three functions, a queue's image with no kernel pointer (OPENBSD_BUGS 499, 900-907)"
+notes = "N8.5h run 4 (in the image since N8.7): /dev/pf's arms of states, DIOCNATLOOK, source nodes, queues, tables and interfaces, a function each; DIOCKILLSTATES's three forms three functions, a queue's image with no kernel pointer (OPENBSD_BUGS 499, 900-907)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_states_clr"
@@ -19368,7 +19404,7 @@ rust = "sys/kernel/net/pf/pf_ioctl.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), the dispatch under pfioctl_rw and its arms of rules, rulesets, transactions, settings, status, timeouts and limits, a function each; the staged settings one PfTransSet that pfioctl_rw owns; pfattach and pf_sysctl; the other groups' arms are ioctl_state.rs's and ioctl_limit.rs's (OPENBSD_BUGS 890-892)"
+notes = "N8.5h run 3 (in the image since N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), the dispatch under pfioctl_rw and its arms of rules, rulesets, transactions, settings, status, timeouts and limits, a function each; the staged settings one PfTransSet that pfioctl_rw owns; pfattach and pf_sysctl; the other groups' arms are ioctl_state.rs's and ioctl_limit.rs's (OPENBSD_BUGS 890-892)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfopen"
@@ -19512,7 +19548,7 @@ rust = "sys/kernel/net/pf/ioctl_rule.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 2 (unwired until N8.7): a rule of userland on its way in (PfRuleNew, whose drop gives back what pf_rule_copyin took, the tags too), its setup shared by DIOCADDRULE and DIOCCHANGERULE, and its copy out; a ruleset's begin, rollback and commit with the main one's checksum; the transactions of /dev/pf's openers under pfioctl_rw, which owns them (OPENBSD_BUGS 657, 834; 836 and 837 kept)"
+notes = "N8.5h run 2 (in the image since N8.7): a rule of userland on its way in (PfRuleNew, whose drop gives back what pf_rule_copyin took, the tags too), its setup shared by DIOCADDRULE and DIOCCHANGERULE, and its copy out; a ruleset's begin, rollback and commit with the main one's checksum; the transactions of /dev/pf's openers under pfioctl_rw, which owns them (OPENBSD_BUGS 657, 834; 836 and 837 kept)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_rule_free"
@@ -19584,21 +19620,21 @@ rust = "sys/kernel/net/pf/link.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into the header's words, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them (in the image since N8.7); N8.5g2 run 4 (unwired until N8.7): a key's and a pcb's link to each other over the pcb's slot (pf_state_key_link_inpcb, pf_inp_lookup, pf_inp_link, pf_inp_unlink, pf_state_key_unlink_inpcb, pf_remove_divert_state), pf_find_state's look at the pcb's key a function that lends it"
+notes = "N8.5g0: a packet header's references for the kernel's pf (pf_mbuf_link_state_key, pf_mbuf_unlink_state_key, pf_mbuf_link_inpcb, pf_mbuf_unlink_inpcb) over the header's pf part: counted handles moved into the header's words, the pcb a ThinArc; the header's drop, m_dup_pkthdr and M_MOVE_HDR serve them (in the image since N8.7); N8.5g2 run 4 (in the image since N8.7): a key's and a pcb's link to each other over the pcb's slot (pf_state_key_link_inpcb, pf_inp_lookup, pf_inp_link, pf_inp_unlink, pf_state_key_unlink_inpcb, pf_remove_divert_state), pf_find_state's look at the pcb's key a function that lends it"
 
 [[module]]
 rust = "sys/kernel/net/pf/purge.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 2 (unwired until N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features (gone at N8.7); N8.5f: pf_purge and pf_purge_tick, the source nodes, the limiters' sources and the fragments that are over every interval (PF_PURGE_TO and PF_PURGE_TASK are pub for pf_ioctl's DIOCSTART and DIOCXCOMMIT)"
+notes = "N8.5e run 2 (in the image since N8.7): a state's removal (pf_remove_state) and release (pf_free_state), and the purge: the states a call collects a local array of counted handles, its cursor a counted handle that is checked to be on the list, the task generic over the process glue (pf_purge_init sets it up); pfsync and pflow behind features (gone at N8.7); N8.5f: pf_purge and pf_purge_tick, the source nodes, the limiters' sources and the fragments that are over every interval (PF_PURGE_TO and PF_PURGE_TASK are pub for pf_ioctl's DIOCSTART and DIOCXCOMMIT)"
 
 [[module]]
 rust = "sys/kernel/net/pf/src_node.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); run 2: pf_remove_src_node, the purge, pf_src_tree_remove_state, and pf_src_connlimit under pf's locks (OPENBSD_BUGS 651)"
+notes = "N8.5e run 1 (in the image since N8.7): the rate thresholds, their decay one function of its values in 64 bits (OPENBSD_BUGS), pf_get_src_node, pf_insert_src_node over the tree's order as a function of values (pf_src_order), and pf_state_rm_src_node, PfState's method beside the list it walks, which marks the state's item instead of freeing it (OPENBSD_BUGS); run 2: pf_remove_src_node, the purge, pf_src_tree_remove_state, and pf_src_connlimit under pf's locks (OPENBSD_BUGS 651)"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_rm_src_node"
@@ -19610,14 +19646,14 @@ rust = "sys/kernel/net/pf/export.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 1 (unwired until N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; run 2: pf_state_import, the state made whole from its image, with pfsync(4) or without (its call into pfsync behind the feature), the image it makes the same bytes again in its tests (OPENBSD_BUGS 654-656, 658)"
+notes = "N8.5e run 1 (in the image since N8.7): struct pfsync_state from a state and its peers, both ways, the peer's scrub record and pf_state_expires; the image compared byte for byte in its tests; run 2: pf_state_import, the state made whole from its image, with pfsync(4) or without (its call into pfsync behind the feature), the image it makes the same bytes again in its tests (OPENBSD_BUGS 654-656, 658)"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_norm.rs"
 crate = "kernel"
 lz = ["sys/net/pf_norm.rs"]
 status = "redesigned"
-notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590), and a header's checksum fixed with every change of it (591, 592); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge, which runs the fragments' purge, is purge.rs's"
+notes = "N8.5f (in the image since N8.7): the packets in reassembly in hal's pinned collections bound to pf_frag_mtx by its guard, a counted handle for each back pointer; pf_fillup_fragment split by what it decides (queue, new datagram, overlaps), a refused fragment given back as it came (OPENBSD_BUGS 590), and a header's checksum fixed with every change of it (591, 592); pf_refragment6 owns its packet; pf_normalize_tcp_stateful a function per paragraph of the C, over scrub records that are boxes of their peers; pf_purge, which runs the fragments' purge, is purge.rs's"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PfFragment::node"
@@ -19751,7 +19787,7 @@ rust = "sys/kernel/net/pf/rule_aux.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs", "sys/net/pfvar.rs"]
 status = "redesigned"
-notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows; the secret's hash, its flag and the offset of pf_tcp_iss one cell of PF_LOCK (PfTcpIss), the secret itself not kept; the socket's lookup under the witnesses of pf's lock and the network's, over the glue's pcb tables; the tag's match, the rules' actions (pfvar.h's struct pf_rule_actions), the rewrite of a translated packet and the TCP checksum"
+notes = "N8.5g1 run 1 (in the image since N8.7): the options of a TCP segment pulled once into a slice of their own length, the segment size a route allows; the secret's hash, its flag and the offset of pf_tcp_iss one cell of PF_LOCK (PfTcpIss), the secret itself not kept; the socket's lookup under the witnesses of pf's lock and the network's, over the glue's pcb tables; the tag's match, the rules' actions (pfvar.h's struct pf_rule_actions), the rewrite of a translated packet and the TCP checksum"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PfTcpSecret"
@@ -19768,7 +19804,7 @@ rust = "sys/kernel/net/pf/rule_eval.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs", "sys/net/pfvar_priv.rs"]
 status = "redesigned"
-notes = "N8.5g1 run 3 (unwired until N8.7): the walk over the rules as a value that stops at a match rule that translates and goes on after it, the lock lent whole between; a ruleset walked by reference, handles taken only where it is left; the anchor stack a cell of PF_LOCK, each frame a rule and the child evaluated; one reason, set and counted where it is found"
+notes = "N8.5g1 run 3 (in the image since N8.7): the walk over the rules as a value that stops at a match rule that translates and goes on after it, the lock lent whole between; a ruleset walked by reference, handles taken only where it is left; the anchor stack a cell of PF_LOCK, each frame a rule and the child evaluated; one reason, set and counted where it is found"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfAnchorStackframe"
@@ -19825,28 +19861,28 @@ rust = "sys/kernel/net/pf/hdr.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 1 (unwired until N8.7): the descriptor of a packet filled from its headers (pf_setup_pdesc and the IPv4 and IPv6 header walks); whether an address has a route, and out of which interface (pf_routable), and the route's label (pf_rtlabel_match), under the witnesses of pf's lock and the network's"
+notes = "N8.5g2 run 1 (in the image since N8.7): the descriptor of a packet filled from its headers (pf_setup_pdesc and the IPv4 and IPv6 header walks); whether an address has a route, and out of which interface (pf_routable), and the route's label (pf_rtlabel_match), under the witnesses of pf's lock and the network's"
 
 [[module]]
 rust = "sys/kernel/net/pf/track.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 2 (unwired until N8.7): the packet against its state, pf_find_state, the full and sloppy TCP trackers, synproxy and pf_test_state; the pcb's link (inp_pf_sk) waits for its shape (run 4)"
+notes = "N8.5g2 run 2 (in the image since N8.7): the packet against its state, pf_find_state, the full and sloppy TCP trackers, synproxy and pf_test_state; the pcb's link (inp_pf_sk) waits for its shape (run 4)"
 
 [[module]]
 rust = "sys/kernel/net/pf/track_icmp.rs"
 crate = "kernel"
 lz = ["sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 3 (unwired until N8.7): an ICMP or ICMPv6 message against its state or that of the packet it quotes; the five quoted protocols one lookup and two translations over PfLoc; the quoted descriptor never owns the packet"
+notes = "N8.5g2 run 3 (in the image since N8.7): an ICMP or ICMPv6 message against its state or that of the packet it quotes; the five quoted protocols one lookup and two translations over PfLoc; the quoted descriptor never owns the packet"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_syncookies.rs"
 crate = "kernel"
 lz = ["sys/net/pf_syncookies.rs"]
 status = "redesigned"
-notes = "N8.5g2 run 1 (unwired until N8.7): pf's SYN cookies: the two secrets AtomicSiphashKeys the hash starts from, never copied per packet, the cookie byte a type made whole and read by its parts, the key timeout a constant static; the descriptor only read, the verdicts bool; bsd's copy runs until the flip"
+notes = "N8.5g2 run 1 (in the image since N8.7): pf's SYN cookies: the two secrets AtomicSiphashKeys the hash starts from, never copied per packet, the cookie byte a type made whole and read by its parts, the key timeout a constant static; the descriptor only read, the verdicts bool; bsd's copy runs until the flip"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_oddeven"
@@ -30366,7 +30402,7 @@ rust = "sys/kernel/netinet/ip_ah.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ah.rs"]
 status = "redesigned"
-notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters beside bsd's running copy, unwired until N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493), the payload alone counted on input (821); kept as the C: 822; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c1a: ah_massage_headers and AH's per-CPU counters, in the image since N8.7: the packet taken and given back (MbufBox), ahs_hdrops counted in one place, the walks two functions over the headers' bytes with every option length checked before the option is read or zeroed (OPENBSD_BUGS 560), a type 0 routing header's segments inside its own length (483), a shared cluster never written (562, m_writable); a differential test in bsd's <TESTS>; N8.6c1c: the transform, AhXform (IpsecXform: the packet taken and given back), a row of XFORMSW: one request function for both directions, struct ah the bytes that go on the wire, the bytes counted after the authenticator (750), the SA written once its session is made (754), a number after the last refused to a peer with a window (758), the headers put back in clusters of the packet's own (493), the payload alone counted on input (821); kept as the C: 822; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ah.rs::Ah"
@@ -30405,7 +30441,7 @@ rust = "sys/kernel/netinet/ip_esp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_esp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: the parts of ESP that read no SA beside bsd's running copy, unwired until N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758); N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c1a: the parts of ESP that read no SA, in the image since N8.7: checkreplaywindow over two &mut of the TDB's mutex cell (the C's MUTEX_ASSERT_LOCKED a type) on 64-bit numbers, its codes an enum (the C's two losses of received numbers kept, OPENBSD_BUGS 563 and 564), esp_padding, esp_trailer, the strip of ESP, AH and IPComp headers (one for the C's three; 562), ipsec_crypto_invoke bounded (561), the per-CPU counters; differential tests in bsd's <TESTS>; N8.6c1b: what ESP, AH and IPComp do alike to a packet of an SA, once each: ipsec_check_replay, ipsec_next_seq, ipsec_icv_matches, ipsec_unshare, ipsec_makespace, ipsec_maxpacket, ipsec_crypt, ipsec_newsession, ipsec_freesession, ipsec_output_tap; and the transform, EspXform (IpsecXform: the packet taken and given back), a row of XFORMSW: the SA written only once its session is made (OPENBSD_BUGS 754), the bytes counted after the authenticator (750), the keys SaKeys; differential tests of both directions in bsd's <TESTS>; N8.6c1c: ipsec_hmac, the HMACs ESP and AH share, and ipsec_next_seq refuses the number after the last to a peer with a window (758); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_esp.rs::esp_strip_header"
@@ -30443,7 +30479,7 @@ rust = "sys/kernel/netinet/ip_ipcomp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipcomp.rs"]
 status = "redesigned"
-notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters beside bsd's running copy, unwired until N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c1a: IPComp's header as the four bytes on the wire and its per-CPU counters, in the image since N8.7; the strip is ip_esp.rs's ipsec_strip_header; N8.6c1b: the transform, IpcompXform (IpsecXform), a row of XFORMSW: one request function for both directions, the next protocol read and written by m_copydata and m_copyback (no m_pullup), enc(4) in the SA's routing domain (OPENBSD_BUGS 751); kept as the C: 753; N8.6c1c: the next protocol is the byte at protoff (755) and a payload that saves no more than the header goes out as it was (756), decision 67; differential tests in bsd's ip_esp.rs <TESTS>; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipcomp.rs::Ipcomp"
@@ -31337,7 +31373,7 @@ rust = "sys/kernel/netinet6/ip6_output.rs"
 crate = "kernel"
 lz = ["sys/netinet6/ip6_output.rs"]
 status = "redesigned"
-notes = "N6.5c: ip6_output.c in the kernel: ip6_output over the owned packet and the borrowed Ip6OutOpts view (D-10; MLD's const router alert, the pcb's Ip6Pktopts), its extension headers chained by offset, the IPv6 header loaded once and stored before each step that reads the packet (ip6_load/ip6_store over hal::mem::pod), pf through the Pf bridge, IPsec through the new Ipsec legs ip6_output_lookup/ip6_output_send (D-18, bsd's IPsec half), the fragment ids through the new Inet leg ip6_randomid (gone at N8.7: IP6_ID_CTX is here, inside its mutex, ip6_randomid_init from ip6_init); ip6_fragment/ip6_insertfraghdr/ip6_insert_jumboopt/ip6_splithdr/ip6_copyexthdr/ip6_getpmtu/ip6_mloopback; in6_proto_cksum_out/in6_delayed_cksum (D-21: the Inet leg gone, the ether layer and if_output_tso call it); the socket options ip6_ctloutput/ip6_raw_ctloutput/ip6_setpktopts/ip6_setpktopt/ip6_setmoptions/ip6_getmoptions/ip6_freemoptions/ip6_freepcbopts over the pcb's typed cells (Inpcb::outputopts6/moptions6, N6.4c1's InpLoan), the memberships the address records' In6Memberships (D-11, in6_multi_mship gone); LZ's 66 unsafe gone (bsd's adapter keeps the IPsec half's 2); LZ's 8 tests and 7 more; N8.6c2c: ip6_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, unwired until N8.7 (what they share with IPv4's is ipsec_output.rs's ipsec_out_*), bsd's three still behind the bridge"
+notes = "N6.5c: ip6_output.c in the kernel: ip6_output over the owned packet and the borrowed Ip6OutOpts view (D-10; MLD's const router alert, the pcb's Ip6Pktopts), its extension headers chained by offset, the IPv6 header loaded once and stored before each step that reads the packet (ip6_load/ip6_store over hal::mem::pod), pf through the Pf bridge, IPsec through the new Ipsec legs ip6_output_lookup/ip6_output_send (D-18, bsd's IPsec half), the fragment ids through the new Inet leg ip6_randomid (gone at N8.7: IP6_ID_CTX is here, inside its mutex, ip6_randomid_init from ip6_init); ip6_fragment/ip6_insertfraghdr/ip6_insert_jumboopt/ip6_splithdr/ip6_copyexthdr/ip6_getpmtu/ip6_mloopback; in6_proto_cksum_out/in6_delayed_cksum (D-21: the Inet leg gone, the ether layer and if_output_tso call it); the socket options ip6_ctloutput/ip6_raw_ctloutput/ip6_setpktopts/ip6_setpktopt/ip6_setmoptions/ip6_getmoptions/ip6_freemoptions/ip6_freepcbopts over the pcb's typed cells (Inpcb::outputopts6/moptions6, N6.4c1's InpLoan), the memberships the address records' In6Memberships (D-11, in6_multi_mship gone); LZ's 66 unsafe gone (bsd's adapter keeps the IPsec half's 2); LZ's 8 tests and 7 more; N8.6c2c: ip6_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, in the image since N8.7"
 
 [[module.fn]]
 lz = "sys/netinet6/ip6_output.rs::IP6_ID_MTX"
@@ -31933,7 +31969,7 @@ rust = "sys/kernel/netinet/ip_ipip.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipip.rs"]
 status = "redesigned"
-notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), unwired until N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; N8.6c2c: ipip_output over the kernel's Tdb (a function per outer family, one refusal path) and XF_IP4's row of xformsw, Ipe4 (ipe4_init, ipe4_zeroize, ipe4_input as its methods; ipe4_attach has no successor), unwired too: bsd's copy serves the image, so the rows of the renamed items come with its deletion at N8.7; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c2a: the input side of IP-in-IP (ipip_input, ipip_input_if, ipip_sysctl, the ipipstat counters per CPU, net.inet.ipip.allow), in the image since N8.7: the packet owned through the decapsulation, the headers read and written as copies, the inner source checks as the C; N8.6c2c: ipip_output over the kernel's Tdb (a function per outer family, one refusal path) and XF_IP4's row of xformsw, Ipe4 (ipe4_init, ipe4_zeroize, ipe4_input as its methods; ipe4_attach has no successor); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipip.rs::InnerSrc"
@@ -31989,7 +32025,7 @@ rust = "sys/kernel/netinet/ipsec_input.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_input.rs"]
 status = "redesigned"
-notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them), ipsec_common_input and its callback, the input entries, the ICMP errors (rows 710 to 712 of OPENBSD_BUGS fixed), the inbound policy checks (ipsec_forward_check, ipsec_local_check, tcp_input's and udp_input's blocks: bsd's ipsec_input_check and ipsec_input_check_flow); the functions unwired until N8.7; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c2a: ipsec_protoff (the walk over IPv6's extension headers, the bound checked before each copy); N8.6c2b: ipsec_init and the sysctls (the variables wired, bsd re-exports them), ipsec_common_input and its callback, the input entries, the ICMP errors (rows 710 to 712 of OPENBSD_BUGS fixed), the inbound policy checks (ipsec_forward_check, ipsec_local_check, tcp_input's and udp_input's blocks: bsd's ipsec_input_check and ipsec_input_check_flow); N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
 lz = "sys/netinet/ipsec_input.rs::SIZEOF_TCPHDR"
@@ -32126,14 +32162,14 @@ rust = "sys/kernel/netinet/ipsec_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ipsec_output.rs"]
 status = "redesigned"
-notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, unwired until N8.7 (bsd's copy serves the image); LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz answers None for the C's -1; N8.7: the image runs it and bsd's copy is gone"
+notes = "N8.6c2c: ipsp_process_packet and ipsp_process_done over the kernel's SAs and owned packets, in the image since N8.7; LZ's one function is five (usable, tunnel and ip6_transport_offset ask what the C's branches ask, udpencap writes the UDP header); the transforms give the packet back (IpsecXform) and ipsp_process_packet makes their tail call; ipsec_hdrsz answers None for the C's -1; N8.7: the image runs it and bsd's copy is gone"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_output.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_output.rs"]
 status = "redesigned"
-notes = "N6.4a: ip_output.c's output half (ip_output, ip_fragment, ip_insertoptions, ip_optcopy over slices, ip_mloopback, in_hdr_cksum_out, in_cksum_phdr, in_delayed_cksum, in_proto_cksum_out, in_ifcap_cksum) over the kernel's owned mbuf, routes and interfaces; the IP header through hal::mem::pod (ip_load/ip_store); IPsec's half (ip_output_ipsec_lookup/send/pmtu_update) stays bsd's behind the Ipsec bridge's legs until N8, pf_test is the Pf bridge's test leg; the source address and the membership test over the typed IPv4 records (kernel::netinet::in_var InIfaddr/InMulti, in_ifp2ia and in_hasmulti of kernel::netinet::in_, 6478e978); the SA crossing as a keyed, non-Copy TdbRef lent by its TdbHold (review 1); N6.4c1: the socket option half (ip_ctloutput, ip_pcbopts, ip_multicast_if, ip_setmoptions, ip_getmoptions, ip_freemoptions) here over the kernel's pcb: the option values read and the answers written through the option mbuf's slices (LZ's unaligned raw reads and writes), the multicast options an MBox of M_IPMOPTS whose memberships are an MArray (kernel::netinet::ip_var::IpMoptions), lent by Inpcb::moptions under the socket lock check, the socket's inp_options lent by bsd's adapter for the call (R11, until the transports move); tests: every option name set and read back with the C's errnos, the multicast options made, grown and freed, the source route's first hop popped; N8.6c2c: ip_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, unwired until N8.7 (what they share with IPv6's is ipsec_output.rs's ipsec_out_*), bsd's three still behind the Ipsec bridge; tests: fragments, options copied and inserted, the checksums, ip_output's header, source, cache, fragments and refusals over a test interface"
+notes = "N6.4a: ip_output.c's output half (ip_output, ip_fragment, ip_insertoptions, ip_optcopy over slices, ip_mloopback, in_hdr_cksum_out, in_cksum_phdr, in_delayed_cksum, in_proto_cksum_out, in_ifcap_cksum) over the kernel's owned mbuf, routes and interfaces; the IP header through hal::mem::pod (ip_load/ip_store); IPsec's half (ip_output_ipsec_lookup/send/pmtu_update) stays bsd's behind the Ipsec bridge's legs until N8, pf_test is the Pf bridge's test leg; the source address and the membership test over the typed IPv4 records (kernel::netinet::in_var InIfaddr/InMulti, in_ifp2ia and in_hasmulti of kernel::netinet::in_, 6478e978); the SA crossing as a keyed, non-Copy TdbRef lent by its TdbHold (review 1); N6.4c1: the socket option half (ip_ctloutput, ip_pcbopts, ip_multicast_if, ip_setmoptions, ip_getmoptions, ip_freemoptions) here over the kernel's pcb: the option values read and the answers written through the option mbuf's slices (LZ's unaligned raw reads and writes), the multicast options an MBox of M_IPMOPTS whose memberships are an MArray (kernel::netinet::ip_var::IpMoptions), lent by Inpcb::moptions under the socket lock check, the socket's inp_options lent by bsd's adapter for the call (R11, until the transports move); tests: every option name set and read back with the C's errnos, the multicast options made, grown and freed, the source route's first hop popped; N8.6c2c: ip_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, in the image since N8.7; tests: fragments, options copied and inserted, the checksums, ip_output's header, source, cache, fragments and refusals over a test interface"
 
 [[module.fn]]
 lz = "sys/netinet/ip_output.rs::mtod_int"

@@ -4585,6 +4585,8 @@ pub(crate) mod tests {
 
     /// The rest of [`setup`], over the memory of a fixture that has made it.
     pub(crate) fn fresh() {
+        // An address that changes runs pf's hook, which asks for the net lock's proof.
+        crate::net::route::tests::test_inet();
         softnet_test_install();
         crate::net::pf::pf_if::pfi_test_reset();
         if_idxmap_test_reset();
@@ -5304,8 +5306,11 @@ pub(crate) mod tests {
         let _g = setup();
         let mut ifps = Vec::new();
         let mut addrs = Vec::new();
-        for _ in 0..8 {
-            let (ifp, _) = fresh_ifnet(b"tst0");
+        // Of a name each, as interfaces are: pf knows them by it.
+        for name in [
+            b"tst0", b"tst1", b"tst2", b"tst3", b"tst4", b"tst5", b"tst6", b"tst7",
+        ] {
+            let (ifp, _) = fresh_ifnet(name);
             if_attach(ifp);
             ifps.push(ifp);
         }

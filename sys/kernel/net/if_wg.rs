@@ -406,7 +406,7 @@ const fn wg_pkt_with_padding(n: usize) -> usize {
 /// reached from, as the bytes of the longest; all zero for none.
 #[repr(C, align(4))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgLocal {
+pub(crate) struct WgLocal {
     /// The union's bytes.
     l_bytes: [u8; size_of::<In6Pktinfo>()],
 }
@@ -446,7 +446,7 @@ impl WgLocal {
 /// heard, ours. What the packet tag of a received datagram holds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WgEndpoint {
+pub(crate) struct WgEndpoint {
     /// `e_remote`.
     e_remote: WgPeerEndpoint,
     /// `e_local`.
@@ -748,7 +748,7 @@ impl CryptQueue {
 
 /// `struct wg_aip`: an allowed IP of a peer, a node of `sc_aip4` or `sc_aip6`, whose words
 /// count it.
-pub struct WgAip {
+pub(crate) struct WgAip {
     /// `a_entry`: its peer's `p_aips` (`sc_lock`).
     a_entry: PinEntry<WgAip>,
     /// `a_peer`: changed under `sc_aip_lock`, read in SMR sections.
@@ -793,7 +793,7 @@ impl ArtItem for WgAip {
     clippy::struct_field_names,
     reason = "the fields keep the C struct wg_peer's p_* names so the C can be grepped"
 )]
-pub struct WgPeer {
+pub(crate) struct WgPeer {
     /// `p_pubkey_entry`: its bucket of `sc_peer` (`sc_peer_lock`).
     p_pubkey_entry: PinEntry<WgPeer>,
     /// `p_seq_entry`: `sc_peer_seq` (`sc_lock`).
@@ -1054,7 +1054,7 @@ struct WgSockets {
     clippy::struct_field_names,
     reason = "the fields keep the C struct wg_softc's sc_* names so the C can be grepped"
 )]
-pub struct WgSoftc {
+pub(crate) struct WgSoftc {
     /// `sc_if`.
     sc_if: Ifnet,
     /// `sc_secret`: the key of the peers' hash, made and wiped where it is.
@@ -3893,8 +3893,8 @@ const _: () = {
 /// The interfaces an earlier test left forgotten: their number and their task queues, never
 /// destroyed (they live in that test's memory, and so do the interfaces' tasks and timeouts),
 /// and the underload's last time (`testing.md`, the test resets).
-#[cfg(any(test, feature = "doubles"))]
-pub fn wg_test_reset() {
+#[cfg(test)]
+pub(crate) fn wg_test_reset() {
     let mut s = WG_SHARED.write();
     s.counter = 0;
     core::mem::forget(s.tqs.take());
@@ -5112,17 +5112,15 @@ mod tests {
             // One packet: the handshake first, then it.
             let r = wg_output(sc0, &sc0.sc_if, packet(&inner(TA, TB, b"through")), AF_INET);
             assert_eq!(r, Ok(()));
-            let types = relay_until(&w, "the packet arrives", || {
-                stat(sc1, IfCounters::IfcIpackets) >= 1
-                    && alice1.p_timers.t_send_keepalive.pending()
-            });
+            // IPv4 has it, which the wire's own datagrams never go to here. Not by the keepalive
+            // that a received packet arms: wg1's empty answer to a new session may disarm it.
+            let types = relay_until(&w, "the packet arrives", || total() > before);
+            assert_eq!(stat(sc1, IfCounters::IfcIpackets), 1);
             assert_eq!(types[..3], [1, 2, 4], "initiation, response, data");
             assert_eq!(
                 wg_peer_get_sockaddr(&alice1),
                 Some(ep(ALICE_AT, ALICE_PORT))
             );
-            // It went to IPv4, which the wire's own datagrams never did here.
-            eventually("IPv4 has it", || total() > before);
 
             // And back, on the session there is.
             let r = wg_output(sc1, &sc1.sc_if, packet(&inner(TB, TA, b"back")), AF_INET);

@@ -48,7 +48,7 @@
 //! priority when full; pf's `hfsc` and `fq_codel` replace it, `ifq_attach`). The ifqueue API
 //! takes the queue lock on behalf of the conditioners, so they only have to keep or reject
 //! mbufs; a conditioner that drops a packet while the lock is held hands it to
-//! [`IfqLocked::mfreem`], which frees it after the lock is released.
+//! [`IfqLocked::mfreeml`], which frees it after the lock is released.
 //!
 //! An ifqueue also serialises work: `ifq_start`, `ifq_restart` and `ifq_serialize` run their
 //! tasks one at a time, on the first CPU that dispatches work; a second CPU only queues its
@@ -167,7 +167,7 @@ pub enum Discipline {
 }
 
 /// What `ifq_mtx` keeps.
-pub struct IfqState {
+pub(crate) struct IfqState {
     /// `ifq_ops` and `ifq_q` (`None` once `ifq_destroy` freed them).
     disc: Option<Discipline>,
     /// `ifq_free`: mbufs to free once `ifq_mtx` is released.
@@ -236,7 +236,7 @@ pub struct Ifqueue {
 
 /// `ifq_mtx` held: the queue's state and the queue, for what a conditioner drops
 /// and for `ifq_deq_set_oactive`.
-pub struct IfqLocked<'a> {
+pub(crate) struct IfqLocked<'a> {
     /// The queue.
     ifq: &'a Ifqueue,
     /// The guard.
@@ -244,21 +244,10 @@ pub struct IfqLocked<'a> {
 }
 
 impl IfqLocked<'_> {
-    /// The queue.
-    pub fn ifq(&self) -> &Ifqueue {
-        self.ifq
-    }
-
-    /// `ifq_mfreem`: a conditioner drops `m` while `ifq_mtx` is held; it is freed once the
-    /// mutex is released.
-    pub fn mfreem(&mut self, m: MbufBox) {
-        self.len_sub(1);
-        self.g.qdrops += 1;
-        ml_enqueue(&mut self.g.free, m);
-    }
-
-    /// `ifq_mfreeml`: as `mfreem`, for a list.
-    pub fn mfreeml(&mut self, ml: &mut MbufList) {
+    /// `ifq_mfreeml`: a conditioner drops the packets of `ml` while `ifq_mtx` is held; they are
+    /// freed once the mutex is released. (`ifq_mfreem`, of one packet, has no caller, in the C
+    /// neither.)
+    pub(crate) fn mfreeml(&mut self, ml: &mut MbufList) {
         let n = ml_len(ml);
         self.len_sub(n);
         self.g.qdrops += u64::from(n);
@@ -266,7 +255,7 @@ impl IfqLocked<'_> {
     }
 
     /// `ifq_deq_set_oactive`: `ifq_set_oactive` with `ifq_mtx` held.
-    pub fn set_oactive(&mut self) {
+    pub(crate) fn set_oactive(&mut self) {
         if self.ifq.ifq_oactive.load(Ordering::Relaxed) == 0 {
             self.ifq.ifq_oactive.store(1, Ordering::Relaxed);
             self.g.oactives += 1;
@@ -370,7 +359,7 @@ impl Ifqueue {
     }
 
     /// The queue's interface (`ifq->ifq_if`).
-    pub fn ifq_if(&self) -> &'static Ifnet {
+    pub(crate) fn ifq_if(&self) -> &'static Ifnet {
         match self.ifq_if.get() {
             Some(ifp) => ifp,
             None => kpanic(format_args!("ifqueue used before ifq_init")),
@@ -400,7 +389,7 @@ impl Ifqueue {
 }
 
 /// `ifq_init`'s `task_set`s, once the queue is where it stays.
-pub fn ifq_init_tasks(ifq: &'static Ifqueue) {
+pub(crate) fn ifq_init_tasks(ifq: &'static Ifqueue) {
     ifq.ifq_bundle.set_ref(ifq_bundle_task, ifq);
     ifq.ifq_start.set_ref(ifq_start_task, ifq);
     ifq.ifq_restart.set_ref(ifq_restart_task, ifq);
@@ -457,7 +446,7 @@ pub fn ifq_serialize(ifq: &Ifqueue, t: Pin<&Task>) {
 
 /// `ifq_start`: notifies the driver that packets wait on `ifq`. With fewer than `if_txmit`
 /// packets queued the start is deferred to the softnet task (transmit mitigation).
-pub fn ifq_start(ifq: &'static Ifqueue) {
+pub(crate) fn ifq_start(ifq: &'static Ifqueue) {
     if ifq_len(ifq) >= min(ifq.ifq_if().if_txmit.get(), ifq.ifq_maxlen.get()) {
         let _ = task_del(ifq.softnet(), &ifq.ifq_bundle);
         ifq_run_start(ifq);
@@ -523,7 +512,7 @@ fn ifq_barrier_task(t: &'static (dyn Any + Send + Sync)) {
 
 /// `ifq_barrier`: waits until the work running in the queue's serialisation context (the
 /// driver's start routine) and the work queued before the call has finished.
-pub fn ifq_barrier(ifq: &'static Ifqueue) {
+pub(crate) fn ifq_barrier(ifq: &'static Ifqueue) {
     let _ = task_del(ifq.softnet(), &ifq.ifq_bundle);
 
     let mut g = ifq.ser.lock();
@@ -596,7 +585,7 @@ pub fn ifq_attach(ifq: &Ifqueue, new: Discipline) {
 
 /// `ifq_destroy`: tears the queue down in `if_detach`, freeing what is still queued (the
 /// net lock not held, the C's `NET_ASSERT_UNLOCKED`).
-pub fn ifq_destroy(ifq: &Ifqueue) {
+pub(crate) fn ifq_destroy(ifq: &Ifqueue) {
     let mut ml = MbufList::new();
 
     // NKSTAT > 0: kstat_destroy(ifq->ifq_kstat): not configured.
@@ -615,7 +604,7 @@ pub fn ifq_destroy(ifq: &Ifqueue) {
 }
 
 /// `ifq_add_data`: adds the queue's counters to `data` (`SIOCGIFDATA`).
-pub fn ifq_add_data(ifq: &Ifqueue, data: &mut IfData) {
+pub(crate) fn ifq_add_data(ifq: &Ifqueue, data: &mut IfData) {
     let g = ifq.st.lock();
     data.ifi_opackets += g.packets;
     data.ifi_obytes += g.bytes;
@@ -702,7 +691,8 @@ pub fn ifq_dequeue(ifq: &Ifqueue) -> Option<MbufBox> {
     ifq_deq_with(ifq, |_| IfqDeq::Commit)
 }
 
-/// `ifq_deq_sleep`: dequeues a packet, sleeping on the queue until one arrives (`tun(4)`).
+/// `ifq_deq_sleep`: dequeues a packet, sleeping on the queue until one arrives. For `tun(4)`,
+/// which is not ported.
 /// `EWOULDBLOCK` when empty and `nbio`; `EIO` when `alive` drops to zero while sleeping.
 pub fn ifq_deq_sleep(
     ifq: &Ifqueue,
@@ -739,7 +729,8 @@ pub fn ifq_deq_sleep(
     result
 }
 
-/// `ifq_hdatalen`: the length of the packet at the head of the queue, 0 when empty.
+/// `ifq_hdatalen`: the length of the packet at the head of the queue, 0 when empty. For
+/// `tun(4)` too.
 pub fn ifq_hdatalen(ifq: &Ifqueue) -> i32 {
     if ifq_empty(ifq) {
         return 0;
@@ -760,7 +751,7 @@ pub fn ifq_init_maxlen(ifq: &Ifqueue, maxlen: u32) {
 }
 
 /// `ifq_purge`: drops every queued packet (counted as `qdrops`); returns how many.
-pub fn ifq_purge(ifq: &Ifqueue) -> u32 {
+pub(crate) fn ifq_purge(ifq: &Ifqueue) -> u32 {
     let mut ml = MbufList::new();
 
     let mut st = ifq.enter();
@@ -781,13 +772,13 @@ pub fn ifq_purge(ifq: &Ifqueue) -> u32 {
 /// `ifq_q_enter` does after comparing `ifq_ops`; so does a queue destroyed. The conditioner is
 /// lent shared: only [`ifq_attach`] replaces it, for the replacement moves the packets
 /// and says anew whether it is priq.
-pub fn ifq_q_enter<R>(ifq: &Ifqueue, f: impl FnOnce(&Discipline) -> Option<R>) -> Option<R> {
+pub(crate) fn ifq_q_enter<R>(ifq: &Ifqueue, f: impl FnOnce(&Discipline) -> Option<R>) -> Option<R> {
     ifq.st.lock().disc.as_ref().and_then(f)
 }
 
 /// `ifq->ifq_errors++`: a driver's output error on the queue (under `ifq_mtx` here, where
 /// the C's drivers increment the counter with no lock: the error path only).
-pub fn ifq_inc_errors(ifq: &Ifqueue) {
+pub(crate) fn ifq_inc_errors(ifq: &Ifqueue) {
     ifq.st.lock().errors += 1;
 }
 
@@ -811,7 +802,7 @@ pub fn ifq_empty(ifq: &Ifqueue) -> bool {
 
 /// `ifq_is_priq`: whether the queue uses the default conditioner: one relaxed load, the C's
 /// unlocked compare of `ifq_ops` (vlan(4) asks it per packet, `vlan_enqueue`).
-pub fn ifq_is_priq(ifq: &Ifqueue) -> bool {
+pub(crate) fn ifq_is_priq(ifq: &Ifqueue) -> bool {
     ifq.priq.load(Ordering::Relaxed)
 }
 
@@ -832,7 +823,7 @@ pub fn ifq_restart(ifq: &'static Ifqueue) {
 }
 
 /// `ifq_idx`: which of `nifqs` send queues gets `m`, as the queue's conditioner decides.
-pub fn ifq_idx(ifq: &Ifqueue, nifqs: u32, m: &Mbuf) -> u32 {
+pub(crate) fn ifq_idx(ifq: &Ifqueue, nifqs: u32, m: &Mbuf) -> u32 {
     match &ifq.st.lock().disc {
         // fqcodel_idx, hfsc_idx: one queue conditions the whole interface.
         Some(Discipline::FqCodel(_) | Discipline::Hfsc(_)) => 0,
@@ -891,9 +882,9 @@ fn disc_purge(st: &mut IfqLocked<'_>, ml: &mut MbufList) {
 }
 
 /// `ifiq_maxlen_drop`: `ifiq_input` drops a list when this many packets wait.
-pub static IFIQ_MAXLEN_DROP: AtomicU32 = AtomicU32::new(2048 * 5);
+pub(crate) static IFIQ_MAXLEN_DROP: AtomicU32 = AtomicU32::new(2048 * 5);
 /// `ifiq_maxlen_return`: `ifiq_input` reports pressure above this many.
-pub static IFIQ_MAXLEN_RETURN: AtomicU32 = AtomicU32::new(2048 * 3);
+pub(crate) static IFIQ_MAXLEN_RETURN: AtomicU32 = AtomicU32::new(2048 * 3);
 
 /// What `ifiq_mtx` keeps.
 struct IfiqState {
@@ -985,7 +976,7 @@ impl Ifiqueue {
     }
 
     /// The queue's interface (`ifiq->ifiq_if`).
-    pub fn ifiq_if(&self) -> &'static Ifnet {
+    pub(crate) fn ifiq_if(&self) -> &'static Ifnet {
         match self.ifiq_if.get() {
             Some(ifp) => ifp,
             None => kpanic(format_args!("ifiqueue used before ifiq_init")),
@@ -1007,12 +998,12 @@ impl Ifiqueue {
 }
 
 /// `ifiq_init`'s `task_set`, once the queue is where it stays.
-pub fn ifiq_init_tasks(ifiq: &'static Ifiqueue) {
+pub(crate) fn ifiq_init_tasks(ifiq: &'static Ifiqueue) {
     ifiq.ifiq_task.set_ref(ifiq_process, ifiq);
 }
 
 /// `ifiq_destroy`: tears the queue down in `if_detach` (the net lock not held).
-pub fn ifiq_destroy(ifiq: &Ifiqueue) {
+pub(crate) fn ifiq_destroy(ifiq: &Ifiqueue) {
     // NKSTAT > 0: kstat_destroy(ifiq->ifiq_kstat): not configured.
 
     taskq_del_barrier(ifiq.softnet(), &ifiq.ifiq_task);
@@ -1105,7 +1096,7 @@ pub fn ifiq_input(ifiq: &'static Ifiqueue, ml: &mut MbufList) -> bool {
 }
 
 /// `ifiq_add_data`: adds the queue's counters to `data` (`SIOCGIFDATA`).
-pub fn ifiq_add_data(ifiq: &Ifiqueue, data: &mut IfData) {
+pub(crate) fn ifiq_add_data(ifiq: &Ifiqueue, data: &mut IfData) {
     let g = ifiq.st.lock();
     data.ifi_ipackets += g.packets;
     data.ifi_ibytes += g.bytes;
@@ -1114,7 +1105,11 @@ pub fn ifiq_add_data(ifiq: &Ifiqueue, data: &mut IfData) {
 
 /// `ifiq_enqueue_qlim`: queues one packet for the softnet task; with `qlim` nonzero the
 /// packet is dropped when that many already wait. Always `Ok` (the C returns 0).
-pub fn ifiq_enqueue_qlim(ifiq: &'static Ifiqueue, m: MbufBox, qlim: u32) -> Result<(), Errno> {
+pub(crate) fn ifiq_enqueue_qlim(
+    ifiq: &'static Ifiqueue,
+    m: MbufBox,
+    qlim: u32,
+) -> Result<(), Errno> {
     let ifp = ifiq.ifiq_if();
     let len = u64::try_from(m.m_pkthdr().len.get()).unwrap_or(0);
 
@@ -1159,17 +1154,17 @@ pub fn ifiq_enqueue_qlim(ifiq: &'static Ifiqueue, m: MbufBox, qlim: u32) -> Resu
 }
 
 /// `ifiq_enqueue`: `ifiq_enqueue_qlim` without a limit.
-pub fn ifiq_enqueue(ifiq: &'static Ifiqueue, m: MbufBox) -> Result<(), Errno> {
+pub(crate) fn ifiq_enqueue(ifiq: &'static Ifiqueue, m: MbufBox) -> Result<(), Errno> {
     ifiq_enqueue_qlim(ifiq, m, 0)
 }
 
 /// `ifiq_len(ifiq)`: packets waiting, read without the mutex.
-pub fn ifiq_len(ifiq: &Ifiqueue) -> u32 {
+pub(crate) fn ifiq_len(ifiq: &Ifiqueue) -> u32 {
     ifiq.ml_len.load(Ordering::Relaxed)
 }
 
 /// `ifiq_empty(ifiq)`.
-pub fn ifiq_empty(ifiq: &Ifiqueue) -> bool {
+pub(crate) fn ifiq_empty(ifiq: &Ifiqueue) -> bool {
     ifiq_len(ifiq) == 0
 }
 

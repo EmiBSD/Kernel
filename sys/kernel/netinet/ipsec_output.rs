@@ -148,11 +148,11 @@ use crate::time::tc::gettime;
 
 /// \[a\] `udpencap_enable`: the UDP encapsulation of ESP (`net.inet.esp.udpencap`), which
 /// `udp_input` and `udp_ctlinput` ask of each datagram.
-pub static UDPENCAP_ENABLE: AtomicI32 = AtomicI32::new(1);
+pub(crate) static UDPENCAP_ENABLE: AtomicI32 = AtomicI32::new(1);
 
 /// \[a\] `udpencap_port`: the port whose datagrams are opened (`net.inet.esp.udpencap_port`);
 /// `in_baddynamic` keeps it from being given out.
-pub static UDPENCAP_PORT: AtomicI32 = AtomicI32::new(4500);
+pub(crate) static UDPENCAP_PORT: AtomicI32 = AtomicI32::new(4500);
 
 /// `AF_INET`, as `ip_output` names a family.
 const INET: i32 = AF_INET as i32;
@@ -172,7 +172,7 @@ const UDP_HDR_LEN: i32 = size_of::<Udphdr>() as i32;
 /// The caller keeps `tdb` and holds the kernel lock (the C's transforms run under it) and the
 /// net lock with no reader or writer of its cells out. `Err`: the packet was dropped, here
 /// (`EHOSTUNREACH`, `ENXIO`, `EPFNOSUPPORT`, `ENOBUFS`, `EINVAL`) or further on.
-pub fn ipsp_process_packet(
+pub(crate) fn ipsp_process_packet(
     m: MbufBox,
     tdb: &Tdb,
     af: i32,
@@ -538,7 +538,7 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
 /// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
 /// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
 /// nothing says how many, for an SA without its algorithm or of another protocol.
-pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
+pub(crate) fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
     let own = match i32::from(n.tdb_sproto) {
         IPPROTO_IPIP => 0,
@@ -579,7 +579,7 @@ pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
 /// SAs made: each SA, the last one applied first, learns what it may be given for the packet
 /// to fit, and for how long to believe it. It stops at an SA that is gone or whose size
 /// nothing says.
-pub fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
+pub(crate) fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
     let r = net.reader();
     let mut from = None;
     while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_OUT_DONE, from) {
@@ -908,6 +908,21 @@ pub(crate) mod testout {
         (t, g)
     }
 
+    /// Path MTU discovery as the administrator has it, for one test: on again when it ends.
+    pub(crate) struct MtuDisc;
+
+    impl MtuDisc {
+        pub(crate) fn set(&self, on: i32) {
+            ip_mtudisc.store(on, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for MtuDisc {
+        fn drop(&mut self) {
+            self.set(1);
+        }
+    }
+
     /// An interface of MTU `mtu` with 10.0.2.15/24 and 2001:db8::1/64, and its driver.
     pub(crate) fn wire(mtu: u32) -> (&'static Ifnet, &'static Wire) {
         let d: &'static Wire = Box::leak(Box::new(Wire {
@@ -1210,8 +1225,8 @@ mod tests {
     use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
     use super::testout::{
-        ADDED, bytes, calls, edit, enc, idents, policy, policy_in, refuse_after, refuse_next,
-        route_add, sa, seen, sending, setup, su6, tag_done, tag_ident, wire, writing,
+        ADDED, MtuDisc, bytes, calls, edit, enc, idents, policy, policy_in, refuse_after,
+        refuse_next, route_add, sa, seen, sending, setup, su6, tag_done, tag_ident, wire, writing,
     };
     use super::*;
     use crate::crypto::xform::{
@@ -1240,7 +1255,7 @@ mod tests {
     use crate::netinet::ip_output::{ip_output, ip_output_ipsec_lookup, ip_output_ipsec_send};
     use crate::netinet::ip_spd::SpdError;
     use crate::netinet::ip_spd::ipsec_delete_policy;
-    use crate::netinet::ip_var::{IpstatCounters, ip_mtudisc};
+    use crate::netinet::ip_var::IpstatCounters;
     use crate::netinet::tcp_var::TCPCOUNTERS;
     use crate::netinet6::in6::tests::a6;
     use crate::netinet6::in6_proto::testsw6;
@@ -2495,8 +2510,9 @@ mod tests {
             enc(0);
             route_add(&side.far, side.plen, &side.gw);
             let tdb = side.sa(1, &side.gw);
+            let discovery = MtuDisc;
             for (mtudisc, df) in [(1, true), (1, false), (0, true)] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 let m = side.tcp(&side.far, 101, df);
                 m.m_flags().set(m.flags() | M_BCAST | M_MCAST);
                 let ph = m.m_pkthdr();
@@ -2601,6 +2617,7 @@ mod tests {
 
             // The administrator's switch, IP_DF, the MTU learnt and for how long; whether the
             // packet goes on.
+            let discovery = MtuDisc;
             for (mtudisc, df, mtu, secs, goes) in [
                 (1, true, 0, 60, true),
                 (1, true, mtu, 60, true),
@@ -2609,7 +2626,7 @@ mod tests {
                 (1, false, mtu - 1, 60, side.af == AF_INET),
                 (1, true, mtu - 1, 60, false),
             ] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 learns(&tdb, mtu, secs);
                 inner.tdb_mtu.store(0, Ordering::Relaxed);
                 let mut m = side.tcp(&side.far, 700, df);
@@ -2678,12 +2695,13 @@ mod tests {
 
             // The packet was small enough, but did not go through further on.
             learns(&tdb, 650, 0);
+            let discovery = MtuDisc;
             for (mtudisc, error, want) in [
                 (1, Errno::ENOBUFS, 600),
                 (0, Errno::EMSGSIZE, 600),
                 (1, Errno::EMSGSIZE, 650),
             ] {
-                ip_mtudisc.store(mtudisc, Ordering::Relaxed);
+                discovery.set(mtudisc);
                 refuse_after(0, error);
                 let m = side.tcp(&other, 1000, true);
                 assert_eq!(side.send(&tdb, m, &mut ro), Err(error));

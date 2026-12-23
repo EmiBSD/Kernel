@@ -251,7 +251,7 @@ use crate::proc::{ProcGlue, suser};
 
 /// `pfkeyv2_expire` and `pfkeyv2_acquire`, the two that IPsec calls, for a glue whose `PF_KEY`
 /// sockets get what they send: the object `pfkey_init` registers (`KEY_EVENTS`).
-pub struct PfkeyEvents<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyEvents<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfkeyEvents<G> {
     /// The object.
@@ -530,7 +530,7 @@ fn export_wanted<S: ExtSink>(
 /// registered at all; `ENOMEM` without memory for the message.
 ///
 /// The C is given the packet's flow, `ddst`, too, and never reads it.
-pub fn pfkeyv2_acquire<G: ProcGlue>(
+pub(crate) fn pfkeyv2_acquire<G: ProcGlue>(
     net: &NetReader<'_>,
     ipo: &IpsecPolicy,
     gw: &SockaddrUnion,

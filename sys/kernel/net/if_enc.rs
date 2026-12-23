@@ -127,7 +127,7 @@ use crate::net::route::Rtentry;
 const ENC_MAX_UNITS: u32 = 4096;
 
 /// `struct enc_softc`: one enc interface, its driver and its fake interface address.
-pub struct Enc {
+pub(crate) struct Enc {
     /// `sc_if`: virtual interface.
     netif: Ifnet,
     /// `sc_unit`.
@@ -203,10 +203,10 @@ impl EncTables {
 }
 
 /// `struct if_clone enc_cloner`: the `enc` cloner.
-pub struct EncCloner;
+pub(crate) struct EncCloner;
 
 /// `enc_cloner`.
-pub static ENC_CLONER: EncCloner = EncCloner;
+pub(crate) static ENC_CLONER: EncCloner = EncCloner;
 
 /// The enc interfaces, `[N]`.
 static ENC_TABLES: Guarded<EncTables> = Guarded::new_net(EncTables {
@@ -317,7 +317,7 @@ fn grow(t: &mut EncTable, i: u32) -> Result<(), Errno> {
 
 /// `enc_clone_create(ifc, unit)`: `enc<unit>` made and attached, its routing domain's
 /// default if domain 0 has none (`enc0` in the `enc` group).
-pub fn enc_clone_create(unit: i32) -> Result<(), Errno> {
+pub(crate) fn enc_clone_create(unit: i32) -> Result<(), Errno> {
     // A cloner's unit is never negative.
     let unit = u32::try_from(unit).map_err(|_| Errno::EINVAL)?;
     if unit > ENC_MAX_UNITS {
@@ -372,7 +372,7 @@ pub fn enc_clone_create(unit: i32) -> Result<(), Errno> {
 
 /// `enc_clone_destroy(ifp)`: a cloned enc interface out of the tables and detached; `EPERM`
 /// for `enc0`. `panic(9)` when a route still holds its address (`if_detach` took them all).
-pub fn enc_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
+pub(crate) fn enc_clone_destroy(ifp: &'static Ifnet) -> Result<(), Errno> {
     let sc = enc_of(ifp);
 
     // Protect users from removing enc0
@@ -447,13 +447,13 @@ fn enc_lookup(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static E
 /// `enc_getif(rdomain, unit)`: the enc interface `unit`, if it is in `rdomain`, or the
 /// default one of `rdomain` for unit 0. One load a packet; the reader is the C's
 /// `NET_ASSERT_LOCKED()`.
-pub fn enc_getif(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static Ifnet> {
+pub(crate) fn enc_getif(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<&'static Ifnet> {
     enc_lookup(net, rdomain, unit).map(|sc| &sc.netif)
 }
 
 /// `enc_getifa(rdomain, unit)`: the fake link address of the interface [`enc_getif`] finds,
 /// a counted reference (the C's pointer is uncounted; the route that keeps it counts it).
-pub fn enc_getifa(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<IfaddrRef> {
+pub(crate) fn enc_getifa(net: &NetReader<'_>, rdomain: u32, unit: u32) -> Option<IfaddrRef> {
     let sc = enc_lookup(net, rdomain, unit)?;
 
     Some(IfaddrRef::Linked(LinkedIfa::new(&sc.ifa)))
