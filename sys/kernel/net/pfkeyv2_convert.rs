@@ -3095,5 +3095,18 @@ mod tests {
         assert!(accepted > 500, "{accepted} accepted");
         tdb_test_reset();
     }
+
+    /// An address of `sa_len` 0 is an extension of its header alone: no family byte is stored
+    /// past it, onto whatever follows (OPENBSD_BUGS row 495).
+    #[test]
+    fn an_address_of_no_length_writes_nothing_past_its_header() {
+        let mut none = SockaddrUnion::new();
+        none.set_sa_family(AF_INET);
+        let mut b = buf(64);
+        let mut w = ExtWriter::new(&mut b).unwrap();
+        export_address(&mut w, SADB_EXT_ADDRESS_DST, &none).unwrap();
+        let h = w.finish(&SadbMsg::default());
+        assert_eq!(h.raw(SADB_EXT_ADDRESS_DST).unwrap().len(), 8);
+    }
 }
 /* </TESTS> */

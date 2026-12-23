@@ -1102,11 +1102,13 @@ mod tests {
     use crate::file::event::tests::{Kg, T};
     use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
     use crate::sched::tests::{SchedGlue, VCPUS, run_as, setup, thread};
+    use crate::vm::map::InentryCache;
     use hal::syscall::Gpr;
     use sysdefs::proc::pledge::{
         PLEDGE_ERROR, PLEDGE_FLOCK, PLEDGE_PROC, PLEDGE_RPATH, PLEDGE_STDIO,
     };
     use sysdefs::proc::syscall::SYS_getpid;
+    use sysdefs::sig::siginfo::Sigval;
 
     /// What the tests register as the ABI's child return (the ABI's own is `x0 = 0`, carry
     /// clear: `abi::arch::arm64`'s tests).
@@ -1430,6 +1432,37 @@ mod tests {
         assert_eq!((get32(&fs.cntvfork), get64(&fs.sizvfork)), (1, 7));
         assert_eq!((get32(&fs.cntkthread), get64(&fs.sizkthread)), (2, 0));
         assert_eq!((get32(&fs.cnttfork), get64(&fs.siztfork)), (0, 0));
+    }
+
+    /// A forked thread starts with an empty `MAP_STACK` cache and no signal information,
+    /// whatever its parent has and whatever its pool item held (OPENBSD_BUGS 940, 941: the C
+    /// neither zeroes nor copies these).
+    #[test]
+    fn a_new_thread_has_no_range_and_no_signal_information() {
+        let (pr, parent) = thread_as(520, 0, 100);
+        let dirty = |t: &Thread<Procs>| {
+            t.p_spinentry.set(InentryCache {
+                start: 0x1000,
+                end: 0x2000,
+                serial: 7,
+            });
+            t.p_sisig.set(6);
+            t.p_sitrapno.set(3);
+            t.p_sicode.set(2);
+            t.p_sigval.set(Sigval::from_int(5));
+        };
+        dirty(&parent);
+        let old = crate::proc::thread_alloc::<Procs>(&pr, ());
+        dirty(&old);
+        drop(old);
+        let child = thread_new::<Procs>(&parent, &pr, UArea::alloc().expect("a u-area"));
+        assert_eq!(child.p_spinentry.get(), InentryCache::default());
+        let si = (
+            child.p_sisig.get(),
+            child.p_sitrapno.get(),
+            child.p_sicode.get(),
+        );
+        assert_eq!((si, child.p_sigval.get()), ((0, 0, 0), Sigval::default()));
     }
 }
 /* </TESTS> */

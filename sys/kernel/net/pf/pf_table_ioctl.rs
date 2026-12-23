@@ -3157,6 +3157,28 @@ mod tests {
         assert_eq!(kifs(&names), [false; 3]);
     }
 
+    /// A replace of a negative count with addresses to report is `EFAULT`: nothing is written
+    /// into the array, which has no element before its first (OPENBSD_BUGS 508).
+    #[test]
+    fn a_replace_of_a_negative_count_reports_nothing_into_the_array() {
+        let _g = setup();
+        let kt = made_table("neg", 0);
+        let mut t = table("neg", "", 0);
+        let old = [1, 2].map(|i| addr4([10, 0, 0, i], 32, false));
+        add_with(&t, &old, 0).unwrap();
+        let mut v = [PfrAddr::default(); 4];
+        let r = locked(|w| {
+            let mut n = 8;
+            let b = &mut PfrBuf::Kernel(&mut v);
+            let r = pfr_set_addrs(w, &mut t, b, -1, &mut n, PFR_FLAG_FEEDBACK, 0);
+            (r, n)
+        });
+        assert_eq!(r, (Err(Errno::EFAULT), 8));
+        assert!(v.iter().all(|a| a.pfra_af == 0), "nothing told");
+        assert_eq!(cnt(&kt), 2);
+        assert_eq!(del_tables(&[t]), Ok(1));
+    }
+
     /// A request that fails half way gives every entry back and resets its array.
     #[test]
     fn a_failed_add_leaves_no_entry_and_no_feedback() {
