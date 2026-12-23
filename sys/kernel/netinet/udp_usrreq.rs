@@ -125,6 +125,10 @@
 //!   the encapsulation block is skipped and the datagram goes to the sockets, and
 //!   `udp_ctlinput`'s path MTU block (`udpencap_pmtu`) is not taken: the control input goes
 //!   on to the socket lookup; the kernel registers them at boot.
+//! - pf's state key is linked to the pcb of a connected socket under its `so_lock`, tried when it is
+//!   free and not waited for, and only while the pcb's two ends are the datagram's ([`pf_link`]). The C links
+//!   under the net lock shared alone, which a close or a `connect(2)` holds shared too, so that a
+//!   socket could keep the key of a connection it had left (docs/OPENBSD_BUGS.md, 865).
 //! - The UDP encapsulation of ESP moves the IP header over the UDP header in the first mbuf,
 //!   which `m_pullup` gives back as it was when it already holds `skip` bytes; the C's
 //!   `bcopy` writes into it whatever its storage. Here a first mbuf whose storage is
@@ -148,7 +152,7 @@
 //!   `in_pcballoc`'s handle; `udp_detach` (and `udp_disconnect`'s detach of a socket without
 //!   a file) takes it out and hands it to `in_pcbdetach`, so a request after the close finds
 //!   no pcb (`udp_send`'s `EINVAL`).
-//! - Input holds no socket lock, as the C (`soassertlocked_readonly` is `NET_ASSERT_LOCKED`
+//! - Input holds no socket lock but for pf's link, as the C (`soassertlocked_readonly` is `NET_ASSERT_LOCKED`
 //!   for an internet socket, which the caller's proof `net` is; the append under the receive
 //!   buffer's mutex): it reads the pcb's atomic members and the socket's options only. The pcb
 //!   is the lookup's or the walk's counted handle (the C's `in_pcbref`), or pf's ([`InpHold`]).
@@ -171,10 +175,12 @@
 //!   order, the C's `*(uint32_t *)CMSG_DATA(cm)`.
 //! - `udp_ctlinput` takes the ICMP message (`CtlArg::Ip`, from its type byte) and reads the
 //!   returned IP header and the UDP ports after it with their lengths checked (`icmp_input`
-//!   hands on no shorter quote); its path MTU branch for UDP-encapsulated ESP compares
-//!   `uh_sport` with `udpencap_port` **without `htons`, as the C does** (the 16-bit network
-//!   value against the host-order port), then calls the `Ipsec` leg with the message. The
-//!   matching socket is locked with `in_pcbsolock` under the caller's net lock, as the C.
+//!   hands on no shorter quote). The matching socket is locked with `in_pcbsolock` under the
+//!   caller's net lock, as the C.
+//! - Fixed, docs/OPENBSD_BUGS.md row 951: `udp_ctlinput`'s path MTU branch for UDP-encapsulated
+//!   ESP compares `uh_sport` with `htons(udpencap_port)`, then calls the `Ipsec` leg with the
+//!   message. The C leaves the `htons` out, so on a little-endian machine it takes the branch
+//!   for another port and never for its own.
 //! - `inp_upcall` (wg(4)'s `wg_input`) is `InpUpcall`'s one method, its receiver the C's
 //!   `inp_upcall_arg` (N8.4b), called with the packet, the header copies and the softnet's
 //!   stack; it answers the packet back or `None` when it took it.
@@ -196,7 +202,7 @@
 //! | input, multicast | per pcb one iterator step, per match a count pair and the mutex dropped | the same (`step_over`, O(1) a step) |
 //! | input, the upcall (wg) | an indirect call | the same (`InpUpcall`'s one method) |
 //! | input, every datagram | the IP or IPv6 header and the UDP header read through pointers into the packet | each copied (`ip_load`/`ip6_load` and the `Udphdr`: 28 or 48 bytes) |
-//! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too) |
+//! | input to a connected socket, send from one | `pf_inp_link`, `pf_mbuf_link_inpcb` called directly | a dynamic call each to `Pf::inp_link`, `Pf::mbuf_link_inpcb_of` (`udp6_output`'s too); + a look at `so_lock` and one try of it for the datagram that links the two (865), measured at the close |
 //! | input, ESP in UDP | `ipsec_common_input` called | a dynamic call to `Ipsec::udpencap_input`, and `bsd`'s park and unpark of the packet (`sys/net/if_enc.rs`'s leg, N8) |
 //! | `setsockopt`/`getsockopt` at a protocol level | the exclusive net lock | + one uncontended `so_lock` pair (`solock` of a kernel protocol's socket, N6.6a0's D-1) |
 
@@ -646,11 +652,13 @@ pub fn udp_input<G: ProcGlue>(
     }
 
     // NPF > 0
-    if inp.socket().has_state(SS_ISCONNECTED)
-        && let Some(pf) = pf()
-    {
-        let a: &(dyn core::any::Any + Sync) = &*inp;
-        pf.inp_link(&m, a);
+    if inp.socket().has_state(SS_ISCONNECTED) {
+        let ends = match (&ip, &ip6) {
+            (_, Some(ip6)) => Ends::V6(ip6.ip6_src, ip6.ip6_dst),
+            (Some(ip), None) => Ends::V4(ip.ip_src, ip.ip_dst),
+            (None, None) => return IPPROTO_DONE,
+        };
+        pf_link(&m, &inp, &ends, &uh);
     }
 
     // PIPEX: pipex_l2tp_lookup_session and pipex_l2tp_input; not configured.
@@ -669,6 +677,61 @@ pub fn udp_input<G: ProcGlue>(
     // in_pcbunref(inp)
     drop(inp);
     IPPROTO_DONE
+}
+
+/// The source and the destination of a datagram.
+enum Ends {
+    V4(InAddr, InAddr),
+    V6(In6Addr, In6Addr),
+}
+
+/// `udp_input`'s `pf_inp_link`: the state key that the datagram `m` matched is linked to the pcb of
+/// the connected socket that takes it, for the next ones of the connection.
+///
+/// Under `so_lock`, while the pcb is attached and has the ends of the datagram: a close, or a
+/// `connect(2)`, unlinks the pcb first, and a link made after that would keep the old connection's
+/// key with a pcb that has no more to do with it. `connect(2)` to the same peer may choose another
+/// address of ours. The C holds the net lock shared alone, as they do (docs/OPENBSD_BUGS.md, 865).
+///
+/// The lock is tried when it looks free, and only then: a try of a busy one polls it a thousand
+/// times first, and one of a lock that this thread holds is a panic. The next datagram links. A pcb
+/// that is linked, or a datagram that pf did not see, costs none.
+fn pf_link<G: ProcGlue>(m: &Mbuf, inp: &Inpcb<G>, ends: &Ends, uh: &Udphdr) {
+    let Some(pf) = pf() else {
+        return;
+    };
+    let hdr = &m.m_pkthdr().pf;
+    if hdr.raw_statekey() == 0 {
+        return;
+    }
+    let so = inp.socket();
+    let lock = so.so_lock_legacy().lock();
+    let held = if inp.inp_pf_sk.get() == 0 && lock.status() == 0 {
+        lock.try_write()
+    } else {
+        None
+    };
+    let its_own = || {
+        inp.inp_fport.get() == uh.uh_sport
+            && inp.inp_lport.get() == uh.uh_dport
+            && match ends {
+                Ends::V4(src, dst) => {
+                    inp.inp_faddr.get().s_addr == src.s_addr
+                        && inp.inp_laddr.get().s_addr == dst.s_addr
+                }
+                Ends::V6(src, dst) => {
+                    in6_are_addr_equal(&inp.inp_faddr6.get::<In6Addr>(), src)
+                        && in6_are_addr_equal(&inp.inp_laddr6.get::<In6Addr>(), dst)
+                }
+            }
+    };
+    if held.is_some() && so.legacy_pcb() != 0 && so.has_state(SS_ISCONNECTED) && its_own() {
+        let a: &(dyn core::any::Any + Sync) = inp;
+        pf.inp_link(m, a);
+    } else {
+        // The key has finished finding the pcb.
+        pf.mbuf_unlink_state_key(hdr);
+    }
 }
 
 /// `udp_input`'s broadcast and multicast delivery: a copy of `m` to every matching socket of
@@ -1098,9 +1161,8 @@ pub fn udp_ctlinput<G: ProcGlue>(
 }
 
 /// `udp_ctlinput`'s `#ifdef IPSEC` block, PMTU discovery for udpencap: a path MTU message
-/// whose returned datagram left from `udpencap_port` (`uh_sport`, the 16-bit network-order
-/// value, against the host-order variable: the C's comparison, no `htons`) goes to IPsec's
-/// leg with the ICMP message `msg`, and `true` ends the control input. `false` without the
+/// whose returned datagram left from `udpencap_port` (`uh_sport`, in network order; the C
+/// compares it without `htons`, docs/OPENBSD_BUGS.md row 951) goes to IPsec's leg with the ICMP message `msg`, and `true` ends the control input. `false` without the
 /// legs (`legs` is `ipsec()`; the C without `IPSEC` has no such block and goes on to the
 /// socket lookup) or for any other message.
 fn udpencap_pmtu(
@@ -1119,7 +1181,7 @@ fn udpencap_pmtu(
         && ip_mtudisc.load(Ordering::Relaxed) != 0
         && UDPENCAP_ENABLE.load(Ordering::Relaxed) != 0
         && udpencap_port_local != 0
-        && i32::from(uh_sport) == udpencap_port_local
+        && uh_sport == (udpencap_port_local as u16).to_be()
     {
         legs.udpencap_ctlinput(rdomain, msg);
         return true;
@@ -1918,6 +1980,7 @@ mod tests {
     };
     use super::*;
     use crate::net::mbuf::{M_WAIT, m_get, ml_dequeue};
+    use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, Protocol};
     use crate::net::socket::socantrcvmore;
     use crate::netinet::in_pcb::{InpUpcall, in_baddynamic, sotoinpcb, testinet};
@@ -1973,6 +2036,41 @@ mod tests {
             let ph = m.m_pkthdr();
             ph.csum_flags.set(ph.csum_flags.get() | M_UDP_CSUM_IN_OK);
         }
+        m
+    }
+
+    /// An IPv6 datagram from `src`:`sport` to `dst`:`dport` with `payload`, of the checksum `sum`,
+    /// which the interface verified.
+    fn dgram6(
+        src: In6Addr,
+        sport: u16,
+        dst: In6Addr,
+        dport: u16,
+        sum: u16,
+        payload: &[u8],
+    ) -> MbufBox {
+        let ulen = ((8 + payload.len()) as u16).to_be();
+        let ip6 = Ip6Hdr {
+            ip6_flow: 0x6000_0000u32.to_be(),
+            ip6_plen: ulen,
+            ip6_nxt: IPPROTO_UDP as u8,
+            ip6_hlim: 64,
+            ip6_src: src,
+            ip6_dst: dst,
+        };
+        let uh = Udphdr {
+            uh_sport: sport.to_be(),
+            uh_dport: dport.to_be(),
+            uh_ulen: ulen,
+            uh_sum: sum.to_be(),
+        };
+        let mut p = std::vec![0u8; 48 + payload.len()];
+        assert!(pod::put(&mut p, 0, &ip6));
+        assert!(pod::put(&mut p, 40, &uh));
+        p[48..].copy_from_slice(payload);
+        let m = pkt(&p);
+        let ph = m.m_pkthdr();
+        ph.csum_flags.set(ph.csum_flags.get() | M_UDP_CSUM_IN_OK);
         m
     }
 
@@ -2370,30 +2468,8 @@ mod tests {
         let mut ml = ip6_send_test_take();
         while ml_dequeue(&mut ml).is_some() {}
 
-        let dgram6 = |dport: u16, sum: u16, payload: &[u8]| {
-            let ip6 = Ip6Hdr {
-                ip6_flow: 0x6000_0000u32.to_be(),
-                ip6_plen: ((8 + payload.len()) as u16).to_be(),
-                ip6_nxt: IPPROTO_UDP as u8,
-                ip6_hlim: 64,
-                ip6_src: a6(n, 2),
-                ip6_dst: a6(n, 1),
-            };
-            let uh = Udphdr {
-                uh_sport: 6000u16.to_be(),
-                uh_dport: dport.to_be(),
-                uh_ulen: ((8 + payload.len()) as u16).to_be(),
-                uh_sum: sum.to_be(),
-            };
-            let mut p = std::vec![0u8; 48 + payload.len()];
-            assert!(pod::put(&mut p, 0, &ip6));
-            assert!(pod::put(&mut p, 40, &uh));
-            p[48..].copy_from_slice(payload);
-            let m = pkt(&p);
-            let ph = m.m_pkthdr();
-            ph.csum_flags.set(ph.csum_flags.get() | M_UDP_CSUM_IN_OK);
-            m
-        };
+        let dgram6 =
+            |dport, sum, payload: &[u8]| dgram6(a6(n, 2), 6000, a6(n, 1), dport, sum, payload);
 
         // To the bound socket, the sender's sockaddr_in6 as its name.
         input(dgram6(5000, 0x5555, b"six"), 40, AF_INET6_I32);
@@ -2690,35 +2766,34 @@ mod tests {
         ctl4(PRC_UNREACH_PORT, &peer, CtlArg::Ip(&q[..30]));
         assert_eq!(so.error(), None);
 
-        // UDP-encapsulated ESP's path MTU: the quote's source port compared with
-        // udpencap_port as the C compares it, the 16-bit network value against the host's
-        // (4500 = 0x1194: its bytes as they are in memory match, its network order does not).
+        // UDP-encapsulated ESP's path MTU: a quote whose source port is udpencap_port. The C
+        // compares it without htons and takes port 0x9411 for 4500, 0x1194 (row 951).
         let before = legs.udpencap_ctl.load(Ordering::Relaxed);
-        let raw = quote(
-            [10, 9, n, 1],
-            4500u16.to_ne_bytes(),
-            [10, 9, n, 2],
-            4500,
-            1300,
-        );
-        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&raw));
-        assert_eq!(
-            legs.udpencap_ctl.load(Ordering::Relaxed),
-            before + 1,
-            "IPsec's leg"
-        );
-        let net = quote(
+        let ours = quote(
             [10, 9, n, 1],
             4500u16.to_be_bytes(),
             [10, 9, n, 2],
             4500,
             1300,
         );
-        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&net));
+        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&ours));
         assert_eq!(
             legs.udpencap_ctl.load(Ordering::Relaxed),
             before + 1,
-            "htons(port): the socket lookup instead"
+            "IPsec's leg"
+        );
+        let swapped = quote(
+            [10, 9, n, 1],
+            4500u16.to_le_bytes(),
+            [10, 9, n, 2],
+            4500,
+            1300,
+        );
+        ctl4(PRC_MSGSIZE, &peer, CtlArg::Ip(&swapped));
+        assert_eq!(
+            legs.udpencap_ctl.load(Ordering::Relaxed),
+            before + 1,
+            "another port: the socket lookup instead"
         );
 
         close(so);
@@ -2729,30 +2804,141 @@ mod tests {
         let (_g, _p) = testudp::setup();
         let legs = crate::netinet::tcp_subr::testtcp::sig_legs();
         let n = 207;
-        let raw = quote(
+        let msg = quote(
             [10, 9, n, 1],
-            4500u16.to_ne_bytes(),
+            4500u16.to_be_bytes(),
             [10, 9, n, 2],
             4500,
             1300,
         );
         // The quote's source port as udp_ctlinput reads it (ports_of: its bytes as they are).
-        let sport = 4500u16;
+        let sport = 4500u16.to_be();
         let before = legs.udpencap_ctl.load(Ordering::Relaxed);
         // Without the legs (the C without IPSEC has no such block): not taken, so
         // udp_ctlinput goes on to the socket lookup.
-        assert!(!udpencap_pmtu(None, PRC_MSGSIZE, sport, 0, &raw));
+        assert!(!udpencap_pmtu(None, PRC_MSGSIZE, sport, 0, &msg));
         // With them: IPsec's, once; another message or another port is not.
-        assert!(udpencap_pmtu(ipsec(), PRC_MSGSIZE, sport, 0, &raw));
-        assert!(!udpencap_pmtu(ipsec(), PRC_HOSTDEAD, sport, 0, &raw));
+        assert!(udpencap_pmtu(ipsec(), PRC_MSGSIZE, sport, 0, &msg));
+        assert!(!udpencap_pmtu(ipsec(), PRC_HOSTDEAD, sport, 0, &msg));
         assert!(!udpencap_pmtu(
             ipsec(),
             PRC_MSGSIZE,
-            4500u16.to_be(),
+            sport.swap_bytes(),
             0,
-            &raw
+            &msg
         ));
         assert_eq!(legs.udpencap_ctl.load(Ordering::Relaxed), before + 1);
+    }
+
+    /// pf's state key is linked to the pcb of the datagram's connection and to no other: not
+    /// once the socket has another peer or another address of ours or is closed, nor while somebody holds its lock
+    /// (docs/OPENBSD_BUGS.md, 865). The datagram never keeps the key.
+    #[test]
+    fn a_state_key_is_linked_to_the_datagram_s_own_connection() {
+        let (_g, _p) = testudp::setup();
+        let pf = testpf::register();
+        let n = 207;
+        let (_ifp, _d) = testinet::iface(b"udpl0", [10, 9, n, 1]);
+        let _d6 = iface6(b"udpl1", n);
+        let links = || pf.inp_links.load(Ordering::Relaxed);
+        for v6 in [false, true] {
+            let v4 = |h: u8| InAddr {
+                s_addr: u32::from_ne_bytes([10, 9, n, h]),
+            };
+            let so = if v6 {
+                testudp::socket(&Udp6Proto)
+            } else {
+                testudp::socket(&UdpProto)
+            };
+            let connect = |h: u8| {
+                let to = if v6 {
+                    nam(&sin6(a6(n, h), 53))
+                } else {
+                    nam(&sin([10, 9, n, h], 53))
+                };
+                locked(&so, |w| udp_connect(&so, w, &to)).expect("connect");
+            };
+            let disconnect = || locked(&so, |w| udp_disconnect(&so, w)).expect("disconnect");
+            connect(2);
+            let inp = sotoinpcb(&so).expect("its pcb");
+            let lport = u16::from_be(inp.inp_lport.get());
+            let plain = || {
+                if v6 {
+                    dgram6(a6(n, 2), 53, a6(n, 1), lport, 0x5555, b"x")
+                } else {
+                    dgram4([10, 9, n, 2], 53, [10, 9, n, 1], lport, b"x", None, None)
+                }
+            };
+            let keyed = || {
+                let m = plain();
+                m.m_pkthdr().pf.set_raw_statekey(testpf::key(), 0x4000);
+                m
+            };
+            let give = |m: MbufBox| {
+                let (off, af) = if v6 {
+                    (40, AF_INET6_I32)
+                } else {
+                    (20, AF_INET_I32)
+                };
+                input(m, off, af);
+            };
+
+            // One datagram each time, delivered whether it links or not.
+            let before = links();
+            give(keyed());
+            assert_eq!((links() - before, records(&so).len()), (1, 1));
+            give(plain());
+            assert_eq!((links() - before, records(&so).len()), (1, 2));
+            {
+                // The lock is another's, and this thread's own.
+                let _busy = so.so_lock_legacy().lock().try_write().expect("free");
+                std::thread::scope(|s| {
+                    s.spawn(|| give(keyed()));
+                });
+                assert_eq!((links() - before, records(&so).len()), (1, 3));
+                give(keyed());
+            }
+            assert_eq!((links() - before, records(&so).len()), (1, 4));
+            inp.inp_pf_sk.set(testpf::key(), 0x3000);
+            give(keyed());
+            assert_eq!((links() - before, records(&so).len()), (1, 5));
+            inp.inp_pf_sk.set(testpf::key(), 0);
+
+            // The datagram found the pcb, and then the socket went on to another peer, and closed.
+            let late = |[from, to]: [u8; 2], [sport, dport]: [u16; 2]| {
+                let m = keyed();
+                let uh = Udphdr {
+                    uh_sport: sport.to_be(),
+                    uh_dport: dport.to_be(),
+                    ..Udphdr::default()
+                };
+                let ends = if v6 {
+                    Ends::V6(a6(n, from), a6(n, to))
+                } else {
+                    Ends::V4(v4(from), v4(to))
+                };
+                pf_link(&m, &inp, &ends, &uh);
+                assert_eq!(m.m_pkthdr().pf.raw_statekey(), 0);
+                links() - before
+            };
+            // Each of the four ends must be the pcb's: the same peer may have been connected to
+            // again from another address of ours.
+            assert_eq!(late([2, 1], [54, lport]), 1);
+            assert_eq!(late([2, 1], [53, lport ^ 1]), 1);
+            assert_eq!(late([3, 1], [53, lport]), 1);
+            assert_eq!(late([2, 4], [53, lport]), 1);
+            let its_own = || late([2, 1], [53, lport]);
+            assert_eq!(its_own(), 2);
+            disconnect();
+            assert_eq!(its_own(), 2);
+            connect(3);
+            assert_eq!(its_own(), 2);
+            disconnect();
+            connect(2);
+            assert_eq!(its_own(), 3);
+            close(so);
+            assert_eq!(its_own(), 3);
+        }
     }
 
     #[test]

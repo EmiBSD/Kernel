@@ -65,8 +65,9 @@
 //!   and the segment's length with them. The C adds 2 to the length for the SACK-permitted
 //!   option and writes `th_off = tlen >> 2` (`pf.c:3658-3661, 3727`): the header of the SYN
 //!   pf rebuilds from a cookie (`pf_syncookies.c:370`, its one caller with `sack`) ends
-//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498).
-//!   Fixed by the user's decision 61: it is seen on the wire, from N8.7 on.
+//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498,
+//!   decision 61). Latent there: no cookie of its own asks for the option, and that SYN is only
+//!   judged, never sent.
 //! - `pf_build_tcp` gives an IPv6 segment the hop limit its caller asks for, as an IPv4 one its
 //!   time to live. The C sends every IPv6 one with `IPV6_DEFHLIM` (`pf.c:3716`), so that
 //!   pf.conf(5)'s `return-rst (ttl N)` is lost (`docs/OPENBSD_BUGS.md` 939). Fixed: a peer

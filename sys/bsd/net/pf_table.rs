@@ -5179,7 +5179,7 @@ mod tests {
                 let notrule = r.one_in(5);
                 pfr_update_stats(bt, &a, &pd, op, notrule);
                 let out = pd.dir == PF_OUT;
-                kt::pfr_update_stats(&kt_, &a, af, out, pd.tot_len, op, notrule);
+                kt::pfr_update_stats(&kt_, &[(&a, af)], out, pd.tot_len, op, notrule);
                 // A state of a least-states pool, and the end of one.
                 let bsd = pfr_states_increase(bt, &a, af);
                 let kernel = k(|l| kt::pfr_states_increase(l, &kt_, &a, af));

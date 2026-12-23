@@ -321,8 +321,8 @@ pub fn pf_tag_test_reset() {
 }
 
 /// The tag tests' fixture, for every test that makes tags (an SA's too): the pool made, the
-/// tables empty, under the tests' turn, which a test takes before any other lock (the clock's,
-/// pf's, the memory's, IPsec's).
+/// tables empty, under the tests' turn. Every test that takes more than one of the tests' locks
+/// takes them in one order: the clock's, the wheel's, the tags', pf's, the memory's, IPsec's.
 #[cfg(test)]
 pub(crate) fn pf_tag_test_setup() -> std::sync::MutexGuard<'static, ()> {
     /// The tables are process globals: the tests take turns.

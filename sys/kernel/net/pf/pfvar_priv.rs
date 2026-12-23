@@ -78,10 +78,6 @@
 //!   [`PfState::or_state_flags`] takes that hold's witness ([`StWrite`]); every other write
 //!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`,
 //!   `if_pfsync.c:1661, 1677`), through [`PfState::new`] and [`PfState::new_state_flags`].
-//! - `sk_inp`'s half on the pcb (`inp->inp_pf_sk`, cleared with it under `pf_inp_mtx`) joins
-//!   it at N8.5g2, when the flip settles the pcb's handle type (decision 59's D3). Until then
-//!   nothing links a pcb (`pf_state_key_link_inpcb` is 5g2's), so the key's half is the
-//!   whole of what can be found.
 //!
 //! ## Redesign
 //! - `PF_LOCK()`/`PF_UNLOCK()` are [`pf_lock`], which returns the witness [`PfWrite`]; its drop
@@ -158,14 +154,15 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
-use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
+use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, SecondaryRef};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
-use hal::mem::pool::{AnyArc, ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
+use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitness};
+use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
@@ -176,8 +173,9 @@ use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
 use crate::assert::{kassert, kpanic};
-use crate::net::if_pfsync::PFSYNC_S_NONE;
+use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
+use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
     PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
@@ -359,9 +357,9 @@ pub struct PfStateKey {
     /// `sk_reverse`: linked by `atomic_cas_ptr` under the state lock shared, cleared under it
     /// exclusive (bound to [`PF_STATE_LOCK`] at its first use).
     pub sk_reverse: ArcSlot<PfStateKey>,
-    /// `sk_inp` (\[L\] [`PF_INP`]): the pcb, an erased counted handle until the flip settles
-    /// the pcb's type (decision 59's D3).
-    pub sk_inp: ExclGuarded<Option<AnyArc>>,
+    /// `sk_inp` (\[L\] [`PF_INP`]): the pcb of the connection's socket, an erased counted handle
+    /// (a pcb is `Inpcb<G>`, and pf's objects do not know the glue), with the way to its half.
+    pub sk_inp: ExclGuarded<Option<PfInpLink>>,
     /// Whether `sk_inp` holds a pcb, written under [`PF_INP`]: the C's `READ_ONCE(sk->sk_inp)`
     /// before it takes the mutex.
     pub sk_inp_set: AtomicBool,
@@ -419,7 +417,11 @@ pub struct PfStateSync {
     /// `pfsync_time`: the uptime of a peer's last word on it, written under the state's `mtx`,
     /// read with none.
     pub(in crate::net) time: AtomicCell<i64>,
-    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`).
+    /// `sync_defer`: the deferral that holds the state's first packet back, on the slice's
+    /// queue. The slice's mutex guards it.
+    pub(in crate::net) defer: LoanSlot<SecondaryRef<PfsyncDeferrals>>,
+    /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`): whether `defer` names one, read with
+    /// no lock.
     pub deferred: AtomicBool,
 }
 
@@ -430,6 +432,7 @@ impl PfStateSync {
             state: AtomicU8::new(PFSYNC_S_NONE),
             updates: AtomicU8::new(0),
             time: AtomicCell::new(),
+            defer: LoanSlot::new(SecondaryRef::new()),
             deferred: AtomicBool::new(false),
         }
     }
@@ -715,10 +718,16 @@ impl PfState {
     /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
     /// writes the source's `state` in another way (pfsync's updates), after it.
     pub fn uncount_half_open(&self) {
-        if self.half_open.load(Ordering::Relaxed)
-            && !self.is_half_open()
-            && self.half_open.swap(false, Ordering::Relaxed)
-        {
+        if self.half_open.load(Ordering::Relaxed) && !self.is_half_open() {
+            self.end_half_open();
+        }
+    }
+
+    /// Takes the state out of `states_halfopen` whatever its peers are, if it still counts
+    /// there: `pf_remove_state`'s, for a state that is over. A peer's update that had found the
+    /// state may write it half open again as it ends, and nobody looks at it after that.
+    pub(super) fn end_half_open(&self) {
+        if self.half_open.swap(false, Ordering::Relaxed) {
             PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -1426,15 +1435,35 @@ pub(crate) mod testpf {
         st
     }
 
+    /// `st` counts in `states_halfopen`, whatever it is.
+    pub(crate) fn count_half_open(st: &PfState) {
+        super::PF_STATUS
+            .states_halfopen
+            .fetch_add(1, super::Ordering::Relaxed);
+        st.half_open.store(true, super::Ordering::Relaxed);
+    }
+
     /// A TCP key from `a`:`pa` to `b`:`pb` (IPv4, routing domain 0, hash `hash`).
     pub(crate) fn key(a: u32, pa: u16, b: u32, pb: u16, hash: u16) -> PfStateKeyRef {
+        key_of(a, pa, b, pb, hash, 6)
+    }
+
+    /// As [`key`], of protocol `proto`.
+    pub(crate) fn key_of(a: u32, pa: u16, b: u32, pb: u16, hash: u16, proto: u8) -> PfStateKeyRef {
         let mut x = PfAddr::default();
         let mut y = PfAddr::default();
         x.set_addr32(0, a);
         y.set_addr32(0, b);
         PF_STATE_KEY_PL
             .get_homed(PR_NOWAIT, || {
-                PfStateKey::new([x, y], [pa, pb], 0, hash, sysdefs::net::socket::AF_INET, 6)
+                PfStateKey::new(
+                    [x, y],
+                    [pa, pb],
+                    0,
+                    hash,
+                    sysdefs::net::socket::AF_INET,
+                    proto,
+                )
             })
             .unwrap()
     }

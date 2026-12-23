@@ -242,6 +242,7 @@ use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
 use crate::netinet::if_ether::InAddrFmt;
+use crate::netinet::ip_ah::AhXform;
 use crate::netinet::ip_esp::EspXform;
 use crate::netinet::ip_ipcomp::IpcompXform;
 use crate::netinet::ip_ipip::IPE4;
@@ -1080,14 +1081,9 @@ static TDB_COUNT: AtomicU32 = AtomicU32::new(0);
 /// PF_KEY's upcalls, set once before the first SA.
 pub static KEY_EVENTS: OnceStatic<&'static dyn KeyEvents> = OnceStatic::new();
 
-/// `xformsw`: the transforms, `ip_ah.c`'s from N8.6c1c on.
-static XFORMSW: &[&dyn IpsecXform] = &[
-    &IPE4,
-    // N8.6c1c: XF_AH.
-    &EspXform,
-    &IpcompXform,
-    &TcpSignatureXform,
-];
+/// `xformsw`: the transforms, in the C's order.
+static XFORMSW: &[&dyn IpsecXform] =
+    &[&IPE4, &AhXform, &EspXform, &IpcompXform, &TcpSignatureXform];
 
 /// `struct xformsw`: an IPsec transform. `xf_flags` and `xf_name`, which the C defines and
 /// nothing reads, are not kept.
@@ -2504,7 +2500,7 @@ pub fn tdb_init(
 
 /// The database as after [`ipsp_init`], for the tests (testing.md): what an earlier test left
 /// on the tables, the timeouts and the identity trees is unlinked and forgotten, never freed.
-/// `bsd`'s differential test of `PF_KEY` calls it too.
+/// `bsd`'s differential tests call it too.
 #[cfg(any(test, feature = "doubles"))]
 pub fn tdb_test_reset() {
     let mut g = TDB_SADB.lock();
@@ -2741,7 +2737,7 @@ mod tests {
         IPSP_IDENTITY_FQDN, SENT_IP4, TDBF_UDPENCAP, XF_ESP, XF_TCPSIGNATURE,
     };
 
-    use super::testipsec::{expired, put, sa, setup, su};
+    use super::testipsec::{clock, expired, put, sa, setup, su};
     use super::*;
     use crate::testutil::{self, fail_pages, malloc_out};
 
@@ -4161,6 +4157,7 @@ mod tests {
     #[test]
     fn a_new_tag_gives_the_old_one_back() {
         use crate::net::pf::tag::{pf_tag_test_setup, pf_tag2tagname, pf_tagname2tag};
+        clock();
         let _tags = pf_tag_test_setup();
         let _t = setup();
         let name = |s: &str| {

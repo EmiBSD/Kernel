@@ -102,9 +102,7 @@
 
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pool::{PR_LIMITFAIL, PR_WAITOK, PoolArc};
-use hal::sync::netlock::NETLOCK;
-#[cfg(feature = "pfsync")]
-use hal::sync::netlock::NetHeld;
+use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::RW_INTR;
 use hal::user::{UserPtr, zeroed};
 use sysdefs::base::errno::Errno;
@@ -173,6 +171,10 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     named(&psk.psk_label)?;
 
     let net = NETLOCK.write();
+    #[cfg_attr(not(feature = "pfsync"), expect(unused_variables))]
+    let Some(net) = NetHeld::of(&net) else {
+        kpanic(format_args!("pf: the net lock is not the net lock"));
+    };
     // The purge takes no state off the list meanwhile; new ones go past the end seen here.
     let links = PF_STATE_LIST_RWL.read_flags(RW_INTR)?;
     let states = {
@@ -197,10 +199,7 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     drop(links);
     psk.psk_killed = killed;
     #[cfg(feature = "pfsync")]
-    if let Some(net) = NetHeld::of(&net) {
-        pfsync_clear_states(PF_STATUS.hostid.get(), ifname, &net);
-    }
-    drop(net);
+    pfsync_clear_states(PF_STATUS.hostid.get(), ifname, &net);
     Ok(())
 }
 
@@ -931,8 +930,6 @@ mod tests {
 
     fn setup() -> Fix {
         crate::testutil::stoeplitz_key();
-        // The first of every test's turns (`pf_tag_test_setup`).
-        let tags = pf_tag_test_setup();
         // A machine that runs has an uptime: a node of `expire` 1 has expired.
         let clock = tc::tests::LOCK
             .lock()
@@ -942,6 +939,7 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
+        let tags = pf_tag_test_setup();
         let turn = testtable::setup();
         pf_test_reset();
         teststate::none();

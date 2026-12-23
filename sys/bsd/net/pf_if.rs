@@ -1293,11 +1293,15 @@ pub fn pfi_unmask(addr: &PfAddr) -> i32 {
 }
 
 /// Host tests: pfi back to "never initialised" (`pfi_all` NULL, no kifs), as the old state
-/// points into an earlier test's memory; the next `pfi_initialize` starts over.
+/// points into an earlier test's memory; the next `pfi_initialize` starts over. Nor are the
+/// states there that such a test left, whose kifs those were: a purge would free them here.
 #[cfg(test)]
 pub(crate) fn pfi_test_reset() {
     PFI_ALL.set(None);
     PFI_IFS.init();
+    crate::net::pf::PF_STATETBL.init();
+    crate::net::pf::TREE_ID.init();
+    crate::net::pf::PF_STATE_LIST.pfs_list.init();
 }
 /* </CODE> */
 

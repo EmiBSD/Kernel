@@ -5244,13 +5244,10 @@ mod tests {
                         index: index as i32,
                         limit: 5000 + any(1000),
                     };
-                    // The kernel has no pool of delayed packets yet (N8.5g2's run 4).
-                    if index as usize != PF_LIMIT_PKTDELAY_PKTS {
-                        assert_eq!(
-                            one(DIOCSETLIMIT, &mut pl, p).is_ok(),
-                            (index as usize) < PF_LIMIT_MAX
-                        );
-                    }
+                    assert_eq!(
+                        one(DIOCSETLIMIT, &mut pl, p).is_ok(),
+                        (index as usize) < PF_LIMIT_MAX
+                    );
                     one(DIOCGETLIMIT, &mut pl, p)
                 }
                 12 => match any(4) {
@@ -5340,10 +5337,8 @@ mod tests {
         assert_eq!(one(DIOCGETRULESETS, &mut *rs, p), Ok(()));
         assert_eq!(rs.nr, 0);
         for (index, limit) in (0..).zip(limits) {
-            if index != PF_LIMIT_PKTDELAY_PKTS as i32 {
-                let mut pl = PfiocLimit { index, limit };
-                assert_eq!(one(DIOCSETLIMIT, &mut pl, p), Ok(()));
-            }
+            let mut pl = PfiocLimit { index, limit };
+            assert_eq!(one(DIOCSETLIMIT, &mut pl, p), Ok(()));
         }
         let _ = both(DIOCSTOP, &mut 0u32, &mut 0u32, p);
         timeout_del(&PF_PURGE_STATES_TO);
@@ -5364,8 +5359,7 @@ mod tests {
         use hal::arch::host::copy::USER_BASE;
         use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
         use kernel::dev::conf::CharDevice;
-        use kernel::net::pf::export::pf_state_import as native_import;
-        use kernel::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok};
+        use kernel::net::pf::export::pf_state_image_ok;
         use kernel::net::pf::pf_ioctl::{self as native, PfDev};
         use kernel::net::pf::pfvar_priv::{PF_STATE_PL as NATIVE_STATES, pf_lock as native_lock};
         use kernel::net::pf::{purge, rule::PF_DEFAULT_RULE as NATIVE_DEFAULT, src_node};
@@ -5625,13 +5619,9 @@ mod tests {
                             _ => s.timeout = PFTM_MAX as u8,
                         }
                     }
-                    let theirs = ioctl(DIOCADDSTATE, bytes_of_mut(from_mut(&mut *ps)), p);
-                    // The kernel's arm is `pfsync`'s, which this kernel is built without.
+                    let [theirs, ours] = both(DIOCADDSTATE, &mut [*ps; 2], p);
                     let s = &ps.state;
                     if pf_state_image_ok(s) {
-                        net_lock();
-                        let ours = native_import(&mut native_lock(), s, PFSYNC_SI_IOCTL);
-                        net_unlock();
                         assert_eq!(ours, theirs, "{step}");
                         if ours.is_ok() {
                             last = *s;
@@ -5639,6 +5629,7 @@ mod tests {
                     } else {
                         // `EINVAL`, where the C asks for the timeout alone, and takes an image of
                         // no family for nothing.
+                        assert_eq!(ours, Err(Errno::EINVAL), "{step}");
                         met[0] += i32::from(theirs.is_ok());
                         if usize::from(s.timeout) >= PFTM_MAX {
                             assert_eq!(theirs, Err(Errno::EINVAL));

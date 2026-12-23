@@ -3061,6 +3061,11 @@ pub(crate) mod tests {
         },
     ];
 
+    /// The internet protocols' legs ([`if_::Inet`]) of the tests, set once.
+    pub(crate) fn test_inet() {
+        let _ = if_::register_inet(&TEST_INET);
+    }
+
     /// Fresh interfaces, memory and routing tables (table 0 of inet and inet6).
     pub(crate) fn testroutes_setup() -> MutexGuard<'static, ()> {
         let g = crate::net::if_::tests::setup();
@@ -3071,7 +3076,7 @@ pub(crate) mod tests {
         MULTIPATH.store(false, Ordering::Relaxed);
         crate::netinet::ip_var::IPMULTIPATH.store(0, Ordering::Relaxed);
         crate::netinet6::ip6_var::IP6_MULTIPATH.store(0, Ordering::Relaxed);
-        let _ = if_::register_inet(&TEST_INET);
+        test_inet();
         // `ip_init`'s entry point, as the IPv4 tests' `ip_init` publishes it (set once).
         let _ = crate::netinet::ip_input::IPV4_INPUT
             .set(crate::netinet::ip_input::ipv4_input::<crate::fs::testfs::TestGlue>);

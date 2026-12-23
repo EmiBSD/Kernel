@@ -386,7 +386,7 @@ use crate::net::mbuf::{
     M_UDP_CSUM_OUT, MbufBox, MbufList, m_resethdr, ml_dequeue, ml_empty, ml_enqueue, ml_len,
     ml_purge, mq_enqueue, sysctl_mq,
 };
-use crate::net::pf_hooks::pf;
+use crate::net::pf_hooks::{pf, pf_pkt_addr_changed};
 use crate::net::proto::SockaddrView;
 use crate::net::rtable::{self, rtable_l2, rtable_loindex};
 use crate::net::socket::Socket;
@@ -1920,16 +1920,16 @@ pub fn if_enqueue(ifp: &'static Ifnet, m: MbufBox) -> Result<(), Errno> {
     let ph = m.m_pkthdr();
     ph.csum_flags.set(ph.csum_flags.get() & !M_TIMESTAMP);
 
-    if let Some(pf) = pf() {
-        if m.m_pkthdr().pf.delay.get() > 0 {
-            return pf.delay_pkt(m, ifp.if_index.get());
-        }
-
-        // NBRIDGE > 0: a bridge port (if_bridgeidx) hands the packet to bridge_enqueue
-        // unless it has M_PROTO1; bridge(4) is not configured.
-
-        pf.pkt_addr_changed(&m);
+    if m.m_pkthdr().pf.delay.get() > 0
+        && let Some(pf) = pf()
+    {
+        return pf.delay_pkt(m, ifp.if_index.get());
     }
+
+    // NBRIDGE > 0: a bridge port (if_bridgeidx) hands the packet to bridge_enqueue
+    // unless it has M_PROTO1; bridge(4) is not configured.
+
+    pf_pkt_addr_changed(&m);
 
     ifp.driver().enqueue(ifp, m)
 }
@@ -2188,9 +2188,7 @@ pub fn if_output_local(ifp: &'static Ifnet, m: MbufBox, af: SaFamily) -> Result<
 /// `if_rcv` when there is no softnet stack, otherwise stamped, counted, tapped and given to
 /// the interface's input again through `ns_input` (dropped by a monitor interface).
 pub fn if_vinput(ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
-    if let Some(pf) = pf() {
-        pf.pkt_addr_changed(&m);
-    }
+    pf_pkt_addr_changed(&m);
 
     let Some(ns) = ns else {
         let _ = ifiq_enqueue(ifp.if_rcv(), m);
