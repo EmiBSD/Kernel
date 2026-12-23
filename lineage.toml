@@ -16245,7 +16245,7 @@ rust = "sys/kernel/net/if_pfsync.rs"
 crate = "kernel"
 lz = ["sys/net/if_pfsync.rs"]
 status = "redesigned"
-notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk update it asks for and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; OPENBSD_BUGS 740-744, 749, 761, 762, 764 fixed, 748 kept"
+notes = "N8.5j runs A and B: pfsync(4)'s interface, the bulk updates it asks for and it answers with, and pf's hooks, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; the five queues of states, each state with a parked reference; the bulk update's place in the state list two counted handles in snd_lock, its packet a BulkPkt; the deferrals in run C; OPENBSD_BUGS 740-744, 749, 760-765 fixed, 748, 768, 769 kept"
 
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
@@ -16285,6 +16285,31 @@ kind = "merged"
 [[module.fn]]
 lz = "sys/net/if_pfsync.rs::pfsync_slice_leave"
 native = ["SliceGuard"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_bus"
+native = ["BulkPkt::bus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_states"
+native = ["BulkPkt::states"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_snd_sub"
+native = ["BulkPkt::states"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_bulk_mbuf"
+native = ["BulkPkt::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::bulk_buf"
+native = ["BulkPkt"]
 kind = "merged"
 
 [[module]]

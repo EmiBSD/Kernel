@@ -115,10 +115,10 @@
 //!
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
 //! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
-//! C this is the interface itself, the bulk update it asks for, pf's hooks and what it sends of
-//! the states and of the IPsec SAs (the slices, with their queues); what comes in is
-//! `kernel::net::if_pfsync_input`; the bulk update it answers with and the deferrals
-//! (`pfsync_defer`, `ifconfig pfsync0 defer`) come in the next commits of N8.5j.
+//! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks
+//! and what it sends of the states and of the IPsec SAs (the slices, with their queues); what
+//! comes in is `kernel::net::if_pfsync_input`; the deferrals (`pfsync_defer`, `ifconfig pfsync0
+//! defer`) come in N8.5j's run C.
 //! The wire structures, `struct pfsyncreq` and `struct pfsyncstats` are
 //! `sysdefs::net::if_pfsync`'s.
 //!
@@ -150,6 +150,17 @@
 //!   it is up again; the C panics at the next packet of it (row 761).
 //! - A peer that asks for a state whose end it was just told gets no answer; the C panics (row
 //!   762).
+//! - A bulk update that a small MTU has no room for is given up with an error counted; the C
+//!   panics when there is no room for its start or its end (an MTU under 56), and sends empty
+//!   datagrams, 50 a second, for ever when there is none for a state (an MTU under 308; row
+//!   760).
+//! - A bulk update that found no mbuf for its first packet is over; the C answers no other
+//!   until pfsync goes down (row 765).
+//! - `pfsync_down` ends the bulk update that is being sent whole: its timeout is not armed
+//!   again, and the states it was at are kept by handles until then (row 763).
+//! - Two things of a bulk update stay as in the C, since a peer sees them: one that
+//!   `pfsync_down` cut short may still be said to have ended (row 768), and the states that
+//!   are not told of (`no-sync`) are sent with the others (row 769).
 //! - The interface's name in a `CLR` message ends in zeroes; in the C, in what the mbuf had
 //!   (row 764).
 //! - The delete of an SA never waits for a slice ([`pfsync_delete_tdb`]; the C sleeps on
@@ -186,6 +197,13 @@
 //!   `pfsync_tdb_ins` do to the length -> [`pfsync_slice_grow`], what their opposites do ->
 //!   [`pfsync_slice_shrink`].
 //! - The beginning that pf's hooks have in common -> [`pfsync_hook`].
+//! - `sc_bulk_snd`'s pointers into the state list, which the purge must not free ->
+//!   [`PfsyncBulkSnd`], two counted handles inside `snd_lock`; the walk goes on from the first
+//!   with the list's own cursor (`PinQueue::span_from`), which checks that it is on the list.
+//!   `pfsync_state_in_use` takes that lock shared where the C reads the pointers with none.
+//!   `snd_requested` and `snd_again`, which nothing reads, are gone.
+//! - The packet of a bulk update, an mbuf whose `m_len` grows -> [`BulkPkt`], a buffer of the
+//!   MTU's size with the length of what it says, cut to it when it is sent.
 //! - The slice's task reads the address of an SA with no lock; here the SA keeps a copy of what
 //!   is sent of it under its own mutex, made when it is queued ([`TdbSync`]).
 //! - `pfsync_bulk_req_evt`'s nested switches -> one `match` over the state and the event;
@@ -202,7 +220,11 @@
 //! flag and the sleep of its delete. **Lock and spl transitions**: the C's; `pfsync_up` and
 //! `pfsync_down` take [`PFSYNCIF_LK`] once each, `pfsync_down` each slice's mutex once (an SA
 //! that is deleted meanwhile finds the slice by itself), and the delete of an SA that no slice
-//! ever had takes its own mutex and nothing else.
+//! ever had takes its own mutex and nothing else. Each packet of a bulk update after the first
+//! takes `pfs_mtx` once, to go on from its cursor (the C reads the link with the list's other
+//! lock alone); the purge takes `snd_lock` shared once for each state that it frees while
+//! pfsync is up. The first packet of a bulk update is sent after the locks of the state list
+//! are let go, not before.
 
 use core::any::Any;
 use core::mem::{offset_of, size_of};
@@ -211,6 +233,7 @@ use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::{IPL_NONE, IPL_SOFTNET};
 use hal::ds::pinlist::PinList;
+use hal::ds::pinqueue::Span;
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArc, MBox};
 use hal::mem::pod;
 use hal::mem::pool::{AnyArc, PoolArc};
@@ -230,10 +253,11 @@ use sysdefs::net::if_::{
     IfParent, Ifreq, link_state_is_up,
 };
 use sysdefs::net::if_pfsync::{
-    PFSYNC_ACT_CLR, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS, PFSYNC_ACT_INS_ACK, PFSYNC_ACT_TDB,
-    PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ, PFSYNC_DFLTTL, PFSYNC_HDRLEN,
-    PFSYNC_VERSION, PFSYNCCTL_STATS, PfsyncClr, PfsyncDelC, PfsyncHeader, PfsyncInsAck,
-    PfsyncSubhClr, PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq, Pfsyncreq, Pfsyncstats,
+    PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS, PFSYNC_ACT_INS_ACK,
+    PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ, PFSYNC_BUS_END,
+    PFSYNC_BUS_START, PFSYNC_DFLTTL, PFSYNC_HDRLEN, PFSYNC_VERSION, PFSYNCCTL_STATS, PfsyncBus,
+    PfsyncClr, PfsyncDelC, PfsyncHeader, PfsyncInsAck, PfsyncSubhBus, PfsyncSubhClr,
+    PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq, Pfsyncreq, Pfsyncstats,
 };
 use sysdefs::net::mbuf::MT_DATA;
 use sysdefs::net::pfvar::{PF_LIMIT_STATES, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PfsyncState};
@@ -270,8 +294,11 @@ use crate::net::mbuf::{
 use crate::net::pf::export::{
     PFSYNC_SI_IOCTL, PFSYNC_SI_PFSYNC, pf_state_export, pf_state_peer_hton,
 };
-use crate::net::pf::pfvar::{PF_POOL_LIMITS, cstr};
-use crate::net::pf::pfvar_priv::{PfState, PfStateKeyRef, PfStateRef, PfStateSyncQueue};
+use crate::net::pf::pfvar::{PF_POOL_LIMITS, PF_STATUS, cstr};
+use crate::net::pf::pfvar_priv::{
+    PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfState, PfStateKeyRef, PfStateQueue,
+    PfStateRef, PfStateSyncQueue,
+};
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
 use crate::netinet::in_::{in_addmulti, in_delmulti};
@@ -460,6 +487,16 @@ struct PfsyncBulkReq {
     demoted: bool,
 }
 
+/// `sc_bulk_snd`: the bulk update a peer asked for, what its `snd_lock` guards: where in the
+/// state list it is. The purge leaves both states on the list ([`pfsync_state_in_use`]).
+struct PfsyncBulkSnd {
+    /// `snd_next`: the state the next packet starts with; `None` when they are all sent.
+    next: Option<PfStateRef>,
+    /// `snd_tail`: the last state of the update, the list's last when it began; `None` when
+    /// none is under way.
+    tail: Option<PfStateRef>,
+}
+
 /// What `s_mtx` guards of a slice, besides its queues.
 struct SliceM {
     /// `s_len`: the length of the datagram that what is queued makes, its headers included.
@@ -594,6 +631,10 @@ pub struct Pfsync {
     sc_bulk_req: Rwlocked<PfsyncBulkReq>,
     /// `sc_bulk_req.req_tmo`.
     req_tmo: Timeout,
+    /// `sc_bulk_snd`.
+    sc_bulk_snd: Rwlocked<PfsyncBulkSnd>,
+    /// `sc_bulk_snd.snd_tmo`.
+    snd_tmo: Timeout,
     /// `sc_slices`.
     sc_slices: [PfsyncSlice; PFSYNC_NSLICES],
     /// The record [`PFSYNCIF`] holds while the interface runs, made once.
@@ -629,6 +670,14 @@ impl Pfsync {
                 },
             ),
             req_tmo: Timeout::unset(),
+            sc_bulk_snd: Rwlocked::new(
+                "pfsyncbsnd",
+                PfsyncBulkSnd {
+                    next: None,
+                    tail: None,
+                },
+            ),
+            snd_tmo: Timeout::unset(),
             sc_slices: [const { PfsyncSlice::new() }; PFSYNC_NSLICES],
             entry: OnceStatic::new(),
         }
@@ -791,6 +840,13 @@ fn pfsync_clone_create(unit: i32) -> Result<(), Errno> {
         KCLOCK_NONE,
         TIMEOUT_PROC,
     );
+    // need process context to take net lock to call ip_output
+    sc.snd_tmo.set_shared(
+        pfsync_bulk_snd_tmo,
+        MArc::erase(entry.clone()),
+        KCLOCK_NONE,
+        TIMEOUT_PROC,
+    );
     let _ = sc.entry.set(entry);
 
     let ifp = &sc.sc_if;
@@ -855,6 +911,7 @@ fn pfsync_clone_destroy(ifp: &'static Ifnet) {
 
     // free(sc, M_DEVBUF, sizeof(*sc)): kept (the module's deviations).
     sc.req_tmo.clear();
+    sc.snd_tmo.clear();
     for s in &sc.sc_slices {
         s.s_tmo.clear();
     }
@@ -1641,6 +1698,252 @@ fn pfsync_bulk_req_tmo(v: &AnyArc) {
     net_locked(|net| pfsync_bulk_req_evt(e.sc, PfsyncBulkReqEvent::Tmo, net));
 }
 
+/// The length of the messages of `PFSYNC_BUS_START` and `PFSYNC_BUS_END`.
+const BUSLEN: usize = size_of::<PfsyncSubhBus>();
+
+/// The length of a subheader and one state.
+const STATELEN: usize = size_of::<PfsyncSubheader>() + size_of::<PfsyncState>();
+
+/// A packet of a bulk update while it is filled.
+struct BulkPkt {
+    /// The packet, `space` bytes long until it is sent.
+    m: MbufBox,
+    /// `space`: the bytes the MTU leaves for messages.
+    space: usize,
+    /// `m->m_len`: how many of them there are.
+    len: usize,
+}
+
+impl BulkPkt {
+    /// An empty one of `space` bytes; `None` without memory.
+    fn new(space: usize) -> Option<Self> {
+        let m = pfsync_mbuf(space, PFSYNC_MINPKT)?;
+        Some(Self { m, space, len: 0 })
+    }
+
+    /// `pfsync_bulk_snd_bus(sc, m, space, endtime, status)`: the update starts, or it is over;
+    /// `false` when there is no room to say it.
+    fn bus(&mut self, status: u8) -> bool {
+        if self.space - self.len < BUSLEN {
+            return false;
+        }
+
+        let h = PfsyncSubhBus {
+            subh: PfsyncSubheader {
+                action: PFSYNC_ACT_BUS,
+                len: (size_of::<PfsyncBus>() >> 2) as u8,
+                count: htons(1),
+            },
+            bus: PfsyncBus {
+                creatorid: PF_STATUS.hostid.get(),
+                status,
+                ..PfsyncBus::default()
+            },
+        };
+        let _ = pod::put(pfsync_bytes(&mut self.m), self.len, &h);
+        self.len += BUSLEN;
+        true
+    }
+
+    /// `pfsync_bulk_snd_states` and `pfsync_bulk_snd_sub`: the states of `span` that fit, up to
+    /// the update's last, after which its end is said if there is room. What is left is the next
+    /// packet's, in [`PFSYNC_BULK_SND_IVAL_MS`].
+    fn states(
+        &mut self,
+        sc: &'static Pfsync,
+        snd: &mut PfsyncBulkSnd,
+        mut span: Span<'_, PfStateQueue>,
+    ) {
+        const LEN: usize = size_of::<PfsyncState>();
+
+        // The state that found no room, and whether the last one did.
+        let mut next = None;
+        let mut last = false;
+        let buf = pfsync_bytes(&mut self.m);
+        self.len = pfsync_slice_msgs(buf, self.len, PFSYNC_ACT_UPD, LEN, |b| {
+            if last {
+                return false;
+            }
+            next = span.next();
+            let Some(st) = next else {
+                return false;
+            };
+            if b.is_empty() {
+                return false;
+            }
+            pfsync_out_state(&st, b);
+            last = snd
+                .tail
+                .as_ref()
+                .is_some_and(|tail| core::ptr::eq(&raw const **tail, &raw const *st));
+            true
+        });
+
+        if last && self.bus(PFSYNC_BUS_END) {
+            pfsync_dprintf(sc, format_args!("bulk send done (pfsync_bulk_snd_states)"));
+            snd.done();
+            return;
+        }
+        // Without its last state the update has no end: the purge took it, as it may once the
+        // interface goes down.
+        snd.next = if last {
+            None
+        } else {
+            next.and_then(|st| PoolArc::from_ref(&*st))
+        };
+        if !last && snd.next.is_none() {
+            snd.done();
+            return;
+        }
+
+        // there's still work to do
+        pfsync_bulk_snd_again(sc);
+    }
+
+    /// The packet with its headers, as long as what it says; `None` without memory.
+    fn finish(self, sc: &Pfsync) -> Option<MbufBox> {
+        self.m.m_len().set(self.len as u32);
+        self.m.m_pkthdr().len.set(self.len as i32);
+        pfsync_encap(sc, self.m)
+    }
+}
+
+impl PfsyncBulkSnd {
+    /// The update is over.
+    fn done(&mut self) {
+        self.next = None;
+        self.tail = None;
+    }
+
+    /// The update is given up when the next packet has no room for what it is to say, `need`
+    /// bytes. The C panics if that is the update's start or its end, and sends empty datagrams
+    /// for ever if it is a state (row 760).
+    fn fits(&mut self, sc: &Pfsync, space: usize, need: usize) -> bool {
+        let fits = space >= need;
+        if !fits {
+            self.done();
+            pfsync_oerror(sc);
+        }
+        fits
+    }
+}
+
+/// `space`: how many bytes of messages a datagram has.
+fn pfsync_bulk_space(sc: &Pfsync) -> usize {
+    (sc.sc_if.if_mtu.get() as usize).saturating_sub(PFSYNC_MINPKT)
+}
+
+/// The next packet of the bulk update, in a while. Called with `snd_lock`, for an update that
+/// is under way: `pfsync_down` ends it under that lock.
+fn pfsync_bulk_snd_again(sc: &'static Pfsync) {
+    Pin::static_ref(&sc.snd_tmo).add_msec(PFSYNC_BULK_SND_IVAL_MS.into());
+}
+
+/// `pfsync_bulk_snd_start(sc)`: a peer asks for all the states there are: the first packet of
+/// them, and the timeout sends the rest. A peer that asks while an update is under way gets the
+/// rest of that one.
+pub(super) fn pfsync_bulk_snd_start(sc: &'static Pfsync, net: &NetHeld<'_>) {
+    let space = pfsync_bulk_space(sc);
+
+    let m = {
+        let links = PF_STATE_LIST_RWL.read();
+        let mut snd = sc.sc_bulk_snd.write();
+        if snd.next.is_some() {
+            return;
+        }
+
+        let span = PF_STATE_LIST.span(&links, &mut PF_STATE_LIST_MTX.lock());
+        snd.tail = span.tail().and_then(|st| PoolArc::from_ref(&*st));
+
+        let need = if snd.tail.is_some() { STATELEN } else { BUSLEN };
+        if !snd.fits(sc, space, need) {
+            return;
+        }
+        // The C keeps the ends of the list without an mbuf, and answers no request after that
+        // (row 765).
+        let Some(mut pkt) = BulkPkt::new(space) else {
+            snd.done();
+            return;
+        };
+
+        if snd.tail.is_some() {
+            pfsync_dprintf(sc, format_args!("bulk send start (pfsync_bulk_snd_start)"));
+
+            // start a bulk update, and fill it up with state updates.
+            let _ = pkt.bus(PFSYNC_BUS_START);
+            pkt.states(sc, &mut snd, span);
+        } else {
+            // list is empty
+            pfsync_dprintf(sc, format_args!("bulk send empty (pfsync_bulk_snd_start)"));
+            let _ = pkt.bus(PFSYNC_BUS_END);
+        }
+
+        pkt.finish(sc)
+    };
+
+    // The timeout's next packet waits for the net lock.
+    if let Some(m) = m {
+        pfsync_sendout(sc, m, net);
+    }
+}
+
+/// `pfsync_bulk_snd_tmo(arg)`: the next packet of the bulk update.
+fn pfsync_bulk_snd_tmo(v: &AnyArc) {
+    let Some(e) = v.downcast_ref::<PfsyncEntry>() else {
+        return;
+    };
+    let sc = e.sc;
+    let space = pfsync_bulk_space(sc);
+    let pkt = BulkPkt::new(space);
+
+    let m = {
+        let links = PF_STATE_LIST_RWL.read();
+        let mut snd = sc.sc_bulk_snd.write();
+
+        let Some(mut pkt) = pkt else {
+            // retry later, unless pfsync_down ended the update
+            if snd.tail.is_some() {
+                pfsync_bulk_snd_again(sc);
+            }
+            return;
+        };
+
+        if let Some(next) = snd.next.take() {
+            if !snd.fits(sc, space, STATELEN) {
+                return;
+            }
+            pfsync_dprintf(sc, format_args!("bulk send again (pfsync_bulk_snd_tmo)"));
+
+            // fill it up with state updates.
+            let span = PF_STATE_LIST.span_from(&links, &mut PF_STATE_LIST_MTX.lock(), &next);
+            let Some(span) = span else {
+                // The purge took it, as it may once the interface goes down.
+                snd.done();
+                return;
+            };
+            pkt.states(sc, &mut snd, span);
+        } else {
+            // there was no space in the previous packet for a BUS END. Or pfsync_down ended the
+            // update while this waited for the lock: the peer is told that it has all the
+            // states, as the C tells it (row 768).
+            if !snd.fits(sc, space, BUSLEN) {
+                return;
+            }
+            let _ = pkt.bus(PFSYNC_BUS_END);
+
+            // this bulk is done
+            pfsync_dprintf(sc, format_args!("bulk send done (pfsync_bulk_snd_tmo)"));
+            snd.done();
+        }
+
+        pkt.finish(sc)
+    };
+
+    if let Some(m) = m {
+        net_locked(|net| pfsync_sendout(sc, m, net));
+    }
+}
+
 /// `f` with the net lock taken exclusively (`NET_LOCK()` .. `NET_UNLOCK()`).
 pub(super) fn net_locked<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
     netlock::lock();
@@ -1689,6 +1992,15 @@ fn pfsync_down(sc: &'static Pfsync) {
 
     pfsync_bulk_req_down(sc);
 
+    // The timeout is armed only under snd_lock, for an update that is under way: not after
+    // this. The C's may be, by a handler that found no mbuf (row 763).
+    let snd = {
+        let mut snd = sc.sc_bulk_snd.write();
+        sc.snd_tmo.del();
+        (snd.next.take(), snd.tail.take())
+    };
+    drop(snd);
+
     for s in &sc.sc_slices {
         s.s_tmo.del();
         let _ = task_del(s.softnet(), &s.s_task);
@@ -1701,6 +2013,7 @@ fn pfsync_down(sc: &'static Pfsync) {
         s.s_tmo.barrier();
     }
     sc.req_tmo.barrier(); // XXX proc
+    sc.snd_tmo.barrier();
     net_tq_barriers("pfsyncbar");
 
     // pfsync is no longer running
@@ -1743,9 +2056,8 @@ pub(super) fn pfsync_sendout(sc: &Pfsync, m: MbufBox, net: &NetHeld<'_>) {
     m.m_pkthdr().ph_rtableid.set(ifp.if_rdomain.get());
 
     let sent = ip_output(m, None, None, IP_RAWOUTPUT, Some(&imo), None, 0, net);
-    let counters = ifp.if_counters.get();
     if sent.is_ok() {
-        if let Some(c) = counters {
+        if let Some(c) = ifp.if_counters.get() {
             counters_pkt(
                 c,
                 IfCounters::IfcOpackets,
@@ -1755,11 +2067,16 @@ pub(super) fn pfsync_sendout(sc: &Pfsync, m: MbufBox, net: &NetHeld<'_>) {
         }
         pfsyncstat_inc(PfsyncCounters::PfsyncsOpackets);
     } else {
-        if let Some(c) = counters {
-            counters_inc(c, IfCounters::IfcOerrors);
-        }
-        pfsyncstat_inc(PfsyncCounters::PfsyncsOerrors);
+        pfsync_oerror(sc);
     }
+}
+
+/// A datagram that did not go out.
+fn pfsync_oerror(sc: &Pfsync) {
+    if let Some(c) = sc.sc_if.if_counters.get() {
+        counters_inc(c, IfCounters::IfcOerrors);
+    }
+    pfsyncstat_inc(PfsyncCounters::PfsyncsOerrors);
 }
 
 /// `pfsync_out_state(st, buf)`: the whole state (`INS`, `UPD`).
@@ -2040,6 +2357,20 @@ pub fn pfsync_clear_states(creatorid: u32, ifname: &[u8], net: &NetHeld<'_>) {
     }
 
     sc.sc_refs.rele_wake();
+}
+
+/// `pfsync_state_in_use(st)`: the bulk update goes on from the state, or ends with it: the
+/// purge leaves it on the state list. Its caller holds that list's links lock exclusively, and
+/// the update moves with it held shared, so the answer stays true for as long as the caller
+/// needs it. An interface that is going down asks for nothing: its update ends at the next
+/// packet, and the handles it has keep the two states.
+pub fn pfsync_state_in_use(st: &PfStateRef) -> bool {
+    let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
+    sc.is_some_and(|sc| {
+        let snd = sc.sc_bulk_snd.read();
+        let is = |s: &Option<PfStateRef>| s.as_ref().is_some_and(|s| PoolArc::ptr_eq(s, st));
+        is(&snd.next) || is(&snd.tail)
+    })
 }
 
 /// `pfsync_update_state_req(sc, st)`: a peer asked for the state, whole. The C panics when the
