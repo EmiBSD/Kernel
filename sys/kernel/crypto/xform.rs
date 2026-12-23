@@ -383,10 +383,16 @@ impl Kschedule {
     pub fn setkey(&mut self, key: &[u8]) -> Result<(), Errno> {
         match self {
             Kschedule::None => Ok(()),
-            Kschedule::Null => null_setkey(key),
+            Kschedule::Null => {
+                null_setkey(key);
+                Ok(())
+            }
             Kschedule::Des3(k) => des3_setkey(k, key),
             Kschedule::Blf(k) => blf_setkey(k, key),
-            Kschedule::Cast(k) => cast5_setkey(k, key),
+            Kschedule::Cast(k) => {
+                cast5_setkey(k, key);
+                Ok(())
+            }
             Kschedule::Aes(k) => aes_setkey(k, key),
             Kschedule::AesCtr(k) | Kschedule::AesGcm(k) => aes_ctr_setkey(k, key),
             Kschedule::AesXts(k) => aes_xts_setkey(k, key),
@@ -398,9 +404,9 @@ impl Kschedule {
     /// ([`EncXform::has_reinit`]); nothing for the others.
     pub fn reinit(&mut self, iv: &[u8; XFORM_IVSIZE]) {
         match self {
-            Kschedule::AesCtr(k) => aes_ctr_reinit(k, iv),
-            Kschedule::AesGcm(k) => aes_gcm_reinit(k, iv),
-            Kschedule::AesXts(k) => aes_xts_reinit(k, iv),
+            Kschedule::AesCtr(k) => aes_ctr_reinit(k, *iv),
+            Kschedule::AesGcm(k) => aes_gcm_reinit(k, *iv),
+            Kschedule::AesXts(k) => aes_xts_reinit(k, *iv),
             Kschedule::Chacha20(k) => k.reinit(iv),
             Kschedule::None
             | Kschedule::Null
@@ -887,9 +893,7 @@ fn blf_setkey(sched: &mut BlfCtx, key: &[u8]) -> Result<(), Errno> {
 }
 
 /// `null_setkey`.
-fn null_setkey(_key: &[u8]) -> Result<(), Errno> {
-    Ok(())
-}
+fn null_setkey(_key: &[u8]) {}
 
 /// `null_encrypt`.
 fn null_encrypt(_blk: &mut [u8]) {}
@@ -908,9 +912,8 @@ fn cast5_decrypt(key: &CastKey, blk: &mut [u8]) {
 }
 
 /// `cast5_setkey`.
-fn cast5_setkey(sched: &mut CastKey, key: &[u8]) -> Result<(), Errno> {
+fn cast5_setkey(sched: &mut CastKey, key: &[u8]) {
     sched.set_key(key);
-    Ok(())
 }
 
 /// `aes_encrypt`.
@@ -929,15 +932,15 @@ fn aes_setkey(sched: &mut AesCtx, key: &[u8]) -> Result<(), Errno> {
 }
 
 /// `aes_ctr_reinit`.
-fn aes_ctr_reinit(ctx: &mut AesCtrCtx, iv: &[u8; AESCTR_IVSIZE]) {
-    ctx.ac_block[AESCTR_NONCESIZE..AESCTR_NONCESIZE + AESCTR_IVSIZE].copy_from_slice(iv);
+fn aes_ctr_reinit(ctx: &mut AesCtrCtx, iv: [u8; AESCTR_IVSIZE]) {
+    ctx.ac_block[AESCTR_NONCESIZE..AESCTR_NONCESIZE + AESCTR_IVSIZE].copy_from_slice(&iv);
 
     // reset counter
     ctx.ac_block[AESCTR_NONCESIZE + AESCTR_IVSIZE..].fill(0);
 }
 
 /// `aes_gcm_reinit`.
-fn aes_gcm_reinit(ctx: &mut AesCtrCtx, iv: &[u8; AESCTR_IVSIZE]) {
+fn aes_gcm_reinit(ctx: &mut AesCtrCtx, iv: [u8; AESCTR_IVSIZE]) {
     aes_ctr_reinit(ctx, iv);
     ctx.ac_block[AESCTR_BLOCKSIZE - 1] = 1; // GCM starts with 1
 }
@@ -976,10 +979,10 @@ fn aes_ctr_setkey(ctx: &mut AesCtrCtx, key: &[u8]) -> Result<(), Errno> {
 }
 
 /// `aes_xts_reinit`.
-fn aes_xts_reinit(ctx: &mut AesXtsCtx, iv: &[u8; AES_XTS_IVSIZE]) {
+fn aes_xts_reinit(ctx: &mut AesXtsCtx, iv: [u8; AES_XTS_IVSIZE]) {
     // Prepare tweak as E_k2(IV). IV is specified as LE representation of a 64-bit block
     // number which we allow to be passed in directly.
-    let blocknum = u64::from_ne_bytes(*iv);
+    let blocknum = u64::from_ne_bytes(iv);
     ctx.tweak[..AES_XTS_IVSIZE].copy_from_slice(&blocknum.to_le_bytes());
     // Last 64 bits of IV are always zero
     ctx.tweak[AES_XTS_IVSIZE..].fill(0);

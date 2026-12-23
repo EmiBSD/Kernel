@@ -815,22 +815,21 @@ impl CryptoDriver for Swcr {
         let table = self.sessions.get_mut(w);
         let old = table.as_deref_mut().unwrap_or_default();
         let free = old.iter().skip(1).position(Option::is_none);
-        let i = match free {
-            Some(n) => n + 1,
-            None => {
-                // We leave swcr_sessions[0] empty
-                let (first, newnum) = match old.len() {
-                    0 => (1, CRYPTO_SW_SESSIONS),
-                    n => (n, 2 * n),
-                };
-                // Copy existing sessions
-                let grown = MArray::new(M_CRYPTO_DATA, M_NOWAIT, newnum, |n| {
-                    old.get_mut(n).and_then(Option::take)
-                })
-                .ok_or(Errno::ENOBUFS)?;
-                *table = Some(grown);
-                first
-            }
+        let i = if let Some(n) = free {
+            n + 1
+        } else {
+            // We leave swcr_sessions[0] empty
+            let (first, newnum) = match old.len() {
+                0 => (1, CRYPTO_SW_SESSIONS),
+                n => (n, 2 * n),
+            };
+            // Copy existing sessions
+            let grown = MArray::new(M_CRYPTO_DATA, M_NOWAIT, newnum, |n| {
+                old.get_mut(n).and_then(Option::take)
+            })
+            .ok_or(Errno::ENOBUFS)?;
+            *table = Some(grown);
+            first
         };
 
         let mut list: SwcrList = MArray::new(M_CRYPTO_DATA, M_NOWAIT, cri.len(), |_| SwcrData {
