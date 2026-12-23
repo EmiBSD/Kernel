@@ -26752,7 +26752,7 @@ rust = "sys/kernel/proc/fork.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_fork.rs"]
 status = "redesigned"
-notes = "N8.9a: unveil_copy_names and unveil_copy_vnodes directly, process_forked gone; the vnodes in the hold that lists the process; N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
+notes = "N8.9c: process_new is process_copy and process_show; the promises with their flags in one hold of ps_mtx, after the memory (OPENBSD_BUGS 1018); N8.9a: unveil_copy_names and unveil_copy_vnodes directly, process_forked gone; the vnodes in the hold that lists the process; N4.6a: fork1/thread_fork/process_new/thread_new/process_initialize/fork_check_maxthread/allocpid/alloctid/ispidtaken/freepid/fork(2)/vfork(2)/__tfork(2), Start (the thread start in two words, legacy fn table), thread_start registered with hal; RLIMIT_NPROC enforced (decision 12), sizkthread not accumulated (decision 13); ptrace, prof_fork, startprofclock reported; N4.8b: __tfork's TCB_INVALID is hal::cpu::thread::tcb_invalid"
 
 [[module.fn]]
 lz = "sys/kern/kern_fork.rs::pin_copy"

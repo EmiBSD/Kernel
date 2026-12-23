@@ -705,7 +705,7 @@ pub fn sys_pledge<G: ProcGlue>(
 /// `sys_pledge` under `ps_mtx`: both strings checked against the promises in force, then both
 /// stored, or neither. Whether the process promised to look no path up, so that its unveils
 /// have no use left.
-fn restrict<G: ProcGlue>(
+pub(super) fn restrict<G: ProcGlue>(
     pr: &Process<G>,
     promises: Option<u64>,
     execpromises: Option<u64>,
@@ -747,6 +747,21 @@ fn restrict<G: ProcGlue>(
         pr.ps_flags.fetch_or(PS_EXECPLEDGE, Ordering::SeqCst);
     }
     Ok(promises.is_some_and(|new| new & PLEDGE_PATHS == 0))
+}
+
+/// `process_new`'s copy of the promises: `child`, which nothing finds yet, gets those `parent`
+/// has now and those of its next `execve(2)`, with the flags that say there are any. One hold
+/// of the parent's `ps_mtx`, `restrict`'s, so a `pledge(2)` is in all of it or in nothing.
+pub(super) fn pledge_fork<G: ProcGlue>(parent: &Process<G>, child: &Process<G>) {
+    let g = parent.ps_mtx.lock();
+    let flags = parent.ps_flags.load(Ordering::Relaxed) & (PS_PLEDGE | PS_EXECPLEDGE);
+    let promises = parent.ps_pledge.load(Ordering::Relaxed);
+    let execpromises = parent.ps_execpledge.get();
+    drop(g);
+
+    child.ps_pledge.store(promises, Ordering::Relaxed);
+    child.ps_execpledge.set(execpromises);
+    child.ps_flags.fetch_or(flags, Ordering::Relaxed);
 }
 
 /// `pledge_syscall`: whether the pledged thread `p` may make the system call `code`, whose
@@ -2329,6 +2344,31 @@ pub(crate) mod tests {
         w.pledged(PLEDGE_STDIO | PLEDGE_RECVFD);
         w.p.p_pledge.set(Some(0));
         assert_eq!(w.ask(|p| pledge_recvfd(p, &sock)), killed);
+    }
+
+    /// A fork that meets a `pledge(2)` half stored waits for the rest.
+    #[test]
+    fn a_fork_waits_for_the_promises() {
+        let w = World::new();
+        let pr = w.process();
+        let (promises, exec) = (PLEDGE_STDIO | PLEDGE_RPATH, PLEDGE_STDIO);
+        let child: &'static Process<Pg> = Box::leak(Box::new(process_alloc::<Pg>(OTHER, ())));
+        let g = pr.ps_mtx.lock();
+        pr.ps_flags
+            .fetch_or(PS_PLEDGE | PS_EXECPLEDGE, Ordering::Relaxed);
+        let fork = std::thread::spawn(move || pledge_fork(pr, child));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        pr.ps_pledge.store(promises, Ordering::Relaxed);
+        pr.ps_execpledge.set(exec);
+        drop(g);
+        fork.join().unwrap();
+        let flags = child.ps_flags.load(Ordering::Relaxed);
+        assert_eq!(
+            flags & (PS_PLEDGE | PS_EXECPLEDGE),
+            PS_PLEDGE | PS_EXECPLEDGE
+        );
+        assert_eq!(child.ps_pledge.load(Ordering::Relaxed), promises);
+        assert_eq!(child.ps_execpledge.get(), exec);
     }
 
     /// A refusal waits for the promises: a prologue that met the flag of the first `pledge(2)`
