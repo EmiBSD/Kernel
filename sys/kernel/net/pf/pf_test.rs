@@ -79,26 +79,27 @@
 //!   on the shared storage.
 //! - A neighbor advertisement has its solicitation's state here (882), and is not sent where the
 //!   state's `rt` says ([`is_advert`]); its other options apply to it.
-//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; open, for the user): the check of the cookies comes
-//!   before the lookup of the state, with no exception for the SYN that pf itself sends to a daemon
-//!   of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with `synproxy
-//!   state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip on lo`.
+//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; open, for the user): the check of the cookies
+//!   comes before the lookup of the state, with no exception for the SYN that pf itself sends to a
+//!   daemon of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with
+//!   `synproxy state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip
+//!   on lo`.
 //! - A packet that is held back for pfsync(4) (`ifconfig pfsync0 defer`) is put in its rule's
 //!   queue, and goes to divert(4) and not to pfsync when a `divert-packet` rule says so (923); a
 //!   `dup-to` copies it, once, before it waits (924). Six packets that the C holds back are not,
 //!   and pfsync tells of their states at once: the one that `route-to` sends on from the interface
-//!   it came in by, which pfsync would send by the routing table instead (953); one to be
-//!   forwarded that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send
-//!   in clear, past the check that refuses it (954); one on enc(4), whose SA is found already and
-//!   which pfsync would send by a new look at the policies, in clear when `nat-to` left it no flow
-//!   (961); one of a link-local address, which pfsync would look a route up for without its
-//!   interface (993); one to be forwarded that is longer than the interface takes and may not be
-//!   cut (of IPv4, with `IP_DF`), or that pf joined from IPv6 fragments, which pfsync would drop
-//!   without a word to the sender or cut to another length (994); and one of this host's own while IPsec has flows, which pfsync would
-//!   send by them although its socket bypasses them (995). Kept as the C's: a forwarded packet's
-//!   route and policy are looked up again by the addresses that `nat-to` gave it (995); and one
-//!   longer than its route takes, but not than its interface, waits, so an IPv4 one with `IP_DF`
-//!   has no answer (994).
+//!   it came in by, which pfsync would send by the routing table instead (953); one to be forwarded
+//!   that no IPsec brought where `net.inet.ip.forwarding` is 2, which pfsync would send in clear,
+//!   past the check that refuses it (954); one on enc(4), whose SA is found already and which
+//!   pfsync would send by a new look at the policies, in clear when `nat-to` left it no flow (961);
+//!   one of a link-local address, which pfsync would look a route up for without its interface
+//!   (993); one to be forwarded that is longer than the interface takes and may not be cut (of
+//!   IPv4, with `IP_DF`), or that pf joined from IPv6 fragments, which pfsync would drop without a
+//!   word to the sender or cut to another length (994); and one of this host's own while IPsec has
+//!   flows, which pfsync would send by them although its socket bypasses them (995). Kept as the
+//!   C's: a forwarded packet's route and policy are looked up again by the addresses that `nat-to`
+//!   gave it (995); and one longer than its route takes, but not than its interface, waits, so an
+//!   IPv4 one with `IP_DF` has no answer (994).
 //! - The C's `NCARP` arm waits for carp(4), which is not configured.
 //!
 //! ## Redesign
@@ -1034,8 +1035,8 @@ fn verdict<G: ProcGlue, I: PfInp>(
     (action, pd.m.take())
 }
 
-/// The packet `pd` sent where its state `st` says ([`pf_route`], [`pf_route6`]), judged again on the
-/// interface it leaves by.
+/// The packet `pd` sent where its state `st` says ([`pf_route`], [`pf_route6`]), judged again on
+/// the interface it leaves by.
 pub(crate) fn pf_route_state<G: ProcGlue, I: PfInp>(
     pd: &mut PfPdesc<'_>,
     st: &PfState,

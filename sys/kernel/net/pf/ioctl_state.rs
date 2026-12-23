@@ -91,13 +91,24 @@
 //!   a file. Here an array is copied in before and the answer out after, through pages of the
 //!   kernel's ([`Staged`]), which can be seen in this:
 //!   - `ENOMEM`, before the locks and any change, for an array of more than half of the free
-//!     pages, or when there are no pages for it; the C needs no memory.
+//!     pages, or when there are no pages for it; the C needs no memory. Nothing waits for the
+//!     pages, nor asks the page daemon for more. A table of 200,000 addresses, pf's default
+//!     limit, is listed with 20 MB free (52 bytes each), replaced by another with 40, and
+//!     answered with its statistics (`pfctl -T show -v`, `-T expire`; 160 bytes each, 32 MB)
+//!     with 62: a machine whose memory is in the pages of files may refuse it.
 //!   - `EFAULT` comes at the same element as in the C, and after the same changes: the array ends
 //!     at the first that cannot be read. When the request answers in the array it ends too at the
 //!     first that cannot be written, so that one is `EFAULT` where the C might find it invalid.
 //!   - The C writes every answer before the change it tells of, so its `EFAULT` means that
 //!     nothing changed. So does this one, whose places are written before the locks; but it can
 //!     come after the change when another thread takes the memory away between the two.
+//!   - The places of `DIOCRGETASTATS`'s answer, when it clears too, are written with zeros before
+//!     the clearing: where that then fails (the table is gone, or has more addresses than there
+//!     is room for now), the caller has zeros in an array that the C had not touched.
+//!   - `DIOCRSETADDRS` with `PFR_FLAG_FEEDBACK` reads the elements past `pfrio_size` where the
+//!     deleted addresses may go, as many as there may be (1,260 at first), and writes all those
+//!     it read back as they were; the C writes only the ones that it deleted. What another
+//!     thread writes there meanwhile is lost.
 //!
 //! ## Redesign
 //! - Each arm of `pfioctl` is a function of its argument. The three forms of `DIOCKILLSTATES`

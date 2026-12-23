@@ -2560,7 +2560,7 @@ mod tests {
 
     /// A request's pages are whole, one at least, and never more than half of the free ones: a
     /// table of pf's default limit (200,000 addresses of 52 bytes) fits in a machine with 20 MB
-    /// free, and its replace by another with 40.
+    /// free, its replace by another with 40, and its statistics (160 bytes each) with 62.
     #[test]
     fn a_request_has_no_more_than_half_of_the_free_pages() {
         for (len, free, want) in [
@@ -2578,11 +2578,13 @@ mod tests {
             assert_eq!(request_size(len, free), pages, "{len} {free}");
         }
         let table = 200_000 * size_of::<sysdefs::net::pfvar::PfrAddr>();
-        assert_eq!(table, 10_400_000);
+        let stats = 200_000 * size_of::<sysdefs::net::pfvar::PfrAstats>();
+        assert_eq!((table, stats), (10_400_000, 32_000_000));
         let pages = |mb: usize| ((mb << 20) / PAGE_SIZE) as i32;
-        assert!(request_size(table, pages(20)).is_some());
-        assert!(request_size(2 * table, pages(40)).is_some());
-        assert!(request_size(2 * table, pages(39)).is_none());
+        for (len, mb) in [(table, 20), (2 * table, 40), (stats, 62)] {
+            assert!(request_size(len, pages(mb)).is_some(), "{len}");
+            assert!(request_size(len, pages(mb - 1)).is_none(), "{len}");
+        }
     }
 
     /// `n` pages of the buffer cache's for the dummy object `obj` (`buf_alloc_pages`), and
