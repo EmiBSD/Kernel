@@ -69,6 +69,9 @@
 //!   made and the key looked at again, and [`pf_state_key_unlink_inpcb`] looks for a link after the
 //!   key was marked. The C links it all the same (`pf.c:8885-8890`), and when the socket has closed
 //!   meanwhile too, the key and the pcb hold each other for ever (docs/OPENBSD_BUGS.md, 865).
+//! - A pcb that is linked to the key of another connection than its packet's forgets it
+//!   ([`pf_inp_with_key`]); the C takes the state of the key it is linked to, whatever the packet
+//!   (`pf.c:1440-1450`; 865).
 //! - Nothing here is called by the running stack before N8.7: a pcb's word is `bsd`'s until then
 //!   (docs/SCAFFOLDING.md), so the functions take the slot, or a type that has one ([`PfInp`]).
 //!
@@ -114,7 +117,9 @@ use crate::net::mbuf::PkthdrPf;
 use crate::net::pf::pfvar::PfStatePeer;
 use crate::net::pf::pfvar_priv::{PF_INP, PfState, PfStateKey, PfStateKeyRef, pf_lock};
 use crate::net::pf::purge::pf_remove_state;
-use crate::net::pf::state::{pf_set_protostate, pf_state_key_isvalid, pf_update_state_timeout};
+use crate::net::pf::state::{
+    PfStateKeyCmp, pf_set_protostate, pf_state_key_isvalid, pf_update_state_timeout,
+};
 use crate::time::tc::getuptime;
 
 /// What pf asks of the pcb type: the slot of the state key it is linked to (`inp_pf_sk`, \[L\]
@@ -254,15 +259,19 @@ fn unlink(g: &mut MutexedGuard<'_, ()>, slot: &ArcSlot<PfStateKey>) -> Unlinked 
 /// `pf_inp_unlink`: the pcb whose half is `slot` is going away, or its connection ends: its key and
 /// it forget each other.
 ///
-/// A closing pcb finds its slot empty without the mutex, and nobody fills it then. Its caller
-/// (`in_pcbdetach`, `in_pcbdisconnect`) holds the socket's lock, `so_lock` under the net lock
-/// shared, and so does who would link it: TCP's input ([`pf_inp_link`]) and every sender, whose
-/// packet pf links on its way out. Two do not. UDP's input holds the net lock shared alone
-/// (`udp_usrreq.c:599`), and a packet that waited, for pfsync(4) or an SA, is sent later by a thread
-/// that has no socket. Such a link is made after the pcb was closed and stays until the key leaves
-/// the state table, which every key does ([`pf_state_key_unlink_inpcb`]): until
-/// then the closed pcb's memory waits with it, and UDP's input finds that pcb by it
+/// A closing pcb finds its slot empty without the mutex, and nobody fills it then. Both callers,
+/// `in_pcbdetach` (a close) and `in_pcbdisconnect` (`connect(2)` to another peer too), hold the net
+/// lock shared and the socket's `so_lock`; and so does who would link the pcb: TCP's input
+/// ([`pf_inp_link`]) and every sender, whose packet pf links on its way out, and UDP's input, which
+/// takes `so_lock` for it and sees that the pcb is still the datagram's (`udp_usrreq.rs`). The C's
+/// `udp_input` holds the net lock shared alone (`udp_usrreq.c:617`), so its link can come after the
+/// unlink: a pcb that closed or that has another peer by then keeps the old connection's key
 /// (docs/OPENBSD_BUGS.md, 865).
+///
+/// A packet that waited, for pfsync(4) or an SA, is sent later by a thread that has no socket. A
+/// link that it makes to a closed pcb lasts until the key leaves the state table, which every key
+/// does ([`pf_state_key_unlink_inpcb`]); one to a pcb with another peer, until that sends its next
+/// packet ([`pf_inp_with_key`]).
 pub fn pf_inp_unlink(slot: &ArcSlot<PfStateKey>) {
     if slot.is_empty() {
         return;
@@ -301,14 +310,18 @@ pub fn pf_state_key_unlink_inpcb(sk: &PfStateKey) {
 
 /// `pf_find_state`'s question to the pcb a packet leaves from (`pf.c:1440-1462`): what `f` says of
 /// the key that `slot` names, asked under the mutex. `None` when the pcb is linked to no key, or to
-/// one that left the state table, which it then forgets.
+/// one that left the state table or is not the packet's, `key`, which it then forgets.
+///
+/// The C does not compare: a packet to one peer then passes by the state of another
+/// (docs/OPENBSD_BUGS.md, 865).
 pub(super) fn pf_inp_with_key<R>(
     slot: &ArcSlot<PfStateKey>,
+    key: &PfStateKeyCmp,
     f: impl FnOnce(&PfStateKey) -> R,
 ) -> Option<R> {
     let mut g = PF_INP.lock();
     let sk = slot.get(&g)?;
-    if pf_state_key_isvalid(Some(sk)) {
+    if pf_state_key_isvalid(Some(sk)) && key.order(sk).is_eq() {
         return Some(f(sk));
     }
     let gone = unlink(&mut g, slot);
@@ -744,13 +757,22 @@ mod tests {
         assert_eq!(testinp::POOL.nout(), free);
     }
 
-    /// `pf_inp_with_key`: a key of the table is lent; one that left it is forgotten by the pcb.
+    /// `pf_inp_with_key`: a key of the table that is the packet's is lent; one that left it is
+    /// forgotten by the pcb, and so is that of another connection.
     #[test]
     fn a_pcb_lends_its_key_while_it_is_in_the_table() {
         let _turn = teststate::setup();
         let sk = key_of_a_state(1);
         let inp = testinp::inp();
-        let port = || pf_inp_with_key(inp.inp_pf_sk(), |sk| sk.port[0]);
+        let of = |port| PfStateKeyCmp {
+            addr: sk.addr,
+            port: [port, sk.port[1]],
+            rdomain: sk.rdomain,
+            hash: sk.hash,
+            af: sk.af,
+            proto: sk.proto,
+        };
+        let port = || pf_inp_with_key(inp.inp_pf_sk(), &of(1), |sk| sk.port[0]);
         assert_eq!(port(), None);
         pf_state_key_link_inpcb(&sk, &*inp);
         assert_eq!(port(), Some(1));
@@ -761,6 +783,12 @@ mod tests {
         assert_eq!((PoolArc::count(&sk), PoolArc::count(&inp)), (k - 1, 1));
         assert!(key_of(&inp).is_none());
         sk.sk_removed.store(false, Ordering::Relaxed);
+        // Of another peer.
+        pf_state_key_link_inpcb(&sk, &*inp);
+        assert_eq!(port(), Some(1));
+        assert_eq!(pf_inp_with_key(inp.inp_pf_sk(), &of(2), |_| ()), None);
+        assert_eq!((PoolArc::count(&sk), PoolArc::count(&inp)), (k - 1, 1));
+        assert!(key_of(&inp).is_none());
         teststate::end_all();
     }
 

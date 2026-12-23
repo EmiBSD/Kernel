@@ -60,6 +60,10 @@
 //! LZ: sys/net/pf.rs@e8249449d905
 //!
 //! ## Deviations
+//! - The state key that a socket's pcb is linked to is taken for a packet of the socket only if it
+//!   is the packet's; else the pcb forgets it and the key is looked up. The C does not compare
+//!   (`pf.c:1440-1450`), so that a socket linked to an old connection's key passed by its state to
+//!   any other peer, and no rule saw it (docs/OPENBSD_BUGS.md, 865).
 //! - A header is written into a copy of the packet's own when another mbuf shares its cluster;
 //!   the C changes the shared bytes. So a packet to translate, or whose sequence numbers move,
 //!   can want an mbuf that there is not, and is then dropped, counted as `memory`: the C's
@@ -249,7 +253,7 @@ pub fn pf_find_state<I: PfInp>(
     }
     let by_inp = match &inp {
         Some(inp) if pkt_sk.is_none() => {
-            pf_inp_with_key(inp.inp_pf_sk(), |sk| state_of(rd, sk, pd).cloned())
+            pf_inp_with_key(inp.inp_pf_sk(), key, |sk| state_of(rd, sk, pd).cloned())
         }
         _ => None,
     };
@@ -1635,10 +1639,16 @@ mod tests {
         assert!(is(found.as_ref(), &st) && !named && linked(&st));
         drop(found);
         let count = PoolArc::count(&inp);
-        let (found, named) = sent(&nowhere);
-        assert!(is(found.as_ref(), &st) && !named, "not looked up");
+        let (found, named) = sent(&out);
+        assert!(is(found.as_ref(), &st) && !named && linked(&st));
         assert_eq!(PoolArc::count(&inp), count);
         drop(found);
+        // To another peer than the key's (docs/OPENBSD_BUGS.md, 865): the rules judge it, and the
+        // key is forgotten.
+        let (none, named) = sent(&nowhere);
+        assert!(none.is_none() && named && !linked(&st));
+        assert_eq!(PoolArc::count(&inp), count - 1);
+        assert!(sent(&out).0.is_some() && linked(&st));
 
         // Its state ends and another takes the key's place.
         end_all();
@@ -1646,7 +1656,7 @@ mod tests {
         let st = new(PFSTATE_INP_UNLINKED);
         assert!(sent(&nowhere).0.is_none() && !linked(&st));
         assert!(sent(&out).0.is_none() && linked(&st));
-        assert!(sent(&nowhere).0.is_none() && linked(&st));
+        assert!(sent(&out).0.is_none() && linked(&st), "by the pcb");
         end_all();
         assert_eq!(PoolArc::count(&inp), 1);
     }
