@@ -5926,5 +5926,34 @@ pub(crate) mod tests {
         );
         crate::reftest::assert_complete(&defs, "PFSYNC_S_", &ours);
     }
+
+    /// `PFSYNC_ACTIONS`: each action's number has the name of `<net/if_pfsync.h>`.
+    #[test]
+    fn the_actions_names_are_the_c_s() {
+        use sysdefs::net::if_pfsync::*;
+
+        let table = [
+            (PFSYNC_ACT_CLR, "CLR ST"),
+            (PFSYNC_ACT_OINS, "INS ST OLD"),
+            (PFSYNC_ACT_INS_ACK, "INS ST ACK"),
+            (PFSYNC_ACT_OUPD, "UPD ST OLD"),
+            (PFSYNC_ACT_UPD_C, "UPD ST COMP"),
+            (PFSYNC_ACT_UPD_REQ, "UPD ST REQ"),
+            (PFSYNC_ACT_DEL, "DEL ST"),
+            (PFSYNC_ACT_DEL_C, "DEL ST COMP"),
+            (PFSYNC_ACT_INS_F, "INS FR"),
+            (PFSYNC_ACT_DEL_F, "DEL FR"),
+            (PFSYNC_ACT_BUS, "BULK UPD STAT"),
+            (PFSYNC_ACT_OTDB, "UPD TDB OLD"),
+            (PFSYNC_ACT_EOF, "EOF"),
+            (PFSYNC_ACT_INS, "INS ST"),
+            (PFSYNC_ACT_UPD, "UPD ST"),
+            (PFSYNC_ACT_TDB, "UPD TDB"),
+        ];
+        assert_eq!(table.len(), PFSYNC_ACTIONS.len());
+        for (act, name) in table {
+            assert_eq!(PFSYNC_ACTIONS[usize::from(act)], name);
+        }
+    }
 }
 /* </TESTS> */
