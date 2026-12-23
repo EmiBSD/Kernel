@@ -250,6 +250,8 @@ pub struct NsRcv {
     pub ns_raw: OwnedSlist<MNext>,
     /// `ns_frag`: the fragments of the record being assembled.
     pub ns_frag: OwnedSlist<MNext>,
+    /// The bytes in `ns_frag` (native: the record's bound, `nfsrv_getstream`).
+    pub ns_fraglen: usize,
     /// `ns_rec`, `ns_recend`: queued RPC records (a datagram's begins with its sender's
     /// `MT_SONAME` mbuf).
     pub ns_rec: MbufList,
