@@ -131,7 +131,7 @@
 //! - N5.5b3 (D-N5.5b-7): `ufs_setattr` reads `kern.securelevel` through its inner function's
 //!   parameter (`ufs_setattr_at(.., &SECURELEVEL)`), so a host test passes a word of its own
 //!   instead of writing the system's, which the sysctl tests of the same process read.
-//! - N5.6c2: `rdonly`, `Abort`, `rename_abortit` and `RenameExit` are the crate's, for ext2fs's
+//! - N5.6c2: `rdonly`, `Abort` and `rename_abortit` are the crate's, for ext2fs's
 //!   operations, which repeat the C's (one helper, not a copy).
 //! - N5.7c2: msdosfs's operations use `rdonly`, `ucred`, `pnbuf_free` and `rename_abortit`
 //!   too; `rename_abortit` returns its label's error as a `Result`, since `msdosfs_rename`
@@ -888,14 +888,6 @@ pub fn ufs_link<G: ProcGlue>(
     // out2:
     vput(dvp);
     error
-}
-
-/// How `ext2fs_rename` leaves (N5.6c2): the C's `bad:` and `out:` labels.
-pub(crate) enum RenameExit {
-    /// `goto bad`: release the target directory (and target) first.
-    Bad(Errno),
-    /// `goto out`.
-    Out(Errno),
 }
 
 /// The four vnodes and two names of a rename, for `abortit:`.

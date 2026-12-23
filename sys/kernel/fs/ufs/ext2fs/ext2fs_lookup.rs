@@ -98,6 +98,12 @@
 //! - `ext2fs_dirbadentry` takes the super-block its caller holds (the C's
 //!   `VTOI(dp)->i_e2fs`) and returns `false` (the C's 0: it panics on a bad entry);
 //!   `ext2fs_dirempty` returns `bool`.
+//! - [`ext2fs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk)
+//!   is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
+//!   (docs/OPENBSD_BUGS.md, row 1019). A step of the walk that finds no directory is `ENOTDIR`
+//!   and the C's line, as `ufs_checkpath`'s, not the C's `panic(9)`: a directory above is
+//!   unlocked while the walk sleeps for it, so another process can remove it and use its inode
+//!   for a file.
 //! - `ext2fs_direnter` zeroes the new entry's name padding: the C copies the byte after the
 //!   name (`cn_namelen + 1`) and leaves the rest of its stack `struct ext2fs_direct` as it
 //!   was.
@@ -149,6 +155,7 @@ use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::getcwd::M_TEMP;
+use crate::fs::lookup::DotdotGuard;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, WANTPARENT,
@@ -1035,6 +1042,7 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vp = Some(target.itov());
     let rootino = ROOTINO;
+    let mut guard = DotdotGuard::new(target.i_number);
     let error: Result<(), Errno> = 'out: {
         if target.i_number == source.i_number {
             break 'out Err(Errno::EEXIST);
@@ -1076,6 +1084,9 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
             if ino == rootino {
                 break 'out Ok(());
             }
+            if let Err(e) = guard.step(ino) {
+                break 'out Err(e);
+            }
             let mp = vmount(cur);
             vput(cur);
             match VFS_VGET(mp, u64::from(ino)) {
@@ -1091,7 +1102,6 @@ pub fn ext2fs_checkpath<G: ProcGlue>(
     // out:
     if error == Err(Errno::ENOTDIR) {
         printf(format_args!("checkpath: .. not a directory\n"));
-        kpanic(format_args!("checkpath"));
     }
     if let Some(vp) = vp {
         vput(vp);
