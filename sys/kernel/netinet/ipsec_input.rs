@@ -83,8 +83,9 @@
 //!   8200, 8.1); the C writes the 0, which `udp_input` takes for none and refuses.
 //! - Fixed, row 711: an ICMP message about an AH packet names the SA by AH's SPI, its second
 //!   word; the C reads the first, so an AH SA never learns the MTU of its path.
-//! - Kept as the C, row 714: a message about a UDP datagram lowers the MTU of every SA with
-//!   UDP encapsulation between its two addresses, whatever its ports.
+//! - Fixed, row 714: a message about a UDP datagram lowers the MTU of the SAs with UDP
+//!   encapsulation between its two addresses that send to the port it went to; the C's does so
+//!   whatever that port.
 //! - Fixed, row 716 (decision 67): the protocol of ESP in UDP is written where the header chain
 //!   names ESP, as for the other three entries. The C writes it in the IPv6 header itself, over
 //!   the number of its first extension header, and pf then reads the ports from that header.
@@ -1020,17 +1021,28 @@ pub fn esp4_ctlinput(
 }
 
 /// `udpencap_ctlinput`: the ICMP message `icmp` (from its type byte) says that a UDP datagram
-/// with ESP inside did not fit; `udp_ctlinput` looked at the command and the port. Every SA
-/// with UDP encapsulation between the addresses of that datagram learns the MTU: the message
-/// does not reach the SPI.
+/// with ESP inside did not fit; `udp_ctlinput` looked at the command and at the port it left
+/// from. Every SA with UDP encapsulation between the addresses of that datagram that sends to
+/// the port it went to learns the MTU: the message does not reach the SPI.
 pub fn udpencap_ctlinput(rdomain: u32, icmp: &[u8], net: &NetHeld<'_>) {
     let Some((mtu, ip)) = icmp_too_big(icmp) else {
         return;
     };
+    let uh = ICMP_MINLEN + (usize::from(ip.ip_hl()) << 2);
+    let Some(dport) = pod::at(icmp, uh + offset_of!(Udphdr, uh_dport)).map(u16::from_ne_bytes)
+    else {
+        return;
+    };
+    let port = htons(UDPENCAP_PORT.load(Ordering::Relaxed) as u16);
     let r = net.reader();
     let (src, dst) = (sin(ip.ip_src), sin(ip.ip_dst));
     tdb_walk_srcdst(&r, rdomain, &src, &dst, IPPROTO_ESP as u8, |walk, tdb| {
-        if tdb.tdb_flags() & (TDBF_INVALID | TDBF_UDPENCAP) == TDBF_UDPENCAP {
+        // The port `ipsp_process_done` sends its packets to.
+        let to = match tdb.n.get(&r).tdb_udpencap_port {
+            0 => port,
+            peer => peer,
+        };
+        if tdb.tdb_flags() & (TDBF_INVALID | TDBF_UDPENCAP) == TDBF_UDPENCAP && to == dport {
             ipsec_set_mtu(tdb, mtu, &r, |tdb| walk.tdb_inext(tdb));
         }
     });
@@ -3165,7 +3177,7 @@ mod tests {
     }
 
     #[test]
-    fn every_sa_in_udp_between_two_hosts_learns_the_mtu() {
+    fn an_sa_in_udp_learns_the_mtu_of_the_port_it_sends_to() {
         let _g = setup();
         let one = sa_out(ESP, 0xe1, TDBF_UDPENCAP);
         let two = sa_out(ESP, 0xe2, TDBF_UDPENCAP | TDBF_TUNNELING);
@@ -3186,17 +3198,38 @@ mod tests {
             all.map(|tdb| learnt(tdb))
         };
         let nothing = [None; 7];
-        // UDP's header is 8 bytes, a tunnel's IP header 20. Whatever the ports are (row 714).
+        // The datagram went to `port`; with options, which UDP's header comes after.
+        let about = |port: u16, opts| {
+            let [hi, lo] = port.to_be_bytes();
+            too_big(1400, UDP, opts, [0x11, 0x94, hi, lo, 0, 0, 0, 0])
+        };
+        // UDP's header is 8 bytes, a tunnel's IP header 20.
         let want = [Some(1368), Some(1348), None, None, None, None, Some(1344)];
-        for ports in [[0; 8], [0x11, 0x94, 0x11, 0x94, 0, 0, 0, 0]] {
-            assert_eq!(run(0, &too_big(1400, UDP, 0, ports)), want);
+        assert_eq!(run(0, &about(4500, 0)), want);
+        assert_eq!(run(0, &about(4500, 8)), want);
+        // Row 714: the C asks for no port. It is the peer's as key management gave it, behind
+        // its NAT, or `udpencap_port`.
+        for port in [0, 0x9411, 4501, 40000] {
+            assert_eq!(run(0, &about(port, 0)), nothing, "{port}");
         }
-        let msg = too_big(1400, UDP, 0, [0; 8]);
+        writing(|w| two.n.get_mut(w).tdb_udpencap_port = htons(40000));
+        let first = [Some(1368), None, None, None, None, None, Some(1344)];
+        assert_eq!(run(0, &about(4500, 0)), first);
+        let second = [None, Some(1348), None, None, None, None, None];
+        assert_eq!(run(0, &about(40000, 0)), second);
+        writing(|w| two.n.get_mut(w).tdb_udpencap_port = 0);
+        UDPENCAP_PORT.store(5000, Ordering::Relaxed);
+        assert_eq!(run(0, &about(4500, 0)), nothing);
+        assert_eq!(run(0, &about(5000, 0)), want);
+        UDPENCAP_PORT.store(4500, Ordering::Relaxed);
+        let msg = about(4500, 0);
         for len in 0..=msg.len() {
-            let want = if len >= 28 { want } else { nothing };
+            // Up to the port.
+            let want = if len >= 32 { want } else { nothing };
             assert_eq!(run(0, &msg[..len]), want, "{len}");
         }
-        assert_eq!(run(0, &too_big(295, UDP, 0, [0; 8])), nothing);
+        let small = too_big(295, UDP, 0, [0x11, 0x94, 0x11, 0x94, 0, 0, 0, 0]);
+        assert_eq!(run(0, &small), nothing);
         assert_eq!(run(9, &msg), nothing);
         for at in [8 + 15, 8 + 19] {
             let mut other = msg.clone();

@@ -2181,6 +2181,8 @@ mod ipsec_diff {
         ipsp_reset();
     }
 
+    // Every SA sends to one port, the one the messages are about: `bsd`'s copy asks for none
+    // (docs/OPENBSD_BUGS.md, row 714), and there the kernel's learns nothing of another.
     #[test]
     fn the_same_messages_teach_the_same_sas_in_udp() {
         let _g = machine();
@@ -2195,6 +2197,14 @@ mod ipsec_diff {
             .collect();
         let mut learnt = 0;
         for i in 0..4_000 {
+            // As key management gave it, or `udpencap_port`.
+            let port = [0, 4500, 40000][rnd(3) as usize];
+            writing(|w| {
+                for (_, b) in &sas {
+                    b.n.get_mut(w).tdb_udpencap_port = htons(port);
+                }
+            });
+            let port = if port == 0 { 4500 } else { port };
             for (a, b) in &sas {
                 vary(&mut rnd, a, b, [1, 2]);
                 a.tdb_mtu.set(0);
@@ -2209,10 +2219,19 @@ mod ipsec_diff {
             icmp.extend_from_slice(&[10, 0, 2, 2]);
             icmp.extend_from_slice(&[10, 0, 2, 15 + u8::from(rnd(8) == 0)]);
             icmp.extend((0..8).map(|_| rnd(256) as u8));
-            if rnd(8) == 0 {
-                icmp.truncate(rnd(icmp.len() as u64) as usize);
-            }
+            let to = icmp.len() - 6;
+            icmp[to..to + 2].copy_from_slice(&(port ^ 1).to_be_bytes());
             let rdomain = u32::from(rnd(16) == 0);
+            locked(|| lend_detached(|net| native::udpencap_ctlinput(rdomain, &icmp, net)));
+            for (_, b) in &sas {
+                assert_eq!(b.tdb_mtu.load(Ordering::Relaxed), 0, "another port");
+            }
+            icmp[to..to + 2].copy_from_slice(&port.to_be_bytes());
+            if rnd(8) == 0 {
+                // Cut anywhere but inside the ports, which `bsd`'s does not read.
+                let len = rnd(icmp.len() as u64) as usize;
+                icmp.truncate(if len < to + 2 { len.min(27) } else { len });
+            }
             locked(|| {
                 udpencap_ctlinput(rdomain, &icmp);
                 lend_detached(|net| native::udpencap_ctlinput(rdomain, &icmp, net));
