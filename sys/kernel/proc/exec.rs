@@ -119,7 +119,8 @@
 //! - An exec works with the credentials its process has once its other threads have stopped
 //!   ([`ExecTurn::take`]). The C's are those its thread cached when the system call started,
 //!   before it waited for the kernel lock: a sibling's `setuid(2)` meanwhile is undone, and
-//!   the new program has the privilege back (docs/OPENBSD_BUGS.md 1027).
+//!   the new program has the privilege back (docs/OPENBSD_BUGS.md 1027). A `seteuid(0)` back
+//!   to the saved uid that returns meanwhile counts too, as if the exec had come after it.
 //! - The promises that hold an exec are taken again at that same point. The C asks those of
 //!   when the system call started: after a sibling's `pledge(2)` without "exec" the exec goes
 //!   on, and the new program has no promises at all (docs/OPENBSD_BUGS.md 1044).

@@ -104,7 +104,8 @@
 //!   and cookie that its parent has once the memory is made: the limits and `kbind(2)`'s two
 //!   words in the hold of `ps_mtx` that reads the promises. The C copies them first, and the
 //!   two words without that lock (1024). The timer of a CPU limit follows the limits the
-//!   process ends with.
+//!   process ends with. A `RLIMIT_STACK` raised between the memory and the limits is that of a
+//!   stack still protected for the old one, where the C has it for a limit that is lowered.
 //! - A new process gets its descriptors, and the umask with them, once its memory is made; the
 //!   C copies them before it, and a descriptor that a sibling closes meanwhile stays open in a
 //!   child whose memory was written after the `close(2)` (1025).
