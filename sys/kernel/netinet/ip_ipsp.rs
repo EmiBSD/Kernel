@@ -486,12 +486,6 @@ impl IpsecPolicy {
             home: PoolHome::new(),
         }
     }
-
-    /// `ipo->ipo_tdb != NULL`, read without [`IPO_TDB_MTX`]: a hint, which only its holder may
-    /// act on.
-    pub fn has_cached_tdb(&self) -> bool {
-        self.ipo_tdb_next.is_linked()
-    }
 }
 
 /// `struct ipsec_acquire`: a request for an SA sent to key management, pending until its timer

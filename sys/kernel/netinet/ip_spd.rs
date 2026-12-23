@@ -95,10 +95,9 @@
 //!   the other CPU has just found.
 //! - The SA an incoming packet came through is not cached once it is deleted; the C caches it
 //!   until a packet comes through another (624).
-//! - A flow changed to bypass by a second `SADB_X_ADDFLOW` keeps the SA it had cached, and
-//!   [`ipsp_spd_lookup`] still answers it, as in the C (625: kept until N8.6d's
-//!   run C, which fixes it, decision 62). One whose gateway or identities change goes on
-//!   taking the packets that come through the SA it had cached; the same fix ends it.
+//! - A flow changed by a second `SADB_X_ADDFLOW` forgets the SA it had cached; the C keeps it,
+//!   and goes on answering it for a flow changed to bypass and accepting what comes in through
+//!   it (625, decision 62).
 //! - A policy without a gateway at all (an address of no family, not 0.0.0.0) is taken as one
 //!   that names a peer, as in the C (627: kept until N8.6d's run C, which fixes it, decision 62).
 //! - A packet in is taken through the SA the policy caches without a look at where that SA is
@@ -598,11 +597,6 @@ pub fn ipsp_spd_lookup(
     let n = ipo.n.get(net);
 
     match n.ipo_type {
-        // A flow that asked for IPsec before it was changed to this keeps its SA
-        // (`## Deviations`).
-        IPSP_PERMIT if want_tdb && ipo.has_cached_tdb() => {
-            return ipsp_spd_inp(seclevel, CacheHold::enter(ipo).tdb(), want_tdb);
-        }
         IPSP_PERMIT => return ipsp_spd_inp(seclevel, None, want_tdb),
         IPSP_DENY => return Err(SpdError::Errno(Errno::EHOSTUNREACH)),
         // Nothing more needed here.
@@ -804,10 +798,12 @@ pub fn ipsec_policy_insert(
 }
 
 /// The end of `SADB_X_ADDFLOW` for a flow the SPD had (`pfkeyv2.c:2009`), whose configuration
-/// the caller has just written: the next packet searches for an SA again. The SA that is cached
-/// stays until then, as in the C.
+/// the caller has just written: the SA that is cached is forgotten, and the next packet searches
+/// for one again.
 pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
-    CacheHold::enter(ipo).set_last_searched(0);
+    let mut c = CacheHold::enter(ipo);
+    c.forget();
+    c.set_last_searched(0);
 }
 
 /// `ipsec_delete_policy`: deletes the policy of `ipo`'s flow and mask from the SPD, with its
@@ -2283,7 +2279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_changed_to_bypass_keeps_its_cached_sa_as_in_the_c() {
+    fn a_flow_changed_to_bypass_forgets_its_cached_sa() {
         let _t = setup();
         let (ipo, t) = net(|net| {
             let ipo = policy(net, IPSP_IPSEC_REQUIRE, OUT);
@@ -2294,15 +2290,17 @@ mod tests {
             change(net, &ipo, |n| n.ipo_type = IPSP_PERMIT);
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: until the SA goes.
-        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
-        net(|net| tdb_delete(net, &t));
+        // docs/OPENBSD_BUGS.md, 625: in the clear from now on, though the SA is there.
+        assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
-        net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
+        net(|net| {
+            tdb_delete(net, &t);
+            ipsec_delete_policy(net, &ipo).unwrap();
+        });
     }
 
     #[test]
-    fn a_flow_in_that_changes_its_gateway_keeps_its_cached_sa_as_in_the_c() {
+    fn a_flow_in_that_changes_its_gateway_forgets_its_cached_sa() {
         let _t = setup();
         let before = nout();
         let (ipo, t) = net(|net| {
@@ -2314,9 +2312,8 @@ mod tests {
             change(net, &ipo, |n| n.ipo_dst = su(PEER + 1));
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good while it is cached.
-        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'n');
-        uncache(&ipo);
+        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good no more.
+        assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
         assert_eq!(acquired()[0].gw, su(PEER + 1));
         net(|net| {
