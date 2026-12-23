@@ -151,7 +151,9 @@ use crate::net::pf::link::pf_state_key_unlink_inpcb;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_if::pfi_kif_ref;
 use crate::net::pf::pf_ruleset::dpfprintf;
-use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, cstr, pf_addr_compare, pf_addrcpy};
+use crate::net::pf::pfvar::{
+    PF_STATUS, PFI_ALL, PfStatePeer, PfiKif, cstr, pf_addr_compare, pf_addrcpy,
+};
 use crate::net::pf::pfvar_priv::{
     PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATETBL, PfState,
     PfStateItem, PfStateKey, PfStateKeyRef, PfStateRef, PfStatelisthead, PfWrite, StWrite, TREE_ID,
@@ -365,16 +367,24 @@ pub fn pf_update_state_timeout(st: &PfState, to: u8) {
     st.mtx_enter().update_timeout(to);
 }
 
-/// Whether an existing state `sist` of a key `sk` collides with the new state `st` on the
-/// same interface (`pf_state_key_attach`'s test): the same wire family and direction, or an
-/// af-to state seen from its stack side in the other direction.
-fn pf_state_key_collides(sist: &PfState, st: &PfState, sk: &PfStateKey) -> bool {
-    let af = |i: usize| sist.key[i].get().map(|k| k.af);
-    PoolArc::ptr_eq(&sist.kif, &st.kif)
-        && ((af(PF_SK_WIRE) == Some(sk.af) && sist.conf.direction == st.conf.direction)
-            || (af(PF_SK_WIRE) != af(PF_SK_STACK)
-                && af(PF_SK_STACK) == Some(sk.af)
-                && sist.conf.direction != st.conf.direction))
+/// Whether an existing state `sist` of a key of the family `af` collides with a new one of that
+/// key, on the same interface `kif` and of the direction `dir` (`pf_state_key_attach`'s test):
+/// the same wire family and direction, or an af-to state seen from its stack side in the other
+/// direction.
+fn pf_state_key_collides(sist: &PfState, kif: &PfiKif, dir: u8, af: u8) -> bool {
+    let side = |i: usize| sist.key[i].get().map(|k| k.af);
+    core::ptr::eq(&raw const *sist.kif, kif)
+        && ((side(PF_SK_WIRE) == Some(af) && sist.conf.direction == dir)
+            || (side(PF_SK_WIRE) != side(PF_SK_STACK)
+                && side(PF_SK_STACK) == Some(af)
+                && sist.conf.direction != dir))
+}
+
+/// Whether the state `sist` of a key of the protocol `proto` gives it to a new one that
+/// collides with it: a TCP connection closed on both sides.
+fn pf_state_key_reusable(sist: &PfState, proto: u8) -> bool {
+    let closed = |peer: &PfStatePeer| i32::from(peer.state.get()) >= TCPS_FIN_WAIT_2;
+    i32::from(proto) == IPPROTO_TCP && closed(&sist.src) && closed(&sist.dst)
 }
 
 /// An interface's name as pf's debug lines print it (`%s` of `pfik_name`).
@@ -428,12 +438,10 @@ pub fn pf_state_key_attach<'s>(
             let cur = cur?;
             for si in cur.sk_states.get(&**w) {
                 let sist = &si.si_st;
-                if !pf_state_key_collides(sist, st, &sk) {
+                if !pf_state_key_collides(sist, &st.kif, st.conf.direction, sk.af) {
                     continue;
                 }
-                let reuse = i32::from(sk.proto) == IPPROTO_TCP
-                    && i32::from(sist.src.state.get()) >= TCPS_FIN_WAIT_2
-                    && i32::from(sist.dst.state.get()) >= TCPS_FIN_WAIT_2;
+                let reuse = pf_state_key_reusable(sist, sk.proto);
                 if i64::from(PF_STATUS.debug.get()) >= i64::from(LOG_NOTICE) {
                     hal::prf::log(
                         LOG_NOTICE,
@@ -901,6 +909,30 @@ pub fn pf_find_state_all<'a, W: Witness + ?Sized>(
         }
     }
     Some(first)
+}
+
+/// Whether a new state of `af-to` cannot have the translated key `key`, on the stack's side of
+/// one of the direction `dir` on `kif`: an answer that comes in by it belongs to another state,
+/// whose wire key it is, or which is of `af-to` itself (`pf_find_state`); or the state's
+/// insertion would refuse it. Under the state lock held either way (`w`).
+pub fn pf_state_key_taken<W: Witness + ?Sized>(
+    w: &W,
+    key: &PfStateKeyCmp,
+    kif: Option<&PfiKif>,
+    dir: u8,
+) -> bool {
+    PF_STATUS.fcounters.inc(FCNT_STATE_SEARCH);
+    let Some(sk) = PF_STATETBL.find_by(w, |e| key.order(e)) else {
+        return false;
+    };
+    sk.sk_states.get(w).iter().any(|si| {
+        let sist = &si.si_st;
+        let side = |i: usize| sist.key[i].get();
+        side(PF_SK_WIRE).is_some_and(|k| core::ptr::eq(&raw const **k, sk))
+            || side(PF_SK_WIRE).map(|k| k.af) != side(PF_SK_STACK).map(|k| k.af)
+            || kif.is_some_and(|kif| pf_state_key_collides(sist, kif, dir, key.af))
+                && !pf_state_key_reusable(sist, key.proto)
+    })
 }
 
 /// `pf_print_state`: a state as pf's debug lines print it.

@@ -153,10 +153,14 @@
 //!   C takes the bytes of the table's name for the length of a prefix, and an IPv4 destination
 //!   then keeps the low bits of the packet's own. And its search for a port is among the states
 //!   to the destination the packet leaves with, by its protocol there (737), which is found
-//!   first, once for each source address tried; the C looks for the untranslated one's.
+//!   first, once for each source address tried; the C looks for the untranslated one's. A port
+//!   is taken there when an answer to it belongs to another state, or when the new state could
+//!   not be inserted beside one ([`pf_state_key_taken`]).
 //! - A pool over a table goes to the next entry after the last address there is,
 //!   255.255.255.255 or IPv6's; the C's place goes back to the beginning of the same entry,
 //!   for ever (`docs/OPENBSD_BUGS.md` 969).
+//! - The search for a port looks among the states of the packet's own routing domain, kept as
+//!   the C, though a rule's `rtable` may give the state another (`docs/OPENBSD_BUGS.md` 970).
 //! - A `least-states` pool counts, for each address, the states that have it (decision 69,
 //!   `docs/OPENBSD_BUGS.md` 738). The C counts one at the pick and forgets it for an address
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
@@ -203,10 +207,10 @@ use libkern::hash::siphash::{SipHash24, SiphashKey};
 use sysdefs::base::endian::{htons, ntohs};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
-    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_INOUT, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
+    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
     PF_POOL_NONE, PF_POOL_RANDOM, PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_STICKYADDR,
-    PF_POOL_TYPEMASK, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PfAddr, PfPoolWire,
-    PfPoolhashkey, PfSnTypes,
+    PF_POOL_TYPEMASK, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE, PFRULE_IFBOUND, PfAddr,
+    PfPoolWire, PfPoolhashkey, PfSnTypes,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ICMP6_ECHO_REPLY, ICMP6_ECHO_REQUEST};
@@ -222,12 +226,12 @@ use crate::net::pf::pf_table::{
     pfr_states_decrease, pfr_states_increase,
 };
 use crate::net::pf::pfvar::{
-    PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfrKtable, pf_addr_inc, pf_addrcpy,
-    pf_match_addr, pf_poolmask,
+    PFI_ALL, PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfrKtable, pf_addr_inc,
+    pf_addrcpy, pf_match_addr, pf_poolmask,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfStateRt, PfWrite, TREE_ID, pf_state_read};
 use crate::net::pf::src_node::{pf_find_src_node, pf_insert_src_node, pf_remove_src_node};
-use crate::net::pf::state::{PfHost, PfStateKeyCmp, pf_find_state_all};
+use crate::net::pf::state::{PfHost, PfStateKeyCmp, pf_find_state_all, pf_state_key_taken};
 use crate::netinet::in_::in_mask2len;
 use crate::netinet::in_pcb::in_baddynamic;
 use crate::netinet::inet_nat64::{inet_nat46, inet_nat64};
@@ -957,7 +961,7 @@ fn pf_get_sport(
     };
     loop {
         let far = far(w, pd, r, &naddr, sns, counted)?;
-        if let Some(port) = free_port(pd, &naddr, &far, ports)? {
+        if let Some(port) = free_port(pd, r, &naddr, &far, ports)? {
             return Ok((naddr, port, far));
         }
         match r.wire.nat.opts & PF_POOL_TYPEMASK {
@@ -1004,24 +1008,24 @@ fn leave_far(w: &mut PfWrite, pd: &PfPdesc<'_>, r: &PfRuleRef, sns: &mut PfSns) 
 }
 
 /// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far`,
-/// network order: from one at random up, then from there down. The
-/// packet's own port, if it is free, without a range. [`PfNoAddr`] when no address can have a
-/// port of the range, since dynamic use may take none of them (`in_baddynamic`).
+/// network order: from one at random up, then from there down. The packet's own port, if it is
+/// free, without a range. Of `af-to` a state's port is one that an answer from `far` would
+/// reach, or that the insertion of a state of `r` would find in the way. [`PfNoAddr`] when no
+/// address can have a port of the range, since dynamic use may take none of them
+/// (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
+    r: &PfRule,
     naddr: &PfAddr,
     far: &PfFar,
     ports: Option<(u16, u16)>,
 ) -> Result<Option<u16>, PfNoAddr> {
     // The state would be found from the other side. One of `af-to` has its far key the other
-    // way round (`pf_state_key_setup`), as a connection from here has both of its: it may meet
-    // the one of its own kind, on the stack's side, and theirs, on the wire's.
+    // way round (`pf_state_key_setup`), as a connection from here has both of its.
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
-    let (dir, src, dst) = match pd.dir {
-        _ if pd.af != pd.naf => (PF_INOUT, didx, sidx),
-        PF_IN => (PF_OUT, sidx, didx),
-        _ => (PF_IN, sidx, didx),
-    };
+    let afto = pd.af != pd.naf;
+    let (src, dst) = if afto { (didx, sidx) } else { (sidx, didx) };
+    let dir = if pd.dir == PF_IN { PF_OUT } else { PF_IN };
     let mut key = PfStateKeyCmp {
         addr: [PfAddr::zeroed(); 2],
         port: [0; 2],
@@ -1033,13 +1037,24 @@ fn free_port(
     pf_addrcpy(&mut key.addr[dst], &far.addr, key.af);
     pf_addrcpy(&mut key.addr[src], naddr, key.af);
     key.port[dst] = far.port;
+    // The interface that the state will be of, if `r` makes it.
+    let bound = r.wire.rule_flag & PFRULE_IFBOUND != 0;
+    let kif = if bound {
+        pd.kif
+    } else {
+        PFI_ALL.get().map(|all| &**all)
+    };
     // Once for all the ports: `PF_LOCK` keeps every state where it is meanwhile.
     let states = pf_state_read();
     let mut free = |port: u16| {
         key.port[src] = port;
         let ([a, b], [ap, bp]) = (&key.addr, key.port);
         key.hash = pf_pkt_hash(key.af, key.proto, a, b, ap, bp);
-        pf_find_state_all(&*states, &key, dir, None).is_none()
+        if afto {
+            !pf_state_key_taken(&*states, &key, kif, pd.dir)
+        } else {
+            pf_find_state_all(&*states, &key, dir, None).is_none()
+        }
     };
     let (low, high) = match ports {
         None => return Ok(free(pd.nsport).then_some(pd.nsport)),
@@ -3094,7 +3109,7 @@ mod tests {
         let used = Some((ntohs(id), ntohs(id)));
         let far = far.unwrap();
         let naddr = pf4([10, 0, 0, 1]);
-        let port = free_port(&echo(AF_INET6, v6), &naddr, &far, used);
+        let port = free_port(&echo(AF_INET6, v6), &r([0; 2]), &naddr, &far, used);
         assert_eq!(port, Ok(None));
         teststate::end_all();
     }
@@ -3259,6 +3274,53 @@ mod tests {
                 (w.af, w.naf, w.rule_flag) = (AF_INET6, AF_INET, PFRULE_AFTO);
                 w.nat.proxy_port = ports;
             })
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 737: a connection that came in and was sent on to the address and
+    /// port of an `af-to` rule, from the server that rule's packet is for, has the key on its own
+    /// side alone, by which no answer from the wire goes. So `af-to` may have it too, as in the C,
+    /// where the insertion lets both have it: on two interfaces, with states bound to them
+    /// (`set state-policy if-bound`). On one it does not, and another port is given.
+    #[test]
+    fn af_to_shares_a_port_with_a_connection_come_in() {
+        let k = World::new();
+        let near = TreeKif::new("em1");
+        let server = [8, 8, 8, 8];
+        let come_in = datagram(pf4(server), pf4([10, 9, 0, 1]), AF_INET, [123, 80]);
+        let v6 = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]);
+        let client = |n| pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, n]);
+        let out = |n| datagram(client(n), v6, AF_INET6, [1024 + n, 123]);
+        for bound in [false, true] {
+            let flag = |w: &mut PfRuleWire| {
+                if bound {
+                    w.rule_flag |= PFRULE_IFBOUND;
+                }
+            };
+            let redirect = pass()
+                .state(PF_STATE_NORMAL)
+                .rdr([10, 0, 0, 1], 4000)
+                .with(|w| w.af = AF_INET);
+            let (yes, no) = (
+                (PF_AFRT, PFRES_MATCH, true),
+                (PF_DROP, PFRES_TRANSLATE, false),
+            );
+            let one = if bound { yes } else { no };
+            // Twice, for two clients of the server: the second always meets the first.
+            for (ports, kif, first, second) in [
+                ([4000, 4000], &near, one, no),
+                ([4000, 4000], &k.kif, no, no),
+                ([4000, 4001], &k.kif, yes, no),
+                ([4000, 4002], &k.kif, yes, yes),
+            ] {
+                load(b"", &[redirect.clone().with(flag), af_to(ports).with(flag)]);
+                let got = judge(&k.kif, PF_IN, &come_in);
+                assert_eq!(got, (PF_PASS, PFRES_MATCH, true));
+                assert_eq!(judge(kif, PF_IN, &out(1)), first, "{bound} {ports:?}");
+                assert_eq!(judge(kif, PF_IN, &out(2)), second, "{bound} {ports:?}");
+                teststate::end_all();
+                unload(b"");
+            }
+        }
     }
 
     /// `docs/OPENBSD_BUGS.md` 738: an address of a `least-states` pool counts a state for each
