@@ -17450,7 +17450,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_pool_get"
-native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/bsd/net/pf_table.rs::pfr_pool_get"]
+native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/kernel/net/pf/pf_lb.rs::weighted_next", "sys/bsd/net/pf_table.rs::pfr_pool_get"]
 kind = "split"
 
 [[module]]
@@ -18116,7 +18116,12 @@ rust = "sys/kernel/net/pf/pf_lb.rs"
 crate = "kernel"
 lz = ["sys/net/pf_lb.rs", "sys/net/pf.rs"]
 status = "redesigned"
-notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739, 771, 773, 774); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least)"
+notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to least-states pools (pf_postprocess_addr, pf_pool_states_decrease_addr), the pool's table the handle its address holds; N8.5g1 run 2: the choice of an address and a port and a packet's translation (pf_hash to pf_get_transaddr_af), and pf.c's pf_set_rt_ifp (OPENBSD_BUGS 730-739, 771, 773, 774); a search for a port over a pool's addresses a value of its own (PfPoolTurn), pf_map_addr's types one function (pick, least); N8.5g1 run 4: decision 69's fixes of 732, 733, 736-739, 771, 773 and 774: the states a packet's pools count a value of the packet's (PfCounted), the weighted turn moved here from pfr_pool_get (weighted_next), af-to's destination found within the search for a port (af_far)"
+
+[[module.fn]]
+lz = "sys/net/pf_lb.rs::pf_get_transaddr_af"
+native = ["sys/kernel/net/pf/pf_lb.rs::pf_get_transaddr_af", "sys/kernel/net/pf/pf_lb.rs::af_far", "sys/kernel/net/pf/pf_lb.rs::other_echo", "sys/bsd/net/pf_lb.rs::pf_get_transaddr_af"]
+kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_pool_weighted"

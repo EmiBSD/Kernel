@@ -78,6 +78,9 @@
 //! - A transaction on the main ruleset starts with none of the limiters and queues of one that
 //!   nobody ended (decision 68, `docs/OPENBSD_BUGS.md` 836). The C empties the rules alone, and
 //!   the new load meets the rest.
+//! - The `nat` and `rdr` addresses of an `af-to` rule are set up in the family it translates to
+//!   (`docs/OPENBSD_BUGS.md` 952). The C sets them up in the packet's, and an interface's first
+//!   address, `(em0:0)`, is then none.
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` 837): the checksum takes the id of a rule's route
 //!   label with its name.
 //! - Kept as the C: a rule's queue ids are counted when it names them and never given back
@@ -504,17 +507,20 @@ pub fn pf_rule_setup(
     }
 
     let af = wire.af;
-    let mut addr = |w: &mut PfWrite, aw: &mut PfAddrWrapWire| {
+    // The addresses `af-to` translates to are of the other family (`pf_rule_checkaf`: `naf` is
+    // of no other rule). The route is of the packet's own.
+    let naf = if wire.naf == 0 { af } else { wire.naf };
+    let mut addr = |w: &mut PfWrite, aw: &mut PfAddrWrapWire, af| {
         pf_addr_setup(w, net, rs, aw, af).unwrap_or_else(|e| {
             error = Err(e);
             PfAddrHandle::None
         })
     };
-    let src = addr(w, &mut wire.src.addr);
-    let dst = addr(w, &mut wire.dst.addr);
-    let rdr = addr(w, &mut wire.rdr.addr);
-    let nat = addr(w, &mut wire.nat.addr);
-    let route = addr(w, &mut wire.route.addr);
+    let src = addr(w, &mut wire.src.addr, af);
+    let dst = addr(w, &mut wire.dst.addr, af);
+    let rdr = addr(w, &mut wire.rdr.addr, naf);
+    let nat = addr(w, &mut wire.nat.addr, naf);
+    let route = addr(w, &mut wire.route.addr, af);
     let call = pf_anchor_setup(w, rs, anchor_call).unwrap_or_else(|e| {
         error = Err(e);
         PfAnchorCall {
@@ -1028,7 +1034,10 @@ mod tests {
     use super::*;
     use crate::net::pf::ioctl_limit::pf_statelim_add;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_lb::{PfPoolSel, PfSns, pf_map_addr};
     use crate::net::pf::pf_ruleset::{pf_find_anchor, pf_main_ruleset};
+    use crate::net::pf::pf_table::{pfr_dynaddr_update, pfr_insert_kentry};
+    use crate::net::pf::pf_table_ioctl::testtable::{pf4, pf6};
     use crate::net::pf::pfvar::{PF_ANCHOR_PL, PF_ANCHORS, PFI_ADDR_PL, PFI_KIF_PL, PFR_KTABLE_PL};
     use crate::net::pf::pfvar_priv::{PF_STATELIM_LIST_INACTIVE, pf_lock, testpf};
     use crate::net::pf::rule::testrule;
@@ -1392,6 +1401,71 @@ mod tests {
         assert!(!tag_there("rt1") && !tag_there("rt2"));
         assert!(rtlabel_id2name(1, &mut [0; 32]).is_none(), "a pool's label");
         assert!(pf_find_anchor(&pf_lock(), b"called").is_none());
+    }
+
+    /// The pools of `af-to` have the interface's addresses of the family they translate to, the
+    /// others those of the rule's; without `af-to` all are the rule's.
+    #[test]
+    fn the_pools_of_af_to_are_of_the_new_family() {
+        let _fix = setup();
+        let rs = pf_main_ruleset().unwrap();
+        for (af, naf) in [(AF_INET6, AF_INET), (AF_INET, AF_INET6), (AF_INET6, 0)] {
+            let mut wire = pass();
+            (wire.af, wire.naf) = (af, naf);
+            wire.rule_flag = if naf == 0 { 0 } else { PFRULE_AFTO };
+            for (i, aw) in [
+                &mut wire.src.addr,
+                &mut wire.dst.addr,
+                &mut wire.route.addr,
+                &mut wire.nat.addr,
+                &mut wire.rdr.addr,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                *aw = named(
+                    PF_ADDR_DYNIFTL,
+                    ["rdyn0", "rdyn1", "rdyn2", "rdyn3", "rdyn4"][i],
+                );
+                // A whole IPv4 address, as pfctl gives it.
+                aw.v.set_mask(&pf4([255; 4]));
+            }
+            let r = rule_in(rs, &wire, b"").unwrap();
+            let to = if naf == 0 { af } else { naf };
+            for (h, af) in [
+                (&r.src, af),
+                (&r.dst, af),
+                (&r.route.addr, af),
+                (&r.nat.addr, to),
+                (&r.rdr.addr, to),
+            ] {
+                let PfAddrHandle::Dyn(d) = h else {
+                    panic!("no dynamic address");
+                };
+                let net = if af == AF_INET { 128 } else { 32 };
+                assert_eq!((d.pfid_af, d.pfid_net), (af, net), "{af} {naf}");
+            }
+
+            // The interface gets an address: a pool of one address (`(rdyn3:0)`) gives it.
+            let ours = |af| match af {
+                AF_INET => pf4([10, 0, 0, 9]),
+                _ => pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 9]),
+            };
+            let w = &mut pf_lock();
+            for (h, sel) in [(&r.nat.addr, PfPoolSel::Nat), (&r.rdr.addr, PfPoolSel::Rdr)] {
+                let PfAddrHandle::Dyn(d) = h else {
+                    unreachable!();
+                };
+                for (af, len) in [(AF_INET, 32), (AF_INET6, 128)] {
+                    pfr_insert_kentry(&d.pfid_kt, af, &ours(af), len, 0).unwrap();
+                }
+                pfr_dynaddr_update(w, &d.pfid_kt, d);
+                let from = ours(af);
+                let got = pf_map_addr(w, to, &r, &from, None, &mut PfSns::default(), sel);
+                assert_eq!(got, Ok(ours(to)), "{af} {naf}");
+            }
+            pf_rm_rule(w, None, &r);
+        }
     }
 
     /// A setup that fails, in its first step or its last, gives back all it took.

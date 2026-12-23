@@ -4761,7 +4761,7 @@ mod tests {
         }
 
         /// What must have been done, each at least once.
-        const DONE: [&str; 41] = [
+        const DONE: [&str; 44] = [
             "add_tables",
             "add_tables, a process's",
             "del_tables",
@@ -4800,6 +4800,9 @@ mod tests {
             "match_addr",
             "pool_get",
             "map_addr",
+            "a weight's turn, moved by this file alone",
+            "map_addr by weights, another address",
+            "map_addr by weights, fewer matches",
             "states_increase",
             "states_decrease",
             "dynaddr_update",
@@ -5199,7 +5202,7 @@ mod tests {
                     let bsd = pfr_pool_get(bp, af);
                     let (kernel, weight, mut c) = k(|l| {
                         let got = match kt::pfr_pool_get(l, &kp, af) {
-                            kt::PfrPoolGet::Found { addr, mask } => Ok((addr, mask)),
+                            kt::PfrPoolGet::Found { addr, mask, .. } => Ok((addr, mask)),
                             kt::PfrPoolGet::Exhausted => Err(1),
                             kt::PfrPoolGet::NoTable => Err(-1),
                         };
@@ -5213,8 +5216,12 @@ mod tests {
                         break;
                     }
                     assert_eq!(bp.counter.get(), c);
-                    let weights = (i64::from(bp.weight.get()), i64::from(bp.curweight.get()));
-                    assert_eq!(weights, (i64::from(weight.0), i64::from(weight.1)));
+                    assert_eq!(i32::from(bp.weight.get()), i32::from(weight.0));
+                    // The kernel's `pf_lb` moves it, once a turn of the table
+                    // (`docs/OPENBSD_BUGS.md` 771).
+                    assert_eq!(weight.1, 0);
+                    let moved = bp.curweight.get() != 0;
+                    r.did("a weight's turn, moved by this file alone", moved);
                     pf_addr_inc(&mut c, af);
                     bp.counter.set(c);
                     k(|l| kp.run.get(&**l).counter.set(c));
@@ -5257,16 +5264,47 @@ mod tests {
                     let rule = kv::PF_RULE_PL
                         .get_homed(PR_NOWAIT, || kv::PfRule::new(wire, handles))
                         .unwrap();
+                    let weights = kt_.pfrkt_refcntcost.load(AtomicOrdering::Relaxed) > 0;
                     for turn in 0..4 {
                         let (_, src) = r.host();
                         let mut naddr = PfAddr::zeroed();
                         let sns = &mut [None; PF_SN_MAX];
                         let hit =
                             pf_map_addr(af, lz, &src, &mut naddr, None, sns, &lz.nat, PF_SN_NAT);
+                        let mut done = (false, false);
                         k(|l| {
                             let what = std::format!("pool {opts}, {af}, turn {turn}");
                             let (sns, sel) = (&mut kl::PfSns::default(), kl::PfPoolSel::Nat);
                             let ours = kl::pf_map_addr(l, af, &rule, &src, None, sns, sel);
+                            if weights && opts == PF_POOL_ROUNDROBIN {
+                                // By their weights, and with an entry under the turn's passed
+                                // over whole, which the table counts as one match
+                                // (`docs/OPENBSD_BUGS.md` 771, 774): its own tests have which.
+                                let mut fewer = false;
+                                // The table that is asked: the main ruleset's for an anchor's
+                                // that defines none.
+                                if let Some(kt_) = kt::pfr_ktable_select_active(kt_) {
+                                    let bt = pfr_ktable_select_active(bt).unwrap();
+                                    let was = bt.pfrkt_match().get();
+                                    fewer = kt_.pfrkt_match.get() < was;
+                                    kt_.pfrkt_match.set(was);
+                                    kt_.pfrkt_nomatch.set(bt.pfrkt_nomatch().get());
+                                }
+                                assert!(ours.is_ok() || !hit, "{what}");
+                                let Ok(a) = ours else { return };
+                                assert!(kt::pfr_kentry_byaddr(kt_, &a, af, false), "{what}");
+                                if hit && a == naddr {
+                                    // The entry is the same, so what it says of itself is too.
+                                    let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
+                                    let lz_kif = lz.nat.kif().map(|k| k.pfik_name);
+                                    assert_eq!(kif, lz_kif, "{what}");
+                                    let run = rule.nat.run.get(&**l);
+                                    assert_eq!(run.weight.get(), lz.nat.weight.get(), "{what}");
+                                }
+                                done.0 |= hit && a != naddr;
+                                done.1 |= fewer;
+                                return;
+                            }
                             assert_eq!(ours.ok(), hit.then_some(naddr), "{what}");
                             let kif = rule.nat.chosen_kif(l).map(|k| k.pfik_name);
                             assert_eq!(kif, lz.nat.kif().map(|k| k.pfik_name), "{what}");
@@ -5276,9 +5314,12 @@ mod tests {
                             assert_eq!(run.states.get(), was.states.get(), "{what}");
                             assert_eq!(run.weight.get(), was.weight.get(), "{what}");
                             let cur = i32::from(run.curweight.get());
-                            assert_eq!(cur, was.curweight.get(), "{what}");
+                            // A turn's weight, which this file moves here too.
+                            assert_eq!(cur, 0, "{what}");
                         });
                         r.did("map_addr", hit);
+                        r.did("map_addr by weights, another address", done.0);
+                        r.did("map_addr by weights, fewer matches", done.1);
                     }
                 }
             }

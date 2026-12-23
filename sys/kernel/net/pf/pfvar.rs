@@ -987,8 +987,8 @@ pub struct PfRuleItem {
 
 hal::owned_adapter!(
     /// `pf_rule_slist`: a state's `match_rules`, in the order they matched, a new one at the
-    /// tail (the C's goes at the head: its walks from the last match to the first go from
-    /// `last` with `prev` here, `pf_postprocess_addr`).
+    /// tail (the C's goes at the head: its walk from the last match to the first goes from
+    /// `last` with `prev` here, `pf_free_state`).
     pub PfRuleSlist: PfRuleItem,
     entry,
     |_a, _b| core::cmp::Ordering::Equal
