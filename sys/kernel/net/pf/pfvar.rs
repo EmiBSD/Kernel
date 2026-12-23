@@ -179,6 +179,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
+use crate::net::pf::delay::PF_PKTDELAY_PL;
 use crate::net::pf::pf_table::PfrRadix;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
 use crate::net::pf::src_node::pf_init_threshold;
@@ -1489,9 +1490,11 @@ pub fn pf_pools_init() -> Result<(), Errno> {
     made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
     made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
+    made(PF_PKTDELAY_PL.init_recorded(IPL_SOFTNET, 0, "pfpktdelay"))?;
     pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
     pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(PF_LIMIT_ANCHORS, &PF_ANCHOR_PL);
+    pf_pool_limit_set(PF_LIMIT_PKTDELAY_PKTS, &PF_PKTDELAY_PL);
     Ok(())
 }
 

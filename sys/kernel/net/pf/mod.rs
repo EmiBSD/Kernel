@@ -24,6 +24,8 @@
 //! compare the two.
 
 pub mod cksum;
+pub mod delay;
+pub mod divert;
 pub mod export;
 pub mod hdr;
 pub mod limiter;
