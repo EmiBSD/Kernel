@@ -85,8 +85,8 @@ reject := "--reject 'uptime went backwards'"
 # the count follow `ncpu`: `aps`, the application processors, is also the last CPU's number.
 # `smp4` is the fixed group that stays on four to stress MP whatever `ncpu` says: `smoke-mp`
 # (mpstress, the kthread ping-pong), the multi-queue network smokes (`smoke-vmx`,
-# `smoke-net-mp`) and `smoke-softraid` (the disk smoke under load); their expectations keep
-# their literal counts. `smoke-up` keeps one minimal boot per arch of that same kernel on a
+# `smoke-net-mp`), `smoke-softraid` (the disk smoke under load) and `smoke-pfstress` (pf and
+# IPsec reloaded under load); their expectations keep their literal counts. `smoke-up` keeps one minimal boot per arch of that same kernel on a
 # single processor (`--smp 1`).
 ncpu := env("EMIBSD_NCPU", "2")
 export EMIBSD_NCPU := ncpu
@@ -193,7 +193,7 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 # alone still builds what it needs and runs in target/.
 jobs := env("JOBS", "4")
 smokes := "smoke-boot smoke-shell smoke-login smoke-net smoke-route smoke-diag smoke-link " + \
-    "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-ipcomp smoke-https smoke-tcp " + \
+    "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-pfstress smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
