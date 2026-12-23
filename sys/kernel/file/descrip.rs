@@ -936,16 +936,18 @@ pub fn dodup3<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     }
 }
 
-/// The `l_whence == SEEK_CUR` adjustment `fcntl`'s record locks make against the offset.
+/// The `l_whence == SEEK_CUR` adjustment `fcntl`'s record locks make against the offset,
+/// wrapping as the C's: a sum past the greatest offset is a negative start, which `lf_advlock`
+/// refuses (`EINVAL`).
 fn flock_seek_cur<G: FileGlue>(fp: &File<G>, fl: &mut Flock) {
     if i32::from(fl.l_whence) == SEEK_CUR {
         let offset = foffset(fp);
         if fl.l_start == 0 && fl.l_len < 0 {
             // lockf(3) compliance hack
-            fl.l_len = -fl.l_len;
-            fl.l_start = offset - fl.l_len;
+            fl.l_len = fl.l_len.wrapping_neg();
+            fl.l_start = offset.wrapping_sub(fl.l_len);
         } else {
-            fl.l_start += offset;
+            fl.l_start = fl.l_start.wrapping_add(offset);
         }
     }
 }
@@ -2460,6 +2462,40 @@ mod tests {
         drop(g);
         fp.frele(Some(p)).unwrap();
         fd
+    }
+
+    #[test]
+    fn a_lock_s_start_wraps_as_the_c_s_and_is_refused() {
+        let (_pr, p) = thread(52);
+        let fd = open_as(&p, 47, DTYPE_VNODE, FREAD);
+        let fp = fd_getfile(p.fd(), fd).unwrap();
+        fp.set_offset(100);
+        // The start and length asked for from the offset; those of the lock.
+        for (start, len, want) in [
+            (5, 10, (105, 10)),
+            (-100, 0, (0, 0)),
+            (5, -10, (105, -10)),
+            // lockf(3): a length before the offset.
+            (0, -10, (90, 10)),
+            (0, -101, (-1, 101)),
+            // Past the greatest offset: a negative start, which lf_advlock refuses.
+            (Off::MAX - 100, 0, (Off::MAX, 0)),
+            (Off::MAX - 99, 0, (Off::MIN, 0)),
+            (Off::MAX, 1, (Off::MIN + 99, 1)),
+            (0, Off::MIN, (Off::MIN + 100, Off::MIN)),
+        ] {
+            let mut fl = Flock {
+                l_start: start,
+                l_len: len,
+                l_pid: 0,
+                l_type: F_WRLCK as i16,
+                l_whence: SEEK_CUR as i16,
+            };
+            flock_seek_cur(&fp, &mut fl);
+            assert_eq!((fl.l_start, fl.l_len), want, "{start} {len}");
+        }
+        fp.frele(Some(&p)).unwrap();
+        fdrelease(&p, fdplock(p.fd()), fd).unwrap();
     }
 
     fn open(p: &Thread<Procs>, oid: usize) -> i32 {

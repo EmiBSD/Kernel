@@ -966,9 +966,11 @@ pub fn kill<G: ProcGlue>(cp: &Thread<G>, pid: Pid, signum: i32) -> Result<(), Er
         return Ok(());
     }
     match pid {
-        -1 => killpg1(cp, signum, 0, true),    // broadcast signal
-        0 => killpg1(cp, signum, 0, false),    // signal own process group
-        _ => killpg1(cp, signum, -pid, false), // negative explicit process group
+        -1 => killpg1(cp, signum, 0, true), // broadcast signal
+        0 => killpg1(cp, signum, 0, false), // signal own process group
+        // negative explicit process group; the smallest int is its own negative, as in the C,
+        // and no group's id
+        _ => killpg1(cp, signum, pid.wrapping_neg(), false),
     }
 }
 
@@ -2816,8 +2818,10 @@ mod tests {
         assert_eq!(w.pr.ps_siglist.load(Ordering::Relaxed), 0);
         assert_eq!(kill(&w.p, 12, SIGUSR1), Ok(()));
         assert_eq!(w.pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGUSR1));
-        // No group: kill(0) finds none.
+        // No group: kill(0) finds none, nor does a group's id that no int holds.
         assert_eq!(kill(&w.p, 0, SIGUSR1), Err(Errno::ESRCH));
+        assert_eq!(kill(&w.p, i32::MIN, 0), Err(Errno::ESRCH));
+        assert_eq!(kill(&w.p, i32::MIN + 1, 0), Err(Errno::ESRCH));
         // A thread signal to the caller itself (tid 0).
         assert_eq!(thrkill(w.p, 0, SIGUSR2, 0), Ok(()));
         assert_eq!(w.p.p_siglist.load(Ordering::Relaxed), sigmask(SIGUSR2));

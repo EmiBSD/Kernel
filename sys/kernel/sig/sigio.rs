@@ -433,7 +433,8 @@ pub fn sigio_setown<G: ProcGlue>(sir: &SigioRef, cmd: u64, pgid: Pid) -> Result<
                     Some(_) => Ok(()),
                 }
             } else {
-                match pgfind::<G, _>(&r, -pgid) {
+                // The smallest int is its own negative, as in the C, and no group's id.
+                match pgfind::<G, _>(&r, pgid.wrapping_neg()) {
                     None => Err(Errno::ESRCH),
                     // Policy - Don't allow a process to FSETOWN a process in another
                     // session (as above).
@@ -639,6 +640,15 @@ mod tests {
         let sir = SigioRef::new();
         assert_eq!(sigio_setown::<Og>(&sir, 0, 99_997), Err(Errno::ESRCH));
         assert_eq!(sigio_setown::<Og>(&sir, 0, -99_997), Err(Errno::ESRCH));
+        assert_eq!(sigio_setown::<Og>(&sir, 0, Pid::MIN), Err(Errno::ESRCH));
+        assert_eq!(
+            sigio_setown::<Og>(&sir, TIOCSPGRP, Pid::MIN),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            sigio_setown::<Og>(&sir, TIOCSPGRP, Pid::MAX),
+            Err(Errno::ESRCH)
+        );
         assert_eq!(sigio_setown::<Og>(&sir, TIOCSPGRP, -5), Err(Errno::EINVAL));
         assert_eq!(sigio_getown(&sir, 0), 0);
 

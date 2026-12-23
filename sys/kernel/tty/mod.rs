@@ -2390,7 +2390,8 @@ pub fn ttioctl<G: ProcGlue>(
             let pgrp = {
                 let r = klock::reader();
                 let pgrp = if pgid < 0 {
-                    pgrp_ref_of::<G, _>(&r, pgfind::<G, _>(&r, -pgid))
+                    // The smallest int is its own negative, as in the C, and no group's id.
+                    pgrp_ref_of::<G, _>(&r, pgfind::<G, _>(&r, pgid.wrapping_neg()))
                 } else {
                     let Some(pr1) = prfind::<G, _>(&r, pgid) else {
                         return Err(Errno::ESRCH);
@@ -5386,6 +5387,10 @@ mod tests {
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9015, p).0, Err(Errno::EPERM));
         // FIOSETOWN of a pid that does not exist: ESRCH.
         assert_eq!(ioctl_int(&tp, FIOSETOWN, 4243, p).0, Err(Errno::ESRCH));
+        // Of a group there is not, the smallest int (its own negative) too: EINVAL.
+        for pgid in [-4243, i32::MIN + 1, i32::MIN] {
+            assert_eq!(ioctl_int(&tp, FIOSETOWN, pgid, p).0, Err(Errno::EINVAL));
+        }
         assert_eq!(ioctl_int(&tp, TIOCSPGRP, 9014, p).0, Ok(true));
 
         // Another session's leader cannot take the terminal.

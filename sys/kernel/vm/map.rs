@@ -4001,11 +4001,12 @@ pub fn uvm_map_remap_as_stack(map: &VmMap, addr: usize, sz: usize) -> Result<(),
         UVM_FLAG_STACK | UVM_FLAG_FIXED | UVM_FLAG_UNMAP | UVM_FLAG_COPYONW | UVM_FLAG_SIGALTSTACK,
     );
 
+    // The caller's numbers: the sums wrap as the C's, and the test below refuses the result.
     let mut start = round_page(addr);
-    let end = trunc_page(addr + sz);
+    let end = trunc_page(addr.wrapping_add(sz));
     // MACHINE_STACK_GROWS_UP is not defined.
     if start == addr {
-        start += PAGE_SIZE;
+        start = start.wrapping_add(PAGE_SIZE);
     }
 
     if start < map.min_offset() || end >= map.max_offset() || end < start {
@@ -7690,6 +7691,36 @@ pub(crate) mod tests {
             "the stack/brk selector"
         );
         drop(g);
+        uvmspace_free(vm);
+    }
+
+    #[test]
+    fn a_stack_s_address_and_size_wrap_as_the_c_s_and_are_refused() {
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let mut a = 0x5000_0000;
+        uvm_mapanon(map, &mut a, 4 * PAGE_SIZE, 0, anon_flags(UVM_FLAG_FIXED)).expect("a");
+        let last = usize::MAX & !PAGE_MASK;
+        for (addr, sz) in [
+            (a, usize::MAX),
+            (a, usize::MAX - a),
+            (a, last),
+            (a + 1, usize::MAX - PAGE_SIZE),
+            (last, PAGE_SIZE),
+            (last, 4 * PAGE_SIZE),
+            (last + 1, 4 * PAGE_SIZE),
+            (usize::MAX, usize::MAX),
+        ] {
+            assert_eq!(
+                uvm_map_remap_as_stack(map, addr, sz),
+                Err(Errno::EINVAL),
+                "{addr:#x}, {sz:#x}"
+            );
+        }
+        // Within the mapping it is a stack, but for its ends' pages.
+        assert_eq!(uvm_map_remap_as_stack(map, a, 4 * PAGE_SIZE), Ok(()));
+        sane(map);
         uvmspace_free(vm);
     }
 
