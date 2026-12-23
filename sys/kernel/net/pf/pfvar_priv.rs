@@ -51,8 +51,8 @@
 //! `<net/pfvar_priv.h>`: pf's kernel-private objects (N8.5a): the locks of pf's data and the
 //! witnesses that open it; the state, its keys, its items and limiter links, the three
 //! indices of the state table (the keys' tree, `tree_id`, the state list), the limiters and
-//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack goes with its only
-//! users, the rule walk (N8.5g1).
+//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack is its only user's,
+//! the rule walk (`rule_eval.rs`, N8.5g1).
 //!
 //! Upstream: sys/net/pfvar_priv.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar_priv.rs@e8249449d905
@@ -101,8 +101,11 @@
 //! - `pf_state` ([`PfState`]): `id`, `creatorid` relaxed words (`pf_state_insert` assigns
 //!   them after allocation, `pf.c:1337-1340`, before `tree_id`; the tree's comparator reads
 //!   them); the C's other `[I]` members are `conf` ([`PfStateConf`], plain); `rule`,
-//!   `anchor`, `natrule`, `kif` handles and `match_rules`, `src_nodes` owned lists, all
-//!   given to the constructor (the C's creator sets them before the state is shared);
+//!   `anchor`, `natrule`, `kif` handles and `match_rules` an owned list, all given to the
+//!   constructor (the C's creator sets them before the state is shared); `rt` with `rt_addr`
+//!   and `src_nodes` set once by the creator after it ([`PfState::set_rt`],
+//!   [`PfState::set_src_nodes`]: `pf_create_state` takes the state's item first, `pf.c:5154`,
+//!   and maps its route and links its nodes later, `:5274-5290`), one load-acquire a read;
 //!   `entry_list` a `PinEntry` of [`PF_STATE_LIST`] (\[L\]), `entry_id` a
 //!   `PinTreeEntry` of [`TREE_ID`] (ST), the C's `gc_list` (\[g\]) no member: the purge's
 //!   collected states, at most 64, are a local array of handles; `src`, `dst` relaxed words
@@ -162,6 +165,7 @@ use sysdefs::net::pfvar::{
     PFTM_UNLINKED, PfAddr,
 };
 
+use crate::assert::kpanic;
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::link::PfInpLink;
 use crate::net::pf::pfvar::{
@@ -406,8 +410,6 @@ pub struct PfStateSync {
 pub struct PfStateConf {
     /// `direction`.
     pub direction: u8,
-    /// `rt_addr`.
-    pub rt_addr: PfAddr,
     /// `creation`.
     pub creation: i32,
     /// `rtableid[2]`: stack and wire.
@@ -430,8 +432,6 @@ pub struct PfStateConf {
     pub max_mss: u16,
     /// `delay`.
     pub delay: u16,
-    /// `rt`.
-    pub rt: u8,
     /// `statelim`.
     pub statelim: u8,
     /// `sourcelim`.
@@ -451,8 +451,16 @@ pub struct PfStateHandles {
     pub kif: PfiKifRef,
     /// `match_rules`.
     pub match_rules: OwnedList<PfRuleSlist>,
-    /// `src_nodes`.
-    pub src_nodes: OwnedList<PfSnHead>,
+}
+
+/// `st->rt` and `st->rt_addr`: how a state's packets are routed (`PF_ROUTETO`, ...; 0 for the
+/// routing table) and to what address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PfStateRt {
+    /// `rt`.
+    pub rt: u8,
+    /// `rt_addr`.
+    pub addr: PfAddr,
 }
 
 /// A counted handle of a state (`pf_state_ref`).
@@ -486,9 +494,11 @@ pub struct PfState {
     pub anchor: Option<PfRuleRef>,
     /// `natrule` (`[I]`).
     pub natrule: Option<PfRuleRef>,
-    /// `src_nodes` (`[I]`; read through [`PfState::src_nodes`], which leaves out the items
-    /// whose node was taken).
-    src_nodes: OwnedList<PfSnHead>,
+    /// `rt` and `rt_addr` (`[I]`, set once: [`PfState::set_rt`]).
+    rt: OnceStatic<PfStateRt>,
+    /// `src_nodes` (`[I]`, set once: [`PfState::set_src_nodes`]; read through
+    /// [`PfState::src_nodes`], which leaves out the items whose node was taken).
+    src_nodes: OnceStatic<OwnedList<PfSnHead>>,
     /// `key[2]`: stack and wire, each set once by `pf_state_key_attach` (one load-acquire a
     /// read, where the C's is a plain load).
     pub key: [OnceStatic<PfStateKeyRef>; 2],
@@ -539,7 +549,8 @@ impl PfState {
             rule: h.rule,
             anchor: h.anchor,
             natrule: h.natrule,
-            src_nodes: h.src_nodes,
+            rt: OnceStatic::new(),
+            src_nodes: OnceStatic::new(),
             key: [OnceStatic::new(), OnceStatic::new()],
             kif: h.kif,
             mtx: Mutexed::new(IPL_NET, ()),
@@ -557,17 +568,44 @@ impl PfState {
         st
     }
 
+    /// `st->rt` and `st->rt_addr`, given once by the state's creator before it shares it;
+    /// `panic(9)` for a second time.
+    pub fn set_rt(&self, rt: PfStateRt) {
+        if self.rt.set(rt).is_err() {
+            kpanic(format_args!("pf: a state's route set twice"));
+        }
+    }
+
+    /// How the state's packets are routed: by the routing table, to no address, for a state
+    /// given no route.
+    pub fn rt(&self) -> PfStateRt {
+        self.rt.get().copied().unwrap_or_default()
+    }
+
+    /// The state's source nodes, each already counting it, given once by the state's creator
+    /// before it shares it; `panic(9)` for a second time.
+    pub fn set_src_nodes(&self, nodes: OwnedList<PfSnHead>) {
+        if self.src_nodes.set(nodes).is_err() {
+            kpanic(format_args!("pf: a state's source nodes set twice"));
+        }
+    }
+
+    /// The items of the source nodes the state was given.
+    fn src_node_items(&self) -> impl Iterator<Item = &PfSnItem> {
+        self.src_nodes.get().into_iter().flatten()
+    }
+
     /// The state's source nodes (`SLIST_FOREACH(sni, &st->src_nodes, next)`, `sni->sn`), but
     /// for those [`PfState::rm_src_node`] took.
     pub fn src_nodes(&self) -> impl Iterator<Item = &PfSrcNodeRef> {
-        self.src_nodes.iter().filter_map(PfSnItem::live)
+        self.src_node_items().filter_map(PfSnItem::live)
     }
 
     /// `pf_state_rm_src_node`: the state no longer has the source node `sn`, if it had it,
     /// and the node counts one state less. The state's list is this module's own, so that no
     /// reader of it can miss the mark.
     pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
-        for sni in &self.src_nodes {
+        for sni in self.src_node_items() {
             if sni
                 .live()
                 .is_some_and(|have| core::ptr::eq(&raw const **have, sn))
@@ -582,7 +620,7 @@ impl PfState {
     /// The state gives up its source nodes, one a step, each still counting it: the caller's
     /// (`pf_src_tree_remove_state`) to count down. A node is given once, whoever asks.
     pub fn take_src_nodes(&self, pf: &PfWrite) -> impl Iterator<Item = &PfSrcNodeRef> {
-        self.src_nodes.iter().filter_map(|sni| {
+        self.src_node_items().filter_map(|sni| {
             let sn = sni.live()?;
             sni.set_gone(pf);
             Some(sn)
@@ -1247,7 +1285,6 @@ pub(crate) mod testpf {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
@@ -1415,7 +1452,6 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         PF_STATE_PL
             .get_homed(PR_NOWAIT, || {

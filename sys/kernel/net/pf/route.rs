@@ -143,11 +143,11 @@ fn elsewhere(pd: &mut PfPdesc<'_>, st: &PfState) -> Option<MbufBox> {
         pd.m = None;
         return None;
     }
-    if st.conf.rt == PF_DUPTO {
+    if st.rt().rt == PF_DUPTO {
         let linkhdr = MAX_LINKHDR.load(Ordering::Relaxed) as u32;
         return m_dup_pkt(m, linkhdr, M_DONTWAIT);
     }
-    if (st.conf.rt == PF_REPLYTO) == (st.conf.direction == pd.dir) {
+    if (st.rt().rt == PF_REPLYTO) == (st.conf.direction == pd.dir) {
         return None;
     }
     pd.m.take()
@@ -171,7 +171,7 @@ pub fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: imp
     let Some(mut m0) = elsewhere(pd, st) else {
         return;
     };
-    let dup = st.conf.rt == PF_DUPTO;
+    let dup = st.rt().rt == PF_DUPTO;
     // The sender of a copied packet hears of the packet, not of its copy.
     let error = |m: &mut Mbuf, type_: u8, code: u8, mtu: u32| {
         if !dup {
@@ -204,7 +204,7 @@ pub fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: imp
         }
     }
 
-    let dst = sin_bytes(&sin_of(st.conf.rt_addr.v4()));
+    let dst = sin_bytes(&sin_of(st.rt().addr.v4()));
     let dst = sin_view(&dst);
     let rtableid = m0.m_pkthdr().ph_rtableid.get();
     let rt = rtalloc_mpath(dst, Some(&[ip.ip_src.s_addr]), rtableid, net);
@@ -266,7 +266,7 @@ pub fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: im
     let Some(mut m0) = elsewhere(pd, st) else {
         return;
     };
-    let dup = st.conf.rt == PF_DUPTO;
+    let dup = st.rt().rt == PF_DUPTO;
     let error = |m: &mut Mbuf, type_: u8, code: u8, mtu: u32| {
         if !dup {
             let rdomain = u32::from(pd.rdomain);
@@ -298,7 +298,7 @@ pub fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, test: im
         }
     }
 
-    let sin6 = sin6_of(st.conf.rt_addr.v6());
+    let sin6 = sin6_of(st.rt().addr.v6());
     let dst = sin6_bytes(&sin6);
     let dst = sin6_view(&dst);
     let rtableid = m0.m_pkthdr().ph_rtableid.get();
@@ -377,7 +377,7 @@ mod tests {
     use crate::net::mbuf::ml_dequeue;
     use crate::net::pf::pd::testpd::{UDP, contents, ip, mbuf, sum4};
     use crate::net::pf::pfvar_priv::{
-        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, testpf,
+        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, PfStateRt, testpf,
     };
     use crate::net::proto::SockaddrView;
     use crate::net::route::Rtentry;
@@ -489,8 +489,6 @@ mod tests {
     fn state(rt: u8, to: [u8; 16], dir: u8) -> PfStateRef {
         let conf = PfStateConf {
             direction: dir,
-            rt,
-            rt_addr: PfAddr { addr8: to },
             ..PfStateConf::default()
         };
         let h = PfStateHandles {
@@ -499,11 +497,15 @@ mod tests {
             natrule: None,
             kif: testpf::kif("rto0"),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
-        PF_STATE_PL
+        let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
-            .unwrap()
+            .unwrap();
+        st.set_rt(PfStateRt {
+            rt,
+            addr: PfAddr { addr8: to },
+        });
+        st
     }
 
     /// A UDP packet of `len` bytes of data, from `from`, of 64 (or `ttl`) hops, and its descriptor

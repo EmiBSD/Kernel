@@ -89,8 +89,11 @@
 //!   key on the stack (`struct pfi_kif_cmp`).
 //! - The five counts of [`pfi_kif_ref`] and [`pfi_kif_unref`] are one `match` that gives the
 //!   count and the name its log line prints.
-//! - The kif of an interface or a group is a typed slot under `PF_LOCK` (`if_pf_kif_n`,
-//!   `ifg_pf_kif_n`), the C's `caddr_t if_pf_kif` cast at each use.
+//! - The kif of an interface or a group is a typed slot, the C's `caddr_t` cast at each use:
+//!   a group's under `PF_LOCK` (`ifg_pf_kif_n`), an interface's a cell of the net lock
+//!   (`if_pf_kif_n`), since `pf_test` reads it for every packet before it takes `PF_LOCK`.
+//!   So [`pfi_update_status`], which reads those of a group's members, takes the net lock's
+//!   proof too: its callers hold it (`DIOCCLRSTATUS`, `pf_status_read`).
 //! - `pfi_update_status` walks the group's members where they are; the C copies the list's
 //!   head to its stack, or builds there a list of one for an interface.
 //! - [`pfi_get_ifaces`] fills a slice and answers how many it filled, the C's `*size` both
@@ -442,6 +445,12 @@ pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif
     rule_kif.pfik_flags.get() & PFI_IFLAG_ANY != 0 && ifp.if_flags.get() & IFF_LOOPBACK == 0
 }
 
+/// `ifp->if_pf_kif = kif`: what it had. The caller holds the net lock exclusively, with no
+/// reader of its cells out.
+fn set_if_kif(net: &NetHeld<'_>, ifp: &Ifnet, kif: Option<PfiKifRef>) -> Option<PfiKifRef> {
+    core::mem::replace(ifp.rt().if_pf_kif_n.get_mut(&mut net.writer()), kif)
+}
+
 /// `*slot = kif`: a slot of `PF_LOCK`, what it had let go.
 fn set_kif(w: &mut PfWrite, slot: &ArcSlot<PfiKif>, kif: &PfiKifRef) {
     drop(slot.take(&mut **w));
@@ -463,7 +472,7 @@ pub fn pfi_attach_ifnet(net: &NetHeld<'_>, ifp: &'static Ifnet) {
         kpanic(format_args!("pfi_attach_ifnet: pfi_kif_get failed"));
     };
     *kif.pfik_ifp.get_mut(&mut **w) = Some(ifp);
-    set_kif(w, &ifp.if_pf_kif_n, &kif);
+    set_if_kif(net, ifp, Some(kif.clone()));
 
     // Never empty under `M_WAITOK`.
     let Some(t) = MBox::new(M_PF, M_WAITOK, Task::unset()) else {
@@ -483,7 +492,7 @@ pub fn pfi_attach_ifnet(net: &NetHeld<'_>, ifp: &'static Ifnet) {
 pub fn pfi_detach_ifnet(net: &NetHeld<'_>, ifp: &Ifnet) {
     let mut pf = pf_lock();
     let w = &mut pf;
-    let Some(kif) = ifp.if_pf_kif_n.take(&mut **w) else {
+    let Some(kif) = set_if_kif(net, ifp, None) else {
         return;
     };
     pfi_changed(w);
@@ -867,7 +876,12 @@ fn clear_counters(w: &PfWrite, kif: &PfiKif) {
 /// `pfi_update_status`: `pfs`'s packet and byte counters from the interface `name`, or summed
 /// over the members of the group `name`; without `pfs` theirs are cleared, and everybody's
 /// when `name` is empty too. A name no kif has changes nothing.
-pub fn pfi_update_status(w: &PfWrite, name: &[u8], mut pfs: Option<&mut PfStatusWire>) {
+pub fn pfi_update_status(
+    w: &PfWrite,
+    net: &NetHeld<'_>,
+    name: &[u8],
+    mut pfs: Option<&mut PfStatusWire>,
+) {
     if cstr(name).is_empty() && pfs.is_none() {
         PFI_IFS.iter(&**w).for_each(|p| clear_counters(w, p));
         return;
@@ -880,8 +894,9 @@ pub fn pfi_update_status(w: &PfWrite, name: &[u8], mut pfs: Option<&mut PfStatus
         pfs.bcounters = Default::default();
     }
 
+    let nr = net.reader();
     let mut visit = |ifp: &Ifnet| {
-        let Some(p) = ifp.if_pf_kif_n.get(&**w) else {
+        let Some(p) = ifp.pf_kif(&nr) else {
             return;
         };
         let Some(pfs) = pfs.as_deref_mut() else {
@@ -1143,13 +1158,12 @@ mod tests {
         PFI_IFS.iter(&**w).map(|k| cstr(&k.pfik_name)).collect()
     }
 
-    /// An interface on no list, as [`pfi_attach_ifnet`] leaves it but with no address hook:
-    /// its kif knows it and its slot has the kif.
+    /// An interface on no list, known to its kif as [`pfi_attach_ifnet`] leaves it, but with
+    /// neither the kif in its cell nor the address hook.
     fn attached(w: &mut PfWrite, name: &[u8]) -> (&'static Ifnet, PfiKifRef) {
         let ifp = test_ifnet_fresh(name, Box::leak(Box::new(TestDriver::new())));
         let k = get(w, name);
         *k.pfik_ifp.get_mut(&mut **w) = Some(ifp);
-        assert!(ifp.if_pf_kif_n.set_if_none(&**w, k.clone()).is_ok());
         (ifp, k)
     }
 
@@ -1186,7 +1200,6 @@ mod tests {
     /// kif with them.
     fn detach(w: &mut PfWrite, k: &PfiKifRef) {
         if let Some(ifp) = k.pfik_ifp.get_mut(&mut **w).take() {
-            drop(ifp.if_pf_kif_n.take(&mut **w));
             drop(ifp.if_groups.replace(IfgSet::new()));
         }
         if let Some(group) = k.pfik_group.get_mut(&mut **w).take() {
@@ -1575,15 +1588,34 @@ mod tests {
 
     #[test]
     fn a_status_sums_a_group_and_clears_it() {
-        let _turn = setup();
+        let _t = net_setup();
+        // The second one is in the group with no kif of its own yet: it adds nothing.
+        let ifs = [&b"tif0"[..], b"tif2", b"tif1"].map(|n| test_ifnet(n).0);
+        let [em, _, other] = ifs;
+        let wan = netted(|net| {
+            for ifp in [em, other] {
+                pfi_attach_ifnet(net, ifp);
+            }
+            ifs.map(|ifp| join(net, ifp, b"wan")).into_iter().next()
+        });
+        netted(status_sums);
+        netted(|net| {
+            for ifp in ifs {
+                leave(net, ifp, wan.as_ref().unwrap());
+            }
+            for ifp in [em, other] {
+                pfi_detach_ifnet(net, ifp);
+            }
+        });
+        assert!(alone(&pf_lock()));
+    }
+
+    /// The body of the test above, under the net lock: `wan` is the group of `tif0`, `tif2`,
+    /// which has no kif, and `tif1`.
+    fn status_sums(net: &NetHeld<'_>) {
         let mut w = pf_lock();
         let w = &mut w;
-        let (em, em0) = attached(w, b"em0");
-        let (other, em1) = attached(w, b"em1");
-        // In the group, with no kif of its own yet: it adds nothing.
-        let bare = test_ifnet_fresh(b"em2", Box::leak(Box::new(TestDriver::new())));
-        let (_, wan) = grouped(w, b"wan", &[em, bare, other]);
-        let gone = get(w, b"gone0");
+        let [em0, em1, gone] = [&b"tif0"[..], b"tif1", b"gone0"].map(|n| get(w, n));
         let fill = |k: &PfiKif, by: u64| {
             for n in 0..8 {
                 let v = n as u64 + 1;
@@ -1607,12 +1639,17 @@ mod tests {
         em0.run.get(&**w).pfik_tzero.set(-1);
         em1.run.get(&**w).pfik_tzero.set(-1);
 
-        for (name, by) in [(&b"em0"[..], 1), (b"em1", 10), (b"wan", 11), (b"gone0", 0)] {
+        for (name, by) in [
+            (&b"tif0"[..], 1),
+            (b"tif1", 10),
+            (b"wan", 11),
+            (b"gone0", 0),
+        ] {
             let mut pfs = PfStatusWire::zeroed();
             pfs.pcounters = [[[7; 3]; 2]; 2];
             pfs.bcounters = [[7; 2]; 2];
             pfs.stateid = 9;
-            pfi_update_status(w, name, Some(&mut pfs));
+            pfi_update_status(w, net, name, Some(&mut pfs));
             let p = |a: u64, b: u64| [a * by, b * by, 0];
             assert_eq!(pfs.pcounters, [[p(1, 2), p(3, 4)], [p(5, 6), p(7, 8)]]);
             let b = |sum: u64| sum * by * 100;
@@ -1623,24 +1660,21 @@ mod tests {
         for name in [&b"none0"[..], b""] {
             let mut pfs = PfStatusWire::zeroed();
             pfs.bcounters = [[7; 2]; 2];
-            pfi_update_status(w, name, Some(&mut pfs));
+            pfi_update_status(w, net, name, Some(&mut pfs));
             assert_eq!(pfs.bcounters, [[7; 2]; 2]);
         }
 
-        pfi_update_status(w, b"em1", None);
+        pfi_update_status(w, net, b"tif1", None);
         assert!(empty(&em1) && !empty(&em0));
         assert_eq!(tzero(w, &em0), -1);
         assert!((0..=gettime()).contains(&tzero(w, &em1)));
-        pfi_update_status(w, b"wan", None);
+        pfi_update_status(w, net, b"wan", None);
         assert!(empty(&em0) && !empty(&gone));
         assert!((0..=gettime()).contains(&tzero(w, &em0)));
         // Everybody's, attached or not.
-        pfi_update_status(w, b"", None);
+        pfi_update_status(w, net, b"", None);
         assert!(empty(&gone));
-        for k in [&em0, &em1, &wan, &gone] {
-            detach(w, k);
-        }
-        assert!(alone(w));
+        pfi_kif_unref(w, &gone, PFI_KIF_REF_NONE);
     }
 
     #[test]
@@ -1871,9 +1905,11 @@ mod tests {
             let n = changes();
             netted(|net| pfi_attach_ifnet(net, ifp));
             assert_eq!(changes(), n + 1);
+            netted(|net| {
+                assert!(core::ptr::eq(ifp.pf_kif(&net.reader()).unwrap(), &*k));
+            });
             {
                 let w = pf_lock();
-                assert!(core::ptr::eq(ifp.if_pf_kif_n.get(&*w).unwrap(), &*k));
                 assert!(core::ptr::eq(k.pfik_ifp.get(&*w).unwrap(), ifp));
                 assert!(k.pfik_ah_cookie.get(&*w).as_ref().unwrap().pending());
             }
@@ -1891,9 +1927,9 @@ mod tests {
             assert_eq!(changes(), n + 3);
             netted(|_| if_addrhooks_run(ifp));
             assert_eq!(changes(), n + 3, "no hook");
+            netted(|net| assert!(ifp.pf_kif(&net.reader()).is_none()));
             {
                 let w = pf_lock();
-                assert!(ifp.if_pf_kif_n.get(&*w).is_none());
                 assert!(k.pfik_ifp.get(&*w).is_none());
                 assert!(k.pfik_ah_cookie.get(&*w).is_none());
             }

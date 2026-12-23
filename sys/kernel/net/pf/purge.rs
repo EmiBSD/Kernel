@@ -451,7 +451,6 @@ pub(crate) mod teststate {
             natrule: None,
             kif: kif.clone(),
             match_rules,
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
         let st = st.unwrap();

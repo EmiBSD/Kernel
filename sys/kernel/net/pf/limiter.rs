@@ -753,7 +753,6 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))

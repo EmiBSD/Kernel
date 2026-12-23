@@ -46,6 +46,7 @@ pub mod purge;
 pub mod route;
 pub mod rule;
 pub mod rule_aux;
+pub mod rule_eval;
 pub mod src_node;
 pub mod state;
 pub mod tag;

@@ -156,7 +156,7 @@ use crate::time::tc::getuptime;
 const MAXACKWINDOW: i32 = 0xffff + 1500;
 
 /// The TCP header's fields in [`PfPdescHdr::Tcp`](crate::net::pf::pd::PfPdescHdr::Tcp).
-const TH_SEQ: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_seq) as u8);
+pub(super) const TH_SEQ: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_seq) as u8);
 /// `th_ack`.
 const TH_ACKNO: PfLoc = PfLoc::Hdr(offset_of!(Tcphdr, th_ack) as u8);
 
@@ -1154,7 +1154,7 @@ pub fn pf_test_state(pd: &mut PfPdesc<'_>, stp: &mut Option<PfStateRef>, reason:
 }
 
 /// The protocol header of `pd` written back into the packet; `None` without an mbuf for it.
-fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
+pub(super) fn write_back(pd: &mut PfPdesc<'_>) -> Option<()> {
     if pd.hdrlen == 0 {
         return Some(());
     }
@@ -1296,12 +1296,13 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: nodes,
         };
         let first = PFTM_TCP_FIRST_PACKET as u8;
-        PF_STATE_PL
+        let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, first, flags))
-            .unwrap()
+            .unwrap();
+        st.set_src_nodes(nodes);
+        st
     }
 
     /// A connection from A to B through pf, which sees A's segments come in and B's go out, in

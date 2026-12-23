@@ -231,11 +231,11 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules,
-            src_nodes: nodes,
         };
         let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
             .unwrap();
+        st.set_src_nodes(nodes);
         assert!(st.key[PF_SK_WIRE].set(wire).is_ok());
         assert!(st.key[PF_SK_STACK].set(stack).is_ok());
         st
