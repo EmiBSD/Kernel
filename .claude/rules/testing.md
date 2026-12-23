@@ -71,7 +71,7 @@ Four tiers. Every change lands with the tier it belongs to.
    (`in_ifdetach`, `in6_ifdetach`) and runs SMR's releases (the mbuf pools' `nout`, `rttrash`
    and routing table 0 outlive every test), and registers the TCP tests' glue for the
    softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); in `setup_net`,
-   `pfi_test_reset`, `bpf_test_reset`, `enc_reset`, the interface lists and (N6.4) the
+   `pfi_test_reset`, `bpf_test_reset`, `enc_test_reset`, the interface lists and (N6.4) the
    kernel's `igmp_test_reset` and `arp_test_reset`, (N6.5b) `nd6_test_reset` (the neighbor
    cache list, the hold total, ND's timeouts) and `dad_test_reset` (the DAD records' lists),
    (N6.5d) `frag6_test_reset` (IPv6 reassembly), `icmp6_test_reset` (the error rate limiter,
@@ -89,8 +89,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.5i) the kernel's `pflog_test_reset` (`kernel::net::if_pflog`: the table of units
    emptied, its softcs' handles never dropped), called by pflog(4)'s tests' `setup`, and
    `pflow_test_reset` (`kernel::net::if_pflow`: the list of interfaces forgotten, its records
-   never retired), called by pflow(4)'s, both under the pf tests' lock and then the network
-   fixture's; pflow's `setup` takes the clock's and the timeout wheel's locks before them
+   never retired), called by pflow(4)'s, both under pf's turn and the network
+   fixture's (one lock since N8.7, `testutil::memory()`); pflow's `setup` takes the clock's and the timeout wheel's locks before them
    (`kernel::time::tc::tests::LOCK`, `kernel::time::timeout::tests::LOCK`); only a test that
    failed leaves an interface to forget: the end of any other destroys its own and asserts
    that their mbufs are back, since `net::mbuf`'s tests read the pools' counts of the whole
@@ -134,7 +134,7 @@ Four tiers. Every change lands with the tier it belongs to.
    `testtcp::setup`, `testudp::setup`, ip_input's) calls `testipsec::setup_held(&guard)` after
    it; and the `Turn` either gives empties the tables, the policies and the protocols' switches
    (`net.inet.esp.enable` and its kin) when it is dropped, a failed test's too, before the lock
-   goes. So the order is the clock's, the wheel's, the tags', pf's, the memory's and, after it,
+   goes. So the order is the clock's, the wheel's, the tags', the memory's (pf's turn too) and, after it,
    `testutil::crypto_serial`; a test that also takes a pf tag takes the tags' turn before
    (`Fix::tagged` of `pfkeyv2`'s tests, or `testipsec::clock()` and then `pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
@@ -148,8 +148,8 @@ Four tiers. Every change lands with the tier it belongs to.
    `kernel::netinet::ip_input::tests`), in that order: their `setup()` without the memory and the locks;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
-   called by the fingerprint tests' `setup` under the pf tests' lock; since N8.5c that lock's `testpf::setup` also calls
-   `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
+   called by the fingerprint tests' `setup` under pf's turn; since N8.5c `testpf::setup` also calls
+   `pfi_initialize` (through `pfi_test_reset`), so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
    (N8.5h) the kernel's `pf_ioctl_test_reset` (`kernel::net::pf::ioctl_rule`: the transactions
    of `/dev/pf`'s openers forgotten, what they hold never given back, and their counts zeroed),
@@ -167,7 +167,7 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
    running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
    if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
-   wheel's, pf's and the network fixture's locks, taken in that order (with states or without:
+   wheel's and the memory's locks (pf's turn and the network fixture's), taken in that order (with states or without:
    another test's states would be told to this one's `pfsync0`), and its drop sets
    `PF_STATUS.running` back to 0; pf_test's tests with `defer` (N8.5g2) take
    `if_pfsync::tests::turns` before their own setup and hold its `Deferring`, whose start and
