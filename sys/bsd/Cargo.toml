@@ -36,23 +36,6 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmarks of pf's table lookup, pf_test and the state purge (decision 43, D-13,
-# N6.7b1; U16, N8.0c; benches/legacy_pf.rs) over bsd's pool(9), malloc(9) and mbufs on host
-# memory and the kernel crate's doubles, never a kernel image:
-# `cargo bench -p bsd --bench legacy_pf [--profile dev]`.
-[[bench]]
-name = "legacy_pf"
-path = "benches/legacy_pf.rs"
-harness = false
-
-# Host microbenchmarks of pf's send queue conditioners, hfsc and fq_codel (decision 43; N8.5d;
-# benches/legacy_ifq.rs) over bsd's pool(9), malloc(9) and mbufs on host memory and the kernel
-# crate's doubles, never a kernel image: `cargo bench -p bsd --bench legacy_ifq [--profile dev]`.
-[[bench]]
-name = "legacy_ifq"
-path = "benches/legacy_ifq.rs"
-harness = false
-
 # Host microbenchmarks of ESP and crypto(9)'s requests (decision 43; U16, N8.0c;
 # benches/legacy_ipsec.rs) over bsd's IPsec and software crypto driver on host memory and the
 # kernel crate's doubles, never a kernel image:

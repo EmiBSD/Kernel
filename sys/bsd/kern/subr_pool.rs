@@ -2573,7 +2573,7 @@ pub(crate) mod tests {
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
         // And pf's OS fingerprints, whose entries came from pools other tests initialise again.
-        crate::net::pf_osfp::pf_osfp_test_reset();
+        kernel::net::pf::pf_osfp::pf_osfp_test_reset();
         // And the sigio registrations (kernel::sig::sigio's chain), malloc(9)'d from the memory
         // just replaced.
         kernel::sig::sigio::sigio_test_reset();

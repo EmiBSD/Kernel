@@ -11973,7 +11973,7 @@ status = "inherited"
 rust = "sys/bsd/kern/subr_pool.rs"
 lz = ["sys/kern/subr_pool.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs"]
+adapted_by = ["sys/kernel/vm/km.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/bsd/kern/vm_bsd.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/base/log.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/fs/bio.rs", "sys/hal/sync/smr.rs", "sys/kernel/net/radix.rs", "sys/kernel/dev/usb/ukbd.rs", "sys/kernel/net/pf/pf_osfp.rs"]
 notes = "pool_init/destroy/get/put with do_get/do_put, the page management, the request queue, pool_prime, watermarks/limits/constraints, pool_reclaim(_all), the page allocators and the lock ops; getnsecuptime is kern_tc.c's; poison_* (subr_poison.c) reported; ddb printers (pool_printit, db_show_all_pools) and pool_chk not here; M7a: pool_lock (the rwlock over the pool list) is real; diagnostic tools stage 2: sysctl_dopool and the non-MULTIPROCESSOR pool_cache_pool_info/pool_cache_info/pool_cache_cpus_info; M10e: pool_walk (DDB: func(item, full, pr) for every item in use of the full and the partial pages; PoolWalkPr/PoolWalkFn types), used by the NFS client printers (nfs_debug.c); host test; M11a: the lock ops are the real mutex (mtx_init_flags at pr_ipl, mtx_enter/_try/leave, MUTEX_ASSERT_*, msleep_nsec) and rwlock (rw_init_flags, rw_enter_write, RW_WRITE|RW_NOSLEEP, rw_assert_wrlock, rwsleep_nsec), with or without MULTIPROCESSOR; pool_get asserts waitok and with PR_WAITOK and no memory queues a pool_request on its stack and sleeps in pl_sleep until pool_runqueue serves it (deviation: while cold or on proc0 it fails, where the C panics under DIAGNOSTIC); the slowdown/pool_debug yield; pr_refcnt taken by sysctl_dopool and finalized by pool_destroy; splvm in pool_multi_alloc/free, KERNEL_LOCK in pool_multi_alloc_ni/free_ni; pool_gc_sched (timeout) and pool_gc_pages (systqmp task, splvm, one idle page per pool after POOL_WAIT_GC, re-armed every second; started by init_main under MULTIPROCESSOR); the MULTIPROCESSOR per-CPU caches: struct pool_cache_item/pool_cache, POOL_CACHE_* , pool_cache_init (pool_caches 'plcache' via cpumem_get), pool_cache_item_magic(_check) over the ci_nextl words, pool_list_enter/leave (contention count), pool_cache_list_alloc/free/put, pool_cache_enter/leave (pc_gen generation at pr_ipl), pool_cache_get/put, pool_cache_destroy, pool_cache_gc (list length tuning), pool_cache_pool_info, pool_cache_info and pool_cache_cpus_info (kern.pool.cache/cache_cpus); counters other CPUs read are relaxed atomics with release/acquire on pc_gen; selftest=mpstress (selftest.rs) is the MP stress; N5.1, an exception to adapted (the user reviews it): adapted plus pool_get_idle, the RawPool::get_idle bridge method kernel's BoxPool needs (buf_get's try under the cache's lock: an item the pool holds, no growth, no sleep, no pr_nfail); moves with subr_pool's redesign"
 
 [[module]]
@@ -12606,22 +12606,10 @@ adapted_by = ["sys/lib/sysdefs/net/ethertypes.rs"]
 notes = "N6.3c1: a re-export of hal::sys::net_ethertypes, where LZ's constants moved whole, for bsd's nine importers"
 
 [[module]]
-rust = "sys/bsd/net/fq_codel.rs"
-lz = ["sys/net/fq_codel.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/fq_codel.rs"]
-
-[[module]]
-rust = "sys/bsd/net/hfsc.rs"
-lz = ["sys/net/hfsc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/hfsc.rs"]
-
-[[module]]
 rust = "sys/bsd/net/if_.rs"
 lz = ["sys/net/if_.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/sched/mod.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/file.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_ifattach.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs"]
+adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/sched/mod.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/file.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_ifattach.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/net/pf/pf_if.rs"]
 notes = "M7b: module if_ (if is a Rust keyword); every constant, if_nameindex, if_clonereq, if_rxring(_info), if_rxrinfo, if_data, if_status_description with LINK_STATE_DESCRIPTIONS (a slice, no NULL terminator), if_msghdr, ifa_msghdr, if_announcemsghdr, if_ieee80211_data/msghdr, if_nameindex_msg, ifg_req, ifg_attrib, ifgroupreq, ifreq, ifaliasreq, ifmediareq, ifkalivereq, ifconf, if_laddrreq, if_afreq, if_parent, if_sffpage; the unions are #[repr(C)] unions with safe accessors for the ifr_*/ifgr_*/ifc_*/ifra_* shorthands; IF_Kbps/Mbps/Gbps, IFQ_PRIO2TOS/TOS2PRIO, LINK_STATE_IS_UP, LINK_STATE_DESC_MATCH as const fns; CTL_IFQ_NAMES waits for sys/sysctl.h; the prototypes are net/if.c's functions in the same module (M7b)"
 
 [[module]]
@@ -12665,24 +12653,6 @@ adapted_by = ["sys/kernel/net/if_media.rs"]
 notes = "N6.3a2: an adapter: the media words re-exported from hal::sys::net_if_media, struct ifmedia and its functions from kernel::net::if_media; LZ's ifmedia_init (the driver's two fn callbacks wrapped in a LegacyMedia, one leaked M_DEVBUF box per media) and ifmedia_add (void *aux as the driver's word) kept as forwards"
 
 [[module]]
-rust = "sys/bsd/net/if_pflog.rs"
-lz = ["sys/net/if_pflog.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/lib/sysdefs/net/if_pflog.rs"]
-
-[[module]]
-rust = "sys/bsd/net/if_pflow.rs"
-lz = ["sys/net/if_pflow.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/bsd/sys/timeout.rs", "sys/lib/sysdefs/net/if_pflow.rs"]
-
-[[module]]
-rust = "sys/bsd/net/if_pfsync.rs"
-lz = ["sys/net/if_pfsync.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/bsd/sys/timeout.rs", "sys/lib/sysdefs/net/if_pfsync.rs"]
-
-[[module]]
 rust = "sys/bsd/net/if_types.rs"
 lz = ["sys/net/if_types.rs"]
 status = "adapted"
@@ -12693,66 +12663,6 @@ rust = "sys/bsd/net/if_var.rs"
 lz = ["sys/net/if_var.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs"]
-
-[[module]]
-rust = "sys/bsd/net/ifq.rs"
-lz = ["sys/net/ifq.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf.rs"
-lz = ["sys/net/pf.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs", "sys/kernel/net/pf/pfvar_priv.rs", "sys/kernel/net/pf/tag.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_if.rs"
-lz = ["sys/net/pf_if.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/pf/pf_if.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_ioctl.rs"
-lz = ["sys/net/pf_ioctl.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/kernel/net/pf/ioctl_rule.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs", "sys/kernel/net/pf/tag.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_lb.rs"
-lz = ["sys/net/pf_lb.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/pf/pf_lb.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_norm.rs"
-lz = ["sys/net/pf_norm.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/pf/pf_norm.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_osfp.rs"
-lz = ["sys/net/pf_osfp.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/pf/pf_osfp.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_ruleset.rs"
-lz = ["sys/net/pf_ruleset.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/libkern/string/strlcpy.rs", "sys/lib/libkern/string/strlcat.rs"]
-
-[[module]]
-rust = "sys/bsd/net/pf_syncookies.rs"
-lz = ["sys/net/pf_syncookies.rs"]
-status = "redesigned"
-
-[[module]]
-rust = "sys/bsd/net/pf_table.rs"
-lz = ["sys/net/pf_table.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/radix.rs"]
-notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's radix tree (PfrRadix in pfvar.rs, each route's value its entry), inline trees in the table, each `Rwlocked<PfrRadix>` (B1, 2026-11-24; a `RefCell` in the first cut), locked shared per lookup and per walk step (pfr_walk, the tree's cursor); PfrKtable is no PfPoolItem (pool_init/pool_put direct), pfr_create_ktable writes the trees into the zeroed item, pfr_destroy_ktable empties them before pool_put; rn2ke (the leaf-to-entry cast) went with the node pairs; ke_key gives the key's bytes, pfr_rnh lends a tree; pfr_walktree takes the entry"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2.rs"
@@ -13111,18 +13021,6 @@ lz = "sys/net/pfkeyv2_parsemessage.rs::get"
 native = []
 kind = "dropped"
 reason = "LZ's unsafe unaligned read of a header from the message is hal::mem::pod::at (bounds-checked copy, no alignment condition), called by Headers' getters and the parser"
-
-[[module]]
-rust = "sys/bsd/net/pfvar.rs"
-lz = ["sys/net/pfvar.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfvar.rs", "sys/kernel/net/pf/tag.rs"]
-notes = "N6.7b1: pfrke_node went with pf's tables' move onto the kernel's radix tree (PfrRadix); pfrkt_ip4/pfrkt_ip6 are Rwlocked<PfrRadix> (RefCell in the first cut, B1), the trees themselves"
-
-[[module]]
-rust = "sys/bsd/net/pfvar_priv.rs"
-lz = ["sys/net/pfvar_priv.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/bsd/net/route.rs"
@@ -15309,227 +15207,227 @@ notes = "N8.5d: fq_codel.c as a value (Fqcodel) that owns its flows and interval
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_initparams"
-native = ["CodelParams::init", "sys/bsd/net/fq_codel.rs::codel_initparams"]
+native = ["CodelParams::init"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_freeparams"
-native = ["CodelParams", "sys/bsd/net/fq_codel.rs::codel_freeparams"]
+native = ["CodelParams"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_backlog"
-native = ["Codel", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::codel_backlog"]
+native = ["Codel", "Fqcodel::enq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_qlength"
-native = ["Fqcodel::enq_at", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_qlength"]
+native = ["Fqcodel::enq_at", "Fqcodel::stats"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_delay"
-native = ["Codel", "Fqcodel::stats", "sys/bsd/net/fq_codel.rs::codel_delay"]
+native = ["Codel", "Fqcodel::stats"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_enqueue"
-native = ["Codel::enqueue", "sys/bsd/net/fq_codel.rs::codel_enqueue"]
+native = ["Codel::enqueue"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::control_law"
-native = ["Codel::control_law", "CodelParams::next_interval", "sys/bsd/net/fq_codel.rs::control_law"]
+native = ["Codel::control_law", "CodelParams::next_interval"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_next_packet"
-native = ["Codel::next_packet", "Verdict", "sys/bsd/net/fq_codel.rs::codel_next_packet"]
+native = ["Codel::next_packet", "Verdict"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_state_change"
-native = ["Codel::state_change", "sys/bsd/net/fq_codel.rs::codel_state_change"]
+native = ["Codel::state_change"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_dequeue"
-native = ["Codel::dequeue", "Codel::drop_head", "sys/bsd/net/fq_codel.rs::codel_dequeue"]
+native = ["Codel::dequeue", "Codel::drop_head"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_commit"
-native = ["Codel::commit", "sys/bsd/net/fq_codel.rs::codel_commit"]
+native = ["Codel::commit"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::codel_purge"
-native = ["Codel::purge", "sys/bsd/net/fq_codel.rs::codel_purge"]
+native = ["Codel::purge"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::Codel::set_backlog"
-native = ["Codel::enqueue", "Codel::commit", "sys/bsd/net/fq_codel.rs::Codel::set_backlog"]
+native = ["Codel::enqueue", "Codel::commit"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::FLOW_DEFICIT_BITS"
-native = ["Flow", "sys/bsd/net/fq_codel.rs::FLOW_DEFICIT_BITS"]
+native = ["Flow"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::Flow::set_deficit"
-native = ["Flow", "Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::Flow::set_deficit"]
+native = ["Flow", "Fqcodel::first_flow"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::FQCF_FIXED_QUANTUM"
-native = ["Fqcodel::addqueue", "sys/bsd/net/fq_codel.rs::FQCF_FIXED_QUANTUM"]
+native = ["Fqcodel::addqueue"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::Fqcodel::flows"
-native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::Fqcodel::flows"]
+native = ["Fqcodel"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::FQCODEL_OPS"
-native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::FQCODEL_OPS"]
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::IFQ_FQCODEL_OPS"
-native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/fq_codel.rs::IFQ_FQCODEL_OPS"]
+native = ["sys/kernel/net/ifq.rs::Discipline"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::FQCODEL_PF_OPS"
-native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::FQCODEL_PF_OPS"]
+native = ["Fqcodel"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::PFQ_FQCODEL_OPS"
-native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::PFQ_FQCODEL_OPS"]
+native = ["Fqcodel"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqc_of"
-native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqc_of"]
+native = ["Fqcodel"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::classify_flow"
-native = ["Fqcodel::classify_flow", "sys/bsd/net/fq_codel.rs::classify_flow"]
+native = ["Fqcodel::classify_flow"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_enq"
-native = ["Fqcodel::enq", "Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_enq"]
+native = ["Fqcodel::enq", "Fqcodel::enq_at"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::select_queue"
-native = ["Fqcodel::select_queue", "Which", "sys/bsd/net/fq_codel.rs::select_queue"]
+native = ["Fqcodel::select_queue", "Which"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::first_flow"
-native = ["Fqcodel::first_flow", "sys/bsd/net/fq_codel.rs::first_flow"]
+native = ["Fqcodel::first_flow"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::next_flow"
-native = ["Fqcodel::next_flow", "sys/bsd/net/fq_codel.rs::next_flow"]
+native = ["Fqcodel::next_flow"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_deq_begin"
-native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_begin"]
+native = ["Fqcodel::deq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_deq_commit"
-native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_deq_commit"]
+native = ["Fqcodel::deq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_purge"
-native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_purge"]
+native = ["Fqcodel::purge"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_if_enq"
-native = ["sys/kernel/net/ifq.rs::disc_enq", "sys/bsd/net/fq_codel.rs::fqcodel_if_enq"]
+native = ["sys/kernel/net/ifq.rs::disc_enq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_if_deq_begin"
-native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_begin"]
+native = ["sys/kernel/net/ifq.rs::disc_deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_if_deq_commit"
-native = ["sys/kernel/net/ifq.rs::disc_deq", "sys/bsd/net/fq_codel.rs::fqcodel_if_deq_commit"]
+native = ["sys/kernel/net/ifq.rs::disc_deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_if_purge"
-native = ["sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/fq_codel.rs::fqcodel_if_purge"]
+native = ["sys/kernel/net/ifq.rs::disc_purge"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_alloc"
-native = ["Fqcodel::new", "sys/bsd/net/fq_codel.rs::fqcodel_pf_alloc"]
+native = ["Fqcodel::new"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_addqueue"
-native = ["Fqcodel::addqueue", "mtu_quantum", "sys/bsd/net/fq_codel.rs::fqcodel_pf_addqueue"]
+native = ["Fqcodel::addqueue", "mtu_quantum"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_free"
-native = ["Fqcodel", "sys/bsd/net/fq_codel.rs::fqcodel_pf_free"]
+native = ["Fqcodel"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_qlength"
-native = ["Fqcodel::qlength", "sys/bsd/net/fq_codel.rs::fqcodel_pf_qlength"]
+native = ["Fqcodel::qlength"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_enqueue"
-native = ["Fqcodel::enq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_enqueue"]
+native = ["Fqcodel::enq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_begin"
-native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_begin"]
+native = ["Fqcodel::deq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_deq_commit"
-native = ["Fqcodel::deq_at", "sys/bsd/net/fq_codel.rs::fqcodel_pf_deq_commit"]
+native = ["Fqcodel::deq_at"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_pf_purge"
-native = ["Fqcodel::purge", "sys/bsd/net/fq_codel.rs::fqcodel_pf_purge"]
+native = ["Fqcodel::purge"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_idx"
-native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/fq_codel.rs::fqcodel_idx"]
+native = ["sys/kernel/net/ifq.rs::ifq_idx"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_alloc"
-native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/fq_codel.rs::fqcodel_alloc"]
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_free"
-native = ["sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/fq_codel.rs::fqcodel_free"]
+native = ["sys/kernel/net/ifq.rs::disc_free"]
 kind = "merged"
 
 [[module]]
@@ -15541,357 +15439,357 @@ notes = "N8.5d: hfsc.c as a value (HfscIf) that owns its classes in a table of s
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::pktcntr_inc"
-native = ["count", "sys/bsd/net/hfsc.rs::pktcntr_inc"]
+native = ["count"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::HfscClassq"
-native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::HfscClassq"]
+native = ["HfscClassQ"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::HfscClStats"
-native = ["HfscClass", "sys/bsd/net/hfsc.rs::HfscClStats"]
+native = ["HfscClass"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::HfscIf::class_tbl"
-native = ["ClassTbl", "sys/bsd/net/hfsc.rs::HfscIf::class_tbl"]
+native = ["ClassTbl"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_clk_per_tick"
-native = ["ClassTbl::advance_vt", "sys/bsd/net/hfsc.rs::hfsc_clk_per_tick"]
+native = ["ClassTbl::advance_vt"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::HFSC_OPS"
-native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge", "sys/bsd/net/hfsc.rs::HFSC_OPS"]
+native = ["sys/kernel/net/ifq.rs::Discipline", "sys/kernel/net/ifq.rs::disc_enq", "sys/kernel/net/ifq.rs::disc_deq", "sys/kernel/net/ifq.rs::disc_purge"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::IFQ_HFSC_OPS"
-native = ["sys/kernel/net/ifq.rs::Discipline", "sys/bsd/net/hfsc.rs::IFQ_HFSC_OPS"]
+native = ["sys/kernel/net/ifq.rs::Discipline"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::HFSC_PF_OPS"
-native = ["HfscIf", "HfscClassQ", "sys/bsd/net/hfsc.rs::HFSC_PF_OPS"]
+native = ["HfscIf", "HfscClassQ"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::PFQ_HFSC_OPS"
-native = ["HfscIf", "sys/bsd/net/hfsc.rs::PFQ_HFSC_OPS"]
+native = ["HfscIf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_enabled"
-native = ["hfsc_deferred", "sys/bsd/net/hfsc.rs::hfsc_enabled"]
+native = ["hfsc_deferred"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hif_of"
-native = ["HfscIf", "sys/bsd/net/hfsc.rs::hif_of"]
+native = ["HfscIf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::classq_of"
-native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::classq_of"]
+native = ["HfscClassQ"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_qlength"
-native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_class_qlength"]
+native = ["HfscClassQ::qlength"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_qops"
-native = ["HfscClassQ", "sys/bsd/net/hfsc.rs::hfsc_class_qops"]
+native = ["HfscClassQ"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_enqueue"
-native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_class_enqueue"]
+native = ["HfscClassQ::enq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_deq_begin"
-native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_begin"]
+native = ["HfscClassQ::deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_deq_commit"
-native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_class_deq_commit"]
+native = ["HfscClassQ::deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_purge"
-native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_class_purge"]
+native = ["HfscClassQ::purge"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_more_slots"
-native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_more_slots"]
+native = ["HfscTree::grow_class_tbl"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_tbl_alloc"
-native = ["class_slots", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_alloc"]
+native = ["class_slots"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_tbl_free"
-native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_tbl_free"]
+native = ["ClassTbl"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_grow_class_tbl"
-native = ["HfscTree::grow_class_tbl", "sys/bsd/net/hfsc.rs::hfsc_grow_class_tbl"]
+native = ["HfscTree::grow_class_tbl"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_alloc"
-native = ["HfscIf::new", "HfscTree::new", "sys/bsd/net/hfsc.rs::hfsc_pf_alloc"]
+native = ["HfscIf::new", "HfscTree::new"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_addqueue"
-native = ["HfscIf::addqueue", "HfscTree::addqueue", "Curves", "flow_queue", "sys/bsd/net/hfsc.rs::hfsc_pf_addqueue"]
+native = ["HfscIf::addqueue", "HfscTree::addqueue", "Curves", "flow_queue"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_free"
-native = ["HfscIf", "sys/bsd/net/hfsc.rs::hfsc_pf_free"]
+native = ["HfscIf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_qlength"
-native = ["HfscClassQ::qlength", "sys/bsd/net/hfsc.rs::hfsc_pf_qlength"]
+native = ["HfscClassQ::qlength"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_enqueue"
-native = ["HfscClassQ::enq", "sys/bsd/net/hfsc.rs::hfsc_pf_enqueue"]
+native = ["HfscClassQ::enq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_deq_begin"
-native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_begin"]
+native = ["HfscClassQ::deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_deq_commit"
-native = ["HfscClassQ::deq", "sys/bsd/net/hfsc.rs::hfsc_pf_deq_commit"]
+native = ["HfscClassQ::deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_pf_purge"
-native = ["HfscClassQ::purge", "sys/bsd/net/hfsc.rs::hfsc_pf_purge"]
+native = ["HfscClassQ::purge"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_idx"
-native = ["sys/kernel/net/ifq.rs::ifq_idx", "sys/bsd/net/hfsc.rs::hfsc_idx"]
+native = ["sys/kernel/net/ifq.rs::ifq_idx"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_alloc"
-native = ["sys/kernel/net/ifq.rs::ifq_attach_disc", "sys/bsd/net/hfsc.rs::hfsc_alloc"]
+native = ["sys/kernel/net/ifq.rs::ifq_attach_disc"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_free"
-native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free", "sys/bsd/net/hfsc.rs::hfsc_free"]
+native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_purge"
-native = ["HfscIf::purge", "HfscTree::purge", "sys/bsd/net/hfsc.rs::hfsc_purge"]
+native = ["HfscIf::purge", "HfscTree::purge"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_free"
-native = ["ClassTbl", "sys/bsd/net/hfsc.rs::hfsc_class_free"]
+native = ["ClassTbl"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_isc_get"
-native = ["internal_sc", "no_curve", "sys/bsd/net/hfsc.rs::hfsc_isc_get"]
+native = ["internal_sc", "no_curve"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_create"
-native = ["HfscTree::class_create", "sys/bsd/net/hfsc.rs::hfsc_class_create"]
+native = ["HfscTree::class_create"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_class_destroy"
-native = ["HfscTree::class_destroy", "sys/bsd/net/hfsc.rs::hfsc_class_destroy"]
+native = ["HfscTree::class_destroy"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_nextclass"
-native = ["ClassTbl::next_class", "sys/bsd/net/hfsc.rs::hfsc_nextclass"]
+native = ["ClassTbl::next_class"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_enq"
-native = ["HfscIf::enq", "HfscIf::enq_with", "HfscTree::enq", "sys/bsd/net/hfsc.rs::hfsc_enq"]
+native = ["HfscIf::enq", "HfscIf::enq_with", "HfscTree::enq"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_deq_begin"
-native = ["HfscIf::deq", "HfscTree::deq", "HfscTree::min_vt", "sys/bsd/net/hfsc.rs::hfsc_deq_begin"]
+native = ["HfscIf::deq", "HfscTree::deq", "HfscTree::min_vt"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_deq_commit"
-native = ["HfscTree::deq", "sys/bsd/net/hfsc.rs::hfsc_deq_commit"]
+native = ["HfscTree::deq"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_update_sc"
-native = ["HfscTree::update_sc", "sys/bsd/net/hfsc.rs::hfsc_update_sc"]
+native = ["HfscTree::update_sc"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_cl_purge"
-native = ["HfscTree::cl_purge", "sys/bsd/net/hfsc.rs::hfsc_cl_purge"]
+native = ["HfscTree::cl_purge"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_set_active"
-native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_set_active"]
+native = ["HfscTree::set_active"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_set_passive"
-native = ["HfscTree::set_passive", "sys/bsd/net/hfsc.rs::hfsc_set_passive"]
+native = ["HfscTree::set_passive"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_rsc"
-native = ["HfscTree::set_active", "sys/bsd/net/hfsc.rs::hfsc_rsc"]
+native = ["HfscTree::set_active"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_init_ed"
-native = ["HfscTree::init_ed", "HfscRuntimeSc::place_at", "sys/bsd/net/hfsc.rs::hfsc_init_ed"]
+native = ["HfscTree::init_ed", "HfscRuntimeSc::place_at"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_update_ed"
-native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_ed"]
+native = ["HfscTree::update_ed"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_update_d"
-native = ["HfscTree::update_ed", "sys/bsd/net/hfsc.rs::hfsc_update_d"]
+native = ["HfscTree::update_ed"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_fsc"
-native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_fsc"]
+native = ["ClassTbl::init_vf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_parent"
-native = ["ClassTbl::init_vf", "sys/bsd/net/hfsc.rs::hfsc_parent"]
+native = ["ClassTbl::init_vf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_init_vf"
-native = ["ClassTbl::init_vf", "ClassTbl::start_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_init_vf"]
+native = ["ClassTbl::init_vf", "ClassTbl::start_vt", "ClassTbl::update_f"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_update_vf"
-native = ["ClassTbl::update_vf", "ClassTbl::advance_vt", "ClassTbl::update_f", "sys/bsd/net/hfsc.rs::hfsc_update_vf"]
+native = ["ClassTbl::update_vf", "ClassTbl::advance_vt", "ClassTbl::update_f"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_update_cfmin"
-native = ["ClassTbl::update_cfmin", "sys/bsd/net/hfsc.rs::hfsc_update_cfmin"]
+native = ["ClassTbl::update_cfmin"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_ellist_insert"
-native = ["ClassTbl::list_insert", "ellist", "by_e", "sys/bsd/net/hfsc.rs::hfsc_ellist_insert"]
+native = ["ClassTbl::list_insert", "ellist", "by_e"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_ellist_remove"
-native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_ellist_remove"]
+native = ["ClassTbl::list_remove"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_ellist_update"
-native = ["HfscTree::update_ed", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_ellist_update"]
+native = ["HfscTree::update_ed", "ClassTbl::list_move"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_ellist_get_mindl"
-native = ["HfscTree::min_deadline", "sys/bsd/net/hfsc.rs::hfsc_ellist_get_mindl"]
+native = ["HfscTree::min_deadline"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_actlist_insert"
-native = ["ClassTbl::list_insert", "actlist", "by_vt", "sys/bsd/net/hfsc.rs::hfsc_actlist_insert"]
+native = ["ClassTbl::list_insert", "actlist", "by_vt"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_actlist_remove"
-native = ["ClassTbl::list_remove", "sys/bsd/net/hfsc.rs::hfsc_actlist_remove"]
+native = ["ClassTbl::list_remove"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_actlist_update"
-native = ["ClassTbl::advance_vt", "ClassTbl::list_move", "sys/bsd/net/hfsc.rs::hfsc_actlist_update"]
+native = ["ClassTbl::advance_vt", "ClassTbl::list_move"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_actlist_firstfit"
-native = ["ClassTbl::first_fit", "sys/bsd/net/hfsc.rs::hfsc_actlist_firstfit"]
+native = ["ClassTbl::first_fit"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_sc2isc"
-native = ["HfscInternalSc::new", "sys/bsd/net/hfsc.rs::hfsc_sc2isc"]
+native = ["HfscInternalSc::new"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_rtsc_init"
-native = ["HfscRuntimeSc::new", "sys/bsd/net/hfsc.rs::hfsc_rtsc_init"]
+native = ["HfscRuntimeSc::new"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_rtsc_y2x"
-native = ["HfscRuntimeSc::y2x", "sys/bsd/net/hfsc.rs::hfsc_rtsc_y2x"]
+native = ["HfscRuntimeSc::y2x"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_rtsc_x2y"
-native = ["HfscRuntimeSc::x2y", "sys/bsd/net/hfsc.rs::hfsc_rtsc_x2y"]
+native = ["HfscRuntimeSc::x2y"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_rtsc_min"
-native = ["HfscRuntimeSc::min", "sys/bsd/net/hfsc.rs::hfsc_rtsc_min"]
+native = ["HfscRuntimeSc::min"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_isc2sc"
-native = ["HfscInternalSc::external", "sys/bsd/net/hfsc.rs::hfsc_isc2sc"]
+native = ["HfscInternalSc::external"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_getclstats"
-native = ["HfscClass::stats", "sys/bsd/net/hfsc.rs::hfsc_getclstats"]
+native = ["HfscClass::stats"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_clh2cph"
-native = ["ClassTbl::find", "ClassTbl::home", "sys/bsd/net/hfsc.rs::hfsc_clh2cph"]
+native = ["ClassTbl::find", "ClassTbl::home"]
 kind = "split"
 
 [[module]]
@@ -16012,6 +15910,56 @@ lz = "sys/net/ifq.rs::priq_of"
 native = []
 kind = "dropped"
 reason = "the `struct priq` is the typed box `Discipline::Priq` holds, no opaque word to cast back"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopIdxFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopEnqFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopDeqBeginFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopDeqCommitFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopPurgeFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopAllocFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqopFreeFn"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::IfqOps"
+native = ["sys/kernel/net/ifq.rs::Discipline"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::ifq_mfreem"
+native = ["sys/kernel/net/ifq.rs::IfqLocked::mfreem"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/ifq.rs::ifq_mfreeml"
+native = ["sys/kernel/net/ifq.rs::IfqLocked::mfreeml"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/if_.rs"
@@ -16234,22 +16182,22 @@ notes = "N8.5i: pflog(4) written into the kernel, unwired until N8.7 (bsd's copy
 
 [[module.fn]]
 lz = "sys/net/if_pflog.rs::PflogSoftc"
-native = ["Pflog", "sys/bsd/net/if_pflog.rs::PflogSoftc"]
+native = ["Pflog"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflog.rs::pflogoutput"
-native = ["Pflog::output", "sys/bsd/net/if_pflog.rs::pflogoutput"]
+native = ["Pflog::output"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflog.rs::pflogioctl"
-native = ["Pflog::ioctl", "sys/bsd/net/if_pflog.rs::pflogioctl"]
+native = ["Pflog::ioctl"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflog.rs::pflog_getif"
-native = ["PFLOG_IFS", "sys/bsd/net/if_pflog.rs::pflog_getif"]
+native = ["PFLOG_IFS"]
 kind = "merged"
 
 [[module]]
@@ -16261,73 +16209,121 @@ notes = "N8.5i: pflow(4) written into the kernel, unwired until N8.7 (bsd's copy
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::PflowSoftc"
-native = ["Pflow", "PflowM", "PflowP", "PflowBuf", "PflowEntry", "sys/bsd/net/if_pflow.rs::PflowSoftc"]
+native = ["Pflow", "PflowM", "PflowP", "PflowBuf", "PflowEntry"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::PflowSoftc::of_ifp"
-native = ["pflow_of", "sys/bsd/net/if_pflow.rs::PflowSoftc::of_ifp"]
+native = ["pflow_of"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::PflowSoftc::of_arg"
-native = ["pflow_timed", "sys/bsd/net/if_pflow.rs::PflowSoftc::of_arg"]
+native = ["pflow_timed"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_output"
-native = ["Pflow::output", "sys/bsd/net/if_pflow.rs::pflow_output"]
+native = ["Pflow::output"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_ipfix_tmpl"
-native = ["PFLOW_TMPL_IPFIX", "sys/bsd/net/if_pflow.rs::pflow_ipfix_tmpl"]
+native = ["PFLOW_TMPL_IPFIX"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_sockaddr_copy"
-native = ["pflow_sockaddr", "sys/bsd/net/if_pflow.rs::pflow_sockaddr_copy"]
+native = ["pflow_sockaddr"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_nam_fill"
-native = ["pflow_nam", "sys/bsd/net/if_pflow.rs::pflow_nam_fill"]
+native = ["pflow_nam"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflowioctl"
-native = ["pflowioctl", "pflow_request", "sys/bsd/net/if_pflow.rs::pflowioctl"]
+native = ["pflowioctl", "pflow_request"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_calc_mtu"
-native = ["pflow_setmtu", "sys/bsd/net/if_pflow.rs::pflow_calc_mtu"]
+native = ["pflow_setmtu"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::copy_flow_to_m"
-native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_to_m"]
+native = ["pflow_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::copy_flow_ipfix_4_to_m"
-native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_ipfix_4_to_m"]
+native = ["pflow_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::copy_flow_ipfix_6_to_m"
-native = ["pflow_add", "sys/bsd/net/if_pflow.rs::copy_flow_ipfix_6_to_m"]
+native = ["pflow_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_sendout_v5"
-native = ["pflow_sendout", "sys/bsd/net/if_pflow.rs::pflow_sendout_v5"]
+native = ["pflow_sendout"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/if_pflow.rs::pflow_sendout_ipfix"
-native = ["pflow_sendout", "pflow_v10_hdr", "sys/bsd/net/if_pflow.rs::pflow_sendout_ipfix"]
+native = ["pflow_sendout", "pflow_v10_hdr"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PflowProtos"
+native = []
+kind = "dropped"
+reason = "nothing in the kernel uses it, in the C either: ifconfig(8)'s table of protocol names"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PFLOW_PROTOS"
+native = []
+kind = "dropped"
+reason = "nothing in the kernel uses it, in the C either: ifconfig(8)'s table of protocol names"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::PflowSoftc::arg"
+native = []
+kind = "dropped"
+reason = "the timeouts and the task hold a counted handle of the interface, not a pointer word"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::wire_bytes"
+native = ["sys/hal/user.rs::bytes_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::wire_get"
+native = ["sys/hal/mem/pod.rs::at"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::m_get_wire"
+native = ["sys/kernel/net/if_pflow.rs::pflow_get_mbuf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::ss_bytes"
+native = ["sys/kernel/net/if_pflow.rs::pflowvalidsockaddr", "sys/kernel/net/if_pflow.rs::pflow_sockaddr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::ss_sin"
+native = ["sys/kernel/net/if_pflow.rs::pflowvalidsockaddr", "sys/kernel/net/if_pflow.rs::pflow_sockaddr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pflow.rs::sk_v4"
+native = ["sys/kernel/net/if_pflow.rs::copy_flow_data"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/if_loop.rs"
@@ -17049,77 +17045,77 @@ notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
-native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL", "sys/bsd/net/pf_if.rs::PFI_ALL"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_IFS"
-native = ["sys/kernel/net/pf/pfvar.rs::PFI_IFS", "sys/bsd/net/pf_if.rs::PFI_IFS"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_IFS"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ADDR_PL"
-native = ["sys/kernel/net/pf/pfvar.rs::PFI_ADDR_PL", "sys/bsd/net/pf_if.rs::PFI_ADDR_PL"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ADDR_PL"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_if_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pfi_if_compare", "sys/bsd/net/pf_if.rs::pfi_if_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pfi_if_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_kif_get"
-native = ["pfi_kif_get", "pfi_kif_insert", "sys/bsd/net/pf_if.rs::pfi_kif_get"]
+native = ["pfi_kif_get", "pfi_kif_insert"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_kif_key"
-native = ["pfi_kif_find", "sys/bsd/net/pf_if.rs::pfi_kif_key"]
+native = ["pfi_kif_find"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_kif_clear_counters"
-native = ["clear_counters", "sys/bsd/net/pf_if.rs::pfi_kif_clear_counters"]
+native = ["clear_counters"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_update_inc"
-native = ["pfi_changed", "sys/bsd/net/pf_if.rs::pfi_update_inc"]
+native = ["pfi_changed"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_all"
-native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL", "sys/bsd/net/pf_if.rs::pfi_all"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFI_ALL"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::sin6_addr"
-native = ["pfi_instance_add", "sys/bsd/net/pf_if.rs::sin6_addr"]
+native = ["pfi_instance_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::sin_pfaddr"
-native = ["pfi_instance_add", "sys/bsd/net/pf_if.rs::sin_pfaddr"]
+native = ["pfi_instance_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_MTYPE"
-native = ["sys/kernel/net/pf/pfvar.rs::M_PF", "sys/bsd/net/pf_if.rs::PFI_MTYPE"]
+native = ["sys/kernel/net/pf/pfvar.rs::M_PF"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_kif_update"
-native = ["pfi_kif_update", "pfi_update_dynaddrs", "sys/bsd/net/pf_if.rs::pfi_kif_update"]
+native = ["pfi_kif_update", "pfi_update_dynaddrs"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_address_add"
-native = ["pfi_address_add", "PfiBuffer::grow", "sys/bsd/net/pf_if.rs::pfi_address_add"]
+native = ["pfi_address_add", "PfiBuffer::grow"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::pfi_dynaddr_setup"
-native = ["pfi_dynaddr_setup", "pfi_dynaddr_make", "pfi_dynaddr_tblname", "sys/bsd/net/pf_if.rs::pfi_dynaddr_setup"]
+native = ["pfi_dynaddr_setup", "pfi_dynaddr_make", "pfi_dynaddr_tblname"]
 kind = "split"
 
 [[module.fn]]
@@ -17146,6 +17142,11 @@ native = []
 kind = "dropped"
 reason = "u8::is_ascii_alphabetic, the same letters"
 
+[[module.fn]]
+lz = "sys/net/pf_if.rs::PfiBuffer::default"
+native = ["sys/kernel/net/pf/pf_if.rs::PfiBuffer::new"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_osfp.rs"
 crate = "kernel"
@@ -17155,17 +17156,17 @@ notes = "N8.5c: the passive OS fingerprints of the kernel's pf, unwired until N8
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::PF_OSFP_LIST"
-native = ["PF_OSFP", "sys/bsd/net/pf_osfp.rs::PF_OSFP_LIST"]
+native = ["PF_OSFP"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::InAddrFmt"
-native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt", "sys/bsd/net/pf_osfp.rs::InAddrFmt"]
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::SrcName"
-native = ["pf_osfp_fingerprint_hdr", "sys/bsd/net/pf_osfp.rs::SrcName"]
+native = ["pf_osfp_fingerprint_hdr"]
 kind = "merged"
 
 [[module.fn]]
@@ -17182,33 +17183,43 @@ reason = "a new fingerprint is made once from the PfOsfpKey the ioctl gave, whic
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"
-native = ["PfOsfpEntry::of_ioctl", "sys/bsd/net/pf_osfp.rs::pf_osfp_entry_from_ioctl"]
+native = ["PfOsfpEntry::of_ioctl"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::pf_osfp_first_names"
-native = ["PfOsFingerprint::first_names", "sys/bsd/net/pf_osfp.rs::pf_osfp_first_names"]
+native = ["PfOsFingerprint::first_names"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::mod_dc"
-native = ["mark", "sys/bsd/net/pf_osfp.rs::mod_dc"]
+native = ["mark"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::pf_osfp_insert"
-native = ["pf_osfp_add", "sys/bsd/net/pf_osfp.rs::pf_osfp_insert"]
+native = ["pf_osfp_add"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::pf_osfp_find"
-native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window", "sys/bsd/net/pf_osfp.rs::pf_osfp_find"]
+native = ["pf_osfp_find", "PfOsfpKey::matches", "PfOsfpKey::matches_window"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"
-native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options", "sys/bsd/net/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+native = ["pf_osfp_fingerprint_hdr", "PfOsfpKey::of_syn", "PfOsfpKey::add_options"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::InAddrFmt::fmt"
+native = ["sys/kernel/netinet/if_ether.rs::InAddrFmt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_osfp.rs::SrcName::fmt"
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_fingerprint_hdr"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/net/pf/pf_ruleset.rs"
@@ -17219,27 +17230,27 @@ notes = "N8.5b: pf's anchors for the kernel's pf, unwired until N8.7 (bsd's file
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::pf_init_ruleset"
-native = ["pf_init_ruleset", "sys/kernel/net/pf/pfvar.rs::PfRuleset::new", "sys/bsd/net/pf_ruleset.rs::pf_init_ruleset"]
+native = ["pf_init_ruleset", "sys/kernel/net/pf/pfvar.rs::PfRuleset::new"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::PF_ANCHOR_PL"
-native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHOR_PL", "sys/bsd/net/pf_ruleset.rs::PF_ANCHOR_PL"]
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHOR_PL"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::PF_ANCHORS"
-native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHORS", "sys/bsd/net/pf_ruleset.rs::PF_ANCHORS"]
+native = ["sys/kernel/net/pf/pfvar.rs::PF_ANCHORS"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::PF_MAIN_ANCHOR"
-native = ["sys/kernel/net/pf/pfvar.rs::PF_MAIN_ANCHOR", "sys/bsd/net/pf_ruleset.rs::PF_MAIN_ANCHOR"]
+native = ["sys/kernel/net/pf/pfvar.rs::PF_MAIN_ANCHOR"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_ruleset.rs::strrchr_slash"
-native = ["pf_get_leaf_ruleset", "sys/bsd/net/pf_ruleset.rs::strrchr_slash"]
+native = ["pf_get_leaf_ruleset"]
 kind = "merged"
 
 [[module.fn]]
@@ -17284,6 +17295,26 @@ native = []
 kind = "dropped"
 reason = "PfAnchorRef's drop (PoolArc): the last handle puts the anchor back; the main anchor's is held by PF_MAIN_ANCHOR for ever"
 
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf::Target"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::cut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf::deref"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::cut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf::deref_mut"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::cut"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ruleset.rs::RsBuf::drop"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::cut"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/net/pf/pf_table.rs"
 crate = "kernel"
@@ -17293,132 +17324,132 @@ notes = "N8.5b: pf's address tables for the kernel's pf, unwired until N8.7 (bsd
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PFR_KTABLE_PL"
-native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLE_PL", "sys/bsd/net/pf_table.rs::PFR_KTABLE_PL"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLE_PL"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PFR_KTABLES"
-native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLES", "sys/bsd/net/pf_table.rs::PFR_KTABLES"]
+native = ["sys/kernel/net/pf/pfvar.rs::PFR_KTABLES"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PfrwOp"
-native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrwOp"]
+native = ["pfr_entries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::Pfrw1"
-native = ["pfr_entries", "sys/bsd/net/pf_table.rs::Pfrw1"]
+native = ["pfr_entries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PfrWalktree"
-native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree"]
+native = ["pfr_entries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PfrWalktree::new"
-native = ["pfr_entries", "sys/bsd/net/pf_table.rs::PfrWalktree::new"]
+native = ["pfr_entries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"
-native = ["pfr_enqueue_addrs", "sys/bsd/net/pf_table.rs::ENQUEUE_UNMARKED_ONLY"]
+native = ["pfr_enqueue_addrs"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::INVERT_NEG_FLAG"
-native = ["pfr_clstats_kentries", "sys/bsd/net/pf_table.rs::INVERT_NEG_FLAG"]
+native = ["pfr_clstats_kentries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::fillin_sin"
-native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin"]
+native = ["PfrKey::of"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::fillin_sin6"
-native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::fillin_sin6"]
+native = ["PfrKey::of"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_sin_key"
-native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin_key"]
+native = ["PfrKey::of"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_sin6_key"
-native = ["PfrKey::of", "sys/bsd/net/pf_table.rs::pfr_sin6_key"]
+native = ["PfrKey::of"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::sunion2pf"
-native = ["PfrKey::addr", "sys/bsd/net/pf_table.rs::sunion2pf"]
+native = ["PfrKey::addr"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_prepare_network"
-native = ["PfrKey::mask", "pfr_mask", "sys/bsd/net/pf_table.rs::pfr_prepare_network"]
+native = ["PfrKey::mask", "pfr_mask"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::addr_network"
-native = ["PfrValidAddr::is_network", "sys/bsd/net/pf_table.rs::addr_network"]
+native = ["PfrValidAddr::is_network"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::kentry_network"
-native = ["PfrKentry::is_network", "sys/bsd/net/pf_table.rs::kentry_network"]
+native = ["PfrKentry::is_network"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::sl_first"
-native = ["PfrQueue::pop", "sys/bsd/net/pf_table.rs::sl_first"]
+native = ["PfrQueue::pop"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::sl_iter"
-native = ["PfrQueue::iter", "sys/bsd/net/pf_table.rs::sl_iter"]
+native = ["PfrQueue::iter"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_kentry_route"
-native = ["PfrKentry::route", "sys/bsd/net/pf_table.rs::pfr_kentry_route"]
+native = ["PfrKentry::route"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_kentry_cost"
-native = ["PfrKentry::weight", "sys/bsd/net/pf_table.rs::pfr_kentry_cost"]
+native = ["PfrKentry::weight"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_rnh"
-native = ["pfr_tree", "sys/bsd/net/pf_table.rs::pfr_rnh"]
+native = ["pfr_tree"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_kentry_get"
-native = ["pfr_make_kentry", "sys/bsd/net/pf_table.rs::pfr_kentry_get"]
+native = ["pfr_make_kentry"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_walk"
-native = ["pfr_entries", "sys/bsd/net/pf_table.rs::pfr_walk"]
+native = ["pfr_entries"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_create_ktable"
-native = ["pfr_create_ktable", "pfr_create_ktable_attached", "pfr_ktable_attach_ruleset", "sys/bsd/net/pf_table.rs::pfr_create_ktable"]
+native = ["pfr_create_ktable", "pfr_create_ktable_attached", "pfr_ktable_attach_ruleset"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_table_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pfr_table_compare", "sys/bsd/net/pf_table.rs::pfr_table_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_table_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_ktable_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pfr_ktable_compare", "sys/bsd/net/pf_table.rs::pfr_ktable_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pfr_ktable_compare"]
 kind = "moved"
 
 [[module.fn]]
@@ -17435,22 +17466,22 @@ reason = "the radix tree copies the key's 28 bytes (PfrKey) into its own slot: n
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PFR_MASK"
-native = ["pfr_mask", "sys/bsd/net/pf_table.rs::PFR_MASK"]
+native = ["pfr_mask"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_pool_table"
-native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_table"]
+native = ["pfr_pool_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_pool_settle"
-native = ["pfr_pool_get", "sys/bsd/net/pf_table.rs::pfr_pool_settle"]
+native = ["pfr_pool_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_pool_get"
-native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/kernel/net/pf/pf_lb.rs::weighted_next", "sys/bsd/net/pf_table.rs::pfr_pool_get"]
+native = ["pfr_pool_get", "pfr_block_addr", "PfrPoolGet", "sys/kernel/net/pf/pf_lb.rs::weighted_next"]
 kind = "split"
 
 [[module]]
@@ -17462,152 +17493,152 @@ notes = "N8.5b: the DIOCR* requests of pf's address tables, their transactions a
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PfrIo"
-native = ["PfrBuf", "sys/bsd/net/pf_table.rs::PfrIo"]
+native = ["PfrBuf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::io_bytes"
-native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes"]
+native = ["PfrBuf::get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::io_bytes_mut"
-native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_bytes_mut"]
+native = ["PfrBuf::get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::io_uaddr"
-native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::io_uaddr"]
+native = ["PfrBuf::get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_copyin"
-native = ["PfrBuf::get", "sys/bsd/net/pf_table.rs::pfr_copyin"]
+native = ["PfrBuf::get"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_copyout"
-native = ["PfrBuf::put", "sys/bsd/net/pf_table.rs::pfr_copyout"]
+native = ["PfrBuf::put"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_insert_ktables"
-native = ["pfr_insert_ktable", "sys/bsd/net/pf_table.rs::pfr_insert_ktables"]
+native = ["pfr_insert_ktable"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_clstats_ktables"
-native = ["pfr_clstats_ktable", "sys/bsd/net/pf_table.rs::pfr_clstats_ktables"]
+native = ["pfr_clstats_ktable"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_clr_tables"
-native = ["pfr_clr_tables", "pfr_queue_ktables", "sys/bsd/net/pf_table.rs::pfr_clr_tables"]
+native = ["pfr_clr_tables", "pfr_queue_ktables"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_add_tables"
-native = ["pfr_add_tables", "pfr_new_ktable", "sys/bsd/net/pf_table.rs::pfr_add_tables"]
+native = ["pfr_add_tables", "pfr_new_ktable"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_del_tables"
-native = ["pfr_del_tables", "pfr_change_ktables", "pfr_collect_ktables", "sys/bsd/net/pf_table.rs::pfr_del_tables"]
+native = ["pfr_del_tables", "pfr_change_ktables", "pfr_collect_ktables"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_get_tables"
-native = ["pfr_get_tables", "pfr_copy_ktables", "pfr_ktable_image", "sys/bsd/net/pf_table.rs::pfr_get_tables"]
+native = ["pfr_get_tables", "pfr_copy_ktables", "pfr_ktable_image"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_get_tstats"
-native = ["pfr_get_tstats", "pfr_copy_ktables", "pfr_tstats_image", "sys/bsd/net/pf_table.rs::pfr_get_tstats"]
+native = ["pfr_get_tstats", "pfr_copy_ktables", "pfr_tstats_image"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_ina_begin"
-native = ["pfr_ina_begin", "pfr_queue_inactive", "sys/bsd/net/pf_table.rs::pfr_ina_begin"]
+native = ["pfr_ina_begin", "pfr_queue_inactive"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_ina_define"
-native = ["pfr_ina_define", "pfr_define_ktable", "pfr_define_addrs", "sys/bsd/net/pf_table.rs::pfr_ina_define"]
+native = ["pfr_ina_define", "pfr_define_ktable", "pfr_define_addrs"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_ina_rollback"
-native = ["pfr_ina_rollback", "pfr_open_ruleset", "pfr_close_ruleset", "sys/bsd/net/pf_table.rs::pfr_ina_rollback"]
+native = ["pfr_ina_rollback", "pfr_open_ruleset", "pfr_close_ruleset"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_commit_ktable"
-native = ["pfr_commit_ktable", "pfr_merge_ktable", "sys/bsd/net/pf_table.rs::pfr_commit_ktable"]
+native = ["pfr_commit_ktable", "pfr_merge_ktable"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_attach_table"
-native = ["pfr_attach_table", "pfr_make_attached", "sys/bsd/net/pf_table.rs::pfr_attach_table"]
+native = ["pfr_attach_table", "pfr_make_attached"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_destroy_ktables"
-native = ["sys/kernel/net/pf/pf_table.rs::pfr_destroy_ktable", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables"]
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_destroy_ktable"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_destroy_ktables_aux"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrQueue::clear", "sys/bsd/net/pf_table.rs::pfr_destroy_ktables_aux"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrQueue::clear"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_destroy_ioq"
-native = ["pfr_add_addrs", "sys/bsd/net/pf_table.rs::pfr_destroy_ioq"]
+native = ["pfr_add_addrs"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::PFR_NULLTABLE"
-native = ["pfr_scratch_ktable", "sys/bsd/net/pf_table.rs::PFR_NULLTABLE"]
+native = ["pfr_scratch_ktable"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_clr_addrs"
-native = ["pfr_clr_addrs", "pfr_active_table", "sys/bsd/net/pf_table.rs::pfr_clr_addrs"]
+native = ["pfr_clr_addrs", "pfr_active_table"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_add_addrs"
-native = ["pfr_add_addrs", "pfr_make_kentries", "pfr_add_kentries", "pfr_add_feedback", "sys/bsd/net/pf_table.rs::pfr_add_addrs"]
+native = ["pfr_add_addrs", "pfr_make_kentries", "pfr_add_kentries", "pfr_add_feedback"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_del_addrs"
-native = ["pfr_del_addrs", "pfr_del_step", "sys/bsd/net/pf_table.rs::pfr_del_addrs"]
+native = ["pfr_del_addrs", "pfr_del_step"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_set_addrs"
-native = ["pfr_set_addrs", "pfr_set_table_addrs", "pfr_set_step", "pfr_set_feedback", "sys/bsd/net/pf_table.rs::pfr_set_addrs"]
+native = ["pfr_set_addrs", "pfr_set_table_addrs", "pfr_set_step", "pfr_set_feedback"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_get_addrs"
-native = ["pfr_get_addrs", "pfr_copy_kentries", "sys/bsd/net/pf_table.rs::pfr_get_addrs"]
+native = ["pfr_get_addrs", "pfr_copy_kentries"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_get_astats"
-native = ["pfr_get_astats", "pfr_copy_kentries", "pfr_astats_image", "sys/bsd/net/pf_table.rs::pfr_get_astats"]
+native = ["pfr_get_astats", "pfr_copy_kentries", "pfr_astats_image"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_clr_astats"
-native = ["pfr_clr_astats", "pfr_clr_step", "sys/bsd/net/pf_table.rs::pfr_clr_astats"]
+native = ["pfr_clr_astats", "pfr_clr_step"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_table.rs::pfr_walktree"
-native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/kernel/net/pf/pf_table.rs::pfr_kentry_byidx", "sys/kernel/net/pf/pf_table.rs::pfr_dynaddr_update", "sys/bsd/net/pf_table.rs::pfr_walktree"]
+native = ["sys/kernel/net/pf/pf_table.rs::pfr_enqueue_addrs", "sys/kernel/net/pf/pf_table.rs::pfr_mark_addrs", "pfr_copy_kentries", "pfr_astats_image", "sys/kernel/net/pf/pf_table.rs::pfr_kentry_byidx", "sys/kernel/net/pf/pf_table.rs::pfr_dynaddr_update"]
 kind = "split"
 
 [[module]]
@@ -17619,7 +17650,7 @@ notes = "N8.5a: pfvar.h's kernel objects for the kernel's pf (rule, pool, rulese
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStateKeyCmp"
-native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp", "sys/bsd/net/pfvar.rs::PfStateKeyCmp"]
+native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp"]
 kind = "moved"
 
 [[module.fn]]
@@ -17630,37 +17661,37 @@ reason = "pf_find_state_byid takes the id and its creator, the only members a lo
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfsockaddrUnion"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/bsd/net/pfvar.rs::PfsockaddrUnion"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfrKcounters"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKcounters", "sys/bsd/net/pfvar.rs::PfrKcounters"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKcounters"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfrKentry"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKentry", "sys/bsd/net/pfvar.rs::PfrKentry"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentry"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfrKentryRoute"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryIf", "sys/bsd/net/pfvar.rs::PfrKentryRoute"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryIf"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfrKentryAll"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryAll"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfrKentryCost"
-native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt", "sys/bsd/net/pfvar.rs::PfrKentryCost"]
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKentryExt"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRulePtr"
-native = ["PfRuleRef", "sys/bsd/net/pfvar.rs::PfRulePtr"]
+native = ["PfRuleRef"]
 kind = "renamed"
 
 [[module.fn]]
@@ -17671,42 +17702,42 @@ reason = "the ioctl objects are split into a kernel object and its wire image (s
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfAddrWrap"
-native = ["PfAddrHandle", "sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire", "sys/bsd/net/pfvar.rs::PfAddrWrap"]
+native = ["PfAddrHandle", "sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRuleAddr"
-native = ["PfRuleHandles", "sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire", "sys/bsd/net/pfvar.rs::PfRuleAddr"]
+native = ["PfRuleHandles", "sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfPool"
-native = ["PfPool", "sys/lib/sysdefs/net/pfvar.rs::PfPoolWire", "sys/bsd/net/pfvar.rs::PfPool"]
+native = ["PfPool", "sys/lib/sysdefs/net/pfvar.rs::PfPoolWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfRule"
-native = ["PfRule", "sys/lib/sysdefs/net/pfvar.rs::PfRuleWire", "sys/bsd/net/pfvar.rs::PfRule"]
+native = ["PfRule", "sys/lib/sysdefs/net/pfvar.rs::PfRuleWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfSrcNode"
-native = ["PfSrcNode", "sys/lib/sysdefs/net/pfvar.rs::PfSrcNodeWire", "sys/bsd/net/pfvar.rs::PfSrcNode"]
+native = ["PfSrcNode", "sys/lib/sysdefs/net/pfvar.rs::PfSrcNodeWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfiKif"
-native = ["PfiKif", "sys/lib/sysdefs/net/pfvar.rs::PfiKifWire", "sys/bsd/net/pfvar.rs::PfiKif"]
+native = ["PfiKif", "sys/lib/sysdefs/net/pfvar.rs::PfiKifWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfStatus"
-native = ["PfStatus", "sys/lib/sysdefs/net/pfvar.rs::PfStatusWire", "sys/bsd/net/pfvar.rs::PfStatus"]
+native = ["PfStatus", "sys/lib/sysdefs/net/pfvar.rs::PfStatusWire"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfQueuespec"
-native = ["PfQueuespec", "sys/lib/sysdefs/net/pfvar.rs::PfQueuespecWire", "sys/bsd/net/pfvar.rs::PfQueuespec"]
+native = ["PfQueuespec", "sys/lib/sysdefs/net/pfvar.rs::PfQueuespecWire"]
 kind = "split"
 
 [[module.fn]]
@@ -17716,23 +17747,539 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfOsfpEntry"
-native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry", "sys/bsd/net/pfvar.rs::PfOsfpEntry"]
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsfpEntry"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfOsFingerprint"
-native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint", "sys/bsd/net/pfvar.rs::PfOsFingerprint"]
+native = ["sys/kernel/net/pf/pf_osfp.rs::PfOsFingerprint"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::pf_osfp_entry_eq"
-native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq", "sys/bsd/net/pfvar.rs::pf_osfp_entry_eq"]
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_entry_eq"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::pf_osfp_unpack"
-native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack", "sys/bsd/net/pfvar.rs::pf_osfp_unpack"]
+native = ["sys/kernel/net/pf/pf_osfp.rs::pf_osfp_unpack"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_pool_dyntype"
+native = ["sys/kernel/net/pf/pf_lb.rs::pf_map_addr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::zeroed"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::dyn_"
+native = ["sys/kernel/net/pf/pfvar.rs::PfAddrHandle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::set_dyn"
+native = ["sys/kernel/net/pf/pfvar.rs::PfAddrHandle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::tbl"
+native = ["sys/kernel/net/pf/pfvar.rs::PfAddrHandle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::set_tbl"
+native = ["sys/kernel/net/pf/pfvar.rs::PfAddrHandle"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::cnt"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire::cnt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::set_cnt"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire::set_cnt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAddrWrap::copy_scalars"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfAddrWrapWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::dpfprintf"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::dpfprintf"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_aeq"
+native = ["sys/kernel/net/pf/pd.rs::pf_aneq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_aneq"
+native = ["sys/kernel/net/pf/pd.rs::pf_aneq"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_azero"
+native = ["sys/kernel/net/pf/pf_table.rs::pf_azero"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleAddr::zeroed"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleAddr::copy_scalars"
+native = ["sys/lib/sysdefs/net/pfvar.rs::PfRuleAddrWire"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfThreshold::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfThresholdCell"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPool::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfPool::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPool::kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfPool", "sys/kernel/net/pf/pfvar.rs::PfPool::chosen_kif"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPool::set_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfPool", "sys/kernel/net/pf/pfvar.rs::PfPool::chosen_kif"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_osfp_pack"
+native = []
+kind = "dropped"
+reason = "only bsd's fingerprint tests called it: the kernel's tests build the packed value themselves"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::null"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::ptr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::set_ptr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::nr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::set_nr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRulePtr::word"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::set_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::rcv_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::set_rcv_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::anchor"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::set_anchor"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::overload_tbl"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::set_overload_tbl"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRule"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRule::timeout"
+native = ["sys/kernel/net/pf/rule.rs::pf_rule_timeout"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleItem::r"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleItem"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleItem::r_set"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRuleItem"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfSrcNode::kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfSrcNode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfSrcNode::set_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfSrcNode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfSnItem::sn"
+native = ["sys/kernel/net/pf/pfvar.rs::PfSnItem", "sys/kernel/net/pf/pfvar.rs::PfSnItem::new"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfSnItem::sn_set"
+native = ["sys/kernel/net/pf/pfvar.rs::PfSnItem", "sys/kernel/net/pf/pfvar.rs::PfSnItem::new"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfStateHost"
+native = []
+kind = "dropped"
+reason = "nothing used it: a state's host is the PfStateKey's address and port"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_state_counter_hton"
+native = ["sys/kernel/net/pf/export.rs::counter_hton"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_state_counter_from_pfsync"
+native = []
+kind = "dropped"
+reason = "nothing called it: pfsync's counters are read by the wire structure's own fields"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_state_counter_ntoh"
+native = []
+kind = "dropped"
+reason = "nothing called it: pf never reads a state's counters from the wire"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleset::active_ptr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRulesetQ", "sys/kernel/net/pf/pfvar.rs::PfRulesetRules"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfRuleset::inactive_ptr"
+native = ["sys/kernel/net/pf/pfvar.rs::PfRulesetQ", "sys/kernel/net/pf/pfvar.rs::PfRulesetRules"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfAnchor::default"
+native = ["sys/kernel/net/pf/pfvar.rs::PfAnchor::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::sa"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::sin"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::set_sin"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::sin6"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::set_sin6"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfsockaddrUnion::sa_family"
+native = ["sys/kernel/net/pf/pf_table.rs::PfrKey", "sys/kernel/net/pf/pf_table.rs::PfrKey::of"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_t"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_name"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_anchor"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_flags"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_cnt"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_refcnt"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_packets"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_bytes"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_match"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_nomatch"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfrKtable::pfrkt_tzero"
+native = ["sys/kernel/net/pf/pfvar.rs::PfrKtable", "sys/kernel/net/pf/pfvar.rs::PfrKtableRun"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfiKif::pfik_ifp"
+native = ["sys/kernel/net/pf/pfvar.rs::PfiKif"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfiKif::set_pfik_ifp"
+native = ["sys/kernel/net/pf/pfvar.rs::PfiKif"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfiKif::pfik_group"
+native = ["sys/kernel/net/pf/pfvar.rs::PfiKif"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfiKif::set_pfik_group"
+native = ["sys/kernel/net/pf/pfvar.rs::PfiKif"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::reason_set"
+native = ["sys/kernel/net/pf/pd.rs::reason_set"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfStatus::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfStatus::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfQueuespec::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfQueuespec::new", "sys/kernel/net/pf/pfvar.rs::PfQueuespec::set"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfQueuespec::set_kif"
+native = ["sys/kernel/net/pf/pfvar.rs::PfQueuespec::new", "sys/kernel/net/pf/pfvar.rs::PfQueuespec::set"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PriqOpts"
+native = []
+kind = "dropped"
+reason = "nothing uses it, in the C either (a structure left in pfvar.h)"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::HfscOpts"
+native = []
+kind = "dropped"
+reason = "nothing uses it, in the C either (a structure left in pfvar.h)"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfqOps"
+native = ["sys/kernel/net/pf/ioctl_queue.rs::Conditioner"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfDivert"
+native = ["sys/kernel/net/pf/divert.rs::PfDivert"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPktdelay"
+native = ["sys/kernel/net/pf/delay.rs::PfPktdelay"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pffrag_frent_hiwat"
+native = ["sys/kernel/net/pf/pf_norm.rs::pf_normalize_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pffrag_frag_hiwat"
+native = ["sys/kernel/net/pf/pf_norm.rs::pf_normalize_init"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolItem"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_pool_get"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_pool_put"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::get"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::get_mut"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::publish"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::put"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::Target"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::PfPoolNew::deref"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_pool_init"
+native = ["sys/kernel/net/pf/pfvar.rs::pf_pools_init", "sys/kernel/net/pf/ioctl_rule.rs::PfRuleNew"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_zeroed"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_read"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_bytes"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_write"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_copyin"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_copyout"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_copy_into"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_abi_clone"
+native = ["sys/kernel/net/pf/pf_ioctl.rs::arg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_cstr"
+native = ["sys/kernel/net/pf/pfvar.rs::cstr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar.rs::pf_strlcpy"
+native = ["sys/kernel/net/pf/pfvar.rs::PfName", "sys/kernel/net/pf/pf_ruleset.rs::cut"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/pf/pfvar_priv.rs"
@@ -17761,7 +18308,7 @@ reason = "a type: a function that must run without pf_lock takes no PfWrite; the
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_state_enter_read"
-native = ["pf_state_read", "sys/bsd/net/pfvar_priv.rs::pf_state_enter_read"]
+native = ["pf_state_read"]
 kind = "renamed"
 
 [[module.fn]]
@@ -17772,7 +18319,7 @@ reason = "StRead's drop is PF_STATE_EXIT_READ()"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::pf_state_enter_write"
-native = ["PfWrite::state_write", "sys/bsd/net/pfvar_priv.rs::pf_state_enter_write"]
+native = ["PfWrite::state_write"]
 kind = "renamed"
 
 [[module.fn]]
@@ -17801,7 +18348,7 @@ reason = "hal::mem::pool::ArcSlot<PfStateKey> (PfStateKey::sk_reverse): the CAS 
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfStateList"
-native = ["PF_STATE_LIST", "PF_STATE_LIST_RWL", "PF_STATE_LIST_MTX", "sys/bsd/net/pfvar_priv.rs::PfStateList"]
+native = ["PF_STATE_LIST", "PF_STATE_LIST_RWL", "PF_STATE_LIST_MTX"]
 kind = "split"
 
 [[module.fn]]
@@ -17834,6 +18381,136 @@ native = []
 kind = "dropped"
 reason = "as pf_statelim_leave"
 
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfSkReverse::new"
+native = ["sys/kernel/net/pf/state.rs::pf_state_key_link_reverse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfSkReverse::get"
+native = ["sys/kernel/net/pf/state.rs::pf_state_key_link_reverse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfSkReverse::set"
+native = ["sys/kernel/net/pf/state.rs::pf_state_key_link_reverse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfSkReverse::cas_null"
+native = ["sys/kernel/net/pf/state.rs::pf_state_key_link_reverse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfSkReverse::default"
+native = ["sys/kernel/net/pf/state.rs::pf_state_key_link_reverse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfStateKey::from_cmp"
+native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfStateKey::cmp_key"
+native = ["sys/kernel/net/pf/state.rs::PfStateKeyCmp"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_reversed_key"
+native = ["sys/kernel/net/pf/track.rs::pf_reversed_key"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfStateList::default"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_LIST"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfLoc::local"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfLoc::offset"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfLoc::is_none"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfPdesc::default"
+native = ["sys/kernel/net/pf/hdr.rs::pf_setup_pdesc", "sys/kernel/net/pf/pd.rs::PfPdesc"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfAnchorStackframe::new"
+native = ["sys/kernel/net/pf/rule_eval.rs::PfAnchorFrame::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfAnchorStackframe::default"
+native = ["sys/kernel/net/pf/rule_eval.rs::PfAnchorFrame::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PF_NEXT_RULE"
+native = ["sys/kernel/net/pf/rule_eval.rs::Step"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PF_NEXT_CHILD"
+native = ["sys/kernel/net/pf/rule_eval.rs::Step"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfTransType"
+native = ["sys/kernel/net/pf/ioctl_rule.rs::PfTransKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PF_TRANS_NONE"
+native = ["sys/kernel/net/pf/ioctl_rule.rs::PfTransKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PF_TRANS_GETRULE"
+native = ["sys/kernel/net/pf/ioctl_rule.rs::PfTransKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PF_TRANS_MAX"
+native = ["sys/kernel/net/pf/ioctl_rule.rs::PF_TRANS_MAX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfTrans"
+native = ["sys/kernel/net/pf/ioctl_rule.rs::PfTrans"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_frag_lock"
+native = ["sys/kernel/net/pf/pf_norm.rs::pf_frag_lock"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::pf_frag_unlock"
+native = ["sys/kernel/net/pf/pf_norm.rs::pf_frag_lock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfGlobal::Target"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PfWrite", "sys/kernel/net/pf/pfvar_priv.rs::StWrite"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfvar_priv.rs::PfGlobal::deref"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PfWrite", "sys/kernel/net/pf/pfvar_priv.rs::StWrite"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/net/pf/state.rs"
 crate = "kernel"
@@ -17843,7 +18520,7 @@ notes = "N8.5a: pf.c's index primitives for the kernel's pf, unwired until N8.7 
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_PURGE_CUR"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_PURGE", "sys/bsd/net/pf.rs::PF_PURGE_CUR"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_PURGE"]
 kind = "renamed"
 
 [[module.fn]]
@@ -17854,82 +18531,82 @@ reason = "the states a purge call collects (at most pf_purge_states_collect, 64)
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addr_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare", "sys/bsd/net/pf.rs::pf_addr_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_match_addr"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_match_addr", "sys/bsd/net/pf.rs::pf_match_addr"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_match_addr"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addrcpy"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_addrcpy", "sys/bsd/net/pf.rs::pf_addrcpy"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addrcpy"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_poolmask"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_poolmask", "sys/bsd/net/pf.rs::pf_poolmask"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_poolmask"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_addr_inc"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_inc", "sys/bsd/net/pf.rs::pf_addr_inc"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_addr_inc"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_src_compare"
-native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare", "sys/bsd/net/pf.rs::pf_src_compare"]
+native = ["sys/kernel/net/pf/pfvar.rs::pf_src_compare"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_compare_key"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_key", "sys/bsd/net/pf.rs::pf_state_compare_key"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_key"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_compare_id"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_id", "sys/bsd/net/pf.rs::pf_state_compare_id"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_state_compare_id"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_statelim_id_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_id_cmp", "sys/bsd/net/pf.rs::pf_statelim_id_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_id_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_statelim_nm_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_nm_cmp", "sys/bsd/net/pf.rs::pf_statelim_nm_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_statelim_nm_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_sourcelim_id_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_id_cmp", "sys/bsd/net/pf.rs::pf_sourcelim_id_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_id_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_sourcelim_nm_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_nm_cmp", "sys/bsd/net/pf.rs::pf_sourcelim_nm_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_sourcelim_nm_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_source_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_cmp", "sys/bsd/net/pf.rs::pf_source_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_source_ioc_cmp"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_ioc_cmp", "sys/bsd/net/pf.rs::pf_source_ioc_cmp"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_source_ioc_cmp"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_host"
-native = ["PfHost", "sys/bsd/net/pf.rs::pf_print_host"]
+native = ["PfHost"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_state_parts"
-native = ["PfStateParts", "sys/bsd/net/pf.rs::pf_print_state_parts"]
+native = ["PfStateParts"]
 kind = "renamed"
 
 [[module.fn]]
@@ -17955,6 +18632,336 @@ lz = "sys/net/pf.rs::pf_state_key_unref"
 native = []
 kind = "dropped"
 reason = "PfStateKeyRef's drop (PoolArc): the last handle frees the key; its KASSERTs (no reverse, no inpcb, removed) hold by construction: unlink_reverse and unlink_inpcb run in pf_state_key_detach before the tree's parked handle is dropped"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATETBL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATETBL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_QUEUES"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUES_ACTIVE", "sys/kernel/net/pf/pfvar.rs::PF_QUEUES_INACTIVE"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_QUEUES_ACTIVE"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUES_ACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_QUEUES_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUES_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_queues_active"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUES_ACTIVE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_queues_inactive"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUES_INACTIVE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATUS"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_STATUS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATUS_FCOUNTERS"
+native = ["sys/kernel/net/pf/pfvar.rs::PfStatus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_INP_MTX"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_INP"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SRC_TREE_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_SRC_TREE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_RULE_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_RULE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_QUEUE_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_QUEUE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATE_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATE_KEY_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_KEY_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATE_ITEM_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_ITEM_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_RULE_ITEM_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_RULE_ITEM_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SN_ITEM_PL"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_SN_ITEM_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCE_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCE_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATE_LINK_PL"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_LINK_PL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_POOL_LIMITS"
+native = ["sys/kernel/net/pf/pfvar.rs::PF_POOL_LIMITS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_debug"
+native = ["sys/kernel/net/pf/pf_ruleset.rs::dpfprintf"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_inc"
+native = ["sys/kernel/net/pf/rule_eval.rs::bump"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_ID_TREE_ACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_ID_TREE_ACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_LIST_ACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_LIST_ACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_ID_TREE_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_ID_TREE_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_NM_TREE_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_NM_TREE_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATELIM_LIST_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATELIM_LIST_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_ID_TREE_ACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_ID_TREE_ACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_LIST_ACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_LIST_ACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_ID_TREE_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_ID_TREE_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_NM_TREE_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_NM_TREE_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCELIM_LIST_INACTIVE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCELIM_LIST_INACTIVE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_SOURCE_GC"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_SOURCE_GC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TREE_SRC_TRACKING"
+native = ["sys/kernel/net/pf/pfvar.rs::TREE_SRC_TRACKING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TREE_ID"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::TREE_ID"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PF_STATE_LIST"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PF_STATE_LIST"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::opt_eq"
+native = ["sys/kernel/net/pf/rule.rs::handle_neq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::kif_name"
+native = ["sys/kernel/net/pf/state.rs::PfIfName"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_print_state_parts_key"
+native = ["sys/kernel/net/pf/state.rs::PfStateParts"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::ptr_ip"
+native = ["sys/kernel/net/pf/translate.rs::pf_translate_a"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::ptr_ip6"
+native = ["sys/kernel/net/pf/translate.rs::pf_translate_a"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::tcp_mssdflt"
+native = ["sys/kernel/netinet/tcp_subr.rs::TCP_MSSDFLT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_peers"
+native = ["sys/kernel/net/pf/track.rs::Peers"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_tcp_update_timeout"
+native = ["sys/kernel/net/pf/track.rs::tcp_expiry"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_state_nk"
+native = ["sys/kernel/net/pf/track.rs::far_key"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_copyback_hdr"
+native = ["sys/kernel/net/pf/track.rs::write_back"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TH_SEQ_OFF"
+native = ["sys/kernel/net/pf/track.rs::TH_SEQ"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TH_ACK_OFF"
+native = ["sys/kernel/net/pf/track.rs::TH_ACKNO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TH_SPORT_OFF"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::TH_DPORT_OFF"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::UH_SUM_OFF"
+native = ["sys/kernel/net/pf/track_icmp.rs::UH_SUM"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::ICMP_ID_OFF"
+native = ["sys/kernel/net/pf/pd.rs::HDR_ICMP_ID"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_hdr_loc"
+native = ["sys/kernel/net/pf/pd.rs::PfLoc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_mbuf_statekey"
+native = ["sys/kernel/net/mbuf.rs::PkthdrPf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::pf_mbuf_inp"
+native = ["sys/kernel/net/mbuf.rs::PkthdrPf"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::inpcb_pf_sk"
+native = ["sys/kernel/net/pf/link.rs::PfInpLink::slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::inpcb_set_pf_sk"
+native = ["sys/kernel/net/pf/link.rs::PfInpLink::slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::should_yield"
+native = ["sys/kernel/sched/mod.rs::should_yield"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfStatelim::key"
+native = ["sys/kernel/net/pf/limiter.rs::pf_statelim_find"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfSourcelim::key"
+native = ["sys/kernel/net/pf/limiter.rs::pf_sourcelim_find"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfSource::zeroed"
+native = ["sys/kernel/net/pf/limiter.rs::PfSourceKey"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfState::key"
+native = ["sys/kernel/net/pf/state.rs::pf_find_state_byid"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfSrcNode::zeroed"
+native = ["sys/kernel/net/pf/pfvar.rs::PfSrcNodeKey"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf.rs::PfPoolLimit::new"
+native = ["sys/kernel/net/pf/pfvar.rs::PfPoolLimit::new"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/net/pf/tag.rs"
@@ -17987,7 +18994,7 @@ notes = "N8.5e run 1 (unwired until N8.7): struct pf_pdesc with its pointers as 
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::loc_ptr"
-native = ["PfPdesc::at", "PfPdesc::at_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::loc_ptr"]
+native = ["PfPdesc::at", "PfPdesc::at_mut"]
 kind = "split"
 
 [[module.fn]]
@@ -18004,7 +19011,7 @@ reason = "ld_addr reads the bytes of the descriptor's family, which every caller
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::hdr_bytes"
-native = ["PfPdescHdr::bytes_mut", "sys/bsd/net/pfvar_priv.rs::PfPdesc::hdr_bytes"]
+native = ["PfPdescHdr::bytes_mut"]
 kind = "renamed"
 
 [[module.fn]]
@@ -18021,52 +19028,52 @@ reason = "PfPdesc's Default is the C's memset"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::tcp_mut"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::tcp_mut"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::udp"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::udp_mut"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::udp_mut"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp_mut"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp_mut"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::icmp6_mut"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::icmp6_mut"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::mld"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::mld"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfPdesc::nd_ns"
-native = ["PfPdescHdr", "sys/bsd/net/pfvar_priv.rs::PfPdesc::nd_ns"]
+native = ["PfPdescHdr"]
 kind = "merged"
 
 [[module]]
@@ -18078,12 +19085,12 @@ notes = "N8.5e run 1 (unwired until N8.7): the one's complement fixups and the p
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_cksum_fixup_pd"
-native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_pd"]
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_cksum_fixup_a_pd"
-native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum", "sys/bsd/net/pf.rs::pf_cksum_fixup_a_pd"]
+native = ["sys/kernel/net/pf/pd.rs::PfPdesc::with_pcksum"]
 kind = "merged"
 
 [[module.fn]]
@@ -18108,7 +19115,7 @@ notes = "N8.5e run 1 (unwired until N8.7): the default rule an item of the pfrul
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_print_flags"
-native = ["PfTcpFlags", "sys/bsd/net/pf.rs::pf_print_flags"]
+native = ["PfTcpFlags"]
 kind = "renamed"
 
 [[module]]
@@ -18120,22 +19127,22 @@ notes = "N8.5e run 2 (unwired until N8.7): what a removed state gives back to le
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_get_transaddr_af"
-native = ["sys/kernel/net/pf/pf_lb.rs::pf_get_transaddr_af", "sys/kernel/net/pf/pf_lb.rs::af_far", "sys/kernel/net/pf/pf_lb.rs::other_echo", "sys/bsd/net/pf_lb.rs::pf_get_transaddr_af"]
+native = ["sys/kernel/net/pf/pf_lb.rs::pf_get_transaddr_af", "sys/kernel/net/pf/pf_lb.rs::af_far", "sys/kernel/net/pf/pf_lb.rs::other_echo"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_pool_weighted"
-native = ["sys/kernel/net/pf/pf_lb.rs::weighted", "sys/bsd/net/pf_lb.rs::pf_pool_weighted"]
+native = ["sys/kernel/net/pf/pf_lb.rs::weighted"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pf_pool_table"
-native = ["sys/kernel/net/pf/pf_lb.rs::source", "sys/bsd/net/pf_lb.rs::pf_pool_table"]
+native = ["sys/kernel/net/pf/pf_lb.rs::source"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_lb.rs::pool_get_ok"
-native = ["sys/kernel/net/pf/pf_lb.rs::table_next", "sys/bsd/net/pf_lb.rs::pool_get_ok"]
+native = ["sys/kernel/net/pf/pf_lb.rs::table_next"]
 kind = "renamed"
 
 [[module]]
@@ -18161,7 +19168,7 @@ notes = "N8.5g2 run 4 (unwired until N8.7): where a divert-to or divert-reply ru
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_get_divert"
-native = ["pf_set_divert", "sys/bsd/net/pf.rs::pf_get_divert"]
+native = ["pf_set_divert"]
 kind = "renamed"
 
 [[module]]
@@ -18187,57 +19194,57 @@ notes = "N8.5h run 1 (unwired until N8.7): the state and source limiters of a pf
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_statelim_rb_find"
-native = ["sys/kernel/net/pf/limiter.rs::pf_statelim_find", "sys/bsd/net/pf_ioctl.rs::pf_statelim_rb_find"]
+native = ["sys/kernel/net/pf/limiter.rs::pf_statelim_find"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_statelim_rb_nfind"
-native = ["pf_statelim_get", "sys/bsd/net/pf_ioctl.rs::pf_statelim_rb_nfind"]
+native = ["pf_statelim_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_sourcelim_rb_find"
-native = ["sys/kernel/net/pf/limiter.rs::pf_sourcelim_find", "sys/bsd/net/pf_ioctl.rs::pf_sourcelim_rb_find"]
+native = ["sys/kernel/net/pf/limiter.rs::pf_sourcelim_find"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_sourcelim_rb_nfind"
-native = ["pf_sourcelim_get", "sys/bsd/net/pf_ioctl.rs::pf_sourcelim_rb_nfind"]
+native = ["pf_sourcelim_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_source_rb_find"
-native = ["pf_source_get", "sys/bsd/net/pf_ioctl.rs::pf_source_rb_find"]
+native = ["pf_source_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_source_rb_nfind"
-native = ["pf_source_get", "sys/bsd/net/pf_ioctl.rs::pf_source_rb_nfind"]
+native = ["pf_source_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PfStatelimRbOp"
-native = ["pf_statelim_get", "sys/bsd/net/pf_ioctl.rs::PfStatelimRbOp"]
+native = ["pf_statelim_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PfSourcelimRbOp"
-native = ["pf_sourcelim_get", "sys/bsd/net/pf_ioctl.rs::PfSourcelimRbOp"]
+native = ["pf_sourcelim_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PfSourceRbOp"
-native = ["pf_source_get", "sys/bsd/net/pf_ioctl.rs::PfSourceRbOp"]
+native = ["pf_source_get"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_STATELIM_COMMIT_L"
-native = ["pf_statelim_commit", "sys/bsd/net/pf_ioctl.rs::PF_STATELIM_COMMIT_L"]
+native = ["pf_statelim_commit"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_SOURCELIM_COMMIT_L"
-native = ["pf_sourcelim_commit", "sys/bsd/net/pf_ioctl.rs::PF_SOURCELIM_COMMIT_L"]
+native = ["pf_sourcelim_commit"]
 kind = "merged"
 
 [[module]]
@@ -18249,7 +19256,7 @@ notes = "N8.5h run 1 (unwired until N8.7): pf's queues attached to the interface
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_queue_manager"
-native = ["sys/kernel/net/hfsc.rs::flow_queue", "sys/bsd/net/pf_ioctl.rs::pf_queue_manager"]
+native = ["sys/kernel/net/hfsc.rs::flow_queue"]
 kind = "merged"
 
 [[module]]
@@ -18261,42 +19268,42 @@ notes = "N8.5h run 4 (unwired until N8.7): /dev/pf's arms of states, DIOCNATLOOK
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_states_clr"
-native = ["states_clear", "sys/bsd/net/pf_ioctl.rs::pf_states_clr"]
+native = ["states_clear"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_states_get"
-native = ["states_get", "sys/bsd/net/pf_ioctl.rs::pf_states_get"]
+native = ["states_get"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::kif_name_bytes"
-native = ["is_on", "sys/bsd/net/pf_ioctl.rs::kif_name_bytes"]
+native = ["is_on"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_killstates"
-native = ["states_kill", "kill_by_id", "kill_connection", "kill_matching", "sys/bsd/net/pf_ioctl.rs::pfioctl_killstates"]
+native = ["states_kill", "kill_by_id", "kill_connection", "kill_matching"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_natlook"
-native = ["natlook", "sys/bsd/net/pf_ioctl.rs::pfioctl_natlook"]
+native = ["natlook"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_table"
-native = ["table_ioctl", "table_esize", "sys/bsd/net/pf_ioctl.rs::pfioctl_table"]
+native = ["table_ioctl", "table_esize"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_getsrcnodes"
-native = ["src_nodes_get", "src_node_image", "sys/bsd/net/pf_ioctl.rs::pfioctl_getsrcnodes"]
+native = ["src_nodes_get", "src_node_image"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_igetifaces"
-native = ["ifaces_get", "sys/bsd/net/pf_ioctl.rs::pfioctl_igetifaces"]
+native = ["ifaces_get"]
 kind = "renamed"
 
 [[module]]
@@ -18308,113 +19315,140 @@ notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two 
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfopen"
-native = ["PfDev::open", "sys/bsd/net/pf_ioctl.rs::pfopen"]
+native = ["PfDev::open"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfclose"
-native = ["PfDev::close", "sys/kernel/net/pf/ioctl_rule.rs::pf_close_trans", "sys/bsd/net/pf_ioctl.rs::pfclose"]
+native = ["PfDev::close", "sys/kernel/net/pf/ioctl_rule.rs::pf_close_trans"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl"
-native = ["PfDev::ioctl", "pf_ioctl_permitted", "sys/bsd/net/pf_ioctl.rs::pfioctl"]
+native = ["PfDev::ioctl", "pf_ioctl_permitted"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioc_table_flags"
-native = ["PfPass::lets", "sys/bsd/net/pf_ioctl.rs::pfioc_table_flags"]
+native = ["PfPass::lets"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioc_rule_action"
-native = ["PfPass::lets", "sys/bsd/net/pf_ioctl.rs::pfioc_rule_action"]
+native = ["PfPass::lets"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PfTransSet::clear"
-native = ["PfTransSet::reset", "sys/bsd/net/pf_ioctl.rs::PfTransSet::clear"]
+native = ["PfTransSet::reset"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TRANS_SET"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TRANS_SET"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_DEFAULT_RULE_NEW"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_DEFAULT_RULE_NEW"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TSET_STATUSIF"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_STATUSIF"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TSET_DEBUG"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_DEBUG"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TSET_HOSTID"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_HOSTID"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TSET_REASS"
-native = ["PfTransSet", "sys/bsd/net/pf_ioctl.rs::PF_TSET_REASS"]
+native = ["PfTransSet"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_default_rule_copy"
-native = ["PfTransSet::reset", "sys/bsd/net/pf_ioctl.rs::pf_default_rule_copy"]
+native = ["PfTransSet::reset"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_trans_set_commit"
-native = ["PfTransSet::commit", "sys/bsd/net/pf_ioctl.rs::pf_trans_set_commit"]
+native = ["PfTransSet::commit"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_name_too_long"
-native = ["named", "sys/bsd/net/pf_ioctl.rs::pf_name_too_long"]
+native = ["named"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pod_box"
-native = ["TransElem::new", "sys/bsd/net/pf_ioctl.rs::pod_box"]
+native = ["TransElem::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pod_copyin"
-native = ["TransElem::fetch", "sys/bsd/net/pf_ioctl.rs::pod_copyin"]
+native = ["TransElem::fetch"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pod_copyout"
-native = ["trans_begin", "sys/bsd/net/pf_ioctl.rs::pod_copyout"]
+native = ["trans_begin"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioc_trans_e_in"
-native = ["TransElem::fetch", "sys/bsd/net/pf_ioctl.rs::pfioc_trans_e_in"]
+native = ["TransElem::fetch"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_xbegin"
-native = ["trans_begin", "TransElem::begin", "sys/bsd/net/pf_ioctl.rs::pfioctl_xbegin"]
+native = ["trans_begin", "TransElem::begin"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_xrollback"
-native = ["trans_rollback", "TransElem::rollback", "sys/bsd/net/pf_ioctl.rs::pfioctl_xrollback"]
+native = ["trans_rollback", "TransElem::rollback"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfioctl_xcommit"
-native = ["trans_commit", "TransElem::check", "TransElem::commit", "sys/bsd/net/pf_ioctl.rs::pfioctl_xcommit"]
+native = ["trans_commit", "TransElem::check", "TransElem::commit"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::NPF"
+native = []
+kind = "dropped"
+reason = "the count of the device's row in bsd's cdevsw: /dev/pf is a native device (sys/bsd/sys/specdev.rs, PF_ROW)"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::CACHELINESIZE"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::CACHELINESIZE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_LOCK"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::pf_lock"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::PF_STATE_LOCK"
+native = ["sys/kernel/net/pf/pfvar_priv.rs::StWrite"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::_"
+native = []
+kind = "dropped"
+reason = "the check that a queue's name and a tag's have one size is the type: tag.rs's functions take &[u8; PF_TAG_NAME_SIZE] for both"
 
 [[module]]
 rust = "sys/kernel/net/pf/ioctl_rule.rs"
@@ -18425,67 +19459,67 @@ notes = "N8.5h run 2 (unwired until N8.7): a rule of userland on its way in (PfR
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_rule_free"
-native = ["PfRuleNew", "sys/bsd/net/pf_ioctl.rs::pf_rule_free"]
+native = ["PfRuleNew"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_open_trans"
-native = ["PfIoctl::open_trans", "sys/bsd/net/pf_ioctl.rs::pf_open_trans"]
+native = ["PfIoctl::open_trans"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_init_tgetrule"
-native = ["PfIoctl::open_trans", "PfRuleWalk::new", "sys/bsd/net/pf_ioctl.rs::pf_init_tgetrule"]
+native = ["PfIoctl::open_trans", "PfRuleWalk::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_find_trans"
-native = ["PfIoctl::find_trans", "sys/bsd/net/pf_ioctl.rs::pf_find_trans"]
+native = ["PfIoctl::find_trans"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_rollback_trans"
-native = ["PfIoctl::rollback_trans", "sys/bsd/net/pf_ioctl.rs::pf_rollback_trans"]
+native = ["PfIoctl::rollback_trans"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_free_trans"
-native = ["PfTransList::take", "PfIoctl::rollback_trans", "sys/bsd/net/pf_ioctl.rs::pf_free_trans"]
+native = ["PfTransList::take", "PfIoctl::rollback_trans"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_cleanup_tgetrule"
-native = ["PfTransKind", "sys/bsd/net/pf_ioctl.rs::pf_cleanup_tgetrule"]
+native = ["PfTransKind"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pf_unit2idx"
-native = ["PfIoctl::count", "sys/bsd/net/pf_ioctl.rs::pf_unit2idx"]
+native = ["PfIoctl::count"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PFIOCTL_RW"
-native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PFIOCTL_RW"]
+native = ["PF_IOCTL"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_IOCTL_TRANS"
-native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PF_IOCTL_TRANS"]
+native = ["PF_IOCTL"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_TCOUNT"
-native = ["PF_IOCTL", "sys/bsd/net/pf_ioctl.rs::PF_TCOUNT"]
+native = ["PF_IOCTL"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_ORDER_NET"
-native = ["pf_rule_copyin", "sys/bsd/net/pf_ioctl.rs::PF_ORDER_NET"]
+native = ["pf_rule_copyin"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::PF_ORDER_HOST"
-native = ["pf_rule_copyin", "sys/bsd/net/pf_ioctl.rs::PF_ORDER_HOST"]
+native = ["pf_rule_copyin"]
 kind = "merged"
 
 [[module]]
@@ -18511,7 +19545,7 @@ notes = "N8.5e run 1 (unwired until N8.7): the rate thresholds, their decay one 
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_state_rm_src_node"
-native = ["sys/kernel/net/pf/pfvar_priv.rs::PfState::rm_src_node", "sys/bsd/net/pf.rs::pf_state_rm_src_node"]
+native = ["sys/kernel/net/pf/pfvar_priv.rs::PfState::rm_src_node"]
 kind = "renamed"
 
 [[module]]
@@ -18530,7 +19564,7 @@ notes = "N8.5f (unwired until N8.7): the packets in reassembly in hal's pinned c
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PfFragment::node"
-native = ["PfFragment", "sys/bsd/net/pf_norm.rs::PfFragment::node"]
+native = ["PfFragment"]
 kind = "merged"
 
 [[module.fn]]
@@ -18547,17 +19581,17 @@ reason = "a datagram is made whole, with its node, id and time (PfFragment::new)
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::fragments_dec"
-native = ["pf_free_frent", "sys/bsd/net/pf_norm.rs::fragments_dec"]
+native = ["pf_free_frent"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::fe_end"
-native = ["PfFrent::end", "sys/bsd/net/pf_norm.rs::fe_end"]
+native = ["PfFrent::end"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::pf_fillup_fragment"
-native = ["pf_fillup_fragment", "pf_queue_fragment", "pf_new_fragment", "pf_trim_fragment", "sys/bsd/net/pf_norm.rs::pf_fillup_fragment"]
+native = ["pf_fillup_fragment", "pf_queue_fragment", "pf_new_fragment", "pf_trim_fragment"]
 kind = "split"
 
 [[module.fn]]
@@ -18574,7 +19608,7 @@ reason = "the descriptor owns its packet (PfPdesc::m); one with none is refused,
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::PF_STATE_SCRUB_PL"
-native = ["sys/kernel/net/pf/pfvar.rs::PF_STATE_SCRUB_PL", "sys/bsd/net/pf_norm.rs::PF_STATE_SCRUB_PL"]
+native = ["sys/kernel/net/pf/pfvar.rs::PF_STATE_SCRUB_PL"]
 kind = "moved"
 
 [[module.fn]]
@@ -18591,63 +19625,69 @@ reason = "a peer's scrub record is its state's box (PfStatePeer::scrub): it goes
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TH_OFF_OFF"
-native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_OFF_OFF"]
+native = ["pf_normalize_tcp"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TH_FLAGS_OFF"
-native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_FLAGS_OFF"]
+native = ["pf_normalize_tcp"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TH_URP_OFF"
-native = ["pf_normalize_tcp", "sys/bsd/net/pf_norm.rs::TH_URP_OFF"]
+native = ["pf_normalize_tcp"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::copyback_tcphdr"
-native = ["tcp_copyback", "sys/bsd/net/pf_norm.rs::copyback_tcphdr"]
+native = ["tcp_copyback"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::pull_tcpopts"
-native = ["tcp_opts", "sys/bsd/net/pf_norm.rs::pull_tcpopts"]
+native = ["tcp_opts"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::scrub_flags"
-native = ["with_flags", "sys/bsd/net/pf_norm.rs::scrub_flags"]
+native = ["with_flags"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::pf_normalize_tcp_stateful"
-native = ["pf_normalize_tcp_stateful", "tcp_stateful", "keep_ttl", "modulate_timestamps", "idle_out_of_paws", "check_paws", "check_missing", "note_data_timestamps", "update_paws", "sys/bsd/net/pf_norm.rs::pf_normalize_tcp_stateful"]
+native = ["pf_normalize_tcp_stateful", "tcp_stateful", "keep_ttl", "modulate_timestamps", "idle_out_of_paws", "check_paws", "check_missing", "note_data_timestamps", "update_paws"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TS_MAX_IDLE"
-native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_IDLE"]
+native = ["idle_out_of_paws"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TS_MAX_CONN"
-native = ["idle_out_of_paws", "sys/bsd/net/pf_norm.rs::TS_MAX_CONN"]
+native = ["idle_out_of_paws"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TS_MAXFREQ"
-native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MAXFREQ"]
+native = ["check_paws"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::TS_MICROSECS"
-native = ["check_paws", "sys/bsd/net/pf_norm.rs::TS_MICROSECS"]
+native = ["check_paws"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_norm.rs::pf_scrub"
-native = ["pf_scrub", "scrub_ip", "sys/bsd/net/pf_norm.rs::pf_scrub"]
+native = ["pf_scrub", "scrub_ip"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_norm.rs::_"
+native = []
+kind = "dropped"
+reason = "compile-time checks of layouts: the kernel's pf_norm.rs has its own over its types"
 
 [[module]]
 rust = "sys/kernel/net/pf/rule_aux.rs"
@@ -18658,12 +19698,12 @@ notes = "N8.5g1 run 1 (unwired until N8.7): the options of a TCP segment pulled 
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PfTcpSecret"
-native = ["PfTcpIss", "sys/bsd/net/pf.rs::PfTcpSecret"]
+native = ["PfTcpIss"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PF_TCP_SECRET"
-native = ["PF_TCP_ISS", "sys/bsd/net/pf.rs::PF_TCP_SECRET"]
+native = ["PF_TCP_ISS"]
 kind = "renamed"
 
 [[module]]
@@ -18675,52 +19715,52 @@ notes = "N8.5g1 run 3 (unwired until N8.7): the walk over the rules as a value t
 
 [[module.fn]]
 lz = "sys/net/pfvar_priv.rs::PfAnchorStackframe"
-native = ["PfAnchorFrame", "sys/bsd/net/pfvar_priv.rs::PfAnchorStackframe"]
+native = ["PfAnchorFrame"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::PfTestStatus"
-native = ["PfTestRv", "sys/bsd/net/pf.rs::PfTestStatus"]
+native = ["PfTestRv"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_push"
-native = ["PfAnchorStack::push", "sys/bsd/net/pf.rs::pf_anchor_stack_push"]
+native = ["PfAnchorStack::push"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_pop"
-native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_pop"]
+native = ["PfAnchorStack::pop"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_init"
-native = ["PfWalk::new", "PfWalk::end", "sys/bsd/net/pf.rs::pf_anchor_stack_init"]
+native = ["PfWalk::new", "PfWalk::end"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_is_full"
-native = ["PfAnchorStack::push", "sys/bsd/net/pf.rs::pf_anchor_stack_is_full"]
+native = ["PfAnchorStack::push"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_is_empty"
-native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_is_empty"]
+native = ["PfAnchorStack::pop"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::pf_anchor_stack_top"
-native = ["PfAnchorStack::pop", "sys/bsd/net/pf.rs::pf_anchor_stack_top"]
+native = ["PfAnchorStack::pop"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::bound_iface"
-native = ["new_state", "sys/bsd/net/pf.rs::bound_iface"]
+native = ["new_state"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf.rs::state_inc_counters"
-native = ["fill_state", "sys/bsd/net/pf.rs::state_inc_counters"]
+native = ["fill_state"]
 kind = "merged"
 
 [[module]]
@@ -18753,27 +19793,27 @@ notes = "N8.5g2 run 1 (unwired until N8.7): pf's SYN cookies: the two secrets At
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_oddeven"
-native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_oddeven"]
+native = ["PfSyncookie::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_sack_ok"
-native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_sack_ok"]
+native = ["PfSyncookie::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_wscale_idx"
-native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_wscale_idx"]
+native = ["PfSyncookie::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PfSyncookie::set_mss_idx"
-native = ["PfSyncookie::new", "sys/bsd/net/pf_syncookies.rs::PfSyncookie::set_mss_idx"]
+native = ["PfSyncookie::new"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_syncookies.rs::PF_SYNCOOKIE_SECRET_SIZE"
-native = ["pf_syncookie_newkey", "sys/bsd/net/pf_syncookies.rs::PF_SYNCOOKIE_SECRET_SIZE"]
+native = ["pf_syncookie_newkey"]
 kind = "merged"
 
 [[module]]
@@ -25938,14 +26978,6 @@ rust = "sys/bsd/benches/legacy_sched.rs"
 reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setrunqueue, remrunqueue, a sleep_setup and unsleep trip) over the host machine double and the kernel crate's doubles, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
-rust = "sys/bsd/benches/legacy_pf.rs"
-reason = "decision 43, D-13, N6.7b1: the host microbenchmark of pf's table lookup (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s) over bsd's pool(9) and malloc(9) on host memory (setup_real_memory's bring-up) and the kernel crate's doubles, run before and after pf's tables moved onto the kernel's radix tree; N8.5b: pfr_update_stats of a packet to that address, the entry's counter block installed (pf.table.stats), the before of the kernel's benches/pf.rs; decision 43, U16, N8.0c: pf_test's state hit inbound and outbound among 1,000 states (pf.test.state-hit.in, pf.test.state-hit.out), the state purge's scan of 1,000 live states (pf.purge.scan-1k) and pf_test's rule walk past 32 rules (pf.test.rules-32), N8's before; N8.5g1: pf_test_rule of a TCP SYN past 32 rules, the same in four anchors, on an interface group and with keep state (pf.rule.*), the before of the kernel's benches/pf.rs; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
-
-[[extra]]
-rust = "sys/bsd/benches/legacy_ifq.rs"
-reason = "decision 43, N8.5d: the host microbenchmarks of pf's send queue conditioners (ifq.hfsc.enq.deq: a packet through HFSC's root queue and two leaves; ifq.hfsc.fq.enq.deq: the leaf with a flow queue; ifq.fqcodel.enq.deq: FQ-CoDel alone) over bsd's hfsc.rs and fq_codel.rs on host memory and the kernel crate's doubles, the before of the kernel's rows of the same names; a harness = false bench target of bsd, never a kernel image; deleted with the two files at N8.7; no OpenBSD or LZ source"
-
-[[extra]]
 rust = "sys/bsd/benches/legacy_ipsec.rs"
 reason = "decision 43, U16, N8.0c: the host microbenchmarks of ESP and crypto(9)'s requests (esp.out: esp_output of a 1,400-byte packet with AES-256-GCM to the software driver's completion; esp.in: the matching esp_input; crypto.getreq-2: crypto_getreq(2) and crypto_freereq) over bsd's IPsec, crypto(9) and swcr on host memory and the kernel crate's doubles, with an interface of the file's own (a NetDriver that captures the packets), N8's before; a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
@@ -25966,7 +26998,7 @@ reason = "decision 43 with U10, N6.0: host microbenchmarks of the network stack'
 [[extra]]
 rust = "sys/kernel/benches/pf.rs"
 crate = "kernel"
-reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape, unwired until N8.7 (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), N8.5g1: the rules against a TCP SYN, 32 that do not match, the same in four anchors, one on an interface group and one that keeps state (pf.rule.walk-32, pf.rule.walk-32.anchors, pf.rule.walk-group, pf.rule.create-state); the op names of sys/bsd/benches/legacy_pf.rs, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N8.5b: host microbenchmarks of pf's tables on the kernel's shape (pf.table.match: pfr_match_addr of an address inside one of a table's 1,000 /24s; pf.table.stats: pfr_update_stats of a packet to it, the entry's counter block installed), N8.5g1: the rules against a TCP SYN, 32 that do not match, the same in four anchors, one on an interface group and one that keeps state (pf.rule.walk-32, pf.rule.walk-32.anchors, pf.rule.walk-group, pf.rule.create-state); the op names and the world of the bench of bsd's pf, sys/bsd/benches/legacy_pf.rs, the \"before\", which went with it at N8.7 and is measured at 30409e148, over the doubles and a recycling pool(9) and malloc(9) (feature doubles), a harness = false bench target, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/bio.rs"

@@ -154,9 +154,8 @@ mod tests {
     use crate::sys::protosw::PR_FASTHZ;
     use crate::sys::socket::AF_INET;
 
-    use crate::net::if_::tests::test_packet;
+    use crate::net::if_::tests::{ifq_dequeue, test_packet};
     use crate::net::if_ethersubr::ether_ioctl;
-    use crate::net::ifq::ifq_dequeue;
     use crate::netinet::if_ether::arpcom_of;
     use crate::netinet::in_::{in_addmulti, in_delmulti};
     use crate::netinet::ip_input::tests::{ADDR, bytes, configure, setup, test_ether};

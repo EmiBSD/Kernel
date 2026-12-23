@@ -402,12 +402,6 @@ pub fn if_attachhead(ifp: &'static Ifnet) {
     kernel::net::if_::if_attachhead(ifp);
 }
 
-/// `if_attach_ifq(ifp, newops, args)`: the first send queue's conditioner switched to one
-/// of pf's (`ifq_priq_ops` is `ifq_attach_priq`).
-pub fn if_attach_ifq(ifp: &Ifnet, newops: &'static IfqOps, args: *mut c_void) {
-    crate::net::ifq::ifq_attach(ifp.if_snd(), newops, args);
-}
-
 /// `if_start(ifp)`: the start routine of a driver without `IFXF_MPSAFE`.
 pub fn if_start(ifp: &'static Ifnet) {
     kernel::net::if_::if_start(ifp);
@@ -611,7 +605,7 @@ pub fn niq_enqueue(niq: &Niqueue, m: &'static Mbuf) -> bool {
 }
 
 pub use crate::net::if_var::{IfClone, Ifaddr, IfaddrRef, Ifnet, Netstack};
-pub use crate::net::ifq::{IfqOps, Ifqueue, ifq_is_oactive};
+pub use kernel::net::ifq::{Ifqueue, ifq_is_oactive};
 
 // net/if.c, kept (LZ's shape until its slice).
 /// `if_output_ml`: sends a list of packets through `if_output`; on the first error the rest
@@ -893,6 +887,11 @@ pub(crate) mod tests {
     use crate::kern::uipc_mbuf::m_gethdr;
     use crate::sys::mbuf::{M_DONTWAIT, MT_DATA};
 
+    /// The next packet of a send queue, taken off it, as `bsd`'s tests read one.
+    pub(crate) fn ifq_dequeue(ifq: &Ifqueue) -> Option<&'static Mbuf> {
+        kernel::net::ifq::ifq_dequeue(ifq).map(crate::sys::mbuf::park)
+    }
+
     /// Real memory, `mbinit`, a fresh index map (`ifinit`), and no interfaces, groups or pf kifs:
     /// everything from earlier tests lives in their own (leaked) memory, so nothing may be grown
     /// from it.
@@ -902,10 +901,8 @@ pub(crate) mod tests {
         // A fresh index map, no interfaces or groups from earlier tests (the kernel's), nor pf
         // kifs (pfi_attach_ifgroup).
         kernel::net::if_::if_test_reset();
-        crate::net::pf_if::pfi_test_reset();
-        // Nor pf's states and source nodes, which name those kifs.
-        crate::net::pf::pf_state_test_reset();
-        // Nor the names of its tags and queues (the kernel's tables, both copies' since N8.7).
+        kernel::net::pf::pf_if::pfi_test_reset();
+        // Nor the names of its tags and queues.
         kernel::net::pf::tag::pf_tag_test_reset();
         // Nor enc(4) interfaces or bpf(4) taps of interfaces that are gone.
         crate::net::if_enc::enc_reset();
@@ -1144,7 +1141,10 @@ pub(crate) mod tests {
         assert_eq!(ifp.if_snd().ifq_maxlen.get(), 7);
         let other = test_ifnet(b"tml1");
         if_attach(other);
-        assert_eq!(other.if_snd().ifq_maxlen.get(), crate::net::ifq::IFQ_MAXLEN);
+        assert_eq!(
+            other.if_snd().ifq_maxlen.get(),
+            kernel::net::ifq::IFQ_MAXLEN
+        );
     }
 
     static ALIGNED_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

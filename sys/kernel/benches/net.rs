@@ -97,7 +97,8 @@
 //!     pf's conditioners on the queue, the packet's pf queue id a leaf's: HFSC over a root
 //!     queue and two link-share leaves; the same tree, the leaf with a flow queue of 64 flows;
 //!     FQ-CoDel of 64 flows alone. The queue is empty before each op, so each makes its class
-//!     and flow active and passive again. Their "before" is `bsd`'s `legacy_ifq`.
+//!     and flow active and passive again. Their "before" is `bsd`'s `legacy_ifq`,
+//!     run at 30409e148 (it went with `bsd`'s disciplines at N8.7).
 //!   - `ifiq.input.8`: `ifiq_input` of a list of 8 packets (the input queue's mutex, the
 //!     counters, the list joined, the softnet task added), the list taken back under the
 //!     mutex (`ifiq_test_take`) into the stash; an op is the 8 packets.

@@ -183,14 +183,13 @@ pub(crate) mod tests {
     use crate::kern::uipc_mbuf::m_copydata;
     use crate::kern::uipc_mbuf::{m_freem, m_gethdr};
     use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
-    use crate::net::if_::tests::{setup_net, test_packet, zeroed_static};
+    use crate::net::if_::tests::{ifq_dequeue, setup_net, test_packet, zeroed_static};
     use crate::net::if_::{
         IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_SIMPLEX, IFF_UP, IFNAMSIZ, if_attach,
     };
     use crate::net::if_arp::{ARPOP_REPLY, ARPOP_REQUEST};
     use crate::net::if_ethersubr::{ether_ifattach, ether_input, ether_ioctl};
     use crate::net::if_var::Ifnet;
-    use crate::net::ifq::ifq_dequeue;
     use crate::net::route::{
         RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_BROADCAST, RTF_CLONED, RTF_CLONING,
         RTF_CONNECTED, RTF_GATEWAY, RTF_LLINFO, RTF_LOCAL, RTF_STATIC, RTM_ADD, RtAddrinfo,
