@@ -459,13 +459,16 @@ static SPD_TABLES: Guarded<Option<SpdTables>> = Guarded::new_net(None);
 static IPSEC_ACQUIRE_HEAD: PinList<IpaNext> = PinList::new();
 
 /// The pools of the policies and the acquires (`pfkey_init`'s two of its four,
-/// `pfkeyv2.c:238-243`).
+/// `pfkeyv2.c:238-243`); a second call, a test's, keeps them.
 pub fn spd_init() {
-    let made = IPSEC_POLICY_POOL
-        .init_recorded(IPL_SOFTNET, 0, "ipsec policy")
-        .and_then(|()| IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire"));
-    if let Err(e) = made {
-        kpanic(format_args!("spd_init: {e:?}"));
+    for made in [
+        IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy"),
+        IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire"),
+    ] {
+        match made {
+            Ok(()) | Err(Errno::EBUSY) => {}
+            Err(e) => kpanic(format_args!("spd_init: {e:?}")),
+        }
     }
 }
 

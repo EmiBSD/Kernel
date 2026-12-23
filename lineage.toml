@@ -12764,7 +12764,7 @@ rust = "sys/kernel/net/pfkeyv2.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs (run B) and the policies, ACQUIRE and the sysctl (run C) are visible unported! arms"
+notes = "N8.6d run A: the PF_KEY socket beside bsd's running copy, unwired until N8.7: Pkpcb a pinned item of the recorded pool pkpcb hung in the socket's protocol slot (rtsock's shape), its [s] flags atomics written only with the socket lock's witness, the list and its lock the glue's PfkeyTables, the counters inside pfkeyv2_mtx; the domain, protocol and requests as types (decision 46); the sender's mbufs wiped on every path (OPENBSD_BUGS 616); a message to send a Reply over the parser's Headers, its receivers a Mode; pfkeyv2_dosend's frame, SADB_REGISTER, SADB_X_PROMISC and the echoes; the SAs are pfkeyv2_sa.rs's (run B) and the policies and ACQUIRE pfkeyv2_spd.rs's (run C); pfkey_init makes the policies' pools too (spd_init) and registers IPsec's upcalls; the sysctl is a visible unported! until run C's end"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::Pkptable"
@@ -12937,7 +12937,7 @@ rust = "sys/kernel/net/pfkeyv2_sa.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; pfkeyv2_expire, which ip_ipsp's KeyEvents calls once run C implements it; FLUSH of every type (the policies first, run C) is a visible unported! arm"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; pfkeyv2_expire, which ip_ipsp calls through pfkeyv2_spd.rs's PfkeyEvents; FLUSH of every type (the policies first, run C) is a visible unported! arm"
 
 [[module.fn]]
 lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
@@ -13014,7 +13014,32 @@ rust = "sys/kernel/net/pfkeyv2_spd.rs"
 crate = "kernel"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
-notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock"
+notes = "N8.6d run C: PF_KEY's messages about policies beside bsd's running copy, unwired until N8.7: SADB_X_ADDFLOW and X_DELFLOW as one function of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; an existing flow found by its address and its mask (OPENBSD_BUGS 791); SADB_X_ASKPOLICY; pfkeyv2_acquire and PfkeyEvents, the object pfkey_init registers for ip_ipsp's KeyEvents; each message's extensions one list run twice over an ExtSink"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_flow", "pfkeyv2_askpolicy"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_policy"
+native = ["export_acquire"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::policy_sunion"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sunion_in"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sunion_in6"
+native = ["sys/kernel/net/pfkeyv2_convert.rs::export_encap"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"

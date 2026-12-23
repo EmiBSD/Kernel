@@ -127,8 +127,10 @@
 /* <CODE> */
 //! `PF_KEY`'s messages about policies, the flows of ipsec.conf(5) (the policy half of
 //! `net/pfkeyv2.c`): the requests that add, change and delete one, over the policy database
-//! (`ip_spd.rs`). [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message and sends
-//! what it leaves in the [`Reply`].
+//! (`ip_spd.rs`), and the one that asks which flow an SA was wanted for.
+//! [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message and sends what it leaves in
+//! the [`Reply`]. Here are also [`pfkeyv2_acquire`], which asks key management for the SA that a
+//! policy needs, the object IPsec calls it and `pfkeyv2_expire` through ([`PfkeyEvents`]).
 //!
 //! Upstream: sys/net/pfkeyv2.h @ 3ce1f3f79392
 //! Upstream: sys/net/pfkeyv2.c @ 3ce1f3f79392
@@ -160,32 +162,69 @@
 //!   the C writes field by field into the policy that packets will read. So a request that is
 //!   wrong while no memory is left for a policy says what is wrong with it, not `ENOMEM`.
 //! - The policy that could not go into the database frees itself, its identities with it.
+//! - Each message's list of extensions is one function run twice over an `ExtSink`, for its size
+//!   and for its bytes, where the C has two lists: [`export_acquire`] (`pfkeyv2_policy`, whose
+//!   sixteen branches by family and direction are one argument, which half of the flow an
+//!   extension tells) and [`export_wanted`] (`pfkeyv2_acquire`).
+//! - `SADB_X_ASKPOLICY` holds the net lock for its lookup alone: what it reads of the acquire is
+//!   written once, before it is on any list, and the handle keeps it.
+//! - `pfkeyv2_acquire`'s twelve local copies of the sysctls are read in [`proposed`], after the
+//!   test of whether anybody listens.
+
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PR_NOWAIT;
+use hal::sync::netlock::NetReader;
+use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::{
-    SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC, SADB_SATYPE_ESP, SADB_SATYPE_UNSPEC,
-    SADB_X_FLOW_TYPE_ACQUIRE, SADB_X_FLOW_TYPE_BYPASS, SADB_X_FLOW_TYPE_DENY,
+    PF_KEY_V2, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_ACQUIRE, SADB_EALG_3DESCBC,
+    SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_EXT_IDENTITY_DST, SADB_EXT_IDENTITY_SRC,
+    SADB_EXT_PROPOSAL, SADB_SAFLAGS_PFS, SADB_SATYPE_AH, SADB_SATYPE_ESP, SADB_SATYPE_UNSPEC,
+    SADB_X_AALG_RIPEMD160HMAC, SADB_X_AALG_SHA2_256, SADB_X_AALG_SHA2_384, SADB_X_AALG_SHA2_512,
+    SADB_X_CALG_DEFLATE, SADB_X_EALG_AES, SADB_X_EALG_AESCTR, SADB_X_EALG_BLF, SADB_X_EALG_CAST,
+    SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_SRC_FLOW,
+    SADB_X_EXT_SRC_MASK, SADB_X_FLOW_TYPE_ACQUIRE, SADB_X_FLOW_TYPE_BYPASS, SADB_X_FLOW_TYPE_DENY,
     SADB_X_FLOW_TYPE_DONTACQ, SADB_X_FLOW_TYPE_REQUIRE, SADB_X_FLOW_TYPE_USE,
-    SADB_X_POLICYFLAGS_POLICY, SadbMsg,
+    SADB_X_POLICYFLAGS_POLICY, SADB_X_SATYPE_IPCOMP, SadbComb, SadbMsg, SadbProp, SadbProtocol,
 };
+use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP};
 use sysdefs::netinet::ip_ipsp::{
-    IPSP_DENY, IPSP_DIRECTION_IN, IPSP_DIRECTION_OUT, IPSP_IPSEC_ACQUIRE, IPSP_IPSEC_DONTACQ,
-    IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE, IPSP_PERMIT, IPSP_POLICY_STATIC, SockaddrUnion,
+    IPSEC_AUTH_HMAC_RIPEMD160, IPSEC_AUTH_HMAC_SHA1, IPSEC_AUTH_MD5, IPSEC_AUTH_SHA2_256,
+    IPSEC_AUTH_SHA2_384, IPSEC_AUTH_SHA2_512, IPSEC_COMP_DEFLATE, IPSEC_ENC_3DES, IPSEC_ENC_AES,
+    IPSEC_ENC_AESCTR, IPSEC_ENC_BLOWFISH, IPSEC_ENC_CAST128, IPSP_DENY, IPSP_DIRECTION_IN,
+    IPSP_DIRECTION_OUT, IPSP_IPSEC_ACQUIRE, IPSP_IPSEC_DONTACQ, IPSP_IPSEC_REQUIRE, IPSP_IPSEC_USE,
+    IPSP_PERMIT, IPSP_POLICY_STATIC, SENT_IP4, SENT_IP6, SockaddrEncap, SockaddrUnion,
 };
 
-use super::pfkeyv2::Reply;
+use super::ipsec_hooks::{
+    IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC, IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES,
+    IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
+    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT,
+};
+use super::pfkeyv2::{BLF_MAXBITS, Mode, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
-    ExtSizer, ExtWriter, Flow, PfkeyBuf, import_flow, import_identities, sunion_of,
+    ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_encap, export_identities,
+    import_flow, import_identities, put, sunion_of,
 };
 use super::pfkeyv2_parsemessage::{AddrSlot, Headers, ProtocolSlot};
-use super::pfkeyv2_sa::{export_masked_flow, net_locked, sadb_x_getsproto};
-use crate::netinet::ip_ipsp::{IpoN, IpsecPolicy};
+use super::pfkeyv2_sa::{export_masked_flow, net_locked, pfkeyv2_expire, sadb_x_getsproto};
+use crate::netinet::ip_ipsp::{IpoN, IpsecAcquire, IpsecPolicy, KeyEvents, Tdb};
 use crate::netinet::ip_spd::{
-    IPSEC_POLICY_POOL, ipsec_delete_policy, ipsec_policy_changed, ipsec_policy_insert,
-    spd_table_add,
+    IPSEC_POLICY_POOL, ipsec_delete_policy, ipsec_get_acquire, ipsec_policy_changed,
+    ipsec_policy_insert, spd_table_add,
 };
+use crate::proc::ProcGlue;
+
+/// `pfkeyv2_expire` and `pfkeyv2_acquire`, the two that IPsec calls, for a glue whose `PF_KEY`
+/// sockets get what they send: the object `pfkey_init` registers (`KEY_EVENTS`).
+pub struct PfkeyEvents<G>(core::marker::PhantomData<fn() -> G>);
+
+impl<G: ProcGlue> PfkeyEvents<G> {
+    /// The object.
+    pub const EVENTS: &'static dyn KeyEvents = &Self(core::marker::PhantomData);
+}
 
 /// What `request`, a `SADB_X_ADDFLOW` for SAs of type `satype`, says of its policy. `EINVAL`
 /// for a type of flow there is none of, `ENOBUFS` when the two identities cannot be had.
@@ -318,6 +357,199 @@ pub(super) fn pfkeyv2_flow<'a>(
         }
     })
 }
+
+/// The answer to `SADB_X_ASKPOLICY`: the flow of the acquire `ipa` and its mask, the source
+/// that of the end that asked: this one's half first for a flow out, the other half for one in.
+fn export_acquire<S: ExtSink>(s: &mut S, ipa: &IpsecAcquire) -> Result<(), Errno> {
+    let (info, mask) = (&ipa.ipa_info, &ipa.ipa_mask);
+    let (direction, proto) = match info.sen_type() {
+        SENT_IP4 => (info.sen_direction(), (info.sen_proto(), mask.sen_proto())),
+        SENT_IP6 => (
+            info.sen_ip6_direction(),
+            (info.sen_ip6_proto(), mask.sen_ip6_proto()),
+        ),
+        _ => return Err(Errno::EINVAL),
+    };
+    let out = direction == IPSP_DIRECTION_OUT;
+    export_encap(s, info, SADB_X_EXT_SRC_FLOW, out)?;
+    export_encap(s, mask, SADB_X_EXT_SRC_MASK, out)?;
+    export_encap(s, info, SADB_X_EXT_DST_FLOW, !out)?;
+    export_encap(s, mask, SADB_X_EXT_DST_MASK, !out)?;
+    let ftype = SadbProtocol {
+        // Only a flow of one protocol says which.
+        sadb_protocol_proto: if proto.1 != 0 { proto.0 } else { 0 },
+        sadb_protocol_direction: direction,
+        ..SadbProtocol::default()
+    };
+    put(s, SADB_X_EXT_FLOW_TYPE, &ftype, &[])
+}
+
+/// `SADB_X_ASKPOLICY`: the answer tells the flow that the kernel asked an SA for with the
+/// `SADB_ACQUIRE` of the number that `request` names (`pfkeyv2_policy`); `ESRCH` when none is
+/// pending.
+pub(super) fn pfkeyv2_askpolicy<'a>(
+    request: &Headers<'a>,
+    reply: &mut Reply<'a>,
+    freeme: &'a mut Option<PfkeyBuf>,
+) -> Result<(), Errno> {
+    let seq = request.policy().ok_or(Errno::EINVAL)?.sadb_x_policy_seq;
+    // An acquire never changes: its handle is enough to read it.
+    let (ipa, _ipo) = net_locked(|net| ipsec_get_acquire(net, seq)).ok_or(Errno::ESRCH)?;
+
+    let mut size = ExtSizer::new();
+    export_acquire(&mut size, &ipa)?;
+    let buffer = freeme.insert(PfkeyBuf::new(size.total(), M_NOWAIT)?);
+    let mut out = ExtWriter::new(buffer)?;
+    export_acquire(&mut out, &ipa)?;
+    reply.take(&out.finish(&SadbMsg::default()));
+    Ok(())
+}
+
+/// `sadb_msg_satype` of a message about a policy of protocol `sproto`: 0 for one that is not
+/// ESP's, AH's or IPComp's.
+fn satype_of(sproto: u8) -> u8 {
+    match i32::from(sproto) {
+        IPPROTO_ESP => SADB_SATYPE_ESP,
+        IPPROTO_AH => SADB_SATYPE_AH,
+        IPPROTO_IPCOMP => SADB_X_SATYPE_IPCOMP,
+        _ => SADB_SATYPE_UNSPEC,
+    }
+}
+
+/// The one combination of algorithms and lifetimes that is proposed for an SA of `sproto`: what
+/// the sysctls of `net.inet.ip.ipsec-*` say. XXX Should actually ask the crypto layer what's
+/// supported.
+fn proposed(sproto: u8) -> SadbComb {
+    let int = |v: &AtomicI32| v.load(Ordering::Relaxed);
+    // The C stores an `int` in each field: a negative one, sign extended, is a huge bound.
+    let quad = |v: &AtomicI32| i64::from(int(v)).cast_unsigned();
+
+    let (encrypt, encrypt_minbits, encrypt_maxbits) = match i32::from(sproto) {
+        // A counter mode's key ends with the 32 bits of its nonce.
+        IPPROTO_ESP => match int(&IPSEC_DEF_ENC) {
+            IPSEC_ENC_AES => (SADB_X_EALG_AES, 128, 256),
+            IPSEC_ENC_AESCTR => (SADB_X_EALG_AESCTR, 128 + 32, 256 + 32),
+            IPSEC_ENC_3DES => (SADB_EALG_3DESCBC, 192, 192),
+            IPSEC_ENC_BLOWFISH => (SADB_X_EALG_BLF, 40, BLF_MAXBITS),
+            IPSEC_ENC_CAST128 => (SADB_X_EALG_CAST, 40, 128),
+            _ => (0, 0, 0),
+        },
+        IPPROTO_IPCOMP if int(&IPSEC_DEF_COMP) == IPSEC_COMP_DEFLATE => (SADB_X_CALG_DEFLATE, 0, 0),
+        _ => (0, 0, 0),
+    };
+    let (auth, auth_bits) = match int(&IPSEC_DEF_AUTH) {
+        IPSEC_AUTH_HMAC_SHA1 => (SADB_AALG_SHA1HMAC, 160),
+        IPSEC_AUTH_HMAC_RIPEMD160 => (SADB_X_AALG_RIPEMD160HMAC, 160),
+        IPSEC_AUTH_MD5 => (SADB_AALG_MD5HMAC, 128),
+        IPSEC_AUTH_SHA2_256 => (SADB_X_AALG_SHA2_256, 256),
+        IPSEC_AUTH_SHA2_384 => (SADB_X_AALG_SHA2_384, 384),
+        IPSEC_AUTH_SHA2_512 => (SADB_X_AALG_SHA2_512, 512),
+        _ => (0, 0),
+    };
+    SadbComb {
+        sadb_comb_auth: auth,
+        sadb_comb_encrypt: encrypt,
+        sadb_comb_flags: if int(&IPSEC_REQUIRE_PFS) != 0 {
+            SADB_SAFLAGS_PFS as u16
+        } else {
+            0
+        },
+        sadb_comb_auth_minbits: auth_bits,
+        sadb_comb_auth_maxbits: auth_bits,
+        sadb_comb_encrypt_minbits: encrypt_minbits,
+        sadb_comb_encrypt_maxbits: encrypt_maxbits,
+        sadb_comb_reserved: 0,
+        sadb_comb_soft_allocations: int(&IPSEC_SOFT_ALLOCATIONS).cast_unsigned(),
+        sadb_comb_hard_allocations: int(&IPSEC_EXP_ALLOCATIONS).cast_unsigned(),
+        sadb_comb_soft_bytes: quad(&IPSEC_SOFT_BYTES),
+        sadb_comb_hard_bytes: quad(&IPSEC_EXP_BYTES),
+        sadb_comb_soft_addtime: quad(&IPSEC_SOFT_TIMEOUT),
+        sadb_comb_hard_addtime: quad(&IPSEC_EXP_TIMEOUT),
+        sadb_comb_soft_usetime: quad(&IPSEC_SOFT_FIRST_USE),
+        sadb_comb_hard_usetime: quad(&IPSEC_EXP_FIRST_USE),
+    }
+}
+
+/// What a `SADB_ACQUIRE` tells of the SA wanted for a policy configured as `n`: its two ends,
+/// the identities it must have and a proposal.
+fn export_wanted<S: ExtSink>(
+    s: &mut S,
+    n: &IpoN,
+    gw: &SockaddrUnion,
+    laddr: Option<&SockaddrUnion>,
+    comb: &SadbComb,
+) -> Result<(), Errno> {
+    if let Some(laddr) = laddr {
+        export_address(s, SADB_EXT_ADDRESS_SRC, laddr)?;
+    }
+    export_address(s, SADB_EXT_ADDRESS_DST, gw)?;
+    if let Some(ids) = &n.ipo_ids {
+        export_identities(s, ids, false)?;
+    }
+    let prop = SadbProp {
+        sadb_prop_num: 1, // XXX One proposal only
+        ..SadbProp::default()
+    };
+    let combs = bytes_of(core::slice::from_ref(comb));
+    put(s, SADB_EXT_PROPOSAL, &prop, &[combs])
+}
+
+/// `pfkeyv2_acquire(ipo, gw, laddr, seq, ddst)`: asks key management, the sockets registered for
+/// the policy's protocol, for an SA to `gw` (from `laddr`, `None` when the policy leaves it
+/// open). `seq` gets the message's number, whatever comes of it. `ESRCH` when no socket is
+/// registered at all; `ENOMEM` without memory for the message.
+///
+/// The C is given the packet's flow, `ddst`, too, and never reads it.
+pub fn pfkeyv2_acquire<G: ProcGlue>(
+    net: &NetReader<'_>,
+    ipo: &IpsecPolicy,
+    gw: &SockaddrUnion,
+    laddr: Option<&SockaddrUnion>,
+    seq: &mut u32,
+) -> Result<(), Errno> {
+    let (number, registered) = pfkeyv2_next_seq();
+    *seq = number;
+    if registered == 0 {
+        return Err(Errno::ESRCH);
+    }
+
+    let n = ipo.n.get(net);
+    let comb = proposed(n.ipo_sproto);
+    let mut size = ExtSizer::new();
+    export_wanted(&mut size, n, gw, laddr, &comb)?;
+    let mut buffer = PfkeyBuf::new(size.total(), M_NOWAIT)?;
+    let satype = satype_of(n.ipo_sproto);
+    let msg = SadbMsg {
+        sadb_msg_version: PF_KEY_V2,
+        sadb_msg_type: SADB_ACQUIRE,
+        sadb_msg_satype: satype,
+        sadb_msg_seq: number,
+        ..SadbMsg::default()
+    };
+    let mut out = ExtWriter::new(&mut buffer)?;
+    export_wanted(&mut out, n, gw, laddr, &comb)?;
+
+    // Send the ACQUIRE message to all compliant registered listeners.
+    let wanted = Reply::of(&out.finish(&msg));
+    pfkeyv2_sendmessage(&wanted, &Mode::<G>::Registered(satype), ipo.ipo_rdomain)
+}
+
+impl<G: ProcGlue> KeyEvents for PfkeyEvents<G> {
+    fn expire(&self, net: &NetReader<'_>, tdb: &Tdb, exttype: u16) {
+        let _ = pfkeyv2_expire::<G, _>(net, tdb, exttype);
+    }
+    fn acquire(
+        &self,
+        net: &NetReader<'_>,
+        ipo: &IpsecPolicy,
+        gw: &SockaddrUnion,
+        laddr: Option<&SockaddrUnion>,
+        seq: &mut u32,
+        _ddst: &SockaddrEncap,
+    ) -> Result<(), Errno> {
+        pfkeyv2_acquire::<G>(net, ipo, gw, laddr, seq)
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -331,24 +563,24 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::mem::pool::PoolArc;
     use sysdefs::net::pfkeyv2::{
-        SADB_IDENTTYPE_FQDN, SADB_X_ADDFLOW, SADB_X_DELFLOW, SADB_X_EXT_PROTOCOL, SadbAddress,
-        SadbIdent,
+        SADB_IDENTTYPE_FQDN, SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY, SADB_X_DELFLOW,
+        SADB_X_EXT_POLICY, SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent, SadbXPolicy,
     };
 
-    use super::super::pfkeyv2::tests::drain;
+    use super::super::pfkeyv2::tests::{drain, header};
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
-    use super::super::pfkeyv2_sa::tests::{A, B, E_SRCH, ESP, Proc, addr, rdomain, sin};
+    use super::super::pfkeyv2_sa::tests::{
+        A, B, E_SRCH, ESP, Proc, TCP, addr, addr_ext, empty, ext, put_sa, rdomain, sin,
+    };
     use super::*;
-    use crate::net::unix::tests::send;
-    use crate::netinet::ip_ipsp::testipsec::su;
+    use crate::net::unix::tests::{G, So, send};
+    use crate::netinet::ip_ipsp::testipsec::{acquired, su};
+    use crate::netinet::ip_spd::ipsp_acquire_sa;
     use crate::netinet::ip_spd::spd_table_walk;
     use crate::testutil::{fail_pages, fail_pool};
-    use sysdefs::net::pfkeyv2::{
-        SADB_EXT_ADDRESS_DST, SADB_EXT_ADDRESS_SRC, SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK,
-        SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_SRC_FLOW, SADB_X_EXT_SRC_MASK, SadbProtocol,
-    };
-    use sysdefs::netinet::ip_ipsp::{SENT_IP4, SENT_IP6};
+    use hal::sync::netlock::{NETLOCK, NetHeld};
 
     const IN: u8 = IPSP_DIRECTION_IN;
     const OUT: u8 = IPSP_DIRECTION_OUT;
@@ -730,6 +962,329 @@ mod tests {
         sent.dst[20] = 0x99;
         p.answered(sent.add(&p), masked.add(&p).build());
         p.answered(sent.del(&p), masked.del(&p).build());
+        p.done();
+    }
+
+    /// The policy of `domain`, of which there is one.
+    fn the_policy(domain: u32) -> PoolArc<IpsecPolicy> {
+        let mut v = Vec::new();
+        net_locked(|net| {
+            spd_table_walk(net, domain, |_, ipo| {
+                v.push(ipo.clone());
+                Ok(())
+            })
+        })
+        .expect("a walk that refuses nothing");
+        assert_eq!(v.len(), 1);
+        v.remove(0)
+    }
+
+    /// `f` with a shared holder's reader, as a packet's path has it.
+    fn shared<R>(f: impl FnOnce(&NetReader<'_>) -> R) -> R {
+        let r = NETLOCK.read();
+        let held = NetHeld::of(&r).expect("the net lock");
+        f(&held.reader())
+    }
+
+    /// An address extension of the socket address `sa`.
+    fn sa_ext(t: u16, sa: &[u8]) -> Vec<u8> {
+        ext(t, &[&[0; 4], sa])
+    }
+
+    /// An identity extension: `struct sadb_ident` by its bytes.
+    fn ident_ext(t: u16, id: &[u8]) -> Vec<u8> {
+        ext(t, &[&SADB_IDENTTYPE_FQDN.to_ne_bytes(), &[0; 10], id])
+    }
+
+    /// `SADB_X_ASKPOLICY` about the message numbered `seq`.
+    fn askpolicy(p: &Proc, seq: u32) -> Builder {
+        let policy = SadbXPolicy {
+            sadb_x_policy_seq: seq,
+            ..SadbXPolicy::default()
+        };
+        p.msg(SADB_X_ASKPOLICY, ESP)
+            .ext(SADB_X_EXT_POLICY, &policy, &[])
+    }
+
+    /// A flow is told as this end sees it: of a flow in, the source is the peer's network,
+    /// which the policy has as its destination.
+    #[test]
+    fn the_flow_an_sa_was_asked_for_is_told() {
+        let p = Proc::new();
+        for (ask, proto) in [
+            (Ask::v4(OUT, 16), 0),
+            (Ask::v4(IN, 16), 0),
+            (Ask::v4(IN, 24), 6),
+            (Ask::v6(OUT, 6), 17),
+            (Ask::v6(IN, 6), 0),
+        ] {
+            let ask = Ask { proto, ..ask };
+            p.echoed(ask.on(addr(p.msg(SADB_X_ADDFLOW, ESP), SADB_EXT_ADDRESS_DST, B)));
+            let ipo = the_policy(0);
+            acquired();
+            // The kernel wants an SA with the gateway for the policy.
+            assert_eq!(
+                shared(|net| ipsp_acquire_sa(net, &ipo, &su(B), None, &ipo.ipo_addr)),
+                Ok(())
+            );
+            let seq = acquired().remove(0).seq;
+            let (src, dst) = if ask.dir == OUT {
+                (&ask.src, &ask.dst)
+            } else {
+                (&ask.dst, &ask.src)
+            };
+            let told = [
+                sa_ext(17, &ask.mask),
+                sa_ext(18, &ask.mask),
+                ext(20, &[&[ask.proto, ask.dir, 0, 0]]),
+                sa_ext(21, src),
+                sa_ext(22, dst),
+                ext(25, &[&seq.to_ne_bytes()]),
+            ];
+            p.answered(
+                askpolicy(&p, seq),
+                p.answer(SADB_X_ASKPOLICY, 0, ESP, &told),
+            );
+            // No other number names it.
+            p.answered(
+                askpolicy(&p, seq + 1),
+                p.answer(SADB_X_ASKPOLICY, E_SRCH, ESP, &[]),
+            );
+            // The message's buffer is the first allocation, the answer's the second.
+            fail_pages(1, 1);
+            p.refused(askpolicy(&p, seq), Errno::ENOMEM);
+            fail_pages(0, 0);
+            // The policy's acquires go with it.
+            drop(ipo);
+            p.echoed(ask.del(&p));
+            p.answered(
+                askpolicy(&p, seq),
+                p.answer(SADB_X_ASKPOLICY, E_SRCH, ESP, &[]),
+            );
+        }
+        p.done();
+    }
+
+    /// `SADB_REGISTER` on `so` for `satype`.
+    fn register(p: &Proc, so: &So, satype: u8) {
+        let m = p.msg(SADB_REGISTER, satype).build();
+        assert_eq!(send(p.f.p, so, &m, 0), Ok(m.len()));
+    }
+
+    /// The proposal of a `SADB_ACQUIRE`: the algorithms `[auth, encrypt]`, the bits of each
+    /// one's keys, least and most, and whether PFS is asked; the lifetimes as the kernel boots
+    /// (`netinet/ip_ipsp.h`).
+    fn proposal(algs: [u8; 2], bits: [u16; 4], pfs: u16) -> Vec<u8> {
+        let bits: Vec<u8> = bits.iter().flat_map(|b| b.to_ne_bytes()).collect();
+        let times = [0u64, 0, 80_000, 86_400, 3600, 7200];
+        let times: Vec<u8> = times.iter().flat_map(|t| t.to_ne_bytes()).collect();
+        ext(
+            13,
+            &[
+                &[1, 0, 0, 0],
+                &algs,
+                &pfs.to_ne_bytes(),
+                &bits,
+                &[0; 12],
+                &times,
+            ],
+        )
+    }
+
+    #[test]
+    fn an_sa_is_asked_of_who_registered_for_its_type() {
+        let p = Proc::new();
+        let ask = Ask::v4(OUT, 16);
+        let (l, r) = (&b"here.org"[..], &b"there.example\0\0\0"[..]);
+        let l = &[l, &[0; 8]].concat()[..];
+        let b = ids(p.msg(SADB_X_ADDFLOW, ESP), SADB_IDENTTYPE_FQDN, l, r);
+        p.echoed(ask.on(b));
+        let ipo = the_policy(0);
+        let mut seq = 0;
+        let mut acquire = |laddr: Option<&SockaddrUnion>| {
+            let r = shared(|net| pfkeyv2_acquire::<G>(net, &ipo, &su(B), laddr, &mut seq));
+            (r, seq)
+        };
+
+        // Nobody is registered: the number is taken all the same.
+        let (e, first) = acquire(None);
+        assert_eq!(e, Err(Errno::ESRCH));
+
+        // Registered: for ESP in both domains, for another type, and not at all.
+        let [far, other, none] = [1, 0, 0].map(|table| p.f.open(table));
+        register(&p, &p.so, ESP);
+        register(&p, &far, ESP);
+        register(&p, &other, TCP);
+        // Every socket of the domain gets the answer to one's request.
+        let got = [&p.so, &other, &none, &far].map(|so| drain(&p.f, so).len());
+        assert_eq!(got, [2, 2, 2, 1]);
+        let want = |satype: u8, seq: u32, laddr: bool, prop: Vec<u8>| {
+            let mut exts = vec![addr_ext(6, B), ident_ext(10, l), ident_ext(11, r), prop];
+            if laddr {
+                exts.insert(0, addr_ext(5, A));
+            }
+            let exts = exts.concat();
+            let mut v = header(6, 0, satype, 16 + exts.len(), seq, 0);
+            v.extend(exts);
+            v
+        };
+        // As the kernel boots: AES, HMAC-SHA1 and PFS.
+        let boots = || proposal([3, 12], [160, 160, 128, 256], 1);
+        assert_eq!(acquire(Some(&su(A))), (Ok(()), first + 1));
+        assert_eq!(drain(&p.f, &p.so), [want(ESP, first + 1, true, boots())]);
+        assert_eq!(acquire(None), (Ok(()), first + 2));
+        assert_eq!(drain(&p.f, &p.so), [want(ESP, first + 2, false, boots())]);
+        for so in [&far, &other, &none] {
+            assert!(drain(&p.f, so).is_empty());
+        }
+
+        // A policy of no protocol of IPsec's asks everybody who registered, of its domain.
+        for (sproto, satype) in [(51, 1), (108, 9), (6, 0)] {
+            net_locked(|net| ipo.n.get_mut(net).ipo_sproto = sproto);
+            let (e, seq) = acquire(None);
+            assert_eq!(e, Ok(()));
+            // Neither encrypts; IPComp has its compression.
+            let prop = proposal([3, if sproto == 108 { 2 } else { 0 }], [160, 160, 0, 0], 1);
+            let m = want(satype, seq, false, prop);
+            for so in [&p.so, &other] {
+                let got = drain(&p.f, so);
+                if satype == 0 {
+                    assert_eq!(got, [m.clone()]);
+                } else {
+                    assert!(got.is_empty());
+                }
+            }
+            assert!(drain(&p.f, &far).is_empty());
+        }
+        net_locked(|net| ipo.n.get_mut(net).ipo_sproto = 50);
+
+        // Without memory nothing goes out, and the number is taken.
+        let (_, before) = acquire(None);
+        drain(&p.f, &p.so);
+        fail_pages(0, 1);
+        let got = acquire(None);
+        fail_pages(0, 0);
+        assert_eq!(got, (Err(Errno::ENOMEM), before + 1));
+        assert!(drain(&p.f, &p.so).is_empty());
+
+        // The object that `pfkey_init` registers sends both messages.
+        let events = PfkeyEvents::<G>::EVENTS;
+        let mut n = 0;
+        let r = shared(|net| events.acquire(net, &ipo, &su(B), None, &mut n, &ipo.ipo_addr));
+        assert_eq!((r, n), (Ok(()), before + 2));
+        assert_eq!(drain(&p.f, &p.so), [want(ESP, before + 2, false, boots())]);
+        let tdb = put_sa(0, ESP, 0x1000, B);
+        shared(|net| events.expire(net, &tdb, 3));
+        for so in [&p.so, &other, &none] {
+            let got = drain(&p.f, so);
+            assert_eq!((got.len(), got[0][1]), (1, 8));
+        }
+        drop(tdb);
+        empty(0);
+
+        p.f.no_buffers();
+        drop(ipo);
+        // This answer too goes to every socket of the domain, whose close frees it.
+        let m = ask.del(&p).build();
+        assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
+        assert_eq!(drain(&p.f, &p.so), vec![m]);
+        let Proc { f, so } = p;
+        f.done(vec![so, far, other, none]);
+    }
+
+    /// What is proposed follows the sysctls, and each algorithm its keys' bounds.
+    #[test]
+    fn a_proposal_is_what_the_administrator_says() {
+        let p = Proc::new();
+        let with = |v: &AtomicI32, new: i32, f: &dyn Fn()| {
+            let boots = v.swap(new, Ordering::Relaxed);
+            f();
+            v.store(boots, Ordering::Relaxed);
+        };
+        // IPSEC_ENC_*, SADB_*EALG_*, the least and the most bits.
+        for (alg, encrypt, min, max) in [
+            (IPSEC_ENC_AES, 12, 128, 256),
+            (IPSEC_ENC_AESCTR, 13, 160, 288),
+            (IPSEC_ENC_3DES, 3, 192, 192),
+            (IPSEC_ENC_BLOWFISH, 7, 40, 448),
+            (IPSEC_ENC_CAST128, 6, 40, 128),
+            (5, 0, 0, 0),
+        ] {
+            with(&IPSEC_DEF_ENC, alg, &|| {
+                let c = proposed(50);
+                assert_eq!(
+                    (
+                        c.sadb_comb_encrypt,
+                        c.sadb_comb_encrypt_minbits,
+                        c.sadb_comb_encrypt_maxbits
+                    ),
+                    (encrypt, min, max)
+                );
+                assert_eq!(proposed(51).sadb_comb_encrypt, 0);
+            });
+        }
+        for (alg, auth, bits) in [
+            (IPSEC_AUTH_HMAC_SHA1, 3, 160),
+            (IPSEC_AUTH_HMAC_RIPEMD160, 8, 160),
+            (IPSEC_AUTH_MD5, 2, 128),
+            (IPSEC_AUTH_SHA2_256, 5, 256),
+            (IPSEC_AUTH_SHA2_384, 6, 384),
+            (IPSEC_AUTH_SHA2_512, 7, 512),
+            (6, 0, 0),
+        ] {
+            with(&IPSEC_DEF_AUTH, alg, &|| {
+                for sproto in [50, 51, 108, 4] {
+                    let c = proposed(sproto);
+                    assert_eq!(
+                        (
+                            c.sadb_comb_auth,
+                            c.sadb_comb_auth_minbits,
+                            c.sadb_comb_auth_maxbits
+                        ),
+                        (auth, bits, bits)
+                    );
+                }
+            });
+        }
+        with(&IPSEC_DEF_COMP, 1, &|| {
+            assert_eq!(proposed(108).sadb_comb_encrypt, 0);
+        });
+        with(&IPSEC_REQUIRE_PFS, 0, &|| {
+            assert_eq!(proposed(50).sadb_comb_flags, 0);
+        });
+        // Each bound in its field.
+        let bounds = [
+            &IPSEC_SOFT_ALLOCATIONS,
+            &IPSEC_EXP_ALLOCATIONS,
+            &IPSEC_SOFT_BYTES,
+            &IPSEC_EXP_BYTES,
+            &IPSEC_SOFT_TIMEOUT,
+            &IPSEC_EXP_TIMEOUT,
+            &IPSEC_SOFT_FIRST_USE,
+            &IPSEC_EXP_FIRST_USE,
+        ];
+        let read = || {
+            let c = proposed(50);
+            [
+                u64::from(c.sadb_comb_soft_allocations),
+                u64::from(c.sadb_comb_hard_allocations),
+                c.sadb_comb_soft_bytes,
+                c.sadb_comb_hard_bytes,
+                c.sadb_comb_soft_addtime,
+                c.sadb_comb_hard_addtime,
+                c.sadb_comb_soft_usetime,
+                c.sadb_comb_hard_usetime,
+            ]
+        };
+        let boots = read();
+        assert_eq!(boots, [0, 0, 0, 0, 80_000, 86_400, 3600, 7200]);
+        for (i, v) in bounds.into_iter().enumerate() {
+            with(v, 1234, &|| {
+                let mut want = boots;
+                want[i] = 1234;
+                assert_eq!(read(), want);
+            });
+        }
         p.done();
     }
 
