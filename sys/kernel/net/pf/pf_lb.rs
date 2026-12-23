@@ -574,7 +574,7 @@ fn weighted_next(
     loop {
         let (addr, _) = table_next(w, pool, af)?;
         let (weight, turn) = (run.weight.get(), run.curweight.get());
-        if weight >= turn {
+        if i32::from(weight) >= turn {
             return Ok(addr);
         }
         let place = Some((run.tblidx.get(), addr, weight, turn));
