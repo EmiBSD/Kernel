@@ -173,7 +173,7 @@
 //!   row): what is left of the new lifetime, counted from the first use.
 //! - A lifetime's handler that waited for the net lock while a `SADB_UPDATE` armed its timeout
 //!   again does nothing: the lifetime has not run out. The C deletes the SA, or warns, all the
-//!   same (969).
+//!   same (971).
 //! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
 //!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
 //!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
@@ -2148,7 +2148,7 @@ fn tdb_arm(m: &mut TdbGuard<'_>, to: fn(&Tdb) -> &Timeout, func: SharedFn, secs:
 ///
 /// A timeout that was armed again while its handler waited for the net lock (a `SADB_UPDATE`
 /// gave the lifetime anew) has not run out: nothing is done, and the handle is the new
-/// arming's. The C deletes the SA all the same (docs/OPENBSD_BUGS.md row 969). Whoever arms a
+/// arming's. The C deletes the SA all the same (docs/OPENBSD_BUGS.md row 971). Whoever arms a
 /// timeout of an SA on the tables has the net lock, so the answer holds for the whole of `f`.
 fn tdb_expired(arg: &AnyArc, to: fn(&Tdb) -> &Timeout, f: impl FnOnce(&NetReader<'_>, &Tdb)) {
     let Some(tdb) = arg.downcast_ref::<Tdb>() else {
@@ -3509,7 +3509,7 @@ mod tests {
     }
 
     /// A handler that waited for the net lock while an update armed its timeout again finds a
-    /// lifetime that has not run out (docs/OPENBSD_BUGS.md row 969).
+    /// lifetime that has not run out (docs/OPENBSD_BUGS.md row 971).
     #[test]
     fn a_lifetime_given_again_before_its_handler_runs_has_not_run_out() {
         let _t = setup();
