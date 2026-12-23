@@ -91,7 +91,7 @@
 //!   as the C, whose replace and commit leave the mark on every entry they keep (kept,
 //!   `docs/OPENBSD_BUGS.md` 510).
 //! - An entry knows whether only source limiters have named its address, for them to take it out
-//!   with their last source (decision 68, `docs/OPENBSD_BUGS.md` 830).
+//!   with their last source (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 839).
 //! - `pfr_pool_get` ends the search of a block at the last address there is: in the C a table
 //!   of `0/0` with smaller entries that cover everything makes it go round for ever, with
 //!   `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 512).
@@ -1070,7 +1070,8 @@ fn insert_kentry(
 }
 
 /// `pfr_remove_kentry`: the address `a` of `af` with a prefix of `net` bits out of `kt`;
-/// `ESRCH` when it is not there or is negated. A marked entry stays, and that is success.
+/// `ESRCH` when it is not there or is negated. A marked entry stays, and that is success. The
+/// C's one caller, `pf_source_rele`, asks [`pfr_remove_limiter_kentry`] here (decision 69).
 pub fn pfr_remove_kentry(
     w: &mut PfWrite,
     kt: &PfrKtable,
