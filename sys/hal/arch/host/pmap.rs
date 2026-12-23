@@ -26,9 +26,10 @@
 //! (`PROT_NONE` removes them, as the C does) and nothing is wired or emulated; a page has no
 //! pv chain, so the page-level calls change nothing and report nothing set; boot memory comes
 //! from the host allocator, its frames taken out of the provider (`steal`) so the page count
-//! adds up. One test knob, no logic: [`fail_enters`] makes this thread's next managed
+//! adds up. Two test knobs, no logic: [`fail_enters`] makes this thread's next managed
 //! `pmap_enter`s fail with `ENOMEM`, as a machine's do under `PMAP_CANFAIL` without a pv entry
-//! or a page-table page. `resident_count` is the number of mappings. A pmap's limit is
+//! or a page-table page; [`pages_unmapped`] says which pages a call took out of every pmap,
+//! which the host's mappings do not show. `resident_count` is the number of mappings. A pmap's limit is
 //! `VM_MAXUSER_ADDRESS`, an EFI pmap's (aarch64 hosts) `1 << EFI_SPACE_BITS` as arm64's.
 //! A device mapping (aarch64 hosts) has no memory type, and the device window is a cursor
 //! over addresses of its own, as arm64's `vmmap`.
@@ -36,11 +37,13 @@
 // The host double alone links std outside the tests (rust-kernel.md: the host doubles).
 extern crate std;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 #[cfg(target_arch = "aarch64")]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::vec::Vec;
 
 use super::param::{
     PAGE_MASK, PAGE_SIZE, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
@@ -115,6 +118,20 @@ fn enter_fails() -> bool {
         f.set(n.saturating_sub(1));
         n != 0
     })
+}
+
+std::thread_local! {
+    /// The pages this thread took out of every pmap, while [`pages_unmapped`] watches.
+    static UNMAPPED: RefCell<Option<Vec<usize>>> = const { RefCell::new(None) };
+}
+
+/// The pages that `f` takes out of every pmap on this thread (`page_protect(.., PROT_NONE)`),
+/// in order, each by the address of its [`PageMd`]. The host has no pv chain, so the mappings
+/// stay in their pmaps: this is how a test sees that a machine would have none left.
+pub fn pages_unmapped(f: impl FnOnce()) -> Vec<usize> {
+    let outer = UNMAPPED.replace(Some(Vec::new()));
+    f();
+    UNMAPPED.replace(outer).unwrap_or_default()
 }
 
 /// The kernel pmap.
@@ -276,8 +293,17 @@ impl PmapBackend for Backend {
 
     fn proc_iflush(_pmap: &Pmap, _va: Vaddr, _len: Vsize) {}
 
-    /// Mappings have no protection and pages no pv chain on the host.
-    fn page_protect(_md: &PageMd, _prot: VmProt) {}
+    /// Mappings have no protection and pages no pv chain on the host: nothing but the record
+    /// of [`pages_unmapped`].
+    fn page_protect(md: &PageMd, prot: VmProt) {
+        if prot == PROT_NONE {
+            UNMAPPED.with_borrow_mut(|u| {
+                if let Some(u) = u {
+                    u.push(core::ptr::from_ref(md).addr());
+                }
+            });
+        }
+    }
 
     /// Nothing is ever modified on the host.
     fn clear_modify(_md: &PageMd) -> bool {

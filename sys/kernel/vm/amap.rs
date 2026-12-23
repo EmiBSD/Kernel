@@ -141,7 +141,7 @@ use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, TypedPool}
 use hal::sync::rwlock::{Guarded, RW_WRITE, SharedRwlock, Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
-use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ};
+use sysdefs::vm::mman::PROT_NONE;
 
 use super::anon::{AnonRef, uvm_analloc, uvm_anfree, uvm_anon_pagein};
 use super::page::{
@@ -876,7 +876,7 @@ pub enum CowNow {
     All,
     /// Those whose page somebody wired. The parent goes on sharing its amap with others, any
     /// of whom may write to a page: a wired one may not fault, so it is copied; the others
-    /// lose their write access in every map, and the first write copies them.
+    /// leave every map, and the first write copies them.
     Wired,
 }
 
@@ -898,7 +898,7 @@ enum CowStep {
 ///
 /// With [`CowNow::Wired`] the parent's entry is not wired, but shares its amap: see there.
 ///
-/// Assume parent's entry was wired, thus all pages are resident. The parent and child vm_map
+/// The parent and child vm_map
 /// must both be locked. Caller passes the child's entry's amap in to us. XXXCDC: out of
 /// memory should cause fork to fail, but there is currently no easy way to do this (needs
 /// fix).
@@ -920,31 +920,33 @@ pub fn amap_cow_now(amap: &Amap, which: CowNow) {
                 };
                 kassert!(anon.shares_lock(lock));
 
-                // The old page must be resident since the parent is wired. (One that is not,
-                // when it need not be, is mapped nowhere: whoever writes to it faults.)
-                let Some(pg) = anon.page() else {
-                    if which == CowNow::Wired {
-                        continue;
-                    }
-                    kpanic(format_args!("amap_cow_now: anon without a page"));
-                };
-
                 // if the anon ref count is one, we are safe (the child has exclusive access
                 // to the page).
                 if anon.refs() <= 1 {
                     continue;
                 }
 
+                // An anon without a page is mapped nowhere: whoever writes to it faults and
+                // finds the two references. A wired parent's are resident, but for one that a
+                // sharer put in the place of the page the parent wired ([`amap_add`]).
+                let Some(pg) = anon.page() else {
+                    continue;
+                };
+
                 // If the page is busy, then we have to unlock, wait for it and then restart.
                 if pg.flags() & PG_BUSY != 0 {
                     return Some(CowStep::Wait(pg, anon.clone()));
                 }
 
-                // Every map that has the page, the parent's and those it shares the amap with:
-                // a write there now faults, finds two references and puts its copy in the
-                // shared amap ([`amap_add`]), away from this child's.
+                // Out of every map that has the page, the parent's and those it shares the amap
+                // with: the next write there faults, finds two references and puts its copy in
+                // the shared amap ([`amap_add`]), away from this child's. PROT_NONE and not
+                // read-only: that lowers the mappings under the page's lock alone, while
+                // another CPU's fault may be giving one of them its write access back
+                // (`pmap_fault_fixup`, under the pmap's lock); the removal takes each pmap's
+                // lock.
                 if which == CowNow::Wired && pg.wire_count() == 0 {
-                    hal::vm::pmap::page_protect(&pg.mdpage, PROT_READ | PROT_EXEC);
+                    hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
                     continue;
                 }
 
@@ -1938,7 +1940,12 @@ mod tests {
             (a, b)
         };
 
-        amap_cow_now(&amap, CowNow::Wired);
+        let gone = hal::arch::current::pages_unmapped(|| amap_cow_now(&amap, CowNow::Wired));
+        assert_eq!(
+            gone,
+            [core::ptr::from_ref(&the_page(&plain).mdpage).addr()],
+            "the page nobody wired leaves every map, and that one alone"
+        );
 
         let w = amap.lock().write();
         let now = amap_lookup(&amap, &w, 0, 0).expect("an anon").clone();
@@ -1961,6 +1968,35 @@ mod tests {
         drop(w);
         drop((wired, plain));
         amap_unref(&amap, 0, 2, true);
+    }
+
+    #[test]
+    fn cow_now_passes_an_anon_without_a_page() {
+        // Swapped out, or put there by a sharer: with one reference or two it is mapped
+        // nowhere, so there is nothing to resolve, for a wired parent either.
+        let _g = setup();
+        for which in [CowNow::All, CowNow::Wired] {
+            let amap = amap_alloc(2 * PAGE_SIZE, M_WAITOK, false).expect("an amap");
+            let shared = {
+                let mut w = amap.lock().write();
+                let (alone, shared) = (anon_for(&amap), anon_for(&amap));
+                let b = shared.clone();
+                assert!(amap_add(&amap, &mut w, 0, 0, alone, false).is_ok());
+                assert!(amap_add(&amap, &mut w, 0, PAGE_SIZE, shared, false).is_ok());
+                b.set_refs(2);
+                b
+            };
+            amap_cow_now(&amap, which);
+            let w = amap.lock().write();
+            assert!(
+                amap_lookup(&amap, &w, 0, PAGE_SIZE).is_some_and(|x| PoolArc::ptr_eq(x, &shared))
+            );
+            assert_eq!(shared.refs(), 2);
+            shared.set_refs(1);
+            drop(w);
+            drop(shared);
+            amap_unref(&amap, 0, 2, true);
+        }
     }
 
     #[test]
