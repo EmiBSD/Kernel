@@ -2870,6 +2870,46 @@ mod tests {
         assert_eq!(c.0, 2);
     }
 
+    /// The list's exporters: head insertions, and a removal in the middle that leaves the
+    /// removed record's own link.
+    #[test]
+    fn an_exporter_on_a_destroyed_interface_walks_on() {
+        let (_g, p) = setup();
+        for unit in 0..3 {
+            create(unit);
+        }
+        let listed = || {
+            let r = smr::read();
+            let mut v = Vec::new();
+            let mut word = &PFLOWIF_LIST;
+            while let Some(e) = word.load(&r) {
+                v.push(ptr::from_ref(e.get().sc));
+                word = &e.get().next;
+            }
+            v
+        };
+        let all = listed();
+        assert_eq!(all.len(), 3);
+        let middle = {
+            let r = smr::read();
+            let head = PFLOWIF_LIST.load(&r).expect("three").get();
+            head.next.load(&r).map(SmrRef::arc).expect("two after it")
+        };
+        assert!(ptr::eq(middle.sc, all[1]));
+        assert_eq!(destroy(1, p), Ok(()));
+        assert_eq!(listed(), [all[0], all[2]]);
+        let after = middle
+            .next
+            .load(&smr::read())
+            .map(|e| ptr::from_ref(e.get().sc));
+        assert_eq!(after, Some(all[2]));
+        drop(middle);
+        assert_eq!(destroy(2, p), Ok(()));
+        assert_eq!(listed(), [all[2]]);
+        assert_eq!(destroy(0, p), Ok(()));
+        assert!(listed().is_empty());
+    }
+
     #[test]
     fn destroy_gives_back_what_waits() {
         let (_g, p) = setup();

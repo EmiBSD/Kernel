@@ -12014,7 +12014,7 @@ kind = "merged"
 rust = "sys/bsd/kern/subr_xxx.rs"
 lz = ["sys/kern/subr_xxx.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/dev/conf.rs"]
+adapted_by = ["sys/kernel/dev/conf.rs", "sys/hal/sync/smr.rs"]
 notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
 
 [[module]]
@@ -21215,13 +21215,6 @@ status = "redesigned"
 notes = "N4.5b: signalvar.h is sys/kernel/sig/mod.rs's (Sigacts with its [m] members in a cell of ps_mtx, Sigctx, SignalType, SA_*, SAS_*, sigcantmask, sigpending); this path re-exports them for bsd, 0 unsafe (LZ 1), forbid on its mod line"
 
 [[module]]
-rust = "sys/bsd/sys/smr.rs"
-lz = ["sys/sys/smr.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/sync/smr.rs"]
-notes = "M11a: struct smr_entry, smr_entry_list, smr_init, smr_call, smr_barrier, smr_flush, SMR_ASSERT_CRITICAL/NONCRITICAL, SMR_PTR_GET (Acquire load)/SMR_PTR_GET_LOCKED/SMR_PTR_SET_LOCKED (Release store) as SmrPtr<T> (gone at N8.4b with bsd's art); M11e: SMR_SLIST_* (SmrSlistEntry/SmrSlistHead over queue_adapter!, Acquire/Release links, a removed element keeps its link) for bpf.c and if_pflow.c, with a host test; not ported: SMR_LIST/SMR_TAILQ (users not configured: if_pppoe.c, if_etherbridge.c, carp)"
-
-[[module]]
 rust = "sys/bsd/sys/socket.rs"
 lz = ["sys/sys/socket.rs"]
 status = "adapted"
@@ -26169,6 +26162,136 @@ kind = "split"
 [[module.fn]]
 lz = "sys/kern/kern_smr.rs::smr_barrier_impl"
 native = ["barrier"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrEntry"
+native = ["SmrLink"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistEntry"
+native = ["SmrArcWord"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistEntry::new"
+native = ["SmrArcWord::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistEntry::default"
+native = ["SmrArcWord::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead"
+native = ["SmrArcWord"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::new"
+native = ["SmrArcWord::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::init"
+native = ["SmrArcWord::take"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::default"
+native = ["SmrArcWord::default"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::first"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::next"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::iter"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::first_locked"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::iter_locked"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::is_empty_locked"
+native = ["SmrArcWord::is_set"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::insert_head_locked"
+native = ["SmrArcWord::store"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistHead::remove_locked"
+native = ["SmrArcWord::store"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistIter"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistIter::Item"
+native = ["SmrRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistIter::next"
+native = ["SmrArcWord::load"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::SmrSlistAdapter"
+native = ["SmrCounted"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_init"
+native = ["SmrLink::init"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_call"
+native = ["defer_link"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_barrier"
+native = ["barrier"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_flush"
+native = ["barrier"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_assert_critical"
+native = ["assert_critical"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/smr.rs::smr_assert_noncritical"
+native = ["assert_noncritical"]
 kind = "renamed"
 
 [[module.fn]]

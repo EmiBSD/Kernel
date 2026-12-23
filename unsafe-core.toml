@@ -52,7 +52,6 @@ paths = [
     # Per-CPU data and SMR.
     "sys/bsd/sys/percpu.rs",
     "sys/bsd/kern/subr_percpu.rs",
-    "sys/bsd/sys/smr.rs",
     # Allocators.
     "sys/bsd/sys/pool.rs",
     "sys/bsd/kern/subr_pool.rs",

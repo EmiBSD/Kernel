@@ -106,7 +106,6 @@ pub mod sigio;
 pub use sysdefs::sig::signal;
 #[forbid(unsafe_code)]
 pub mod signalvar;
-pub mod smr;
 pub mod socket;
 pub mod socketvar;
 #[forbid(unsafe_code)]
