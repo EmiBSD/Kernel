@@ -3303,6 +3303,38 @@ t_raw(void)
 }
 
 /*
+ * A ruleset transaction that fails at its second rule, in the kernel (pfctl
+ * refuses a bad file itself): DIOCXBEGIN, a rule pf takes, one with no source
+ * address type (EINVAL), DIOCXROLLBACK, and the active rules counted again.
+ */
+static void
+pfioc_rollback(int fd)
+{
+	struct pfioc_trans trans;
+	struct pfioc_trans_e te;
+	struct pfioc_rule pr;
+
+	memset(&trans, 0, sizeof(trans));
+	memset(&te, 0, sizeof(te));
+	te.type = PF_TRANS_RULESET;
+	trans.size = 1;
+	trans.esize = sizeof(te);
+	trans.array = &te;
+	R("DIOCXBEGIN", ioctl(fd, DIOCXBEGIN, &trans));
+	memset(&pr, 0, sizeof(pr));
+	pr.ticket = te.ticket;
+	pr.rule.action = PF_PASS;
+	R("DIOCADDRULE good", ioctl(fd, DIOCADDRULE, &pr));
+	pr.rule.src.addr.type = PF_ADDR_NONE;
+	R("DIOCADDRULE no source type", ioctl(fd, DIOCADDRULE, &pr));
+	R("DIOCXROLLBACK", ioctl(fd, DIOCXROLLBACK, &trans));
+	memset(&pr, 0, sizeof(pr));
+	R("DIOCGETRULES after rollback", ioctl(fd, DIOCGETRULES, &pr));
+	printf("rules after rollback: %u\n", pr.nr);
+	R("DIOCXEND", ioctl(fd, DIOCXEND, &pr.ticket));
+}
+
+/*
  * pf(4)'s ioctl gate and a few of its answers (N8.0b, before pf moves): the
  * device opened read-write and read-only, the status, a rule fetched with
  * the ticket DIOCGETRULES gave and with a ticket no transaction has, a table
@@ -3356,6 +3388,7 @@ t_pfioc(void)
 	R("ro DIOCRADDTABLES dummy", ioctl(rfd, DIOCRADDTABLES, &io));
 	printf("dummy nadd: %d\n", io.pfrio_nadd);
 	close(rfd);
+	pfioc_rollback(fd);
 	close(fd);
 }
 
@@ -4042,20 +4075,6 @@ t_pfkey2(void)
 		    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
 	}
 
-	/*
-	 * ADDFLOW and DELFLOW: two flows of one network address, the longer mask
-	 * first, then the shorter one again and its deletion (the exact-match
-	 * question of BRIEF-N8.6d's NEXT-3; real OpenBSD decides).
-	 */
-	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 24);
-	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 16);
-	pk_flow_send(s, "ADDFLOW again", SADB_X_ADDFLOW, 16);
-	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 16);
-	pk_short_dump("SPD dump", NET_KEY_SPD_DUMP);
-	pk_short_dump("SADB dump", NET_KEY_SADB_DUMP);
-	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 24);
-	pk_flow_send(s, "DELFLOW gone", SADB_X_DELFLOW, 24);
-
 	pk_begin(SADB_X_ASKPOLICY, SADB_SATYPE_UNSPEC);
 	pol = pk_add(sizeof(*pol));
 	pol->sadb_x_policy_len = sizeof(*pol) / 8;
@@ -4080,6 +4099,49 @@ t_pfkey2(void)
 	printf("SADB_ACQUIRE: %s\n", pk_wait(s, SADB_ACQUIRE, 0, buf,
 	    sizeof(buf), 3000) != 0 ? "read" : "none");
 	close(i);
+
+	pk_begin(SADB_FLUSH, SADB_SATYPE_UNSPEC);
+	pk_send(s, "SADB_FLUSH");
+	close(s);
+}
+
+/*
+ * `difftest syscalls pfkeyflows` (N8.0b2), apart from `pfkey2` so that a
+ * difference in one does not hide the other: ADDFLOW and DELFLOW with two
+ * flows of one network address, the longer mask first, then the shorter one
+ * again and its deletion (the exact-match question of BRIEF-N8.6d's NEXT-3;
+ * real OpenBSD decides), and the SPD and SADB sysctl dumps one byte short,
+ * with one SA and one flow to dump.
+ */
+static void
+t_pfkeyflows(void)
+{
+	char buf[8192];
+	int s;
+
+	section("pfkeyflows");
+	s = socket(PF_KEY, SOCK_RAW, PF_KEY_V2);
+	OK("socket PF_KEY", s >= 0);
+	if (s == -1)
+		return;
+
+	pk_begin(SADB_ADD, SADB_SATYPE_ESP);
+	pk_sa(0x3101, 64, SADB_X_SAFLAGS_TUNNEL);
+	pk_addr(SADB_EXT_ADDRESS_SRC, "192.0.2.1");
+	pk_addr(SADB_EXT_ADDRESS_DST, "192.0.2.2");
+	pk_key(SADB_EXT_KEY_AUTH, 32, 0x5a);
+	pk_key(SADB_EXT_KEY_ENCRYPT, 16, 0xa5);
+	printf("SADB_ADD 0x3101: %s\n",
+	    pk_errname(pk_call(s, buf, sizeof(buf), NULL)));
+
+	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 24);
+	pk_flow_send(s, "ADDFLOW", SADB_X_ADDFLOW, 16);
+	pk_flow_send(s, "ADDFLOW again", SADB_X_ADDFLOW, 16);
+	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 16);
+	pk_short_dump("SPD dump", NET_KEY_SPD_DUMP);
+	pk_short_dump("SADB dump", NET_KEY_SADB_DUMP);
+	pk_flow_send(s, "DELFLOW", SADB_X_DELFLOW, 24);
+	pk_flow_send(s, "DELFLOW gone", SADB_X_DELFLOW, 24);
 
 	pk_begin(SADB_FLUSH, SADB_SATYPE_UNSPEC);
 	pk_send(s, "SADB_FLUSH");
@@ -5368,6 +5430,7 @@ static const struct {
 	{ "execlim", t_execlim },
 	{ "unveil", t_unveil },
 	{ "pfkey2", t_pfkey2 },
+	{ "pfkeyflows", t_pfkeyflows },
 	{ "core", t_core },
 };
 

@@ -936,8 +936,9 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # Phase 2 (`set syncookies never`: pfctl(8) sets the mode only when the ruleset names it, so
 # `always` would outlive the reload): B loads one ruleset with a state and a source limiter,
 # max-src-states, max-src-conn with its overload table (and a `block quick` of that table), a
-# round-robin rdr-to with sticky-address, reply-to, max-pkt-rate and IP options (blocked
-# without `allow-opts`; a plain ping passes the same rule). A loads route-to, dup-to and
+# round-robin rdr-to with sticky-address, reply-to, max-pkt-rate, IP options (blocked
+# without `allow-opts`; a plain ping passes the same rule) and af-to (`inet from (vio0)`, the
+# form of pf.conf(5); A's ping6 of 64:ff9b::10.0.2.2 leaves B's vio0 as IPv4). A loads route-to, dup-to and
 # nat-to and forwards (replies to 10.89.0.1, on lo1, arrive on vio1, and ip_input drops a
 # packet for another interface's address when it does not), then pings, traceroutes and
 # connects twice to each limited port (`cnPORT-0`, then `cnPORT-1`). B is traceroute's
@@ -968,7 +969,7 @@ pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; i
     "--a-send-after '# ' --a-send 'echo \"pass out inet proto icmp from 10.89.0.1 to 10.88.0.2 route-to 192.168.77.2\" >>/tmp/a.pf\\n' " + \
     "--a-send-after '# ' --a-send 'echo \"pass out inet proto icmp from 192.168.77.1 to 192.168.77.2 dup-to 192.168.77.2\" >>/tmp/a.pf\\n' " + \
     "--a-send-after '# ' --a-send 'echo \"pass out on vio1 inet from 10.89.0.1 to 10.90.0.1 nat-to (vio1:0)\" >>/tmp/a.pf\\n' " + \
-    "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.1 192.168.77.2\\n' " + \
+    "--a-send-after '# ' --a-send 'route -qn add -host 10.90.0.1 192.168.77.2; route -qn add -inet6 -net 64:ff9b:: -prefixlen 96 fd00:79::2\\n' " + \
     "--a-send-after '# ' --a-send 'route -qn add -host 10.88.0.3 192.168.77.2; route -qn add -host 10.88.0.4 192.168.77.2\\n' " + \
     "--a-send-after '# ' --a-send 'sysctl net.inet.ip.forwarding=1\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -e -f /tmp/a.pf\\n' " + \
@@ -976,6 +977,7 @@ pfx_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up; i
     "--a-send-after '# ' --a-send 'ping -c 2 -w 2 -I 10.89.0.1 10.88.0.2\\n' " + \
     "--a-send-after '# ' --a-send 'ping -c 3 -w 2 192.168.77.2\\n' " + \
     "--a-send-after '# ' --a-send 'sleep 2; traceroute -n -q 1 -w 2 -m 3 -s 10.89.0.1 10.90.0.1\\n' " + \
+    "--a-send-after '# ' --a-send 'ping6 -c 3 -w 2 64:ff9b::10.0.2.2\\n' " + \
     "--a-send-after '# ' --a-send 'ping -q -R -c 1 -w 2 10.88.0.4 >/tmp/o 2>&1; grep -q \" 0 packets rec\" /tmp/o && echo opts-blocked-$((3+3))\\n' " + \
     "--a-send-after '# ' --a-send 'ping -c 1 -w 2 10.88.0.4; ping -q -c 3 -w 1 10.88.0.3\\n' " + \
     "--a-send-after '# ' --a-send 'c 7051; c 7051; c 7053; c 7053; c 7054; c 7054\\n' " + \
@@ -1013,6 +1015,8 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.3 max-pkt-rate 1/30 no state\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"block in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet proto icmp to 10.88.0.4\" >>/tmp/b.pf\\n' " + \
+    "--b-send-after '# ' --b-send 'a=\"af-to inet from (vio0)\"\\n' " + \
+    "--b-send-after '# ' --b-send 'echo \"pass in on vio1 inet6 proto icmp6 from fd00:79::1 to 64:ff9b::/96 $a\" >>/tmp/b.pf\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/b.pf; pfctl -sr\\n' " + \
     "--b-send-after '# ' --b-send 'for p in 7051 7052 7053 7054 7055; do nc -lk $p </dev/null >/dev/null 2>&1 & done\\n' " + \
     "--b-send-after '# ' --b-send 'tcpdump -n -l -c 1 -i vio1 icmp and dst host 10.88.0.1 >/tmp/rt 2>&1 &\\n' " + \
@@ -1021,8 +1025,8 @@ pfx_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up; i
     "--b-send-after '# ' --b-send 'pfctl -t bad -T show; pfctl -si -v; pfctl -ss\\n'"
 pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.2' " + \
     "--a-expect 'duplicates' --a-expect ' 1  10.90.0.1' " + \
-    "--a-expect 'opts-blocked-6' " + \
-    "--a-expect 'bytes from 10.88.0.4' --a-expect '1 packets received' " + \
+    "--a-expect 'bytes from 64:ff9b::a00:202' --a-expect 'opts-blocked-6' " + \
+    "--a-expect 'bytes from 10.88.0.4' --a-expect '3 packets transmitted, 1 packets received' " + \
     "--a-expect 'cn7051-0' --a-expect 'cn7051-1' --a-expect 'cn7052-0' --a-expect 'cn7052-1' " + \
     "--a-expect 'cn7053-0' --a-expect 'cn7053-1' --a-expect 'cn7054-0' --a-expect 'cn7054-1' " + \
     "--a-expect 'st1-0' --a-expect 'st2-0' " + \

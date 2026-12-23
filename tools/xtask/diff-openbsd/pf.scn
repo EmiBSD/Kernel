@@ -141,7 +141,7 @@ $ nc -z -w 2 127.0.0.1 7020; echo rc=$?
 $ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
 $ nc -z -w 2 127.0.0.1 7020; echo rc=$?
 $ nc -z -w 2 127.0.0.1 7020; echo rc=$?
-$[numbers] pfctl -s Sources
+$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
 ! echo 'table <dtbad> persist' >/tmp/dv.pf
 ! echo 'pass' >>/tmp/dv.pf
 ! echo 'pass in proto tcp to port 7020 keep state (max-src-conn-rate 1/60, overload <dtbad> flush global)' >>/tmp/dv.pf
@@ -151,10 +151,10 @@ $ nc -z -w 2 127.0.0.1 7020; echo rc=$?
 ! sleep 1
 $ pfctl -t dtbad -T show
 $ pfctl -t dtbad -T test 127.0.0.1; echo rc=$?
-$[numbers] pfctl -t dtbad -T zero; echo rc=$?
-$[numbers] pfctl -t dtbad -T show -v | grep -v Cleared
+$ pfctl -t dtbad -T zero; echo rc=$?
+$ pfctl -t dtbad -T show -v | grep -v Cleared
 ! sleep 2
-$[numbers] pfctl -t dtbad -T expire 1; echo rc=$?
+$ pfctl -t dtbad -T expire 1; echo rc=$?
 $ pfctl -t dtbad -T show; echo rc=$?
 ! echo 'state limiter "dtsl" id 1 limit 1' >/tmp/dv.pf
 ! echo 'block return in proto tcp to port 7020' >>/tmp/dv.pf
@@ -196,9 +196,9 @@ $ ping -q -R -c 1 -w 2 127.0.0.1 | grep transmitted
 ! echo 'pass in on lo0 proto tcp to port 7021 rdr-to { 127.0.0.2 127.0.0.3 } round-robin sticky-address' >>/tmp/dv.pf
 $ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
 $ nc -z -w 2 127.0.0.1 7021; echo rc=$?; nc -z -w 2 127.0.0.1 7021; echo rc=$?
-$[numbers] pfctl -s Sources
-$[numbers] pfctl -s Sources -vv
-$[numbers] pfctl -K 127.0.0.1; echo rc=$?
+$ pfctl -s Sources | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
+$ pfctl -s Sources -vv | sed 's/age [0-9:]*/age X/; s/expires in [0-9:]*/expires in X/; s|rate [0-9.]*/[0-9]*s|rate X|'
+$ pfctl -K 127.0.0.1; echo rc=$?
 $ pfctl -s Sources
 ! pfctl -f /etc/pf.conf
 ! ifconfig lo0 inet 127.0.0.2 delete
@@ -206,14 +206,34 @@ $ pfctl -s Sources
 ! kill $(cat /tmp/nc.pid)
 ! rm -f /tmp/dv.pf /tmp/nc.pid
 
+## counters
+# N8.0b2: the counts of a fixed traffic, compared as numbers: three echoes on lo0 (vio0 is
+# skipped, so nothing else reaches pf), the states they insert, the icmp rule's packets,
+# bytes and states, and the states a flush removes.
+! ifconfig lo0 inet 127.0.0.1/8 up
+! echo 'set skip on vio0' >/tmp/dc.pf
+! echo 'pass' >>/tmp/dc.pf
+! echo 'pass quick on lo0 inet proto icmp' >>/tmp/dc.pf
+! pfctl -f /tmp/dc.pf
+! pfctl -F states >/dev/null 2>&1
+! st() { pfctl -si | sed -n "/^State Table/,/removals/s/^ *$1 *\([0-9]*\).*/\1/p"; }
+! i0=$(st inserts); r0=$(st removals)
+$ ping -q -c 3 -w 1 127.0.0.1 | grep transmitted
+$ echo inserts=$(($(st inserts) - i0))
+$ pfctl -vsr | grep -A1 'proto icmp' | grep -o 'Packets: [0-9]* *Bytes: [0-9]* *States: [0-9]*'
+! pfctl -F states >/dev/null 2>&1
+$ echo removals=$(($(st removals) - r0))
+! pfctl -F all >/dev/null 2>&1; pfctl -f /etc/pf.conf
+! rm -f /tmp/dc.pf
+
 ## states
 # N8.0b2: the state table listed and emptied, by host, by id and whole.
 ! echo 'pass' >/tmp/dv.pf
 $ pfctl -f /tmp/dv.pf; echo rc=$?; pfctl -F states >/dev/null 2>&1
 $ ping -q -c 1 127.0.0.1 | grep transmitted
 $[numbers] pfctl -ss | sed -n '/icmp/p'
-$[numbers] pfctl -ss -vv | grep -c 'id:'
-$[numbers] pfctl -k 127.0.0.1; echo rc=$?
+$ pfctl -ss -vv | grep -c 'id:'
+$ pfctl -k 127.0.0.1; echo rc=$?
 $ pfctl -ss | grep -c icmp
 ! ping -q -c 1 127.0.0.1
 $ i=$(pfctl -ss -vv | sed -n 's/^ *id: \([0-9a-f]*\) .*/\1/p' | sed -n 1p); test -n "$i"; echo rc=$?; pfctl -k id -k $i >/dev/null 2>&1; echo rc=$?
@@ -255,7 +275,7 @@ $ pfctl -a '*' -sr
 # N8.0b2: rules that name an interface's address, network or group, with the interface
 # changed, destroyed and made again under them, and enc and vlan interfaces created and
 # destroyed while rules name them. pings to lo9's addresses leave on lo0 (or lo9) where the
-# rules match.
+# rules match. The `on dtg` rule is met through lo0, put in the group for it.
 ! ifconfig lo9 create
 ! ifconfig lo9 inet 10.55.0.1/24 group dtg
 ! echo 'pass' >/tmp/di.pf
@@ -270,6 +290,7 @@ $ ping -q -c 1 -w 1 10.56.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
 $ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
 $ ping -q -c 1 -w 1 10.56.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
 ! echo 'pass' >/tmp/di.pf
+! ifconfig lo0 group dtg
 ! echo 'block return out quick on dtg inet proto icmp' >>/tmp/di.pf
 ! echo 'block return in quick on lo9 inet proto icmp' >>/tmp/di.pf
 $ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
@@ -279,6 +300,7 @@ $ ifconfig lo9 destroy; echo rc=$?; pfctl -sr
 ! ifconfig lo9 inet 10.57.0.1/24 group dtg
 $ ping -q -c 1 -w 1 10.57.0.1 2>&1 | grep -v -e '^PING' -e '^round-trip'
 ! ifconfig lo9 destroy
+! ifconfig lo0 -group dtg
 ! echo 'pass' >/tmp/di.pf
 ! echo 'block return in on enc1 proto udp' >>/tmp/di.pf
 ! echo 'block in on vlan9 proto tcp' >>/tmp/di.pf
@@ -287,9 +309,9 @@ $ pfctl -f /tmp/di.pf; echo rc=$?; pfctl -sr
 $ ifconfig enc1 create; echo rc=$?; pfctl -sr | grep enc1
 $ ifconfig vlan9 create; ifconfig vlan9 vnetid 9 parent vio0; echo rc=$?
 ! ifconfig vlan9 inet 10.58.0.1/24 up
-$[numbers] pfctl -sI -i vlan9 -vv | grep -v Cleared
+$ pfctl -sI -i vlan9 -vv | grep -v -e Cleared -e Packets
 $ ifconfig vlan9 destroy; echo rc=$?; pfctl -sr
-$[numbers] pfctl -sI -i vlan9 -vv | grep -v Cleared
+$ pfctl -sI -i vlan9 -vv | grep -v -e Cleared -e Packets
 $ ifconfig enc1 destroy; echo rc=$?; pfctl -sr | grep enc1
 $ ifconfig enc1 create; ifconfig enc1 destroy; echo rc=$?
 $ vmstat -m | grep -o '^pf[a-z_]* '
