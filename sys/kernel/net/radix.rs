@@ -149,8 +149,18 @@
 //!   caller embeds the pair in its own entry before the call: a slot the tree cannot have is
 //!   the C's `NULL` (the value comes back in the `Err`).
 //! - `rn_delete` of a root leaf (a key whose bytes from the offset are all zeros, or all ones,
-//!   asked for without a mask) answers `None` in every build. The C's `KASSERT` stops a
-//!   `DIAGNOSTIC` kernel there; without it the C unlinks the root.
+//!   asked for without a mask) answers `None`; under `diagnostic` the assertion stops the
+//!   kernel first, as the C's `KASSERT` does (radix.c:952), and without `DIAGNOSTIC` the C
+//!   unlinks the root. No caller asks for one, by reading: pf deletes an entry it holds
+//!   (pf_table.c:1345-1347), and a host entry on a root was refused when it was added; the
+//!   policy database always gives a mask (ip_spd.c:678); the exports free the leaves of a walk
+//!   (vfs_subr.c:1558), which gives no root; pipex.c:457, not in this tree, gives a mask.
+//! - Under `diagnostic`, `rn_add_radix_mask` looks for a route on a duplicated key in the chain
+//!   that holds the annotation only when the route's mask is normal, as the arm after it asks
+//!   (radix.c:607). The C looks for every route (radix.c:587-606), so one whose mask is not
+//!   normal, placed in its chain before the annotation's leaf but not next to it, is logged as
+//!   a "Non-unique normal route" and left with no annotation, and lookups miss it
+//!   (docs/OPENBSD_BUGS.md, row 964). For a normal route nothing changes.
 //! - `rn_delete`'s compare of a key shorter than the offset compares nothing (the C passes
 //!   `memcmp` a negative length), as `rn_insert`'s and `rn_match`'s do.
 //! - `rn_delete`'s "Orphaned Mask" line names the annotation's and the leaf's indices; the C
@@ -1524,7 +1534,7 @@ fn rn_add_radix_mask<T, const K: usize>(h: &mut RadixTree<T, K>, tt: u32, keydup
                 if leaf != NONE && h.c(leaf).p == tt {
                     // the new route is better
                     h.set_rm_leaf(m, tt);
-                } else if cfg!(feature = "diagnostic") {
+                } else if cfg!(feature = "diagnostic") && h.n(tt).flags & RNF_NORMAL != 0 {
                     let mut t = leaf;
                     while t != NONE && h.c(t).mklist == m {
                         if t == tt {
@@ -2726,10 +2736,19 @@ mod tests {
 
     #[test]
     fn a_root_leaf_is_never_deleted() {
+        // The C's KASSERT (radix.c:952) stops a DIAGNOSTIC kernel; nothing is changed first.
+        fn refused(h: &mut Tree) {
+            let del = std::panic::AssertUnwindSafe(|| del(h, [0, 0, 0, 0], None));
+            if cfg!(feature = "diagnostic") {
+                assert!(std::panic::catch_unwind(del).is_err(), "the assertion");
+            } else {
+                assert_eq!(del(), None);
+            }
+        }
         let mut h = tree();
         add(&mut h, [10, 0, 0, 0], Some(8), 8).expect("added");
         // The key of zeros without a mask names the left root leaf: no route.
-        assert_eq!(del(&mut h, [0, 0, 0, 0], None), None);
+        refused(&mut h);
         assert_eq!(
             add(&mut h, [0, 0, 0, 0], None, 1),
             Err(1),
@@ -2738,7 +2757,7 @@ mod tests {
         check_links(&h);
         // With the default route there, a masked delete finds it.
         add(&mut h, [0, 0, 0, 0], Some(0), 0).expect("added");
-        assert_eq!(del(&mut h, [0, 0, 0, 0], None), None);
+        refused(&mut h);
         assert_eq!(del(&mut h, [0, 0, 0, 0], Some(0)), Some(0));
         check_links(&h);
     }
@@ -3115,6 +3134,33 @@ mod tests {
             matched(h, [10, 0, 255, 254]),
             matched(h, [10, 0, 0, 0]),
         ]
+    }
+
+    /// The C's DIAGNOSTIC search for a normal route on a duplicated key (radix.c:587-606):
+    /// 10.0.0.4/16 is the net of the /16 on 10.0.0.0, whose chain it is not in. `diagnostic`
+    /// logs it and gives it no annotation; without the option it shares the /16's.
+    #[test]
+    fn a_normal_route_of_another_chain_is_refused_the_annotation() {
+        let line = "<3>Non-unique normal route on dupedkey, mask not entered\n";
+        let logged = || testutil::printf_count_here(line);
+        let mut h = d20(false);
+        add(&mut h, [10, 0, 0, 4], None, 104).expect("another key, a host route");
+        let before = logged();
+        let l = add(&mut h, [10, 0, 0, 4], Some(16), 4).expect("the same net, added all the same");
+        let own = h.c(l.slot << 1).mklist;
+        // The /16's annotation, on the node both chains hang under.
+        let m = h.c(h.c(h.c(l.slot << 1).p).p).mklist;
+        assert!(m != NONE && h.rm(m).flags & RNF_NORMAL != 0);
+        if cfg!(feature = "diagnostic") {
+            assert_eq!((own, h.rm(m).refs, logged() - before), (NONE, 0, 1));
+        } else {
+            assert_eq!((own, h.rm(m).refs, logged() - before), (m, 1, 0));
+        }
+        assert_eq!(matched(&h, [10, 0, 0, 9]), Some(16));
+        assert_eq!(del(&mut h, [10, 0, 0, 4], Some(16)), Some(4));
+        assert_eq!(matched(&h, [10, 0, 0, 9]), Some(16));
+        assert_eq!(h.dangling_annotations(), 0);
+        check_links(&h);
     }
 
     #[test]
