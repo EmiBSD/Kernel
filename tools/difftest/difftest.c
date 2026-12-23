@@ -4534,6 +4534,7 @@ cr_notes(int threads)
 	while (b < end) {
 		Elf64_Nhdr nh;
 		struct elfcore_procinfo pi;
+		char code[12];
 		int thread, tid;
 
 		memcpy(&nh, b, sizeof(nh));
@@ -4567,10 +4568,20 @@ cr_notes(int threads)
 		switch (nh.n_type) {
 		case NT_OPENBSD_PROCINFO:
 			memcpy(&pi, desc, sizeof(pi));
-			printf("    version %u size %u signal %u code %u "
+			/*
+			 * Only a trap writes the code: after abort(3) OpenBSD's
+			 * is what the memory of the thread held before it
+			 * (docs/OPENBSD_BUGS.md, row 941).
+			 */
+			if (pi.cpi_signo == SIGSEGV)
+				snprintf(code, sizeof(code), "%u",
+				    pi.cpi_sigcode);
+			else
+				strlcpy(code, "of no trap", sizeof(code));
+			printf("    version %u size %u signal %u code %s "
 			    "pend %x mask %x ignore %x catch %x\n",
 			    pi.cpi_version, pi.cpi_cpisize, pi.cpi_signo,
-			    pi.cpi_sigcode, pi.cpi_sigpend, pi.cpi_sigmask,
+			    code, pi.cpi_sigpend, pi.cpi_sigmask,
 			    pi.cpi_sigignore, pi.cpi_sigcatch);
 			printf("    ppid %s uid %u %u %u gid %u %u %u "
 			    "name %.32s\n",
@@ -4661,7 +4672,8 @@ cr_threads(void)
 			_exit(3);
 		tf.tf_tcb = tcb[i];
 		tf.tf_tid = &tids[i];
-		tf.tf_stack = stk + 65536;
+		/* inside it, as librthread's: its end is no stack address */
+		tf.tf_stack = stk + 65536 - 16;
 		if (__tfork_thread(&tf, sizeof(tf), cr_spin,
 		    (void *)(intptr_t)i) == -1)
 			_exit(3);
