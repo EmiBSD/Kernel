@@ -12939,11 +12939,9 @@ mod tests {
         let queue = |r: &mut PfRule, names: [&[u8; 2]; 2]| {
             r.qname[..2].copy_from_slice(names[0]);
             r.pqname[..2].copy_from_slice(names[1]);
-            crate::net::pfvar_priv::pf_lock();
             for q in [&r.qname, &r.pqname] {
-                assert_ne!(crate::net::pf_ioctl::pf_qname2qid(q, true), 0);
+                assert_ne!(kernel::net::pf::tag::pf_qname2qid(q, true), 0);
             }
-            crate::net::pfvar_priv::pf_unlock();
         };
         let none: &dyn Fn(&mut PfRule) = &|_| {};
         let pool = |p: &PfPool, a: PfAddr, port: u16| {
