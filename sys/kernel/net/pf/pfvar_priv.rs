@@ -638,15 +638,16 @@ impl PfState {
     }
 
     /// `st->state_flags |= f` (`pf.c:2225`), under `PF_LOCK` and the state lock exclusive
-    /// (its witness), the C's hold, without `mtx`: the one writer after the state is shared
-    /// (the module's `## Deviations`), so the load and store lose no update.
+    /// (its witness), the C's hold, without `mtx`: every writer after the state is shared
+    /// (`pf_remove_divert_state`, pfsync's `CLR` and `DEL`; the module's `## Deviations`) comes
+    /// through here with that lock exclusive, so the load and store lose no update.
     pub fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
         self.state_flags.set(self.state_flags.get() | f);
     }
 
     /// `st->state_flags = (st->state_flags | set) & ~clear` by the state's creator, before
-    /// `pf_state_insert` (`pfsync_init_state`): the state is on no index, and it is a
-    /// `panic(9)` when it is.
+    /// `pf_state_insert` (`pfsync_init_state`): the state is on no index, which a
+    /// `diagnostic` kernel asserts.
     pub fn new_state_flags(&self, set: u16, clear: u16) {
         kassert!(!self.entry_list.is_linked() && !self.entry_id.is_linked());
         self.state_flags

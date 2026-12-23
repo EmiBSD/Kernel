@@ -122,9 +122,10 @@
 //! - An update of a state that is not here is looked at as an insert is before it is inserted;
 //!   the C lets a direction and an address family by that it refuses in an insert
 //!   (docs/OPENBSD_BUGS.md, row 767).
-//! - The states a compressed update speaks of that are not here are all asked for, or none
-//!   without memory, which is counted once each; the C may lose the ones it had noted with the
-//!   next one, and counts some lacks of memory twice and one not at all (row 766).
+//! - The states a compressed update speaks of that are not here are asked for in one packet,
+//!   which is there from the first of them that an mbuf is found for: those before it are lost,
+//!   each counted once, and those after it are asked for. In the C a later lack of an mbuf
+//!   loses the ones noted so far too, and one is counted twice (row 766).
 //! - A bulk update's status without a message (`count` 0) does nothing; the C reads one all the
 //!   same (row 745).
 //! - A header whose length does not cover the header itself is a bad length; the C goes on
@@ -142,8 +143,6 @@
 //!   value (nothing on the wire is aligned).
 //! - `pfsync_acts[]` stays an array of plain functions with their message's length, indexed by
 //!   a byte of the wire (docs/ZERO_UNSAFE.md 0.11); an action without a function has no row.
-//! - `pfsync_in_clr`'s walk of the state list for each message, with the interface looked up ->
-//!   one walk, on which each state is held against the messages, the interface by its name.
 //! - `pfsync_in_upd` and `pfsync_in_upd_c`'s judgement of a state's two sides, `pfsync_upd_tcp`
 //!   and the rest of `pfsync_in_updates` -> [`pfsync_upd_peer`], one side.
 //! - The request for states that grows by `m_prepend` -> [`UpdReqs`], a buffer with room for
@@ -152,9 +151,9 @@
 //!
 //! **Cost against the C**: the same: per datagram one read section, one reference and at most
 //! one copy a message to make it contiguous; per SA one lookup and its mutex; per state one
-//! lookup under the state lock, as the C's, and its message copied out. `CLR` holds the state
-//! lock over its messages, which the C lets go between two of them, and takes a reference of
-//! each state it ends.
+//! lookup under the state lock, as the C's, and its message copied out. `CLR` takes `pfs_mtx`
+//! once a message, for its view of the state list, where the C has one view for them all (one
+//! message a datagram is what a peer sends), and a reference of each state it ends.
 
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
@@ -166,7 +165,6 @@ use hal::sync::smr;
 use sysdefs::base::endian::{betoh64, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
-use sysdefs::net::if_::IFNAMSIZ;
 use sysdefs::net::if_pfsync::{
     PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS,
     PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ,
@@ -191,9 +189,10 @@ use crate::net::if_pfsync::{
 use crate::net::if_var::{IfCounters, counters_pkt};
 use crate::net::mbuf::{MbufBox, m_adj, m_pullup};
 use crate::net::pf::export::{PFSYNC_SI_PFSYNC, pf_state_import, pf_state_peer_ntoh};
+use crate::net::pf::pf_if::pfi_kif_find;
 use crate::net::pf::pf_norm::pf_state_scrub_get;
 use crate::net::pf::pf_ruleset::dpfprintf;
-use crate::net::pf::pfvar::{PF_STATUS, PfStatePeer, cstr};
+use crate::net::pf::pfvar::{PF_STATUS, PfStatePeer};
 use crate::net::pf::pfvar_priv::{
     PF_STATE_LIST, PF_STATE_LIST_MTX, PF_STATE_LIST_RWL, PfStateRef, pf_lock, pf_state_read,
 };
@@ -452,26 +451,37 @@ fn pfsync_input(m: MbufBox, ttl: u8, hlen: i32, net: &NetHeld<'_>) {
 }
 
 /// `pfsync_in_clr(sc, buf, len, count)`: the states of a creator, on an interface or on any,
-/// are gone, as many as there were when the message was read. Nobody is told of it.
+/// are gone, as many as there were when the message was read. Nobody is told of it. The state
+/// lock is let go between two messages, for the packets that wait.
 fn pfsync_in_clr(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
     let links = PF_STATE_LIST_RWL.read();
 
-    // get a view of the state list
-    let span = PF_STATE_LIST.span(&links, &mut PF_STATE_LIST_MTX.lock());
-
     let mut pf = pf_lock();
-    let mut w = pf.state_write();
-    for st in span {
-        let creatorid = st.creatorid.get();
-        let cleared = msgs.iter::<PfsyncClr>().any(|clr| {
-            // strlcpy, in pfi_kif_find: a name without its NUL is one of 15 bytes.
-            let name = cstr(&clr.ifname[..IFNAMSIZ - 1]);
-            clr.creatorid == creatorid && (name.is_empty() || name == cstr(&st.kif.pfik_name))
-        });
-        // Every state is an item of `PF_STATE_PL`, which is recorded.
-        if cleared && let Some(st) = PoolArc::from_ref(&*st) {
-            st.or_state_flags(&w, PFSTATE_NOSYNC);
-            pf_remove_state(&mut w, &st);
+    for clr in msgs.iter::<PfsyncClr>() {
+        // Compared only: pf's lock keeps the kif while its address is.
+        let kif = if clr.ifname[0] == 0 {
+            None
+        } else if let Some(kif) = pfi_kif_find(&pf, &clr.ifname) {
+            Some(core::ptr::from_ref(kif))
+        } else {
+            continue;
+        };
+
+        // get a view of the state list
+        let span = PF_STATE_LIST.span(&links, &mut PF_STATE_LIST_MTX.lock());
+
+        let mut w = pf.state_write();
+        for st in span {
+            if clr.creatorid != st.creatorid.get()
+                || kif.is_some_and(|kif| !core::ptr::eq(kif, &raw const *st.kif))
+            {
+                continue;
+            }
+            // Every state is an item of `PF_STATE_PL`, which is recorded.
+            if let Some(st) = PoolArc::from_ref(&*st) {
+                st.or_state_flags(&w, PFSTATE_NOSYNC);
+                pf_remove_state(&mut w, &st);
+            }
         }
     }
 }
