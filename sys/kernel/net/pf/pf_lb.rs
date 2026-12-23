@@ -154,6 +154,9 @@
 //!   then keeps the low bits of the packet's own. And its search for a port is among the states
 //!   to the destination the packet leaves with, by its protocol there (737), which is found
 //!   first, once for each source address tried; the C looks for the untranslated one's.
+//! - A pool over a table goes to the next entry after the last address there is,
+//!   255.255.255.255 or IPv6's; the C's place goes back to the beginning of the same entry,
+//!   for ever (`docs/OPENBSD_BUGS.md` 969).
 //! - A `least-states` pool counts, for each address, the states that have it (decision 69,
 //!   `docs/OPENBSD_BUGS.md` 738). The C counts one at the pick and forgets it for an address
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
@@ -215,7 +218,7 @@ use crate::net::if_::unhandled_af;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_table::{
-    PfrPoolGet, cell_get, pfr_kentry_byaddr, pfr_ktable_select_active, pfr_pool_get,
+    PfrPoolGet, cell_get, pf_azero, pfr_kentry_byaddr, pfr_ktable_select_active, pfr_pool_get,
     pfr_states_decrease, pfr_states_increase,
 };
 use crate::net::pf::pfvar::{
@@ -607,6 +610,23 @@ fn step(w: &PfWrite, pool: &PfPool, af: SaFamily) {
     counter.set(a);
 }
 
+/// The place of a pool over a table goes to the first address of its next entry.
+fn next_entry(w: &PfWrite, pool: &PfPool) {
+    let run = pool.run.get(&**w);
+    run.tblidx.set(run.tblidx.get() + 1);
+    run.counter.set(PfAddr::zeroed());
+}
+
+/// [`step`] over a table. After the last address of all (255.255.255.255) comes none, which
+/// [`pfr_pool_get`] would take for the beginning of the same entry
+/// (`docs/OPENBSD_BUGS.md` 969).
+fn table_step(w: &PfWrite, pool: &PfPool, af: SaFamily) {
+    step(w, pool, af);
+    if pf_azero(&pool.run.get(&**w).counter.get(), af) {
+        next_entry(w, pool);
+    }
+}
+
 /// An address [`pfr_pool_get`] gave a pool: its place now.
 struct Next {
     addr: PfAddr,
@@ -692,8 +712,7 @@ fn weighted_next(
             return Ok(next.addr);
         }
         heaviest = heaviest.map(|h| weight.max(h));
-        run.tblidx.set(run.tblidx.get() + 1);
-        run.counter.set(PfAddr::zeroed());
+        next_entry(w, pool);
     }
 }
 
@@ -767,7 +786,7 @@ fn pick(
             } else {
                 table_resume(w, pool, af)?.addr
             };
-            step(w, pool, af);
+            table_step(w, pool, af);
         }
         // `least-states` is for tables. A network counts none: its addresses go in turn.
         (PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES, Source::Net(raddr, rmask)) => {
@@ -806,7 +825,7 @@ fn pick(
 ///
 /// A search for a port that has left that address, and given its state back, goes to the next
 /// one by [`PfLeast`], in a whole turn, until there is none: every address once, the least
-/// loaded first.
+/// loaded first. Each entry is looked at once, a network whole, not address by address.
 fn least(
     w: &PfWrite,
     pool: &PfPool,
@@ -838,10 +857,16 @@ fn least(
         None => (load, false, [0; 16]),
         Some(first) => (load, bytes(a) < bytes(first), bytes(a)),
     };
-    let first = table_resume(w, pool, af)?.addr;
+    let first = table_resume(w, pool, af)?;
+    let start = run.tblidx.get();
     let mut best: Option<(PfLeast, PfAddr, u64, u16, _)> = None;
-    let mut look = |a: &PfAddr| {
-        let states = run.states.get();
+    let mut look = |next: &Next| {
+        // A network gives no address, since no entry is any of its own: it ends a pick with no
+        // search, as in the C, but a search goes on past it.
+        if last.is_some() && pf_aneq(&next.mask, &ONES, af) {
+            return false;
+        }
+        let (a, states) = (&next.addr, run.states.get());
         let at = place(load(states), a);
         if last.is_none_or(|last| at > last) && best.as_ref().is_none_or(|b| at < b.0) {
             best = Some((at, *a, states, run.weight.get(), cell_get(&run.kif)));
@@ -850,13 +875,18 @@ fn least(
         last.is_none() && best.as_ref().is_some_and(|b| b.2 == 0)
     };
     let mut none = look(&first);
+    // The next address, where the pick may leave the place; then the first of each entry, round
+    // to the one it began in.
+    table_step(w, pool, af);
+    let mut round = false;
     loop {
-        step(w, pool, af);
         let next = table_next(w, pool, af)?;
-        none = none || look(&next.addr);
-        if none || pf_match_addr(false, &first, &next.mask, &next.addr, af) {
+        none = none || look(&next);
+        round |= next.again;
+        if none || (round && run.tblidx.get() >= start) {
             break;
         }
+        next_entry(w, pool);
     }
     let ((load, ..), naddr, states, weight, kif) = best.ok_or(PfNoAddr)?;
     if !pf_map_addr_states_increase(w, &pool.addr, af, &naddr) {
@@ -1718,17 +1748,23 @@ mod tests {
 
     /// A state that has the port `port` of 10.0.0.`n` to 8.8.8.8:53.
     fn take(kif: &TreeKif, n: u8, port: u16) {
-        let key = |src: PfAddr| {
-            let (dst, sp, dp) = (pf4([8, 8, 8, 8]), htons(port), htons(53));
+        // Another client's, whose stack key is its own.
+        let client = pf4([192, n, (port >> 8) as u8, port as u8]);
+        let server = (pf4([8, 8, 8, 8]), 53);
+        taken(kif, AF_INET, (pf4([10, 0, 0, n]), port), server, client);
+    }
+
+    /// The state of `client`'s UDP connection to `dst`, which goes out as `src`.
+    fn taken(kif: &TreeKif, af: u8, src: (PfAddr, u16), dst: (PfAddr, u16), client: PfAddr) {
+        let key = |from: PfAddr| {
+            let ports = [htons(dst.1), htons(src.1)];
             let proto = IPPROTO_UDP as u8;
-            let hash = pf_pkt_hash(AF_INET, proto, &dst, &src, dp, sp);
-            let key = PfStateKey::new([dst, src], [dp, sp], 0, hash, AF_INET, proto);
+            let hash = pf_pkt_hash(af, proto, &dst.0, &from, ports[0], ports[1]);
+            let key = PfStateKey::new([dst.0, from], ports, 0, hash, af, proto);
             PF_STATE_KEY_PL.get_homed(PR_WAITOK, || key).unwrap()
         };
         let st = teststate::state(kif, &testpf::rule(), None, &[], 1000);
-        // Another client's, whose stack key is its own.
-        let client = pf4([192, n, (port >> 8) as u8, port as u8]);
-        teststate::insert(&st, key(pf4([10, 0, 0, n])), key(client)).unwrap();
+        teststate::insert(&st, key(src.0), key(client)).unwrap();
     }
 
     /// `pf_get_sport` of the packet [`udp`], its port in host order.
@@ -2663,6 +2699,91 @@ mod tests {
         }
         let names = ["t", "w"].map(|n| table(n, "", 0));
         assert_eq!(del_tables(&names), Ok(2));
+    }
+
+    /// The search of a `least-states` pool looks at each entry of its table once, a network whole,
+    /// inside which other entries may be; and one address after another goes to the next entry
+    /// after the last address there is (`docs/OPENBSD_BUGS.md` 969).
+    #[test]
+    fn a_search_passes_over_a_network() {
+        let _t = setup();
+        let kif = TreeKif::new("em0");
+        let v4 = |n: u8| pf4([10, 0, 0, n]);
+        let v6 = |n: u8| pf6([0xfd00, 0, 0, 0, 0, 0, 0, u16::from(n)]);
+        let last = PfAddr { addr8: [0xff; 16] };
+        for af in [AF_INET, AF_INET6] {
+            let (host, len, dst): (&dyn Fn(u8) -> PfAddr, u8, _) = if af == AF_INET {
+                (&v4, 32, pf4([8, 8, 8, 8]))
+            } else {
+                (&v6, 128, pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 8]))
+            };
+            // One further network, or the one that the hosts are in, before them in the table.
+            let far = if af == AF_INET {
+                (pf4([10, 1, 0, 0]), 16)
+            } else {
+                (pf6([0xfd00, 0, 0, 1, 0, 0, 0, 0]), 64)
+            };
+            let near = (host(0), if af == AF_INET { 16 } else { 64 });
+            for (net, before) in [(far, 0), (near, 1)] {
+                let kt = made_table("t", 0);
+                pfr_insert_kentry(&kt, af, &net.0, net.1, 0).unwrap();
+                for n in 1..=3 {
+                    pfr_insert_kentry(&kt, af, &host(n), len, 0).unwrap();
+                }
+                let r = pool_rule(
+                    PfPoolSel::Nat,
+                    tbl(&kt),
+                    PF_POOL_LEASTSTATES,
+                    [4000; 2],
+                    |_| {},
+                );
+                let mut pd = udp();
+                (pd.af, pd.naf, pd.ndaddr) = (af, af, dst);
+                let search = |first: u8| {
+                    let (w, sns) = (&mut pf_lock(), &mut PfSns::default());
+                    let run = r.nat.run.get(&**w);
+                    // The network counts no states and gives no address: a pick that begins or
+                    // comes there ends, as in the C, so each begins at a host with no state.
+                    run.counter.set(host(first));
+                    run.tblidx.set(i32::from(first) - 1 + before);
+                    let (counted, looks) = (&mut PfCounted::default(), kt.pfrkt_match.get());
+                    let got = pf_get_sport(w, &pd, &r, sns, counted);
+                    counted.give_back_all(w);
+                    // Four picks at most: two looks, and then three times its first address, the
+                    // one after it and the four entries.
+                    let looks = kt.pfrkt_match.get() - looks;
+                    assert!(looks <= 2 + 3 * 6, "{looks}");
+                    got.map(|(a, _, _)| a.addr8[usize::from(len / 8) - 1])
+                };
+                for (n, then) in [(1, Ok(2)), (2, Ok(3)), (3, Err(PfNoAddr))] {
+                    taken(&kif, af, (host(n), 4000), (dst, 53), host(100 + n));
+                    for first in 1..=n {
+                        assert_eq!(search(first), then, "{af} /{} {n} {first}", net.1);
+                    }
+                }
+                teststate::end_all();
+                assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
+            }
+
+            // The last address of all.
+            let kt = made_table("t", 0);
+            for a in [host(1), last] {
+                pfr_insert_kentry(&kt, af, &a, len, 0).unwrap();
+            }
+            for opts in [PF_POOL_ROUNDROBIN, PF_POOL_LEASTSTATES] {
+                let r = pool_rule(PfPoolSel::Nat, tbl(&kt), opts, [0; 2], |_| {});
+                let w = &mut pf_lock();
+                let got: Vec<u8> = (0..4)
+                    .map(|_| {
+                        let sns = &mut PfSns::default();
+                        let a = pf_map_addr(w, af, &r, &dst, None, sns, PfPoolSel::Nat).unwrap();
+                        a.addr8[usize::from(len / 8) - 1]
+                    })
+                    .collect();
+                assert_eq!(got, [1, 255, 1, 255]);
+            }
+            assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
+        }
     }
 
     /// Every entry of a `random` table is tried: as many draws as there are entries, then each
