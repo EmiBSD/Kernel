@@ -80,8 +80,10 @@
 //!   first and that one answers (901, decision 68).
 //! - `DIOCADDSTATE` refuses, `EINVAL`, what pfsync(4) refuses of a peer; the C asks for the
 //!   timeout alone (903, decision 68).
-//! - Kept as the C, each marked where it is: `psk_killed` keeps the caller's number when
-//!   nothing was killed (904); a queue's id
+//! - `DIOCKILLSTATES` says how many it killed, 0 too, in its three forms, and the one of a
+//!   connection looks at the label. The C leaves the caller's number there when it killed none,
+//!   but in the third, and takes the connection's states whatever the label (904, decision 68).
+//! - Kept as the C, each marked where it is: a queue's id
 //!   is never given back (906); `DIOCKILLSRCNODES` takes nodes of either family (907).
 //!
 //! ## Redesign
@@ -154,6 +156,11 @@ fn is_linked(st: &PfState) -> bool {
 /// Whether `st` is on the interface `ifname`, or that is empty.
 fn is_on(st: &PfState, ifname: &[u8]) -> bool {
     ifname.is_empty() || cstr(&st.kif.pfik_name) == ifname
+}
+
+/// Whether the rule that made `st` has the label `label`, or that is empty.
+fn is_labelled(st: &PfState, label: &[u8]) -> bool {
+    label.is_empty() || cstr(&st.rule.wire.label) == label
 }
 
 /// `pf_states_clr` (`DIOCCLRSTATES`): every state goes, or every one on the interface
@@ -297,22 +304,20 @@ fn kill_by_id(psk: &mut PfiocStateKill) {
     under_net(|pf, _| {
         let mut w = pf.state_write();
         let st = pf_find_state_byid(&*w, id.id, id.creatorid).map(held);
-        // Without one `psk_killed` stays the caller's (docs/OPENBSD_BUGS.md 904).
-        if let Some(st) = st {
-            pf_remove_state(&mut w, &st);
-            psk.psk_killed = 1;
+        if let Some(st) = &st {
+            pf_remove_state(&mut w, st);
         }
+        psk.psk_killed = u32::from(st.is_some());
     });
 }
 
 /// `DIOCKILLSTATES` of one connection: the states of the key its two ends make, in either
-/// direction. The label is not looked at, and `psk_killed` stays the caller's when none goes
-/// (docs/OPENBSD_BUGS.md 904).
+/// direction, on the interface and of the label that `psk` may give.
 fn kill_connection(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     if !matches!(psk.psk_af, AF_INET | AF_INET6) {
         return Err(Errno::EAFNOSUPPORT);
     }
-    let ifname = cstr(&psk.psk_ifname);
+    let (ifname, label) = (cstr(&psk.psk_ifname), cstr(&psk.psk_label));
     let ends = [&psk.psk_src, &psk.psk_dst].map(|a| (a.addr.v.addr(), a.port[0]));
     let [src, dst] = ends.each_ref().map(|(addr, port)| (addr, *port));
     let mut killed = 0;
@@ -325,22 +330,27 @@ fn kill_connection(psk: &mut PfiocStateKill) -> Result<(), Errno> {
             let Some(sk) = sk.and_then(PoolArc::from_ref) else {
                 continue;
             };
-            while let Some(st) = first_of_key(&w, &sk, dir, ifname) {
+            while let Some(st) = first_of_key(&w, &sk, dir, ifname, label) {
                 pf_remove_state(&mut w, &st);
                 killed += 1;
             }
         }
     });
-    if killed != 0 {
-        psk.psk_killed = killed;
-    }
+    psk.psk_killed = killed;
     Ok(())
 }
 
 /// The first state of the key `sk` that [`kill_connection`] takes in the direction `dir`: on
-/// the interface `ifname`, which a state bound to none is not, or on any when that is empty. One
-/// that is no state any more is left to whoever ends it: its removal would leave it here.
-fn first_of_key(w: &StWrite<'_>, sk: &PfStateKeyRef, dir: u8, ifname: &[u8]) -> Option<PfStateRef> {
+/// the interface `ifname`, which a state bound to none is not, or on any when that is empty, and
+/// of a rule labelled `label`, or of any. One that is no state any more is left to whoever ends
+/// it: its removal would leave it here.
+fn first_of_key(
+    w: &StWrite<'_>,
+    sk: &PfStateKeyRef,
+    dir: u8,
+    ifname: &[u8],
+    label: &[u8],
+) -> Option<PfStateRef> {
     let floating = |st: &PfState| {
         let all = PFI_ALL.get();
         all.is_some_and(|all| PoolArc::ptr_eq(all, &st.kif))
@@ -350,6 +360,7 @@ fn first_of_key(w: &StWrite<'_>, sk: &PfStateKeyRef, dir: u8, ifname: &[u8]) -> 
         is_linked(st)
             && is_seen_by(st, sk, dir)
             && (ifname.is_empty() || !floating(st) && is_on(st, ifname))
+            && is_labelled(st, label)
     });
     st.map(held)
 }
@@ -415,13 +426,12 @@ fn is_what(st: &PfState, psk: &PfiocStateKill) -> bool {
         is_addr(a, &sk.addr[i], sk.af)
             && (a.port_op == 0 || pf_match_port(a.port_op, a.port[0], a.port[1], sk.port[i]))
     };
-    let label = cstr(&psk.psk_label);
     (psk.psk_af == 0 || sk.af == psk.psk_af)
         && (psk.psk_proto == 0 || psk.psk_proto == i32::from(sk.proto))
         && psk.psk_rdomain == sk.rdomain
         && end(&psk.psk_src, src)
         && end(&psk.psk_dst, dst)
-        && (label.is_empty() || label == cstr(&st.rule.wire.label))
+        && is_labelled(st, cstr(&psk.psk_label))
         && is_on(st, cstr(&psk.psk_ifname))
 }
 
@@ -1237,12 +1247,12 @@ mod tests {
             psk.psk_killed
         };
         let me = PF_STATUS.hostid.get();
-        // `docs/OPENBSD_BUGS.md` 904: the count stays the caller's when there is none.
-        assert_eq!(by_id(a, me ^ 1), 77);
-        assert_eq!(by_id(a ^ b ^ 0xff, 0), 77);
+        // None is 0, not the caller's number (`docs/OPENBSD_BUGS.md` 904).
+        assert_eq!(by_id(a, me ^ 1), 0);
+        assert_eq!(by_id(a ^ b ^ 0xff, 0), 0);
         assert_eq!(ids(), [a, b]);
         assert_eq!(by_id(a, 0), 1);
-        assert_eq!(by_id(a, me), 77);
+        assert_eq!(by_id(a, me), 0);
         assert_eq!(by_id(b, me), 1);
         teststate::end_all();
     }
@@ -1275,26 +1285,38 @@ mod tests {
         let other = plain(f.kif(0), &r, PF_IN, tcp(C, 2, P, 80));
         all(&|| tcp(C, 1, P, 80));
         let out = plain(f.kif(0), &r, PF_OUT, tcp(P, 80, C, 1));
-        assert_eq!(kill_(&of((C, 3), (P, 80))), Ok(77));
-        assert_eq!(kill_(&of((P, 80), (C, 1))), Ok(77));
+        assert_eq!(kill_(&of((C, 3), (P, 80))), Ok(0));
+        assert_eq!(kill_(&of((P, 80), (C, 1))), Ok(0));
         assert_eq!(kill_(&conn), Ok(3));
         assert!(!ids().contains(&out));
         assert_eq!(ids(), [other]);
 
-        // On an interface; the label is not looked at (904), nor a routing domain left out.
-        let [a, b] = all(&|| tcp(C, 1, P, 80));
+        // On an interface; a routing domain is not left out.
+        let [a, _] = all(&|| tcp(C, 1, P, 80));
         let mut psk = conn;
-        (psk.psk_ifname, psk.psk_label) = (name("tst1"), name("no rule's"));
+        psk.psk_ifname = name("tst1");
         assert_eq!(kill_(&psk), Ok(1));
         assert_eq!(ids(), [other, a]);
-        assert_eq!(kill_(&psk), Ok(77));
+        assert_eq!(kill_(&psk), Ok(0));
         psk = conn;
         psk.psk_rdomain = 1;
-        assert_eq!(kill_(&psk), Ok(77));
-        let _ = b;
+        assert_eq!(kill_(&psk), Ok(0));
+
+        // Of a label (`docs/OPENBSD_BUGS.md` 904), which the rule of the one there has not.
+        let mut wire = PfRuleWire::zeroed();
+        wire.label = name("web");
+        let web = testpf::rule_of(wire, |_| {});
+        let labelled = plain(f.kif(1), &web, PF_IN, tcp(C, 1, P, 80));
+        for (label, n) in [("we", 0), ("webs", 0), ("web", 1), ("web", 0)] {
+            psk = conn;
+            psk.psk_label = name(label);
+            assert_eq!(kill_(&psk), Ok(n), "{label}");
+            assert_eq!(ids().contains(&labelled), label != "web");
+        }
+        assert_eq!(ids(), [other, a]);
         // One bound to no interface is on none that is named.
         let any = plain(PFI_ALL.get().unwrap(), &r, PF_IN, tcp(C, 1, P, 80));
-        for (ifname, n) in [("all", 77), ("tst0", 1), ("tst0", 77)] {
+        for (ifname, n) in [("all", 0), ("tst0", 1), ("tst0", 0)] {
             psk = conn;
             psk.psk_ifname = name(ifname);
             assert_eq!(kill_(&psk), Ok(n), "{ifname}");
@@ -1328,7 +1350,7 @@ mod tests {
             a.addr.v.set_mask(&PfAddr::zeroed());
             a.port[0] = u16::from_be(a.port[0]);
         }
-        assert_eq!(kill_(&psk), Ok(77));
+        assert_eq!(kill_(&psk), Ok(0));
         psk.psk_dst.port_op = PF_OP_GE;
         psk.psk_dst.port[0] = 2;
         assert_eq!(kill_(&psk), Ok(1));
@@ -1348,7 +1370,7 @@ mod tests {
         (psk.psk_af, psk.psk_proto, psk.psk_killed) = (AF_INET, 6, 77);
         (psk.psk_src, psk.psk_dst) = (host(pf4(C), 1), host(pf4(P), 80));
         assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
-        assert_eq!(psk.psk_killed, 77);
+        assert_eq!(psk.psk_killed, 0);
         {
             let mut pf = pf_lock();
             let mut w = pf.state_write();
