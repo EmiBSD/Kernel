@@ -129,6 +129,7 @@ use crate::base::sysctl::{SECURELEVEL, SysctlReq, physmem, rdstruct};
 use crate::base::task::{SYSTQMP, task_add};
 use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::dev::rnd::arc4random;
+use crate::file::event::Knote;
 use crate::fs::spec::CLONE_SHIFT;
 use crate::net::hfsc::hfsc_initialize;
 use crate::net::if_var::AtomicCell;
@@ -373,6 +374,11 @@ impl<G: ProcGlue> CharDevice<G> for PfDev<G> {
 
     fn flags(&self) -> u32 {
         D_CLONE
+    }
+
+    /// NULL in the C's row: what `spec_kqfilter` answers for it.
+    fn kqfilter(&self, _dev: Dev, _kn: &Knote<G>) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
     }
 }
 

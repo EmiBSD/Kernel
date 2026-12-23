@@ -4585,6 +4585,8 @@ pub(crate) mod tests {
 
     /// The rest of [`setup`], over the memory of a fixture that has made it.
     pub(crate) fn fresh() {
+        // An address that changes runs pf's hook, which asks for the net lock's proof.
+        crate::net::route::tests::test_inet();
         softnet_test_install();
         crate::net::pf::pf_if::pfi_test_reset();
         if_idxmap_test_reset();
