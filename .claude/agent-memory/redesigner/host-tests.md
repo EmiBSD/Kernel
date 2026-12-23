@@ -689,3 +689,5 @@ metadata:
 - `cp -Rc other/target target` when `target` exists makes `target/target`, 12 GB that nothing uses: remove or rename the old one first (N8.6d)
 - An SA fixture that asserts an MTU or a header size needs `tdb_encalgxform` (the NULL cipher will do): without a transform there is no header size, so no MTU is learnt and the test fails far from its cause (N8.7).
 - A test whose fixture makes an SA by hand has `tdb_established` 0: a lifetime counted from there is long past, so set it before asserting what is left (N8.7).
+- A PF_KEY test that asks for its message echoed builds the extensions in the order of their types: the answer has them so, whatever the request's order (N8.7).
+- A state shared by the whole test process and drawn once (`testutil::stoeplitz_key`) belongs in the fixture, not in the tests that compare it: drawn halfway through another test it splits what that test built before and after (N8.7).

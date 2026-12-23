@@ -849,3 +849,4 @@ metadata:
 - A mutant that passes may be no mutant: `grep -v` of a line that rustfmt had joined to another removed nothing, and the test "survived". Make the edit with an assert that it matched once, and read `git diff --stat` before the run (N8.5g2)
 - The guard hook refuses a whole command that reads the C tree and also writes (a redirect, a mode change): read first, write in the next one. A `bsd` copy deleted on the branch is read with `git show <commit before>:sys/bsd/<file>`, never through the LZ clone (N8.7).
 - `cargo check --tests` alone hides an import that only the tests use now: check the lib without `--tests` (or the aarch64 target) too after a line goes from kernel code (N8.7).
+- Ending one's own hold script: kill the script first, then look for what it left (`ps` by working directory), since a step may start between listing the children and the kill (N8.7).
