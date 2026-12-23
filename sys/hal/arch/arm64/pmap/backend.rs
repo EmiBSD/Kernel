@@ -167,7 +167,8 @@
 //!   `cpu_init` settles on that CPU ([`pauth_claim`]) from the kernel's wishes and the CPU's own
 //!   identification registers, where the C tests the boot CPU's views at every switch: a
 //!   CPU without the registers is never asked to write them, and a machine without the feature
-//!   pays one load and one branch.
+//!   pays one load and one branch. `setregs` loads the keys it has just stored
+//!   ([`setpauthkeys_current`]); the last drop wipes them, which the C does not.
 //! - N4.8d: `pmap_tramp` ([`PMAP_TRAMP`]) is built as the C's: its root stolen with the
 //!   kernel's ([`pmap_steal_roots`], the hardware pages [`TRAMP_ROOT_OFFSET`] apart, where the
 //!   C's `2 * PAGE_SIZE` is a hardware and a software page each), configured by the
@@ -282,7 +283,7 @@ use super::vp::{
 };
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::{IPL_NONE, IPL_VM, splraise};
-use crate::cpu::{IntrGuard, MAXCPUS, cpu_number};
+use crate::cpu::{IntrGuard, MAXCPUS, cpu_number, intr_disable};
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
@@ -1770,6 +1771,14 @@ fn pmap_setpauthkeys(pm: &Pmap) {
             );
         }
     }
+}
+
+/// `setregs`' `pmap_setpauthkeys(pm)`: the running process's new keys on this CPU, whose
+/// interrupts are masked meanwhile. A switch before or after it loads the same keys, from
+/// `pm`.
+pub(crate) fn setpauthkeys_current(pm: &Pmap) {
+    let _off = intr_disable();
+    pmap_setpauthkeys(pm);
 }
 
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free

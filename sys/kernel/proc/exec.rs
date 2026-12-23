@@ -143,6 +143,7 @@ use hal::arch::current::param::PAGE_MASK;
 use hal::arch::current::vmparam::{
     MAXSSIZ, MAXTSIZ, STACKGAP_RANDOM, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS,
 };
+use hal::cpu::trap::{ExecSeed, set_exec_regs};
 use hal::mem::kmbuf::{KmBuf, PageMemory};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
@@ -921,12 +922,19 @@ fn commit<P: ProcGlue>(
     // setup new registers and do misc. setup.
     exec_elf_fixup(p, pack)?;
     let vm = P::user_vmspace(p).ok_or(Dead)?;
-    hal::cpu::trap::set_exec_regs(
-        vm.vm_map.pmap(),
-        stack,
-        pack.ep_entry,
-        pack.ep_flags & EXEC_NOBTCFI == 0,
-    );
+    {
+        // the machine's secret of the new image (arm64: its pointer authentication keys),
+        // wiped here once the pmap has it
+        let mut seed = ExecSeed::new();
+        seed.draw(arc4random_buf);
+        set_exec_regs(
+            vm.vm_map.pmap(),
+            stack,
+            pack.ep_entry,
+            pack.ep_flags & EXEC_NOBTCFI == 0,
+            &seed,
+        );
+    }
 
     // map the process's signal trampoline code
     exec_sigcode_map(p)?;

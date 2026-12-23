@@ -193,6 +193,12 @@
 //! - The bridges the backends need from code still in `bsd`: [`TlbCpus`] (amd64's shootdown:
 //!   the CPU list, `ci_proc_pmap`, the IPIs; N4) and [`Random`] (`arc4random` for arm64's ASID
 //!   pick; N7), registered in `sys/hal/bridges.rs`.
+//! - A process's machine secret (arm64's five pointer authentication keys, which the C keeps
+//!   in `struct pmap`) is in the generic [`Pmap`], so that the store, `cpu_fork`'s copy and the
+//!   wipe are one copy of code, which the host tests run: `Pmap::set_exec_seed` at exec,
+//!   [`Pmap::inherit_exec_seed`] at fork, and the last drop zeroes the words before the pool
+//!   has them back (the C leaves the dead process's keys in the item). Only the machine's
+//!   code reads them, to load its registers.
 //! - N7.0: device mappings go through the token too. arm64's `vmmap` window (a `pub` cursor
 //!   `bsd`'s `bus_space_map` bumped itself, `VMMAP`) is handed out by
 //!   [`KernelMapper::device_va`] alone, by a compare-and-swap, so no space of it is given
@@ -206,9 +212,10 @@ use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use crate::arch::current::pmap::{Backend, PmapMd, PvHead};
 use crate::assert::hal_panic;
 use crate::cpu::intr::IPL_VM;
-use crate::cpu::trap::EXEC_SEED_BYTES;
+use crate::cpu::trap::{EXEC_SEED_BYTES, ExecSeed};
 #[cfg(target_arch = "aarch64")]
 use crate::dev::mmio::DevCache;
+use crate::mem::explicit_bzero_pod;
 use crate::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
@@ -374,6 +381,42 @@ impl Pmap {
         self
     }
 
+    /// `setregs`' half of the machine secret: `seed`'s bytes as this process's. Panics on the
+    /// kernel pmap, whose words are zero for ever, and for a seed nobody drew.
+    pub(crate) fn set_exec_seed(&self, seed: &ExecSeed) {
+        let Some(bytes) = seed.drawn().filter(|_| !self.is_kernel()) else {
+            hal_panic(format_args!(
+                "setregs: the kernel pmap, or a seed not drawn"
+            ));
+        };
+        let (words, _) = bytes.as_chunks::<8>();
+        for (key, word) in self.keys.iter().zip(words) {
+            key.store(u64::from_ne_bytes(*word), Ordering::Relaxed);
+        }
+    }
+
+    /// `cpu_fork`'s copy of the machine secret: a child whose memory is a copy of its parent's
+    /// has pointers in it that its parent signed, so it has its parent's keys. A child that
+    /// shares the memory shares the pmap: nothing to copy. Before the child can run.
+    pub fn inherit_exec_seed(&self, parent: &Pmap) {
+        if core::ptr::eq(self, parent) {
+            return;
+        }
+        if self.is_kernel() {
+            hal_panic(format_args!("cpu_fork: the kernel pmap for a child"));
+        }
+        for (key, from) in self.keys.iter().zip(&parent.keys) {
+            key.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
+
+    /// The machine secret zeroed where it is, for the last drop.
+    fn wipe_keys(&mut self) {
+        for key in &mut self.keys {
+            explicit_bzero_pod(key.get_mut());
+        }
+    }
+
     /// The machine secret's words, for the machine's code that loads them.
     #[inline]
     pub(crate) fn exec_keys(&self) -> [u64; EXEC_SEED_WORDS] {
@@ -521,13 +564,15 @@ impl Pmap {
 
 impl Drop for Pmap {
     /// `pmap_destroy`'s last reference (`pmap_release`): the page tables go back to the
-    /// provider. Panics while a leaf mapping is left (see the module's redesign).
+    /// provider and the machine secret is wiped. Panics while a leaf mapping is left (see the
+    /// module's redesign).
     fn drop(&mut self) {
         let left = Backend::mappings(self);
         if left != 0 {
             hal_panic(format_args!("pmap_destroy: {left} mappings left"));
         }
         Backend::destroy(self);
+        self.wipe_keys();
     }
 }
 
@@ -1418,6 +1463,79 @@ mod tests {
         assert_eq!(PMAP_POOL.nout(), before + 1);
         drop(two);
         assert_eq!(PMAP_POOL.nout(), before);
+    }
+
+    /// A seed whose byte `i` is `first + i`, and the words it makes.
+    fn seed(first: u8) -> (ExecSeed, [u64; EXEC_SEED_WORDS]) {
+        let mut seed = ExecSeed::new();
+        seed.draw(|b| (first..).zip(b).for_each(|(v, b)| *b = v));
+        let word = |w: usize| core::array::from_fn(|i| first + (8 * w + i) as u8);
+        (seed, core::array::from_fn(|w| u64::from_ne_bytes(word(w))))
+    }
+
+    /// `setregs`' keys, each word from its own eight bytes in the order drawn, and `cpu_fork`'s
+    /// copy: the child's are the parent's until either execs, and then its own.
+    #[test]
+    fn an_exec_s_seed_is_the_pmap_s_and_a_child_inherits_it() {
+        let _ = booted();
+        let _s = serial();
+        let (parent, child) = (create().unwrap(), create().unwrap());
+        let zero = [0; EXEC_SEED_WORDS];
+        assert_eq!(parent.exec_seed_words(), zero, "zero until an exec");
+        let ((a, a_words), (b, b_words)) = (seed(1), seed(101));
+
+        parent.set_exec_seed(&a);
+        assert_eq!(parent.exec_seed_words(), a_words);
+        assert_eq!(child.exec_seed_words(), zero);
+        child.inherit_exec_seed(&parent);
+        assert_eq!(child.exec_seed_words(), a_words);
+
+        parent.set_exec_seed(&b);
+        assert_eq!(parent.exec_seed_words(), b_words);
+        assert_eq!(child.exec_seed_words(), a_words, "the child's stay");
+        child.set_exec_seed(&b);
+        parent.set_exec_seed(&a);
+        assert_eq!(child.exec_seed_words(), b_words);
+
+        // A thread shares the pmap: the C's copy onto itself changes nothing.
+        child.inherit_exec_seed(&child);
+        assert_eq!(child.exec_seed_words(), b_words);
+        assert_eq!(kernel().exec_seed_words(), zero);
+    }
+
+    #[test]
+    #[should_panic(expected = "a seed not drawn")]
+    fn a_seed_nobody_drew_is_refused() {
+        let _ = booted();
+        let _s = serial();
+        create().unwrap().set_exec_seed(&ExecSeed::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "setregs: the kernel pmap")]
+    fn the_kernel_pmap_takes_no_seed() {
+        let _ = booted();
+        kernel().set_exec_seed(&seed(1).0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the kernel pmap for a child")]
+    fn the_kernel_pmap_inherits_no_keys() {
+        let _ = booted();
+        let _s = serial();
+        kernel().inherit_exec_seed(&create().unwrap());
+    }
+
+    /// The last drop's wipe, on a pmap of no pool (never dropped: it has no provider).
+    #[test]
+    fn a_wiped_pmap_has_no_key_left() {
+        let _ = booted();
+        let mut pm = core::mem::ManuallyDrop::new(Pmap::kernel_with(PmapMd::new()));
+        let (s, words) = seed(7);
+        pm.set_exec_seed(&s);
+        assert_eq!(pm.exec_seed_words(), words);
+        pm.wipe_keys();
+        assert_eq!(pm.exec_seed_words(), [0; EXEC_SEED_WORDS]);
     }
 
     #[test]
