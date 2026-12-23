@@ -3167,12 +3167,14 @@ fuse_steps := disk_login + " " + \
 # is a libpthread stress test: being static it holds no `_rthread_dl_lock` (the one compiled
 # caller of __thrsleep at the pin, shared librthread only), and FILE locks and the pthread
 # mutexes are futex(2)'s, so that half does not reach these calls. Last, as root, three races of
-# 200 rounds each (docs/OPENBSD_BUGS.md): forkdrop, a fork(2) against another thread's setresuid(2)
+# 100 rounds each (docs/OPENBSD_BUGS.md): forkdrop, a fork(2) against another thread's setresuid(2)
 # (1022), execdrop, an execve(2) against the same (1027), and execpledge, an execve(2) against a
-# pledge(2) that drops "exec" (1044). A child or a program that knows the call returned must not be
-# root, or must not run. A failure proves one of those bugs. A pass proves nothing about
-# them: on 2026-12-23 the calls met in 0 of the 200 rounds of each race, on the kernel without the
-# fixes too, so what holds the fixes is the host tests. MP, `{{smp}}`; LZ's
+# pledge(2) that drops "exec" (1044). A child or a program that knows the call returned, or that
+# starts after it is in force, must not be root, or must not run. Each race says in how many rounds
+# the calls met and fails under 6 of 100, so a pass has looked: measured on 2026-12-23 on two CPUs,
+# 40 to 53 for forkdrop, 90 to 94 for the others, none wrong. With the sys/kernel of 54165d9b1,
+# before the fixes, `thrtest 3 10` met in 4, 8 and 9 rounds and 4, 8 and 7 were wrong; the whole
+# recipe ends there in the panic of row 1027, `chgproccnt: procs < 0`. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
 smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
@@ -3188,8 +3190,8 @@ thrsleep_steps := disk_login + " " + \
     "--expect 'thrtest: thrsleep abort EINTR ok' --expect 'thrtest: thrsleep woken 0 ok' " + \
     "--expect 'thrtest: thrwakeup n=1 each ok' --expect 'thrtest: thrwakeup -1 broadcast ok' " + \
     "--expect 'thrtest: 300 rounds' --expect 'thrtest: stress 300 rounds ok' " + \
-    "--expect 'thrtest: forkdrop 200 rounds ok' --expect 'thrtest: execdrop 200 rounds ok' " + \
-    "--expect 'thrtest: execpledge 200 rounds ok' --expect 'thrtest: all ok' " + \
+    "--expect 'thrtest: forkdrop met ok' --expect 'thrtest: forkdrop 100 rounds ok' --expect 'thrtest: execdrop met ok' --expect 'thrtest: execdrop 100 rounds ok' " + \
+    "--expect 'thrtest: execpledge met ok' --expect 'thrtest: execpledge 100 rounds ok' --expect 'thrtest: all ok' " + \
     "--expect 'thrtest-done-42' --reject 'Bad system call' --reject ' FAILED: '"
 
 # M10d: NTFS, read-only, amd64 only (OpenBSD builds ntfs and mount_ntfs(8) for alpha, amd64 and

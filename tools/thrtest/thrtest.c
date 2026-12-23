@@ -30,18 +30,21 @@
  * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027), and execve(2)
  * against a pledge(2) that drops "exec" (1044): whoever knows that the
  * call returned must not have an id of root's, or must not run at all.
- * A failure proves the bug. An "ok" says only that no round showed it;
- * the line before it says in how many, at most, the two calls met.
+ * A failure proves the bug. Each race says in how many rounds the two
+ * calls met, and fails when they are too few to have shown it.
  *
- * usage: thrtest [rounds]   (300 when not given)
+ * usage: thrtest [rounds [races]]   (300 and 100 when not given)
  */
 
+#include <sys/types.h>
+#include <sys/mman.h>
+#include <sys/pledge.h>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -56,6 +59,13 @@ int	__thrsleep(const volatile void *, clockid_t, const struct timespec *,
 	    void *, const int *);
 int	__thrwakeup(const volatile void *, int);
 
+/*
+ * The system calls alone: libc's own fork() and vfork() take the locks of
+ * malloc(3) and of the threads around them, and so write pages.
+ */
+pid_t	_thread_sys_fork(void);
+pid_t	_thread_sys_vfork(void) __attribute__((__returns_twice__));
+
 #define LOCKED		1	/* _ATOMIC_LOCK_LOCKED on amd64 and arm64 */
 #define UNLOCKED	0
 #define SHARED		((const volatile void *)-1L)
@@ -63,12 +73,26 @@ int	__thrwakeup(const volatile void *, int);
 #define NWORKERS	4
 #define NWRITES		50
 #define TRIES		20000	/* 1 ms apart: 20 s before giving up */
-#define NDROPS		200	/* rounds of each of the three races */
-#define HIT		3	/* a subject's exit: the race was met, held */
+#define NDROPS		100	/* rounds of each of the three races */
+#define METMIN		20	/* one in so many must have met the call */
+#define HELDSZ		(4 << 20)	/* what map_holder() protects */
+#define HOLDS		200	/* how many times, at most */
+#define DELAYMAX	(1 << 14)	/* of delay_of(), in turns of spin() */
+#define NDELAYS		23		/* 0 and 11 powers of two, twice */
 #define NOBODY		1000	/* any user but root */
 #define IDS		"-ids"	/* what execdrop's new program is asked */
 #define PROMISES	"-promises"	/* and execpledge's */
 #define SELF		"/usr/bin/thrtest"
+
+/* What a round of a race was: the exit of its processes, and an index. */
+enum {
+	LATE,		/* the raced call was over before the drop */
+	KEPT,		/* they met, and what was given up was kept: the bug */
+	BROKEN,
+	HELD,		/* they met, and it was not */
+	EARLY,		/* the drop was over before the raced call */
+	NRESULTS
+};
 
 static int failures;
 
@@ -308,29 +332,80 @@ stress(int rounds)
 	check(what, total == (long)rounds * NWORKERS * NWRITES, 1);
 }
 
-/* Set by dropper() once its process is not root's any more. */
-static volatile int dropped;
-
-struct drop {
-	int	 spin;		/* how long to wait before the call */
-	int	 fd;		/* told when it has returned, or -1 */
-	int	 pledge;	/* give up "exec", not root */
+/*
+ * The races' words, in memory that a subject, its children and the program
+ * that judges them all share, whatever forks or executes.
+ */
+struct shared {
+	volatile int	ready;		/* threads and children in place */
+	volatile int	start;		/* the barrier is down */
+	volatile int	holding;	/* map_holder() has begun */
+	volatile int	go;		/* the raced call is next */
+	volatile int	returned;	/* the drop has returned */
+	volatile int	early;		/* it had, before the raced call */
+	volatile int	sampled;	/* watcher() has looked */
+	volatile int	seen;		/* and the drop was in force */
+	int		main_spin;	/* how long the raced call waits, */
+	int		drop_spin;	/* and how long the drop */
+	int		pledged;	/* give up "exec", not root */
 };
+
+static struct shared *sh;
+
+/*
+ * What a forked child knows of the drop: private memory, in a page that is
+ * written before the race, so that the drop writes it without a page fault.
+ */
+static volatile int known[2];
+
+static void
+spin(int n)
+{
+	volatile int i;
+
+	for (i = 0; i < n; i++)
+		;
+}
+
+static void
+await(volatile int *word, int n)
+{
+	while (*word < n)
+		sched_yield();
+}
+
+/*
+ * The drop's call; with none, one that changes nothing but has its pages in.
+ * A pledge(2) that kept no promise with paths would stop the other threads,
+ * and wait for watcher().
+ */
+static int
+drop(int really)
+{
+	if (sh->pledged)
+		return pledge(really ? "stdio rpath" : NULL, NULL);
+	return really ? setresuid(NOBODY, NOBODY, NOBODY) :
+	    setresuid(-1, -1, -1);
+}
 
 static void *
 dropper(void *arg)
 {
-	struct drop *d = arg;
-	volatile int i;
-
-	for (i = 0; i < d->spin; i++)
-		;
-	if (d->pledge ? pledge("stdio", NULL) != 0 :
-	    setresuid(NOBODY, NOBODY, NOBODY) != 0)
-		_exit(2);
-	dropped = 1;
-	if (d->fd != -1)
-		(void)write(d->fd, "d", 1);
+	if (drop(0) != 0)
+		_exit(BROKEN);
+	__sync_fetch_and_add(&sh->ready, 1);
+	if (arg != NULL) {
+		/* a fork(2): when its thread sleeps for the map */
+		await(&sh->go, 1);
+	} else {
+		while (!sh->start)
+			;
+		spin(sh->drop_spin);
+	}
+	if (drop(1) != 0)
+		_exit(BROKEN);
+	known[1] = 1;
+	sh->returned = 1;
 	return NULL;
 }
 
@@ -342,143 +417,231 @@ has_root(void)
 	return getresuid(&r, &e, &s) != 0 || r == 0 || e == 0 || s == 0;
 }
 
-/* The status pid exits with, HIT when pledge(2) killed it, or -1. */
+/* The status pid exits with, HELD when pledge(2) killed it. */
 static int
 status_of(pid_t pid)
 {
 	int status;
 
 	if (pid == -1 || waitpid(pid, &status, 0) != pid)
-		return -1;
+		return BROKEN;
 	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
-		return HIT;
-	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+		return HELD;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : BROKEN;
 }
 
 /*
- * A process of root forks while its other thread gives root up. A child
- * whose memory says so must not be root: 1 if one is.
+ * Keeps the map of the process locked, almost always, from the start until
+ * the drop is done. Not for ever: who waits for the map can wait as long.
+ */
+static void *
+map_holder(void *arg)
+{
+	int i;
+
+	__sync_fetch_and_add(&sh->ready, 1);
+	await(&sh->start, 1);
+	for (i = 0; i < HOLDS && !sh->returned; i++) {
+		if (mprotect(arg, HELDSZ, i % 2 ? PROT_READ | PROT_WRITE :
+		    PROT_READ) != 0)
+			_exit(BROKEN);
+		sh->holding = 1;
+	}
+	return NULL;
+}
+
+/*
+ * A process of root forks while its other thread gives root up: a child
+ * whose memory says so must not be root. The fork(2) sleeps for the map,
+ * which a third thread keeps locked, and the drop has that time.
  */
 static int
-forkdrop_subject(int spin)
+forkdrop_subject(void)
 {
-	struct drop d = { spin, -1, 0 };
 	pthread_t t;
 	pid_t pid;
-	int hit = 0, last, r;
+	void *held;
+	int r;
 
-	if (pthread_create(&t, NULL, dropper, &d) != 0)
-		return 2;
-	do {
-		last = dropped;
-		if ((pid = fork()) == 0)
-			_exit(!dropped ? 0 : has_root() ? 1 : HIT);
-		if ((r = status_of(pid)) != 0 && r != HIT)
-			return r == 1 ? 1 : 2;
-		/* the call returned after this fork(2) began */
-		if (r == HIT && !last)
-			hit = 1;
-	} while (!last);
-	pthread_join(t, NULL);
-	return hit ? HIT : 0;
+	held = mmap(NULL, HELDSZ, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (held == MAP_FAILED)
+		return BROKEN;
+	memset(held, 1, HELDSZ);
+	if ((pid = _thread_sys_fork()) == 0)
+		_exit(0);
+	if (status_of(pid) != 0)
+		return BROKEN;
+	known[0] = 1;
+	if (pthread_create(&t, NULL, dropper, sh) != 0 ||
+	    pthread_create(&t, NULL, map_holder, held) != 0)
+		return BROKEN;
+	await(&sh->ready, 2);
+	sh->start = 1;
+	await(&sh->holding, 1);
+	sh->early = sh->returned;
+	sh->go = 1;
+	if ((pid = _thread_sys_fork()) == 0)
+		_exit(!known[1] ? LATE : has_root() ? KEPT : HELD);
+	r = status_of(pid);
+	return r == HELD && sh->early ? EARLY : r;
 }
 
 /*
- * A process of root executes this program, with IDS and the pipe, while
- * its other thread gives root up, or "exec", and then writes to the pipe.
+ * A thread in vfork(2), which nothing interrupts: an execve(2) of its
+ * process waits for the child. The child looks at the process meanwhile.
+ */
+static void *
+watcher(void *arg)
+{
+	int mib[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid(),
+	    sizeof(struct kinfo_proc), 1 };
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int i;
+
+	if (_thread_sys_vfork() == 0) {
+		__sync_fetch_and_add(&sh->ready, 1);
+		/* not for ever: the process may have died without it */
+		for (i = 0; i < 100 && !sh->go; i++)
+			pause_1ms();
+		pause_1ms();
+		if (sysctl(mib, 6, &kp, &len, NULL, 0) == 0 &&
+		    len == sizeof(kp)) {
+			sh->seen = sh->pledged ?
+			    (kp.p_pledge & PLEDGE_EXEC) == 0 :
+			    kp.p_ruid == NOBODY;
+			sh->sampled = 1;
+		}
+		_exit(0);
+	}
+	return arg;
+}
+
+/*
+ * A process of root executes this program, with IDS, while its other thread
+ * gives root up, or "exec", with PROMISES: what the execve(2) waits for ends
+ * once the drop is in force, so the new program must not be root, or must not
+ * run.
  */
 static int
-execdrop_subject(int spin, int pledged)
+execdrop_subject(void)
 {
-	struct drop d = { spin, -1, pledged };
-	char fd[16], *argv[] = { SELF, pledged ? PROMISES : IDS, fd, NULL };
+	char *argv[] = { SELF, sh->pledged ? PROMISES : IDS, NULL };
 	struct rlimit none = { 0, 0 };
 	pthread_t t;
-	int p[2];
 
 	/* the kill of pledge(2) leaves no core and no line on the terminal */
 	if (setrlimit(RLIMIT_CORE, &none) != 0 || setsid() == -1)
-		return 2;
-	if (pipe2(p, O_NONBLOCK) != 0)
-		return 2;
-	d.fd = p[1];
-	snprintf(fd, sizeof(fd), "%d", p[0]);
-	if (pledged && pledge("stdio rpath exec", NULL) != 0)
-		return 2;
-	if (pthread_create(&t, NULL, dropper, &d) != 0)
-		return 2;
-	if (dropped)
-		return 0;	/* too early: no race */
+		return BROKEN;
+	execv("/nonexistent", argv);	/* its pages in */
+	if (pthread_create(&t, NULL, watcher, NULL) != 0)
+		return BROKEN;
+	await(&sh->ready, 1);
+	if (sh->pledged && pledge("stdio rpath exec", NULL) != 0)
+		return BROKEN;
+	if (pthread_create(&t, NULL, dropper, NULL) != 0)
+		return BROKEN;
+	await(&sh->ready, 2);
+	sh->start = 1;
+	spin(sh->main_spin);
+	sh->early = sh->returned;
+	sh->go = 1;
 	execv(SELF, argv);
-	return 2;
+	return BROKEN;
+}
+
+/* What an exec's round was, from r, what became of its new program. */
+static int
+exec_judged(int r)
+{
+	if (r == BROKEN || !sh->sampled)
+		return BROKEN;
+	if (sh->seen && r == KEPT)
+		return KEPT;
+	return sh->early ? EARLY : sh->seen ? HELD : LATE;
 }
 
 /*
- * The new program: 1 if root was given up before it and it has it, or if
- * "exec" was and it runs.
+ * How long the raced call of an execve(2)'s round waits, or the drop when it
+ * is negative: 0, then both signs of every power of two up to DELAYMAX, so
+ * that some of them fall in the window whatever the machine's speed.
  */
 static int
-execdrop_new(int fd, int pledged)
+delay_of(int round)
 {
-	char c;
+	int n = round % NDELAYS;
 
-	if (read(fd, &c, 1) != 1)
-		return 0;
-	return pledged || has_root() ? 1 : HIT;
+	return n == 0 ? 0 : (n % 2 ? 1 : -1) * (DELAYMAX >> ((n - 1) / 2));
 }
 
 static void
-drops(void)
+drops(int rounds)
 {
 	static const char *names[] = { "forkdrop", "execdrop", "execpledge" };
+	int n[3][NRESULTS] = { 0 }, broken = 0, delay, i, k, r;
 	char what[64];
-	int bad[3] = { 0 }, hit[3] = { 0 }, broken = 0, i, r;
 	pid_t pid;
 
 	if (geteuid() != 0) {
 		printf("thrtest: the drops skipped: not root\n");
 		return;
 	}
-	for (i = 0; i < 3 * NDROPS; i++) {
-		/* the three take turns, each over the same delays */
-		int spin = (i / 3 % 50) * 2000;
-
+	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_SHARED, -1, 0);
+	if (sh == MAP_FAILED) {
+		check("drops ran", 1, 0);
+		return;
+	}
+	for (i = 0; i < 3 * rounds; i++) {
+		k = i % 3;
+		delay = delay_of(i / 3);
+		memset(sh, 0, sizeof(*sh));
+		sh->pledged = k == 2;
+		sh->main_spin = delay > 0 ? delay : 0;
+		sh->drop_spin = delay < 0 ? -delay : 0;
 		if ((pid = fork()) == 0)
-			_exit(i % 3 == 0 ? forkdrop_subject(spin) :
-			    execdrop_subject(spin, i % 3 == 2));
+			_exit(k == 0 ? forkdrop_subject() : execdrop_subject());
 		r = status_of(pid);
-		if (r == 1)
-			bad[i % 3]++;
-		else if (r == HIT)
-			hit[i % 3]++;
-		else if (r != 0)
+		if (k != 0)
+			r = exec_judged(r);
+		if (r < 0 || r >= NRESULTS)
+			r = BROKEN;
+		n[k][r]++;
+		if (r == BROKEN)
 			broken++;
 	}
 	check("drops ran", broken, 0);
-	for (i = 0; i < 3; i++) {
-		printf("thrtest: %s met the call in %d rounds at most, %d wrong\n",
-		    names[i], bad[i] + hit[i], bad[i]);
-		snprintf(what, sizeof(what), "%s %d rounds", names[i], NDROPS);
-		check(what, bad[i], 0);
+	for (k = 0; k < 3; k++) {
+		printf("thrtest: %s met the call in %d of %d rounds, %d wrong"
+		    " (%d early, %d late)\n", names[k],
+		    n[k][HELD] + n[k][KEPT], rounds, n[k][KEPT], n[k][EARLY],
+		    n[k][LATE]);
+		snprintf(what, sizeof(what), "%s met", names[k]);
+		check(what, n[k][HELD] + n[k][KEPT] > rounds / METMIN, 1);
+		snprintf(what, sizeof(what), "%s %d rounds", names[k], rounds);
+		check(what, n[k][KEPT], 0);
 	}
 }
 
 int
 main(int argc, char *argv[])
 {
-	int rounds = 300;
+	int rounds = 300, races = NDROPS;
 
-	if (argc > 2 && strcmp(argv[1], IDS) == 0)
-		return execdrop_new(atoi(argv[2]), 0);
-	if (argc > 2 && strcmp(argv[1], PROMISES) == 0)
-		return execdrop_new(atoi(argv[2]), 1);
+	if (argc > 1 && strcmp(argv[1], IDS) == 0)
+		return has_root() ? KEPT : HELD;
+	if (argc > 1 && strcmp(argv[1], PROMISES) == 0)
+		return KEPT;		/* it runs */
 	if (argc > 1)
 		rounds = atoi(argv[1]);
+	if (argc > 2)
+		races = atoi(argv[2]);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	calls();
 	stress(rounds);
-	drops();
+	drops(races);
 
 	if (failures == 0)
 		printf("thrtest: all ok\n");
