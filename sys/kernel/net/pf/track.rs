@@ -72,6 +72,9 @@
 //!   (`pf.c:6022, 6048`: the packet's family over the other family's addresses), and a UDP one
 //!   never sees its replies as replies, so it keeps the timeout of one packet: kept
 //!   (docs/OPENBSD_BUGS.md, 856 and 857).
+//! - The RST that answers a mismatch in the handshake of a modulated connection carries the
+//!   other end's own number, not the one its receiver knows (`pf.c:5863`): kept (862). LZ's
+//!   copy, which reads the header before it is changed, sends the receiver's.
 //!
 //! ## Redesign
 //! - `pf_find_state` gives back a counted handle, taken where the C's callers take theirs
@@ -743,7 +746,8 @@ fn bad_segment(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16, p: &Peers<'_>, 
         // Send RST for state mismatches during handshake
         if s.flags & TH_RST == 0 {
             let t = PfTcpSeg {
-                // As the packet has it now, moved back if its sender's numbers are.
+                // As the packet has it now: moved, when the numbers are modulated, to one its
+                // sender does not know (docs/OPENBSD_BUGS.md, 862: the C's, kept).
                 seq: ntohl(pd.tcp().th_ack),
                 flags: TH_RST,
                 ttl: st.rule.wire.return_ttl,
@@ -1895,6 +1899,28 @@ mod tests {
                     assert_eq!(b[8], 33, "the rule's return-rst ttl");
                 }
             }
+        }
+    }
+
+    /// The same with modulated numbers: the RST has the number the C gives it, the ACK moved to
+    /// what the other end calls it (docs/OPENBSD_BUGS.md, 862).
+    #[test]
+    fn a_mismatch_of_modulated_numbers_is_reset_with_the_moved_one() {
+        let _s = setup();
+        const A_MOD: u32 = 0x1000;
+        const B_MOD: u32 = 0x0100_0000;
+        for af in [AF_INET, AF_INET6] {
+            let c = Conn::established(af, 0);
+            c.set(TCPS_SYN_SENT, TCPS_SYN_SENT);
+            c.st.src.seqdiff.set(A_MOD);
+            c.st.dst.seqdiff.set(B_MOD);
+            c.bad(true, ack(900_000, 0x0102_0304));
+            let sent = sent();
+            assert_eq!(sent.len(), 1);
+            let b = contents(&sent[0]);
+            let off = if af == AF_INET { 20 } else { 40 };
+            assert_eq!(b[off + 4..off + 8], [0, 2, 3, 4]);
+            assert_eq!(b[off + 13], TH_RST);
         }
     }
 

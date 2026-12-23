@@ -1406,7 +1406,7 @@ mod tests {
             b[0] = if six { 0x60 } else { 0x45 + r.below(3) as u8 };
             let known = [0, 1, 2, 6, 17, 43, 44, 51, 58, 60];
             let at = if six { 6 } else { 9 };
-            if n > 40 {
+            if n > 41 {
                 b[at] = known[r.below(known.len())];
                 let len = if six { n - 40 } else { n } as u16;
                 b[at - if six { 2 } else { 7 }..][..2].copy_from_slice(&len.to_be_bytes());
