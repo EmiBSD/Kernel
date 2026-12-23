@@ -103,6 +103,8 @@
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pool::{PR_LIMITFAIL, PR_WAITOK, PoolArc};
 use hal::sync::netlock::NETLOCK;
+#[cfg(feature = "pfsync")]
+use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::RW_INTR;
 use hal::user::{UserPtr, zeroed};
 use sysdefs::base::errno::Errno;
@@ -170,7 +172,7 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     let ifname = named(&psk.psk_ifname)?;
     named(&psk.psk_label)?;
 
-    let _net = NETLOCK.write();
+    let net = NETLOCK.write();
     // The purge takes no state off the list meanwhile; new ones go past the end seen here.
     let links = PF_STATE_LIST_RWL.read_flags(RW_INTR)?;
     let states = {
@@ -195,7 +197,10 @@ pub(super) fn states_clear(psk: &mut PfiocStateKill) -> Result<(), Errno> {
     drop(links);
     psk.psk_killed = killed;
     #[cfg(feature = "pfsync")]
-    pfsync_clear_states(PF_STATUS.hostid.get(), ifname);
+    if let Some(net) = NetHeld::of(&net) {
+        pfsync_clear_states(PF_STATUS.hostid.get(), ifname, &net);
+    }
+    drop(net);
     Ok(())
 }
 
