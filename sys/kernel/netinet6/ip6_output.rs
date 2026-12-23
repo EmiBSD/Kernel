@@ -113,8 +113,11 @@
 //! - `ip6_ctloutput`'s `PRCO_GETOPT` without an answer mbuf is `panic(9)` (`sogetopt` always
 //!   hands one over; the C would write through NULL; LZ answered `EINVAL`), as
 //!   `kernel::netinet::ip_output::ip_ctloutput`.
-//! - `ip6_pcbopt`'s and `ip6_setmoptions`' `malloc(M_WAITOK)`, which cannot fail in C, are
-//!   `panic(9)` when they do (no `malloc(9)` registered), as LZ's and IPv4's.
+//! - `ip6_pcbopt` and `ip6_setmoptions` make a socket's options with `M_NOWAIT` and answer
+//!   `ENOBUFS`, nothing attached, when there is no memory, where the C's `malloc(M_WAITOK)`
+//!   sleeps with the exclusive net lock, as IPv4's (docs/OPENBSD_BUGS.md, row 1011).
+//! - A socket holds at most `IP_MAX_MEMBERSHIPS` (4,095) IPv6 groups, as many as IPv4 allows,
+//!   and `ENOBUFS` answers the next join as IPv4's does; the C has no bound (row 1011).
 //! - `ip6_setmoptions` reads the `struct ipv6_mreq` as a copy and embeds the interface's index
 //!   in the copy; the C writes it into the option mbuf, which `sosetopt` frees after the call
 //!   unread.
@@ -208,7 +211,7 @@ use core::mem::{offset_of, size_of};
 use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::IPL_SOFTNET;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::PoolArc;
 use hal::sync::mutex::Mutexed;
@@ -223,10 +226,10 @@ use sysdefs::net::route::{RTF_GATEWAY, RTF_LOCAL, RTV_MTU};
 use sysdefs::net::socket::{AF_INET6, Cmsghdr, SO_RTABLE, cmsg_align, cmsg_len};
 use sysdefs::netinet::icmp6::Icmp6Hdr;
 use sysdefs::netinet::in_::{
-    IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6, IPPROTO_IPV6, IPPROTO_TCP,
-    IPPROTO_UDP, IPSEC_AUTH_LEVEL_DEFAULT, IPSEC_ESP_NETWORK_LEVEL_DEFAULT,
-    IPSEC_ESP_TRANS_LEVEL_DEFAULT, IPSEC_IPCOMP_LEVEL_DEFAULT, IPSEC_LEVEL_BYPASS,
-    IPSEC_LEVEL_UNIQUE,
+    IP_MAX_MEMBERSHIPS, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMPV6,
+    IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPSEC_AUTH_LEVEL_DEFAULT,
+    IPSEC_ESP_NETWORK_LEVEL_DEFAULT, IPSEC_ESP_TRANS_LEVEL_DEFAULT, IPSEC_IPCOMP_LEVEL_DEFAULT,
+    IPSEC_LEVEL_BYPASS, IPSEC_LEVEL_UNIQUE,
 };
 use sysdefs::netinet::ip_ipsp::IPSP_DIRECTION_OUT;
 use sysdefs::netinet::ip6::{
@@ -1815,8 +1818,9 @@ fn ip6_pcbopt<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut pktopt = inp.outputopts6();
     if pktopt.is_none() {
-        let Some(o) = MBox::new(M_IP6OPT, M_WAITOK, Ip6Pktopts::new()) else {
-            kpanic(format_args!("ip6_pcbopt: malloc(M_WAITOK)"));
+        // Never a wait: the caller holds the net lock (row 1011).
+        let Some(o) = MBox::new(M_IP6OPT, M_NOWAIT, Ip6Pktopts::new()) else {
+            return Err(Errno::ENOBUFS);
         };
         *pktopt = Some(o);
     }
@@ -1956,17 +1960,17 @@ pub fn ip6_setmoptions<G: ProcGlue>(
         im6o
     } else {
         // No multicast option buffer attached to the pcb; allocate one and initialize to
-        // default values.
+        // default values. Never a wait: the caller holds the net lock (row 1011).
         let Some(im6o) = MBox::new(
             M_IPMOPTS,
-            M_WAITOK,
+            M_NOWAIT,
             Ip6Moptions::output(
                 0,
                 ip6_defmcasthlim_local as u8,
                 IPV6_DEFAULT_MULTICAST_LOOP as u8,
             ),
         ) else {
-            kpanic(format_args!("ip6_setmoptions: malloc(M_WAITOK)"));
+            return Err(Errno::ENOBUFS);
         };
         im6op.insert(im6o)
     };
@@ -2113,6 +2117,10 @@ fn join_group<G: ProcGlue>(
         in6m.in6m_ifidx().get() == ifidx && in6_are_addr_equal(&in6m.in6m_addr(), &group)
     }) {
         return Err(Errno::EADDRINUSE);
+    }
+    // A socket holds as many IPv6 memberships as IPv4 ones, and no more (row 1011).
+    if im6o.im6o_memberships.len() >= usize::from(IP_MAX_MEMBERSHIPS) {
+        return Err(Errno::ENOBUFS);
     }
     // Everything looks good; add a new record to the multicast address list for the given
     // interface (`in6_joingroup`: the membership's room first, as the C's malloc of it, then
@@ -4076,6 +4084,77 @@ mod tests {
             mout,
             "the records and the memberships' arrays freed"
         );
+    }
+
+    /// The value of an IPv6 join or leave of `group` on interface `ifidx`.
+    fn mreq6(group: In6Addr, ifidx: u32) -> Vec<u8> {
+        let r = Ipv6Mreq {
+            ipv6mr_multiaddr: group,
+            ipv6mr_interface: ifidx,
+        };
+        let mut b = vec![0u8; size_of::<Ipv6Mreq>()];
+        assert!(pod::put(&mut b, 0, &r));
+        b
+    }
+
+    #[test]
+    fn a_full_type_refuses_the_options_and_nothing_waits_under_the_net_lock() {
+        use crate::testutil::{full_malloc, malloc_out, net_waits};
+        use Errno::ENOBUFS;
+        let (_g, _p) = testinet::setup();
+        let (so, inp) = testinet::pcb(testinet::table(16));
+        inp.set_flags(INP_IPV6);
+        let (ifp, _d) = iface(b"i6l0", [0x52, 0x54, 0, 0xbb, 0, 0x21]);
+        let join = mreq6(a6("ff05::21"), ifp.if_index.get());
+        let (mopts, opts) = (malloc_out(M_IPMOPTS), malloc_out(M_IP6OPT));
+
+        // The multicast options: the first of any kind makes them.
+        full_malloc(Some(M_IPMOPTS));
+        assert_eq!(set(&inp, IPV6_MULTICAST_HOPS, &int(9)), Err(ENOBUFS));
+        assert_eq!(set(&inp, IPV6_JOIN_GROUP, &join), Err(ENOBUFS));
+        assert_eq!(net_waits(), 0, "no wait with the net lock held");
+        full_malloc(None);
+        assert!(inp.moptions6_out().is_none(), "nothing attached");
+        assert_eq!(malloc_out(M_IPMOPTS), mopts, "nothing kept");
+
+        // The sticky options.
+        full_malloc(Some(M_IP6OPT));
+        assert_eq!(set(&inp, IPV6_TCLASS, &int(3)), Err(ENOBUFS));
+        assert_eq!(net_waits(), 0, "no wait with the net lock held");
+        full_malloc(None);
+        assert!(!inp.has_outputopts6(), "nothing attached");
+        assert_eq!(malloc_out(M_IP6OPT), opts, "nothing kept");
+
+        // With memory again both pass.
+        set(&inp, IPV6_JOIN_GROUP, &join).expect("joined");
+        set(&inp, IPV6_TCLASS, &int(3)).expect("the class");
+        testinet::release(so, inp);
+    }
+
+    #[test]
+    fn a_socket_joins_as_many_ipv6_groups_as_ipv4_ones() {
+        let (_g, _p) = testinet::setup();
+        let (so, inp) = testinet::pcb(testinet::table(16));
+        inp.set_flags(INP_IPV6);
+        let (ifp, _d) = iface(b"i6l1", [0x52, 0x54, 0, 0xbb, 0, 0x22]);
+        let group = |n: u16| {
+            let mut a = a6("ff05::1:0");
+            a.set_s6_addr16(7, htons(n));
+            mreq6(a, ifp.if_index.get())
+        };
+        for n in 0..IP_MAX_MEMBERSHIPS {
+            set(&inp, IPV6_JOIN_GROUP, &group(n)).expect("joined");
+        }
+        let last = group(IP_MAX_MEMBERSHIPS);
+        assert_eq!(set(&inp, IPV6_JOIN_GROUP, &last), Err(Errno::ENOBUFS));
+        // A group the socket has is still told apart, and a leave makes room for one.
+        assert_eq!(
+            set(&inp, IPV6_JOIN_GROUP, &group(7)),
+            Err(Errno::EADDRINUSE)
+        );
+        set(&inp, IPV6_LEAVE_GROUP, &group(7)).expect("left");
+        set(&inp, IPV6_JOIN_GROUP, &last).expect("room again");
+        testinet::release(so, inp);
     }
 
     #[test]

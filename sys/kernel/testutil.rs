@@ -145,6 +145,8 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
+    static FULL_MALLOC: Cell<Option<i32>> = const { Cell::new(None) };
+    static NET_WAITS: Cell<u32> = const { Cell::new(0) };
 
     static KM_MAP_CALLS: Cell<u32> = const { Cell::new(0) };
 
@@ -515,8 +517,8 @@ struct TestMalloc;
 // least `size` bytes that only the caller references (leaked, never handed out again); the
 // bytes out counted per thread and type.
 impl Malloc for TestMalloc {
-    fn malloc(&self, size: usize, ty: i32, _flags: i32) -> Option<(NonNull<u8>, usize)> {
-        if page_fails() {
+    fn malloc(&self, size: usize, ty: i32, flags: i32) -> Option<(NonNull<u8>, usize)> {
+        if page_fails() || malloc_refuses(ty, flags) {
             return None;
         }
         let p = pages(size.max(1))?;
@@ -1169,6 +1171,35 @@ pub fn fail_pool(wchan: &'static str, n: u32) {
 /// that runs out in the middle of a chain (N6.1's `m_copym` without its third mbuf).
 pub fn fail_pool_after(wchan: &'static str, skip: u32, n: u32) {
     FAIL_POOL.with(|f| f.set((n != 0).then_some((wchan, skip, n))));
+}
+
+/// Puts the `malloc(9)` type `ty` at its limit (`ks_limit`) for this thread, until
+/// `full_malloc(None)`: a request with `M_NOWAIT` is refused. One that may wait is served, as
+/// if the wait had ended, and counted by [`net_waits`] when the thread holds the net lock,
+/// where the wait would never end. The count starts at 0 again.
+pub fn full_malloc(ty: Option<i32>) {
+    FULL_MALLOC.with(|f| f.set(ty));
+    NET_WAITS.with(|n| n.set(0));
+}
+
+/// The waits for a type at its limit this thread made with the net lock held since
+/// [`full_malloc`].
+pub fn net_waits() -> u32 {
+    NET_WAITS.with(Cell::get)
+}
+
+/// Whether [`full_malloc`]'s limit refuses this request (and the count of the ones that wait).
+fn malloc_refuses(ty: i32, flags: i32) -> bool {
+    if FULL_MALLOC.with(Cell::get) != Some(ty) {
+        return false;
+    }
+    if flags & hal::mem::malloc::M_NOWAIT != 0 {
+        return true;
+    }
+    if hal::sync::netlock::NETLOCK.status() != 0 {
+        NET_WAITS.with(|n| n.set(n.get() + 1));
+    }
+    false
 }
 
 /// Whether this item of the pool named `wchan` is one [`fail_pool`] asked to fail (and count

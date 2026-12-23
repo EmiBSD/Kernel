@@ -77,8 +77,10 @@
 //!   `EOPNOTSUPP`); `IP_IPSEC_LOCAL_ID` and `IP_IPSEC_REMOTE_ID` answer `EOPNOTSUPP` as the C.
 //!   A `PRCO_GETOPT` without an answer mbuf is `panic(9)` (`sogetopt` always hands one over;
 //!   the C would write through NULL; LZ answered `EINVAL`).
-//! - `ip_setmoptions`'s `malloc(M_WAITOK)` and `mallocarray(M_WAITOK)` cannot fail in C:
-//!   here their failure (no `malloc(9)` registered) is `panic(9)`, as LZ's.
+//! - `ip_setmoptions` makes a socket's multicast options with `M_NOWAIT` and answers `ENOBUFS`,
+//!   nothing attached, when there is no memory. The C's `malloc(M_WAITOK)` sleeps there with
+//!   the exclusive net lock, for ever once an ordinary user has filled the type: only a close
+//!   or a setsockopt(2), which need that lock, would free any (docs/OPENBSD_BUGS.md, row 1011).
 //! - `ip_optcopy`'s option without its length byte (one byte left, not `IPOPT_EOL` or
 //!   `IPOPT_NOP`) ends the copy, where the C reads the byte past the options (a `DIAGNOSTIC`
 //!   kernel panics); a length byte of 0 ends it too (LZ's), where the C would loop.
@@ -163,7 +165,7 @@ use core::convert::Infallible;
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
 
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
@@ -1422,22 +1424,21 @@ pub fn ip_setmoptions(
         imo
     } else {
         // No multicast option buffer attached to the pcb; allocate one and initialize to
-        // default values.
-        let Some(imo) = MBox::new(
+        // default values. Never a wait: the caller holds the net lock (row 1011).
+        let Some(mut imo) = MBox::new(
             M_IPMOPTS,
-            M_WAITOK,
+            M_NOWAIT,
             IpMoptions::output(0, IP_DEFAULT_MULTICAST_TTL, IP_DEFAULT_MULTICAST_LOOP),
         ) else {
-            kpanic(format_args!("ip_setmoptions: malloc(M_WAITOK)"));
+            return Err(Errno::ENOBUFS);
         };
-        let imo = imop.insert(imo);
-        let Some(immp) = MArray::new(M_IPMOPTS, M_WAITOK, usize::from(IP_MIN_MEMBERSHIPS), |_| {
+        let Some(immp) = MArray::new(M_IPMOPTS, M_NOWAIT, usize::from(IP_MIN_MEMBERSHIPS), |_| {
             None
         }) else {
-            kpanic(format_args!("ip_setmoptions: mallocarray(M_WAITOK)"));
+            return Err(Errno::ENOBUFS);
         };
         imo.imo_membership = Some(immp);
-        imo
+        imop.insert(imo)
     };
 
     let error = match optname {
@@ -2728,6 +2729,53 @@ pub(crate) mod tests {
             mout,
             "the fifteen records freed"
         );
+    }
+
+    #[test]
+    fn a_full_type_refuses_the_options_and_nothing_waits_under_the_net_lock() {
+        use crate::netinet::in_var::M_IPMADDR;
+        use crate::testutil::{fail_pages, full_malloc, malloc_out, net_waits};
+        use Errno::ENOBUFS;
+        let (_g, _p) = testinet::setup();
+        let (ifp, _d) = testinet::iface(b"tst0", [10, 0, 2, 15]);
+        let (so, inp) = testinet::pcb(testinet::table(16));
+        let mut opts = None;
+        let o = &mut opts;
+        let group = [224, 1, 9, 1];
+        let join = mreq(group, [10, 0, 2, 15]);
+        let (mopts, addrs) = (malloc_out(M_IPMOPTS), malloc_out(M_IPMADDR));
+
+        // The options themselves: the first of any kind makes them.
+        full_malloc(Some(M_IPMOPTS));
+        assert_eq!(set(&inp, o, IP_MULTICAST_TTL, &[5]), Err(ENOBUFS));
+        assert_eq!(set(&inp, o, IP_ADD_MEMBERSHIP, &join), Err(ENOBUFS));
+        assert_eq!(net_waits(), 0, "no wait with the net lock held");
+        full_malloc(None);
+        assert!(inp.moptions_out().is_none(), "nothing attached");
+
+        // The second block of the two, the memberships' vector.
+        fail_pages(1, 1);
+        assert_eq!(set(&inp, o, IP_MULTICAST_TTL, &[5]), Err(ENOBUFS));
+        fail_pages(0, 0);
+        assert!(inp.moptions_out().is_none(), "nothing attached");
+        assert_eq!(malloc_out(M_IPMOPTS), mopts, "nothing kept");
+
+        // The record of a new group.
+        full_malloc(Some(M_IPMADDR));
+        assert_eq!(set(&inp, o, IP_ADD_MEMBERSHIP, &join), Err(ENOBUFS));
+        assert_eq!(net_waits(), 0, "no wait with the net lock held");
+        full_malloc(None);
+        let g = InAddr {
+            s_addr: u32::from_ne_bytes(group),
+        };
+        assert!(!in_hasmulti(&g, ifp), "not joined");
+        assert!(inp.moptions_out().is_none(), "the defaults: freed");
+        assert_eq!(malloc_out(M_IPMADDR), addrs, "nothing kept");
+
+        // With memory again the join passes.
+        set(&inp, o, IP_ADD_MEMBERSHIP, &join).expect("joined");
+        assert!(in_hasmulti(&g, ifp));
+        testinet::release(so, inp);
     }
 
     #[test]

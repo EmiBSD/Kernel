@@ -114,6 +114,8 @@
 //! - `rtm_proposal` and `route_output`'s `RTM_CHANGE` read the C's pointers that may be NULL
 //!   (`rti_info[RTAX_DNS]`, an `RTF_CACHED` route's gateway) as `panic(9)` and as a family
 //!   mismatch (`EINVAL`) where the C would dereference NULL.
+//! - `route_output`'s answer waits for its buffer with the shared net lock let go, where the
+//!   C's `rtm_report` sleeps in `malloc(M_WAITOK)` holding it (docs/OPENBSD_BUGS.md, row 1011).
 //!
 //! ## Redesign
 //! - `struct rtpcb` is [`Rtpcb`], an item of the pool `"rtpcb"` held by the socket's protocol
@@ -1046,25 +1048,51 @@ impl RouteAddrs {
     }
 }
 
+/// The answer to a request about route `rt` ([`rtm_report`]) under the shared net lock. Its
+/// buffer is had without waiting; when it cannot be, the wait is made with the lock let go
+/// and the answer built again, since the route may have changed (row 1011: no wait for memory
+/// under the net lock).
+fn rtm_answer(rt: &Rtentry, ty: u8, seq: i32, tableid: u32, pid: Pid) -> MArray<u8> {
+    let mut room = None;
+    loop {
+        let nr = NETLOCK.read();
+        let r = rtm_report(rt, ty, seq, tableid, pid, room.take(), &net_held(&nr));
+        drop(nr);
+        match r {
+            Ok(rtm) => return rtm,
+            Err(len) => {
+                room = MArray::new(M_RTABLE, M_WAITOK, len, |_| 0u8);
+                if room.is_none() {
+                    kpanic(format_args!("rtm_report: no memory"));
+                }
+            }
+        }
+    }
+}
+
 /// `rtm_report(rt, type, seq, tableid)`: the message answering a request about route `rt`
-/// (its addresses, flags, priority and metrics), in a new `M_RTABLE` buffer, under the shared
-/// net lock `net`.
+/// (its addresses, flags, priority and metrics), under the shared net lock `net`, in `room`
+/// (zeroed, perhaps longer than the message, whose length its header tells) or, without it, in
+/// a new `M_RTABLE` buffer; `Err` with the length it needs when `room` is too small or there
+/// is no memory without waiting.
 fn rtm_report(
     rt: &Rtentry,
     ty: u8,
     seq: i32,
     tableid: u32,
     pid: Pid,
+    room: Option<MArray<u8>>,
     net: &NetHeld<'_>,
-) -> MArray<u8> {
+) -> Result<MArray<u8>, usize> {
     let mut a = RouteAddrs::of(rt, tableid, true, net);
     let mut info = a.info(rt, true);
     // RTAX_GENMASK, RTAX_AUTHOR, RTAX_SRCMASK ignored
 
     // build new route message
     let len = rtm_msg2(ty, &mut info, None, None);
-    let Some(mut rtm) = MArray::new(M_RTABLE, M_WAITOK, len, |_| 0u8) else {
-        kpanic(format_args!("rtm_report: no memory"));
+    let room = room.or_else(|| MArray::new(M_RTABLE, M_NOWAIT, len, |_| 0u8));
+    let Some(mut rtm) = room.filter(|b| b.len() >= len) else {
+        return Err(len);
     };
     rtm_msg2(ty, &mut info, Some(&mut rtm), None);
     let addrs = info.rti_addrs;
@@ -1080,7 +1108,7 @@ fn rtm_report(
         h.rtm_addrs = addrs;
         // MPLS: rtm_mpls = rti_mpls, not configured.
     });
-    rtm
+    Ok(rtm)
 }
 
 /// `route_output(m, so)`: a message written to the routing socket `so` carried out (the
@@ -1262,10 +1290,7 @@ fn route_output_unlocked<G: ProcGlue>(
                 let Some(r) = rt.as_deref() else {
                     kpanic(format_args!("route_output: no route answered"));
                 };
-                let nr = NETLOCK.read();
-                let report = rtm_report(r, ty, seq, tableid, pid, &net_held(&nr));
-                drop(nr);
-                rtm = report;
+                rtm = rtm_answer(r, ty, seq, tableid, pid);
                 reported = true;
             }
             r
@@ -3182,6 +3207,47 @@ mod tests {
         // No listener, no message.
         rtm_ifchg(ifp);
         assert!(tap::stop().is_empty());
+    }
+
+    #[test]
+    fn an_answer_waits_for_memory_without_the_net_lock() {
+        use crate::testutil::{full_malloc, malloc_requests, net_waits};
+        let _g = testroutes_setup();
+        let (_ifp, _d, ifa) = iface([10, 0, 2, 15], [255, 255, 255, 0]);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        rt_ifa_addlocal(&ifa, &net).expect("the local route");
+        let rt = rtalloc(v(&sin([10, 0, 2, 15])), 0, 0, &net).expect("the local route");
+        drop(w);
+
+        let before = malloc_requests(M_RTABLE).0;
+        let easy = rtm_answer(&rt, RTM_GET, 7, 0, 42);
+        assert_eq!(malloc_requests(M_RTABLE).0, before + 1, "one block");
+
+        full_malloc(Some(M_RTABLE));
+        let hard = rtm_answer(&rt, RTM_GET, 7, 0, 42);
+        let waits = net_waits();
+        full_malloc(None);
+        assert_eq!(waits, 0, "the wait is made with the net lock let go");
+        assert_eq!(easy[..], hard[..], "the same answer");
+        assert_eq!(hdr_at(&hard, 0).rtm_seq, 7);
+
+        // Room that is too short is refused with the length it takes; longer room is used.
+        let r = NETLOCK.read();
+        let net = NetHeld::of(&r).expect("the net lock");
+        let room = |n| MArray::new(M_RTABLE, M_WAITOK, n, |_| 0u8);
+        let short = rtm_report(&rt, RTM_GET, 7, 0, 42, room(8), &net);
+        assert_eq!(short.err(), Some(easy.len()));
+        let long = rtm_report(&rt, RTM_GET, 7, 0, 42, room(easy.len() + 64), &net);
+        let long = long.expect("it fits");
+        assert_eq!(long[..easy.len()], easy[..]);
+        drop(r);
+        let w = NETLOCK.write();
+        let net = NetHeld::of(&w).expect("the net lock");
+        rt_ifa_purge(&ifa, &net);
+        drop(w);
+        drop(rt);
+        grace();
     }
 
     #[test]
