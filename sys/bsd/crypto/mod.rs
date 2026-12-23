@@ -23,18 +23,14 @@
 //! The primitives are the leaf crate `crypto` since N8.1 (decision 59); crypto(9), its software
 //! driver, the transform tables and `idgen` are the kernel's (`kernel::crypto`, N8.2). The
 //! `pub use` lines below keep LZ's paths (`crate::crypto::sha2`, `crate::crypto::xform`, ...)
-//! for IPsec, pf and softraid (docs/SCAFFOLDING.md), and go as those files move (N8.3, 6c,
-//! N8.7).
+//! for IPsec and pf (docs/SCAFFOLDING.md), and go as those files move (6c, N8.7); softraid's
+//! went with it at N8.3.
 
 #[cfg(test)]
 pub(crate) use ::crypto::base::testutil;
 pub use ::crypto::cipher::blf;
-pub use ::crypto::cipher::rijndael;
 pub use ::crypto::hash::md5;
-pub use ::crypto::hash::sha1;
 pub use ::crypto::hash::sha2;
-pub use ::crypto::mac::hmac;
-pub use kernel::crypto::criov;
 pub use kernel::crypto::crypto;
 pub use kernel::crypto::cryptodev;
 pub use kernel::crypto::cryptosoft;

@@ -538,9 +538,7 @@ pub fn main() -> ! {
     let _ = unported!("dostartuphooks");
 
     // NVSCSI: not configured.
-    // NSOFTRAID > 0: the kernel's softraid(4), `bsd`'s disciplines (CRYPTO, RAID 1C)
-    // registered with it first.
-    crate::dev::softraid::softraid_init();
+    // NSOFTRAID > 0: the kernel's softraid(4).
     let _ = kernel::dev::autoconf::config_rootfound(b"softraid", &Aux::Typed(&()));
 
     // Configure root/swap devices
