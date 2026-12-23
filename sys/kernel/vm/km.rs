@@ -2077,7 +2077,7 @@ pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
 /// `free` ones.
 fn request_size(len: usize, free: i32) -> Option<usize> {
     let pages = len.div_ceil(PAGE_SIZE).max(1);
-    (pages <= usize::try_from(free / 2).ok()?).then_some(pages * PAGE_SIZE)
+    (pages <= usize::try_from(free / 2).ok()?).then(|| pages * PAGE_SIZE)
 }
 
 /// `exec_map`'s pages as `KmBuf` takes them: `execve(2)`'s argument buffer

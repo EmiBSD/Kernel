@@ -1745,8 +1745,9 @@ mod tests {
         assert!(sent().is_empty(), "a redirect is not answered");
     }
 
-    /// Both copies are made with no net lock (the host's `copyin` and `copyout` ask), and one
-    /// that fails changes nothing; the queue of the redirects' routes follows.
+    /// Both copies are made with no net lock (the host's `copyin` and `copyout` ask), and a value
+    /// that cannot be read or is out of bounds changes nothing; the queue of the redirects'
+    /// routes follows the value.
     #[test]
     fn the_redirects_timeout_is_copied_with_no_net_lock() {
         let _g = setup();
@@ -1773,10 +1774,12 @@ mod tests {
         assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old + 30);
         set(-1);
         assert_eq!(ask(0, NEW), (Err(Errno::EINVAL), old + 30));
-        set(old + 60);
-        // The old value has no place, or the new one cannot be read.
-        assert_eq!(ask(8, NEW), (Err(Errno::EFAULT), old + 30));
+        // The new value cannot be read; the old one has no place: the new is set all the same,
+        // as in the C, for the queue too.
         assert_eq!(ask(USER_BASE, 8), (Err(Errno::EFAULT), old + 30));
+        set(old + 60);
+        assert_eq!(ask(8, NEW), (Err(Errno::EFAULT), old + 60));
+        assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old + 60);
         set(old);
         assert_eq!(ask(0, NEW), (Ok(()), old));
         assert_eq!(ICMP_REDIRECT_TIMEOUT_Q.timeout(), old);

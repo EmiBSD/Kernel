@@ -2360,7 +2360,8 @@ mod tests {
     fn an_array_that_ends_too_soon_changes_nothing() {
         let _f = setup();
         let t = table("t", "", 0);
-        testtable::add_tables(&[table("t", "", PFR_TFLAG_PERSIST), table("u", "", 1)]);
+        let kept = PFR_TFLAG_PERSIST | PFR_TFLAG_COUNTERS;
+        testtable::add_tables(&[table("t", "", kept), table("u", "", PFR_TFLAG_PERSIST)]);
         let hosts = [1, 2, 3].map(|n| addr4([10, 0, 0, n], 32, false));
         testtable::add_addrs(&t, &hosts).unwrap();
         let there = |tbl| {

@@ -2955,10 +2955,8 @@ pub(crate) mod tests {
     #[test]
     fn a_dump_grows_until_every_sa_fits() {
         let p = Proc::tagged();
-        const SAS: u32 = 600;
-        for spi in 0..SAS {
-            drop(put_sa(0, TCP, 0x2000 + spi, B));
-        }
+        let put = |spi| drop(put_sa(0, TCP, 0x2000 + spi, B));
+        put(0);
         let size = |w_where, w_len| SysctlWalk {
             w_where,
             w_len,
@@ -2966,19 +2964,22 @@ pub(crate) mod tests {
         };
         let mut w = size(0, 0);
         pfkeyv2_dump_sadb(0, &mut w).unwrap();
-        let (all, one) = (w.w_len, w.w_len / SAS as usize);
+        let one = w.w_len;
+        let sas = SADB_DUMP_ROOM / one + 20;
+        (1..sas as u32).for_each(put);
+        let all = sas * one;
         assert!(all > SADB_DUMP_ROOM && UDUMP + all < USER_BASE + USER_LEN);
         let (pages, spis) = (pages_out(), walked());
         let spi_at = |i: usize| {
             let b = user_bytes(UDUMP + i * one + 16 + 4, 4).unwrap();
             u32::from_be_bytes(b.try_into().unwrap())
         };
-        for (room, count) in [(all, 600), (all - 1, 599), (SADB_DUMP_ROOM + one, 0)] {
+        for room in [all, all - 1, SADB_DUMP_ROOM + one] {
             let mut w = size(UDUMP, room);
             let r = pfkeyv2_dump_sadb(0, &mut w);
             assert_eq!(r.is_ok(), room == all);
             let got = (w.w_where - UDUMP) / one;
-            assert_eq!(got, if count == 0 { room / one } else { count });
+            assert_eq!(got, room / one);
             assert!((0..got).map(spi_at).eq(spis[..got].iter().copied()));
         }
         // The second buffer cannot be had: nothing was given.
