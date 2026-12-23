@@ -119,9 +119,10 @@
 //! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
 //!   for which a packet of a carp interface came in on its parent, is left out.
 //! - pfsync(4)'s two calls are behind the crate's `pfsync` feature, on by default (N8.5j): the
-//!   new state's, and whether its packet waits until the other firewall has it. Such a packet is `PF_DEFER`'s and stays in `pd.m`: pf_test, which still
-//!   changes it, gives it to `pfsync_defer` as the last thing it does. The C hands it over
-//!   here and goes on writing through the pointer it has left.
+//!   new state's, and whether its packet waits until the other firewall has it. Such a packet
+//!   is `PF_DEFER`'s and stays in `pd.m`: pf_test, which still changes it, gives it to
+//!   `pfsync_defer` as the last thing it does. The C hands it over here and goes on writing
+//!   through the pointer it has left.
 //!
 //! ## Redesign
 //! - A `match` rule that translates changes the source nodes, the pools and perhaps the rules'

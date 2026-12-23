@@ -174,7 +174,10 @@
 //!   each SA on it. An SA that is deleted is queued no more; in the C a packet that still has
 //!   it queues it once more, until its last user goes.
 //! - The first packet of a `route-to` state is not held back until pf has its route to give
-//!   ([`PFSYNC_ROUTE`], N8.5g2, before anything calls this): pf sends it at once.
+//!   ([`PFSYNC_ROUTE`], which N8.5g2's run 4 sets): pf sends it at once.
+//! - A first packet that waited leaves as it came, its header complete (`IP_RAWOUTPUT`); in
+//!   the C `ip_output` writes the header again: another `ip_id`, no fragment offset, and a
+//!   length of 20 bytes, so that IP options become payload (row 925).
 //! - A first packet that is no packet any more when it is sent goes with its deferral; the C
 //!   keeps both, and the state, for ever (row 921).
 //! - The timeout of the first packets is armed under the slice's mutex, and `pfsync_down` takes
@@ -803,7 +806,8 @@ pub(crate) static PFSYNC_DEFERRALS_POOL: BoxPool<PfsyncDeferral> = BoxPool::new(
 pub type PfsyncRouteFn = fn(&mut PfPdesc<'_>, &PfState, &NetHeld<'_>);
 
 /// The [`PfsyncRouteFn`] of the kernel's process glue, which pf's functions are generic over:
-/// [`pfsyncattach`]'s to set, once pf has them (N8.5g2).
+/// [`pfsyncattach`]'s to set, once pf has them (N8.5g2, run 4). A second set changes nothing.
+/// Read by [`pfsync_route`].
 static PFSYNC_ROUTE: OnceStatic<PfsyncRouteFn> = OnceStatic::new();
 
 /// `suser(curproc)`, whose thread is the process glue's, once [`pfsyncattach`] has run.
@@ -2536,8 +2540,8 @@ pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
 /// [`PFSYNC_DEFER_NSEC`] at most. The packet back, to be sent now, when pfsync went down
 /// meanwhile, or without memory.
 pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
-    // pf_route is pf's to give (N8.5g2): until then such a packet does not wait.
-    if st.rt().rt == PF_ROUTETO && !PFSYNC_ROUTE.is_set() {
+    // pf_route is pf's to give (N8.5g2, run 4): until then such a packet does not wait.
+    if st.rt().rt == PF_ROUTETO && pfsync_route().is_none() {
         return Err(m);
     }
 
@@ -2652,10 +2656,19 @@ fn pfsync_deferrals_task(arg: &'static (dyn Any + Send + Sync)) {
     });
 }
 
-/// `pfsync_defer_output(pd)`: the packet goes, on the way its state has it. As in the C, a
-/// `dup-to` state's goes without its copy, and `ip_output` takes one with IP options for one it
-/// is to write the header of, whose length is then 20 (docs/OPENBSD_BUGS.md, rows 924 and 925,
-/// kept until the user decides).
+/// pf's route for the packet of a `route-to` state, once pf has given it; a test's own in its
+/// place.
+fn pfsync_route() -> Option<PfsyncRouteFn> {
+    #[cfg(test)]
+    if let Some(route) = tests::ROUTE.get() {
+        return route;
+    }
+    PFSYNC_ROUTE.get().copied()
+}
+
+/// `pfsync_defer_output(pd)`: the packet goes, on the way its state has it, with the header it
+/// has: the C lets `ip_output` write that again (docs/OPENBSD_BUGS.md, row 925). The copy of a
+/// `dup-to` state's is pf's to send, before it gives the packet (row 924).
 fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
     let st = &pd.pd_st;
     let Some(m) = pd.pd_m.take() else {
@@ -2665,7 +2678,7 @@ fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
         kpanic(format_args!("pfsync_defer_output: a state with no key"));
     };
 
-    if let Some(route) = PFSYNC_ROUTE.get().filter(|_| st.rt().rt == PF_ROUTETO) {
+    if let Some(route) = pfsync_route().filter(|_| st.rt().rt == PF_ROUTETO) {
         let mut reason = 0;
         let (action, mut pdesc) = pf_setup_pdesc(key.af, st.conf.direction, None, m, &mut reason);
         // Not ours any more: the packet goes with its descriptor, and the state's reference with
@@ -2678,7 +2691,7 @@ fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
 
     // Nobody waits for the answer.
     let _ = match key.af {
-        AF_INET => ip_output(m, None, None, 0, None, None, 0, net),
+        AF_INET => ip_output(m, None, None, IP_RAWOUTPUT, None, None, 0, net),
         AF_INET6 => ip6_output(m, None, None, 0, None, None, net),
         af => unhandled_af(i32::from(af)),
     };
@@ -2872,6 +2885,7 @@ pub(crate) mod tests {
     use crate::netinet::in_pcb::testinet::{self, InetDriver};
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
     use crate::netinet::ip_ipsp::{TDB_POOL, puttdb, tdb_alloc, tdb_delete, tdb_readdress};
+    use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters};
     use crate::netinet::tcp_subr::testtcp;
     use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::proc::Thread;
@@ -5104,7 +5118,14 @@ pub(crate) mod tests {
         assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
     }
 
-    /// What [`PFSYNC_ROUTE`] was given: the family, the direction, whether there was an
+    std::thread_local! {
+        /// What [`pfsync_route`] answers this thread, `Some(None)` for a pf that has given no
+        /// route; `None` for what is set.
+        pub(super) static ROUTE: core::cell::Cell<Option<Option<PfsyncRouteFn>>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// What [`routed`] was given: the family, the direction, whether there was an
     /// interface, the state's id.
     static ROUTED: Mutex<Vec<(u8, u8, bool, u64)>> = Mutex::new(Vec::new());
 
@@ -5158,12 +5179,12 @@ pub(crate) mod tests {
             assert_eq!(PoolArc::count(st), 1);
         };
 
-        // pf has no route to give yet: the packet is not taken.
-        if !PFSYNC_ROUTE.is_set() {
-            let st = of(1, PF_ROUTETO, AF_INET);
-            drop(pfsync_defer(&st, first_packet(1)).expect_err("back"));
-        }
-        let _ = PFSYNC_ROUTE.set(routed);
+        // A pf that has given no route: the packet is not taken.
+        ROUTE.set(Some(None));
+        let st = of(1, PF_ROUTETO, AF_INET);
+        drop(pfsync_defer(&st, first_packet(1)).expect_err("back"));
+        drop(st);
+        ROUTE.set(Some(Some(routed)));
 
         send(&of(1, PF_ROUTETO, AF_INET), first_packet(1));
         send(&of(2, PF_ROUTETO, AF_INET6), six());
@@ -5171,7 +5192,7 @@ pub(crate) mod tests {
         let want = [(AF_INET, PF_OUT, false, 1), (AF_INET6, PF_OUT, false, 2)];
         assert_eq!(*locked(&ROUTED), want);
 
-        // `reply-to` and `dup-to` go by the routes, as in the C (row 924).
+        // `reply-to` and `dup-to` go by the routes; the copy of the second is pf's (row 924).
         let noroute = || IP6COUNTERS.read()[Ip6statCounters::Ip6sNoroute as usize];
         for (rt, id) in [(0, 4), (PF_REPLYTO, 5), (PF_DUPTO, 6)] {
             let before = (sent(g.d), noroute());
@@ -5182,8 +5203,51 @@ pub(crate) mod tests {
         }
         assert_eq!(locked(&ROUTED).len(), 2);
 
+        ROUTE.set(None);
         g.end();
         assert_eq!((MBUFPL.nout(), PF_STATE_PL.nout()), (out, states));
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
+    }
+
+    /// A first packet that waited leaves with the header it came with, IP options, `ip_id` and
+    /// all, and is counted as nobody's of this system (docs/OPENBSD_BUGS.md, row 925).
+    #[test]
+    fn a_first_packet_leaves_as_it_came() {
+        let g = states();
+        let out = MBUFPL.nout();
+        defer(g.sc, true);
+        let st = g.insert(2);
+        let local = || IPCOUNTERS.read()[IpstatCounters::IpsLocalout as usize];
+        // Two words of options, a record of a route, and none.
+        let options: [&[u8]; 2] = [&[7, 7, 4, 0, 0, 0, 0, 0], &[]];
+        for (options, id) in options.into_iter().zip([0x1234u16, 0xfedc]) {
+            let hlen = 20 + options.len();
+            let mut b = vec![0x40 | (hlen / 4) as u8, 0x10, 0, (hlen + 8) as u8];
+            b.extend(id.to_be_bytes());
+            // IP_DF, 64 hops, UDP.
+            b.extend([0x40, 0, 64, 17, 0, 0]);
+            b.extend(SRC);
+            b.extend([10, 0, 3, 9]);
+            b.extend(options);
+            b.extend([0, 1, 0, 2, 0, 8, 0, 9]);
+            let sum = b[..hlen]
+                .chunks(2)
+                .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+                .sum::<u32>();
+            let sum = !((sum & 0xffff) + (sum >> 16)) as u16;
+
+            let before = local();
+            let m = mbuf(&b);
+            assert!(pfsync_would_defer(&st, &m));
+            assert!(pfsync_defer(&st, m).is_ok());
+            net_locked(|net| pfsync_deferred(g.sc, &st, net));
+            b[10..12].copy_from_slice(&sum.to_be_bytes());
+            assert_eq!(*g.d.last.lock().expect("the datagram"), b);
+            assert_eq!(local(), before);
+        }
+        drop(st);
+        g.end();
+        assert_eq!(MBUFPL.nout(), out);
         assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
     }
 
