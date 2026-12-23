@@ -621,18 +621,20 @@ pub(crate) fn on_lock(f: impl FnMut() + 'static) {
     LOCKS.with(|l| l.borrow_mut().before = Some(Box::new(f)));
 }
 
-/// Another process has `vp` locked until this thread waits for that lock, or [`busy_over`]. It
-/// is a host thread of its own: a lock's owner is the host's thread here.
+/// Another process has `vp`, an inode's vnode, locked until this thread waits for that lock, or
+/// [`busy_over`]. It is a host thread of its own, since a lock's owner here is the host's thread,
+/// and it takes the inode's lock itself, since the glue's vnode tables are the test's thread's.
 #[cfg(test)]
 fn busy(vp: &'static Vnode<TestGlue>) {
     let (had, locked) = std::sync::mpsc::channel();
     let (hold, over) = std::sync::mpsc::channel::<()>();
+    let ip = super::ufs::ufs::inode::vtoi(vp);
     let t = std::thread::spawn(move || {
-        vp.ops().lock(vp, super::vnode::LK_EXCLUSIVE).unwrap();
+        ip.i_lock.enter(RW_WRITE).unwrap();
         had.send(()).unwrap();
         // Until `hold` is dropped.
         let _ = over.recv();
-        vp.ops().unlock(vp).unwrap();
+        ip.i_lock.exit();
     });
     locked.recv().unwrap();
     let end = Box::new(move || {
@@ -2088,7 +2090,7 @@ pub(crate) mod races {
 
     use sysdefs::base::errno::Errno;
     use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
-    use sysdefs::file::stat::UF_IMMUTABLE;
+    use sysdefs::file::stat::SF_IMMUTABLE;
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
 
     use super::{
@@ -2132,7 +2134,7 @@ pub(crate) mod races {
         Link(&'static str, &'static str),
         /// `chmod(path, mode)`.
         Chmod(&'static str, u32),
-        /// `chflags(path, uchg)`: from then on not even root writes to it.
+        /// `chflags(path, schg)`: from then on not even root writes to it.
         Immutable(&'static str),
         /// Not a call that ends: another process has the vnode of the path locked until the
         /// rename waits for it ([`busy`]).
@@ -2154,7 +2156,7 @@ pub(crate) mod races {
                 Create(s) => sys_open(p, path(0, s), O_CREAT | O_EXCL | O_WRONLY, 0o644)
                     .and_then(|fd| sys_close(p, fd)),
                 Chmod(s, mode) => sys_chmod(p, path(0, s), mode),
-                Immutable(s) => sys_chflags(p, path(0, s), UF_IMMUTABLE),
+                Immutable(s) => sys_chflags(p, path(0, s), SF_IMMUTABLE),
                 Busy(s) => {
                     let vp = node(p, s, NOFOLLOW).ok_or(Errno::ENOENT)?;
                     busy(vp);
@@ -2609,7 +2611,9 @@ pub(crate) mod races {
         ends: &'static [&'static str],
     }
 
-    /// The cases of docs/OPENBSD_BUGS.md, rows 1016, 1017 and 1019, and their neighbours.
+    /// The cases of docs/OPENBSD_BUGS.md, rows 1016, 1017 and 1019, and their neighbours. No end
+    /// comes from a call made between the writing of the new name and the removal of the old one:
+    /// the source's directory is locked for all of that time (row 1030).
     const CASES: &[Case] = &[
         // A directory's name is another directory's, or no one's, by the time it is looked up again.
         Case {
@@ -2650,7 +2654,7 @@ pub(crate) mod races {
             make: &[Mkdir("/a"), Mkdir("/b")],
             rename: Rename("/a", "/b"),
             other: &[Rmdir("/b")],
-            ends: &["ok ok:", "ok ok: b=a", "ok refused: b=a"],
+            ends: &["ok ok:", "ok ok: b=a"],
         },
         // The file to replace is another one.
         Case {
@@ -2702,12 +2706,7 @@ pub(crate) mod races {
             make: &[Mkdir("/a"), Mkdir("/d"), Mkdir("/d/b")],
             rename: Rename("/a", "/d/b"),
             other: &[Rmdir("/d/b"), Rmdir("/d")],
-            ends: &[
-                "ENOENT ok ok: a=a",
-                "ok ok ok:",
-                "ok ok refused: d/b=a d=d",
-                "ok refused refused: d/b=a d=d",
-            ],
+            ends: &["ENOENT ok ok: a=a", "ok ok ok:", "ok ok refused: d/b=a d=d"],
         },
         // The directory to move out of is moved.
         Case {
@@ -2728,11 +2727,7 @@ pub(crate) mod races {
             make: &[Mkdir("/d"), Mkdir("/e"), Create("/d/f"), Create("/e/g")],
             rename: Rename("/d/f", "/e/g"),
             other: &[Rename("/e/g", "/d/f")],
-            ends: &[
-                "ok ok: d/f=d/f d=d e=e",
-                "ok ok: d=d e/g=d/f e=e",
-                "ok ok: d=d e/g=e/g e=e",
-            ],
+            ends: &["ok ok: d/f=d/f d=d e=e", "ok ok: d=d e/g=e/g e=e"],
         },
         // The file to replace is a directory by now, with another name of the source in it.
         Case {
@@ -2742,9 +2737,7 @@ pub(crate) mod races {
             ends: &[
                 "EISDIR ok ok ok: x=x y/g=x y=new",
                 "ok ok EEXIST ENOENT: y=x",
-                "ok ok EEXIST ENOTDIR: y=x",
                 "ok ok ok ENOENT: y=new",
-                "ok ok ok ok: y/g=x y=new",
             ],
         },
         // A directory into itself.
@@ -2890,7 +2883,8 @@ pub(crate) mod races {
         ] {
             let quiet = w.run(w.p, make, rename, &[], &[]).points;
             let mut most = quiet;
-            for at in 0..=quiet {
+            // Every point of the rename: past the last one the paths are others.
+            for at in 0..quiet {
                 let r = w.run(w.p, make, rename, &[Busy(held)], &[at]);
                 assert_eq!(r.outcome, end, "{rename:?} with {held} in use at {at}");
                 most = most.max(r.points);
