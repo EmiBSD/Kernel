@@ -2566,6 +2566,7 @@ pub fn pfsync_test_reset() {
 pub(crate) mod tests {
     use core::ptr;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Instant;
     use std::vec;
@@ -3949,6 +3950,71 @@ pub(crate) mod tests {
         g.end();
     }
 
+    /// Whether a handler runs, whether the interface is down, and whether it was before the
+    /// handler was done.
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    static EARLY: AtomicBool = AtomicBool::new(false);
+
+    /// A handler that takes its time, unless the interface goes down under it.
+    fn slow(_: &AnyArc) {
+        RUNS.store(true, Ordering::SeqCst);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_millis() < 500 && !DOWN.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        EARLY.store(DOWN.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    /// `pfsync_down` waits for each timeout's handler that had started: either slice's (the C
+    /// waits for the first one's alone, row 749), the request's and the bulk update's.
+    #[test]
+    fn down_waits_for_the_handlers() {
+        let _g = setup();
+        let (sc, _, _) = synced();
+        let slices = [&sc.sc_slices[0].s_tmo, &sc.sc_slices[1].s_tmo].map(|to| (to, 0));
+        let procs = [&sc.req_tmo, &sc.snd_tmo].map(|to| (to, TIMEOUT_PROC));
+        for (n, (to, flags)) in slices.into_iter().chain(procs).enumerate() {
+            assert_eq!(up(sc), Ok(()));
+            to.del();
+            let arg = MArc::erase(sc.entry.get().expect("a record").clone());
+            to.set_shared(slow, arg, KCLOCK_NONE, flags);
+            assert!(Pin::static_ref(to).add_msec(10));
+            for b in [&RUNS, &DOWN, &EARLY] {
+                b.store(false, Ordering::SeqCst);
+            }
+
+            std::thread::scope(|sp| {
+                sp.spawn(move || {
+                    // The softclock interrupt, or its thread, which goes on with the barrier.
+                    if flags == 0 {
+                        while !RUNS.load(Ordering::SeqCst) {
+                            timeout::tick_once();
+                        }
+                    } else {
+                        let due = (0..5).find_map(|_| {
+                            timeout::tick_once();
+                            timeout::take_due_proc(to)
+                        });
+                        due.expect("due")();
+                        while !DOWN.load(Ordering::SeqCst) {
+                            timeout::run_proc_barrier();
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+                while !RUNS.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                let r = down(sc);
+                DOWN.store(true, Ordering::SeqCst);
+                assert_eq!(r, Ok(()));
+            });
+            assert!(!EARLY.load(Ordering::SeqCst), "{n}: the handler still ran");
+            assert!(!to.pending());
+        }
+    }
+
     /// One whose end nobody is told of takes with it what was to be said of it, but for an ack.
     #[test]
     fn a_state_that_ends_unsaid_leaves_its_queue() {
@@ -4177,6 +4243,63 @@ pub(crate) mod tests {
         assert_eq!(bulk_said(&g), "E");
         assert_eq!(sending(g.sc), IDLE);
         assert_eq!(mtu(g.sc, 1500), Ok(()));
+        drop(v);
+        g.end();
+    }
+
+    /// Nothing leaves while the locks of the state list, or the update's own, are held: the way
+    /// out takes pf's.
+    #[test]
+    fn a_bulk_update_leaves_with_no_lock() {
+        /// A driver that looks at the locks at each packet.
+        #[derive(Default)]
+        struct Looks {
+            sc: std::sync::OnceLock<&'static Pfsync>,
+            free: std::sync::atomic::AtomicU32,
+            held: std::sync::atomic::AtomicU32,
+        }
+        impl NetDriver for Looks {
+            fn ioctl(&self, ifp: &'static Ifnet, _: u64, _: &mut [u8]) -> Result<(), Errno> {
+                ifp.if_flags.set(ifp.if_flags.get() | IFF_UP);
+                Ok(())
+            }
+            fn output(
+                &self,
+                _: &'static Ifnet,
+                _: MbufBox,
+                _: SockaddrView<'_>,
+                _: Option<&Rtentry>,
+            ) -> Result<(), Errno> {
+                let sc = self.sc.get().expect("set");
+                let locks = [PF_STATE_LIST_RWL.status(), sc.sc_bulk_snd.status()];
+                let n = if locks == [0; 2] {
+                    &self.free
+                } else {
+                    &self.held
+                };
+                n.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let g = states();
+        let v = g.inserted(7);
+        let d: &'static Looks = std::boxed::Box::leak(std::boxed::Box::default());
+        assert!(d.sc.set(g.sc).is_ok());
+        let _ = testinet::iface_with(b"em5", [10, 0, 5, 1], d);
+        assert_eq!(down(g.sc), Ok(()));
+        assert_eq!(set(g.sc, &syncdev(b"em5")), Ok(()));
+        assert_eq!(up(g.sc), Ok(()));
+        evt(g.sc, E::BusStart);
+        evt(g.sc, E::BusEnd);
+
+        let n = || [&d.free, &d.held].map(|n| n.load(Ordering::Relaxed));
+        let before = n()[0];
+        let _ = ask(&g);
+        assert_eq!(n(), [before + 1, 0]);
+        let _ = again(&g);
+        assert_eq!(n(), [before + 2, 0]);
+        assert_eq!(sending(g.sc), IDLE);
         drop(v);
         g.end();
     }

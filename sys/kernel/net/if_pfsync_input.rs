@@ -807,6 +807,7 @@ mod tests {
     // Datagrams as they come off the wire, whole and hostile, through `inetsw[]`'s function on
     // an interface that is up; and the checks of a subheader by themselves.
 
+    use std::collections::BTreeMap;
     use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
@@ -815,8 +816,8 @@ mod tests {
     use sysdefs::base::endian::{htobe64, htonl, htons};
     use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_INS_ACK, PFSYNC_ACT_OINS};
     use sysdefs::net::pfvar::{
-        PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING, PFTM_TCP_ESTABLISHED,
-        PFTM_UNLINKED, PfsyncStateKey,
+        PFSS_TIMESTAMP, PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING,
+        PFTM_TCP_ESTABLISHED, PFTM_UNLINKED, PfsyncStateKey,
     };
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
 
@@ -1651,6 +1652,70 @@ mod tests {
         assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
     }
 
+    /// What of the scrub part is taken: of a stale side nothing, but the memory is there from
+    /// then on; and of its flags only the one that is the peer's to say.
+    #[test]
+    fn what_an_update_s_scrub_part_changes() {
+        let g = table();
+        let scrubs = PF_STATE_SCRUB_PL.nout();
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1)])), one(&[]));
+        let st = state_of(1).expect("inserted");
+        let part = |p: &PfStatePeer| {
+            let s = p.scrub.get().expect("the memory");
+            (s.pfss_flags.get(), s.pfss_ttl.get(), s.pfss_ts_mod.get())
+        };
+        let mut up = changes(&image(1));
+        let say = |seqlo, flag| {
+            let mut side = peer(4, seqlo);
+            side.scrub.scrub_flag = flag;
+            side.scrub.pfss_flags = 0xffff;
+            side.scrub.pfss_ttl = 61;
+            side.scrub.pfss_ts_mod = htonl(0x0102_0304);
+            side
+        };
+        // Both behind; then ahead, with a flag that says that the part is not there.
+        for (seqlo, flag, want, c) in [
+            (
+                1,
+                PFSYNC_SCRUB_FLAG_VALID,
+                (0, 0, 0),
+                &[C::PfsyncsStale][..],
+            ),
+            (3000, PFSYNC_SCRUB_FLAG_VALID + 1, (0, 0, 0), &[]),
+            (
+                3000,
+                PFSYNC_SCRUB_FLAG_VALID,
+                (PFSS_TIMESTAMP, 61, 0x0102_0304),
+                &[],
+            ),
+        ] {
+            (up.src, up.dst) = (say(seqlo, flag), say(seqlo, flag));
+            assert_eq!(tell(&g, &msgs(PFSYNC_ACT_UPD_C, &[up])), one(c));
+            assert_eq!([&st.src, &st.dst].map(part), [want; 2], "{seqlo} {flag}");
+            assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs + 2);
+        }
+        g.settle();
+        drop(st);
+        g.end();
+    }
+
+    /// An update that found its state just before that ended leaves it ended.
+    #[test]
+    fn an_update_of_a_state_that_ended() {
+        let g = table();
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1)])), one(&[]));
+        let st = state_of(1).expect("inserted");
+        teststate::remove(&st);
+        g.settle();
+        st.expire.set(-5);
+        pfsync_in_updates(&st, &peer(9, 1), &peer(9, 1), PFTM_TCP_CLOSING as u8);
+        assert_eq!((st.src.state.get(), st.dst.state.get()), (9, 9));
+        assert_eq!(st.expire.get(), getuptime() as i32);
+        assert_eq!(usize::from(st.timeout()), PFTM_UNLINKED);
+        drop(st);
+        g.end();
+    }
+
     /// A state with something to be said of it ends here because a peer says so: nothing is
     /// said (row 920).
     #[test]
@@ -1733,6 +1798,25 @@ mod tests {
         assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&all))]);
         assert_eq!(tell(&g, &b), some(C::PfsyncsOpackets, 2));
         assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&[2]))]);
+
+        // Over jumbo frames, more than a small cluster holds: 300 of them, 3,604 bytes.
+        let sync = crate::net::if_::IfRef::get(g.sc.sc_sync_ifidx.get()).expect("em9");
+        sync.if_mtu.set(9000);
+        let v: Vec<_> = (2..=250)
+            .chain(2..=52)
+            .map(|n| changes(&image(n)))
+            .collect();
+        let b = frame(&msgs(PFSYNC_ACT_UPD_C, &v));
+        let lens: Vec<usize> = b.chunks(1999).map(<[u8]>::len).collect();
+        let idx = g.sc.sc_sync_ifidx.get();
+        assert_eq!(
+            counted(|| recv_on(idx, &b, &lens)),
+            one(&[C::PfsyncsOpackets])
+        );
+        let all: Vec<u8> = (2..=250).chain(2..=52).rev().collect();
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&all))]);
+        sync.if_mtu.set(1500);
+        drop(sync);
         g.end();
     }
 
@@ -2069,6 +2153,280 @@ mod tests {
             assert_eq!(MBUFPL.nout(), out, "{case}");
         }
         assert_eq!(device::down(g.sc), Ok(()));
+    }
+
+    /// The lengths of the mbufs that a datagram of `len` bytes comes in: its IP header, and the
+    /// rest in pieces.
+    fn pieces(r: &mut Rng, len: usize) -> Vec<usize> {
+        let mut lens = vec![20];
+        let mut left = len - 20;
+        while left > 0 {
+            let n = 1 + r.below(left.min(400));
+            lens.push(n);
+            left -= n;
+        }
+        lens
+    }
+
+    /// A side of a state as the C's rules see it: its state, its `seqlo`, whether it has the
+    /// scrub part's memory.
+    type Side = (u8, u32, bool);
+
+    /// A state as those rules see it: its sides and its timeout.
+    type Seen = ([Side; 2], u8);
+
+    /// The C's rules for an update of `ours`, by the C's text: how it is then, and whether it
+    /// was stale.
+    fn updated(tcp: bool, ours: Seen, new: Seen) -> (Seen, bool) {
+        let (mut now, mut stale) = (ours, 0);
+        for (i, (o, n)) in ours.0.into_iter().zip(new.0).enumerate() {
+            now.0[i].2 |= n.2;
+            let behind = i32::from_ne_bytes(o.1.wrapping_sub(n.1).to_ne_bytes()) > 0;
+            let back = o.0 > n.0 && !(tcp && i == 0 && o.0 >= 11 && n.0 < 11);
+            if back || (tcp && o.0 == n.0 && behind) {
+                stale += 1;
+            } else {
+                (now.0[i].0, now.0[i].1) = (n.0, n.1);
+            }
+        }
+        if stale < 2 {
+            now.1 = new.1;
+        }
+        (now, stale != 0)
+    }
+
+    /// Any messages of two peers about a dozen states, which are here or not: each does to the
+    /// table, and counts, what the C's rules say, in mbufs of any lengths.
+    #[test]
+    fn a_table_s_life_as_the_peers_tell_it() {
+        const ACTS: [u8; 7] = [
+            PFSYNC_ACT_INS,
+            PFSYNC_ACT_UPD,
+            PFSYNC_ACT_UPD_C,
+            PFSYNC_ACT_UPD_REQ,
+            PFSYNC_ACT_DEL,
+            PFSYNC_ACT_DEL_C,
+            PFSYNC_ACT_CLR,
+        ];
+        let g = table();
+        let idx = g.sc.sc_sync_ifidx.get();
+        let scrubs = PF_STATE_SCRUB_PL.nout();
+        let mut r = Rng(0x1dea);
+        let mut model: BTreeMap<(u8, u8), Seen> = BTreeMap::new();
+        let mut done = [0; 3];
+        for case in 0..3000 {
+            let mut n = [0u64; PFSYNCS_NCOUNTERS];
+            n[C::PfsyncsIpackets as usize] = 1;
+            let mut bad = |c: PfsyncCounters| n[c as usize] += 1;
+            let mut b = Vec::new();
+            for _ in 0..=r.below(3) {
+                // A `CLR` ends many at once: seldom.
+                let acts = if r.below(4) == 0 { 7 } else { 6 };
+                let act = ACTS[r.below(acts)];
+                let len = shortest(act).expect("one of these");
+                // A newer peer's messages are longer.
+                let extra = [0, 0, 0, 8][r.below(4)];
+                let count = r.below(5);
+                b.extend(sub(act, len + extra, count as u16));
+                for _ in 0..count {
+                    let (who, id) = (1 + r.below(2) as u8, 1 + r.below(6) as u8);
+                    // The odd ones are TCP's; the first three are of `em7`.
+                    let (tcp, em7) = (id % 2 == 1, id <= 3);
+                    let mut side = || {
+                        // One that the SYN proxy opened is told of its end: not the source.
+                        let state = [0, 2, 4, 4, 9, 10, 11, 13][r.below(8)];
+                        let mut p = peer(state, [1000, 2000, 0xffff_fff0][r.below(3)]);
+                        p.scrub.scrub_flag = [0, 0, PFSYNC_SCRUB_FLAG_VALID, 7][r.below(4)];
+                        p
+                    };
+                    let (src, dst) = (side(), side());
+                    let timeout = [2, 4, 5, 19, 19, 20][r.below(6)];
+                    let direction = u8::from(r.below(16) == 0) * 2 + PF_OUT;
+                    let sp = with(id, |sp| {
+                        let mut key = sp.key;
+                        for k in &mut key {
+                            k.port[0] = htons(1000 + 100 * u16::from(who) + u16::from(id));
+                        }
+                        sp.key = key;
+                        sp.creatorid = htonl(who.into());
+                        sp.ifname[2] = if em7 { b'7' } else { b'8' };
+                        sp.proto = if tcp { 6 } else { 17 };
+                        (sp.src, sp.dst, sp.timeout, sp.direction) = (src, dst, timeout, direction);
+                    });
+                    let seen: Seen = (
+                        [src, dst].map(|p| (p.state, ntohl(p.seqlo), p.scrub.scrub_flag != 0)),
+                        timeout,
+                    );
+                    let peers = src.state <= 12 && dst.state <= 12 && timeout < 20;
+                    let at = (who, id);
+
+                    match act {
+                        PFSYNC_ACT_INS | PFSYNC_ACT_UPD | PFSYNC_ACT_UPD_C => {
+                            let whole = act != PFSYNC_ACT_UPD_C;
+                            let ours = model.get(&at).copied();
+                            match ours {
+                                _ if !peers => bad(C::PfsyncsBadval),
+                                Some(ours) if act != PFSYNC_ACT_INS => {
+                                    let (now, stale) = updated(tcp, ours, seen);
+                                    model.insert(at, now);
+                                    if stale {
+                                        bad(C::PfsyncsStale);
+                                    }
+                                }
+                                _ if whole && direction > PF_OUT => bad(C::PfsyncsBadval),
+                                None if whole => {
+                                    model.insert(at, seen);
+                                    done[0] += 1;
+                                }
+                                // A connection that is over on both sides makes room for
+                                // the same one again (pf_state_key_attach).
+                                Some((o, _)) if tcp && o.iter().all(|o| o.0 >= 9) => {
+                                    model.insert(at, seen);
+                                }
+                                // Here already, or asked for.
+                                _ => {}
+                            }
+                            if whole {
+                                b.extend(bytes_of(&[sp]));
+                            } else {
+                                b.extend(bytes_of(&[changes(&sp)]));
+                            }
+                        }
+                        PFSYNC_ACT_UPD_REQ => {
+                            if !model.contains_key(&at) {
+                                bad(C::PfsyncsBadstate);
+                            }
+                            let (id, creatorid) = (sp.id, sp.creatorid);
+                            b.extend(bytes_of(&[PfsyncUpdReq { id, creatorid }]));
+                        }
+                        PFSYNC_ACT_DEL | PFSYNC_ACT_DEL_C => {
+                            if model.remove(&at).is_none() {
+                                bad(C::PfsyncsBadstate);
+                            } else {
+                                done[1] += 1;
+                            }
+                            if act == PFSYNC_ACT_DEL {
+                                b.extend(bytes_of(&[sp]));
+                            } else {
+                                let (id, creatorid) = (sp.id, sp.creatorid);
+                                b.extend(bytes_of(&[PfsyncDelC { id, creatorid }]));
+                            }
+                        }
+                        _ => {
+                            let on = r.below(4);
+                            let mut ifname = [0; 16];
+                            if on != 0 {
+                                ifname[..3].copy_from_slice([b"em7", b"em8", b"em9"][on - 1]);
+                            }
+                            let before = model.len();
+                            model.retain(|&(w, id), _| {
+                                w != who || (on != 0 && on != if id <= 3 { 1 } else { 2 })
+                            });
+                            done[2] += before - model.len();
+                            let creatorid = sp.creatorid;
+                            b.extend(bytes_of(&[PfsyncClr { ifname, creatorid }]));
+                        }
+                    }
+                    b.extend(r.bytes(extra));
+                }
+            }
+
+            let b = frame(&b);
+            let lens = pieces(&mut r, b.len());
+            // What it says itself is the other tests'.
+            let said = C::PfsyncsOpackets as usize;
+            let got: Vec<_> = counted(|| recv_on(idx, &b, &lens));
+            let got: Vec<_> = got.into_iter().filter(|&(c, _)| c != said).collect();
+            let want: Vec<_> = n.into_iter().enumerate().filter(|&(_, n)| n != 0).collect();
+            assert_eq!(got, want, "{case}");
+
+            let mut here = BTreeMap::new();
+            for (who, id) in (1..=2).flat_map(|who| (1..=6).map(move |id| (who, id))) {
+                let Some(st) = pfsync_find_state(u64::from(id).to_be(), htonl(who.into())) else {
+                    continue;
+                };
+                let side = |p: &PfStatePeer| (p.state.get(), p.seqlo.get(), p.scrub.is_set());
+                here.insert((who, id), ([&st.src, &st.dst].map(side), st.timeout()));
+                assert_eq!(
+                    st.kif.pfik_name[..3],
+                    *if id <= 3 { b"em7" } else { b"em8" }
+                );
+            }
+            assert_eq!(here, model, "{case}");
+            assert_eq!(g.sc.sc_refs.read(), 1, "{case}");
+
+            // The purge comes now and then.
+            if r.below(8) == 0 {
+                g.settle();
+                for st in teststate::listed() {
+                    if usize::from(st.timeout()) == PFTM_UNLINKED {
+                        g.purge(&st);
+                    }
+                }
+                g.settle();
+                assert_eq!(teststate::listed().len(), model.len(), "{case}");
+            }
+        }
+        // Each happened, often.
+        assert!(done.iter().all(|&n| n > 300), "{done:?}");
+        g.end();
+        assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
+    }
+
+    /// Datagrams of messages about the states that are here, with bytes of them changed:
+    /// whatever they do, no state is left that this machine could not have.
+    #[test]
+    fn hostile_datagrams_about_real_states() {
+        let g = table();
+        let idx = g.sc.sc_sync_ifidx.get();
+        let mut r = Rng(0xbad);
+        let mut ended = 0;
+        for case in 0..3000 {
+            let v: Vec<_> = (1..=1 + r.below(5) as u8).map(image).collect();
+            let mut b = match r.below(5) {
+                0 | 1 => msgs(PFSYNC_ACT_INS, &v),
+                2 => msgs(PFSYNC_ACT_UPD, &v),
+                3 => msgs(PFSYNC_ACT_UPD_C, &v.iter().map(changes).collect::<Vec<_>>()),
+                _ => msgs(PFSYNC_ACT_DEL, &v),
+            };
+            for _ in 0..r.below(6) {
+                let at = r.below(b.len());
+                // Not the state of a SYN proxy, whose server is told of its end.
+                b[at] = Some(r.next() as u8).filter(|&b| b != 12).unwrap_or(4);
+            }
+            let b = frame(&b);
+            let lens = pieces(&mut r, b.len());
+            recv_on(idx, &b, &lens);
+            assert_eq!(g.sc.sc_refs.read(), 1, "{case}");
+
+            for st in teststate::listed() {
+                let timeout = usize::from(st.timeout());
+                if timeout == PFTM_UNLINKED {
+                    ended += 1;
+                    g.purge(&st);
+                    continue;
+                }
+                assert!(timeout < PFTM_MAX, "{case}");
+                assert!(
+                    st.src.state.get() <= 12 && st.dst.state.get() <= 12,
+                    "{case}"
+                );
+                assert!(st.conf.direction <= PF_OUT, "{case}");
+                assert_ne!(st.creatorid.get(), 0, "{case}");
+                let key = st.key[PF_SK_WIRE].get().expect("a key");
+                assert!([AF_INET, AF_INET6].contains(&key.af), "{case}");
+            }
+            // Not more than a few of them at a time.
+            if teststate::listed().len() > 200 {
+                teststate::listed().iter().for_each(|st| g.purge(st));
+            }
+            if case % 16 == 0 {
+                g.settle();
+            }
+        }
+        assert!(ended > 300, "{ended}");
+        g.settle();
+        g.end();
     }
 }
 /* </TESTS> */
