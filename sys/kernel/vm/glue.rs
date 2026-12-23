@@ -91,6 +91,8 @@
 //! - [`uvm_vslock_device`] pins the pages of the transfer ([`Pins`]) and wires none: a wiring
 //!   keeps a page mapped but not from being freed, or replaced by who shares the memory, and
 //!   the device went on with a frame that was somebody else's (docs/OPENBSD_BUGS.md row 1055).
+//! - A page that the transfer writes to is dirty from the pin on; the C leaves it to the pmap,
+//!   which sees nothing of what a device writes (docs/OPENBSD_BUGS.md row 1057).
 //!
 //! ## Redesign
 //! - The functions take the address space (`&Vmspace`, `&VmMap`) instead of a `struct proc
@@ -242,7 +244,7 @@ impl Pins {
                 Some((pg, Owner::None)) if pg.has_owner() => return,
                 Some((_, Owner::Anon(a))) if writes && a.refs() > 1 => return,
                 Some((_, Owner::Object(_))) if writes && entry.is_copyonwrite() => return,
-                Some((pg, _)) => pg.pin(),
+                Some((pg, _)) => pg.pin(writes),
                 None => {}
             }
             frames[*n] = pa;
@@ -484,20 +486,23 @@ pub fn default_limits() -> Limits {
 mod tests {
     use core::ptr;
 
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
     use sysdefs::base::types::Vsize;
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ};
 
     use super::*;
     use crate::testutil;
     use crate::vm::aobj::uao_create;
+    use crate::vm::km::mapper;
     use crate::vm::map::tests::{setup, user_vmspace};
     use crate::vm::map::{
         uvm_map, uvm_map_clean, uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free,
     };
     use crate::vm::object::ObjRef;
-    use crate::vm::page::{VmPage, uvm_pagelookup};
-    use crate::vm::pager::PGO_FREE;
-    use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+    use crate::vm::page::{PG_BUSY, PG_CLEAN, VmPage, uvm_pagelookup};
+    use crate::vm::pager::{PGO_CLEANIT, PGO_FREE, PGO_SYNCIO};
+    use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, Voff, uvm_mapflag};
+    use crate::vm::vnode::{uvn_attach, uvn_init};
 
     #[test]
     fn the_range_is_the_pages_of_the_bytes() {
@@ -607,6 +612,77 @@ mod tests {
         uvmspace_free(vm);
         assert_eq!(uobj.refs(), 1);
         uobj.detach();
+    }
+
+    #[test]
+    fn what_a_device_writes_to_a_file_s_page_reaches_the_file() {
+        // Row 1057: the pages were read, so they are clean, and no pmap sees a device's write.
+        // Two pages, so that one goes to the file as the other's cluster.
+        let _g = setup();
+        let _ = uvn_init();
+        super::super::pager::tests::seed_psegs();
+        kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![b'.'; 2 * PAGE_SIZE]);
+        let rw = PROT_READ | PROT_WRITE;
+        let uobj = uvn_attach(vp, rw).expect("attached");
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let (mut va, len) = (0x4600_0000, 2 * PAGE_SIZE);
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        uobj.reference(); // the entry's
+        uvm_map(map, &mut va, len, Some(uobj.clone()), 0, 0, flags).expect("map");
+        // The allocator hands out the higher frame first.
+        let [second, first] = [va + PAGE_SIZE, va].map(|a| {
+            uvm_fault(map, a, VM_FAULT_INVALID, PROT_READ, None).expect("a read");
+            let pa = map.pmap().extract(Vaddr::new(a)).expect("mapped");
+            PHYS_TO_VM_PAGE(pa).expect("a page")
+        });
+        // The host's window over a cluster is the frames' own addresses.
+        assert_eq!(
+            second.phys_addr().as_usize(),
+            first.phys_addr().as_usize() + PAGE_SIZE
+        );
+        let pages = [first, second];
+        let clean = || pages.map(|p| p.flags() & PG_CLEAN != 0);
+        let device = |text: &[u8; 4]| {
+            for p in pages {
+                p.set_bits(PG_BUSY); // hal's condition for a view of it
+                let mut view = mapper().map_direct(p.phys_addr());
+                view.as_slice_mut()[..4].copy_from_slice(text);
+                drop(view);
+                p.clear_bits(PG_BUSY);
+            }
+        };
+        let msync = || {
+            let mut w = uobj.lock().write();
+            assert!(uobj.flush(&mut w, 0, len as Voff, PGO_CLEANIT | PGO_SYNCIO));
+        };
+        let file = || [0, PAGE_SIZE].map(|at| vp.contents()[at..at + 4].to_vec());
+        assert_eq!(clean(), [true, true]);
+
+        // A transfer out of memory changes nothing.
+        drop(uvm_vslock_device(map, va, len, PROT_READ, None).expect("held"));
+        assert_eq!(clean(), [true, true]);
+
+        let lock = uvm_vslock_device(map, va, len, rw, None).expect("held");
+        device(b"half");
+        msync(); // by another thread, before the transfer's end
+        assert_eq!(file(), [b"half", b"half"]);
+        assert_eq!(clean(), [false, false]);
+        device(b"full");
+        drop(lock);
+        msync();
+        assert_eq!(
+            file(),
+            [b"full", b"full"],
+            "what came after the first msync"
+        );
+        assert_eq!(clean(), [true, true]);
+
+        uvmspace_free(vm);
+        assert_eq!(uobj.refs(), 1);
+        uobj.detach();
+        kernel_unlock();
     }
 
     #[test]

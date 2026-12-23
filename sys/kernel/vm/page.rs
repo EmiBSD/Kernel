@@ -260,6 +260,9 @@ pub const PG_RDONLY: u32 = 0x0000_0080;
 pub const PG_ZERO: u32 = 0x0000_0100;
 /// VmPage is in device space, lay off.
 pub const PG_DEV: u32 = 0x0000_0200;
+/// A transfer may write to the page, or has since the page's last writeback began: that
+/// writeback leaves it dirty ([`VmPage::pin`]). Not in the C.
+pub const PG_DEVWRITE: u32 = 0x0000_0400;
 /// Mask of the object flags.
 pub const PG_MASK: u32 = 0x0000_ffff;
 
@@ -396,9 +399,35 @@ impl VmPage {
     /// to that. The owner's lock is held, so the page is not being freed now. It says nothing
     /// of the mappings, as a wiring does (that is `wire_count`); the page daemon, when it comes
     /// (`uvm_pdaemon.c`), has to pass a page that [`VmPage::is_held`].
-    pub(super) fn pin(&self) {
+    ///
+    /// With `writes`, the transfer writes to the page behind the back of the pmaps, which see
+    /// no modification (docs/OPENBSD_BUGS.md row 1057): the page is dirty from now on, and no
+    /// writeback makes it clean ([`VmPage::writeback_ends`]) but one that began after the
+    /// transfer's end.
+    pub(super) fn pin(&self, writes: bool) {
         let was = self.pins.fetch_add(1, Mem::Relaxed);
         kassert!(was < PIN_FREED - 1);
+        if writes {
+            self.set_bits(PG_DEVWRITE);
+            self.clear_bits(PG_CLEAN);
+        }
+    }
+
+    /// The page's contents are about to be written back: under the owner's lock, once the
+    /// page is `PG_BUSY`. What transfers that have ended wrote is in it.
+    pub(super) fn writeback_begins(&self) {
+        // The load pairs with the end of the last transfer (`uvm_page_unpin`).
+        if self.flags() & PG_DEVWRITE != 0 && self.pins.load(Mem::Acquire) == 0 {
+            self.clear_bits(PG_DEVWRITE);
+        }
+    }
+
+    /// The contents have been written back: the page is clean, unless a transfer may have
+    /// written to it since [`VmPage::writeback_begins`]. Under the owner's lock.
+    pub(super) fn writeback_ends(&self) {
+        if self.flags() & PG_DEVWRITE == 0 {
+            self.set_bits(PG_CLEAN);
+        }
     }
 
     /// Whether the page is wired, or a transfer uses it: nobody takes it from its owner's
@@ -1448,7 +1477,8 @@ pub fn uvm_pageclean(pg: &VmPage, owner: Owner<'_>) {
             | PG_BUSY
             | PG_RELEASED
             | PG_CLEAN
-            | PG_CLEANCHK,
+            | PG_CLEANCHK
+            | PG_DEVWRITE,
     );
 
     // DEBUG: the 0xdeadbeef poisoning of uobject/offset/uanon is not compiled in.
@@ -2104,19 +2134,56 @@ mod tests {
         };
         let pg = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
         // Pinned and let go before it is freed: nothing happens to it.
-        pg.pin();
+        pg.pin(false);
         assert!(pg.is_held());
         uvm_page_unpin(pg);
         assert!(!pg.is_held() && !next_is(pg));
         // Freed under two transfers: it goes with the second.
-        pg.pin();
-        pg.pin();
+        pg.pin(false);
+        pg.pin(false);
         uvm_pagefree(pg, Owner::None);
         assert!(!next_is(pg));
         uvm_page_unpin(pg);
         assert!(pg.is_held() && !next_is(pg));
         uvm_page_unpin(pg);
         assert!(!pg.is_held() && next_is(pg));
+    }
+
+    #[test]
+    fn a_page_a_transfer_writes_to_is_not_clean_after_an_earlier_writeback() {
+        // What happens to a clean page: the transfers' pins and ends around the beginning and
+        // the end of a writeback, and whether the page is clean then.
+        const TABLE: [(&str, bool); 8] = [
+            ("be", true),
+            ("wbe", false),   // under way all the time
+            ("wbue", false),  // ended during the writeback
+            ("bwue", false),  // begun and ended during it
+            ("wube", true),   // over before it began
+            ("rbue", true),   // the device only reads
+            ("wrube", false), // one of the two is left: the page may be written to
+            ("wbuebe", true), // the next writeback takes everything
+        ];
+        let _g = setup();
+        for (steps, clean) in TABLE {
+            let pg = uvm_pagealloc(Owner::None, 0, 0).expect("a page");
+            assert_ne!(pg.flags() & PG_CLEAN, 0);
+            for step in steps.chars() {
+                match step {
+                    'w' => pg.pin(true),
+                    'r' => pg.pin(false),
+                    'u' => uvm_page_unpin(pg),
+                    'b' => pg.writeback_begins(),
+                    _ => pg.writeback_ends(),
+                }
+                assert!(step != 'w' || pg.flags() & PG_CLEAN == 0);
+            }
+            assert_eq!(pg.flags() & PG_CLEAN != 0, clean, "{steps}");
+            while pg.is_held() {
+                uvm_page_unpin(pg);
+            }
+            uvm_pagefree(pg, Owner::None);
+            assert_eq!(pg.flags() & PG_DEVWRITE, 0, "{steps}: a free page");
+        }
     }
 
     #[test]

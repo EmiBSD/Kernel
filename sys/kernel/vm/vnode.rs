@@ -113,6 +113,9 @@
 //!   is not a disk.
 //! - `uvm_vnp_sync(NULL)` is `uvm_vnp_sync(None)`, a mount named by its identity
 //!   ([`VnodeOps::mount_id`]); `uvm_vnp_uncache` returns `bool`.
+//! - A page that a raw transfer may have written to while it was on its way to the file stays
+//!   dirty (`VmPage::writeback_begins`, `VmPage::writeback_ends`); the C takes it for clean
+//!   (docs/OPENBSD_BUGS.md row 1057).
 //! - `UVM_PAGE_OWN` is not configured; the `DEBUG` printfs are compiled out as in C.
 //! - `uvn_io` lets go of the net lock only when `NET_LOCK()` took it (a detached holding,
 //!   `hal::sync::netlock::held_detached`): one held through a witness cannot be released behind its
@@ -851,6 +854,7 @@ pub fn uvn_flush(
             // ReTry:
             pp.set_bits(PG_BUSY);
             // UVM_PAGE_OWN(pp, "uvn_flush"): not configured.
+            pp.writeback_begins();
             hal::vm::pmap::page_protect(&pp.mdpage, PROT_READ);
             npages = FLUSH_PPS as i32;
 
@@ -912,7 +916,8 @@ pub fn uvn_flush(
 
                 ptmp.clear_bits(PG_WANTED | PG_BUSY);
                 // UVM_PAGE_OWN(ptmp, NULL): not configured.
-                ptmp.set_bits(PG_CLEAN | PG_CLEANCHK);
+                ptmp.set_bits(PG_CLEANCHK);
+                ptmp.writeback_ends();
                 if flags & PGO_FREE == 0 {
                     let _ = hal::vm::pmap::clear_modify(&ptmp.mdpage);
                 }
