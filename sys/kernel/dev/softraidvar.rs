@@ -612,13 +612,13 @@ pub struct Workunit {
     /// The done queue's link (the C's `swu_task` pending on `sd_taskq`).
     done: IdxLink,
     /// What the C allocates past the unit (`sd_wu_size`: crypto's `struct sr_crypto_wu`),
-    /// from [`SrDiscipline::wu_ext`].
+    /// given by the discipline's `alloc_resources`.
     pub ext: Option<Box<dyn Any + Send>>,
 }
 
 impl Workunit {
-    /// A zeroed unit (`malloc(sd_wu_size, M_ZERO)`) with its extension.
-    pub fn new(ext: Option<Box<dyn Any + Send>>) -> Self {
+    /// A zeroed unit (`malloc(sd_wu_size, M_ZERO)`), without an extension.
+    pub fn new() -> Self {
         Self {
             xs: WuXs::None,
             state: SR_WU_FREE,
@@ -635,7 +635,7 @@ impl Workunit {
             on: WuQueue::None,
             link: IdxLink::new(),
             done: IdxLink::new(),
-            ext,
+            ext: None,
         }
     }
 
@@ -647,6 +647,12 @@ impl Workunit {
     /// Whether the unit waits on the done queue for its callback.
     pub fn is_done_queued(&self) -> bool {
         self.done.is_linked()
+    }
+}
+
+impl Default for Workunit {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1144,7 +1150,7 @@ impl Chunk {
     }
 
     /// The I/O path's half of the chunk.
-    pub fn io(&self) -> IoChunk {
+    pub(crate) fn io(&self) -> IoChunk {
         let i = self.meta.scmi();
         IoChunk {
             vn: self.vn,
@@ -1766,12 +1772,6 @@ pub trait SrDiscipline: Send + Sync {
         softraid::sr_raid_request_sense(sd, wu)
     }
 
-    /// `sd_wu_size`'s extension of each unit (crypto's `struct sr_crypto_wu`; `None`: a bare
-    /// `struct sr_workunit`).
-    fn wu_ext(&self) -> Option<Box<dyn Any + Send>> {
-        None
-    }
-
     /// The key disk `sr_ioctl_vol` and `sr_ioctl_disk` report (`#ifdef CRYPTO`,
     /// softraid.c:2600-2606, :2658-2666).
     fn key_disk(&self) -> Option<KeyDisk> {
@@ -2038,7 +2038,7 @@ mod tests {
         crate::testutil::install();
         let mut st = SdState::new();
         st.wu = Slots::of(
-            MArray::new(2, hal::mem::malloc::M_WAITOK, 3, |_| Workunit::new(None)).expect("memory"),
+            MArray::new(2, hal::mem::malloc::M_WAITOK, 3, |_| Workunit::new()).expect("memory"),
         );
         st.wu_enqueue(WuId(1), WuQueue::Free);
         st.wu_enqueue(WuId(0), WuQueue::Free);
@@ -2066,7 +2066,7 @@ mod tests {
         crate::testutil::install();
         let mut st = SdState::new();
         st.wu = Slots::of(
-            MArray::new(2, hal::mem::malloc::M_WAITOK, 1, |_| Workunit::new(None)).expect("memory"),
+            MArray::new(2, hal::mem::malloc::M_WAITOK, 1, |_| Workunit::new()).expect("memory"),
         );
         st.wu_enqueue(WuId(0), WuQueue::Def);
         st.wu_enqueue(WuId(0), WuQueue::Pend);

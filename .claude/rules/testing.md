@@ -113,8 +113,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.6b1) the kernel's `tdb_test_reset` (`kernel::netinet::ip_ipsp`: the SA tables' and the
    identities' records unlinked and forgotten, not freed, the counts zeroed and the key events'
    log emptied), called by `testipsec::setup`, which every IPsec test uses and which holds the
-   tests' turn; a test that also takes a pf tag takes pf's turn after it
-   (`pf_tag_test_setup`);
+   tests' turn, and (N8.6d) by `bsd`'s `pfkey_diff` under `testutil::MEMORY`; a test that also
+   takes a pf tag takes pf's turn after it (`pf_tag_test_setup`);
    (N8.6b2) the kernel's `spd_test_reset` (`kernel::netinet::ip_spd`: the acquires unlinked, the
    policies' trees and the acquires forgotten, not freed, `ipsec_in_use` zeroed), called by
    `testipsec::setup` before `tdb_test_reset`; ip_spd's tests take the timeouts' lock
@@ -132,8 +132,14 @@ Four tiers. Every change lands with the tier it belongs to.
    (N8.2) the kernel's `crypto_test_reset` (`kernel::crypto::crypto`: the drivers' table and
    the software driver's sessions forgotten, never freed, the `cryptop` pool made once for the
    process), called under `kernel::testutil::crypto_serial` by the kernel's crypto tests and by
-   `bsd`'s `ip_esp`, `pfkeyv2` and `softraid_crypto` tests, which then hold the kernel lock
-   around `swcr_init` and the transforms, as their real callers do;
+   `bsd`'s `ip_esp` and `pfkeyv2` tests, which then hold the kernel lock around `swcr_init` and
+   the transforms, as their real callers do (since N8.3 softraid's tests are the kernel's);
+   (N8.5j) the kernel's `pfsync_test_reset` (`kernel::net::if_pfsync`: `PFSYNCIF`'s record, the
+   running interface, forgotten, never freed), called by if_pfsync's test `setup` (which
+   if_pfsync_input's tests use) and when that fixture is dropped, under the clock's, the
+   wheel's and the network fixture's locks, taken in that order; a test that needs SAs too
+   calls `testipsec::clock()` before them (it takes the clock's lock to set the time, once)
+   and `testipsec::setup()` after them;
    (N8.5e) pf's default rule (`kernel::net::pf::rule::PF_DEFAULT_RULE`, set once) is an item
    of those pools and stays the process's: `pf_default_rule_init` makes it at its first call
    and only writes the default timeouts back at a later one, so a test that changes a timeout

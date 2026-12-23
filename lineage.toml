@@ -4047,7 +4047,7 @@ notes = "M16a: the whole header: struct ata_bio (AtaBio: Cells; lp the in-core l
 rust = "sys/bsd/dev/cfdrivers.rs"
 lz = ["sys/dev/ic/pluart.rs", "sys/dev/fdt/pluart_fdt.rs"]
 status = "redesigned"
-notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9)"
+notes = "N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
 
 [[module]]
 rust = "sys/bsd/dev/cons.rs"
@@ -7232,16 +7232,11 @@ status = "redesigned"
 notes = "N7.13 (the flip): the generator, /dev/random and getentropy are the kernel's (sys/kernel/dev/rnd.rs), the boot seed, __guard_local and the text sample hal::mem::randomdata's; this file keeps the generator's functions re-exported for bsd's callers (N9), cdevsw[45]'s entry points over the kernel's with BsdProcGlue and TtyUio (N8) and getentropy's row function (N9); 0 unsafe, forbid"
 
 [[module]]
-rust = "sys/bsd/dev/softraid.rs"
-lz = ["sys/dev/softraid.rs"]
-status = "redesigned"
-notes = "N7.7f part D: the glue over the kernel's softraid(4) (kernel::dev::softraid): the stub name SOFTRAID_CD, SOFTRAID (the Typed<SoftraidDriver<BsdProcGlue>> cfdata[] names), and the factory BsdSrDisciplines (SrLegacyDisciplines, bridges.toml) of CRYPTO and RAID 1C that softraid_init registers before config_rootfound(\"softraid\"); no logic of its own; forbid; docs/SCAFFOLDING.md (N8, N9)"
-
-[[module]]
-rust = "sys/bsd/dev/softraid_crypto.rs"
+rust = "sys/kernel/dev/softraid_crypto.rs"
+crate = "kernel"
 lz = ["sys/dev/softraid_crypto.rs"]
 status = "redesigned"
-notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts); N8.2: 1 -> 0, the work unit owns crypto(9)'s request (PoolBox<Cryptop>, cr_crp) and lends it the buffer and the key per call (CrpData), so descs_put is gone"
+notes = "N7.7f part D: CRYPTO an implementer of the kernel's SrDiscipline (Crypto, made by bsd's factory, softraid.rs): its state an Rwlocked CryptoState (keys, mask key, key disk, the I/O half) wiped on drop, the session ids and algorithm atomics, the crypto item found by type in SdMeta.opt, each work unit's CryptoWu (buffer, descriptors, key copy) its extension; the key derivation, the cipher calls and the key disk's format unchanged (N8); 34 unsafe -> 1 (descs_put's Vec::from_raw_parts); N8.2: 1 -> 0, the work unit owns crypto(9)'s request (PoolBox<Cryptop>, cr_crp) and lends it the buffer and the key per call (CrpData), so descs_put is gone; N8.3: moved into the kernel, generic over the process glue (Crypto<G>), made by sr_discipline_init by name (bsd's factory and its bridge gone)"
 [[module.fn]]
 lz = "sys/dev/softraid_crypto.rs::SrCryptoWuReq"
 native = ["CryptoWu"]
@@ -7333,10 +7328,11 @@ kind = "dropped"
 reason = "struct sr_crypto_kdfpair is sysdefs's SrCryptoKdfpair, an AbiPod copied in whole through as_bytes_mut"
 
 [[module]]
-rust = "sys/bsd/dev/softraid_raid1c.rs"
+rust = "sys/kernel/dev/softraid_raid1c.rs"
+crate = "kernel"
 lz = ["sys/dev/softraid_raid1c.rs"]
 status = "redesigned"
-notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid; N7 close (C1): the file is the device switch's shim and goes with CRYPTO at N8 (ROADMAP N8's scope cell)"
+notes = "N7.7f part D: RAID 1C an implementer of the kernel's SrDiscipline (Raid1c: the read counter an atomic, CRYPTO's SrCrypto), RAID 1's chunk and volume states and completion the kernel's (softraid_raid1), the keys and ioctls CRYPTO's; 7 unsafe -> 0, forbid; N8.3: moved into the kernel, generic over the process glue (Raid1c<G>), made by sr_discipline_init by name"
 [[module.fn]]
 lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_ioctl"
 native = ["Raid1c::ioctl_handler"]
@@ -7355,7 +7351,7 @@ native = ["Raid1c::meta_opt_handler"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/softraid_raid1c.rs::sr_raid1c_done"
-native = ["Raid1c::scsi_done", "sys/bsd/dev/softraid_crypto.rs::sr_crypto_done"]
+native = ["Raid1c::scsi_done", "sys/kernel/dev/softraid_crypto.rs::sr_crypto_done"]
 kind = "merged"
 
 [[module]]
@@ -12761,7 +12757,7 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs", "sys/kernel/netinet/ip_ipsp.rs"]
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2.rs"
@@ -12935,6 +12931,83 @@ lz = "sys/net/pfkeyv2.rs::keyunlock"
 native = []
 kind = "dropped"
 reason = "the drop of the guard Pkpcb::keylock returns (LockedPcb)"
+
+[[module]]
+rust = "sys/kernel/net/pfkeyv2_sa.rs"
+crate = "kernel"
+lz = ["sys/net/pfkeyv2.rs"]
+status = "redesigned"
+notes = "N8.6d run B: PF_KEY's messages about SAs beside bsd's running copy, unwired until N8.7: SADB_GETSPI, UPDATE, ADD, DELETE, GET, FLUSH, DUMP and X_GRPSPIS as functions of the parsed request, its routing domain and the Reply, under one closure's exclusive net lock; ADD and a larval SA's UPDATE share new_sa, and the flow that the C masks in the message goes back in the answer's own buffer; pfkeyv2_get is one export list run twice (its size, its bytes) for GET, DUMP and the SA walker of the sysctl, whose pfkeyv2_sysctl is run C's; pfkeyv2_expire, which ip_ipsp's KeyEvents calls once run C implements it; FLUSH of every type (the policies first, run C) is a visible unported! arm"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::SADB_X_GETSPROTO"
+native = ["sadb_x_getsproto"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_dosend"
+native = ["pfkeyv2_getspi", "pfkeyv2_update", "pfkeyv2_add", "pfkeyv2_delete", "pfkeyv2_get_sa", "pfkeyv2_flush", "pfkeyv2_dump", "pfkeyv2_grpspis"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::pfkeyv2_newsa"
+native = ["new_sa"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::flow_all_or_none"
+native = ["check_sa_request"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::Pfkeyv2SysctlWalk"
+native = ["SysctlWalk"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::sysctl_copyout"
+native = ["SysctlWalk::copyout"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_HARD"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_SOFT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_CURRENT"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_LIFETIME_LASTUSE"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::LifetimeSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_SRC"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_IDENTITY_DST"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::IdentSlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_ENCRYPTION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::PFKEYV2_AUTHENTICATION_KEY"
+native = ["sys/kernel/net/pfkeyv2_parsemessage.rs::KeySlot"]
+kind = "merged"
 
 [[module]]
 rust = "sys/bsd/net/pfkeyv2_convert.rs"
@@ -13140,7 +13213,7 @@ rust = "sys/kernel/netinet/ip_ipsp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "redesigned"
-notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output"
+notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync"
 
 [[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
@@ -16243,6 +16316,70 @@ lz = "sys/net/if_media.rs::IFMEDIA_MTX"
 native = []
 kind = "dropped"
 reason = "each struct ifmedia's own IPL_NET mutex (kernel::net::if_media, IfmRt's list): the C's one global ifmedia_mtx keeps per-media lists at the same level and no other path takes it"
+
+[[module]]
+rust = "sys/kernel/net/if_pfsync.rs"
+crate = "kernel"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.5j run A: pfsync(4)'s interface and the bulk update it asks for, written into the kernel, unwired until N8.7 (bsd's copy runs the image; its pfsyncattach, its inetsw row and its pf's hooks are this module's callers then): Pfsync, the softc, is the interface's NetDriver; the net lock's members in a net cell, req_lock's in their lock; PFSYNCIF a counted record; the slices with the queue of IPsec SAs, each held by a parked reference and the writer's copy of its address under tdb_mtx (TdbSync), so an SA's delete never sleeps; OPENBSD_BUGS 740-744 fixed, 748 kept"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSoftc"
+native = ["Pfsync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNCIF"
+native = ["PFSYNCIF", "PfsyncEntry"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PFSYNCCOUNTERS"
+native = ["PFSYNC_COUNTERS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice"
+native = ["PfsyncSlice", "SliceM", "TdbSync"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncSlice::of_arg"
+native = ["pfsync_slice_arg"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_tdb_enter"
+native = ["pfsync_slice_drop", "pfsync_slice_write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_tdb_leave"
+native = ["pfsync_slice_drop", "pfsync_slice_write"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/net/if_pfsync_input.rs"
+crate = "kernel"
+lz = ["sys/net/if_pfsync.rs"]
+status = "redesigned"
+notes = "N8.5j run A: what pfsync(4) receives, written into the kernel, unwired until N8.7: the datagram's checks and the loop over its subheaders, each judged by a pure function (pfsync_subh, Subh), the messages handed over as Msgs (whole, counted, copied out one by one); pfsync_acts[] with BUS and TDB, the actions on pf's states in run B; OPENBSD_BUGS 745-747 fixed"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::PfsyncInFn"
+native = ["PfsyncAct"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_in_skip"
+native = ["Subh"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_pfsync.rs::pfsync_input"
+native = ["pfsync_input", "pfsync_input_header", "pfsync_input_msgs", "pfsync_subh"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/net/art.rs"
@@ -38076,19 +38213,19 @@ native = ["sys/kernel/dev/softraid_raid6.rs::Raid6"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCryptoWu"
-native = ["sys/bsd/dev/softraid_crypto.rs::CryptoWu"]
+native = ["sys/kernel/dev/softraid_crypto.rs::CryptoWu"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SR_CRYPTO_DMABUF_SIZE"
-native = ["sys/bsd/dev/softraid_crypto.rs::SR_CRYPTO_DMABUF_SIZE"]
+native = ["sys/kernel/dev/softraid_crypto.rs::SR_CRYPTO_DMABUF_SIZE"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCrypto"
-native = ["sys/bsd/dev/softraid_crypto.rs::SrCrypto"]
+native = ["sys/kernel/dev/softraid_crypto.rs::SrCrypto"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrCrypto::scr_meta"
-native = ["sys/bsd/dev/softraid_crypto.rs::scr_meta"]
+native = ["sys/kernel/dev/softraid_crypto.rs::scr_meta"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrConcat"
@@ -38096,7 +38233,7 @@ native = ["sys/kernel/dev/softraid_concat.rs::Concat"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrRaid1c"
-native = ["sys/bsd/dev/softraid_raid1c.rs::Raid1c"]
+native = ["sys/kernel/dev/softraid_raid1c.rs::Raid1c"]
 kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SdDisSpecific"
@@ -38231,7 +38368,7 @@ reason = "the discipline's own state is its implementer of SrDiscipline (Discipl
 lz = "sys/dev/softraidvar.rs::SrDiscipline::sd_wu_size"
 native = []
 kind = "dropped"
-reason = "a unit's extension is a Box the discipline makes (SrDiscipline::wu_ext); no unit size"
+reason = "a unit's extension is a Box the discipline makes and sets (its alloc_resources); no unit size"
 [[module.fn]]
 lz = "sys/dev/softraidvar.rs::SrDiscipline::set_wu_type"
 native = ["SrDiscipline"]
@@ -38362,7 +38499,11 @@ rust = "sys/kernel/dev/softraid.rs"
 crate = "kernel"
 lz = ["sys/dev/softraid.rs"]
 status = "redesigned"
-notes = "N7.7f part B, B1: softraid's I/O engine, 0 unsafe: ccbs and units alloc/free/get/put over SdState's arrays and index queues, each ccb owning a bufpl header token started with Iodone::Shared (the discipline's handle, the ccb's index) and v_numoutput in one CACHE section, the done queue drained by one discipline task, sr_schedule_wu/sr_raid_startwu (16 tokens a section, the REQUEUE double link fixed), sr_raid_recreate_wu before the failed unit leaves the pending queue, the emulated SCSI commands over IoGeom, sr_raid_sync, sr_set_chunk_state/vol_state, sr_validate_io (negative or overflowing LBAs refused); B2: the metadata (SdMeta under its rwlock: probe, attach, read, save with its restart, the native probe/attach/read/write, sr_rw over a bufpl header and biowait, the optional items, validate with the old versions' fix-ups, checksum and uuid) read and written only through softraidvar's bounded views, smd_read/smd_write as closures, sd_meta_type gone; a bad optional item refused with the C's line, not its panic (F2); B3: the SCSI front (SrAdapter for sr_switch, SrIo the pool's source holding the volume, the pool a ReadMostly slot sr_discipline_free takes to break the cycle, sr_scsi_cmd with the transfer in its unit, sr_scsi_probe); nothing attaches it yet (bsd's softraid runs until part D); B5: the done task pops a unit and hands the discipline its completion with the state lock held (scsi_wu_done takes the guard, gives it up only to restart), sr_chunk_states and sr_validate_stripsize (a strip size 0 refused, LZ's fix) shared with the disciplines, the testsr fixtures (a volume over chunk doubles that record each started buffer) for their tests; B4a: the volume's life (sr_discipline_stop for the C's dying == -1 and sr_discipline_shutdown, sr_discipline_free giving back every handle its tasks, pool, target and list place hold, task_del then task_set(NULL), no systq barrier under sc_lock; sr_quiesce and sr_shutdown over SOFTRAID0 under sc_lock), the hot spares (a Vec behind hs_lock, sr_hotspare over sr_meta_save_chunks, sr_hotspare_rebuild in sc_lock then hs_lock order, a deleted volume left alone), sr_rebuild_init, the rebuild thread (thread::Start::Shared, the volume counted) and sr_rebuild (each step's transfers the units' own, set up and scheduled in two sections of the state lock, one more than the C's spl pairs per 64 KB step), the sensors (the refresh over the target table, not sc_dis_list, which sc_lock guards and the sensor task's lock cannot wait for); the C's divisions by zero and a stale vnode after a failed save fixed (docs/OPENBSD_BUGS.md 259-263); B4b: bio(4)'s commands (sr_bio_handler::<G> on the kernel's copy of the argument, each structure read and written back through pod, the status put at bio_status; the adapter's ioctl through the SrBioFn it stores, docs/SCAFFOLDING.md), inq/vol/disk/setstate, createraid split where the volume is listed (sr_ioctl_createraid, sr_createraid_attach), deleteraid (the boot volume refused through SR_BOOT, one Mutexed static for sr_bootuuid and sr_bootkey, U212), the discipline ioctl, installboot split at the DUID (sr_installboot: secsize 0 and a short boot item refused, LZ's, docs/OPENBSD_BUGS.md 265), the hot-plug registration a flag per volume walked through the target table (U213, 264); the I/O state's copy made by sr_io_init; B4c: the boot probe (the header kept by value, no fake discipline), the boot assembly split at the C's steps (sr_boot_scan, sr_boot_volumes, sr_boot_hotspares, sr_boot_createraid) over Vecs of values taken in the C's list order, a chunk id past the device array ignored (LZ's, 266), the boot key copied and wiped, sr_map_root's search sr_root_duid (a short boot item passed over, 267), sr_match/sr_attach/sr_detach (the scsibus a ReadMostly slot the detach empties, the disks' hooks set by the attach, bio's registration kept as the C, 268); the Driver and its row are part D's; review: an optional item no discipline takes refuses the volume with the C's line (F2, 253); sr_meta_native_attach over sr_meta_native_attach_with (a closure as smd_read, as sr_meta_read_with), mixed versions passing over a missing chunk and marking an unread one offline (254); a rebuild retires the failed chunk's vnode into SdMeta::retired (sr_chunk_set_vn), closed by sr_chunks_unwind (262); sd_reb_abort cleared after the save as the C (an atomic of the volume), the target table walked eight volumes a hold (sr_targets_each, replacing sr_next_target's hold per volume)"
+notes = "N7.7f part B, B1: softraid's I/O engine, 0 unsafe: ccbs and units alloc/free/get/put over SdState's arrays and index queues, each ccb owning a bufpl header token started with Iodone::Shared (the discipline's handle, the ccb's index) and v_numoutput in one CACHE section, the done queue drained by one discipline task, sr_schedule_wu/sr_raid_startwu (16 tokens a section, the REQUEUE double link fixed), sr_raid_recreate_wu before the failed unit leaves the pending queue, the emulated SCSI commands over IoGeom, sr_raid_sync, sr_set_chunk_state/vol_state, sr_validate_io (negative or overflowing LBAs refused); B2: the metadata (SdMeta under its rwlock: probe, attach, read, save with its restart, the native probe/attach/read/write, sr_rw over a bufpl header and biowait, the optional items, validate with the old versions' fix-ups, checksum and uuid) read and written only through softraidvar's bounded views, smd_read/smd_write as closures, sd_meta_type gone; a bad optional item refused with the C's line, not its panic (F2); B3: the SCSI front (SrAdapter for sr_switch, SrIo the pool's source holding the volume, the pool a ReadMostly slot sr_discipline_free takes to break the cycle, sr_scsi_cmd with the transfer in its unit, sr_scsi_probe); nothing attaches it yet (bsd's softraid runs until part D); B5: the done task pops a unit and hands the discipline its completion with the state lock held (scsi_wu_done takes the guard, gives it up only to restart), sr_chunk_states and sr_validate_stripsize (a strip size 0 refused, LZ's fix) shared with the disciplines, the testsr fixtures (a volume over chunk doubles that record each started buffer) for their tests; B4a: the volume's life (sr_discipline_stop for the C's dying == -1 and sr_discipline_shutdown, sr_discipline_free giving back every handle its tasks, pool, target and list place hold, task_del then task_set(NULL), no systq barrier under sc_lock; sr_quiesce and sr_shutdown over SOFTRAID0 under sc_lock), the hot spares (a Vec behind hs_lock, sr_hotspare over sr_meta_save_chunks, sr_hotspare_rebuild in sc_lock then hs_lock order, a deleted volume left alone), sr_rebuild_init, the rebuild thread (thread::Start::Shared, the volume counted) and sr_rebuild (each step's transfers the units' own, set up and scheduled in two sections of the state lock, one more than the C's spl pairs per 64 KB step), the sensors (the refresh over the target table, not sc_dis_list, which sc_lock guards and the sensor task's lock cannot wait for); the C's divisions by zero and a stale vnode after a failed save fixed (docs/OPENBSD_BUGS.md 259-263); B4b: bio(4)'s commands (sr_bio_handler::<G> on the kernel's copy of the argument, each structure read and written back through pod, the status put at bio_status; the adapter's ioctl through the SrBioFn it stores, docs/SCAFFOLDING.md), inq/vol/disk/setstate, createraid split where the volume is listed (sr_ioctl_createraid, sr_createraid_attach), deleteraid (the boot volume refused through SR_BOOT, one Mutexed static for sr_bootuuid and sr_bootkey, U212), the discipline ioctl, installboot split at the DUID (sr_installboot: secsize 0 and a short boot item refused, LZ's, docs/OPENBSD_BUGS.md 265), the hot-plug registration a flag per volume walked through the target table (U213, 264); the I/O state's copy made by sr_io_init; B4c: the boot probe (the header kept by value, no fake discipline), the boot assembly split at the C's steps (sr_boot_scan, sr_boot_volumes, sr_boot_hotspares, sr_boot_createraid) over Vecs of values taken in the C's list order, a chunk id past the device array ignored (LZ's, 266), the boot key copied and wiped, sr_map_root's search sr_root_duid (a short boot item passed over, 267), sr_match/sr_attach/sr_detach (the scsibus a ReadMostly slot the detach empties, the disks' hooks set by the attach, bio's registration kept as the C, 268); the Driver and its row are part D's; review: an optional item no discipline takes refuses the volume with the C's line (F2, 253); sr_meta_native_attach over sr_meta_native_attach_with (a closure as smd_read, as sr_meta_read_with), mixed versions passing over a missing chunk and marking an unread one offline (254); a rebuild retires the failed chunk's vnode into SdMeta::retired (sr_chunk_set_vn), closed by sr_chunks_unwind (262); sd_reb_abort cleared after the save as the C (an atomic of the volume), the target table walked eight volumes a hold (sr_targets_each, replacing sr_next_target's hold per volume); N8.3: CRYPTO and RAID 1C beside it, sr_discipline_init::<G> makes them by name (the SrLegacyDisciplines bridge gone), SrDiscipline::wu_ext gone (never overridden), the items pub for bsd's two disciplines pub(crate) again; bsd's shim (SOFTRAID_CD, SOFTRAID) in cfdrivers.rs"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::SOFTRAID_CD"
+native = ["sys/bsd/dev/cfdrivers.rs::SOFTRAID_CD"]
+kind = "moved"
 [[module.fn]]
 lz = "sys/dev/softraid.rs::sr_discipline_shutdown"
 native = ["sr_discipline_stop", "sr_discipline_shutdown"]
