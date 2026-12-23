@@ -12704,7 +12704,7 @@ adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/
 rust = "sys/bsd/net/pf.rs"
 lz = ["sys/net/pf.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
+adapted_by = ["sys/lib/crypto/hash/sha2.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/sched/mod.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_usrreq.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/ip_divert.rs", "sys/kernel/netinet6/ip6_divert.rs", "sys/kernel/net/pf/export.rs", "sys/kernel/net/pf/pfvar_priv.rs", "sys/kernel/net/pf/tag.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_if.rs"
@@ -12716,7 +12716,7 @@ adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/n
 rust = "sys/bsd/net/pf_ioctl.rs"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/kernel/net/pf/ioctl_rule.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs"]
+adapted_by = ["sys/kernel/net/pf/ioctl_limit.rs", "sys/kernel/net/pf/ioctl_rule.rs", "sys/kernel/net/pf/pf_ioctl.rs", "sys/lib/crypto/hash/md5.rs", "sys/hal/vm/param.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/bsd/sys/timeout.rs", "sys/kernel/net/pf/tag.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_lb.rs"
@@ -12758,7 +12758,7 @@ notes = "N6.7b1 (the user's option A, 2026-11-24): pf's tables on the kernel's r
 rust = "sys/bsd/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs", "sys/kernel/netinet/ip_ipsp.rs"]
+adapted_by = ["sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/kernel/proc/cred.rs", "sys/hal/cpu/thread.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/netinet/ip_var.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfkeyv2.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/bsd/net/pfkeyv2_convert.rs", "sys/kernel/net/pfkeyv2.rs", "sys/kernel/netinet/ip_ipsp.rs", "sys/kernel/net/pf/tag.rs"]
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2.rs"
@@ -13116,7 +13116,7 @@ reason = "LZ's unsafe unaligned read of a header from the message is hal::mem::p
 rust = "sys/bsd/net/pfvar.rs"
 lz = ["sys/net/pfvar.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfvar.rs"]
+adapted_by = ["sys/bsd/sys/tree.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/net/pfvar.rs", "sys/kernel/net/pf/tag.rs"]
 notes = "N6.7b1: pfrke_node went with pf's tables' move onto the kernel's radix tree (PfrRadix); pfrkt_ip4/pfrkt_ip6 are Rwlocked<PfrRadix> (RefCell in the first cut, B1), the trees themselves"
 
 [[module]]
@@ -13412,7 +13412,7 @@ kind = "renamed"
 rust = "sys/bsd/netinet/ip_ipsp.rs"
 lz = ["sys/netinet/ip_ipsp.rs"]
 status = "adapted"
-adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs", "sys/kernel/crypto/xform.rs"]
+adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/radix.rs", "sys/lib/sysdefs/netinet/ip_ipsp.rs", "sys/kernel/crypto/xform.rs", "sys/kernel/net/pf/tag.rs"]
 notes = "N6.7b1: ipo_nodes went with the SPD's move onto the kernel's radix tree; ipo_addr_key and ipo_mask_key give the key's and the mask's bytes (copied into the tree) instead of pointers the tree kept"
 
 [[module]]
@@ -17711,7 +17711,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/net/pfvar.rs::PfTagname"
-native = ["sys/kernel/net/pf/tag.rs::PfTagname", "sys/bsd/net/pfvar.rs::PfTagname"]
+native = ["sys/kernel/net/pf/tag.rs::PfTagname"]
 kind = "moved"
 
 [[module.fn]]
@@ -17961,21 +17961,21 @@ rust = "sys/kernel/net/pf/tag.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C"
+notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C; since N8.7 bsd's pf, IPsec and PF_KEY use these tables too, their own gone"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tagname2tag"
-native = ["PfTagTable::tagname2tag", "sys/bsd/net/pf_ioctl.rs::tagname2tag"]
+native = ["PfTagTable::tagname2tag"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tag2tagname"
-native = ["PfTagTable::tag2tagname", "sys/bsd/net/pf_ioctl.rs::tag2tagname"]
+native = ["PfTagTable::tag2tagname"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tag_unref"
-native = ["PfTagTable::tag_unref", "sys/bsd/net/pf_ioctl.rs::tag_unref"]
+native = ["PfTagTable::tag_unref"]
 kind = "renamed"
 
 [[module]]

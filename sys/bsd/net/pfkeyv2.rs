@@ -4845,8 +4845,6 @@ mod tests {
 
         use super::*;
         use crate::kern::proc_glue::BsdProcGlue as G;
-        use crate::net::pf_ioctl::{PF_TAG_PL, PF_TAGS};
-        use crate::net::pfvar::{PfTagname, pf_pool_init};
         use crate::netinet::ip_ipsp::{tdb_delete, tdb_walk};
         use crate::netinet::ip_spd::ipsp_acquire_sa;
 
@@ -4987,13 +4985,10 @@ mod tests {
         }
 
         /// The fixture with what the kernel's side and an SA's tag ask for: the kernel's pool
-        /// of SAs and both sides' tables of `pf`'s tags.
+        /// of SAs and `pf`'s table of tags, one for both sides.
         fn both() -> Guards {
             let g = setup();
-            PF_TAGS.init();
-            pf_pool_init::<PfTagname>(&PF_TAG_PL, IPL_SOFTNET, 0, "pftag");
-            ktag::pf_tag_init().expect("the kernel's tags");
-            ktag::pf_tag_test_reset();
+            ktag::pf_tag_init().expect("pf's tags");
             // Made once for the process: a later call's EBUSY leaves the pool as it is.
             let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
             g

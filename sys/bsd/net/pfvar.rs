@@ -2794,18 +2794,6 @@ pub struct PfqOps {
     pub pfq_purge: fn(*mut c_void, &crate::sys::mbuf::MbufList),
 }
 
-/// `struct pf_tagname`: a tag or queue name and its number.
-pub struct PfTagname {
-    /// `entries`.
-    pub entries: TailqEntry<PfTagname>,
-    /// `name`.
-    pub name: [u8; PF_TAG_NAME_SIZE],
-    /// `tag`.
-    pub tag: Cell<u16>,
-    /// `ref`.
-    pub ref_: Cell<i32>,
-}
-
 /// `struct pf_divert`: the divert-to address of a diverted packet (an mbuf tag).
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]

@@ -179,7 +179,6 @@ use crate::kern::subr_prf::{Bitmask, panic};
 use crate::machine::db_machdep::PrFn;
 use crate::machine::intr::IPL_SOFTNET;
 use crate::net::if_var::Netstack;
-use crate::net::pf_ioctl::pf_tag_unref;
 use crate::net::pfkeyv2::{
     SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_SATYPE_UNSPEC, pfkeyv2_expire,
 };
@@ -2138,7 +2137,7 @@ pub fn tdb_free(tdbp: &Tdb) {
         tdbp.tdb_ids.set(None);
     }
 
-    pf_tag_unref(tdbp.tdb_tag.get());
+    kernel::net::pf::tag::pf_tag_unref(tdbp.tdb_tag.get());
 
     // counters_free: the counters are part of the TDB.
 

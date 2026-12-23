@@ -101,6 +101,9 @@
 //!   `true` where the C returns 1 (a bad range, an unknown action).
 //! - `pf_addr_copyout` is `unsafe`: it reads the kernel pointer a byte copy of a rule's
 //!   operand still holds (`pfi_dynaddr_copyout`, `pf_tbladdr_copyout`).
+//! - The tag and queue-id tables (`tagname2tag`, `tag2tagname`, `tag_unref` and their
+//!   wrappers) are the kernel crate's, `kernel::net::pf::tag`: one table for both copies of pf
+//!   and of IPsec until this one goes.
 //! - `pf_statelim_get`, `pf_sourcelim_get` and `pf_source_get` take the C's lookup function
 //!   (`RBT_FIND` or `RBT_NFIND`) as a `fn` pointer, as the C does.
 
@@ -126,7 +129,7 @@ use crate::kern::kern_task::{SYSTQMP, task_add};
 use crate::kern::kern_tc::{getnsecuptime, gettime, getuptime};
 use crate::kern::kern_timeout::{timeout_add_sec, timeout_del};
 use crate::kern::subr_pool::{pool_init, pool_sethardlimit};
-use crate::kern::subr_prf::log;
+use crate::kern::subr_prf::{log, panic};
 use crate::machine::copy::{AbiPod, copyin, copyout, copyout_obj};
 use crate::machine::intr::IPL_SOFTNET;
 use crate::net::fq_codel::{IFQ_FQCODEL_OPS, PFQ_FQCODEL_OPS};
@@ -166,7 +169,7 @@ use crate::sys::errno::Errno;
 use crate::sys::fcntl::FWRITE;
 use crate::sys::ioctl::{ioctl_arg, ioctl_ret};
 use crate::sys::malloc::{M_CANFAIL, M_PF, M_WAITOK, M_ZERO};
-use crate::sys::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, Pool};
+use crate::sys::pool::{PR_LIMITFAIL, PR_WAITOK};
 use crate::sys::proc::Proc;
 use crate::sys::queue::{ListHead, TailqEntry, TailqHead};
 use crate::sys::rwlock::{RW_INTR, RW_READ, Rwlock};
@@ -181,6 +184,7 @@ use crate::sys::time::sec_to_nsec;
 use crate::sys::tree::{RbEntry, RbtHead};
 use crate::sys::types::{Dev, SaFamily, minor};
 use hal::vm::param::atop;
+use kernel::net::pf::tag::{pf_qname2qid, pf_tag_init, pf_tag_unref, pf_tagname2tag};
 
 /// `NPF`: the count `config(8)` writes into `pf.h` for `pseudo-device pf`.
 pub const NPF: i32 = 1;
@@ -198,9 +202,6 @@ const PF_TSET_DEBUG: u32 = 0x02;
 const PF_TSET_HOSTID: u32 = 0x04;
 /// `PF_TSET_REASS`.
 const PF_TSET_REASS: u32 = 0x08;
-
-/// `TAGID_MAX`.
-const TAGID_MAX: u32 = 50000;
 
 /// `CACHELINESIZE` (`<sys/percpu.h>`, not ported): the alignment of the state pools.
 const CACHELINESIZE: u32 = 64;
@@ -230,14 +231,6 @@ impl PfTransSet {
     }
 }
 
-crate::queue_adapter!(
-    /// `TAILQ_HEAD(pf_tags, pf_tagname)`.
-    pub PfTags: PfTagname, entries => TailqEntry<PfTagname>
-);
-
-// SAFETY: a queue link, a byte array and `Cell`s of integers: all zero is a valid value.
-unsafe impl PfPoolItem for PfTagname {}
-
 /// One root queue's interface while `pf_create_queues` builds the disciplines (`struct
 /// pf_queue_if`).
 struct PfQueueIf {
@@ -263,9 +256,6 @@ pub type PfSourcelimRbOp =
 pub type PfSourceRbOp =
     fn(&'static RbtHead<PfSourceIocTree>, &PfSource) -> Option<&'static PfSource>;
 
-/// `pf_tag_pl`.
-pub static PF_TAG_PL: Pool = Pool::new();
-
 /// `pf_default_rule`: the rule a packet matches when no rule does, and the default timeouts.
 pub static PF_DEFAULT_RULE: PfRule = pf_default_rule_init();
 /// `pf_default_rule_new`: the default rule a transaction stages (its timeouts).
@@ -279,11 +269,6 @@ static PF_TRANS_SET: PfGlobal<PfTransSet> = PfGlobal(PfTransSet {
     reass: Cell::new(0),
     mask: Cell::new(0),
 });
-
-/// `pf_tags`: the tag names in use, sorted by tag.
-pub static PF_TAGS: PfGlobal<TailqHead<PfTags>> = PfGlobal(TailqHead::new());
-/// `pf_qids`: the queue names in use, sorted by id.
-pub static PF_QIDS: PfGlobal<TailqHead<PfTags>> = PfGlobal(TailqHead::new());
 
 /// `pf_lock`: protects the consistency of the pf data structures that do not have a lock of
 /// their own yet: the rules, the radix tables and the source nodes. Every caller takes it
@@ -381,7 +366,9 @@ pub fn pfattach(_num: i32) {
     pf_pool_init::<PfStateItem>(&PF_STATE_ITEM_PL, IPL_SOFTNET, 0, "pfstitem");
     pf_pool_init::<PfRuleItem>(&PF_RULE_ITEM_PL, IPL_SOFTNET, 0, "pfruleitem");
     pf_pool_init::<PfQueuespec>(&PF_QUEUE_PL, IPL_SOFTNET, 0, "pfqueue");
-    pf_pool_init::<PfTagname>(&PF_TAG_PL, IPL_SOFTNET, 0, "pftag");
+    if let Err(e) = pf_tag_init() {
+        panic(format_args!("pfattach: tag pool: {e:?}"));
+    }
     pf_pool_init::<PfPktdelay>(&PF_PKTDELAY_PL, IPL_SOFTNET, 0, "pfpktdelay");
     pool_init(
         &PF_ANCHOR_PL,
@@ -576,116 +563,6 @@ pub fn pf_rm_rule(rulequeue: Option<&'static TailqHead<PfRulequeue>>, rule: &'st
     pf_pool_put(&PF_RULE_PL, rule);
 }
 
-/// `tagname2tag`: the number of tag `tagname` in `head`, referenced once more; with `create`
-/// a new number (the lowest free one) for a new name. 0 when there is none.
-pub fn tagname2tag(head: &TailqHead<PfTags>, tagname: &[u8], create: bool) -> u16 {
-    let name = pf_cstr(tagname);
-
-    for tag in head.iter() {
-        if pf_cstr(&tag.name) == name {
-            tag.ref_.set(tag.ref_.get() + 1);
-            return tag.tag.get();
-        }
-    }
-
-    if !create {
-        return 0;
-    }
-
-    // To avoid fragmentation, we do a linear search from the beginning and take the first
-    // free slot we find. If there is none or the list is empty, append a new entry at the
-    // end.
-
-    // new entry
-    let mut new_tagid: u32 = 1;
-    let mut p = None;
-    for t in head.iter() {
-        if u32::from(t.tag.get()) != new_tagid {
-            p = Some(t);
-            break;
-        }
-        new_tagid = u32::from(t.tag.get()) + 1;
-    }
-
-    if new_tagid > TAGID_MAX {
-        return 0;
-    }
-
-    // allocate and fill new struct pf_tagname
-    let Some(mut tag) = PfPoolNew::<PfTagname>::get(&PF_TAG_PL, PR_NOWAIT) else {
-        return 0;
-    };
-    pf_strlcpy(&mut tag.get_mut().name, tagname);
-    let tag = tag.publish();
-    tag.tag.set(new_tagid as u16);
-    tag.ref_.set(tag.ref_.get() + 1);
-
-    match p {
-        // insert new entry before p
-        // SAFETY: `p` is on `head`; the new tag is in no list and lives until `tag_unref`
-        // unlinks it.
-        Some(p) => unsafe { TailqHead::<PfTags>::insert_before(p, tag) },
-        // either list empty or no free slot in between
-        // SAFETY: as above; `head` is a static.
-        None => unsafe { head.insert_tail(tag) },
-    }
-
-    tag.tag.get()
-}
-
-/// `tag2tagname`: copies the name of tag `tagid` in `head` into `p` (unchanged when there is
-/// no such tag).
-pub fn tag2tagname(head: &TailqHead<PfTags>, tagid: u16, p: &mut [u8]) {
-    for tag in head.iter() {
-        if tag.tag.get() == tagid {
-            let n = p.len().min(PF_TAG_NAME_SIZE);
-            pf_strlcpy(&mut p[..n], &tag.name);
-            return;
-        }
-    }
-}
-
-/// `tag_unref`: drops a reference on tag `tag` in `head`, freeing the name with the last.
-pub fn tag_unref(head: &TailqHead<PfTags>, tag: u16) {
-    if tag == 0 {
-        return;
-    }
-
-    for p in head.iter() {
-        if tag == p.tag.get() {
-            p.ref_.set(p.ref_.get() - 1);
-            if p.ref_.get() == 0 {
-                // SAFETY: `p` is on `head`; nothing else points at a tag name.
-                unsafe { head.remove(p) };
-                pf_pool_put(&PF_TAG_PL, p);
-            }
-            break;
-        }
-    }
-}
-
-/// `pf_tagname2tag`.
-pub fn pf_tagname2tag(tagname: &[u8], create: bool) -> u16 {
-    tagname2tag(&PF_TAGS, tagname, create)
-}
-
-/// `pf_tag2tagname`.
-pub fn pf_tag2tagname(tagid: u16, p: &mut [u8]) {
-    tag2tagname(&PF_TAGS, tagid, p);
-}
-
-/// `pf_tag_ref`: one more reference on tag `tag`.
-pub fn pf_tag_ref(tag: u16) {
-    if let Some(t) = PF_TAGS.iter().find(|t| t.tag.get() == tag) {
-        t.ref_.set(t.ref_.get() + 1);
-    }
-}
-
-/// `pf_tag_unref`.
-pub fn pf_tag_unref(tag: u16) {
-    tag_unref(&PF_TAGS, tag);
-}
-
 /// `pf_rtlabel_add`: resolves a `PF_ADDR_RTLABEL` operand's name to its label id (taking a
 /// reference). `false` (the C's -1) when the label cannot be registered.
 pub fn pf_rtlabel_add(a: &PfAddrWrap) -> bool {
@@ -719,21 +596,6 @@ pub fn pf_rtlabel_copyout(a: &PfAddrWrap) {
         }
         a.v.set(v);
     }
-}
-
-/// `pf_qname2qid`.
-pub fn pf_qname2qid(qname: &[u8], create: bool) -> u16 {
-    tagname2tag(&PF_QIDS, qname, create)
-}
-
-/// `pf_qid2qname`.
-pub fn pf_qid2qname(qid: u16, p: &mut [u8]) {
-    tag2tagname(&PF_QIDS, qid, p);
-}
-
-/// `pf_qid_unref`.
-pub fn pf_qid_unref(qid: u16) {
-    tag_unref(&PF_QIDS, qid);
 }
 
 /// `pf_begin_rules`: opens a transaction on the inactive rules of ruleset `anchor` (created
@@ -4596,38 +4458,46 @@ mod tests {
 
     #[test]
     fn tag_names_round_trip() {
+        use kernel::net::pf::tag::{pf_tag_ref, pf_tag2tagname};
+
+        fn name(s: &[u8]) -> [u8; PF_TAG_NAME_SIZE] {
+            let mut n = [0; PF_TAG_NAME_SIZE];
+            n[..s.len()].copy_from_slice(s);
+            n
+        }
+
         let _g = setup();
 
         pf_lock();
-        let a = pf_tagname2tag(b"pftest-a\0", true);
-        let b = pf_tagname2tag(b"pftest-b\0", true);
+        let a = pf_tagname2tag(&name(b"pftest-a"), true);
+        let b = pf_tagname2tag(&name(b"pftest-b"), true);
         assert_ne!(a, 0);
         assert_ne!(b, 0);
         assert_ne!(a, b);
         assert_eq!(
-            pf_tagname2tag(b"pftest-a\0", false),
+            pf_tagname2tag(&name(b"pftest-a"), false),
             a,
             "found, referenced again"
         );
-        assert_eq!(pf_tagname2tag(b"pftest-none\0", false), 0);
+        assert_eq!(pf_tagname2tag(&name(b"pftest-none"), false), 0);
 
-        let mut name = [0u8; PF_TAG_NAME_SIZE];
-        pf_tag2tagname(b, &mut name);
-        assert_eq!(pf_cstr(&name), b"pftest-b");
+        let mut out = [0u8; PF_TAG_NAME_SIZE];
+        pf_tag2tagname(b, &mut out);
+        assert_eq!(pf_cstr(&out), b"pftest-b");
 
         // Two references on a, one on b: the names go with the last.
         pf_tag_unref(a);
         pf_tag_unref(b);
-        assert_eq!(pf_tagname2tag(b"pftest-b\0", false), 0);
+        assert_eq!(pf_tagname2tag(&name(b"pftest-b"), false), 0);
         pf_tag_ref(a);
         pf_tag_unref(a);
-        assert_eq!(pf_tagname2tag(b"pftest-a\0", false), a);
+        assert_eq!(pf_tagname2tag(&name(b"pftest-a"), false), a);
         pf_tag_unref(a);
         pf_tag_unref(a);
-        assert_eq!(pf_tagname2tag(b"pftest-a\0", false), 0);
+        assert_eq!(pf_tagname2tag(&name(b"pftest-a"), false), 0);
 
         // The lowest free number is reused.
-        let c = pf_tagname2tag(b"pftest-c\0", true);
+        let c = pf_tagname2tag(&name(b"pftest-c"), true);
         assert!(c <= a.min(b), "a freed slot is taken first");
         pf_tag_unref(c);
         pf_unlock();
@@ -4870,12 +4740,13 @@ mod tests {
 
     /// The same rules of userland, seeded, their checked members from small sets and the rest any
     /// bytes, copied in and checked by this copy's functions and the kernel's, which replace them
-    /// at N8.7: the same errno, the same image and the same bytes into the checksum.
+    /// at N8.7: the same errno, the same image, the same ids out of the one table of names, and
+    /// the same bytes into the checksum.
     #[test]
     fn both_copies_take_the_same_rules() {
         use hal::mem::pool::PR_WAITOK;
         use hal::user::{pod_from_bytes, pod_to_bytes};
-        use kernel::net::pf::{ioctl_rule as native, pf_if, pfvar, tag};
+        use kernel::net::pf::{ioctl_rule as native, pf_if, pfvar};
         use sysdefs::net::pfvar::PfRuleWire;
 
         fn name<const N: usize>(s: &[u8]) -> [u8; N] {
@@ -4893,10 +4764,15 @@ mod tests {
         let _g = setup();
         pfvar::pf_pools_init().unwrap();
         pf_if::pfi_initialize();
-        // EBUSY of a test before this one: the pool stays.
-        let _ = tag::pf_tag_init();
-        assert_ne!(pf_qname2qid(&name::<PF_QNAME_SIZE>(b"q"), true), 0);
-        assert_ne!(tag::pf_qname2qid(&name(b"q"), true), 0);
+        // Both copies read one table of queues, which `DIOCADDQUEUE` fills (pf_ioctl.c:415-459):
+        // the first name of an empty table is 1, the next takes the first free id, a name that
+        // is there answers its own, and one that is not is 0 unless it is to be made. A rule
+        // only looks its queue up.
+        assert_eq!(pf_qname2qid(&name(b"q"), false), 0);
+        assert_eq!(pf_qname2qid(&name(b"q"), true), 1);
+        assert_eq!(pf_qname2qid(&name(b"child"), true), 2);
+        assert_eq!(pf_qname2qid(&name(b"q"), false), 1);
+        assert_eq!(pf_qname2qid(&name(b"none"), false), 0);
 
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut any = |n: u32| {
@@ -4952,9 +4828,15 @@ mod tests {
 
             let mut a: Box<PfRuleWire> = Box::new(pod_from_bytes(pf_abi_bytes(&*to)).unwrap());
             let mut b = Box::new(*new.wire());
+            // The first rule taken names `t` before `mark`, so they are 1 and 2 for good: this
+            // copy's rules are never freed here. No parent queue is the queue itself.
+            for r in [&a, &b] {
+                assert_eq!((r.tag, r.match_tag, r.qid, r.pqid), (1, 2, 1, 1), "{step}");
+            }
             for r in [&mut a, &mut b] {
                 // The kernel's keeps these beside the image, or sets them later; each copy has
-                // its own ids, and its own clock's reading.
+                // its own clock's reading. The ids are blanked: the rule made below from the
+                // image would give back references it does not hold.
                 (r.kif, r.rcv_kif) = (0, 0);
                 for p in [&mut r.nat, &mut r.rdr, &mut r.route] {
                     p.kif = 0;

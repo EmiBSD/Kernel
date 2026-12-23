@@ -2462,7 +2462,7 @@ pub fn pf_free_state(st: &'static PfState) {
     pfi_kif_unref(st.kif.get(), PFI_KIF_REF_STATE);
     pf_state_list_remove(&PF_STATE_LIST, st);
     if st.tag.get() != 0 {
-        crate::net::pf_ioctl::pf_tag_unref(st.tag.get());
+        kernel::net::pf::tag::pf_tag_unref(st.tag.get());
     }
     pf_state_unref(Some(st));
     PF_STATUS_FCOUNTERS[FCNT_STATE_REMOVALS].fetch_add(1, AtomicOrdering::Relaxed);
@@ -5861,7 +5861,7 @@ fn pf_create_state(
         state_inc_counters(st);
 
         if tag > 0 {
-            crate::net::pf_ioctl::pf_tag_ref(tag as u16);
+            kernel::net::pf::tag::pf_tag_ref(tag as u16);
             st.tag.set(tag as u16);
         }
         let th = *pd.tcp();

@@ -74,6 +74,8 @@
 //!   second call takes a second id, as the C's comparison against the cut does.
 //!
 //! ## Redesign
+//! - One table for both copies while two exist (N8.7): `bsd`'s pf, IPsec and PF_KEY call these
+//!   functions, so an SA's tag and a rule's are the same id whichever copy made it.
 //! - LZ's lists are `queue.h` TAILQs of pool pointers walked under no lock; here each table is
 //!   an `OwnedList` of `pf_tag_pl` boxes inside the mutex, sorted by id: the C's
 //!   `TAILQ_INSERT_BEFORE` of the first gap and `TAILQ_REMOVE` of the last reference. An

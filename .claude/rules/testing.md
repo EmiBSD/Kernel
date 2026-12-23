@@ -107,7 +107,8 @@ Four tiers. Every change lands with the tier it belongs to.
    not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches;
    (N8.5a) the kernel's `pf_tag_test_reset` (`kernel::net::pf::tag`: the tag and queue-id
    tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
-   tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
+   tests' `setup` under their own lock and, since N8.7 made it `bsd`'s table too, by
+   `setup_net`; (N8.5a) the kernel's `pf_test_reset`
    (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
    never dropped; since N8.5g1 also the state ids started as `DIOCSTART` starts them, since a
    state of id 0 and creator 0 is one that has none yet), called by the state tests' `setup`,

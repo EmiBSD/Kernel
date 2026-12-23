@@ -171,7 +171,6 @@ use crate::crypto::cryptodev::{
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::subr_prf::panic;
-use crate::net::pf_ioctl::{pf_tag2tagname, pf_tagname2tag};
 use crate::net::pfkeyv2::{
     PFKEYV2_ENCRYPTION_KEY, PFKEYV2_LIFETIME_CURRENT, PFKEYV2_LIFETIME_HARD,
     PFKEYV2_LIFETIME_LASTUSE, PFKEYV2_LIFETIME_SOFT, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC,
@@ -213,6 +212,7 @@ use crate::sys::malloc::{M_CREDENTIALS, M_WAITOK};
 use crate::sys::socket::AF_INET6;
 use crate::sys::socket::{AF_INET, PF_KEY, Sockaddr};
 use hal::user::bytes_of_mut;
+use kernel::net::pf::tag::{pf_tag2tagname, pf_tagname2tag};
 
 /// `import_sa`: (partly) initialize a TDB based on an `SADB_SA` payload. Other parts of the
 /// TDB will be initialized by other import routines, and `tdb_init()`.
@@ -1205,7 +1205,9 @@ pub unsafe fn import_tag(tdb: &Tdb, stag: *const u8) {
         .min(PF_TAG_NAME_SIZE);
     // SAFETY: the caller's contract: the name follows the header, `len` bytes of it.
     let s = unsafe { core::slice::from_raw_parts(stag.add(size_of::<SadbXTag>()), len) };
-    tdb.tdb_tag.set(pf_tagname2tag(s, true));
+    let mut name = [0u8; PF_TAG_NAME_SIZE];
+    name[..len].copy_from_slice(s);
+    tdb.tdb_tag.set(pf_tagname2tag(&name, true));
 }
 
 /// `export_tag`: export PF tag information for SA.
@@ -1415,7 +1417,6 @@ mod tests {
             auth_hash_hmac_sha2_512_256, comp_algo_deflate, enc_xform_aes, enc_xform_aes_gcm,
             enc_xform_null,
         };
-        use crate::net::pf_ioctl::{PF_TAG_PL, PF_TAGS};
         use crate::net::pfkeyv2::{
             PFKEYV2_AUTHENTICATION_KEY, SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT,
             SADB_EXT_LIFETIME_CURRENT, SADB_EXT_LIFETIME_HARD, SADB_EXT_LIFETIME_SOFT, SADB_EXT_SA,
@@ -1424,7 +1425,6 @@ mod tests {
             SADB_X_EXT_UDPENCAP, sadb_ext, sadb_headers_new,
         };
         use crate::net::pfkeyv2_parsemessage::pfkeyv2_parsemessage;
-        use crate::net::pfvar::{PfTagname, pf_pool_init};
         use crate::netinet::in_::IPPROTO_ESP;
         use crate::netinet::ip_ipsp::{ipsp_reset, tdb_alloc, tdb_unref};
 
@@ -1509,10 +1509,7 @@ mod tests {
 
         let _g = crate::netinet::ip_input::tests::setup();
         ipsp_reset();
-        PF_TAGS.init();
-        pf_pool_init::<PfTagname>(&PF_TAG_PL, hal::cpu::intr::IPL_SOFTNET, 0, "pftag");
         ktag::pf_tag_init().unwrap();
-        ktag::pf_tag_test_reset();
         // Made once for the process: a later call's EBUSY leaves the pool as it is.
         let _ = ki::TDB_POOL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "tdb");
         let nout = ki::TDB_POOL.nout();
@@ -1591,9 +1588,10 @@ mod tests {
                     import_udpencap(a, sadb_ext(&hdr, SADB_X_EXT_UDPENCAP));
                     import_rdomain(a, sadb_ext(&hdr, SADB_X_EXT_RDOMAIN));
                     // The C forgets the old tag's reference (OPENBSD_BUGS 632), which the
-                    // kernel's gives back; here by hand, so the two tables stay alike.
+                    // kernel's gives back; here by hand, so that the names of both sides, in one
+                    // table, go with their last user.
                     if !raw(SADB_X_EXT_TAG).is_null() {
-                        crate::net::pf_ioctl::pf_tag_unref(a.tdb_tag.replace(0));
+                        ktag::pf_tag_unref(a.tdb_tag.replace(0));
                     }
                     import_tag(a, raw(SADB_X_EXT_TAG));
                     import_tap(a, sadb_ext(&hdr, SADB_X_EXT_TAP));

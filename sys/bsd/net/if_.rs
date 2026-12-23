@@ -908,6 +908,8 @@ pub(crate) mod tests {
         crate::net::pf_if::pfi_test_reset();
         // Nor pf's states and source nodes, which name those kifs.
         crate::net::pf::pf_state_test_reset();
+        // Nor the names of its tags and queues (the kernel's tables, both copies' since N8.7).
+        kernel::net::pf::tag::pf_tag_test_reset();
         // Nor enc(4) interfaces or bpf(4) taps of interfaces that are gone.
         crate::net::if_enc::enc_reset();
         crate::net::bpf::bpf_test_reset();
