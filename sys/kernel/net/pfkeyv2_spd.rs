@@ -130,7 +130,8 @@
 //! (`ip_spd.rs`), and the one that asks which flow an SA was wanted for.
 //! [`pfkeyv2_dosend`](super::pfkeyv2) hands each its parsed message and sends what it leaves in
 //! the [`Reply`]. Here are also [`pfkeyv2_acquire`], which asks key management for the SA that a
-//! policy needs, the object IPsec calls it and `pfkeyv2_expire` through ([`PfkeyEvents`]).
+//! policy needs, the object IPsec calls it and `pfkeyv2_expire` through ([`PfkeyEvents`]), and
+//! the dump of the policies of `sysctl(2)`.
 //!
 //! Upstream: sys/net/pfkeyv2.h @ 3ce1f3f79392
 //! Upstream: sys/net/pfkeyv2.c @ 3ce1f3f79392
@@ -150,6 +151,15 @@
 //! - A request about a flow is refused with `ENOMEM`, nothing done, when there is no memory for
 //!   the flow's masked addresses, which go back in the answer: the C masks them where they lie,
 //!   in the message it read, which is only lent here (as `pfkeyv2_sa.rs`'s new SAs).
+//! - The dump of the flows asks whether the whole of a message fits in the room left, its header
+//!   too: `ENOMEM`, and nothing of it written. The C leaves the header out of the question, so
+//!   it writes up to 15 bytes past the room, answers 0 and, its count of what is left having
+//!   wrapped, writes every flow after it too (docs/OPENBSD_BUGS.md row 790, decision 65).
+//!
+//! A dump of the flows that is cut short always says so: it is the `sysctl(2)`'s own, whose
+//! error is `ENOMEM` for a room or a buffer that is missing (a `SADB_DUMP`, the SAs' over the
+//! socket, is echoed without an errno then; there is none of the flows, `SADB_X_SPDDUMP` being
+//! `EINVAL`). What was copied before stays with the caller, `*oldlenp` its length.
 //!
 //! A flow that is there loses its mark of a static rule when it is changed, by a request that
 //! has the mark too (docs/OPENBSD_BUGS.md row 911), and it is deleted when the request that
@@ -165,17 +175,22 @@
 //! - Each message's list of extensions is one function run twice over an `ExtSink`, for its size
 //!   and for its bytes, where the C has two lists: [`export_acquire`] (`pfkeyv2_policy`, whose
 //!   sixteen branches by family and direction are one argument, which half of the flow an
-//!   extension tells) and [`export_wanted`] (`pfkeyv2_acquire`).
+//!   extension tells), [`export_wanted`] (`pfkeyv2_acquire`) and [`export_policy`]
+//!   (`pfkeyv2_dump_policy`).
 //! - `SADB_X_ASKPOLICY` holds the net lock for its lookup alone: what it reads of the acquire is
 //!   written once, before it is on any list, and the handle keeps it.
 //! - `pfkeyv2_acquire`'s twelve local copies of the sysctls are read in [`proposed`], after the
 //!   test of whether anybody listens.
+//! - A dumped policy is copied out in one `copyout(9)`, header and extensions, where the C takes
+//!   two (as `pfkeyv2_sa.rs`'s walker).
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::mem::malloc::M_NOWAIT;
+use hal::mem::pod;
 use hal::mem::pool::PR_NOWAIT;
-use hal::sync::netlock::{NetReader, NetWriter};
+use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+use hal::sync::rwlock::Witness;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::{
@@ -187,9 +202,11 @@ use sysdefs::net::pfkeyv2::{
     SADB_X_EXT_DST_FLOW, SADB_X_EXT_DST_MASK, SADB_X_EXT_FLOW_TYPE, SADB_X_EXT_SRC_FLOW,
     SADB_X_EXT_SRC_MASK, SADB_X_FLOW_TYPE_ACQUIRE, SADB_X_FLOW_TYPE_BYPASS, SADB_X_FLOW_TYPE_DENY,
     SADB_X_FLOW_TYPE_DONTACQ, SADB_X_FLOW_TYPE_REQUIRE, SADB_X_FLOW_TYPE_USE,
-    SADB_X_POLICYFLAGS_POLICY, SADB_X_SATYPE_IPCOMP, SadbComb, SadbMsg, SadbProp, SadbProtocol,
+    SADB_X_POLICYFLAGS_POLICY, SADB_X_SATYPE_IPCOMP, SADB_X_SATYPE_IPIP, SADB_X_SPDDUMP, SadbComb,
+    SadbMsg, SadbProp, SadbProtocol,
 };
-use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP};
+use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC};
+use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_IPIP};
 use sysdefs::netinet::ip_ipsp::{
     IPSEC_AUTH_HMAC_RIPEMD160, IPSEC_AUTH_HMAC_SHA1, IPSEC_AUTH_MD5, IPSEC_AUTH_SHA2_256,
     IPSEC_AUTH_SHA2_384, IPSEC_AUTH_SHA2_512, IPSEC_COMP_DEFLATE, IPSEC_ENC_3DES, IPSEC_ENC_AES,
@@ -203,19 +220,22 @@ use super::ipsec_hooks::{
     IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
     IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT,
 };
-use super::pfkeyv2::{BLF_MAXBITS, Mode, Reply, pfkeyv2_next_seq, pfkeyv2_sendmessage};
+use super::pfkeyv2::{BLF_MAXBITS, Mode, Reply, msg_len, pfkeyv2_next_seq, pfkeyv2_sendmessage};
 use super::pfkeyv2_convert::{
-    ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_encap, export_identities,
-    import_flow, import_identities, put, sunion_of,
+    ExtSink, ExtSizer, ExtWriter, Flow, PfkeyBuf, export_address, export_encap, export_flow,
+    export_identities, import_flow, import_identities, put, sunion_of,
 };
 use super::pfkeyv2_parsemessage::{AddrSlot, Headers, ProtocolSlot};
-use super::pfkeyv2_sa::{export_masked_flow, net_locked, pfkeyv2_expire, sadb_x_getsproto};
+use super::pfkeyv2_sa::{
+    SysctlWalk, export_masked_flow, net_locked, pfkeyv2_expire, sadb_x_getsproto,
+};
+use crate::assert::kpanic;
 use crate::netinet::ip_ipsp::{IpoN, IpsecAcquire, IpsecPolicy, KeyEvents, Tdb};
 use crate::netinet::ip_spd::{
     IPSEC_POLICY_POOL, ipsec_delete_policy, ipsec_get_acquire, ipsec_policy_changed,
-    ipsec_policy_insert, spd_table_add,
+    ipsec_policy_insert, spd_table_add, spd_table_walk,
 };
-use crate::proc::ProcGlue;
+use crate::proc::{ProcGlue, suser};
 
 /// `pfkeyv2_expire` and `pfkeyv2_acquire`, the two that IPsec calls, for a glue whose `PF_KEY`
 /// sockets get what they send: the object `pfkey_init` registers (`KEY_EVENTS`).
@@ -544,6 +564,88 @@ pub(super) fn pfkeyv2_policy_flush(
     Err(Errno::EAGAIN)
 }
 
+/// All that a message tells of a policy, `pfkeyv2_dump_policy`'s one list: its two addresses,
+/// when it has them, its flow, and its identities if `ids`. `EINVAL` for a policy whose flow or
+/// addresses are of no family that is known.
+fn export_policy<S: ExtSink, W: Witness + ?Sized>(
+    s: &mut S,
+    net: &W,
+    ipo: &IpsecPolicy,
+    ids: bool,
+) -> Result<(), Errno> {
+    let n = ipo.n.get(net);
+    // Local address and remote address, might be zeroed.
+    for (t, sa) in [
+        (SADB_EXT_ADDRESS_SRC, &n.ipo_src),
+        (SADB_EXT_ADDRESS_DST, &n.ipo_dst),
+    ] {
+        match sa.sa_family() {
+            AF_UNSPEC => {}
+            AF_INET | AF_INET6 => export_address(s, t, sa)?,
+            _ => return Err(Errno::EINVAL),
+        }
+    }
+    // Get actual flow.
+    export_flow(s, n.ipo_type, &ipo.ipo_addr, &ipo.ipo_mask)?;
+    match &n.ipo_ids {
+        Some(pair) if ids => export_identities(s, pair, false),
+        _ => Ok(()),
+    }
+}
+
+/// `pfkeyv2_sysctl_policydumper(ipo, w, tableid)`: one policy of `net.key.spd_dump`: its message
+/// copied out, or its size added when the `sysctl(2)` only asks how much room it needs. Only
+/// root is told the identities; the message of anybody else has their length all the same, and
+/// ends in zeros that no reader takes for an extension (docs/OPENBSD_BUGS.md row 910). `ENOMEM`,
+/// and not a byte of the message written, when it does not fit.
+fn pfkeyv2_sysctl_policydumper<G: ProcGlue, W: Witness + ?Sized>(
+    net: &W,
+    ipo: &IpsecPolicy,
+    w: &mut SysctlWalk,
+) -> Result<(), Errno> {
+    let mut size = ExtSizer::new();
+    export_policy(&mut size, net, ipo, true)?;
+    if w.w_where == 0 {
+        w.w_len += size.total();
+        return Ok(());
+    }
+
+    let mut buffer = PfkeyBuf::new(size.total(), M_NOWAIT)?;
+    // Add ids only when we are root.
+    let root = G::with_curproc(|p| p.is_some_and(|p| suser(p).is_ok()));
+    export_policy(&mut ExtWriter::new(&mut buffer)?, net, ipo, root)?;
+    let n = ipo.n.get(net);
+    let msg = SadbMsg {
+        sadb_msg_version: PF_KEY_V2,
+        sadb_msg_type: SADB_X_SPDDUMP,
+        sadb_msg_satype: if i32::from(n.ipo_sproto) == IPPROTO_IPIP {
+            SADB_X_SATYPE_IPIP
+        } else {
+            satype_of(n.ipo_sproto)
+        },
+        // The whole buffer, zeros and all.
+        sadb_msg_len: msg_len(buffer.len()),
+        ..SadbMsg::default()
+    };
+    pod::put(&mut buffer, 0, &msg);
+    w.copyout(&buffer)
+}
+
+/// The dump of the policies of `rdomain` into `w` (`net.key.spd_dump`), under the shared net
+/// lock.
+pub(super) fn pfkeyv2_dump_policies<G: ProcGlue>(
+    rdomain: u32,
+    w: &mut SysctlWalk,
+) -> Result<(), Errno> {
+    let r = NETLOCK.read();
+    let Some(net) = NetHeld::of(&r) else {
+        kpanic(format_args!("pfkeyv2: no net lock"));
+    };
+    spd_table_walk(&mut net.reader(), rdomain, |net, ipo| {
+        pfkeyv2_sysctl_policydumper::<G, _>(net, ipo, w)
+    })
+}
+
 impl<G: ProcGlue> KeyEvents for PfkeyEvents<G> {
     fn expire(&self, net: &NetReader<'_>, tdb: &Tdb, exttype: u16) {
         let _ = pfkeyv2_expire::<G, _>(net, tdb, exttype);
@@ -574,6 +676,7 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use hal::mem::pool::PoolArc;
+    use hal::user::UserPtr;
     use sysdefs::net::pfkeyv2::{
         SADB_FLUSH, SADB_IDENTTYPE_FQDN, SADB_REGISTER, SADB_X_ADDFLOW, SADB_X_ASKPOLICY,
         SADB_X_DELFLOW, SADB_X_EXT_POLICY, SADB_X_EXT_PROTOCOL, SadbAddress, SadbIdent,
@@ -592,9 +695,7 @@ mod tests {
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::{acquired, su};
     use crate::netinet::ip_spd::ipsp_acquire_sa;
-    use crate::netinet::ip_spd::spd_table_walk;
-    use crate::testutil::{fail_pages, fail_pool};
-    use hal::sync::netlock::{NETLOCK, NetHeld};
+    use crate::testutil::{fail_pages, fail_pool, user_bytes};
 
     const IN: u8 = IPSP_DIRECTION_IN;
     const OUT: u8 = IPSP_DIRECTION_OUT;
@@ -1416,6 +1517,151 @@ mod tests {
         }
         empty(0);
         empty(1);
+        p.done();
+    }
+
+    /// The message of `net.key.spd_dump` about the policy that `ask` for `satype` made, the
+    /// extensions in the order `pfkeyv2_dump_policy` writes them.
+    fn dumped(ask: &Ask, satype: u8, ends: &[Vec<u8>], ids: &[Vec<u8>]) -> Vec<u8> {
+        let exts = [
+            ends.concat(),
+            ext(20, &[&[ask.ftype, ask.dir, 0, 0]]),
+            ext(19, &[&[ask.proto, 0, 0, 0]]),
+            sa_ext(21, &ask.src),
+            sa_ext(17, &ask.mask),
+            sa_ext(22, &ask.dst),
+            sa_ext(18, &ask.mask),
+            ids.concat(),
+        ]
+        .concat();
+        let mut v = header(16, 0, satype, 16 + exts.len(), 0, 0);
+        v.extend(exts);
+        v
+    }
+
+    /// `net.key.spd_dump` of a flow of each kind: the size asked first, then the message.
+    #[test]
+    fn a_dumped_flow_is_what_was_added() {
+        let p = Proc::new();
+        assert_eq!(sysctl(&[SPD], None), (Ok(()), 0));
+        assert_eq!(sysctl(&[SPD], Some(0)), (Ok(()), 0));
+        let check = |m: &[u8]| {
+            assert_eq!(sysctl(&[SPD], None), (Ok(()), m.len()));
+            assert_eq!(sysctl(&[SPD], Some(m.len())), (Ok(()), m.len()));
+            assert_eq!(user_bytes(UDUMP, m.len()).as_deref(), Some(m));
+        };
+        for ask in [
+            Ask::v4(OUT, 16),
+            Ask::v4(IN, 24),
+            Ask::v6(OUT, 6),
+            Ask::v6(IN, 7),
+        ] {
+            for ftype in 1..=6 {
+                let ask = Ask {
+                    proto: 17 * (ftype % 2),
+                    ..ask.of_type(ftype)
+                };
+                p.echoed(ask.add(&p));
+                check(&dumped(&ask, ESP, &[], &[]));
+                p.echoed(ask.del(&p));
+            }
+        }
+        // The SA types that have a protocol, and one that has none but TCP's.
+        let ask = Ask::v4(OUT, 16);
+        for (asked, told) in [(1, 1), (2, 2), (7, 7), (9, 9), (8, 0)] {
+            p.echoed(ask.on(p.msg(SADB_X_ADDFLOW, asked)));
+            check(&dumped(&ask, told, &[], &[]));
+        }
+        for (src, dst) in [(true, true), (true, false), (false, true)] {
+            let mut b = p.msg(SADB_X_ADDFLOW, ESP);
+            let mut ends = vec![];
+            for (t, a, there) in [(5, A, src), (6, B, dst)] {
+                if there {
+                    b = addr(b, t, a);
+                    ends.push(addr_ext(t, a));
+                }
+            }
+            p.echoed(ask.on(b));
+            check(&dumped(&ask, ESP, &ends, &[]));
+        }
+        p.echoed(ask.del(&p));
+        p.done();
+    }
+
+    /// Anybody may read the flows; the identities are for root, and of them the others are told
+    /// the length alone (docs/OPENBSD_BUGS.md row 910).
+    #[test]
+    fn the_identities_of_a_flow_are_root_s() {
+        let p = Proc::new();
+        let ask = Ask::v4(OUT, 16);
+        let (l, r) = (&b"here.org"[..], &b"there.example\0\0\0"[..]);
+        let l = &[l, &[0; 8]].concat()[..];
+        let b = ids(p.msg(SADB_X_ADDFLOW, ESP), SADB_IDENTTYPE_FQDN, l, r);
+        p.echoed(ask.on(b));
+        let pair = [ident_ext(10, l), ident_ext(11, r)];
+        let whole = dumped(&ask, ESP, &[], &pair);
+        let hidden = pair.concat().len();
+        let n = whole.len();
+        assert_eq!(sysctl(&[SPD], Some(n)), (Ok(()), n));
+        assert_eq!(user_bytes(UDUMP, n), Some(whole.clone()));
+
+        assert_eq!(as_user(p.f.p, || sysctl(&[SPD], None)), (Ok(()), n));
+        assert_eq!(as_user(p.f.p, || sysctl(&[SPD], Some(n))), (Ok(()), n));
+        let mut want = whole;
+        want[n - hidden..].fill(0);
+        assert_eq!(user_bytes(UDUMP, n), Some(want));
+        p.echoed(ask.del(&p));
+        p.done();
+    }
+
+    /// A message goes out whole or not at all: with too little room nothing of it is written,
+    /// however little is missing, nor anything of the ones after it (docs/OPENBSD_BUGS.md row
+    /// 790: of the last 16 bytes the C does not ask).
+    #[test]
+    fn a_dump_never_writes_past_its_room() {
+        let p = Proc::new();
+        let asks = [Ask::v4(OUT, 16), Ask::v4(OUT, 24), Ask::v4(IN, 16)];
+        for ask in &asks {
+            p.echoed(ask.add(&p));
+        }
+        let one = dumped(&asks[0], ESP, &[], &[]).len();
+        let all = asks.len() * one;
+        assert_eq!(sysctl(&[SPD], Some(all)), (Ok(()), all));
+        let whole = user_bytes(UDUMP, all).expect("the dump");
+        for ask in &asks {
+            let m = dumped(ask, ESP, &[], &[]);
+            assert!(whole.chunks(one).any(|c| c == m));
+        }
+
+        let clean = vec![0xaa; all + 64];
+        for fit in 0..asks.len() {
+            for short in [1, 8, 15, 16, 17, one - 16, one - 1, one] {
+                assert_eq!(UserPtr::<u8>::new(UDUMP).copyout_slice(&clean), Ok(()));
+                let room = (fit + 1) * one - short;
+                assert_eq!(
+                    sysctl(&[SPD], Some(room)),
+                    (Err(Errno::ENOMEM), fit * one),
+                    "{fit} fit, {short} bytes short"
+                );
+                let got = user_bytes(UDUMP, all + 64).expect("the room and more");
+                assert_eq!(got[..fit * one], whole[..fit * one]);
+                assert!(got[fit * one..].iter().all(|b| *b == 0xaa));
+            }
+        }
+        // More room than it takes is no trouble.
+        assert_eq!(sysctl(&[SPD], Some(all + 5)), (Ok(()), all));
+        // Without memory for the messages the dump says so: it never looks complete.
+        fail_pages(0, 1);
+        let r = sysctl(&[SPD], Some(all));
+        fail_pages(0, 0);
+        assert_eq!(r, (Err(Errno::ENOMEM), 0));
+
+        // Of another domain, by its table.
+        assert_eq!(sysctl(&[SPD, 0, 3], None), (Ok(()), 0));
+        p.echoed(rdomain(asks[0].add(&p), 1, 0));
+        assert_eq!(sysctl(&[SPD, 0, 3], None), (Ok(()), one));
+        p.echoed(rdomain(asks[0].del(&p), 1, 0));
+        p.echoed(p.msg(SADB_FLUSH, 0));
         p.done();
     }
 

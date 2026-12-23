@@ -152,7 +152,6 @@
 //!   wiped, as in the C.
 //! - `pfkey_init` does no `rn_init`, which has no global here (each radix tree keeps its
 //!   masks); it also registers what IPsec calls ([`PfkeyEvents`]), the C's direct calls.
-//! - Not here yet, a visible `unported!` of N8.6d's run C: `net.key.spd_dump`.
 //! - A `SADB_REGISTER` without the memory for its answer records nothing in `kcb_reg`; the C,
 //!   which allocates the answer's three lists apart, has recorded the SA type when only the
 //!   last is refused. `ENOMEM` both ways.
@@ -233,10 +232,9 @@ use super::pfkeyv2_sa::{
     SysctlWalk, net_locked, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush,
     pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_sysctl_walker, pfkeyv2_update,
 };
-use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_flow};
+use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_dump_policies, pfkeyv2_flow};
 use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
-use crate::base::prf::unported;
 use crate::base::sysctl::SysctlReq;
 use crate::net::domain::{Domain, net};
 use crate::net::mbuf::{
@@ -997,8 +995,7 @@ pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Res
                 })
             })
         }
-        // The next step of N8.6d's run C.
-        NET_KEY_SPD_DUMP => return Err(unported!("pfkeyv2_sysctl: net.key.spd_dump")),
+        NET_KEY_SPD_DUMP => pfkeyv2_dump_policies::<G>(rdomain, &mut w),
         _ => return Err(Errno::EINVAL),
     };
     *req.oldlenp = if req.oldp != 0 {
