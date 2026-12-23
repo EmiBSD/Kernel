@@ -72,7 +72,7 @@
 //!   (`docs/OPENBSD_BUGS.md` 653).
 //! - The calls into pfsync(4) and pflow(4) are behind the features `pfsync` and `pflow`, as the
 //!   C's `NPFSYNC` and `NPFLOW`: `pflow` is on by default since N8.5i, `pfsync` off until
-//!   N8.5j writes what it calls.
+//!   N8.5j's run C.
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
@@ -295,7 +295,7 @@ pub fn pf_purge_expired_states<G: ProcGlue>(limit: u32, collect: u32) -> u32 {
 static PF_PURGE_STATES_LIMIT: AtomicU32 = AtomicU32::new(0);
 
 /// `pf_purge_states_task`.
-static PF_PURGE_STATES_TASK: Task = Task::unset();
+pub(super) static PF_PURGE_STATES_TASK: Task = Task::unset();
 
 /// `pf_purge_states_to`: the purge's every second, which `DIOCSTART` starts.
 pub static PF_PURGE_STATES_TO: Timeout = Timeout::new(pf_purge_states_tick, ptr::null_mut());

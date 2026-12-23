@@ -68,13 +68,16 @@
 //!   not configured (`NKSTAT` 0), so they would always be NULL (LZ's deviation, kept). So is
 //!   their `pc_lock`, whose generation only `kstat`'s readers read: every writer of a
 //!   limiter's run state holds `PF_LOCK` (`pf.c:2122-2157, 4627-4747, 5304-5457`).
-//! - `state_flags` is `[M]` in the C's legend (`pfvar_priv.h:174`), but its one writer after
+//! - `state_flags` is `[M]` in the C's legend (`pfvar_priv.h:174`), but one of its writers after
 //!   the state is shared, `pf_remove_divert_state`'s `PFSTATE_INP_UNLINKED` (`pf.c:2187-2228`,
 //!   the `|=` at `pf.c:2225`), holds
-//!   `PF_LOCK` and the state lock exclusive, not `mtx`: kept as the C's.
+//!   `PF_LOCK` and the state lock exclusive, not `mtx`: kept as the C's. The others
+//!   (`PFSTATE_NOSYNC` of `pf_states_clr` and of pfsync's `CLR` and `DEL`,
+//!   `if_pfsync.c:2791, 3204, 3236`) hold those two, and pfsync's `mtx` besides, which adds
+//!   nothing.
 //!   [`PfState::or_state_flags`] takes that hold's witness ([`StWrite`]); every other write
-//!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`), through
-//!   [`PfState::new`].
+//!   is the creator's, before the state is shared (`pf.c:1829, 5163-5180`,
+//!   `if_pfsync.c:1661, 1677`), through [`PfState::new`] and [`PfState::new_state_flags`].
 //! - `sk_inp`'s half on the pcb (`inp->inp_pf_sk`, cleared with it under `pf_inp_mtx`) joins
 //!   it at N8.5g2, when the flip settles the pcb's handle type (decision 59's D3). Until then
 //!   nothing links a pcb (`pf_state_key_link_inpcb` is 5g2's), so the key's half is the
@@ -121,8 +124,8 @@
 //!   cannot reach the word: a type, not a `diagnostic` check) and `state_flags` only by
 //!   [`PfState::or_state_flags`]
 //!   (the deviation above); `refcnt` the handle's
-//!   count; `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
-//!   N8.5j's interior).
+//!   count; `linkage` an owned list on PF; the pfsync members `sync`
+//!   ([`PfStateSync`]) and `sync_list`.
 //! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
 //!   the key is shared); `sk_entry` (ST); `sk_states` an owned list of [`PfStateItem`]s
 //!   (ST: changed exclusive, walked shared); `sk_reverse` `hal`'s `ArcSlot` (the C's
@@ -148,7 +151,7 @@
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU8};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
 use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
@@ -166,6 +169,8 @@ use sysdefs::net::pfvar::{
     PFTM_UNLINKED, PfAddr,
 };
 
+use crate::assert::kassert;
+use crate::net::if_pfsync::PFSYNC_S_NONE;
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
@@ -394,13 +399,33 @@ hal::pin_tree_adapter!(
     pub PfStateTree: PfStateKey, sk_entry, pf_state_compare_key
 );
 
-/// pfsync's part of a state (`sync_list`, `sync_defer`, `pfsync_time`, `sync_state`,
-/// `sync_updates`, `[S]`): opaque to the core but for whether a deferral holds the state's
-/// first packet. Its interior is N8.5j's.
-#[derive(Default)]
+/// pfsync(4)'s part of a state (`[S]`, but for its links, which are [`PfState::sync_list`]):
+/// opaque to the core but for whether a deferral holds the state's first packet. The
+/// functions of `kernel::net::if_pfsync` write it, `state` and `updates` under the mutex of the
+/// state's slice once the state is shared.
 pub struct PfStateSync {
+    /// `sync_state`: which queue of its slice the state is on, or why it is on none
+    /// (`PFSYNC_S_*`). Read with no lock too.
+    pub(in crate::net) state: AtomicU8,
+    /// `sync_updates`: how many times it changed while on its queue.
+    pub(in crate::net) updates: AtomicU8,
+    /// `pfsync_time`: the uptime of a peer's last word on it, written under the state's `mtx`,
+    /// read with none.
+    pub(in crate::net) time: AtomicCell<i64>,
     /// `READ_ONCE(st->sync_defer) != NULL` (`pf.c:1641`).
     pub deferred: AtomicBool,
+}
+
+impl PfStateSync {
+    /// Of a state on no queue, of which no peer said anything.
+    const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(PFSYNC_S_NONE),
+            updates: AtomicU8::new(0),
+            time: AtomicCell::new(),
+            deferred: AtomicBool::new(false),
+        }
+    }
 }
 
 /// A state's members that are `[I]` once it is inserted: set by its creator before the
@@ -473,6 +498,8 @@ pub struct PfState {
     pub conf: PfStateConf,
     /// pfsync's members (`[S]`).
     pub sync: PfStateSync,
+    /// `sync_list`: the queue of its pfsync slice the state is on (the slice's mutex).
+    pub sync_list: PinEntry<PfState>,
     /// `entry_list`: the state list (\[L\]).
     pub entry_list: PinEntry<PfState>,
     /// `entry_id`: `tree_id` (ST).
@@ -533,7 +560,8 @@ impl PfState {
             id: AtomicCell::new(),
             creatorid: AtomicCell::new(),
             conf,
-            sync: PfStateSync::default(),
+            sync: PfStateSync::new(),
+            sync_list: PinEntry::new(),
             entry_list: PinEntry::new(),
             entry_id: PinTreeEntry::new(),
             src: PfStatePeer::default(),
@@ -612,10 +640,20 @@ impl PfState {
     }
 
     /// `st->state_flags |= f` (`pf.c:2225`), under `PF_LOCK` and the state lock exclusive
-    /// (its witness), the C's hold, without `mtx`: the one writer after the state is shared
-    /// (the module's `## Deviations`), so the load and store lose no update.
+    /// (its witness), the C's hold, without `mtx`: every writer after the state is shared
+    /// (`pf_remove_divert_state`, pfsync's `CLR` and `DEL`; the module's `## Deviations`) comes
+    /// through here with that lock exclusive, so the load and store lose no update.
     pub fn or_state_flags(&self, _w: &StWrite<'_>, f: u16) {
         self.state_flags.set(self.state_flags.get() | f);
+    }
+
+    /// `st->state_flags = (st->state_flags | set) & ~clear` by the state's creator, before
+    /// `pf_state_insert` (`pfsync_init_state`): the state is on no index, which a
+    /// `diagnostic` kernel asserts.
+    pub fn new_state_flags(&self, set: u16, clear: u16) {
+        kassert!(!self.entry_list.is_linked() && !self.entry_id.is_linked());
+        self.state_flags
+            .set((self.state_flags.get() | set) & !clear);
     }
 }
 
@@ -650,6 +688,11 @@ impl PfStateMtx<'_> {
 hal::pin_queue_adapter!(
     /// `pf_state_queue` (`entry_list`): the state list.
     pub PfStateQueue: PfState, entry_list
+);
+
+hal::pin_adapter!(
+    /// `pf_state_queue` over `sync_list`: a queue of a pfsync slice.
+    pub PfStateSyncQueue: PfState, sync_list
 );
 
 hal::pin_tree_adapter!(
@@ -1118,13 +1161,16 @@ pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 /// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
 /// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
 pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
-    let words = |s: &PfSource| -> [u32; 4] {
-        core::array::from_fn(|i| u32::from_be(s.pfsr_addr.addr32(i)))
-    };
-    a.pfsr_af
-        .cmp(&b.pfsr_af)
-        .then(a.pfsr_rdomain.cmp(&b.pfsr_rdomain))
-        .then_with(|| words(a).cmp(&words(b)))
+    pf_source_ioc_order(a.pfsr_af, a.pfsr_rdomain, &a.pfsr_addr, b)
+}
+
+/// `pf_source_ioc_cmp`'s order of a key that is not a source against the source `e`, for a
+/// lookup by what userland names.
+pub fn pf_source_ioc_order(af: SaFamily, rdomain: u16, addr: &PfAddr, e: &PfSource) -> CmpOrdering {
+    let words = |a: &PfAddr| -> [u32; 4] { core::array::from_fn(|i| u32::from_be(a.addr32(i))) };
+    af.cmp(&e.pfsr_af)
+        .then(rdomain.cmp(&e.pfsr_rdomain))
+        .then_with(|| words(addr).cmp(&words(&e.pfsr_addr)))
 }
 
 /// `pfattach`'s `pool_init`s of the state's pools and the limiters' (`IPL_SOFTNET`), and
@@ -1145,18 +1191,21 @@ pub fn pf_state_pools_init() -> Result<(), Errno> {
 #[cfg(test)]
 pub(crate) mod testpf {
     use hal::ds::owned::OwnedList;
-    use hal::mem::pool::PR_NOWAIT;
-    use sysdefs::net::if_::IFNAMSIZ;
-    use sysdefs::net::pfvar::{PFI_KIF_REF_FLAG, PfAddr, PfRuleWire};
+    use hal::mem::pool::{PR_NOWAIT, PoolArc};
+    use std::vec::Vec;
+    use sysdefs::net::if_::{IFG_ALL, IFNAMSIZ};
+    use sysdefs::net::pfvar::{PFI_KIF_REF_NONE, PFI_KIF_REF_ROUTE, PfAddr, PfRuleWire};
 
     use super::{
         PF_STATE_KEY_PL, PF_STATE_PL, PfState, PfStateConf, PfStateHandles, PfStateKey,
         PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
     };
-    use crate::net::pf::pf_if::{pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref};
+    use crate::net::pf::pf_if::{
+        pfi_clear_flags, pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_xcommit,
+    };
     use crate::net::pf::pfvar::{
-        PF_RULE_PL, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef, PfiKif,
-        PfiKifRef, pf_pools_init,
+        PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
+        PfiKif, PfiKifRef, cstr, pf_pools_init,
     };
 
     /// One pf test at a time: the tests count the pools' items (`nout`), which every test
@@ -1209,14 +1258,15 @@ pub(crate) mod testpf {
     }
 
     /// The kif `name` of the interfaces' tree, kept there by a count of its own: with its last
-    /// count a kif leaves the tree, and the states and nodes of a test come and go on it.
+    /// count a kif leaves the tree, and the states and nodes of a test come and go on it. The
+    /// count is a route's: a skipped name's is `DIOCCLRIFFLAG`'s to give back.
     pub(crate) struct TreeKif(PfiKifRef);
 
     impl TreeKif {
         pub(crate) fn new(name: &str) -> Self {
             let mut w = pf_lock();
             let kif = pfi_kif_get(&mut w, name.as_bytes()).unwrap();
-            pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_FLAG);
+            pfi_kif_ref(&mut w, &kif, PFI_KIF_REF_ROUTE);
             Self(kif)
         }
     }
@@ -1233,8 +1283,33 @@ pub(crate) mod testpf {
         fn drop(&mut self) {
             // A test that failed may hold the lock.
             if !std::thread::panicking() {
-                pfi_kif_unref(&mut pf_lock(), &self.0, PFI_KIF_REF_FLAG);
+                let mut w = pf_lock();
+                assert!(self.run.get(&*w).pfik_routes.get() > 0, "its count is gone");
+                pfi_kif_unref(&mut w, &self.0, PFI_KIF_REF_ROUTE);
             }
+        }
+    }
+
+    /// The end of a test that set flags of interfaces by any name: every flag cleared, as
+    /// `DIOCCLRIFFLAG` and a commit do, and the kifs that `DIOCSETIFFLAG` made off the tree. One
+    /// made for `skip` goes with that flag's count; one made for another flag has no count to
+    /// go with, as in the C (`docs/OPENBSD_BUGS.md` 534), and is let go here. Only `all` and
+    /// `stay` are left: a kif that anything else still needs fails the test.
+    pub(crate) fn end_flags(stay: &[&str]) {
+        let mut w = pf_lock();
+        pfi_clear_flags(&mut w, b"", !0).unwrap();
+        pfi_xcommit(&w);
+        let there: Vec<_> = PFI_IFS
+            .iter(&*w)
+            .map(|k| PoolArc::from_ref(k).unwrap())
+            .collect();
+        for kif in there {
+            let name = cstr(&kif.pfik_name);
+            if name == IFG_ALL || stay.iter().any(|s| s.as_bytes() == name) {
+                continue;
+            }
+            pfi_kif_unref(&mut w, &kif, PFI_KIF_REF_NONE);
+            assert!(!kif.pfik_tree.is_linked(), "{name:?} is needed");
         }
     }
 

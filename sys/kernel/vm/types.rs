@@ -97,10 +97,10 @@
 //!   so the kernel's `km` can use them; the map's and the address space's stay in `bsd` with
 //!   the map. `bsd`'s module re-exports these by name, so its 49 users compile unchanged.
 //! - `vm_prot_t` is one type, `hal::vm::pmap::VmProt` (the pmap's, N3.1); this alias names it.
-//! - N3.5 S1: the kernel's `uvm_coredump_walkmap` (`vm::unix`) takes its callbacks as
-//!   `&mut dyn FnMut` closures, the walk's over a [`CoredumpSeg`]: the `void *cookie` the C
-//!   threads through is whatever the closure captures. The two `fn` types went with `bsd`'s
-//!   copy of the walk at the flip (S2).
+//! - N3.5 S1: the kernel's `uvm_coredump_walkmap` (`vm::unix`) takes its callback as a
+//!   `&mut dyn FnMut` closure over a [`CoredumpSeg`]: the `void *cookie` the C threads through
+//!   is whatever the closure captures. The two `fn` types went with `bsd`'s copy of the walk
+//!   at the flip (S2), and the `setup` callback with the C's first pass (N8.9d).
 
 use sysdefs::base::types::{Off, Paddr};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};

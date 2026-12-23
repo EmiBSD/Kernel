@@ -10667,6 +10667,21 @@ impl PfPoolLimit {
         }
     }
 }
+
+/// Host tests: the states and the source nodes of an earlier test forgotten, not freed: they
+/// are items of that test's memory, and a purge or a walk would read them there.
+#[cfg(test)]
+pub(crate) fn pf_state_test_reset() {
+    PF_STATE_LIST.pfs_list.init();
+    PF_PURGE_GCL.init();
+    PF_PURGE_CUR.set(None);
+    TREE_ID.init();
+    PF_STATETBL.init();
+    TREE_SRC_TRACKING.init();
+    PF_STATUS.states.set(0);
+    PF_STATUS.states_halfopen.set(0);
+    PF_STATUS.src_nodes.set(0);
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -12609,6 +12624,15 @@ mod tests {
         assert_eq!(test6(PF_IN, ifp, &reply), PF_PASS);
         let other = ip6_packet(peer, local, icmp6, &echo6(129, 0x9999));
         assert_eq!(test6(PF_IN, ifp, &other), PF_DROP);
+
+        // The state goes with the test: its tables are the process's.
+        let mut psk = Box::new(hal::user::zeroed::<sysdefs::net::pfvar::PfiocStateKill>());
+        let arg = hal::user::bytes_of_mut(core::slice::from_mut(&mut *psk));
+        ioctl(crate::net::pfvar::DIOCCLRSTATES, arg, p).unwrap();
+        assert_eq!(psk.psk_killed, 1);
+        pf_purge_expired_states(1 << 20, 1 << 20);
+        assert_eq!(PF_STATUS.states.get(), before);
+        assert!(TREE_ID.is_empty() && PF_STATE_LIST.pfs_list.is_empty());
 
         unload(p);
     }

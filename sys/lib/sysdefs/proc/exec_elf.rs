@@ -53,8 +53,9 @@
 //! `exec_elf.c` reads: both targets are 64-bit (`ELFSIZE 64`, so `Elf_Ehdr` is
 //! `Elf64_Ehdr`). M8 (`sys_execve` of static PIE programs) adds the dynamic entry
 //! (`Elf64_Dyn`, for `DT_TEXTREL`), the kernel-only auxiliary vector (`Aux64Info`, the
-//! `AUX_*` ids, `ELF_AUX_ENTRIES`, `ELF_AUX_WORDS`). Sections, symbols and relocations come
-//! with core dumps.
+//! `AUX_*` ids, `ELF_AUX_ENTRIES`, `ELF_AUX_WORDS`). N8.9d (core dumps) adds the section
+//! header, `ET_CORE`, `PN_XNUM`, `PF_ISVNODE` and `struct elfcore_procinfo`; symbols and
+//! relocations have no user in the kernel.
 //!
 //! ## Redesign
 //! - N8.9b: the ELF header, the program header, the note header, the dynamic entry and the
@@ -64,6 +65,8 @@
 //! - `ELF_TRUNC`, `ELF_ROUND` and `elfround` wrap, as the C's unsigned arithmetic does: their
 //!   operands come from the file (LZ's plain `-` and `+` panicked a kernel built with
 //!   overflow checks for `p_align == 0` or an address near the end of the space).
+//! - N8.9d: `struct elfcore_procinfo`'s `cpi_name` is bytes (the C's `int8_t`): it holds the
+//!   process's name, which the kernel keeps as bytes; the layout is the same.
 
 /// `Elf64_Addr`.
 pub type Elf64Addr = u64;
@@ -107,6 +110,8 @@ pub const ELFCLASS64: u8 = 2;
 pub const ELFDATA2LSB: u8 = 1;
 /// `EV_CURRENT`: the current version.
 pub const EV_CURRENT: u32 = 1;
+/// `ELFOSABI_SYSV`: UNIX System V ABI.
+pub const ELFOSABI_SYSV: u8 = 0;
 /// `ELFOSABI_OPENBSD`.
 pub const ELFOSABI_OPENBSD: u8 = 12;
 
@@ -114,6 +119,8 @@ pub const ELFOSABI_OPENBSD: u8 = 12;
 pub const ET_EXEC: u16 = 2;
 /// `ET_DYN`: shared object file.
 pub const ET_DYN: u16 = 3;
+/// `ET_CORE`: core file.
+pub const ET_CORE: u16 = 4;
 
 /// `EM_AMD64` (`EM_X86_64`).
 pub const EM_AMD64: u16 = 62;
@@ -170,6 +177,60 @@ crate::abi_pod!(Elf64Ehdr {
     e_shnum: Elf64Half,
     e_shstrndx: Elf64Half,
 });
+
+/// `PN_XNUM`: the `e_phnum` of a file with this many program headers or more; the count is
+/// then the first section header's `sh_info`.
+pub const PN_XNUM: u16 = 0xffff;
+
+/// `Elf64_Shdr`: a section header.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Elf64Shdr {
+    /// `sh_name`: section name (`.shstrtab` index).
+    pub sh_name: Elf64Word,
+    /// `sh_type`: section type (`SHT_*`).
+    pub sh_type: Elf64Word,
+    /// `sh_flags`: section flags.
+    pub sh_flags: Elf64Xword,
+    /// `sh_addr`: virtual address.
+    pub sh_addr: Elf64Addr,
+    /// `sh_offset`: file offset.
+    pub sh_offset: Elf64Off,
+    /// `sh_size`: section size.
+    pub sh_size: Elf64Xword,
+    /// `sh_link`: link to another section.
+    pub sh_link: Elf64Word,
+    /// `sh_info`: misc info.
+    pub sh_info: Elf64Word,
+    /// `sh_addralign`: memory alignment.
+    pub sh_addralign: Elf64Xword,
+    /// `sh_entsize`: table entry size.
+    pub sh_entsize: Elf64Xword,
+}
+
+crate::abi_pod!(Elf64Shdr {
+    sh_name: Elf64Word,
+    sh_type: Elf64Word,
+    sh_flags: Elf64Xword,
+    sh_addr: Elf64Addr,
+    sh_offset: Elf64Off,
+    sh_size: Elf64Xword,
+    sh_link: Elf64Word,
+    sh_info: Elf64Word,
+    sh_addralign: Elf64Xword,
+    sh_entsize: Elf64Xword,
+});
+
+/// `Elf_Shdr` (`ELFSIZE 64`).
+pub type ElfShdr = Elf64Shdr;
+
+/// `SHT_NULL`: inactive.
+pub const SHT_NULL: u32 = 0;
+/// `SHT_STRTAB`: string table section.
+pub const SHT_STRTAB: u32 = 3;
+
+/// `ELF_SHSTRTAB`: section header string table.
+pub const ELF_SHSTRTAB: &str = ".shstrtab";
 
 /// `Elf64_Phdr`: a program header.
 #[repr(C)]
@@ -248,6 +309,8 @@ pub const PF_X: u32 = 0x1;
 pub const PF_W: u32 = 0x2;
 /// `PF_R`: readable.
 pub const PF_R: u32 = 0x4;
+/// `PF_ISVNODE`: for coredump segments: the memory maps a file.
+pub const PF_ISVNODE: u32 = 0x0010_0000;
 /// `PF_OPENBSD_MUTABLE`.
 pub const PF_OPENBSD_MUTABLE: u32 = 0x0800_0000;
 
@@ -307,6 +370,79 @@ pub const NT_OPENBSD_AUXV: u32 = 11;
 pub const NT_OPENBSD_REGS: u32 = 20;
 /// `NT_OPENBSD_FPREGS`: note is a "fpreg" structure.
 pub const NT_OPENBSD_FPREGS: u32 = 21;
+/// `NT_OPENBSD_PACMASK`: note is two pointer masks (code and data) of the pointer
+/// authentication's bits.
+pub const NT_OPENBSD_PACMASK: u32 = 24;
+
+/// `ELFCORE_PROCINFO_VERSION`.
+pub const ELFCORE_PROCINFO_VERSION: u32 = 1;
+
+/// `struct elfcore_procinfo`: the descriptor of an `NT_OPENBSD_PROCINFO` note. Its first
+/// members are version 1's; a later version may only add after them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ElfcoreProcinfo {
+    /// `cpi_version`: `ELFCORE_PROCINFO_VERSION`.
+    pub cpi_version: u32,
+    /// `cpi_cpisize`: `sizeof(elfcore_procinfo)`.
+    pub cpi_cpisize: u32,
+    /// `cpi_signo`: killing signal.
+    pub cpi_signo: u32,
+    /// `cpi_sigcode`: signal code.
+    pub cpi_sigcode: u32,
+    /// `cpi_sigpend`: pending signals.
+    pub cpi_sigpend: u32,
+    /// `cpi_sigmask`: blocked signals.
+    pub cpi_sigmask: u32,
+    /// `cpi_sigignore`: ignored signals.
+    pub cpi_sigignore: u32,
+    /// `cpi_sigcatch`: signals being caught by user.
+    pub cpi_sigcatch: u32,
+    /// `cpi_pid`: process ID.
+    pub cpi_pid: i32,
+    /// `cpi_ppid`: parent process ID.
+    pub cpi_ppid: i32,
+    /// `cpi_pgrp`: process group ID.
+    pub cpi_pgrp: i32,
+    /// `cpi_sid`: session ID.
+    pub cpi_sid: i32,
+    /// `cpi_ruid`: real user ID.
+    pub cpi_ruid: u32,
+    /// `cpi_euid`: effective user ID.
+    pub cpi_euid: u32,
+    /// `cpi_svuid`: saved user ID.
+    pub cpi_svuid: u32,
+    /// `cpi_rgid`: real group ID.
+    pub cpi_rgid: u32,
+    /// `cpi_egid`: effective group ID.
+    pub cpi_egid: u32,
+    /// `cpi_svgid`: saved group ID.
+    pub cpi_svgid: u32,
+    /// `cpi_name`: copy of `pr->ps_comm`.
+    pub cpi_name: [u8; 32],
+}
+
+crate::abi_pod!(ElfcoreProcinfo {
+    cpi_version: u32,
+    cpi_cpisize: u32,
+    cpi_signo: u32,
+    cpi_sigcode: u32,
+    cpi_sigpend: u32,
+    cpi_sigmask: u32,
+    cpi_sigignore: u32,
+    cpi_sigcatch: u32,
+    cpi_pid: i32,
+    cpi_ppid: i32,
+    cpi_pgrp: i32,
+    cpi_sid: i32,
+    cpi_ruid: u32,
+    cpi_euid: u32,
+    cpi_svuid: u32,
+    cpi_rgid: u32,
+    cpi_egid: u32,
+    cpi_svgid: u32,
+    cpi_name: [u8; 32],
+});
 
 /// `ELFROUNDSIZE`: `sizeof(Elf_Word)`.
 pub const ELFROUNDSIZE: usize = size_of::<Elf64Word>();
@@ -411,6 +547,8 @@ pub const ELF_AUX_WORDS: usize = size_of::<AuxInfo>() * ELF_AUX_ENTRIES / size_o
 const _: () = {
     assert!(size_of::<Elf64Ehdr>() == 64);
     assert!(size_of::<Elf64Phdr>() == 56);
+    assert!(size_of::<Elf64Shdr>() == 64);
+    assert!(size_of::<ElfcoreProcinfo>() == 104);
     assert!(size_of::<Elf64Note>() == 12);
     assert!(size_of::<Elf64Dyn>() == 16);
     assert!(size_of::<Aux64Info>() == 16);
@@ -443,6 +581,38 @@ mod tests {
         );
         assert_eq!(elfround(u32::MAX as usize), 0x1_0000_0000);
         assert_eq!(elfround(usize::MAX), 0);
+    }
+
+    /// What a core file is made of, against the C's header.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_core_constants_are_the_headers() {
+        let defs = crate::reftest::defines("sys/sys/exec_elf.h");
+        for (name, value) in [
+            ("ELFOSABI_SYSV", i64::from(ELFOSABI_SYSV)),
+            ("ELFOSABI_OPENBSD", i64::from(ELFOSABI_OPENBSD)),
+            ("ET_CORE", i64::from(ET_CORE)),
+            ("PN_XNUM", i64::from(PN_XNUM)),
+            ("SHT_NULL", i64::from(SHT_NULL)),
+            ("SHT_STRTAB", i64::from(SHT_STRTAB)),
+            ("PF_ISVNODE", i64::from(PF_ISVNODE)),
+            ("NT_OPENBSD_PROCINFO", i64::from(NT_OPENBSD_PROCINFO)),
+            ("NT_OPENBSD_AUXV", i64::from(NT_OPENBSD_AUXV)),
+            ("NT_OPENBSD_REGS", i64::from(NT_OPENBSD_REGS)),
+            ("NT_OPENBSD_FPREGS", i64::from(NT_OPENBSD_FPREGS)),
+            ("NT_OPENBSD_PACMASK", i64::from(NT_OPENBSD_PACMASK)),
+            (
+                "ELFCORE_PROCINFO_VERSION",
+                i64::from(ELFCORE_PROCINFO_VERSION),
+            ),
+            ("ELF_AUX_ENTRIES", ELF_AUX_ENTRIES as i64),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
+        assert_eq!(
+            defs.get("ELF_SHSTRTAB").map(|s| s.trim_matches('"')),
+            Some(ELF_SHSTRTAB)
+        );
     }
 }
 /* </TESTS> */

@@ -95,16 +95,13 @@
 //!   the other CPU has just found.
 //! - The SA an incoming packet came through is not cached once it is deleted; the C caches it
 //!   until a packet comes through another (624).
-//! - A flow changed to bypass by a second `SADB_X_ADDFLOW` keeps the SA it had cached, and
-//!   [`ipsp_spd_lookup`] still answers it, as in the C (625: kept until N8.6d's
-//!   run C, which fixes it, decision 62). One whose gateway or identities change goes on
-//!   taking the packets that come through the SA it had cached; the same fix ends it.
-//! - A policy without a gateway at all (an address of no family, not 0.0.0.0) is taken as one
-//!   that names a peer, as in the C (627: kept until N8.6d's run C, which fixes it, decision 62).
-//! - A packet in is taken through the SA the policy caches without a look at where that SA is
-//!   from, as in the C: a policy that names no peer takes any host's of the flow through the SA
-//!   of the last one, and drops the same packet when that SA is not cached (628: kept, the
-//!   user decides).
+//! - A flow changed by a second `SADB_X_ADDFLOW` forgets the SA it had cached; the C keeps it,
+//!   and goes on answering it for a flow changed to bypass and accepting what comes in through
+//!   it (625, decision 62).
+//! - A policy without a gateway at all (`peer any`: an address of no family) names no peer, as
+//!   0.0.0.0 does; the C takes its empty address for one (627, decision 62).
+//! - A policy that names no peer takes a packet only through an SA from the packet's own source;
+//!   the C takes it through the SA the policy caches, whoever's it is (628, decision 64).
 //! - A negative `hlen`, which no caller passes, is `EINVAL`, not a `panic(9)` of `m_copydata`.
 //! - The flow of an IPv6 packet has the protocol of the header after the IPv6 one, an extension
 //!   header's too, and no ports then: the C's.
@@ -126,7 +123,7 @@ use hal::sync::mutex::MutexedGuard;
 use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::rwlock::{Guarded, Witness};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::socket::{AF_INET, AF_INET6, PF_KEY};
+use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC, PF_KEY};
 use sysdefs::netinet::in_::{
     INADDR_ANY, INADDR_BROADCAST, IPPROTO_ESP, IPPROTO_IPCOMP, IPPROTO_TCP, IPPROTO_UDP,
     IPSEC_LEVEL_AVAIL, IPSEC_LEVEL_BYPASS, InAddr, SockaddrIn,
@@ -332,8 +329,11 @@ impl<'a> Match<'a> {
         // Do we have a cached entry? If so, check if it's still valid.
         let mut c = CacheHold::enter_valid(self.ipo);
         if let Some(tdb) = tdbin {
-            // Direct match in the cache.
-            if c.tdb().is_some_and(|cached| core::ptr::eq(cached, tdb)) {
+            // Direct match in the cache. A policy without a peer caches the SA of the last
+            // packet's source, which may not be this one's.
+            if c.tdb().is_some_and(|cached| core::ptr::eq(cached, tdb))
+                && (!self.dignore || self.serves_input(tdb))
+            {
                 return self.answer(&c);
             }
             // Match source/dest IDs.
@@ -459,13 +459,16 @@ static SPD_TABLES: Guarded<Option<SpdTables>> = Guarded::new_net(None);
 static IPSEC_ACQUIRE_HEAD: PinList<IpaNext> = PinList::new();
 
 /// The pools of the policies and the acquires (`pfkey_init`'s two of its four,
-/// `pfkeyv2.c:238-243`).
+/// `pfkeyv2.c:238-243`); a second call, a test's, keeps them.
 pub fn spd_init() {
-    let made = IPSEC_POLICY_POOL
-        .init_recorded(IPL_SOFTNET, 0, "ipsec policy")
-        .and_then(|()| IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire"));
-    if let Err(e) = made {
-        kpanic(format_args!("spd_init: {e:?}"));
+    for made in [
+        IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy"),
+        IPSEC_ACQUIRE_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec acquire"),
+    ] {
+        match made {
+            Ok(()) | Err(Errno::EBUSY) => {}
+            Err(e) => kpanic(format_args!("spd_init: {e:?}")),
+        }
     }
 }
 
@@ -595,11 +598,6 @@ pub fn ipsp_spd_lookup(
     let n = ipo.n.get(net);
 
     match n.ipo_type {
-        // A flow that asked for IPsec before it was changed to this keeps its SA
-        // (`## Deviations`).
-        IPSP_PERMIT if want_tdb && ipo.has_cached_tdb() => {
-            return ipsp_spd_inp(seclevel, CacheHold::enter(ipo).tdb(), want_tdb);
-        }
         IPSP_PERMIT => return ipsp_spd_inp(seclevel, None, want_tdb),
         IPSP_DENY => return Err(SpdError::Errno(Errno::EHOSTUNREACH)),
         // Nothing more needed here.
@@ -741,8 +739,9 @@ fn bytes_at<const N: usize>(header: &[u8], off: usize) -> [u8; N] {
     b
 }
 
-/// Whether a policy with gateway `dst` names no peer: any address, or all ones. One without a
-/// gateway at all (no family) is not among them, as in the C (`## Deviations`).
+/// Whether a policy with gateway `dst` names no peer: any address, all ones, or no gateway at
+/// all (no family: `peer any`), which the C does not count among them (`## Deviations`). Only
+/// for the gateway: a local address of no family is one, empty ([`no_source`]).
 fn no_peer(dst: &SockaddrUnion) -> bool {
     match dst.sa_family() {
         AF_INET => matches!(dst.sin_addr().s_addr, INADDR_ANY | INADDR_BROADCAST),
@@ -750,6 +749,7 @@ fn no_peer(dst: &SockaddrUnion) -> bool {
             let addr = dst.sin6_addr();
             in6_is_addr_unspecified(&addr) || addr == IN6MASK128
         }
+        AF_UNSPEC => true,
         _ => false,
     }
 }
@@ -778,9 +778,10 @@ fn bypassed(sl: IpsecLevel) -> bool {
 }
 
 /// The end of `SADB_X_ADDFLOW` for a new flow (`pfkeyv2.c:1991-2007`): `ipo` enters the SPD of
-/// its routing domain, which owns it from here. `EEXIST` when the SPD has a policy of that flow
-/// and mask, `ENOMEM` without memory (the C answers neither: its caller returns 0, 6d's
-/// decision); `ipo` is dropped then.
+/// its routing domain, which owns it from here. `ENOMEM` without memory, which is the request's
+/// answer (docs/OPENBSD_BUGS.md row 791, decision 65: the C's is 0). `EEXIST` when the SPD has a
+/// policy of that flow and mask, which `SADB_X_ADDFLOW` never gets: it looks for one first, under
+/// the same exclusive net lock. `ipo` is dropped then.
 pub fn ipsec_policy_insert(
     net: &mut NetWriter<'_>,
     ipo: PoolArc<IpsecPolicy>,
@@ -801,15 +802,17 @@ pub fn ipsec_policy_insert(
 }
 
 /// The end of `SADB_X_ADDFLOW` for a flow the SPD had (`pfkeyv2.c:2009`), whose configuration
-/// the caller has just written: the next packet searches for an SA again. The SA that is cached
-/// stays until then, as in the C.
+/// the caller has just written: the SA that is cached is forgotten, and the next packet searches
+/// for one again.
 pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
-    CacheHold::enter(ipo).set_last_searched(0);
+    let mut c = CacheHold::enter(ipo);
+    c.forget();
+    c.set_last_searched(0);
 }
 
 /// `ipsec_delete_policy`: deletes the policy of `ipo`'s flow and mask from the SPD, with its
 /// acquires. `ESRCH` when there is none. The policy is freed with its last handle, here unless
-/// the caller or an acquire being looked at has one.
+/// the caller has one, or an acquire's timer that is giving up on it.
 pub fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
     let ipo = spd_tree_mut(net, rtable_l2(ipo.ipo_rdomain))
         .and_then(|rnh| rnh.delete(ipo.ipo_addr.as_bytes(), Some(ipo.ipo_mask.as_bytes())))
@@ -1017,25 +1020,22 @@ fn ipsp_spd_inp(
     Ok(Some(tdb))
 }
 
-/// `ipsec_get_acquire`: the pending acquire of sequence number `seq` and the policy that wants
-/// it, each with a handle: the timer may give up on it at any time.
+/// `ipsec_get_acquire`: the pending acquire of sequence number `seq`, with a handle: the timer
+/// may give up on it at any time.
 /// XXX Need to use a better data structure.
-pub fn ipsec_get_acquire<W: Witness + ?Sized>(
-    net: &W,
-    seq: u32,
-) -> Option<(PoolArc<IpsecAcquire>, PoolArc<IpsecPolicy>)> {
+pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolArc<IpsecAcquire>> {
     let _ = SPD_TABLES.get(net); // NET_ASSERT_LOCKED()
 
     let a = IPSEC_ACQUIRE_MTX.lock();
-    let ipa = IPSEC_ACQUIRE_HEAD
+    IPSEC_ACQUIRE_HEAD
         .iter(&a)
-        .find(|ipa| *ipa.ipa_seq.get(&a) == seq)?;
-    Some((PoolArc::from_ref(ipa)?, ipa.ipa_policy.get(&a).clone()?))
+        .find(|ipa| *ipa.ipa_seq.get(&a) == seq)
+        .and_then(PoolArc::from_ref)
 }
 
 /// The database as after [`spd_init`], for the tests (testing.md): the trees, the policies and
 /// the acquires an earlier test left are unlinked and forgotten, never freed. `bsd`'s
-/// differential tests call it too.
+/// differential tests (`PF_KEY`'s and IPsec's input's) call it too.
 #[cfg(any(test, feature = "doubles"))]
 pub fn spd_test_reset() {
     let mut a = IPSEC_ACQUIRE_MTX.lock();
@@ -1663,10 +1663,16 @@ mod tests {
         let bypass = Some(level(IPSEC_LEVEL_BYPASS));
         assert_eq!(letter(&lookup(OUT, None, bypass, None)), 'd');
         // The packet's destination is the gateway; any is; a network of them is not.
-        for (gw, want) in [(DST, 'n'), (0, 'n'), (u32::MAX, 'n'), (PEER, 'd')] {
-            net(|net| change(net, &ipo, |n| n.ipo_dst = su(gw)));
-            assert_eq!(letter(&lookup(OUT, None, bypass, None)), want, "{gw:x}");
-            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd', "{gw:x}");
+        for (gw, want) in [
+            (su(DST), 'n'),
+            (su(0), 'n'),
+            (su(u32::MAX), 'n'),
+            (SockaddrUnion::new(), 'n'),
+            (su(PEER), 'd'),
+        ] {
+            net(|net| change(net, &ipo, |n| n.ipo_dst = gw));
+            assert_eq!(letter(&lookup(OUT, None, bypass, None)), want);
+            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd');
         }
         net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
     }
@@ -1675,9 +1681,9 @@ mod tests {
     fn a_policy_without_a_peer_serves_the_sa_of_each_host() {
         let _t = setup();
         let before = nout();
-        for gw in [0, u32::MAX] {
+        for gw in [su(0), su(u32::MAX), SockaddrUnion::new()] {
             let (ipo, a, b) = net(|net| {
-                let ipo = policy_of(flow(OUT), IPSP_IPSEC_REQUIRE, su(gw));
+                let ipo = policy_of(flow(OUT), IPSP_IPSEC_REQUIRE, gw);
                 ipsec_policy_insert(net, ipo.clone()).unwrap();
                 let a = put(net, 1, HERE, DST, IPPROTO_ESP);
                 (ipo, a, put(net, 2, HERE, PEER, IPPROTO_ESP))
@@ -1707,18 +1713,18 @@ mod tests {
     fn a_policy_without_a_peer_takes_a_packet_from_its_own_source() {
         let _t = setup();
         let before = nout();
-        for gw in [0, u32::MAX] {
+        for gw in [su(0), su(u32::MAX), SockaddrUnion::new()] {
             let (ipo, own, other) = net(|net| {
-                let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, su(gw));
+                let ipo = policy_of(flow(IN), IPSP_IPSEC_REQUIRE, gw);
                 ipsec_policy_insert(net, ipo.clone()).unwrap();
                 // From the packet's own source, and from 192.0.2.9.
                 let own = put(net, 1, SRC, HERE, IPPROTO_ESP);
                 (ipo, own, put(net, 2, 0xc000_0209, HERE, IPPROTO_ESP))
             });
             for _ in 0..2 {
-                assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'd', "{gw:x}");
+                assert_eq!(letter(&lookup(IN, Some(&other), None, None)), 'd');
                 assert!(same(cached(&ipo).as_ref(), &own), "found for its source");
-                assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n', "{gw:x}");
+                assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
                 assert!(same(cached(&ipo).as_ref(), &own));
                 assert_eq!(letter(&lookup(IN, None, None, None)), 'd', "in the clear");
                 assert_eq!(last_searched(&ipo), 0);
@@ -1730,7 +1736,7 @@ mod tests {
             uncache(&ipo);
             let m = packet(SRC + 1, DST, IPPROTO_ICMP, &[]);
             let v = lookup_of(&m, (INET, 20), IN, Some(&own), None);
-            assert_eq!(letter(&v), 'd', "{gw:x}");
+            assert_eq!(letter(&v), 'd');
             assert!(cached(&ipo).is_none());
             let asked = acquired();
             assert_eq!((asked.len(), asked[0].gw), (1, su(SRC + 1)));
@@ -1747,7 +1753,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_without_a_peer_takes_any_source_through_the_sa_it_caches_as_in_the_c() {
+    fn a_policy_without_a_peer_takes_no_other_source_through_the_sa_it_caches() {
         let _t = setup();
         let before = nout();
         let (ipo, own) = net(|net| {
@@ -1760,9 +1766,7 @@ mod tests {
         assert_eq!(next(), 'd', "SRC's SA is not SRC + 1's");
         assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
         // docs/OPENBSD_BUGS.md, 628: the same packet, while SRC's SA is cached.
-        assert_eq!(next(), 'n');
         assert!(same(cached(&ipo).as_ref(), &own));
-        uncache(&ipo);
         assert_eq!(next(), 'd');
         assert_eq!(acquired().len(), 1);
         net(|net| {
@@ -2036,47 +2040,6 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_of_no_gateway_takes_what_its_hash_bucket_has_as_in_the_c() {
-        let _t = setup();
-        let nowhere = SockaddrUnion::new();
-        let ipo = net(|net| policy(net, IPSP_IPSEC_REQUIRE, OUT));
-        net(|net| change(net, &ipo, |n| n.ipo_dst = nowhere));
-        for _ in 0..2 {
-            assert_eq!(letter(&lookup(OUT, None, None, None)), 'd');
-        }
-        let asked = acquired();
-        assert_eq!((asked.len(), asked[0].gw), (1, nowhere));
-
-        // docs/OPENBSD_BUGS.md, 627: the SA to a host that has nothing to do with the packet, if
-        // it is in the bucket of the empty address.
-        let t = net(|net| {
-            (1..2000).find_map(|i| {
-                let t = put(net, i, HERE, PEER + i, IPPROTO_ESP);
-                let esp = IPPROTO_ESP as u8;
-                if gettdbbydst(net, 0, &nowhere, esp, None, None, None).is_none() {
-                    tdb_delete(net, &t);
-                    return None;
-                }
-                Some(t)
-            })
-        })
-        .unwrap();
-        for _ in 0..2 {
-            assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
-        }
-        // An incoming one is refused whatever it came through.
-        let ipo_in = net(|net| policy(net, IPSP_IPSEC_REQUIRE, IN));
-        net(|net| change(net, &ipo_in, |n| n.ipo_dst = nowhere));
-        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
-        net(|net| {
-            tdb_delete(net, &t);
-            for ipo in [&ipo, &ipo_in] {
-                ipsec_delete_policy(net, ipo).unwrap();
-            }
-        });
-    }
-
-    #[test]
     fn a_policy_that_found_nothing_searches_again_when_an_sa_was_added() {
         let _t = setup();
         let ipo = net(|net| policy(net, IPSP_IPSEC_REQUIRE, OUT));
@@ -2281,7 +2244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_changed_to_bypass_keeps_its_cached_sa_as_in_the_c() {
+    fn a_flow_changed_to_bypass_forgets_its_cached_sa() {
         let _t = setup();
         let (ipo, t) = net(|net| {
             let ipo = policy(net, IPSP_IPSEC_REQUIRE, OUT);
@@ -2292,15 +2255,17 @@ mod tests {
             change(net, &ipo, |n| n.ipo_type = IPSP_PERMIT);
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: until the SA goes.
-        assert!(same(lookup(OUT, None, None, None).unwrap().as_ref(), &t));
-        net(|net| tdb_delete(net, &t));
+        // docs/OPENBSD_BUGS.md, 625: in the clear from now on, though the SA is there.
+        assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
-        net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
+        net(|net| {
+            tdb_delete(net, &t);
+            ipsec_delete_policy(net, &ipo).unwrap();
+        });
     }
 
     #[test]
-    fn a_flow_in_that_changes_its_gateway_keeps_its_cached_sa_as_in_the_c() {
+    fn a_flow_in_that_changes_its_gateway_forgets_its_cached_sa() {
         let _t = setup();
         let before = nout();
         let (ipo, t) = net(|net| {
@@ -2312,9 +2277,8 @@ mod tests {
             change(net, &ipo, |n| n.ipo_dst = su(PEER + 1));
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good while it is cached.
-        assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'n');
-        uncache(&ipo);
+        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good no more.
+        assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
         assert_eq!(acquired()[0].gw, su(PEER + 1));
         net(|net| {
@@ -2534,9 +2498,15 @@ mod tests {
 
         // Each is found by the number its message had.
         for asked in asked.iter().chain(&second) {
-            let (ipa, of) = shared(|net| ipsec_get_acquire(net, asked.seq)).unwrap();
+            let ipa = shared(|net| ipsec_get_acquire(net, asked.seq)).unwrap();
             assert_eq!(ipa.ipa_addr, asked.gw);
-            assert!(PoolArc::ptr_eq(&of, &ipo));
+            let a = IPSEC_ACQUIRE_MTX.lock();
+            assert!(
+                ipa.ipa_policy
+                    .get(&a)
+                    .as_ref()
+                    .is_some_and(|of| PoolArc::ptr_eq(of, &ipo))
+            );
         }
         assert!(shared(|net| ipsec_get_acquire(net, u32::MAX)).is_none());
 
@@ -2695,8 +2665,8 @@ mod tests {
         // Key management looks at it while the timer, then the deletion, go by.
         for timer in [true, false] {
             let (ipo, ipa, seq) = asked();
-            let (held, of) = shared(|net| ipsec_get_acquire(net, seq)).unwrap();
-            assert!(PoolArc::ptr_eq(&held, &ipa) && PoolArc::ptr_eq(&of, &ipo));
+            let held = shared(|net| ipsec_get_acquire(net, seq)).unwrap();
+            assert!(PoolArc::ptr_eq(&held, &ipa));
             if timer {
                 ipsp_delete_acquire_timer(&arg(&ipa));
                 assert!(shared(|net| ipsec_get_acquire(net, seq)).is_none());
@@ -2704,8 +2674,10 @@ mod tests {
             net(|net| ipsec_delete_policy(net, &ipo)).unwrap();
             gone(&ipo, &ipa);
             drop((ipo, ipa));
-            assert_eq!((held.ipa_addr, of.ipo_addr), (su(PEER), flow(OUT).0));
-            drop((held, of));
+            // It is read after its policy is freed.
+            assert_eq!(IPSEC_POLICY_POOL.nout(), before[1]);
+            assert_eq!(held.ipa_addr, su(PEER));
+            drop(held);
             assert_eq!(nout(), before);
         }
     }

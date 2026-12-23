@@ -41,6 +41,7 @@
 //!   inserted after it. [`PinQueue::span_from`] does the same from an element the caller
 //!   names (a cursor kept between walks: purge's `cur`), checked to be on this queue in the
 //!   snapshot's critical section.
+//!   [`Span::tail`] lends the snapshot's last element, for a walk that goes on later.
 //! - [`PinQueue::remove`] holds the links lock exclusively (so no walk is alive) and the ends
 //!   lock.
 //!
@@ -302,6 +303,20 @@ pub struct Span<'a, A: PinQueueAdapter> {
     _borrow: PhantomData<&'a A::Elem>,
 }
 
+impl<'a, A: PinQueueAdapter> Span<'a, A> {
+    /// `TAILQ_LAST` as the snapshot saw it: the element the walk ends with, pinned, wherever
+    /// the walk is; `None` for a snapshot of an empty queue. pfsync's bulk send keeps it
+    /// (`snd_tail`), to know in a later walk where the first one would have ended.
+    ///
+    /// It is linked for all of `'a`, also when the walk is over: the span borrows the links
+    /// witness for `'a`, and nothing leaves the queue without that lock held exclusively (Q5).
+    /// Its `next`, which an insertion may write meanwhile, is not read (Q3).
+    #[inline]
+    pub fn tail(&self) -> Option<Pin<&'a A::Elem>> {
+        self.tail.map(|p| pinned_of(entry_at::<A::Elem>(p)))
+    }
+}
+
 impl<'a, A: PinQueueAdapter> Iterator for Span<'a, A> {
     type Item = Pin<&'a A::Elem>;
 
@@ -445,6 +460,47 @@ mod tests {
         );
         assert!(span.next().is_none());
         assert_eq!(walk(q.span(&r, &mut mtx.lock())), [1, 2, 3, 4, 5, 6]);
+        drop(r);
+        let mut w = rwl.write();
+        for e in &s {
+            q.remove(&mut w, &mut mtx.lock(), e);
+        }
+    }
+
+    /// pfsync's `snd_tail`: the snapshot's last element, whatever goes on after it, at the
+    /// start of the walk, on the way and when it is over.
+    #[test]
+    fn a_span_s_tail_is_its_snapshot_s_last_element() {
+        let (rwl, mtx) = locks();
+        let q: PinQueue<StateList> = PinQueue::new();
+        let s: Vec<_> = (1..=4).map(leaked).collect();
+        let tail = |span: &Span<'_, StateList>| span.tail().map(|e| e.v);
+        let r = rwl.read();
+
+        let mut empty = q.span(&r, &mut mtx.lock());
+        assert_eq!(tail(&empty), None);
+        q.insert_tail(&mut mtx.lock(), s[0]);
+        assert!(empty.next().is_none());
+        assert_eq!(tail(&empty), None, "the queue was empty");
+
+        let mut one = q.span(&r, &mut mtx.lock());
+        assert_eq!(tail(&one), Some(1));
+        q.insert_tail(&mut mtx.lock(), s[1]);
+        q.insert_tail(&mut mtx.lock(), s[2]);
+        assert_eq!(tail(&one), Some(1), "what came later is not the snapshot's");
+        assert_eq!(one.next().map(|e| e.v), Some(1));
+        assert!(one.next().is_none());
+        assert_eq!(tail(&one), Some(1), "the walk is over");
+
+        let mut from = q.span_from(&r, &mut mtx.lock(), &s[1]).unwrap();
+        q.insert_tail(&mut mtx.lock(), s[3]);
+        assert_eq!(tail(&from), Some(3));
+        assert_eq!(from.by_ref().map(|e| e.v).collect::<Vec<_>>(), [2, 3]);
+        // It is lent for as long as the witness is, not for as long as the span.
+        let last = from.tail();
+        drop(from);
+        assert_eq!(last.map(|e| e.v), Some(3));
+
         drop(r);
         let mut w = rwl.write();
         for e in &s {

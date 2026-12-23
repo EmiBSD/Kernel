@@ -50,6 +50,7 @@ pub mod pfkeyv2;
 pub mod pfkeyv2_convert;
 pub mod pfkeyv2_parsemessage;
 pub mod pfkeyv2_sa;
+pub mod pfkeyv2_spd;
 pub mod proto;
 pub mod radix;
 pub mod route;

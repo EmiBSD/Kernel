@@ -131,8 +131,7 @@
 //! - Functions that make a thread runnable (`ptsignal_locked`, `process_continue`,
 //!   `process_stop`, `thrkill`, `userret`, `trapsignal`) take the thread pinned
 //!   (`Pin<&Thread>`, the scheduler's queues link it); the others a plain reference.
-//! - The machine's and the other subsystems' calls (`sendsig`, `exit1`, `coredump`,
-//!   `signotify`, `PROC_STACK`, `TCB_GET`, `initprocess`) are [`ProcGlue`] methods.
+//! - The machine's and the other subsystems' calls (`sendsig`, `exit1`, `signotify`, `PROC_STACK`, `TCB_GET`, `initprocess`) are [`ProcGlue`] methods.
 //! - `sleep_signal_check` (`kern_synch.c`) is `kernel::sched`'s, over this module.
 //! - `p_sigstk` and `p_sigval` are the thread's own words ([`SigaltstackWord`],
 //!   [`SigvalWord`]), members of `kernel::proc::Thread`.
@@ -2074,8 +2073,14 @@ pub fn postsig<G: ProcGlue>(p: &Thread<G>, signum: i32, sctx: &Sigctx) {
 /// accounting record with the signal termination. If dumping core, save the signal number
 /// for the debugger. Calls exit and does not return.
 pub fn sigexit<G: ProcGlue>(p: &Thread<G>, signum: i32) -> ! {
-    let mut signum = signum;
+    let xsig = sigexit_dump(p, signum);
+    G::exit1(p, 0, xsig, EXIT_NORMAL)
+    // NOTREACHED
+}
 
+/// `sigexit` up to the exit: the signal the process ends with, with `WCOREFLAG` when it left
+/// a core.
+pub(crate) fn sigexit_dump<G: ProcGlue>(p: &Thread<G>, mut signum: i32) -> i32 {
     // Mark process as going away
     p.p_flag.fetch_or(P_WEXIT, Ordering::Relaxed);
 
@@ -2089,12 +2094,11 @@ pub fn sigexit<G: ProcGlue>(p: &Thread<G>, signum: i32) -> ! {
             let _ = single_thread_set(p, SINGLE_UNWIND);
         }
 
-        if G::coredump(p).is_ok() {
+        if crate::proc::coredump::coredump(p).is_ok() {
             signum |= WCOREFLAG;
         }
     }
-    G::exit1(p, 0, signum, EXIT_NORMAL)
-    // NOTREACHED
+    signum
 }
 
 /// `sigreturn(2)` (`sig_machdep.c`'s `sys_sigreturn`, the machine-independent half): clean

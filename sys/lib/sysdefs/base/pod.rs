@@ -25,6 +25,7 @@
 //! ## Redesign
 //! - `sysdefs::base::pod::AbiPod` and `sysdefs::abi_pod!` (N3.5, decision 17) moved here unchanged, with the
 //!   doc tests of the macro; the macro's expansion names `$crate::base::pod::AbiPod`.
+//! - N8.9d: `u128` joins the primitives (a machine's vector registers, `struct fpreg`).
 
 /// A type the kernel copies to and from userland as the bytes it is in memory: every byte of
 /// a value is initialised and every bit pattern is a valid value.
@@ -42,7 +43,7 @@ macro_rules! abi_pod_primitive {
     };
 }
 
-abi_pod_primitive!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+abi_pod_primitive!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, isize);
 
 // An array of `AbiPod` elements has no padding between them (a type's size is a multiple of
 // its alignment), so it is `AbiPod` too.

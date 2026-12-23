@@ -115,6 +115,9 @@
 //!   once an address was chosen: that one loses a count of kind `rules` it was never given,
 //!   the rule's own keeps one for ever, and both show in DIOCIGETIFACES
 //!   (`docs/OPENBSD_BUGS.md` 650, fixed by the user's decision 63).
+//! - `pf_rm_rule` gives back the route labels of a rule's pools too, which `pf_addr_setup`
+//!   counts as its operands'; the C gives back the operands' two alone
+//!   (`docs/OPENBSD_BUGS.md` 835).
 //! - `pf_calc_skip_steps` counts a handle per skip step it writes (the slot keeps the rule it
 //!   names, `pfvar.rs`), one per rule and field, when a ruleset is loaded; the C stores
 //!   pointers. The walk reads them with no count.
@@ -550,8 +553,12 @@ pub fn pf_rm_rule(w: &mut PfWrite, q: Option<&PinList<PfRuleEntries>>, rule: &Pf
     }
     pf_tag_unref(rule.wire.tag);
     pf_tag_unref(rule.wire.match_tag);
-    pf_rtlabel_remove(&rule.wire.src.addr);
-    pf_rtlabel_remove(&rule.wire.dst.addr);
+    let r = &rule.wire;
+    for p in [&r.nat, &r.rdr, &r.route] {
+        pf_rtlabel_remove(&p.addr);
+    }
+    pf_rtlabel_remove(&r.src.addr);
+    pf_rtlabel_remove(&r.dst.addr);
     let pools = [&rule.rdr, &rule.nat, &rule.route];
     for h in [&rule.src, &rule.dst]
         .into_iter()

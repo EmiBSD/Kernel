@@ -2460,12 +2460,22 @@ mod ipsec_diff {
         // Let in, dropped in silence, refused; and with the number of its identities.
         let mut said = [0; 4];
         let mut cached = 0;
-        for i in 0..24_000 {
-            let v6 = rnd(2) as usize;
+        let (mut v6, mut named) = (0, true);
+        for i in 0..48_000 {
+            // Two packets for the same SAs and policies: the second finds what they remember.
+            let first = i % 2 == 0;
+            if first {
+                v6 = rnd(2) as usize;
+            }
             let af = [INET, INET6][v6];
             let mine = &sas[3 * v6..][..3];
-            for (a, b) in mine {
-                vary(&mut rnd, a, b, [1, 2]);
+            if first {
+                for (a, b) in mine {
+                    vary(&mut rnd, a, b, [1, 2]);
+                    // `bsd`'s changed policy would keep the SA (docs/OPENBSD_BUGS.md, row 625).
+                    locked(|| crate::netinet::ip_ipsp::tdb_cleanspd(a));
+                }
+                named = true;
             }
             let esp_is_valid = !mine[0].0.has_flags(TDBF_INVALID);
             let peer = |other: bool| match (af, other) {
@@ -2475,14 +2485,17 @@ mod ipsec_diff {
                 (_, true) => su6(a6("fd00:77::3"), 0),
             };
             // The policies of the family, changed as `SADB_X_ADDFLOW` changes one.
-            for (a, b) in &flows[v6] {
-                let gw = match rnd(6) {
-                    0 => peer(true),
-                    1 => SockaddrUnion::new(),
-                    2 if v6 == 0 => su4([0; 4]),
-                    2 => su6(a6("::"), 0),
+            for (a, b) in flows[v6].iter().filter(|_| first) {
+                // Never one of no family, which names a peer for `bsd` alone (row 627).
+                let gw = match (rnd(6), v6) {
+                    (0, _) => peer(true),
+                    (1, 0) => su4([255; 4]),
+                    (2, 0) => su4([0; 4]),
+                    (1 | 2, _) => su6(a6("::"), 0),
                     _ => peer(false),
                 };
+                named &=
+                    [peer(true), peer(false)].map(|p| p.sa_bytes() == gw.sa_bytes()) != [false; 2];
                 let sproto = PROTOCOLS[rnd(3) as usize] as u8;
                 // One that requires an SA asks key management for it when there is none: only
                 // where there is one, for that arms a timeout.
@@ -2517,7 +2530,9 @@ mod ipsec_diff {
                 IPPROTO_DSTOPTS,
                 99,
             ][rnd(6) as usize];
-            let (src, dst) = (peer(rnd(4) == 0), ends(af)[1]);
+            // Where a policy names no peer, `bsd` takes another host's through the SA it
+            // remembers (row 628).
+            let (src, dst) = (peer(named && rnd(4) == 0), ends(af)[1]);
             let mut p = if af == INET {
                 let mut p = std::vec![0; 20];
                 (p[0], p[9]) = (0x45, proto as u8);
