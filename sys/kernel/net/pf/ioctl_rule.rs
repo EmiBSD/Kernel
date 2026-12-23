@@ -225,7 +225,7 @@ fn pf_pool_copyin(from: &PfPoolWire) -> PfPoolWire {
 
 /// `pf_validate_range`: whether some port can be in the range `port`, in host order, under
 /// `op`; for `<>`, whether some port is not. The C answers the opposite.
-pub fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
+fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
     let [a, b] = port;
     match op {
         PF_OP_RRG | PF_OP_XRG => a <= b,
@@ -235,7 +235,7 @@ pub fn pf_validate_range(op: u8, port: [u16; 2]) -> bool {
 }
 
 /// `pf_chk_limiter_action`: whether pf knows `action`. The C answers the opposite.
-pub fn pf_chk_limiter_action(action: i32) -> bool {
+fn pf_chk_limiter_action(action: i32) -> bool {
     matches!(action, PF_LIMITER_NOMATCH | PF_LIMITER_BLOCK)
 }
 
@@ -767,7 +767,7 @@ fn pf_hash_rule_addr(ctx: &mut Md5Ctx, a: &PfRuleAddrWire) {
 
 /// `pf_hash_rule`: the bytes of a rule that `pfsync(4)`'s peers must have alike, in the order
 /// every OpenBSD hashes them.
-pub fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
+fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
     let r = &rule.wire;
     pf_hash_rule_addr(ctx, &r.src);
     pf_hash_rule_addr(ctx, &r.dst);
@@ -796,7 +796,7 @@ pub fn pf_hash_rule(ctx: &mut Md5Ctx, rule: &PfRule) {
 
 /// `pf_calc_chksum`: the MD5 of the inactive rules of `rs` is pf's checksum (`pfctl -s info -v`),
 /// by which pfsync's peers know they have the same rules.
-pub fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
+fn pf_calc_chksum(w: &PfWrite, rs: &PfRuleset) {
     let mut ctx = Md5Ctx::new();
     let inactive = &rs.rules.get(&**w).inactive;
     for rule in rs.queues[usize::from(inactive.ptr.get())].iter(&**w) {
@@ -1010,8 +1010,8 @@ pub fn pf_close_trans(unit: u32) {
 
 /// No transaction is open: those an earlier test left are forgotten, never freed (`testing.md`'s
 /// reset rule: what they hold is that test's memory). The next ticket goes on.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_ioctl_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_ioctl_test_reset() {
     let mut g = PF_IOCTL.write();
     core::mem::forget(core::mem::replace(&mut g.trans, PfTransList::new()));
     g.tcount.fill(0);
@@ -1021,9 +1021,6 @@ pub fn pf_ioctl_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_take_the_same_rules` compares the copy-in, the checks and the
-    // checksum with the running copy's.
-
     use std::boxed::Box;
     use std::vec::Vec;
 

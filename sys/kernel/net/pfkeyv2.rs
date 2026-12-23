@@ -142,8 +142,6 @@
 //! \[s\] the socket's lock. The order is the socket's lock, then `pkp_lk` or `pfkeyv2_mtx`;
 //! the senders take `pkp_lk` with no socket's lock, then each receiver's buffer mutex.
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
-//!
 //! ## Deviations
 //! - The sender's mbuf chain, which holds the keys as `sosend` copied them in, is freed with
 //!   `M_ZEROIZE` whatever the request answers, one with `MSG_OOB` too; the C frees it as it is
@@ -833,14 +831,17 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         });
     }
 
-    // The routing domain an SA or a policy is looked up in: the first one the message names,
-    // else the sender's. Both have to exist.
+    // The routing domain an SA or a policy is of, and is looked up in: that of the first table
+    // the message names, else the sender's. Both tables have to exist, and the first need not be
+    // a domain of its own (docs/OPENBSD_BUGS.md row 966); the second is the one an SA's packets
+    // go on in, whatever its domain.
     let mut rdomain = kp.kcb_rdomain;
     if let Some(r) = request.rdomain() {
         rdomain = r.sadb_x_rdomain_dom1.into();
         if !(rtable_exists(rdomain) && rtable_exists(r.sadb_x_rdomain_dom2.into())) {
             return Err(Errno::EINVAL);
         }
+        rdomain = rtable_l2(rdomain);
     }
 
     let smsg = request.msg();
@@ -857,7 +858,8 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
         SADB_DUMP => match pfkeyv2_dump(&kp, rdomain, &smsg) {
             // The SAs were the answer.
             Ok(()) => return Ok(()),
-            Err(Errno::ENOMEM | Errno::ENOBUFS) => Ok(()),
+            // The C forgets a want of memory here and answers as if nothing had failed
+            // (docs/OPENBSD_BUGS.md row 783).
             Err(e) => Err(e),
         },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
@@ -995,7 +997,7 @@ pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Res
         NET_KEY_SADB_DUMP => {
             G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
             net_locked(|net| {
-                tdb_walk(net, rdomain, |net, tdb, _last| {
+                tdb_walk(net, rdomain, |net, tdb| {
                     pfkeyv2_sysctl_walker(net, tdb, &mut w)
                 })
             })
@@ -1126,8 +1128,8 @@ impl<G: ProcGlue> Usrreqs<G> for PfkeyUsrreqs<G> {
 
 /// The sockets an earlier test left open (it panicked) off the list and out of the counters:
 /// forgotten, never freed (`testing.md`'s reset rule: they are that test's memory).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfkey_test_reset<G: ProcGlue>() {
+#[cfg(test)]
+pub(crate) fn pfkey_test_reset<G: ProcGlue>() {
     let t = tables::<G>();
     let mut g = t.pkp_lk.write();
     while t.pkp_list.remove_first(&mut g) {}
@@ -1219,7 +1221,8 @@ pub(crate) mod tests {
     /// IPsec's; [`Fix::tagged`] takes the pf tags' turn after the timeouts'.
     pub(crate) struct Fix {
         _tags: Option<MutexGuard<'static, ()>>,
-        _locks: [MutexGuard<'static, ()>; 3],
+        _ipsec: testipsec::Turn,
+        _locks: [MutexGuard<'static, ()>; 2],
         pub(crate) p: &'static Thread<G>,
         held: Held,
     }
@@ -1244,7 +1247,7 @@ pub(crate) mod tests {
             timeout::startup(100, 10_000, 10_000_000);
             let tags = tags();
             let (memory, p) = crate::net::unix::tests::setup();
-            let ipsec = testipsec::setup();
+            let ipsec = testipsec::setup_held(&memory);
             rtable_test_reset();
             crate::net::route::route_init();
             rtable_init_doms(&crate::net::route::tests::ROUTE_DOMS);
@@ -1257,7 +1260,8 @@ pub(crate) mod tests {
             pfkey_test_reset::<G>();
             Fix {
                 _tags: tags,
-                _locks: [ipsec, memory, wheel],
+                _ipsec: ipsec,
+                _locks: [memory, wheel],
                 p,
                 held: Held::now(),
             }

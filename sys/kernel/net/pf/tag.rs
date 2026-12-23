@@ -67,7 +67,9 @@
 //!   59, 5a-D5): the C takes no lock in these functions while its callers hold different ones
 //!   (`pfioctl`'s, `pf_free_state`'s, `tdb_free` at `ip_ipsp.c:1133`, PF_KEY at
 //!   `pfkeyv2_convert.c:907`), so two of them can race on the list and on `ref`
-//!   (docs/OPENBSD_BUGS.md). Off the packet path: one mutex pair per call.
+//!   (docs/OPENBSD_BUGS.md, row 484). One mutex pair per call: at a rule's load and at its
+//!   end, and on the packet path only for the first packet of a flow that a `tag` rule takes
+//!   (its state takes a reference), never per packet of a state.
 //! - A name is the bytes of its array up to the first NUL, or the whole array without one
 //!   (the C's `strcmp` would read past an unterminated array); the stored name is `strlcpy`'s
 //!   cut, so an unterminated 64-byte name never matches the 63 bytes stored for it, and a
@@ -133,7 +135,7 @@ impl PfTagTable {
     /// `tagname2tag`: the id of `name`, one more reference to it; when it is not there and
     /// `create`, a new entry with the first free id. 0 when it is not there and not `create`,
     /// when every id up to `TAGID_MAX` is taken, or when no item is left.
-    pub fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
+    fn tagname2tag(&mut self, name: &[u8; PF_TAG_NAME_SIZE], create: bool) -> u16 {
         let wanted = cstr(name);
         if let Some(t) = self.list.iter().find(|t| cstr(&t.name) == wanted) {
             t.refs.set(t.refs.get() + 1);
@@ -174,7 +176,7 @@ impl PfTagTable {
     }
 
     /// `tag2tagname`: `tagid`'s name into `p`; `p` untouched when the id is not there.
-    pub fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
+    fn tag2tagname(&self, tagid: u16, p: &mut [u8; PF_TAG_NAME_SIZE]) {
         if let Some(t) = self.list.iter().find(|t| t.tag == tagid) {
             strlcpy(p, &t.name);
         }
@@ -188,7 +190,7 @@ impl PfTagTable {
     }
 
     /// `tag_unref`: one reference less to `tag` (0 is no tag), the entry gone at the last.
-    pub fn tag_unref(&mut self, tag: u16) {
+    fn tag_unref(&mut self, tag: u16) {
         if tag == 0 {
             return;
         }
@@ -253,10 +255,10 @@ impl Default for PfTagTable {
 static PF_TAG_PL: BoxPool<PfTagname> = BoxPool::new();
 
 /// `pf_tags`: the packet tags (D5: behind its own mutex).
-pub static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_TAGS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pf_qids`: the queue ids (D5: behind its own mutex).
-pub static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
+static PF_QIDS: Mutexed<PfTagTable> = Mutexed::new(IPL_SOFTNET, PfTagTable::new());
 
 /// `pfattach`'s `pool_init(&pf_tag_pl, ..., IPL_SOFTNET, 0, "pftag", NULL)`. A second call
 /// (a test's) leaves the pool as it is.

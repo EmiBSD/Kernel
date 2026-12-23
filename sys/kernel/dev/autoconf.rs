@@ -1502,9 +1502,7 @@ pub(crate) mod tests {
     }
 
     fn setup(root_name: &'static [u8], root_mode: i32) -> Setup {
-        let mem = testutil::MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mem = testutil::memory();
         testutil::install();
         autoconf_test_reset();
         config_init(&GLUE_DOUBLE);
@@ -1527,9 +1525,7 @@ pub(crate) mod tests {
     /// A machine whose `cfdata[0]` is `root at root` (a native bus under test), its units
     /// `mainbus_cd`'s: the page system's lock, the tree empty, the rows `add_row` adds below.
     pub(crate) fn setup_root(root: &'static dyn DriverOps) -> MutexGuard<'static, ()> {
-        let mem = testutil::MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mem = testutil::memory();
         root_install(root);
         mem
     }

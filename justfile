@@ -798,16 +798,17 @@ smoke-pf: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
         --expect "pf disabled" --expect "after-pfctl-d-6" {{pf2_steps}} {{pf3_steps}}
 
 # N8.0b2: after `pf2_steps`. One bounded read of /dev/klog (`klog-64`), pf's pool names in
-# `vmstat -m`, `sysctl kern.pfstatus` and net.pflow, then, last since it cannot be undone,
+# `vmstat -m`, `sysctl kern.pfstatus`, pflow's counters (net.pflow.stats, read by netstat(1):
+# sysctl(8) answers `net.pflow` with a message and asks the kernel nothing), then, last since it cannot be undone,
 # kern.securelevel raised to 2: a ruleset load is refused, a table change still allowed
 # (`sl-load-1`, `sl-table-14`).
 pf3_steps := "--send-after '# ' --send 'n=$(dd if=/dev/klog bs=64 count=1 2>/dev/null | wc -c); echo klog-$((n))\\n' " + \
-    "--send-after '# ' --send 'vmstat -m | grep \"^pf[a-z_]* \"; sysctl kern.pfstatus net.pflow; echo vm-done-$((4+4))\\n' " + \
+    "--send-after '# ' --send 'vmstat -m | grep \"^pf[a-z_]* \"; sysctl kern.pfstatus; netstat -s -p pflow; echo vm-done-$((4+4))\\n' " + \
     "--send-after '# ' --send 'sysctl kern.securelevel=2\\n' " + \
     "--send-after '# ' --send 'pfctl -f /etc/pf.conf; echo sl-load-$((0+$?))\\n' " + \
     "--send-after '# ' --send 'pfctl -t smoke -T add 10.9.9.9 && echo sl-table-$((7+7))\\n' " + \
     "--expect 'klog-64' --expect 'pfstate ' --expect 'pfstkey ' --expect 'pfstitem ' --expect 'pfrule ' " + \
-    "--expect 'vm-done-8' --expect 'kern.securelevel: 1 -> 2' --expect 'sl-load-1' --expect 'sl-table-14'"
+    "--expect '0 flows sent' --expect 'vm-done-8' --expect 'kern.securelevel: 1 -> 2' --expect 'sl-load-1' --expect 'sl-table-14'"
 
 # N8.0b: `smoke-pf`'s second ruleset, after `pfctl -d`. The file is written one line at a time
 # through the variables q (the root queue's name) and f (the file), so that the typed lines
@@ -4552,7 +4553,7 @@ cc_script := disk_login + " " + \
 # features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:
     cargo test -p libkern -p libz -p sysdefs -p crypto -p bsd -p xtask
-    cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl,kernel/pflog,kernel/pflow,kernel/pfsync
+    cargo test -p hal -p kernel -p abi --features kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     cargo test -p hal --features diagnostic
     cargo test -p crypto --features diagnostic
     # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.

@@ -59,9 +59,7 @@
 //! Upstream: sys/net/if_enc.c @ 3ce1f3f79392
 //! LZ: sys/net/if_enc.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its `encattach`
-//! and `Ipsec::enc_getifa` leg are this module's callers then. The header a bpf(4) tap reads
-//! (`struct enchdr`, `ENC_HDRLEN`) is `sysdefs::net::if_enc`'s.
+//! The header a bpf(4) tap reads (`struct enchdr`, `ENC_HDRLEN`) is `sysdefs::net::if_enc`'s.
 //!
 //! ## Deviations
 //! - A destroyed interface's softc is not freed (the C frees it, if_enc.c:160), nor is one
@@ -76,6 +74,10 @@
 //!   interface stays in the old domain, which lost its default or changed it (row 571).
 //! - A domain past `RT_TABLEID_MAX` is refused before the old one is left; the C refuses it
 //!   after (if_enc.c:247, :258). Unreachable: `if_setrdomain` refuses it first (if.c:2074).
+//! - `enc_clone_create` joins `enc0` to its group under the net lock, which the C's
+//!   `if_addgroup` after `if_attach` (if_enc.c:94-96) does without: `if_addgroup` takes the
+//!   lock's proof. Nothing sees the difference: unit 0 is made at boot, on one CPU with one
+//!   thread, and cannot be destroyed.
 //!
 //! ## Redesign
 //! - `struct enc_softc` cast from `if_softc` -> [`Enc`], the interface's [`NetDriver`]
@@ -91,8 +93,9 @@
 //!   no address of its own reads its interface's link-level name (`IfaddrRef::ifa_addr`),
 //!   which is what the C's pointer names. LZ kept a copy in the softc.
 //!
-//! **Lock and spl transitions** against the C: `enc_clone_create` and `enc_clone_destroy`
-//! take the net lock once each, as the C; `enc_ioctl`, `enc_getif` and `enc_getifa` none.
+//! **Lock and spl transitions** against the C: `enc_clone_create` takes the net lock once,
+//! as the C, and for unit 0 (at boot) once more, for the group (the deviation above);
+//! `enc_clone_destroy` once, as the C; `enc_ioctl`, `enc_getif` and `enc_getifa` none.
 //! `bpfattach` takes the kernel lock's witness (bpf.rs's row).
 
 use core::any::Any;
@@ -343,7 +346,7 @@ pub fn enc_clone_create(unit: i32) -> Result<(), Errno> {
 
     if_attach(ifp);
     if unit == 0 {
-        let _ = if_addgroup(ifp, ENC_CLONER.name());
+        let _ = net_locked(|net| if_addgroup(ifp, ENC_CLONER.name(), net));
     }
     // A route needs an interface address (rtrequest) and enc(4) has none at the link level:
     // this empty AF_LINK one stands for it, reading the interface's link-level name.
@@ -595,6 +598,7 @@ mod tests {
         assert_eq!(ifp.if_flags.get(), 0);
         assert_eq!(ifp.if_link_state.get(), LINK_STATE_UP, "the default of 0");
         assert!(ifp.groups().iter().any(|g| g.name() == b"enc"));
+        assert_eq!(hal::sync::netlock::status(), 0, "let go of after the group");
         assert_eq!(getif(0, 0), Some(0));
         assert_eq!(destroy(0), Err(Errno::EPERM));
         assert!(attached(0).is_some());

@@ -119,13 +119,16 @@
 //! - The first packet of an `af-to` state goes out in the other family whatever it is, and an
 //!   ICMP message that the other family does not have is dropped, with no state made: the C sends
 //!   on as it came, by the ordinary route, a packet in which it rewrote no port and no ICMP
-//!   header (`docs/OPENBSD_BUGS.md` 868). As in the C, what such a rule passes without a state still
-//!   goes on in its own family: an ICMP error or an echo reply that nobody asked for, a fragment
-//!   that is not joined, and any packet when the rule says `no state`.
+//!   header (`docs/OPENBSD_BUGS.md` 868). What such a rule passes without making a state is
+//!   dropped (decision 70, the same row), since a state alone translates a packet to the other
+//!   family: an ICMP error that nobody asked for, a fragment that is not joined, and any packet
+//!   when the rule says `no state`, an echo reply among them (one that nobody asked for matches
+//!   no rule that keeps state, unless it is `sloppy`). The C sends those on as they came. As of
+//!   the message with no counterpart, the reason counted here is the rule's `match` alone;
+//!   pf_test counts `fragment` too, as for every fragment that the rules drop.
 //! - carp(4) is not configured (LZ's deviation, kept): [`pf_match_rcvif`]'s `NCARP > 0` block,
 //!   for which a packet of a carp interface came in on its parent, is left out.
-//! - pfsync(4)'s two calls are behind the crate's `pfsync` feature, on by default (N8.5j): the
-//!   new state's, and whether its packet waits until the other firewall has it. Such a packet
+//! - A packet that waits until the other firewall has its state (`pfsync_would_defer`)
 //!   is `PF_DEFER`'s and stays in `pd.m`: pf_test, which still changes it, gives it to
 //!   `pfsync_defer` as the last thing it does. The C hands it over here and goes on writing
 //!   through the pointer it has left.
@@ -157,32 +160,30 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 
 use hal::ds::owned::{Member, OwnedEntry, OwnedList, SecondaryEntry};
+use hal::mem::malloc::{M_NOWAIT, MBox};
 use hal::mem::pool::{Homed, PR_NOWAIT, PoolArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::rwlock::Guarded;
 use hal::sync::smr;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::types::SaFamily;
-#[cfg(feature = "pflog")]
-use sysdefs::net::pfvar::PF_LOG_MATCHES;
 use sysdefs::net::pfvar::{
     LCNT_STATES, PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_NOROUTE, PF_ADDR_RANGE,
-    PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_ADDR_URPFFAILED, PF_AFRT, PF_ANCHOR_STACK_MAX, PF_DROP,
-    PF_IN, PF_LIMITER_BLOCK, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OSFP_ANY, PF_PASS, PF_PEER_DST,
-    PF_PEER_SRC, PF_PRIO_ZERO, PF_SK_STACK, PF_SK_WIRE, PF_SKIP_AF, PF_SKIP_DIR, PF_SKIP_DST_ADDR,
-    PF_SKIP_DST_PORT, PF_SKIP_IFP, PF_SKIP_PROTO, PF_SKIP_RDOM, PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT,
-    PF_SN_NONE, PF_SOURCELIM_ID_NONE, PF_STATE_MODULATE, PF_STATE_SYNPROXY, PF_STATELIM_ID_NONE,
-    PF_SYNPROXY_DROP, PF_TCPS_PROXY_SRC, PF_WSCALE_MASK, PFOTHERS_NO_TRAFFIC, PFOTHERS_SINGLE,
-    PFRES_CONGEST, PFRES_IPOPTIONS, PFRES_MATCH, PFRES_MAXSTATES, PFRES_MEMORY, PFRES_NOROUTE,
-    PFRES_PROTCKSUM, PFRES_SRCLIMIT, PFRES_STATEINS, PFRES_SYNPROXY, PFRES_TRANSLATE, PFRULE_AFTO,
-    PFRULE_FRAGMENT, PFRULE_IFBOUND, PFRULE_NOSYNC, PFRULE_ONCE, PFRULE_PFLOW, PFRULE_RETURN,
-    PFRULE_RETURNICMP, PFRULE_RETURNRST, PFRULE_SRCTRACK, PFRULE_STATESLOPPY, PFSTATE_ALLOWOPTS,
-    PFSTATE_NOSYNC, PFSTATE_PFLOW, PFSTATE_SCRUB_TCP, PFSTATE_SLOPPY, PFTM_ICMP_FIRST_PACKET,
-    PFTM_OTHER_FIRST_PACKET, PFTM_TCP_FIRST_PACKET, PFTM_UDP_FIRST_PACKET, PFUDPS_NO_TRAFFIC,
-    PFUDPS_SINGLE, PfAddr, PfAddrWrapWire, PfRuleLimiter,
+    PF_ADDR_RTLABEL, PF_ADDR_TABLE, PF_ADDR_URPFFAILED, PF_AFRT, PF_ANCHOR_STACK_MAX, PF_DEFER,
+    PF_DROP, PF_IN, PF_LIMITER_BLOCK, PF_LOG_ALL, PF_LOG_FORCE, PF_LOG_MATCHES, PF_MATCH,
+    PF_OSFP_ANY, PF_OUT, PF_PASS, PF_PEER_DST, PF_PEER_SRC, PF_PRIO_ZERO, PF_SK_STACK, PF_SK_WIRE,
+    PF_SKIP_AF, PF_SKIP_DIR, PF_SKIP_DST_ADDR, PF_SKIP_DST_PORT, PF_SKIP_IFP, PF_SKIP_PROTO,
+    PF_SKIP_RDOM, PF_SKIP_SRC_ADDR, PF_SKIP_SRC_PORT, PF_SN_NONE, PF_SOURCELIM_ID_NONE,
+    PF_STATE_MODULATE, PF_STATE_SYNPROXY, PF_STATELIM_ID_NONE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_SRC,
+    PF_WSCALE_MASK, PFOTHERS_NO_TRAFFIC, PFOTHERS_SINGLE, PFRES_CONGEST, PFRES_IPOPTIONS,
+    PFRES_MATCH, PFRES_MAXSTATES, PFRES_MEMORY, PFRES_NOROUTE, PFRES_PROTCKSUM, PFRES_SRCLIMIT,
+    PFRES_STATEINS, PFRES_SYNPROXY, PFRES_TRANSLATE, PFRULE_AFTO, PFRULE_FRAGMENT, PFRULE_IFBOUND,
+    PFRULE_NOSYNC, PFRULE_ONCE, PFRULE_PFLOW, PFRULE_RETURN, PFRULE_RETURNICMP, PFRULE_RETURNRST,
+    PFRULE_SRCTRACK, PFRULE_STATESLOPPY, PFSTATE_ALLOWOPTS, PFSTATE_NOSYNC, PFSTATE_PFLOW,
+    PFSTATE_SCRUB_TCP, PFSTATE_SLOPPY, PFTM_ICMP_FIRST_PACKET, PFTM_OTHER_FIRST_PACKET,
+    PFTM_TCP_FIRST_PACKET, PFTM_UDP_FIRST_PACKET, PFUDPS_NO_TRAFFIC, PFUDPS_SINGLE, PfAddr,
+    PfAddrWrapWire, PfRuleLimiter,
 };
-#[cfg(feature = "pfsync")]
-use sysdefs::net::pfvar::{PF_DEFER, PF_OUT};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, ND_NEIGHBOR_ADVERT, ND_REDIRECT};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
@@ -195,10 +196,10 @@ use crate::assert::kpanic;
 use crate::base::log::{LOG_ERR, LOG_NOTICE};
 use crate::dev::rnd::{arc4random, arc4random_uniform};
 use crate::net::if_::{if_congested, if_get_smr};
-#[cfg(feature = "pflog")]
 use crate::net::if_pflog::pflog_packet;
 use crate::net::mbuf::Mbuf;
 use crate::net::pf::cksum::pf_patch_32;
+use crate::net::pf::divert::pf_tag_packet;
 use crate::net::pf::hdr::{pf_routable, pf_rtlabel_match};
 use crate::net::pf::limiter::{
     pf_source_find, pf_source_key, pf_source_rele, pf_source_used, pf_sourcelim_find,
@@ -211,11 +212,10 @@ use crate::net::pf::pf_norm::{pf_normalize_tcp_init, pf_normalize_tcp_stateful};
 use crate::net::pf::pf_osfp::{pf_osfp_fingerprint, pf_osfp_match};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pf_table::{pf_azero, pfr_match_addr};
-#[cfg(feature = "pflog")]
-use crate::net::pf::pfvar::PfAnchor;
 use crate::net::pf::pfvar::{
-    PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ALL, PfAddrHandle, PfAnchorRef,
-    PfRule, PfRuleItem, PfRuleRef, PfRuleSlist, PfSnItem, PfiKif, pf_match_addr,
+    M_PF, PF_MAIN_ANCHOR, PF_RULE_ITEM_PL, PF_SN_ITEM_PL, PF_STATUS, PFI_ALL, PfAddrHandle,
+    PfAnchor, PfAnchorRef, PfRule, PfRuleItem, PfRuleRef, PfRuleSlist, PfSnItem, PfiKif,
+    pf_match_addr,
 };
 use crate::net::pf::pfvar_priv::{
     PF_LOCK, PF_SOURCE_GC, PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_LINK_TYPE_SOURCELIM,
@@ -238,7 +238,6 @@ use crate::net::pf::state::{pf_set_protostate, pf_state_insert, pf_state_key_set
 use crate::net::pf::tag::pf_tag_ref;
 use crate::net::pf::track::{TH_SEQ, write_back};
 use crate::net::pf::translate::{PfTcpSeg, pf_icmp_mapping, pf_send_icmp, pf_send_tcp};
-use crate::net::pf_hooks::pf_tag_packet;
 use crate::net::rtable::rtable_l2;
 use crate::netinet::tcp_subr::TCP_MSSDFLT;
 use crate::proc::ProcGlue;
@@ -874,7 +873,6 @@ impl Hit<'_> {
 /// `pf_log_matches`: the packet shown to pflog once more for each `match log (matches)` rule it
 /// has matched, with the rule `rm` that matches it now, in `anchor`, called by `am`. Such a
 /// rule itself has been logged already.
-#[cfg(feature = "pflog")]
 fn pf_log_matches<G: ProcGlue>(
     net: &NetHeld<'_>,
     pd: &mut PfPdesc<'_>,
@@ -1106,20 +1104,15 @@ fn matched<G: ProcGlue>(
     cur: Option<&PfAnchorFrame>,
     r: &PfRule,
 ) -> bool {
-    #[cfg(feature = "pflog")]
-    {
-        let a = cur.map(|f| &*f.r);
-        let anchor = cur.and_then(PfAnchorFrame::anchor).map(|a| &**a);
-        if r.wire.action == PF_MATCH && r.wire.log != 0 {
-            ctx.reason_set(PFRES_MATCH);
-            pflog_packet::<G>(net, ctx.pd, PFRES_MATCH as u8, r, a, anchor, None);
-        }
-        if ctx.act.log & PF_LOG_MATCHES != 0 {
-            pf_log_matches::<G>(net, ctx.pd, r, a, anchor, &ctx.rules);
-        }
+    let a = cur.map(|f| &*f.r);
+    let anchor = cur.and_then(PfAnchorFrame::anchor).map(|a| &**a);
+    if r.wire.action == PF_MATCH && r.wire.log != 0 {
+        ctx.reason_set(PFRES_MATCH);
+        pflog_packet::<G>(net, ctx.pd, PFRES_MATCH as u8, r, a, anchor, None);
     }
-    #[cfg(not(feature = "pflog"))]
-    let _ = (net, ctx, cur);
+    if ctx.act.log & PF_LOG_MATCHES != 0 {
+        pf_log_matches::<G>(net, ctx.pd, r, a, anchor, &ctx.rules);
+    }
     r.wire.quick != 0
 }
 
@@ -1136,8 +1129,8 @@ fn pf_match_rule<G: ProcGlue>(
         match walk.run::<G>(w, net, nr, ctx) {
             Run::Done(rv) => break rv,
             Run::Translate(r) => {
-                let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-                if pf_get_transaddr(w, &r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+                let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+                if pf_get_transaddr(w, &r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
                     ctx.reason_set(PFRES_TRANSLATE);
                     break PfTestRv::Fail;
                 }
@@ -1255,22 +1248,19 @@ fn apply_rule<G: ProcGlue>(
     if flag(r, PFRULE_AFTO) {
         ctx.pd.naf = r.wire.naf;
     }
-    let (sns, counted) = (&mut ctx.sns, &mut ctx.counted);
-    if pf_get_transaddr(w, r, ctx.pd, sns, counted, &mut ctx.nr).is_err() {
+    let (sns, counted, rt) = (&mut ctx.sns, &mut ctx.counted, ctx.act.rtableid);
+    if pf_get_transaddr(w, r, ctx.pd, rt, sns, counted, &mut ctx.nr).is_err() {
         ctx.reason_set(PFRES_TRANSLATE);
         return PF_DROP;
     }
     ctx.reason_set(PFRES_MATCH);
-    #[cfg(feature = "pflog")]
-    {
-        let a = found.and_then(|f| f.a.as_deref());
-        let anchor = found.and_then(|f| f.ruleset.as_deref());
-        if r.wire.log != 0 {
-            pflog_packet::<G>(net, ctx.pd, PFRES_MATCH as u8, r, a, anchor, None);
-        }
-        if ctx.act.log & PF_LOG_MATCHES != 0 {
-            pf_log_matches::<G>(net, ctx.pd, r, a, anchor, &ctx.rules);
-        }
+    let a = found.and_then(|f| f.a.as_deref());
+    let anchor = found.and_then(|f| f.ruleset.as_deref());
+    if r.wire.log != 0 {
+        pflog_packet::<G>(net, ctx.pd, PFRES_MATCH as u8, r, a, anchor, None);
+    }
+    if ctx.act.log & PF_LOG_MATCHES != 0 {
+        pf_log_matches::<G>(net, ctx.pd, r, a, anchor, &ctx.rules);
     }
 
     if r.wire.action == PF_DROP {
@@ -1288,9 +1278,7 @@ fn apply_rule<G: ProcGlue>(
 
     if r.wire.action == PF_PASS && ctx.pd.badopts != 0 && r.wire.allow_opts == 0 {
         ctx.reason_set(PFRES_IPOPTIONS);
-        if cfg!(feature = "pflog") {
-            ctx.pd.pflog |= PF_LOG_FORCE;
-        }
+        ctx.pd.pflog |= PF_LOG_FORCE;
         dpfprintf(
             LOG_NOTICE,
             format_args!("dropping packet with ip/ipv6 options in pf_test_rule()"),
@@ -1299,7 +1287,12 @@ fn apply_rule<G: ProcGlue>(
     }
 
     if ctx.pd.virtual_proto == PF_VPROTO_FRAGMENT || ctx.state_icmp || r.wire.keep_state == 0 {
-        return PF_PASS;
+        // Without a state nothing takes it to the other family (docs/OPENBSD_BUGS.md, 868).
+        return if ctx.pd.af == ctx.pd.naf {
+            PF_PASS
+        } else {
+            PF_DROP
+        };
     }
     keep_state(w, net, ctx, r, found, st)
 }
@@ -1393,7 +1386,6 @@ fn keep_state(
     // The state is wanted, but the packet waits until the partner firewall knows of it, so that
     // the replies get through that one too. It stays in `pd.m` for the caller to hand over. One
     // that changes family does not wait: pfsync would send it as it is.
-    #[cfg(feature = "pfsync")]
     if action == PF_PASS
         && pd.dir == PF_OUT
         && let Some(m) = pd.m.as_deref()
@@ -1640,15 +1632,26 @@ fn fill_state(
     if !count_in_statelim(w, st, &ctx.limits) || !count_in_source(w, ctx.pd, st, &mut ctx.limits) {
         return ctx.refuse(PFRES_MEMORY);
     }
+    // Before the insertion, after which the state may no longer be refused.
+    let held = if ctx.counted.any() {
+        match MBox::new(M_PF, M_NOWAIT, PfCounted::default()) {
+            None => return ctx.refuse(PFRES_MEMORY),
+            held => held,
+        }
+    } else {
+        None
+    };
 
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_init_state(st, &skw, 0);
 
     if pf_state_insert(w, skw, sks, st).is_err() {
         return ctx.refuse(PFRES_STATEINS);
     }
     // Its end, which gives them back, takes `PF_LOCK`.
-    *st.counted.get_mut(&mut **w) = core::mem::take(&mut ctx.counted);
+    if let Some(mut held) = held {
+        *held = core::mem::take(&mut ctx.counted);
+        *st.counted.get_mut(&mut **w) = Some(held);
+    }
 
     // STATE_INC_COUNTERS
     for rule in core::iter::once(&st.rule).chain(&st.anchor) {
@@ -1948,7 +1951,6 @@ pub(crate) mod testrules {
     pub(crate) struct World {
         pub(crate) kif: TreeKif,
         /// The running thread.
-        #[cfg_attr(not(feature = "pflog"), expect(dead_code))]
         pub(crate) p: &'static Thread<testinet::G>,
         before: [(&'static str, u64); 11],
         _turns: [MutexGuard<'static, ()>; 3],
@@ -3201,7 +3203,7 @@ mod tests {
             (got.action, got.reason, pd.pflog & PF_LOG_FORCE != 0)
         };
         let before = counted(PFRES_IPOPTIONS);
-        let refused = (PF_DROP, PFRES_IPOPTIONS, cfg!(feature = "pflog"));
+        let refused = (PF_DROP, PFRES_IPOPTIONS, true);
         assert_eq!(ask(pass()), refused);
         assert_eq!(counted(PFRES_IPOPTIONS), before + 1);
         let allowed = pass().with(|w| w.allow_opts = 1);

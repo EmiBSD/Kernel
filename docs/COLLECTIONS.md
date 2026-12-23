@@ -137,8 +137,8 @@ stores at its removal.
 
 ## pf's walks and operations against the C (N8.5a)
 
-The containers above as pf's data model uses them (`sys/kernel/net/pf/`, unwired until
-N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf.rs`
+The containers above as pf's data model uses them (`sys/kernel/net/pf/`), against
+`pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf.rs` at 30409e148
 (`pf.purge.scan-1k`, `pf.test.state-hit`, `pf.test.rules-32`); a cost kept goes to N12.
 
 | Walk or lookup | C | Here | Order and extra |
@@ -181,7 +181,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | the states of a source over its limit (`pf_src_connlimit` with `flush`, N8.5e) | `RBT_FOREACH` of `tree_id`, no lock (OPENBSD_BUGS 651) | `TREE_ID.iter` under `PF_LOCK` and the state lock shared | O(n), equal; + the two locks, once, only for a source over its limit |
 | the next address of a pool (`pf_map_addr`, N8.5g1) | `pfr_pool_get` a step over a table (`least-states`: one turn of it), arithmetic over a network | the same calls | equal; + one count pair for the interface of each better address of a `least-states` turn, whose handle is kept |
 | the source node a pool remembers (`pf_map_addr_sticky`, N8.5g1) | `RB_FIND` with a node on the stack; once more in `pf_insert_src_node` for a new one | `TREE_SRC_TRACKING.find_by`, the same two | O(log n), equal; one count pair for the caller's handle. The states of a node whose address left the pool: `TREE_ID.iter`, the C's `RBT_FOREACH`, + the state lock, shared, once |
-| a free port on an address (`pf_get_sport`, N8.5g1) | `pf_find_state_all` a port, `PF_LOCK` alone | the same, a port each, under one shared hold of the state lock | O(log n) a port, equal; + one shared pair of the state lock per address tried (the trees open to their own lock's witness): once for a new translated state |
+| a free port on an address (`pf_get_sport`, N8.5g1) | `pf_find_state_all` a port, `PF_LOCK` alone; the redirect's address once, after it | `pf_state_key_taken` a port, one `PF_STATETBL.find_by` and the states of that key, under one shared hold of the state lock; the redirect's address first, once per source address tried | O(log n) a port, equal; + one pick of the `rdr` pool per source address after the first; + one shared pair of the state lock per address tried (the trees open to their own lock's witness): once for a new translated state |
 | the rule of an image's number (`pf_state_import`, N8.5e) | `TAILQ_FOREACH` to the number | `PinList::iter`, `nth` | O(n), equal; the state's own handle of its rule |
 | a fragment's datagram (`pf_find_fragment`, N8.5f) | `RB_FIND` of a node on the stack, `RB_FIND` of a datagram on the stack | `PF_FRNODE_TREE.find_by` over a plain key, `fn_tree.find_by` over the id | O(log n) twice, equal; + two witness checks |
 | `pf_frent_previous` (N8.5f) | `TAILQ_LAST`, up to 16 entry points, then `TAILQ_NEXT` within one | `PinList::last`, the same entry points, `PinList::next` | O(1) a step, equal: 16 and 64 at most; + one identity compare a step |
@@ -207,7 +207,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_find_fragment`, found (N8.5f) | `TAILQ_REMOVE`, `TAILQ_INSERT_HEAD` | `PinList::remove`, `insert_head` | two identity stores; one count pair for the caller's handle |
 | `pf_frent_insert`, `pf_frent_remove` (N8.5f) | the queue's pointers, `fr_firstoff`, `fr_entries`, `fr_holes` | `PinList::insert_after` or `remove`, `PoolArc::park` or `drop_parked`, the same three | one count pair for the queue's reference, one for the predecessor's handle and, in a fragment that is its entry point's first, one for that |
 | a table's work queue, an element on and off (N8.5b) | `SLIST_INSERT_HEAD`, `SLIST_FOREACH` | `PfrQueue::push`, `pop` | a parked reference (one count pair), the identity's compare-and-swap and `Release` store; ioctl and commit paths only |
-| `pfr_insert_kentry`, `pfr_remove_kentry` (N8.5b) | `rn_lookup`, `pool_get`, `rn_addroute`; `rn_lookup`, the queue of one, `rn_delete`, `pool_put` | the same steps, the lookup and the insert under one exclusive hold of the tree; the removal's lookup under a shared one | the tree's lock: one exclusive pair for the insert, a shared and an exclusive one for the removal |
+| `pfr_insert_kentry`, `pfr_remove_limiter_kentry` (N8.5b) | `rn_lookup`, `pool_get`, `rn_addroute`; `rn_lookup`, the queue of one, `rn_delete`, `pool_put` | the same steps, the lookup and the insert under one exclusive hold of the tree; the removal's lookup under a shared one | the tree's lock: one exclusive pair for the insert, a shared and an exclusive one for the removal |
 | `pfr_clstats_kentries`, an entry (N8.5b) | `SLIST_FOREACH`, `pool_put` of its counters | `PfrQueue::pop`; its counters cleared in place under its tree's lock | the queue's, and one exclusive lock pair per entry that has counters (the packet path counts under the shared one); ioctl and commit paths only |
 | `pfi_kif_ref`, `pfi_kif_unref` (N8.5b) | one `++` or `--` | the same, on a cell of `PF_LOCK` | one identity compare per cell opened; the user's own handle is counted by its owner (the state's and the rule's, made once) |
 | `pf_osfp_add` of a new fingerprint (N8.5c) | `pf_osfp_insert`: a walk to the tail, `SLIST_INSERT_AFTER` | `OwnedSlist::push_tail` | none: O(1) where the C is O(n), after the same O(n) search |
@@ -217,7 +217,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_match_addr` (N8.5c, the packet path) | a count, then `pf_match_addr` or `pfr_match_addr` | the same | one identity compare; the table's as its row says |
 | `pfi_address_add` (N8.5c) | a store at `pfi_buffer_cnt`; when full `mallocarray` of the double, `memcpy`, `free` | the same, in a buffer the caller holds | none; `pfi_table_update` moves the buffer's three words out of their cell and back |
 | `pfi_attach_ifnet`, `pfi_detach_ifnet` (N8.5c) | one `PF_LOCK` pair, one `malloc` or `free` of the hook's task | the same | the two slots' and the hook's handles of the kif (three count pairs); a detach of what pf does not know takes the lock to see it |
-| `ifp->if_pf_kif` (N8.5c) | a load | `ArcSlot::get` | the binding's compare and an acquire load |
+| `ifp->if_pf_kif` (N8.5c) | a load | the net cell's `get` (N8.5g1) | the lock identity's compare |
 | `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | the state's mark taken off (N8.5g1, `docs/OPENBSD_BUGS.md` 930), then the same, if it was on | one load of the mark, and for a state that counted one swap; a new half open TCP state one store |
 | an anchor entered and left (`pf_match_rule`, N8.5g1) | a frame of five pointers written and read | the frame moved on and off the stack's cell, with a handle of the rule that calls the anchor | one count pair, and three for the last rule that matched in a ruleset, its anchor and the rule that calls that |
 | a `match` rule that matched (N8.5g1) | `pool_get` of the item, `SLIST_INSERT_HEAD` | `BoxPool::get`, `OwnedList::push` | one count pair, the item's handle of its rule |
@@ -227,7 +227,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
 | `pf_remove_state`, `pf_free_state` (N8.5e) | `RBT_REMOVE` twice, `TAILQ_REMOVE`, `pf_state_unref` | `pf_detach_state`, `TREE_ID.remove`, `pf_state_list_remove` | the rows above; `tree_id` holds no reference on either side |
 | a state off its source limiter (`pf_unwire_limiters`, N8.5e) | `RBT_FIND` of the limiter and of the source, `TAILQ_REMOVE` | the same two searches (the source under a handle), `OwnedList::remove` | one count pair for the source's handle |
-| `pf_source_used`, `pf_source_rele` at a mark (N8.5e) | `pfr_insert_kentry`, `pfr_remove_kentry` | the same; at the low mark the list of active limiters first, and two lookups at most in each with the same table for each routing domain it has sources in (N8.5h, decision 69) | none but the table's locks above |
+| `pf_source_used`, `pf_source_rele` at a mark (N8.5e) | `pfr_insert_kentry`, `pfr_remove_limiter_kentry` | the same; at the low mark the list of active limiters first, and two lookups at most in each with the same table for each routing domain it has sources in (N8.5h, decision 69) | none but the table's locks above |
 | a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the
@@ -239,9 +239,8 @@ under one hold of the three locks a call, as the C.
 
 ## IPsec's walks and operations against the C (N8.6b1)
 
-`sys/kernel/netinet/ip_ipsp.rs`, unwired until N8.7, against `ip_ipsp.c`. The host row is
-`ipsec.gettdb` (`sys/kernel/benches/net.rs`, `sys/bsd/benches/legacy_ipsec.rs`), measured at N8's
-close.
+`sys/kernel/netinet/ip_ipsp.rs` against `ip_ipsp.c`. The host row is `ipsec.gettdb`
+(`sys/kernel/benches/net.rs`), measured at N8's close.
 
 | Walk or lookup | C | Here | Order and extra |
 |---|---|---|---|
@@ -263,8 +262,8 @@ close.
 | `tdb_firstuse`'s arming (`ipsec_input.c:343-355`) | a test of `tdb_first_use`, then `tdb_mtx` once | a relaxed load, then one compare-and-swap and `tdb_mtx` once | none after the first packet |
 | the bundle test of an output | a load of `tdb_onext` | a relaxed load of `bundled` | none without a bundle; with one, `tdb_mtx` once |
 
-The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2, unwired until N8.7) against
-`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same two files.
+The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2) against
+`ip_spd.c`. The host row is `ipsec.spd-lookup`, in the same file.
 
 | Operation | C | Here | Extra against the C |
 |---|---|---|---|
@@ -495,7 +494,7 @@ Orders of the C's algorithms the `hal` types wrap (`subr_pool.c`, `kern_malloc.c
 | `Guarded::new_net` (a net cell, N6.5e), its `get`, `get_mut` | O(1): `const` to make; an access is one key compare, as every `Guarded`'s |
 | `LoanSlot::update`, `replace`, `take` (a value lent out and put back, never shared: `inp_options`, N6.6a0) | O(1): one compare-and-swap in and one store out (the `ReadMostly` writer's claim), spinning while another user holds it; no readers |
 | `ArcSlot::set_if_none`, `get`, `take`, `is_empty` (one word holding a `PoolArc` or nothing: pf's `sk_reverse`, N8.5a0) | O(1), each besides one load and compare of the lock's binding: `set_if_none` one compare-and-swap (`Release`), as the C's `atomic_cas_ptr`, and the handle's reference moved in (no count); `get` one `Acquire` load (an `ldar` on arm64), where the C reads a plain pointer, no count; `take` one swap, the reference moved out as a handle; `is_empty` (N8.5g2) one relaxed load, with no witness and no binding. The slot is two words (the pointer and the binding): 8 bytes more per key than the C's `sk_reverse` pointer |
-| `HandleWord::put`, `take`, `clone_out` (one word of a structure with one owner, holding a `PoolArc`, a `ThinArc` or nothing: the packet header's `statekey` and `inp`, N8.5g0) | O(1), plain loads and stores: `put` a test and a store, the handle's reference moved in (no count), as the C's store after the caller's `pf_state_key_ref`; `take` and the word's drop one test of an empty word, as `pf_mbuf_unlink_state_key`'s; `clone_out` one count, `m_dup_pkthdr`'s, and two stores the C does not make (the handle taken and put back). `ThinArc`'s clone, drop and `widen` add one `Acquire` load of its type's vtable to the `AnyArc`'s; `ThinArc::new` looks its type up among at most four entries (one compare for the first). Measured on the host (N8.5g0, medians of five): a header's copy and free with both words held costs 36.9 ns in release and 50.6 ns in dev (`mbuf.pf.dup.typed`), against 35.6 and 43.6 for the same header with raw words before the slice (`mbuf.pf.dup.refs`): +3.7 % and +16 %, a cost that stays after N8.7. The likely causes, read from the code and not profiled: `clone_out`'s two stores and `put`'s test of a word it has just emptied, `AnyArc::clone` not inlined across crates, `ThinArc`'s vtable load at the copy and at the drop and its release through a function pointer, and each count's overflow and last-reference tests, which the bench's stand-in for `bsd`'s legs does not make |
+| The packet header's two pf words, `Cell<Option<PfStateKeyRef>>` and `Cell<Option<ThinArc>>` (`kernel::net::mbuf`'s `PkthdrPf`, N8.5g0; `hal`'s `HandleWord` until N8.7), and `ThinArc` | O(1), plain loads and stores: naming an object is a test and a store, the handle's reference moved in (no count), as the C's store after the caller's `pf_state_key_ref`; the unlink and the header's drop one test of an empty word, as `pf_mbuf_unlink_state_key`'s; a header's copy one count a word, `m_dup_pkthdr`'s, and two stores the C does not make (the handle taken and put back). `ThinArc`'s clone, drop and `widen` add one `Acquire` load of its type's vtable to the `AnyArc`'s; `ThinArc::new` looks its type up among at most four entries (one compare for the first). Measured on the host (N8.5g0, medians of five): a header's copy and free with both words held costs 36.9 ns in release and 50.6 ns in dev (`mbuf.pf.dup.typed`), against 35.6 and 43.6 for the same header with raw words before the slice (`mbuf.pf.dup.refs`): +3.7 % and +16 %, a cost that stays after N8.7 (measured with `HandleWord`). The likely causes, read from the code and not profiled: the copy's two stores and the test of a word it has just emptied, `AnyArc::clone` not inlined across crates, `ThinArc`'s vtable load at the copy and at the drop and its release through a function pointer, and each count's overflow and last-reference tests, which the bench's stand-in for `bsd`'s legs does not make |
 | `ExclGuarded::get`, `get_mut` (a `Guarded` of a `Send`-only value, opened by exclusive witnesses only, N6.6a0) | O(1): the key compare of every `Guarded` |
 | `IfaList::first`, `IfaList::next`, `IfaList::iter` a step (an interface's addresses, N6.5e) | O(1): the cell's key compare, the handle's arm, one load |
 | `IfaList::insert_tail`, `IfaList::remove` (`ifa_add`, `ifa_del`) | O(n): a walk to the last address or to the predecessor, one handle clone and drop for that one's cell (the C's `TAILQ` is O(1); control paths only, D-4) |

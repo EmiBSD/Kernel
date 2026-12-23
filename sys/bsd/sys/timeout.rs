@@ -594,9 +594,7 @@ pub(crate) mod tests {
     /// The page system's lock (only the lock: these tests' nodes come from the doubles' pool)
     /// and the wheel's, in that order, then the wheel reset.
     fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
-        let m = kernel::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let m = kernel::testutil::memory();
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         kernel::testutil::install();
         timeout_startup();

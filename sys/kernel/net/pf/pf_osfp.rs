@@ -49,7 +49,7 @@
 //! them. All of it is under `PF_LOCK`; the three functions of the ioctls take it themselves.
 //!
 //! The C file is also compiled into `tcpdump(8)`: what it has outside `_KERNEL` (its pools
-//! over `malloc`, `getnameinfo`) is userland's. Until N8.7 `bsd`'s file runs.
+//! over `malloc`, `getnameinfo`) is userland's.
 //!
 //! ## Redesign
 //! - The members a lookup compares are one value, [`PfOsfpKey`]: a SYN's, an ioctl's and a
@@ -472,7 +472,7 @@ pub fn pf_osfp_fingerprint<'a>(w: &'a PfWrite, pd: &PfPdesc<'_>) -> Option<PfOsf
 /// packet of `ip` or, without one, of `ip6`; `tcp` is its TCP header, options included
 /// (`th_off << 2` bytes). `None` for a segment that is no plain SYN and for one that matches
 /// no fingerprint.
-pub fn pf_osfp_fingerprint_hdr<'a>(
+fn pf_osfp_fingerprint_hdr<'a>(
     w: &'a PfWrite,
     ip: Option<&Ip>,
     ip6: Option<&Ip6Hdr>,
@@ -732,8 +732,8 @@ pub fn pf_osfp_validate(w: &PfWrite) -> Option<&PfOsFingerprint> {
 
 /// The list empty again, its fingerprints forgotten, never given back (`testing.md`'s reset
 /// rule: they are an earlier test's memory).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_osfp_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_osfp_test_reset() {
     if let Some(list) = PF_OSFP.get() {
         core::mem::forget(core::mem::take(list.get_mut(&mut *pf_lock())));
     }

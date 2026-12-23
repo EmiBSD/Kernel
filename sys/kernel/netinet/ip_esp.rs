@@ -107,11 +107,6 @@
 //! Upstream: sys/netinet/ip_esp.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_esp.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6c1): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); differential tests in `bsd`'s
-//! `sys/bsd/netinet/ip_esp.rs` hold the two windows, the two strips and the two transforms to
-//! the same results.
-//!
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
@@ -137,8 +132,6 @@
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
-//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, on by default since
-//!   N8.5j (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
@@ -212,7 +205,7 @@ use sysdefs::netinet::ip::IP_MAXPACKET;
 use sysdefs::netinet::ip_esp::{Espstat, EspstatCounters};
 use sysdefs::netinet::ip_ipsp::{
     AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, IpsecCounters, TDB_REPLAYMAX, TDB_REPLAYWASTE,
-    TDB_SEEN_WORDS, TDBF_ESN, TdbCounters, XF_ESP,
+    TDB_SEEN_WORDS, TDBF_ESN, XF_ESP,
 };
 use sysdefs::netinet::ip6::IPV6_MAXPACKET;
 
@@ -238,7 +231,7 @@ use crate::net::mbuf::{
     m_getptr_mut, m_makespace, m_writable,
 };
 use crate::netinet::ip_ipsp::{
-    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes, tdbstat_add,
+    IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes,
 };
 
 /// `ESPS_NCOUNTERS`: the number of ESP's counters.
@@ -316,7 +309,7 @@ pub fn ipsec_crypto_invoke(
 /// knows to be inside it. As [`checkreplaywindow`]: before the authentication without `commit`,
 /// after it with it. pfsync(4) is told of a number taken, with the net lock's witness `net`.
 pub fn ipsec_check_replay(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
+    net: &NetReader<'_>,
     tdb: &Tdb,
     m: &Mbuf,
     off: i32,
@@ -337,7 +330,6 @@ pub fn ipsec_check_replay(
     )?;
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     if commit {
         crate::net::if_pfsync::pfsync_update_tdb(net, tdb, false);
     }
@@ -350,11 +342,7 @@ pub fn ipsec_check_replay(
 /// of an SA have the same. `None`, and none is taken, when the SA has a window and no ESN and the
 /// low half would be 0 again: its numbers are spent. pfsync(4) is told of one taken, with the
 /// net lock's witness `net`.
-pub fn ipsec_next_seq(
-    #[cfg_attr(not(feature = "pfsync"), allow(unused_variables))] net: &NetReader<'_>,
-    tdb: &Tdb,
-    wnd: u8,
-) -> Option<u64> {
+pub fn ipsec_next_seq(net: &NetReader<'_>, tdb: &Tdb, wnd: u8) -> Option<u64> {
     let mut g = tdb.lock();
     let seq = g.tdb_rpl;
     if wnd > 0 && seq > u64::from(u32::MAX) && !g.has_flags(TDBF_ESN) {
@@ -363,7 +351,6 @@ pub fn ipsec_next_seq(
     g.tdb_rpl = seq.wrapping_add(1);
     drop(g);
 
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_update_tdb(net, tdb, true);
     Some(seq)
 }
@@ -682,10 +669,10 @@ pub fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(), Errn
         .inspect_err(|_| ipsecstat_inc(IpsecCounters::IpsecNoxform))
 }
 
-/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime.
+/// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime. The
+/// SA's own `tdb_ibytes` has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
 fn esp_account_input(net: &NetReader<'_>, tdb: &Tdb, bytes: i32) -> Result<(), Errno> {
     let bytes = u64::from(bytes.unsigned_abs());
-    tdbstat_add(tdb, TdbCounters::TdbIbytes, bytes);
     espstat_add(EspstatCounters::EspsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes)
 }
@@ -1100,7 +1087,8 @@ pub(crate) mod testxform {
     /// which the framework calls a transform.
     pub(crate) struct Turn {
         p: &'static Thread<G>,
-        _turns: [MutexGuard<'static, ()>; 4],
+        _sas: testipsec::Turn,
+        _turns: [MutexGuard<'static, ()>; 3],
     }
 
     impl Drop for Turn {
@@ -1120,7 +1108,7 @@ pub(crate) mod testxform {
         timeout::startup(100, 10_000, 10_000_000);
         let (memory, p) = ioctl_setup();
         bpf_test_reset();
-        let sas = testipsec::setup();
+        let sas = testipsec::setup_held(&memory);
         let crypto = crypto_serial();
         crypto_test_reset();
         klock::kernel_lock();
@@ -1128,7 +1116,8 @@ pub(crate) mod testxform {
         crate::net::mbuf::tests::count_from_here();
         Turn {
             p,
-            _turns: [crypto, sas, memory, wheel],
+            _sas: sas,
+            _turns: [crypto, memory, wheel],
         }
     }
 
@@ -1977,6 +1966,8 @@ mod tests {
         };
 
         use super::testxform::{Slow, chain, counted, enc_tapped, net, setup, shared, su6};
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
+
         use super::*;
         use crate::crypto::crypto::{crypto_get_driverid, crypto_unregister};
         use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_ALGORITHM_MAX};
@@ -2372,7 +2363,8 @@ mod tests {
                     assert_eq!(contents(&got.expect("the sender's")), clear);
                     assert_eq!(moved, [(IBYTES, paylen)]);
                     assert_eq!(rx.tdb_cur_bytes.load(Ordering::Relaxed), paylen);
-                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), paylen);
+                    // The whole packet is `ipsec_common_input`'s to count (row 963).
+                    assert_eq!(rx.counter(TdbCounters::TdbIbytes), 0);
                     assert_eq!(rx.lock().tdb_rpl, 5);
                     let (got, moved) =
                         counted(&ESPCOUNTERS, || receive(&rx, chain(&[&sealed]), 20));

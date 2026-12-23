@@ -172,12 +172,7 @@ fn dir_name(dir: u8) -> &'static str {
 /// `pf_compare_state_keys`: whether `a`, a packet's key on its way in, and `b`, the key of the
 /// same packet going out of `kif`, are not the exact opposites that they must be, which is
 /// logged.
-pub fn pf_compare_state_keys(
-    a: &PfStateKey,
-    b: &PfStateKey,
-    kif: Option<&PfiKif>,
-    dir: u8,
-) -> bool {
+fn pf_compare_state_keys(a: &PfStateKey, b: &PfStateKey, kif: Option<&PfiKif>, dir: u8) -> bool {
     if a.af == b.af
         && a.proto == b.proto
         && !pf_aneq(&a.addr[0], &b.addr[1], a.af)
@@ -634,7 +629,7 @@ fn modulate(pd: &mut PfPdesc<'_>, s: &Seg, diff: u32, copyback: &mut bool) {
 /// comes from the stack side of an af-to state. `copyback` is set when the header must go back
 /// into the packet. `PF_DROP`, with the reason, for a segment outside the window, and for one
 /// that establishes a connection too many of its source.
-pub fn pf_tcp_track_full(
+fn pf_tcp_track_full(
     pd: &mut PfPdesc<'_>,
     st: &PfState,
     reason: &mut u16,
@@ -847,7 +842,7 @@ fn answer(pd: &PfPdesc<'_>) -> PfTcpSeg {
 
 /// `pf_tcp_track_sloppy`: the TCP segment `pd` moves its connection `st` on by its flags
 /// alone. `PF_DROP`, with the reason, when it establishes a connection too many of its source.
-pub fn pf_tcp_track_sloppy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
+fn pf_tcp_track_sloppy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
     let flags = pd.tcp().th_flags;
     let p = Peers::of(st, forward(st, pd));
 
@@ -885,7 +880,7 @@ pub fn pf_tcp_track_sloppy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> 
 /// client's first (`PF_TCPS_PROXY_SRC`), then its own with the server (`PF_TCPS_PROXY_DST`).
 /// `PF_SYNPROXY_DROP` for a segment that this uses up, `PF_DROP` for one that has no place in
 /// it, both with the reason; `PF_PASS` once the connection is the two hosts' own.
-pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
+fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
     if !matches!(st.src.state.get(), PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST) {
         return PF_PASS;
     }
@@ -1617,7 +1612,7 @@ mod tests {
         // What a packet of the socket finds by `k`, and whether it still names its pcb.
         let sent = |k: &PfStateKeyCmp| {
             let m = mbuf(&bytes, true);
-            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, ThinArc::new(inp.clone()));
+            pf_mbuf_link_inpcb(&m.m_pkthdr().pf, &*inp);
             let mut pd = pf_setup_pdesc(AF_INET, PF_OUT, Some(&em0), m, &mut 0).1;
             let st = find(&mut pd, k);
             let named = pd.m.as_ref().unwrap().m_pkthdr().pf.take_inp();
@@ -1687,7 +1682,7 @@ mod tests {
             if let Some(sk) = sk {
                 pf_mbuf_link_state_key(hdr, sk.clone());
             }
-            pf_mbuf_link_inpcb(hdr, hal::mem::pool::ThinArc::new(inp.clone()));
+            pf_mbuf_link_inpcb(hdr, &*inp);
             pf_setup_pdesc(AF_INET, PF_OUT, Some(&em1), m, &mut 0).1
         };
         let names = |pd: &PfPdesc<'_>| {

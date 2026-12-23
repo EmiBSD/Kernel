@@ -64,11 +64,9 @@
 //! shadow's two. A tree's lock is a leaf: nothing sleeps, copies to userland or takes another
 //! lock but the pools' under it. The packet path holds one at a time, shared.
 //!
-//! Until N8.7 `bsd`'s file runs and nothing outside this directory calls this one.
-//!
 //! ## Deviations
 //! - Each tree is inside a lock of its own, which the C does not have (the user's decision of
-//!   2026-11-24, as in `bsd`'s): `pfr_update_stats` looks its entry up after `PF_UNLOCK`, and
+//!   2026-11-24): `pfr_update_stats` looks its entry up after `PF_UNLOCK`, and
 //!   `pf_src_connlimit` inserts one under the state lock alone, while `PF_LOCK`'s holder
 //!   changes the tree. A lookup pays one shared pair the C does not.
 //! - What several softnets count at once counts exactly, by `fetch_add` (the user's decision
@@ -87,11 +85,9 @@
 //!   alone, as the C's `(struct pool *)&pfr_kentry_pl` does: route and cost entries have no
 //!   limit (kept: decision 5b-D4, `docs/OPENBSD_BUGS.md` 504).
 //! - An entry that cannot be put in its tree is freed (the C leaks it, `docs/OPENBSD_BUGS.md` 506).
-//! - `pfr_remove_kentry` answers success and leaves the entry when `PFRKE_FLAG_MARK` is on it,
-//!   as the C, whose replace and commit leave the mark on every entry they keep (kept,
-//!   `docs/OPENBSD_BUGS.md` 510).
 //! - An entry knows whether only source limiters have named its address, for them to take it out
-//!   with their last source (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 839).
+//!   with their last source (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 839), whatever mark
+//!   a request left on it: the C's `pfr_remove_kentry` leaves a marked entry in the table (510).
 //! - `pfr_pool_get` ends the search of a block at the last address there is: in the C a table
 //!   of `0/0` with smaller entries that cover everything makes it go round for ever, with
 //!   `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 512).
@@ -526,7 +522,7 @@ pub enum PfrPoolGet {
 pub static PFR_KENTRY_PL: [TypedPool<PfrKentry>; PFRKE_MAX as usize] =
     [const { TypedPool::new() }; PFRKE_MAX as usize];
 /// `pfr_kcounters_pl`.
-pub static PFR_KCOUNTERS_PL: BoxPool<PfrKcounters> = BoxPool::new();
+static PFR_KCOUNTERS_PL: BoxPool<PfrKcounters> = BoxPool::new();
 
 /// `AF_BITS`.
 #[inline]
@@ -1076,27 +1072,10 @@ fn insert_kentry(
     Ok(())
 }
 
-/// `pfr_remove_kentry`: the address `a` of `af` with a prefix of `net` bits out of `kt`;
-/// `ESRCH` when it is not there or is negated. A marked entry stays, and that is success. The
-/// C's one caller, `pf_source_rele`, asks [`pfr_remove_limiter_kentry`] here (decision 69).
-pub fn pfr_remove_kentry(
-    w: &mut PfWrite,
-    kt: &PfrKtable,
-    af: u8,
-    a: &PfAddr,
-    net: u8,
-) -> Result<(), Errno> {
-    let sa = PfrKey::of(af, a);
-    let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
-    let ke = ke.filter(|ke| !ke.is_not()).ok_or(Errno::ESRCH)?;
-    if !ke.is_marked() {
-        remove_one(w, kt, &ke);
-    }
-    Ok(())
-}
-
-/// The address `a` of `af` with a prefix of `net` bits out of `kt`, when only source limiters
-/// have named it. The mark a request left on it (`docs/OPENBSD_BUGS.md` 510) does not keep it.
+/// `pfr_remove_kentry`, for its one caller, the source limiters: the address `a` of `af` with a
+/// prefix of `net` bits out of `kt`, when only they have named it (decision 69,
+/// `docs/OPENBSD_BUGS.md` 830, 839). The mark that a request left on it does not keep it, as it
+/// does in the C (510).
 pub fn pfr_remove_limiter_kentry(w: &mut PfWrite, kt: &PfrKtable, af: u8, a: &PfAddr, net: u8) {
     let sa = PfrKey::of(af, a);
     let ke = pfr_find(&pfr_tree(kt, af).read(), &sa, af, net, true).cloned();
@@ -1871,12 +1850,12 @@ mod tests {
             }
             for round in 0..20u32 {
                 for k in 2..202u32 {
-                    assert_eq!(insert(k), Ok(()));
+                    let r = pfr_insert_limiter_kentry(kt, AF_INET, &host(k), 32, 0);
+                    assert_eq!(r, Ok(()));
                 }
                 for third in [false, true] {
                     for k in (2..202u32).filter(|k| ((k + round) % 3 == 0) == third) {
-                        let r = locked(|w| pfr_remove_kentry(w, kt, AF_INET, &host(k), 32));
-                        assert_eq!(r, Ok(()));
+                        locked(|w| pfr_remove_limiter_kentry(w, kt, AF_INET, &host(k), 32));
                     }
                 }
             }

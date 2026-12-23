@@ -143,7 +143,6 @@ use crate::net::pf::ioctl_rule::{
     pf_commit_rules, pf_rollback_rules, pf_rule_append, pf_rule_checkaf, pf_rule_copyin,
     pf_rule_copyout, pf_rule_setup,
 };
-#[cfg(feature = "pfsync")]
 use crate::net::pf::ioctl_state::state_add;
 use crate::net::pf::ioctl_state::{
     iface_clear_flags, iface_set_flags, ifaces_get, natlook, queue_add, queue_get, queue_stats,
@@ -161,6 +160,7 @@ use crate::net::pf::pf_syncookies::{
 };
 use crate::net::pf::pf_table::pfr_initialize;
 use crate::net::pf::pf_table_ioctl::{pfr_ina_begin, pfr_ina_commit, pfr_ina_rollback};
+use crate::net::pf::pf_test::pf_test_attach;
 use crate::net::pf::pfvar::{
     M_PF, PF_ANCHORS, PF_POOL_LIMITS, PF_STATUS, PfAnchor, PfAnchorRef, PfName, PfRuleEntries,
     PfRulesetQ, cstr, made, pf_pool_limits_init, pf_pools_init,
@@ -474,7 +474,6 @@ pub(super) fn pfioctl_locked(
         DIOCKILLSTATES => states_kill(arg(data)?),
         DIOCGETSTATE => state_get(arg(data)?),
         DIOCGETSTATES => states_get(arg(data)?),
-        #[cfg(feature = "pfsync")]
         DIOCADDSTATE => state_add(arg(data)?),
         DIOCNATLOOK => natlook(arg(data)?),
         DIOCGETSRCNODES => src_nodes_get(arg(data)?),
@@ -1152,6 +1151,7 @@ pub fn pfattach<G: ProcGlue>(_num: i32) {
     must("default rule", pf_default_rule_init(&mut pf_lock()));
     must("fragments", pf_normalize_init(nmbclusters));
     pf_status_init();
+    pf_test_attach::<G>();
     PF_IOCTL.write().trans_set.reset();
     pf_purge_init::<G>();
 }

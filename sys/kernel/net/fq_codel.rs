@@ -72,7 +72,7 @@
 //!   root flow queues on one interface make one of each, by `DIOCADDQUEUE` alone: `pfctl`
 //!   refuses the second (docs/OPENBSD_BUGS.md 523).
 //! - [`Fqcodel::addqueue`] answers `EINVAL` for a queue that takes its quantum from an interface
-//!   it does not have (docs/OPENBSD_BUGS.md 482, `bsd`'s copy the same).
+//!   it does not have (docs/OPENBSD_BUGS.md 482).
 //! - `FQCODEL_DEBUG` (its `DPRINTF`s and `flow.id`) is not defined in the C and is left out.
 //!
 //! ## Redesign
@@ -887,7 +887,7 @@ pub fn fqcodel_pf_qstats(ifp: Option<&'static Ifnet>, nbytes: i32) -> Result<Fqc
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of FQ-CoDel over `if_`'s fixture: the interval table and the control law,
     // CoDel's dropping episodes, the round robin over the flows, the batch drop over the limit
     // and the discipline of a send queue. The time is the tests' own.
@@ -898,7 +898,7 @@ mod tests {
     use crate::net::if_::tests::setup;
     use crate::net::if_::{test_ifnet, test_packet};
     use crate::net::ifq::{
-        ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_stats,
+        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_stats,
     };
     use crate::net::mbuf::ml_purge;
     use crate::testutil::malloc_out;
@@ -931,7 +931,7 @@ mod tests {
     }
 
     /// A flow queue of `flows` flows, a fixed `quantum` and `qlimit` packets.
-    fn fqcodel(flows: u32, quantum: u32, qlimit: u32) -> MBox<Fqcodel> {
+    pub(in crate::net) fn fqcodel(flows: u32, quantum: u32, qlimit: u32) -> MBox<Fqcodel> {
         let mut fqc = Fqcodel::new();
         assert_eq!(fqc.addqueue(&spec(flows, quantum, qlimit), None), Ok(()));
         fqc
@@ -1334,7 +1334,7 @@ mod tests {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tfqc1");
         let ifq = ifp.if_snd();
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqcodel(4, 300, 0)));
+        ifq_attach(ifq, Discipline::FqCodel(fqcodel(4, 300, 0)));
 
         for _ in 0..6 {
             for flow in [0, 1] {
@@ -1377,7 +1377,7 @@ mod tests {
         fqc.cparams.target = i64::MIN;
         fqc.flows.as_mut().expect("flows")[0].cd.start = 1;
         // The packets of the queue move to its new discipline.
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqc));
+        ifq_attach(ifq, Discipline::FqCodel(fqc));
         assert_eq!(ifq_len(ifq), 5);
         assert!(ifq_dequeue(ifq).is_some());
         // One sent, one dropped: both off the queue's length.
@@ -1409,7 +1409,7 @@ mod tests {
         flows[1].cd.delay = 5_000;
         // An empty flow's delay does not count.
         flows[2].cd.delay = 7_000;
-        ifq_attach_disc(ifp.if_snd(), Discipline::FqCodel(fqc));
+        ifq_attach(ifp.if_snd(), Discipline::FqCodel(fqc));
         // A negative size passes, as in the C (OPENBSD_BUGS 522).
         for nbytes in [72, i32::MAX, -1] {
             let st = fqcodel_pf_qstats(Some(ifp), nbytes).expect("attached");

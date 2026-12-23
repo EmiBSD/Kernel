@@ -3326,9 +3326,7 @@ pub(crate) mod tests {
     /// the keyboard's cookie, and must neither step a test's unit nor queue the task of a
     /// unit an earlier test left in the table.
     fn audio_keys() -> MutexGuard<'static, ()> {
-        let g = crate::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let g = crate::testutil::memory();
         crate::dev::audio::audio_test_reset();
         g
     }

@@ -91,17 +91,12 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 /* <CODE> */
 //! Ethernet for `bsd`: the link layer is the kernel's since N6.3c2
 //! (`kernel::net::if_ethersubr`), re-exported here under LZ's path for the drivers, ARP, ND
-//! and the tests, with three adapters of `bsd`'s shapes: the drivers' raw `ether_ioctl`, the
-//! parked-mbuf `ether_input` the tests call, and `ether_extract_headers` into `bsd`'s
-//! pointer view of `struct ether_extracted` (`netinet/if_ether.rs`), which tcp_input's
-//! software LRO, vio and vmx dereference.
+//! and the tests, with two adapters of `bsd`'s shapes: the drivers' raw `ether_ioctl` and the
+//! parked-mbuf `ether_input` the tests call.
 //!
 //! Upstream: sys/net/if_ethersubr.c @ 3ce1f3f79392
 
-use core::ptr;
-
 use crate::net::if_var::Netstack;
-use crate::netinet::if_ether::EtherExtracted;
 use crate::sys::errno::Errno;
 use crate::sys::mbuf::{Mbuf, unpark};
 
@@ -153,53 +148,25 @@ pub fn ether_input(
     kernel::net::if_ethersubr::ether_input(ifp, unpark(m), ns, None);
 }
 
-/// `ether_extract_headers(m0, ext)` into `bsd`'s view: the kernel's offsets, each turned into
-/// the address of its header inside the mbuf that holds it (`mtod(m, caddr_t) + hoff`, the
-/// C's pointer; NULL for a header not found). The addresses are made, never followed here.
-pub fn ether_extract_headers(m0: &Mbuf, ext: &mut EtherExtracted) {
-    let mut k = kernel::net::if_ethersubr::EtherExtracted::new();
-    kernel::net::if_ethersubr::ether_extract_headers(m0, &mut k);
-    *ext = EtherExtracted {
-        eh: header_at(m0, k.eh).cast(),
-        evh: header_at(m0, k.evh).cast(),
-        ip4: header_at(m0, k.ip4).cast(),
-        ip6: header_at(m0, k.ip6).cast(),
-        tcp: header_at(m0, k.tcp),
-        udp: header_at(m0, k.udp),
-        iplen: k.iplen,
-        iphlen: k.iphlen,
-        tcphlen: k.tcphlen,
-        paylen: k.paylen,
-    };
-}
-
-/// The address of the packet's byte `off` (`m_getptr`'s mbuf and offset in it), NULL for
-/// none.
-fn header_at(m0: &Mbuf, off: Option<u32>) -> *mut u8 {
-    off.and_then(|o| kernel::net::mbuf::m_getptr(m0, o as i32))
-        .map_or(ptr::null_mut(), |(m, hoff)| {
-            m.data_raw().wrapping_add(hoff as usize)
-        })
-}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     // Host tests of the adapters over `bsd`'s protocols: the parked `ether_input` into bsd's
-    // inputs (every frame freed), `ether_extract_headers`' pointers, the raw `ether_ioctl`
+    // inputs (every frame freed), the raw `ether_ioctl`
     // over an `in6_ifreq`, and `ether_resolve` through bsd's neighbor cache. The Ethernet
     // layer's own tests are the kernel's (`kernel::net::if_ethersubr`).
 
+    use core::ptr;
     use std::vec::Vec;
 
     use super::*;
-    use crate::kern::uipc_mbuf::{MBUFPL, m_freem};
+    use crate::kern::uipc_mbuf::MBUFPL;
     use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP, ETHERTYPE_IPV6, ETHERTYPE_VLAN};
     use crate::net::if_::tests::{setup_net, test_ioctl, test_packet, zeroed_static};
     use crate::net::if_::{IFF_BROADCAST, IFF_MULTICAST, IFF_NOARP, IFF_RUNNING, IFF_SIMPLEX};
     use crate::net::if_var::IfnetLegacy;
-    use crate::sys::mbuf::mtod;
     use hal::sysbytes::In6IfreqRu;
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
@@ -276,37 +243,6 @@ mod tests {
         assert_eq!(ifp.if_imcasts().get(), 3);
 
         assert_eq!(MBUFPL.nout(), before, "every frame was freed");
-    }
-
-    #[test]
-    fn extract_headers_points_at_an_ipv4_udp_frame_s_headers() {
-        let _g = setup_net();
-        let mut f = Vec::new();
-        f.extend_from_slice(&OURS);
-        f.extend_from_slice(&PEER);
-        f.extend_from_slice(&ETHERTYPE_IP.to_be_bytes());
-        // IPv4, 20-byte header, total length 28, UDP.
-        f.extend_from_slice(&[
-            0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 2, 2, 10, 0, 2, 15,
-        ]);
-        f.extend_from_slice(&[0x12, 0x34, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00]);
-        let m = test_packet(&f);
-
-        let mut ext = EtherExtracted::new();
-        ether_extract_headers(m, &mut ext);
-        let base = mtod::<u8>(m);
-        assert_eq!(ext.eh.cast::<u8>(), base);
-        assert_eq!(ext.ip4.cast::<u8>(), base.wrapping_add(14));
-        assert_eq!(ext.udp, base.wrapping_add(34));
-        assert!(ext.tcp.is_null() && ext.ip6.is_null() && ext.evh.is_null());
-        assert_eq!((ext.iplen, ext.iphlen, ext.paylen), (28, 20, 8));
-
-        // A fragment: the transport header is not looked at.
-        // SAFETY: the byte at ip_off in the mbuf's data.
-        unsafe { mtod::<u8>(m).add(14 + 6).write(0x20) };
-        ether_extract_headers(m, &mut ext);
-        assert!(!ext.ip4.is_null() && ext.udp.is_null());
-        m_freem(m);
     }
 
     /// `ifp`'s `SIOCADDMULTI`/`SIOCDELMULTI` request for `addr`, as `in6_addmulti` builds it: a
@@ -437,38 +373,6 @@ mod tests {
         assert!(r.is_ok());
         assert_eq!(eh.ether_dhost, PEER_MAC);
         assert_eq!(u16::from_be(eh.ether_type), ETHERTYPE_IPV6);
-    }
-
-    #[test]
-    #[cfg(feature = "inet6")]
-    fn extract_headers_points_at_an_ipv6_tcp_frame_s_headers() {
-        let _g = setup_net();
-        let mut f = Vec::new();
-        f.extend_from_slice(&OURS);
-        f.extend_from_slice(&PEER);
-        f.extend_from_slice(&ETHERTYPE_IPV6.to_be_bytes());
-        // IPv6, payload length 24, TCP, hop limit 64, fe80::1 -> fe80::2.
-        f.extend_from_slice(&[0x60, 0, 0, 0, 0, 24, 6, 64]);
-        f.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        f.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
-        // TCP, data offset 5 (20 bytes), then 4 bytes of payload.
-        f.extend_from_slice(&[
-            0, 22, 0, 80, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x18, 0x40, 0, 0, 0, 0, 0,
-        ]);
-        f.extend_from_slice(&[1, 2, 3, 4]);
-        let m = test_packet(&f);
-
-        let mut ext = EtherExtracted::new();
-        ether_extract_headers(m, &mut ext);
-        let base = mtod::<u8>(m);
-        assert_eq!(ext.ip6.cast::<u8>(), base.wrapping_add(14));
-        assert_eq!(ext.tcp, base.wrapping_add(54));
-        assert!(ext.ip4.is_null() && ext.udp.is_null());
-        assert_eq!(
-            (ext.iplen, ext.iphlen, ext.tcphlen, ext.paylen),
-            (64, 40, 20, 4)
-        );
-        m_freem(m);
     }
 }
 /* </TESTS> */

@@ -123,7 +123,7 @@ pub fn pf_sourcelim_find(pf: &PfWrite, id: u32) -> Option<&PfSourcelim> {
 }
 
 /// `pf_source_pfr_addr`: the source's network as an address of its limiter's overload table.
-pub fn pf_source_pfr_addr(pf: &PfWrite, sr: &PfSource) -> PfrAddr {
+fn pf_source_pfr_addr(pf: &PfWrite, sr: &PfSource) -> PfrAddr {
     let lim = sr.pfsr_parent.run.get(&**pf);
     let mut p = PfrAddr {
         pfra_af: sr.pfsr_af,
@@ -517,7 +517,7 @@ mod tests {
 
     use super::*;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr, pfr_remove_kentry};
+    use crate::net::pf::pf_table::{PFR_KENTRY_PL, pfr_kentry_byaddr, pfr_remove_limiter_kentry};
     use crate::net::pf::pf_table_ioctl::pfr_detach_table;
     use crate::net::pf::pf_table_ioctl::testtable::{self, pf4};
     use crate::net::pf::pfvar::{PfiKifRef, PfrKtableRef};
@@ -727,7 +727,7 @@ mod tests {
         pf_source_used(&mut w, &sr);
         assert!(intable(&w));
         // An entry `pfctl` deleted meanwhile is no error.
-        pfr_remove_kentry(&mut w, &kt, AF_INET, &pf4([10, 0, 0, 0]), 24).unwrap();
+        pfr_remove_limiter_kentry(&mut w, &kt, AF_INET, &pf4([10, 0, 0, 0]), 24);
         for _ in 0..5 {
             pf_source_rele(&mut w, &sr);
         }

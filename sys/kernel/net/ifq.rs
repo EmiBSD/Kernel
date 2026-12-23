@@ -84,9 +84,7 @@
 //!   tables and no way to add one, a `match` calls the conditioner directly where the C goes
 //!   through a pointer, and each arm owns its state (an `MBox` of `M_DEVBUF`, as the C's
 //!   `malloc`) inside the mutex that guards it: priq, and since N8.5d `fq_codel` and `hfsc`
-//!   (docs/ZERO_UNSAFE.md 0.11). Until N8.7 pf attaches `bsd`'s copies of those two through a
-//!   last arm, a [`QueueDiscipline`] table over the conditioner's word (bridges.toml's
-//!   `QueueDiscipline` row). `ifqop_alloc` is the value handed to [`ifq_attach_disc`],
+//!   (docs/ZERO_UNSAFE.md 0.11). `ifqop_alloc` is the value handed to [`ifq_attach`],
 //!   `ifqop_free` its drop.
 //! - A conditioner that drops packets while it dequeues puts them on a list of the caller's,
 //!   which hands it to [`IfqLocked::mfreeml`] once the conditioner is done: the C's two do the
@@ -97,7 +95,7 @@
 //! - The C's `ifq_deq_begin` returns with `ifq_mtx` held until `ifq_deq_commit` or
 //!   `ifq_deq_rollback`: one call here, [`ifq_deq_with`], whose closure sees the packet with
 //!   the mutex held and answers commit or rollback. The conditioner's two operations are one
-//!   too ([`QueueDiscipline::deq`]): its begin and its commit of the same packet run inside
+//!   too (`Priq`'s, `Fqcodel::deq`, `HfscIf::deq`): its begin and its commit of the same packet run inside
 //!   one call around the kernel's answer, so the packet and the cookie the begin returned are
 //!   the ones the commit takes (the C passes them back through the caller's `m` and
 //!   `ph_cookie`; a begin is not idempotent: fq_codel charges the flow's deficit and may
@@ -108,7 +106,7 @@
 //!   when later callers came, and a caller sleeps on the mutex until its generation is done
 //!   (no allocation, the C's guarantee: every task queued before the call has run).
 //! - `ifq_q_enter`/`ifq_q_leave` (the mutex held between two calls) -> [`ifq_q_enter`], which
-//!   runs a closure on the conditioner, and [`ifq_q_with`] for `bsd`'s.
+//!   runs a closure on the conditioner.
 
 use core::any::Any;
 use core::cmp::min;
@@ -143,35 +141,6 @@ pub const IFQ_MAXLEN: u32 = 256;
 /// docs/SCAFFOLDING.md "copies").
 const M_DEVBUF: i32 = 2;
 
-/// A conditioner of `bsd`'s (`struct ifq_ops` of `hfsc` and `fq_codel`, pf's, N8) over its
-/// state word (`void *ifq_q`, its own `malloc`): the C's seven operations, each run with the
-/// queue's mutex held ([`IfqLocked`]), except `idx`, `alloc` and `free`.
-pub trait QueueDiscipline: Sync + 'static {
-    /// `ifqop_idx`: which of `nqueues` send queues gets `m`.
-    fn idx(&self, nqueues: u32, m: &Mbuf) -> u32;
-    /// `ifqop_alloc`: the conditioner's state for queue `idx` (`arg` is `ifq_attach`'s).
-    fn alloc(&self, idx: u32, arg: usize) -> usize;
-    /// `ifqop_free`: the state `alloc` made, no longer used.
-    fn free(&self, idx: u32, q: usize);
-    /// `ifqop_enq`: keeps `m` and returns `None`, or returns the packet to drop (`m`
-    /// itself, or one it evicts).
-    fn enq(&self, q: usize, st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox>;
-    /// `ifqop_deq_begin`, then `ifqop_deq_commit` of the packet it returned when `commit`
-    /// answers `true` for it, under the one hold of `ifq_mtx` that `st` is: the packet taken
-    /// off; `None` when the conditioner has none to send, or when `commit` answered `false`
-    /// (`ifq_deq_rollback`: the packet stays queued). `commit` is called at most once. The
-    /// begun packet and its cookie never leave the conditioner, so the commit takes off the
-    /// packet the begin chose (the C's `m` and `ph_cookie` handed back by the caller).
-    fn deq(
-        &self,
-        q: usize,
-        st: &mut IfqLocked<'_>,
-        commit: &mut dyn FnMut(&Mbuf) -> bool,
-    ) -> Option<MbufBox>;
-    /// `ifqop_purge`: moves every packet to `ml`.
-    fn purge(&self, q: usize, st: &mut IfqLocked<'_>, ml: &mut MbufList);
-}
-
 /// `struct priq`: priq internal structures, one packet list per priority.
 pub struct Priq {
     /// `pq_lists`.
@@ -195,8 +164,6 @@ pub enum Discipline {
     FqCodel(MBox<Fqcodel>),
     /// `ifq_hfsc_ops` with its `struct hfsc_if` (`net/hfsc.rs`).
     Hfsc(HfscIf),
-    /// A conditioner of `bsd`'s and its state word.
-    Ops(&'static dyn QueueDiscipline, usize),
 }
 
 /// What `ifq_mtx` keeps.
@@ -267,8 +234,8 @@ pub struct Ifqueue {
     ifq_idx: u32,
 }
 
-/// `ifq_mtx` held: the queue's state and the queue, for the conditioners
-/// ([`QueueDiscipline`]) and `ifq_deq_set_oactive`.
+/// `ifq_mtx` held: the queue's state and the queue, for what a conditioner drops
+/// and for `ifq_deq_set_oactive`.
 pub struct IfqLocked<'a> {
     /// The queue.
     ifq: &'a Ifqueue,
@@ -582,25 +549,19 @@ pub fn ifq_barrier(ifq: &'static Ifqueue) {
     }
 }
 
-/// [`ifq_attach_disc`] for a conditioner of `bsd`'s, its state made with `arg` (until N8.7).
-pub fn ifq_attach(ifq: &Ifqueue, newops: &'static dyn QueueDiscipline, arg: usize) {
-    let newq = newops.alloc(ifq.ifq_idx, arg);
-    ifq_attach_disc(ifq, Discipline::Ops(newops, newq));
-}
-
 /// `ifq_attach(ifq, ifq_priq_ops, NULL)`: the default conditioner back (pf's queues removed),
 /// a fresh `struct priq` (`priq_alloc`).
 pub fn ifq_attach_priq(ifq: &Ifqueue) {
     let Some(pq) = MBox::new(M_DEVBUF, M_WAITOK, Priq::new()) else {
         kpanic(format_args!("priq_alloc: out of memory"));
     };
-    ifq_attach_disc(ifq, Discipline::Priq(pq));
+    ifq_attach(ifq, Discipline::Priq(pq));
 }
 
 /// `ifq_attach(ifq, newops, opsarg)`: replaces the queue's conditioner with `new`, which the
 /// caller made; the pending packets move to it (and are dropped if it refuses them) and the
 /// old one's state is freed after the mutex.
-pub fn ifq_attach_disc(ifq: &Ifqueue, new: Discipline) {
+pub fn ifq_attach(ifq: &Ifqueue, new: Discipline) {
     let mut ml = MbufList::new();
     let mut free_ml = MbufList::new();
 
@@ -628,7 +589,7 @@ pub fn ifq_attach_disc(ifq: &Ifqueue, new: Discipline) {
     drop(st);
 
     // The old conditioner's state, no longer reachable from the queue.
-    disc_free(old, ifq.ifq_idx);
+    drop(old);
 
     let _ = ml_purge(&mut free_ml);
 }
@@ -648,7 +609,7 @@ pub fn ifq_destroy(ifq: &Ifqueue) {
     let old = st.g.disc.take();
     ifq.priq.store(false, Ordering::Relaxed);
     drop(st);
-    disc_free(old, ifq.ifq_idx);
+    drop(old);
 
     let _ = ml_purge(&mut ml);
 }
@@ -818,36 +779,10 @@ pub fn ifq_purge(ifq: &Ifqueue) -> u32 {
 /// `ifq_q_enter` and `ifq_q_leave` (the module's redesign): `f` on the queue's conditioner
 /// with `ifq_mtx` held. `f` answers `None` when it is not the one it is for, as the C's
 /// `ifq_q_enter` does after comparing `ifq_ops`; so does a queue destroyed. The conditioner is
-/// lent shared: only [`ifq_attach_disc`] replaces it, for the replacement moves the packets
+/// lent shared: only [`ifq_attach`] replaces it, for the replacement moves the packets
 /// and says anew whether it is priq.
 pub fn ifq_q_enter<R>(ifq: &Ifqueue, f: impl FnOnce(&Discipline) -> Option<R>) -> Option<R> {
     ifq.st.lock().disc.as_ref().and_then(f)
-}
-
-/// [`ifq_q_enter`] for a conditioner of `bsd`'s (until N8.7): `f` on the conditioner's state
-/// word with `ifq_mtx` held, if `ops` is the queue's conditioner; `None` otherwise.
-pub fn ifq_q_with<R>(
-    ifq: &Ifqueue,
-    ops: &'static dyn QueueDiscipline,
-    f: impl FnOnce(usize, &mut IfqLocked<'_>) -> R,
-) -> Option<R> {
-    let mut st = ifq.enter();
-    let q = match &st.g.disc {
-        Some(Discipline::Ops(cur, q)) if same_ops(*cur, ops) => *q,
-        _ => {
-            st.leave();
-            return None;
-        }
-    };
-    let r = f(q, &mut st);
-    st.leave();
-    Some(r)
-}
-
-/// Whether two conditioners are one table (its data address: a table is a non-zero-sized
-/// `static`, docs/IDIOMS.md's `VopsId` lesson).
-fn same_ops(a: &dyn QueueDiscipline, b: &dyn QueueDiscipline) -> bool {
-    core::ptr::addr_eq(a, b)
 }
 
 /// `ifq->ifq_errors++`: a driver's output error on the queue (under `ifq_mtx` here, where
@@ -899,7 +834,6 @@ pub fn ifq_restart(ifq: &'static Ifqueue) {
 /// `ifq_idx`: which of `nifqs` send queues gets `m`, as the queue's conditioner decides.
 pub fn ifq_idx(ifq: &Ifqueue, nifqs: u32, m: &Mbuf) -> u32 {
     match &ifq.st.lock().disc {
-        Some(Discipline::Ops(ops, _)) => ops.idx(nifqs, m),
         // fqcodel_idx, hfsc_idx: one queue conditions the whole interface.
         Some(Discipline::FqCodel(_) | Discipline::Hfsc(_)) => 0,
         Some(Discipline::Priq(_)) | None => priq_idx(nifqs, m),
@@ -921,17 +855,13 @@ fn disc_enq(st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox> {
         Some(Discipline::Priq(pq)) => priq_enq(pq, len, maxlen, m),
         Some(Discipline::FqCodel(fqc)) => fqc.enq(m),
         Some(Discipline::Hfsc(hif)) => hif.enq(m),
-        Some(Discipline::Ops(ops, q)) => {
-            let (ops, q) = (*ops, *q);
-            ops.enq(q, st, m)
-        }
         None => kpanic(format_args!("ifqueue used after ifq_destroy")),
     }
 }
 
 /// `ifq->ifq_ops->ifqop_deq_begin(ifq, &cookie)`, then `ifqop_deq_commit(ifq, m, cookie)`
 /// of the same packet when `commit` answers `true` for it: the packet taken off.
-fn disc_deq(st: &mut IfqLocked<'_>, mut commit: impl FnMut(&Mbuf) -> bool) -> Option<MbufBox> {
+fn disc_deq(st: &mut IfqLocked<'_>, commit: impl FnMut(&Mbuf) -> bool) -> Option<MbufBox> {
     match &mut st.g.disc {
         Some(Discipline::Priq(pq)) => priq_deq(pq, commit),
         Some(Discipline::FqCodel(fqc)) => {
@@ -946,10 +876,6 @@ fn disc_deq(st: &mut IfqLocked<'_>, mut commit: impl FnMut(&Mbuf) -> bool) -> Op
             st.mfreeml(&mut free_ml);
             m
         }
-        Some(Discipline::Ops(ops, q)) => {
-            let (ops, q) = (*ops, *q);
-            ops.deq(q, st, &mut commit)
-        }
         None => kpanic(format_args!("ifqueue used after ifq_destroy")),
     }
 }
@@ -960,22 +886,6 @@ fn disc_purge(st: &mut IfqLocked<'_>, ml: &mut MbufList) {
         Some(Discipline::Priq(pq)) => priq_purge(pq, ml),
         Some(Discipline::FqCodel(fqc)) => fqc.purge(ml),
         Some(Discipline::Hfsc(hif)) => hif.purge(ml),
-        Some(Discipline::Ops(ops, q)) => {
-            let (ops, q) = (*ops, *q);
-            ops.purge(q, st, ml);
-        }
-        None => {}
-    }
-}
-
-/// `ifqop_free(idx, q)` of a conditioner taken out of its queue (the kernel's own are values,
-/// freed here by their drop).
-fn disc_free(d: Option<Discipline>, idx: u32) {
-    match d {
-        Some(Discipline::Ops(ops, q)) => ops.free(idx, q),
-        Some(Discipline::Priq(pq)) => drop(pq),
-        Some(Discipline::FqCodel(fqc)) => drop(fqc),
-        Some(Discipline::Hfsc(hif)) => drop(hif),
         None => {}
     }
 }
@@ -1650,40 +1560,13 @@ mod tests {
         assert_eq!(ml_purge(&mut taken), 3);
     }
 
-    /// A conditioner that is not priq and keeps nothing (pf's, in the test's place).
-    struct NotPriq;
-
-    impl QueueDiscipline for NotPriq {
-        fn idx(&self, _nqueues: u32, _m: &Mbuf) -> u32 {
-            0
-        }
-        fn alloc(&self, _idx: u32, _arg: usize) -> usize {
-            0
-        }
-        fn free(&self, _idx: u32, _q: usize) {}
-        fn enq(&self, _q: usize, _st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox> {
-            Some(m)
-        }
-        fn deq(
-            &self,
-            _q: usize,
-            _st: &mut IfqLocked<'_>,
-            _commit: &mut dyn FnMut(&Mbuf) -> bool,
-        ) -> Option<MbufBox> {
-            None
-        }
-        fn purge(&self, _q: usize, _st: &mut IfqLocked<'_>, _ml: &mut MbufList) {}
-    }
-
-    static NOT_PRIQ: NotPriq = NotPriq;
-
     #[test]
     fn whether_the_queue_is_priq_follows_its_conditioner() {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tst0");
         let ifq = ifp.if_snd();
         assert!(ifq_is_priq(ifq), "priq by default");
-        ifq_attach(ifq, &NOT_PRIQ, 0);
+        ifq_attach(ifq, Discipline::FqCodel(Fqcodel::new()));
         assert!(!ifq_is_priq(ifq));
         ifq_attach_priq(ifq);
         assert!(ifq_is_priq(ifq));

@@ -63,13 +63,12 @@
 //! `remove`, `pool_update_curpage`, `pr_find_pagehead`), the request queue (`pool_request`,
 //! `pool_runqueue`, `pool_get_done`, `pool_wakeup`), `pool_prime`, the watermarks and
 //! limits, `pool_reclaim`/`pool_reclaim_all`, the page allocators and the lock operations.
-//! `pool_walk` came with the NFS client's ddb printers (M10e); `sysctl_dopool` and the
-//! non-`MULTIPROCESSOR` `pool_cache_*info` with the diagnostic tools (stage 2). M11a makes
-//! the lock operations the real mutex and rwlock (so `pool_get` sleeps for memory as the C
-//! does), takes `pr_refcnt` in `sysctl_dopool`, and ports the `MULTIPROCESSOR` per-CPU caches
-//! (`pool_cache_init`, `pool_cache_get`/`put`, the list functions, `pool_cache_destroy`,
-//! `pool_cache_gc`, the `pool_cache_*info` sysctls) and the garbage collector
-//! (`pool_gc_sched`, `pool_gc_pages`). The ddb printers (`pool_printit`,
+//! `sysctl_dopool` and the non-`MULTIPROCESSOR` `pool_cache_*info` with the diagnostic tools
+//! (stage 2). M11a makes the lock operations the real mutex and rwlock (so `pool_get` sleeps
+//! for memory as the C does), takes `pr_refcnt` in `sysctl_dopool`, and ports the
+//! `MULTIPROCESSOR` per-CPU caches (`pool_cache_init`, `pool_cache_get`/`put`, the list
+//! functions, `pool_cache_destroy`, `pool_cache_gc`, the `pool_cache_*info` sysctls) and the
+//! garbage collector (`pool_gc_sched`, `pool_gc_pages`). The ddb printers (`pool_printit`,
 //! `db_show_all_pools`) and `pool_chk` are not here.
 //!
 //! ## Deviations
@@ -1535,45 +1534,6 @@ pub fn pool_count() -> u32 {
     POOL_COUNT.load(Ordering::Relaxed)
 }
 
-/// The printer `pool_walk` hands its `func` (`db_printf`'s type).
-pub type PoolWalkPr = fn(core::fmt::Arguments<'_>) -> usize;
-
-/// What `pool_walk` calls for every item in use: the item, `full`, the printer.
-pub type PoolWalkFn = fn(*const u8, bool, PoolWalkPr);
-
-/// `pool_walk(pp, full, pr, func)` (`DDB`): calls `func(item, full, pr)` for every item of the
-/// pool that is in use (`db_show_all_nfsreqs`, `db_show_all_nfsnodes`): the items of the full
-/// pages, then the items of the partial pages that are not on the page's free list. `pr` is
-/// the printer (`db_printf`) `func` writes with.
-pub fn pool_walk(pp: &Pool, full: bool, pr: PoolWalkPr, func: PoolWalkFn) {
-    let size = pp.pr_size.get() as usize;
-    for ph in pp.pr_fullpages.iter() {
-        let mut cp = ph.ph_colored.get().cast_const();
-        for _ in 0..ph.ph_nmissing.get() {
-            func(cp, full, pr);
-            cp = cp.wrapping_add(size);
-        }
-    }
-
-    for ph in pp.pr_partpages.iter() {
-        let mut cp = ph.ph_colored.get().cast_const();
-        let mut n = ph.ph_nmissing.get();
-
-        while n > 0 {
-            let free = ph
-                .ph_items
-                .iter()
-                .any(|pi| ptr::eq(cp, ptr::from_ref(pi).cast()));
-            if !free {
-                func(cp, full, pr);
-                n -= 1;
-            }
-
-            cp = cp.wrapping_add(size);
-        }
-    }
-}
-
 /// `sysctl_dopool`: the `kern.pool` sysctls. `kern.pool.npools` is the number of pools;
 /// `kern.pool.pool.<serial>` the `kinfo_pool` of the pool with that serial number and
 /// `kern.pool.name.<serial>` its name. `kern.pool.cache` and `kern.pool.cache_cpus` are
@@ -2531,9 +2491,7 @@ pub(crate) mod tests {
     /// Loads a fresh block of host memory as the physical memory, brings the page system up and
     /// `kmeminit`; holds the page system's lock for the test.
     pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
-        let guard = kernel::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = kernel::testutil::memory();
         uvm_page_test_reset();
         // hal::sync::smr's queues may name links in the memory replaced here: forgotten.
         hal::sync::smr::smr_test_reset();
@@ -2574,8 +2532,6 @@ pub(crate) mod tests {
         kernel::dev::bio::bio_test_reset();
         // An attach a failed test left counted would make every later `config_detach` sleep.
         crate::kern::subr_autoconf::autoconf_test_reset();
-        // And pf's OS fingerprints, whose entries came from pools other tests initialise again.
-        crate::net::pf_osfp::pf_osfp_test_reset();
         // And the sigio registrations (kernel::sig::sigio's chain), malloc(9)'d from the memory
         // just replaced.
         kernel::sig::sigio::sigio_test_reset();
@@ -2740,61 +2696,6 @@ pub(crate) mod tests {
         for p in items {
             pool_put(&P, NonNull::new(p as *mut u8).expect("non-null"));
         }
-        pool_destroy(&P);
-    }
-
-    std::thread_local! {
-        /// The items `pool_walk` reported to `walk_collect`.
-        static WALKED: core::cell::RefCell<Vec<usize>> = const { core::cell::RefCell::new(Vec::new()) };
-    }
-
-    fn walk_collect(item: *const u8, full: bool, _pr: PoolWalkPr) {
-        assert!(!full);
-        WALKED.with(|w| w.borrow_mut().push(item as usize));
-    }
-
-    fn walk_pr(_args: core::fmt::Arguments<'_>) -> usize {
-        0
-    }
-
-    #[test]
-    fn pool_walk_visits_exactly_the_items_in_use() {
-        let _g = setup_real_memory();
-        static P: Pool = Pool::new();
-        pool_init(&P, 1000, 0, IPL_HIGH, 0, "testwalk", None);
-        let per_page = P.pr_itemsperpage.get() as usize;
-        assert!(per_page >= 2);
-
-        // Enough for a full page and part of the next.
-        let n = per_page + 2;
-        let items: Vec<NonNull<u8>> = (0..n)
-            .map(|_| pool_get(&P, PR_NOWAIT).expect("an item"))
-            .collect();
-        let mut in_use: Vec<usize> = items.iter().map(|p| p.as_ptr() as usize).collect();
-
-        let walk = || {
-            WALKED.with(|w| w.borrow_mut().clear());
-            pool_walk(&P, false, walk_pr, walk_collect);
-            let mut seen = WALKED.with(|w| w.borrow().clone());
-            seen.sort_unstable();
-            seen
-        };
-        in_use.sort_unstable();
-        assert_eq!(walk(), in_use);
-
-        // Give three back (from both pages): they are no longer reported.
-        for p in [items[0], items[per_page], items[n - 1]] {
-            pool_put(&P, p);
-            in_use.retain(|&a| a != p.as_ptr() as usize);
-        }
-        assert_eq!(walk(), in_use);
-
-        for p in &items {
-            if in_use.contains(&(p.as_ptr() as usize)) {
-                pool_put(&P, *p);
-            }
-        }
-        assert_eq!(walk(), Vec::<usize>::new());
         pool_destroy(&P);
     }
 }

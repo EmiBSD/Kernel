@@ -69,7 +69,7 @@
 //!   (`pf.c:702`, and `pf_ioctl.c:3805`, what `DIOCGETSRCNODES` shows of it) is 32 bits: a
 //!   rate over a long window (`max-src-conn-rate 100/86400`, whose count reaches 100,000)
 //!   wraps the product after half a day and keeps events that should be gone, so a source is
-//!   held over its limit (`docs/OPENBSD_BUGS.md` 499; `bsd`'s copy has the same 64 bits).
+//!   held over its limit (`docs/OPENBSD_BUGS.md` 499).
 //! - A node taken from a state that lives on stays on the state's list, marked
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that
@@ -143,7 +143,7 @@ pub fn pf_threshold_decayed(seconds: u32, count: u32, last: u32, now: u32) -> u3
 }
 
 /// `pf_add_threshold`'s arithmetic: the count after one event more at `now`.
-pub fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
+fn pf_threshold_count(seconds: u32, count: u32, last: u32, now: u32) -> u32 {
     pf_threshold_decayed(seconds, count, last, now).wrapping_add(PF_THRESHOLD_MULT)
 }
 
@@ -165,7 +165,7 @@ pub fn pf_check_threshold(t: &PfThresholdCell) -> bool {
 }
 
 /// `pf_get_src_node`: the state's source node of kind `type_` (`PF_SN_*`).
-pub fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> {
+fn pf_get_src_node(st: &PfState, type_: PfSnTypes) -> Option<&PfSrcNodeRef> {
     st.src_nodes().find(|sn| usize::from(sn.type_) == type_)
 }
 

@@ -213,7 +213,7 @@ fn is_advert(of: PfIcmpMapping) -> bool {
 /// message sent to the link's all-nodes address. `Err` without one, and `Err` with the state
 /// when the message goes the wrong way for it: a query goes as the state's first packet did,
 /// an answer against it, and a quoted one was on its way back. A sloppy state does not ask.
-pub fn pf_icmp_state_lookup<I: PfInp>(
+fn pf_icmp_state_lookup<I: PfInp>(
     rd: &StRead,
     m: &Mbuf,
     pd: &PfPdesc<'_>,

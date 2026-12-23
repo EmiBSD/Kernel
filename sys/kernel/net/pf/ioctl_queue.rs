@@ -91,7 +91,7 @@ use crate::assert::kpanic;
 use crate::net::fq_codel::Fqcodel;
 use crate::net::hfsc::HfscIf;
 use crate::net::if_var::Ifnet;
-use crate::net::ifq::{Discipline, ifq_attach_disc, ifq_attach_priq};
+use crate::net::ifq::{Discipline, ifq_attach, ifq_attach_priq};
 use crate::net::pf::pf_if::{pfi_kif_ref, pfi_kif_unref};
 use crate::net::pf::pfvar::{
     M_PF, PF_QUEUES_ACTIVE, PF_QUEUES_INACTIVE, PfQueueEntries, PfQueuespec,
@@ -233,7 +233,7 @@ pub fn pf_create_queues(w: &PfWrite) -> Result<(), Errno> {
 
     for qif in list.iter_mut() {
         if let Some(disc) = qif.disc.take() {
-            ifq_attach_disc(qif.ifp.if_snd(), disc.into());
+            ifq_attach(qif.ifp.if_snd(), disc.into());
         }
     }
     Ok(())

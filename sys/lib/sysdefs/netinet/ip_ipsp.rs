@@ -115,33 +115,30 @@
 //!
 //! ## Redesign
 //! - N8.0d: `struct ipsecstat` and the indices of its per-CPU counters (`enum ipsec_counters`)
-//!   moved here from `bsd`'s `sys/bsd/netinet/ip_ipsp.rs`, which re-exports them under LZ's path,
-//!   so that the kernel's IPsec (N8.6) and `bsd`'s speak one ABI. Nothing was renamed and no size,
-//!   offset or value changed; the rest of the header stays in `bsd`'s file.
+//!   moved here from `bsd`'s `sys/bsd/netinet/ip_ipsp.rs`, gone since N8.7.
+//!   Nothing was renamed and no size, offset or value changed; the rest of the header is the
+//!   kernel's `ip_ipsp.rs`.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
 //! - N8.6a: [`SockaddrUnion`] (with `SIZEOF_SOCKADDR_IN6`), [`SockaddrEncap`] (with
 //!   `SENT_LEN`, its offsets and the `sen_*` accessor macros), `SENT_IP4`, `SENT_IP6`,
-//!   `IPSP_DIRECTION_*` and the six policy types moved here from `bsd`'s file, which
-//!   re-exports them, so that the kernel's PF_KEY conversions and `bsd`'s IPsec name one
-//!   type. The union's `sa`, `sin` and `sin6` views, which LZ read and wrote with unaligned
-//!   pointer copies (`unsafe`), are assembled and taken apart field by field from the bytes at
-//!   the C offsets (no `unsafe`; the offsets are checked below against the structures').
-//!   LZ's `copy_from_sa`, an `unsafe fn` copying a socket address from a raw pointer, had no
-//!   caller and is gone (`lineage.toml`); its safe equivalent is a slice copy into
-//!   [`SockaddrUnion::as_bytes_mut`]. LZ's writable raw-pointer view, `as_sockaddr_mut_ptr`,
-//!   had no caller either and is gone (`lineage.toml`). The read-only one,
-//!   [`SockaddrUnion::as_sockaddr_ptr`], stays for `bsd`'s one call (IPsec's path MTU check
-//!   in `ip6_output`; `PF_KEY`'s `export_address` borrows the union since N8.6a2) until N8.7
-//!   (`docs/SCAFFOLDING.md`).
-//! - N8.6b1: the header's remaining plain constants moved here from `bsd`'s file, which
-//!   re-exports them: the authenticator lengths, the reserved SPIs and CPIs, the sysctl
-//!   defaults and names, `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the
-//!   anti-replay window's sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No
-//!   name or value changed but `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
+//!   `IPSP_DIRECTION_*` and the six policy types moved here from `bsd`'s file. The union's `sa`,
+//!   `sin` and `sin6` views, which LZ read and wrote with unaligned pointer copies (`unsafe`),
+//!   are assembled and taken apart field by field from the bytes at the C offsets (no `unsafe`;
+//!   the offsets are checked below against the structures'). LZ's `copy_from_sa`, an `unsafe fn`
+//!   copying a socket address from a raw pointer, had no caller and is gone (`lineage.toml`);
+//!   its safe equivalent is a slice copy into [`SockaddrUnion::as_bytes_mut`]. LZ's writable
+//!   raw-pointer view, `as_sockaddr_mut_ptr`, had no caller either and is gone (`lineage.toml`).
+//!   The read-only one, `as_sockaddr_ptr`, went with its last caller, `bsd`'s IPsec output
+//!   (N8.7).
+//! - N8.6b1: the header's remaining plain constants moved here from `bsd`'s file: the
+//!   authenticator lengths, the reserved SPIs and CPIs, the sysctl defaults and names,
+//!   `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the anti-replay window's
+//!   sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No name or value changed but
+//!   `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
 //! - N8.6c2c: [`TdbIdent`], the data of an `IPSEC_IN_DONE` or `IPSEC_OUT_DONE` packet tag, for
 //!   the kernel's IPsec input and output. LZ's three methods, two of them raw pointer copies
-//!   (`unsafe`), stay with `bsd`'s own copy, which N8.7 deletes: a tag's bytes are read and
+//!   (`unsafe`), went with `bsd`'s own copy at N8.7: a tag's bytes are read and
 //!   written here with `hal::mem::pod`.
 
 use core::mem::size_of;
@@ -343,12 +340,6 @@ impl SockaddrUnion {
     /// `sin6.sin6_addr`.
     pub fn sin6_addr(&self) -> In6Addr {
         self.sin6().sin6_addr
-    }
-
-    /// The union as a `struct sockaddr *`, for `bsd`'s routing calls (a raw pointer made
-    /// without `unsafe`; dereferencing it is the caller's).
-    pub fn as_sockaddr_ptr(&self) -> *const Sockaddr {
-        self.bytes.as_ptr().cast()
     }
 }
 
@@ -1093,7 +1084,6 @@ mod tests {
         su.set_sa_family(0);
         assert_eq!(su.sa_bytes().len(), SIZEOF_SOCKADDR_IN6);
         assert_eq!(su.sa_family(), 0);
-        assert_eq!(su.as_sockaddr_ptr(), su.as_bytes().as_ptr().cast());
     }
 
     /// The `sen_*` accessors land on the C's offsets of both members of `Sen`.

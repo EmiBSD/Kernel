@@ -186,6 +186,11 @@
 //!   has no configuration here).
 //! - `parsedisk` returns the device and the `dev_t` as an `Option` pair instead of filling
 //!   `*devp`; `getdisk` likewise.
+//! - `setroot` joins the network boot interface to `netboot` under the net lock, which the C's
+//!   `if_addgroup` (subr_disk.c:1624) does without: `if_addgroup` takes the lock's proof.
+//!   Nothing sees the difference: `diskconf` runs in `main()` once init is forked and the
+//!   deferred threads run, but on the one CPU there is (`cpu_boot_secondary_processors` comes
+//!   later, init waits for `start_init_exec`), and the C's `if_addgroup` does not sleep.
 //!
 //! ## Redesign
 //! - N7.1d: `struct disk` was LZ's `Disk` of `Cell`s embedded in each zeroed softc, with a
@@ -2477,7 +2482,11 @@ pub fn setroot<G: ProcGlue>(bootdv: Option<DevRef>, part: u32, exitflags: i32) {
         && bdv.class() == crate::dev::device::DV_IFNET
         && let Some(ifp) = crate::net::if_::if_unit(bdv.xname().as_bytes())
     {
-        let _ = crate::net::if_::if_addgroup(ifp, b"netboot");
+        {
+            let net = hal::sync::netlock::NETLOCK.write();
+            let held = crate::net::if_::net_held(&net);
+            let _ = crate::net::if_::if_addgroup(ifp, b"netboot", &held);
+        }
         crate::net::if_::if_put(Some(ifp));
     }
 

@@ -136,6 +136,10 @@
 //!   gives the block back safely until N7's `Device` (D-N6.3c-18; docs/SCAFFOLDING.md). Only
 //!   `vmstat -m`'s `devbuf` shows it, one block per `ifconfig lo<n> destroy`; `lo0` is never
 //!   destroyed.
+//! - `loop_clone_create` joins `lo0` to its group under the net lock, which the C's
+//!   `if_addgroup` after `if_attachhead` (if_loop.c:176-177) does without: `if_addgroup` takes
+//!   the lock's proof. Nothing sees the difference: unit 0 is made at boot, on one CPU with one
+//!   thread, and cannot be destroyed.
 //!
 //! ## Redesign
 //! - LZ's `IfClone` of two function pointers and its nine handle slots set one by one on a
@@ -155,7 +159,8 @@
 //!
 //! **Lock and spl transitions** against the C: `loop_clone_create` takes the kernel lock's
 //! witness inside `bpfattach` (one spl pair the C's `KERNEL_ASSERT_LOCKED` lacks, bpf.rs's
-//! row); `loop_clone_destroy` the C's one shared net lock section; `looutput`, `loinput` and
+//! row) and, for unit 0, the net lock once more than the C (the deviation above);
+//! `loop_clone_destroy` the C's one shared net lock section; `looutput`, `loinput` and
 //! `loioctl` none beyond the C's (`if_output_local`'s queue mutex, `if_up`'s).
 
 use hal::mem::malloc::{M_WAITOK, MBox};
@@ -175,7 +180,7 @@ use crate::net::bpf::{BpfTap, bpfattach};
 use crate::net::if_::{
     IFNETLIST, M_DEVBUF, if_addgroup, if_alloc_sadl, if_attach, if_attach_iqueues,
     if_attach_queues, if_attachhead, if_clone_attach, if_counters_alloc, if_detach, if_input_local,
-    if_output_local, if_up, lo_name, softnet_count,
+    if_output_local, if_up, lo_name, net_held, softnet_count,
 };
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, LinkLayer, NetDriver, Netstack, counters_inc};
 use crate::net::mbuf::{M_PKTHDR, Mbuf, MbufBox};
@@ -299,7 +304,10 @@ pub fn loop_clone_create(ifc: &'static LoopCloner, unit: i32) -> Result<(), Errn
     if_counters_alloc(ifp);
     if unit == 0 {
         if_attachhead(ifp);
-        let _ = if_addgroup(ifp, ifc.name());
+        {
+            let net = NETLOCK.write();
+            let _ = if_addgroup(ifp, ifc.name(), &net_held(&net));
+        }
         rtable_l2set(0, 0, ifp.if_index.get());
     } else {
         if_attach(ifp);
@@ -507,6 +515,7 @@ mod tests {
         assert!(ifp.sadl().is_some(), "a link name");
         assert_eq!(rtable_loindex(0), ifp.if_index.get());
         assert!(ifp.groups().iter().any(|g| g.name() == b"lo"));
+        assert_eq!(hal::sync::netlock::status(), 0, "let go of after the group");
         assert!(ifp.if_counters.get().is_some());
         // The driver and the link layer are the loopback's.
         assert!(!lo_bpf_mtap(&ifp.if_bpf, &test_packet(0, 60), 0));

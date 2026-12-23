@@ -110,16 +110,13 @@
 /* <CODE> */
 //! Network interfaces for `bsd`'s network code: `net/if.c` is the kernel's since N6.3a
 //! (`kernel::net::if_`, with `<net/if.h>` in `sysdefs::net::if_`), re-exported here under LZ's
-//! paths, with the forwards that turn `bsd`'s parked mbufs into the kernel's boxes; what
-//! stays `bsd`'s is what names `bsd`'s types until their slice moves them: the output
-//! helpers over `bsd`'s route and socket address (`if_output_ml`, `if_output_tso`: N6.3b;
-//! `if_output_mq` gone with its last caller at the N6.5 close), the point-to-point link layer (`p2p_*`: N6.3b/c), the
+//! paths, with the forwards that turn the parked mbufs of `bsd`'s drivers into the kernel's
+//! boxes; what stays `bsd`'s is what names `bsd`'s types: the
 //! implementation of the kernel's `NetDriver` for `bsd`'s drivers' tables
-//! ([`LegacyNetDriver`]) and of the `Inet`, `Routing` and `Link` legs over the subsystems
-//! that have not moved, and the raw entry [`ifioctl`] of `bsd`'s callers that hold a request
-//! as a structure of their own (D-N6.3a-12). The interface requests themselves (`ifioctl`,
-//! `ifconf`, the groups', the cloners' and the rings' requests) are the kernel's since
-//! N6.3a2, reached from the socket file directly (the `IfLegacy` bridge is gone).
+//! ([`LegacyNetDriver`]), the `Inet` leg that lends the proof of the net lock, and the raw
+//! entry [`ifioctl`] of the callers that hold a request
+//! as a structure of their own (D-N6.3a-12). The wrappers that only `bsd`'s pf, IPsec and
+//! pseudo-interfaces called went with them (N8.7).
 //!
 //! Upstream: sys/net/if.h @ 3ce1f3f79392
 //! Upstream: sys/net/if.c @ 3ce1f3f79392
@@ -133,10 +130,9 @@
 //!   until they move (N6.7a, N9): an `unsafe fn` whose contract is the caller's structure,
 //!   forwarded as its `IOCPARM_LEN(cmd)` bytes to the kernel's (D-N6.3a-12).
 //! - The functions whose C arguments are socket addresses (`ifa_ifwithaddr`,
-//!   `ifa_ifwithdstaddr`, `ifaof_ifpforaddr`, `if_group_routechange`, `ifa_update_broadaddr`)
-//!   keep LZ's `unsafe fn` signatures over `*const Sockaddr` for their callers: each views the
+//!   `ifaof_ifpforaddr`) keep LZ's `unsafe fn` signatures over `*const Sockaddr` for their callers: each views the
 //!   address's `sa_len` bytes and forwards (the kernel compares bytes).
-//! - The three lookups among them (`ifa_ifwithaddr`, `ifa_ifwithdstaddr`, `ifaof_ifpforaddr`)
+//! - The two lookups
 //!   `panic(9)` at the start of their walk when the net lock is not held, where the C's
 //!   `NET_ASSERT_LOCKED()` (a splassert) only prints and goes on: the kernel's copy of an
 //!   address needs the proof (`hal::sync::netlock::NetHeld`, N6.3a1 review 1 B2, review 2 S-a);
@@ -152,27 +148,21 @@
 //!   milestone that ports one (N6.5e's 5e1 review).
 
 use core::ffi::c_void;
-use core::pin::Pin;
 use core::slice;
-use core::sync::atomic::Ordering;
 
-use crate::kern::init_main::PDEVINIT_DONE;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, printf};
-use crate::kern::uipc_mbuf::{m_freem, ml_dequeue, ml_purge};
-use crate::net::bpf::{BpfTap, bpf_mtap_af, bpf_mtap_ether};
-use crate::net::if_var::{IfnetHead, IfnetLegacy, LegacyNetDriver, Niqueue};
-use crate::net::route::{Rtentry, as_static};
+use crate::net::bpf::{BpfTap, bpf_mtap_ether};
+use crate::net::if_var::{IfnetHead, IfnetLegacy, LegacyNetDriver};
+use crate::net::route::as_static;
 #[cfg(feature = "inet6")]
 use crate::netinet6::nd6::In6Ntop;
 use crate::sys::errno::Errno;
 use crate::sys::ioccom::iocparm_len;
 use crate::sys::mbuf::{Mbuf, MbufList, park, unpark};
 use crate::sys::proc::Proc;
-use crate::sys::socket::{AF_INET, AF_INET6, Sockaddr};
+use crate::sys::socket::Sockaddr;
 use crate::sys::socketvar::Socket;
-use crate::sys::task::Task;
-use crate::sys::types::SaFamily;
 use crate::{kassert, unported};
 
 pub use kernel::net::if_::{
@@ -333,32 +323,7 @@ pub struct BsdNetLegs;
 /// The one [`BsdNetLegs`].
 pub static BSD_NET_LEGS: BsdNetLegs = BsdNetLegs;
 
-/// `ipv4_input` as the kernel's `if_input_proto` takes it (the kernel's own).
-pub fn ipv4_input_proto(
-    ifp: &'static Ifnet,
-    m: kernel::net::mbuf::MbufBox,
-    ns: Option<&mut Netstack>,
-    net: &hal::sync::netlock::NetHeld<'_>,
-) {
-    kernel::netinet::ip_input::ipv4_input::<crate::kern::proc_glue::BsdProcGlue>(ifp, m, ns, net);
-}
-
-/// `ipv6_input` as the kernel's `if_input_proto` takes it (the kernel's own, N6.5d).
-#[cfg(feature = "inet6")]
-pub fn ipv6_input_proto(
-    ifp: &'static Ifnet,
-    m: kernel::net::mbuf::MbufBox,
-    ns: Option<&mut Netstack>,
-    net: &hal::sync::netlock::NetHeld<'_>,
-) {
-    kernel::netinet6::ip6_input::ipv6_input::<crate::kern::proc_glue::BsdProcGlue>(ifp, m, ns, net);
-}
-
 impl kernel::net::if_::Inet for BsdNetLegs {
-    fn ip6_randomid(&self) -> u32 {
-        crate::netinet6::ip6_output::ip6_id_generate()
-    }
-
     fn with_net_held(&self, f: &mut dyn FnMut(&hal::sync::netlock::NetHeld<'_>)) {
         f(net_held("if_input_proto").net());
     }
@@ -368,9 +333,6 @@ impl kernel::net::if_::Inet for BsdNetLegs {
 /// subsystems registered (a second call, a test's, keeps the first).
 pub fn ifinit() {
     let _ = kernel::net::if_::register_inet(&BSD_NET_LEGS);
-    if let Ok(key) = kernel::net::ipsec_hooks::register_ipsec(&crate::net::if_enc::BSD_IPSEC) {
-        let _ = crate::net::if_enc::BSD_TDB_KEY.set(key);
-    }
     kernel::net::if_::ifinit();
 }
 
@@ -400,18 +362,6 @@ pub fn if_attach(ifp: &'static Ifnet) {
     kernel::net::if_::if_attach(ifp);
 }
 
-/// `if_attachhead(ifp)`: as [`if_attach`], at the head of `ifnetlist` (`lo0`).
-pub fn if_attachhead(ifp: &'static Ifnet) {
-    if_attach_legacy(ifp);
-    kernel::net::if_::if_attachhead(ifp);
-}
-
-/// `if_attach_ifq(ifp, newops, args)`: the first send queue's conditioner switched to one
-/// of pf's (`ifq_priq_ops` is `ifq_attach_priq`).
-pub fn if_attach_ifq(ifp: &Ifnet, newops: &'static IfqOps, args: *mut c_void) {
-    crate::net::ifq::ifq_attach(ifp.if_snd(), newops, args);
-}
-
 /// `if_start(ifp)`: the start routine of a driver without `IFXF_MPSAFE`.
 pub fn if_start(ifp: &'static Ifnet) {
     kernel::net::if_::if_start(ifp);
@@ -422,101 +372,14 @@ pub fn if_enqueue(ifp: &'static Ifnet, m: &'static Mbuf) -> Result<(), Errno> {
     kernel::net::if_::if_enqueue(ifp, unpark(m))
 }
 
-/// `if_enqueue_ifq(ifp, m)`: the default `if_enqueue`.
-pub fn if_enqueue_ifq(ifp: &'static Ifnet, m: &'static Mbuf) -> Result<(), Errno> {
-    kernel::net::if_::if_enqueue_ifq(ifp, unpark(m))
-}
-
 /// `if_input(ifp, ml)`: a driver's received packets, onto its first input queue.
 pub fn if_input(ifp: &'static Ifnet, ml: &MbufList) {
     ml.change(|l| kernel::net::if_::if_input(ifp, l));
 }
 
-/// `if_input_local(ifp, m, af, ns)`: a packet for a local address received again.
-pub fn if_input_local(
-    ifp: &'static Ifnet,
-    m: &'static Mbuf,
-    af: SaFamily,
-    ns: Option<&mut Netstack>,
-) -> Result<(), Errno> {
-    kernel::net::if_::if_input_local(ifp, unpark(m), af, ns, None)
-}
-
-/// `if_output_local(ifp, m, af)`: a packet queued for local delivery on `ifp`.
-pub fn if_output_local(ifp: &'static Ifnet, m: &'static Mbuf, af: SaFamily) -> Result<(), Errno> {
-    kernel::net::if_::if_output_local(ifp, unpark(m), af)
-}
-
-/// `if_vinput(ifp, m, ns)`: a packet a virtual interface received from its parent.
-pub fn if_vinput(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
-    kernel::net::if_::if_vinput(ifp, unpark(m), ns);
-}
-
-/// `if_input_proto(ifp, m, input, ns)`: `m` for the protocol function `input`.
-pub fn if_input_proto(
-    ifp: &'static Ifnet,
-    m: &'static Mbuf,
-    input: kernel::net::if_::ProtoFn,
-    ns: Option<&mut Netstack>,
-) {
-    kernel::net::if_::if_input_proto(ifp, unpark(m), input, ns, None);
-}
-
-/// `if_get_smr(index)`: the interface at `index` for a caller inside an SMR read section,
-/// no reference taken.
-pub fn if_get_smr(index: u32) -> Option<&'static Ifnet> {
-    kernel::net::if_::if_get_smr(index, &hal::sync::smr::read())
-}
-
 /// `if_put(ifp)`: one reference less (NULL is nothing).
 pub fn if_put<'a>(ifp: impl Into<Option<&'a Ifnet>>) {
     kernel::net::if_::if_put(ifp.into());
-}
-
-/// `if_clone_attach(ifc)`: a cloner registered, by `main()` while the pseudo-devices attach.
-pub fn if_clone_attach(ifc: &'static IfClone) {
-    kassert!(!PDEVINIT_DONE.load(Ordering::Relaxed));
-    kernel::net::if_::if_clone_attach(ifc);
-}
-
-/// `if_clone_lookup(name)`: the cloner of a name and the unit it asks for.
-pub fn if_clone_lookup(name: &[u8]) -> Option<(&'static dyn kernel::net::if_var::Cloner, i32)> {
-    kernel::net::if_::if_clone_lookup(name)
-}
-
-/// `if_addrhook_add(ifp, t)`: an address change hook (`t` stays linked until removed).
-pub fn if_addrhook_add(ifp: &Ifnet, t: &'static Task) {
-    kernel::net::if_::if_addrhook_add(ifp, Pin::static_ref(&t.t_node));
-}
-
-/// `if_addrhook_del(ifp, t)`.
-pub fn if_addrhook_del(ifp: &Ifnet, t: &Task) {
-    kernel::net::if_::if_addrhook_del(ifp, &t.t_node);
-}
-
-/// `if_addrhooks_run(ifp)`.
-pub fn if_addrhooks_run(ifp: &Ifnet) {
-    kernel::net::if_::if_addrhooks_run(ifp);
-}
-
-/// `if_linkstatehook_add(ifp, t)`.
-pub fn if_linkstatehook_add(ifp: &Ifnet, t: &'static Task) {
-    kernel::net::if_::if_linkstatehook_add(ifp, Pin::static_ref(&t.t_node));
-}
-
-/// `if_linkstatehook_del(ifp, t)`.
-pub fn if_linkstatehook_del(ifp: &Ifnet, t: &Task) {
-    kernel::net::if_::if_linkstatehook_del(ifp, &t.t_node);
-}
-
-/// `if_detachhook_add(ifp, t)`.
-pub fn if_detachhook_add(ifp: &Ifnet, t: &'static Task) {
-    kernel::net::if_::if_detachhook_add(ifp, Pin::static_ref(&t.t_node));
-}
-
-/// `if_detachhook_del(ifp, t)`.
-pub fn if_detachhook_del(ifp: &Ifnet, t: &Task) {
-    kernel::net::if_::if_detachhook_del(ifp, &t.t_node);
 }
 
 /// A socket address's `sa_len` bytes.
@@ -545,35 +408,6 @@ pub(crate) fn net_held(what: &str) -> hal::sync::netlock::NetLend {
     }
 }
 
-/// `ifa_ifwithaddr(addr, rtableid)`: locate an interface based on a complete address. The
-/// address is a counted handle (T4: the C's pointer is uncounted, kept alive by the net lock,
-/// which the legacy caller's use may outlast), given back when the caller drops it.
-///
-/// # Safety
-///
-/// `addr` points at a readable socket address of `sa_len` bytes.
-pub unsafe fn ifa_ifwithaddr(addr: *const Sockaddr, rtableid: u32) -> Option<IfaddrRef> {
-    let lend = net_held("ifa_ifwithaddr");
-    let net = lend.net();
-    // SAFETY: the caller's contract.
-    kernel::net::if_::ifa_ifwithaddr(net, &net.reader(), unsafe { sa_bytes(addr) }, rtableid)
-        .cloned()
-}
-
-/// `ifa_ifwithdstaddr(addr, rdomain)`: the point-to-point interface with a given
-/// destination address, a counted handle (T4, as [`ifa_ifwithaddr`]).
-///
-/// # Safety
-///
-/// As for [`ifa_ifwithaddr`].
-pub unsafe fn ifa_ifwithdstaddr(addr: *const Sockaddr, rdomain: u32) -> Option<IfaddrRef> {
-    let lend = net_held("ifa_ifwithdstaddr");
-    let net = lend.net();
-    // SAFETY: the caller's contract.
-    kernel::net::if_::ifa_ifwithdstaddr(net, &net.reader(), unsafe { sa_bytes(addr) }, rdomain)
-        .cloned()
-}
-
 /// `ifaof_ifpforaddr(addr, ifp)`: the address of `ifp` that best matches `addr`, a counted
 /// handle (T4, as [`ifa_ifwithaddr`]).
 ///
@@ -587,154 +421,12 @@ pub unsafe fn ifaof_ifpforaddr(addr: *const Sockaddr, ifp: &Ifnet) -> Option<Ifa
     kernel::net::if_::ifaof_ifpforaddr(net, &net.reader(), unsafe { sa_bytes(addr) }, ifp).cloned()
 }
 
-/// `if_group_routechange(dst, mask)`: the egress group built again after a default route
-/// changed.
-///
-/// # Safety
-///
-/// `dst` and, when not NULL, `mask` point at readable socket addresses of their `sa_len`
-/// bytes.
-pub unsafe fn if_group_routechange(dst: *const Sockaddr, mask: *const Sockaddr) {
-    // SAFETY: the caller's contract.
-    let (dst, mask) = unsafe { (sa_bytes(dst), (!mask.is_null()).then(|| sa_bytes(mask))) };
-    kernel::net::if_::if_group_routechange(dst, mask);
-}
-
-/// `niq_enqueue`: network stack input queues: queues the packet and schedules its software
-/// interrupt; `true` (the C's nonzero) when the queue was full and the packet dropped.
-pub fn niq_enqueue(niq: &Niqueue, m: &'static Mbuf) -> bool {
-    let rv = crate::kern::uipc_mbuf::mq_enqueue(&niq.ni_q, m);
-    if !rv {
-        kernel::net::netisr::schednetisr::<BsdProcGlue>(niq.ni_isr);
-    } else {
-        if_congestion();
-    }
-
-    rv
-}
-
-pub use crate::net::if_var::{IfClone, Ifaddr, IfaddrRef, Ifnet, Netstack};
-pub use crate::net::ifq::{IfqOps, Ifqueue, ifq_is_oactive};
-
-// net/if.c, kept (LZ's shape until its slice).
-/// `if_output_ml`: sends a list of packets through `if_output`; on the first error the rest
-/// are freed.
-///
-/// # Safety
-///
-/// As for [`IfOutputFn`].
-pub unsafe fn if_output_ml(
-    ifp: &'static Ifnet,
-    ml: &MbufList,
-    dst: *const Sockaddr,
-    rt: Option<&'static Rtentry>,
-) -> Result<(), Errno> {
-    let mut error = Ok(());
-
-    while let Some(m) = ml_dequeue(ml) {
-        // SAFETY: the caller's contract is `if_output`'s.
-        error = unsafe { ifp_output(ifp, m, dst, rt) };
-        if error.is_err() {
-            break;
-        }
-    }
-    if error.is_err() {
-        let _ = ml_purge(ml);
-    }
-
-    error
-}
-
-/// `(*ifp->if_output)(ifp, m, dst, rt)`: through the interface's driver (`bsd`'s table, a
-/// kernel driver, or the link layer behind either: the loopback's, N6.3c2), the packet given
-/// to the kernel.
-///
-/// # Safety
-///
-/// As for [`IfOutputFn`]: `dst` points at a readable socket address of its `sa_len` bytes.
-pub(crate) unsafe fn ifp_output(
-    ifp: &'static Ifnet,
-    m: &'static Mbuf,
-    dst: *const Sockaddr,
-    rt: Option<&'static Rtentry>,
-) -> Result<(), Errno> {
-    // SAFETY: the caller's contract: `dst` is readable for its `sa_len` bytes (at least the
-    // two of its header), borrowed for the call.
-    let sa = unsafe { sa_bytes(dst) };
-    let Some(dst) = kernel::net::proto::SockaddrView::new(sa) else {
-        panic(format_args!(
-            "{}: if_output to no address",
-            Str(&ifp.if_xname.get())
-        ));
-    };
-    let Some(&d) = ifp.if_driver.get() else {
-        panic(format_args!("{}: no if_output", Str(&ifp.if_xname.get())));
-    };
-    d.output(ifp, unpark(m), dst, rt.map(|r| r as &_))
-}
-
-/// `if_output_tso`: sends a TCP packet with TSO, or chops it, or sends it whole when it
-/// fits `mtu`; `*mp` is left set when the packet still has to be fragmented or dropped (the
-/// kernel's, N6.4a: the parked packet lent to it and parked again if it comes back).
-///
-/// # Safety
-///
-/// As for [`IfOutputFn`].
-pub unsafe fn if_output_tso(
-    ifp: &'static Ifnet,
-    mp: &mut Option<&'static Mbuf>,
-    dst: *const Sockaddr,
-    rt: Option<&'static Rtentry>,
-    mtu: u32,
-) -> Result<(), Errno> {
-    // SAFETY: the caller's contract: `dst` is readable for its `sa_len` bytes (at least the
-    // two of its header), borrowed for the call.
-    let sa = unsafe { sa_bytes(dst) };
-    let Some(dst) = kernel::net::proto::SockaddrView::new(sa) else {
-        panic(format_args!(
-            "{}: if_output to no address",
-            Str(&ifp.if_xname.get())
-        ));
-    };
-    let mut lent = mp.take().map(unpark);
-    let error = kernel::net::if_::if_output_tso(ifp, &mut lent, dst, rt.map(|r| r as &_), mtu);
-    *mp = lent.map(park);
-    error
-}
-
-// net/if.c, kept (LZ's shape until its slice).
+pub use crate::net::if_var::{Ifaddr, IfaddrRef, Ifnet, Netstack};
+pub use kernel::net::ifq::{Ifqueue, ifq_is_oactive};
 
 /// `if_up(ifp)` under `bsd`'s net lock (the kernel's, the proof lent through the token).
 pub fn if_up(ifp: &'static Ifnet) {
     kernel::net::if_::if_up(ifp, net_held("if_up").net());
-}
-
-/// `if_down(ifp)` under `bsd`'s net lock.
-pub fn if_down(ifp: &'static Ifnet) {
-    kernel::net::if_::if_down(ifp, net_held("if_down").net());
-}
-
-/// `if_linkstate(ifp)` under `bsd`'s net lock.
-pub fn if_linkstate(ifp: &'static Ifnet) {
-    kernel::net::if_::if_linkstate(ifp, net_held("if_linkstate").net());
-}
-
-/// `p2p_bpf_mtap`: a point-to-point interface's tap, by the packet's address family.
-pub fn p2p_bpf_mtap(if_bpf: &BpfTap, m: &Mbuf, dir: u32) -> bool {
-    bpf_mtap_af(if_bpf, u32::from(m.m_pkthdr().ph_family.get()), m, dir)
-}
-
-/// `p2p_input`: a point-to-point interface's input, by the packet's address family.
-pub fn p2p_input(ifp: &'static Ifnet, m: &'static Mbuf, ns: Option<&mut Netstack>) {
-    match m.m_pkthdr().ph_family.get() {
-        AF_INET => if_input_proto(ifp, m, ipv4_input_proto, ns),
-        #[cfg(feature = "inet6")]
-        AF_INET6 => if_input_proto(ifp, m, ipv6_input_proto, ns),
-        // MPLS: mpls_input; MPLS is not configured.
-        _ => {
-            m_freem(m);
-        }
-    }
 }
 
 /// `ifioctl(so, cmd, data, p)` for `bsd`'s callers that hold the request as a structure of
@@ -782,7 +474,6 @@ pub fn ifa_print_all(net: &hal::sync::netlock::NetHeld<'_>) {
         }
     }
 }
-
 /* </CODE> */
 
 /* <TESTS> */
@@ -794,6 +485,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::reftest::{assert_complete, assert_defines};
     use crate::sys::mbuf::mtod;
+    use crate::sys::socket::AF_INET6;
     use crate::sys::sockio::*;
     use crate::sys::systm::{net_lock, net_unlock};
     use hal::sysbytes::IfreqAddr;
@@ -896,20 +588,27 @@ pub(crate) mod tests {
     use crate::kern::uipc_mbuf::m_gethdr;
     use crate::sys::mbuf::{M_DONTWAIT, MT_DATA};
 
+    /// The next packet of a send queue, taken off it, as `bsd`'s tests read one.
+    pub(crate) fn ifq_dequeue(ifq: &Ifqueue) -> Option<&'static Mbuf> {
+        kernel::net::ifq::ifq_dequeue(ifq).map(crate::sys::mbuf::park)
+    }
+
     /// Real memory, `mbinit`, a fresh index map (`ifinit`), and no interfaces, groups or pf kifs:
     /// everything from earlier tests lives in their own (leaked) memory, so nothing may be grown
     /// from it.
     pub(crate) fn setup_net() -> MutexGuard<'static, ()> {
         let guard = crate::kern::uipc_mbuf::tests::setup();
+        // Before any hash is kept: a pcb's flow, a state's key.
+        kernel::testutil::stoeplitz_key();
         ifinit();
         // A fresh index map, no interfaces or groups from earlier tests (the kernel's), nor pf
         // kifs (pfi_attach_ifgroup).
         kernel::net::if_::if_test_reset();
-        crate::net::pf_if::pfi_test_reset();
-        // Nor pf's states and source nodes, which name those kifs.
-        crate::net::pf::pf_state_test_reset();
+        kernel::net::pf::pf_if::pfi_test_reset();
+        // Nor the names of its tags and queues.
+        kernel::net::pf::tag::pf_tag_test_reset();
         // Nor enc(4) interfaces or bpf(4) taps of interfaces that are gone.
-        crate::net::if_enc::enc_reset();
+        kernel::net::if_enc::enc_test_reset();
         crate::net::bpf::bpf_test_reset();
         // Nor IGMP's router records (N6.4a): a later test that detaches the same index would
         // free an earlier test's record (`rti_delete`) into this test's memory. (The address
@@ -930,8 +629,6 @@ pub(crate) mod tests {
         kernel::netinet::ip_input::ipq_test_reset();
         // Nor vlan(4)'s tag tables (N7.8d): their records live in an earlier test's memory.
         kernel::net::if_vlan::vlan_test_reset();
-        // Nor the kernel's enc(4) tables (N8.6c2a), which the differential tests fill.
-        kernel::net::if_enc::enc_test_reset();
         guard
     }
 
@@ -982,70 +679,6 @@ pub(crate) mod tests {
         m
     }
 
-    /// The packets [`keep_output`] was given.
-    #[cfg(feature = "inet6")]
-    static KEPT: std::sync::Mutex<std::vec::Vec<usize>> =
-        std::sync::Mutex::new(std::vec::Vec::new());
-
-    /// An `if_output` that keeps the packet (its address in [`KEPT`]) for the test to free.
-    ///
-    /// # Safety
-    ///
-    /// `IfOutputFn`'s contract.
-    #[cfg(feature = "inet6")]
-    unsafe fn keep_output(
-        _ifp: &'static Ifnet,
-        m: &'static Mbuf,
-        _dst: *const Sockaddr,
-        _rt: Option<&'static Rtentry>,
-    ) -> Result<(), Errno> {
-        KEPT.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(ptr::from_ref(m).addr());
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "inet6")]
-    fn output_tso_sends_an_ipv6_packet_with_its_checksum() {
-        use crate::netinet::in_::IPPROTO_UDP;
-        use crate::netinet6::in6::{In6Addr, SockaddrIn6, sin6tosa_const};
-        use crate::netinet6::in6_cksum::in6_cksum;
-        use crate::sys::mbuf::M_UDP_CSUM_OUT;
-
-        let _g = setup_net();
-        let ifp = test_ifnet(b"ttso6");
-        ifp.if_output().set(Some(keep_output));
-        // IPv6 from fe80::1 to fe80::2, UDP 1234 -> 53 with four bytes and no checksum yet.
-        let mut p = std::vec![0x60, 0, 0, 0, 0, 12, IPPROTO_UDP as u8, 64];
-        p.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        p.extend_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
-        p.extend_from_slice(&[0x04, 0xd2, 0, 53, 0, 12, 0, 0, 1, 2, 3, 4]);
-        let m = test_packet(&p);
-        m.m_pkthdr().csum_flags.set(M_UDP_CSUM_OUT);
-        let dst = SockaddrIn6::with_addr(In6Addr::new([
-            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-        ]));
-
-        let mut mp = Some(m);
-        // SAFETY: a local `sockaddr_in6`; the interface keeps the packet.
-        let r = unsafe { if_output_tso(ifp, &mut mp, sin6tosa_const(&dst), None, 1500) };
-        assert_eq!(r, Ok(()));
-        assert!(mp.is_none(), "sent");
-        assert_eq!(
-            *KEPT.lock().unwrap_or_else(|e| e.into_inner()),
-            [ptr::from_ref(m).addr()]
-        );
-        // No IFCAP_CSUM_UDPv6: in6_proto_cksum_out computed the checksum in software.
-        assert_eq!(m.m_pkthdr().csum_flags.get() & M_UDP_CSUM_OUT, 0);
-        assert_eq!(
-            in6_cksum(m, IPPROTO_UDP as u8, 40, 12),
-            0,
-            "a valid checksum"
-        );
-        m_freem(m);
-    }
-
     #[test]
     #[cfg(feature = "inet6")]
     fn if_up_gives_the_default_loopback_its_ipv6_addresses() {
@@ -1083,19 +716,9 @@ pub(crate) mod tests {
         let ifp = test_ifnet(b"traw0");
         ifp.if_flags.set(IFF_UP);
         if_attach(ifp);
-        // A socket of one of bsd's raw rows (ESP's), whose requests are the kernel's raw IP's
-        // (pr_rip, N6.6b1: raw IP's own row is the kernel's) and whose pru_control is
-        // in_control: named by its type and protocol, not by an index of INETSW.
-        let raw = crate::netinet::in_proto::INETSW
-            .iter()
-            .find(|pr| {
-                i32::from(pr.pr_type) == crate::sys::socket::SOCK_RAW
-                    && i32::from(pr.pr_protocol) == crate::netinet::in_::IPPROTO_ESP
-                    && pr.pr_rip
-            })
-            .expect("bsd's ESP row");
+        // A raw socket, whose pru_control is in_control.
         let so = crate::kern::uipc_socket::soalloc(
-            raw,
+            &kernel::netinet::in_proto::PfsyncProtocol::<BsdProcGlue>::NEW,
             crate::sys::socket::SOCK_RAW,
             crate::sys::mbuf::M_WAIT,
         )
@@ -1145,7 +768,10 @@ pub(crate) mod tests {
         assert_eq!(ifp.if_snd().ifq_maxlen.get(), 7);
         let other = test_ifnet(b"tml1");
         if_attach(other);
-        assert_eq!(other.if_snd().ifq_maxlen.get(), crate::net::ifq::IFQ_MAXLEN);
+        assert_eq!(
+            other.if_snd().ifq_maxlen.get(),
+            kernel::net::ifq::IFQ_MAXLEN
+        );
     }
 
     static ALIGNED_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

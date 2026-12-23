@@ -19,10 +19,10 @@
 /* <CODE> */
 //! Host microbenchmarks of pf on the kernel's shape (N8.5b, decision 43: the packet path;
 //! N8.5e: the state purge),
-//! the op names and the world of `sys/bsd/benches/legacy_pf.rs`, whose rows are the "before".
-//! The code is not wired into the kernel until N8.7. Over the doubles (feature `doubles`), a
-//! pool(9) and a malloc(9) that recycle their items as benches/net.rs's do. Never part of a
-//! kernel image; it measures and changes nothing.
+//! the op names and the world of `sys/bsd/benches/legacy_pf.rs`, whose rows are the "before": it
+//! went with `bsd`'s pf at N8.7, and is run at 30409e148, the last commit that builds it. Over
+//! the doubles (feature `doubles`), a pool(9) and a malloc(9) that recycle their items as
+//! benches/net.rs's do. Never part of a kernel image; it measures and changes nothing.
 //!
 //! `cargo bench -p kernel --features doubles --bench pf` (release: the `bench` profile) or
 //! with `--profile dev`. Arguments: the names of the benches to run (all by default).
@@ -67,6 +67,8 @@
 //!     Their removal, between the runs of 1,000, is not timed.
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::boxed::Box;
 use std::hint::black_box;
@@ -829,7 +831,7 @@ mod rules {
                 fail("the net lock is not held");
             };
             pfi_attach_ifnet(&net, ifp);
-            if if_addgroup(ifp, b"bench").is_err() {
+            if if_addgroup(ifp, b"bench", &net).is_err() {
                 fail("no group");
             }
             for g in ifp.groups().refs() {

@@ -1382,13 +1382,45 @@ pub fn km_map_calls() -> u32 {
 }
 
 /// Serialises the tests that use the page system (`vm::page`, `vm::pmemrange`: one set of
-/// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it.
+/// statics); [`pages_reset`], [`pages_setup`] and [`pages_install`] take it. Taken by [`memory`]
+/// alone.
 pub static MEMORY: Mutex<()> = Mutex::new(());
+
+/// [`MEMORY`] for this test; one that holds it already (a pf test, whose fixture takes it before
+/// the network's does) goes on, with a guard of nothing.
+pub fn memory() -> MutexGuard<'static, ()> {
+    // Who took MEMORY last, written before anybody else can ask: while MEMORY is taken, its holder.
+    static HOLDER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+    let me = std::thread::current().id();
+    loop {
+        let mut holder = lock(&HOLDER);
+        match MEMORY.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) if *holder == Some(me) => {
+                return lock(Box::leak(Box::new(Mutex::new(()))));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                // Never by a lock of MEMORY: that would be a holder that HOLDER does not name, and
+                // the one it names, who let go, would go on beside the next.
+                drop(holder);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            Ok(g) => {
+                *holder = Some(me);
+                return g;
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                *holder = Some(me);
+                return e.into_inner();
+            }
+        }
+    }
+}
 
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
 /// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
 /// [`MEMORY`] by a test that takes both.
-pub fn crypto_serial() -> MutexGuard<'static, ()> {
+#[cfg(test)]
+pub(crate) fn crypto_serial() -> MutexGuard<'static, ()> {
     static CRYPTO: Mutex<()> = Mutex::new(());
     lock(&CRYPTO)
 }
@@ -1446,7 +1478,7 @@ pub fn pmap_boot() -> &'static LegacyLend {
 /// device window too (`device_window_test_reset`), and the page size set, [`MEMORY`] held:
 /// segments may be loaded next.
 pub fn pages_reset() -> MutexGuard<'static, ()> {
-    let guard = lock(&MEMORY);
+    let guard = memory();
     pages_reset_held(&guard);
     guard
 }
@@ -1486,7 +1518,7 @@ pub fn pages_setup(
 /// one segment, no constraint: its frames are memory through the host pmap's identity direct
 /// map, for the tests that write the pages they get (`vm::km`). [`MEMORY`] held.
 pub fn pages_install(bytes: usize) -> MutexGuard<'static, ()> {
-    let guard = lock(&MEMORY);
+    let guard = memory();
     pages_install_held(&guard, bytes);
     guard
 }

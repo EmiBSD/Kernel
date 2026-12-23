@@ -195,10 +195,8 @@
 //! - `NSTOEPLITZ`: the flow id of a connected or accepted socket is set at the end of
 //!   [`in_pcbconnect`] and [`in_pcbset_addr`], after the table mutex as in the C
 //!   (`crate::net::toeplitz`, N6.6a1; `bsd`'s adapters set it before).
-//! - `NPF` (pf(4)) is reached through the `Pf` bridge (`crate::net::pf_hooks`): the divert
-//!   keys of [`in_pcblookup_listen`] (`find_divert`), `pf_remove_divert_state` and
-//!   `pf_inp_unlink` (`inp_remove_divert_state`, `inp_unlink`); before pf registers they do
-//!   what the C compiled with `NPF == 0` does.
+//! - `NPF` (pf(4)) is configured: the divert keys of [`in_pcblookup_listen`]
+//!   (`pf_find_divert`), `pf_remove_divert_state` and `pf_inp_unlink`.
 //! - The `DIAGNOSTIC` `in_pcbnotifymiss` printfs are not made (the C prints them only when a
 //!   debugger sets the variable).
 //!
@@ -277,7 +275,8 @@
 //!   where a `OnceStatic` of the words would take 32. The per-protocol pcb's word went with
 //!   `bsd`'s TCP at N6.6a5, the kernel's slot being the tcpcb's; `inp_upcall` is set once
 //!   (`hal::sync::once::OnceStatic`), as wg(4) sets
-//!   it on a new socket; `inp_pf_sk` is pf's word ([`PfSlot`]).
+//!   it on a new socket; `inp_pf_sk` is a slot that pf fills
+//!   (`kernel::net::pf::link`).
 //! - The table: [`Inpcbtable`] holds the queue (a pinned list keyed to its mutex) and the
 //!   SipHash keys; its mutex holds the hash arrays (`MArray`s of pinned lists, `hashinit`'s),
 //!   the masks and the counts ([`InpTable`]). The lookups and the hash changes take the
@@ -341,7 +340,9 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use hal::cpu::intr::IPL_SOFTNET;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
-use hal::mem::pool::{AnyArc, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool};
+use hal::mem::pool::{
+    AnyArc, ArcSlot, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, PoolHome, TypedPool,
+};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::once::OnceStatic;
@@ -352,6 +353,7 @@ use libkern::hash::siphash::AtomicSiphashKey;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_::IFF_UP;
+use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::route::{RTF_DYNAMIC, RTF_GATEWAY};
 use sysdefs::net::socket::{
     AF_INET, SO_ACCEPTCONN, SO_BINDANY, SO_REUSEADDR, SO_REUSEPORT, SOCK_DGRAM,
@@ -371,9 +373,10 @@ use crate::base::sysctl::{M_SYSCTL, SECURELEVEL, SysctlReq, structure};
 use crate::fs::subr::{hashinit, siphash_key};
 use crate::net::if_::{IfRef, ifa_ifwithaddr};
 use crate::net::if_var::AtomicCell;
-use crate::net::ipsec_hooks::{IpsecLevel, UDPENCAP_PORT};
 use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
-use crate::net::pf_hooks::{PF_DIVERT_REPLY, PF_DIVERT_TO, PfSlot, pf};
+use crate::net::pf::divert::pf_find_divert;
+use crate::net::pf::link::{PfInp, pf_inp_unlink, pf_remove_divert_state};
+use crate::net::pf::pfvar_priv::PfStateKey;
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::route::{Route, Rtentry, rtdeletemsg};
 use crate::net::rtable::{rtable_exists, rtable_getsource, rtable_l2};
@@ -384,8 +387,10 @@ use crate::net::socket::{
 use crate::net::toeplitz::stoeplitz_ip4port;
 use crate::netinet::in_::{in_broadcast, in_ifp2ia, in_nam2sin};
 use crate::netinet::in_var::ifatoia;
+use crate::netinet::ip_ipsp::IpsecLevel;
 use crate::netinet::ip_output::ip_freemoptions;
 use crate::netinet::ip_var::IpMoptions;
+use crate::netinet::ipsec_output::UDPENCAP_PORT;
 use crate::netinet::tcp_var::Tcpcb;
 use crate::netinet6::in6::in6_nam2sin6;
 use crate::netinet6::in6_pcb::{
@@ -929,7 +934,7 @@ impl SeclevelCell {
 
 /// The capability to drop a count of `bsd`'s ([`Inpcb::legacy_rele`]): one per kernel, taken
 /// by `bsd`'s `in_init` at boot, so no code of the kernel crate can drop a count a `bsd`
-/// `&'static Inpcb` rests on (the `hal::ds::link::SaToken` and `TdbKey` precedents).
+/// `&'static Inpcb` rests on (the `hal::ds::link::SaToken` precedent).
 pub struct LegacyKey(());
 
 /// The one [`LegacyKey`].
@@ -1035,11 +1040,19 @@ pub struct Inpcb<G: ProcGlue> {
     pub inp_pipex: AtomicCell<i32>,
     /// \[s\] `inp_flowid`.
     pub inp_flowid: AtomicCell<u16>,
-    /// \[L\] `inp_pf_sk`: the pf(4) state key the socket's packets match (pf's word).
-    pub inp_pf_sk: PfSlot,
+    /// \[L\] `inp_pf_sk`: the pf(4) state key the socket's packets match, under pf's
+    /// `pf_inp_mtx` (`kernel::net::pf::link`).
+    inp_pf_sk: ArcSlot<PfStateKey>,
 }
 
 hal::pool_home!(impl[G: ProcGlue] Inpcb<G>, inp_home);
+
+impl<G: ProcGlue> PfInp for Inpcb<G> {
+    #[inline]
+    fn inp_pf_sk(&self) -> &ArcSlot<PfStateKey> {
+        &self.inp_pf_sk
+    }
+}
 
 hal::pin_adapter!(
     /// `TAILQ_HEAD(inpthead, inpcb)`: a table's queue, through `inp_queue`.
@@ -1102,7 +1115,7 @@ impl<G: ProcGlue> Inpcb<G> {
             inp_rtableid: TWord::new(),
             inp_pipex: AtomicCell::new(),
             inp_flowid: AtomicCell::new(),
-            inp_pf_sk: PfSlot::new(),
+            inp_pf_sk: ArcSlot::new(),
         }
     }
 
@@ -2277,10 +2290,8 @@ fn in_pcb_newflow<G: ProcGlue>(inp: &Inpcb<G>) {
 /// `in_pcbdisconnect`: forgets the flow; `true` when the socket has no file reference any
 /// more, so the caller detaches the control block (`in_pcbdetach`), as the C does next.
 pub fn in_pcbdisconnect<G: ProcGlue>(inp: &Inpcb<G>) -> bool {
-    if let Some(pf) = pf() {
-        pf.inp_remove_divert_state(&inp.inp_pf_sk);
-        pf.inp_unlink(&inp.inp_pf_sk);
-    }
+    pf_remove_divert_state(&inp.inp_pf_sk);
+    pf_inp_unlink(&inp.inp_pf_sk);
     inp.inp_flowid.set(0);
     inp.socket().has_state(SS_NOFDREF)
 }
@@ -2310,10 +2321,8 @@ pub fn in_pcbdetach<G: ProcGlue>(inp: InpcbRef<G>, net: &NetHeld<'_>) {
         drop(core::mem::take(&mut *inp.options()));
         ip_freemoptions(core::mem::take(&mut *inp.moptions()), net);
     }
-    if let Some(pf) = pf() {
-        pf.inp_remove_divert_state(&inp.inp_pf_sk);
-        pf.inp_unlink(&inp.inp_pf_sk);
-    }
+    pf_remove_divert_state(&inp.inp_pf_sk);
+    pf_inp_unlink(&inp.inp_pf_sk);
     let mut g = table.lock();
     with_chains(&mut g, |c, g| {
         c.lhash[slot_of(&inp.inp_lslot)].remove(g, &inp);
@@ -3016,7 +3025,7 @@ pub fn in_pcblookup_listen_keys<G: ProcGlue>(
     if let Some(m) = m
         && m.m_pkthdr().pf.flags.get() & PF_TAG_DIVERTED != 0
     {
-        let divert = pf().and_then(|pf| pf.find_divert(m));
+        let divert = pf_find_divert(m);
         kassert!(divert.is_some());
         let divert = divert?;
         match divert.type_ {
@@ -3285,6 +3294,7 @@ pub(crate) mod testinet {
         static IDS: Once = Once::new();
         let (g, p) = crate::net::unix::tests::setup();
         crate::net::if_::softnet_test_install();
+        crate::net::pf::pf_if::pfi_test_reset();
         crate::net::if_::if_idxmap_test_reset();
         crate::net::if_::ifnet_test_reset();
         crate::netinet::igmp::igmp_test_reset();
@@ -3484,7 +3494,7 @@ mod tests {
                 "inp_upcall",
                 size_of::<OnceStatic<&'static dyn InpUpcall>>(),
             ),
-            ("pf_sk", size_of::<PfSlot>()),
+            ("pf_sk", size_of::<ArcSlot<PfStateKey>>()),
             ("scalars", 4 * 6 + 1 + 2),
         ];
         let mut sum = 0;
@@ -3510,9 +3520,11 @@ mod tests {
         // upcall's function a fn pointer, where it was an erased fat pointer: 536, 552 with the
         // header (544 and 560 before). N6.6b1 (D-7): the ICMPv6 filter's 32 bytes of words
         // and its flag (which fills the byte of padding the layout had) where `bsd`'s 8-byte
-        // pointer word was: 536 -> 560, the item 552 -> 576, within N6.6b's S11 (584).
-        assert_eq!(sum, 560);
-        assert_eq!(size_of::<Inpcb<G>>(), 560);
+        // pointer word was: 536 -> 560, the item 552 -> 576, within N6.6b's S11 (584). N8.7: pf's
+        // slot (16: the key's handle and its lock's identity) where the address of `bsd`'s
+        // state key was (8): 568, the item 584, S11's bound.
+        assert_eq!(sum, 568);
+        assert_eq!(size_of::<Inpcb<G>>(), 568);
         assert!(size_of::<Inpcb<G>>() + 16 <= 584, "S11: the \"inpcb\" item");
 
         // The C's struct inpcb on LP64, as repr(C) lays out in_pcb.h's members in order (the
@@ -3584,7 +3596,6 @@ mod tests {
     use sysdefs::base::endian::htons;
 
     use super::testinet::{self, G as Tg};
-    use crate::net::pf_hooks::testpf;
     use crate::net::socket::solock_shared;
 
     /// The items the glue's "inpcb" pool lends now: `vmstat -m`'s in use.
@@ -3743,28 +3754,54 @@ mod tests {
         assert_eq!(t.count(), 0);
     }
 
+    /// `pf_remove_divert_state` and `pf_inp_unlink`, in that order, where a connection ends and
+    /// where a pcb goes: the state that a `divert-to` rule made for the socket goes with it, a
+    /// plain rule's stays, and the state key and the pcb let each other go.
     #[test]
     fn pf_unlinks_its_state_key_at_disconnect_and_detach() {
+        use sysdefs::net::pfvar::{PF_DIVERT_NONE, PfRuleWire};
+
+        use crate::net::pf::link::pf_state_key_link_inpcb;
+        use crate::net::pf::pfvar::PFI_ALL;
+        use crate::net::pf::pfvar_priv::{PF_INP, testpf};
+        use crate::net::pf::purge::teststate;
+        use crate::net::pf::state::pf_state_key_isvalid;
+
+        let _turn = teststate::setup();
         let (_g, _p) = testinet::setup();
-        let pf = testpf::register();
         let t = testinet::table(16);
-        let (so, inp) = testinet::pcb(t);
-        let unlinks = || pf.inp_unlinks.load(Ordering::Relaxed);
-        let removals = || pf.divert_removals.load(Ordering::Relaxed);
-        let (u0, r0) = (unlinks(), removals());
+        let all = PFI_ALL.get().expect("the fixture's").clone();
+        // The key of a state that a rule with this `divert` made, linked to `inp`.
+        let linked = |type_, inp: &InpcbRef<testinet::G>| {
+            let mut wire = PfRuleWire::zeroed();
+            wire.divert.type_ = type_;
+            let rule = testpf::rule_of(wire, |_| {});
+            let sk = testpf::key(1, 2, 3, 4, 5);
+            let st = teststate::state(&all, &rule, None, &[], 60);
+            teststate::insert(&st, sk.clone(), sk.clone()).expect("inserted");
+            pf_state_key_link_inpcb(&sk, &**inp);
+            assert!(!inp.inp_pf_sk().is_empty());
+            sk
+        };
+        for (type_, stays) in [(PF_DIVERT_TO, false), (PF_DIVERT_NONE, true)] {
+            let (so, inp) = testinet::pcb(t);
+            let count = PoolArc::count(&inp);
 
-        // pf_inp_link (pf's, under pf_inp_mtx): the state key's word in the pcb.
-        inp.inp_pf_sk.set(testpf::key(), 0x2000);
-        assert!(!in_pcbdisconnect(&inp), "a file still holds the socket");
-        assert_eq!(inp.inp_pf_sk.get(), 0, "pf_inp_unlink emptied it");
-        assert_eq!(pf.last_unlinked.load(Ordering::Relaxed), 0x2000);
-        assert_eq!((unlinks(), removals()), (u0 + 1, r0 + 1));
+            let sk = linked(type_, &inp);
+            assert_eq!(PoolArc::count(&inp), count + 1, "the key's");
+            assert!(!in_pcbdisconnect(&inp), "a file still holds the socket");
+            assert!(inp.inp_pf_sk().is_empty());
+            assert_eq!(PoolArc::count(&inp), count);
+            assert_eq!(pf_state_key_isvalid(Some(&sk)), stays, "{type_}");
+            teststate::end_all();
 
-        // in_pcbdetach: the divert state removed, the key unlinked, before the pcb goes.
-        inp.inp_pf_sk.set(testpf::key(), 0x3000);
-        testinet::release(so, inp);
-        assert_eq!(pf.last_unlinked.load(Ordering::Relaxed), 0x3000);
-        assert_eq!((unlinks(), removals()), (u0 + 2, r0 + 2));
+            let sk = linked(type_, &inp);
+            testinet::release(so, inp);
+            assert!(sk.sk_inp.get(&PF_INP.lock()).is_none());
+            assert_eq!(pf_state_key_isvalid(Some(&sk)), stays, "{type_}");
+            teststate::end_all();
+            assert_eq!(PoolArc::count(&sk), 1, "the test's");
+        }
     }
 
     #[test]
@@ -3855,7 +3892,7 @@ mod tests {
         assert_eq!(nout(), before + 1);
         assert_eq!(
             crate::net::domain::net::<Tg>().inpcb.pool.item_size(),
-            Some(576),
+            Some(584),
             "vmstat -m's size of an \"inpcb\" item: the value and the counted item's header"
         );
         assert_eq!(inp.legacy_count(), 1, "refcnt_init: the socket's");

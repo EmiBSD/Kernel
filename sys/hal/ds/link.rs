@@ -47,20 +47,9 @@
 //! legacy code under its own `unsafe` (`ps_fd`, `ps_sigacts`, `p_kq` while those subsystems
 //! are `bsd`'s): a word, so the struct that holds it may be `Send` and `Sync`.
 //!
-//! [`SaLink`] (N6.3a) is a `PtrWord` the kernel does follow, under a premise registered in
-//! `sys/hal/mem/trust.rs`: the address of a socket address (`struct sockaddr *`) whose storage
-//! `bsd`'s internet protocols own, `ifa_addr`, `ifa_dstaddr`, `ifa_netmask` and `ifma_addr`
-//! of an interface address (`struct in_ifaddr`'s `ia_addr`, `in6_ifaddr`'s, `in_multi`'s
-//! `inm_sin`). The kernel's interface layer compares and copies those addresses
-//! (`ifa_ifwithaddr`, `ifaof_ifpforaddr`, `ifconf`), so it reads their `sa_len` bytes
-//! through [`SaLink::read`]: a copy, made under the net lock (a `NetHeld` proves it), of a
-//! storage that
-//! only the holder of the one [`SaToken`] (`bsd`'s boot takes it) can publish, typed
-//! (`&'static Cell<T>` of an `AbiPod` image) so the copy never passes its end.
-//!
 //! [`SaWords`] (N6.4a) is the storage of a socket address the kernel owns (`struct
 //! in_ifaddr`'s `ia_addr`, `in_multi`'s `inm_sin`, the kernel's since N6.4a): the image in
-//! atomic words, which its record reads with no link ([`SaWords::read`], N6.5e: the counted
+//! atomic words, which its record reads itself ([`SaWords::read`], N6.5e: the counted
 //! interface addresses; no write to it can race a read, every access is an atomic load or
 //! store).
 //!
@@ -81,25 +70,15 @@
 //!   link may be shared exactly when `T` may.
 //! - N6.3a: LZ's `Cell<*mut Sockaddr>` members of `struct ifaddr` and `struct ifmaddr`, read
 //!   through an `unsafe` deref at each of `if.c`'s readers ("the address lives while the
-//!   address is linked") -> [`SaLink`]: the storage `bsd` publishes with the [`SaToken`] as a
-//!   typed `&'static Cell<T>` (its size kept beside the address, the pair changed and read
-//!   under a sequence so a reader never pairs one storage with another's size), and one
-//!   copy of its bytes, cut at that size, under a net lock the copy checks; the premise left
-//!   (the token holder writes the bytes only under the exclusive net lock; a reader under a
-//!   shared holding is one of the readers) is written once, in `sys/hal/mem/trust.rs`. It goes
-//!   when `in_ifaddr` and `in6_ifaddr` are the kernel's and the interface address embeds its
-//!   storage (N6.4, N6.5). Review 1's B2: the first shape (`set(*const Sockaddr)` from safe
-//!   code, a `'static` slice lent of whatever `sa_len` said, no lock checked) let a safe
-//!   caller read past any storage or keep a slice across `ifafree`.
+//!   address is linked") -> `SaLink`, a link to storage that `bsd` published with the
+//!   [`SaToken`], copied under the net lock on a premise of `sys/hal/mem/trust.rs`. N8.7: the
+//!   last storage of `bsd`'s, enc(4)'s, went with its file, and `SaLink`, its one `unsafe`
+//!   read and the premise went with it; the token is left for [`SaToken::lend_net`].
 //! - N6.4a: the internet addresses the kernel owns cannot be a `&'static Cell<T>` (a `Cell`
-//!   is not `Sync`, so the kernel's `in_ifaddr` holding one could not be shared) nor be
-//!   published with the token (no `forbid` crate may hold it: its holder's contract is a
-//!   premise on code the compiler does not check) -> [`SaWords`], the image as atomic words
-//!   in the record, linked by `SaLink::set_words` beside a typed [`Link`] to it, so
-//!   [`SaLink::read`] copied it by atomic loads with no `unsafe` and no premise. N6.5e: the
-//!   records are counted handles that read their own words ([`SaWords::read`]), `bsd`'s
-//!   legacy readers take that copy, and `SaLink::set_words`, the link's `words` member and
-//!   `SaWords::as_ptr` went with their last user (the multicast records' unread `ifma_addr`).
+//!   is not `Sync`, so the kernel's `in_ifaddr` holding one could not be shared) ->
+//!   [`SaWords`], the image as atomic words in the record, copied by atomic loads with no
+//!   `unsafe` and no premise. N6.5e: the records are counted handles that read their own words
+//!   ([`SaWords::read`]).
 //! - N6.4b: LZ's `rt_llinfo` (`Cell<*mut c_void>`, then `PtrWord<c_void>`), cast to
 //!   `*const LlinfoArp` and dereferenced in an `unsafe` block at each ARP reader ("the entry
 //!   lives until its last `la_refcnt` reference, under `arp_mtx`") -> [`TaggedLink`]: the
@@ -123,27 +102,23 @@
 //!   borrows the witness that the list's change needs mutably, so the two cannot be
 //!   composed outside; no reference to the item outlives the call.
 
-use core::cell::Cell;
 use core::marker::PhantomData;
 use core::mem::align_of;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
-};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
 use crate::ds::pinlist::{PinAdapter, PinList};
 use crate::mem::pool::{PoolBox, Pooled};
 use crate::sync::mutex::Mutexed;
-use crate::sync::netlock::{NetHeld, NetLend};
+use crate::sync::netlock::NetLend;
 use crate::sync::rwlock::{Divisible, Exclusive, LockId, Witness};
 use crate::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::pod::AbiPod;
 
-/// The longest socket address an [`SaLink`] reads (`struct sockaddr_dl`'s 32 bytes; the
-/// internet ones are 16 and 28): the size of [`SaBytes`]'s buffer, and the largest image
-/// [`SaLink::set`] accepts.
+/// The longest socket address an [`SaWords`] holds (`struct sockaddr_dl`'s 32 bytes; the
+/// internet ones are 16 and 28): the size of [`SaBytes`]'s buffer.
 pub const SA_READ_MAX: usize = 32;
 
 /// A reference to a `T` that lives for ever, or none (`NULL`), settable through `&self`.
@@ -854,11 +829,11 @@ fn reclaimed<T: Tagged>(p: NonNull<T>) -> PoolBox<T> {
     unsafe { PoolBox::from_raw(p, T::POOL) }
 }
 
-/// The capability to make an [`SaLink`] name a socket address's storage ([`SaLink::set`]):
-/// one per kernel, taken by `bsd`'s boot before any code of the kernel or ABI crates runs
-/// (`hal_bridges_register`'s first steps), for the internet protocols that own the storage of
-/// the interface addresses until N6.4 and N6.5. Its holder's contract is the "socket address
-/// lent by an interface address" paragraph of `sys/hal/mem/trust.rs`.
+/// The capability to be lent a proof of the net lock with no witness of it
+/// ([`SaToken::lend_net`]): one per kernel, taken by `bsd`'s boot before any code of the kernel
+/// or ABI crates runs (`hal_bridges_register`'s first steps), for its adapters, which hold the
+/// net lock C-style. (Until N8.7 it also let `bsd` publish the storage of an interface
+/// address.)
 pub struct SaToken {
     /// Not constructible outside this module.
     _private: (),
@@ -888,8 +863,8 @@ impl SaToken {
     }
 }
 
-/// A copy of the socket address an [`SaLink`] names, read under the net lock: its `sa_len`
-/// bytes, cut at the size of the storage, and its two header bytes whatever `sa_len` says
+/// A copy of the socket address an [`SaWords`] holds ([`SaWords::read`]): its `sa_len`
+/// bytes, cut at the size of the image, and its two header bytes whatever `sa_len` says
 /// (the C reads `sa_family` of every address it walks).
 #[derive(Clone, Copy)]
 pub struct SaBytes {
@@ -980,11 +955,11 @@ impl SaWords {
         }
     }
 
-    /// A copy of the socket address the words hold, as [`SaLink::read`] copies a linked one:
-    /// its `sa_len` bytes cut at `cap`, the size of the image stored (`size_of` of the
-    /// family's `sockaddr`, taken between 2 and [`SA_READ_MAX`]), and its two header bytes
-    /// whatever `sa_len` says. Atomic loads only: a copy racing a store may mix two images
-    /// word by word (the type's docs), never read past the storage.
+    /// A copy of the socket address the words hold: its `sa_len` bytes cut at `cap`, the size of
+    /// the image stored (`size_of` of the family's `sockaddr`, taken between 2 and
+    /// [`SA_READ_MAX`]), and its two header bytes whatever `sa_len` says. Atomic loads only: a
+    /// copy racing a store may mix two images word by word (the type's docs), never read past
+    /// the storage.
     #[inline]
     pub fn read(&self, cap: usize) -> SaBytes {
         let cap = cap.clamp(2, SA_READ_MAX);
@@ -1030,175 +1005,6 @@ impl Default for SaWords {
 impl core::fmt::Debug for SaWords {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "SaWords({:?})", &self.bytes(SA_READ_MAX)[..])
-    }
-}
-
-/// `struct sockaddr *` of an interface address whose storage `bsd` owns (`ifa_addr`,
-/// `ifa_dstaddr`, `ifa_netmask` of enc(4)'s `IfaddrLinked`; since N6.5e the internet records
-/// read their own words, `SaWords::read`): the storage's address, which `bsd` publishes
-/// ([`SaLink::set`], with the [`SaToken`], LZ's `Cell::set` of the member), and a copy of its
-/// bytes for the kernel ([`SaLink::read`], under the net lock, which it checks). No reader
-/// takes the address itself since N6.5e (`SaLink::get` went with its last caller, bsd's raw
-/// readers of the internet records' links).
-///
-/// Invariant: `ptr` is null (with `cap` 0); or `set` stored it with `cap` = `size_of::<T>()`
-/// from a `&'static Cell<T>` (`T: AbiPod`, at least 2 and at most [`SA_READ_MAX`] bytes, by
-/// `set`'s compile-time check). The two change only together, inside `seq`'s odd window, so a
-/// reader that sees `seq` even and unchanged around its loads has a pair one writer stored.
-/// All zero is a valid, empty link (null, 0, 0): an interface address in a zeroed softc or
-/// `M_ZERO` allocation.
-pub struct SaLink {
-    /// The storage's address with its provenance over the whole storage (`Cell::as_ptr`),
-    /// null for none.
-    ptr: AtomicPtr<u8>,
-    /// The storage's size; 0 when the link is empty.
-    cap: AtomicU8,
-    /// The writers' sequence: odd while one changes `ptr` and `cap`.
-    seq: AtomicU32,
-}
-
-impl SaLink {
-    /// `NULL`.
-    pub const fn new() -> Self {
-        Self {
-            ptr: AtomicPtr::new(ptr::null_mut()),
-            cap: AtomicU8::new(0),
-            seq: AtomicU32::new(0),
-        }
-    }
-
-    /// `ifa->ifa_addr = sintosa(&ia->ia_addr)`: the link names `sa`'s storage (`None` empties
-    /// it), whose bytes [`SaLink::read`] copies. For the [`SaToken`]'s holder, under its
-    /// contract (the type's docs).
-    #[inline]
-    pub fn set<T: AbiPod>(&self, _token: &SaToken, sa: Option<&'static Cell<T>>) {
-        const {
-            assert!(
-                size_of::<T>() >= 2 && size_of::<T>() <= SA_READ_MAX,
-                "SaLink::set: not a socket address the link can read"
-            );
-        }
-        match sa {
-            // `size_of::<T>()` fits: at most SA_READ_MAX, checked above.
-            Some(c) => self.publish(c.as_ptr().cast::<u8>(), size_of::<T>() as u8),
-            // An empty link is null with `cap` 0 (the type's invariant), as `clear` leaves it.
-            None => self.publish(ptr::null_mut(), 0),
-        }
-    }
-
-    /// The link empties (`ifa->ifa_dstaddr = NULL`). Needs no token: an empty link lends
-    /// nothing.
-    #[inline]
-    pub fn clear(&self) {
-        self.publish(ptr::null_mut(), 0);
-    }
-
-    /// Stores the pair inside the writers' window: the sequence made odd by one writer at a
-    /// time (the C's writers hold the net lock exclusively, so the wait is never long), the
-    /// two stores (`ptr`, `cap`), the sequence even again.
-    fn publish(&self, p: *mut u8, cap: u8) {
-        let mut s = self.seq.load(Ordering::Relaxed);
-        loop {
-            if s & 1 == 0 {
-                match self.seq.compare_exchange_weak(
-                    s,
-                    s.wrapping_add(1),
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => break,
-                    Err(now) => s = now,
-                }
-            } else {
-                core::hint::spin_loop();
-                s = self.seq.load(Ordering::Relaxed);
-            }
-        }
-        // A reader whose loads see either store sees the odd sequence after them.
-        fence(Ordering::Release);
-        self.ptr.store(p, Ordering::Relaxed);
-        self.cap.store(cap, Ordering::Relaxed);
-        // The storage's bytes, written before, are seen by a reader that sees this.
-        self.seq.store(s.wrapping_add(2), Ordering::Release);
-    }
-
-    /// The pair one writer stored (the type's invariant).
-    #[inline]
-    fn load_pair(&self) -> (*const u8, u8) {
-        loop {
-            let s = self.seq.load(Ordering::Acquire);
-            if s & 1 == 0 {
-                let p = self.ptr.load(Ordering::Relaxed);
-                let cap = self.cap.load(Ordering::Relaxed);
-                fence(Ordering::Acquire);
-                if self.seq.load(Ordering::Relaxed) == s {
-                    return (p.cast_const(), cap);
-                }
-            }
-            core::hint::spin_loop();
-        }
-    }
-
-    /// Whether the word is null.
-    #[inline]
-    pub fn is_none(&self) -> bool {
-        self.ptr.load(Ordering::Relaxed).is_null()
-    }
-
-    /// A copy of the socket address (`None` when the link is empty), for a holder of the net
-    /// lock (the C's readers of `ifa_addr`, `NET_ASSERT_LOCKED()`), which `_held` proves (a
-    /// witness's, or one lent: by `lend_detached` for a closure, by the token holder's
-    /// `lend_net` for a guard's life; made once per walk).
-    pub fn read(&self, _held: &NetHeld<'_>) -> Option<SaBytes> {
-        let (p, cap) = self.load_pair();
-        if p.is_null() {
-            return None;
-        }
-        let cap = usize::from(cap).min(SA_READ_MAX);
-        let mut out = SaBytes {
-            len: 0,
-            buf: [0; SA_READ_MAX],
-        };
-        // SAFETY: the invariant (`load_pair`'s pair, one writer's): `p` is not null, so `set`
-        // stored it (no other store makes a non-null pointer): `p` is the address, with its
-        // provenance, of the storage of a `&'static Cell<T>` that `set` was given, `T: AbiPod`
-        // and `cap = size_of::<T>()` between 2 and SA_READ_MAX (`set`'s compile-time check).
-        // That storage is
-        // `cap` initialised bytes (an `AbiPod` has no padding) that `Cell::as_ptr` lets be read
-        // through a shared cell, it lives for ever (`'static`: a later `set` repointing the
-        // link leaves it alive), and its alignment is at least 1: reading byte 0, then
-        // `n = max(2, min(sa_len, cap)) <= cap` bytes into `out.buf` (SA_READ_MAX long, at
-        // least `cap`) stays inside it and inside the buffer, which is a distinct local. No
-        // write races with the copy: only the `SaToken`'s holder can make a link name a cell
-        // (taken by `bsd`'s boot before any `forbid` crate runs), and its contract
-        // (`sys/hal/mem/trust.rs`) is that the cell's bytes are written only while it holds the
-        // net lock exclusively, and `_held` proves the caller holds the lock while it copies:
-        // a witness of it (`NetHeld::of`: the witness held until its drop, so no other
-        // exclusive holder exists until the caller lets go), or a proof lent
-        // (`hal::sync::netlock::lend_detached` for a closure, `SaToken::lend_net` for a guard's
-        // life): the running process's write holding, whose release paths refuse to run
-        // while the proof is lent, or a read share the guard joined and owns; either way no
-        // other exclusive holder exists while the proof lives (`hal::sync::netlock`'s notes). The
-        // copy makes no reference to the storage, so a write after it touches nothing the
-        // caller holds.
-        out.len = unsafe {
-            let len = usize::from(p.read()).min(cap);
-            ptr::copy_nonoverlapping(p, out.buf.as_mut_ptr(), len.max(2));
-            len as u8
-        };
-        Some(out)
-    }
-}
-
-impl Default for SaLink {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl core::fmt::Debug for SaLink {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "SaLink({:p})", self.ptr.load(Ordering::Relaxed))
     }
 }
 
@@ -1730,10 +1536,6 @@ mod tests {
         // SAFETY: a `PtrWord` is an `AtomicPtr`: zero is null.
         let w: PtrWord<u32> = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
         assert!(w.get().is_null());
-        // SAFETY: a `SaLink` is an `AtomicPtr` (zero is null), an `AtomicU8` and an
-        // `AtomicU32`: all zero bytes are an empty link whose sequence is even.
-        let s: SaLink = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
-        assert!(s.is_none() && s.read(&crate::sync::netlock::NetHeld::new()).is_none());
     }
 
     /// The embed idiom's proof (docs/IDIOMS.md) for `crate::ds::list` (a `forbid(unsafe_code)`
@@ -1770,134 +1572,31 @@ mod tests {
         T.get_or_init(|| SaToken::take().expect("the first take"))
     }
 
-    /// A leaked socket address image of `N` bytes: `sa_len`, the family, then `rest`.
-    fn image<const N: usize>(sa_len: u8, family: u8, rest: &[u8]) -> &'static Cell<[u8; N]> {
-        let mut b = [0u8; N];
-        b[0] = sa_len;
-        b[1] = family;
-        b[2..2 + rest.len()].copy_from_slice(rest);
-        Box::leak(Box::new(Cell::new(b)))
-    }
-
     #[test]
-    fn a_socket_address_is_read_as_its_sa_len_bytes_cut_at_its_storage() {
+    fn the_token_holder_is_lent_a_proof_of_a_net_lock_that_is_held() {
         crate::testutil::install();
         let _s = crate::sync::netlock::tests::serial();
-        let net = crate::sync::netlock::NETLOCK.write();
-        let held = crate::sync::netlock::NetHeld::of(&net).expect("the net lock's witness");
-
-        // An in_ifaddr's ia_addr (16 bytes) and an in6_ifaddr's (28).
-        let sin = image::<16>(16, 2, &[0, 0, 10, 0, 2, 15]);
-        let sin6 = image::<28>(28, 24, &[0; 26]);
-        let l = SaLink::new();
-        assert!(l.read(&held).is_none());
-        l.set(token(), Some(sin));
-        let r = l.read(&held).expect("an address");
-        assert_eq!((r.family(), r.as_bytes()), (2, &sin.get()[..]));
-        l.set(token(), Some(sin6));
-        let r = l.read(&held).expect("an address");
-        assert_eq!((r.len(), r[1]), (28, 24));
-
-        // A shorter sa_len reads only its bytes (a netmask's), the header whatever it says.
-        let mask = image::<16>(5, 2, &[0, 0, 255]);
-        l.set(token(), Some(mask));
-        assert_eq!(l.read(&held).map(|r| (r.len(), r.family())), Some((5, 2)));
-        let zero = image::<16>(0, 2, &[]);
-        l.set(token(), Some(zero));
-        assert_eq!(l.read(&held).map(|r| (r.len(), r.family())), Some((0, 2)));
-        // A longer sa_len than its storage stops at the storage (review 1's B2).
-        let long = image::<16>(200, 2, &[1; 14]);
-        l.set(token(), Some(long));
-        let r = l.read(&held).expect("an address");
-        assert_eq!(r.as_bytes(), &long.get()[..]);
-
-        // The copy is the caller's: the storage written afterwards changes nothing in it.
-        long.set([9; 16]);
-        assert_eq!(
-            r.as_bytes(),
-            &[200, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1][..]
-        );
-
-        l.clear();
-        assert!(l.is_none() && l.read(&held).is_none());
-        fn shared<T: Send + Sync>() {}
-        shared::<SaLink>();
-    }
-
-    #[test]
-    fn a_read_needs_a_proof_of_the_net_lock_and_a_word_is_never_read() {
-        crate::testutil::install();
-        let _s = crate::sync::netlock::tests::serial();
-        let l: &'static SaLink = Box::leak(Box::new(SaLink::new()));
-        l.set(token(), Some(image::<16>(16, 2, &[])));
         // Neither written by this thread nor read: the token holder is lent no proof.
         assert!(token().lend_net().is_none());
-        // Read: the witness's proof, and the token holder's lend (of a joined share).
+        // Read: a share is joined for it.
         let r = crate::sync::netlock::NETLOCK.read();
-        let held = crate::sync::netlock::NetHeld::of(&r).expect("the net lock's witness");
-        assert_eq!(l.read(&held).map(|r| r.len()), Some(16));
-        assert_eq!(
-            token().lend_net().map(|g| l.read(g.net()).map(|r| r.len())),
-            Some(Some(16))
-        );
+        assert!(token().lend_net().is_some());
         drop(r);
+        assert!(token().lend_net().is_none());
         // Another lock's witness proves nothing.
         static OTHER: crate::sync::rwlock::RawRwlock = crate::sync::rwlock::RawRwlock::new("other");
         let o = OTHER.read();
         assert!(crate::sync::netlock::NetHeld::of(&o).is_none());
         drop(o);
-        let w = crate::sync::netlock::NETLOCK.write();
-        let held = crate::sync::netlock::NetHeld::of(&w).expect("the net lock's witness");
-        assert_eq!(l.read(&held).map(|r| r.len()), Some(16));
         // Written by another thread: the token holder gets no proof there.
+        let w = crate::sync::netlock::NETLOCK.write();
         thread::scope(|s| {
             s.spawn(|| assert!(token().lend_net().is_none()));
         });
-        drop(held);
         drop(w);
     }
 
-    /// A reader never pairs one storage with the other's size: two writers switch the link
-    /// between a 16-byte and a 32-byte storage, both of whose `sa_len` say 32, while two
-    /// readers read; a torn pair would read 32 bytes of the 16-byte one.
-    #[test]
-    fn a_read_sees_one_writers_pair() {
-        crate::testutil::install();
-        let _s = crate::sync::netlock::tests::serial();
-        let l: &'static SaLink = Box::leak(Box::new(SaLink::new()));
-        l.set(token(), Some(image::<16>(32, 16, &[16; 14])));
-        thread::scope(|s| {
-            for _ in 0..2 {
-                s.spawn(|| {
-                    // A cell is not `Sync`: each writer publishes storages of its own.
-                    let short = image::<16>(32, 16, &[16; 14]);
-                    let long = image::<32>(32, 32, &[32; 30]);
-                    for i in 0..20_000 {
-                        if i % 2 == 0 {
-                            l.set(token(), Some(long));
-                        } else {
-                            l.set(token(), Some(short));
-                        }
-                    }
-                });
-            }
-            for _ in 0..2 {
-                s.spawn(|| {
-                    let r = crate::sync::netlock::NETLOCK.read();
-                    let held =
-                        crate::sync::netlock::NetHeld::of(&r).expect("the net lock's witness");
-                    for _ in 0..20_000 {
-                        let b = l.read(&held).expect("an address");
-                        assert_eq!(usize::from(b.family()), b.len());
-                        assert!(b.iter().skip(2).all(|&x| x == b.family()));
-                    }
-                });
-            }
-        });
-    }
-
-    /// `SaWords::read`: a record's own words copied with no link, cut as `SaLink::read` cuts
-    /// a linked image.
+    /// `SaWords::read`: a record's own words copied, cut at the image's size.
     #[test]
     fn a_kernel_owned_address_reads_its_own_words() {
         use sysdefs::netinet::in_::{InAddr, SockaddrIn};

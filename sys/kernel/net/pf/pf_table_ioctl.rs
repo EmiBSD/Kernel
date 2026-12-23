@@ -1595,7 +1595,7 @@ pub fn pfr_validate_table(
 
 /// `pfr_fix_anchor`: the anchor's leading slashes off, zeros in their place at the end;
 /// `ENAMETOOLONG` when it has no NUL.
-pub fn pfr_fix_anchor(anchor: &mut [u8; PATH_MAX]) -> Result<(), Errno> {
+fn pfr_fix_anchor(anchor: &mut [u8; PATH_MAX]) -> Result<(), Errno> {
     if !anchor.contains(&0) {
         return Err(Errno::ENAMETOOLONG);
     }
@@ -1801,8 +1801,8 @@ pub fn pfr_detach_table(w: &mut PfWrite, kt: &PfrKtableRef) {
 
 /// Forgets every table: off the tree, their references never given back (an earlier test's
 /// tables, in a memory that may be gone).
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfr_test_reset() {
+#[cfg(test)]
+pub(crate) fn pfr_test_reset() {
     let mut pf = pf_lock();
     let w = &mut pf;
     while let Some(kt) = PFR_KTABLES.min(&**w).and_then(PoolArc::from_ref) {
@@ -2016,11 +2016,9 @@ mod tests {
     use crate::net::pf::pf_ruleset::pf_find_anchor;
     use crate::net::pf::pf_table::{
         PFR_KENTRY_PL, pfr_insert_kentry, pfr_insert_limiter_kentry, pfr_kentry_byaddr,
-        pfr_ktable_select_active, pfr_match_addr, pfr_remove_kentry, pfr_remove_limiter_kentry,
-        pfr_update_stats,
+        pfr_ktable_select_active, pfr_match_addr, pfr_remove_limiter_kentry, pfr_update_stats,
     };
     use crate::net::pf::pfvar::{PF_ANCHORS, PFR_KTABLE_PL};
-    use crate::testutil::MEMORY;
 
     /// Where the tests that need a user address have theirs, under the memory lock (bpf(4)'s
     /// range, whose tests hold it too).
@@ -2444,40 +2442,42 @@ mod tests {
             assert!(PF_ANCHORS.is_empty(&**w));
         });
 
-        // pfr_insert_kentry and pfr_remove_kentry, as pf's overload tables use them.
+        // pfr_insert_kentry, as pf's overload tables use it: what it adds is not the limiters'.
         let kt = made_table("ov", 0);
         let a = pf4([203, 0, 113, 9]);
         assert_eq!(pfr_insert_kentry(&kt, AF_INET, &a, 32, 0), Ok(()));
         assert_eq!(pfr_insert_kentry(&kt, AF_INET, &a, 32, 0), Ok(()));
         assert_eq!(cnt(&kt), 1);
         assert!(pfr_match_addr(&kt, &a, AF_INET));
-        locked(|w| {
-            assert_eq!(pfr_remove_kentry(w, &kt, AF_INET, &a, 32), Ok(()));
-            let r = pfr_remove_kentry(w, &kt, AF_INET, &a, 32);
-            assert_eq!(r, Err(Errno::ESRCH));
-        });
-        assert_eq!(cnt(&kt), 0);
+        locked(|w| pfr_remove_limiter_kentry(w, &kt, AF_INET, &a, 32));
+        assert_eq!(cnt(&kt), 1);
         assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 510: an entry a replace kept has the mark, and `pfr_remove_kentry`
-    /// answers success without taking it out, as the C.
+    /// `docs/OPENBSD_BUGS.md` 510: the mark that a delete which changed nothing left on a
+    /// limiter's address does not keep it in the table; what a replace kept is the
+    /// administrator's, and stays.
     #[test]
-    fn a_marked_entry_stays_after_a_remove() {
+    fn a_mark_does_not_keep_a_limiter_s_address() {
         let _g = setup();
         let kt = made_table("ov", 0);
         let mut v = [addr4([10, 0, 0, 1], 32, false)];
-        let a = v[0].pfra_u;
-        add_addrs(&table("ov", "", 0), &v).unwrap();
+        let (ad, a) = (v[0], v[0].pfra_u);
         locked(|w| {
             let mut t = table("ov", "", 0);
+            pfr_insert_limiter_kentry(&kt, AF_INET, &a, 32, 0).unwrap();
+            let mut b = PfrBuf::Kernel(&mut v);
+            assert_eq!(pfr_del_addrs(w, &mut t, &mut b, 1, PFR_FLAG_DUMMY), Ok(1));
+            let ke = pfr_lookup_addr(&kt, &pfr_validate_addr(ad).unwrap(), true);
+            assert!(ke.is_some_and(|ke| ke.is_marked()));
+            pfr_remove_limiter_kentry(w, &kt, AF_INET, &a, 32);
+            assert_eq!(cnt(&kt), 0);
+
+            pfr_insert_limiter_kentry(&kt, AF_INET, &a, 32, 0).unwrap();
             pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, 0, 0).unwrap();
-            assert_eq!(pfr_remove_kentry(w, &kt, AF_INET, &a, 32), Ok(()));
-            assert_eq!(cnt(&kt), 1, "the C's");
-            pfr_mark_addrs(w, &kt);
-            assert_eq!(pfr_remove_kentry(w, &kt, AF_INET, &a, 32), Ok(()));
+            pfr_remove_limiter_kentry(w, &kt, AF_INET, &a, 32);
+            assert_eq!(cnt(&kt), 1);
         });
-        assert_eq!(cnt(&kt), 0);
         assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
     }
 
@@ -2771,16 +2771,19 @@ mod tests {
                         }
                     }
                     _ => {
+                        // A limiter's address comes and goes, unless it was there: a delete that
+                        // changes nothing marks it between the two.
                         let e = want.first().copied().unwrap_or_else(|| rng.entry());
-                        let r = locked(|w| {
-                            pfr_mark_addrs(w, &kt);
-                            pfr_remove_kentry(w, &kt, AF_INET, &pf4(e.a), e.net)
+                        let there = model.iter().find(|m| m.same(&e));
+                        let dummy = locked(|w| {
+                            pfr_insert_limiter_kentry(&kt, AF_INET, &pf4(e.a), e.net, 0).unwrap();
+                            let mut v = [Model { not: false, ..e }.addr()];
+                            let mut b = PfrBuf::Kernel(&mut v);
+                            let r = pfr_del_addrs(w, &mut { named }, &mut b, 1, PFR_FLAG_DUMMY);
+                            pfr_remove_limiter_kentry(w, &kt, AF_INET, &pf4(e.a), e.net);
+                            r
                         });
-                        let at = model.iter().position(|m| m.same(&e) && !m.not);
-                        assert_eq!(r, at.map(|_| ()).ok_or(Errno::ESRCH));
-                        if let Some(i) = at {
-                            model.swap_remove(i);
-                        }
+                        assert_eq!(dummy, Ok(i32::from(there.is_none_or(|m| !m.not))));
                     }
                 }
                 assert_eq!(cnt(&kt) as usize, model.len());
@@ -2862,10 +2865,6 @@ mod tests {
     #[test]
     fn an_array_is_read_and_written_inside_its_bounds() {
         let _g = setup();
-        // After pf's turn, as every pf test that needs the memory takes them.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ad = addr4([1, 2, 3, 4], 32, false);
         let user = PFR_FLAG_USERIOCTL;
         let mut v = [ad; 2];
@@ -2900,10 +2899,6 @@ mod tests {
     #[test]
     fn addresses_reach_a_process_when_they_fit() {
         let _g = setup();
-        // After pf's turn, as every pf test that needs the memory takes them.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let kt = made_table("get", 0);
         let mut t = table("get", "", 0);
         let v = [

@@ -158,9 +158,9 @@ use hal::sync::percpu::Counters;
 use hal::sync::rwlock::{ExclGuarded, Guarded, LockId, WitnessPart};
 use sysdefs::base::errno::Errno;
 use sysdefs::netinet::tcp::{MAX_SACK_BLKS, TcpSeq, Tcphdr};
+use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::assert::kpanic;
-use crate::net::ipsec_hooks::SOCKADDR_UNION_LEN;
 use crate::net::mbuf::MbufBox;
 use crate::net::route::Route;
 use crate::net::socket::{InetLocked, SoLocked, Socket, so_part};
@@ -630,7 +630,7 @@ pub struct TcpOptInfo {
 
 /// `union syn_cache_sa`: a `struct sockaddr`, `sockaddr_in` or `sockaddr_in6`, as its bytes
 /// (see the deviations).
-pub type SynCacheSa = [u8; SOCKADDR_UNION_LEN];
+pub type SynCacheSa = [u8; size_of::<SockaddrIn6>()];
 
 /// The `[I]` members of a SYN cache entry, set once when it is made ([`SynCache::new`]).
 #[derive(Clone, Copy, Debug, Default)]

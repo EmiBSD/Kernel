@@ -113,8 +113,7 @@
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image, and its
-//! `pfsyncattach`, its `inetsw[]` row and its pf's hooks are this module's callers then. Of the
+//! Of the
 //! C this is the interface itself, the bulk updates it asks for and it answers with, pf's hooks,
 //! what it sends of the states and of the IPsec SAs (the slices, with their queues) and the
 //! first packets it holds back (`ifconfig pfsync0 defer`); what comes in is
@@ -793,7 +792,7 @@ impl SmrCounted for PfsyncEntry {
 pub struct PfsyncCloner;
 
 /// `pfsync_cloner`.
-pub static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
+static PFSYNC_CLONER: PfsyncCloner = PfsyncCloner;
 
 /// `pfsyncif`: the interface while it runs.
 pub(super) static PFSYNCIF: SmrArcWord<PfsyncEntry, MArc<PfsyncEntry>> = SmrArcWord::new();
@@ -2853,43 +2852,10 @@ pub fn pfsync_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno>
 }
 
 /// Forgets the running interface of an earlier test, whose record lives in that test's memory.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_reset() {
+#[cfg(test)]
+pub(crate) fn pfsync_test_reset() {
     let w = PFSYNCIF_LK.lock();
     core::mem::forget(PFSYNCIF.take(&w));
-}
-
-/// The next packet of the bulk update sent, if its timeout is over: the thread that runs it is
-/// down in the host tests. Whether it was. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_bulk_again() -> bool {
-    let sc = PFSYNCIF.load(&smr::read()).map(|e| e.get().sc);
-    let due = sc.and_then(|sc| crate::time::timeout::take_due_proc(&sc.snd_tmo));
-    due.map(|run| run()).is_some()
-}
-
-/// First packets are held back from now on (`ifconfig pfsync0 defer`). `bsd`'s differential
-/// test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_defer() {
-    if let Some(e) = PFSYNCIF.load(&smr::read()) {
-        e.get().sc.sc_defer.set(1);
-    }
-}
-
-/// The first packets that wait have waited long enough: the clock stands still in the host
-/// tests. `bsd`'s differential test calls this.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pfsync_test_late() {
-    let section = smr::read();
-    for s in PFSYNCIF
-        .load(&section)
-        .iter()
-        .flat_map(|e| &e.get().sc.sc_slices)
-    {
-        let m = s.s_mtx.lock();
-        m.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
-    }
 }
 /* </CODE> */
 
@@ -2956,6 +2922,14 @@ pub(crate) mod tests {
         _locks: [MutexGuard<'static, ()>; 4],
     }
 
+    impl Held {
+        /// The memory's lock, the last taken.
+        pub(crate) fn memory(&self) -> &MutexGuard<'static, ()> {
+            let [.., memory] = &self._locks;
+            memory
+        }
+    }
+
     impl Drop for Held {
         fn drop(&mut self) {
             // A test that fails under the net lock or the kernel lock lets them go: no guard
@@ -3015,10 +2989,8 @@ pub(crate) mod tests {
 
     /// `pfsync0` up over `em9` with `defer`, its bulk update over, for a test of pf's that holds
     /// [`turns`], pf's and the memory's.
-    #[cfg(feature = "pfsync")]
     pub(crate) struct Deferring(&'static Pfsync);
 
-    #[cfg(feature = "pfsync")]
     impl Deferring {
         pub(crate) fn new() -> Self {
             start();
@@ -3058,7 +3030,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(feature = "pfsync")]
     impl Drop for Deferring {
         fn drop(&mut self) {
             if !std::thread::panicking() {
@@ -3216,14 +3187,14 @@ pub(crate) mod tests {
         sc: &'static Pfsync,
         s: &'static PfsyncSlice,
         d: &'static InetDriver,
-        _turn: MutexGuard<'static, ()>,
+        _turn: testipsec::Turn,
         _held: Held,
     }
 
     fn sas() -> Sas {
         testipsec::clock();
         let held = setup();
-        let turn = testipsec::setup();
+        let turn = testipsec::setup_held(held.memory());
         let (sc, _, d) = synced();
         assert_eq!(up(sc), Ok(()));
         evt(sc, E::BusStart);
@@ -3857,8 +3828,6 @@ pub(crate) mod tests {
         pub(crate) fn insert(&self, n: u16) -> PfStateRef {
             let (st, key) = self.fresh(n);
             assert_eq!(teststate::insert(&st, key.clone(), key), Ok(()));
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_insert_state(&st);
             st
         }
 
@@ -3872,16 +3841,10 @@ pub(crate) mod tests {
         /// The state is over and pfsync told of it, as the purge ends one: off the list, but
         /// for one that the bulk update needs.
         pub(crate) fn purge(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             let mut links = PF_STATE_LIST_RWL.write();
             let mut pf = pf_lock();
             let mut w = pf.state_write();
             pf_remove_state(&mut w, st);
-            #[cfg(not(feature = "pfsync"))]
-            if pfsync_state_in_use(st) {
-                return;
-            }
             pf_free_state(w.pf_mut(), &mut links, st);
         }
 
@@ -3892,8 +3855,6 @@ pub(crate) mod tests {
 
         /// The state is over, and waits for the purge.
         fn remove(&self, st: &PfStateRef) {
-            #[cfg(not(feature = "pfsync"))]
-            pfsync_delete_state(st);
             pf_remove_state(&mut pf_lock().state_write(), st);
         }
 

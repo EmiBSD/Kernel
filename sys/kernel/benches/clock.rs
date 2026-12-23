@@ -34,6 +34,8 @@
 //! - `prim.tc-windup`: `tc_windup()` under `windup_mtx`, no timekeep page.
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};

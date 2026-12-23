@@ -140,7 +140,7 @@
 //!   `struct rt_addrinfo`'s addresses are `SockaddrView`s, so no function here reads past an
 //!   address: a gateway is copied out of its route whole (`sa_len` up to 255 bytes) before a
 //!   message is built from it, the interface addresses are copies read under the net lock
-//!   (`SaLink::read`, D-N6.3b-8).
+//!   (`IfaddrRef::ifa_addr`, D-N6.3b-8).
 //! - `struct walkarg`'s buffer is an `Option<MArray<u8>>` grown as the C's `w_tmem`; every
 //!   copy-out is the prefix `rtm_msg2` has just built in it under the lock the C holds there
 //!   (`rtable_read`'s, the shared net lock for the interface list), never more.
@@ -175,7 +175,7 @@
 //!   | `rtm_output` `RTM_CHANGE` :1030, :1043, :1064 | freed when a multipath route is named without its gateway (both lookups) and without an interface | `rt = None` at each |
 //!   | `rtm_output` `RTM_CHANGE` :1105, :1107 | `ifafree(rt->rt_ifa)`, `rt->rt_ifa = ifaref(ifa)` | the `ifaref` taken under the request's reader, before it ends (the store takes the net cells' writer, `Rtentry::set_ifa`); `ifafree` of the old reference `set_ifa` returns |
 //!   | `ifa_ifwithroute` :1245 | `rtfree` of `rtalloc`'s answer once its `rt_ifa` is read | `drop(rt)`; the address cloned first (T1, N6.5e: nothing keeps it alive once the route's reference goes), held by the request ([`IfaFound::Held`]) |
-//!   | `rtm_getifa` (`IPSEC`) :1206 | `enc_getifa`'s pointer, uncounted | a reference `bsd`'s `Ipsec` leg takes (T4), held by the request |
+//!   | `rtm_getifa` (`IPSEC`) :1206 | `enc_getifa`'s pointer, uncounted | a reference (T4), held by the request |
 //!   | `sysctl_dumpentry` :2018 | `rmx_refcnt = refcnt_read(&rt->rt_refcnt) - 1` | `rtable_read_refcnt(rt) - 1`: `rtable_read_refcnt` is the C's `refcnt_read` (the walk's own handle, which the C's walk does not take, left out), the `- 1` the C's (N6.3b1's R22) |
 
 use core::pin::Pin;
@@ -223,8 +223,8 @@ use crate::net::if_::{
     IF_TMPLIST_LOCK, IFNETLIST, if_get, if_getdata, if_group_routechange, if_put, if_ref,
     ifa_ifwithaddr, ifa_ifwithdstaddr, ifaof_ifpforaddr,
 };
+use crate::net::if_enc::enc_getifa;
 use crate::net::if_var::{IfTmplist, IfaddrRef, Ifnet};
-use crate::net::ipsec_hooks::ipsec;
 use crate::net::mbuf::{
     M_COPYALL, M_DONTWAIT, M_EXT, M_PKTHDR, MCLBYTES, MHLEN, MSIZE, MT_DATA, Mbuf, MbufBox, m_adj,
     m_copyback, m_copydata, m_copym, m_gethdr, m_pullup, mclget,
@@ -460,7 +460,7 @@ impl<G: ProcGlue> RouteUsrreqs<G> {
 /// An interface address a request's lookup found: lent by an interface's list for the life
 /// of the caller's reader (the C's uncounted pointer), or a reference the lookup took where
 /// nothing else would keep the address alive for the request (T1: a gateway route's, past
-/// the route's release; T4: enc(4)'s, which `bsd`'s `Ipsec` leg hands out counted).
+/// the route's release; T4: enc(4)'s, which `enc_getifa` hands out counted).
 pub enum IfaFound<'r> {
     /// Lent for the reader's life.
     Lent(&'r IfaddrRef),
@@ -1511,7 +1511,7 @@ fn rtm_output(
                         if let Some(ifp) = ifp {
                             r.rt_ifidx.set(ifp.if_index.get());
                             // the new interface's link state decides RTF_UP again
-                            let _ = rt_if_linkstate_change(r, ifp, tableid);
+                            let _ = rt_if_linkstate_change(r, ifp, tableid, &net);
                         }
                     }
                     drop(nw);
@@ -1589,7 +1589,11 @@ fn rtm_output_change(
         rt.rt_labelid.set(rtlabel_name2id(name));
     }
     if let Some(dst) = info.rti_info[RTAX_DST] {
-        if_group_routechange(dst.bytes(), info.rti_info[RTAX_NETMASK].map(|m| m.bytes()));
+        if_group_routechange(
+            dst.bytes(),
+            info.rti_info[RTAX_NETMASK].map(|m| m.bytes()),
+            &net,
+        );
     }
     let locks = rt.rt_locks();
     locks.set(locks.get() & !rtm.rtm_inits);
@@ -1672,11 +1676,9 @@ fn rtm_getifa<'r>(
 
     // IPSEC: a route to a PF_KEY destination uses an enc(4) interface's address (enc0's
     // by default).
-    if info.rti_info[RTAX_DST].is_some_and(|d| d.family() == PF_KEY)
-        && let Some(i) = ipsec()
-    {
-        // T4: a reference `bsd`'s leg takes, held for the request.
-        found = i.enc_getifa(rtid, 0).map(IfaFound::Held);
+    if info.rti_info[RTAX_DST].is_some_and(|d| d.family() == PF_KEY) {
+        // T4: a reference, held for the request.
+        found = enc_getifa(r, rtid, 0).map(IfaFound::Held);
     }
 
     if found.is_none()
@@ -3387,7 +3389,6 @@ mod tests {
         assert_eq!((d.rtoffset(), d.sasize()), (0, 0));
         let p = d.protocols();
         assert_eq!(p.len(), 1);
-        assert!(!p[0].legacy(), "the kernel's: held by a witness of so_lock");
         assert_eq!((p[0].ty(), p[0].protocol()), (SOCK_RAW as i16, 0));
         assert_eq!(p[0].flags(), PR_ATOMIC | PR_ADDR | PR_WANTRCVD);
         assert!(p[0].has_ctloutput() && p[0].usrreqs().is_some() && p[0].has_sysctl());

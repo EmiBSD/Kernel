@@ -158,6 +158,7 @@ use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, Secon
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pinqueue::PinQueue;
 use hal::ds::pintree::{PinTree, PinTreeEntry};
+use hal::mem::malloc::MBox;
 use hal::mem::pool::{ArcSlot, BoxPool, PoolArc, PoolHome, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
@@ -563,9 +564,10 @@ pub struct PfState {
     /// [`PfState::uncount_half_open`]). In no image of the state.
     half_open: AtomicBool,
     /// The addresses that `least-states` pools gave the state and count it for (PF), from its
-    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`). In no
-    /// image of the state.
-    pub counted: ExclGuarded<PfCounted>,
+    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`), nor for
+    /// one no such pool counts, so a word and not the 96 bytes of the addresses. In no image
+    /// of the state.
+    pub counted: ExclGuarded<Option<MBox<PfCounted>>>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -607,7 +609,7 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             half_open: AtomicBool::new(false),
-            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, PfCounted::default()),
+            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, None),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
@@ -1203,7 +1205,7 @@ pub fn pf_state_compare_key(a: &PfStateKey, b: &PfStateKey) -> CmpOrdering {
 }
 
 /// `pf_state_compare_id`: the id, then the creator.
-pub fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
+fn pf_state_compare_id(a: &PfState, b: &PfState) -> CmpOrdering {
     pf_state_id_order(a.id.get(), a.creatorid.get(), b)
 }
 
@@ -1218,23 +1220,23 @@ pub fn pf_state_id_order(id: u64, creatorid: u32, e: &PfState) -> CmpOrdering {
 }
 
 /// `pf_statelim_id_cmp`.
-pub fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_id_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     a.pfstlim_id.cmp(&b.pfstlim_id)
 }
 
 /// `pf_statelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
+fn pf_statelim_nm_cmp(a: &PfStatelim, b: &PfStatelim) -> CmpOrdering {
     let (x, y) = (a.pfstlim_nm.get(), b.pfstlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
 
 /// `pf_sourcelim_id_cmp`.
-pub fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_id_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     a.pfsrlim_id.cmp(&b.pfsrlim_id)
 }
 
 /// `pf_sourcelim_nm_cmp`: `strncmp` of the names.
-pub fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
+fn pf_sourcelim_nm_cmp(a: &PfSourcelim, b: &PfSourcelim) -> CmpOrdering {
     let (x, y) = (a.pfsrlim_nm.get(), b.pfsrlim_nm.get());
     cstr(&x).cmp(cstr(&y))
 }
@@ -1250,7 +1252,7 @@ pub fn pf_source_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
 
 /// `pf_source_ioc_cmp`: the family, the routing domain, then the address's four words in
 /// network order, first to last (the order `DIOCGETSOURCE`'s walk shows).
-pub fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
+fn pf_source_ioc_cmp(a: &PfSource, b: &PfSource) -> CmpOrdering {
     pf_source_ioc_order(a.pfsr_af, a.pfsr_rdomain, &a.pfsr_addr, b)
 }
 
@@ -1291,27 +1293,26 @@ pub(crate) mod testpf {
         PfStateKeyRef, PfStateRef, pf_lock, pf_state_pools_init,
     };
     use crate::net::pf::pf_if::{
-        pfi_clear_flags, pfi_initialize, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_xcommit,
+        pfi_clear_flags, pfi_kif_get, pfi_kif_ref, pfi_kif_unref, pfi_test_reset, pfi_xcommit,
     };
     use crate::net::pf::pfvar::{
         PF_RULE_PL, PFI_IFS, PFI_KIF_PL, PfAddrHandle, PfPool, PfRule, PfRuleHandles, PfRuleRef,
         PfiKif, PfiKifRef, cstr, pf_pools_init,
     };
 
-    /// One pf test at a time: the tests count the pools' items (`nout`), which every test
-    /// that makes a rule or a state moves.
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// The host doubles, every pool the tests take items from and the kif of `all`, under the
-    /// tests' turn; made once for the process.
+    /// The host doubles, every pool the tests take items from and the kif of `all`, made once for
+    /// the process, under the tests' turn: that of the memory's tests (`testutil::memory`), since
+    /// every test with an interface puts kifs on pf's tree, and the pf tests count the pools'
+    /// items (`nout`). A network fixture may be set up after this one, by the same test.
     pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let turn = crate::testutil::memory();
         crate::testutil::install();
+        // The states' keys keep their hash: another test's draw between two of them would part
+        // what one key joins.
+        crate::testutil::stoeplitz_key();
         pf_pools_init().unwrap();
         pf_state_pools_init().unwrap();
-        pfi_initialize();
+        pfi_test_reset();
         turn
     }
 

@@ -95,23 +95,19 @@
 //! (`kernel::netinet::in_pcb::Inpcb`).
 //!
 //! ## Deviations
-//! - IPsec (`#ifdef IPSEC`, configured): until N8.7 `ip6_output` calls `bsd`'s copies of
-//!   `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`, reached through the `Ipsec`
-//!   bridge's `ip6_output_lookup` and `ip6_output_send` legs (`kernel::net::ipsec_hooks`) at
-//!   the C's points: they read `bsd`'s SAs (D-18 of N6.5, N6.4a's R10 shape). Before the
-//!   bridge is registered `ip6_output` runs as the C without `IPSEC`. The kernel's own two,
-//!   over its SAs, are here since N8.6c2c and nothing calls them yet.
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and into the peer's
 //!   own route when an SA in transport mode finds the way too small (docs/OPENBSD_BUGS.md,
 //!   rows 706 and 707).
-//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` through the `Pf` bridge's
-//!   `test`, which passes every packet before registration; a packet pf tagged
-//!   `PF_TAG_REROUTE` reruns the route lookup (the C's `goto reroute` is a labelled loop).
+//! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` is `kernel::net::pf`'s, called
+//!   through `pf_test_net` (N8.7); a packet pf tagged `PF_TAG_REROUTE` reruns the route lookup (the
+//!   C's `goto reroute` is a labelled loop).
 //! - Not configured, a comment at its site: `MROUTING` (`ip6_mforward`).
-//! - `idgen32` (`crypto/idgen.c`, `bsd`'s until crypto moves) is reached through the `Inet`
-//!   leg `ip6_randomid`, `bsd`'s generator. The counters of software checksums are the
-//!   kernel's: UDP's (`udps_outswcsum`) `udpstat_inc` since N6.6b0 (the `Inet` leg
-//!   `udpstat_outswcsum` before it), TCP's `tcpstat_inc` since N6.6a1.
+//! - `ip6_id_ctx` sits inside a mutex (IPL_SOFTNET), as LZ's: the C calls `idgen32` with no
+//!   lock from senders that share the net lock (`solock_shared`, UDP's), where two CPUs that
+//!   read one counter give two datagrams one identification (docs/OPENBSD_BUGS.md, row 957).
+//! - The counters of software checksums are the kernel's: UDP's (`udps_outswcsum`)
+//!   `udpstat_inc` since N6.6b0 (the `Inet` leg `udpstat_outswcsum` before it), TCP's
+//!   `tcpstat_inc` since N6.6a1.
 //! - `in6_proto_cksum_out` stores no pseudo-header checksum when `ip6_lasthdr` finds the chain
 //!   invalid (the C would write at offset -1 plus the field offset), as LZ.
 //! - `ip6_ctloutput`'s `PRCO_GETOPT` without an answer mbuf is `panic(9)` (`sogetopt` always
@@ -134,7 +130,7 @@
 //!   the C passes one pointer (named for N12, measured by the `ip6.output.lo` bench row). The
 //!   C's `goto freehdrs`/`bad` (free) and `goto done` (consumed) are the same `return` here,
 //!   the packet and the extension headers dropped by their owner if they still have one; the
-//!   interface reference is an `IfRef`, the SA's a `TdbHold`, `iproute`'s route its `Route`.
+//!   interface reference is an `IfRef`, the SA's a `PoolArc`, `iproute`'s route its `Route`.
 //!   `NET_ASSERT_LOCKED()` is the `net` proof parameter; `bsd`'s importers keep LZ's
 //!   signature through a wrapper in `sys/netinet6/ip6_output.rs` (`unpark`, the proof
 //!   through the `SaToken`). `make_exthdr`'s three `unsafe` reads of option words and its
@@ -186,15 +182,17 @@
 //! - N8.6c2c, `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`: what they have line for
 //!   line with `ip_output.c`'s is written once, in `kernel::netinet::ipsec_output`
 //!   (`ipsec_out_*`); see `kernel::netinet::ip_output`'s.
-//! - `ip6_id_ctx`'s `StaticCell` (2 `unsafe`) is `bsd`'s generator behind the `ip6_randomid`
-//!   leg (the module's deviations).
+//! - `ip6_id_ctx`'s `StaticCell` beside its mutex (2 `unsafe`) is [`IP6_ID_CTX`], the context
+//!   inside the mutex that guards it. It was `bsd`'s until N8.7, reached through the `Inet`
+//!   leg `ip6_randomid`; `ip6_init` seeds it at the C's place.
 //!
 //! **Lock and spl transitions** against the C (`ip6_output`, the unicast path): the caller's
 //! net lock (any mode), no lock of its own; the route cache hit reads the route's validity
 //! (`rtisvalid`), the gateway route's `ReadMostly` read when there is one (two atomics, the
 //! C's two words); `if_get`/`if_put` one reference count each, as the C; the IPsec send keeps
-//! the C's `KERNEL_LOCK()` around `ipsp_process_packet` inside `bsd`; the multicast loopback
-//! takes `if_maddrlock` for reading once, as `in6_hasmulti`. No spl change: the C has none.
+//! the C's `KERNEL_LOCK()` around `ipsp_process_packet`; the multicast loopback
+//! takes `if_maddrlock` for reading once, as `in6_hasmulti`. No spl change but that of
+//! `ip6_randomid`'s mutex, once per packet that is fragmented: the C has none (row 957).
 //! The socket options: `sosetopt`/`sogetopt` hold the socket lock around `ip6_ctloutput`, as
 //! the C; each option loan is two claims of the pcb's cell (atomics, no lock, no spl) and a
 //! check of the socket lock (two lock-word loads); `in6_addmulti`/`in6_delmulti` take
@@ -202,22 +200,25 @@
 //!
 //! | operation | the C's locks | the kernel's | above the C |
 //! |---|---|---|---|
-//! | `ip6_output` | the caller's net lock; `KERNEL_LOCK` around `ipsp_process_packet` (:2813) and `ip6_mforward` (:497) | `net: &NetHeld`; the kernel lock inside the `Ipsec` leg; `MROUTING` not configured | none |
+//! | `ip6_output` | the caller's net lock; `KERNEL_LOCK` around `ipsp_process_packet` (:2813) and `ip6_mforward` (:497) | `net: &NetHeld`; the kernel lock around `ipsp_process_packet`; `MROUTING` not configured | none |
 //! | `ip6_ctloutput`, `ip6_setmoptions` | the socket lock (the caller's) | the same; the pcb's option cells lent under its check | none (two atomics per loan) |
 //! | the transports' `ip6_output` calls (`bsd`'s) | none for the options | the options lent (`InpLoan`) for the call | two atomics per loan (N12) |
 
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::Ordering;
 
+use hal::cpu::intr::IPL_SOFTNET;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::PoolArc;
+use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{
     IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv6, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST,
 };
+use sysdefs::net::pfvar::{PF_OUT, PF_PASS};
 use sysdefs::net::route::{RTF_GATEWAY, RTF_LOCAL, RTV_MTU};
 use sysdefs::net::socket::{AF_INET6, Cmsghdr, SO_RTABLE, cmsg_align, cmsg_len};
 use sysdefs::netinet::icmp6::Icmp6Hdr;
@@ -248,9 +249,9 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::kpanic;
-use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso, inet};
+use crate::crypto::idgen::Idgen32Ctx;
+use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
-use crate::net::ipsec_hooks::{IpsecLevel, SpdError, TdbHold, ipsec};
 use crate::net::mbuf::{
     M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
     M_TCP_TSO, M_UDP_CSUM_OUT, M_WAIT, MAX_LINKHDR, MCLBYTES, MLEN, MT_DATA, MT_HEADER, Mbuf,
@@ -258,7 +259,7 @@ use crate::net::mbuf::{
     m_copyback, m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_move_pkthdr, m_pullup,
     m_trailingspace, mclget, ml_enqueue, ml_init, ml_len, ml_purge,
 };
-use crate::net::pf_hooks::{PF_OUT, PF_PASS, pf};
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, SockaddrView};
 use crate::net::route::{RT_RESOLVE, Route, Rtentry, rtalloc, rtisvalid};
 use crate::net::rtable::{rtable_l2, rtable_loindex};
@@ -267,9 +268,9 @@ use crate::netinet::in_pcb::{
     IN6P_AUTOFLOWLABEL, IN6P_DSTOPTS, IN6P_HIGHPORT, IN6P_HOPLIMIT, IN6P_HOPOPTS, IN6P_LOWPORT,
     IN6P_MTU, IN6P_PKTINFO, IN6P_RECVDSTPORT, IN6P_RTHDR, IN6P_TCLASS, Inpcb, in_pcbset_rtableid,
 };
-use crate::netinet::ip_ipsp::Tdb;
+use crate::netinet::ip_ipsp::{IPSEC_IN_USE, IpsecLevel, Tdb};
 use crate::netinet::ip_output::in_ifcap_cksum;
-use crate::netinet::ip_spd::ipsp_spd_lookup;
+use crate::netinet::ip_spd::{SpdError, ipsp_spd_lookup};
 use crate::netinet::ip_var::ip_mtudisc;
 use crate::netinet::ipsec_output::{
     ipsec_adjust_mtu, ipsec_out_apply, ipsec_out_done, ipsec_out_dropped, ipsec_out_exceeds,
@@ -289,6 +290,10 @@ use crate::netinet6::ip6_var::{
 };
 use crate::proc::{ProcGlue, Thread, suser};
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
+
+/// `ip6_id_ctx`: the context of the non-repeating fragment identifications, inside its mutex
+/// (the module's deviations). [`ip6_randomid_init`] seeds it.
+static IP6_ID_CTX: Mutexed<Idgen32Ctx> = Mutexed::new(IPL_SOFTNET, Idgen32Ctx::zeroed());
 
 /// `JUMBOOPTLEN`: length of the jumbo payload option and its padding.
 const JUMBOOPTLEN: usize = 8;
@@ -454,16 +459,14 @@ pub fn ip6_output(
         }
     }
 
-    let mut tdb: Option<TdbHold> = None;
-    if let Some(legs) = ipsec()
-        && (legs.in_use() || seclevel.is_some())
-    {
-        match legs.ip6_output_lookup(&m, seclevel) {
+    let mut tdb: Option<PoolArc<Tdb>> = None;
+    if IPSEC_IN_USE.load(Ordering::Relaxed) != 0 || seclevel.is_some() {
+        match ip6_output_ipsec_lookup(&m, seclevel, net) {
             // -EINVAL: the packet should be silently dropped, typically because we've asked
             // key management for an SA.
             Err(SpdError::Drop) => return Ok(()),
             Err(SpdError::Errno(e)) => return Err(e),
-            Ok(t) => tdb = t.map(|t| TdbHold::new(legs, t)),
+            Ok(t) => tdb = t,
         }
     }
 
@@ -618,9 +621,7 @@ pub fn ip6_output(
             // XXX what should we do if ip6_hlim == 0 and the packet gets tunneled? Callee
             // frees mbuf.
             store(&mut m, &ip6)?;
-            return t
-                .legs()
-                .ip6_output_send(t.tdb(), m, r, orig_rtableid, false);
+            return ip6_output_ipsec_send(t, m, r, orig_rtableid, false, net);
         }
 
         if mcast {
@@ -794,40 +795,38 @@ pub fn ip6_output(
         }
 
         // Packet filter.
-        if let Some(p) = pf() {
-            if dirty {
-                store(&mut m, &ip6)?;
-            }
-            let (action, left) = p.test(AF_INET6, PF_OUT, i, m);
-            if action != PF_PASS {
-                // `goto bad` frees the packet as pf left it.
-                drop(left);
-                return Err(Errno::EACCES);
-            }
-            let Some(mm) = left else {
-                return Ok(());
-            };
-            m = mm;
-            // `ip6 = mtod(m, struct ip6_hdr *)`: pf may have rewritten the header.
-            ip6 = ip6_load(&m);
-            dirty = false;
-            let pfh = &m.m_pkthdr().pf;
-            let tags = pfh.flags.get();
-            if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
-                // already rerun the route lookup, go on
-                pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
-            } else if tags & PF_TAG_REROUTE != 0 {
-                // tag as generated to skip over pf_test on rerun
-                pfh.flags.set(tags | PF_TAG_GENERATED);
-                // `finaldst = ip6->ip6_dst`: unread (above).
-                // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our route
-                // given back (`rtfree`), the caller's left to the caller.
-                caller_ro = None;
-                iproute.ro_rt = None;
-                // drop reference since destination changed (`if_put(ifp); ifp = NULL`)
-                drop(ifp.take());
-                continue;
-            }
+        if dirty {
+            store(&mut m, &ip6)?;
+        }
+        let (action, left) = pf_test_net(AF_INET6, PF_OUT, i, m, net);
+        if action != PF_PASS {
+            // `goto bad` frees the packet as pf left it.
+            drop(left);
+            return Err(Errno::EACCES);
+        }
+        let Some(mm) = left else {
+            return Ok(());
+        };
+        m = mm;
+        // `ip6 = mtod(m, struct ip6_hdr *)`: pf may have rewritten the header.
+        ip6 = ip6_load(&m);
+        dirty = false;
+        let pfh = &m.m_pkthdr().pf;
+        let tags = pfh.flags.get();
+        if tags & (PF_TAG_REROUTE | PF_TAG_GENERATED) == (PF_TAG_REROUTE | PF_TAG_GENERATED) {
+            // already rerun the route lookup, go on
+            pfh.flags.set(tags & !(PF_TAG_GENERATED | PF_TAG_REROUTE));
+        } else if tags & PF_TAG_REROUTE != 0 {
+            // tag as generated to skip over pf_test on rerun
+            pfh.flags.set(tags | PF_TAG_GENERATED);
+            // `finaldst = ip6->ip6_dst`: unread (above).
+            // `ro = NULL`, then `ro = &iproute; ro->ro_rt = NULL` at reroute: our route
+            // given back (`rtfree`), the caller's left to the caller.
+            caller_ro = None;
+            iproute.ro_rt = None;
+            // drop reference since destination changed (`if_put(ifp); ifp = NULL`)
+            drop(ifp.take());
+            continue;
         }
 
         if flags & IPV6_FORWARDING != 0
@@ -881,10 +880,8 @@ pub fn ip6_output(
 
         if dontfrag && tlen > i.if_mtu.get() {
             // case 2-b
-            if ip_mtudisc.load(Ordering::Relaxed) != 0
-                && let Some(legs) = ipsec()
-            {
-                legs.adjust_mtu(&m, mtu as u32);
+            if ip_mtudisc.load(Ordering::Relaxed) != 0 {
+                ipsec_adjust_mtu(&m, mtu as u32, net);
             }
             return Err(Errno::EMSGSIZE);
         }
@@ -2510,16 +2507,16 @@ fn ip6_splithdr(m: MbufBox) -> Result<MbufBox, Errno> {
     Ok(m)
 }
 
-/// `ip6_randomid()`: a random, non-repeating fragment identification (`idgen32`, through the
-/// `Inet` leg: the module's deviations). `panic(9)` before the legs are registered, which
-/// `bsd`'s boot does before any interface exists.
+/// `ip6_randomid()`: a random, non-repeating fragment identification, never zero (`idgen32`,
+/// which changes its key by itself, by count and by time).
 pub fn ip6_randomid() -> u32 {
-    match inet() {
-        Some(i) => i.ip6_randomid(),
-        None => kpanic(format_args!(
-            "ip6_randomid: no idgen32 before the Inet legs"
-        )),
-    }
+    IP6_ID_CTX.lock().generate()
+}
+
+/// `ip6_randomid_init()`: seeds the generator of the fragment identifications, from
+/// `ip6_init`.
+pub fn ip6_randomid_init() {
+    IP6_ID_CTX.lock().init();
 }
 
 /// `in6_cksum_phdr(src, dst, len, nxt)`: the significant parts of the IPv6 checksum
@@ -2959,6 +2956,46 @@ mod tests {
             );
         }
         assert_eq!(stat(Ip6statCounters::Ip6sOdropped), dropped);
+    }
+
+    /// `ip6_init` seeds the generator (`idgen32_init`: a key, an offset and the deadline of the
+    /// key, ten minutes on), and seeds it anew when it runs again.
+    #[test]
+    fn ip6_init_seeds_the_fragment_ids() {
+        use crate::crypto::idgen::IDGEN32_REKEY_TIME;
+        let _g = testroutes_setup();
+        *IP6_ID_CTX.lock() = Idgen32Ctx::zeroed();
+        let mut keys = Vec::new();
+        for _ in 0..2 {
+            let before = crate::time::tc::getuptime();
+            crate::netinet6::ip6_input::ip6_init::<Tg>();
+            let after = crate::time::tc::getuptime();
+            let c = IP6_ID_CTX.lock();
+            assert_ne!(c.id32_key, [0; 32]);
+            assert_eq!(c.id32_counter, 0);
+            let made = c.id32_rekey_time - IDGEN32_REKEY_TIME;
+            assert!((before..=after).contains(&made));
+            keys.push(c.id32_key);
+        }
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    /// Row 957 of docs/OPENBSD_BUGS.md: CPUs that share the net lock never get one id twice.
+    #[test]
+    fn two_cpus_never_draw_the_same_fragment_id() {
+        let _g = testroutes_setup();
+        ip6_randomid_init();
+        let mut ids: Vec<u32> = std::thread::scope(|s| {
+            let draw = || (0..5_000).map(|_| ip6_randomid()).collect::<Vec<u32>>();
+            let all: Vec<_> = (0..4).map(|_| s.spawn(draw)).collect();
+            all.into_iter()
+                .flat_map(|t| t.join().expect("the ids"))
+                .collect()
+        });
+        assert!(!ids.contains(&0));
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 20_000);
     }
 
     #[test]

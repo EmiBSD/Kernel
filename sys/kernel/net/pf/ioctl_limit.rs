@@ -778,9 +778,6 @@ fn status_image(pfs: &mut PfStatusWire) {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `bsd`'s `both_copies_keep_the_same_limiters` compares the adds, commits and reads with the
-    // running copy's; what needs a state or a source in a limiter is here alone.
-
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
@@ -801,7 +798,6 @@ mod tests {
         PF_SOURCE_PL, PF_STATE_LINK_PL, PF_STATE_PL, PfSourceRef, PfState, PfStateConf,
         PfStateHandles, PfStateRef, testpf,
     };
-    use crate::testutil::MEMORY;
     use crate::time::tc::getuptime;
 
     /// The user addresses of these tests, under the memory lock.
@@ -1245,10 +1241,6 @@ mod tests {
     fn sources_are_read_from_one_on() {
         const ONE: usize = size_of::<PfiocSourceEntry>();
         let _f = setup();
-        // After pf's turn, as every pf test that needs the memory takes them.
-        let _m = MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let srcs = four_sources();
         let same = |got: Vec<PfiocSourceEntry>, want: &[PfSourceRef]| {
             let id = |e: &PfiocSourceEntry| (e.af, e.rdomain, e.addr);

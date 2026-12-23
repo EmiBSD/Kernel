@@ -58,7 +58,7 @@
 //! ([`PfFrent`]) wait on its queue by offset; sixteen entry points into the queue
 //! (`fr_firstoff`) keep the search for a fragment's neighbours short and its length bounded.
 //! Everything is protected by `pf_frag_mtx`, whose guard ([`FragHeld`]) every function of the
-//! queues takes. Nothing outside this file calls it before N8.7's flip.
+//! queues takes.
 //!
 //! ## Deviations
 //! - A pool's failure to be made is an error of `pf_normalize_init`; the C's `pool_init`
@@ -2082,8 +2082,8 @@ fn scrub_ip(h: &mut Ip, flags: u16, min_ttl: u8, tos: u8) {
 
 /// Frees the datagrams an earlier test left waiting: the lists are pinned to the records'
 /// entries and cannot forget them, and the pools are the process's.
-#[cfg(any(test, feature = "doubles"))]
-pub fn pf_norm_test_reset() {
+#[cfg(test)]
+pub(crate) fn pf_norm_test_reset() {
     let g = &mut pf_frag_lock();
     while let Some(frag) = PF_FRAGQUEUE.first(g).map(counted) {
         pf_free_fragment(g, frag);
@@ -2096,7 +2096,7 @@ pub fn pf_norm_test_reset() {
 mod tests {
     // The reassembly, by the packets it takes and gives: what the C's tests would be, the
     // edges of every length and offset, and seeded random cuts; `check` holds the queues to
-    // their invariants after each packet. `bsd`'s tests compare the two copies.
+    // their invariants after each packet.
 
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};

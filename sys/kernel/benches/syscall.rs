@@ -44,6 +44,8 @@
 //!   part of the prologue LZ reported `unported!` and skipped (gap 1, the user's decision 5).
 
 #![forbid(unsafe_code)]
+// The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
+#![recursion_limit = "256"]
 
 use std::boxed::Box;
 use std::hint::black_box;

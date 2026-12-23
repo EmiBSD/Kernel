@@ -117,9 +117,8 @@
 /* <CODE> */
 //! ICMP (`netinet/ip_icmp.c`), the kernel's since N6.4c2 (`kernel::netinet::ip_icmp`; the
 //! header, `<netinet/ip_icmp.h>`, is `sysdefs::netinet::ip_icmp`): the kernel's items under
-//! LZ's path, LZ's signatures over parked mbufs for `bsd`'s callers (pf, the transports, the
-//! protocol table's ICMP entry), and [`IcmpPkt`], `bsd`'s view of a message inside a packet
-//! for its readers (TCP's path MTU, the tests) until they move.
+//! LZ's path, and [`IcmpPkt`], `bsd`'s view of a message inside a packet for its readers (the
+//! boot self-test's ping and the tests of `ip_input`).
 //!
 //! Upstream: sys/netinet/ip_icmp.h @ 3ce1f3f79392
 //! Upstream: sys/netinet/ip_icmp.c @ 3ce1f3f79392
@@ -136,11 +135,9 @@ use core::mem::size_of;
 use core::ptr;
 
 use crate::kern::subr_prf::panic;
-use crate::net::if_::net_held;
-use crate::net::route::Rtentry;
 use crate::netinet::in_::InAddr;
 use crate::netinet::ip::Ip;
-use crate::sys::mbuf::{Mbuf, mtod, unpark};
+use crate::sys::mbuf::{Mbuf, mtod};
 
 pub use kernel::netinet::icmp_var::ICMPCOUNTERS;
 pub use kernel::netinet::ip_icmp::{
@@ -329,32 +326,4 @@ pub(crate) fn icmp_init() {
     kernel::netinet::ip_icmp::icmp_init::<crate::kern::proc_glue::BsdProcGlue>();
 }
 
-/// `icmp_error(n, type, code, dest, destmtu)` of a parked packet (pf, UDP, raw IP).
-pub fn icmp_error(n: &'static Mbuf, type_: u8, code: u8, dest: u32, destmtu: i32) {
-    kernel::netinet::ip_icmp::icmp_error(
-        unpark(n),
-        type_,
-        code,
-        dest,
-        destmtu,
-        net_held("icmp_error").net(),
-    );
-}
-
-/// `icmp_mtudisc(icp, rtableid)`: the kernel's, of the message's next-hop MTU
-/// (`icmp_nextmtu`, network order) and returned header `oip` as `bsd`'s TCP read them.
-pub fn icmp_mtudisc(nextmtu: u16, oip: &Ip, rtableid: u32) {
-    kernel::netinet::ip_icmp::icmp_mtudisc(nextmtu, oip, rtableid, net_held("icmp_mtudisc").net());
-}
-
-/// `icmp_mtudisc_clone(dst, rtableid, ipsec)`: the kernel's, the route parked.
-pub fn icmp_mtudisc_clone(dst: InAddr, rtableid: u32, ipsec: bool) -> Option<&'static Rtentry> {
-    kernel::netinet::ip_icmp::icmp_mtudisc_clone(
-        dst,
-        rtableid,
-        ipsec,
-        net_held("icmp_mtudisc_clone").net(),
-    )
-    .map(crate::net::route::park)
-}
 /* </CODE> */

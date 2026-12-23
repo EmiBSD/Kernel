@@ -71,7 +71,7 @@
 //! - `pf_build_tcp` gives an IPv6 segment the hop limit its caller asks for, as an IPv4 one its
 //!   time to live. The C sends every IPv6 one with `IPV6_DEFHLIM` (`pf.c:3716`), so that
 //!   pf.conf(5)'s `return-rst (ttl N)` is lost (`docs/OPENBSD_BUGS.md` 939). Fixed: a peer
-//!   sees it, from N8.7 on.
+//!   sees it.
 //! - `pf_translate_af` and `pf_change_icmp_af` fail when the new header cannot be written for
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
 //!   back; the C ignores that last failure and sends the packet with the old header under a

@@ -1426,17 +1426,17 @@ impl<const N: usize> PfName<N> {
 }
 
 /// `pf_anchor_compare`: `strcmp` of the paths.
-pub fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
+fn pf_anchor_compare(a: &PfAnchor, b: &PfAnchor) -> CmpOrdering {
     cstr(&a.path).cmp(cstr(&b.path))
 }
 
 /// `pfi_if_compare`: `strncmp` of the names over `IFNAMSIZ`.
-pub fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
+fn pfi_if_compare(a: &PfiKif, b: &PfiKif) -> CmpOrdering {
     cstr(&a.pfik_name).cmp(cstr(&b.pfik_name))
 }
 
 /// `pfr_ktable_compare`: the names (`strncmp` over `PF_TABLE_NAME_SIZE`), then the anchors.
-pub fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
+fn pfr_ktable_compare(a: &PfrKtable, b: &PfrKtable) -> CmpOrdering {
     pfr_table_compare(&a.pfrkt_t, b)
 }
 
@@ -1450,7 +1450,7 @@ pub fn pfr_table_compare(t: &PfrTable, b: &PfrKtable) -> CmpOrdering {
 
 /// `pf_src_compare`: the rule (by address, as the C compares the pointers), the type, the
 /// family, then the address.
-pub fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
+fn pf_src_compare(a: &PfSrcNode, b: &PfSrcNode) -> CmpOrdering {
     pf_src_order(&a.rule, a.type_, a.af, &a.addr, b)
 }
 

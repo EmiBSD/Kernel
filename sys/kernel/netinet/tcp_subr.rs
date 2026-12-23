@@ -133,7 +133,7 @@
 //!   digest array; the pseudo header and the TCP header are hashed as the bytes the C's
 //!   structures hold (`hal::mem::pod`). `tcp_signature_apply` is the closure handed to `m_apply`.
 //!   The five `tcp_signature_tdb_*` functions are [`TcpSignatureXform`] over the kernel's
-//!   `Tdb` (N8.6b1); `bsd`'s run until N8.7. The key of a TCP MD5 SA is wiped and freed with
+//!   `Tdb` (N8.6b1). The key of a TCP MD5 SA is wiped and freed with
 //!   the SA, where the C, whose `tcp_signature_tdb_init` sets no `tdb_xform`, never calls the
 //!   transform's `xf_zeroize` (`docs/OPENBSD_BUGS.md`, 584).
 //!
@@ -155,8 +155,8 @@
 //! - `tcp_template` takes the template out of the control block and gives it back filled
 //!   (the C returns the pointer its callers store); `tcp_respond` writes its headers in
 //!   place (`hal::mem::pod`, where LZ wrote unaligned under `unsafe`), and lends the pcb's route
-//!   cache and IPv6 options to the output call. `tcp_signature`'s key is lent by IPsec's
-//!   `tdb_amxkey` leg to the MD5 update, never copied (D-9); the digest is compared with
+//!   cache and IPv6 options to the output call. `tcp_signature`'s key is lent by the SA
+//!   (`tdb_amxkey`) to the MD5 update, never copied (D-9); the digest is compared with
 //!   `timingsafe_bcmp` by its callers.
 //! - N6.6a3: `tcp_mtudisc` and `tcp_mtudisc_increase` take the control block held ([`Tp`]),
 //!   called so by `tcp_output` (the C passes `tp->t_inpcb` and the callee finds `tp` again
@@ -190,20 +190,21 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::mbuf::MT_HEADER;
 use sysdefs::net::route::{RTF_HOST, RTV_MTU};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
-use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
+use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, InAddr, SockaddrIn};
 use sysdefs::netinet::ip::{Ip, Ippseudo};
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
-use sysdefs::netinet::ip_ipsp::XF_TCPSIGNATURE;
+use sysdefs::netinet::ip_ipsp::{SockaddrUnion, XF_TCPSIGNATURE};
 use sysdefs::netinet::ip_var::Ipovly;
 use sysdefs::netinet::ip6::{IPV6_FLOWLABEL_MASK, Ip6Hdr, Ip6HdrPseudo};
 use sysdefs::netinet::tcp::{
     TCP_MAX_WINSHIFT, TCP_MAXWIN, TCP_MSS, TCPOLEN_TSTAMP_APPA, TCPOPT_TSTAMP_HDR, TH_ACK, TH_RST,
     TcpSeq, Tcphdr,
 };
-use sysdefs::netinet6::in6::{SA6_ANY, SockaddrIn6, in6_is_addr_unspecified, in6_is_addr_v4mapped};
+use sysdefs::netinet6::in6::{
+    In6Addr, SA6_ANY, SockaddrIn6, in6_is_addr_unspecified, in6_is_addr_v4mapped,
+};
 
 use crate::assert::{kassert, kpanic};
-use crate::net::ipsec_hooks::{SOCKADDR_UNION_LEN, TdbRef, ipsec};
 use crate::net::mbuf::{
     M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get,
     m_gethdr,
@@ -222,7 +223,7 @@ use crate::netinet::in_pcb::{
 };
 use crate::netinet::ip_icmp::icmp_mtudisc;
 use crate::netinet::ip_input::INETCTLERRMAP;
-use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN};
+use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN, gettdbbysrcdst};
 use crate::netinet::ip_output::ip_output;
 use crate::netinet::ip_var::{IP_DEFTTL, IP_MTUDISC, ip_mtudisc};
 use crate::netinet::tcp_fsm::{
@@ -872,7 +873,7 @@ fn th_of8(b: [u8; 8]) -> Tcphdr {
 
 /// A socket address's bytes as `union syn_cache_sa`'s (zero past what the view holds).
 fn sa_union(sa: &[u8]) -> SynCacheSa {
-    let mut u = [0u8; SOCKADDR_UNION_LEN];
+    let mut u = [0u8; size_of::<SynCacheSa>()];
     let n = sa.len().min(u.len());
     u[..n].copy_from_slice(&sa[..n]);
     u
@@ -1005,7 +1006,7 @@ pub fn tcp6_ctlinput<G: ProcGlue>(
     drop(inp);
 
     if !had_tp && unreach_errno(errno) {
-        let mut src = [0u8; SOCKADDR_UNION_LEN];
+        let mut src = [0u8; size_of::<SynCacheSa>()];
         put_hdr(&mut src, 0, &sa6_src);
         syn_cache_unreach::<G>(&src, &sa_union(sa.bytes()), &th, rdomain, net);
     }
@@ -1220,7 +1221,7 @@ pub fn tcp_ctlinput<G: ProcGlue>(
             sin_addr: q.ip.ip_src,
             ..SockaddrIn::default()
         };
-        let mut srcu = [0u8; SOCKADDR_UNION_LEN];
+        let mut srcu = [0u8; size_of::<SynCacheSa>()];
         put_hdr(&mut srcu, 0, &src);
         syn_cache_unreach::<G>(&srcu, &sa_union(sa.bytes()), &q.th, rdomain, net);
     }
@@ -1427,28 +1428,64 @@ impl IpsecXform for TcpSignatureXform {
     }
 }
 
+/// The `union sockaddr_union` of an IPv4 address that the SA of a signature is asked for by:
+/// zeroed but for its length, family and address, as the C's three callers fill it.
+pub(super) fn sig_sin(sin_addr: InAddr) -> SockaddrUnion {
+    SockaddrUnion::from_sin(&SockaddrIn {
+        sin_len: size_of::<SockaddrIn>() as u8,
+        sin_family: AF_INET,
+        sin_addr,
+        ..SockaddrIn::default()
+    })
+}
+
+/// [`sig_sin`] of an IPv6 address.
+pub(super) fn sig_sin6(sin6_addr: In6Addr) -> SockaddrUnion {
+    SockaddrUnion::from_sin6(&SockaddrIn6 {
+        sin6_len: size_of::<SockaddrIn6>() as u8,
+        sin6_family: AF_INET6,
+        sin6_addr,
+        ..SockaddrIn6::default()
+    })
+}
+
+/// The SA whose key signs the segments from `src` to `dst` in the routing domain of the table
+/// `rtableid`: the C's `gettdbbysrcdst(rtable_l2(rtableid), 0, &src, &dst, IPPROTO_TCP)`.
+pub(super) fn tcp_signature_tdb(
+    net: &NetReader<'_>,
+    rtableid: u32,
+    [src, dst]: &[SockaddrUnion; 2],
+) -> Option<PoolArc<Tdb>> {
+    gettdbbysrcdst(net, rtable_l2(rtableid), 0, src, dst, IPPROTO_TCP as u8)
+}
+
 /// `tcp_signature`: the RFC 2385 MD5 digest of a segment (pseudo header, TCP header with a
 /// zero checksum, data, key) into `sig`; `false` (the C's -1) when the data cannot be walked.
 /// With `doswap` the header's sequence numbers, window and urgent pointer are in host order
-/// and are swapped back first. The SA's key is lent by IPsec's leg to the MD5 update, never
-/// copied out (D-9); `tdb` is the caller's counted reference to the SA.
+/// and are swapped back first. The key of the SA `tdb` is fed from where it lies, never copied
+/// out.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the C's prototype and the net lock's proof"
+)]
 pub fn tcp_signature(
-    tdb: &TdbRef,
+    tdb: &Tdb,
     af: i32,
     m: &Mbuf,
     th: &Tcphdr,
     iphlen: i32,
     doswap: bool,
     sig: &mut [u8; MD5_DIGEST_LENGTH],
+    net: &NetReader<'_>,
 ) -> bool {
-    signature_digest(af, m, th, iphlen, doswap, sig, |ctx| match ipsec() {
-        Some(i) => i.tdb_amxkey(tdb, &mut |key| ctx.update(key)),
-        // A TdbRef is made only by IPsec's legs.
-        None => kpanic(format_args!("tcp_signature: an SA without IPsec")),
+    signature_digest(af, m, th, iphlen, doswap, sig, |ctx| {
+        if let Some(key) = tdb.n.get(net).tdb_amxkey.as_deref() {
+            ctx.update(key);
+        }
     })
 }
 
-/// [`tcp_signature`]'s digest, the key fed to the context last by `key` (IPsec's lend).
+/// [`tcp_signature`]'s digest, the key fed to the context last by `key`.
 fn signature_digest(
     af: i32,
     m: &Mbuf,
@@ -1573,6 +1610,8 @@ pub(crate) mod testtcp {
     use crate::net::sockbuf::SS_NOFDREF;
     use crate::net::socket::SocketRef;
     use crate::netinet::in_pcb::{InpcbRef, in_pcbsolock, testinet};
+    use crate::netinet::ip_ipsp::{puttdb, tdb_init, testipsec};
+    use crate::netinet::ipsec_output::testout;
     use crate::proc::Thread;
 
     /// The fixture's glue.
@@ -1611,11 +1650,11 @@ pub(crate) mod testtcp {
         inp: &Inpcb<G>,
         f: impl FnOnce(&Inpcb<G>, &mut InetLocked<'_>) -> R,
     ) -> R {
-        crate::net::ipsec_hooks::testlegs::net(|net| {
-            let mut so = in_pcbsolock(inp, net).expect("an attached socket");
-            let mut il = so.inet().expect("a kernel protocol's socket lock");
-            f(inp, &mut il)
-        })
+        let w = NETLOCK.read();
+        let net = NetHeld::of(&w).expect("the net lock");
+        let mut so = in_pcbsolock(inp, &net).expect("an attached socket");
+        let mut il = so.inet().expect("a kernel protocol's socket lock");
+        f(inp, &mut il)
     }
 
     /// Runs `f` with the control block of `inp` (`intotcpcb`); what it closes is freed.
@@ -2052,260 +2091,63 @@ pub(crate) mod testtcp {
         crate::netinet::tcp_var::TCPCOUNTERS.read()[c as usize]
     }
 
-    /// The source [`SigLegs`]'s inbound policy refuses (`tcp_input`'s SPD check): every
-    /// other segment passes it, as the C's with IPsec and no policy.
-    pub(crate) const SPD_DENY: [u8; 4] = [10, 9, 72, 66];
-    /// The source whose datagrams [`SigLegs`]'s inbound policy passes with an SA's flow id
-    /// ([`SPD_FLOW_ID`], UDP's `IP_IPSECFLOWINFO`, N6.6b0); every other source has none.
-    pub(crate) const SPD_FLOW: [u8; 4] = [10, 9, 72, 67];
-    /// The flow id of [`SPD_FLOW`]'s SA.
-    pub(crate) const SPD_FLOW_ID: u32 = 0x0bad_f00d;
-
-    /// The subnet whose addresses [`SigLegs`] has an SA between: 10.9.`SIG_NET`.0/24, and
-    /// over IPv6 2001:db8:`SIG_NET`::/64 ([`a6`]`(SIG_NET, h)`).
+    /// A subnet for the connections of the signature tests: 10.9.`SIG_NET`.0/24, and over IPv6
+    /// 2001:db8:`SIG_NET`::/64 ([`a6`]`(SIG_NET, h)`).
     pub(crate) const SIG_NET: u8 = 71;
-    /// The SA's MD5 key.
+    /// The MD5 key of [`sig_sas`]'s.
     pub(crate) const SIG_KEY: &[u8] = b"N6.6a3 tcp md5 key";
-    /// The SA, a `u32` standing for `bsd`'s `struct tdb`.
-    static SIG_SA: u32 = 0x5a5a;
 
-    /// IPsec's legs for the host tests of `TCP_SIGNATURE`: no policy (the C with IPSEC and no
-    /// SA: not in use, every SPD lookup empty, every check passing, the sysctl names
-    /// `EOPNOTSUPP` as without IPSEC), and one SA, between the addresses of
-    /// 10.9.[`SIG_NET`].0/24 (or of 2001:db8:[`SIG_NET`]::/64), keyed [`SIG_KEY`]; the
-    /// references given back are counted. The
-    /// bridge is set once for the run ([`sig_legs`], `register_ipsec`): the other tests'
-    /// addresses find no SA, so their `tcp_output` and `syn_cache_respond` answer `EPERM` as
-    /// without the legs, and every other leg behaves as the C without an SA. A thread that asks
-    /// for the kernel's own IPsec has that instead (`ipsec_hooks::testlegs`).
-    pub(crate) struct SigLegs {
-        /// `tdb_unref` calls.
-        pub(crate) unrefs: core::sync::atomic::AtomicU32,
-        /// `udpencap_ctlinput` calls (UDP's path MTU branch, N6.6b0).
-        pub(crate) udpencap_ctl: core::sync::atomic::AtomicU32,
-        /// `udpencap_input` calls: `skip`, `protoff`, `af` and the packet's first bytes (at
-        /// most 26), the packet freed (N6.6b0).
-        #[allow(clippy::type_complexity, reason = "a test's record")]
-        pub(crate) udpencap_in: std::sync::Mutex<std::vec::Vec<(i32, i32, i32, std::vec::Vec<u8>)>>,
-        /// The capability `register_ipsec` gave.
-        key: std::sync::OnceLock<&'static crate::net::ipsec_hooks::TdbKey>,
+    /// RFC 2385's SAs of a connection, one for each direction, and the turn they are on the
+    /// tables for.
+    pub(crate) struct SigSas {
+        sas: [PoolArc<Tdb>; 2],
+        _turn: testipsec::Turn,
     }
 
-    /// The legs, registered by [`sig_legs`].
-    static SIG_LEGS: SigLegs = SigLegs {
-        unrefs: core::sync::atomic::AtomicU32::new(0),
-        udpencap_ctl: core::sync::atomic::AtomicU32::new(0),
-        udpencap_in: std::sync::Mutex::new(std::vec::Vec::new()),
-        key: std::sync::OnceLock::new(),
-    };
-
-    /// [`SigLegs`], registered as IPsec's legs on the first call.
-    pub(crate) fn sig_legs() -> &'static SigLegs {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let key = crate::net::ipsec_hooks::register_ipsec(&SIG_LEGS)
-                .expect("no other IPsec legs in the kernel's host tests");
-            assert!(SIG_LEGS.key.set(key).is_ok());
-        });
-        &SIG_LEGS
-    }
-
-    impl SigLegs {
-        /// Whether `tdb` is the test's SA.
-        fn ours(&self, tdb: &crate::net::ipsec_hooks::TdbRef) -> bool {
-            let key = self.key.get().expect("registered");
-            let sa = tdb.get(key);
-            core::ptr::addr_eq(core::ptr::from_ref(sa), core::ptr::from_ref(&SIG_SA))
-        }
-
-        /// The kernel's own IPsec, on a thread that asked for it.
-        fn kernel(&self) -> Option<crate::net::ipsec_hooks::testlegs::KernelLegs> {
-            crate::net::ipsec_hooks::testlegs::legs(self.key.get())
+    impl SigSas {
+        /// Whether every reference a lookup took is back: the table's is left, and ours.
+        pub(crate) fn given_back(&self) -> bool {
+            self.sas.iter().all(|t| PoolArc::count(t) == 2)
         }
     }
 
-    impl crate::net::ipsec_hooks::Ipsec for SigLegs {
-        fn enc_getifa(&self, rtableid: u32, unit: u32) -> Option<crate::net::if_var::IfaddrRef> {
-            if let Some(k) = self.kernel() {
-                return k.enc_getifa(rtableid, unit);
-            }
-            None
-        }
-        fn in_use(&self) -> bool {
-            if let Some(k) = self.kernel() {
-                return k.in_use();
-            }
-            false
-        }
-        fn ip_output_lookup(
-            &self,
-            m: &Mbuf,
-            hlen: i32,
-            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
-            ipsecflowinfo: u32,
-        ) -> Result<Option<crate::net::ipsec_hooks::TdbRef>, crate::net::ipsec_hooks::SpdError>
-        {
-            if let Some(k) = self.kernel() {
-                return k.ip_output_lookup(m, hlen, seclevel, ipsecflowinfo);
-            }
-            Ok(None)
-        }
-        fn ip_output_send(
-            &self,
-            tdb: &crate::net::ipsec_hooks::TdbRef,
-            m: MbufBox,
-            ro: &mut crate::net::route::Route,
-            rtableid: u32,
-            fwd: bool,
-        ) -> Result<(), Errno> {
-            if let Some(k) = self.kernel() {
-                return k.ip_output_send(tdb, m, ro, rtableid, fwd);
-            }
-            panic!("no SPD lookup answers an SA")
-        }
-        fn ip6_output_lookup(
-            &self,
-            m: &Mbuf,
-            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
-        ) -> Result<Option<crate::net::ipsec_hooks::TdbRef>, crate::net::ipsec_hooks::SpdError>
-        {
-            if let Some(k) = self.kernel() {
-                return k.ip6_output_lookup(m, seclevel);
-            }
-            Ok(None)
-        }
-        fn ip6_output_send(
-            &self,
-            tdb: &crate::net::ipsec_hooks::TdbRef,
-            m: MbufBox,
-            ro: &mut crate::net::route::Route,
-            rtableid: u32,
-            fwd: bool,
-        ) -> Result<(), Errno> {
-            if let Some(k) = self.kernel() {
-                return k.ip6_output_send(tdb, m, ro, rtableid, fwd);
-            }
-            panic!("no SPD lookup answers an SA")
-        }
-        fn tdb_unref(&self, tdb: crate::net::ipsec_hooks::TdbRef) {
-            if let Some(k) = self.kernel() {
-                return k.tdb_unref(tdb);
-            }
-            assert!(self.ours(&tdb), "the test's SA");
-            self.unrefs.fetch_add(1, Ordering::Relaxed);
-        }
-        fn forward_check(&self, m: &Mbuf, hlen: i32, af: i32) -> bool {
-            self.kernel().is_some_and(|k| k.forward_check(m, hlen, af))
-        }
-        fn local_check(&self, m: &Mbuf, hlen: i32, proto: i32, af: i32) -> bool {
-            self.kernel()
-                .is_some_and(|k| k.local_check(m, hlen, proto, af))
-        }
-        fn adjust_mtu(&self, m: &Mbuf, mtu: u32) {
-            if let Some(k) = self.kernel() {
-                k.adjust_mtu(m, mtu);
-            }
-        }
-        fn spd_check_in(
-            &self,
-            m: &Mbuf,
-            af: i32,
-            hlen: i32,
-            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
-        ) -> Result<(), crate::net::ipsec_hooks::SpdError> {
-            if let Some(k) = self.kernel() {
-                return k.spd_check_in(m, af, hlen, seclevel);
-            }
-            // The run's one inbound policy: what SPD_DENY sends is refused.
-            match pod::at::<Ip>(m.data(), 0) {
-                Some(ip) if ip.ip_v() == 4 && ip.ip_src.s_addr.to_ne_bytes() == SPD_DENY => {
-                    Err(crate::net::ipsec_hooks::SpdError::Drop)
-                }
-                _ => Ok(()),
-            }
-        }
-        fn spd_check_in_flow(
-            &self,
-            m: &Mbuf,
-            af: i32,
-            hlen: i32,
-            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
-        ) -> Result<u32, crate::net::ipsec_hooks::SpdError> {
-            if let Some(k) = self.kernel() {
-                return k.spd_check_in_flow(m, af, hlen, seclevel);
-            }
-            // SPD_DENY refused, SPD_FLOW's SA giving its flow id, no SA for the others.
-            match pod::at::<Ip>(m.data(), 0) {
-                Some(ip) if ip.ip_v() == 4 && ip.ip_src.s_addr.to_ne_bytes() == SPD_DENY => {
-                    Err(crate::net::ipsec_hooks::SpdError::Drop)
-                }
-                Some(ip) if ip.ip_v() == 4 && ip.ip_src.s_addr.to_ne_bytes() == SPD_FLOW => {
-                    Ok(SPD_FLOW_ID)
-                }
-                _ => Ok(0),
-            }
-        }
-        fn udpencap_input(
-            &self,
-            mp: &mut Option<MbufBox>,
-            skip: i32,
-            protoff: i32,
-            af: i32,
-            ns: Option<&mut crate::net::if_var::Netstack>,
-        ) -> i32 {
-            if let Some(k) = self.kernel() {
-                return k.udpencap_input(mp, skip, protoff, af, ns);
-            }
-            if let Some(m) = mp.take() {
-                let n = (m.m_pkthdr().len.get() as usize).min(26);
-                let mut head = std::vec![0u8; n];
-                crate::net::mbuf::m_copydata(&m, 0, &mut head);
-                if let Ok(mut r) = self.udpencap_in.lock() {
-                    r.push((skip, protoff, af, head));
-                }
-            }
-            sysdefs::netinet::in_::IPPROTO_DONE
-        }
-        fn udpencap_ctlinput(&self, rdomain: u32, icmp: &[u8]) {
-            if let Some(k) = self.kernel() {
-                k.udpencap_ctlinput(rdomain, icmp);
-                return;
-            }
-            self.udpencap_ctl.fetch_add(1, Ordering::Relaxed);
-        }
-        fn tcp_signature_tdb(
-            &self,
-            rdomain: u32,
-            src: &[u8; SOCKADDR_UNION_LEN],
-            dst: &[u8; SOCKADDR_UNION_LEN],
-        ) -> Option<crate::net::ipsec_hooks::TdbRef> {
-            if let Some(k) = self.kernel() {
-                return k.tcp_signature_tdb(rdomain, src, dst);
-            }
-            let net = [10, 9, SIG_NET];
-            let inet = |u: &[u8; SOCKADDR_UNION_LEN]| {
-                u[0] == 16 && u[1] == AF_INET && u[4..7] == net && u[8..] == [0; 20]
+    /// The SA `spi` for the segments from `src` to `dst`, signed with `key`, on the tables.
+    pub(crate) fn sig_sa(spi: u32, [src, dst]: [SockaddrUnion; 2], key: &[u8]) -> PoolArc<Tdb> {
+        testout::writing(|w| {
+            let tdb = testipsec::sa(w, spi, src, dst, IPPROTO_TCP);
+            let ii = IpsecInit {
+                ii_authkey: key,
+                ..IpsecInit::default()
             };
-            // And over IPv6, 2001:db8:SIG_NET::/64: a sockaddr_in6, the address at 8.
-            let net6 = a6(SIG_NET, 0).s6_addr;
-            let inet6 = |u: &[u8; SOCKADDR_UNION_LEN]| {
-                u[0] == 28
-                    && u[1] == sysdefs::net::socket::AF_INET6
-                    && u[2..8] == [0; 6]
-                    && u[8..16] == net6[..8]
-                    && u[24..] == [0; 4]
-            };
-            ((inet(src) && inet(dst)) || (inet6(src) && inet6(dst))).then(|| {
-                crate::net::ipsec_hooks::TdbRef::new(self.key.get().expect("registered"), &SIG_SA)
-            })
-        }
-        fn tdb_amxkey(&self, tdb: &crate::net::ipsec_hooks::TdbRef, f: &mut dyn FnMut(&[u8])) {
-            if let Some(k) = self.kernel() {
-                return k.tdb_amxkey(tdb, f);
-            }
-            assert!(self.ours(tdb), "the test's SA");
-            f(SIG_KEY);
-        }
+            assert_eq!(tdb_init(w, &tdb, XF_TCPSIGNATURE, &ii), Ok(()));
+            puttdb(w, &tdb);
+            tdb
+        })
+    }
+
+    /// The SAs between `us` and `peer` under [`SIG_KEY`], as bgpd(8) makes them. `memory` is
+    /// the fixture's lock ([`setup`]).
+    pub(crate) fn sig_sas(
+        memory: &MutexGuard<'static, ()>,
+        us: SockaddrUnion,
+        peer: SockaddrUnion,
+    ) -> SigSas {
+        let _turn = testipsec::setup_held(memory);
+        let sas = [
+            sig_sa(0x1001, [us, peer], SIG_KEY),
+            sig_sa(0x1002, [peer, us], SIG_KEY),
+        ];
+        SigSas { sas, _turn }
+    }
+
+    /// 10.9.`net`.`host` as the SA's end.
+    pub(crate) fn end4(net: u8, host: u8) -> SockaddrUnion {
+        testipsec::su(u32::from_be_bytes([10, 9, net, host]))
+    }
+
+    /// [`a6`]`(net, host)` as the SA's end.
+    pub(crate) fn end6(net: u8, host: u8) -> SockaddrUnion {
+        sig_sin6(a6(net, host))
     }
 }
 /* </CODE> */
@@ -2900,6 +2742,31 @@ mod tests {
         msg.extend_from_slice(&80u16.to_be_bytes());
         msg.extend_from_slice(&seq.to_be_bytes());
         msg
+    }
+
+    /// A quote holds the returned header whole, by the length it says (five words at least), and
+    /// 8 bytes after it, or it is none.
+    #[test]
+    fn a_quote_whose_header_length_lies_is_refused() {
+        for (vhl, len, holds) in [
+            (0x45, 36, true),
+            (0x45, 35, false),
+            (0x46, 40, true),
+            (0x46, 39, false),
+            (0x4f, 76, true),
+            (0x4f, 75, false),
+            (0x4f, 28, false),
+            (0x44, 64, false),
+            (0x40, 64, false),
+            (0x45, ICMP_MINLEN, false),
+            (0x45, 0, false),
+        ] {
+            let mut msg = std::vec![0u8; len];
+            if let Some(b) = msg.get_mut(ICMP_MINLEN) {
+                *b = vhl;
+            }
+            assert_eq!(tcp_quote(&msg).is_some(), holds, "{vhl:#x} {len}");
+        }
     }
 
     /// `tcp_ctlinput(cmd, sin(peer), 0, msg)` under the shared net lock (`icmp_input`'s).

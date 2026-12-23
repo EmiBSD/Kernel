@@ -65,7 +65,7 @@
 //! class whose fit time is still to come is passed over.
 //!
 //! pf fills the tree of an interface in, then hands it to the interface's first send queue
-//! ([`HfscIf`], `kernel::net::ifq::ifq_attach_disc`). A leaf keeps its packets in a list of
+//! ([`HfscIf`], `kernel::net::ifq::ifq_attach`). A leaf keeps its packets in a list of
 //! its own or, when it asks for `flows` and has no real-time curve, in a flow queue
 //! (`kernel::net::fq_codel`). A class that may not send yet is retried every tick: a timeout
 //! starts the send queue while it holds packets ([`hfsc_deferred`]).
@@ -91,7 +91,7 @@
 //!   their upper limits waits with them for the first fit time, for its parent is not told that it
 //!   fits already (527).
 //! - [`HfscIf::addqueue`] answers `EINVAL` for a flow queue on no interface (482), and the image of
-//!   the statistics has no uninitialised padding (481); `bsd`'s copy the same.
+//!   the statistics has no uninitialised padding (481).
 //! - `hfsc_class_create`'s error path leaves the class counted in the C; nothing reaches it
 //!   there (the table grows before it is full) and it does not exist here.
 //!
@@ -1674,10 +1674,11 @@ mod tests {
     use sysdefs::net::pfvar::PFQS_DEFAULT;
 
     use super::*;
+    use crate::net::fq_codel::tests::fqcodel;
     use crate::net::if_::{test_ifnet, test_packet};
     use crate::net::ifq::{
-        ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_len,
-        ifq_purge, ifq_stats,
+        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_len, ifq_purge,
+        ifq_stats,
     };
     use crate::net::mbuf::ml_purge;
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
@@ -2501,7 +2502,7 @@ mod tests {
     fn attached(queues: &[PfQueuespecWire]) -> &'static Ifnet {
         let mut t = Tree::new(queues);
         let hif = t.hif.take().expect("a tree");
-        ifq_attach_disc(t.ifp.if_snd(), Discipline::Hfsc(hif));
+        ifq_attach(t.ifp.if_snd(), Discipline::Hfsc(hif));
         t.ifp
     }
 
@@ -2564,13 +2565,61 @@ mod tests {
             assert_eq!(ifq_enqueue(ifq, packet(q)), Ok(()));
         }
         let hif = t.hif.take().expect("a tree");
-        ifq_attach_disc(ifq, Discipline::Hfsc(hif));
+        ifq_attach(ifq, Discipline::Hfsc(hif));
         assert_eq!(ifq_len(ifq), 4);
         let st = |qid| hfsc_pf_qstats(Some(t.ifp), qid, 272).expect("a class");
         assert_eq!((st(2).qlength, st(3).qlength), (2, 2));
         detach(t.ifp);
         assert_eq!(ifq_len(ifq), 4);
         assert_eq!(ifq_purge(ifq), 4);
+    }
+
+    /// What the new discipline refuses is freed and counted, by the queue and by the class.
+    #[test]
+    fn a_change_of_discipline_drops_what_the_new_one_refuses() {
+        let _g = setup();
+        let mbufs = crate::net::mbuf::MBUFPL.nout();
+        let mut t = Tree::new(&two_leaves());
+        let ifq = t.ifp.if_snd();
+        for _ in 0..60 {
+            assert_eq!(ifq_enqueue(ifq, packet(2)), Ok(()));
+        }
+        assert_eq!((ifq_len(ifq), ifq_stats(ifq).2), (60, 0));
+        let hif = t.hif.take().expect("a tree");
+        ifq_attach(ifq, Discipline::Hfsc(hif));
+        assert_eq!((ifq_len(ifq), ifq_stats(ifq).2), (50, 10));
+        let st = hfsc_pf_qstats(Some(t.ifp), 2, 272).expect("a class");
+        assert_eq!((st.qlength, st.drop_cnt), (50, cnt(10, 1000)));
+        assert_eq!(crate::net::mbuf::MBUFPL.nout(), mbufs + 50);
+        detach(t.ifp);
+        assert_eq!(ifq_purge(ifq), 50);
+        assert_eq!(crate::net::mbuf::MBUFPL.nout(), mbufs);
+    }
+
+    /// From hfsc to fq_codel at once, as pf goes from one ruleset's queues to another's.
+    #[test]
+    fn a_queue_goes_from_hfsc_to_fq_codel_with_its_packets() {
+        let _g = setup();
+        let ifp = attached(&two_leaves());
+        let ifq = ifp.if_snd();
+        for q in [2, 3, 2, 3, 2] {
+            assert_eq!(ifq_enqueue(ifq, packet(q)), Ok(()));
+        }
+        let items = items();
+        kernel_lock();
+        ifq_attach(ifq, Discipline::FqCodel(fqcodel(4, 300, 0)));
+        kernel_unlock();
+        // The tree is gone, its timeout with it: two leaves, their parent and the hidden root.
+        assert_eq!(self::items().0, items.0 - 4);
+        assert!(timeout::wheel_is_empty());
+        assert_eq!(hfsc_pf_qstats(Some(ifp), 2, 272).err(), Some(Errno::EBADF));
+        assert_eq!((ifq_len(ifq), ifq_stats(ifq).2), (5, 0));
+        let mut sent: Vec<u32> = core::iter::from_fn(|| ifq_dequeue(ifq))
+            .map(|m| qid(&m))
+            .collect();
+        sent.sort_unstable();
+        assert_eq!(sent, [2, 2, 2, 3, 3]);
+        ifq_attach_priq(ifq);
     }
 
     #[test]

@@ -1925,7 +1925,7 @@ fn rtrequest_add(
     }
     if_rtrequest(ifp, req, &rt, net);
 
-    if_group_routechange(dst.bytes(), mask.map(|m| m.bytes()));
+    if_group_routechange(dst.bytes(), mask.map(|m| m.bytes()), net);
 
     if let Some(r) = ret_nrt {
         *r = Some(rt);
@@ -2779,7 +2779,7 @@ pub fn rt_if_track(ifp: &'static Ifnet, net: &NetHeld<'_>) -> Result<(), Errno> 
             loop {
                 let mut rt = None;
                 error = rtable_walk(rtableid, i, Some(&mut rt), |r, id| {
-                    rt_if_linkstate_change(r, ifp, id)
+                    rt_if_linkstate_change(r, ifp, id, net)
                 });
                 if let Some(r) = &rt
                     && error == Err(Errno::EEXIST)
@@ -2811,7 +2811,12 @@ pub fn rt_if_track(ifp: &'static Ifnet, net: &NetHeld<'_>) -> Result<(), Errno> 
 /// `rt_if_linkstate_change(rt, ifp, id)`: route `rt` of `ifp` up when the link is up and the
 /// interface up, down otherwise (its priority moved by `RTP_DOWN`); `EEXIST` for a cloned or
 /// dynamic route to delete on a down interface; the egress group and the generation updated.
-pub fn rt_if_linkstate_change(rt: &Rtentry, ifp: &Ifnet, id: u32) -> Result<(), Errno> {
+pub fn rt_if_linkstate_change(
+    rt: &Rtentry,
+    ifp: &Ifnet,
+    id: u32,
+    net: &NetHeld<'_>,
+) -> Result<(), Errno> {
     if rt.rt_ifidx.get() != ifp.if_index.get() {
         return Ok(());
     }
@@ -2861,7 +2866,7 @@ pub fn rt_if_linkstate_change(rt: &Rtentry, ifp: &Ifnet, id: u32) -> Result<(), 
     };
     let mut sa_mask = SaCopy::zeroed();
     let mask = rt_plen2mask(rt, &mut sa_mask);
-    if_group_routechange(rt.dest(), mask.map(|m| m.bytes()));
+    if_group_routechange(rt.dest(), mask.map(|m| m.bytes()), net);
 
     RTGENERATION.fetch_add(1, Ordering::Release);
 
@@ -3209,20 +3214,11 @@ pub(crate) mod tests {
     static ICMP6_PARAMS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
     /// The internet protocols of the tests: IPv6 multipath on demand, the IPv6 cache counters
-    /// counted, the fragment ids a counter, the net lock's proof lent from
-    /// a test's detached holding (`hal::sync::netlock::lock`).
-    struct TestInet {
-        ids: AtomicU32,
-    }
+    /// counted, the net lock's proof lent from a test's detached holding
+    /// (`hal::sync::netlock::lock`).
+    struct TestInet;
 
     impl if_::Inet for TestInet {
-        fn ip6_randomid(&self) -> u32 {
-            // idgen32 never answers 0.
-            self.ids
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-                .max(1)
-        }
         fn with_net_held(&self, f: &mut dyn FnMut(&NetHeld<'_>)) {
             if !hal::sync::netlock::held_detached() {
                 panic!("the tests' with_net_held: no detached net lock");
@@ -3231,9 +3227,7 @@ pub(crate) mod tests {
         }
     }
 
-    static TEST_INET: TestInet = TestInet {
-        ids: AtomicU32::new(0x4000_0000),
-    };
+    static TEST_INET: TestInet = TestInet;
 
     /// The types of the routing messages the routing socket's tap saw.
     fn messages() -> Vec<u8> {

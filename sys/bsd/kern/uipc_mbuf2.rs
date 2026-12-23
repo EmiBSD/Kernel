@@ -94,7 +94,6 @@
 
 use kernel::net::mbuf2 as k;
 
-use crate::sys::errno::Errno;
 use crate::sys::mbuf::{MTag, Mbuf, mut_of, park, unpark};
 
 pub use kernel::net::mbuf2::{m_tag_find, m_tag_first, m_tag_next};
@@ -132,23 +131,4 @@ pub fn m_tag_prepend(m: &Mbuf, t: &'static MTag) {
     k::m_tag_prepend(mut_of(m), unpark(t));
 }
 
-/// `m_tag_delete`: unlink and free a packet tag on `m`'s list.
-pub fn m_tag_delete(m: &Mbuf, t: &MTag) {
-    k::m_tag_delete(mut_of(m), core::ptr::from_ref(t));
-}
-
-/// `m_tag_delete_chain`: unlink and free a packet tag chain.
-pub fn m_tag_delete_chain(m: &Mbuf) {
-    k::m_tag_delete_chain(mut_of(m));
-}
-
-/// `m_tag_copy`: copy a single tag.
-pub fn m_tag_copy(t: &MTag, wait: i32) -> Option<&'static MTag> {
-    k::m_tag_copy(t, wait).map(park)
-}
-
-/// `m_tag_copy_chain`: copy two tag chains.
-pub fn m_tag_copy_chain(to: &Mbuf, from: &Mbuf, wait: i32) -> Result<(), Errno> {
-    k::m_tag_copy_chain(mut_of(to), from, wait)
-}
 /* </CODE> */

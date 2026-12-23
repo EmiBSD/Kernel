@@ -93,10 +93,6 @@
 //! Upstream: sys/net/pfkeyv2_parsemessage.c @ 3ce1f3f79392
 //! LZ: sys/net/pfkeyv2_parsemessage.rs@e8249449d905
 //!
-//! Written beside `bsd`'s running copy and not wired yet (N8.6a): nothing calls it until
-//! N8.7's flip (`docs/SCAFFOLDING.md`); a differential test in `bsd`'s
-//! `sys/bsd/net/pfkeyv2_parsemessage.rs` holds the two parsers to the same verdicts.
-//!
 //! ## Deviations
 //! - One refusal is not the C's (the user's decision 60, `docs/OPENBSD_BUGS.md` row 490): a
 //!   family-0 address, which only a `SADB_X_SATYPE_TCPSIGNATURE` message may carry, is refused
@@ -112,7 +108,7 @@
 //!   [`SADB_EXTS_ALLOWED_IN`] lets in (`:219`, `:221`; row 781).
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here: every refusal is a
 //!   [`Refusal`] naming the C's check, which [`pfkeyv2_parsemessage`] answers as the C's
-//!   `EINVAL`; printing them under `net.inet.ip.encdebug` comes with the socket side (N8.6d).
+//!   `EINVAL`.
 //! - `NPF` (pf(4)) is configured: the `SADB_X_EXT_TAG` and `SADB_X_EXT_TAP` checks. `INET6`
 //!   is configured: the `AF_INET6` checks of the address extensions.
 //! - Kept as the C (`docs/OPENBSD_BUGS.md` rows 487 and 488): the proposal's loop checks its first `sadb_comb`
@@ -928,9 +924,8 @@ impl<'m> IdentExt<'m> {
 /// Why a message was refused: one variant per check of `pfkeyv2_parsemessage`, in the C's
 /// order, each naming the line of `net/pfkeyv2_parsemessage.c` that makes it (`DPRINTF`'s
 /// message in the C); [`Refusal::FamilyZeroSaLen`] alone is not the C's. Every one is
-/// `EINVAL`. `pub` because `testmsg::check_table`,
-/// which `bsd`'s differential test shares, names it; its producer, `pfkeyv2_check`, is
-/// `pub(crate)`.
+/// `EINVAL`. `pub` because `testmsg::check_table` names it, whose module is (for its `Rng`);
+/// its producer, `pfkeyv2_check`, is `pub(crate)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// `:294` message too short (shorter than a `struct sadb_msg`).
@@ -1411,9 +1406,10 @@ fn parse_address(msg: &SadbMsg, t: u16, ext: &[u8]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Messages for the tests of `PF_KEY`'s message layer, shared with `bsd`'s differential test
-/// (which reaches them through the `doubles` feature): a seeded generator (no crate, U17) of
-/// valid messages of every type, of mutations of them and of random bytes.
+/// Messages for the tests of `PF_KEY`'s message layer: a seeded generator (no crate, U17) of
+/// valid messages of every type, of mutations of them and of random bytes. `pub`, and in
+/// `doubles`, for the generator's [`Rng`], which the exec bench reaches through
+/// `kernel::proc::exec_elf`'s `testelf`.
 #[cfg(any(test, feature = "doubles"))]
 pub mod testmsg {
     use alloc::vec::Vec;
@@ -2569,8 +2565,7 @@ pub mod testmsg {
         ]
     }
 
-    /// Where each extension of `h` lies: `(type, offset, length)` in ascending type, what the
-    /// differential test compares with `bsd`'s `headers[]`.
+    /// Where each extension of `h` lies: `(type, offset, length)` in ascending type.
     pub fn layout(h: &Headers<'_>) -> Vec<(u16, usize, usize)> {
         (0..=SADB_EXT_MAX as u16)
             .filter_map(|t| {

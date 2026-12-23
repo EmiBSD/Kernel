@@ -73,15 +73,10 @@ use crate::kern::kern_prot::groupmember;
 use crate::kern::kern_sig::{sigabort, single_thread_clear, single_thread_set};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic, uprintf};
-use crate::machine::conf::{bdev_role, cdev_role, cdevsw};
+use crate::machine::conf::{bdev_role, cdev_role};
 use crate::machine::copy::copyinstr;
 use crate::machine::cpu::{CPU_CHR2BLK, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_SSE};
 use crate::net::bpf::BIOCGSTATS;
-use crate::net::pf_ioctl::pfopen;
-use crate::net::pfvar::{
-    DIOCADDRULE, DIOCGETSTATUS, DIOCKILLSRCNODES, DIOCNATLOOK, DIOCRADDTABLES, DIOCRCLRADDRS,
-    DIOCRCLRTABLES, DIOCRCLRTSTATS, DIOCRGETTSTATS, DIOCRSETADDRS, DIOCXBEGIN, DIOCXCOMMIT,
-};
 use crate::net::route::RTF_LLINFO;
 use crate::netinet::in_::{
     IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_IPDEFTTL, IP_MINTTL, IP_MULTICAST_IF,
@@ -102,7 +97,6 @@ use crate::netinet6::in6_var::{
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
 use crate::sys::acct::APLEDGE;
-use crate::sys::conf::DevTypeOpen;
 use crate::sys::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::F_SETOWN;
@@ -156,12 +150,17 @@ use kernel::dev::audio::AudioDev;
 use kernel::dev::conf::{CharDevice, DevKind};
 use kernel::dev::diskmap::DiskmapDev;
 use kernel::net::bpf::BpfDev;
+use kernel::net::pf::pf_ioctl::PfDev;
 use kernel::tty::pty::{PtcDev, PtmDev};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
     AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
 };
 use sysdefs::dev::biovar::{BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCVOL};
+use sysdefs::net::pfvar::{
+    DIOCADDRULE, DIOCGETSTATUS, DIOCKILLSRCNODES, DIOCNATLOOK, DIOCRADDTABLES, DIOCRCLRADDRS,
+    DIOCRCLRTABLES, DIOCRCLRTSTATS, DIOCRGETTSTATS, DIOCRSETADDRS, DIOCXBEGIN, DIOCXCOMMIT,
+};
 
 /// `pledgereq[]`: the promise names and their flags, sorted by name (`pledgereq_flags`
 /// searches it by bisection).
@@ -1093,12 +1092,6 @@ pub fn pledge_sendit(p: &Proc, to: *const c_void) -> Result<(), Errno> {
     Err(pledge_fail(p, Errno::EPERM, PLEDGE_INET))
 }
 
-/// Whether the character device of vnode `vp` is the driver whose open routine is `open`
-/// (`cdevsw[major(vp->v_rdev)].d_open == open`).
-fn cdev_is(vp: &Vnode, open: DevTypeOpen) -> bool {
-    vp.vtype() == VCHR && ptr::fn_addr_eq(cdevsw(major(vp.rdev())).d_open, open)
-}
-
 /// Whether the character device of vnode `vp` is a row of the driver `D`, a native row of
 /// the kernel's switch (N8.8a): the C's `cdevsw[major(vp->v_rdev)].d_open == xxopen` made
 /// the type test `kernel::fs::spec::cdev_is`, the `VCHR` test kept beside it.
@@ -1226,7 +1219,7 @@ pub fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
                 | DIOCXCOMMIT
                 | DIOCKILLSRCNODES
         )
-        && vchr.is_some_and(|vp| cdev_is(vp, pfopen as DevTypeOpen))
+        && vchr.is_some_and(cdev_role_is::<PfDev<BsdProcGlue>>)
     {
         return Ok(());
     }
@@ -1574,7 +1567,6 @@ mod tests {
     // has "error", so a violation answers `ENOSYS` instead of sending the (host) thread a
     // `SIGABRT`.
 
-    use std::boxed::Box;
     use std::{assert, assert_eq};
 
     use super::*;
@@ -1923,24 +1915,16 @@ mod tests {
         assert_eq!(pledge_sysctl(unp, &kproc, 1), Ok(()));
     }
 
-    use crate::sys::protosw::Protosw;
-
-    /// A protocol of `domain` (`pr_protocol` = `proto`), as `pledge_sockopt` sees it.
-    fn proto_of(domain: &'static crate::sys::domain::Domain, proto: i32) -> &'static Protosw {
-        Box::leak(Box::new(Protosw {
-            pr_protocol: proto as i16,
-            ..Protosw::new(domain)
-        }))
-    }
-
     #[test]
     fn ipv6_socket_options() {
-        use crate::netinet::in_::{IPPROTO_ICMPV6, IPPROTO_UDP};
+        use crate::kern::proc_glue::BsdProcGlue as G;
+        use crate::netinet::in_::IPPROTO_ICMPV6;
         use crate::netinet6::in6::{ICMP6_FILTER, IPV6_PKTINFO, IPV6_RECVHOPOPTS};
-        use crate::netinet6::in6_proto::INET6DOMAIN;
-        let raw6 = proto_of(&INET6DOMAIN, IPPROTO_ICMPV6);
-        let udp6 = proto_of(&INET6DOMAIN, IPPROTO_UDP);
-        let tcp6 = proto_of(&INET6DOMAIN, IPPROTO_TCP);
+        use kernel::net::proto::Protocol;
+        use kernel::netinet6::in6_proto::{Icmp6Protocol, Tcp6Protocol, Udp6Protocol};
+        let raw6: &dyn Protocol<G> = &Icmp6Protocol::<G>::NEW;
+        let udp6: &dyn Protocol<G> = &Udp6Protocol::<G>::NEW;
+        let tcp6: &dyn Protocol<G> = &Tcp6Protocol::<G>::NEW;
 
         // ping6's "stdio inet dns": what it may still set or get once pledged.
         let ping6 = pledged(PLEDGE_STDIO | PLEDGE_INET | PLEDGE_DNS);
@@ -2101,6 +2085,35 @@ mod tests {
         }
         assert_eq!(
             pledge_ioctl(pledged(PLEDGE_STDIO), BIOCGSTATS, &bpf),
+            Err(Errno::ENOSYS)
+        );
+    }
+
+    /// The pf arm (N8.7: `d_open == pfopen` made the type test for `PfDev`): relayd's and
+    /// ftp-proxy's requests with "pf" on `/dev/pf`'s nodes only, a clone's among them, never
+    /// without the promise, and never a request that is not of the list.
+    #[test]
+    fn the_pf_arm_allows_dev_pf_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let proxy = pledged(PLEDGE_STDIO | PLEDGE_PF);
+        drop(proxy.set_cred(kernel::proc::cred::crget()));
+        let pf = device_file(proxy, makedev(73, 0));
+        let clone = device_file(proxy, makedev(73, 1 << crate::sys::specdev::CLONE_SHIFT));
+        let bpf = device_file(proxy, makedev(23, 0));
+        let null = device_file(proxy, crate::machine::conf::getnulldev());
+        for node in [&pf, &clone] {
+            assert_eq!(pledge_ioctl(proxy, DIOCNATLOOK, node), Ok(()));
+            assert_eq!(pledge_ioctl(proxy, DIOCXCOMMIT, node), Ok(()));
+            assert_eq!(
+                pledge_ioctl(proxy, sysdefs::net::pfvar::DIOCSTART, node),
+                Err(Errno::ENOSYS)
+            );
+        }
+        for other in [&bpf, &null] {
+            assert_eq!(pledge_ioctl(proxy, DIOCNATLOOK, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), DIOCNATLOOK, &pf),
             Err(Errno::ENOSYS)
         );
     }

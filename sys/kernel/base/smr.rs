@@ -187,9 +187,7 @@ mod tests {
     #[test]
     fn a_round_runs_the_calls_dispatched_before_it_after_the_pause() {
         // The page system's lock keeps `hal::sync::smr`'s queues from a test's reset meanwhile.
-        let _mem = testutil::MEMORY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mem = testutil::memory();
         testutil::install();
         let before = CALLS.load(Ordering::SeqCst);
         for _ in 0..3 {

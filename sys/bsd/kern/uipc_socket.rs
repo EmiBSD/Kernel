@@ -49,17 +49,15 @@
 
 /* <CODE> */
 //! Socket operations: `kern/uipc_socket.c`, the kernel's (`kernel::net::socket`) under LZ's
-//! names and signatures for `bsd`'s callers (nfs's kernel sockets, pflow's, the
-//! system calls until N6.2b, `bsd`'s host tests).
+//! names and signatures for `bsd`'s host tests, with `soinit` for the boot and `so_print` for
+//! ddb.
 //!
 //! Upstream: sys/kern/uipc_socket.c @ 3ce1f3f79392
 //!
 //! A socket `bsd` makes with [`socreate`] is held by a reference parked on it (the C's
 //! file reference of a socket a kernel subsystem owns), which [`soclose`] takes back after
 //! the kernel's `soclose`. The mbufs `bsd` keeps by address are unparked into the kernel's
-//! calls and parked again for the ones it hands back. The requests the C makes with the
-//! socket locked (`sobind`, `soconnect`, `solisten`, `soaccept`) lend the caller's C-style
-//! holding to the kernel (`solocked_legacy`).
+//! calls and parked again for the ones it hands back.
 //!
 //! ## Deviations
 //! - `socreate` and `sosetopt` act for `curproc` (the C's `socreate` uses it, `sosetopt`'s
@@ -99,7 +97,7 @@ pub fn soinit() {
 /// reference parked as [`socreate`]'s.
 #[cfg(test)]
 pub(crate) fn soalloc(
-    prp: &'static crate::sys::protosw::Protosw,
+    prp: &'static dyn kernel::net::proto::Protocol<G>,
     so_type: i32,
     wait: i32,
 ) -> Option<&'static Socket> {
@@ -143,55 +141,6 @@ pub fn soclose(so: &Socket, flags: i32) -> Result<(), Errno> {
         None => panic(format_args!("soclose: socket {so:p} not socreate'd")),
     }
     error
-}
-
-/// `sofree(so, keep_lock)` of `bsd`'s protocols (`in_pcbdetach`), which hold the socket's
-/// lock C-style: `keep_lock` must be set (the only form `bsd` calls).
-pub fn sofree(so: &Socket, keep_lock: bool) {
-    if !keep_lock {
-        panic(format_args!("sofree: bsd's caller lets the lock go"));
-    }
-    kernel::net::socket::sofree_legacy(so);
-}
-
-/// The proof of the net lock `bsd`'s caller holds on an internet socket, lent for one
-/// request (`solocked_legacy`'s `net`); `None` for the other sockets, whose lock is their
-/// `so_lock`.
-fn net_lend(so: &Socket, what: &str) -> Option<hal::sync::netlock::NetLend> {
-    so.is_inet().then(|| crate::net::if_::net_held(what))
-}
-
-/// `sobind(so, nam, p)`, the socket locked by the caller.
-pub fn sobind(so: &Socket, nam: &Mbuf, p: &Proc) -> Result<(), Errno> {
-    let lend = net_lend(so, "sobind");
-    let mut w = kernel::net::socket::solocked_legacy(so, lend.as_ref().map(|l| l.net()));
-    kernel::net::socket::sobind(so, &mut w, nam, p)
-}
-
-/// `solisten(so, backlog)`, the socket locked by the caller.
-pub fn solisten(so: &Socket, backlog: i32) -> Result<(), Errno> {
-    let lend = net_lend(so, "solisten");
-    let mut w = kernel::net::socket::solocked_legacy(so, lend.as_ref().map(|l| l.net()));
-    kernel::net::socket::solisten(so, &mut w, backlog)
-}
-
-/// `soaccept(so, nam)`, the socket locked by the caller.
-pub fn soaccept(so: &Socket, nam: &Mbuf) -> Result<(), Errno> {
-    let lend = net_lend(so, "soaccept");
-    let mut w = kernel::net::socket::solocked_legacy(so, lend.as_ref().map(|l| l.net()));
-    kernel::net::socket::soaccept(so, &mut w, mut_of(nam))
-}
-
-/// `soconnect(so, nam)`, the socket locked by the caller.
-pub fn soconnect(so: &Socket, nam: &Mbuf) -> Result<(), Errno> {
-    let lend = net_lend(so, "soconnect");
-    let mut w = kernel::net::socket::solocked_legacy(so, lend.as_ref().map(|l| l.net()));
-    kernel::net::socket::soconnect(so, &mut w, nam)
-}
-
-/// `soconnect2(so1, so2)`.
-pub fn soconnect2(so1: &Socket, so2: &Socket) -> Result<(), Errno> {
-    kernel::net::socket::soconnect2(so1, so2)
 }
 
 /// `sosend(so, addr, uio, top, control, flags)`: the data, the control and the address are

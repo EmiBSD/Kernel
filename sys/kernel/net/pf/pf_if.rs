@@ -73,8 +73,6 @@
 //! (`PoolArc::park`) by who puts it there (`pfi_dynaddr_setup`), beside the handle the rule
 //! keeps: [`pfi_dynaddr_remove`] gives the list's back.
 //!
-//! Until N8.7 `bsd`'s file runs.
-//!
 //! ## Redesign
 //! - `pfi_kif_alloc` answers a [`PfiKifNew`], a kif nobody shares: the only thing
 //!   [`pfi_kif_free`] frees and [`pfi_kif_insert`] puts on the tree. The C's
@@ -90,8 +88,8 @@
 //! - The five counts of [`pfi_kif_ref`] and [`pfi_kif_unref`] are one `match` that gives the
 //!   count and the name its log line prints.
 //! - The kif of an interface or a group is a typed slot, the C's `caddr_t` cast at each use:
-//!   a group's under `PF_LOCK` (`ifg_pf_kif_n`), an interface's a cell of the net lock
-//!   (`if_pf_kif_n`), since `pf_test` reads it for every packet before it takes `PF_LOCK`.
+//!   a group's under `PF_LOCK` (`ifg_pf_kif`), an interface's a cell of the net lock
+//!   (`if_pf_kif`), since `pf_test` reads it for every packet before it takes `PF_LOCK`.
 //!   So [`pfi_update_status`], which reads those of a group's members, takes the net lock's
 //!   proof too: its callers hold it (`DIOCCLRSTATUS`, `pf_status_read`).
 //! - `pfi_update_status` walks the group's members where they are; the C copies the list's
@@ -238,7 +236,7 @@ impl PfiBuffer {
 }
 
 /// `pfi_buffer` (PF), made by [`pfi_initialize`]; empty only while [`pfi_table_update`] has it.
-pub static PFI_BUFFER: OnceStatic<ExclGuarded<Option<PfiBuffer>>> = OnceStatic::new();
+static PFI_BUFFER: OnceStatic<ExclGuarded<Option<PfiBuffer>>> = OnceStatic::new();
 
 /// `pfi_update`: how many changes of interfaces, groups and addresses pf was told of (PF). A
 /// dynamic table filled at this count (`pfrkt_larg`, 0 in a new one) holds what it is to.
@@ -318,6 +316,33 @@ pub fn pfi_initialize() {
     }
     // The tree's reference.
     PoolArc::park(&all);
+}
+
+/// The host tests' reset, with the memory's lock held (`testutil::memory`): the kifs of an earlier
+/// test's interfaces and groups off the tree, forgotten and never given back, and `all`, made here
+/// for the process, a kif of no group. What still names such a kif keeps it.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfi_test_reset() {
+    pfi_initialize();
+    let mut pf = pf_lock();
+    let w = &mut pf;
+    let all = PFI_ALL.get();
+    loop {
+        let earlier = PFI_IFS
+            .iter(&**w)
+            .find(|k| !all.is_some_and(|a| core::ptr::eq(&raw const **a, *k)))
+            .map(held);
+        let Some(kif) = earlier else {
+            break;
+        };
+        PFI_IFS.remove(&mut **w, &kif);
+        core::mem::forget(kif);
+    }
+    if let Some(all) = all {
+        core::mem::forget(all.pfik_group.get_mut(&mut **w).take());
+        core::mem::forget(all.pfik_ah_cookie.get_mut(&mut **w).take());
+        *all.pfik_ifp.get_mut(&mut **w) = None;
+    }
 }
 
 /// A handle of its own to a kif the tree lends: every kif is an item of `PFI_KIF_PL`, which
@@ -451,7 +476,7 @@ pub fn pfi_kif_match(w: &PfWrite, rule_kif: Option<&PfiKif>, packet_kif: &PfiKif
 /// `ifp->if_pf_kif = kif`: what it had. The caller holds the net lock exclusively, with no
 /// reader of its cells out.
 fn set_if_kif(net: &NetHeld<'_>, ifp: &Ifnet, kif: Option<PfiKifRef>) -> Option<PfiKifRef> {
-    core::mem::replace(ifp.rt().if_pf_kif_n.get_mut(&mut net.writer()), kif)
+    core::mem::replace(ifp.rt().if_pf_kif.get_mut(&mut net.writer()), kif)
 }
 
 /// `*slot = kif`: a slot of `PF_LOCK`, what it had let go.
@@ -523,7 +548,7 @@ pub fn pfi_attach_ifgroup(ifg: &IfgRef) {
         kpanic(format_args!("pfi_attach_ifgroup: pfi_kif_get failed"));
     };
     *kif.pfik_group.get_mut(&mut **w) = Some(ifg.clone());
-    set_kif(w, &ifg.ifg_pf_kif_n, &kif);
+    set_kif(w, &ifg.ifg_pf_kif, &kif);
 }
 
 /// `pfi_detach_ifgroup`: the group `ifg`, whose last member left it, goes, and its kif unless
@@ -531,7 +556,7 @@ pub fn pfi_attach_ifgroup(ifg: &IfgRef) {
 pub fn pfi_detach_ifgroup(ifg: &IfgGroup) {
     let mut pf = pf_lock();
     let w = &mut pf;
-    let Some(kif) = ifg.ifg_pf_kif_n.take(&mut **w) else {
+    let Some(kif) = ifg.ifg_pf_kif.take(&mut **w) else {
         return;
     };
     pfi_changed(w);
@@ -541,7 +566,7 @@ pub fn pfi_detach_ifgroup(ifg: &IfgGroup) {
 
 /// `pfi_group_change`: the members of the group `group` changed: the dynamic addresses on it
 /// are filled again.
-pub fn pfi_group_change(w: &mut PfWrite, net: &NetHeld<'_>, group: &[u8]) {
+fn pfi_group_change(w: &mut PfWrite, net: &NetHeld<'_>, group: &[u8]) {
     pfi_changed(w);
     let Some(kif) = pfi_kif_get(w, group) else {
         kpanic(format_args!("pfi_group_change: pfi_kif_get failed"));
@@ -670,13 +695,13 @@ fn pfi_dynaddr_tblname(name: &[u8], iflags: u8, net: i32) -> [u8; PF_TABLE_NAME_
 
 /// `pfi_kif_update`: the dynamic addresses on `kif`, and on every group its interface is in,
 /// brought up to date.
-pub fn pfi_kif_update(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
+fn pfi_kif_update(w: &mut PfWrite, net: &NetHeld<'_>, kif: &PfiKif) {
     pfi_update_dynaddrs(w, net, kif);
 
     // A copy of the list's handle: the interface's own cell is not held meanwhile.
     let groups = (*kif.pfik_ifp.get(&**w)).map(|ifp| ifp.groups().snapshot());
     for g in groups.iter().flat_map(IfgSet::iter) {
-        if let Some(gkif) = g.ifg_pf_kif_n.get(&**w).map(held) {
+        if let Some(gkif) = g.ifg_pf_kif.get(&**w).map(held) {
             pfi_update_dynaddrs(w, net, &gkif);
         }
     }
@@ -757,7 +782,7 @@ pub fn pfi_table_update(
 /// `PFI_AFLAG_BROADCAST` the broadcast one and with `PFI_AFLAG_PEER` the other end's of a point
 /// to point link; with `PFI_AFLAG_NETWORK` a whole address is its network, and link-local ones
 /// are left out; with `PFI_AFLAG_NOALIAS` the first of each family alone.
-pub fn pfi_instance_add(net: &NetHeld<'_>, buf: &mut PfiBuffer, ifp: &Ifnet, bits: u8, flags: u8) {
+fn pfi_instance_add(net: &NetHeld<'_>, buf: &mut PfiBuffer, ifp: &Ifnet, bits: u8, flags: u8) {
     let on = |flag: u8| flags & flag != 0;
     let is = |flag: i32| ifp.if_flags.get() & flag != 0;
     if on(PFI_AFLAG_PEER) && !is(IFF_POINTOPOINT) || on(PFI_AFLAG_BROADCAST) && !is(IFF_BROADCAST) {
@@ -812,7 +837,7 @@ pub fn pfi_instance_add(net: &NetHeld<'_>, buf: &mut PfiBuffer, ifp: &Ifnet, bit
 /// `pfi_address_add`: the prefix `addr/net` of the family `af` added to `buf`, its host bits
 /// and the scope an IPv6 address has embedded cleared; left out, logged, when `buf` cannot
 /// grow.
-pub fn pfi_address_add(buf: &mut PfiBuffer, mut addr: PfAddr, af: u8, net: u8) {
+fn pfi_address_add(buf: &mut PfiBuffer, mut addr: PfAddr, af: u8, net: u8) {
     if buf.cnt >= buf.addrs.len() && !buf.grow() {
         return;
     }
@@ -974,7 +999,7 @@ pub fn pfi_get_ifaces(w: &PfWrite, name: &[u8], buf: &mut [PfiKifWire]) -> usize
 
 /// `pfi_skip_if`: whether the interface or group name `filter` leaves `p` out: it is not its
 /// name, nor a group its interface is in. An empty filter leaves nothing out.
-pub fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
+fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
     let filter = cstr(filter);
     let Some(last) = filter.last() else {
         return false;
@@ -1071,7 +1096,7 @@ pub fn pfi_xcommit(w: &PfWrite) {
         let mut flags = p.run.get(&**w).pfik_flags_new.get();
         if let Some(ifp) = p.pfik_ifp.get(&**w) {
             for g in ifp.groups().iter() {
-                let gkif = g.ifg_pf_kif_n.get(&**w);
+                let gkif = g.ifg_pf_kif.get(&**w);
                 kassert!(gkif.is_some());
                 flags |= gkif.map_or(0, |k| k.run.get(&**w).pfik_flags_new.get());
             }
@@ -1081,7 +1106,7 @@ pub fn pfi_xcommit(w: &PfWrite) {
 }
 
 /// `pfi_unmask`: the length of the prefix the mask `addr` keeps, its leading ones.
-pub fn pfi_unmask(addr: &PfAddr) -> i32 {
+fn pfi_unmask(addr: &PfAddr) -> i32 {
     let ones = u128::from_be_bytes(addr.addr8).leading_ones();
     ones.cast_signed()
 }
@@ -1103,7 +1128,6 @@ mod tests {
     use std::sync::MutexGuard;
     use std::vec::Vec;
 
-    use hal::ds::link::PtrWord;
     use hal::mem::malloc::MArc;
     use hal::sync::netlock;
     use hal::sync::slot::ReadMostly;
@@ -1178,8 +1202,7 @@ mod tests {
         let group = IfgGroup {
             ifg_group: n,
             ifg_refcnt: AtomicU32::new(1),
-            ifg_pf_kif: PtrWord::new(),
-            ifg_pf_kif_n: ArcSlot::new(),
+            ifg_pf_kif: ArcSlot::new(),
             ifg_carp_demoted: AtomicCell::new(),
             ifg_members: ReadMostly::new(IfgMembers(MArc::new(M_IFGROUP, M_NOWAIT, array))),
         };
@@ -1195,7 +1218,7 @@ mod tests {
         }
         let k = get(w, name);
         *k.pfik_group.get_mut(&mut **w) = Some(group.clone());
-        assert!(group.ifg_pf_kif_n.set_if_none(&**w, k.clone()).is_ok());
+        assert!(group.ifg_pf_kif.set_if_none(&**w, k.clone()).is_ok());
         (group, k)
     }
 
@@ -1206,7 +1229,7 @@ mod tests {
             drop(ifp.if_groups.replace(IfgSet::new()));
         }
         if let Some(group) = k.pfik_group.get_mut(&mut **w).take() {
-            drop(group.ifg_pf_kif_n.take(&mut **w));
+            drop(group.ifg_pf_kif.take(&mut **w));
         }
         pfi_kif_unref(w, k, PFI_KIF_REF_NONE);
     }
@@ -1864,7 +1887,7 @@ mod tests {
     /// `ifp` in the group `name`, pf told as `if_addgroup` tells it (the tests' pf legs do
     /// nothing).
     fn join(net: &NetHeld<'_>, ifp: &'static Ifnet, name: &[u8]) -> IfgRef {
-        if_addgroup(ifp, name).unwrap();
+        if_addgroup(ifp, name, net).unwrap();
         let ifg = ifp.groups().refs().last().unwrap().clone();
         if ifg.refcnt() == 1 {
             pfi_attach_ifgroup(&ifg);
@@ -1875,7 +1898,7 @@ mod tests {
 
     /// `ifp` out of the group `ifg`, as [`join`].
     fn leave(net: &NetHeld<'_>, ifp: &Ifnet, ifg: &IfgRef) {
-        if_delgroup(ifp, &ifg.ifg_group).unwrap();
+        if_delgroup(ifp, &ifg.ifg_group, net).unwrap();
         pfi_group_delmember(net, &ifg.ifg_group);
         if ifg.refcnt() == 0 {
             pfi_detach_ifgroup(ifg);
@@ -2010,7 +2033,7 @@ mod tests {
         {
             let mut w = pf_lock();
             let w = &mut w;
-            assert!(core::ptr::eq(ifg.ifg_pf_kif_n.get(&**w).unwrap(), &*kg));
+            assert!(core::ptr::eq(ifg.ifg_pf_kif.get(&**w).unwrap(), &*kg));
             let of = kg.pfik_group.get(&**w).as_ref();
             assert!(core::ptr::eq(&**of.unwrap(), &*ifg));
             assert_eq!(pfi_set_flags(w, b"tgrp", PFI_IFLAG_SKIP), Ok(()));
@@ -2033,7 +2056,7 @@ mod tests {
         {
             let mut w = pf_lock();
             let w = &mut w;
-            assert!(ifg.ifg_pf_kif_n.get(&**w).is_none());
+            assert!(ifg.ifg_pf_kif.get(&**w).is_none());
             assert!(kg.pfik_group.get(&**w).is_none());
             assert_eq!(MArc::count(&ifg), 1, "this test's");
             assert_eq!(pfi_clear_flags(w, b"tgrp", PFI_IFLAG_SKIP), Ok(()));

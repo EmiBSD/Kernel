@@ -100,9 +100,6 @@
 //! Upstream: sys/netinet/ip_ipip.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ip_ipip.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `bsd`'s copy serves the image's `inetsw[]`,
-//! its IPsec output and its `xformsw`.
-//!
 //! ## Deviations
 //! - A packet whose outer mbuf is a shared cluster that cannot be copied is dropped and
 //!   counted in `ipips_hdrops` when the inner header's type of service must change: the C
@@ -170,7 +167,7 @@ use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{
     M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
 };
-use crate::net::pf_hooks::pf_pkt_addr_changed;
+use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::route::rtalloc;
 use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
 use crate::netinet::ip_ecn::{
@@ -378,7 +375,7 @@ fn decapsulate(
     );
 
     // NBPFILTER > 0 && NGIF > 0: bpf_mtap_af on a gif(4) interface; not configured.
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     Some(m)
 }
@@ -1271,7 +1268,7 @@ mod tests {
     #[test]
     fn the_output_puts_an_outer_header_of_the_sa_s_family_in_front() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let mut reserved = v4(0x28, [192, 168, 9, 9], IPPROTO_UDP, &[5; 9]);
         // Every bit of ip_off: the reserved one alone is copied out.
         reserved[6..8].copy_from_slice(&[0xff, 0xff]);
@@ -1303,7 +1300,7 @@ mod tests {
     #[test]
     fn an_ip_in_ip_sa_counts_the_bytes_it_carries() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let inner = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 80]);
         for oaf in [V4, V6] {
             let (src, dst) = ends(oaf);
@@ -1334,7 +1331,7 @@ mod tests {
     #[test]
     fn each_refusal_of_the_output_is_counted_and_frees_the_packet() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let (any, any6) = (su(0), su6("::"));
         let ((s4, d4), (s6, d6)) = (ends(V4), ends(V6));
         let mut other = SockaddrUnion::new();
@@ -1411,7 +1408,7 @@ mod tests {
     #[test]
     fn an_ipv6_tunnel_takes_the_scope_off_the_inner_addresses() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         // (source, destination, both as they leave)
         let cases = [
             ("fe80:3::1", "fe80:3::2", "fe80::1", "fe80::2"),
@@ -1465,7 +1462,7 @@ mod tests {
     #[test]
     fn random_packets_leave_behind_the_model_s_header() {
         let _g = setup();
-        let _t = testipsec::setup();
+        let _t = testipsec::setup_held(&_g);
         let mut x = 0x6c2c_u64;
         let mut rnd = |n: usize| {
             x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405);

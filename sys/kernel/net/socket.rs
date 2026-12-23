@@ -179,13 +179,11 @@
 //!   `[s]` members are atomics written under it (`so_state`, `so_options`, `so_linger`,
 //!   `so_timeo`, `so_qlimit`; read where the C reads them unlocked or with `READ_ONCE`),
 //!   the protocol control block a read-mostly slot (`so_pcb`, read without the lock by the
-//!   UNIX domain's collector as the C reads it) beside the word `bsd`'s protocols keep
+//!   UNIX domain's collector as the C reads it) beside the internet pcb's address as a word
 //!   (`legacy_pcb`), and the splice state a set-once box. No `Guarded` cell is keyed to two
 //!   locks (D-N6.2-U1, shape B).
-//! - N6.6a0 (D-1): the socket lock's form is per protocol ([`Protocol::legacy`], recorded
-//!   at `soalloc` for the socket's life). A `bsd` protocol's socket is held by detached
-//!   holdings of `so_lock` (an internet one by the net lock alone for `solock`), as before. A
-//!   kernel protocol's socket is held by a witness of `so_lock`, an internet one's under
+//! - N6.6a0 (D-1): every socket is held by a witness of `so_lock` (since N8.7: the detached
+//!   holdings that `bsd`'s protocols needed went with the last of them), an internet one's under
 //!   either holding of the net lock: [`solock`] takes `so_lock` after the exclusive net lock
 //!   where the C takes the net lock alone (`solock`, uipc_socket2.c:324-336), so the `[s]`
 //!   cells of the socket, the pcb, the tcpcb and the SYN cache entries key to one lock and
@@ -196,13 +194,12 @@
 //!   nothing takes them the other way. `sosleep_nsec`'s exclusive case lets `so_lock` go
 //!   around the sleep as the shared case does (a sleeper keeping it would block its own
 //!   waker). `bsd`'s C-style callers lend their proof of the net lock ([`solocked_legacy`]):
-//!   a kernel protocol's socket gets their detached holding attached for the request
+//!   the socket gets their detached holding attached for the request
 //!   (`hal::sync::rwlock::DetachableRwlock::attach`) or `so_lock` taken for it, and the lent net
-//!   lock is never let go (a wait or an unlock under it is `panic(9)`; none of `bsd`'s six
-//!   callers waits). Cost against the C: one uncontended `so_lock` pair per exclusive-lock
-//!   request of a kernel internet socket (`setsockopt`, `getsockopt`, `soclose`'s steps),
-//!   nothing per packet. No internet protocol is the kernel's before N6.6a5 (TCP), so no
-//!   socket changes its lock at N6.6a0.
+//!   lock is never let go (a wait or an unlock under it is `panic(9)`; none of those callers
+//!   waits). Cost against the C: one uncontended `so_lock` pair per exclusive-lock
+//!   request of an internet socket (`setsockopt`, `getsockopt`, `soclose`'s steps),
+//!   nothing per packet.
 //! - The connection queues (`so_q0`, `so_q`, `so_head`, `so_onq`, the lengths) are under one
 //!   leaf mutex per socket, `cq` (D-N6.2-1): the listener's `q0`/`q` (pinned lists of the
 //!   children, keyed to the listener's `cq`), the child's `head` (counted: the C's raw
@@ -385,10 +382,6 @@ pub struct Socket<G: ProcGlue> {
     proto: &'static dyn Protocol<G>,
     /// \[I\] `so_proto->pr_domain->dom_family`, read by every lock.
     family: i32,
-    /// \[I\] The protocol is `bsd`'s: `so_lock` is held by detached holdings
-    /// ([`Protocol::legacy`]); a kernel protocol's socket is held by a witness of it, an
-    /// internet one's under either holding of the net lock (D-1).
-    legacy_lock: bool,
     /// \[I\] `so_type`: generic type, see `socket.h`.
     so_type: i32,
     /// \[I\] `so_euid`: who opened the socket.
@@ -436,8 +429,8 @@ pub struct Socket<G: ProcGlue> {
     /// \[s\] `so_pcb` of the kernel's protocols: their control block, counted and erased
     /// (the C's `void *`; the UNIX domain's `Unpcb`).
     pcb: ReadMostly<Option<AnyArc>>,
-    /// \[s\] `so_pcb` of `bsd`'s protocols: the address of their control block (`inp`,
-    /// `rop`, `kp`), which they set and read themselves.
+    /// \[s\] `so_pcb` of an internet protocol as a word: the address of its `inp`
+    /// ([`Socket::legacy_pcb`]).
     legacy_pcb: AtomicUsize,
     /// Whether `sofree` has decommissioned the socket (adopted the existence reference).
     freed: AtomicBool,
@@ -499,7 +492,6 @@ impl<G: ProcGlue> Socket<G> {
             home: PoolHome::new(),
             proto: prp,
             family: prp.domain().family(),
-            legacy_lock: prp.legacy(),
             so_type: init.so_type,
             euid: init.euid,
             ruid: init.ruid,
@@ -612,20 +604,14 @@ impl<G: ProcGlue> Socket<G> {
         self.state.fetch_and(!bits, Ordering::Relaxed);
     }
 
-    /// `so->so_state |= bits` by `bsd`'s internet protocols, which hold the socket's lock by
-    /// their own conventions (`udp_connect`, `tcp_usrreq`'s connect and disconnect).
+    /// `so->so_state |= bits` by `bsd`'s pcb tests, which hold the socket's lock by the C's
+    /// conventions.
     pub fn set_state_legacy(&self, bits: u32) {
         self.state.fetch_or(bits, Ordering::Relaxed);
     }
 
-    /// `so->so_state &= ~bits` by `bsd`'s internet protocols.
-    pub fn clear_state_legacy(&self, bits: u32) {
-        self.state.fetch_and(!bits, Ordering::Relaxed);
-    }
-
-    /// `so_lock`, for `bsd`'s C-style holdings of it (`solock`/`sounlock` of the domains
-    /// still in `bsd`, `in_pcbsolock`, `sonewconn`'s returned socket): detached holdings
-    /// only, which open no cell.
+    /// `so_lock`: for the C-style holdings of `bsd`'s `solock` and `sounlock` (detached ones,
+    /// which open no cell), and to ask who holds it.
     #[inline]
     pub fn so_lock_legacy(&self) -> &hal::sync::rwlock::DetachableRwlock {
         &self.so_lock
@@ -698,8 +684,9 @@ impl<G: ProcGlue> Socket<G> {
     }
 
     /// `TAILQ_FIRST(&so->so_q)`: the first complete connection still on the listener's
-    /// queue, counted (`bsd`'s protocol tests look at it before an `accept`).
-    pub fn queued_first(&self) -> Option<SocketRef<G>> {
+    /// queue, counted: the protocols' tests look at it before an `accept`.
+    #[cfg(any(test, feature = "doubles"))]
+    pub(crate) fn queued_first(&self) -> Option<SocketRef<G>> {
         let g = self.cq.lock();
         self.q.first(&g).map(soref)
     }
@@ -803,22 +790,19 @@ impl<G: ProcGlue> Socket<G> {
     /// `so->so_pcb = inp` of a kernel internet protocol's socket (`in_pcballoc`; `None`,
     /// `in_pcbdetach`'s NULL), its caller holding the socket's lock (the protocol's attach and
     /// detach): the pcb counted in the slot the kernel's protocols read ([`Socket::pcb`]),
-    /// beside the address `bsd`'s word keeps for both. A `bsd` protocol's socket keeps the
-    /// address alone: `pcb` comes back untouched, for its caller to drop.
+    /// beside its address as a word ([`Socket::legacy_pcb`]).
     pub(crate) fn set_inet_pcb(&self, pcb: Option<AnyArc>) -> Option<AnyArc> {
-        if self.legacy_lock {
-            return pcb;
-        }
         self.pcb.replace(pcb)
     }
 
-    /// `so->so_pcb` of a `bsd` protocol (its control block's address, 0 for none).
+    /// `so->so_pcb` of an internet protocol as a word (its control block's address, 0 for
+    /// none), for `kern.file`, the comparisons with a pcb at hand and `bsd`'s pcb adapters.
     #[inline]
     pub fn legacy_pcb(&self) -> usize {
         self.legacy_pcb.load(Ordering::Acquire)
     }
 
-    /// `so->so_pcb = inp` of a `bsd` protocol.
+    /// `so->so_pcb = inp` of an internet protocol, the word ([`Socket::legacy_pcb`]).
     #[inline]
     pub fn set_legacy_pcb(&self, word: usize) {
         self.legacy_pcb.store(word, Ordering::Release);
@@ -921,19 +905,11 @@ enum NetHold<'a> {
 
 /// `so_lock`'s part of a socket lock.
 enum SoHold<'a> {
-    /// Not held (released for a while, or taken out by the drop; an internet socket under
-    /// the net lock alone, `bsd`'s until N6.6b1, is gone).
+    /// Not held (released for a while, or taken out by the drop).
     None,
-    /// Held with a witness (the kernel's domains: the cells keyed to `so_lock` open with it).
+    /// Held with a witness: the cells keyed to `so_lock` open with it.
     Witness(WriteWitness<'a>),
-    /// Held by a detached holding (the domains still in `bsd`, whose protocols release and
-    /// take the lock again C-style inside a request: `route_attach`, `route_output`,
-    /// `pfkeyv2_send`); no cell opens with it.
-    Detached,
-    /// The detached holding of `bsd`'s caller, lent for a request ([`solocked_legacy`]):
-    /// released and taken again around a wait, never let go by the drop.
-    Lent,
-    /// The detached holding of `bsd`'s caller on a kernel protocol's socket, attached for a
+    /// The detached holding of `bsd`'s caller on an internet socket, attached for a
     /// request ([`solocked_legacy`]): a witness while the request runs, detached back to the
     /// caller by the drop.
     Attached(WriteWitness<'a>),
@@ -977,8 +953,7 @@ pub struct InetLocked<'w> {
 pub struct SoLocked<'a> {
     /// The socket's `so_lock`, to take it again after a release.
     lock: &'a hal::sync::rwlock::DetachableRwlock,
-    /// `so_lock` held (or not, for a `bsd` protocol's internet socket under the net lock
-    /// alone).
+    /// `so_lock` held (or not, while it is released for a wait).
     so: SoHold<'a>,
     /// The net lock (internet sockets). Declared after `so`: dropped after it, so `so_lock`
     /// is let go first.
@@ -986,30 +961,22 @@ pub struct SoLocked<'a> {
 }
 
 impl<'a> SoLocked<'a> {
-    /// The socket's `so_lock` taken as `so`'s protocol takes it: with a witness for the
-    /// kernel's protocols, by a detached holding for `bsd`'s.
+    /// The socket's `so_lock` taken, beside the net lock's part `net`.
     fn take<G: ProcGlue>(so: &'a Socket<G>, net: NetHold<'a>) -> Self {
-        let hold = if so.legacy_lock {
-            so.so_lock.enter_write_detached();
-            SoHold::Detached
-        } else {
-            SoHold::Witness(so.so_lock.lock().write())
-        };
         SoLocked {
             lock: &so.so_lock,
-            so: hold,
+            so: SoHold::Witness(so.so_lock.lock().write()),
             net,
         }
     }
 
     /// The witness of `so_lock`, for the cells keyed to it (the UNIX domain's control
-    /// block); `None` for a `bsd` protocol's socket (a detached holding, or an internet one
-    /// locked by the net lock alone).
+    /// block); `None` while it is released.
     #[inline]
     pub fn so_lock(&mut self) -> Option<&mut WriteWitness<'a>> {
         match &mut self.so {
             SoHold::Witness(w) | SoHold::Attached(w) => Some(w),
-            SoHold::None | SoHold::Detached | SoHold::Lent => None,
+            SoHold::None => None,
         }
     }
 
@@ -1018,13 +985,13 @@ impl<'a> SoLocked<'a> {
     pub fn so_lock_ref(&self) -> Option<&WriteWitness<'a>> {
         match &self.so {
             SoHold::Witness(w) | SoHold::Attached(w) => Some(w),
-            SoHold::None | SoHold::Detached | SoHold::Lent => None,
+            SoHold::None => None,
         }
     }
 
     /// The socket lock of a kernel internet protocol's socket opened in its parts
     /// ([`InetLocked`]): the `so_lock` witness split in four, beside the net lock's proof.
-    /// `None` without a witness of `so_lock` (a `bsd` protocol's socket) or without a proof
+    /// `None` while `so_lock` is released or without a proof
     /// of the net lock (`solock_nonet`, whose caller holds it; the other sockets).
     pub fn inet(&mut self) -> Option<InetLocked<'_>> {
         let SoLocked { so, net, .. } = self;
@@ -1036,7 +1003,7 @@ impl<'a> SoLocked<'a> {
         };
         let w = match so {
             SoHold::Witness(w) | SoHold::Attached(w) => w,
-            SoHold::None | SoHold::Detached | SoHold::Lent => return None,
+            SoHold::None => return None,
         };
         let [so, pcb, tcp, syn] = w.split::<4>();
         Some(InetLocked {
@@ -1060,21 +1027,13 @@ impl<'a> SoLocked<'a> {
         }
     }
 
-    /// `so_lock` let go (whatever the holding), what it was given back to take it again.
-    fn release_so(&mut self) -> u8 {
+    /// `so_lock` let go: whether it was held, to take it again.
+    fn release_so(&mut self) -> bool {
         match mem::replace(&mut self.so, SoHold::None) {
-            SoHold::None => 0,
+            SoHold::None => false,
             SoHold::Witness(w) => {
                 drop(w);
-                1
-            }
-            SoHold::Detached => {
-                self.lock.exit_write_detached();
-                2
-            }
-            SoHold::Lent => {
-                self.lock.exit_write_detached();
-                3
+                true
             }
             SoHold::Attached(w) => {
                 // Only `solocked_legacy` attaches, and only under a lent net lock, whose
@@ -1087,20 +1046,11 @@ impl<'a> SoLocked<'a> {
         }
     }
 
-    /// `so_lock` taken again as [`SoLocked::release_so`] said it was held.
-    fn retake_so(&mut self, how: u8) {
-        self.so = match how {
-            1 => SoHold::Witness(self.lock.lock().write()),
-            2 => {
-                self.lock.enter_write_detached();
-                SoHold::Detached
-            }
-            3 => {
-                self.lock.enter_write_detached();
-                SoHold::Lent
-            }
-            _ => SoHold::None,
-        };
+    /// `so_lock` taken again when [`SoLocked::release_so`] said it was held.
+    fn retake_so(&mut self, had_so: bool) {
+        if had_so {
+            self.so = SoHold::Witness(self.lock.lock().write());
+        }
     }
 
     /// Runs `f` with the socket unlocked (`sounlock(so)` .. `solock(so)` around namei and
@@ -1148,8 +1098,8 @@ impl<'a> SoLocked<'a> {
     /// `tcp_input_solocked`, `syn_cache_get`'s new socket returned locked): the witness of
     /// `so_lock` detached, the lock held by the running process until [`solock_attach`] or
     /// [`sounlock_detached`]; the net lock's proof was the caller's and stays so. `panic(9)`
-    /// for a holding that is not a witness of `so_lock` (a `bsd` protocol's socket, or one
-    /// `bsd`'s caller lent).
+    /// for a holding that is not this one's own witness of `so_lock` (one that `bsd`'s
+    /// caller lent).
     pub fn detach(mut self) {
         if !matches!(self.net, NetHold::Lent(_) | NetHold::None) {
             kpanic(format_args!(
@@ -1158,113 +1108,80 @@ impl<'a> SoLocked<'a> {
         }
         match &self.so {
             SoHold::Witness(_) => self.detach_so(),
-            SoHold::None | SoHold::Detached | SoHold::Lent | SoHold::Attached(_) => kpanic(
-                format_args!("SoLocked::detach: no witness of so_lock to detach"),
-            ),
+            SoHold::None | SoHold::Attached(_) => kpanic(format_args!(
+                "SoLocked::detach: no witness of so_lock to detach"
+            )),
         }
     }
 }
 
 impl Drop for SoLocked<'_> {
-    /// `sounlock(so)`: `so_lock` let go (a detached holding by its exit; a witness by its
-    /// drop; an attached one detached back to `bsd`'s caller), then the net lock.
+    /// `sounlock(so)`: `so_lock` let go (a witness by its drop; an attached one detached back
+    /// to `bsd`'s caller), then the net lock.
     fn drop(&mut self) {
-        match mem::replace(&mut self.so, SoHold::None) {
-            SoHold::Detached => self.lock.exit_write_detached(),
-            SoHold::Attached(w) => self.lock.detach(w),
-            SoHold::None | SoHold::Witness(_) | SoHold::Lent => {}
+        if let SoHold::Attached(w) = mem::replace(&mut self.so, SoHold::None) {
+            self.lock.detach(w);
         }
     }
 }
 
-/// `solock(so)`: the net lock for the internet domains, the socket's lock for the others. A
-/// kernel internet protocol's socket holds `so_lock` too, by a witness taken after the
+/// `solock(so)`: the net lock for the internet domains, the socket's lock for the others. An
+/// internet socket holds `so_lock` too, by a witness taken after the
 /// exclusive net lock (D-1): the C serialises it by the net lock alone, which no cell can be
 /// keyed to beside `so_lock`; the extra holding is uncontended, since every other holder of
 /// that `so_lock` holds the net lock shared (`in_pcbsolock`, `solock_shared`,
 /// `solock_nonet`'s callers), which this holding excludes.
 pub fn solock<G: ProcGlue>(so: &Socket<G>) -> SoLocked<'_> {
     if so.is_inet() {
-        // Every internet protocol is the kernel's since N6.6b1 (`bsd`'s raw rows answer with
-        // the kernel's raw IP): no internet socket is held C-style.
-        if so.legacy_lock {
-            kpanic(format_args!(
-                "solock: socket {so:p}: an internet socket of a legacy protocol"
-            ));
-        }
-        let net = NetHold::Excl(NETLOCK.write());
-        SoLocked {
-            lock: &so.so_lock,
-            so: SoHold::Witness(so.so_lock.lock().write()),
-            net,
-        }
+        SoLocked::take(so, NetHold::Excl(NETLOCK.write()))
     } else {
         SoLocked::take(so, NetHold::None)
     }
 }
 
-/// The lock `bsd`'s caller holds C-style on a socket (`solock(so)` of `bsd`'s adapters: the
-/// net lock of an internet socket, with or without a detached holding of `so_lock`; a
-/// detached holding of `so_lock` for the per-socket domains still in `bsd`), lent as a
+/// The lock `bsd`'s caller holds C-style on an internet socket (`solock(so)` of `bsd`'s
+/// adapters: the net lock, with or without a detached holding of `so_lock`), lent as a
 /// witness for a request that wants one (`sobind`, `soconnect`, `solisten` of nfs and `bsd`'s
-/// tests, nfs's send). An internet socket's caller lends its proof of the
-/// net lock, `net` (`SaToken::lend_net`), which the witness carries for [`SoLocked::inet`]
-/// and never lets go (a wait or an unlock under it is `panic(9)`). Of a kernel protocol's
-/// internet socket (D-1), the caller's detached holding of `so_lock` is attached for the
+/// tests, nfs's send). The caller lends its proof of the net lock, `net`
+/// (`SaToken::lend_net`), which the witness carries for [`SoLocked::inet`]
+/// and never lets go (a wait or an unlock under it is `panic(9)`). The
+/// caller's detached holding of `so_lock` is attached for the
 /// request and detached back by the drop; without one, the caller holds the net lock
 /// exclusively (`bsd`'s `solock`), and `so_lock` is taken for the request, uncontended, as
-/// [`solock`] takes it (every internet socket is a kernel protocol's since N6.6b1). A `bsd`
-/// protocol's socket (pfkey's, a per-socket domain) gets the holdings as they are: the drop
-/// lets nothing go. `panic(9)` for an internet socket without `net`, for the other kernel
+/// [`solock`] takes it. `panic(9)` for an internet socket without `net`, for the other
 /// domains' sockets (their requests are the kernel's), and for a lock the caller does not
 /// hold.
 pub fn solocked_legacy<'a, G: ProcGlue>(
     so: &'a Socket<G>,
     net: Option<&'a NetHeld<'a>>,
 ) -> SoLocked<'a> {
-    if so.is_inet() {
-        let Some(net) = net else {
-            kpanic(format_args!(
-                "solocked_legacy: socket {so:p}: the net lock is not lent"
-            ));
-        };
-        // No internet socket is a `bsd` protocol's since N6.6b1 (see `solock`).
-        if so.legacy_lock {
-            kpanic(format_args!(
-                "solocked_legacy: socket {so:p}: an internet socket of a legacy protocol"
-            ));
-        }
-        let hold = if so.so_lock.held_detached() {
-            SoHold::Attached(so.so_lock.attach())
-        } else {
-            kassert!(hal::sync::netlock::write_held());
-            SoHold::Witness(so.so_lock.lock().write())
-        };
-        SoLocked {
-            lock: &so.so_lock,
-            so: hold,
-            net: NetHold::Lent(net),
-        }
+    if !so.is_inet() {
+        kpanic(format_args!(
+            "solocked_legacy: socket {so:p} of a kernel domain"
+        ));
+    }
+    let Some(net) = net else {
+        kpanic(format_args!(
+            "solocked_legacy: socket {so:p}: the net lock is not lent"
+        ));
+    };
+    let hold = if so.so_lock.held_detached() {
+        SoHold::Attached(so.so_lock.attach())
     } else {
-        if !so.legacy_lock {
-            kpanic(format_args!(
-                "solocked_legacy: socket {so:p} of a kernel domain"
-            ));
-        }
-        kassert!(so.so_lock.held_detached());
-        SoLocked {
-            lock: &so.so_lock,
-            so: SoHold::Lent,
-            net: NetHold::None,
-        }
+        kassert!(hal::sync::netlock::write_held());
+        SoHold::Witness(so.so_lock.lock().write())
+    };
+    SoLocked {
+        lock: &so.so_lock,
+        so: hold,
+        net: NetHold::Lent(net),
     }
 }
 
 /// `so`'s lock taken under the caller's proof of the net lock, `net` (`in_pcbsolock`'s: the
 /// C's `rw_enter_write(&so->so_lock)` of an internet socket whose caller holds the net lock,
-/// either mode): `so_lock` as `so`'s protocol takes it (a witness for the kernel's, whose
-/// cells [`SoLocked::inet`] opens; a detached holding for `bsd`'s), the proof carried and
-/// never let go here. The drop lets `so_lock` go (`in_pcbsounlock`).
+/// either mode): a witness of `so_lock`, whose cells [`SoLocked::inet`] opens, the proof
+/// carried and never let go here. The drop lets `so_lock` go (`in_pcbsounlock`).
 pub fn solock_net<'a, G: ProcGlue>(so: &'a Socket<G>, net: &'a NetHeld<'a>) -> SoLocked<'a> {
     SoLocked::take(so, NetHold::Lent(net))
 }
@@ -1274,14 +1191,9 @@ pub fn solock_net<'a, G: ProcGlue>(so: &'a Socket<G>, net: &'a NetHeld<'a>) -> S
 /// `sonewconn` returned locked): the holding attached back to a witness
 /// (`DetachableRwlock::attach`, one compare-and-swap, no wait), the caller's proof of the net
 /// lock `net` carried. Its drop lets `so_lock` go; [`SoLocked::detach`] keeps it held,
-/// detached again. `panic(9)` for a `bsd` protocol's socket (held C-style, never by a
-/// witness) and when the running process holds no detached holding of `so_lock`.
+/// detached again. `panic(9)` when the running process holds no detached holding of
+/// `so_lock`.
 pub fn solock_attach<'a, G: ProcGlue>(so: &'a Socket<G>, net: &'a NetHeld<'a>) -> SoLocked<'a> {
-    if so.legacy_lock {
-        kpanic(format_args!(
-            "solock_attach: socket {so:p} of a bsd protocol"
-        ));
-    }
     SoLocked {
         lock: &so.so_lock,
         so: SoHold::Witness(so.so_lock.attach()),
@@ -1414,7 +1326,6 @@ pub fn sosleep_nsec<I: ?Sized>(
         )),
         NetHold::None => match &mut w.so {
             SoHold::Witness(s) | SoHold::Attached(s) => s.sleep_nsec(ident, prio, wmesg, nsecs),
-            SoHold::Detached | SoHold::Lent => w.lock.sleep_detached(ident, prio, wmesg, nsecs),
             SoHold::None => kpanic(format_args!("sosleep_nsec: socket not locked")),
         },
     }
@@ -4833,13 +4744,12 @@ mod tests {
         }
     }
 
-    /// An internet domain of the tests (N6.6a0, D-1): a protocol of the kernel's, whose
-    /// sockets hold `so_lock` by a witness, and one of `bsd`'s, held by detached holdings.
+    /// An internet domain of the tests (N6.6a0, D-1): one protocol, whose sockets hold
+    /// `so_lock` by a witness.
     struct TestInetDom;
     struct KernInet;
-    struct BsdInet;
 
-    static INET_PROTOS: [&dyn Protocol<Procs>; 2] = [&KernInet, &BsdInet];
+    static INET_PROTOS: [&dyn Protocol<Procs>; 1] = [&KernInet];
 
     impl Domain<Procs> for TestInetDom {
         fn family(&self) -> i32 {
@@ -4868,27 +4778,6 @@ mod tests {
         }
         fn usrreqs(&self) -> Option<&'static dyn Usrreqs<Procs>> {
             Some(&TestUsr)
-        }
-    }
-
-    impl Protocol<Procs> for BsdInet {
-        fn domain(&self) -> &'static dyn Domain<Procs> {
-            &TestInetDom
-        }
-        fn ty(&self) -> i16 {
-            sysdefs::net::socket::SOCK_STREAM as i16
-        }
-        fn protocol(&self) -> i16 {
-            7
-        }
-        fn flags(&self) -> i16 {
-            crate::net::proto::PR_CONNREQUIRED
-        }
-        fn usrreqs(&self) -> Option<&'static dyn Usrreqs<Procs>> {
-            Some(&TestUsr)
-        }
-        fn legacy(&self) -> bool {
-            true
         }
     }
 
@@ -4952,16 +4841,6 @@ mod tests {
         inet_free(so);
     }
 
-    /// Since N6.6b1 no internet protocol is `bsd`'s, so `solock` refuses a legacy internet
-    /// socket (until then it held it by the net lock alone, no `so_lock`).
-    #[test]
-    #[should_panic(expected = "solock: socket")]
-    fn solock_refuses_an_internet_socket_of_a_legacy_protocol() {
-        let _g = net_setup();
-        let so = inet_socket(&BsdInet);
-        let _w = solock(&so);
-    }
-
     #[test]
     fn bsd_lends_its_holdings_of_a_kernel_inet_socket_for_a_request() {
         let _g = net_setup();
@@ -4993,18 +4872,6 @@ mod tests {
         assert!(kept, "the caller's holding detached back");
         assert!(taken, "so_lock taken for the request and let go");
         inet_free(so);
-    }
-
-    /// The same refusal in `solocked_legacy` (until N6.6b1 it lent a legacy internet
-    /// socket's holdings as they were). No lock is held when it panics.
-    #[test]
-    #[should_panic(expected = "solocked_legacy: socket")]
-    fn solocked_legacy_refuses_an_internet_socket_of_a_legacy_protocol() {
-        let _g = net_setup();
-        let so = inet_socket(&BsdInet);
-        let w = hal::sync::netlock::NETLOCK.read();
-        let net = hal::sync::netlock::NetHeld::of(&w).expect("the net lock");
-        let _l = solocked_legacy(&so, Some(&net));
     }
 
     #[test]

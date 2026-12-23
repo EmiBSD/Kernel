@@ -65,8 +65,6 @@
 //! Upstream: sys/netinet/ipsec_input.c @ 3ce1f3f79392
 //! LZ: sys/netinet/ipsec_input.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59).
-//!
 //! ## Deviations
 //! - A header chain that ends past the packet is a malformed packet (-1): the C's
 //!   `m_copydata` is `panic(9)` there. No caller reaches it: `ip_deliver` drops a packet
@@ -89,6 +87,9 @@
 //! - Fixed, row 716 (decision 67): the protocol of ESP in UDP is written where the header chain
 //!   names ESP, as for the other three entries. The C writes it in the IPv6 header itself, over
 //!   the number of its first extension header, and pf then reads the ports from that header.
+//! - Fixed, row 963 (decision 70): the SA's `tdb_ibytes` counts a received packet once, whole,
+//!   here. The C's transforms add their payload to it again (`ip_esp.c:426`, `ip_ah.c:620`,
+//!   `ip_ipcomp.c:194`), which nothing does on output.
 //! - Fixed, row 950: the walk over the extension headers takes a fragment header for the 8 bytes
 //!   it always is, as `frag6_input` and pf do; the C reads its reserved byte as a length.
 //! - An ICMP message cut before the bytes read from it changes nothing: the C reads on.
@@ -155,6 +156,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::bpf::BPF_DIRECTION_IN;
 use sysdefs::net::if_enc::Enchdr;
+use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
     IPCTL_IPSEC_AUTH_ALGORITHM, IPCTL_IPSEC_ENC_ALGORITHM, IPCTL_IPSEC_IPCOMP_ALGORITHM,
@@ -171,8 +173,12 @@ use sysdefs::netinet::ip_esp::{
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
 use sysdefs::netinet::ip_ipcomp::{IPCOMPCTL_ENABLE, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat};
 use sysdefs::netinet::ip_ipsp::{
-    self as mib, IPSP_DIRECTION_IN, IpsecCounters, Ipsecstat, SockaddrUnion, TDBF_IFACE,
-    TDBF_INVALID, TDBF_TUNNELING, TDBF_UDPENCAP, TdbCounters, TdbIdent,
+    self as mib, IPSEC_AUTH_HMAC_SHA1, IPSEC_COMP_DEFLATE, IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT,
+    IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES, IPSEC_DEFAULT_EXP_FIRST_USE,
+    IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE, IPSEC_DEFAULT_PFS,
+    IPSEC_DEFAULT_SOFT_ALLOCATIONS, IPSEC_DEFAULT_SOFT_BYTES, IPSEC_DEFAULT_SOFT_FIRST_USE,
+    IPSEC_DEFAULT_SOFT_TIMEOUT, IPSEC_ENC_AES, IPSP_DIRECTION_IN, IpsecCounters, Ipsecstat,
+    SockaddrUnion, TDBF_IFACE, TDBF_INVALID, TDBF_TUNNELING, TDBF_UDPENCAP, TdbCounters, TdbIdent,
 };
 use sysdefs::netinet::ip6::{IPV6_MAXPACKET, Ip6Ext, Ip6Hdr};
 use sysdefs::netinet::tcp::Tcphdr;
@@ -186,19 +192,14 @@ use crate::net::bpf::bpf_mtap_hdr;
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_enc::enc_getif;
 use crate::net::if_var::Netstack;
-use crate::net::ipsec_hooks::{
-    AH_ENABLE, ENCDEBUG, ESP_ENABLE, IPCOMP_ENABLE, IPSEC_DEF_AUTH, IPSEC_DEF_COMP, IPSEC_DEF_ENC,
-    IPSEC_EXP_ALLOCATIONS, IPSEC_EXP_BYTES, IPSEC_EXP_FIRST_USE, IPSEC_EXP_TIMEOUT,
-    IPSEC_EXPIRE_ACQUIRE, IPSEC_KEEP_INVALID, IPSEC_REQUIRE_PFS, IPSEC_SOFT_ALLOCATIONS,
-    IPSEC_SOFT_BYTES, IPSEC_SOFT_FIRST_USE, IPSEC_SOFT_TIMEOUT, IpsecLevel, SpdError,
-    UDPENCAP_ENABLE, UDPENCAP_PORT,
-};
 use crate::net::mbuf::{
     M_AUTH, M_COMP, M_CONF, M_TUNNEL, Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PF_TAG_DIVERTED,
     m_copyback, m_copydata,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::net::pf_hooks::{PF_IN, PF_PASS, pf, pf_pkt_addr_changed, pf_tag_packet};
+use crate::net::pf::divert::pf_tag_packet;
+use crate::net::pf::link::pf_pkt_addr_changed;
+use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{CtlArg, PRC_MSGSIZE, SockaddrView};
 use crate::net::rtable::rtable_l2;
 use crate::netinet::in4_cksum::in4_cksum;
@@ -207,14 +208,14 @@ use crate::netinet::ip_esp::{ESPCOUNTERS, espstat_inc};
 use crate::netinet::ip_input::IP_MTUDISC_TIMEOUT;
 use crate::netinet::ip_ipcomp::{IPCOMPCOUNTERS, ipcompstat_inc};
 use crate::netinet::ip_ipsp::{
-    IPSEC_COUNTERS, IPSEC_IN_USE, IpsecXform, Tdb, gettdb, gettdb_rev, ipsecstat_add,
+    IPSEC_COUNTERS, IPSEC_IN_USE, IpsecLevel, IpsecXform, Tdb, gettdb, gettdb_rev, ipsecstat_add,
     ipsecstat_inc, ipsecstat_pkt, ipsp_init, tdb_arm_firstuse, tdb_inext, tdb_walk_srcdst,
     tdbstat_add, tdbstat_inc, tdbstat_pkt,
 };
 use crate::netinet::ip_output::{in_hdr_cksum_out, ip_load, ip_store};
-use crate::netinet::ip_spd::ipsp_spd_lookup;
+use crate::netinet::ip_spd::{SpdError, ipsp_spd_lookup};
 use crate::netinet::ip_var::ip_mtudisc;
-use crate::netinet::ipsec_output::{ipsec_hdrsz, pullup};
+use crate::netinet::ipsec_output::{UDPENCAP_ENABLE, UDPENCAP_PORT, ipsec_hdrsz, pullup};
 use crate::netinet::raw_ip::rip_input;
 use crate::netinet6::in6_cksum::in6_cksum;
 use crate::netinet6::in6_src::in6_recoverscope;
@@ -232,6 +233,73 @@ const IP_HDR_LEN: i32 = size_of::<Ip>() as i32;
 const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
 /// `offsetof(struct icmp, icmp_nextmtu)`.
 const ICMP_NEXTMTU: usize = 6;
+
+// sysctl variables
+
+/// \[a\] `esp_enable`: ESP accepted on input (`net.inet.esp.enable`).
+pub static ESP_ENABLE: AtomicI32 = AtomicI32::new(1);
+
+/// \[a\] `ah_enable`: AH allowed (`net.inet.ah.enable`).
+pub static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
+
+/// \[a\] `ipcomp_enable`: IPComp allowed, not by default (`net.inet.ipcomp.enable`).
+pub static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
+
+/// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds
+/// (`net.inet.ip.ipsec-invalid-life`).
+pub static IPSEC_KEEP_INVALID: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
+
+/// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
+/// (`net.inet.ip.ipsec-expire-acquire`).
+pub static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE_ACQUIRE);
+
+/// \[a\] `encdebug`: IPsec's messages, of a kernel with `option ENCDEBUG` only
+/// (`net.inet.ip.encdebug`).
+pub static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
+
+/// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy (`net.inet.ip.ipsec-pfs`).
+pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
+
+/// \[a\] `ipsec_soft_allocations`: flows/SA before renegotiation
+/// (`net.inet.ip.ipsec-soft-allocs`).
+pub static IPSEC_SOFT_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_ALLOCATIONS);
+
+/// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires
+/// (`net.inet.ip.ipsec-allocs`).
+pub static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
+
+/// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation (`net.inet.ip.ipsec-soft-bytes`).
+pub static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
+
+/// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires (`net.inet.ip.ipsec-bytes`).
+pub static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
+
+/// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation
+/// (`net.inet.ip.ipsec-soft-timeout`).
+pub static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
+
+/// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires (`net.inet.ip.ipsec-timeout`).
+pub static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);
+
+/// \[a\] `ipsec_soft_first_use`: seconds between 1st asso & renego
+/// (`net.inet.ip.ipsec-soft-firstuse`).
+pub static IPSEC_SOFT_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
+
+/// \[a\] `ipsec_exp_first_use`: seconds between 1st asso & expire
+/// (`net.inet.ip.ipsec-firstuse`).
+pub static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
+
+/// \[a\] `ipsec_def_enc`: the cipher proposed, an `IPSEC_ENC_*`
+/// (`net.inet.ip.ipsec-enc-alg`, by name).
+pub static IPSEC_DEF_ENC: AtomicI32 = AtomicI32::new(IPSEC_ENC_AES);
+
+/// \[a\] `ipsec_def_auth`: the authenticator proposed, an `IPSEC_AUTH_*`
+/// (`net.inet.ip.ipsec-auth-alg`, by name).
+pub static IPSEC_DEF_AUTH: AtomicI32 = AtomicI32::new(IPSEC_AUTH_HMAC_SHA1);
+
+/// \[a\] `ipsec_def_comp`: the compressor proposed, an `IPSEC_COMP_*`
+/// (`net.inet.ip.ipsec-comp-alg`, by name).
+pub static IPSEC_DEF_COMP: AtomicI32 = AtomicI32::new(IPSEC_COMP_DEFLATE);
 
 /// `espctl_vars`.
 static ESPCTL_VARS: [SysctlBoundedArgs; 3] = [
@@ -390,7 +458,7 @@ pub fn ipsec_common_input(
     // Call appropriate transform; the callback takes care of everything else.
     let opened = xf
         .input(m, &tdb, skip, protoff, &r)
-        .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r));
+        .and_then(|m| ipsec_common_input_cb(m, &tdb, skip, protoff, r, net));
     let prot = if let Some((m, prot)) = opened {
         *mp = Some(m);
         i32::from(prot)
@@ -529,6 +597,7 @@ fn ipsec_common_input_cb(
     skip: i32,
     protoff: i32,
     r: NetReader<'_>,
+    net: &NetHeld<'_>,
 ) -> Option<(MbufBox, u8)> {
     let n = tdb.n.get(&r);
     let af = n.tdb_dst.sa_family();
@@ -586,7 +655,7 @@ fn ipsec_common_input_cb(
     let ph = m.m_pkthdr();
     // Add pf tag if requested.
     pf_tag_packet(&m, i32::from(n.tdb_tag()), -1);
-    pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
     if tdb.tdb_rdomain != n.tdb_rdomain_post {
         ph.ph_rtableid.set(n.tdb_rdomain_post);
     }
@@ -627,11 +696,8 @@ fn ipsec_common_input_cb(
     }
     // This is the enc0 interface unless for ipcomp.
     let ifp = IfRef::get(ph.ph_ifidx.get())?;
-    let Some(p) = pf() else {
-        return Some((m, prot));
-    };
     drop(r);
-    match p.test(af, PF_IN, ifp.ifp(), m) {
+    match pf_test_net(af, PF_IN, ifp.ifp(), m, net) {
         // Return to the appropriate protocol handler in deliver loop.
         (PF_PASS, left) => left.map(|m| (m, prot)),
         _ => None,
@@ -1256,13 +1322,16 @@ mod tests {
     use crate::net::mbuf::{
         M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
     };
+    use crate::net::pf::link::pf_mbuf_link_state_key;
+    use crate::net::pf::pf_test::testverdict;
+    use crate::net::pf::pfvar_priv::testpf;
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
-    use crate::net::pf_hooks::testpf;
     use crate::net::proto::{PRC_UNREACH_PORT, Protocol};
     use crate::net::rtable::{rtable_add, rtable_l2set};
     use crate::net::unix::tests::G as U;
     use crate::netinet::in_proto::EncapProtocol;
-    use crate::netinet::ip_input::tests::{G, bytes as whole, cksum, header};
+    use crate::netinet::ip_input::tests::{self as testsw, G, bytes as whole, cksum, header};
+    use crate::netinet::ip_input::{ip_input_if, ipintr};
     use crate::netinet::ip_ipip::IPIPSTAT;
     use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet::ip_ipsp::{
@@ -1272,11 +1341,12 @@ mod tests {
     use crate::netinet::ip_spd::ipsec_delete_policy;
     use crate::netinet::ip_var::{IPCOUNTERS, IpstatCounters};
     use crate::netinet::ipsec_output::testout::{
-        enc, policy_in, sa, setup, su6, view, wire, writing,
+        enc, policy_in, sa, setup, su6, tag_in, view, wire, writing,
     };
     use crate::netinet6::in6::sin6_of;
     use crate::netinet6::in6::tests::a6;
-    use crate::netinet6::in6_proto::Encap6Protocol;
+    use crate::netinet6::in6_proto::{Encap6Protocol, testsw6};
+    use crate::netinet6::ip6_input::{ip6_input_if, ip6intr};
     use crate::netinet6::raw_ip6::{RIP6COUNTERS, Rip6statCounters};
     use crate::testutil::{USER_BASE, fail_pool, user_bytes};
 
@@ -2529,7 +2599,7 @@ mod tests {
             let on = if sproto == IPCOMP { ifp } else { enc0 }.if_index.get();
             let judge = |verdict: u8, keep: bool, new_len: i32| {
                 let calls = Rc::clone(&calls);
-                testpf::answer(Some(Box::new(move |af, dir, ifp, m| {
+                testverdict::answer(Some(Box::new(move |af, dir, ifp, m| {
                     let idx = ifp.if_index.get();
                     calls.borrow_mut().push((af, dir, idx, whole(&m).len()));
                     m_adj(&m, new_len);
@@ -2561,7 +2631,7 @@ mod tests {
             judge(PF_DROP, false, 0);
             assert_eq!(run().0.0, i32::from(OTHER));
             assert_eq!(calls.borrow().len(), 0);
-            testpf::answer(None);
+            testverdict::answer(None);
 
             // An SA of sec(4), which is not configured: in either mode there is no way on.
             tdb.lock().set_flags(TDBF_IFACE);
@@ -2577,6 +2647,7 @@ mod tests {
     fn pf_finds_the_sa_s_tag_and_no_state_of_the_sealed_packet() {
         crate::netinet::ip_ipsp::testipsec::clock();
         let _tags = pf_tag_test_setup();
+        let _pf = testpf::setup();
         let _g = setup();
         let (ifp, _) = wire(1500);
         enc(0);
@@ -2597,29 +2668,32 @@ mod tests {
                 for want in [3, tag] {
                     let own = if want == tag { named() } else { 0 };
                     writing(|w| tdb_set_tag(w, &tdb, own));
-                    // In transport mode pf is told before it is asked.
                     let asked = Rc::new(RefCell::new(Vec::new()));
                     let asks = Rc::clone(&asked);
-                    testpf::answer(Some(Box::new(move |_, _, _, m| {
+                    // The sealed packet's state key, which it lets go before pf has it again.
+                    let sk = testpf::key(1, 2, 3, 4, 5);
+                    let of = sk.clone();
+                    testverdict::answer(Some(Box::new(move |_, _, _, m| {
                         let tag = m.m_pkthdr().pf.tag.get();
-                        asks.borrow_mut().push((tag, testpf::addr_changed()));
+                        asks.borrow_mut().push((tag, PoolArc::count(&of)));
                         (PF_PASS, Some(m))
                     })));
-                    testpf::addr_changed();
                     let m = packet(&b);
+                    pf_mbuf_link_state_key(&m.m_pkthdr().pf, sk.clone());
+                    assert_eq!(PoolArc::count(&sk), 3);
                     m.m_pkthdr().pf.tag.set(3);
                     // Where an IPComp packet stays: pf is asked on it.
                     m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
                     let (r, m) = input(m, (skip, protoff), af, sproto, false);
                     assert_eq!(r, i32::from(OTHER));
-                    let left = testpf::addr_changed();
-                    testpf::answer(None);
+                    assert_eq!(PoolArc::count(&sk), 2, "the packet names it no more");
+                    testverdict::answer(None);
                     assert_eq!(m.expect("a packet").m_pkthdr().pf.tag.get(), want);
                     let asked = core::mem::take(&mut *asked.borrow_mut());
                     if tunnel {
-                        assert_eq!((asked, left), (std::vec![], 1));
+                        assert_eq!(asked, []);
                     } else {
-                        assert_eq!((asked, left), (std::vec![(want, 1)], 0));
+                        assert_eq!(asked, [(want, 2)]);
                     }
                     writing(|w| tdb_set_tag(w, &tdb, 0));
                 }
@@ -2636,7 +2710,7 @@ mod tests {
         let _tdb = sa_in(AF_INET, ESP, 0xad, |_| {});
         let (b, skip, protoff) = sealed(AF_INET, None, &[], (ESP, 0xad, OTHER), &[1; 16]);
         // pf may answer the packet itself, and what it sends writes under the net lock.
-        testpf::answer(Some(Box::new(|_, _, _, m| {
+        testverdict::answer(Some(Box::new(|_, _, _, m| {
             lend_detached(|net| drop(net.writer()));
             (PF_PASS, Some(m))
         })));
@@ -2644,7 +2718,7 @@ mod tests {
         let (r, _) =
             lend_detached(|net| input_held(packet(&b), (skip, protoff), AF_INET, ESP, false, net));
         netlock::unlock();
-        testpf::answer(None);
+        testverdict::answer(None);
         assert_eq!(r, i32::from(OTHER));
     }
 
@@ -2661,8 +2735,8 @@ mod tests {
     fn enc_counts_it_shows_it_and_becomes_its_interface() {
         testipsec::clock();
         let (_g, p) = ioctl_setup();
-        let _t = testipsec::setup();
-        testpf::answer(None);
+        let _t = testipsec::setup_held(&_g);
+        testverdict::answer(None);
         klocked(bpf_test_reset);
         let (enc0, enc7) = (enc(0), enc(7));
         let dev = makedev(23, 9 << CLONE_SHIFT);
@@ -2953,7 +3027,7 @@ mod tests {
             // What pf gets on enc(4), before the packet goes on.
             let seen = Rc::new(RefCell::new(Vec::new()));
             let saw = Rc::clone(&seen);
-            testpf::answer(Some(Box::new(move |_, _, _, m| {
+            testverdict::answer(Some(Box::new(move |_, _, _, m| {
                 saw.borrow_mut().push(by_its_headers(&whole(&m)));
                 (PF_PASS, Some(m))
             })));
@@ -2961,7 +3035,7 @@ mod tests {
             let net = NetHeld::of(&lock).expect("the net lock's witness");
             let mut mp = Some(packet(&b));
             let r = udpencap_input(&mut mp, skip, V6, &net);
-            testpf::answer(None);
+            testverdict::answer(None);
             assert_eq!(r, IPPROTO_TCP);
             assert_eq!(seen.borrow()[..], [(IPPROTO_TCP, 22)]);
 
@@ -3322,6 +3396,57 @@ mod tests {
         IPCOMP_ENABLE.store(0, Ordering::Relaxed);
     }
 
+    #[test]
+    fn a_packet_of_the_wire_reaches_what_it_carries() {
+        use sysdefs::netinet6::in6_var::IN6_IFF_TENTATIVE;
+
+        for af in FAMILIES {
+            let _g = setup();
+            testsw6::install();
+            let (ifp, _) = wire(1500);
+            // Duplicate address detection has found it unique: until then it takes nothing.
+            let ifa = crate::netinet6::in6::tests::withaddr(ifp, &a6("2001:db8::1"));
+            let ifa = ifa.expect("our address");
+            let ia6 = crate::netinet6::in6_var::ifatoia6(&ifa);
+            ia6.ia6_flags.set(ia6.ia6_flags.get() & !IN6_IFF_TENTATIVE);
+            drop(ifa);
+            enc(0);
+            let tdb = sa_in(af, ESP, 0x77, |_| {});
+            let (b, skip, protoff) = sealed(af, None, &[], (ESP, 0x77, UDP), &[0; 16]);
+            let udp = || {
+                let (v4, v6) = (&testsw::UDP.inputs, &testsw6::UDP6.inputs);
+                [v4, v6].map(|n| n.load(Ordering::Relaxed))
+            };
+            let before = udp();
+            let m = packet(&b);
+            m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
+            let (mut mp, mut off) = (Some(m), 0);
+            let r = reading(|net| {
+                if af == AF_INET {
+                    ip_input_if::<G>(&mut mp, &mut off, 4, 0, ifp, None, net)
+                } else {
+                    ip6_input_if::<G>(&mut mp, &mut off, 41, 0, ifp, None, net)
+                }
+            });
+            assert_eq!((r, mp.is_none()), (IPPROTO_DONE, true));
+            assert_eq!(opened(), [], "it waits for the net lock alone");
+            let lock = NETLOCK.write();
+            let net = NetHeld::of(&lock).expect("the net lock's witness");
+            if af == AF_INET {
+                ipintr::<G>(&net);
+            } else {
+                ip6intr::<G>(&net);
+            }
+            drop(lock);
+            assert_eq!(opened(), [(0x77, skip, protoff)], "{af}");
+            assert_eq!(sa_counts(&tdb)[..2], [1, b.len() as u64], "{af}");
+            let after = udp();
+            let v6 = u32::from(af == AF_INET6);
+            let got = [0, 1].map(|i| after[i] - before[i]);
+            assert_eq!(got, [1 - v6, v6], "{af}: UDP's entry");
+        }
+    }
+
     /// A packet in the clear from [`far`] to [`near`], of protocol [`OTHER`].
     fn clear(af: SaFamily) -> MbufBox {
         let body = [5; 16];
@@ -3334,14 +3459,6 @@ mod tests {
             b
         };
         packet(&b)
-    }
-
-    /// `m` marked as opened by the SA `id`.
-    fn tag_in(m: &mut MbufBox, id: &TdbIdent) {
-        let len = size_of::<TdbIdent>() as i32;
-        let mut t = m_tag_get(PACKET_TAG_IPSEC_IN_DONE, len, M_NOWAIT).expect("a tag");
-        assert!(pod::put(t.data_mut(), 0, id));
-        m_tag_prepend(m, t);
     }
 
     fn ident(tdb: &Tdb) -> TdbIdent {

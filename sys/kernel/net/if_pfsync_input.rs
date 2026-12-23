@@ -110,9 +110,8 @@
 //! Upstream: sys/net/if_pfsync.c @ 3ce1f3f79392
 //! LZ: sys/net/if_pfsync.rs@e8249449d905
 //!
-//! Status: unwired until N8.7 (decision 59): `inetsw[]`'s pfsync row is `bsd`'s, and
-//! `kernel::netinet::in_proto`'s `PfsyncProtocol`, which calls [`pfsync_input4`], is on no
-//! table yet.
+//! `inetsw[]`'s pfsync row is `kernel::netinet::in_proto`'s `PfsyncProtocol`, which calls
+//! [`pfsync_input4`].
 //!
 //! ## Deviations
 //! - An update of a state that is not here is looked at as an insert is before it is inserted;
@@ -828,7 +827,6 @@ mod tests {
     // an interface that is up; and the checks of a subheader by themselves.
 
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::MutexGuard;
     use std::vec;
     use std::vec::Vec;
 
@@ -880,7 +878,7 @@ mod tests {
     /// `pfsync0` up over `em9` with pf running, and no SA or no state.
     struct Up {
         sc: &'static Pfsync,
-        _sas: Option<MutexGuard<'static, ()>>,
+        _sas: Option<testipsec::Turn>,
         _held: Held,
     }
 
@@ -888,7 +886,7 @@ mod tests {
     fn setup() -> Up {
         testipsec::clock();
         let held = device::setup();
-        let sas = testipsec::setup();
+        let sas = testipsec::setup_held(held.memory());
         start(held, Some(sas))
     }
 
@@ -897,7 +895,7 @@ mod tests {
         start(device::setup(), None)
     }
 
-    fn start(held: Held, sas: Option<MutexGuard<'static, ()>>) -> Up {
+    fn start(held: Held, sas: Option<testipsec::Turn>) -> Up {
         let (sc, _, _) = device::synced();
         assert_eq!(device::up(sc), Ok(()));
         PF_STATUS.running.set(1);
@@ -1505,13 +1503,11 @@ mod tests {
         // A peer that waits for the ack has it, once pf tells pfsync of its states.
         let ack = with(11, |sp| sp.state_flags = htons(PFSTATE_ACK));
         assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[ack])), one(&[]));
-        if cfg!(feature = "pfsync") {
-            assert_eq!(g.softnet(), 1);
-            let name = [&11u64.to_be_bytes()[..], &PEER.to_be_bytes()].concat();
-            assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
-            let st = state_of(11).expect("inserted");
-            assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
-        }
+        assert_eq!(g.softnet(), 1);
+        let name = [&11u64.to_be_bytes()[..], &PEER.to_be_bytes()].concat();
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
+        let st = state_of(11).expect("inserted");
+        assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
         quiet(&g);
         g.end();
     }
@@ -1809,8 +1805,6 @@ mod tests {
             pfsync_update_state(&st);
             assert_eq!([g.queue(0), g.queue(1)].concat(), [(1, 1)]);
             assert_eq!(tell(&g, &b), one(&[]));
-            #[cfg(not(feature = "pfsync"))]
-            crate::net::if_pfsync::pfsync_delete_state(&st);
             quiet(&g);
             assert_eq!(g.softnet(), 0);
             assert_eq!(here(PEER), [0; 0]);

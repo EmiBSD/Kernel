@@ -178,8 +178,6 @@ use kernel::net::proto::SockaddrView;
 
 use crate::kern::subr_prf::{db_printf, panic};
 use crate::net::if_::net_held;
-use crate::net::if_var::{IfaddrRef, Ifnet};
-use crate::netinet::in_::InAddr;
 use crate::netinet6::in6::In6Addr;
 use crate::sys::errno::Errno;
 use crate::sys::types::SaFamily;
@@ -232,14 +230,6 @@ pub fn unpark(rt: &Rtentry) -> PoolArc<Rtentry> {
     }
 }
 
-/// A counted handle to `rt`, a route the kernel lent.
-pub(crate) fn handle(rt: &Rtentry) -> PoolArc<Rtentry> {
-    match PoolArc::from_ref(rt) {
-        Some(r) => r,
-        None => panic(format_args!("route {rt:p} not in the rtentry pool")),
-    }
-}
-
 /// The socket address in `b` (its `sa_len` bytes); `panic(9)` when `b` is shorter than its
 /// header or its `sa_len`, the C's read past the address.
 pub fn sa_view(b: &[u8]) -> SockaddrView<'_> {
@@ -255,26 +245,9 @@ pub fn sa_of<T: sysdefs::base::pod::AbiPod>(sa: &T) -> &[u8] {
     hal::user::bytes_of(core::slice::from_ref(sa))
 }
 
-/// `rt_key(rt)`: the destination's bytes.
-pub fn rt_key(rt: &Rtentry) -> &[u8] {
-    rt.dest()
-}
-
 /// `rtalloc(dst, flags, rtableid)`: the route to `dst`, its reference parked for [`rtfree`].
 pub fn rtalloc(dst: &[u8], flags: i32, rtableid: u32) -> Option<&'static Rtentry> {
     kernel::net::route::rtalloc(sa_view(dst), flags, rtableid, net_held("rtalloc").net()).map(park)
-}
-
-/// `rtalloc_mpath(dst, src, rtableid)`: the route to `dst` (a multipath one chosen by `src`),
-/// its reference parked for [`rtfree`].
-pub fn rtalloc_mpath(dst: &[u8], src: Option<&[u32]>, rtableid: u32) -> Option<&'static Rtentry> {
-    kernel::net::route::rtalloc_mpath(sa_view(dst), src, rtableid, net_held("rtalloc_mpath").net())
-        .map(park)
-}
-
-/// `rtref(rt)`: one more reference to `rt`, parked for [`rtfree`].
-pub fn rtref(rt: &Rtentry) {
-    PoolArc::forget(handle(rt));
 }
 
 /// `rtfree(rt)`: a reference [`rtalloc`] or [`rtref`] parked given back; the last one frees
@@ -283,11 +256,6 @@ pub fn rtfree(rt: Option<&Rtentry>) {
     if let Some(rt) = rt {
         drop(unpark(rt));
     }
-}
-
-/// `rt_getll(rt)`: the link-layer route of `rt` (its next hop's for a gateway route).
-pub fn rt_getll(rt: &Rtentry) -> Option<&'static Rtentry> {
-    kernel::net::route::rt_getll(rt, |r| r.map(as_static))
 }
 
 /// A `ret_nrt` slot of `bsd`'s (a parked reference or none) as the kernel's.
@@ -316,155 +284,6 @@ pub fn rtrequest(
     }
 }
 
-/// `rtrequest_delete(info, prio, ifp, ret_nrt, tableid)`, the answer's reference parked.
-pub fn rtrequest_delete(
-    info: &mut RtAddrinfo<'_>,
-    prio: u8,
-    ifp: &'static Ifnet,
-    ret_nrt: Option<&mut Option<&'static Rtentry>>,
-    tableid: u32,
-) -> Result<(), Errno> {
-    let net = net_held("rtrequest_delete");
-    match ret_nrt {
-        Some(s) => {
-            let mut r = slot_in(s);
-            let e = kernel::net::route::rtrequest_delete(
-                info,
-                prio,
-                ifp,
-                Some(&mut r),
-                tableid,
-                net.net(),
-            );
-            *s = r.map(park);
-            e
-        }
-        None => kernel::net::route::rtrequest_delete(info, prio, ifp, None, tableid, net.net()),
-    }
-}
-
-/// `rtdeletemsg(rt, ifp, tableid)`.
-pub fn rtdeletemsg(rt: &Rtentry, ifp: &'static Ifnet, tableid: u32) -> Result<(), Errno> {
-    kernel::net::route::rtdeletemsg(&handle(rt), ifp, tableid, net_held("rtdeletemsg").net())
-}
-
-/// `rtredirect(dst, gateway, src, rtp, rdomain)`: the redirect's route given to `rtp`, its
-/// reference parked.
-pub fn rtredirect(
-    dst: &[u8],
-    gateway: &[u8],
-    src: &[u8],
-    rtp: Option<&mut Option<&'static Rtentry>>,
-    rdomain: u32,
-) {
-    let net = net_held("rtredirect");
-    let (dst, gateway, src) = (sa_view(dst), sa_view(gateway), sa_view(src));
-    match rtp {
-        Some(s) => {
-            let mut r = slot_in(s);
-            kernel::net::route::rtredirect(dst, gateway, src, Some(&mut r), rdomain, net.net());
-            *s = r.map(park);
-        }
-        None => kernel::net::route::rtredirect(dst, gateway, src, None, rdomain, net.net()),
-    }
-}
-
-/// `rt_ifa_add(ifa, flags, dst, rdomain)`.
-pub fn rt_ifa_add(ifa: &IfaddrRef, flags: u32, dst: &[u8], rdomain: u32) -> Result<(), Errno> {
-    kernel::net::route::rt_ifa_add(
-        ifa,
-        flags,
-        sa_view(dst),
-        rdomain,
-        net_held("rt_ifa_add").net(),
-    )
-}
-
-/// `rt_ifa_del(ifa, flags, dst, rdomain)`.
-pub fn rt_ifa_del(ifa: &IfaddrRef, flags: u32, dst: &[u8], rdomain: u32) -> Result<(), Errno> {
-    kernel::net::route::rt_ifa_del(
-        ifa,
-        flags,
-        sa_view(dst),
-        rdomain,
-        net_held("rt_ifa_del").net(),
-    )
-}
-
-/// `rt_ifa_addlocal(ifa)`.
-pub fn rt_ifa_addlocal(ifa: &IfaddrRef) -> Result<(), Errno> {
-    kernel::net::route::rt_ifa_addlocal(ifa, net_held("rt_ifa_addlocal").net())
-}
-
-/// `rt_ifa_dellocal(ifa)`.
-pub fn rt_ifa_dellocal(ifa: &IfaddrRef) -> Result<(), Errno> {
-    kernel::net::route::rt_ifa_dellocal(ifa, net_held("rt_ifa_dellocal").net())
-}
-
-/// `rt_ifa_purge(ifa)`.
-pub fn rt_ifa_purge(ifa: &IfaddrRef) {
-    kernel::net::route::rt_ifa_purge(ifa, net_held("rt_ifa_purge").net());
-}
-
-/// `rt_timer_add(rt, queue, rtableid)`.
-pub fn rt_timer_add(
-    rt: &Rtentry,
-    queue: &'static RttimerQueue,
-    rtableid: u32,
-) -> Result<(), Errno> {
-    kernel::net::route::rt_timer_add(&handle(rt), queue, rtableid)
-}
-
-/// `rt_timer_queue_flush(rtq)`.
-pub fn rt_timer_queue_flush(rtq: &'static RttimerQueue) {
-    kernel::net::route::rt_timer_queue_flush(rtq, net_held("rt_timer_queue_flush").net());
-}
-
-/// `rt_if_track(ifp)`.
-pub fn rt_if_track(ifp: &'static Ifnet) -> Result<(), Errno> {
-    kernel::net::route::rt_if_track(ifp, net_held("rt_if_track").net())
-}
-
-/// `route_cache(ro, dst, src, rtableid)` (`Route::cache4`).
-pub fn route_cache(
-    ro: &mut Route,
-    dst: &InAddr,
-    src: Option<&InAddr>,
-    rtableid: u32,
-) -> Result<(), Errno> {
-    ro.cache4(
-        dst.s_addr.to_ne_bytes(),
-        src.map(|s| s.s_addr.to_ne_bytes()),
-        rtableid,
-    )
-}
-
-/// `route_mpath(ro, dst, src, rtableid)` (`Route::mpath4`): the cached route, lent.
-pub fn route_mpath(
-    ro: &mut Route,
-    dst: &InAddr,
-    src: Option<&InAddr>,
-    rtableid: u32,
-) -> Option<&'static Rtentry> {
-    ro.mpath4(
-        dst.s_addr.to_ne_bytes(),
-        src.map(|s| s.s_addr.to_ne_bytes()),
-        rtableid,
-        net_held("route_mpath").net(),
-    )
-    .map(as_static)
-}
-
-/// `route6_cache(ro, dst, src, rtableid)` (`Route::cache6`).
-pub fn route6_cache(
-    ro: &mut Route,
-    dst: &In6Addr,
-    src: Option<&In6Addr>,
-    rtableid: u32,
-) -> Result<(), Errno> {
-    ro.cache6(&dst.s6_addr, src.map(|s| &s.s6_addr), rtableid)
-}
-
 /// `route6_mpath(ro, dst, src, rtableid)` (`Route::mpath6`): the cached route, lent.
 pub fn route6_mpath(
     ro: &mut Route,
@@ -479,83 +298,6 @@ pub fn route6_mpath(
         net_held("route6_mpath").net(),
     )
     .map(as_static)
-}
-
-/// A protocol control block's route cache (`Inpcb::inp_route`, `SynCache::sc_route`): the
-/// kernel's owned [`Route`] in a cell of the pcb, which `bsd` reaches through `&`.
-/// [`RouteCell::loan`] takes the route out for a call and puts it back when the loan ends
-/// (docs/SCAFFOLDING.md, D-N6.3b-7).
-///
-/// Every method moves the route (a loan out and back, `take`, `set`): each is a write, so
-/// the caller holds the lock of the cache's owner, the `[s]` of the C (the socket lock of
-/// the pcb; for a syn cache entry the listening socket's, or the last reference), and never
-/// reads another owner's cache under a lock of its own: two threads' moves of one cell race.
-/// `Inpcb::route` and `Inpcb::set_route` check the pcb's socket lock before they call these.
-pub struct RouteCell(core::cell::Cell<Option<Route>>);
-
-impl RouteCell {
-    /// An empty cache.
-    pub const fn new() -> Self {
-        Self(core::cell::Cell::new(Some(Route::new())))
-    }
-
-    /// The route taken out, an empty cache left (the C's struct assignment out of a cache
-    /// whose `ro_rt` is then cleared).
-    pub fn take(&self) -> Route {
-        self.0.take().unwrap_or_default()
-    }
-
-    /// The route put in, the old one dropped (its handle given back).
-    pub fn set(&self, ro: Route) {
-        drop(self.0.replace(Some(ro)));
-    }
-
-    /// The route, lent until the loan's drop.
-    pub fn loan(&self) -> RouteLoan<'_> {
-        RouteLoan {
-            cell: self,
-            ro: Some(self.0.take().unwrap_or_default()),
-        }
-    }
-}
-
-impl Default for RouteCell {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// A [`RouteCell`]'s route, out of its cell until this drops.
-pub struct RouteLoan<'a> {
-    /// Where the route goes back.
-    cell: &'a RouteCell,
-    /// The route.
-    ro: Option<Route>,
-}
-
-impl core::ops::Deref for RouteLoan<'_> {
-    type Target = Route;
-    fn deref(&self) -> &Route {
-        match &self.ro {
-            Some(r) => r,
-            None => panic(format_args!("RouteLoan: no route")),
-        }
-    }
-}
-
-impl core::ops::DerefMut for RouteLoan<'_> {
-    fn deref_mut(&mut self) -> &mut Route {
-        match &mut self.ro {
-            Some(r) => r,
-            None => panic(format_args!("RouteLoan: no route")),
-        }
-    }
-}
-
-impl Drop for RouteLoan<'_> {
-    fn drop(&mut self) {
-        self.cell.0.set(self.ro.take());
-    }
 }
 
 /// ddb's console as a `fmt::Write`.

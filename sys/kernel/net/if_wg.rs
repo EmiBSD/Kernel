@@ -216,7 +216,7 @@ use super::mbuf::{
     mq_empty, mq_enqueue, mq_purge, mq_push,
 };
 use super::mbuf2::{m_tag_find, m_tag_find_mut, m_tag_get, m_tag_prepend};
-use super::pf_hooks;
+use super::pf::link::pf_pkt_addr_changed;
 use super::proto::SockaddrView;
 use super::route::Rtentry;
 use super::sockbuf::sbcreatecontrol;
@@ -2732,7 +2732,7 @@ fn wg_decap(sc: &WgSoftc, peer: &PeerRef, mut m: MbufBox) -> Option<MbufBox> {
     ph.ph_rtableid.set(ifp.if_rdomain.get());
     m.m_flags().set(m.flags() & !(M_MCAST | M_BCAST));
     // NPF > 0
-    pf_hooks::pf_pkt_addr_changed(&m);
+    pf_pkt_addr_changed(&m.m_pkthdr().pf);
 
     Some(m)
 }

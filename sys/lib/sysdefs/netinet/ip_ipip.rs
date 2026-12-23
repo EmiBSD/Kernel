@@ -99,10 +99,8 @@
 //!
 //! ## Redesign
 //! - N8.0d: `struct ipipstat` and the indices of its per-CPU counters (`enum ipipstat_counters`),
-//!   and the sysctl names `IPIPCTL_*` moved here from `bsd`'s `sys/bsd/netinet/ip_ipip.rs`, which
-//!   re-exports them under LZ's path, so that the kernel's IPsec (N8.6) and `bsd`'s speak one ABI.
-//!   Nothing was renamed and no size, offset or value changed; the rest of the header stays in
-//!   `bsd`'s file.
+//!   and the sysctl names `IPIPCTL_*` moved here from `bsd`'s `sys/bsd/netinet/ip_ipip.rs`, gone
+//!   since N8.7. Nothing was renamed and no size, offset or value changed.
 //! - The statistics are `abi_pod!` (LZ had no `AbiPod` impl), with compile-time checks of the
 //!   size, alignment and every field offset, the literals the C header gives on LP64.
 

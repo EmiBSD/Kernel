@@ -25,6 +25,9 @@
 //! `docs/ARCHITECTURE.md`.
 
 #![no_std]
+// Whether an mbuf may cross CPUs is proved through the state key its header names, so through all
+// of pf's objects; behind a socket or a process that proof is deeper than the default, 128.
+#![recursion_limit = "256"]
 
 // The host build (tests and the `arch/host` double) links std; bare-metal never does.
 #[cfg(not(target_os = "none"))]

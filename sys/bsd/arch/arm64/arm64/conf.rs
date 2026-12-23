@@ -87,10 +87,9 @@ use crate::dev::ic::com::{comclose, comioctl, comopen, comread, comstop, comtty,
 use crate::dev::ic::lpt::{lptclose, lptopen, lptwrite};
 use crate::dev::midi::{NMIDI, midiclose, midiioctl, midikqfilter, midiopen, midiread, midiwrite};
 use crate::machine::conf::Devsw;
-use crate::net::pf_ioctl::{NPF, pfclose, pfioctl, pfopen};
 use crate::sys::conf::{
     Bdevsw, Cdevsw, bdev_disk_init, bdev_notdef, cdev_disk_init, cdev_gpio_init, cdev_lpt_init,
-    cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_pf_init, cdev_tty_init,
+    cdev_midi_init, cdev_mm_init, cdev_notdef, cdev_tty_init,
 };
 use crate::sys::errno::Errno;
 use crate::sys::param::NODEV;
@@ -237,10 +236,10 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     // The following slots are reserved for isdn4bsd.
     cnotdef(),                                                        // 56: i4b main device
     cnotdef(),                                                        // 57: i4b control device
-    cnotdef(),                                              // 58: i4b raw b-channel access
-    cnotdef(),                                              // 59: i4b trace device
-    cnotdef(),                                              // 60: i4b phone device
-    cnotdef(),                                              // 61: USB controller (the kernel's row)
+    cnotdef(), // 58: i4b raw b-channel access
+    cnotdef(), // 59: i4b trace device
+    cnotdef(), // 60: i4b phone device
+    cnotdef(), // 61: USB controller (the kernel's row)
     cnotdef(), // 62: USB generic HID (the kernel's row)
     cnotdef(), // 63: USB generic driver (the kernel's row)
     cnotdef(), // 64: USB printers (ulpt: not ported)
@@ -252,7 +251,7 @@ pub static CDEVSW: Devsw<Cdevsw, 101> = Devsw([
     cnotdef(), // 70: /dev/openprom (openprom: not ported)
     cnotdef(), // 71: EFI (efi: not ported)
     cnotdef(), // 72: PCI user (USER_PCICONF not configured)
-    Cell::new(cdev_pf_init(NPF, pfopen, pfclose, pfioctl)), // 73: packet filter
+    cnotdef(), // 73: packet filter (the kernel's row)
     cnotdef(), // 74: ALTQ (deprecated)
     cnotdef(), // 75
     cnotdef(), // 76: generic radio I/O (radio: not ported)

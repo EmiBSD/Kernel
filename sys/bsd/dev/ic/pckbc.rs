@@ -1312,9 +1312,7 @@ mod tests {
     fn controller() -> (&'static PckbcInternal, Wheel) {
         // The page system's lock, then the wheel's: `timeout_startup`'s precondition (no test
         // with a timeout queued runs beside its reset).
-        let m = kernel::testutil::MEMORY
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let m = kernel::testutil::memory();
         let g = crate::kern::kern_timeout::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());

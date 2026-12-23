@@ -60,12 +60,7 @@
 //! LZ: sys/net/pf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Behind the kernel's `pflog` feature (on by default since N8.5i), as the C's
-//!   `#if NPFLOG > 0`: `pf_state_export`'s copy of the state's `log`.
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
-//! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
-//!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (on by
-//!   default since N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition.
 //! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
 //!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
 //! - `pf_state_import` refuses an image that sets a priority past `IFQ_MAXPRIO`, as
@@ -222,10 +217,7 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
     };
 
     sp.direction = conf.direction;
-    #[cfg(feature = "pflog")]
-    {
-        sp.log = conf.log;
-    }
+    sp.log = conf.log;
     sp.timeout = timeout;
     let mut flags = st.state_flags();
     if st.sync.deferred.load(Ordering::Relaxed) {
@@ -260,7 +252,7 @@ pub fn pf_state_export(sp: &mut PfsyncState, st: &PfState) {
 
 /// `pf_state_alloc_scrub_memory`: a scrub record for the peer `d` when its image `s` has
 /// one and `d` none yet.
-pub fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Result<(), Errno> {
+fn pf_state_alloc_scrub_memory(s: &PfsyncStatePeer, d: &PfStatePeer) -> Result<(), Errno> {
     if s.scrub.scrub_flag != 0 && !d.scrub.is_set() {
         return pf_normalize_tcp_alloc(d);
     }
@@ -476,7 +468,6 @@ fn state_of_image(
     tot.set(tot.get().wrapping_add(1));
 
     st.sync.time.set(now);
-    #[cfg(feature = "pfsync")]
     crate::net::if_pfsync::pfsync_init_state(&st, &skw, flags);
 
     let inserted = pf_state_insert(w, skw, sks, &st);
@@ -691,7 +682,7 @@ mod tests {
         b.extend([0xc1, 0xc2, 0xc3, 0xc4]); // creatorid
         b.extend([0, 0, 0, 3, 0xff, 0xff, 0xff, 0xff]); // rtableid
         b.extend([0x12, 0x34, 2, 6, PF_OUT]); // max_mss, af, proto, direction
-        b.push(if cfg!(feature = "pflog") { 0x44 } else { 0 }); // log
+        b.push(0x44); // log
         b.extend([0x33, 2, 0, 0, 0x55, 0x66]); // rt, timeout, sync_flags, updates, ttl, tos
         b.extend([0x02, 0x08, 0x71, 0x72]); // state_flags, set_prio
         assert_eq!(bytes_of(core::slice::from_ref(&sp)), &b[..]);

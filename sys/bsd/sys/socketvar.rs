@@ -53,9 +53,10 @@
 //!
 //! Upstream: sys/sys/socketvar.h @ 3ce1f3f79392
 //!
-//! `bsd`'s protocols (inet's, route's, pfkey's, nfs's sockets) reach the kernel's socket
-//! through this adapter: the types and constants re-exported, the header's inline functions
-//! over the kernel's, and the `&'static Socket` LZ's code keeps ([`as_static`]).
+//! `bsd`'s pcb adapters and tests (its protocols and its pf until N8.7) reach the kernel's
+//! socket through this adapter: the types and constants re-exported, the header's
+//! inline functions over the kernel's, and the `&'static Socket` LZ's code keeps
+//! ([`as_static`]).
 //!
 //! ## Deviations
 //! - A [`Socket`] `bsd` holds by `&'static` is counted by its holder, as the C's convention
@@ -124,25 +125,4 @@ pub fn so_pcb(so: &Socket) -> *mut core::ffi::c_void {
     core::ptr::with_exposed_provenance_mut(so.legacy_pcb())
 }
 
-/// `so->so_pcb = pcb` of a socket of one of `bsd`'s domains (its address exposed, so
-/// [`so_pcb`] gives the pointer back).
-pub fn set_so_pcb(so: &Socket, pcb: *mut core::ffi::c_void) {
-    so.set_legacy_pcb(pcb.expose_provenance());
-}
-
-/// `sb_notify(sb)`: do we need to notify the other side when I/O is possible?
-pub fn sb_notify(sb: &Sockbuf) -> bool {
-    sb.sb_notify()
-}
-
-/// `sbspace_locked(sb)`: how much space is there in a socket buffer (its mutex held, or
-/// the counts' snapshot)?
-pub fn sbspace_locked(sb: &Sockbuf) -> i64 {
-    sb.space_unlocked()
-}
-
-/// `sbspace(sb)`: [`sbspace_locked`] under the buffer's mutex.
-pub fn sbspace(sb: &Sockbuf) -> i64 {
-    sb.sbspace()
-}
 /* </CODE> */
