@@ -608,3 +608,5 @@ metadata:
 - (N8.6d) `gettime()` of a test is whatever the clock tests left (1,700,000,000 or 0): a fixture that exports a time sets the field itself, never takes the default.
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
+- (N8.5j) A test that a `timeout_barrier` waits: give the timeout a slow handler with `set_shared` that also ends when the wait is over, run it on a scoped thread (`tick_once`, or `take_due_proc` and then `timeout::run_proc_barrier` for a `TIMEOUT_PROC` one), and assert that the wait was not over first: right code can never fail it, however slow the machine.
+- (N8.5j) A model of pf's table for random inserts needs `pf_state_key_attach`'s reuse: a TCP state with both sides past `FIN_WAIT_2` makes room for the same connection again.
