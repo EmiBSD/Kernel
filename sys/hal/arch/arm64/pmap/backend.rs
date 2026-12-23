@@ -150,7 +150,12 @@
 //!   level-0 one) to the next entry's first address (docs/OPENBSD_BUGS.md, row 1005); the C
 //!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`. Both
 //!   end at once in a user pmap that holds no descriptor; a level-3 table stays until the
-//!   pmap's last drop, as in the C, so one that was used once still costs its 512 entries.
+//!   pmap's last drop, as in the C, so one that was used once still costs its 512 entries:
+//!   `uvm`'s calls are of a gibibyte at most, 512 of those tables (`pmap_pieces` of
+//!   `kernel::vm::map`).
+//! - The last drop of a user pmap frees its tables without a look at the level-3 slots: the
+//!   C reads the 512 of each for descriptors to free, and here there is none, since the drop
+//!   panics while `mapped`, their count, is not 0.
 //! - Stricter than OpenBSD's arm64, whose kernel leaves may execute (`ap_bits_kern[PROT_EXEC]`
 //!   carries no `ATTR_PXN`, `pmap.c`) and whose tables carry no `PXNTable`, though nothing
 //!   asks a kernel page to: the kernel pmap refuses `PROT_EXEC` (`pmap_enter`,
@@ -1990,17 +1995,12 @@ impl PmapBackend for Backend {
             return;
         };
         let top = usize::from(!pmap.md.four_level());
-        let mut locked = pmap_lock(pmap);
-        vp::destroy(
-            root,
-            top,
-            &mut |slot| drop(slot.take(&mut locked, &PMAP_PTED_POOL)),
-            &mut |t| {
-                pages.free_ptp(t.hw);
-                pages.free_ptp(t.sw);
-            },
-        );
-        drop(locked);
+        // No lock, as in the C: nothing else reaches the tables, and no slot holds a
+        // descriptor to take back (the drop's check of `mapped`).
+        vp::destroy(root, top, &mut |t| {
+            pages.free_ptp(t.hw);
+            pages.free_ptp(t.sw);
+        });
         pages.free_ptp(root.hw);
         pages.free_ptp(root.sw);
         pmap.md.root_hw.store(0, Ordering::Release);
