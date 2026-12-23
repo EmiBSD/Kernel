@@ -381,7 +381,7 @@ pub(crate) fn sr_raid1c_rw(sd: &SdRef, counter: &AtomicU32, w: WuId) -> Result<(
         // DNPRINTF(SR_D_INTR, "%s: sr_raid1c_rw: wu %p xs: %p\n")
 
         let Ok(data) = rv else {
-            // fail io (once: see the deviations)
+            // fail io (once: see the deviations; OPENBSD_BUGS 813)
             return Err(Errno::EIO);
         };
         sr_raid1c_dev_rw(sd, st, counter, w, &x, blkno, data)
@@ -501,10 +501,11 @@ mod tests {
 
     use sysdefs::dev::biovar::{BIOC_SDINVALID, BIOC_SDUNUSED};
 
+    use crate::crypto::crypto::crypto_freesession;
     use crate::dev::scsi::scsiconf::XS_NOERROR;
     use crate::dev::softraid::testsr::{Rng, run_done, rw_unit};
     use crate::dev::softraid::{sr_wu_get, sr_wu_put};
-    use crate::dev::softraid_crypto::testcrypto::{Volume, with_crypto, xts};
+    use crate::dev::softraid_crypto::testcrypto::{Volume, done, with_crypto, xts};
     use crate::dev::softraidvar::CcbBuf;
     use crate::fs::testfs::{TestGlue, setup};
 
@@ -738,6 +739,27 @@ mod tests {
             let w = sr_wu_get(&v.sd).unwrap();
             sr_wu_put(&v.sd, w);
             assert_eq!(v.sd.state.lock().wu_pending, 0);
+        });
+    }
+
+    /// A write that cannot be encrypted (its session is gone from the driver) is refused by
+    /// its return alone, on every chunk: nothing is written and the transfer is not completed
+    /// here to be completed again (OPENBSD_BUGS 813; `softraid_crypto`'s test for 812).
+    #[test]
+    fn a_write_that_cannot_be_encrypted_reaches_no_chunk() {
+        let _g = setup();
+        with_crypto(|| {
+            let (v, _) = volume_up([BIOC_SDONLINE; 3]);
+            let sid = v.sid(WuId(0));
+            crypto_freesession(sid).unwrap();
+            assert_eq!(v.send(false, 0, &[9; 512]).err(), Some(Errno::EIO));
+            assert!(v.dbl.take().is_empty(), "nothing written");
+            assert!(done().is_empty(), "not completed here");
+            {
+                let st = v.sd.state.lock();
+                assert_eq!((st.wu_pending, st.wu_freeq.len()), (0, st.wu.len()));
+            }
+            assert!(v.disk.iter().flatten().all(|&b| b == 0));
         });
     }
 }
