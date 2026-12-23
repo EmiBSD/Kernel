@@ -823,3 +823,6 @@ metadata:
 - A waiter that polls the machine lock every 5 s loses it to one that polls every second, twice in a row: poll at 1 s (N8.6c1b).
 - "Do not merge branch X" holds until the coordinator lifts it, also once X is on main and a merge of main would bring it: ask, and go on with what was asked meanwhile (N8.6c1b).
 - A merge commit and a new test in one working tree: resolve and `git add` the conflicts, commit the index alone, then add the test, so the merge holds nothing but the merge (N8.6c1b).
+- A file that moves from `bsd` into `kernel` meets the pedantic lints for the first time: `just cargo clippy -p kernel --no-deps` right after the move, not at the close (N8.3).
+- `docs/OPENBSD_BUGS.md`'s totals are counted from the Status column (split at a `|` with no backslash before it): the sum of two branches' own lines was one off after two merges (N8.3).
+- A script that waits for the machine lock sets its `EXIT` trap after its `mkdir` succeeds: stopped while it waits, it must not remove the owner's lock (N8.3).
