@@ -116,6 +116,11 @@
 //! - The rename helpers return what the C stores through out-parameters
 //!   (`RenameEntered`, `RenameLocked`, the intermediate node); their `goto fail<n>`
 //!   ladders are nested labelled blocks (LZ's).
+//! - A rename whose two names have become one node hands that node to
+//!   `tmpfs_rename_cache_purge` once. The C hands it twice, and the function's
+//!   `KASSERT(fvp != tvp)` (tmpfs_vnops.c:2518) stops a `DIAGNOSTIC` kernel after the branch
+//!   made for that case (`:1476-1494`) has done its work (docs/OPENBSD_BUGS.md, row 968). What
+//!   is purged is the same: the node is no directory there.
 //! - `tmpfs_strategy`, `tmpfs_ioctl` and `tmpfs_bwrite` take no arguments (LZ's).
 //!
 //! ## Redesign
@@ -1403,7 +1408,9 @@ fn tmpfs_sane_rename<G: ProcGlue>(
 
             // success:
             VN_KNOTE(fvp, NOTE_RENAME);
-            tmpfs_rename_cache_purge(fdvp, fvp, tdvp, tvp);
+            // One node under both names (the branch above) goes in once, as `fvp`.
+            let other = tvp.filter(|&t| !ptr::eq(t, fvp));
+            tmpfs_rename_cache_purge(fdvp, fvp, tdvp, other);
             Ok(())
         };
 
@@ -3117,9 +3124,9 @@ mod tests {
     /// reaches (dorenameat returns first) and a `link(2)` racing between namei and the rename
     /// locks does: through `tmpfs_sane_rename` itself, two names of one file in a directory
     /// lose the source name (`tmpfs_do_remove`, the count 2 -> 1); a name renamed onto itself
-    /// (`tde == fde`) keeps both names; a directory onto itself is `EINVAL`. The C's
-    /// `tmpfs_rename_cache_purge` asserts `fvp != tvp` after the first two (a `DIAGNOSTIC`
-    /// kernel panics there, the C's and the kernel's alike); the host tests run without it.
+    /// (`tde == fde`) keeps both names; a directory onto itself is `EINVAL`. A `DIAGNOSTIC`
+    /// kernel of the C panics after the first two (the module's deviations); here
+    /// `diagnostic` changes nothing.
     #[test]
     fn rename_of_one_node_onto_itself_is_the_c_s() {
         let (_g, p, _mp) = setup_root();
