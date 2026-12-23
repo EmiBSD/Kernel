@@ -1286,6 +1286,35 @@ impl PfLimitedPool for PfAnchorLimit {
     }
 }
 
+/// `PF_LIMIT_SRC_NODES`: how many source nodes there may be. The C's hard limit is the pool's,
+/// whose items and nodes are the same; here a node taken off the tree is an item for as long as
+/// something holds it, and `pf_status.src_nodes` counts those that track.
+pub struct PfSrcNodeLimit(AtomicU32);
+
+/// The one there is; without limit until `DIOCSETLIMIT` sets one, as the C's pool.
+pub static PF_SRC_NODE_LIMIT: PfSrcNodeLimit = PfSrcNodeLimit(AtomicU32::new(u32::MAX));
+
+impl PfSrcNodeLimit {
+    /// Whether another node may come, under `PF_LOCK`.
+    pub fn has_room(&self, _pf: &PfWrite) -> bool {
+        PF_STATUS.src_nodes() < self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PfLimitedPool for PfSrcNodeLimit {
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        if self.nout() > u64::from(n) {
+            return Err(Errno::EINVAL);
+        }
+        self.0.store(n, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn nout(&self) -> u64 {
+        u64::from(PF_STATUS.src_nodes())
+    }
+}
+
 /// A pool `pf_pool_limits` names: `pool_sethardlimit` and `pr_nout`, what `DIOCSETLIMIT`
 /// and `pfattach` ask of it, over pools of different item types.
 pub trait PfLimitedPool: Sync {
@@ -1541,7 +1570,7 @@ pub fn pf_pools_init() -> Result<(), Errno> {
     made(PFI_ADDR_PL.init_recorded(IPL_SOFTNET, 0, "pfiaddrpl"))?;
     made(PFR_KTABLE_PL.init_recorded(IPL_SOFTNET, 0, "pfrktable"))?;
     made(PF_STATE_SCRUB_PL.init(IPL_SOFTNET, 0, "pfstscr"))?;
-    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_TREE_PL);
+    pf_pool_limit_set(PF_LIMIT_SRC_NODES, &PF_SRC_NODE_LIMIT);
     pf_pool_limit_set(PF_LIMIT_TABLES, &PFR_KTABLE_PL);
     pf_pool_limit_set(PF_LIMIT_ANCHORS, &PfAnchorLimit);
     Ok(())
