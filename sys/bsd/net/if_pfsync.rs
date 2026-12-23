@@ -4352,7 +4352,14 @@ mod tests {
     /// state, and the counters of the SAs. A datagram that only this copy mistakes is left out
     /// ([`Met`]). Nor does a state end while something of it waits to be sent, unless it ends
     /// here: this copy goes on to send it (docs/OPENBSD_BUGS.md, 920); and no SA is told of as
-    /// used to send, which this copy does not see (748). Deleted with this file at N8.7.
+    /// used to send, which this copy does not see (748).
+    ///
+    /// Both hold back first packets, one for each copy of the same connection, which leave in
+    /// the same step and order, by a peer's word or after their time. They are IPv4's, of states
+    /// that go by the routing table, and good packets with no IP options, one a state at a
+    /// time. So of 921 to 925 one shows, 925: this copy's leave with another `ip_id`, the
+    /// kernel's with their own. The others are not met here: 921 needs `route-to`, 922 a down
+    /// beside the work, 923 and 924 are pf_test's. Deleted with this file at N8.7.
     #[test]
     fn diff_pfsync() {
         use core::slice::from_mut;
@@ -4379,16 +4386,22 @@ mod tests {
         use kernel::time::tc::TIME_UPTIME;
         use kernel::time::timeout::{hz, tick_once};
         use sysdefs::net::if_::{IfParent, Ifreq};
+        use sysdefs::net::sockio::SIOCAIFADDR;
         use sysdefs::netinet::in_::SockaddrIn;
+        use sysdefs::netinet::in_var::InAliasreq;
 
         use crate::kern::proc_glue::BsdProcGlue as G;
         use crate::net::pf::{pf_purge_expired_states, pf_remove_state};
+        use crate::net::route::route_init;
+        use crate::net::rtable::rtable_init;
         use crate::netinet::ip_ipsp::{ipsp_reset, puttdb, tdb_alloc};
 
         /// How many states each of two systems may have.
         const IDS: u32 = 10;
         const OURS: u32 = 0x0101_0101;
         const PEER: u32 = 0x0202_0202;
+        /// The `ip_id` that a first packet comes with.
+        const FIRST_ID: u16 = 0xfe57;
 
         /// The softnets have nothing left to do.
         fn softnets() {
@@ -4409,6 +4422,11 @@ mod tests {
         let _g = setup();
         crate::net::if_::softnet_init();
         crate::netinet::ip_id::ip_randomid_init();
+        // An earlier test's routes are in the memory just reset.
+        kernel::net::rtable::rtable_test_reset();
+        kernel::net::route::rtlabel_test_reset();
+        rtable_init();
+        route_init();
         pf_ioctl::pfattach::<G>(1);
         PF_STATUS.running.set(1);
         NATIVE_STATUS.running.set(1);
@@ -4451,6 +4469,26 @@ mod tests {
         tifp.if_flags.set(tifp.if_flags.get() | IFF_UP);
         both_locks(|| assert_eq!(pfsync_up(sc), Ok(())));
         let osync = if_unit_index(b"osync0");
+
+        // Where the first packets that waited go: 10.3.0.2 for this copy's, .3 for the kernel's.
+        let (dsync, held) = diff_wire(b"dsync0");
+        kernel::net::if_::if_alloc_sadl(dsync);
+        let sin = |a: [u8; 4]| SockaddrIn {
+            sin_len: 16,
+            sin_family: AF_INET,
+            sin_addr: InAddr {
+                s_addr: u32::from_ne_bytes(a),
+            },
+            ..SockaddrIn::default()
+        };
+        let mut ifra = zeroed::<InAliasreq>();
+        ifra.ifra_name = dsync.if_xname.get();
+        ifra.ifra_addr = sin([10, 3, 0, 1]);
+        ifra.ifra_mask = sin([255, 255, 255, 0]);
+        let data = bytes_of_mut(from_mut(&mut ifra));
+        kernel::netinet::in_::in_ioctl(SIOCAIFADDR, data, Some(dsync), true).expect("an address");
+        sc.sc_defer.set(1);
+        native::pfsync_test_defer();
 
         // The same SAs, to 10.0.0.1 and so on.
         ipsp_reset();
@@ -4529,6 +4567,10 @@ mod tests {
             while purge::pf_purge_expired_states::<G>(1 << 20, 64) == 64 {}
         };
         let second = || {
+            for s in &sc.sc_slices {
+                s.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
+            }
+            native::pfsync_test_late();
             (0..hz() + 10).for_each(|_| tick_once());
             softnets();
             // The bulk updates go on to their end.
@@ -4614,11 +4656,13 @@ mod tests {
         // that were there, and the times that each thing was done.
         let mut sent = [0; PFSYNC_ACT_MAX as usize];
         let (mut left_out, mut there) = (0, 0);
-        let mut done = [0; 11];
+        let mut done = [0; 12];
+        // The first packets that left, at once by a peer's word and in all.
+        let (mut told, mut left) = (0, 0);
         // Whether something waits to be sent.
         let mut waits = false;
         for step in 0..12_000 {
-            let what = r.any(24);
+            let what = r.any(26);
             let (id, creator) = (u64::from(1 + r.any(IDS)), r.of(&[OURS, PEER]));
             let what = match what {
                 // One loaded, of a rule that says `no-sync` now and then.
@@ -4728,6 +4772,51 @@ mod tests {
                     second();
                     waits = false;
                     10
+                }
+                // The first packet of a connection, numbered by the step.
+                24 | 25 => {
+                    let Some((a, b)) = find(id, creator) else {
+                        continue;
+                    };
+                    let v4 = a.key[PF_SK_WIRE]
+                        .get()
+                        .is_some_and(|k| k.af.get() == AF_INET);
+                    if !v4 || a.sync_defer.get().is_some() {
+                        pf_state_unref(Some(a));
+                        continue;
+                    }
+                    let first = |to: u8| {
+                        let mut p = [0; 28];
+                        (p[0], p[3], p[8], p[9]) = (0x45, 28, 64, IPPROTO_UDP as u8);
+                        p[4..6].copy_from_slice(&FIRST_ID.to_be_bytes());
+                        p[12..20].copy_from_slice(&[10, 3, 0, 1, 10, 3, 0, to]);
+                        (p[21], p[23], p[25]) = (1, 2, 8);
+                        p[26..].copy_from_slice(&(step as u16).to_be_bytes());
+                        packet(&p, 0)
+                    };
+                    let (m, n) = (first(2), unpark(first(3)));
+                    let theirs = pfsync_defer(a, m);
+                    if !theirs {
+                        m_freem(m);
+                    }
+                    let ours = native::pfsync_would_defer(&b, &n);
+                    assert_eq!(ours, theirs, "{step}");
+                    if ours {
+                        assert!(native::pfsync_defer(&b, n).is_ok());
+                    }
+                    pf_state_unref(Some(a));
+                    waits = true;
+                    // Every other time the peer says at once that it has the state.
+                    if r.any(2) == 0 {
+                        let ack = PfsyncInsAck {
+                            id: htobe64(id),
+                            creatorid: creator,
+                        };
+                        let ack = wire_bytes(&ack).to_vec();
+                        let m = message(PFSYNC_ACT_INS_ACK, ack.len(), &[ack]);
+                        receive(&datagram(&m));
+                    }
+                    11
                 }
                 // A peer's datagram.
                 _ => {
@@ -4851,6 +4940,26 @@ mod tests {
                 assert!(a == b, "{step}: {what}: {i} at {at:?}\n{a:?}\n{b:?}");
             }
             assert_eq!(b.len(), a.len(), "{step}: {what}");
+            let out = held.0.lock().unwrap().split_off(0);
+            let [a2, b2] = [2, 3].map(|to| -> Vec<Vec<u8>> {
+                let its = out.iter().filter(|p| p[19] == to);
+                its.map(|p| {
+                    let mut p = p.clone();
+                    if to == 3 {
+                        assert_eq!(p[4..6], FIRST_ID.to_be_bytes(), "{step}");
+                    }
+                    // Row 925, the sum that has it, and the copy it is of.
+                    for i in [4, 5, 10, 11, 19] {
+                        p[i] = 0;
+                    }
+                    p
+                })
+                .collect()
+            });
+            assert_eq!(b2, a2, "{step}: {what}");
+            assert_eq!(a2.len() + b2.len(), out.len());
+            left += a2.len();
+            told += if matches!(what, 9 | 11) { a2.len() } else { 0 };
             for b in &a {
                 let mut p = &b[40..];
                 while let [act, words, n, count, rest @ ..] = p {
@@ -4891,9 +5000,10 @@ mod tests {
         ] {
             assert!(sent[usize::from(act)] > 10, "{act}: {sent:?}");
         }
+        assert!(told > 50 && left > 100, "{told} {left}");
         assert!(there > 10_000 && left_out < 1000, "{there} {left_out}");
 
-        // Nothing of either is left, not even of a creator that a bad byte made.
+        // Nothing of either is left, no first packet, and no state, not even of a creator that a bad byte made.
         second();
         bury();
         while let Some(st) = PF_STATE_LIST.pfs_list.first() {
@@ -4906,6 +5016,7 @@ mod tests {
             [crate::net::pf::PF_STATE_PL.nout(), NATIVE_STATES.nout()],
             nout
         );
+        assert_eq!(PFSYNC_DEFERRALS_POOL.nout(), 0);
         // The half open connections: the kernel's count is back where it was. This copy's drifts
         // (908), and is not left to another test.
         let now = NATIVE_STATUS.states_halfopen.load(Ordering::Relaxed);

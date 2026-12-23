@@ -2845,6 +2845,30 @@ pub fn pfsync_test_bulk_again() -> bool {
     let due = sc.and_then(|sc| crate::time::timeout::take_due_proc(&sc.snd_tmo));
     due.map(|run| run()).is_some()
 }
+
+/// First packets are held back from now on (`ifconfig pfsync0 defer`). `bsd`'s differential
+/// test calls this.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfsync_test_defer() {
+    if let Some(e) = PFSYNCIF.load(&smr::read()) {
+        e.get().sc.sc_defer.set(1);
+    }
+}
+
+/// The first packets that wait have waited long enough: the clock stands still in the host
+/// tests. `bsd`'s differential test calls this.
+#[cfg(any(test, feature = "doubles"))]
+pub fn pfsync_test_late() {
+    let section = smr::read();
+    for s in PFSYNCIF
+        .load(&section)
+        .iter()
+        .flat_map(|e| &e.get().sc.sc_slices)
+    {
+        let m = s.s_mtx.lock();
+        m.s_deferrals.iter().for_each(|pd| pd.pd_deadline.set(0));
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
