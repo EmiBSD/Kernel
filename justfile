@@ -3170,9 +3170,9 @@ fuse_steps := disk_login + " " + \
 # 200 rounds each (docs/OPENBSD_BUGS.md): forkdrop, a fork(2) against another thread's setresuid(2)
 # (1022), execdrop, an execve(2) against the same (1027), and execpledge, an execve(2) against a
 # pledge(2) that drops "exec" (1044). A child or a program that knows the call returned must not be
-# root, or must not run. A failure proves one of those bugs. A pass proves that the calls work
-# together under a second thread (the kill of a process inside its own execve(2) among them), not
-# that a race is gone: that is the host tests' part. MP, `{{smp}}`; LZ's
+# root, or must not run. A failure proves one of those bugs. A pass proves nothing about
+# them: on 2026-12-23 the calls met in 0 of the 200 rounds of each race, on the kernel without the
+# fixes too, so what holds the fixes is the host tests. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
 smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
