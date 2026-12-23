@@ -86,7 +86,7 @@
 /* <CODE> */
 //! `bsd`'s descriptors over the kernel's (`kernel::file`, `kernel::file::descrip`): the glue the
 //! kernel's open files and tables are instantiated with ([`BsdFileGlue`]: the objects a
-//! file holds, the hooks into the vnode layer, the sockets, kqueue, signals and pledge), the
+//! file holds, the hooks into the vnode layer, the sockets, kqueue and signals), the
 //! `sysent[]` rows of the descriptor system calls, and the `/dev/fd` driver.
 //!
 //! Upstream: sys/kern/kern_descrip.c @ 3ce1f3f79392
@@ -118,7 +118,6 @@ pub use kernel::file::descrip::{
 pub use kernel::file::fdrop;
 
 use crate::conf::param::MAXFILES;
-use crate::kern::kern_pledge::{pledge_fcntl, pledge_flock, pledge_ioctl};
 use crate::kern::kern_sig::ptsignal;
 use crate::kern::subr_prf::tablefull;
 #[cfg(not(test))]
@@ -265,18 +264,6 @@ impl FileGlue for BsdFileGlue {
 
     fn sigpipe(p: &Proc) {
         ptsignal(p, SIGPIPE, SignalType::STHREAD);
-    }
-
-    fn pledge_fcntl(p: &Proc, cmd: i32) -> Result<(), Errno> {
-        pledge_fcntl(p, cmd)
-    }
-
-    fn pledge_flock(p: &Proc) -> Result<(), Errno> {
-        pledge_flock(p)
-    }
-
-    fn pledge_ioctl(p: &Proc, com: u64, fp: &File) -> Result<(), Errno> {
-        pledge_ioctl(p, com, fp)
     }
 
     fn uiomove(buf: &mut [u8], uio: &mut crate::sys::uio::Uio<'_>) -> Result<(), Errno> {

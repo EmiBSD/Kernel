@@ -120,6 +120,7 @@ use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 
 use crate::assert::kpanic;
 use crate::proc::acct::APINSYS;
+use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
 use crate::proc::{P_OWEUPC, PS_PLEDGE, PinTable, ProcGlue, SINGLE_DEEP, SINGLE_UNWIND, Thread};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};
 
@@ -446,9 +447,9 @@ pub fn mi_syscall<G: ProcGlue>(
     pin_check_at(p, code, pc)?;
 
     let pledged = p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0;
-    if pledged && let Err((error, tval)) = G::pledge_syscall(&p, code as i32) {
+    if pledged && let Err((error, tval)) = pledge_syscall(&p, code as i32) {
         hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
-        let error = G::pledge_fail(&p, error, tval);
+        let error = pledge_fail_pinned(p, error, tval);
         hal::sync::klock::kernel_unlock(); // KERNEL_UNLOCK()
         return Err(error);
     }

@@ -122,10 +122,9 @@
 //!   INP_LOWPORT`), under the same `solock(so)`; a fresh socket has no `INP_HIGHPORT`, so the
 //!   flags end as the C's. The binding file's name is a `namei_pool` buffer
 //!   (`fs::namei::pathbuf_get`), as the C's (LZ built it on its stack).
-//! - The pledge checks are the glue's (`ProcGlue::pledge_socket`, `pledge_sendit`,
-//!   `pledge_sockopt`, `bsd`'s `kern_pledge` until N8), called at the C's points with the
-//!   C's arguments (`pledge_sockopt`'s protocol is the socket's `Protocol`, whose domain's
-//!   family and number `kern_pledge` reads); none is skipped or moved.
+//! - The pledge checks (`pledge_socket`, `pledge_sendit`, `pledge_sockopt`) are called at the
+//!   C's points with the C's arguments (`pledge_sockopt`'s protocol is the socket's
+//!   `Protocol`); none is skipped or moved.
 //! - `getsock` is this module's for every caller (`kernel::base::log`'s `LIOCSFD` had a copy);
 //!   `copyaddrout` no longer takes the thread (it was `KTRACE`'s).
 //! - Locks against the C, per call: one `fd_getfile` (the table's), the file's `f_mtx` once
@@ -175,6 +174,7 @@ use crate::net::socket::{
     socreate, sogetopt, solisten, solock, solock_shared, soreceive, sosend, sosetopt, soshutdown,
     sosleep_nsec,
 };
+use crate::proc::pledge::{pledge_fail, pledge_sendit, pledge_socket, pledge_sockopt};
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, Thread, suser};
 use crate::time::clock::Timespec;
 
@@ -253,7 +253,7 @@ pub fn sys_socket<G: ProcGlue>(
     if type_ & SOCK_DNS != 0 {
         ss |= SS_DNS;
     }
-    G::pledge_socket(p, domain, ss)?;
+    pledge_socket(p, domain, ss)?;
 
     let ty = type_ & !(SOCK_CLOEXEC | SOCK_CLOFORK | SOCK_NONBLOCK | SOCK_DNS);
     let fdflags = fdflags_of(type_);
@@ -299,7 +299,7 @@ fn dns_portcheck<G: ProcGlue>(
         return Ok(());
     }
     if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
-        return Err(G::pledge_fail(p, Errno::EPERM, PLEDGE_DNS));
+        return Err(pledge_fail(p, Errno::EPERM, PLEDGE_DNS));
     }
     Err(Errno::EINVAL)
 }
@@ -342,7 +342,7 @@ fn bind_file<G: ProcGlue>(
     if so.has_state(SS_YP) {
         return Err(Errno::ENOTSOCK);
     }
-    G::pledge_socket(p, so.dom_family(), so.state())?;
+    pledge_socket(p, so.dom_family(), so.state())?;
     let nam = sockargs(name, namelen as usize, MT_SONAME)?;
     // KTRACE: not configured.
     let mut w = solock_shared(so);
@@ -530,7 +530,7 @@ fn connect_file<G: ProcGlue>(
     if so.has_state(SS_YP) {
         return Err(Errno::ENOTSOCK);
     }
-    G::pledge_socket(p, so.dom_family(), so.state())?;
+    pledge_socket(p, so.dom_family(), so.state())?;
     let nam = sockargs(name, namelen as usize, MT_SONAME)?;
     // KTRACE: not configured.
     let mut w = solock_shared(so);
@@ -792,7 +792,7 @@ fn sendit_file<G: ProcGlue>(
         flags |= MSG_DONTWAIT;
     }
 
-    G::pledge_sendit(p, mp.msg_name)?;
+    pledge_sendit(p, mp.msg_name)?;
 
     // Don't allow sum > SSIZE_MAX
     let resid = iovec_resid(iov)?;
@@ -1184,7 +1184,7 @@ fn setsockopt_file<G: ProcGlue>(
     val: UserPtr<u8>,
     valsize: u32,
 ) -> Result<(), Errno> {
-    G::pledge_sockopt(p, true, so.proto(), level, name)?;
+    pledge_sockopt(p, true, so.proto(), level, name)?;
     let valsize = valsize as usize;
     if valsize > MCLBYTES {
         return Err(Errno::EINVAL);
@@ -1223,7 +1223,7 @@ fn getsockopt_file<G: ProcGlue>(
     val: UserPtr<u8>,
     avalsize: UserPtr<u32>,
 ) -> Result<(), Errno> {
-    G::pledge_sockopt(p, false, so.proto(), level, name)?;
+    pledge_sockopt(p, false, so.proto(), level, name)?;
     let mut valsize = if val.is_null() { 0 } else { avalsize.copyin()? };
     let Some(mut m) = m_get(M_WAIT, MT_SOOPTS) else {
         return Err(Errno::ENOBUFS);
@@ -1585,8 +1585,9 @@ mod tests {
     //! `mmsg` counts and the error kept for the next call, the names, the options, the
     //! bounds of `sockargs`, `dns_portcheck`'s port test and the control chain's copy.
 
+    use std::string::String;
     use std::vec::Vec;
-    use std::{assert, assert_eq, format, vec};
+    use std::{assert, assert_eq, vec};
 
     use hal::user::{bytes_of, pod_from_bytes};
     use sysdefs::base::pod::AbiPod;
@@ -1594,13 +1595,15 @@ mod tests {
         AF_UNIX, MSG_PEEK, SCM_RIGHTS, SHUT_RDWR, SHUT_WR, SO_SNDBUF, SO_TYPE, SOCK_SEQPACKET,
         SOL_SOCKET, cmsg_len, cmsg_space,
     };
+    use sysdefs::netinet::in_::{IP_TTL, IPPROTO_IP};
+    use sysdefs::proc::pledge::{PLEDGE_INET, PLEDGE_STDIO, PLEDGE_UNIX};
 
     use super::*;
     use crate::file::DTYPE_VNODE;
     use crate::file::descrip::{fd_getfile_flags, sys_close};
     use crate::net::domain::net;
     use crate::net::unix::tests::{G, file, setup, teardown};
-    use crate::testutil::{USER_BASE, USER_LEN, file_log, set_pledge_net, user_bytes};
+    use crate::testutil::{USER_BASE, USER_LEN, file_log, user_bytes, with_pledge};
 
     /// The tests' user memory: 64 KiB of the double's range of the memory file system's
     /// image, which the tests holding `MEMORY` (`setup`'s guard, mfs's and the UNIX domain's
@@ -1701,16 +1704,16 @@ mod tests {
     fn socket_gives_a_descriptor_with_its_flags_after_the_dns_and_pledge_checks() {
         let (_g, p) = setup();
         let before = sockets();
-        let _ = file_log();
 
-        let fd = sys_socket(
-            p,
-            i32::from(AF_UNIX),
-            SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
-            0,
-        )
+        let fd = with_pledge(p, PLEDGE_UNIX, || {
+            sys_socket(
+                p,
+                i32::from(AF_UNIX),
+                SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+                0,
+            )
+        })
         .expect("a socket");
-        assert_eq!(file_log(), vec![format!("pledge_socket {} 0x0", AF_UNIX)]);
         let (fp, flags) = fd_getfile_flags(p.fd(), fd).expect("the file");
         assert_eq!(fp.f_type(), DTYPE_SOCKET);
         assert_eq!(fp.flag(), FREAD | FWRITE | FNONBLOCK);
@@ -1723,21 +1726,23 @@ mod tests {
         let (fp, flags) = fd_getfile_flags(p.fd(), fd2).expect("the file");
         assert_eq!((fp.flag(), flags), (FREAD | FWRITE, UF_FORKCLOSE));
         let _ = fp.frele(Some(p));
-        let _ = file_log();
 
-        // SOCK_DNS is for the internet domains, refused before pledge is asked.
-        assert_eq!(
-            sys_socket(p, i32::from(AF_UNIX), SOCK_STREAM | SOCK_DNS, 0),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(file_log(), Vec::<std::string::String>::new());
-        // A pledge refusal comes before the socket is made.
-        set_pledge_net(Some(Errno::EPERM));
-        assert_eq!(
-            sys_socket(p, i32::from(AF_UNIX), SOCK_STREAM, 0),
-            Err(Errno::EPERM)
-        );
-        set_pledge_net(None);
+        with_pledge(p, PLEDGE_INET, || {
+            // SOCK_DNS is for the internet domains, refused before pledge is asked.
+            assert_eq!(
+                sys_socket(p, i32::from(AF_UNIX), SOCK_STREAM | SOCK_DNS, 0),
+                Err(Errno::EINVAL)
+            );
+            // A pledge refusal comes before the socket is made: for its domain, for a type the
+            // domain has not, and for SOCK_DNS, which "inet" is not for.
+            for (domain, ty) in [
+                (AF_UNIX, SOCK_STREAM),
+                (AF_UNIX, 99),
+                (AF_INET, SOCK_DGRAM | SOCK_DNS),
+            ] {
+                assert_eq!(sys_socket(p, i32::from(domain), ty, 0), Err(Errno::ENOSYS));
+            }
+        });
         assert_eq!(sockets(), before + 2);
         // A type the domain has not.
         assert_eq!(
@@ -1829,16 +1834,16 @@ mod tests {
         );
         let _ = file_log();
         put_bytes(USEND, b"x");
-        assert_eq!(
-            sys_sendto(p, a, USEND, 1, 0, UserPtr::new(0), 0),
-            Err(Errno::EPIPE)
-        );
-        assert_eq!(file_log(), vec!["pledge_sendit 0x0", "SIGPIPE"]);
-        assert_eq!(
-            sys_sendto(p, a, USEND, 1, MSG_NOSIGNAL, UserPtr::new(0), 0),
-            Err(Errno::EPIPE)
-        );
-        assert_eq!(file_log(), vec!["pledge_sendit 0x0"]);
+        // Without an address a send is a write, whatever was promised.
+        let send = |flags| {
+            with_pledge(p, 0, || {
+                sys_sendto(p, a, USEND, 1, flags, UserPtr::new(0), 0)
+            })
+        };
+        assert_eq!(send(0), Err(Errno::EPIPE));
+        assert_eq!(file_log(), vec!["SIGPIPE"]);
+        assert_eq!(send(MSG_NOSIGNAL), Err(Errno::EPIPE));
+        assert_eq!(file_log(), Vec::<String>::new());
         assert_eq!(sys_shutdown(p, a, 5), Err(Errno::EINVAL));
         assert_eq!(sys_shutdown(p, b, SHUT_RDWR), Ok(()));
         close(p, &[a, b]);
@@ -1955,8 +1960,6 @@ mod tests {
         put(UMSG, &base);
         assert_eq!(sys_sendmsg(p, 99, UserPtr::new(UMSG), 0), Err(Errno::EBADF));
         assert_eq!(sys_recvmsg(p, 99, UserPtr::new(UMSG), 0), Err(Errno::EBADF));
-        let _ = file_log();
-        set_pledge_net(Some(Errno::EPERM));
         put(
             UMSG,
             &Msghdr {
@@ -1965,11 +1968,12 @@ mod tests {
                 ..base
             },
         );
-        assert_eq!(sys_sendmsg(p, a, UserPtr::new(UMSG), 0), Err(Errno::EPERM));
-        assert_eq!(file_log(), vec![format!("pledge_sendit {UNAME:#x}")]);
-        set_pledge_net(None);
+        let sends = |fd| with_pledge(p, 0, || sys_sendmsg(p, fd, UserPtr::new(UMSG), 0));
+        assert_eq!(sends(99), Err(Errno::EBADF));
+        assert_eq!(sends(a), Err(Errno::ENOSYS));
         assert_eq!(sys_sendmsg(p, a, UserPtr::new(UMSG), 0), Err(Errno::EINVAL));
         put(UMSG, &base);
+        assert_eq!(sends(a), Err(Errno::EINVAL), "no address");
         assert_eq!(sys_recvmsg(p, a, UserPtr::new(UMSG), 0), Err(Errno::EINVAL));
 
         // A name too short for its family, control data shorter than its header.
@@ -2002,7 +2006,6 @@ mod tests {
         );
         assert_eq!(sys_sendmsg(p, a, UserPtr::new(UMSG), 0), Ok(0));
         assert_eq!(sys_recvmsg(p, b, UserPtr::new(UMSG), MSG_DONTWAIT), Ok(0));
-        let _ = file_log();
 
         close(p, &[a, b]);
         teardown();
@@ -2141,15 +2144,19 @@ mod tests {
         let name = sun(b"/n62b.sock");
         put_bytes(UNAME, &name);
         let nlen = name.len() as u32;
-        let (lso, _) = sock_at(p, l);
-        let state = lso.state();
-        drop(lso);
-        let _ = file_log();
-        assert_eq!(sys_bind(p, l, UserPtr::new(UNAME), nlen), Ok(()));
-        // pledge_socket with the socket's family and state (SS_PRIV: root's), before namei.
-        let log = file_log();
-        assert_eq!(log[0], format!("pledge_socket {} {state:#x}", AF_UNIX));
-        assert!(log[1].starts_with("pledge_namei"), "{log:?}");
+        // pledge is asked with the socket's family, before the name is read.
+        for promises in [PLEDGE_INET, PLEDGE_UNIX] {
+            let bound = with_pledge(p, promises, || {
+                sys_bind(p, l, UserPtr::new(USER_BASE + USER_LEN - 8), nlen)
+            });
+            let error = match promises {
+                PLEDGE_UNIX => Errno::EFAULT,
+                _ => Errno::ENOSYS,
+            };
+            assert_eq!(bound, Err(error));
+        }
+        let bound = with_pledge(p, PLEDGE_UNIX, || sys_bind(p, l, UserPtr::new(UNAME), nlen));
+        assert_eq!(bound, Ok(()));
         // accept(2) on a socket that does not listen, then on an empty queue of a
         // non-blocking listener.
         put(ULEN, &64u32);
@@ -2239,21 +2246,14 @@ mod tests {
         let (_g, p) = setup();
         let s = sys_socket(p, i32::from(AF_UNIX), SOCK_STREAM, 0).expect("s");
         let (so, _) = sock_at(p, s);
-        let proto = (so.proto().domain().family(), so.proto().protocol());
 
-        let _ = file_log();
         put(USEND, &8192i32);
-        assert_eq!(
-            sys_setsockopt(p, s, SOL_SOCKET, SO_SNDBUF, UserPtr::new(USEND), 4),
-            Ok(())
-        );
-        assert_eq!(
-            file_log(),
-            vec![format!(
-                "pledge_sockopt true {} {} {SOL_SOCKET} {SO_SNDBUF}",
-                proto.0, proto.1
-            )]
-        );
+        let set = |promises, level, name, len| {
+            with_pledge(p, promises, || {
+                sys_setsockopt(p, s, level, name, UserPtr::new(USEND), len)
+            })
+        };
+        assert_eq!(set(PLEDGE_UNIX, SOL_SOCKET, SO_SNDBUF, 4), Ok(()));
         assert_eq!(so.so_snd.hiwat(), 8192);
         // Past MCLBYTES: EINVAL, after pledge.
         assert_eq!(
@@ -2267,23 +2267,23 @@ mod tests {
             ),
             Err(Errno::EINVAL)
         );
-        set_pledge_net(Some(Errno::EPERM));
+        let long = MCLBYTES as u32 + 1;
         assert_eq!(
-            sys_setsockopt(
-                p,
-                s,
-                SOL_SOCKET,
-                SO_SNDBUF,
-                UserPtr::new(USEND),
-                MCLBYTES as u32 + 1
-            ),
-            Err(Errno::EPERM)
+            set(PLEDGE_STDIO, SOL_SOCKET, SO_SNDBUF, long),
+            Err(Errno::ENOSYS)
         );
+        // The level is the internet's, the socket is not.
         assert_eq!(
-            sys_getsockopt(p, s, SOL_SOCKET, SO_TYPE, UserPtr::new(0), UserPtr::new(0)),
-            Err(Errno::EPERM)
+            set(PLEDGE_INET, IPPROTO_IP, IP_TTL, long),
+            Err(Errno::ENOSYS)
         );
-        set_pledge_net(None);
+        let get_type = |promises| {
+            with_pledge(p, promises, || {
+                sys_getsockopt(p, s, SOL_SOCKET, SO_TYPE, UserPtr::new(0), UserPtr::new(0))
+            })
+        };
+        assert_eq!(get_type(PLEDGE_STDIO), Err(Errno::ENOSYS));
+        assert_eq!(get_type(PLEDGE_UNIX), Ok(()));
 
         // getsockopt(2): at most the room, the length written back; nothing without val.
         put(ULEN, &8u32);
@@ -2328,9 +2328,9 @@ mod tests {
             Ok(())
         );
         assert_eq!(get::<u32>(ULEN), 99);
-        let _ = file_log();
 
-        // getsock: EBADF for no file, ENOTSOCK for another kind of file.
+        // getsock: EBADF for no file, ENOTSOCK for another kind of file, before pledge is
+        // asked.
         let other = file(p, DTYPE_VNODE, None);
         for fd in [other, 77] {
             let want = if fd == other {
@@ -2340,12 +2340,11 @@ mod tests {
             };
             assert_eq!(sys_listen(p, fd, 1), Err(want));
             assert_eq!(sys_shutdown(p, fd, SHUT_WR), Err(want));
-            assert_eq!(
-                sys_setsockopt(p, fd, SOL_SOCKET, SO_SNDBUF, UserPtr::new(0), 0),
-                Err(want)
-            );
+            let r = with_pledge(p, 0, || {
+                sys_setsockopt(p, fd, SOL_SOCKET, SO_SNDBUF, UserPtr::new(0), 0)
+            });
+            assert_eq!(r, Err(want));
         }
-        assert!(file_log().is_empty(), "no pledge check before getsock");
 
         // A ypconnect(2) socket refuses the calls that would name it otherwise.
         so.st_set(SS_YP);

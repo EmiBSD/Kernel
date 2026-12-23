@@ -247,6 +247,7 @@ use crate::file::descrip::{
     FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
 };
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
+use crate::proc::pledge::pledge_fail;
 use crate::proc::{
     I16Word, I64Word, PID_MAX, PS_EXITING, PS_PLEDGE, ProcGlue, Process, ProcessRef, Thread,
     U16Word, U32Word, UsizeWord, prfind,
@@ -1860,7 +1861,7 @@ impl<G: ProcGlue> Filter<G> for ProcFilter {
             if cp.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0
                 && cp.p_pledge.get() & PLEDGE_PROC == 0
             {
-                return Err(G::pledge_fail(cp, Errno::EPERM, PLEDGE_PROC));
+                return Err(pledge_fail(cp, Errno::EPERM, PLEDGE_PROC));
             }
             Ok(())
         })?;
@@ -3947,9 +3948,10 @@ pub(crate) mod tests {
     use crate::file::uio::Uio;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::resource::{Plimit, PlimitRef, RLIMIT_NOFILE};
-    use crate::proc::{PS_PLEDGE, process_alloc, procinit, thread_alloc};
+    use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
     use sysdefs::file::stat::Stat;
+    use sysdefs::proc::pledge::PLEDGE_STDIO;
 
     crate::test_file_glue!(Kf, Kg);
     crate::test_proc_glue!(Kg, Kf);
@@ -4945,15 +4947,15 @@ pub(crate) mod tests {
             Err(Errno::ESRCH)
         );
 
-        // pledge without "proc": EPERM through pledge_fail.
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
-        assert_eq!(
-            reg(p, &kq, ev_set(20, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0)),
-            Err(Errno::EPERM)
-        );
-        p.process()
-            .ps_flags
-            .fetch_and(!PS_PLEDGE, Ordering::Relaxed);
+        // A pledged process needs "proc" to watch any other, asked before the process is
+        // looked for.
+        let watch = |pid, promises| {
+            crate::testutil::with_pledge(p, promises, || {
+                reg(p, &kq, ev_set(pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0))
+            })
+        };
+        assert_eq!(watch(21, PLEDGE_STDIO), Err(Errno::ENOSYS));
+        assert_eq!(watch(21, PLEDGE_PROC), Err(Errno::ESRCH));
         Kg::set_curproc(None);
         kqueue_purge(Some(p), &kq);
     }

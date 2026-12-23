@@ -61,9 +61,10 @@
 //!   thread would race them; `kthread_exit` unwinds the thread, which its spawner catches.
 
 //! - The `ProcGlue` members of `vm` (N5.0: the `VmProc` double is gone; the vm calls take a
-//!   real thread): `pledge_protexec` answers per test thread ([`set_pledge_protexec`]); the
-//!   text vnode is the process's own (`Process::textvp`); a vnode file's vnode is
-//!   [`TestFileData`]'s `vnode`.
+//!   real thread): the text vnode is the process's own (`Process::textvp`); a vnode file's
+//!   vnode is [`TestFileData`]'s `vnode`.
+//! - pledge(2) is not a double since N8.9c: `kernel::proc::pledge`'s checks run on the test's
+//!   own process, which [`with_pledge`] pledges for the time of a call.
 //! - `vm::vnode`'s `VnodeOps`, not a slot: [`MemVnode`], a vnode whose file is a `Vec` in
 //!   memory ([`mem_vnode`] leaks one), which records what it saw during its last read.
 //! - `vm::km`'s maps, not a double: [`kernel_maps_install`] sets up the kernel's own
@@ -103,7 +104,9 @@ use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::proc::pledge::PLEDGE_ERROR;
 
+use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
 use crate::vm::km::{KvMap, LegacyLend};
 use crate::vm::page::{
     PHYS_PAGES, SegPolicy, SegStrat, uvm_page_init, uvm_page_physload, uvm_page_test_reset,
@@ -142,12 +145,6 @@ std::thread_local! {
     static POOL_WATCH: Cell<Option<(&'static str, u64)>> = const { Cell::new(None) };
     static FAIL_PAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     static FAIL_POOL: Cell<Option<(&'static str, u32, u32)>> = const { Cell::new(None) };
-    static PLEDGE_REFUSE: Cell<Option<(i32, Errno, u64)>> = const { Cell::new(None) };
-    /// The error the test glues' `pledge_recvfd` and `pledge_sendfd` answer.
-    static PLEDGE_FD: Cell<Option<Errno>> = const { Cell::new(None) };
-    /// The error the test glues' `pledge_socket`, `pledge_sendit` and `pledge_sockopt` answer.
-    static PLEDGE_NET: Cell<Option<Errno>> = const { Cell::new(None) };
-    static PLEDGE_PROTEXEC_DENIED: Cell<bool> = const { Cell::new(false) };
 
     static KM_MAP_CALLS: Cell<u32> = const { Cell::new(0) };
 
@@ -1588,66 +1585,30 @@ std::thread_local! {
     static FILE_LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static FILE_LOG_ON: Cell<bool> = const { Cell::new(true) };
     static MAXFILES: Cell<i32> = const { Cell::new(1000) };
-    static NAMEI_PLEDGE: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
     static COPY_KERNEL: Cell<bool> = const { Cell::new(false) };
     static UIOMOVE_FAULT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// What the test proc glues' `pledge_namei` answers on this thread from now on (`None`:
-/// allowed).
-pub fn set_namei_pledge(e: Option<sysdefs::base::errno::Errno>) {
-    NAMEI_PLEDGE.with(|c| c.set(e));
-}
+/// Runs `f` with the process of `p` pledged to `promises` and "error", its thread as in a system
+/// call made since: what the promises do not cover fails, with `ENOSYS` where a process without
+/// "error" is killed (`kernel::proc::pledge`'s own tests ask what kills). The process has its
+/// promises of before again after it.
+pub fn with_pledge<G: ProcGlue, R>(p: &Thread<G>, promises: u64, f: impl FnOnce() -> R) -> R {
+    let pr = p.process();
+    let promises = promises | PLEDGE_ERROR;
+    let flags = pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
+    let of_process = pr.ps_pledge.swap(promises, Ordering::Relaxed);
+    let of_thread = p.p_pledge.get();
+    p.p_pledge.set(promises);
 
-/// The test proc glues' `pledge_namei`: the answer [`set_namei_pledge`] set, the call logged
-/// (while [`file_log_on`]).
-pub fn namei_pledge(path: &[u8]) -> Result<(), sysdefs::base::errno::Errno> {
-    if file_log_on() {
-        file_log_push(std::format!(
-            "pledge_namei {}",
-            std::string::String::from_utf8_lossy(path)
-        ));
+    let r = f();
+
+    p.p_pledge.set(of_thread);
+    pr.ps_pledge.store(of_process, Ordering::Relaxed);
+    if flags & PS_PLEDGE == 0 {
+        pr.ps_flags.fetch_and(!PS_PLEDGE, Ordering::Relaxed);
     }
-    NAMEI_PLEDGE.with(Cell::get).map_or(Ok(()), Err)
-}
-
-std::thread_local! {
-    static PLEDGE_FLOCK: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-    static PLEDGE_CHOWN: Cell<Option<sysdefs::base::errno::Errno>> = const { Cell::new(None) };
-}
-
-/// What the test file glues' `pledge_flock` answers on this thread from now on (`None`:
-/// allowed).
-pub fn set_pledge_flock(e: Option<sysdefs::base::errno::Errno>) {
-    PLEDGE_FLOCK.with(|c| c.set(e));
-}
-
-/// The test file glues' `pledge_flock`: the answer [`set_pledge_flock`] set.
-pub fn pledge_flock_answer() -> Result<(), sysdefs::base::errno::Errno> {
-    PLEDGE_FLOCK.with(Cell::get).map_or(Ok(()), Err)
-}
-
-/// What the test proc glues' `pledge_chown` answers on this thread from now on.
-pub fn set_pledge_chown(e: Option<sysdefs::base::errno::Errno>) {
-    PLEDGE_CHOWN.with(|c| c.set(e));
-}
-
-/// The test proc glues' `pledge_chown`: the answer [`set_pledge_chown`] set, the call logged
-/// with its ids (while [`file_log_on`]).
-pub fn pledge_chown_answer(
-    uid: sysdefs::base::types::Uid,
-    gid: sysdefs::base::types::Gid,
-) -> Result<(), sysdefs::base::errno::Errno> {
-    if file_log_on() {
-        file_log_push(std::format!("pledge_chown {uid} {gid}"));
-    }
-    PLEDGE_CHOWN.with(Cell::get).map_or(Ok(()), Err)
-}
-
-/// The pledge answers allow again ([`set_pledge_flock`], [`set_pledge_chown`]).
-pub fn pledge_answers_reset() {
-    PLEDGE_FLOCK.with(|c| c.set(None));
-    PLEDGE_CHOWN.with(|c| c.set(None));
+    r
 }
 
 /// Makes the `n`th iovec leg the test glues' `uiomove` and `uiomove_out` move on this thread
@@ -1701,9 +1662,8 @@ pub fn hook_log(what: &str) {
     }
 }
 
-/// Whether this thread's test glues record their hot hooks (`knote_fdclose`, `namei`'s
-/// pledge hook): on for the tests, off for a bench that measures the descriptors
-/// or the names and not the record.
+/// Whether this thread's test glues record their hot hooks (`knote_fdclose`): on for the tests,
+/// off for a bench that measures the descriptors and not the record.
 pub fn file_log_on() -> bool {
     FILE_LOG_ON.with(Cell::get)
 }
@@ -1711,68 +1671,6 @@ pub fn file_log_on() -> bool {
 /// Turns the record of [`file_log_on`] on or off for this thread.
 pub fn set_file_log(on: bool) {
     FILE_LOG_ON.with(|c| c.set(on));
-}
-
-/// What this thread's test glues' `pledge_syscall` answers for `code`: the refusal
-/// [`set_pledge_refusal`] armed for it, `Ok` for every other call.
-pub fn pledge_refusal(code: i32) -> Result<(), (Errno, u64)> {
-    match PLEDGE_REFUSE.with(Cell::get) {
-        Some((c, e, tval)) if c == code => Err((e, tval)),
-        _ => Ok(()),
-    }
-}
-
-/// Makes this thread's test glues refuse system call `code` with `error` and the promises
-/// `tval` (`None`: refuse nothing).
-pub fn set_pledge_refusal(r: Option<(i32, Errno, u64)>) {
-    PLEDGE_REFUSE.with(|c| c.set(r));
-}
-
-/// What this thread's test glues' `pledge_recvfd` and `pledge_sendfd` answer: the error
-/// [`set_pledge_fd`] armed, `Ok` otherwise.
-pub fn pledge_fd_answer() -> Result<(), Errno> {
-    match PLEDGE_FD.with(Cell::get) {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
-}
-
-/// Makes this thread's test glues refuse every descriptor passed in a message with `error`
-/// (`None`: refuse nothing).
-pub fn set_pledge_fd(error: Option<Errno>) {
-    PLEDGE_FD.with(|c| c.set(error));
-}
-
-/// What this thread's test glues' socket pledge checks (`pledge_socket`, `pledge_sendit`,
-/// `pledge_sockopt`) answer: the call, with its arguments, pushed on the file log
-/// ([`file_log`]), then the error [`set_pledge_net`] set (`None`: allowed).
-pub fn pledge_net_answer(call: String) -> Result<(), Errno> {
-    file_log_push(call);
-    match PLEDGE_NET.with(Cell::get) {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
-}
-
-/// Makes this thread's test glues refuse every socket pledge check with `error` (`None`:
-/// refuse nothing).
-pub fn set_pledge_net(error: Option<Errno>) {
-    PLEDGE_NET.with(|c| c.set(error));
-}
-
-/// What this thread's test glues' `pledge_protexec` answers: `EPERM` for a `PROT_EXEC`
-/// request once [`set_pledge_protexec`] made the thread pledged without `prot_exec` (and past
-/// its first `kbind(2)`), `Ok` otherwise.
-pub fn pledge_protexec_answer(prot: crate::vm::types::VmProt) -> Result<(), Errno> {
-    if PLEDGE_PROTEXEC_DENIED.with(Cell::get) && prot & sysdefs::vm::mman::PROT_EXEC != 0 {
-        return Err(Errno::EPERM);
-    }
-    Ok(())
-}
-
-/// Makes this thread's test glues refuse `PROT_EXEC` (`denied`) or allow it.
-pub fn set_pledge_protexec(denied: bool) {
-    PLEDGE_PROTEXEC_DENIED.with(|c| c.set(denied));
 }
 
 /// The vnode operations of the tests' vnode files ([`test_vnode`]): the lock is a no-op that
@@ -2101,24 +1999,6 @@ macro_rules! test_file_glue {
             fn sigpipe(_p: &$crate::proc::Thread<$proc>) {
                 $crate::testutil::file_log_push(std::string::String::from("SIGPIPE"));
             }
-            fn pledge_fcntl(
-                _p: &$crate::proc::Thread<$proc>,
-                _cmd: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-            fn pledge_flock(
-                _p: &$crate::proc::Thread<$proc>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_flock_answer()
-            }
-            fn pledge_ioctl(
-                _p: &$crate::proc::Thread<$proc>,
-                _com: u64,
-                _fp: &$crate::file::File<Self>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
             fn uiomove(
                 buf: &mut [u8],
                 uio: &mut $crate::file::uio::Uio<'_, $proc>,
@@ -2208,96 +2088,6 @@ macro_rules! test_proc_glue {
             }
             fn exit1(_p: &$crate::proc::Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
                 std::panic!("exit1 of a test thread (signal {xsig})")
-            }
-            fn pledge_fail(
-                _p: &$crate::proc::Thread<Self>,
-                error: sysdefs::base::errno::Errno,
-                code: u64,
-            ) -> sysdefs::base::errno::Errno {
-                $crate::testutil::file_log_push(std::format!("pledge_fail {code:#x}"));
-                error
-            }
-            fn pledge_syscall(
-                _p: &$crate::proc::Thread<Self>,
-                code: i32,
-            ) -> Result<(), (sysdefs::base::errno::Errno, u64)> {
-                $crate::testutil::pledge_refusal(code)
-            }
-            fn pledge_sysctl(
-                _p: &$crate::proc::Thread<Self>,
-                _mib: &[i32],
-                _new: usize,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-            fn pledge_adjtime(
-                _p: &$crate::proc::Thread<Self>,
-                _delta: usize,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                Ok(())
-            }
-            fn pledge_recvfd(
-                _p: &$crate::proc::Thread<Self>,
-                _fp: &$crate::file::File<Self::FileGlue>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_fd_answer()
-            }
-            fn pledge_sendfd(
-                _p: &$crate::proc::Thread<Self>,
-                _fp: &$crate::file::File<Self::FileGlue>,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_fd_answer()
-            }
-            fn pledge_socket(
-                _p: &$crate::proc::Thread<Self>,
-                domain: i32,
-                state: u32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_net_answer(std::format!(
-                    "pledge_socket {domain} {state:#x}"
-                ))
-            }
-            fn pledge_sendit(
-                _p: &$crate::proc::Thread<Self>,
-                to: usize,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_net_answer(std::format!("pledge_sendit {to:#x}"))
-            }
-            fn pledge_sockopt(
-                _p: &$crate::proc::Thread<Self>,
-                set: bool,
-                pr: &'static dyn $crate::net::proto::Protocol<Self>,
-                level: i32,
-                optname: i32,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_net_answer(std::format!(
-                    "pledge_sockopt {set} {} {} {level} {optname}",
-                    pr.domain().family(),
-                    pr.protocol()
-                ))
-            }
-            fn pledge_protexec(
-                _p: &$crate::proc::Thread<Self>,
-                prot: $crate::vm::types::VmProt,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_protexec_answer(prot)
-            }
-            fn pledge_namei(
-                _p: &$crate::proc::Thread<Self>,
-                _ni: &mut $crate::fs::vops::Nd<'_, Self>,
-                path: &[u8],
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::namei_pledge(path)
-            }
-            fn checkzoneinfopath(path: &[u8]) -> bool {
-                path.starts_with(b"/usr/share/zoneinfo/")
-            }
-            fn pledge_chown(
-                _p: &$crate::proc::Thread<Self>,
-                uid: sysdefs::base::types::Uid,
-                gid: sysdefs::base::types::Gid,
-            ) -> Result<(), sysdefs::base::errno::Errno> {
-                $crate::testutil::pledge_chown_answer(uid, gid)
             }
             /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
             fn setitimer(

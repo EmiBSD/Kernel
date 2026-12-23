@@ -201,6 +201,7 @@ use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
 use crate::assert::kpanic;
 use crate::file::uio::UioMove;
+use crate::proc::pledge::pledge_sysctl;
 use crate::proc::resource::{RLIMIT_RSS, TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
 use crate::proc::{
     PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
@@ -1050,7 +1051,7 @@ pub fn sys_sysctl<G: ProcGlue>(
     name.copyin_slice(&mut buf[..namelen])?;
     let mib = &buf[..namelen];
 
-    G::pledge_sysctl(p, mib, new)?;
+    pledge_sysctl(p, mib, new)?;
 
     let Some(top) = Top::of(mib[0]) else {
         return Err(Errno::EOPNOTSUPP);

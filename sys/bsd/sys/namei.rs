@@ -310,8 +310,8 @@ mod tests {
 
     /// `__pledge_open`'s /etc/localtime (vfs_lookup.c:315-326, the symbolic link check and
     /// `terminal:`): with BPU_LOCALTIME a link must point into /usr/share/zoneinfo/ without a
-    /// `..` (kern_pledge's checkzoneinfopath, EACCES otherwise); the walk then goes on under
-    /// BPU_ZONEINFO, which refuses another symbolic link (ELOOP) and a last component that
+    /// `..` (kernel::proc::pledge's checkzoneinfopath, EACCES otherwise); the walk then goes
+    /// on under BPU_ZONEINFO, which refuses another symbolic link (ELOOP) and a last component that
     /// is not a regular file (EACCES). Without the flags the same links resolve.
     #[test]
     fn localtime_follows_the_zoneinfo_rules() {

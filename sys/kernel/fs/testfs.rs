@@ -439,8 +439,8 @@ pub fn tree_add(name: &[u8], parent: usize, kind: Kind, rdev: Option<Dev>) -> us
     })
 }
 
-/// Unlinks node `idx` of this thread's tree.
-fn tree_unlink(idx: usize) {
+/// Unlinks node `idx` of this thread's tree (the name cache may still know its name).
+pub fn tree_unlink(idx: usize) {
     TREE.with(|t| {
         if let Some(n) = t.borrow_mut().get_mut(idx) {
             n.live = false;
@@ -1783,7 +1783,6 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
     INACTIVE_PROBE.with(|c| c.set(None));
-    crate::testutil::pledge_answers_reset();
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);

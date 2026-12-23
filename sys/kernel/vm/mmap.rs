@@ -83,10 +83,11 @@
 //!   (`&Thread<G>`), whose fields the calls read themselves (the limits, `ps_wxcounter`, the
 //!   kbind words under `ps_mtx`, `ps_libcpin`, `P_HASSIBLING`); `sigexit` is
 //!   `kernel::sig`'s and `PROC_PC` `hal::cpu::trap::proc_pc`. What is not the kernel's yet is the
-//!   glue's: `pledge_protexec` (`ProcGlue`, `kern_pledge` until N8) and a vnode file's vnode
-//!   (`FileGlue::vnode_ops`); the text vnode's `MNT_WXALLOWED` is the process's own
-//!   `textvp` since N5.3 (the C's `v_mount` test: no text vnode or no mount, not allowed). N3.5 to N4 asked all of it of the `VmProc` bridge about
-//!   `curproc`; every check stayed here, in the C's order.
+//!   glue's: a vnode file's vnode (`FileGlue::vnode_ops`); `pledge_protexec` is
+//!   [`crate::proc::pledge`]'s (N8.9c), called directly; the text vnode's `MNT_WXALLOWED` is
+//!   the process's own `textvp` since N5.3 (the C's `v_mount` test: no text vnode or no
+//!   mount, not allowed). N3.5 to N4 asked all of it of the `VmProc` bridge about `curproc`;
+//!   every check stayed here, in the C's order.
 //! - `uvm_wxcheck`'s notice is `log(LOG_NOTICE, ...)`, `hal::prf::log`.
 //! - The file half of `sys_mmap` runs between `fd_getfile` and `FRELE` on the thread's
 //!   table (`kernel::file::descrip`), under the kernel lock taken here, as the C's; the vnode is
@@ -153,6 +154,7 @@ use super::vnode::{VType, VnodeOps, uvm_vnp_uncache, uvn_attach};
 use crate::base::prf::unported;
 use crate::file::descrip::fd_getfile;
 use crate::file::{DTYPE_VNODE, FileGlue, FileRef};
+use crate::proc::pledge::pledge_protexec;
 use crate::proc::resource::Rusage;
 use crate::proc::{PSI_WXNEEDED, ProcGlue, Thread};
 
@@ -387,7 +389,7 @@ pub fn sys_mmap<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, a: MmapArgs) -> Result
     }
     mmap_check_flags(a)?;
 
-    G::pledge_protexec(p, prot)?;
+    pledge_protexec(p, prot)?;
 
     // align file position and save offset. adjust size.
     let (pos, size, pageoff) = align_addr(a.pos as usize, a.len)?;
@@ -715,7 +717,7 @@ pub fn sys_mprotect<G: ProcGlue>(
         uvm_wxcheck(p, "mprotect")?;
     }
 
-    G::pledge_protexec(p, prot)?;
+    pledge_protexec(p, prot)?;
 
     // align the address to a page boundary, and adjust the size accordingly
     let (start, end) = align_range(addr, size)?;
@@ -1420,10 +1422,12 @@ mod tests {
     /// `sys_mmap` and `sys_mprotect` ask in the C's order: the protection's bits, then
     /// `uvm_wxcheck` for a writable and executable request (the text's mount `wxallowed`
     /// and `PSI_WXNEEDED`, both, or `ENOTSUP`), then the flags, then `pledge_protexec` for
-    /// any `PROT_EXEC` (the glue's answer, `kern_pledge` in `bsd`); the limits are the
-    /// thread's own.
+    /// any `PROT_EXEC` of a process past its first `kbind(2)`; the limits are the thread's
+    /// own.
     #[test]
     fn the_w_x_check_and_pledge_are_asked_in_the_cs_order() {
+        use sysdefs::proc::pledge::{PLEDGE_PROTEXEC, PLEDGE_STDIO};
+
         use crate::testutil;
         let _g = crate::vm::map::tests::setup();
         let vm = crate::vm::map::tests::user_vmspace();
@@ -1443,48 +1447,70 @@ mod tests {
         let tvp: &'static crate::fs::vnode::Vnode<_> =
             std::boxed::Box::leak(std::boxed::Box::new(crate::fs::vnode::Vnode::new_unpooled()));
         pr.ps_iflags.set(pr.ps_iflags.get() | PSI_WXNEEDED);
-        testutil::set_pledge_protexec(true);
-        assert_eq!(mmap(rwx, anon), Err(Errno::ENOTSUP), "no text vnode");
+        // Pledged without "prot_exec", and past ld.so.
+        pr.ps_kbind_addr.set(PAGE_SIZE);
+        let pledged_mmap =
+            |prot, flags| testutil::with_pledge(p, PLEDGE_STDIO, || mmap(prot, flags));
+        let pledged_mprotect = |promises, addr, prot| {
+            testutil::with_pledge(p, promises, || sys_mprotect(p, &vm, addr, PAGE_SIZE, prot))
+        };
+        assert_eq!(
+            pledged_mmap(rwx, anon),
+            Err(Errno::ENOTSUP),
+            "no text vnode"
+        );
         pr.textvp.set(Some(tvp));
         assert_eq!(
-            mmap(rwx, anon),
+            pledged_mmap(rwx, anon),
             Err(Errno::ENOTSUP),
             "a text vnode on no mount"
         );
         crate::fs::subr::insmntque(tvp, Some(mp));
         pr.ps_iflags.set(pr.ps_iflags.get() & !PSI_WXNEEDED);
-        assert_eq!(mmap(rwx, anon), Err(Errno::ENOTSUP), "W^X before pledge");
         assert_eq!(
-            mmap(rwx, 0x4000_0000),
+            pledged_mmap(rwx, anon),
+            Err(Errno::ENOTSUP),
+            "W^X before pledge"
+        );
+        assert_eq!(
+            pledged_mmap(rwx, 0x4000_0000),
             Err(Errno::ENOTSUP),
             "W^X before the flags"
         );
         mp.flag_set(MNT_WXALLOWED);
         assert_eq!(
-            mmap(rwx, anon),
+            pledged_mmap(rwx, anon),
             Err(Errno::ENOTSUP),
             "a wxallowed mount alone"
         );
         pr.ps_iflags.set(pr.ps_iflags.get() | PSI_WXNEEDED);
-        assert_eq!(mmap(rwx, 0x4000_0000), Err(Errno::EINVAL), "then the flags");
-        assert_eq!(mmap(rwx, anon), Err(Errno::EPERM), "then pledge");
-        assert_eq!(mmap(rx, anon), Err(Errno::EPERM), "any PROT_EXEC");
+        assert_eq!(
+            pledged_mmap(rwx, 0x4000_0000),
+            Err(Errno::EINVAL),
+            "then the flags"
+        );
+        assert_eq!(pledged_mmap(rwx, anon), Err(Errno::ENOSYS), "then pledge");
+        assert_eq!(pledged_mmap(rx, anon), Err(Errno::ENOSYS), "any PROT_EXEC");
         pr.ps_iflags.set(pr.ps_iflags.get() & !PSI_WXNEEDED);
         mp.flag_clr(MNT_WXALLOWED);
-        let a = mmap(rw, anon).expect("no PROT_EXEC: pledge allows it");
+        let a = pledged_mmap(rw, anon).expect("no PROT_EXEC: pledge allows it");
 
         assert_eq!(
-            sys_mprotect(p, &vm, a, PAGE_SIZE, rwx),
+            pledged_mprotect(PLEDGE_STDIO, a, rwx),
             Err(Errno::ENOTSUP),
             "mprotect's W^X"
         );
         assert_eq!(
-            sys_mprotect(p, &vm, a, PAGE_SIZE, rx),
-            Err(Errno::EPERM),
+            pledged_mprotect(PLEDGE_STDIO, a, rx),
+            Err(Errno::ENOSYS),
             "mprotect's pledge"
         );
-        testutil::set_pledge_protexec(false);
+        assert_eq!(
+            pledged_mprotect(PLEDGE_STDIO | PLEDGE_PROTEXEC, a, rx),
+            Ok(())
+        );
         assert_eq!(sys_mprotect(p, &vm, a, PAGE_SIZE, rx), Ok(()));
+        pr.ps_kbind_addr.set(0);
         assert_eq!(
             pr.ps_wxcounter.get(),
             0,

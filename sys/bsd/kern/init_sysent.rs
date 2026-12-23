@@ -40,7 +40,6 @@ use crate::kern::kern_descrip::{
     sys_fstat, sys_getdtablecount,
 };
 use crate::kern::kern_event::{sys_kevent, sys_kqueue, sys_kqueue1};
-use crate::kern::kern_pledge::sys_pledge;
 use crate::kern::kern_prot::{
     sys___get_tcb, sys___set_tcb, sys_getegid, sys_geteuid, sys_getgid, sys_getgroups,
     sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid, sys_getresgid,
@@ -62,7 +61,7 @@ use crate::kern::kern_time::{
     sys_adjfreq, sys_adjtime, sys_clock_getres, sys_clock_gettime, sys_clock_settime,
     sys_getitimer, sys_gettimeofday, sys_nanosleep, sys_setitimer, sys_settimeofday,
 };
-use crate::kern::kern_xxx::{sys_reboot, sys_sysarch};
+use crate::kern::kern_xxx::{sys_pledge, sys_reboot, sys_sysarch};
 use crate::kern::pipe_glue::{sys_pipe, sys_pipe2};
 use crate::kern::proc_glue::{
     sys___tfork, sys___threxit, sys_acct, sys_execve, sys_exit, sys_fork, sys_vfork, sys_wait4,

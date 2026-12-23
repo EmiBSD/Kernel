@@ -1539,6 +1539,8 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use sysdefs::proc::pledge::PLEDGE_STDIO;
+
     use super::testexec::{Fx, nid};
     use super::*;
     use crate::file::descrip::UF_EXCLOSE;
@@ -2096,8 +2098,8 @@ mod tests {
         pr.ps_acflag.set(AFORK | 0x40);
         pr.ps_iflags.set(PSI_NOBTCFI | PSI_PROFILE | PSI_WXNEEDED);
         pr.ps_sigcookie.set(0);
-        pr.ps_pledge.store(1, Ordering::Relaxed);
-        fx.p.p_pledge.set(1);
+        pr.ps_pledge.store(PLEDGE_EXEC, Ordering::Relaxed);
+        fx.p.p_pledge.set(PLEDGE_EXEC);
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_SUGIDEXEC, Ordering::Relaxed);
         testfs::unveil(fx.p, b"/f", b"x");
@@ -2138,14 +2140,15 @@ mod tests {
         // execpromises become the promises, and what was unveiled stays
         testfs::unveil(fx.p, b"/f", b"x");
         pr.ps_uvdone.set(true);
-        pr.ps_execpledge.set(0x24);
+        let execpromises = PLEDGE_EXEC | PLEDGE_STDIO;
+        pr.ps_execpledge.set(execpromises);
         pr.ps_flags.fetch_or(PS_EXECPLEDGE, Ordering::Relaxed);
         run(EXEC_NOBTCFI | EXEC_PROFILE);
         assert_eq!(pr.ps_iflags.get(), PSI_NOBTCFI | PSI_PROFILE);
         assert_eq!(testfs::usecounts()[F], counts[F] + 1);
         assert_eq!(
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
-            (0x24, 0x24)
+            (execpromises, execpromises)
         );
         assert!(pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0);
         assert!(pr.ps_uvdone.get() && pr.ps_uvactive.get());

@@ -726,10 +726,13 @@ pub fn pledge_syscall<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<(), (Errn
 }
 
 /// `pledge_fail`: the pledged thread `p` broke its promises; what the refused call returns.
-/// [`pledge_fail_pinned`] over the thread its glue pins; `panic(9)` for a glue that cannot,
-/// since the process must not go on.
+/// [`pledge_fail_pinned`] over the thread its glue pins, when there is more to do than to
+/// answer "error"; `panic(9)` for a glue that cannot, since the process must not go on.
 #[cold]
 pub fn pledge_fail<G: ProcGlue>(p: &Thread<G>, error: Errno, code: u64) -> Errno {
+    if p.p_pledge.get() & PLEDGE_ERROR != 0 {
+        return Errno::ENOSYS;
+    }
     match G::thread_pin(p) {
         Some(p) => pledge_fail_pinned(p, error, code),
         None => kpanic(format_args!("pledge_fail: the glue pins no thread")),
@@ -1386,6 +1389,7 @@ mod tests {
     use sysdefs::net::pfvar::DIOCSTART;
     use sysdefs::net::sockio::SIOCSIFFLAGS;
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_UDP};
+    use sysdefs::netinet6::in6::{ICMP6_FILTER, IPV6_PKTINFO, IPV6_RECVHOPOPTS};
     use sysdefs::sig::signal::{SIG_IGN, SIGABRT, Sigaction, sigmask};
 
     use self::glue::{Pf, Pg};
@@ -1405,6 +1409,7 @@ mod tests {
     use crate::net::domain::Domain;
     use crate::net::proto::Usrreqs;
     use crate::proc::cred::{CredRef, Ucred};
+    use crate::proc::sysarch::sys_sysarch;
     use crate::proc::{
         P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP, enternewpgrp, pgrp_alloc,
         process_alloc, procinit, session_alloc, thread_alloc,
@@ -3432,6 +3437,97 @@ mod tests {
         }
     }
 
+    /// ping6's "stdio inet dns" on its raw socket, and what the other promises add.
+    #[test]
+    fn ipv6_socket_options() {
+        let w = World::new();
+        let (raw, udp, tcp) = (IPPROTO_ICMPV6, IPPROTO_UDP, IPPROTO_TCP);
+        let inet = Killed(Errno::EPERM, "inet");
+        let ping6 = [
+            IPV6_RECVPKTINFO,
+            IPV6_RECVHOPLIMIT,
+            IPV6_UNICAST_HOPS,
+            IPV6_TCLASS,
+            IPV6_DONTFRAG,
+            IPV6_V6ONLY,
+        ];
+        let mcast = [
+            IPV6_MULTICAST_IF,
+            IPV6_MULTICAST_HOPS,
+            IPV6_MULTICAST_LOOP,
+            IPV6_JOIN_GROUP,
+            IPV6_LEAVE_GROUP,
+        ];
+        for (promises, proto, level, options, met) in [
+            ("inet dns", raw, IPPROTO_IPV6, &ping6[..], Allowed),
+            ("inet dns", udp, IPPROTO_IP, &[IP_TOS], Allowed),
+            ("inet dns", tcp, IPPROTO_TCP, &[TCP_NODELAY], Allowed),
+            ("inet dns", raw, IPPROTO_ICMPV6, &[ICMP6_FILTER], inet),
+            (
+                "inet dns",
+                raw,
+                IPPROTO_IPV6,
+                &[IPV6_PKTINFO, IPV6_RECVHOPOPTS],
+                inet,
+            ),
+            ("inet dns", raw, IPPROTO_IP, &[IP_TTL], inet),
+            ("inet dns", udp, IPPROTO_IPV6, &mcast, inet),
+            ("inet mcast", udp, IPPROTO_IPV6, &mcast, Allowed),
+            // The resolver's.
+            (
+                "dns",
+                udp,
+                IPPROTO_IPV6,
+                &[IPV6_USE_MIN_MTU, IPV6_RECVPKTINFO],
+                Allowed,
+            ),
+            ("dns", udp, IPPROTO_IPV6, &[IPV6_UNICAST_HOPS], inet),
+        ] {
+            w.pledged(PLEDGE_STDIO | flags(promises));
+            let pr = protocol(INET6, proto);
+            for &opt in options {
+                assert_eq!(
+                    w.ask(|p| pledge_sockopt(p, true, pr, level, opt)),
+                    met,
+                    "{promises:?} {proto} {level} {opt}"
+                );
+            }
+        }
+    }
+
+    /// The interface ioctls of `<netinet6/in6_var.h>`: "route" reads, "wroute" writes.
+    #[test]
+    fn ipv6_interface_ioctls() {
+        let w = World::new();
+        let sock = file(&w, DTYPE_SOCKET);
+        let reads = [
+            SIOCGIFAFLAG_IN6,
+            SIOCGIFALIFETIME_IN6,
+            SIOCGIFDSTADDR_IN6,
+            SIOCGIFNETMASK_IN6,
+            SIOCGNBRINFO_IN6,
+            SIOCGIFINFO_IN6,
+        ];
+        let writes = [SIOCAIFADDR_IN6, SIOCDIFADDR_IN6];
+        let refused = Killed(Errno::EPERM, "tty");
+        for (promises, requests, met) in [
+            ("stdio route", &reads[..], Allowed),
+            ("stdio route", &writes, refused),
+            ("stdio wroute", &writes, Allowed),
+            ("stdio", &reads, refused),
+            ("stdio", &writes, refused),
+        ] {
+            w.pledged(flags(promises));
+            for &com in requests {
+                assert_eq!(
+                    w.ask(|p| pledge_ioctl(p, com, sock)),
+                    met,
+                    "{promises:?} {com:#x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn sockets_need_their_family_s_promise() {
         let w = World::new();
@@ -3540,6 +3636,22 @@ mod tests {
             assert_eq!(w.pledged(flags(promises)).ask(check), met, "{promises:?}");
             assert_eq!(w.unpledged().ask(check), Allowed, "{promises:?}");
         }
+    }
+
+    /// "prot_exec" covers `sysarch(2)`, which then has nothing for a pledged process.
+    #[test]
+    fn sysarch_is_a_violation() {
+        let w = World::new();
+        let sysarch = |p| sys_sysarch(p, 0, 0);
+        w.pledged(PLEDGE_STDIO);
+        assert_eq!(
+            w.call(SYS_sysarch, sysarch),
+            Killed(Errno::EPERM, "prot_exec")
+        );
+        w.pledged(PLEDGE_STDIO | PLEDGE_PROTEXEC);
+        assert_eq!(w.call(SYS_sysarch, sysarch), Killed(Errno::EINVAL, ""));
+        w.unpledged();
+        assert_eq!(w.ask(sysarch), Refused(Errno::EINVAL));
     }
 
     /// Executable memory is ld.so's until the process binds its first function.

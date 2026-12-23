@@ -116,7 +116,7 @@ paid_by = "N9"
 # bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
 # instantiated with: the objects (vnode, socket, pipe, kqueue), struct fileops, the vnode
 # layer's VOP_ADVLOCK/VOP_PATHCONF/VISTTY and the positioned-I/O checks (N5), SS_DNS (N6),
-# SIGPIPE (N4.5), the stall wait (N5), pledge's fcntl/flock/ioctl hooks (N8, the last),
+# SIGPIPE (N4.5), the stall wait (N5), pledge's fcntl/flock/ioctl hooks (N8.9c: gone),
 # maxfiles and tablefull). N4.4: knote_fdclose, fdkq_free and the Knote/FdKq types left (kqueue
 # is kernel::file::event's); a kqueue file's fileops and object (kqueue_file, kqueue_of) and a vnode
 # file's revocation (vnode_revoked, N5) came. N4.6b: getcwd (kern.proc_cwd's
@@ -329,7 +329,7 @@ paid_by = "N9"
 # sys/kern/proc_glue.rs (BsdProcGlue, N4.2), which kernel::proc receives as its type
 # parameter. N4.4: the knote and kqueue list adapters (proc_glue_links!), with_curproc
 # (bsd's reads hal::cpu::thread's curproc since N4.5a),
-# pledge_fail (N4.7) and process_ref (filt_procattach's counted process); the klist store
+# pledge_fail (N8.9c: gone) and process_ref (filt_procattach's counted process); the klist store
 # left (ps_klist is the kernel's). N4.5a: the scheduler's hooks (kernel::sched):
 # cold and cold_yield, tuagg_add_runtime and
 # exit_account (kern_resource), the clock interrupts' stop and start (kern_clockintr,
@@ -350,31 +350,31 @@ paid_by = "N9"
 # (N4.8a), unveil_destroy (N8.9a: gone), rtable_exists (N6) and pgrp_ref. N4.8b: the system call
 # prologue's calls out joined it (kernel::syscall): proc_pc and sigcode_svc_offset (the
 # machine; N8.9b: gone, the trampoline and its offsets are hal::cpu::sig's), user_vmspace
-# (the thread's word, until its [o] members are typed), pledge_syscall (kern_pledge, N8) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
+# (the thread's word, until its [o] members are typed), pledge_syscall (N8.9c: gone) and scdebug_call/scdebug_ret (SYSCALL_DEBUG,
 # kern_xxx); hal's trap handler, kernel::syscall's own (KernelTrap), had no row (since decision 56's
 # E2 it is KernelFault, a row of its own below). N4.8b b3:
 # sendsig, signotify, proc_stack and proc_pc left the trait (hal::cpu::sig's frame, kernel::sig's
 # signotify over hal::cpu::thread's aston and cpu_unidle, hal::cpu::trap::proc_pc/proc_stack); b3c:
 # tcb_get, tcb_set and tcb_invalid left it (hal::cpu::thread). Re-dated N8 (the user's
 # decision 11 of N4.6): its members reach N5 and N8. N4.6b: sysctl's calls out joined it:
-# pledge_sysctl (N8), session_tty (s_ttyp's t_dev, t_pgrp and t_session, N4.7b), unveil_state
+# pledge_sysctl (N8.9c: gone), session_tty (s_ttyp's t_dev, t_pgrp and t_session, N4.7b), unveil_state
 # (N8.9a: gone) and cpu_unit (CPU_INFO_UNIT, the machine). N5.0: vm's calls
-# out joined it with the VmProc bridge's end: pledge_protexec (kern_pledge, N8, required as
-# the other pledge hooks) and textvp_wxallowed (ps_textvp's MNT_WXALLOWED, N5 with
+# out joined it with the VmProc bridge's end: pledge_protexec (N8.9c: gone) and
+# textvp_wxallowed (ps_textvp's MNT_WXALLOWED, N5 with
 # textvp_release). N5.3: namei's hooks joined it (kernel::fs::lookup): pledge_namei,
-# (kern_pledge, N8, at the C's points; the three unveil hooks beside it went with N8.9a, namei
+# (N8.9c: gone; the three unveil hooks beside it went with N8.9a, namei
 # calls kernel::fs::unveil) and checkzoneinfopath; session_has_tty_vnode left it
 # (the kernel's Session::ttyvp, which TIOCSCTTY sets, D-N5.2-9), and textvp_release and
 # textvp_wxallowed with it (the kernel's Process::textvp: process_new's vref, process_zap's
 # vrele and uvm_wxcheck's MNT_WXALLOWED read the member, D-N5.2-9). N5.4: the system calls'
-# hooks joined it (kernel::fs::syscalls): pledge_chown (kern_pledge, N8, required as the other
-# pledge hooks), and unveil's three, gone with N8.9a.
+# hooks joined it (kernel::fs::syscalls): pledge_chown (N8.9c: gone), and unveil's
+# three, gone with N8.9a.
 # N6.0: smr_idle left it (hal::sync::smr::idle, called by the scheduler itself). N6.2a: the UNIX
 # domain's descriptor passing joined it (kernel::net::unix): pledge_recvfd and pledge_sendfd
-# (kern_pledge, N8). N6.2b: the socket system calls' hooks joined it (kernel::net::syscalls):
-# pledge_socket, pledge_sendit and pledge_sockopt (kern_pledge, N8, at the C's points; a glue
-# without them panics, as pledge_namei's). N8.9b: unveil_clear_done, gone with
-# N8.9a: every unveil leg is a call of kernel::fs::unveil.
+# (N8.9c: gone). N6.2b: the socket system calls' hooks joined it (kernel::net::syscalls):
+# pledge_socket, pledge_sendit and pledge_sockopt (N8.9c: gone). N8.9b: unveil_clear_done, gone with
+# N8.9a: every unveil leg is a call of kernel::fs::unveil. N8.9c: every pledge leg is a call of
+# kernel::proc::pledge, which asks thread_pin for the violation's SIGABRT.
 # kernel::proc::ProcGlue
 # paid_by N9 (the user's U13 of 2026-12-20, N8's decisions): the glue's last users, the device
 # switch's tables and the machine's cfdata[] are N9's; N8 moves only the shims that call them.

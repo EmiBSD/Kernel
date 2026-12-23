@@ -915,17 +915,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// glues of other thread types keep their own, since hal admits one thread type per
     /// process. The reference lives for `f` alone: nothing claims the thread past it.
     fn with_curproc<R>(f: impl FnOnce(Option<&Thread<Self>>) -> R) -> R;
-    /// `pledge_fail(p, error, code)`: reports a pledge violation of `p` and returns the
-    /// error the system call fails with (`kern_pledge`'s, N4.7).
-    fn pledge_fail(
-        p: &Thread<Self>,
-        error: sysdefs::base::errno::Errno,
-        code: u64,
-    ) -> sysdefs::base::errno::Errno;
-    /// `pledge_sysctl(p, namelen, name, new)` (`kern_pledge.c`, N8): whether a pledged `p`
-    /// may read (or, `new` not NULL, write) the variable `mib` names, `sys_sysctl`'s check
-    /// before any node is asked. Required: a glue cannot drop pledge by forgetting it.
-    fn pledge_sysctl(p: &Thread<Self>, mib: &[i32], new: usize) -> Result<(), Errno>;
     /// A counted reference to `pr` (process 0's `static`, or a `processpl` item), for a
     /// holder that keeps a process found under a witness past it (`filt_procattach`).
     fn process_ref(pr: &Process<Self>) -> ProcessRef<Self>;
@@ -947,10 +936,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
         None
     }
-    /// `pledge_syscall(p, code, &tval)` (`kern_pledge.c`, N8): whether pledged `p` may make
-    /// system call `code`; refused, the error and the promises that would allow it (`tval`)
-    /// for [`ProcGlue::pledge_fail`]. Required: a glue cannot drop pledge by forgetting it.
-    fn pledge_syscall(p: &Thread<Self>, code: i32) -> Result<(), (Errno, u64)>;
     /// `scdebug_call(p, code, args)` (`SYSCALL_DEBUG`, `bsd`'s feature `syscall_debug`).
     fn scdebug_call(
         _p: &Thread<Self>,
@@ -984,10 +969,12 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// The witness is the kernel's alone ([`Placed`]).
     fn thread_placed(_p: Placed<'_, Self>) {}
     /// `p` pinned, for a call that names a thread a `struct uio` holds (`uio_procp`) and links
-    /// it (`vn_fsizechk`'s `psignal`): `bsd`'s threads know their own `&'static` (`p_self`,
+    /// it (`vn_fsizechk`'s `psignal`), and for the `SIGABRT` of a broken promise
+    /// ([`pledge::pledge_fail`]): `bsd`'s threads know their own `&'static` (`p_self`,
     /// [`ProcGlue::thread_placed`]'s record, docs/SCAFFOLDING.md). `None` for a glue whose
-    /// threads do not (the tests'): the caller then takes the uio as the C takes a NULL
-    /// `uio_procp`.
+    /// threads do not (the tests'): a write then takes the uio as the C takes a NULL
+    /// `uio_procp`, and `pledge_fail` panics, since the kill is never skipped (only under
+    /// "error", where there is none, it needs no pin).
     fn thread_pin(_p: &Thread<Self>) -> Option<Pin<&Thread<Self>>> {
         None
     }
@@ -1029,90 +1016,6 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// (`clock_gettime(2)`'s CPU-time clocks add the running part). Required, for the same
     /// reason: a default would silently drop the running part from those clocks.
     fn spc_runtime() -> crate::time::clock::Timespec;
-    /// `pledge_adjtime(p, delta)` (`kern_pledge.c`, N8): a pledged `p` without
-    /// `PLEDGE_SETTIME` may only read the adjustment (`EPERM` for a non-NULL `delta`).
-    /// Required: a glue cannot drop pledge by forgetting it.
-    fn pledge_adjtime(p: &Thread<Self>, delta: usize) -> Result<(), Errno>;
-    /// `pledge_protexec(p, prot)` (`kern_pledge.c`, N8): a pledged process that has made its
-    /// first `kbind(2)` (or had its cookie set) may ask `PROT_EXEC` of `mmap(2)` and
-    /// `mprotect(2)` only with `prot_exec` (`EPERM` through `pledge_fail`). Required: a glue
-    /// cannot drop pledge by forgetting it.
-    fn pledge_protexec(p: &Thread<Self>, prot: crate::vm::types::VmProt) -> Result<(), Errno>;
-    /// `pledge_recvfd(p, fp)` (`kern_pledge.c`, N8): whether the pledged thread `p` may
-    /// receive the file `fp` in an `SCM_RIGHTS` message (`unp_externalize`): `EPERM` through
-    /// `pledge_fail` without `recvfd`, `EPERM` for a file that is not safe to pass. Required:
-    /// a glue cannot drop pledge by forgetting it.
-    fn pledge_recvfd(p: &Thread<Self>, fp: &crate::file::File<Self::FileGlue>)
-    -> Result<(), Errno>;
-    /// `pledge_sendfd(p, fp)` (`kern_pledge.c`, N8): whether the pledged thread `p` may send
-    /// the file `fp` in an `SCM_RIGHTS` message (`unp_internalize`): `EPERM` through
-    /// `pledge_fail` without `sendfd`, `EINVAL` through it for a file that is not safe to
-    /// pass. Required, as `pledge_recvfd`.
-    fn pledge_sendfd(p: &Thread<Self>, fp: &crate::file::File<Self::FileGlue>)
-    -> Result<(), Errno>;
-    /// `pledge_namei(p, ni, path)` (`kern_pledge.c`, N8): whether the pledged thread `p` may
-    /// look up `path` (the pathname, without its NUL) for what `ni.ni_pledge` says; a
-    /// `__pledge_open` of a listed path may set `BYPASSUNVEIL` (and `BPU_LOCALTIME`,
-    /// `BPU_ZONEINFO`) in `ni`'s flags. `namei` calls it for every path but a `KERNELPATH`
-    /// one. The pathname is lent out of the componentname for the call: `path` is the
-    /// pathname, and `ni.ni_cnd`'s own buffer is empty meanwhile (its `name()` is empty), so
-    /// a glue reads the path from `path` alone. The default is `panic(9)`: a glue whose
-    /// processes look names up cannot drop pledge by forgetting it.
-    fn pledge_namei(
-        _p: &Thread<Self>,
-        _ni: &mut crate::fs::vops::Nd<'_, Self>,
-        _path: &[u8],
-    ) -> Result<(), Errno> {
-        kpanic(format_args!("pledge_namei: the glue has no namei hooks"))
-    }
-    /// `checkzoneinfopath(path)` (`kern_pledge.c`): whether `path` is a file under
-    /// `/usr/share/zoneinfo/` without `..` (`namei`'s check of `/etc/localtime`'s link).
-    /// The default is `panic(9)`, as `pledge_namei`'s.
-    fn checkzoneinfopath(_path: &[u8]) -> bool {
-        kpanic(format_args!(
-            "checkzoneinfopath: the glue has no namei hooks"
-        ))
-    }
-    /// `pledge_chown(p, uid, gid)` (`kern_pledge.c`, N8): whether the pledged thread `p` may
-    /// give a file the owner `uid` and the group `gid` (`chown(2)`, `fchown(2)`,
-    /// `fchownat(2)`, `lchown(2)`; `EPERM` through `pledge_fail` without `chown`). The default
-    /// is `panic(9)`, as `pledge_namei`'s: a glue cannot drop pledge by forgetting it.
-    fn pledge_chown(
-        _p: &Thread<Self>,
-        _uid: sysdefs::base::types::Uid,
-        _gid: sysdefs::base::types::Gid,
-    ) -> Result<(), Errno> {
-        kpanic(format_args!("pledge_chown: the glue has no pledge hooks"))
-    }
-    /// `pledge_socket(p, domain, state)` (`kern_pledge.c`, N8): whether the pledged thread
-    /// `p` may make (`socket(2)`) or name (`bind(2)`, `connect(2)`) a socket of `domain` in
-    /// the state `state` (`SS_DNS`: one made with `SOCK_DNS`): `EPERM` through `pledge_fail`
-    /// without `dns`, `inet` or `unix` as the domain and the state ask. The default is
-    /// `panic(9)`, as `pledge_namei`'s: a glue cannot drop pledge by forgetting it.
-    fn pledge_socket(_p: &Thread<Self>, _domain: i32, _state: u32) -> Result<(), Errno> {
-        kpanic(format_args!("pledge_socket: the glue has no pledge hooks"))
-    }
-    /// `pledge_sendit(p, to)` (`kern_pledge.c`, N8): whether the pledged thread `p` may send
-    /// a message naming the address at the user address `to` (0: none, a send that behaves
-    /// as `write(2)`): `EPERM` through `pledge_fail` for an address without `dns`, `inet` or
-    /// `unix`. The default is `panic(9)`, as `pledge_socket`'s.
-    fn pledge_sendit(_p: &Thread<Self>, _to: usize) -> Result<(), Errno> {
-        kpanic(format_args!("pledge_sendit: the glue has no pledge hooks"))
-    }
-    /// `pledge_sockopt(p, set, pr, level, optname)` (`kern_pledge.c`, N8): whether the
-    /// pledged thread `p` may set (`set`) or get the option `optname` of `level` on a socket
-    /// of the protocol `pr` (the C's `pr->pr_domain->dom_family` and `pr->pr_protocol` scope
-    /// the option's meaning): `EPERM` through `pledge_fail` for one its promises do not
-    /// cover. The default is `panic(9)`, as `pledge_socket`'s.
-    fn pledge_sockopt(
-        _p: &Thread<Self>,
-        _set: bool,
-        _pr: &'static dyn crate::net::proto::Protocol<Self>,
-        _level: i32,
-        _optname: i32,
-    ) -> Result<(), Errno> {
-        kpanic(format_args!("pledge_sockopt: the glue has no pledge hooks"))
-    }
     /// A counted reference to the group `pg` (process 0's `static`, or a `pgrppl` item), for
     /// a holder that keeps a group found under a witness past it (`setpgid(2)`).
     fn pgrp_ref(pg: &Pgrp<Self>) -> PgrpRef<Self> {
@@ -3194,50 +3097,6 @@ mod tests {
         }
         fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
             std::panic!("exit1 of a test thread (signal {xsig})")
-        }
-        fn pledge_fail(
-            _p: &Thread<Self>,
-            error: sysdefs::base::errno::Errno,
-            _code: u64,
-        ) -> sysdefs::base::errno::Errno {
-            error
-        }
-        fn pledge_syscall(
-            _p: &Thread<Self>,
-            _code: i32,
-        ) -> Result<(), (sysdefs::base::errno::Errno, u64)> {
-            Ok(())
-        }
-        fn pledge_sysctl(
-            _p: &Thread<Self>,
-            _mib: &[i32],
-            _new: usize,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_adjtime(
-            _p: &Thread<Self>,
-            _delta: usize,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_recvfd(
-            _p: &Thread<Self>,
-            _fp: &crate::file::File<Self::FileGlue>,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_sendfd(
-            _p: &Thread<Self>,
-            _fp: &crate::file::File<Self::FileGlue>,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_protexec(
-            _p: &Thread<Self>,
-            _prot: crate::vm::types::VmProt,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
         }
         /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
         fn setitimer(

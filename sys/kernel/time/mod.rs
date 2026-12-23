@@ -92,8 +92,8 @@
 //! rows (the prologue: pledge, the pinned syscalls, the kernel lock) call them. What they
 //! reach of `bsd`'s goes through [`ProcGlue`]: `setitimer` itself (the interval timers,
 //! `ps_timer` and `ps_realit_to`, are still `bsd`'s members of `struct process`, with
-//! `realitexpire` and `itimer_update` over them), the running CPU's `spc_runtime` and
-//! `pledge_adjtime` (N8).
+//! `realitexpire` and `itimer_update` over them) and the running CPU's `spc_runtime`.
+//! `pledge_adjtime` is [`crate::proc::pledge`]'s (N8.9c).
 //!
 //! ## Deviations
 //! - `itimerdecr` returns `bool` (`true` where the C returns 1: the timer is still
@@ -153,6 +153,7 @@ use hal::user::UserPtr;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
 use crate::base::task::{SYSTQ, Task, task_add, task_del};
+use crate::proc::pledge::pledge_adjtime;
 use crate::proc::resource::{Tusage, tuagg_get_proc, tuagg_get_process};
 use crate::proc::{ProcGlue, Thread, suser, tfind_user};
 use crate::sched::{NOWAKE, tsleep_nsec};
@@ -672,7 +673,7 @@ pub fn sys_adjtime<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut adjustment = 0i64;
 
-    G::pledge_adjtime(p, delta.addr())?;
+    pledge_adjtime(p, delta.addr())?;
 
     if !delta.is_null() {
         suser(p)?;

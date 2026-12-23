@@ -142,10 +142,11 @@
 //! unlocked, as the C's return unlocked. A slot holds a counted [`FileRef`]; a close takes
 //! the slot's reference out ([`fdremove`]) and drops it after the unlock ([`closef`]).
 //!
-//! What a table needs of the subsystems still in `bsd` (a file's object, pledge,
-//! `SIGPIPE`) is [`FileGlue`]'s; a vnode file's record locks, `pathconf`, `VISTTY` and
-//! positioned-I/O checks are its kernel vnode's (`kernel::fs`, N5.3: `VOP_ADVLOCK`,
-//! `VOP_PATHCONF`, `v_flag`, `v_type`), reached through [`FileGlue::vnode_of`].
+//! What a table needs of the subsystems still in `bsd` (a file's object, `SIGPIPE`) is
+//! [`FileGlue`]'s, pledge's checks are [`crate::proc::pledge`]'s (N8.9c); a vnode file's
+//! record locks, `pathconf`, `VISTTY` and positioned-I/O checks are its kernel vnode's
+//! (`kernel::fs`, N5.3: `VOP_ADVLOCK`, `VOP_PATHCONF`, `v_flag`, `v_type`), reached through
+//! [`FileGlue::vnode_of`].
 //!
 //! ## Deviations
 //! - Out-parameters are return values: `fdalloc` returns the descriptor, `falloc` the file
@@ -234,6 +235,7 @@ use crate::file::{
 use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VCHR, VFIFO, VISTTY, Vnode, vn_lock};
 use crate::fs::vops::{vop_advlock, vop_pathconf, vop_unlock};
+use crate::proc::pledge::{pledge_fcntl, pledge_flock, pledge_ioctl};
 use crate::proc::resource::RLIMIT_NOFILE;
 use crate::proc::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Process, Thread, suser};
 
@@ -999,7 +1001,7 @@ pub fn sys_fcntl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     let fdp = p.fd();
     let mut flg = F_POSIX;
 
-    G::pledge_fcntl(p, cmd)?;
+    pledge_fcntl(p, cmd)?;
 
     'restart: loop {
         let fp = fd_getfile(fdp, fd).ok_or(Errno::EBADF)?;
@@ -1121,7 +1123,7 @@ pub fn sys_fcntl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
                     if cmd == F_SETLKW {
                         flg |= F_WAIT;
                     }
-                    if let Err(error) = G::pledge_flock(p) {
+                    if let Err(error) = pledge_flock(p) {
                         break 'out Err(error);
                     }
                     if fp.f_type() != DTYPE_VNODE {
@@ -1170,7 +1172,7 @@ pub fn sys_fcntl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
                 }
 
                 F_GETLK => {
-                    if let Err(error) = G::pledge_flock(p) {
+                    if let Err(error) = pledge_flock(p) {
                         break 'out Err(error);
                     }
                     if fp.f_type() != DTYPE_VNODE {
@@ -2191,7 +2193,7 @@ pub fn sys_ioctl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
             break 'out Err(Errno::EINVAL);
         }
 
-        if let Err(error) = G::pledge_ioctl(p, com, &fp) {
+        if let Err(error) = pledge_ioctl(p, com, &fp) {
             break 'out Err(error);
         }
 

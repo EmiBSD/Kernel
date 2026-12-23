@@ -113,7 +113,6 @@ pub mod specdev;
 pub use sysdefs::file::stat;
 pub mod staticcell;
 pub use sysdefs::proc::syscall;
-pub use sysdefs::vm::swap;
 #[forbid(unsafe_code)]
 pub mod syscall_mi;
 pub mod syscallargs;

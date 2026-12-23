@@ -466,10 +466,6 @@ impl ProcGlue for BsdProcGlue {
         hal::cpu::thread::try_with_current::<Proc, R>(|p| f(p.map(core::pin::Pin::get_ref)))
     }
 
-    fn pledge_fail(p: &Proc, error: Errno, code: u64) -> Errno {
-        crate::kern::kern_pledge::pledge_fail(p, error, code)
-    }
-
     fn process_ref(pr: &Process) -> ProcessRef {
         process_ref(pr)
     }
@@ -481,11 +477,6 @@ impl ProcGlue for BsdProcGlue {
             return None;
         }
         Some(crate::sys::proc::ProcExt::vmspace(p))
-    }
-
-    fn pledge_syscall(p: &Proc, code: i32) -> Result<(), (Errno, u64)> {
-        let mut tval = 0;
-        crate::kern::kern_pledge::pledge_syscall(p, code, &mut tval).map_err(|e| (e, tval))
     }
 
     /// `scdebug_call` under the feature `syscall_debug` (`SYSCALL_DEBUG`), the kernel lock
@@ -538,64 +529,6 @@ impl ProcGlue for BsdProcGlue {
             crate::sys::timeout::KCLOCK_UPTIME,
             0,
         );
-    }
-
-    fn pledge_sysctl(p: &Proc, mib: &[i32], new: usize) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_sysctl(p, mib, new)
-    }
-
-    fn pledge_adjtime(p: &Proc, delta: usize) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_adjtime(p, delta)
-    }
-
-    fn pledge_recvfd(p: &Proc, fp: &crate::sys::file::File) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_recvfd(p, fp)
-    }
-
-    fn pledge_sendfd(p: &Proc, fp: &crate::sys::file::File) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_sendfd(p, fp)
-    }
-
-    fn pledge_protexec(p: &Proc, prot: kernel::vm::types::VmProt) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_protexec(p, prot)
-    }
-
-    fn pledge_namei(
-        p: &Proc,
-        ni: &mut crate::sys::namei::Nameidata<'_>,
-        path: &[u8],
-    ) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_namei(p, ni, path)
-    }
-
-    fn checkzoneinfopath(path: &[u8]) -> bool {
-        crate::kern::kern_pledge::checkzoneinfopath(path)
-    }
-
-    fn pledge_chown(
-        p: &Proc,
-        uid: crate::sys::types::Uid,
-        gid: crate::sys::types::Gid,
-    ) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_chown(p, uid, gid)
-    }
-
-    fn pledge_socket(p: &Proc, domain: i32, state: u32) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_socket(p, domain, state)
-    }
-
-    fn pledge_sendit(p: &Proc, to: usize) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_sendit(p, core::ptr::without_provenance(to))
-    }
-
-    fn pledge_sockopt(
-        p: &Proc,
-        set: bool,
-        pr: &'static dyn kernel::net::proto::Protocol<Self>,
-        level: i32,
-        optname: i32,
-    ) -> Result<(), Errno> {
-        crate::kern::kern_pledge::pledge_sockopt(p, set, pr, level, optname)
     }
 
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
