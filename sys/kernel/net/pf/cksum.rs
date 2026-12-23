@@ -90,12 +90,12 @@ use crate::net::if_::unhandled_af;
 use crate::net::pf::pd::{PfLoc, PfPdesc};
 
 /// `PF_HI`: a byte that is the high half of its 16-bit word in the packet (an even offset).
-pub const PF_HI: bool = true;
+pub(crate) const PF_HI: bool = true;
 /// `PF_LO`.
-pub const PF_LO: bool = !PF_HI;
+pub(crate) const PF_LO: bool = !PF_HI;
 
 /// `PF_ALGNMNT(off)`: which half of its word the byte at `off` is.
-pub const fn pf_algnmnt(off: usize) -> bool {
+pub(crate) const fn pf_algnmnt(off: usize) -> bool {
     off.is_multiple_of(2) == PF_HI
 }
 
@@ -119,7 +119,7 @@ fn cksum_store(cksum: &mut u16, x: u32, proto: u8) {
 }
 
 /// `pf_cksum_fixup`: the checksum after a covered word changed from `was` to `now`.
-pub fn pf_cksum_fixup(cksum: &mut u16, was: u16, now: u16, proto: u8) {
+pub(crate) fn pf_cksum_fixup(cksum: &mut u16, was: u16, now: u16, proto: u8) {
     let x = (u32::from(*cksum) + u32::from(was)).wrapping_sub(u32::from(now));
     let x = x.wrapping_add(x >> 16) & 0xffff;
     cksum_store(cksum, x, proto);
@@ -127,19 +127,19 @@ pub fn pf_cksum_fixup(cksum: &mut u16, was: u16, now: u16, proto: u8) {
 
 /// `pf_cksum_uncover`: takes out of `cksum` a part of its coverage, whose own checksum is
 /// `covered_cksum`.
-pub fn pf_cksum_uncover(cksum: &mut u16, covered_cksum: u16, proto: u8) {
+pub(crate) fn pf_cksum_uncover(cksum: &mut u16, covered_cksum: u16, proto: u8) {
     pf_cksum_fixup(cksum, !covered_cksum, 0, proto);
 }
 
 /// `pf_cksum_cover`: adds to the coverage of `cksum` data it did not cover, whose own checksum
 /// is `uncovered_cksum`.
-pub fn pf_cksum_cover(cksum: &mut u16, uncovered_cksum: u16, proto: u8) {
+pub(crate) fn pf_cksum_cover(cksum: &mut u16, uncovered_cksum: u16, proto: u8) {
     pf_cksum_fixup(cksum, 0, !uncovered_cksum, proto);
 }
 
 /// `pf_cksum_fixup_a`: the checksum after a covered address of family `af`, on an even offset
 /// of its packet, changed from `a` to `an`.
-pub fn pf_cksum_fixup_a(cksum: &mut u16, a: &PfAddr, an: &PfAddr, af: SaFamily, proto: u8) {
+pub(crate) fn pf_cksum_fixup_a(cksum: &mut u16, a: &PfAddr, an: &PfAddr, af: SaFamily, proto: u8) {
     let words = match af {
         AF_INET => 2,
         AF_INET6 => 8,
@@ -163,7 +163,7 @@ fn fixup(pd: &mut PfPdesc<'_>, was: u16, now: u16) {
 
 /// `pf_patch_8` of a byte outside `pd`: `f` becomes `v`, the packet's checksum follows; the
 /// number of fields rewritten. `hi` is the byte's half of its word ([`PF_HI`], [`PF_LO`]).
-pub fn pf_patch_8_at(pd: &mut PfPdesc<'_>, f: &mut u8, v: u8, hi: bool) -> u32 {
+pub(crate) fn pf_patch_8_at(pd: &mut PfPdesc<'_>, f: &mut u8, v: u8, hi: bool) -> u32 {
     if *f == v {
         return 0;
     }
@@ -174,7 +174,7 @@ pub fn pf_patch_8_at(pd: &mut PfPdesc<'_>, f: &mut u8, v: u8, hi: bool) -> u32 {
 }
 
 /// `pf_patch_8` of the byte at `f`.
-pub fn pf_patch_8(pd: &mut PfPdesc<'_>, f: PfLoc, v: u8, hi: bool) -> u32 {
+pub(crate) fn pf_patch_8(pd: &mut PfPdesc<'_>, f: PfLoc, v: u8, hi: bool) -> u32 {
     let mut b = pd.ld8(f);
     let rewrite = pf_patch_8_at(pd, &mut b, v, hi);
     if rewrite != 0 {
@@ -184,7 +184,7 @@ pub fn pf_patch_8(pd: &mut PfPdesc<'_>, f: PfLoc, v: u8, hi: bool) -> u32 {
 }
 
 /// `pf_patch_16` of a field outside `pd`, on an even offset of its packet.
-pub fn pf_patch_16_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 2], v: u16) -> u32 {
+pub(crate) fn pf_patch_16_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 2], v: u16) -> u32 {
     let was = u16::from_ne_bytes(*f);
     if was == v {
         return 0;
@@ -195,7 +195,7 @@ pub fn pf_patch_16_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 2], v: u16) -> u32 {
 }
 
 /// `pf_patch_16` of the field at `f`, on an even offset of its packet.
-pub fn pf_patch_16(pd: &mut PfPdesc<'_>, f: PfLoc, v: u16) -> u32 {
+pub(crate) fn pf_patch_16(pd: &mut PfPdesc<'_>, f: PfLoc, v: u16) -> u32 {
     let mut b = pd.ld16(f).to_ne_bytes();
     let rewrite = pf_patch_16_at(pd, &mut b, v);
     if rewrite != 0 {
@@ -206,7 +206,12 @@ pub fn pf_patch_16(pd: &mut PfPdesc<'_>, f: PfLoc, v: u16) -> u32 {
 
 /// `pf_patch_16_unaligned` of a field outside `pd` at any offset of its packet: `hi` is the
 /// half of its first byte.
-pub fn pf_patch_16_unaligned(pd: &mut PfPdesc<'_>, f: &mut [u8; 2], v: u16, hi: bool) -> u32 {
+pub(crate) fn pf_patch_16_unaligned(
+    pd: &mut PfPdesc<'_>,
+    f: &mut [u8; 2],
+    v: u16,
+    hi: bool,
+) -> u32 {
     if hi {
         return pf_patch_16_at(pd, f, v);
     }
@@ -224,7 +229,7 @@ fn patch_bytes(pd: &mut PfPdesc<'_>, f: &mut [u8], v: &[u8], hi: bool) -> u32 {
 
 /// `pf_patch_32` of a field outside `pd`, on an even offset of its packet. Never for UDP,
 /// whose zero checksum the two half fixups would not keep apart: `panic(9)`, as the C.
-pub fn pf_patch_32_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 4], v: u32) -> u32 {
+pub(crate) fn pf_patch_32_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 4], v: u32) -> u32 {
     if is_udp(pd.proto) {
         kpanic(format_args!("pf_patch_32: udp"));
     }
@@ -237,7 +242,7 @@ pub fn pf_patch_32_at(pd: &mut PfPdesc<'_>, f: &mut [u8; 4], v: u32) -> u32 {
 }
 
 /// `pf_patch_32` of the field at `f`, on an even offset of its packet.
-pub fn pf_patch_32(pd: &mut PfPdesc<'_>, f: PfLoc, v: u32) -> u32 {
+pub(crate) fn pf_patch_32(pd: &mut PfPdesc<'_>, f: PfLoc, v: u32) -> u32 {
     let mut b = pd.ld32(f).to_ne_bytes();
     let rewrite = pf_patch_32_at(pd, &mut b, v);
     pd.st32(f, v);
@@ -246,7 +251,12 @@ pub fn pf_patch_32(pd: &mut PfPdesc<'_>, f: PfLoc, v: u32) -> u32 {
 
 /// `pf_patch_32_unaligned` of a field outside `pd` at any offset of its packet: `hi` is the
 /// half of its first byte.
-pub fn pf_patch_32_unaligned(pd: &mut PfPdesc<'_>, f: &mut [u8; 4], v: u32, hi: bool) -> u32 {
+pub(crate) fn pf_patch_32_unaligned(
+    pd: &mut PfPdesc<'_>,
+    f: &mut [u8; 4],
+    v: u32,
+    hi: bool,
+) -> u32 {
     if hi {
         return pf_patch_32_at(pd, f, v);
     }

@@ -280,7 +280,7 @@ impl ExtSink for GetSizer {
 }
 
 /// `struct pfkeyv2_sysctl_walk`: how far the dump that a `sysctl(2)` asked for got.
-pub struct SysctlWalk {
+pub(crate) struct SysctlWalk {
     /// `w_where`: the user address that the next message goes to; 0 to count alone.
     pub w_where: usize,
     /// `w_len`: the room left there; without one, the room the messages need so far.
@@ -312,7 +312,7 @@ pub(super) fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
 
 /// `SADB_X_GETSPROTO(satype)`: the IPsec protocol of the SAs of an SA type, `IPPROTO_IPIP` for
 /// any that is not one of the other four.
-pub const fn sadb_x_getsproto(satype: u8) -> u8 {
+pub(crate) const fn sadb_x_getsproto(satype: u8) -> u8 {
     let proto = match satype {
         SADB_SATYPE_AH => IPPROTO_AH,
         SADB_SATYPE_ESP => IPPROTO_ESP,
@@ -896,7 +896,7 @@ fn export_expired<S: ExtSink, W: Witness + ?Sized>(
 /// and then of the one its packets go on in, that a lifetime of `tdb` ran out: the soft one
 /// (`SADB_EXT_LIFETIME_SOFT`) or the hard one. `EOPNOTSUPP` for an SA of a protocol that is
 /// not IPsec's; `ENOMEM` when the message cannot be built, which nobody is told of.
-pub fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
+pub(crate) fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
     exttype: u16,
@@ -942,7 +942,7 @@ pub fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
 /// `pfkeyv2_sysctl_walker(tdb, w, last)`: one SA of `net.key.sadb_dump`, for [`tdb_walk`]: its
 /// message copied out, the extensions in the order [`pfkeyv2_get`] writes them, or its size
 /// added when the `sysctl(2)` only asks how much room it needs. `ENOMEM` when it does not fit.
-pub fn pfkeyv2_sysctl_walker(
+pub(crate) fn pfkeyv2_sysctl_walker(
     net: &NetWriter<'_>,
     tdb: &Tdb,
     w: &mut SysctlWalk,

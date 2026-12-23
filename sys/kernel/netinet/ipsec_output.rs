@@ -148,11 +148,11 @@ use crate::time::tc::gettime;
 
 /// \[a\] `udpencap_enable`: the UDP encapsulation of ESP (`net.inet.esp.udpencap`), which
 /// `udp_input` and `udp_ctlinput` ask of each datagram.
-pub static UDPENCAP_ENABLE: AtomicI32 = AtomicI32::new(1);
+pub(crate) static UDPENCAP_ENABLE: AtomicI32 = AtomicI32::new(1);
 
 /// \[a\] `udpencap_port`: the port whose datagrams are opened (`net.inet.esp.udpencap_port`);
 /// `in_baddynamic` keeps it from being given out.
-pub static UDPENCAP_PORT: AtomicI32 = AtomicI32::new(4500);
+pub(crate) static UDPENCAP_PORT: AtomicI32 = AtomicI32::new(4500);
 
 /// `AF_INET`, as `ip_output` names a family.
 const INET: i32 = AF_INET as i32;
@@ -172,7 +172,7 @@ const UDP_HDR_LEN: i32 = size_of::<Udphdr>() as i32;
 /// The caller keeps `tdb` and holds the kernel lock (the C's transforms run under it) and the
 /// net lock with no reader or writer of its cells out. `Err`: the packet was dropped, here
 /// (`EHOSTUNREACH`, `ENXIO`, `EPFNOSUPPORT`, `ENOBUFS`, `EINVAL`) or further on.
-pub fn ipsp_process_packet(
+pub(crate) fn ipsp_process_packet(
     m: MbufBox,
     tdb: &Tdb,
     af: i32,
@@ -538,7 +538,7 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
 /// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
 /// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
 /// nothing says how many, for an SA without its algorithm or of another protocol.
-pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
+pub(crate) fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
     let own = match i32::from(n.tdb_sproto) {
         IPPROTO_IPIP => 0,
@@ -579,7 +579,7 @@ pub fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
 /// SAs made: each SA, the last one applied first, learns what it may be given for the packet
 /// to fit, and for how long to believe it. It stops at an SA that is gone or whose size
 /// nothing says.
-pub fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
+pub(crate) fn ipsec_adjust_mtu(m: &Mbuf, mut mtu: u32, net: &NetHeld<'_>) {
     let r = net.reader();
     let mut from = None;
     while let Some(tag) = m_tag_find(m, PACKET_TAG_IPSEC_OUT_DONE, from) {

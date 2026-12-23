@@ -227,7 +227,7 @@ fn count_tables(pd: &PfPdesc<'_>, st: Option<&PfState>, r: &PfRule) {
 /// `pf_counters_inc`: the packet that `pd` describes, on which the verdict is `action`, counted on
 /// its interface; and, when it passes or a rule blocks it, on the rule `r`, the anchor's rule `a`,
 /// and its state with the state's source nodes and `match` rules, and on the tables of those rules.
-pub fn pf_counters_inc(
+pub(crate) fn pf_counters_inc(
     action: u8,
     pd: &PfPdesc<'_>,
     st: Option<&PfState>,
@@ -817,7 +817,7 @@ pub(super) fn pf_test_attach<G: ProcGlue>() {
 
 /// [`pf_test`] for who does not know the process glue (`ip_output`, `ip6_output`, `ip6_forward` and
 /// IPsec, docs/SCAFFOLDING.md): the function `pfattach` left here. pf cannot run before that.
-pub fn pf_test_net(
+pub(crate) fn pf_test_net(
     af: SaFamily,
     fwdir: u8,
     ifp: &'static Ifnet,
@@ -1006,7 +1006,7 @@ fn verdict<G: ProcGlue, I: PfInp>(
 
 /// The packet `pd` sent where its state `st` says ([`pf_route`], [`pf_route6`]), judged again on the
 /// interface it leaves by.
-pub fn pf_route_state<G: ProcGlue, I: PfInp>(
+pub(crate) fn pf_route_state<G: ProcGlue, I: PfInp>(
     pd: &mut PfPdesc<'_>,
     st: &PfState,
     net: &NetHeld<'_>,

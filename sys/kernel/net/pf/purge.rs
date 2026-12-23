@@ -293,11 +293,11 @@ static PF_PURGE_STATES_LIMIT: AtomicU32 = AtomicU32::new(0);
 pub(super) static PF_PURGE_STATES_TASK: Task = Task::unset();
 
 /// `pf_purge_states_to`: the purge's every second, which `DIOCSTART` starts.
-pub static PF_PURGE_STATES_TO: Timeout = Timeout::new(pf_purge_states_tick, ptr::null_mut());
+pub(crate) static PF_PURGE_STATES_TO: Timeout = Timeout::new(pf_purge_states_tick, ptr::null_mut());
 
 /// The purge's task, made ready for `G`'s threads (`pf_purge_states_task`'s
 /// `TASK_INITIALIZER`), before pf is first enabled.
-pub fn pf_purge_init<G: ProcGlue>() {
+pub(crate) fn pf_purge_init<G: ProcGlue>() {
     PF_PURGE_STATES_TASK.set(pf_purge_states::<G>, ptr::null_mut());
 }
 
@@ -346,11 +346,11 @@ fn again_in_a_second() {
 
 /// `pf_purge_to`: the end of the time between two runs of [`PF_PURGE_TASK`]. `DIOCSTART`
 /// starts it.
-pub static PF_PURGE_TO: Timeout = Timeout::new(pf_purge_tick, ptr::null_mut());
+pub(crate) static PF_PURGE_TO: Timeout = Timeout::new(pf_purge_tick, ptr::null_mut());
 
 /// `pf_purge_task`: the purge of what is not a state, which a shorter interval brings forward
 /// (`DIOCXCOMMIT`).
-pub static PF_PURGE_TASK: Task = Task::new(pf_purge, ptr::null_mut());
+pub(crate) static PF_PURGE_TASK: Task = Task::new(pf_purge, ptr::null_mut());
 
 /// `pf_purge_tick`.
 fn pf_purge_tick(_null: *mut c_void) {

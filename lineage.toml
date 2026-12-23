@@ -13101,6 +13101,23 @@ status = "redesigned"
 notes = "N8.6b1: the SA database beside bsd's running copy, unwired until N8.7: Tdb with its fields inside the lock that guards them (one net cell, tdb_mtx's guard, tdb_sadb_mtx's slots), PoolArc for tdb_refcnt, SaKey, the identities (IpsecIds, IdsRef), IpsecXform for struct xformsw, the policies' and acquires' types (their pools and lists are N8.6b2's); PF_KEY's two calls through KEY_EVENTS until N8.6d; N8.6c1b: tdb_account_bytes, the byte lifetime the C writes out in each transform's input and output; N8.5j: pfsync(4)'s queue entry, update counter and copy of the address in the Tdb, and pfsync_delete_tdb called by tdb_delete with the feature pfsync; N8.7: the image runs it and bsd's copy is gone"
 
 [[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::gettdbbysrcdst_rev"
+native = ["tdb_walk_srcdst"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::tdb_hashstats"
+native = []
+kind = "dropped"
+reason = "a debugging print that nothing calls, in the C neither; ddb's show tdb is db_show_tdb"
+
+[[module.fn]]
+lz = "sys/netinet/ip_ipsp.rs::NBUCKETS"
+native = []
+kind = "dropped"
+reason = "tdb_hashstats's own"
+
+[[module.fn]]
 lz = "sys/netinet/ip_ipsp.rs::IpsecIds::new"
 native = ["IpsecIdsNew"]
 kind = "merged"
@@ -15933,8 +15950,9 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_mfreem"
-native = ["sys/kernel/net/ifq.rs::IfqLocked::mfreem"]
-kind = "renamed"
+native = []
+kind = "dropped"
+reason = "a conditioner drops a list (IfqLocked::mfreeml); nothing calls it, in the C neither"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_mfreeml"
@@ -17100,6 +17118,12 @@ crate = "kernel"
 lz = ["sys/net/pf_if.rs"]
 status = "redesigned"
 notes = "N8.5b: the life of one kif for the kernel's pf, unwired until N8.7 (bsd's file runs until then): pfi_kif_alloc, _free, _find, _get, _insert, _ref, _unref over PfiKif's counted handle, an unshared kif a type (PfiKifNew), a name bounded where the C's strlcpy reads past an unterminated wire ifname; N8.5c run A: pfi_initialize, the match, the flags, the status, the listing and pfi_dynaddr_copyout, an interface's and a group's kif a typed slot; run B: the attach and detach of interfaces and groups, the address hook, the update of a kif's dynamic tables and the address buffer, each under the net lock's proof; pfi_dynaddr_setup, which answers the operand's object as a handle, and pfi_match_addr; N8.5e run 2: pfi_dynaddr_remove"
+
+[[module.fn]]
+lz = "sys/net/pf_if.rs::pfi_kif_free"
+native = []
+kind = "dropped"
+reason = "a kif that is not put on the tree is freed when its PfiKifNew is dropped"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_ALL"
@@ -19032,6 +19056,18 @@ crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
 notes = "N8.5a: pf_ioctl.c's tag and queue-id tables (tagname2tag, tag2tagname, tag_unref and the pf_tag*/pf_q* wrappers) for the kernel's pf, IPsec and PF_KEY: each table an OwnedList of pf_tag_pl boxes sorted by id inside its own Mutexed at IPL_SOFTNET (5a-D5, the C's race fixed: OPENBSD_BUGS 484), the first free id and TAGID_MAX as the C; since N8.7 bsd's pf, IPsec and PF_KEY use these tables too, their own gone"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_qid2qname"
+native = []
+kind = "dropped"
+reason = "nothing calls it, in the C neither; the table's tag2tagname stays, for the tags"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_qid_unref"
+native = []
+kind = "dropped"
+reason = "nothing calls it, in the C neither (docs/OPENBSD_BUGS.md 906, kept); the table's tag_unref stays, for the tags"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::tagname2tag"

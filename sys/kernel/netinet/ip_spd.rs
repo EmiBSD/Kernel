@@ -153,7 +153,7 @@ use crate::time::timeout::KCLOCK_NONE;
 const SEN_TYPE_OFF: usize = 2;
 
 /// The SPD of one routing domain (`struct radix_node_head`): the policies by flow and mask.
-pub type SpdTree = RadixTree<PoolArc<IpsecPolicy>, SENT_LEN>;
+pub(crate) type SpdTree = RadixTree<PoolArc<IpsecPolicy>, SENT_LEN>;
 
 /// `spd_tables`: the SPD of each routing domain, its index; an empty tree, which has allocated
 /// nothing, where the C has `NULL`.
@@ -460,7 +460,7 @@ impl<'a> Match<'a> {
 /// `ipsec_policy_pool`.
 pub static IPSEC_POLICY_POOL: TypedPool<IpsecPolicy> = TypedPool::new();
 /// `ipsec_acquire_pool`.
-pub static IPSEC_ACQUIRE_POOL: TypedPool<IpsecAcquire> = TypedPool::new();
+pub(crate) static IPSEC_ACQUIRE_POOL: TypedPool<IpsecAcquire> = TypedPool::new();
 /// \[N\] `spd_tables`, `spd_table_max + 1` slots.
 static SPD_TABLES: Guarded<Option<SpdTables>> = Guarded::new_net(None);
 /// \[A\] `ipsec_acquire_head`: every pending acquire.
@@ -491,7 +491,7 @@ fn spd_tree_mut<'a>(net: &'a mut NetWriter<'_>, rdomain: u32) -> Option<&'a mut 
 }
 
 /// `spd_table_get`: the SPD of the routing domain of `rtableid`, if there is one.
-pub fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&SpdTree> {
+pub(crate) fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&SpdTree> {
     // Nothing to ask the routing tables for while there is no flow anywhere.
     SPD_TABLES.get(net).as_ref()?;
     spd_tree(net, rtable_l2(rtableid))
@@ -499,7 +499,10 @@ pub fn spd_table_get<W: Witness + ?Sized>(net: &W, rtableid: u32) -> Option<&Spd
 
 /// `spd_table_add`: the SPD of the routing domain of `rtableid`, made if missing; `None` without
 /// memory (`M_NOWAIT`), nothing changed.
-pub fn spd_table_add<'a>(net: &'a mut NetWriter<'_>, rtableid: u32) -> Option<&'a mut SpdTree> {
+pub(crate) fn spd_table_add<'a>(
+    net: &'a mut NetWriter<'_>,
+    rtableid: u32,
+) -> Option<&'a mut SpdTree> {
     let rdomain = rtable_l2(rtableid) as usize;
     spd_tables_make(SPD_TABLES.get_mut(net), rdomain)
 }
@@ -525,7 +528,7 @@ fn spd_tables_make(tables: &mut Option<SpdTables>, rdomain: usize) -> Option<&mu
 /// `spd_table_walk`: calls `walker` on every policy of the SPD of `rtableid` until it refuses;
 /// its answer. The walker has the witness, and may delete the policy it is shown; if it deletes
 /// another it answers `EAGAIN`, "the tree changed", and the walk starts over.
-pub fn spd_table_walk<W: Witness + ?Sized>(
+pub(crate) fn spd_table_walk<W: Witness + ?Sized>(
     net: &mut W,
     rtableid: u32,
     mut walker: impl FnMut(&mut W, &PoolArc<IpsecPolicy>) -> Result<(), Errno>,
@@ -812,7 +815,7 @@ pub fn ipsec_policy_insert(
 /// The end of `SADB_X_ADDFLOW` for a flow the SPD had (`pfkeyv2.c:2009`), whose configuration
 /// the caller has just written: the SA that is cached is forgotten, and the next packet searches
 /// for one again.
-pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
+pub(crate) fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>) {
     let mut c = CacheHold::enter(ipo);
     c.forget();
     c.set_last_searched(0);
@@ -821,7 +824,7 @@ pub fn ipsec_policy_changed(_net: &mut NetWriter<'_>, ipo: &PoolArc<IpsecPolicy>
 /// `ipsec_delete_policy`: deletes the policy of `ipo`'s flow and mask from the SPD, with its
 /// acquires. `ESRCH` when there is none. The policy is freed with its last handle, here unless
 /// the caller has one, or an acquire's timer that is giving up on it.
-pub fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
+pub(crate) fn ipsec_delete_policy(net: &mut NetWriter<'_>, ipo: &IpsecPolicy) -> Result<(), Errno> {
     let ipo = spd_tree_mut(net, rtable_l2(ipo.ipo_rdomain))
         .and_then(|rnh| rnh.delete(ipo.ipo_addr.as_bytes(), Some(ipo.ipo_mask.as_bytes())))
         .ok_or(Errno::ESRCH)?;
@@ -963,7 +966,7 @@ fn acquire_flow(
 /// the policy is deleted. `ENOMEM`, or what the message's sending failed with.
 ///
 /// XXX For outgoing policies, we could try to hold on to the mbuf.
-pub fn ipsp_acquire_sa(
+pub(crate) fn ipsp_acquire_sa(
     net: &NetReader<'_>,
     ipo: &PoolArc<IpsecPolicy>,
     gw: &SockaddrUnion,
@@ -1031,7 +1034,10 @@ fn ipsp_spd_inp(
 /// `ipsec_get_acquire`: the pending acquire of sequence number `seq`, with a handle: the timer
 /// may give up on it at any time.
 /// XXX Need to use a better data structure.
-pub fn ipsec_get_acquire<W: Witness + ?Sized>(net: &W, seq: u32) -> Option<PoolArc<IpsecAcquire>> {
+pub(crate) fn ipsec_get_acquire<W: Witness + ?Sized>(
+    net: &W,
+    seq: u32,
+) -> Option<PoolArc<IpsecAcquire>> {
     let _ = SPD_TABLES.get(net); // NET_ASSERT_LOCKED()
 
     let a = IPSEC_ACQUIRE_MTX.lock();

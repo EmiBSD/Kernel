@@ -204,7 +204,7 @@ use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, SaKey, Tdb, TdbN, tdb_accou
 const M_XDATA: i32 = 76;
 
 /// `AHS_NCOUNTERS`: the number of AH's counters.
-pub const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;
+pub(crate) const AHS_NCOUNTERS: usize = AhstatCounters::AhsNcounters as usize;
 
 /// AH's header before the authenticator (the C's `rplen`): the next protocol, the length at
 /// [`AH_HL`], two bytes reserved, the SPI and, at [`AH_RPL`], the sequence number.
@@ -222,20 +222,20 @@ const IPOPT_CIPSO: u8 = 0x86;
 const IPOPT_SDMDD: u8 = 0x95;
 
 /// `XF_AH` of `xformsw`: the authentication header.
-pub struct AhXform;
+pub(crate) struct AhXform;
 
 /// `ahcounters`: AH's statistics, per CPU.
-pub static AHCOUNTERS: Counters<AHS_NCOUNTERS> = Counters::new();
+pub(crate) static AHCOUNTERS: Counters<AHS_NCOUNTERS> = Counters::new();
 
 /// `ahstat_inc(c)`.
 #[inline]
-pub fn ahstat_inc(c: AhstatCounters) {
+pub(crate) fn ahstat_inc(c: AhstatCounters) {
     AHCOUNTERS.inc(c as usize);
 }
 
 /// `ahstat_add(c, v)`.
 #[inline]
-pub fn ahstat_add(c: AhstatCounters, v: u64) {
+pub(crate) fn ahstat_add(c: AhstatCounters, v: u64) {
     AHCOUNTERS.add(c as usize, v);
 }
 
@@ -311,7 +311,7 @@ fn ah_zeroize(n: &mut TdbN) -> Result<(), Errno> {
 ///
 /// On an error the packet is gone and `ahs_hdrops` counted: `EINVAL` for headers that are not
 /// well formed, `EMSGSIZE` for a jumbogram, `ENOBUFS` without memory.
-pub fn ah_massage_headers(
+pub(crate) fn ah_massage_headers(
     m: MbufBox,
     af: SaFamily,
     skip: i32,

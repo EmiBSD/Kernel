@@ -176,7 +176,7 @@ const SECRET_LEN: usize = 16;
 /// rule's over the earlier ones' ([`pf_rule_to_actions`]). `Default` is the C's `memset`, after
 /// which `pf_test_rule` makes `rtableid` the packet's routing domain (`pf.c:4923`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PfRuleActions {
+pub(crate) struct PfRuleActions {
     /// `rtableid`: the routing table; the readers take a negative one for the packet's own.
     pub rtableid: i32,
     /// `qid`: the queue, 0 for none.
@@ -214,7 +214,7 @@ static PF_TCP_ISS: Guarded<PfTcpIss> =
 
 /// `pf_match_tag`: the packet has the rule's tag, or has not and the rule says so. `tag` is
 /// the packet's for the whole evaluation: -1 until it is first asked for.
-pub fn pf_match_tag(m: &Mbuf, r: &PfRule, tag: &mut i32) -> bool {
+pub(crate) fn pf_match_tag(m: &Mbuf, r: &PfRule, tag: &mut i32) -> bool {
     if *tag == -1 {
         *tag = i32::from(m.m_pkthdr().pf.tag.get());
     }
@@ -240,7 +240,7 @@ fn hdr_ports(pd: &PfPdesc<'_>) -> (u16, u16) {
 ///
 /// The control block tables have locks of their own and the ids go to the caller's descriptor,
 /// so pf's lock is not asked for: pflog(4) looks a socket up without it.
-pub fn pf_socket_lookup<G: ProcGlue>(_net: &NetHeld<'_>, pd: &mut PfPdesc<'_>) -> bool {
+pub(crate) fn pf_socket_lookup<G: ProcGlue>(_net: &NetHeld<'_>, pd: &mut PfPdesc<'_>) -> bool {
     pd.lookup.uid = Uid::MAX;
     pd.lookup.gid = Gid::MAX;
     pd.lookup.pid = NO_PID;
@@ -316,7 +316,7 @@ fn last_tcpopt(opts: &[u8], type_: u8, min: u8) -> Option<&[u8]> {
 
 /// `pf_get_wscale`: the window scale the TCP segment offers, 14 at most, with
 /// `PF_WSCALE_FLAG`; 0 when it offers none.
-pub fn pf_get_wscale(pd: &PfPdesc<'_>) -> u8 {
+pub(crate) fn pf_get_wscale(pd: &PfPdesc<'_>) -> u8 {
     let mut buf = [0; MAX_TCPOPTLEN];
     let opts = tcp_options(pd, TCPOLEN_WINDOW, &mut buf);
     match opts.and_then(|o| last_tcpopt(o, TCPOPT_WINDOW, TCPOLEN_WINDOW)) {
@@ -327,7 +327,7 @@ pub fn pf_get_wscale(pd: &PfPdesc<'_>) -> u8 {
 
 /// `pf_get_mss`: the segment size the TCP segment offers; `mssdflt` when its options have
 /// none, 0 when it has no room for one.
-pub fn pf_get_mss(pd: &PfPdesc<'_>, mssdflt: u16) -> u16 {
+pub(crate) fn pf_get_mss(pd: &PfPdesc<'_>, mssdflt: u16) -> u16 {
     let mut buf = [0; MAX_TCPOPTLEN];
     let Some(opts) = tcp_options(pd, TCPOLEN_MAXSEG, &mut buf) else {
         return 0;
@@ -341,7 +341,7 @@ pub fn pf_get_mss(pd: &PfPdesc<'_>, mssdflt: u16) -> u16 {
 /// `pf_calc_mss`: the segment size to answer the offer `offer` with towards `addr`: what the
 /// interface of its route in table `rtableid` carries, `mssdflt` at least, `offer` at most,
 /// and never less than the 64 bytes that hold the largest options.
-pub fn pf_calc_mss(
+pub(crate) fn pf_calc_mss(
     addr: &PfAddr,
     af: SaFamily,
     rtableid: i32,
@@ -405,7 +405,7 @@ fn pf_tcp_iss_hash(prefix: &Sha512Ctx, pd: &PfPdesc<'_>) -> u32 {
 /// `pf_tcp_iss`: the initial sequence number pf gives a connection whose numbers it
 /// modulates: a keyed hash of the connection, the host's own `tcp_iss` and 4,096 more at each
 /// call, so a peer that sees some cannot tell the next.
-pub fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
+pub(crate) fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
     let iss = PF_TCP_ISS.get_mut(&mut **w);
     let ctx = match &mut iss.ctx {
         Some(ctx) => ctx,
@@ -427,7 +427,7 @@ pub fn pf_tcp_iss(w: &mut PfWrite, pd: &PfPdesc<'_>) -> u32 {
 
 /// `pf_rule_to_actions`: adds to `a` what the matching rule `r` asks for: its values over the
 /// earlier rules', its flags and its log bits beside theirs.
-pub fn pf_rule_to_actions(r: &PfRule, a: &mut PfRuleActions) {
+pub(crate) fn pf_rule_to_actions(r: &PfRule, a: &mut PfRuleActions) {
     let w = &r.wire;
     // The queue ids are 16 bits everywhere but in the rule.
     if w.qid != 0 {
@@ -469,7 +469,7 @@ pub fn pf_rule_to_actions(r: &PfRule, a: &mut PfRuleActions) {
 /// of the query it is. The caller has made the packet writable ([`PfPdesc::make_writable`]).
 ///
 /// [`pf_icmp_mapping`]: crate::net::pf::translate::pf_icmp_mapping
-pub fn pf_translate(
+pub(crate) fn pf_translate(
     pd: &mut PfPdesc<'_>,
     saddr: &PfAddr,
     sport: u16,
@@ -528,7 +528,7 @@ pub fn pf_translate(
 /// `pf_check_tcp_cksum`: the checksum of the TCP segment at `off` of the packet, `len` bytes
 /// with its header, is bad (the C's 1). What the interface found is believed, a checksum the
 /// interface has yet to compute is good, and what is computed here is recorded in the mbuf.
-pub fn pf_check_tcp_cksum(m: &Mbuf, off: u32, len: u32, af: SaFamily) -> bool {
+pub(crate) fn pf_check_tcp_cksum(m: &Mbuf, off: u32, len: u32, af: SaFamily) -> bool {
     let h = m.m_pkthdr();
     let flags = h.csum_flags.get();
     if flags & (M_TCP_CSUM_IN_OK | M_TCP_CSUM_OUT) != 0 {

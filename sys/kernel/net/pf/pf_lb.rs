@@ -263,15 +263,15 @@ use crate::netinet6::in6::in6_mask2len;
 
 /// `struct pf_src_node *sns[PF_SN_MAX]`: the source nodes the state of a packet will count in,
 /// one of each kind at most.
-pub type PfSns = [Option<PfSrcNodeRef>; PF_SN_MAX];
+pub(crate) type PfSns = [Option<PfSrcNodeRef>; PF_SN_MAX];
 
 /// The pool gives no address, or none with a free port (the C's 1, and its -1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfNoAddr;
+pub(crate) struct PfNoAddr;
 
 /// Which pool of a rule, and with it the kind of source node its picks have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PfPoolSel {
+pub(crate) enum PfPoolSel {
     /// `nat`, `PF_SN_NAT`.
     Nat,
     /// `rdr`, `PF_SN_RDR`.
@@ -339,7 +339,7 @@ impl PfCounted {
     }
 
     /// The packet has no state, or its state has ended: no pool counts one for it.
-    pub fn give_back_all(&mut self, w: &PfWrite) {
+    pub(crate) fn give_back_all(&mut self, w: &PfWrite) {
         for sel in [PfPoolSel::Nat, PfPoolSel::Rdr, PfPoolSel::Route] {
             self.give_back(w, sel);
         }
@@ -349,7 +349,7 @@ impl PfCounted {
 /// A search over a pool's addresses for one with a free port: the C's `init_addr`, and what
 /// each type that has a next address needs to go to every one of them once.
 #[derive(Default)]
-pub struct PfPoolTurn {
+pub(crate) struct PfPoolTurn {
     /// The first address the pool gave the search. The one that the source's node remembers,
     /// where a search may begin, is none of the pool's turn (`docs/OPENBSD_BUGS.md` 773).
     first: Option<PfAddr>,
@@ -511,7 +511,7 @@ fn pf_map_addr_sticky(
 ///
 /// The caller holds `PF_LOCK` and not the state lock, which this takes, shared, when the node's
 /// address has left the pool.
-pub fn pf_map_addr(
+pub(crate) fn pf_map_addr(
     w: &mut PfWrite,
     af: SaFamily,
     r: &PfRuleRef,
@@ -1171,7 +1171,7 @@ fn free_port(
 ///
 /// The caller holds `PF_LOCK` and not the state lock, which the search for a port takes, shared.
 /// On an error the packet is dropped (`PFRES_TRANSLATE`), its descriptor as it was.
-pub fn pf_get_transaddr(
+pub(crate) fn pf_get_transaddr(
     w: &mut PfWrite,
     r: &PfRuleRef,
     pd: &mut PfPdesc<'_>,
@@ -1205,7 +1205,7 @@ pub fn pf_get_transaddr(
 }
 
 /// Whether [`pf_get_transaddr`] has anything to do for the rule `r` and the packet `pd`.
-pub fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
+pub(crate) fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
     pd.af != pd.naf
         || [&r.wire.nat, &r.wire.rdr]
             .iter()
@@ -1383,7 +1383,7 @@ fn af_far(
 /// `pf_set_rt_ifp`: where the state of `r` for the source `saddr` sends its packets; `None` when
 /// the rule leaves it to the routing table. `counted` is as [`pf_get_transaddr`]'s, and the
 /// locks are [`pf_map_addr`]'s.
-pub fn pf_set_rt_ifp(
+pub(crate) fn pf_set_rt_ifp(
     w: &mut PfWrite,
     r: &PfRuleRef,
     saddr: &PfAddr,
@@ -1403,7 +1403,7 @@ pub fn pf_set_rt_ifp(
 /// `pf_postprocess_addr`: `st` is being removed, so the addresses `least-states` pools gave
 /// it, its translations' and its route's, have one state less, once: those it holds
 /// ([`PfState::counted`]), so none for a state of pfsync(4)'s.
-pub fn pf_postprocess_addr(w: &mut PfWrite, st: &PfState) {
+pub(crate) fn pf_postprocess_addr(w: &mut PfWrite, st: &PfState) {
     let counted = st.counted.get_mut(&mut **w).take();
     if let Some(mut counted) = counted {
         counted.give_back_all(w);

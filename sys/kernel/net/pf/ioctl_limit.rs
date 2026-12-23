@@ -203,7 +203,7 @@ fn set_rate(to: &PfLimiterRate, rate: PfiocRate) -> (u64, u64) {
 
 /// `pf_statelim_add` (`DIOCADDSTATELIM`): a state limiter for the open transaction of the main
 /// ruleset.
-pub fn pf_statelim_add(ioc: &PfiocStatelim) -> Result<(), Errno> {
+pub(crate) fn pf_statelim_add(ioc: &PfiocStatelim) -> Result<(), Errno> {
     let name = PfName::new(&ioc.name)?;
     if !(PF_STATELIM_ID_MIN..=PF_STATELIM_ID_MAX).contains(&ioc.id)
         || !(PF_STATELIM_LIMIT_MIN..=PF_STATELIM_LIMIT_MAX).contains(&ioc.limit)
@@ -299,7 +299,7 @@ fn merge_statelim(w: &PfWrite, lim: &PfStatelim, new: &PfStatelim) {
 /// `pf_statelim_commit`: the transaction's state limiters are the active ones. One whose id was
 /// active goes on with its states and the new configuration; an active one the transaction does
 /// not name goes away, and its states stay without it.
-pub fn pf_statelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
+pub(crate) fn pf_statelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
     let mut garbage = OwnedList::new();
     let old: PinList<PfStatelimList> = PinList::new();
     old.concat(&mut **w, &PF_STATELIM_LIST_ACTIVE);
@@ -327,7 +327,7 @@ pub fn pf_statelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
 }
 
 /// `pf_statelim_rollback`: forgets the transaction's state limiters.
-pub fn pf_statelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
+pub(crate) fn pf_statelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
     while let Some(lim) = take_inactive_statelim(w) {
         drop(PoolArc::drop_parked(&*lim));
     }
@@ -335,7 +335,7 @@ pub fn pf_statelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
 
 /// `pf_statelim_get` (`DIOCGETSTATELIM`, `DIOCGETNSTATELIM`): the active state limiter of
 /// `ioc.id`, or with `next` the first from that id on. `ENOENT` when there is none.
-pub fn pf_statelim_get(ioc: &mut PfiocStatelim, next: bool) -> Result<(), Errno> {
+pub(crate) fn pf_statelim_get(ioc: &mut PfiocStatelim, next: bool) -> Result<(), Errno> {
     let _net = NETLOCK.write();
     let pf = pf_lock();
     let lim = if next {
@@ -372,7 +372,7 @@ fn prefix_mask(prefix: u32) -> PfAddr {
 
 /// `pf_sourcelim_add` (`DIOCADDSOURCELIM`): a source limiter for the open transaction of the
 /// main ruleset, with a rule's count on its overload table.
-pub fn pf_sourcelim_add(ioc: &PfiocSourcelim) -> Result<(), Errno> {
+pub(crate) fn pf_sourcelim_add(ioc: &PfiocSourcelim) -> Result<(), Errno> {
     let name = PfName::new(&ioc.name)?;
     let overload = PfName::new(&ioc.overload_tblname)?;
     if !(PF_SOURCELIM_ID_MIN..=PF_SOURCELIM_ID_MAX).contains(&ioc.id)
@@ -489,7 +489,7 @@ fn pf_sourcelim_unlink(
 /// `pf_sourcelim_check`: whether the transaction's source limiters can take the place of the
 /// active ones. One that tracks sources must keep its overload table and its prefixes, which
 /// its sources were made by: `EBUSY`.
-pub fn pf_sourcelim_check(w: &PfWrite, _net: &NetHeld<'_>) -> Result<(), Errno> {
+pub(crate) fn pf_sourcelim_check(w: &PfWrite, _net: &NetHeld<'_>) -> Result<(), Errno> {
     for new in PF_SOURCELIM_LIST_INACTIVE.iter(&**w) {
         let Some(lim) = pf_sourcelim_find(w, new.pfsrlim_id) else {
             continue;
@@ -534,7 +534,7 @@ fn merge_sourcelim(w: &mut PfWrite, lim: &PfSourcelim, new: &PfSourcelim) {
 
 /// `pf_sourcelim_commit`: as [`pf_statelim_commit`], of the source limiters, which
 /// [`pf_sourcelim_check`] let through. The sources of one that goes away go with it.
-pub fn pf_sourcelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
+pub(crate) fn pf_sourcelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
     let mut garbage = OwnedList::new();
     let old: PinList<PfSourcelimList> = PinList::new();
     old.concat(&mut **w, &PF_SOURCELIM_LIST_ACTIVE);
@@ -563,7 +563,7 @@ pub fn pf_sourcelim_commit(w: &mut PfWrite, _net: &NetHeld<'_>) {
 }
 
 /// `pf_sourcelim_rollback`: forgets the transaction's source limiters.
-pub fn pf_sourcelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
+pub(crate) fn pf_sourcelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
     while let Some(lim) = take_inactive_sourcelim(w) {
         detach_overload(w, &lim);
         drop(PoolArc::drop_parked(&*lim));
@@ -572,7 +572,7 @@ pub fn pf_sourcelim_rollback(w: &mut PfWrite, _net: &NetHeld<'_>) {
 
 /// `pf_sourcelim_get` (`DIOCGETSOURCELIM`, `DIOCGETNSOURCELIM`): as [`pf_statelim_get`], but
 /// `ESRCH` when there is none.
-pub fn pf_sourcelim_get(ioc: &mut PfiocSourcelim, next: bool) -> Result<(), Errno> {
+pub(crate) fn pf_sourcelim_get(ioc: &mut PfiocSourcelim, next: bool) -> Result<(), Errno> {
     let _net = NETLOCK.write();
     let pf = pf_lock();
     let lim = if next {
@@ -627,7 +627,7 @@ fn source_entry(w: &PfWrite, sr: &PfSource) -> PfiocSourceEntry {
 /// the one of the entry at `ioc.key` on, or with `next` from the first that is not before it, as
 /// many as `ioc.entries` has room for. `ESRCH` without the limiter, `ENOENT` without the source;
 /// `EMSGSIZE` when the room is less than an entry, or ends inside the next one.
-pub fn pf_source_get(ioc: &mut PfiocSource, next: bool) -> Result<(), Errno> {
+pub(crate) fn pf_source_get(ioc: &mut PfiocSource, next: bool) -> Result<(), Errno> {
     PfName::new(&ioc.name)?;
     if ioc.entry_size != size_of::<PfiocSourceEntry>() {
         return Err(Errno::EINVAL);
@@ -680,7 +680,7 @@ pub fn pf_source_get(ioc: &mut PfiocSource, next: bool) -> Result<(), Errno> {
 /// `pf_source_clr` (`DIOCCLRSOURCE`): the limiter `ioc.id` forgets a source; the source's states
 /// stay and count in it no more. `ESRCH` without the limiter, `ENOENT` without the source,
 /// `EOPNOTSUPP` when the states should go too.
-pub fn pf_source_clr(ioc: &PfiocSourceKill) -> Result<(), Errno> {
+pub(crate) fn pf_source_clr(ioc: &PfiocSourceKill) -> Result<(), Errno> {
     PfName::new(&ioc.name)?;
     if ioc.rmstates != 0 {
         return Err(Errno::EOPNOTSUPP);
@@ -715,20 +715,20 @@ pub fn pf_source_clr(ioc: &PfiocSourceKill) -> Result<(), Errno> {
 
 /// `pf_status_init`: `pf_status` at boot, all zero but for what `pfctl(8)` starts from and an
 /// identity of our own. The counters per CPU, which the C allocates here, are `PF_STATUS`'s own.
-pub fn pf_status_init() {
+pub(crate) fn pf_status_init() {
     PF_STATUS.debug.set(LOG_ERR as u32);
     PF_STATUS.reass.set(PF_REASS_ENABLED);
     PF_STATUS.hostid.set(arc4random());
 }
 
 /// `pf_status_clear`: the counters per CPU back to 0.
-pub fn pf_status_clear(_w: &PfWrite) {
+pub(crate) fn pf_status_clear(_w: &PfWrite) {
     PF_STATUS.fcounters.zero();
 }
 
 /// `pf_status_read` (`DIOCGETSTATUS`, `kern.pfstatus`): `pf_status`, with the packet and byte
 /// counters of the interface it names.
-pub fn pf_status_read() -> PfStatusWire {
+pub(crate) fn pf_status_read() -> PfStatusWire {
     let mut pfs = PfStatusWire::zeroed();
     under_net(|pf, net| {
         {

@@ -165,7 +165,7 @@ const IP6_LEN: u32 = size_of::<Ip6Hdr>() as u32;
 
 /// What [`pf_icmp_mapping`] answers: the state an ICMP message belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfIcmpMapping {
+pub(crate) struct PfIcmpMapping {
     /// The C's answer: the message is about another connection (or keeps no state), so it is
     /// not matched to a state of its own type.
     pub other_state: bool,
@@ -186,7 +186,7 @@ fn addr_id(a: &PfAddr) -> u16 {
 
 /// `pf_icmp_mapping`: the direction, id and type under which an ICMP message of `type_` finds
 /// or makes its state.
-pub fn pf_icmp_mapping(pd: &PfPdesc<'_>, type_: u8) -> PfIcmpMapping {
+pub(crate) fn pf_icmp_mapping(pd: &PfPdesc<'_>, type_: u8) -> PfIcmpMapping {
     // A query or its answer: the state is the query's.
     let own = |query: u8, id: u16| PfIcmpMapping {
         other_state: false,
@@ -246,7 +246,7 @@ pub fn pf_icmp_mapping(pd: &PfPdesc<'_>, type_: u8) -> PfIcmpMapping {
 /// ICMP error, quotes (`pd2`'s; no port when `qp` is none) become `na` and `np`, and so does
 /// the address at `oa` of `pd`'s own header, when given. `pd`'s checksum follows; the quoted
 /// packet's own, if any, is left.
-pub fn pf_translate_icmp(
+pub(crate) fn pf_translate_icmp(
     pd: &mut PfPdesc<'_>,
     pd2: &mut PfPdesc<'_>,
     qa: PfLoc,
@@ -277,7 +277,7 @@ pub fn pf_translate_icmp(
 
 /// `pf_translate_a`: the address at `a`, the packet's own source or destination, becomes `an`,
 /// and the transport checksum over the pseudo header follows; the number of rewrites.
-pub fn pf_translate_a(pd: &mut PfPdesc<'_>, a: PfLoc, an: &PfAddr) -> u32 {
+pub(crate) fn pf_translate_a(pd: &mut PfPdesc<'_>, a: PfLoc, an: &PfAddr) -> u32 {
     let old = pd.ld_addr(a);
     let (af, proto) = (pd.af, pd.proto);
     if !pf_aneq(&old, an, af) {
@@ -337,7 +337,7 @@ fn prepend(m: MbufBox, hdr: &[u8]) -> Result<MbufBox, Errno> {
 /// from `nsaddr` to `ndaddr`, its checksum moved to the new pseudo header and the header copy
 /// written back. The packet's first mbuf changes, so its addresses have no location after it.
 /// `ENOBUFS`: the packet is lost (`pd.m` none) or not whole, and its caller drops it.
-pub fn pf_translate_af(pd: &mut PfPdesc<'_>) -> Result<(), Errno> {
+pub(crate) fn pf_translate_af(pd: &mut PfPdesc<'_>) -> Result<(), Errno> {
     let zero = PfAddr::zeroed();
     let ohlen = pd.off;
     let dlen = (pd.tot_len as u32).wrapping_sub(pd.off);
@@ -441,7 +441,7 @@ pub fn pf_translate_af(pd: &mut PfPdesc<'_>) -> Result<(), Errno> {
 /// `pd`'s checksum and both descriptors' lengths follow. The outer header is left for
 /// `pf_translate_af`. `Err` when the families are not the two, or for want of an mbuf: the
 /// packet is not whole, and its caller drops it.
-pub fn pf_change_icmp_af(
+pub(crate) fn pf_change_icmp_af(
     pd: &mut PfPdesc<'_>,
     pd2: &mut PfPdesc<'_>,
     ipoff2: u32,
@@ -640,7 +640,7 @@ fn icmp_to_icmp6(type_: u8, code: u8, mtu: u16, pptr: u8) -> Option<(u8, u8, u16
 /// a header of family `af` (`AF_INET6`: ICMP becomes ICMPv6), `pd`'s checksum following;
 /// `false`, nothing changed, for a message the other family does not have.
 #[must_use]
-pub fn pf_translate_icmp_af(
+pub(crate) fn pf_translate_icmp_af(
     pd: &mut PfPdesc<'_>,
     af: SaFamily,
     quoted: Option<&mut PfPdesc<'_>>,
@@ -699,7 +699,7 @@ const TCPOLEN_MINSACK: u8 = TCPOLEN_SACK + 2;
 /// `pf_modulate_sack`: the sequence numbers in the segment's SACK options moved back by
 /// `dst`'s modulation (credits to Krzysztof Pfaff for report and patch); whether there were
 /// any, and so the header is to be copied back.
-pub fn pf_modulate_sack(pd: &mut PfPdesc<'_>, dst: &PfStatePeer) -> bool {
+pub(crate) fn pf_modulate_sack(pd: &mut PfPdesc<'_>, dst: &PfStatePeer) -> bool {
     const TH_LEN: usize = size_of::<Tcphdr>();
     let th_off = usize::from(pd.ld8(PfLoc::Hdr(offset_of!(Tcphdr, th_x2_off) as u8)) >> 4) << 2;
     let Some(olen) = th_off
@@ -743,7 +743,7 @@ pub fn pf_modulate_sack(pd: &mut PfPdesc<'_>, dst: &PfStatePeer) -> bool {
 
 /// The TCP segment [`pf_build_tcp`] builds: the C's arguments, by name.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PfTcpSeg {
+pub(crate) struct PfTcpSeg {
     /// `af`.
     pub af: SaFamily,
     /// `saddr`.
@@ -791,7 +791,11 @@ fn rule_to_pkt(m: &Mbuf, r: Option<&PfRule>) {
 
 /// `pf_build_tcp`: a packet holding the segment `t`, on behalf of the rule `r`; `None`, with
 /// `PFRES_MEMORY`, without an mbuf.
-pub fn pf_build_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) -> Option<MbufBox> {
+pub(crate) fn pf_build_tcp(
+    r: Option<&PfRule>,
+    t: &PfTcpSeg,
+    reason: Option<&mut u16>,
+) -> Option<MbufBox> {
     // The segment: the header and its options, padded to whole words.
     let mut seg = [0u8; size_of::<Tcphdr>() + 8];
     let mut tlen = size_of::<Tcphdr>();
@@ -878,7 +882,7 @@ pub fn pf_build_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) 
 }
 
 /// `pf_send_tcp`: builds the segment `t` (never with `sack`) and queues it for output.
-pub fn pf_send_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) {
+pub(crate) fn pf_send_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) {
     let t = PfTcpSeg { sack: false, ..*t };
     let Some(m) = pf_build_tcp(r, &t, reason) else {
         return;
@@ -892,7 +896,7 @@ pub fn pf_send_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) {
 /// `pf_send_challenge_ack`: answers a SYN that matches the existing state `st`, but for the
 /// TCP window check, with an ACK on behalf of its destination: the sender stays silent, or
 /// sends a RST with which both the firewall and the remote peer purge the dead state.
-pub fn pf_send_challenge_ack(
+pub(crate) fn pf_send_challenge_ack(
     pd: &PfPdesc<'_>,
     st: &PfState,
     src: &PfStatePeer,
@@ -919,7 +923,7 @@ pub fn pf_send_challenge_ack(
 /// `pf_send_icmp`: answers the packet `m`, of family `af`, with an ICMP error, on behalf of
 /// the rule `r`. The packet is copied: pf still drops it itself.
 #[allow(clippy::too_many_arguments)] // the C's seven, and the net lock's proof
-pub fn pf_send_icmp(
+pub(crate) fn pf_send_icmp(
     m: &mut Mbuf,
     type_: u8,
     code: u8,

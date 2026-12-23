@@ -157,7 +157,7 @@ const PFLOGMTU: u32 = (32768 + MHLEN + MLEN) as u32;
 const PFLOG_UNITS: usize = u8::MAX as usize + 1;
 
 /// `struct pflog_softc`: one pflog interface, its own driver.
-pub struct Pflog {
+pub(crate) struct Pflog {
     /// `sc_if`.
     sc_if: Ifnet,
     /// `sc_unit`.

@@ -111,26 +111,26 @@ use crate::netinet::ip_esp::{
 use crate::netinet::ip_ipsp::{IpsecInit, IpsecXform, Tdb, TdbN, tdb_account_bytes};
 
 /// `IPCOMPS_NCOUNTERS`: the number of IPComp's counters.
-pub const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
+pub(crate) const IPCOMPS_NCOUNTERS: usize = IpcompCounters::IpcompsNcounters as usize;
 
 /// The header's length, as a packet's lengths are counted.
 const HLEN: i32 = IPCOMP_HLENGTH as i32;
 
 /// `XF_IPCOMP` of `xformsw`: the IP payload compression protocol.
-pub struct IpcompXform;
+pub(crate) struct IpcompXform;
 
 /// `ipcompcounters`: IPComp's statistics, per CPU.
-pub static IPCOMPCOUNTERS: Counters<IPCOMPS_NCOUNTERS> = Counters::new();
+pub(crate) static IPCOMPCOUNTERS: Counters<IPCOMPS_NCOUNTERS> = Counters::new();
 
 /// `ipcompstat_inc(c)`.
 #[inline]
-pub fn ipcompstat_inc(c: IpcompCounters) {
+pub(crate) fn ipcompstat_inc(c: IpcompCounters) {
     IPCOMPCOUNTERS.inc(c as usize);
 }
 
 /// `ipcompstat_add(c, v)`.
 #[inline]
-pub fn ipcompstat_add(c: IpcompCounters, v: u64) {
+pub(crate) fn ipcompstat_add(c: IpcompCounters, v: u64) {
     IPCOMPCOUNTERS.add(c as usize, v);
 }
 
@@ -316,7 +316,7 @@ impl IpsecXform for IpcompXform {
 
 /// The IPComp header of a packet whose payload was the protocol `nh`: `nh`, a zero of flags and
 /// the 16-bit CPI, which is the low half of the SA's `spi` (network order, as `tdb_spi`).
-pub const fn ipcomp_header(nh: u8, spi: u32) -> [u8; IPCOMP_HLENGTH] {
+pub(crate) const fn ipcomp_header(nh: u8, spi: u32) -> [u8; IPCOMP_HLENGTH] {
     let [_, _, hi, lo] = spi.to_ne_bytes();
     [nh, 0, hi, lo]
 }

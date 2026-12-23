@@ -280,7 +280,7 @@ fn pfr_scratch_ktable(flags: i32) -> Result<PfrKtableRef, Errno> {
 }
 
 /// `pfr_clr_addrs`: every address of `tbl` out; how many.
-pub fn pfr_clr_addrs(w: &mut PfWrite, tbl: &mut PfrTable, flags: i32) -> Result<i32, Errno> {
+pub(crate) fn pfr_clr_addrs(w: &mut PfWrite, tbl: &mut PfrTable, flags: i32) -> Result<i32, Errno> {
     accept_flags(flags, PFR_FLAG_DUMMY)?;
     pfr_validate_table(tbl, 0, user(flags))?;
     let kt = pfr_active_table(w, tbl, true)?;
@@ -461,7 +461,7 @@ fn pfr_add_feedback(
 }
 
 /// `pfr_del_addrs`: the addresses `addr` out of `tbl`; how many it had.
-pub fn pfr_del_addrs(
+pub(crate) fn pfr_del_addrs(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
     addr: &mut PfrBuf<'_, PfrAddr>,
@@ -530,7 +530,7 @@ fn pfr_del_step(
 
 /// What [`pfr_set_addrs`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfrSetAddrs {
+pub(crate) struct PfrSetAddrs {
     /// `*nadd`.
     pub nadd: i32,
     /// `*ndel`.
@@ -543,7 +543,7 @@ pub struct PfrSetAddrs {
 /// and a `size2` that is not 0, the addresses that go follow the array's own, for which it is
 /// to have `size2` elements: when they do not fit nothing changes, `size2` says how many do,
 /// and the answer is `Ok(None)` (the C returns 0 and leaves its counts).
-pub fn pfr_set_addrs(
+pub(crate) fn pfr_set_addrs(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
     addr: &mut PfrBuf<'_, PfrAddr>,
@@ -695,7 +695,7 @@ fn pfr_set_feedback(
 
 /// `pfr_tst_addrs`: whether `tbl` holds each address of `addr`, as a packet's would be; how
 /// many it does. With `PFR_FLAG_REPLACE` each becomes the entry that answered.
-pub fn pfr_tst_addrs(
+pub(crate) fn pfr_tst_addrs(
     w: &PfWrite,
     tbl: &mut PfrTable,
     addr: &mut PfrBuf<'_, PfrAddr>,
@@ -730,7 +730,7 @@ pub fn pfr_tst_addrs(
 
 /// `pfr_get_addrs`: the addresses of `tbl` to `addr` when `size` elements hold them all; how
 /// many there are. The C copies out whatever the flags say: only a process asks.
-pub fn pfr_get_addrs(
+pub(crate) fn pfr_get_addrs(
     w: &PfWrite,
     tbl: &mut PfrTable,
     addr: UserPtr<PfrAddr>,
@@ -748,7 +748,7 @@ pub fn pfr_get_addrs(
 
 /// `pfr_get_astats`: as [`pfr_get_addrs`], with each address's counters; with
 /// `PFR_FLAG_CLSTATS` they start again. As the C it takes any flag.
-pub fn pfr_get_astats(
+pub(crate) fn pfr_get_astats(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
     addr: &mut PfrBuf<'_, PfrAstats>,
@@ -843,7 +843,7 @@ fn pfr_copy_kentries<T>(
 
 /// `pfr_clr_astats`: the counters of the addresses `addr` of `tbl` start again; how many
 /// elements named one it has.
-pub fn pfr_clr_astats(
+pub(crate) fn pfr_clr_astats(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
     addr: &mut PfrBuf<'_, PfrAddr>,
@@ -910,7 +910,11 @@ fn pfr_reset_feedback(addr: &mut PfrBuf<'_, PfrAddr>, size: i32, flags: i32) {
 
 /// `pfr_clr_tables`: the active tables of `filter`'s ruleset off, but the reserved anchor's;
 /// how many. `filter`'s anchor is rewritten as [`pfr_fix_anchor`] does.
-pub fn pfr_clr_tables(w: &mut PfWrite, filter: &mut PfrTable, flags: i32) -> Result<i32, Errno> {
+pub(crate) fn pfr_clr_tables(
+    w: &mut PfWrite,
+    filter: &mut PfrTable,
+    flags: i32,
+) -> Result<i32, Errno> {
     accept_flags(flags, PFR_FLAG_DUMMY | PFR_FLAG_ALLRSETS)?;
     pfr_fix_anchor(&mut filter.pfrt_anchor)?;
     pfr_table_count(w, filter, flags).ok_or(Errno::ENOENT)?;
@@ -1076,7 +1080,7 @@ fn pfr_set_root(kt: &PfrKtable, root: PfrKtableRef) {
 }
 
 /// `pfr_del_tables`: the tables `tbl` names off; how many were active.
-pub fn pfr_del_tables(
+pub(crate) fn pfr_del_tables(
     w: &mut PfWrite,
     tbl: &PfrBuf<'_, PfrTable>,
     size: i32,
@@ -1138,7 +1142,7 @@ fn pfr_collect_ktables(
 
 /// `pfr_get_tables`: the tables of `filter`'s ruleset into `tbl` when `size` elements hold them
 /// all; how many there are.
-pub fn pfr_get_tables(
+pub(crate) fn pfr_get_tables(
     w: &PfWrite,
     filter: &mut PfrTable,
     tbl: &mut PfrBuf<'_, PfrTable>,
@@ -1151,7 +1155,7 @@ pub fn pfr_get_tables(
 }
 
 /// `pfr_get_tstats`: as [`pfr_get_tables`], with each table's counters.
-pub fn pfr_get_tstats(
+pub(crate) fn pfr_get_tstats(
     w: &PfWrite,
     filter: &mut PfrTable,
     tbl: &mut PfrBuf<'_, PfrTstats>,
@@ -1222,7 +1226,7 @@ fn pfr_tstats_image(w: &PfWrite, kt: &PfrKtable) -> PfrTstats {
 
 /// `pfr_clr_tstats`: the counters of the tables `tbl` names, and with `PFR_FLAG_ADDRSTOO` of
 /// their entries, back to 0; how many elements named a table.
-pub fn pfr_clr_tstats(
+pub(crate) fn pfr_clr_tstats(
     w: &mut PfWrite,
     tbl: &PfrBuf<'_, PfrTable>,
     size: i32,
@@ -1248,7 +1252,7 @@ pub fn pfr_clr_tstats(
 /// `pfr_set_tflags`: the user's flags of the active tables `tbl` names, `setflag` on and
 /// `clrflag` off; how many change and how many go for it, losing `PFR_TFLAG_PERSIST` with
 /// nothing else to keep them.
-pub fn pfr_set_tflags(
+pub(crate) fn pfr_set_tflags(
     w: &mut PfWrite,
     tbl: &PfrBuf<'_, PfrTable>,
     size: i32,
@@ -1283,7 +1287,7 @@ pub fn pfr_set_tflags(
 /// `pfr_ina_begin`: a transaction on the tables of `trs`'s ruleset, which is made when there is
 /// none; what an earlier one defined is dropped. Its ticket (none with `PFR_FLAG_DUMMY`) and
 /// how many definitions went.
-pub fn pfr_ina_begin(
+pub(crate) fn pfr_ina_begin(
     w: &mut PfWrite,
     trs: &PfrTable,
     flags: i32,
@@ -1328,7 +1332,7 @@ fn pfr_close_ruleset(w: &mut PfWrite, rs: PfAnchorRef) {
 /// `PFR_FLAG_ADDRSTOO` to hold the addresses `addr` and else to keep its own: a shadow table
 /// has them until the commit. How many tables are new to the transaction, and how many
 /// addresses. `tbl` comes back with its anchor rewritten and `PFR_TFLAG_INACTIVE`.
-pub fn pfr_ina_define(
+pub(crate) fn pfr_ina_define(
     w: &mut PfWrite,
     tbl: &mut PfrTable,
     addr: &PfrBuf<'_, PfrAddr>,
@@ -1450,7 +1454,7 @@ fn pfr_define_addrs(
 
 /// `pfr_ina_rollback`: the transaction `ticket` dropped; how many definitions went. One that is
 /// not open is no error.
-pub fn pfr_ina_rollback(
+pub(crate) fn pfr_ina_rollback(
     w: &mut PfWrite,
     trs: &PfrTable,
     ticket: u32,
@@ -1471,7 +1475,7 @@ pub fn pfr_ina_rollback(
 
 /// `pfr_ina_commit`: what the transaction `ticket` defined, in force; how many tables are new
 /// and how many changed.
-pub fn pfr_ina_commit(
+pub(crate) fn pfr_ina_commit(
     w: &mut PfWrite,
     trs: &PfrTable,
     ticket: u32,
@@ -1575,7 +1579,7 @@ fn pfr_merge_ktable(w: &mut PfWrite, kt: &PfrKtable, shadow: &PfrKtable, tzero: 
 /// `pfr_validate_table`: a name, a sound anchor (rewritten by [`pfr_fix_anchor`]), not the
 /// reserved one when `no_reserved`, and no flag but `allowedflags`. As in the C the reserved
 /// name is looked for before the anchor's leading slashes go.
-pub fn pfr_validate_table(
+pub(crate) fn pfr_validate_table(
     tbl: &mut PfrTable,
     allowedflags: u32,
     no_reserved: bool,
@@ -1722,7 +1726,7 @@ pub fn pfr_lookup_table(w: &PfWrite, tbl: &PfrTable) -> Option<PfrKtableRef> {
 /// `pfr_attach_table`: the table `name` of the ruleset `rs`, made when there is none, with one
 /// more rule on it; `None` without memory. Every handle this answers goes back through
 /// [`pfr_detach_table`].
-pub fn pfr_attach_table(
+pub(crate) fn pfr_attach_table(
     w: &mut PfWrite,
     rs: &PfAnchorRef,
     name: &[u8],
@@ -1783,7 +1787,7 @@ fn pfr_make_attached(w: &mut PfWrite, tbl: &mut PfrTable, wait: i32) -> Option<P
 }
 
 /// `pfr_detach_table`: one rule less on `kt`, whose handle the caller then drops.
-pub fn pfr_detach_table(w: &mut PfWrite, kt: &PfrKtableRef) {
+pub(crate) fn pfr_detach_table(w: &mut PfWrite, kt: &PfrKtableRef) {
     let refs = &kt.run.get(&**w).pfrkt_refcnt[PFR_REFCNT_RULE];
     let n = refs.get();
     if n <= 0 {

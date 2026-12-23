@@ -809,7 +809,7 @@ fn pfsync_in_tdb(_sc: &'static Pfsync, net: &NetHeld<'_>, msgs: Msgs<'_>) {
 
 /// `pfsync_input4(mp, offp, proto, af, ns)`: `inetsw[]`'s input function for
 /// `IPPROTO_PFSYNC`. The packet is taken, whatever it holds.
-pub fn pfsync_input4(mp: &mut Option<MbufBox>, net: &NetHeld<'_>) -> i32 {
+pub(crate) fn pfsync_input4(mp: &mut Option<MbufBox>, net: &NetHeld<'_>) -> i32 {
     if let Some(m) = mp.take()
         && let Some(ip) = pod::at::<Ip>(m.data(), 0)
     {

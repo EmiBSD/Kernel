@@ -1557,7 +1557,7 @@ fn count(cnt: &Cell<HfscPktcntr>, len: i32) {
 /// `EINVAL` when `nbytes` is too small, `EBADF` when the interface's queue is not HFSC, `EINVAL` when
 /// it has no such class. `nbytes` is compared as a `size_t`, so a negative one passes, as in the
 /// C (docs/OPENBSD_BUGS.md 522).
-pub fn hfsc_pf_qstats(
+pub(crate) fn hfsc_pf_qstats(
     ifp: Option<&'static Ifnet>,
     qid: u32,
     nbytes: i32,

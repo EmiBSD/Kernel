@@ -237,17 +237,18 @@ const ICMP_NEXTMTU: usize = 6;
 // sysctl variables
 
 /// \[a\] `esp_enable`: ESP accepted on input (`net.inet.esp.enable`).
-pub static ESP_ENABLE: AtomicI32 = AtomicI32::new(1);
+pub(crate) static ESP_ENABLE: AtomicI32 = AtomicI32::new(1);
 
 /// \[a\] `ah_enable`: AH allowed (`net.inet.ah.enable`).
-pub static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
+pub(crate) static AH_ENABLE: AtomicI32 = AtomicI32::new(1);
 
 /// \[a\] `ipcomp_enable`: IPComp allowed, not by default (`net.inet.ipcomp.enable`).
-pub static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
+pub(crate) static IPCOMP_ENABLE: AtomicI32 = AtomicI32::new(0);
 
 /// \[a\] `ipsec_keep_invalid`: lifetime of embryonic SAs, in seconds
 /// (`net.inet.ip.ipsec-invalid-life`).
-pub static IPSEC_KEEP_INVALID: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
+pub(crate) static IPSEC_KEEP_INVALID: AtomicI32 =
+    AtomicI32::new(IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT);
 
 /// \[a\] `ipsec_expire_acquire`: how long an acquire waits for its SA, in seconds
 /// (`net.inet.ip.ipsec-expire-acquire`).
@@ -255,7 +256,7 @@ pub static IPSEC_EXPIRE_ACQUIRE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXPIRE
 
 /// \[a\] `encdebug`: IPsec's messages, of a kernel with `option ENCDEBUG` only
 /// (`net.inet.ip.encdebug`).
-pub static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
+pub(crate) static ENCDEBUG: AtomicI32 = AtomicI32::new(0);
 
 /// \[a\] `ipsec_require_pfs`: use Perfect Forward Secrecy (`net.inet.ip.ipsec-pfs`).
 pub static IPSEC_REQUIRE_PFS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_PFS);
@@ -266,40 +267,40 @@ pub static IPSEC_SOFT_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT
 
 /// \[a\] `ipsec_exp_allocations`: num. of flows/SA before it expires
 /// (`net.inet.ip.ipsec-allocs`).
-pub static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
+pub(crate) static IPSEC_EXP_ALLOCATIONS: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_ALLOCATIONS);
 
 /// \[a\] `ipsec_soft_bytes`: bytes/SA before renegotiation (`net.inet.ip.ipsec-soft-bytes`).
 pub static IPSEC_SOFT_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_BYTES);
 
 /// \[a\] `ipsec_exp_bytes`: num of bytes/SA before it expires (`net.inet.ip.ipsec-bytes`).
-pub static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
+pub(crate) static IPSEC_EXP_BYTES: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_BYTES);
 
 /// \[a\] `ipsec_soft_timeout`: seconds/SA before renegotiation
 /// (`net.inet.ip.ipsec-soft-timeout`).
 pub static IPSEC_SOFT_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_TIMEOUT);
 
 /// \[a\] `ipsec_exp_timeout`: seconds/SA before it expires (`net.inet.ip.ipsec-timeout`).
-pub static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);
+pub(crate) static IPSEC_EXP_TIMEOUT: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_TIMEOUT);
 
 /// \[a\] `ipsec_soft_first_use`: seconds between 1st asso & renego
 /// (`net.inet.ip.ipsec-soft-firstuse`).
-pub static IPSEC_SOFT_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
+pub(crate) static IPSEC_SOFT_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_SOFT_FIRST_USE);
 
 /// \[a\] `ipsec_exp_first_use`: seconds between 1st asso & expire
 /// (`net.inet.ip.ipsec-firstuse`).
-pub static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
+pub(crate) static IPSEC_EXP_FIRST_USE: AtomicI32 = AtomicI32::new(IPSEC_DEFAULT_EXP_FIRST_USE);
 
 /// \[a\] `ipsec_def_enc`: the cipher proposed, an `IPSEC_ENC_*`
 /// (`net.inet.ip.ipsec-enc-alg`, by name).
-pub static IPSEC_DEF_ENC: AtomicI32 = AtomicI32::new(IPSEC_ENC_AES);
+pub(crate) static IPSEC_DEF_ENC: AtomicI32 = AtomicI32::new(IPSEC_ENC_AES);
 
 /// \[a\] `ipsec_def_auth`: the authenticator proposed, an `IPSEC_AUTH_*`
 /// (`net.inet.ip.ipsec-auth-alg`, by name).
-pub static IPSEC_DEF_AUTH: AtomicI32 = AtomicI32::new(IPSEC_AUTH_HMAC_SHA1);
+pub(crate) static IPSEC_DEF_AUTH: AtomicI32 = AtomicI32::new(IPSEC_AUTH_HMAC_SHA1);
 
 /// \[a\] `ipsec_def_comp`: the compressor proposed, an `IPSEC_COMP_*`
 /// (`net.inet.ip.ipsec-comp-alg`, by name).
-pub static IPSEC_DEF_COMP: AtomicI32 = AtomicI32::new(IPSEC_COMP_DEFLATE);
+pub(crate) static IPSEC_DEF_COMP: AtomicI32 = AtomicI32::new(IPSEC_COMP_DEFLATE);
 
 /// `espctl_vars`.
 static ESPCTL_VARS: [SysctlBoundedArgs; 3] = [
@@ -368,7 +369,7 @@ static AUTH_ALGS: [Algorithm; 6] = [
 static COMP_ALGS: [Algorithm; 1] = [(b"deflate", mib::IPSEC_COMP_DEFLATE)];
 
 /// `ipsec_init()`: the SA database, at boot (`ip_init`).
-pub fn ipsec_init() {
+pub(crate) fn ipsec_init() {
     ipsp_init();
 }
 
@@ -420,7 +421,7 @@ fn ipsec_istat(sproto: i32, stat: Stat) {
 /// that named it. `udpencap`: the packet came in a UDP datagram, whose header is gone. The
 /// answer is the protocol that was inside, the opened packet in `*mp`, or `IPPROTO_DONE`, the
 /// packet dropped or taken by pf (both are counted as drops).
-pub fn ipsec_common_input(
+pub(crate) fn ipsec_common_input(
     mp: &mut Option<MbufBox>,
     skip: i32,
     protoff: i32,
@@ -778,7 +779,7 @@ fn fix_transport_cksum(m: &mut Mbuf, af: SaFamily, prot: u8, skip: i32) -> Resul
 
 /// `ipsec_sysctl(name, ..)`: the names of `net.inet.ip` that are IPsec's (`ipsec-*`,
 /// `encdebug`). `name` is what follows `net.inet.ip`, one component or more.
-pub fn ipsec_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn ipsec_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     match name.first() {
         Some(&IPCTL_IPSEC_ENC_ALGORITHM) => algorithm_sysctl(&ENC_ALGS, &IPSEC_DEF_ENC, req),
         Some(&IPCTL_IPSEC_AUTH_ALGORITHM) => algorithm_sysctl(&AUTH_ALGS, &IPSEC_DEF_AUTH, req),
@@ -819,17 +820,17 @@ fn algorithm_sysctl(
 }
 
 /// `esp_sysctl(name, ..)`: `net.inet.esp`.
-pub fn esp_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn esp_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     protocol_sysctl(name, ESPCTL_STATS, &ESPCOUNTERS, &ESPCTL_VARS, req)
 }
 
 /// `ah_sysctl(name, ..)`: `net.inet.ah`.
-pub fn ah_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn ah_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     protocol_sysctl(name, AHCTL_STATS, &AHCOUNTERS, &AHCTL_VARS, req)
 }
 
 /// `ipcomp_sysctl(name, ..)`: `net.inet.ipcomp`.
-pub fn ipcomp_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn ipcomp_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     protocol_sysctl(name, IPCOMPCTL_STATS, &IPCOMPCOUNTERS, &IPCOMPCTL_VARS, req)
 }
 
@@ -933,7 +934,7 @@ fn ipsec46_input<G: ProcGlue>(
 }
 
 /// `ah46_input`: AH's `pr_input`, over IPv4 and IPv6.
-pub fn ah46_input<G: ProcGlue>(
+pub(crate) fn ah46_input<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     _proto: i32,
@@ -945,7 +946,7 @@ pub fn ah46_input<G: ProcGlue>(
 }
 
 /// `esp46_input`: ESP's.
-pub fn esp46_input<G: ProcGlue>(
+pub(crate) fn esp46_input<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     _proto: i32,
@@ -957,7 +958,7 @@ pub fn esp46_input<G: ProcGlue>(
 }
 
 /// `ipcomp46_input`: IPComp's.
-pub fn ipcomp46_input<G: ProcGlue>(
+pub(crate) fn ipcomp46_input<G: ProcGlue>(
     mp: &mut Option<MbufBox>,
     offp: &mut i32,
     _proto: i32,
@@ -973,7 +974,12 @@ pub fn ipcomp46_input<G: ProcGlue>(
 /// counted and opened. The answer is [`ipsec_common_input`]'s.
 ///
 /// Where ESP is named is looked for here, not told: `udp_input` knows only the IP header.
-pub fn udpencap_input(mp: &mut Option<MbufBox>, skip: i32, af: i32, net: &NetHeld<'_>) -> i32 {
+pub(crate) fn udpencap_input(
+    mp: &mut Option<MbufBox>,
+    skip: i32,
+    af: i32,
+    net: &NetHeld<'_>,
+) -> i32 {
     espstat_inc(EspstatCounters::EspsUdpencin);
     input_named(mp, skip, af, IPPROTO_ESP, true, net)
 }
@@ -1063,7 +1069,7 @@ fn ipsec_common_ctlinput(
 }
 
 /// `ah4_ctlinput`: AH's `pr_ctlinput`, over IPv4.
-pub fn ah4_ctlinput(
+pub(crate) fn ah4_ctlinput(
     cmd: i32,
     sa: SockaddrView<'_>,
     rdomain: u32,
@@ -1074,7 +1080,7 @@ pub fn ah4_ctlinput(
 }
 
 /// `esp4_ctlinput`: ESP's.
-pub fn esp4_ctlinput(
+pub(crate) fn esp4_ctlinput(
     cmd: i32,
     sa: SockaddrView<'_>,
     rdomain: u32,
@@ -1088,7 +1094,7 @@ pub fn esp4_ctlinput(
 /// with ESP inside did not fit; `udp_ctlinput` looked at the command and at the port it left
 /// from. Every SA with UDP encapsulation between the addresses of that datagram that sends to
 /// the port it went to learns the MTU: the message does not reach the SPI.
-pub fn udpencap_ctlinput(rdomain: u32, icmp: &[u8], net: &NetHeld<'_>) {
+pub(crate) fn udpencap_ctlinput(rdomain: u32, icmp: &[u8], net: &NetHeld<'_>) {
     let Some((mtu, ip)) = icmp_too_big(icmp) else {
         return;
     };
@@ -1147,7 +1153,7 @@ fn ipsec_in_check(
 
 /// `ipsec_forward_check(m, hlen, af)`: IPsec policy check for forwarded packets. The caller
 /// looks at `IPSEC_IN_USE` first.
-pub fn ipsec_forward_check(
+pub(crate) fn ipsec_forward_check(
     m: &Mbuf,
     hlen: i32,
     af: i32,
@@ -1162,7 +1168,7 @@ pub fn ipsec_forward_check(
 ///
 /// The SA looked at is the inner-most one: packets that follow the policy through some bundles
 /// are refused, which the C takes as the price of not keeping track of the tunnels in between.
-pub fn ipsec_local_check(
+pub(crate) fn ipsec_local_check(
     m: &Mbuf,
     hlen: i32,
     proto: i32,
@@ -1192,7 +1198,7 @@ pub fn ipsec_local_check(
 /// `tcp_input`'s IPsec block: the policy check of a segment for the socket of levels
 /// `seclevel`, `None` without one. Nothing is refused while there is no flow, whatever the
 /// socket asks for.
-pub fn spd_check_in(
+pub(crate) fn spd_check_in(
     m: &Mbuf,
     af: i32,
     hlen: i32,
@@ -1207,7 +1213,7 @@ pub fn spd_check_in(
 
 /// `udp_input`'s IPsec block: [`spd_check_in`]'s check, then the number of the identities of
 /// the datagram's SA (`id_flow`), by which its answer finds the same peer; 0 without any.
-pub fn spd_check_in_flow(
+pub(crate) fn spd_check_in_flow(
     m: &Mbuf,
     af: i32,
     hlen: i32,
@@ -1229,7 +1235,7 @@ pub fn spd_check_in_flow(
 /// before the one at `off`: the IPv4 header's `ip_p`, or the `ip6_nxt` or `ip6e_nxt` that
 /// leads to `off` in the packet's IPv6 header chain; -1 for a chain with no header there.
 /// The IPv6 header is in the first mbuf.
-pub fn ipsec_protoff(m: &Mbuf, off: i32, af: i32) -> i32 {
+pub(crate) fn ipsec_protoff(m: &Mbuf, off: i32, af: i32) -> i32 {
     const HDR: i32 = IP6_HDR_LEN;
     const EXT: i32 = size_of::<Ip6Ext>() as i32;
 

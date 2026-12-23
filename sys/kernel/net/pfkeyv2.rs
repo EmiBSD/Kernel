@@ -364,7 +364,7 @@ impl<G: ProcGlue> LockedPcb<'_, G> {
 }
 
 /// `struct pkptable` and `pkpcb_pool` of one glue (a member of its `NetTables`).
-pub struct PfkeyTables<G: ProcGlue> {
+pub(crate) struct PfkeyTables<G: ProcGlue> {
     /// `pkpcb_pool`.
     pool: TypedPool<Pkpcb<G>>,
     /// `pkp_lk`: the list's lock.
@@ -406,7 +406,7 @@ pub enum Mode<'k, G: ProcGlue> {
 /// most one extension of each type, lent by the messages they were taken from. It starts as
 /// a request, or as a message of the kernel's own, and a handler clears what the answer must
 /// not carry and takes what it adds.
-pub struct Reply<'a> {
+pub(crate) struct Reply<'a> {
     /// `headers[0]`: the message header; its length is written when the message is sent.
     pub(super) msg: SadbMsg,
     /// `headers[t]`: the whole extension of type `t`.
@@ -463,7 +463,7 @@ impl<'a> Reply<'a> {
 
     /// Whether the message has no extension that an answer of its type may not carry and
     /// every one that it must (`sadb_exts_allowed_out`, `sadb_exts_required_out`).
-    pub fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         let (ty, seen) = (usize::from(self.msg.sadb_msg_type), self.seen());
         SADB_EXTS_ALLOWED_OUT
             .get(ty)
@@ -516,10 +516,10 @@ impl<G: ProcGlue> PfkeyDomain<G> {
 }
 
 /// `pfkeysw[0]`: the raw protocol `PF_KEY_V2`.
-pub struct PfkeyProto<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyProto<G>(core::marker::PhantomData<fn() -> G>);
 
 /// `pfkeyv2_usrreqs`: a `PF_KEY` socket's requests.
-pub struct PfkeyUsrreqs<G>(core::marker::PhantomData<fn() -> G>);
+pub(crate) struct PfkeyUsrreqs<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfkeyUsrreqs<G> {
     /// `&pfkeyv2_usrreqs`.
@@ -577,7 +577,7 @@ fn pfdatatopacket(data: &[u8]) -> Result<MbufBox, Errno> {
 
 /// `pfkey_init()`: the pools of the control blocks, the policies and the acquires, and
 /// `PF_KEY`'s two upcalls for IPsec (a second call, a test's, keeps them).
-pub fn pfkey_init<G: ProcGlue>() {
+pub(crate) fn pfkey_init<G: ProcGlue>() {
     let _ = tables::<G>()
         .pool
         .init_recorded(IPL_SOFTNET, PR_WAITOK, "pkpcb");
@@ -766,7 +766,7 @@ fn promisc_wrap(buffer: &mut PfkeyBuf, seq: u32) -> Result<MbufBox, Errno> {
 /// `pfkeyv2_sendmessage(headers, mode, so, satype, count, rdomain)`: the message `r` sent to
 /// the sockets of routing domain `rdomain` that `mode` names. `ENOMEM` when the message, or
 /// the copy the promiscuous sockets get, cannot be built.
-pub fn pfkeyv2_sendmessage<G: ProcGlue>(
+pub(crate) fn pfkeyv2_sendmessage<G: ProcGlue>(
     r: &Reply<'_>,
     mode: &Mode<'_, G>,
     rdomain: u32,
@@ -957,7 +957,7 @@ fn pfkeyv2_promisc<G: ProcGlue>(
 /// `pfkeyv2_acquire` reads both in (`pfkeyv2.c:2163-2168`; `pfkeyv2_expire` wants the number
 /// alone, `:2413`): the number of a message of the kernel's own, and how many sockets are
 /// registered to get it.
-pub fn pfkeyv2_next_seq() -> (u32, u32) {
+pub(crate) fn pfkeyv2_next_seq() -> (u32, u32) {
     let mut c = PFKEYV2.lock();
     let seq = c.seq;
     c.seq = seq.wrapping_add(1);
@@ -970,7 +970,10 @@ pub fn pfkeyv2_next_seq() -> (u32, u32) {
 /// the first (0: any) and `name[2]` the routing table (`ENOENT` for none), else the caller's
 /// own. Without room given the answer is the room it takes; what does not fit is `ENOMEM`, and
 /// `*oldlenp` says how much was written before it, as after any error of the walk.
-pub fn pfkeyv2_sysctl<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+pub(crate) fn pfkeyv2_sysctl<G: ProcGlue>(
+    name: &[i32],
+    req: &mut SysctlReq<'_>,
+) -> Result<(), Errno> {
     if req.newp != 0 {
         return Err(Errno::EPERM);
     }

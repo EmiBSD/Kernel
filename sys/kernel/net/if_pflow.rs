@@ -290,7 +290,7 @@ static PFLOW_TMPL_IPFIX: PflowIpfixTmpl = PflowIpfixTmpl {
 
 /// `enum pflowstat_counters`: the counters `net.pflow.stats` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PflowstatCounters {
+pub(crate) enum PflowstatCounters {
     /// `pflow_flows`: records put in a packet.
     PflowFlows,
     /// `pflow_packets`: packets sent on.
@@ -374,7 +374,7 @@ struct PflowP {
     clippy::struct_field_names,
     reason = "the fields keep the C struct pflow_softc's sc_* names so the C can be grepped"
 )]
-pub struct Pflow {
+pub(crate) struct Pflow {
     /// `sc_if`.
     sc_if: Ifnet,
     /// `sc_mtx`.
@@ -483,7 +483,7 @@ impl Dir {
 }
 
 /// `struct if_clone pflow_cloner`: the `pflow` cloner.
-pub struct PflowCloner;
+pub(crate) struct PflowCloner;
 
 /// The sockets of `G`: the one [`PflowGlue`].
 struct PflowSockets<G>(PhantomData<fn() -> G>);
@@ -510,7 +510,7 @@ static PFLOW_GLUE: OnceStatic<&'static dyn PflowGlue> = OnceStatic::new();
 
 /// What pflow does with the running thread and with sockets, whose types the process glue
 /// gives: one implementation, [`pflowattach`]'s, until the glue goes (N9).
-pub trait PflowGlue: Send + Sync {
+pub(crate) trait PflowGlue: Send + Sync {
     /// `suser(curproc)`.
     fn suser(&self) -> Result<(), Errno>;
     /// `socreate` of a datagram socket of `dst`'s family, bound to `src` when there is one.
@@ -1163,7 +1163,7 @@ fn copy_flow_ipfix_6_data(
 
 /// `export_pflow(st)`: the flows of a state pf is done with, on every pflow interface. Called
 /// under pf's locks or none; it never sleeps.
-pub fn export_pflow(st: &PfState) {
+pub(crate) fn export_pflow(st: &PfState) {
     let key = |wire: bool| st.key[if wire { PF_SK_WIRE } else { PF_SK_STACK }].get();
     let (Some(sk), Some(skw)) = (
         key(st.conf.direction == PF_IN),

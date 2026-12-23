@@ -79,7 +79,7 @@ use crate::net::mbuf::MbufBox;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
 /// `struct pf_pktdelay`: a packet held back, and when it goes on.
-pub struct PfPktdelay {
+pub(crate) struct PfPktdelay {
     home: PoolHome<PfPktdelay>,
     /// `to`.
     to: Timeout,
@@ -92,12 +92,12 @@ pub struct PfPktdelay {
 hal::pool_home!(PfPktdelay, home);
 
 /// `pf_pktdelay_pl` (`"pfpktdelay"`), whose items `set limit pktdelay-pkts` bounds.
-pub static PF_PKTDELAY_PL: TypedPool<PfPktdelay> = TypedPool::new();
+pub(crate) static PF_PKTDELAY_PL: TypedPool<PfPktdelay> = TypedPool::new();
 
 /// `pf_delay_pkt`: `m`, given to the interface `ifidx`, is sent in as many milliseconds as its
 /// header says (`pf.delay`), and then asks for no more. `ENOBUFS`, the packet dropped, when no more
 /// packets can be held.
-pub fn pf_delay_pkt(m: MbufBox, ifidx: u32) -> Result<(), Errno> {
+pub(crate) fn pf_delay_pkt(m: MbufBox, ifidx: u32) -> Result<(), Errno> {
     let msecs = m.m_pkthdr().pf.delay.replace(0);
     let pdy = PF_PKTDELAY_PL
         .get_homed(PR_NOWAIT, || PfPktdelay {
