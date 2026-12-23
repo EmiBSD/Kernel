@@ -640,3 +640,9 @@ metadata:
 - `test_ifnet` attaches but does not list: `if_detach` of it panics ("on no list"); leave it to the next `if_test_reset` (N8.5g1)
 - A pf state of id 0 and creator 0 has no id yet, so a test alone in its process needs the ids started as `DIOCSTART` does; `pf_test_reset` does it (N8.5g1)
 - Two copies that pick at random (a taken port, an ICMP identifier under nat-to) cannot be compared after it: the differential test ends the round there and counts how often (N8.5g1)
+- An interface's `down` lets the softnets run: the datagrams queued before it go out during it. A test that counts what a down or a destroy sends settles (`g.softnet()`) first (N8.5j C).
+- `pf_setup_pdesc` refuses a UDP packet whose header length is under 8: a hand-made packet for pf needs its ports and its length (N8.5j C).
+- Two copies of one interface driver compared in one process: the kernel's interface is created first and renamed (`if_xname`), since both take the name `pfsync0`; each gets a capture parent of its own; process-context timeouts have no thread on the host, so each copy's is run by hand (`take_due_proc`), or a whole path (a bulk update past its first packet) is never compared (N8.5j C).
+- A differential test asserts a floor for each kind of step and message: it was the floor that showed that the bulk update was stuck after its first datagram in both copies, with every comparison equal (N8.5j C).
+- The host tests' locks have one order, the same in every fixture: pf's tags, the clock, the wheel, pf's turn, `testutil::MEMORY`, IPsec's. Two fixtures in another order hang only when they run beside each other: after a merge, `grep` every fixture that takes two of them (N8.5j C).
+- A test that ends on "every mbuf is back" drops its own packets first: `let m = send(..)` shadowed by another `m` lives to the end of the function (ip_ah's test, N8.6c1c; seen in N8.5j C).
