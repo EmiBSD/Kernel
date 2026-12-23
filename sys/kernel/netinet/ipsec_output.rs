@@ -3203,13 +3203,28 @@ mod tests {
             };
             p[at + 16..at + 18].fill(0);
             let pseudo = [&addrs[..], &len.to_be_bytes(), &[0, 0, 0, TCP]].concat();
-            let sum = cksum(&[&pseudo[..], &p[at..]].concat());
+            let mut b = [&pseudo[..], &p[at..]].concat();
+            if b.len() % 2 != 0 {
+                b.push(0);
+            }
+            let sum = cksum(&b);
             p[at + 16..at + 18].copy_from_slice(&sum.to_be_bytes());
             p
         }
 
-        // The last has a hop-by-hop header, which goes before UDP: ESP is named by it, not by
-        // the IPv6 header (row 716 of `docs/OPENBSD_BUGS.md`).
+        /// The IPv6 packet `b` with a hop-by-hop header of padding behind its IPv6 header.
+        fn with_hop(b: &[u8]) -> Vec<u8> {
+            let hop = [b[6], 0, 1, 4, 0, 0, 0, 0];
+            let mut out = [&b[..40], &hop, &b[40..]].concat();
+            out[6] = IPPROTO_HOPOPTS as u8;
+            let plen = (out.len() - 40) as u16;
+            out[4..6].copy_from_slice(&plen.to_be_bytes());
+            out
+        }
+
+        // The last has a hop-by-hop header before UDP, as a peer sends it: ESP is named by it,
+        // not by the IPv6 header (row 716 of `docs/OPENBSD_BUGS.md`). It is put there by hand,
+        // over what no key covers: our own output puts UDP before it (row 702, kept as the C).
         #[test]
         fn esp_in_udp_brings_the_packet_back() {
             let _h = host();
@@ -3226,16 +3241,14 @@ mod tests {
                     // An odd length for the sum; ports, and no options.
                     let mut tcp = rng.bytes(101);
                     tcp[12] = 0x50;
-                    let p = if hop {
-                        let pad = [TCP, 0, 1, 4, 0, 0, 0, 0];
-                        v6("2001:db8::2", IPPROTO_HOPOPTS, &[&pad[..], &tcp].concat())
-                    } else {
-                        clear(af, tunnel, &tcp)
-                    };
+                    let mut p = clear(af, tunnel, &tcp);
                     let at = p.len() - tcp.len();
-                    let p = summed(p, at);
+                    p = summed(p, at);
                     assert_eq!(process(&p, &tx, af, IPSP_DF_INHERIT), Ok(()), "{what:?}");
-                    let s = d.one();
+                    let mut s = d.one();
+                    if hop {
+                        (p, s.bytes) = (with_hop(&p), with_hop(&s.bytes));
+                    }
                     let hdr = if hop { 48 } else { 0 }.max(if oaf == INET { 20 } else { 40 });
                     assert_eq!(transport(&s.bytes), (hdr, IPPROTO_UDP), "{what:?}");
                     let sealed = out_of_udp(&s.bytes);

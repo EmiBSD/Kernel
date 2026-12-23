@@ -1277,8 +1277,10 @@ mod tests {
         b
     }
 
+    /// The packet `b`, its IP header (or all of a shorter packet) in the first mbuf.
     fn packet(b: &[u8]) -> MbufBox {
-        m_pullup(m_devget(b, 0).expect("a packet"), 40).expect("a header")
+        let hdr = b.len().min(40) as i32;
+        m_pullup(m_devget(b, 0).expect("a packet"), hdr).expect("a header")
     }
 
     /// An extension header of `len` bytes (a multiple of 8, or of 4 for AH) before `nxt`.
@@ -1961,6 +1963,7 @@ mod tests {
         klocked(|| {
             rtable_add(3).expect("a table");
             rtable_add(4).expect("a table");
+            rtable_l2set(3, 3, 0);
             rtable_l2set(4, 3, 0);
         });
         let zero = sa_in(AF_INET, ESP, 0x77, |_| {});
@@ -2792,12 +2795,13 @@ mod tests {
             assert_eq!(sa_counts(&tdb)[0], 1);
         }
 
-        // A chain that does not lead to ESP: refused, before any SA is looked for.
+        // A chain whose lengths do not end at ESP (the walk, as the C's, looks at nothing else):
+        // refused, before any SA is looked for.
         let opts = ext(udp, 16, false);
         let (b, skip, _) = sealed(AF_INET6, hop, &opts, (ESP, 0xb20, OTHER), &[1; 16]);
         let lock = NETLOCK.read();
         let net = NetHeld::of(&lock).expect("the net lock's witness");
-        for skip in [skip - 8, skip + 8] {
+        for skip in [skip - 8, skip + 4] {
             let mut mp = Some(packet(&b));
             let (r, moved) = counted(|| udpencap_input(&mut mp, skip, V6, &net));
             assert_eq!((r, mp.is_none()), (IPPROTO_DONE, true));
