@@ -80,10 +80,10 @@
 //! - A new secret is stored before its slot is the current one, and `always` is the mode only
 //!   once there is one; the C draws it into a slot already in use (`pf_syncookies.c:131-133,
 //!   255-258`; 860).
-//! - The mark of a recreated SYN is its pf tag, whose value, 2, is also the id of the second
-//!   tag a ruleset names: such a SYN matches that rule's `tagged`, and a SYN that arrives with
-//!   a tag whose id has that bit is taken for a recreated one (`pf_syncookies.c:162, 372`):
-//!   kept, a verdict (docs/OPENBSD_BUGS.md, 852; asked of the user, U1). Both sites say so.
+//! - The mark of a recreated SYN is one of its pf flags, as `PF_TAG_SYNCOOKIE_RECREATED` is.
+//!   The C puts it in the packet's tag, an id (`pf_syncookies.c:162, 372`): such a SYN matched
+//!   the rules with the ruleset's second tag, and one that arrived with a tag whose id has that
+//!   bit was never answered with a cookie (docs/OPENBSD_BUGS.md, 852; decision 68).
 //! - The cookies in flight never fall below zero when the timeout forgets them between a
 //!   check's test and its count; the C's counter wraps to 2^64 - 1 and the flood does not end
 //!   until the slot is renewed.
@@ -263,9 +263,8 @@ pub fn pf_syncookies_getwats() -> (u32, u32) {
 pub fn pf_synflood_check(pd: &PfPdesc<'_>) -> bool {
     kassert!(i32::from(pd.proto) == IPPROTO_TCP);
 
-    // Kept (OPENBSD_BUGS 852; U1): the mark is a bit of the packet's tag, whoever set it.
     if let Some(m) = &pd.m
-        && m.m_pkthdr().pf.tag.get() & u16::from(PF_TAG_SYNCOOKIE_RECREATED) != 0
+        && m.m_pkthdr().pf.flags.get() & PF_TAG_SYNCOOKIE_RECREATED != 0
     {
         return false;
     }
@@ -446,13 +445,14 @@ pub fn pf_syncookie_recreate_syn(pd: &PfPdesc<'_>, reason: &mut u16) -> Option<M
         win: PF_SYNCOOKIE_WSTAB[cookie.wscale_idx()].into(),
         mss: PF_SYNCOOKIE_MSSTAB[cookie.mss_idx()],
         ttl: pd.ttl,
-        // Kept (OPENBSD_BUGS 852; U1): the mark, in the tag's place.
-        rtag: PF_TAG_SYNCOOKIE_RECREATED.into(),
         sack: cookie.sack_ok(),
         rdom: pd.rdomain.into(),
         ..PfTcpSeg::default()
     };
-    pf_build_tcp(None, &t, Some(reason))
+    let m = pf_build_tcp(None, &t, Some(reason))?;
+    let flags = &m.m_pkthdr().pf.flags;
+    flags.set(flags.get() | PF_TAG_SYNCOOKIE_RECREATED);
+    Some(m)
 }
 
 /// Gives the module the secrets `keys` (their two words), the slot `oddeven` current, for the
@@ -624,6 +624,10 @@ mod tests {
             let mut syn = pd(af, 0xffff_ffff, 0, TH_SYN, &opts);
             syn.rdomain = 3;
             assert!(pf_synflood_check(&syn));
+            // Nor is one spared that comes with the tag of the mark's value.
+            let tag = &syn.m.as_ref().unwrap().m_pkthdr().pf.tag;
+            tag.set(PF_TAG_SYNCOOKIE_RECREATED.into());
+            assert!(pf_synflood_check(&syn));
             pf_syncookie_send(&pf_lock(), &syn, &mut 0);
             assert_eq!(PF_STATUS.syncookies_inflight[oddeven()].get(), 1);
 
@@ -651,10 +655,10 @@ mod tests {
             assert!(!pf_syncookie_validate(&ack));
             let m = pf_syncookie_recreate_syn(&ack, &mut 0).unwrap();
             let h = m.m_pkthdr();
-            assert_eq!(h.pf.tag.get(), u16::from(PF_TAG_SYNCOOKIE_RECREATED));
+            // Marked, and with no tag that a rule could match.
             assert_eq!(
-                (h.pf.flags.get() & PF_TAG_GENERATED, h.ph_rtableid.get()),
-                (0, 3)
+                (h.pf.flags.get(), h.pf.tag.get(), h.ph_rtableid.get()),
+                (PF_TAG_SYNCOOKIE_RECREATED, 0, 3)
             );
             let mut again = describe(&contents(&m));
             assert_eq!((again.osport, again.odport), (port(40000), port(80)));

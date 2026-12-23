@@ -11943,7 +11943,12 @@ mod tests {
                     h.csum_flags.get(),
                 )
             };
-            assert_eq!(marks(&k), marks(l));
+            // The mark is in this copy's tag, as the C's, and in the kernel's flags
+            // (docs/OPENBSD_BUGS.md, 852).
+            let mark = kernel::net::mbuf::PF_TAG_SYNCOOKIE_RECREATED;
+            let (tag, flags, rdomain, sums) = marks(l);
+            assert_eq!((tag, flags & mark), (mark.into(), 0));
+            assert_eq!(marks(&k), (0, flags | mark, rdomain, sums));
             crate::kern::uipc_mbuf::m_freem(Some(l));
             crate::kern::uipc_mbuf::m_freem(pd.m);
         }
@@ -12111,7 +12116,98 @@ mod tests {
                 13 => TH_RST | TH_ACK,
                 _ => r.next() as u8 & 0x3f,
             };
+            // Half of synproxy's are the ones it waits for, which chance seldom makes.
+            if matches!(
+                self.lz.src.state.get(),
+                PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST
+            ) && r.next().is_multiple_of(2)
+            {
+                if fwd {
+                    let seq = src.seqlo.get().wrapping_add(1);
+                    s[4..8].copy_from_slice(&seq.to_be_bytes());
+                }
+                let ack = src.seqhi.get().wrapping_add(1);
+                s[8..12].copy_from_slice(&ack.to_be_bytes());
+                s[13] = if fwd { TH_ACK } else { TH_SYN | TH_ACK };
+            }
             s
+        }
+
+        /// Which of the four ways this copy mistakes the packet `pay` of family `af` for one of
+        /// the client's, if it does: a reply of an af-to state of a protocol that is not TCP, of
+        /// a sloppy connection, one that synproxy sees, or a SYN that is challenged or whose
+        /// state is over.
+        fn reply_taken_for_a_request(&self, af: u8, proto: u8, pay: &[u8]) -> Option<&'static str> {
+            let k = |i: usize| self.lz.key[i].get().unwrap().af.get();
+            if k(0) == k(1) || k(0) == af {
+                return None;
+            }
+            let states = [&self.lz.src, &self.lz.dst].map(|p| p.state.get());
+            if proto != 6 {
+                Some("simple")
+            } else if matches!(states[0], PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST) {
+                Some("synproxy")
+            } else if pay[13] & (TH_SYN | TH_ACK) == TH_SYN
+                && states.iter().all(|&s| i32::from(s) >= TCPS_ESTABLISHED)
+            {
+                Some("challenge")
+            } else {
+                (self.lz.state_flags.get() & PFSTATE_SLOPPY != 0).then_some("sloppy")
+            }
+        }
+
+        /// What the kernel's synproxy sends where this copy's sent `lz` for a packet of family
+        /// `af` of this af-to state. The answer to the packet's sender is the same, but marked
+        /// as pf's own when that is the server. The last segment, when it is a SYN or the second
+        /// one, goes to the far side: the same TCP bytes from and to the far key's other two
+        /// ports, in a fresh header of that key's family and addresses, marked too.
+        fn to_far_side(
+            &self,
+            lz: Vec<(Vec<u8>, u16, u8, u32)>,
+            af: u8,
+        ) -> Vec<(Vec<u8>, u16, u8, u32)> {
+            let k = |i: usize| self.ours.key[i].get().unwrap();
+            let server = k(0).af != af;
+            let far = k(usize::from(!server));
+            let n = lz.len();
+            let mut v: Vec<_> = lz
+                .into_iter()
+                .enumerate()
+                .map(|(i, (b, tag, flags, rdomain))| {
+                    let th = &b[if af == AF_INET { 20 } else { 40 }..];
+                    if th[13] != TH_SYN && i == 0 {
+                        let own = if server {
+                            kernel::net::mbuf::PF_TAG_GENERATED
+                        } else {
+                            0
+                        };
+                        return (b, tag, flags | own, rdomain);
+                    }
+                    assert_eq!(i + 1, n);
+                    // From the second address to the first: the key is of what comes in there.
+                    let (src, dst) = (&far.addr[1], &far.addr[0]);
+                    let len = th.len() as u8;
+                    let mut p = if far.af == AF_INET {
+                        let mut h = std::vec![0x45, 0x10, 0, 20 + len, 0, 0, 0x40, 0, 64, 6, 0, 0];
+                        h.extend(&src.addr8[..4]);
+                        h.extend(&dst.addr8[..4]);
+                        h
+                    } else {
+                        let mut h = std::vec![0x60, 0, 0, 0, 0, len, 6, 64];
+                        h.extend(src.addr8);
+                        h.extend(dst.addr8);
+                        h
+                    };
+                    p.extend(far.port[1].to_ne_bytes());
+                    p.extend(far.port[0].to_ne_bytes());
+                    p.extend(&th[4..]);
+                    let own = kernel::net::mbuf::PF_TAG_GENERATED;
+                    (p, tag, flags | own, u32::from(far.rdomain))
+                })
+                .collect();
+            // `diff_sent` takes the IPv4 queue first.
+            v.sort_by_key(|p| p.0[0] >> 4);
+            v
         }
 
         /// The numbers of the two peers and the timeout, of this copy's state and the
@@ -12164,31 +12260,16 @@ mod tests {
         v
     }
 
-    /// What the kernel's copy sends where this one sent `lz` for the segment `pay`, whose header
-    /// pf left as `hdr`: the same, but for the number of the RST that answers a mismatch in a
-    /// modulated handshake. The C reads the segment's ACK after it moved it (`pf.c:5863`, where
-    /// `th` points into `pd->hdr`; docs/OPENBSD_BUGS.md, 862); this copy reads it before. Also
-    /// whether they differ.
-    fn diff_c_sent(
-        mut lz: Vec<(Vec<u8>, u16, u8, u32)>,
-        pay: &[u8],
-        hdr: &[u8],
-        why: u16,
-    ) -> (Vec<(Vec<u8>, u16, u8, u32)>, bool) {
-        let mut moved = false;
-        if let ([(b, ..)], PFRES_BADSTATE) = (&mut lz[..], why) {
-            let th = if b[0] >> 4 == 4 { 20 } else { 40 };
-            assert_eq!((b[th + 13], &b[th + 4..th + 8]), (TH_RST, &pay[8..12]));
-            moved = pay[8..12] != hdr[8..12];
-            b[th + 4..th + 8].copy_from_slice(&hdr[8..12]);
-        }
-        (lz, moved)
-    }
-
     /// Packets of random states: TCP tracked in full, sloppily and behind synproxy, UDP and
     /// another protocol; translated, to the other family too, or not. The verdict, its reason,
     /// the peers' numbers, the timeout, the packet and what pf sends are the same. A modulator
     /// that would be random is not left to choose.
+    ///
+    /// Two differences. This copy, as the C, takes a reply of an af-to state for its client's
+    /// packet wherever the full TCP tracking is not reached (docs/OPENBSD_BUGS.md, 857): its
+    /// state is turned round for such a packet, and must then do all that the kernel's does.
+    /// And what synproxy sends to the far side of such a state has the wrong family (856):
+    /// `DiffStates::to_far_side` says how it is to be.
     #[test]
     fn diff_pf_test_state() {
         use kernel::net::pf::pfvar as kv;
@@ -12224,7 +12305,9 @@ mod tests {
 
         let mut r = DiffRng(16);
         let mut verdicts = std::collections::BTreeMap::<(u8, u16), u32>::new();
-        let (mut answers, mut reused, mut moved) = (0, 0, 0);
+        let (mut answers, mut reused) = (0, 0);
+        let mut turned = std::collections::BTreeMap::<&str, u32>::new();
+        let mut crossed = 0;
         for round in 0..40_000 {
             let af = [AF_INET, AF_INET6][round % 2];
             let other = if af == AF_INET { AF_INET6 } else { AF_INET };
@@ -12268,18 +12351,29 @@ mod tests {
                 (kd.nsaddr, kd.ndaddr) = (pd.nsaddr, pd.ndaddr);
                 let what = std::format!("round {round} step {step}: {af} {proto} {afto} {flags}");
 
+                if let Some(what) = sts.reply_taken_for_a_request(af, proto, &pay) {
+                    *turned.entry(what).or_default() += 1;
+                    sts.lz.direction.set(PF_OUT);
+                }
+                let before = sts.lz.src.state.get();
                 refcnt_take(&sts.lz.refcnt);
                 let (mut lz_st, mut lz_why) = (Some(sts.lz), 0);
                 let lz = pf_test_state(&mut pd, &mut lz_st, &mut lz_why);
+                sts.lz.direction.set(dir);
                 let lz_sent = diff_sent();
                 let (mut st, mut why) = (Some(sts.ours.clone()), 0);
                 let ours = ours_test(&mut kd, &mut st, &mut why);
                 assert_eq!((ours, why), (lz, lz_why), "{what}");
                 assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
                 answers += lz_sent.len();
-                let (c_sent, differs) = diff_c_sent(lz_sent, &pay, kd.hdr.bytes(), why);
-                assert_eq!(diff_sent(), c_sent, "{what}");
-                moved += u32::from(differs);
+                let ours_sent = if afto && matches!(before, PF_TCPS_PROXY_SRC | PF_TCPS_PROXY_DST) {
+                    let v = sts.to_far_side(lz_sent, af);
+                    crossed += v.iter().filter(|p| p.0[0] >> 4 != b[0] >> 4).count();
+                    v
+                } else {
+                    lz_sent
+                };
+                assert_eq!(diff_sent(), ours_sent, "{what}");
                 let [lz_words, words] = sts.words();
                 assert_eq!(words, lz_words, "{what}");
                 let n = kd.hdr.bytes().len();
@@ -12313,10 +12407,11 @@ mod tests {
         ] {
             assert!(verdicts.get(&k).is_some_and(|&n| n > 100), "{verdicts:?}");
         }
-        assert!(
-            answers > 1000 && reused > 100 && moved > 10,
-            "{answers} {reused} {moved}"
-        );
+        assert!(answers > 1000 && reused > 100, "{answers} {reused}");
+        for k in ["simple", "sloppy", "challenge", "synproxy"] {
+            assert!(turned.get(k).is_some_and(|&n| n > 10), "{turned:?}");
+        }
+        assert!(crossed > 100, "{crossed}");
     }
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one

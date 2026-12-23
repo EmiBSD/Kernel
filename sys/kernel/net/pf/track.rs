@@ -68,13 +68,23 @@
 //!   the C changes the shared bytes. So a packet to translate, or whose sequence numbers move,
 //!   can want an mbuf that there is not, and is then dropped, counted as `memory`: the C's
 //!   `m_copyback` over bytes that were just read cannot fail (`pf.c:6252`).
-//! - An af-to state behind `synproxy state` gets the SYN and the ACK of the client's side
-//!   (`pf.c:6022, 6048`: the packet's family over the other family's addresses), and a UDP one
-//!   never sees its replies as replies, so it keeps the timeout of one packet: kept
-//!   (docs/OPENBSD_BUGS.md, 856 and 857).
-//! - The RST that answers a mismatch in the handshake of a modulated connection carries the
-//!   other end's own number, not the one its receiver knows (`pf.c:5863`): kept (862). LZ's
-//!   copy, which reads the header before it is changed, sends the receiver's.
+//! - The segments that `synproxy state` sends to the far side of an af-to state are of that
+//!   side's family, from and to its key's addresses, and pf lets those for the server through
+//!   as it does the packets it translates (`pf.c:8734`), since no state of the way out knows
+//!   them. The C gives them the family of the packet it has, over the other's addresses
+//!   (`pf.c:6022, 6048`), and takes the server's answer for the client's, so such a
+//!   connection never begins (docs/OPENBSD_BUGS.md, 856; decision 68).
+//! - Both sides of an af-to state come in, so the way of a packet of one is told by its family
+//!   too ([`forward`]). The C asks for the direction alone but in `pf_tcp_track_full`
+//!   (`pf.c:5898, 6121`): the replies of a UDP state were its client's, those of a sloppy
+//!   connection established it alone, and a challenge ACK had the two ends' numbers in each
+//!   other's place (857; decision 68).
+//! - The replies of an af-to state count in its rule's `max-pkt-rate` for the same reason
+//!   (`pf.c:1521`): kept, the user has not been asked (863).
+//! - The RST that answers a mismatch in the handshake of a modulated connection carries the ACK
+//!   as its receiver sent it; the C reads it from the header after it moved it (`pf.c:5863`,
+//!   where `th` points into `pd->hdr`), and so sends a number that only the other end knows
+//!   (docs/OPENBSD_BUGS.md, 862; decision 68).
 //!
 //! ## Redesign
 //! - `pf_find_state` gives back a counted handle, taken where the C's callers take theirs
@@ -125,7 +135,9 @@ use crate::net::pf::pd::{PfLoc, PfPdesc, pf_aneq, reason_set};
 use crate::net::pf::pf_norm::{pf_normalize_tcp_init, pf_normalize_tcp_stateful};
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::{PF_STATUS, PFI_ALL, PfStatePeer, PfiKif, pf_addrcpy};
-use crate::net::pf::pfvar_priv::{PF_STATETBL, PfState, PfStateKey, PfStateRef, StRead};
+use crate::net::pf::pfvar_priv::{
+    PF_STATETBL, PfState, PfStateKey, PfStateKeyRef, PfStateRef, StRead,
+};
 use crate::net::pf::rule::PfTcpFlags;
 use crate::net::pf::rule_aux::pf_get_wscale;
 use crate::net::pf::src_node::{pf_add_threshold, pf_check_threshold, pf_src_connlimit};
@@ -289,6 +301,7 @@ pub fn pf_find_state(
         return None;
     }
 
+    // Kept (OPENBSD_BUGS 863): the replies of an af-to state come in too, and are counted.
     let rate = &st.rule.pktrate;
     if rate.limit.get() != 0 && pd.dir == st.conf.direction {
         pf_add_threshold(rate);
@@ -304,6 +317,12 @@ pub fn pf_find_state(
 fn pf_reversed_key(st: &PfState, af: u8) -> bool {
     let k = |i: usize| st.key[i].get().map(|k| k.af);
     k(PF_SK_WIRE) != k(PF_SK_STACK) && k(PF_SK_WIRE) != Some(af)
+}
+
+/// Whether the packet `pd` of `st` goes the way of the state's first. The stack side of an
+/// af-to state comes in as the wire side does: its family tells it.
+fn forward(st: &PfState, pd: &PfPdesc<'_>) -> bool {
+    (pd.dir == st.conf.direction) != pf_reversed_key(st, pd.af)
 }
 
 /// The two peers of a state as one of its packets has them: the one that sent it and the one
@@ -393,8 +412,10 @@ struct Seg {
     data_end: u32,
     /// `ack`.
     ack: u32,
-    /// `orig_ack`: as sent.
+    /// `orig_ack`: before it is eased.
     orig_ack: u32,
+    /// The ACK as its sender has it, moved back by nothing.
+    sent_ack: u32,
     /// `ackskew`: how far the ACK is behind what the receiver has sent.
     ackskew: i32,
 }
@@ -610,6 +631,7 @@ pub fn pf_tcp_track_full(
         data_end: seq,
         ack: ntohl(th.th_ack),
         orig_ack: 0,
+        sent_ack: ntohl(th.th_ack),
         ackskew: 0,
     };
 
@@ -746,9 +768,7 @@ fn bad_segment(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16, p: &Peers<'_>, 
         // Send RST for state mismatches during handshake
         if s.flags & TH_RST == 0 {
             let t = PfTcpSeg {
-                // As the packet has it now: moved, when the numbers are modulated, to one its
-                // sender does not know (docs/OPENBSD_BUGS.md, 862: the C's, kept).
-                seq: ntohl(pd.tcp().th_ack),
+                seq: s.sent_ack,
                 flags: TH_RST,
                 ttl: st.rule.wire.return_ttl,
                 tag: true,
@@ -796,7 +816,7 @@ fn answer(pd: &PfPdesc<'_>) -> PfTcpSeg {
 /// alone. `PF_DROP`, with the reason, when it establishes a connection too many of its source.
 pub fn pf_tcp_track_sloppy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
     let flags = pd.tcp().th_flags;
-    let p = Peers::of(st, pd.dir == st.conf.direction);
+    let p = Peers::of(st, forward(st, pd));
 
     begin_or_close(st, &p, flags);
     if flags & TH_ACK != 0 {
@@ -838,7 +858,7 @@ pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
     }
     let th = pd.tcp();
     let (flags, seq, ack) = (th.th_flags, ntohl(th.th_seq), ntohl(th.th_ack));
-    let fwd = pd.dir == st.conf.direction;
+    let fwd = forward(st, pd);
     let (src, dst) = (&st.src, &st.dst);
     let rule = Some(&*st.rule);
     // The client's ACK of pf's SYN|ACK, with exactly the numbers of the two SYNs.
@@ -881,7 +901,7 @@ pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
         if dst.seqhi.get() == 1 {
             dst.seqhi.set(arc4random());
         }
-        if let Some(t) = to_server(pd, st) {
+        if let Some(t) = to_far_side(pd, st) {
             let t = PfTcpSeg {
                 seq: dst.seqhi.get(),
                 flags: TH_SYN,
@@ -905,11 +925,13 @@ pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
         ack: seq.wrapping_add(1),
         flags: TH_ACK,
         win: src.max_win.get(),
+        // The state's other side, of the other family, came in: nothing goes out by it.
+        tag: pf_reversed_key(st, pd.af),
         rtag: st.conf.tag,
         ..answer(pd)
     };
     pf_send_tcp(rule, &t, Some(reason));
-    if let Some(t) = to_server(pd, st) {
+    if let Some(t) = to_far_side(pd, st) {
         let t = PfTcpSeg {
             seq: src.seqhi.get().wrapping_add(1),
             ack: src.seqlo.get().wrapping_add(1),
@@ -935,19 +957,37 @@ pub fn pf_synproxy(pd: &PfPdesc<'_>, st: &PfState, reason: &mut u16) -> u8 {
     refuse(reason, PFRES_SYNPROXY, PF_SYNPROXY_DROP)
 }
 
-/// The addresses, ports and routing domain of a segment that pf sends on the way of the packet
-/// `pd`, as the key of `st` on the packet's far side has them, but of the packet's family (the
-/// module's Deviations).
-fn to_server(pd: &PfPdesc<'_>, st: &PfState) -> Option<PfTcpSeg> {
+/// The key of `st` on the far side of the packet `pd`, and which of its addresses and ports the
+/// packet goes on from and to: the other two in a key of the other family, which is that of a
+/// packet that comes in on that side.
+fn far_key<'a>(pd: &PfPdesc<'_>, st: &'a PfState) -> Option<(&'a PfStateKeyRef, usize, usize)> {
     let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
-    let sk = st.key.get(didx)?.get()?;
+    let side = if pf_reversed_key(st, pd.af) {
+        sidx
+    } else {
+        didx
+    };
+    let nk = st.key.get(side)?.get()?;
+    Some(if pd.af == nk.af {
+        (nk, sidx, didx)
+    } else {
+        (nk, didx, sidx)
+    })
+}
+
+/// The family, addresses, ports and routing domain of a segment that pf sends on the way of the
+/// packet `pd`, as the key of `st` on the packet's far side has them; one that goes on in the
+/// other family is marked as pf's own.
+fn to_far_side(pd: &PfPdesc<'_>, st: &PfState) -> Option<PfTcpSeg> {
+    let (sk, sidx, didx) = far_key(pd, st)?;
     Some(PfTcpSeg {
-        af: pd.af,
+        af: sk.af,
         saddr: sk.addr[sidx],
         daddr: sk.addr[didx],
         sport: sk.port[sidx],
         dport: sk.port[didx],
         rdom: u32::from(sk.rdomain),
+        tag: pd.af != sk.af,
         ..PfTcpSeg::default()
     })
 }
@@ -978,17 +1018,10 @@ fn translate(pd: &mut PfPdesc<'_>, st: &PfState, copyback: &mut bool) -> Option<
     if PoolArc::ptr_eq(keys[PF_SK_WIRE], keys[PF_SK_STACK]) {
         return Some(false);
     }
-    let (mut sidx, mut didx) = (usize::from(pd.sidx), usize::from(pd.didx));
-    let nk = keys[if pf_reversed_key(st, pd.af) {
-        sidx
-    } else {
-        didx
-    }];
-
+    let (nk, sidx, didx) = far_key(pd, st)?;
     let afto = pd.af != nk.af;
     let (src, dst) = (pd.src, pd.dst);
     if afto {
-        (sidx, didx) = (didx, sidx);
         pf_addrcpy(&mut pd.nsaddr, &nk.addr[sidx], nk.af);
         pf_addrcpy(&mut pd.ndaddr, &nk.addr[didx], nk.af);
         pd.naf = nk.af;
@@ -1023,7 +1056,7 @@ pub fn pf_test_state(pd: &mut PfPdesc<'_>, stp: &mut Option<PfStateRef>, reason:
     let Some(st) = stp.as_ref() else {
         return PF_DROP;
     };
-    let p = Peers::of(st, pd.dir == st.conf.direction);
+    let p = Peers::of(st, forward(st, pd));
     let mut copyback = false;
 
     match i32::from(pd.virtual_proto) {
@@ -1120,7 +1153,7 @@ mod tests {
         PF_SN_ITEM_PL, PF_STATE_SCRUB_PL, PfRuleRef, PfSnHead, PfSnItem, PfiKifRef,
     };
     use crate::net::pf::pfvar_priv::{
-        PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKeyRef, pf_lock, pf_state_read, testpf,
+        PF_STATE_PL, PfStateConf, PfStateHandles, pf_lock, pf_state_read, testpf,
     };
     use crate::net::pf::purge::teststate::{self, end_all, insert, none, remove};
     use crate::net::pf::src_node::{pf_insert_src_node, pf_remove_src_node};
@@ -1902,10 +1935,10 @@ mod tests {
         }
     }
 
-    /// The same with modulated numbers: the RST has the number the C gives it, the ACK moved to
+    /// The same with modulated numbers: the RST has the number its receiver acknowledged, not
     /// what the other end calls it (docs/OPENBSD_BUGS.md, 862).
     #[test]
-    fn a_mismatch_of_modulated_numbers_is_reset_with_the_moved_one() {
+    fn a_mismatch_of_modulated_numbers_is_reset_with_the_sender_s() {
         let _s = setup();
         const A_MOD: u32 = 0x1000;
         const B_MOD: u32 = 0x0100_0000;
@@ -1919,7 +1952,7 @@ mod tests {
             assert_eq!(sent.len(), 1);
             let b = contents(&sent[0]);
             let off = if af == AF_INET { 20 } else { 40 };
-            assert_eq!(b[off + 4..off + 8], [0, 2, 3, 4]);
+            assert_eq!(b[off + 4..off + 8], [1, 2, 3, 4]);
             assert_eq!(b[off + 13], TH_RST);
         }
     }
@@ -2468,22 +2501,188 @@ mod tests {
         assert_eq!(contents(&copy), out);
     }
 
+    /// A state that came in over IPv6, from A to B, and goes on over IPv4, from N's port 5,000 to
+    /// B's 8,080; no peer has sent anything.
+    fn nat64(proto: u8, flags: u16) -> PfStateRef {
+        let wire = PfRuleWire {
+            return_ttl: 33,
+            ..PfRuleWire::zeroed()
+        };
+        let rule = testpf::rule_of(wire, |_| {});
+        let st = state_of(PF_IN, rule, &testpf::kif("em0"), flags, OwnedList::new());
+        let wire = key(AF_INET6, proto, &A6, PA, &B6, PB);
+        let stack = key(AF_INET, proto, &B4, 8080, &N4, 5000);
+        assert!(st.key[PF_SK_WIRE].set(made(&wire)).is_ok());
+        assert!(st.key[PF_SK_STACK].set(made(&stack)).is_ok());
+        st
+    }
+
+    /// The packet of [`nat64`] with the payload `pay` that its client (`a`) or its server sent.
+    fn nat64_pd(proto: u8, a: bool, pay: &[u8]) -> PfPdesc<'static> {
+        // `ip` knows where TCP's checksum is, and UDP's.
+        let sums = if proto == TCP { TCP } else { UDP };
+        let mut b = if a {
+            ip(AF_INET6, sums, &A6, &B6, pay)
+        } else {
+            ip(AF_INET, sums, &B4, &N4, pay)
+        };
+        b[if a { 6 } else { 9 }] = proto;
+        describe(PF_IN, &b)
+    }
+
+    /// The two sides of an af-to state both come in: a reply is told by its family
+    /// (docs/OPENBSD_BUGS.md, 857).
+    #[test]
+    fn the_replies_of_two_families_are_replies() {
+        let _s = setup();
+        const ESP: u8 = 50;
+        let go = |st: &PfStateRef, mut pd: PfPdesc<'_>| {
+            pf_test_state(&mut pd, &mut Some(st.clone()), &mut 0)
+        };
+        let states = |st: &PfStateRef| (st.src.state.get(), st.dst.state.get());
+        for (proto, single, multiple) in [
+            (UDP, PFTM_UDP_SINGLE, PFTM_UDP_MULTIPLE),
+            (ESP, PFTM_OTHER_SINGLE, PFTM_OTHER_MULTIPLE),
+        ] {
+            let st = nat64(proto, 0);
+            for (a, want, timeout) in [
+                (true, (1, 0), single),
+                (true, (1, 0), single),
+                (false, (2, 1), single),
+                (true, (2, 2), multiple),
+                (false, (2, 2), multiple),
+            ] {
+                let pay = [0, 7, 0, 9, 0, 8, 0, 0];
+                assert_eq!(go(&st, nat64_pd(proto, a, &pay)), PF_AFRT);
+                assert_eq!((states(&st), usize::from(st.timeout())), (want, timeout));
+            }
+        }
+
+        // A sloppy connection is established by both ends' ACKs, not by the server's alone.
+        const S: u8 = TCPS_SYN_SENT as u8;
+        const E: u8 = TCPS_ESTABLISHED as u8;
+        const C: u8 = TCPS_CLOSING as u8;
+        let st = nat64(TCP, PFSTATE_SLOPPY);
+        // The client's number, which the state begins with: both its ends are seen.
+        st.src.seqlo.set(1000);
+        for (a, flags, want) in [
+            (true, TH_SYN, (S, 0)),
+            (false, TH_SYN | TH_ACK, (E, S)),
+            (true, TH_ACK, (E, E)),
+            (false, TH_FIN | TH_ACK, (E, C)),
+        ] {
+            let t = T { flags, ..ack(1, 2) };
+            let (from, to) = if a { (PA, PB) } else { (8080, 5000) };
+            assert_eq!(go(&st, nat64_pd(TCP, a, &tcp(from, to, t))), PF_AFRT);
+            assert_eq!(states(&st), want);
+        }
+
+        // The challenge ACK has the number its receiver expects, and acknowledges its own.
+        let st = nat64(TCP, 0);
+        (st.src.state.set(E), st.dst.state.set(E));
+        (st.src.seqlo.set(1000), st.dst.seqlo.set(5000));
+        for (a, seq, n) in [(true, 5000u32, 1000u32), (false, 1000, 5000)] {
+            let t = T {
+                flags: TH_SYN,
+                ..ack(77, 0)
+            };
+            let (from, to) = if a { (PA, PB) } else { (8080, 5000) };
+            assert_eq!(go(&st, nat64_pd(TCP, a, &tcp(from, to, t))), PF_DROP);
+            let sent = sent();
+            assert_eq!(sent.len(), 1);
+            let b = contents(&sent[0]);
+            let off = if a { 40 } else { 20 };
+            assert_eq!(b[off + 4..off + 8], seq.to_be_bytes());
+            assert_eq!(b[off + 8..off + 12], n.to_be_bytes());
+        }
+    }
+
+    /// synproxy between two families: the server's side of the handshake is of its own family,
+    /// from and to the stack key's addresses, and no rule judges it (docs/OPENBSD_BUGS.md, 856).
+    #[test]
+    fn a_proxied_handshake_crosses_the_families() {
+        let _s = setup();
+        const PROXY: (u8, u16) = (PF_SYNPROXY_DROP, PFRES_SYNPROXY);
+        /// Its addresses, ports, numbers and flags; whether it is marked as pf's; its tag.
+        type Said = (Vec<u8>, [u16; 2], [u32; 2], u8, bool, u16);
+        let said = || -> Vec<Said> {
+            let sent = sent();
+            let one = |m: &MbufBox| {
+                let b = contents(m);
+                let (ads, th) = if b[0] >> 4 == 4 {
+                    (&b[12..20], &b[20..])
+                } else {
+                    (&b[8..40], &b[40..])
+                };
+                let w = |i: usize| u16::from_be_bytes([th[i], th[i + 1]]);
+                let l = |i: usize| u32::from(w(i)) << 16 | u32::from(w(i + 2));
+                let pf = &m.m_pkthdr().pf;
+                (
+                    ads.to_vec(),
+                    [w(0), w(2)],
+                    [l(4), l(8)],
+                    th[13],
+                    pf.flags.get() & PF_TAG_GENERATED != 0,
+                    pf.tag.get(),
+                )
+            };
+            sent.iter().map(one).collect()
+        };
+        let st = nat64(TCP, 0);
+        st.src.state.set(PF_TCPS_PROXY_SRC);
+        (st.src.seqlo.set(1000), st.src.seqhi.set(7000));
+        (st.src.mss.set(1400), st.dst.seqhi.set(1));
+        let go = |a: bool, t: T| {
+            let (from, to) = if a { (PA, PB) } else { (8080, 5000) };
+            let mut pd = nat64_pd(TCP, a, &tcp(from, to, t));
+            let mut why = 0;
+            let v = pf_test_state(&mut pd, &mut Some(st.clone()), &mut why);
+            ((v, why), pd)
+        };
+        // The server has nothing to say yet.
+        assert_eq!(go(false, syn_ack()).0, PROXY);
+        assert!(said().is_empty());
+
+        let to_server = [&N4[..4], &B4[..4]].concat();
+        assert_eq!(go(true, ack(1001, 7001)).0, PROXY);
+        let iss = st.dst.seqhi.get();
+        assert_eq!(
+            said(),
+            [(to_server.clone(), [5000, 8080], [iss, 0], TH_SYN, true, 9)]
+        );
+        let good = T {
+            ack: iss.wrapping_add(1),
+            ..syn_ack()
+        };
+        assert_eq!(go(false, good).0, PROXY);
+        let (iss1, both) = (iss.wrapping_add(1), [&B6[..], &A6[..]].concat());
+        assert_eq!(
+            said(),
+            [
+                (to_server, [5000, 8080], [iss1, 5001], TH_ACK, true, 9),
+                (both, [PB, PA], [7001, 1001], TH_ACK, true, 0),
+            ]
+        );
+        let states = [&st.src, &st.dst].map(|p| i32::from(p.state.get()));
+        assert_eq!(states, [TCPS_ESTABLISHED; 2]);
+
+        // From here the two speak, each with the numbers and in the family that it knows.
+        for (a, t, want) in [
+            (true, ack(1001, 7001), [iss1, 5001]),
+            (false, ack(5001, iss1), [7001, 1001]),
+        ] {
+            let (v, pd) = go(a, t);
+            assert_eq!(v, (PF_AFRT, 0));
+            assert_eq!([ntohl(pd.tcp().th_seq), ntohl(pd.tcp().th_ack)], want);
+        }
+    }
+
     /// af-to: the packet's new addresses are left for `pf_translate_af`, its ports written; one
     /// from the stack side comes back by the wire key.
     #[test]
     fn a_packet_of_two_families_leaves_with_the_other_s_addresses() {
         let _s = setup();
-        let st = state_of(
-            PF_IN,
-            testpf::rule(),
-            &testpf::kif("em0"),
-            0,
-            OwnedList::new(),
-        );
-        let wire = key(AF_INET6, TCP, &A6, PA, &B6, PB);
-        let stack = key(AF_INET, TCP, &B4, 8080, &N4, 5000);
-        assert!(st.key[PF_SK_WIRE].set(made(&wire)).is_ok());
-        assert!(st.key[PF_SK_STACK].set(made(&stack)).is_ok());
+        let st = nat64(TCP, 0);
         st.src.seqlo.set(1000);
         (st.src.seqhi.set(1001), st.src.max_win.set(500));
         st.src.state.set(TCPS_SYN_SENT as u8);
