@@ -1239,10 +1239,11 @@ mod tests {
     #[test]
     fn sources_are_read_from_one_on() {
         const ONE: usize = size_of::<PfiocSourceEntry>();
+        // pf's turn first, as every fixture that takes both.
+        let _f = setup();
         let _m = MEMORY
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _f = setup();
         let srcs = four_sources();
         let same = |got: Vec<PfiocSourceEntry>, want: &[PfSourceRef]| {
             let id = |e: &PfiocSourceEntry| (e.af, e.rdomain, e.addr);
