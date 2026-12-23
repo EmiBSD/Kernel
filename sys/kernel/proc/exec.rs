@@ -2098,11 +2098,11 @@ mod tests {
         pr.ps_acflag.set(AFORK | 0x40);
         pr.ps_iflags.set(PSI_NOBTCFI | PSI_PROFILE | PSI_WXNEEDED);
         pr.ps_sigcookie.set(0);
+        testfs::unveil(fx.p, b"/f", b"x"); // before the pledge, which does not cover it
         pr.ps_pledge.store(PLEDGE_EXEC, Ordering::Relaxed);
         fx.p.p_pledge.set(Some(PLEDGE_EXEC));
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_SUGIDEXEC, Ordering::Relaxed);
-        testfs::unveil(fx.p, b"/f", b"x");
         pr.ps_uvdone.set(true);
 
         let run = |flags: u32| {

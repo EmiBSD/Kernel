@@ -1600,7 +1600,7 @@ mod tests {
 
     use super::*;
     use crate::file::DTYPE_VNODE;
-    use crate::file::descrip::{fd_getfile_flags, sys_close};
+    use crate::file::descrip::{UF_PLEDGED, fd_getfile_flags, sys_close};
     use crate::net::domain::net;
     use crate::net::unix::tests::{G, file, setup, teardown};
     use crate::testutil::{USER_BASE, USER_LEN, file_log, user_bytes, with_pledge};
@@ -1717,7 +1717,8 @@ mod tests {
         let (fp, flags) = fd_getfile_flags(p.fd(), fd).expect("the file");
         assert_eq!(fp.f_type(), DTYPE_SOCKET);
         assert_eq!(fp.flag(), FREAD | FWRITE | FNONBLOCK);
-        assert_eq!(flags, UF_EXCLOSE);
+        // UF_PLEDGED: a pledged process made it (kern_descrip.c:909-910).
+        assert_eq!(flags, UF_EXCLOSE | UF_PLEDGED);
         assert_eq!(so_of::<G>(&fp).so_type(), SOCK_STREAM);
         let _ = fp.frele(Some(p));
         assert_eq!(sockets(), before + 1);
