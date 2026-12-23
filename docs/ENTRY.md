@@ -461,7 +461,7 @@ Coverage of what moves:
 | SIGILL (`udf`), SIGTRAP (`brk`), SIGBUS for a misaligned `sp`, an FP instruction | `diff-openbsd` syscalls/entry#2 (E0) | covered |
 | The sixteen identification register reads, two refused ones, the carry kept | `diff-openbsd` syscalls/entry#3 (E0), on `neoverse-n2,sve=off` | covered |
 | The registers a program gets back after a trap | the register round trip, syscalls/entry#4 | built (`15fc387b`), the first step of the rework |
-| The pointer authentication keys per process and a failed authentication | `diff-openbsd` syscalls/entry#5 on `neoverse-n2,sve=off`, `smoke-pauth` | built, neither has run yet |
+| The pointer authentication keys per process and a failed authentication | `diff-openbsd` syscalls/entry#5 on `neoverse-n2,sve=off`, `smoke-pauth` | covered |
 | Single step, BTI, SError from userland; the two firmware Spectre-BHB tables | none | gap, kept and named |
 
 ### The register round trip
