@@ -167,7 +167,8 @@ $ sysctl kern.nosuidcoredump; ls -1a
 
 ## pledge
 # pledge(2) (N8.9c), recorded before N8 moves kern_pledge: each case in a child, since a
-# refused call ends its process with SIGABRT: the promise strings and their errors, fewer
+# refused call ends its process with SIGABRT: the promise strings and their errors (a leading
+# blank is EINVAL, which LZ's parser took: a difference until the kernel's runs), fewer
 # promises and more (EPERM), the promises of the next execve(2), "error" (ENOSYS instead of the
 # kill), and for each promise a call without it and with it. Then the checks inside the calls:
 # chown(2) to another id and adjtime(2) (EPERM, no kill), F_SETOWN, kill(2), the sysctl(2) names

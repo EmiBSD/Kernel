@@ -5645,6 +5645,13 @@ pl_strings(void)
 	R("access", access("file", R_OK));
 }
 
+/* The name before the first blank is empty, and no promise. */
+static void
+pl_blank(void)
+{
+	R("\" stdio\"", pledge(" stdio", NULL));
+}
+
 static void
 pl_reduce(void)
 {
@@ -6562,6 +6569,7 @@ t_pledge(void)
 
 	entry_probe("no promise at all", pl_empty);
 	entry_probe("the strings", pl_strings);
+	entry_probe("a leading blank", pl_blank);
 	entry_probe("fewer promises", pl_reduce);
 	entry_probe("the error promise", pl_error);
 
