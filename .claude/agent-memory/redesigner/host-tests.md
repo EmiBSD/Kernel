@@ -605,3 +605,8 @@ metadata:
 - (N8.6d) `gettime()` of a test is whatever the clock tests left (1,700,000,000 or 0): a fixture that exports a time sets the field itself, never takes the default.
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
+- `testpd::setup` holds the memory lock (`net::mbuf::tests::setup`), and so does `testinet::setup`: a pf test that needs a pcb takes `testpf::setup` or `teststate::setup`, then `testinet::setup`, or it waits for itself (N8.5g2).
+- `AtomicSiphashKey::words()` exists only with libkern's `doubles`: a test compares two keys by `hash24` of the same bytes (N8.5g2).
+- A whole `net::pf::` run that stalls: `sample <pid>` names every waiting test and its lock. It was a table test that took `testutil::MEMORY` before pf's turn; the order is clock, wheel, pf's turn, memory (N8.5g2)
+- A test that flips one bit of a number must start from the right number as the packet carries it (`5001 ^ 1 << bit`, not `5000 ^ ..`): one flip gave the right one back and read as a hole in the cookie's check (N8.5g2)
+- LZ's `let th = *pd.tcp()` is a copy where the C's `th` points into `pd->hdr`: after `pf_patch_32` the two differ, so a differential test that disagrees there is settled by the C's pointer, not by LZ (N8.5g2)

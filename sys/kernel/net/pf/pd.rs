@@ -473,6 +473,15 @@ impl PfPdesc<'_> {
         self.st16(self.pcksum, c);
     }
 
+    /// `pd->hdr.tcp`; `panic(9)` when the packet has another header (the C reads its bytes as
+    /// one).
+    pub fn tcp(&self) -> &Tcphdr {
+        match &self.hdr {
+            PfPdescHdr::Tcp(th) => th,
+            _ => kpanic(format_args!("pf_pdesc: no TCP header")),
+        }
+    }
+
     /// `pd->hdr.icmp.icmp_id`, the same two bytes as `pd->hdr.icmp6.icmp6_id`.
     pub fn icmp_id(&self) -> u16 {
         self.ld16(PfLoc::Hdr(HDR_ICMP_ID))
