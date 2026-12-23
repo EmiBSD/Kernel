@@ -12527,7 +12527,19 @@ mod tests {
     /// The two copies' tracking of ICMP over the same states, in their tables, and the same
     /// packets: the verdict, the reason, the state or none, what the state and the descriptor
     /// hold after, and the whole packet; one for the other family as `pf_translate_af` leaves
-    /// it too.
+    /// it too. The kernel's has decision 68's rows of docs/OPENBSD_BUGS.md, and differs in them
+    /// alone:
+    /// - 880, 881: it is the outer destination that says whether to route again;
+    /// - 883: the second word of a message that is no echo stays;
+    /// - 885: an error that changes family quotes no UDP checksum;
+    /// - 884: an error about GRE changes family;
+    /// - 882: a neighbor advertisement has no state here, whatever it seems to quote;
+    /// - 850: of a quoted packet that says no length, and has hop-by-hop options, the one with
+    ///   the jumbo option passes and not the other.
+    ///
+    /// 853 takes a quoted id of 128 between two equal addresses, never drawn here. Of a quoted
+    /// ICMPv6 reply that needs no change the C puts the same address and id again, and the
+    /// checksum may go from one of its zeroes to the other.
     #[test]
     fn diff_pf_test_state_icmp() {
         use kernel::net::pf::pfvar as kv;
@@ -12565,6 +12577,17 @@ mod tests {
         let mut met = std::collections::BTreeMap::<(u8, u16, bool, bool), u32>::new();
         // The answers of another host than the one asked, and the errors that quote one.
         let mut others = [0; 2];
+        // The packets that rows 850, 882, 883, 884 and 885 are seen in.
+        let mut rows = [0; 5];
+        // The ones' complement sum that a right checksum keeps, whatever it covers.
+        let residue = |b: &[u8]| {
+            let from = if b[0] >> 4 == 4 { 20 } else { 8 };
+            let words = b[from..].chunks(2);
+            let sum: u64 = words
+                .map(|w| u64::from(u16::from_be_bytes([w[0], *w.get(1).unwrap_or(&0)])))
+                .sum();
+            sum % 0xffff
+        };
         for round in 0..30_000 {
             let af = [AF_INET, AF_INET6][round % 2];
             let icmp = |af| {
@@ -12644,6 +12667,10 @@ mod tests {
                 }
             }
             for k in &mut keys {
+                if k.af == AF_INET {
+                    // Four bytes are all of an address: with others two equal keys look apart.
+                    k.addr.iter_mut().for_each(|a| a.addr8[4..].fill(0));
+                }
                 k.hash = pf_pkt_hash(k.af, k.proto, &k.addr[0], &k.addr[1], k.port[0], k.port[1]);
             }
             let sts = DiffStates::keyless((dir, flags), (lz_rule, &rule), all.clone());
@@ -12728,6 +12755,16 @@ mod tests {
                     let mut q = diff_ip(k.af, k.proto, &dst, &k.addr[sidx], &head);
                     if r.next().is_multiple_of(3) {
                         diff_longer(&mut r, &mut q);
+                    } else if k.af == AF_INET6 && r.next().is_multiple_of(8) {
+                        // No length, and hop-by-hop options: a jumbo payload's, or padding.
+                        let opt = if r.next().is_multiple_of(2) {
+                            [0xc2, 4, 0, 1, 0, 0]
+                        } else {
+                            [1, 4, 0, 0, 0, 0]
+                        };
+                        let next = [q[6], 0];
+                        q[4..7].fill(0);
+                        q.splice(40..40, next.into_iter().chain(opt));
                     }
                     let t: [u8; 4] = match (k.af, r.next() % 8) {
                         (AF_INET, 0) => [3, 4, 0, 0],
@@ -12737,6 +12774,8 @@ mod tests {
                         (_, 0) => [2, 0, 0, 0],
                         (_, 1) => [3, 0, 0, 0],
                         (_, 2) => [r.next() as u8, r.next() as u8, 0, 0],
+                        // An advertisement, whose target begins where a quotation does.
+                        (_, 3) => [136, 0, 0, 0],
                         (_, n) => [1, n as u8, 0, 0],
                     };
                     pay = Vec::from(t);
@@ -12756,6 +12795,7 @@ mod tests {
                 let mut kd = diff_kernel_pd(&mut pd);
                 (kd.sidx, kd.didx, kd.p_len) = (pd.sidx, pd.didx, pd.p_len);
                 (kd.tos, kd.ttl) = (pd.tos, pd.ttl);
+                (kd.nsaddr, kd.ndaddr) = (pd.nsaddr, pd.ndaddr);
                 let what = std::format!(
                     "round {round} step {step}: {} {proto} {afto} {way} {b:02x?}",
                     k.af
@@ -12771,46 +12811,127 @@ mod tests {
                     &mut kd,
                     &mut why,
                 );
+                let found = lz_st.is_some();
+                // The message's own header, and the packet that it may quote.
+                let at = if k.af == AF_INET { 20 } else { 40 };
+                let type_ = b[at];
+                let (error, is_echo) = if k.af == AF_INET {
+                    (matches!(type_, 3 | 4 | 5 | 11 | 12), matches!(type_, 0 | 8))
+                } else {
+                    (matches!(type_, 1..=4), matches!(type_, 128 | 129))
+                };
+                let refused = (PF_DROP, PFRES_IPOPTIONS);
+                let no_length =
+                    error && k.af == AF_INET6 && b.get(at + 8 + 4..at + 8 + 7) == Some(&[0; 3][..]);
+                let apart = if k.af == AF_INET6 && type_ == 136 {
+                    assert_eq!((ours, why, st.is_some()), (PF_DROP, 0, false), "{what}");
+                    Some(1)
+                } else if no_length && ((ours, why) == refused) != ((lz, lz_why) == refused) {
+                    Some(0)
+                } else if error && proto == 47 && afto && lz == PF_PASS {
+                    assert!(matches!(ours, PF_AFRT | PF_DROP) && st.is_some(), "{what}");
+                    if ours == PF_AFRT {
+                        assert_eq!((kd.naf != k.af, kd.destchg), (true, 1), "{what}");
+                        kernel::net::pf::translate::pf_translate_af(&mut kd).unwrap();
+                    }
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(row) = apart {
+                    rows[row] += 1;
+                    let [lz_words, words] = sts.words();
+                    assert_eq!(words, lz_words, "{what}");
+                    crate::kern::uipc_mbuf::m_freem(pd.m);
+                    continue;
+                }
+
                 assert_eq!((ours, why), (lz, lz_why), "{what}");
-                assert_eq!(st.is_some(), lz_st.is_some(), "{what}");
+                assert_eq!(st.is_some(), found, "{what}");
                 let [lz_words, words] = sts.words();
                 assert_eq!(words, lz_words, "{what}");
-                assert_eq!(kd.hdr.bytes()[..8], pd.hdr_bytes()[..8], "{what}");
-                assert_eq!((kd.naf, kd.destchg), (pd.naf, pd.destchg), "{what}");
-                assert_eq!(kd.proto, pd.proto, "{what}");
+                // The second word is no id, and a checksum over a quoted one.
+                let word = found && ours == PF_PASS && !error && !is_echo;
+                let quoted_udp = found && ours == PF_AFRT && error && proto == 17;
+                let one_zero = |sum: &mut [u8]| {
+                    if error && is_icmp && k.af == AF_INET6 && *sum == [0xff; 2] {
+                        sum.fill(0);
+                    }
+                };
+                let hide = |h: &[u8]| {
+                    let mut h = h.to_vec();
+                    one_zero(&mut h[2..4]);
+                    if word || quoted_udp {
+                        h[2..4].fill(0);
+                    }
+                    if word {
+                        h[4..6].fill(0);
+                    }
+                    h
+                };
+                assert_eq!(
+                    hide(&kd.hdr.bytes()[..8]),
+                    hide(&pd.hdr_bytes()[..8]),
+                    "{what}"
+                );
+                assert_eq!((kd.naf, kd.proto), (pd.naf, pd.proto), "{what}");
                 assert_eq!((kd.nsaddr, kd.ndaddr), (pd.nsaddr, pd.ndaddr), "{what}");
                 let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
                 let ids = |mut b: Vec<u8>| {
                     // The id of an IPv4 header made here, quoted or not, is random.
                     for at in [0, 28] {
-                        if b[0] >> 4 == 4 && b.get(at) == Some(&0x45) {
+                        if b[0] >> 4 == 4 && (at == 0 || error) && b[at] == 0x45 {
                             b[at + 4..at + 6].fill(0);
                             b[at + 10..at + 12].fill(0);
                         }
                     }
                     b
                 };
-                if ours != PF_AFRT {
-                    assert_eq!(diff_bytes(m), diff_bytes(lz_m), "{what}");
-                }
                 let table = |m: &Mbuf| m.m_pkthdr().ph_rtableid.get();
                 assert_eq!(table(m), table(lz_m), "{what}");
+                let mut destchg = pd.destchg;
+                if ours != PF_AFRT {
+                    let (mut x, mut y) = (diff_bytes(m), diff_bytes(lz_m));
+                    if found && ours == PF_PASS {
+                        let to = if k.af == AF_INET { 16..20 } else { 24..40 };
+                        destchg = u8::from(x[to.clone()] != b[to] || table(m) != 0);
+                    }
+                    if word {
+                        assert_eq!(x[at + 4..at + 6], b[at + 4..at + 6], "{what}");
+                        assert_eq!(residue(&x), residue(&y), "{what}");
+                        rows[2] += u32::from(x != y);
+                        (x[at + 2..at + 6].fill(0), y[at + 2..at + 6].fill(0));
+                    }
+                    (
+                        one_zero(&mut x[at + 2..at + 4]),
+                        one_zero(&mut y[at + 2..at + 4]),
+                    );
+                    assert_eq!(x, y, "{what}");
+                }
+                assert_eq!(kd.destchg, destchg, "{what}");
                 if ours == PF_AFRT {
                     assert_eq!(pf_translate_af(&mut pd), 0, "{what}");
                     kernel::net::pf::translate::pf_translate_af(&mut kd).unwrap();
                     let (m, lz_m) = (kd.m.as_ref().unwrap(), pd.m.unwrap());
-                    assert_eq!(ids(diff_bytes(m)), ids(diff_bytes(lz_m)), "{what}");
+                    let (mut x, mut y) = (diff_bytes(m), diff_bytes(lz_m));
+                    if quoted_udp {
+                        assert_eq!(residue(&x), residue(&y), "{what}");
+                        let at = if kd.naf == AF_INET { 20 } else { 40 };
+                        let sum = 2 * at + 8 + 6;
+                        assert_eq!(x[sum..sum + 2], [0; 2], "{what}");
+                        rows[4] += u32::from(y[sum..sum + 2] != [0; 2]);
+                        for b in [&mut x, &mut y] {
+                            (b[at + 2..at + 4].fill(0), b[sum..sum + 2].fill(0));
+                        }
+                    }
+                    assert_eq!(ids(x), ids(y), "{what}");
                 }
                 crate::kern::uipc_mbuf::m_freem(pd.m);
 
-                let found = lz_st.is_some();
                 let of_error = b.len() > if k.af == AF_INET { 48 } else { 88 };
                 *met.entry((lz, lz_why, found, of_error)).or_default() += 1;
                 if other && found && lz != PF_DROP {
                     others[usize::from(of_error)] += 1;
-                }
-                if found {
-                    pf_state_unref(lz_st);
                 }
             }
             sts.end();
@@ -12830,6 +12951,7 @@ mod tests {
             assert!(met.get(&k).is_some_and(|&n| n > 50), "{k:?} {met:?}");
         }
         assert!(others.iter().all(|&n| n > 20), "{others:?}");
+        assert!(rows.iter().all(|&n| n > 50), "{rows:?}");
     }
 
     /// The network test lock with fresh memory, the process tables and pf attached, and one
