@@ -1137,6 +1137,7 @@ mod tests {
 
     use kernel::net::pfkeyv2_parsemessage as kp;
     use kernel::net::pfkeyv2_parsemessage::testmsg;
+    use sysdefs::net::pfkeyv2::SADB_GET;
 
     use super::*;
 
@@ -1228,7 +1229,29 @@ mod tests {
     fn same_tables() {
         assert_eq!(SADB_EXTS_ALLOWED_IN, kp::SADB_EXTS_ALLOWED_IN);
         assert_eq!(SADB_EXTS_REQUIRED_IN, kp::SADB_EXTS_REQUIRED_IN);
-        assert_eq!(SADB_EXTS_ALLOWED_OUT, kp::SADB_EXTS_ALLOWED_OUT);
+        // The kernel's lets out what the C's own answers carry (OPENBSD_BUGS rows 780, 781).
+        let mut out = SADB_EXTS_ALLOWED_OUT;
+        for (ty, more) in [
+            (
+                SADB_GET,
+                &[SADB_X_EXT_SA2, SADB_X_EXT_DST2, SADB_X_EXT_SATYPE2][..],
+            ),
+            (SADB_UPDATE, &[SADB_X_EXT_REPLAY, SADB_X_EXT_COUNTER]),
+            (
+                SADB_ADD,
+                &[
+                    SADB_X_EXT_REPLAY,
+                    SADB_X_EXT_COUNTER,
+                    SADB_X_EXT_LIFETIME_LASTUSE,
+                ],
+            ),
+        ] {
+            for &t in more {
+                assert_eq!(out[usize::from(ty)] >> t & 1, 0, "type {ty}, extension {t}");
+                out[usize::from(ty)] |= 1 << t;
+            }
+        }
+        assert_eq!(out, kp::SADB_EXTS_ALLOWED_OUT);
         assert_eq!(SADB_EXTS_REQUIRED_OUT, kp::SADB_EXTS_REQUIRED_OUT);
     }
 }

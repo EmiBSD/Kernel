@@ -1611,11 +1611,11 @@ pub(crate) mod testtcp {
         inp: &Inpcb<G>,
         f: impl FnOnce(&Inpcb<G>, &mut InetLocked<'_>) -> R,
     ) -> R {
-        let w = NETLOCK.read();
-        let net = NetHeld::of(&w).expect("the net lock");
-        let mut so = in_pcbsolock(inp, &net).expect("an attached socket");
-        let mut il = so.inet().expect("a kernel protocol's socket lock");
-        f(inp, &mut il)
+        crate::net::ipsec_hooks::testlegs::net(|net| {
+            let mut so = in_pcbsolock(inp, net).expect("an attached socket");
+            let mut il = so.inet().expect("a kernel protocol's socket lock");
+            f(inp, &mut il)
+        })
     }
 
     /// Runs `f` with the control block of `inp` (`intotcpcb`); what it closes is freed.
@@ -2076,7 +2076,8 @@ pub(crate) mod testtcp {
     /// references given back are counted. The
     /// bridge is set once for the run ([`sig_legs`], `register_ipsec`): the other tests'
     /// addresses find no SA, so their `tcp_output` and `syn_cache_respond` answer `EPERM` as
-    /// without the legs, and every other leg behaves as the C without an SA.
+    /// without the legs, and every other leg behaves as the C without an SA. A thread that asks
+    /// for the kernel's own IPsec has that instead (`ipsec_hooks::testlegs`).
     pub(crate) struct SigLegs {
         /// `tdb_unref` calls.
         pub(crate) unrefs: core::sync::atomic::AtomicU32,
@@ -2116,65 +2117,105 @@ pub(crate) mod testtcp {
             let sa = tdb.get(key);
             core::ptr::addr_eq(core::ptr::from_ref(sa), core::ptr::from_ref(&SIG_SA))
         }
+
+        /// The kernel's own IPsec, on a thread that asked for it.
+        fn kernel(&self) -> Option<crate::net::ipsec_hooks::testlegs::KernelLegs> {
+            crate::net::ipsec_hooks::testlegs::legs(self.key.get())
+        }
     }
 
     impl crate::net::ipsec_hooks::Ipsec for SigLegs {
-        fn enc_getifa(&self, _rtableid: u32, _unit: u32) -> Option<crate::net::if_var::IfaddrRef> {
+        fn enc_getifa(&self, rtableid: u32, unit: u32) -> Option<crate::net::if_var::IfaddrRef> {
+            if let Some(k) = self.kernel() {
+                return k.enc_getifa(rtableid, unit);
+            }
             None
         }
         fn in_use(&self) -> bool {
+            if let Some(k) = self.kernel() {
+                return k.in_use();
+            }
             false
         }
         fn ip_output_lookup(
             &self,
-            _m: &Mbuf,
-            _hlen: i32,
-            _seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
-            _ipsecflowinfo: u32,
+            m: &Mbuf,
+            hlen: i32,
+            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
+            ipsecflowinfo: u32,
         ) -> Result<Option<crate::net::ipsec_hooks::TdbRef>, crate::net::ipsec_hooks::SpdError>
         {
+            if let Some(k) = self.kernel() {
+                return k.ip_output_lookup(m, hlen, seclevel, ipsecflowinfo);
+            }
             Ok(None)
         }
         fn ip_output_send(
             &self,
-            _tdb: &crate::net::ipsec_hooks::TdbRef,
-            _m: MbufBox,
-            _ro: &mut crate::net::route::Route,
-            _rtableid: u32,
-            _fwd: bool,
+            tdb: &crate::net::ipsec_hooks::TdbRef,
+            m: MbufBox,
+            ro: &mut crate::net::route::Route,
+            rtableid: u32,
+            fwd: bool,
         ) -> Result<(), Errno> {
+            if let Some(k) = self.kernel() {
+                return k.ip_output_send(tdb, m, ro, rtableid, fwd);
+            }
             panic!("no SPD lookup answers an SA")
         }
         fn ip6_output_lookup(
             &self,
-            _m: &Mbuf,
-            _seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
+            m: &Mbuf,
+            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
         ) -> Result<Option<crate::net::ipsec_hooks::TdbRef>, crate::net::ipsec_hooks::SpdError>
         {
+            if let Some(k) = self.kernel() {
+                return k.ip6_output_lookup(m, seclevel);
+            }
             Ok(None)
         }
         fn ip6_output_send(
             &self,
-            _tdb: &crate::net::ipsec_hooks::TdbRef,
-            _m: MbufBox,
-            _ro: &mut crate::net::route::Route,
-            _rtableid: u32,
-            _fwd: bool,
+            tdb: &crate::net::ipsec_hooks::TdbRef,
+            m: MbufBox,
+            ro: &mut crate::net::route::Route,
+            rtableid: u32,
+            fwd: bool,
         ) -> Result<(), Errno> {
+            if let Some(k) = self.kernel() {
+                return k.ip6_output_send(tdb, m, ro, rtableid, fwd);
+            }
             panic!("no SPD lookup answers an SA")
         }
         fn tdb_unref(&self, tdb: crate::net::ipsec_hooks::TdbRef) {
+            if let Some(k) = self.kernel() {
+                return k.tdb_unref(tdb);
+            }
             assert!(self.ours(&tdb), "the test's SA");
             self.unrefs.fetch_add(1, Ordering::Relaxed);
         }
-        fn adjust_mtu(&self, _m: &Mbuf, _mtu: u32) {}
+        fn forward_check(&self, m: &Mbuf, hlen: i32, af: i32) -> bool {
+            self.kernel().is_some_and(|k| k.forward_check(m, hlen, af))
+        }
+        fn local_check(&self, m: &Mbuf, hlen: i32, proto: i32, af: i32) -> bool {
+            self.kernel()
+                .is_some_and(|k| k.local_check(m, hlen, proto, af))
+        }
+        fn adjust_mtu(&self, m: &Mbuf, mtu: u32) {
+            if let Some(k) = self.kernel() {
+                k.adjust_mtu(m, mtu);
+            }
+        }
         fn spd_check_in(
             &self,
             m: &Mbuf,
-            _af: i32,
-            _hlen: i32,
-            _seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
+            af: i32,
+            hlen: i32,
+            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
         ) -> Result<(), crate::net::ipsec_hooks::SpdError> {
+            if let Some(k) = self.kernel() {
+                return k.spd_check_in(m, af, hlen, seclevel);
+            }
             // The run's one inbound policy: what SPD_DENY sends is refused.
             match pod::at::<Ip>(m.data(), 0) {
                 Some(ip) if ip.ip_v() == 4 && ip.ip_src.s_addr.to_ne_bytes() == SPD_DENY => {
@@ -2186,10 +2227,13 @@ pub(crate) mod testtcp {
         fn spd_check_in_flow(
             &self,
             m: &Mbuf,
-            _af: i32,
-            _hlen: i32,
-            _seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
+            af: i32,
+            hlen: i32,
+            seclevel: Option<&crate::net::ipsec_hooks::IpsecLevel>,
         ) -> Result<u32, crate::net::ipsec_hooks::SpdError> {
+            if let Some(k) = self.kernel() {
+                return k.spd_check_in_flow(m, af, hlen, seclevel);
+            }
             // SPD_DENY refused, SPD_FLOW's SA giving its flow id, no SA for the others.
             match pod::at::<Ip>(m.data(), 0) {
                 Some(ip) if ip.ip_v() == 4 && ip.ip_src.s_addr.to_ne_bytes() == SPD_DENY => {
@@ -2207,8 +2251,11 @@ pub(crate) mod testtcp {
             skip: i32,
             protoff: i32,
             af: i32,
-            _ns: Option<&mut crate::net::if_var::Netstack>,
+            ns: Option<&mut crate::net::if_var::Netstack>,
         ) -> i32 {
+            if let Some(k) = self.kernel() {
+                return k.udpencap_input(mp, skip, protoff, af, ns);
+            }
             if let Some(m) = mp.take() {
                 let n = (m.m_pkthdr().len.get() as usize).min(26);
                 let mut head = std::vec![0u8; n];
@@ -2219,15 +2266,22 @@ pub(crate) mod testtcp {
             }
             sysdefs::netinet::in_::IPPROTO_DONE
         }
-        fn udpencap_ctlinput(&self, _rdomain: u32, _icmp: &[u8]) {
+        fn udpencap_ctlinput(&self, rdomain: u32, icmp: &[u8]) {
+            if let Some(k) = self.kernel() {
+                k.udpencap_ctlinput(rdomain, icmp);
+                return;
+            }
             self.udpencap_ctl.fetch_add(1, Ordering::Relaxed);
         }
         fn tcp_signature_tdb(
             &self,
-            _rdomain: u32,
+            rdomain: u32,
             src: &[u8; SOCKADDR_UNION_LEN],
             dst: &[u8; SOCKADDR_UNION_LEN],
         ) -> Option<crate::net::ipsec_hooks::TdbRef> {
+            if let Some(k) = self.kernel() {
+                return k.tcp_signature_tdb(rdomain, src, dst);
+            }
             let net = [10, 9, SIG_NET];
             let inet = |u: &[u8; SOCKADDR_UNION_LEN]| {
                 u[0] == 16 && u[1] == AF_INET && u[4..7] == net && u[8..] == [0; 20]
@@ -2246,6 +2300,9 @@ pub(crate) mod testtcp {
             })
         }
         fn tdb_amxkey(&self, tdb: &crate::net::ipsec_hooks::TdbRef, f: &mut dyn FnMut(&[u8])) {
+            if let Some(k) = self.kernel() {
+                return k.tdb_amxkey(tdb, f);
+            }
             assert!(self.ours(tdb), "the test's SA");
             f(SIG_KEY);
         }

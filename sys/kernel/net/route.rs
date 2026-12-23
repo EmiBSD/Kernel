@@ -3074,6 +3074,12 @@ pub(crate) mod tests {
     /// Fresh interfaces, memory and routing tables (table 0 of inet and inet6).
     pub(crate) fn testroutes_setup() -> MutexGuard<'static, ()> {
         let g = crate::net::if_::tests::setup();
+        fresh();
+        g
+    }
+
+    /// The rest of [`testroutes_setup`], after `if_::tests::fresh`.
+    pub(crate) fn fresh() {
         rtable_test_reset();
         rtlabel_test_reset();
         route_init();
@@ -3088,7 +3094,6 @@ pub(crate) mod tests {
         let _ = crate::netinet6::ip6_input::IPV6_INPUT
             .set(crate::netinet6::ip6_input::ipv6_input::<crate::fs::testfs::TestGlue>);
         crate::net::rtsock::tap::start();
-        g
     }
 
     /// Every release queued so far run.

@@ -4818,12 +4818,14 @@ mod tests {
     /// N8.6d's differential test: this socket (LZ's port, the running one until N8.7) and the
     /// kernel's (`kernel::net::pfkeyv2`) given the same messages, four sockets a side: the same
     /// answer of `write(2)` and the same bytes on every socket. A difference is the C's to
-    /// decide. Not compared, until its slice is in: a new SA of type AH (N8.6c1c, whose transform
-    /// the kernel's `tdb_init` does not have). Where the C's bug is mended in the kernel the
-    /// difference has its own test ([`two_flows_of_one_address`], [`the_same_dumps`]), which says
-    /// what each side does; rows 625, 627 and 628 are about packets, not messages, and are
-    /// `ip_spd.rs`'s tests'. Deleted with this file at N8.7.
+    /// decide. Where the C's bug is mended in the kernel the difference has its own test
+    /// ([`two_flows_of_one_address`], [`the_same_dumps`]), which says what each side does;
+    /// rows 625, 627 and 628 are about packets, not messages, and are `ip_spd.rs`'s tests'.
+    /// Deleted with this file at N8.7.
     mod pfkey_diff {
+        use core::cell::RefCell;
+        use std::collections::BTreeSet;
+
         use hal::sync::netlock::{NETLOCK, NetHeld};
         use kernel::net::domain::Domain as _;
         use kernel::net::pf::tag as ktag;
@@ -4857,6 +4859,128 @@ mod tests {
         /// What a message comes to: `write(2)`'s answer and what each socket then holds.
         type Outcome = (Result<(), Errno>, [Vec<Vec<u8>>; 4]);
 
+        /// The extensions of the message `m`, each with its type.
+        fn exts(m: &[u8]) -> Vec<(u16, &[u8])> {
+            let mut v = Vec::new();
+            let mut rest = &m[size_of::<SadbMsg>()..];
+            while !rest.is_empty() {
+                let len = 8 * usize::from(u16::from_ne_bytes([rest[0], rest[1]]));
+                let (e, after) = rest.split_at(len);
+                v.push((u16::from_ne_bytes([e[2], e[3]]), e));
+                rest = after;
+            }
+            v
+        }
+
+        /// The message in `m` that a promiscuous socket got wrapped, or `m` itself.
+        fn unwrapped(m: &mut [u8]) -> &mut [u8] {
+            let start = if m[1] == SADB_X_PROMISC && m.len() > size_of::<SadbMsg>() {
+                size_of::<SadbMsg>()
+            } else {
+                0
+            };
+            &mut m[start..]
+        }
+
+        /// What the kernel makes of `m`, written on socket `i`, for this side's outcome `b`: the
+        /// same but for the rows of [`ANSWERED`], each added to `met`. `k` is the kernel's
+        /// outcome, held here to what those rows say of it; what is returned must equal it.
+        fn as_answered(
+            i: usize,
+            m: &[u8],
+            b: Outcome,
+            k: &Outcome,
+            met: &RefCell<BTreeSet<u16>>,
+        ) -> Outcome {
+            let met = |row: u16| {
+                met.borrow_mut().insert(row);
+            };
+            let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
+                return b;
+            };
+            let (r, mut socks) = b;
+            let ty = h.msg().sadb_msg_type;
+            match (ty, r) {
+                // The state of a reserved SA (782).
+                (SADB_GETSPI, Ok(())) => {
+                    const STATE: usize = size_of::<SadbMsg>() + offset_of!(SadbSa, sadb_sa_state);
+                    for a in socks.iter_mut().flatten().map(|a| unwrapped(a)) {
+                        if exts(a).first().is_some_and(|(t, _)| *t == SADB_EXT_SA) {
+                            assert_eq!(a[STATE], SADB_SASTATE_MATURE);
+                            a[STATE] = SADB_SASTATE_LARVAL;
+                            met(782);
+                        }
+                    }
+                }
+                // Carried out here too, and its answer held back (780, 781).
+                (SADB_ADD | SADB_UPDATE | SADB_GET, Err(Errno::EPERM)) => {
+                    met(if ty == SADB_GET { 780 } else { 781 });
+                    assert_eq!(k.0, Ok(()));
+                    let mut answer = None;
+                    for (j, (b, k)) in socks.iter().zip(&k.1).enumerate() {
+                        // What was sent before the answer, the request to the promiscuous ones,
+                        // then the answer to every socket of the domain.
+                        let own = TABLES[j] == TABLES[i];
+                        assert_eq!(k.len(), b.len() + usize::from(own), "socket {j}");
+                        assert_eq!(k[..b.len()], b[..]);
+                        if own {
+                            let a = k.last().expect("the answer");
+                            assert_eq!(answer.get_or_insert(a), &a);
+                        }
+                    }
+                    let a = answer.expect("the answer");
+                    assert_eq!(a[2], 0);
+                    let told = exts(a);
+                    let has = |t: u16| told.iter().any(|(u, _)| *u == t);
+                    if ty == SADB_GET {
+                        // The rest of it is what the dumps tell on both sides.
+                        assert!(has(SADB_X_EXT_SA2) && has(SADB_X_EXT_DST2));
+                        assert!(has(SADB_X_EXT_SATYPE2));
+                    } else {
+                        // The request without its keys, a new SA's flow masked.
+                        let mut sent = exts(m);
+                        sent.sort_by_key(|(t, _)| *t);
+                        sent.retain(|(t, _)| {
+                            ![SADB_EXT_KEY_AUTH, SADB_EXT_KEY_ENCRYPT].contains(t)
+                        });
+                        assert_eq!(told.len(), sent.len());
+                        for ((t, a), (u, e)) in told.iter().zip(&sent) {
+                            assert_eq!(t, u);
+                            let flow = [SADB_X_EXT_SRC_FLOW, SADB_X_EXT_DST_FLOW].contains(t);
+                            assert!(flow || a == e, "extension {t}");
+                        }
+                    }
+                    return k.clone();
+                }
+                // The end of a dump (783): on both sides one message, the last, is numbered 0
+                // there, and it comes alone when no SA was told.
+                (SADB_DUMP, Ok(())) => {
+                    let told = &k.1[i];
+                    let end = told.last().expect("the end");
+                    assert_eq!((ends(told), &end[8..12]), (1, &[0; 4][..]));
+                    if ends(&socks[i]) == 0 {
+                        met(783);
+                    }
+                    if end.len() == size_of::<SadbMsg>() {
+                        // Before it, a promiscuous reader's copy of its own request alone.
+                        assert_eq!(told[..told.len() - 1], socks[i][..]);
+                        assert!(socks[i].len() <= 1);
+                        for (j, (b, k)) in socks.iter_mut().zip(&k.1).enumerate() {
+                            if k.len() == b.len() {
+                                assert_ne!(j, i);
+                                continue;
+                            }
+                            let mut last = k.last().expect("the end").clone();
+                            assert_eq!(*unwrapped(&mut last), end[..], "socket {j}");
+                            b.push(k.last().expect("the end").clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            (r, socks)
+        }
+
         /// The two sides, their sockets opened by the same process, and the SAs the kernel's
         /// pool lent before.
         struct Pair {
@@ -4865,7 +4989,16 @@ mod tests {
             nout: u64,
             /// The policies and the acquires the kernel's pools lent before.
             flows: (u64, u64),
+            /// The rows of [`ANSWERED`] that its messages met.
+            met: RefCell<BTreeSet<u16>>,
         }
+
+        /// The rows that [`mended`] tells.
+        const MENDED: [u16; 3] = [911, 912, 913];
+
+        /// The rows that [`as_answered`] tells: decision 68 mends them in the kernel and not
+        /// here.
+        const ANSWERED: [u16; 4] = [780, 781, 782, 783];
 
         /// The policies and the acquires the kernel's pools lend.
         fn flows_out() -> (u64, u64) {
@@ -4891,6 +5024,7 @@ mod tests {
                 let p = Pair {
                     nout: TDB_POOL.nout(),
                     flows: flows_out(),
+                    met: RefCell::default(),
                     bsd: TABLES.map(|t| {
                         in_table(t, || {
                             socreate(i32::from(PF_KEY), SOCK_RAW, i32::from(PF_KEY_V2))
@@ -4915,19 +5049,32 @@ mod tests {
                     send(&self.kernel[i], m),
                     self.kernel.each_ref().map(|so| drain(so)),
                 );
-                // A dump of every type ends with the message numbered 0 on both sides. That of
-                // one type ends so only when the walk does, which is each side's own order
-                // (OPENBSD_BUGS row 783).
-                if m.len() >= 16 && m[1] == SADB_DUMP && m[3] == SADB_SATYPE_UNSPEC {
-                    assert_eq!(b.1.each_ref().map(ends), k.1.each_ref().map(ends));
-                }
                 let said = b.clone();
+                let b = as_answered(i, m, b, &k, &self.met);
                 assert_eq!(
                     (b.0, b.1.map(settled)),
                     (k.0, k.1.map(settled)),
                     "{what}: {m:02x?} from socket {i}"
                 );
                 said
+            }
+
+            /// `m` written on the first socket of each side, whose answers may differ: what each
+            /// `write(2)` or its answer's `sadb_msg_errno` says, this side's first.
+            #[track_caller]
+            fn apart(&self, m: &[u8]) -> [Result<i32, Errno>; 2] {
+                let b = (send(self.bsd[0], m), drain(self.bsd[0]));
+                let k = (send(&self.kernel[0], m), drain(&self.kernel[0]));
+                for so in &self.bsd[1..] {
+                    drain(so);
+                }
+                for so in &self.kernel[1..] {
+                    drain(so);
+                }
+                [b, k].map(|(r, v)| {
+                    assert_eq!(v.len(), usize::from(r.is_ok()));
+                    r.map(|()| i32::from(v[0][2]))
+                })
             }
 
             /// The policies of both sides deleted, and their SAs, larval ones too, which no flush
@@ -5089,9 +5236,9 @@ mod tests {
         }
 
         /// Whether an update would give an SA the destination of another one of its number and
-        /// protocol, which the C does not look at (OPENBSD_BUGS row 785). Which of the two a
-        /// later request finds is then their order in a chain, which each side's rehash turns
-        /// round when its own random key has it run.
+        /// protocol, which the C does not look at and the kernel refuses (OPENBSD_BUGS row 785,
+        /// [`an_update_onto_another_sa`]). Which of the two a later request finds here is then
+        /// their order in a chain, which a rehash turns round when its random key has it run.
         fn makes_a_twin(h: &parser::Headers<'_>) -> bool {
             let (Some(sa), Some(to)) =
                 (h.sa(parser::SaSlot::Sa), h.address(parser::AddrSlot::Proxy))
@@ -5118,14 +5265,53 @@ mod tests {
             there
         }
 
-        /// Whether the two copies should answer `m` alike: not when the kernel has no transform
-        /// for the SA yet (AH's), when the SPI is drawn at random, when two SAs would have one
-        /// name ([`makes_a_twin`]), or when the C's bug is mended here
-        /// (OPENBSD_BUGS rows 583, a lifetime that stops the kernel, 631, a tag's name without
-        /// its end, and 784, an SA given an interface while it is on the tables, which damages
-        /// this side's; the flows that row 791 is about have a test of their own,
-        /// [`two_flows_of_one_address`], and no generated message makes one).
-        fn comparable(m: &[u8]) -> bool {
+        /// The row of OPENBSD_BUGS that `h`, written on socket `i`, meets among the ones of the
+        /// flows that decision 69 mends in the kernel and not here; the flows are the same on
+        /// both sides before it. A static request that changes a flow leaves it static there
+        /// (911); a wrong one leaves it as it was (912); one of no address family is refused
+        /// (913).
+        fn mended(i: usize, h: &parser::Headers<'_>) -> Option<u16> {
+            let ftype = h.protocol(parser::ProtocolSlot::FlowType)?;
+            if !(1..=2).contains(&ftype.sadb_protocol_direction) {
+                return None;
+            }
+            let flow = native_convert::import_flow(h).ok()??;
+            if flow.flow.sen_type() == 0 {
+                return Some(913);
+            }
+            if h.msg().sadb_msg_type != SADB_X_ADDFLOW {
+                return None;
+            }
+            let rdomain = h
+                .rdomain()
+                .map_or(TABLES[i], |r| r.sadb_x_rdomain_dom1.into());
+            let shared = NETLOCK.read();
+            let held = NetHeld::of(&shared).expect("the net lock");
+            let net = held.reader();
+            let ipo = kspd::spd_table_get(&net, rdomain)?
+                .lookup(flow.flow.as_bytes(), Some(flow.flowmask.as_bytes()))?;
+            let is_static = ftype.sadb_protocol_flags & SADB_X_POLICYFLAGS_POLICY != 0;
+            if ipo.n.get(&net).ipo_flags & IPSP_POLICY_STATIC != 0 && !is_static {
+                return None;
+            }
+            let ids = [parser::IdentSlot::Src, parser::IdentSlot::Dst].map(|s| h.ident(s));
+            let nobody = ids.iter().all(Option::is_some)
+                && ids.iter().flatten().any(|id| id.ident_type() == 0);
+            if !(1..=6).contains(&ftype.sadb_protocol_proto) || nobody {
+                return Some(912);
+            }
+            is_static.then_some(911)
+        }
+
+        /// Whether the two copies should answer `m`, written on socket `i`, alike: not when the
+        /// SPI is drawn at random, when two SAs would have one name ([`makes_a_twin`]), or when
+        /// the C's bug is mended here (OPENBSD_BUGS rows 583, a lifetime that stops the
+        /// kernel, 631, a tag's name without its end, and 784, an SA given an interface while it
+        /// is on the tables, which damages this side's; the flows that row 791 is about have a
+        /// test of their own, [`two_flows_of_one_address`], and no generated message makes one;
+        /// those of [`mended`] have theirs too, and
+        /// [`the_same_answers_to_generated_messages`] counts the ones it leaves out).
+        fn comparable(i: usize, m: &[u8]) -> bool {
             let Ok(h) = parser::pfkeyv2_parsemessage(m, PID) else {
                 return true;
             };
@@ -5135,19 +5321,18 @@ mod tests {
             {
                 return true;
             }
-            let satype = h.msg().sadb_msg_satype;
             match h.msg().sadb_msg_type {
                 SADB_REGISTER | SADB_ACQUIRE | SADB_EXPIRE | SADB_X_PROMISC | SADB_X_SPDDUMP
                 | SADB_DELETE | SADB_GET | SADB_DUMP | SADB_X_GRPSPIS | SADB_FLUSH
-                | SADB_X_ADDFLOW | SADB_X_DELFLOW | SADB_X_ASKPOLICY => true,
+                | SADB_X_ASKPOLICY => true,
+                SADB_X_ADDFLOW | SADB_X_DELFLOW => mended(i, &h).is_none(),
                 SADB_GETSPI => h.spirange().is_some_and(|s| {
                     let (min, max) = (s.sadb_spirange_min, s.sadb_spirange_max);
                     min > max || min.max(256) >= max
                 }),
                 SADB_ADD | SADB_UPDATE => {
                     let bounds = [parser::LifetimeSlot::Hard, parser::LifetimeSlot::Soft];
-                    satype != SADB_SATYPE_AH
-                        && (h.msg().sadb_msg_type == SADB_ADD || h.iface().is_none())
+                    (h.msg().sadb_msg_type == SADB_ADD || h.iface().is_none())
                         && !makes_a_twin(&h)
                         && h.tag().is_none_or(|name| name.contains(&0))
                         && bounds.iter().all(|&l| {
@@ -5218,7 +5403,8 @@ mod tests {
                 SADB_X_GRPSPIS,
             ];
             const ESP: u8 = SADB_SATYPE_ESP;
-            const SATYPES: [u8; 8] = [TCP, TCP, TCP, ESP, ESP, IPIP, IPIP, 3];
+            const AH: u8 = SADB_SATYPE_AH;
+            const SATYPES: [u8; 8] = [TCP, TCP, AH, ESP, ESP, IPIP, IPIP, 3];
             // `SADB_*AALG_*` and the bits of its key, `SADB_*EALG_*` and those of its own.
             const ALGS: [(u8, u16, u8, u16); 8] = [
                 (3, 160, 12, 128),
@@ -5230,7 +5416,7 @@ mod tests {
                 (0, 0, 20, 288),
                 (0, 0, 22, 288),
             ];
-            const ANY: [u8; 4] = [SADB_SATYPE_AH, SADB_SATYPE_AH, SADB_X_SATYPE_IPCOMP, 0];
+            const ANY: [u8; 4] = [AH, AH, SADB_X_SATYPE_IPCOMP, 0];
             let ty = REQUESTS[r.below(16) as usize];
             let satype = if r.one_in(16) {
                 ANY[r.below(4) as usize]
@@ -5240,8 +5426,16 @@ mod tests {
             let seq = r.next_u64() as u32;
             let has = |of: &[u64], t: u16| of[usize::from(ty)] >> t & 1 != 0;
             let (flow, flow6) = (r.one_in(4), r.one_in(4));
-            // Most of the new ESP SAs have algorithms with their own keys; the others are refused.
-            let algs = (satype == ESP && !r.one_in(8)).then(|| ALGS[r.below(8) as usize]);
+            // Most of the new ESP and AH SAs have algorithms with their own keys (AH's encrypts
+            // nothing); the others are refused.
+            let algs = ([ESP, AH].contains(&satype) && !r.one_in(8)).then(|| {
+                let (auth, bits, encrypt, key) = ALGS[r.below(8) as usize];
+                if satype == ESP {
+                    (auth, bits, encrypt, key)
+                } else {
+                    (auth, bits, 0, 0)
+                }
+            });
             let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
             for t in 1..=SADB_EXT_MAX as u16 {
                 let odds = match t {
@@ -5260,7 +5454,7 @@ mod tests {
                         u64::from(wanted)
                     }
                     SADB_EXT_KEY_AUTH if ty == SADB_ADD => 1,
-                    // What refuses the request, or its answer (OPENBSD_BUGS row 781).
+                    // What refuses the request, or here its answer (OPENBSD_BUGS row 781).
                     SADB_X_EXT_LIFETIME_LASTUSE
                     | SADB_X_EXT_REPLAY
                     | SADB_X_EXT_COUNTER
@@ -5378,6 +5572,8 @@ mod tests {
             v6: bool,
             net: u8,
             len: usize,
+            /// Its addresses are of family 0.
+            none: bool,
         }
 
         impl AFlow {
@@ -5392,11 +5588,15 @@ mod tests {
                     v6: false,
                     net: 0,
                     len,
+                    none: false,
                 }
             }
 
             /// The extension's socket address for the network `side`, 0 for its mask.
             fn sockaddr(&self, side: u8) -> Vec<u8> {
+                if self.none {
+                    return vec![0; 16];
+                }
                 let mut a = [0; 16];
                 if side == 0 {
                     a[..self.len].fill(0xff);
@@ -5473,6 +5673,7 @@ mod tests {
                 v6,
                 net,
                 len: usize::from(net) + if v6 { 6 } else { 2 },
+                none: satype == TCP && r.one_in(4),
             };
             let mut b = Builder::new(ty, satype, PID).msg(|m| m.sadb_msg_seq = seq);
             for t in [SADB_EXT_ADDRESS_SRC, SADB_EXT_ADDRESS_DST] {
@@ -5692,13 +5893,13 @@ mod tests {
                 let b = key(of(&mut r, SADB_ADD, satype, 0x1001));
                 assert_eq!(ask(b, "a new SA"), done);
             }
-            // Installed, though the write says it is not allowed (OPENBSD_BUGS row 781).
+            // Installed, though this side's write says it is not allowed (OPENBSD_BUGS row 781).
             let b = key(of(&mut r, SADB_ADD, TCP, 0x1002));
             let b = b.ext(SADB_X_EXT_REPLAY, &SadbXReplay::default(), &[]);
             assert_eq!(ask(b, "an SA with a counter"), Err(Errno::EPERM));
             assert_eq!(ask(of(&mut r, SADB_GET, TCP, 0x1002), "a get"), done);
 
-            // Bundled, once more, in a circle; a bundled SA is not read (row 780).
+            // Bundled, once more, in a circle; a bundled SA is not read here (row 780).
             let mut bundle = |n: u32, m: u32| {
                 let b = sa(of(&mut r, SADB_X_GRPSPIS, IPIP, n), SADB_X_EXT_SA2, m);
                 let b = addr(&mut r, b, SADB_X_EXT_DST2, B);
@@ -5730,23 +5931,59 @@ mod tests {
             // Another domain's requests do not find them.
             let o = p.send(3, &of(&mut r, SADB_GET, TCP, 0x1000).build(), "a get");
             assert_eq!((o.0, o.1[3][0][2]), (Ok(()), Errno::ESRCH as u8));
+            assert!(p.met.borrow().iter().eq(&ANSWERED), "{:?}", p.met);
             p.close();
             teardown();
         }
 
-        /// What a socket's answer to `m` says: `sadb_msg_errno` of the first message, which
-        /// `write(2)` accepted.
-        #[track_caller]
-        fn told(o: &(Result<(), Errno>, Vec<Vec<u8>>)) -> i32 {
-            assert_eq!(o.0, Ok(()));
-            i32::from(o.1[0][2])
+        /// An SA moved to where another one has its number and its protocol: two of one name
+        /// here, a refusal in the kernel (OPENBSD_BUGS row 785).
+        #[test]
+        fn an_update_onto_another_sa() {
+            let _g = both();
+            let p = Pair::open();
+            let sa = |ty: u8, spi: u32, dst: u8, proxy: Option<u8>| {
+                let sa = SadbSa {
+                    sadb_sa_spi: htonl(spi),
+                    sadb_sa_state: SADB_SASTATE_MATURE,
+                    ..SadbSa::default()
+                };
+                let to = |a: u8| testmsg::pod_bytes(&sin([10, 0, 0, a]));
+                let mut b = Builder::new(ty, IPIP, PID).ext(SADB_EXT_SA, &sa, &[]);
+                if ty == SADB_UPDATE {
+                    b = b.ext(SADB_EXT_ADDRESS_SRC, &SadbAddress::default(), &to(9));
+                }
+                b = b.ext(SADB_EXT_ADDRESS_DST, &SadbAddress::default(), &to(dst));
+                if let Some(a) = proxy {
+                    b = b.ext(SADB_EXT_ADDRESS_PROXY, &SadbAddress::default(), &to(a));
+                }
+                b.build()
+            };
+            for (spi, dst) in [(0x1000, 1), (0x1000, 2), (0x1001, 3)] {
+                let o = p.send(0, &sa(SADB_ADD, spi, dst, None), "a new SA");
+                assert_eq!((o.0, o.1[0][0][2]), (Ok(()), 0));
+            }
+            let there = Errno::EEXIST as i32;
+            let moved = p.apart(&sa(SADB_UPDATE, 0x1000, 1, Some(2)));
+            assert_eq!(moved, [Ok(0), Ok(there)]);
+            // The kernel's is where it was; this side's first one is not.
+            let gone = Errno::ESRCH as i32;
+            let read = p.apart(&sa(SADB_GET, 0x1000, 1, None));
+            assert_eq!(read, [Ok(gone), Ok(0)]);
+            // Another number, or the SA's own destination, on both.
+            let o = p.send(0, &sa(SADB_UPDATE, 0x1001, 3, Some(1)), "a free name");
+            assert_eq!((o.0, o.1[0][0][2]), (Ok(()), 0));
+            let o = p.send(0, &sa(SADB_UPDATE, 0x1001, 1, Some(1)), "its own name");
+            assert_eq!((o.0, o.1[0][0][2]), (Ok(()), 0));
+            p.close();
+            teardown();
         }
 
         /// The dump of the flows of domain 0 on each side, whole: this side's and the kernel's.
         fn spd_dumps() -> [Vec<u8>; 2] {
-            let (_, len) = dump(0, &[NET_KEY_SPD_DUMP], None);
-            assert_eq!(dump(1, &[NET_KEY_SPD_DUMP], None), (Ok(()), len));
             [0, 1].map(|side| {
+                let (r, len) = dump(side, &[NET_KEY_SPD_DUMP], None);
+                assert_eq!(r, Ok(()));
                 assert_eq!(dump(side, &[NET_KEY_SPD_DUMP], Some(len)), (Ok(()), len));
                 testutil::user_bytes(UDUMP, len).expect("the dump")
             })
@@ -5792,16 +6029,8 @@ mod tests {
                     let to =
                         |ty: u8, f: AFlow| f.on(Builder::new(ty, SADB_SATYPE_ESP, PID)).build();
                     let ask = |ty: u8, f: AFlow| {
-                        let m = to(ty, f);
-                        let b = (send(p.bsd[0], &m), drain(p.bsd[0]));
-                        let k = (send(&p.kernel[0], &m), drain(&p.kernel[0]));
-                        for so in &p.bsd[1..] {
-                            drain(so);
-                        }
-                        for so in &p.kernel[1..] {
-                            drain(so);
-                        }
-                        (told(&b), told(&k))
+                        let [b, k] = p.apart(&to(ty, f)).map(|r| r.expect("an answer"));
+                        (b, k)
                     };
                     const GONE: i32 = Errno::ESRCH as i32;
                     // The dumped flows' types by the length of their masks.
@@ -5835,6 +6064,97 @@ mod tests {
                     p.close();
                 }
             }
+            teardown();
+        }
+
+        /// The request of type `ty` about `f`, for SAs of ESP.
+        fn about(ty: u8, f: AFlow) -> Vec<u8> {
+            f.on(Builder::new(ty, SADB_SATYPE_ESP, PID)).build()
+        }
+
+        /// A flow changed by a static request, whether it was static or not: this side then lets
+        /// any request delete it, the kernel only a static one (OPENBSD_BUGS row 911).
+        #[test]
+        fn a_flow_changed_by_a_static_request() {
+            let _g = both();
+            let p = Pair::open();
+            let gone = Errno::ESRCH as i32;
+            let of = |ftype: u8, flags: u8| AFlow {
+                ftype,
+                flags,
+                ..AFlow::of(2)
+            };
+            for first in [SADB_X_POLICYFLAGS_POLICY, 0] {
+                let changed = about(SADB_X_ADDFLOW, of(3, SADB_X_POLICYFLAGS_POLICY));
+                assert_eq!(p.apart(&about(SADB_X_ADDFLOW, of(1, first))), [Ok(0); 2]);
+                assert_eq!(p.apart(&changed), [Ok(0); 2]);
+                let [ours, native] = spd_dumps();
+                assert_eq!((native[16 + 4], &ours), (3, &native));
+
+                assert_eq!(p.apart(&about(SADB_X_DELFLOW, of(3, 0))), [Ok(0); 2]);
+                assert_eq!(spd_dumps(), [vec![], native]);
+                let end = about(SADB_X_DELFLOW, of(3, SADB_X_POLICYFLAGS_POLICY));
+                assert_eq!(p.apart(&end), [Ok(gone), Ok(0)]);
+                assert_eq!(spd_dumps(), [vec![], vec![]]);
+            }
+            p.close();
+            teardown();
+        }
+
+        /// A wrong request about a flow there is: refused alike on both sides, and on this one
+        /// the flow is gone (OPENBSD_BUGS row 912).
+        #[test]
+        fn a_wrong_request_about_a_flow() {
+            let _g = both();
+            let p = Pair::open();
+            let flow = AFlow::of(2);
+            let mut nobody = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, PID);
+            for t in [SADB_EXT_IDENTITY_SRC, SADB_EXT_IDENTITY_DST] {
+                nobody = nobody.ext(t, &SadbIdent::default(), &[]);
+            }
+            let no_type = about(SADB_X_ADDFLOW, AFlow { ftype: 7, ..flow });
+            for (m, e) in [
+                (no_type, Errno::EINVAL),
+                (flow.on(nobody).build(), Errno::ENOBUFS),
+            ] {
+                assert_eq!(p.apart(&about(SADB_X_ADDFLOW, flow)), [Ok(0); 2]);
+                let [ours, native] = spd_dumps();
+                assert_eq!(ours, native);
+                assert_eq!(p.apart(&m), [Err(e); 2]);
+                assert_eq!(spd_dumps(), [vec![], native]);
+                let end = p.apart(&about(SADB_X_DELFLOW, flow));
+                assert_eq!(end, [Ok(Errno::ESRCH as i32), Ok(0)]);
+            }
+            p.close();
+            teardown();
+        }
+
+        /// A flow for TCP signatures whose addresses are of no family: this side has one of every
+        /// packet, which no dump of the flows can tell, and the kernel refuses it
+        /// (OPENBSD_BUGS row 913).
+        #[test]
+        fn a_flow_of_no_family() {
+            let _g = both();
+            let p = Pair::open();
+            let none = AFlow {
+                none: true,
+                ..AFlow::of(2)
+            };
+            let ask = |ty: u8| p.apart(&none.on(Builder::new(ty, TCP, PID)).build());
+            let size = |side: usize| dump(side, &[NET_KEY_SPD_DUMP], None);
+            assert_eq!(ask(SADB_X_ADDFLOW), [Ok(0), Err(Errno::EINVAL)]);
+            assert_eq!(size(0).0, Err(Errno::EINVAL));
+            assert_eq!(size(1), (Ok(()), 0));
+            assert_eq!(ask(SADB_X_DELFLOW), [Ok(0), Err(Errno::EINVAL)]);
+            assert_eq!(size(0), (Ok(()), 0));
+            let gone = Errno::ESRCH as i32;
+            assert_eq!(ask(SADB_X_DELFLOW), [Ok(gone), Err(Errno::EINVAL)]);
+            // For any other type of SA the parser refuses the family, on both sides.
+            assert_eq!(
+                p.apart(&about(SADB_X_ADDFLOW, none)),
+                [Err(Errno::EINVAL); 2]
+            );
+            p.close();
             teardown();
         }
 
@@ -5901,11 +6221,12 @@ mod tests {
                     0 => about_an_sa(&mut r),
                     _ => about_a_flow(&mut r),
                 };
-                if m[1] == SADB_FLUSH || !comparable(&m) {
+                let i = r.below(4) as usize;
+                if m[1] == SADB_FLUSH || !comparable(i, &m) {
                     continue;
                 }
                 n += 1;
-                let _ = p.send(r.below(4) as usize, &m, "a generated message");
+                let _ = p.send(i, &m, "a generated message");
             }
             for name in [
                 &[][..],
@@ -5947,6 +6268,52 @@ mod tests {
                 });
                 assert_eq!(got[0], got[1], "{name:?}");
             }
+            p.close();
+            teardown();
+        }
+
+        /// The flows as somebody who is not root dumps them: the same but where a flow has
+        /// identities, whose room this side counts and leaves in zeros (OPENBSD_BUGS row 910).
+        #[test]
+        fn the_dump_of_the_flows_for_anybody() {
+            let _g = both();
+            let p = Pair::open();
+            for (net, ids) in [(0, false), (1, true)] {
+                let mut b = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, PID);
+                if ids {
+                    for t in [SADB_EXT_IDENTITY_SRC, SADB_EXT_IDENTITY_DST] {
+                        let id = SadbIdent {
+                            sadb_ident_type: SADB_IDENTTYPE_FQDN,
+                            ..SadbIdent::default()
+                        };
+                        b = b.ext(t, &id, b"a.host\0\0");
+                    }
+                }
+                let f = AFlow {
+                    net,
+                    ..AFlow::of(3)
+                };
+                assert_eq!(p.send(0, &f.on(b).build(), "a flow").0, Ok(()));
+            }
+            let [ours, native] = spd_dumps();
+            assert_eq!(ours, native);
+
+            let mut user = kernel::proc::cred::Ucred::new();
+            user.cr_uid.set(1000);
+            let me = curproc().expect("the fixture's thread");
+            let root = me.set_cred(kernel::proc::cred::CredRef::new(user));
+            let [mut ours, native] = spd_dumps();
+            drop(me.set_cred(root.expect("root's credentials")));
+
+            // The second flow's message, the last: two identities of 16 bytes and 8.
+            const IDS: usize = 2 * (16 + 8);
+            assert_eq!(ours.len(), native.len() + IDS);
+            let zeros = ours.split_off(native.len());
+            assert_eq!(zeros, [0; IDS]);
+            let at = native.len() / 2 + 4;
+            let len = u16::from_ne_bytes([ours[at], ours[at + 1]]) - (IDS / 8) as u16;
+            ours[at..at + 2].copy_from_slice(&len.to_ne_bytes());
+            assert_eq!(ours, native);
             p.close();
             teardown();
         }
@@ -6065,18 +6432,24 @@ mod tests {
                 let mut r = Rng(seed);
                 let (mut answered, mut refused, mut n) = (0, 0, 0);
                 let mut done = [0; SADB_MAX as usize + 1];
-                while n < 6_000 {
+                let mut new_ah = 0;
+                let mut left = std::collections::BTreeMap::new();
+                while n < 9_000 {
                     let m = match r.below(10) {
                         0 => handled(&mut r),
                         1 | 2 => testmsg::message(&mut r, PID),
                         3 | 4 => about_a_flow(&mut r),
                         _ => about_an_sa(&mut r),
                     };
-                    if !comparable(&m) {
+                    let i = r.below(4) as usize;
+                    if !comparable(i, &m) {
+                        let h = parser::pfkeyv2_parsemessage(&m, PID).expect("a request");
+                        if let Some(row) = mended(i, &h) {
+                            *left.entry(row).or_insert(0) += 1;
+                        }
                         continue;
                     }
                     n += 1;
-                    let i = r.below(4) as usize;
                     let o = p.send(i, &m, "a generated message");
                     match o.0 {
                         Ok(()) => answered += 1,
@@ -6084,6 +6457,7 @@ mod tests {
                     }
                     if o.0.is_ok() && !o.1[i].iter().any(|a| a[1] == m[1] && a[2] != 0) {
                         done[usize::from(m[1])] += 1;
+                        new_ah += u32::from(m[1] == SADB_ADD && m[3] == SADB_SATYPE_AH);
                     }
                 }
                 assert!(
@@ -6106,6 +6480,11 @@ mod tests {
                 ] {
                     assert!(done[usize::from(ty)] >= 40, "type {ty}: {done:?}");
                 }
+                assert!(new_ah >= 10, "{new_ah} new SAs of AH");
+                // Each mended bug of the flows was met, and only those were left out for one; so
+                // was each of the answers'.
+                assert!(left.keys().eq(&MENDED), "{left:?}");
+                assert!(p.met.borrow().iter().eq(&ANSWERED), "{:?}", p.met);
                 p.close();
             }
             teardown();

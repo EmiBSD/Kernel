@@ -136,6 +136,10 @@ Four tiers. Every change lands with the tier it belongs to.
    (`timeout::tests::LOCK`) before that setup, since every acquire arms a timeout and other
    tests assert that the wheel is empty; and (N8.6c2b) by `bsd`'s `ipsec_diff` of
    `ipsec_input.rs`, whose policies ask for no SA, before and after its own;
+   (N8.6d) a test of IPsec's whole path (PF_KEY's SA and flow, the packet, the answer) takes
+   its memory and its locks once (pfkeyv2_spd's `Proc`) and then calls the `fresh()` of the
+   fixtures it needs (`kernel::net::if_::tests`, `kernel::net::route::tests`,
+   `kernel::netinet::ip_input::tests`), in that order: their `setup()` without the memory and the locks;
    (N8.5c) the kernel's `pf_osfp_test_reset` (`kernel::net::pf::pf_osfp`: the fingerprints'
    list emptied, its records forgotten, their `pfosfp` and `pfosfpen` items never given back),
    called by the fingerprint tests' `setup` under the pf tests' lock (and by `bsd`'s

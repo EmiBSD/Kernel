@@ -1644,6 +1644,33 @@ mod tests {
         assert_eq!(f.dst.sin_addr().s_addr, 0xc0a8_0000u32.to_be());
     }
 
+    /// The protocol 0 of an extension is any, as without the extension.
+    #[test]
+    fn import_flow_of_any_protocol() {
+        let (net, mask) = (sin4(0x0a01_0200, 0), sin4(0xffff_ff00, 0));
+        let mut mask6 = [0xff; 16];
+        mask6[8..].fill(0);
+        let (net6, mask6) = (sin6([0x20; 16], 0), sin6(mask6, 0));
+        for proto in [None, Some(0)] {
+            for (net, mask) in [(&net, &mask), (&net6, &mask6)] {
+                let m = flows(
+                    SADB_X_ADDFLOW,
+                    SADB_SATYPE_ESP,
+                    [net, mask, net, mask],
+                    proto,
+                    Some(IPSP_DIRECTION_OUT),
+                );
+                let h = pfkeyv2_check(&m, PID).unwrap();
+                let f = import_flow(&h).unwrap().unwrap();
+                let protos = [f.flow, f.flowmask].map(|e| match e.sen_type() {
+                    SENT_IP4 => e.sen_proto(),
+                    _ => e.sen_ip6_proto(),
+                });
+                assert_eq!(protos, [0, 0], "{proto:?}");
+            }
+        }
+    }
+
     /// An `AF_INET6` flow without a protocol: the mask's protocol stays 0.
     #[test]
     fn import_flow_inet6() {

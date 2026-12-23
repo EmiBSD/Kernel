@@ -192,7 +192,7 @@ use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
 use crate::net::ipsec_hooks::ipsec;
 use crate::net::mbuf::{
     M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_EXT, M_IPV4_CSUM_IN_BAD, M_IPV4_CSUM_IN_OK, M_MCAST,
-    M_PKTHDR, MT_DATA, MT_SOOPTS, Mbuf, MbufBox, MbufQueue, PACKET_TAG_IP_OFFNXT,
+    M_PKTHDR, MT_DATA, MT_SOOPTS, Mbuf, MbufBox, MbufList, MbufQueue, PACKET_TAG_IP_OFFNXT,
     PACKET_TAG_IPSEC_FLOWINFO, PACKET_TAG_SRCROUTE, PF_TAG_DIVERTED, PF_TAG_GENERATED,
     PF_TAG_TRANSLATE_LOCALHOST, m_adj, m_calchdrlen, m_cat, m_copyback, m_copydata, m_get,
     m_gethdr, m_microtime, m_pullup, m_removehdr, ml_dequeue, ml_empty, mq_delist, mq_enqueue,
@@ -2280,7 +2280,7 @@ pub fn ip_savecontrol<G: ProcGlue>(inp: &Inpcb<G>, ip: &Ip, m: &Mbuf) -> Option<
 
 /// `ip_send_do_dispatch(xmq, flags)`: sends the packets queued on `mq` with `ip_output`.
 fn ip_send_do_dispatch(mq: &MbufQueue, flags: i32) {
-    let mut ml = mq_delist(mq);
+    let ml = mq_delist(mq);
     if ml_empty(&ml) {
         return;
     }
@@ -2289,6 +2289,11 @@ fn ip_send_do_dispatch(mq: &MbufQueue, flags: i32) {
     let Some(net) = NetHeld::of(&shared) else {
         kpanic(format_args!("ip_send: the net lock"));
     };
+    ip_send_ml(ml, flags, &net);
+}
+
+/// The packets of `ml` sent with `ip_output`, each with the identities of the SA it answers.
+fn ip_send_ml(mut ml: MbufList, flags: i32, net: &NetHeld<'_>) {
     while let Some(mut m) = ml_dequeue(&mut ml) {
         let mut ipsecflowinfo = 0u32;
 
@@ -2298,7 +2303,7 @@ fn ip_send_do_dispatch(mq: &MbufQueue, flags: i32) {
             let t = core::ptr::from_ref(mtag);
             m_tag_delete(&mut m, t);
         }
-        let _ = ip_output(m, None, None, flags, None, None, ipsecflowinfo, &net);
+        let _ = ip_output(m, None, None, flags, None, None, ipsecflowinfo, net);
     }
 }
 
@@ -2332,6 +2337,12 @@ pub fn ip_send_raw(m: MbufBox) {
 #[cfg(any(test, feature = "doubles"))]
 pub fn ip_send_test_run() {
     ip_send_do_dispatch(&IPSEND_MQ, 0);
+}
+
+/// [`ip_send_test_run`] for a test that holds the net lock.
+#[cfg(test)]
+pub(crate) fn ip_send_test_run_held(net: &NetHeld<'_>) {
+    ip_send_ml(mq_delist(&IPSEND_MQ), 0, net);
 }
 
 /// The packets `ip_send` queued, taken (the host tests look at what ICMP answered).
@@ -2383,6 +2394,7 @@ pub(crate) mod tests {
     use crate::net::domain::Domain;
     use crate::net::mbuf::{m_devget, m_freem};
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
+    use crate::netinet::in_proto::EncapProtocol;
 
     /// The tests' glue.
     pub(crate) type G = TestGlue;
@@ -2437,8 +2449,18 @@ pub(crate) mod tests {
         PR_ATOMIC | PR_ADDR | PR_MPINPUT,
         false,
     );
-    /// The test `inetsw[]`.
-    pub(crate) static SW: [&dyn Protocol<G>; 5] = [&IP, &UDP, &TCP, &ICMP, &RAW];
+    /// The test `inetsw[]`: with the kernel's ESP and IP in IP, which take a packet from the
+    /// wire to what it carries.
+    pub(crate) static SW: [&dyn Protocol<G>; 8] = [
+        &IP,
+        &UDP,
+        &TCP,
+        &ICMP,
+        &EncapProtocol::<G>::IPV4,
+        &EncapProtocol::<G>::IPV6,
+        &EncapProtocol::<G>::ESP,
+        &RAW,
+    ];
 
     impl Domain<G> for TestInet {
         fn family(&self) -> i32 {
@@ -2499,15 +2521,20 @@ pub(crate) mod tests {
     /// The routing tests' fixture with the test switch: `ip_init` and `icmp_init` over the
     /// tests' glue, the reassembly queue and the send queues forgotten.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {
-        static IDS: Once = Once::new();
         let g = crate::net::route::tests::testroutes_setup();
+        fresh();
+        g
+    }
+
+    /// The rest of [`setup`], after `route::tests::fresh`.
+    pub(crate) fn fresh() {
+        static IDS: Once = Once::new();
         IDS.call_once(crate::netinet::ip_id::ip_randomid_init);
         ipq_test_reset();
         crate::netinet::ip_icmp::icmp_test_reset();
         crate::netinet::in_proto::inetsw_set::<G>(&SW);
         ip_init::<G>();
         crate::netinet::ip_icmp::icmp_init::<G>();
-        g
     }
 
     /// The counter `c`.

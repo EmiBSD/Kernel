@@ -364,6 +364,12 @@ impl RawRwlock {
         LockId(ptr::from_ref(self).addr())
     }
 
+    /// Whether somebody waits for the lock, or was woken and has not run since: whoever lets it
+    /// go then calls `wakeup(9)`, which code that runs with the machine stopped (ddb) may not.
+    pub fn has_waiters(&self) -> bool {
+        self.waiters.load(Ordering::SeqCst) != 0 || self.readers.load(Ordering::SeqCst) != 0
+    }
+
     /// `rw_enter_write(9)`: waits (sleeping, uninterruptibly) until the lock is free and takes
     /// it alone; the witness of it.
     #[cfg_attr(debug_assertions, inline)]
@@ -2383,6 +2389,22 @@ mod tests {
         drop(r);
         writer.join().unwrap();
         assert_eq!(*l.read(), 1);
+    }
+
+    #[test]
+    fn a_waiter_is_told_until_it_has_run() {
+        testutil::install();
+        let l = RawRwlock::new("test");
+        assert!(!l.has_waiters());
+        // Woken and not run yet: the word is free and the count still there.
+        for count in [&l.waiters, &l.readers] {
+            count.store(1, Ordering::SeqCst);
+            assert!(l.has_waiters());
+            count.store(0, Ordering::SeqCst);
+        }
+        drop(l.write());
+        drop(l.read());
+        assert!(!l.has_waiters());
     }
 
     #[test]
