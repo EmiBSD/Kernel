@@ -27,3 +27,26 @@ $ ipsecctl -sa
 ! rm -f dtak dtek dt.ipsec dt.bad
 ! umask 022
 ! cd /
+
+## pfkey2
+# N8.0b2: difftest's `pfkey2` (GET, UPDATE of a larval and a mature SA, DUMP, PROMISC,
+# GRPSPIS, ASKPOLICY, a require flow's ACQUIRE).
+! ifconfig lo9 create
+! ifconfig lo9 inet 10.67.0.1/32
+! ifconfig lo8 create
+! ifconfig lo8 inet 10.68.0.1/32
+$ difftest syscalls pfkey2
+$ ipsecctl -sa
+! ipsecctl -F
+! ifconfig lo9 destroy
+! ifconfig lo8 destroy
+
+## flows
+# N8.0b2: difftest's `pfkeyflows` (ADDFLOW and DELFLOW with two flows of one address, the SPD
+# and SADB sysctl dumps one byte short), in its own step.
+$ difftest syscalls pfkeyflows
+! ipsecctl -F
+
+## sysctls
+# N8.0b2: the IPsec protocols' knobs, read back.
+$ sysctl net.inet.esp net.inet.ah net.inet.ipcomp net.inet.ipip

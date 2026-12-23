@@ -1192,6 +1192,7 @@ pub fn if_attach_common(ifp: &'static Ifnet) {
         ifqs: OnceStatic::new(),
         iqs: OnceStatic::new(),
         if_addrlist: IfaList::new(),
+        if_pf_kif_n: Guarded::new_net(None),
         if_maddrlock: RawRwlock::new("maddr"),
         if_maddrlist: OnceStatic::new(),
         if_slowtimo: crate::time::timeout::Timeout::unset(),

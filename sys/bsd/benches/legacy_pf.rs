@@ -69,7 +69,19 @@
 //!   the last rule matches. The rules differ only in their destination port, so each rule's
 //!   skip step on that field points at the next rule and the walk visits the 32, as on a
 //!   real ruleset whose rules differ there (`pf_calc_skip_steps`). Same mbuf rebuild as
-//!   above. This row runs last: it replaces the ruleset.
+//!   above. It runs after the rows above: it replaces the ruleset.
+//! - `pf.rule.*` (N8.5g1; the kernel's `benches/pf.rs` has the same rows): `pf_test_rule` of a
+//!   TCP SYN from 10.0.0.2 to 10.0.0.1:50 coming in on `lo0`, a member of the group `lo`: the
+//!   same mbuf rebuild, `pf_setup_pdesc`, `PF_LOCK` taken, the rules asked, `PF_LOCK` given back
+//!   and the mbuf freed, all of it in the timed loop, under one shared holding of the net lock.
+//!   - `pf.rule.walk-32`: the 32 rules above, none of which matches, then `pass in proto tcp no
+//!     state`: the walk visits the 33.
+//!   - `pf.rule.walk-32.anchors`: the same 32 in four anchors of eight, called one after the
+//!     other, and the last rule after them.
+//!   - `pf.rule.walk-group`: the one rule `pass in on lo proto tcp no state`.
+//!   - `pf.rule.create-state`: the one rule `pass in proto tcp keep state flags S/SA`: a state
+//!     made for each of 1,000 source ports, beside the 1,000 there are. Their removal, between
+//!     the runs of 1,000, is not timed.
 
 #![forbid(unsafe_code)]
 
@@ -80,6 +92,7 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use bsd::kern::kern_malloc::kmeminit;
+use bsd::kern::kern_rwlock::{rw_enter_write, rw_exit_write};
 use bsd::kern::kern_timeout::{timeout_del, timeout_startup};
 use bsd::kern::proc_glue::{BsdProcGlue, BsdProcessG, BsdThreadG, procinit};
 use bsd::kern::uipc_mbuf::{m_copyback, m_freem, m_gethdr, mbinit};
@@ -88,7 +101,11 @@ use bsd::machine::Machine;
 use bsd::machine::cons::consinit;
 use bsd::machine::pmap::Pmap;
 use bsd::net::if_::{ifinit, softnet_init};
-use bsd::net::pf::{PF_PURGE_STATES_TO, PF_PURGE_TO, PF_STATUS, pf_purge_expired_states, pf_test};
+use bsd::net::pf::{
+    PF_PURGE_STATES_TO, PF_PURGE_TO, PF_STATE_LIST, PF_STATUS, pf_free_state,
+    pf_purge_expired_states, pf_remove_state, pf_setup_pdesc, pf_test, pf_test_rule,
+};
+use bsd::net::pf_if::pfi_kif_get;
 use bsd::net::pf_ioctl::{PF_DEFAULT_RULE, pfattach, pfioctl};
 use bsd::net::pf_ruleset::pf_main_ruleset;
 use bsd::net::pf_table::{
@@ -98,10 +115,10 @@ use bsd::net::pf_table::{
 use bsd::net::pfvar::{
     DIOCADDRULE, DIOCGETRULE, DIOCGETRULES, DIOCSTART, DIOCXBEGIN, DIOCXCOMMIT, DIOCXEND,
     PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL,
-    PF_TRANS_RULESET, PFR_TFLAG_COUNTERS, PfAddr, PfiocRule, PfiocTrans, PfiocTransE, PfrAddr,
-    PfrTable, pf_abi_bytes, pf_abi_read, pf_abi_zeroed,
+    PF_TRANS_RULESET, PFR_TFLAG_COUNTERS, PfAddr, PfRule, PfiKif, PfiocRule, PfiocTrans,
+    PfiocTransE, PfrAddr, PfrTable, pf_abi_bytes, pf_abi_read, pf_abi_zeroed,
 };
-use bsd::net::pfvar_priv::PfPdesc;
+use bsd::net::pfvar_priv::{PfPdesc, PfState, pf_lock, pf_unlock};
 use bsd::net::rtable::rtable_init;
 use bsd::netinet::in_::InAddr;
 use bsd::sys::ioctl::ioctl_ret;
@@ -109,7 +126,9 @@ use bsd::sys::mbuf::{M_DONTWAIT, MT_DATA};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process};
 use bsd::sys::socket::AF_INET;
-use bsd::sys::systm::{PHYSMEM, kernel_lock, kernel_unlock};
+use bsd::sys::systm::{
+    PHYSMEM, kernel_lock, kernel_unlock, net_lock, net_lock_shared, net_unlock, net_unlock_shared,
+};
 use bsd::sys::types::Vaddr;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
@@ -258,23 +277,37 @@ fn rule(dir: u8, dport: u16, keep: bool) -> Box<PfiocRule> {
 
 /// Installs `rules` as the main ruleset, in one transaction, as pfctl(8) does.
 fn load(rules: &mut [Box<PfiocRule>], p: &Proc) {
-    let mut e = Box::new(PfiocTransE {
-        type_: PF_TRANS_RULESET,
-        anchor: [0; bsd::sys::syslimits::PATH_MAX],
-        ticket: 0,
-    });
+    load_sets(&mut [(b"", rules)], p);
+}
+
+/// Installs the rulesets `sets`, each with the path of its anchor, in one transaction.
+fn load_sets(sets: &mut [(&[u8], &mut [Box<PfiocRule>])], p: &Proc) {
+    let mut es: Vec<PfiocTransE> = sets
+        .iter()
+        .map(|(path, _)| {
+            let mut anchor = [0; bsd::sys::syslimits::PATH_MAX];
+            anchor[..path.len()].copy_from_slice(path);
+            PfiocTransE {
+                type_: PF_TRANS_RULESET,
+                anchor,
+                ticket: 0,
+            }
+        })
+        .collect();
     let io = PfiocTrans {
-        size: 1,
+        size: es.len() as i32,
         esize: size_of::<PfiocTransE>() as i32,
-        array: std::ptr::from_mut(&mut *e) as usize,
+        array: es.as_mut_ptr() as usize,
     };
     let mut data = std::vec![0u8; size_of::<PfiocTrans>()];
     ioctl_ret(&mut data, &io);
     ioctl(DIOCXBEGIN, &mut data, p);
-    for r in rules.iter_mut() {
-        r.ticket = e.ticket;
-        let mut d = pf_abi_bytes(&**r).to_vec();
-        ioctl(DIOCADDRULE, &mut d, p);
+    for ((_, rules), e) in sets.iter_mut().zip(&es) {
+        for r in rules.iter_mut() {
+            (r.ticket, r.anchor) = (e.ticket, e.anchor);
+            let mut d = pf_abi_bytes(&**r).to_vec();
+            ioctl(DIOCADDRULE, &mut d, p);
+        }
     }
     let mut data = std::vec![0u8; size_of::<PfiocTrans>()];
     ioctl_ret(&mut data, &io);
@@ -374,6 +407,143 @@ fn test4(dir: u8, ifp: &'static kernel::net::if_var::Ifnet, bytes: &[u8]) -> u8 
     action
 }
 
+/// One op of `pf.rule.*`: the packet `bytes` coming in on `kif`; the rule that decided and the
+/// state made.
+fn judge(
+    kif: Option<&'static PfiKif>,
+    bytes: &[u8],
+) -> (Option<&'static PfRule>, Option<&'static PfState>) {
+    let Some(m) = m_gethdr(M_DONTWAIT, MT_DATA) else {
+        fail("no mbuf");
+    };
+    if m_copyback(m, 0, bytes, M_DONTWAIT).is_err() {
+        fail("m_copyback");
+    }
+    let (mut pd, mut reason) = (PfPdesc::new(), 0);
+    if pf_setup_pdesc(&mut pd, AF_INET, PF_IN, kif, m, &mut reason) != PF_PASS {
+        fail("the packet was not described");
+    }
+    let (mut r, mut st, mut a, mut ruleset) = (None, None, None, None);
+    pf_lock();
+    let action = pf_test_rule(&mut pd, &mut r, &mut st, &mut a, &mut ruleset, &mut reason);
+    pf_unlock();
+    if action != PF_PASS {
+        fail("the packet was not passed");
+    }
+    m_freem(pd.m);
+    (r, st)
+}
+
+/// The states `made` ended and freed, as `DIOCKILLSTATES` does.
+fn end(made: &mut Vec<&'static PfState>) {
+    rw_enter_write(&PF_STATE_LIST.pfs_rwl);
+    pf_lock();
+    for st in made.drain(..) {
+        pf_remove_state(st);
+        pf_free_state(st);
+    }
+    pf_unlock();
+    rw_exit_write(&PF_STATE_LIST.pfs_rwl);
+}
+
+/// The rows of `pf.rule.*` that `wanted` names.
+fn rule_rows(
+    names: &[&str],
+    wanted: &dyn Fn(&str) -> bool,
+    report: &dyn Fn(&str, (f64, f64, f64)),
+    p: &Proc,
+) {
+    net_lock();
+    pf_lock();
+    let kif = pfi_kif_get(b"lo0", None);
+    pf_unlock();
+    net_unlock();
+    let ports =
+        || -> Vec<Box<PfiocRule>> { (1..=RULES).map(|i| rule(PF_IN, 1000 + i, false)).collect() };
+    let any = |keep| rule(PF_IN, 0, keep);
+    let syn = |sport| tcp4(PEER, LOCAL, sport, 50, 7, 0, TH_SYN);
+    let bytes = syn(50_000);
+    // The last rule of the main ruleset decides each op, and makes no state.
+    let walk = |name: &str, last: u32| {
+        net_lock_shared();
+        let r = measure(OPS_TEST, || {
+            let t = Instant::now();
+            for _ in 0..OPS_TEST {
+                let (r, st) = judge(kif, black_box(&bytes));
+                if st.is_some() || r.map(|r| r.nr.get()) != Some(last) {
+                    fail("another rule decided");
+                }
+            }
+            t.elapsed()
+        });
+        net_unlock_shared();
+        report(name, r);
+    };
+
+    if wanted(names[0]) {
+        let mut rules = ports();
+        rules.push(any(false));
+        load(&mut rules, p);
+        walk(names[0], u32::from(RULES));
+    }
+    if wanted(names[1]) {
+        let anchors: [&[u8]; 4] = [b"a0", b"a1", b"a2", b"a3"];
+        let mut main: Vec<Box<PfiocRule>> = anchors
+            .iter()
+            .map(|call| {
+                let mut r = any(false);
+                (r.rule.af, r.rule.proto) = (0, 0);
+                r.anchor_call[..call.len()].copy_from_slice(call);
+                r
+            })
+            .collect();
+        main.push(any(false));
+        let mut rules = ports();
+        let each = rules.len() / anchors.len();
+        let mut sets = std::vec![(&b""[..], &mut main[..])];
+        sets.extend(anchors.into_iter().zip(rules.chunks_mut(each)));
+        load_sets(&mut sets, p);
+        walk(names[1], anchors.len() as u32);
+        let mut none: [Vec<Box<PfiocRule>>; 5] = Default::default();
+        let paths = [&b""[..]].into_iter().chain(anchors);
+        let mut sets: Vec<(&[u8], &mut [Box<PfiocRule>])> = paths
+            .zip(&mut none)
+            .map(|(at, rules)| (at, &mut rules[..]))
+            .collect();
+        load_sets(&mut sets, p);
+    }
+    if wanted(names[2]) {
+        let mut r = any(false);
+        r.rule.ifname[..2].copy_from_slice(b"lo");
+        load(&mut [r], p);
+        walk(names[2], 0);
+    }
+    if wanted(names[3]) {
+        load(&mut [any(true)], p);
+        let syns: Vec<[u8; 40]> = (0..STATES).map(|i| syn(1024 + i)).collect();
+        let mut made: Vec<&'static PfState> = Vec::with_capacity(syns.len());
+        let runs = OPS_TEST / syns.len();
+        let r = measure(runs * syns.len(), || {
+            let mut spent = Duration::ZERO;
+            for _ in 0..runs {
+                net_lock_shared();
+                let t = Instant::now();
+                for bytes in &syns {
+                    made.extend(judge(kif, black_box(bytes)).1);
+                }
+                spent += t.elapsed();
+                net_unlock_shared();
+                if made.len() != syns.len() {
+                    fail("a SYN made no state");
+                }
+                end(&mut made);
+            }
+            spent
+        });
+        report(names[3], r);
+    }
+}
+
 /// The table description `name` in the main ruleset.
 fn table(name: &str) -> PfrTable {
     let mut t = PfrTable::zeroed();
@@ -400,6 +570,10 @@ fn main() {
         "pf.purge.scan-1k",
         "pf.test.rules-32",
         "pf.table.stats",
+        "pf.rule.walk-32",
+        "pf.rule.walk-32.anchors",
+        "pf.rule.walk-group",
+        "pf.rule.create-state",
     ];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
@@ -616,6 +790,10 @@ fn main() {
             fail("pf.test.rules-32: not every op matched the last rule");
         }
         report(names[4], r);
+    }
+
+    if names[6..].iter().any(|n| wanted(n)) {
+        rule_rows(&names[6..], &wanted, &report, p);
     }
 }
 /* </CODE> */

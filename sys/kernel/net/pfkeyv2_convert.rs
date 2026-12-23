@@ -1329,7 +1329,7 @@ mod tests {
         enc_xform_cast5, enc_xform_chacha20_poly1305, enc_xform_null,
     };
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref};
-    use crate::netinet::ip_ipsp::testipsec::{sa, setup, su};
+    use crate::netinet::ip_ipsp::testipsec::{clock, sa, setup, su};
     use crate::netinet::ip_ipsp::{
         SaKey, TDB_POOL, ipsp_ids_match, tdb_alloc, tdb_test_reset, tdbstat_add,
     };
@@ -2650,8 +2650,9 @@ mod tests {
             tail.resize(padup(tail.len()), 0);
             c_ext(SADB_X_EXT_TAG, &[&taglen.to_ne_bytes(), &tail])
         };
-        let _t = setup();
+        clock();
         let _tags = pf_tag_test_setup();
+        let _t = setup();
         with_sa(|net, tdb| {
             for n in (0..=PF_TAG_NAME_SIZE).step_by(8) {
                 let full = alloc::vec![b'a'; n];
@@ -2760,8 +2761,9 @@ mod tests {
     /// back what the SA holds.
     #[test]
     fn a_whole_sa_fits_the_buffer_its_size_made_and_no_less() {
-        let _t = setup();
+        clock();
         let _tags = pf_tag_test_setup();
+        let _t = setup();
         let id = |s: &[u8]| IpsecId::new(IPSP_IDENTITY_FQDN, s, M_WAITOK).unwrap();
         let ids = ipsp_ids_insert(
             IpsecIdsNew {
@@ -2923,8 +2925,9 @@ mod tests {
         fn at<const N: usize>(e: &[u8], off: usize) -> [u8; N] {
             e[off..off + N].try_into().unwrap()
         }
-        let _t = setup();
+        clock();
         let _tags = pf_tag_test_setup();
+        let _t = setup();
         let mut accepted = 0;
         let mut seen = 0;
         for seed in [63, 0x6b3, 20_261_222] {

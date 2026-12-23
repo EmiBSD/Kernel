@@ -952,7 +952,7 @@ pub(crate) mod tests {
     use super::super::pfkeyv2_parsemessage::testmsg::Builder;
     use super::*;
     use crate::crypto::xform::{auth_hash_hmac_sha2_256_128, enc_xform_aes};
-    use crate::net::pf::tag::{pf_tag_test_setup, pf_tag_unref, pf_tagname2tag};
+    use crate::net::pf::tag::{pf_tag_unref, pf_tagname2tag};
     use crate::net::socket::soclose;
     use crate::net::unix::tests::{G, So, send};
     use crate::netinet::ip_ipsp::testipsec::su;
@@ -979,7 +979,15 @@ pub(crate) mod tests {
 
     impl Proc {
         pub(crate) fn new() -> Proc {
-            let f = Fix::new();
+            Self::on(Fix::new())
+        }
+
+        /// [`Proc::new`] for a test that names a pf tag.
+        fn tagged() -> Proc {
+            Self::on(Fix::tagged())
+        }
+
+        fn on(f: Fix) -> Proc {
             let so = f.open(0);
             Proc { f, so }
         }
@@ -1616,8 +1624,7 @@ pub(crate) mod tests {
     /// The `SADB_UPDATE` of a mature SA: what it may change, and what it may not.
     #[test]
     fn a_mature_sa_is_changed_in_place() {
-        let p = Proc::new();
-        let _tags = pf_tag_test_setup();
+        let p = Proc::tagged();
         let out = TDB_POOL.nout();
         let tdb = put_sa(0, ESP, 0x1000, B);
         net_locked(|net| tdb.n.get_mut(net).tdb_amxkey = SaKey::new(b"mine", M_NOWAIT));
@@ -2012,8 +2019,7 @@ pub(crate) mod tests {
     /// `SADB_GET`: every byte of the answer, against the C's structures.
     #[test]
     fn a_get_tells_all_of_an_sa() {
-        let p = Proc::new();
-        let _tags = pf_tag_test_setup();
+        let p = Proc::tagged();
         let out = TDB_POOL.nout();
         let gone = p.answer(SADB_GET, E_SRCH, ESP, &[]);
         p.answered(get(&p, ESP, 0x1000, B), gone.clone());
@@ -2123,8 +2129,7 @@ pub(crate) mod tests {
     /// promiscuous ones; no answer of its own.
     #[test]
     fn a_dump_sends_an_sa_a_message() {
-        let p = Proc::new();
-        let _tags = pf_tag_test_setup();
+        let p = Proc::tagged();
         let (other, promisc) = (p.f.open(0), p.f.open(0));
         let on = p.msg(SADB_X_PROMISC, 1).build();
         assert_eq!(send(p.f.p, &promisc, &on, 0), Ok(16));
@@ -2240,8 +2245,7 @@ pub(crate) mod tests {
     /// order the C lays them out, or `ENOMEM` and not a byte of the one that does not fit.
     #[test]
     fn the_sysctl_s_walk_copies_whole_messages() {
-        let p = Proc::new();
-        let _tags = pf_tag_test_setup();
+        let p = Proc::tagged();
         let walk = |w_where: usize, w_len: usize, w_satype: u8| {
             let mut w = SysctlWalk {
                 w_where,
@@ -2302,8 +2306,7 @@ pub(crate) mod tests {
     /// `SADB_EXPIRE`: the bytes of the message, who gets it and its number.
     #[test]
     fn an_expired_sa_is_told_to_key_management() {
-        let p = Proc::new();
-        let _tags = pf_tag_test_setup();
+        let p = Proc::tagged();
         let far = p.f.open(1);
         let expire =
             |tdb: &Tdb, exttype: u16| net_locked(|net| pfkeyv2_expire::<G, _>(net, tdb, exttype));

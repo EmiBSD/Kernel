@@ -137,8 +137,8 @@
 //!   (`m_writable`, row 562), so it can fail with `ENOBUFS`; and it refuses with `EINVAL` a
 //!   header that is not inside the packet, which the transforms have checked before.
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here.
-//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, off until N8.5j
-//!   writes that device (`docs/SCAFFOLDING.md`).
+//! - `NPFSYNC`'s call, `pfsync_update_tdb`, is behind the feature `pfsync`, on by default since
+//!   N8.5j (`docs/SCAFFOLDING.md`).
 //! - A replay counter of 0 refuses every packet as old, with ESN too (the C, with ESN, takes it
 //!   as a number of the subspace before the first and leaves the refusal to the
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.

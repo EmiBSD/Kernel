@@ -1735,8 +1735,9 @@ mod tests {
 
     #[test]
     fn what_is_sent_has_the_sa_s_tags_and_routing_table() {
-        let _g = setup();
+        crate::netinet::ip_ipsp::testipsec::clock();
         let _tags = pf_tag_test_setup();
+        let _g = setup();
         let (_, d) = wire(1500);
         let tdb = esp4(11);
         let p = v4(FAR, 0, &[9; 40]);

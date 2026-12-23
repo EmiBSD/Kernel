@@ -143,6 +143,8 @@
 //!   translation, so the packet is dropped; the C sends it to what its stack held
 //!   (`docs/OPENBSD_BUGS.md` 735, fixed by decision 67). For an IPv6 destination the prefix
 //!   itself is used, kept as the C.
+//! - A packet of another family by a `match` rule's `af-to`, decided by a rule without a `nat`
+//!   pool, is dropped; the C stops the kernel (`docs/OPENBSD_BUGS.md` 938).
 //! - Kept as the C, since a peer or the packet's sender would see it: `af-to` from IPv6 to a
 //!   table takes the prefix length from the bytes of the table's name (736) and searches its
 //!   port among the states of the untranslated destination (737); a `least-states` pool keeps
@@ -192,7 +194,6 @@ use sysdefs::netinet::icmp6::{ICMP6_ECHO_REPLY, ICMP6_ECHO_REQUEST};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
 use sysdefs::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY};
 
-use crate::assert::kpanic;
 use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE};
 use crate::net::if_::unhandled_af;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
@@ -205,7 +206,7 @@ use crate::net::pf::pfvar::{
     PfAddrHandle, PfPool, PfRule, PfRuleRef, PfSrcNodeRef, PfrKtable, pf_addr_inc, pf_addrcpy,
     pf_match_addr, pf_poolmask,
 };
-use crate::net::pf::pfvar_priv::{PfState, PfWrite, TREE_ID, pf_state_read};
+use crate::net::pf::pfvar_priv::{PfState, PfStateRt, PfWrite, TREE_ID, pf_state_read};
 use crate::net::pf::src_node::{pf_find_src_node, pf_insert_src_node, pf_remove_src_node};
 use crate::net::pf::state::{PfHost, PfStateKeyCmp, pf_find_state_all};
 use crate::netinet::in_::in_mask2len;
@@ -891,6 +892,7 @@ pub fn pf_get_transaddr(
     nr: &mut Option<PfRuleRef>,
 ) -> Result<(), PfNoAddr> {
     if pd.af != pd.naf {
+        // Also when a `match` rule before `r` did it already (`docs/OPENBSD_BUGS.md` 942).
         return pf_get_transaddr_af(w, r, pd, sns);
     }
     // `r` is the packet's translation; the address the one before gave is `old`.
@@ -933,6 +935,14 @@ pub fn pf_get_transaddr(
         }
     }
     Ok(())
+}
+
+/// Whether [`pf_get_transaddr`] has anything to do for the rule `r` and the packet `pd`.
+pub fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
+    pd.af != pd.naf
+        || [&r.wire.nat, &r.wire.rdr]
+            .iter()
+            .any(|p| p.addr.type_ != PF_ADDR_NONE)
 }
 
 /// The port, in host order, that a redirect to the ports `low` to `high` (one port when `high`
@@ -982,9 +992,13 @@ fn pf_get_transaddr_af(
         ),
     );
     if used(PfPoolSel::Nat.of(r)).is_none() {
-        kpanic(format_args!(
-            "pf_get_transaddr_af: no nat pool for source address"
-        ));
+        // Of a rule that says `af-to` pf wants the pool. After a `match` rule that says it the
+        // rule that decides need not have one.
+        dpfprintf(
+            LOG_NOTICE,
+            format_args!("af-to {way}: no nat pool for source address"),
+        );
+        return Err(PfNoAddr);
     }
 
     let (nsaddr, nport) = pf_get_sport(w, pd, r, sns).inspect_err(|_| {
@@ -1063,16 +1077,6 @@ fn pf_get_transaddr_af(
     Ok(())
 }
 
-/// `st->rt` and `st->rt_addr`: how a state's packets are routed (`PF_ROUTETO`, ...) and to what
-/// address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PfStateRt {
-    /// `rt`.
-    pub rt: u8,
-    /// `rt_addr`.
-    pub addr: PfAddr,
-}
-
 /// `pf_set_rt_ifp`: where the state of `r` for the source `saddr` sends its packets; `None` when
 /// the rule leaves it to the routing table. The locks are [`pf_map_addr`]'s.
 pub fn pf_set_rt_ifp(
@@ -1125,7 +1129,7 @@ pub fn pf_postprocess_addr(w: &PfWrite, st: &PfState) {
     for (pool, addr) in [
         (natpl, &sk.addr[src]),
         (rdrpl, &sk.addr[1 - src]),
-        (route, &st.conf.rt_addr),
+        (route, &st.rt().addr),
     ] {
         if let Some(h) = pool.and_then(least_states) {
             pf_pool_states_decrease_addr(w, h, sk.af, addr);
@@ -1269,7 +1273,6 @@ mod tests {
         }
         let conf = PfStateConf {
             direction: dir,
-            rt_addr: addr(RT.0, RT.1),
             ..PfStateConf::default()
         };
         let h = PfStateHandles {
@@ -1278,11 +1281,14 @@ mod tests {
             natrule: natrule.cloned(),
             kif: testpf::kif("em0"),
             match_rules,
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL
             .get_homed(PR_WAITOK, || PfState::new(conf, h, 0, 0))
             .unwrap();
+        st.set_rt(PfStateRt {
+            rt: 0,
+            addr: addr(RT.0, RT.1),
+        });
         for (side, net) in [(PF_SK_WIRE, 1), (PF_SK_STACK, 2)] {
             let word = |n| addr(net, n).addr32(0);
             let key = testpf::key(word(1), 10, word(2), 20, 0);
@@ -1949,11 +1955,12 @@ mod tests {
                 natrule: None,
                 kif: own.clone(),
                 match_rules: OwnedList::new(),
-                src_nodes,
             };
-            PF_STATE_PL
+            let st = PF_STATE_PL
                 .get_homed(PR_WAITOK, || PfState::new(PfStateConf::default(), h, 0, 0))
-                .unwrap()
+                .unwrap();
+            st.set_src_nodes(src_nodes);
+            st
         };
         let key = |n| testpf::key(n, 1, n + 1, 2, n as u16);
         teststate::due(&st, 1000);
@@ -2576,13 +2583,25 @@ mod tests {
         teststate::end_all();
     }
 
+    /// A rule without a `nat` pool, which decides about a packet of another family by an
+    /// earlier rule, gives it no translation and leaves it as it is (`docs/OPENBSD_BUGS.md`
+    /// 938).
     #[test]
-    #[should_panic(expected = "no nat pool for source address")]
     fn af_to_needs_a_source() {
         let _t = setup();
-        let r = pool_rule(PfPoolSel::Rdr, net4([10, 0, 0, 1], 32), 0, [0, 0], |_| {});
-        let mut pd = echo(AF_INET6, PfAddr::zeroed());
-        let _ = translate(&r, &mut pd, &mut None);
+        let rdr = pool_rule(PfPoolSel::Rdr, net4([10, 0, 0, 1], 32), 0, [0, 0], |_| {});
+        let net = net4([10, 0, 0, 1], 32);
+        let none = pool_rule(PfPoolSel::Nat, net, 0, [0, 0], |wire| {
+            wire.nat.addr.type_ = PF_ADDR_NONE;
+        });
+        let v6 = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]);
+        let of = |pd: &PfPdesc<'_>| (pd.nsaddr, pd.ndaddr, pd.nsport, pd.ndport, pd.naf);
+        for r in [rdr, none] {
+            let mut pd = echo(AF_INET6, v6);
+            let before = of(&pd);
+            assert!(translate(&r, &mut pd, &mut None).is_err());
+            assert_eq!(of(&pd), before);
+        }
     }
 
     /// A state of a `route-to` rule goes to the pool's next address, of a rule without one to

@@ -2577,8 +2577,9 @@ mod tests {
 
     #[test]
     fn pf_finds_the_sa_s_tag_and_no_state_of_the_sealed_packet() {
-        let _g = setup();
+        crate::netinet::ip_ipsp::testipsec::clock();
         let _tags = pf_tag_test_setup();
+        let _g = setup();
         let (ifp, _) = wire(1500);
         enc(0);
         let mut name = [0; sysdefs::net::pfvar::PF_TAG_NAME_SIZE];

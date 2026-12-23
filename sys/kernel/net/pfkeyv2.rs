@@ -1162,6 +1162,7 @@ pub(crate) mod tests {
     use crate::net::mbuf::{
         M_COPYALL, MBUFPL, MCLBYTES, MINCLSIZE, MT_CONTROL, MT_SONAME, m_copym, m_get, mcl_nout,
     };
+    use crate::net::pf::tag::pf_tag_test_setup;
     use crate::net::rtable::{rtable_add, rtable_init_doms, rtable_l2set, rtable_test_reset};
     use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
     use crate::net::socket::{SoInit, soalloc, soclose, socreate, sofree, soshutdown};
@@ -1210,8 +1211,9 @@ pub(crate) mod tests {
     /// The fixture: root's thread, the routing tables 0, 1 and 3 (1 and 3 of domain 1; there
     /// is no table 2), no SA and no policy, and what was out at the start. Its locks are taken
     /// in every test's order: the timeouts', which an SA's lifetimes arm, the memory's, then
-    /// IPsec's (a test that names a pf tag takes that turn after it).
+    /// IPsec's; [`Fix::tagged`] takes the pf tags' turn after the timeouts'.
     pub(crate) struct Fix {
+        _tags: Option<MutexGuard<'static, ()>>,
         _locks: [MutexGuard<'static, ()>; 3],
         pub(crate) p: &'static Thread<G>,
         held: Held,
@@ -1219,6 +1221,15 @@ pub(crate) mod tests {
 
     impl Fix {
         pub(crate) fn new() -> Fix {
+            Self::with(|| None)
+        }
+
+        /// [`Fix::new`] for a test that names a pf tag.
+        pub(crate) fn tagged() -> Fix {
+            Self::with(|| Some(pf_tag_test_setup()))
+        }
+
+        fn with(tags: impl FnOnce() -> Option<MutexGuard<'static, ()>>) -> Fix {
             // Before the others: it takes the clock's lock, which ND's fixture holds as it
             // waits for the memory's.
             testipsec::clock();
@@ -1226,6 +1237,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             timeout::startup(100, 10_000, 10_000_000);
+            let tags = tags();
             let (memory, p) = crate::net::unix::tests::setup();
             let ipsec = testipsec::setup();
             rtable_test_reset();
@@ -1239,6 +1251,7 @@ pub(crate) mod tests {
             hal::sync::klock::kernel_unlock();
             pfkey_test_reset::<G>();
             Fix {
+                _tags: tags,
                 _locks: [ipsec, memory, wheel],
                 p,
                 held: Held::now(),
