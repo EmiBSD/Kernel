@@ -306,8 +306,9 @@ pub(crate) fn smoke2(boot: &Boot<'_>, mut plan: Plan) -> Result<()> {
 }
 
 /// The `--reject` lines that end a run as soon as either VM prints one: the machine that did
-/// is gone, and the other would wait for it until the time limit.
-const FATAL: [&str; 2] = ["panic:", "splassert:"];
+/// is gone, and the other would wait for it until the time limit; `pools-EMPTY` is
+/// `smoke-pfstress`'s broken capture, which leaves nothing further to learn from the run.
+const FATAL: [&str; 3] = ["panic:", "splassert:", "pools-EMPTY"];
 
 /// How long a run goes on after a [`FATAL`] line, for the console to print the rest.
 const TRACE_GRACE: Duration = Duration::from_secs(10);
@@ -750,12 +751,18 @@ mod tests {
 
     #[test]
     fn fatal_lines_are_the_rejected_ones_that_kill_a_machine() {
-        let rejects = ["uptime went backwards", "panic:", "splassert:"];
+        let rejects = [
+            "uptime went backwards",
+            "panic:",
+            "splassert:",
+            "pools-EMPTY",
+        ];
         for (serial, want) in [
             ("boot\nok\n", vec![]),
             ("uptime went backwards by 1 ns\n", vec![]),
             ("x\npanic: attempt to add with overflow\n", vec!["panic:"]),
             ("splassert: yield: want 0 have 4\n", vec!["splassert:"]),
+            ("pools-EMPTY\n", vec!["pools-EMPTY"]),
         ] {
             assert_eq!(fatal(serial, &rejects), want, "{serial}");
         }
