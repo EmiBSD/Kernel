@@ -1,5 +1,25 @@
 # Bugs in OpenBSD's C found here
 
+> **Read this first: these entries describe one old snapshot, not today's OpenBSD.**
+>
+> - **The version.** Every row was written against OpenBSD's source at commit `3ce1f3f79392`
+>   (2026-10-02), the version this port is pinned to. The rows have not been checked one by one
+>   against the current source, so a row is no evidence that a bug is still there.
+> - **OpenBSD has moved on.** Compared with OpenBSD's master of 2026-12-22 (`65f34f2b1b60`), 81 of
+>   the 201 source files named here have changed since, and 333 of the 638 rows name at least one of
+>   them, so some of these bugs may be fixed already. A changed file does not prove a fix, nor an
+>   unchanged one a live bug.
+> - **How they were found.** By reading the C while rewriting it in Rust. Unless a row says
+>   otherwise, the bug was not reproduced on a running OpenBSD, and a reading can be wrong: rows
+>   marked `withdrawn` are ones that were.
+> - **What `fixed` means.** Fixed in EmiBSD. It says nothing about OpenBSD.
+> - **What this is not.** Not a security advisory, nor a list of what affects any OpenBSD release.
+>   For that, use [OpenBSD's errata](https://www.openbsd.org/errata.html) and its current source.
+>   Check a row against that source before relying on it, quoting it or reporting it.
+>
+> This is a working record of the port, not a judgement of OpenBSD, whose code and care this kernel
+> is built on.
+
 The register of every bug in OpenBSD's own C that this repository found while porting or redesigning
 it. OpenBSD's behaviour is the specification, so a C bug is a decision: fix it (the norm of the user,
 2026-11-28: every LZ or OpenBSD C bug is fixed here and documented as a deviation) or keep it as the
