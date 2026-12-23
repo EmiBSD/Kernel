@@ -651,7 +651,7 @@ impl<G: ProcGlue> Protocol<G> for DivertProtocol<G> {
 }
 
 /// `inetsw[]`'s pfsync(4) entry (`NPFSYNC`): `pfsync_input4`, `rip_ctloutput`, `rip_usrreqs`,
-/// `pfsync_sysctl`. On no table until N8.7 (the module's deviations).
+/// `pfsync_sysctl`.
 pub struct PfsyncProtocol<G: ProcGlue>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> PfsyncProtocol<G> {

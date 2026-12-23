@@ -887,7 +887,7 @@ pub fn fqcodel_pf_qstats(ifp: Option<&'static Ifnet>, nbytes: i32) -> Result<Fqc
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of FQ-CoDel over `if_`'s fixture: the interval table and the control law,
     // CoDel's dropping episodes, the round robin over the flows, the batch drop over the limit
     // and the discipline of a send queue. The time is the tests' own.
@@ -931,7 +931,7 @@ mod tests {
     }
 
     /// A flow queue of `flows` flows, a fixed `quantum` and `qlimit` packets.
-    fn fqcodel(flows: u32, quantum: u32, qlimit: u32) -> MBox<Fqcodel> {
+    pub(in crate::net) fn fqcodel(flows: u32, quantum: u32, qlimit: u32) -> MBox<Fqcodel> {
         let mut fqc = Fqcodel::new();
         assert_eq!(fqc.addqueue(&spec(flows, quantum, qlimit), None), Ok(()));
         fqc

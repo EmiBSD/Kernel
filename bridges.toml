@@ -296,7 +296,7 @@ paid_by = "N9"
 # kern.clockrate, kern.boottime, kern.cp_time, kern.cp_time2, kern.cpustats, kern.timecounter,
 # kern.clockintr and kern.utc_offset (N4.8a), kern.tty (N4.7b), kern.numvnodes, kern.nchstats,
 # kern.bufcachepercent (N5), kern.maxclusters, kern.mbstat, kern.file (N6, its socket half;
-# its vnode half N5), kern.pfstatus (N8), kern.stackgap_random (N9; the value is
+# its vnode half N5), kern.stackgap_random (N9; the value is
 # kernel::proc::exec's since N8.9b),
 # kern.audio, hw.ucomnames, hw.machine,
 # hw.smt, hw.blockcpu (N7), kern.malloc, kern.pool, kern.pool_debug (N9); and the bounded
@@ -555,11 +555,11 @@ paid_by = "N8"
 
 # bsd: a cloning interface (struct if_clone: ifc_name, ifc_create, ifc_destroy), implemented by
 # bsd's IfClone tables themselves (sys/net/if_var.rs: impl Cloner for IfClone over their two
-# functions; pflog, pfsync, pflow, enc) and handed to the kernel by their
+# functions; only enc is left) and handed to the kernel by their
 # if_clone_attach at boot. A value the kernel receives (if_clone_attach's argument), a row
 # while bsd implements it (decision 39). lo left at N6.3c2 (kernel::net::if_loop's
 # LoopCloner, the first native implementer), wg at N8.4b (kernel::net::if_wg's
-# WgCloner); pflog, pfsync, pflow and enc stay with pf and IPsec, so paid by N8.
+# WgCloner), pflog, pfsync and pflow with pf at N8.7; enc goes with bsd's IPsec, so paid by N8.
 # kernel::net::if_var::Cloner
 [[bridge]]
 trait = "Cloner"
