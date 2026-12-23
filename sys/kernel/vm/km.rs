@@ -2067,8 +2067,9 @@ pub const fn page_memory() -> &'static dyn PageMemory {
 pub(crate) fn request_pages(len: usize) -> Result<KmBuf, Errno> {
     #[cfg(not(test))]
     let (mem, free) = (page_memory(), UVMEXP.free.load(Ordering::Relaxed));
+    // A test asks for any length too: of a machine with 64 MB free.
     #[cfg(test)]
-    let (mem, free) = (crate::testutil::page_memory(), i32::MAX);
+    let (mem, free) = (crate::testutil::page_memory(), 0x400_0000 >> PAGE_SHIFT);
     let sz = request_size(len, free).ok_or(Errno::ENOMEM)?;
     KmBuf::alloc_wired(mem, sz, false).ok_or(Errno::ENOMEM)
 }

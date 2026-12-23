@@ -2972,7 +2972,11 @@ mod tests {
         let ask = |cmd, t: &PfrTable, at, size, flags| {
             let mut io: PfiocTable = zeroed();
             (io.pfrio_table, io.pfrio_buffer, io.pfrio_size) = (*t, at, size);
-            (io.pfrio_esize, io.pfrio_flags) = (size_of::<PfrAddr>() as i32, flags);
+            let esize = match cmd {
+                DIOCRGETTSTATS => size_of::<PfrTstats>(),
+                _ => size_of::<PfrAddr>(),
+            };
+            (io.pfrio_esize, io.pfrio_flags) = (esize as i32, flags);
             table_ioctl(cmd, &mut io).map(|()| io.pfrio_size)
         };
         assert_eq!(ask(DIOCRGETADDRS, &t, USER, 2, 0), Ok(3), "no room");
