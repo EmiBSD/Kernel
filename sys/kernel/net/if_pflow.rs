@@ -3042,5 +3042,18 @@ mod tests {
             assert_eq!(sequence.wrapping_sub(first), flows, "{round}");
         }
     }
+
+    /// An address of a family that is neither IPv4 nor IPv6 is no address: it is not kept,
+    /// and it is valid neither as a source nor as a destination.
+    #[test]
+    fn an_address_of_an_unknown_family_is_refused() {
+        let mut a = ss(SRC, PORT);
+        assert!(pflow_sockaddr(&a).is_some() && pflowvalidsockaddr(Some(&a), false));
+        a.ss_family = 99;
+        assert!(pflow_sockaddr(&a).is_none());
+        for ignore_port in [false, true] {
+            assert!(!pflowvalidsockaddr(Some(&a), ignore_port));
+        }
+    }
 }
 /* </TESTS> */

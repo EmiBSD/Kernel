@@ -1563,5 +1563,21 @@ mod tests {
             assert_eq!(crate::testutil::printf_count_here(&line), 1, "{line}");
         }
     }
+
+    /// `PF_OSFP_UNPACK` undoes `PF_OSFP_PACK`: ten bits each of class, version and subtype,
+    /// and nothing of the bits above them. A SYN's options are kept up to 21.
+    #[test]
+    fn a_packed_id_unpacks_into_its_parts() {
+        for (os, parts) in [
+            (0, (0, 0, 0)),
+            (0x0050_1807, (5, 6, 7)),
+            (0x3fff_ffff, (1023, 1023, 1023)),
+        ] {
+            assert_eq!(pf_osfp_unpack(os), parts, "{os:#x}");
+            assert_eq!(pack(parts.0, parts.1, parts.2), os);
+        }
+        assert_eq!(pf_osfp_unpack(0xc050_1807), (5, 6, 7));
+        assert_eq!(PF_OSFP_MAX_OPTS, 21);
+    }
 }
 /* </TESTS> */

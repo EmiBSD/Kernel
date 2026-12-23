@@ -933,3 +933,44 @@ const _: () = {
     assert!(PFLOW_MINMTU == 72);
 };
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::base::reftest::defines("sys/net/if_pflow.h");
+        let pflow = crate::base::reftest::assert_defines!(defs;
+            PFLOW_MAXFLOWS, PFLOW_ENGINE_TYPE, PFLOW_ENGINE_ID, PFLOW_MAXBYTES, PFLOW_TIMEOUT,
+            PFLOW_TMPL_TIMEOUT, PFLOW_IPFIX_TMPL_SET_ID, PFLOW_IPFIX_TMPL_IPV4_FIELD_COUNT,
+            PFLOW_IPFIX_TMPL_IPV4_ID, PFLOW_IPFIX_TMPL_NAT_IPV4_FIELD_COUNT,
+            PFLOW_IPFIX_TMPL_NAT_IPV4_ID, PFLOW_IPFIX_TMPL_IPV6_FIELD_COUNT,
+            PFLOW_IPFIX_TMPL_IPV6_ID, PFLOW_PROTO_5, PFLOW_PROTO_10, PFLOW_PROTO_MAX,
+            PFLOW_PROTO_DEFAULT, PFLOW_MASK_SRCIP, PFLOW_MASK_DSTIP, PFLOW_MASK_VERSION,
+        );
+        // The C spells the lengths with `sizeof` and `PFLOW_PROTOS` as an initialiser.
+        let spelled = [
+            "PFLOW_ID_LEN",
+            "PFLOW_SET_HDRLEN",
+            "PFLOW_HDRLEN",
+            "PFLOW_IPFIX_HDRLEN",
+            "PFLOW_PROTOS",
+        ];
+        crate::base::reftest::assert_complete(&defs, "PFLOW_", &[&pflow[..], &spelled].concat());
+        let ie = crate::base::reftest::assert_defines!(defs;
+            PFIX_IE_octetDeltaCount, PFIX_IE_packetDeltaCount, PFIX_IE_protocolIdentifier,
+            PFIX_IE_ipClassOfService, PFIX_IE_sourceTransportPort, PFIX_IE_sourceIPv4Address,
+            PFIX_IE_ingressInterface, PFIX_IE_destinationTransportPort,
+            PFIX_IE_destinationIPv4Address, PFIX_IE_egressInterface, PFIX_IE_flowEndSysUpTime,
+            PFIX_IE_flowStartSysUpTime, PFIX_IE_sourceIPv6Address, PFIX_IE_destinationIPv6Address,
+            PFIX_IE_flowStartMilliseconds, PFIX_IE_flowEndMilliseconds,
+            PFIX_IE_postNATSourceIPv4Address, PFIX_IE_postNATDestinationIPv4Address,
+            PFIX_IE_postNAPTSourceTransportPort, PFIX_IE_postNAPTDestinationTransportPort,
+        );
+        crate::base::reftest::assert_complete(&defs, "PFIX_IE_", &ie);
+    }
+}
+/* </TESTS> */

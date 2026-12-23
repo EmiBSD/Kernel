@@ -2086,5 +2086,22 @@ mod tests {
         drop((st, first));
         assert_eq!(nout(), start);
     }
+
+    /// The longest run of zero words is the one left out, wherever it is; an address without
+    /// one is printed whole.
+    #[test]
+    fn hosts_print_their_longest_run_of_zeros_short() {
+        for (words, printed) in [
+            ([0xfd00, 1, 2, 3, 4, 5, 6, 7], "fd00:1:2:3:4:5:6:7"),
+            ([0xfe80, 0, 0, 1, 0, 0, 0, 2], "fe80:0:0:1::2"),
+            ([0, 0, 0, 0, 0, 0, 0, 1], "::1"),
+        ] {
+            let mut a = PfAddr::default();
+            for (i, w) in words.into_iter().enumerate() {
+                a.set_addr16(i, u16::to_be(w));
+            }
+            assert_eq!(std::format!("{}", PfHost(&a, 0, AF_INET6)), printed);
+        }
+    }
 }
 /* </TESTS> */
