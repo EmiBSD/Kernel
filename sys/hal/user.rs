@@ -68,8 +68,9 @@
 //! typed (N7).
 //!
 //! A user copy may fault on a page of a file, which the pager reads in without the net lock: so
-//! none is made while the running process holds that lock for writing through a witness
-//! (`hal::sync::netlock`), as each asserts under `diagnostic`, and the host's double always.
+//! none is made while the running process holds that lock for writing through a witness, or lent to
+//! a proof (`hal::sync::netlock::held_fast`), as each asserts under `diagnostic`, and the host's
+//! double always.
 //!
 //! **Where `hal` has no copy of the machine's** (amd64 until N10): every copy fails with
 //! `EFAULT`, as before a registration did.
@@ -128,7 +129,7 @@ use sysdefs::base::pod::AbiPod;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::assert::{hal_panic, kassert};
-use crate::sync::netlock::held_by_witness;
+use crate::sync::netlock::held_fast;
 #[cfg(any(
     not(target_os = "none"),
     target_arch = "x86_64",
@@ -335,7 +336,7 @@ impl ForeignWindow<'_> {
         if n == 0 {
             return Ok(());
         }
-        kassert!(matches!(leg, WindowLeg::ToKernel | WindowLeg::FromKernel) || !held_by_witness());
+        kassert!(matches!(leg, WindowLeg::ToKernel | WindowLeg::FromKernel) || !held_fast());
         #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
         let r = {
             let (kind, src, dst) = match leg {
@@ -494,14 +495,14 @@ impl<T: AbiPod> UserPtr<T> {
     /// `copyin(uaddr, objs, n * sizeof(T))`: `objs.len()` values from this address on.
     #[inline]
     pub fn copyin_slice(self, objs: &mut [T]) -> Result<(), Errno> {
-        kassert!(!held_by_witness());
+        kassert!(!held_fast());
         machine::copyin(self.addr, bytes_of_mut(objs))
     }
 
     /// `copyout(objs, uaddr, n * sizeof(T))`.
     #[inline]
     pub fn copyout_slice(self, objs: &[T]) -> Result<(), Errno> {
-        kassert!(!held_by_witness());
+        kassert!(!held_fast());
         machine::copyout(bytes_of(objs), self.addr)
     }
 }
@@ -511,14 +512,14 @@ impl UserPtr<u8> {
     /// into `kbuf`; the bytes copied, the NUL included. `ENAMETOOLONG` when it does not fit,
     /// `EFAULT` when it is not mapped.
     pub fn copyinstr(self, kbuf: &mut [u8]) -> Result<usize, Errno> {
-        kassert!(!held_by_witness());
+        kassert!(!held_fast());
         machine::copyinstr(self.addr, kbuf)
     }
 
     /// `copyoutstr(kbuf, uaddr, kbuf.len(), &done)`: the NUL-terminated string at the start of
     /// `kbuf` to this address; the bytes copied, the NUL included.
     pub fn copyoutstr(self, kbuf: &[u8]) -> Result<usize, Errno> {
-        kassert!(!held_by_witness());
+        kassert!(!held_fast());
         machine::copyoutstr(kbuf, self.addr)
     }
 }
@@ -527,7 +528,7 @@ impl UserPtr<u32> {
     /// `copyin32(uaddr, &v)`: the 32-bit word at this address in one access, as a futex is
     /// read; `EFAULT` when it is misaligned or not mapped.
     pub fn copyin32(self) -> Result<u32, Errno> {
-        kassert!(!held_by_witness());
+        kassert!(!held_fast());
         machine::copyin32(self.addr)
     }
 }
@@ -917,13 +918,14 @@ mod tests {
         assert_eq!(pod_from_bytes::<Nested>(&nb), Some(n));
     }
 
-    /// A holding that the pager cannot let go refuses every user copy, before it is made; a
-    /// detached one, and a reader's, do not.
+    /// A holding that the pager cannot let go refuses every user copy, before it is made: a
+    /// witness's, or a detached one while it is lent or its cells are read. A detached one that
+    /// nothing has, and a reader's, do not.
     #[test]
-    fn no_user_copy_is_made_with_the_net_lock_held_through_a_witness() {
+    fn no_user_copy_is_made_with_the_net_lock_held_fast() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        use crate::sync::netlock::{self, NETLOCK};
+        use crate::sync::netlock::{self, NETLOCK, NetHeld};
 
         testutil::install();
         let _s = netlock::tests::serial();
@@ -941,17 +943,25 @@ mod tests {
         ];
         for (n, copy) in copies.iter().enumerate() {
             let w = NETLOCK.write();
-            assert!(netlock::held_by_witness());
+            assert!(netlock::held_fast());
             let refused = catch_unwind(AssertUnwindSafe(copy)).is_err();
             drop(w);
             assert!(refused, "{n}");
 
-            assert!(!netlock::held_by_witness() && copy(), "{n}");
+            assert!(!netlock::held_fast() && copy(), "{n}");
             let r = NETLOCK.read();
-            assert!(!netlock::held_by_witness() && copy(), "{n}");
+            assert!(!netlock::held_fast() && copy(), "{n}");
             drop(r);
             netlock::lock();
-            assert!(!netlock::held_by_witness() && copy(), "{n}");
+            assert!(!netlock::held_fast() && copy(), "{n}");
+            // Lent to a proof, or read through the net cells, a detached holding stays too.
+            let refused = || catch_unwind(AssertUnwindSafe(copy)).is_err();
+            assert!(netlock::lend_detached(|_| refused()), "{n}");
+            let net = NetHeld::new();
+            let cells = net.reader();
+            assert!(refused(), "{n}");
+            drop(cells);
+            assert!(copy(), "{n}");
             netlock::unlock();
         }
     }

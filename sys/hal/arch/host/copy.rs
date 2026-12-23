@@ -109,12 +109,12 @@ fn range(
 
 /// The range of the user address space at `uaddr`, `EFAULT` outside it.
 ///
-/// Every user copy comes here, so none is made with the net lock held through a witness: on the
-/// machine a fault on a page of a file would then panic (`uvn_io`).
+/// Every user copy comes here, so none is made with the net lock held through a witness, or lent:
+/// on the machine a fault on a page of a file would then panic (`uvn_io`).
 fn user_copy(uaddr: usize, len: usize) -> Result<core::ops::Range<usize>, Errno> {
     assert!(
-        !crate::sync::netlock::held_by_witness(),
-        "a user copy with the net lock held through a witness"
+        !crate::sync::netlock::held_fast(),
+        "a user copy with the net lock held through a witness, or lent"
     );
     user_range(uaddr, len)
 }
