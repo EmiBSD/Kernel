@@ -94,13 +94,13 @@ pub mod time;
 #[forbid(unsafe_code)]
 pub mod vm;
 
-// The headers still `inherited` from LZ (`dirent`, `fcntl`, `filio`, `ioccom`, `syslimits`) name
+// The headers still `inherited` from LZ (`dirent`, `fcntl`, `filio`, `ioccom`, `swap`, `syslimits`) name
 // their siblings as `crate::sys::x`, and their tests `crate::base::reftest`, as LZ's tree does; these
 // two crate-private aliases keep them byte-identical and are their only reason (never `pub`,
 // never used by a file of ours).
 #[forbid(unsafe_code)]
 pub(crate) mod sys {
-    pub(crate) use crate::base::{ioccom, param, types};
+    pub(crate) use crate::base::{ioccom, param, syslimits, types};
 }
 #[cfg(test)]
 pub(crate) use base::reftest;

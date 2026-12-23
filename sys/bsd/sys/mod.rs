@@ -116,9 +116,8 @@ pub use sysdefs::dev::softintr;
 pub mod specdev;
 pub use sysdefs::file::stat;
 pub mod staticcell;
-#[forbid(unsafe_code)]
-pub mod swap;
 pub use sysdefs::proc::syscall;
+pub use sysdefs::vm::swap;
 #[forbid(unsafe_code)]
 pub mod syscall_mi;
 pub mod syscallargs;

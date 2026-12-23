@@ -20261,7 +20261,7 @@ status = "redesigned"
 notes = "N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
 
 [[module]]
-rust = "sys/bsd/sys/swap.rs"
+rust = "sys/lib/sysdefs/vm/swap.rs"
 lz = ["sys/sys/swap.rs"]
 status = "inherited"
 
