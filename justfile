@@ -192,7 +192,7 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 # time, `JOBS=1` one after the other. A new smoke recipe goes into `smokes`; `just <recipe>`
 # alone still builds what it needs and runs in target/.
 jobs := env("JOBS", "4")
-smokes := "smoke-boot smoke-shell smoke-login smoke-net smoke-route smoke-diag smoke-link " + \
+smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route smoke-diag smoke-link " + \
     "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
@@ -437,6 +437,28 @@ smoke-login: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         --expect "rc: multi-user" --expect "EmiBSD/arm64 (Amnesiac) (tty00)" \
         --expect "uid=0(root)" --expect " 8.0 GENERIC#" --expect "arm64" --expect "rtc-ok" \
         --expect "sh-ran-42-/tmp/s-ok" --expect "ksh-arith-42"
+
+# The pointer authentication keys of each process (arm64; amd64 has none), on a CPU model that
+# has them: the smokes' default, cortex-a72, does not. Logs in as `smoke-login` does, then
+# `difftest syscalls pauth`: every key signs, a child of fork(2) and of vfork(2) computes its
+# parent's signatures, an execve(2) gets other keys; and `difftest syscalls pauth move`: four
+# processes with keys of their own on fewer CPUs, each signing the same again at every turn
+# while it moves between them. `DIFFERS` and `SAME` are difftest's two failures. The programs of
+# the image sign their return addresses, so the boot itself needs the copy at fork.
+# `sve=off` as in diff-openbsd's run on this model. Part of `smoke`.
+smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
+    @test {{ramdisks}} || \
+        { echo "smoke-pauth: no ramdisk image; run just userland first"; exit 1; }
+    EMIBSD_CPU=neoverse-n2,sve=off {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
+        --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
+        --send-after "# " --send 'difftest syscalls pauth\n' \
+        --send-after "bad: sig" --send 'difftest syscalls pauth move\n' \
+        --reject "DIFFERS" --reject "SAME" --reject "child failed" \
+        --expect "ia signs" --expect "da signs" --expect "ib signs" --expect "db signs" --expect "ga signs" \
+        --expect "fork ia equal" --expect "fork da equal" --expect "fork ib equal" --expect "fork db equal" --expect "fork ga equal" \
+        --expect "vfork ia equal" --expect "vfork da equal" --expect "vfork ib equal" --expect "vfork db equal" --expect "vfork ga equal" \
+        --expect "exec ia new" --expect "exec da new" --expect "exec ib new" --expect "exec db new" --expect "exec ga new" \
+        --expect "move equal" --expect "move cpus 2"
 
 # M9a: the routing socket and the `net.route` sysctl from userland. Logs in as `smoke-login`
 # does, then runs OpenBSD's route(8) (`show`: a routing socket, then NET_RT_DUMP through

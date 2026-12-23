@@ -27,6 +27,9 @@
  *
  * usage: difftest syscalls [sect]   probes (one section of them) in the
  *                                   current directory
+ *        difftest syscalls pauth move
+ *                                   the pointer authentication keys while
+ *                                   processes move between CPUs (a smoke's)
  *        difftest stat path ...     lstat(2) fields of each path
  *        difftest dirents dir       readdir(3) order, types and inodes
  *        difftest truncate path len truncate(2)
@@ -34,6 +37,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/auxv.h>
 #include <sys/disklabel.h>
 #include <sys/dkio.h>
 #include <sys/event.h>
@@ -6696,6 +6700,361 @@ t_pledge(void)
 	unlink("file");
 }
 
+/*
+ * Pointer authentication (arm64): the kernel draws the five keys (ia, da,
+ * ib, db, ga) of a process at execve(2) (arm64/machdep.c:480-485), copies
+ * them at fork(2) (vm_machdep.c:79-83) and loads them at each switch
+ * (pmap.c:2363-2396). Per key: whether it signs at all (`nop` where the CPU
+ * has none, and then nothing more of it); a child of fork(2) and one of
+ * vfork(2) compute its parent's signatures again (`equal`); an execve(2) of
+ * this program gets others (`new`, against the ones passed in argv). A
+ * corrupted signature authenticated, and used, in a child: `bad`, the
+ * signal. `DIFFERS` and `SAME` are the failures. No signature is printed.
+ *
+ * A comparison is of PA_SIGS signatures of a key at once: a signature is a
+ * few bits of the pointer (seven, with OpenBSD's address space), so one of
+ * two different keys' may well be the same, all of them are not.
+ * arm64 only; elsewhere one fixed line.
+ */
+#ifdef __aarch64__
+#define PA_KEYS		5
+#define PA_GA		4
+#define PA_SIGS		8
+#define PA_NARGS	(2 + PA_KEYS * PA_SIGS)
+#define PA_MOVERS	4
+#define PA_MOVE_MIN	2	/* seconds a mover runs */
+#define PA_MOVE_MAX	20	/* and the most, until it has seen two CPUs */
+#define PA_MOVED	0x20	/* in its exit status, over the keys that failed */
+#define PA_BROKEN	0x40	/* the test itself could not run */
+
+static const char *const pa_names[PA_KEYS] = { "ia", "da", "ib", "db", "ga" };
+static const char *pa_self;
+static int pa_addr, pa_generic;
+
+struct pa_set {
+	uint64_t s[PA_KEYS][PA_SIGS];
+};
+
+static uint64_t
+pa_ia(uint64_t ptr, uint64_t mod)
+{
+	register uint64_t x17 __asm("x17") = ptr;
+	register uint64_t x16 __asm("x16") = mod;
+
+	__asm volatile("pacia1716" : "+r"(x17) : "r"(x16));
+	return x17;
+}
+
+static uint64_t
+pa_ib(uint64_t ptr, uint64_t mod)
+{
+	register uint64_t x17 __asm("x17") = ptr;
+	register uint64_t x16 __asm("x16") = mod;
+
+	__asm volatile("pacib1716" : "+r"(x17) : "r"(x16));
+	return x17;
+}
+
+static uint64_t
+pa_auth_ia(uint64_t ptr, uint64_t mod)
+{
+	register uint64_t x17 __asm("x17") = ptr;
+	register uint64_t x16 __asm("x16") = mod;
+
+	__asm volatile("autia1716" : "+r"(x17) : "r"(x16));
+	return x17;
+}
+
+/* These three are undefined on a CPU without the feature: pa_has() first. */
+__attribute__((target("+pauth"))) static uint64_t
+pa_da(uint64_t ptr, uint64_t mod)
+{
+	__asm volatile("pacda %0, %1" : "+r"(ptr) : "r"(mod));
+	return ptr;
+}
+
+__attribute__((target("+pauth"))) static uint64_t
+pa_db(uint64_t ptr, uint64_t mod)
+{
+	__asm volatile("pacdb %0, %1" : "+r"(ptr) : "r"(mod));
+	return ptr;
+}
+
+__attribute__((target("+pauth"))) static uint64_t
+pa_ga(uint64_t val, uint64_t mod)
+{
+	uint64_t r;
+
+	__asm volatile("pacga %0, %1, %2" : "=r"(r) : "r"(val), "r"(mod));
+	return r;
+}
+
+static void
+pa_init(void)
+{
+	unsigned long cap = 0;
+
+	if (elf_aux_info(AT_HWCAP, &cap, sizeof(cap)) != 0)
+		cap = 0;
+	pa_addr = (cap & HWCAP_PACA) != 0;
+	pa_generic = (cap & HWCAP_PACG) != 0;
+}
+
+static int
+pa_has(int k)
+{
+	return k == PA_GA ? pa_generic : pa_addr;
+}
+
+/* What is signed: user addresses and modifiers fixed for every process. */
+static uint64_t
+pa_ptr(int i)
+{
+	return 0x0000000123456780ULL + 0x1010 * i;
+}
+
+static void
+pa_sign(struct pa_set *set)
+{
+	uint64_t ptr, mod;
+	int i;
+
+	memset(set, 0, sizeof(*set));
+	for (i = 0; i < PA_SIGS; i++) {
+		ptr = pa_ptr(i);
+		mod = 0x656d696273640000ULL + i;
+		/* hints: a CPU without the keys leaves the pointer */
+		set->s[0][i] = pa_ia(ptr, mod);
+		set->s[2][i] = pa_ib(ptr, mod);
+		if (pa_addr) {
+			set->s[1][i] = pa_da(ptr, mod);
+			set->s[3][i] = pa_db(ptr, mod);
+		}
+		if (pa_generic)
+			set->s[PA_GA][i] = pa_ga(ptr, mod);
+	}
+}
+
+/* Whether key k changes what it signs (ga: computes something). */
+static int
+pa_signs(const struct pa_set *set, int k)
+{
+	int i;
+
+	if (k != 0 && k != 2 && !pa_has(k))
+		return 0;
+	for (i = 0; i < PA_SIGS; i++)
+		if (set->s[k][i] != (k == PA_GA ? 0 : pa_ptr(i)))
+			return 1;
+	return 0;
+}
+
+/* The keys, a bit each, whose signatures are not all the same in a and b. */
+static int
+pa_differ(const struct pa_set *a, const struct pa_set *b)
+{
+	int k, mask = 0;
+
+	for (k = 0; k < PA_KEYS; k++)
+		if (memcmp(a->s[k], b->s[k], sizeof(a->s[k])) != 0)
+			mask |= 1 << k;
+	return mask;
+}
+
+/* The exit status of pid, or PA_BROKEN. */
+static int
+pa_wait(pid_t pid)
+{
+	int status;
+
+	if (pid == -1 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return PA_BROKEN;
+	return WEXITSTATUS(status);
+}
+
+static void
+pa_report(const char *what, const struct pa_set *mine, int mask, int differ,
+    const char *good, const char *bad)
+{
+	int k;
+
+	if (mask & PA_BROKEN) {
+		printf("%s: the child failed\n", what);
+		return;
+	}
+	for (k = 0; k < PA_KEYS; k++)
+		if (pa_signs(mine, k))
+			printf("%s %s %s\n", what, pa_names[k],
+			    ((mask >> k) & 1) == differ ? good : bad);
+}
+
+/* The new image of pa_exec_case: argv holds its predecessor's signatures. */
+static int
+pa_exec(int argc, char *argv[])
+{
+	struct pa_set old, mine;
+	int k, i;
+
+	if (argc != PA_NARGS)
+		return PA_BROKEN;
+	for (k = 0; k < PA_KEYS; k++)
+		for (i = 0; i < PA_SIGS; i++)
+			old.s[k][i] = strtoull(argv[2 + k * PA_SIGS + i],
+			    NULL, 16);
+	pa_init();
+	pa_sign(&mine);
+	return pa_differ(&old, &mine);
+}
+
+static int
+pa_exec_case(const struct pa_set *mine)
+{
+	static char hex[PA_KEYS * PA_SIGS][17];
+	char *argv[PA_NARGS + 1];
+	pid_t pid;
+	int n;
+
+	argv[0] = (char *)pa_self;
+	argv[1] = "pauth-exec";
+	for (n = 0; n < PA_KEYS * PA_SIGS; n++) {
+		snprintf(hex[n], sizeof(hex[n]), "%llx",
+		    (unsigned long long)mine->s[n / PA_SIGS][n % PA_SIGS]);
+		argv[2 + n] = hex[n];
+	}
+	argv[PA_NARGS] = NULL;
+	if ((pid = fork()) == 0) {
+		execvp(argv[0], argv);
+		_exit(PA_BROKEN);
+	}
+	return pa_wait(pid);
+}
+
+/* An IA signature with one of its bits turned, authenticated and used. */
+static void
+pa_bad_probe(void)
+{
+	static volatile uint64_t word = 1;
+	uint64_t sig;
+
+	sig = pa_ia((uint64_t)&word, 7) ^ (1ULL << 54);
+	(void)*(volatile uint64_t *)pa_auth_ia(sig, 7);
+}
+
+/*
+ * One mover, an image of its own, so with keys of its own: at each turn it
+ * signs again and compares, and reads the CPU it is on; now and then it
+ * sleeps, to be woken where there is room.
+ */
+static int
+pa_mover(void)
+{
+	int mib[6] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid(),
+	    sizeof(struct kinfo_proc), 1 };
+	struct timespec start, now, nap = { 0, 1000000 };
+	struct pa_set mine, again;
+	struct kinfo_proc kp;
+	uint64_t cpus = 0;
+	size_t len;
+	int bad = 0, turn;
+
+	pa_init();
+	pa_sign(&mine);
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (turn = 1;; turn++) {
+		pa_sign(&again);
+		bad |= pa_differ(&mine, &again);
+		if (turn % 64 != 0)
+			continue;
+		len = sizeof(kp);
+		if (sysctl(mib, 6, &kp, &len, NULL, 0) == -1)
+			return PA_BROKEN;
+		if (kp.p_cpuid < 64)
+			cpus |= 1ULL << kp.p_cpuid;
+		if (turn % 4096 == 0)
+			nanosleep(&nap, NULL);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		now.tv_sec -= start.tv_sec;
+		if (now.tv_sec > PA_MOVE_MAX || (now.tv_sec > PA_MOVE_MIN &&
+		    (cpus & (cpus - 1)) != 0))
+			break;
+	}
+	return bad | ((cpus & (cpus - 1)) != 0 ? PA_MOVED : 0);
+}
+#endif
+
+static void
+t_pauth(void)
+{
+#ifdef __aarch64__
+	struct pa_set mine, theirs;
+	pid_t pid;
+	int k;
+#endif
+
+	section("pauth");
+#ifdef __aarch64__
+	pa_init();
+	pa_sign(&mine);
+	printf("pauth: addr=%d generic=%d\n", pa_addr, pa_generic);
+	for (k = 0; k < PA_KEYS; k++)
+		printf("%s %s\n", pa_names[k],
+		    pa_signs(&mine, k) ? "signs" : "nop");
+	fflush(stdout);
+	if ((pid = fork()) == 0) {
+		pa_sign(&theirs);
+		_exit(pa_differ(&mine, &theirs));
+	}
+	pa_report("fork", &mine, pa_wait(pid), 0, "equal", "DIFFERS");
+	fflush(stdout);
+	if ((pid = vfork()) == 0) {
+		pa_sign(&theirs);
+		_exit(pa_differ(&mine, &theirs));
+	}
+	pa_report("vfork", &mine, pa_wait(pid), 0, "equal", "DIFFERS");
+	fflush(stdout);
+	pa_report("exec", &mine, pa_exec_case(&mine), 1, "new", "SAME");
+	/* and the parent's are what they were */
+	pa_sign(&theirs);
+	pa_report("parent", &mine, pa_differ(&mine, &theirs), 0, "equal",
+	    "DIFFERS");
+	if (pa_addr)
+		trap_case("bad", pa_bad_probe);
+#else
+	printf("skipped: arm64 only\n");
+#endif
+}
+
+/*
+ * `difftest syscalls pauth move`, the smoke's: PA_MOVERS movers at once,
+ * more than the CPUs, so every CPU loads one's keys after another's.
+ */
+static void
+pauth_move(void)
+{
+#ifdef __aarch64__
+	pid_t pid[PA_MOVERS];
+	int i, r = 0;
+
+	section("pauth move");
+	for (i = 0; i < PA_MOVERS; i++)
+		if ((pid[i] = fork()) == 0) {
+			execlp(pa_self, pa_self, "pauth-move", (char *)NULL);
+			_exit(PA_BROKEN);
+		}
+	for (i = 0; i < PA_MOVERS; i++)
+		r |= pa_wait(pid[i]);
+	if (r & PA_BROKEN)
+		printf("move: a child failed\n");
+	else {
+		printf("move %s\n", r & ~PA_MOVED ? "DIFFERS" : "equal");
+		printf("move cpus %d\n", r & PA_MOVED ? 2 : 1);
+	}
+#else
+	section("pauth move");
+	printf("skipped: arm64 only\n");
+#endif
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -6735,6 +7094,7 @@ static const struct {
 	{ "pledge", t_pledge },
 	{ "pledgefifo", t_pledgefifo },
 	{ "pledgeold", t_pledgeold },
+	{ "pauth", t_pauth },
 };
 
 /*
@@ -6779,7 +7139,7 @@ dirents(const char *path)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: difftest syscalls [section] | stat path ... | dirents dir |"
+	fprintf(stderr, "usage: difftest syscalls [section] | syscalls pauth move | stat path ... | dirents dir |"
 	    " truncate path len | utimes path sec |\n"
 	    "    pfkey-sa src dst spi replay authfile enckeyfile [tag]\n");
 	exit(2);
@@ -6805,7 +7165,18 @@ main(int argc, char *argv[])
 			usage();
 		return i;
 	}
-	if (strcmp(argv[1], "syscalls") == 0 && argc <= 3)
+#ifdef __aarch64__
+	pa_self = argv[0];
+	/* the images the pauth section executes: this program again */
+	if (strcmp(argv[1], "pauth-exec") == 0)
+		return pa_exec(argc, argv);
+	if (strcmp(argv[1], "pauth-move") == 0)
+		return pa_mover();
+#endif
+	if (strcmp(argv[1], "syscalls") == 0 && argc == 4 &&
+	    strcmp(argv[2], "pauth") == 0 && strcmp(argv[3], "move") == 0)
+		pauth_move();
+	else if (strcmp(argv[1], "syscalls") == 0 && argc <= 3)
 		syscalls(argc == 3 ? argv[2] : NULL);
 	else if (strcmp(argv[1], "stat") == 0 && argc > 2) {
 		for (i = 2; i < argc; i++)
