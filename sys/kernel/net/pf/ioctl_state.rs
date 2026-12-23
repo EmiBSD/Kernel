@@ -852,6 +852,7 @@ mod tests {
     use crate::net::pf::ioctl_queue::{pf_commit_queues, pf_free_queues};
     use crate::net::pf::ioctl_rule::PF_IOCTL;
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_if::pfi_kif_unref;
     use crate::net::pf::pf_ioctl::{PfCaller, pfioctl_locked};
     use crate::net::pf::pf_osfp::{pf_osfp_initialize, pf_osfp_test_reset};
     use crate::net::pf::pf_table::PFR_KENTRY_PL;
@@ -2326,8 +2327,9 @@ mod tests {
         assert_eq!(get(0), Err(Errno::EBUSY));
     }
 
-    /// Any bytes at all, of any of these commands: an answer, never a panic, and what a caller
-    /// may read afterwards has none of the kernel's addresses.
+    /// Any bytes at all, of any of these commands or as a state's image: an answer, never a
+    /// panic, and nowhere in what a caller may read afterwards the address of a rule, an
+    /// interface, a node, a state, a key or a list's head.
     #[test]
     fn no_argument_makes_the_kernel_panic() {
         let f = setup();
@@ -2342,9 +2344,12 @@ mod tests {
             DIOCCLRSRCNODES,
             DIOCKILLSRCNODES,
             DIOCADDSTATELIM,
+            DIOCGETSTATELIM,
             DIOCGETNSTATELIM,
             DIOCADDSOURCELIM,
+            DIOCGETSOURCELIM,
             DIOCGETNSOURCELIM,
+            DIOCGETSOURCE,
             DIOCGETNSOURCE,
             DIOCCLRSOURCE,
             DIOCADDQUEUE,
@@ -2354,10 +2359,44 @@ mod tests {
             DIOCOSFPADD,
             DIOCOSFPGET,
             DIOCIGETIFACES,
+            DIOCSETIFFLAG,
             DIOCCLRIFFLAG,
         ];
+        let kifs = || -> Vec<PfiKifRef> {
+            let w = pf_lock();
+            let there = PFI_IFS.iter(&*w);
+            there.map(|k| PoolArc::from_ref(k).unwrap()).collect()
+        };
+        let names: Vec<_> = kifs().iter().map(|k| k.pfik_name).collect();
+        let half = PF_STATUS.states_halfopen.load(Ordering::Relaxed);
+        // The pages of the objects there are, by which an address of any part of them is known.
+        fn page<T: ?Sized>(p: &T) -> u64 {
+            (core::ptr::from_ref(p).addr() >> 14) as u64
+        }
+        let fixed = [
+            page(&*r),
+            page(&**f.kif(0)),
+            page(&**f.kif(1)),
+            page(f.ifs[0].0),
+            page(f.ifs[1].0),
+            page(&PF_QUEUES_ACTIVE),
+            page(&PF_QUEUES_INACTIVE),
+            page(&TREE_SRC_TRACKING),
+            page(&TREE_ID),
+            page(&PFI_IFS),
+        ];
+        let mut ours = Vec::new();
+        let leaks = |ours: &[u64], bytes: &[u8]| {
+            let words = bytes.chunks_exact(8);
+            let mut pages = words.map(|w| u64::from_ne_bytes(w.try_into().unwrap()) >> 14);
+            pages.any(|p| p != 0 && (fixed.contains(&p) || ours.contains(&p)))
+        };
+        assert!(leaks(
+            &ours,
+            &(core::ptr::from_ref(&*r).addr() + 8).to_ne_bytes()
+        ));
         let mut rng = Rng(5);
-        let (mut ok, mut answers) = (0, Vec::new());
+        let (mut ok, mut answers, mut loaded) = (0, Vec::new(), [0; 2]);
         for step in 0..20_000 {
             if step % 50 == 0 {
                 teststate::end_all();
@@ -2366,6 +2405,36 @@ mod tests {
                     let k = tcp(C, port, P, 80);
                     add(f.kif(i), &r, PF_IN, [k.clone(), k], &[&sn]);
                 }
+                ours = Vec::from([page(&*sn)]);
+                for st in teststate::listed() {
+                    let key = st.key[PF_SK_WIRE].get().unwrap();
+                    ours.extend([page(&*st), page(&**key)]);
+                }
+            }
+            if rng.below(8) == 0 {
+                // A state's image with a few bytes of it anything, as `DIOCADDSTATE` has it.
+                let Some(st) = teststate::listed().into_iter().find(|st| is_linked(st)) else {
+                    continue;
+                };
+                let mut ps = zeroed::<PfiocState>();
+                pf_state_export(&mut ps.state, &st);
+                (ps.state.id, ps.state.creatorid) = (rng.next(), 1 + rng.below(3) as u32);
+                let mut keys = ps.state.key;
+                keys[0].port = [rng.next() as u16, 80];
+                keys[1] = keys[0];
+                ps.state.key = keys;
+                for _ in 0..rng.below(24) {
+                    let at = rng.below(size_of::<PfsyncState>());
+                    bytes_of_mut(from_mut(&mut ps.state))[at] = rng.next() as u8;
+                }
+                // The end of one a proxy has yet to finish sends a reset, which is another's test.
+                if ps.state.src.state == PF_TCPS_PROXY_DST {
+                    ps.state.src.state = PF_TCPS_PROXY_SRC;
+                }
+                let r = state_add(&ps);
+                loaded[usize::from(r.is_ok())] += 1;
+                assert!(r.is_err() || pf_state_image_ok(&ps.state));
+                continue;
             }
             let mut io = zeroed::<PfiocTable>();
             // Mostly nothing, small numbers, the memory there is, and anything.
@@ -2397,6 +2466,11 @@ mod tests {
             };
             let r = run(cmd, &mut io);
             ok += u32::from(r.is_ok());
+            let read = user_bytes(USER, 0x4000).unwrap();
+            assert!(
+                !leaks(&ours, bytes_of(from_ref(&io))) && !leaks(&ours, &read),
+                "{cmd:#x}"
+            );
             let answer = std::format!("{cmd:#x} {r:?}");
             if !answers.contains(&answer) {
                 answers.push(answer);
@@ -2404,6 +2478,7 @@ mod tests {
         }
         let all: String = answers.join("\n");
         assert!(ok > 2000 && answers.len() > 60, "{ok}\n{all}");
+        assert!(loaded.iter().all(|&n| n > 100), "{loaded:?}");
 
         teststate::end_all();
         run(DIOCCLRSRCNODES, &mut 0u64).unwrap();
@@ -2411,6 +2486,16 @@ mod tests {
         let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
         io.pfrio_flags = PFR_FLAG_ALLRSETS;
         run(DIOCRCLRTABLES, &mut io).unwrap();
+        // An interface made for a flag that is not `skip` has no count to go with, as in the C.
+        let mut io = ifaces("", 0);
+        io.pfiio_flags = !0;
+        run(DIOCCLRIFFLAG, &mut io).unwrap();
+        for kif in kifs() {
+            if !names.contains(&kif.pfik_name) {
+                pfi_kif_unref(&mut pf_lock(), &kif, PFI_KIF_REF_NONE);
+            }
+        }
+        PF_STATUS.states_halfopen.store(half, Ordering::Relaxed);
         under_net(|w, net| {
             pf_statelim_rollback(w, net);
             pf_sourcelim_rollback(w, net);
