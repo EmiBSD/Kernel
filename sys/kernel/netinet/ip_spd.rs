@@ -100,10 +100,8 @@
 //!   it (625, decision 62).
 //! - A policy without a gateway at all (`peer any`: an address of no family) names no peer, as
 //!   0.0.0.0 does; the C takes its empty address for one (627, decision 62).
-//! - A packet in is taken through the SA the policy caches without a look at where that SA is
-//!   from, as in the C: a policy that names no peer takes any host's of the flow through the SA
-//!   of the last one, and drops the same packet when that SA is not cached (628: kept, the
-//!   user decides).
+//! - A policy that names no peer takes a packet only through an SA from the packet's own source;
+//!   the C takes it through the SA the policy caches, whoever's it is (628, decision 64).
 //! - A negative `hlen`, which no caller passes, is `EINVAL`, not a `panic(9)` of `m_copydata`.
 //! - The flow of an IPv6 packet has the protocol of the header after the IPv6 one, an extension
 //!   header's too, and no ports then: the C's.
@@ -331,8 +329,11 @@ impl<'a> Match<'a> {
         // Do we have a cached entry? If so, check if it's still valid.
         let mut c = CacheHold::enter_valid(self.ipo);
         if let Some(tdb) = tdbin {
-            // Direct match in the cache.
-            if c.tdb().is_some_and(|cached| core::ptr::eq(cached, tdb)) {
+            // Direct match in the cache. A policy without a peer caches the SA of the last
+            // packet's source, which may not be this one's.
+            if c.tdb().is_some_and(|cached| core::ptr::eq(cached, tdb))
+                && (!self.dignore || self.serves_input(tdb))
+            {
                 return self.answer(&c);
             }
             // Match source/dest IDs.
@@ -1753,7 +1754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_without_a_peer_takes_any_source_through_the_sa_it_caches_as_in_the_c() {
+    fn a_policy_without_a_peer_takes_no_other_source_through_the_sa_it_caches() {
         let _t = setup();
         let before = nout();
         let (ipo, own) = net(|net| {
@@ -1766,9 +1767,7 @@ mod tests {
         assert_eq!(next(), 'd', "SRC's SA is not SRC + 1's");
         assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
         // docs/OPENBSD_BUGS.md, 628: the same packet, while SRC's SA is cached.
-        assert_eq!(next(), 'n');
         assert!(same(cached(&ipo).as_ref(), &own));
-        uncache(&ipo);
         assert_eq!(next(), 'd');
         assert_eq!(acquired().len(), 1);
         net(|net| {
