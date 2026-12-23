@@ -290,3 +290,7 @@ root on both, gives `vio1` the addresses `192.168.77.1` and `.2` and pings acros
 `ifconfig(8)` and pings through it. Both need `just userland` first and are part of
 `just smoke`. An ESP tunnel (M9c) uses the same outer addresses, with `ipsecctl -f` over a
 file `echo`ed into place as further `--a-send`/`--b-send` pairs.
+
+With `--b-openbsd`, VM B is the OpenBSD snapshot of `diff-openbsd` (`target/openbsd/<arch>/`,
+installed by a `just diff-openbsd` run; `smoke2` fetches and installs nothing), booted under
+`-snapshot` on the same link and driven by the same `--b-` and `--both-` scripts.

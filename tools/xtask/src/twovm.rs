@@ -17,7 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `xtask smoke2`: two EmiBSD VMs of the same arch, booted concurrently on a private link.
+//! `xtask smoke2`: two VMs of the same arch, booted concurrently on a private link: two
+//! EmiBSD ones, or with `--b-openbsd` an EmiBSD one (A) and a real OpenBSD one (B).
 //!
 //! M9b (WireGuard) and M9c (IPsec ESP) need a tunnel between two machines. Each VM keeps its
 //! `vio0` on QEMU's user-mode network and gets a second virtio-net NIC, `vio1`, on a link that
@@ -32,6 +33,7 @@
 //!
 //! ```text
 //! cargo xtask smoke2 --arch A (--image tree|init | --kernel K --root ...) [--timeout SECS] [--show-transcripts]
+//!     [--b-openbsd]
 //!     [--both-send-after L --both-send T]... [--both-expect L]...
 //!     [--a-send-after L --a-send T]... [--a-expect L]...
 //!     [--b-send-after L --b-send T]... [--b-expect L]... [--reject L]...
@@ -42,6 +44,11 @@
 //! VM that is done keeps running until the other one is, since the other may still be talking
 //! to it. A VM that is not done after the timeout, or whose QEMU exits early, fails the run;
 //! both transcripts are printed then. A `--reject` line in either transcript fails the run too.
+//!
+//! `--b-openbsd` boots, as VM B, the OpenBSD snapshot `just diff-openbsd` installed
+//! (`diffopenbsd.rs`, under `-snapshot`, so nothing done to it is kept), on the same link and
+//! with the same script syntax; its efiboot boots by itself, so nothing is typed at it and
+//! `--expect-root` is asked of A alone. It never fetches or installs anything.
 
 use std::net::UdpSocket;
 use std::path::Path;
@@ -131,6 +138,18 @@ pub struct Plan {
     pub disk_fresh: bool,
     /// `--disks N`: persistent disks per VM (1 to `boot::MAX_DISKS`).
     pub disks: usize,
+    /// `--b-openbsd`: VM B is the installed OpenBSD snapshot.
+    pub b_openbsd: bool,
+}
+
+impl Plan {
+    /// Expects `line` (`--expect-root`'s) of each VM that boots our image.
+    fn expect_root(&mut self, line: &str) {
+        self.a.expects.push(line.to_string());
+        if !self.b_openbsd {
+            self.b.expects.push(line.to_string());
+        }
+    }
 }
 
 /// The `--<who>-send-after`/`--<who>-send` pairs and `--<who>-expect` lines, with the
@@ -179,6 +198,7 @@ pub fn parse_plan(args: &[&str]) -> Result<Plan> {
             .collect(),
         disk_fresh: args.contains(&"--disk-fresh"),
         disks: crate::disks_flag(args)?,
+        b_openbsd: args.contains(&"--b-openbsd"),
     })
 }
 
@@ -247,14 +267,18 @@ impl Vm {
     }
 }
 
-/// Boots two VMs of `arch` from `boot`'s efiboot image and runs `plan` on them.
+/// Boots two VMs of `arch` from `boot`'s efiboot image (VM B from the OpenBSD snapshot
+/// with `--b-openbsd`) and runs `plan` on them.
 pub(crate) fn smoke2(boot: &Boot<'_>, mut plan: Plan) -> Result<()> {
     // `--expect-root`: both VMs find their root by the image's DUID.
     if let Some(line) = boot.efiboot.expect_root.as_ref() {
-        plan.a.expects.push(line.clone());
-        plan.b.expects.push(line.clone());
+        plan.expect_root(line);
     }
     let arch = boot.arch;
+    if plan.b_openbsd {
+        crate::diffopenbsd::installed(boot.root, arch)
+            .map_err(|e| format!("--b-openbsd: {e}; run `just diff-openbsd` first"))?;
+    }
     let mut attempt = 1;
     loop {
         let ports = free_udp_ports()?;
@@ -313,18 +337,30 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
     let mut vms: Vec<Vm> = Vec::new();
     for (index, script) in [plan.a.clone(), plan.b.clone()].into_iter().enumerate() {
         let link = vm_link(index, ports);
-        let mut cmd = boot::qemu_command(
-            root,
-            arch,
-            &efiboot.image,
-            "stdio",
-            Some(&link),
-            &boot::Disks {
-                fresh: plan.disk_fresh,
-                count: plan.disks,
-                set: None,
-            },
-        )?;
+        let openbsd = index == 1 && plan.b_openbsd;
+        let command = if openbsd {
+            crate::diffopenbsd::openbsd_qemu(root, arch, &crate::diffopenbsd::Boot::Link(&link))
+        } else {
+            boot::qemu_command(
+                root,
+                arch,
+                &efiboot.image,
+                "stdio",
+                Some(&link),
+                &boot::Disks {
+                    fresh: plan.disk_fresh,
+                    count: plan.disks,
+                    set: None,
+                },
+            )
+        };
+        let mut cmd = match command {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                kill_all(&mut vms);
+                return Err(e);
+            }
+        };
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -357,6 +393,7 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
             typist: efiboot
                 .boot_line
                 .as_deref()
+                .filter(|_| !openbsd)
                 .map(crate::efiboot::BootTypist::new),
         });
     }
@@ -671,6 +708,22 @@ mod tests {
         let (x, y) = free_udp_ports().unwrap();
         assert_ne!(x, y);
         assert_ne!(x, 0);
+    }
+
+    #[test]
+    fn plan_takes_b_openbsd_and_then_asks_the_root_line_of_a_alone() {
+        let plan = parse_plan(&["--arch", "arm64"]).unwrap();
+        assert!(!plan.b_openbsd);
+        for (args, b_expects) in [
+            (&["--arch", "arm64"][..], vec!["swap on"]),
+            (&["--arch", "arm64", "--b-openbsd"][..], vec![]),
+        ] {
+            let mut plan = parse_plan(args).unwrap();
+            assert_eq!(plan.b_openbsd, args.contains(&"--b-openbsd"));
+            plan.expect_root("swap on");
+            assert_eq!(plan.a.missing(b""), vec!["swap on"]);
+            assert_eq!(plan.b.missing(b""), b_expects);
+        }
     }
 }
 /* </TESTS> */
