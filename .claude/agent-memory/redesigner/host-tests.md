@@ -609,3 +609,4 @@ metadata:
 - (N8.6d) A test fixture's lookup that takes a reference (`pf_tagname2tag`, `gettdb`) used twice in two asserts leaks one: bind it once, assert, give it back.
 - (N8.6d) A ddb function that wants the net lock asks `netlock::write_held()` before `NETLOCK.try_read()`: the stopped process may be the writer, and `try_read` of one's own write is `panic(9)`, as `try_lock` of one's own mutex.
 - (N8.6c2b) A fixture that calls `testipsec::setup()` calls `testipsec::clock()` first, before the wheel's lock and `MEMORY`: `nd6::tests::setup` takes the clock's lock and then `MEMORY`, and a filtered run (time still 0) hung on it; the whole suite seldom shows it.
+- A site gated `any(test, feature = "pfsync")` runs in every other module's tests, which do not take pfsync's turn: an SA of a parallel ESP test would be queued on another test's `pfsync0`. Until the suites share a turn, such a site stays on the feature alone (N8.6c1c).
