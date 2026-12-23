@@ -13488,7 +13488,9 @@ mod tests {
         /// - 932: that reason is the only one its caller gets; the kernel's gets the last one
         ///   that was counted, whatever it is;
         /// - 930: the state that is not made stays in this copy's half open count;
-        /// - 939: a RST over IPv6 does not have the rule's `ttl`.
+        /// - 939: a RST over IPv6 does not have the rule's `ttl`;
+        /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
+        ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`).
         ///
         /// Each picks at random its own port, when the one a packet has is taken on the new
         /// address, and its own ICMP identifier: the round ends there.
@@ -13521,7 +13523,7 @@ mod tests {
             let mut verdicts = BTreeMap::<(u8, u16), u32>::new();
             let (mut states, mut answers, mut twice) = (0, 0, 0);
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
-            let mut hopped = 0;
+            let (mut hopped, mut late, mut reused) = (0, 0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -13622,6 +13624,28 @@ mod tests {
                         break;
                     }
                     assert_eq!(rule, lz_rule, "{what}");
+                    // 737: the port of `af-to` is another state's.
+                    let taken = kd.af != kd.naf && why == PFRES_TRANSLATE;
+                    if taken {
+                        let to = [(&pd.nsaddr, pd.nsport), (&pd.ndaddr, pd.ndport)]
+                            .map(|(a, port)| (addr(a, pd.naf), port));
+                        let is = |st: &kp::PfStateRef| {
+                            let k = st.key[1].get().unwrap();
+                            let [a, b] = [0, 1].map(|i| (addr(&k.addr[i], k.af), k.port[i]));
+                            to == [a.clone(), b.clone()] || to == [b, a]
+                        };
+                        assert_eq!(v, PF_DROP, "{what}");
+                        assert!(made.iter().any(is), "{what}");
+                    }
+                    if taken && lz != PF_DROP {
+                        // This copy has it for two states, whose replies go to one of them, or
+                        // ends the other, a finished connection's.
+                        assert!(sm.is_some(), "{what}");
+                        reused += 1;
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     assert_eq!((v, sent.len()), (lz, lz_sent.len()), "{what}: {rule:?}");
                     // 939.
                     for (b, ..) in lz_sent
@@ -13647,6 +13671,22 @@ mod tests {
                         let n = |c: usize| after[c][i] - before[c][i];
                         [n(0), n(1)]
                     };
+                    if taken {
+                        // This one drops it later, for its state or before it for `max`.
+                        let theirs = [PFRES_STATEINS, PFRES_MAXSTATES];
+                        let theirs = theirs.map(|i| counted(usize::from(i)));
+                        assert!(
+                            matches!(theirs, [[1, 0], [0, 0]] | [[0, 0], [1 | 2, 0]]),
+                            "{what}: {theirs:?}"
+                        );
+                        let [theirs, ours] = counted(usize::from(PFRES_MATCH));
+                        assert_eq!(theirs, ours + 1, "{what}");
+                        assert_eq!(counted(usize::from(PFRES_TRANSLATE)), [0, 1], "{what}");
+                        late += 1;
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     for i in 0..PFRES_MAX {
                         let [theirs, ours] = counted(i);
                         let again = u64::from(lz_why != 0 && i == usize::from(lz_why));
@@ -13751,8 +13791,12 @@ mod tests {
                 "{states} {answers} {twice}"
             );
             assert!(
-                nested > 20 && elsewhere > 5 && lost > 5 && random > 20 && hopped > 20,
-                "{nested} {elsewhere} {lost} {random} {hopped}"
+                nested > 20 && elsewhere > 5 && lost > 5 && random > 20,
+                "{nested} {elsewhere} {lost} {random}"
+            );
+            assert!(
+                hopped > 20 && late > 20 && reused > 0,
+                "{hopped} {late} {reused}"
             );
         }
     }

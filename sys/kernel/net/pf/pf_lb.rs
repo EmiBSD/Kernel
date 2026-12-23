@@ -145,9 +145,12 @@
 //!   itself is used, kept as the C.
 //! - A packet of another family by a `match` rule's `af-to`, decided by a rule without a `nat`
 //!   pool, is dropped; the C stops the kernel (`docs/OPENBSD_BUGS.md` 938).
-//! - Kept as the C, since a peer or the packet's sender would see it: `af-to` from IPv6 to a
-//!   table takes the prefix length from the bytes of the table's name (736) and searches its
-//!   port among the states of the untranslated destination (737); a `least-states` pool keeps
+//! - `af-to` to a table goes to the table's address (decision 69, `docs/OPENBSD_BUGS.md` 736); the
+//!   C takes the bytes of the table's name for the length of a prefix, and an IPv4 destination
+//!   then keeps the low bits of the packet's own. And its search for a port is among the states
+//!   to the destination the packet leaves with, by its protocol there (737), which is found
+//!   first, once for each source address tried; the C looks for the untranslated one's.
+//! - Kept as the C, since a peer or the packet's sender would see it: a `least-states` pool keeps
 //!   the state it counted for an address a search for a port left, for the redirect of an
 //!   earlier `match` rule when the later one has both pools, and for the state of a `pass` rule
 //!   with `af-to` (738).
@@ -174,6 +177,8 @@
 //! - [`pf_get_sport`] reads its range of ports from the rule, where both callers took it, and
 //!   answers the address and the port. All its probes of one address are under one shared hold
 //!   of the state lock; the C makes them with `PF_LOCK` alone (as the stale node's walk).
+//! - The destination of `af-to` is a step of the search for a port, which needs it, and its
+//!   length of prefix is a line of the log of its own.
 //! - [`pf_set_rt_ifp`] answers how the state is routed ([`PfStateRt`]), which its creation
 //!   needs with the rest of its values, instead of writing it in a state that exists.
 
@@ -186,7 +191,7 @@ use libkern::hash::siphash::{SipHash24, SiphashKey};
 use sysdefs::base::endian::{htons, ntohs};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
-    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
+    PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_INOUT, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
     PF_POOL_NONE, PF_POOL_RANDOM, PF_POOL_ROUNDROBIN, PF_POOL_SRCHASH, PF_POOL_STICKYADDR,
     PF_POOL_TYPEMASK, PF_SK_STACK, PF_SK_WIRE, PF_SN_MAX, PF_SN_NAT, PF_SN_RDR, PF_SN_ROUTE,
     PfAddr, PfPoolWire, PfPoolhashkey, PfSnTypes,
@@ -785,10 +790,21 @@ fn pf_map_addr_states_increase(w: &PfWrite, h: &PfAddrHandle, af: SaFamily, addr
     false
 }
 
-/// `pf_get_sport`: the address the `nat` pool of `r` gives the packet's source, and a port on it
-/// (network order) that no state to the packet's destination has: one of the pool's range, the
-/// packet's own without a range. When an address has no port left, the pool's next is tried,
-/// for the types that have one. An ICMP packet that is no echo request keeps its type: port 0.
+/// Where a packet goes once it is translated: `ndaddr`, `ndport` (network order), and its
+/// protocol there, the other ICMP's after `af-to`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PfFar {
+    addr: PfAddr,
+    port: u16,
+    proto: u8,
+}
+
+/// `pf_get_sport`: the address the `nat` pool of `r` gives the packet's source, a port on it
+/// (network order) that no state to the packet's destination has, and that destination: one of
+/// the pool's range, the packet's own without a range. When an address has no port left, the
+/// pool's next is tried, for the types that have one. An ICMP packet that is no echo request
+/// keeps its type: port 0. The destination is the one the packet leaves with when `r` changes
+/// its family ([`af_far`]), as it may depend on the source found; the packet's own within one.
 ///
 /// The caller holds `PF_LOCK` and not the state lock, which this takes, shared, once for each
 /// address.
@@ -797,7 +813,7 @@ fn pf_get_sport(
     pd: &PfPdesc<'_>,
     r: &PfRuleRef,
     sns: &mut PfSns,
-) -> Result<(PfAddr, u16), PfNoAddr> {
+) -> Result<(PfAddr, u16, PfFar), PfNoAddr> {
     let mut turn = PfPoolTurn::default();
     let (af, src) = (pd.naf, &pd.nsaddr);
     let mut naddr = pf_map_addr(w, af, r, src, Some(&mut turn), sns, PfPoolSel::Nat)?;
@@ -806,18 +822,23 @@ fn pf_get_sport(
     let ports = match i32::from(pd.proto) {
         IPPROTO_ICMP if echo(ICMP_ECHO) => Some((1, u16::MAX)),
         IPPROTO_ICMPV6 if echo(ICMP6_ECHO_REQUEST) => Some((1, u16::MAX)),
-        IPPROTO_ICMP | IPPROTO_ICMPV6 => return Ok((naddr, 0)),
+        IPPROTO_ICMP | IPPROTO_ICMPV6 => {
+            let far = far(w, pd, r, &naddr, sns)?;
+            return Ok((naddr, 0, far));
+        }
         IPPROTO_TCP | IPPROTO_UDP if (a, b) != (0, 0) => Some((a.min(b), a.max(b))),
         _ => None,
     };
     loop {
-        if let Some(port) = free_port(pd, &naddr, ports)? {
-            return Ok((naddr, port));
+        let far = far(w, pd, r, &naddr, sns)?;
+        if let Some(port) = free_port(pd, &naddr, &far, ports)? {
+            return Ok((naddr, port, far));
         }
         match r.wire.nat.opts & PF_POOL_TYPEMASK {
             PF_POOL_RANDOM | PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES => {}
             _ => return Err(PfNoAddr),
         }
+        leave_far(w, pd, r, sns);
         naddr = pf_map_addr(w, af, r, src, Some(&mut turn), sns, PfPoolSel::Nat)?;
         if turn.is_over(&naddr, af) {
             return Err(PfNoAddr);
@@ -825,29 +846,67 @@ fn pf_get_sport(
     }
 }
 
-/// A port of `ports` (host order, both ends in it) that no state has from `naddr` to the
-/// packet's destination, network order: from one at random up, then from there down. The
+/// Where the packet `pd` goes from `nsaddr`, its new source: its own destination within a
+/// family, that of `af-to` ([`af_far`]) out of it.
+fn far(
+    w: &mut PfWrite,
+    pd: &PfPdesc<'_>,
+    r: &PfRuleRef,
+    nsaddr: &PfAddr,
+    sns: &mut PfSns,
+) -> Result<PfFar, PfNoAddr> {
+    if pd.af != pd.naf {
+        return af_far(w, pd, r, nsaddr, sns);
+    }
+    Ok(PfFar {
+        addr: pd.ndaddr,
+        port: pd.ndport,
+        proto: pd.proto,
+    })
+}
+
+/// The destination that [`far`] found is not the packet's: the source it was found for has no
+/// port left. The next source has its own, and its own node.
+fn leave_far(w: &mut PfWrite, pd: &PfPdesc<'_>, r: &PfRuleRef, sns: &mut PfSns) {
+    let picked = pd.af != pd.naf && used(PfPoolSel::Rdr.of(r)).is_some();
+    if picked
+        && r.wire.rdr.opts & PF_POOL_STICKYADDR != 0
+        && let Some(sn) = sns[PF_SN_RDR].take()
+    {
+        pf_remove_src_node(w, &sn);
+    }
+}
+
+/// A port of `ports` (host order, both ends in it) that no state has from `naddr` to `far`,
+/// network order: from one at random up, then from there down. The
 /// packet's own port, if it is free, without a range. [`PfNoAddr`] when no address can have a
 /// port of the range, since dynamic use may take none of them (`in_baddynamic`).
 fn free_port(
     pd: &PfPdesc<'_>,
     naddr: &PfAddr,
+    far: &PfFar,
     ports: Option<(u16, u16)>,
 ) -> Result<Option<u16>, PfNoAddr> {
-    // The state would be found from the other side.
-    let dir = if pd.dir == PF_IN { PF_OUT } else { PF_IN };
-    let (src, dst) = (usize::from(pd.sidx), usize::from(pd.didx));
+    // The state would be found from the other side. One of `af-to` has its far key the other
+    // way round (`pf_state_key_setup`), as a connection from here has both of its: it may meet
+    // the one of its own kind, on the stack's side, and theirs, on the wire's.
+    let (sidx, didx) = (usize::from(pd.sidx), usize::from(pd.didx));
+    let (dir, src, dst) = match pd.dir {
+        _ if pd.af != pd.naf => (PF_INOUT, didx, sidx),
+        PF_IN => (PF_OUT, sidx, didx),
+        _ => (PF_IN, sidx, didx),
+    };
     let mut key = PfStateKeyCmp {
         addr: [PfAddr::zeroed(); 2],
         port: [0; 2],
         rdomain: pd.rdomain,
         hash: 0,
         af: pd.naf,
-        proto: pd.proto,
+        proto: far.proto,
     };
-    pf_addrcpy(&mut key.addr[dst], &pd.ndaddr, key.af);
+    pf_addrcpy(&mut key.addr[dst], &far.addr, key.af);
     pf_addrcpy(&mut key.addr[src], naddr, key.af);
-    key.port[dst] = pd.ndport;
+    key.port[dst] = far.port;
     // Once for all the ports: `PF_LOCK` keeps every state where it is meanwhile.
     let states = pf_state_read();
     let mut free = |port: u16| {
@@ -911,7 +970,7 @@ pub fn pf_get_transaddr(
     };
 
     if used(PfPoolSel::Nat.of(r)).is_some() {
-        let (naddr, nport) = pf_get_sport(w, pd, r, sns).inspect_err(|_| {
+        let (naddr, nport, _) = pf_get_sport(w, pd, r, sns).inspect_err(|_| {
             let [low, high] = r.wire.nat.proxy_port;
             dpfprintf(
                 LOG_NOTICE,
@@ -977,7 +1036,6 @@ fn pf_get_transaddr_af(
     sns: &mut PfSns,
 ) -> Result<(), PfNoAddr> {
     let naf = pd.naf;
-    let rdr = &r.wire.rdr;
     let to_pool = used(PfPoolSel::Rdr.of(r)).is_some();
     let way = match (naf, to_pool) {
         (AF_INET, false) => "inet nat",
@@ -1003,59 +1061,96 @@ fn pf_get_transaddr_af(
         return Err(PfNoAddr);
     }
 
-    let (nsaddr, nport) = pf_get_sport(w, pd, r, sns).inspect_err(|_| {
+    let (nsaddr, nport, far) = pf_get_sport(w, pd, r, sns).inspect_err(|_| {
         let [low, high] = r.wire.nat.proxy_port;
         dpfprintf(
             LOG_NOTICE,
             format_args!("af-to NAT proxy port allocation ({low}-{high}) failed"),
         );
     })?;
-    pd.nsport = nport;
+    // An echo's answer going out has its type for its source's port.
+    pd.nsport = if pd.dir == PF_IN {
+        nport
+    } else {
+        other_echo(pd, nport)
+    };
+    pd.ndport = far.port;
+    pf_addrcpy(&mut pd.nsaddr, &nsaddr, naf);
+    pf_addrcpy(&mut pd.ndaddr, &far.addr, naf);
+    dpfprintf(
+        LOG_INFO,
+        format_args!(
+            "af-to {way} done, {} -> {}",
+            PfHost(&pd.nsaddr, pd.nsport, naf),
+            PfHost(&pd.ndaddr, pd.ndport, naf)
+        ),
+    );
+    Ok(())
+}
 
-    // An echo's type, the port of the side that sent it, is another number in the other ICMP.
-    let echo = match (i32::from(pd.proto), naf) {
-        (IPPROTO_ICMPV6, AF_INET) => Some([
+/// The port `port` of a packet that changes its family: an echo's type is another number in the
+/// other ICMP; anything else is as it was.
+fn other_echo(pd: &PfPdesc<'_>, port: u16) -> u16 {
+    let types = match (i32::from(pd.proto), pd.naf) {
+        (IPPROTO_ICMPV6, AF_INET) => [
             (ICMP6_ECHO_REQUEST, ICMP_ECHO),
             (ICMP6_ECHO_REPLY, ICMP_ECHOREPLY),
-        ]),
-        (IPPROTO_ICMP, AF_INET6) => Some([
+        ],
+        (IPPROTO_ICMP, AF_INET6) => [
             (ICMP_ECHO, ICMP6_ECHO_REQUEST),
             (ICMP_ECHOREPLY, ICMP6_ECHO_REPLY),
-        ]),
-        _ => None,
+        ],
+        _ => return port,
     };
-    let type_ = if pd.dir == PF_IN {
-        &mut pd.ndport
-    } else {
-        &mut pd.nsport
-    };
-    let same = |&&(from, _): &&(u8, u8)| *type_ == htons(u16::from(from));
-    if let Some(&(_, to)) = echo.as_ref().and_then(|e| e.iter().find(same)) {
-        *type_ = htons(u16::from(to));
-    }
+    let same = |&&(from, _): &&(u8, u8)| port == htons(u16::from(from));
+    types
+        .iter()
+        .find(same)
+        .map_or(port, |&(_, to)| htons(u16::from(to)))
+}
 
+/// The second half of `pf_get_transaddr_af`: where the packet goes in its new family from its
+/// new source `nsaddr`.
+fn af_far(
+    w: &mut PfWrite,
+    pd: &PfPdesc<'_>,
+    r: &PfRuleRef,
+    nsaddr: &PfAddr,
+    sns: &mut PfSns,
+) -> Result<PfFar, PfNoAddr> {
+    let (naf, rdr) = (pd.naf, &r.wire.rdr);
+    let mut port = pd.ndport;
+    if pd.dir == PF_IN {
+        port = other_echo(pd, port);
+    }
+    let to_pool = used(PfPoolSel::Rdr.of(r)).is_some();
     // The prefix, and how long it is.
     let len6 = |a: &PfAddr| in6_mask2len(&a.v6(), None);
     let (prefix, prefixlen) = if to_pool {
-        let prefix = pf_map_addr(w, naf, r, &nsaddr, None, sns, PfPoolSel::Rdr)?;
+        let prefix = pf_map_addr(w, naf, r, nsaddr, None, sns, PfPoolSel::Rdr)?;
         if rdr.proxy_port[0] != 0 {
-            pd.ndport = htons(rdr.proxy_port[0]);
+            port = htons(rdr.proxy_port[0]);
         }
-        if naf == AF_INET {
-            (prefix, in_mask2len(&rdr.addr.v.mask().v4()))
-        } else {
-            (prefix, len6(&rdr.addr.v.mask()))
-        }
+        let mask = rdr.addr.v.mask();
+        // A table has its name there (`docs/OPENBSD_BUGS.md` 736): what it gives is an address.
+        let table = matches!(r.rdr.addr, PfAddrHandle::Tbl(_));
+        let len = match naf {
+            AF_INET if table => 32,
+            AF_INET => in_mask2len(&mask.v4()),
+            _ if table => 128,
+            _ => len6(&mask),
+        };
+        (prefix, len)
     } else if naf == AF_INET {
         let len = len6(&r.wire.dst.addr.v.mask());
         (pd.ndaddr, if len < 32 { 96 } else { len })
     } else {
-        (nsaddr, len6(&r.wire.nat.addr.v.mask()).min(96))
+        (*nsaddr, len6(&r.wire.nat.addr.v.mask()).min(96))
     };
     // An IPv6 mask with a hole has the length -1, which is none: 255, as the C passes it.
     let (family, len) = (i32::from(naf), prefixlen as u8);
-    let mut ndaddr = PfAddr::zeroed();
-    let (src, dst) = (&pd.ndaddr.addr8, &mut ndaddr.addr8);
+    let mut addr = PfAddr::zeroed();
+    let (src, dst) = (&pd.ndaddr.addr8, &mut addr.addr8);
     let mapped = if to_pool && naf == AF_INET {
         inet_nat46(family, src, dst, &prefix.addr8, len)
     } else {
@@ -1066,17 +1161,13 @@ fn pf_get_transaddr_af(
     if mapped.is_err() && naf == AF_INET {
         return Err(PfNoAddr);
     }
-    pf_addrcpy(&mut pd.nsaddr, &nsaddr, naf);
-    pf_addrcpy(&mut pd.ndaddr, &ndaddr, naf);
-    dpfprintf(
-        LOG_INFO,
-        format_args!(
-            "af-to {way} done, prefixlen {prefixlen}, {} -> {}",
-            PfHost(&pd.nsaddr, pd.nsport, naf),
-            PfHost(&pd.ndaddr, pd.ndport, naf)
-        ),
-    );
-    Ok(())
+    dpfprintf(LOG_INFO, format_args!("af-to: prefixlen {prefixlen}"));
+    let proto = match i32::from(pd.proto) {
+        IPPROTO_ICMP => IPPROTO_ICMPV6 as u8,
+        IPPROTO_ICMPV6 => IPPROTO_ICMP as u8,
+        _ => pd.proto,
+    };
+    Ok(PfFar { addr, port, proto })
 }
 
 /// `pf_set_rt_ifp`: where the state of `r` for the source `saddr` sends its packets; `None` when
@@ -1173,12 +1264,13 @@ mod tests {
     use hal::ds::owned::{OwnedEntry, OwnedList};
     use hal::mem::pool::PR_WAITOK;
     use sysdefs::net::pfvar::{
-        PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_TABLE, PF_ROUTETO, PFR_TFLAG_ACTIVE,
+        PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_TABLE, PF_PASS, PF_ROUTETO, PFR_TFLAG_ACTIVE,
         PFR_TFLAG_COUNTERS, PFRKE_ROUTE, PfRuleWire, PfrTable,
     };
 
     use super::*;
-    use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::hdr::pf_setup_pdesc;
+    use crate::net::pf::pd::testpd::{Rng, ip, mbuf};
     use crate::net::pf::pf_table::pfr_insert_kentry;
     use crate::net::pf::pf_table_ioctl::testtable::{
         self, add_addrs, addr4, cost4, del_tables, locked, made_table, pf4, pf6, table,
@@ -1193,7 +1285,8 @@ mod tests {
         testpf::{self, TreeKif},
     };
     use crate::net::pf::purge::teststate;
-    use crate::net::pf::state::pf_test_reset;
+    use crate::net::pf::rule_eval::testrules::World;
+    use crate::net::pf::state::{pf_state_key_setup, pf_test_reset};
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPBITS, dp_set};
     use crate::testutil::MEMORY;
     use crate::time::tc::TIME_UPTIME;
@@ -1494,7 +1587,7 @@ mod tests {
     /// `pf_get_sport` of the packet [`udp`], its port in host order.
     fn sport(r: &PfRuleRef) -> Result<([u8; 4], u16), PfNoAddr> {
         let mut sns = PfSns::default();
-        let (a, p) = pf_get_sport(&mut pf_lock(), &udp(), r, &mut sns)?;
+        let (a, p, _) = pf_get_sport(&mut pf_lock(), &udp(), r, &mut sns)?;
         Ok(([a.addr8[0], a.addr8[1], a.addr8[2], a.addr8[3]], ntohs(p)))
     }
 
@@ -2053,7 +2146,7 @@ mod tests {
             (pd.proto, pd.ndport, pd.naf) = (proto as u8, htons(ndport), af);
             let mut sns = PfSns::default();
             let r = nat([2048, 2050]);
-            let (_, port) = pf_get_sport(&mut pf_lock(), &pd, &r, &mut sns).unwrap();
+            let (_, port, _) = pf_get_sport(&mut pf_lock(), &pd, &r, &mut sns).unwrap();
             ntohs(port)
         };
         // An echo's id is any but 0; another ICMP packet keeps its type.
@@ -2169,7 +2262,7 @@ mod tests {
                 let r = pool_rule(PfPoolSel::Nat, of, PF_POOL_ROUNDROBIN, ports, |_| {});
                 let mut w = pf_lock();
                 let got = pf_get_sport(&mut w, &pd, &r, &mut PfSns::default());
-                assert_eq!(got.map(|(_, p)| ntohs(p)), want);
+                assert_eq!(got.map(|(_, p, _)| ntohs(p)), want);
                 assert_eq!(r.nat.run.get(&*w).counter.get().addr8[3], place);
             }
         }
@@ -2182,7 +2275,7 @@ mod tests {
             |_| {},
         );
         let got = pf_get_sport(&mut pf_lock(), &pd, &r, &mut PfSns::default());
-        assert_eq!(got.map(|(_, p)| ntohs(p)), Ok(6000));
+        assert_eq!(got.map(|(_, p, _)| ntohs(p)), Ok(6000));
         assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
         word.store(before, Ordering::Relaxed);
     }
@@ -2545,8 +2638,8 @@ mod tests {
     }
 
     /// `docs/OPENBSD_BUGS.md` 735: a prefix length that has no mapping gives no IPv4
-    /// destination, and the prefix itself for an IPv6 one, as the C. 736: a table's address is
-    /// not what a destination from IPv6 is mapped into.
+    /// destination, and the prefix itself for an IPv6 one, as the C. 736: the address of a table
+    /// is the destination, in both families, whatever the bytes of its name.
     #[test]
     fn af_to_with_no_prefix_length() {
         let _t = setup();
@@ -2562,29 +2655,172 @@ mod tests {
             assert_eq!(pd.ndaddr, pfx, "/{len}");
         }
         let kt = hosts("servers", &[7]);
-        let r = af_rule((pf4([10, 0, 0, 1]), 32), Some(tbl(&kt)), 0);
-        let mut pd = echo(AF_INET6, v6);
-        translate(&r, &mut pd, &mut None).unwrap();
-        assert_eq!(pd.ndaddr.addr32(0), pf4([192, 0, 2, 33]).addr32(0));
+        let server = pf6([0x2001, 0xdb8, 9, 9, 9, 9, 9, 9]);
+        pfr_insert_kentry(&kt, AF_INET6, &server, 128, 0).unwrap();
+        for name in [&b"servers"[..], b"__automatic_8a3b1c2d_10", &[0xff; 31]] {
+            let named = |r: PfRuleRef| {
+                let mut wire = r.wire;
+                wire.rdr.addr.v.tblname_mut()[..name.len()].copy_from_slice(name);
+                testpf::rule_of(wire, |h| h.rdr = PfPool::new(tbl(&kt).0, None, 0))
+            };
+            let r = named(af_rule((pf4([10, 0, 0, 1]), 32), Some(tbl(&kt)), 0));
+            let mut pd = echo(AF_INET6, v6);
+            translate(&r, &mut pd, &mut None).unwrap();
+            assert_eq!(pd.ndaddr.addr32(0), pf4([10, 0, 0, 7]).addr32(0));
+            let r = named(af_rule((pf6([1; 8]), 128), Some(tbl(&kt)), 0));
+            let mut pd = echo(AF_INET, pf4([192, 0, 2, 33]));
+            translate(&r, &mut pd, &mut None).unwrap();
+            assert_eq!(pd.ndaddr, server);
+        }
         assert_eq!(del_tables(&[table("servers", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 737: the search for a port does not see the states of `af-to`,
-    /// whose destination is not the packet's yet.
+    /// The packet [`udp`] as it comes over IPv6, to the address that has 8.8.8.8 in it.
+    fn udp6() -> PfPdesc<'static> {
+        PfPdesc {
+            af: AF_INET6,
+            naf: AF_INET,
+            dir: PF_IN,
+            sidx: 0,
+            didx: 1,
+            nsaddr: pf6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 5]),
+            ndaddr: pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]),
+            ..udp()
+        }
+    }
+
+    /// The state that the packet `from`, come in and translated by `af-to` into `pd`, makes.
+    fn made_by(kif: &TreeKif, pd: &PfPdesc<'_>, from: &PfPdesc<'_>) {
+        let head = if from.proto == IPPROTO_UDP as u8 {
+            [0, 1, 0, 2, 0, 12, 0, 0]
+        } else {
+            [ICMP6_ECHO_REQUEST, 0, 0, 0, 0, 77, 0, 1]
+        };
+        let b = [&head[..], &[0; 4]].concat();
+        let b = ip(
+            AF_INET6,
+            from.proto,
+            &from.nsaddr.addr8,
+            &from.ndaddr.addr8,
+            &b,
+        );
+        let (v, mut of) = pf_setup_pdesc(AF_INET6, PF_IN, Some(kif), mbuf(&b, true), &mut 0);
+        assert_eq!(v, PF_PASS);
+        of.naf = AF_INET;
+        (of.osport, of.odport) = (from.nsport, from.ndport);
+        (of.nsaddr, of.nsport) = (pd.nsaddr, pd.nsport);
+        (of.ndaddr, of.ndport) = (pd.ndaddr, pd.ndport);
+        let [skw, sks] = pf_state_key_setup(&of, -1).unwrap();
+        assert_eq!((skw.af, sks.af), (AF_INET6, AF_INET));
+        let st = teststate::state(kif, &testpf::rule(), None, &[], 1000);
+        teststate::insert(&st, skw, sks).unwrap();
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 737: `af-to` finds a port that no state has to the destination the
+    /// packet leaves with, be the state another of `af-to` or a connection that begins here; for
+    /// an echo the number is looked for in the other ICMP. Each source has its own destination.
     #[test]
-    fn af_to_searches_a_port_by_the_untranslated_destination() {
-        let _t = setup();
-        let kif = TreeKif::new("em0");
-        // 8.8.8.8:53 from 10.0.0.1:4000 is taken.
-        take(&kif, 1, 4000);
-        let r = af_rule((pf4([10, 0, 0, 1]), 32), None, 96);
-        let mut pd = udp();
-        (pd.af, pd.naf) = (AF_INET6, AF_INET);
-        pd.ndaddr = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]);
-        translate(&r, &mut pd, &mut None).unwrap();
+    fn af_to_searches_a_port_by_the_translated_destination() {
+        let k = World::new();
+        let r = |ports: [u16; 2]| {
+            let mut wire = af_rule((pf4([10, 0, 0, 1]), 32), None, 96).wire;
+            wire.nat.proxy_port = ports;
+            testpf::rule_of(wire, |_| {})
+        };
+        // 8.8.8.8:53 from 10.0.0.1:4000 is taken, as `nat-to` takes it.
+        take(&k.kif, 1, 4000);
+        let mut pd = udp6();
+        assert_eq!(translate(&r([4000; 2]), &mut pd, &mut None), Err(PfNoAddr));
+        // Another client's packet has 4001, and once that has its state too, no other.
+        let mut pd = udp6();
+        translate(&r([4000, 4001]), &mut pd, &mut None).unwrap();
         assert_eq!(pd.ndaddr.addr32(0), pf4([8, 8, 8, 8]).addr32(0));
-        assert_eq!((ntohs(pd.nsport), ntohs(pd.ndport)), (4000, 53));
+        assert_eq!((ntohs(pd.nsport), ntohs(pd.ndport)), (4001, 53));
+        made_by(&k.kif, &pd, &udp6());
+        let mut pd = udp6();
+        pd.nsaddr.addr8[15] = 6;
+        let again = translate(&r([4000, 4001]), &mut pd, &mut None);
+        assert_eq!(again, Err(PfNoAddr));
+        // To another destination they are free.
+        pd.ndaddr.addr8[15] = 9;
+        translate(&r([4000; 2]), &mut pd, &mut None).unwrap();
+
+        // An echo's identifier: every one but 77 has a state of ICMP to 8.8.8.8.
+        let v6 = pf6([0x64, 0xff9b, 0, 0, 0, 0, 0x808, 0x808]);
+        let mut pd = echo(AF_INET6, v6);
+        let far = af_far(
+            &mut pf_lock(),
+            &pd,
+            &r([0; 2]),
+            &pf4([10, 0, 0, 1]),
+            &mut PfSns::default(),
+        );
+        let (port, proto) = (htons(u16::from(ICMP_ECHO)), IPPROTO_ICMP as u8);
+        let addr = pf4([8, 8, 8, 8]);
+        assert_eq!(far, Ok(PfFar { addr, port, proto }));
+        translate(&r([0; 2]), &mut pd, &mut None).unwrap();
+        let id = pd.nsport;
+        made_by(&k.kif, &pd, &echo(AF_INET6, v6));
+        let used = Some((ntohs(id), ntohs(id)));
+        let far = far.unwrap();
+        let naddr = pf4([10, 0, 0, 1]);
+        let port = free_port(&echo(AF_INET6, v6), &naddr, &far, used);
+        assert_eq!(port, Ok(None));
         teststate::end_all();
+    }
+
+    /// The destination of `af-to` is the one of the source that has a port: a pool that goes by
+    /// the source ([`PF_POOL_SRCHASH`]) or remembers it gives the second source its own.
+    #[test]
+    fn a_source_with_no_port_leaves_its_destination() {
+        let k = World::new();
+        let (from, to) = (hosts("from", &[1, 2]), hosts("servers", &[8, 9]));
+        for opts in [PF_POOL_SRCHASH, PF_POOL_ROUNDROBIN | PF_POOL_STICKYADDR] {
+            let mut wire = af_rule((pf4([10, 0, 0, 1]), 32), Some(tbl(&to)), 0).wire;
+            wire.rdr.opts = opts;
+            wire.nat = pool_rule(
+                PfPoolSel::Nat,
+                tbl(&from),
+                PF_POOL_ROUNDROBIN,
+                [4000; 2],
+                |_| {},
+            )
+            .wire
+            .nat;
+            let r = testpf::rule_of(wire, |h| {
+                h.nat = PfPool::new(tbl(&from).0, None, 0);
+                h.rdr = PfPool::new(tbl(&to).0, None, 0);
+            });
+            // The first source's port is taken to each of the servers.
+            for to in [8, 9] {
+                let mut pd = udp6();
+                (pd.nsaddr, pd.ndaddr) = (pf4([10, 0, 0, 1]), pf4([10, 0, 0, to]));
+                (pd.nsport, pd.naf) = (htons(4000), AF_INET);
+                let mut from = udp6();
+                from.nsaddr.addr8[15] = to;
+                made_by(&k.kif, &pd, &from);
+            }
+            let (mut pd, mut sns) = (udp6(), PfSns::default());
+            pf_get_transaddr(&mut pf_lock(), &r, &mut pd, &mut sns, &mut None).unwrap();
+            assert_eq!(pd.nsaddr.addr8[..4], [10, 0, 0, 2]);
+            let mut held = pf_lock();
+            let w = &mut held;
+            if let Some(sn) = &sns[PF_SN_RDR] {
+                assert_eq!(sn.addr.addr32(0), pd.nsaddr.addr32(0));
+                let raddr = sn.run.get(&**w).raddr.get();
+                assert_eq!(raddr.addr32(0), pd.ndaddr.addr32(0));
+                assert_eq!(r.run.get(&**w).src_nodes.get(), 1, "the first's went");
+                pf_remove_src_node(w, sn);
+            } else {
+                let mut of = PfSns::default();
+                let by = pf_map_addr(w, AF_INET, &r, &pd.nsaddr, None, &mut of, PfPoolSel::Rdr);
+                assert_eq!(by.unwrap().addr32(0), pd.ndaddr.addr32(0));
+            }
+            drop(held);
+            teststate::end_all();
+        }
+        let names = ["from", "servers"].map(|n| table(n, "", 0));
+        assert_eq!(del_tables(&names), Ok(2));
     }
 
     /// A rule without a `nat` pool, which decides about a packet of another family by an
