@@ -15004,7 +15004,10 @@ mod tests {
         /// - 939: a RST over IPv6 does not have the rule's `ttl`;
         /// - 868: the first packet of an `af-to` state that has no port to change stays in its
         ///   own family; an ICMP message that the other family does not have (a timestamp
-        ///   request) also does, with a state, where the kernel drops it and makes none.
+        ///   request) also does, with a state, where the kernel drops it and makes none;
+        /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
+        ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
+        /// - 738: a state of `af-to` does not name the rule that translates it.
         ///
         /// By chance each gives an ICMP echo whose source it translates an identifier of its
         /// own: that alone, and the checksum with it, may differ in the packet and in the state.
@@ -15038,6 +15041,7 @@ mod tests {
             let (mut states, mut answers, mut twice) = (0, 0, 0);
             let (mut nested, mut elsewhere, mut lost, mut random) = (0, 0, 0, 0);
             let (mut hopped, mut turned, mut alone, mut own) = (0, 0, 0, 0);
+            let (mut families, mut late, mut reused) = (0, 0, 0);
             for round in 0..20_000 {
                 kernel::netinet::ip_icmp::icmp_test_reset();
                 kernel::netinet6::icmp6::icmp6_test_reset();
@@ -15143,6 +15147,59 @@ mod tests {
                     }
                     times.clone_from(&now[0]);
                     assert_eq!(rule, lz_rule, "{what}");
+                    // 737: the port of `af-to` is another state's.
+                    let taken = kd.af != kd.naf && why == PFRES_TRANSLATE;
+                    if taken {
+                        // The state's far key, its source where a packet the other way has it.
+                        let mut to = [(&pd.nsaddr, pd.nsport), (&pd.ndaddr, pd.ndport)]
+                            .map(|(a, port)| (addr(a, pd.naf), port));
+                        if dir == PF_IN {
+                            to.swap(0, 1);
+                        }
+                        let proto = match i32::from(pd.proto) {
+                            IPPROTO_ICMP => IPPROTO_ICMPV6 as u8,
+                            IPPROTO_ICMPV6 => IPPROTO_ICMP as u8,
+                            _ => pd.proto,
+                        };
+                        let bound = rm.unwrap().rule_flag.get() & PFRULE_IFBOUND != 0;
+                        let kif = if bound {
+                            &kifs[on]
+                        } else {
+                            kv::PFI_ALL.get().unwrap()
+                        };
+                        // An answer to it is the state's, on the wire's side or by `af-to`; or
+                        // both cannot be in the table.
+                        let is = |st: &kp::PfStateRef| {
+                            let keys = [0, 1].map(|i| st.key[i].get().unwrap());
+                            let [wire, stack] = keys.map(|k| {
+                                let ends = [0, 1].map(|i| (addr(&k.addr[i], k.af), k.port[i]));
+                                (k.af, k.proto, ends) == (pd.naf, proto, to)
+                            });
+                            let closed = |p: &kv::PfStatePeer| {
+                                i32::from(p.state.get())
+                                    >= sysdefs::netinet::tcp_fsm::TCPS_FIN_WAIT_2
+                            };
+                            let over = i32::from(proto) == IPPROTO_TCP
+                                && closed(&st.src)
+                                && closed(&st.dst);
+                            let same = PoolArc::ptr_eq(&st.kif, kif) && st.conf.direction == dir;
+                            wire || stack && (keys[0].af != keys[1].af || same && !over)
+                        };
+                        assert_eq!(v, PF_DROP, "{what}");
+                        assert!(made.iter().any(is), "{what}");
+                    }
+                    if taken && lz != PF_DROP {
+                        // This copy has it for two states, whose replies go to one of them,
+                        // ends the other, a finished connection's, or makes none for this
+                        // packet: a fragment, or a rule that keeps no state.
+                        let fragment = pd.virtual_proto == PF_VPROTO_FRAGMENT;
+                        let none = fragment || rm.unwrap().keep_state == 0;
+                        assert_ne!(sm.is_some(), none, "{what}");
+                        reused += 1;
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     // 868.
                     let turns = pd.af != pd.naf;
                     let request = i32::from(pd.proto) == IPPROTO_ICMP && pd.hdr_bytes()[0] == 13;
@@ -15184,6 +15241,22 @@ mod tests {
                         let n = |c: usize| after[c][i] - before[c][i];
                         [n(0), n(1)]
                     };
+                    if taken {
+                        // This one drops it later, for its state or before it for `max`.
+                        let theirs = [PFRES_STATEINS, PFRES_MAXSTATES];
+                        let theirs = theirs.map(|i| counted(usize::from(i)));
+                        assert!(
+                            matches!(theirs, [[1, 0], [0, 0]] | [[0, 0], [1 | 2, 0]]),
+                            "{what}: {theirs:?}"
+                        );
+                        let [theirs, ours] = counted(usize::from(PFRES_MATCH));
+                        assert_eq!(theirs, ours + 1, "{what}");
+                        assert_eq!(counted(usize::from(PFRES_TRANSLATE)), [0, 1], "{what}");
+                        late += 1;
+                        crate::kern::uipc_mbuf::m_freem(pd.m);
+                        apart = true;
+                        break;
+                    }
                     for i in 0..PFRES_MAX {
                         let [theirs, ours] = counted(i);
                         let again = u64::from(lz_why != 0 && i == usize::from(lz_why));
@@ -15260,6 +15333,27 @@ mod tests {
                                 v[at] = 0;
                             }
                         }
+                        if kd.af != kd.naf {
+                            // 738: this copy has the last rule that translated the packet within
+                            // its family, or none; the kernel the one that decided.
+                            let by = st.natrule.as_ref().unwrap();
+                            assert!(PoolArc::ptr_eq(by, &st.rule), "{what}");
+                            assert_ne!(by.wire.rule_flag & PFRULE_AFTO, 0, "{what}");
+                            let within = st
+                                .match_rules
+                                .iter()
+                                .map(|i| &i.r)
+                                .take_while(|r| r.wire.rule_flag & PFRULE_AFTO == 0)
+                                .filter(|r| {
+                                    let used = |p: &PfPoolWire| p.addr.type_ != PF_ADDR_NONE;
+                                    used(&r.wire.nat) || used(&r.wire.rdr)
+                                })
+                                .last();
+                            let within = within.map_or(u64::MAX, |r| u64::from(r.nr.get()));
+                            assert_eq!(lz[17], within, "{what}");
+                            lz[17] = u64::from(by.nr.get());
+                            families += 1;
+                        }
                         assert_eq!(s, lz, "{what}");
                         states += 1;
                     }
@@ -15319,8 +15413,12 @@ mod tests {
                 "{states} {answers} {twice}"
             );
             assert!(
-                nested > 20 && elsewhere > 5 && lost > 5 && random > 20 && hopped > 20,
-                "{nested} {elsewhere} {lost} {random} {hopped}"
+                nested > 20 && elsewhere > 5 && lost > 5 && random > 20,
+                "{nested} {elsewhere} {lost} {random}"
+            );
+            assert!(
+                hopped > 20 && families > 20 && late > 20 && reused > 0,
+                "{hopped} {families} {late} {reused}"
             );
             assert!(turned > 20 && alone > 5, "{turned} {alone}");
             // By chance an echo keeps its identifier, once in 65,535.

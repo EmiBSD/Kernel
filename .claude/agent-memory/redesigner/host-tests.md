@@ -687,3 +687,6 @@ metadata:
 - The SA's `sysctl(2)` dump has its extensions in the order `pfkeyv2_get` writes them (39 before 36), a message to a socket by type: compare them sorted (`by_type`) (N8.6d)
 - `in6::tests::add` on an interface up and running leaves the address tentative, and `ip6_input_if` drops what comes to it with no counter: clear `IN6_IFF_TENTATIVE` first (N8.6d)
 - `cp -Rc other/target target` when `target` exists makes `target/target`, 12 GB that nothing uses: remove or rename the old one first (N8.6d)
+- A comparison of `bsd`'s and the kernel's copy that panics holding `PF_LOCK` or leaving states makes the later tests of the run hang or fail (`diff_pf_test`, `diff_pfioctl_*`): run the first failing one alone, with `--nocapture --test-threads=1`, before reading the others (N8.5g1 run 4).
+- An exemption in a differential test names the row, asserts the row's shape (here: the refused port is another state's, by its key) and counts itself, and the count is asserted at the end; `assert_ne!` between the two copies' results is wrong when they may agree by chance (N8.5g1 run 4).
+- A test that never ends is a finding first: the kernel's weighted pick looped because the table's common weight was wrong, as in the C. `sample <pid>` names the function; a `kpanic` after 100,000 turns that prints the loop's variables names the cause (N8.5g1 run 4).

@@ -176,6 +176,7 @@ use crate::assert::{kassert, kpanic};
 use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::link::PfInpLink;
+use crate::net::pf::pf_lb::PfCounted;
 use crate::net::pf::pfvar::{
     PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
     PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
@@ -561,6 +562,10 @@ pub struct PfState {
     /// The state counts in `states_halfopen` ([`PfState::count_half_open`],
     /// [`PfState::uncount_half_open`]). In no image of the state.
     half_open: AtomicBool,
+    /// The addresses that `least-states` pools gave the state and count it for (PF), from its
+    /// creator until its end (`pf_postprocess_addr`): none for a peer's (`pfsync(4)`). In no
+    /// image of the state.
+    pub counted: ExclGuarded<PfCounted>,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -602,6 +607,7 @@ impl PfState {
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
             half_open: AtomicBool::new(false),
+            counted: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, PfCounted::default()),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
