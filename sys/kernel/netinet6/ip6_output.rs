@@ -108,10 +108,12 @@
 //!   `test`, which passes every packet before registration; a packet pf tagged
 //!   `PF_TAG_REROUTE` reruns the route lookup (the C's `goto reroute` is a labelled loop).
 //! - Not configured, a comment at its site: `MROUTING` (`ip6_mforward`).
-//! - `idgen32` (`crypto/idgen.c`, `bsd`'s until crypto moves) is reached through the `Inet`
-//!   leg `ip6_randomid`, `bsd`'s generator. The counters of software checksums are the
-//!   kernel's: UDP's (`udps_outswcsum`) `udpstat_inc` since N6.6b0 (the `Inet` leg
-//!   `udpstat_outswcsum` before it), TCP's `tcpstat_inc` since N6.6a1.
+//! - `ip6_id_ctx` sits inside a mutex (IPL_SOFTNET), as LZ's: the C calls `idgen32` with no
+//!   lock from senders that share the net lock (`solock_shared`, UDP's), where two CPUs that
+//!   read one counter give two datagrams one identification (docs/OPENBSD_BUGS.md, row 957).
+//! - The counters of software checksums are the kernel's: UDP's (`udps_outswcsum`)
+//!   `udpstat_inc` since N6.6b0 (the `Inet` leg `udpstat_outswcsum` before it), TCP's
+//!   `tcpstat_inc` since N6.6a1.
 //! - `in6_proto_cksum_out` stores no pseudo-header checksum when `ip6_lasthdr` finds the chain
 //!   invalid (the C would write at offset -1 plus the field offset), as LZ.
 //! - `ip6_ctloutput`'s `PRCO_GETOPT` without an answer mbuf is `panic(9)` (`sogetopt` always
@@ -186,15 +188,17 @@
 //! - N8.6c2c, `ip6_output_ipsec_lookup` and `ip6_output_ipsec_send`: what they have line for
 //!   line with `ip_output.c`'s is written once, in `kernel::netinet::ipsec_output`
 //!   (`ipsec_out_*`); see `kernel::netinet::ip_output`'s.
-//! - `ip6_id_ctx`'s `StaticCell` (2 `unsafe`) is `bsd`'s generator behind the `ip6_randomid`
-//!   leg (the module's deviations).
+//! - `ip6_id_ctx`'s `StaticCell` beside its mutex (2 `unsafe`) is [`IP6_ID_CTX`], the context
+//!   inside the mutex that guards it. It was `bsd`'s until N8.7, reached through the `Inet`
+//!   leg `ip6_randomid`; `ip6_init` seeds it at the C's place.
 //!
 //! **Lock and spl transitions** against the C (`ip6_output`, the unicast path): the caller's
 //! net lock (any mode), no lock of its own; the route cache hit reads the route's validity
 //! (`rtisvalid`), the gateway route's `ReadMostly` read when there is one (two atomics, the
 //! C's two words); `if_get`/`if_put` one reference count each, as the C; the IPsec send keeps
 //! the C's `KERNEL_LOCK()` around `ipsp_process_packet` inside `bsd`; the multicast loopback
-//! takes `if_maddrlock` for reading once, as `in6_hasmulti`. No spl change: the C has none.
+//! takes `if_maddrlock` for reading once, as `in6_hasmulti`. No spl change but that of
+//! `ip6_randomid`'s mutex, once per packet that is fragmented: the C has none (row 957).
 //! The socket options: `sosetopt`/`sogetopt` hold the socket lock around `ip6_ctloutput`, as
 //! the C; each option loan is two claims of the pcb's cell (atomics, no lock, no spl) and a
 //! check of the socket lock (two lock-word loads); `in6_addmulti`/`in6_delmulti` take
@@ -209,9 +213,11 @@
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::Ordering;
 
+use hal::cpu::intr::IPL_SOFTNET;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
 use hal::mem::pool::PoolArc;
+use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
@@ -248,7 +254,8 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::kpanic;
-use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso, inet};
+use crate::crypto::idgen::Idgen32Ctx;
+use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
 use crate::net::ipsec_hooks::{IpsecLevel, SpdError, TdbHold, ipsec};
 use crate::net::mbuf::{
@@ -289,6 +296,10 @@ use crate::netinet6::ip6_var::{
 };
 use crate::proc::{ProcGlue, Thread, suser};
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
+
+/// `ip6_id_ctx`: the context of the non-repeating fragment identifications, inside its mutex
+/// (the module's deviations). [`ip6_randomid_init`] seeds it.
+static IP6_ID_CTX: Mutexed<Idgen32Ctx> = Mutexed::new(IPL_SOFTNET, Idgen32Ctx::zeroed());
 
 /// `JUMBOOPTLEN`: length of the jumbo payload option and its padding.
 const JUMBOOPTLEN: usize = 8;
@@ -2510,16 +2521,16 @@ fn ip6_splithdr(m: MbufBox) -> Result<MbufBox, Errno> {
     Ok(m)
 }
 
-/// `ip6_randomid()`: a random, non-repeating fragment identification (`idgen32`, through the
-/// `Inet` leg: the module's deviations). `panic(9)` before the legs are registered, which
-/// `bsd`'s boot does before any interface exists.
+/// `ip6_randomid()`: a random, non-repeating fragment identification, never zero (`idgen32`,
+/// which changes its key by itself, by count and by time).
 pub fn ip6_randomid() -> u32 {
-    match inet() {
-        Some(i) => i.ip6_randomid(),
-        None => kpanic(format_args!(
-            "ip6_randomid: no idgen32 before the Inet legs"
-        )),
-    }
+    IP6_ID_CTX.lock().generate()
+}
+
+/// `ip6_randomid_init()`: seeds the generator of the fragment identifications, from
+/// `ip6_init`.
+pub fn ip6_randomid_init() {
+    IP6_ID_CTX.lock().init();
 }
 
 /// `in6_cksum_phdr(src, dst, len, nxt)`: the significant parts of the IPv6 checksum
@@ -2959,6 +2970,46 @@ mod tests {
             );
         }
         assert_eq!(stat(Ip6statCounters::Ip6sOdropped), dropped);
+    }
+
+    /// `ip6_init` seeds the generator (`idgen32_init`: a key, an offset and the deadline of the
+    /// key, ten minutes on), and seeds it anew when it runs again.
+    #[test]
+    fn ip6_init_seeds_the_fragment_ids() {
+        use crate::crypto::idgen::IDGEN32_REKEY_TIME;
+        let _g = testroutes_setup();
+        *IP6_ID_CTX.lock() = Idgen32Ctx::zeroed();
+        let mut keys = Vec::new();
+        for _ in 0..2 {
+            let before = crate::time::tc::getuptime();
+            crate::netinet6::ip6_input::ip6_init::<Tg>();
+            let after = crate::time::tc::getuptime();
+            let c = IP6_ID_CTX.lock();
+            assert_ne!(c.id32_key, [0; 32]);
+            assert_eq!(c.id32_counter, 0);
+            let made = c.id32_rekey_time - IDGEN32_REKEY_TIME;
+            assert!((before..=after).contains(&made));
+            keys.push(c.id32_key);
+        }
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    /// Row 957 of docs/OPENBSD_BUGS.md: CPUs that share the net lock never get one id twice.
+    #[test]
+    fn two_cpus_never_draw_the_same_fragment_id() {
+        let _g = testroutes_setup();
+        ip6_randomid_init();
+        let mut ids: Vec<u32> = std::thread::scope(|s| {
+            let draw = || (0..5_000).map(|_| ip6_randomid()).collect::<Vec<u32>>();
+            let all: Vec<_> = (0..4).map(|_| s.spawn(draw)).collect();
+            all.into_iter()
+                .flat_map(|t| t.join().expect("the ids"))
+                .collect()
+        });
+        assert!(!ids.contains(&0));
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 20_000);
     }
 
     #[test]

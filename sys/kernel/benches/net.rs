@@ -2184,10 +2184,6 @@ const ROUTE_ROWS: [&str; 8] = [
 struct BenchInet;
 
 impl kernel::net::if_::Inet for BenchInet {
-    fn ip6_randomid(&self) -> u32 {
-        // idgen32 never answers 0; the rows do not fragment.
-        1
-    }
     fn with_net_held(&self, f: &mut dyn FnMut(&hal::sync::netlock::NetHeld<'_>)) {
         // The rows that reach it (ND's solicitation, ARP's request) hold the net lock
         // detached.

@@ -523,7 +523,7 @@ paid_by = "N10"
 # ip6_multipath, ip6stat_rtcache, ip6stat_deliver, ip6_hdrnestlimit and ip6_ours_enqueue left
 # (the netisr, ether_input, the routing table and ip_deliver read the kernel's own). N6.5d's
 # table (kernel::netinet6::in6_proto): ip6_protox left (ip_deliver reads the kernel's
-# Inet6Tables), the last of the IPv6 legs but ip6_randomid (N8).
+# Inet6Tables), the last of the IPv6 legs but ip6_randomid.
 # Registered by bsd's boot before the first interface (N6.3a1's
 # adapter commit); before that every leg does nothing, the C without INET/INET6.
 # N6.4 takes the IPv4 legs, N6.5 the IPv6 ones; N6.6a took tcp_input_mlist (6a5: the softnet
@@ -532,16 +532,17 @@ paid_by = "N10"
 # counts tcps_inhwlro, tcps_inbadlro and tcps_outswcsum itself, the kernel's tcp_tso answers
 # if_output_tso, and the leg left is udpstat_outswcsum); N6.6b0 took udpstat_outswcsum (the
 # kernel's ip_output and ip6_output count udps_outswcsum themselves, kernel::netinet::udp_var).
-# ip6_randomid is payable since idgen moved into kernel::crypto (N6.7a0, D-2); paying it is
-# N6.8's planning, so the row is not paid at N6.6b as once planned (N6.6a's inventory, G).
+# N8.7 took ip6_randomid: ip6_id_ctx is the kernel's (kernel::netinet6::ip6_output, over
+# kernel::crypto::idgen, there since N6.7a0), and ip6_init seeds it as the C's.
 # with_net_held stays on this row (D-6 of N6.6b: moving it onto the NetDriver bridge, as
 # planned once, would move a leg between two rows that both live and remove nothing); it goes
-# with NetDriver's output reshaped to carry the proof (N8), as docs/SCAFFOLDING.md's row says.
+# with NetDriver's output reshaped to carry the proof (N9, U7 of N8.7: with bsd's drivers'
+# glue), as docs/SCAFFOLDING.md's row says.
 # kernel::net::if_::Inet
 [[bridge]]
 trait = "Inet"
-for = ["sys/kernel/net/if_.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs"]
-paid_by = "N8"
+for = ["sys/kernel/net/if_.rs", "sys/kernel/netinet6/nd6.rs"]
+paid_by = "N9"
 
 # bsd: what the kernel's network code asks of IPsec (N8): enc_getifa for rtsock.c's
 # rtm_getifa (the enc(4) address a route to a PF_KEY destination uses, #ifdef IPSEC; N6.5e: a

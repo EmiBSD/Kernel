@@ -355,10 +355,6 @@ pub fn ipv6_input_proto(
 }
 
 impl kernel::net::if_::Inet for BsdNetLegs {
-    fn ip6_randomid(&self) -> u32 {
-        crate::netinet6::ip6_output::ip6_id_generate()
-    }
-
     fn with_net_held(&self, f: &mut dyn FnMut(&hal::sync::netlock::NetHeld<'_>)) {
         f(net_held("if_input_proto").net());
     }

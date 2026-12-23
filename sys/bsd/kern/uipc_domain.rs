@@ -209,13 +209,8 @@ pub fn domaininit() {
     // runs the kernel's in_init).
     let _ = crate::netinet::in_pcb::legacy_key();
     kernel::netinet::in_proto::inetsw_set::<G>(&INET_PROTOS);
-    // ip6_init's half that is bsd's: the fragment identifiers' generator (idgen32, bsd's
-    // crypto; the kernel's Ip6Protocol runs the kernel's ip6_init, its switch first).
     #[cfg(feature = "inet6")]
-    {
-        crate::netinet6::ip6_output::ip6_randomid_init();
-        kernel::netinet6::in6_proto::inet6sw_set::<G>(&INET6_PROTOS);
-    }
+    kernel::netinet6::in6_proto::inet6sw_set::<G>(&INET6_PROTOS);
     kernel::net::domain::domaininit::<G>(NET_DOMAINS);
 }
 

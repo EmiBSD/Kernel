@@ -258,9 +258,6 @@ struct DoublesInet;
 
 #[cfg(not(test))]
 impl crate::net::if_::Inet for DoublesInet {
-    fn ip6_randomid(&self) -> u32 {
-        1
-    }
     fn with_net_held(&self, f: &mut dyn FnMut(&NetHeld<'_>)) {
         hal::sync::netlock::lend_detached(|n| f(n));
     }

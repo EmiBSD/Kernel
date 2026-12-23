@@ -2730,7 +2730,7 @@ mod tests {
     fn diff_reassemble_v6() {
         let _g = diff_setup();
         crate::net::if_::ifinit();
-        crate::netinet6::ip6_output::ip6_randomid_init();
+        kernel::netinet6::ip6_output::ip6_randomid_init();
         let sent: &'static Sent =
             std::boxed::Box::leak(std::boxed::Box::new(Sent(Mutex::default())));
         let ifp = kernel::net::if_::test_ifnet_fresh(b"pfn0", sent);

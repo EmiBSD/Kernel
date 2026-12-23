@@ -3204,20 +3204,11 @@ pub(crate) mod tests {
     static ICMP6_PARAMS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
     /// The internet protocols of the tests: IPv6 multipath on demand, the IPv6 cache counters
-    /// counted, the fragment ids a counter, the net lock's proof lent from
-    /// a test's detached holding (`hal::sync::netlock::lock`).
-    struct TestInet {
-        ids: AtomicU32,
-    }
+    /// counted, the net lock's proof lent from a test's detached holding
+    /// (`hal::sync::netlock::lock`).
+    struct TestInet;
 
     impl if_::Inet for TestInet {
-        fn ip6_randomid(&self) -> u32 {
-            // idgen32 never answers 0.
-            self.ids
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-                .max(1)
-        }
         fn with_net_held(&self, f: &mut dyn FnMut(&NetHeld<'_>)) {
             if !hal::sync::netlock::held_detached() {
                 panic!("the tests' with_net_held: no detached net lock");
@@ -3226,9 +3217,7 @@ pub(crate) mod tests {
         }
     }
 
-    static TEST_INET: TestInet = TestInet {
-        ids: AtomicU32::new(0x4000_0000),
-    };
+    static TEST_INET: TestInet = TestInet;
 
     /// The types of the routing messages the routing socket's tap saw.
     fn messages() -> Vec<u8> {

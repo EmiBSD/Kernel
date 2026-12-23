@@ -12728,7 +12728,7 @@ adapted_by = ["sys/lib/libkern/hash/siphash.rs", "sys/kernel/net/pf/pf_lb.rs"]
 rust = "sys/bsd/net/pf_norm.rs"
 lz = ["sys/net/pf_norm.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/net/pf/pf_norm.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/netinet6/frag6.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/net/pf/pf_norm.rs", "sys/kernel/net/pf/pfvar_priv.rs"]
 
 [[module]]
 rust = "sys/bsd/net/pf_osfp.rs"
@@ -13592,7 +13592,7 @@ adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/net/mbuf.rs", "sys/kernel
 rust = "sys/bsd/netinet6/ip6_output.rs"
 lz = ["sys/netinet6/ip6_output.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/crypto/idgen.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/mld6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/netinet6/raw_ip6.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/netinet6/mld6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/hal/sync/netlock.rs", "sys/kernel/netinet/tcp_tso.rs", "sys/kernel/netinet6/raw_ip6.rs"]
 
 [[module]]
 rust = "sys/bsd/netinet6/ip6_var.rs"
@@ -29538,11 +29538,11 @@ rust = "sys/kernel/netinet6/ip6_output.rs"
 crate = "kernel"
 lz = ["sys/netinet6/ip6_output.rs"]
 status = "redesigned"
-notes = "N6.5c: ip6_output.c in the kernel: ip6_output over the owned packet and the borrowed Ip6OutOpts view (D-10; MLD's const router alert, the pcb's Ip6Pktopts), its extension headers chained by offset, the IPv6 header loaded once and stored before each step that reads the packet (ip6_load/ip6_store over hal::mem::pod), pf through the Pf bridge, IPsec through the new Ipsec legs ip6_output_lookup/ip6_output_send (D-18, bsd's IPsec half), the fragment ids through the new Inet leg ip6_randomid (idgen32 is bsd's crypto); ip6_fragment/ip6_insertfraghdr/ip6_insert_jumboopt/ip6_splithdr/ip6_copyexthdr/ip6_getpmtu/ip6_mloopback; in6_proto_cksum_out/in6_delayed_cksum (D-21: the Inet leg gone, the ether layer and if_output_tso call it); the socket options ip6_ctloutput/ip6_raw_ctloutput/ip6_setpktopts/ip6_setpktopt/ip6_setmoptions/ip6_getmoptions/ip6_freemoptions/ip6_freepcbopts over the pcb's typed cells (Inpcb::outputopts6/moptions6, N6.4c1's InpLoan), the memberships the address records' In6Memberships (D-11, in6_multi_mship gone); LZ's 66 unsafe gone (bsd's adapter keeps the IPsec half's 2); LZ's 8 tests and 7 more; N8.6c2c: ip6_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, unwired until N8.7 (what they share with IPv4's is ipsec_output.rs's ipsec_out_*), bsd's three still behind the bridge"
+notes = "N6.5c: ip6_output.c in the kernel: ip6_output over the owned packet and the borrowed Ip6OutOpts view (D-10; MLD's const router alert, the pcb's Ip6Pktopts), its extension headers chained by offset, the IPv6 header loaded once and stored before each step that reads the packet (ip6_load/ip6_store over hal::mem::pod), pf through the Pf bridge, IPsec through the new Ipsec legs ip6_output_lookup/ip6_output_send (D-18, bsd's IPsec half), the fragment ids through the new Inet leg ip6_randomid (gone at N8.7: IP6_ID_CTX is here, inside its mutex, ip6_randomid_init from ip6_init); ip6_fragment/ip6_insertfraghdr/ip6_insert_jumboopt/ip6_splithdr/ip6_copyexthdr/ip6_getpmtu/ip6_mloopback; in6_proto_cksum_out/in6_delayed_cksum (D-21: the Inet leg gone, the ether layer and if_output_tso call it); the socket options ip6_ctloutput/ip6_raw_ctloutput/ip6_setpktopts/ip6_setpktopt/ip6_setmoptions/ip6_getmoptions/ip6_freemoptions/ip6_freepcbopts over the pcb's typed cells (Inpcb::outputopts6/moptions6, N6.4c1's InpLoan), the memberships the address records' In6Memberships (D-11, in6_multi_mship gone); LZ's 66 unsafe gone (bsd's adapter keeps the IPsec half's 2); LZ's 8 tests and 7 more; N8.6c2c: ip6_output_ipsec_lookup, _pmtu_update and _send over the kernel's SAs, unwired until N8.7 (what they share with IPv4's is ipsec_output.rs's ipsec_out_*), bsd's three still behind the bridge"
 
 [[module.fn]]
 lz = "sys/netinet6/ip6_output.rs::IP6_ID_MTX"
-native = ["sys/bsd/netinet6/ip6_output.rs::IP6_ID_CTX"]
+native = ["IP6_ID_CTX"]
 kind = "merged"
 
 [[module.fn]]

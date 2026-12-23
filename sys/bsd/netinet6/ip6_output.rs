@@ -80,9 +80,7 @@
 //! IPv6 output as `bsd`'s callers know it: `ip6_output`, fragmentation and the output
 //! checksums with LZ's signatures over the kernel's (`kernel::netinet6::ip6_output`, N6.5c;
 //! the socket options' adapters, `ip6_ctloutput` and `ip6_raw_ctloutput`, went with raw IPv6
-//! at N6.6b1); the generator of the fragment ids
-//! (`ip6_id_ctx`, over `bsd`'s `idgen32`), which the kernel reaches through the `Inet` bridge's
-//! `ip6_randomid` leg; and IPsec's half of `ip6_output` (`ip6_output_ipsec_lookup`,
+//! at N6.6b1); and IPsec's half of `ip6_output` (`ip6_output_ipsec_lookup`,
 //! `ip6_output_ipsec_send`, `ip6_output_ipsec_pmtu_update`), which the kernel reaches through
 //! the `Ipsec` bridge's `ip6_output_lookup`/`ip6_output_send` legs until IPsec moves (N8).
 //!
@@ -99,18 +97,11 @@
 //!   configured: `ip6_output_ipsec_send` runs `pf_test` on the SA's `enc(4)` interface. The
 //!   IPv6 halves of `netinet/ip_spd.rs` and `netinet/ipsec_output.rs` are still comments
 //!   there (phase 2 of the INET6 port), so an IPv6 flow finds no policy yet.
-//! - `ip6_id_ctx` is behind a mutex of its own (a `hal::sync::mutex::Mutexed`, IPL_SOFTNET; the C
-//!   calls `idgen32` unlocked; here `ip6_randomid` can run on several CPUs under the shared net
-//!   lock).
 
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::cpu::intr::IPL_SOFTNET;
-use hal::sync::mutex::Mutexed;
-
-use crate::crypto::idgen::Idgen32Ctx;
 use crate::kern::kern_tc::gettime;
 use crate::kern::uipc_mbuf::{m_freem, ml_dequeue, ml_enqueue, ml_init, ml_purge};
 use crate::kern::uipc_mbuf2::{m_tag_first, m_tag_next};
@@ -145,9 +136,6 @@ use crate::sys::systm::{kernel_lock, kernel_unlock};
 
 pub use kernel::netinet6::ip6_output::{ip6_clearpktopts, ip6_setpktopts, ro_sin6};
 
-/// `ip6_id_ctx`: context for non-repeating IDs, behind its mutex (the module's deviations).
-static IP6_ID_CTX: Mutexed<Idgen32Ctx> = Mutexed::new(IPL_SOFTNET, Idgen32Ctx::zeroed());
-
 /// `ip6_output(m, opt, ro, flags, im6o, seclevel)`: IP6 output, the kernel's
 /// (`kernel::netinet6::ip6_output::ip6_output`) for `bsd`'s callers: the parked packet `m`
 /// handed over (consumed), the options lent as the kernel's view, the net lock the caller
@@ -181,17 +169,6 @@ pub fn ip6_fragment(
     mtu: u64,
 ) -> Result<(), Errno> {
     ml.change(|l| kernel::netinet6::ip6_output::ip6_fragment(unpark(m0), l, hlen, nextproto, mtu))
-}
-
-/// `idgen32(&ip6_id_ctx)`: the next fragment id of `bsd`'s generator, the kernel's
-/// `ip6_randomid` through the `Inet` leg (`BsdNetLegs::ip6_randomid`).
-pub fn ip6_id_generate() -> u32 {
-    IP6_ID_CTX.lock().generate()
-}
-
-/// `ip6_randomid_init`: seeds the IPv6 fragment identification generator.
-pub fn ip6_randomid_init() {
-    IP6_ID_CTX.lock().init();
 }
 
 /// `in6_proto_cksum_out`: the upper-layer checksum of an outgoing packet (the kernel's, on the

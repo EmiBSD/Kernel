@@ -443,10 +443,6 @@ const IF_IDXMAP_DTOR_SIZE: usize = 32;
 /// `bsd`'s until N6.4-N6.6): a bridge (bridges.toml's `Inet` row, paid by N6). Before
 /// registration every leg does nothing: the C without `INET`/`INET6`.
 pub trait Inet: Sync + 'static {
-    /// `ip6_randomid()`: the next IPv6 fragment identification of `idgen32` (`crypto/idgen.c`,
-    /// `bsd`'s until crypto moves at N8: its generator, `ip6_output.c`'s `ip6_id_ctx`), for
-    /// the kernel's `ip6_fragment` (N6.5c).
-    fn ip6_randomid(&self) -> u32;
     /// `NET_ASSERT_LOCKED()` of a protocol input entered without a softnet stack and without
     /// the proof of the caller's holding (`ether_resolve`'s broadcast copy, reached through a
     /// driver's output, which carries none): `f` run with a proof `bsd` is lent for the call
