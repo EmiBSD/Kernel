@@ -227,7 +227,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
 | `pf_remove_state`, `pf_free_state` (N8.5e) | `RBT_REMOVE` twice, `TAILQ_REMOVE`, `pf_state_unref` | `pf_detach_state`, `TREE_ID.remove`, `pf_state_list_remove` | the rows above; `tree_id` holds no reference on either side |
 | a state off its source limiter (`pf_unwire_limiters`, N8.5e) | `RBT_FIND` of the limiter and of the source, `TAILQ_REMOVE` | the same two searches (the source under a handle), `OwnedList::remove` | one count pair for the source's handle |
-| `pf_source_used`, `pf_source_rele` at a mark (N8.5e) | `pfr_insert_kentry`, `pfr_remove_kentry` | the same, the limiter's handle of its table out of its cell meanwhile and back | none but the table's locks above |
+| `pf_source_used`, `pf_source_rele` at a mark (N8.5e) | `pfr_insert_kentry`, `pfr_remove_kentry` | the same; at the low mark the list of active limiters first, and two lookups at most in each with the same table for each routing domain it has sources in (N8.5h, decision 69) | none but the table's locks above |
 | a translated packet (N8.5e, called by N8.5g1 and N8.5g2) | writes through `mtod` | `PfPdesc::make_writable` once before its first store | one flag test; a copy only when the cluster is shared, where the C writes into the other holder's data |
 
 Transitions (the hot operations, N8.5e and N8.5g2 build them over these): a state hit takes the

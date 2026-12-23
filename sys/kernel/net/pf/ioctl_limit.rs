@@ -792,7 +792,7 @@ mod tests {
     use sysdefs::net::socket::{AF_INET, AF_INET6};
 
     use super::*;
-    use crate::net::pf::limiter::{pf_source_used, testlim};
+    use crate::net::pf::limiter::{pf_source_purge, pf_source_rele, pf_source_used, testlim};
     use crate::net::pf::pf_table::pfr_insert_kentry;
     use crate::net::pf::pf_table_ioctl::testtable::{self, locked, main_tables, pf4, pf6};
     use crate::net::pf::pf_table_ioctl::{PfrBuf, pfr_del_addrs, pfr_set_addrs};
@@ -802,6 +802,7 @@ mod tests {
         PfStateHandles, PfStateRef, testpf,
     };
     use crate::testutil::MEMORY;
+    use crate::time::tc::getuptime;
 
     /// The user addresses of these tests, under the memory lock.
     const USER: usize = USER_BASE + 0x2_8000;
@@ -1429,30 +1430,38 @@ mod tests {
         });
     }
 
+    /// The network the tests' sources are, and the overload table's entry for it.
+    const NET: [u8; 4] = [10, 0, 0, 0];
+
+    /// `pfr_add_addrs` of [`NET`] to the overload table: what an administrator asks for.
+    fn add(flags: i32) {
+        let tbl = testtable::table("over", "", 0);
+        testtable::add_with(&tbl, &[testtable::addr4(NET, 24, false)], flags).unwrap();
+    }
+
+    /// `pfr_set_addrs` of it.
+    fn set(flags: i32) {
+        locked(|w| {
+            let mut t = testtable::table("over", "", 0);
+            let mut v = [testtable::addr4(NET, 24, false)];
+            pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, flags, 0).unwrap();
+        });
+    }
+
+    /// `pfr_del_addrs` of it.
+    fn del(flags: i32) {
+        locked(|w| {
+            let mut t = testtable::table("over", "", 0);
+            let mut v = [testtable::addr4(NET, 24, false)];
+            pfr_del_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, flags).unwrap();
+        });
+    }
+
     /// The address stays when somebody besides the source put it there or wants it there.
     #[test]
     fn an_address_somebody_else_wants_stays_in_the_overload_table() {
-        const NET: [u8; 4] = [10, 0, 0, 0];
         let _f = setup();
         let kt = locked(|w| testtable::attached(w, b"over"));
-        let tbl = testtable::table("over", "", 0);
-        let one = [testtable::addr4(NET, 24, false)];
-        let add = |flags| {
-            testtable::add_with(&tbl, &one, flags).unwrap();
-        };
-        // The requests on the table that name the address.
-        let set = |flags| {
-            locked(|w| {
-                let (mut t, mut v) = (tbl, one);
-                pfr_set_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, &mut 0, flags, 0).unwrap();
-            });
-        };
-        let del = |flags| {
-            locked(|w| {
-                let (mut t, mut v) = (tbl, one);
-                pfr_del_addrs(w, &mut t, &mut PfrBuf::Kernel(&mut v), 1, flags).unwrap();
-            });
-        };
         let rule = || pfr_insert_kentry(&kt, AF_INET, &pf4(NET), 24, 0).unwrap();
         let clear = |id, rdomain| {
             pf_source_clr(&kill(id, rdomain)).unwrap();
@@ -1519,6 +1528,96 @@ mod tests {
         assert_eq!(nets(&kt), [24]);
         commit();
         assert_eq!(nets(&kt), []);
+        locked(|w| pfr_detach_table(w, &kt));
+        drop(kt);
+    }
+
+    /// The source [`NET`] in `rdomain` of the limiter `id` loses its two states: what is left in
+    /// the overload table then. The source goes afterwards.
+    fn calm(kt: &PfrKtable, id: u32, rdomain: u16) -> Vec<u8> {
+        locked(|w| {
+            let lim = active_src(w, id);
+            let sr = lim.pfsrlim_ioc_sources.find_by(&**w, |e| {
+                pf_source_ioc_order(AF_INET, rdomain, &pf4(NET), e)
+            });
+            let sr = held(sr.unwrap());
+            (0..2).for_each(|_| pf_source_rele(w, &sr));
+            assert_eq!(sr.run.get(&**w).pfsr_inuse.get(), 0);
+            sr.run.get(&**w).pfsr_empty_ts.set(getuptime() - 1000);
+        });
+        let left = nets(kt);
+        locked(pf_source_purge);
+        assert_eq!(
+            nets(kt),
+            left,
+            "a source that ends by itself changes nothing"
+        );
+        left
+    }
+
+    /// Decision 69 (`docs/OPENBSD_BUGS.md` 839): an address that somebody besides the limiters
+    /// put in the overload table, before the source went over its mark or after, stays when the
+    /// source calms down.
+    #[test]
+    fn a_calm_source_leaves_the_administrator_s_address() {
+        let _f = setup();
+        let kt = locked(|w| testtable::attached(w, b"over"));
+        over_limiters(&[9]);
+        add(0);
+        used(9, 0, NET, 2);
+        assert_eq!(calm(&kt, 9, 0), [24], "there before");
+        del(0);
+        let rule = || pfr_insert_kentry(&kt, AF_INET, &pf4(NET), 24, 0).unwrap();
+        let named: [(&str, &dyn Fn()); 3] = [
+            ("an add", &|| add(0)),
+            ("a replace", &|| set(0)),
+            ("a rule's overload", &rule),
+        ];
+        for (what, name) in named {
+            used(9, 0, NET, 2);
+            name();
+            assert_eq!(calm(&kt, 9, 0), [24], "{what}");
+            del(0);
+        }
+        commit();
+        locked(|w| pfr_detach_table(w, &kt));
+        drop(kt);
+    }
+
+    /// The limiters' own address goes with the last source that calms down, and with a low mark
+    /// of 0 it stays, as pf.conf(5) says.
+    #[test]
+    fn a_calm_source_takes_the_limiters_own_address_out() {
+        let _f = setup();
+        let kt = locked(|w| testtable::attached(w, b"over"));
+        over_limiters(&[8, 9]);
+        used(9, 0, NET, 2);
+        assert_eq!(nets(&kt), [24]);
+        assert_eq!(calm(&kt, 9, 0), []);
+        // Requests that change nothing name nobody; the delete leaves its mark on the entry
+        // (`docs/OPENBSD_BUGS.md` 510).
+        for ask in [add, set, del] {
+            used(9, 0, NET, 2);
+            ask(PFR_FLAG_DUMMY);
+            assert_eq!(calm(&kt, 9, 0), []);
+        }
+        // Two limiters, then two routing domains of one: the last takes it out.
+        for (id, rdomain) in [(8, 0), (9, 3)] {
+            used(9, 0, NET, 2);
+            used(id, rdomain, NET, 2);
+            assert_eq!(calm(&kt, 9, 0), [24], "{id} {rdomain}");
+            assert_eq!(calm(&kt, id, rdomain), [], "{id} {rdomain}");
+        }
+        commit();
+
+        let mut ioc = srlim(9, "nine", "over");
+        (ioc.overload_hwm, ioc.overload_lwm) = (1, 0);
+        pf_sourcelim_add(&ioc).unwrap();
+        commit();
+        used(9, 0, NET, 2);
+        assert_eq!(calm(&kt, 9, 0), [24], "the low mark 0");
+        del(0);
+        commit();
         locked(|w| pfr_detach_table(w, &kt));
         drop(kt);
     }
