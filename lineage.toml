@@ -15422,12 +15422,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_alloc"
-native = ["sys/kernel/net/ifq.rs::ifq_attach_disc"]
+native = ["sys/kernel/net/ifq.rs::ifq_attach"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/fq_codel.rs::fqcodel_free"
-native = ["sys/kernel/net/ifq.rs::disc_free"]
+native = ["sys/kernel/net/ifq.rs::Discipline"]
 kind = "merged"
 
 [[module]]
@@ -15594,12 +15594,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_alloc"
-native = ["sys/kernel/net/ifq.rs::ifq_attach_disc"]
+native = ["sys/kernel/net/ifq.rs::ifq_attach"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/hfsc.rs::hfsc_free"
-native = ["HfscIf", "sys/kernel/net/ifq.rs::disc_free"]
+native = ["HfscIf", "sys/kernel/net/ifq.rs::Discipline"]
 kind = "merged"
 
 [[module.fn]]
@@ -15797,7 +15797,7 @@ rust = "sys/kernel/net/ifq.rs"
 crate = "kernel"
 lz = ["sys/net/ifq.rs"]
 status = "redesigned"
-notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test); N8.5d: the kernel's own fq_codel and hfsc as arms of Discipline, ifq_attach_disc public for them, ifq_q_enter on the typed conditioner"
+notes = "N6.3a1: the send and receive queues' state inside Mutexed (ifq_mtx, ifq_task_mtx, ifiq_mtx), ifq_len/oactive atomics, the serializer a PinList of tasks, priq native (an MBox of M_DEVBUF), pf's conditioners through the QueueDiscipline trait over their word; ifq_deq_begin/commit/rollback as one call (ifq_deq_with), ifq_barrier over a barrier task in the queue; N7.8d: ifq_is_priq a flag written under ifq_mtx where the conditioner is set, read with one relaxed load (the C's unlocked compare, vlan_enqueue's per-packet test); N8.5d: the kernel's own fq_codel and hfsc as arms of Discipline, ifq_attach public for them, ifq_q_enter on the typed conditioner; N8.7: bsd's tables gone, and the QueueDiscipline trait and its arm with them"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::PRIQ_OPS"
@@ -15871,12 +15871,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_enter"
-native = ["ifq_q_enter", "ifq_q_with"]
+native = ["ifq_q_enter"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::ifq_q_leave"
-native = ["ifq_q_enter", "ifq_q_with"]
+native = ["ifq_q_enter"]
 kind = "merged"
 
 [[module.fn]]
@@ -15903,7 +15903,7 @@ kind = "merged"
 lz = "sys/net/ifq.rs::priq_free"
 native = []
 kind = "dropped"
-reason = "the conditioner is a `Discipline::Priq` box, freed by its drop (`disc_free`)"
+reason = "the conditioner is a `Discipline::Priq` box, freed by its drop"
 
 [[module.fn]]
 lz = "sys/net/ifq.rs::priq_of"
@@ -16108,6 +16108,12 @@ reason = "the empty if_rtrequest slot's answer: LegacyNetDriver::rtrequest falls
 lz = "sys/net/if_.rs::ifa_update_broadaddr"
 native = ["sys/kernel/netinet/in_.rs::ifa_update_broadaddr"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::if_attach_ifq"
+native = []
+kind = "dropped"
+reason = "nothing calls it, in the C either: pf puts its conditioner on an interface's first send queue itself, `ifq_attach(ifp.if_snd(), ..)`"
 
 [[module]]
 rust = "sys/kernel/net/if_ethersubr.rs"

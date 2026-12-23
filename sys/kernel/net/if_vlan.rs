@@ -1646,11 +1646,13 @@ mod tests {
 
     use super::*;
     use crate::fs::testfs::TestGlue;
+    use crate::net::fq_codel::Fqcodel;
     use crate::net::if_::tests::{ioctl_setup, with_smr_thread};
     use crate::net::if_::{if_deactivate, if_put, if_unit, test_ifnet, test_ifnet_fresh};
-    use crate::net::ifq::{IfqLocked, QueueDiscipline, ifq_attach};
-    use crate::net::mbuf::{M_COPYALL, Mbuf, MbufList, m_copym, m_devget, ml_dequeue, ml_len};
+    use crate::net::ifq::{Discipline, ifq_attach, ifq_len};
+    use crate::net::mbuf::{M_COPYALL, Mbuf, m_copym, m_devget, ml_dequeue, ml_len};
     use crate::proc::Thread;
+    use sysdefs::net::pfvar::PfQueuespecWire;
 
     /// The parent's address (and the frames' source).
     const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
@@ -2105,33 +2107,6 @@ mod tests {
         assert_eq!(&b[18..], &payload);
     }
 
-    /// A conditioner that is not priq and keeps nothing (pf's, in the test's place).
-    struct NotPriq;
-
-    impl QueueDiscipline for NotPriq {
-        fn idx(&self, _nqueues: u32, _m: &Mbuf) -> u32 {
-            0
-        }
-        fn alloc(&self, _idx: u32, _arg: usize) -> usize {
-            0
-        }
-        fn free(&self, _idx: u32, _q: usize) {}
-        fn enq(&self, _q: usize, _st: &mut IfqLocked<'_>, m: MbufBox) -> Option<MbufBox> {
-            Some(m)
-        }
-        fn deq(
-            &self,
-            _q: usize,
-            _st: &mut IfqLocked<'_>,
-            _commit: &mut dyn FnMut(&Mbuf) -> bool,
-        ) -> Option<MbufBox> {
-            None
-        }
-        fn purge(&self, _q: usize, _st: &mut IfqLocked<'_>, _ml: &mut MbufList) {}
-    }
-
-    static NOT_PRIQ: NotPriq = NotPriq;
-
     #[test]
     fn a_sent_packet_is_tagged_in_the_frame_or_by_the_parent() {
         let (_g, _p) = setup();
@@ -2186,10 +2161,14 @@ mod tests {
         assert_eq!(lock(&d0.sent).len(), n);
         ifp0.if_flags.set(ifp0.if_flags.get() | IFF_RUNNING);
 
-        // Another conditioner queues on the vlan itself (which keeps nothing here).
-        ifq_attach(sc.ifp().if_snd(), &NOT_PRIQ, 0);
-        assert!(vlan_enqueue(sc, sc.ifp(), frame()).is_err());
-        assert_eq!(lock(&d0.sent).len(), n);
+        // Another conditioner (pf's) queues on the vlan itself, for the softnet to send.
+        let mut qs = PfQueuespecWire::zeroed();
+        qs.flowqueue.flows = 4;
+        let mut fqc = Fqcodel::new();
+        assert_eq!(fqc.addqueue(&qs, None), Ok(()));
+        ifq_attach(sc.ifp().if_snd(), Discipline::FqCodel(fqc));
+        assert_eq!(vlan_enqueue(sc, sc.ifp(), frame()), Ok(()));
+        assert_eq!((lock(&d0.sent).len(), ifq_len(sc.ifp().if_snd())), (n, 1));
     }
 
     #[test]

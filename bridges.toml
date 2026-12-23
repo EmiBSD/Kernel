@@ -553,18 +553,6 @@ trait = "Ipsec"
 for = ["sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/ip6_forward.rs", "sys/kernel/netinet/tcp_input.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/tcp_output.rs", "sys/kernel/netinet/tcp_syncache.rs", "sys/kernel/netinet/udp_usrreq.rs"]
 paid_by = "N8"
 
-# bsd: pf's traffic conditioners (hfsc, fq_codel: struct ifq_ops over their void *ifq_q),
-# implemented by bsd's IfqOps tables themselves (sys/net/ifq.rs: impl QueueDiscipline for
-# IfqOps, its deq the table's begin and commit of one packet) and attached by pf_ioctl's
-# if_attach_ifq; the kernel's priq is native (kernel::net::ifq::Priq).
-# A value the kernel receives (ifq_attach's argument), a row while bsd implements it
-# (decision 39). Paid when pf moves (N8).
-# kernel::net::ifq::QueueDiscipline
-[[bridge]]
-trait = "QueueDiscipline"
-for = ["sys/kernel/net/ifq.rs"]
-paid_by = "N8"
-
 # bsd: a cloning interface (struct if_clone: ifc_name, ifc_create, ifc_destroy), implemented by
 # bsd's IfClone tables themselves (sys/net/if_var.rs: impl Cloner for IfClone over their two
 # functions; pflog, pfsync, pflow, enc) and handed to the kernel by their

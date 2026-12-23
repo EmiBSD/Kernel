@@ -65,7 +65,7 @@
 //! class whose fit time is still to come is passed over.
 //!
 //! pf fills the tree of an interface in, then hands it to the interface's first send queue
-//! ([`HfscIf`], `kernel::net::ifq::ifq_attach_disc`). A leaf keeps its packets in a list of
+//! ([`HfscIf`], `kernel::net::ifq::ifq_attach`). A leaf keeps its packets in a list of
 //! its own or, when it asks for `flows` and has no real-time curve, in a flow queue
 //! (`kernel::net::fq_codel`). A class that may not send yet is retried every tick: a timeout
 //! starts the send queue while it holds packets ([`hfsc_deferred`]).
@@ -1676,8 +1676,8 @@ mod tests {
     use super::*;
     use crate::net::if_::{test_ifnet, test_packet};
     use crate::net::ifq::{
-        ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_len,
-        ifq_purge, ifq_stats,
+        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_len, ifq_purge,
+        ifq_stats,
     };
     use crate::net::mbuf::ml_purge;
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
@@ -2501,7 +2501,7 @@ mod tests {
     fn attached(queues: &[PfQueuespecWire]) -> &'static Ifnet {
         let mut t = Tree::new(queues);
         let hif = t.hif.take().expect("a tree");
-        ifq_attach_disc(t.ifp.if_snd(), Discipline::Hfsc(hif));
+        ifq_attach(t.ifp.if_snd(), Discipline::Hfsc(hif));
         t.ifp
     }
 
@@ -2564,7 +2564,7 @@ mod tests {
             assert_eq!(ifq_enqueue(ifq, packet(q)), Ok(()));
         }
         let hif = t.hif.take().expect("a tree");
-        ifq_attach_disc(ifq, Discipline::Hfsc(hif));
+        ifq_attach(ifq, Discipline::Hfsc(hif));
         assert_eq!(ifq_len(ifq), 4);
         let st = |qid| hfsc_pf_qstats(Some(t.ifp), qid, 272).expect("a class");
         assert_eq!((st(2).qlength, st(3).qlength), (2, 2));

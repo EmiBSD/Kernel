@@ -898,7 +898,7 @@ mod tests {
     use crate::net::if_::tests::setup;
     use crate::net::if_::{test_ifnet, test_packet};
     use crate::net::ifq::{
-        ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_stats,
+        ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue, ifq_hdatalen, ifq_stats,
     };
     use crate::net::mbuf::ml_purge;
     use crate::testutil::malloc_out;
@@ -1334,7 +1334,7 @@ mod tests {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tfqc1");
         let ifq = ifp.if_snd();
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqcodel(4, 300, 0)));
+        ifq_attach(ifq, Discipline::FqCodel(fqcodel(4, 300, 0)));
 
         for _ in 0..6 {
             for flow in [0, 1] {
@@ -1377,7 +1377,7 @@ mod tests {
         fqc.cparams.target = i64::MIN;
         fqc.flows.as_mut().expect("flows")[0].cd.start = 1;
         // The packets of the queue move to its new discipline.
-        ifq_attach_disc(ifq, Discipline::FqCodel(fqc));
+        ifq_attach(ifq, Discipline::FqCodel(fqc));
         assert_eq!(ifq_len(ifq), 5);
         assert!(ifq_dequeue(ifq).is_some());
         // One sent, one dropped: both off the queue's length.
@@ -1409,7 +1409,7 @@ mod tests {
         flows[1].cd.delay = 5_000;
         // An empty flow's delay does not count.
         flows[2].cd.delay = 7_000;
-        ifq_attach_disc(ifp.if_snd(), Discipline::FqCodel(fqc));
+        ifq_attach(ifp.if_snd(), Discipline::FqCodel(fqc));
         // A negative size passes, as in the C (OPENBSD_BUGS 522).
         for nbytes in [72, i32::MAX, -1] {
             let st = fqcodel_pf_qstats(Some(ifp), nbytes).expect("attached");

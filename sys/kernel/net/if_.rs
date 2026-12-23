@@ -376,9 +376,9 @@ use crate::net::if_var::{
     counters_pkt,
 };
 use crate::net::ifq::{
-    Ifiqueue, Ifqueue, QueueDiscipline, ifiq_add_data, ifiq_destroy, ifiq_enqueue,
-    ifiq_enqueue_qlim, ifiq_init_tasks, ifq_add_data, ifq_attach, ifq_barrier, ifq_clr_oactive,
-    ifq_destroy, ifq_enqueue, ifq_idx, ifq_init_tasks, ifq_purge, ifq_start,
+    Ifiqueue, Ifqueue, ifiq_add_data, ifiq_destroy, ifiq_enqueue, ifiq_enqueue_qlim,
+    ifiq_init_tasks, ifq_add_data, ifq_barrier, ifq_clr_oactive, ifq_destroy, ifq_enqueue, ifq_idx,
+    ifq_init_tasks, ifq_purge, ifq_start,
 };
 use crate::net::mbuf::{
     M_BCAST, M_FLOWID, M_ICMP_CSUM_IN_OK, M_ICMP_CSUM_OUT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT,
@@ -1902,13 +1902,6 @@ pub fn if_attach(ifp: &'static Ifnet) {
     let net = NETLOCK.write();
     IFNETLIST.insert_tail(ifp);
     if_attachsetup(ifp, &net_held(&net));
-}
-
-/// `if_attach_ifq(ifp, newops, args)`: only the first send queue's conditioner is switched:
-/// the code uses the first queue's (`if_snd`) to pick a queue for a packet, so switching it
-/// changes the algorithm and routes every new packet to it (hfsc works on a single queue).
-pub fn if_attach_ifq(ifp: &Ifnet, newops: &'static dyn QueueDiscipline, args: usize) {
-    ifq_attach(ifp.if_snd(), newops, args);
 }
 
 /// `if_enqueue(ifp, m)`: a finished packet handed to the interface for transmission (pf's

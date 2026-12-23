@@ -2012,9 +2012,7 @@ fn conditioner_rows(
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use kernel::net::fq_codel::Fqcodel;
     use kernel::net::hfsc::{HfscIf, hfsc_initialize};
-    use kernel::net::ifq::{
-        Discipline, ifq_attach_disc, ifq_attach_priq, ifq_dequeue, ifq_enqueue,
-    };
+    use kernel::net::ifq::{Discipline, ifq_attach, ifq_attach_priq, ifq_dequeue, ifq_enqueue};
     use sysdefs::net::pfvar::{PFQS_DEFAULT, PFQS_FLOWQUEUE, PfQueuespecWire};
 
     if !IF_ROWS[14..17].iter().any(|n| wanted(n)) {
@@ -2064,7 +2062,7 @@ fn conditioner_rows(
                 Discipline::FqCodel(fqc)
             }
         };
-        ifq_attach_disc(ifq, disc);
+        ifq_attach(ifq, disc);
 
         let mut m = Some(unstash());
         if let Some(p) = &m {
