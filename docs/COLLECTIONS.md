@@ -212,7 +212,7 @@ N8.7), against `pf.c`. Measured at N8's close against `sys/bsd/benches/legacy_pf
 | `pfi_address_add` (N8.5c) | a store at `pfi_buffer_cnt`; when full `mallocarray` of the double, `memcpy`, `free` | the same, in a buffer the caller holds | none; `pfi_table_update` moves the buffer's three words out of their cell and back |
 | `pfi_attach_ifnet`, `pfi_detach_ifnet` (N8.5c) | one `PF_LOCK` pair, one `malloc` or `free` of the hook's task | the same | the two slots' and the hook's handles of the kif (three count pairs); a detach of what pf does not know takes the lock to see it |
 | `ifp->if_pf_kif` (N8.5c) | a load | `ArcSlot::get` | the binding's compare and an acquire load |
-| `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | one `fetch_sub` | none |
+| `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | the state's mark taken off (N8.5g1, `docs/OPENBSD_BUGS.md` 930), then the same, if it was on | one load of the mark, and for a state that counted one swap; a new half open TCP state one store |
 | `PfLoc` load or store (`*pd->src`, `*pd->pcksum`; N8.5e) | a load or store through the pointer | the enum's `match`, then the slice's bound | one branch and one compare |
 | `pf_state_key_setup` (N8.5e) | `pool_get` of one key, or two; one reference more for a shared one | the same | none |
 | `pf_remove_state`, `pf_free_state` (N8.5e) | `RBT_REMOVE` twice, `TAILQ_REMOVE`, `pf_state_unref` | `pf_detach_state`, `TREE_ID.remove`, `pf_state_list_remove` | the rows above; `tree_id` holds no reference on either side |

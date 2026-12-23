@@ -124,7 +124,8 @@
 //!   cannot reach the word: a type, not a `diagnostic` check) and `state_flags` only by
 //!   [`PfState::or_state_flags`]
 //!   (the deviation above); `refcnt` the handle's
-//!   count; `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
+//!   count; `half_open`, which the C has not, whether `states_halfopen` counts the state
+//!   (`docs/OPENBSD_BUGS.md` 930); `linkage` an owned list on PF; the pfsync members `sync` ([`PfStateSync`],
 //!   N8.5j's interior).
 //! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
 //!   the key is shared); `sk_entry` (ST); `sk_states` an owned list of [`PfStateItem`]s
@@ -151,7 +152,7 @@
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
 use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList};
@@ -165,16 +166,19 @@ use hal::sync::rwlock::{ExclGuarded, Guarded, RawRwlock, ReadWitness, WriteWitne
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
+    PF_LIMIT_STATES, PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
     PFTM_UNLINKED, PfAddr,
 };
+use sysdefs::netinet::in_::IPPROTO_TCP;
+use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
 use crate::assert::kpanic;
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
-    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
-    PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
+    PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
+    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
 };
+use crate::netinet::tcp_fsm::tcps_haveestablished;
 
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
 /// [`pf_lock`]; its drop is `PF_UNLOCK()`. Opens the cells of every member the C guards with
@@ -525,6 +529,9 @@ pub struct PfState {
     /// `state_flags`: or-ed under the state lock exclusive, read with none
     /// ([`PfState::state_flags`]).
     state_flags: AtomicCell<u16>,
+    /// The state counts in `states_halfopen` ([`PfState::count_half_open`],
+    /// [`PfState::uncount_half_open`]). In no image of the state.
+    half_open: AtomicBool,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -564,6 +571,7 @@ impl PfState {
             if_index_out: AtomicCell::new(),
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
+            half_open: AtomicBool::new(false),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
@@ -638,6 +646,36 @@ impl PfState {
     /// `st->state_flags`, read with no lock.
     pub fn state_flags(&self) -> u16 {
         self.state_flags.get()
+    }
+
+    /// Whether the state's source has neither finished its TCP handshake nor closed.
+    fn is_half_open(&self) -> bool {
+        let s = i32::from(self.src.state.get());
+        s != TCPS_CLOSED && !tcps_haveestablished(s)
+    }
+
+    /// Counts the state in `states_halfopen` if it is a TCP connection half open.
+    /// `pf_state_insert`'s, after its last step that can fail and before it gives back the
+    /// state lock (its witness): no other CPU has found the state yet, so none can take it out
+    /// before it is in.
+    pub(super) fn count_half_open(&self, _w: &StWrite<'_>) {
+        let stack = self.key[PF_SK_STACK].get();
+        if stack.is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP) && self.is_half_open() {
+            PF_STATUS.states_halfopen.fetch_add(1, Ordering::Relaxed);
+            self.half_open.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes the state out of `states_halfopen`, if it counts there and is half open no more:
+    /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
+    /// writes the source's `state` in another way (pfsync's updates), after it.
+    pub fn uncount_half_open(&self) {
+        if self.half_open.load(Ordering::Relaxed)
+            && !self.is_half_open()
+            && self.half_open.swap(false, Ordering::Relaxed)
+        {
+            PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// `mtx_enter(&st->mtx)`: this state's own mutex, at `IPL_NET`, held until the guard

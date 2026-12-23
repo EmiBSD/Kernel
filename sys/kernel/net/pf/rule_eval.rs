@@ -1558,10 +1558,6 @@ fn fill_state(
     match i32::from(ctx.pd.proto) {
         IPPROTO_TCP => {
             begin_tcp(w, ctx.pd, r, st, rewrite);
-            // As the C, before the steps that can fail, which do not give it back: only a state
-            // in the table does (`pf_set_protostate`). To count what is in the table alone, this
-            // line goes after `pf_state_insert` below (`docs/OPENBSD_BUGS.md` 930, open).
-            PF_STATUS.states_halfopen.fetch_add(1, Ordering::Relaxed);
             normalize_first(ctx, st, rewrite)?;
         }
         IPPROTO_UDP => {
