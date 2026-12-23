@@ -169,9 +169,9 @@
 //! ends with the request echoed, and no error says that SAs are missing (row 783); a
 //! `SADB_UPDATE` starts a mature SA's lifetimes counted from now again, whole, whatever it
 //! changes (row 878); one whose message says that it was used already never starts those
-//! counted from its first use (row 961); the last SPI of a range is never tried (row 879); an
-//! SA added without a source is not found by one (row 962); a routing table that is no domain
-//! passes for one (row 963).
+//! counted from its first use (row 964); the last SPI of a range is never tried (row 879); an
+//! SA added without a source is not found by one (row 965); a routing table that is no domain
+//! passes for one (row 966).
 //!
 //! ## Redesign
 //! - The arms of `pfkeyv2_dosend`'s `switch` are functions of the request, the routing domain
