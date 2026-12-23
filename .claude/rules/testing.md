@@ -126,6 +126,11 @@ Four tiers. Every change lands with the tier it belongs to.
    differential test of the two copies); since N8.5c that lock's `testpf::setup` also calls
    `pfi_initialize`, so the kif of `all` is on the tree for every pf test, made once for the
    process and never freed;
+   (N8.5h) the kernel's `pf_ioctl_test_reset` (`kernel::net::pf::ioctl_rule`: the transactions
+   of `/dev/pf`'s openers forgotten, what they hold never given back, and their counts zeroed),
+   called by the rules' and the device's tests' `setup` under the pf tests' lock; the device's
+   (`pf_ioctl.rs`) runs `pfattach`, so it holds the timeouts' lock before that one and its end
+   puts back pf's settings, timeouts and limits, which are the process's;
    (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
    off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
    `testtable::setup` after `testpf::setup` under `testpf::TURN`;
