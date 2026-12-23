@@ -78,8 +78,10 @@
 //!   has its hash, which the C leaves unset (`docs/OPENBSD_BUGS.md` 900, decision 68).
 //!   `DIOCNATLOOK` answers `E2BIG` for two states, where the C's count of them begins after the
 //!   first and that one answers (901, decision 68).
-//! - Kept as the C, each marked where it is: `DIOCADDSTATE` checks less than pfsync(4) does
-//!   (903); `psk_killed` keeps the caller's number when nothing was killed (904); a queue's id
+//! - `DIOCADDSTATE` refuses, `EINVAL`, what pfsync(4) refuses of a peer; the C asks for the
+//!   timeout alone (903, decision 68).
+//! - Kept as the C, each marked where it is: `psk_killed` keeps the caller's number when
+//!   nothing was killed (904); a queue's id
 //!   is never given back (906); `DIOCKILLSRCNODES` takes nodes of either family (907).
 //!
 //! ## Redesign
@@ -115,7 +117,7 @@ use crate::net::hfsc::hfsc_pf_qstats;
 use crate::net::if_pfsync::pfsync_clear_states;
 use crate::net::pf::export::pf_state_export;
 #[cfg(any(feature = "pfsync", test))]
-use crate::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_import};
+use crate::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok, pf_state_import};
 use crate::net::pf::ioctl_limit::{main_ruleset, main_ticket};
 use crate::net::pf::ioctl_queue::pf_queue_insert;
 use crate::net::pf::pd::pf_pkt_hash;
@@ -241,15 +243,13 @@ pub(super) fn state_get(ps: &mut PfiocState) -> Result<(), Errno> {
     Ok(())
 }
 
-/// `DIOCADDSTATE`: a state made of its image, as `pfctl -L` loads them. `EINVAL` for a timeout
-/// there is not.
+/// `DIOCADDSTATE`: a state made of its image, as `pfctl -L` loads them. `EINVAL` for one that
+/// pfsync(4) would not take of a peer.
 #[cfg(any(feature = "pfsync", test))]
 pub(super) fn state_add(ps: &PfiocState) -> Result<(), Errno> {
-    if usize::from(ps.state.timeout) >= PFTM_MAX {
+    if !pf_state_image_ok(&ps.state) {
         return Err(Errno::EINVAL);
     }
-    // Kept as the C (docs/OPENBSD_BUGS.md 903): pfsync(4) also refuses, of a peer, a TCP state
-    // past PF_TCPS_PROXY_DST at either end and a direction past PF_OUT.
     under_net(|w, _| pf_state_import(w, &ps.state, PFSYNC_SI_IOCTL))
 }
 
@@ -1626,26 +1626,46 @@ mod tests {
         teststate::end_all();
 
         type Set<'a> = &'a dyn Fn(&mut PfsyncState);
-        let cases: [(Set<'_>, Errno); 5] = [
-            (&|s| s.timeout = PFTM_MAX as u8, Errno::EINVAL),
-            (&|s| s.timeout = PFTM_UNLINKED as u8, Errno::EINVAL),
-            (&|s| s.creatorid = 0, Errno::EINVAL),
-            (&|s| s.ifname = name("0"), Errno::EINVAL),
-            (
-                &|s| {
-                    let mut keys = s.key;
-                    keys[1].af = 77;
-                    s.key = keys;
-                },
-                Errno::EINVAL,
-            ),
+        let keys = |s: &mut PfsyncState, af: [SaFamily; 2]| {
+            let mut keys = s.key;
+            (keys[0].af, keys[1].af) = (af[0], af[1]);
+            s.key = keys;
+        };
+        // What pfsync(4) refuses of a peer (`docs/OPENBSD_BUGS.md` 903), and no creator.
+        let cases: [Set<'_>; 12] = [
+            &|s| s.timeout = PFTM_MAX as u8,
+            &|s| s.timeout = PFTM_UNLINKED as u8,
+            &|s| s.creatorid = 0,
+            &|s| s.src.state = PF_TCPS_PROXY_DST + 1,
+            &|s| s.dst.state = u8::MAX,
+            &|s| s.direction = PF_OUT + 1,
+            &|s| s.af = 0,
+            &|s| s.af = 77,
+            &|s| keys(s, [AF_INET, 77]),
+            &|s| keys(s, [77, AF_INET]),
+            &|s| keys(s, [0, AF_INET]),
+            &|s| keys(s, [AF_INET6, 0]),
         ];
-        for (n, (set, want)) in cases.iter().enumerate().filter(|(n, _)| *n != 3) {
+        for (n, set) in cases.iter().enumerate() {
             let mut bad = image;
             set(&mut bad.state);
-            assert_eq!(state_add(&bad), Err(*want), "{n}");
+            assert_eq!(state_add(&bad), Err(Errno::EINVAL), "{n}");
         }
         teststate::none();
+
+        // The last of each that is good; keys of no family are of the state's.
+        let good: [Set<'_>; 4] = [
+            &|s| (s.src.state, s.dst.state) = (PF_TCPS_PROXY_DST, PF_TCPS_PROXY_DST),
+            &|s| s.direction = PF_OUT,
+            &|s| s.timeout = PFTM_MAX as u8 - 1,
+            &|s| keys(s, [0, 0]),
+        ];
+        for (n, set) in good.iter().enumerate() {
+            let mut ok = image;
+            set(&mut ok.state);
+            assert_eq!(state_add(&ok), Ok(()), "{n}");
+            teststate::end_all();
+        }
     }
 
     /// The node of `src`, translated to `to`, for `rule`.
