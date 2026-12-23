@@ -5316,6 +5316,844 @@ mod tests {
         let _ = pin_static(&purge::PF_PURGE_TO).del();
     }
 
+    /// The other half of `/dev/pf`, on both copies: states loaded, listed, killed and looked up,
+    /// source nodes, queues, tables and interfaces. The answers are the same but for what
+    /// decision 68 fixed in the kernel's, each stated where it is met (`docs/OPENBSD_BUGS.md`
+    /// 900, 901, 903, 904 and 907). A model of what the kernel's must answer there is made from
+    /// the states' images, which both copies give alike.
+    #[test]
+    fn diff_pfioctl_states_tables_and_queues() {
+        use crate::kern::proc_glue::BsdProcGlue as G;
+        use core::slice::{from_mut, from_ref};
+        use hal::arch::host::copy::USER_BASE;
+        use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
+        use kernel::dev::conf::CharDevice;
+        use kernel::net::pf::export::pf_state_import as native_import;
+        use kernel::net::pf::export::{PFSYNC_SI_IOCTL, pf_state_image_ok};
+        use kernel::net::pf::pf_ioctl::{self as native, PfDev};
+        use kernel::net::pf::pfvar_priv::{PF_STATE_PL as NATIVE_STATES, pf_lock as native_lock};
+        use kernel::net::pf::{purge, rule::PF_DEFAULT_RULE as NATIVE_DEFAULT, src_node};
+        use sysdefs::base::pod::AbiPod;
+        use sysdefs::net::pfvar::{
+            PfAddr, PfRuleAddrWire, PfSrcNodeWire, PfiKifWire, PfiocIface, PfiocNatlook,
+            PfiocQstats, PfiocQueue, PfiocSrcNodeKill, PfiocSrcNodes, PfiocState, PfiocStateKill,
+            PfiocStates, PfiocTable, PfiocTrans, PfiocTransE, PfrAddr, PfrAstats, PfrTable,
+            PfrTstats, PfsyncState,
+        };
+        use sysdefs::netinet::in_::IPPROTO_ICMP;
+
+        /// Each copy's user memory.
+        const AT: [usize; 2] = [USER_BASE + 0x2_8000, USER_BASE + 0x2_c000];
+        /// What a caller had in a count.
+        const OLD: u32 = 77;
+        /// The answers of `bsd`'s copy and of the kernel's to their own arguments.
+        fn both<T: AbiPod>(cmd: u64, args: &mut [T; 2], p: &Proc) -> [Result<(), Errno>; 2] {
+            let [a, b] = args;
+            let theirs = ioctl(cmd, bytes_of_mut(from_mut(a)), p);
+            let dev = PfDev::<G>::NEW;
+            let ours = dev.ioctl(DEV, cmd, bytes_of_mut(from_mut(b)), FREAD | FWRITE, p);
+            [theirs, ours]
+        }
+        /// The two, which must be the same.
+        fn alike<T: AbiPod>(cmd: u64, args: &mut [T; 2], p: &Proc) -> Result<(), Errno> {
+            let [theirs, ours] = both(cmd, args, p);
+            assert_eq!(ours, theirs, "{cmd:#x}");
+            ours
+        }
+        fn image<T: AbiPod>(v: &T) -> &[u8] {
+            bytes_of(from_ref(v))
+        }
+        fn name<const N: usize>(s: &str) -> [u8; N] {
+            let mut n = [0; N];
+            n[..s.len()].copy_from_slice(s.as_bytes());
+            n
+        }
+        fn put<T: AbiPod>(objs: &[T]) {
+            for at in AT {
+                UserPtr::<T>::new(at).copyout_slice(objs).unwrap();
+            }
+        }
+        fn get<T: AbiPod>(copy: usize, i: usize) -> T {
+            let p = UserPtr::<T>::new(AT[copy]).checked_add(i).unwrap();
+            p.copyin().unwrap()
+        }
+        fn addr(af: SaFamily, n: u32) -> PfAddr {
+            let mut a = PfAddr::zeroed();
+            if af == AF_INET {
+                a.set_addr32(0, (0x0a00_0000 + n).to_be());
+            } else {
+                a.set_addr32(0, 0xfd00_0000u32.to_be());
+                a.set_addr32(3, n.to_be());
+            }
+            a
+        }
+        /// `a` alone, or any address.
+        fn host(a: Option<PfAddr>, op: u8, port: u16) -> PfRuleAddrWire {
+            let mut w = zeroed::<PfRuleAddrWire>();
+            if let Some(a) = a {
+                let mut mask = PfAddr::zeroed();
+                mask.addr8.fill(0xff);
+                w.addr.v.set_addr(&a);
+                w.addr.v.set_mask(&mask);
+            }
+            (w.port_op, w.port[0]) = (op, port);
+            w
+        }
+        /// The states of both copies, which are the same ones in the same order.
+        fn states(p: &Proc) -> Vec<PfsyncState> {
+            const ONE: usize = size_of::<PfsyncState>();
+            let mut ps = AT.map(|ps_buf| PfiocStates { ps_len: 0, ps_buf });
+            assert_eq!(alike(DIOCGETSTATES, &mut ps, p), Ok(()));
+            // The dead are counted until the purge, and not listed: `bsd`'s has the more of
+            // them, those it was told to forget.
+            let room = ps[0].ps_len;
+            assert!(ps[1].ps_len <= room);
+            for ps in &mut ps {
+                ps.ps_len = room + ONE - 1;
+            }
+            assert_eq!(alike(DIOCGETSTATES, &mut ps, p), Ok(()));
+            let there = ps[0].ps_len;
+            assert!(there <= room && ps[1].ps_len == there, "{there} {room}");
+            let one = |i| {
+                let mut got = [0, 1].map(|copy| get::<PfsyncState>(copy, i));
+                let ages = got.map(|s| [s.creation, s.expire].map(u32::from_be));
+                for (a, b) in ages[0].iter().zip(ages[1]) {
+                    assert!(a.abs_diff(b) <= 2, "{a} {b}");
+                }
+                for s in &mut got {
+                    (s.creation, s.expire) = (0, 0);
+                }
+                assert!(image(&got[0]) == image(&got[1]), "{i}");
+                got[1]
+            };
+            (0..there / ONE).map(one).collect()
+        }
+        /// `bsd`'s copy ends the state `s` alone; whether it had it.
+        fn forget(s: &PfsyncState, p: &Proc) -> bool {
+            let mut psk = Box::new(zeroed::<PfiocStateKill>());
+            (psk.psk_pfcmp.id, psk.psk_pfcmp.creatorid) = (s.id, s.creatorid);
+            let r = ioctl(DIOCKILLSTATES, bytes_of_mut(from_mut(&mut *psk)), p);
+            assert_eq!(r, Ok(()));
+            psk.psk_killed == 1
+        }
+        /// The ends and the domain of a side of `s`, and what an ioctl gives them as.
+        fn ends(s: &PfsyncState, side: usize) -> ([(PfAddr, u16); 2], u16, SaFamily, u8) {
+            let k = s.key[side];
+            let ends = [0, 1].map(|i| (k.addr[i], k.port[i]));
+            (ends, u16::from_be(k.rdomain), s.af, s.proto)
+        }
+
+        let _g = setup();
+        let p = thread();
+        native::pfattach::<G>(1);
+        let _ = both(DIOCSTOP, &mut [0u32; 2], p);
+        let nout = NATIVE_STATES.nout();
+        let native_status = &kernel::net::pf::pfvar::PF_STATUS;
+        let sum = native_status.pf_chksum.get();
+        let half = [
+            PF_STATUS.states_halfopen.get(),
+            native_status.states_halfopen.load(AtomicOrdering::Relaxed),
+        ];
+
+        let mut seed = 0xd1b5_4a32_d192_ed03u64;
+        let mut any = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u32 % n
+        };
+
+        // A transaction of the main ruleset, which brings the queues, the flags of the interfaces
+        // and the host's number into force, or one of the tables; its tickets.
+        let trans = |cmd: u64, type_: i32, tickets: [u32; 2]| {
+            for (at, ticket) in AT.into_iter().zip(tickets) {
+                let mut e = Box::new(zeroed::<PfiocTransE>());
+                (e.type_, e.ticket) = (type_, ticket);
+                UserPtr::new(at).copyout(&*e).unwrap();
+            }
+            let mut io = AT.map(|array| PfiocTrans {
+                size: 1,
+                esize: size_of::<PfiocTransE>() as i32,
+                array,
+            });
+            assert_eq!(alike(cmd, &mut io, p), Ok(()), "{cmd:#x} {type_}");
+            AT.map(|at| UserPtr::<PfiocTransE>::new(at).copyin().unwrap().ticket)
+        };
+        let commit = |tickets| trans(DIOCXCOMMIT, PF_TRANS_RULESET, tickets);
+        let begin = || trans(DIOCXBEGIN, PF_TRANS_RULESET, [0; 2]);
+
+        // One host number for both, and two interfaces that stay, each held by its flag. The
+        // number is of the open transaction: its beginning forgets one set before.
+        let first = begin();
+        assert_eq!(alike(DIOCSETHOSTID, &mut [5u32; 2], p), Ok(()));
+        for ifname in ["em7", "em8"] {
+            let mut pi = zeroed::<PfiocIface>();
+            (pi.pfiio_name, pi.pfiio_flags) = (name(ifname), PFI_IFLAG_SKIP);
+            assert_eq!(alike(DIOCSETIFFLAG, &mut [pi; 2], p), Ok(()));
+        }
+        commit(first);
+        let mut open = begin();
+        let mut roots = [false; 2];
+
+        // The far ends, such that no connection has the hash 0, which the C's lookup would find:
+        // the key of the hash is drawn for each run.
+        kernel::testutil::stoeplitz_key();
+        // A machine that runs has an uptime: a node of `expire` 1 has expired.
+        kernel::time::tc::TIME_UPTIME.fetch_max(1000, core::sync::atomic::Ordering::Relaxed);
+        let hashed = |far: &u32| {
+            [AF_INET, AF_INET6].iter().all(|&af| {
+                (0..8).all(|i| {
+                    let (a, b) = (addr(af, 1 + (i & 1)), addr(af, far + (i >> 1 & 1)));
+                    let port = [80, 1000u16][i as usize >> 2].to_be();
+                    [0, port ^ 80u16.to_be()]
+                        .iter()
+                        .all(|&x| pf_pkt_hash(af, IPPROTO_TCP as u8, &a, &b, 0, x) != 0)
+                })
+            })
+        };
+        let far = (1..).map(|n| 16 * n).find(hashed).unwrap();
+
+        let bury = || {
+            pf_purge_expired_states(1 << 20, 1 << 20);
+            while purge::pf_purge_expired_states::<G>(1 << 20, 64) == 64 {}
+        };
+
+        // How often each difference was met, and each kind of ioctl answered.
+        let mut met = [0; 6];
+        let mut taken = [0; 12];
+        // The last state loaded: another may be its twin on an interface of its own, and a proxy
+        // may ask for it.
+        let mut last = zeroed::<PfsyncState>();
+        for step in 0..4000 {
+            let what = any(taken.len() as u32) as usize;
+            let af = [AF_INET, AF_INET, AF_INET6][any(3) as usize];
+            let proto =
+                [IPPROTO_TCP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_ICMP][any(4) as usize] as u8;
+            let mut side = || {
+                let port = |n: u32| [80u16, 1000][n as usize].to_be();
+                [
+                    (addr(af, 1 + any(2)), port(any(2))),
+                    (addr(af, far + any(2)), port(any(2))),
+                ]
+            };
+            let (one, two) = (side(), side());
+            let rdomain = u16::from(any(8) == 0);
+            let done;
+            match what {
+                // A state from its image, one in eight of which pfsync would not take (903).
+                0..=3 => {
+                    let mut ps = Box::new(zeroed::<PfiocState>());
+                    let s = &mut ps.state;
+                    s.id = u64::from(1 + any(12)).to_be();
+                    s.creatorid = [5, 6][any(2) as usize];
+                    s.ifname = name(["em7", "em8", "all"][any(3) as usize]);
+                    let mut keys = s.key;
+                    let stack = if any(2) == 0 { one } else { two };
+                    for (k, ends) in keys.iter_mut().zip([one, stack]) {
+                        (k.addr, k.port) = (ends.map(|e| e.0), ends.map(|e| e.1));
+                        (k.rdomain, k.af) = (rdomain.to_be(), af);
+                    }
+                    s.key = keys;
+                    (s.rule, s.anchor, s.nat_rule) = (u32::MAX, u32::MAX, u32::MAX);
+                    (s.af, s.proto) = (af, proto);
+                    s.direction = [PF_IN, PF_OUT][any(2) as usize];
+                    s.timeout = any(PFTM_MAX as u32) as u8;
+                    s.expire = (10_000 + any(1000)).to_be();
+                    (s.src.state, s.dst.state) = (any(11) as u8, any(11) as u8);
+                    s.max_mss = (any(3) as u16).to_be();
+                    (s.min_ttl, s.set_tos, s.log) = (any(9) as u8, any(9) as u8, any(2) as u8);
+                    s.rtableid = [any(2).cast_signed(), -1].map(i32::to_be);
+                    if any(4) == 0 && last.id != 0 {
+                        let twin = PfsyncState {
+                            id: s.id,
+                            creatorid: s.creatorid,
+                            ifname: s.ifname,
+                            ..last
+                        };
+                        *s = twin;
+                    }
+                    if any(8) == 0 {
+                        match any(5) {
+                            0 => s.src.state = PF_TCPS_PROXY_DST + 1,
+                            1 => s.dst.state = u8::MAX,
+                            2 => s.direction = PF_OUT + 1,
+                            3 => s.af = 0,
+                            _ => s.timeout = PFTM_MAX as u8,
+                        }
+                    }
+                    let theirs = ioctl(DIOCADDSTATE, bytes_of_mut(from_mut(&mut *ps)), p);
+                    // The kernel's arm is `pfsync`'s, which this kernel is built without.
+                    let s = &ps.state;
+                    if pf_state_image_ok(s) {
+                        net_lock();
+                        let ours = native_import(&mut native_lock(), s, PFSYNC_SI_IOCTL);
+                        net_unlock();
+                        assert_eq!(ours, theirs, "{step}");
+                        if ours.is_ok() {
+                            last = *s;
+                        }
+                    } else {
+                        // `EINVAL`, where the C asks for the timeout alone, and takes an image of
+                        // no family for nothing.
+                        met[0] += i32::from(theirs.is_ok());
+                        if usize::from(s.timeout) >= PFTM_MAX {
+                            assert_eq!(theirs, Err(Errno::EINVAL));
+                        }
+                        if theirs.is_ok() && s.af != 0 {
+                            let before = PF_STATUS.states_halfopen.get();
+                            assert!(forget(s, p));
+                            PF_STATUS.states_halfopen.set(before);
+                        }
+                    }
+                    done = theirs.is_ok();
+                }
+                // Those that match, or all, or those of an interface: the same.
+                4 => {
+                    let mut psk = Box::new(zeroed::<PfiocStateKill>());
+                    psk.psk_killed = OLD;
+                    psk.psk_rdomain = rdomain;
+                    psk.psk_ifname = name(["", "", "em7", "all"][any(4) as usize]);
+                    let cmd = if any(4) == 0 {
+                        DIOCCLRSTATES
+                    } else {
+                        psk.psk_af = [0, af][any(2) as usize];
+                        psk.psk_proto = [0, i32::from(proto)][any(2) as usize];
+                        let a = [None, Some(one[0].0)][any(2) as usize];
+                        let op = [0, PF_OP_NE, PF_OP_GE][any(3) as usize];
+                        psk.psk_src = host(a, op, one[0].1);
+                        psk.psk_dst = host(None, 0, 0);
+                        psk.psk_dst.neg = u8::from(any(8) == 0);
+                        psk.psk_label = name(["", "", "", "l"][any(4) as usize]);
+                        DIOCKILLSTATES
+                    };
+                    let mut psk = [*psk; 2];
+                    assert_eq!(alike(cmd, &mut psk, p), Ok(()));
+                    assert_eq!(image(&psk[0]), image(&psk[1]), "{step}");
+                    done = psk[0].psk_killed != 0;
+                }
+                // One by its number: the kernel's says 0 when there is none (904).
+                5 => {
+                    let mut psk = zeroed::<PfiocStateKill>();
+                    psk.psk_pfcmp.id = u64::from(1 + any(12)).to_be();
+                    psk.psk_pfcmp.creatorid = [0, 5, 6][any(3) as usize];
+                    psk.psk_killed = OLD;
+                    let mut psk = [psk; 2];
+                    assert_eq!(alike(DIOCKILLSTATES, &mut psk, p), Ok(()));
+                    let ours = psk[1].psk_killed;
+                    if ours == 0 {
+                        assert_eq!(psk[0].psk_killed, OLD);
+                        met[1] += 1;
+                        psk[0].psk_killed = 0;
+                    }
+                    assert_eq!(image(&psk[0]), image(&psk[1]));
+                    done = ours == 1;
+                }
+                // Those of a connection: the C finds none (900), and says what it was told (904).
+                6 => {
+                    let there = states(p);
+                    let mut psk = zeroed::<PfiocStateKill>();
+                    (psk.psk_af, psk.psk_proto) = (af, i32::from(proto));
+                    psk.psk_rdomain = rdomain;
+                    let (src, dst) = if any(2) == 0 {
+                        (one[0], one[1])
+                    } else {
+                        (one[1], one[0])
+                    };
+                    psk.psk_src = host(Some(src.0), PF_OP_EQ, src.1);
+                    psk.psk_dst = host(Some(dst.0), PF_OP_EQ, dst.1);
+                    psk.psk_ifname = name(["", "em7", "all"][any(3) as usize]);
+                    // No rule here has a label: the kernel's kills none by one (904).
+                    psk.psk_label = name(["", "", "", "l"][any(4) as usize]);
+                    psk.psk_killed = OLD;
+                    let goes = |s: &&PfsyncState| {
+                        let wire = ends(s, PF_SK_WIRE) == ([src, dst], rdomain, af, proto);
+                        let stack = ends(s, PF_SK_STACK) == ([dst, src], rdomain, af, proto);
+                        let on = psk.psk_ifname[0] == 0
+                            || psk.psk_ifname != name("all") && s.ifname == psk.psk_ifname;
+                        (wire || stack) && on && psk.psk_label[0] == 0
+                    };
+                    let gone: Vec<&PfsyncState> = there.iter().filter(goes).collect();
+                    let mut psk = [psk; 2];
+                    assert_eq!(alike(DIOCKILLSTATES, &mut psk, p), Ok(()));
+                    assert_eq!(psk[0].psk_killed, OLD);
+                    assert_eq!(psk[1].psk_killed as usize, gone.len(), "{step}");
+                    psk[1].psk_killed = OLD;
+                    assert_eq!(image(&psk[0]), image(&psk[1]));
+                    // The two have the same again, which `states` asks below.
+                    assert!(gone.iter().all(|s| forget(s, p)));
+                    met[2] += i32::from(!gone.is_empty());
+                    done = !gone.is_empty();
+                }
+                // Whom a translated connection was for: the C finds none (900).
+                7 => {
+                    let mut pnl = zeroed::<PfiocNatlook>();
+                    (pnl.af, pnl.proto, pnl.rdomain) = (af, proto, rdomain);
+                    pnl.direction = any(3) as u8;
+                    let (src, dst) = if any(2) == 0 {
+                        (one[0], one[1])
+                    } else {
+                        (one[1], one[0])
+                    };
+                    (pnl.saddr, pnl.sport) = src;
+                    (pnl.daddr, pnl.dport) = dst;
+                    if any(2) == 0 && last.id != 0 {
+                        // The caller's source is the state's destination.
+                        let (e, rdomain, af, proto) = ends(&last, PF_SK_WIRE);
+                        (pnl.af, pnl.proto, pnl.rdomain) = (af, proto, rdomain);
+                        pnl.direction = PF_IN;
+                        (pnl.saddr, pnl.sport) = e[1];
+                        (pnl.daddr, pnl.dport) = e[0];
+                    }
+                    match any(24) {
+                        0 => pnl.af = 0,
+                        1 => pnl.proto = 0,
+                        2 => pnl.saddr = PfAddr::zeroed(),
+                        3 => pnl.dport = 0,
+                        4 => pnl.rdomain = RT_TABLEID_MAX as u16 + 1,
+                        _ => {}
+                    }
+                    let asked = pnl;
+                    let mut pnl = [pnl; 2];
+                    let [theirs, ours] = both(DIOCNATLOOK, &mut pnl, p);
+                    assert_eq!(image(&pnl[0]), image(&asked));
+                    if theirs == Err(Errno::ENOENT) {
+                        let (sidx, didx) = if pnl[0].direction == PF_IN {
+                            (1, 0)
+                        } else {
+                            (0, 1)
+                        };
+                        let mut key = [dst; 2];
+                        key[sidx] = (asked.saddr, asked.sport);
+                        key[didx] = (asked.daddr, asked.dport);
+                        let key = (key, asked.rdomain, asked.af, asked.proto);
+                        let there = states(p);
+                        let is = |s: &&PfsyncState| match asked.direction {
+                            PF_IN => ends(s, PF_SK_WIRE) == key,
+                            PF_OUT => ends(s, PF_SK_STACK) == key,
+                            _ => [PF_SK_WIRE, PF_SK_STACK].iter().any(|&i| ends(s, i) == key),
+                        };
+                        let found: Vec<&PfsyncState> = there.iter().filter(is).collect();
+                        let mut want = asked;
+                        let answer = match found[..] {
+                            [] => Err(Errno::ENOENT),
+                            [s] => {
+                                let (ends, rdomain, ..) = ends(s, sidx);
+                                (want.rsaddr, want.rsport) = ends[sidx];
+                                (want.rdaddr, want.rdport) = ends[didx];
+                                want.rrdomain = rdomain;
+                                Ok(())
+                            }
+                            // Two are too many here, three in the C (901).
+                            _ => Err(Errno::E2BIG),
+                        };
+                        assert_eq!(ours, answer, "{step}");
+                        assert_eq!(image(&pnl[1]), image(&want), "{step}");
+                        met[3] += i32::from(answer.is_ok());
+                        met[4] += i32::from(answer == Err(Errno::E2BIG));
+                        done = answer.is_ok();
+                    } else {
+                        assert_eq!(ours, theirs, "{step}");
+                        assert!(matches!(ours, Err(Errno::EINVAL | Errno::EAFNOSUPPORT)));
+                        assert_eq!(image(&pnl[1]), image(&asked));
+                        done = false;
+                    }
+                }
+                // Source nodes: a kill takes those of the family alone here (907).
+                8 => {
+                    for _ in 0..1 + any(5) {
+                        let af = [AF_INET, AF_INET6][any(2) as usize];
+                        let (src, to) = (addr(af, 1 + any(3)), addr(af, 9 + any(2)));
+                        let type_ = [PF_SN_NAT, PF_SN_RDR][any(2) as usize];
+                        net_lock();
+                        pf_lock();
+                        let mut sn = None;
+                        let theirs = pf_insert_src_node(
+                            &mut sn,
+                            &PF_DEFAULT_RULE,
+                            type_,
+                            af,
+                            &src,
+                            Some(&to),
+                            None,
+                        );
+                        // Of no state: its time keeps it from the purge of another's kill.
+                        sn.unwrap().expire.set(i32::MAX);
+                        pf_unlock();
+                        let mut sn = None;
+                        let ours = {
+                            let mut w = native_lock();
+                            let rule = NATIVE_DEFAULT.get().unwrap();
+                            let made = src_node::pf_insert_src_node(
+                                &mut w,
+                                &mut sn,
+                                rule,
+                                type_,
+                                af,
+                                &src,
+                                Some(&to),
+                                None,
+                            );
+                            sn.unwrap().run.get(&*w).expire.set(i32::MAX);
+                            made
+                        };
+                        net_unlock();
+                        assert!(ours && theirs);
+                    }
+                    let nodes = |copy: usize| {
+                        const ROOM: usize = 32 * size_of::<PfSrcNodeWire>();
+                        let mut psn = AT.map(|psn_buf| PfiocSrcNodes {
+                            psn_len: ROOM,
+                            psn_buf,
+                        });
+                        assert_eq!(alike(DIOCGETSRCNODES, &mut psn, p), Ok(()));
+                        let n = psn[copy].psn_len / size_of::<PfSrcNodeWire>();
+                        let one = |i| {
+                            let mut sn: PfSrcNodeWire = get(copy, i);
+                            (sn.creation, sn.expire, sn.conn_rate.last) = (0, 0, 0);
+                            // A number, over half of a pointer in the C.
+                            sn.rule = u64::from(sn.rule as u32);
+                            sn
+                        };
+                        (0..n).map(one).collect::<Vec<_>>()
+                    };
+                    let same = |a: &[PfSrcNodeWire], b: &[PfSrcNodeWire]| {
+                        assert!(bytes_of(a) == bytes_of(b), "{step}\n{a:?}\n{b:?}");
+                    };
+                    let there = nodes(1);
+                    same(&nodes(0), &there);
+                    let mut psnk = zeroed::<PfiocSrcNodeKill>();
+                    psnk.psnk_af = [0, AF_INET, AF_INET6][any(3) as usize];
+                    // Every address, or the ones that begin as `10.0.0.1` and `fd00::` do not.
+                    psnk.psnk_src = host([None, Some(addr(AF_INET, 1))][any(2) as usize], 0, 0);
+                    psnk.psnk_dst.neg = u8::from(any(8) == 0);
+                    psnk.psnk_killed = OLD;
+                    let mut psnk = [psnk; 2];
+                    assert_eq!(alike(DIOCKILLSRCNODES, &mut psnk, p), Ok(()));
+                    let left = [nodes(0), nodes(1)];
+                    let of = |sn: &&PfSrcNodeWire| [0, sn.af].contains(&psnk[0].psnk_af);
+                    let is_left =
+                        |sn: &PfSrcNodeWire| left[0].iter().any(|l| image(l) == image(sn));
+                    let gone: Vec<&PfSrcNodeWire> = there.iter().filter(|s| !is_left(s)).collect();
+                    assert_eq!(psnk[0].psnk_killed as usize, gone.len());
+                    let ours = gone.iter().copied().filter(of).count();
+                    assert_eq!(psnk[1].psnk_killed as usize, ours, "{step}");
+                    let want: Vec<PfSrcNodeWire> = (there.iter())
+                        .filter(|s| is_left(s) || !of(s))
+                        .copied()
+                        .collect();
+                    same(&left[1], &want);
+                    met[5] += i32::from(ours != gone.len());
+                    assert_eq!(alike(DIOCCLRSRCNODES, &mut [0u32; 2], p), Ok(()));
+                    assert!(nodes(0).is_empty() && nodes(1).is_empty());
+                    done = !gone.is_empty();
+                }
+                // The queues of the open transaction, and those in force.
+                9 => {
+                    let mut pq = zeroed::<PfiocQueue>();
+                    let i = any(2) as usize;
+                    let child = any(3) != 0;
+                    pq.queue.qname = name(["q0", "q1", "q2"][any(3) as usize]);
+                    pq.queue.parent = name(match any(8) {
+                        _ if !child => "",
+                        0 => "nobody",
+                        _ => "q0",
+                    });
+                    pq.queue.ifname = name(["em7", "em8"][i]);
+                    pq.queue.flags = [PFQS_ROOTCLASS, PFQS_FLOWQUEUE][any(2) as usize];
+                    (pq.queue.qlimit, pq.queue.linkshare.m2.absolute) = (any(99), 1_000_000);
+                    // What the caller has in the kernel's own members is not taken here.
+                    pq.queue.entries = [0; 2];
+                    let mut pq = open.map(|ticket| PfiocQueue { ticket, ..pq });
+                    if any(8) == 0 {
+                        pq.iter_mut().for_each(|pq| pq.ticket += 1);
+                    }
+                    // A second root queue on an interface is refused by the kernel's (523).
+                    if child || !roots[i] {
+                        let r = alike(DIOCADDQUEUE, &mut pq, p);
+                        roots[i] |= !child && r.is_ok();
+                    }
+                    if any(4) == 0 {
+                        commit(open);
+                        open = begin();
+                        roots = [false; 2];
+                    }
+
+                    let mut pq = [zeroed::<PfiocQueue>(); 2];
+                    assert_eq!(alike(DIOCGETQUEUES, &mut pq, p), Ok(()));
+                    let nr = pq[0].nr;
+                    assert_eq!(pq[1].nr, nr);
+                    let tickets = [pq[0].ticket, pq[1].ticket];
+                    for nr in 0..=nr {
+                        let mut pq = tickets.map(|ticket| PfiocQueue {
+                            ticket,
+                            nr,
+                            ..pq[0]
+                        });
+                        let r = alike(DIOCGETQUEUE, &mut pq, p);
+                        let mut st = [0, 1].map(|c| {
+                            let mut st = zeroed::<PfiocQstats>();
+                            (st.ticket, st.nr, st.buf) = (tickets[c], nr, AT[c]);
+                            st.nbytes = 512;
+                            st
+                        });
+                        let stats = alike(DIOCGETQSTATS, &mut st, p);
+                        assert_eq!(st[0].nbytes, st[1].nbytes);
+                        if r.is_err() {
+                            assert_eq!(stats, r);
+                            continue;
+                        }
+                        // The C's links and interface are addresses of the kernel's (905).
+                        for q in [&pq[1].queue, &st[1].queue] {
+                            assert_eq!((q.entries, q.kif), ([0; 2], 0));
+                        }
+                        // The numbers of the names are each copy's own.
+                        let q =
+                            [pq[0].queue, pq[1].queue, st[0].queue, st[1].queue].map(|mut q| {
+                                assert_ne!(q.qid, 0);
+                                assert_eq!(q.parent_qid == 0, q.parent[0] == 0);
+                                (q.entries, q.kif, q.qid, q.parent_qid) = ([0; 2], 0, 0, 0);
+                                q
+                            });
+                        assert!(q.iter().all(|a| image(a) == image(&q[0])), "{step} {nr}");
+                    }
+                    done = nr != 0;
+                }
+                // The tables: the sixteen commands over a few addresses.
+                10 => {
+                    let cmd = [
+                        DIOCRCLRTABLES,
+                        DIOCRADDTABLES,
+                        DIOCRADDTABLES,
+                        DIOCRDELTABLES,
+                        DIOCRGETTABLES,
+                        DIOCRGETTSTATS,
+                        DIOCRCLRTSTATS,
+                        DIOCRSETTFLAGS,
+                        DIOCRCLRADDRS,
+                        DIOCRADDADDRS,
+                        DIOCRADDADDRS,
+                        DIOCRADDADDRS,
+                        DIOCRDELADDRS,
+                        DIOCRSETADDRS,
+                        DIOCRGETADDRS,
+                        DIOCRGETASTATS,
+                        DIOCRCLRASTATS,
+                        DIOCRTSTADDRS,
+                        DIOCRINADEFINE,
+                    ][any(19) as usize];
+                    // Nothing of what the last ioctls wrote there.
+                    put(&[[0u8; 32]; 256]);
+                    let mut io = Box::new(zeroed::<PfiocTable>());
+                    let mut clean = 0;
+                    io.pfrio_esize = match cmd {
+                        DIOCRCLRTABLES | DIOCRCLRADDRS => 0,
+                        DIOCRGETTSTATS => {
+                            clean = offset_of!(PfrTstats, pfrts_tzero);
+                            size_of::<PfrTstats>()
+                        }
+                        DIOCRGETASTATS => {
+                            clean = offset_of!(PfrAstats, pfras_tzero);
+                            size_of::<PfrAstats>()
+                        }
+                        DIOCRADDTABLES | DIOCRDELTABLES | DIOCRGETTABLES | DIOCRCLRTSTATS
+                        | DIOCRSETTFLAGS => size_of::<PfrTable>(),
+                        _ => size_of::<PfrAddr>(),
+                    } as i32;
+                    let of_tables = matches!(
+                        cmd,
+                        DIOCRCLRTABLES
+                            | DIOCRADDTABLES
+                            | DIOCRDELTABLES
+                            | DIOCRGETTABLES
+                            | DIOCRGETTSTATS
+                            | DIOCRCLRTSTATS
+                            | DIOCRSETTFLAGS
+                    );
+                    let names = ["ta", "tb"];
+                    let first = any(2) as usize;
+                    let n = 1 + any(3);
+                    if of_tables {
+                        // Each once: the C goes round for ever over one given twice (509).
+                        let n = n.min(2);
+                        let list = [first, 1 - first].map(|i| {
+                            let mut t = Box::new(PfrTable::zeroed());
+                            t.pfrt_name = name(names[i]);
+                            t.pfrt_flags = PFR_TFLAG_PERSIST;
+                            *t
+                        });
+                        put(&list[..n as usize]);
+                        io.pfrio_size = n as i32;
+                    } else {
+                        io.pfrio_table.pfrt_name = name(names[first]);
+                        let from = any(4);
+                        let list: Vec<PfrAddr> = (0..n)
+                            .map(|i| {
+                                let mut a = zeroed::<PfrAddr>();
+                                a.pfra_u = addr(af, from + i);
+                                a.pfra_af = af;
+                                a.pfra_net = [32, 128][usize::from(af == AF_INET6)];
+                                a.pfra_not = u8::from(any(6) == 0);
+                                a
+                            })
+                            .collect();
+                        put(&list);
+                        io.pfrio_size = n as i32;
+                    }
+                    io.pfrio_flags = match any(8) {
+                        0 => PFR_FLAG_DUMMY,
+                        1 | 2 if !of_tables && !matches!(cmd, DIOCRGETADDRS | DIOCRGETASTATS) => {
+                            PFR_FLAG_FEEDBACK
+                        }
+                        // One that some command does not know.
+                        3 if any(4) == 0 => PFR_FLAG_CLSTATS,
+                        _ => 0,
+                    };
+                    if any(16) == 0 {
+                        io.pfrio_esize += 1;
+                    }
+                    if cmd == DIOCRSETTFLAGS {
+                        // `pfrio_setflag`, `pfrio_clrflag`.
+                        let bits = [PFR_TFLAG_PERSIST, PFR_TFLAG_CONST];
+                        io.pfrio_size2 = bits[any(2) as usize].cast_signed();
+                        io.pfrio_nadd = [0, PFR_TFLAG_COUNTERS.cast_signed()][any(2) as usize];
+                    }
+                    let mut ticket = [0; 2];
+                    if cmd == DIOCRINADEFINE {
+                        ticket = trans(DIOCXBEGIN, PF_TRANS_TABLE, [0; 2]);
+                        // The transaction wrote over the addresses.
+                        put(&[PfrAddr {
+                            pfra_u: addr(af, 1),
+                            pfra_af: af,
+                            pfra_net: [32, 128][usize::from(af == AF_INET6)],
+                            ..zeroed()
+                        }]);
+                        (io.pfrio_size, io.pfrio_flags) = (1, 0);
+                        io.pfrio_table.pfrt_flags = PFR_TFLAG_PERSIST;
+                    }
+                    let mut args = Box::new([0, 1].map(|c| PfiocTable {
+                        pfrio_buffer: AT[c],
+                        pfrio_ticket: ticket[c],
+                        ..*io
+                    }));
+                    let r = alike(cmd, &mut args, p);
+                    for io in args.iter_mut() {
+                        (io.pfrio_buffer, io.pfrio_ticket) = (0, 0);
+                    }
+                    assert!(image(&args[0]) == image(&args[1]), "{step} {cmd:#x}");
+                    if cmd == DIOCRINADEFINE {
+                        trans(DIOCXCOMMIT, PF_TRANS_TABLE, ticket);
+                        put(&[[0u8; 32]; 4]);
+                    }
+                    // What was copied out, but for when a count began and, in the C, a hole.
+                    let size = io.pfrio_esize as usize * 4;
+                    let mut out = [vec![0; size], vec![0; size]];
+                    for (out, at) in out.iter_mut().zip(AT) {
+                        UserPtr::<u8>::new(at).copyin_slice(out).unwrap();
+                        if clean != 0 {
+                            for one in out.chunks_exact_mut(io.pfrio_esize as usize) {
+                                one[clean..clean + 8].fill(0);
+                                if cmd == DIOCRGETASTATS {
+                                    let hole = offset_of!(PfrAstats, _pad);
+                                    one[hole..hole + 4].fill(0);
+                                }
+                            }
+                        }
+                    }
+                    assert!(out[0] == out[1], "{step} {cmd:#x} {r:?}");
+                    done = r.is_ok();
+                }
+                // The interfaces, their flags, and what a kif counts.
+                _ => {
+                    const NAMES: [&str; 6] = ["em7", "em8", "fl0", "fl1", "none", "9x"];
+                    let which = NAMES[any(6) as usize];
+                    let mut pi = zeroed::<PfiocIface>();
+                    pi.pfiio_name = name(which);
+                    let cmd = [DIOCSETIFFLAG, DIOCCLRIFFLAG][any(2) as usize];
+                    if cmd == DIOCSETIFFLAG || !which.starts_with("em") {
+                        pi.pfiio_flags = PFI_IFLAG_SKIP;
+                    }
+                    let _ = alike(cmd, &mut [pi; 2], p);
+                    if any(2) == 0 {
+                        commit(open);
+                        open = begin();
+                        roots = [false; 2];
+                    }
+                    // The dead hold their interface, and `bsd`'s copy has the more of them.
+                    bury();
+                    let mut n = 0;
+                    for which in NAMES {
+                        put(&[[0u8; 32]; 32]);
+                        let mut pi = AT.map(|pfiio_buffer| PfiocIface {
+                            pfiio_name: name(which),
+                            pfiio_buffer,
+                            pfiio_esize: size_of::<PfiKifWire>() as i32,
+                            pfiio_size: any(3).cast_signed(),
+                            ..zeroed()
+                        });
+                        pi[1].pfiio_size = pi[0].pfiio_size;
+                        assert_eq!(alike(DIOCIGETIFACES, &mut pi, p), Ok(()));
+                        assert_eq!(pi[0].pfiio_size, pi[1].pfiio_size, "{step} {which}");
+                        let kif = [0, 1].map(|c| {
+                            let mut k = get::<PfiKifWire>(c, 0);
+                            // The C's links, interface and group are the kernel's addresses.
+                            (k.pfik_tree, k.pfik_dynaddrs) = ([0; 4], [0; 2]);
+                            (k.pfik_ah_cookie, k.pfik_group, k.pfik_tzero) = (0, 0, 0);
+                            (k.pfik_ifp, k._pad) = (u64::from(k.pfik_ifp != 0), [0; 4]);
+                            k
+                        });
+                        assert!(image(&kif[0]) == image(&kif[1]), "{step} {which}\n{kif:?}");
+                        n += pi[0].pfiio_size;
+                    }
+                    done = n != 0;
+                }
+            }
+            taken[what] += i32::from(done);
+            states(p);
+            // What is dead leaves the lists.
+            if step % 256 == 0 {
+                bury();
+            }
+        }
+        assert!(taken.iter().all(|&n| n != 0), "{taken:?}");
+        assert!(met.iter().all(|&n| n != 0), "{met:?}");
+
+        // Both as they were: no state, queue, table or flag. The TCP states loaded half open were
+        // never counted as such, and each copy takes them off all the same.
+        let mut psk = [zeroed::<PfiocStateKill>(); 2];
+        assert_eq!(alike(DIOCCLRSTATES, &mut psk, p), Ok(()));
+        assert!(states(p).is_empty());
+        pf_purge_expired_states(1 << 20, 1 << 20);
+        while NATIVE_STATES.nout() != nout {
+            purge::pf_purge_expired_states::<G>(1 << 20, 64);
+        }
+        let left = [
+            PF_STATUS.states_halfopen.replace(half[0]),
+            native_status
+                .states_halfopen
+                .swap(half[1], AtomicOrdering::Relaxed),
+        ];
+        assert_ne!(left[0], half[0]);
+        assert_eq!(left[0].wrapping_sub(half[0]), left[1].wrapping_sub(half[1]));
+        let mut io = Box::new([zeroed::<PfiocTable>(); 2]);
+        for io in io.iter_mut() {
+            io.pfrio_flags = PFR_FLAG_ALLRSETS;
+        }
+        assert_eq!(alike(DIOCRCLRTABLES, &mut io, p), Ok(()));
+        for ifname in ["em7", "em8", "fl0", "fl1", "none"] {
+            let mut pi = zeroed::<PfiocIface>();
+            (pi.pfiio_name, pi.pfiio_flags) = (name(ifname), PFI_IFLAG_SKIP);
+            let _ = alike(DIOCCLRIFFLAG, &mut [pi; 2], p);
+        }
+        // The first takes the queues added since out of the way of the second.
+        commit(open);
+        commit(begin());
+        let mut pq = [zeroed::<PfiocQueue>(); 2];
+        assert_eq!(alike(DIOCGETQUEUES, &mut pq, p), Ok(()));
+        assert_eq!([pq[0].nr, pq[1].nr], [0; 2]);
+        // `bsd`'s is of `pfattach`, in each test's setup.
+        native_status.pf_chksum.set(sum);
+    }
+
     /// The two filters of both copies: what each command answers an opener that reads, at each
     /// `securelevel`.
     #[test]
