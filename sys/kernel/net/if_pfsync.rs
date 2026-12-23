@@ -2579,6 +2579,7 @@ pub(crate) mod tests {
             }
             timeout::timeout_test_reset();
             pfsync_test_reset();
+            PF_STATUS.running.set(0);
         }
     }
 

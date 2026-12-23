@@ -166,6 +166,7 @@ use hal::sync::smr;
 use sysdefs::base::endian::{betoh64, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::net::if_::IFNAMSIZ;
 use sysdefs::net::if_pfsync::{
     PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS,
     PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C, PFSYNC_ACT_UPD_REQ,
@@ -463,7 +464,8 @@ fn pfsync_in_clr(_sc: &'static Pfsync, _net: &NetHeld<'_>, msgs: Msgs<'_>) {
     for st in span {
         let creatorid = st.creatorid.get();
         let cleared = msgs.iter::<PfsyncClr>().any(|clr| {
-            let name = cstr(&clr.ifname);
+            // strlcpy, in pfi_kif_find: a name without its NUL is one of 15 bytes.
+            let name = cstr(&clr.ifname[..IFNAMSIZ - 1]);
             clr.creatorid == creatorid && (name.is_empty() || name == cstr(&st.kif.pfik_name))
         });
         // Every state is an item of `PF_STATE_PL`, which is recorded.
@@ -804,18 +806,24 @@ mod tests {
 
     use hal::user::bytes_of;
     use sysdefs::base::endian::{htobe64, htonl, htons};
-    use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_OINS};
+    use sysdefs::net::if_pfsync::{PFSYNC_ACT_EOF, PFSYNC_ACT_INS_ACK, PFSYNC_ACT_OINS};
+    use sysdefs::net::pfvar::{
+        PFSTATE_ACK, PFSYNC_SCRUB_FLAG_VALID, PFTM_TCP_CLOSING, PFTM_TCP_ESTABLISHED,
+        PFTM_UNLINKED, PfsyncStateKey,
+    };
     use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_ESP};
 
     use super::*;
-    use crate::net::if_pfsync::tests::{self as device, Held, bulk_state};
+    use crate::net::if_pfsync::tests::{self as device, Held, States, bulk_state};
     use crate::net::if_pfsync::{PFSYNC_COUNTERS, PFSYNCS_NCOUNTERS, net_locked};
     use crate::net::mbuf::tests::packet;
     use crate::net::mbuf::{M_DONTWAIT, MBUFPL, m_copyback};
     use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pfvar::PF_STATE_SCRUB_PL;
+    use crate::net::pf::purge::teststate;
     use crate::netinet::ip_ipsp::testipsec::{self, put, su};
     use crate::netinet::ip_ipsp::{Tdb, tdb_delete};
-    use crate::testutil::fail_pool;
+    use crate::testutil::{fail_pool, fail_pool_after};
     use PfsyncCounters as C;
 
     const TDB: u8 = PFSYNC_ACT_TDB;
@@ -846,12 +854,6 @@ mod tests {
         sc: &'static Pfsync,
         _sas: Option<MutexGuard<'static, ()>>,
         _held: Held,
-    }
-
-    impl Drop for Up {
-        fn drop(&mut self) {
-            PF_STATUS.running.set(0);
-        }
     }
 
     /// For the datagrams that speak of SAs, or of neither.
@@ -1276,6 +1278,620 @@ mod tests {
         assert_eq!(g.sc.sc_refs.read(), 1);
         assert_eq!(MBUFPL.nout(), out);
         assert_eq!(device::down(g.sc), Ok(()));
+    }
+
+    /// The creator of the states that come here, in the tests of them.
+    const PEER: u32 = 0xbeef;
+    /// What a slice says at once, and what it has queued.
+    const NOTHING: [(u8, u64); 0] = [];
+
+    /// `pfsync0` up over `em9` with pf running, and no state.
+    fn table() -> States {
+        let g = device::states();
+        PF_STATUS.running.set(1);
+        g
+    }
+
+    /// A subheader and its messages.
+    fn msgs<T: AbiPod>(act: u8, v: &[T]) -> Vec<u8> {
+        let mut b = sub(act, size_of::<T>(), v.len() as u16);
+        b.extend(bytes_of(v));
+        b
+    }
+
+    /// What the datagram of a peer that says `msgs` moves the counters by.
+    fn tell(g: &States, msgs: &[u8]) -> Vec<(usize, u64)> {
+        let b = frame(msgs);
+        counted(|| recv_on(g.sc.sc_sync_ifidx.get(), &b, &[b.len()]))
+    }
+
+    /// `ipackets`, and `c` `n` times.
+    fn some(c: PfsyncCounters, n: u64) -> Vec<(usize, u64)> {
+        vec![(C::PfsyncsIpackets as usize, 1), (c as usize, n)]
+    }
+
+    /// The state `n` of a peer's: an established connection, on `em7`.
+    fn image(n: u8) -> PfsyncState {
+        let mut key = PfsyncStateKey {
+            port: [htons(1000 + u16::from(n)), htons(80)],
+            af: AF_INET,
+            ..PfsyncStateKey::default()
+        };
+        for (a, host) in key.addr.iter_mut().zip([1, 2]) {
+            a.addr8[..4].copy_from_slice(&[10, 0, 0, host]);
+        }
+        let mut ifname = [0; 16];
+        ifname[..3].copy_from_slice(b"em7");
+        PfsyncState {
+            id: u64::from(n).to_be(),
+            ifname,
+            key: [key; 2],
+            src: peer(4, 1000),
+            dst: peer(4, 2000),
+            rule: u32::MAX,
+            anchor: u32::MAX,
+            nat_rule: u32::MAX,
+            creation: htonl(9),
+            expire: htonl(77),
+            creatorid: htonl(PEER),
+            af: AF_INET,
+            proto: 6,
+            direction: PF_OUT,
+            timeout: PFTM_TCP_ESTABLISHED as u8,
+            ..PfsyncState::default()
+        }
+    }
+
+    /// A side of a state, in `state` with `seqlo`.
+    fn peer(state: u8, seqlo: u32) -> PfsyncStatePeer {
+        PfsyncStatePeer {
+            state,
+            seqlo: htonl(seqlo),
+            seqhi: htonl(seqlo.wrapping_add(500)),
+            max_win: htons(64),
+            ..PfsyncStatePeer::default()
+        }
+    }
+
+    /// The source's and the destination's of a state, `side` being `this`.
+    fn sides<T>(side: usize, this: T, other: T) -> (T, T) {
+        if side == 0 {
+            (this, other)
+        } else {
+            (other, this)
+        }
+    }
+
+    /// `image(n)` changed by `f`.
+    fn with(n: u8, f: impl FnOnce(&mut PfsyncState)) -> PfsyncState {
+        let mut sp = image(n);
+        f(&mut sp);
+        sp
+    }
+
+    /// What changed in `sp`, as an `UPD_C` says it.
+    fn changes(sp: &PfsyncState) -> PfsyncUpdC {
+        PfsyncUpdC {
+            id: sp.id,
+            src: sp.src,
+            dst: sp.dst,
+            creatorid: sp.creatorid,
+            timeout: sp.timeout,
+            ..PfsyncUpdC::default()
+        }
+    }
+
+    fn state_of(n: u8) -> Option<PfStateRef> {
+        pfsync_find_state(u64::from(n).to_be(), htonl(PEER))
+    }
+
+    /// The ids of the creator's states that pf finds.
+    fn here(creator: u32) -> Vec<u8> {
+        let find = |n: &u8| pfsync_find_state(u64::from(*n).to_be(), htonl(creator)).is_some();
+        (1..=40).filter(find).collect()
+    }
+
+    /// Nothing is to be said to the peers.
+    fn quiet(g: &States) {
+        assert_eq!(
+            (&g.queue(0)[..], &g.queue(1)[..]),
+            (&NOTHING[..], &NOTHING[..])
+        );
+    }
+
+    /// The states an insert is refused for.
+    fn bad_images() -> Vec<PfsyncState> {
+        let key = |af1, af2| {
+            with(9, |sp| {
+                let mut key = sp.key;
+                (key[0].af, key[1].af) = (af1, af2);
+                sp.key = key;
+            })
+        };
+        vec![
+            with(9, |sp| sp.timeout = PFTM_MAX as u8),
+            with(9, |sp| sp.timeout = 255),
+            with(9, |sp| sp.src.state = PF_TCPS_PROXY_DST + 1),
+            with(9, |sp| sp.dst.state = 255),
+            with(9, |sp| sp.direction = PF_OUT + 1),
+            with(9, |sp| sp.af = 0),
+            with(9, |sp| sp.af = 99),
+            key(AF_INET, 0),
+            key(0, AF_INET6),
+            key(99, AF_INET),
+            key(99, 99),
+        ]
+    }
+
+    #[test]
+    fn a_peer_s_new_states() {
+        let g = table();
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1), image(2)])),
+            one(&[])
+        );
+        assert_eq!(here(PEER), [1, 2]);
+        let st = state_of(1).expect("inserted");
+        assert_eq!(device::mark(&st), 0xd0);
+        assert_eq!((st.src.seqlo.get(), st.dst.seqlo.get()), (1000, 2000));
+        assert_eq!(&st.kif.pfik_name[..4], b"em7\0");
+        drop(st);
+
+        // A bad one is counted, and the ones after it are read.
+        let mut v = bad_images();
+        let bad = v.len() as u64;
+        v.push(image(3));
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_INS, &v)),
+            some(C::PfsyncsBadval, bad)
+        );
+        assert_eq!(here(PEER), [1, 2, 3]);
+
+        // Ones that pf has, or refuses by itself: silently.
+        let dup = [image(1), with(5, |sp| sp.creatorid = 0), image(4)];
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &dup)), one(&[]));
+        assert_eq!(here(PEER), [1, 2, 3, 4]);
+
+        // Without memory the rest of them is left, but not the datagram.
+        let b = [
+            msgs(PFSYNC_ACT_INS, &[image(5), image(6), image(7)]),
+            msgs(PFSYNC_ACT_INS, &[image(8)]),
+        ]
+        .concat();
+        fail_pool_after("pfstate", 1, 1);
+        assert_eq!(tell(&g, &b), one(&[]));
+        fail_pool("", 0);
+        assert_eq!(here(PEER), [1, 2, 3, 4, 5, 8]);
+
+        // A newer peer's longer messages.
+        let mut b = sub(PFSYNC_ACT_INS, 268, 2);
+        for n in [9, 10] {
+            b.extend(bytes_of(&[image(n)]));
+            b.extend([0xff; 4]);
+        }
+        assert_eq!(tell(&g, &b), one(&[]));
+        assert_eq!(here(PEER), [1, 2, 3, 4, 5, 8, 9, 10]);
+        // Nobody is told what a peer said.
+        quiet(&g);
+
+        // A peer that waits for the ack has it, once pf tells pfsync of its states.
+        let ack = with(11, |sp| sp.state_flags = htons(PFSTATE_ACK));
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[ack])), one(&[]));
+        if cfg!(feature = "pfsync") {
+            assert_eq!(g.softnet(), 1);
+            let name = [&11u64.to_be_bytes()[..], &PEER.to_be_bytes()].concat();
+            assert_eq!(device::said(g.d), [(PFSYNC_ACT_INS_ACK, vec![name])]);
+            let st = state_of(11).expect("inserted");
+            assert_eq!(st.state_flags() & PFSTATE_ACK, 0);
+        }
+        quiet(&g);
+        g.end();
+    }
+
+    #[test]
+    fn an_update_inserts_what_an_insert_would() {
+        let g = table();
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_UPD, &[image(1), image(2)])),
+            one(&[])
+        );
+        assert_eq!(here(PEER), [1, 2]);
+        // The C takes the ones whose direction or families alone are wrong.
+        let mut v = bad_images();
+        let bad = v.len() as u64;
+        v.push(image(3));
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_UPD, &v)),
+            some(C::PfsyncsBadval, bad)
+        );
+        assert_eq!(here(PEER), [1, 2, 3]);
+        // pf's own refusals are counted here: no creator, and the connection of another state.
+        let refused = [
+            with(4, |sp| sp.creatorid = 0),
+            with(5, |sp| sp.key = image(1).key),
+            image(6),
+        ];
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_UPD, &refused)),
+            some(C::PfsyncsBadstate, 2)
+        );
+        assert_eq!(here(PEER), [1, 2, 3, 6]);
+        quiet(&g);
+        g.end();
+    }
+
+    /// The C's tests of an update, a side at a time: what a peer says is taken, or it is stale
+    /// and the peer is told what is here.
+    #[test]
+    fn a_peer_s_update_of_a_state() {
+        const TCP: u8 = 6;
+        const UDP: u8 = 17;
+        const BOTH: [bool; 2] = [true; 2];
+        const NEITHER: [bool; 2] = [false; 2];
+        let g = table();
+        for (proto, ours, theirs, taken) in [
+            (TCP, (4, 1000), (4, 1001), BOTH),
+            (TCP, (4, 1000), (4, 1000), BOTH),
+            (TCP, (4, 1000), (4, 999), NEITHER),
+            (TCP, (4, 0xffff_fff0), (4, 5), BOTH),
+            (TCP, (4, 5), (4, 0xffff_fff0), NEITHER),
+            // Another state's numbers are not compared.
+            (TCP, (4, 1000), (5, 1), BOTH),
+            (TCP, (5, 1000), (4, 2000), NEITHER),
+            // Back from the SYN proxy: only the side that opened it.
+            (TCP, (PF_TCPS_PROXY_SRC, 1000), (4, 1), [true, false]),
+            (TCP, (PF_TCPS_PROXY_DST, 1000), (10, 1), [true, false]),
+            (TCP, (PF_TCPS_PROXY_DST, 1), (PF_TCPS_PROXY_SRC, 9), NEITHER),
+            (TCP, (PF_TCPS_PROXY_SRC, 9), (PF_TCPS_PROXY_DST, 1), BOTH),
+            (TCP, (10, 1), (4, 9), NEITHER),
+            // No other protocol has numbers, or a proxy.
+            (UDP, (2, 1000), (2, 1), BOTH),
+            (UDP, (1, 1000), (2, 1), BOTH),
+            (UDP, (2, 1), (1, 1000), NEITHER),
+            (UDP, (PF_TCPS_PROXY_SRC, 1), (4, 9), NEITHER),
+        ] {
+            for (side, whole) in [(0, false), (1, false), (0, true), (1, true)] {
+                // The other side is as it was, which is never stale; in the last round it is.
+                for other_stale in [false, true] {
+                    let what = std::format!("{proto} {ours:?} {theirs:?} {side} {other_stale}");
+                    let mut sp = with(1, |sp| {
+                        sp.proto = proto;
+                        (sp.src, sp.dst) = sides(side, peer(ours.0, ours.1), peer(5, 7));
+                    });
+                    assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[sp])), one(&[]));
+                    let st = state_of(1).expect("inserted");
+                    st.expire.set(-5);
+                    st.sync.time.set(-5);
+
+                    let other = peer(if other_stale { 3 } else { 5 }, 7);
+                    (sp.src, sp.dst) = sides(side, peer(theirs.0, theirs.1), other);
+                    sp.timeout = PFTM_TCP_CLOSING as u8;
+                    let b = if whole {
+                        msgs(PFSYNC_ACT_UPD, &[sp])
+                    } else {
+                        msgs(PFSYNC_ACT_UPD_C, &[changes(&sp)])
+                    };
+                    let stale = !taken[side] || other_stale;
+                    let want = if stale {
+                        one(&[C::PfsyncsStale])
+                    } else {
+                        one(&[])
+                    };
+                    assert_eq!(tell(&g, &b), want, "{what}");
+
+                    let (this, that) = sides(side, &st.src, &st.dst);
+                    let now = if taken[side] { theirs } else { ours };
+                    assert_eq!((this.state.get(), this.seqlo.get()), now, "{what}");
+                    assert_eq!((that.state.get(), that.seqlo.get()), (5, 7), "{what}");
+                    let up = getuptime();
+                    let (timeout, expire) = if !taken[side] && other_stale {
+                        (PFTM_TCP_ESTABLISHED, -5)
+                    } else {
+                        (PFTM_TCP_CLOSING, up as i32)
+                    };
+                    assert_eq!(usize::from(st.timeout()), timeout, "{what}");
+                    assert_eq!(
+                        (st.expire.get(), st.sync.time.get()),
+                        (expire, up),
+                        "{what}"
+                    );
+
+                    // A peer that is behind is told at once.
+                    let said = if stale { vec![(1, 1)] } else { vec![] };
+                    let queued = [g.queue(0), g.queue(1)].concat();
+                    assert_eq!((queued, g.softnet()), (said, u32::from(stale)), "{what}");
+                    // Not one of the SYN proxy, whose end the server is told of.
+                    st.src.state.set(4);
+                    g.purge(&st);
+                    g.settle();
+                }
+            }
+        }
+        g.end();
+    }
+
+    #[test]
+    fn an_update_brings_the_scrub_part() {
+        let g = table();
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1)])), one(&[]));
+        let st = state_of(1).expect("inserted");
+        let scrubs = PF_STATE_SCRUB_PL.nout();
+        let mut up = changes(&image(1));
+        let mut side = peer(4, 3000);
+        side.scrub.scrub_flag = PFSYNC_SCRUB_FLAG_VALID;
+        side.scrub.pfss_ttl = 61;
+        (up.src, up.dst) = (side, side);
+        // Without memory for either side nothing of it is taken.
+        for skip in [0, 1] {
+            st.sync.time.set(-5);
+            fail_pool_after("pfstscr", skip, 1);
+            assert_eq!(tell(&g, &msgs(PFSYNC_ACT_UPD_C, &[up])), one(&[]));
+            fail_pool("", 0);
+            assert_eq!((st.src.seqlo.get(), st.sync.time.get()), (1000, -5));
+            assert!(!st.src.scrub.is_set() && !st.dst.scrub.is_set());
+            assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
+        }
+        for _ in 0..2 {
+            assert_eq!(tell(&g, &msgs(PFSYNC_ACT_UPD_C, &[up])), one(&[]));
+            for p in [&st.src, &st.dst] {
+                assert_eq!(p.seqlo.get(), 3000);
+                assert_eq!(p.scrub.get().map(|s| s.pfss_ttl.get()), Some(61));
+            }
+            assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs + 2);
+        }
+        drop(st);
+        g.end();
+        assert_eq!(PF_STATE_SCRUB_PL.nout(), scrubs);
+    }
+
+    #[test]
+    fn states_that_are_not_here_are_asked_for() {
+        let g = table();
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &[image(1)])), one(&[]));
+        let ids = |v: &[u8]| -> Vec<Vec<u8>> {
+            let id = |n: &u8| [&u64::from(*n).to_be_bytes()[..], &PEER.to_be_bytes()].concat();
+            v.iter().map(id).collect()
+        };
+        let mut bad = changes(&image(6));
+        bad.timeout = PFTM_MAX as u8;
+        let v = [
+            changes(&image(5)),
+            changes(&image(1)),
+            bad,
+            changes(&image(7)),
+            changes(&image(8)),
+        ];
+        let b = msgs(PFSYNC_ACT_UPD_C, &v);
+
+        // The C puts each before the ones there are.
+        let sent = [
+            (C::PfsyncsIpackets as usize, 1),
+            (C::PfsyncsBadval as usize, 1),
+            (C::PfsyncsOpackets as usize, 1),
+        ];
+        assert_eq!(sorted(tell(&g, &b)), sorted(sent.to_vec()));
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&[8, 7, 5]))]);
+
+        // Without an mbuf for one, the next has it; without any, each is counted.
+        // The first mbuf is the datagram's own.
+        fail_pool_after("mbufpl", 1, 1);
+        let onomem = (C::PfsyncsOnomem as usize, 1);
+        let want = [&sent[..], &[onomem]].concat();
+        assert_eq!(sorted(tell(&g, &b)), sorted(want));
+        fail_pool("", 0);
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&[8, 7]))]);
+        fail_pool_after("mbufpl", 1, 3);
+        let want = vec![sent[0], sent[1], (onomem.0, 3)];
+        assert_eq!(sorted(tell(&g, &b)), sorted(want));
+        fail_pool("", 0);
+
+        // As many as a datagram of 1,500 bytes speaks of; and each subheader's apart.
+        let v: Vec<_> = (2..19).map(|n| changes(&image(n))).collect();
+        let b = [msgs(PFSYNC_ACT_UPD_C, &v), msgs(PFSYNC_ACT_UPD_C, &v[..1])].concat();
+        assert_eq!(tell(&g, &b[..4 + 84 * 17]), one(&[C::PfsyncsOpackets]));
+        let all: Vec<u8> = (2..19).rev().collect();
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&all))]);
+        assert_eq!(tell(&g, &b), some(C::PfsyncsOpackets, 2));
+        assert_eq!(device::said(g.d), [(PFSYNC_ACT_UPD_REQ, ids(&[2]))]);
+        g.end();
+    }
+
+    fn sorted(mut v: Vec<(usize, u64)>) -> Vec<(usize, u64)> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn a_peer_asks_for_states() {
+        let g = table();
+        let v: Vec<PfStateRef> = (1..=4).map(|n| g.insert(n)).collect();
+        g.settle();
+        {
+            let mut pf = pf_lock();
+            let w = pf.state_write();
+            v[2].or_state_flags(&w, PFSTATE_NOSYNC);
+        }
+        g.purge(&v[3]);
+        g.settle();
+        let ask = |n: u16| PfsyncUpdReq {
+            id: u64::from(n).to_be(),
+            creatorid: v[0].creatorid.get(),
+        };
+        let mut stranger = ask(1);
+        stranger.creatorid = htonl(PEER);
+        // The one that is told of, and those that are not: over, or never here.
+        let reqs = [ask(1), ask(3), ask(4), ask(5), stranger, ask(2)];
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_UPD_REQ, &reqs)),
+            some(C::PfsyncsBadstate, 4)
+        );
+        assert_eq!((g.queue(1), g.queue(0)), (vec![(4, 1)], vec![(4, 2)]));
+        assert_eq!(g.softnet(), 2);
+        // The slices may have a softnet each.
+        let said = device::said(g.d);
+        assert!(
+            v[..2]
+                .iter()
+                .any(|st| said == [(PFSYNC_ACT_UPD, vec![device::whole(st)])])
+        );
+
+        // The state 0 of creator 0 is all of them, among others too.
+        let all = PfsyncUpdReq::default();
+        assert_eq!(
+            sorted(tell(&g, &msgs(PFSYNC_ACT_UPD_REQ, &[all, ask(5)]))),
+            sorted(one(&[C::PfsyncsOpackets, C::PfsyncsBadstate]))
+        );
+        let said = device::said(g.d);
+        let n: Vec<_> = said.iter().map(|(act, m)| (*act, m.len())).collect();
+        assert_eq!(n, [(BUS, 1), (PFSYNC_ACT_UPD, 3), (BUS, 1)]);
+        drop(v);
+        g.end();
+    }
+
+    #[test]
+    fn a_peer_s_states_end() {
+        let g = table();
+        let v: Vec<_> = (1..=5).map(image).collect();
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &v)), one(&[]));
+        let st = state_of(2).expect("inserted");
+        let name = |n: u8| PfsyncDelC {
+            id: u64::from(n).to_be(),
+            creatorid: htonl(PEER),
+        };
+        let bad = |n| some(C::PfsyncsBadstate, n);
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_DEL_C, &[name(2), name(9), name(4)])),
+            bad(1)
+        );
+        assert_eq!(here(PEER), [1, 3, 5]);
+        assert_ne!(st.state_flags() & PFSTATE_NOSYNC, 0);
+        assert_eq!(usize::from(st.timeout()), PFTM_UNLINKED);
+        assert_eq!(
+            tell(&g, &msgs(PFSYNC_ACT_DEL, &[image(1), image(1), image(5)])),
+            bad(1)
+        );
+        assert_eq!(here(PEER), [3]);
+        // Of another creator.
+        let mut other = name(3);
+        other.creatorid = htonl(1);
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_DEL_C, &[other])), bad(1));
+        assert_eq!(here(PEER), [3]);
+        quiet(&g);
+        drop(st);
+        g.end();
+    }
+
+    #[test]
+    fn a_peer_clears_its_states() {
+        let g = table();
+        let on = |n, name: &[u8; 16], creator: u32| {
+            with(n, |sp| {
+                sp.ifname = *name;
+                sp.creatorid = htonl(creator);
+            })
+        };
+        let (em7, em8) = (
+            b"em7\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            b"em8\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        );
+        let long = b"abcdefghijklmnop";
+        let clr = |creator: u32, ifname: &[u8; 16]| PfsyncClr {
+            ifname: *ifname,
+            creatorid: htonl(creator),
+        };
+        let v = [
+            on(1, em7, PEER),
+            on(2, em8, PEER),
+            on(3, em7, 1),
+            on(4, em7, PEER),
+            on(5, long, 1),
+            on(6, em8, 2),
+            on(7, em7, 2),
+        ];
+        assert_eq!(tell(&g, &msgs(PFSYNC_ACT_INS, &v)), one(&[]));
+        let mut left = [vec![1, 2, 4], vec![3, 5], vec![6, 7]];
+        for (clrs, now) in [
+            (vec![], [&[1, 2, 4][..], &[3, 5], &[6, 7]]),
+            (
+                vec![clr(PEER, b"em9\0\0\0\0\0\0\0\0\0\0\0\0\0")],
+                [&[1, 2, 4], &[3, 5], &[6, 7]],
+            ),
+            (vec![clr(9, &[0; 16])], [&[1, 2, 4], &[3, 5], &[6, 7]]),
+            (vec![clr(PEER, em7)], [&[2], &[3, 5], &[6, 7]]),
+            (vec![clr(1, em8), clr(2, em7)], [&[2], &[3, 5], &[6]]),
+            (
+                vec![clr(2, em8), clr(1, em7), clr(2, em8)],
+                [&[2], &[5], &[]],
+            ),
+            (vec![clr(PEER, &[0; 16])], [&[], &[5], &[]]),
+            // The name has 16 bytes and no NUL, as the one the state came with.
+            (vec![clr(1, long)], [&[], &[], &[]]),
+        ] {
+            let b = if clrs.is_empty() {
+                sub(PFSYNC_ACT_CLR, 20, 0)
+            } else {
+                msgs(PFSYNC_ACT_CLR, &clrs)
+            };
+            assert_eq!(tell(&g, &b), one(&[]));
+            let gone = left.concat();
+            left = [PEER, 1, 2].map(here);
+            assert_eq!(left, now);
+            quiet(&g);
+            // The states that went are only unlinked: the purge takes them off the list.
+            for st in teststate::listed() {
+                let n = u64::from_be(st.id.get()) as u8;
+                let ended = !left.concat().contains(&n);
+                assert_eq!(usize::from(st.timeout()) == PFTM_UNLINKED, ended);
+                assert_eq!(st.state_flags() & PFSTATE_NOSYNC != 0, ended);
+            }
+            assert!(gone.len() >= left.concat().len());
+        }
+        g.end();
+    }
+
+    /// What a machine says of a state, heard by one that has none.
+    #[test]
+    fn a_state_goes_round() {
+        let g = table();
+        let last = || g.d.last.lock().expect("the datagram").clone();
+        let st = g.insert(3);
+        g.settle();
+        let ins = last();
+        let want = device::whole(&st);
+        st.src.seqlo.set(st.src.seqlo.get() + 9);
+        st.dst.state.set(7);
+        let changed = (st.src.seqlo.get(), 7);
+        pfsync_update_state(&st);
+        g.settle();
+        let upd_c = last();
+        let (id, creatorid) = (st.id.get(), st.creatorid.get());
+        g.purge(&st);
+        g.settle();
+        let del_c = last();
+        drop(st);
+        teststate::none();
+
+        let hear = |b: &[u8]| {
+            let idx = g.sc.sc_sync_ifidx.get();
+            assert_eq!(counted(|| recv_on(idx, b, &[b.len()])), one(&[]));
+            pfsync_find_state(id, creatorid)
+        };
+        let there = hear(&ins).expect("a state");
+        // The rules are not the same ones, as far as the two know.
+        let mut sp: PfsyncState = pod::at(&device::whole(&there), 0).expect("a state");
+        let want: PfsyncState = pod::at(&want, 0).expect("a state");
+        sp.rule = want.rule;
+        (sp.creation, sp.expire) = (want.creation, want.expire);
+        assert_eq!(
+            bytes_of(core::slice::from_ref(&sp)),
+            bytes_of(core::slice::from_ref(&want))
+        );
+        assert!(hear(&upd_c).is_some());
+        assert_eq!((there.src.seqlo.get(), there.dst.state.get()), changed);
+        assert!(hear(&del_c).is_none());
+        quiet(&g);
+        drop(there);
+        g.end();
     }
 
     /// What the C's loop counts for the datagram `b`, read off the flat bytes.
