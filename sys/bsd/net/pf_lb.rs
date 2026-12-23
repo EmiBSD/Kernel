@@ -1626,6 +1626,7 @@ mod tests {
                     })
                     .to_be();
                     pd.ndport = (if icmp { type_ } else { dport }).to_be();
+                    let asked = u16::from_be(pd.ndport);
                     let echo = match pd.proto {
                         1 => type_ == u16::from(ICMP_ECHO),
                         58 => type_ == u16::from(ICMP6_ECHO_REQUEST),
@@ -1686,7 +1687,22 @@ mod tests {
                     assert_eq!(ok.is_ok(), lz_ok, "{what}");
                     assert_eq!(kd.nsaddr, pd.nsaddr, "{what}");
                     assert_eq!(kd.ndaddr, pd.ndaddr, "{what}");
-                    assert_eq!(kd.ndport, pd.ndport, "{what}");
+                    let [low, high] = wire.rdr.proxy_port.map(i32::from);
+                    let div = ((high - low + 1) as u16).max(1);
+                    let under = u16::from_be(wire.dst.port[0]).saturating_sub(asked) % div;
+                    let redirected = lz_ok && !afto && wire.rdr.addr.type_ != PF_ADDR_NONE;
+                    if redirected && high != 0 && under != 0 {
+                        // Under the rule's first port: under the range here, round it there
+                        // (`docs/OPENBSD_BUGS.md` 739).
+                        let port = low + i32::from(div - under);
+                        let port = if port > 65535 { port - 65535 } else { port };
+                        assert_eq!(i32::from(u16::from_be(kd.ndport)), port, "{what}");
+                        // Theirs may be 0, which leaves the packet's own port: at times this one.
+                        let other = kd.ndport != pd.ndport;
+                        *done.entry("under the first port").or_insert(0) += u32::from(other);
+                    } else {
+                        assert_eq!(kd.ndport, pd.ndport, "{what}");
+                    }
                     // An echo's, and one of a range, is drawn at random.
                     let [a, b] = wire.nat.proxy_port;
                     let range = a != b && matches!(pd.proto, 6 | 17);
@@ -1719,7 +1735,8 @@ mod tests {
             }
             assert_eq!(TREE_SRC_TRACKING.iter().count(), 0);
             let kinds = ["no mapping", "refused", "same family", "to IPv4", "to IPv6"];
-            for kind in kinds.into_iter().chain(["remembered", "a range"]) {
+            let more = ["remembered", "a range", "under the first port"];
+            for kind in kinds.into_iter().chain(more) {
                 assert!(done.get(kind).is_some_and(|n| *n > 100), "{kind}: {done:?}");
             }
         }

@@ -150,8 +150,10 @@
 //!   port among the states of the untranslated destination (737); a `least-states` pool keeps
 //!   the state it counted for an address a search for a port left, for the redirect of an
 //!   earlier `match` rule when the later one has both pools, and for the state of a `pass` rule
-//!   with `af-to` (738); a redirect to a range gives a port under it for one under the rule's
-//!   (739).
+//!   with `af-to` (738).
+//! - A redirect to a range gives a port of it also to a packet whose port is under the rule's
+//!   first (`port < 1024`), as far round the range (decision 69, `docs/OPENBSD_BUGS.md` 739).
+//!   The C gives one under the range.
 //!
 //! ## Redesign
 //! - `pf_postprocess_addr` and `pf_pool_states_decrease_addr` answer nothing: the C's 0 or 1
@@ -947,20 +949,20 @@ pub fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
 
 /// The port, in host order, that a redirect to the ports `low` to `high` (one port when `high`
 /// is 0) gives a packet to `dport`, of a rule whose own ports start at `first`: as far from
-/// `low` as `dport` is from `first`, round the range; 0 leaves the port as it is. A range that
-/// ends past 65535 goes on from 1. A `dport` under `first` gives a port under `low`, as in the
-/// C (`docs/OPENBSD_BUGS.md` 739).
+/// `low` as `dport` is from `first`, round the range, also when `dport` is under `first`
+/// (`port < 1024`, `port != 80`; `docs/OPENBSD_BUGS.md` 739); 0 leaves the port as it is. A
+/// range that ends past 65535 goes on from 1.
 fn rdr_port([low, high]: [u16; 2], dport: u16, first: u16) -> u16 {
     if high == 0 {
         return low;
     }
     let div = high.wrapping_sub(low).wrapping_add(1).max(1);
-    let port = (i32::from(dport) - i32::from(first)) % i32::from(div) + i32::from(low);
-    // The C's is unsigned from here on: a negative one is past the end too.
-    if (0..=65535).contains(&port) {
-        port as u16
+    let port = (i32::from(dport) - i32::from(first)).rem_euclid(i32::from(div)) + i32::from(low);
+    // Below 131071, both terms being ports.
+    if port > 65535 {
+        (port - 65535) as u16
     } else {
-        port.wrapping_sub(65535) as u16
+        port as u16
     }
 }
 
@@ -2289,7 +2291,7 @@ mod tests {
         assert_eq!(turn, [0, 1, 2, 3, 4]);
     }
 
-    /// The redirect's arithmetic, as the C has it.
+    /// The redirect's arithmetic; under the rule's first port too, where the C leaves the range.
     #[test]
     fn a_redirect_keeps_the_distance_in_the_range() {
         for (range, dport, first, want) in [
@@ -2309,9 +2311,11 @@ mod tests {
             ([0, 65535], 80, 0, 0),
             ([1, 0], 9, 9, 1),
             // `docs/OPENBSD_BUGS.md` 739: under the rule's first port.
-            ([8000, 8009], 75, 80, 7995),
-            ([8000, 8100], 80, 1024, 7965),
-            ([10, 110], 0, 35, 65512),
+            ([8000, 8009], 75, 80, 8005),
+            ([8000, 8009], 70, 80, 8000),
+            ([8000, 8100], 80, 1024, 8066),
+            ([10, 110], 0, 35, 76),
+            ([65000, 1464], 999, 1000, 1465),
         ] {
             assert_eq!(
                 rdr_port(range, dport, first),
