@@ -673,3 +673,5 @@ metadata:
 - A differential test can fail because the running copy reads freed memory: when the bytes that differ change from run to run, or are 0xdeadbeef or a pool's link, look for the free in the C before the kernel's copy (pf's row 943, N8.5g1)
 - Run a new test module by its own filter once, besides the subsystem's: a fixture that leans on a table another module's test made (`udp_init`) passes in the wide run and fails alone (N8.5g1)
 - A test that races a thread against the change it checks proves nothing until a mutant without that change fails it: the CPU reads its own last write from its store buffer, so the window never opens there. Build the state the race would leave and check it in one thread (N8.5j).
+- In pf's whole-packet tests one failure leaves its states in the tables, and every later test fails at `purge.rs`'s `PF_STATETBL.is_empty`: 25 failures were one. Read the first panic that is not that one (N8.5g2)
+- A packet taken off the test wire has its IPv4 header checksum filled in by `ip_output` where the fixture's builder left 0: check that sum, clear it, then compare the bytes (N8.5g2)

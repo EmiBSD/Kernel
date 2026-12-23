@@ -1382,9 +1382,11 @@ fn keep_state(
     }
 
     // The state is wanted, but the packet waits until the partner firewall knows of it, so that
-    // the replies get through that one too. It stays in `pd.m` for the caller to hand over.
+    // the replies get through that one too. It stays in `pd.m` for the caller to hand over. One
+    // that changes family does not wait: pfsync would send it as it is.
     #[cfg(feature = "pfsync")]
-    if pd.dir == PF_OUT
+    if action == PF_PASS
+        && pd.dir == PF_OUT
         && let Some(m) = pd.m.as_deref()
         && crate::net::if_pfsync::pfsync_would_defer(st, m)
     {
