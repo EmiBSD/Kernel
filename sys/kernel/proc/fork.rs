@@ -103,6 +103,9 @@
 //!   words in the hold of `ps_mtx` that reads the promises. The C copies them first, and the
 //!   two words without that lock (1024). The timer of a CPU limit follows the limits the
 //!   process ends with.
+//! - A new process gets its descriptors, and the umask with them, once its memory is made; the
+//!   C copies them before it, and a descriptor that a sibling closes meanwhile stays open in a
+//!   child whose memory was written after the `close(2)` (1025).
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -164,7 +167,7 @@ use sysdefs::base::types::{Pid, Uid};
 use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
-use crate::file::descrip::fdcopy_dirs;
+use crate::file::descrip::{fdcopy, fdcopy_dirs, fdshare};
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::pledge_fork;
@@ -592,7 +595,7 @@ fn process_new<G: ProcGlue>(
 /// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
 /// may restrict the process at any time before that and write its memory after. So what
 /// restricts it is not read here but in [`process_show`]: the credentials the child has
-/// meanwhile are the forking thread's, its table has no directories, and it has no limits.
+/// meanwhile are the forking thread's, and it has no descriptors and no limits.
 fn process_copy<G: ProcGlue>(
     p: Pin<&Thread<G>>,
     pr: &ProcessRef<G>,
@@ -646,12 +649,8 @@ fn process_copy<G: ProcGlue>(
             .replace(PinTable::duplicate(&parent.ps_libcpin)),
     );
 
-    // Duplicate sub-structures as needed. Increase reference counts on shared objects.
-    if flags & FORK_SHAREFILES != 0 {
-        pr.set_fd(crate::file::descrip::fdshare(parent));
-    } else {
-        pr.set_fd(crate::file::descrip::fdcopy(parent));
-    }
+    // Duplicate sub-structures as needed; the descriptors come after the memory
+    // (process_show).
     crate::sig::sigactsinit(pr, parent);
     let Some(pvm) = parent.vmspace_share() else {
         kpanic(format_args!("process_new: the parent has no vmspace"));
@@ -666,8 +665,8 @@ fn process_copy<G: ProcGlue>(
     kassert!(prev.is_none());
 }
 
-/// The end of `process_new`, once `pr` has its memory: what `parent` may do no more, then `pr`
-/// among the others.
+/// The end of `process_new`, once `pr` has its memory: the descriptors, what `parent` may do no
+/// more, then `pr` among the others.
 ///
 /// What `pledge(2)` and `unveil(2)` restrict only grows until an `execve(2)`, which is
 /// single-threaded, so one read this late is never too wide: if the memory has what a sibling
@@ -685,6 +684,14 @@ fn process_show<G: ProcGlue>(
     flags: i32,
     counted: Uid,
 ) {
+    // Increase reference counts on shared objects. fdcopy may sleep, so it comes first: what
+    // follows is no older than the descriptors either.
+    if flags & FORK_SHAREFILES != 0 {
+        pr.set_fd(fdshare(parent));
+    } else {
+        pr.set_fd(fdcopy(parent));
+    }
+
     let kept = Kept::of(parent, pr);
     pr.ps_flags.fetch_or(kept.flags, Ordering::Relaxed);
     pr.ps_pledge.store(kept.pledge, Ordering::Relaxed);
@@ -1188,7 +1195,8 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::event::tests::{Kg, T};
+    use crate::file::descrip::{fd_getfile, fdplock, fdrelease};
+    use crate::file::event::tests::{Kg, T, open_obj};
     use crate::fs::vnode::{VDIR, Vnode};
     use crate::proc::chgproccnt;
     use crate::proc::cred::Ucred;
@@ -1685,6 +1693,40 @@ mod tests {
             reaped(child);
             reaped(p);
             assert_eq!((counted(0), counted(NOBODY)), (base.0 - 1, base.1));
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1025, fixed: a descriptor that a sibling closes before the memory
+    /// is made is not the child's, one that it opens is, and so is the umask it sets. The C's
+    /// child has the closed one and not the other.
+    #[test]
+    fn a_child_has_the_descriptors_its_memory_was_copied_under() {
+        let (_g, p) = forking(711);
+        let other = sibling(p);
+        let has = |t: T, fd: i32| fd_getfile(t.fd(), fd).is_some();
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let pid = 820 + 10 * i as Pid;
+            let (kept, secret) = (open_obj(p, 1), open_obj(p, 2));
+            let child = forked(p, pid, flags, |_| ());
+            assert!(has(child, kept) && has(child, secret));
+
+            let child = forked(p, pid + 1, flags, |_| {
+                assert_eq!(fdrelease(other, fdplock(other.fd()), secret), Ok(()));
+            });
+            assert!(has(child, kept));
+            assert!(!has(child, secret), "closed before the memory was made");
+
+            let mut opened = -1;
+            let child = forked(p, pid + 2, flags, |_| {
+                opened = open_obj(other, 3);
+                other.fd().set_cmask(0o077);
+            });
+            assert!(has(child, opened));
+            assert_eq!(child.fd().cmask(), 0o077);
+
+            for fd in [kept, opened] {
+                assert_eq!(fdrelease(p, fdplock(p.fd()), fd), Ok(()));
+            }
         }
     }
 
