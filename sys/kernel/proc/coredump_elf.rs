@@ -164,6 +164,10 @@
 //!   the threads are read under one hold of `ps_mtx`, the auxiliary vectors when the notes are
 //!   written.
 //! - The offsets are a pure function of the two sizes ([`core_layout`]).
+//! - The headers and the notes are made before there is a file ([`CoreImage`]), so the notes
+//!   have the process's own ids whatever the file is written as (row 806), and a process whose
+//!   threads cannot be read, or whose arrays there is no memory for, leaves no empty file.
+//!   What they say of the pending signals is of that moment, a little sooner than in the C.
 //! - A thread's registers are read only once it left its CPU (`hal::cpu::thread::read_regs`),
 //!   which the C trusts a comment for: a thread is counted as stopped a few instructions
 //!   before it stops, and the dump waits for those ([`thread_notes`]).
@@ -199,6 +203,7 @@ use super::exec_elf::{ELF_TARG_CLASS, ELF_TARG_DATA, ELF_TARG_MACH};
 use super::{ProcGlue, THREAD_PID_OFFSET, Thread};
 use crate::assert::kassert;
 use crate::base::log::snprintf;
+use crate::vm::map::Vmspace;
 use crate::vm::types::CoredumpSeg;
 use crate::vm::unix::uvm_coredump_walkmap;
 
@@ -367,33 +372,57 @@ impl Notes {
     }
 }
 
-/// `coredump_elf`: writes the process of `p` as an ELF core file into `io`, then gives back
-/// the memory that is in it.
-pub fn coredump_elf<G: ProcGlue>(
+/// All of a core file but the process's memory, made before there is a file.
+pub(super) struct CoreImage {
+    /// The program headers, the notes' at the end.
+    segs: Segments,
+    /// The notes.
+    notes: Notes,
+    /// The other headers and the offsets.
+    layout: CoreLayout,
+}
+
+impl CoreImage {
+    /// Walks the map `vm` of `p`'s process to get all the segments' addresses and lengths, and
+    /// makes the notes, whose size is one of the headers'.
+    pub(super) fn new<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace) -> Result<Self, Errno> {
+        let mut segs = Segments::new()?;
+        uvm_coredump_walkmap(p, vm, &mut |seg| segs.push(coredump_walk_elf(&seg)))?;
+        let notes = coredump_notes_elf(p)?;
+
+        // Get the count of segments, plus one for the PT_NOTE.
+        let layout = core_layout(segs.n + 1, notes.len);
+        segs.place(layout.secstart);
+        segs.push(ElfPhdr {
+            p_type: PT_NOTE,
+            p_flags: PF_R,
+            p_offset: layout.notestart as u64,
+            p_vaddr: 0,
+            p_paddr: 0,
+            p_filesz: notes.len as u64,
+            p_memsz: 0,
+            p_align: ELFROUNDSIZE as u64,
+        })?;
+        Ok(CoreImage {
+            segs,
+            notes,
+            layout,
+        })
+    }
+}
+
+/// `coredump_elf`: writes the process of `p` as the ELF core file `image` into `io`, and gives
+/// back the memory that is in it.
+pub(super) fn coredump_elf<G: ProcGlue>(
     p: &Thread<G>,
+    image: &CoreImage,
     io: &mut CoredumpIostate<'_, G>,
 ) -> Result<(), Errno> {
-    // Walk the map to get all the segments' addresses and lengths, and the notes, whose size
-    // is one of the headers'.
-    let mut segs = Segments::new()?;
-    let vm = io.vm();
-    uvm_coredump_walkmap(p, vm, &mut |seg| segs.push(coredump_walk_elf(&seg)))?;
-    let notes = coredump_notes_elf(p)?;
-
-    // Get the count of segments, plus one for the PT_NOTE.
-    let npsections = segs.n + 1;
-    let layout = core_layout(npsections, notes.len);
-    segs.place(layout.secstart);
-    segs.push(ElfPhdr {
-        p_type: PT_NOTE,
-        p_flags: PF_R,
-        p_offset: layout.notestart as u64,
-        p_vaddr: 0,
-        p_paddr: 0,
-        p_filesz: notes.len as u64,
-        p_memsz: 0,
-        p_align: ELFROUNDSIZE as u64,
-    })?;
+    let CoreImage {
+        segs,
+        notes,
+        layout,
+    } = image;
 
     // Write out the ELF header. If a section header is needed to store extension info, write
     // it out after the ELF header and before the program headers.
@@ -405,11 +434,11 @@ pub fn coredump_elf<G: ProcGlue>(
     coredump_write(io, CoreData::Kernel(bytes_of(segs.as_slice())))?;
 
     kassert!(io.offset() as usize == layout.notestart);
-    write_notes(p, io, &notes)?;
+    write_notes(p, io, notes)?;
 
     // Pass 3: finally, write the sections themselves.
     let sigcode = p.process().ps_sigcode.get();
-    for phdr in &segs.as_slice()[..npsections - 1] {
+    for phdr in &segs.as_slice()[..segs.n - 1] {
         let (addr, len) = (phdr.p_vaddr as usize, phdr.p_filesz as usize);
         if len == 0 {
             continue;
@@ -687,13 +716,14 @@ mod tests {
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
 
     use super::super::coredump::tests::{Core, USER, on_yield};
+    use super::super::coredump::{NOSUIDCOREDUMP, coredump};
     use super::*;
-    use crate::fs::testfs::{self, ROOT, TestGlue, UBUF};
-    use crate::proc::{enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
+    use crate::fs::testfs::{self, Kind, ROOT, TestGlue, UBUF, tree_add};
+    use crate::proc::{PS_SUGID, enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
     use crate::testutil::mem_vnode;
     use crate::vm::amap::{AMAP_REFALL, amap_ref, amap_unref};
     use crate::vm::fault::{FaultMapGuard, VM_FAULT_INVALID, uvm_fault};
-    use crate::vm::map::{Vmspace, uvm_map, uvm_map_protect, uvm_mapanon};
+    use crate::vm::map::{uvm_map, uvm_map_protect, uvm_mapanon};
     use crate::vm::types::{
         UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_OVERLAY, VmProt, uvm_mapflag,
     };
@@ -1203,6 +1233,28 @@ mod tests {
         );
     }
 
+    /// Row 806: a core that goes to the system's directory is written as root, and its first
+    /// note has the ids the process had.
+    #[test]
+    fn a_core_under_var_crash_has_the_process_s_ids() {
+        let core = Core::new();
+        let var = tree_add(b"var", ROOT, Kind::Dir, None);
+        let crash = tree_add(b"crash", var, Kind::Dir, None);
+        let p = core.p();
+        core.ids(1000, 2000);
+        p.process().ps_flags.fetch_or(PS_SUGID, Ordering::Relaxed);
+        NOSUIDCOREDUMP.store(2, Ordering::Relaxed);
+        assert_eq!(coredump(p), Ok(()));
+        assert_eq!((p.ucred().cr_uid.get(), p.ucred().cr_gid.get()), (0, 0));
+        let idx = core.file(crash).expect("/var/crash/prog.core");
+        assert_eq!(testfs::node_attr(idx), (0o600, 0, 1), "root's file");
+        let file = File::read(testfs::contents(idx).expect("kept"));
+        let ids: Vec<u32> = (0..6)
+            .map(|i| u32_at(&file.notes[0].desc, 48 + 4 * i))
+            .collect();
+        assert_eq!(ids, [1000, 2000, 2001, 1100, 2100, 2101]);
+    }
+
     /// The vectors are read when they are written: where the process says they are is its own
     /// affair, and an address with nothing there ends the dump.
     #[test]
@@ -1274,8 +1326,7 @@ mod tests {
         let core = Core::new();
         let _new = sibling(&core, 9, false);
         assert_eq!(core.dump(), Err(Errno::EIO));
-        let idx = core.file(ROOT).expect("made");
-        assert_eq!(testfs::contents(idx), Some(vec![]), "nothing was written");
+        assert_eq!(core.file(ROOT), None, "nothing was made");
     }
 
     /// P2: the room asked for is enough for any count of threads, whatever their ids, and what

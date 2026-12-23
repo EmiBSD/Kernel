@@ -68,10 +68,11 @@
 //!   whose real and effective ids still differ and leaves the other flag, which only
 //!   `ptrace(2)` looks at.
 //! - Kept as the C, each a row of docs/OPENBSD_BUGS.md: `RLIMIT_CORE` is compared with the
-//!   stack and the data (805); a dump under `/var/crash` names root as the effective user in
-//!   its first note (806); a process whose effective ids differ from the real ones creates the
-//!   file as the first and is refused it as the second (807); the truncation's error is
+//!   stack and the data (805); a process whose effective ids differ from the real ones creates
+//!   the file as the first and is refused it as the second (807); the truncation's error is
 //!   ignored (808).
+//! - A dump under `/var/crash` says in its first note which effective ids the process had
+//!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
 //!   set to 0 so that the text can be read): amd64 is N10's.
 //!
@@ -92,7 +93,7 @@ use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
 use sysdefs::sig::signal::{SIGKILL, sigmask};
 
 use super::acct::ACORE;
-use super::coredump_elf::coredump_elf;
+use super::coredump_elf::{CoreImage, coredump_elf};
 use super::cred::CredRef;
 use super::resource::RLIMIT_CORE;
 use super::{PS_COREDUMP, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Thread, suser};
@@ -161,12 +162,7 @@ pub struct CoredumpIostate<'a, G: ProcGlue> {
     io_offset: Off,
 }
 
-impl<'a, G: ProcGlue> CoredumpIostate<'a, G> {
-    /// The dumping process's address space.
-    pub fn vm(&self) -> &'a Vmspace {
-        self.io_vm
-    }
-
+impl<G: ProcGlue> CoredumpIostate<'_, G> {
     /// How much of the file is written.
     pub fn offset(&self) -> Off {
         self.io_offset
@@ -314,6 +310,8 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     let sugid = pr.ps_flags.load(Ordering::Relaxed) & (PS_SUGID | PS_SUGIDEXEC) != 0;
     let place = core_place(sugid, suser(p).is_ok(), nosuidcoredump)?;
     let len = core_name(&mut name[..MAXPATHLEN], place, &pr.comm(), pr.ps_pid)?;
+    // What the file will say of the process, before the thread is somebody else.
+    let image = CoreImage::new(p, vm)?;
     let cred = core_cred(p, place);
 
     let kernelpath = if place.in_crash() { KERNELPATH } else { 0 };
@@ -349,7 +347,7 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
         io_cred: cred,
         io_offset: 0,
     };
-    coredump_elf(p, &mut io)
+    coredump_elf(p, &image, &mut io)
 }
 
 /// `EINTR` once a `SIGKILL` is pending for the thread or its process: the only signal that
