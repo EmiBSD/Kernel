@@ -667,11 +667,17 @@ fn quoted_to_other_family(
     if pf_change_icmp_af(pd, pd2, ipoff2, src, dst, af, naf).is_err() {
         return Some(PF_DROP);
     }
+    pd.proto = icmp_of(naf);
+    // A quoted message that the other family does not have: refused before the descriptor says
+    // that the error changes family, for pflog(4) shows what it says.
+    let icmp = matches!(i32::from(pd2.proto), IPPROTO_ICMP | IPPROTO_ICMPV6);
+    if icmp && !pf_translate_icmp_af(pd, naf, Some(pd2)) {
+        return Some(PF_DROP);
+    }
     set_rtable(pd, nk);
     pd.destchg = 1;
     pf_addrcpy(&mut pd.nsaddr, &nk.addr[sidx], naf);
     pf_addrcpy(&mut pd.ndaddr, &nk.addr[didx], naf);
-    pd.proto = icmp_of(naf);
     if naf == AF_INET6 {
         // The IPv4 address of the router that sent the error goes in the last 32 bits of the
         // IPv6 one: traceroute(8) tells its hops apart by it.
@@ -680,10 +686,6 @@ fn quoted_to_other_family(
     }
     pd.naf = naf;
 
-    let icmp = matches!(i32::from(pd2.proto), IPPROTO_ICMP | IPPROTO_ICMPV6);
-    if icmp && !pf_translate_icmp_af(pd, naf, Some(pd2)) {
-        return Some(PF_DROP);
-    }
     let (sport, dport) = (pd2.sport, pd2.dport);
     patch_quoted(pd, pd2, sport, nk.port[1 - port]);
     patch_quoted(pd, pd2, dport, nk.port[sidx]);
@@ -1473,6 +1475,24 @@ mod tests {
         b[20] = 5;
         judged(&test(&em0, PF_IN, &b).0, PF_DROP, 0, Some(&st));
         end_all();
+
+        // One that quotes a timestamp: the descriptor says that it stays in its family.
+        const TSTAMP: u8 = 13;
+        let side = |x, p| key(AF_INET, ICMP, (x, p), (&h.b, u16::from(TSTAMP)));
+        let stack = key(
+            AF_INET6,
+            ICMP6,
+            (&NET6.b, u16::from(ICMP6_ECHO_REQUEST)),
+            (&NET6.n, PN),
+        );
+        let st = state(&em0, PF_IN, 0, &side(&h.a, PA), Some(&stack));
+        let mut q = head(AF_INET, ICMP, PB, PA, 0);
+        q[0] = TSTAMP + 1;
+        let b = error(AF_INET, &h.r, &h.b, &quote(AF_INET, ICMP, &h.b, &h.a, &q));
+        let (got, pd) = test(&em0, PF_IN, &b);
+        judged(&got, PF_DROP, 0, Some(&st));
+        assert_eq!((pd.naf, pd.destchg), (AF_INET, 0));
+        end_all();
     }
 
     /// What an error must quote: all of a header or nothing, of its first fragment, of its own
@@ -1767,6 +1787,7 @@ mod tests {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
         let mut r = Rng(3);
+        // Without a state, refused by one, translated, and to the other family.
         let mut seen = [0u32; 4];
         for af in [AF_INET, AF_INET6] {
             let h = net(af);
@@ -1775,20 +1796,18 @@ mod tests {
                 let far = (&h.b, far_port(af, p));
                 let near = |x, id| (x, if p == GRE { 0 } else { id });
                 let wire = key(af, p, near(&h.r, PA), far);
-                let stack = key(af, p, near(&h.a, PA), far);
+                let stack = key(af, p, near(&h.n, PA), far);
                 state(&em0, PF_IN, PFSTATE_SLOPPY, &wire, Some(&stack));
                 afto_state(&em0, af, p);
                 for i in 0..4_000 {
-                    let (dir, x) = if i % 2 == 0 {
-                        (PF_IN, &h.n)
-                    } else {
-                        (PF_OUT, &h.b)
+                    // Each side of the first state, then the two others.
+                    let (dir, x, y, (sp, dp, seq)) = match i % 4 {
+                        0 => (PF_IN, &h.n, &h.b, (PN, PB, 1500)),
+                        1 => (PF_OUT, &h.b, &h.a, (PB, PA, 5500)),
+                        2 => (PF_IN, &h.b, &h.r, (PB, PA, 5500)),
+                        _ => (PF_IN, &h.b, &h.a, (PB, PA, 5500)),
                     };
-                    let mut q = if dir == PF_IN {
-                        quote(af, p, x, &h.b, &head(af, p, PN, PB, 1500))
-                    } else {
-                        quote(af, p, x, &h.a, &head(af, p, PB, PA, 5500))
-                    };
+                    let mut q = quote(af, p, x, y, &head(af, p, sp, dp, seq));
                     q.extend(r.bytes(r.0 as usize % 40));
                     for _ in 0..r.below(3) {
                         let at = r.below(q.len());
@@ -1798,10 +1817,17 @@ mod tests {
                         q.truncate(r.below(q.len() + 1));
                     }
                     let b = error(af, &h.r, x, &q);
-                    let ((v, _, st), pd) = test(&em0, dir, &b);
-                    seen[usize::from(v == PF_PASS) * 2 + usize::from(st.is_some())] += 1;
+                    let ((v, _, st), mut pd) = test(&em0, dir, &b);
+                    seen[match (&st, v) {
+                        (None, _) => 0,
+                        (_, PF_PASS) => 2,
+                        (_, PF_AFRT) => 3,
+                        _ => 1,
+                    }] += 1;
                     if st.is_none() {
                         assert_eq!((v, bytes(&pd)), (PF_DROP, b));
+                    } else if v == PF_AFRT {
+                        other_family(&mut pd);
                     } else if v == PF_PASS {
                         let m = pd.m.as_ref().unwrap();
                         assert_eq!(cksum(m, af, pd.proto, pd.off as usize), 0);
@@ -1811,7 +1837,7 @@ mod tests {
             }
         }
         assert!(
-            seen[0] > 1000 && seen[1] > 100 && seen[3] > 1000,
+            seen[0] > 1000 && seen[1] > 100 && seen[2] > 1000 && seen[3] > 1000,
             "{seen:?}"
         );
     }
