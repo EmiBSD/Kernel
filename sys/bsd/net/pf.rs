@@ -14999,8 +14999,8 @@ mod tests {
         /// - 868: the first packet of an `af-to` state that has no port to change stays in its
         ///   own family; an ICMP message that the other family does not have (a timestamp
         ///   request) also does, with a state, where the kernel drops it and makes none; and so
-        ///   does what an `af-to` rule passes without a state, an ICMP error or an answer, a
-        ///   fragment or any packet of a rule that keeps none, which the kernel drops;
+        ///   does what an `af-to` rule passes without a state, an ICMP error, a fragment or any
+        ///   packet of a rule that keeps none, which the kernel drops;
         /// - 737: `af-to` finds that a port is taken only when the state cannot be inserted
         ///   (`state-insert`), if at all, and the kernel's when it looks for one (`translate`);
         /// - 958: `nat-to` finds that a port is taken by the states to the packet's destination,
@@ -15281,7 +15281,7 @@ mod tests {
                     let icmp = matches!(i32::from(pd.proto), IPPROTO_ICMP | IPPROTO_ICMPV6);
                     let stateless = rm.unwrap().keep_state == 0
                         || pd.virtual_proto == PF_VPROTO_FRAGMENT
-                        || icmp && matches!(pd.hdr_bytes()[0], 0 | 3 | 1 | 129);
+                        || icmp && matches!(pd.hdr_bytes()[0], 3 | 1);
                     if turns && stateless && v == PF_DROP && lz == PF_PASS {
                         assert!(sent.is_empty() && lz_sent.is_empty(), "{what}");
                         assert!(got.st.is_none() && sm.is_none(), "{what}");

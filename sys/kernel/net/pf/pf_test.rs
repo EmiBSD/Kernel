@@ -2179,9 +2179,11 @@ mod whole {
         assert_eq!(made(), after);
     }
 
-    /// What an af-to rule passes without making a state is dropped, by the reason `match` alone,
-    /// and does not go on in the family it came in (docs/OPENBSD_BUGS.md, 868); the same rule
-    /// without af-to passes it.
+    /// What an af-to rule passes without making a state is dropped, and does not go on in the
+    /// family it came in (docs/OPENBSD_BUGS.md, 868): by the reason `match` alone, or, of a
+    /// fragment, `fragment` after it, as every one that the rules drop. The same rule without
+    /// af-to passes it. An echo reply is the `no state` rule's alone: one that keeps state does
+    /// not match an answer, and the default rule passes it.
     #[test]
     fn af_to_drops_what_makes_no_state() {
         const FRAGMENT: u8 = 44;
@@ -2199,14 +2201,14 @@ mod whole {
         next[3] = 16;
         let kept = [
             ("an ICMP error", six(ICMP6, &error)),
-            ("an echo reply", six(ICMP6, &[129, 0, 0, 0, 0, 7, 0, 1])),
             ("a first fragment", six(FRAGMENT, &first)),
             ("a last fragment", six(FRAGMENT, &next)),
         ];
-        let echo = six(ICMP6, &[128, 0, 0, 0, 0, 7, 0, 1]);
+        let echo = |t: u8| six(ICMP6, &[t, 0, 0, 0, 0, 7, 0, 1]);
         let all = kept.clone().into_iter().chain([
             ("a datagram", datagram),
-            ("an echo", echo),
+            ("an echo", echo(128)),
+            ("an echo reply", echo(129)),
             ("a tunnel's", six(47, &[0, 0, 8, 0, 1, 2, 3, 4])),
         ]);
         let all: Vec<_> = all.collect();
@@ -2235,6 +2237,8 @@ mod whole {
                     assert_eq!(v.1.is_none(), afto, "{what}");
                     assert_eq!(v.0, if afto { PF_DROP } else { PF_PASS }, "{what}");
                     before[usize::from(PFRES_MATCH)] += 1;
+                    let fragment = what.ends_with("fragment");
+                    before[usize::from(PFRES_FRAG)] += u64::from(afto && fragment);
                     assert_eq!(reasons(), before, "{what}");
                     let is = [passes + u64::from(!afto), drops + u64::from(afto)];
                     assert_eq!(n.counts(1, 0), is, "{what}");

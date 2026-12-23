@@ -131,7 +131,8 @@
 //! - Whether a table has weights is asked of the one the addresses come from, the main
 //!   ruleset's for an anchor's rule whose own is not active (decision 70,
 //!   `docs/OPENBSD_BUGS.md` 959). The C asks the rule's own table, which is empty then, so those
-//!   weights count for nothing.
+//!   weights count for nothing. While neither table is active the pool keeps its place, which
+//!   the C puts back to the beginning.
 //! - `least-states` over weights: an entry whose pool has no weight yet has load 0, the C's
 //!   result on arm64; on amd64 the C divides by it and the kernel stops. The line that names
 //!   the pick of a `random` or `source-hash` pool prints its entry's weight, where the C
@@ -996,7 +997,7 @@ fn pf_get_sport(
         if let Some(port) = port {
             return Ok((naddr, port, far));
         }
-        leave_far(w, r, sns);
+        leave_far(w, r, sns, counted);
         counted.give_back(w, nat);
         naddr = match r.wire.nat.opts & PF_POOL_TYPEMASK {
             PF_POOL_RANDOM | PF_POOL_ROUNDROBIN | PF_POOL_LEASTSTATES => {
@@ -1046,10 +1047,14 @@ fn far(
 }
 
 /// The destination that [`far`] found is not the packet's: the source it was found for has no
-/// port left. The next source has its own, and its own node.
-fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns) {
-    if used(PfPoolSel::Rdr.of(r)).is_some()
-        && r.wire.rdr.opts & PF_POOL_STICKYADDR != 0
+/// port left. The next source has its own, and its own node, and the next pick of a
+/// `least-states` pool does not count this one. A destination that an earlier rule gave stays.
+fn leave_far(w: &mut PfWrite, r: &PfRuleRef, sns: &mut PfSns, counted: &mut PfCounted) {
+    if used(PfPoolSel::Rdr.of(r)).is_none() {
+        return;
+    }
+    counted.give_back(w, PfPoolSel::Rdr);
+    if r.wire.rdr.opts & PF_POOL_STICKYADDR != 0
         && let Some(sn) = sns[PF_SN_RDR].take()
     {
         pf_remove_src_node(w, &sn);
@@ -3524,7 +3529,48 @@ mod tests {
         let next = r.rdr.run.get(&*pf_lock()).counter.get();
         assert_eq!(next, pf4([0, 0, 0, 2]), "two sources, two servers");
         teststate::end_all();
-        assert_eq!(del_tables(&[table("from", "", 0)]), Ok(1));
+
+        // The server with the fewest states is that of the second source too, though the first
+        // one was to go there: a choice that is left counts no state.
+        let to = hosts("to", &[8, 9]);
+        let states = |n: u8| {
+            let a = pf4([10, 0, 0, n]);
+            locked(|w| {
+                let one = pfr_states_increase(w, &to, &a, AF_INET).unwrap();
+                pfr_states_decrease(w, &to, &a, AF_INET).unwrap();
+                one - 1
+            })
+        };
+        locked(|w| pfr_states_increase(w, &to, &pf4([10, 0, 0, 9]), AF_INET)).unwrap();
+        let least = pool_rule(
+            PfPoolSel::Rdr,
+            tbl(&to),
+            PF_POOL_LEASTSTATES,
+            [0; 2],
+            |_| {},
+        );
+        wire.rdr = least.wire.rdr;
+        let r = testpf::rule_of(wire, |h| {
+            h.nat = PfPool::new(tbl(&from).0, None, 0);
+            h.rdr = PfPool::new(tbl(&to).0, None, 0);
+        });
+        for port in 4000..=4009 {
+            let client = pf4([192, 168, 2, (port - 4000) as u8]);
+            let (src, dst) = ((pf4([10, 0, 0, 1]), port), (pf4([10, 0, 0, 8]), 53));
+            taken(&k.kif, AF_INET, src, dst, client);
+        }
+        let mut pd = udp();
+        translate(&r, &mut pd, &mut None).unwrap();
+        assert_eq!(
+            (pd.nsaddr, pd.ndaddr),
+            (pf4([10, 0, 0, 2]), pf4([10, 0, 0, 8]))
+        );
+        assert_eq!((states(8), states(9)), (0, 1));
+        teststate::end_all();
+        assert_eq!(
+            del_tables(&[table("from", "", 0), table("to", "", 0)]),
+            Ok(2)
+        );
     }
 
     /// `docs/OPENBSD_BUGS.md` 958: the port that a state of `af-to` has to the same server is
