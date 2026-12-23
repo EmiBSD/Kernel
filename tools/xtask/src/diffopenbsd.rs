@@ -438,6 +438,9 @@ pub(crate) enum Boot<'a> {
     /// `bench`'s tcpbench(1) pair: as [`Boot::Bench`] without a scratch disk, one of two VMs
     /// on the private link of `smoke2` (`vio1`, `boot::VmLink`), with its own variable store.
     Link(&'a boot::VmLink),
+    /// `smoke2 --b-openbsd`: as [`Boot::Link`], but with `vio0` restricted (`restrict=on`),
+    /// since what such a run does goes over the console and `vio1` alone.
+    Interop(&'a boot::VmLink),
 }
 
 /// QEMU for the OpenBSD VM. Disks: on amd64 PCI slots go up and the disk added first is
@@ -455,7 +458,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     let code = boot::edk2_file(arch.edk2_code())?;
     let vars_src = boot::edk2_first(arch.edk2_vars())?;
     let link = match mode {
-        Boot::Link(l) => Some(*l),
+        Boot::Link(l) | Boot::Interop(l) => Some(*l),
         _ => None,
     };
     // VM B of a `smoke2` keeps its variables beside VM A's image, never in the oracle's
@@ -471,7 +474,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
         _ => "none".to_string(),
     };
     let memory = match mode {
-        Boot::Bench(_) | Boot::Link(_) => boot::VM_MEMORY,
+        Boot::Bench(_) | Boot::Link(_) | Boot::Interop(_) => boot::VM_MEMORY,
         _ => "1024",
     };
     cmd.args([
@@ -496,7 +499,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     // Internet: that boot gets no network at all (`restrict=on`), so nothing but the
     // recorded snapshot is ever downloaded. The installer and the runs only talk to this
     // machine's HTTP server (10.0.2.2).
-    let restrict = if matches!(mode, Boot::Prepare) {
+    let restrict = if matches!(mode, Boot::Prepare | Boot::Interop(_)) {
         ",restrict=on"
     } else {
         ""
@@ -539,7 +542,9 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     // `probe` takes `--nic`'s model (hwopts) in the virtio NIC's place.
     match (mode, crate::hwopts::nic_model()) {
         (Boot::Probe(_), Some(model)) => cmd.args(["-device", &format!("{model},netdev=n0")]),
-        (Boot::Link(l), _) => cmd.args(["-device", &format!("{net},netdev=n0,mac={}", l.user_mac)]),
+        (Boot::Link(l) | Boot::Interop(l), _) => {
+            cmd.args(["-device", &format!("{net},netdev=n0,mac={}", l.user_mac)])
+        }
         _ => cmd.args(["-device", &format!("{net},netdev=n0")]),
     };
     if let (Arch::Amd64, Some(l)) = (arch, link) {
@@ -547,7 +552,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     }
     let (second, second_opts, boot_second) = match mode {
         Boot::Install(img) => (Some(*img), ",snapshot=on", true),
-        Boot::Prepare | Boot::Probe(_) | Boot::Link(_) => (None, "", false),
+        Boot::Prepare | Boot::Probe(_) | Boot::Link(_) | Boot::Interop(_) => (None, "", false),
         Boot::Run(scratch) | Boot::Bench(scratch) => (Some(*scratch), "", false),
     };
     let mut root_disk = vec![
@@ -595,7 +600,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     }
     if matches!(
         mode,
-        Boot::Run(_) | Boot::Probe(_) | Boot::Bench(_) | Boot::Link(_)
+        Boot::Run(_) | Boot::Probe(_) | Boot::Bench(_) | Boot::Link(_) | Boot::Interop(_)
     ) {
         cmd.arg("-snapshot");
     }

@@ -2438,7 +2438,8 @@ clone; and it adds no build step `ci` does not already do. `testing.md` says whe
 Three recipes put an EmiBSD and that snapshot on one wire (`just interop-openbsd`, N8.7,
 decided 2026-12-23, D5 of BRIEF-N8.7-TESTS): `cargo xtask smoke2 --b-openbsd` boots our image as VM A and
 the installed disk, under `-snapshot`, as VM B on `smoke2`'s private link, and it neither
-fetches nor installs. `interop-pfsync` has each VM own states and send them to the other,
+fetches nor installs; B's `vio0` is restricted (`restrict=on`), since all it takes goes over the
+console and the link (`diff-openbsd`'s own VM is not). `interop-pfsync` has each VM own states and send them to the other,
 `interop-esp` runs IPsec's transforms both ways and `interop-wg` a handshake begun by each.
 What differs from two OpenBSDs is asserted by a marker of its own in the recipe, never
 tolerated: no scenario file and no `expected.toml` entry. They stay beside `ci`, outside

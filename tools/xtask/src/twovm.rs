@@ -364,7 +364,7 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
         let link = vm_link(index, ports);
         let openbsd = index == 1 && plan.b_openbsd;
         let command = if openbsd {
-            crate::diffopenbsd::openbsd_qemu(root, arch, &crate::diffopenbsd::Boot::Link(&link))
+            crate::diffopenbsd::openbsd_qemu(root, arch, &crate::diffopenbsd::Boot::Interop(&link))
         } else {
             boot::qemu_command(
                 root,
