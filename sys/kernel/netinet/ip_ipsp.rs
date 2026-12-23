@@ -168,10 +168,17 @@
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
 //!   first-use lifetime (`pfkeyv2.c:1382-1398`), but [`tdb_addtimeouts`] arms again only the
 //!   two counted from the establishment, so an SA already in use is deleted at the lifetime it
-//!   had when it was first used, however long the update made it. N8.6d, which moves
-//!   `SADB_UPDATE`, decides whether the update arms the first-use timers again.
+//!   had when it was first used, however long the update made it. PF_KEY's `SADB_UPDATE`
+//!   (`net/pfkeyv2_sa.rs`) does as the C until the user settles whether it arms them again.
+//! - ddb's `show tdb` and `show all tdbs` find an SA on the tables ([`db_show_tdb`]), where the
+//!   C prints what lies at the address typed and every item of the pool: an SA that was deleted
+//!   and is still held is not shown. Nor is any while some CPU has the net lock written or the
+//!   tables' mutex: it says so.
 //! - `tdb_rehash` keeps the mask and the key when it has no memory; the C has changed both by
 //!   then (582).
+//! - An SA is taken off the chains it is on, whatever its flags say since; one that
+//!   `SADB_UPDATE` gives an interface while it is on the tables stays, freed, on two of the C's
+//!   (784).
 //! - A lifetime in seconds is cut to `int` as the C's call does, but one that comes out
 //!   negative waits for `INT_MAX` ticks, the longest a timeout waits (about 248 days at 100 Hz),
 //!   instead of failing `timeout_add_sec`'s `KASSERT` (583).
@@ -186,11 +193,11 @@
 //! - `tdb_printit` and `tdb_hashstats` try the mutexes they need, and say so when one is held,
 //!   where the C reads without them.
 //! - `NSEC` is not configured: `sec(4)`'s calls are named where the C makes them.
-//! - `tdb_free` has no `pfsync_delete_tdb` (`net/if_pfsync.c:2527-2559`), which takes the SA
-//!   off pfsync's queue and may sleep while a slice is written. The last reference's drop can do
-//!   neither: a queued entry dropped stops the kernel. So pfsync's queue (N8.5j) owns a
-//!   counted handle of each SA on it, given back when the slice is written or at
-//!   [`tdb_delete`], so an SA that is freed is on no queue.
+//! - `pfsync_delete_tdb` (`net/if_pfsync.c:2522-2559`) is called by [`tdb_delete`], not by
+//!   `tdb_free`, and never sleeps. The C's queue holds no reference, so its free takes the SA
+//!   off the queue and waits for a slice that is being written; pfsync(4)'s queue here owns a
+//!   reference to each SA on it, given back when the slice is written or at that call, and
+//!   takes no deleted SA. So an SA that is freed is on no queue.
 
 use core::cmp::Ordering as CmpOrdering;
 use core::ffi::c_void;
@@ -208,7 +215,7 @@ use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray};
 use hal::mem::pool::{AnyArc, ArcSlot, PR_WAITOK, PoolArc, PoolHome, TypedPool};
 use hal::random::arc4random_uniform;
 use hal::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
-use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter};
+use hal::sync::netlock::{NETLOCK, NetHeld, NetReader, NetWriter, write_held};
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
 use hal::sync::rwlock::{Guarded, Witness};
@@ -230,6 +237,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::Bitmask;
 use crate::crypto::xform::{AuthHash, CompAlgo, EncXform};
 use crate::fs::subr::{hashinit, siphash_key};
+use crate::net::if_pfsync::TdbSync;
 use crate::net::ipsec_hooks::IPSEC_KEEP_INVALID;
 use crate::net::mbuf::MbufBox;
 use crate::net::pf::tag::pf_tag_unref;
@@ -704,6 +712,8 @@ pub struct TdbM {
     tdb_onext: Option<PoolArc<Tdb>>,
     /// `tdb_inext`: the SA applied before this one on input (bundles).
     tdb_inext: Option<PoolArc<Tdb>>,
+    /// What pfsync(4) sends of the SA besides its counters, once it has queued it.
+    pub(crate) tdb_sync: Option<TdbSync>,
 }
 
 impl Drop for TdbM {
@@ -766,6 +776,10 @@ pub struct Tdb {
 
     /// \[P\] `tdb_policy_head`: the policies that cache this SA, each with a handle to it.
     pub tdb_policy_head: PinList<IpoTdbNext>,
+    /// `tdb_sync_entry`: pfsync(4)'s queue, under the mutex of its slice.
+    tdb_sync_entry: PinEntry<Tdb>,
+    /// \[a\] `tdb_updates`: pfsync(4)'s update counter, written under the mutex of its slice.
+    pub(crate) tdb_updates: AtomicU32,
     /// \[I\] `tdb_rdomain`: routing domain.
     pub tdb_rdomain: u32,
     home: PoolHome<Tdb>,
@@ -786,6 +800,11 @@ hal::pin_adapter!(
 hal::pin_adapter!(
     /// A bucket of `tdbsrc`, through `tdb_snext`.
     TdbS: Tdb, tdb_snext
+);
+
+hal::pin_adapter!(
+    /// pfsync(4)'s `s_tdb_q`, through `tdb_sync_entry`.
+    pub(crate) TdbSyncQ: Tdb, tdb_sync_entry
 );
 
 /// `mtx_enter(&tdb->tdb_mtx)`: the members the mutex guards, and the right to write
@@ -853,6 +872,7 @@ impl Tdb {
                     tdb_seen: [0; TDB_SEEN_WORDS],
                     tdb_onext: None,
                     tdb_inext: None,
+                    tdb_sync: None,
                 },
             ),
             tdb_flags: AtomicU32::new(0),
@@ -870,6 +890,8 @@ impl Tdb {
             tdb_mtutimeout: AtomicI64::new(0),
             tdb_counters: [const { AtomicU64::new(0) }; TDB_NCOUNTERS],
             tdb_policy_head: PinList::new(),
+            tdb_sync_entry: PinEntry::new(),
+            tdb_updates: AtomicU32::new(0),
             tdb_rdomain: rdomain,
             home: PoolHome::new(),
         }
@@ -1732,10 +1754,55 @@ fn ptr_of<T: ?Sized>(r: Option<&T>) -> *const u8 {
     r.map_or(core::ptr::null(), |r| core::ptr::from_ref(r).cast())
 }
 
+/// ddb's `show tdb[/f] addr` (`at`) and `show all tdbs[/f]` (`None`): the SA at the address
+/// `at`, or every one, looked for on the tables and printed as [`tdb_printit`] does.
+///
+/// For a kernel that is stopped: it waits for no lock and takes no memory, and `at` is only
+/// compared, never followed.
+pub fn db_show_tdb(at: Option<usize>, full: bool, pr: &mut dyn fmt::Write) -> fmt::Result {
+    // The process ddb stopped may be the writer: asking for the lock again would be panic(9).
+    let w = (!write_held()).then(|| NETLOCK.try_read()).flatten();
+    let Some(net) = w.as_ref().and_then(NetHeld::of) else {
+        return pr.write_str("net lock held\n");
+    };
+    let net = net.reader();
+    let Some(g) = db_try_lock(&TDB_SADB) else {
+        return pr.write_str("tdb hash table locked\n");
+    };
+    let mut found = false;
+    for tdb in g
+        .chains
+        .iter()
+        .flat_map(|c| c.h.iter())
+        .flat_map(|b| b.iter(&g))
+    {
+        if at.is_none_or(|at| core::ptr::from_ref(tdb).addr() == at) {
+            tdb_print(&net, tdb, Some(*tdb.slots.get(&g)), full, pr)?;
+            found = true;
+        }
+    }
+    if at.is_some() && !found {
+        pr.write_str("not found\n")?;
+    }
+    Ok(())
+}
+
 /// `tdb_printit`: the SA for ddb, all of it (`full`) or one line. No key byte is printed.
 pub fn tdb_printit<W: Witness + ?Sized>(
     net: &W,
     tdb: &Tdb,
+    full: bool,
+    pr: &mut dyn fmt::Write,
+) -> fmt::Result {
+    let slots = db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g));
+    tdb_print(net, tdb, slots, full, pr)
+}
+
+/// [`tdb_printit`] with the buckets of `tdb`, `None` when another holds the tables' mutex.
+fn tdb_print<W: Witness + ?Sized>(
+    net: &W,
+    tdb: &Tdb,
+    slots: Option<TdbSlots>,
     full: bool,
     pr: &mut dyn fmt::Write,
 ) -> fmt::Result {
@@ -1766,7 +1833,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     let relaxed = Ordering::Relaxed;
 
     writeln!(pr, "tdb at {tdb:p}")?;
-    match db_try_lock(&TDB_SADB).map(|g| *tdb.slots.get(&g)) {
+    match slots {
         Some(s) => {
             for (name, slot) in [("hnext", s.h), ("dnext", s.d), ("snext", s.s)] {
                 match slot {
@@ -1824,7 +1891,7 @@ pub fn tdb_printit<W: Witness + ?Sized>(
     dump!("sproto", "{}", n.tdb_sproto);
     dump!("wnd", "{}", n.tdb_wnd);
     dump!("satype", "{}", n.tdb_satype);
-    // N8.5j: updates, pfsync's.
+    dump!("updates", "{}", tdb.tdb_updates.load(relaxed));
     dump!("dst", "{}", IpspAddress(&n.tdb_dst));
     dump!("src", "{}", IpspAddress(&n.tdb_src));
     dump!("amxkey", "{:p}", key_ptr(&n.tdb_amxkey));
@@ -2031,6 +2098,9 @@ pub fn tdb_readdress(
     }
     if let Some(dst) = dst {
         n.tdb_dst = *dst;
+        if let Some(sync) = &mut tdb.lock().tdb_sync {
+            sync.dst = *dst;
+        }
     }
     if linked {
         puttdb_locked(&mut g, net, tdb);
@@ -2415,6 +2485,9 @@ pub fn tdb_delete<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
     tdb_unbundle(tdb);
     // delete timeouts and release references
     tdb_deltimeouts(tdb);
+    // NPFSYNC > 0
+    #[cfg(any(test, feature = "pfsync"))]
+    crate::net::if_pfsync::pfsync_delete_tdb(tdb);
     // release the reference of the tables
     if linked {
         drop(PoolArc::drop_parked(tdb));
@@ -2555,20 +2628,25 @@ pub(crate) mod testipsec {
         }
     }
 
-    /// The host doubles, the pool and empty tables, under the tests' turn.
-    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
-        let turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// The time set, if no test has. An SA's first use is a time, and 0, the time of a host no
+    /// test set the clock of, is "never used": a booted kernel never sees it. It takes the
+    /// clock's lock, so a test that takes that one, or the wheel's, calls this before them.
+    pub(crate) fn clock() {
         crate::testutil::install();
-        // An SA's first use is a time, and 0, the time of a host no test set the clock of, is
-        // "never used": a booted kernel never sees it.
         if crate::time::tc::gettime() == 0 {
             let _tc = crate::time::tc::tests::LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::time::tc::tc_setrealtimeclock(&Timespec::new(1_700_000_000, 0));
         }
+    }
+
+    /// The host doubles, the pool and empty tables, under the tests' turn.
+    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
+        clock();
+        let turn = TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Made once for the process: a later call's EBUSY leaves the pool as it is.
         let _ = TDB_POOL.init_recorded(IPL_SOFTNET, 0, "tdb");
         let _ = IPSEC_POLICY_POOL.init_recorded(IPL_SOFTNET, 0, "ipsec policy");
@@ -3956,6 +4034,44 @@ mod tests {
             tdb_delete(net, &t);
             assert_eq!(PoolArc::count(&t), 1);
         });
+    }
+
+    #[test]
+    fn ddb_finds_an_sa_on_the_tables_and_follows_no_address() {
+        let _t = setup();
+        let show = |at: Option<usize>, full: bool| {
+            let mut s = String::new();
+            db_show_tdb(at, full, &mut s).unwrap();
+            s
+        };
+        assert_eq!(show(None, false), "");
+        let sas = net(|net| [0xa1, 0xa2].map(|spi| put(net, spi, A, B, IPPROTO_ESP)));
+        let at = |t: &Tdb| core::ptr::from_ref(t).addr();
+
+        let all = show(None, false);
+        assert_eq!(all.lines().count(), 2);
+        assert!(all.contains(": 000000a1 10.0.0.1->") && all.contains(": 000000a2 10.0.0.1->"));
+        let one = show(Some(at(&sas[1])), false);
+        assert!(
+            one.contains(": 000000a2 ") && one.lines().count() == 1,
+            "{one}"
+        );
+        // All of it, its buckets too, though the tables are held for the walk.
+        let full = show(Some(at(&sas[0])), true);
+        assert!(full.contains("           tdb_spi: 000000a1\n"), "{full}");
+        assert!(full.contains("             hnext: bucket "), "{full}");
+        for wrong in [0, 1, at(&sas[0]) + 8, usize::MAX] {
+            assert_eq!(show(Some(wrong), true), "not found\n");
+        }
+
+        // A lock that somebody has is said, not waited for, and one that was had is let go.
+        net(|_| assert_eq!(show(None, false), "net lock held\n"));
+        let g = TDB_SADB.lock();
+        assert_eq!(show(None, false), "tdb hash table locked\n");
+        drop(g);
+        net(|net| sas.iter().for_each(|t| tdb_delete(net, t)));
+        assert_eq!(show(Some(at(&sas[0])), false), "not found\n");
+        assert_eq!(show(None, false), "");
     }
 
     #[test]

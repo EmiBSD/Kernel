@@ -157,7 +157,7 @@ pub struct PfAnchorCall {
 }
 
 /// `DPFPRINTF(n, ...)`: one line of `log(9)` at level `n` when `pf_status.debug` asks for it.
-pub(super) fn dpfprintf(n: i32, args: fmt::Arguments<'_>) {
+pub(crate) fn dpfprintf(n: i32, args: fmt::Arguments<'_>) {
     if i64::from(PF_STATUS.debug.get()) >= i64::from(n) {
         hal::prf::log(n, format_args!("pf: {args}\n"));
     }

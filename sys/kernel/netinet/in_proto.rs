@@ -130,10 +130,11 @@
 //!   `sys/kern/uipc_domain.rs`), until those rows move (N8). The kernel's rows of IP in IP
 //!   and IPsec are written (N8.6c2b: [`EncapProtocol`]) and take their place at N8.7.
 //!   `IPSEC` is configured (AH, ESP and IPComp after IGMP, `bsd`'s), `NPFSYNC` (pfsync's
-//!   entry, `bsd`'s) and `NPF` (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves
-//!   `IPPROTO_IPV4` and, with `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and
-//!   `NETHERIP` are not configured, their entries absent as LZ's. `SMALL_KERNEL` is not set:
-//!   the sysctl handlers are in the table.
+//!   entry, `bsd`'s; the kernel's own, [`PfsyncProtocol`], takes its place at N8.7) and `NPF`
+//!   (divert's, the kernel's); `NGIF` is 0 (`ipip_input` serves `IPPROTO_IPV4` and, with
+//!   `INET6`, `IPPROTO_IPV6`); `MPLS`, `NGRE`, `NCARP` and `NETHERIP` are not configured,
+//!   their entries absent as LZ's. `SMALL_KERNEL` is not set: the sysctl handlers are in the
+//!   table.
 //! - `INET6` is configured: `ip_deliver`'s IPv6 steps reach `inet6sw[ip6_protox[nxt]]`
 //!   through `kernel::netinet6::in6_proto`'s table (N6.5d; through the `Inet` bridge's
 //!   `ip6_protox` leg and a `pffinddomain` of the IPv6 domain from N6.4c2 to N6.5c).
@@ -170,13 +171,15 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::socket::{AF_INET, PF_INET, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
 use sysdefs::netinet::in_::{
     IPPROTO_AH, IPPROTO_DIVERT, IPPROTO_DONE, IPPROTO_ESP, IPPROTO_ICMP, IPPROTO_IGMP,
-    IPPROTO_IPCOMP, IPPROTO_IPV4, IPPROTO_IPV6, IPPROTO_MAX, IPPROTO_RAW, IPPROTO_TCP, IPPROTO_UDP,
-    SockaddrIn,
+    IPPROTO_IPCOMP, IPPROTO_IPV4, IPPROTO_IPV6, IPPROTO_MAX, IPPROTO_PFSYNC, IPPROTO_RAW,
+    IPPROTO_TCP, IPPROTO_UDP, SockaddrIn,
 };
 
 use crate::assert::kpanic;
 use crate::base::sysctl::SysctlReq;
 use crate::net::domain::{Domain, net};
+use crate::net::if_pfsync::pfsync_sysctl;
+use crate::net::if_pfsync_input::pfsync_input4;
 use crate::net::if_var::Netstack;
 use crate::net::mbuf::{Mbuf, MbufBox};
 use crate::net::proto::{
@@ -647,6 +650,64 @@ impl<G: ProcGlue> Protocol<G> for DivertProtocol<G> {
     }
 }
 
+/// `inetsw[]`'s pfsync(4) entry (`NPFSYNC`): `pfsync_input4`, `rip_ctloutput`, `rip_usrreqs`,
+/// `pfsync_sysctl`. On no table until N8.7 (the module's deviations).
+pub struct PfsyncProtocol<G: ProcGlue>(PhantomData<fn() -> G>);
+
+impl<G: ProcGlue> PfsyncProtocol<G> {
+    /// The entry.
+    pub const NEW: Self = Self(PhantomData);
+}
+
+impl<G: ProcGlue> Protocol<G> for PfsyncProtocol<G> {
+    fn domain(&self) -> &'static dyn Domain<G> {
+        inetdomain::<G>()
+    }
+    fn ty(&self) -> i16 {
+        SOCK_RAW as i16
+    }
+    fn protocol(&self) -> i16 {
+        IPPROTO_PFSYNC as i16
+    }
+    fn flags(&self) -> i16 {
+        PR_ATOMIC | PR_ADDR | PR_MPSYSCTL
+    }
+    fn usrreqs(&self) -> Option<&'static dyn Usrreqs<G>> {
+        Some(&RipUsrreqs::<G>::NEW)
+    }
+    fn input(
+        &self,
+        mp: &mut Option<MbufBox>,
+        _offp: &mut i32,
+        _proto: i32,
+        _af: i32,
+        _ns: Option<&mut Netstack>,
+        net: &NetHeld<'_>,
+    ) -> i32 {
+        pfsync_input4(mp, net)
+    }
+    fn has_ctloutput(&self) -> bool {
+        true
+    }
+    fn ctloutput(
+        &self,
+        op: i32,
+        so: &Socket<G>,
+        w: &mut SoLocked<'_>,
+        level: i32,
+        optname: i32,
+        m: Option<&mut Mbuf>,
+    ) -> Result<(), Errno> {
+        rip_ctloutput(op, so, w, level, optname, m)
+    }
+    fn has_sysctl(&self) -> bool {
+        true
+    }
+    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+        pfsync_sysctl(name, req)
+    }
+}
+
 /// `inetsw[]`'s ICMP entry: `icmp_input`, `icmp_init`, `icmp_sysctl`, the raw sockets'
 /// requests and options.
 pub struct IcmpProtocol<G: ProcGlue>(PhantomData<fn() -> G>);
@@ -983,6 +1044,14 @@ mod tests {
             )
         );
         assert!(icmp.has_sysctl() && igmp.has_sysctl());
+        let pfsync = &PfsyncProtocol::<G>::NEW;
+        assert_eq!(
+            (pfsync.ty(), pfsync.protocol(), pfsync.flags()),
+            (SOCK_RAW as i16, 240, PR_ATOMIC | PR_ADDR | PR_MPSYSCTL)
+        );
+        assert!(pfsync.has_sysctl() && pfsync.has_ctloutput());
+        assert!(pfsync.usrreqs().is_some() && !pfsync.legacy());
+        assert_eq!(pfsync.domain().family(), i32::from(AF_INET));
 
         let dom = &InetDomain::<G>::NEW;
         assert_eq!((dom.family(), dom.name()), (i32::from(AF_INET), "inet"));

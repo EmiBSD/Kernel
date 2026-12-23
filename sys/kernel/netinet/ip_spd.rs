@@ -1095,6 +1095,7 @@ mod tests {
     /// timeouts, so they take its lock, first as everybody does; then the mbufs' memory, then
     /// IPsec's turn.
     fn setup() -> [MutexGuard<'static, ()>; 3] {
+        testipsec::clock();
         let wheel = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
