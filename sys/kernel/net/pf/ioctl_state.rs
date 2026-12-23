@@ -797,3 +797,1471 @@ pub(super) fn iface_clear_flags(io: &PfiocIface) -> Result<(), Errno> {
     pfi_clear_flags(&mut pf_lock(), name, io.pfiio_flags)
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    // Everything here goes through the device's dispatch, with the argument's bytes, as
+    // `sys_ioctl` gives them. `bsd`'s `both_copies_*` compare the answers with the running copy's.
+
+    use core::slice::{from_mut, from_ref};
+    use std::string::String;
+    use std::sync::{MutexGuard, PoisonError};
+    use std::vec::Vec;
+
+    use hal::arch::host::copy::{USER_BASE, USER_LEN, user_bytes};
+    use hal::ds::owned::OwnedList;
+    use hal::mem::pool::PR_NOWAIT;
+    use hal::sync::klock::{kernel_lock, kernel_unlock};
+    use hal::user::{bytes_of, bytes_of_mut};
+    use sysdefs::base::pod::AbiPod;
+    use sysdefs::netinet::in_::IPPROTO_ICMP;
+
+    use super::*;
+    use crate::net::hfsc::hfsc_initialize;
+    use crate::net::if_::test_ifnet;
+    use crate::net::if_var::Ifnet;
+    use crate::net::pf::ioctl_limit::{pf_sourcelim_rollback, pf_statelim_rollback};
+    use crate::net::pf::ioctl_queue::{pf_commit_queues, pf_free_queues};
+    use crate::net::pf::ioctl_rule::PF_IOCTL;
+    use crate::net::pf::pd::testpd::Rng;
+    use crate::net::pf::pf_ioctl::{PfCaller, pfioctl_locked};
+    use crate::net::pf::pf_osfp::{pf_osfp_initialize, pf_osfp_test_reset};
+    use crate::net::pf::pf_table::PFR_KENTRY_PL;
+    use crate::net::pf::pf_table_ioctl::testtable::{self, addr4, main_tables, pf4, pf6, table};
+    use crate::net::pf::pf_table_ioctl::{pfr_ina_begin, pfr_ina_rollback};
+    use crate::net::pf::pfvar::{
+        PF_QUEUES_INACTIVE, PF_RULE_PL, PF_SN_ITEM_PL, PF_SRC_TREE_PL, PFI_KIF_PL, PFR_KTABLE_PL,
+        PfRuleRef, PfSnItem, PfiKifRef,
+    };
+    use crate::net::pf::pfvar_priv::{
+        PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, testpf,
+    };
+    use crate::net::pf::purge::teststate;
+    use crate::net::pf::rule::pf_default_rule_init;
+    use crate::net::pf::src_node::pf_insert_src_node;
+    use crate::net::pf::state::pf_test_reset;
+    use crate::net::pf::tag::pf_tag_test_setup;
+    use crate::time::timeout;
+
+    /// The user addresses of these tests, under the memory lock.
+    const USER: usize = USER_BASE + 0x2_8000;
+    const USER_END: usize = USER_BASE + USER_LEN;
+
+    const TCP: u8 = IPPROTO_TCP as u8;
+    const UDP: u8 = IPPROTO_UDP as u8;
+    /// The client, the address it asked for, and where that was translated to.
+    const C: [u8; 4] = [10, 0, 0, 1];
+    const P: [u8; 4] = [192, 0, 2, 80];
+    const L: [u8; 4] = [127, 0, 0, 1];
+
+    /// The table commands with the size of an element of each.
+    const TABLES: [(u64, usize); 16] = [
+        (DIOCRCLRTABLES, 0),
+        (DIOCRADDTABLES, size_of::<PfrTable>()),
+        (DIOCRDELTABLES, size_of::<PfrTable>()),
+        (DIOCRGETTABLES, size_of::<PfrTable>()),
+        (DIOCRGETTSTATS, size_of::<PfrTstats>()),
+        (DIOCRCLRTSTATS, size_of::<PfrTable>()),
+        (DIOCRSETTFLAGS, size_of::<PfrTable>()),
+        (DIOCRCLRADDRS, 0),
+        (DIOCRADDADDRS, size_of::<PfrAddr>()),
+        (DIOCRDELADDRS, size_of::<PfrAddr>()),
+        (DIOCRSETADDRS, size_of::<PfrAddr>()),
+        (DIOCRGETADDRS, size_of::<PfrAddr>()),
+        (DIOCRGETASTATS, size_of::<PfrAstats>()),
+        (DIOCRCLRASTATS, size_of::<PfrAddr>()),
+        (DIOCRTSTADDRS, size_of::<PfrAddr>()),
+        (DIOCRINADEFINE, size_of::<PfrAddr>()),
+    ];
+
+    /// The turns of what an ioctl of these reaches (the timeouts for HFSC's, the queue ids', pf's
+    /// and the network's with the user memory), two interfaces, no state, node, table or queue,
+    /// and the kernel lock, which an ioctl has. What a test takes from the pools it gives back.
+    struct Fix {
+        out: [u64; 7],
+        ifs: [(&'static Ifnet, testpf::TreeKif); 2],
+        _g: [MutexGuard<'static, ()>; 4],
+    }
+
+    fn nout() -> [u64; 7] {
+        [
+            PF_STATE_PL.nout(),
+            PF_STATE_KEY_PL.nout(),
+            PF_SRC_TREE_PL.nout(),
+            PF_RULE_PL.nout(),
+            PFI_KIF_PL.nout(),
+            PFR_KTABLE_PL.nout(),
+            PFR_KENTRY_PL.iter().map(|p| p.nout()).sum(),
+        ]
+        .map(|n| u64::try_from(n).unwrap())
+    }
+
+    fn setup() -> Fix {
+        let t = timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        timeout::startup(100, 10_000, 10_000_000);
+        let tags = pf_tag_test_setup();
+        let turn = testtable::setup();
+        pf_test_reset();
+        teststate::none();
+        let g = crate::net::if_::tests::setup();
+        timeout::timeout_test_reset();
+        let _ = hfsc_initialize();
+        pf_osfp_initialize().unwrap();
+        pf_osfp_test_reset();
+        pf_default_rule_init(&mut pf_lock()).unwrap();
+        {
+            // A ticket that no zeroed argument has.
+            let w = pf_lock();
+            let rules = main_ruleset().ruleset.rules.get(&*w);
+            rules.active.version.set(100);
+            rules.inactive.version.set(100);
+        }
+        let ifs = ["tst0", "tst1"].map(|n| {
+            let (ifp, _) = test_ifnet(n.as_bytes());
+            let kif = testpf::TreeKif::new(n);
+            *kif.pfik_ifp.get_mut(&mut *pf_lock()) = Some(ifp);
+            (ifp, kif)
+        });
+        kernel_lock();
+        Fix {
+            out: nout(),
+            ifs,
+            _g: [t, tags, turn, g],
+        }
+    }
+
+    impl Drop for Fix {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                teststate::none();
+                assert_eq!(main_tables(), 0);
+                assert_eq!(nout(), self.out);
+                let mut w = pf_lock();
+                assert!(PF_QUEUES_ACTIVE.is_empty(&*w) && PF_QUEUES_INACTIVE.is_empty(&*w));
+                assert!(TREE_SRC_TRACKING.is_empty(&*w));
+                for (_, kif) in &self.ifs {
+                    *kif.pfik_ifp.get_mut(&mut *w) = None;
+                }
+            }
+            kernel_unlock();
+        }
+    }
+
+    impl Fix {
+        fn kif(&self, i: usize) -> &PfiKifRef {
+            &self.ifs[i].1
+        }
+    }
+
+    /// The ioctl `cmd` of `io`.
+    fn run<T: AbiPod>(cmd: u64, io: &mut T) -> Result<(), Errno> {
+        let who = PfCaller { uid: 0, pid: 1 };
+        let data = bytes_of_mut(from_mut(io));
+        pfioctl_locked(&mut PF_IOCTL.write(), 7, cmd, data, &who)
+    }
+
+    /// The `i`th `T` of the user memory.
+    fn at<T: AbiPod>(i: usize) -> T {
+        let p = UserPtr::<T>::new(USER).checked_add(i).unwrap();
+        p.copyin().unwrap()
+    }
+
+    fn put<T: AbiPod>(objs: &[T]) {
+        UserPtr::<T>::new(USER).copyout_slice(objs).unwrap();
+    }
+
+    fn name<const N: usize>(s: &str) -> [u8; N] {
+        let mut n = [0; N];
+        n[..s.len()].copy_from_slice(s.as_bytes());
+        n
+    }
+
+    /// A key of `proto` between the two ends of `ends`, with the hash 0 that a lookup without one
+    /// finds (`docs/OPENBSD_BUGS.md` 900).
+    fn key(proto: u8, rdomain: u16, ends: [(PfAddr, u16); 2], af: SaFamily) -> PfStateKeyRef {
+        let (addr, port) = (ends.map(|e| e.0), ends.map(|e| e.1.to_be()));
+        PF_STATE_KEY_PL
+            .get_homed(PR_NOWAIT, || {
+                PfStateKey::new(addr, port, rdomain, 0, af, proto)
+            })
+            .unwrap()
+    }
+
+    fn tcp(a: [u8; 4], pa: u16, b: [u8; 4], pb: u16) -> PfStateKeyRef {
+        key(TCP, 0, [(pf4(a), pa), (pf4(b), pb)], AF_INET)
+    }
+
+    /// A state in the table: its number.
+    fn add(
+        kif: &PfiKifRef,
+        rule: &PfRuleRef,
+        dir: u8,
+        [wire, stack]: [PfStateKeyRef; 2],
+        nodes: &[&PfSrcNodeRef],
+    ) -> u64 {
+        let mut src_nodes = OwnedList::new();
+        for sn in nodes {
+            let w = pf_lock();
+            let states = &sn.run.get(&*w).states;
+            states.set(states.get() + 1);
+            let item = PF_SN_ITEM_PL.get(PR_NOWAIT, || PfSnItem::new((*sn).clone()));
+            src_nodes.push(item.unwrap());
+        }
+        let conf = PfStateConf {
+            direction: dir,
+            ..PfStateConf::default()
+        };
+        let h = PfStateHandles {
+            rule: rule.clone(),
+            anchor: None,
+            natrule: None,
+            kif: kif.clone(),
+            match_rules: OwnedList::new(),
+            src_nodes,
+        };
+        let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
+        let st = st.unwrap();
+        teststate::due(&st, 100);
+        teststate::insert(&st, wire, stack).unwrap();
+        st.id.get()
+    }
+
+    /// The same with one key and no node.
+    fn plain(kif: &PfiKifRef, rule: &PfRuleRef, dir: u8, k: PfStateKeyRef) -> u64 {
+        add(kif, rule, dir, [k.clone(), k], &[])
+    }
+
+    /// The states there are, by their numbers, in the order they came.
+    fn ids() -> Vec<u64> {
+        let states = teststate::listed();
+        let linked = states.iter().filter(|st| is_linked(st));
+        linked.map(|st| st.id.get()).collect()
+    }
+
+    /// One address, and one port when that is not 0.
+    fn host(addr: PfAddr, port: u16) -> PfRuleAddrWire {
+        let mut a = zeroed::<PfRuleAddrWire>();
+        let mut mask = PfAddr::zeroed();
+        mask.addr8.fill(0xff);
+        a.addr.v.set_addr(&addr);
+        a.addr.v.set_mask(&mask);
+        if port != 0 {
+            (a.port_op, a.port) = (PF_OP_EQ, [port.to_be(), 0]);
+        }
+        a
+    }
+
+    fn kill() -> PfiocStateKill {
+        zeroed()
+    }
+
+    /// Each command of this file, of nothing: it gets to its arm, which says what the C says.
+    #[test]
+    fn each_command_reaches_its_arm() {
+        let _f = setup();
+        let mut data = zeroed::<PfiocTable>();
+        let mut try_ = |cmd: u64| {
+            data = zeroed();
+            run(cmd, &mut data)
+        };
+        for (cmd, want) in [
+            (DIOCCLRSTATES, Ok(())),
+            (DIOCKILLSTATES, Ok(())),
+            (DIOCGETSTATE, Err(Errno::ENOENT)),
+            (DIOCGETSTATES, Ok(())),
+            (DIOCNATLOOK, Err(Errno::EAFNOSUPPORT)),
+            (DIOCGETSRCNODES, Ok(())),
+            (DIOCCLRSRCNODES, Ok(())),
+            (DIOCKILLSRCNODES, Ok(())),
+            (DIOCADDSTATELIM, Err(Errno::EINVAL)),
+            (DIOCGETSTATELIM, Err(Errno::ENOENT)),
+            (DIOCGETNSTATELIM, Err(Errno::ENOENT)),
+            (DIOCADDSOURCELIM, Err(Errno::EINVAL)),
+            (DIOCGETSOURCELIM, Err(Errno::ENOENT)),
+            (DIOCGETNSOURCELIM, Err(Errno::ENOENT)),
+            (DIOCGETSOURCE, Err(Errno::EINVAL)),
+            (DIOCGETNSOURCE, Err(Errno::EINVAL)),
+            (DIOCCLRSOURCE, Err(Errno::ESRCH)),
+            (DIOCADDQUEUE, Err(Errno::EBUSY)),
+            (DIOCGETQUEUES, Ok(())),
+            (DIOCGETQUEUE, Err(Errno::EBUSY)),
+            (DIOCGETQSTATS, Err(Errno::EBUSY)),
+            (DIOCOSFPFLUSH, Ok(())),
+            (DIOCOSFPGET, Err(Errno::EBUSY)),
+            (DIOCIGETIFACES, Err(Errno::ENODEV)),
+            (DIOCSETIFFLAG, Ok(())),
+            (DIOCCLRIFFLAG, Ok(())),
+        ] {
+            assert_eq!(try_(cmd), want, "{cmd:#x}");
+        }
+        // `case DIOCADDSTATE` is `#if NPFSYNC > 0`; an image of nobody is refused.
+        let want = if cfg!(feature = "pfsync") {
+            Errno::EINVAL
+        } else {
+            Errno::ENODEV
+        };
+        assert_eq!(try_(DIOCADDSTATE), Err(want));
+        // A short argument is no argument.
+        assert_eq!(run(DIOCNATLOOK, &mut 0u32), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn the_states_are_listed_as_far_as_there_is_room() {
+        const ONE: usize = size_of::<PfsyncState>();
+        let f = setup();
+        let r = testpf::rule();
+        let ids: Vec<u64> = (1..=3)
+            .map(|n| plain(f.kif(0), &r, PF_IN, tcp(C, n, P, 80)))
+            .collect();
+        // One the purge has yet to release is counted no more, nor listed.
+        let gone = plain(f.kif(0), &r, PF_IN, tcp(C, 9, P, 80));
+        let states = teststate::listed();
+        teststate::remove(states.iter().find(|st| st.id.get() == gone).unwrap());
+        drop(states);
+
+        let run_ = |ps_len, ps_buf| {
+            let mut ps = PfiocStates { ps_len, ps_buf };
+            run(DIOCGETSTATES, &mut ps).map(|()| ps.ps_len)
+        };
+        assert_eq!(run_(0, 0), Ok(3 * ONE));
+        for (room, n) in [
+            (1, 0),
+            (ONE - 1, 0),
+            (ONE, 1),
+            (3 * ONE - 1, 2),
+            (3 * ONE, 3),
+        ] {
+            put(&[0x5au8; 4 * ONE]);
+            assert_eq!(run_(room, USER), Ok(n * ONE), "{room}");
+            for (i, &id) in ids[..n].iter().enumerate() {
+                assert_eq!({ at::<PfsyncState>(i).id }, id);
+            }
+            // Nothing past them.
+            let past = user_bytes(USER + n * ONE, ONE).unwrap();
+            assert_eq!(past, [0x5a; ONE]);
+        }
+        assert_eq!(run_(9 * ONE, USER), Ok(3 * ONE));
+        assert_eq!(run_(usize::MAX, USER), Ok(3 * ONE));
+        for at in [0, USER_END - ONE + 1, USER_END - 2 * ONE, usize::MAX - ONE] {
+            assert_eq!(run_(3 * ONE, at), Err(Errno::EFAULT), "{at:#x}");
+        }
+
+        // One by its number and its maker's.
+        let mut ps = zeroed::<PfiocState>();
+        ps.state.id = ids[1];
+        ps.state.creatorid = PF_STATUS.hostid.get();
+        let mut other = ps;
+        other.state.creatorid ^= 1;
+        assert_eq!(run(DIOCGETSTATE, &mut other), Err(Errno::ENOENT));
+        assert_eq!(run(DIOCGETSTATE, &mut ps), Ok(()));
+        assert_eq!(run_(3 * ONE, USER), Ok(3 * ONE));
+        assert_eq!(
+            bytes_of(from_ref(&ps.state)),
+            user_bytes(USER + ONE, ONE).unwrap()
+        );
+        let keys = ps.state.key;
+        assert_eq!(
+            (keys[0].port, keys[0].addr),
+            ([2u16, 80].map(u16::to_be), [pf4(C), pf4(P)])
+        );
+        teststate::end_all();
+    }
+
+    #[test]
+    fn the_states_go_all_or_those_of_an_interface() {
+        let f = setup();
+        let r = testpf::rule();
+        let there = || {
+            [0, 1, 0].map(|i| {
+                let n = ids().len() as u16;
+                plain(f.kif(i), &r, PF_IN, tcp(C, n + 1, P, 80))
+            })
+        };
+        let mut psk = kill();
+        psk.psk_ifname.fill(b'x');
+        psk.psk_label.fill(b'x');
+        for cmd in [DIOCCLRSTATES, DIOCKILLSTATES] {
+            assert_eq!(run(cmd, &mut psk), Err(Errno::ENAMETOOLONG));
+        }
+        psk.psk_ifname = name("");
+        for cmd in [DIOCCLRSTATES, DIOCKILLSTATES] {
+            assert_eq!(run(cmd, &mut psk), Err(Errno::ENAMETOOLONG));
+        }
+        let clear = |ifname| {
+            let mut psk = kill();
+            (psk.psk_ifname, psk.psk_killed) = (name(ifname), 77);
+            run(DIOCCLRSTATES, &mut psk).map(|()| psk.psk_killed)
+        };
+        let [a, b, c] = there();
+        assert_eq!(clear("tst"), Ok(0));
+        assert_eq!(ids(), [a, b, c]);
+        assert_eq!(clear("tst0"), Ok(2));
+        assert_eq!(ids(), [b]);
+        assert_eq!(clear("tst0"), Ok(0));
+        assert_eq!(clear(""), Ok(1));
+        assert_eq!(ids(), []);
+        teststate::end_all();
+    }
+
+    #[test]
+    fn a_state_is_killed_by_its_number() {
+        let f = setup();
+        let r = testpf::rule();
+        let (a, b) = (
+            plain(f.kif(0), &r, PF_IN, tcp(C, 1, P, 80)),
+            plain(f.kif(0), &r, PF_IN, tcp(C, 2, P, 80)),
+        );
+        let by_id = |id, creatorid| {
+            let mut psk = kill();
+            (psk.psk_pfcmp.id, psk.psk_pfcmp.creatorid) = (id, creatorid);
+            // What there is of a connection is not looked at.
+            (psk.psk_af, psk.psk_proto, psk.psk_killed) = (99, 6, 77);
+            assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
+            psk.psk_killed
+        };
+        let me = PF_STATUS.hostid.get();
+        // `docs/OPENBSD_BUGS.md` 904: the count stays the caller's when there is none.
+        assert_eq!(by_id(a, me ^ 1), 77);
+        assert_eq!(by_id(a ^ b ^ 0xff, 0), 77);
+        assert_eq!(ids(), [a, b]);
+        assert_eq!(by_id(a, 0), 1);
+        assert_eq!(by_id(a, me), 77);
+        assert_eq!(by_id(b, me), 1);
+        teststate::end_all();
+    }
+
+    /// `pfctl -k key`, but that the table has them by a hash the kernel does not make
+    /// (`docs/OPENBSD_BUGS.md` 900).
+    #[test]
+    fn the_states_of_a_connection_are_killed() {
+        let f = setup();
+        let r = testpf::rule();
+        let of = |src: ([u8; 4], u16), dst: ([u8; 4], u16)| {
+            let mut psk = kill();
+            (psk.psk_af, psk.psk_proto) = (AF_INET, i32::from(TCP));
+            psk.psk_src = host(pf4(src.0), src.1);
+            psk.psk_dst = host(pf4(dst.0), dst.1);
+            psk
+        };
+        let kill_ = |psk: &PfiocStateKill| {
+            let mut psk = *psk;
+            psk.psk_killed = 77;
+            run(DIOCKILLSTATES, &mut psk).map(|()| psk.psk_killed)
+        };
+        let conn = of((C, 1), (P, 80));
+
+        // One that comes in, one that goes out, on either interface; and another connection.
+        let all = |k: &dyn Fn() -> PfStateKeyRef| {
+            let k = k();
+            [0, 1].map(|i| plain(f.kif(i), &r, PF_IN, k.clone()))
+        };
+        let other = plain(f.kif(0), &r, PF_IN, tcp(C, 2, P, 80));
+        all(&|| tcp(C, 1, P, 80));
+        let out = plain(f.kif(0), &r, PF_OUT, tcp(P, 80, C, 1));
+        assert_eq!(kill_(&of((C, 3), (P, 80))), Ok(77));
+        assert_eq!(kill_(&of((P, 80), (C, 1))), Ok(77));
+        assert_eq!(kill_(&conn), Ok(3));
+        assert!(!ids().contains(&out));
+        assert_eq!(ids(), [other]);
+
+        // On an interface; the label is not looked at (904), nor a routing domain left out.
+        let [a, b] = all(&|| tcp(C, 1, P, 80));
+        let mut psk = conn;
+        (psk.psk_ifname, psk.psk_label) = (name("tst1"), name("no rule's"));
+        assert_eq!(kill_(&psk), Ok(1));
+        assert_eq!(ids(), [other, a]);
+        assert_eq!(kill_(&psk), Ok(77));
+        psk = conn;
+        psk.psk_rdomain = 1;
+        assert_eq!(kill_(&psk), Ok(77));
+        let _ = b;
+        // One bound to no interface is on none that is named.
+        let any = plain(PFI_ALL.get().unwrap(), &r, PF_IN, tcp(C, 1, P, 80));
+        for (ifname, n) in [("all", 77), ("tst0", 1), ("tst0", 77)] {
+            psk = conn;
+            psk.psk_ifname = name(ifname);
+            assert_eq!(kill_(&psk), Ok(n), "{ifname}");
+        }
+        assert_eq!(ids(), [other, any]);
+        assert_eq!(kill_(&conn), Ok(1));
+
+        // The protocol's low byte.
+        let icmp = |ends| key(IPPROTO_ICMP as u8, 0, ends, AF_INET);
+        plain(f.kif(0), &r, PF_IN, icmp([(pf4(C), 1), (pf4(P), 80)]));
+        psk = conn;
+        psk.psk_proto = 0x100 + IPPROTO_ICMP;
+        assert_eq!(kill_(&psk), Ok(1));
+
+        // Every port operator but `=` is a walk, which finds by any hash.
+        plain(f.kif(0), &r, PF_IN, testpf::key(1, 1, 2, 2, 0x1234));
+        psk = conn;
+        (psk.psk_src, psk.psk_dst) = (host(PfAddr::zeroed(), 1), host(PfAddr::zeroed(), 2));
+        for a in [&mut psk.psk_src, &mut psk.psk_dst] {
+            a.addr.v.set_mask(&PfAddr::zeroed());
+            a.port[0] = u16::from_be(a.port[0]);
+        }
+        assert_eq!(kill_(&psk), Ok(77));
+        psk.psk_dst.port_op = PF_OP_GE;
+        psk.psk_dst.port[0] = 2;
+        assert_eq!(kill_(&psk), Ok(1));
+        assert_eq!(ids(), [other]);
+        teststate::end_all();
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 902: the C's `PF_ACPY` of such a family is a panic.
+    #[test]
+    fn a_connection_of_no_family_is_refused() {
+        let f = setup();
+        let r = testpf::rule();
+        let id = plain(f.kif(0), &r, PF_IN, tcp(C, 1, P, 80));
+        let mut psk = kill();
+        (psk.psk_proto, psk.psk_killed) = (6, 77);
+        (psk.psk_src, psk.psk_dst) = (host(pf4(C), 1), host(pf4(P), 80));
+        for af in (1..=u8::MAX).filter(|af| ![AF_INET, AF_INET6].contains(af)) {
+            psk.psk_af = af;
+            assert_eq!(run(DIOCKILLSTATES, &mut psk), Err(Errno::EAFNOSUPPORT));
+        }
+        assert_eq!((psk.psk_killed, ids()), (77, std::vec![id]));
+        // No family at all is a walk.
+        psk.psk_af = 0;
+        assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
+        assert_eq!(psk.psk_killed, 1);
+        teststate::end_all();
+    }
+
+    /// `pfctl -k host [-k host]`, `-k label` and `-i`: each part leaves out what it does not say.
+    #[test]
+    fn the_states_that_match_are_killed() {
+        let f = setup();
+        let mut wire = PfRuleWire::zeroed();
+        wire.label = name("web");
+        let (web, plain_rule) = (testpf::rule_of(wire, |_| {}), testpf::rule());
+        let v6 = |n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]);
+        let there = || {
+            [
+                plain(f.kif(0), &web, PF_IN, tcp(C, 1, P, 80)),
+                // One that goes out has its ends the other way round.
+                plain(f.kif(1), &plain_rule, PF_OUT, tcp(P, 443, C, 2)),
+                plain(
+                    f.kif(0),
+                    &plain_rule,
+                    PF_IN,
+                    key(UDP, 0, [(pf4(L), 5), (pf4(P), 53)], AF_INET),
+                ),
+                plain(
+                    f.kif(0),
+                    &web,
+                    PF_IN,
+                    key(TCP, 0, [(v6(1), 1), (v6(2), 80)], AF_INET6),
+                ),
+                plain(
+                    f.kif(0),
+                    &web,
+                    PF_IN,
+                    key(TCP, 3, [(pf4(C), 1), (pf4(P), 80)], AF_INET),
+                ),
+            ]
+        };
+        let net = |a: [u8; 4], mask: [u8; 4], neg| {
+            let mut w = host(pf4(a), 0);
+            w.addr.v.set_mask(&pf4(mask));
+            w.neg = neg;
+            w
+        };
+        let port = |op, a: u16, b: u16| {
+            let mut w = zeroed::<PfRuleAddrWire>();
+            (w.port_op, w.port) = (op, [a.to_be(), b.to_be()]);
+            w
+        };
+        type Set<'a> = &'a dyn Fn(&mut PfiocStateKill);
+        let cases: [(Set<'_>, &[usize]); 22] = [
+            (&|_| (), &[0, 1, 2, 3]),
+            (&|k| k.psk_rdomain = 3, &[4]),
+            (&|k| k.psk_rdomain = 4, &[]),
+            (&|k| k.psk_af = AF_INET, &[0, 1, 2]),
+            (&|k| k.psk_af = AF_INET6, &[3]),
+            (&|k| k.psk_af = 77, &[]),
+            (&|k| k.psk_proto = i32::from(UDP), &[2]),
+            (&|k| k.psk_proto = 256 + i32::from(UDP), &[]),
+            (&|k| k.psk_src = host(pf4(C), 0), &[0, 1]),
+            (&|k| k.psk_dst = host(pf4(C), 0), &[]),
+            (&|k| k.psk_dst = host(pf4(P), 0), &[0, 1, 2]),
+            (&|k| k.psk_src = host(v6(1), 0), &[3]),
+            (
+                &|k| k.psk_src = net([10, 9, 9, 9], [255, 0, 0, 0], 0),
+                &[0, 1],
+            ),
+            // Not that network: IPv6 is not either.
+            (
+                &|k| k.psk_src = net([10, 0, 0, 0], [255, 0, 0, 0], 1),
+                &[2, 3],
+            ),
+            (&|k| k.psk_dst = port(PF_OP_EQ, 443, 0), &[1]),
+            (&|k| k.psk_dst = port(PF_OP_RRG, 53, 80), &[0, 2, 3]),
+            (&|k| k.psk_src = port(PF_OP_NE, 1, 0), &[1, 2]),
+            (&|k| k.psk_label = name("web"), &[0, 3]),
+            (&|k| k.psk_label = name("we"), &[]),
+            (&|k| k.psk_ifname = name("tst1"), &[1]),
+            (&|k| k.psk_ifname = name("all"), &[]),
+            (&|k| (k.psk_label, k.psk_af) = (name("web"), AF_INET), &[0]),
+        ];
+        for (n, (set, want)) in cases.into_iter().enumerate() {
+            let all = there();
+            let mut psk = kill();
+            psk.psk_killed = 77;
+            set(&mut psk);
+            assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()), "{n}");
+            assert_eq!(psk.psk_killed as usize, want.len(), "{n}");
+            let left = ids();
+            let gone: Vec<usize> = (0..5).filter(|&i| !left.contains(&all[i])).collect();
+            assert_eq!(gone, want, "{n}");
+            teststate::end_all();
+        }
+    }
+
+    fn look(af: SaFamily, proto: u8, s: (PfAddr, u16), d: (PfAddr, u16), dir: u8) -> PfiocNatlook {
+        let mut pnl = zeroed::<PfiocNatlook>();
+        (pnl.af, pnl.proto, pnl.direction) = (af, proto, dir);
+        (pnl.saddr, pnl.sport) = (s.0, s.1.to_be());
+        (pnl.daddr, pnl.dport) = (d.0, d.1.to_be());
+        pnl
+    }
+
+    #[test]
+    fn a_proxy_learns_who_its_client_was_after() {
+        let f = setup();
+        let r = testpf::rule();
+        let keys = || [tcp(C, 1000, P, 80), tcp(C, 1000, L, 8080)];
+        add(f.kif(0), &r, PF_IN, keys(), &[]);
+        let ask = look(AF_INET, TCP, (pf4(C), 1000), (pf4(L), 8080), PF_OUT);
+        let mut pnl = ask;
+        pnl.rrdomain = 9;
+        assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()));
+        assert_eq!((pnl.rsaddr, pnl.rdaddr), (pf4(C), pf4(P)));
+        assert_eq!([pnl.rsport, pnl.rdport], [1000u16, 80].map(u16::to_be));
+        assert_eq!(pnl.rrdomain, 0);
+        // What was asked stays.
+        assert_eq!((pnl.saddr, pnl.daddr), (ask.saddr, ask.daddr));
+
+        // From the wire's side, whose key has the ends the other way round.
+        let mut pnl = look(AF_INET, TCP, (pf4(P), 80), (pf4(C), 1000), PF_IN);
+        assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()));
+        assert_eq!((pnl.rsaddr, pnl.rdaddr), (pf4(L), pf4(C)));
+        assert_eq!([pnl.rsport, pnl.rdport], [8080u16, 1000].map(u16::to_be));
+
+        type Set<'a> = &'a dyn Fn(&mut PfiocNatlook);
+        let v6 = pf6([0xfd00, 0, 0, 0, 0, 0, 0, 1]);
+        let cases: [(Set<'_>, Errno); 13] = [
+            (&|p| (p.af, p.proto) = (0, 0), Errno::EAFNOSUPPORT),
+            (&|p| p.af = 25, Errno::EAFNOSUPPORT),
+            (&|p| p.proto = 0, Errno::EINVAL),
+            (&|p| p.saddr = PfAddr::zeroed(), Errno::EINVAL),
+            (&|p| p.daddr = PfAddr::zeroed(), Errno::EINVAL),
+            (&|p| p.sport = 0, Errno::EINVAL),
+            (&|p| p.dport = 0, Errno::EINVAL),
+            (&|p| p.rdomain = RT_TABLEID_MAX as u16 + 1, Errno::EINVAL),
+            (&|p| p.rdomain = 1, Errno::ENOENT),
+            (&|p| p.sport ^= 1, Errno::ENOENT),
+            (&|p| p.direction = PF_IN, Errno::ENOENT),
+            // A protocol with no ports needs none.
+            (
+                &|p| (p.proto, p.sport, p.dport) = (IPPROTO_ICMP as u8, 0, 0),
+                Errno::ENOENT,
+            ),
+            (
+                &|p| (p.af, p.saddr, p.daddr) = (AF_INET6, v6, v6),
+                Errno::ENOENT,
+            ),
+        ];
+        for (n, (set, want)) in cases.iter().enumerate() {
+            let mut pnl = ask;
+            set(&mut pnl);
+            let before = pnl;
+            assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(*want), "{n}");
+            assert_eq!(bytes_of(from_ref(&pnl)), bytes_of(from_ref(&before)), "{n}");
+        }
+
+        // Another client, by way of another interface, is the same from this side. The first
+        // answers for two; three are too many (`docs/OPENBSD_BUGS.md` 901).
+        let two = [tcp(C, 1000, P, 81), tcp(C, 1000, L, 8080)];
+        add(f.kif(1), &r, PF_IN, two, &[]);
+        let mut pnl = ask;
+        assert_eq!(run(DIOCNATLOOK, &mut pnl), Ok(()));
+        assert_eq!(pnl.rdport, 80u16.to_be());
+        let three = [tcp(C, 1000, P, 82), tcp(C, 1000, L, 8080)];
+        add(PFI_ALL.get().unwrap(), &r, PF_IN, three, &[]);
+        assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::E2BIG));
+        teststate::end_all();
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 900: a connection of a real packet, whose hash is not 0, is not
+    /// found.
+    #[test]
+    fn a_connection_with_a_hash_is_not_found() {
+        let f = setup();
+        let r = testpf::rule();
+        let (one, two) = (u32::from_ne_bytes(C), u32::from_ne_bytes(P));
+        let k = testpf::key(one, 1000u16.to_be(), two, 80u16.to_be(), 0x4242);
+        let id = plain(f.kif(0), &r, PF_OUT, k);
+        let mut pnl = look(AF_INET, TCP, (pf4(C), 1000), (pf4(P), 80), PF_OUT);
+        assert_eq!(run(DIOCNATLOOK, &mut pnl), Err(Errno::ENOENT));
+        let mut psk = kill();
+        (psk.psk_af, psk.psk_proto, psk.psk_killed) = (AF_INET, 6, 77);
+        (psk.psk_src, psk.psk_dst) = (host(pf4(P), 80), host(pf4(C), 1000));
+        assert_eq!(run(DIOCKILLSTATES, &mut psk), Ok(()));
+        assert_eq!((psk.psk_killed, ids()), (77, std::vec![id]));
+        teststate::end_all();
+    }
+
+    /// `pfctl -S` and `-L`: a state is what its image was.
+    #[test]
+    fn a_state_is_loaded_from_its_image() {
+        let f = setup();
+        let r = testpf::rule();
+        add(
+            f.kif(1),
+            &r,
+            PF_IN,
+            [tcp(C, 1000, P, 80), tcp(C, 1000, L, 8080)],
+            &[],
+        );
+        const ONE: usize = size_of::<PfsyncState>();
+        let get = || {
+            let mut ps = PfiocStates {
+                ps_len: 2 * ONE,
+                ps_buf: USER,
+            };
+            run(DIOCGETSTATES, &mut ps).unwrap();
+            assert_eq!(ps.ps_len, ONE);
+            at::<PfsyncState>(0)
+        };
+        let mut image = PfiocState { state: get() };
+        image.state.creatorid = 7;
+        assert_eq!(state_add(&image), Err(Errno::EEXIST));
+        teststate::end_all();
+
+        assert_eq!(state_add(&image), Ok(()));
+        let mut back = get();
+        // Its rule is the default one, and its time is counted from now.
+        let state = &image.state;
+        assert_eq!({ back.rule }, { state.rule });
+        (back.expire, back.creation) = (state.expire, state.creation);
+        assert_eq!(bytes_of(from_ref(&back)), bytes_of(from_ref(state)));
+        teststate::end_all();
+
+        type Set<'a> = &'a dyn Fn(&mut PfsyncState);
+        let cases: [(Set<'_>, Errno); 5] = [
+            (&|s| s.timeout = PFTM_MAX as u8, Errno::EINVAL),
+            (&|s| s.timeout = PFTM_UNLINKED as u8, Errno::EINVAL),
+            (&|s| s.creatorid = 0, Errno::EINVAL),
+            (&|s| s.ifname = name("0"), Errno::EINVAL),
+            (
+                &|s| {
+                    let mut keys = s.key;
+                    keys[1].af = 77;
+                    s.key = keys;
+                },
+                Errno::EINVAL,
+            ),
+        ];
+        for (n, (set, want)) in cases.iter().enumerate().filter(|(n, _)| *n != 3) {
+            let mut bad = image;
+            set(&mut bad.state);
+            assert_eq!(state_add(&bad), Err(*want), "{n}");
+        }
+        teststate::none();
+    }
+
+    /// The node of `src`, translated to `to`, for `rule`.
+    fn node(
+        rule: &PfRuleRef,
+        af: SaFamily,
+        src: PfAddr,
+        to: PfAddr,
+        kif: &PfiKifRef,
+    ) -> PfSrcNodeRef {
+        let mut sn = None;
+        let mut w = pf_lock();
+        let sn_ = &mut sn;
+        assert!(pf_insert_src_node(
+            &mut w,
+            sn_,
+            rule,
+            PF_SN_NAT,
+            af,
+            &src,
+            Some(&to),
+            Some(kif)
+        ));
+        sn.unwrap()
+    }
+
+    #[test]
+    fn the_source_nodes_are_read() {
+        const ONE: usize = size_of::<PfSrcNodeWire>();
+        let f = setup();
+        let mut wire = PfRuleWire::zeroed();
+        (wire.max_src_conn_rate.limit, wire.max_src_conn_rate.seconds) = (300, 86_400);
+        let r = testpf::rule_of(wire, |_| {});
+        r.nr.set(42);
+        let nodes = [1, 2, 3].map(|n| {
+            node(
+                &r,
+                AF_INET,
+                pf4([10, 0, 0, n]),
+                pf4([192, 0, 2, n]),
+                f.kif(0),
+            )
+        });
+        let get = |psn_len, psn_buf| {
+            let mut psn = PfiocSrcNodes { psn_len, psn_buf };
+            run(DIOCGETSRCNODES, &mut psn).map(|()| psn.psn_len)
+        };
+        assert_eq!(get(0, 0), Ok(3 * ONE));
+        for (room, n) in [(ONE - 1, 0), (ONE, 1), (3 * ONE - 1, 2), (usize::MAX, 3)] {
+            put(&[0x5au8; 4 * ONE]);
+            assert_eq!(get(room, USER), Ok(n * ONE), "{room}");
+            let past = user_bytes(USER + n * ONE, ONE).unwrap();
+            assert_eq!(past, [0x5a; ONE]);
+        }
+        for at in [0, USER_END - ONE + 1, USER_END - 2 * ONE, usize::MAX - ONE] {
+            assert_eq!(get(3 * ONE, at), Err(Errno::EFAULT), "{at:#x}");
+        }
+        assert_eq!(get(0, 0), Ok(3 * ONE));
+
+        // The first, member by member. Half of the day of its rate has gone by: the C's 32 bits
+        // do not hold the product (`docs/OPENBSD_BUGS.md` 499).
+        let now = getuptime() as i32;
+        let (rate, sn) = (&nodes[0].conn_rate, &nodes[0]);
+        (
+            rate.count.set(100_000),
+            rate.last.set((now - 43_200) as u32),
+        );
+        sn.bytes[1].set(u64::MAX);
+        sn.packets[0].set(5);
+        sn.conn.store(6, core::sync::atomic::Ordering::Relaxed);
+        for (expire, want) in [(now + 1000, 900..=1000), (now - 1000, 0..=0), (0, 0..=0)] {
+            sn.run.get(&*pf_lock()).expire.set(expire);
+            assert_eq!(get(ONE, USER), Ok(ONE));
+            assert!(want.contains(&at::<PfSrcNodeWire>(0).expire));
+        }
+        let got = at::<PfSrcNodeWire>(0);
+        assert!((49_000..=50_000).contains(&got.conn_rate.count));
+        assert!((0..100).contains(&got.creation));
+        let want = PfSrcNodeWire {
+            addr: pf4([10, 0, 0, 1]),
+            raddr: pf4([192, 0, 2, 1]),
+            rule: 42,
+            bytes: [0, u64::MAX],
+            packets: [5, 0],
+            conn: 6,
+            conn_rate: PfThreshold {
+                limit: 300_000,
+                seconds: 86_400,
+                count: got.conn_rate.count,
+                last: rate.last.get(),
+            },
+            creation: got.creation,
+            af: AF_INET,
+            type_: PF_SN_NAT as u8,
+            ..zeroed()
+        };
+        // Its links and its interface are not userland's to read.
+        assert_eq!(bytes_of(from_ref(&got)), bytes_of(from_ref(&want)));
+        drop(nodes);
+        run(DIOCCLRSRCNODES, &mut 0u64).unwrap();
+        assert_eq!(get(0, 0), Ok(0));
+    }
+
+    #[test]
+    fn the_source_nodes_go_and_their_states_stay() {
+        let f = setup();
+        let r = testpf::rule();
+        let v6 = |n| pf6([0xfd00, 0, 0, 0, 0, 0, 0, n]);
+        let there = |port| {
+            let [a, b] = [1, 2].map(|n| {
+                node(
+                    &r,
+                    AF_INET,
+                    pf4([10, 0, 0, n]),
+                    pf4([192, 0, 2, n]),
+                    f.kif(0),
+                )
+            });
+            let c = node(&r, AF_INET6, v6(1), v6(9), f.kif(0));
+            let k = tcp(C, port, P, 80);
+            add(f.kif(0), &r, PF_IN, [k.clone(), k], &[&a, &b]);
+            [a, b, c]
+        };
+        let left = || {
+            let w = pf_lock();
+            let nodes = TREE_SRC_TRACKING.iter(&*w);
+            nodes
+                .map(|sn| (sn.addr, sn.run.get(&*w).states.get()))
+                .collect::<Vec<_>>()
+        };
+        let one = |n| pf4([10, 0, 0, n]);
+        let kill_ = |src, dst, af| {
+            let mut psnk = zeroed::<PfiocSrcNodeKill>();
+            (psnk.psnk_src, psnk.psnk_dst, psnk.psnk_af) = (src, dst, af);
+            psnk.psnk_killed = 77;
+            assert_eq!(run(DIOCKILLSRCNODES, &mut psnk), Ok(()));
+            psnk.psnk_killed
+        };
+        let any = zeroed::<PfRuleAddrWire>();
+
+        drop(there(1));
+        assert_eq!(left(), [(one(1), 1), (one(2), 1), (v6(1), 0)]);
+        assert_eq!(kill_(host(pf4([10, 0, 0, 3]), 0), any, AF_INET), 0);
+        assert_eq!(
+            kill_(host(one(1), 0), host(pf4([192, 0, 2, 2]), 0), AF_INET),
+            0
+        );
+        assert_eq!(
+            kill_(host(one(1), 0), host(pf4([192, 0, 2, 1]), 0), AF_INET),
+            1
+        );
+        assert_eq!(left(), [(one(2), 1), (v6(1), 0)]);
+        // Not that one: every other; the family is nobody's (`docs/OPENBSD_BUGS.md` 907).
+        let mut not = host(one(2), 0);
+        not.neg = 1;
+        assert_eq!(kill_(not, any, AF_INET), 1);
+        assert_eq!(left(), [(one(2), 1)]);
+        // The state is there, and counts itself in one.
+        let st = &teststate::listed()[0];
+        assert!(is_linked(st));
+        assert_eq!(st.src_nodes().count(), 1);
+
+        drop(there(2));
+        assert_eq!(kill_(any, any, AF_INET), 3);
+        assert_eq!(left(), []);
+        drop(there(3));
+        assert_eq!(run(DIOCCLRSRCNODES, &mut 0u64), Ok(()));
+        assert_eq!(left(), []);
+        let states = teststate::listed();
+        assert!(
+            states
+                .iter()
+                .all(|st| is_linked(st) && st.src_nodes().count() == 0)
+        );
+        assert_eq!(states.len(), 3);
+        drop(states);
+        assert_eq!(kill_(any, any, AF_INET), 0);
+        teststate::end_all();
+    }
+
+    /// A queue `qname` under `parent` on the first interface, in the open transaction.
+    fn queue(qname: &str, parent: &str) -> PfiocQueue {
+        let mut pq = zeroed::<PfiocQueue>();
+        pq.ticket = main_ticket(&pf_lock());
+        pq.queue.qname = name(qname);
+        pq.queue.parent = name(parent);
+        pq.queue.ifname = name("tst0");
+        pq.queue.linkshare.m2.absolute = 1_000_000;
+        pq
+    }
+
+    fn commit() {
+        pf_commit_queues(&mut pf_lock()).unwrap();
+    }
+
+    #[test]
+    fn a_queue_is_added_to_the_open_transaction() {
+        let _f = setup();
+        type Set<'a> = &'a dyn Fn(&mut PfiocQueue);
+        let long = |b: &mut [u8]| b.fill(b'q');
+        let cases: [(Set<'_>, Errno); 5] = [
+            (
+                &|q| (long(&mut q.queue.qname), q.ticket = 0).0,
+                Errno::ENAMETOOLONG,
+            ),
+            (&|q| long(&mut q.queue.parent), Errno::ENAMETOOLONG),
+            (&|q| long(&mut q.queue.ifname), Errno::ENAMETOOLONG),
+            (
+                &|q| (q.ticket += 1, q.queue.parent = name("nobody")).0,
+                Errno::EBUSY,
+            ),
+            (&|q| q.queue.parent = name("nobody"), Errno::ESRCH),
+        ];
+        for (n, (set, want)) in cases.iter().enumerate() {
+            let mut pq = queue("rootq", "");
+            set(&mut pq);
+            assert_eq!(run(DIOCADDQUEUE, &mut pq), Err(*want), "{n}");
+        }
+        assert!(PF_QUEUES_INACTIVE.is_empty(&*pf_lock()));
+
+        // None in force until the commit; then in their order, for its ticket alone.
+        let mut pq = queue("rootq", "");
+        pq.queue.flags = PFQS_ROOTCLASS;
+        assert_eq!(run(DIOCADDQUEUE, &mut pq), Ok(()));
+        let mut pq = queue("std", "rootq");
+        pq.queue.flags = PFQS_DEFAULT;
+        assert_eq!(run(DIOCADDQUEUE, &mut pq), Ok(()));
+        let queues = || {
+            let mut pq = zeroed::<PfiocQueue>();
+            pq.nr = 77;
+            assert_eq!(run(DIOCGETQUEUES, &mut pq), Ok(()));
+            (pq.ticket, pq.nr)
+        };
+        assert_eq!(queues(), (100, 0));
+        commit();
+        assert_eq!(queues(), (100, 2));
+        let get = |ticket, nr| {
+            let mut pq = zeroed::<PfiocQueue>();
+            (pq.ticket, pq.nr) = (ticket, nr);
+            run(DIOCGETQUEUE, &mut pq).map(|()| pq.queue)
+        };
+        for (ticket, nr) in [(99, 0), (100, 2), (100, u32::MAX)] {
+            assert_eq!(get(ticket, nr).err(), Some(Errno::EBUSY));
+        }
+        let [root, std_] = [0, 1].map(|nr| get(100, nr).unwrap());
+        assert_eq!((root.qname, std_.qname), (name("rootq"), name("std")));
+        assert_eq!((root.parent_qid, std_.parent_qid), (0, root.qid));
+        assert_ne!(root.qid, std_.qid);
+
+        // `docs/OPENBSD_BUGS.md` 906: a name has its number for ever.
+        commit();
+        assert_ne!(pf_qname2qid(&name("std"), false), 0);
+        assert_eq!(queues(), (100, 0));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 905.
+    #[test]
+    fn a_queue_reads_back_without_the_kernel_s_pointers() {
+        let _f = setup();
+        let mut pq = queue("rootq", "");
+        pq.queue.flags = PFQS_FLOWQUEUE | PFQS_DEFAULT;
+        pq.queue.flowqueue.flows = 64;
+        // Nor the caller's own, nor numbers of its making.
+        (pq.queue.entries, pq.queue.kif) = ([0xdead_beef; 2], 0xdead_beef);
+        (pq.queue.qid, pq.queue.parent_qid) = (9999, 0);
+        assert_eq!(run(DIOCADDQUEUE, &mut pq), Ok(()));
+        commit();
+        let mut got = zeroed::<PfiocQueue>();
+        got.ticket = 100;
+        (got.queue.entries, got.queue.kif) = ([1; 2], 1);
+        assert_eq!(run(DIOCGETQUEUE, &mut got), Ok(()));
+        let qid = u32::from(pf_qname2qid(&name("rootq"), false));
+        let want = PfQueuespecWire {
+            entries: [0; 2],
+            kif: 0,
+            qid,
+            ..pq.queue
+        };
+        assert_eq!(bytes_of(from_ref(&got.queue)), bytes_of(from_ref(&want)));
+
+        let mut st = zeroed::<PfiocQstats>();
+        (st.ticket, st.buf, st.nbytes) = (100, USER, 4096);
+        (st.queue.entries, st.queue.kif) = ([1; 2], 1);
+        assert_eq!(run(DIOCGETQSTATS, &mut st), Ok(()));
+        assert_eq!(bytes_of(from_ref(&st.queue)), bytes_of(from_ref(&want)));
+        commit();
+    }
+
+    #[test]
+    fn a_queue_s_statistics_are_its_class_s_or_its_flows() {
+        let f = setup();
+        const HFSC: usize = size_of::<HfscClassStats>();
+        const FLOWS: usize = size_of::<FqcodelStats>();
+        let mut root = queue("rootq", "");
+        root.queue.flags = PFQS_ROOTCLASS;
+        let mut leaf = queue("std", "rootq");
+        leaf.queue.flags = PFQS_DEFAULT;
+        let mut flows = queue("flows", "");
+        flows.queue.ifname = name("tst1");
+        flows.queue.flags = PFQS_FLOWQUEUE | PFQS_DEFAULT;
+        flows.queue.flowqueue.flows = 64;
+        for pq in [&mut root, &mut leaf, &mut flows] {
+            assert_eq!(run(DIOCADDQUEUE, pq), Ok(()));
+        }
+        commit();
+        let stats = |ticket, nr, buf, nbytes| {
+            let mut pq = zeroed::<PfiocQstats>();
+            (pq.ticket, pq.nr, pq.buf, pq.nbytes) = (ticket, nr, buf, nbytes);
+            run(DIOCGETQSTATS, &mut pq).map(|()| pq.nbytes as usize)
+        };
+        for (nr, size) in [(0, HFSC), (1, HFSC), (2, FLOWS)] {
+            let room = size as i32;
+            put(&[0x5au8; 1024]);
+            assert_eq!(stats(100, nr, USER, room), Ok(size));
+            assert_eq!(stats(100, nr, USER, 1 << 20), Ok(size));
+            assert_eq!(user_bytes(USER + size, 8).unwrap(), [0x5a; 8]);
+            for (ticket, buf, nbytes, want) in [
+                (99, USER, room, Errno::EBUSY),
+                (100, USER, room - 1, Errno::EINVAL),
+                (100, USER_END - size + 1, room, Errno::EFAULT),
+                (100, 0, room, Errno::EFAULT),
+            ] {
+                assert_eq!(stats(ticket, nr, buf, nbytes), Err(want), "{nr}");
+            }
+        }
+        assert_eq!(stats(100, 3, USER, 4096), Err(Errno::EBUSY));
+        // The class's own.
+        let qid = u32::from(pf_qname2qid(&name("std"), false));
+        stats(100, 1, USER, 4096).unwrap();
+        assert_eq!(at::<HfscClassStats>(0).class_handle, qid);
+        // Of an interface that is not there.
+        let ifp = f.kif(1).pfik_ifp.get_mut(&mut *pf_lock()).take();
+        assert_eq!(stats(100, 2, USER, 4096), Err(Errno::EBADF));
+        *f.kif(1).pfik_ifp.get_mut(&mut *pf_lock()) = ifp;
+        commit();
+    }
+
+    /// The argument of a table command on `tbl`, `size` elements at [`USER`].
+    fn table_io(cmd: u64, tbl: PfrTable, size: usize) -> PfiocTable {
+        let mut io = zeroed::<PfiocTable>();
+        io.pfrio_table = tbl;
+        io.pfrio_buffer = USER;
+        let (_, esize) = TABLES.iter().find(|t| t.0 == cmd).unwrap();
+        (io.pfrio_esize, io.pfrio_size) = (*esize as i32, size as i32);
+        io
+    }
+
+    /// `size, size2, nadd, ndel, nchange` of a table command that went well.
+    fn table_run(cmd: u64, io: &mut PfiocTable) -> [i32; 5] {
+        assert_eq!(run(cmd, io), Ok(()), "{cmd:#x}");
+        let counts = [io.pfrio_nadd, io.pfrio_ndel, io.pfrio_nchange];
+        [
+            io.pfrio_size,
+            io.pfrio_size2,
+            counts[0],
+            counts[1],
+            counts[2],
+        ]
+    }
+
+    #[test]
+    fn a_table_command_knows_the_size_of_its_elements() {
+        let _f = setup();
+        for (cmd, size) in TABLES {
+            for esize in [size as i32 + 8, size as i32 - 1, -1, i32::MIN] {
+                let mut io = table_io(cmd, table("t", "", 0), 3);
+                io.pfrio_esize = esize;
+                // First of all.
+                (io.pfrio_flags, io.pfrio_buffer) = (-1, 0);
+                let before = io;
+                assert_eq!(run(cmd, &mut io), Err(Errno::ENODEV), "{cmd:#x}");
+                assert_eq!(bytes_of(from_ref(&io)), bytes_of(from_ref(&before)));
+            }
+            // The right one gets to the command, which refuses such flags; one takes them all,
+            // and has no such table.
+            let mut io = table_io(cmd, table("t", "", 0), 0);
+            io.pfrio_flags = !PFR_FLAG_USERIOCTL;
+            let want = if cmd == DIOCRGETASTATS {
+                Errno::ESRCH
+            } else {
+                Errno::EINVAL
+            };
+            assert_eq!(run(cmd, &mut io), Err(want), "{cmd:#x}");
+        }
+    }
+
+    /// What `pfctl -t` does, with the counts where each command has them.
+    #[test]
+    fn the_table_commands_count_where_the_c_s_macros_say() {
+        let _f = setup();
+        let none = zeroed::<PfrTable>();
+        let t = table("t", "", 0);
+        put(&[
+            table("t", "", PFR_TFLAG_PERSIST),
+            table("u", "", PFR_TFLAG_PERSIST),
+        ]);
+        let run_ = |cmd, tbl, size, flags| {
+            let mut io = table_io(cmd, tbl, size);
+            io.pfrio_flags = flags;
+            table_run(cmd, &mut io)
+        };
+        assert_eq!(run_(DIOCRADDTABLES, none, 2, 0), [2, 0, 2, 0, 0]);
+        assert_eq!(run_(DIOCRADDTABLES, none, 2, 0), [2, 0, 0, 0, 0]);
+        // How many there are, and all of them when there is room.
+        assert_eq!(run_(DIOCRGETTABLES, none, 1, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(run_(DIOCRGETTABLES, none, 5, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(at::<PfrTable>(1).pfrt_name, name("u"));
+        assert_eq!(run_(DIOCRGETTSTATS, none, 5, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(at::<PfrTstats>(1).pfrts_t.pfrt_name, name("u"));
+
+        let hosts = [1, 2, 3].map(|n| addr4([10, 0, 0, n], 32, false));
+        put(&hosts);
+        assert_eq!(run_(DIOCRADDADDRS, t, 3, 0), [3, 0, 3, 0, 0]);
+        assert_eq!(run_(DIOCRTSTADDRS, t, 3, 0), [3, 0, 3, 0, 0]);
+        put(&hosts[2..]);
+        assert_eq!(run_(DIOCRDELADDRS, t, 1, 0), [1, 0, 0, 1, 0]);
+        put(&hosts);
+        assert_eq!(run_(DIOCRTSTADDRS, t, 3, 0), [3, 0, 2, 0, 0]);
+        // Those and no others: one more, one less, one the other way round.
+        let mut set = [hosts[0], hosts[2]];
+        set[0].pfra_not = 1;
+        put(&set);
+        assert_eq!(run_(DIOCRSETADDRS, t, 2, 0), [2, 0, 1, 1, 1]);
+        // With its answers, for which there is no room: the room they need, and nothing done.
+        put(&hosts[..1]);
+        let mut io = table_io(DIOCRSETADDRS, t, 1);
+        (io.pfrio_size2, io.pfrio_flags) = (1, PFR_FLAG_FEEDBACK);
+        (io.pfrio_nadd, io.pfrio_ndel, io.pfrio_nchange) = (7, 8, 9);
+        assert_eq!(table_run(DIOCRSETADDRS, &mut io), [1, 2, 7, 8, 9]);
+
+        assert_eq!(run_(DIOCRGETADDRS, t, 1, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(run_(DIOCRGETADDRS, t, 9, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(at::<PfrAddr>(1).pfra_u, pf4([10, 0, 0, 3]));
+        assert_eq!(run_(DIOCRGETASTATS, t, 9, 0), [2, 0, 0, 0, 0]);
+        assert_eq!(at::<PfrAstats>(1).pfras_a.pfra_u, pf4([10, 0, 0, 3]));
+        put(&hosts);
+        assert_eq!(run_(DIOCRCLRASTATS, t, 3, 0), [3, 0, 2, 0, 0]);
+        assert_eq!(run_(DIOCRCLRADDRS, t, 0, 0), [0, 0, 0, 2, 0]);
+
+        put(&[t, table("u", "", 0), table("v", "", 0)]);
+        assert_eq!(run_(DIOCRCLRTSTATS, none, 3, 0), [3, 0, 2, 0, 0]);
+        // `pfrio_setflag` is the second size, `pfrio_clrflag` the first count.
+        let mut io = table_io(DIOCRSETTFLAGS, none, 2);
+        (io.pfrio_size2, io.pfrio_nadd) = (PFR_TFLAG_CONST as i32, 0);
+        let set = table_run(DIOCRSETTFLAGS, &mut io);
+        assert_eq!(set, [2, PFR_TFLAG_CONST as i32, 0, 0, 2]);
+        let mut io = table_io(DIOCRSETTFLAGS, none, 1);
+        (io.pfrio_size2, io.pfrio_nadd) = (0, PFR_TFLAG_PERSIST as i32);
+        let set = table_run(DIOCRSETTFLAGS, &mut io);
+        assert_eq!(set, [1, 0, PFR_TFLAG_PERSIST as i32, 1, 0]);
+
+        // A transaction's: `pfrio_naddr` is the second size.
+        let ticket = under_net(|w, _| pfr_ina_begin(w, &none, 0))
+            .unwrap()
+            .0
+            .unwrap();
+        put(&hosts);
+        let mut io = table_io(DIOCRINADEFINE, table("w", "", 0), 3);
+        (io.pfrio_flags, io.pfrio_ticket) = (PFR_FLAG_ADDRSTOO, ticket + 1);
+        assert_eq!(run(DIOCRINADEFINE, &mut io), Err(Errno::EBUSY));
+        io.pfrio_ticket = ticket;
+        assert_eq!(table_run(DIOCRINADEFINE, &mut io), [3, 3, 1, 0, 0]);
+        under_net(|w, _| pfr_ina_rollback(w, &none, ticket, 0)).unwrap();
+
+        put(&[t, table("u", "", 0)]);
+        assert_eq!(run_(DIOCRDELTABLES, none, 2, 0), [2, 0, 0, 1, 0]);
+        put(&[table("t", "", PFR_TFLAG_PERSIST)]);
+        assert_eq!(run_(DIOCRADDTABLES, none, 1, 0), [1, 0, 1, 0, 0]);
+        assert_eq!(run_(DIOCRCLRTABLES, none, 0, 0), [0, 0, 0, 1, 0]);
+    }
+
+    /// A user address that is none stops each command that reads or writes one, with its counts
+    /// the caller's still.
+    #[test]
+    fn a_table_command_of_a_bad_address_is_efault() {
+        let _f = setup();
+        testtable::add_tables(&[table("t", "", PFR_TFLAG_PERSIST)]);
+        testtable::add_addrs(&table("t", "", 0), &[addr4(C, 32, false)]).unwrap();
+        for (cmd, esize) in TABLES.into_iter().filter(|t| t.1 != 0) {
+            if cmd == DIOCRINADEFINE {
+                continue;
+            }
+            for at in [0, USER_END - esize + 1, usize::MAX - esize] {
+                let of = match cmd {
+                    DIOCRGETTABLES | DIOCRGETTSTATS => "",
+                    _ => "t",
+                };
+                let mut io = table_io(cmd, table(of, "", 0), 1);
+                io.pfrio_buffer = at;
+                let before = io;
+                assert_eq!(run(cmd, &mut io), Err(Errno::EFAULT), "{cmd:#x} {at:#x}");
+                assert_eq!(bytes_of(from_ref(&io)), bytes_of(from_ref(&before)));
+            }
+        }
+        let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
+        assert_eq!(table_run(DIOCRCLRTABLES, &mut io), [0, 0, 0, 1, 0]);
+    }
+
+    fn ifaces(ifname: &str, size: i32) -> PfiocIface {
+        let mut io = zeroed::<PfiocIface>();
+        (io.pfiio_name, io.pfiio_buffer) = (name(ifname), USER);
+        (io.pfiio_esize, io.pfiio_size) = (size_of::<PfiKifWire>() as i32, size);
+        io
+    }
+
+    #[test]
+    fn the_interfaces_are_listed_as_far_as_there_is_room() {
+        const ONE: usize = size_of::<PfiKifWire>();
+        let _f = setup();
+        let get = |mut io: PfiocIface| run(DIOCIGETIFACES, &mut io).map(|()| io.pfiio_size);
+        let mut bad = ifaces("tst0", -1);
+        bad.pfiio_esize -= 1;
+        assert_eq!(get(bad), Err(Errno::ENODEV));
+        bad.pfiio_name.fill(b'x');
+        assert_eq!(get(bad), Err(Errno::ENAMETOOLONG));
+        assert_eq!(get(ifaces("tst0", -1)), Err(Errno::EINVAL));
+        for size in [1, 2, i32::MAX] {
+            assert_eq!(get(ifaces("tst0", size)), Ok(1));
+        }
+        assert_eq!(at::<PfiKifWire>(0).pfik_name, name("tst0"));
+        assert_eq!(get(ifaces("tst9", 5)), Ok(0));
+
+        // All of them, in their order: at least `all` and the two here.
+        let all = get(ifaces("", i32::MAX)).unwrap();
+        assert!(all >= 3);
+        let names: Vec<_> = (0..all as usize)
+            .map(|i| at::<PfiKifWire>(i).pfik_name)
+            .collect();
+        assert!(names.is_sorted() && names.contains(&name("tst1")) && names.contains(&name("all")));
+        for size in 0..=all {
+            put(&std::vec![0x5au8; (all as usize + 1) * ONE]);
+            assert_eq!(get(ifaces("", size)), Ok(size));
+            let past = user_bytes(USER + size as usize * ONE, ONE).unwrap();
+            assert_eq!(past, [0x5a; ONE]);
+        }
+        for buffer in [0, USER_END - ONE + 1, usize::MAX - ONE] {
+            let mut io = ifaces("", all);
+            io.pfiio_buffer = buffer;
+            assert_eq!(run(DIOCIGETIFACES, &mut io), Err(Errno::EFAULT));
+            assert_eq!(io.pfiio_size, all);
+        }
+    }
+
+    /// `set skip on`.
+    #[test]
+    fn an_interface_s_flags_wait_for_the_commit() {
+        let f = setup();
+        let flags = |i: usize| {
+            let kif = f.kif(i);
+            (
+                kif.pfik_flags.get(),
+                kif.run.get(&*pf_lock()).pfik_flags_new.get(),
+            )
+        };
+        let set = |cmd, ifname| {
+            let mut io = ifaces(ifname, 0);
+            io.pfiio_flags = PFI_IFLAG_SKIP;
+            run(cmd, &mut io)
+        };
+        for cmd in [DIOCSETIFFLAG, DIOCCLRIFFLAG] {
+            let mut io = ifaces("", 0);
+            io.pfiio_name.fill(b'x');
+            assert_eq!(run(cmd, &mut io), Err(Errno::ENAMETOOLONG));
+        }
+        assert_eq!(set(DIOCSETIFFLAG, "0tst"), Err(Errno::EINVAL));
+        assert_eq!(set(DIOCCLRIFFLAG, "tst9"), Err(Errno::ESRCH));
+        assert_eq!(set(DIOCSETIFFLAG, "tst0"), Ok(()));
+        assert_eq!((flags(0), flags(1)), ((0, PFI_IFLAG_SKIP), (0, 0)));
+        assert_eq!(set(DIOCCLRIFFLAG, "tst0"), Ok(()));
+        assert_eq!(flags(0), (0, 0));
+        // One that is not there yet is made for it, and goes with it.
+        let n = PFI_KIF_PL.nout();
+        assert_eq!(set(DIOCSETIFFLAG, "tst9"), Ok(()));
+        assert_eq!(PFI_KIF_PL.nout(), n + 1);
+        assert_eq!(set(DIOCCLRIFFLAG, "tst9"), Ok(()));
+        assert_eq!(PFI_KIF_PL.nout(), n);
+    }
+
+    #[test]
+    fn the_fingerprints_are_loaded_read_and_flushed() {
+        let _f = setup();
+        let get = |n| {
+            let mut io = zeroed::<PfOsfpIoctl>();
+            io.fp_getnum = n;
+            run(DIOCOSFPGET, &mut io).map(|()| (io.fp_os.fp_class_nm, io.fp_wsize))
+        };
+        let mut io = zeroed::<PfOsfpIoctl>();
+        io.fp_os.fp_class_nm.fill(b'x');
+        assert_eq!(run(DIOCOSFPADD, &mut io), Err(Errno::ENAMETOOLONG));
+        for (class, wsize) in [("OpenBSD", 16384), ("Linux", 5840)] {
+            (io.fp_os.fp_class_nm, io.fp_wsize) = (name(class), wsize);
+            assert_eq!(run(DIOCOSFPADD, &mut io), Ok(()));
+        }
+        assert_eq!(get(1), Ok((name("Linux"), 5840)));
+        assert_eq!(get(2), Err(Errno::EBUSY));
+        assert_eq!(run(DIOCOSFPFLUSH, &mut 0u32), Ok(()));
+        assert_eq!(get(0), Err(Errno::EBUSY));
+    }
+
+    /// Any bytes at all, of any of these commands: an answer, never a panic, and what a caller
+    /// may read afterwards has none of the kernel's addresses.
+    #[test]
+    fn no_argument_makes_the_kernel_panic() {
+        let f = setup();
+        let r = testpf::rule();
+        let cmds = [
+            DIOCCLRSTATES,
+            DIOCKILLSTATES,
+            DIOCGETSTATE,
+            DIOCGETSTATES,
+            DIOCNATLOOK,
+            DIOCGETSRCNODES,
+            DIOCCLRSRCNODES,
+            DIOCKILLSRCNODES,
+            DIOCADDSTATELIM,
+            DIOCGETNSTATELIM,
+            DIOCADDSOURCELIM,
+            DIOCGETNSOURCELIM,
+            DIOCGETNSOURCE,
+            DIOCCLRSOURCE,
+            DIOCADDQUEUE,
+            DIOCGETQUEUES,
+            DIOCGETQUEUE,
+            DIOCGETQSTATS,
+            DIOCOSFPADD,
+            DIOCOSFPGET,
+            DIOCIGETIFACES,
+            DIOCCLRIFFLAG,
+        ];
+        let mut rng = Rng(5);
+        let (mut ok, mut answers) = (0, Vec::new());
+        for step in 0..20_000 {
+            if step % 50 == 0 {
+                teststate::end_all();
+                let sn = node(&r, AF_INET, pf4(C), pf4(P), f.kif(0));
+                for (i, port) in [(0, 1), (1, 2)] {
+                    let k = tcp(C, port, P, 80);
+                    add(f.kif(i), &r, PF_IN, [k.clone(), k], &[&sn]);
+                }
+            }
+            let mut io = zeroed::<PfiocTable>();
+            // Mostly nothing, small numbers, the memory there is, and anything.
+            for word in bytes_of_mut(from_mut(&mut io)).chunks_exact_mut(8) {
+                let v = match rng.below(16) {
+                    0..=9 => 0,
+                    10 | 11 => rng.below(8) as u64,
+                    12 => 100,
+                    13 => rng.next() & 0xff_0000_00ff,
+                    14 => (USER + rng.below(0x100) * 8) as u64,
+                    _ => rng.next(),
+                };
+                word.copy_from_slice(&v.to_ne_bytes());
+            }
+            let n = rng.below(cmds.len() + TABLES.len());
+            let cmd = match cmds.get(n) {
+                Some(&cmd) => cmd,
+                None => {
+                    let (cmd, esize) = TABLES[n - cmds.len()];
+                    if rng.below(8) != 0 {
+                        io.pfrio_esize = esize as i32;
+                        io.pfrio_flags &= !PFR_FLAG_USERIOCTL;
+                    }
+                    if rng.below(2) == 0 {
+                        io.pfrio_table = table(["", "t", "u"][rng.below(3)], "", 0);
+                    }
+                    cmd
+                }
+            };
+            let r = run(cmd, &mut io);
+            ok += u32::from(r.is_ok());
+            let answer = std::format!("{cmd:#x} {r:?}");
+            if !answers.contains(&answer) {
+                answers.push(answer);
+            }
+        }
+        let all: String = answers.join("\n");
+        assert!(ok > 2000 && answers.len() > 60, "{ok}\n{all}");
+
+        teststate::end_all();
+        run(DIOCCLRSRCNODES, &mut 0u64).unwrap();
+        run(DIOCOSFPFLUSH, &mut 0u64).unwrap();
+        let mut io = table_io(DIOCRCLRTABLES, zeroed(), 0);
+        io.pfrio_flags = PFR_FLAG_ALLRSETS;
+        run(DIOCRCLRTABLES, &mut io).unwrap();
+        under_net(|w, net| {
+            pf_statelim_rollback(w, net);
+            pf_sourcelim_rollback(w, net);
+            pf_free_queues(w, &PF_QUEUES_INACTIVE);
+        });
+    }
+}
+/* </TESTS> */

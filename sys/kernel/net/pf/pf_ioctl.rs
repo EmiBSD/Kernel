@@ -402,7 +402,7 @@ pub(super) fn under_net<R>(f: impl FnOnce(&mut PfWrite, &NetHeld<'_>) -> R) -> R
 
 /// `pfioctl` past its filters, with `pfioctl_rw` held (`ioc`): the ioctl `cmd` of the opener
 /// `unit`.
-fn pfioctl_locked(
+pub(super) fn pfioctl_locked(
     ioc: &mut PfIoctl,
     unit: u32,
     cmd: u64,
