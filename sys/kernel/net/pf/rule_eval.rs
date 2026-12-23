@@ -1904,9 +1904,11 @@ pub(crate) mod testrules {
     use crate::net::pf::src_node::pf_purge_expired_src_nodes;
     use crate::net::pf::state::pf_test_reset;
     use crate::net::pf::tag::pf_tag_test_setup;
+    use crate::netinet::in_pcb::testinet;
     use crate::netinet::ip_input::ip_send_test_take;
     use crate::netinet::tcp_subr::testtcp;
     use crate::netinet6::ip6_input::ip6_send_test_take;
+    use crate::proc::Thread;
     use crate::time::clock::ticks;
     use crate::time::tc::TIME_UPTIME;
 
@@ -1931,6 +1933,8 @@ pub(crate) mod testrules {
     /// `em0`; when it goes, everything the test made must be gone.
     pub(crate) struct World {
         pub(crate) kif: TreeKif,
+        /// The running thread.
+        pub(crate) p: &'static Thread<testinet::G>,
         before: [(&'static str, u64); 11],
         _turns: [MutexGuard<'static, ()>; 3],
     }
@@ -1938,7 +1942,7 @@ pub(crate) mod testrules {
     impl World {
         pub(crate) fn new() -> Self {
             let turn = testtable::setup();
-            let (net, _) = testtcp::setup();
+            let (net, p) = testtcp::setup();
             let tags = pf_tag_test_setup();
             pf_test_reset();
             teststate::none();
@@ -1951,6 +1955,7 @@ pub(crate) mod testrules {
             congested(false);
             Self {
                 kif: TreeKif::new("em0"),
+                p,
                 before: out(),
                 _turns: [turn, net, tags],
             }

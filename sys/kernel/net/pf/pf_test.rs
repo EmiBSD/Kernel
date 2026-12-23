@@ -751,11 +751,13 @@ pub fn pf_test<G: ProcGlue, I: PfInp>(
     m: MbufBox,
     net: &NetHeld<'_>,
 ) -> (u8, Option<MbufBox>) {
-    let Some(default) = PF_DEFAULT_RULE
-        .get()
-        .filter(|_| PF_STATUS.running.get() != 0)
-    else {
+    if PF_STATUS.running.get() == 0 {
         return (PF_PASS, Some(m));
+    }
+    let Some(default) = PF_DEFAULT_RULE.get() else {
+        // pf runs and was never attached, which `pfattach` does not let be: no rule says what
+        // passes, so nothing does.
+        return (PF_DROP, Some(m));
     };
     // The reader lends the packet's kif, to the end.
     let nr = net.reader();
@@ -1299,7 +1301,8 @@ mod whole {
     struct Net {
         ifp: &'static Ifnet,
         wire: &'static Wire,
-        _world: World,
+        #[cfg_attr(not(feature = "pflog"), expect(dead_code))]
+        world: World,
     }
 
     fn held<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
@@ -1318,11 +1321,7 @@ mod whole {
             held(|net| pfi_attach_ifnet(net, ifp));
             PF_STATUS.running.set(1);
             PF_STATUS.reass.set(0);
-            Self {
-                ifp,
-                wire,
-                _world: world,
-            }
+            Self { ifp, wire, world }
         }
 
         fn kif<R>(&self, f: impl FnOnce(&PfiKif) -> R) -> R {
@@ -1664,6 +1663,77 @@ mod whole {
         assert_eq!(st.src.state.get(), PF_TCPS_PROXY_DST);
         assert_eq!((st.src.seqhi.get(), st.src.seqlo.get()), (iss, 1000));
         pf_syncookies_setmode(PF_SYNCOOKIES_NEVER).unwrap();
+    }
+
+    /// pflog(4) has the packet that makes a state once, as its rule asks; the next ones for
+    /// `log (all)` alone, said by the state's rule or by one that only matched; and, whatever the
+    /// rules say, one that pf itself refuses.
+    #[cfg(feature = "pflog")]
+    #[test]
+    fn the_log_has_what_the_rules_ask_and_what_pf_refuses() {
+        use crate::net::if_pflog::tests::Log;
+        use crate::net::pf::rule_eval::testrules::matching;
+        use sysdefs::net::pfvar::{PF_LOG, PFRES_SHORT};
+
+        let n = Net::new();
+        let log = Log::new(n.world.p);
+        let b = udp(&HOST, PA, &US, PB);
+        // The records of the packet `b`: the rule's number and action, the reason, the way.
+        let records = |b: &[u8], dir: u8, pass: bool| -> Vec<(u32, u8, u16, u8)> {
+            assert_eq!(n.test(dir, b).0 == PF_PASS, pass);
+            let v = log.read().into_iter().map(|(h, data)| {
+                assert_eq!(data, b);
+                assert_eq!(h.ifname[..5], *b"pft0\0");
+                (u32::from_be(h.rulenr), h.action, h.reason.into(), h.dir)
+            });
+            v.collect()
+        };
+        let logs = |s: Spec, how: u8| s.with(|w| w.log = how);
+        let all = PF_LOG | PF_LOG_ALL;
+
+        // No port of UDP is 0: no rule sees it.
+        load(b"", &[block()]);
+        assert!(records(&b, PF_IN, false).is_empty());
+        let short = (u32::MAX, PF_DROP, PFRES_SHORT, PF_IN);
+        assert_eq!(records(&udp(&HOST, PA, &US, 0), PF_IN, false), [short]);
+        unload(b"");
+
+        // Each time a packet, its state's next one, and an answer.
+        let answer = udp(&US, PB, &HOST, PA);
+        for (how, more) in [(0, false), (PF_LOG, false), (all, true)] {
+            for by_match in [false, true] {
+                let rules = if by_match {
+                    [logs(matching(), how), keep(pass())]
+                } else {
+                    [block(), logs(keep(pass()), how)]
+                };
+                load(b"", &rules);
+                let (nr, action) = if by_match {
+                    (0, PF_MATCH)
+                } else {
+                    (1, PF_PASS)
+                };
+                let want = |is: bool, dir: u8| {
+                    let one = is.then_some((nr, action, PFRES_MATCH, dir));
+                    one.into_iter().collect::<Vec<_>>()
+                };
+                assert_eq!(records(&b, PF_IN, true), want(how != 0, PF_IN));
+                assert_eq!(records(&b, PF_IN, true), want(more, PF_IN));
+                assert_eq!(records(&answer, PF_OUT, true), want(more, PF_OUT));
+                end_all();
+                unload(b"");
+            }
+        }
+
+        // IP options that the state's rule, which logs nothing, does not allow.
+        load(b"", &[keep(pass())]);
+        assert!(records(&b, PF_IN, true).is_empty());
+        let mut opts = b.clone();
+        opts.splice(20..20, [131, 7, 4, 10, 7, 0, 9, 0]);
+        (opts[0], opts[3]) = (0x47, opts.len() as u8);
+        sum4(&mut opts);
+        let refused = (0, PF_PASS, PFRES_IPOPTIONS, PF_IN);
+        assert_eq!(records(&opts, PF_IN, false), [refused]);
     }
 
     /// The connection that a cookie opens has no state when the rules keep none, or when it is
