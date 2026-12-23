@@ -187,6 +187,13 @@ pub fn parse_plan(args: &[&str]) -> Result<Plan> {
         ),
         None => boot::SMOKE_TIMEOUT,
     };
+    let b_openbsd = args.contains(&"--b-openbsd");
+    if let Some(disk) = args
+        .iter()
+        .find(|a| b_openbsd && matches!(**a, "--disks" | "--disk-fresh"))
+    {
+        return Err(format!("{disk} and --b-openbsd exclude each other").into());
+    }
     Ok(Plan {
         a: script_for(args, "a")?,
         b: script_for(args, "b")?,
@@ -198,7 +205,7 @@ pub fn parse_plan(args: &[&str]) -> Result<Plan> {
             .collect(),
         disk_fresh: args.contains(&"--disk-fresh"),
         disks: crate::disks_flag(args)?,
-        b_openbsd: args.contains(&"--b-openbsd"),
+        b_openbsd,
     })
 }
 
@@ -723,6 +730,10 @@ mod tests {
             plan.expect_root("swap on");
             assert_eq!(plan.a.missing(b""), vec!["swap on"]);
             assert_eq!(plan.b.missing(b""), b_expects);
+        }
+        for disk in [&["--disk-fresh"][..], &["--disks", "2"][..]] {
+            assert!(parse_plan(disk).is_ok());
+            assert!(parse_plan(&[disk, &["--b-openbsd"]].concat()).is_err());
         }
     }
 }
