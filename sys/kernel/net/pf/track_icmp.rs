@@ -67,8 +67,6 @@
 //!   verdict or a counter (docs/OPENBSD_BUGS.md):
 //!   - a neighbor advertisement is read as an error: what follows its first eight bytes is
 //!     taken for a quoted packet (882);
-//!   - an error that quotes a packet of an `af-to` state of another protocol than TCP, UDP or
-//!     ICMP is not translated to the other family, but given its addresses (884);
 //!   - a translated message whose state's key holds another address than the message's own is
 //!     given the key's: the answer to a query to all the nodes' address, and a solicitation
 //!     (886).
@@ -78,7 +76,10 @@
 //!   (881). The id of a quoted ICMPv6 reply is compared with its own side's port, where the C
 //!   takes the echo's type (853). The id of an echo or its reply is translated, and no other
 //!   type's second word, which loses its first half in the C (883). A quoted UDP checksum is
-//!   taken away in an error that changes family too (885).
+//!   taken away in an error that changes family too (885). An error about a packet of an
+//!   `af-to` state of another protocol than TCP, UDP or ICMP goes on in the other family too,
+//!   when it quotes eight bytes of it, as those must; the C keeps it in its own, with the
+//!   other's addresses in it (884).
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -573,7 +574,8 @@ fn write_error(pd: &mut PfPdesc<'_>, pd2: &PfPdesc<'_>, ipoff2: u32) -> Option<(
 
 /// The error `pd` and the packet `pd2` that it quotes at `ipoff2` translated as the state `st`
 /// says. `pd2.sport` is the port of the keys' side `port`; `moved`: the quoted header has
-/// changed already. The verdict; none when there was no mbuf to write them in.
+/// changed already. The verdict, with the `reason` when the quotation is too short to change
+/// family; none when there was no mbuf to write them in.
 fn translate_quoted(
     pd: &mut PfPdesc<'_>,
     pd2: &mut PfPdesc<'_>,
@@ -581,23 +583,24 @@ fn translate_quoted(
     st: &PfState,
     port: usize,
     moved: bool,
+    reason: &mut u16,
 ) -> Option<u8> {
-    // A protocol without ports or ids of its own.
-    let other = pd2.hdrlen == 0;
-    let nk = if other {
-        two_keys(st).map(|k| k[usize::from(pd.didx)])
-    } else {
-        two_keys(st).and_then(|_| far_key(pd, st)).map(|(k, ..)| k)
-    };
-    let Some(nk) = nk else {
+    let Some((nk, ..)) = two_keys(st).and_then(|_| far_key(pd, st)) else {
         if moved {
             write_error(pd, pd2, ipoff2)?;
         }
         return Some(PF_PASS);
     };
-    // The C has no af-to for the other protocols: kept, with the other family's addresses taken
-    // for this one's (docs/OPENBSD_BUGS.md, 884).
-    if !other && pd.af != nk.af {
+    if pd.af != nk.af {
+        // A protocol without ports or ids has had nothing read past the IP header, which is
+        // about to be taken off: the packet must hold as much of it as of the others.
+        if pd2.hdrlen == 0 {
+            let what = "ICMP error message too short";
+            let m = pd.m.as_deref()?;
+            if pull::<[u8; QUOTED]>(m, pd2.off, reason, pd2.af, what).is_none() {
+                return Some(PF_DROP);
+            }
+        }
         return quoted_to_other_family(pd, pd2, ipoff2, nk, port);
     }
 
@@ -712,7 +715,7 @@ pub fn pf_test_state_icmp(
             }
             moved = pd2.ld32(SEQ) != seq;
         }
-        let v = translate_quoted(pd, &mut pd2, ipoff2, &st, port, moved);
+        let v = translate_quoted(pd, &mut pd2, ipoff2, &st, port, moved, reason);
         (v, st)
     } else {
         // A query or an answer, not related to another packet: it has a state of its own.
@@ -1400,7 +1403,7 @@ mod tests {
         {
             let naf = if af == AF_INET { AF_INET6 } else { AF_INET };
             let (h, o) = (net(af), net(naf));
-            for p in [TCP, UDP, icmp_of(af)] {
+            for p in protos(af) {
                 let np = if is_icmp(p) { icmp_of(naf) } else { p };
                 let st = afto_state(&em0, af, p);
                 // The one that tells its hop: the router's IPv4 address in B's IPv6 one.
@@ -1411,7 +1414,11 @@ mod tests {
                     b
                 };
                 // What A sent and what B sent, as each side knows them.
-                let q = |af, p, x, y, (sp, dp, seq)| quote(af, p, x, y, &head(af, p, sp, dp, seq));
+                let q = |af, p, x, y, (sp, dp, seq)| {
+                    // GRE has no port to change.
+                    let (sp, dp) = if p == GRE { (1, 2) } else { (sp, dp) };
+                    quote(af, p, x, y, &head(af, p, sp, dp, seq))
+                };
                 let sent = [
                     q(af, p, &h.a, &h.b, (PA, PB, 1500)),
                     q(naf, np, &o.n, &o.b, (PN, PB, 1500)),
@@ -1611,33 +1618,42 @@ mod tests {
         end_all();
     }
 
-    /// OPENBSD_BUGS 884: an error about a GRE packet of an af-to state keeps its family, with
-    /// the other one's addresses in it, or its own.
+    /// OPENBSD_BUGS 884: an error about a GRE packet changes family with it when it quotes eight
+    /// bytes of it, as one about a UDP packet must; its state refuses a shorter one. In one
+    /// family a shorter one passes.
     #[test]
-    fn an_error_about_another_protocol_does_not_change_family() {
+    fn an_error_about_another_protocol_quotes_as_much_to_change_family() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
-        let st = afto_state(&em0, AF_INET6, GRE);
-        let body = [9u8; 8];
-        let (h, o) = (&NET6, &NET4);
-        let b = error(
-            AF_INET6,
-            &h.r,
-            &h.b,
-            &quote(AF_INET6, GRE, &h.b, &h.a, &body),
-        );
-        let (got, pd) = test(&em0, PF_IN, &b);
-        judged(&got, PF_PASS, 0, Some(&st));
-        // The wire key's packet goes to the stack key's addresses, four bytes and zeroes.
-        let q = quote(AF_INET6, GRE, &o.n, &o.b, &body);
-        assert_eq!(bytes(&pd), error(AF_INET6, &o.b, &o.n, &q));
-        assert_eq!(pd.naf, AF_INET6);
-
-        let b = error(AF_INET, &o.r, &o.n, &quote(AF_INET, GRE, &o.n, &o.b, &body));
-        let (got, pd) = test(&em0, PF_IN, &b);
-        judged(&got, PF_PASS, 0, Some(&st));
-        assert_eq!(bytes(&pd), b);
-        end_all();
+        for (af, naf) in [(AF_INET, AF_INET6), (AF_INET6, AF_INET)] {
+            let (h, o) = (net(af), net(naf));
+            for ext in 0..3 {
+                for n in 0..=8 {
+                    let q = |af, x, y| longer(ext, quote(af, GRE, x, y, &[9; 8][..n]));
+                    let st = afto_state(&em0, af, GRE);
+                    for b in [
+                        error(af, &h.r, &h.b, &q(af, &h.b, &h.a)),
+                        error(naf, &o.r, &o.n, &q(naf, &o.n, &o.b)),
+                    ] {
+                        let (got, pd) = test(&em0, PF_IN, &b);
+                        let (v, why) = if n == 8 {
+                            (PF_AFRT, 0)
+                        } else {
+                            (PF_DROP, PFRES_SHORT)
+                        };
+                        judged(&got, v, why, Some(&st));
+                        assert!(n == 8 || bytes(&pd) == b);
+                    }
+                    end_all();
+                    let st = nat_state(&em0, af, GRE);
+                    let b = error(af, &h.r, &h.n, &q(af, &h.n, &h.b));
+                    let (got, pd) = test(&em0, PF_IN, &b);
+                    judged(&got, PF_PASS, 0, Some(&st));
+                    assert_eq!(bytes(&pd), error(af, &h.r, &h.a, &q(af, &h.a, &h.b)));
+                    end_all();
+                }
+            }
+        }
     }
 
     /// Errors with bytes of their quotation changed at random, or cut, against states of every
