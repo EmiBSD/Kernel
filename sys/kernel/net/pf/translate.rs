@@ -728,8 +728,9 @@ pub fn pf_modulate_sack(pd: &mut PfPdesc<'_>, dst: &PfStatePeer) -> bool {
     }
 
     if copyback && let Some(m) = pd.m.as_mut() {
-        // Without an mbuf for it the options stay as they were, and the segment, its checksum
-        // changed, is refused by its receiver: the C's outcome.
+        // The options were read from there, so the C's copy cannot fail; here it can, when the
+        // cluster is shared and there is none for a copy. The options then stay as they were,
+        // and the segment, its checksum changed, is refused by its receiver.
         let _ = m_copyback(m, optsoff, opts, M_DONTWAIT);
     }
     copyback

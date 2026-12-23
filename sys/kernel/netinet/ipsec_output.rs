@@ -883,6 +883,9 @@ pub(crate) mod testout {
     /// The internet's fixture, then IPsec's under its turn, the administrator's switches as
     /// the kernel boots with them.
     pub(crate) fn setup() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
+        // Before the others: it takes the clock's lock, which ND's fixture holds as it waits
+        // for the memory's.
+        testipsec::clock();
         let g = crate::netinet::ip_input::tests::setup();
         let t = testipsec::setup();
         ESP_ENABLE.store(1, Ordering::Relaxed);

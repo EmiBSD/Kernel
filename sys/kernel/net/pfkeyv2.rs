@@ -1219,6 +1219,9 @@ pub(crate) mod tests {
 
     impl Fix {
         pub(crate) fn new() -> Fix {
+            // Before the others: it takes the clock's lock, which ND's fixture holds as it
+            // waits for the memory's.
+            testipsec::clock();
             let wheel = timeout::tests::LOCK
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
