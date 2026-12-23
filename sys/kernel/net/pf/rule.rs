@@ -615,11 +615,13 @@ pub(crate) mod testrule {
 
     /// The tables' fixture, with no tag and no route label.
     pub(crate) fn setup() -> Setup {
-        let guards = [
-            pf_tag_test_setup(),
-            testtable::setup(),
-            crate::net::mbuf::tests::setup(),
-        ];
+        setup_under(pf_tag_test_setup())
+    }
+
+    /// [`setup`] for a test that takes other locks between the tags' turn, the first of all,
+    /// and pf's.
+    pub(crate) fn setup_under(tags: MutexGuard<'static, ()>) -> Setup {
+        let guards = [tags, testtable::setup(), crate::net::mbuf::tests::setup()];
         rtlabel_test_reset();
         Setup(guards)
     }

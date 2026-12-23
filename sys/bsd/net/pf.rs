@@ -11994,7 +11994,6 @@ mod tests {
                 natrule: None,
                 kif: kif.unwrap(),
                 match_rules: hal::ds::owned::OwnedList::new(),
-                src_nodes: hal::ds::owned::OwnedList::new(),
             };
             let ours = kp::PF_STATE_PL
                 .get_homed(PR_NOWAIT, || kp::PfState::new(conf, h, 0, flags))

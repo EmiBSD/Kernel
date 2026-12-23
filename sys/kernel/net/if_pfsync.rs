@@ -2537,7 +2537,7 @@ pub fn pfsync_would_defer(st: &PfState, m: &Mbuf) -> bool {
 /// meanwhile, or without memory.
 pub fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
     // pf_route is pf's to give (N8.5g2): until then such a packet does not wait.
-    if st.conf.rt == PF_ROUTETO && !PFSYNC_ROUTE.is_set() {
+    if st.rt().rt == PF_ROUTETO && !PFSYNC_ROUTE.is_set() {
         return Err(m);
     }
 
@@ -2665,7 +2665,7 @@ fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
         kpanic(format_args!("pfsync_defer_output: a state with no key"));
     };
 
-    if let Some(route) = PFSYNC_ROUTE.get().filter(|_| st.conf.rt == PF_ROUTETO) {
+    if let Some(route) = PFSYNC_ROUTE.get().filter(|_| st.rt().rt == PF_ROUTETO) {
         let mut reason = 0;
         let (action, mut pdesc) = pf_setup_pdesc(key.af, st.conf.direction, None, m, &mut reason);
         // Not ours any more: the packet goes with its descriptor, and the state's reference with
@@ -2864,7 +2864,8 @@ pub(crate) mod tests {
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pfvar::{PF_STATUS, PfRuleRef, PfStatePeer};
     use crate::net::pf::pfvar_priv::{
-        PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, pf_lock, testpf,
+        PF_STATE_KEY_PL, PF_STATE_PL, PfStateConf, PfStateHandles, PfStateKey, PfStateRt, pf_lock,
+        testpf,
     };
     use crate::net::pf::purge::{pf_free_state, pf_remove_state, teststate};
     use crate::net::pf::rule::pf_default_rule_init;
@@ -5123,7 +5124,6 @@ pub(crate) mod tests {
         let of = |id: u64, rt: u8, af: u8| {
             let conf = PfStateConf {
                 direction: PF_OUT,
-                rt,
                 ..PfStateConf::default()
             };
             let h = PfStateHandles {
@@ -5132,10 +5132,11 @@ pub(crate) mod tests {
                 natrule: None,
                 kif: g.kif.clone(),
                 match_rules: OwnedList::new(),
-                src_nodes: OwnedList::new(),
             };
             let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
             let st = st.expect("a state");
+            let addr = PfAddr::default();
+            st.set_rt(PfStateRt { rt, addr });
             st.id.set(id.to_be());
             let key = PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || {
                 PfStateKey::new([PfAddr::default(); 2], [1, 2], 0, 0, af, 17)

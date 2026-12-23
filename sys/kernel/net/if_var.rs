@@ -95,7 +95,7 @@
 //!   the reference count finalized; docs/SCAFFOLDING.md, removed by N7's `NetDevice`). Every
 //!   member outside [`Ifnet::rt`] is valid all zero, each by the `hal` test that proves its
 //!   type so (`hal::ds::link`, `hal::ds::list`, `hal::sync::once`, `hal::sync::mutex`'s `an_all_zero_*`), as an
-//!   atomic, or, for `ArcSlot`, which has no such test, as the two atomics it is made of;
+//!   atomic;
 //!   what is not (the queues' mutexes and tasks, the reference count's protocol, the
 //!   timeout, the hooks' lists, the driver's table) is built by `if_attach_common` into the
 //!   set-once [`IfRt`] (D-N6.3a-1). The zero-validity of the members:
@@ -103,7 +103,6 @@
 //!   | member | type | all zero is |
 //!   |---|---|---|
 //!   | `if_softc`, `if_mcast`, `if_mcast6`, `if_carp`, `if_pf_kif` | `PtrWord` | NULL (an `AtomicPtr`) |
-//!   | `if_pf_kif_n` | `hal::mem::pool::ArcSlot` | no kif, bound to no lock yet (two atomics: a NULL and a 0) |
 //!   | `if_nd` | [`NdIfinfoCell`](crate::netinet6::nd6::NdIfinfoCell) | `nd6_ifattach` not run (two atomics) |
 //!   | `if_bpf` | [`BpfTap`](crate::net::bpf::BpfTap) (`hal::sync::smr::SmrArcWord`) | no tap (an `AtomicPtr`: `hal::sync::smr`'s `an_all_zero_counted_word_is_null`) |
 //!   | `if_xname`, `if_description` | [`AtomicBytes`] | the empty string |
@@ -244,7 +243,7 @@ use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{MArc, MArray, MBox};
 use hal::mem::pool::ArcSlot;
 use hal::sync::mutex::Mutexed;
-use hal::sync::netlock::NetHeld;
+use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::once::OnceStatic;
 use hal::sync::refcnt::Refcnt;
 use hal::sync::rwlock::{Exclusive, Guarded, RawRwlock, Witness};
@@ -259,7 +258,7 @@ use crate::net::ifq::{Ifiqueue, Ifqueue};
 use crate::net::mbuf::{
     Mbuf, MbufBox, MbufList, MbufQueue, mq_delist, mq_dequeue, mq_drops, mq_len,
 };
-use crate::net::pf::pfvar::PfiKif;
+use crate::net::pf::pfvar::{PfiKif, PfiKifRef};
 use crate::netinet::in_var::{InIfaddr, InMulti};
 use crate::netinet6::in6_var::{In6Ifaddr, In6Multi};
 use crate::time::timeout::Timeout;
@@ -834,6 +833,11 @@ pub struct IfRt {
     pub(crate) iqs: OnceStatic<MArray<MBox<Ifiqueue>>>,
     /// \[N\] `if_addrlist`: list of addresses per if ([`Ifnet::if_addrlist`]).
     pub(crate) if_addrlist: IfaList,
+    /// \[N\] `if_pf_kif` for the kernel's pf: a handle of the interface's kif, put here by
+    /// pf's attach and taken by its detach, a net cell since every packet reads it under the
+    /// net lock alone ([`Ifnet::pf_kif`]). Empty until N8.7, whose switch deletes
+    /// [`Ifnet::if_pf_kif`] (`docs/SCAFFOLDING.md`).
+    pub(crate) if_pf_kif_n: Guarded<Option<PfiKifRef>>,
     /// `if_maddrlock`: keeps [`IfRt::if_maddrlist()`] and the `[m]` members of its records, taken
     /// through its witnesses (`rw_enter_write` is [`hal::sync::rwlock::RawRwlock::write`], the
     /// witness's drop `rw_exit_write`); the functions the C calls holding it take the
@@ -899,10 +903,6 @@ pub struct Ifnet {
     pub if_mcast6: PtrWord<core::ffi::c_void>,
     /// `if_pf_kif`: pf interface abstraction (pf's word).
     pub if_pf_kif: PtrWord<u8>,
-    /// `if_pf_kif` for the kernel's pf (`PF_LOCK`): a handle of the interface's kif, set by
-    /// pf's attach and taken by its detach. Empty until N8.7, whose switch deletes the word
-    /// above and gives this one its name (`docs/SCAFFOLDING.md`).
-    pub if_pf_kif_n: ArcSlot<PfiKif>,
     /// `if_carp` (`if_carp_ptr.carp_s`): carp if list (used by `IFT_ETHER`), its first
     /// pointer.
     pub if_carp: PtrWord<core::ffi::c_void>,
@@ -1002,7 +1002,6 @@ impl Ifnet {
             if_mcast: PtrWord::new(),
             if_mcast6: PtrWord::new(),
             if_pf_kif: PtrWord::new(),
-            if_pf_kif_n: ArcSlot::new(),
             if_carp: PtrWord::new(),
             if_carpdevidx: AtomicCell::new(),
             if_index: AtomicCell::new(),
@@ -1083,6 +1082,14 @@ impl Ifnet {
     #[inline]
     pub fn if_addrlist(&self) -> &IfaList {
         &self.rt().if_addrlist
+    }
+
+    /// `ifp->if_pf_kif`: the interface's kif, for as long as the reader of the net cells is
+    /// out; `None` while pf does not know the interface (and until N8.7,
+    /// [`IfRt::if_pf_kif_n`]). `panic(9)` before attach.
+    #[inline]
+    pub fn pf_kif<'a>(&'a self, nr: &'a NetReader<'_>) -> Option<&'a PfiKif> {
+        self.rt().if_pf_kif_n.get(nr).as_deref()
     }
 
     /// `&ifp->if_maddrlist`: the interface's multicast records (in [`IfRt`], keyed to its
@@ -1725,7 +1732,8 @@ pub struct IfgGroup {
     pub(crate) ifg_refcnt: AtomicU32,
     /// `ifg_pf_kif`: pf's kif of the group (pf's word).
     pub ifg_pf_kif: PtrWord<u8>,
-    /// `ifg_pf_kif` for the kernel's pf (`PF_LOCK`), as [`Ifnet::if_pf_kif_n`]: empty until
+    /// `ifg_pf_kif` for the kernel's pf: a handle of the group's kif, under `PF_LOCK` (no
+    /// packet reads it, as one reads its interface's, [`IfRt::if_pf_kif_n`]). Empty until
     /// N8.7, which leaves it alone here.
     pub ifg_pf_kif_n: ArcSlot<PfiKif>,
     /// `ifg_carp_demoted`.

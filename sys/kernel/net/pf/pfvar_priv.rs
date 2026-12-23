@@ -51,8 +51,8 @@
 //! `<net/pfvar_priv.h>`: pf's kernel-private objects (N8.5a): the locks of pf's data and the
 //! witnesses that open it; the state, its keys, its items and limiter links, the three
 //! indices of the state table (the keys' tree, `tree_id`, the state list), the limiters and
-//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack goes with its only
-//! users, the rule walk (N8.5g1).
+//! their pools. `struct pf_pdesc` is `pd.rs`'s (N8.5e); the anchor stack is its only user's,
+//! the rule walk (`rule_eval.rs`, N8.5g1).
 //!
 //! Upstream: sys/net/pfvar_priv.h @ 3ce1f3f79392
 //! LZ: sys/net/pfvar_priv.rs@e8249449d905
@@ -108,8 +108,11 @@
 //! - `pf_state` ([`PfState`]): `id`, `creatorid` relaxed words (`pf_state_insert` assigns
 //!   them after allocation, `pf.c:1337-1340`, before `tree_id`; the tree's comparator reads
 //!   them); the C's other `[I]` members are `conf` ([`PfStateConf`], plain); `rule`,
-//!   `anchor`, `natrule`, `kif` handles and `match_rules`, `src_nodes` owned lists, all
-//!   given to the constructor (the C's creator sets them before the state is shared);
+//!   `anchor`, `natrule`, `kif` handles and `match_rules` an owned list, all given to the
+//!   constructor (the C's creator sets them before the state is shared); `rt` with `rt_addr`
+//!   and `src_nodes` set once by the creator after it ([`PfState::set_rt`],
+//!   [`PfState::set_src_nodes`]: `pf_create_state` takes the state's item first, `pf.c:5154`,
+//!   and maps its route and links its nodes later, `:5274-5290`), one load-acquire a read;
 //!   `entry_list` a `PinEntry` of [`PF_STATE_LIST`] (\[L\]), `entry_id` a
 //!   `PinTreeEntry` of [`TREE_ID`] (ST), the C's `gc_list` (\[g\]) no member: the purge's
 //!   collected states, at most 64, are a local array of handles; `src`, `dst` relaxed words
@@ -124,7 +127,8 @@
 //!   cannot reach the word: a type, not a `diagnostic` check) and `state_flags` only by
 //!   [`PfState::or_state_flags`]
 //!   (the deviation above); `refcnt` the handle's
-//!   count; `linkage` an owned list on PF; the pfsync members `sync`
+//!   count; `half_open`, which the C has not, whether `states_halfopen` counts the state
+//!   (`docs/OPENBSD_BUGS.md` 930); `linkage` an owned list on PF; the pfsync members `sync`
 //!   ([`PfStateSync`]) and `sync_list`.
 //! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
 //!   the key is shared); `sk_entry` (ST); `sk_states` an owned list of [`PfStateItem`]s
@@ -151,7 +155,7 @@
 use core::cell::Cell;
 use core::cmp::Ordering as CmpOrdering;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, AtomicU8};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use hal::cpu::intr::{IPL_NET, IPL_NONE, IPL_SOFTNET};
 use hal::ds::owned::{OwnedEntry, OwnedList, SecondaryEntry, SecondaryList, SecondaryRef};
@@ -166,17 +170,20 @@ use hal::sync::slot::LoanSlot;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{SaFamily, Time};
 use sysdefs::net::pfvar::{
-    PF_LIMIT_STATES, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
+    PF_LIMIT_STATES, PF_SK_STACK, PF_SOURCELIM_NAME_LEN, PF_STATELIM_NAME_LEN, PF_TABLE_NAME_SIZE,
     PFTM_UNLINKED, PfAddr,
 };
+use sysdefs::netinet::in_::IPPROTO_TCP;
+use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
-use crate::assert::kassert;
+use crate::assert::{kassert, kpanic};
 use crate::net::if_pfsync::{PFSYNC_S_NONE, PfsyncDeferrals};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
 use crate::net::pf::pfvar::{
-    PF_PART_RUN, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef, PfStatePeer,
-    PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
+    PF_PART_RUN, PF_STATUS, PfRuleRef, PfRuleSlist, PfSnHead, PfSnItem, PfSrcNode, PfSrcNodeRef,
+    PfStatePeer, PfiKifRef, PfrKtableRef, cstr, made, pf_addr_compare, pf_pool_limit_set,
 };
+use crate::netinet::tcp_fsm::tcps_haveestablished;
 
 /// The witness of `PF_LOCK()`: [`PF_LOCK`] held exclusively, as at every C site. Made by
 /// [`pf_lock`]; its drop is `PF_UNLOCK()`. Opens the cells of every member the C guards with
@@ -440,8 +447,6 @@ impl PfStateSync {
 pub struct PfStateConf {
     /// `direction`.
     pub direction: u8,
-    /// `rt_addr`.
-    pub rt_addr: PfAddr,
     /// `creation`.
     pub creation: i32,
     /// `rtableid[2]`: stack and wire.
@@ -464,8 +469,6 @@ pub struct PfStateConf {
     pub max_mss: u16,
     /// `delay`.
     pub delay: u16,
-    /// `rt`.
-    pub rt: u8,
     /// `statelim`.
     pub statelim: u8,
     /// `sourcelim`.
@@ -485,8 +488,16 @@ pub struct PfStateHandles {
     pub kif: PfiKifRef,
     /// `match_rules`.
     pub match_rules: OwnedList<PfRuleSlist>,
-    /// `src_nodes`.
-    pub src_nodes: OwnedList<PfSnHead>,
+}
+
+/// `st->rt` and `st->rt_addr`: how a state's packets are routed (`PF_ROUTETO`, ...; 0 for the
+/// routing table) and to what address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PfStateRt {
+    /// `rt`.
+    pub rt: u8,
+    /// `rt_addr`.
+    pub addr: PfAddr,
 }
 
 /// A counted handle of a state (`pf_state_ref`).
@@ -522,9 +533,11 @@ pub struct PfState {
     pub anchor: Option<PfRuleRef>,
     /// `natrule` (`[I]`).
     pub natrule: Option<PfRuleRef>,
-    /// `src_nodes` (`[I]`; read through [`PfState::src_nodes`], which leaves out the items
-    /// whose node was taken).
-    src_nodes: OwnedList<PfSnHead>,
+    /// `rt` and `rt_addr` (`[I]`, set once: [`PfState::set_rt`]).
+    rt: OnceStatic<PfStateRt>,
+    /// `src_nodes` (`[I]`, set once: [`PfState::set_src_nodes`]; read through
+    /// [`PfState::src_nodes`], which leaves out the items whose node was taken).
+    src_nodes: OnceStatic<OwnedList<PfSnHead>>,
     /// `key[2]`: stack and wire, each set once by `pf_state_key_attach` (one load-acquire a
     /// read, where the C's is a plain load).
     pub key: [OnceStatic<PfStateKeyRef>; 2],
@@ -548,6 +561,9 @@ pub struct PfState {
     /// `state_flags`: or-ed under the state lock exclusive, read with none
     /// ([`PfState::state_flags`]).
     state_flags: AtomicCell<u16>,
+    /// The state counts in `states_halfopen` ([`PfState::count_half_open`],
+    /// [`PfState::uncount_half_open`]). In no image of the state.
+    half_open: AtomicBool,
     /// `linkage`: the state's limiter links (PF: wired by `pf_create_state`, unwired by
     /// `pf_remove_state`).
     pub linkage: ExclGuarded<OwnedList<PfStateLinkage>>,
@@ -576,7 +592,8 @@ impl PfState {
             rule: h.rule,
             anchor: h.anchor,
             natrule: h.natrule,
-            src_nodes: h.src_nodes,
+            rt: OnceStatic::new(),
+            src_nodes: OnceStatic::new(),
             key: [OnceStatic::new(), OnceStatic::new()],
             kif: h.kif,
             mtx: Mutexed::new(IPL_NET, ()),
@@ -587,6 +604,7 @@ impl PfState {
             if_index_out: AtomicCell::new(),
             timeout: AtomicCell::new(),
             state_flags: AtomicCell::new(),
+            half_open: AtomicBool::new(false),
             linkage: ExclGuarded::keyed(PF_LOCK.id(), PF_PART_RUN, OwnedList::new()),
         };
         st.timeout.set(timeout);
@@ -594,17 +612,44 @@ impl PfState {
         st
     }
 
+    /// `st->rt` and `st->rt_addr`, given once by the state's creator before it shares it;
+    /// `panic(9)` for a second time.
+    pub fn set_rt(&self, rt: PfStateRt) {
+        if self.rt.set(rt).is_err() {
+            kpanic(format_args!("pf: a state's route set twice"));
+        }
+    }
+
+    /// How the state's packets are routed: by the routing table, to no address, for a state
+    /// given no route.
+    pub fn rt(&self) -> PfStateRt {
+        self.rt.get().copied().unwrap_or_default()
+    }
+
+    /// The state's source nodes, each already counting it, given once by the state's creator
+    /// before it shares it; `panic(9)` for a second time.
+    pub fn set_src_nodes(&self, nodes: OwnedList<PfSnHead>) {
+        if self.src_nodes.set(nodes).is_err() {
+            kpanic(format_args!("pf: a state's source nodes set twice"));
+        }
+    }
+
+    /// The items of the source nodes the state was given.
+    fn src_node_items(&self) -> impl Iterator<Item = &PfSnItem> {
+        self.src_nodes.get().into_iter().flatten()
+    }
+
     /// The state's source nodes (`SLIST_FOREACH(sni, &st->src_nodes, next)`, `sni->sn`), but
     /// for those [`PfState::rm_src_node`] took.
     pub fn src_nodes(&self) -> impl Iterator<Item = &PfSrcNodeRef> {
-        self.src_nodes.iter().filter_map(PfSnItem::live)
+        self.src_node_items().filter_map(PfSnItem::live)
     }
 
     /// `pf_state_rm_src_node`: the state no longer has the source node `sn`, if it had it,
     /// and the node counts one state less. The state's list is this module's own, so that no
     /// reader of it can miss the mark.
     pub fn rm_src_node(&self, pf: &PfWrite, sn: &PfSrcNode) {
-        for sni in &self.src_nodes {
+        for sni in self.src_node_items() {
             if sni
                 .live()
                 .is_some_and(|have| core::ptr::eq(&raw const **have, sn))
@@ -619,7 +664,7 @@ impl PfState {
     /// The state gives up its source nodes, one a step, each still counting it: the caller's
     /// (`pf_src_tree_remove_state`) to count down. A node is given once, whoever asks.
     pub fn take_src_nodes(&self, pf: &PfWrite) -> impl Iterator<Item = &PfSrcNodeRef> {
-        self.src_nodes.iter().filter_map(|sni| {
+        self.src_node_items().filter_map(|sni| {
             let sn = sni.live()?;
             sni.set_gone(pf);
             Some(sn)
@@ -634,6 +679,36 @@ impl PfState {
     /// `st->state_flags`, read with no lock.
     pub fn state_flags(&self) -> u16 {
         self.state_flags.get()
+    }
+
+    /// Whether the state's source has neither finished its TCP handshake nor closed.
+    fn is_half_open(&self) -> bool {
+        let s = i32::from(self.src.state.get());
+        s != TCPS_CLOSED && !tcps_haveestablished(s)
+    }
+
+    /// Counts the state in `states_halfopen` if it is a TCP connection half open.
+    /// `pf_state_insert`'s, after its last step that can fail and before it gives back the
+    /// state lock (its witness): no other CPU has found the state yet, so none can take it out
+    /// before it is in.
+    pub(super) fn count_half_open(&self, _w: &StWrite<'_>) {
+        let stack = self.key[PF_SK_STACK].get();
+        if stack.is_some_and(|k| i32::from(k.proto) == IPPROTO_TCP) && self.is_half_open() {
+            PF_STATUS.states_halfopen.fetch_add(1, Ordering::Relaxed);
+            self.half_open.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes the state out of `states_halfopen`, if it counts there and is half open no more:
+    /// once, whoever asks and however often. `pf_set_protostate` asks, and so must whoever
+    /// writes the source's `state` in another way (pfsync's updates), after it.
+    pub fn uncount_half_open(&self) {
+        if self.half_open.load(Ordering::Relaxed)
+            && !self.is_half_open()
+            && self.half_open.swap(false, Ordering::Relaxed)
+        {
+            PF_STATUS.states_halfopen.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// `mtx_enter(&st->mtx)`: this state's own mutex, at `IPL_NET`, held until the guard
@@ -1302,7 +1377,6 @@ pub(crate) mod testpf {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         let st = PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
@@ -1331,7 +1405,7 @@ pub(crate) mod testpf {
 mod tests {
     use hal::mem::pool::PR_NOWAIT;
     use hal::sync::rwlock::{ExclGuarded, Guarded, Witness};
-    use sysdefs::net::pfvar::{PFSTATE_ALLOWOPTS, PFSTATE_INP_UNLINKED};
+    use sysdefs::net::pfvar::{PF_IN, PF_ROUTETO, PFSTATE_ALLOWOPTS, PFSTATE_INP_UNLINKED};
 
     use super::*;
 
@@ -1458,7 +1532,6 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         PF_STATE_PL
             .get_homed(PR_NOWAIT, || {
@@ -1495,6 +1568,32 @@ mod tests {
             (other.timeout(), usize::from(st.timeout())),
             (1, PFTM_UNLINKED)
         );
+    }
+
+    /// What a state's creator writes before it shares the state is written once.
+    #[test]
+    #[should_panic(expected = "a state's route set twice")]
+    fn a_state_has_one_route() {
+        let _turn = testpf::setup();
+        let st = testpf::state(&testpf::kif("em0"), PF_IN, 1);
+        assert_eq!(st.rt().rt, 0);
+        let rt = PfStateRt {
+            rt: PF_ROUTETO,
+            addr: PfAddr::default(),
+        };
+        st.set_rt(rt);
+        assert_eq!(st.rt().rt, PF_ROUTETO);
+        st.set_rt(rt);
+    }
+
+    #[test]
+    #[should_panic(expected = "a state's source nodes set twice")]
+    fn a_state_has_its_source_nodes_once() {
+        let _turn = testpf::setup();
+        let st = testpf::state(&testpf::kif("em0"), PF_IN, 1);
+        assert_eq!(st.src_nodes().count(), 0);
+        st.set_src_nodes(OwnedList::new());
+        st.set_src_nodes(OwnedList::new());
     }
 
     /// `pf.c:2225`'s `|=` under the state lock exclusive keeps the creator's flags.

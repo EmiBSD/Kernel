@@ -1030,9 +1030,9 @@ fn status_set_if(ioc: &mut PfIoctl, pi: &mut PfiocIface) -> Result<(), Errno> {
 /// among them (`docs/OPENBSD_BUGS.md` 874).
 fn status_clear(pi: &mut PfiocIface) -> Result<(), Errno> {
     let name = PfName::new(&pi.pfiio_name)?;
-    under_net(|w, _| {
+    under_net(|w, net| {
         if !name.is_empty() {
-            pfi_update_status(w, name.array(), None);
+            pfi_update_status(w, net, name.array(), None);
             return;
         }
         let s = &PF_STATUS;
@@ -1181,6 +1181,7 @@ mod tests {
     use crate::net::pf::pfvar_priv::testpf;
     use crate::net::pf::purge::PF_PURGE_STATES_TASK;
     use crate::net::pf::rule::testrule;
+    use crate::net::pf::tag::pf_tag_test_setup;
     use crate::net::unix::tests::G;
     use crate::time::timeout;
 
@@ -1483,11 +1484,13 @@ mod tests {
     }
 
     fn setup() -> Fix {
+        // The first of every test's turns.
+        let tags = pf_tag_test_setup();
         let wheel = timeout::tests::LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
-        let setup = testrule::setup();
+        let setup = testrule::setup_under(tags);
         pf_ioctl_test_reset();
         let limits = PF_POOL_LIMITS.each_ref().map(|l| {
             let read = |v: &AtomicU32| v.load(Ordering::Relaxed);

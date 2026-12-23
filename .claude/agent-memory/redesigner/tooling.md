@@ -837,3 +837,4 @@ metadata:
 - The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
 - Code under a `cfg(feature)` whose other sites are still unwritten is checked by taking those sites out for one `just cargo check --features <f>` and restoring them with `git checkout` of the named files: what is left is this slice's own errors (N8.6c1c, `pfsync`).
 - An argument that only a feature's code reads takes `#[cfg_attr(not(feature = "<f>"), allow(unused_variables))]` on the function, not a `let _ =` in its body (N8.6c1c).
+- To split finished work into steps while a build reads the tree: keep each step's files in a copy, `git hash-object -w` and `git update-index --cacheinfo` them, commit, and check each step in an exported tree (`git archive`) with a target of its own (N8.5g1)

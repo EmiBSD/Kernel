@@ -862,7 +862,8 @@ pub fn pf_build_tcp(r: Option<&PfRule>, t: &PfTcpSeg, reason: Option<&mut u16>) 
         ip.set_ip_hl((IP_LEN >> 2) as u8);
         data[..hlen].copy_from_slice(bytes_of(&[ip]));
     } else {
-        // The hop limit is the default whatever `ttl` says, as the C's.
+        // The hop limit is the default whatever `ttl` says, as the C's
+        // (`docs/OPENBSD_BUGS.md` 939, open).
         let ip6 = new_ip6(0, tlen as u32, 0, TCP, &t.saddr, &t.daddr);
         data[..hlen].copy_from_slice(bytes_of(&[ip6]));
     }

@@ -6158,14 +6158,11 @@ mod tests {
         while NATIVE_STATES.nout() != nout {
             purge::pf_purge_expired_states::<G>(1 << 20, 64);
         }
-        let left = [
-            PF_STATUS.states_halfopen.replace(half[0]),
-            native_status
-                .states_halfopen
-                .swap(half[1], AtomicOrdering::Relaxed),
-        ];
-        assert_ne!(left[0], half[0]);
-        assert_eq!(left[0].wrapping_sub(half[0]), left[1].wrapping_sub(half[1]));
+        // Every state is over: the kernel's half open count is back; this copy's drifts
+        // (OPENBSD_BUGS 908), and is not left to another test.
+        assert_ne!(PF_STATUS.states_halfopen.replace(half[0]), half[0]);
+        let left = native_status.states_halfopen.load(AtomicOrdering::Relaxed);
+        assert_eq!(left, half[1]);
         let mut io = Box::new([zeroed::<PfiocTable>(); 2]);
         for io in io.iter_mut() {
             io.pfrio_flags = PFR_FLAG_ALLRSETS;

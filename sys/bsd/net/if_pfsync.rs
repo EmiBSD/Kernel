@@ -4906,19 +4906,11 @@ mod tests {
             [crate::net::pf::PF_STATE_PL.nout(), NATIVE_STATES.nout()],
             nout
         );
-        // The half open connections that a peer counts out without one counted in (908): as many
-        // of each copy's, and none is left to another test.
-        let now = [
-            PF_STATUS.states_halfopen.replace(half[0]),
-            NATIVE_STATUS
-                .states_halfopen
-                .swap(half[1], Ordering::Relaxed),
-        ];
-        assert_eq!(
-            now[1].wrapping_sub(half[1]),
-            now[0].wrapping_sub(half[0]),
-            "{now:?}"
-        );
+        // The half open connections: the kernel's count is back where it was. This copy's drifts
+        // (908), and is not left to another test.
+        let now = NATIVE_STATUS.states_halfopen.load(Ordering::Relaxed);
+        assert_eq!(now, half[1]);
+        PF_STATUS.states_halfopen.set(half[0]);
         PF_STATUS.running.set(0);
         NATIVE_STATUS.running.set(0);
         native::pfsync_test_reset();

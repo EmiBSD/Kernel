@@ -1066,10 +1066,10 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes,
         };
         let st = PF_STATE_PL.get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0));
         let st = st.unwrap();
+        st.set_src_nodes(src_nodes);
         teststate::due(&st, 100);
         teststate::insert(&st, wire, stack).unwrap();
         st.id.get()

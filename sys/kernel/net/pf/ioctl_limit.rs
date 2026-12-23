@@ -147,6 +147,7 @@ use crate::dev::rnd::arc4random;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::limiter::{pf_source_untable, pf_sourcelim_find, pf_statelim_find};
 use crate::net::pf::pf_if::pfi_update_status;
+use crate::net::pf::pf_ioctl::under_net;
 use crate::net::pf::pf_norm::pf_frag_lock;
 use crate::net::pf::pf_ruleset::pf_main_ruleset;
 use crate::net::pf::pf_table_ioctl::{pfr_attach_table, pfr_detach_table};
@@ -729,16 +730,14 @@ pub fn pf_status_clear(_w: &PfWrite) {
 /// counters of the interface it names.
 pub fn pf_status_read() -> PfStatusWire {
     let mut pfs = PfStatusWire::zeroed();
-    {
-        let _net = NETLOCK.write();
-        let pf = pf_lock();
+    under_net(|pf, net| {
         {
             let _frag = pf_frag_lock();
             status_image(&mut pfs);
         }
         let ifname = pfs.ifname;
-        pfi_update_status(&pf, &ifname, Some(&mut pfs));
-    }
+        pfi_update_status(pf, net, &ifname, Some(&mut pfs));
+    });
     pfs.fcounters = PF_STATUS.fcounters.read();
     pfs
 }
@@ -940,7 +939,6 @@ mod tests {
             natrule: None,
             kif: kif.clone(),
             match_rules: OwnedList::new(),
-            src_nodes: OwnedList::new(),
         };
         PF_STATE_PL
             .get_homed(PR_NOWAIT, || PfState::new(conf, h, 0, 0))
