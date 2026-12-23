@@ -41,6 +41,7 @@ use core::sync::atomic::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use super::reg::{Fpreg, Reg};
 use crate::cpu::CpuCore;
 use crate::cpu::thread::{MachineSlot, SONPROC, UserStart};
 use crate::syscall::ChildReturn;
@@ -76,6 +77,13 @@ static GATES: Mutex<BTreeMap<usize, Arc<Gate>>> = Mutex::new(BTreeMap::new());
 /// The child's returns [`thread_setup`] was given, by the child's slot address (an address a
 /// later child reuses is overwritten): the host's record of the machine's trap frame writes.
 static CHILD_RETURNS: Mutex<BTreeMap<usize, ChildReturn>> = Mutex::new(BTreeMap::new());
+
+/// The registers a test gave a thread ([`set_regs`]), by its slot's address.
+static REGS: Mutex<BTreeMap<usize, (Reg, Fpreg)>> = Mutex::new(BTreeMap::new());
+
+/// `process_get_pacmask`: arm64's mask, as the register sets are arm64's (its user space is
+/// 39 bits wide).
+pub(crate) const PACMASK: Option<u64> = Some(u64::MAX << 39);
 
 /// A mutex's guard, a panicking test's poison ignored.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -172,6 +180,23 @@ pub(crate) fn child_return_of(slot: &MachineSlot) -> Option<ChildReturn> {
     lock(&CHILD_RETURNS)
         .get(&core::ptr::from_ref(slot).addr())
         .copied()
+}
+
+/// The registers of the thread whose slot is `slot` from now on, for [`regs_of`]
+/// (`hal::cpu::thread::set_thread_regs`).
+pub(crate) fn set_regs(slot: &MachineSlot, regs: (Reg, Fpreg)) {
+    lock(&REGS).insert(core::ptr::from_ref(slot).addr(), regs);
+}
+
+/// The registers of the thread whose slot is `slot`: what a test set, zeros otherwise (there
+/// is no trap frame), with the slot's TCB.
+pub(crate) fn regs_of(slot: &MachineSlot) -> (Reg, Fpreg) {
+    let (mut reg, fpreg) = lock(&REGS)
+        .get(&core::ptr::from_ref(slot).addr())
+        .copied()
+        .unwrap_or((crate::user::zeroed(), Fpreg::zeroed()));
+    reg.r_tpidr = tcb_of(slot) as u64;
+    (reg, fpreg)
 }
 
 /// `TCB_GET(p)` of the thread whose slot is `slot`: its host `Mdproc`'s, 0 before one is set.

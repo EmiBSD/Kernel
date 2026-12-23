@@ -146,9 +146,6 @@
 //! Status: unwired until N8.7 (decision 59): `bsd`'s copy runs the image.
 //!
 //! ## Deviations
-//! - Not here yet, a visible `unported!`: a `SADB_FLUSH` of every type
-//!   (`SADB_SATYPE_UNSPEC`), which flushes the policies first (N8.6d's run C). It is answered
-//!   with `ENOSYS` in `sadb_msg_errno`, and nothing was changed.
 //! - The answer to a `SADB_GETSPI` says the SA is mature, though it is larval until its
 //!   `SADB_UPDATE`: the C exports an SA of its own making, all zero but the SPI
 //!   (`pfkeyv2.c:1232-1237`; docs/OPENBSD_BUGS.md row 782).
@@ -230,12 +227,13 @@ use super::pfkeyv2_convert::{
 use super::pfkeyv2_parsemessage::{
     AddrSlot, AddressExt, BITMAP_X_FLOW, Headers, KeySlot, LifetimeSlot, ProtocolSlot, SaSlot,
 };
+use super::pfkeyv2_spd::pfkeyv2_policy_flush;
 use crate::assert::kpanic;
-use crate::base::prf::unported;
 use crate::netinet::ip_ipsp::{
     IpsecInit, Tdb, gettdb, puttdb, reserve_spi, tdb_addtimeouts, tdb_alloc, tdb_bundle,
     tdb_delete, tdb_init, tdb_onext, tdb_readdress, tdb_walk,
 };
+use crate::netinet::ip_spd::spd_table_walk;
 use crate::proc::ProcGlue;
 
 /// The lifetimes a request sets, in the C's order.
@@ -282,7 +280,7 @@ impl SysctlWalk {
 }
 
 /// `f` with the net lock written (`NET_LOCK()` .. `NET_UNLOCK()`).
-fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
+pub(super) fn net_locked<R>(f: impl FnOnce(&mut NetWriter<'_>) -> R) -> R {
     let w = NETLOCK.write();
     let Some(net) = NetHeld::of(&w) else {
         kpanic(format_args!("pfkeyv2: no net lock"));
@@ -537,7 +535,7 @@ fn check_sa_request(request: &Headers<'_>) -> Result<(), Errno> {
 
 /// The two addresses of the flow that `request` carries, as the C answers them: `import_flow`
 /// masks them in place in the message, `sa_len` bytes of each, and leaves the bytes after.
-fn export_masked_flow<S: ExtSink>(
+pub(super) fn export_masked_flow<S: ExtSink>(
     s: &mut S,
     request: &Headers<'_>,
     flow: &Flow,
@@ -766,10 +764,8 @@ pub(super) fn pfkeyv2_get_sa<'a>(
 /// its policies and then every SA; `EINVAL` for a type that has none.
 pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
     match satype {
-        // The policies go first (`spd_table_walk(rdomain, pfkeyv2_policy_flush, NULL)`): N8.6d's
-        // run C.
-        SADB_SATYPE_UNSPEC => return Err(unported!("pfkeyv2: SADB_FLUSH of the policies")),
-        SADB_SATYPE_AH
+        SADB_SATYPE_UNSPEC
+        | SADB_SATYPE_AH
         | SADB_SATYPE_ESP
         | SADB_X_SATYPE_IPIP
         | SADB_X_SATYPE_IPCOMP
@@ -777,7 +773,10 @@ pub(super) fn pfkeyv2_flush(satype: u8, rdomain: u32) -> Result<(), Errno> {
         _ => return Err(Errno::EINVAL),
     }
     net_locked(|net| {
-        // As the C, no answer of the walk is looked at: `pfkeyv2_sa_flush` never refuses.
+        // As the C, no answer of a walk is looked at: neither has anything to refuse.
+        if satype == SADB_SATYPE_UNSPEC {
+            let _ = spd_table_walk(net, rdomain, |net, ipo| pfkeyv2_policy_flush(net, ipo));
+        }
         let _ = tdb_walk(net, rdomain, |net, tdb, _last| {
             pfkeyv2_sa_flush(net, tdb, satype);
             Ok(())
@@ -924,7 +923,7 @@ pub fn pfkeyv2_sysctl_walker(
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The messages as a process writes them to a `PF_KEY` socket, over the socket's fixture
     //! ([`Fix`]) and an empty SA database: what each answers, byte by byte from the C's
     //! structures, and what it leaves on the tables. Every test gives back the SAs, the mbufs
@@ -960,39 +959,38 @@ mod tests {
     use crate::netinet::ip_ipsp::{SaKey, TDB_POOL, tdb_set_tag, tdb_test_reset, tdbstat_add};
     use crate::testutil::{fail_pages, user_bytes};
 
-    const A: u32 = 0x0a00_0001;
-    const B: u32 = 0x0a00_0002;
+    pub(crate) const A: u32 = 0x0a00_0001;
+    pub(crate) const B: u32 = 0x0a00_0002;
     const C: u32 = 0x0a00_0003;
     /// The SA type whose transform the kernel has whatever slice is merged.
-    const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
-    const ESP: u8 = SADB_SATYPE_ESP;
+    pub(crate) const TCP: u8 = SADB_X_SATYPE_TCPSIGNATURE;
+    pub(crate) const ESP: u8 = SADB_SATYPE_ESP;
 
-    /// `EEXIST`, `ESRCH`, `EOPNOTSUPP` and `ENOSYS` in `sadb_msg_errno`.
+    /// `EEXIST`, `ESRCH` and `EOPNOTSUPP` in `sadb_msg_errno`.
     const E_EXIST: u8 = 17;
-    const E_SRCH: u8 = 3;
+    pub(crate) const E_SRCH: u8 = 3;
     const E_OPNOTSUPP: u8 = 45;
-    const E_NOSYS: u8 = 78;
 
     /// A process of routing table 0 with one socket.
-    struct Proc {
-        f: Fix,
-        so: So,
+    pub(crate) struct Proc {
+        pub(crate) f: Fix,
+        pub(crate) so: So,
     }
 
     impl Proc {
-        fn new() -> Proc {
+        pub(crate) fn new() -> Proc {
             let f = Fix::new();
             let so = f.open(0);
             Proc { f, so }
         }
 
         /// A message of this process's, numbered 7.
-        fn msg(&self, ty: u8, satype: u8) -> Builder {
+        pub(crate) fn msg(&self, ty: u8, satype: u8) -> Builder {
             Builder::new(ty, satype, self.f.p.process().ps_pid)
         }
 
         /// The answer to a message of type `ty`: its header with `errno`, then `exts`.
-        fn answer(&self, ty: u8, errno: u8, satype: u8, exts: &[Vec<u8>]) -> Vec<u8> {
+        pub(crate) fn answer(&self, ty: u8, errno: u8, satype: u8, exts: &[Vec<u8>]) -> Vec<u8> {
             let len = 16 + exts.iter().map(Vec::len).sum::<usize>();
             let pid = self.f.p.process().ps_pid.cast_unsigned();
             let mut v = header(ty, errno, satype, len, 7, pid);
@@ -1002,7 +1000,7 @@ mod tests {
 
         /// `m` written, whose answer is `want`.
         #[track_caller]
-        fn answered(&self, m: Builder, want: Vec<u8>) {
+        pub(crate) fn answered(&self, m: Builder, want: Vec<u8>) {
             let m = m.build();
             assert_eq!(send(self.f.p, &self.so, &m, 0), Ok(m.len()));
             assert_eq!(drain(&self.f, &self.so), vec![want]);
@@ -1011,7 +1009,7 @@ mod tests {
 
         /// `m` written, answered with itself.
         #[track_caller]
-        fn echoed(&self, m: Builder) {
+        pub(crate) fn echoed(&self, m: Builder) {
             let m = m.build();
             assert_eq!(send(self.f.p, &self.so, &m, 0), Ok(m.len()));
             assert_eq!(drain(&self.f, &self.so), vec![m]);
@@ -1029,24 +1027,24 @@ mod tests {
 
         /// `m` written, refused with `e` and not answered.
         #[track_caller]
-        fn refused(&self, m: Builder, e: Errno) {
+        pub(crate) fn refused(&self, m: Builder, e: Errno) {
             assert_eq!(send(self.f.p, &self.so, &m.build(), 0), Err(e));
             assert!(drain(&self.f, &self.so).is_empty());
             self.f.no_buffers();
         }
 
-        fn done(self) {
+        pub(crate) fn done(self) {
             self.f.done(vec![self.so]);
         }
     }
 
     /// The `sockaddr_in` of the address `a`.
-    fn sin(a: u32) -> Vec<u8> {
+    pub(crate) fn sin(a: u32) -> Vec<u8> {
         su(a).sa_bytes().to_vec()
     }
 
     /// An extension by its bytes after `sadb_ext_len` and `sadb_ext_type`.
-    fn ext(t: u16, parts: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn ext(t: u16, parts: &[&[u8]]) -> Vec<u8> {
         let body = parts.concat();
         assert_eq!((4 + body.len()) % 8, 0);
         let units = u16::try_from((4 + body.len()) / 8).expect("a short extension");
@@ -1060,11 +1058,11 @@ mod tests {
     }
 
     /// An address extension of the address `a`.
-    fn addr_ext(t: u16, a: u32) -> Vec<u8> {
+    pub(crate) fn addr_ext(t: u16, a: u32) -> Vec<u8> {
         ext(t, &[&[0; 4], &sin(a)])
     }
 
-    fn addr(b: Builder, t: u16, a: u32) -> Builder {
+    pub(crate) fn addr(b: Builder, t: u16, a: u32) -> Builder {
         b.ext(t, &SadbAddress::default(), &sin(a))
     }
 
@@ -1078,7 +1076,7 @@ mod tests {
         b.ext(t, &sa, &[])
     }
 
-    fn rdomain(b: Builder, dom1: u16, dom2: u16) -> Builder {
+    pub(crate) fn rdomain(b: Builder, dom1: u16, dom2: u16) -> Builder {
         let r = SadbXRdomain {
             sadb_x_rdomain_dom1: dom1,
             sadb_x_rdomain_dom2: dom2,
@@ -1089,7 +1087,7 @@ mod tests {
 
     /// An SA `spi` to `dst` put on the tables of `domain` without a message, made at the epoch,
     /// whatever the tests' clock says.
-    fn put_sa(domain: u32, satype: u8, spi: u32, dst: u32) -> PoolArc<Tdb> {
+    pub(crate) fn put_sa(domain: u32, satype: u8, spi: u32, dst: u32) -> PoolArc<Tdb> {
         net_locked(|net| {
             let tdb = tdb_alloc(domain);
             let n = tdb.n.get_mut(net);
@@ -1105,7 +1103,7 @@ mod tests {
     }
 
     /// The SPIs on the tables of `domain`, in order.
-    fn spis(domain: u32) -> Vec<u32> {
+    pub(crate) fn spis(domain: u32) -> Vec<u32> {
         let mut v = Vec::new();
         net_locked(|net| {
             tdb_walk(net, domain, |net, tdb, _| {
@@ -1119,7 +1117,7 @@ mod tests {
     }
 
     /// Every SA of `domain` deleted.
-    fn empty(domain: u32) {
+    pub(crate) fn empty(domain: u32) {
         net_locked(|net| {
             let _ = tdb_walk(net, domain, |net, tdb, _| {
                 tdb_delete(net, tdb);
@@ -1298,13 +1296,12 @@ mod tests {
         p.echoed(p.msg(SADB_FLUSH, ESP));
         p.refused(p.msg(SADB_FLUSH, 3), Errno::EINVAL);
         p.refused(p.msg(SADB_FLUSH, 10), Errno::EINVAL);
-        // The flush of everything waits for the policies': nothing is touched.
-        let one = put_sa(0, ESP, 0x1000, B);
-        p.answered(p.msg(SADB_FLUSH, 0), p.answer(SADB_FLUSH, E_NOSYS, 0, &[]));
-        assert_eq!(spis(0), [0x1000]);
-        net_locked(|net| pfkeyv2_sa_flush(net, &one, 0));
+        // The flush of everything is of all the SAs, whatever their type.
+        for (satype, spi) in [(ESP, 0x1000), (TCP, 0x1001)] {
+            drop(put_sa(0, satype, spi, B));
+        }
+        p.echoed(p.msg(SADB_FLUSH, 0));
         assert!(spis(0).is_empty());
-        drop(one);
         empty(1);
         p.done();
     }
@@ -1889,7 +1886,7 @@ mod tests {
 
     /// Where the dumps of `net.key` go in the double's user memory: bpf(4)'s tests' range,
     /// under the memory lock that the fixture holds too.
-    const UDUMP: usize = crate::testutil::USER_BASE + 0x2_8000;
+    pub(crate) const UDUMP: usize = crate::testutil::USER_BASE + 0x2_8000;
     /// `SADB_X_AALG_SHA2_256`, `SADB_X_EALG_AES`.
     const ALGS: [u8; 2] = [5, 12];
 

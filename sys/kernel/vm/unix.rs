@@ -68,15 +68,16 @@
 //!   space (`&Vmspace`, `p->p_vmspace`, which `bsd`'s system call adapter and the trap pass
 //!   beside it until the vmspace word is typed): the limits, `ps_sigcode` and `ps_timekeep`
 //!   are read off the thread (N5.0; the `VmProc` bridge answered for `curproc` before).
-//! - The core dump callbacks are `&mut dyn FnMut` closures (the C's `void *cookie` is what
-//!   they capture), the walk's over a `CoredumpSeg` (`vm::types`).
-//! - The C walks the map unlocked (the dumping process is single-threaded by then, and
-//!   nothing else changes its map). Entries are reached here only under the map's guard, and
-//!   the walk callback writes the core file, which faults on this very map: so each step
-//!   takes the read lock, copies out of the entry what the walk needs ([`Seg`]: the bounds,
-//!   the protection, the amap handle, what the object is) and drops the lock before any
-//!   callback runs. The next step looks up the entry after the last one's start. The same
-//!   entries in the same order, the same segments.
+//! - The core dump's walk takes one `&mut dyn FnMut` closure (the C's `void *cookie` is what it
+//!   captures) over a `CoredumpSeg` (`vm::types`).
+//! - The walk is one pass under one read guard of the map (N8.9d), which every segment is
+//!   taken from. The C walks twice with no lock: once to count, so that `setup` can size an
+//!   array, once to fill it, and it takes a reference to each shared amap in between so that
+//!   the second pass counts as the first. The two can disagree all the same
+//!   (docs/OPENBSD_BUGS.md, rows 800 and 801). Here the caller's array grows and the count is
+//!   the return value: there is no second count to believe and no reference to give back.
+//! - What the walk needs of an entry is read once into a [`Seg`], for the C's three users of
+//!   it.
 //! - `sys_obreak`'s failure goes to the process's controlling terminal with `uprintf`
 //!   (`kernel::tty::uprintf` of the thread's process, under the kernel lock `break` runs
 //!   with), as in the C (LZ printed it on the console: no `uprintf`).
@@ -91,7 +92,7 @@ use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PRO
 
 use super::amap::{Amap, AmapRef, amap_lookups};
 use super::fault::{FaultEntry, FaultMapGuard};
-use super::map::{UVM_ET_CONCEAL, VmMap, Vmspace, uvm_map, uvm_unmap};
+use super::map::{MapGuard, UVM_ET_CONCEAL, VmMapEntry, Vmspace, uvm_map, uvm_unmap};
 use super::proc::{RLIMIT_DATA, RLIMIT_STACK};
 use super::types::{
     CoredumpSeg, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_UNKNOWN_OFFSET, VmProt, uvm_mapflag,
@@ -102,7 +103,7 @@ use crate::proc::{ProcGlue, Thread};
 /// `WALK_CHUNK`.
 const WALK_CHUNK: usize = 32;
 
-/// What the core dump's walk reads of one map entry, copied out under the map's read lock.
+/// What the core dump's walk reads of one map entry.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the flags are the map entry's kinds (submap, conceal, device, vnode) the core dump's walk tests one by one, as the C does"
@@ -127,9 +128,19 @@ struct Seg {
 }
 
 impl Seg {
-    /// The amap of the entry, if it has one.
-    fn amap(&self) -> Option<&AmapRef> {
-        self.aref.as_ref().map(|(a, _)| a)
+    /// The entry `e` of the map `guard` holds.
+    fn of(guard: &MapGuard<'_>, e: &VmMapEntry) -> Self {
+        let object = FaultMapGuard::object(guard, e);
+        Self {
+            start: e.start(),
+            end: e.end(),
+            prot: e.protection(),
+            aref: FaultMapGuard::aref(guard, e),
+            submap: FaultEntry::is_submap(e),
+            conceal: e.etype() & UVM_ET_CONCEAL != 0,
+            device: object.as_ref().is_some_and(|o| o.is_device()),
+            vnode: object.as_ref().is_some_and(|o| o.is_vnode()),
+        }
     }
 }
 
@@ -225,14 +236,11 @@ pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize) {
 /// 'start' == 'realend' so it can present that first range of absent pages.
 fn uvm_coredump_walk_amap(
     seg: &Seg,
+    amap: &Amap,
+    pageoff: i32,
     nsegmentp: &mut i32,
     walk: &mut dyn FnMut(CoredumpSeg) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let Some((amap, pageoff)) = &seg.aref else {
-        kpanic(format_args!(
-            "uvm_coredump_walk_amap: entry without an amap"
-        ));
-    };
     let prot = seg.prot;
     let mut nsegment = *nsegmentp;
     let mut start = seg.start;
@@ -244,7 +252,7 @@ fn uvm_coredump_walk_amap(
     let mut pos = start;
     while pos < entry_end {
         let npages = ((entry_end - pos) >> PAGE_SHIFT).min(WALK_CHUNK);
-        amap_present(amap, *pageoff, pos - seg.start, &mut present[..npages]);
+        amap_present(amap, pageoff, pos - seg.start, &mut present[..npages]);
         for (i, &here) in present[..npages].iter().enumerate() {
             if here != absent {
                 continue;
@@ -293,7 +301,7 @@ fn uvm_coredump_walk_amap(
 
 /// `amap_lookups(&entry->aref, offset, anons, npages)` reduced to whether each page has an
 /// anon: the amap's read lock is held for the lookups only (the C reads the slots unlocked),
-/// since the walk callback writes the core file and may fault on this very amap.
+/// inside the map's, as the fault handler takes them.
 fn amap_present(amap: &Amap, pageoff: i32, offset: usize, present: &mut [bool]) {
     let w = amap.lock().read();
     let mut anons = [None; WALK_CHUNK];
@@ -339,62 +347,24 @@ fn uvm_should_coredump(seg: &Seg, sigcode: usize, timekeep: usize) -> bool {
     true
 }
 
-/// `amap->am_ref += delta`: the coredump's extra reference to a shared amap, taken and
-/// dropped under the amap's write lock (the C changes the count with no lock at all; the
-/// dumping process's other threads are stopped, so the amap's lock is the only one held
-/// here).
-fn amap_refs_adjust(amap: &Amap, delta: i32) {
-    let w = amap.lock().write();
-    amap.set_refs_locked(&w, amap.refs() + delta);
-}
-
-/// The entry of `map` that follows the one starting at `after` (the first entry for
-/// `None`), copied out under the map's read lock, which is released before the return.
-fn seg_after(map: &VmMap, after: Option<usize>) -> Option<Seg> {
-    let guard = map.lock_read();
-    let addr = &guard.state().addr;
-    let e = match after {
-        None => addr.min(),
-        Some(s) => addr.nfind_by(|n| (s + 1).cmp(&n.start())),
-    }?;
-    let object = FaultMapGuard::object(&guard, e);
-    Some(Seg {
-        start: e.start(),
-        end: e.end(),
-        prot: e.protection(),
-        aref: FaultMapGuard::aref(&guard, e),
-        submap: FaultEntry::is_submap(e),
-        conceal: e.etype() & UVM_ET_CONCEAL != 0,
-        device: object.as_ref().is_some_and(|o| o.is_device()),
-        vnode: object.as_ref().is_some_and(|o| o.is_vnode()),
-    })
-}
-
-/// `uvm_coredump_walkmap`: walk the VA space for a process to identify what to write to a
-/// coredump. First the number of contiguous ranges is counted, then the 'setup' callback is
-/// invoked to prepare for actually recording the ranges, then the VA is walked again,
-/// invoking the 'walk' callback for each range. The number of ranges walked is guaranteed to
-/// match the count seen by the 'setup' callback.
+/// `uvm_coredump_walkmap`: walk the VA space of `p` to identify what to write to a coredump,
+/// calling `walk` for each contiguous range in address order; the number of ranges is the
+/// answer. The first error of `walk` ends the walk and is returned.
+///
+/// The map's read lock is held throughout, so `walk` may record and allocate and nothing
+/// else: a touch of user memory would fault on this very map.
 pub fn uvm_coredump_walkmap<G: ProcGlue>(
     p: &Thread<G>,
     vm: &Vmspace,
-    setup: &mut dyn FnMut(i32) -> Result<(), Errno>,
     walk: &mut dyn FnMut(CoredumpSeg) -> Result<(), Errno>,
-) -> Result<(), Errno> {
-    let map = &vm.vm_map;
+) -> Result<i32, Errno> {
     let pr = p.process();
     let (sigcode, timekeep) = (pr.ps_sigcode.get(), pr.ps_timekeep.get());
-    let should = |s: &Seg| uvm_should_coredump(s, sigcode, timekeep);
-    let mut refed_amaps = 0;
-
-    // Walk the map once to count the segments. If an amap is referenced more than once than
-    // take *another* reference and treat the amap as exactly one segment instead of checking
-    // page presence inside it. On the second pass we'll recognize which amaps we did that for
-    // by the ref count being >1...and decrement it then.
+    let guard = vm.vm_map.lock_read();
     let mut nsegment = 0;
-    let mut it = seg_after(map, None);
-    while let Some(seg) = it {
-        it = seg_after(map, Some(seg.start));
+
+    for e in guard.state().addr.iter() {
+        let seg = Seg::of(&guard, e);
         // should never happen for a user process
         if seg.submap {
             kpanic(format_args!(
@@ -402,106 +372,316 @@ pub fn uvm_coredump_walkmap<G: ProcGlue>(
             ));
         }
 
-        if !should(&seg) {
+        if !uvm_should_coredump(&seg, sigcode, timekeep) {
             continue;
         }
 
-        if let Some(amap) = seg.amap() {
-            if amap.refs() == 1 {
-                let _ = uvm_coredump_walk_amap(&seg, &mut nsegment, &mut |_| Ok(()));
-                continue;
-            }
-
-            // Multiple refs currently, so take another and treat it as a single segment
-            amap_refs_adjust(amap, 1);
-            refed_amaps += 1;
+        // An amap of this entry alone is dumped by the pages it has. One referenced from
+        // elsewhere too is exactly one segment, its presence not looked at.
+        if let Some((amap, pageoff)) = &seg.aref
+            && amap.refs() == 1
+        {
+            uvm_coredump_walk_amap(&seg, amap, *pageoff, &mut nsegment, walk)?;
+            continue;
         }
 
+        let end = seg.end.min(VM_MAXUSER_ADDRESS);
+        walk(CoredumpSeg {
+            start: seg.start,
+            realend: end,
+            end,
+            prot: seg.prot,
+            isvnode: seg.vnode,
+            nsegment,
+        })?;
         nsegment += 1;
     }
 
-    // Okay, we have a count in nsegment. Prepare to walk it again, then invoke the setup
-    // callback.
-    let mut entry = seg_after(map, None);
-    let mut error = setup(nsegment);
-    if error.is_ok() {
-        // Setup went okay, so do the second walk, invoking the walk callback on the counted
-        // segments and cleaning up references as we go.
-        nsegment = 0;
-        while let Some(seg) = entry.take() {
-            if !should(&seg) {
-                entry = seg_after(map, Some(seg.start));
-                continue;
-            }
-
-            if seg.amap().is_some_and(|a| a.refs() == 1) {
-                error = uvm_coredump_walk_amap(&seg, &mut nsegment, walk);
-                if error.is_err() {
-                    entry = Some(seg);
-                    break;
-                }
-                entry = seg_after(map, Some(seg.start));
-                continue;
-            }
-
-            let end = seg.end.min(VM_MAXUSER_ADDRESS);
-            error = walk(CoredumpSeg {
-                start: seg.start,
-                realend: end,
-                end,
-                prot: seg.prot,
-                isvnode: seg.vnode,
-                nsegment,
-            });
-            if error.is_err() {
-                entry = Some(seg);
-                break;
-            }
-            nsegment += 1;
-
-            if let Some(amap) = seg.amap()
-                && amap.refs() > 1
-            {
-                // multiple refs, so we need to drop one
-                amap_refs_adjust(amap, -1);
-                refed_amaps -= 1;
-            }
-            entry = seg_after(map, Some(seg.start));
-        }
-    }
-
-    if error.is_err() {
-        // cleanup: clean up the extra references from where we left off
-        if refed_amaps > 0 {
-            while let Some(seg) = entry {
-                entry = seg_after(map, Some(seg.start));
-                let Some(amap) = seg.amap() else {
-                    continue;
-                };
-                if amap.refs() == 1 {
-                    continue;
-                }
-                if !should(&seg) {
-                    continue;
-                }
-                amap_refs_adjust(amap, -1);
-                let was = refed_amaps;
-                refed_amaps -= 1;
-                if was == 0 {
-                    break;
-                }
-            }
-        }
-    }
-
-    error
+    Ok(nsegment)
 }
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
+
+    use super::super::amap::{AMAP_REFALL, amap_ref, amap_unref};
+    use super::super::fault::{VM_FAULT_INVALID, uvm_fault};
+    use super::super::map::tests::{setup, thread, user_vmspace};
+    use super::super::map::{
+        VmspaceRef, uvm_map_protect, uvm_mapanon, uvmspace_fork, uvmspace_free,
+    };
+    use super::super::types::{UVM_FLAG_CONCEAL, UVM_FLAG_OVERLAY};
     use super::*;
+
+    const PAGE: usize = 1 << PAGE_SHIFT;
+    const VA: usize = 0x2000_0000;
+    const RW: VmProt = PROT_READ | PROT_WRITE;
+
+    /// `npages` of private anonymous memory at `va`, `flags` beside the usual ones.
+    fn map_anon(vm: &Vmspace, va: usize, npages: usize, flags: u32) {
+        let mut at = va;
+        let flags = uvm_mapflag(
+            RW,
+            RW | PROT_EXEC,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | UVM_FLAG_COPYONW | flags,
+        );
+        uvm_mapanon(&vm.vm_map, &mut at, npages * PAGE, 0, flags).expect("mapanon");
+        assert_eq!(at, va);
+    }
+
+    fn touch(vm: &Vmspace, va: usize) {
+        uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_WRITE, None).expect("a write fault");
+    }
+
+    fn amap_at(vm: &Vmspace, va: usize) -> Option<AmapRef> {
+        let guard = vm.vm_map.lock_read();
+        let e = guard.lookup(va)?;
+        FaultMapGuard::aref(&guard, e).map(|(amap, _)| amap)
+    }
+
+    /// The walk's segments as (first page, absent from, end) of `VA`'s pages, their indices
+    /// and the count checked.
+    fn pages_of<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace) -> Vec<(usize, usize, usize)> {
+        let mut segs = Vec::new();
+        let n = uvm_coredump_walkmap(p, vm, &mut |s| {
+            assert_eq!(s.nsegment as usize, segs.len());
+            segs.push((
+                (s.start - VA) / PAGE,
+                (s.realend - VA) / PAGE,
+                (s.end - VA) / PAGE,
+            ));
+            Ok(())
+        })
+        .expect("the walk");
+        assert_eq!(n as usize, segs.len(), "the count is the calls");
+        segs
+    }
+
+    fn vm_with(npages: usize) -> VmspaceRef {
+        let vm = user_vmspace();
+        map_anon(&vm, VA, npages, UVM_FLAG_OVERLAY);
+        vm
+    }
+
+    /// An amap of one reference is dumped by the pages it has, across the walk's chunk of 32,
+    /// and a mapping never touched has one absent segment (or, without an amap, one whole).
+    #[test]
+    fn the_absent_pages_split_a_private_amap() {
+        let _g = setup();
+        let p = thread(901);
+        let vm = vm_with(40);
+        assert_eq!(pages_of(&p, &vm), [(0, 0, 40)]);
+        for page in [0, 1, 4, 31, 32, 39] {
+            touch(&vm, VA + page * PAGE);
+        }
+        assert_eq!(
+            pages_of(&p, &vm),
+            [(0, 2, 4), (4, 5, 31), (31, 33, 39), (39, 40, 40)]
+        );
+        map_anon(&vm, VA + 50 * PAGE, 3, 0);
+        assert_eq!(pages_of(&p, &vm).last(), Some(&(50, 53, 53)));
+        uvmspace_free(vm);
+    }
+
+    /// Row 800: a page that comes between two walks changes the second's segments, and each
+    /// walk answers for its own calls: no count of an earlier one is believed.
+    #[test]
+    fn a_page_that_comes_between_two_walks_is_the_second_s() {
+        let _g = setup();
+        let p = thread(902);
+        let vm = vm_with(8);
+        touch(&vm, VA);
+        assert_eq!(pages_of(&p, &vm), [(0, 1, 8)]);
+        for page in [2, 4, 6] {
+            touch(&vm, VA + page * PAGE);
+        }
+        assert_eq!(
+            pages_of(&p, &vm),
+            [(0, 1, 2), (2, 3, 4), (4, 5, 6), (6, 7, 8)]
+        );
+        uvmspace_free(vm);
+    }
+
+    /// Row 801: the walk takes no reference to an amap and gives none back, whoever else
+    /// takes or drops one before it, inside it or after it.
+    #[test]
+    fn an_amap_s_references_are_not_the_walk_s() {
+        let _g = setup();
+        let p = thread(903);
+        let vm = vm_with(8);
+        touch(&vm, VA + 3 * PAGE);
+        let amap = amap_at(&vm, VA).expect("an amap");
+        assert_eq!(amap.refs(), 1);
+
+        // the reference uvm_map_extract holds for a reader of the process's arguments, taken
+        // while the walk stands on the amap it saw alone
+        let mut calls = 0;
+        let n = uvm_coredump_walkmap(&p, &vm, &mut |_| {
+            if calls == 0 {
+                amap_ref(&amap, 0, 0, AMAP_REFALL);
+            }
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!((n, calls), (Ok(2), 2));
+        assert_eq!(amap.refs(), 2, "the reader's is still its own");
+
+        // one referenced from elsewhere is one whole segment
+        assert_eq!(pages_of(&p, &vm), [(0, 8, 8)]);
+        assert_eq!(amap.refs(), 2);
+        amap_unref(&amap, 0, 0, true);
+        assert_eq!(pages_of(&p, &vm), [(0, 0, 3), (3, 4, 8)]);
+        assert_eq!(amap.refs(), 1);
+
+        // a fork's, which both processes hold
+        let child = uvmspace_fork(&vm);
+        assert_eq!(pages_of(&p, &child), [(0, 8, 8)]);
+        assert_eq!(amap.refs(), 2);
+        uvmspace_free(child);
+        assert_eq!(amap.refs(), 1);
+        drop(amap);
+        uvmspace_free(vm);
+    }
+
+    /// An error of the callback ends the walk there, with the map unlocked and every amap's
+    /// count as it was.
+    #[test]
+    fn an_error_ends_the_walk_and_unlocks_the_map() {
+        let _g = setup();
+        let p = thread(904);
+        let vm = vm_with(4);
+        map_anon(&vm, VA + 8 * PAGE, 4, UVM_FLAG_OVERLAY);
+        let amap = amap_at(&vm, VA + 8 * PAGE).expect("an amap");
+        amap_ref(&amap, 0, 0, AMAP_REFALL);
+        for stop in 0..2 {
+            let mut calls = 0;
+            let r = uvm_coredump_walkmap(&p, &vm, &mut |s| {
+                calls += 1;
+                if s.nsegment == stop {
+                    return Err(Errno::ENOMEM);
+                }
+                Ok(())
+            });
+            assert_eq!((r, calls), (Err(Errno::ENOMEM), stop + 1));
+            assert_eq!(amap.refs(), 2);
+            // the write lock, which a guard left behind would hold up for ever
+            drop(vm.vm_map.lock());
+        }
+        amap_unref(&amap, 0, 0, true);
+        drop(amap);
+        uvmspace_free(vm);
+    }
+
+    /// P1: over random maps the walk gives exactly what a page-by-page reading of the same
+    /// map says: the entries the rules let in, whole when shared or without an amap, and
+    /// otherwise cut before each present page that follows an absent one.
+    #[test]
+    fn random_maps_give_the_model_s_segments() {
+        let _g = setup();
+        let p = thread(905);
+        let mut st = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: usize| {
+            st ^= st >> 12;
+            st ^= st << 25;
+            st ^= st >> 27;
+            (st.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+        };
+        for round in 0..60 {
+            let vm = user_vmspace();
+            let mut touched: Vec<usize> = Vec::new();
+            let mut concealed: Vec<(usize, usize)> = Vec::new();
+            let mut starts = Vec::new();
+            let mut extra: Vec<AmapRef> = Vec::new();
+            let mut va = VA;
+            for _ in 0..1 + rnd(6) {
+                let npages = 1 + rnd(40);
+                let conceal = rnd(5) == 0;
+                let mut flags = if rnd(2) == 0 { UVM_FLAG_OVERLAY } else { 0 };
+                if conceal {
+                    flags |= UVM_FLAG_CONCEAL;
+                    concealed.push((va, va + npages * PAGE));
+                }
+                map_anon(&vm, va, npages, flags);
+                starts.push(va);
+                for page in 0..npages {
+                    if rnd(3) == 0 {
+                        touch(&vm, va + page * PAGE);
+                        touched.push(va + page * PAGE);
+                    }
+                }
+                let prot = [RW, RW, PROT_READ, PROT_READ | PROT_EXEC, PROT_EXEC, 0][rnd(6)];
+                if prot != RW {
+                    let end = va + npages * PAGE;
+                    uvm_map_protect(&p, &vm.vm_map, va, end, prot, 0, false, false)
+                        .expect("mprotect");
+                }
+                if rnd(4) == 0
+                    && let Some(amap) = amap_at(&vm, va)
+                {
+                    amap_ref(&amap, 0, 0, AMAP_REFALL);
+                    extra.push(amap);
+                }
+                va += (npages + 1 + rnd(3)) * PAGE;
+            }
+            // the trampoline is one of them, or none
+            let sigcode = if rnd(2) == 0 {
+                starts[rnd(starts.len())]
+            } else {
+                0
+            };
+            p.process().ps_sigcode.set(sigcode);
+
+            let mut want = Vec::new();
+            {
+                let guard = vm.vm_map.lock_read();
+                for e in guard.state().addr.iter() {
+                    let (start, end, prot) = (e.start(), e.end(), e.protection());
+                    if start == end || start < VA || start >= va {
+                        continue;
+                    }
+                    let amap = FaultMapGuard::aref(&guard, e).map(|(a, _)| a);
+                    let tramp = start == sigcode;
+                    let read = prot & PROT_READ != 0 || tramp;
+                    let write = prot & PROT_WRITE != 0 || amap.is_some() || tramp;
+                    if !read || !write || concealed.iter().any(|&(a, b)| (a..b).contains(&start)) {
+                        continue;
+                    }
+                    if amap.is_none_or(|a| a.refs() > 1) {
+                        want.push((start, end, end));
+                        continue;
+                    }
+                    let here = |at: usize| touched.contains(&at);
+                    let mut from = start;
+                    for at in (start + PAGE..=end).step_by(PAGE) {
+                        if at == end || (here(at) && !here(at - PAGE)) {
+                            let data = (from..at).step_by(PAGE).take_while(|&a| here(a)).count();
+                            want.push((from, from + data * PAGE, at));
+                            from = at;
+                        }
+                    }
+                }
+            }
+            let mut got = Vec::new();
+            let n = uvm_coredump_walkmap(&p, &vm, &mut |s| {
+                got.push((s.start, s.realend, s.end));
+                Ok(())
+            });
+            assert_eq!(got, want, "round {round}");
+            assert_eq!(n, Ok(got.len() as i32));
+            assert!(got.iter().all(|&(a, r, b)| a <= r && r <= b && a < b));
+            assert!(got.windows(2).all(|w| w[0].2 <= w[1].0), "in order, apart");
+
+            for amap in extra {
+                amap_unref(&amap, 0, 0, true);
+            }
+            uvmspace_free(vm);
+        }
+        p.process().ps_sigcode.set(0);
+    }
 
     fn seg(start: usize, prot: VmProt) -> Seg {
         Seg {

@@ -65,7 +65,7 @@
 //! - A state with no key on a side is a `panic(9)` that says so; the C reads through NULL.
 //! - `pf_state_import` is compiled with or without pfsync(4), whose `#if NPFSYNC > 0` the C
 //!   has around it: only the call into pfsync is behind the kernel's `pfsync` feature (off
-//!   until N8.5j), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
+//!   until N8.5j's run C), and `DIOCADDSTATE`, which reaches it, keeps the C's condition (N8.5h's).
 //! - `pf_state_import` refuses a timeout past `PFTM_MAX` itself, where the C indexes the
 //!   rule's timeouts by it on the strength of its callers' checks (OPENBSD_BUGS 654).
 //! - `pf_state_import` refuses an image that sets a priority past `IFQ_MAXPRIO`, as
@@ -92,9 +92,9 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
-    PF_SK_STACK, PF_SK_WIRE, PFI_KIF_REF_NONE, PFSS_TIMESTAMP, PFSTATE_ACK, PFSTATE_SETPRIO,
-    PFSYNC_FLAG_SRCNODE, PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END, PFTM_ADAPTIVE_START, PFTM_MAX,
-    PfsyncState, PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
+    PF_OUT, PF_SK_STACK, PF_SK_WIRE, PF_TCPS_PROXY_DST, PFI_KIF_REF_NONE, PFSS_TIMESTAMP,
+    PFSTATE_ACK, PFSTATE_SETPRIO, PFSYNC_FLAG_SRCNODE, PFSYNC_SCRUB_FLAG_VALID, PFTM_ADAPTIVE_END,
+    PFTM_ADAPTIVE_START, PFTM_MAX, PfsyncState, PfsyncStateKey, PfsyncStatePeer, PfsyncStateScrub,
 };
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6};
@@ -120,6 +120,10 @@ use crate::time::tc::getuptime;
 pub const PFSYNC_SI_IOCTL: i32 = 0x01;
 /// `PFSYNC_SI_CKSUM`: it is of a pfsync(4) peer whose ruleset has this one's checksum.
 pub const PFSYNC_SI_CKSUM: i32 = 0x02;
+/// `PFSYNC_SI_ACK`: nothing sets it nor reads it, in the C neither.
+pub const PFSYNC_SI_ACK: i32 = 0x04;
+/// `PFSYNC_SI_PFSYNC`: it is of a pfsync(4) peer.
+pub const PFSYNC_SI_PFSYNC: i32 = 0x08;
 
 /// `pf_state_peer_hton`: a state's peer into its wire image.
 pub fn pf_state_peer_hton(s: &PfStatePeer, d: &mut PfsyncStatePeer) {
@@ -329,6 +333,20 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
     Ok([skw, sks])
 }
 
+/// Whether the image `sp` is of a state that may be here: what `pfsync_in_ins` asks of a peer's
+/// before `pf_state_import`, and `DIOCADDSTATE` of a program's (`docs/OPENBSD_BUGS.md` 903).
+pub fn pf_state_image_ok(sp: &PfsyncState) -> bool {
+    let known = |af: SaFamily| af == AF_INET || af == AF_INET6;
+    let (keys, src, dst) = (sp.key, sp.src, sp.dst);
+    let [a, b] = [keys[0].af, keys[1].af];
+    usize::from(sp.timeout) < PFTM_MAX
+        && src.state <= PF_TCPS_PROXY_DST
+        && dst.state <= PF_TCPS_PROXY_DST
+        && sp.direction <= PF_OUT
+        && known(sp.af)
+        && (a == 0 && b == 0 || known(a) && known(b))
+}
+
 /// `pf_state_import`: a state as its image `sp` has it, into the state table: a pfsync(4)
 /// peer's, or `DIOCADDSTATE`'s with `PFSYNC_SI_IOCTL` in `flags` (which may then sleep). The
 /// state belongs to the main ruleset's rule of the image's number when the rules are known to
@@ -457,8 +475,9 @@ fn state_of_image(
     let tot = &st.rule.run.get(&**w).states_tot;
     tot.set(tot.get().wrapping_add(1));
 
+    st.sync.time.set(now);
     #[cfg(feature = "pfsync")]
-    crate::net::if_pfsync::pfsync_init_state(&st, &skw, &sks, flags);
+    crate::net::if_pfsync::pfsync_init_state(&st, &skw, flags);
 
     let inserted = pf_state_insert(w, skw, sks, &st);
     if inserted.is_err() {
@@ -509,12 +528,12 @@ mod tests {
     use hal::ds::owned::OwnedList;
     use hal::user::bytes_of;
     use sysdefs::net::pfvar::{
-        PF_OUT, PF_SN_NONE, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED, PfAddr,
-        PfRuleWire,
+        PF_OUT, PF_SN_NONE, PFI_IFLAG_SKIP, PFTM_TCP_ESTABLISHED, PFTM_UDP_SINGLE, PFTM_UNLINKED,
+        PfAddr, PfRuleWire,
     };
 
     use super::*;
-    use crate::net::pf::pf_if::pfi_kif_find;
+    use crate::net::pf::pf_if::{pfi_clear_flags, pfi_kif_find, pfi_set_flags};
     use crate::net::pf::pf_ruleset::pf_init_ruleset;
     use crate::net::pf::pfvar::{
         PF_SN_ITEM_PL, PF_SRC_TREE_PL, PF_STATE_SCRUB_PL, PFI_KIF_PL, PfSnHead, PfSnItem,
@@ -1227,10 +1246,14 @@ mod tests {
                 assert!(!has_kif(b"em7"), "{why}");
                 assert_eq!(PFI_KIF_PL.nout(), kifs, "{why}");
                 // A name of `set skip`, whose count is not the image's to take.
-                let skipped = testpf::TreeKif::new("em7");
+                pfi_set_flags(&mut pf_lock(), b"em7", PFI_IFLAG_SKIP).unwrap();
                 refused(sp, flags, *want, &why);
-                assert!(has_kif(b"em7"), "{why}");
-                assert_eq!(skipped.run.get(&*pf_lock()).pfik_flagrefs.get(), 1);
+                {
+                    let w = pf_lock();
+                    let skipped = pfi_kif_find(&w, b"em7").expect(&why);
+                    assert_eq!(skipped.run.get(&*w).pfik_flagrefs.get(), 1, "{why}");
+                }
+                pfi_clear_flags(&mut pf_lock(), b"em7", PFI_IFLAG_SKIP).unwrap();
             }
         }
 

@@ -22,10 +22,3 @@ step = "syscalls/probes#16"
 cmd = "difftest syscalls ostype"
 reason = """branding: kern.ostype is EmiBSD (the user's decision of 2026-10-03; \
 docs/ARCHITECTURE.md, deviations, "The system's identity"; sys/conf/vers.rs)"""
-
-[[difference]]
-step = "syscalls/coredump#3"
-cmd = "sh -c 'ulimit -c unlimited; kill -SEGV $$'; echo status $?; ls -1"
-reason = """unported: core dumps are a visible stub (sys/kern/kern_sig.rs, \
-`unported!(\"coredump: vn_open of the core file (vfs)\")`): no sh.core, and the shell \
-reports the signal without `(core dumped)`"""

@@ -95,8 +95,8 @@
 //! vector.
 //!
 //! ## Deviations
-//! - `coredump_elf` and its helpers are not here: `kern_sig.c`'s `coredump` stops at `vn_open`
-//!   (`ProcGlue::coredump`, reported), so nothing would call them (LZ's gap, kept).
+//! - `coredump_elf` and its helpers are a module of their own, `coredump_elf` (LZ's gap,
+//!   closed).
 //! - `elf_os_pt_note_name`'s two padding loops `continue` their own loop in the C, so they
 //!   check nothing; nothing is checked here either (docs/OPENBSD_BUGS.md 641, kept: a note
 //!   the C accepts would be refused).
@@ -191,11 +191,11 @@ const ELF_DYNAMIC_MAX: u64 = 64 * 1024;
 const PINSYSCALL_SIZE: u64 = 2 * size_of::<u32>() as u64;
 
 /// `ELF_TARG_CLASS` (`<machine/exec.h>`): the class of the binaries both machines run.
-const ELF_TARG_CLASS: u8 = ELFCLASS64;
+pub(crate) const ELF_TARG_CLASS: u8 = ELFCLASS64;
 /// `ELF_TARG_DATA`: their byte order.
-const ELF_TARG_DATA: u8 = ELFDATA2LSB;
+pub(crate) const ELF_TARG_DATA: u8 = ELFDATA2LSB;
 /// `ELF_TARG_MACH`: this machine.
-const ELF_TARG_MACH: u16 = if cfg!(target_arch = "aarch64") {
+pub(crate) const ELF_TARG_MACH: u16 = if cfg!(target_arch = "aarch64") {
     EM_AARCH64
 } else {
     EM_AMD64

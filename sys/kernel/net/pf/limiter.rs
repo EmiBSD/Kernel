@@ -72,6 +72,12 @@
 //! - A source is marked as in its limiter's overload table only when it went in. The C marks
 //!   it also when there was no memory for the entry, and so never tries again while the source
 //!   is over the mark (`docs/OPENBSD_BUGS.md` 652).
+//! - The address of a source taken off its limiter leaves the overload table with it
+//!   ([`pf_source_untable`]; decision 68, `docs/OPENBSD_BUGS.md` 830, 832). The step is not the
+//!   C's, and neither is its cost: for a source that was over its mark, two lookups at most in
+//!   each limiter with the same table for each routing domain it has sources in.
+//! - Kept as the C (`docs/OPENBSD_BUGS.md` 839): [`pf_source_rele`] takes the address out under
+//!   the low mark whoever put it there.
 //!
 //! ## Redesign
 //! - The part of `pf_remove_state` that unwires the limiters is [`pf_unwire_limiters`]: the
@@ -94,12 +100,15 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 
 use crate::assert::kpanic;
 use crate::net::if_::unhandled_af;
-use crate::net::pf::pf_table::{pfr_insert_kentry, pfr_remove_kentry};
-use crate::net::pf::pfvar::pf_addr_compare;
+use crate::net::pf::pf_table::{
+    cell_get, pfr_insert_limiter_kentry, pfr_remove_kentry, pfr_remove_limiter_kentry,
+};
+use crate::net::pf::pfvar::{PfrKtableRef, pf_addr_compare};
 use crate::net::pf::pfvar_priv::{
-    PF_SOURCE_GC, PF_SOURCELIM_ID_TREE_ACTIVE, PF_STATE_LINK_TYPE_SOURCELIM,
-    PF_STATE_LINK_TYPE_STATELIM, PF_STATELIM_ID_TREE_ACTIVE, PfSource, PfSourceRef, PfSourcelim,
-    PfState, PfStateLink, PfStatelim, PfWrite,
+    PF_SOURCE_GC, PF_SOURCELIM_ID_TREE_ACTIVE, PF_SOURCELIM_LIST_ACTIVE,
+    PF_STATE_LINK_TYPE_SOURCELIM, PF_STATE_LINK_TYPE_STATELIM, PF_STATELIM_ID_TREE_ACTIVE,
+    PfSource, PfSourceRef, PfSourcelim, PfState, PfStateLink, PfStatelim, PfWrite,
+    pf_source_ioc_order,
 };
 use crate::time::tc::{gettime, getuptime};
 
@@ -217,7 +226,7 @@ pub fn pf_source_used(w: &mut PfWrite, sr: &PfSourceRef) {
         return;
     };
     let p = pf_source_pfr_addr(w, sr);
-    if pfr_insert_kentry(&t, p.pfra_af, &p.pfra_u, p.pfra_net, gettime()).is_ok() {
+    if pfr_insert_limiter_kentry(&t, p.pfra_af, &p.pfra_u, p.pfra_net, gettime()).is_ok() {
         run.pfsr_intable.set(1);
     }
     overload.table.set(Some(t));
@@ -248,6 +257,65 @@ pub fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
         let seconds = lim.run.get(&**w).pfsrlim_rate.seconds.get();
         let ts = &sr.run.get(&**w).pfsr_empty_ts;
         ts.set(getuptime() + i64::from(seconds));
+    }
+}
+
+/// Takes the address of `sr`, a source just off its limiter's trees, out of the overload table
+/// it went in: nothing is left that would (decision 68, `docs/OPENBSD_BUGS.md` 830 and 832). It
+/// stays when somebody else wants it there: another source over its mark, or whoever named the
+/// address besides the limiters.
+pub fn pf_source_untable(w: &mut PfWrite, sr: &PfSource) {
+    if sr.run.get(&**w).pfsr_intable.replace(0) == 0 {
+        return;
+    }
+    let overload = &sr.pfsr_parent.run.get(&**w).pfsrlim_overload;
+    let Some(t) = cell_get(&overload.table) else {
+        return;
+    };
+    let p = pf_source_pfr_addr(w, sr);
+    if !another_over(w, &t, &p) {
+        pfr_remove_limiter_kentry(w, &t, p.pfra_af, &p.pfra_u, p.pfra_net);
+    }
+}
+
+/// Whether a source of an active limiter put `p` in its overload table `t`.
+fn another_over(w: &PfWrite, t: &PfrKtableRef, p: &PfrAddr) -> bool {
+    PF_SOURCELIM_LIST_ACTIVE.iter(&**w).any(|lim| {
+        let run = lim.run.get(&**w);
+        let net = match p.pfra_af {
+            AF_INET => run.pfsrlim_ipv4_prefix.get(),
+            _ => run.pfsrlim_ipv6_prefix.get(),
+        };
+        let table = cell_get(&run.pfsrlim_overload.table);
+        net == u32::from(p.pfra_net)
+            && table.is_some_and(|o| PoolArc::ptr_eq(&o, t))
+            && has_over(w, lim, p)
+    })
+}
+
+/// Whether a source of `lim` with the address `p`, in any routing domain, is in the overload
+/// table: two lookups at most for each domain that has sources, not a walk of them all.
+fn has_over(w: &PfWrite, lim: &PfSourcelim, p: &PfrAddr) -> bool {
+    let mut rdomain = 0;
+    loop {
+        // The source of `p` in `rdomain`, or the next one there is.
+        let next = lim.pfsrlim_ioc_sources.nfind_by(&**w, |e| {
+            pf_source_ioc_order(p.pfra_af, rdomain, &p.pfra_u, e)
+        });
+        let Some(e) = next.filter(|e| e.pfsr_af == p.pfra_af) else {
+            return false;
+        };
+        if e.pfsr_rdomain != rdomain {
+            rdomain = e.pfsr_rdomain;
+            continue;
+        }
+        if e.pfsr_addr == p.pfra_u && e.run.get(&**w).pfsr_intable.get() != 0 {
+            return true;
+        }
+        let Some(after) = rdomain.checked_add(1) else {
+            return false;
+        };
+        rdomain = after;
     }
 }
 

@@ -110,7 +110,8 @@
 //! - `KTRACE` is not configured: no `KTR_EXECARGS`, `KTR_EXECENV` records and no
 //!   `ktrcleartrace`.
 //! - `sigobject`'s permanent read-only mapping in `kernel_map` is not made: only `coredump_elf`
-//!   reads it (`sigcode_va`, `sigcode_sz`), which is not ported.
+//!   reads it (`sigcode_va`, `sigcode_sz`), and it writes the same bytes from the kernel's own
+//!   code ([`sigcode_image`]).
 //! - `ep_taddr` is 0 for a program without an executable segment; the C reads it from the
 //!   stack uninitialised (docs/OPENBSD_BUGS.md 643).
 //! - A set-id exec builds the new credentials as a value and places a copy where the C edits
@@ -1276,6 +1277,24 @@ pub fn copyargs(arginfo: &mut PsStrings, stack: usize, argp: &[u8]) -> Result<us
     Ok(cpp) // where auxinfo will be placed
 }
 
+/// `sigcode_sz`: the pages of the signal trampoline.
+pub(crate) fn sigcode_size() -> usize {
+    round_page(hal::cpu::sig::sigcode().len())
+}
+
+/// What the trampoline's pages hold, in `out`: the code, and traps after it.
+pub(crate) fn sigcode_image(out: &mut [u8]) {
+    sigcode_fill(out, hal::cpu::sig::sigcode(), hal::cpu::sig::sigfill());
+}
+
+/// `code` at the start of `out`, over `fill` repeated from there to the end.
+fn sigcode_fill(out: &mut [u8], code: &[u8], fill: &[u8]) {
+    for (b, f) in out.iter_mut().zip(fill.iter().cycle()) {
+        *b = *f;
+    }
+    out[..code.len()].copy_from_slice(code);
+}
+
 /// `sigobject`, created by the first exec: the trampoline's page, the code followed by traps.
 /// `panic(9)` when it cannot be made, as the C.
 fn sigobject(sz: usize) -> &'static ObjRef {
@@ -1292,15 +1311,13 @@ fn sigobject(sz: usize) -> &'static ObjRef {
         kpanic(format_args!("can't create sigobject"));
     };
     uao_reference(aobj);
-    let window = uvm_map_object_window(aobj.clone(), 0, sz, MADV_RANDOM);
-    let written = window.and_then(|window| {
-        let window = window.window();
-        let fill = hal::cpu::sig::sigfill();
-        for off in (0..sz).step_by(fill.len().max(1)) {
-            window.write_at(off, &fill[..fill.len().min(sz - off)])?;
-        }
-        window.write_at(0, hal::cpu::sig::sigcode())
-    });
+    let written = MArray::new(M_TEMP, M_WAITOK, sz, |_| 0)
+        .ok_or(Errno::ENOMEM)
+        .and_then(|mut image| {
+            sigcode_image(&mut image);
+            let window = uvm_map_object_window(aobj.clone(), 0, sz, MADV_RANDOM)?;
+            window.window().write_at(0, &image)
+        });
     if written.is_err() {
         kpanic(format_args!("can't map sigobject"));
     }
@@ -1317,7 +1334,7 @@ fn sigobject(sz: usize) -> &'static ObjRef {
 /// `exec_sigcode_map`: map the signal trampoline into `p`'s new address space.
 fn exec_sigcode_map<P: ProcGlue>(p: &Thread<P>) -> Result<(), Errno> {
     let pr = p.process();
-    let sz = round_page(hal::cpu::sig::sigcode().len());
+    let sz = sigcode_size();
 
     let flags = uvm_mapflag(
         PROT_EXEC,
@@ -1582,6 +1599,23 @@ mod tests {
         let n = UserPtr::<u8>::new(a).copyinstr(&mut b).unwrap();
         b.truncate(n - 1);
         b
+    }
+
+    /// The trampoline's pages: the code, and the trap instruction whole after it to the end of
+    /// the last page.
+    #[test]
+    fn the_trampoline_s_pages_are_the_code_and_traps() {
+        let mut page = [0xaa; 64];
+        sigcode_fill(
+            &mut page,
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            &[0xf0, 0xf1, 0xf2, 0xf3],
+        );
+        assert_eq!(page[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(page[8..].chunks(4).all(|c| c == [0xf0, 0xf1, 0xf2, 0xf3]));
+        let mut odd = [0; 5];
+        sigcode_fill(&mut odd, &[9], &[7, 8]);
+        assert_eq!(odd, [9, 8, 7, 8, 7], "a last piece cut short");
     }
 
     #[test]

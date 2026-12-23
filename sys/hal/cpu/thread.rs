@@ -71,6 +71,10 @@
 //!   (`kernel::trap::user_exit`, a thread's first exit) is generic. `cpu_fork`'s `stack`, `tcb` and the
 //!   child's return travel as a [`UserStart`]; the host's slot keeps an `md_astpending` (in
 //!   its padding) so the kernel's loop runs in its tests.
+//! - N8.9d: [`read_regs`], `process_read_regs` and `process_read_fpregs` of
+//!   `process_machdep.c` in one answer, and [`PACMASK`], for the core dumps' register notes.
+//!   The C's comment ("the process is stopped at the time read_regs is called") is a check:
+//!   a thread that runs, or whose context is not live, has no registers to give.
 //!
 //! ## Soundness of the switch's tokens
 //!
@@ -98,8 +102,9 @@
 //!   (E6), which gives the memory back to its owner. `hal` writes through it
 //!   ([`thread_setup`], [`thread_restart`]) only under the scheduler's hold, for a thread
 //!   with no live context (E6), and reads
-//!   the pcb of a thread that runs here or that the switch takes (the machine's switch refuses
-//!   a thread without a u-area); no safe function stores a caller's address there. `p_cpu` is
+//!   the pcb of a thread that runs here, that the switch takes (the machine's switch refuses
+//!   a thread without a u-area) or, under the lock, that no CPU runs ([`tcb_get`],
+//!   [`read_regs`]); no safe function stores a caller's address there. `p_cpu` is
 //!   compared, never followed.
 //! - E5 (with K1 of the closing review): the running CPU's core (`TPIDR_EL1` on arm64) is
 //!   installed once per CPU (`hal::cpu::set_current` refuses another core once one is
@@ -145,6 +150,13 @@ use crate::sync::once::OnceStatic;
 /// `struct mdproc`: the machine's per-thread state (arm64: `md_astpending`).
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub use crate::arch::arm64::include::proc::Mdproc;
+
+/// `struct reg` and `struct fpreg` (`<machine/reg.h>`): the machine's register sets.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub use crate::arch::arm64::include::reg::{Fpreg, Reg};
+/// The host double's are arm64's.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::host::reg::{Fpreg, Reg};
 
 /// `struct mdproc` of the host tests: nothing of a machine's but the thread's TCB, which a
 /// machine keeps in the thread's pcb (`pcb_tcb`) and the host's double keeps here, with the
@@ -602,6 +614,14 @@ impl Next {
     }
 }
 
+/// `process_get_pacmask`: the bits of a user pointer the machine's pointer authentication may
+/// use, for the machine's note of a core dump; `None` on a machine without that note.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+pub const PACMASK: Option<u64> = crate::arch::arm64::process_machdep::PACMASK;
+/// `process_get_pacmask` of the host's double.
+#[cfg(not(target_os = "none"))]
+pub const PACMASK: Option<u64> = crate::arch::host::switch::PACMASK;
+
 /// The start a new thread's trampoline calls with the scheduler's hold it adopted and the
 /// two words its maker gave [`thread_setup`] (the C's `proc_trampoline_mi` and `func(arg)`):
 /// registered once, by `kernel::proc::fork::init` (N4.6a; `bsd`'s `fork1` registered it before).
@@ -787,6 +807,45 @@ pub fn tcb_get<T: ThreadLayout>(t: &T) -> usize {
     let tcb = crate::arch::current::switch::tcb_of(slot);
     drop(h);
     tcb
+}
+
+/// `process_read_regs(t)` and `process_read_fpregs(t)`: the user-visible registers of `t`, as
+/// it will find them when it next returns to user mode. The running thread reads its own;
+/// another thread's are read under the scheduler's lock and only once it left its
+/// CPU: its context is live ([`CTX_LIVE`]) and no CPU runs it. `None` for any other
+/// thread, whose registers are not in memory to be read: one still running (a thread that
+/// marked itself stopped runs a few more instructions, up to its switch), one that never ran
+/// (its frame is its parent's copy) or a dead one. The walk of the CPUs is the check's cost.
+#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+pub fn read_regs<T: ThreadLayout>(t: &T) -> Option<(Reg, Fpreg)> {
+    let slot = slot_of(t);
+    if crate::cpu::curcpu().curproc() == core::ptr::from_ref(t).cast() {
+        #[cfg(target_os = "none")]
+        return crate::arch::current::process_machdep::running_regs();
+        #[cfg(not(target_os = "none"))]
+        return Some(crate::arch::current::switch::regs_of(slot));
+    }
+    let h = sched_lock();
+    let regs = if slot.ctx() == CTX_LIVE && !running_anywhere(t) {
+        #[cfg(target_os = "none")]
+        let regs = crate::arch::current::process_machdep::parked_regs(&h, slot);
+        #[cfg(not(target_os = "none"))]
+        let regs = Some(crate::arch::current::switch::regs_of(slot));
+        regs
+    } else {
+        None
+    };
+    drop(h);
+    regs
+}
+
+/// The registers [`read_regs`] answers for `t` from now on, for the kernel's host tests: a
+/// thread with registers has run, so its context is live.
+#[cfg(not(target_os = "none"))]
+pub fn set_thread_regs<T: ThreadLayout>(t: &T, reg: Reg, fpreg: Fpreg) {
+    let slot = slot_of(t);
+    slot.ctx.store(CTX_LIVE, AtomicOrdering::Release);
+    crate::arch::current::switch::set_regs(slot, (reg, fpreg));
 }
 
 /// `TCB_SET(p, addr)`: `addr` is the TCB of `t` from now on: saved in its pcb under the
@@ -1239,6 +1298,56 @@ pub(crate) mod tests {
         assert_eq!(tcb_get(other), 0x2000);
         assert_eq!(tcb_get(t), 0x7f7f_1000, "each thread its own");
         assert!(!tcb_invalid(0xffff_0000_0000_0000));
+        set_current_static::<TestThread>(None);
+    }
+
+    /// Registers told apart by `n`.
+    fn some_regs(n: u64) -> (Reg, Fpreg) {
+        let mut reg: Reg = crate::user::zeroed();
+        reg.r_pc = n;
+        reg.r_reg[19] = n + 1;
+        let mut fpreg = Fpreg::zeroed();
+        fpreg.fp_reg[8] = u128::from(n) << 64;
+        (reg, fpreg)
+    }
+
+    /// The registers of the running thread and of one that left its CPU are each thread's
+    /// own; a thread another CPU runs, one that never ran and a dead one have none to read.
+    #[test]
+    fn registers_are_read_only_of_a_thread_at_rest() {
+        crate::testutil::install();
+        let t = test_thread();
+        let other = test_thread();
+        set_current_static(Some(crate::ds::pin::pin_static(t)));
+        let (reg, fpreg) = some_regs(100);
+        set_thread_regs(t, reg, fpreg);
+        assert_eq!(read_regs(t), Some((reg, fpreg)));
+
+        // Never run: nothing on its u-area, then only its first frames.
+        assert_eq!(other.machine.ctx(), CTX_NONE);
+        assert_eq!(read_regs(other), None);
+        other.machine.ctx.store(CTX_FRESH, AtomicOrdering::Release);
+        assert_eq!(read_regs(other), None);
+
+        // At rest: its own, with its TCB.
+        let (mut reg, fpreg) = some_regs(200);
+        set_thread_regs(other, reg, fpreg);
+        tcb_set(other, 0x3000);
+        reg.r_tpidr = 0x3000;
+        assert_eq!(read_regs(other), Some((reg, fpreg)));
+
+        // Running on another CPU: marked stopped or not, it has not left it.
+        let cpu: &'static crate::cpu::CpuCore =
+            std::boxed::Box::leak(std::boxed::Box::new(crate::cpu::CpuCore::new()));
+        crate::cpu::attach(cpu, 248);
+        cpu.set_curproc(core::ptr::from_ref(other).cast());
+        assert_eq!(read_regs(other), None);
+        cpu.set_curproc(core::ptr::null());
+        assert_eq!(read_regs(other), Some((reg, fpreg)));
+
+        other.machine.ctx.store(CTX_DEAD, AtomicOrdering::Release);
+        assert_eq!(read_regs(other), None);
+        assert!(!sched_locked(), "the lock is released on every way out");
         set_current_static::<TestThread>(None);
     }
 }
