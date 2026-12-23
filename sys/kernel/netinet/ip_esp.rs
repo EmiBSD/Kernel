@@ -207,7 +207,7 @@ use sysdefs::netinet::ip::IP_MAXPACKET;
 use sysdefs::netinet::ip_esp::{Espstat, EspstatCounters};
 use sysdefs::netinet::ip_ipsp::{
     AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, IpsecCounters, TDB_REPLAYMAX, TDB_REPLAYWASTE,
-    TDB_SEEN_WORDS, TDBF_ESN, TdbCounters, XF_ESP,
+    TDB_SEEN_WORDS, TDBF_ESN, XF_ESP,
 };
 use sysdefs::netinet::ip6::IPV6_MAXPACKET;
 
@@ -1974,6 +1974,8 @@ mod tests {
         };
 
         use super::testxform::{Slow, chain, counted, enc_tapped, net, setup, shared, su6};
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
+
         use super::*;
         use crate::crypto::crypto::{crypto_get_driverid, crypto_unregister};
         use crate::crypto::cryptodev::{CRYPTO_AES_CBC, CRYPTO_ALGORITHM_MAX};

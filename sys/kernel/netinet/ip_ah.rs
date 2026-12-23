@@ -183,9 +183,7 @@ use sysdefs::netinet::ip::{
     IPOPT_EOL, IPOPT_LSRR, IPOPT_NOP, IPOPT_RA, IPOPT_SECURITY, IPOPT_SSRR, Ip,
 };
 use sysdefs::netinet::ip_ah::{AH_FLENGTH, Ahstat, AhstatCounters};
-use sysdefs::netinet::ip_ipsp::{
-    AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDBF_ESN, TdbCounters, XF_AH,
-};
+use sysdefs::netinet::ip_ipsp::{AH_HMAC_INITIAL_RPL, AH_HMAC_MAX_HASHLEN, TDBF_ESN, XF_AH};
 use sysdefs::netinet::ip6::{IP6OPT_MUTABLE, IP6OPT_PAD1, IPV6_VERSION, Ip6Ext, Ip6Hdr, Ip6Rthdr0};
 use sysdefs::netinet6::in6::{IPV6_RTHDR_TYPE_0, In6Addr, in6_is_scope_embed};
 
@@ -1277,6 +1275,8 @@ mod tests {
         use sysdefs::netinet::ip_ipsp::{
             IpsecCounters, SockaddrUnion, TDB_SEEN_WORDS, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES,
         };
+
+        use sysdefs::netinet::ip_ipsp::TdbCounters;
 
         use super::*;
         use crate::crypto::crypto::{crypto_freesession, crypto_get_driverid, crypto_unregister};

@@ -98,7 +98,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::pfkeyv2::SADB_X_CALG_DEFLATE;
 use sysdefs::netinet::in_::IPPROTO_IPCOMP;
 use sysdefs::netinet::ip_ipcomp::{IPCOMP_HLENGTH, IpcompCounters, Ipcompstat};
-use sysdefs::netinet::ip_ipsp::{TdbCounters, XF_IPCOMP};
+use sysdefs::netinet::ip_ipsp::XF_IPCOMP;
 
 use crate::crypto::crypto::crypto_getreq;
 use crate::crypto::cryptodev::{CRD_F_COMP, Cryptoini};
@@ -342,6 +342,8 @@ mod tests {
     use sysdefs::netinet::ip_ipsp::{
         IpsecCounters, SockaddrUnion, TDBF_BYTES, TDBF_DELETED, TDBF_SOFT_BYTES,
     };
+
+    use sysdefs::netinet::ip_ipsp::TdbCounters;
 
     use super::*;
     use crate::crypto::crypto::{crypto_freesession, crypto_unregister};
