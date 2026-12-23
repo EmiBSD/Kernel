@@ -1066,11 +1066,14 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # connections and flood pings. Both VMs filter with the same ruleset (a queue, a table) with
 # pfsync0 on the link, and each runs twelve rounds of a churn: states flushed and killed, the
 # ruleset reloaded with other timeouts, table and queue, the table replaced, pfsync0 down and
-# up, the SAs and flows flushed and loaded. Nothing of the churn is asserted: loss there is
-# the test. Asserted: no panic, the paths alive afterwards (NAT, ESP, the queue, the SAs),
-# and the pools of pf, the tdbs and the mbufs equal to what they were before the load, both
-# read after the same settle (no connection, state or SA left and the interfaces down, which
-# empties the receive rings). `kernel=<ELF>` (or the path alone) boots another kernel on
+# up, the SAs and flows flushed and loaded. Loss during the churn is the test and is not
+# asserted. Asserted: no panic; each reload done all twelve times (a failed one prints its
+# error); at least two runs of each load that moved data and ended during the churn
+# (tcpbench(1) with 1,000,000 bytes or more, ping(8) with 10 replies or more, over NAT and
+# over ESP); the paths alive afterwards (NAT, ESP, the queue, the SAs); and the pools of pf,
+# IPsec and the mbufs equal to what they were before the load, both read after the same
+# settle (no connection, state or SA left and the interfaces down, which empties the receive
+# rings) with the same ruleset loaded. `kernel=<ELF>` (or the path alone) boots another kernel on
 # today's userland: the "before", a bisect, a `diagnostic` image.
 smoke-pfstress kernel="": (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ramdisks}} || \
@@ -1106,34 +1109,48 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'echo \"set timeout { interval 1, tcp.first 1 }\" >/tmp/s2.pf\\n' " + \
     "--a-send-after '# ' --a-send 'sed -e \"$m\" -e \"$z\" /tmp/s.pf >>/tmp/s2.pf\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -e -f /tmp/s.pf; ipsecctl -f /tmp/ipsec.conf\\n' " + \
-    "--a-send-after '# ' --a-send 'P=\"^(pfst|pfsn|tdb|mbufpl|mtagpl|mcl)\"\\n' " + \
-    "--a-send-after '# ' --a-send 'R=\"s/^([a-z0-9]+) +[0-9]+ +[0-9]+ +[0-9]+ +([0-9]+).*/\\1 \\2/\"\\n' " + \
-    "--a-send-after '# ' --a-send 'v(){ vmstat -m | grep -E \"$P\" | sed -E \"$R\" >/tmp/$1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'P=\"^(pf|tdb|ipsec|mbufpl|mtagpl|mcl)\"\\n' " + \
+    "--a-send-after '# ' --a-send 'n=\"([a-z0-9_]+( [a-z]+)*)\"; c=\"[0-9]+ +[0-9]+ +[0-9]+\"\\n' " + \
+    "--a-send-after '# ' --a-send 'R=\"s/^$n +$c +([0-9]+).*/\\1 \\3/\"\\n' " + \
+    "--a-send-after '# ' --a-send 'v(){ vmstat -mv | grep -E \"$P\" | sed -E \"$R\" >/tmp/$1; }\\n' " + \
     "--a-send-after '# ' --a-send 'w(){ i=0; until \"$@\" >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 180 ] && break; sleep 1; done; }\\n' " + \
     "--a-send-after '# ' --a-send 't(){ echo $2 | nc -N -w 3 192.168.77.2 $1; }\\n' " + \
     "--a-send-after '# ' --a-send 'Z(){ pfctl -si | grep -A1 \"^State Table\" | grep -q \"entries  *0 \"; }\\n' " + \
     "--a-send-after '# ' --a-send 'N(){ [ $(netstat -an -p tcp | grep \"^tcp\" | grep -vc LISTEN) -eq 0 ]; }\\n' " + \
     "--a-send-after '# ' --a-send 'G(){ N && Z; }\\n' " + \
     "--a-send-after '# ' --a-send 'F(){ ifconfig pfsync0 down; ipsecctl -F; pfctl -F states; pfctl -F Sources; }\\n' " + \
-    "--a-send-after '# ' --a-send 'g(){ w G; N && echo tcp-gone-$((0+0)); Z && echo states-$((0+0)); }\\n' " + \
+    "--a-send-after '# ' --a-send 'g(){ w G; N && echo tcp-gone$1-$((0+0)); Z && echo states$1-$((0+0)); }\\n' " + \
+    "--a-send-after '# ' --a-send 'k(){ grep -q \"^$1 [0-9]\" /tmp/b; }\\n' " + \
     "--a-send-after '# ' --a-send 'D(){ ifconfig vio1 down; ifconfig vio0 down; }\\n' " + \
     "--a-send-after '# ' --a-send 'U(){ ifconfig vio0 up; ifconfig vio1 up; ipsecctl -f /tmp/ipsec.conf; ifconfig pfsync0 up; }\\n' " + \
     "--a-send-after '# ' --a-send 'B(){ v b; j=0; while sleep 2; v b2; ! cmp -s /tmp/b /tmp/b2; do v b; j=$((j+1)); [ $j -ge 30 ] && break; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'w ping -c 1 -w 1 192.168.77.2; w ping -c 2 -w 2 -I 10.89.0.1 10.90.0.1\\n' " + \
     "--a-send-after '# ' --a-send 'w ping -c 2 -w 2 -I 10.77.1.1 10.77.2.1\\n' " + \
     "--a-send-after '# ' --a-send 'tcpbench -n 2 -t 1 -b 10.89.0.1 10.90.0.1 >/dev/null 2>&1; w t 7998 warm\\n' " + \
-    "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g; D; B; echo pools-base-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g 1; D; B; echo pools-base-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send 'k pfstate && k pfstkey && k tdb && k mbufpl && k pfrule && echo base-full-$((4+4))\\n' " + \
     "--a-send-after '# ' --a-send 'U >/dev/null 2>&1; nc -l 7996 >/tmp/up </dev/null\\n' " + \
-    "--a-send-after '# ' --a-send 'o(){ tcpbench -n 4 -t 2 -b $1 $2; }\\n' " + \
-    "--a-send-after '# ' --a-send 'l1(){ until [ -e /tmp/stop ]; do o 10.89.0.1 10.90.0.1; done; }\\n' " + \
-    "--a-send-after '# ' --a-send 'l2(){ until [ -e /tmp/stop ]; do o 10.77.1.1 10.77.2.1; done; }\\n' " + \
-    "--a-send-after '# ' --a-send 'p(){ ping -f -c 300 -w 3 $1; }\\n' " + \
-    "--a-send-after '# ' --a-send 'l3(){ until [ -e /tmp/stop ]; do p 10.90.0.1; p 10.77.2.1; done; }\\n' " + \
+    "--a-send-after '# ' --a-send 'T=\"^[0-9]{7,} bytes sent\"\\n' " + \
+    "--a-send-after '# ' --a-send 'o(){ tcpbench -n 4 -t 2 -b $1 $2 2>/dev/null | grep -Eq \"$T\"; }\\n' " + \
+    "--a-send-after '# ' --a-send 'l1(){ until [ -e /tmp/stop ]; do o 10.89.0.1 10.90.0.1 && echo x >>/tmp/n1; done; }\\n' " + \
+    "--a-send-after '# ' --a-send 'l2(){ until [ -e /tmp/stop ]; do o 10.77.1.1 10.77.2.1 && echo x >>/tmp/n2; done; }\\n' " + \
+    "--a-send-after '# ' --a-send 'p(){ ping -f -c 300 -w 3 $1 2>&1 | grep -Eq \" [1-9][0-9]+ packets received\"; }\\n' " + \
+    "--a-send-after '# ' --a-send 'P3(){ p 10.90.0.1 && echo x >>/tmp/n3; }; P4(){ p 10.77.2.1 && echo x >>/tmp/n4; }\\n' " + \
+    "--a-send-after '# ' --a-send 'l3(){ until [ -e /tmp/stop ]; do P3; P4; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'l1 >/dev/null 2>&1 & l2 >/dev/null 2>&1 & l3 >/dev/null 2>&1 & echo load-on-$((2+3))\\n' " + \
-    "--a-send-after '# ' --a-send 'c(){ pfctl -F states; pfctl -k 192.168.77.0/24; pfctl -f /tmp/s2.pf; }\\n' " + \
-    "--a-send-after '# ' --a-send 'h(){ pfctl -t t -T replace 10.1.1.0/24; pfctl -f /tmp/s.pf; }\\n' " + \
-    "--a-send-after '# ' --a-send 'd(){ ifconfig pfsync0 down; ifconfig pfsync0 up; ipsecctl -F; ipsecctl -f /tmp/ipsec.conf; }\\n' " + \
-    "--a-send-after '# ' --a-send 'i=0; while [ $i -lt 12 ]; do c; h; d; i=$((i+1)); done >/dev/null 2>&1; echo stress-done-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send ': >/tmp/n1; : >/tmp/n2; : >/tmp/n3; : >/tmp/n4\\n' " + \
+    "--a-send-after '# ' --a-send 'q(){ if \"$@\" >/tmp/err 2>&1; then return 0; fi; cat /tmp/err; return 1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'c(){ pfctl -F states; pfctl -k 192.168.77.0/24; } >/dev/null 2>&1\\n' " + \
+    "--a-send-after '# ' --a-send 'h(){ q pfctl -f /tmp/s2.pf && m2=$((m2+1)); pfctl -t t -T replace 10.1.1.0/24 >/dev/null 2>&1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'j(){ q pfctl -f /tmp/s.pf && m1=$((m1+1)); ifconfig pfsync0 down; ifconfig pfsync0 up; }\\n' " + \
+    "--a-send-after '# ' --a-send 'd(){ ipsecctl -F >/dev/null 2>&1; q ipsecctl -f /tmp/ipsec.conf && m3=$((m3+1)); }\\n' " + \
+    "--a-send-after '# ' --a-send 'm1=0; m2=0; m3=0; i=0\\n' " + \
+    "--a-send-after '# ' --a-send 'while [ $i -lt 12 ]; do c; h; j; d; sleep 1; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send 'echo reload-s2-$m2; echo reload-s-$m1; echo reload-sa-$m3\\n' " + \
+    "--a-send-after '# ' --a-send 'for f in 1 2 3 4; do cp /tmp/n$f /tmp/m$f; done\\n' " + \
+    "--a-send-after '# ' --a-send 'y(){ x=$(wc -l </tmp/m$1); echo runs$1=$((x)); [ $x -ge 2 ]; }\\n' " + \
+    "--a-send-after '# ' --a-send 'y 1 && echo load-nat-$((1+0)); y 2 && echo load-esp-$((1+1))\\n' " + \
+    "--a-send-after '# ' --a-send 'y 3 && echo ping-nat-$((1+2)); y 4 && echo ping-esp-$((2+2))\\n' " + \
     "--a-send-after '# ' --a-send 'touch /tmp/stop; wait; pfctl -f /tmp/s.pf\\n' " + \
     "--a-send-after '# ' --a-send 'g9(){ nc -w 2 192.168.77.2 7999 </dev/null | grep -q ready; }; w g9\\n' " + \
     "--a-send-after '# ' --a-send 'ping -c 3 -w 3 -I 10.89.0.1 10.90.0.1 && echo nat-alive-$((3+4))\\n' " + \
@@ -1143,7 +1160,7 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'pfctl -sq -v | grep -A1 \"^queue sq \" | grep -Eq \"pkts: *[1-9]\" && echo q-used-$((4+6))\\n' " + \
     "--a-send-after '# ' --a-send '[ $(ipsecctl -sa | grep -c \"spi 0x0000100[12] \") -eq 2 ] && echo sa-back-$((1+1))\\n' " + \
     "--a-send-after '# ' --a-send 'echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997\\n' " + \
-    "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g; D\\n' " + \
+    "--a-send-after '# ' --a-send 'F >/dev/null 2>&1; g 2; D\\n' " + \
     "--a-send-after '# ' --a-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
     "--a-send-after '# ' --a-send 'e; if cmp -s /tmp/b /tmp/a; then echo pools-equal-$((3*7)); else f; fi\\n'"
@@ -1171,37 +1188,44 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'echo \"set timeout { interval 1, tcp.first 1 }\" >/tmp/s2.pf\\n' " + \
     "--b-send-after '# ' --b-send 'sed -e \"$m\" -e \"$z\" /tmp/s.pf >>/tmp/s2.pf\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -e -f /tmp/s.pf; ipsecctl -f /tmp/ipsec.conf\\n' " + \
-    "--b-send-after '# ' --b-send 'P=\"^(pfst|pfsn|tdb|mbufpl|mtagpl|mcl)\"\\n' " + \
-    "--b-send-after '# ' --b-send 'R=\"s/^([a-z0-9]+) +[0-9]+ +[0-9]+ +[0-9]+ +([0-9]+).*/\\1 \\2/\"\\n' " + \
-    "--b-send-after '# ' --b-send 'v(){ vmstat -m | grep -E \"$P\" | sed -E \"$R\" >/tmp/$1; }\\n' " + \
+    "--b-send-after '# ' --b-send 'P=\"^(pf|tdb|ipsec|mbufpl|mtagpl|mcl)\"\\n' " + \
+    "--b-send-after '# ' --b-send 'n=\"([a-z0-9_]+( [a-z]+)*)\"; c=\"[0-9]+ +[0-9]+ +[0-9]+\"\\n' " + \
+    "--b-send-after '# ' --b-send 'R=\"s/^$n +$c +([0-9]+).*/\\1 \\3/\"\\n' " + \
+    "--b-send-after '# ' --b-send 'v(){ vmstat -mv | grep -E \"$P\" | sed -E \"$R\" >/tmp/$1; }\\n' " + \
     "--b-send-after '# ' --b-send 'w(){ i=0; until \"$@\" >/dev/null 2>&1; do i=$((i+1)); [ $i -ge 180 ] && break; sleep 1; done; }\\n' " + \
     "--b-send-after '# ' --b-send 't(){ echo $2 | nc -N -w 3 192.168.77.1 $1; }\\n' " + \
     "--b-send-after '# ' --b-send 'Z(){ pfctl -si | grep -A1 \"^State Table\" | grep -q \"entries  *0 \"; }\\n' " + \
     "--b-send-after '# ' --b-send 'N(){ [ $(netstat -an -p tcp | grep \"^tcp\" | grep -vc LISTEN) -eq 0 ]; }\\n' " + \
     "--b-send-after '# ' --b-send 'G(){ N && Z; }\\n' " + \
     "--b-send-after '# ' --b-send 'F(){ ifconfig pfsync0 down; ipsecctl -F; pfctl -F states; pfctl -F Sources; }\\n' " + \
-    "--b-send-after '# ' --b-send 'g(){ w G; N && echo tcp-gone-$((0+0)); Z && echo states-$((0+0)); }\\n' " + \
+    "--b-send-after '# ' --b-send 'g(){ w G; N && echo tcp-gone$1-$((0+0)); Z && echo states$1-$((0+0)); }\\n' " + \
+    "--b-send-after '# ' --b-send 'k(){ grep -q \"^$1 [0-9]\" /tmp/b; }\\n' " + \
     "--b-send-after '# ' --b-send 'D(){ ifconfig vio1 down; ifconfig vio0 down; }\\n' " + \
     "--b-send-after '# ' --b-send 'U(){ ifconfig vio0 up; ifconfig vio1 up; ipsecctl -f /tmp/ipsec.conf; ifconfig pfsync0 up; }\\n' " + \
     "--b-send-after '# ' --b-send 'B(){ v b; j=0; while sleep 2; v b2; ! cmp -s /tmp/b /tmp/b2; do v b; j=$((j+1)); [ $j -ge 30 ] && break; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'd0(){ tcpbench -s >/dev/null 2>&1 & s=$!; nc -lk 7001 >/tmp/l </dev/null & n=$!; }\\n' " + \
     "--b-send-after '# ' --b-send 'd0; nc -l 7998 >/tmp/wm </dev/null\\n' " + \
-    "--b-send-after '# ' --b-send 'kill $s $n; wait; F >/dev/null 2>&1; g; D; B; echo pools-base-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'kill $s $n; wait; F >/dev/null 2>&1; g 1; D; B; echo pools-base-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'k pfstate && k pfstkey && k tdb && k mbufpl && k pfrule && echo base-full-$((4+4))\\n' " + \
     "--b-send-after '# ' --b-send 'U >/dev/null 2>&1; d0; w t 7996 up\\n' " + \
     "--b-send-after '# ' --b-send 'w4(){ j=0; until pfctl -ss | grep -q 10.90.0.1; do j=$((j+1)); [ $j -ge 60 ] && break; sleep 1; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'w4; pfctl -ss | grep -q 10.90.0.1 && echo saw-load-$((3+3))\\n' " + \
-    "--b-send-after '# ' --b-send 'c(){ pfctl -F states; pfctl -k 192.168.77.0/24; pfctl -f /tmp/s2.pf; }\\n' " + \
-    "--b-send-after '# ' --b-send 'h(){ pfctl -t t -T replace 10.1.1.0/24; pfctl -f /tmp/s.pf; }\\n' " + \
-    "--b-send-after '# ' --b-send 'd(){ ifconfig pfsync0 down; ifconfig pfsync0 up; ipsecctl -F; ipsecctl -f /tmp/ipsec.conf; }\\n' " + \
-    "--b-send-after '# ' --b-send 'i=0; while [ $i -lt 12 ]; do c; h; d; i=$((i+1)); done >/dev/null 2>&1; echo stress-done-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'q(){ if \"$@\" >/tmp/err 2>&1; then return 0; fi; cat /tmp/err; return 1; }\\n' " + \
+    "--b-send-after '# ' --b-send 'c(){ pfctl -F states; pfctl -k 192.168.77.0/24; } >/dev/null 2>&1\\n' " + \
+    "--b-send-after '# ' --b-send 'h(){ q pfctl -f /tmp/s2.pf && m2=$((m2+1)); pfctl -t t -T replace 10.1.1.0/24 >/dev/null 2>&1; }\\n' " + \
+    "--b-send-after '# ' --b-send 'j(){ q pfctl -f /tmp/s.pf && m1=$((m1+1)); ifconfig pfsync0 down; ifconfig pfsync0 up; }\\n' " + \
+    "--b-send-after '# ' --b-send 'd(){ ipsecctl -F >/dev/null 2>&1; q ipsecctl -f /tmp/ipsec.conf && m3=$((m3+1)); }\\n' " + \
+    "--b-send-after '# ' --b-send 'm1=0; m2=0; m3=0; i=0\\n' " + \
+    "--b-send-after '# ' --b-send 'while [ $i -lt 12 ]; do c; h; j; d; sleep 1; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'echo reload-s2-$m2; echo reload-s-$m1; echo reload-sa-$m3\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/s.pf\\n' " + \
     "--b-send-after '# ' --b-send 'while :; do echo ready | nc -N -l 7999 >/dev/null 2>&1; sleep 1; done & r=$!\\n' " + \
     "--b-send-after '# ' --b-send 'nc -l 7997 >/tmp/done </dev/null; cat /tmp/l /tmp/done\\n' " + \
-    "--b-send-after '# ' --b-send 'kill $s $n $r; wait; F >/dev/null 2>&1; g; D\\n' " + \
+    "--b-send-after '# ' --b-send 'kill $s $n $r; wait; F >/dev/null 2>&1; g 2; D\\n' " + \
     "--b-send-after '# ' --b-send 'e(){ v a; j=0; until cmp -s /tmp/b /tmp/a; do sleep 1; v a; j=$((j+1)); [ $j -ge 60 ] && break; done; }\\n' " + \
     "--b-send-after '# ' --b-send 'f(){ cat /tmp/b /tmp/a; echo pools-DIF\"\"FER; }\\n' " + \
     "--b-send-after '# ' --b-send 'e; if cmp -s /tmp/b /tmp/a; then echo pools-equal-$((3*7)); else f; fi\\n'"
-pfs_expect := "--both-expect 'bsd: 4 processors' --both-expect 'pools-base-12' --both-expect 'stress-done-12' --both-expect 'tcp-gone-0' --both-expect 'states-0' --both-expect 'pools-equal-21' --a-expect 'load-on-5' --a-expect 'nat-alive-7' --a-expect 'esp-alive-8' --a-expect 'nat-state-11' --a-expect 'q-used-10' --a-expect 'sa-back-2' --b-expect 'saw-load-6' --b-expect 'tcp-nat-9' --b-expect 'a-done-8'"
+pfs_expect := "--both-expect 'bsd: 4 processors' --both-expect 'tcp-gone1-0' --both-expect 'states1-0' --both-expect 'pools-base-12' --both-expect 'base-full-8' --both-expect 'stress-done-12' --both-expect 'reload-s2-12' --both-expect 'reload-s-12' --both-expect 'reload-sa-12' --both-expect 'tcp-gone2-0' --both-expect 'states2-0' --both-expect 'pools-equal-21' --a-expect 'load-on-5' --a-expect 'load-nat-1' --a-expect 'load-esp-2' --a-expect 'ping-nat-3' --a-expect 'ping-esp-4' --a-expect 'nat-alive-7' --a-expect 'esp-alive-8' --a-expect 'nat-state-11' --a-expect 'q-used-10' --a-expect 'sa-back-2' --b-expect 'saw-load-6' --b-expect 'tcp-nat-9' --b-expect 'a-done-8'"
 
 # M9 (pfsync/pflow, the user's decision of 2026-10-03): pfsync(4) and pflow(4) between the two
 # VMs of `smoke-link`. Both bring up pfsync0 on vio1 (the 224.0.0.240 group, IPPROTO_PFSYNC);
