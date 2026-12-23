@@ -58,7 +58,9 @@
 //! subsystem. M11a: `sys_reboot` stops the secondary CPUs (`MULTIPROCESSOR`). M13:
 //! `do_powerdown`, `powerdown_task` and `powerbutton_event`, the power button's path from
 //! acpi(4) to init. `sys_sysarch`, the `sysent[]` row of `sysarch(2)` (the C's
-//! `sys_machdep.c`, LZ 0925b8a94390), is a forward to the kernel's `kernel::proc::sysarch`.
+//! `sys_machdep.c`, LZ 0925b8a94390), is a forward to the kernel's `kernel::proc::sysarch`,
+//! and `sys_pledge`, the row of `pledge(2)`, to `kernel::proc::pledge` (N8.9c: `kern_pledge.c`
+//! has no copy here any more; the row goes with the table at N9).
 //!
 //! ## Deviations
 //! - `KASSERT((howto & RB_NOSYNC) || curproc != NULL)`: `curproc` arrives with M5; the
@@ -70,11 +72,13 @@
 #[cfg(feature = "syscall_debug")]
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use hal::user::UserPtr;
+
 #[cfg(feature = "syscall_debug")]
 use crate::kern::subr_prf::printf;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::syscallargs::{SysRebootArgs, SysSysarchArgs};
+use crate::sys::syscallargs::{SysPledgeArgs, SysRebootArgs, SysSysarchArgs};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
 
@@ -96,6 +100,16 @@ pub fn sys_reboot(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
 pub fn sys_sysarch(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysSysarchArgs = sysargs(v);
     kernel::proc::sysarch::sys_sysarch(p, uap.op.get(), uap.parms.get().addr())
+}
+
+/// `pledge(2)`'s `sysent[]` row: the kernel's ([`kernel::proc::pledge::sys_pledge`]).
+pub fn sys_pledge(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysPledgeArgs = sysargs(v);
+    kernel::proc::pledge::sys_pledge(
+        p,
+        UserPtr::<u8>::new(uap.promises.get().addr()),
+        UserPtr::<u8>::new(uap.execpromises.get().addr()),
+    )
 }
 
 /// `reboot`: the kernel's (`kernel::base::reboot::reboot`: the clock bookkeeping stopped,
@@ -233,7 +247,7 @@ mod tests {
         if let Some(promises) = promises {
             pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
-            p.p_pledge.set(promises);
+            p.p_pledge.set(Some(promises));
         }
         p
     }

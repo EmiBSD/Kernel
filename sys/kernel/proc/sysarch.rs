@@ -72,8 +72,8 @@
 //!
 //! ## Redesign
 //! - Into the kernel crate (an `lz-sync` of LZ's port): generic over the process glue instead
-//!   of `bsd`'s `Proc`, the arguments typed (`op`, `parms` as an address) instead of
-//!   `SysArgs`, and `pledge_fail` through `ProcGlue` (`kern_pledge` is `bsd`'s until N8).
+//!   of `bsd`'s `Proc`, and the arguments typed (`op`, `parms` as an address) instead of
+//!   `SysArgs`.
 //! - No `match` on `op`: LZ kept the C's one-arm `switch` under a clippy allow; the one
 //!   answer is written as such.
 //! - LZ's `MachineSysarch` trait, its `machine::sys_sysarch` entry and its host double are
@@ -88,6 +88,7 @@ use core::sync::atomic::Ordering;
 
 use sysdefs::base::errno::Errno;
 
+use crate::proc::pledge::pledge_fail;
 use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
 
 /// `sys_sysarch` (`sys_machdep.c`): the machine-dependent operations of `sysarch(2)`. A
@@ -95,7 +96,7 @@ use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
 /// operation, so every `op` is `EINVAL` and `parms` is never read.
 pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, _op: i32, _parms: usize) -> Result<(), Errno> {
     if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
-        return Err(G::pledge_fail(p, Errno::EINVAL, 0));
+        return Err(pledge_fail(p, Errno::EINVAL, 0));
     }
     Err(Errno::EINVAL)
 }
@@ -104,15 +105,14 @@ pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, _op: i32, _parms: usize) -> Resul
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // `sysarch(2)` on arm64: `EINVAL` for every op, whatever `parms` holds; a pledged process
-    // goes through `pledge_fail` (the test glue records `pledge_fail <code>`) with code 0 and
-    // gets the error it returns, `EINVAL`.
+    // `sysarch(2)` on arm64: `EINVAL` for every op, whatever `parms` holds; for a pledged
+    // process it is a violation, which only "error" outlives (`kernel::proc::pledge`'s
+    // `sysarch_is_a_violation` is the one that kills).
 
-    use std::string::String;
-    use std::vec::Vec;
-    use std::{assert, assert_eq, vec};
+    use std::assert_eq;
 
     use hal::mem::pool::PoolBox;
+    use sysdefs::proc::pledge::{PLEDGE_PROTEXEC, PLEDGE_STDIO};
 
     use super::*;
     use crate::proc::{ProcessRef, process_alloc, procinit, thread_alloc};
@@ -145,7 +145,6 @@ mod tests {
     #[test]
     fn every_op_is_einval_without_pledge() {
         let (_pr, p) = thread(2);
-        let _ = testutil::file_log();
         for op in OPS {
             for parms in PARMS {
                 assert_eq!(
@@ -155,31 +154,19 @@ mod tests {
                 );
             }
         }
-        assert!(
-            testutil::file_log().is_empty(),
-            "no pledge_fail without pledge"
-        );
     }
 
     #[test]
     fn a_pledged_process_goes_through_pledge_fail() {
         let (_pr, p) = thread(3);
-        let _ = testutil::file_log();
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
         for op in OPS {
             for parms in PARMS {
-                assert_eq!(
-                    sys_sysarch(&p, op, parms),
-                    Err(Errno::EINVAL),
-                    "op {op} parms {parms:#x}"
-                );
-                let log: Vec<String> = testutil::file_log();
-                assert_eq!(log, vec![String::from("pledge_fail 0x0")], "op {op}");
+                let r = testutil::with_pledge(&p, PLEDGE_STDIO | PLEDGE_PROTEXEC, || {
+                    sys_sysarch(&p, op, parms)
+                });
+                assert_eq!(r, Err(Errno::ENOSYS), "op {op} parms {parms:#x}");
             }
         }
-        p.process()
-            .ps_flags
-            .fetch_and(!PS_PLEDGE, Ordering::Relaxed);
     }
 }
 /* </TESTS> */

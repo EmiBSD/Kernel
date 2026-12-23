@@ -855,7 +855,12 @@ metadata:
 - `cargo check --tests` alone hides an import that only the tests use now: check the lib without `--tests` (or the aarch64 target) too after a line goes from kernel code (N8.7).
 - The guard hook reads a whole command line: `just fmt` beside a `grep` of `reference/` in one Bash call is refused as formatting the reference tree; put them in two calls.
 - docs/OPENBSD_BUGS.md's next free number is a race between open branches: grep every `n8/*` branch's copy (`git show <branch>:docs/OPENBSD_BUGS.md`) before writing it in a commit message, which cannot be amended.
+- `lz check` does not see the constants of a nested `mod arm64 { .. }` as the file's own: an LZ constant that moves into one needs a `moved` row whose target is `arm64::NAME` (N8.9c).
+- `xtask lz trace` takes `<path>:<item>` with one colon; a fn row of `lineage.toml` takes two (N8.9c).
+- One section of `diff-openbsd` alone: there is no option, so under the lock reduce the other `.scn` files to `## none` and `$ true`, write `difference = []` to `expected.toml` (a stale entry fails), run the recipe, and `git checkout -- tools/xtask/diff-openbsd` in the script's exit trap (N8.9c).
+- The guard also refuses a script written by a heredoc that holds a path under `reference/` next to a redirection, even one that only reads it: let a recipe name the path (`just test-ref` sets `OPENBSD_SRC`), and say so in the report (N8.9c).
 - Ending one's own hold script: kill the script first, then look for what it left (`ps` by working directory), since a step may start between listing the children and the kill (N8.7).
 - A script that writes mutants into sources first copies every file it edits, from its own list: copies made from `git diff --name-only` miss the one that had no change yet, which then stays mutated (N8 last rows).
 - (N8.7 P) An "overflow evaluating" or a compiler panic after a deep generic chain is wired into the image: `#![recursion_limit = "256"]` goes into every bench and test root as well as the crate's, since each is its own crate; and an incremental cache made before can keep the panic (`rm` that crate's incremental directory).
 - (N8.7 P) Killing `cargo` leaves its `rustc` (parent 1) at work: end it too, after `lsof -a -p PID -d cwd` says it is your worktree's.
+- Try a hold's script before its turn with a lock directory of its own and stand-ins for each program (one that hangs, one that fails, one mutant that lives): the limits, the trap and the count are then known to work. (N8.9c, `hold2.sh`)

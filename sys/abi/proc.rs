@@ -33,10 +33,10 @@ use sysdefs::proc::syscall::{
     SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r,
     SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid,
     SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid,
-    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups,
-    SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid,
-    SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid,
-    SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
+    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge, SYS_setegid, SYS_seteuid, SYS_setgid,
+    SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid,
+    SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname,
+    SYS_setuid, SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
 };
 
 /// 103 = `sigreturn(struct sigcontext *sigcntxp)`: `EJUSTRETURN` once the context is restored.
@@ -358,6 +358,11 @@ pub(crate) fn sys_getthrname(args: &SysArgs, rval: &mut Rval) -> SysResult {
 /// `setthrname(pid_t tid, const char *name)`.
 pub(crate) fn sys_setthrname(args: &SysArgs, rval: &mut Rval) -> SysResult {
     kernel::api::proc::setthrname(SYS_setthrname as Register, int(args[0]), ptr(args[1]), rval)
+}
+
+/// 108 = `int pledge(const char *promises, const char *execpromises)`.
+pub(crate) fn sys_pledge(args: &SysArgs, rval: &mut Rval) -> SysResult {
+    kernel::api::proc::pledge(SYS_pledge as Register, ptr(args[0]), ptr(args[1]), rval)
 }
 
 /// `getrtable(void)`.

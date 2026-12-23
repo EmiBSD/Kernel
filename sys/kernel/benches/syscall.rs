@@ -42,6 +42,15 @@
 //!   body: `refreshcreds`, the `MAP_STACK` check, `pin_check`.
 //! - `prim.inentry-hit`: the `MAP_STACK` check alone (`uvm_map_inentry` on a cache hit), the
 //!   part of the prologue LZ reported `unported!` and skipped (gap 1, the user's decision 5).
+//!
+//! N8.9c's pledge(2) (`kernel::proc::pledge`; its "before" is `bsd`'s `legacy_sec` bench at the
+//! parent commit, over `bsd`'s `kern_pledge`):
+//! - `pledge.syscall-check`: `pledge_syscall(p, SYS_read)` for a process that called
+//!   `pledge("stdio rpath", NULL)` through `sys_pledge`; `socket(2)`'s refusal (`EPERM`
+//!   through the mask) is checked once outside the loop. The C (`kern_pledge.c:537-554`): one
+//!   array index into `pledge_syscalls[]`, one read of `ps_pledge` into `p_pledge` and a mask.
+//!   The op is about a nanosecond, so the rows print three decimals and the close compares
+//!   this row in absolute ns, not in per cent.
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
@@ -61,7 +70,7 @@ use kernel::proc::{self, PinTable, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use kernel::vm::map::{InentryCache, Vmspace, VmspaceRef};
 use sysdefs::base::errno::Errno;
-use sysdefs::proc::syscall::SYS_getpid;
+use sysdefs::proc::syscall::{SYS_getpid, SYS_read, SYS_socket};
 
 // ---------------------------------------------------------------------------------------
 // The harness (vm.rs's).
@@ -158,33 +167,6 @@ impl ProcGlue for BenchGlue {
     fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
         std::panic!("exit1 in a bench (signal {xsig})")
     }
-    fn pledge_fail(_p: &Thread<Self>, error: Errno, _code: u64) -> Errno {
-        error
-    }
-    fn pledge_syscall(_p: &Thread<Self>, _code: i32) -> Result<(), (Errno, u64)> {
-        Ok(())
-    }
-    fn pledge_sysctl(_p: &Thread<Self>, _mib: &[i32], _new: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_adjtime(_p: &Thread<Self>, _delta: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_recvfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_sendfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_protexec(_p: &Thread<Self>, _prot: kernel::vm::types::VmProt) -> Result<(), Errno> {
-        Ok(())
-    }
     /// The bench keeps no interval timers: nothing is set, the old value stays zero.
     fn setitimer(
         _which: i32,
@@ -209,6 +191,8 @@ impl ProcGlue for BenchGlue {
 
 /// The bench's process, static.
 static PR: Process<BenchGlue> = Process::new(42, ());
+/// The process that pledged "stdio rpath".
+static PLEDGED: Process<BenchGlue> = Process::new(43, ());
 
 /// Where the bench's user buffers are in the user-copy double (a range no test uses).
 const UBUF: usize = testutil::USER_BASE + 0xD000;
@@ -276,6 +260,22 @@ fn main() {
         eprintln!("bench: the bench's buffer is not in the user-copy double");
         std::process::exit(1);
     }
+    // The pledged process: pledge("stdio rpath", NULL). read(2) is covered, socket(2) needs
+    // inet, unix or dns.
+    let pledged: &'static Thread<BenchGlue> = Box::leak(Box::new(Thread::new_static(&PLEDGED, ())));
+    let promises = UserPtr::<u8>::new(UBUF + 0x200);
+    if promises.copyout_slice(b"stdio rpath\0").is_err()
+        || kernel::proc::pledge::sys_pledge(pledged, promises, UserPtr::new(0)).is_err()
+        || kernel::proc::pledge::pledge_syscall(pledged, SYS_read).is_err()
+        || !matches!(
+            kernel::proc::pledge::pledge_syscall(pledged, SYS_socket),
+            Err((Errno::EPERM, covers)) if covers != 0
+        )
+    {
+        eprintln!("bench: pledge(\"stdio rpath\") does not hold");
+        std::process::exit(1);
+    }
+
     let src = [0x5au8; 64];
     let mut dst = [0u8; 64];
     let mut name = [0u8; 64];
@@ -350,6 +350,14 @@ fn main() {
             let _ = black_box(ok);
         })),
     });
+    benches.push(Bench {
+        name: "pledge.syscall-check",
+        ops: PRIM,
+        f: Box::new(prim(|| {
+            let r = kernel::proc::pledge::pledge_syscall(black_box(pledged), black_box(SYS_read));
+            let _ = black_box(r);
+        })),
+    });
 
     let reps = 7;
     let target = Duration::from_millis(300);
@@ -360,7 +368,7 @@ fn main() {
         }
         let (min, med, max, calls) = measure(bench, reps, target);
         println!(
-            "{:<30} {:>12.1} {:>12.1} {:>12.1} {:>6.1}% {:>8}",
+            "{:<30} {:>12.3} {:>12.3} {:>12.3} {:>6.1}% {:>8}",
             bench.name,
             min,
             med,

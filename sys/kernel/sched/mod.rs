@@ -2589,52 +2589,6 @@ pub(crate) mod tests {
             std::panic!("exit1 of a test thread (signal {xsig})")
         }
 
-        fn pledge_fail(
-            _p: &Thread<Self>,
-            error: sysdefs::base::errno::Errno,
-            _code: u64,
-        ) -> sysdefs::base::errno::Errno {
-            error
-        }
-
-        fn pledge_syscall(
-            _p: &Thread<Self>,
-            _code: i32,
-        ) -> Result<(), (sysdefs::base::errno::Errno, u64)> {
-            Ok(())
-        }
-
-        fn pledge_sysctl(
-            _p: &Thread<Self>,
-            _mib: &[i32],
-            _new: usize,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_adjtime(
-            _p: &Thread<Self>,
-            _delta: usize,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_recvfd(
-            _p: &Thread<Self>,
-            _fp: &crate::file::File<Self::FileGlue>,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_sendfd(
-            _p: &Thread<Self>,
-            _fp: &crate::file::File<Self::FileGlue>,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
-        fn pledge_protexec(
-            _p: &Thread<Self>,
-            _prot: crate::vm::types::VmProt,
-        ) -> Result<(), sysdefs::base::errno::Errno> {
-            Ok(())
-        }
         /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
         fn setitimer(
             _which: i32,

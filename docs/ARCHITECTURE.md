@@ -417,9 +417,9 @@ missing; decision 47 records what went with it. The pieces now:
   builds the child's frame (decision 56's E1). amd64's frozen trap still names
   `kern::abi_module::syscall` and `dispatch`, both gone, until N10 writes `abi::arch::amd64`.
   Errnos cross `hal` as `i32`.
-- **The boot line.** `abi: 331 syscalls, 192 native` (the module's line, which named its file,
+- **The boot line.** `abi: 331 syscalls, 193 native` (the module's line, which named its file,
   until the N5 close; the count has followed every `Native` flip: 2, 17, 37, 44, 94, 105,
-  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
+  170, 189 with the socket calls at N6.2b, 190 with nfssvc(2) at N6.7b4, 191 with getentropy(2) at N8.8b, 192 with execve(2) at N8.9b, 193 with pledge(2) at N8.9c). `just smoke-abi`, `smoke-efiboot` (both archs) and `dist-arm64`'s boot check expect it;
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).
@@ -1526,11 +1526,10 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   also scans `sys/dev`), `reboot`, `utrace` (no `KTRACE`: it succeeds and records nothing),
   `setrtable`/`getrtable` and `sendsyslog` are OpenBSD's. `option ACCOUNTING` is configured,
   as in GENERIC: `kern_acct.c` is whole and the generator takes the `#ifdef ACCOUNTING`
-  branch of `syscalls.master`, so `init`'s `acct(NULL)` succeeds. `pledge(2)` parses and
-  records the promises but sets neither `PS_PLEDGE` nor `PS_EXECPLEDGE`: the enforcement
-  (`pledge_syscall`, `pledge_namei`, `pledge_ioctl`, ...) is not ported, and `init(8)` and
-  `ksh(1)` pledge early. `unveil(2)` (`kern_unveil.c`) and `profil(2)` beyond its checks are
-  reported. Without `syslogd(8)` (no log device, no sockets) `sendsyslog` writes a
+  branch of `syscalls.master`, so `init`'s `acct(NULL)` succeeds. `pledge(2)` is enforced
+  (`sys/kernel/proc/pledge.rs`, N8.9c), and so is `unveil(2)` (`sys/kernel/fs/unveil.rs`,
+  N8.9a); `profil(2)`
+  beyond its checks is reported. Without `syslogd(8)` (no log device, no sockets) `sendsyslog` writes a
   `LOG_CONS` message to the console and answers `ENOTCONN`, the rest goes to the log stash;
   `ypconnect` answers `EAFNOSUPPORT` without a YP domain. The stand-in `init` forks children
   and waits for them, one of which makes a system call from an unpinned site and dies of

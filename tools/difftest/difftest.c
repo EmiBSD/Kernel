@@ -34,10 +34,13 @@
  */
 
 #include <sys/types.h>
+#include <sys/disklabel.h>
+#include <sys/dkio.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/mtio.h>
 #include <sys/queue.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -50,6 +53,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <net/bpf.h>
 #include <net/if.h>
 #include <net/pfkeyv2.h>
 
@@ -72,6 +76,7 @@
 
 #include <arpa/inet.h>
 
+#include <machine/cpu.h>
 #include <machine/reg.h>
 
 #include <dirent.h>
@@ -5561,6 +5566,1136 @@ t_core(void)
 	unlink("short");
 }
 
+/*
+ * pledge(2) (kern_pledge.c; N8.9c, before it moves): the promise strings,
+ * the reductions, and for each promise a call it allows and the same call
+ * without it. A refused call kills the process with SIGABRT, which nothing
+ * catches, so each case is a child with no controlling terminal (the kill's
+ * uprintf goes nowhere) whose end entry_probe prints; "error" turns the kill
+ * into ENOSYS. The files and descriptors a case needs are open before it
+ * pledges.
+ */
+int _libc___pledge_open(const char *, int, ...);
+ssize_t _thread_sys_recvmsg(int, struct msghdr *, int);
+
+static const char *pl_promises;
+
+static void
+pl_enter(void)
+{
+	if (pledge(pl_promises, NULL) == -1) {
+		printf("pledge \"%s\": -1 %s\n", pl_promises, ename(errno));
+		_exit(3);
+	}
+}
+
+/* One case: `call` under `promises`, which it takes with pl_enter(). */
+static void
+pl_case(const char *name, const char *promises, void (*call)(void))
+{
+	char title[128];
+
+	snprintf(title, sizeof(title), "%s, \"%s\"", name, promises);
+	pl_promises = promises;
+	entry_probe(title, call);
+}
+
+/* The same without and with a promise. */
+static void
+pl_both(const char *name, const char *without, const char *with,
+    void (*call)(void))
+{
+	pl_case(name, without, call);
+	pl_case(name, with, call);
+}
+
+/* The strings: only pledge(2) and _exit(2) are called once one is taken. */
+static void
+pl_empty(void)
+{
+	_exit(pledge("", NULL) == 0 && pledge(NULL, NULL) == 0 ? 0 : 1);
+}
+
+static void
+pl_strings(void)
+{
+	char *s;
+
+	R("NULL, NULL", pledge(NULL, NULL));
+	R("bad address", pledge((char *)1, NULL));
+	R("bad exec address", pledge(NULL, (char *)1));
+	R("unknown promise", pledge("stdio nosuch", NULL));
+	R("upper case", pledge("STDIO", NULL));
+	R("a prefix", pledge("std", NULL));
+	R("tmppath", pledge("stdio tmppath", NULL));
+	R("a tab between", pledge("stdio\trpath", NULL));
+	s = repeat('a', 1023);
+	R("1023 bytes", pledge(s, NULL));
+	free(s);
+	s = repeat('a', 1024);
+	R("1024 bytes", pledge(s, NULL));
+	free(s);
+	/* a bad one of the two: neither is taken */
+	R("good, bad exec", pledge("stdio", "nosuch"));
+	R("bad, good exec", pledge("nosuch", "stdio"));
+	R("still not pledged", access("file", R_OK));
+	R("exec promises still free", pledge(NULL, "stdio rpath"));
+	R("several and trailing blanks", pledge("stdio   rpath  ", NULL));
+	R("the same again", pledge("rpath stdio stdio", NULL));
+	R("access", access("file", R_OK));
+}
+
+/* The name before the first blank is empty, and no promise. */
+static void
+pl_blank(void)
+{
+	R("\" stdio\"", pledge(" stdio", NULL));
+}
+
+static void
+pl_reduce(void)
+{
+	R("stdio rpath wpath", pledge("stdio rpath wpath", NULL));
+	R("more", pledge("stdio rpath wpath cpath", NULL));
+	R("others", pledge("stdio inet", NULL));
+	R("error", pledge("stdio rpath error", NULL));
+	R("fewer", pledge("stdio rpath", NULL));
+	R("back", pledge("stdio rpath wpath", NULL));
+	R("exec: stdio rpath", pledge(NULL, "stdio rpath"));
+	R("exec: more", pledge(NULL, "stdio rpath proc"));
+	R("exec: fewer", pledge(NULL, "stdio"));
+	R("exec: back", pledge(NULL, "stdio rpath"));
+	/* the first is refused for the second: neither is taken */
+	R("fewer, exec more", pledge("stdio", "stdio rpath"));
+	R("access", access("file", R_OK));
+	R("open for writing", open("file", O_WRONLY));
+}
+
+static void
+pl_error(void)
+{
+	R("stdio rpath error", pledge("stdio rpath error", NULL));
+	R("open for writing", open("file", O_WRONLY));
+	R("socket", socket(AF_INET, SOCK_STREAM, 0));
+	R("fork", fork());
+	R("kill another", kill(1, 0));
+	R("more is what it was", pledge("stdio rpath wpath error", NULL));
+	R("open for writing", open("file", O_WRONLY));
+	R("access", access("file", R_OK));
+	R("without error", pledge("stdio rpath wpath", NULL));
+	R("access", access("file", R_OK));
+	R("open for writing", open("file", O_WRONLY));
+}
+
+/* The calls themselves. */
+static void
+pl_getpid(void)
+{
+	pl_enter();
+	getpid();
+}
+
+static void
+pl_open_read(void)
+{
+	pl_enter();
+	OK("open", open("file", O_RDONLY) != -1);
+}
+
+static void
+pl_open_write(void)
+{
+	pl_enter();
+	OK("open", open("file", O_WRONLY) != -1);
+}
+
+static void
+pl_open_rdwr(void)
+{
+	pl_enter();
+	OK("open", open("file", O_RDWR) != -1);
+}
+
+static void
+pl_open_creat(void)
+{
+	pl_enter();
+	OK("open", open("new", O_WRONLY | O_CREAT, 0600) != -1);
+}
+
+static void
+pl_open_missing(void)
+{
+	pl_enter();
+	R("open", open("missing", O_RDONLY));
+}
+
+static void
+pl_stat(void)
+{
+	struct stat st;
+
+	pl_enter();
+	R("stat", stat("file", &st));
+	R("chdir", chdir("."));
+	R("readlink", readlink("file", (char *)&st, 1));
+}
+
+static void
+pl_names(void)
+{
+	pl_enter();
+	R("mkdir", mkdir("d", 0700));
+	R("symlink", symlink("file", "d/l"));
+	R("unlink", unlink("d/l"));
+	R("rmdir", rmdir("d"));
+	R("rename", rename("new", "new2"));
+	R("unlink", unlink("new2"));
+}
+
+static void
+pl_rename(void)
+{
+	pl_enter();
+	R("rename", rename("file", "file"));
+}
+
+static void
+pl_mkfifo(void)
+{
+	pl_enter();
+	R("mkfifo", mkfifo("fifo", 0600));
+}
+
+static void
+pl_attr(void)
+{
+	struct timeval tv[2] = { { 100, 0 }, { 100, 0 } };
+
+	pl_enter();
+	R("chmod", chmod("file", 0600));
+	R("utimes", utimes("file", tv));
+	R("chflags", chflags("file", 0));
+}
+
+/* "fattr" gives a file to one's own ids only: EPERM, not the kill. */
+static void
+pl_chown(void)
+{
+	pl_enter();
+	R("chown to itself", chown("file", geteuid(), getegid()));
+	R("chown to nobody", chown("file", (uid_t)-1, (gid_t)-1));
+	R("chown to another user", chown("file", 32767, (gid_t)-1));
+	R("chown to another group", chown("file", (uid_t)-1, 32767));
+}
+
+static void
+pl_flock(void)
+{
+	struct flock fl;
+	int fd;
+
+	fd = open("file", O_RDWR);
+	pl_enter();
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	R("F_GETLK", fcntl(fd, F_GETLK, &fl));
+}
+
+static void
+pl_flock2(void)
+{
+	int fd;
+
+	fd = open("file", O_RDWR);
+	pl_enter();
+	R("flock", flock(fd, LOCK_EX));
+}
+
+static void
+pl_setown(void)
+{
+	int sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == -1)
+		_exit(3);
+	pl_enter();
+	R("F_GETFL", fcntl(sv[0], F_GETFL) == -1 ? -1 : 0);
+	R("F_SETOWN", fcntl(sv[0], F_SETOWN, getpid()));
+}
+
+static void
+pl_kill(void)
+{
+	pl_enter();
+	R("kill itself", kill(getpid(), 0));
+	R("kill its group", kill(0, 0));
+	R("kill init", kill(1, 0));
+}
+
+static void
+pl_fork(void)
+{
+	pid_t pid;
+	int status = -1;
+
+	pl_enter();
+	if ((pid = fork()) == 0) {
+		R("access in the child", access("file", R_OK));
+		_exit(0);
+	}
+	OK("fork", pid != -1 && waitpid(pid, &status, 0) == pid);
+	printf("the child: 0x%x\n", status);
+}
+
+static void
+pl_exec(void)
+{
+	pl_enter();
+	execl("/bin/cat", "cat", "file", (char *)NULL);
+	printf("execl: -1 %s\n", ename(errno));
+}
+
+/* cat(1) asks for "stdio rpath". */
+static void
+pl_exec_less(void)
+{
+	R("exec promises", pledge(NULL, "stdio"));
+	pl_exec();
+}
+
+static void
+pl_exec_enough(void)
+{
+	R("exec promises", pledge(NULL, "stdio rpath"));
+	pl_exec();
+}
+
+static void
+pl_exec_none(void)
+{
+	R("exec promises", pledge(NULL, ""));
+	pl_exec();
+}
+
+static void
+pl_exec_error(void)
+{
+	R("exec promises", pledge(NULL, "stdio error"));
+	pl_exec();
+}
+
+static void
+pl_ids(void)
+{
+	pl_enter();
+	R("setuid", setuid(geteuid()));
+}
+
+static void
+pl_rlimit(void)
+{
+	struct rlimit rl;
+
+	pl_enter();
+	R("getrlimit", getrlimit(RLIMIT_CORE, &rl));
+	R("setrlimit", setrlimit(RLIMIT_CORE, &rl));
+}
+
+static void
+pl_time(void)
+{
+	struct timeval tv;
+
+	pl_enter();
+	R("settimeofday nothing", settimeofday(NULL, NULL));
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+	R("adjtime", adjtime(&tv, NULL));
+}
+
+/* EPERM, not the kill. */
+static void
+pl_adjtime(void)
+{
+	struct timeval tv;
+
+	pl_enter();
+	R("adjtime read", adjtime(NULL, &tv));
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+	R("adjtime", adjtime(&tv, NULL));
+}
+
+static void
+pl_unveil(void)
+{
+	pl_enter();
+	R("unveil", unveil("file", "r"));
+}
+
+static void
+pl_protexec(void)
+{
+	void *a;
+
+	a = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	pl_enter();
+	R("mprotect read", mprotect(a, 4096, PROT_READ));
+	R("mprotect exec", mprotect(a, 4096, PROT_READ | PROT_EXEC));
+}
+
+static void
+pl_mmapexec(void)
+{
+	pl_enter();
+	R("mmap exec", MAPPED(mmap(NULL, 4096, PROT_READ | PROT_EXEC,
+	    MAP_ANON | MAP_PRIVATE, -1, 0)));
+}
+
+/* A sysctl's size, or its value for one that is an int. */
+static int pl_mib[8], pl_miblen;
+
+static void
+pl_sysctl(void)
+{
+	size_t len = 0;
+
+	pl_enter();
+	R("sysctl", sysctl(pl_mib, pl_miblen, NULL, &len, NULL, 0));
+}
+
+static void
+pl_sysctl_set(void)
+{
+	char name[] = "x";
+
+	pl_enter();
+	R("sysctl", sysctl(pl_mib, pl_miblen, NULL, NULL, name, 1));
+}
+
+static void
+pl_name(const char *name, const char *without, const char *with, int len,
+    int m0, int m1, int m2, int m3, int m4, int m5)
+{
+	pl_mib[0] = m0;
+	pl_mib[1] = m1;
+	pl_mib[2] = m2;
+	pl_mib[3] = m3;
+	pl_mib[4] = m4;
+	pl_mib[5] = m5;
+	pl_miblen = len;
+	if (without != NULL)
+		pl_case(name, without, pl_sysctl);
+	if (with != NULL)
+		pl_case(name, with, pl_sysctl);
+}
+
+static void
+pl_sysctls(void)
+{
+	pl_name("kern.ostype", "stdio", NULL, 2, CTL_KERN, KERN_OSTYPE,
+	    0, 0, 0, 0);
+	pl_name("hw.ncpu", "stdio", NULL, 2, CTL_HW, HW_NCPU, 0, 0, 0, 0);
+	pl_name("hw.model", "stdio", NULL, 2, CTL_HW, HW_MODEL, 0, 0, 0, 0);
+	pl_name("vm.loadavg", "stdio", NULL, 2, CTL_VM, VM_LOADAVG,
+	    0, 0, 0, 0);
+	pl_name("kern.proc.pid", "stdio vminfo", "stdio ps", 6, CTL_KERN,
+	    KERN_PROC, KERN_PROC_PID, 1, sizeof(struct kinfo_proc), 0);
+	pl_name("kern.boottime", "stdio", "stdio vminfo", 2, CTL_KERN,
+	    KERN_BOOTTIME, 0, 0, 0, 0);
+	pl_name("kern.ccpu", "stdio vminfo", "stdio ps", 2, CTL_KERN,
+	    KERN_CCPU, 0, 0, 0, 0);
+	pl_name("vm.uvmexp", "stdio ps", "stdio vminfo", 2, CTL_VM,
+	    VM_UVMEXP, 0, 0, 0, 0);
+	pl_name("kern.somaxconn", "stdio dns", "stdio inet", 2, CTL_KERN,
+	    KERN_SOMAXCONN, 0, 0, 0, 0);
+	pl_name("kern.rawpartition", "stdio", "stdio disklabel", 2, CTL_KERN,
+	    KERN_RAWPARTITION, 0, 0, 0, 0);
+	/* getifaddrs(3), route(8) show, if_nameindex(3): their sizes differ */
+	pl_mib[6] = 0;
+	pl_name("the routing table", "stdio inet", NULL, 7, CTL_NET, PF_ROUTE,
+	    0, 0, NET_RT_DUMP, 0);
+	pl_name("the interfaces", "stdio unix", NULL, 6, CTL_NET, PF_ROUTE,
+	    0, 0, NET_RT_IFLIST, 0);
+#ifdef __aarch64__
+	pl_name("machdep.id_aa64isar0", "stdio", NULL, 2, CTL_MACHDEP,
+	    CPU_ID_AA64ISAR0, 0, 0, 0, 0);
+	pl_name("machdep.id_aa64isar1", "stdio", NULL, 2, CTL_MACHDEP,
+	    CPU_ID_AA64ISAR1, 0, 0, 0, 0);
+	pl_name("machdep.compatible", "stdio", NULL, 2, CTL_MACHDEP,
+	    CPU_COMPATIBLE, 0, 0, 0, 0);
+#endif
+	pl_mib[0] = CTL_KERN;
+	pl_mib[1] = KERN_HOSTNAME;
+	pl_miblen = 2;
+	pl_case("set kern.hostname", "stdio ps vminfo route", pl_sysctl_set);
+	pl_case("set kern.hostname", "stdio error", pl_sysctl_set);
+}
+
+/* The two above that are allowed, by their answer alone. */
+static void
+pl_route_sysctl(void)
+{
+	int mib[7] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_DUMP, 0, 0 };
+	size_t len = 0;
+
+	pl_enter();
+	OK("the routing table", sysctl(mib, 7, NULL, &len, NULL, 0) == 0);
+	mib[4] = NET_RT_IFLIST;
+	OK("the interfaces", sysctl(mib, 6, NULL, &len, NULL, 0) == 0);
+	mib[4] = NET_RT_IFNAMES;
+	OK("the interfaces' names", sysctl(mib, 6, NULL, &len, NULL, 0) == 0);
+}
+
+/* The sockets. */
+static int pl_domain, pl_type, pl_level, pl_opt, pl_get;
+
+static void
+pl_socket(void)
+{
+	pl_enter();
+	OK("socket", socket(pl_domain, pl_type, 0) != -1);
+}
+
+static void
+pl_sock(const char *name, const char *promises, int domain, int type)
+{
+	pl_domain = domain;
+	pl_type = type;
+	pl_case(name, promises, pl_socket);
+}
+
+static void
+pl_sockopt(void)
+{
+	int s, v = 1;
+	socklen_t len = sizeof(v);
+
+	s = socket(pl_domain, pl_type, 0);
+	pl_enter();
+	if (pl_get)
+		OK("getsockopt", getsockopt(s, pl_level, pl_opt, &v, &len) == 0);
+	else
+		OK("setsockopt", setsockopt(s, pl_level, pl_opt, &v,
+		    sizeof(v)) == 0);
+}
+
+static void
+pl_option(const char *name, const char *promises, int domain, int type,
+    int level, int opt)
+{
+	pl_domain = domain;
+	pl_type = type;
+	pl_level = level;
+	pl_opt = opt;
+	pl_case(name, promises, pl_sockopt);
+}
+
+static void
+pl_sockets(void)
+{
+	pl_sock("AF_INET", "stdio unix", AF_INET, SOCK_STREAM);
+	pl_sock("AF_INET", "stdio inet", AF_INET, SOCK_STREAM);
+	pl_sock("AF_INET6", "stdio inet", AF_INET6, SOCK_DGRAM);
+	pl_sock("AF_UNIX", "stdio inet", AF_UNIX, SOCK_STREAM);
+	pl_sock("AF_UNIX", "stdio unix", AF_UNIX, SOCK_STREAM);
+	pl_sock("AF_INET", "stdio dns", AF_INET, SOCK_DGRAM);
+	pl_sock("SOCK_DNS", "stdio inet", AF_INET, SOCK_DGRAM | SOCK_DNS);
+	pl_sock("SOCK_DNS", "stdio dns", AF_INET, SOCK_DGRAM | SOCK_DNS);
+	pl_sock("AF_ROUTE", "stdio inet unix route", AF_ROUTE, SOCK_RAW);
+
+	pl_get = 0;
+	pl_option("SO_RCVBUF", "stdio", AF_INET, SOCK_STREAM, SOL_SOCKET,
+	    SO_RCVBUF);
+	pl_option("SO_KEEPALIVE", "stdio", AF_INET, SOCK_STREAM, SOL_SOCKET,
+	    SO_KEEPALIVE);
+	pl_option("SO_KEEPALIVE", "stdio dns", AF_INET, SOCK_STREAM,
+	    SOL_SOCKET, SO_KEEPALIVE);
+	pl_option("SO_KEEPALIVE", "stdio unix", AF_INET, SOCK_STREAM,
+	    SOL_SOCKET, SO_KEEPALIVE);
+	pl_option("SO_TIMESTAMP", "stdio dns", AF_INET, SOCK_DGRAM,
+	    SOL_SOCKET, SO_TIMESTAMP);
+	pl_option("SO_RTABLE", "stdio inet", AF_INET, SOCK_STREAM, SOL_SOCKET,
+	    SO_RTABLE);
+	pl_option("TCP_NODELAY", "stdio", AF_INET, SOCK_STREAM, IPPROTO_TCP,
+	    TCP_NODELAY);
+	pl_option("TCP_NODELAY on AF_UNIX", "stdio", AF_UNIX, SOCK_STREAM,
+	    IPPROTO_TCP, TCP_NODELAY);
+	pl_option("TCP_NOPUSH", "stdio unix", AF_INET, SOCK_STREAM,
+	    IPPROTO_TCP, TCP_NOPUSH);
+	pl_option("TCP_NOPUSH", "stdio inet", AF_INET, SOCK_STREAM,
+	    IPPROTO_TCP, TCP_NOPUSH);
+	pl_option("TCP_NOPUSH on UDP", "stdio inet", AF_INET, SOCK_DGRAM,
+	    IPPROTO_TCP, TCP_NOPUSH);
+	pl_option("IP_TOS", "stdio", AF_INET, SOCK_DGRAM, IPPROTO_IP, IP_TOS);
+	pl_option("IP_TOS on AF_INET6", "stdio", AF_INET6, SOCK_DGRAM,
+	    IPPROTO_IP, IP_TOS);
+	pl_option("IP_TTL", "stdio inet", AF_INET, SOCK_DGRAM, IPPROTO_IP,
+	    IP_TTL);
+	pl_option("IP_RECVIF", "stdio inet", AF_INET, SOCK_DGRAM, IPPROTO_IP,
+	    IP_RECVIF);
+	pl_option("IP_OPTIONS", "stdio inet", AF_INET, SOCK_DGRAM, IPPROTO_IP,
+	    IP_OPTIONS);
+	pl_option("IP_MULTICAST_TTL", "stdio inet", AF_INET, SOCK_DGRAM,
+	    IPPROTO_IP, IP_MULTICAST_TTL);
+	pl_option("IP_MULTICAST_TTL", "stdio inet mcast", AF_INET, SOCK_DGRAM,
+	    IPPROTO_IP, IP_MULTICAST_TTL);
+	pl_option("IPV6_RECVPKTINFO", "stdio dns", AF_INET6, SOCK_DGRAM,
+	    IPPROTO_IPV6, IPV6_RECVPKTINFO);
+	pl_option("IPV6_V6ONLY", "stdio dns", AF_INET6, SOCK_DGRAM,
+	    IPPROTO_IPV6, IPV6_V6ONLY);
+	pl_option("IPV6_V6ONLY", "stdio inet", AF_INET6, SOCK_DGRAM,
+	    IPPROTO_IPV6, IPV6_V6ONLY);
+	pl_option("IPV6_MULTICAST_LOOP", "stdio inet", AF_INET6, SOCK_DGRAM,
+	    IPPROTO_IPV6, IPV6_MULTICAST_LOOP);
+	pl_get = 1;
+	pl_option("SO_ERROR", "stdio", AF_INET, SOCK_STREAM, SOL_SOCKET,
+	    SO_ERROR);
+	pl_option("get IP_OPTIONS", "stdio inet", AF_INET, SOCK_DGRAM,
+	    IPPROTO_IP, IP_OPTIONS);
+}
+
+/* sendto(2) is write(2) without an address. */
+static void
+pl_sendto(void)
+{
+	struct sockaddr_un sun;
+	int sv[2], s;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	strlcpy(sun.sun_path, "nosock", sizeof(sun.sun_path));
+	if ((s = socket(AF_UNIX, SOCK_DGRAM, 0)) == -1 ||
+	    socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == -1)
+		_exit(3);
+	pl_enter();
+	R("send", send(sv[0], "x", 1, 0));
+	R("sendto", sendto(s, "x", 1, 0, (struct sockaddr *)&sun,
+	    sizeof(sun)));
+}
+
+/* The descriptors: `pl_fd` sent over `pl_sv[0]`, and one received. */
+static int pl_sv[2], pl_fd;
+static int (*pl_open)(void);
+
+static ssize_t
+pl_msg(int s, int fd)
+{
+	union {
+		struct cmsghdr hdr;
+		char buf[CMSG_SPACE(sizeof(int))];
+	} cb;
+	struct msghdr m;
+	struct cmsghdr *c;
+	struct iovec iov;
+	char x = 'x';
+
+	memset(&m, 0, sizeof(m));
+	memset(&cb, 0, sizeof(cb));
+	iov.iov_base = &x;
+	iov.iov_len = 1;
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &cb;
+	m.msg_controllen = sizeof(cb);
+	if (fd == -1)
+		return _thread_sys_recvmsg(s, &m, 0);
+	c = CMSG_FIRSTHDR(&m);
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(c), &fd, sizeof(fd));
+	return sendmsg(s, &m, 0);
+}
+
+static int
+pl_open_file(void)
+{
+	return open("file", O_RDONLY);
+}
+
+static int
+pl_open_dir(void)
+{
+	return open(".", O_RDONLY);
+}
+
+static int
+pl_open_null(void)
+{
+	return open("/dev/null", O_RDWR);
+}
+
+static int
+pl_open_sock(void)
+{
+	return socket(AF_INET, SOCK_DGRAM, 0);
+}
+
+static int
+pl_open_pipe(void)
+{
+	int p[2];
+
+	return pipe(p) == -1 ? -1 : p[0];
+}
+
+static void
+pl_pair(void)
+{
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pl_sv) == -1 ||
+	    (pl_fd = pl_open()) == -1)
+		_exit(3);
+}
+
+static void
+pl_sendfd(void)
+{
+	pl_pair();
+	pl_enter();
+	R("sendmsg", pl_msg(pl_sv[0], pl_fd));
+}
+
+static void
+pl_recvfd(void)
+{
+	pl_pair();
+	if (pl_msg(pl_sv[0], pl_fd) == -1)
+		_exit(3);
+	pl_enter();
+	R("recvmsg", pl_msg(pl_sv[1], -1));
+}
+
+static void
+pl_rights(void)
+{
+	static const struct {
+		const char *name;
+		int (*open)(void);
+	} what[] = {
+		{ "a file", pl_open_file },
+		{ "a device", pl_open_null },
+		{ "a socket", pl_open_sock },
+		{ "a pipe", pl_open_pipe },
+		{ "a directory", pl_open_dir },
+	};
+	char title[64];
+	size_t i;
+
+	pl_open = pl_open_file;
+	pl_case("send a file", "stdio recvfd", pl_sendfd);
+	pl_case("receive a file", "stdio sendfd", pl_recvfd);
+	for (i = 0; i < sizeof(what) / sizeof(what[0]); i++) {
+		pl_open = what[i].open;
+		snprintf(title, sizeof(title), "send %s", what[i].name);
+		pl_case(title, "stdio sendfd", pl_sendfd);
+		snprintf(title, sizeof(title), "receive %s", what[i].name);
+		pl_case(title, "stdio recvfd", pl_recvfd);
+	}
+	pl_case("send a directory", "stdio sendfd error", pl_sendfd);
+}
+
+/* ioctl(2): `pl_cmd` on the descriptor `pl_open` gives. */
+static unsigned long pl_cmd;
+
+static void
+pl_ioctl(void)
+{
+	union {
+		int i;
+		struct termios t;
+		struct winsize w;
+		struct ifreq ifr;
+		struct ifgroupreq ifg;
+		struct disklabel dl;
+		char c[1024];
+	} u;
+
+	pl_fd = pl_open();
+	pl_enter();
+	memset(&u, 0, sizeof(u));
+	if (pl_cmd == SIOCGIFFLAGS)
+		strlcpy(u.ifr.ifr_name, "lo0", sizeof(u.ifr.ifr_name));
+	if (pl_cmd == SIOCSIFMTU)
+		strlcpy(u.ifr.ifr_name, "nope0", sizeof(u.ifr.ifr_name));
+	R("ioctl", ioctl(pl_fd, pl_cmd, &u));
+}
+
+static int
+pl_open_tty(void)
+{
+	return tty_pair() == -1 ? -1 : tty_pm.sfd;
+}
+
+static int
+pl_open_ptc(void)
+{
+	return tty_pair() == -1 ? -1 : tty_pm.cfd;
+}
+
+/*
+ * The disk this directory's file system is on, and its raw device. The block
+ * device is the whole disk's, since that of a mounted partition is EBUSY.
+ */
+static int
+pl_open_disk(void)
+{
+	struct statfs sfs;
+	size_t n;
+
+	if (statfs(".", &sfs) == -1 || (n = strlen(sfs.f_mntfromname)) == 0)
+		return -1;
+	sfs.f_mntfromname[n - 1] = 'c';
+	return open(sfs.f_mntfromname, O_RDONLY);
+}
+
+static int
+pl_open_rdisk(void)
+{
+	struct statfs sfs;
+	char path[MNAMELEN + 8];
+
+	if (statfs(".", &sfs) == -1 ||
+	    strncmp(sfs.f_mntfromname, "/dev/", 5) != 0)
+		return -1;
+	snprintf(path, sizeof(path), "/dev/r%s", sfs.f_mntfromname + 5);
+	return open(path, O_RDONLY);
+}
+
+static int
+pl_open_bpf(void)
+{
+	return open("/dev/bpf", O_RDWR);
+}
+
+static void
+pl_control(const char *name, const char *promises, int (*opn)(void),
+    unsigned long cmd)
+{
+	pl_open = opn;
+	pl_cmd = cmd;
+	pl_case(name, promises, pl_ioctl);
+}
+
+static void
+pl_ioctls(void)
+{
+	pl_control("FIONREAD", "stdio", pl_open_sock, FIONREAD);
+	pl_control("SIOCATMARK on a file", "stdio inet", pl_open_file,
+	    SIOCATMARK);
+	pl_control("SIOCATMARK on a socket", "stdio", pl_open_sock,
+	    SIOCATMARK);
+	pl_control("SIOCATMARK on a socket", "stdio inet", pl_open_sock,
+	    SIOCATMARK);
+
+	pl_control("TIOCGWINSZ on a terminal", "stdio", pl_open_tty,
+	    TIOCGWINSZ);
+	pl_control("TIOCGWINSZ on a terminal", "stdio tty", pl_open_tty,
+	    TIOCGWINSZ);
+	pl_control("TIOCGWINSZ on a file", "stdio tty", pl_open_file,
+	    TIOCGWINSZ);
+	pl_control("TIOCSWINSZ on a terminal", "stdio tty", pl_open_tty,
+	    TIOCSWINSZ);
+	pl_control("TIOCSWINSZ on a file", "stdio tty", pl_open_file,
+	    TIOCSWINSZ);
+	pl_control("TIOCEXCL on a terminal", "stdio tty", pl_open_tty,
+	    TIOCEXCL);
+	pl_control("TIOCGPGRP on a socket", "stdio tty", pl_open_sock,
+	    TIOCGPGRP);
+	pl_control("TIOCSPGRP on a terminal", "stdio tty", pl_open_tty,
+	    TIOCSPGRP);
+	pl_control("TIOCSPGRP on a file", "stdio tty proc", pl_open_file,
+	    TIOCSPGRP);
+	pl_control("TIOCOUTQ on a terminal", "stdio tty proc", pl_open_tty,
+	    TIOCOUTQ);
+	pl_control("TIOCUCNTL on a controller", "stdio tty", pl_open_ptc,
+	    TIOCUCNTL);
+	pl_control("TIOCUCNTL on a controller", "stdio rpath wpath tty",
+	    pl_open_ptc, TIOCUCNTL);
+	pl_control("TIOCUCNTL on a terminal", "stdio rpath wpath tty",
+	    pl_open_tty, TIOCUCNTL);
+
+	pl_control("MTIOCGET on a file", "stdio tape", pl_open_file, MTIOCGET);
+	pl_control("MTIOCGET on /dev/null", "stdio", pl_open_null, MTIOCGET);
+	pl_control("MTIOCGET on /dev/null", "stdio tape", pl_open_null,
+	    MTIOCGET);
+	pl_control("MTIOCGET on a terminal", "stdio tape", pl_open_tty,
+	    MTIOCGET);
+
+	pl_control("DIOCGDINFO on a disk", "stdio", pl_open_disk, DIOCGDINFO);
+	pl_control("DIOCGDINFO on a disk", "stdio disklabel", pl_open_disk,
+	    DIOCGDINFO);
+	pl_control("DIOCGDINFO on a raw disk", "stdio disklabel",
+	    pl_open_rdisk, DIOCGDINFO);
+	pl_control("DIOCGDINFO on /dev/null", "stdio disklabel", pl_open_null,
+	    DIOCGDINFO);
+
+	pl_control("BIOCGSTATS on /dev/bpf", "stdio", pl_open_bpf, BIOCGSTATS);
+	pl_control("BIOCGSTATS on /dev/bpf", "stdio bpf", pl_open_bpf,
+	    BIOCGSTATS);
+	pl_control("BIOCGSTATS on /dev/null", "stdio bpf", pl_open_null,
+	    BIOCGSTATS);
+	pl_control("BIOCFLUSH on /dev/bpf", "stdio bpf", pl_open_bpf,
+	    BIOCFLUSH);
+
+	pl_control("SIOCGIFFLAGS", "stdio inet", pl_open_sock, SIOCGIFFLAGS);
+	pl_control("SIOCGIFFLAGS", "stdio route", pl_open_sock, SIOCGIFFLAGS);
+	pl_control("SIOCSIFMTU", "stdio route", pl_open_sock, SIOCSIFMTU);
+	pl_control("SIOCSIFMTU", "stdio wroute", pl_open_sock, SIOCSIFMTU);
+}
+
+/* __pledge_open(2), libc's alone: the paths a promise opens with no "rpath". */
+static const char *pl_path;
+
+static void
+pl_pledge_open(void)
+{
+	int fd;
+
+	pl_enter();
+	fd = _libc___pledge_open(pl_path, O_RDONLY);
+	OK(pl_path, fd != -1);
+	if (fd != -1)
+		R("fchmod", fchmod(fd, 0644));
+}
+
+static void
+pl_pledge_open_veiled(void)
+{
+	if (unveil("/", "") == -1)
+		_exit(3);
+	pl_pledge_open();
+}
+
+static void
+pl_pledge_openw(void)
+{
+	pl_enter();
+	OK(pl_path, _libc___pledge_open(pl_path, O_WRONLY) != -1);
+}
+
+static void
+pl_well_known(const char *path, const char *promises)
+{
+	pl_path = path;
+	pl_case("__pledge_open", promises, pl_pledge_open);
+}
+
+static void
+pl_paths(void)
+{
+	pl_well_known("/dev/null", "stdio");
+	pl_path = "/dev/null";
+	pl_case("__pledge_open for writing", "stdio", pl_pledge_openw);
+	pl_case("__pledge_open unveiled nothing", "stdio",
+	    pl_pledge_open_veiled);
+	pl_well_known("/etc/hosts", "stdio");
+	pl_well_known("/etc/hosts", "stdio error");
+	pl_well_known("/etc/hosts", "stdio fattr dns");
+	pl_well_known("/etc/hosts", "stdio fattr rpath");
+	pl_path = "/etc/hosts";
+	pl_case("__pledge_open for writing", "stdio dns", pl_pledge_openw);
+	pl_well_known("/etc/group", "stdio dns");
+	pl_well_known("/etc/group", "stdio fattr getpw");
+	pl_well_known("/etc/pwd.db", "stdio getpw");
+	pl_well_known("/etc/spwd.db", "stdio getpw");
+	pl_well_known("/etc/spwd.db", "stdio rpath");
+	pl_well_known("/etc/spwd.db", "stdio");
+	pl_well_known("/etc/passwd", "stdio rpath getpw");
+	pl_well_known("/etc/passwd", "stdio rpath getpw error");
+	pl_well_known("/etc//hosts", "stdio dns");
+	pl_well_known("/usr/share/zoneinfo/nosuch", "stdio");
+	pl_well_known("/usr/share/zoneinfo/Asia/..", "stdio");
+	pl_well_known("/usr/share/zoneinfo/../../../etc/hosts", "stdio");
+	pl_well_known("/usr/share/zoneinfo", "stdio");
+	pl_well_known("/dev/tty", "stdio");
+}
+
+/*
+ * A thread already asleep in recvmsg(2) when the process pledges for the
+ * first time, and is then sent a file. Its call began with no promises, and
+ * that is what OpenBSD's checks go by: with a path promise the call goes on
+ * and is refused, whatever was promised (`pledgeold`: here it is held to the
+ * process's promises); without one pledge(2) stops the threads to give the
+ * unveils back, which makes the call begin again, with them. The control is
+ * the same thread, whose call begins after the pledge(2). Nothing is printed
+ * until the thread is done, since a kill would race with it.
+ */
+static volatile int pl_ready, pl_go, pl_done;
+
+static void
+pl_receiver(void *arg)
+{
+	pl_ready = 1;
+	while (!pl_go)
+		sched_yield();
+	pl_done = pl_msg(pl_sv[1], -1) == 1 ? 1 : 2;
+	for (;;)
+		sched_yield();
+}
+
+static void
+pl_receive(int asleep)
+{
+	static char tcb[1024] __aligned(64);
+	static pid_t tid;
+	struct __tfork tf;
+	char *stk;
+	long rv;
+	int error, i;
+
+	pl_open = pl_open_file;
+	pl_pair();
+	stk = mmap(NULL, 65536, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE | MAP_STACK, -1, 0);
+	if (stk == MAP_FAILED)
+		_exit(3);
+	tf.tf_tcb = tcb;
+	tf.tf_tid = &tid;
+	tf.tf_stack = stk + 65536 - 16;
+	if (__tfork_thread(&tf, sizeof(tf), pl_receiver, NULL) == -1)
+		_exit(3);
+	while (!pl_ready)
+		sched_yield();
+	pl_go = asleep;
+	usleep(300000);
+	pl_enter();
+	pl_go = 1;
+	rv = pl_msg(pl_sv[0], pl_fd);
+	error = errno;
+	for (i = 0; i < 200 && pl_done == 0; i++)
+		usleep(10000);
+	errno = error;
+	report("sendmsg", rv);
+	printf("the thread: %s\n", pl_done == 1 ? "received it" :
+	    pl_done == 2 ? "failed" : "still there");
+}
+
+static void
+pl_first(void)
+{
+	pl_receive(1);
+}
+
+static void
+pl_before(void)
+{
+	pl_receive(0);
+}
+
+/*
+ * mkfifo(2) with its promise, a section of its own: EmiBSD has no fifofs yet
+ * (option FIFO).
+ */
+static void
+t_pledgefifo(void)
+{
+	section("pledgefifo");
+	pl_case("mkfifo", "stdio dpath", pl_mkfifo);
+	unlink("fifo");
+}
+
+/*
+ * The calls older than the first pledge(2) that it covers, a section of their
+ * own: OpenBSD kills the process, and does not hear "error" either
+ * (docs/OPENBSD_BUGS.md, 1000).
+ */
+static void
+t_pledgeold(void)
+{
+	int fd;
+
+	section("pledgeold");
+	if ((fd = open("file", O_WRONLY | O_CREAT | O_TRUNC, 0644)) == -1)
+		printf("file: -1 %s\n", ename(errno));
+	close(fd);
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd recvfd",
+	    pl_first);
+	pl_case("a first pledge under recvmsg",
+	    "stdio rpath sendfd recvfd error", pl_first);
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd error",
+	    pl_first);
+	unlink("file");
+}
+
+static void
+t_pledge(void)
+{
+	int fd;
+
+	section("pledge");
+	if ((fd = open("file", O_WRONLY | O_CREAT | O_TRUNC, 0644)) == -1 ||
+	    write(fd, "a file\n", 7) != 7)
+		printf("file: -1 %s\n", ename(errno));
+	close(fd);
+
+	entry_probe("no promise at all", pl_empty);
+	entry_probe("the strings", pl_strings);
+	entry_probe("a leading blank", pl_blank);
+	entry_probe("fewer promises", pl_reduce);
+	entry_probe("the error promise", pl_error);
+
+	pl_both("getpid", "rpath", "stdio", pl_getpid);
+	pl_both("open for reading", "stdio wpath", "stdio rpath",
+	    pl_open_read);
+	pl_case("open for reading", "stdio", pl_open_read);
+	pl_both("open for writing", "stdio rpath", "stdio wpath",
+	    pl_open_write);
+	pl_both("open for both", "stdio rpath", "stdio rpath wpath",
+	    pl_open_rdwr);
+	pl_both("create", "stdio wpath", "stdio wpath cpath", pl_open_creat);
+	pl_both("open what is not there", "stdio", "stdio rpath",
+	    pl_open_missing);
+	pl_both("stat", "stdio wpath cpath", "stdio rpath", pl_stat);
+	pl_case("names", "stdio rpath wpath", pl_names);
+	pl_case("names", "stdio rpath cpath", pl_names);
+	pl_case("rename", "stdio rpath", pl_rename);
+	pl_case("rename", "stdio cpath", pl_rename);
+	pl_case("mkfifo", "stdio cpath", pl_mkfifo);
+	unlink("new");
+	pl_case("attributes", "stdio rpath", pl_attr);
+	pl_case("attributes", "stdio fattr", pl_attr);
+	pl_case("attributes", "stdio rpath fattr", pl_attr);
+	pl_both("chown", "stdio rpath fattr", "stdio rpath chown", pl_chown);
+	pl_case("chown", "stdio rpath", pl_chown);
+	if (chown("file", geteuid(), getegid()) == -1)
+		printf("chown: -1 %s\n", ename(errno));
+	pl_both("fcntl's lock", "stdio", "stdio flock", pl_flock);
+	pl_both("flock", "stdio", "stdio flock", pl_flock2);
+	pl_both("F_SETOWN", "stdio", "stdio proc", pl_setown);
+	pl_both("kill", "stdio", "stdio proc", pl_kill);
+	pl_both("fork", "stdio rpath", "stdio rpath proc", pl_fork);
+	pl_both("execve", "stdio rpath", "stdio exec", pl_exec);
+	pl_case("execve, promised what it asks", "stdio exec",
+	    pl_exec_enough);
+	pl_case("execve, promised less", "stdio exec", pl_exec_less);
+	pl_case("execve, promised nothing", "stdio exec", pl_exec_none);
+	pl_case("execve, promised errors", "stdio exec", pl_exec_error);
+	pl_both("setuid", "stdio proc", "stdio id", pl_ids);
+	pl_both("setrlimit", "stdio", "stdio proc", pl_rlimit);
+	pl_both("the time", "stdio", "stdio settime", pl_time);
+	pl_case("adjtime", "stdio", pl_adjtime);
+	pl_both("unveil", "stdio rpath", "stdio unveil", pl_unveil);
+	pl_both("mprotect", "stdio", "stdio prot_exec", pl_protexec);
+	pl_both("mmap", "stdio", "stdio prot_exec", pl_mmapexec);
+	pl_sysctls();
+	pl_case("routes and interfaces", "stdio route", pl_route_sysctl);
+	pl_sockets();
+	pl_both("sendto", "stdio", "stdio unix", pl_sendto);
+	pl_rights();
+	pl_ioctls();
+	pl_paths();
+	pl_case("a first pledge under recvmsg", "stdio rpath sendfd",
+	    pl_first);
+	pl_case("a first pledge under recvmsg", "stdio sendfd recvfd",
+	    pl_first);
+	pl_case("a first pledge before recvmsg", "stdio rpath sendfd recvfd",
+	    pl_before);
+	unlink("file");
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -5597,6 +6732,9 @@ static const struct {
 	{ "core", t_core },
 	{ "crashids", t_crashids },
 	{ "realcore", t_realcore },
+	{ "pledge", t_pledge },
+	{ "pledgefifo", t_pledgefifo },
+	{ "pledgeold", t_pledgeold },
 };
 
 /*

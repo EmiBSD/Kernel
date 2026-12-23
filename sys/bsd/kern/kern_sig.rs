@@ -64,7 +64,7 @@
 //! single-threading and the system calls' bodies. What stays here is what `bsd` still owns:
 //! - the `sysent[]` rows (`sys_sigaction` ... `sys___thrsigdivert`, `sys_nosys`,
 //!   `sys_sigreturn`), which decode their arguments and call the kernel's bodies (`sys_kill`
-//!   checks `pledge_kill` first, as the C);
+//!   checks `kernel::proc::pledge::pledge_kill` first, as the C);
 //! - the names the rest of `bsd` calls, with their LZ signatures over `bsd`'s `Proc`
 //!   (`psignal`, `ptsignal`, `trapsignal`, `userret`, `sigabort`, `sigonstack`, ...),
 //!   which pin a thread where the kernel makes it runnable;
@@ -88,7 +88,6 @@
 
 use core::pin::Pin;
 
-use crate::kern::kern_pledge::pledge_kill;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::Machine;
 use crate::machine::signal::MachineSignal;
@@ -188,7 +187,7 @@ pub fn sys_kill(cp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(
     let uap: &SysKillArgs = sysargs(v);
     let pid = uap.pid.get();
 
-    pledge_kill(cp, pid)?;
+    kernel::proc::pledge::pledge_kill(cp, pid)?;
     kernel::sig::kill(cp, pid, uap.signum.get())
 }
 

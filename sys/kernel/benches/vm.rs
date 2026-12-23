@@ -102,7 +102,6 @@ use kernel::vm::types::{
     Voff, uvm_mapflag,
 };
 use kernel::vm::vnode::{uvn_attach, uvn_init};
-use sysdefs::base::errno::Errno;
 use sysdefs::vm::mman::{
     MADV_NORMAL, MADV_RANDOM, MAP_ANON, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, MAP_PRIVATE,
     PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
@@ -324,33 +323,6 @@ impl ProcGlue for BenchGlue {
     }
     fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
         kernel_panic(&format!("exit1 (signal {xsig})"))
-    }
-    fn pledge_fail(_p: &Thread<Self>, error: Errno, _code: u64) -> Errno {
-        error
-    }
-    fn pledge_syscall(_p: &Thread<Self>, _code: i32) -> Result<(), (Errno, u64)> {
-        Ok(())
-    }
-    fn pledge_sysctl(_p: &Thread<Self>, _mib: &[i32], _new: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_adjtime(_p: &Thread<Self>, _delta: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_recvfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_sendfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_protexec(_p: &Thread<Self>, _prot: kernel::vm::types::VmProt) -> Result<(), Errno> {
-        Ok(())
     }
     /// No interval timers: nothing is set, the old value stays zero.
     fn setitimer(

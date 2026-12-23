@@ -36,16 +36,6 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmark of pledge(2)'s system call check (decision 43; U16, N8.0c;
-# benches/legacy_sec.rs) over bsd's kern_pledge on host memory and the kernel crate's doubles,
-# never a kernel image (exec's rows are the kernel's `proc` and `fs` benches' since N8.9b,
-# unveil's `namei.unveil-3` the `fs` bench's since N8.9a): `cargo bench -p bsd --bench
-# legacy_sec [--profile dev]`.
-[[bench]]
-name = "legacy_sec"
-path = "benches/legacy_sec.rs"
-harness = false
-
 [features]
 # `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
 default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "inet6", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ntfs", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]

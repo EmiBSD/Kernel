@@ -317,33 +317,6 @@ impl ProcGlue for BenchGlue {
         eprintln!("bench: exit1 (signal {xsig})");
         std::process::exit(1)
     }
-    fn pledge_fail(_p: &Thread<Self>, error: Errno, _code: u64) -> Errno {
-        error
-    }
-    fn pledge_syscall(_p: &Thread<Self>, _code: i32) -> Result<(), (Errno, u64)> {
-        Ok(())
-    }
-    fn pledge_sysctl(_p: &Thread<Self>, _mib: &[i32], _new: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_adjtime(_p: &Thread<Self>, _delta: usize) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_recvfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_sendfd(
-        _p: &Thread<Self>,
-        _fp: &kernel::file::File<Self::FileGlue>,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_protexec(_p: &Thread<Self>, _prot: kernel::vm::types::VmProt) -> Result<(), Errno> {
-        Ok(())
-    }
     /// No interval timers: nothing is set, the old value stays zero.
     fn setitimer(
         _which: i32,
@@ -485,15 +458,6 @@ impl FileGlue for BenchFiles {
         (&BENCH_PIPEOPS, BenchData::Pipe(end))
     }
     fn sigpipe(_p: &Thread<BenchGlue>) {}
-    fn pledge_fcntl(_p: &Thread<BenchGlue>, _cmd: i32) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_flock(_p: &Thread<BenchGlue>) -> Result<(), Errno> {
-        Ok(())
-    }
-    fn pledge_ioctl(_p: &Thread<BenchGlue>, _com: u64, _fp: &File<Self>) -> Result<(), Errno> {
-        Ok(())
-    }
     fn uiomove(
         buf: &mut [u8],
         uio: &mut kernel::file::uio::Uio<'_, BenchGlue>,

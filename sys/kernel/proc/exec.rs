@@ -1124,12 +1124,12 @@ fn reset_process<P: ProcGlue>(
 
     if pr.ps_flags.load(Ordering::Relaxed) & PS_EXECPLEDGE != 0 {
         let pledge = pr.ps_execpledge.get();
-        p.p_pledge.set(pledge);
+        p.p_pledge.set(Some(pledge));
         pr.ps_pledge.store(pledge, Ordering::Relaxed);
         pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
     } else {
         pr.ps_flags.fetch_and(!PS_PLEDGE, Ordering::Relaxed);
-        p.p_pledge.set(0);
+        p.p_pledge.set(None);
         pr.ps_pledge.store(0, Ordering::Relaxed);
         // Clear our unveil paths out so the child starts afresh
         unveil_destroy(pr);
@@ -1538,6 +1538,8 @@ mod tests {
     use std::string::String;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
+
+    use sysdefs::proc::pledge::PLEDGE_STDIO;
 
     use super::testexec::{Fx, nid};
     use super::*;
@@ -2096,11 +2098,11 @@ mod tests {
         pr.ps_acflag.set(AFORK | 0x40);
         pr.ps_iflags.set(PSI_NOBTCFI | PSI_PROFILE | PSI_WXNEEDED);
         pr.ps_sigcookie.set(0);
-        pr.ps_pledge.store(1, Ordering::Relaxed);
-        fx.p.p_pledge.set(1);
+        testfs::unveil(fx.p, b"/f", b"x"); // before the pledge, which does not cover it
+        pr.ps_pledge.store(PLEDGE_EXEC, Ordering::Relaxed);
+        fx.p.p_pledge.set(Some(PLEDGE_EXEC));
         pr.ps_flags
             .fetch_or(PS_PLEDGE | PS_SUGIDEXEC, Ordering::Relaxed);
-        testfs::unveil(fx.p, b"/f", b"x");
         pr.ps_uvdone.set(true);
 
         let run = |flags: u32| {
@@ -2129,7 +2131,7 @@ mod tests {
         assert_eq!(flags & (PS_EXEC | PS_PLEDGE | PS_SUGIDEXEC), PS_EXEC);
         assert_eq!(
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
-            (0, 0)
+            (None, 0)
         );
         assert!(!pr.ps_uvdone.get() && !pr.ps_uvactive.get());
         let root = testfs::vnode_of(testfs::ROOT).unwrap();
@@ -2138,14 +2140,15 @@ mod tests {
         // execpromises become the promises, and what was unveiled stays
         testfs::unveil(fx.p, b"/f", b"x");
         pr.ps_uvdone.set(true);
-        pr.ps_execpledge.set(0x24);
+        let execpromises = PLEDGE_EXEC | PLEDGE_STDIO;
+        pr.ps_execpledge.set(execpromises);
         pr.ps_flags.fetch_or(PS_EXECPLEDGE, Ordering::Relaxed);
         run(EXEC_NOBTCFI | EXEC_PROFILE);
         assert_eq!(pr.ps_iflags.get(), PSI_NOBTCFI | PSI_PROFILE);
         assert_eq!(testfs::usecounts()[F], counts[F] + 1);
         assert_eq!(
             (fx.p.p_pledge.get(), pr.ps_pledge.load(Ordering::Relaxed)),
-            (0x24, 0x24)
+            (Some(execpromises), execpromises)
         );
         assert!(pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0);
         assert!(pr.ps_uvdone.get() && pr.ps_uvactive.get());

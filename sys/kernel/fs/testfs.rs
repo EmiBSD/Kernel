@@ -81,6 +81,9 @@ crate::test_proc_glue!(TestGlue, TestFiles, {
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
         LOG.with(|l| l.borrow_mut().push((level, std::format!("{args}"))));
     }
+    fn thread_pin(p: &Thread<Self>) -> Option<core::pin::Pin<&Thread<Self>>> {
+        crate::testutil::pinned_thread(p)
+    }
 });
 
 /// What a node is: a directory, a regular file or a socket.
@@ -296,12 +299,22 @@ std::thread_local! {
     static STRATEGY_ERROR: core::cell::Cell<Option<Errno>> = const { core::cell::Cell::new(None) };
     /// The block devices' strategy of this thread (`None`: the buffer completes at once).
     static BDEV_STRATEGY: core::cell::Cell<Option<fn(super::buf::BufRef)>> = const { core::cell::Cell::new(None) };
+    /// What this thread's `VOP_INACTIVE`s call first ([`set_inactive_probe`]).
+    static INACTIVE_PROBE: core::cell::Cell<Option<InactiveProbe>> = const { core::cell::Cell::new(None) };
     /// The block devices' `d_ioctl` of this thread (`None`: `ENOTTY`).
     static BDEV_IOCTL: core::cell::Cell<Option<BdevIoctl>> = const { core::cell::Cell::new(None) };
 }
 
 /// A block device's `d_ioctl` double: the device, the command, the argument's bytes.
 pub type BdevIoctl = fn(Dev, u64, &mut [u8]) -> Result<(), Errno>;
+
+/// What looks at the kernel while a node's last reference goes: given `VOP_INACTIVE`'s thread.
+pub type InactiveProbe = fn(Option<&Thread<TestGlue>>);
+
+/// Makes this thread's `VOP_INACTIVE`s call `f` first, until the next [`setup`].
+pub fn set_inactive_probe(f: Option<InactiveProbe>) {
+    INACTIVE_PROBE.with(|c| c.set(f));
+}
 
 /// Gives this thread's block devices the `d_ioctl` `f` (vnd(4)'s `vndbdevsize` over a disk
 /// double's `DIOCGDINFO`), until the next [`setup`].
@@ -429,8 +442,8 @@ pub fn tree_add(name: &[u8], parent: usize, kind: Kind, rdev: Option<Dev>) -> us
     })
 }
 
-/// Unlinks node `idx` of this thread's tree.
-fn tree_unlink(idx: usize) {
+/// Unlinks node `idx` of this thread's tree (the name cache may still know its name).
+pub fn tree_unlink(idx: usize) {
     TREE.with(|t| {
         if let Some(n) = t.borrow_mut().get_mut(idx) {
             n.live = false;
@@ -792,9 +805,12 @@ impl Vnops<TestGlue> for TestVops {
     fn inactive(
         &self,
         vp: &'static Vnode<TestGlue>,
-        _p: Option<&Thread<TestGlue>>,
+        p: Option<&Thread<TestGlue>>,
     ) -> Result<(), Errno> {
         INACTIVE.fetch_add(1, Ordering::SeqCst);
+        if let Some(probe) = INACTIVE_PROBE.with(core::cell::Cell::get) {
+            probe(p);
+        }
         self.unlock(vp)
     }
     fn reclaim(
@@ -1769,7 +1785,7 @@ fn setup_on(g: MutexGuard<'static, ()>) -> MutexGuard<'static, ()> {
     STRATEGY_ERROR.with(|c| c.set(None));
     BDEV_STRATEGY.with(|c| c.set(None));
     BDEV_IOCTL.with(|c| c.set(None));
-    crate::testutil::pledge_answers_reset();
+    INACTIVE_PROBE.with(|c| c.set(None));
     super::init::vfsinit::<TestGlue>(&TEST_CONF, 64);
     super::lockf::lf_init();
     let _ = register_devsw::<TestGlue>(&TEST_DEVSW);

@@ -85,8 +85,7 @@
 //!   start, `unveil_check_component` for every component and every `..` step and at a link
 //!   to an absolute path, `unveil_check_final`, `EJUSTRETURN` for `PLEDGE_UNVEIL` alone,
 //!   `SYMLOOP_MAX`, and `BPU_LOCALTIME`/`BPU_ZONEINFO`'s three refusals. unveil's hooks are
-//!   [`super::unveil`]'s, called directly (N8.9a); pledge's are the glue's
-//!   ([`ProcGlue::pledge_namei`], ...: `kern_pledge.c` is `bsd`'s until N8.9c).
+//!   [`super::unveil`]'s, pledge's [`crate::proc::pledge`]'s, called directly.
 //!   `pledge_namei` reads the pathname while it gets
 //!   the `nameidata` mutably, so the buffer is lent to it out of the componentname (a move
 //!   of the box, put back after). The C's `!cn_cred || !cn_proc` panic is a type: `cn_proc`
@@ -117,6 +116,7 @@ use crate::assert::kpanic;
 use crate::file::descrip::fd_getfile;
 use crate::file::uio::{Iovec, Uio, UioSeg};
 use crate::file::{DTYPE_VNODE, FileGlue};
+use crate::proc::pledge::{checkzoneinfopath, pledge_namei};
 use crate::proc::{ProcGlue, Thread};
 
 /// The pathname buffer of a componentname being walked (`namei` gave it one): `panic(9)`
@@ -244,12 +244,12 @@ fn pn_str(buf: &[u8]) -> &[u8] {
     &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]
 }
 
-/// `pledge_namei(p, ndp, cnp->cn_pnbuf)`: the glue's check, lent the pathname out of the
-/// componentname for the call.
+/// `pledge_namei(p, ndp, cnp->cn_pnbuf)`: the check, lent the pathname out of the componentname
+/// for the call.
 fn pledge_namei_of<G: ProcGlue>(p: &Thread<G>, ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
     let buf = ndp.ni_cnd.take_pnbuf();
     let path = buf.as_deref().map_or(&[][..], |b| pn_str(b));
-    let error = G::pledge_namei(p, ndp, path);
+    let error = pledge_namei(p, ndp, path);
     ndp.ni_cnd.cn_pnbuf = buf;
     error
 }
@@ -487,7 +487,7 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
         if ndp.ni_cnd.cn_flags & BPU_LOCALTIME != 0 {
             // /etc/localtime can be a symbolic link but must point into /usr/share/zoneinfo/
             // without ..
-            if !G::checkzoneinfopath(pn_str(pnbuf_of(ndp.ni_cnd.cn_pnbuf.as_ref()))) {
+            if !checkzoneinfopath(pn_str(pnbuf_of(ndp.ni_cnd.cn_pnbuf.as_ref()))) {
                 break Errno::EACCES;
             }
             ndp.ni_cnd.cn_flags &= !BPU_LOCALTIME;
@@ -1052,18 +1052,20 @@ mod tests {
     // symbolic links are `bsd`'s tests over its glue (the test glue's `uiomove` cannot fill
     // the link's buffer, `fs::testfs`'s notes).
 
-    use std::string::String;
-    use std::vec::Vec;
+    use sysdefs::proc::pledge::{PLEDGE_DNS, PLEDGE_GETPW, PLEDGE_RPATH, PLEDGE_STDIO};
 
     use super::*;
-    use crate::fs::namei::{CREATE, LOOKUP, MAXPATHLEN, Nameidata, SAVENAME, UNVEIL_READ};
+    use crate::fs::cache::cache_purge;
+    use crate::fs::namei::{
+        CREATE, LOOKUP, MAXPATHLEN, Nameidata, SAVENAME, UNVEIL_PLEDGEOPEN, UNVEIL_READ,
+    };
     use crate::fs::testfs::{
-        self, A, B, C, D, LONG, N, NAMES, ROOT, TestGlue, any_locked, node_of, test_thread,
-        usecounts,
+        self, A, B, C, D, F, Kind, LONG, N, NAMES, ROOT, TestGlue, any_locked, node_of,
+        test_thread, tree_add, usecounts,
     };
     use crate::fs::unveil::unveil_destroy;
     use crate::fs::vops::{vop_abortop, vop_islocked};
-    use crate::testutil::{file_log, set_namei_pledge};
+    use crate::testutil::{set_copy_kernel, with_pledge};
 
     type G = TestGlue;
 
@@ -1344,28 +1346,38 @@ mod tests {
         assert!(!component_push(&mut cn, b"xy"));
     }
 
-    /// The paths this thread's `pledge_namei` was asked about since the last read.
-    fn pledged() -> Vec<String> {
-        file_log()
-            .into_iter()
-            .filter(|l| l.starts_with("pledge_namei"))
-            .collect()
+    /// `__pledge_open(2)`'s lookup of `path`, to read it, by a process with these `promises`:
+    /// the node it opens.
+    fn pledge_opens(p: &'static Thread<G>, promises: u64, path: &[u8]) -> Result<usize, Errno> {
+        let path: &'static [u8] = std::boxed::Box::leak(path.to_vec().into_boxed_slice());
+        let mut nd = ndinit(LOOKUP, FOLLOW, NiDirp::Sys(path), p);
+        nd.ni_pledge = PLEDGE_RPATH;
+        nd.ni_unveil = UNVEIL_READ | UNVEIL_PLEDGEOPEN;
+        let r = with_pledge(p, promises, || namei(&mut nd)).map(|()| {
+            let vp = nd.ni_vp.unwrap();
+            vrele(vp);
+            idx(vp)
+        });
+        assert!(!any_locked());
+        r
     }
 
-    /// pledge is asked once, for the path as it was given and before anything of it is looked
-    /// up; unveil at the start of a relative path, at every component and at the end (what it
-    /// answers is `fs::unveil`'s tests').
+    /// pledge is asked for the path as it was given and before anything of it is looked up;
+    /// unveil at the start of a relative path, at every component and at the end (what they
+    /// answer is `proc::pledge`'s and `fs::unveil`'s tests').
     #[test]
     fn the_pledge_and_unveil_checks_run_at_the_cs_points() {
         let (_g, p) = test_thread();
-        let _ = file_log();
-        finds(p, b"a/c", FOLLOW, C);
-        assert_eq!(pledged(), ["pledge_namei a/c"]);
-        finds(p, b"/a/..", FOLLOW, ROOT);
-        assert_eq!(pledged(), ["pledge_namei /a/.."]);
-        set_namei_pledge(Some(Errno::EPERM));
-        assert_eq!(lookup(p, b"/no/x", LOOKUP, 0).err(), Some(Errno::EPERM));
-        set_namei_pledge(None);
+        with_pledge(p, 0, || {
+            assert_eq!(lookup(p, b"/no/x", LOOKUP, 0).err(), Some(Errno::ENOSYS));
+        });
+        let etc = tree_add(b"etc", ROOT, Kind::Dir, None);
+        let group = tree_add(b"group", etc, Kind::Reg, None);
+        let opens = |path| pledge_opens(p, PLEDGE_GETPW, path);
+        assert_eq!(opens(b"/etc/group"), Ok(group));
+        assert_eq!(opens(b"/etc//group"), Err(Errno::ENOSYS));
+        assert_eq!(opens(b"etc/group"), Err(Errno::ENOSYS));
+        assert_eq!(opens(b"/etc/pwd.db"), Err(Errno::ENOENT));
 
         // Only /a/c: found through the component's check of `d`'s directory, through the
         // final one of the directory itself, and from inside it through the start's.
@@ -1393,13 +1405,11 @@ mod tests {
         }
 
         // KERNELPATH: no pledge check, BYPASSUNVEIL set for unveil's.
-        let _ = file_log();
         let path: &'static [u8] = b"/a";
         let mut nd = ndinit(LOOKUP, FOLLOW | KERNELPATH, NiDirp::Sys(path), p);
         nd.ni_unveil = UNVEIL_READ;
-        namei(&mut nd).unwrap();
+        with_pledge(p, 0, || namei(&mut nd)).unwrap();
         assert!(nd.ni_cnd.cn_flags & BYPASSUNVEIL != 0);
-        assert!(pledged().is_empty());
         vrele(nd.ni_vp.unwrap());
         unveil_destroy(p.process());
     }
@@ -1412,13 +1422,18 @@ mod tests {
     #[test]
     fn a_symbolic_link_restarts_at_the_root_or_goes_on() {
         let (_g, p) = test_thread();
-        crate::testutil::set_copy_kernel(true);
-        let _ = file_log();
+        set_copy_kernel(true);
         // /a/abs -> /f, /lnk -> a/c.
-        finds(p, b"/a/abs", FOLLOW, testfs::F);
-        assert_eq!(pledged(), ["pledge_namei /a/abs"]);
+        finds(p, b"/a/abs", FOLLOW, F);
         finds(p, b"/lnk", FOLLOW, C);
-        assert_eq!(pledged(), ["pledge_namei /lnk"]);
+        // Only the first path is on pledge's list.
+        let etc = tree_add(b"etc", ROOT, Kind::Dir, None);
+        tree_add(b"group", etc, Kind::Lnk(b"/f"), None);
+        tree_add(b"hosts", etc, Kind::Lnk(b"../a/b"), None);
+        let promises = PLEDGE_GETPW | PLEDGE_DNS;
+        assert_eq!(pledge_opens(p, promises, b"/etc/group"), Ok(F));
+        assert_eq!(pledge_opens(p, promises, b"/etc/hosts"), Ok(B));
+        assert_eq!(pledge_opens(p, promises, b"/f"), Err(Errno::ENOSYS));
         // Without FOLLOW the last component is the link itself.
         finds(p, b"/a/abs", 0, testfs::ABS);
         // REALPATH: an absolute target's name starts over at the root.
@@ -1428,22 +1443,81 @@ mod tests {
         nd.ni_cnd.cn_rpi = 0;
         namei(&mut nd).unwrap();
         let vp = nd.ni_vp.unwrap();
-        assert_eq!(idx(vp), testfs::F);
+        assert_eq!(idx(vp), F);
         let rp = nd.ni_cnd.rpbuf().unwrap();
         let len = rp.iter().position(|&c| c == 0).unwrap();
         assert_eq!(&rp[..len], b"/f");
         vrele(vp);
-        crate::testutil::set_copy_kernel(false);
+        set_copy_kernel(false);
         assert!(!any_locked());
+    }
+
+    /// What `__pledge_open(2)` may open for tzset(3), whatever was promised
+    /// (vfs_lookup.c:318-330, :681-685, :710-714): `/etc/localtime`, a file or a link into
+    /// `/usr/share/zoneinfo` without `..`, and there regular files alone, by no other link.
+    #[test]
+    fn the_time_zone_files_are_reached_by_one_link_at_most() {
+        let (_g, p) = test_thread();
+        set_copy_kernel(true);
+        let etc = tree_add(b"etc", ROOT, Kind::Dir, None);
+        let usr = tree_add(b"usr", ROOT, Kind::Dir, None);
+        let share = tree_add(b"share", usr, Kind::Dir, None);
+        let zoneinfo = tree_add(b"zoneinfo", share, Kind::Dir, None);
+        let utc = tree_add(b"UTC", zoneinfo, Kind::Reg, None);
+        let europe = tree_add(b"Europe", zoneinfo, Kind::Dir, None);
+        let madrid = tree_add(b"Madrid", europe, Kind::Reg, None);
+        tree_add(b"Zulu", zoneinfo, Kind::Lnk(b"UTC"), None);
+        tree_add(b"Iberia", zoneinfo, Kind::Lnk(b"Europe"), None);
+
+        let opens = |path: &[u8]| pledge_opens(p, PLEDGE_STDIO, path);
+        for (path, found) in [
+            (&b"/usr/share/zoneinfo/UTC"[..], Ok(utc)),
+            (b"/usr/share/zoneinfo/Europe/Madrid", Ok(madrid)),
+            (b"/usr/share/zoneinfo/Mars", Err(Errno::ENOENT)),
+            (b"/usr/share/zoneinfo/Europe", Err(Errno::EACCES)),
+            (b"/usr/share/zoneinfo/Zulu", Err(Errno::ELOOP)),
+            (b"/usr/share/zoneinfo/Iberia/Madrid", Err(Errno::ELOOP)),
+            // Not a time zone's path at all.
+            (b"/usr/share/zoneinfo/../../../f", Err(Errno::ENOSYS)),
+        ] {
+            assert_eq!(opens(path), found, "{:?}", core::str::from_utf8(path));
+        }
+
+        for (target, found) in [
+            (&b"/usr/share/zoneinfo/UTC"[..], Ok(utc)),
+            (b"/usr/share/zoneinfo/Europe/Madrid", Ok(madrid)),
+            (b"/usr/share/zoneinfo/Europe", Err(Errno::EACCES)),
+            (b"/usr/share/zoneinfo/Zulu", Err(Errno::ELOOP)),
+            (b"/usr/share/zoneinfo/../../../f", Err(Errno::EACCES)),
+            (b"../usr/share/zoneinfo/UTC", Err(Errno::EACCES)),
+            (b"/f", Err(Errno::EACCES)),
+        ] {
+            let link = tree_add(b"localtime", etc, Kind::Lnk(target), None);
+            assert_eq!(
+                opens(b"/etc/localtime"),
+                found,
+                "-> {:?}",
+                core::str::from_utf8(target)
+            );
+            testfs::tree_unlink(link);
+            cache_purge(testfs::vnode_of(etc).unwrap());
+        }
+        // A copy of the file instead of a link is as good.
+        let copy = tree_add(b"localtime", etc, Kind::Reg, None);
+        assert_eq!(opens(b"/etc/localtime"), Ok(copy));
+        set_copy_kernel(false);
     }
 
     #[test]
     fn a_refusal_fails_the_lookup_and_releases_everything() {
         let (_g, p) = test_thread();
         let before = usecounts();
-        set_namei_pledge(Some(Errno::EPERM));
-        assert_eq!(lookup(p, b"/a/b", LOOKUP, FOLLOW).err(), Some(Errno::EPERM));
-        set_namei_pledge(None);
+        with_pledge(p, 0, || {
+            assert_eq!(
+                lookup(p, b"/a/b", LOOKUP, FOLLOW).err(),
+                Some(Errno::ENOSYS)
+            );
+        });
         testfs::unveil(p, b"/dev", b"r");
         for (path, op, flags) in [
             (&b"/a/b"[..], LOOKUP, LOCKPARENT | LOCKLEAF),

@@ -1419,5 +1419,240 @@ mod tests {
         );
         let _ = vrele(vp);
     }
+
+    // pledge(2)'s ioctls that ask what device a node is (`kernel::proc::pledge::pledge_ioctl`
+    // over this switch's rows; carried from `bsd`'s `kern_pledge.rs` at N8.9c). Every thread
+    // here also has "error", so a violation answers `ENOSYS` instead of the `SIGABRT`.
+
+    use core::sync::atomic::Ordering;
+
+    use crate::sys::file::DTYPE_VNODE;
+    use crate::sys::proc::PS_PLEDGE;
+    use crate::sys::vnode::{VBLK, VNOPS, bdevvp};
+    use kernel::proc::pledge::pledge_ioctl;
+    use kernel::tty::PTMGET;
+    use kernel::tty::termios::TIOCUCNTL;
+    use sysdefs::dev::audioio::{
+        AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
+        AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
+    };
+    use sysdefs::dev::biovar::BIOCDISK;
+    use sysdefs::dev::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
+    use sysdefs::net::bpf::BIOCGSTATS;
+    use sysdefs::net::pfvar::{DIOCNATLOOK, DIOCXCOMMIT};
+    use sysdefs::proc::pledge::{
+        PLEDGE_AUDIO, PLEDGE_BPF, PLEDGE_DISKLABEL, PLEDGE_ERROR, PLEDGE_PF, PLEDGE_RPATH,
+        PLEDGE_STDIO, PLEDGE_TTY, PLEDGE_WPATH,
+    };
+
+    /// A thread of a process pledged to `promises` (plus "error").
+    fn pledged(promises: u64) -> &'static Proc {
+        let pr = crate::kern::proc_glue::test_process(1);
+        let p = crate::kern::proc_glue::test_thread(pr);
+        pr.set_main_static(hal::ds::pin::pin_static(p));
+        pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
+        pr.ps_pledge
+            .store(promises | PLEDGE_ERROR, Ordering::Relaxed);
+        p.p_pledge.set(Some(promises | PLEDGE_ERROR));
+        p
+    }
+
+    /// `/dev`'s node of `dev`, open: a vnode file of `p`.
+    fn device_file(p: &'static Proc, dev: Dev) -> crate::sys::file::FileRef {
+        let vp = cdevvp(dev).unwrap().unwrap();
+        assert_eq!(vp.vtype(), VCHR);
+        let fp = crate::kern::kern_descrip::fnew(p).unwrap();
+        fp.install(
+            DTYPE_VNODE,
+            &VNOPS,
+            crate::kern::kern_descrip::BsdFileData::vnode(vp),
+        );
+        fp
+    }
+
+    /// The ptc arm (N8.8b: `d_open == ptcopen` made the type test for `PtcDev`): vmd's
+    /// `TIOCUCNTL` is allowed with "tty rpath wpath" on a pty master's node only, never on the
+    /// slave's or `/dev/null`'s, and never without the three promises.
+    #[test]
+    fn the_ptc_arm_allows_a_master_s_node_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let vmd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
+        drop(vmd.set_cred(kernel::proc::cred::crget()));
+        let ptc = device_file(vmd, makedev(6, 0));
+        let pts = device_file(vmd, makedev(5, 0));
+        let null = device_file(vmd, getnulldev());
+        assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, &ptc), Ok(()));
+        for other in [&pts, &null] {
+            assert_eq!(pledge_ioctl(vmd, TIOCUCNTL, other), Err(Errno::ENOSYS));
+        }
+        for promises in [
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH,
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_WPATH,
+            PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH,
+        ] {
+            assert_eq!(
+                pledge_ioctl(pledged(promises), TIOCUCNTL, &ptc),
+                Err(Errno::ENOSYS),
+                "{promises:#x}"
+            );
+        }
+    }
+
+    /// The bpf arm (N8.8b: `d_open == bpfopen` made the type test for `BpfDev`): tcpdump's
+    /// privsep asks `BIOCGSTATS` with "bpf" on `/dev/bpf`'s nodes only, and never without the
+    /// promise.
+    #[test]
+    fn the_bpf_arm_allows_dev_bpf_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let tcpdump = pledged(PLEDGE_STDIO | PLEDGE_BPF);
+        drop(tcpdump.set_cred(kernel::proc::cred::crget()));
+        let bpf = device_file(tcpdump, makedev(23, 0));
+        let pts = device_file(tcpdump, makedev(5, 0));
+        let null = device_file(tcpdump, getnulldev());
+        assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, &bpf), Ok(()));
+        for other in [&pts, &null] {
+            assert_eq!(pledge_ioctl(tcpdump, BIOCGSTATS, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), BIOCGSTATS, &bpf),
+            Err(Errno::ENOSYS)
+        );
+    }
+
+    /// The pf arm (N8.7: `d_open == pfopen` made the type test for `PfDev`): relayd's and
+    /// ftp-proxy's requests with "pf" on `/dev/pf`'s nodes only, a clone's among them, never
+    /// without the promise, and never a request that is not of the list.
+    #[test]
+    fn the_pf_arm_allows_dev_pf_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let proxy = pledged(PLEDGE_STDIO | PLEDGE_PF);
+        drop(proxy.set_cred(kernel::proc::cred::crget()));
+        let pf = device_file(proxy, makedev(73, 0));
+        let clone = device_file(proxy, makedev(73, 1 << CLONE_SHIFT));
+        let bpf = device_file(proxy, makedev(23, 0));
+        let null = device_file(proxy, getnulldev());
+        for node in [&pf, &clone] {
+            assert_eq!(pledge_ioctl(proxy, DIOCNATLOOK, node), Ok(()));
+            assert_eq!(pledge_ioctl(proxy, DIOCXCOMMIT, node), Ok(()));
+            assert_eq!(
+                pledge_ioctl(proxy, sysdefs::net::pfvar::DIOCSTART, node),
+                Err(Errno::ENOSYS)
+            );
+        }
+        for other in [&bpf, &null] {
+            assert_eq!(pledge_ioctl(proxy, DIOCNATLOOK, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), DIOCNATLOOK, &pf),
+            Err(Errno::ENOSYS)
+        );
+    }
+
+    /// The disklabel arms (N8.8b): `d_type == D_DISK` made the role's `kind()`, on a disk's
+    /// character and block nodes alike, and `d_ioctl == diskmapioctl` the type test for
+    /// `DiskmapDev`; `/dev/diskmap` is a disk to the first, as the C's `cdev_disk_init`
+    /// makes it. Refused on the pty's nodes and `/dev/null`'s, and without "disklabel".
+    #[test]
+    fn the_disklabel_arms_ask_for_a_disk_and_for_diskmap() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let disklabel = pledged(PLEDGE_STDIO | PLEDGE_DISKLABEL);
+        drop(disklabel.set_cred(kernel::proc::cred::crget()));
+        let diskmap = device_file(disklabel, makedev(90, 0));
+        let sd = device_file(disklabel, makedev(13, 0));
+        let null = device_file(disklabel, getnulldev());
+        let pts = device_file(disklabel, makedev(5, 0));
+        let vp = bdevvp(makedev(4, 0)).unwrap().unwrap();
+        assert_eq!(vp.vtype(), VBLK);
+        let block = crate::kern::kern_descrip::fnew(disklabel).unwrap();
+        block.install(
+            DTYPE_VNODE,
+            &VNOPS,
+            crate::kern::kern_descrip::BsdFileData::vnode(vp),
+        );
+        for com in [DIOCGDINFO, DIOCGPDINFO, DIOCRLDINFO, DIOCWDINFO, BIOCDISK] {
+            for disk in [&diskmap, &sd, &block] {
+                assert_eq!(pledge_ioctl(disklabel, com, disk), Ok(()), "{com:#x}");
+            }
+            for other in [&null, &pts] {
+                assert_eq!(pledge_ioctl(disklabel, com, other), Err(Errno::ENOSYS));
+            }
+            assert_eq!(
+                pledge_ioctl(pledged(PLEDGE_STDIO), com, &sd),
+                Err(Errno::ENOSYS)
+            );
+        }
+        assert_eq!(pledge_ioctl(disklabel, DIOCMAP, &diskmap), Ok(()));
+        for other in [&sd, &block, &null, &pts] {
+            assert_eq!(pledge_ioctl(disklabel, DIOCMAP, other), Err(Errno::ENOSYS));
+        }
+        assert_eq!(
+            pledge_ioctl(pledged(PLEDGE_STDIO), DIOCMAP, &diskmap),
+            Err(Errno::ENOSYS)
+        );
+    }
+
+    /// The ptm arm (N8.8b: `d_open == ptmopen` made the type test for `PtmDev`): `PTMGET`
+    /// is allowed with "tty rpath wpath" on `/dev/ptm` only, never on a pty's nodes, and
+    /// never without the three promises.
+    #[test]
+    fn the_ptm_arm_allows_dev_ptm_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let sshd = pledged(PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH | PLEDGE_WPATH);
+        drop(sshd.set_cred(kernel::proc::cred::crget()));
+        let ptm = device_file(sshd, makedev(81, 0));
+        let ptc = device_file(sshd, makedev(6, 0));
+        let pts = device_file(sshd, makedev(5, 0));
+        assert_eq!(pledge_ioctl(sshd, PTMGET, &ptm), Ok(()));
+        for other in [&ptc, &pts] {
+            assert_eq!(pledge_ioctl(sshd, PTMGET, other), Err(Errno::ENOSYS));
+        }
+        for promises in [
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_RPATH,
+            PLEDGE_STDIO | PLEDGE_TTY | PLEDGE_WPATH,
+            PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH,
+        ] {
+            assert_eq!(
+                pledge_ioctl(pledged(promises), PTMGET, &ptm),
+                Err(Errno::ENOSYS),
+                "{promises:#x}"
+            );
+        }
+    }
+
+    /// The audio arm (N8.8a: `d_open == audioopen` made the kernel switch's type test): the
+    /// audio ioctls are allowed with "audio" on audio(4)'s node only, never on `/dev/null`'s
+    /// (another row of the same switch), and never without the promise.
+    #[test]
+    fn the_audio_arm_allows_audio_s_node_only() {
+        let (_g, _p) = crate::kern::vfs_subr::tests::setup();
+        let audio = pledged(PLEDGE_STDIO | PLEDGE_AUDIO);
+        drop(audio.set_cred(kernel::proc::cred::crget()));
+        let snd = device_file(audio, makedev(42, 0));
+        let null = device_file(audio, getnulldev());
+        let stdio = pledged(PLEDGE_STDIO);
+        for com in [
+            AUDIO_GETDEV,
+            AUDIO_GETPOS,
+            AUDIO_GETPAR,
+            AUDIO_SETPAR,
+            AUDIO_START,
+            AUDIO_STOP,
+            AUDIO_MIXER_DEVINFO,
+            AUDIO_MIXER_READ,
+            AUDIO_MIXER_WRITE,
+        ] {
+            assert_eq!(pledge_ioctl(audio, com, &snd), Ok(()), "{com:#x}");
+            assert_eq!(
+                pledge_ioctl(audio, com, &null),
+                Err(Errno::ENOSYS),
+                "{com:#x}"
+            );
+            assert_eq!(
+                pledge_ioctl(stdio, com, &snd),
+                Err(Errno::ENOSYS),
+                "{com:#x}"
+            );
+        }
+    }
 }
 /* </TESTS> */

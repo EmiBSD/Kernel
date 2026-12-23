@@ -77,6 +77,8 @@ use crate::sys::sysctl::{CTLTYPE_INT, CTLTYPE_QUAD, CTLTYPE_STRING};
 use hal::cpu::CpuCore;
 use hal::vm::pmap::Pmap;
 
+pub use sysdefs::proc::machdep::arm64::{CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1};
+
 /// `restore_daif`: writes `daif` back into `DAIF`.
 ///
 /// # Safety
@@ -331,10 +333,6 @@ pub const MAXCPUS: u32 = 256;
 /// `CTL_MACHDEP` names (`<machine/cpu.h>`), the ids `machdep.*` sysctls use.
 /// `CPU_COMPATIBLE`: compatible property.
 pub const CPU_COMPATIBLE: i32 = 1;
-/// `CPU_ID_AA64ISAR0`: `ID_AA64ISAR0_EL1`.
-pub const CPU_ID_AA64ISAR0: i32 = 2;
-/// `CPU_ID_AA64ISAR1`: `ID_AA64ISAR1_EL1`.
-pub const CPU_ID_AA64ISAR1: i32 = 3;
 /// `CPU_ID_AA64ISAR2`: `ID_AA64ISAR2_EL1`.
 pub const CPU_ID_AA64ISAR2: i32 = 4;
 /// `CPU_ID_AA64MMFR0`: `ID_AA64MMFR0_EL1`.

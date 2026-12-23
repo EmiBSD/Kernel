@@ -5433,30 +5433,25 @@ mod tests {
         let a = tty(TS_ISOPEN | TS_CARR_ON);
         let b = tty(TS_ISOPEN | TS_CARR_ON);
         let uses = testfs::usecounts();
-        testutil::set_file_log(true);
-        let _ = testutil::file_log();
-        assert_eq!(cons(&a, 1), Ok(true));
+        // A pledged process needs both "rpath" and "wpath".
+        let pledged =
+            |tp: &Tty<TestGlue>, promises| testutil::with_pledge(p, promises, || cons(tp, 1));
+        assert_eq!(pledged(&a, PLEDGE_WPATH), Err(Errno::ENOSYS));
+        assert_eq!(pledged(&a, PLEDGE_RPATH), Err(Errno::ENOSYS));
+        assert_eq!(pledged(&a, PLEDGE_RPATH | PLEDGE_WPATH), Ok(true));
         assert!(holds(&a));
-        // namei asked pledge for the path first
-        let log = testutil::file_log();
-        assert_eq!(
-            log.first().map(std::string::String::as_str),
-            Some("pledge_namei /dev/console")
-        );
-        testutil::set_file_log(false);
         // the vnode the lookup gave is released: every node's use count as it was
         assert_eq!(testfs::usecounts()[CONSOLE], uses[CONSOLE]);
         // b while a holds it with carrier: EBUSY before any lookup
-        assert_eq!(cons(&b, 1), Err(Errno::EBUSY));
+        assert_eq!(pledged(&b, 0), Err(Errno::EBUSY));
         a.t_state_clr(TS_CARR_ON);
         // VOP_ACCESS(VREAD) refused, then pledge, then unveil: each the call's error
         testfs::set_deny_access(true);
         assert_eq!(cons(&b, 1), Err(Errno::EACCES));
         testfs::set_deny_access(false);
-        testutil::set_namei_pledge(Some(Errno::EPERM));
-        assert_eq!(cons(&b, 1), Err(Errno::EPERM));
-        testutil::set_namei_pledge(None);
+        assert_eq!(pledged(&b, 0), Err(Errno::ENOSYS));
         testfs::unveil(p, b"/a", b"rw");
+        assert_eq!(pledged(&b, 0), Err(Errno::ENOSYS), "pledge is asked first");
         assert_eq!(cons(&b, 1), Err(Errno::ENOENT));
         testfs::unveil(p, b"/dev/console", b"r");
         assert_eq!(cons(&b, 1), Err(Errno::EACCES));

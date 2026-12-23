@@ -263,6 +263,7 @@ use crate::net::socket::{
     soisconnected, soisdisconnected, solock, solock_pair, sonewconn, soref, soreserve, sorwakeup,
     sounlock_detached, sowwakeup,
 };
+use crate::proc::pledge::{pledge_recvfd, pledge_sendfd};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::Timespec;
 
@@ -2023,7 +2024,7 @@ fn externalize_files<G: ProcGlue>(
         let Some(fp) = x.fp.get() else {
             continue;
         };
-        if let Err(e) = G::pledge_recvfd(p, fp) {
+        if let Err(e) = pledge_recvfd(p, fp) {
             error = Err(e);
             break;
         }
@@ -2257,7 +2258,7 @@ fn internalize_files<G: ProcGlue>(
                 } else if ofl & UF_PLEDGEOPEN != 0 {
                     break 'fail (Errno::EPERM, Some(fp));
                 }
-                if let Err(e) = G::pledge_sendfd(p, &fp) {
+                if let Err(e) = pledge_sendfd(p, &fp) {
                     break 'fail (e, Some(fp));
                 }
 
@@ -2811,6 +2812,7 @@ pub(crate) mod tests {
     use sysdefs::net::socket::{
         MSG_DONTWAIT, MSG_NOSIGNAL, MSG_TRUNC, SHUT_WR, SO_PEERCRED, SO_TYPE,
     };
+    use sysdefs::proc::pledge::{PLEDGE_RECVFD, PLEDGE_SENDFD};
 
     use super::*;
     use crate::file::descrip::{falloc, fd_getfile, fdinsert, sys_close};
@@ -2854,7 +2856,6 @@ pub(crate) mod tests {
         crate::netinet::ip_ipsp::testipsec::record_key_events();
         domaininit::<G>(&DOMS);
         unp_init::<G>();
-        testutil::set_pledge_fd(None);
         (g, p)
     }
 
@@ -3452,12 +3453,12 @@ pub(crate) mod tests {
         assert_eq!(sendc(p, &a, b"m", Some(m), 0), Err(Errno::EINVAL));
 
         // pledge_sendfd refuses: its error, nothing in flight.
-        testutil::set_pledge_fd(Some(Errno::EPERM));
-        assert_eq!(
-            sendc(p, &a, b"m", Some(rights(&[fx])), 0),
-            Err(Errno::EPERM)
-        );
-        testutil::set_pledge_fd(None);
+        testutil::with_pledge(p, PLEDGE_UNIX | PLEDGE_RECVFD, || {
+            assert_eq!(
+                sendc(p, &a, b"m", Some(rights(&[fx])), 0),
+                Err(Errno::ENOSYS)
+            );
+        });
         assert_eq!(tables::<G>().rights(), 0);
         assert_eq!(xfile.count(), count);
 
@@ -3512,12 +3513,12 @@ pub(crate) mod tests {
 
         // pledge_recvfd refuses: its error, the files deferred.
         assert_eq!(sendc(p, &a, b"m", Some(rights(&[fx])), 0), Ok(1));
-        testutil::set_pledge_fd(Some(Errno::EPERM));
-        assert_eq!(
-            recvc(p, &b, 8, 0, cmsg_space(4) as u32).map(|_| ()),
-            Err(Errno::EPERM)
-        );
-        testutil::set_pledge_fd(None);
+        testutil::with_pledge(p, PLEDGE_UNIX | PLEDGE_SENDFD, || {
+            assert_eq!(
+                recvc(p, &b, 8, 0, cmsg_space(4) as u32).map(|_| ()),
+                Err(Errno::ENOSYS)
+            );
+        });
         collect(0);
         assert_eq!(xfile.count(), count);
         assert_eq!(recv(p, &b, 8, 0), Ok((b"m".to_vec(), 0)));

@@ -141,6 +141,9 @@
 //!   the host tests' failing doubles), where the C cannot fail (LZ's).
 //! - `kqpoll_init`, `kqpoll_done` and `kqpoll_exit` take the thread (the C reads `curproc`);
 //!   `filt_procattach` and `filt_sigattach` read it through the glue ([`ProcGlue::curproc`]).
+//! - `filt_procattach` asks the promises that hold the thread for "proc": in a call older than
+//!   the first `pledge(2)` those of its process, where the C reads a copy that was never taken
+//!   and kills a process that promised it (`docs/OPENBSD_BUGS.md` 1000).
 //! - `KQUEUE_DEBUG` (`kqueue_check`) and `KTRACE` (`ktrevent`, `ktrreltimespec`) are not
 //!   configured. `KLIST_ASSERT_LOCKED` is the witness each klist operation takes.
 //! - A thread's poll kqueue stays allocated, emptied and terminated, from `kqpoll_exit` until
@@ -247,9 +250,10 @@ use crate::file::descrip::{
     FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
 };
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
+use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
-    I16Word, I64Word, PID_MAX, PS_EXITING, PS_PLEDGE, ProcGlue, Process, ProcessRef, Thread,
-    U16Word, U32Word, UsizeWord, prfind,
+    I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
+    UsizeWord, prfind,
 };
 use crate::time::clock::{self, Timespec};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -1857,10 +1861,8 @@ impl<G: ProcGlue> Filter<G> for ProcFilter {
             let Some(cp) = cp else {
                 kpanic(format_args!("filt_procattach: no curproc"));
             };
-            if cp.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0
-                && cp.p_pledge.get() & PLEDGE_PROC == 0
-            {
-                return Err(G::pledge_fail(cp, Errno::EPERM, PLEDGE_PROC));
+            if pledged(cp).is_some_and(|pledge| pledge & PLEDGE_PROC == 0) {
+                return Err(pledge_fail(cp, Errno::EPERM, PLEDGE_PROC));
             }
             Ok(())
         })?;
@@ -3947,12 +3949,17 @@ pub(crate) mod tests {
     use crate::file::uio::Uio;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::resource::{Plimit, PlimitRef, RLIMIT_NOFILE};
-    use crate::proc::{PS_PLEDGE, process_alloc, procinit, thread_alloc};
+    use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
     use sysdefs::file::stat::Stat;
+    use sysdefs::proc::pledge::PLEDGE_STDIO;
 
     crate::test_file_glue!(Kf, Kg);
-    crate::test_proc_glue!(Kg, Kf);
+    crate::test_proc_glue!(Kg, Kf, {
+        fn thread_pin(p: &Thread<Self>) -> Option<core::pin::Pin<&Thread<Self>>> {
+            crate::testutil::pinned_thread(p)
+        }
+    });
 
     pub(crate) type T = &'static Thread<Kg>;
 
@@ -4945,15 +4952,46 @@ pub(crate) mod tests {
             Err(Errno::ESRCH)
         );
 
-        // pledge without "proc": EPERM through pledge_fail.
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
-        assert_eq!(
-            reg(p, &kq, ev_set(20, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0)),
-            Err(Errno::EPERM)
-        );
-        p.process()
-            .ps_flags
-            .fetch_and(!PS_PLEDGE, Ordering::Relaxed);
+        // A pledged process needs "proc" to watch any other, asked before the process is
+        // looked for.
+        let watch = |pid, promises| {
+            crate::testutil::with_pledge(p, promises, || {
+                reg(p, &kq, ev_set(pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0))
+            })
+        };
+        assert_eq!(watch(21, PLEDGE_STDIO), Err(Errno::ENOSYS));
+        assert_eq!(watch(21, PLEDGE_PROC), Err(Errno::ESRCH));
+        // A call older than the first pledge(2) has no copy of the promises: the process's
+        // hold it (docs/OPENBSD_BUGS.md 1000).
+        for (promises, met) in [(PLEDGE_STDIO, Errno::ENOSYS), (PLEDGE_PROC, Errno::ESRCH)] {
+            let r = crate::testutil::with_pledge(p, promises, || {
+                p.p_pledge.set(None);
+                reg(p, &kq, ev_set(21, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0))
+            });
+            assert_eq!(r, Err(met));
+        }
+        Kg::set_curproc(None);
+        kqueue_purge(Some(p), &kq);
+    }
+
+    /// `filt_procattach` without "proc": the kill, for that promise, and `EPERM`.
+    #[test]
+    fn a_watch_of_a_process_without_proc_kills() {
+        use crate::proc::pledge::tests::Met::{Killed, Refused};
+        use crate::proc::pledge::tests::World;
+
+        let p = setup(31);
+        Kg::set_curproc(Some(p));
+        let (_kfd, kq) = new_kqueue(p);
+        let w = World::over(p);
+        // No process 4242: ESRCH is what the promise leads to.
+        let watch = |p| reg(p, &kq, ev_set(4242, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0));
+        w.pledged(PLEDGE_STDIO);
+        assert_eq!(w.ask(watch), Killed(Errno::EPERM, "proc"));
+        w.pledged(PLEDGE_STDIO | PLEDGE_PROC);
+        assert_eq!(w.ask(watch), Refused(Errno::ESRCH));
+        w.unpledged();
+        assert_eq!(w.ask(watch), Refused(Errno::ESRCH));
         Kg::set_curproc(None);
         kqueue_purge(Some(p), &kq);
     }

@@ -78,6 +78,14 @@
 //! - A new process gets the vnodes of its parent's unveils in the hold of the kernel lock that
 //!   puts it on `allprocess`; the C gives them to it before the sleeps of the copy, and an
 //!   unmount in between does not find it (docs/OPENBSD_BUGS.md 649).
+//! - A new process gets the promises of its parent with the flags that say there are any, in
+//!   one hold of the parent's `ps_mtx` and once its memory is made (`process_show`). The C
+//!   copies the promises first, the flags after two sleeps and the memory after more, all
+//!   without that lock: a sibling's first `pledge(2)` in between leaves a child with the flag
+//!   and no promise, which its first call that needs one kills, or a child that is not pledged
+//!   and has what the pledged process wrote (1018). It is one hold of that lock more than the
+//!   C's on `fork(2)`. Whether its parent's unveils are locked is read there too, for the same
+//!   reason (1021).
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -95,6 +103,8 @@
 //!   (`set_main_locked`) or tree (`insert_box_locked`) in the same `ps_mtx` section that puts
 //!   it on a run queue: the process owns it before anything can run it, and no raw pointer
 //!   names it (LZ's `thread_join` made the box's address a `&'static Proc`).
+//! - `process_new` is two functions: `process_copy`, all that is copied from the parent, its
+//!   memory last, and `process_show`, what must be read after that, up to `allprocess`.
 //! - `oldpids[128]` is a ring of atomics with an atomic index (the C's racy ring under no lock,
 //!   kept racy: a heuristic that delays a pid's reuse); the two `lasttfm` rate limiters are
 //!   `Mutexed<Timespec>`s (cold).
@@ -138,13 +148,14 @@ use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
+use crate::proc::pledge::pledge_fork;
 use crate::proc::resource::RLIMIT_NPROC;
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
     FORK_SYSTEM, FORK_VFORK, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PID_MAX,
-    PS_CONTROLT, PS_EMBRYO, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PPWAIT,
-    PS_PROFIL, PS_STOPPING, PS_SYSTEM, PS_TRACED, PinTable, Placed, ProcGlue, Process, ProcessRef,
-    SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
+    PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE,
+    PS_PLEDGE, PS_PPWAIT, PS_PROFIL, PS_STOPPING, PS_SYSTEM, PS_TRACED, PinTable, Placed, ProcGlue,
+    Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
 };
 use crate::time::clock::{self, Timespec};
 
@@ -513,6 +524,21 @@ fn process_new<G: ProcGlue>(
     parent: &ProcessRef<G>,
     flags: i32,
 ) {
+    process_copy(p, pr, parent, flags);
+    process_show(pr, parent, flags);
+}
+
+/// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
+/// may restrict the process at any time before that and write its memory after, so the promises
+/// of `pledge(2)` and the lock of `unveil(2)` are not read here ([`process_show`]). The
+/// credentials, the root directory, the limits, the routing table and `kbind(2)`'s address are,
+/// as in the C (docs/OPENBSD_BUGS.md 1022 to 1024, open).
+fn process_copy<G: ProcGlue>(
+    p: Pin<&Thread<G>>,
+    pr: &ProcessRef<G>,
+    parent: &ProcessRef<G>,
+    flags: i32,
+) {
     // The zeroed section is `process_alloc`'s; the copied one (ps_startcopy .. ps_endcopy):
     pr.set_comm(&parent.comm());
     pr.ps_strings.set(parent.ps_strings.get());
@@ -528,9 +554,6 @@ fn process_new<G: ProcGlue>(
     pr.ps_iflags.set(parent.ps_iflags.get());
     pr.ps_nice.set(parent.ps_nice.get());
     pr.ps_acflag.set(parent.ps_acflag.get());
-    pr.ps_pledge
-        .store(parent.ps_pledge.load(Ordering::Relaxed), Ordering::Relaxed);
-    pr.ps_execpledge.set(parent.ps_execpledge.get());
     pr.ps_kbind_cookie.set(parent.ps_kbind_cookie.get());
     pr.ps_kbind_addr.set(parent.ps_kbind_addr.get());
 
@@ -553,8 +576,10 @@ fn process_new<G: ProcGlue>(
     // copy unveil if unveil is active: the names now, the vnodes once nothing sleeps any more
     unveil_copy_names(parent, pr);
 
+    // The pledges' flags come with the promises (process_show).
+    let inherited = PS_FLAGS_INHERITED_ON_FORK & !(PS_PLEDGE | PS_EXECPLEDGE);
     pr.ps_flags.store(
-        parent.ps_flags.load(Ordering::Relaxed) & PS_FLAGS_INHERITED_ON_FORK,
+        parent.ps_flags.load(Ordering::Relaxed) & inherited,
         Ordering::Relaxed,
     );
     let ctty = {
@@ -592,6 +617,18 @@ fn process_new<G: ProcGlue>(
     drop(pvm);
     let prev = pr.set_vmspace(Some(vm));
     kassert!(prev.is_none());
+}
+
+/// The end of `process_new`, once `pr` has its memory: what `parent` may do no more, then `pr`
+/// among the others.
+///
+/// What `pledge(2)` and `unveil(2)` restrict only grows until an `execve(2)`, which is
+/// single-threaded, so one read this late is never too wide: if the memory has what a sibling
+/// wrote after its call had returned, that restriction is read here. `vfork(2)` copies the
+/// memory as `fork(2)` does (`FORK_SHAREVM` is the kernel threads'), so its child has the same;
+/// what the process writes later reaches a child only through a mapping they share.
+fn process_show<G: ProcGlue>(pr: &ProcessRef<G>, parent: &ProcessRef<G>, flags: i32) {
+    pledge_fork(parent, pr);
 
     if parent.ps_flags.load(Ordering::Relaxed) & PS_PROFIL != 0 {
         let _ = crate::base::prf::unported!("process_new: startprofclock (subr_prof.c, M6)");
@@ -613,7 +650,8 @@ fn process_new<G: ProcGlue>(
     pr.ps_flags.fetch_or(PS_EMBRYO, Ordering::Relaxed);
 
     // The unveils' vnodes, in the hold of the kernel lock that lists the process: an unmount
-    // takes them from every process on allprocess, and must not find this one missing.
+    // takes them from every process on allprocess, and must not find this one missing. With
+    // them, whether the unveils are locked.
     let mut w = klock::witness();
     unveil_copy_vnodes(&w, parent, pr);
 
@@ -1061,8 +1099,14 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file::event::tests::{Kg, T};
+    use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
     use crate::sched::tests::{SchedGlue, VCPUS, run_as, setup, thread};
     use hal::syscall::Gpr;
+    use sysdefs::proc::pledge::{
+        PLEDGE_ERROR, PLEDGE_FLOCK, PLEDGE_PROC, PLEDGE_RPATH, PLEDGE_STDIO,
+    };
+    use sysdefs::proc::syscall::SYS_getpid;
 
     /// What the tests register as the ABI's child return (the ABI's own is `x0 = 0`, carry
     /// clear: `abi::arch::arm64`'s tests).
@@ -1238,6 +1282,131 @@ mod tests {
             assert_eq!(NTHREADS.load(Ordering::Relaxed), threads, "row {i}");
             assert_eq!(crate::proc::chgproccnt::<Procs>(uid, 0), already, "row {i}");
         }
+    }
+
+    /// The thread of a process with memory, descriptors and signal actions, in a `fork(2)`
+    /// older than any promise, and what the fixture holds.
+    fn forking(pid: Pid) -> (std::sync::MutexGuard<'static, ()>, T) {
+        let g = crate::vm::map::tests::setup();
+        let p = crate::vm::map::tests::thread(pid);
+        crate::sig::test_sigacts(p.process());
+        drop(
+            p.process()
+                .set_vmspace(Some(crate::vm::map::tests::user_vmspace())),
+        );
+        (g, p)
+    }
+
+    /// `fork1`'s child `pid` of the process of `p`, up to `allprocess`: `lands` runs once the
+    /// memory is made, as a sibling of `p` does while the copy sleeps.
+    fn forked(p: T, pid: Pid, flags: i32, lands: impl FnOnce(&Process<Kg>)) -> T {
+        let parent = p.process_ref();
+        let pr = crate::proc::process_alloc::<Kg>(pid, ());
+        let t = thread_new(p, &pr, UArea::alloc().expect("a u-area"));
+        process_copy(t.as_pin(), &pr, parent, flags);
+        assert!(![0, parent.vmspace_word()].contains(&pr.vmspace_word()));
+        lands(parent);
+        process_show(&pr, parent, flags);
+        core::mem::forget(pr);
+        std::boxed::Box::leak(std::boxed::Box::new(t))
+    }
+
+    /// The flags of `fork(2)` and of `vfork(2)`.
+    const FORKS: [i32; 2] = [FORK_FORK, FORK_VFORK | FORK_PPWAIT];
+
+    /// What a child has of `pledge(2)`: its flags, its promises, its execpromises.
+    fn promises(p: T) -> (u32, u64, u64) {
+        let pr = p.process();
+        (
+            pr.ps_flags.load(Ordering::Relaxed) & (PS_PLEDGE | PS_EXECPLEDGE),
+            pr.ps_pledge.load(Ordering::Relaxed),
+            pr.ps_execpledge.get(),
+        )
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1018, fixed: a sibling's `pledge(2)` that lands anywhere in a
+    /// fork before the memory is made is the child's, whole. The C's child has the flag and no
+    /// promise when it lands between its two reads, and neither when it lands after them.
+    #[test]
+    fn a_child_has_the_promises_its_memory_was_copied_under() {
+        let (_g, p) = forking(700);
+        let pr = p.process();
+        let (a, b, c) = (
+            PLEDGE_STDIO | PLEDGE_RPATH,
+            PLEDGE_STDIO,
+            PLEDGE_STDIO | PLEDGE_PROC,
+        );
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let pid = 710 + 10 * i as Pid;
+            pr.ps_flags
+                .fetch_and(!(PS_PLEDGE | PS_EXECPLEDGE), Ordering::Relaxed);
+            pr.ps_pledge.store(0, Ordering::Relaxed);
+            pr.ps_execpledge.set(0);
+
+            assert_eq!(promises(forked(p, pid, flags, |_| ())), (0, 0, 0));
+            // The first of each, one at a time, then a narrower one.
+            let child = forked(p, pid + 1, flags, |pr| {
+                assert_eq!(restrict(pr, None, Some(c)), Ok(false));
+            });
+            assert_eq!(promises(child), (PS_EXECPLEDGE, 0, c));
+            let child = forked(p, pid + 2, flags, |pr| {
+                assert_eq!(restrict(pr, Some(a), None), Ok(false));
+            });
+            assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, a, c));
+            let child = forked(p, pid + 3, flags, |pr| {
+                assert_eq!(restrict(pr, Some(b), Some(b)), Ok(true));
+            });
+            assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, b, b));
+            // And one made before the fork.
+            let child = forked(p, pid + 4, flags, |_| ());
+            assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, b, b));
+            // "pledge("")": no promise, and the flag that says so.
+            let child = forked(p, pid + 5, flags, |pr| {
+                assert_eq!(restrict(pr, Some(0), None), Ok(true));
+            });
+            assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, 0, b));
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1021, fixed: a sibling's `unveil(NULL, NULL)` that lands before
+    /// the memory is made is the child's, though neither has unveiled a path. The C's child,
+    /// with that memory, may still unveil what it likes.
+    #[test]
+    fn a_child_has_its_unveils_locked_as_its_memory_was() {
+        let (_g, p) = forking(702);
+        let done = &p.process().ps_uvdone;
+        for (i, flags) in FORKS.into_iter().enumerate() {
+            let pid = 740 + 10 * i as Pid;
+            done.set(false);
+            let locked = |t: T| t.process().ps_uvdone.get();
+            assert!(!locked(forked(p, pid, flags, |_| ())));
+            assert!(locked(forked(p, pid + 1, flags, |pr| pr
+                .ps_uvdone
+                .set(true))));
+            assert!(locked(forked(p, pid + 2, flags, |_| ())));
+        }
+    }
+
+    /// A thread and a child of a thread that has no copy of the promises have none either:
+    /// their process's hold them, until their first call that a promise covers.
+    #[test]
+    fn a_thread_and_a_child_without_a_copy_are_held_to_the_promises() {
+        let (_g, p) = forking(701);
+        let held = PLEDGE_STDIO | PLEDGE_FLOCK | PLEDGE_ERROR;
+        assert_eq!(p.p_pledge.get(), None);
+        let child = forked(p, 730, FORK_FORK, |pr| {
+            assert!(restrict(pr, Some(held), None).is_ok());
+        });
+        let sibling = thread_new(p, p.process_ref(), UArea::alloc().expect("a u-area"));
+        for t in [child, &*sibling] {
+            assert_eq!(t.p_pledge.get(), None);
+            assert_eq!(pledge_flock(t), Ok(()), "promised");
+            assert_eq!(pledge_kill(t, 1), Err(Errno::ENOSYS), "not promised");
+            assert_eq!(pledge_syscall(t, SYS_getpid), Ok(()));
+            assert_eq!(t.p_pledge.get(), Some(held));
+            assert_eq!(pledge_flock(t), Ok(()));
+        }
+        core::mem::forget(sibling);
     }
 
     /// The user's decision 13 of N4.6 (kern_fork.c:440-449): a fork and a vfork count with

@@ -17,7 +17,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Group `proc` of `sysdefs`: processes: ids, exec, wait, pledge, futexes, reboot, the system call numbers and sysctl.
+//! Group `proc` of `sysdefs`: processes: ids, exec, wait, pledge, futexes, reboot, the system call numbers, sysctl and the machine's sysctl names.
 
 #[forbid(unsafe_code)]
 pub mod exec;
@@ -25,6 +25,8 @@ pub mod exec;
 pub mod exec_elf;
 #[forbid(unsafe_code)]
 pub mod futex;
+#[forbid(unsafe_code)]
+pub mod machdep;
 #[forbid(unsafe_code)]
 pub mod pledge;
 #[forbid(unsafe_code)]

@@ -593,7 +593,7 @@ pub trait FileOps<G: FileGlue>: Sync {
 /// file holds and the operations on it, the vnodes of `fd_cdir`/`fd_rdir`, the tables
 /// themselves, the kqueue file's operations and object (N4.4: kqueue is the kernel's, the
 /// `struct fileops` table the glue's), and the calls `kern_descrip.c` and `sys_generic.c`
-/// make into the vnode layer, the sockets, signals and pledge. One instantiation, `bsd`'s
+/// make into the vnode layer, the sockets and signals. One instantiation, `bsd`'s
 /// (`sys/kern/kern_descrip.rs`); a bridge of `bridges.toml` while `bsd` implements it.
 pub trait FileGlue: Send + Sync + Sized + 'static {
     /// The threads whose tables these are.
@@ -651,12 +651,6 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     fn pipe_file(end: crate::file::pipe::PipeEnd<Self::Proc>) -> (&'static Self::Ops, Self::Data);
     /// `ptsignal(p, SIGPIPE, STHREAD)`.
     fn sigpipe(p: &Thread<Self::Proc>);
-    /// `pledge_fcntl(p, cmd)`.
-    fn pledge_fcntl(p: &Thread<Self::Proc>, cmd: i32) -> Result<(), Errno>;
-    /// `pledge_flock(p)`.
-    fn pledge_flock(p: &Thread<Self::Proc>) -> Result<(), Errno>;
-    /// `pledge_ioctl(p, com, fp)`.
-    fn pledge_ioctl(p: &Thread<Self::Proc>, com: u64, fp: &File<Self>) -> Result<(), Errno>;
     /// `uiomove(buf, len, uio)` (`kern_subr.c`, `bsd`'s until the device switch moves, N7):
     /// moves `buf` (at most `uio_resid` bytes of it) in the uio's direction, a special file's
     /// block-device read or write through the buffer cache.

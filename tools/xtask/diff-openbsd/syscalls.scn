@@ -164,3 +164,29 @@ $ difftest syscalls realcore
 $ sysctl kern.nosuidcoredump; ls -1a
 ! cd /
 ! rm -rf /mnt/coreids
+
+## pledge
+# pledge(2) (N8.9c): each case in a child, since a refused call ends its process with SIGABRT:
+# the promise strings and their errors (a leading blank is EINVAL, which LZ's parser took),
+# fewer promises and more (EPERM), the promises of the next execve(2), "error" (ENOSYS instead
+# of the kill), and for each promise a call without it and with it. Then the checks inside the
+# calls: chown(2) to another id and adjtime(2) (EPERM, no kill), F_SETOWN, kill(2), the
+# sysctl(2) names each promise reads and a write of one, socket(2)'s domains, the socket
+# options of each promise, sendto(2) with an address, the descriptors sendmsg(2) and
+# recvmsg(2) pass (a directory is refused, by the kill or by EPERM), ioctl(2) by command and
+# by what the descriptor is, and the paths __pledge_open(2) opens. The last three are a thread
+# that sleeps in recvmsg(2) while its process pledges for the first time, not to receive a
+# file or without a promise about paths, and its control, a thread that calls it after.
+# `pledgeold` is that thread when the process promised what it does, or "error": OpenBSD kills
+# it, EmiBSD goes by the promises (expected.toml; docs/OPENBSD_BUGS.md, 1000). "video", "drm",
+# "audio" and "vmm" have no device here; "pf" and /dev/ptm are `pledgedev`'s. mkfifo(2) with
+# "dpath" is a step of its own (expected.toml: no fifofs). A set of its own at the end, so no
+# step id of expected.toml moves.
+! mkdir /mnt/pledge
+! cd /mnt/pledge
+$ difftest syscalls pledge 2>&1
+$ ls -1a
+$ difftest syscalls pledgefifo
+$ difftest syscalls pledgeold 2>&1
+! cd /
+! rm -rf /mnt/pledge

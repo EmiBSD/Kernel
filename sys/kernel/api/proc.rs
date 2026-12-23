@@ -18,7 +18,7 @@
 
 /* <CODE> */
 //! The process system calls (`kernel::proc`: fork, exec, exit, wait, the limits, the ids and
-//! credentials, accounting, the TCB, the thread names, the routing table), futex(2)
+//! credentials, accounting, the TCB, the thread names, pledge(2), the routing table), futex(2)
 //! (`kernel::sched::futex`) and sigreturn(2) (`kernel::sig`).
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
@@ -35,10 +35,10 @@ use sysdefs::proc::syscall::{
     SYS_fork, SYS_futex, SYS_getegid, SYS_geteuid, SYS_getgid, SYS_getgroups, SYS_getlogin_r,
     SYS_getpgid, SYS_getpgrp, SYS_getpid, SYS_getppid, SYS_getpriority, SYS_getresgid,
     SYS_getresuid, SYS_getrlimit, SYS_getrtable, SYS_getrusage, SYS_getsid, SYS_getthrid,
-    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_setegid, SYS_seteuid, SYS_setgid, SYS_setgroups,
-    SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid, SYS_setresuid,
-    SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname, SYS_setuid,
-    SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
+    SYS_getthrname, SYS_getuid, SYS_issetugid, SYS_pledge, SYS_setegid, SYS_seteuid, SYS_setgid,
+    SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid, SYS_setresgid,
+    SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid, SYS_setthrname,
+    SYS_setuid, SYS_sigreturn, SYS_vfork, SYS_wait4, SYS_waitid,
 };
 
 use super::native;
@@ -457,6 +457,16 @@ pub fn setthrname(nr: Register, tid: i32, name: usize, rval: &mut Rval) -> SysRe
         nr,
         SYS_setthrname,
         [tid as Register, name as Register, 0, 0, 0, 0],
+        rval,
+    )
+}
+
+/// `pledge(const char *promises, const char *execpromises)`.
+pub fn pledge(nr: Register, promises: usize, execpromises: usize, rval: &mut Rval) -> SysResult {
+    native(
+        nr,
+        SYS_pledge,
+        [promises as Register, execpromises as Register, 0, 0, 0, 0],
         rval,
     )
 }

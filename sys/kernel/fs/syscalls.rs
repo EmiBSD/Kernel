@@ -75,8 +75,7 @@
 //! `VOP_UNLOCK`, `dofstatat` around `namei`..`vput`, `__realpath` around `vfs_getcwd_common`
 //! and around `namei`..`vrele`); every other row runs under the lock `mi_syscall` takes.
 //!
-//! What is still `bsd`'s, through the glues (bridges.toml): pledge's checks
-//! (`ProcGlue::pledge_chown`, `FileGlue::pledge_flock`, N8), a vnode file's operations and
+//! What is still `bsd`'s, through the glues (bridges.toml): a vnode file's operations and
 //! object (`FileGlue::vnode_file`, N8 with `Data`), the device switch (`spec::Devsw`, N7).
 //!
 //! ## Deviations
@@ -126,9 +125,10 @@
 //!   `pipe_file`/`kqueue_file` shape: the operations and the object, `bsd`'s `vnops` and
 //!   `BsdFileData::vnode` until `Data` is the kernel's, N8); read back through
 //!   `FileGlue::vnode_of`.
-//! - The pledge calls stay `bsd`'s (`kern_pledge.c`, N8): `ProcGlue::pledge_chown`, called at
-//!   the C's points in the `chown` family. unveil's are [`super::unveil`]'s (N8.9a), called
-//!   directly: `unveil_add` in `unveil(2)`, `unveil_removevnode` in `dounmount_leaf`.
+//! - pledge's checks are [`crate::proc::pledge`]'s (N8.9c), called directly at the C's
+//!   points: `pledge_chown` in the `chown` family, `pledge_flock` before a lock at open.
+//!   unveil's are [`super::unveil`]'s (N8.9a): `unveil_add` in `unveil(2)`,
+//!   `unveil_removevnode` in `dounmount_leaf`.
 //! - `truncate(2)`, `ftruncate(2)` and `dotruncate` take the thread pinned: the
 //!   `RLIMIT_FSIZE` overrun's `psignal(p, SIGXFSZ)` signals a pinned thread (`kernel::sig`).
 //! - `dounmount`'s work list (`SLIST_HEAD(, mount) mplist`) is a `hal::ds::list::List` of the
@@ -218,6 +218,7 @@ use crate::file::descrip::{
 use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileOps, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
+use crate::proc::pledge::{pledge_chown, pledge_flock};
 use crate::proc::resource::{RLIMIT_FSIZE, lim_cur_proc};
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
@@ -1220,7 +1221,7 @@ pub fn doopenat<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     let mut localtrunc = false;
 
     if oflags & (O_EXLOCK | O_SHLOCK) != 0 {
-        G::pledge_flock(p)?;
+        pledge_flock(p)?;
     }
 
     let mut fdflags = open_fdflags(oflags);
@@ -2384,7 +2385,7 @@ fn chown_vnode<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vattr = Vattr::new();
 
-    G::pledge_chown(p, uid, gid)?;
+    pledge_chown(p, uid, gid)?;
     let mode = if (uid != VNOVAL as Uid || gid != VNOVAL as Gid) && !vnoperm(vp) {
         vop_getattr(vp, &mut vattr, Cred::real(p.ucred()), p)?;
         let mode = vattr.va_mode & !(VSUID | VSGID);
@@ -3312,13 +3313,15 @@ mod tests {
     #[test]
     fn open_locks_take_pledge_flock_first_and_a_failed_lock_closes_the_file() {
         let (_g, p) = test_thread();
-        // Pledge refuses flock: only the opens that lock ask it.
-        testutil::set_pledge_flock(Some(Errno::EPERM));
-        let fd = open(p, b"/f", O_RDONLY).unwrap();
-        close(p, fd);
-        assert_eq!(open(p, b"/f", O_RDONLY | O_EXLOCK), Err(Errno::EPERM));
-        assert_eq!(open(p, b"/f", O_RDONLY | O_SHLOCK), Err(Errno::EPERM));
-        testutil::set_pledge_flock(None);
+        // Without "flock" only the opens that lock are refused, before the path is looked up.
+        testutil::with_pledge(p, PLEDGE_RPATH, || {
+            let fd = open(p, b"/f", O_RDONLY).unwrap();
+            close(p, fd);
+            assert_eq!(open(p, b"/f", O_RDONLY | O_EXLOCK), Err(Errno::ENOSYS));
+            assert_eq!(open(p, b"/f", O_RDONLY | O_SHLOCK), Err(Errno::ENOSYS));
+            assert_eq!(open(p, b"/none", O_RDONLY | O_SHLOCK), Err(Errno::ENOSYS));
+            assert_eq!(open(p, b"/none", O_RDONLY), Err(Errno::ENOENT));
+        });
         let fd = open(p, b"/f", O_RDWR | O_EXLOCK).unwrap();
         assert_eq!(fd, 0);
         assert_ne!(flags_of(p, fd).1 & FIF_HASLOCK, 0);
@@ -3382,11 +3385,11 @@ mod tests {
         assert_eq!((va.va_type, va.va_mode), (VREG, 0o6755));
         close(p, fd);
         assert!(tree_find(ROOT, b"new").is_some());
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::SeqCst);
-        let fd = sys_open(p, path(b"/new2"), O_RDWR | O_CREAT, 0o7777).unwrap();
-        assert_eq!(testfs::last_create().unwrap().va_mode, 0o755);
-        close(p, fd);
-        p.process().ps_flags.fetch_and(!PS_PLEDGE, Ordering::SeqCst);
+        testutil::with_pledge(p, PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH, || {
+            let fd = sys_open(p, path(b"/new2"), O_RDWR | O_CREAT, 0o7777).unwrap();
+            assert_eq!(testfs::last_create().unwrap().va_mode, 0o755);
+            close(p, fd);
+        });
     }
 
     /// `doopenat`'s ENODEV with `p_dupfd` set (vfs_syscalls.c:1163-1171, an open of
@@ -3990,10 +3993,10 @@ mod tests {
             sys_mkfifoat(p, AT_FDCWD, path(b"/fifo"), 0o600),
             Err(Errno::EOPNOTSUPP)
         );
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::SeqCst);
-        assert_eq!(sys_mknod(p, path(b"/pl"), S_IFCHR | 0o4777, 5), Ok(()));
+        testutil::with_pledge(p, PLEDGE_DPATH, || {
+            assert_eq!(sys_mknod(p, path(b"/pl"), S_IFCHR | 0o4777, 5), Ok(()));
+        });
         assert_eq!(testfs::last_mknod().unwrap().va_mode, 0o755);
-        p.process().ps_flags.fetch_and(!PS_PLEDGE, Ordering::SeqCst);
         // Under a changed root: EINVAL.
         assert_eq!(sys_chroot(p, path(b"/a")), Ok(()));
         assert_eq!(
@@ -4396,13 +4399,14 @@ mod tests {
         );
         assert_eq!(sys_chmod(p, path(b"/f"), S_IFREG | 0o4755), Ok(()));
         assert_eq!(testfs::last_setattr().unwrap().va_mode, 0o4755);
-        p.process().ps_flags.fetch_or(PS_PLEDGE, Ordering::SeqCst);
-        assert_eq!(sys_chmod(p, path(b"/f"), 0o4755), Ok(()));
-        assert_eq!(testfs::last_setattr().unwrap().va_mode, 0o755);
-        let fd = open(p, b"/f", O_RDONLY).unwrap();
-        assert_eq!(sys_fchmod(p, fd, 0o2711), Ok(()));
-        assert_eq!(testfs::last_setattr().unwrap().va_mode, 0o711);
-        p.process().ps_flags.fetch_and(!PS_PLEDGE, Ordering::SeqCst);
+        let fd = testutil::with_pledge(p, PLEDGE_FATTR | PLEDGE_RPATH, || {
+            assert_eq!(sys_chmod(p, path(b"/f"), 0o4755), Ok(()));
+            assert_eq!(testfs::last_setattr().unwrap().va_mode, 0o755);
+            let fd = open(p, b"/f", O_RDONLY).unwrap();
+            assert_eq!(sys_fchmod(p, fd, 0o2711), Ok(()));
+            assert_eq!(testfs::last_setattr().unwrap().va_mode, 0o711);
+            fd
+        });
         assert_eq!(sys_fchmod(p, fd, 0o1000000), Err(Errno::EINVAL));
         rootmp().flag_set(MNT_RDONLY);
         assert_eq!(sys_chmod(p, path(b"/f"), 0o644), Err(Errno::EROFS));
@@ -4428,18 +4432,15 @@ mod tests {
             sys_fchownat(p, AT_FDCWD, path(b"/f"), 1, 1, 0x8),
             Err(Errno::EINVAL)
         );
+        // "fattr" and "rpath": the call is allowed, a file is not given away.
+        let own_ids_only = PLEDGE_RPATH | PLEDGE_FATTR | PLEDGE_CHOWN;
         rootmp().flag_set(MNT_RDONLY);
-        let _ = testutil::file_log();
-        assert_eq!(sys_chown(p, path(b"/f"), 5, 6), Err(Errno::EROFS));
-        assert!(
-            !testutil::file_log()
-                .iter()
-                .any(|l| l.starts_with("pledge_chown"))
-        );
+        testutil::with_pledge(p, own_ids_only, || {
+            assert_eq!(sys_chown(p, path(b"/f"), 5, 6), Err(Errno::EROFS));
+        });
         rootmp().flag_clr(MNT_RDONLY);
         testfs::set_attr(0o4755, 0);
         assert_eq!(sys_chown(p, path(b"/f"), 5, 6), Ok(()));
-        assert!(testutil::file_log().iter().any(|l| l == "pledge_chown 5 6"));
         let va = testfs::last_setattr().unwrap();
         assert_eq!((va.va_uid, va.va_gid, va.va_mode), (5, 6, 0o755));
         testfs::set_attr(0o755, 0);
@@ -4452,23 +4453,23 @@ mod tests {
         assert_eq!(sys_chown(p, path(b"/f"), 7, novl), Ok(()));
         assert_eq!(testfs::last_setattr().unwrap().va_mode, VNOVAL as Mode);
         rootmp().flag_clr(MNT_NOPERM);
-        testutil::set_pledge_chown(Some(Errno::EPERM));
-        assert_eq!(sys_chown(p, path(b"/f"), 8, 8), Err(Errno::EPERM));
-        assert!(testfs::last_setattr().is_none());
         let fd = open(p, b"/f", O_RDONLY).unwrap();
-        assert_eq!(sys_fchown(p, fd, 8, 8), Err(Errno::EPERM));
-        testutil::set_pledge_chown(None);
+        testutil::with_pledge(p, own_ids_only, || {
+            // The ids asked are the ones checked: another user, another group.
+            assert_eq!(sys_chown(p, path(b"/f"), 8, novl), Err(Errno::EPERM));
+            assert_eq!(sys_chown(p, path(b"/f"), novl, 8), Err(Errno::EPERM));
+            assert_eq!(sys_lchown(p, path(b"/lnk"), 8, 8), Err(Errno::EPERM));
+            assert_eq!(sys_fchown(p, fd, 8, 8), Err(Errno::EPERM));
+            assert!(testfs::last_setattr().is_none());
+            assert_eq!(sys_chown(p, path(b"/f"), 0, 0), Ok(()));
+            assert_eq!(testfs::last_setattr().unwrap().va_uid, 0);
+        });
         assert_eq!(sys_fchown(p, fd, 8, 9), Ok(()));
         assert_eq!(testfs::last_setattr().unwrap().va_gid, 9);
         close(p, fd);
+        // Nothing is pledged: the refusal is the descriptor's.
         let fd = sys___pledge_open(p, path(b"/f"), O_RDONLY, 0).unwrap();
-        let _ = testutil::file_log();
         assert_eq!(sys_fchown(p, fd, 8, 8), Err(Errno::EPERM));
-        assert!(
-            !testutil::file_log()
-                .iter()
-                .any(|l| l.starts_with("pledge_chown"))
-        );
         close(p, fd);
         assert!(!testfs::any_locked());
     }

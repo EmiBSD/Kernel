@@ -49,6 +49,7 @@
 //! N6.7b4: the NFS server's `nfssvc(2)` (`kernel::api::fs::nfssvc`, `sys/kernel/fs/nfs/nfssvc.rs`).
 //! N8.8b: `getentropy(2)` (`kernel::api::base::getentropy`, `sys/kernel/dev/rnd.rs`).
 //! N8.9b: `execve(2)` (`kernel::api::proc::execve`, `sys/kernel/proc/exec.rs`).
+//! N8.9c: `pledge(2)` (`kernel::api::proc::pledge`, `sys/kernel/proc/pledge.rs`).
 //!
 //! Translation only (decision 21; `cargo xtask abi-check`, decision 25): no loop, a
 //! `match` only on the number's conversion and on `Some`/`None`, one kernel call per
@@ -98,11 +99,11 @@ use crate::proc::{
     sys_acct, sys_execve, sys_exit, sys_fork, sys_futex, sys_get_tcb, sys_getegid, sys_geteuid,
     sys_getgid, sys_getgroups, sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid,
     sys_getpriority, sys_getresgid, sys_getresuid, sys_getrlimit, sys_getrtable, sys_getrusage,
-    sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid, sys_set_tcb, sys_setegid,
-    sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid, sys_setpriority,
-    sys_setregid, sys_setresgid, sys_setresuid, sys_setreuid, sys_setrlimit, sys_setrtable,
-    sys_setsid, sys_setthrname, sys_setuid, sys_sigreturn, sys_tfork, sys_threxit, sys_vfork,
-    sys_wait4, sys_waitid,
+    sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid, sys_pledge, sys_set_tcb,
+    sys_setegid, sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid,
+    sys_setpriority, sys_setregid, sys_setresgid, sys_setresuid, sys_setreuid, sys_setrlimit,
+    sys_setrtable, sys_setsid, sys_setthrname, sys_setuid, sys_sigreturn, sys_tfork, sys_threxit,
+    sys_vfork, sys_wait4, sys_waitid,
 };
 use crate::time::{
     sys_adjfreq, sys_adjtime, sys_clock_getres, sys_clock_gettime, sys_clock_settime,
@@ -125,12 +126,12 @@ use sysdefs::proc::syscall::{
     SYS_getuid, SYS_ioctl, SYS_issetugid, SYS_kbind, SYS_kevent, SYS_kqueue, SYS_kqueue1,
     SYS_madvise, SYS_mimmutable, SYS_minherit, SYS_mlock, SYS_mlockall, SYS_mmap, SYS_mprotect,
     SYS_mquery, SYS_msync, SYS_munlock, SYS_munlockall, SYS_munmap, SYS_nfssvc, SYS_pinsyscalls,
-    SYS_pipe, SYS_pipe2, SYS_poll, SYS_ppoll, SYS_pread, SYS_preadv, SYS_pselect, SYS_pwrite,
-    SYS_pwritev, SYS_read, SYS_readv, SYS_select, SYS_sendsyslog, SYS_setegid, SYS_seteuid,
-    SYS_setgid, SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority, SYS_setregid,
-    SYS_setresgid, SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable, SYS_setsid,
-    SYS_setthrname, SYS_setuid, SYS_sigreturn, SYS_sysctl, SYS_utrace, SYS_vfork, SYS_wait4,
-    SYS_waitid, SYS_write, SYS_writev,
+    SYS_pipe, SYS_pipe2, SYS_pledge, SYS_poll, SYS_ppoll, SYS_pread, SYS_preadv, SYS_pselect,
+    SYS_pwrite, SYS_pwritev, SYS_read, SYS_readv, SYS_select, SYS_sendsyslog, SYS_setegid,
+    SYS_seteuid, SYS_setgid, SYS_setgroups, SYS_setlogin, SYS_setpgid, SYS_setpriority,
+    SYS_setregid, SYS_setresgid, SYS_setresuid, SYS_setreuid, SYS_setrlimit, SYS_setrtable,
+    SYS_setsid, SYS_setthrname, SYS_setuid, SYS_sigreturn, SYS_sysctl, SYS_utrace, SYS_vfork,
+    SYS_wait4, SYS_waitid, SYS_write, SYS_writev,
 };
 use sysdefs::proc::syscall::{
     SYS___getcwd, SYS___pledge_open, SYS___realpath, SYS_access, SYS_chdir, SYS_chflags,
@@ -167,7 +168,7 @@ pub enum Sysent {
 }
 
 /// How many entries of [`SYSENT`] are `Native` (a test counts them).
-pub const NATIVE: u32 = 192;
+pub const NATIVE: u32 = 193;
 
 /// What the ABI's table holds, for the boot line the image's boot glue prints
 /// (`abi: N syscalls, M native`).
@@ -279,6 +280,7 @@ pub static SYSENT: [Sysent; SYS_MAXSYSCALL] = {
     table[SYS_issetugid as usize] = Sysent::Native(sys_issetugid);
     table[SYS_getlogin_r as usize] = Sysent::Native(sys_getlogin_r);
     table[SYS_setlogin as usize] = Sysent::Native(sys_setlogin);
+    table[SYS_pledge as usize] = Sysent::Native(sys_pledge);
     table[SYS___set_tcb as usize] = Sysent::Native(sys_set_tcb);
     table[SYS___get_tcb as usize] = Sysent::Native(sys_get_tcb);
     table[SYS_getthrid as usize] = Sysent::Native(sys_getthrid);
@@ -472,7 +474,7 @@ mod tests {
     }
 
     /// The process system calls N4.6a made `Native` (`kernel::api::proc`).
-    const PROC_CALLS: [i32; 47] = [
+    const PROC_CALLS: [i32; 48] = [
         SYS_fork,
         SYS_vfork,
         SYS___tfork,
@@ -520,6 +522,7 @@ mod tests {
         SYS_setthrname,
         SYS_getrtable,
         SYS_setrtable,
+        SYS_pledge,
     ];
 
     /// The time system calls and reboot(2) N4.8 made `Native` (`kernel::api::time`, reboot(2) `kernel::api::base`).
@@ -759,7 +762,7 @@ mod tests {
         assert_eq!(seen.get(&1), Some(&"exit"));
     }
 
-    /// The `Native` entries are exactly the listed calls (192), and every other number goes
+    /// The `Native` entries are exactly the listed calls (193), and every other number goes
     /// to the kernel's `Legacy` path with its number and arguments unchanged.
     #[test]
     fn the_native_entries_are_the_listed_calls_and_the_rest_is_legacy() {
