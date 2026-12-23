@@ -1297,7 +1297,7 @@ fn kern_stackgaprandom(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Err
 
 /// `kern.pfstatus` (`NPF`).
 fn kern_pfstatus(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    crate::net::pf_ioctl::pf_sysctl(req.oldp, req.oldlenp, req.newp, req.newlen)
+    kernel::net::pf::pf_ioctl::pf_sysctl(req)
 }
 
 /// `kern.utc_offset`.
