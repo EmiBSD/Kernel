@@ -5749,9 +5749,9 @@ mod tests {
 
         /// The dump of the flows of domain 0 on each side, whole: this side's and the kernel's.
         fn spd_dumps() -> [Vec<u8>; 2] {
-            let (_, len) = dump(0, &[NET_KEY_SPD_DUMP], None);
-            assert_eq!(dump(1, &[NET_KEY_SPD_DUMP], None), (Ok(()), len));
             [0, 1].map(|side| {
+                let (r, len) = dump(side, &[NET_KEY_SPD_DUMP], None);
+                assert_eq!(r, Ok(()));
                 assert_eq!(dump(side, &[NET_KEY_SPD_DUMP], Some(len)), (Ok(()), len));
                 testutil::user_bytes(UDUMP, len).expect("the dump")
             })
@@ -5952,6 +5952,52 @@ mod tests {
                 });
                 assert_eq!(got[0], got[1], "{name:?}");
             }
+            p.close();
+            teardown();
+        }
+
+        /// The flows as somebody who is not root dumps them: the same but where a flow has
+        /// identities, whose room this side counts and leaves in zeros (OPENBSD_BUGS row 910).
+        #[test]
+        fn the_dump_of_the_flows_for_anybody() {
+            let _g = both();
+            let p = Pair::open();
+            for (net, ids) in [(0, false), (1, true)] {
+                let mut b = Builder::new(SADB_X_ADDFLOW, SADB_SATYPE_ESP, PID);
+                if ids {
+                    for t in [SADB_EXT_IDENTITY_SRC, SADB_EXT_IDENTITY_DST] {
+                        let id = SadbIdent {
+                            sadb_ident_type: SADB_IDENTTYPE_FQDN,
+                            ..SadbIdent::default()
+                        };
+                        b = b.ext(t, &id, b"a.host\0\0");
+                    }
+                }
+                let f = AFlow {
+                    net,
+                    ..AFlow::of(3)
+                };
+                assert_eq!(p.send(0, &f.on(b).build(), "a flow").0, Ok(()));
+            }
+            let [ours, native] = spd_dumps();
+            assert_eq!(ours, native);
+
+            let mut user = kernel::proc::cred::Ucred::new();
+            user.cr_uid.set(1000);
+            let me = curproc().expect("the fixture's thread");
+            let root = me.set_cred(kernel::proc::cred::CredRef::new(user));
+            let [mut ours, native] = spd_dumps();
+            drop(me.set_cred(root.expect("root's credentials")));
+
+            // The second flow's message, the last: two identities of 16 bytes and 8.
+            const IDS: usize = 2 * (16 + 8);
+            assert_eq!(ours.len(), native.len() + IDS);
+            let zeros = ours.split_off(native.len());
+            assert_eq!(zeros, [0; IDS]);
+            let at = native.len() / 2 + 4;
+            let len = u16::from_ne_bytes([ours[at], ours[at + 1]]) - (IDS / 8) as u16;
+            ours[at..at + 2].copy_from_slice(&len.to_ne_bytes());
+            assert_eq!(ours, native);
             p.close();
             teardown();
         }

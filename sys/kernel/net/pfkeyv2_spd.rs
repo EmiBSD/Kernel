@@ -161,6 +161,10 @@
 //! socket, is echoed without an errno then; there is none of the flows, `SADB_X_SPDDUMP` being
 //! `EINVAL`). What was copied before stays with the caller, `*oldlenp` its length.
 //!
+//! The room for a flow's identities is counted only for root, who alone is told them: the C counts
+//! it for anybody, whose message then ends in zeros and tells their length
+//! (docs/OPENBSD_BUGS.md row 910, decision 69).
+//!
 //! A flow that is there loses its mark of a static rule when it is changed, by a request that
 //! has the mark too (docs/OPENBSD_BUGS.md row 911), and it is deleted when the request that
 //! changes it is refused for its type of flow or its identities (row 912), as in the C. So is
@@ -598,24 +602,23 @@ fn export_policy<S: ExtSink, W: Witness + ?Sized>(
 
 /// `pfkeyv2_sysctl_policydumper(ipo, w, tableid)`: one policy of `net.key.spd_dump`: its message
 /// copied out, or its size added when the `sysctl(2)` only asks how much room it needs. Only
-/// root is told the identities; the message of anybody else has their length all the same, and
-/// ends in zeros that no reader takes for an extension (docs/OPENBSD_BUGS.md row 910). `ENOMEM`,
-/// and not a byte of the message written, when it does not fit.
+/// root is told the identities, and that there are any (`## Deviations`). `ENOMEM`, and not a
+/// byte of the message written, when it does not fit.
 fn pfkeyv2_sysctl_policydumper<G: ProcGlue, W: Witness + ?Sized>(
     net: &W,
     ipo: &IpsecPolicy,
     w: &mut SysctlWalk,
 ) -> Result<(), Errno> {
+    // Add ids only when we are root.
+    let root = G::with_curproc(|p| p.is_some_and(|p| suser(p).is_ok()));
     let mut size = ExtSizer::new();
-    export_policy(&mut size, net, ipo, true)?;
+    export_policy(&mut size, net, ipo, root)?;
     if w.w_where == 0 {
         w.w_len += size.total();
         return Ok(());
     }
 
     let mut buffer = PfkeyBuf::new(size.total(), M_NOWAIT)?;
-    // Add ids only when we are root.
-    let root = G::with_curproc(|p| p.is_some_and(|p| suser(p).is_ok()));
     export_policy(&mut ExtWriter::new(&mut buffer)?, net, ipo, root)?;
     let n = ipo.n.get(net);
     let msg = SadbMsg {
@@ -626,7 +629,6 @@ fn pfkeyv2_sysctl_policydumper<G: ProcGlue, W: Witness + ?Sized>(
         } else {
             satype_of(n.ipo_sproto)
         },
-        // The whole buffer, zeros and all.
         sadb_msg_len: msg_len(buffer.len()),
         ..SadbMsg::default()
     };
@@ -1650,8 +1652,8 @@ mod tests {
         p.done();
     }
 
-    /// Anybody may read the flows; the identities are for root, and of them the others are told
-    /// the length alone (docs/OPENBSD_BUGS.md row 910).
+    /// Anybody may read the flows; the identities are for root, and the others are not told
+    /// that there are any (docs/OPENBSD_BUGS.md row 910).
     #[test]
     fn the_identities_of_a_flow_are_root_s() {
         let p = Proc::new();
@@ -1662,16 +1664,28 @@ mod tests {
         p.echoed(ask.on(b));
         let pair = [ident_ext(10, l), ident_ext(11, r)];
         let whole = dumped(&ask, ESP, &[], &pair);
-        let hidden = pair.concat().len();
         let n = whole.len();
         assert_eq!(sysctl(&[SPD], Some(n)), (Ok(()), n));
-        assert_eq!(user_bytes(UDUMP, n), Some(whole.clone()));
+        assert_eq!(user_bytes(UDUMP, n), Some(whole));
 
-        assert_eq!(as_user(p.f.p, || sysctl(&[SPD], None)), (Ok(()), n));
-        assert_eq!(as_user(p.f.p, || sysctl(&[SPD], Some(n))), (Ok(()), n));
-        let mut want = whole;
-        want[n - hidden..].fill(0);
-        assert_eq!(user_bytes(UDUMP, n), Some(want));
+        // The size asked and the message are those of a flow that has none.
+        let shown = dumped(&ask, ESP, &[], &[]);
+        let m = shown.len();
+        assert_eq!(n - m, pair.concat().len());
+        let clean = vec![0xaa; n];
+        assert_eq!(UserPtr::<u8>::new(UDUMP).copyout_slice(&clean), Ok(()));
+        for (room, answer) in [
+            (None, (Ok(()), m)),
+            (Some(m - 1), (Err(Errno::ENOMEM), 0)),
+            (Some(m), (Ok(()), m)),
+            (Some(n), (Ok(()), m)),
+        ] {
+            assert_eq!(as_user(p.f.p, || sysctl(&[SPD], room)), answer);
+        }
+        assert_eq!(
+            user_bytes(UDUMP, n),
+            Some([shown, vec![0xaa; n - m]].concat())
+        );
         p.echoed(ask.del(&p));
         p.done();
     }
