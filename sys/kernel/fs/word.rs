@@ -102,6 +102,7 @@ mod tests {
 
     #[test]
     fn words_keep_their_whole_value() {
+        let _locked = crate::testutil::kernel_locked();
         let w = U16Word::new(0xfffe);
         assert_eq!(w.get(), 0xfffe);
         w.set(0x1234);

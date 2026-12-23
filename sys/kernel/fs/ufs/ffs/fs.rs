@@ -1810,6 +1810,7 @@ mod tests {
 
     #[test]
     fn the_accessors_read_and_write_each_member_at_its_offset() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let want = fs2();
         let b = sb_bytes(&want, 2048);
@@ -1853,6 +1854,7 @@ mod tests {
 
     #[test]
     fn a_name_without_its_nul_stops_at_the_member() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let mut f = fs2();
         f.fs_fsmnt = [b'a'; MAXMNTLEN];
@@ -1864,6 +1866,7 @@ mod tests {
 
     #[test]
     fn a_short_super_block_is_held_in_struct_fs() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let f = fs2();
         let fs = Superblock::new(&sb_bytes(&f, 1024));
@@ -1874,6 +1877,7 @@ mod tests {
 
     #[test]
     fn the_summaries_and_the_cluster_counters_share_one_space() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let mut f = fs2();
         f.fs_contigsumsize = 4;
@@ -1904,6 +1908,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "fs_cs: cg 256")]
     fn a_summary_past_the_area_is_refused() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
         let _ = fs.fs_cs(256);
@@ -1912,6 +1917,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "fs_maxcluster: cg 0 of 0")]
     fn no_cluster_counters_without_a_cluster_summary() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
         fs.set_maxcluster(0, 1);
@@ -1919,6 +1925,7 @@ mod tests {
 
     #[test]
     fn contigdirs_come_and_go_with_a_read_write_mount() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
         fs.contigdirs_alloc();
@@ -1962,6 +1969,7 @@ mod tests {
 
     #[test]
     fn a_cylinder_group_is_read_and_changed_in_its_buffer() {
+        let _locked = crate::testutil::kernel_locked();
         let mut b = cg_block(256);
         {
             let mut cgp = CgView::new(&mut b);
@@ -2048,6 +2056,7 @@ mod tests {
 
     #[test]
     fn the_macros_compute_the_c_addresses() {
+        let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048));
         assert_eq!(fsbtodb(&fs, 10), 20);

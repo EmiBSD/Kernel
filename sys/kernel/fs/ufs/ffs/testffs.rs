@@ -163,9 +163,11 @@ pub mod newfs {
         31 - v.leading_zeros() as i32
     }
 
-    /// The in-core copy of `fs` (for the kernel's macros and map functions).
+    /// The in-core copy of `fs` (for the kernel's macros and map functions), made under the
+    /// kernel lock as a mount makes it.
     pub fn incore(fs: &Fs) -> Superblock {
         crate::testutil::install();
+        let _locked = crate::testutil::kernel_locked();
         let mut b = vec![0u8; size_of::<Fs>()];
         assert!(pod_to_bytes(fs, &mut b));
         Superblock::new(&b)

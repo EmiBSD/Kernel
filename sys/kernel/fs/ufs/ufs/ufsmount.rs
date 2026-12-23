@@ -375,6 +375,7 @@ mod tests {
 
     #[test]
     fn the_words_give_the_macros() {
+        let _locked = crate::testutil::kernel_locked();
         let ump = Ufsmount::<TestGlue>::new();
         ump.um_nindir.set(2048);
         ump.um_bptrtodb.set(4);

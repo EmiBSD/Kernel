@@ -233,6 +233,7 @@ mod tests {
 
     #[test]
     fn inode_swap_follows_the_inode_size() {
+        let _locked = crate::testutil::kernel_locked();
         let mut old = Ext2fsDinode {
             e2di_mode: 0x81a4,
             e2di_size: 0x0000_1000,

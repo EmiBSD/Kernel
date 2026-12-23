@@ -1452,6 +1452,7 @@ mod tests {
 
     #[test]
     fn the_in_core_dinode_reads_and_writes_each_member_alone() {
+        let _locked = crate::testutil::kernel_locked();
         let d = Ufs1Din::new(&din1());
         assert_eq!(d.load(), din1());
         assert_eq!(d.get::<u16>(offset_of!(Ufs1Dinode, di_mode)), 0o100644);
@@ -1481,6 +1482,7 @@ mod tests {
 
     #[test]
     fn byte_ranges_keep_the_words_outside_them() {
+        let _locked = crate::testutil::kernel_locked();
         let d = Ufs1Din::new(&din1());
         // SHORTLINK: the 60 bytes of di_db and di_ib, from offset 40 to 100 (half a word).
         let mut s = [0u8; MAXSYMLINKLEN_UFS1];
@@ -1497,6 +1499,7 @@ mod tests {
 
     #[test]
     fn whole_word_ranges_keep_the_words_outside_them() {
+        let _locked = crate::testutil::kernel_locked();
         let d = Ufs2Din::new(&din2());
         // UFS2's SHORTLINK: the 120 bytes of di_db and di_ib, whole words from offset 112.
         let mut s = [0u8; MAXSYMLINKLEN_UFS2];
@@ -1525,6 +1528,7 @@ mod tests {
 
     #[test]
     fn the_cluster_info_is_read_and_written_whole() {
+        let _locked = crate::testutil::kernel_locked();
         let c = CiCell::new();
         let ci = ClusterInfo {
             ci_lastr: 1,
