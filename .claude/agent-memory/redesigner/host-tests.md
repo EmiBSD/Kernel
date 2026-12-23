@@ -675,3 +675,5 @@ metadata:
 - A differential test can fail because the running copy reads freed memory: when the bytes that differ change from run to run, or are 0xdeadbeef or a pool's link, look for the free in the C before the kernel's copy (pf's row 943, N8.5g1)
 - Run a new test module by its own filter once, besides the subsystem's: a fixture that leans on a table another module's test made (`udp_init`) passes in the wide run and fails alone (N8.5g1)
 - A test that races a thread against the change it checks proves nothing until a mutant without that change fails it: the CPU reads its own last write from its store buffer, so the window never opens there. Build the state the race would leave and check it in one thread (N8.5j).
+- The tests' pf (`net::pf_hooks::testpf`) records the groups it is told of (`groups_told`, per thread) and takes `net.reader()` with each proof, so a caller with a `NetWriter` out panics in the test as it would under the kernel's pf (N8.7 K).
+- Since N8.7 the fragment ids of the kernel's tests are `idgen32`'s, not a counter's: compare ids for equality or not zero, never with a constant.
