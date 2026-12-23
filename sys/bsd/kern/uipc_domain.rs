@@ -546,12 +546,18 @@ mod tests {
         let pfsync = |n: i32| [i32::from(AF_INET), IPPROTO_PFSYNC, n];
         let link = |n: i32| [i32::from(PF_LINK), n, NET_LINK_IFRXQ_PRESSURE_RETURN];
 
-        for (name, len) in [
-            (&pflow(NET_PFLOW_STATS)[..], size_of::<Pflowstats>()),
-            (&pfsync(PFSYNCCTL_STATS)[..], size_of::<Pfsyncstats>()),
+        // Without an old buffer pfsync(4)'s says its size (`sysctl_rdstruct`) and pflow(4)'s
+        // leaves the length it was given (`sysctl_struct`), here 0.
+        for (name, len, size) in [
+            (&pflow(NET_PFLOW_STATS)[..], size_of::<Pflowstats>(), 0),
+            (
+                &pfsync(PFSYNCCTL_STATS)[..],
+                size_of::<Pfsyncstats>(),
+                size_of::<Pfsyncstats>(),
+            ),
         ] {
             let (r, n, _) = net(p, name, 0, None);
-            assert_eq!((r, n), (Ok(()), len), "{name:?}: the size");
+            assert_eq!((r, n), (Ok(()), size), "{name:?}: no old buffer");
             let (r, n, v) = net(p, name, len, None);
             assert_eq!((r, n), (Ok(()), len), "{name:?}: the counters");
             assert_ne!(v, -7, "{name:?}: written");

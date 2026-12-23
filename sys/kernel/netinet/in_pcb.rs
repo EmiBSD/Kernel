@@ -3293,6 +3293,8 @@ pub(crate) mod testinet {
     pub(crate) fn setup() -> (MutexGuard<'static, ()>, &'static Thread<G>) {
         static IDS: Once = Once::new();
         let (g, p) = crate::net::unix::tests::setup();
+        // An address that changes runs pf's hook, which asks for the net lock's proof.
+        crate::net::route::tests::test_inet();
         crate::net::if_::softnet_test_install();
         crate::net::pf::pf_if::pfi_test_reset();
         crate::net::if_::if_idxmap_test_reset();

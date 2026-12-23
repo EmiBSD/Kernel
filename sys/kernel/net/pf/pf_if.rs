@@ -1913,25 +1913,15 @@ mod tests {
         PFI_UPDATE.load(Ordering::Relaxed)
     }
 
-    /// `ifp` in the group `name`, pf told as `if_addgroup` tells it (the tests' pf legs do
-    /// nothing).
+    /// `ifp` in the group `name`, which `if_addgroup` tells pf.
     fn join(net: &NetHeld<'_>, ifp: &'static Ifnet, name: &[u8]) -> IfgRef {
         if_addgroup(ifp, name, net).unwrap();
-        let ifg = ifp.groups().refs().last().unwrap().clone();
-        if ifg.refcnt() == 1 {
-            pfi_attach_ifgroup(&ifg);
-        }
-        pfi_group_addmember(net, name);
-        ifg
+        ifp.groups().refs().last().unwrap().clone()
     }
 
-    /// `ifp` out of the group `ifg`, as [`join`].
+    /// `ifp` out of the group `ifg`, which `if_delgroup` tells pf.
     fn leave(net: &NetHeld<'_>, ifp: &Ifnet, ifg: &IfgRef) {
         if_delgroup(ifp, &ifg.ifg_group, net).unwrap();
-        pfi_group_delmember(net, &ifg.ifg_group);
-        if ifg.refcnt() == 0 {
-            pfi_detach_ifgroup(ifg);
-        }
     }
 
     /// The Internet address `a` with the mask `m` and the broadcast or far address `d`, added
