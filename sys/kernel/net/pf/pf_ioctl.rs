@@ -1177,8 +1177,12 @@ mod tests {
     use crate::base::task::task_del;
     use crate::net::pf::ioctl_rule::pf_ioctl_test_reset;
     use crate::net::pf::pd::testpd::Rng;
-    use crate::net::pf::pfvar::{PF_ANCHOR_PL, PF_RULE_PL, PFI_KIF_PL, PFR_KTABLE_PL};
-    use crate::net::pf::pfvar_priv::testpf;
+    use crate::net::pf::pf_table::PFR_KENTRY_PL;
+    use crate::net::pf::pfvar::{
+        PF_ANCHOR_PL, PF_QUEUE_PL, PF_RULE_PL, PF_SRC_TREE_PL, PFI_ADDR_PL, PFI_KIF_PL,
+        PFR_KTABLE_PL,
+    };
+    use crate::net::pf::pfvar_priv::{PF_SOURCELIM_PL, PF_STATE_PL, PF_STATELIM_PL, testpf};
     use crate::net::pf::purge::PF_PURGE_STATES_TASK;
     use crate::net::pf::rule::testrule;
     use crate::net::unix::tests::G;
@@ -1353,18 +1357,24 @@ mod tests {
         let (filters, arms) = body.split_once("rw_enter_write(&pfioctl_rw)").unwrap();
         let arms = arms.split("\nfail:").next().unwrap();
         let (secured, reader) = filters.split_once("if (!(flags & FWRITE))").unwrap();
-        // The commands of each run of labels with what the statements after them say.
+        // The commands of each run of labels with what the statements after them say, up to
+        // the `default:` of their own switch: an arm may have a switch inside.
         fn runs(text: &str) -> Vec<(BTreeSet<String>, String)> {
             let mut out: Vec<(BTreeSet<String>, String)> = Vec::new();
-            for line in text.lines().map(str::trim) {
+            let first = text.lines().find(|l| l.trim().starts_with("case DIOC"));
+            let (indent, _) = first.unwrap().split_once("case").unwrap();
+            for line in text.lines() {
+                let rest = line.strip_prefix(indent);
+                if rest.is_some_and(|l| l.starts_with("default:")) {
+                    break;
+                }
+                let line = line.trim();
                 if let Some(cmd) = line.strip_prefix("case DIOC") {
                     if out.last().is_none_or(|(_, code)| !code.is_empty()) {
                         out.push((BTreeSet::new(), String::new()));
                     }
                     let cmd = cmd.split(':').next().unwrap();
                     out.last_mut().unwrap().0.insert(cmd.into());
-                } else if line.starts_with("default:") {
-                    break;
                 } else if let Some((_, code)) = out.last_mut() {
                     code.push_str(line);
                 }
@@ -1451,7 +1461,7 @@ mod tests {
         stateid: u64,
         ifname: [u8; IFNAMSIZ],
         wats: (u32, u32),
-        out: [i64; 4],
+        out: [i64; 11],
         _setup: testrule::Setup,
         _wheel: MutexGuard<'static, ()>,
     }
@@ -1462,12 +1472,19 @@ mod tests {
         [&s.running, &s.debug, &s.hostid, &s.reass]
     }
 
-    fn nout() -> [i64; 4] {
+    fn nout() -> [i64; 11] {
         [
             PF_RULE_PL.nout(),
             PFI_KIF_PL.nout(),
             PFR_KTABLE_PL.nout(),
             PF_ANCHOR_PL.nout(),
+            PFI_ADDR_PL.nout(),
+            PF_QUEUE_PL.nout(),
+            PF_SRC_TREE_PL.nout(),
+            PF_STATE_PL.nout(),
+            PF_STATELIM_PL.nout(),
+            PF_SOURCELIM_PL.nout(),
+            PFR_KENTRY_PL.iter().map(|p| p.nout()).sum(),
         ]
         .map(|n| i64::try_from(n).unwrap())
     }
@@ -1502,7 +1519,7 @@ mod tests {
             stateid: s.stateid(),
             ifname: s.ifname.get(),
             wats: pf_syncookies_getwats(),
-            out: [0; 4],
+            out: [0; 11],
             _setup: setup,
             _wheel: wheel,
         };
@@ -2485,6 +2502,7 @@ mod tests {
         pf_close_trans(UNIT);
         let _ = run(DIOCSTOP, &mut 0u32);
         clear("");
+        testpf::end_flags(&[]);
     }
 }
 /* </TESTS> */

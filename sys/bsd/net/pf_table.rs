@@ -5788,6 +5788,14 @@ mod tests {
             let _ = kv::PFI_KIF_PL.init_recorded(hal::cpu::intr::IPL_SOFTNET, 0, "pfikif");
             kr::pf_init_ruleset().unwrap();
             kt::pfr_initialize().unwrap();
+            // The tickets are compared too. This file's main ruleset is new, and the kernel's is
+            // the process's: they start level.
+            let main = kr::pf_main_ruleset().unwrap();
+            main.ruleset
+                .rules
+                .get(&*k_lock())
+                .tticket
+                .set(pf_main_ruleset().tticket.get());
 
             let (mut entries, mut requests) = (0, 0);
             let r = &mut Rng {
