@@ -55,7 +55,8 @@
 //! pf's device, `/dev/pf` (`pf_ioctl.c`, N8.5h): its opens and closes, who may run which of the
 //! 69 `DIOC*` ([`PF_IOCTLS`]), and the ioctls themselves. What an ioctl does to a rule, a
 //! limiter or a queue is `net::pf::{ioctl_rule, ioctl_limit, ioctl_queue}`'s; the arm here
-//! checks what the caller gave, in the C's order, and takes the locks.
+//! checks what the caller gave, in the C's order, and takes the locks. The arms of states,
+//! source nodes, queues, tables and interfaces are `net::pf::ioctl_state`'s.
 //!
 //! Every ioctl holds [`PF_IOCTL`] for writing, so no two run together. Lock order: it, then the
 //! net lock, then `PF_LOCK`.
@@ -64,9 +65,8 @@
 //! LZ: sys/net/pf_ioctl.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Not here yet, `ENOSYS` with a line on the console: the ioctls of states, `DIOCNATLOOK`,
-//!   source nodes, limiters and their sources, queues, tables, fingerprints and interfaces
-//!   (N8.5h's run 4), and `DIOCSETLIMIT` of the delayed packets, whose pool N8.5g2's run 4 makes.
+//! - Not here yet, `ENOSYS` with a line on the console: `DIOCSETLIMIT` of the delayed packets,
+//!   whose pool N8.5g2's run 4 makes.
 //! - `DIOCGETRULE` answers `EBUSY` when the walk's rule has left its ruleset, whatever the
 //!   version says: the C reads the rule, and clears its counters, in memory a commit has freed
 //!   (OPENBSD_BUGS 890).
@@ -126,16 +126,26 @@ use crate::fs::spec::CLONE_SHIFT;
 use crate::net::hfsc::hfsc_initialize;
 use crate::net::if_var::AtomicCell;
 use crate::net::mbuf::nmbclust;
-use crate::net::pf::ioctl_limit::{pf_status_clear, pf_status_init, pf_status_read};
+use crate::net::pf::ioctl_limit::{
+    pf_source_clr, pf_source_get, pf_sourcelim_add, pf_sourcelim_get, pf_statelim_add,
+    pf_statelim_get, pf_status_clear, pf_status_init, pf_status_read,
+};
 use crate::net::pf::ioctl_queue::{pf_create_queues, pf_remove_queues};
 use crate::net::pf::ioctl_rule::{
     PF_IOCTL, PfIoctl, PfRuleNew, PfRuleWalk, PfTransKind, pf_begin_rules, pf_close_trans,
     pf_commit_rules, pf_rollback_rules, pf_rule_append, pf_rule_checkaf, pf_rule_copyin,
     pf_rule_copyout, pf_rule_setup,
 };
+#[cfg(feature = "pfsync")]
+use crate::net::pf::ioctl_state::state_add;
+use crate::net::pf::ioctl_state::{
+    iface_clear_flags, iface_set_flags, ifaces_get, natlook, queue_add, queue_get, queue_stats,
+    queues_get, src_nodes_clear, src_nodes_get, src_nodes_kill, state_get, states_clear,
+    states_get, states_kill, table_ioctl,
+};
 use crate::net::pf::pf_if::{pfi_initialize, pfi_update_status, pfi_xcommit};
 use crate::net::pf::pf_norm::{pf_frag_lock, pf_normalize_init};
-use crate::net::pf::pf_osfp::pf_osfp_initialize;
+use crate::net::pf::pf_osfp::{pf_osfp_add, pf_osfp_flush, pf_osfp_get, pf_osfp_initialize};
 use crate::net::pf::pf_ruleset::{
     dpfprintf, is_main, pf_find_ruleset, pf_init_ruleset, pf_remove_if_empty_ruleset,
 };
@@ -373,7 +383,7 @@ fn arg<T: AbiPod>(data: &mut [u8]) -> Result<&mut T, Errno> {
 }
 
 /// The name or path in `a`, without its NUL; `ENAMETOOLONG` when it has none.
-fn named(a: &[u8]) -> Result<&[u8], Errno> {
+pub(super) fn named(a: &[u8]) -> Result<&[u8], Errno> {
     let name = cstr(a);
     if name.len() == a.len() {
         return Err(Errno::ENAMETOOLONG);
@@ -382,7 +392,7 @@ fn named(a: &[u8]) -> Result<&[u8], Errno> {
 }
 
 /// `f` with `NET_LOCK` and `PF_LOCK`.
-fn under_net<R>(f: impl FnOnce(&mut PfWrite, &NetHeld<'_>) -> R) -> R {
+pub(super) fn under_net<R>(f: impl FnOnce(&mut PfWrite, &NetHeld<'_>) -> R) -> R {
     let net = NETLOCK.write();
     let Some(net) = NetHeld::of(&net) else {
         kpanic(format_args!("pf: the net lock is not the net lock"));
@@ -453,28 +463,54 @@ fn pfioctl_locked(
             under_net(|_, _| pf_syncookies_setmode(mode))
         }
 
-        // Run 4.
-        DIOCGETQUEUES | DIOCGETQUEUE | DIOCGETQSTATS | DIOCADDQUEUE => {
-            Err(unported!("pfioctl's queues"))
-        }
-        DIOCADDSTATELIM | DIOCGETSTATELIM | DIOCGETNSTATELIM | DIOCADDSOURCELIM
-        | DIOCGETSOURCELIM | DIOCGETNSOURCELIM | DIOCGETSOURCE | DIOCGETNSOURCE | DIOCCLRSOURCE => {
-            Err(unported!("pfioctl's limiters"))
-        }
-        DIOCCLRSTATES | DIOCKILLSTATES | DIOCGETSTATE | DIOCGETSTATES | DIOCNATLOOK => {
-            Err(unported!("pfioctl's states"))
-        }
+        DIOCCLRSTATES => states_clear(arg(data)?),
+        DIOCKILLSTATES => states_kill(arg(data)?),
+        DIOCGETSTATE => state_get(arg(data)?),
+        DIOCGETSTATES => states_get(arg(data)?),
         #[cfg(feature = "pfsync")]
-        DIOCADDSTATE => Err(unported!("DIOCADDSTATE")),
+        DIOCADDSTATE => state_add(arg(data)?),
+        DIOCNATLOOK => natlook(arg(data)?),
+        DIOCGETSRCNODES => src_nodes_get(arg(data)?),
+        DIOCCLRSRCNODES => {
+            src_nodes_clear();
+            Ok(())
+        }
+        DIOCKILLSRCNODES => {
+            src_nodes_kill(arg(data)?);
+            Ok(())
+        }
+
+        DIOCADDSTATELIM => pf_statelim_add(arg(data)?),
+        DIOCGETSTATELIM => pf_statelim_get(arg(data)?, false),
+        DIOCGETNSTATELIM => pf_statelim_get(arg(data)?, true),
+        DIOCADDSOURCELIM => pf_sourcelim_add(arg(data)?),
+        DIOCGETSOURCELIM => pf_sourcelim_get(arg(data)?, false),
+        DIOCGETNSOURCELIM => pf_sourcelim_get(arg(data)?, true),
+        DIOCGETSOURCE => pf_source_get(arg(data)?, false),
+        DIOCGETNSOURCE => pf_source_get(arg(data)?, true),
+        DIOCCLRSOURCE => pf_source_clr(arg(data)?),
+
+        DIOCADDQUEUE => queue_add(arg(data)?),
+        DIOCGETQUEUES => {
+            queues_get(arg(data)?);
+            Ok(())
+        }
+        DIOCGETQUEUE => queue_get(arg(data)?),
+        DIOCGETQSTATS => queue_stats(arg(data)?),
+
         DIOCRCLRTABLES | DIOCRADDTABLES | DIOCRDELTABLES | DIOCRGETTABLES | DIOCRGETTSTATS
         | DIOCRCLRTSTATS | DIOCRSETTFLAGS | DIOCRCLRADDRS | DIOCRADDADDRS | DIOCRDELADDRS
         | DIOCRSETADDRS | DIOCRGETADDRS | DIOCRGETASTATS | DIOCRCLRASTATS | DIOCRTSTADDRS
-        | DIOCRINADEFINE => Err(unported!("pfioctl's tables")),
-        DIOCOSFPFLUSH | DIOCOSFPADD | DIOCOSFPGET => Err(unported!("pfioctl's fingerprints")),
-        DIOCGETSRCNODES | DIOCCLRSRCNODES | DIOCKILLSRCNODES => {
-            Err(unported!("pfioctl's source nodes"))
+        | DIOCRINADEFINE => table_ioctl(cmd, arg(data)?),
+        DIOCOSFPFLUSH => {
+            pf_osfp_flush();
+            Ok(())
         }
-        DIOCIGETIFACES | DIOCSETIFFLAG | DIOCCLRIFFLAG => Err(unported!("pfioctl's interfaces")),
+        DIOCOSFPADD => pf_osfp_add(arg(data)?),
+        DIOCOSFPGET => pf_osfp_get(arg(data)?),
+        DIOCIGETIFACES => ifaces_get(arg(data)?),
+        DIOCSETIFFLAG => iface_set_flags(arg(data)?),
+        DIOCCLRIFFLAG => iface_clear_flags(arg(data)?),
 
         _ => Err(Errno::ENODEV),
     }

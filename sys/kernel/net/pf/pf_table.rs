@@ -1183,7 +1183,7 @@ fn pfr_islinklocal(af: u8, a: &PfAddr) -> bool {
 }
 
 /// `PF_AZERO`.
-fn pf_azero(a: &PfAddr, af: u8) -> bool {
+pub(super) fn pf_azero(a: &PfAddr, af: u8) -> bool {
     a.addr8[..usize::from(af_bits(af) / 8)]
         .iter()
         .all(|&b| b == 0)

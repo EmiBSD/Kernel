@@ -17824,11 +17824,58 @@ native = ["sys/kernel/net/hfsc.rs::flow_queue", "sys/bsd/net/pf_ioctl.rs::pf_que
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/net/pf/ioctl_state.rs"
+crate = "kernel"
+lz = ["sys/net/pf_ioctl.rs"]
+status = "redesigned"
+notes = "N8.5h run 4 (unwired until N8.7): /dev/pf's arms of states, DIOCNATLOOK, source nodes, queues, tables and interfaces, a function each; DIOCKILLSTATES's three forms three functions, a queue's image with no kernel pointer (OPENBSD_BUGS 499, 900-907)"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_states_clr"
+native = ["states_clear", "sys/bsd/net/pf_ioctl.rs::pf_states_clr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pf_states_get"
+native = ["states_get", "sys/bsd/net/pf_ioctl.rs::pf_states_get"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::kif_name_bytes"
+native = ["is_on", "sys/bsd/net/pf_ioctl.rs::kif_name_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_killstates"
+native = ["states_kill", "kill_by_id", "kill_connection", "kill_matching", "sys/bsd/net/pf_ioctl.rs::pfioctl_killstates"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_natlook"
+native = ["natlook", "sys/bsd/net/pf_ioctl.rs::pfioctl_natlook"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_table"
+native = ["table_ioctl", "table_esize", "sys/bsd/net/pf_ioctl.rs::pfioctl_table"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_getsrcnodes"
+native = ["src_nodes_get", "src_node_image", "sys/bsd/net/pf_ioctl.rs::pfioctl_getsrcnodes"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/net/pf_ioctl.rs::pfioctl_igetifaces"
+native = ["ifaces_get", "sys/bsd/net/pf_ioctl.rs::pfioctl_igetifaces"]
+kind = "renamed"
+
+[[module]]
 rust = "sys/kernel/net/pf/pf_ioctl.rs"
 crate = "kernel"
 lz = ["sys/net/pf_ioctl.rs"]
 status = "redesigned"
-notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), the dispatch under pfioctl_rw and its arms of rules, rulesets, transactions, settings, status, timeouts and limits, a function each; the staged settings one PfTransSet that pfioctl_rw owns; pfattach and pf_sysctl; run 4's groups are visible stubs (OPENBSD_BUGS 890-892)"
+notes = "N8.5h run 3 (unwired until N8.7): /dev/pf's row (PfDev), pfioctl's two filters as one table of its 69 commands (PF_IOCTLS), the dispatch under pfioctl_rw and its arms of rules, rulesets, transactions, settings, status, timeouts and limits, a function each; the staged settings one PfTransSet that pfioctl_rw owns; pfattach and pf_sysctl; the other groups' arms are ioctl_state.rs's and ioctl_limit.rs's (OPENBSD_BUGS 890-892)"
 
 [[module.fn]]
 lz = "sys/net/pf_ioctl.rs::pfopen"
