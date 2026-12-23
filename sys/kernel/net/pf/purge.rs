@@ -505,14 +505,15 @@ pub(crate) mod teststate {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::atomic::AtomicBool;
     use std::vec::Vec;
 
+    use hal::mem::pool::PR_NOWAIT;
     use sysdefs::net::pfvar::{
         FCNT_STATE_INSERT, PF_IN, PF_PASS, PF_REASS_ENABLED, PF_SN_NONE, PFTM_FRAG,
         PFTM_TCP_FIRST_PACKET, PfAddr,
     };
     use sysdefs::net::socket::AF_INET;
+    use sysdefs::netinet::in_::IPPROTO_UDP;
     use sysdefs::netinet::ip::IP_MF;
     use sysdefs::netinet::tcp_fsm::{TCPS_ESTABLISHED, TCPS_SYN_SENT, TCPS_TIME_WAIT};
 
@@ -526,7 +527,7 @@ mod tests {
     use crate::net::pf::pfvar::{PF_RULE_ITEM_PL, PF_RULE_PL};
     use crate::net::pf::pfvar_priv::{
         PF_SOURCELIM_ID_TREE_ACTIVE, PF_STATE_ITEM_PL, PF_STATE_KEY_PL, PF_STATE_PL, PF_STATETBL,
-        PfStateKeyRef, pf_state_read, testpf,
+        PfStateKey, PfStateKeyRef, pf_state_read, testpf,
     };
     use crate::net::pf::rule::{pf_default_rule_init, pf_default_timeout_set, testrule};
     use crate::net::pf::src_node::pf_insert_src_node;
@@ -900,32 +901,25 @@ mod tests {
         end_all();
         assert_eq!(open(), none);
 
-        // The updates of a peer, as they come, beside the removal.
-        for _ in 0..200 {
-            let st = made();
-            let over = AtomicBool::new(false);
-            std::thread::scope(|s| {
-                let writer = s.spawn(|| {
-                    let mut n = 0;
-                    while !over.load(Ordering::Relaxed) {
-                        let _g = st.mtx_enter();
-                        st.src.state.set(SYN);
-                        st.uncount_half_open();
-                        n += 1;
-                    }
-                    n
-                });
-                for _ in 0..50 {
-                    core::hint::spin_loop();
-                }
-                remove(&st);
-                over.store(true, Ordering::Relaxed);
-                writer.join().unwrap()
-            });
-            assert_eq!(open(), none);
-            drop(st);
-            end_all();
-        }
+        // The removal asks nobody: a state that counts, and whose peers it does not write (it
+        // writes a TCP state's alone), is as one that a peer's update wrote after it. The race
+        // itself is a few instructions wide, and no thread beside the removal meets it.
+        let st = state(&kif, &rule, None, &[], 100);
+        st.src.state.set(SYN);
+        let udp = |n| {
+            let k = [PfAddr::default(); 2];
+            let k = PfStateKey::new(k, [n, 53], 0, n, AF_INET, IPPROTO_UDP as u8);
+            PF_STATE_KEY_PL.get_homed(PR_NOWAIT, || k).unwrap()
+        };
+        insert(&st, udp(1), udp(2)).unwrap();
+        assert_eq!(open(), none);
+        testpf::count_half_open(&st);
+        assert_eq!(open(), none + 1);
+        remove(&st);
+        assert_eq!(st.src.state.get(), SYN);
+        assert_eq!(open(), none);
+        drop(st);
+        end_all();
         assert_eq!(open(), none);
     }
 

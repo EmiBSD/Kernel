@@ -1420,6 +1420,14 @@ pub(crate) mod testpf {
         st
     }
 
+    /// `st` counts in `states_halfopen`, whatever it is.
+    pub(crate) fn count_half_open(st: &PfState) {
+        super::PF_STATUS
+            .states_halfopen
+            .fetch_add(1, super::Ordering::Relaxed);
+        st.half_open.store(true, super::Ordering::Relaxed);
+    }
+
     /// A TCP key from `a`:`pa` to `b`:`pb` (IPv4, routing domain 0, hash `hash`).
     pub(crate) fn key(a: u32, pa: u16, b: u32, pb: u16, hash: u16) -> PfStateKeyRef {
         let mut x = PfAddr::default();
