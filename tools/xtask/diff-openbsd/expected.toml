@@ -41,8 +41,8 @@ file of root's and no core"""
 [[difference]]
 step = "pf/syntax#26"
 cmd = "pfctl -sr -vv | grep -c 'to 64:ff9b::/96 af-to inet from (vio0:1) round-robin$'"
-reason = """a bug of OpenBSD's pf, fixed here (decision 69, the user, 2026-12-23; \
-docs/OPENBSD_BUGS.md, row 952): the pool of an af-to rule is set up in the family that it \
+reason = """a bug of OpenBSD's pf, fixed here (the main session, 2026-12-23, under the user's \
+mandate to take the recommended decisions; docs/OPENBSD_BUGS.md, row 952): the pool of an af-to rule is set up in the family that it \
 translates to, so the one line of that rule in `pfctl -sr -vv` says (vio0:1), vio0's one IPv4 \
 address, and is counted, 1; OpenBSD sets the pool up in the family that the rule matches, \
 finds no address there and prints (vio0:*), 0"""
