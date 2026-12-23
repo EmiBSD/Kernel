@@ -273,12 +273,14 @@ impl Segments {
         &self.phdrs[..self.n]
     }
 
-    /// Gives every header its place in the file, one after the other from `off` on.
-    fn place(&mut self, mut off: usize) {
+    /// Gives every header its place in the file, one after the other from `off` on; the
+    /// answer is where the last one ends.
+    fn place(&mut self, mut off: usize) -> usize {
         for phdr in &mut self.phdrs[..self.n] {
             phdr.p_offset = off as u64;
             off += phdr.p_filesz as usize;
         }
+        off
     }
 }
 
@@ -380,6 +382,8 @@ pub(super) struct CoreImage {
     notes: Notes,
     /// The other headers and the offsets.
     layout: CoreLayout,
+    /// How large the file will be, headers, notes and memory.
+    size: usize,
 }
 
 impl CoreImage {
@@ -392,7 +396,7 @@ impl CoreImage {
 
         // Get the count of segments, plus one for the PT_NOTE.
         let layout = core_layout(segs.n + 1, notes.len);
-        segs.place(layout.secstart);
+        let size = segs.place(layout.secstart);
         segs.push(ElfPhdr {
             p_type: PT_NOTE,
             p_flags: PF_R,
@@ -407,7 +411,13 @@ impl CoreImage {
             segs,
             notes,
             layout,
+            size,
         })
+    }
+
+    /// The size of the file.
+    pub(super) fn size(&self) -> usize {
+        self.size
     }
 }
 
@@ -422,6 +432,7 @@ pub(super) fn coredump_elf<G: ProcGlue>(
         segs,
         notes,
         layout,
+        ..
     } = image;
 
     // Write out the ELF header. If a section header is needed to store extension info, write
@@ -719,6 +730,7 @@ mod tests {
     use super::super::coredump::{NOSUIDCOREDUMP, coredump};
     use super::*;
     use crate::fs::testfs::{self, Kind, ROOT, TestGlue, UBUF, tree_add};
+    use crate::proc::resource::RLIMIT_CORE;
     use crate::proc::{PS_SUGID, enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
     use crate::testutil::mem_vnode;
     use crate::vm::amap::{AMAP_REFALL, amap_ref, amap_unref};
@@ -987,6 +999,26 @@ mod tests {
         amap_unref(&amap, 0, 0, true);
     }
 
+    /// Row 805: the limit is the size of the file, with the memory the process mapped itself,
+    /// which the C does not count, and without the pages it never touched.
+    #[test]
+    fn the_limit_counts_what_the_file_would_hold() {
+        let core = Core::new();
+        let vm = core.fx.vm();
+        fill();
+        map_anon(vm, 0, 8, RW, UVM_FLAG_OVERLAY);
+        for page in [0, 1, 4] {
+            touch(vm, page);
+        }
+        let size = CoreImage::new(core.p(), vm).expect("room").size();
+        assert!(size > 3 * PAGE_SIZE && size < 4 * PAGE_SIZE, "{size}");
+        core.fx.limit(RLIMIT_CORE, size as u64 - 1);
+        assert_eq!(core.dump(), Err(Errno::EFBIG));
+        assert_eq!(core.file(ROOT), None);
+        core.fx.limit(RLIMIT_CORE, size as u64);
+        assert_eq!(dump(&core).bytes.len(), size);
+    }
+
     /// A process with nothing to dump has its notes alone; the header and `PROCINFO`, byte for
     /// byte.
     #[test]
@@ -1113,7 +1145,7 @@ mod tests {
             };
             segs.push(coredump_walk_elf(&seg)).expect("room");
         }
-        segs.place(1000);
+        let end = segs.place(1000);
         let mut off = 1000;
         for (i, ph) in segs.as_slice().iter().enumerate() {
             let got = (
@@ -1124,6 +1156,7 @@ mod tests {
             assert_eq!(got, (va(4 * i), off, size(i)));
             off += size(i);
         }
+        assert_eq!(end, off);
         assert_eq!(segs.as_slice().len(), 3 * SEGMENTS_MIN + 1);
     }
 

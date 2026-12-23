@@ -67,10 +67,12 @@
 //!   (docs/OPENBSD_BUGS.md, row 803; decision 66): an exec takes `PS_SUGID` off a process
 //!   whose real and effective ids still differ and leaves the other flag, which only
 //!   `ptrace(2)` looks at.
-//! - Kept as the C, each a row of docs/OPENBSD_BUGS.md: `RLIMIT_CORE` is compared with the
-//!   stack and the data (805); a process whose effective ids differ from the real ones creates
-//!   the file as the first and is refused it as the second (807); the truncation's error is
-//!   ignored (808).
+//! - `RLIMIT_CORE` is the largest size of the file, as setrlimit(2) says (row 805; decision
+//!   69): the C compares it with the u-area, the data and the stack, whatever is written. A
+//!   core over it is not begun.
+//! - Kept as the C, each a row of docs/OPENBSD_BUGS.md: a process whose effective ids differ
+//!   from the real ones creates the file as the first and is refused it as the second (807);
+//!   the truncation's error is ignored (808).
 //! - A dump under `/var/crash` says in its first note which effective ids the process had
 //!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
@@ -85,7 +87,6 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::vm::param::ptoa;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
@@ -107,7 +108,6 @@ use crate::fs::subr::{vattr_null, vref, vrele};
 use crate::fs::vnode::{IO_UNIT, VREAD, VREG, VWRITE, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, vop_getattr, vop_setattr, vop_unlock};
-use crate::vm::init::machine;
 use crate::vm::map::{Vmspace, uvm_unmap};
 
 /// Where a core dump under the system's control goes.
@@ -299,10 +299,9 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     // A thread that runs user code has an address space.
     let vm = G::user_vmspace(p).ok_or(Errno::EINVAL)?;
 
-    // Don't dump if will exceed file size limit.
-    let pages =
-        vm.vm_dsize.load(Ordering::Relaxed) as usize + vm.vm_ssize.load(Ordering::Relaxed) as usize;
-    if (machine().uspace + ptoa(pages)) as u64 >= p.lim_cur(RLIMIT_CORE) {
+    // Most often there is no core at all: say so before anything is looked at.
+    let limit = p.lim_cur(RLIMIT_CORE);
+    if limit == 0 {
         return Err(Errno::EFBIG);
     }
 
@@ -312,6 +311,10 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     let len = core_name(&mut name[..MAXPATHLEN], place, &pr.comm(), pr.ps_pid)?;
     // What the file will say of the process, before the thread is somebody else.
     let image = CoreImage::new(p, vm)?;
+    // Don't dump if will exceed file size limit.
+    if image.size() as u64 > limit {
+        return Err(Errno::EFBIG);
+    }
     let cred = core_cred(p, place);
 
     let kernelpath = if place.in_crash() { KERNELPATH } else { 0 };
@@ -673,24 +676,31 @@ pub(crate) mod tests {
         assert_eq!(pr.ps_acflag.get(), AXSIG);
     }
 
-    /// `RLIMIT_CORE` is compared with the u-area, the data and the stack; at that size there
-    /// is no file, not even an empty one.
+    /// `RLIMIT_CORE` is the largest size of the file (row 805), whatever the data and the
+    /// stack are; over it there is no file, not even an empty one, and an older one stays.
     #[test]
     fn a_core_over_the_limit_makes_no_file() {
         let core = Core::new();
         let vm = core.fx.vm();
-        vm.vm_dsize.store(3, Ordering::Relaxed);
-        vm.vm_ssize.store(4, Ordering::Relaxed);
-        let size = (machine().uspace + ptoa(7)) as u64;
-        for limit in [0, size] {
-            core.fx.limit(RLIMIT_CORE, limit);
+        vm.vm_dsize.store(1 << 20, Ordering::Relaxed);
+        vm.vm_ssize.store(1 << 10, Ordering::Relaxed);
+        let size = CoreImage::new(core.p(), vm).expect("room").size();
+        for limit in [0, 1, size - 1] {
+            core.fx.limit(RLIMIT_CORE, limit as u64);
             assert_eq!(core.dump(), Err(Errno::EFBIG));
             assert_eq!(core.file(ROOT), None);
         }
         assert_eq!(core.p().process().ps_acflag.get() & ACORE, 0);
-        core.fx.limit(RLIMIT_CORE, size + 1);
+        core.fx.limit(RLIMIT_CORE, size as u64);
         assert_eq!(core.dump(), Ok(()));
-        assert!(core.file(ROOT).is_some());
+        let idx = core.file(ROOT).expect("the file");
+        assert_eq!(testfs::contents(idx).map(|b| b.len()), Some(size));
+
+        core.again();
+        testfs::set_contents(idx, b"older");
+        core.fx.limit(RLIMIT_CORE, size as u64 - 1);
+        assert_eq!(core.dump(), Err(Errno::EFBIG));
+        assert_eq!(testfs::contents(idx), Some(b"older".to_vec()));
     }
 
     /// What stands at the core's name and is not the process's own private file is left as it
