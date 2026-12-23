@@ -2140,10 +2140,10 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   `pflow` (the user's decision of 2026-10-03): `pfsyncattach` and `pflowattach` in
   `pdevinit[]`, `IPPROTO_PFSYNC` in `inetsw[]`, `net.pflow` in `net_sysctl`, the pf and IPsec
   hooks. `INET6` is configured since M9+ (feature `inet6`), so pf's IPv6 and NAT64 (`af-to`, `netinet/inet_nat64.c`) paths are real.
-  `bpf(4)` is not configured, so `pflog0` exists and counts but `pflog_packet` taps nothing.
-  Divert sockets (`netinet/ip_divert.c`) are not ported: `divert-packet` rules report
-  themselves and drop the packet. The ABI structures pf shares with pfctl(8) keep the C
-  layout to the byte; the TESTS zone of `net/pfvar.rs` checks their sizes and offsets against clang's.
+  All of it is the kernel's since N8.7 (`sys/kernel/net/pf/`, `if_pflog.rs`, `if_pfsync.rs`,
+  `if_pflow.rs`), with bpf(4)'s taps on `pflog0` and `divert-packet` to the divert sockets
+  (`sys/kernel/netinet/ip_divert.rs`). The ABI structures pf shares with pfctl(8) keep the C
+  layout to the byte; they are `sysdefs`'s, whose tests check their sizes and offsets against clang's.
 
 - amd64's TSC under QEMU (the user's decision of 2026-10-04). OpenBSD registers the TSC
   timecounter only with `CPUF_CONST_TSC` and `CPUF_INVAR_TSC`, which on AMD both come from
