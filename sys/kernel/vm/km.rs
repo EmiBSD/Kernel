@@ -1440,6 +1440,9 @@ pub fn uvm_km_suballoc(
 /// uobj->vmobjlock))` as a parameter: a witness of another lock panics); a busy page is
 /// waited for asleep on it with that lock released and taken again (`uvm_pagewait` then
 /// `rw_enter(RW_WRITE)`), `"km_pgrm"`, `PVM`.
+///
+/// The walk is by offset, as the C's: only the kernel chooses the range, exec(2)'s argument
+/// buffer (`NCARGS`) and a pipe's buffer (`BIG_PIPE_SIZE` at most) being its pageable memory.
 pub fn uvm_km_pgremove(uobj: &ObjRef, w: &mut WriteWitness<'_>, startva: Vaddr, endva: Vaddr) {
     let base = kernel_map().min_offset();
     let start = (startva.as_usize() - base) as Voff;
@@ -1486,6 +1489,8 @@ pub fn uvm_km_pgremove(uobj: &ObjRef, w: &mut WriteWitness<'_>, startva: Vaddr, 
 ///   away. (this gets called from uvm_unmap_...).
 /// - none of the pages will ever be busy, and none of them will ever be on the active or
 ///   inactive queues (because these objects are never allowed to "page").
+///
+/// The walk is by page, as the C's: the ranges are the kernel's own, with a page at each.
 pub fn uvm_km_pgremove_intrsafe(start: Vaddr, end: Vaddr) {
     let mut va = start.as_usize();
     while va < end.as_usize() {

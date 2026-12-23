@@ -78,6 +78,9 @@
 //!   the return value: there is no second count to believe and no reference to give back.
 //! - What the walk needs of an entry is read once into a [`Seg`], for the C's three users of
 //!   it.
+//! - The walk of an amap goes from one chunk with pages to the next (`amap_next_used`): the C
+//!   looks up every slot, thirty-two at a time, so a large mapping that is nearly empty cost
+//!   its size and not what it holds (docs/OPENBSD_BUGS.md, row 1040). The ranges are the same.
 //! - `sys_obreak`'s failure goes to the process's controlling terminal with `uprintf`
 //!   (`kernel::tty::uprintf` of the thread's process, under the kernel lock `break` runs
 //!   with), as in the C (LZ printed it on the console: no `uprintf`).
@@ -90,7 +93,7 @@ use hal::vm::param::{atop, ptoa, round_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 
-use super::amap::{Amap, AmapRef, amap_lookups};
+use super::amap::{Amap, AmapRef, UVM_AMAP_CHUNK, amap_next_used};
 use super::fault::{FaultEntry, FaultMapGuard};
 use super::map::{MapGuard, UVM_ET_CONCEAL, VmMapEntry, Vmspace, uvm_map, uvm_unmap};
 use super::proc::{RLIMIT_DATA, RLIMIT_STACK};
@@ -99,9 +102,6 @@ use super::types::{
 };
 use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread};
-
-/// `WALK_CHUNK`.
-const WALK_CHUNK: usize = 32;
 
 /// What the core dump's walk reads of one map entry.
 #[allow(
@@ -225,7 +225,7 @@ pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize) {
 /// they contain (zeros) and the ELF format at least can adequately represent them as a
 /// segment with memory size larger than its file size.
 ///
-/// So, we walk the amap with calls to `amap_lookups()` and scan the resulting pointers to
+/// So, we walk the amap with calls to `amap_next_used()` and scan the slots in use to
 /// find ranges of zero or more present pages followed by at least one absent page or the end
 /// of the amap. When then pass that range to the walk callback with 'start' pointing to the
 /// start of the present range, 'realend' pointing to the first absent page (or the end of
@@ -245,27 +245,40 @@ fn uvm_coredump_walk_amap(
     let mut nsegment = *nsegmentp;
     let mut start = seg.start;
     let entry_end = seg.end.min(VM_MAXUSER_ADDRESS);
-    let mut present = [false; WALK_CHUNK];
+    // The entry's slots of the amap, and the page of each.
+    let first = pageoff as usize;
+    let last = first + (entry_end.saturating_sub(start) >> PAGE_SHIFT);
+    let page_of = |slot: usize| seg.start + ((slot - first) << PAGE_SHIFT);
 
     let mut absent = false;
     let mut realend = start;
-    let mut pos = start;
-    while pos < entry_end {
-        let npages = ((entry_end - pos) >> PAGE_SHIFT).min(WALK_CHUNK);
-        amap_present(amap, pageoff, pos - seg.start, &mut present[..npages]);
-        for (i, &here) in present[..npages].iter().enumerate() {
+    let mut at = first;
+    while at < last {
+        // The amap's read lock is held for the lookup only (the C reads the slots unlocked),
+        // inside the map's, as the fault handler takes them: never around a callback.
+        let next = {
+            let w = amap.lock().read();
+            amap_next_used(amap, &w, at, last)
+        };
+        // The slots from `at` to the next chunk's hold no page; then the chunk's, one by one.
+        let (chunk, bits) = next.unwrap_or((last, 0));
+        let from = chunk.max(at);
+        let to = (chunk + UVM_AMAP_CHUNK).min(last);
+        let gap = (at < from).then_some((at, false));
+        let slots = (from..to).map(|slot| (slot, bits >> (slot - chunk) & 1 != 0));
+        for (slot, here) in gap.into_iter().chain(slots) {
             if here != absent {
                 continue;
             }
             if !absent {
                 // going from present to absent: set realend
-                realend = pos + (i << PAGE_SHIFT);
+                realend = page_of(slot);
                 absent = true;
                 continue;
             }
 
             // going from absent to present: invoke callback
-            let end = pos + (i << PAGE_SHIFT);
+            let end = page_of(slot);
             if start != end {
                 walk(CoredumpSeg {
                     start,
@@ -281,7 +294,7 @@ fn uvm_coredump_walk_amap(
             realend = end;
             absent = false;
         }
-        pos += npages << PAGE_SHIFT;
+        at = to;
     }
 
     if !absent {
@@ -297,19 +310,6 @@ fn uvm_coredump_walk_amap(
     });
     *nsegmentp = nsegment + 1;
     error
-}
-
-/// `amap_lookups(&entry->aref, offset, anons, npages)` reduced to whether each page has an
-/// anon: the amap's read lock is held for the lookups only (the C reads the slots unlocked),
-/// inside the map's, as the fault handler takes them.
-fn amap_present(amap: &Amap, pageoff: i32, offset: usize, present: &mut [bool]) {
-    let w = amap.lock().read();
-    let mut anons = [None; WALK_CHUNK];
-    let anons = &mut anons[..present.len()];
-    amap_lookups(amap, &w, pageoff, offset, anons);
-    for (p, a) in present.iter_mut().zip(anons.iter()) {
-        *p = a.is_some();
-    }
 }
 
 /// `uvm_should_coredump`: common logic for whether a map entry should be included in a
@@ -484,6 +484,29 @@ mod tests {
         );
         map_anon(&vm, VA + 50 * PAGE, 3, 0);
         assert_eq!(pages_of(&p, &vm).last(), Some(&(50, 53, 53)));
+        uvmspace_free(vm);
+    }
+
+    /// Row 1040: the walk of a mapping that is nearly empty costs what it holds and a step for
+    /// each bucket, not a lookup for each page.
+    #[test]
+    fn a_large_empty_mapping_costs_the_walk_what_it_holds() {
+        let _g = setup();
+        let p = thread(906);
+        // 64 MB: 16,384 pages.
+        const N: usize = 1 << 14;
+        let vm = vm_with(N);
+        let steps = || crate::vm::amap::tests::STEPS.with(core::cell::Cell::get);
+        for page in [3, 5000, N - 1] {
+            touch(&vm, VA + page * PAGE);
+        }
+        let before = steps();
+        assert_eq!(
+            pages_of(&p, &vm),
+            [(0, 0, 3), (3, 4, 5000), (5000, 5001, N - 1), (N - 1, N, N)]
+        );
+        let cost = steps() - before;
+        assert!(cost <= N / 8, "{cost} steps for {N} pages");
         uvmspace_free(vm);
     }
 

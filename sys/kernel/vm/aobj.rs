@@ -652,6 +652,10 @@ pub fn uao_shrink_array(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Re
 
 /// `uao_shrink`: shrink an aobj to `pages` pages, freeing the pages and swap slots past
 /// the new end. The object is locked by the caller (`w`).
+///
+/// tmpfs(4) alone resizes an object, by what its mount may hold; the pages past the end are
+/// found by the resident ones (`uao_flush`, docs/OPENBSD_BUGS.md row 999) and the swap slots by
+/// [`uao_dropswap_range`]'s short walk, so a sparse file of any size costs what it holds.
 #[cfg(feature = "tmpfs")]
 pub fn uao_shrink(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Result<(), Errno> {
     kassert!(pages < aobj.pages());
@@ -1374,6 +1378,9 @@ pub fn uao_pagein_page<'a>(
 ///
 /// Aobj must be locked (`w`) and is returned locked. `start` is inclusive, `end` is exclusive
 /// (0: the end of the object).
+///
+/// Whatever the range, the walk is short, as the C's: the hash table's buckets (256 at most)
+/// and the clusters that were paged out, or an array of at most `UAO_SWHASH_THRESHOLD` slots.
 pub fn uao_dropswap_range(aobj: &Aobj, w: &mut WriteWitness<'_>, start: Voff, end: Voff) {
     let mut swpgonlydelta = 0;
     let uobj = &aobj.obj;
