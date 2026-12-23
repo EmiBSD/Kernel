@@ -1145,9 +1145,9 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'o(){ a=$(now); tcpbench -n 4 -t 2 -b $2 $3 >/tmp/o$1 2>&1; x=$?; lb $1; wr $1 $a $x; grep -Eq \"$T\" /tmp/o$1; }\\n' " + \
     "--a-send-after '# ' --a-send 'l1(){ until [ -e /tmp/stop ]; do o 1 10.89.0.1 10.90.0.1 && echo x >>/tmp/n1; done; }\\n' " + \
     "--a-send-after '# ' --a-send 'l2(){ until [ -e /tmp/stop ]; do o 2 10.77.1.1 10.77.2.1 && echo x >>/tmp/n2; done; }\\n' " + \
-    "--a-send-after '# ' --a-send 'R=\"s/.*transmitted, \\([0-9]*\\) packets rec.*/\\1/p\"; A=\"ping -f -c 300 -w 3 -I\"\\n' " + \
+    "--a-send-after '# ' --a-send 'RP=\"s/.*transmitted, \\([0-9]*\\) packets rec.*/\\1/p\"; A=\"ping -f -c 300 -w 3 -I\"\\n' " + \
     "--a-send-after '# ' --a-send 'ok(){ grep -Eq \" [1-9][0-9]+ packets received\" /tmp/o$1; }\\n' " + \
-    "--a-send-after '# ' --a-send 'p(){ a=$(now); $A $2 $3 >/tmp/o$1 2>&1; x=$?; b=$(sed -n \"$R\" /tmp/o$1); wr $1 $a $x; ok $1; }\\n' " + \
+    "--a-send-after '# ' --a-send 'p(){ a=$(now); $A $2 $3 >/tmp/o$1 2>&1; x=$?; b=$(sed -n \"$RP\" /tmp/o$1); wr $1 $a $x; ok $1; }\\n' " + \
     "--a-send-after '# ' --a-send 'P3(){ p 3 10.89.0.1 10.90.0.1 && echo x >>/tmp/n3; }\\n' " + \
     "--a-send-after '# ' --a-send 'P4(){ p 4 10.77.1.1 10.77.2.1 && echo x >>/tmp/n4; }\\n' " + \
     "--a-send-after '# ' --a-send 'l3(){ until [ -e /tmp/stop ]; do P3; P4; done; }\\n' " + \
