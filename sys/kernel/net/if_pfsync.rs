@@ -158,9 +158,11 @@
 //!   until pfsync goes down (row 765).
 //! - `pfsync_down` ends the bulk update that is being sent whole: its timeout is not armed
 //!   again, and the states it was at are kept by handles until then (row 763).
-//! - Two things of a bulk update stay as in the C, since a peer sees them: one that
-//!   `pfsync_down` cut short may still be said to have ended (row 768), and the states that
-//!   are not told of (`no-sync`) are sent with the others (row 769).
+//! - The end of a bulk update is said once, by the update it is of. In the C the timeout that
+//!   finds the update cut short by `pfsync_down`, or ended by another that fitted one packet,
+//!   says it too, and the peer takes it that it has all the states (row 768; decision 68).
+//! - The states that are not told of (`no-sync`) are sent with the others, as in the C, since a
+//!   peer sees them (row 769).
 //! - The interface's name in a `CLR` message ends in zeroes; in the C, in what the mbuf had
 //!   (row 764).
 //! - The delete of an SA never waits for a slice ([`pfsync_delete_tdb`]; the C sleeps on
@@ -1901,11 +1903,15 @@ fn pfsync_bulk_snd_tmo(v: &AnyArc) {
         let links = PF_STATE_LIST_RWL.read();
         let mut snd = sc.sc_bulk_snd.write();
 
+        // The update is over: pfsync_down ended it while this waited for the lock, or another
+        // began while its end was still to be said, and went out whole. The C says an end.
+        if snd.tail.is_none() {
+            return;
+        }
+
         let Some(mut pkt) = pkt else {
-            // retry later, unless pfsync_down ended the update
-            if snd.tail.is_some() {
-                pfsync_bulk_snd_again(sc);
-            }
+            // retry later
+            pfsync_bulk_snd_again(sc);
             return;
         };
 
@@ -1924,9 +1930,7 @@ fn pfsync_bulk_snd_tmo(v: &AnyArc) {
             };
             pkt.states(sc, &mut snd, span);
         } else {
-            // there was no space in the previous packet for a BUS END. Or pfsync_down ended the
-            // update while this waited for the lock: the peer is told that it has all the
-            // states, as the C tells it (row 768).
+            // there was no space in the previous packet for a BUS END
             if !snd.fits(sc, space, BUSLEN) {
                 return;
             }
@@ -4216,6 +4220,29 @@ pub(crate) mod tests {
         g.end();
     }
 
+    /// An update that is asked for while the last one has only its end to say, and that fits one
+    /// packet, is that end: the timeout of the last one finds nothing to say. The C says it
+    /// again.
+    #[test]
+    fn the_end_of_a_bulk_update_is_said_once() {
+        let g = states();
+        let v = g.inserted(9);
+        assert_eq!(mtu(g.sc, 1374), Ok(()));
+        assert_eq!((ask(&g), again(&g)), (1, 1));
+        assert_eq!(sending(g.sc), (None, Some(9), true));
+
+        assert_eq!(mtu(g.sc, 1500), Ok(()));
+        v[3..8].iter().for_each(|st| g.purge(st));
+        assert_eq!(ask(&g), 1);
+        assert_eq!(bulk_said(&g), "S 1 2 3 9 E");
+        assert_eq!(sending(g.sc), (None, None, true));
+        assert_eq!(again(&g), 0);
+        assert_eq!(sending(g.sc), IDLE);
+        g.settle();
+        drop(v);
+        g.end();
+    }
+
     #[test]
     fn down_ends_a_bulk_update() {
         let g = states();
@@ -4229,10 +4256,10 @@ pub(crate) mod tests {
         assert!(bulk_due(g.sc).is_none());
         assert_eq!(refs(), before);
 
-        // The handler had started, and waited for the lock while pfsync_down had it. Without
-        // an mbuf it does not come back; with one it says the end (row 768, the C's).
+        // The handler had started, and waited for the lock while pfsync_down had it: it says
+        // nothing, where the C says that the peer has all the states, and does not come back.
         assert_eq!(up(g.sc), Ok(()));
-        for (mbuf, packets) in [(false, 0), (true, 1)] {
+        for mbuf in [false, true] {
             assert_eq!(ask(&g), 1);
             let late = bulk_due(g.sc).expect("armed");
             g.sc.sc_bulk_snd.write().done();
@@ -4242,10 +4269,8 @@ pub(crate) mod tests {
             }
             late();
             fail_pool("", 0);
-            assert_eq!(sent(g.d), before + packets);
-            assert_eq!(sending(g.sc), IDLE);
+            assert_eq!((sent(g.d), sending(g.sc)), (before, IDLE));
         }
-        assert_eq!(bulk_said(&g), "E");
         drop(v);
         g.end();
     }
