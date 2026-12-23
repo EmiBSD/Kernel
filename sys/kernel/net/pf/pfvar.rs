@@ -89,8 +89,9 @@
 //!   part 1, so the rule walk (part 0) and `pf_calc_skip_steps` share one witness through
 //!   `split`, and a jump is one load with no count (the slot keeps the target); the pointers
 //!   `kif`, `rcv_kif`, `anchor`, `overload_tbl` and the operands' `p` (`PfAddrHandle`) are
-//!   typed handles `[I]`; `evaluations`, `states_tot`, `src_nodes` and `pktrate`'s count are
-//!   `run`, cells of `PF_LOCK`'s part 0; `states_cur` a private relaxed word written under PF
+//!   typed handles `[I]`; `evaluations`, `states_tot` and `src_nodes` are
+//!   `run`, cells of `PF_LOCK`'s part 0; `pktrate` a [`PfThresholdCell`] (the walk counts in
+//!   it under PF, `pf_find_state` under the state lock shared alone: `pf.c:4764, 1521`); `states_cur` a private relaxed word written under PF
 //!   ([`PfRule::states_inc`], [`PfRule::states_dec`]) and read by `pf_state_expires` with no
 //!   pf lock (`pf.c:2025`: the purge's scan holds `pfs_rwl` alone); `nr` (written under PF,
 //!   read by the state export without it), `packets[]`, `bytes[]` (none) and `exptime` relaxed
@@ -180,6 +181,7 @@ use crate::net::if_::unhandled_af;
 use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::pf_table::PfrRadix;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite};
+use crate::net::pf::src_node::pf_init_threshold;
 
 /// `M_PF`: the `malloc(9)` type of pf (`sys/malloc.h`; a copy).
 pub(super) const M_PF: i32 = 6;
@@ -286,10 +288,6 @@ pub struct PfRuleRun {
     pub states_tot: Cell<u32>,
     /// `src_nodes`.
     pub src_nodes: Cell<u32>,
-    /// `pktrate.count`.
-    pub pktrate_count: Cell<u32>,
-    /// `pktrate.last`.
-    pub pktrate_last: Cell<u32>,
 }
 
 /// `struct pf_rule` in the kernel (the legend: this module's `## Redesign`).
@@ -319,8 +317,11 @@ pub struct PfRule {
     pub anchor: Option<PfAnchorRef>,
     /// `overload_tbl`.
     pub overload_tbl: Option<PfrKtableRef>,
-    /// `evaluations`, `states_tot`, `src_nodes`, `pktrate`'s run (PF, part 0).
+    /// `evaluations`, `states_tot`, `src_nodes` (PF, part 0).
     pub run: ExclGuarded<PfRuleRun>,
+    /// `pktrate` (none: the rule walk counts under PF, `pf_find_state` without it), its
+    /// `limit` in the C's fixed point. `wire.pktrate` keeps the numbers the ioctl gave.
+    pub pktrate: PfThresholdCell,
     /// `states_cur`: written under PF, read with none ([`PfRule::states_cur`]).
     states_cur: AtomicCell<u32>,
     /// `nr`: written under PF, read by the state export without it.
@@ -380,6 +381,7 @@ impl PfRule {
             anchor: h.anchor,
             overload_tbl: h.overload_tbl,
             run: ExclGuarded::keyed(id, PF_PART_RUN, PfRuleRun::default()),
+            pktrate: PfThresholdCell::default(),
             states_cur: AtomicCell::new(),
             nr: AtomicCell::new(),
             packets: [AtomicCell::new(), AtomicCell::new()],
@@ -388,6 +390,9 @@ impl PfRule {
             exptime: AtomicCell::new(),
         };
         r.nr.set(r.wire.nr);
+        // `pf_rule_copyin`'s, `pf_ioctl.c:4170`.
+        let rate = &r.wire.pktrate;
+        pf_init_threshold(&r.pktrate, rate.limit, rate.seconds);
         r
     }
 
