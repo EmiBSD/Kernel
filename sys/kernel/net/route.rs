@@ -908,6 +908,12 @@ pub struct RttimerQueue {
 }
 
 impl RttimerQueue {
+    /// `rtq_timeout`.
+    #[cfg(test)]
+    pub(crate) fn timeout(&self) -> i32 {
+        self.rtq_timeout.load(Ordering::Relaxed)
+    }
+
     /// A queue before `rt_timer_queue_init`.
     pub const fn new() -> Self {
         Self {

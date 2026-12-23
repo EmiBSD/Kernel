@@ -227,8 +227,8 @@ use super::pfkeyv2_parsemessage::{
     Headers, SADB_EXTS_ALLOWED_OUT, SADB_EXTS_REQUIRED_OUT, pfkeyv2_parsemessage,
 };
 use super::pfkeyv2_sa::{
-    SysctlWalk, net_locked, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_flush,
-    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_sysctl_walker, pfkeyv2_update,
+    SysctlWalk, pfkeyv2_add, pfkeyv2_delete, pfkeyv2_dump, pfkeyv2_dump_sadb, pfkeyv2_flush,
+    pfkeyv2_get_sa, pfkeyv2_getspi, pfkeyv2_grpspis, pfkeyv2_update,
 };
 use super::pfkeyv2_spd::{PfkeyEvents, pfkeyv2_askpolicy, pfkeyv2_dump_policies, pfkeyv2_flow};
 use super::rtsock::{curpid, currtable};
@@ -245,7 +245,7 @@ use crate::net::socket::{
     SoLocked, Socket, SocketRef, socantsendmore, soisconnected, soisdisconnected, solock, soref,
     soreserve, sorwakeup,
 };
-use crate::netinet::ip_ipsp::{KEY_EVENTS, tdb_walk};
+use crate::netinet::ip_ipsp::KEY_EVENTS;
 use crate::netinet::ip_spd::spd_init;
 use crate::proc::{ProcGlue, suser};
 
@@ -999,11 +999,7 @@ pub(crate) fn pfkeyv2_sysctl<G: ProcGlue>(
     let dumped = match op {
         NET_KEY_SADB_DUMP => {
             G::with_curproc(|p| p.map_or(Err(Errno::EPERM), suser))?;
-            net_locked(|net| {
-                tdb_walk(net, rdomain, |net, tdb| {
-                    pfkeyv2_sysctl_walker(net, tdb, &mut w)
-                })
-            })
+            pfkeyv2_dump_sadb(rdomain, &mut w)
         }
         NET_KEY_SPD_DUMP => pfkeyv2_dump_policies::<G>(rdomain, &mut w),
         _ => return Err(Errno::EINVAL),

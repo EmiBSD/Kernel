@@ -205,7 +205,10 @@
 //!   one, so that the last is known when it is sent.
 //! - The walker of the `sysctl(2)` copies a message out in one `copyout(9)`, header and
 //!   extensions, where the C takes two: the process sees the same bytes, and after a fault
-//!   the same error.
+//!   the same error. It copies when the walk is done and the net lock free
+//!   ([`pfkeyv2_dump_sadb`]); the C copies each message as it comes to its SA, and the pager
+//!   lets the lock go when the copy faults on a page of a file, in the middle of the walk. It
+//!   is `ENOMEM`, with nothing copied, when there are no pages for the buffer.
 //! - `struct tdb *sa1`, an SA allocated to carry a `SADB_GETSPI`'s SPI into its answer, is the
 //!   extension itself, written by hand.
 //! - The bundle of `SADB_X_GRPSPIS` is `tdb_bundle` (`ip_ipsp.rs`), which gives back the
@@ -213,7 +216,10 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use hal::mem::explicit_bzero;
+use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::M_NOWAIT;
+use hal::mem::pod::view;
 use hal::mem::pool::PoolArc;
 use hal::sync::netlock::{NETLOCK, NetHeld, NetWriter};
 use hal::sync::rwlock::Witness;
@@ -257,6 +263,7 @@ use crate::netinet::ip_spd::spd_table_walk;
 use crate::netinet::ipsec_input::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE};
 use crate::netinet::ipsec_output::UDPENCAP_ENABLE;
 use crate::proc::ProcGlue;
+use crate::vm::km::request_pages;
 
 /// The lifetimes a request sets, in the C's order.
 const LIFETIMES: [LifetimeSlot; 3] = [
@@ -279,6 +286,9 @@ impl ExtSink for GetSizer {
     }
 }
 
+/// The buffer `net.key.sadb_dump` begins with: some two hundred SAs.
+const SADB_DUMP_ROOM: usize = 64 * 1024;
+
 /// `struct pfkeyv2_sysctl_walk`: how far the dump that a `sysctl(2)` asked for got.
 pub(crate) struct SysctlWalk {
     /// `w_where`: the user address that the next message goes to; 0 to count alone.
@@ -299,6 +309,71 @@ impl SysctlWalk {
         self.w_len = left;
         Ok(())
     }
+}
+
+/// The messages of `net.key.sadb_dump`, wiped when it goes.
+struct DumpBuf(KmBuf);
+
+impl Drop for DumpBuf {
+    fn drop(&mut self) {
+        explicit_bzero(&mut self.0);
+    }
+}
+
+/// `tdb_walk(rdomain, pfkeyv2_sysctl_walker, w)` with the net lock: `net.key.sadb_dump`'s
+/// messages at the process's address, or the room they need. They wait in a buffer of the
+/// kernel's, wiped when it goes, until the lock is free: a copy that faults on a page of a file
+/// may not hold it. The buffer is no longer than the process's room, and grows, with the walk
+/// done again, only when messages have filled it.
+pub(crate) fn pfkeyv2_dump_sadb(rdomain: u32, w: &mut SysctlWalk) -> Result<(), Errno> {
+    let satype = w.w_satype;
+    if w.w_where == 0 {
+        return net_locked(|net| {
+            tdb_walk(net, rdomain, |net, tdb| {
+                w.w_len += pfkeyv2_sysctl_size(net, tdb, satype)?;
+                Ok(())
+            })
+        });
+    }
+
+    let mut room = w.w_len.min(SADB_DUMP_ROOM);
+    let (buffer, used, walked) = loop {
+        let mut buffer = DumpBuf(request_pages(room)?);
+        let (mut used, mut full) = (0, 0);
+        let walked = net_locked(|net| {
+            tdb_walk(net, rdomain, |net, tdb| {
+                pfkeyv2_sysctl_walker(net, tdb, satype, |message| {
+                    let end = used + message.len();
+                    if end > w.w_len {
+                        return Err(Errno::ENOMEM);
+                    }
+                    let Some(to) = buffer.0.get_mut(used..end) else {
+                        full = end;
+                        return Err(Errno::ENOMEM);
+                    };
+                    to.copy_from_slice(message);
+                    used = end;
+                    Ok(())
+                })
+            })
+        });
+        if full == 0 {
+            break (buffer, used, walked);
+        }
+        room = room.saturating_mul(4).max(full).min(w.w_len);
+    };
+
+    // Each by itself, so that after a fault the process learns how many it has.
+    let mut left = &buffer.0[..used];
+    while let Some(msg) = view::<SadbMsg>(left, 0) {
+        let len = usize::from(msg.sadb_msg_len) * size_of::<u64>();
+        let Some((message, rest)) = left.split_at_checked(len.max(size_of::<SadbMsg>())) else {
+            break;
+        };
+        w.copyout(message)?;
+        left = rest;
+    }
+    walked
 }
 
 /// `f` with the net lock written (`NET_LOCK()` .. `NET_UNLOCK()`).
@@ -939,23 +1014,28 @@ pub(crate) fn pfkeyv2_expire<G: ProcGlue, W: Witness + ?Sized>(
     Ok(())
 }
 
-/// `pfkeyv2_sysctl_walker(tdb, w, last)`: one SA of `net.key.sadb_dump`, for [`tdb_walk`]: its
-/// message copied out, the extensions in the order [`pfkeyv2_get`] writes them, or its size
-/// added when the `sysctl(2)` only asks how much room it needs. `ENOMEM` when it does not fit.
-pub(crate) fn pfkeyv2_sysctl_walker(
+/// `pfkeyv2_sysctl_walker(tdb, w, last)` when the `sysctl(2)` only asks how much room it needs:
+/// the size of the message of one SA of the type `satype`, 0 for another.
+fn pfkeyv2_sysctl_size(net: &NetWriter<'_>, tdb: &Tdb, satype: u8) -> Result<usize, Errno> {
+    if satype != SADB_SATYPE_UNSPEC && satype != tdb.n.get(net).tdb_satype {
+        return Ok(0);
+    }
+    let mut size = GetSizer(ExtSizer::new());
+    export_tdb(&mut size, net, tdb, tdb_onext(tdb).as_deref())?;
+    Ok(size.0.total())
+}
+
+/// `pfkeyv2_sysctl_walker(tdb, w, last)`: one SA of `net.key.sadb_dump`, for [`tdb_walk`]: `f`
+/// with its message when it is of the type `wanted`, the extensions in the order
+/// [`pfkeyv2_get`] writes them.
+fn pfkeyv2_sysctl_walker(
     net: &NetWriter<'_>,
     tdb: &Tdb,
-    w: &mut SysctlWalk,
+    wanted: u8,
+    f: impl FnOnce(&[u8]) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let satype = tdb.n.get(net).tdb_satype;
-    if w.w_satype != SADB_SATYPE_UNSPEC && w.w_satype != satype {
-        return Ok(());
-    }
-
-    if w.w_where == 0 {
-        let mut size = GetSizer(ExtSizer::new());
-        export_tdb(&mut size, net, tdb, tdb_onext(tdb).as_deref())?;
-        w.w_len += size.0.total();
+    if wanted != SADB_SATYPE_UNSPEC && wanted != satype {
         return Ok(());
     }
 
@@ -967,7 +1047,7 @@ pub(crate) fn pfkeyv2_sysctl_walker(
     };
     let mut buffer = None;
     let out = pfkeyv2_get(net, tdb, &mut buffer)?;
-    w.copyout(out.finish(&msg).bytes())
+    f(out.finish(&msg).bytes())
 }
 /* </CODE> */
 
@@ -983,6 +1063,7 @@ pub(crate) mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
+    use hal::arch::host::copy::{USER_BASE, USER_LEN};
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use sysdefs::base::endian::htonl;
     use sysdefs::net::pfkeyv2::{
@@ -1018,6 +1099,7 @@ pub(crate) mod tests {
         tdb_test_reset, tdbstat_add,
     };
     use crate::netinet::ipsec_input::ipsec_common_input;
+    use crate::testutil::pages_out;
     use crate::testutil::{crypto_serial, fail_pages, user_bytes};
     use crate::time::clock::{TICKS, Timespec, ticks};
     use crate::time::tc;
@@ -2811,9 +2893,7 @@ pub(crate) mod tests {
                 w_len,
                 w_satype,
             };
-            let r = net_locked(|net| {
-                tdb_walk(net, 0, |net, tdb| pfkeyv2_sysctl_walker(net, tdb, &mut w))
-            });
+            let r = pfkeyv2_dump_sadb(0, &mut w);
             (r, w.w_where, w.w_len)
         };
         assert_eq!(walk(0, 0, 0), (Ok(()), 0, 0));
@@ -2855,7 +2935,58 @@ pub(crate) mod tests {
         assert_eq!(user_bytes(UDUMP, both), Some(want.concat()));
         // An address that is not the process's.
         assert_eq!(walk(8, both, 0), (Err(Errno::EFAULT), 8, both));
+        // The process's memory ends inside the second message: the first is there and counted.
+        let one = want[0].len();
+        let end = USER_BASE + USER_LEN - one - 8;
+        assert_eq!(
+            walk(end, both, 0),
+            (Err(Errno::EFAULT), end + one, both - one)
+        );
+        assert_eq!(user_bytes(end, one), Some(want[0].clone()));
+        // No memory for them.
+        fail_pages(0, 1);
+        assert_eq!(walk(UDUMP, both, 0), (Err(Errno::ENOMEM), UDUMP, both));
         p.f.no_buffers();
+        empty(0);
+        p.done();
+    }
+
+    /// More SAs than the first buffer holds: every one is there, once, and the buffers go.
+    #[test]
+    fn a_dump_grows_until_every_sa_fits() {
+        let p = Proc::tagged();
+        const SAS: u32 = 600;
+        for spi in 0..SAS {
+            drop(put_sa(0, TCP, 0x2000 + spi, B));
+        }
+        let size = |w_where, w_len| SysctlWalk {
+            w_where,
+            w_len,
+            w_satype: 0,
+        };
+        let mut w = size(0, 0);
+        pfkeyv2_dump_sadb(0, &mut w).unwrap();
+        let (all, one) = (w.w_len, w.w_len / SAS as usize);
+        assert!(all > SADB_DUMP_ROOM && UDUMP + all < USER_BASE + USER_LEN);
+        let (pages, spis) = (pages_out(), walked());
+        let spi_at = |i: usize| {
+            let b = user_bytes(UDUMP + i * one + 16 + 4, 4).unwrap();
+            u32::from_be_bytes(b.try_into().unwrap())
+        };
+        for (room, count) in [(all, 600), (all - 1, 599), (SADB_DUMP_ROOM + one, 0)] {
+            let mut w = size(UDUMP, room);
+            let r = pfkeyv2_dump_sadb(0, &mut w);
+            assert_eq!(r.is_ok(), room == all);
+            let got = (w.w_where - UDUMP) / one;
+            assert_eq!(got, if count == 0 { room / one } else { count });
+            assert!((0..got).map(spi_at).eq(spis[..got].iter().copied()));
+        }
+        // The second buffer cannot be had: nothing was given.
+        fail_pages(1, 1);
+        let mut w = size(UDUMP, all);
+        assert_eq!(pfkeyv2_dump_sadb(0, &mut w), Err(Errno::ENOMEM));
+        assert_eq!((w.w_where, w.w_len), (UDUMP, all));
+        assert_eq!(pages_out(), pages);
         empty(0);
         p.done();
     }
