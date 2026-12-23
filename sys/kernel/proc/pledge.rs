@@ -80,7 +80,9 @@
 //! - `sys_pledge` decides and stores under one hold of `ps_mtx` (`restrict`), and answers
 //!   there whether the unveils are to go.
 //! - A thread's copy of the promises is a [`PledgeWord`], none or some: the C's 0 is both the
-//!   thread that has none yet and the one that may do nothing (`pledge("")`).
+//!   thread that has none yet and the one that may do nothing (`pledge("")`). "None" is a
+//!   value of the same word that no promises have and that would promise nothing (`NO_COPY`),
+//!   so a thread's pool item, whose size `vmstat -m` shows, is no larger for it.
 //! - A violation needs the thread pinned, for the signal: [`pledge_fail`] pins through the
 //!   glue and [`pledge_fail_pinned`] is for a caller that holds the pin. A glue that cannot
 //!   pin its threads panics: the kill is never skipped.
@@ -158,8 +160,8 @@ use super::acct::APLEDGE;
 use super::cred::groupmember;
 use super::exec::M_TEMP;
 use super::{
-    BoolWord, PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND,
-    Thread, U64Word,
+    PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread,
+    U64Word,
 };
 use crate::assert::kpanic;
 use crate::base::prf::Str;
@@ -595,32 +597,66 @@ static PLEDGE_SYSCALLS: [u64; SYS_MAXSYSCALL] = {
 /// they cover. `None` until the first one since the process pledged, which a copy of no promise
 /// at all is not. Only the thread itself writes and reads it (\[o\]), and its parent before it
 /// runs.
-#[derive(Debug, Default)]
-pub struct PledgeWord {
-    promises: U64Word,
-    taken: BoolWord,
-}
+///
+/// One word, as the C's `p_pledge`. The value that says "no copy" never leaves it: [`Self::get`]
+/// is its only reader, and [`Self::set`] cannot store it as promises.
+pub struct PledgeWord(U64Word);
+
+/// The bits of every promise: those that `pledge(2)` names and `PLEDGE_CHOWN`, which it cannot.
+const PROMISES: u64 = {
+    let mut bits = PLEDGE_CHOWN;
+    let mut i = 0;
+    while i < PLEDGENAMES.len() {
+        bits |= PLEDGENAMES[i].0;
+        i += 1;
+    }
+    bits
+};
+
+/// No copy, in a [`PledgeWord`]: the bits outside `PLEDGE_USERSET`. No promise has one of them,
+/// so it is no set of promises, and whoever took it for one would find nothing promised, not
+/// even "error": a misread refuses.
+const NO_COPY: u64 = !PLEDGE_USERSET;
+
+const _: () = {
+    assert!(NO_COPY != 0, "pledge(\"\") is not \"no copy\"");
+    assert!(PROMISES & NO_COPY == 0, "a promise is in \"no copy\"");
+    let mut i = 0;
+    while i < PLEDGE_SYSCALLS.len() {
+        // A call that every pledged process may make asks for no promise.
+        let covers = PLEDGE_SYSCALLS[i];
+        assert!(covers == PLEDGE_ALWAYS || covers & !PROMISES == 0);
+        i += 1;
+    }
+};
 
 impl PledgeWord {
     /// No copy yet.
     pub const fn new() -> Self {
-        Self {
-            promises: U64Word::new(0),
-            taken: BoolWord::new(false),
-        }
+        Self(U64Word::new(NO_COPY))
     }
 
     /// The promises copied, if any were.
     #[inline]
     pub fn get(&self) -> Option<u64> {
-        self.taken.get().then(|| self.promises.get())
+        let word = self.0.get();
+        (word != NO_COPY).then_some(word)
     }
 
-    /// Copies `promises`, or forgets the copy.
+    /// Copies `promises`, or forgets the copy. A bit that is no user's promise is not copied,
+    /// so what is copied is never "no copy".
     #[inline]
     pub fn set(&self, promises: Option<u64>) {
-        self.promises.set(promises.unwrap_or(0));
-        self.taken.set(promises.is_some());
+        self.0.set(match promises {
+            Some(promises) => promises & PLEDGE_USERSET,
+            None => NO_COPY,
+        });
+    }
+}
+
+impl Default for PledgeWord {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -2327,6 +2363,50 @@ pub(crate) mod tests {
         assert_eq!(w.p.p_pledge.get(), Some(PLEDGE_STDIO | PLEDGE_RECVFD));
         first("error");
         assert_eq!(w.call(-1, |_| Ok(())), spared);
+    }
+
+    /// The thread's copy is one word, and "no copy" is no set of promises: not the empty one of
+    /// `pledge("")`, nor any that holds a promise. Its value covers nothing, and cannot be stored
+    /// as promises.
+    #[test]
+    fn no_copy_is_no_set_of_promises() {
+        assert_eq!(size_of::<PledgeWord>(), size_of::<u64>());
+        let word = PledgeWord::new();
+        assert_eq!(word.get(), None);
+        assert_eq!(PledgeWord::default().get(), None);
+
+        let bits = (0..u64::BITS).map(|i| 1 << i);
+        let promises: Vec<u64> = bits.filter(|bit| PROMISES & bit != 0).collect();
+        assert_eq!(promises.len(), PLEDGENAMES.len() + 1, "and PLEDGE_CHOWN");
+        for &set in promises.iter().chain(&[0, PROMISES, PLEDGE_USERSET]) {
+            word.set(Some(set));
+            assert_eq!(word.get(), Some(set), "{set:#x}");
+            word.set(None);
+            assert_eq!(word.get(), None, "{set:#x}");
+        }
+
+        // Taken for promises it has none, and stored as promises it is the empty set.
+        for set in [NO_COPY, NO_COPY | PLEDGE_STDIO, u64::MAX] {
+            word.set(Some(set));
+            assert_eq!(word.get(), Some(set & PLEDGE_USERSET), "{set:#x}");
+        }
+        assert_eq!(NO_COPY & PROMISES, 0);
+    }
+
+    /// A process that promised nothing at all is held to nothing, its thread's copy of it being
+    /// one: the next check does not look for the process's promises.
+    #[test]
+    fn a_copy_of_no_promise_is_a_copy() {
+        let w = World::new();
+        w.unpledged();
+        let (p, pr) = (w.p, w.process());
+        assert_eq!(p.p_pledge.get(), None);
+        w.pledged(0);
+        p.p_pledge.set(Some(0));
+        pr.ps_pledge.store(PLEDGE_STDIO, Ordering::Relaxed);
+        assert_eq!(pledged(p), Some(0));
+        p.p_pledge.set(None);
+        assert_eq!(pledged(p), Some(PLEDGE_STDIO));
     }
 
     /// A thread that has a copy keeps it until its next call, as in the C, whatever the process
