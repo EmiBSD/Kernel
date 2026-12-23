@@ -833,8 +833,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::dev::autoconf::tests::{add_row, row_loc};
-    use crate::dev::autoconf::{config_detach, config_found};
-    use crate::dev::device::{Aux, DETACH_FORCE, FSTATE_STAR};
+    use crate::dev::autoconf::{config_detach, config_found, config_suspend};
+    use crate::dev::device::{
+        Aux, DETACH_FORCE, DVACT_QUIESCE, DVACT_RESUME, DVACT_WAKEUP, FSTATE_STAR,
+    };
     use crate::dev::usb::usb::{USB, usb_test_taskq_reset, usb_test_wait_explore, usbctlprint};
     use crate::dev::usb::usb_subr::fake_dev::{self, WorldRef};
     use crate::dev::usb::usbdi::fake_hc::{Attached, FakeHc, attach, serialize};
@@ -1344,7 +1346,40 @@ pub(crate) mod tests {
         assert_eq!(printf_count(root), r0 + 1);
         assert!(b.root.is_none());
         assert_eq!(b.a.bus.dying.get(), 1);
+        // The refused device is still usb0's child, and goes with it (row 969).
+        let gone = "uhub0 detached\n";
+        let g0 = printf_count(gone);
         b.detach();
+        assert_eq!(printf_count(gone), g0 + 1);
+    }
+
+    /// The same bus quiesced and woken: the refused device goes at the quiesce, so the wakeup
+    /// attaches one new device to the port and leaves none behind (row 969).
+    #[test]
+    fn a_refused_root_hub_goes_at_the_quiesce() {
+        crate::testutil::install();
+        let s = serialize();
+        let w = fake_dev::World::make(vec![fake_dev::hub(0, 0x1111, 0x2222)], Some(0));
+        let gone = "uhub0 detached\n";
+        let msg = "uhub0: no ports, hub ignored\n";
+        let (g0, m0) = (printf_count(gone), printf_count(msg));
+        let b = HubBus::make(w, s);
+        hal::sync::klock::kernel_lock();
+        assert_eq!(config_suspend(&b.usb, DVACT_QUIESCE), Ok(()));
+        assert_eq!(printf_count(gone), g0 + 1);
+        // The controller, started again, has its root hub at address 0.
+        {
+            let mut world = fake_dev::lock(&b.w);
+            world.devs[0].addr = 0;
+            world.devs[0].config = 0;
+            world.default = Some(0);
+        }
+        assert_eq!(config_suspend(&b.usb, DVACT_RESUME), Ok(()));
+        assert_eq!(config_suspend(&b.usb, DVACT_WAKEUP), Ok(()));
+        hal::sync::klock::kernel_unlock();
+        assert_eq!(printf_count(msg), m0 + 2);
+        b.detach();
+        assert_eq!(printf_count(gone), g0 + 2);
     }
 }
 /* </TESTS> */

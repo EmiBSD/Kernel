@@ -118,6 +118,10 @@
 //!   `softintr_schedule`, so `usb_detach` cannot disestablish the handle between the read
 //!   and the schedule; the C reads `bus->soft` unlocked from an `MPSAFE` interrupt while
 //!   the detach frees it and only then clears it.
+//! - Row 969: a device that `usb_attach_roothub` refuses as a root hub ("root device is not
+//!   a hub") stays attached below usb(4) in the C, whose detach and quiesce look for a root
+//!   hub only; the detach then panics under `DIAGNOSTIC` ("has children"). Here both detach
+//!   that device too.
 //! - `usbioctl` on a unit with no usb(4) answers `ENXIO`, where the C would read a NULL
 //!   softc; LZ answers the same. `usbopen` refuses such a unit first.
 //!
@@ -639,6 +643,19 @@ fn usb_detach_roothub(sc: &UsbSoftc, bus: &UsbdBus) {
     drop(root);
 }
 
+/// The device on the dummy port detached, and everything below it, with the bus dying (no
+/// new explore can run): the root hub's, from its last explore, or that of a device
+/// `usb_attach_roothub` refused as one, from the thread that detaches or quiesces usb(4)
+/// (OPENBSD_BUGS row 969).
+fn usb_detach_port(sc: &UsbSoftc, bus: &UsbdBus) {
+    let rdev = sc.port.device.read().clone();
+    let me = bus.usbctl.read().clone();
+    if let (Some(d), Some(me)) = (rdev, me) {
+        let _ = usbd_detach(&d, &me);
+        drop(sc.port.device.replace(None));
+    }
+}
+
 /// `usb_create_task_threads` (deferred by the first `usb_attach`): `usbatsk` and `usbtask`.
 pub(crate) fn usb_create_task_threads() {
     if thread::create(b"usbatsk", Start::UsbAbortTask).is_err() {
@@ -1139,12 +1156,7 @@ fn usb_explore(arg: Option<&AnyArc>) {
         bus.dying.set(1);
 
         // Make all devices disconnect.
-        let rdev = sc.port.device.read().clone();
-        let me = bus.usbctl.read().clone();
-        if let (Some(d), Some(me)) = (rdev, me) {
-            let _ = usbd_detach(&d, &me);
-            drop(sc.port.device.replace(None));
-        }
+        usb_detach_port(&sc, bus);
 
         bus.st.lock().flags &= !USB_BUS_DISCONNECTING;
     } else if let Some(root) = &root {
@@ -1228,6 +1240,8 @@ fn usb_activate(dev: &DevRef, sc: &UsbSoftc, act: i32) -> Result<(), Errno> {
         DVACT_QUIESCE => {
             if bus.st.lock().root_hub.is_some() {
                 usb_detach_roothub(sc, bus);
+            } else {
+                usb_detach_port(sc, bus);
             }
         }
         DVACT_RESUME => bus.dying.set(0),
@@ -1256,6 +1270,8 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
 
     if bus.st.lock().root_hub.is_some() {
         usb_detach_roothub(sc, bus);
+    } else {
+        usb_detach_port(sc, bus);
     }
     // OPENBSD_BUGS row 140: the count every attach took, given back whether or not a root hub
     // was attached.
