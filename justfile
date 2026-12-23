@@ -1074,6 +1074,8 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # IPsec and the mbufs equal to what they were before the load, both read with the same
 # ruleset loaded after the same settle (no connection, state or SA left and the interfaces
 # down, which empties the receive rings), and no TCP connection counted half open at the end.
+# Both set keepidle and keepintvl to 2 s, so that a closed connection whose peer cannot reach
+# it any more leaves FIN_WAIT_2 during the settle.
 # A run still going 200 s after its churn began prints ps(1). `kernel=<ELF>` (or the path
 # alone) boots another kernel on today's userland: the "before", a bisect, a `diagnostic`
 # image.
@@ -1091,6 +1093,7 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.89.0.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig lo2 create; ifconfig lo2 inet 10.77.1.1/32\\n' " + \
     "--a-send-after '# ' --a-send 'sysctl net.inet.ip.forwarding=1\\n' " + \
+    "--a-send-after '# ' --a-send 'sysctl net.inet.tcp.keepidle=2 net.inet.tcp.keepintvl=2\\n' " + \
     "--a-send-after '# ' --a-send 'ifconfig pfsync0 create syncdev vio1 up\\n' " + \
     "--a-send-after '# ' --a-send 'cd /tmp; umask 077; k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek\\n' " + \
     "--a-send-after '# ' --a-send 'echo flow esp from 10.77.1.0/24 to 10.77.2.0/24 peer 192.168.77.2 >ipsec.conf\\n' " + \
@@ -1176,6 +1179,7 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'ifconfig lo1 create; ifconfig lo1 inet 10.90.0.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig lo2 create; ifconfig lo2 inet 10.77.2.1/32\\n' " + \
     "--b-send-after '# ' --b-send 'sysctl net.inet.ip.forwarding=1\\n' " + \
+    "--b-send-after '# ' --b-send 'sysctl net.inet.tcp.keepidle=2 net.inet.tcp.keepintvl=2\\n' " + \
     "--b-send-after '# ' --b-send 'ifconfig pfsync0 create syncdev vio1 up\\n' " + \
     "--b-send-after '# ' --b-send 'cd /tmp; umask 077; k=0123456789abcdef; echo $k$k$k$k >ak; e=fedcba9876543210; echo $e$e >ek\\n' " + \
     "--b-send-after '# ' --b-send 'echo flow esp from 10.77.2.0/24 to 10.77.1.0/24 peer 192.168.77.1 >ipsec.conf\\n' " + \
