@@ -824,3 +824,5 @@ metadata:
 - The pre-commit hook runs `lz check` on the worktree before the Bash command that commits starts: an edit in the same command is not seen by it, and a new file without its `lineage.toml` row blocks every commit, also one that does not add the file (N8.5g2).
 - The guard hook reads a whole Bash command: one that writes anywhere (heredoc, `>`) and also names a path under the C tree is refused; make the scratch script with Write, and run it alone (N8.5h).
 - When two runs of a slice each open a row for the same C bug in `docs/OPENBSD_BUGS.md`, the run that fixes it keeps its row; grep the tree and HANDOFF.md for the other number before deleting it (N8.5h, 893 was 905).
+- The guard hook's reading of the whole command also catches `> log` of a test loop beside a `sed -n` of the C: one Bash call reads the C, another runs and writes (N8.5h, three times).
+- Prefer `run_in_background` for a cargo run and `tail` its own log: a foreground call is cut at two minutes, and a wait loop over a log that an earlier run left reads the old result: remove the log first (N8.5h).
