@@ -4161,8 +4161,8 @@ mod tests {
     #[test]
     fn a_new_tag_gives_the_old_one_back() {
         use crate::net::pf::tag::{pf_tag_test_setup, pf_tag2tagname, pf_tagname2tag};
-        let _t = setup();
         let _tags = pf_tag_test_setup();
+        let _t = setup();
         let name = |s: &str| {
             let mut n = [0; sysdefs::net::pfvar::PF_TAG_NAME_SIZE];
             n[..s.len()].copy_from_slice(s.as_bytes());

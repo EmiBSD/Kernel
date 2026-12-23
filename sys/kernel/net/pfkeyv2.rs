@@ -1210,7 +1210,7 @@ pub(crate) mod tests {
     /// The fixture: root's thread, the routing tables 0, 1 and 3 (1 and 3 of domain 1; there
     /// is no table 2), no SA and no policy, and what was out at the start. Its locks are taken
     /// in every test's order: the timeouts', which an SA's lifetimes arm, the memory's, then
-    /// IPsec's (a test that names a pf tag takes that turn after it).
+    /// IPsec's (a test that names a pf tag takes that turn before them all).
     pub(crate) struct Fix {
         _locks: [MutexGuard<'static, ()>; 3],
         pub(crate) p: &'static Thread<G>,

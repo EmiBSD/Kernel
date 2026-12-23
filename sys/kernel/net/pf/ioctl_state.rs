@@ -931,6 +931,8 @@ mod tests {
 
     fn setup() -> Fix {
         crate::testutil::stoeplitz_key();
+        // The first of every test's turns (`pf_tag_test_setup`).
+        let tags = pf_tag_test_setup();
         // A machine that runs has an uptime: a node of `expire` 1 has expired.
         let clock = tc::tests::LOCK
             .lock()
@@ -940,7 +942,6 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         timeout::startup(100, 10_000, 10_000_000);
-        let tags = pf_tag_test_setup();
         let turn = testtable::setup();
         pf_test_reset();
         teststate::none();
