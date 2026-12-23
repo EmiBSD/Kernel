@@ -716,3 +716,4 @@ metadata:
 - (N8.7 P) Taking away a `#[cfg(feature)] { .. }` block takes away a scope too: a handle it dropped now lives to the end of the test, and the count at the end is one too high.
 - A test that a thread waits for a lock sends on a channel when the thread starts, sleeps, and asserts `!thread.is_finished()` before the stores: without both, a thread that starts late passes with the lock removed. (N8.9c)
 - A function whose sleeps hide a race is easier to test split where the race lands (`process_copy`, `process_show`): the test does the sibling's call between the halves, with no second thread. (N8.9c)
+- When a double that always answered yes gives way to the real check, a test's set-up can break the rule itself (exec's test unveiled a path after pledging to "exec"), and a state that the double did not set shows (UF_PLEDGED on a descriptor made under `with_pledge`): look at each test's set-up, not only at its assertions. (N8.9c)
