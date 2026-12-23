@@ -65,22 +65,20 @@
 //!   cluster, under the other holder.
 //! - Kept as the C, each marked at its site, since the fix changes bytes on the wire, a
 //!   verdict or a counter (docs/OPENBSD_BUGS.md):
-//!   - the id of a quoted ICMPv6 echo is compared with the port of the wrong side (853);
 //!   - a neighbor advertisement is read as an error: what follows its first eight bytes is
 //!     taken for a quoted packet (882);
-//!   - the second word of a translated message takes the state's id in every type, not only
-//!     in those that have one there (883);
 //!   - an error that quotes a packet of an `af-to` state of another protocol than TCP, UDP or
 //!     ICMP is not translated to the other family, but given its addresses (884);
-//!   - the checksum of a quoted UDP header stays as it was when the error goes on in the other
-//!     family, though its addresses and ports have changed (885);
 //!   - a translated message whose state's key holds another address than the message's own is
 //!     given the key's: the answer to a query to all the nodes' address, and a solicitation
 //!     (886).
 //! - Fixed, though seen from outside (decision 68; docs/OPENBSD_BUGS.md): a query, an answer
 //!   or an error is routed again when the address it goes to changes. The C compares the first
 //!   two's with itself, once it is rewritten (880), and of an error the address it comes from
-//!   (881).
+//!   (881). The id of a quoted ICMPv6 reply is compared with its own side's port, where the C
+//!   takes the echo's type (853). The id of an echo or its reply is translated, and no other
+//!   type's second word, which loses its first half in the C (883). A quoted UDP checksum is
+//!   taken away in an error that changes family too (885).
 //!
 //! ## Redesign
 //! - `pf_test_state_icmp` gives back its verdict and the state, a counted handle
@@ -190,6 +188,17 @@ fn id_side(pd: &PfPdesc<'_>, of: &PfIcmpMapping) -> usize {
     } else {
         pd.didx
     })
+}
+
+/// Whether `of` is an echo's or its reply's in the family `af`: the messages whose id pf
+/// translates.
+fn is_echo(af: SaFamily, of: &PfIcmpMapping) -> bool {
+    let echo = if af == AF_INET {
+        ICMP_ECHO
+    } else {
+        ICMP6_ECHO_REQUEST
+    };
+    of.virtual_type == htons(u16::from(echo))
 }
 
 /// `pf_icmp_state_lookup`: the state that the ICMP message `pd`, of the type, id and way `of`,
@@ -302,7 +311,7 @@ fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
     let (Some(keys), Some((nk, sidx, didx))) = (two_keys(st), far_key(pd, st)) else {
         return Some(PF_PASS);
     };
-    let mut iidx = id_side(pd, of);
+    let (mut iidx, echo) = (id_side(pd, of), is_echo(pd.af, of));
     let afto = pd.af != nk.af;
     let mut destchg = pd.rdomain != nk.rdomain;
     if afto {
@@ -335,9 +344,11 @@ fn query(pd: &mut PfPdesc<'_>, st: &PfState, of: &PfIcmpMapping) -> Option<u8> {
         }
         pd.proto = icmp_of(nk.af);
     }
-    // In every type, as the C, though only some have their id there: the others' second word
-    // changes from their state's second packet on (docs/OPENBSD_BUGS.md, 883).
-    pf_patch_16(pd, ID, nk.port[iidx]);
+    // As `pf_translate` does for the state's first packet: the other types keep their second
+    // word, which holds something else in most.
+    if echo {
+        pf_patch_16(pd, ID, nk.port[iidx]);
+    }
     write_back(pd)?;
     Some(if afto { PF_AFRT } else { PF_PASS })
 }
@@ -454,12 +465,7 @@ fn find_quoted(
 
     if icmp {
         let of = pf_icmp_mapping(pd2, pd2.ld8(TYPE));
-        let echo = if pd2.af == AF_INET {
-            ICMP_ECHO
-        } else {
-            ICMP6_ECHO_REQUEST
-        };
-        if of.virtual_type == htons(u16::from(echo)) {
+        if is_echo(pd2.af, &of) {
             pd2.sport = ID;
         }
         let st = find_icmp(rd, m, pd2, &of, true)?;
@@ -539,6 +545,15 @@ fn patch_quoted(pd: &mut PfPdesc<'_>, pd2: &mut PfPdesc<'_>, l: PfLoc, v: u16) {
     }
 }
 
+/// The checksum of a quoted UDP header taken away: none instead of a wrong one, since a quoted
+/// checksum is not computed again. UDP over IPv6 must have one (RFC 2460, page 27), but nobody
+/// is expected to look at it here.
+fn clear_quoted_sum(pd: &mut PfPdesc<'_>, pd2: &mut PfPdesc<'_>) {
+    if i32::from(pd2.proto) == IPPROTO_UDP {
+        patch_quoted(pd, pd2, UH_SUM, 0);
+    }
+}
+
 /// The quoted protocol header written back into the packet; none without an mbuf for it.
 fn write_quoted_hdr(pd: &mut PfPdesc<'_>, pd2: &PfPdesc<'_>) -> Option<()> {
     let hdr = pd2.hdr.bytes().get(..pd2.hdrlen as usize)?;
@@ -592,13 +607,6 @@ fn translate_quoted(
     let differs =
         |pd2: &PfPdesc<'_>, l: PfLoc, side: usize| l != PfLoc::None && pd2.ld16(l) != nk.port[side];
 
-    // The C compares a quoted ICMPv6 echo's id with the port of its source's side, which is the
-    // echo's type when an answer is quoted: kept (docs/OPENBSD_BUGS.md, 853).
-    let seen = if i32::from(pd2.proto) == IPPROTO_ICMPV6 {
-        sidx
-    } else {
-        port
-    };
     let (src, sport) = (pd2.src, pd2.sport);
     // The error goes to the host that sent the quoted packet, and so where that one's address
     // goes.
@@ -607,7 +615,7 @@ fn translate_quoted(
         pd.destchg = 1;
     }
     set_rtable(pd, nk);
-    if changed || differs(pd2, sport, seen) {
+    if changed || differs(pd2, sport, port) {
         let dst = pd.dst;
         pf_translate_icmp(pd, pd2, src, sport, dst, &nk.addr[sidx], nk.port[port]);
     }
@@ -618,11 +626,7 @@ fn translate_quoted(
         pf_translate_icmp(pd, pd2, dst, dport, src, &nk.addr[didx], nk.port[didx]);
     }
 
-    if i32::from(pd2.proto) == IPPROTO_UDP {
-        // None instead of a wrong one: a quoted checksum is not computed again. UDP over IPv6
-        // must have one (RFC 2460, page 27), but nobody is expected to look at it here.
-        patch_quoted(pd, pd2, UH_SUM, 0);
-    }
+    clear_quoted_sum(pd, pd2);
     write_error(pd, pd2, ipoff2)?;
     Some(PF_PASS)
 }
@@ -666,10 +670,9 @@ fn quoted_to_other_family(
         return Some(PF_DROP);
     }
     let (sport, dport) = (pd2.sport, pd2.dport);
-    // A quoted UDP checksum is left as it was, where the C clears it in the same family: kept
-    // (docs/OPENBSD_BUGS.md, 885).
     patch_quoted(pd, pd2, sport, nk.port[1 - port]);
     patch_quoted(pd, pd2, dport, nk.port[sidx]);
+    clear_quoted_sum(pd, pd2);
     write_quoted_hdr(pd, pd2)?;
     Some(PF_AFRT)
 }
@@ -1385,8 +1388,8 @@ mod tests {
 
     /// An error about a connection of two families, from either side: a whole packet of the
     /// other family that quotes one of the other family, without the options and the headers
-    /// that the quoted one had before its protocol's. OPENBSD_BUGS 885: a quoted UDP checksum
-    /// stays, though all that it covers has changed.
+    /// that the quoted one had before its protocol's. OPENBSD_BUGS 885: a quoted UDP checksum is
+    /// taken away.
     #[test]
     fn an_error_goes_on_in_the_other_family() {
         let _s = setup();
@@ -1408,9 +1411,7 @@ mod tests {
                     b
                 };
                 // What A sent and what B sent, as each side knows them.
-                let q = |af, p, x, y, (sp, dp, seq)| {
-                    summed(p, quote(af, p, x, y, &head(af, p, sp, dp, seq)))
-                };
+                let q = |af, p, x, y, (sp, dp, seq)| quote(af, p, x, y, &head(af, p, sp, dp, seq));
                 let sent = [
                     q(af, p, &h.a, &h.b, (PA, PB, 1500)),
                     q(naf, np, &o.n, &o.b, (PN, PB, 1500)),
@@ -1419,7 +1420,7 @@ mod tests {
                     q(af, p, &h.b, &h.a, (PB, PA, 5500)),
                     q(naf, np, &o.b, &o.n, (PB, PN, 5500)),
                 ];
-                let long = |q: &Vec<u8>| longer(ext, q.clone());
+                let long = |q: &Vec<u8>| longer(ext, summed(p, q.clone()));
                 for (b, want) in [
                     // From the far side.
                     (
@@ -1534,9 +1535,10 @@ mod tests {
         }
     }
 
-    /// OPENBSD_BUGS 853: the id of a quoted ICMPv6 reply whose number is the echo's type.
+    /// OPENBSD_BUGS 853: the id of a quoted ICMPv6 reply is translated, and also when its number
+    /// is the echo's type.
     #[test]
-    fn a_quoted_icmp6_id_equal_to_the_type_stays() {
+    fn a_quoted_icmp6_id_equal_to_the_type_is_translated() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
         let t = u16::from(ICMP6_ECHO_REQUEST);
@@ -1551,11 +1553,11 @@ mod tests {
                 &quote(AF_INET6, ICMP6, &h.b, &h.a, &q),
             )
         };
-        for (id, now) in [(t, t), (PA, PN)] {
+        for id in [t, PA] {
             let st = state(&em0, PF_OUT, 0, &k(PN), Some(&k(id)));
             let (got, pd) = test(&em0, PF_OUT, &quoted(id));
             judged(&got, PF_PASS, 0, Some(&st));
-            assert_eq!(bytes(&pd), quoted(now));
+            assert_eq!(bytes(&pd), quoted(PN));
             end_all();
         }
     }
@@ -1589,9 +1591,9 @@ mod tests {
         end_all();
     }
 
-    /// OPENBSD_BUGS 883: a message without an id loses the first half of its second word.
+    /// OPENBSD_BUGS 883: a message without an id keeps its second word.
     #[test]
-    fn a_translated_message_without_an_id_is_given_its_state_s() {
+    fn a_translated_message_without_an_id_keeps_its_bytes() {
         let _s = setup();
         let em0 = testpf::TreeKif::new("em0");
         // Photuris: a type of its own.
@@ -1605,7 +1607,7 @@ mod tests {
         };
         let (got, pd) = test(&em0, PF_OUT, &msg(&h.a, [1, 2]));
         judged(&got, PF_PASS, 0, Some(&st));
-        assert_eq!(bytes(&pd), msg(&h.n, [0, 0]));
+        assert_eq!(bytes(&pd), msg(&h.n, [1, 2]));
         end_all();
     }
 
