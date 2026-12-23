@@ -1803,6 +1803,13 @@ mod tests {
             .collect()
     }
 
+    /// Writes `bytes` to the resident page `pg`, as its owner would: busy meanwhile.
+    fn write_page(pg: &VmPage, bytes: &[u8]) {
+        pg.set_bits(PG_BUSY);
+        write_bytes(pg, bytes);
+        pg.clear_bits(PG_BUSY);
+    }
+
     /// The offsets (in pages) of the pages `obj` has.
     fn offsets(obj: &ObjRef) -> Vec<usize> {
         let ps = PAGE_SIZE as Voff;
@@ -1843,8 +1850,8 @@ mod tests {
         assert_eq!(offsets(&uobj), [2, 7, 39]);
 
         // Two of them written: a cluster's neighbours are looked up around each.
-        write_bytes(pages[0], b"two");
-        write_bytes(pages[2], b"last");
+        write_page(pages[0], b"two");
+        write_page(pages[2], b"last");
         pages[0].clear_bits(PG_CLEAN);
         pages[2].clear_bits(PG_CLEAN);
         let (r, steps) = flush(&uobj, 0, 0, clean | PGO_ALLPAGES);
@@ -1870,7 +1877,7 @@ mod tests {
         let pages = resident(&uobj, &[0, 1, 2, 3, 4, 6, 7]);
         let was = vp.contents();
         for (i, pg) in pages.iter().enumerate() {
-            write_bytes(pg, &[b'A' + i as u8; 4]);
+            write_page(pg, &[b'A' + i as u8; 4]);
         }
         // Dirty: all but 3, whose change the pager is not told of.
         for i in [0, 1, 2, 4, 5, 6] {
