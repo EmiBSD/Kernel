@@ -98,6 +98,11 @@
 //!   sibling's `chroot(2)` meanwhile leaves a child outside the new root with what was written
 //!   inside it (1023), and a `mount(2)`, which moves every process of that list off a directory
 //!   it covers, leaves one below the mount (1026).
+//! - A new process gets the limits, the routing table, the nice value and `kbind(2)`'s address
+//!   and cookie that its parent has once the memory is made: the limits and `kbind(2)`'s two
+//!   words in the hold of `ps_mtx` that reads the promises. The C copies them first, and the
+//!   two words without that lock (1024). The timer of a CPU limit follows the limits the
+//!   process ends with.
 //!
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
@@ -163,7 +168,7 @@ use crate::file::descrip::fdcopy_dirs;
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::pledge_fork;
-use crate::proc::resource::RLIMIT_NPROC;
+use crate::proc::resource::{PlimitRef, RLIMIT_NPROC, lim_fork};
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
     FORK_SYSTEM, FORK_VFORK, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PID_MAX,
@@ -541,6 +546,10 @@ struct Kept {
     pledge: u64,
     /// The promises of the next `execve(2)`.
     execpledge: u64,
+    /// The resource limits.
+    limit: PlimitRef,
+    /// Where `kbind(2)` may be called from, and with what cookie.
+    kbind: (usize, i64),
 }
 
 impl Kept {
@@ -560,6 +569,8 @@ impl Kept {
             cred,
             pledge,
             execpledge,
+            limit: g.limits().clone(),
+            kbind: (parent.ps_kbind_addr.get(), parent.ps_kbind_cookie.get()),
         }
     }
 }
@@ -581,9 +592,7 @@ fn process_new<G: ProcGlue>(
 /// `process_new`'s copy of `parent` into `pr`, the memory last: a sibling of the forking thread
 /// may restrict the process at any time before that and write its memory after. So what
 /// restricts it is not read here but in [`process_show`]: the credentials the child has
-/// meanwhile are the forking thread's, and its table has no directories. The limits, the
-/// routing table and `kbind(2)`'s address are read here, as in the C (docs/OPENBSD_BUGS.md
-/// 1024, open).
+/// meanwhile are the forking thread's, its table has no directories, and it has no limits.
 fn process_copy<G: ProcGlue>(
     p: Pin<&Thread<G>>,
     pr: &ProcessRef<G>,
@@ -598,18 +607,10 @@ fn process_copy<G: ProcGlue>(
     pr.ps_sigcode.set(parent.ps_sigcode.get());
     pr.ps_sigcoderet.set(parent.ps_sigcoderet.get());
     pr.ps_sigcookie.set(parent.ps_sigcookie.get());
-    pr.ps_rtableid.store(
-        parent.ps_rtableid.load(Ordering::Relaxed),
-        Ordering::Relaxed,
-    );
     pr.ps_iflags.set(parent.ps_iflags.get());
-    pr.ps_nice.set(parent.ps_nice.get());
     pr.ps_acflag.set(parent.ps_acflag.get());
-    pr.ps_kbind_cookie.set(parent.ps_kbind_cookie.get());
-    pr.ps_kbind_addr.set(parent.ps_kbind_addr.get());
 
     process_initialize(pr, p);
-    crate::proc::resource::lim_fork(parent, pr);
 
     // post-copy fixups
     {
@@ -688,6 +689,14 @@ fn process_show<G: ProcGlue>(
     pr.ps_flags.fetch_or(kept.flags, Ordering::Relaxed);
     pr.ps_pledge.store(kept.pledge, Ordering::Relaxed);
     pr.ps_execpledge.set(kept.execpledge);
+    pr.ps_kbind_addr.set(kept.kbind.0);
+    pr.ps_kbind_cookie.set(kept.kbind.1);
+    pr.ps_rtableid.store(
+        parent.ps_rtableid.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    pr.ps_nice.set(parent.ps_nice.get());
+    lim_fork(kept.limit, pr);
     if let Some(cred) = kept.cred {
         let ruid = cred.cr_ruid.get();
         drop(pr.set_ucred(cred.clone()));
@@ -1185,6 +1194,7 @@ mod tests {
     use crate::proc::cred::Ucred;
     use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
     use crate::proc::prot::sys_setresuid;
+    use crate::proc::resource::{RLIM_INFINITY, RLIMIT_CORE, RLIMIT_CPU, Rlimit, dosetrlimit};
     use crate::sched::tests::{SchedGlue, VCPUS, run_as, setup, thread};
     use hal::syscall::Gpr;
     use sysdefs::proc::pledge::{
@@ -1477,29 +1487,129 @@ mod tests {
         }
     }
 
+    /// The child of a `fork(2)` of `p` that meets a sibling's call half done: `half` has run
+    /// and `rest` has not, both in one hold of `ps_mtx`.
+    fn meets(p: T, pid: Pid, half: fn(&Process<Kg>), rest: fn(&Process<Kg>)) -> T {
+        let pr = p.process();
+        let (halfway, reached) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            forked(p, pid, FORK_FORK, |_| {
+                s.spawn(move || {
+                    let g = pr.ps_mtx.lock();
+                    half(pr);
+                    halfway.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    rest(pr);
+                    drop(g);
+                });
+                reached.recv().unwrap();
+            })
+        })
+    }
+
     /// A fork that meets a `pledge(2)` half stored waits for the rest.
     #[test]
     fn a_fork_waits_for_the_promises() {
+        const NOW: u64 = PLEDGE_STDIO | PLEDGE_RPATH;
         let (_g, p) = forking(703);
+        let child = meets(
+            p,
+            750,
+            |pr| {
+                pr.ps_flags
+                    .fetch_or(PS_PLEDGE | PS_EXECPLEDGE, Ordering::Relaxed);
+            },
+            |pr| {
+                pr.ps_pledge.store(NOW, Ordering::Relaxed);
+                pr.ps_execpledge.set(PLEDGE_STDIO);
+            },
+        );
+        let both = PS_PLEDGE | PS_EXECPLEDGE;
+        assert_eq!(promises(child), (both, NOW, PLEDGE_STDIO));
+    }
+
+    /// `kbind(2)`'s address and cookie, as `p`'s process has them.
+    fn kbind(p: T) -> (usize, i64) {
         let pr = p.process();
-        let (now, exec) = (PLEDGE_STDIO | PLEDGE_RPATH, PLEDGE_STDIO);
-        let (halfway, half) = std::sync::mpsc::channel();
-        let child = std::thread::scope(|s| {
-            forked(p, 750, FORK_FORK, |_| {
-                s.spawn(move || {
-                    let g = pr.ps_mtx.lock();
-                    pr.ps_flags
-                        .fetch_or(PS_PLEDGE | PS_EXECPLEDGE, Ordering::Relaxed);
-                    halfway.send(()).unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    pr.ps_pledge.store(now, Ordering::Relaxed);
-                    pr.ps_execpledge.set(exec);
-                    drop(g);
-                });
-                half.recv().unwrap();
-            })
-        });
-        assert_eq!(promises(child), (PS_PLEDGE | PS_EXECPLEDGE, now, exec));
+        (pr.ps_kbind_addr.get(), pr.ps_kbind_cookie.get())
+    }
+
+    /// A fork that meets the first `kbind(2)` half stored waits for the rest: a child with the
+    /// new address and the old cookie would die at its next binding, as the C's can.
+    #[test]
+    fn a_fork_waits_for_kbind_s_two_words() {
+        let (_g, p) = forking(707);
+        let child = meets(
+            p,
+            751,
+            |pr| pr.ps_kbind_addr.set(0x1000),
+            |pr| pr.ps_kbind_cookie.set(77),
+        );
+        assert_eq!(kbind(child), (0x1000, 77));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1024, fixed: the limits, the routing table, the nice value and
+    /// `kbind(2)`'s pair that a sibling changes before the memory is made are the child's, and
+    /// the timer of a CPU limit runs for a child that has one. The C's child has the old ones.
+    #[test]
+    fn a_child_has_the_limits_table_and_kbind_its_memory_was_copied_under() {
+        let _w = crate::time::timeout::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_g, first) = forking(708);
+        let second = furnished(crate::file::event::tests::thread_of(709));
+        let limit = first.process().limit().unwrap();
+        drop(second.process().set_limit(limit));
+        let one = |cur, max| Rlimit {
+            rlim_cur: cur,
+            rlim_max: max,
+        };
+        for (i, (flags, p)) in FORKS.into_iter().zip([first, second]).enumerate() {
+            let (pid, pr) = (800 + 10 * i as Pid, p.process());
+            let other = sibling(p);
+            let limits = |which: usize, lim: Rlimit| {
+                move |pr: &Process<Kg>| {
+                    let old = pr.limit_word();
+                    assert_eq!(dosetrlimit(other, which as u32, lim), Ok(()));
+                    assert_ne!(pr.limit_word(), old);
+                }
+            };
+            let timed = |t: T| t.process().ps_rucheck_to.pending();
+
+            let child = forked(p, pid, flags, |_| ());
+            assert_eq!(child.process().limit_word(), pr.limit_word());
+            assert_eq!(kbind(child), (0, 0));
+            assert!(!timed(child));
+
+            let child = forked(p, pid + 1, flags, limits(RLIMIT_CORE, one(0, 0)));
+            assert_eq!(
+                child.process().limit_word(),
+                pr.limit_word(),
+                "the old limits"
+            );
+            assert_eq!(child.lim_cur(RLIMIT_CORE), 0);
+
+            // A CPU limit that comes, then one that goes.
+            let none = one(RLIM_INFINITY, RLIM_INFINITY);
+            let cpu = one(3600, RLIM_INFINITY);
+            let child = forked(p, pid + 2, flags, limits(RLIMIT_CPU, cpu));
+            assert!(timed(child));
+            child.process().ps_rucheck_to.del();
+            let child = forked(p, pid + 3, flags, limits(RLIMIT_CPU, none));
+            assert!(!timed(child));
+            pr.ps_rucheck_to.del();
+
+            let child = forked(p, pid + 4, flags, |pr| {
+                pr.ps_rtableid.store(3, Ordering::Relaxed);
+                pr.ps_nice.set(30);
+                pr.ps_kbind_addr.set(0x2000);
+                pr.ps_kbind_cookie.set(5);
+            });
+            let has = child.process();
+            assert_eq!(has.ps_rtableid.load(Ordering::Relaxed), 3);
+            assert_eq!(has.ps_nice.get(), 30);
+            assert_eq!(kbind(child), (0x2000, 5));
+        }
     }
 
     /// Another thread of the process of `p`, with the credentials `p` has.
