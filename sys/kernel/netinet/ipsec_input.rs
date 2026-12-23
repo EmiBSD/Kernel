@@ -76,7 +76,8 @@
 //!   the 16 bits is counted in `*_toobig`.
 //! - Fixed, row 712: a transport checksum that cannot be written drops the packet
 //!   (`*_hdrops`); the C goes on with the stale one, which the protocol's input refuses unless
-//!   the network card's mark for the outer UDP header is still on the packet (row 572).
+//!   the network card's mark for the outer UDP header is still on the packet, as it is in
+//!   transport mode, where no outer IP header goes (row 572).
 //! - Fixed, row 715: a checksum of UDP over IPv6 that comes out as 0 is written as 0xffff (RFC
 //!   8200, 8.1); the C writes the 0, which `udp_input` takes for none and refuses.
 //! - Fixed, row 711: an ICMP message about an AH packet names the SA by AH's SPI, its second

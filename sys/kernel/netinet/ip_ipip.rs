@@ -105,11 +105,14 @@
 //!   counted in `ipips_hdrops` when the inner header's type of service must change: the C
 //!   writes into the shared data. No input path hands such a packet over (`ipv4_check` and
 //!   `ip6_input_if` give the packet a cluster of its own; IPsec decrypts into one).
-//! - Kept as the C, docs/OPENBSD_BUGS.md row 572: the mark of a verified outer IPv4 header
-//!   (`M_IPV4_CSUM_IN_OK`) stays on the packet, so the inner IPv4 header's checksum is not
-//!   verified. Row 573: the inner IPv6 header takes the outer's ECN field by the rule of a
-//!   plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701: the embedded scope of an inner
-//!   IPv6 header's addresses is cleared under an outer IPv6 header, not under an IPv4 one.
+//! - Fixed, docs/OPENBSD_BUGS.md row 572 (decision 71): what the interface or `ipv4_check` found
+//!   of the outer headers' checksums ([`CSUM_IN`]) goes with them, as in wg(4). In the C the mark
+//!   of a verified outer IPv4 header stays on the packet and the inner header is never summed,
+//!   nor, with a network card that verifies UDP, a datagram that came by ESP in UDP.
+//! - Kept as the C, docs/OPENBSD_BUGS.md row 573 (decision 71): the inner IPv6 header takes the
+//!   outer's ECN field by the rule of a plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701:
+//!   the embedded scope of an inner IPv6 header's addresses is cleared under an outer IPv6
+//!   header, not under an IPv4 one.
 //! - Fixed, docs/OPENBSD_BUGS.md row 700: the inner IPv6 header's scopes are cleared through
 //!   the mbuf chain (`m_copydata`, `m_copyback`), not through `mtod`, whatever the first mbuf
 //!   holds and whoever shares its cluster. So two refusals the C does not have, both counted
@@ -165,7 +168,9 @@ use crate::base::sysctl::{SysctlReq, int_bounded, rdstruct};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::{Ifnet, Netstack};
 use crate::net::mbuf::{
-    M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
+    M_AUTH, M_CONF, M_DONTWAIT, M_ICMP_CSUM_IN_BAD, M_ICMP_CSUM_IN_OK, M_IPV4_CSUM_IN_BAD,
+    M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
+    Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
 };
 use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::route::rtalloc;
@@ -297,6 +302,17 @@ pub fn ipip_input_if<G: ProcGlue>(
     }
 }
 
+/// The marks of a packet's received checksums, verified or bad: they speak of its outermost
+/// headers.
+const CSUM_IN: u16 = M_IPV4_CSUM_IN_OK
+    | M_IPV4_CSUM_IN_BAD
+    | M_TCP_CSUM_IN_OK
+    | M_TCP_CSUM_IN_BAD
+    | M_UDP_CSUM_IN_OK
+    | M_UDP_CSUM_IN_BAD
+    | M_ICMP_CSUM_IN_OK
+    | M_ICMP_CSUM_IN_BAD;
+
 /// The body of [`ipip_input_if`] up to the inner packet: the first `off` bytes of `m` (its
 /// outer header of family `oaf` first) stripped and the inner header checked, or the packet
 /// dropped, the reason counted. `check_src` asks for the local address spoofing check.
@@ -329,6 +345,8 @@ fn decapsulate(
     // Remove outer IP header
     kassert!(off > 0);
     m_adj(&m, off);
+    let csum = &m.m_pkthdr().csum_flags;
+    csum.set(csum.get() & !CSUM_IN);
 
     let hlen = match proto {
         IPPROTO_IPV4 => IP_HDR_LEN,
@@ -879,6 +897,50 @@ mod tests {
                 total + 1,
                 "the inner packet is an input of its own"
             );
+        }
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 572: what was found of the outer headers' checksums says nothing of
+    /// the inner ones, which are summed.
+    #[test]
+    fn the_marks_of_the_outer_checksums_go_with_its_header() {
+        use crate::netinet::ip_var::IpstatCounters::{IpsBadsum, IpsInswcsum};
+
+        let _g = setup();
+        let (ifp, _) = crate::netinet::ip_output::tests::iface();
+        let good = v4(0, [192, 168, 9, 9], IPPROTO_UDP, &[0; 8]);
+        let mut bad = good.clone();
+        // The time to live, changed on the way to the tunnel.
+        bad[8] ^= 1;
+        for oaf in [V4, V6] {
+            for (inner, taken) in [(&good, true), (&bad, false)] {
+                let (p, mut off) = tunnel(oaf, 0, IPPROTO_IPV4, inner);
+                let m = chain(&p, &[]);
+                m.m_pkthdr()
+                    .csum_flags
+                    .set(M_IPV4_CSUM_IN_OK | M_UDP_CSUM_IN_OK);
+                let mut mp = Some(m);
+                let (summed, wrong) = (ips(IpsInswcsum), ips(IpsBadsum));
+                let nxt = locked(|net| {
+                    ipip_input_if::<G>(&mut mp, &mut off, IPPROTO_IPV4, oaf, 0, ifp, None, net)
+                });
+                assert_eq!(nxt, if taken { IPPROTO_UDP } else { IPPROTO_DONE });
+                assert_eq!(ips(IpsInswcsum), summed + 1, "{oaf} {taken}");
+                assert_eq!(ips(IpsBadsum), wrong + u64::from(!taken), "{oaf} {taken}");
+                // The header's mark is the inner one's; the datagram has none.
+                let marks = mp.map(|m| m.m_pkthdr().csum_flags.get());
+                assert_eq!(marks, taken.then_some(M_IPV4_CSUM_IN_OK));
+            }
+            // Whatever is inside, those marks and no other.
+            let inner = v6(0, "fd00::77", IPPROTO_UDP, &[0; 8]);
+            for (proto, inner) in [(IPPROTO_IPV4, &good), (IPPROTO_IPV6, &inner)] {
+                let (p, off) = tunnel(oaf, 0, proto, inner);
+                let m = chain(&p, &[]);
+                m.m_pkthdr().csum_flags.set(u16::MAX);
+                let m = locked(|net| decapsulate(m, off, proto, oaf, false, net));
+                let left = m.expect("kept").m_pkthdr().csum_flags.get();
+                assert_eq!(left, 0xf207, "mbuf.h's eight flags with IN in their name");
+            }
         }
     }
 
